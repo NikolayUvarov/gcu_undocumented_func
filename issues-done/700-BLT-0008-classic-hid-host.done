@@ -55,7 +55,11 @@ Bench-54c: release 202611281303, `main` c2318c10b (ABI 40) with 307-DRV-0055. Th
   - L2CAP channels to PSM 0011 and 0013 open (ours), `HID 005: BOOT PROTOCOL SET`, `READY`;
   - the first report, then `HID: 19 REPORTS IN 1 MIN (19 KEYBOARD)`.
 - **The maintainer** (MC-12.1): «клавиатура заработала», the keyboard works.
-- **Not tried here:** a classic Bluetooth mouse; none is at hand. The pointer is the MX Vertical's, over LE (700-BLT-0009).
+- **The maintainer's Apple trackpad** (70:CD:60:FC:92:AF, class 002594), the same evening: paired with no PIN asked,
+  `LINK KEY OF TYPE 0 KEPT`, `ENCRYPTED`, `HID 001: BOOT PROTOCOL SET`, `READY`. Then `HID REPORT 1 POINTER: [00, 0B, 00]`
+  and `HID: 507 REPORTS IN 1 MIN (… 507 POINTER); INPUT CALLS 507 OK, 0 FAILED`. The maintainer: «трекпад задвигался».
+  So the classic host's pointer is shown too, as a boot mouse. The trackpad's own multitouch mode (gestures) is not used.
+- **The keyboard again** after `bt_hci` restarted: connected and encrypted with its kept link key, with no PIN.
 - **Left for a later task:** a PIN chosen at random for a keyboard and said where the user sees it, as Linux does. A
   fixed `0000` pairs any keyboard whose user types it.
 
@@ -69,7 +73,7 @@ Bench-54c: release 202611281303, `main` c2318c10b (ABI 40) with 307-DRV-0055. Th
 
 - **Host cases:** `bt_host/tests/sdp_hid.rs`.
 - **On the Ryzen** (MC-12.1), 2026-11-28, bench-54c: the maintainer's Apple wireless keyboard (7C:C3:A1:8B:45:E5, legacy pairing, PIN 0000 typed on it) paired. It was encrypted, `HID 005: READY`, and reported keys. The maintainer: «клавиатура заработала».
-- **The mouse** of the criterion is the MX Vertical, over LE (700-BLT-0009). No classic Bluetooth mouse was at hand.
+- **The pointer:** the maintainer's Apple trackpad through this classic host, as a boot mouse (507 reports in a minute, the maintainer: «трекпад задвигался»), and the MX Vertical over LE (700-BLT-0009).
 - **Split off:**
   - the stack paged the first due device in list order, so a keyboard listed after an asleep LE mouse was never paged: 700-BLT-0012;
   - a random PIN for a keyboard, shown to the user, is left for a later task.
