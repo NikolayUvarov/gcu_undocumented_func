@@ -74,7 +74,7 @@ Written in `bt_host` (`smp_crypto.rs`, `le.rs`), linked into `bt_hci`.
 
 ## Related
 
-[700-BLT-0005](../issues/700-BLT-0005-connections-carry-data.md), [700-BLT-0008](../issues/700-BLT-0008-classic-hid-host.md).
+[700-BLT-0005](../issues/700-BLT-0005-connections-carry-data.md), [700-BLT-0008](700-BLT-0008-classic-hid-host.done).
 
 ## Resolution
 
