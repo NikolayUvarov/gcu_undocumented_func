@@ -59,7 +59,7 @@ fn idle() -> ! { loop { let _ = mind::time::sleep(60_000); } }
 
 /// HID reports as delivered: how many of each, the input calls made of them and how they ended.
 #[derive(Default)]
-struct Reports { all: u32, keyboard: u32, pointer: u32, events: u32, ok: u32, failed: u32, last_error: Option<Error>, said_at: u64, said: u32 }
+struct Reports { all: u32, keyboard: u32, pointer: u32, touch: u32, events: u32, ok: u32, failed: u32, last_error: Option<Error>, said_at: u64, said: u32 }
 
 impl Reports {
     /// One input call's result.
@@ -75,7 +75,7 @@ impl Reports {
     fn tick(&mut self, now: u64) {
         if now < self.said_at + REPORTS_LINE_MS { return; }
         if self.all > REPORTS_SHOWN && self.all != self.said {
-            say(format_args!("HID: {} REPORTS IN 1 MIN ({} IN ALL: {} KEYBOARD, {} POINTER); INPUT CALLS {} OK, {} FAILED, LAST {:?}", self.all - self.said, self.all, self.keyboard, self.pointer, self.ok, self.failed, self.last_error));
+            say(format_args!("HID: {} REPORTS IN 1 MIN ({} IN ALL: {} KEYBOARD, {} POINTER, {} TOUCH); INPUT CALLS {} OK, {} FAILED, LAST {:?}", self.all - self.said, self.all, self.keyboard, self.pointer, self.touch, self.ok, self.failed, self.last_error));
         }
         (self.said_at, self.said) = (now, self.all);
     }
@@ -208,6 +208,8 @@ fn main(_info: &'static BootInfo) {
     let pointer = mind::hid::Pointer::boot();
     // A HID over GATT device's layout, from its report map.
     let mut mapped: Option<mind::hid::Pointer> = None;
+    // A Magic Trackpad's touches through the MacBook's gestures (700-BLT-0013).
+    let mut trackpad = mind::hid::MagicTrackpad::new();
     // The gateway's sink while held, and its refusal said once.
     let (mut held, mut refused) = (false, false);
     let mut reports = Reports::default();
@@ -241,6 +243,14 @@ fn main(_info: &'static BootInfo) {
                 p.events(report, &mut |e| reports.call(mind::dev::input_key(e, e, false)));
                 reports.shown("POINTER BY ITS MAP", report, reports.events - events, failed);
             },
+            // Empty: the trackpad went, a button it held let go.
+            Up::Touch(r) if r.is_empty() => trackpad.reset(&mut |e| reports.call(mind::dev::input_key(e, e, false))),
+            Up::Touch(r) => {
+                let (events, failed) = (reports.events, reports.failed);
+                reports.touch += 1;
+                trackpad.feed(r, t, &mut |e| reports.call(mind::dev::input_key(e, e, false)));
+                reports.shown("TOUCH", r, reports.events - events, failed);
+            }
             Up::Keys => {}
         });
         // A stream to headphones listed for the machine's output takes the gateway's sink; its end gives it back.

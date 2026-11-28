@@ -406,7 +406,6 @@ fn a_magic_trackpad_that_reconnects_is_asked_too() {
     let (control, interrupt) = (s.stack.chans.find(0x0B, l2cap::PSM_HID_CONTROL).unwrap().local, s.stack.chans.find(0x0B, l2cap::PSM_HID_INTERRUPT).unwrap().local);
     assert!(ours.iter().any(|f| f.1 == 0x40 && f.2 == [0x70]));
     let query = ours.iter().find(|x| x.1 == l2cap::SIGNALLING && x.2[0] == l2cap::CONNECTION_REQUEST && le16(&x.2, 4) == l2cap::PSM_SDP).expect("our SDP channel").clone();
-    s.send(0x0B, control, &[0x00], 64);
     let (ident, local, l) = (query.2[1], le16(&query.2, 6), le16(&query.2, 6).to_le_bytes());
     s.send(0x0B, l2cap::SIGNALLING, &sig(l2cap::CONNECTION_RESPONSE, ident, &[0x42, 0, l[0], l[1], 0, 0, 0, 0]), 64);
     let f = s.frames();
@@ -414,7 +413,10 @@ fn a_magic_trackpad_that_reconnects_is_asked_too() {
     let asked = s.frames().into_iter().find(|f| f.1 == 0x42).expect("the request").2;
     s.send(0x0B, local, &response(u16::from_be_bytes([asked[1], asked[2]]), &device_id_lists(0x05AC, 0x030E, 0x0160, 2), &[0]), 64);
     assert!(s.logged("A MAGIC TRACKPAD"));
+    // Known before the boot protocol was answered: the switch waits for that answer.
     let on_40 = |s: &mut Sim| s.frames().into_iter().filter(|f| f.1 == 0x40).map(|f| f.2).collect::<Vec<_>>();
+    assert!(on_40(&mut s).is_empty());
+    s.send(0x0B, control, &[0x00], 64);
     assert_eq!(on_40(&mut s), vec![vec![0x71]]);
     s.send(0x0B, control, &[0x00], 64);
     assert_eq!(on_40(&mut s), vec![vec![0x53, 0xD7, 0x01]]);
