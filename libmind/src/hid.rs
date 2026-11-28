@@ -1,7 +1,9 @@
 //! USB HID reports (issue 164): a boot-protocol keyboard's reports become PS/2 set 1 scan codes for the shared decoder
 //! (mind::keys), as virtio_input does for VirtIO keyboards, and the decoder's locks its lights' output report
 //! (000-DRV-0070); a mouse's or tablet's reports, laid out by its report descriptor, become pointer events (relative,
-//! or absolute as a share of the screen). No system calls: tests/hid_host.rs, tests/lock_lights_host.rs.
+//! or absolute as a share of the screen); a trackpad's fingers, the MacBook's (211-DRV-0018) or a Magic Trackpad's
+//! over Bluetooth (700-BLT-0013), become gestures. No system calls: tests/hid_host.rs, tests/lock_lights_host.rs,
+//! tests/magic_trackpad_host.rs.
 use crate::abi::{pointer_absolute, pointer_event, pointer_scroll, POINTER_LEFT, POINTER_RIGHT, POINTER_SCALE};
 use crate::keys::Locks;
 
@@ -256,17 +258,29 @@ const TAP_MS: u64 = 250;
 const TAP_TRAVEL: i32 = 200;
 const DOUBLE_TAP_MS: u64 = 300; // from a tap's end to the next touch, for the drag lock
 
-/// What a trackpad's touches mean (211-DRV-0018): one finger moves the pointer; pressing the pad is the left button,
-/// with two fingers on it the right one; a quick tap of two fingers is a right click; three fingers scroll, vertically
-/// or horizontally by the way they first move, in the content's direction (macOS's natural scrolling). A touch soon
-/// after a one-finger tap holds the left button down, whether that touch moves or taps, until a later tap or a press
-/// of the pad (the drag lock): one finger drags a window by its title, lifted and put down again as often as needed.
-#[derive(Default)]
-pub struct Trackpad {
-    fingers: usize, last: Option<(i32, i32)>, carry: (i32, i32), scroll: (i32, i32), axis: u8, held: u8, touch: Option<(u64, usize, i32, bool)>,
-    // The end of the last one-finger tap; the drag lock, and whether the current touch set it; the button last sent.
-    tapped: Option<u64>, locked: bool, locking: bool, sent: u8,
+/// One finger as a trackpad's parser gives it to `Gestures`: the device's tracking ID, where it is in about the
+/// Wellspring's units (some 95 a millimetre, Y growing upwards), whether it touches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Finger { pub id: u8, pub x: i32, pub y: i32, pub touching: bool }
+/// The most fingers taken from one packet or report: the longest Wellspring packet's.
+pub const FINGERS: usize = 16;
+
+/// A Wellspring packet's fingers into `out` (those touching, numbered in their order) and its button; None when it is
+/// not a packet of fingers.
+pub fn wellspring_fingers(packet: &[u8], out: &mut [Finger; FINGERS]) -> Option<(usize, bool)> {
+    if !fingers(packet) { return None; }
+    let mut n = 0;
+    for finger in packet[TRACKPAD_HEADER..].chunks_exact(TRACKPAD_FINGER) {
+        if u16::from_le_bytes([finger[16], finger[17]]) == 0 || n == FINGERS { continue; }
+        out[n] = Finger { id: n as u8, x: i16::from_le_bytes([finger[2], finger[3]]) as i32, y: i16::from_le_bytes([finger[4], finger[5]]) as i32, touching: true };
+        n += 1;
+    }
+    Some((n, packet[TRACKPAD_BUTTON] & 1 != 0))
 }
+
+/// The MacBook's trackpad: Wellspring packets through the gestures.
+#[derive(Default)]
+pub struct Trackpad { gestures: Gestures }
 
 impl Trackpad {
     pub fn new() -> Self { Self::default() }
@@ -274,21 +288,108 @@ impl Trackpad {
     /// One packet at `now` (ms); `out` gets pointer events. False: not a packet of fingers (the mode switch's answer,
     /// or the device still in its mouse mode), and nothing done.
     pub fn feed(&mut self, packet: &[u8], now: u64, out: &mut impl FnMut(usize)) -> bool {
-        if !fingers(packet) { return false; }
-        let (mut count, mut sum) = (0usize, (0i32, 0i32));
-        for finger in packet[TRACKPAD_HEADER..].chunks_exact(TRACKPAD_FINGER) {
-            if u16::from_le_bytes([finger[16], finger[17]]) == 0 { continue; }
+        let mut fingers = [Finger::default(); FINGERS];
+        let Some((n, pressed)) = wellspring_fingers(packet, &mut fingers) else { return false };
+        self.gestures.feed(&fingers[..n], pressed, now, out);
+        true
+    }
+}
+
+/// Apple's Magic Trackpads over Bluetooth in their multitouch mode (700-BLT-0013): the first (05AC:030E) sends report
+/// 0x28, at times two of them in one report 0xF7 (the first's length, then both); the second (004C:0265) report 0x31.
+/// After the report ID: the button at bit 0 of byte 1, a timestamp, then 9 bytes a touch. A touch's X is 13 signed
+/// bits from bit 0 of its byte 0, Y (growing upwards) the 13 from bit 5 of byte 1. The first trackpad's tracking ID is
+/// in bits 6-7 of byte 6 and 0-1 of byte 7, and a finger touches while byte 8's high four bits are not zero; the
+/// second's ID is byte 8's low four bits, and a finger touches while byte 3's top two bits are 10. Only the facts of the
+/// format are taken from Linux's hid-magicmouse (v6.12).
+pub const MAGIC_TRACKPAD: u8 = 0x28;
+pub const MAGIC_TRACKPAD_DOUBLE: u8 = 0xF7;
+pub const MAGIC_TRACKPAD_2: u8 = 0x31;
+const TOUCH_PREFIX: usize = 4;
+const TOUCH: usize = 9;
+// About 47 units a millimetre (Linux's ranges over its dimensions), the Wellspring 7's about 95: doubled.
+const MAGIC_SCALE: i32 = 2;
+
+/// A Magic Trackpad touch report's fingers into `out` and its button; None when it is not one.
+pub fn magic_trackpad_fingers(report: &[u8], out: &mut [Finger; FINGERS]) -> Option<(usize, bool)> {
+    let id = *report.first()?;
+    if !matches!(id, MAGIC_TRACKPAD | MAGIC_TRACKPAD_2) || report.len() < TOUCH_PREFIX || (report.len() - TOUCH_PREFIX) % TOUCH != 0 { return None; }
+    let n = (report.len() - TOUCH_PREFIX) / TOUCH;
+    if n >= FINGERS { return None; } // more than 15 is no report of theirs
+    let signed = |v: i32| (v << 19) >> 19; // 13 bits
+    for (i, t) in report[TOUCH_PREFIX..].chunks_exact(TOUCH).enumerate() {
+        let x = signed(t[0] as i32 | (t[1] as i32 & 0x1F) << 8);
+        let y = signed((t[1] >> 5) as i32 | (t[2] as i32) << 3 | (t[3] as i32 & 0x03) << 11);
+        let (tracking, touching) = if id == MAGIC_TRACKPAD { ((t[7] << 2 | t[6] >> 6) & 0x0F, t[8] & 0xF0 != 0) } else { (t[8] & 0x0F, t[3] & 0xC0 == 0x80) };
+        out[i] = Finger { id: tracking, x: x * MAGIC_SCALE, y: y * MAGIC_SCALE, touching };
+    }
+    Some((n, report[1] & 1 != 0))
+}
+
+/// A Magic Trackpad over Bluetooth: its touch reports through the gestures.
+#[derive(Default)]
+pub struct MagicTrackpad { gestures: Gestures }
+
+impl MagicTrackpad {
+    pub fn new() -> Self { Self::default() }
+
+    /// One input report (its ID first) at `now` (ms); `out` gets pointer events. False: not a touch report, nothing done.
+    pub fn feed(&mut self, report: &[u8], now: u64, out: &mut impl FnMut(usize)) -> bool {
+        if report.first() != Some(&MAGIC_TRACKPAD_DOUBLE) { return self.one(report, now, out); }
+        let Some((first, second)) = report.get(1).and_then(|&n| report.get(2..).filter(|r| r.len() >= n as usize).map(|r| r.split_at(n as usize))) else { return false };
+        let one = self.one(first, now, out);
+        self.one(second, now, out) | one
+    }
+
+    fn one(&mut self, report: &[u8], now: u64, out: &mut impl FnMut(usize)) -> bool {
+        let mut fingers = [Finger::default(); FINGERS];
+        let Some((n, pressed)) = magic_trackpad_fingers(report, &mut fingers) else { return false };
+        self.gestures.feed(&fingers[..n], pressed, now, out);
+        true
+    }
+
+    /// The trackpad gone: a button it held let go, its touches forgotten.
+    pub fn reset(&mut self, out: &mut impl FnMut(usize)) {
+        if self.gestures.button() != 0 { out(pointer_event(0, 0, 0, 0)); }
+        *self = Self::new();
+    }
+}
+
+/// What a trackpad's touches mean (211-DRV-0018), whichever trackpad gives them: one finger moves the pointer;
+/// pressing the pad is the left button, with two fingers on it the right one; a quick tap of two fingers is a right
+/// click; three fingers scroll, vertically or horizontally by the way they first move, in the content's direction
+/// (macOS's natural scrolling). A touch soon after a one-finger tap holds the left button down, whether that touch moves
+/// or taps, until a later tap or a press of the pad (the drag lock): one finger drags a window by its title, lifted and
+/// put down again as often as needed.
+#[derive(Default)]
+pub struct Gestures {
+    fingers: usize, ids: u16, last: Option<(i32, i32)>, carry: (i32, i32), scroll: (i32, i32), axis: u8, held: u8, touch: Option<(u64, usize, i32, bool)>,
+    // The end of the last one-finger tap; the drag lock, and whether the current touch set it; the button last sent.
+    tapped: Option<u64>, locked: bool, locking: bool, sent: u8,
+}
+
+impl Gestures {
+    pub fn new() -> Self { Self::default() }
+
+    /// The button last sent (pointer event bits).
+    pub fn button(&self) -> u8 { self.sent }
+
+    /// One frame of `fingers` and the pad's button at `now` (ms); `out` gets pointer events.
+    pub fn feed(&mut self, fingers: &[Finger], pressed: bool, now: u64, out: &mut impl FnMut(usize)) {
+        let (mut count, mut sum, mut ids) = (0usize, (0i32, 0i32), 0u16);
+        for f in fingers.iter().filter(|f| f.touching) {
             count += 1;
-            sum = (sum.0 + i16::from_le_bytes([finger[2], finger[3]]) as i32, sum.1 + i16::from_le_bytes([finger[4], finger[5]]) as i32);
+            sum = (sum.0 + f.x, sum.1 + f.y);
+            ids |= 1 << (f.id & 15);
         }
         let centre = if count > 0 { Some((sum.0 / count as i32, sum.1 / count as i32)) } else { None };
         // Movement since the last packet, only while the same fingers touch: a finger put down or lifted moves the centre.
-        let delta = match (centre, self.last) { (Some(c), Some(l)) if count == self.fingers => (c.0 - l.0, c.1 - l.1), _ => (0, 0) };
-        if count != self.fingers { self.scroll = (0, 0); self.axis = 0; }
+        let same = count == self.fingers && ids == self.ids;
+        let delta = match (centre, self.last) { (Some(c), Some(l)) if same => (c.0 - l.0, c.1 - l.1), _ => (0, 0) };
+        if !same { self.scroll = (0, 0); self.axis = 0; }
         self.last = centre;
-        self.fingers = count;
+        (self.fingers, self.ids) = (count, ids);
         // A touch, for taps: when it began, the most fingers, how far they went, whether the pad was pressed.
-        let pressed = packet[TRACKPAD_BUTTON] & 1 != 0;
         match (&mut self.touch, count) {
             (None, n) if n > 0 => {
                 self.touch = Some((now, n, 0, pressed));
@@ -325,7 +426,7 @@ impl Trackpad {
             if self.axis == 1 { wheel = self.scroll.1 / SCROLL_STEP; self.scroll.1 -= wheel * SCROLL_STEP; }
             if self.axis == 2 { across = -(self.scroll.0 / SCROLL_STEP); self.scroll.0 += across * SCROLL_STEP; }
             if wheel != 0 || across != 0 || changed { out(pointer_scroll(held, 0, 0, wheel.clamp(-8, 7), across.clamp(-8, 7))); }
-            return true;
+            return;
         }
         // One finger moves the pointer, and any number while the pad is held (a drag); faster strokes go further.
         let (dx, dy) = if count == 1 || held != 0 {
@@ -335,7 +436,7 @@ impl Trackpad {
             self.carry = (x % MOTION_DIVISOR, y % MOTION_DIVISOR);
             (x / MOTION_DIVISOR, y / MOTION_DIVISOR)
         } else { (0, 0) };
-        if dx == 0 && dy == 0 && !changed { return true; }
+        if dx == 0 && dy == 0 && !changed { return; }
         let (mut dx, mut dy) = (dx, dy);
         loop {
             let (sx, sy) = (dx.clamp(-256, 255), dy.clamp(-256, 255));
@@ -343,7 +444,6 @@ impl Trackpad {
             (dx, dy) = (dx - sx, dy - sy);
             if dx == 0 && dy == 0 { break; }
         }
-        true
     }
 }
 
