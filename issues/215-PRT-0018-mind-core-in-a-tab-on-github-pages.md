@@ -1,6 +1,6 @@
 # 215-PRT-0018 — MIND Core in a tab on GitHub Pages: the site built and booted to the desktop in CI, published from `main`
 
-**Type:** the page (`web/`), CI (`.github/workflows/pages.yml`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-28) · **Blocked by:** — (publishing waits on the maintainer's two settings, [issues-human/README.md](../issues-human/README.md), section 20) · **Main task:** [215](215-mind-core-in-a-browser-tab.md), step 2 · **Constitution:** MC-12.1, MC-12.3
+**Type:** the page (`web/`), CI (`.github/workflows/pages.yml`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-28; landed in round 186) · **Blocked by:** — (publishing waits on the maintainer's two settings, [issues-human/README.md](../issues-human/README.md), section 20) · **Main task:** [215](215-mind-core-in-a-browser-tab.md), step 2 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -39,6 +39,13 @@ Step 2 of [215](215-mind-core-in-a-browser-tab.md): the page published on a stat
    - Pages' source set to GitHub Actions;
    - the variable `MIND_PAGES`.
 
+## Progress
+
+**2026-11-28:**
+- Landed in round 186 (`main` b8a2e6b7b2). The gate was green: 64 groups. "x86: USB image" failed once on i9 ([000-KRN-0293](000-KRN-0293-the-boot-logs-journal-stops-saving-in-the-usb-image-check.md)) and passed run again alone.
+- The workflow's first runs, on the branch and on `main`, wait for GitHub's runners: that day's queue held runs from 05:25 UTC still going at 22:00.
+- Publishing waits for the maintainer's settings.
+
 ## Acceptance criteria
 
 - [x] **The site in a tab.** The site, built in this session's container from this branch and served from localhost, boots in headless Chromium to `wm`'s desktop:
@@ -46,7 +53,7 @@ Step 2 of [215](215-mind-core-in-a-browser-tab.md): the page published on a stat
   - the canvas shows the browser's pointer.
 
   Done on 2026-11-28, with the aarch64 build of 215-PRT-0017's branch.
-- [ ] **CI.** The workflow's build job passes on this branch on GitHub. The deploy job is skipped there.
+- [ ] **CI.** The workflow's build job passes on GitHub, on this branch or on `main`. The deploy job is skipped where `MIND_PAGES` is not `on`.
 - [ ] **Published.** After landing and the maintainer's settings:
   - the workflow publishes from `main`;
   - the link opens the desktop;

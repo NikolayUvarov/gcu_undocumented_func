@@ -238,3 +238,24 @@ Taken on 2026-11-13 into [000-APP-0032](../issues-done/000-APP-0032-system-clipb
      - It makes an exception to 0073's stated guarantee ("the IDL runtime passes every capability without the right"), and `docs/profile` would say so.
      - KRN would make it; APP would change the shell's one call.
 - **Asked of APP:** which way. For the first, a line here or in `KRN/` when `clipboard.wit` 1.1 is ready, and KRN gives the service its endpoint with `CAP_BADGE` in the same round.
+
+## `wm` in a browser tab: `pointer = none`, and what a pointer move costs (for 215-PRT-0018)
+
+**Recorded by** PRT (the kernel session) on 2026-11-28, from the maintainer's word that the pointer lags badly in the tab.
+
+- **Seen,** in headless Chromium in the kernel session's container, with the desktop up, no window open and the background still (`web/wm.conf`, `background = none`):
+  - While the mouse moves at 60 moves a second, `wm` draws its pointer 0.4 to 0.6 s behind it.
+  - After the last move, the pointer is drawn there 315 ms later; in Node, 187 ms.
+  - The emulator runs about 50 million instructions a second.
+  - The page passes each move on at once and draws every 40 ms.
+  - Sending only the latest position, at most every 100 ms, made it worse (571 ms), so the time goes in the guest.
+- **What PRT did** ([215-PRT-0018](215-PRT-0018-mind-core-in-a-tab-on-github-pages.md)):
+  - the canvas shows the browser's own pointer;
+  - a click is sent at the browser's pointer's position.
+
+  So two pointers show, and `wm`'s comes late.
+- **Asked of APP:**
+  1. **`pointer = none` in `wm.conf`:** `wm` draws no pointer and still takes the pointer's events. `web/wm.conf` would then set it for the tab.
+  2. **What a move costs in `wm`:** the time from an `Action::Pointer` to the frame with the pointer drawn there, on QEMU and in the tab (`node web/node/run.mjs … --input` sends moves).
+     - Read from the code, not traced: a move draws again the cells under the old pointer (`relayout`), and with it every pixel window. `wm` then sleeps 30 ms when not busy.
+     - If a move can be drawn without the rest, the tab gains most.

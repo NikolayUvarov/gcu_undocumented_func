@@ -1,0 +1,79 @@
+# 700-BLT-0008 — The classic HID host: a Bluetooth keyboard and mouse into the system's input as `usb_hid` delivers — done
+
+**Type:** library (`bt_host`) and driver (`bt_hci`) · **Owner:** `BLT` · **Priority:** P1 · **Status:** done (2026-11-28) · **Blocked by:** — (the input privilege for `bt_hci` is [700-KRN-0280](../issues/700-KRN-0280-bt-hci-the-input-privilege-and-data-bluetooth.md), in `main` since round 177; only the run with the maintainer's Apple keyboard is left) · **Main task:** [700](../issues/700-bluetooth.md) · **Constitution:** MC-3.5, MC-11.4, MC-12.1, MC-12.3
+
+## Problem
+
+A Bluetooth keyboard or mouse is a HID device on L2CAP. Its input has to reach the focused program as a USB one's does.
+
+## Plan
+
+1. **`hid.rs`: the control channel (PSM 0x0011), then the interrupt channel (0x0013).**
+   - We open them on a link we made, after it is secure. A device that reconnects opens them itself, and we admit them.
+   - On every connection, Set Protocol puts the device in the boot protocol, which every keyboard and mouse has. The reports then have the layout `usb_hid` reads.
+2. **Input reports.**
+   - A keyboard's (report ID 1, 8 bytes) goes to `mind::hid::Keyboard` and the PS/2 decoder, with key repeat, then `mind::keyboard::deliver`. This is `usb_hid`'s path.
+   - A mouse's (ID 2: buttons, X, Y, wheel) goes to `mind::hid::Pointer::boot()` and the input event.
+   - Held keys are released when the link goes.
+3. **The keyboard's lights:** an output report on the interrupt channel.
+4. **Virtual cable unplug:** logged, and the channels closed.
+5. **The input privilege** is `init`'s to grant `bt_hci`, as it grants `usb_hid` (`SLOT_PRIV`, `CAP_KIND_INPUT`). Asked of KRN. Without it the reports arrive and are dropped, and the start line says `HID INPUT NOT DELIVERED`.
+
+**What is not done.**
+- The report protocol with the SDP HID descriptor (a device that refuses the boot protocol: its reports are taken as they come).
+- The lights from the keyboard service's locks (the call exists in `bt_host`; `bt_hci` does not serve `keyboard.wit` yet).
+- A HID device lent to one program (issue 700's plan).
+
+## Acceptance criteria
+
+- [x] Host tests (`bt_host/tests/sdp_hid.rs`):
+  - a keyboard: the channels, the boot protocol, a key pressed and released, other reports left out, the lights, keys released when the link goes;
+  - a mouse that reconnects and opens its own channels, and its report.
+- [x] With KRN's grant, on the Ryzen: the maintainer's keyboard types in the shell, and a mouse moves the cursor (the keyboard through this classic host, 2026-11-28; the mouse through LE, 700-BLT-0009).
+
+## Progress (2026-11-26)
+
+- **The report path is shown through LE, not through a classic device.** The maintainer's mouse is LE, so this task's classic HID host was not tried. With the bench branch's input privilege, its reports went through `bt_hci`'s path to the input (700-BLT-0009): `HID: n REPORTS …; INPUT CALLS … OK, 0 FAILED`, and the pointer and both buttons moved for the maintainer.
+- **For `main`:** the first report delivered is logged, then a tally once a minute (e4f5c307f).
+- **Not tried:** a classic Bluetooth keyboard or mouse, and the maintainer's Apple keyboard.
+
+## On the Ryzen: the maintainer's Apple keyboard (2026-11-28)
+
+Bench-54c: release 202611281303, `main` c2318c10b (ABI 40) with 307-DRV-0055. The input privilege (700-KRN-0280) is in
+`main`.
+- **Heard.** In a listening round: `BR/EDR 7C:C3:A1:8B:45:E5 RSSI -44 CLASS 002540 PERIPHERAL`, the maintainer's Apple
+  wireless keyboard in pairing mode. It was added to `data/inbox/bt-devices.txt` as `hid`, and `bt_hci` was restarted.
+- **Not paged at first.** The stack pages the first due device in the list's order. The asleep MX Vertical (an LE wait of
+  30 s, tried again every 2 s) and the speaker that was off took every turn, so the keyboard, third in the list, was
+  never paged. With the keyboard listed first, it was paged at once. This is 700-BLT-0012.
+- **Legacy pairing.** The keyboard has no Secure Simple Pairing. The stack answered the PIN request with `0000`, so the
+  PIN must be typed on the keyboard with Enter within the keyboard's 30 s. Four tries timed out (`AUTHENTICATION FAILED
+  (STATUS 22)`) before the maintainer could type it.
+- **Then, at 28963 s:**
+  - `CONNECTED: HANDLE 005`, `LEGACY PAIRING, PIN 0000`;
+  - `LINK KEY OF TYPE 0 KEPT`, `ENCRYPTED`;
+  - L2CAP channels to PSM 0011 and 0013 open (ours), `HID 005: BOOT PROTOCOL SET`, `READY`;
+  - the first report, then `HID: 19 REPORTS IN 1 MIN (19 KEYBOARD)`.
+- **The maintainer** (MC-12.1): «клавиатура заработала», the keyboard works.
+- **The maintainer's Apple trackpad** (70:CD:60:FC:92:AF, class 002594), the same evening: paired with no PIN asked,
+  `LINK KEY OF TYPE 0 KEPT`, `ENCRYPTED`, `HID 001: BOOT PROTOCOL SET`, `READY`. Then `HID REPORT 1 POINTER: [00, 0B, 00]`
+  and `HID: 507 REPORTS IN 1 MIN (… 507 POINTER); INPUT CALLS 507 OK, 0 FAILED`. The maintainer: «трекпад задвигался».
+  So the classic host's pointer is shown too, as a boot mouse. The trackpad's own multitouch mode (gestures) is not used.
+- **The keyboard again** after `bt_hci` restarted: connected and encrypted with its kept link key, with no PIN.
+- **Left for a later task:** a PIN chosen at random for a keyboard and said where the user sees it, as Linux does. A
+  fixed `0000` pairs any keyboard whose user types it.
+
+## Related
+
+[700-BLT-0005](../issues/700-BLT-0005-connections-carry-data.md), [700-BLT-0006](700-BLT-0006-classic-pairing-and-link-keys.done), [700-BLT-0009](700-BLT-0009-le-pairing-and-hid-over-gatt.done) (HID over GATT).
+
+## Resolution
+
+`bt_host`'s classic HID host, in `main` since round 177 with 700-KRN-0280's input privilege, does the following: it pages a listed `hid` device, pairs it (Secure Simple Pairing, or a legacy PIN), keeps its link key, opens HID's two L2CAP channels, sets the boot protocol, and hands its keyboard reports to the system's input.
+
+- **Host cases:** `bt_host/tests/sdp_hid.rs`.
+- **On the Ryzen** (MC-12.1), 2026-11-28, bench-54c: the maintainer's Apple wireless keyboard (7C:C3:A1:8B:45:E5, legacy pairing, PIN 0000 typed on it) paired. It was encrypted, `HID 005: READY`, and reported keys. The maintainer: «клавиатура заработала».
+- **The pointer:** the maintainer's Apple trackpad through this classic host, as a boot mouse (507 reports in a minute, the maintainer: «трекпад задвигался»), and the MX Vertical over LE (700-BLT-0009).
+- **Split off:**
+  - the stack paged the first due device in list order, so a keyboard listed after an asleep LE mouse was never paged: 700-BLT-0012;
+  - a random PIN for a keyboard, shown to the user, is left for a later task.
