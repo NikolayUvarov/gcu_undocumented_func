@@ -12,7 +12,7 @@
   h1 { font-size: 18px; margin: 0 0 4px; }
   p { margin: 0 0 8px; color: var(--muted); }
   #status { color: var(--accent); min-height: 1.4em; }
-  canvas { display: block; width: 100%; max-width: 1024px; aspect-ratio: 4 / 3; background: #000; outline: none; cursor: none; image-rendering: pixelated; }
+  canvas { display: block; width: 100%; max-width: 1024px; aspect-ratio: 4 / 3; background: #000; outline: none; cursor: default; image-rendering: pixelated; }
   canvas:focus { box-shadow: 0 0 0 2px var(--accent); }
   details { margin-top: 12px; background: var(--panel); border-radius: 6px; padding: 8px 12px; }
   summary { cursor: pointer; }
@@ -28,6 +28,7 @@
   <p id="status">Starting…</p>
   <canvas id="screen" width="1024" height="768" tabindex="0" aria-label="MIND Core's screen: click to type into it"></canvas>
   <p>Click the screen to type into it. In the shell, <code>wm</code> starts the desktop; there Enter or Alt+R runs a program (<code>fm</code>, <code>edit</code>, <code>view</code>), F1 shows the keys.</p>
+  <p>The emulator interprets every instruction, so the system's own pointer follows the browser's a moment later; clicks land where the browser's pointer is.</p>
   <details>
     <summary>The console (the kernel's serial line)</summary>
     <pre id="console"></pre>

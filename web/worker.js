@@ -27,7 +27,11 @@ async function fetched(url, what) {
 
 async function boot(canvas) {
     const kernel = await fetched('build/kernel.wasm', 'the kernel');
-    const volume = await fetched('build/volume.img', 'the boot volume');
+    const packed = await fetched('build/volume.img.gz', 'the boot volume');
+    // A server that sent it as Content-Encoding: gzip has unpacked it already.
+    say('status', 'Unpacking the boot volume');
+    const volume = packed[0] === 0x1F && packed[1] === 0x8B
+        ? new Uint8Array(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()) : packed;
     const all = rootFiles(volume);
     const files = new Map(BOOT_FILES.filter((name) => all.has(name)).map((name) => [name, all.get(name)]));
     let text = '';
