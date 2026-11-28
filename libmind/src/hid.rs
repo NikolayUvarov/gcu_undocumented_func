@@ -1,7 +1,9 @@
 //! USB HID reports (issue 164): a boot-protocol keyboard's reports become PS/2 set 1 scan codes for the shared decoder
 //! (mind::keys), as virtio_input does for VirtIO keyboards, and the decoder's locks its lights' output report
 //! (000-DRV-0070); a mouse's or tablet's reports, laid out by its report descriptor, become pointer events (relative,
-//! or absolute as a share of the screen). No system calls: tests/hid_host.rs, tests/lock_lights_host.rs.
+//! or absolute as a share of the screen); a trackpad's fingers, the MacBook's (211-DRV-0018) or a Magic Trackpad's
+//! over Bluetooth (700-BLT-0013), become gestures. No system calls: tests/hid_host.rs, tests/lock_lights_host.rs,
+//! tests/magic_trackpad_host.rs.
 use crate::abi::{pointer_absolute, pointer_event, pointer_scroll, POINTER_LEFT, POINTER_RIGHT, POINTER_SCALE};
 use crate::keys::Locks;
 
@@ -290,6 +292,66 @@ impl Trackpad {
         let Some((n, pressed)) = wellspring_fingers(packet, &mut fingers) else { return false };
         self.gestures.feed(&fingers[..n], pressed, now, out);
         true
+    }
+}
+
+/// Apple's Magic Trackpads over Bluetooth in their multitouch mode (700-BLT-0013): the first (05AC:030E) sends report
+/// 0x28, at times two of them in one report 0xF7 (the first's length, then both); the second (004C:0265) report 0x31.
+/// After the report ID: the button at bit 0 of byte 1, a timestamp, then 9 bytes a touch. A touch's X is 13 signed
+/// bits from bit 0 of its byte 0, Y (growing upwards) the 13 from bit 5 of byte 1. The first trackpad's tracking ID is
+/// in bits 6-7 of byte 6 and 0-1 of byte 7, and a finger touches while byte 8's high four bits are not zero; the
+/// second's ID is byte 8's low four bits, and a finger touches while byte 3's top two bits are 10. Only the facts of the
+/// format are taken from Linux's hid-magicmouse (v6.12).
+pub const MAGIC_TRACKPAD: u8 = 0x28;
+pub const MAGIC_TRACKPAD_DOUBLE: u8 = 0xF7;
+pub const MAGIC_TRACKPAD_2: u8 = 0x31;
+const TOUCH_PREFIX: usize = 4;
+const TOUCH: usize = 9;
+// About 47 units a millimetre (Linux's ranges over its dimensions), the Wellspring 7's about 95: doubled.
+const MAGIC_SCALE: i32 = 2;
+
+/// A Magic Trackpad touch report's fingers into `out` and its button; None when it is not one.
+pub fn magic_trackpad_fingers(report: &[u8], out: &mut [Finger; FINGERS]) -> Option<(usize, bool)> {
+    let id = *report.first()?;
+    if !matches!(id, MAGIC_TRACKPAD | MAGIC_TRACKPAD_2) || report.len() < TOUCH_PREFIX || (report.len() - TOUCH_PREFIX) % TOUCH != 0 { return None; }
+    let n = (report.len() - TOUCH_PREFIX) / TOUCH;
+    if n >= FINGERS { return None; } // more than 15 is no report of theirs
+    let signed = |v: i32| (v << 19) >> 19; // 13 bits
+    for (i, t) in report[TOUCH_PREFIX..].chunks_exact(TOUCH).enumerate() {
+        let x = signed(t[0] as i32 | (t[1] as i32 & 0x1F) << 8);
+        let y = signed((t[1] >> 5) as i32 | (t[2] as i32) << 3 | (t[3] as i32 & 0x03) << 11);
+        let (tracking, touching) = if id == MAGIC_TRACKPAD { ((t[7] << 2 | t[6] >> 6) & 0x0F, t[8] & 0xF0 != 0) } else { (t[8] & 0x0F, t[3] & 0xC0 == 0x80) };
+        out[i] = Finger { id: tracking, x: x * MAGIC_SCALE, y: y * MAGIC_SCALE, touching };
+    }
+    Some((n, report[1] & 1 != 0))
+}
+
+/// A Magic Trackpad over Bluetooth: its touch reports through the gestures.
+#[derive(Default)]
+pub struct MagicTrackpad { gestures: Gestures }
+
+impl MagicTrackpad {
+    pub fn new() -> Self { Self::default() }
+
+    /// One input report (its ID first) at `now` (ms); `out` gets pointer events. False: not a touch report, nothing done.
+    pub fn feed(&mut self, report: &[u8], now: u64, out: &mut impl FnMut(usize)) -> bool {
+        if report.first() != Some(&MAGIC_TRACKPAD_DOUBLE) { return self.one(report, now, out); }
+        let Some((first, second)) = report.get(1).and_then(|&n| report.get(2..).filter(|r| r.len() >= n as usize).map(|r| r.split_at(n as usize))) else { return false };
+        let one = self.one(first, now, out);
+        self.one(second, now, out) | one
+    }
+
+    fn one(&mut self, report: &[u8], now: u64, out: &mut impl FnMut(usize)) -> bool {
+        let mut fingers = [Finger::default(); FINGERS];
+        let Some((n, pressed)) = magic_trackpad_fingers(report, &mut fingers) else { return false };
+        self.gestures.feed(&fingers[..n], pressed, now, out);
+        true
+    }
+
+    /// The trackpad gone: a button it held let go, its touches forgotten.
+    pub fn reset(&mut self, out: &mut impl FnMut(usize)) {
+        if self.gestures.button() != 0 { out(pointer_event(0, 0, 0, 0)); }
+        *self = Self::new();
     }
 }
 
