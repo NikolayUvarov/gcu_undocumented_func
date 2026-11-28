@@ -69,3 +69,4 @@ Thumbs.db
 # The page (215-PRT-0017): its build tools and its built kernel module.
 web/node_modules/
 web/build/
+web/site/
