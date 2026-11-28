@@ -23,7 +23,7 @@ The way is B of [docs/wasm/README.md](../docs/wasm/README.md):
 |---|---|---|
 | 0 | [215-PRT-0016](../issues-done/215-PRT-0016-an-a64-user-mode-emulator.done) (done, round 184) | The emulator: user-mode A64, integer, with a page-table walk; one MIND program run to its system calls, in Node |
 | 1 | [215-PRT-0017](../issues-done/215-PRT-0017-arch-wasm-the-kernel-as-a-module-the-page-drives.done) (done, round 185) | `arch/wasm` and the page: init, the services, `wm` and its applications on a canvas; the boot volume in memory; keys and the pointer from the page |
-| 2 | numbered when it starts | Published: the page on a static host, a link in the README, a CI group that boots it in Node |
+| 2 | [215-PRT-0018](215-PRT-0018-mind-core-in-a-tab-on-github-pages.md) (in progress) | Published: the page on a static host (GitHub Pages, the maintainer's choice), a link in the README, a CI group that boots it in Node |
 | 3 | later | Writes kept in the browser, the network through a proxy, sound, a JIT, more CPUs |
 
 **The measured basis** (2026-11-28, `docs/wasm/README.md`, section 3):
@@ -41,7 +41,10 @@ The way is B of [docs/wasm/README.md](../docs/wasm/README.md):
   - `fm` and `edit` open in windows.
 
   Its runs are in [docs/profile/wasm/README.md](../docs/profile/wasm/README.md).
-- **Next, step 2:** the page published on a static host, a link in the README, and a CI group that boots it in Node. A private demo page of the build exists for the maintainer; where the public one is hosted is the maintainer's choice (`HUMAN/2026-11-28T1125Z-PRT-…` on `internal-dev-messages`).
+- **Step 2 (215-PRT-0018):** the maintainer chose GitHub Pages, with another host later.
+  - `.github/workflows/pages.yml` builds the site and boots it in Node to the desktop.
+  - It publishes from `main` once the maintainer turns it on ([issues-human/README.md](../issues-human/README.md), section 20).
+  - The maintainer found the pointer slow in the tab. It is drawn 0.4 to 0.6 s behind the mouse, so the canvas now shows the browser's own pointer as well.
 
 ## Acceptance criteria
 

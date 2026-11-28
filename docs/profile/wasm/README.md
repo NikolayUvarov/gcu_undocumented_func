@@ -20,10 +20,15 @@ MIND Core in a browser tab, or in Node, as [docs/wasm/README.md](../../wasm/READ
 
 ```bash
 ARCH=aarch64 ./02_build.sh      # the programs: aarch64_root/
-./scripts/build_wasm.sh         # web/build/kernel.wasm (wasm64 lowered to wasm32), and web/build/volume.img from the ISO
+./scripts/build_wasm.sh         # web/build/kernel.wasm (wasm64 lowered to wasm32), web/build/volume.img from the ISO, and it packed
 node web/node/run.mjs web/build/kernel.wasm aarch64_root --volume web/build/volume.img   # the console on this terminal
 (cd web && python3 -m http.server 8000)   # then http://localhost:8000/ : the desktop in a tab
+./scripts/pages_site.sh OUT     # the site in OUT for any static server: the page, the kernel and the packed volume
 ```
+
+`.github/workflows/pages.yml` does the same on GitHub (215-PRT-0018):
+- it boots the volume in Node to `wm`'s desktop;
+- it publishes the site on GitHub Pages from `main`, where the repository has it turned on.
 
 **Needs:**
 - the pinned nightly with `rust-src` (`wasm64-unknown-unknown` is built with `build-std`);
@@ -89,3 +94,14 @@ All on 2026-11-28, on 215-PRT-0017's branch before it landed in round 185, the a
 | In a tab | Chromium (Playwright's, headless), served from localhost | the shell answered 4.3 s after the start; the desktop came up; `fm` opened with the browser's keys; the pointer followed the mouse |
 
 **Speed:** the emulator runs 47 to 51 million instructions a second in Node (215-PRT-0016). wm's moving background takes 8 to 9 s a frame here, so the tab's volume sets `background = none` (`web/wm.conf`).
+
+**The pointer** (215-PRT-0018, headless Chromium in the same container, the desktop up and idle):
+- While the mouse moves at 60 moves a second, `wm` draws its pointer 0.4 to 0.6 s behind it.
+- After the last move, the pointer is drawn there 315 ms later; 187 ms in Node.
+- So the canvas shows the browser's own pointer too, and a click is sent at the browser's pointer's position.
+
+**The site** (215-PRT-0018, 2026-11-28, the page and kernel of `main` 7a487d4c95 with the aarch64 build of 215-PRT-0017's branch, `scripts/pages_site.sh` served from localhost, headless Chromium):
+- the packed volume (11.7 MB of 64 MiB) is fetched and unpacked in the worker;
+- the shell answered 4.7 s after the page was opened;
+- `wm`, typed at the prompt by the page, read its programs 64 s after the page was opened;
+- in Node, the same volume reached that point in 44.5 s.
