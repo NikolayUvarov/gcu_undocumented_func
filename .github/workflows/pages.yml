@@ -7,14 +7,17 @@ name: Pages
 on:
   push:
     branches: [main, "*/PRT-*", "*/215-PRT-*"]
+    # A push of text alone (AGENTS.md, section 4) changes nothing the site is built from.
+    paths-ignore: ["**/*.md", "issues-done/**", "issues-critica-done/**"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A build that started finishes; only the newest push waits behind it.
 concurrency:
   group: pages-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
