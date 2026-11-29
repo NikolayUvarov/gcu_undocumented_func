@@ -1121,7 +1121,12 @@ def normal_suite(vm):
         # the kernel left it for EL1, and init's system calls reached the kernel's vectors (the suite runs past them).
         el = 2 if "virtualization=on" in (getattr(vm.args, "machine", None) or "") else 1
         assert re.search(rf"MIND CORE KERNEL: BOARD [^\n]* ENTERED AT EL{el}\r*\n", vm.log), vm.log[-3000:]
+        # 100004-KRN-0301: the firmware's boot-services memory joins the frame pool, but each range of it the kernel still
+        # reads; under U-Boot the boot CPU's stack is in one. The memtest runs below write every frame, these among them.
+        taken = re.search(r"MIND CORE KERNEL: FRAMES: (\d+) MIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, (\d+) RANGES OF IT KEPT", vm.log)
+        assert taken and int(taken[1]) > 0 and (int(taken[2]) > 0 or not getattr(vm.args, "uboot", None)), vm.log[-3000:]
     else:
+        assert "BOOT-SERVICES MEMORY" not in vm.log, vm.log[-3000:]  # x86 keeps it (100004-KRN-0301)
         # 211-PRT-0003: the tick from the LAPIC timer, measured on the ACPI PM timer (QEMU's chipsets have one).
         tick = re.search(r"MIND CORE KERNEL: TICK: LAPIC TIMER, \d+ PER TICK, MEASURED ON THE ACPI PM TIMER; TSC \d+ MHZ; PIT (NOT )?COUNTING\n",
                          ANSI.sub("", vm.log).replace("\r", ""))
