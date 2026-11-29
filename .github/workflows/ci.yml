@@ -5,10 +5,19 @@ on:
   push:
     # main, claude/**, and track branches under any tool prefix: <tool>/<TRK>-<name>, <tool>/<NNN-TRK-MMMM>-<name> (TRACKS.md)
     branches: [main, "claude/**", "*/[A-Z][A-Z][A-Z]-*", "*/[0-9][0-9][0-9]-[A-Z][A-Z][A-Z]-[0-9][0-9][0-9][0-9]*"]
+    # A push of text alone needs no run (AGENTS.md, section 4); THIRD_PARTY.md and hwdocs/ go into images, so they are code.
+    paths-ignore: ["issues/**", "issues-done/**", "issues-human/**", "issues-critica/**", "issues-critica-done/**", "docs/**", "constitution/**",
+                   "AGENTS.md", "CONTRIBUTING.md", "TRACKS.md", "README.md", "ROADMAP.md", "ROADMAP_RU.md", "SECURITY.md", "CODE_OF_CONDUCT.md"]
   pull_request:
 
 permissions:
   contents: read
+
+# Runs do not pile up (000-KRN-0298): a newer push to a branch cancels its older run; on main a started run finishes and
+# only the newest push waits behind it. The landing gate on the maintainer's machines is the gate (AGENTS.md, section 4).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
