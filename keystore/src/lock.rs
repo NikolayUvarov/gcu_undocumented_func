@@ -143,7 +143,7 @@ impl Lock {
             (Some(file), false) => { let (mut opened, _) = self.open(&file, pid, WHAT, old)?; stored::wipe(&mut opened); true }
         };
         let (mut salt, mut nonce) = ([0u8; passlock::SALT], [0u8; passlock::NONCE]);
-        if !mind::random::fill(&mut salt) || !mind::random::fill(&mut nonce) { mind::println!("[KEYSTORE] REFUSED {} FOR PID {}: NO {}", WHAT, pid, mind::random::SOURCE); return Err(Error::NoKey); }
+        if !mind::random::fill(&mut salt) || !mind::random::fill(&mut nonce) { mind::println!("[KEYSTORE] REFUSED {} FOR PID {}: NO {}", WHAT, pid, mind::random::source()); return Err(Error::NoKey); }
         let params = Params::DEFAULT;
         let (sealed, ms) = derive(params, |memory| passlock::seal(new, &salt, &nonce, params, seed, memory))?;
         let sealed = sealed.map_err(|refused| { mind::println!("[KEYSTORE] REFUSED {} FOR PID {}: {:?}", WHAT, pid, refused); Error::NoKey })?;

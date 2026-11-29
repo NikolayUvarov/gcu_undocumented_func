@@ -15988,6 +15988,7 @@ def tls_suite(args, disk):
           f"which only the TLS service may ask; no {entropy}: no key and no connection", flush=True)
     device_key_check(args, with_entropy)
     passphrase_wait_check(args, with_entropy)
+    seed_check(args)
     tpm_check(args, with_entropy)
     recovery_key_check(args, with_entropy)
     # Before httpd_check, which removes the certificates' directory when it ends.
@@ -16668,6 +16669,60 @@ def passphrase_wait_check(args, cpu):
           "while the shell asks in place of its first prompt holding keystore's client badged for it in slot 44; a wrong one "
           "refused, the right one opens the key and init starts them, the store mounting its disk with the key keystore keeps and "
           "the object named at the first boot reading back (308-STO-0028); no passphrase on the serial line, in a log or the history", flush=True)
+
+
+def seed_check(args):
+    """100000-KRN-0279: a processor without the random number instruction (aarch64's cortex-a72, x86's qemu64) and the
+    loader's seed file, on a raw image booted three times. The loader renews MIND/RANDOM before it uses it and says so,
+    the kernel's generator is seeded from it, keystore makes its device key and tls is ready with SEED as its source; the
+    second boot renews it again. A seed file the loader cannot write (read-only) is not used: without another source,
+    nothing random works again. Evidence for QEMU alone (MC-12.1)."""
+    if not raw_tools():
+        print("SKIP: the seed check needs mkfs.fat, fsck.fat and mtools", flush=True)
+        return
+    cpu = "cortex-a72" if args.arch == "aarch64" else "qemu64"
+    with tempfile.TemporaryDirectory(prefix="smoke-seed-", dir=ROOT / IMAGE) as temp:
+        seed = os.urandom(32)
+        image, start, _ = raw_fat_image(Path(temp), extra={"MIND/RANDOM": seed})
+        part = f"{image}@@{start * 512}"
+
+        def held():
+            out = Path(temp) / "RANDOM.out"
+            subprocess.run(["mcopy", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
+            return out.read_bytes()
+
+        def boot(renewed):
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, rtc="utc", extra=["-cpu", cpu])
+            try:
+                log = vm.service_logs("keystore", "DEVICE KEY")
+                if renewed:
+                    line = re.search(r"BOOT: RANDOM SEED FROM ([^\n]*THE SEED FILE) \(RENEWED\)\r?\n", vm.log)
+                    assert line, vm.log[-4000:]
+                    require(vm.log, f"MIND CORE KERNEL: RANDOM: SEEDED FROM {line[1]}")
+                    require(log, "[KEYSTORE] DEVICE KEY READY: MIND ")
+                    require(vm.service_logs("tls", "[TLS] READY"), "RANDOM FROM SEED")
+                    return line[1]
+                require(vm.log, "BOOT: THE SEED FILE NOT RENEWED: NOT USED (")
+                return vm.log, log
+            finally:
+                vm.close()
+
+        sources = boot(True)
+        first = held()
+        assert len(first) == 32 and first != seed, (first, seed)
+        boot(True)
+        second = held()
+        assert len(second) == 32 and second not in (first, seed), (second, first)
+        # Read-only: the loader cannot renew it, so it is not used; with no other source the kernel says so.
+        subprocess.run(["mattrib", "+r", "-i", part, "::MIND/RANDOM"], env=MTOOLS_ENV, check=True, capture_output=True)
+        serial, keys = boot(False)
+        assert held() == second, "a file not renewed is left as it was"
+        if sources == "THE SEED FILE":
+            require(serial, "MIND CORE KERNEL: RANDOM: NO SEED FROM THE LOADER: SYSCALL_RANDOM REFUSES")
+            require(keys, f"[KEYSTORE] NO {'RNDR' if args.arch == 'aarch64' else 'RDRAND'}: NO DEVICE KEY")
+    print(f"PASS: the loader's seed file on {cpu} (no {'RNDR' if args.arch == 'aarch64' else 'RDRAND'}): renewed before each use "
+          f"and read back, the kernel's generator seeded from {sources}, the device key made and tls ready from SEED; "
+          "read-only, it is not used", flush=True)
 
 
 def device_key_check(args, cpu):

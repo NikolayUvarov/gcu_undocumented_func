@@ -35,7 +35,7 @@
 | Screen | none: this board's U-Boot has no video (`CONFIG_VIDEO` off), so the loader starts without a screen | U-Boot's sources (100004-MOB-0001) | not tested |
 | PMIC | the AXP313a on R_I2C (0x07081400): the system does not touch it (100004-MOB-0007) | the handoff; Linux's tree | not made |
 | Calendar time | none: the tree names the SoC's RTC (`allwinner,sun50i-h616-rtc`), and `rtc` drives a PL031 only | Linux's tree; the code | not made |
-| Entropy | no RNDR: no device key, no TLS (100000-KRN-0279) | the core | not tested |
+| Entropy | no RNDR. The kernel's generator from the loader's seed (100000-KRN-0279): the seed file `MIND/RANDOM`, which `scripts/build_and_write.sh` writes on each card from Windows' generator and the loader renews before each use; `EFI_RNG_PROTOCOL` or `rng-seed` if U-Boot gives them. A card read by someone else gives them the seed. No seed: no device key, no TLS | `seed_check` in QEMU (`cortex-a72`) | not run on the board |
 
 ## The bench's components
 

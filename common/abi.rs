@@ -81,11 +81,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // and 4 MiB before); a task's stack, screen, information, exit and heap windows lie above its image's (262-KRN-0292).
 // ABI 41 adds PLATFORM_MMIO_WITH_SHARERS: a node's pages lent whole, once, with the other nodes' registers in them, for
 // one USB block's EHCI, OHCI and PHY (100004-KRN-0303).
+// ABI 42 adds SYSCALL_RANDOM and FEATURE_SEEDED: 32 bytes of the kernel's generator, seeded from the loader's seed, for
+// a CPU without RDRAND or RNDR (100000-KRN-0279).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 41;
+pub const ABI_VERSION: u32 = 42;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -102,9 +104,10 @@ pub const ABI_VERSION: u32 = 41;
 // `clipboard` and last before the shell (213-KRN-0270), adds an image. Handoff 41: `sunxi_mmc`, the Allwinner SD slot's
 // driver, after `display` and last before the shell, started before vfs_server (100004-KRN-0299), adds another. Handoff 42:
 // `bcm_fmac`, the H5's Wi-Fi on MMC1's SDIO, after `sunxi_mmc` and last before the shell (100004-KRN-0306), adds another.
+// Handoff 43: `random_source` and `random_seed` last, the loader's seed for the kernel's generator (100000-KRN-0279).
 // Every handoff keeps ABI 10's record in front (the screen, acpi_rsdp, abi_version, boot_slot), so that a kernel that
 // refuses one still says why and, on a trial, restarts into the fallback (351-KRN-0167).
-pub const BOOT_HANDOFF_VERSION: u32 = 42;
+pub const BOOT_HANDOFF_VERSION: u32 = 43;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;
@@ -120,7 +123,10 @@ pub const BOOT_LAST_RUN_FAULTED: u32 = 4;
     pub link_present: u32, pub link_words: [u8; LINK_WORDS_MAX], pub boot_flags: u32,
     // The boot volume read whole into memory, for a system started from an El Torito entry (352-KRN-0268): its physical
     // address and bytes, 0 and 0 otherwise. The kernel lends it read-only through PLATFORM_BOOT_VOLUME and gives tasks 0.
-    pub live_volume: u64, pub live_volume_len: u64 }
+    pub live_volume: u64, pub live_volume_len: u64,
+    // The loader's seed (100000-KRN-0279): which sources gave it (seed.rs's FROM_*, 0: none) and its 32 bytes. The kernel
+    // takes it into its generator and wipes it; tasks get 0 and zeros.
+    pub random_source: u32, pub random_seed: [u8; 32] }
 impl BootInfo {
     pub fn image(&self, index: usize) -> Option<&ProgramImage> {
         if index < BOOT_PREFIX_IMAGES { self.programs.get(index) } else { self.extra_programs.get(index - BOOT_PREFIX_IMAGES) }
@@ -178,6 +184,7 @@ pub const FEATURE_ENTROPY: u64 = 1; // a hardware random number instruction (RDR
 pub const FEATURE_AVX: u64 = 2; // x86: AVX and AVX2 registers are saved per task (174-KRN-0037)
 pub const FEATURE_AVX512: u64 = 4; // x86: AVX-512's ZMM and opmask registers are saved per task
 pub const FEATURE_AMX: u64 = 8; // x86: AMX's tile configuration and tiles are saved per task
+pub const FEATURE_SEEDED: u64 = 16; // the kernel's generator has a seed: SYSCALL_RANDOM answers (100000-KRN-0279)
 #[derive(Clone, Copy)] #[repr(C)] pub struct SyscallMailbox { pub syscall_num: usize, pub arg1: usize, pub arg2: usize, pub result: usize, pub msg: [usize; 4], }
 impl SyscallMailbox { pub const EMPTY: Self = Self { syscall_num: 0, arg1: 0, arg2: 0, result: 0, msg: [0; 4] }; }
 
@@ -815,6 +822,9 @@ pub const TEXT_NOWAIT: usize = 1;
 // with SPAWN_WORKERS may (else ERR_RIGHTS); at most one live worker per online CPU, each counted in the caller's task
 // quota (ERR_LIMIT). Its image, stack and memory are charged to the caller; it ends when the caller ends.
 pub const SYSCALL_WORKER_START: usize = 64;
+// RANDOM (100000-KRN-0279): msg[0..4] = 32 bytes of the kernel's generator, result = 32; ERR_NOT_FOUND while it has no
+// seed (FEATURE_SEEDED clear). Any task may call it; libmind::random takes it where the CPU has no RDRAND or RNDR.
+pub const SYSCALL_RANDOM: usize = 65;
 // A worker's info page holds at WORKER_OFFSET its index (1, 2, ...; 0 in a task that is no worker), then its argument
 // word, a u64 each.
 pub const WORKER_OFFSET: usize = 3584;
