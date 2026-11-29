@@ -131,7 +131,7 @@
    - `ehci::Ehci::init` refuses a region above 4 GiB and says why (the host test shows it).
    - Where the kernel's arena lies decides whether this is met.
 5. **Clocks, resets, the PHY and VBUS.** Whether U-Boot leaves them on is not known:
-   - if it boots from the SD card it may never start USB;
+   - the cards' U-Boot starts USB: both boards' preboot ends in their own `usb start` (100004-MOB-0014);
    - its driver model may remove the USB devices at ExitBootServices, and with them their clocks and resets (as U-Boot's generic EHCI and OHCI drivers are understood to do; to be read on the board).
 
    **The first step on a board:** read the CCU's bus gates and resets of the controllers and the PHY after boot.
