@@ -52,7 +52,10 @@ From WSL on the maintainer's machine, as for a USB stick ([docs/write-disk.md](.
 1. **Open the terminal** on the adapter's port at 115200 8N1, no flow control, with its log to a file:
    - PuTTY: Session → Serial, Logging → "All session output";
    - Linux: `picocom -b 115200 --logfile console.txt /dev/serial/by-id/usb-…`.
-2. **Insert the card, then power the board on.**
+2. **Insert the card, then power the board on.** On the Orange Pi Zero 3, the green status LED lights as soon as the
+   card's U-Boot runs (its preboot `gpio set PC13`, 100004-MOB-0014): the sign, with no console at hand, that the board
+   took the card's firmware. It stays lit into MIND Core; the red LED is the power's. Neither U-Boot nor MIND Core
+   drives the H618's HDMI, so the screen stays dark.
 3. **Watch the lines come,** in this order (section 7 has them with what each shows):
    - U-Boot's SPL, then U-Boot's banner `U-Boot 2026.10 …` and its countdown, `Autoboot in 2 s: type stop for the U-Boot prompt`. Do not type: it boots on;
    - our loader's lines, `BOOT: …`, and `… IMAGES CHECKED`;
