@@ -38,10 +38,12 @@ script = "scripts/board_uboot.sh"
 sources = ["u-boot", "tf-a"]
 u-boot-defconfig = "orangepi_zero_plus2_defconfig"
 tf-a-platform = "sun50i_a64"  # TF-A has one platform for the A64 and the H5
+status-led = "PA17"  # the red status LED (sun50i-h5-orangepi-zero-plus2.dts, active high), lit by U-Boot at its start (100004-MOB-0014)
+power-led = "PL10"  # the green power LED (same file, on r_pio, `default-state = "on"`), lit by U-Boot with it
 file = "u-boot-sunxi-with-spl.bin"  # the SPL, BL31 and U-Boot, in U-Boot's sunxi image format
 header = "eGON.BT0"  # the SPL's header, at byte 4 (U-Boot's include/sunxi_image.h)
 header-offset = 4
-sha256 = "eca0f636f497cd524bc1f6d1863517da700b8d5d598e9ea73124b702414f4c54"  # 761269 bytes, the same in two builds
+sha256 = "4563e7cd4016b5a59460c6314aea2ed0aceccee96bea16c75688f94ee6c0dfcd"  # 761269 bytes, the same in two builds, with the LEDs' preboot before its own (100004-MOB-0014)
 built-with = "Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0"
 
 [board.orangepi-zero-plus2.card]
@@ -74,7 +76,7 @@ power-led = "PC12"  # the red power LED (same file, `default-state = "on"`), lit
 file = "u-boot-sunxi-with-spl.bin"
 header = "eGON.BT0"
 header-offset = 4
-sha256 = "c8d8a44419939a3bfde4f2256d7543b3c33a2acb1ae7fb3f8b60f565f743971b"  # 820057 bytes, the same in two builds, with the LEDs' preboot (100004-MOB-0014)
+sha256 = "4f31024e91f7d0e431f9c5904e775da7c4555ab2818c33717544d776ec179305"  # 820057 bytes, the same in two builds, with the LEDs' preboot before its own (100004-MOB-0014)
 built-with = "Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0"
 
 [board.orangepi-zero3.card]

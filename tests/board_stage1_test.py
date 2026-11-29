@@ -247,7 +247,7 @@ class Live(unittest.TestCase):
                 start = int(query["from"])
                 data = bytes(ring[start:start + 4096])
                 return 200, {"from": start, "next": start + len(data), "gap": 0, "data": base64.b64encode(data).decode(),
-                             "pieces": [{"offset": start, "time_ms": int(time.time() * 1000)}] if data else [], "mode": "console"}
+                             "pieces": [{"offset": start, "time_ms": int(time.monotonic() * 1000)}] if data else [], "mode": "console"}
             if method == "POST" and path == "/api/v1/console/input" and body.get("agent_id") == "mind_board":
                 written = not seqs or body["seq"] > seqs[-1]
                 if written:
@@ -267,7 +267,7 @@ class Live(unittest.TestCase):
 
         def add(text):
             offset = sum(len(c["raw"]) for c in chunks)
-            chunks.append({"offset": offset, "time_ms": int(time.time() * 1000), "raw": text.encode()})
+            chunks.append({"offset": offset, "time_ms": int(time.monotonic() * 1000), "raw": text.encode()})
         add(board.boot)
 
         def handler(method, path, query, body, headers):
