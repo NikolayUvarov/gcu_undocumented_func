@@ -20361,11 +20361,13 @@ def dma_uncached_check(args, disk, machine):
         vm = VM(ns, disk.relative_to(ROOT).as_posix(), extra=["-dtb", str(patched)])
         try:
             require(vm.log, "MIND CORE KERNEL: DMA: NOT COHERENT (NO dma-coherent IN THE TREE): DMA REGIONS MAPPED UNCACHED")
-            require(vm.command("write data/dma.txt uncached"), "WROTE 9 BYTES")
-            require(vm.command("cat data/dma.txt"), "uncached")
+            # The kernel read from the boot volume through virtio_blk's uncached DMA region, hashed as on the host.
+            want = hashlib.sha256((disk / "kernel.elf").read_bytes()).hexdigest()
+            vm.send("sha256 kernel.elf\n")
+            require(vm.expect("MIND> ", timeout=60, after="sha256 kernel.elf\n"), want)
             require(vm.command("list"), "clock")
-            print("PASS: DMA not coherent (100004-KRN-0304): a tree with no dma-coherent, DMA regions mapped uncached, the boot volume "
-                  "written and read back through them", flush=True)
+            print("PASS: DMA not coherent (100004-KRN-0304): a tree with no dma-coherent, DMA regions mapped uncached, the kernel's "
+                  "file read back through them as the host hashes it", flush=True)
         finally:
             vm.close()
 
