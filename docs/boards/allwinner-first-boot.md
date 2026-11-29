@@ -57,7 +57,10 @@ From WSL on the maintainer's machine, as for a USB stick ([docs/write-disk.md](.
    console at hand, that the board took the card's firmware. Once MIND Core's kernel runs, the status LED blinks once a second with its tick (100004-PRT-0019): an LED that stays lit or dark means the tick stopped. Neither U-Boot nor MIND Core
    drives the H618's HDMI, so the screen stays dark.
    On the Orange Pi Zero Plus 2 (H5) the colours are the other way round: the green LED is the power's (`PL10`) and the
-   red one the status (`PA17`), and U-Boot lights both the same way.
+   red one the status (`PA17`), and U-Boot lights both the same way. Its preboot then sets `PA9` high, the Wi-Fi
+   module's WL_REG_ON (the tree's `wifi_pwrseq`, 100004-MOB-0017), so the AP6212 is powered before MIND Core starts its
+   driver: `gpio set PL10; gpio set PA17; gpio set PA9; usb start`. Its console line should be
+   `gpio: pin PA9 (gpio 9) value is 1`, as the LEDs' are (not seen on the board yet); no LED shows the module powered.
 3. **Watch the lines come,** in this order (section 7 has them with what each shows):
    - U-Boot's SPL, then U-Boot's banner `U-Boot 2026.10 …` and its countdown, `Autoboot in 2 s: type stop for the U-Boot prompt`. Do not type: it boots on;
    - our loader's lines, `BOOT: …`, and `… IMAGES CHECKED`;
