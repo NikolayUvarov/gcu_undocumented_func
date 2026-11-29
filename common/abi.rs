@@ -413,6 +413,8 @@ pub const SLOT_WINDOWS: usize = 21;
 pub const SLOT_WINDOW_MANAGER: usize = 22;
 // In an application: its client of the window broker (8 is the input privilege only in the shell).
 pub const SLOT_WINDOW: usize = 8;
+// In bt_hci and usb_hid: a vfs_server client confined to data/input/, read-only, for the trackpad's settings (700-KRN-0300).
+pub const SLOT_INPUT_SETTINGS: usize = 8;
 // In an application: where what it prints goes besides the kernel's log (issue 162) — an endpoint of the program that
 // started it (`console`), which shows it; mind::process::log sends it there, 15 bytes a message (9 is the serial port
 // only in the shell).

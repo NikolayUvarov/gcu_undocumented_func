@@ -19,8 +19,9 @@ pub const BEFORE: [(&str, &str); 21] = [("wlan", "bcm_wifi"), ("wlan", "rtw88_wi
 // Images that start elsewhere than their place in BOOT_SERVICES, each right after the one named: the block store's
 // secrets client is keystore's (308-KRN-0183), and nothing before keystore needs the store; timed's NTS-KE client is
 // tls's (111-NET-0075), and nothing needs timed; sunxi_mmc, placed last so that no index the gateway's lists hold moves,
-// serves a disk vfs_server mounts (100004-KRN-0299).
-pub const MOVED: [(&str, &str); 3] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme")];
+// serves a disk vfs_server mounts (100004-KRN-0299); usb_hid reads its settings through vfs_server (700-KRN-0300), and
+// nothing before vfs_server takes keys.
+pub const MOVED: [(&str, &str); 4] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server")];
 
 // The images in init's start order: BOOT_SERVICES' order from 1, each of MOVED put just after the one it follows.
 pub fn start_images(images: &'static [&'static str]) -> impl Iterator<Item = usize> {
