@@ -100,3 +100,9 @@ The idle check failed once more, on acc-2 this time: "x86: AVX state, one CPU" a
 - On acc-2, "x86: padded vector area" passed the same check a minute before it.
 
 It is again a one-CPU group inside a gate, as in rounds 130 and 134. It is the first time on acc-2.
+
+**Alone on 2026-11-29** (`main` 712ba7a1be, other lanes busy with groups of their own):
+- "x86: AVX state, one CPU" ten times on acc-2, where round 187 failed it: 10 of 10 passed, 57 s to 58 s.
+- "x86: one CPU" six times on acc-1: 6 of 6 passed, 209 s to 212 s.
+
+It fails only inside a gate, as before.
