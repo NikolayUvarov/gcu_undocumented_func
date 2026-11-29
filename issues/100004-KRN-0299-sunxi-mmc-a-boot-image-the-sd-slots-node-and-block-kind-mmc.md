@@ -1,6 +1,6 @@
 # 100004-KRN-0299 — `sunxi_mmc`: a boot image, the SD slot's node granted, and `BLOCK_KIND_MMC`
 
-**Type:** ABI, `init`, `vfs_server` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md) · **Constitution:** MC-3.12, MC-12.1, MC-12.3, MC-12.4
+**Type:** ABI, `init`, `vfs_server` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-29: in `fast-test`; the groups passed; landing in round 189) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md) · **Constitution:** MC-3.12, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -40,9 +40,16 @@ This branch merges MOB's, so the image set is whole: the bootloader reads every 
 
 ## Acceptance criteria
 
-- [ ] Both architectures build; `boot_abi_host` and `services_host` pass.
-- [ ] **QEMU, x86 and aarch64:** the normal suite passes, with `[INIT] sunxi_mmc NOT STARTED: NO DEVICE`.
+- [x] Both architectures build; `boot_abi_host` and `services_host` pass (this container, 2026-11-29; and "host tests" on x32, 2640 s).
+- [x] **QEMU, x86 and aarch64:** the normal suite passes, with `[INIT] sunxi_mmc NOT STARTED: NO DEVICE` (2026-11-29, 9f65a7991e: "x86: boot, display, shell, memory, clock" on i9, "aarch64: boot and fault containment" on acc-2, whose log shows `PLATFORM NODES: 2; … TPM -1, MMC -1`).
 - [ ] **The groups the handoff touches pass on the maintainer's machines,** and the change reaches `main` through the landing queue.
+  - Passed on 2026-11-29 (9f65a7991e, `main` 1c88038880 merged), through Effector:
+    - i9: "x86: files and block writes";
+    - acc-1: "x86: services, storage, audio" and "x86: an update from the previous release";
+    - acc-2: "aarch64: the board from a device tree, under U-Boot";
+    - x32-2: "aarch64: files and the block store" and "aarch64: an update from the previous release";
+    - PCU: "aarch64: programs, shell and four CPUs".
+  - Landing: round 189.
 - [ ] **On the Orange Pi Zero 3,** MOB's run (a card built from this branch with `--link-dev`; MOB's part):
   - the boot log shows `MMC` on the `PLATFORM NODES` line;
   - `sunxi_mmc` starts and names the card;
