@@ -42,7 +42,7 @@
 - **Tested** in this container, QEMU x86_64, TCG, 4 CPUs:
   - `tests/improve_host.rs`, 8 tests (4 of the window); `tests/wm_host.rs`, 53;
   - **the QEMU `hub` suite**, its part with `wm`: Ctrl+Alt+F5, `improve window` typed in the shell's window opened a window of its own (`"improve" AT 80,1`), listing `Fan noise  [your check]`; Enter opened it with `1 works  2 partly  3 does not work` on the keys row; `r` and a line sent a comment, which the hub's admin read back; Esc back to the list, Esc again and its window went. The rest of the suite passed after it.
-  - Not run: a question, a proposal or a verdict answered from the window in QEMU (the host tests cover their keys and what each sends); `wm` started by `improve` on aarch64.
+  - Not run: a question, a proposal or a verdict answered from the window in QEMU (the host tests cover their keys and what each sends); `improve window` on aarch64.
 - **Left:** a click on the mark that opens the window at once, through a call of `shell.wit` for the window manager the shell started.
 
 ## Related
