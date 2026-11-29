@@ -5,7 +5,7 @@
 #[path = "../common/fdt.rs"]
 mod fdt;
 
-use fdt::{board, console, cpus, reserved, Conduit, Tree, Uart, UartKind};
+use fdt::{board, console, cpus, reserved, Conduit, Led, Tree, Uart, UartKind};
 
 // QEMU 8.2's `virt,acpi=off,gic-version=2,highmem=off` with four Cortex-A53 and 2 GiB, as U-Boot 2025.10 (Ubuntu's
 // u-boot-qemu) hands it to the loader through the UEFI configuration table.
@@ -38,6 +38,18 @@ fn qemus_gicv2_tree_through_u_boot() {
     assert_eq!(mpidrs(&tree), (vec![0, 1, 2, 3], 0));
     assert_eq!(tree.at_path(b"/memory@40000000").unwrap().first_reg(), Some((0x4000_0000, 0x8000_0000)));
     assert_eq!(tree.at_path(b"/chosen").unwrap().string("u-boot,version"), Some(&b"2025.10-0ubuntu0.24.04.4"[..]));
+}
+
+#[test]
+fn the_status_led_of_each_board_on_the_bench() {
+    // 100004-PRT-0019: the Zero 3's green LED by its `function`, PC13, its port at 0x24 bytes a port from the controller;
+    // the Zero Plus2's red one by its older `label`, PA17; none on the PinePhone (indicators only) or QEMU's virt.
+    let led = |blob| board(&Tree::open(blob).unwrap()).status_led;
+    assert_eq!(led(ZERO3), Some(Led { port: 0x0300_B000 + 2 * 0x24, pin: 13 }));
+    assert_eq!(led(ZERO_PLUS2), Some(Led { port: 0x01C2_0800, pin: 17 }));
+    assert_eq!(led(PINEPHONE), None);
+    assert_eq!(led(VIRT_V2), None);
+    assert_eq!(led(VIRT_V3), None);
 }
 
 #[test]
