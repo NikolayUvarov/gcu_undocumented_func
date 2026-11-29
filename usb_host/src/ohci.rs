@@ -66,9 +66,10 @@ const QUARANTINE: u16 = 2;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind { Control, Bulk, Interrupt }
 
-// An armed interrupt IN endpoint: RING TDs queued on its ED, the oldest at `next`, slot k always with buffer k; the
-// queue holds QUEUE reports of `stride` bytes, on the heap, as on EHCI.
-struct Interrupt { ed: usize, tds: [usize; RING], next: usize, length: u32, buffer: usize, stride: usize, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, reported: bool }
+// An armed interrupt IN endpoint, or a bulk IN one polled the same way (usb.wit 1.3, a USB-serial converter's): RING TDs
+// queued on its ED, the oldest at `next`, slot k always with buffer k; the queue holds QUEUE reports of `stride` bytes,
+// on the heap, as on EHCI. `lossless` (bulk): a full queue leaves retired TDs uncollected, so the device is NAKed.
+struct Interrupt { ed: usize, tds: [usize; RING], next: usize, length: u32, buffer: usize, stride: usize, queue: Vec<u8>, lengths: [u16; QUEUE], head: usize, count: usize, failed: bool, reported: bool, lossless: bool }
 
 // A condition code (4.3.3) as xHCI names the error (main.rs's codes): stall 6, babble 3, a buffer's over- or underrun
 // 2, a short packet without rounding 13, any other transmission error 4.
@@ -329,8 +330,11 @@ impl Ohci {
         Ok(moved)
     }
 
-    /// Starts polling interrupt IN ED `ed`: RING TDs of up to `packet` bytes each, or of `longest` bytes for reports of
-    /// several packets that end with a short one.
+    // Tells the controller a bulk ED has new TDs (CLF's counterpart for the bulk list); the periodic list needs nothing.
+    fn filled(&self, ed: usize) { if self.kinds[ed] == Kind::Bulk { self.set(COMMAND, BLF); } }
+
+    /// Starts polling interrupt IN ED `ed`, or a bulk IN one: RING TDs of up to `packet` bytes each, or of `longest`
+    /// bytes for reports of several packets that end with a short one.
     pub fn arm(&mut self, ed: usize, packet: u16, longest: Option<u16>) -> bool {
         let Some(slot) = self.interrupts.iter().position(Option::is_none) else { return false };
         let long = longest.filter(|&l| l > packet);
@@ -357,7 +361,9 @@ impl Ohci {
                 }
             }
         }
-        self.interrupts[slot] = Some(Interrupt { ed, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, reported: false });
+        let lossless = self.kinds[ed] == Kind::Bulk;
+        self.interrupts[slot] = Some(Interrupt { ed, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, reported: false, lossless });
+        self.filled(ed);
         true
     }
     pub fn armed(&self, ed: usize) -> Option<usize> { self.interrupts.iter().position(|e| e.as_ref().is_some_and(|e| e.ed == ed)) }
@@ -374,7 +380,7 @@ impl Ohci {
         for slot in 0..MAX_INTERRUPTS {
             loop {
                 let Some(e) = self.interrupts[slot].as_ref() else { break };
-                if e.failed { break; }
+                if e.failed || e.lossless && e.count == QUEUE { break; }
                 let (ed, td, length, buffer) = (e.ed, e.tds[e.next], e.length, e.buffer + e.next * e.stride);
                 if self.retired(ed, &[td]) == 0 { break; }
                 barrier();
@@ -390,6 +396,7 @@ impl Ohci {
                 report[..got].copy_from_slice(self.dma.bytes(self.from + buffer, got));
                 self.td_free(td);
                 let again = self.queue(ed, &[(PID_IN | ROUNDING, buffer, length as usize)]);
+                self.filled(ed);
                 let e = self.interrupts[slot].as_mut().unwrap();
                 if !e.reported { e.reported = true; mind::println!("[USB] OHCI ENDPOINT DESCRIPTOR {}: FIRST REPORT ({} BYTES)", e.ed, got); }
                 let at = (e.head + e.count) % QUEUE;
@@ -615,9 +622,11 @@ impl Bus {
             mind::println!("[USB] OHCI {} DEVICE {} INTERFACE {}: CLASS {:02X}:{:02X}:{:02X}, {} ENDPOINTS {:02X?}", self.name, device.address, i.info.number, i.info.class, i.info.subclass, i.info.protocol, i.info.count,
                 i.info.endpoints().iter().map(|e| (e.address, e.attributes, e.packet, e.interval)).collect::<Vec<_>>());
         }
-        // EDs for the endpoints of the interfaces a class driver serves; a hub's ports are polled instead.
+        // EDs for the endpoints of the interfaces a class driver serves, a USB-serial converter's and a Bluetooth
+        // controller's among them, as on xHCI; a hub's ports are polled instead.
         let mut pipes = [(0u8, 0usize); MAX_PIPES]; let mut pipe_count = 0;
-        for iface in interfaces[..count].iter().filter(|i| SERVED.contains(&i.info.class)) {
+        let wanted = |info: &Interface| SERVED.contains(&info.class) || mind::usb::claims(mind::usb::BADGE_SERIAL, info) || mind::usb::is_bluetooth(info);
+        for iface in interfaces[..count].iter().filter(|i| wanted(&i.info)) {
             for endpoint in iface.info.endpoints() {
                 if !(endpoint.is_bulk() || endpoint.is_interrupt()) || pipe_count == MAX_PIPES { continue; }
                 let kind = if endpoint.is_bulk() { Kind::Bulk } else { Kind::Interrupt };

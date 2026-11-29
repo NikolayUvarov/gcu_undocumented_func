@@ -11495,7 +11495,7 @@ def ohci_suite(args):
     """100004-DRV-0067, the OHCI each Allwinner board's EHCI has as its companion: on QEMU's pci-ohci on its own, a
     full-speed keyboard types and takes its lights, and a full-speed stick (a model disk from scripts/fat32.py) is mounted
     by vfs_server as models: from USB and its files read back with the host's SHA-256 (many bulk transfers, the toggles
-    carried by the ED); then pci-ohci as usb-ehci's companion (masterbus), where EHCI hands a full-speed keyboard to it
+    carried by the ED); then pci-ohci as ich9-usb-ehci1's companion (masterbus), where EHCI hands a full-speed keyboard to it
     by its port's owner bit, as on the boards, and the keyboard types there. On x86 (pc) and on aarch64 (virt), the
     controllers on PCI; it needs init's grant of a PCI OHCI in mind::usb::OHCI's slots, which KRN is asked for (not in a
     CI group until then). QEMU's devices, not a board's (MC-12.1)."""
@@ -11542,7 +11542,8 @@ def ohci_suite(args):
                 require(hashes, f"{hashlib.sha256(data).hexdigest()}  models:{path}")
         finally:
             vm.close()
-    companion = ["-device", "usb-ehci,id=ehci", "-device", "pci-ohci,id=ohci,masterbus=ehci.0,firstport=0,num-ports=6",
+    # QEMU's usb-ehci takes no companions; ich9-usb-ehci1 does, here one OHCI of all six ports.
+    companion = ["-device", "ich9-usb-ehci1,id=ehci", "-device", "pci-ohci,id=ohci,masterbus=ehci.0,firstport=0,num-ports=6",
                  "-device", "usb-kbd,bus=ehci.0,port=1,usb_version=1"]
     vm = VM(pc, IMAGE, extra=companion, virtio_input=False)
     try:
@@ -11554,7 +11555,7 @@ def ohci_suite(args):
     finally:
         vm.close()
     print("PASS: OHCI: on pci-ohci a full-speed keyboard types and takes its lights and a full-speed stick reads back as on the "
-          f"host ({len(files)} files); as usb-ehci's companion, a full-speed keyboard EHCI hands over types there", flush=True)
+          f"host ({len(files)} files); as ich9-usb-ehci1's companion, a full-speed keyboard EHCI hands over types there", flush=True)
 
 
 def hda_suite(args):

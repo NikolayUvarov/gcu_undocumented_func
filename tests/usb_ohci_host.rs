@@ -158,6 +158,8 @@ impl Device {
     fn keyboard(speed: Speed) -> Self { Self::new(speed, 8, 0x046D, 0xC534, [3, 1, 1], &[(0x81, 3, 8, 8)]) }
     fn mouse() -> Self { Self::new(Speed::Low, 8, 0x046D, 0xC077, [3, 1, 2], &[(0x81, 3, 8, 10)]) }
     fn stick() -> Self { Self::new(Speed::Full, 64, 0x0781, 0x5567, [8, 6, 0x50], &[(0x81, 2, 64, 0), (0x02, 2, 64, 0)]) }
+    // A WCH CH340 USB-serial converter, as usb_serial claims it: bulk IN and OUT of 32 bytes, an interrupt IN.
+    fn converter() -> Self { Self::new(Speed::Full, 8, 0x1A86, 0x7523, [0xFF, 1, 2], &[(0x82, 2, 32, 0), (0x02, 2, 32, 0), (0x81, 3, 8, 1)]) }
 
     fn bus_reset(&mut self) { self.address = 0; self.configured = 0; self.control = None; self.toggles.clear(); self.stalled.clear(); self.resets += 1; }
     fn toggle(&mut self, endpoint: u8) -> bool { *self.toggles.entry(endpoint).or_insert(false) }
@@ -835,4 +837,33 @@ fn a_controller_it_cannot_drive_is_refused() {
     let (model, dma) = Model::new(1, false, BASE, REGION);
     MODEL.with(|m| *m.borrow_mut() = Some(model));
     assert_eq!(ohci::Ohci::init(dev::Mmio, AT + 0x100, dma, FROM).err(), Some("NO OHCI 1.0 THERE (ITS REVISION REGISTER)"));
+}
+
+#[test]
+fn a_converters_bulk_in_is_polled_and_loses_nothing() {
+    // usb.wit 1.3: usb_serial polls a converter's bulk IN endpoint as reports, its bytes in order and none dropped: a
+    // full queue leaves the retired TDs uncollected and the device NAKed until the client takes what came.
+    let mut bus = bus_with(1, Device::converter());
+    assert!(said("[USB] OHCI 0 1A86:7523 ADDRESS 1 (FULL SPEED)"), "{:#?}", logged());
+    let index = index_of(&bus, 1);
+    let ed = bus.pipe_of(index, 0x82).expect("an ED for the converter's bulk IN endpoint");
+    assert!(bus.hc.arm(ed, 32, None));
+    let armed = bus.hc.armed(ed).unwrap();
+    let text: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+    on_port(1, |d| d.bulk_in.extend(text.iter().copied()));
+    run(50); bus.hc.pump(); run(50); bus.hc.pump();
+    assert!(on_port(1, |d| d.bulk_in.len()) > 0, "the device was NAKed while nothing was collected");
+    let mut got = Vec::new();
+    for _ in 0..200 {
+        let _ = bus.hc.take_reports(armed, |r| got.extend_from_slice(r));
+        if got.len() == text.len() { break; }
+        run(2); bus.hc.pump();
+    }
+    assert_eq!(got, text);
+    // Its bulk OUT endpoint beside it.
+    let out = bus.pipe_of(index, 0x02).unwrap();
+    bus.hc.data(5).copy_from_slice(b"hello");
+    assert_eq!(bus.hc.bulk(out, false, 5), Ok(5));
+    assert_eq!(on_port(1, |d| d.bulk_out.clone()), b"hello".to_vec());
+    nothing_wrong();
 }

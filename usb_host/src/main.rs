@@ -1050,6 +1050,7 @@ impl Host {
         let (offset, length) = (offset as usize, length as usize);
         if length == 0 || length > BULK_MAX || offset.checked_add(length).is_none_or(|end| end > buffer.len()) { return Err(Error::Invalid); }
         let ed = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
+        if bus.hc.armed(ed).is_some() { return Err(Error::Invalid); } // `reports` polls it
         if !endpoint.is_in() { bus.hc.data(length).copy_from_slice(&buffer[offset..offset + length]); }
         match bus.hc.bulk(ed, endpoint.is_in(), length) {
             Ok(got) => { if endpoint.is_in() { buffer[offset..offset + got].copy_from_slice(bus.hc.data(got)); } Ok(got as u32) }
@@ -1063,7 +1064,9 @@ impl Host {
     fn ohci_reports(&mut self, o: usize, badge: u16, index: usize, iface: usize, address: u8, longest: Option<u16>) -> Result<u16> {
         let Host { ohci, buffers, .. } = self;
         let bus = ohci[o].as_mut().ok_or(Error::NotFound)?;
-        let endpoint = bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info.endpoints().iter().copied().find(|e| e.address == address && e.is_interrupt() && e.is_in()).ok_or(Error::Invalid)?;
+        // An interrupt IN endpoint, or a full-speed bulk IN one polled a packet at a time (usb.wit 1.3).
+        let endpoint = bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info.endpoints().iter().copied()
+            .find(|e| e.address == address && e.is_in() && (e.is_interrupt() || e.is_bulk() && e.packet <= 64)).ok_or(Error::Invalid)?;
         let ed = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
         let wanted = longest.filter(|&l| l > endpoint.packet);
         let armed = match bus.hc.armed(ed) {
