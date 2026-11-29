@@ -28,7 +28,7 @@ pub fn early() {}
 /// Arms the watchdog the device tree names and starts its status LED; the boot lines name them, or say there is none.
 pub fn start() {
     let (port, pin) = (super::board::get(&super::board::STATUS_LED), super::board::get(&super::board::STATUS_PIN));
-    if port == 0 { crate::serial_print("MIND CORE KERNEL: STATUS LED: NONE (THE DEVICE TREE NAMES NONE THIS KERNEL BLINKS)\n"); } else {
+    if port == 0 { crate::serial_print("MIND CORE KERNEL: STATUS LED: NONE THIS KERNEL BLINKS\n"); } else {
         let mut pins = Mapped(port);
         let (config, shift) = (pin / 8 * 4, pin % 8 * 4); // four bits a pin, 1: an output
         let value = pins.read(config) & !(7 << shift) | 1 << shift;
