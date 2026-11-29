@@ -3,11 +3,11 @@
 
 // The UEFI bootloader passes the kernel only system service images; the loader service reads applications from disk.
 // The kernel starts only image 0 (`init`); init decides which of the others to start and what each one receives.
-pub const BOOT_IMAGES: usize = 55;
+pub const BOOT_IMAGES: usize = 56;
 // ABI 10's image array stays in the fixed prefix; later images are appended after all ABI 10 fields.
 pub const BOOT_PREFIX_IMAGES: usize = 36;
-pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "shell"];
-pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "shell.elf"];
+pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "shell"];
+pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "shell.elf"];
 // Further instances of a boot image, one per device (issue 105): `<image>#<n>` runs image `<image>` for its n-th device.
 // init starts each right after the image's first instance; netstack holds the network card drivers in slots 2 and 3.
 pub const SERVICE_INSTANCES: [&str; 7] = ["virtio_net#1", "ramdisk#1", "virtio_blk#1", "virtio_blk#2", "rtl8168#1", "ramdisk#2", "nvme#1"]; // ramdisk#1: the block store's disk without one of its own (300-KRN-0001); virtio_blk#1, #2: the second and third VirtIO disks (300-KRN-0025, 251-KRN-0031: boot, models and store on aarch64); rtl8168#1: the DEXP's second wired port (211-KRN-0187); ramdisk#2: the boot volume in memory, on a live boot (352-KRN-0268); nvme#1: the second NVMe controller, read-only (213-KRN-0282, for 213-DRV-0060)
@@ -83,11 +83,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // one USB block's EHCI, OHCI and PHY (100004-KRN-0303).
 // ABI 42 adds SYSCALL_RANDOM and FEATURE_SEEDED: 32 bytes of the kernel's generator, seeded from the loader's seed, for
 // a CPU without RDRAND or RNDR (100000-KRN-0279).
+// ABI 43 adds PLATFORM_DEVICE_TREE and SYSCALL_NODE_UPDATE: the tree's properties and the clocks, resets and pins of nodes
+// no driver holds, for init (100004-KRN-0305).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 42;
+pub const ABI_VERSION: u32 = 43;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -105,9 +107,10 @@ pub const ABI_VERSION: u32 = 42;
 // driver, after `display` and last before the shell, started before vfs_server (100004-KRN-0299), adds another. Handoff 42:
 // `bcm_fmac`, the H5's Wi-Fi on MMC1's SDIO, after `sunxi_mmc` and last before the shell (100004-KRN-0306), adds another.
 // Handoff 43: `random_source` and `random_seed` last, the loader's seed for the kernel's generator (100000-KRN-0279).
+// Handoff 44: `sun8i_emac`, the Zero 3's Ethernet, after `bcm_fmac` and last before the shell (100004-KRN-0305), adds an image.
 // Every handoff keeps ABI 10's record in front (the screen, acpi_rsdp, abi_version, boot_slot), so that a kernel that
 // refuses one still says why and, on a trial, restarts into the fallback (351-KRN-0167).
-pub const BOOT_HANDOFF_VERSION: u32 = 43;
+pub const BOOT_HANDOFF_VERSION: u32 = 44;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;
@@ -622,6 +625,9 @@ pub const PLATFORM_BOOT_VOLUME: usize = 18;
 // As PLATFORM_MMIO, but pages other nodes' registers share are lent too, whole and once: ERR_BUSY after (ABI 41,
 // 100004-KRN-0303). init asks so only where every sharer is the same USB block's.
 pub const PLATFORM_MMIO_WITH_SHARERS: usize = 19;
+// A read-only copy of the flattened device tree the firmware handed over, ERR_NOT_FOUND without one (ABI 43,
+// 100004-KRN-0305): what a node's properties say beyond its registers and lines (a PHY's address, delays, a MAC address).
+pub const PLATFORM_DEVICE_TREE: usize = 20;
 // The platform's devices outside PCI (100000-KRN-0171): the device tree's enabled nodes that have registers on the CPU's
 // bus (not the memory, the interrupt controller and the PCI host the kernel drives), or on a board without a tree the
 // same records the kernel makes from the ACPI tables (its UART, PL031, pin controllers and TPM).
@@ -825,6 +831,10 @@ pub const SYSCALL_WORKER_START: usize = 64;
 // RANDOM (100000-KRN-0279): msg[0..4] = 32 bytes of the kernel's generator, result = 32; ERR_NOT_FOUND while it has no
 // seed (FEATURE_SEEDED clear). Any task may call it; libmind::random takes it where the CPU has no RDRAND or RNDR.
 pub const SYSCALL_RANDOM: usize = 65;
+// NODE_UPDATE (platform privilege; 100004-KRN-0305): arg1 = node index, arg2 = byte offset in its first range (4-aligned),
+// msg[0] = mask, msg[1] = value -> the register read back after its mask bits were set to the value's. ERR_RIGHTS in a
+// range lent to a driver, over RAM or the kernel's own registers; each write is logged. init's clocks, resets and pins.
+pub const SYSCALL_NODE_UPDATE: usize = 66;
 // A worker's info page holds at WORKER_OFFSET its index (1, 2, ...; 0 in a task that is no worker), then its argument
 // word, a u64 each.
 pub const WORKER_OFFSET: usize = 3584;

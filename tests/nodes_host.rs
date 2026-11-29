@@ -9,6 +9,8 @@ mod abi;
 mod fdt;
 #[path = "../common/nodes.rs"]
 mod nodes;
+#[path = "../common/emac_setup.rs"]
+mod emac_setup;
 
 use abi::{PlatformNode, NODE_CONSOLE, NODE_MORE, NODE_REGS, PLATFORM_NODES_MAX};
 use nodes::Nodes;
@@ -187,4 +189,34 @@ fn the_h5s_second_mmc_node_is_the_wifi_modules_sdio_alone() {
     for blob in [ZERO3, PINEPHONE, VIRT_V2, VIRT_V3] { assert!(named(&table(blob), "allwinner,sun50i-h5-mmc").is_empty()); }
     let tree = fdt::Tree::open(ZERO_PLUS2).unwrap();
     assert!(tree.find(|n| n.compatible(&["brcm,bcm4329-fmac"])).is_some());
+}
+
+#[test]
+fn the_zero_3s_emac_and_what_init_writes_for_it() {
+    // 100004-KRN-0305: init reads the EMAC node from the tree's copy by its first range, then writes the H616's clocks,
+    // pins and clock register. On the Zero 3: the PHY at MDIO 1, rgmii-rxid, 700 ps of TX delay, no address in the tree;
+    // the clock register's low half 0x1C06, so 0x00058000 at reset reads 0x00051C06 after, DRV's value.
+    let tree = fdt::Tree::open(ZERO3).unwrap();
+    let nodes = table(ZERO3);
+    let (index, emac) = named(&nodes, "allwinner,sun50i-h616-emac0")[0];
+    assert_eq!(emac.regs[0], [0x0502_0000, 0x1_0000]);
+    let read = emac_setup::read(&tree, emac.regs[0][0]).unwrap();
+    assert_eq!(read, emac_setup::Emac { phy: Some(1), mode: b"rgmii-rxid", tx_ps: 700, rx_ps: 0, mac: None });
+    let bits = emac_setup::syscon_bits(read.mode, read.tx_ps, read.rx_ps).unwrap();
+    assert_eq!((0x0005_8000 & !emac_setup::SYSCON_EMAC.2) | bits, 0x0005_1C06);
+    assert_eq!(emac_setup::syscon_bits(b"rmii", 0, 0), None);
+    assert_eq!(emac_setup::syscon_bits(b"rgmii", 800, 0), None);
+    // The nodes the writes go to are the tree's, each one page of its own, none of them the EMAC's.
+    for name in [emac_setup::H616_CCU, emac_setup::H616_PINS, emac_setup::H616_SYSCON] {
+        let found = named(&nodes, core::str::from_utf8(name).unwrap());
+        assert_eq!(found.len(), 1, "{:?}", core::str::from_utf8(name));
+        assert_ne!(found[0].0, index);
+    }
+    // Port I's words: PI6 kept in the configuration, drive and pull words; the others function 2, level 3, no pull.
+    let pins = emac_setup::H616_EMAC0.iter().filter(|w| w.0 == emac_setup::Block::Pins).collect::<Vec<_>>();
+    assert_eq!(pins[0].1, 0x120);
+    assert_eq!(pins[0].2 & 0xF << 24, 0);
+    assert!(pins.iter().all(|w| w.1 >= 0x120 && w.1 < 0x120 + 0x24));
+    // The other boards' trees hold no enabled EMAC of this kind.
+    for blob in [ZERO_PLUS2, PINEPHONE, VIRT_V2, VIRT_V3] { assert!(named(&table(blob), "allwinner,sun50i-h616-emac0").is_empty()); }
 }

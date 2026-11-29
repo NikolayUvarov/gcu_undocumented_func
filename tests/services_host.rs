@@ -104,6 +104,16 @@ fn usb_hid_starts_after_vfs_server() {
 }
 
 #[test]
+fn sun8i_emac_starts_after_rtl8168_and_before_netstack() {
+    // 100004-KRN-0305: last among the images, started right after rtl8168 and its instance, so netstack, which takes it
+    // as a wired card, finds it running; a card's driver, so data/services.txt may turn it off.
+    let units = units();
+    assert_eq!(at(&units, "sun8i_emac"), at(&units, "rtl8168#1") + 1);
+    assert!(at(&units, "sun8i_emac") < at(&units, "netstack"));
+    assert!(configurable("sun8i_emac"));
+}
+
+#[test]
 fn bcm_fmac_starts_after_vfs_server_and_can_be_turned_off() {
     // 100004-KRN-0306: it reads its firmware and NVRAM through vfs_server, so it starts after it, last before the shell;
     // a radio's driver, so data/services.txt may turn it off, as bcm_wifi.

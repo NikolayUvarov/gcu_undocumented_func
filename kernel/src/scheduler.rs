@@ -189,6 +189,7 @@ struct Scheduler {
     devices: Vec<pci::Device>, // PCI enumeration: discovery is a kernel mechanism, the choice of drivers is init's
     dma: Vec<Region>, // DMA regions handed out to init; they outlive driver restarts
     lent_whole: Vec<u64>, // pages lent with their sharers' registers, each once (100004-KRN-0303)
+    lent: Vec<(u64, u64)>, // every node range lent to a driver, which NODE_UPDATE leaves alone (100004-KRN-0305)
     reserve: usize, // frame pool bytes application-band tasks may not take (MEMORY_RESERVE, issue 169)
     composited: usize, // screen the compositor already holds a capability for
     next_node: u64, // capability identities are never reused
@@ -272,7 +273,7 @@ pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
     let mut boot = *info; (boot.random_source, boot.random_seed) = (0, [0; 32]); // the generator holds it (100000-KRN-0279)
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, states_second: 0 }); }
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, states_second: 0 }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -941,7 +942,14 @@ impl Scheduler {
                     let name = |i: usize| core::str::from_utf8(nodes.get(i).map_or(&[][..], |n| n.compatible())).unwrap_or("?");
                     for other in nodes.sharers(a, b) { let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) LENT WITH ITS PAGES AT {:#X}, NODE {}'S REGISTERS ({}) IN THEM\n", a, name(a), base, other, name(other))); }
                 }
+                if !self.lent.contains(&(base, end)) { self.lent.push((base, end)); }
                 Ok(Capability::Mmio(base as usize, bytes as usize))
+            }
+            PLATFORM_DEVICE_TREE => {
+                let at = self.boot.device_tree;
+                let word = |o: u64| unsafe { u32::from_be(core::ptr::read_unaligned((at + o) as *const u32)) };
+                if at == 0 || at + 8 > crate::mmu::IDENTITY_END || word(0) != 0xd00d_feed || word(4) > 1 << 24 { return Err(ERR_NOT_FOUND); }
+                Self::copy_out(unsafe { core::slice::from_raw_parts(at as *const u8, word(4) as usize) })
             }
             PLATFORM_NODES => Self::copy_out(crate::platform_nodes::table().as_bytes()),
             PLATFORM_NODE_IRQ => {
@@ -1584,6 +1592,24 @@ impl Scheduler {
         }
     }
 
+    // NODE_UPDATE (100004-KRN-0305): register `offset` of node `node`'s first range, its `mask` bits set to `value`'s, for
+    // init's clocks, resets and pins; refused in a range lent to a driver, over RAM and over the kernel's own registers.
+    fn node_update(&self, node: usize, offset: usize, mask: u32, value: u32) -> Result<usize, usize> {
+        let nodes = crate::platform_nodes::table();
+        let record = nodes.get(node).filter(|n| n.reg_count > 0).ok_or(ERR_NOT_FOUND)?;
+        let [base, size] = record.regs[0];
+        let at = base + offset as u64;
+        if offset % 4 != 0 || offset as u64 + 4 > size { return Err(ERR_INVALID); }
+        let ram = (0..self.boot.memory_map_len).map(|i| unsafe { *self.boot.memory_map.add(i) }).any(|r| crate::nodes::holds_ram(r.kind) && r.start <= at && at < r.start + r.pages * 4096);
+        if ram || at + 4 > crate::mmu::IDENTITY_END || platform::kernel_owns(at, at + 4) || self.lent.iter().any(|&(s, e)| s <= at && at < e) { return Err(ERR_RIGHTS); }
+        let old = unsafe { core::ptr::read_volatile(at as *const u32) };
+        unsafe { core::ptr::write_volatile(at as *mut u32, old & !mask | value & mask); }
+        let now = unsafe { core::ptr::read_volatile(at as *const u32) };
+        let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) REGISTER +{:#X}: {:#010X} -> {:#010X}\n",
+            node, core::str::from_utf8(record.compatible()).unwrap_or("?"), offset, old, now));
+        Ok(now as usize)
+    }
+
     unsafe fn syscall(&mut self, slot: usize, sp: usize, cpu: usize) -> usize {
         let ptr = self.mailbox(slot); let request = core::ptr::read_volatile(ptr);
         self.settle_kernel(slot);
@@ -1773,6 +1799,7 @@ impl Scheduler {
                     }
                 }
             }
+            SYSCALL_NODE_UPDATE => if !self.holds(slot, Capability::Platform) { Err(ERR_RIGHTS) } else { self.node_update(request.arg1, request.arg2, request.msg[0] as u32, request.msg[1] as u32) },
             SYSCALL_BOOT_CONFIRM => if self.holds(slot, Capability::Platform) { Ok(crate::trial::confirm() as usize) } else { Err(ERR_RIGHTS) },
             SYSCALL_FIRMWARE_VARIABLE => if !matches!(self.cap(slot, request.arg1), Some(Capability::Firmware)) { Err(ERR_RIGHTS) } else { self.firmware_variable(slot, ptr, &request) },
             SYSCALL_MEMORY_RESERVE => {
