@@ -1,0 +1,42 @@
+# 211-DRV-0119 — `usb_host`: 10 ms after SET_ADDRESS before a device's first request
+
+**Type:** driver (`usb_host`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-11-29) · **Blocked by:** — · **Main task:** 211 (the MacBook Pro) · **Constitution:** MC-12.1
+
+## Problem
+
+On 2026-11-29 the MacBook Pro (i7-3615QM) booted from a new stick, a Transcend JetFlash 16 GB, written from `fast-test` 2dfa18da4. MIND Core never saw the stick, so it had no boot volume:
+- `ls` was NOT FOUND;
+- `[INIT] HARDWARE REPORT: NO LOG VOLUME`;
+- `wlan` had no radio, since `bcm_wifi`'s firmware is on the stick;
+- `wm` had no files;
+- the Effector agent did not come back.
+
+`usb_host`'s own lines (`logs 7`, the maintainer's photo):
+- `INTEL ROUTING: USB 2 F OF MASK F, USB 3 F OF MASK F`: every port is on xHCI.
+- `PORT 1: CONNECTED (PORTSC 000006E1)`, then `SLOT 1 REQUEST 80 06 0100: COMPLETION 4`. So Address Device succeeded, and the first GET_DESCRIPTOR at the new address ended in a USB transaction error.
+- `PORT 1: DEVICE NOT SET UP AT DEVICE DESCRIPTOR (COMPLETION 4, PORTSC 00000E03, TRY 1 OF 3)`, and the same in tries 2 and 3, each after a port reset. PORTSC 0xE03 is enabled, U0, high speed.
+
+The Mac's stick before this one ran at SuperSpeed on the USB 3 ports, and nothing changed in this path since (`main` 20fba2c5 had the same steps).
+
+Linux's `hub_port_init` waits 10 ms after SET_ADDRESS, with the comment "let SET_ADDRESS settle, some device hardware wants it". `usb_host` asked at once.
+
+## Plan
+
+1. `xhci.rs`: `address` waits `SET_ADDRESS_SETTLE_MS` (10 ms) after the Address Device command completes, for every device, root port or hub port.
+2. The QEMU groups with USB devices, which must pass as before.
+3. On the MacBook (MC-12.1): the same stick written from `fast-test` with this change.
+
+## Acceptance criteria
+
+- [ ] `02_build.sh` and all of `scripts/host_tests.sh` pass.
+- [ ] QEMU: "x86: USB image" and "x86: keys, shell, tools" pass.
+- [ ] On the MacBook Pro, from the JetFlash 16 GB:
+  - `usb_host` sets the stick up;
+  - `usb_storage` serves it;
+  - `ls` shows the boot volume;
+  - the agent `mind_353abc18de2dbd0e` comes back on the Effector server.
+- [ ] If it still fails at the device descriptor, the next step is recorded here: Linux's "new scheme", an Address Device with BSR=1 and a 64-byte GET_DESCRIPTOR at address 0 first.
+
+## Related
+
+[211-DRV-0004](211-DRV-0004-ehci.md) (the Mac's EHCI), 000-DRV-0077 (the attach debounce), 000-DRV-0079 (a further try resets the port).

@@ -172,6 +172,8 @@ pub const DEBOUNCE_STEP_MS: u32 = 25;
 pub const DEBOUNCE_MAX_MS: u32 = 1_500;
 // After a root port's reset, before its device is addressed: USB 2.0's 10 ms recovery and more; Linux's 50 ms on a retry.
 const RESET_RECOVERY_MS: usize = 20; const RESET_RECOVERY_AGAIN_MS: usize = 50;
+// After SET_ADDRESS, before the first request at the new address (Linux's hub_port_init).
+const SET_ADDRESS_SETTLE_MS: usize = 10;
 
 // Polls `done`: without pause for the first 20 ms (most transfers end within a few frames; when each wait began with a
 // sleep, the MacBook Pro's mouse moved once a second, 211-DRV-0017), then every 10 ms; `attempts` 1500 is about 5 s,
@@ -823,7 +825,13 @@ impl Xhci {
         self.dma.write64(DCBAA + slot as usize * 8, 0);
     }
     pub fn set_output(&mut self, slot: u8, page: usize) { let output = self.dma.physical(page); self.dma.write64(DCBAA + slot as usize * 8, output); }
-    pub fn address(&mut self, slot: u8) -> Option<()> { let input = self.dma.physical(INPUT); self.command(input, TYPE_ADDRESS << 10 | (slot as u32) << 24).map(drop) }
+    /// Address Device, then 10 ms before the device's first request, as Linux lets SET_ADDRESS settle (211-DRV-0119).
+    pub fn address(&mut self, slot: u8) -> Option<()> {
+        let input = self.dma.physical(INPUT);
+        self.command(input, TYPE_ADDRESS << 10 | (slot as u32) << 24)?;
+        mind::time::sleep(SET_ADDRESS_SETTLE_MS);
+        Some(())
+    }
     pub fn configure(&mut self, slot: u8) -> Option<()> { let input = self.dma.physical(INPUT); self.command(input, TYPE_CONFIGURE << 10 | (slot as u32) << 24).map(drop) }
     pub fn evaluate(&mut self, slot: u8) -> Option<()> { let input = self.dma.physical(INPUT); self.command(input, TYPE_EVALUATE << 10 | (slot as u32) << 24).map(drop) }
 
