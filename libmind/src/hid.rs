@@ -356,8 +356,8 @@ impl MagicTrackpad {
 }
 
 /// What a trackpad's touches mean (211-DRV-0018), whichever trackpad gives them: one finger moves the pointer;
-/// pressing the pad is the left button, with two fingers on it the right one; a quick tap of two fingers is a right
-/// click; three fingers scroll, vertically or horizontally by the way they first move, in the content's direction
+/// pressing the pad is the left button, with two fingers on it the right one; a quick tap of one finger is a left
+/// click, of two fingers a right click; three fingers scroll, vertically or horizontally by the way they first move, in the content's direction
 /// (macOS's natural scrolling). A touch soon after a one-finger tap holds the left button down, whether that touch moves
 /// or taps, until a later tap or a press of the pad (the drag lock): one finger drags a window by its title, lifted and
 /// put down again as often as needed.
@@ -407,7 +407,12 @@ impl Gestures {
                 else if tap && most == 2 {
                     out(pointer_event(POINTER_RIGHT, 0, 0, 0));
                     out(pointer_event(0, 0, 0, 0));
-                } else if tap && most == 1 { self.tapped = Some(now); }
+                } else if tap && most == 1 {
+                    // A quick tap of one finger is a left click (the maintainer, 2026-11-29); it also opens the drag lock.
+                    out(pointer_event(POINTER_LEFT, 0, 0, 0));
+                    out(pointer_event(0, 0, 0, 0));
+                    self.tapped = Some(now);
+                }
             }
             _ => {}
         }
