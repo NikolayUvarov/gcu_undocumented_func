@@ -40,6 +40,11 @@ firmware ran. Without the console there was no sign at all.
       written from `fast-test` 5bf3e32b1, the maintainer: «зеленый оконек загорелся» (the green light came on). The
       console showed `gpio: pin PC13 (gpio 77) value is 1` before the countdown.
 - [ ] On each board: both LEDs with this form.
+  - **The Zero Plus 2 (H5), shown 2026-11-29:** the card written from `fast-test` 537fa428e, which carries this form.
+    - The console showed `gpio: pin PL10 (gpio 234) value is 1` and `gpio: pin PA17 (gpio 17) value is 1`, then `starting USB...`.
+    - The maintainer: «сейчас горят красный и зеленый» (both are lit now).
+    - Then the red blinked with the kernel's heartbeat (100004-PRT-0019).
+  - **The Zero 3:** left; its card is still the first form's.
 
 ## A flaky host case mended on the way: `board_stage1`'s clocks (100004-MOB-0012)
 
