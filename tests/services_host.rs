@@ -104,6 +104,16 @@ fn usb_hid_starts_after_vfs_server() {
 }
 
 #[test]
+fn bcm_fmac_starts_after_vfs_server_and_can_be_turned_off() {
+    // 100004-KRN-0306: it reads its firmware and NVRAM through vfs_server, so it starts after it, last before the shell;
+    // a radio's driver, so data/services.txt may turn it off, as bcm_wifi.
+    let units = units();
+    assert!(at(&units, "bcm_fmac") > at(&units, "vfs_server"));
+    assert_eq!(at(&units, "shell"), at(&units, "bcm_fmac") + 1);
+    assert!(configurable("bcm_fmac"));
+}
+
+#[test]
 fn no_file_changes_nothing() {
     let (plan, refused) = parsed("");
     assert!(refused.is_empty());

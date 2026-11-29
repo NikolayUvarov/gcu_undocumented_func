@@ -49,6 +49,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "nothing but its endpoint",
     "the Radeon's registers (BAR 5) as the firmware left the device; never stopped by init",
     "the SD slot's controller registers (its device-tree node); read-only unless link.conf says mmc-write",
+    "the Wi-Fi module's SDIO controller registers (the H5's mmc1 node); a reader of data/firmware/",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -1126,6 +1127,14 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, compatible);
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
+            }
+            // The H5's Wi-Fi module on mmc1's SDIO (100004-KRN-0306, for MOB's 100004-MOB-0015): the controller's registers, a
+            // reader for its firmware and NVRAM, and the compatible string. No line and no DMA: it polls through the FIFO.
+            "bcm_fmac" => {
+                let node = self.nodes.sdio.ok_or(Error::NotFound)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
+                grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
+                let _ = core::fmt::Write::write_str(&mut args, core::str::from_utf8(hardware::SDIO_WIFI).unwrap_or(""));
             }
             // Each instance its own disk: ramdisk for vfs_server's ram:, ramdisk#1 for the block store (300-KRN-0001), and
             // ramdisk#2 the boot volume the loader read into memory, read-only, on a live boot alone (352-KRN-0268).
@@ -2675,7 +2684,7 @@ fn boot_order() -> impl Iterator<Item = usize> {
 // What a safe start may leave out (000-KRN-0076): the drivers and gateways of radios, cameras and sound, which a frozen
 // run was most likely in; only those a run of this slot was starting when it ended (000-KRN-0217). Their plans are
 // prepared and their devices stopped, so `svc start` starts them (000-KRN-0131), and so do they by themselves later.
-const SAFE_LEFT_OUT: [&str; 8] = ["bcm_wifi", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display"];
+const SAFE_LEFT_OUT: [&str; 9] = ["bcm_wifi", "bcm_fmac", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display"];
 // The run's mark is cleared this long after READY: a run that got that far ended well enough.
 const MARK_CLEAR_MS: usize = 60_000;
 

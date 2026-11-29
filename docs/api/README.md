@@ -213,6 +213,8 @@ the images after them and move every field after `extra_programs`, so a loader o
 Handoff 38 adds `display`, the Radeon's display engine, after `clipboard` and last before the shell (213-KRN-0270): 53 images, `BootInfo` 1224 bytes.
 Handoff 41 adds `sunxi_mmc`, the Allwinner SD slot's driver, after `display` and last before the shell; `init` starts it right after `nvme`, before `vfs_server` (100004-KRN-0299): 54 images, `BootInfo` 1240 bytes. `block.kind` answers `BLOCK_KIND_MMC` (7) for its card.
 
+Handoff 42 adds `bcm_fmac`, the H5's Wi-Fi on mmc1's SDIO, after `sunxi_mmc` and last before the shell; `init` starts it after `vfs_server` (100004-KRN-0306): 55 images, `BootInfo` 1256 bytes.
+
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`.
 
