@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex};
 
 const USAGE: &str = "usage:
   mindhub serve DATA [--listen 127.0.0.1:8443] [--cert CHAIN.pem --key KEY.pem]
-                [--releases DIR [--public CHANNEL]... [--updates-per-minute 600] [--repository REPO]]
+                [--releases DIR [--public CHANNEL]... [--updates-per-minute 600] [--updates-mib-per-hour 2048]
+                 [--repository REPO]]
       DATA holds hub.conf, journal.jsonl and attachments/; without a certificate it listens on loopback alone;
       DIR is a release tree as scripts/release.py publish writes it, served under /updates/, its public channels
-      alone (stable when none is named); REPO, a checkout of MIND Core's repository, links each release they offer
+      alone (stable when none is named), at most so many requests a minute and MiB an hour from one network; REPO, a checkout of MIND Core's repository, links each release they offer
       to the tasks closed in issues-done/ at its releases/VERSION/COMMIT, and delivers the landed requests of those
   mindhub key FILE                 make an Ed25519 key in FILE (0600) and print its public half for hub.conf
   mindhub public FILE              print a key file's public half
@@ -55,7 +56,8 @@ fn main() {
             let updates = flag("--releases").map(|dir| {
                 let public: Vec<String> = args.windows(2).filter(|w| w[0] == "--public").map(|w| w[1].clone()).collect();
                 let per_minute = flag("--updates-per-minute").map_or(600, |n| n.parse().ok().filter(|&n| n > 0).unwrap_or_else(|| fail("--updates-per-minute takes a number above 0")));
-                Arc::new(mindhub::updates::Updates::new(dir.into(), public, per_minute).unwrap_or_else(|e| fail(&e)))
+                let mib = flag("--updates-mib-per-hour").map_or(mindhub::updates::BYTES_PER_HOUR >> 20, |n| n.parse().ok().filter(|&n: &u64| n > 0 && n < 1 << 40).unwrap_or_else(|| fail("--updates-mib-per-hour takes a number above 0")));
+                Arc::new(mindhub::updates::Updates::new(dir.into(), public, per_minute).unwrap_or_else(|e| fail(&e)).with_bytes_per_hour(mib << 20))
             });
             let link = flag("--repository").map(|repo| {
                 let u = updates.as_ref().unwrap_or_else(|| fail("--repository links the releases --releases serves: give both"));
@@ -133,7 +135,10 @@ fn serve(data: PathBuf, listen: Option<String>, cert: Option<String>, key: Optio
     let listener = TcpListener::bind(addr).unwrap_or_else(|e| fail(&format!("{listen}: {e}")));
     eprintln!("MINDHUB: SERVING {} ON {}, {} EVENTS, {} USERS, {} REQUESTS", improve_proto::API, listener.local_addr().map(|a| a.to_string()).unwrap_or(listen),
               shared.hub.events, shared.hub.users().len(), shared.hub.requests().len());
-    if let Some(u) = &updates { eprintln!("MINDHUB: THE RELEASE TREE {}, CHANNELS {} OFFERED UNDER {}/", u.root.display(), u.public.join(" "), mindhub::updates::PREFIX); }
+    if let Some(u) = &updates {
+        eprintln!("MINDHUB: THE RELEASE TREE {}, CHANNELS {} OFFERED UNDER {}/, {} REQUESTS A MINUTE AND {} MIB AN HOUR FROM ONE NETWORK", u.root.display(), u.public.join(" "),
+                  mindhub::updates::PREFIX, u.per_minute, u.bytes_per_hour >> 20);
+    }
     if let Some(l) = &link { eprintln!("MINDHUB: THE RELEASES THEY OFFER LINKED TO THE TASKS CLOSED IN {}/issues-done/ AT THEIR COMMIT", l.repository.display()); }
     let shared = Arc::new(Mutex::new(shared));
     let options = server::Options { tls, updates, link, ..server::Options::new() };

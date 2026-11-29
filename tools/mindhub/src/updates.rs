@@ -22,13 +22,18 @@ pub const PUBLIC: &str = "stable";
 /// A restricted channel's files are not offered until the updater signs its fetch (8.3).
 pub const RESTRICTED: &str = "a channel not offered here: a restricted channel is served on the device's signature, which the updater does not give yet";
 
-/// The tree, the channels anyone may fetch, and the requests a minute from one source network.
+/// The tree, the channels anyone may fetch, the requests a minute and the bytes an hour from one source network.
 pub struct Updates {
     pub root: PathBuf,
     pub public: Vec<String>,
     pub per_minute: u32,
+    pub bytes_per_hour: u64,
     counts: Mutex<HashMap<String, (Instant, u32)>>,
+    sent: Mutex<HashMap<String, (Instant, u64)>>,
 }
+
+/// The bytes an hour one network may fetch by default: 2 GiB, a hundred releases of about 20 MB.
+pub const BYTES_PER_HOUR: u64 = 2048 << 20;
 
 impl Updates {
     /// The tree at `root` (made canonical, so that `layout::open` walks from it), `stable` alone when `public` is empty.
@@ -36,7 +41,22 @@ impl Updates {
         let root = std::fs::canonicalize(&root).map_err(|e| format!("--releases {}: {e}", root.display()))?;
         if !root.is_dir() { return Err(format!("--releases {}: not a directory", root.display())); }
         let public = if public.is_empty() { vec![PUBLIC.to_string()] } else { public };
-        Ok(Updates { root, public, per_minute: per_minute.max(1), counts: Mutex::new(HashMap::new()) })
+        Ok(Updates { root, public, per_minute: per_minute.max(1), bytes_per_hour: BYTES_PER_HOUR, counts: Mutex::new(HashMap::new()), sent: Mutex::new(HashMap::new()) })
+    }
+
+    /// Another bound on the bytes one network fetches an hour.
+    pub fn with_bytes_per_hour(mut self, bytes: u64) -> Updates { self.bytes_per_hour = bytes.max(1); self }
+
+    // Seconds until this network's hour ends, when it fetched its bytes already; else `count` more are counted. A body
+    // is refused only once the bound is reached, so a file larger than it is still fetched, one an hour.
+    fn over_bytes(&self, network: &str, count: u64) -> Option<u64> {
+        let mut sent = self.sent.lock().unwrap();
+        let now = Instant::now();
+        let s = sent.entry(network.to_string()).or_insert((now, 0));
+        if now.duration_since(s.0) >= Duration::from_secs(3600) { *s = (now, 0); }
+        if s.1 >= self.bytes_per_hour { return Some(3600u64.saturating_sub(now.duration_since(s.0).as_secs()).max(1)); }
+        s.1 += count;
+        None
     }
 
     // Seconds until this network's minute ends, when this request is past the rate.
@@ -88,6 +108,11 @@ pub fn answer<W: Write>(updates: Option<&Updates>, out: &mut W, req: &Request, n
         Asked::Part(first, last) => { head.push_str(&format!("Content-Range: bytes {first}-{last}/{len}\r\n")); (206, first, last - first + 1) }
         Asked::Unsatisfiable => return refuse(out, 416, "the range is outside the file", &[("Content-Range", format!("bytes */{len}"))]),
     };
+    if req.method == "GET" {
+        if let Some(wait) = u.over_bytes(network, count) {
+            return refuse(out, 429, &format!("this network fetched {} MiB of the release tree this hour, the most it may", u.bytes_per_hour >> 20), &[("Retry-After", wait.to_string())]);
+        }
+    }
     out.write_all(format!("HTTP/1.1 {status} {}\r\n{head}Content-Type: application/octet-stream\r\nContent-Length: {count}\r\n\r\n", reason(status)).as_bytes())?;
     if req.method == "HEAD" { return Ok((status, true)); }
     // A file cut shorter while it was read cannot give the length promised: the connection ends there.
