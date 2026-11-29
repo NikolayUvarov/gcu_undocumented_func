@@ -1,10 +1,10 @@
-# 700-BLT-0013 — The Apple trackpad over Bluetooth: a right click with two fingers, scrolling with three, as on the MacBook
+# 700-BLT-0013 — The Apple trackpad over Bluetooth: a right click with two fingers, scrolling with three, as on the MacBook — done
 
-**Type:** library (`bt_host`, `libmind::hid`) and driver (`bt_hci`) · **Owner:** `BLT` · **Priority:** P1 · **Status:** in progress (host cases pass; the QEMU groups and the run on the Ryzen are left) · **Blocked by:** — · **Main task:** [700](700-bluetooth.md) · **Constitution:** MC-12.1, MC-12.3
+**Type:** library (`bt_host`, `libmind::hid`) and driver (`bt_hci`) · **Owner:** `BLT` · **Priority:** P1 · **Status:** done (2026-11-29) · **Blocked by:** — · **Main task:** [700](../issues/700-bluetooth.md) · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
-[700-BLT-0008](../issues-done/700-BLT-0008-classic-hid-host.done)'s classic HID host sets the boot protocol on every
+[700-BLT-0008](700-BLT-0008-classic-hid-host.done)'s classic HID host sets the boot protocol on every
 device. On the Ryzen (2026-11-28) the maintainer's Apple trackpad paired that way:
 - BR/EDR 70:CD:60:FC:92:AF, class 002594, paired with no PIN typed, link key of type 0;
 - its first report after `READY` was `[60, 01]`, then boot mouse reports such as `[00, 0B, 00]`;
@@ -12,7 +12,7 @@ device. On the Ryzen (2026-11-28) the maintainer's Apple trackpad paired that wa
 
 But two fingers never made a right click, and nothing scrolled: a boot mouse has one button for the pad and no
 fingers. The MacBook's own trackpad has these gestures through `libmind::hid::Trackpad`
-([211-DRV-0018](211-DRV-0018-macbook-trackpad-gestures.md)), but only from Wellspring packets over USB.
+([211-DRV-0018](../issues/211-DRV-0018-macbook-trackpad-gestures.md)), but only from Wellspring packets over USB.
 
 Which model the maintainer has is not known. A link key of type 0 (a combination key) comes from legacy pairing, which
 the first Magic Trackpad uses, but nothing shown so far says which it is.
@@ -91,7 +91,7 @@ of the formats are taken (they are GPL), not their code.
       mouse.
 - [x] A mutation of the decoding fails the cases.
 - [x] `02_build.sh` and all of `scripts/host_tests.sh` pass.
-- [ ] The QEMU groups that start `bt_hci` pass.
+- [x] The QEMU groups that start `bt_hci` pass: "x86: services, storage, audio" and "x86: keys, shell, tools" on 179b26a08.
 - [x] On the Ryzen (MC-12.1), with the maintainer's trackpad:
   - the log shows its `DEVICE ID` line and `TOUCH REPORTS ON`;
   - his two-finger click is a right click, and three fingers scroll, as on the MacBook;
@@ -154,6 +154,18 @@ three-finger scroll, and a tap then a touch dragging.
 
 ## Related
 
-- [700-BLT-0008](../issues-done/700-BLT-0008-classic-hid-host.done): the classic HID host, and the trackpad as a boot mouse.
-- [211-DRV-0018](211-DRV-0018-macbook-trackpad-gestures.md): the MacBook's trackpad and its gestures.
+- [700-BLT-0008](700-BLT-0008-classic-hid-host.done): the classic HID host, and the trackpad as a boot mouse.
+- [211-DRV-0018](../issues/211-DRV-0018-macbook-trackpad-gestures.md): the MacBook's trackpad and its gestures.
 - `libmind/src/hid.rs`, `bt_host/src/hid.rs`, `bt_host/src/sdp.rs`, `bt_hci/src/main.rs`.
+
+## Resolution
+
+Done on `claude/700-BLT-0013-trackpad-gestures`, with 700-BLT-0012 merged in:
+- **`bt_host`:** the Device ID request over SDP, and the switch to the trackpad's touch reports. The boot protocol is kept for every other device, and as the fallback.
+- **`libmind::hid`:** `MagicTrackpad` decodes both models' touch reports into `Gestures`, the engine the MacBook's `usb_hid` shares.
+- **The one-finger tap click,** held back for `DOUBLE_TAP_MS` and sent by `tick`. A touch within that time is the drag lock.
+- **The gesture notes:** `bt_hci` logs the first 60 touches as `TRACKPAD AT … MS`.
+- **Host cases:** `tests/magic_trackpad_host.rs` (10), `tests/hid_host.rs` (21) and `bt_host/tests/sdp_hid.rs`. All of `scripts/host_tests.sh` exits 0 with `main` 1c8803888 merged in, on LEG9.
+- **On the Ryzen:** bench-55 to bench-58, recorded above. The maintainer: «готово - и касания сейчас работают, как ожидается».
+
+The thresholds become the user's settings in [700-BLT-0014](../issues/700-BLT-0014-the-trackpads-settings.md).
