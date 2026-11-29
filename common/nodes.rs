@@ -13,6 +13,11 @@ const PAGE: u64 = 4096;
 /// either, the DEXP's Intel CRB TPM among them.
 pub fn holds_ram(kind: u32) -> bool { matches!(kind, 1..=10 | 14 | 15) }
 
+/// A node of an Allwinner USB block, whose EHCI, OHCI and PHY share register pages: what init lends whole (100004-KRN-0303).
+pub fn usb_block(compatible: &[u8]) -> bool {
+    compatible.starts_with(b"allwinner,") && [&b"-ehci"[..], b"-ohci", b"-usb-phy"].iter().any(|end| compatible.ends_with(end))
+}
+
 // The header right before the records, as PLATFORM_NODES hands them out.
 #[repr(C)]
 pub struct Nodes { header: PlatformNodes, list: [PlatformNode; PLATFORM_NODES_MAX] }
@@ -55,12 +60,13 @@ impl Nodes {
     }
 
     /// Another node with registers in the pages of node `index`'s range `reg`, if one has (its other ranges are its own).
-    pub fn sharer(&self, index: usize, reg: usize) -> Option<usize> {
-        let (start, bytes) = self.pages(index, reg)?;
-        let end = start + bytes;
-        self.iter().enumerate().filter(|&(i, _)| i != index).find(|(_, node)| {
-            node.regs[..node.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < end && base.saturating_add(size) > start)
-        }).map(|(i, _)| i)
+    pub fn sharer(&self, index: usize, reg: usize) -> Option<usize> { self.sharers(index, reg).next() }
+
+    /// Every other node with registers in the pages of node `index`'s range `reg`, in table order (100004-KRN-0303).
+    pub fn sharers(&self, index: usize, reg: usize) -> impl Iterator<Item = usize> + '_ {
+        let (start, end) = self.pages(index, reg).map_or((0, 0), |(start, bytes)| (start, start + bytes));
+        self.iter().enumerate().filter(move |&(i, node)| i != index
+            && node.regs[..node.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < end && base.saturating_add(size) > start)).map(|(i, _)| i)
     }
 
     /// Line `n` of node `index`.

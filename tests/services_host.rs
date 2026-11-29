@@ -95,6 +95,15 @@ fn sunxi_mmc_starts_before_vfs_server() {
 }
 
 #[test]
+fn usb_hid_starts_after_vfs_server() {
+    // 700-KRN-0300: its settings' scope is vfs_server's, so it starts right after it; usb_storage, whose disk vfs_server
+    // may mount, still starts before.
+    let units = units();
+    assert_eq!(at(&units, "usb_hid"), at(&units, "vfs_server") + 1);
+    assert!(at(&units, "usb_storage") < at(&units, "vfs_server"));
+}
+
+#[test]
 fn no_file_changes_nothing() {
     let (plan, refused) = parsed("");
     assert!(refused.is_empty());

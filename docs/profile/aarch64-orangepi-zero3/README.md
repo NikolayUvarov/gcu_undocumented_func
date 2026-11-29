@@ -49,7 +49,7 @@
 
 | Requirement | Status here | Why |
 |---|---|---|
-| MC-1.5 DMA boundary | not met, declared | The tree names an IOMMU (`allwinner,sun50i-h616-iommu` at 0x030F0000); MIND Core does not drive it, and which DMA masters it covers is not checked. No driver with DMA runs here yet; the MMC, USB and Ethernet drivers, when they come, are in the TCB of every memory guarantee. |
+| MC-1.5 DMA boundary | not met, declared | The tree names an IOMMU (`allwinner,sun50i-h616-iommu` at 0x030F0000); MIND Core does not drive it, and which DMA masters it covers is not checked. No driver with DMA runs here yet; the MMC, USB and Ethernet drivers, when they come, are in the TCB of every memory guarantee. The tree names no `dma-coherent`, so DMA regions are mapped uncached (100004-KRN-0304); not yet seen with a device on this board. |
 | MC-6.4–6.9 a frozen machine | not tested | The A31's watchdog resets the board 16 s after the boot CPU's tick stops (100004-PRT-0015): read in the code, not seen here. |
 | MC-9.1 the boot chain | not tested | The boot ROM, U-Boot's SPL, TF-A and U-Boot are not checked by our keys and are trusted as they are. Our loader checks the signed manifest and every image it loads, as on `virt`. |
 | MC-10.5 side channels | not claimed | No PAN on the Cortex-A53: the boot line is to say `PROTECTION: PXN`. |

@@ -184,3 +184,31 @@ fn nobody_answers() {
     drop(s);
     std::fs::remove_dir_all(&d).ok();
 }
+
+/// A TCP connection as the master's line in these tests.
+struct Tcp(std::net::TcpStream, std::time::Instant);
+impl linkproto::Line for Tcp {
+    fn write(&mut self, bytes: &[u8]) -> bool { self.0.write_all(bytes).is_ok() }
+    fn read(&mut self, out: &mut [u8], timeout_ms: u32) -> usize {
+        use std::io::Read;
+        self.0.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms.max(1) as u64))).ok();
+        self.0.read(out).unwrap_or(0)
+    }
+    fn now_ms(&mut self) -> u64 { self.1.elapsed().as_millis() as u64 }
+}
+
+// 100004-LNK-0052, the additions of 2026-11-29: serve answers POLL with this machine's uptime, /proc/uptime's.
+#[cfg(target_os = "linux")]
+#[test]
+fn serve_gives_its_uptime_in_poll() {
+    let d = scratch("uptime");
+    let s = serve("listen:0", &d.join("srv"), &d.join("log.txt"));
+    let stream = std::net::TcpStream::connect(s.port.trim_start_matches("tcp:")).unwrap();
+    let mut c = linkproto::app::Client::new(Tcp(stream, std::time::Instant::now()));
+    let first = c.poll().unwrap().expect("no uptime in POLL's answer");
+    let host = std::fs::read_to_string("/proc/uptime").unwrap().split_whitespace().next().unwrap().parse::<f64>().unwrap() * 1000.0;
+    assert!((first as f64 - host).abs() < 5000.0, "{first} ms against /proc/uptime's {host}");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert!(c.poll().unwrap().unwrap() >= first);
+    std::fs::remove_dir_all(&d).ok();
+}

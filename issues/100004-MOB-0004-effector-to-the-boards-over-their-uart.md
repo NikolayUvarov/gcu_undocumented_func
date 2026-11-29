@@ -132,6 +132,13 @@
 - **After a reboot** the file was still there, with the same SHA-256.
 - **Through effector485 itself:** this is not run yet. `mindlink` is the same protocol's master, so the criterion's `put`/`get` through effector485 is left for the next run, with the H5 once its card has `mmc-write`.
 
+## Plan step 5 tried on the H5 (2026-11-29, night)
+
+A card with `--slots --mmc-write` from `fast-test` 493fb43a9; a release over the cable with `link_update.py COM16 --arch aarch64`.
+- **Delivered:** 112 files in 3277 s at 115200.
+- **Refused:** the updater said `KEY FILE VERSION 1 EXPIRED` and `CHECK: REFUSED: Expired`. The board has no clock, and the updater takes no clock as expired, on purpose.
+- **What it needs** is in [100004-MOB-0016](100004-MOB-0016-the-boards-clock-so-their-updates-apply.md). Until then a release reaches the card but is not applied.
+
 ## Related
 
 [docs/remote-serial.md](../docs/remote-serial.md), [docs/link/effector485.md](../docs/link/effector485.md), [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md), [100000](100000-a-phone-the-pinephone-first.md).

@@ -21,6 +21,7 @@ pub unsafe fn prepare(_info: &BootInfo) -> Result<(), &'static str> {
 }
 pub unsafe fn kernel_level() {}
 pub unsafe fn write_back(_start: usize, _len: usize) {}
+pub unsafe fn write_back_and_drop(_start: usize, _len: usize) {}
 pub unsafe fn start(_info: &BootInfo) {}
 pub unsafe fn wake(_index: usize) {}
 pub fn stop_others() {}

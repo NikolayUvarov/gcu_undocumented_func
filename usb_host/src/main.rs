@@ -6,6 +6,7 @@ extern crate alloc;
 // class drivers for (HID, mass storage, video), and serves idl/usb.wit: a class driver claims an interface of the one
 // class its badge names and moves data through the buffer it lends. Ports are scanned every SCAN_MS, so devices may
 // come and go. Events are polled (no interrupt line); while an isochronous stream runs, every STREAM_MS.
+mod classes;
 mod close;
 mod ehci;
 mod hub;
@@ -14,6 +15,7 @@ mod pending;
 mod spill;
 mod xhci;
 
+use classes::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
 use mind::abi::{BootInfo, SLOT_DEV0, SLOT_MEM, ERR_TIMEOUT};
 use mind::dev::{Dma, Mmio};
 use mind::idl::{usb, wire};
@@ -26,13 +28,8 @@ use xhci::{Ms, Ring, Tag, Xhci, DATA, EP_BULK_IN, EP_BULK_OUT, EP_CONTROL, EP_IN
 const RECEIVED_CAP: usize = 9;
 const SCAN_MS: u64 = 250;
 const STREAM_MS: u32 = 2; // a stream's iTDs are collected this often (a tick, in practice), and at each request
-const MAX_DEVICES: usize = 16; const MAX_INTERFACES: usize = 4; const MAX_RINGS: usize = 6; const MAX_DEPTH: u8 = 5;
-const CLASS_HUB: u8 = 9;
+const MAX_DEVICES: usize = 16; const MAX_RINGS: usize = 6; const MAX_DEPTH: u8 = 5;
 const ROOT_TRIES: u8 = 3; // set-up attempts for a device on a root port before it is left alone until reconnected
-const SERVED: [u8; 4] = [1, 3, 8, 0x0E]; // audio, HID, mass storage, video: the classes with a class driver
-
-#[derive(Clone, Copy, Default)]
-struct Iface { info: Interface, owner: u16 }
 
 #[derive(Clone, Copy)]
 struct Device {
@@ -115,7 +112,6 @@ fn setting(config: &[u8], number: u8, alternate: u8) -> Option<([EndpointInfo; M
     found.then_some((endpoints, count as u8))
 }
 
-fn speed_name(speed: u8) -> &'static str { match speed { 1 => "FULL", 2 => "LOW", 3 => "HIGH", 4 => "SUPER", _ => "?" } }
 fn dci(address: u8) -> u8 { (address & 0xF) * 2 + (address >> 7) }
 // An isochronous endpoint's interval as 2^n units of 125 µs: bInterval counts frames at full speed, microframes above.
 fn iso_interval(speed: u8, interval: u8) -> u8 { (interval.clamp(1, 16) - 1 + if speed >= 3 { 0 } else { 3 }).min(15) }
@@ -1116,20 +1112,24 @@ fn main(_info: &'static BootInfo) {
         for port in 1..=xhci.ports() { mind::println!("[USB] {}PORT {} PORTSC {:08X}", tag, port, xhci.port_status(port)); }
         roots[nth] = Some(Controller { xhci, devices: [None; MAX_DEVICES], generation: 0, root_failed: 0, step: "", root_tries: [0; 64], no_isochronous: false, suspects: [None; 4], restarts: 0, since: mind::time::uptime_ms() as u64 });
     }
-    if roots.iter().all(Option::is_none) { return; }
     // EHCI controllers init granted (211-DRV-0004): their own registers and DMA regions.
     let buses: &'static mut [Option<ehci::Bus>; 2] = unsafe { &mut *core::ptr::addr_of_mut!(EHCI_BUSES) };
     for (nth, &(bar_slot, dma_slot)) in mind::usb::EHCI.iter().enumerate() {
         if mind::dev::cap_info(bar_slot).0 != mind::abi::CAP_KIND_MMIO { continue; }
-        // Which controller, and where its registers are: a BAR of 1 KiB may start inside a page (211-KRN-0021).
-        let config = |offset| mind::dev::device_config(bar_slot, offset).unwrap_or(0);
-        mind::println!("[USB] EHCI {}: {:04X}:{:04X}, REGISTERS AT {:08X}", nth, config(0) & 0xFFFF, config(0) >> 16, config(0x10) & !0xF);
+        // Which controller, and where its registers are: a BAR of 1 KiB may start inside a page (211-KRN-0021); a device
+        // tree's node has no PCI configuration (100004-DRV-0067).
+        match mind::dev::device_config(bar_slot, 0) {
+            Ok(id) => mind::println!("[USB] EHCI {}: {:04X}:{:04X}, REGISTERS AT {:08X}", nth, id & 0xFFFF, id >> 16, mind::dev::device_config(bar_slot, 0x10).unwrap_or(0) & !0xF),
+            Err(_) => mind::println!("[USB] EHCI {}: A PLATFORM NODE'S REGISTERS, NOT ON PCI", nth),
+        }
         let (mmio, dma) = match (Mmio::map(bar_slot), Dma::map(dma_slot)) {
             (Ok(mmio), Ok(dma)) => (mmio, dma),
             (mmio, dma) => { mind::println!("[USB] EHCI {}: NOT MAPPED (REGISTERS {:?}, DMA {:?})", nth, mmio.err(), dma.err()); continue }
         };
         match ehci::Ehci::init(mmio, dma) { Ok(hc) => buses[nth] = Some(ehci::Bus::new(hc, nth as u8)), Err(why) => mind::println!("[USB] EHCI {}: {}", nth, why) }
     }
+    // EHCI alone serves too: the Allwinner SoCs have no xHCI (100004-DRV-0067).
+    if roots.iter().all(Option::is_none) && buses.iter().all(Option::is_none) { return; }
     let mut host = Host { roots, buffers: core::array::from_fn(|_| None), scanned: 0, ehci: buses, pending: [const { None }; MAX_PENDING], deferred: 0, said_deferred: false, tally: Tally::default() };
     // Ports that come up a little later are found by the next scans.
     mind::time::sleep(50);
