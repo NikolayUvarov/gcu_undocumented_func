@@ -11,6 +11,18 @@ A slave from before them refuses the new requests with UNSUPPORTED, and a name w
 
 **Additions of 2026-10-30** within versions 1 and 2: INPUT's payload (800-LNK-0032), the code reserved since version 1. A slave from before it refuses INPUT with UNSUPPORTED, as it did while the code was reserved.
 
+**Additions of 2026-11-29** within versions 1 and 2:
+- POLL's answer may carry the slave's uptime, which tells a master that the slave restarted (100004-LNK-0052);
+- a refusal code, READ_ONLY (10), for a change where the slave's storage cannot be written (100004-LNK-0053).
+
+What a slave from before does: it answers POLL empty, as it did, and a master takes an empty answer as not told, judging no restart by it. Where it cannot write, it refuses DENIED or IO.
+
+What a master from before does, checked on 2026-11-29 with the bench's effector485 and mindlink of 2026-10-31 (effector485's API 1.0) and with `main` 358aa4ee7's:
+- it reads POLL's answer into a buffer of 16 bytes and leaves it, so it takes the new answer as it took the empty one. effector485 has done so since 800-LNK-0020; mindlink sends no POLL;
+- it shows a code it does not know as a refusal with its number, `refused (code 10)`, and goes on.
+
+The frame, its version and the hello are unchanged.
+
 **Version 2, of 2026-10-26** (800-LNK-0026): a frame with the slave's address, so several slaves share one RS-485 line (section 3a). Only the frame's header changes; the channels, requests and answers are version 1's. A line with one slave still uses version 1 frames.
 
 MIND Link connects a development machine to a machine under test over any byte stream (task [800](../../issues/800-mind-link.md)):
@@ -137,7 +149,11 @@ The slave refuses any other name with DENIED. Before the additions of 2026-10-20
 - Answer: `version u8`, `role u8 = 1` (slave), `max_payload u16`, then the slave's name (optional).
 - `max_payload` is 64 to 1024; a slave takes a smaller one as 64. Each end then sends payloads no larger than the smaller `max_payload`. A master may announce less than it can take, for a line that loses bytes or a converter with a small buffer.
 
-**POLL (2).** Empty request, empty answer: the line is alive.
+**POLL (2).** The line is alive.
+- Request: empty.
+- Answer: empty, or since the additions of 2026-11-29 `uptime_ms u64`, the milliseconds since the slave's machine started. A master takes the first 8 bytes, and leaves any after them to a later addition.
+- An uptime lower than the last one the same slave gave means its machine restarted.
+- MIND Core's `link` gives the kernel's clock. `mindlink serve` gives its host's: Linux's `/proc/uptime`, Windows' tick count.
 
 **REBOOT (3)** (800-LNK-0012). Empty request, empty answer. The slave's machine restarts once the answer is out.
 - MIND Core's `link` does so through the lifecycle client `init` grants it, and refuses DENIED without it. It asks no word of `link.conf` (801-LNK-0044); `init` grants the client only with `dev` there (800-KRN-0139).
@@ -287,6 +303,7 @@ The slave starts a program from its directory for the master, keeps its output a
 | 7 | UNSUPPORTED | an unknown channel or kind, or a request this slave does not serve |
 | 8 | NOT_EMPTY | a directory to remove without `recursive` holds something |
 | 9 | EXISTS | something of that name is in the way |
+| 10 | READ_ONLY | a change where the slave's storage cannot be written: its volume is read-only, or holds no directory for it that could be made (the additions of 2026-11-29; a slave from before says DENIED or IO). A name or a grant that does not allow the change is still DENIED |
 
 ## 7. What the protocol does not do
 
