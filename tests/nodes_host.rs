@@ -175,3 +175,16 @@ fn registers_listed_as_reserved_or_io_are_not_ram() {
     for kind in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15] { assert!(nodes::holds_ram(kind), "kind {}", kind); }
     assert!(!nodes::holds_ram(16) && !nodes::holds_ram(0x7000_0000), "an unknown or OEM type is not memory the system uses");
 }
+
+#[test]
+fn the_h5s_second_mmc_node_is_the_wifi_modules_sdio_alone() {
+    // 100004-KRN-0306: init gives bcm_fmac the second node named allwinner,sun50i-h5-mmc, as the Wi-Fi module's child is on
+    // no bus the CPU reaches. On the Zero Plus2 that is mmc1, behind which the tree puts the AP6212; the H618's mmc1 is
+    // disabled and the A64's are -a64-mmc, so neither board has such a node.
+    let nodes = table(ZERO_PLUS2);
+    let h5 = named(&nodes, "allwinner,sun50i-h5-mmc");
+    assert_eq!(h5.iter().map(|(_, n)| n.regs[0]).collect::<Vec<_>>(), [[0x01C0_F000, 0x1000], [0x01C1_0000, 0x1000]]);
+    for blob in [ZERO3, PINEPHONE, VIRT_V2, VIRT_V3] { assert!(named(&table(blob), "allwinner,sun50i-h5-mmc").is_empty()); }
+    let tree = fdt::Tree::open(ZERO_PLUS2).unwrap();
+    assert!(tree.find(|n| n.compatible(&["brcm,bcm4329-fmac"])).is_some());
+}
