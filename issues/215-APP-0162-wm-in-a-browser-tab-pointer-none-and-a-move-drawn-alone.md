@@ -1,6 +1,6 @@
 # 215-APP-0162 — `wm` in a browser tab: `pointer = none`, and a move of the pointer drawn alone
 
-**Type:** tools (`wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 (the maintainer's word that the pointer lags badly in the tab) · **Status:** in progress · **Blocked by:** — · **Main task:** [215](215-mind-core-in-a-browser-tab.md), for [215-PRT-0018](215-PRT-0018-mind-core-in-a-tab-on-github-pages.md) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-12.1
+**Type:** tools (`wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 (the maintainer's word that the pointer lags badly in the tab) · **Status:** in progress (done in QEMU on x86; the tab's measure left, PRT's) · **Blocked by:** — · **Main task:** [215](215-mind-core-in-a-browser-tab.md), for [215-PRT-0018](215-PRT-0018-mind-core-in-a-tab-on-github-pages.md) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-12.1
 
 **Recorded by:** the tools track, 2026-11-29, from PRT's request in `issues/requests-APP.md` ("`wm` in a browser tab: `pointer = none`, and what a pointer move costs") and its message `APP/2026-11-28T2112Z-PRT-request-wm-in-a-browser-tab-pointer-none-and-a-moves-cost.md`.
 
@@ -34,6 +34,17 @@
 - **The QEMU `wm` suite** passes with the change.
 - **The tab** (PRT's run): the pointer's lag measured again with `pointer = none`, and the log's averages on QEMU and in the tab, named with their configuration (MC-12.1).
 - **Docs:** `docs/tools/README.md` and `README_RU.md`.
+
+## Progress (2026-11-29)
+
+- **Written** as planned: `wm/src/pointer.rs` (`NONE`), `background.rs` (read and written), `settings.rs` (the row's cycle), `desk.rs` (`Wm::moved_alone`), `main.rs` (the move drawn alone: `save_under`, `put_under`; the frames' times, `Moves`).
+- **Found on the way:** the cells under the last pointer were counted from its far corner, `x + w - 1`, which wraps for a 0 × 0 pointer at the screen's row or column 0. A pointer of no size has no cell under it now.
+- **Tested** in this container, QEMU x86_64, TCG, 4 CPUs, 1280 × 800 (not the tab, MC-12.1):
+  - `tests/wm_host.rs`, 53 tests;
+  - **the QEMU `wm` suite**, twice: once as it was (all 17 checks passed with the move drawn alone), then with its new checks. Out of Settings the 200 % yellow arrow, moved off the top bar, showed its 108 yellow pixels at the new place and none at the old one. `pointer = none` past 800 %: the log's line, Settings' row, no yellow pixel before or after the mouse moved, and the state line's pointer moved all the same.
+  - **The log's averages** in those runs: `FRAMES AFTER INPUT: 28 WITH THE POINTER ALONE, AVERAGE 359 US; 472 WITH THE REST, AVERAGE 6214 US`, and in the second `30 …, AVERAGE 621 US; 470 …, AVERAGE 5522 US`. Later lines of 500 frames had no move drawn alone (keys and menus), 4086 to 4394 µs.
+  - Each move drawn alone was 9 to 17 times cheaper than a whole frame there. That is QEMU's TCG on this host, not the browser's emulator.
+- **Left:** PRT's measure in the tab with `pointer = none` in `web/wm.conf`, and the log's line from there.
 
 ## Related
 
