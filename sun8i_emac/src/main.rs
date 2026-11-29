@@ -134,6 +134,7 @@ fn reply_error(error: nic::Error) -> net::Error {
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
+    mind::about!("sun8i_emac — driver of the Allwinner sun8i Gigabit Ethernet (EMAC) with an RGMII PHY, serving net.wit to netstack.\nUsage: started by init with the node's compatible string, phy=N, mode=, mac= and clock=.");
     let args = args(mind::process::args_str());
     let mut held = probe(&args);
     if held.is_none() { mind::println!("{} NO DEVICE: EVERY REQUEST IS ANSWERED NO-DEVICE", TAG); }
