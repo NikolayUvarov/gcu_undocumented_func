@@ -238,7 +238,7 @@ class Catalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"\[orangepi-zero-plus2\] lacks soc"):
             board_image.entry("orangepi-zero-plus2", self.variant('soc = "Allwinner H5', 'chip = "Allwinner H5'))
         with self.assertRaisesRegex(ValueError, "sha256 is not 64"):
-            board_image.entry("orangepi-zero3", self.variant('sha256 = "73bcdf3f', 'sha256 = "73BCDF3F'))
+            board_image.entry("orangepi-zero3", self.variant('sha256 = "4f31024e', 'sha256 = "4F31024E'))
         with self.assertRaisesRegex(ValueError, "before the boot partition"):
             board_image.entry("orangepi-zero-plus2", self.variant("boot-start = 8192  # sectors", "boot-start = 8  # sectors"))
         with self.assertRaisesRegex(ValueError, "sources tf-b are not in"):
