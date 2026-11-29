@@ -9,7 +9,7 @@ use services::*;
 
 const N: usize = BOOT_IMAGES + SERVICE_INSTANCES.len();
 
-// The units in init's boot order: init, then each image in start order (services::LATE moved) followed by its further
+// The units in init's boot order: init, then each image in start order (services::MOVED put in place) followed by its further
 // instances.
 fn units() -> [&'static str; N] {
     let mut units = ["init"; N];
@@ -61,9 +61,9 @@ fn the_block_store_starts_right_after_keystore() {
     // 308-KRN-0183: its secrets client is keystore's; every image once, the others in BOOT_SERVICES' order.
     let units = units();
     assert_eq!(at(&units, "blockstore"), at(&units, "keystore") + 1);
-    let late = |u: &&str| LATE.iter().any(|(name, _)| name == u);
-    let rest: Vec<_> = units.iter().copied().filter(|u| !u.contains('#') && !late(u)).collect();
-    assert_eq!(rest, BOOT_SERVICES.iter().copied().filter(|u| !late(u)).collect::<Vec<_>>());
+    let moved = |u: &&str| MOVED.iter().any(|(name, _)| name == u);
+    let rest: Vec<_> = units.iter().copied().filter(|u| !u.contains('#') && !moved(u)).collect();
+    assert_eq!(rest, BOOT_SERVICES.iter().copied().filter(|u| !moved(u)).collect::<Vec<_>>());
     // A file cannot put keystore after it, and turning keystore off leaves the store on, without the client.
     let (plan, refused) = parsed("after keystore blockstore
 ");
@@ -82,6 +82,16 @@ fn timed_starts_right_after_tls() {
     let units = units();
     assert_eq!(at(&units, "timed"), at(&units, "tls") + 1);
     assert!(at(&units, "netpolicy") < at(&units, "timed"));
+}
+
+#[test]
+fn sunxi_mmc_starts_before_vfs_server() {
+    // 100004-KRN-0299: last among the images but the shell, started right after nvme and its instance, so vfs_server,
+    // which mounts the SD card, finds its driver running; the file cannot turn it off.
+    let units = units();
+    assert_eq!(at(&units, "sunxi_mmc"), at(&units, "nvme#1") + 1);
+    assert!(at(&units, "sunxi_mmc") < at(&units, "vfs_server"));
+    assert!(!configurable("sunxi_mmc"));
 }
 
 #[test]
