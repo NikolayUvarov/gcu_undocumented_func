@@ -28,12 +28,13 @@ MOB, on the Orange Pi Zero Plus2 (H5, 512 MiB), 2026-11-29:
 
 2026-11-29, on `claude/100004-KRN-0301-boot-services-memory`:
 
-- **`frames::take_boot_services`** takes types 3 and 4 after `interrupts::init`.
-  - By then the kernel's page tables (`mmu::init`), GDT and vectors are its own.
+- **`frames::take_boot_services`** takes types 3 and 4 after `cpu::prepare` and before `scheduler::init`.
+  - By then the kernel's page tables (`mmu::init`) and vectors (VBAR) are its own.
+  - It comes before `spawn_init`, because init's root memory quota is the pool's size when init is made. Taken after it, the applications reached that quota with frames still free ("TASK LIMIT REACHED (QUOTA)", acc2, check-c644f201).
   - The device tree has been read into the kernel's tables (`devicetree::init`, `platform_nodes`).
   - Each range is cut by the board's reserved ranges and has the same 2 MiB floor as conventional memory.
 - **Whole entries are kept** when they hold an address the kernel still reads:
-  - the boot CPU's stack, which is the firmware's and stays in use (a local's address);
+  - the boot CPU's stack, which is the firmware's and stays in use, by SP itself. The first version took a local's address, and both firmwares then reported 0 ranges kept: the address was not the stack's;
   - the device tree;
   - the RSDP and every ACPI table `acpi::tables` names (read again later by `report`);
   - the runtime services' table.
