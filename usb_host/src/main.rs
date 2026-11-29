@@ -167,11 +167,20 @@ impl Controller {
             self.step = "DEVICE DESCRIPTOR AT ADDRESS 0";
             if self.xhci.address_default(slot).is_none() { self.discard(slot, &[output, ep0.page]); return None; }
             let mut ring = ep0;
-            if let Err(code) = self.xhci.control(slot, &mut ring, 0x80, 6, 0x0100, 0, 64) {
-                mind::println!("[USB] {}SLOT {} REQUEST 80 06 0100 AT ADDRESS 0: COMPLETION {}", Tag(self.xhci.number), slot, code);
-                self.discard(slot, &[output, ep0.page]); return None;
-            }
-            let packet = match (speed, self.small(8)[7]) { (3, _) => 64, (_, p @ (8 | 16 | 32 | 64)) => p as u16, _ => 8 };
+            let read = match self.xhci.control(slot, &mut ring, 0x80, 6, 0x0100, 0, 64) {
+                Ok(read) => read,
+                Err(code) => {
+                    mind::println!("[USB] {}SLOT {} REQUEST 80 06 0100 AT ADDRESS 0: COMPLETION {}", Tag(self.xhci.number), slot, code);
+                    self.discard(slot, &[output, ep0.page]); return None;
+                }
+            };
+            let head: [u8; 12] = self.small(12).try_into().unwrap_or([0; 12]);
+            let packet = match (speed, head[7]) { (3, _) => 64, (_, p @ (8 | 16 | 32 | 64)) => p as u16, _ => 8 };
+            // Then the port is reset once more before the address, as Windows does after this read.
+            let again = parent.is_none() && self.xhci.enable_port(root as usize, true).is_some();
+            mind::println!("[USB] {}PORT {}: DEVICE DESCRIPTOR AT ADDRESS 0 READ ({} BYTES, {:04X}:{:04X}, PACKET {}){}", Tag(self.xhci.number), root, read,
+                u16::from_le_bytes([head[8], head[9]]), u16::from_le_bytes([head[10], head[11]]), head[7], if again { "; THE PORT RESET AGAIN BEFORE ITS ADDRESS" } else { "" });
+            if parent.is_none() && !again { self.discard(slot, &[output, ep0.page]); return None; }
             let Some(fresh) = self.xhci.ring(false) else { self.discard(slot, &[output, ep0.page]); return None };
             self.xhci.release(ep0.page); ep0 = fresh;
             self.xhci.input_reset(0b11);
