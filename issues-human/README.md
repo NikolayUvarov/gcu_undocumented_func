@@ -327,3 +327,18 @@ The USB stick the Ryzen starts MIND Core from reported a write fault on 2026-11-
 - **What made them break the update is ours:** `usb_storage` gave up at the first refused write, where Linux tries such a refusal again up to five times. DRV mends that in 000-DRV-0115 (branch `claude/000-DRV-0115-usb-storage-retries-like-linux`, with every try again logged with its sector; its issue comes to `main` with it).
 
 **What this changes for you:** the SSD need not be replaced for what was seen. Writing the same drive again would not change the bridge. Once 0115 is on the machine, its log says how often a write needs a second try. If that is often, the adapter is the part to change.
+
+## 20. MIND Core in a tab on GitHub Pages
+
+`.github/workflows/pages.yml` (215-PRT-0018) builds the site on every push to `main` and boots it in Node to `wm`'s desktop. It publishes the site only where you turn it on, as only a repository's admin can.
+
+- [ ] **Choose the repository.** Both are public.
+  - **This one (recommended):** `https://nikolayuvarov.github.io/gcu_undocumented_func/`, published again with every landing.
+  - **The showcase `mind-core-os`:** `https://nikolayuvarov.github.io/mind-core-os/`, under the OS's own name. It gets `main` only when the mirror copies it, at most every 48 hours, and its Actions must be on.
+- [ ] **Pages' source:** in that repository, **Settings** → **Pages** → **Build and deployment** → **Source**: **GitHub Actions**.
+- [ ] **The variable:** **Settings** → **Secrets and variables** → **Actions** → **Variables** → **New repository variable**, `MIND_PAGES` = `on`.
+- [ ] **The first run:** **Actions** → **Pages** → **Run workflow** on `main`, or wait for the next landing. The deploy job shows the link.
+
+**What it costs:** a visit downloads about 12 MB (the packed volume and the kernel). GitHub's soft limit for Pages is 100 GB a month, about 8,000 visits.
+
+**Another host later** takes the same site: `scripts/build_wasm.sh`, then `scripts/pages_site.sh OUT`, and any static server for `OUT`. A server that sends the volume with `Content-Encoding: gzip` works too.

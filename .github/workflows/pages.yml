@@ -1,0 +1,63 @@
+# MIND Core in a tab on GitHub Pages (215-PRT-0018): the aarch64 programs and the wasm kernel built, the boot volume
+# booted in Node to wm's desktop, and web/'s page published with them (scripts/pages_site.sh). It builds on main and on
+# the tab's own branches; it publishes only from main, in a repository whose variable MIND_PAGES is "on" and whose Pages
+# take their source from GitHub Actions (issues-human/README.md, section 20).
+name: Pages
+
+on:
+  push:
+    branches: [main, "*/PRT-*", "*/215-PRT-*"]
+    # A push of text alone (AGENTS.md, section 4) changes nothing the site is built from.
+    paths-ignore: ["**/*.md", "issues-done/**", "issues-critica-done/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A build that started finishes; only the newest push waits behind it.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: FAT tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dosfstools mtools
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Build for aarch64
+        run: ARCH=aarch64 ./02_build.sh
+      - name: The wasm kernel and the boot volume
+        run: scripts/build_wasm.sh
+      # The shell's prompt, then wm typed there, to the desktop with its programs read from the volume (45 s here).
+      - name: The volume boots in Node to the desktop
+        run: |
+          node web/node/run.mjs web/build/kernel.wasm aarch64_root --volume web/build/volume.img --seconds 600 \
+            --after 'MIND> ' --type 'wm\n' --until '[WM] PROGRAMS:'
+      - name: The site
+        run: scripts/pages_site.sh "$RUNNER_TEMP/site"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && vars.MIND_PAGES == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
