@@ -188,6 +188,13 @@ fn feed(pad: &mut Trackpad, button: bool, fingers: &[(i16, i16)], now: u64) -> V
     out
 }
 
+// The time passing with no packet, as usb_hid's loop gives it.
+fn tick(pad: &mut Trackpad, now: u64) -> Vec<(u8, i32, i32, i32, i32)> {
+    let mut out = Vec::new();
+    pad.tick(now, &mut |e| { let (b, dx, dy, w) = pointer_fields(e); out.push((b, dx, dy, w, pointer_across(e))); });
+    out
+}
+
 #[test]
 fn wellspring_trackpads_are_known() {
     assert!(wellspring(0x05AC, 0x0263) && wellspring(0x05AC, 0x0262) && wellspring(0x05AC, 0x0259));
@@ -227,14 +234,22 @@ fn a_quick_two_finger_tap_is_a_right_click() {
     feed(&mut pad, false, &[(0, 0), (900, 0)], 0);
     feed(&mut pad, false, &[(10, 5), (910, 5)], 80);
     assert_eq!(feed(&mut pad, false, &[], 160), vec![(POINTER_RIGHT, 0, 0, 0, 0), (0, 0, 0, 0, 0)]);
-    // Slow or moving two-finger touches are not taps; nor is a one-finger tap.
+    // Slow or moving two-finger touches are not taps; a one-finger tap is a left click (the maintainer, 2026-11-29).
     feed(&mut pad, false, &[(0, 0), (900, 0)], 1000);
     assert!(feed(&mut pad, false, &[], 1400).is_empty());
     feed(&mut pad, false, &[(0, 0), (900, 0)], 2000);
     feed(&mut pad, false, &[(300, 0), (1200, 0)], 2050);
     assert!(feed(&mut pad, false, &[], 2100).is_empty());
     feed(&mut pad, false, &[(0, 0)], 3000);
-    assert!(feed(&mut pad, false, &[], 3050).is_empty());
+    assert!(feed(&mut pad, false, &[], 3050).is_empty(), "the click waits for a touch that would make it a drag");
+    assert!(tick(&mut pad, 3300).is_empty());
+    assert_eq!(tick(&mut pad, 3360), vec![(POINTER_LEFT, 0, 0, 0, 0), (0, 0, 0, 0, 0)]);
+    // A slow or moving one-finger touch is no click.
+    feed(&mut pad, false, &[(0, 0)], 4000);
+    assert!(feed(&mut pad, false, &[], 4400).is_empty());
+    feed(&mut pad, false, &[(0, 0)], 5000);
+    feed(&mut pad, false, &[(300, 0)], 5050);
+    assert!(feed(&mut pad, false, &[], 5100).is_empty());
 }
 
 #[test]
@@ -282,7 +297,7 @@ fn tap(pad: &mut Trackpad, at: u64) -> Vec<(u8, i32, i32, i32, i32)> {
 #[test]
 fn a_tap_then_a_touch_holds_the_left_button_until_a_tap() {
     let mut pad = Trackpad::new();
-    assert!(tap(&mut pad, 0).is_empty()); // one tap alone does nothing
+    assert!(tap(&mut pad, 0).is_empty()); // one tap's click waits; the touch that follows makes a drag of it, with no click
     // The next touch, 200 ms later, presses the left button at once and drags with it.
     assert_eq!(feed(&mut pad, false, &[(0, 0)], 280), vec![(POINTER_LEFT, 0, 0, 0, 0)]);
     assert!(feed(&mut pad, false, &[(80, 0)], 288).iter().all(|e| e.0 == POINTER_LEFT && e.1 > 0));

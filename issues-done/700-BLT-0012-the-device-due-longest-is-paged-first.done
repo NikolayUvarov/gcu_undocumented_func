@@ -1,0 +1,51 @@
+# 700-BLT-0012 — The device due longest is paged first: one listed after an asleep LE mouse is not starved — done
+
+**Type:** library (`bt_host`) · **Owner:** `BLT` · **Priority:** P1 · **Status:** done (2026-11-29) · **Blocked by:** — · **Main task:** [700](../issues/700-bluetooth.md) · **Constitution:** MC-6.1, MC-12.1
+
+## Problem
+
+On the Ryzen on 2026-11-28 the maintainer's Apple keyboard was listed third, after the speaker (switched off) and the MX
+Vertical (LE, asleep). It was never paged. The stack picked the first device in the list's order whose next try was due:
+- the speaker's page took 5 s and failed;
+- by then the mouse's next try, set 2 s after its last 30 s LE wait, was due again, so the mouse went next;
+- after the mouse's 30 s, the speaker's 15 s were over, so the speaker went next;
+- and so on, round after round.
+
+The keyboard was paged at once only when it was listed first ([700-BLT-0008](700-BLT-0008-classic-hid-host.done)'s run).
+
+## Plan
+
+Of the devices due, page the one whose next try came first, which is the one that has waited longest. The list's
+order breaks ties, so a fresh start still pages in the list's order.
+
+## Acceptance criteria
+
+- [x] Host case (`bt_host/tests/le.rs`), the Ryzen's list and timings: a speaker whose pages fail after 5 s, an asleep LE mouse, then a keyboard. The keyboard is paged among the first three pages and again later, and the speaker and the mouse keep their turns.
+- [x] The case fails with the old choice, the first due in the list's order (a mutation check).
+- [x] `bt_host`'s suites and all of `scripts/host_tests.sh` pass.
+- [x] On the Ryzen (MC-12.1): a device listed after the asleep mouse is paged within a minute.
+
+## Related
+
+- [700-BLT-0008](700-BLT-0008-classic-hid-host.done), [700-BLT-0011](../issues/700-BLT-0011-quiet-reconnect-tries.md).
+
+## Resolution
+
+Done on `claude/700-BLT-0012-fair-pages` (e78efcab5), carried into `claude/700-BLT-0013-trackpad-gestures`:
+- **`bt_host/src/stack.rs`:** of the devices due and not connected, the one with the earliest `next_try` is paged. `min_by_key` keeps the first of equals, so the list's order still breaks ties.
+- **`bt_host/tests/le.rs`:** `a_device_listed_after_an_asleep_mouse_is_paged_in_its_turn`, with the Ryzen's list and timings:
+  - a speaker whose pages fail after 5 s;
+  - an asleep LE mouse;
+  - a keyboard.
+- **The mutation check** (2026-11-29): with the old choice, the first due device in the list's order, the case fails. It was undone after.
+- **`scripts/host_tests.sh`:** all of it exits 0 on the branch with `main` 1c8803888 merged in, on LEG9.
+
+**On the Ryzen (MC-12.1),** 2026-11-29 on bench-58 (release 202611291034, which carries this change):
+- **The setup:** the 2026-11-28 order delivered to `data/inbox/bt-devices.txt`: the speaker (off), the MX Vertical (LE, asleep), the keyboard, the trackpad. `bt_hci` was started again from its boot image.
+- **The pages:**
+  - `bt_hci`'s list came up at 13867.65 s;
+  - the speaker was paged at 13887.96 and failed;
+  - the mouse's LE wait ran until 13923.11;
+  - then the keyboard was paged at 13923.13: `ENCRYPTED` and `HID 001: READY` at 13926.3;
+  - then the trackpad at 13926.16: `HID 002: READY` and its touch reports.
+- **So** the device listed after the asleep mouse was paged within a minute, as the third page, where on 2026-11-28 it was never paged.

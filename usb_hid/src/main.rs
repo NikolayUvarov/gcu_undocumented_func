@@ -254,6 +254,8 @@ fn main(_info: &'static BootInfo) {
                 }
             }
             if let Kind::Keyboard(keyboard) = &mut device.kind { keyboard.repeat(now, &mut |byte| deliver(&mut decoder, byte)); }
+            // A one-finger tap's click goes out once no touch followed it (700-BLT-0013's engine, shared with the Mac).
+            if let Kind::Trackpad(pad) = &mut device.kind { pad.tick(now, &mut |event| { let _ = mind::dev::input_key(event, event, false); }); }
             // Gone (unplugged, or usb_host restarted): its keys are released and the handle forgotten.
             if let Err(error) = result { if !device.complained && !matches!(error, Error::NotFound | Error::Peer) { device.complained = true; mind::println!("[USB_HID] REPORTS: {:?}", error); } }
             if matches!(result, Err(Error::NotFound | Error::Peer)) {
