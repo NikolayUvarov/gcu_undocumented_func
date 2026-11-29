@@ -29,7 +29,7 @@
 | Watchdog | the A31's, the kernel's own (100004-PRT-0015) | the kernel's code | not tested on the board |
 | Status LED | the green one on `PC13`, the tree's `gpio-leds` status LED, flipped every second by the boot CPU's tick (100004-PRT-0019); the pin controller's port is the kernel's | `tests/fdt_host.rs`; QEMU's `headless_board_check` on a stand-in controller | not seen on the board |
 | No screen | the loader starts without one; `init` leaves the compositor out (100004-KRN-0297) | QEMU's `headless_board_check` | not seen on the board |
-| Storage after the loader | none: no driver for the Allwinner MMC controller yet (100004-MOB-0005), so the card is not read once the loader has run; the board has no eMMC, and its SPI NOR flash is not driven | the code; the defconfig | not made |
+| Storage after the loader | none yet shown: the card slot's driver, `sunxi_mmc` (100004-MOB-0005; the SMHC0's FIFO by the CPU, polled), is started by `init` before `vfs_server` with the SD slot's node (100004-KRN-0299), read-only unless `link.conf` says `mmc-write`; no boot has read the card through it yet; the board has no eMMC, and its SPI NOR flash is not driven | the code; the defconfig; `tests/sunxi_mmc_host.rs` against a model | host tests only, and QEMU's `sunxi_mmc NOT STARTED: NO DEVICE`; not run on the board |
 | Network | none: no driver for its Gigabit Ethernet; its Wi-Fi and Bluetooth need drivers, and firmware only through `proprietary/` | the handoff | not made |
 | USB | EHCI and OHCI not driven (100004-DRV-0067) | the code | not made |
 | Screen | none: this board's U-Boot has no video (`CONFIG_VIDEO` off), so the loader starts without a screen | U-Boot's sources (100004-MOB-0001) | not tested |

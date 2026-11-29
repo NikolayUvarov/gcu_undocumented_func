@@ -48,6 +48,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the flow of program sshd (its listening grant); keystore's client for its key exchanges' signatures; a writable scope of data/; the shell's client for a remote session",
     "nothing but its endpoint",
     "the Radeon's registers (BAR 5) as the firmware left the device; never stopped by init",
+    "the SD slot's controller registers (its device-tree node); read-only unless link.conf says mmc-write",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -84,7 +85,7 @@ const LOG_LABEL: &str = "MIND LOG";
 const VFS_WINDOW_FIRST: u8 = 2; // vfs_server's windows of a partitioned disk, from 2 up to the driver's last (307-KRN-0229)
 const STORE_TXT: &str = "store.txt"; // the owner's word on the store's partition: `partition <PARTUUID>` (307-KRN-0177)
 // The drivers whose disks may hold the store's own partition (307-KRN-0177, STO's 307).
-const STORE_DRIVERS: [&str; 6] = ["nvme", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2"];
+const STORE_DRIVERS: [&str; 7] = ["nvme", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2", "sunxi_mmc"];
 const EFFECTOR_MEMORY_MIB: u16 = 48; // the agent's benchmark: a 16 MiB chase and two 8 MiB copy buffers (750-KRN-0158)
 const EFFECTOR_TASKS: u16 = 32; // its benchmark's workers: a ceiling, the kernel allows one per online CPU (750-KRN-0159)
 const RECOVERY_RESERVE_MIB: usize = 32; // frame pool kept for services and their restarts (issue 169)
@@ -1099,6 +1100,15 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); grants.copy(SLOT_MEM, self.dma(index, NVME_DMA_BYTES)?, 0);
                 if instance > 0 { let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{}", instance)); }
             }
+            // The Allwinner SD slot (100004-KRN-0299, for 100004-MOB-0005): the first sunxi MMC node's registers, its compatible
+            // string, and `ro` until link.conf has `mmc-write`, as no board has yet read its card through this driver.
+            "sunxi_mmc" => {
+                let (node, compatible) = self.nodes.mmc.ok_or(Error::NotFound)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, compatible);
+                if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
+            }
             // Each instance its own disk: ramdisk for vfs_server's ram:, ramdisk#1 for the block store (300-KRN-0001), and
             // ramdisk#2 the boot volume the loader read into memory, read-only, on a live boot alone (352-KRN-0268).
             "ramdisk" => {
@@ -1154,7 +1164,7 @@ impl Init {
                 let _ = core::fmt::Write::write_str(&mut parts, "parts");
                 (self.vfs_parts, self.vfs_whole) = ([None; VFS_PARTS], [false; UNITS]);
                 // The live system's volume in memory first: on a disc no other driver shows it (352-KRN-0268).
-                for driver in ["ramdisk#2", "ata", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2", "nvme"] {
+                for driver in ["ramdisk#2", "ata", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2", "nvme", "sunxi_mmc"] {
                     if Some(driver) == store.0 || Some(driver) == store.1 || !self.running(service_index(driver)) { continue; }
                     let before = self.vfs_parts.iter().flatten().count();
                     if self.vfs_windows(driver).is_none() {
@@ -2636,7 +2646,7 @@ fn log_table(name: &str, table: &partition::Table) {
     }
 }
 
-// services::LATE (blockstore after keystore); further instances of an image follow its first one.
+// services::MOVED (blockstore after keystore, sunxi_mmc after nvme); further instances of an image follow its first one.
 fn boot_order() -> impl Iterator<Item = usize> {
     services::start_images(&BOOT_SERVICES).flat_map(|image| core::iter::once(image).chain((BOOT_IMAGES..UNITS).filter(move |&u| unit_image(u).0 == image)))
 }

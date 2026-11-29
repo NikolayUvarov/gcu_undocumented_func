@@ -6,7 +6,7 @@ use crate::install::{self, Step};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::abi::{BootInfo, BLOCK_KIND_AHCI, BLOCK_KIND_ATA, BLOCK_KIND_NVME, BLOCK_KIND_USB, BLOCK_KIND_VIRTIO};
+use mind::abi::{BootInfo, BLOCK_KIND_AHCI, BLOCK_KIND_ATA, BLOCK_KIND_MMC, BLOCK_KIND_NVME, BLOCK_KIND_USB, BLOCK_KIND_VIRTIO};
 use mind::idl::codec::Text;
 use mind::idl::install::{Bus, Disk, Error, Layout, Refusal};
 
@@ -109,7 +109,7 @@ impl Live {
 }
 
 fn bus(kind: usize) -> (Bus, &'static str) {
-    match kind { BLOCK_KIND_ATA => (Bus::Ata, "ATA"), BLOCK_KIND_AHCI => (Bus::Ahci, "AHCI"), BLOCK_KIND_USB => (Bus::Usb, "USB"), BLOCK_KIND_VIRTIO => (Bus::Virtio, "VIRTIO"), BLOCK_KIND_NVME => (Bus::Nvme, "NVME"), _ => (Bus::Other, "DISK") }
+    match kind { BLOCK_KIND_ATA => (Bus::Ata, "ATA"), BLOCK_KIND_AHCI => (Bus::Ahci, "AHCI"), BLOCK_KIND_USB => (Bus::Usb, "USB"), BLOCK_KIND_VIRTIO => (Bus::Virtio, "VIRTIO"), BLOCK_KIND_NVME => (Bus::Nvme, "NVME"), BLOCK_KIND_MMC => (Bus::Other, "MMC"), _ => (Bus::Other, "DISK") }
 }
 
 fn signature_text(target: &Target) -> String {

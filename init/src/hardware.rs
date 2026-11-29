@@ -187,7 +187,13 @@ pub struct Nodes {
     pub pl061: Option<usize>,
     pub bcm2711: Option<usize>,
     pub tpm: Option<usize>,
+    /// The first Allwinner SD/MMC controller, mmc0, the SD slot, with its compatible string (100004-KRN-0299). Only the
+    /// first: on the H5 the second `-h5-mmc` is the Wi-Fi's SDIO.
+    pub mmc: Option<(usize, &'static str)>,
 }
+
+// The SD/MMC controllers sunxi_mmc drives, by the compatible string it is told (100004-MOB-0005).
+const SUNXI_MMC: [&str; 3] = ["allwinner,sun50i-h616-mmc", "allwinner,sun50i-h5-mmc", "allwinner,sun50i-a64-mmc"];
 
 /// Reads the kernel's table and names what was found on the boot log.
 pub fn platform_nodes() -> Nodes {
@@ -203,14 +209,17 @@ pub fn platform_nodes() -> Nodes {
             b"arm,pl061" => first(&mut found.pl061),
             b"brcm,bcm2711-gpio" => first(&mut found.bcm2711),
             b"mind,tpm2" => first(&mut found.tpm),
+            b"allwinner,sun50i-h616-mmc" | b"allwinner,sun50i-h5-mmc" | b"allwinner,sun50i-a64-mmc" if found.mmc.is_none() => {
+                found.mmc = SUNXI_MMC.iter().find(|name| name.as_bytes() == node.compatible()).map(|&name| (index, name));
+            }
             name if node.flags & NODE_CONSOLE != 0 => { let _ = core::fmt::Write::write_str(&mut other_console, core::str::from_utf8(name).unwrap_or("?")); }
             _ => {}
         }
     }
     done(table);
     let at = |n: Option<usize>| n.map_or(-1, |i| i as i64);
-    mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
-        at(found.console), at(found.rtc), at(found.pl061), at(found.bcm2711), at(found.tpm));
+    mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
+        at(found.console), at(found.rtc), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)));
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
 }

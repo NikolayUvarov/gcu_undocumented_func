@@ -78,6 +78,7 @@ USER_CRATES=(
     "usb_hid:usb_hid:usb_hid.elf"
     "virtio_blk:virtio_blk:virtio_blk.elf"
     "nvme:nvme:nvme.elf"
+    "sunxi_mmc:sunxi_mmc:sunxi_mmc.elf"
     "logd:logd:logd.elf"
     "ramdisk:ramdisk:ramdisk.elf"
     "vfs_server:vfs_server:vfs_server.elf"

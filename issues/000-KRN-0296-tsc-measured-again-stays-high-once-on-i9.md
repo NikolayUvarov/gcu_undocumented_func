@@ -33,3 +33,14 @@ The log (`logs/r184b/i9-11` on i9) tells which: whether `CLOCK` reported a secon
 ## Related
 
 - [000-KRN-0100](../issues-done/000-KRN-0100-the-tsc-measured-again.done) (the measure again on the PM timer), [000-KRN-0293](000-KRN-0293-the-boot-logs-journal-stops-saving-in-the-usb-image-check.md) (the other group that failed on i9 in the same gate).
+
+## Ten runs on i9 (2026-11-29)
+
+"x86: TSC measured again" ten times in a row on i9 (`main` 712ba7a1be, gate `check-712ba7a1-rep`, `logs/check-712ba7a1-rep/i9-03` to `-12`). Other lanes ran groups of their own meanwhile.
+
+- **8 passed, 2 failed.**
+- **Run 2 (22 s):** `was / measured` failed with (3914, 3906), as in round 184: the second measure as high as the first.
+- **Run 3 (52 s):** the first check passed (4222 to 3789 MHz). Then the guest's clock over 30 s was 1.030 of the host's, past the 3% bound.
+- **The first measure** ranged from 3914 to 4222 MHz across runs: i9's 50 ms windows stretch by different amounts. When the PM timer's ticks over the same seconds stretch too, the two measures agree, as in run 2.
+
+So the check fails on a host that stretches both clocks, and the plan's step 2 (the check judges the measure's own window, and says which clock it doubts) is the way. The kernel's lines of the failed runs are the next read.

@@ -16,16 +16,17 @@ pub const BEFORE: [(&str, &str); 21] = [("wlan", "bcm_wifi"), ("wlan", "rtw88_wi
                                         ("netstack", "wlan"), ("updater", "tls"), ("updater", "parse"), ("updater", "netpolicy"), ("shell", "battery"),
                                         ("shell", "wlan"), ("shell", "ssh"), ("shell", "updater"), ("shell", "blockstore"), ("shell", "gpio"), ("shell", "video_gw"),
                                         ("shell", "nnd"), ("shell", "storefs"), ("blockstore", "keystore"), ("timed", "tls")];
-// Images that start later than their place in BOOT_SERVICES, each right after the one named: the block store's secrets
-// client is keystore's (308-KRN-0183), and nothing before keystore needs the store; timed's NTS-KE client is tls's
-// (111-NET-0075), and nothing needs timed.
-pub const LATE: [(&str, &str); 2] = [("blockstore", "keystore"), ("timed", "tls")];
+// Images that start elsewhere than their place in BOOT_SERVICES, each right after the one named: the block store's
+// secrets client is keystore's (308-KRN-0183), and nothing before keystore needs the store; timed's NTS-KE client is
+// tls's (111-NET-0075), and nothing needs timed; sunxi_mmc, placed last so that no index the gateway's lists hold moves,
+// serves a disk vfs_server mounts (100004-KRN-0299).
+pub const MOVED: [(&str, &str); 3] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme")];
 
-// The images in init's start order: BOOT_SERVICES' order from 1, each of LATE moved to just after the one it follows.
+// The images in init's start order: BOOT_SERVICES' order from 1, each of MOVED put just after the one it follows.
 pub fn start_images(images: &'static [&'static str]) -> impl Iterator<Item = usize> {
-    let late = |i: usize| LATE.iter().any(|(name, _)| *name == images[i]);
-    (1..images.len()).filter(move |&i| !late(i)).flat_map(move |i| {
-        let moved = LATE.iter().filter(move |(_, after)| *after == images[i]).filter_map(move |(name, _)| images.iter().position(|n| n == name));
+    let moved = |i: usize| MOVED.iter().any(|(name, _)| *name == images[i]);
+    (1..images.len()).filter(move |&i| !moved(i)).flat_map(move |i| {
+        let moved = MOVED.iter().filter(move |(_, after)| *after == images[i]).filter_map(move |(name, _)| images.iter().position(|n| n == name));
         core::iter::once(i).chain(moved)
     })
 }

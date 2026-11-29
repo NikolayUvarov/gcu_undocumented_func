@@ -1,6 +1,6 @@
 # Trusted computing base — `aarch64/QEMU-virt-0`
 
-Listed as differences from the [x86-64 TCB](../tcb.md); a guarantee not named here has the same TCB, with the x86 drivers replaced by those of this platform (`virtio_blk` for `ata`/`usb_storage`, `virtio_input` for `ps2_kbd`, no `audio_gw`; `ahci` as on x86 where the machine has an AHCI controller, 307-DRV-0068).
+Listed as differences from the [x86-64 TCB](../tcb.md); a guarantee not named here has the same TCB, with the x86 drivers replaced by those of this platform (`virtio_blk` for `ata`/`usb_storage`, `virtio_input` for `ps2_kbd`, no `audio_gw`; `ahci` as on x86 where the machine has an AHCI controller, 307-DRV-0068; `sunxi_mmc` for the SD card on the Allwinner boards, with its controller's registers alone and no DMA, read-only unless `link.conf` says `mmc-write`, 100004-KRN-0299).
 
 "Kernel" includes the architecture layer `kernel/src/arch/aarch64/`: the board's layout read from ACPI (`board.rs`, `acpi.rs`) or, without ACPI, from the device tree (`devicetree.rs` with `common/fdt.rs`, 100000-PRT-0009), exception entry and the context switch (`context.rs`), the translation tables' descriptors and the identity map (`mmu.rs`), CPU start through PSCI and the trampoline (`cpu.rs`), the GICv3 distributor, redistributors, CPU interface and the ITS with its tables (`interrupts.rs`), the generic timer (`clock.rs`), ECAM configuration access and the MSI message (`pcicfg.rs`), the platform device table (`platform.rs`), the PL011 (`serial.rs`) and the ACPI tables it reads (`acpi.rs`).
 

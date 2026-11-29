@@ -28,7 +28,7 @@
 | Console | UART0, a DesignWare 16550 at 0x01C28000 (shift 2, width 4), 115200, the 3-pin debug header; UART1 (Bluetooth) shares its page, so the shell's line is the kernel's byte channel (100000-KRN-0222) | `tests/fdt_host.rs`, `tests/nodes_host.rs` | host tests only; the shell's console on a 16550 never run (100000-PRT-0010) |
 | Watchdog | the A31's, the kernel's own (100004-PRT-0015) | the kernel's code | not tested on the board |
 | Status LED | the red one on `PA17`, by its label `orangepi:red:status`, made an output and flipped every second by the boot CPU's tick (100004-PRT-0019); the pin controller's port is the kernel's | `tests/fdt_host.rs` | not seen on the board |
-| Storage after the loader | none: no driver for the Allwinner MMC controller yet (100004-MOB-0005), so the card and the 8 GB eMMC are not read once the loader has run | the code | not made |
+| Storage after the loader | none yet shown: the card slot's driver, `sunxi_mmc` (100004-MOB-0005; mmc0's FIFO by the CPU, polled), is started by `init` before `vfs_server` with mmc0's node (100004-KRN-0299), read-only unless `link.conf` says `mmc-write`; no boot has read the card through it yet; the 8 GB eMMC's controller it refuses, its sequence not written | the code; `tests/sunxi_mmc_host.rs` against a model | host tests only, and QEMU's `sunxi_mmc NOT STARTED: NO DEVICE`; not run on the board |
 | Network | none: no Ethernet on the board; the Wi-Fi and Bluetooth (AP6212A) need proprietary firmware and drivers | the handoff | not made |
 | USB | EHCI and OHCI not driven (100004-DRV-0067) | the code | not made |
 | Screen | U-Boot's graphics output only with an HDMI monitor whose EDID it reads; else the loader starts without a screen | U-Boot's sources (100004-MOB-0001) | not tested |

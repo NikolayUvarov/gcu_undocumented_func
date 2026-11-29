@@ -183,7 +183,7 @@ python3 scripts/board_stage1.py --tcp 127.0.0.1:4555 --type --save console.txt
 Each is read in the code or in a source, none seen on a board (MC-12.3):
 - **The shell's console on a 16550:** both boards' console is a DesignWare 16550, and the shell's line is the kernel's byte channel there (100000-KRN-0222). That channel ran in QEMU on a PL011 only; the 16550's code has host tests only (100000-PRT-0010).
 - **Entry at EL2:** U-Boot starts EFI applications at EL2 on these boards; the kernel goes on at EL1 (100004-PRT-0014, in QEMU with `virtualization=on`).
-- **No disk after the loader:** the Allwinner MMC controller has no driver yet (100004-MOB-0005), so the system runs from what the loader read into memory, and its log does not reach the card's `MIND LOG`.
+- **No disk after the loader:** the Allwinner MMC controller's driver, `sunxi_mmc` (100004-MOB-0005), has run only in host tests. `init` starts it before `vfs_server` (100004-KRN-0299), read-only unless `link.conf` holds the word `mmc-write`, so on a first boot the card's volumes are mounted for reading and its log does not reach the card's `MIND LOG`.
 - **No device key:** a Cortex-A53 has no RNDR (100000-KRN-0279).
 - **The watchdog:** the A31's, armed by the kernel (100004-PRT-0015); a board that stops resets after 16 s.
 - **512 MiB on the H5:** in QEMU the system boots to the shell in 512 MiB (the CI group's memory); the board's map is smaller by what U-Boot and TF-A keep.
