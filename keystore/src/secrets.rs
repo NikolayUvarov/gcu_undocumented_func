@@ -213,7 +213,7 @@ pub fn store(seed: &[u8; 32], owner: &Owner, secrets: &Secrets) -> Result<(), Er
             return match fs::remove(kept.as_str()) { Ok(()) | Err(fs::Error::NotFound) => Ok(()), Err(_) => Err("NOT REMOVED") };
         }
         let mut nonce = [0u8; NONCE];
-        if !mind::random::fill(&mut nonce) { return Err(mind::random::SOURCE); }
+        if !mind::random::fill(&mut nonce) { return Err(mind::random::source()); }
         let mut data = Vec::with_capacity(FILE_MAX);
         data.extend_from_slice(MAGIC);
         data.extend_from_slice(&nonce);

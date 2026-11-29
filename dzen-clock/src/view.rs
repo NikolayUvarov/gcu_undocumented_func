@@ -63,6 +63,8 @@ mod tests {
             boot_flags: 0,
             live_volume: 0,
             live_volume_len: 0,
+            random_source: 0,
+            random_seed: [0; 32],
             extra_programs: [ProgramImage { data: core::ptr::null(), len: 0 }; BOOT_IMAGES - BOOT_PREFIX_IMAGES],
         }
     }

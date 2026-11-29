@@ -36,6 +36,12 @@ mod spinlock;
 mod text_ring;
 #[path = "../../common/nodes.rs"]
 mod nodes;
+#[path = "../../common/chacha20.rs"]
+#[allow(dead_code)]
+mod chacha20;
+#[path = "../../common/seed.rs"]
+#[allow(dead_code)]
+mod seed;
 use abi::BootInfo;
 // The processor and platform: only through these names (issue 200).
 mod arch;
@@ -53,6 +59,7 @@ mod memory;
 mod paging;
 mod pci;
 mod platform_nodes;
+mod random;
 mod scheduler;
 mod screen;
 mod task_state;
@@ -175,6 +182,8 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
             let (taken, kept) = frames::take_boot_services(core::slice::from_raw_parts(info.memory_map, info.memory_map_len), &keep);
             let _ = core::fmt::Write::write_fmt(&mut PanicSerial, format_args!("MIND CORE KERNEL: FRAMES: {} KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, {} RANGES OF IT KEPT (THE BOOT CPU'S STACK AT {:#x})\n", taken >> 10, kept, sp));
         }
+        // The loader's seed into the generator and wiped, before the scheduler copies the record (100000-KRN-0279).
+        random::seed(raw_info as *mut BootInfo);
         scheduler::init(info).expect("Scheduler init failed");
         scheduler::spawn_init().expect("init spawn");
         // Printed before any task can run, so it never lands in the middle of a task's console output.
