@@ -63,9 +63,10 @@
   - `mindhub serve … --releases DIR --repository REPO`; docs/hub/server.md (version 6) and the design's 8.4.
 - **Not like the design's first words:** it reads the tasks closed at a release's commit, not those closed since the previous release's. For a request still landed it comes to the same, and it needs no previous release.
 - **Tested** in this container, x86_64: `tools/mindhub/tests/hub.rs`, three tests (a checkout of two commits made by the test, a tree whose stable channel offers two releases built from them). The serving hub's minute is not under a test, and no QEMU suite runs the link: the `hubupdate` suite's releases are built with no commit, so they have no `COMMIT`.
+- **Then a rate in bytes** (design 8.2): `--updates-mib-per-hour N`, 2048 by default, per network as the request rate is. Once a network fetched that much in its hour, a body is answered 429 with `Retry-After`; HEAD and a held tag still answer; a range counts as its bytes; a body is refused only once the bound is reached, so a file larger than it is still fetched. Tested by `tools/mindhub/tests/updates.rs`'s third test; the hub's tests pass (44).
 - **Left:**
   - the restricted channels and the packages, which wait for UPD (Blocked by);
-  - a rate in bytes.
+  - a rate in bytes per user, with the signed fetch.
 
 ## Related
 

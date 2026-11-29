@@ -33,13 +33,16 @@ fn tree(dir: &Path, large: bool) -> Vec<u8> {
 }
 
 // A hub on loopback over `releases` (none when None), at `per_minute`; its URL's address.
-fn hub(name: &str, releases: Option<&Path>, per_minute: u32) -> String {
+fn hub(name: &str, releases: Option<&Path>, per_minute: u32) -> String { hub_bytes(name, releases, per_minute, mindhub::updates::BYTES_PER_HOUR) }
+
+// The same, at `bytes` an hour from one network.
+fn hub_bytes(name: &str, releases: Option<&Path>, per_minute: u32, bytes: u64) -> String {
     let dir = std::env::temp_dir().join(format!("mindhub-updates-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("hub.conf"), format!("admin maintainer {}\n", public(1))).unwrap();
     let shared = server::open(&dir).unwrap();
-    let updates = releases.map(|r| Arc::new(Updates::new(r.to_path_buf(), vec![], per_minute).unwrap()));
+    let updates = releases.map(|r| Arc::new(Updates::new(r.to_path_buf(), vec![], per_minute).unwrap().with_bytes_per_hour(bytes)));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     std::thread::spawn(move || server::serve(listener, Arc::new(Mutex::new(shared)), Options { updates, ..Options::new() }));
@@ -142,4 +145,29 @@ fn the_release_tree_has_a_rate_and_needs_a_directory() {
     let n = ask(&none, "GET", "/updates/channels/stable", &[]);
     assert_eq!((n.status, n.text().trim()), (404, "this hub serves no releases (mindhub serve --releases DIR)"));
     assert!(Updates::new(root.join("missing"), vec![], 600).is_err());
+}
+
+#[test]
+fn the_release_tree_has_a_byte_rate_per_network_an_hour() {
+    let root: PathBuf = std::env::temp_dir().join(format!("mindhub-tree-bytes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let blob = tree(&root, false);
+    // 250 000 bytes an hour: the blob of 100 000 three times, then refused; a body is refused only once the bound is reached.
+    let addr = hub_bytes("bytes", Some(&root), 600, 250_000);
+    let target = format!("/updates/blobs/{DIGEST}");
+    for _ in 0..3 { assert_eq!(ask(&addr, "GET", &target, &[]).body, blob); }
+    let over = ask(&addr, "GET", &target, &[]);
+    assert_eq!(over.status, 429);
+    assert!(over.header("retry-after").is_some_and(|s| (3000..=3600).contains(&s.parse::<u64>().unwrap())), "{:?}", over.header("retry-after"));
+    assert!(over.text().contains("of the release tree this hour"), "{}", over.text());
+    // What sends no body still answers: HEAD, and a tag held.
+    assert_eq!(ask(&addr, "HEAD", &target, &[]).status, 200);
+    let tag = format!("If-None-Match: \"{DIGEST}\"");
+    assert_eq!(ask(&addr, "GET", &target, &[&tag]).status, 304);
+    // A range is counted as its bytes: under a fresh bound of 150 000, two ranges of 60 000 and then the whole.
+    let addr = hub_bytes("ranges", Some(&root), 600, 150_000);
+    for _ in 0..2 { assert_eq!(ask(&addr, "GET", &target, &["Range: bytes=0-59999"]).status, 206); }
+    assert_eq!(ask(&addr, "GET", &target, &[]).status, 200, "120 000 counted, under the bound");
+    assert_eq!(ask(&addr, "GET", &target, &["Range: bytes=0-9"]).status, 429);
+    assert_eq!(ask(&addr, "GET", "/hub/v1/challenge", &[]).status, 200, "the API has buckets of its own");
 }
