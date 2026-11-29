@@ -191,12 +191,36 @@ fn a_quick_one_finger_tap_is_a_left_click() {
         let mut pad = MagicTrackpad::new();
         feed(&mut pad, &report(model, false, &[(1, 0, 0, true)]), 0);
         feed(&mut pad, &report(model, false, &[(1, 2, 1, true)]), 60);
-        assert_eq!(feed(&mut pad, &report(model, false, &[(1, 2, 1, false)]), 120), vec![(POINTER_LEFT, 0, 0, 0, 0), (0, 0, 0, 0, 0)]);
+        assert!(feed(&mut pad, &report(model, false, &[(1, 2, 1, false)]), 120).is_empty(), "the click waits for a touch that would make it a drag");
+        let mut out = Vec::new();
+        pad.tick(400, &mut |e| out.push(e));
+        assert!(out.is_empty());
+        pad.tick(430, &mut |e| { let (b, dx, dy, w) = pointer_fields(e); out.push(((b as usize) << 0) | ((dx == 0 && dy == 0 && w == 0) as usize) << 8); });
+        assert_eq!(out, vec![POINTER_LEFT as usize | 1 << 8, 1 << 8]);
         // Held too long, or moved far: no click; a stroke only moves the pointer.
         feed(&mut pad, &report(model, false, &[(2, 0, 0, true)]), 1000);
         assert!(feed(&mut pad, &report(model, false, &[]), 1400).is_empty());
         feed(&mut pad, &report(model, false, &[(3, 0, 0, true)]), 2000);
         feed(&mut pad, &report(model, false, &[(3, 300, 0, true)]), 2050);
         assert!(feed(&mut pad, &report(model, false, &[]), 2100).iter().all(|e| e.0 == 0));
+    }
+}
+
+// The maintainer (2026-11-29): a tap, then at once a touch that moves, drags with the left button held; no click comes
+// before it, so a program does not take a double click.
+#[test]
+fn a_tap_then_a_moving_touch_drags_with_no_click_before_it() {
+    for model in MODELS {
+        let mut pad = MagicTrackpad::new();
+        feed(&mut pad, &report(model, false, &[(1, 0, 0, true)]), 0);
+        assert!(feed(&mut pad, &report(model, false, &[(1, 0, 0, false)]), 80).is_empty());
+        // 150 ms later, a touch: the left button down at once, and it moves with it.
+        assert_eq!(feed(&mut pad, &report(model, false, &[(2, 0, 0, true)]), 230), vec![(POINTER_LEFT, 0, 0, 0, 0)]);
+        let moved = feed(&mut pad, &report(model, false, &[(2, 200, 0, true)]), 241);
+        assert!(!moved.is_empty() && moved.iter().all(|e| e.0 == POINTER_LEFT && e.1 > 0), "{moved:?}");
+        // The tap's click never comes, however long the time runs.
+        let mut late = Vec::new();
+        pad.tick(2000, &mut |e| late.push(e));
+        assert!(late.iter().all(|&e| pointer_fields(e).0 == POINTER_LEFT), "no click: the button stays as the drag holds it");
     }
 }

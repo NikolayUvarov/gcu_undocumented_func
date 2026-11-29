@@ -127,6 +127,19 @@ Release 202611282243 = `claude/DRV-ryzen-bench-55-trackpad`: `main` 369846cd9 wi
   a tap while it is held still lets it go. `tests/hid_host.rs`'s two cases that said "one tap alone does nothing" now
   say it clicks. `tests/magic_trackpad_host.rs` has a case for both models; without the change, it fails.
 
+**Bench-56** (release 202611290532, with the one-finger tap). The maintainer: «все работает, кроме п.2 - касание и
+перетаскиваниек (клик и перетаскивание другим пальцем работает)». The tap clicked, but tap-then-touch did not drag. The
+reading: the tap's click went out at once, so a program saw down, up and down again, a double click, before the drag.
+- **The mend:** the tap's click is held back for `DOUBLE_TAP_MS` (300 ms), as libinput and macOS do.
+  - A touch within that time is the drag lock, with no click before it.
+  - With no touch, `Gestures::tick` sends the click. `bt_hci`'s loop calls it every turn (20 ms) and `usb_hid`'s every
+    poll, since an untouched trackpad sends nothing.
+  - A press of the pad sends a held-back click first.
+- `tests/magic_trackpad_host.rs`: a new case for a tap then a moving touch (a drag, no click before it, none later).
+  The tap's case now waits for `tick`. Taking out the click's cancel fails the drag case.
+- `tests/hid_host.rs`: the MacBook's tap waits for `tick` too, and its drag-lock cases are as they were before the
+  tap click.
+
 ## Related
 
 - [700-BLT-0008](../issues-done/700-BLT-0008-classic-hid-host.done): the classic HID host, and the trackpad as a boot mouse.
