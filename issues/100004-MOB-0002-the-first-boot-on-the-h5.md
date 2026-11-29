@@ -49,7 +49,7 @@ MIND Core's aarch64 image has run only in QEMU. The H5 board is the nearest thin
 ## Progress (2026-11-29): the first boot on the board
 
 **The setup (MC-12.1):**
-- **The board:** Orange Pi Zero Plus2, H5 (SoC ID 0x1718), 512 MiB. Its revision is not read yet.
+- **The board:** Orange Pi Zero Plus2, H5 (SoC ID 0x1718), 512 MiB. Its silkscreen, as the maintainer read it: «Orange Pi2 Rev1.0».
 - **The firmware,** as TF-A and U-Boot print it:
   - TF-A `v2.15.0(release)`;
   - U-Boot SPL and U-Boot proper 2026.10, `Model: OrangePi Zero Plus2`, both from `scripts/board_uboot.sh`, settings 5.
@@ -109,9 +109,7 @@ MIND Core's aarch64 image has run only in QEMU. The H5 board is the nearest thin
 - **After it,** the link answered with `UPTIME MS=69440`.
 - **The LEDs (PRT-0019), the maintainer's words:** green (PL10) lit, red (PA17) blinking.
 
-The criteria are met on that `fast-test` build: four CPUs, the shell and `link`, and a reboot on command. Left:
-- the board's revision, to be read off the board;
-- a card built of `main` once PRT-0020 and 100004-KRN-0299 are there.
+The criteria are met on that `fast-test` build: four CPUs, the shell and `link`, and a reboot on command. The board's revision is read (Rev1.0, above). Left: a card built of `main` once PRT-0020 and 100004-KRN-0299 are there.
 
 ## Related
 
