@@ -1153,7 +1153,8 @@ fn main(info: &'static BootInfo) {
             let (owner, cells) = owner;
             let mut touched = Vec::new();
             // The cells under the pointer drawn last time are drawn again (pixel windows: all of them below).
-            if let Some((sx, sy, (aw, ah))) = shown_pointer.take() {
+            // `pointer = none` is 0 × 0: no cell under it.
+            if let Some((sx, sy, (aw, ah))) = shown_pointer.take().filter(|&(_, _, (aw, ah))| aw > 0 && ah > 0) {
                 for cy in (sy.saturating_sub(y0) / cell.1)..=((sy + ah - 1).saturating_sub(y0) / cell.1) { for cx in (sx.saturating_sub(x0) / cell.0)..=((sx + aw - 1).saturating_sub(x0) / cell.0) { term.touch(cx, cy); touched.push(cy * term.cols() + cx); } }
                 relayout = true;
             }
