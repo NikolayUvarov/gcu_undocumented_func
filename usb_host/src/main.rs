@@ -150,18 +150,43 @@ impl Controller {
     }
 
     /// Sets up the device on a port: address, descriptors, configuration, its endpoints or, for a hub, its ports.
-    fn enumerate(&mut self, root: u8, route: u32, depth: u8, speed: u8, parent: Option<(usize, u8)>) -> Option<usize> {
+    fn enumerate(&mut self, root: u8, route: u32, depth: u8, speed: u8, parent: Option<(usize, u8)>, at_zero: bool) -> Option<usize> {
         self.step = "NO FREE DEVICE";
         let index = self.devices.iter().position(Option::is_none)?;
         self.step = "ENABLE SLOT";
         let slot = self.xhci.enable_slot()?;
         let Some(output) = self.xhci.alloc() else { self.discard(slot, &[]); return None };
-        let Some(ep0) = self.xhci.ring(false) else { self.discard(slot, &[output]); return None };
+        let Some(mut ep0) = self.xhci.ring(false) else { self.discard(slot, &[output]); return None };
         self.xhci.set_output(slot, output);
         let tt = parent.and_then(|(p, port)| { let hub = self.devices[p]?; if hub.speed == 3 && speed < 3 { Some((hub.slot, port)) } else { hub.tt } });
         self.xhci.input_reset(0b11);
         self.xhci.slot_context(route, speed, 1, root, None, tt);
         self.xhci.endpoint_context(1, EP_CONTROL, match speed { 4 => 512, 3 => 64, _ => 8 }, 0, ep0);
+        // A further try below SuperSpeed: the descriptor at address 0 first, then the address, as Linux's new scheme (211-DRV-0119).
+        if at_zero && speed < 4 {
+            self.step = "DEVICE DESCRIPTOR AT ADDRESS 0";
+            if self.xhci.address_default(slot).is_none() { self.discard(slot, &[output, ep0.page]); return None; }
+            let mut ring = ep0;
+            let read = match self.xhci.control(slot, &mut ring, 0x80, 6, 0x0100, 0, 64) {
+                Ok(read) => read,
+                Err(code) => {
+                    mind::println!("[USB] {}SLOT {} REQUEST 80 06 0100 AT ADDRESS 0: COMPLETION {}", Tag(self.xhci.number), slot, code);
+                    self.discard(slot, &[output, ep0.page]); return None;
+                }
+            };
+            let head: [u8; 12] = self.small(12).try_into().unwrap_or([0; 12]);
+            let packet = match (speed, head[7]) { (3, _) => 64, (_, p @ (8 | 16 | 32 | 64)) => p as u16, _ => 8 };
+            // Then the port is reset once more before the address, as Windows does after this read.
+            let again = parent.is_none() && self.xhci.enable_port(root as usize, true).is_some();
+            mind::println!("[USB] {}PORT {}: DEVICE DESCRIPTOR AT ADDRESS 0 READ ({} BYTES, {:04X}:{:04X}, PACKET {}){}", Tag(self.xhci.number), root, read,
+                u16::from_le_bytes([head[8], head[9]]), u16::from_le_bytes([head[10], head[11]]), head[7], if again { "; THE PORT RESET AGAIN BEFORE ITS ADDRESS" } else { "" });
+            if parent.is_none() && !again { self.discard(slot, &[output, ep0.page]); return None; }
+            let Some(fresh) = self.xhci.ring(false) else { self.discard(slot, &[output, ep0.page]); return None };
+            self.xhci.release(ep0.page); ep0 = fresh;
+            self.xhci.input_reset(0b11);
+            self.xhci.slot_context(route, speed, 1, root, None, tt);
+            self.xhci.endpoint_context(1, EP_CONTROL, packet, 0, ep0);
+        }
         self.step = "ADDRESS DEVICE";
         if self.xhci.address(slot).is_none() { self.discard(slot, &[output, ep0.page]); return None; }
         self.generation = self.generation.wrapping_add(1).max(1);
@@ -176,7 +201,15 @@ impl Controller {
         let slot = device.slot;
         // Endpoint 0's real packet size is in the first 8 bytes of the device descriptor (8 to 64 at full speed).
         self.step = "DEVICE DESCRIPTOR";
-        self.control(index, 0x80, 6, 0x0100, 0, 8).ok()?;
+        // No answer at the new address (a transaction error) is asked again, all 18 bytes, after 50, 100 and 200 ms (211-DRV-0119).
+        let mut first = self.control(index, 0x80, 6, 0x0100, 0, 8);
+        for wait in [50, 100, 200] {
+            if first != Err(4) { break; }
+            mind::time::sleep(wait);
+            first = self.control(index, 0x80, 6, 0x0100, 0, 18);
+            if first.is_ok() { mind::println!("[USB] {}SLOT {}: THE DEVICE ANSWERED AT ITS ADDRESS {} MS LATER", Tag(self.xhci.number), slot, wait); }
+        }
+        first.ok()?;
         let packet = self.small(8)[7] as u16;
         if device.speed == 1 && packet != 8 && matches!(packet, 16 | 32 | 64) {
             self.xhci.input_reset(0b10);
@@ -335,7 +368,7 @@ impl Controller {
             let (again, before) = (self.root_tries[port - 1] > 0, self.xhci.port_status(port));
             let enabled = self.xhci.enable_port(port, again);
             if again { mind::println!("[USB] {}PORT {}: RESET FOR ANOTHER TRY (PORTSC {:08X}, THEN {:08X})", Tag(self.xhci.number), port, before, self.xhci.port_status(port)); }
-            let set_up = enabled.and_then(|speed| self.enumerate(port as u8, 0, 0, speed, None));
+            let set_up = enabled.and_then(|speed| self.enumerate(port as u8, 0, 0, speed, None, again));
             if self.xhci.stuck { self.add_suspect(port as u8, 0, format_args!("{}", port)); return; }
             self.xhci.acknowledge(port); // the reset's own change bits are not a new connection
             // The step that failed, the controller's completion code and the port's status (211-PRT-0004: a Mac's ports).
@@ -378,7 +411,7 @@ impl Controller {
                 let set_up = self.reset_hub_port(hub, port).and_then(|speed| {
                     let hub_device = self.devices[hub]?;
                     let route = hub_device.route | (port as u32) << (4 * hub_device.depth as u32);
-                    self.enumerate(hub_device.root, route, hub_device.depth + 1, speed, Some((hub, port)))
+                    self.enumerate(hub_device.root, route, hub_device.depth + 1, speed, Some((hub, port)), false)
                 });
                 if self.xhci.stuck { self.add_suspect(device.root, route, format_args!("{}.{}", Path(device.root, device.route), port)); return; }
                 if self.hub_port(hub, port).is_some_and(|(_, change)| change & 1 != 0) { let _ = self.control(hub, 0x23, 1, 16, port as u16, 0); }
