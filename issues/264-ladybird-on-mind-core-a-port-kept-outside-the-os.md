@@ -51,10 +51,10 @@
 
 It starts when every row below is done in `main` and the maintainer says so. Until then nothing of Ladybird enters the repository, not even `ports/ladybird/`.
 
-| Track | What it gives | Recorded | State (2026-11-27) |
+| Track | What it gives | Recorded | State (2026-11-29) |
 |---|---|---|---|
-| `KRN` | images over 8 MiB (also for large inference modules) | `requests-KRN.md`, "Programs larger than 8 MiB" | asked |
-| `KRN` | `PT_TLS`; threads in one address space and a wait on a memory word; an application starting the helpers its package names; a `vfs` file mapped with private copy-on-write pages; a larger address space and memory quota | the same request's second item, and 650 stage 3's list | to be asked when DEV's stage 3 starts |
+| `KRN` | images over 8 MiB (also for large inference modules) | [262-KRN-0292](262-KRN-0292-programs-larger-than-8-mib.md), step 1 | done in `main` (round 183, 2026-11-28): `IMAGE_MAX` 512 MiB, ABI 40; the image in one contiguous run, no pages shared |
+| `KRN` | `PT_TLS`; threads in one address space and a wait on a memory word; an application starting the helpers its package names; a `vfs` file mapped with private copy-on-write pages; a larger address space and memory quota | 262-KRN-0292's step 2, waiting in `requests-KRN.md`, and 650 stage 3's list | to be asked when DEV's stage 3 starts |
 | `DEV` | a C/C++ cross toolchain for `x86_64-unknown-mind` and `aarch64-unknown-mind`: clang, libc++, libunwind, compiler-rt, static | [650](650-building-on-the-target.md), stage 2 | not started (the track is open; it starts after the Ryzen's network) |
 | `DEV` | the POSIX layer in Rust over `libmind`, and Rust's `std` for MIND on it | 650, stage 3, whose acceptance is a set of C and Rust `std` programs passing in QEMU | not started |
 | `NET` | a grant broad enough for browsing, and names resolved, for the package's network process | [255](255-text-web-browser.md)'s and 256's ask | to be asked when 255 or this starts |
