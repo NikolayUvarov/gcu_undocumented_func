@@ -76,6 +76,7 @@ On 2026-11-29, on both Orange Pi boards, the cards were read-only and had no `da
   - NOT_FOUND, IO and EXISTS as before.
 - **effector485's `a_read_only_volume_in_words`:** the stand-in board refuses MKDIR with READ_ONLY. `mindlink mkdir` says `the other end's volume is read-only (code 10)`, and so does a `mkdir` operation, the daemon still online.
 - **`link` builds** for x86_64 and aarch64 with no warnings.
+- **With both additions:** `./02_build.sh`, then all of `scripts/host_tests.sh` with `MIND_SSHD`, passed; so did the x86 QEMU suite `link`, on a writable disk, so its changes answered as before.
 - **Not host-tested:**
   - that `Store` applies the rules: it runs on MIND Core's `fs` alone;
   - `mindlink serve`'s read-only file system: making one needs a mount.

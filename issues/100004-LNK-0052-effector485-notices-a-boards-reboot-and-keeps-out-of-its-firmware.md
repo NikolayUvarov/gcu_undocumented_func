@@ -134,6 +134,7 @@ On 2026-11-29 MOB ran effector485 from `main` 58a6d0355 (API 1.2) on both Orange
   - with POLL's answer empty, as from a slave from before, the same restart is not judged, and the machine stays online as boot 1.
 - **mindlink's `serve_gives_its_uptime_in_poll`:** within 5 s of `/proc/uptime`, and not going back.
 - **`cargo test` in `linkproto` and `tools/mindlink`:** all pass.
+- **With both additions** (100004-LNK-0053's READ_ONLY too): `./02_build.sh`, then all of `scripts/host_tests.sh` with `MIND_SSHD`, passed; so did the x86 QEMU suite `link`, whose `link` now answers POLL with its uptime.
 - **The boards with the new master,** whose cards hold the `link` from before (SHA-256 `3022afc4a9b555f3…`, the default tries):
   - each answered about 20 POLLs empty, and no restart was judged;
   - a `reboot` on each, the two at once: offline at its answer (+2.31 s on the H5, +2.26 s on the H618), nothing sent until the hello after the boot, and online again at +17.61 s and +13.13 s. This is a new master with old slaves.
