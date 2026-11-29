@@ -67,6 +67,16 @@ Its 2 GiB are the PinePhone's smaller memory. Its first boot is the same as the 
 This issue's criteria are met on that build: four CPUs and the memory, the link, a reboot on command. The issue is
 closed once a card built of `main` shows the same.
 
+**The card from `fast-test` 79e8ff7ac** (`--link-dev`, written the same afternoon): what was missing above is there now.
+- **The card, read:**
+  - `sunxi_mmc` read the card: `SDHC CARD "EB1QT" (MID 0x1b, OEM "SM"): 62521344 SECTORS … 4 DATA LINES, HIGH SPEED`.
+  - `vfs_server` mounted the boot volume, `THE BOOT VOLUME: MBR DISK BE1AFDFA …`, and `log:`, both read-only.
+  - The store's partition was found, and refused for writing (`[BLOCKSTORE] NOT MOUNTED: ReadOnly`), as `ro` asks.
+- **No compositor without a screen** (100004-KRN-0297): `[INIT] compositor NOT STARTED: NO SCREEN`.
+- **The LEDs:** both lit by U-Boot (`gpio: pin PC12 (gpio 76) value is 1`, `PC13 (gpio 77)`). Then the status LED blinks with the tick (PRT-0019). The maintainer saw the red (PC12) lit and the green (PC13) blinking.
+- **The reboot on command,** with 100004-PRT-0020: `WATCHDOG: A RESET IN 0.5 S UNLESS THE FIRMWARE'S COMES FIRST`, `REBOOT VIA PSCI SYSTEM_RESET`, then SPL and MIND again.
+- **`cpus` and `free`:** four online, `MEMORY: 1883 MIB`.
+
 ## Related
 
 [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0007](100004-MOB-0007-the-axp313a-pmic.md), [100004-MOB-0008](100004-MOB-0008-memory-and-ipc-on-the-boards.md), [100004-PRT-0014](100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md) (the kernel leaving EL2, in `main`; no longer a block).

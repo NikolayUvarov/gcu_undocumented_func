@@ -100,7 +100,18 @@ MIND Core's aarch64 image has run only in QEMU. The H5 board is the nearest thin
 - **Asked of the kernel session,** with this run: arm the A31 watchdog before the PSCI call. Its 0.5 s comes before TF-A's 1 s wait.
 - **A frozen heartbeat,** red lit steadily, was seen once after the adapters were swapped. It is not explained: it may have been U-Boot after a half power-off.
 
-This criterion is not met: four CPUs, the shell and `link` work, but the board does not reboot on command.
+**The reboot on command works with 100004-PRT-0020** (the card written from `fast-test` 79e8ff7ac, `--link-dev`, the same afternoon).
+- **The sequence:** `mindlink reboot` at 15:09:50 UTC. The console then showed:
+  - `WATCHDOG: A RESET IN 0.5 S UNLESS THE FIRMWARE'S COMES FIRST`;
+  - `REBOOT VIA PSCI SYSTEM_RESET`;
+  - SPL, U-Boot's preboot with both LEDs, the kernel's watchdog line;
+  - `init`, `sunxi_mmc` and `vfs_server`.
+- **After it,** the link answered with `UPTIME MS=69440`.
+- **The LEDs (PRT-0019), the maintainer's words:** green (PL10) lit, red (PA17) blinking.
+
+The criteria are met on that `fast-test` build: four CPUs, the shell and `link`, and a reboot on command. Left:
+- the board's revision, to be read off the board;
+- a card built of `main` once PRT-0020 and 100004-KRN-0299 are there.
 
 ## Related
 
