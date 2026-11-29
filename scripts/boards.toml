@@ -6,7 +6,9 @@
 #
 # An entry:
 #   title, soc, arch            the device, its SoC and cores, and the image and update bundle it takes (one aarch64 bundle for all)
-#   [firmware]                  what runs before our loader: the script that builds it from [source], its file and SHA-256
+#   [firmware]                  what runs before our loader: the script that builds it from [source], its file and SHA-256;
+#                               the pins U-Boot's preboot sets high, in order: `power-led`, `status-led`, then `preboot-high`
+#                               (a module's power or reset line)
 #   [card]                      the card's layout: `firmware` is "card" (on the card, at `firmware-offset` bytes) or "flash"
 #                               (the device's own, so the card leaves room for it; not made yet); `boot-start` is the boot
 #                               partition's first sector; `device-tree` the tree U-Boot hands over as the EFI device tree
@@ -40,10 +42,11 @@ u-boot-defconfig = "orangepi_zero_plus2_defconfig"
 tf-a-platform = "sun50i_a64"  # TF-A has one platform for the A64 and the H5
 status-led = "PA17"  # the red status LED (sun50i-h5-orangepi-zero-plus2.dts, active high), lit by U-Boot at its start (100004-MOB-0014)
 power-led = "PL10"  # the green power LED (same file, on r_pio, `default-state = "on"`), lit by U-Boot with it
+preboot-high = ["PA9"]  # the AP6212 Wi-Fi's WL_REG_ON: same file, `wifi_pwrseq` (mmc-pwrseq-simple) reset-gpios, active low; U-Boot sets it after the LEDs (100004-MOB-0017)
 file = "u-boot-sunxi-with-spl.bin"  # the SPL, BL31 and U-Boot, in U-Boot's sunxi image format
 header = "eGON.BT0"  # the SPL's header, at byte 4 (U-Boot's include/sunxi_image.h)
 header-offset = 4
-sha256 = "4563e7cd4016b5a59460c6314aea2ed0aceccee96bea16c75688f94ee6c0dfcd"  # 761269 bytes, the same in two builds, with the LEDs' preboot before its own (100004-MOB-0014)
+sha256 = "9d526141fa3ed7b9aa1468cc1c1d30e1846dbd066135cb5ea07adabbcadcb8ba"  # 761269 bytes, the same in two builds, with the LEDs' and PA9's preboot before its own (100004-MOB-0014, 0017)
 built-with = "Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0"
 
 [board.orangepi-zero-plus2.card]

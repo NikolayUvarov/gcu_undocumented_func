@@ -8,12 +8,13 @@
 # frames would stop it as any key does.
 # A board with LEDs in its entry (power, status) gets them lit by U-Boot as soon as U-Boot runs (CONFIG_PREBOOT
 # `gpio set`): with no console at hand, they say the card's U-Boot started (100004-MOB-0014).
+# Then its `preboot-high` pins go high, a module's power or reset line (the H5's Wi-Fi's WL_REG_ON, 100004-MOB-0017).
 # Needs aarch64-linux-gnu-gcc, make, bison, flex, swig, bc, python3 (3.11 or later) with setuptools and pyelftools, OpenSSL's headers.
 # --fetch-tools: bison, swig and pyelftools as Ubuntu packages unpacked into the cache (apt-get download, no root).
 # MIND_BOARD_UBOOT=<file> uses that file instead; the cache is ${XDG_CACHE_HOME:-$HOME/.cache}/mind-board-uboot.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-SETTINGS=5  # the settings below; a new number builds again instead of taking the cached files
+SETTINGS=6  # the settings below; a new number builds again instead of taking the cached files
 
 FETCH_TOOLS=0
 [[ ${1:-} == --fetch-tools ]] && { FETCH_TOOLS=1; shift; }
@@ -82,23 +83,23 @@ export SOURCE_DATE_EPOCH=$(git -C "$SRC/u-boot-$UBOOT_TAG" log -1 --format=%ct)
 # No network in the firmware; the countdown stopped by `stop` only; no capsule tool, which would need GnuTLS's headers.
 "$SRC/u-boot-$UBOOT_TAG/scripts/config" --file "$WORK/u-boot/.config" --enable NO_NET --disable TOOLS_MKEFICAPSULE \
     --enable AUTOBOOT_KEYED --set-str AUTOBOOT_STOP_STR stop --set-str AUTOBOOT_PROMPT 'Autoboot in %d s: type stop for the U-Boot prompt\n'
-# The LEDs lit at preboot: the power one, then the status one.
-PREBOOT_LEDS=""
-for pin in ${POWER_LED:-} ${STATUS_LED:-}; do
-    [[ $pin =~ ^P[A-L][0-9]{1,2}$ ]] || { echo "board_uboot: LED pin $pin is no Allwinner pin (PC13)" >&2; exit 1; }
-    PREBOOT_LEDS+="${PREBOOT_LEDS:+; }gpio set $pin"
+# The pins set high at preboot: the power LED, the status LED, then the entry's `preboot-high` (a module's power or reset).
+PREBOOT_PINS=""
+for pin in ${POWER_LED:-} ${STATUS_LED:-} ${PREBOOT_HIGH:-}; do
+    [[ $pin =~ ^P[A-L][0-9]{1,2}$ ]] || { echo "board_uboot: pin $pin is no Allwinner pin (PC13)" >&2; exit 1; }
+    PREBOOT_PINS+="${PREBOOT_PINS:+; }gpio set $pin"
 done
-# The LEDs go before the board's own preboot (the H5's `usb start`), which stays.
-if [[ -n $PREBOOT_LEDS ]]; then
+# They go before the board's own preboot (the H5's `usb start`), which stays.
+if [[ -n $PREBOOT_PINS ]]; then
     OWN_PREBOOT=$(sed -n 's/^CONFIG_PREBOOT="\(.*\)"$/\1/p' "$WORK/u-boot/.config")
-    PREBOOT_LEDS+="${OWN_PREBOOT:+; $OWN_PREBOOT}"
-    "$SRC/u-boot-$UBOOT_TAG/scripts/config" --file "$WORK/u-boot/.config" --enable CMD_GPIO --enable USE_PREBOOT --set-str PREBOOT "$PREBOOT_LEDS"
+    PREBOOT_PINS+="${OWN_PREBOOT:+; $OWN_PREBOOT}"
+    "$SRC/u-boot-$UBOOT_TAG/scripts/config" --file "$WORK/u-boot/.config" --enable CMD_GPIO --enable USE_PREBOOT --set-str PREBOOT "$PREBOOT_PINS"
 fi
 "${UB[@]}" olddefconfig >&2
 "${UB[@]}" -j"$(nproc)" all u-boot-initial-env >&2
 grep -q '^CONFIG_EFI_LOADER=y' "$WORK/u-boot/.config" || { echo "board_uboot: $DEFCONFIG has no UEFI loader" >&2; exit 1; }
 grep -q '^CONFIG_AUTOBOOT_STOP_STR="stop"' "$WORK/u-boot/.config" || { echo "board_uboot: the countdown would stop on any key" >&2; exit 1; }
-if [[ -n $PREBOOT_LEDS ]]; then grep -qF "CONFIG_PREBOOT=\"$PREBOOT_LEDS\"" "$WORK/u-boot/.config" || { echo "board_uboot: the LEDs' preboot did not take" >&2; exit 1; }; fi
+if [[ -n $PREBOOT_PINS ]]; then grep -qF "CONFIG_PREBOOT=\"$PREBOOT_PINS\"" "$WORK/u-boot/.config" || { echo "board_uboot: the preboot's pins (LEDs, preboot-high) did not take" >&2; exit 1; }; fi
 if grep -a -q -E '^boot_targets=.*\b(pxe|dhcp)\b' "$WORK/u-boot/u-boot-initial-env"; then echo "board_uboot: U-Boot still boots from the network" >&2; exit 1; fi
 cp "$WORK/u-boot/.config" "$OUT/u-boot.config"
 cp "$WORK/u-boot/u-boot-initial-env" "$OUT/"
