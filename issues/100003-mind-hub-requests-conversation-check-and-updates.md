@@ -63,7 +63,7 @@ The design is [docs/hub/README.md](../docs/hub/README.md). In short:
 | 3 | [100003-APP-0159](100003-APP-0159-the-hub-serves-the-release-tree.md), in progress | the hub's updates: the release tree under `/updates/` with its public channels, built and tested on the host; the delivery from a release's own `COMMIT` (`--repository`), host-tested; the restricted channels need UPD's signed fetch |
 | 4 | [100003-APP-0151](../issues-done/100003-APP-0151-improve-on-mind-core.done), done | `improve` on MIND Core, the console: done in QEMU on x86 against the separate hub, to the user's verdict; a thread's long texts read whole (parse.wit 5.1), the running release read from the updater's reading client the shell lends |
 | 5 | [100003-APP-0150](../issues-done/100003-APP-0150-improve-on-a-host.done), done | `improve` on a host ([docs/hub/improve.md](../docs/hub/improve.md)); the web pages were made in 0146 and 0148 |
-| 6 | [100003-APP-0153](100003-APP-0153-the-shells-notice-and-wms-mark.md), in progress | the shell's notice and `wm`'s mark, done in QEMU on x86; `wm`'s window and the phone's screen with `MOB` later |
+| 6 | [100003-APP-0153](100003-APP-0153-the-shells-notice-and-wms-mark.md), [100003-APP-0163](100003-APP-0163-improve-in-a-window-of-its-own.md), in progress | the shell's notice and `wm`'s mark, done in QEMU on x86; `improve`'s window in `wm`, done in QEMU on x86; the phone's screen with `MOB` later |
 | 7 | numbered when it starts | the native hub (needs 110's MIND Core server side, NET's) |
 | 8 | at the maintainer's word | the agents' rule in AGENTS.md, drafted in [docs/hub/agents.md](../docs/hub/agents.md) by [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); the intake agent named (`APP` until then) |
 

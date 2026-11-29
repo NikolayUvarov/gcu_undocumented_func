@@ -1,6 +1,6 @@
 # 100003-APP-0163 — `improve` in a window of its own: the requests, a thread, an answer and a check
 
-**Type:** program (MIND Core) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Main task:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md), stage 6 · **Roadmap:** track G · **Constitution:** MC-10.2, MC-10.7, MC-11.5, MC-12.1
+**Type:** program (MIND Core) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (done in QEMU on x86 from the shell's window in `wm`; a click on the mark that opens it at once left) · **Blocked by:** — · **Main task:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md), stage 6 · **Roadmap:** track G · **Constitution:** MC-10.2, MC-10.7, MC-11.5, MC-12.1
 
 **Recorded by:** the tools track, 2026-11-29, as stage 6's next part after [100003-APP-0153](100003-APP-0153-the-shells-notice-and-wms-mark.md): the design gives MIND Core's client "commands in the console, then a window in `wm`, then the phone's screen" ([docs/hub/README.md](../docs/hub/README.md), section 2).
 
@@ -32,6 +32,18 @@
 - **The QEMU `hub` suite**, in its part with `wm`: `improve window` typed in the shell's window, the list read off the screen with the request whose check waits, the request opened with the check's keys, a comment sent from the window and read back from the hub, Esc twice closing it.
 - **`wm`'s host test:** a click on the mark names `improve window in the shell's window`.
 - **Docs:** [docs/hub/improve.md](../docs/hub/improve.md), the design's section 2.
+
+## Progress (2026-11-29)
+
+- **Written:** `improve/app/src/window.rs` (the list, a request, the keys, the typed line, the drawing), `main.rs` (`improve window`, the hub's calls for it), the shell's rule for a console program's window, `wm`'s mark naming the window; docs/hub/improve.md section 5 and the design's section 2.
+- **Found on the way:**
+  - a program `wm` starts gets no network, TLS or `parse` from it, so the window opens from the shell's window, not from the mark;
+  - what a program started from the shell's window prints goes to that window, not the serial line, so the QEMU check reads the screen.
+- **Tested** in this container, QEMU x86_64, TCG, 4 CPUs:
+  - `tests/improve_host.rs`, 8 tests (4 of the window); `tests/wm_host.rs`, 53;
+  - **the QEMU `hub` suite**, its part with `wm`: Ctrl+Alt+F5, `improve window` typed in the shell's window opened a window of its own (`"improve" AT 80,1`), listing `Fan noise  [your check]`; Enter opened it with `1 works  2 partly  3 does not work` on the keys row; `r` and a line sent a comment, which the hub's admin read back; Esc back to the list, Esc again and its window went. The rest of the suite passed after it.
+  - Not run: a question, a proposal or a verdict answered from the window in QEMU (the host tests cover their keys and what each sends); `wm` started by `improve` on aarch64.
+- **Left:** a click on the mark that opens the window at once, through a call of `shell.wit` for the window manager the shell started.
 
 ## Related
 
