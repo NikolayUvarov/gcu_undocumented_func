@@ -964,7 +964,7 @@ def big_memory_check(vm):
     log = vm.program_logs(holders[0], "BIG HELD", tries=2400)
     require(log, "[MEMTEST] BIG: OUT OF MEMORY AFTER ")
     most, rest = int(re.search(r"BIG HELD (\d+) MiB", log)[1]), 0
-    for _ in range(4):
+    for _ in range(8):
         output = vm.command("run memtest fill &")
         started = re.search(r"STARTED PID=(\d+)", output)
         if not started:
@@ -973,7 +973,9 @@ def big_memory_check(vm):
         holders.append(int(started[1]))
         filled = int(re.search(r"FILLED (\d+) KiB", vm.program_logs(holders[-1], "FILLED"))[1])
         rest += filled
-        if filled < 1024 * 1024:  # below its 64 blocks of 16 MiB: it ran out
+        # Below its 64 blocks of 16 MiB it ran out of memory, or of its 64 blocks with smaller ones among them (which
+        # the pool's size decides: 100004-KRN-0301 made it larger); only the first ends the fill.
+        if filled < 1024 * 1024 and frames_free(vm) < RECOVERY_RESERVE + 1024 * 1024:
             break
     left = frames_free(vm)
     assert RECOVERY_RESERVE - 1024 * 1024 <= left < RECOVERY_RESERVE + 1024 * 1024, (left, RECOVERY_RESERVE)
@@ -1127,8 +1129,10 @@ def normal_suite(vm):
         assert re.search(rf"MIND CORE KERNEL: BOARD [^\n]* ENTERED AT EL{el}\r*\n", vm.log), vm.log[-3000:]
         # 100004-KRN-0301: the firmware's boot-services memory joins the frame pool, but each range of it the kernel still
         # reads; under U-Boot the boot CPU's stack is in one. The memtest runs below write every frame, these among them.
-        taken = re.search(r"MIND CORE KERNEL: FRAMES: (\d+) KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, (\d+) RANGES OF IT KEPT", vm.log)
-        assert taken and int(taken[1]) > 0 and (int(taken[2]) > 0 or not getattr(vm.args, "uboot", None)), vm.log[-3000:]
+        # Both firmwares run the loader on a stack in their boot-services memory (AAVMF's DXE stack, U-Boot's own range),
+        # so at least that range is kept.
+        taken = re.search(r"MIND CORE KERNEL: FRAMES: (\d+) KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, (\d+) RANGES OF IT KEPT \(THE BOOT CPU'S STACK AT 0x[0-9a-f]+\)", vm.log)
+        assert taken and int(taken[1]) > 0 and int(taken[2]) > 0, (taken and taken[0], vm.log[-3000:])
     else:
         assert "BOOT-SERVICES MEMORY" not in vm.log, vm.log[-3000:]  # x86 keeps it (100004-KRN-0301)
         # 211-PRT-0003: the tick from the LAPIC timer, measured on the ACPI PM timer (QEMU's chipsets have one).
