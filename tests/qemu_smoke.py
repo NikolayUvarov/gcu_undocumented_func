@@ -11117,35 +11117,43 @@ def hub_check(args, disk):
         vm.serial(enter=False)
         assert top.rstrip().endswith("HUB 1"), top
         # improve's window (100003-APP-0163): typed in the shell's window, it opens one of its own there, with the
-        # request whose check waits; the request opened and a comment sent from it; Esc twice ends it.
+        # request whose check waits; the request opened and a comment sent from it; Esc twice ends it. What a program
+        # started from the shell's window prints goes to that window, not the serial line: the screen is read.
+        def on_screen(text, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if any(canon(text) in row for row in rows):
+                    return rows
+                assert time.monotonic() < deadline, (text, rows)
+                time.sleep(1)
         since = len(vm.log)
         vm.hmp("sendkey ctrl-alt-f5"); vm.serial(enter=False)
         vm.logged('"shell"', since, timeout=60)  # the shell's window, in front
         time.sleep(.5)
         since = len(vm.log)
         vm.send_bytes(b"improve window\r")
-        vm.logged("[IMPROVE] WINDOW: 1 REQUESTS", since, timeout=90)
-        time.sleep(1)
-        listed = screen_text(vm)
-        vm.serial(enter=False)
-        assert any(canon("MIND Hub: your requests (1)") in row for row in listed) and any(canon("Fan noise  [your check]") in row for row in listed), listed
+        vm.logged('"improve" AT ', since, timeout=120)  # its own window, in front
+        listed = on_screen("MIND Hub: your requests (1)")
+        assert any(canon("Fan noise  [your check]") in row for row in listed), listed
         vm.hmp("sendkey ret"); vm.serial(enter=False)
-        vm.logged("[IMPROVE] WINDOW: REQUEST #1", since, timeout=60)
-        time.sleep(1)
-        shown = screen_text(vm)
-        vm.serial(enter=False)
-        assert any(canon("1 works  2 partly  3 does not work") in row for row in shown), shown
+        on_screen("1 works  2 partly  3 does not work")
         vm.send_bytes(b"r")
-        time.sleep(.5)
+        on_screen("Comment: ")
         vm.send_bytes(b"Seen from the window\r")
-        vm.logged("[IMPROVE] WINDOW: SENT ON #1: Message #", since, timeout=60)
+        on_screen(" sent; the request is ")
         assert "Seen from the window" in call("admin", "GET", "/hub/admin/v1/requests/1"), "the comment reached the hub"
-        # Esc: back to the list, read again; Esc again: the end.
-        back = len(vm.log)
+        # Esc: back to the list, read again; Esc again: its window goes.
         vm.hmp("sendkey esc"); vm.serial(enter=False)
-        vm.logged("[IMPROVE] WINDOW: 1 REQUESTS", back, timeout=60)
+        on_screen("MIND Hub: your requests (1)")
+        gone = len(vm.log)
         vm.hmp("sendkey esc"); vm.serial(enter=False)
-        vm.logged("[IMPROVE] WINDOW: DONE", since, timeout=60)
+        deadline = time.monotonic() + 60
+        while not re.search(r"\[WM\] MODE=\w+ FOCUS=\S+ WINDOWS=1@\S+ HUB", vm.log[gone:]):
+            assert time.monotonic() < deadline, vm.log[gone:][-1500:]
+            time.sleep(.5)
+            vm.collect()
         print("PASS: hub: improve window (100003-APP-0163), typed in the shell's window in wm, opened one of its own: the "
               "request whose check waits listed with its mark, opened with the check's keys, a comment sent from it to "
               "the hub, Esc twice ended it", flush=True)

@@ -11,7 +11,7 @@
 
 ## Plan
 
-- **`improve window`:** a text window, in `wm` or on the console's screen, by `libmind`'s `tui`, as `view` and `fm` draw.
+- **`improve window`:** a text window of its own in `wm`, by `libmind`'s `tui`, as `view` and `fm` draw. `improve` is a console program with no screen, so from a console it says where it opens.
   - **The list:** each request's number, state and title, and what waits on it (`a question`, `a proposal`, `your check`, `the admin`). ↑↓, PgUp PgDn, Home End choose; Enter opens; `g` reads it again; Esc ends.
   - **A request:** its title, kind, state and task, its text, then its thread, wrapped to the window; ↑↓ PgUp PgDn scroll. The bottom says what waits and the keys for it.
   - **Answers, typed on the bottom line** (Enter sends it, Esc drops it):
@@ -21,13 +21,16 @@
     - a check that waits: `1` works, `2` partly, `3` does not work, with what the user saw, on the release this machine runs (the updater's, as `improve check` takes it).
   - After a send, the request and the list are read again, and `data/improve/waiting` kept, as the console's commands do (100003-APP-0153). The status line says what was sent or why not.
 - **The logic is `improve/app/src/window.rs`,** with no system call: the list's and a request's rows, the keys and what each asks the program to do, the lines drawn into a `Grid`. `main.rs` does the hub's calls.
-- **`wm`'s mark** ` HUB 2 `: a click opens `improve window` in a window of its own, where it named the requests before.
+- **`wm`'s mark** ` HUB 2 `: a click names the requests and where to answer them, `improve window in the shell's window`.
+  - **Not opened by `wm` itself:** a program `wm` starts gets no network, TLS or `parse` from it (`wm/src/main.rs`, `start`), so `improve` started there could not reach the hub.
+  - **From the shell's window** the shell lends what `improve` asks for, and with `REQUEST_WINDOW` a window of its own. The shell lends a console program that asks for one a window client from its window alone: from a console no window manager may show it.
+  - **Later:** a click that opens it at once, through a call of `shell.wit` that starts `improve window` as typed in the shell's window, for the window manager the shell started.
 
 ## Acceptance criteria
 
 - **Host tests** (`tests/improve_host.rs`): the list drawn and chosen; a request's thread wrapped and scrolled; each key in each state and what it asks; a typed line sent and dropped; what waits named with its keys.
-- **The QEMU `hub` suite:** `improve window` on the console's screen while the agents' question is open: the list read off the screen, the request opened, its question answered from the window, the hub's thread showing the answer.
-- **`wm`'s host test:** a click on the mark runs `improve window`.
+- **The QEMU `hub` suite**, in its part with `wm`: `improve window` typed in the shell's window, the list read off the screen with the request whose check waits, the request opened with the check's keys, a comment sent from the window and read back from the hub, Esc twice closing it.
+- **`wm`'s host test:** a click on the mark names `improve window in the shell's window`.
 - **Docs:** [docs/hub/improve.md](../docs/hub/improve.md), the design's section 2.
 
 ## Related
