@@ -38,6 +38,7 @@ fetch() {
     python3 "$ROOT/scripts/firmware/rtl8821ce.py" fetch
     python3 "$ROOT/scripts/firmware/rtl8821c_bt.py" fetch
     python3 "$ROOT/scripts/firmware/rtl8852b_bt.py" fetch
+    python3 "$ROOT/scripts/firmware/bcm43430.py" fetch
     command -v b43-fwcutter >/dev/null || fail "b43-fwcutter is not installed (sudo apt-get install b43-fwcutter)"
     mkdir -p "$STORE/downloads" "$STORE/firmware/b43"
     local archive="$STORE/downloads/${B43_URL##*/}"
