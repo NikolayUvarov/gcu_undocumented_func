@@ -206,6 +206,12 @@ unsafe fn clean(start: usize, len: usize) {
     while line < start + len { asm!("dc cvac, {}", in(reg) line); line += 64; }
     asm!("dsb sy");
 }
+/// Writes [start, start + len) back and drops its lines: a DMA region mapped uncached elsewhere (100004-KRN-0304).
+pub unsafe fn write_back_and_drop(start: usize, len: usize) {
+    let mut line = start & !63;
+    while line < start + len { asm!("dc civac, {}", in(reg) line); line += 64; }
+    asm!("dsb sy");
+}
 
 /// Writes the cache lines of [start, start + len) back to memory: the kernel's text on a write-back framebuffer.
 pub unsafe fn write_back(start: usize, len: usize) { clean(start, len) }

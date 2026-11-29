@@ -1,6 +1,6 @@
 # 100004-KRN-0304 — DMA regions mapped uncached on a device-tree board whose DMA is not coherent
 
-**Type:** kernel (aarch64 `mmu`) · **Owner:** `KRN` (`PRT`) · **Priority:** P2 · **Status:** open (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64 `mmu`) · **Owner:** `KRN` (`PRT`) · **Priority:** P2 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -28,6 +28,19 @@ None of the boards' trees (`tests/data/fdt/`: H5, H618, A64) has `dma-coherent` 
 - [ ] Host test and the QEMU case above pass; every suite that boots passes.
 - [ ] A transfer on a board's EHCI or SD card reads back what was written (MOB's and DRV's run). Not claimed until seen.
 - [ ] `docs/profile` (aarch64 TCB and the boards' profiles) names the mapping and the alias rule.
+
+## Progress
+
+2026-11-29, on `claude/100004-KRN-0304-dma-uncached-where-not-coherent`:
+
+- **The board's flag.** `fdt::Board.dma_coherent` is true when any node has `dma-coherent`. `devicetree::init` clears `board::DMA_COHERENT` and prints the boot line when it is false. `platform::dma_coherent()` gives that flag on aarch64 and true on x86 and wasm.
+- **The mapping.** `paging::Caching::Uncached` maps with `mmu::dma_uncached` (MAIR attribute 2) in 4 KiB pages. A `Capability::Dma` mapping takes it when DMA is not coherent.
+- **The alias.** After `PLATFORM_DMA` zeroes a new region, `cpu::write_back_and_drop` (`DC CIVAC` by 64-byte line, then `DSB SY`) runs over it. Regions are never freed (`init` keeps them), so no stale line returns to the arena.
+- **Tests:**
+  - `fdt_host::dma_coherent_on_qemu_alone`: the three boards not coherent, both `virt` trees coherent (passes);
+  - `devicetree_suite`: no line on `virt`'s own tree. `dma_uncached_check` renames `dma-coherent` in a dump of `virt`'s tree (same length) and boots it: the line, then a file written and read back on the boot volume.
+- **Builds:** all three kernels build (x86, aarch64, wasm). Kernel budget 8545 of 8580 on this branch alone.
+- `sunxi_mmc` uses no DMA (`docs/profile/aarch64/tcb.md`), so the first driver this changes on a board is DRV's EHCI.
 
 ## Related
 
