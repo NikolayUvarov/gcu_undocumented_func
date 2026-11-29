@@ -22,6 +22,7 @@ pub fn leaf(physical: u64, writable: bool, executable: bool, device: bool) -> u6
 }
 /// A user page of a framebuffer: write-combining, so the CPU sends a run of pixel stores to the bus as one burst.
 pub fn write_combining(entry: u64) -> u64 { entry & !UNCACHED | PWT }
+pub fn dma_uncached(entry: u64) -> u64 { entry | UNCACHED }
 /// Whether a table entry on the way to a user page lets the task through (x86 checks every level).
 pub fn user_table(entry: u64) -> bool { entry & (VALID | USER) == VALID | USER }
 pub fn user_readable(entry: u64) -> bool { entry & (VALID | USER) == VALID | USER }

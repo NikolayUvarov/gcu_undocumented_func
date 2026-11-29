@@ -1,6 +1,6 @@
 # 100000-KRN-0279 — Random bytes on a CPU without RNDR
 
-**Type:** security, porting (ABI) · **Owner:** `KRN` (the kernel session), with `NET` for `keystore` · **Priority:** P2 · **Status:** open (2026-11-25) · **Blocked by:** — for the design and QEMU; a PinePhone or an Allwinner board for the run · **Main task:** [100000](100000-a-phone-the-pinephone-first.md) · **Roadmap:** track H · **Constitution:** MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** security, porting (ABI) · **Owner:** `KRN` (the kernel session), with `NET` for `keystore` · **Priority:** P1 (2026-11-29: MOB's first ask for the boards' network) · **Status:** open (2026-11-25) · **Blocked by:** — for the design and QEMU; a PinePhone or an Allwinner board for the run · **Main task:** [100000](100000-a-phone-the-pinephone-first.md) · **Roadmap:** track H · **Constitution:** MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -12,20 +12,27 @@ This blocks stage 2 and later of 100000 (the network, the updater's signed fetch
 
 ## Plan
 
-1. **A seed handed over at boot,** from what the phone's firmware gives, in this order, each checked in the loader:
-   - UEFI's `EFI_RNG_PROTOCOL`, if Tow-Boot's U-Boot provides it (whether it does on the A64 is to be checked);
-   - the device tree's `/chosen/rng-seed`, if U-Boot fills it.
-   A boot with neither has no seed and stays failing closed, saying so on the console.
-2. **The A64's own source** (its crypto engine's PRNG or TRNG, by the A64's manual) as a driver, if 1 gives nothing; to be surveyed.
+1. **A seed handed over at boot.** The loader takes the first of these and names it on the console:
+   - UEFI's `EFI_RNG_PROTOCOL`, if the firmware provides it (whether the boards' U-Boot does is to be checked);
+   - the device tree's `/chosen/rng-seed`, if U-Boot fills it;
+   - **a seed file on the boot volume** (added 2026-11-29, for the boards). The image script writes it from the maintainer's machine's random source.
+
+   **The seed file is renewed before it is used.** The loader:
+   - derives this boot's seed and the next one from the file's seed, with distinct labels;
+   - writes the next one back and reads it again;
+   - uses this boot's seed only once that write has succeeded.
+
+   So no seed is used twice. If the write fails, the loader says so and does not use the file. A boot with no source has no seed and stays failing closed, saying so on the console.
+2. **The SoC's own source** as a driver, if 1 gives nothing or as a second input: the H616's crypto-engine TRNG, and whatever the A64's and the H5's manuals name (to be surveyed).
 3. **The kernel keeps a generator** seeded from 1 or 2 and answers a new system call with bytes from it (an ABI change, a new ABI version), and `libmind::random` uses it where the instruction is missing.
 4. **Mixing:** where both exist (x86 with RDRAND, a CPU with RNDR), the instruction stays the source, as today.
 
 ## Acceptance criteria
 
-- Host tests of the generator and of reading the seed from a device tree.
+- Host tests of the generator, of reading the seed from a device tree, and of the seed file's renewal (a failed write leaves the file's seed unused).
 - QEMU `virt` with a Cortex-A53 and U-Boot's UEFI: `keystore` makes its device key, and the `net` suite's SFTP login with it passes (evidence for QEMU only, MC-12.1).
 - On a PinePhone or an Allwinner board: which source gave the seed, recorded with the firmware's version.
-- `docs/profile` names the source per platform and, for a boot without one, that nothing random works (MC-12.3).
+- `docs/profile` names the source per platform; for the seed file, that anyone who has read the card can predict the generator until a hardware source is mixed in; for a boot without one, that nothing random works (MC-12.3).
 
 ## Related
 

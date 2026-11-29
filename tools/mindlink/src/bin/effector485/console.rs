@@ -2,7 +2,7 @@
 //! absolute offsets, each piece with the time it came; input with sequence numbers, a number already taken not written
 //! again (MC-7.5). docs/remote-serial.md, section 4.3, is the session an agent builds on it. A line no machine answers,
 //! such as U-Boot's prompt, takes its input as it is, a character every pace_ms (800-LNK-0043).
-use linkproto::frame::{Decoder, MAX_RUN};
+use linkproto::frame::{Decoder, MAX_RUN, VERSION, VERSION_ADDRESSED};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -109,16 +109,32 @@ impl Console {
 
 /// The cable's bytes that are no frame: a boot's lines before `link` answers, or a console beside it. Each run of bytes
 /// between zeros that does not decode is one; so is a run longer than any frame, and one the line left idle. `run_at`:
-/// when the run's last byte came; `printed`: when the last byte of a run found no frame came.
+/// when the run's last byte came; `printed`: when the last byte of a run of text came (`text`).
 pub struct Stray { decoder: Decoder, run: Vec<u8>, long: bool, pub found: Vec<(u64, Vec<u8>)>, run_at: Option<Instant>, printed: Option<Instant> }
 
 impl Default for Stray { fn default() -> Self { Self::new() } }
 
+/// Whether a run that is no frame is text a console printed: not a frame damaged or cut short, whose version follows
+/// COBS's first byte, and with two characters or line ends at least, which noise on a line seldom makes (100004-LNK-0052).
+pub fn text(run: &[u8]) -> bool {
+    if run.len() >= 2 && run[0] >= 2 && matches!(run[1], VERSION | VERSION_ADDRESSED) { return false; }
+    run.iter().filter(|&&b| (0x20..0x7f).contains(&b) || b == b'\r' || b == b'\n').take(2).count() == 2
+}
+
 impl Stray {
     pub fn new() -> Self { Stray { decoder: Decoder::new(), run: Vec::new(), long: false, found: Vec::new(), run_at: None, printed: None } }
 
-    /// When the line last carried bytes that may be no frame: a run found none, or one not ended yet.
-    pub fn printed(&self) -> Option<Instant> { self.printed.max(if self.run.is_empty() { None } else { self.run_at }) }
+    /// When the line last carried text outside frames: a run of it found, or one not ended yet.
+    pub fn printed(&self) -> Option<Instant> { self.printed.max(if text(&self.run) { self.run_at } else { None }) }
+
+    /// Bytes dropped unseen, such as what the port held before it opened, may be a boot's lines: the line counts as printing.
+    pub fn unseen(&mut self) { self.printed = Some(Instant::now()); }
+
+    /// The run so far, when it is text and the line has brought no byte for `after`: a console's line is shown while an
+    /// exchange still holds the line (100004-LNK-0052). A frame's run, whose bytes come without a pause, waits for its zero.
+    pub fn idle_text(&mut self, after: Duration) {
+        if text(&self.run) && self.run_at.is_some_and(|t| t.elapsed() >= after) { self.idle(); }
+    }
 
     pub fn feed(&mut self, bytes: &[u8]) {
         for &b in bytes {
@@ -144,8 +160,8 @@ impl Stray {
 
     fn flush(&mut self) {
         if self.run.is_empty() { return; }
+        if text(&self.run) { self.printed = self.run_at; }
         self.found.push((now_ms(), std::mem::take(&mut self.run)));
-        self.printed = self.run_at;
     }
 }
 
@@ -255,6 +271,39 @@ mod tests {
         assert_eq!(s.printed(), Some(at));
         s.feed(&wire[..n]);
         assert_eq!(s.printed(), Some(at));
+    }
+
+    // 100004-LNK-0052: a damaged frame and a byte of noise are shown but are no printing; a console's line is, and is
+    // shown once it pauses, while a frame's first bytes wait for their zero.
+    #[test]
+    fn text_damaged_frames_and_a_pause() {
+        let mut wire = [0u8; linkproto::frame::MAX_WIRE];
+        let h = linkproto::frame::Header { address: 0, channel: 3, kind: 0x9e, flags: 0, seq: 7 };
+        let n = linkproto::frame::encode(&h, b"\0\0\0\0\0\0\0\0 1.000 init: a line of the log\n", &mut wire).unwrap();
+        let mut damaged = wire[..n].to_vec();
+        let i = damaged.iter().rposition(|&b| b == b'g').unwrap();
+        damaged[i] ^= 0x20;
+        let mut s = Stray::new();
+        s.feed(&damaged);
+        assert_eq!(s.found.len(), 1);
+        assert!(s.printed().is_none(), "a damaged frame is no printing");
+        s.feed(&[0xff, 0]);
+        assert!(s.printed().is_none(), "nor is a byte of noise");
+        s.feed(b"U-Boot SPL 2026.10\r\n");
+        let at = s.printed().expect("a line not ended yet is printing");
+        s.found.clear();
+        s.idle_text(Duration::from_millis(50));
+        assert!(s.found.is_empty(), "shown only after a pause");
+        std::thread::sleep(Duration::from_millis(60));
+        s.idle_text(Duration::from_millis(50));
+        assert_eq!(s.found[0].1, b"U-Boot SPL 2026.10\r\n");
+        assert_eq!(s.printed(), Some(at));
+        s.found.clear();
+        s.feed(&wire[1..8]);
+        std::thread::sleep(Duration::from_millis(60));
+        s.idle_text(Duration::from_millis(50));
+        assert!(s.found.is_empty() && s.printed() == Some(at), "a frame's first bytes are not shown before their zero");
+        assert!(text(b"\r\n") && !text(b"x") && !text(&[0x04, 0x01, 0x41, 0x42]));
     }
 
     #[test]

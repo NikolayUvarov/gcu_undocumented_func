@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use linked_list_allocator::Heap;
 
 const CONVENTIONAL: u32 = 7; // EfiConventionalMemory: free after ExitBootServices
+const BOOT_SERVICES: [u32; 2] = [3, 4]; // EfiBootServicesCode and Data: free after ExitBootServices too (100004-KRN-0301)
 const IDENTITY_END: u64 = crate::mmu::IDENTITY_END; // what the identity map covers whole (x86: 4 GiB, aarch64: 1 TiB); x86 RAM above: mmu::high_ram
 const MIN_RANGE: u64 = 2 * 1024 * 1024;
 
@@ -64,6 +65,24 @@ pub unsafe fn init(map: &[StatPhys]) {
 }
 
 pub fn ready() -> bool { READY.load(Ordering::Acquire) }
+
+/// The firmware's boot-services ranges into the pool once the kernel's own tables and vectors are in (100004-KRN-0301),
+/// but each holding an address in `keep` (the boot CPU's stack, the device tree, the ACPI tables): (bytes taken, ranges
+/// kept). Called on aarch64 alone: PC firmware may still touch them from runtime services called without SetVirtualAddressMap.
+pub unsafe fn take_boot_services(map: &[StatPhys], keep: &[u64]) -> (u64, usize) {
+    let (mut ranges, mut kept): (Vec<(u64, u64)>, usize) = (Vec::new(), 0);
+    for entry in map.iter().filter(|e| BOOT_SERVICES.contains(&e.kind)) {
+        let end = entry.start + entry.pages * 4096;
+        if keep.iter().any(|&at| (entry.start..end).contains(&at)) { kept += 1; continue; }
+        outside_reserved(entry.start.max(0x10_0000).next_multiple_of(4096), end.min(IDENTITY_END), &mut |s, e| if e > s && e - s >= MIN_RANGE { ranges.push((s, e)); });
+    }
+    locked(|pool| for &(start, end) in &ranges {
+        let mut heap = Heap::empty();
+        heap.init(start as *mut u8, (end - start) as usize);
+        pool.heaps.push(heap);
+    });
+    (ranges.iter().map(|(s, e)| e - s).sum(), kept)
+}
 
 /// Zeroed frames for `layout`, or None when no range has room.
 pub fn allocate(layout: Layout) -> Option<NonNull<u8>> {

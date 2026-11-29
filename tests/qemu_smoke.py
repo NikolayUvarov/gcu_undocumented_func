@@ -820,8 +820,10 @@ def clocks_on_many_cpus(vm):
 
 def pool_covers_free_ram(vm):
     """Issue 171 (171-KRN-0005): the frame pool takes every free range of the firmware map (at least 2 MiB, from 1 MiB
-    up; above 4 GiB on x86 whole 2 MiB pages), however many there are: its size is their sum."""
-    expected, ranges = 0, 0
+    up; above 4 GiB on x86 whole 2 MiB pages), however many there are: its size is their sum, and on aarch64 the
+    boot-services memory the kernel's line names (100004-KRN-0301)."""
+    taken = re.search(r"MIND CORE KERNEL: FRAMES: (\d+) KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY", vm.log)
+    expected, ranges = int(taken[1]) * 1024 if taken else 0, 0
     for start, end in re.findall(r"^(0x[0-9a-f]+)-(0x[0-9a-f]+) +\d+K free RAM$", vm.command("physmap"), re.M):
         start, end = int(start, 16), int(end, 16) + 1
         start = -(-max(start, 0x100000) // 4096) * 4096
@@ -962,7 +964,7 @@ def big_memory_check(vm):
     log = vm.program_logs(holders[0], "BIG HELD", tries=2400)
     require(log, "[MEMTEST] BIG: OUT OF MEMORY AFTER ")
     most, rest = int(re.search(r"BIG HELD (\d+) MiB", log)[1]), 0
-    for _ in range(4):
+    for _ in range(8):
         output = vm.command("run memtest fill &")
         started = re.search(r"STARTED PID=(\d+)", output)
         if not started:
@@ -971,7 +973,9 @@ def big_memory_check(vm):
         holders.append(int(started[1]))
         filled = int(re.search(r"FILLED (\d+) KiB", vm.program_logs(holders[-1], "FILLED"))[1])
         rest += filled
-        if filled < 1024 * 1024:  # below its 64 blocks of 16 MiB: it ran out
+        # Below its 64 blocks of 16 MiB it ran out of memory, or of its 64 blocks with smaller ones among them (which
+        # the pool's size decides: 100004-KRN-0301 made it larger); only the first ends the fill.
+        if filled < 1024 * 1024 and frames_free(vm) < RECOVERY_RESERVE + 1024 * 1024:
             break
     left = frames_free(vm)
     assert RECOVERY_RESERVE - 1024 * 1024 <= left < RECOVERY_RESERVE + 1024 * 1024, (left, RECOVERY_RESERVE)
@@ -1123,7 +1127,17 @@ def normal_suite(vm):
         # the kernel left it for EL1, and init's system calls reached the kernel's vectors (the suite runs past them).
         el = 2 if "virtualization=on" in (getattr(vm.args, "machine", None) or "") else 1
         assert re.search(rf"MIND CORE KERNEL: BOARD [^\n]* ENTERED AT EL{el}\r*\n", vm.log), vm.log[-3000:]
+        # 100004-KRN-0301: the firmware's boot-services memory joins the frame pool, but each range of it the kernel still
+        # reads; under U-Boot the boot CPU's stack is in one. The memtest runs below write every frame, these among them.
+        # The boot CPU's stack is the loader's, in its own data (AAVMF and U-Boot alike): boot-services memory only if a
+        # range of it was kept.
+        taken = re.search(r"MIND CORE KERNEL: FRAMES: (\d+) KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, (\d+) RANGES OF IT KEPT \(THE BOOT CPU'S STACK AT (0x[0-9a-f]+)\)", vm.log)
+        assert taken and int(taken[1]) > 0, (taken and taken[0], vm.log[-3000:])
+        sp = int(taken[3], 16)
+        kinds = [kind for start, end, kind in re.findall(r"^(0x[0-9a-f]+)-(0x[0-9a-f]+) +\d+K (.+?)\s*$", vm.command("physmap"), re.M) if int(start, 16) <= sp <= int(end, 16)]
+        assert kinds and (kinds[0] not in ("boot code", "boot data") or int(taken[2]) > 0), (hex(sp), kinds)
     else:
+        assert "BOOT-SERVICES MEMORY" not in vm.log, vm.log[-3000:]  # x86 keeps it (100004-KRN-0301)
         # 211-PRT-0003: the tick from the LAPIC timer, measured on the ACPI PM timer (QEMU's chipsets have one).
         tick = re.search(r"MIND CORE KERNEL: TICK: LAPIC TIMER, \d+ PER TICK, MEASURED ON THE ACPI PM TIMER; TSC \d+ MHZ; PIT (NOT )?COUNTING\n",
                          ANSI.sub("", vm.log).replace("\r", ""))
@@ -18872,6 +18886,12 @@ def usb_suite(vm):
     require(host, f"[USB] 0627:0001 ON PORT {hub[1]}.1 (FULL SPEED)")  # the keyboard on the hub's first port
     # The shell's keyboard client is usb_hid's (no PS/2 controller): keymap works through it.
     require(vm.command("keymap"), "LAYOUT: US  SWITCH: CTRL+SHIFT OR ALT+SHIFT  LAYOUTS: US RU")
+    # 700-KRN-0300: usb_hid starts after vfs_server, which made data/input/ for its read-only scope (init's lines are in
+    # the system log; on x86 they do not reach the serial line).
+    started = vm.command("dmesg -s init", raw=True)
+    assert started.index("[INIT] STARTED vfs_server PID") < started.index("[INIT] STARTED usb_hid PID"), started[-3000:]
+    assert "usb_hid: NO FILES IN" not in started, started[-3000:]
+    require(vm.command("ls data"), "input")
 
     def typed(keys, hold=None):
         # The keys program's lines for keys sent to the USB keyboard.
@@ -20325,6 +20345,7 @@ def devicetree_suite(args, disk):
         assert board.groups() == (version, "0x8000000", "0x9000000", "1", "27", str(vm.cpus), conduit, "0x0", "YES"), board.groups()
         online = vm.command("cpus")
         assert len(re.findall(r"ONLINE=true", online)) == vm.cpus, online
+        assert "DMA: NOT COHERENT" not in vm.log, vm.log[-3000:]  # virt's PCI host is dma-coherent (100004-KRN-0304)
         # 100000-KRN-0171: the tree's device nodes, the PL011 lent to the shell through its node (the commands above came
         # through it) and AAVMF's disabled PL031 not listed, so not handed out.
         nodes = re.search(r"MIND CORE KERNEL: DEVICE TREE: (\d+) DEVICE NODES TO LEND, (\d+) OF THEM SHARING A PAGE WITH ANOTHER", vm.log)
@@ -20338,6 +20359,7 @@ def devicetree_suite(args, disk):
         vm.close()
     console_channel_check(args, disk, machine)
     headless_board_check(args, disk, machine)
+    dma_uncached_check(args, disk, machine)
 
 
 def fdt_with_node(blob, name, props, children=()):
@@ -20448,6 +20470,33 @@ def headless_board_check(args, disk, machine):
             print("PASS: headless board (100004-KRN-0297, 100004-PRT-0019): no display, so no screen at the loader and the compositor "
                   "left out by init, not restarted; the tree's status LED on an Allwinner pin controller taken by the kernel, its port kept "
                   "from lending, the shell answering 5 s after", flush=True)
+        finally:
+            vm.close()
+
+
+def dma_uncached_check(args, disk, machine):
+    """100004-KRN-0304, a tree as the Allwinner boards' are: no node `dma-coherent`. The kernel says DMA is not coherent and
+    maps DMA regions uncached, and the boot volume is written and read back through them. TCG keeps no caches, so this
+    shows the mapping works, not that a board's DMA is coherent with it."""
+    with tempfile.TemporaryDirectory(prefix="mind-dtb-") as temp:
+        dumped, patched = Path(temp) / "virt.dtb", Path(temp) / "noncoherent.dtb"
+        ns = argparse.Namespace(**{**vars(args), "machine": machine, "uboot": None})
+        dump = VM(argparse.Namespace(**{**vars(ns), "machine": machine + f",dumpdtb={dumped}"}), disk.relative_to(ROOT).as_posix(), prompt=False)
+        try: dump.process.wait(timeout=60)
+        finally: dump.close()
+        blob = dumped.read_bytes()
+        assert b"dma-coherent\0" in blob, "virt's tree names no dma-coherent"
+        patched.write_bytes(blob.replace(b"dma-coherent\0", b"dma-noncoher\0"))  # the same length: no offset moves
+        vm = VM(ns, disk.relative_to(ROOT).as_posix(), extra=["-dtb", str(patched)])
+        try:
+            require(vm.log, "MIND CORE KERNEL: DMA: NOT COHERENT (NO dma-coherent IN THE TREE): DMA REGIONS MAPPED UNCACHED")
+            # The kernel read from the boot volume through virtio_blk's uncached DMA region, hashed as on the host.
+            want = hashlib.sha256((disk / "kernel.elf").read_bytes()).hexdigest()
+            vm.send("sha256 kernel.elf\n")
+            require(vm.expect("MIND> ", timeout=60, after="sha256 kernel.elf\n"), want)
+            require(vm.command("list"), "clock")
+            print("PASS: DMA not coherent (100004-KRN-0304): a tree with no dma-coherent, DMA regions mapped uncached, the kernel's "
+                  "file read back through them as the host hashes it", flush=True)
         finally:
             vm.close()
 

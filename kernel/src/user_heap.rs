@@ -122,6 +122,7 @@ impl Heap {
             crate::paging::Caching::Device => space.map_device(address, physical, size).ok()?,
             crate::paging::Caching::WriteCombining => space.map_framebuffer(address, physical, size, writable).ok()?,
             crate::paging::Caching::Memory => space.map(address, physical, size, writable, false).ok()?,
+            crate::paging::Caching::Uncached => space.map_uncached(address, physical, size).ok()?,
         }
         self.blocks[slot] = Some(Block { address, physical, memory: None, size, node, writable: writable || device, device, sink: false });
         self.shared += size;

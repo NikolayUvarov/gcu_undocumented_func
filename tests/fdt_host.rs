@@ -53,6 +53,15 @@ fn the_status_led_of_each_board_on_the_bench() {
 }
 
 #[test]
+fn dma_coherent_on_qemu_alone() {
+    // 100004-KRN-0304: no node of the boards' trees is `dma-coherent`, so their DMA regions are mapped uncached; QEMU's
+    // virt marks its PCI host so, through U-Boot as well.
+    let coherent = |blob| board(&Tree::open(blob).unwrap()).dma_coherent;
+    assert!(!coherent(ZERO3) && !coherent(ZERO_PLUS2) && !coherent(PINEPHONE));
+    assert!(coherent(VIRT_V2) && coherent(VIRT_V3));
+}
+
+#[test]
 fn qemus_gicv3_tree() {
     let tree = Tree::open(VIRT_V3).unwrap();
     let b = board(&tree);

@@ -1022,6 +1022,8 @@ impl Scheduler {
                 let bytes = a.checked_next_multiple_of(4096).filter(|&n| n > 0).ok_or(ERR_INVALID)?;
                 if self.dma.iter().map(Region::len).sum::<usize>() + bytes > DMA_LIMIT { return Err(ERR_NO_MEMORY); }
                 let region = Region::new(bytes, 64 * 1024).map_err(|_| ERR_NO_MEMORY)?;
+                // Where DMA is not coherent, the zeroes leave the kernel's cached alias before a device writes (100004-KRN-0304).
+                if !platform::dma_coherent() { unsafe { cpu::write_back_and_drop(region.ptr() as usize, region.len()); } }
                 let cap = Capability::Dma(region.ptr() as usize, region.len()); self.dma.push(region); Ok(cap)
             }
             // In escrow the holder only passes the privilege on to a service it spawns (issue 170).
@@ -1854,7 +1856,7 @@ impl Scheduler {
                 let (physical, size, writable, caching) = match cap {
                     Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 =>
                         (physical, size, rights & CAP_WRITE != 0, if screen(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Memory }),
-                    Some(Capability::Dma(physical, size)) => (physical, size, true, paging::Caching::Memory),
+                    Some(Capability::Dma(physical, size)) => (physical, size, true, if platform::dma_coherent() { paging::Caching::Memory } else { paging::Caching::Uncached }),
                     Some(Capability::Mmio(physical, size)) => (physical, size, true, if self.in_screens_bar(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Device }),
                     _ => (0, 0, false, paging::Caching::Memory),
                 };

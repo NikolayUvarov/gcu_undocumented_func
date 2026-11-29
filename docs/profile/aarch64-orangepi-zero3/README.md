@@ -49,7 +49,7 @@
 
 | Requirement | Status here | Why |
 |---|---|---|
-| MC-1.5 DMA boundary | not met, declared | The tree names an IOMMU (`allwinner,sun50i-h616-iommu` at 0x030F0000); MIND Core does not drive it, and which DMA masters it covers is not checked. `usb_host`'s EHCI and OHCI do DMA here (100004-DRV-0067), so it is in the TCB of every memory guarantee; so will the MMC and Ethernet drivers be when they use DMA. U-Boot leaves its OHCI running into its own memory until `usb_host` resets it (100004-DRV-0067's progress, for KRN). |
+| MC-1.5 DMA boundary | not met, declared | The tree names an IOMMU (`allwinner,sun50i-h616-iommu` at 0x030F0000); MIND Core does not drive it, and which DMA masters it covers is not checked. `usb_host`'s EHCI and OHCI do DMA here (100004-DRV-0067), so it is in the TCB of every memory guarantee; so will the MMC and Ethernet drivers be when they use DMA. The tree names no `dma-coherent`, so DMA regions are mapped uncached (100004-KRN-0304); the OHCI's reports came in on such a mapping on a fast-test card (not evidence for `main`). U-Boot leaves its OHCI running into its own memory until `usb_host` resets it (100004-DRV-0067's progress, for KRN). |
 | MC-6.4–6.9 a frozen machine | not tested | The A31's watchdog resets the board 16 s after the boot CPU's tick stops (100004-PRT-0015): read in the code, not seen here. |
 | MC-9.1 the boot chain | not tested | The boot ROM, U-Boot's SPL, TF-A and U-Boot are not checked by our keys and are trusted as they are. Our loader checks the signed manifest and every image it loads, as on `virt`. |
 | MC-10.5 side channels | not claimed | No PAN on the Cortex-A53: the boot line is to say `PROTECTION: PXN`. |
