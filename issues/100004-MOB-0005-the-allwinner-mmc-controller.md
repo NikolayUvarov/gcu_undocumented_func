@@ -1,6 +1,6 @@
 # 100004-MOB-0005 — The Allwinner MMC controller: the microSD on both boards, the H5's eMMC
 
-**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** started (2026-11-29) · **Blocked by:** for a run on a board, `init`'s part, asked of `KRN` (below); a board that boots: [0003](100004-MOB-0003-the-first-boot-on-the-h618.md) did on 2026-11-29 (a card of `fast-test`), [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md) not yet · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the phone's microSD and eMMC) · **Constitution:** MC-1.5, MC-2.3, MC-4.1, MC-12.1, MC-12.3
+**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-29: the Zero 3 reads and writes its card) · **Blocked by:** for a run on a board, `init`'s part, asked of `KRN` (below); a board that boots: [0003](100004-MOB-0003-the-first-boot-on-the-h618.md) did on 2026-11-29 (a card of `fast-test`), [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md) not yet · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the phone's microSD and eMMC) · **Constitution:** MC-1.5, MC-2.3, MC-4.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -160,6 +160,22 @@ The driver needs no ABI call that does not exist: one node's registers (`PLATFOR
   - then `vfs_server` mounting the boot volume instead of `IS ON NO BLOCK DEVICE`.
   - A failure names its step and the registers, which is what the next version is written from.
 - **The criteria's runs after that:** the log kept across a reboot, a file put over the link and read back after a reboot.
+
+## Writes on the Zero 3 (2026-11-29, evening)
+
+- **The card:** written by the maintainer from `fast-test` d764b730f with `--board orangepi-zero3 --link-dev --mmc-write` (100004-LNK-0054). Its `link.conf` is `baud=115200 run dev uart mmc-write`.
+- **The connection:** the Zero 3 on COM3, an FTDI at 115200, `mindlink` on LEG9 (Windows 11).
+- **`sunxi_mmc` without ` ro`:** its card line no longer says `READ-ONLY BY ITS ARGUMENT`. `vfs_server` gives `MOUNTED FAT16 FROM MMC AT LBA 8192 (DEVICE WRITABLE)` and `MOUNTED FAT16 AT LBA 1040384 AS LOG:`.
+- **A 64 KiB file** went over the link with `mindlink put`, 7.0 s at 9.3 KB/s, SHA-256 81af4dc6…. `stat` and `get` gave the same bytes, compared with `cmp`.
+- **Kept across a reboot:**
+  - after `mindlink reboot`, the board answered again about 20 s later;
+  - `stat test64k.bin` gave the same 65536 bytes and SHA-256;
+  - the log said `[VFS] LOG: THIS BOOT'S SYSTEM LOG GOES TO LOG:boot0002.log`, so the first boot's `boot0001.log` is on the card;
+  - `[INIT] HARDWARE REPORT: log:hw0002.txt, 5331 BYTES`.
+- **Left of the criteria:**
+  - the same on the H5;
+  - a release taken up from a slot: these cards have no slots;
+  - the H5's eMMC.
 
 ## Related
 
