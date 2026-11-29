@@ -12,6 +12,7 @@
 // use (MC-11.4); hellos, files, programs, input and refusals are logged (MC-10.2).
 mod conf;
 mod names;
+mod refusal;
 
 use linkproto::app::{FileService, Files, RunOutput, COMMAND_MAX, EXIT_UNKNOWN, RUN_ENDED, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
 use linkproto::endpoint::{channel, code, kind};
@@ -21,6 +22,7 @@ use mind::fs::{self, File};
 use mind::idl::{display, init as lifecycle, loader, netpolicy, serial, shell};
 use mind::ipc::{self, Endpoint};
 use names::{hidden, DIR};
+use refusal::Fault;
 
 // The screen's mark for the link (800-LNK-0020, the compositor's 800-KRN-0156): said every MARK_MS; a master heard in
 // the last PEER_MS is connected.
@@ -60,15 +62,31 @@ impl Line for Port {
     fn now_ms(&mut self) -> u64 { mind::time::uptime_ms() as u64 }
 }
 
-fn io(e: fs::Error) -> u8 {
+const _: () = assert!(refusal::NOT_FOUND == code::NOT_FOUND && refusal::DENIED == code::DENIED && refusal::IO == code::IO
+                      && refusal::NOT_EMPTY == code::NOT_EMPTY && refusal::EXISTS == code::EXISTS);
+const _: () = assert!(refusal::PUT_OPEN == kind::PUT_OPEN && refusal::PUT_DATA == kind::PUT_DATA && refusal::PUT_CLOSE == kind::PUT_CLOSE
+                      && refusal::DELETE == kind::DELETE && refusal::MKDIR == kind::MKDIR && refusal::MOVE == kind::MOVE && refusal::RMDIR == kind::RMDIR);
+
+/// The volume's error as refusal.rs tells it apart.
+fn fault(e: fs::Error) -> Fault {
     match e {
-        fs::Error::NotFound => code::NOT_FOUND,
-        fs::Error::Exists => code::EXISTS,
-        fs::Error::NotEmpty => code::NOT_EMPTY,
-        fs::Error::Denied | fs::Error::ReadOnly | fs::Error::Name | fs::Error::NotDirectory | fs::Error::IsDirectory | fs::Error::Invalid => code::DENIED,
-        _ => code::IO,
+        fs::Error::NotFound => Fault::NotFound,
+        fs::Error::Exists => Fault::Exists,
+        fs::Error::NotEmpty => Fault::NotEmpty,
+        fs::Error::ReadOnly => Fault::ReadOnly,
+        fs::Error::Denied | fs::Error::Name | fs::Error::NotDirectory | fs::Error::IsDirectory | fs::Error::Invalid => Fault::Denied,
+        _ => Fault::Failed,
     }
 }
+
+/// Request `kind` refused for `f`; the log says why when the volume cannot be written (100004-LNK-0053).
+fn refuse(f: Fault, kind: u8) -> u8 {
+    if let Some(why) = refusal::why(f, kind) { mind::println!("[LINK] A CHANGE TO data/link/ REFUSED: {}", why); }
+    refusal::code(f, kind)
+}
+
+/// A volume's error refused as request `kind`.
+fn io(kind: u8) -> impl Fn(fs::Error) -> u8 { move |e| refuse(fault(e), kind) }
 
 /// Removes directory `top` and everything in it, without a heap: the first entry each time, a file removed, a directory
 /// entered, and each emptied directory removed on the way back up.
@@ -85,9 +103,9 @@ fn remove_tree(top: &str) -> Result<(), u8> {
             let n = e.name.len().min(255);
             name[..n].copy_from_slice(&e.name[..n]);
             first = Some((name, n, e.is_dir));
-        }).map_err(io)?;
+        }).map_err(io(kind::RMDIR))?;
         let Some((name, n, is_dir)) = first else {
-            fs::remove(current).map_err(io)?;
+            fs::remove(current).map_err(io(kind::RMDIR))?;
             if len == top.len() { return Ok(()); }
             len = at[..len].iter().rposition(|&b| b == b'/').unwrap_or(0);
             continue;
@@ -95,7 +113,7 @@ fn remove_tree(top: &str) -> Result<(), u8> {
         if len + 1 + n > at.len() { return Err(code::IO); }
         at[len] = b'/';
         at[len + 1..len + 1 + n].copy_from_slice(&name[..n]);
-        if is_dir { len += 1 + n; } else { fs::remove(core::str::from_utf8(&at[..len + 1 + n]).map_err(|_| code::IO)?).map_err(io)?; }
+        if is_dir { len += 1 + n; } else { fs::remove(core::str::from_utf8(&at[..len + 1 + n]).map_err(|_| code::IO)?).map_err(io(kind::RMDIR))?; }
     }
 }
 
@@ -427,9 +445,11 @@ const UNKNOWN: Known = Known { name: [0; 255], len: 0, size: 0, digest: [0; 32] 
 const CHUNK: usize = 16 * 1024;
 
 impl Store {
-    /// The client of `firmware`'s place in use: data/firmware/'s only where init granted it (800-KRN-0173).
-    fn scope(&mut self, firmware: bool) -> Result<(), u8> {
+    /// The client of `firmware`'s place in use for request `kind`: data/firmware/'s only where init granted it
+    /// (800-KRN-0173); data/link/'s, which init grants only once the volume holds the directory (100004-LNK-0053).
+    fn scope(&mut self, firmware: bool, kind: u8) -> Result<(), u8> {
         if firmware && !holds(SLOT_FILE) { return Err(code::UNSUPPORTED); }
+        if !firmware && !holds(SLOT_VFS) { return Err(refuse(Fault::NoPlace, kind)); }
         if firmware != self.firmware {
             if firmware { fs::use_scope(Endpoint(SLOT_FILE), names::FIRMWARE) } else { fs::use_scope(Endpoint(SLOT_VFS), DIR) }
             self.firmware = firmware;
@@ -437,9 +457,9 @@ impl Store {
         Ok(())
     }
 
-    /// `name`'s path, with its place's client in use.
-    fn place<'a>(&mut self, name: &str, out: &'a mut [u8; names::PATH_MAX]) -> Result<&'a str, u8> {
-        self.scope(names::firmware(name))?;
+    /// `name`'s path, with its place's client in use for request `kind`.
+    fn place<'a>(&mut self, name: &str, out: &'a mut [u8; names::PATH_MAX], kind: u8) -> Result<&'a str, u8> {
+        self.scope(names::firmware(name), kind)?;
         Ok(names::path(name, out))
     }
 
@@ -459,7 +479,7 @@ impl Store {
     fn drain(&mut self) -> Result<(), u8> {
         let Some((file, _, _)) = self.put.as_mut() else { return Ok(()) };
         if self.len > 0 {
-            match file.write_at(self.start, &self.buffer[..self.len]) { Ok(n) if n == self.len => {}, Ok(_) => return Err(code::IO), Err(e) => return Err(io(e)) }
+            match file.write_at(self.start, &self.buffer[..self.len]) { Ok(n) if n == self.len => {}, Ok(_) => return Err(code::IO), Err(e) => return Err(io(kind::PUT_DATA)(e)) }
         }
         self.start += self.len;
         self.len = 0;
@@ -474,11 +494,11 @@ impl Files for Store {
         // A put into a directory that is missing would fail only at its end.
         if !names::changeable(name) { return Err(code::DENIED); }
         let mut buf = [0u8; names::PATH_MAX];
-        self.place(name, &mut buf)?;
+        self.place(name, &mut buf, kind::PUT_OPEN)?;
         if let Some((parent, _)) = name.rsplit_once('/') {
             if !fs::metadata(names::path(parent, &mut buf)).is_ok_and(|m| m.is_dir) { return Err(code::NOT_FOUND); }
         }
-        let file = File::create(names::part(name)).map_err(io)?;
+        let file = File::create(names::part(name)).map_err(io(kind::PUT_OPEN))?;
         self.put_firmware = names::firmware(name);
         (self.start, self.len) = (0, 0);
         let mut kept = [0u8; 255];
@@ -490,7 +510,7 @@ impl Files for Store {
 
     fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), u8> {
         if self.put.is_none() || offset as usize != self.start + self.len { return Err(code::BAD_REQUEST); }
-        self.scope(self.put_firmware)?;
+        self.scope(self.put_firmware, kind::PUT_DATA)?;
         let mut rest = data;
         while !rest.is_empty() {
             let n = rest.len().min(CHUNK - self.len);
@@ -503,7 +523,7 @@ impl Files for Store {
     }
 
     fn commit(&mut self, digest: &[u8; 32], matches: bool) -> Result<(), u8> {
-        self.scope(self.put_firmware)?;
+        self.scope(self.put_firmware, kind::PUT_CLOSE)?;
         let drained = self.drain();
         let (file, kept, len) = self.put.take().ok_or(code::BAD_REQUEST)?;
         drained?;
@@ -514,14 +534,14 @@ impl Files for Store {
             mind::println!("[LINK] {}: SHA-256 DOES NOT MATCH, NOT KEPT", name);
             return Ok(());
         }
-        file.flush().map_err(io)?;
+        file.flush().map_err(io(kind::PUT_CLOSE))?;
         drop(file);
         let mut buf = [0u8; names::PATH_MAX];
-        let target = self.place(name, &mut buf)?;
+        let target = self.place(name, &mut buf, kind::PUT_CLOSE)?;
         // A file of the same name is replaced.
         let _ = fs::remove(target);
         self.forget(name);
-        fs::rename(names::part(name), target).map_err(io)?;
+        fs::rename(names::part(name), target).map_err(io(kind::PUT_CLOSE))?;
         self.remember(name, self.start as u64, digest);
         mind::println!("[LINK] RECEIVED {}: SHA-256 {}", name, Hex(digest));
         Ok(())
@@ -529,7 +549,7 @@ impl Files for Store {
 
     fn open(&mut self, name: &str) -> Result<u64, u8> {
         let mut buf = [0u8; names::PATH_MAX];
-        let file = File::open(self.place(name, &mut buf)?).map_err(io)?;
+        let file = File::open(self.place(name, &mut buf, kind::GET_OPEN)?).map_err(io(kind::GET_OPEN))?;
         self.get_firmware = names::firmware(name);
         let size = file.size() as u64;
         mind::println!("[LINK] SENDING {} ({} BYTES)", name, size);
@@ -540,11 +560,11 @@ impl Files for Store {
 
     fn read_at(&mut self, offset: u64, out: &mut [u8]) -> Result<usize, u8> {
         if self.get.is_none() { return Err(code::BAD_REQUEST); }
-        self.scope(self.get_firmware)?;
+        self.scope(self.get_firmware, kind::GET_DATA)?;
         let file = self.get.as_ref().ok_or(code::BAD_REQUEST)?;
         let offset = offset as usize;
         if offset < self.start || offset >= self.start + self.len {
-            self.len = match file.read_at(offset, &mut self.buffer) { Ok(0) => return Err(code::IO), Ok(n) => n, Err(e) => return Err(io(e)) };
+            self.len = match file.read_at(offset, &mut self.buffer) { Ok(0) => return Err(code::IO), Ok(n) => n, Err(e) => return Err(io(kind::GET_DATA)(e)) };
             self.start = offset;
         }
         let at = offset - self.start;
@@ -555,13 +575,13 @@ impl Files for Store {
 
     fn stat(&mut self, name: &str) -> Result<(u64, [u8; 32]), u8> {
         let mut buf = [0u8; names::PATH_MAX];
-        let file = File::open(self.place(name, &mut buf)?).map_err(io)?;
+        let file = File::open(self.place(name, &mut buf, kind::STAT)?).map_err(io(kind::STAT))?;
         if let Some(k) = self.known.iter().find(|k| k.len > 0 && &k.name[..k.len] == name.as_bytes() && k.size == file.size() as u64) { return Ok((k.size, k.digest)); }
         let mut sha = mind::sha256::Sha256::new();
         let mut chunk = [0u8; 4096];
         let mut at = 0;
         while at < file.size() {
-            let n = file.read_at(at, &mut chunk).map_err(io)?;
+            let n = file.read_at(at, &mut chunk).map_err(io(kind::STAT))?;
             if n == 0 { return Err(code::IO); }
             sha.update(&chunk[..n]);
             at += n;
@@ -572,7 +592,7 @@ impl Files for Store {
     fn delete(&mut self, name: &str) -> Result<(), u8> {
         if !names::changeable(name) { return Err(code::DENIED); }
         let mut buf = [0u8; names::PATH_MAX];
-        fs::remove(self.place(name, &mut buf)?).map_err(io)?;
+        fs::remove(self.place(name, &mut buf, kind::DELETE)?).map_err(io(kind::DELETE))?;
         self.forget(name);
         mind::println!("[LINK] DELETED {}", name);
         Ok(())
@@ -580,7 +600,7 @@ impl Files for Store {
 
     fn list(&mut self, cursor: u32, out: &mut [u8]) -> Result<(usize, Option<u32>), u8> {
         let (mut used, mut index, mut next) = (0usize, 0u32, None);
-        self.scope(false)?;
+        self.scope(false, kind::LIST)?;
         fs::list(DIR, |e| {
             if e.is_dir || next.is_some() || hidden(e.name_str(), true, false) { return; }
             index += 1;
@@ -590,16 +610,16 @@ impl Files for Store {
             if used + line.len > out.len() { next = Some(index - 1); return; }
             out[used..used + line.len].copy_from_slice(line.bytes());
             used += line.len;
-        }).map_err(io)?;
+        }).map_err(io(kind::LIST))?;
         Ok((used, next))
     }
 
     fn mkdir(&mut self, name: &str) -> Result<(), u8> {
         if !names::changeable(name) { return Err(code::DENIED); }
         let mut buf = [0u8; names::PATH_MAX];
-        let target = self.place(name, &mut buf)?;
+        let target = self.place(name, &mut buf, kind::MKDIR)?;
         if fs::metadata(target).is_ok_and(|m| !m.is_dir) { return Err(code::EXISTS); }
-        fs::mkdir(target).map_err(io)?;
+        fs::mkdir(target).map_err(io(kind::MKDIR))?;
         mind::println!("[LINK] MADE {}/", name);
         Ok(())
     }
@@ -609,15 +629,15 @@ impl Files for Store {
         // Each place is its own client: a move between them is refused, and a put goes straight to its place.
         if !names::one_place(from, to) { return Err(code::DENIED); }
         let (mut a, mut b) = ([0u8; names::PATH_MAX], [0u8; names::PATH_MAX]);
-        let source = self.place(from, &mut a)?;
+        let source = self.place(from, &mut a, kind::MOVE)?;
         let target = names::path(to, &mut b);
-        fs::metadata(source).map_err(io)?;
+        fs::metadata(source).map_err(io(kind::MOVE))?;
         match fs::metadata(target) {
             Ok(m) if m.is_dir || !replace => return Err(code::EXISTS),
-            Ok(_) => fs::remove(target).map_err(io)?,
+            Ok(_) => fs::remove(target).map_err(io(kind::MOVE))?,
             Err(_) => {}
         }
-        fs::rename(source, target).map_err(io)?;
+        fs::rename(source, target).map_err(io(kind::MOVE))?;
         self.known = [UNKNOWN; KNOWN];
         mind::println!("[LINK] MOVED {} TO {}", from, to);
         Ok(())
@@ -626,9 +646,9 @@ impl Files for Store {
     fn rmdir(&mut self, name: &str, recursive: bool) -> Result<(), u8> {
         if !names::changeable(name) { return Err(code::DENIED); }
         let mut buf = [0u8; names::PATH_MAX];
-        let target = self.place(name, &mut buf)?;
-        if !fs::metadata(target).map_err(io)?.is_dir { return Err(code::DENIED); }
-        if recursive { remove_tree(target)?; } else { fs::remove(target).map_err(io)?; }
+        let target = self.place(name, &mut buf, kind::RMDIR)?;
+        if !fs::metadata(target).map_err(io(kind::RMDIR))?.is_dir { return Err(code::DENIED); }
+        if recursive { remove_tree(target)?; } else { fs::remove(target).map_err(io(kind::RMDIR))?; }
         self.known = [UNKNOWN; KNOWN];
         mind::println!("[LINK] REMOVED {}/{}", name, if recursive { " AND ALL IN IT" } else { "" });
         Ok(())
@@ -637,7 +657,7 @@ impl Files for Store {
     fn list_dir(&mut self, name: &str, cursor: u32, out: &mut [u8]) -> Result<(usize, Option<u32>), u8> {
         let mut buf = [0u8; names::PATH_MAX];
         let firmware_held = holds(SLOT_FILE);
-        let (dir, top) = if name.is_empty() { self.scope(false)?; (DIR, true) } else { (self.place(name, &mut buf)?, name == names::FIRMWARE_NAME) };
+        let (dir, top) = if name.is_empty() { self.scope(false, kind::LIST_DIR)?; (DIR, true) } else { (self.place(name, &mut buf, kind::LIST_DIR)?, name == names::FIRMWARE_NAME) };
         let (mut used, mut index, mut next) = (0usize, 0u32, None);
         fs::list(dir, |e| {
             if next.is_some() || hidden(e.name_str(), top, firmware_held && name.is_empty()) { return; }
@@ -649,7 +669,7 @@ impl Files for Store {
             if used + line.len > out.len() { next = Some(index - 1); return; }
             out[used..used + line.len].copy_from_slice(line.bytes());
             used += line.len;
-        }).map_err(io)?;
+        }).map_err(io(kind::LIST_DIR))?;
         // data/firmware/ last at the top, where init granted it (800-LNK-0027).
         if name.is_empty() && firmware_held && next.is_none() {
             index += 1;

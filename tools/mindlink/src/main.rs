@@ -73,7 +73,7 @@ pub fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).co
 fn refusal(c: u8) -> &'static str {
     match c {
         code::NOT_FOUND => "no such file or directory",
-        code::DENIED => "not allowed (a name's parts are joined by /, none is . or .., none holds \\ or :; on MIND Core init granted link no client for it: a shell line needs the shell's, reboot and replace the lifecycle client, keys the input capability; its log names the one missing)",
+        code::DENIED => "not allowed (a name's parts are joined by /, none is . or .., none holds \\ or :; or a volume the other end cannot write; or on MIND Core init granted link no client for it: a shell line needs the shell's, reboot and replace the lifecycle client, keys the input capability; its log says which)",
         code::IO => "the other end's storage failed",
         code::MISMATCH => "SHA-256 does not match: the file was not kept",
         code::BAD_REQUEST => "the other end did not take the request",

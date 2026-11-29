@@ -32,7 +32,7 @@ pub fn explain(e: Error) -> String {
         Error::Protocol => "the other end answered out of protocol".into(),
         Error::Refused(c) => format!("refused: {} (code {c})", match c {
             code::NOT_FOUND => "no such file, directory or run",
-            code::DENIED => "not allowed (a bad name, or on MIND Core no client from init for it: the shell's, the lifecycle client, the input capability; its log names the one missing)",
+            code::DENIED => "not allowed (a bad name, a volume the other end cannot write, or on MIND Core no client from init for it: the shell's, the lifecycle client, the input capability; its log says which)",
             code::IO => "the other end's storage failed",
             code::MISMATCH => "SHA-256 does not match",
             code::BAD_REQUEST => "the other end did not take the request",
