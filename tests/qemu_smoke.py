@@ -20488,6 +20488,34 @@ def bar_move_check(args, disk):
           f"masked for a storm ({storm[2]} messages not taken in {storm[3]} ms), its count stays at {second[2]}, and the shell answers in {answered:.1f} s", flush=True)
 
 
+def ehci_alone_check(args):
+    """100004-KRN-0302: an EHCI and no xHCI, as on the Allwinner boards (there a node, here QEMU's usb-ehci on PCI): init
+    starts usb_host with the EHCI alone, and a high-speed keyboard on it types."""
+    if args.arch != "x86_64":
+        print("SKIP: EHCI alone: aarch64's VM always has a VirtIO keyboard, which would take the keys", flush=True)
+        return
+    import copy
+    pc = copy.copy(args)
+    pc.machine = "pc,i8042=off"
+    vm = VM(pc, IMAGE, extra=["-device", "usb-ehci,id=ehci", "-device", "usb-kbd,bus=ehci.0,usb_version=2"])
+    try:
+        assert "usb_host" in vm.services(), vm.services()
+        host = vm.command("dmesg -s usb_host", raw=True)
+        require(host, "[USB] EHCI 0: 6 PORTS")
+        require(host, "[USB] EHCI 0 0627:0001 ADDRESS 1 (HIGH SPEED)")
+        vm.send("run keys\n"); vm.expect("[KEYS] READY"); time.sleep(.3)
+        start = len(vm.log)
+        for key in ("a", "b", "c"):
+            vm.hmp(f"sendkey {key}"); time.sleep(.2)
+        time.sleep(.8); vm.collect()
+        got = re.findall(r"\[KEYS\] code=Char mods=- char=([abc])", vm.log[start:])
+        assert got == ["a", "b", "c"], vm.log[start:]
+        vm.send_bytes(b"\x1b"); vm.expect("EXITED. SHELL RESUMED.")
+    finally:
+        vm.close()
+    print("PASS: EHCI alone (100004-KRN-0302): no xHCI, usb_host started with the EHCI, and a keyboard on it types", flush=True)
+
+
 def trial_check(args, disk):
     """351-KRN-0014, with a kernel whose trial deadline is 15 s: slot B booted on trial from a disk MIND Core drives is
     confirmed by init and stays up past the deadline; booted from one it has no driver for (USB on EHCI, which
@@ -20528,8 +20556,10 @@ def trial_check(args, disk):
         assert image.read("system/keystore/device.key") == damaged and image.read("system/keystore/device.key.before") is None, "keystore wrote on a trial boot"
         boot_slots.write_next(image, slot="B", fallback="A", tries=1)
         with tempfile.TemporaryDirectory(prefix="smoke-empty-", dir=ROOT / IMAGE) as empty:
-            ehci = ("-drive", f"format=raw,file={image.path},if=none,id=trial", "-device", "usb-ehci,id=ehci",
-                    "-device", "usb-storage,bus=ehci.0,drive=trial,bootindex=0")
+            # On VirtIO SCSI, which the firmware boots from and no driver of the system takes (an EHCI before
+            # 100004-KRN-0302, which usb_host now drives alone).
+            ehci = ("-drive", f"format=raw,file={image.path},if=none,id=trial", "-device", "virtio-scsi-pci,id=scsi",
+                    "-device", "scsi-hd,bus=scsi.0,drive=trial,bootindex=0")
             # Nothing is typed at slot B's prompt: the restart below can come while a command's echo is half out (x32, k217c).
             vm = VM(args, Path(empty).relative_to(ROOT).as_posix(), reboot=True, prompt=False, extra=ehci)
             try:
@@ -21042,6 +21072,7 @@ def main():
             continue
         if suite == "ehci":
             ehci_suite(args)
+            ehci_alone_check(args)
             continue
         if suite == "iso":
             iso_suite(args)

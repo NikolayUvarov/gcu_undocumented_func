@@ -1,6 +1,6 @@
 # 100004-KRN-0303 — A register page that one USB block's nodes share, lent whole to the driver `init` names
 
-**Type:** kernel (`PLATFORM_MMIO`), ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.4
+**Type:** kernel (`PLATFORM_MMIO`), ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.4
 
 ## Problem
 
@@ -38,6 +38,22 @@ Under 100000-KRN-0171's rule a page that another node's registers share is lent 
 - [ ] `init` asks with the flag only for an EHCI whose sharers are its own USB block.
 - [ ] Host and QEMU tests above pass; every suite that boots passes.
 - [ ] On a board, `usb_host` holds the EHCI page (DRV's and MOB's run). Not claimed until seen.
+
+## Progress
+
+2026-11-29, on `claude/100004-KRN-0302-the-boards-ehci`:
+
+- **ABI 41:** `PLATFORM_MMIO_WITH_SHARERS` (19), with `PLATFORM_MMIO`'s arguments.
+  - Where another node shares the pages, they are lent whole and the base is kept in `lent_whole`; a second ask is `ERR_BUSY`.
+  - With no sharer it is `PLATFORM_MMIO` itself.
+  - RAM, the kernel's own registers and the console's checks are as before.
+  - Each sharer is named on the kernel's log: `PLATFORM NODE a (…) LENT WITH ITS PAGES AT …, NODE n'S REGISTERS (…) IN THEM`.
+- **`Nodes::sharers`** lists every sharer, and `sharer` is its first. `nodes::usb_block` is the rule `init` applies: `allwinner,` and `-ehci`, `-ohci` or `-usb-phy`.
+- **`nodes_host::each_boards_ehci_page_holds_its_usb_block_alone`:**
+  - the H5's and the H618's one enabled EHCI page and the PinePhone's two each hold exactly an OHCI and the PHY besides;
+  - the PinePhone's console page is shared by no USB block's node (passes).
+- **Not exercised in QEMU:** `virt` can take no sysbus EHCI, and a test node on an empty page would fault `usb_host`'s first read. So the lending line and `ERR_BUSY` wait for a board.
+- Kernel budget 8529 of 8580 on this branch, 8575 with 0301 and 0304.
 
 ## Related
 
