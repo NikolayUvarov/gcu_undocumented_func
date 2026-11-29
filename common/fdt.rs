@@ -312,6 +312,30 @@ pub struct Board {
     pub framebuffer: Option<Framebuffer>,
     /// The Allwinner A31's watchdog, which the A64, the H5 and the H616 name too: its registers' base (100004-PRT-0015).
     pub watchdog: Option<u64>,
+    /// The board's status LED on an Allwinner pin controller, blinked with the boot CPU's tick (100004-PRT-0019).
+    pub status_led: Option<Led>,
+}
+
+/// A pin of an Allwinner pin controller: its port's registers (configuration, then data at 0x10) and the pin's number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Led { pub port: u64, pub pin: u8 }
+
+// The Allwinner pin controllers whose ports are 0x24 bytes apart, each port's data register at 0x10 of it.
+const SUNXI_PINS: [&str; 9] = ["allwinner,sun50i-h616-pinctrl", "allwinner,sun50i-h616-r-pinctrl", "allwinner,sun50i-h6-pinctrl",
+    "allwinner,sun50i-h6-r-pinctrl", "allwinner,sun50i-h5-pinctrl", "allwinner,sun50i-a64-pinctrl", "allwinner,sun50i-a64-r-pinctrl",
+    "allwinner,sun8i-h3-pinctrl", "allwinner,sun8i-h3-r-pinctrl"];
+
+/// The `gpio-leds` child that shows the board's state: `function` "status" or "heartbeat", a "heartbeat" trigger, or a
+/// `label` ending ":status" (older trees); only on a pin controller of SUNXI_PINS, and within its registers.
+pub fn status_led(tree: &Tree) -> Option<Led> {
+    let leds = enabled_compatible(tree, &["gpio-leds"])?;
+    let led = tree.find(|n| n.is_child_of(&leds) && n.enabled() && (matches!(n.string("function"), Some(b"status" | b"heartbeat"))
+        || n.string("linux,default-trigger") == Some(b"heartbeat") || n.string("label").is_some_and(|l| l.ends_with(b":status"))))?;
+    let gpios = led.prop("gpios")?;
+    let pins = tree.by_phandle(be32(gpios, 0)?).filter(|n| n.enabled() && n.compatible(&SUNXI_PINS) && n.u32("#gpio-cells") == Some(3))?;
+    let (bank, pin, (base, size)) = (be32(gpios, 4)?, be32(gpios, 8)?, pins.first_reg()?);
+    let port = base.checked_add(bank as u64 * 0x24)?;
+    (bank < 16 && pin < 32 && port + 0x24 <= base.saturating_add(size)).then_some(Led { port, pin: pin as u8 })
 }
 
 const GIC_V2: [&str; 4] = ["arm,gic-400", "arm,cortex-a15-gic", "arm,cortex-a7-gic", "arm,cortex-a9-gic"];
@@ -388,7 +412,7 @@ pub fn board(tree: &Tree) -> Board {
         (width > 0 && height > 0 && stride as u64 >= 4 * width as u64 && size >= stride as u64 * height as u64).then_some(Framebuffer { base, size, width, height, stride, bgr })
     });
     let watchdog = enabled_compatible(tree, &["allwinner,sun6i-a31-wdt"]).and_then(|n| n.first_reg()).filter(|&(_, size)| size >= 0x20).map(|(base, _)| base);
-    Board { console: console_with(tree, gic.as_ref()), gic, timer, timer_erratum, psci, rtc, ecam, framebuffer, watchdog }
+    Board { console: console_with(tree, gic.as_ref()), gic, timer, timer_erratum, psci, rtc, ecam, framebuffer, watchdog, status_led: status_led(tree) }
 }
 
 /// Calls `each` with the MPIDR (`reg`) of every enabled CPU of `/cpus` that PSCI starts, in the tree's order;

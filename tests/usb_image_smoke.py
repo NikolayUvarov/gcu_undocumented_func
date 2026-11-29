@@ -257,12 +257,8 @@ def gpt_log_check(args, work):
                 log = re.search(r"GOES TO LOG:(boot\d{4}\.log)", vfs)[1]
                 require(vm.command("logger GPT-LOG-PARTITION-CHECK"), "LOGGED")
                 require(vm.command("sync"), "OK")
-                for _ in range(20):
-                    saved = vm.command(f"cat log:{log}", raw=True)
-                    if "GPT-LOG-PARTITION-CHECK" in saved:
-                        break
-                    time.sleep(.5)
-                require(saved, "GPT-LOG-PARTITION-CHECK")
+                require(vm.command(f"cat log:{log}", raw=True), "THE SYSTEM LOG OF ONE BOOT")
+                saved = saved_line(vm, log, "GPT-LOG-PARTITION-CHECK")
                 require(vm.command("sync"), "OK")
                 time.sleep(3)  # the journal's last save, flushed
             else:
@@ -343,6 +339,18 @@ def slots_check(args, work):
         log.write_text(vm.log)
     print(f"PASS ({args.arch}): the image packed with slots boots from slot A; the update zone is slot B; the updater reads "
           "the running version from the release channel kept in slot A; its applications run from slot A; files reads slot A's kernel whole", flush=True)
+
+
+def saved_line(vm, name, text):
+    """The record `logger text` left in log:name, read whole through a pipe: `cat` shows a file's first 16 KiB on the
+    screen, and a boot on a loaded host logs more before it, its compositor's frame lines among them (000-KRN-0293, as
+    000-KRN-0254 found for the debug mode's check). Waited for, as the journal saves within its 2 s."""
+    for _ in range(20):
+        saved = vm.command(f"cat log:{name} | grep {text}", raw=True)
+        if re.search(rf"^\[ *\d+\.\d+\] .*(?<![\w-]){re.escape(text)}\b", saved.replace("\r", ""), re.M):
+            return saved
+        time.sleep(.5)
+    raise AssertionError((text, saved[-2000:]))
 
 
 def debug_mode(vm, name):
@@ -597,13 +605,8 @@ def run(args, booted):
         name = re.search(r"GOES TO LOG:(boot\d{4}\.log)", vfs)[1]
         require(vm.command("logger LOG-PARTITION-CHECK"), "LOGGED")
         require(vm.command("sync"), "OK")  # an ordinary record waits up to 30 s; a flush saves it (211-KRN-0223)
-        for _ in range(20):
-            saved = vm.command(f"cat log:{name}", raw=True)
-            if "LOG-PARTITION-CHECK" in saved:
-                break
-            time.sleep(.5)
-        require(saved, "THE SYSTEM LOG OF ONE BOOT")
-        require(saved, "LOG-PARTITION-CHECK")
+        require(vm.command(f"cat log:{name}", raw=True), "THE SYSTEM LOG OF ONE BOOT")
+        saved_line(vm, name, "LOG-PARTITION-CHECK")
         require(vm.command("write log:note.txt written on MIND CORE"), "WROTE")
         log_tools_check(vm, name)
         require(vm.command("sync"), "OK")
