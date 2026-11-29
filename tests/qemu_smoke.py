@@ -18763,6 +18763,11 @@ def usb_suite(vm):
     require(host, f"[USB] 0627:0001 ON PORT {hub[1]}.1 (FULL SPEED)")  # the keyboard on the hub's first port
     # The shell's keyboard client is usb_hid's (no PS/2 controller): keymap works through it.
     require(vm.command("keymap"), "LAYOUT: US  SWITCH: CTRL+SHIFT OR ALT+SHIFT  LAYOUTS: US RU")
+    # 700-KRN-0300: usb_hid starts after vfs_server, which made data/input/ for its read-only scope.
+    order = [line for line in vm.log.splitlines() if re.search(r"\[INIT\] STARTED (vfs_server|usb_hid) PID=", line)]
+    assert [("vfs_server" in line) for line in order[:2]] == [True, False], order
+    assert "usb_hid: NO FILES IN" not in vm.log, vm.log[-1500:]
+    require(vm.command("ls data"), "input")
 
     def typed(keys, hold=None):
         # The keys program's lines for keys sent to the USB keyboard.
