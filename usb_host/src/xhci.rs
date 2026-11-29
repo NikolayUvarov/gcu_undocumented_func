@@ -832,6 +832,8 @@ impl Xhci {
         mind::time::sleep(SET_ADDRESS_SETTLE_MS);
         Some(())
     }
+    /// Address Device with BSR set: the slot goes to Default and no SET_ADDRESS is sent, so endpoint 0 talks to address 0.
+    pub fn address_default(&mut self, slot: u8) -> Option<()> { let input = self.dma.physical(INPUT); self.command(input, TYPE_ADDRESS << 10 | 1 << 9 | (slot as u32) << 24).map(drop) }
     pub fn configure(&mut self, slot: u8) -> Option<()> { let input = self.dma.physical(INPUT); self.command(input, TYPE_CONFIGURE << 10 | (slot as u32) << 24).map(drop) }
     pub fn evaluate(&mut self, slot: u8) -> Option<()> { let input = self.dma.physical(INPUT); self.command(input, TYPE_EVALUATE << 10 | (slot as u32) << 24).map(drop) }
 
