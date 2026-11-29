@@ -205,7 +205,15 @@ impl Controller {
         let slot = device.slot;
         // Endpoint 0's real packet size is in the first 8 bytes of the device descriptor (8 to 64 at full speed).
         self.step = "DEVICE DESCRIPTOR";
-        self.control(index, 0x80, 6, 0x0100, 0, 8).ok()?;
+        // No answer at the new address (a transaction error) is asked again, all 18 bytes, after 50, 100 and 200 ms (211-DRV-0119).
+        let mut first = self.control(index, 0x80, 6, 0x0100, 0, 8);
+        for wait in [50, 100, 200] {
+            if first != Err(4) { break; }
+            mind::time::sleep(wait);
+            first = self.control(index, 0x80, 6, 0x0100, 0, 18);
+            if first.is_ok() { mind::println!("[USB] {}SLOT {}: THE DEVICE ANSWERED AT ITS ADDRESS {} MS LATER", Tag(self.xhci.number), slot, wait); }
+        }
+        first.ok()?;
         let packet = self.small(8)[7] as u16;
         if device.speed == 1 && packet != 8 && matches!(packet, 16 | 32 | 64) {
             self.xhci.input_reset(0b10);
