@@ -11837,7 +11837,7 @@ def listen_suite(vm, starts):
     # The microphone has one owner at a time (idl/audio.wit 1.1): hear cannot record while listen does. hear asks once
     # listen holds it, for up to 60 s (000-APP-0131: on a loaded machine hear came before listen, or after its 10 s).
     pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen --vad 60 &"))[1]
-    require(logs(pid, "[LISTEN] LISTENING FOR SPEECH 60 S"), "[LISTEN] LISTENING FOR SPEECH 60 S")
+    require(logs(pid, "[LISTEN] LISTENING FOR SPEECH 1 MIN"), "[LISTEN] LISTENING FOR SPEECH 1 MIN")
     vm.send("hear 1\n")
     require(vm.expect("MIND> ", timeout=60, after="hear 1\n"), "HEAR: THE MICROPHONE IS BUSY (ANOTHER PROGRAM RECORDS)")
     vm.command(f"kill {pid}")
