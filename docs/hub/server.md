@@ -1,6 +1,6 @@
 # The separate hub, `tools/mindhub`
 
-**Version:** 5 (2026-11-25): a client through a proxy, known by a CA bundle, and the hub deployed (100003-APP-0160); 4 (2026-11-25): the release tree under `/updates/` (100003-APP-0159); 3 (2026-11-21): `hub-api 3`, the user's answer to a proposal (100003-APP-0155); 2 (2026-11-21): `hub-api 2`, export and deletion, attachments on messages, names on the board, the proof of work raised by itself, flags (100003-APP-0148); 1 (2026-11-21) · **Tasks:** [100003-APP-0146](../../issues-done/100003-APP-0146-the-separate-hub.done), [100003-APP-0148](../../issues-done/100003-APP-0148-the-hubs-remaining-parts.done) · **Design:** [README.md](README.md), sections 3 to 7 and 10 · **Owner:** tools track (`APP`)
+**Version:** 6 (2026-11-29): the delivery from the release itself, `--repository` (100003-APP-0159); 5 (2026-11-25): a client through a proxy, known by a CA bundle, and the hub deployed (100003-APP-0160); 4 (2026-11-25): the release tree under `/updates/` (100003-APP-0159); 3 (2026-11-21): `hub-api 3`, the user's answer to a proposal (100003-APP-0155); 2 (2026-11-21): `hub-api 2`, export and deletion, attachments on messages, names on the board, the proof of work raised by itself, flags (100003-APP-0148); 1 (2026-11-21) · **Tasks:** [100003-APP-0146](../../issues-done/100003-APP-0146-the-separate-hub.done), [100003-APP-0148](../../issues-done/100003-APP-0148-the-hubs-remaining-parts.done) · **Design:** [README.md](README.md), sections 3 to 7 and 10 · **Owner:** tools track (`APP`)
 
 `mindhub` is MIND Hub's first server, a host program for Linux. It takes users' requests and their conversation, registers devices with the admin's answer, keeps each user's trust and the anti-flood limits, shows the board, and serves the agents' API and the admin's pages, all over `hub-api 3`. The forms, bounds, states, trust bands, buckets and signatures are `improve/proto`'s, the same code MIND Core's programs link. TLS 1.3 is `tools/httpd`'s.
 
@@ -35,6 +35,11 @@ mindhub serve hub --listen 0.0.0.0:8443 --cert chain.pem --key key.pem
   - The file is sent as it is read, outside the hub's lock: a large blob holds no call of the API back.
   - `--updates-per-minute N` (600 by default) requests a minute from one network, answered 429 with `Retry-After` past it. The hub's limits on connections apply too.
   - At start: `MINDHUB: THE RELEASE TREE DIR, CHANNELS stable OFFERED UNDER /updates/`. Without `--releases`, `/updates/` answers 404 and says the hub serves no releases.
+- **The delivery from the release itself** (design 8.4): `--repository REPO`, with `--releases`, names a checkout of MIND Core's repository, which the hub only reads with `git ls-tree`.
+  - At the start and each minute, while a landed request names a task: for each release a public channel offers (its version at most the channel's), oldest first, the hub reads `releases/<version>/COMMIT` and the names in `issues-done/` at that commit.
+  - A landed request whose task is closed there becomes `delivered` by that release, `awaiting-check` at once if its user's device runs it. `NNN-TRK-MMMM-….done` closes that task; a main task is closed by its own file alone, not by its tasks'.
+  - The log says each release that delivered: `MINDHUB: RELEASE 202611250006 ON stable CARRIES #4 #7: DELIVERED (its commit 1a2b3c4d5e6f)`. A commit the checkout lacks is said once (`git fetch` there), and read again a minute later; a release built from an unknown commit has no `COMMIT` and carries nothing here.
+  - The admin's word (`POST /hub/admin/v1/delivered`) still delivers by hand, for a release before `COMMIT` or a hub with no checkout.
 
 - **A client through a proxy** (100003-APP-0160): `mindhub call`, `admin-code` and `conformance` take `--ca BUNDLE.pem` in place of `--pin`.
   - The hub's chain is then checked against that bundle's roots and named for the URL's host, as an agent in a cloud session needs: its HTTPS proxy ends TLS with a CA of its own, so no pin can match there.
@@ -120,7 +125,7 @@ WantedBy=multi-user.target
 - **Threads and states** (6): questions move a request to `needs-info`, and the last answer takes it back.
   - A proposal of an agent waits for its user, who accepts it, corrects it or declines it once (`consent`, `hub-api 3`). Its answer moves no state. A request's summary says `open_proposal`, and the agent reads the answer's `consent` in the thread.
   - The agents' moves are checked by the crate's state machine and their track.
-  - The admin's word that a release carries landed requests (`POST /hub/admin/v1/delivered`) makes them `delivered`. A device that runs that release or a later one makes them `awaiting-check` (`POST /hub/v1/devices/me/version`).
+  - A release whose build commit closed a landed request's task makes it `delivered` (section 1, `--repository`), as the admin's word that a release carries it does (`POST /hub/admin/v1/delivered`). A device that runs that release or a later one makes them `awaiting-check` (`POST /hub/v1/devices/me/version`).
   - A verdict of `works` verifies a request, and the others reopen it. No verdict in 30 days closes it unchecked.
 - **The agents** (7): intake reads what is in intake, a track its own requests, the integrator what a track took, and any agent a public request that is not about security. None reads a held one, a flagged one or a deleted one.
 - **Flags** (6.2): a request whose words ask for a credential, a key, a token, root or admin access, in English or Russian, is flagged and waits for the admin. The admin clears it with a reason, or moderates it. It is a list of words: it flags what it names and misses what it does not.
@@ -138,7 +143,7 @@ WantedBy=multi-user.target
 
 `scripts/host_tests.sh` runs them (`cargo test --manifest-path tools/mindhub/Cargo.toml`).
 
-- **`tests/hub.rs`:** the state and commands on a clock of the test's own, with the journal on disk.
+- **`tests/hub.rs`:** the state and commands on a clock of the test's own, with the journal on disk. With a checkout of two commits and a tree whose stable channel offers two releases built from them (100003-APP-0159): the releases offered, a bad `COMMIT` named, a channel not there named; the names in `issues-done/` at each commit, a commit not in the checkout refused; a main task not closed by its tasks; two landed requests delivered by the oldest release that closes their task, one at once to `awaiting-check`, one landed and one in progress left; nothing said twice; the journal replayed to the same.
   - Registration asked, answered and approved; a held request released; a rejected key refused.
   - The bands' limits; a negative trust and a ban; a flood from one network; the global cap; a repeat.
   - A thread with questions and answers; the agents' states through verified and through reopened; closed unchecked after 30 days.
@@ -170,7 +175,7 @@ WantedBy=multi-user.target
 - **Updates** (design 8), the rest of stage 3:
   - the restricted channels by band, which wait for the updater to sign its fetch (UPD);
   - the modules' packages, when UPD's format names a signed index;
-  - the delivery from the release itself, which waits for `releases/<version>/COMMIT` (UPD); until then the admin marks a release delivered;
+  - the delivery from the release itself is tested on the hub's state (`tests/hub.rs`), not yet by a serving hub's minute nor in a QEMU suite;
   - a rate in bytes per user and per network: today the rate counts requests;
   - MIND Core's updater on a real machine against a hub across a network: in QEMU it fetched a release from the hub (the `hubupdate` suite).
 - **The intake agent's rule in AGENTS.md** (7.3) waits for the maintainer's word (stage 8).
