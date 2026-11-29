@@ -11850,11 +11850,60 @@ def listen_suite(vm, starts):
     vm.serial(enter=False)  # the screenshot was taken in QEMU's monitor
     vm.send("\x1b\n")
     vm.expect(f"PID={pid} EXITED. SHELL RESUMED.")
+    listen_times(vm)
     assert "FAULT PID=" not in vm.command("faults")
     print(f"PASS: microphone capture through audio_gw (48 kHz, AC97 PCM in, one owner), playback{' on an interrupt line shared with the network card, both drivers interrupted' if shared else ''}, program arguments, run by name, "
           f"speech detection on the microphone and in a WAV file ({len(starts)} phrases at {found} ms), "
           "voice commands recognized by hear, say's text on its screen (Cyrillic, whole), voice control in the shell (a tool started, the time spoken, a service stopped "
           "only after yes, a file read aloud, a phrase outside the grammar answered and nothing run)", flush=True)
+
+
+def listen_times(vm):
+    """551-APP-0161, the maintainer's ask through DRV: listen for a time past the old 10 s, until a key, and the two
+    combined; --vad the same; --live, the microphone straight to the output. QEMU's "none" backend gives silence at the
+    real rate, so each run takes its time."""
+    def done(pid, timeout=90):
+        text, deadline = "", time.monotonic() + timeout
+        while "[LISTEN] DONE" not in text:
+            assert time.monotonic() < deadline, text[-1500:]
+            time.sleep(1)
+            text += vm.command(f"logs {pid}")
+        return text
+    # 12 s, past the old bound: kept whole and played back.
+    pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen 12 &"))[1]
+    log = done(pid)
+    require_all(log, "[LISTEN] RECORDING 12 S", "[LISTEN] RECORDED 576000 FRAMES (12000 MS), PEAK 0, RMS 0, OVERFLOWS 0", "[LISTEN] PLAYED BACK")
+    assert "KEEPING THE LAST" not in log, log
+    vm.command(f"kill {pid}")
+    # Until a key, in front: its last minute kept, a key ends it, what was kept is played back.
+    for command, said in (("listen --until-key", "[LISTEN] RECORDING UNTIL A KEY"), ("listen 30s --until-key", "[LISTEN] RECORDING 30 S OR UNTIL A KEY"),
+                          ("listen --vad --until-key", "[LISTEN] LISTENING FOR SPEECH UNTIL A KEY")):
+        vm.send(command + "\n")
+        first = vm.expect(said, timeout=30)
+        time.sleep(2)
+        vm.send("x", raw=True)
+        out = vm.expect("[LISTEN] DONE", timeout=60)
+        require(out, "[LISTEN] STOPPED BY A KEY AT ")
+        if "--vad" in command:
+            require(out, " UTTERANCES IN ")
+        else:
+            require_all(out, "[LISTEN] PLAYED BACK", "OVERFLOWS 0")
+            if "30s" not in command:
+                require(first + out, "[LISTEN] KEEPING THE LAST 1 MIN OF IT FOR THE PLAYBACK")
+        vm.send("\x1b")
+        vm.expect("EXITED. SHELL RESUMED.", timeout=30)
+    # The microphone straight to the output for 2 s, nothing kept.
+    pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen --live 2 &"))[1]
+    log = done(pid)
+    require_all(log, "[LISTEN] THE MICROPHONE TO THE OUTPUT 2 S", "[LISTEN] LIVE: 96000 FRAMES (2000 MS) FROM THE MICROPHONE TO THE OUTPUT, PEAK 0, OVERFLOWS 0")
+    vm.command(f"kill {pid}")
+    # A time it does not take.
+    pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen 5h &"))[1]
+    require(done(pid), "USAGE: LISTEN [TIME] [--until-key]")
+    vm.command(f"kill {pid}")
+    print("PASS: listen (551-APP-0161): 12 s recorded whole past the old 10 s; until a key, and 30 s or a key, each ended by a "
+          "key and played back (the last minute kept until a key); --vad until a key; --live 2 s from the microphone to the "
+          "output; a time it does not take refused", flush=True)
 
 
 def voice_at_start_check(args, disk, wav):
