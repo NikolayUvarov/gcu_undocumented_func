@@ -76,6 +76,9 @@ closed once a card built of `main` shows the same.
 - **The LEDs:** both lit by U-Boot (`gpio: pin PC12 (gpio 76) value is 1`, `PC13 (gpio 77)`). Then the status LED blinks with the tick (PRT-0019). The maintainer saw the red (PC12) lit and the green (PC13) blinking.
 - **The reboot on command,** with 100004-PRT-0020: `WATCHDOG: A RESET IN 0.5 S UNLESS THE FIRMWARE'S COMES FIRST`, `REBOOT VIA PSCI SYSTEM_RESET`, then SPL and MIND again.
 - **`cpus` and `free`:** four online, `MEMORY: 1883 MIB`.
+- **A slow link once, not seen again.** During 100004-LNK-0052's run, at about 52 min of uptime, `link` answered hellos later than a 562 ms try, and `mindlink sh time` took 12 s. After a reboot it answered at once.
+  - On the next boot, 25 checks a minute apart, from 48 to 73 min of uptime, each `sh time` took 0.26 to 0.31 s.
+  - The cause is not known. The log of the slow run was not kept at the moment it was slow. A watch that keeps `cpus`, `ps` and the log when an answer takes over 3 s is in `~/.local/share/mind-bench/logs-2026-11-29/`.
 
 ## Related
 
