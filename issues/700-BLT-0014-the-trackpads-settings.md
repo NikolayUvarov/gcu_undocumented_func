@@ -51,4 +51,4 @@ Magic Trackpad (`bt_hci`, 700-BLT-0013):
 
 ## Related
 
-[700-BLT-0013](700-BLT-0013-the-apple-trackpads-gestures-over-bluetooth.md), [211-DRV-0018](211-DRV-0018-macbook-trackpad-gestures.md).
+[700-BLT-0013](../issues-done/700-BLT-0013-the-apple-trackpads-gestures-over-bluetooth.done), [211-DRV-0018](211-DRV-0018-macbook-trackpad-gestures.md).

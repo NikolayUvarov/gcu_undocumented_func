@@ -228,3 +228,33 @@ fn a_device_that_fails_twice_then_connects_is_said_as_before() {
     assert!(s.logged("CONNECTED OVER LE: HANDLE 040, WE PAGED IT"));
     assert!(!s.logged("FAILED TRIES") && !s.logged("SUMMED UP") && !s.logged("STILL NOT CONNECTED"));
 }
+
+// 700-BLT-0012: the Ryzen's list of 2026-11-28, a speaker that is off, an asleep LE mouse and a keyboard after them:
+// the keyboard is paged in its turn, not starved while the speaker's 5 s pages and the mouse's 30 s waits take turns.
+#[test]
+fn a_device_listed_after_an_asleep_mouse_is_paged_in_its_turn() {
+    let mut s = Sim::new("11:22:33:44:55:66 audio\nCA:BB:CC:DD:EE:FF le-hid random\n7C:C3:A1:8B:45:E5 hid\n");
+    let speaker = Addr([0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
+    let keyboard = Addr([0xE5, 0x45, 0x8B, 0xA1, 0xC3, 0x7C]);
+    let mut paged = Vec::new();
+    for _ in 0..400 {
+        for (op, params) in s.tick(500) {
+            if op == hci::CREATE_CONNECTION { paged.push(Addr(params[..6].try_into().unwrap())); }
+            if op == hci::LE_CREATE_CONNECTION { paged.push(MOUSE); }
+        }
+        // A classic page fails after the page timeout, about 5 s, as a device that is off or out of reach does.
+        if let Some((addr, since)) = s.stack.paging {
+            if addr != MOUSE && s.now >= since + 5_000 {
+                let mut p = vec![0x04, 0, 0];
+                p.extend_from_slice(&addr.0);
+                p.extend_from_slice(&[1, 0]);
+                s.event(hci::EV_CONNECTION_COMPLETE, &p);
+            }
+        }
+    }
+    // In 200 s the keyboard is paged among the first three, and again later; the speaker and the mouse still get theirs.
+    let first_keyboard = paged.iter().position(|a| *a == keyboard).unwrap_or_else(|| panic!("the keyboard was never paged: {paged:?}"));
+    assert!(first_keyboard <= 2, "the keyboard waited behind {first_keyboard} pages: {paged:?}");
+    assert!(paged.iter().filter(|a| **a == keyboard).count() >= 2, "{paged:?}");
+    assert!(paged.contains(&speaker) && paged.contains(&MOUSE), "{paged:?}");
+}
