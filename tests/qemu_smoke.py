@@ -114,7 +114,7 @@ def task_states_text(page):
 class VM:
     wait = 8  # s: how long command() and expect() wait by default; a suite may set its own
 
-    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None):
+    def __init__(self, args, disk, usb=False, rtc="localtime", audio=None, ahci=False, raw=False, snapshot=True, prompt=True, extra=(), reboot=False, tablet=False, usb_input=False, decoy=None, audio_card="AC97", serial="mon:stdio", passphrase=False, drive="", trace=None, virtio_input=True):
         # `disk` is a directory served as a virtual FAT disk, or with `raw` (always for USB) a disk image; without
         # `snapshot` writes reach the image. `tablet`: a VirtIO tablet, driven through the QMP socket (`tablet_at`).
         # Monitor commands go through the QMP socket too (`hmp`): typed into the monitor on the serial line, its echo
@@ -125,6 +125,7 @@ class VM:
         # Esc answers it (later) unless `passphrase`, which leaves the question to the test.
         # `drive`: options added to the boot disk's -drive. `trace`: a file and QEMU trace events written to it from the
         # kernel's start on, so that the firmware's commands to the disks are not among them (307-DRV-0055).
+        # `virtio_input`: aarch64's VirtIO keyboard and tablet; without them sendkey reaches a USB keyboard (100004-DRV-0067).
         self.disk = disk
         self.qmp_path = Path(tempfile.mkdtemp(prefix="mind-qmp-")) / "qmp.sock"
         self.qmp_file = None
@@ -165,7 +166,8 @@ class VM:
                 firmware = ["-drive", f"if=pflash,format=raw,readonly=on,file={args.aavmf_code}", "-drive", f"if=pflash,format=raw,file={variables}"]
                 display = "ramfb"
             machine = ["-machine", getattr(args, "machine", None) or "virt,gic-version=3,highmem=off", *([] if "-cpu" in extra or getattr(args, "cpu_model", None) else ["-cpu", "max"]),
-                       *firmware, *([] if getattr(args, "headless", False) else ["-device", display]), *([] if usb_input else ["-device", "virtio-keyboard-pci"]), *([] if "virtio-tablet-pci" in extra or usb_input else ["-device", "virtio-tablet-pci"])]
+                       *firmware, *([] if getattr(args, "headless", False) else ["-device", display]), *([] if usb_input or not virtio_input else ["-device", "virtio-keyboard-pci"]),
+                       *([] if "virtio-tablet-pci" in extra or usb_input or not virtio_input else ["-device", "virtio-tablet-pci"])]
         else:
             machine = ["-bios", args.firmware, *(["-machine", "pc,i8042=off"] if usb_input else []), *(["-machine", m] if (m := getattr(args, "machine", None)) else [])]
         self.process = subprocess.Popen(
@@ -11423,30 +11425,70 @@ def speech_wav(phrases=SPEECH):
 def ehci_suite(args):
     """211-DRV-0004, 0017, 0018: usb_host's EHCI driver, as on an Intel Mac: a high-speed keyboard on QEMU's usb-ehci
     with a tablet on xHCI, then the other way round. The keys arrive both times (the trackpad commit's queues once
-    overflowed usb_host's stack as it set up EHCI, which QEMU's other suites, without EHCI, did not see)."""
+    overflowed usb_host's stack as it set up EHCI, which QEMU's other suites, without EHCI, did not see).
+    100004-DRV-0067, the EHCI the Allwinner boards will have: beside the keyboard a stick on EHCI, a model disk that
+    vfs_server mounts as models: from USB and reads back whole (sha256 as on the host: bulk transfers of many qTDs); and
+    an EHCI with UHCI companions (ich9-usb-ehci1), where a full-speed keyboard is handed to the companion by its port's
+    owner bit, as the boards' OHCI will take theirs, and left there. On x86 (pc) and on aarch64 (virt), the controllers
+    on PCI with an xHCI beside them, as init starts usb_host for an xHCI only; QEMU's devices, not a board's (MC-12.1)."""
     import copy
+    import hashlib
     pc = copy.copy(args)
-    pc.machine = "pc,i8042=off"
-    for name, extra in (("on EHCI", ["-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0", "-device", "usb-ehci,id=ehci", "-device", "usb-kbd,bus=ehci.0,usb_version=2"]),
-                        ("on xHCI", ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-device", "usb-ehci,id=ehci", "-device", "usb-tablet,bus=ehci.0,usb_version=2"])):
-        vm = VM(pc, IMAGE, extra=extra)
-        try:
-            host = vm.command("dmesg -s usb_host", raw=True)
-            require(host, "[USB] EHCI 0: 6 PORTS")
-            require(host, "[USB] EHCI 0 0627:0001 ADDRESS 1 (HIGH SPEED)")
-            vm.send("run keys\n"); vm.expect("[KEYS] READY"); time.sleep(.3)
-            start = len(vm.log)
-            for key in ("a", "b", "c"):
-                vm.hmp(f"sendkey {key}"); time.sleep(.2)
-            time.sleep(.8); vm.collect()
-            got = re.findall(r"\[KEYS\] code=Char mods=- char=([abc])", vm.log[start:])
-            assert got == ["a", "b", "c"], (name, vm.log[start:])
-            vm.send_bytes(b"\x1b"); vm.expect("EXITED. SHELL RESUMED.")
-            # Its lights' output report through the controller's control transfer (000-DRV-0070).
-            require(vm.service_logs("usb_hid", "LOCK LIGHTS"), "[USB_HID] 0627:0001 LOCK LIGHTS: NUM OFF, CAPS OFF, SCROLL OFF (REPORT 00)")
-        finally:
-            vm.close()
-    print("PASS: EHCI: a keyboard on EHCI with a tablet on xHCI types and takes its lights, and the other way round", flush=True)
+    if args.arch == "x86_64":
+        pc.machine = "pc,i8042=off"
+    with tempfile.TemporaryDirectory(prefix="mind-ehci-") as temp:
+        temp = Path(temp)
+        tree, image = temp / "stick", temp / "stick.img"
+        # 768 KiB and more in one file: 48 qTDs of 16 KiB.
+        files = {"MANIFEST.json": b'{"models": []}\n', "ehci/blocks.bin": bytes(range(256)) * (3 << 10) + b"tail"}
+        for path, data in files.items():
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_bytes(data)
+        subprocess.run([sys.executable, str(ROOT / "scripts/fat32.py"), str(image), str(tree)], check=True, capture_output=True)
+        stick = ["-drive", f"if=none,id=stick,format=raw,readonly=on,file={image}", "-device", "usb-storage,bus=ehci.0,drive=stick"]
+        for name, extra in (("on EHCI", ["-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0", "-device", "usb-ehci,id=ehci", "-device", "usb-kbd,bus=ehci.0,usb_version=2", *stick]),
+                            ("on xHCI", ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-device", "usb-ehci,id=ehci", "-device", "usb-tablet,bus=ehci.0,usb_version=2"])):
+            vm = VM(pc, IMAGE, extra=extra, virtio_input=False)
+            try:
+                host = vm.command("dmesg -s usb_host", raw=True)
+                require(host, "[USB] EHCI 0: 6 PORTS")
+                require(host, "[USB] EHCI 0 0627:0001 ADDRESS 1 (HIGH SPEED)")
+                vm.send("run keys\n"); vm.expect("[KEYS] READY"); time.sleep(.3)
+                start = len(vm.log)
+                for key in ("a", "b", "c"):
+                    vm.hmp(f"sendkey {key}"); time.sleep(.2)
+                time.sleep(.8); vm.collect()
+                got = re.findall(r"\[KEYS\] code=Char mods=- char=([abc])", vm.log[start:])
+                assert got == ["a", "b", "c"], (name, vm.log[start:])
+                vm.send_bytes(b"\x1b"); vm.expect("EXITED. SHELL RESUMED.")
+                # Its lights' output report through the controller's control transfer (000-DRV-0070).
+                require(vm.service_logs("usb_hid", "LOCK LIGHTS"), "[USB_HID] 0627:0001 LOCK LIGHTS: NUM OFF, CAPS OFF, SCROLL OFF (REPORT 00)")
+                if name == "on EHCI":
+                    assert re.search(r"\[USB\] EHCI 0 46F4:0001 ADDRESS \d+ \(HIGH SPEED\)", host), host
+                    require(vm.service_logs("vfs_server", "AS MODELS:"), "[VFS] MOUNTED FAT32 FROM USB AS MODELS: (256 MB, READ-ONLY)")
+                    command = "sha256 " + " ".join(f"models:{path}" for path in files)
+                    vm.send(command + "\n")
+                    hashes = vm.expect("MIND> ", timeout=120, after=to_ordinal(to_real(command)) + "\n")
+                    for path, data in files.items():
+                        require(hashes, f"{hashlib.sha256(data).hexdigest()}  models:{path}")
+            finally:
+                vm.close()
+    companions = ["-device", "qemu-xhci,id=xhci", "-device", "ich9-usb-ehci1,id=ehci", *(item for n in (1, 2, 3) for item in ("-device", f"ich9-usb-uhci{n},masterbus=ehci.0,firstport={2 * n - 2}")),
+                  "-device", "usb-kbd,bus=ehci.0,port=1,usb_version=1"]
+    vm = VM(pc, IMAGE, extra=companions, virtio_input=False)
+    try:
+        host = vm.service_logs("usb_host", "HANDED TO THE COMPANION")
+        require(host, "[USB] EHCI 0: 3 COMPANION CONTROLLERS OF 2 PORTS EACH")
+        handed = re.search(r"\[USB\] EHCI 0 PORT 1: A FULL-SPEED DEVICE, HANDED TO THE COMPANION CONTROLLER \(PORTSC ([0-9A-F]{8})\)", host)
+        assert handed and int(handed[1], 16) & 1 << 13, host
+        # Left with the companion: the port is neither reset again nor counted as failed.
+        time.sleep(2)
+        host = vm.command("dmesg -s usb_host", raw=True)
+        assert host.count("HANDED TO THE COMPANION") == 1 and "PORT 1: DEVICE NOT SET UP" not in host, host
+    finally:
+        vm.close()
+    print("PASS: EHCI: a keyboard on EHCI with a tablet on xHCI types and takes its lights, and the other way round; a stick on EHCI "
+          f"reads back as on the host ({len(files)} files); a full-speed keyboard goes to the UHCI companion and stays there", flush=True)
 
 
 def hda_suite(args):
