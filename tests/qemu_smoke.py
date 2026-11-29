@@ -820,8 +820,10 @@ def clocks_on_many_cpus(vm):
 
 def pool_covers_free_ram(vm):
     """Issue 171 (171-KRN-0005): the frame pool takes every free range of the firmware map (at least 2 MiB, from 1 MiB
-    up; above 4 GiB on x86 whole 2 MiB pages), however many there are: its size is their sum."""
-    expected, ranges = 0, 0
+    up; above 4 GiB on x86 whole 2 MiB pages), however many there are: its size is their sum, and on aarch64 the
+    boot-services memory the kernel's line names (100004-KRN-0301)."""
+    taken = re.search(r"MIND CORE KERNEL: FRAMES: (\d+) KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY", vm.log)
+    expected, ranges = int(taken[1]) * 1024 if taken else 0, 0
     for start, end in re.findall(r"^(0x[0-9a-f]+)-(0x[0-9a-f]+) +\d+K free RAM$", vm.command("physmap"), re.M):
         start, end = int(start, 16), int(end, 16) + 1
         start = -(-max(start, 0x100000) // 4096) * 4096
@@ -962,7 +964,7 @@ def big_memory_check(vm):
     log = vm.program_logs(holders[0], "BIG HELD", tries=2400)
     require(log, "[MEMTEST] BIG: OUT OF MEMORY AFTER ")
     most, rest = int(re.search(r"BIG HELD (\d+) MiB", log)[1]), 0
-    for _ in range(4):
+    for _ in range(8):
         output = vm.command("run memtest fill &")
         started = re.search(r"STARTED PID=(\d+)", output)
         if not started:
@@ -971,7 +973,9 @@ def big_memory_check(vm):
         holders.append(int(started[1]))
         filled = int(re.search(r"FILLED (\d+) KiB", vm.program_logs(holders[-1], "FILLED"))[1])
         rest += filled
-        if filled < 1024 * 1024:  # below its 64 blocks of 16 MiB: it ran out
+        # Below its 64 blocks of 16 MiB it ran out of memory, or of its 64 blocks with smaller ones among them (which
+        # the pool's size decides: 100004-KRN-0301 made it larger); only the first ends the fill.
+        if filled < 1024 * 1024 and frames_free(vm) < RECOVERY_RESERVE + 1024 * 1024:
             break
     left = frames_free(vm)
     assert RECOVERY_RESERVE - 1024 * 1024 <= left < RECOVERY_RESERVE + 1024 * 1024, (left, RECOVERY_RESERVE)
@@ -1123,7 +1127,17 @@ def normal_suite(vm):
         # the kernel left it for EL1, and init's system calls reached the kernel's vectors (the suite runs past them).
         el = 2 if "virtualization=on" in (getattr(vm.args, "machine", None) or "") else 1
         assert re.search(rf"MIND CORE KERNEL: BOARD [^\n]* ENTERED AT EL{el}\r*\n", vm.log), vm.log[-3000:]
+        # 100004-KRN-0301: the firmware's boot-services memory joins the frame pool, but each range of it the kernel still
+        # reads; under U-Boot the boot CPU's stack is in one. The memtest runs below write every frame, these among them.
+        # The boot CPU's stack is the loader's, in its own data (AAVMF and U-Boot alike): boot-services memory only if a
+        # range of it was kept.
+        taken = re.search(r"MIND CORE KERNEL: FRAMES: (\d+) KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, (\d+) RANGES OF IT KEPT \(THE BOOT CPU'S STACK AT (0x[0-9a-f]+)\)", vm.log)
+        assert taken and int(taken[1]) > 0, (taken and taken[0], vm.log[-3000:])
+        sp = int(taken[3], 16)
+        kinds = [kind for start, end, kind in re.findall(r"^(0x[0-9a-f]+)-(0x[0-9a-f]+) +\d+K (.+?)\s*$", vm.command("physmap"), re.M) if int(start, 16) <= sp <= int(end, 16)]
+        assert kinds and (kinds[0] not in ("boot code", "boot data") or int(taken[2]) > 0), (hex(sp), kinds)
     else:
+        assert "BOOT-SERVICES MEMORY" not in vm.log, vm.log[-3000:]  # x86 keeps it (100004-KRN-0301)
         # 211-PRT-0003: the tick from the LAPIC timer, measured on the ACPI PM timer (QEMU's chipsets have one).
         tick = re.search(r"MIND CORE KERNEL: TICK: LAPIC TIMER, \d+ PER TICK, MEASURED ON THE ACPI PM TIMER; TSC \d+ MHZ; PIT (NOT )?COUNTING\n",
                          ANSI.sub("", vm.log).replace("\r", ""))
