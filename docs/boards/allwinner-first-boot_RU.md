@@ -39,7 +39,7 @@
 ## 4. Первая загрузка руками сопровождающего
 
 1. Откройте терминал на порту адаптера, 115200 8N1, без управления потоком, с записью в файл (PuTTY: Logging → "All session output"; Linux: `picocom -b 115200 --logfile console.txt /dev/serial/by-id/usb-…`).
-2. Вставьте карту, включите питание.
+2. Вставьте карту, включите питание. На Orange Pi Zero 3 зелёный светодиод состояния загорается, как только запустился U-Boot с карты (его preboot `gpio set PC13`, 100004-MOB-0014): без консоли это знак, что плата взяла прошивку с карты. Он горит и дальше, в MIND Core; красный — светодиод питания. Ни U-Boot, ни MIND Core не выводят изображение на HDMI H618, поэтому экран остаётся тёмным.
 3. Строки идут так: SPL U-Boot, баннер `U-Boot 2026.10 …` и отсчёт `Autoboot in 2 s: type stop for the U-Boot prompt` (ничего не набирайте); строки нашего загрузчика `BOOT: …` и `… IMAGES CHECKED`; строка ядра `MIND CORE KERNEL: BOARD FROM THE DEVICE TREE: …`, затем `MIND CORE KERNEL: INIT STARTED`; строки служб и приглашение `MIND> `.
 4. В приглашении наберите по очереди, дожидаясь приглашения: `cpus`, `physmap`, `free`, `time`, через несколько секунд ещё раз `time`, затем `reboot`.
 5. Перезагрузка: `REBOOTING...`, `MIND CORE KERNEL: REBOOT VIA PSCI SYSTEM_RESET`, затем снова баннер U-Boot.
