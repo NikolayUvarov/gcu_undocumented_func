@@ -455,7 +455,10 @@ fn route(state: &Arc<Mutex<State>>, bus: &Arc<bus::Bus>, r: &http::Request) -> (
             if i == st.stray_console() && st.mode() == "console" {
                 let closed = bus.error();
                 if !closed.is_empty() { return (503, error(&closed)); }
-                return match st.consoles[i].type_raw(seq, &bytes, pace) { Ok(written) => (200, answer(written, "console")), Err(e) => (400, error(&e)) };
+                let r = st.consoles[i].type_raw(seq, &bytes, pace);
+                // No frame from now on, even one a worker is about to send: U-Boot would take it as typed.
+                if r == Ok(true) { bus.typed(); }
+                return match r { Ok(written) => (200, answer(written, "console")), Err(e) => (400, error(&e)) };
             }
             if agent == ops::LINE { return (409, link_mode(&st)); }
             if !st.consoles[i].offered { return (409, error(&format!("{agent} does not offer its console on the link (on MIND Core: link-console, 800-LNK-0019)"))); }
@@ -476,6 +479,7 @@ fn route(state: &Arc<Mutex<State>>, bus: &Arc<bus::Bus>, r: &http::Request) -> (
             let closed = bus.error();
             if !closed.is_empty() { return (503, error(&closed)); }
             st.consoles[i].typed_at = Some(std::time::Instant::now());
+            bus.typed();
             drop(st);
             // The input before it goes first, as writes go out in order.
             let until = std::time::Instant::now() + Duration::from_secs(5);

@@ -76,7 +76,7 @@ Each operation has:
 
 **The operations run one at a time,** in the order submitted: the cable has one master. A program started by `run` is followed between the other operations, so more work can be queued while it runs. A lease changes the order (below).
 
-**Between operations,** after 2 s of quiet, the daemon sends the other end a POLL, which keeps the link's mark on its screen lit (800-LNK-0020) and finds a lost line before the next request does.
+**Between operations,** after 2 s of quiet, the daemon sends the other end a POLL, which keeps the link's mark on its screen lit (800-LNK-0020) and finds a lost line before the next request does. No POLL goes while the line prints (below).
 
 | Kind | Fields | Does |
 |---|---|---|
@@ -93,7 +93,7 @@ Each operation has:
 | `install` | `file`, `name` | puts a program into `apps/`, replacing one of the same name |
 | `uninstall` | `name` | deletes `apps/<name>` |
 | `log` | `from`, `max_bytes` | the other end's log from a cursor (default 0, 64 KiB); `next` in the result |
-| `reboot` | — | restarts the other end (MIND Core: `init`'s lifecycle client for `link`); the daemon says hello again when it is back |
+| `reboot` | — | restarts the other end (MIND Core: `init`'s lifecycle client for `link`). At its answer the daemon takes the machine as gone, `online` false, and says hello again once it is back, no sooner than 2 s after (100004-LNK-0052) |
 | `shell` | `line`, `timeout_seconds` | one line for the other end's shell (800-LNK-0015; MIND Core: the shell's client from `init`). Its output becomes the operation's; it fails when the shell refused or failed the line |
 | `replace` | `unit`; `file` (put first, as `replace/<its name>`) or `name` (one the other end holds); or `back`: true | starts the other end's service again from that file, unverified, or from its boot image (800-LNK-0016; MIND Core: `init`'s lifecycle client for `link`) |
 | `key` | `names` (chords separated by spaces, QEMU's `sendkey` names: `ctrl-alt-f6 alt-0`), `pace_ms` (20) | presses the keys on the other end's machine as its keyboard would, a chord every `pace_ms` (800-LNK-0032; MIND Core: the input capability from `init`). `events` in the result |
@@ -134,6 +134,8 @@ JSON over HTTP, as Effector's:
 - **What it holds:** for each machine, a ring of 1 MiB with absolute byte offsets, the oldest dropped first, each piece with the time it came (`pieces`: `offset`, `time_ms` on the host's clock). It is kept in memory only.
   - **Channel 1's output:** read from the machine between operations, every 250 ms while it offers its console. A machine that refuses channel 1, as MIND Core does outside `link-console` (800-LNK-0019), is not asked again until it says hello again: `offered` is then false.
   - **The bytes outside frames:** a boot's lines before `link` answers, or a console beside the link on one UART. They are read between exchanges too. On a cable of several machines they go to a console of their own, `line`.
+  - **As they come** (100004-LNK-0052): while an exchange holds the line, its wait reads them, and they are shown without waiting for it: a console's line once it has paused for 50 ms, and a frame's bytes, damaged or not, at the zero that ends them.
+  - **What the port held from before it opened**, as an adapter or Windows' driver may (990 bytes of an hour-old boot on the H5, 100004-MOB-0004), is not shown. Whatever the port gives at once when it opens, until it has been quiet for 100 ms or for at most 1 s, is dropped. The daemon's log says how many bytes, once each time the port opens, and the line counts as printing (below), since they may be a boot's lines.
 - **Reading:** from any offset. One already dropped answers from the oldest kept, with `gap` the bytes lost.
 - **Input:** up to 4 KiB a call. A `seq` that is not higher than the last taken is not written again (MC-7.5), and the answer says `written: false`. While a lease holds the machine, only its holder's input is taken (`reservation_not_held`).
 
@@ -154,9 +156,20 @@ JSON over HTTP, as Effector's:
   - a hello sent in the moment before a board starts to print may still reach its firmware;
   - a line that never stays quiet for 3 s gets no hello at all: its machine is found once it does;
   - on a cable of several the rule is the line's, as its bytes outside frames are no one machine's;
-  - a machine that answers is not affected.
+  - a machine that answers needs no hello: what text on its line means for it is below.
 
   `hello_held` in `GET /api/v1/endpoints` says why a machine that does not answer gets no hello now: `typed`, `printing`, or `null`. The daemon's log says when a hold begins and when it ends, once each.
+- **What counts as printing** (100004-LNK-0052): a run of bytes that is no frame and holds two characters or line ends at least, but not one that begins as a frame does, its version after COBS's first byte. So a damaged frame, or a byte of noise on an RS-485 line, holds nothing back and costs a try again, as before; it is still shown.
+- **A restart is noticed by what the line carries** (100004-LNK-0052). On a cable of one, the line is the machine's: text outside frames while the machine answers is taken as its restart, or its firmware holding the line. A board's console UART carries its kernel's last lines at a restart (`MIND CORE KERNEL: init (PID 1) ASKED TO RESTART THE MACHINE`), then the firmware's.
+  - The machine is then taken as gone at once: `online` false, the line in `console` mode, and the hellos held while it prints, as above. The daemon's log and the machine's `error` say `the line prints outside frames: the other end restarted, or its firmware holds the line`.
+  - A `reboot`'s answer does the same, with no hello for 2 s, while the old `link` may still answer (MIND Core's restarts 500 ms after its answer).
+  - So U-Boot's countdown on such a line comes in `console` mode, and `stop` typed there reaches the prompt with the default `--tries`.
+  - On a cable of several, text is the line's and no one machine's: it takes no machine as gone between exchanges.
+- **No frame while the line prints** (100004-LNK-0052):
+  - no POLL goes while the line has printed within the last 3 s;
+  - a request is not sent again once text came where its answer was due: the exchange ends there, and the machine is taken as gone, `the line printed outside frames where an answer was due …; nothing more was sent`. Before, a POLL was tried up to 8 times, some 25 s at 115200, through a board's firmware, and the new `link` answered one of the tries;
+  - no frame goes once the line has been typed on, checked again as each frame goes, so a hello already on its way when the first key is taken stays back.
+- **What is not noticed:** a restart that prints nothing on the line and answers again within a request's tries, as a machine on RS-485 may. POLL's answer is empty: it carries no uptime that a restart would lower. That needs an addition to the protocol (100004-LNK-0052's progress).
 - **While a machine answers** (`link`), input to `line` and a break are refused, 409 `link_mode`, "the link's frames share this line": a frame and typed bytes must not mix. A machine's own console still takes input through channel 1. Typed bytes still waiting when a machine starts to answer are dropped, and the daemon's log says so.
 
 **Cancel** stops a put or a get between frames. It stops a running program with STOP, where the other end can: MIND Core's `link` does, through the loader (800-KRN-0138). Where it cannot, the cancel is recorded as `cancel_error` and the program goes on.
@@ -252,7 +265,13 @@ Open the daemon's address, `http://127.0.0.1:8485/`, in a browser on the same ma
   - with `mindlink serve` answering: `link` mode and a break refused; on a cable of two with one answering, input to `line` refused;
   - on a TCP line with none answering: input to `line` written, a break answered `unsupported`;
   - while the fake U-Boot prints a countdown line every 500 ms for 5 s, no frame reaching it and `hello_held` `printing`; a hello no sooner than 2.5 s after its last line, and within 3 s and a round.
+- a board that restarts (100004-LNK-0052), a stand-in on a pseudo-terminal whose `link` answers HELLO, POLL and REBOOT, and whose restart prints its kernel's lines, the SPL's, U-Boot's 2 s countdown, which `stop` stops at a prompt that takes `boot`, and the loader's 1 s window, then answers again. With a try of 3 s:
+  - a `reboot`: offline at its answer, the countdown shown within 0.5 s of its coming, nothing sent into the firmware, and the board found again by itself, the hello 3 s after the boot's last line;
+  - its own restart: offline within 1 s of its kernel's lines, nothing sent, found again;
+  - silent until the next frame, a POLL, then the SPL's line while its answer is due: the line shown within 1 s, long before the try ends, and the POLL not sent again;
+  - `stop` typed at the countdown: the prompt, then `boot`; the board got only those bytes.
+- bytes the port gives at once when it opens, on a TCP line whose other end sends 860 bytes as it accepts: dropped, said once in the log, and the first hello 3 s after.
 
-  Unit tests in `console.rs` pace the typed bytes, share the input's numbers, and tell when the line last printed outside frames.
+  Unit tests in `console.rs` pace the typed bytes, share the input's numbers, tell when the line last printed outside frames, and tell a console's text from a damaged frame and noise.
 
 `scripts/host_tests.sh` runs it. It says nothing about a real cable or a MIND Core machine (MC-12.1); [800-LNK-0011](../../issues/800-LNK-0011-effector485.md) records what has run on them.

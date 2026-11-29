@@ -56,7 +56,7 @@ commands: hello                       the other end's name and version
           serve <dir> [--log <file>] [--console <command>] [--run] [--banner <text>]
                                       be the slave: files in <dir>, the log from <file>, a console running <command>;
                                       --run lets the master start programs in <dir>, as this user; --banner writes
-                                      <text> (\n a line's end) to the line after the first answer, outside frames
+                                      <text> (\n a line's end) to the line before the first answer, outside frames
 names:    a path below the other end's directory, its parts joined by / (a/b/c.txt); no part . or ..
 options:  (before the command) --baud <rate>  serial rate (default 115200)
           --timeout <ms>              how long one try waits for an answer (default from the rate)
@@ -477,6 +477,20 @@ fn board(mut port: port::Port, line: &str) {
     if text.starts_with("err") { std::process::exit(1); }
 }
 
+/// The slave's line, which writes `banner` once before its first answer, outside frames, as a board's boot lines come
+/// before its `link` answers (800-LNK-0039; 100004-LNK-0052 takes text after an answer as the machine's restart).
+struct Banner { port: port::Port, banner: Option<String> }
+
+impl Line for Banner {
+    fn write(&mut self, bytes: &[u8]) -> bool {
+        if let Some(text) = self.banner.take() { if !self.port.write(text.as_bytes()) { return false; } }
+        self.port.write(bytes)
+    }
+    fn read(&mut self, out: &mut [u8], timeout_ms: u32) -> usize { self.port.read(out, timeout_ms) }
+    fn now_ms(&mut self) -> u64 { self.port.now_ms() }
+    fn turnaround(&mut self) { self.port.turnaround() }
+}
+
 fn serve(mut port: port::Port, args: &[String], o: &Options) {
     let mut dir = None;
     let (mut log, mut cmd, mut runs, mut banner) = (None, None, false, None);
@@ -499,14 +513,12 @@ fn serve(mut port: port::Port, args: &[String], o: &Options) {
     let mut service = FileService::new(files);
     let host = std::env::var("COMPUTERNAME").or_else(|_| fs::read_to_string("/proc/sys/kernel/hostname")).unwrap_or_default();
     service.set_name(&format!("mindlink serve on {}", host.trim()));
-    let mut slave = Slave::new(port);
+    let mut slave = Slave::new(Banner { port, banner });
     slave.address = o.address;
     eprintln!("serving {} on {name}{}", dir.display(), if o.address != 0 { format!(", address {} on a shared line", o.address) } else { String::new() });
     loop {
-        let answered = slave.serve(&mut service, 1000).unwrap_or_else(|e| die(explain(e)));
-        // After the first answer, a text outside frames, as a console sharing the line prints (800-LNK-0039).
-        if answered > 0 { if let Some(text) = banner.take() { slave.line.write(text.as_bytes()); } }
-        if slave.line.failed() {
+        slave.serve(&mut service, 1000).unwrap_or_else(|e| die(explain(e)));
+        if slave.line.port.failed() {
             eprintln!("{name}: the line closed");
             return;
         }
