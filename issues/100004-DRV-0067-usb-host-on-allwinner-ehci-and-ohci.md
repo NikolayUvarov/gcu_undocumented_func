@@ -176,7 +176,7 @@
 
 **On the board: the Orange Pi Zero 3** (H618, 2 GiB), on COM3 through its FTDI adapter on LEG9. The configuration:
 - the card written with `fast-test` d764b730f (`--mmc-write`);
-- `usb_host` replaced over the link (`mindlink replace`, until the next boot) by this branch's aarch64 build;
+- `usb_host` replaced over the link (`mindlink replace`, until the next boot) by this branch's aarch64 builds, the last of e7096fc2a's code (`usb_host-ohci-4.elf`, SHA-256 21b57263…), the one left running;
 - the maintainer's wireless keyboard and mouse dongle, a Logitech receiver, 046D:C534, in the board's USB-A socket (EHCI1/OHCI1, PHY 1).
 
 What the log shows (`/home/un/.local/share/mind-bench/logs-2026-11-29/z3-ohci-2.log` on LEG9):
@@ -254,6 +254,11 @@ What the log shows (`/home/un/.local/share/mind-bench/logs-2026-11-29/z3-ohci-2.
   - **Where it ran:** on LEG9 with QEMU 8.2.2, in a scratch tree of this branch with that grant added to `init`. That tree was never committed; its patch is the one given to KRN.
     - x86 `pc,i8042=off`: passed, at both commits of this branch;
     - aarch64 `virt`: passed.
+- **A fault the groups found, fixed.** `usbaudio` (x86 "services, storage, audio") failed at first: `usb_host` faulted (vector 14) as `audio_gw` selected a USB audio device's streaming setting on xHCI.
+  - **The cause:** the OHCI buses' set-up had grown `main`'s frame from 47 960 to 51 784 bytes of the 64 KiB stack, and that selection's path needs about 14 KiB on top of it.
+  - **It was close before:** 61 656 bytes deep on that path.
+  - **The fix (e7096fc2a):** each controller is set up, and an xHCI set up again after an error, by a function of its own that is never inlined. `main`'s frame is now 2 680 bytes (`-Z emit-stack-sizes`), and the request path's deepest is about 17 KiB.
+  - `usbaudio` passed after it, and the board's run above uses it.
 
 **What KRN must still give:**
 1. **A PCI OHCI for `usb_host`** (class 0C:03:10), for the QEMU suite and for PCs with OHCI:
