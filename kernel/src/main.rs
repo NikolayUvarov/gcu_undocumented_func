@@ -170,6 +170,15 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
         // Printed before any task can run, so it never lands in the middle of a task's console output.
         serial_print("MIND CORE KERNEL: INIT STARTED\n");
         interrupts::init();
+        // The firmware's boot-services memory, now that nothing of the firmware's runs here: all but what the kernel still
+        // reads, the boot CPU's stack among it (100004-KRN-0301).
+        if cfg!(target_arch = "aarch64") {
+            let here = 0u8;
+            let mut keep = alloc::vec![core::ptr::addr_of!(here) as u64, info.device_tree, info.acpi_rsdp, info.efi_runtime];
+            acpi::tables(|t| keep.push(t.as_ptr() as u64));
+            let (taken, kept) = frames::take_boot_services(core::slice::from_raw_parts(info.memory_map, info.memory_map_len), &keep);
+            let _ = core::fmt::Write::write_fmt(&mut PanicSerial, format_args!("MIND CORE KERNEL: FRAMES: {} MIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, {} RANGES OF IT KEPT\n", taken >> 20, kept));
+        }
         clock::calibrate();
         cpu::start(info);
     }

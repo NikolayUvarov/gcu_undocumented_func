@@ -1,6 +1,6 @@
 # 100004-KRN-0301 — The firmware's boot-services memory joins the frame pool after the exit
 
-**Type:** kernel (`kernel/src/frames.rs`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1, MC-12.3
+**Type:** kernel (`kernel/src/frames.rs`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -20,9 +20,28 @@ MOB, on the Orange Pi Zero Plus2 (H5, 512 MiB), 2026-11-29:
 
 ## Acceptance criteria
 
-- [ ] QEMU x86 and aarch64: the boot line shows the ranges taken, and every suite that boots passes.
+- [ ] QEMU aarch64 (AAVMF, and U-Boot's UEFI): the boot line shows the ranges taken, and every suite that boots passes. x86 takes none and prints no line (changed 2026-11-29; the reason under Progress).
 - [ ] Nothing the kernel reads after the exit lies in a range it took (the device tree's copy checked by a test).
 - [ ] On the Zero Plus2, `free` shows about 113 MiB more (MOB's run). Not claimed until seen.
+
+## Progress
+
+2026-11-29, on `claude/100004-KRN-0301-boot-services-memory`:
+
+- **`frames::take_boot_services`** takes types 3 and 4 after `interrupts::init`.
+  - By then the kernel's page tables (`mmu::init`), GDT and vectors are its own.
+  - The device tree has been read into the kernel's tables (`devicetree::init`, `platform_nodes`).
+  - Each range is cut by the board's reserved ranges and has the same 2 MiB floor as conventional memory.
+- **Whole entries are kept** when they hold an address the kernel still reads:
+  - the boot CPU's stack, which is the firmware's and stays in use (a local's address);
+  - the device tree;
+  - the RSDP and every ACPI table `acpi::tables` names (read again later by `report`);
+  - the runtime services' table.
+
+  Under U-Boot, U-Boot's own range ends at the top of RAM and holds its stack, so that range is kept whole. On the Zero Plus2 this is the 33 MiB at `0x5df70000`, so about 80 MiB of MOB's 113 is expected, not all of it. Taking the rest of that range would need the boot CPU off the firmware's stack. That is not done.
+- **x86 takes none.** PC firmware is known to touch boot-services memory from runtime services that were called without `SetVirtualAddressMap`. Linux keeps those ranges on x86 for that reason until after the call, and this kernel never makes the call. Linux on arm64 uses the ranges from the start, as this does.
+- **Boot line, aarch64 alone:** `MIND CORE KERNEL: FRAMES: n MIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, k RANGES OF IT KEPT`.
+- **QEMU check:** `normal_suite` requires the line with `n > 0` on aarch64, `k > 0` under U-Boot, and no line on x86. Its memtest runs then write every frame of the pool, the taken ranges among them.
 
 ## Related
 
