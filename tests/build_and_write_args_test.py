@@ -193,6 +193,18 @@ class Board(unittest.TestCase):
         self.assertIn("mode.conf", shell)
         self.assertIn("The card of orangepi-zero3 from", done.stdout)
 
+    def test_mmc_write_on_a_boards_card(self):
+        """--mmc-write (100004-LNK-0054): the word in a board's link.conf, implying --link; refused for a PC's disk."""
+        repo, log = self.repository()
+        done = self.run_script("--board", "orangepi-zero3", "--link-dev", "--mmc-write", "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("link: E:\\link.conf written (baud=115200 run dev uart mmc-write), read back", done.stdout)
+        (self.root / "powershell.log").unlink()
+        done = self.run_script("--board", "orangepi-zero-plus2", "--mmc-write", "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("link: E:\\link.conf written (baud=115200 uart mmc-write), read back", done.stdout)
+        self.assertIn("--mmc-write is a board's card's word (sunxi_mmc): it goes with --board", self.refused("--mmc-write"))
+
     def test_a_boards_card_from_a_given_image_with_slots_refused(self):
         repo, log = self.repository()
         given = self.root / "given" / "mind-core-usb-aarch64.img"
