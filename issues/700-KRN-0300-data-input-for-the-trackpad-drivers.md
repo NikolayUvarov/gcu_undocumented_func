@@ -1,6 +1,6 @@
 # 700-KRN-0300 — `data/input/` for the trackpad's drivers: read-only scopes for `bt_hci` and `usb_hid`
 
-**Type:** `init` (scopes) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29: made on `claude/700-KRN-0300-data-input-for-the-trackpad-drivers`) · **Blocked by:** — · **Main task:** [700](700-bluetooth.md), for BLT's [700-BLT-0014](700-BLT-0014-the-trackpads-settings.md) · **Constitution:** MC-3.1, MC-3.12, MC-12.3
+**Type:** `init` (scopes) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29: in `main` since round 191; criterion 2 waits on 700-BLT-0014's reader in `usb_hid`) · **Blocked by:** — · **Main task:** [700](700-bluetooth.md), for BLT's [700-BLT-0014](700-BLT-0014-the-trackpads-settings.md) · **Constitution:** MC-3.1, MC-3.12, MC-12.3
 
 ## Problem
 
@@ -39,11 +39,31 @@ What each holds today:
 
 ## Acceptance criteria
 
-- [ ] `bt_hci` and `usb_hid` each hold a read-only scope of `data/input/` and no other new file right; the directory is made at the first start.
+- [x] `bt_hci` and `usb_hid` each hold a read-only scope of `data/input/` and no other new file right; the directory is made at the first start.
 - [ ] QEMU: `usb_hid` reads a file the shell wrote there, and a write through its scope is refused.
-- [ ] The order chosen in step 2, with its reason, recorded here; `services_host` and the normal suites pass.
-- [ ] BLT told, so 700-BLT-0014's drivers drop their "NO SCOPE" line.
+- [x] The order chosen in step 2, with its reason, recorded here; `services_host` and the normal suites pass.
+- [x] BLT told, so 700-BLT-0014's drivers drop their "NO SCOPE" line (`BLT/2026-11-29T2222Z-KRN-re-700-blt-0014-…` on `internal-dev-messages`).
+
+## Progress
+
+2026-11-29, `claude/700-KRN-0300-data-input-for-the-trackpad-drivers` 482434f062, and 250dfcdb6c (the x86 check reads init's lines from the system log):
+
+- **What is in:**
+  - `SLOT_INPUT_SETTINGS` (8);
+  - a read-only `data/input/` scope in `scopes_of` for `bt_hci` and `usb_hid`;
+  - `services::MOVED` with `("usb_hid", "vfs_server")`;
+  - `services_host::usb_hid_starts_after_vfs_server`;
+  - the usb suite's check: `vfs_server` starts before `usb_hid` in `dmesg -s init`, init logs no `NO FILES IN` for it, and `ls data` lists `input`.
+- **Passed, every group on the machines:**
+  - x86 keys, shell, tools with the usb suite (i9, 250dfcdb6c);
+  - x86 boot, display, shell, memory, clock (acc1);
+  - x86 services, storage, audio (x32-2);
+  - host tests (x32);
+  - aarch64 programs, shell and four CPUs with the usb suite (acc2);
+  - aarch64 boot and fault containment (pcu).
+- **Criterion 2 is BLT's part.** That `usb_hid` reads `data/input/trackpad.conf`, and that a write through its scope is refused, is shown once 700-BLT-0014's reader is in `usb_hid`. What this task can show, the scope made and held, is checked above.
+- **Landed** in round 191: `main` 9abcbf7fac, gate 64 of 64 groups. BLT told on 2026-11-29. The QEMU case of criterion 2 is added once BLT's reader is on a branch.
 
 ## Related
 
-[700-BLT-0014](700-BLT-0014-the-trackpads-settings.md), [700-KRN-0280](700-KRN-0280-bt-hci-the-input-privilege-and-data-bluetooth.md), 100004-KRN-0299 (`services::MOVED`, on `claude/100004-KRN-0299-sunxi-mmc-in-the-abi-and-init` until it lands).
+[700-BLT-0014](700-BLT-0014-the-trackpads-settings.md), [700-KRN-0280](700-KRN-0280-bt-hci-the-input-privilege-and-data-bluetooth.md), 100004-KRN-0299 (`services::MOVED`).
