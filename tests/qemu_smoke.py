@@ -10997,8 +10997,8 @@ def hub_check(args, disk):
     """100003-APP-0151: `improve` on MIND Core against `tools/mindhub` on the host, over TLS 1.3 to the hub's pinned key
     (QEMU gives the host as 10.0.2.2): set up, registered and approved by the admin, a request filed, the agents'
     question answered in its thread; the release that carries it not on the machine yet, then on it, and the user's
-    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes named as unread until NET's change to
-    `parse` (requests-NET.md). The requests that wait for the user (100003-APP-0153): the shell says them above its
+    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes read whole (parse.wit 5.1); `improve version`
+    from a boot of the volume's root naming why the updater gives no release (100003-APP-0151). The requests that wait for the user (100003-APP-0153): the shell says them above its
     first prompt and when improve saw them change, and wm marks them in its top bar."""
     work = Path(tempfile.mkdtemp(prefix="mind-hub-"))
     target = Path(tempfile.gettempdir()) / "mind-mindhub-target"
@@ -11148,8 +11148,8 @@ def hub_check(args, disk):
           "approved by the admin, a request filed with a log attached, the agents' question answered with a file, news watched, the export "
           "written into ram:, the track's proposal corrected from the machine (hub-api 3), the release that carries it not on the machine, "
           "then on it, and the user's verdict on it; what waits for "
-          "the user said by the shell above its first prompt and when it changed, and marked by wm (100003-APP-0153); a wrong pin refused; a text past 512 bytes named as unread "
-          "until NET's change to parse (100003-APP-0151, 0153, 0155)", flush=True)
+          "the user said by the shell above its first prompt and when it changed, and marked by wm (100003-APP-0153); a wrong pin refused; a text past 512 bytes read whole; "
+          "`improve version` from a root boot naming why the updater gives no release (100003-APP-0151, 0153, 0155)", flush=True)
 
 
 def tone_power(samples, rate, start, hz, seconds=0.04):
