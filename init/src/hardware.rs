@@ -49,11 +49,11 @@ fn write(files: Endpoint, dir: u32, name: &str, data: &[u8]) -> bool {
 }
 
 // The kernel's memory object of `kind`, mapped, with its slot (dropped by `done` once the mapping is gone).
-fn object(kind: usize, a: usize) -> Option<(usize, Mapping)> {
+pub fn object(kind: usize, a: usize) -> Option<(usize, Mapping)> {
     let slot = platform::cap(kind, a, 0).ok()?;
     match Mapping::new(slot) { Ok(map) => Some((slot, map)), Err(_) => { let _ = mind::ipc::drop_cap(slot); None } }
 }
-fn done((slot, map): (usize, Mapping)) { drop(map); let _ = mind::ipc::drop_cap(slot); }
+pub fn done((slot, map): (usize, Mapping)) { drop(map); let _ = mind::ipc::drop_cap(slot); }
 
 /// Writes the report and the ACPI tables through `vfs_server`'s keeper (a client with the user's badge, for log:).
 pub fn report(keeper: usize) {
@@ -193,6 +193,12 @@ pub struct Nodes {
     /// The H5's second `-h5-mmc`, mmc1, the Wi-Fi module's SDIO (100004-KRN-0306): its child, `brcm,bcm4329-fmac`, is on
     /// no bus the CPU reaches, so the table does not list it; the second node is the rule MOB's 100004-MOB-0015 gives.
     pub sdio: Option<usize>,
+    /// The Zero 3's EMAC (`allwinner,sun50i-h616-emac0`) and the H616 nodes its clocks, pins and clock register are in
+    /// (100004-KRN-0305).
+    pub emac: Option<usize>,
+    pub ccu: Option<usize>,
+    pub pins: Option<usize>,
+    pub syscon: Option<usize>,
     /// The boards' EHCI nodes, in table order, and whether every node sharing each one's page is the same USB block's,
     /// so it may be lent whole (100004-KRN-0302, 0303).
     pub ehci: [Option<(usize, bool)>; 2],
@@ -224,6 +230,10 @@ pub fn platform_nodes() -> Nodes {
                 found.mmc = SUNXI_MMC.iter().find(|name| name.as_bytes() == node.compatible()).map(|&name| (index, name));
             }
             SDIO_WIFI => first(&mut found.sdio),
+            b"allwinner,sun50i-h616-emac0" => first(&mut found.emac),
+            crate::emac_setup::H616_CCU => first(&mut found.ccu),
+            crate::emac_setup::H616_PINS => first(&mut found.pins),
+            crate::emac_setup::H616_SYSCON => first(&mut found.syscon),
             name if node.flags & NODE_CONSOLE != 0 => { let _ = core::fmt::Write::write_str(&mut other_console, core::str::from_utf8(name).unwrap_or("?")); }
             name if SUNXI_EHCI.contains(&name) => { if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((index, false)); } }
             _ => {}
@@ -238,8 +248,8 @@ pub fn platform_nodes() -> Nodes {
     }
     done(table);
     let at = |n: Option<usize>| n.map_or(-1, |i| i as i64);
-    mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI {} {}, SDIO {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
-        at(found.console), at(found.rtc), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), at(found.ehci[0].map(|e| e.0)), at(found.ehci[1].map(|e| e.0)), at(found.sdio));
+    mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI {} {}, SDIO {}, EMAC {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
+        at(found.console), at(found.rtc), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), at(found.ehci[0].map(|e| e.0)), at(found.ehci[1].map(|e| e.0)), at(found.sdio), at(found.emac));
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
 }
