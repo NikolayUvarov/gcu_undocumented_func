@@ -902,6 +902,8 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); grants.copy(SLOT_MEM, self.dma(index, INPUT_DMA_BYTES)?, 0);
             }
             "compositor" => {
+                // A board with no screen the firmware left on (100004-KRN-0297): not started, so not restarted for ever.
+                if self.screen_mib == 0 { return Err(Error::NotFound); }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "compositor")?, ALL); // requests from the shell's display client (151)
                 grants.add(SLOT_MEM, minted.mint(PLATFORM_FRAMEBUFFER, 0, 0)?, 0); grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_DISPLAY)?, 0);
             }
@@ -2573,7 +2575,7 @@ fn read_policy_file(files: Endpoint, text: &mut [u8]) -> Option<Option<usize>> {
 }
 
 fn not_found(name: &str) -> &'static str {
-    match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" => "THE POLICY GIVES IT NO LISTENING GRANT",
+    match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN",
                  "ramdisk#2" => "NO BOOT VOLUME IN MEMORY: NOT A LIVE BOOT", _ => "NO DEVICE" }
 }
 

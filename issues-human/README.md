@@ -330,13 +330,14 @@ The USB stick the Ryzen starts MIND Core from reported a write fault on 2026-11-
 
 ## 20. MIND Core in a tab on GitHub Pages
 
-`.github/workflows/pages.yml` (215-PRT-0018) builds the site on every push to `main` and boots it in Node to `wm`'s desktop. It publishes the site only where you turn it on, as only a repository's admin can.
+`.github/workflows/pages.yml` (215-PRT-0018) builds the site on every push to `main` and boots it in Node to `wm`'s desktop. It publishes the site only where you turn Pages on, as only a repository's admin can. That one switch is all: the workflow asks GitHub whether Pages is on (000-KRN-0298), so no variable is needed.
+
+**If the page looks different** (2026-11-29, the maintainer could not turn it on): Pages is in the sidebar's **Code and automation** section (GitHub's docs call it "Code, planning, and automation"). The Settings tab is in a browser, not in the mobile app; if it is hidden, the ⋯ menu beside the tabs holds it. A note of what the page shows instead helps the agents name the next step.
 
 - [ ] **Choose the repository.** Both are public.
   - **This one (recommended):** `https://nikolayuvarov.github.io/gcu_undocumented_func/`, published again with every landing.
   - **The showcase `mind-core-os`:** `https://nikolayuvarov.github.io/mind-core-os/`, under the OS's own name. It gets `main` only when the mirror copies it, at most every 48 hours, and its Actions must be on.
 - [ ] **Pages' source:** in that repository, **Settings** → **Pages** → **Build and deployment** → **Source**: **GitHub Actions**.
-- [ ] **The variable:** **Settings** → **Secrets and variables** → **Actions** → **Variables** → **New repository variable**, `MIND_PAGES` = `on`.
 - [ ] **The first run:** **Actions** → **Pages** → **Run workflow** on `main`, or wait for the next landing. The deploy job shows the link.
 
 **What it costs:** a visit downloads about 12 MB (the packed volume and the kernel). GitHub's soft limit for Pages is 100 GB a month, about 8,000 visits.
