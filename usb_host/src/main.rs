@@ -1219,10 +1219,11 @@ fn put(out: &mut [u8], report: &[u8], wide: bool) -> usize {
 
 // The OHCI companion of EHCI `nth`, a board's node (100004-DRV-0067): the registers' page and the DMA region mapped once
 // more, the controller OHCI_AT into the page, its area `from` in the region. Its first line names what the page held.
-fn companion_ohci(nth: usize, bar_slot: usize, dma_slot: usize, from: usize) -> Option<ohci::Bus> {
+#[inline(never)]
+fn companion_ohci(nth: usize, bar_slot: usize, dma_slot: usize, from: usize, slot: &mut Option<ohci::Bus>) {
     let (mmio, dma) = match (Mmio::map(bar_slot), Dma::map(dma_slot)) {
         (Ok(mmio), Ok(dma)) => (mmio, dma),
-        (mmio, dma) => { mind::println!("[USB] OHCI {}: EHCI {}'S PAGE OR REGION NOT MAPPED AGAIN (REGISTERS {:?}, DMA {:?})", nth, nth, mmio.err(), dma.err()); return None }
+        (mmio, dma) => { mind::println!("[USB] OHCI {}: EHCI {}'S PAGE OR REGION NOT MAPPED AGAIN (REGISTERS {:?}, DMA {:?})", nth, nth, mmio.err(), dma.err()); return }
     };
     // The PHY's PMU registers share the page (0x800 on): read for the record, as the firmware left them.
     let pmu = |offset: usize| if mmio.len() >= offset + 4 { mmio.read32(offset) } else { 0 };
@@ -1231,8 +1232,94 @@ fn companion_ohci(nth: usize, bar_slot: usize, dma_slot: usize, from: usize) -> 
     mind::println!("[USB] OHCI {}: AT {:#X} OF EHCI {}'S PAGE, AS THE FIRMWARE LEFT IT: HCREVISION {:08X}, HCCONTROL {:08X}, HCHCCA {:08X}, HCFMINTERVAL {:08X}; THE PHY'S PMU AT 0X800 {:08X}, 0X810 {:08X}",
         nth, OHCI_AT, nth, reg(0), reg(4), reg(0x18), reg(0x34), pmu(0x800), pmu(0x810));
     match ohci::Ohci::init(mmio, OHCI_AT, dma, from) {
-        Ok(hc) => Some(ohci::Bus::new(hc, nth as u8)),
-        Err(why) => { mind::println!("[USB] OHCI {}: {}", nth, why); None }
+        Ok(hc) => *slot = Some(ohci::Bus::new(hc, nth as u8)),
+        Err(why) => mind::println!("[USB] OHCI {}: {}", nth, why),
+    }
+}
+
+// The controllers are set up one at a time in frames of their own, each gone before the next and before the loop: a
+// bus is 9 KiB, and built in main's frame their temporaries took the stack the loop's requests need (64 KiB; an xHCI
+// stream's set-up ran out, 100004-DRV-0067).
+#[inline(never)]
+fn start_xhci(nth: usize, bar_slot: usize, dma_slot: usize, slot: &mut Option<Controller>) {
+    let tag = Tag(nth as u8);
+    if nth > 0 && mind::dev::cap_info(bar_slot).0 != mind::abi::CAP_KIND_MMIO { return; }
+    let (Ok(mmio), Ok(dma)) = (Mmio::map(bar_slot), Dma::map(dma_slot)) else { mind::println!("[USB] {}NO CONTROLLER OR DMA REGION", tag); return };
+    let Some(xhci) = Xhci::init(mmio, dma, nth as u8) else { mind::println!("[USB] {}CONTROLLER DID NOT START", tag); return };
+    let config = |offset| mind::dev::device_config(bar_slot, offset).unwrap_or(0);
+    if nth == 0 { mind::println!("[USB] XHCI: {} PORTS, {} SLOTS", xhci.ports(), xhci.slots); }
+    else { mind::println!("[USB] XHCI {}: {:04X}:{:04X}, {} PORTS, {} SLOTS", nth, config(0) & 0xFFFF, config(0) >> 16, xhci.ports(), xhci.slots); }
+    // Intel 7-9 series: the ports the kernel moved from EHCI (XUSB2PR, USB3_PSSEN) and those the firmware lets move
+    // (their masks); a port left on EHCI is not seen here (211-PRT-0004).
+    if config(0) & 0xFFFF == 0x8086 {
+        mind::println!("[USB] {}INTEL ROUTING: USB 2 {:X} OF MASK {:X}, USB 3 {:X} OF MASK {:X}", tag, config(0xD0), config(0xD4), config(0xD8), config(0xDC));
+    }
+    // Every root port's status at start: bit 0 a device, bits 10-13 its speed, bits 5-8 the link state.
+    for port in 1..=xhci.ports() { mind::println!("[USB] {}PORT {} PORTSC {:08X}", tag, port, xhci.port_status(port)); }
+    *slot = Some(Controller { xhci, devices: [None; MAX_DEVICES], generation: 0, root_failed: 0, step: "", root_tries: [0; 64], no_isochronous: false, suspects: [None; 4], restarts: 0, since: mind::time::uptime_ms() as u64 });
+}
+
+// EHCI `nth` init granted (211-DRV-0004): its own registers and DMA region. For a board's node with a companion, the
+// offset of the region's tail it lends the OHCI.
+#[inline(never)]
+fn start_ehci(nth: usize, bar_slot: usize, dma_slot: usize, slot: &mut Option<ehci::Bus>) -> Option<usize> {
+    if mind::dev::cap_info(bar_slot).0 != mind::abi::CAP_KIND_MMIO { return None; }
+    // Which controller, and where its registers are: a BAR of 1 KiB may start inside a page (211-KRN-0021); a device
+    // tree's node has no PCI configuration (100004-DRV-0067).
+    let platform = match mind::dev::device_config(bar_slot, 0) {
+        Ok(id) => { mind::println!("[USB] EHCI {}: {:04X}:{:04X}, REGISTERS AT {:08X}", nth, id & 0xFFFF, id >> 16, mind::dev::device_config(bar_slot, 0x10).unwrap_or(0) & !0xF); false }
+        Err(_) => { mind::println!("[USB] EHCI {}: A PLATFORM NODE'S REGISTERS, NOT ON PCI", nth); true }
+    };
+    let (mmio, dma) = match (Mmio::map(bar_slot), Dma::map(dma_slot)) {
+        (Ok(mmio), Ok(dma)) => (mmio, dma),
+        (mmio, dma) => { mind::println!("[USB] EHCI {}: NOT MAPPED (REGISTERS {:?}, DMA {:?})", nth, mmio.err(), dma.err()); return None }
+    };
+    let window = mmio.len();
+    // A board's EHCI as the firmware left it: USBCMD's run and schedule bits, and the lists it reads (100004-DRV-0067).
+    if platform {
+        let op = (mmio.read32(0) & 0xFF) as usize;
+        mind::println!("[USB] EHCI {}: AS THE FIRMWARE LEFT IT: USBCMD {:08X}, USBSTS {:08X}, PERIODICLISTBASE {:08X}, ASYNCLISTADDR {:08X}, CONFIGFLAG {:08X}",
+            nth, mmio.read32(op), mmio.read32(op + 4), mmio.read32(op + 0x14), mmio.read32(op + 0x18), mmio.read32(op + 0x40));
+    }
+    let mut hc = match ehci::Ehci::init(mmio, dma) { Ok(hc) => hc, Err(why) => { mind::println!("[USB] EHCI {}: {}", nth, why); return None } };
+    // A board's EHCI node with a companion: its OHCI is OHCI_AT into the same page, its DMA area the region's tail.
+    let companion = if platform && hc.companions > 0 && window >= OHCI_AT + 0x100 { hc.lend_tail(ohci::DMA_BYTES) } else { None };
+    *slot = Some(ehci::Bus::new(hc, nth as u8));
+    companion
+}
+
+// An OHCI on its own in mind::usb::OHCI's slots (a PCI OHCI), as bus `nth`.
+#[inline(never)]
+fn start_ohci(nth: usize, bar_slot: usize, dma_slot: usize, slot: &mut Option<ohci::Bus>) {
+    match mind::dev::device_config(bar_slot, 0) {
+        Ok(id) => mind::println!("[USB] OHCI {}: {:04X}:{:04X}, REGISTERS AT {:08X}", nth, id & 0xFFFF, id >> 16, mind::dev::device_config(bar_slot, 0x10).unwrap_or(0) & !0xF),
+        Err(_) => mind::println!("[USB] OHCI {}: A PLATFORM NODE'S REGISTERS, NOT ON PCI", nth),
+    }
+    match (Mmio::map(bar_slot), Dma::map(dma_slot)) {
+        (Ok(mmio), Ok(dma)) => match ohci::Ohci::init(mmio, 0, dma, 0) {
+            Ok(hc) => *slot = Some(ohci::Bus::new(hc, nth as u8)),
+            Err(why) => mind::println!("[USB] OHCI {}: {}", nth, why),
+        },
+        (mmio, dma) => mind::println!("[USB] OHCI {}: NOT MAPPED (REGISTERS {:?}, DMA {:?})", nth, mmio.err(), dma.err()),
+    }
+}
+
+// An xHCI controller that stopped with an error, or left a command unanswered, set up again (000-DRV-0073, 0075).
+#[inline(never)]
+fn set_up_again(slot: &mut Option<Controller>) {
+    let Some(old) = slot.take() else { return };
+    let (number, status, generation) = (old.xhci.number, old.xhci.status(), old.generation);
+    let halted = old.xhci.failed();
+    let no_isochronous = old.no_isochronous || halted || old.xhci.streaming();
+    if halted { mind::println!("[USB] {}THE CONTROLLER STOPPED WITH AN ERROR (USBSTS {:08X}): SET UP AGAIN, ITS DEVICES FOUND ANEW, NO STREAM ON IT FROM NOW", Tag(number), status); }
+    else { mind::println!("[USB] {}THE CONTROLLER LEFT A COMMAND UNANSWERED (USBSTS {:08X}): SET UP AGAIN, ITS DEVICES FOUND ANEW{}", Tag(number), status, if no_isochronous { ", NO STREAM ON IT" } else { "" }); }
+    let now = mind::time::uptime_ms() as u64;
+    let restarts = if now.saturating_sub(old.since) > RESTARTS_APART_MS { 1 } else { old.restarts.saturating_add(1) };
+    if restarts > MAX_RESTARTS { mind::println!("[USB] {}THE CONTROLLER WAS SET UP AGAIN {} TIMES IN A ROW: LEFT OFF", Tag(number), old.restarts); return; }
+    let suspects = old.suspects;
+    match old.xhci.start_again() {
+        Some(xhci) => *slot = Some(Controller { xhci, devices: [None; MAX_DEVICES], generation: generation.wrapping_add(1), root_failed: 0, step: "", root_tries: [0; 64], no_isochronous, suspects, restarts, since: now }),
+        None => mind::println!("[USB] {}THE CONTROLLER DID NOT START AGAIN", Tag(number)),
     }
 }
 
@@ -1240,66 +1327,17 @@ mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let roots: &'static mut [Option<Controller>; XHCI_MAX] = unsafe { &mut *core::ptr::addr_of_mut!(XHCI_ROOTS) };
     // The first xHCI controller, then the further ones init granted (213-DRV-0048): their own registers and DMA regions.
-    for (nth, (bar_slot, dma_slot)) in core::iter::once((SLOT_DEV0, SLOT_MEM)).chain(mind::usb::XHCI.iter().copied()).enumerate() {
-        let tag = Tag(nth as u8);
-        if nth > 0 && mind::dev::cap_info(bar_slot).0 != mind::abi::CAP_KIND_MMIO { continue; }
-        let (Ok(mmio), Ok(dma)) = (Mmio::map(bar_slot), Dma::map(dma_slot)) else { mind::println!("[USB] {}NO CONTROLLER OR DMA REGION", tag); continue };
-        let Some(xhci) = Xhci::init(mmio, dma, nth as u8) else { mind::println!("[USB] {}CONTROLLER DID NOT START", tag); continue };
-        let config = |offset| mind::dev::device_config(bar_slot, offset).unwrap_or(0);
-        if nth == 0 { mind::println!("[USB] XHCI: {} PORTS, {} SLOTS", xhci.ports(), xhci.slots); }
-        else { mind::println!("[USB] XHCI {}: {:04X}:{:04X}, {} PORTS, {} SLOTS", nth, config(0) & 0xFFFF, config(0) >> 16, xhci.ports(), xhci.slots); }
-        // Intel 7-9 series: the ports the kernel moved from EHCI (XUSB2PR, USB3_PSSEN) and those the firmware lets move
-        // (their masks); a port left on EHCI is not seen here (211-PRT-0004).
-        if config(0) & 0xFFFF == 0x8086 {
-            mind::println!("[USB] {}INTEL ROUTING: USB 2 {:X} OF MASK {:X}, USB 3 {:X} OF MASK {:X}", tag, config(0xD0), config(0xD4), config(0xD8), config(0xDC));
-        }
-        // Every root port's status at start: bit 0 a device, bits 10-13 its speed, bits 5-8 the link state.
-        for port in 1..=xhci.ports() { mind::println!("[USB] {}PORT {} PORTSC {:08X}", tag, port, xhci.port_status(port)); }
-        roots[nth] = Some(Controller { xhci, devices: [None; MAX_DEVICES], generation: 0, root_failed: 0, step: "", root_tries: [0; 64], no_isochronous: false, suspects: [None; 4], restarts: 0, since: mind::time::uptime_ms() as u64 });
-    }
-    // EHCI controllers init granted (211-DRV-0004): their own registers and DMA regions.
+    for (nth, (bar_slot, dma_slot)) in core::iter::once((SLOT_DEV0, SLOT_MEM)).chain(mind::usb::XHCI.iter().copied()).enumerate() { start_xhci(nth, bar_slot, dma_slot, &mut roots[nth]); }
     let buses: &'static mut [Option<ehci::Bus>; 2] = unsafe { &mut *core::ptr::addr_of_mut!(EHCI_BUSES) };
     let ohci_buses: &'static mut [Option<ohci::Bus>; 2] = unsafe { &mut *core::ptr::addr_of_mut!(OHCI_BUSES) };
     for (nth, &(bar_slot, dma_slot)) in mind::usb::EHCI.iter().enumerate() {
-        if mind::dev::cap_info(bar_slot).0 != mind::abi::CAP_KIND_MMIO { continue; }
-        // Which controller, and where its registers are: a BAR of 1 KiB may start inside a page (211-KRN-0021); a device
-        // tree's node has no PCI configuration (100004-DRV-0067).
-        let platform = match mind::dev::device_config(bar_slot, 0) {
-            Ok(id) => { mind::println!("[USB] EHCI {}: {:04X}:{:04X}, REGISTERS AT {:08X}", nth, id & 0xFFFF, id >> 16, mind::dev::device_config(bar_slot, 0x10).unwrap_or(0) & !0xF); false }
-            Err(_) => { mind::println!("[USB] EHCI {}: A PLATFORM NODE'S REGISTERS, NOT ON PCI", nth); true }
-        };
-        let (mmio, dma) = match (Mmio::map(bar_slot), Dma::map(dma_slot)) {
-            (Ok(mmio), Ok(dma)) => (mmio, dma),
-            (mmio, dma) => { mind::println!("[USB] EHCI {}: NOT MAPPED (REGISTERS {:?}, DMA {:?})", nth, mmio.err(), dma.err()); continue }
-        };
-        let window = mmio.len();
-        // A board's EHCI as the firmware left it: USBCMD's run and schedule bits, and the lists it reads (100004-DRV-0067).
-        if platform {
-            let op = (mmio.read32(0) & 0xFF) as usize;
-            mind::println!("[USB] EHCI {}: AS THE FIRMWARE LEFT IT: USBCMD {:08X}, USBSTS {:08X}, PERIODICLISTBASE {:08X}, ASYNCLISTADDR {:08X}, CONFIGFLAG {:08X}",
-                nth, mmio.read32(op), mmio.read32(op + 4), mmio.read32(op + 0x14), mmio.read32(op + 0x18), mmio.read32(op + 0x40));
-        }
-        let mut hc = match ehci::Ehci::init(mmio, dma) { Ok(hc) => hc, Err(why) => { mind::println!("[USB] EHCI {}: {}", nth, why); continue } };
-        // A board's EHCI node with a companion: its OHCI is OHCI_AT into the same page, its DMA area the region's tail.
-        let companion = if platform && hc.companions > 0 && window >= OHCI_AT + 0x100 { hc.lend_tail(ohci::DMA_BYTES) } else { None };
-        buses[nth] = Some(ehci::Bus::new(hc, nth as u8));
-        if let Some(from) = companion { ohci_buses[nth] = companion_ohci(nth, bar_slot, dma_slot, from); }
+        if let Some(from) = start_ehci(nth, bar_slot, dma_slot, &mut buses[nth]) { companion_ohci(nth, bar_slot, dma_slot, from, &mut ohci_buses[nth]); }
     }
-    // OHCI controllers on their own, in mind::usb::OHCI's slots (a PCI OHCI), on the buses the companions left free.
+    // OHCI controllers on their own, on the buses the companions left free.
     for &(bar_slot, dma_slot) in mind::usb::OHCI.iter() {
         if mind::dev::cap_info(bar_slot).0 != mind::abi::CAP_KIND_MMIO { continue; }
         let Some(free) = ohci_buses.iter().position(Option::is_none) else { break };
-        match mind::dev::device_config(bar_slot, 0) {
-            Ok(id) => mind::println!("[USB] OHCI {}: {:04X}:{:04X}, REGISTERS AT {:08X}", free, id & 0xFFFF, id >> 16, mind::dev::device_config(bar_slot, 0x10).unwrap_or(0) & !0xF),
-            Err(_) => mind::println!("[USB] OHCI {}: A PLATFORM NODE'S REGISTERS, NOT ON PCI", free),
-        }
-        match (Mmio::map(bar_slot), Dma::map(dma_slot)) {
-            (Ok(mmio), Ok(dma)) => match ohci::Ohci::init(mmio, 0, dma, 0) {
-                Ok(hc) => ohci_buses[free] = Some(ohci::Bus::new(hc, free as u8)),
-                Err(why) => mind::println!("[USB] OHCI {}: {}", free, why),
-            },
-            (mmio, dma) => mind::println!("[USB] OHCI {}: NOT MAPPED (REGISTERS {:?}, DMA {:?})", free, mmio.err(), dma.err()),
-        }
+        start_ohci(free, bar_slot, dma_slot, &mut ohci_buses[free]);
     }
     // EHCI or OHCI alone serves too: the Allwinner SoCs have no xHCI (100004-DRV-0067).
     if roots.iter().all(Option::is_none) && buses.iter().all(Option::is_none) && ohci_buses.iter().all(Option::is_none) { return; }
@@ -1325,21 +1363,7 @@ fn main(_info: &'static BootInfo) {
         // one that left a command unanswered, the device it stopped at left alone (000-DRV-0075): the boot stick and
         // the Bluetooth on the Ryzen's first AMD xHCI were lost with it, when a speakerphone was plugged in there.
         for slot in host.roots.iter_mut() {
-            if !slot.as_ref().is_some_and(|r| r.xhci.failed() || r.xhci.stuck) { continue; }
-            let Some(old) = slot.take() else { continue };
-            let (number, status, generation) = (old.xhci.number, old.xhci.status(), old.generation);
-            let halted = old.xhci.failed();
-            let no_isochronous = old.no_isochronous || halted || old.xhci.streaming();
-            if halted { mind::println!("[USB] {}THE CONTROLLER STOPPED WITH AN ERROR (USBSTS {:08X}): SET UP AGAIN, ITS DEVICES FOUND ANEW, NO STREAM ON IT FROM NOW", Tag(number), status); }
-            else { mind::println!("[USB] {}THE CONTROLLER LEFT A COMMAND UNANSWERED (USBSTS {:08X}): SET UP AGAIN, ITS DEVICES FOUND ANEW{}", Tag(number), status, if no_isochronous { ", NO STREAM ON IT" } else { "" }); }
-            let now = mind::time::uptime_ms() as u64;
-            let restarts = if now.saturating_sub(old.since) > RESTARTS_APART_MS { 1 } else { old.restarts.saturating_add(1) };
-            if restarts > MAX_RESTARTS { mind::println!("[USB] {}THE CONTROLLER WAS SET UP AGAIN {} TIMES IN A ROW: LEFT OFF", Tag(number), old.restarts); continue; }
-            let suspects = old.suspects;
-            match old.xhci.start_again() {
-                Some(xhci) => *slot = Some(Controller { xhci, devices: [None; MAX_DEVICES], generation: generation.wrapping_add(1), root_failed: 0, step: "", root_tries: [0; 64], no_isochronous, suspects, restarts, since: now }),
-                None => mind::println!("[USB] {}THE CONTROLLER DID NOT START AGAIN", Tag(number)),
-            }
+            if slot.as_ref().is_some_and(|r| r.xhci.failed() || r.xhci.stuck) { set_up_again(slot); }
         }
         for bus in host.ehci.iter_mut().flatten() { bus.hc.pump(); }
         for bus in host.ohci.iter_mut().flatten() { bus.hc.pump(); }
