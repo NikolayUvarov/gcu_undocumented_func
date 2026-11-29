@@ -36,9 +36,9 @@ A platform node's record keeps only its first compatible string, which is the So
 
 ## Acceptance criteria
 
-- [ ] With an EHCI and no xHCI, `usb_host` starts and holds each EHCI's window and DMA region; with an xHCI, nothing changes.
+- [x] With an EHCI and no xHCI, `usb_host` starts and holds each EHCI's window and DMA region; with an xHCI, nothing changes.
 - [ ] The three boards' EHCI nodes are matched (host test on their trees); the window is granted once 100004-KRN-0303 is in.
-- [ ] QEMU: the x86 case above passes, and the normal and USB suites pass as before.
+- [x] QEMU: the x86 case above passes (and the same on aarch64), and the normal and USB suites pass as before.
 - [ ] A board's `usb_host` sees a device on its EHCI (DRV's and MOB's run). Not claimed until seen.
 
 ## Progress
@@ -50,6 +50,11 @@ A platform node's record keeps only its first compatible string, which is the So
 - **`trial_check`'s stick** moves from EHCI to VirtIO SCSI, which OVMF boots and no driver of the system takes.
 - **`ehci_alone_check`,** in the `ehci` suite on x86: `usb-ehci` and a keyboard with no xHCI; `usb_host` runs, finds the port and the keyboard types. aarch64's VM always has a VirtIO keyboard on `main`, so it is skipped there until DRV's `virtio_input` switch lands.
 - `docs/profile/bootstrap.md`'s `usb_host` row and the README updated.
+- DRV's phase 1 (`claude/100004-DRV-0067-ehci` 1ffee7388) is merged in: it is what lets `usb_host` run without an xHCI. This branch lands after DRV's request. Its `virtio_input` switch lets the check run on aarch64 too.
+- **Tested on the machines:**
+  - a33bcf33e4: x86 keys, shell, tools, with the EHCI suites, and x86 boot, display, shell, memory, clock, with `trial_check` on VirtIO SCSI (acc1); aarch64 programs, shell and four CPUs, with the EHCI suites (pcu);
+  - 32fadc529f: host tests (x32-2).
+- The board nodes' match is shown by `nodes_host` on the three trees (0303); a board's EHCI window and a device on it wait for DRV's and MOB's run.
 
 ## Related
 

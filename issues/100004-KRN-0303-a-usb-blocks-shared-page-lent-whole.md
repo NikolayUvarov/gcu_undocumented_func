@@ -34,8 +34,8 @@ Under 100000-KRN-0171's rule a page that another node's registers share is lent 
 
 ## Acceptance criteria
 
-- [ ] `PLATFORM_MMIO` with `MMIO_WITH_SHARERS` lends a shared page once and refuses the sharers' ranges after; without it nothing changes. ABI 41, the history line and `docs/api` updated.
-- [ ] `init` asks with the flag only for an EHCI whose sharers are its own USB block.
+- [x] `PLATFORM_MMIO` with `MMIO_WITH_SHARERS` lends a shared page once and refuses the sharers' ranges after; without it nothing changes. ABI 41, the history line and `docs/api` updated. (As `PLATFORM_MMIO_WITH_SHARERS`, a kind of its own.)
+- [x] `init` asks with the flag only for an EHCI whose sharers are its own USB block (100004-KRN-0302).
 - [ ] Host and QEMU tests above pass; every suite that boots passes.
 - [ ] On a board, `usb_host` holds the EHCI page (DRV's and MOB's run). Not claimed until seen.
 
@@ -54,6 +54,8 @@ Under 100000-KRN-0171's rule a page that another node's registers share is lent 
   - the PinePhone's console page is shared by no USB block's node (passes).
 - **Not exercised in QEMU:** `virt` can take no sysbus EHCI, and a test node on an empty page would fault `usb_host`'s first read. So the lending line and `ERR_BUSY` wait for a board.
 - Kernel budget 8529 of 8580 on this branch, 8575 with 0301 and 0304.
+- The a64 stand-in's copy of the ABI (`a64/node/src/layout.rs`) is 41 too.
+- **Tested:** as 0302's Progress lists; host tests on 32fadc529f (x32-2).
 
 ## Related
 
