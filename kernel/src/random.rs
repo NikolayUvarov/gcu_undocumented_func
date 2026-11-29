@@ -12,11 +12,12 @@ static SEEDED: AtomicBool = AtomicBool::new(false);
 /// Takes the loader's seed and wipes it, before any task runs, and says where it came from.
 pub unsafe fn seed(info: *mut BootInfo) {
     let source = core::ptr::read_volatile(core::ptr::addr_of!((*info).random_source));
-    let seed = core::ptr::read_volatile(core::ptr::addr_of!((*info).random_seed));
+    let mut seed = core::ptr::read_volatile(core::ptr::addr_of!((*info).random_seed));
     core::ptr::write_volatile(core::ptr::addr_of_mut!((*info).random_seed), [0; 32]);
     let _ = crate::seed::describe(source, &mut crate::PanicSerial);
     if source == 0 { return; }
     *core::ptr::addr_of_mut!(GENERATOR) = Generator::new(&seed);
+    for byte in seed.iter_mut() { core::ptr::write_volatile(byte, 0); }
     SEEDED.store(true, Ordering::Release);
 }
 
