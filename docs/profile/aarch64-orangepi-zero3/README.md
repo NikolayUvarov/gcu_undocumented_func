@@ -27,6 +27,8 @@
 | CPUs, reset | four, started through PSCI by SMC (TF-A); `SYSTEM_RESET` for `reboot` | the same | host test of the tree only |
 | Console | UART0, a DesignWare 16550 at 0x05000000 (shift 2, width 4), 115200, the 3-pin debug header; UART1 to UART5 share its page and are disabled; `init` lends a console's node only when it is a PL011, so the shell's line is the kernel's byte channel (100000-KRN-0222) | `tests/fdt_host.rs`, `tests/nodes_host.rs` | host tests only; the shell's console on a 16550 never run (100000-PRT-0010) |
 | Watchdog | the A31's, the kernel's own (100004-PRT-0015) | the kernel's code | not tested on the board |
+| Status LED | the green one on `PC13`, the tree's `gpio-leds` status LED, flipped every second by the boot CPU's tick (100004-PRT-0019); the pin controller's port is the kernel's | `tests/fdt_host.rs`; QEMU's `headless_board_check` on a stand-in controller | not seen on the board |
+| No screen | the loader starts without one; `init` leaves the compositor out (100004-KRN-0297) | QEMU's `headless_board_check` | not seen on the board |
 | Storage after the loader | none: no driver for the Allwinner MMC controller yet (100004-MOB-0005), so the card is not read once the loader has run; the board has no eMMC, and its SPI NOR flash is not driven | the code; the defconfig | not made |
 | Network | none: no driver for its Gigabit Ethernet; its Wi-Fi and Bluetooth need drivers, and firmware only through `proprietary/` | the handoff | not made |
 | USB | EHCI and OHCI not driven (100004-DRV-0067) | the code | not made |
