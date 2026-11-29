@@ -1,6 +1,6 @@
-# 100004-MOB-0014 — The card's U-Boot lights the Orange Pi Zero 3's green LED: a sign with no console at hand
+# 100004-MOB-0014 — The card's U-Boot lights the Orange Pi Zero 3's green LED: a sign with no console at hand — done
 
-**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1, MC-12.3
+**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`) · **Owner:** `MOB` · **Priority:** P1 · **Status:** done (2026-11-29) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -39,7 +39,12 @@ firmware ran. Without the console there was no sign at all.
 - [x] On the board (MC-12.1), the green LED alone (the first form, `c767ebc0…`, `gpio set PC13`): with the card
       written from `fast-test` 5bf3e32b1, the maintainer: «зеленый оконек загорелся» (the green light came on). The
       console showed `gpio: pin PC13 (gpio 77) value is 1` before the countdown.
-- [ ] On each board: both LEDs with this form.
+- [x] On each board: both LEDs with this form.
+  - **The Zero Plus 2 (H5), shown 2026-11-29:** the card written from `fast-test` 537fa428e, which carries this form.
+    - The console showed `gpio: pin PL10 (gpio 234) value is 1` and `gpio: pin PA17 (gpio 17) value is 1`, then `starting USB...`.
+    - The maintainer: «сейчас горят красный и зеленый» (both are lit now).
+    - Then the red blinked with the kernel's heartbeat (100004-PRT-0019).
+  - **The Zero 3, shown 2026-11-29:** the card written from `fast-test` 79e8ff7ac. The console showed `gpio: pin PC12 (gpio 76) value is 1` and `gpio: pin PC13 (gpio 77) value is 1`. The maintainer: the red (PC12) lit and the green (PC13) blinking, which is the kernel's heartbeat on the status LED.
 
 ## A flaky host case mended on the way: `board_stage1`'s clocks (100004-MOB-0012)
 
@@ -52,5 +57,20 @@ compared only with each other.
 
 ## Related
 
-- [100004-MOB-0001](100004-MOB-0001-the-boards-sd-card.md) (the card; its hash of 2026-11-10 is the firmware before
-  this), [100004-MOB-0011](100004-MOB-0011-the-boards-word-in-build-and-write.md), [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md).
+- [100004-MOB-0001](../issues/100004-MOB-0001-the-boards-sd-card.md) (the card; its hash of 2026-11-10 is the firmware before
+  this), [100004-MOB-0011](../issues/100004-MOB-0011-the-boards-word-in-build-and-write.md), [100004-MOB-0003](../issues/100004-MOB-0003-the-first-boot-on-the-h618.md).
+
+## Resolution
+
+Done on `claude/100004-MOB-0014-uboot-lights-the-led`:
+- **`scripts/boards.toml`:**
+  - `status-led` and `power-led` for each board;
+  - the firmware's SHA-256.
+- **`scripts/board_uboot.sh`:** `CONFIG_PREBOOT` lights both LEDs, then runs the board's own `usb start`, and the build checks the preboot took. Settings 5.
+- **`scripts/board_image.py --shell`:** exports them.
+- **`docs/boards/allwinner-first-boot.md` and `_RU`:** what the LEDs show, and the status LED blinking once the kernel runs (100004-PRT-0019).
+- **`board_stage1`:** stamps local chunks with the steady clock (100004-MOB-0012's flaky case).
+- **Both boards (MC-12.1),** with cards from `fast-test`:
+  - the Zero Plus 2 on 537fa428e and on 79e8ff7ac;
+  - the Zero 3 on 79e8ff7ac.
+- **Host tests:** all of `scripts/host_tests.sh` passes with `main` 1c8803888 merged in, on LEG9.
