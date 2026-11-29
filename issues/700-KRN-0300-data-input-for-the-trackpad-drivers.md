@@ -39,10 +39,29 @@ What each holds today:
 
 ## Acceptance criteria
 
-- [ ] `bt_hci` and `usb_hid` each hold a read-only scope of `data/input/` and no other new file right; the directory is made at the first start.
+- [x] `bt_hci` and `usb_hid` each hold a read-only scope of `data/input/` and no other new file right; the directory is made at the first start.
 - [ ] QEMU: `usb_hid` reads a file the shell wrote there, and a write through its scope is refused.
-- [ ] The order chosen in step 2, with its reason, recorded here; `services_host` and the normal suites pass.
+- [x] The order chosen in step 2, with its reason, recorded here; `services_host` and the normal suites pass.
 - [ ] BLT told, so 700-BLT-0014's drivers drop their "NO SCOPE" line.
+
+## Progress
+
+2026-11-29, `claude/700-KRN-0300-data-input-for-the-trackpad-drivers` 482434f062, and 250dfcdb6c (the x86 check reads init's lines from the system log):
+
+- **What is in:**
+  - `SLOT_INPUT_SETTINGS` (8);
+  - a read-only `data/input/` scope in `scopes_of` for `bt_hci` and `usb_hid`;
+  - `services::MOVED` with `("usb_hid", "vfs_server")`;
+  - `services_host::usb_hid_starts_after_vfs_server`;
+  - the usb suite's check: `vfs_server` starts before `usb_hid` in `dmesg -s init`, init logs no `NO FILES IN` for it, and `ls data` lists `input`.
+- **Passed, every group on the machines:**
+  - x86 keys, shell, tools with the usb suite (i9, 250dfcdb6c);
+  - x86 boot, display, shell, memory, clock (acc1);
+  - x86 services, storage, audio (x32-2);
+  - host tests (x32);
+  - aarch64 programs, shell and four CPUs with the usb suite (acc2);
+  - aarch64 boot and fault containment (pcu).
+- **Criterion 2 is BLT's part.** That `usb_hid` reads `data/input/trackpad.conf`, and that a write through its scope is refused, is shown once 700-BLT-0014's reader is in `usb_hid`. What this task can show, the scope made and held, is checked above.
 
 ## Related
 
