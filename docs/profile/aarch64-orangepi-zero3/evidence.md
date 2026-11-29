@@ -17,6 +17,14 @@ Checked from the console by `scripts/board_stage1.py` ([docs/boards/allwinner-fi
 | A reboot through PSCI | — | not tested |
 | The bench's components | — | to be named |
 
+## USB on the board (100004-DRV-0067)
+
+| Statement | Run | Status |
+|---|---|---|
+| OHCI1 answers at 0x400 of EHCI1's page (revision 0x10), its clocks and reset as U-Boot left them; EHCI hands a full-speed device's port to it, and `usb_host` sets the device up there: a Logitech receiver 046D:C534, its keyboard and mouse interfaces claimed by `usb_hid`, their interrupt endpoints polled, control transfers in and out (the keyboard's lights) | DRV, 2026-11-29: the card of `fast-test` d764b730f, `usb_host` of `claude/100004-DRV-0067-ohci` replaced over the link (`mindlink replace`, until the next boot), COM3 on LEG9 through the board's FTDI adapter; the log in the issue | seen |
+| A key typed on that keyboard reaches the shell; the mouse moves a pointer | — | not tested (needs the maintainer's hands) |
+| A stick, or any high-speed device, on EHCI1 | — | not tested |
+
 ## What exists before the board, and what it is evidence of
 
 | Statement | Evidence | Of what only |
