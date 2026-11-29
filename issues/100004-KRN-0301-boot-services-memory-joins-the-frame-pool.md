@@ -34,15 +34,15 @@ MOB, on the Orange Pi Zero Plus2 (H5, 512 MiB), 2026-11-29:
   - The device tree has been read into the kernel's tables (`devicetree::init`, `platform_nodes`).
   - Each range is cut by the board's reserved ranges and has the same 2 MiB floor as conventional memory.
 - **Whole entries are kept** when they hold an address the kernel still reads:
-  - the boot CPU's stack, which is the firmware's and stays in use, by SP itself. The first version took a local's address, and both firmwares then reported 0 ranges kept: the address was not the stack's;
+  - the boot CPU's stack, by SP itself. It is the loader's own, in loader data just below the kernel arena (AAVMF: SP 0x52e25f60, the arena at 0x52e26000), so no range is kept for it on our loader; the check stays for a loader that runs on the firmware's;
   - the device tree;
   - the RSDP and every ACPI table `acpi::tables` names (read again later by `report`);
   - the runtime services' table.
 
-  Under U-Boot, U-Boot's own range ends at the top of RAM and holds its stack, so that range is kept whole. On the Zero Plus2 this is the 33 MiB at `0x5df70000`, so about 80 MiB of MOB's 113 is expected, not all of it. Taking the rest of that range would need the boot CPU off the firmware's stack. That is not done.
+  The stack is the loader's, so U-Boot's own range at the top of RAM (33 MiB at `0x5df70000` on the Zero Plus2) is taken with the rest, unless the tree or the ACPI tables lie in it. The full 113 MiB is expected there, not seen.
 - **x86 takes none.** PC firmware is known to touch boot-services memory from runtime services that were called without `SetVirtualAddressMap`. Linux keeps those ranges on x86 for that reason until after the call, and this kernel never makes the call. Linux on arm64 uses the ranges from the start, as this does.
 - **Boot line, aarch64 alone:** `MIND CORE KERNEL: FRAMES: n KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, k RANGES OF IT KEPT`. `pool_covers_free_ram` adds those n KiB to the map's free RAM on aarch64.
-- **QEMU check:** `normal_suite` requires the line with `n > 0` on aarch64, `k > 0` under U-Boot, and no line on x86. Its memtest runs then write every frame of the pool, the taken ranges among them.
+- **QEMU check:** `normal_suite` requires the line with `n > 0` on aarch64, and that the range of `physmap` holding the line's SP is not boot-services memory unless a range was kept; no line on x86. Its memtest runs then write every frame of the pool, the taken ranges among them.
 
 ## Related
 

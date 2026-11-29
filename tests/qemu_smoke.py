@@ -1127,10 +1127,13 @@ def normal_suite(vm):
         assert re.search(rf"MIND CORE KERNEL: BOARD [^\n]* ENTERED AT EL{el}\r*\n", vm.log), vm.log[-3000:]
         # 100004-KRN-0301: the firmware's boot-services memory joins the frame pool, but each range of it the kernel still
         # reads; under U-Boot the boot CPU's stack is in one. The memtest runs below write every frame, these among them.
-        # Both firmwares run the loader on a stack in their boot-services memory (AAVMF's DXE stack, U-Boot's own range),
-        # so at least that range is kept.
-        taken = re.search(r"MIND CORE KERNEL: FRAMES: (\d+) KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, (\d+) RANGES OF IT KEPT \(THE BOOT CPU'S STACK AT 0x[0-9a-f]+\)", vm.log)
-        assert taken and int(taken[1]) > 0 and int(taken[2]) > 0, (taken and taken[0], vm.log[-3000:])
+        # The boot CPU's stack is the loader's, in its own data (AAVMF and U-Boot alike): boot-services memory only if a
+        # range of it was kept.
+        taken = re.search(r"MIND CORE KERNEL: FRAMES: (\d+) KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, (\d+) RANGES OF IT KEPT \(THE BOOT CPU'S STACK AT (0x[0-9a-f]+)\)", vm.log)
+        assert taken and int(taken[1]) > 0, (taken and taken[0], vm.log[-3000:])
+        sp = int(taken[3], 16)
+        kinds = [kind for start, end, kind in re.findall(r"^(0x[0-9a-f]+)-(0x[0-9a-f]+) +\d+K (.+?)\s*$", vm.command("physmap"), re.M) if int(start, 16) <= sp <= int(end, 16)]
+        assert kinds and (kinds[0] not in ("boot code", "boot data") or int(taken[2]) > 0), (hex(sp), kinds)
     else:
         assert "BOOT-SERVICES MEMORY" not in vm.log, vm.log[-3000:]  # x86 keeps it (100004-KRN-0301)
         # 211-PRT-0003: the tick from the LAPIC timer, measured on the ACPI PM timer (QEMU's chipsets have one).
