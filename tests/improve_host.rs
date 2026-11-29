@@ -82,7 +82,7 @@ fn the_requests_that_wait_for_the_user() {
     assert_eq!(waiting::notice(&[1, 4]).unwrap(), "IMPROVE: 2 REQUESTS WAIT FOR YOU: #1 #4 (improve list)");
     assert!(waiting::notice(&(1..=9).collect::<Vec<_>>()).unwrap().ends_with("#8 … (improve list)"));
     assert_eq!((waiting::mark(&[]), waiting::mark(&[2, 5]).unwrap()), (None, String::from(" HUB 2 ")));
-    assert_eq!(waiting::said(&[2]), "MIND Hub: a request waits for you (#2): improve list in the shell");
+    assert_eq!(waiting::said(&[2]), "MIND Hub: a request waits for you (#2): improve window in the shell's window");
 }
 
 mod window_tests {

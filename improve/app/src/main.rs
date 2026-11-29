@@ -33,7 +33,8 @@ use mind::idl::{keystore, parse, socket, tls, update};
 use mind::ipc::Endpoint;
 use words::Config;
 
-mind::request!(REQUEST_CONSOLE | REQUEST_NETWORK | REQUEST_PARSE | REQUEST_TLS | REQUEST_SECRETS | REQUEST_OWN | REQUEST_FILES | REQUEST_UPDATE_READ);
+// REQUEST_WINDOW: `improve window`'s own window, which the shell lends from its window in wm (100003-APP-0163).
+mind::request!(REQUEST_CONSOLE | REQUEST_NETWORK | REQUEST_PARSE | REQUEST_TLS | REQUEST_SECRETS | REQUEST_OWN | REQUEST_FILES | REQUEST_UPDATE_READ | REQUEST_WINDOW);
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
 const TLS: Endpoint = Endpoint(SLOT_TLS);
@@ -781,8 +782,10 @@ fn window_ask(hub: &mut Hub, w: &mut window::Window, ask: window::Ask) -> Result
 
 /// `improve window` (100003-APP-0163): the user's requests in a text window, in wm or on the console's screen.
 fn show_window(info: &'static BootInfo) -> Result<(), String> {
+    // A console program has no screen: its window is the one the shell lends from its own window in wm.
+    if !mind::windowed::requested() { return Err("improve window opens a window of its own in wm: type it in the shell's window there (Ctrl+Alt+F5)".into()); }
     let mut hub = Hub::open()?;
-    let Some(mut term) = tui::Terminal::open(info, "improve") else { return Err("no window and no screen to draw on".into()) };
+    let Some(mut term) = tui::Terminal::open(info, "improve") else { return Err("the window broker gave no window".into()) };
     let mut w = window::Window::new();
     let draw = |term: &mut tui::Terminal, w: &mut window::Window| {
         let cursor = { let mut grid = term.grid(); w.draw(&mut grid, &tui::CLASSIC) };

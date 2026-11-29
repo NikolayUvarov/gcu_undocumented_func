@@ -896,8 +896,11 @@ impl Shell {
         // From the shell's window a program that is not a console one opens a window of its own, as one `wm` starts
         // does; a window manager starts from a console (211-APP-0040).
         if window_manager && is_window(self.active) { return Err(Error::Other(ERR_FOCUS)); }
-        let in_window = is_window(self.active) && !needs.console && !mind::process::console_run(requests, args);
-        let window = (requests & mind::process::REQUEST_WINDOW != 0 || in_window) && !window_manager;
+        let console = needs.console || mind::process::console_run(requests, args);
+        let in_window = is_window(self.active) && !console;
+        // A console program that asks for a window of its own (`improve window`, 100003-APP-0163) gets one from the
+        // shell's window alone: from a console no window manager may show it.
+        let window = ((requests & mind::process::REQUEST_WINDOW != 0 && (!console || is_window(self.active))) || in_window) && !window_manager;
         let display = requests & mind::process::REQUEST_DISPLAY != 0;
         // A program a script starts gets only what the script declared (issue 094); it runs without the rest.
         let granted = |word: &str| self.script.as_ref().is_none_or(|words| words.iter().any(|w| w == word));

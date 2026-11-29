@@ -11116,6 +11116,39 @@ def hub_check(args, disk):
         top = screen_text(vm)[0]
         vm.serial(enter=False)
         assert top.rstrip().endswith("HUB 1"), top
+        # improve's window (100003-APP-0163): typed in the shell's window, it opens one of its own there, with the
+        # request whose check waits; the request opened and a comment sent from it; Esc twice ends it.
+        since = len(vm.log)
+        vm.hmp("sendkey ctrl-alt-f5"); vm.serial(enter=False)
+        vm.logged('"shell"', since, timeout=60)  # the shell's window, in front
+        time.sleep(.5)
+        since = len(vm.log)
+        vm.send_bytes(b"improve window\r")
+        vm.logged("[IMPROVE] WINDOW: 1 REQUESTS", since, timeout=90)
+        time.sleep(1)
+        listed = screen_text(vm)
+        vm.serial(enter=False)
+        assert any(canon("MIND Hub: your requests (1)") in row for row in listed) and any(canon("Fan noise  [your check]") in row for row in listed), listed
+        vm.hmp("sendkey ret"); vm.serial(enter=False)
+        vm.logged("[IMPROVE] WINDOW: REQUEST #1", since, timeout=60)
+        time.sleep(1)
+        shown = screen_text(vm)
+        vm.serial(enter=False)
+        assert any(canon("1 works  2 partly  3 does not work") in row for row in shown), shown
+        vm.send_bytes(b"r")
+        time.sleep(.5)
+        vm.send_bytes(b"Seen from the window\r")
+        vm.logged("[IMPROVE] WINDOW: SENT ON #1: Message #", since, timeout=60)
+        assert "Seen from the window" in call("admin", "GET", "/hub/admin/v1/requests/1"), "the comment reached the hub"
+        # Esc: back to the list, read again; Esc again: the end.
+        back = len(vm.log)
+        vm.hmp("sendkey esc"); vm.serial(enter=False)
+        vm.logged("[IMPROVE] WINDOW: 1 REQUESTS", back, timeout=60)
+        vm.hmp("sendkey esc"); vm.serial(enter=False)
+        vm.logged("[IMPROVE] WINDOW: DONE", since, timeout=60)
+        print("PASS: hub: improve window (100003-APP-0163), typed in the shell's window in wm, opened one of its own: the "
+              "request whose check waits listed with its mark, opened with the check's keys, a comment sent from it to "
+              "the hub, Esc twice ended it", flush=True)
         since = len(vm.log)
         vm.hmp("sendkey alt-q")
         vm.serial(enter=False)
