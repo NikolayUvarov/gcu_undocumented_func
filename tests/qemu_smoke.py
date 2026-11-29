@@ -20497,14 +20497,12 @@ def bar_move_check(args, disk):
 
 def ehci_alone_check(args):
     """100004-KRN-0302: an EHCI and no xHCI, as on the Allwinner boards (there a node, here QEMU's usb-ehci on PCI): init
-    starts usb_host with the EHCI alone, and a high-speed keyboard on it types."""
-    if args.arch != "x86_64":
-        print("SKIP: EHCI alone: aarch64's VM always has a VirtIO keyboard, which would take the keys", flush=True)
-        return
+    starts usb_host with the EHCI alone, and a high-speed keyboard on it types; on x86 (pc) and on aarch64 (virt)."""
     import copy
     pc = copy.copy(args)
-    pc.machine = "pc,i8042=off"
-    vm = VM(pc, IMAGE, extra=["-device", "usb-ehci,id=ehci", "-device", "usb-kbd,bus=ehci.0,usb_version=2"])
+    if args.arch == "x86_64":
+        pc.machine = "pc,i8042=off"
+    vm = VM(pc, IMAGE, extra=["-device", "usb-ehci,id=ehci", "-device", "usb-kbd,bus=ehci.0,usb_version=2"], virtio_input=False)
     try:
         assert "usb_host" in vm.services(), vm.services()
         host = vm.command("dmesg -s usb_host", raw=True)
