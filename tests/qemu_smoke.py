@@ -11427,7 +11427,7 @@ def ehci_suite(args):
     with a tablet on xHCI, then the other way round. The keys arrive both times (the trackpad commit's queues once
     overflowed usb_host's stack as it set up EHCI, which QEMU's other suites, without EHCI, did not see).
     100004-DRV-0067, the EHCI the Allwinner boards will have: beside the keyboard a stick on EHCI, a model disk that
-    vfs_server mounts as models: from USB and reads back whole (sha256 as on the host: bulk transfers of many qTDs); and
+    vfs_server mounts as models: from USB and reads back whole (sha256 as on the host: many bulk transfers); and
     an EHCI with UHCI companions (ich9-usb-ehci1), where a full-speed keyboard is handed to the companion by its port's
     owner bit, as the boards' OHCI will take theirs, and left there. On x86 (pc) and on aarch64 (virt), the controllers
     on PCI with an xHCI beside them, as init starts usb_host for an xHCI only; QEMU's devices, not a board's (MC-12.1)."""
@@ -11439,7 +11439,7 @@ def ehci_suite(args):
     with tempfile.TemporaryDirectory(prefix="mind-ehci-") as temp:
         temp = Path(temp)
         tree, image = temp / "stick", temp / "stick.img"
-        # 768 KiB and more in one file: 48 qTDs of 16 KiB.
+        # 768 KiB in one file: a great many bulk transfers.
         files = {"MANIFEST.json": b'{"models": []}\n', "ehci/blocks.bin": bytes(range(256)) * (3 << 10) + b"tail"}
         for path, data in files.items():
             (tree / path).parent.mkdir(parents=True, exist_ok=True)

@@ -1116,9 +1116,12 @@ fn main(_info: &'static BootInfo) {
     let buses: &'static mut [Option<ehci::Bus>; 2] = unsafe { &mut *core::ptr::addr_of_mut!(EHCI_BUSES) };
     for (nth, &(bar_slot, dma_slot)) in mind::usb::EHCI.iter().enumerate() {
         if mind::dev::cap_info(bar_slot).0 != mind::abi::CAP_KIND_MMIO { continue; }
-        // Which controller, and where its registers are: a BAR of 1 KiB may start inside a page (211-KRN-0021).
-        let config = |offset| mind::dev::device_config(bar_slot, offset).unwrap_or(0);
-        mind::println!("[USB] EHCI {}: {:04X}:{:04X}, REGISTERS AT {:08X}", nth, config(0) & 0xFFFF, config(0) >> 16, config(0x10) & !0xF);
+        // Which controller, and where its registers are: a BAR of 1 KiB may start inside a page (211-KRN-0021); a device
+        // tree's node has no PCI configuration (100004-DRV-0067).
+        match mind::dev::device_config(bar_slot, 0) {
+            Ok(id) => mind::println!("[USB] EHCI {}: {:04X}:{:04X}, REGISTERS AT {:08X}", nth, id & 0xFFFF, id >> 16, mind::dev::device_config(bar_slot, 0x10).unwrap_or(0) & !0xF),
+            Err(_) => mind::println!("[USB] EHCI {}: A PLATFORM NODE'S REGISTERS, NOT ON PCI", nth),
+        }
         let (mmio, dma) = match (Mmio::map(bar_slot), Dma::map(dma_slot)) {
             (Ok(mmio), Ok(dma)) => (mmio, dma),
             (mmio, dma) => { mind::println!("[USB] EHCI {}: NOT MAPPED (REGISTERS {:?}, DMA {:?})", nth, mmio.err(), dma.err()); continue }
