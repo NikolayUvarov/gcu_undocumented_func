@@ -7,8 +7,9 @@ name: Pages
 on:
   push:
     branches: [main, "*/PRT-*", "*/215-PRT-*"]
-    # A push of text alone (AGENTS.md, section 4) changes nothing the site is built from.
-    paths-ignore: ["**/*.md", "issues-done/**", "issues-critica-done/**"]
+    # A push of text alone needs no run (AGENTS.md, section 4); THIRD_PARTY.md and hwdocs/ go into images, so they are code.
+    paths-ignore: ["issues/**", "issues-done/**", "issues-human/**", "issues-critica/**", "issues-critica-done/**", "docs/**", "constitution/**",
+                   "AGENTS.md", "CONTRIBUTING.md", "TRACKS.md", "README.md", "ROADMAP.md", "ROADMAP_RU.md", "SECURITY.md", "CODE_OF_CONDUCT.md"]
   workflow_dispatch:
 
 permissions:
