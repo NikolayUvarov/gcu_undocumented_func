@@ -14,22 +14,29 @@ firmware ran. Without the console there was no sign at all.
 
 ## Plan
 
-- **`boards.toml`:** an entry may name its status LED (`status-led`). The Zero 3's is `PC13`, the green LED of
-  `sun50i-h616-orangepi-zero.dtsi` (active high); the red one, `PC12`, is the power's.
-- **`board_uboot.sh`:** with one, U-Boot is built with `CONFIG_CMD_GPIO` and `CONFIG_USE_PREBOOT`, and
-  `CONFIG_PREBOOT="gpio set PC13"`. So the LED lights as soon as U-Boot proper runs, before its countdown. The build
-  checks that the preboot took. `SETTINGS` goes to 3, so the cached firmware is built again.
+- **`boards.toml`:** an entry may name its LEDs, `power-led` and `status-led`. The Zero 3's are `PC12` (red, power,
+  `default-state = "on"` in Linux's tree) and `PC13` (green, status), from `sun50i-h616-orangepi-zero.dtsi`, both
+  active high.
+- **`board_uboot.sh`:** with them, U-Boot is built with `CONFIG_CMD_GPIO` and `CONFIG_USE_PREBOOT`, and
+  `CONFIG_PREBOOT="gpio set PC12; gpio set PC13"`. So both LEDs light as soon as U-Boot proper runs, before its
+  countdown. The build checks that the preboot took. `SETTINGS` goes to 4, so the cached firmware is built again.
+- **A heartbeat** (the maintainer, 2026-11-29: «Можем добавить hearbeat?»): the green LED toggled each second by the
+  kernel once it runs, so a still LED means a frozen machine. That is the kernel's, asked of KRN/PRT
+  (`KRN/2026-11-29T…-MOB-the-orange-pi-zero-3s-first-boot-and-a-heartbeat-on-its-green-led.md` on
+  `internal-dev-messages`).
 - **The Zero Plus 2's** entry names no LED, and its firmware's bytes are unchanged (built again: the bytes known).
 - **docs/boards/allwinner-first-boot.md** and its Russian version say what the LED means.
 
 ## Acceptance criteria
 
 - [x] The Zero 3's firmware, built twice from the pinned sources, gives the same bytes: 820057 bytes, SHA-256
-      `c767ebc07a1b33560cd8637cff145fb8dc7a2d5a501b4d4df404d3cca24e93dc`. Its `.config` has `CONFIG_PREBOOT="gpio set
-      PC13"` and its initial environment `preboot=gpio set PC13`. The Zero Plus 2's is the same as before.
+      `c8d8a44419939a3bfde4f2256d7543b3c33a2acb1ae7fb3f8b60f565f743971b`. Its `.config` has `CONFIG_PREBOOT="gpio set
+      PC12; gpio set PC13"`. The Zero Plus 2's is the same as before.
 - [x] `tests/board_image_test.py` (9) and `tests/build_and_write_args_test.py` (19) pass.
-- [ ] On the board (MC-12.1): with the card written by a build of this, the green LED lights a second or two after
-      power. Without the card, the board does as before.
+- [x] On the board (MC-12.1), the green LED alone (the first form, `c767ebc0…`, `gpio set PC13`): with the card
+      written from `fast-test` 5bf3e32b1, the maintainer: «зеленый оконек загорелся» (the green light came on). The
+      console showed `gpio: pin PC13 (gpio 77) value is 1` before the countdown.
+- [ ] On the board: both LEDs with this form (`c8d8a444…`).
 
 ## Related
 
