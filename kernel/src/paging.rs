@@ -7,7 +7,7 @@ pub use crate::mmu::{activate, init, kernel_root, uncached};
 pub const PAGE: usize = 4096;
 /// How a user page is cached: memory (write-back), device registers (uncached), a framebuffer (write-combining).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Caching { Memory, Device, WriteCombining }
+pub enum Caching { Memory, Device, WriteCombining, Uncached }
 pub const USER_IMAGE: usize = mmu::USER_IMAGE; // the start of a task's window: the architecture's
 // The image's window holds IMAGE_MAX (262-KRN-0292); the others lie above it, an unmapped page below the stack.
 const ABOVE_IMAGE: usize = USER_IMAGE + crate::abi::IMAGE_MAX;
@@ -213,6 +213,11 @@ impl Space {
         self.map_checked(virtual_start, physical, size, writable, false, Caching::WriteCombining, Fill::Small)
     }
 
+    // A DMA region where DMA is not coherent (100004-KRN-0304).
+    pub fn map_uncached(&mut self, virtual_start: usize, physical: usize, size: usize) -> Result<(), &'static str> {
+        self.map_checked(virtual_start, physical, size, true, false, Caching::Uncached, Fill::Small)
+    }
+
     // One frame at every page of a range: a revoked lease's place in its borrower (000-KRN-0152).
     pub fn map_repeated(&mut self, virtual_start: usize, physical: usize, size: usize, writable: bool) -> Result<(), &'static str> {
         self.map_checked(virtual_start, physical, size, writable, false, Caching::Memory, Fill::Repeated)
@@ -284,7 +289,7 @@ impl Space {
                 // An empty table already there (kept by unmap_leaves) takes smaller pages instead.
                 if fits && value & mmu::VALID == 0 {
                     let leaf = mmu::leaf(frame as u64, writable, executable, caching == Caching::Device);
-                    let leaf = if caching == Caching::WriteCombining { mmu::write_combining(leaf) } else { leaf };
+                    let leaf = match caching { Caching::WriteCombining => mmu::write_combining(leaf), Caching::Uncached => mmu::dma_uncached(leaf), _ => leaf };
                     unsafe { entry.write(if shift == 12 { leaf } else { mmu::block(leaf) }); }
                     offset += span;
                     break;

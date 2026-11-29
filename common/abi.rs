@@ -79,11 +79,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // for REQUEST_UPDATE_READ (100003-KRN-0291).
 // ABI 40: IMAGE_MAX, 512 MiB, the span of a program's loaded segments the kernel takes and the file the loader reads (8 MiB
 // and 4 MiB before); a task's stack, screen, information, exit and heap windows lie above its image's (262-KRN-0292).
+// ABI 41 adds PLATFORM_MMIO_WITH_SHARERS: a node's pages lent whole, once, with the other nodes' registers in them, for
+// one USB block's EHCI, OHCI and PHY (100004-KRN-0303).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 40;
+pub const ABI_VERSION: u32 = 41;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -413,6 +415,8 @@ pub const SLOT_WINDOWS: usize = 21;
 pub const SLOT_WINDOW_MANAGER: usize = 22;
 // In an application: its client of the window broker (8 is the input privilege only in the shell).
 pub const SLOT_WINDOW: usize = 8;
+// In bt_hci and usb_hid: a vfs_server client confined to data/input/, read-only, for the trackpad's settings (700-KRN-0300).
+pub const SLOT_INPUT_SETTINGS: usize = 8;
 // In an application: where what it prints goes besides the kernel's log (issue 162) — an endpoint of the program that
 // started it (`console`), which shows it; mind::process::log sends it there, 15 bytes a message (9 is the serial port
 // only in the shell).
@@ -607,6 +611,9 @@ pub const PLATFORM_CONSOLE: usize = 17;
 // pages, as many bytes as BootInfo.live_volume_len rounded up to a page; ERR_NOT_FOUND when the system did not start
 // from an El Torito entry, or the loader could not read it.
 pub const PLATFORM_BOOT_VOLUME: usize = 18;
+// As PLATFORM_MMIO, but pages other nodes' registers share are lent too, whole and once: ERR_BUSY after (ABI 41,
+// 100004-KRN-0303). init asks so only where every sharer is the same USB block's.
+pub const PLATFORM_MMIO_WITH_SHARERS: usize = 19;
 // The platform's devices outside PCI (100000-KRN-0171): the device tree's enabled nodes that have registers on the CPU's
 // bus (not the memory, the interrupt controller and the PCI host the kernel drives), or on a board without a tree the
 // same records the kernel makes from the ACPI tables (its UART, PL031, pin controllers and TPM).

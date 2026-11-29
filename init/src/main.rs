@@ -85,6 +85,8 @@ const LOG_LABEL: &str = "MIND LOG";
 const VFS_WINDOW_FIRST: u8 = 2; // vfs_server's windows of a partitioned disk, from 2 up to the driver's last (307-KRN-0229)
 const STORE_TXT: &str = "store.txt"; // the owner's word on the store's partition: `partition <PARTUUID>` (307-KRN-0177)
 // The drivers whose disks may hold the store's own partition (307-KRN-0177, STO's 307).
+// The input devices' settings, which the drivers read and the shell's user client writes (700-KRN-0300).
+const INPUT_DIR: &str = "data/input";
 const STORE_DRIVERS: [&str; 7] = ["nvme", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2", "sunxi_mmc"];
 const EFFECTOR_MEMORY_MIB: u16 = 48; // the agent's benchmark: a 16 MiB chase and two 8 MiB copy buffers (750-KRN-0158)
 const EFFECTOR_TASKS: u16 = 32; // its benchmark's workers: a ceiling, the kernel allows one per online CPU (750-KRN-0159)
@@ -919,13 +921,19 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "ahci")?, ALL); grants.copy(SLOT_MEM, self.dma(index, AHCI_DMA_BYTES)?, 0);
             }
             "usb_host" => {
-                // First xHCI controller (class 0C:03:30): registers in BAR0 (issue 164).
-                let device = platform::find_device(0x0C_03_30, 0xFF_FF_FF, 0)?; self.devices[index] = Some(device);
-                grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
-                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); grants.copy(SLOT_MEM, self.dma(index, XHCI_DMA_BYTES)?, 0);
+                // First xHCI controller (class 0C:03:30): registers in BAR0 (issue 164). Without one usb_host drives EHCIs
+                // alone, a PCI one or a board's node (100004-KRN-0302): SLOT_DEV0 and SLOT_MEM stay empty then.
+                let xhci = platform::find_device(0x0C_03_30, 0xFF_FF_FF, 0).ok();
+                if xhci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() { return Err(Error::NotFound); }
+                if let Some(device) = xhci {
+                    self.devices[index] = Some(device);
+                    grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
+                    grants.copy(SLOT_MEM, self.dma(index, XHCI_DMA_BYTES)?, 0);
+                }
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 // Further xHCI controllers in PCI order (213-KRN-0099, driven by 213-DRV-0048): each its BAR0 and its own
                 // DMA region in mind::usb::XHCI's slots; the second is stopped and resumed with the first.
-                for (nth, &(bar_slot, dma_slot)) in mind::usb::XHCI.iter().enumerate() {
+                for (nth, &(bar_slot, dma_slot)) in mind::usb::XHCI.iter().enumerate().filter(|_| xhci.is_some()) {
                     let Ok(xhci) = platform::find_device(0x0C_03_30, 0xFF_FF_FF, nth + 1) else { break };
                     let bar = match Self::bar(&mut minted, xhci, 0, CAP_KIND_MMIO) { Ok(bar) => bar, Err(e) => {
                         let at = mind::dev::device_config_at(SLOT_DEV0, xhci, 0x10).unwrap_or(0) & !0xF;
@@ -935,13 +943,23 @@ impl Init {
                     if nth == 0 { self.others[index] = Some(xhci); }
                 }
                 // EHCI controllers (class 0C:03:20, 211-DRV-0004): an Intel Mac's internal keyboard and trackpad sit
-                // behind them; each its BAR0 and its own DMA region.
-                for (nth, &(bar_slot, dma_slot)) in mind::usb::EHCI.iter().enumerate() {
+                // behind them; each its BAR0 and its own DMA region. Then a board's EHCI nodes (100004-KRN-0302): range 0,
+                // its page lent whole when only its own USB block's registers share it (100004-KRN-0303).
+                let mut slots = mind::usb::EHCI.iter();
+                for nth in 0..mind::usb::EHCI.len() {
                     let Ok(ehci) = platform::find_device(0x0C_03_20, 0xFF_FF_FF, nth) else { break };
                     let bar = match Self::bar(&mut minted, ehci, 0, CAP_KIND_MMIO) { Ok(bar) => bar, Err(e) => {
                         let at = mind::dev::device_config_at(SLOT_DEV0, ehci, 0x10).unwrap_or(0) & !0xF;
                         mind::println!("[INIT] EHCI {}: REGISTERS AT {:08X} NOT GRANTED ({:?})", nth, at, e); continue
                     } };
+                    let Some(&(bar_slot, dma_slot)) = slots.next() else { break };
+                    grants.add(bar_slot, bar, 0); grants.add(dma_slot, platform::cap(PLATFORM_DMA, mind::usb::EHCI_DMA_BYTES, 0)?, 0);
+                }
+                for (node, whole) in self.nodes.ehci.into_iter().flatten() {
+                    let bar = match minted.mint(if whole { PLATFORM_MMIO_WITH_SHARERS } else { PLATFORM_MMIO }, node, 0) { Ok(bar) => bar, Err(e) => {
+                        mind::println!("[INIT] EHCI NODE {}: REGISTERS NOT GRANTED ({:?}){}", node, e, if whole { "" } else { ": ANOTHER DEVICE SHARES THEIR PAGE" }); continue
+                    } };
+                    let Some(&(bar_slot, dma_slot)) = slots.next() else { break };
                     grants.add(bar_slot, bar, 0); grants.add(dma_slot, platform::cap(PLATFORM_DMA, mind::usb::EHCI_DMA_BYTES, 0)?, 0);
                 }
             }
@@ -2613,7 +2631,9 @@ fn scopes_of(name: &str) -> &'static [(usize, u16, &'static str, bool, bool)] {
         // The SSH server's files and its keys (112-NET-0072): data/, writable; sshd itself keeps SFTP off data/ssh/.
         "sshd" => &[(SLOT_VFS, mind::fs::BADGE_USER, "data", true, false)],
         // Bluetooth's devices and link keys (700-KRN-0280, for 700-BLT-0006): data/bluetooth/ alone, writable, made at start.
-        "bt_hci" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/bluetooth", true, true)],
+        "bt_hci" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/bluetooth", true, true), (SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
+        // The input devices' settings (700-KRN-0300, for 700-BLT-0014): read-only, made at start; the user's tools write them.
+        "usb_hid" => &[(SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
         _ => &[],
     }
 }

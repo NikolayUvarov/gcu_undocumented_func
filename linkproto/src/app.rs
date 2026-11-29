@@ -70,6 +70,14 @@ impl<L: Line> Client<L> {
         Ok((hello, n))
     }
 
+    /// A POLL: the slave's uptime in ms when it gives one (the additions of 2026-11-29), None from a slave from before,
+    /// whose answer is empty. More bytes after the first 8 are a later addition's, and are left (100004-LNK-0052).
+    pub fn poll(&mut self) -> Result<Option<u64>, Error> {
+        let mut r = [0u8; MAX_PAYLOAD];
+        let n = self.master.call(channel::CONTROL, kind::POLL, &[], &mut r)?;
+        Ok(u64_at(&r[..n], 0))
+    }
+
     /// Puts `size` bytes under `name`, read by `read(offset, out) -> n`: the SHA-256 the slave confirmed, and the offset
     /// it resumed from (what it held of an interrupted put of the same name and size).
     pub fn put(&mut self, name: &str, size: u64, mut read: impl FnMut(u64, &mut [u8]) -> usize) -> Result<([u8; 32], u64), Error> {
@@ -327,6 +335,8 @@ pub trait Files {
     fn reboot(&mut self) -> Result<(), u8> { Err(code::UNSUPPORTED) }
     /// Posts input events (1 to INPUT_MAX words; 0 is the attention key) in order: how many it posted.
     fn input(&mut self, _words: &[u64]) -> Result<u32, u8> { Err(code::UNSUPPORTED) }
+    /// Milliseconds since the slave's machine started, for POLL's answer (100004-LNK-0052); None gives an empty one.
+    fn uptime_ms(&mut self) -> Option<u64> { None }
 }
 
 /// A store kept elsewhere (a static, so a large buffer is off the stack).
@@ -353,6 +363,7 @@ impl<F: Files + ?Sized> Files for &mut F {
     fn replace(&mut self, unit: &str, path: &str) -> Result<(), u8> { (**self).replace(unit, path) }
     fn reboot(&mut self) -> Result<(), u8> { (**self).reboot() }
     fn input(&mut self, words: &[u64]) -> Result<u32, u8> { (**self).input(words) }
+    fn uptime_ms(&mut self) -> Option<u64> { (**self).uptime_ms() }
 }
 
 /// A file's name as the slave takes it: one component, printable, none of `/ \ :` and not `.` or `..`.
@@ -399,7 +410,11 @@ impl<F: Files> Service for FileService<F> {
         let limit = self.limit.min(reply.len());
         let reply = &mut reply[..limit];
         match (ch, k) {
-            (channel::CONTROL, kind::POLL) => Ok(0),
+            // The slave's uptime, where it knows it; an empty answer as before where it does not (100004-LNK-0052).
+            (channel::CONTROL, kind::POLL) => match self.files.uptime_ms() {
+                Some(t) => { reply[..8].copy_from_slice(&t.to_le_bytes()); Ok(8) }
+                None => Ok(0),
+            },
             (channel::CONTROL, kind::REBOOT) => self.files.reboot().map(|_| 0),
             (channel::CONTROL, kind::HELLO) => {
                 let theirs = u16_at(p, 2).ok_or(code::BAD_REQUEST)? as usize;
