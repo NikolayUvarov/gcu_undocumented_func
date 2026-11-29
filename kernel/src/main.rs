@@ -165,13 +165,8 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
         firmware::device_tree(info.device_tree);
         frames::init(core::slice::from_raw_parts(info.memory_map, info.memory_map_len));
         cpu::prepare(info).expect("CPU state");
-        scheduler::init(info).expect("Scheduler init failed");
-        scheduler::spawn_init().expect("init spawn");
-        // Printed before any task can run, so it never lands in the middle of a task's console output.
-        serial_print("MIND CORE KERNEL: INIT STARTED\n");
-        interrupts::init();
-        // The firmware's boot-services memory, now that nothing of the firmware's runs here: all but what the kernel still
-        // reads, the boot CPU's stack among it (100004-KRN-0301).
+        // The firmware's boot-services memory, now that the tables and vectors are the kernel's: all but what the kernel
+        // still reads, the boot CPU's stack among it, before init's root quota is the pool's size (100004-KRN-0301).
         #[cfg(target_arch = "aarch64")] {
             let sp: u64;
             core::arch::asm!("mov {}, sp", out(reg) sp); // the register itself: a local's address may be a constant's
@@ -180,6 +175,11 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
             let (taken, kept) = frames::take_boot_services(core::slice::from_raw_parts(info.memory_map, info.memory_map_len), &keep);
             let _ = core::fmt::Write::write_fmt(&mut PanicSerial, format_args!("MIND CORE KERNEL: FRAMES: {} KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, {} RANGES OF IT KEPT (THE BOOT CPU'S STACK AT {:#x})\n", taken >> 10, kept, sp));
         }
+        scheduler::init(info).expect("Scheduler init failed");
+        scheduler::spawn_init().expect("init spawn");
+        // Printed before any task can run, so it never lands in the middle of a task's console output.
+        serial_print("MIND CORE KERNEL: INIT STARTED\n");
+        interrupts::init();
         clock::calibrate();
         cpu::start(info);
     }
