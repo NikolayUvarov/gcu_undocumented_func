@@ -3,12 +3,17 @@
 // reset the whole system 16 s after the last feed (its longest interval), fed every second from the boot CPU's tick, and
 // stopped before a halt the kernel chose, a reboot (TF-A's SYSTEM_RESET may use the same timer) and a power-off. QEMU's
 // `virt` has none. The register code is sunxi_wdt.rs.
+// With it, the board's status LED the device tree names (100004-PRT-0019): its pin made an output, then flipped on the
+// same tick, so an LED that stays lit or dark means the tick stopped, as the watchdog sees it. The kernel keeps that
+// port's registers (platform.rs): no service drives an Allwinner pin controller yet.
 use super::sunxi_wdt::{arm, disable, restart, Registers, SECONDS};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 // Its base while it runs; 0: none, or stopped.
 static BASE: AtomicUsize = AtomicUsize::new(0);
+// The status LED's port while it blinks; 0: none.
+static LED: AtomicUsize = AtomicUsize::new(0);
 
 struct Mapped(usize);
 
@@ -20,8 +25,17 @@ impl Registers for Mapped {
 /// Nothing to arm before the page tables here: the A31's timer is MMIO (801-KRN-0258).
 pub fn early() {}
 
-/// Arms the watchdog the device tree names; the boot line names it, or says there is none.
+/// Arms the watchdog the device tree names and starts its status LED; the boot lines name them, or say there is none.
 pub fn start() {
+    let (port, pin) = (super::board::get(&super::board::STATUS_LED), super::board::get(&super::board::STATUS_PIN));
+    if port == 0 { crate::serial_print("MIND CORE KERNEL: STATUS LED: NONE (THE DEVICE TREE NAMES NONE THIS KERNEL BLINKS)\n"); } else {
+        let mut pins = Mapped(port);
+        let (config, shift) = (pin / 8 * 4, pin % 8 * 4); // four bits a pin, 1: an output
+        let value = pins.read(config) & !(7 << shift) | 1 << shift;
+        pins.write(config, value);
+        LED.store(port, Ordering::Release);
+        let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: STATUS LED: PIN {} OF THE PORT AT {:#x}, FLIPPED EVERY SECOND BY THE BOOT CPU'S TICK\r", pin, port);
+    }
     let base = super::board::get(&super::board::WATCHDOG);
     if base == 0 { return crate::serial_print("MIND CORE KERNEL: WATCHDOG: NONE (THE FIRMWARE NAMES NO WATCHDOG THIS KERNEL DRIVES)\n"); }
     match arm(&mut Mapped(base)) {
@@ -40,6 +54,8 @@ pub fn restarted() -> bool { false }
 pub fn feed() {
     let base = BASE.load(Ordering::Relaxed);
     if base != 0 { restart(&mut Mapped(base)); }
+    let port = LED.load(Ordering::Relaxed);
+    if port != 0 { let mut pins = Mapped(port); let value = pins.read(0x10) ^ 1 << super::board::get(&super::board::STATUS_PIN); pins.write(0x10, value); }
 }
 
 /// Before a halt the kernel chose, a reboot or a power-off.
