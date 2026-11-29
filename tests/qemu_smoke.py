@@ -1300,10 +1300,13 @@ def normal_suite(vm):
     # Filling a larger machine takes a thousand programs and more: the default machine runs out after about 80. It runs
     # with every CPU count, 16 too (171-APP-0008).
     if memory <= 1:
-        # 100004-KRN-0301: what the kernel took from the firmware's boot-services memory is held first, so the clocks
-        # still run out of frames before the shell's task quota, as on the pool of the map's free RAM alone.
+        # 100004-KRN-0301: what the kernel took from the firmware's boot-services memory is held first, and 32 MiB more
+        # for the holder's own task, so the clocks run out of frames before the shell's task quota (main's 142 clocks
+        # came within a task or two of it).
         taken = re.search(r"FRAMES: (\d+) KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY", vm.log)
-        holders = hold_frames(vm, frames_free(vm), (frames_free(vm) - RECOVERY_RESERVE - int(taken[1]) * 1024) >> 20) if taken else []
+        hold = ((int(taken[1]) >> 10) // 16 * 16 + 32) if taken else 0
+        holders = hold_frames(vm, frames_free(vm), (frames_free(vm) - RECOVERY_RESERVE >> 20) - hold) if hold else []
+        print(f"FILL: {taken[1] if taken else 0} KiB taken from boot-services memory, {hold} MiB held by {len(holders)} memtest", flush=True)
         applications_until_memory_ends(vm, others=len(holders))
         for pid in holders:
             vm.command(f"kill {pid}")
