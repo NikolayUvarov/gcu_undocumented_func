@@ -1,6 +1,6 @@
 # 100004-KRN-0302 — `init` starts `usb_host` for an EHCI without an xHCI: the boards' EHCI nodes and a PCI EHCI alone
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-11-29) · **Blocked by:** [100004-KRN-0303](100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md) for the boards (their EHCI page is shared) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29) · **Blocked by:** [100004-KRN-0303](100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md) for the boards (their EHCI page is shared) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.3
 
 ## Problem
 
@@ -40,6 +40,16 @@ A platform node's record keeps only its first compatible string, which is the So
 - [ ] The three boards' EHCI nodes are matched (host test on their trees); the window is granted once 100004-KRN-0303 is in.
 - [ ] QEMU: the x86 case above passes, and the normal and USB suites pass as before.
 - [ ] A board's `usb_host` sees a device on its EHCI (DRV's and MOB's run). Not claimed until seen.
+
+## Progress
+
+2026-11-29, on `claude/100004-KRN-0302-the-boards-ehci`, after 0303's commit:
+
+- **`hardware::platform_nodes`** keeps up to two EHCI nodes of `SUNXI_EHCI`. For each it also keeps whether every node with registers in its page is `nodes::usb_block`. The `PLATFORM NODES` line names them (`EHCI a b`).
+- **`usb_host`'s arm.** It is not started only with no xHCI, no PCI EHCI and no EHCI node. Without an xHCI, `SLOT_DEV0` and `SLOT_MEM` stay empty. PCI EHCIs fill `mind::usb::EHCI`'s slots first, then the nodes: `PLATFORM_MMIO_WITH_SHARERS` when their page is their block's alone, else `PLATFORM_MMIO`, which refuses a shared page and is logged.
+- **`trial_check`'s stick** moves from EHCI to VirtIO SCSI, which OVMF boots and no driver of the system takes.
+- **`ehci_alone_check`,** in the `ehci` suite on x86: `usb-ehci` and a keyboard with no xHCI; `usb_host` runs, finds the port and the keyboard types. aarch64's VM always has a VirtIO keyboard on `main`, so it is skipped there until DRV's `virtio_input` switch lands.
+- `docs/profile/bootstrap.md`'s `usb_host` row and the README updated.
 
 ## Related
 
