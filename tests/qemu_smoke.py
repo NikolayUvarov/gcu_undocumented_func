@@ -11804,7 +11804,7 @@ def listen_suite(vm, starts):
     require(logs(7), "[LISTEN] CANNOT READ nosuch.wav: File(NotFound)")
     vm.command("kill 7")
     require(vm.command("run listen --wav &"), "PID=8 NAME=listen BACKGROUND")
-    require(logs(8), "USAGE: LISTEN [SECONDS] | LISTEN --vad [SECONDS] | LISTEN [--vad] --wav FILE")
+    require(logs(8), "USAGE: LISTEN [TIME] [--until-key] | LISTEN --vad [TIME] [--until-key] | LISTEN --live [TIME] [--until-key] | LISTEN [--vad] --wav FILE")
     vm.command("kill 8")
     # hear (issue 078): commands recognized in a WAV file, the phrase outside the grammar refused; the microphone's
     # silence holds nothing.
