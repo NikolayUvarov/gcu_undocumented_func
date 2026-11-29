@@ -33,6 +33,10 @@ MOB's message of 2026-11-29 (`KRN/2026-11-29T1003Z-MOB-the-orange-pi-zero-3s-fir
   - the PL061's node is not lent;
   - the shell answers 5 s later.
 - [ ] **The boards** (MOB): the Zero 3's green LED blinks once a second after `INIT STARTED`, and stays still when the kernel stops (the watchdog test kernel). Not claimed until seen.
+  - **The blinking, seen on 2026-11-29** (`KRN/2026-11-29T1515Z-MOB-…`, cards from `fast-test` 79e8ff7acd). U-Boot lights both LEDs, then the kernel's status LED blinks once a second. The maintainer saw:
+    - the Zero 3: red PC12 (power) lit, green PC13 (status) blinking;
+    - the Zero Plus2: green PL10 lit, red PA17 blinking.
+  - **Left:** the LED staying still when the kernel stops.
 
 ## Related
 
