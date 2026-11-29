@@ -1,6 +1,6 @@
 # 100004-PRT-0020 — A reboot on an Allwinner board is backed by the A31's watchdog
 
-**Type:** kernel (`kernel/src/arch/aarch64/watchdog.rs`, `sunxi_wdt.rs`, `acpi.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** open (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.4, MC-12.1, MC-12.3
+**Type:** kernel (`kernel/src/arch/aarch64/watchdog.rs`, `sunxi_wdt.rs`, `acpi.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-29: both boards come back; landing in round 190) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -30,11 +30,11 @@ How this plays out:
 - [x] **Host:** `tests/sunxi_watchdog_host.rs`: armed at 16 s, then set again to 0.5 s (stopped, set, enabled, restarted); a register that does not take it is refused.
 - [x] The aarch64 kernel builds; it is 8521 lines, against a budget of 8580.
 - [ ] **QEMU:** the aarch64 groups that reboot pass as before. `virt` has no such watchdog, so nothing changes there.
-- [ ] **The boards** (MOB, with a card from `fast-test`):
-  - on the Zero Plus2, `mindlink reboot` brings the board back to `INIT READY`;
-  - on the Zero 3, it still does.
+- [x] **The boards** (MOB, 2026-11-29, cards from `fast-test` 79e8ff7acd, `KRN/2026-11-29T1515Z-MOB-prt-0020-brings-both-boards-back-…`). After `mindlink reboot` each board printed the new line, then `REBOOT VIA PSCI SYSTEM_RESET`, then `U-Boot SPL 2026.10`, and booted again:
+  - **the Zero Plus2 (H5),** 15:09:50 UTC: the kernel, `init`, `sunxi_mmc` and `vfs_server`; `mindlink hello` answered (`UPTIME MS=69440`). Before this change it stayed dark (two tries);
+  - **the Zero 3 (H618),** 15:01:55 UTC: back as before. TF-A's H616 reset works.
 
-  Not claimed until seen.
+  The console does not say which reset came first on either board.
 
 ## Related
 
