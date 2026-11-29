@@ -22,14 +22,14 @@ use ed25519_dalek::SigningKey;
 use improve_proto::form::{Attachment, AttachmentKind, Consent, DeviceKind, Joining, Kind, Message, MessageKind, Registration, Request, Verdict, Visibility};
 use improve_proto::json::{self, Flat, FlatKind, Value};
 use improve_proto::{sign, wire, work};
-use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_TLS};
+use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_TLS, SLOT_UPDATE_READ};
 use mind::http::{self, Connection, Method, Transport, Url};
 use mind::idl::codec::List;
-use mind::idl::{keystore, parse, socket, tls};
+use mind::idl::{keystore, parse, socket, tls, update};
 use mind::ipc::Endpoint;
 use words::Config;
 
-mind::request!(REQUEST_CONSOLE | REQUEST_NETWORK | REQUEST_PARSE | REQUEST_TLS | REQUEST_SECRETS | REQUEST_OWN | REQUEST_FILES);
+mind::request!(REQUEST_CONSOLE | REQUEST_NETWORK | REQUEST_PARSE | REQUEST_TLS | REQUEST_SECRETS | REQUEST_OWN | REQUEST_FILES | REQUEST_UPDATE_READ);
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
 const TLS: Endpoint = Endpoint(SLOT_TLS);
@@ -52,7 +52,7 @@ const USAGE: &str = "usage: improve COMMAND
   reply N \"TEXT\" [--answer Q [--attach KIND:FILE]...]
   reply N [\"TEXT\"] --answer P --accept | reply N \"TEXT\" --answer P --correct|--decline   a proposal's answer
   check N works|partly|does-not-work \"TEXT\" [--release RELEASE] [--attach KIND:FILE]...   on the release this machine runs
-  version RELEASE                         the release this machine runs (update status), told to the hub
+  version [RELEASE]                       the release this machine runs, told to the hub: the updater's when none is named
   devices | pair | revoke DEVICE | delete N | export FILE
   (an attachment's KIND: log, hardware, screenshot or text)";
 
@@ -281,18 +281,37 @@ impl Hub {
 fn page(body: &[u8], start: u32, owned: &mut Vec<(FlatKind, Option<u16>, String, String)>) -> Result<(u32, u32), String> {
     let page = match parse::json(PARSER, body, start) {
         Ok(Ok(page)) => page,
-        Ok(Err(_)) => return Err("the parse service refused the hub's answer (a text over 512 bytes waits for NET's change)".into()),
+        Ok(Err(_)) => return Err("the parse service refused the hub's answer".into()),
         Err(_) => return Err("no parse service".into()),
     };
-    for v in page.page.as_slice() {
+    for (i, v) in page.page.as_slice().iter().enumerate() {
         let kind = match v.kind {
             parse::JsonKind::Object => FlatKind::Object, parse::JsonKind::Array => FlatKind::Array, parse::JsonKind::String => FlatKind::String,
             parse::JsonKind::Number => FlatKind::Number, parse::JsonKind::True => FlatKind::True, parse::JsonKind::False => FlatKind::False,
             parse::JsonKind::Null => FlatKind::Null,
         };
-        owned.push((kind, (v.parent != u16::MAX).then_some(v.parent), String::from(v.key.as_str()), String::from(v.text.as_str())));
+        // A string of more than 508 bytes may go on: its pieces read whole (parse.wit 5.1, 100003-NET-0100).
+        let text = if kind == FlatKind::String && v.text.as_str().len() > 508 { whole(body, start + i as u32, v.text.as_str())? } else { String::from(v.text.as_str()) };
+        owned.push((kind, (v.parent != u16::MAX).then_some(v.parent), String::from(v.key.as_str()), text));
     }
     Ok((page.values, page.page.as_slice().len() as u32))
+}
+
+/// String value `index` of the answer whole: its first piece, then `json-text`'s from where it ended, each at most 512
+/// bytes and cut where a character ends, until the length `parse` names or an empty piece.
+#[inline(never)]
+fn whole(body: &[u8], index: u32, first: &str) -> Result<String, String> {
+    let mut text = String::from(first);
+    loop {
+        let piece = match parse::json_text(PARSER, body, index, text.len() as u32) {
+            Ok(Ok(piece)) => piece,
+            Ok(Err(_)) => return Err("the parse service refused a long text of the hub's answer".into()),
+            Err(_) => return Err("no parse service".into()),
+        };
+        if piece.piece.as_str().is_empty() || text.len() as u32 >= piece.length { return Ok(text); }
+        text.push_str(piece.piece.as_str());
+        if text.len() as u32 >= piece.length { return Ok(text); }
+    }
 }
 
 fn error(v: &Value) -> Option<&str> { v.get("error").and_then(Value::as_str) }
@@ -492,8 +511,8 @@ fn run(args: &[String]) -> Result<(), String> {
             let release = match value("--release") {
                 Some(release) => String::from(release),
                 None => {
-                    let version = String::from(s(&Hub::open()?.expect(Method::Get, "/hub/v1/devices/me", b"", &[200])?, "version"));
-                    if version.is_empty() || version == "unknown" { return Err("the hub does not know the release this machine runs: improve version RELEASE, or --release RELEASE".into()); }
+                    let version = machine_release(&mut Hub::open()?)?;
+                    if version.is_empty() || version == "unknown" { return Err("neither the updater nor the hub knows the release this machine runs: improve version RELEASE, or --release RELEASE".into()); }
                     version
                 }
             };
@@ -513,8 +532,10 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         Some("version") => {
             let mut hub = Hub::open()?;
-            hub.expect(Method::Post, "/hub/v1/devices/me/version", &body(&[("version", word(1, "the release")?)]), &[200])?;
-            mind::println!("the hub knows this machine runs {}", word(1, "the release")?);
+            // The release named, or else the one the updater says this machine runs (100003-KRN-0291).
+            let named = match word(1, "the release") { Ok(r) => String::from(r), Err(_) => running().map(|v| format!("{v}")).map_err(|why| format!("{why}: improve version RELEASE"))? };
+            hub.expect(Method::Post, "/hub/v1/devices/me/version", &body(&[("version", &named)]), &[200])?;
+            mind::println!("the hub knows this machine runs {named}");
             refresh_waiting(&mut hub);
             Ok(())
         }
@@ -591,15 +612,35 @@ fn refresh_waiting(hub: &mut Hub) {
     if let Ok(v) = hub.expect(Method::Get, "/hub/v1/requests", b"", &[200]) { keep_waiting(list(&v, "requests")); }
 }
 
+/// The release this machine runs, from the updater through the client the launcher lent (REQUEST_UPDATE_READ, update.wit
+/// 2.1), or why there is none.
+fn running() -> Result<u64, &'static str> {
+    if mind::dev::cap_info(SLOT_UPDATE_READ).0 == 0 { return Err("the updater's reading client was not lent"); }
+    match mind::idl::wire::with_timeout(2000, || update::status(Endpoint(SLOT_UPDATE_READ))) {
+        Ok(state) if state.running != 0 => Ok(state.running),
+        Ok(_) => Err("the updater knows no release this machine runs (a boot from the volume's root has none)"),
+        Err(_) => Err("the updater does not answer"),
+    }
+}
+
+/// The release this machine runs: the updater's, told to the hub when the hub knows another (design 8.4); without the
+/// updater's client, the one the hub knows, which `improve version` set.
+fn machine_release(hub: &mut Hub) -> Result<String, String> {
+    let known = String::from(s(&hub.expect(Method::Get, "/hub/v1/devices/me", b"", &[200])?, "version"));
+    let Ok(running) = running().map(|v| format!("{v}")) else { return Ok(known) };
+    if running != known { hub.expect(Method::Post, "/hub/v1/devices/me/version", &body(&[("version", &running)]), &[200])?; }
+    Ok(running)
+}
+
 /// What a delivered request asks of the user (6.3): the release that carries it is not on this machine yet, or it is,
 /// and the user's check waits.
 fn check_note(hub: &mut Hub, r: &Value) -> Result<Option<String>, String> {
     let (id, release) = (n(r, "id"), s(r, "release"));
     Ok(match s(r, "state") {
         "delivered" => {
-            let version = String::from(s(&hub.expect(Method::Get, "/hub/v1/devices/me", b"", &[200])?, "version"));
+            let version = machine_release(hub)?;
             if version.is_empty() || version == "unknown" {
-                Some(format!("release {release} carries it; the hub does not know the release this machine runs: improve version RELEASE (update status names it)"))
+                Some(format!("release {release} carries it; neither the updater nor the hub knows the release this machine runs: improve version RELEASE (update status names it)"))
             } else if improve_proto::runs_release(&version, release) { None } else {
                 Some(format!("your machine does not have release {release} yet (it runs {version}): update apply, or wait for the update"))
             }

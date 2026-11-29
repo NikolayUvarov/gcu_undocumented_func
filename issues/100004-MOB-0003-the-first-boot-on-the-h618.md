@@ -80,6 +80,13 @@ closed once a card built of `main` shows the same.
   - On the next boot, 25 checks a minute apart, from 48 to 73 min of uptime, each `sh time` took 0.26 to 0.31 s.
   - The cause is not known. The log of the slow run was not kept at the moment it was slow. A watch that keeps `cpus`, `ps` and the log when an answer takes over 3 s is in `~/.local/share/mind-bench/logs-2026-11-29/`.
 
+**USB, first seen (2026-11-29, the card from `fast-test` d764b730f):** with 100004-KRN-0302 and 100004-DRV-0067 phase 1, `init` started `usb_host` for the board's EHCI.
+- `[USB] EHCI 0: A PLATFORM NODE'S REGISTERS, NOT ON PCI`, `1 PORTS`, `1 COMPANION CONTROLLERS OF 1 PORTS EACH`.
+- The maintainer's keyboard-and-mouse dongle on the USB-A socket:
+  - `EHCI 0 PORT 1: CONNECTED (PORTSC 00001801)`;
+  - then `A FULL-SPEED DEVICE, HANDED TO THE COMPANION CONTROLLER (PORTSC 00003002)`.
+- The companion's driver, OHCI, is DRV-0067's phase 2. Until it exists, the dongle does not type.
+
 ## Related
 
 [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0007](100004-MOB-0007-the-axp313a-pmic.md), [100004-MOB-0008](100004-MOB-0008-memory-and-ipc-on-the-boards.md), [100004-PRT-0014](100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md) (the kernel leaving EL2, in `main`; no longer a block).
