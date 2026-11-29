@@ -1,6 +1,6 @@
 //! The Allwinner A31's watchdog (100004-PRT-0015) against a model of its registers: armed to reset the whole system
 //! (configured, then enabled with 16 s, then restarted), fed, stopped; a register that does not take the setting
-//! refused and the watchdog left stopped; what else CFG holds kept.
+//! refused and the watchdog left stopped; what else CFG holds kept; armed at 0.5 s before a reboot (100004-PRT-0020).
 #[allow(dead_code)]
 #[path = "../kernel/src/arch/aarch64/sunxi_wdt.rs"]
 mod sunxi_wdt;
@@ -41,4 +41,17 @@ fn a_register_that_does_not_take_the_setting() {
         assert_eq!(m.writes.last(), Some(&(MODE, 0)), "left stopped");
         assert!(!m.writes.iter().skip(2).any(|&w| w == (CTRL, RESTART)), "not restarted after the setting failed");
     }
+}
+
+#[test]
+fn armed_at_half_a_second_before_a_reboot() {
+    // 100004-PRT-0020: running at 16 s, then set again to its shortest interval, so it resets 0.5 s on.
+    let mut m = Model::default();
+    arm(&mut m).unwrap();
+    m.writes.clear();
+    arm_at(&mut m, HALF).unwrap();
+    assert_eq!(m.writes, [(MODE, 0x00), (CTRL, 0x14AF), (CFG, 0x01), (MODE, 0x01), (CTRL, 0x14AF)], "stopped, set to 0.5 s, enabled and restarted");
+    assert_eq!((m.cfg & 0b11, m.mode), (SYSTEM, HALF | ENABLE));
+    let mut deaf = Model { deaf: Some(MODE), ..Model::default() };
+    assert_eq!(arm_at(&mut deaf, HALF), Err("ITS REGISTERS DO NOT TAKE THE SETTING"));
 }
