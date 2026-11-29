@@ -214,6 +214,69 @@ class Board(unittest.TestCase):
         self.assertEqual(log.read_text().splitlines()[:3], ["build ARCH=x86_64 ", "pack --no-build --force", "proprietary fetch"])
         self.assertIn("link: E:\\link.conf written (baud=460800), read back", done.stdout)
 
+    def commit(self, repo, text):
+        """The stand-in repository as a git repository, one commit more: --no-build's stamp names HEAD (000-LNK-0051)."""
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+        if not (repo / ".git").exists():
+            git("init", "-q")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "user.name", "test")
+        (repo / "note.txt").write_text(text)
+        git("add", "note.txt")
+        git("commit", "-q", "-m", text)
+        return git("rev-parse", "HEAD")
+
+    def forget_steps(self, log):
+        log.unlink(missing_ok=True)
+        (self.root / "powershell.log").unlink(missing_ok=True)
+
+    def test_no_build_writes_the_last_builds_image_and_does_every_step_after(self):
+        repo, log = self.repository()
+        head = self.commit(repo, "one")
+        err = self.refused("--no-build", "--link")
+        self.assertIn(f"--no-build: dist/ holds no image built as this write asks (commit {head} slots 0); dist/.built-x86_64: none", err)
+        self.assertFalse(log.exists(), "nothing built")
+        self.assertFalse((self.root / "powershell.log").exists(), "nothing written")
+        done = self.run_script("--link", "5")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((repo / "dist/.built-x86_64").read_text(), f"commit {head} slots 0\n")
+        self.forget_steps(log)
+        done = self.run_script("--no-build", "--link", "5")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(log.read_text().splitlines()[:1], ["proprietary fetch"], "no build and no pack")
+        self.assertNotIn("build ARCH", log.read_text())
+        self.assertIn(f">>> --no-build: the image the last build left in dist/ (commit {head} slots 0), not built again", done.stdout)
+        self.assertIn(f"'-Image','\"{repo}/dist/mind-core-usb.img\"'", (self.root / "powershell.log").read_text())
+        self.assertIn("link: E:\\link.conf written (baud=460800), read back", done.stdout)
+
+    def test_no_build_refused_when_dist_holds_another_build(self):
+        repo, log = self.repository()
+        self.commit(repo, "one")
+        self.assertEqual(self.run_script("--link", "5").returncode, 0)
+        self.forget_steps(log)
+        self.assertIn("slots 1); dist/.built-x86_64: commit", self.refused("--no-build", "--slots"))
+        head = self.commit(repo, "two")
+        self.assertIn(f"(commit {head} slots 0)", self.refused("--no-build", "--link"))
+        self.assertIn("dist/.built-aarch64: none", self.refused("--no-build", "--board", "orangepi-zero3"))
+        self.assertFalse(log.exists(), "nothing built")
+        self.assertFalse((self.root / "powershell.log").exists(), "nothing written")
+        self.assertIn("--no-build writes the last build's image; --image names another",
+                      self.refused("--no-build", "--image", str(repo / "dist/mind-core-usb.img")))
+
+    def test_no_build_makes_a_boards_card_again_from_the_last_aarch64_build(self):
+        repo, log = self.repository()
+        head = self.commit(repo, "one")
+        self.assertEqual(self.run_script("--board", "orangepi-zero3", "--link", "7").returncode, 0)
+        self.assertEqual((repo / "dist/.built-aarch64").read_text(), f"commit {head} slots 0\n")
+        self.forget_steps(log)
+        done = self.run_script("--no-build", "--board", "orangepi-zero-plus2", "--link", "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(log.read_text().splitlines(),
+                         [f"card --board orangepi-zero-plus2 --image {repo}/dist/mind-core-usb-aarch64.img --output {repo}/dist/boards/mind-orangepi-zero-plus2.img --force"],
+                         "the card made again, nothing built and no proprietary files")
+        self.assertIn("link: E:\\link.conf written (baud=115200 uart), read back", done.stdout)
+
 
 class PullFirst(unittest.TestCase):
     """The pull comes before the options are read (801-LNK-0046): an old copy given an option only the new script knows

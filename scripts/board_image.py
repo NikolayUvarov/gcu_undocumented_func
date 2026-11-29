@@ -91,7 +91,7 @@ def shell(e):
     firmware, uboot, tfa = e["firmware"], e["source"]["u-boot"], e["source"]["tf-a"]
     values = {"PLAT": firmware["tf-a-platform"], "DEFCONFIG": firmware["u-boot-defconfig"], "FILE": firmware["file"], "KNOWN": firmware["sha256"],
               "KNOWN_WITH": firmware["built-with"], "UBOOT_TAG": uboot["tag"], "UBOOT_COMMIT": uboot["commit"],
-              "TFA_TAG": tfa["tag"], "TFA_COMMIT": tfa["commit"]}
+              "TFA_TAG": tfa["tag"], "TFA_COMMIT": tfa["commit"], "STATUS_LED": firmware.get("status-led", ""), "POWER_LED": firmware.get("power-led", "")}
     lines = [f"{k}={shlex.quote(str(v))}" for k, v in values.items()]
     lines += [f"UBOOT_URLS=({' '.join(map(shlex.quote, uboot['urls']))})", f"TFA_URLS=({' '.join(map(shlex.quote, tfa['urls']))})"]
     return "\n".join(lines)
