@@ -1203,6 +1203,13 @@ impl Wm {
         }
     }
 
+    /// Whether the pointer's move from cell `was` to where it is now changed nothing drawn but the pointer
+    /// (215-PRT-0018): in no menu, dialog, drag or placement, and over no item of the top bar, which lights under it.
+    pub fn moved_alone(&self, was: Option<(usize, usize)>) -> bool {
+        matches!(self.mode, Mode::Normal) && self.drag.is_none() && self.desk.held.is_none()
+            && was.is_some_and(|(_, y)| y != 0) && self.pointer.is_some_and(|(_, y)| y != 0)
+    }
+
     /// The state line after each event.
     pub fn status(&self) -> String {
         let pointer = self.pointer.map_or(String::new(), |(x, y)| format!(" POINTER={},{}", x, y));

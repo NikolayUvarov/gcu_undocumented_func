@@ -539,6 +539,7 @@ impl FrameTimes {
 
 // The pointer's size and colour as the log says them: `[WM] POINTER SIZE 200% (AUTO): 16X24 PIXELS, WHITE`.
 fn pointer_line(config: &Config, scale: u16) -> String {
+    if config.pointer == Some(wm::pointer::NONE) { return String::from("[WM] POINTER: NONE DRAWN, ITS EVENTS TAKEN (pointer = none)"); }
     let percent = wm::pointer::percent(config.pointer, scale);
     let (w, h) = wm::pointer::size(percent);
     let colour = wm::pointer::COLOURS.get(config.pointer_colour).map_or("white", |c| c.0);
@@ -546,6 +547,42 @@ fn pointer_line(config: &Config, scale: u16) -> String {
 }
 
 // The pointer at (x, y), `size` pixels large in colour `colour` (000-APP-0061).
+// The pixels the pointer at (x, y) of `size` covers, row by row, within the screen.
+fn save_under(screen: &Screen, x: usize, y: usize, size: (usize, usize)) -> Vec<u32> {
+    let (w, h) = (size.0.min(screen.width.saturating_sub(x)), size.1.min(screen.height.saturating_sub(y)));
+    (0..h).flat_map(|row| (0..w).map(move |col| (col, row))).map(|(col, row)| screen.get(x + col, y + row)).collect()
+}
+
+// Those pixels put back where they were.
+fn put_under(screen: &Screen, x: usize, y: usize, size: (usize, usize), under: &[u32]) {
+    let (w, h) = (size.0.min(screen.width.saturating_sub(x)), size.1.min(screen.height.saturating_sub(y)));
+    if under.len() != w * h { return; }
+    for row in 0..h { for col in 0..w { screen.pixel(x + col, y + row, under[row * w + col]); } }
+}
+
+// The time since a frame's drawing began.
+struct Elapsed(u64);
+impl Elapsed {
+    fn start() -> Self { Elapsed(mind::time::monotonic_ns()) }
+    fn elapsed(&self) -> u64 { mind::time::monotonic_ns().saturating_sub(self.0) }
+}
+
+// What frames after input cost (215-PRT-0018): those that drew the pointer alone, and those that drew the rest too,
+// logged every MOVES_LOGGED of them.
+#[derive(Default)]
+struct Moves { alone: (u64, u64), full: (u64, u64) }
+const MOVES_LOGGED: u64 = 500;
+impl Moves {
+    fn add(&mut self, alone: bool, ns: u64) { let s = if alone { &mut self.alone } else { &mut self.full }; s.0 += 1; s.1 += ns; }
+    fn line(&mut self) -> Option<String> {
+        if self.alone.0 + self.full.0 < MOVES_LOGGED { return None; }
+        let avg = |s: (u64, u64)| if s.0 == 0 { 0 } else { s.1 / s.0 / 1000 };
+        let line = format!("[WM] FRAMES AFTER INPUT: {} WITH THE POINTER ALONE, AVERAGE {} US; {} WITH THE REST, AVERAGE {} US", self.alone.0, avg(self.alone), self.full.0, avg(self.full));
+        *self = Moves::default();
+        Some(line)
+    }
+}
+
 fn draw_pointer(screen: &Screen, x: usize, y: usize, size: (usize, usize), colour: usize) {
     for row in 0..size.1 {
         for col in 0..size.0 {
@@ -692,8 +729,10 @@ fn main(info: &'static BootInfo) {
     mind::input::pointer(true);
     // The pointer's pixel on the screen: mind::input follows a mouse's movement or a tablet's position (issue 161).
     let (mut px, mut py) = (screen.width / 2, screen.height / 2);
-    // Where the pointer was drawn last, and its size then.
+    // Where the pointer was drawn last, and its size then; the pixels it covers (215-PRT-0018).
     let mut shown_pointer: Option<(usize, usize, (usize, usize))> = None;
+    let mut under: Vec<u32> = Vec::new();
+    let mut moves = Moves::default();
     let (mut free, mut total): (Option<u64>, Option<u64>) = (None, None); // the free memory the background shows
     // The frames as last read, and the traffic's line made from the two last samples (000-APP-0049); until when the
     // shell is not asked again after it did not answer in time (000-APP-0096).
@@ -721,7 +760,11 @@ fn main(info: &'static BootInfo) {
             if clip_front != Some(front) && mind::clipboard::front(clip, front).is_ok() { clip_front = Some(front); }
         }
         while let Some(input) = mind::input::read_input() {
-            busy = true; relayout = true;
+            busy = true;
+            // A move alone may be drawn alone (215-PRT-0018); anything else lays the desk out again.
+            let moving = matches!(input, Input::Pointer(p) if p.buttons == buttons && p.wheel == 0 && p.across == 0);
+            if !moving { relayout = true; }
+            let was = manager.wm.pointer;
             let action = match input {
                 Input::Key(event) => {
                     let word = event.to_word();
@@ -743,6 +786,7 @@ fn main(info: &'static BootInfo) {
                 Input::Pointer(p) => p.buttons != buttons || p.wheel != 0 || p.across != 0 || !matches!(action, Action::Redraw | Action::Pointer { .. }),
             };
             buttons = if let Input::Pointer(p) = input { p.buttons } else { buttons };
+            if moving && !(matches!(action, Action::Redraw) && manager.wm.moved_alone(was)) { relayout = true; }
             // A line entered in the Run window, kept for the next wm too (000-APP-0154).
             if manager.wm.runs_changed {
                 manager.wm.runs_changed = false;
@@ -1092,6 +1136,7 @@ fn main(info: &'static BootInfo) {
             background_moved = true;
             frame_began = Some(now);
         }
+        let drawn = Elapsed::start();
         if changed || relayout {
             let focused_cursor = manager.wm.desk.focus().and_then(|id| manager.live(id)).and_then(|l| l.surface.cursor());
             let owner = {
@@ -1127,14 +1172,29 @@ fn main(info: &'static BootInfo) {
             }
             if manager.wm.pointer.is_some() {
                 let size = wm::pointer::size(wm::pointer::percent(backdrop.config.pointer, scale));
+                under = save_under(&screen, px, py, size);
                 draw_pointer(&screen, px, py, size, backdrop.config.pointer_colour);
                 shown_pointer = Some((px, py, size));
             }
-        } else if background_moved && !shown_background.is_empty() {
-            // Nothing else changed: the background's cells only, and the pointer over them again.
-            paint(&screen, (x0, y0), cell, term.cols(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop);
-            if let Some((sx, sy, size)) = shown_pointer { draw_pointer(&screen, sx, sy, size, backdrop.config.pointer_colour); }
-        } else { frame_began = None; }
+            if busy { moves.add(false, drawn.elapsed()); }
+        } else {
+            // Nothing else changed: the background's cells and the pointer over them again; or the pointer alone, the
+            // pixels it covered put back (215-PRT-0018).
+            let moved = manager.wm.pointer.is_some() && shown_pointer.is_some_and(|(sx, sy, _)| (sx, sy) != (px, py));
+            let repainted = background_moved && !shown_background.is_empty();
+            if repainted || moved { if let Some((sx, sy, size)) = shown_pointer { put_under(&screen, sx, sy, size, &under); } }
+            if repainted { paint(&screen, (x0, y0), cell, term.cols(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop); }
+            if repainted || moved {
+                if let Some((sx, sy, size)) = shown_pointer.as_mut() {
+                    if moved { (*sx, *sy) = (px, py); }
+                    under = save_under(&screen, *sx, *sy, *size);
+                    draw_pointer(&screen, *sx, *sy, *size, backdrop.config.pointer_colour);
+                }
+                if moved { moves.add(true, drawn.elapsed()); }
+            }
+            if !repainted { frame_began = None; }
+        }
+        if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();
         if let Some(began) = frame_began { frame_times.add(after - began, after, &backdrop); }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
