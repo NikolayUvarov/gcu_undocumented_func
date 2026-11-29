@@ -114,6 +114,18 @@ impl Dir {
 
 fn not_empty(path: &std::path::Path) -> bool { fs::read_dir(path).map(|mut d| d.next().is_some()).unwrap_or(false) }
 
+/// Milliseconds since this machine started, as POLL answers them (100004-LNK-0052): Linux's /proc/uptime.
+#[cfg(unix)]
+fn uptime_ms() -> Option<u64> { std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse::<f64>().ok().map(|s| (s * 1000.0) as u64) }
+
+/// Milliseconds since this machine started, as POLL answers them (100004-LNK-0052): Windows' tick count.
+#[cfg(windows)]
+fn uptime_ms() -> Option<u64> {
+    #[link(name = "kernel32")]
+    extern "system" { fn GetTickCount64() -> u64; }
+    Some(unsafe { GetTickCount64() })
+}
+
 impl Files for Dir {
     fn create(&mut self, name: &str, size: u64) -> Result<(), u8> {
         if !self.path(name).parent().is_some_and(|p| p.is_dir()) { return Err(code::NOT_FOUND); }
@@ -338,6 +350,8 @@ impl Files for Dir {
         let n = file.read(out).map_err(io)?;
         Ok((n, from + n as u64))
     }
+
+    fn uptime_ms(&mut self) -> Option<u64> { uptime_ms() }
 
     fn console(&mut self, input: &[u8], out: &mut [u8]) -> Result<usize, u8> {
         let c = self.console.as_mut().ok_or(code::UNSUPPORTED)?;

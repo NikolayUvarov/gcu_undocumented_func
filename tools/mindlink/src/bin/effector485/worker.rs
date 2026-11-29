@@ -7,7 +7,7 @@ use crate::console::{HUSH, QUIET};
 use crate::json::{s, Value};
 use crate::ops::{now, State, RUN_TIMEOUT};
 use linkproto::app::{Client, EXIT_UNKNOWN, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
-use linkproto::endpoint::{channel, code, kind};
+use linkproto::endpoint::code;
 use linkproto::frame::{MAX_PAYLOAD, MAX_WIRE};
 use linkproto::Error;
 use std::fs::File;
@@ -81,6 +81,8 @@ const PRINTS: &str = "the line prints outside frames: the other end restarted, o
 /// answers until its machine restarts (MIND Core: 500 ms after the answer).
 const REBOOT_WAIT: Duration = Duration::from_secs(2);
 const REBOOTING: &str = "the other end restarts, as asked: hello again once it is back";
+/// A restart told by POLL's uptime, the additions of 2026-11-29: the other end's clock went back.
+const RESTARTED: &str = "the other end restarted: its uptime went back";
 
 /// What an exchange's failure says: a frame held back as the line printed, the port that would not open, or the error.
 fn why(c: &mut Client<BusLine>, bus: &Bus, e: Error) -> String {
@@ -130,9 +132,11 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
     let mut online = false;
     let mut spoke = Instant::now();
     let mut console_at = Instant::now();
-    // When the machine last said hello, and until when it gets none after a reboot's answer.
+    // When the machine last said hello, until when it gets none after a reboot's answer, and the uptime its last POLL
+    // gave since that hello, where it gives one.
     let mut since = Instant::now();
     let mut rebooting: Option<Instant> = None;
+    let mut uptime: Option<u64> = None;
     loop {
         if !online {
             // No hello on a line typed on as a console, nor on one that printed within QUIET: U-Boot's countdown and the
@@ -163,7 +167,7 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
                     st.consoles[index].offered = true;
                     st.changed();
                     online = true;
-                    (spoke, since) = (Instant::now(), Instant::now());
+                    (spoke, since, uptime) = (Instant::now(), Instant::now(), None);
                 }
                 Err(e) => {
                     let mut st = lock(&state);
@@ -228,11 +232,16 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
                     }
                     (console_at, spoke) = (Instant::now(), Instant::now());
                 }
-                // No POLL while the line prints, as no hello (100004-LNK-0052).
+                // No POLL while the line prints, as no hello (100004-LNK-0052). An uptime lower than the last is a restart that
+                // printed nothing, as on RS-485; an empty answer, a slave's from before, tells nothing.
                 None if runs.is_empty() && spoke.elapsed() >= KEEP_WARM && !printed.is_some_and(|t| t.elapsed() < QUIET) => {
-                    let mut answer = [0u8; 16];
-                    if let Err(e) = c.master.call(channel::CONTROL, kind::POLL, &[], &mut answer) {
-                        if line_lost(e) || c.master.line.failed() { lost = Some(why(c, &bus, e)); }
+                    match c.poll() {
+                        Ok(Some(now)) => {
+                            if let Some(last) = uptime.filter(|&last| now < last) { lost = Some(format!("{RESTARTED} from {last} ms to {now} ms")); }
+                            uptime = Some(now);
+                        }
+                        Ok(None) => {}
+                        Err(e) => if line_lost(e) || c.master.line.failed() { lost = Some(why(c, &bus, e)); },
                     }
                     spoke = Instant::now();
                 }

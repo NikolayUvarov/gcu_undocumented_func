@@ -11,6 +11,12 @@ A slave from before them refuses the new requests with UNSUPPORTED, and a name w
 
 **Additions of 2026-10-30** within versions 1 and 2: INPUT's payload (800-LNK-0032), the code reserved since version 1. A slave from before it refuses INPUT with UNSUPPORTED, as it did while the code was reserved.
 
+**Additions of 2026-11-29** within versions 1 and 2 (100004-LNK-0052): POLL's answer may carry the slave's uptime, which tells a master that the slave restarted.
+- A slave from before answers POLL empty, as it did. A master takes an empty answer as not told, and judges no restart by it.
+- A master from before reads POLL's answer into a buffer of 16 bytes and leaves it, so it takes the new answer as it took the empty one. effector485 has done so since 800-LNK-0020 (checked on 2026-11-29 with the bench's effector485 of 2026-10-31, API 1.0); mindlink sends no POLL.
+
+The frame, its version and the hello are unchanged.
+
 **Version 2, of 2026-10-26** (800-LNK-0026): a frame with the slave's address, so several slaves share one RS-485 line (section 3a). Only the frame's header changes; the channels, requests and answers are version 1's. A line with one slave still uses version 1 frames.
 
 MIND Link connects a development machine to a machine under test over any byte stream (task [800](../../issues/800-mind-link.md)):
@@ -137,7 +143,11 @@ The slave refuses any other name with DENIED. Before the additions of 2026-10-20
 - Answer: `version u8`, `role u8 = 1` (slave), `max_payload u16`, then the slave's name (optional).
 - `max_payload` is 64 to 1024; a slave takes a smaller one as 64. Each end then sends payloads no larger than the smaller `max_payload`. A master may announce less than it can take, for a line that loses bytes or a converter with a small buffer.
 
-**POLL (2).** Empty request, empty answer: the line is alive.
+**POLL (2).** The line is alive.
+- Request: empty.
+- Answer: empty, or since the additions of 2026-11-29 `uptime_ms u64`, the milliseconds since the slave's machine started. A master takes the first 8 bytes, and leaves any after them to a later addition.
+- An uptime lower than the last one the same slave gave means its machine restarted.
+- MIND Core's `link` gives the kernel's clock. `mindlink serve` gives its host's: Linux's `/proc/uptime`, Windows' tick count.
 
 **REBOOT (3)** (800-LNK-0012). Empty request, empty answer. The slave's machine restarts once the answer is out.
 - MIND Core's `link` does so through the lifecycle client `init` grants it, and refuses DENIED without it. It asks no word of `link.conf` (801-LNK-0044); `init` grants the client only with `dev` there (800-KRN-0139).

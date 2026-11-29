@@ -169,7 +169,10 @@ JSON over HTTP, as Effector's:
   - no POLL goes while the line has printed within the last 3 s;
   - a request is not sent again once text came where its answer was due: the exchange ends there, and the machine is taken as gone, `the line printed outside frames where an answer was due …; nothing more was sent`. Before, a POLL was tried up to 8 times, some 25 s at 115200, through a board's firmware, and the new `link` answered one of the tries;
   - no frame goes once the line has been typed on, checked again as each frame goes, so a hello already on its way when the first key is taken stays back.
-- **What is not noticed:** a restart that prints nothing on the line and answers again within a request's tries, as a machine on RS-485 may. POLL's answer is empty: it carries no uptime that a restart would lower. That needs an addition to the protocol (100004-LNK-0052's progress).
+- **A restart that prints nothing** is told by POLL's answer, which carries the other end's uptime since the protocol's additions of 2026-11-29 (100004-LNK-0052):
+  - one lower than the last POLL's since the machine's hello takes the machine as gone, as text does: `the other end restarted: its uptime went back from <a> ms to <b> ms`. A hello follows once the line is quiet;
+  - it is looked at with each POLL, so between operations, after 2 s of quiet;
+  - a slave from before answers POLL empty. No restart is judged by that, and there a restart that prints nothing and answers again within a request's tries, as a machine on RS-485 may, is still not noticed.
 - **While a machine answers** (`link`), input to `line` and a break are refused, 409 `link_mode`, "the link's frames share this line": a frame and typed bytes must not mix. A machine's own console still takes input through channel 1. Typed bytes still waiting when a machine starts to answer are dropped, and the daemon's log says so.
 
 **Cancel** stops a put or a get between frames. It stops a running program with STOP, where the other end can: MIND Core's `link` does, through the loader (800-KRN-0138). Where it cannot, the cancel is recorded as `cancel_error` and the program goes on.
@@ -271,6 +274,7 @@ Open the daemon's address, `http://127.0.0.1:8485/`, in a browser on the same ma
   - silent until the next frame, a POLL, then the SPL's line while its answer is due: the line shown within 1 s, long before the try ends, and the POLL not sent again;
   - `stop` typed at the countdown: the prompt, then `boot`; the board got only those bytes.
 - bytes the port gives at once when it opens, on a TCP line whose other end sends 860 bytes as it accepts: dropped, said once in the log, and the first hello 3 s after.
+- a restart told by the uptime (100004-LNK-0052): the stand-in board restarts with no line and answers at once. With POLL's uptime the daemon says `its uptime went back` once and finds boot 2; with POLL's answer empty, as from a slave from before, it judges nothing and the machine stays online as boot 1.
 
   Unit tests in `console.rs` pace the typed bytes, share the input's numbers, tell when the line last printed outside frames, and tell a console's text from a damaged frame and noise.
 

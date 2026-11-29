@@ -83,7 +83,7 @@ fn take(q: &mut VecDeque<u8>, out: &mut [u8]) -> usize {
 #[derive(Default)]
 struct Disk { files: BTreeMap<String, Vec<u8>>, dirs: BTreeSet<String>, open: Option<(String, Vec<u8>)>, reading: Vec<u8>, writes: u32, log: Vec<u8>,
               console: Vec<u8>, runs: Vec<Run>, starts: u32, reboots: u32, commands: u32, replaced: Vec<(String, String)>, inputs: Vec<u64>,
-              commit_stall: u64, stalled: u64 }
+              commit_stall: u64, stalled: u64, uptime: Option<u64> }
 
 /// A program of the simulated end: `echo.elf` prints its arguments and ends; `loop.elf` prints a line a poll until stopped.
 /// A shell command (COMMAND) ends at once: its line echoed with exit 0, or `refused` with exit 1 for `netpolicy add`.
@@ -234,6 +234,7 @@ impl Files for Disk {
     fn reboot(&mut self) -> Result<(), u8> { self.reboots += 1; Ok(()) }
     /// As MIND Core's `link` with the input capability: each word posted once, in order.
     fn input(&mut self, words: &[u64]) -> Result<u32, u8> { self.inputs.extend_from_slice(words); Ok(words.len() as u32) }
+    fn uptime_ms(&mut self) -> Option<u64> { self.uptime }
     /// As MIND Core's init: `logd` is never replaced, a file must exist; each replace is kept, a repeat too.
     fn replace(&mut self, unit: &str, path: &str) -> Result<(), u8> {
         if unit == "logd" { return Err(code::DENIED); }
@@ -597,6 +598,25 @@ fn input_bounds_and_an_end_without_input() {
     let mut service = FileService::new(NoInput);
     let mut reply = [0u8; MAX_PAYLOAD];
     assert_eq!(service.handle(channel::INPUT, kind::INPUT, &[0; 8], &mut reply), Err(code::UNSUPPORTED));
+}
+
+// 100004-LNK-0052, the additions of 2026-11-29: POLL's answer carries the slave's uptime where it gives one, and is empty
+// from a slave from before, which the master takes as not told. A master from before, which reads POLL's answer into 16
+// bytes and leaves it (effector485 since 800-LNK-0020), takes the new answer as it took the empty one.
+#[test]
+fn poll_and_the_uptime() {
+    let (mut c, _) = pair(Faults::default(), 5, 0);
+    assert_eq!(c.poll(), Ok(None), "a slave from before answers empty");
+    c.master.line.service.files.uptime = Some(3_600_123);
+    assert_eq!(c.poll(), Ok(Some(3_600_123)));
+    let mut answer = [0u8; 16];
+    assert_eq!(c.master.call(channel::CONTROL, kind::POLL, &[], &mut answer), Ok(8));
+    assert_eq!(u64::from_le_bytes(answer[..8].try_into().unwrap()), 3_600_123);
+    let (mut c, _) = pair(Faults { lose_write: 30_000, repeat_write: 30_000, echo: true, ..Faults::default() }, 9, 0);
+    for t in [5u64, 1_000, 42] {
+        c.master.line.service.files.uptime = Some(t);
+        assert_eq!(c.poll(), Ok(Some(t)), "over a line that loses and repeats");
+    }
 }
 
 #[test]

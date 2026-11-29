@@ -694,6 +694,9 @@ impl Files for Store {
 
     fn input(&mut self, words: &[u64]) -> Result<u32, u8> { programs().input(words) }
 
+    /// POLL's answer: the kernel's milliseconds since the machine started, which a restart sets back (100004-LNK-0052).
+    fn uptime_ms(&mut self) -> Option<u64> { Some(mind::time::uptime_ms() as u64) }
+
     fn command(&mut self, line: &str) -> Result<u32, u8> { programs().command(line) }
 
     fn replace(&mut self, unit: &str, path: &str) -> Result<(), u8> {
