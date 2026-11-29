@@ -705,7 +705,9 @@ fn no_hello_while_the_line_prints() {
 }
 
 /// A stand-in board for 100004-LNK-0052 on a pseudo-terminal, its console UART the link's line. Its `link` answers HELLO,
-/// naming its boot, POLL and REBOOT. A restart, asked or its own, prints a firmware's lines with their pauses: the
+/// naming its boot, POLL, with its uptime or empty as a slave from before the additions of 2026-11-29, and REBOOT; it
+/// refuses MKDIR with READ_ONLY. A
+/// quick restart prints nothing and answers again at once; another restart, asked or its own, prints a firmware's lines with their pauses: the
 /// kernel's, the SPL's, U-Boot's countdown, which `stop` typed in it stops at a prompt that takes `boot`, and the loader's
 /// window; then it answers again. Each byte it gets is kept with its time and the stage it came in.
 #[cfg(target_os = "linux")]
@@ -720,18 +722,22 @@ mod standin {
 
     extern "C" { fn fcntl(fd: i32, cmd: i32, ...) -> i32; }
 
-    /// A restart asked by REBOOT, one of its own that its kernel's lines begin, or one silent until the next frame.
+    /// A restart asked by REBOOT, one of its own that its kernel's lines begin, one silent until the next frame, or one
+    /// that prints nothing and answers at once.
     #[derive(Clone, Copy, PartialEq)]
-    pub enum Restart { Asked, Own, Silent }
+    pub enum Restart { Asked, Own, Silent, Quick }
 
-    /// Each byte got with its time and stage, each text printed with its time, the boots, and the restart to make.
+    /// Each byte got with its time and stage, each text printed with its time, the boots, the restart to make, the POLLs
+    /// answered, and whether POLL gives the uptime.
     #[derive(Default)]
-    pub struct Log { got: Vec<(u8, Instant, &'static str)>, said: Vec<(Instant, String)>, boots: u32, restart: Option<Restart>, stage: &'static str }
+    pub struct Log { got: Vec<(u8, Instant, &'static str)>, said: Vec<(Instant, String)>, boots: u32, restart: Option<Restart>, stage: &'static str,
+                     polls: u32, uptime: bool }
 
     pub struct Board { pub path: String, _held: File, log: Arc<Mutex<Log>> }
 
     impl Board {
         pub fn restart(&self, how: Restart) { self.log.lock().unwrap().restart = Some(how); }
+        pub fn polls(&self) -> u32 { self.log.lock().unwrap().polls }
         /// When it last printed a text holding `text`.
         pub fn said(&self, text: &str) -> Option<Instant> { self.log.lock().unwrap().said.iter().rev().find(|(_, t)| t.contains(text)).map(|&(at, _)| at) }
         /// The bytes it got since `from`, but in `link` and in a reset's first moment, when nothing listens.
@@ -784,8 +790,9 @@ mod standin {
         }
     }
 
-    /// The board's `link`: HELLO with the boot's number, POLL, and REBOOT, which restarts it once its answer is out.
-    struct Link { log: Arc<Mutex<Log>>, boot: u32 }
+    /// The board's `link`: HELLO with the boot's number, POLL with the ms since the boot began, and REBOOT, which restarts
+    /// it once its answer is out.
+    struct Link { log: Arc<Mutex<Log>>, boot: u32, at: Instant }
 
     impl Service for Link {
         fn handle(&mut self, ch: u8, k: u8, _: &[u8], reply: &mut [u8]) -> Result<usize, u8> {
@@ -796,30 +803,38 @@ mod standin {
                     reply[4..4 + name.len()].copy_from_slice(name.as_bytes());
                     Ok(4 + name.len())
                 }
-                (channel::CONTROL, kind::POLL) => Ok(0),
+                (channel::CONTROL, kind::POLL) => {
+                    let mut log = self.log.lock().unwrap();
+                    log.polls += 1;
+                    if !log.uptime { return Ok(0); }
+                    reply[..8].copy_from_slice(&(self.at.elapsed().as_millis() as u64).to_le_bytes());
+                    Ok(8)
+                }
                 (channel::CONTROL, kind::REBOOT) => { self.log.lock().unwrap().restart = Some(Restart::Asked); Ok(0) }
+                // Its card is read-only, as the boards' are (100004-LNK-0053).
+                (channel::FILES, kind::MKDIR) => Err(code::READ_ONLY),
                 _ => Err(code::UNSUPPORTED),
             }
         }
     }
 
-    pub fn board() -> Board {
+    pub fn board(uptime: bool) -> Board {
         let (master, path, held) = super::uboot::pty();
         // F_SETFL O_NONBLOCK: a read gives what is there.
         unsafe { fcntl(master.as_raw_fd(), 4, fcntl(master.as_raw_fd(), 3) | 0o4000) };
-        let log = Arc::new(Mutex::new(Log { stage: "link", ..Default::default() }));
+        let log = Arc::new(Mutex::new(Log { stage: "link", uptime, ..Default::default() }));
         let mut pty = Pty { file: master, start: Instant::now(), log: log.clone() };
         let shared = log.clone();
         std::thread::spawn(move || loop {
             let boot = { let mut l = shared.lock().unwrap(); l.boots += 1; l.stage = "link"; l.boots };
             let mut slave = Slave::new(pty);
-            let mut service = Link { log: shared.clone(), boot };
+            let mut service = Link { log: shared.clone(), boot, at: Instant::now() };
             let how = loop {
                 if slave.serve(&mut service, 20).is_err() { return; }
                 if let Some(how) = shared.lock().unwrap().restart.take() { break how; }
             };
             pty = slave.line;
-            firmware(&mut pty, how);
+            if how != Restart::Quick { firmware(&mut pty, how); }
         });
         Board { path, _held: held, log }
     }
@@ -901,7 +916,7 @@ fn a_board_that_restarts() {
     let d = std::env::temp_dir().join(format!("effector485-restart-{}", std::process::id()));
     std::fs::remove_dir_all(&d).ok();
     std::fs::create_dir_all(d.join("state")).unwrap();
-    let board = standin::board();
+    let board = standin::board(true);
     // A try waits 3 s, so a line printed while an answer is due is seen to be shown before the try ends.
     let (_daemon, first) = start(EFFECTOR, &["daemon", &board.path, "--timeout", "3000", "--listen", "127.0.0.1:0", "--state", d.join("state").to_str().unwrap()]);
     let at = first.split_whitespace().nth(3).unwrap().trim_end_matches(',').to_string();
@@ -962,6 +977,76 @@ fn a_board_that_restarts() {
     assert!(console_seen(&at, from, "INIT STARTED", 10).is_some());
     let typed: Vec<u8> = board.heard(answered).iter().map(|&(b, _)| b).collect();
     assert_eq!(typed, b"stopboot\r", "{:?}", String::from_utf8_lossy(&typed));
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// A daemon whose log goes to `log`; its address.
+fn logged_daemon(line: &str, state: &Path, log: &Path) -> (Kill, String) {
+    let mut child = Command::new(EFFECTOR).args(["daemon", line, "--listen", "127.0.0.1:0", "--state", state.to_str().unwrap()])
+        .stdout(Stdio::piped()).stderr(std::fs::File::create(log).unwrap()).spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    (Kill(child), first.split_whitespace().nth(3).unwrap().trim_end_matches(',').to_string())
+}
+
+// 100004-LNK-0052, the additions of 2026-11-29: a restart that prints nothing and answers at once, as a machine on RS-485
+// may, is told by the uptime POLL gives. Lower than the last, the machine is taken as gone and said hello to again. A
+// slave from before answers POLL empty: no restart is judged by it, and the machine stays online.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restart_told_by_the_uptime() {
+    use std::time::{Duration, Instant};
+    let d = std::env::temp_dir().join(format!("effector485-uptime-{}", std::process::id()));
+    std::fs::remove_dir_all(&d).ok();
+    for sub in ["new", "old"] { std::fs::create_dir_all(d.join(sub)).unwrap(); }
+    let polls = |board: &standin::Board, n: u32| {
+        let end = Instant::now() + Duration::from_secs(15);
+        while board.polls() < n && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
+        assert!(board.polls() >= n, "{} POLLs", board.polls());
+    };
+
+    let board = standin::board(true);
+    let (_daemon, at) = logged_daemon(&board.path, &d.join("new"), &d.join("new.log"));
+    assert!(endpoints_until(&at, "boot 1, protocol 1", 10).0);
+    polls(&board, 2);
+    board.restart(standin::Restart::Quick);
+    assert!(endpoints_until(&at, "boot 2, protocol 1", 10).0, "not found again after its restart");
+    let said = std::fs::read_to_string(d.join("new.log")).unwrap();
+    assert!(said.contains("the other end restarted: its uptime went back from ") && said.matches("boot 2").count() == 1, "{said}");
+    // The next POLLs, from the new boot's clock, are no restart.
+    let seen = board.polls();
+    polls(&board, seen + 2);
+    assert_eq!(std::fs::read_to_string(d.join("new.log")).unwrap().matches("uptime went back").count(), 1);
+
+    let old = standin::board(false);
+    let (_daemon2, at2) = logged_daemon(&old.path, &d.join("old"), &d.join("old.log"));
+    assert!(endpoints_until(&at2, "boot 1, protocol 1", 10).0);
+    polls(&old, 2);
+    old.restart(standin::Restart::Quick);
+    let seen = old.polls();
+    polls(&old, seen + 2);
+    let (on, _, ep) = endpoints_until(&at2, "\"online\":true", 1);
+    assert!(on && ep.contains("boot 1, protocol 1"), "{ep}");
+    assert!(!std::fs::read_to_string(d.join("old.log")).unwrap().contains("restarted"));
+    std::fs::remove_dir_all(&d).ok();
+}
+
+// 100004-LNK-0053, the additions of 2026-11-29: a change refused READ_ONLY is said in words by mindlink and by effector485.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_only_volume_in_words() {
+    let d = std::env::temp_dir().join(format!("effector485-readonly-{}", std::process::id()));
+    std::fs::remove_dir_all(&d).ok();
+    std::fs::create_dir_all(d.join("state")).unwrap();
+    let board = standin::board(true);
+    let out = Command::new(MINDLINK).args(["--tries", "2", &board.path, "mkdir", "x"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("the other end's volume is read-only (code 10)"), "{said}");
+    let (_daemon, at) = daemon(&board.path, &d.join("state"));
+    assert!(endpoints_until(&at, "boot 1, protocol 1", 10).0);
+    let (code, out) = e485(&at, &["submit", "mkdir", "name=x", "--key", "ro-1", "--reason", "test: a read-only volume", "--wait"]);
+    assert!(code == 1 && out.contains("refused: the other end's volume is read-only (code 10)"), "{out}");
+    assert!(endpoints_until(&at, "\"online\":true", 1).0, "a refusal is no lost line");
     std::fs::remove_dir_all(&d).ok();
 }
 

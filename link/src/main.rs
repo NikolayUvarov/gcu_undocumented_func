@@ -63,7 +63,7 @@ impl Line for Port {
 }
 
 const _: () = assert!(refusal::NOT_FOUND == code::NOT_FOUND && refusal::DENIED == code::DENIED && refusal::IO == code::IO
-                      && refusal::NOT_EMPTY == code::NOT_EMPTY && refusal::EXISTS == code::EXISTS);
+                      && refusal::NOT_EMPTY == code::NOT_EMPTY && refusal::EXISTS == code::EXISTS && refusal::READ_ONLY == code::READ_ONLY);
 const _: () = assert!(refusal::PUT_OPEN == kind::PUT_OPEN && refusal::PUT_DATA == kind::PUT_DATA && refusal::PUT_CLOSE == kind::PUT_CLOSE
                       && refusal::DELETE == kind::DELETE && refusal::MKDIR == kind::MKDIR && refusal::MOVE == kind::MOVE && refusal::RMDIR == kind::RMDIR);
 
@@ -693,6 +693,9 @@ impl Files for Store {
     fn reboot(&mut self) -> Result<(), u8> { programs().reboot() }
 
     fn input(&mut self, words: &[u64]) -> Result<u32, u8> { programs().input(words) }
+
+    /// POLL's answer: the kernel's milliseconds since the machine started, which a restart sets back (100004-LNK-0052).
+    fn uptime_ms(&mut self) -> Option<u64> { Some(mind::time::uptime_ms() as u64) }
 
     fn command(&mut self, line: &str) -> Result<u32, u8> { programs().command(line) }
 

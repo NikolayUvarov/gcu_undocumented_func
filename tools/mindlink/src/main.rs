@@ -81,6 +81,7 @@ fn refusal(c: u8) -> &'static str {
         code::UNSUPPORTED => "the other end does not serve this",
         code::NOT_EMPTY => "the directory is not empty (rmdir -r removes it whole)",
         code::EXISTS => "something of that name is there already (mv --force replaces a file)",
+        code::READ_ONLY => "the other end's volume is read-only",
         _ => "refused",
     }
 }

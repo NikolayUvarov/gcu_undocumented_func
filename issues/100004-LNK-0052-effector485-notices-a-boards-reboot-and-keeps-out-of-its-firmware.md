@@ -24,7 +24,7 @@ On 2026-11-29 MOB ran effector485 from `main` 58a6d0355 (API 1.2) on both Orange
 
 ## Acceptance criteria
 
-- [ ] Host case: a restart seen by the uptime and by console text, the polls held back while text comes, the console readable at once, stale bytes dropped at open. *All but the uptime, below.*
+- [x] Host case: a restart seen by the uptime and by console text, the polls held back while text comes, the console readable at once, stale bytes dropped at open.
 - [x] On the H5 and the H618 (MC-12.1), with the default tries:
   - a reboot on command is noticed;
   - U-Boot's countdown runs out untouched, and the board boots MIND by itself;
@@ -32,7 +32,7 @@ On 2026-11-29 MOB ran effector485 from `main` 58a6d0355 (API 1.2) on both Orange
 
 ## Progress (2026-11-29)
 
-**Plan steps 2 to 5 made** on `claude/100004-LNK-0052-effector485-through-firmware`, and the text half of step 1. The uptime half is not, since it needs the protocol (below).
+**Plan steps 2 to 5 made** on `claude/100004-LNK-0052-effector485-through-firmware`, and the text half of step 1. The uptime half came later the same day, below.
 
 **What changed in effector485** (`tools/mindlink/src/bin/effector485/`):
 - **Text, not noise** (`console.rs`): a run of bytes that is no frame counts as printing when it holds two characters or line ends, and does not begin as a frame does (its version after COBS's first byte). A damaged frame, or a byte of noise on RS-485, still costs a try again, as before, and holds nothing back.
@@ -99,10 +99,49 @@ On 2026-11-29 MOB ran effector485 from `main` 58a6d0355 (API 1.2) on both Orange
 - **Kept** in this session's scratchpad on LEG9 (`bench/`): the watches, each operation's output, the daemons' logs, and the binary.
 
 **Not done, or not shown** (MC-12.3):
-- **The uptime half of step 1.** POLL's answer is empty (protocol, section 5), so a restart that prints nothing and answers within the tries, as on RS-485, is still not noticed. It needs the protocol to change: POLL's answer carrying the slave's uptime, in `linkproto`, `link` and `mindlink serve`, a new edition of the protocol in both languages, and an explicit transition (AGENTS.md, section 1). Not done; for the owner to decide. The host criterion stays open for it.
 - **Stale bytes on a board.** The H5 was rebooted with no port open (`mindlink reboot`, then 35 s), and the daemon then opened to an empty line: Windows' driver kept nothing this time. The drop is shown on the host alone.
 - **A restart not on command, on a board.** The shell's `reboot` from the link is asked on a screen the boards lack, and a reset needs the maintainer's hands. The host case shows it.
 - **Found on the H618, not this task's:** before its first reboot here, after about 52 min of uptime, its `link` answered hellos later than a 562 ms try, and `mindlink sh time` took 12 s (2.08 s through the daemon). After the reboot it answered at once, `shell line=time` in 0.58 s. Not looked into: for `MOB` or `KRN`.
+
+## Progress (2026-11-29, later): the uptime
+
+**The maintainer's decision** (2026-11-29, «это пока сделай», through the owner's session): make the protocol part left open above as an addition within versions 1 and 2, following the protocol's own additions of 2026-10-20 and 2026-10-30, so that old masters with new slaves and new masters with old slaves both keep working.
+
+**First, whether an old master takes a POLL answer that is not empty:**
+- **By the code:** every effector485 since 800-LNK-0020 (077eaac09) reads POLL's answer into 16 bytes and leaves it, and `Master::call` takes any answer that fits. mindlink sends no POLL. Nothing else in the repository is a master.
+- **By runs, on LEG9:** a stand-in slave in Python (this session's `bench/newslave.py`) answers POLL with 8 bytes of uptime and refuses each change with code 10 (100004-LNK-0053). Against it:
+  - the bench's `effector485.exe` of 2026-10-31 (API 1.0, SHA-256 `b25cdc3fec800d71…`), as a daemon on a TCP loopback: online through 8 POLLs, `hello` completed, `mkdir` failed `refused: refused (code 10)`, still online after;
+  - `main` 358aa4ee7's effector485, built from an archive of it: the same, through 6 POLLs;
+  - the bench's `mindlink.exe` of 2026-10-31 and `main`'s mindlink: `hello` and `ls` answered, `mkdir` and `rm` `refused (code 10)`, and the next `hello` answered.
+
+  So POLL was extended, with no new request.
+
+**What changed:**
+- **The protocol** ([protocol.md](../docs/link/protocol.md) and its Russian version): the additions of 2026-11-29. POLL's answer may be `uptime_ms u64`, the milliseconds since the slave's machine started. A master takes an empty answer as not told, and the first 8 bytes of a longer one; an uptime lower than the last one the same slave gave means it restarted. The frame, its version and the hello are unchanged.
+- **`linkproto`:** `Client::poll` gives the uptime or None, and `Files::uptime_ms`, None by default, fills `FileService`'s POLL answer.
+- **`link`** gives the kernel's clock, `mind::time::uptime_ms`. **`mindlink serve`** gives its host's: Linux's `/proc/uptime`, Windows' `GetTickCount64`.
+- **effector485:** a POLL whose uptime is lower than the last since the machine's hello takes the machine as gone, as text does, with `the other end restarted: its uptime went back from <a> ms to <b> ms`. It says hello again once the line is quiet. An empty answer judges nothing.
+- [effector485.md](../docs/link/effector485.md) and [mindlink.md](../docs/link/mindlink.md), with their Russian versions, say so.
+
+**Tested** (LEG9's WSL2):
+- **`linkproto`'s `poll_and_the_uptime`:**
+  - a slave with no uptime answers empty, and `poll` gives None;
+  - one with an uptime gives it;
+  - a master from before, a POLL read into 16 bytes, gets 8;
+  - the same over a line that loses and repeats writes.
+- **effector485's `a_restart_told_by_the_uptime`:**
+  - the stand-in board restarts with no line and answers at once: the daemon says `its uptime went back` once and finds boot 2, and the later POLLs from the new clock are no restart;
+  - with POLL's answer empty, as from a slave from before, the same restart is not judged, and the machine stays online as boot 1.
+- **mindlink's `serve_gives_its_uptime_in_poll`:** within 5 s of `/proc/uptime`, and not going back.
+- **`cargo test` in `linkproto` and `tools/mindlink`:** all pass.
+- **With both additions** (100004-LNK-0053's READ_ONLY too): `./02_build.sh`, then all of `scripts/host_tests.sh` with `MIND_SSHD`, passed; so did the x86 QEMU suite `link`, whose `link` now answers POLL with its uptime.
+- **The boards with the new master,** whose cards hold the `link` from before (SHA-256 `3022afc4a9b555f3…`, the default tries):
+  - each answered about 20 POLLs empty, and no restart was judged;
+  - a `reboot` on each, the two at once: offline at its answer (+2.31 s on the H5, +2.26 s on the H618), nothing sent until the hello after the boot, and online again at +17.61 s and +13.13 s. This is a new master with old slaves.
+
+**Not shown** (MC-12.3):
+- **A board's restart told by its uptime:** it waits for a card with this `link`. On the read-only cards a new `link` cannot reach the boards, and writing a card is the maintainer's.
+- **The Ryzen, the MacBook and the DEXP:** they run the `link` from before and answer POLL empty, and the bench's effector485 there is the one from before. Both pairings were checked against stand-ins and the boards here, not on those machines.
 
 ## Related
 
