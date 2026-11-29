@@ -962,7 +962,7 @@ def big_memory_check(vm):
     log = vm.program_logs(holders[0], "BIG HELD", tries=2400)
     require(log, "[MEMTEST] BIG: OUT OF MEMORY AFTER ")
     most, rest = int(re.search(r"BIG HELD (\d+) MiB", log)[1]), 0
-    for _ in range(4):
+    for _ in range(8):
         output = vm.command("run memtest fill &")
         started = re.search(r"STARTED PID=(\d+)", output)
         if not started:
@@ -971,7 +971,9 @@ def big_memory_check(vm):
         holders.append(int(started[1]))
         filled = int(re.search(r"FILLED (\d+) KiB", vm.program_logs(holders[-1], "FILLED"))[1])
         rest += filled
-        if filled < 1024 * 1024:  # below its 64 blocks of 16 MiB: it ran out
+        # Below its 64 blocks of 16 MiB it ran out of memory, or of its 64 blocks with smaller ones among them (which
+        # the pool's size decides: 100004-KRN-0301 made it larger); only the first ends the fill.
+        if filled < 1024 * 1024 and frames_free(vm) < RECOVERY_RESERVE + 1024 * 1024:
             break
     left = frames_free(vm)
     assert RECOVERY_RESERVE - 1024 * 1024 <= left < RECOVERY_RESERVE + 1024 * 1024, (left, RECOVERY_RESERVE)
