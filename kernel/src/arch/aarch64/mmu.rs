@@ -14,6 +14,7 @@ const PAGE_DESC: u64 = 3; // a level-3 page
 const BLOCK: u64 = 1; // a level-1 or level-2 block
 const ATTR_DEVICE: u64 = 0 << 2; // MAIR attribute 0: Device-nGnRnE
 const ATTR_NORMAL: u64 = 1 << 2; // MAIR attribute 1: Normal, write-back
+const ATTR_UNCACHED: u64 = 2 << 2; // MAIR attribute 2: Normal, non-cacheable
 const ATTR_MASK: u64 = 7 << 2;
 const AP_EL0: u64 = 1 << 6; // EL0 may access
 const AP_RO: u64 = 1 << 7; // read-only at both levels
@@ -41,6 +42,8 @@ pub fn leaf(physical: u64, writable: bool, executable: bool, device: bool) -> u6
 }
 /// A user page of a framebuffer: as other memory here (the x86 kernel makes it write-combining, 000-KRN-0081).
 pub fn write_combining(entry: u64) -> u64 { entry }
+/// A user page of a DMA region where DMA is not coherent: Normal memory, not cached (100004-KRN-0304).
+pub fn dma_uncached(entry: u64) -> u64 { entry & !ATTR_MASK | ATTR_UNCACHED }
 pub fn user_table(entry: u64) -> bool { entry & 3 == TABLE }
 pub fn user_readable(entry: u64) -> bool { entry & 3 == PAGE_DESC && entry & AP_EL0 != 0 }
 pub fn user_writable(entry: u64) -> bool { user_readable(entry) && entry & AP_RO == 0 }

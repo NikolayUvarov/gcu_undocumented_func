@@ -5,6 +5,7 @@ pub fn nodes() { unsafe { crate::platform_nodes::build(|table| { table.add(b"arm
 pub fn kernel_owns(_start: u64, _end: u64) -> bool { false }
 pub fn node_line(line: u32) -> bool { (line as usize) < super::context::MSI_FIRST }
 /// No console node to lend: the console is the kernel's channel.
+pub fn dma_coherent() -> bool { true }
 pub fn console() -> usize { 0 }
 pub fn console_line() -> Option<usize> { Some(super::serial::LINE) }
 pub fn irq(_line: usize) -> bool { false }
