@@ -11588,6 +11588,73 @@ def ehci_suite(args):
           f"reads back as on the host ({len(files)} files); a full-speed keyboard goes to the UHCI companion and stays there", flush=True)
 
 
+def ohci_suite(args):
+    """100004-DRV-0067, the OHCI each Allwinner board's EHCI has as its companion: on QEMU's pci-ohci on its own, a
+    full-speed keyboard types and takes its lights, and a full-speed stick (a model disk from scripts/fat32.py) is mounted
+    by vfs_server as models: from USB and its files read back with the host's SHA-256 (many bulk transfers, the toggles
+    carried by the ED); then pci-ohci as ich9-usb-ehci1's companion (masterbus), where EHCI hands a full-speed keyboard to it
+    by its port's owner bit, as on the boards, and the keyboard types there. On x86 (pc) and on aarch64 (virt), the
+    controllers on PCI; it needs init's grant of a PCI OHCI in mind::usb::OHCI's slots, which KRN is asked for (not in a
+    CI group until then). QEMU's devices, not a board's (MC-12.1)."""
+    import copy
+    import hashlib
+    pc = copy.copy(args)
+    if args.arch == "x86_64":
+        pc.machine = "pc,i8042=off"
+
+    def types(vm, name):
+        vm.send("run keys\n"); vm.expect("[KEYS] READY"); time.sleep(.3)
+        start = len(vm.log)
+        for key in ("a", "b", "c"):
+            vm.hmp(f"sendkey {key}"); time.sleep(.3)
+        time.sleep(1); vm.collect()
+        got = re.findall(r"\[KEYS\] code=Char mods=- char=([abc])", vm.log[start:])
+        assert got == ["a", "b", "c"], (name, vm.log[start:])
+        vm.send_bytes(b"\x1b"); vm.expect("EXITED. SHELL RESUMED.")
+
+    with tempfile.TemporaryDirectory(prefix="mind-ohci-") as temp:
+        temp = Path(temp)
+        tree, image = temp / "stick", temp / "stick.img"
+        files = {"MANIFEST.json": b'{"models": []}\n', "ohci/blocks.bin": bytes(range(256)) * (3 << 10) + b"tail"}
+        for path, data in files.items():
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_bytes(data)
+        subprocess.run([sys.executable, str(ROOT / "scripts/fat32.py"), str(image), str(tree)], check=True, capture_output=True)
+        alone = ["-device", "pci-ohci,id=ohci", "-device", "usb-kbd,bus=ohci.0,port=1",
+                 "-drive", f"if=none,id=stick,format=raw,readonly=on,file={image}", "-device", "usb-storage,bus=ohci.0,port=2,drive=stick"]
+        vm = VM(pc, IMAGE, extra=alone, virtio_input=False)
+        try:
+            host = vm.service_logs("usb_host", "ADDRESS 2 (FULL SPEED)")
+            assert re.search(r"\[USB\] OHCI 0: [0-9A-F]{4}:[0-9A-F]{4}, REGISTERS AT", host), host
+            require(host, "[USB] OHCI 0: REVISION 10, 3 PORTS")
+            assert re.search(r"\[USB\] OHCI 0 0627:0001 ADDRESS \d \(FULL SPEED\), 1 INTERFACES", host), host
+            assert re.search(r"\[USB\] OHCI 0 46F4:0001 ADDRESS \d \(FULL SPEED\), 1 INTERFACES", host), host
+            types(vm, "on pci-ohci")
+            require(vm.service_logs("usb_hid", "LOCK LIGHTS"), "[USB_HID] 0627:0001 LOCK LIGHTS: NUM OFF, CAPS OFF, SCROLL OFF (REPORT 00)")
+            require(vm.service_logs("vfs_server", "AS MODELS:"), "[VFS] MOUNTED FAT32 FROM USB AS MODELS: (256 MB, READ-ONLY)")
+            command = "sha256 " + " ".join(f"models:{path}" for path in files)
+            vm.send(command + "\n")
+            hashes = vm.expect("MIND> ", timeout=180, after=to_ordinal(to_real(command)) + "\n")
+            for path, data in files.items():
+                require(hashes, f"{hashlib.sha256(data).hexdigest()}  models:{path}")
+        finally:
+            vm.close()
+    # QEMU's usb-ehci takes no companions; ich9-usb-ehci1 does, here one OHCI of all six ports.
+    companion = ["-device", "ich9-usb-ehci1,id=ehci", "-device", "pci-ohci,id=ohci,masterbus=ehci.0,firstport=0,num-ports=6",
+                 "-device", "usb-kbd,bus=ehci.0,port=1,usb_version=1"]
+    vm = VM(pc, IMAGE, extra=companion, virtio_input=False)
+    try:
+        host = vm.service_logs("usb_host", "[USB] OHCI 0 0627:0001")
+        require(host, "[USB] EHCI 0: 1 COMPANION CONTROLLERS OF 6 PORTS EACH")
+        require(host, "[USB] EHCI 0 PORT 1: A FULL-SPEED DEVICE, HANDED TO THE COMPANION CONTROLLER")
+        require(host, "[USB] OHCI 0 PORT 1: CONNECTED")
+        types(vm, "handed to pci-ohci")
+    finally:
+        vm.close()
+    print("PASS: OHCI: on pci-ohci a full-speed keyboard types and takes its lights and a full-speed stick reads back as on the "
+          f"host ({len(files)} files); as ich9-usb-ehci1's companion, a full-speed keyboard EHCI hands over types there", flush=True)
+
+
 def hda_suite(args):
     """551-DRV-0010: Intel HD Audio in audio_gw. QEMU's intel-hda with a duplex codec (a line out and a line in): the
     gateway finds the paths, beep's tones reach the wav backend through the output stream, and listen records a second
@@ -21238,6 +21305,9 @@ def main():
         if suite == "ehci":
             ehci_suite(args)
             ehci_alone_check(args)
+            continue
+        if suite == "ohci":
+            ohci_suite(args)
             continue
         if suite == "iso":
             iso_suite(args)
