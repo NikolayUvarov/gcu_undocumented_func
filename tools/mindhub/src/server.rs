@@ -21,11 +21,13 @@ pub struct Options {
     pub clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// The release tree served under `/updates/` (100003-APP-0159), when one is given.
     pub updates: Option<Arc<crate::updates::Updates>>,
+    /// The releases linked to the tasks they carry (8.4), when a repository is given.
+    pub link: Option<Arc<crate::link::Link>>,
 }
 
 impl Options {
     pub fn new() -> Options {
-        Options { connections: 128, per_client: 16, timeout: Duration::from_secs(30), requests_per_connection: 1000, tls: None, clock: Arc::new(util::now_ms), updates: None }
+        Options { connections: 128, per_client: 16, timeout: Duration::from_secs(30), requests_per_connection: 1000, tls: None, clock: Arc::new(util::now_ms), updates: None, link: None }
     }
 }
 
@@ -59,6 +61,14 @@ pub fn serve(listener: TcpListener, shared: Arc<Mutex<Shared>>, options: Options
             if let Err(r) = s.commit(events) { eprintln!("MINDHUB: {}", r.detail); }
         });
     }
+    if let Some(link) = options.link.clone() {
+        // What the offered releases carry (8.4): at the start, then each minute.
+        let (shared, clock) = (shared.clone(), options.clock.clone());
+        std::thread::spawn(move || loop {
+            link_once(&link, &shared, clock());
+            std::thread::sleep(Duration::from_secs(60));
+        });
+    }
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let Ok(peer) = stream.peer_addr() else { continue };
@@ -82,6 +92,15 @@ pub fn serve(listener: TcpListener, shared: Arc<Mutex<Shared>>, options: Options
         });
     }
     Ok(())
+}
+
+/// One look at what the offered releases carry: the requests they deliver committed, each line logged and returned.
+pub fn link_once(link: &crate::link::Link, shared: &Mutex<Shared>, now: u64) -> Vec<String> {
+    let mut s = shared.lock().unwrap();
+    let (events, lines) = link.events(&s.hub, now);
+    if !events.is_empty() { if let Err(r) = s.commit(events) { eprintln!("MINDHUB: {}", r.detail); } }
+    for line in &lines { eprintln!("MINDHUB: {line}"); }
+    lines
 }
 
 fn connection(stream: TcpStream, ip: IpAddr, shared: &Mutex<Shared>, options: &Options) {

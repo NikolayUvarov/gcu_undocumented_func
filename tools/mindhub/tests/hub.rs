@@ -809,3 +809,107 @@ fn a_proposal_is_accepted_corrected_or_declined_by_its_user() {
     // A user and the admin propose nothing.
     assert_eq!(limit(w.post(user, r, message(MessageKind::Proposal, "mine"))), (403, "kind".into()));
 }
+
+// A checkout whose two commits close tasks in issues-done/, and a release tree whose stable channel offers releases 5
+// and 6 built from them; release 7 is past what stable offers, release 4 names no commit, release 3 a bad one.
+fn released(dir: &std::path::Path) -> (PathBuf, PathBuf, String, String) {
+    let (repo, tree) = (dir.join("repo"), dir.join("tree"));
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let put = |root: &std::path::Path, rel: &str, text: &str| { let p = root.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap(); };
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&["init", "-q"]);
+    put(&repo, "issues-done/100003-APP-0001-first.done", "done\n");
+    put(&repo, "issues-done/158-DRV-0082-two-cameras.done", "done\n");
+    put(&repo, "issues/551-APP-0161-listen.md", "open\n");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "a"]);
+    let a = git(&["rev-parse", "HEAD"]);
+    std::fs::remove_file(repo.join("issues/551-APP-0161-listen.md")).unwrap();
+    put(&repo, "issues-done/551-APP-0161-listen.done", "done\n");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "b"]);
+    let b = git(&["rev-parse", "HEAD"]);
+    put(&tree, "channels/stable", "{\"channel\":\"stable\",\"expires\":\"2027-01-01T00:00:00Z\",\"manifests\":{},\"minimum\":1,\"version\":202611250006}\ned25519 x y\n");
+    put(&tree, "channels/test", "{\"channel\":\"test\",\"version\":202611250007}\n");
+    put(&tree, "releases/202611250003/COMMIT", "not a commit\n");
+    put(&tree, "releases/202611250004/x86_64/MANIFEST", "no commit named\n");
+    put(&tree, "releases/202611250005/COMMIT", &format!("{a}\n"));
+    put(&tree, "releases/202611250006/COMMIT", &format!("{b}\n"));
+    put(&tree, "releases/202611250007/COMMIT", &format!("{b}\n"));
+    (repo, tree, a, b)
+}
+
+#[test]
+fn a_closed_issue_is_its_task_alone() {
+    let names: Vec<String> = ["551-APP-0161-listen.done", "158-DRV-0082-two-cameras.done", "000-APP-0080.done", "262-sound.done"].map(String::from).into();
+    for task in ["551-APP-0161", "158-DRV-0082", "000-APP-0080", "262"] { assert!(mindhub::link::closes(&names, task), "{task}"); }
+    // A main task is not closed by one of its tasks, nor a task by a longer number.
+    for task in ["551", "158", "551-APP-016", "000-APP-008", "26", "551-APP-01611"] { assert!(!mindhub::link::closes(&names, task), "{task}"); }
+}
+
+#[test]
+fn the_releases_a_channel_offers_and_the_tasks_their_commits_closed() {
+    let w = World::new();
+    let (repo, tree, a, b) = released(&w.dir);
+    let (offered, problems) = mindhub::link::offered(&tree, &["stable".to_string()]);
+    let got: Vec<(u64, &str, &str)> = offered.iter().map(|o| (o.version, o.channel.as_str(), o.commit.as_str())).collect();
+    assert_eq!(got, [(202611250005, "stable", a.as_str()), (202611250006, "stable", b.as_str())]);
+    assert_eq!(problems, ["RELEASE 202611250003: ITS COMMIT FILE IS NOT 40 HEX DIGITS AND A NEWLINE"]);
+    // A public test channel offers 7 too, as its own.
+    let (offered, _) = mindhub::link::offered(&tree, &["stable".to_string(), "test".to_string()]);
+    assert_eq!(offered.last().map(|o| (o.version, o.channel.as_str())), Some((202611250007, "test")));
+    let mut at_a = mindhub::link::done_at(&repo, &a).unwrap();
+    at_a.sort();
+    assert_eq!(at_a, ["100003-APP-0001-first.done", "158-DRV-0082-two-cameras.done"]);
+    assert_eq!(mindhub::link::done_at(&repo, &b).unwrap().len(), 3);
+    let missing = mindhub::link::done_at(&repo, &"0".repeat(40)).unwrap_err();
+    assert!(missing.contains("IS NOT IN THE REPOSITORY"), "{missing}");
+    let none = mindhub::link::offered(&tree, &["beta".to_string()]);
+    assert!(none.0.is_empty() && none.1[0].starts_with("CHANNELS/beta: "), "{none:?}");
+}
+
+#[test]
+fn a_release_delivers_the_landed_requests_whose_task_its_commit_closed() {
+    let mut w = World::new();
+    let (repo, tree, a, b) = released(&w.dir);
+    let link = mindhub::link::Link::new(tree, Vec::new(), repo).unwrap();
+    for n in 1..=4 { w.approved(n, &format!("10.0.0.{n}")); }
+    let task = |w: &mut World, n: u8, title: &str, task: &str, landed: bool| {
+        let r = w.file(n, title).unwrap();
+        w.mv(Actor::Admin("maintainer".into()), r, State::Accepted, Extra { track: Some("APP".into()), task: Some(task.into()), ..Extra::default() }).unwrap();
+        w.mv(Actor::Agent(pk(APP)), r, State::InProgress, Extra::default()).unwrap();
+        if landed { w.mv(Actor::Agent(pk(LANDER)), r, State::Landed, Extra::default()).unwrap(); }
+        r
+    };
+    // Nothing landed: nothing read, nothing said.
+    assert_eq!(link.events(&w.hub, w.now), (Vec::new(), Vec::new()));
+    let first = task(&mut w, 1, "First fault", "100003-APP-0001", true);
+    let listen = task(&mut w, 2, "Listen longer", "551-APP-0161", true);
+    let open = task(&mut w, 3, "Not closed yet", "551-APP-0200", true);
+    let working = task(&mut w, 4, "Still in progress", "100003-APP-0002", false);
+    // User 2's device runs release 6 already.
+    w.commit(w.hub.report_version(w.now, &id(2), "202611250006")).unwrap();
+    let (events, lines) = link.events(&w.hub, w.now);
+    w.commit(Ok(events)).unwrap();
+    assert_eq!(w.state(first), State::Delivered);
+    assert_eq!(w.hub.request(first).unwrap().release.as_deref(), Some("202611250005"), "the oldest release that carries it");
+    assert_eq!(w.state(listen), State::AwaitingCheck, "delivered by 6, which its user runs");
+    assert_eq!(w.hub.request(listen).unwrap().release.as_deref(), Some("202611250006"));
+    assert_eq!((w.state(open), w.state(working)), (State::Landed, State::InProgress));
+    assert_eq!(lines, [
+        "RELEASE 202611250003: ITS COMMIT FILE IS NOT 40 HEX DIGITS AND A NEWLINE".to_string(),
+        format!("RELEASE 202611250005 ON stable CARRIES #{first}: DELIVERED (its commit {})", &a[..12]),
+        format!("RELEASE 202611250006 ON stable CARRIES #{listen}: DELIVERED (its commit {})", &b[..12]),
+    ]);
+    let reason = &w.hub.request(listen).unwrap().changes.iter().find(|c| c.to == State::Delivered).unwrap().reason;
+    assert_eq!(reason, "release 202611250006 on stable carries 551-APP-0161, closed at its build commit");
+    // Again: nothing more moves, and what was said once is not said again.
+    assert_eq!(link.events(&w.hub, w.now), (Vec::new(), Vec::new()));
+    // The replayed journal holds the same.
+    let again = w.replayed();
+    assert_eq!((again.request(first).unwrap().state, again.request(listen).unwrap().state), (State::Delivered, State::AwaitingCheck));
+}

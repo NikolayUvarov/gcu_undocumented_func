@@ -59,4 +59,4 @@
 
 ## Related
 
-[100003-APP-0151](100003-APP-0151-improve-on-mind-core.md) (`improve` on MIND Core), [docs/hub/improve.md](../docs/hub/improve.md), [211-APP-0070](211-APP-0070-the-battery-in-wm-and-the-shell.md) (the battery's item it stands beside), [750-APP-0110](750-APP-0110-wm-offers-its-top-bar-for-the-marks.md) (marks of other programs in `wm`'s top bar).
+[100003-APP-0151](../issues-done/100003-APP-0151-improve-on-mind-core.done) (`improve` on MIND Core), [docs/hub/improve.md](../docs/hub/improve.md), [211-APP-0070](211-APP-0070-the-battery-in-wm-and-the-shell.md) (the battery's item it stands beside), [750-APP-0110](750-APP-0110-wm-offers-its-top-bar-for-the-marks.md) (marks of other programs in `wm`'s top bar).

@@ -723,24 +723,40 @@ impl Hub {
         Ok(out)
     }
 
-    /// The admin's word that a release carries landed requests (stage 3 takes it from the release itself, 8.4), and
-    /// those whose user runs it already to awaiting-check.
+    /// The admin's word that a release carries landed requests (the hub takes it from the release itself too,
+    /// `carried`), and those whose user runs it already to awaiting-check.
     pub fn delivered(&self, now: u64, admin: &str, release: &str, ids: &[u64]) -> Result<Vec<Event>, Refusal> {
         if release.is_empty() || release.len() > form::SHORT_MAX || !release.bytes().all(|b| b.is_ascii_graphic()) { return Err(refuse(400, "release", "a release's name, at most 32 characters")); }
         let mut out = Vec::new();
         for &id in ids {
             let r = self.request(id).filter(|r| !r.deleted).ok_or_else(|| refuse(404, "request", format!("no request {id}")))?;
             if r.state != State::Landed { return Err(refuse(409, "state", format!("request {id} is {}, not landed", r.state.name()))); }
-            out.push(Event::Moved { at: now, id, to: State::Delivered, role: Role::Hub, author: Author::Admin(admin.into()), reason: format!("release {release} carries it"),
-                                    track: None, task: None, duplicate_of: None, release: Some(release.into()) });
-            let runs = self.user(r.user).into_iter().flat_map(|u| &u.devices).filter_map(|d| self.devices.get(d))
-                .find(|d| d.state == DeviceState::Approved && at_least(&d.version, release));
-            if let Some(d) = runs {
-                out.push(Event::Moved { at: now, id, to: State::AwaitingCheck, role: Role::Hub, author: Author::Hub, reason: format!("the user's device runs {}", d.version),
-                                        track: None, task: None, duplicate_of: None, release: None });
-            }
+            self.deliver(now, r, release, Author::Admin(admin.into()), format!("release {release} carries it"), &mut out);
         }
         Ok(out)
+    }
+
+    /// What a release on `channel` carries by itself (8.4): each landed request, none of `taken`, whose task is closed
+    /// in `issues-done/` at its build commit (`names`, crate::link), delivered by the hub.
+    pub fn carried(&self, now: u64, release: &str, channel: &str, names: &[String], taken: &std::collections::HashSet<u64>) -> Vec<Event> {
+        let mut out = Vec::new();
+        for r in self.requests.iter().filter(|r| r.state == State::Landed && !r.deleted && !taken.contains(&r.id)) {
+            let Some(task) = r.task.as_deref() else { continue };
+            if !crate::link::closes(names, task) { continue }
+            self.deliver(now, r, release, Author::Hub, format!("release {release} on {channel} carries {task}, closed at its build commit"), &mut out);
+        }
+        out
+    }
+
+    // A landed request delivered by `release`, and to awaiting-check when its user's device runs that release already.
+    fn deliver(&self, now: u64, r: &Item, release: &str, author: Author, reason: String, out: &mut Vec<Event>) {
+        out.push(Event::Moved { at: now, id: r.id, to: State::Delivered, role: Role::Hub, author, reason, track: None, task: None, duplicate_of: None, release: Some(release.into()) });
+        let runs = self.user(r.user).into_iter().flat_map(|u| &u.devices).filter_map(|d| self.devices.get(d))
+            .find(|d| d.state == DeviceState::Approved && at_least(&d.version, release));
+        if let Some(d) = runs {
+            out.push(Event::Moved { at: now, id: r.id, to: State::AwaitingCheck, role: Role::Hub, author: Author::Hub, reason: format!("the user's device runs {}", d.version),
+                                    track: None, task: None, duplicate_of: None, release: None });
+        }
     }
 
     /// A device's version, and the delivered requests it now runs (6.3).

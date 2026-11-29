@@ -11035,8 +11035,8 @@ def hub_check(args, disk):
     """100003-APP-0151: `improve` on MIND Core against `tools/mindhub` on the host, over TLS 1.3 to the hub's pinned key
     (QEMU gives the host as 10.0.2.2): set up, registered and approved by the admin, a request filed, the agents'
     question answered in its thread; the release that carries it not on the machine yet, then on it, and the user's
-    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes named as unread until NET's change to
-    `parse` (requests-NET.md). The requests that wait for the user (100003-APP-0153): the shell says them above its
+    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes read whole (parse.wit 5.1); `improve version`
+    from a boot of the volume's root naming why the updater gives no release (100003-APP-0151). The requests that wait for the user (100003-APP-0153): the shell says them above its
     first prompt and when improve saw them change, and wm marks them in its top bar."""
     work = Path(tempfile.mkdtemp(prefix="mind-hub-"))
     target = Path(tempfile.gettempdir()) / "mind-mindhub-target"
@@ -11186,8 +11186,8 @@ def hub_check(args, disk):
           "approved by the admin, a request filed with a log attached, the agents' question answered with a file, news watched, the export "
           "written into ram:, the track's proposal corrected from the machine (hub-api 3), the release that carries it not on the machine, "
           "then on it, and the user's verdict on it; what waits for "
-          "the user said by the shell above its first prompt and when it changed, and marked by wm (100003-APP-0153); a wrong pin refused; a text past 512 bytes named as unread "
-          "until NET's change to parse (100003-APP-0151, 0153, 0155)", flush=True)
+          "the user said by the shell above its first prompt and when it changed, and marked by wm (100003-APP-0153); a wrong pin refused; a text past 512 bytes read whole; "
+          "`improve version` from a root boot naming why the updater gives no release (100003-APP-0151, 0153, 0155)", flush=True)
 
 
 def tone_power(samples, rate, start, hz, seconds=0.04):
@@ -11882,7 +11882,7 @@ def listen_suite(vm, starts):
     require(logs(7), "[LISTEN] CANNOT READ nosuch.wav: File(NotFound)")
     vm.command("kill 7")
     require(vm.command("run listen --wav &"), "PID=8 NAME=listen BACKGROUND")
-    require(logs(8), "USAGE: LISTEN [SECONDS] | LISTEN --vad [SECONDS] | LISTEN [--vad] --wav FILE")
+    require(logs(8), "USAGE: LISTEN [TIME] [--until-key] | LISTEN --vad [TIME] [--until-key] | LISTEN --live [TIME] [--until-key] | LISTEN [--vad] --wav FILE")
     vm.command("kill 8")
     # hear (issue 078): commands recognized in a WAV file, the phrase outside the grammar refused; the microphone's
     # silence holds nothing.
@@ -18233,6 +18233,48 @@ def wm_suite(vm):
         # The fill of the 8 × 12 arrow at twice its size: 108 pixels within 16 × 24, its rows 2 to 10 and columns 1 to 6.
         xs, ys = [p[0] for p in found], [p[1] for p in found]
         assert (max(xs) - min(xs) + 1, max(ys) - min(ys) + 1) == (12, 18), (min(xs), max(xs), min(ys), max(ys))
+        # A move out of Settings, off the top bar (215-APP-0162: such a move draws the arrow alone, what was under it put
+        # back): the same 108 yellow pixels at the new place, nothing left at the old one.
+        keys("esc", text="MODE=NORMAL")
+        for move in mouse_moves(-150, 80):
+            vm.hmp(move)
+            time.sleep(.05)
+        moved = []
+        for _ in range(20):
+            time.sleep(.3)
+            _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+            width = int(size.split()[0])
+            moved = [(i // 3 % width, i // 3 // width) for i in range(0, len(pixels), 3) if pixels[i:i + 3] == b"\xff\xe0\x00"]
+            vm.serial(enter=False)
+            if len(moved) == 27 * 4 and min(p[0] for p in moved) < min(xs):
+                break
+        else:
+            raise AssertionError((len(moved), moved[:4], min(xs)))
+        mx, my = [p[0] for p in moved], [p[1] for p in moved]
+        assert (max(mx) - min(mx) + 1, max(my) - min(my) + 1) == (12, 18), (min(mx), max(mx), min(my), max(my))
+        # pointer = none past the largest size: no arrow drawn, before or after the mouse moves, its moves still taken.
+        keys("alt-s", text="MODE=SETTINGS")
+        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys("ret", text="SETTINGS=Screen:Scale")
+        keys("down", text="SETTINGS=Screen:Pointer")
+        for size in ["250", "300", "400", "500", "600", "800"]:
+            keys("right", text=f"; pointer = {size}; ")
+        keys("right", text="[WM] POINTER: NONE DRAWN, ITS EVENTS TAKEN (pointer = none)")
+        until("; pointer = none; pointer-colour = yellow; SAVED")
+        screen_has("Pointer     < none >")
+        before = re.findall(r"POINTER=(\d+,\d+)", "".join(seen))[-1]
+        for move in mouse_moves(200, -60):
+            vm.hmp(move)
+            time.sleep(.05)
+        time.sleep(1)
+        _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+        assert sum(1 for i in range(0, len(pixels), 3) if pixels[i:i + 3] == b"\xff\xe0\x00") == 0, "no arrow drawn"
+        keys("left", text="[WM] POINTER SIZE 800%: 64X96 PIXELS, YELLOW")
+        after = re.findall(r"POINTER=(\d+,\d+)", "".join(seen))[-1]
+        assert after != before, ("the moves taken with no pointer drawn", before, after)
+        for size in ["600", "500", "400", "300", "250", "200"]:
+            keys("left", text=f"; pointer = {size}; ")
+        keys("down", text="SETTINGS=Screen:Colour")
         keys("left", text="; pointer-colour = black; SAVED")
         keys("left", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("up", text="SETTINGS=Screen:Pointer")
@@ -18242,7 +18284,9 @@ def wm_suite(vm):
         require("".join(seen), "; scale = auto; pointer = auto; pointer-colour = white; SAVED")
         keys("esc", text="MODE=NORMAL")
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
-              "fill at twice its size), kept in data/wm.conf, then auto and white again", flush=True)
+              "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
+              "800% (no arrow drawn, the mouse's moves taken), "
+              "kept in data/wm.conf, then auto and white again (215-APP-0162)", flush=True)
 
     def screen_has(text):
         # `text` on the screen within 6 s; the screen.

@@ -1,6 +1,6 @@
 # 100003-APP-0159 — The hub serves the release tree: the public channels, ranges, a rate per source network
 
-**Type:** tools (`tools/mindhub`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress · **Blocked by:** — for the public channels; the restricted channels wait for the updater's signed fetch (UPD, asked in [docs/hub/README.md](../docs/hub/README.md) 8.3), the delivery link for `releases/<version>/COMMIT` (UPD, 8.4) · **Main task:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md), stage 3 · **Roadmap:** track C (update) and G · **Constitution:** MC-9.6, MC-10.3, MC-12.1, MC-12.3
+**Type:** tools (`tools/mindhub`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress · **Blocked by:** — for the public channels; the restricted channels wait for the updater's signed fetch (UPD, asked in [docs/hub/README.md](../docs/hub/README.md) 8.3), the delivery link no longer waits (`releases/<version>/COMMIT`, 100003-UPD-0053, in `main` since round 183) · **Main task:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md), stage 3 · **Roadmap:** track C (update) and G · **Constitution:** MC-9.6, MC-10.3, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-11-25, as the first part of 100003's stage 3, at the maintainer's word of 2026-11-18: «и сюда же сервер поддержки обновлений — по факту эта система обновления и операционной системы и модулей для неё».
 
@@ -51,6 +51,20 @@
   - This is QEMU's x86 machine and the hub on the same host, not a hub across a network (MC-12.1).
 - **Left:**
   - the restricted channels, the packages and the delivery link, which wait for UPD (Blocked by);
+  - a rate in bytes.
+
+## Progress (2026-11-29): the delivery from the release itself
+
+- **Written** (design 8.4, version 0.7), once UPD's `releases/<version>/COMMIT` was in `main` (100003-UPD-0053):
+  - `tools/mindhub/src/link.rs`: the releases the public channels offer (a version at most a channel's, oldest first), each one's `COMMIT` (40 hex digits and a newline), the names in `issues-done/` at that commit by `git ls-tree` in the checkout `--repository` names, read once a commit;
+  - `Hub::carried`: a landed request whose task is closed there is `delivered` by the oldest such release, `awaiting-check` at once when its user's device runs it; the admin's `delivered` shares the same move;
+  - a task is closed by `<task>.done` or `<task>-<name>.done` whose name does not go on with a track's code, so a main task is not taken as closed by one of its tasks;
+  - the server looks at the start and each minute while a landed request names a task, and logs each release that delivered, a bad `COMMIT`, a channel it cannot read and a commit the checkout lacks, each once;
+  - `mindhub serve … --releases DIR --repository REPO`; docs/hub/server.md (version 6) and the design's 8.4.
+- **Not like the design's first words:** it reads the tasks closed at a release's commit, not those closed since the previous release's. For a request still landed it comes to the same, and it needs no previous release.
+- **Tested** in this container, x86_64: `tools/mindhub/tests/hub.rs`, three tests (a checkout of two commits made by the test, a tree whose stable channel offers two releases built from them). The serving hub's minute is not under a test, and no QEMU suite runs the link: the `hubupdate` suite's releases are built with no commit, so they have no `COMMIT`.
+- **Left:**
+  - the restricted channels and the packages, which wait for UPD (Blocked by);
   - a rate in bytes.
 
 ## Related
