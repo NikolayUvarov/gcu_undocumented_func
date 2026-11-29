@@ -864,7 +864,7 @@ impl Wm {
         if pressed && y == 0 && self.desk.full_screen().is_none() {
             // The battery's item: a click shows the minutes, or the charge again (211-APP-0070).
             if self.chip().is_some_and(|chip| x + chip.chars().count() >= self.desk.cols) { self.battery_minutes = !self.battery_minutes; return Action::Redraw; }
-            // The hub's mark: what waits, on the status line (100003-APP-0153).
+            // The hub's mark: what waits, on the status line, and where to answer it (100003-APP-0153, 0163).
             let (battery, hub) = self.right_chips();
             if hub > 0 && x + battery < self.desk.cols && x + battery + hub >= self.desk.cols { self.notice = Some(crate::waiting::said(&self.hub)); return Action::Redraw; }
             if let Some(&(at, _, item)) = self.top_bar().0.iter().find(|&&(at, width, _)| x >= at && x < at + width) { return self.bar(item, at); }

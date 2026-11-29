@@ -103,6 +103,14 @@ improve reply 1 --answer 4 --accept
   - The shell says them above its first prompt, as `improve` last saw them: `IMPROVE: 2 REQUESTS WAIT FOR YOU: #1 #4 (improve list)`. It reads the file every 5 s, a program running or not, and says a change above its prompt on the console shown once no program is in front there. `change` tells it of a write it missed: the same requests gone and back between two looks.
   - `wm` marks them at its top bar's right end, ` HUB 2 `, and a click names them.
   - The file is as fresh as `improve`'s last look: `improve watch &` keeps it so while it runs.
+- **Its window** (100003-APP-0163): `improve window`, typed in the shell's window in `wm` (Ctrl+Alt+F5), opens a text window of its own, where the shell lends what `improve` asks for; from a console it says so, as no window manager would show it. `wm`'s mark names it.
+  - **The list:** each request's number, state and title, and what waits on it (`a question for you`, `a proposal for you`, `your check`, `the admin`). ↑↓ PgUp PgDn Home End choose, Enter opens, `g` or F5 reads it again, Esc ends.
+  - **A request:** its kind, state and task, its text, the note on its release, then its thread, wrapped and scrolled with ↑↓ PgUp PgDn. The bottom row names the keys for what waits:
+    - `r` a comment; `a` the answer to the agents' open question;
+    - an open proposal: `y` accepts it at once, `c` corrects it and `d` declines it, with a line;
+    - a check that waits: `1` works, `2` partly, `3` does not work, with what the user saw, on the release this machine runs.
+  - **A line** is typed on the bottom row: Enter sends it, Esc drops it. After a send the request and the list are read again, and `data/improve/waiting` kept. A refusal is said on the status line; the window stays.
+  - It logs each step: `[IMPROVE] WINDOW: 2 REQUESTS`, `… REQUEST #4`, `… SENT ON #4: Message #6 sent; the request is in-progress`, `… DONE`.
 - **The version:** `improve` tells the hub the release this machine runs, so that a request a release carries awaits the user's check.
   - It reads it from the updater's reading client (`REQUEST_UPDATE_READ`, update.wit 2.1's badge 2), which answers `status`, `metadata` and `kept` and refuses all else. The shell lends it with nothing asked, as it changes nothing; a script names it `update-read`.
   - `check` and `show N` tell the hub when the updater's release differs from what the hub knows. `improve version` tells it by itself, `improve version RELEASE` a release named.
