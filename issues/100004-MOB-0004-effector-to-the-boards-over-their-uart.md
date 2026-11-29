@@ -123,6 +123,15 @@
 - U-Boot's prompt on the H618;
 - the steps through `serialhost` and through the Effector server.
 
+## `put` and `get` on the Zero 3 (2026-11-29, evening)
+
+- **The card:** written by the maintainer from `fast-test` d764b730f with `--board orangepi-zero3 --link-dev --mmc-write` (100004-LNK-0054). Its `link.conf` is `baud=115200 run dev uart mmc-write`.
+- **The connection:** the Zero 3 on COM3, an FTDI at 115200, `mindlink` on LEG9 (Windows 11).
+- **`mindlink put`** of a 64 KiB random file as `test64k.bin`: 65536 bytes in 7.0 s (9.3 KB/s), SHA-256 81af4dc645c26e7c….
+- **`stat`** gave the same; `get` took 7.2 s (9.1 KB/s), and the bytes were identical (`cmp`).
+- **After a reboot** the file was still there, with the same SHA-256.
+- **Through effector485 itself:** this is not run yet. `mindlink` is the same protocol's master, so the criterion's `put`/`get` through effector485 is left for the next run, with the H5 once its card has `mmc-write`.
+
 ## Related
 
 [docs/remote-serial.md](../docs/remote-serial.md), [docs/link/effector485.md](../docs/link/effector485.md), [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md), [100000](100000-a-phone-the-pinephone-first.md).

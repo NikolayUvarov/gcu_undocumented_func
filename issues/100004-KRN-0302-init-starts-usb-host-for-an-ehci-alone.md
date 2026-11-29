@@ -1,0 +1,46 @@
+# 100004-KRN-0302 — `init` starts `usb_host` for an EHCI without an xHCI: the boards' EHCI nodes and a PCI EHCI alone
+
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-11-29) · **Blocked by:** [100004-KRN-0303](100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md) for the boards (their EHCI page is shared) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.3
+
+## Problem
+
+DRV asked on 2026-11-29 (`KRN/2026-11-29T1825Z-DRV-for-100004-drv-0067-…` on `internal-dev-messages`, point 1).
+
+`usb_host` runs with EHCI and no xHCI since 100004-DRV-0067's phase 1. `init` still starts it only when it finds an xHCI: `platform::find_device(0x0C_03_30, …)?` in `init/src/main.rs` ends the arm with `NotFound`. So:
+- a machine with a PCI EHCI alone gets no USB;
+- the boards get none either, as their controllers are device-tree nodes.
+
+The boards' nodes, from the trees in `tests/data/fdt/`:
+- the H5 (Zero Plus2): `allwinner,sun8i-h3-ehci`;
+- the H618 (Zero 3): `allwinner,sun50i-h616-ehci`;
+- the A64 (PinePhone): `allwinner,sun50i-a64-ehci`.
+
+A platform node's record keeps only its first compatible string, which is the SoC's own, so `init` matches these three and not `generic-ehci`. The H5's tree enables EHCI0 alone (`usb@1c1a000`). EHCI1 is disabled and so is not in the table.
+
+## Plan
+
+1. **`usb_host`'s arm takes what there is:**
+   - with an xHCI, as now;
+   - without one, it still starts when there is a PCI EHCI (class 0C:03:20) or an enabled board EHCI node.
+   - `SLOT_DEV0` and `SLOT_MEM` stay empty without an xHCI. DRV's phase 1 reads that as EHCI alone.
+2. **The EHCI slots** (`mind::usb::EHCI`, two pairs):
+   - PCI EHCIs first, then the nodes, in table order;
+   - each a register window and its own DMA region (`EHCI_DMA_BYTES`);
+   - a node's window is its range 0, through `PLATFORM_MMIO`, and on the boards needs 100004-KRN-0303;
+   - a window refused is logged, as the PCI ones are, and the next is tried.
+3. **`hardware.rs`:** a list `SUNXI_EHCI` of the three compatibles, and the count of EHCI nodes on the `PLATFORM NODES` line.
+4. **Tests:**
+   - QEMU x86 with `-device usb-ehci` and no xHCI: `usb_host` starts, and its EHCI line shows the port;
+   - aarch64 `virt` has no EHCI node, so a host test of the node match against the three trees;
+   - `trial_check`'s "disk with no driver" relies on `usb_host` not driving an EHCI without an xHCI, so it moves to a bus no driver takes.
+
+## Acceptance criteria
+
+- [ ] With an EHCI and no xHCI, `usb_host` starts and holds each EHCI's window and DMA region; with an xHCI, nothing changes.
+- [ ] The three boards' EHCI nodes are matched (host test on their trees); the window is granted once 100004-KRN-0303 is in.
+- [ ] QEMU: the x86 case above passes, and the normal and USB suites pass as before.
+- [ ] A board's `usb_host` sees a device on its EHCI (DRV's and MOB's run). Not claimed until seen.
+
+## Related
+
+DRV's 100004-DRV-0067; [100004-KRN-0303](100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md); [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md); 213-KRN-0099 (the second xHCI).

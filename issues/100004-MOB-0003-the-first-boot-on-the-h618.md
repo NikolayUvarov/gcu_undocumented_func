@@ -76,6 +76,16 @@ closed once a card built of `main` shows the same.
 - **The LEDs:** both lit by U-Boot (`gpio: pin PC12 (gpio 76) value is 1`, `PC13 (gpio 77)`). Then the status LED blinks with the tick (PRT-0019). The maintainer saw the red (PC12) lit and the green (PC13) blinking.
 - **The reboot on command,** with 100004-PRT-0020: `WATCHDOG: A RESET IN 0.5 S UNLESS THE FIRMWARE'S COMES FIRST`, `REBOOT VIA PSCI SYSTEM_RESET`, then SPL and MIND again.
 - **`cpus` and `free`:** four online, `MEMORY: 1883 MIB`.
+- **A slow link once, not seen again.** During 100004-LNK-0052's run, at about 52 min of uptime, `link` answered hellos later than a 562 ms try, and `mindlink sh time` took 12 s. After a reboot it answered at once.
+  - On the next boot, 25 checks a minute apart, from 48 to 73 min of uptime, each `sh time` took 0.26 to 0.31 s.
+  - The cause is not known. The log of the slow run was not kept at the moment it was slow. A watch that keeps `cpus`, `ps` and the log when an answer takes over 3 s is in `~/.local/share/mind-bench/logs-2026-11-29/`.
+
+**USB, first seen (2026-11-29, the card from `fast-test` d764b730f):** with 100004-KRN-0302 and 100004-DRV-0067 phase 1, `init` started `usb_host` for the board's EHCI.
+- `[USB] EHCI 0: A PLATFORM NODE'S REGISTERS, NOT ON PCI`, `1 PORTS`, `1 COMPANION CONTROLLERS OF 1 PORTS EACH`.
+- The maintainer's keyboard-and-mouse dongle on the USB-A socket:
+  - `EHCI 0 PORT 1: CONNECTED (PORTSC 00001801)`;
+  - then `A FULL-SPEED DEVICE, HANDED TO THE COMPANION CONTROLLER (PORTSC 00003002)`.
+- The companion's driver, OHCI, is DRV-0067's phase 2. Until it exists, the dongle does not type.
 
 ## Related
 
