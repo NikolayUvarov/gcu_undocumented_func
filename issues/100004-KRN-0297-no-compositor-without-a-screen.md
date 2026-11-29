@@ -19,10 +19,10 @@ MOB's message of 2026-11-29 (`KRN/2026-11-29T1003Z-MOB-the-orange-pi-zero-3s-fir
 
 ## Acceptance criteria
 
-- [ ] **QEMU.** With no display, the loader starts without a screen and `init` logs `compositor NOT STARTED: NO SCREEN`.
+- [x] **QEMU.** With no display, the loader starts without a screen and `init` logs `compositor NOT STARTED: NO SCREEN` (`headless_board_check`, 27fef927c4: x32-2 and PCU, 2026-11-29).
   - No compositor runs, restarts or is quarantined.
   - The shell answers.
-- [ ] The groups with a screen pass as before, on both architectures.
+- [x] The groups with a screen pass as before, on both architectures (2026-11-29, through Effector: x86 "boot, display, shell, memory, clock" on x32, "the window manager" and "keys, shell, tools" on acc-1; aarch64 "boot and fault containment", "the board from a device tree, under U-Boot" and "RAM, ACPI and PCI above 4 GiB" on acc-2).
 - [ ] **The Zero 3** (MOB): no compositor lines after `INIT READY`. Not claimed until seen.
 
 ## Related
