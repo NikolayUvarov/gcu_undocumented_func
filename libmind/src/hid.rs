@@ -293,6 +293,9 @@ impl Trackpad {
         self.gestures.feed(&fingers[..n], pressed, now, out);
         true
     }
+
+    /// The time passing with no packet: a one-finger tap's click goes out when no touch followed it.
+    pub fn tick(&mut self, now: u64, out: &mut impl FnMut(usize)) { self.gestures.tick(now, out); }
 }
 
 /// Apple's Magic Trackpads over Bluetooth in their multitouch mode (700-BLT-0013): the first (05AC:030E) sends report
@@ -341,6 +344,9 @@ impl MagicTrackpad {
         self.one(second, now, out) | one
     }
 
+    /// The time passing with no report: a one-finger tap's click goes out when no touch followed it.
+    pub fn tick(&mut self, now: u64, out: &mut impl FnMut(usize)) { self.gestures.tick(now, out); }
+
     fn one(&mut self, report: &[u8], now: u64, out: &mut impl FnMut(usize)) -> bool {
         let mut fingers = [Finger::default(); FINGERS];
         let Some((n, pressed)) = magic_trackpad_fingers(report, &mut fingers) else { return false };
@@ -366,6 +372,8 @@ pub struct Gestures {
     fingers: usize, ids: u16, last: Option<(i32, i32)>, carry: (i32, i32), scroll: (i32, i32), axis: u8, held: u8, touch: Option<(u64, usize, i32, bool)>,
     // The end of the last one-finger tap; the drag lock, and whether the current touch set it; the button last sent.
     tapped: Option<u64>, locked: bool, locking: bool, sent: u8,
+    // A one-finger tap's click, held back for DOUBLE_TAP_MS: a touch within it is a drag instead (as libinput and macOS).
+    click_at: Option<u64>,
 }
 
 impl Gestures {
@@ -374,8 +382,19 @@ impl Gestures {
     /// The button last sent (pointer event bits).
     pub fn button(&self) -> u8 { self.sent }
 
+    /// The time passing with no frame (a driver calls it often, a trackpad untouched sends nothing): a held-back click
+    /// goes out once no touch followed its tap.
+    pub fn tick(&mut self, now: u64, out: &mut impl FnMut(usize)) {
+        if self.click_at.is_some_and(|t| now.saturating_sub(t) > DOUBLE_TAP_MS) {
+            self.click_at = None;
+            out(pointer_event(POINTER_LEFT, 0, 0, 0));
+            out(pointer_event(0, 0, 0, 0));
+        }
+    }
+
     /// One frame of `fingers` and the pad's button at `now` (ms); `out` gets pointer events.
     pub fn feed(&mut self, fingers: &[Finger], pressed: bool, now: u64, out: &mut impl FnMut(usize)) {
+        self.tick(now, out);
         let (mut count, mut sum, mut ids) = (0usize, (0i32, 0i32), 0u16);
         for f in fingers.iter().filter(|f| f.touching) {
             count += 1;
@@ -394,7 +413,7 @@ impl Gestures {
             (None, n) if n > 0 => {
                 self.touch = Some((now, n, 0, pressed));
                 // One finger soon after a one-finger tap: the left button down, and it stays (the drag lock).
-                if n == 1 && !self.locked && self.tapped.is_some_and(|t| now.saturating_sub(t) <= DOUBLE_TAP_MS) { (self.locked, self.locking) = (true, true); }
+                if n == 1 && !self.locked && self.tapped.is_some_and(|t| now.saturating_sub(t) <= DOUBLE_TAP_MS) { (self.locked, self.locking) = (true, true); self.click_at = None; }
                 self.tapped = None;
             }
             (Some(t), n) if n > 0 => { t.1 = t.1.max(n); t.2 += delta.0.abs() + delta.1.abs(); t.3 |= pressed; }
@@ -408,17 +427,16 @@ impl Gestures {
                     out(pointer_event(POINTER_RIGHT, 0, 0, 0));
                     out(pointer_event(0, 0, 0, 0));
                 } else if tap && most == 1 {
-                    // A quick tap of one finger is a left click (the maintainer, 2026-11-29); it also opens the drag lock.
-                    out(pointer_event(POINTER_LEFT, 0, 0, 0));
-                    out(pointer_event(0, 0, 0, 0));
-                    self.tapped = Some(now);
+                    // A quick tap of one finger is a left click (the maintainer, 2026-11-29), sent by `tick` once no touch
+                    // follows within DOUBLE_TAP_MS; a touch within it is the drag lock instead, with no click before it.
+                    (self.tapped, self.click_at) = (Some(now), Some(now));
                 }
             }
             _ => {}
         }
         // The button: left, or right with two fingers or more on the pad when it went down; it stays so until it is up.
         // Pressing the pad ends a drag lock: the press holds the button from then on.
-        if pressed { (self.locked, self.locking) = (false, false); }
+        if pressed { (self.locked, self.locking) = (false, false); if self.click_at.take().is_some() { out(pointer_event(POINTER_LEFT, 0, 0, 0)); out(pointer_event(0, 0, 0, 0)); } }
         let held = if pressed { if self.held != 0 { self.held } else if count >= 2 { POINTER_RIGHT } else { POINTER_LEFT } } else { 0 };
         self.held = held;
         let held = if self.locked { POINTER_LEFT } else { held };

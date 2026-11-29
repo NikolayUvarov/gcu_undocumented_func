@@ -271,6 +271,8 @@ fn main(_info: &'static BootInfo) {
         }
         if d.keys_changed { d.keys_changed = false; if writable && !write_keys(&d.stack) { say(format_args!("{} NOT WRITTEN", KEYS)); } }
         keyboard.repeat(t, &mut |byte| if let Some(e) = decoder.feed(byte) { mind::keyboard::deliver("BT", &decoder, e); });
+        // A trackpad's one-finger tap is clicked once no touch followed it (700-BLT-0013).
+        trackpad.tick(t, &mut |e| reports.call(mind::dev::input_key(e, e, false)));
         reports.tick(t);
         match next { Next::Sleep(ms) => usb.sleep(ms), Next::Idle => idle() }
     }
