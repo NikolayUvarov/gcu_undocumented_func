@@ -87,6 +87,18 @@ MIND Core's aarch64 image has run only in QEMU. The H5 board is the nearest thin
 - the adapter's TX line feeding a board that is meant to be off;
 - the hub's 5 V sagging.
 
+**Settled later the same day,** with an FTDI adapter (FT232R, set to 3.3 V) on the host's COM16:
+- **The hang at power-on is the adapter's TX feeding the board.** A script held TX low (a break) while the board was off and released it when SPL started. The board, powered off alone and on again, then booted cleanly, with no stop at `Loading Environment`.
+- **A held break does not stop the kernel:** the heartbeat went on blinking under it.
+- **A warm reset through the A31 watchdog works.**
+  - U-Boot's `reset` at its prompt answered `resetting ...`, and SPL started again 0.7 s later.
+  - That U-Boot has `CONFIG_SYSRESET_WATCHDOG` and `CONFIG_WDT_SUNXI`, not `CONFIG_SYSRESET_PSCI`, so the reset went through 0x1c20ca0.
+  - The board then booted MIND to `vfs_server` 11 s after the reset.
+  - The maintainer saw the LEDs go on, off, on, then the red blink.
+- **So the H5 can restart;** what does not bring it back is MIND's PSCI `SYSTEM_RESET`. Our U-Boot has no `CONFIG_CMD_SMC`, so whether TF-A's reset fails without MIND too is not shown.
+- **Asked of the kernel session,** with this run: arm the A31 watchdog before the PSCI call. Its 0.5 s comes before TF-A's 1 s wait.
+- **A frozen heartbeat,** red lit steadily, was seen once after the adapters were swapped. It is not explained: it may have been U-Boot after a half power-off.
+
 This criterion is not met: four CPUs, the shell and `link` work, but the board does not reboot on command.
 
 ## Related
