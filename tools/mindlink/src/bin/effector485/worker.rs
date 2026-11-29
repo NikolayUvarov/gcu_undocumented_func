@@ -32,7 +32,7 @@ pub fn explain(e: Error) -> String {
         Error::Protocol => "the other end answered out of protocol".into(),
         Error::Refused(c) => format!("refused: {} (code {c})", match c {
             code::NOT_FOUND => "no such file, directory or run",
-            code::DENIED => "not allowed (a bad name, or on MIND Core no client from init for it: the shell's, the lifecycle client, the input capability; its log names the one missing)",
+            code::DENIED => "not allowed (a bad name, a volume the other end cannot write, or on MIND Core no client from init for it: the shell's, the lifecycle client, the input capability; its log says which)",
             code::IO => "the other end's storage failed",
             code::MISMATCH => "SHA-256 does not match",
             code::BAD_REQUEST => "the other end did not take the request",
@@ -75,6 +75,20 @@ fn read_console(c: &mut Client<BusLine>, state: &Shared, index: usize) -> Result
 /// The line is gone or silent: the daemon says hello again before the next request.
 fn line_lost(e: Error) -> bool { matches!(e, Error::Timeout | Error::Line) }
 
+/// Why the machine is taken as gone when its line prints between exchanges (100004-LNK-0052).
+const PRINTS: &str = "the line prints outside frames: the other end restarted, or its firmware holds the line";
+/// After a reboot's answer the machine is taken as gone, and no hello goes out for this long: the old `link` still
+/// answers until its machine restarts (MIND Core: 500 ms after the answer).
+const REBOOT_WAIT: Duration = Duration::from_secs(2);
+const REBOOTING: &str = "the other end restarts, as asked: hello again once it is back";
+
+/// What an exchange's failure says: a frame held back as the line printed, the port that would not open, or the error.
+fn why(c: &mut Client<BusLine>, bus: &Bus, e: Error) -> String {
+    if let Some(held) = c.master.line.stopped() { return held.into(); }
+    if c.master.line.failed() && !bus.error().is_empty() { return bus.error(); }
+    explain(e)
+}
+
 /// A client for the machine at `address`, its wait for an answer from the line's rate.
 fn client(bus: &Arc<Bus>, address: u8, o: &Options) -> Client<BusLine> {
     let wait = o.timeout.unwrap_or(if bus.serial() { 200 + (4 * MAX_WIRE as u64 * 10 * 1000 / o.baud as u64) as u32 } else { 2000 });
@@ -94,8 +108,7 @@ fn connect(c: &mut Client<BusLine>, bus: &Bus) -> Result<String, String> {
     c.master.tries = all;
     match r {
         Ok((hello, n)) => Ok(format!("{}, protocol {}", String::from_utf8_lossy(&theirs[..n]), hello.version)),
-        Err(Error::Line) if !bus.error().is_empty() => Err(bus.error()),
-        Err(e) => Err(explain(e)),
+        Err(e) => Err(why(c, bus, e)),
     }
 }
 
@@ -117,26 +130,29 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
     let mut online = false;
     let mut spoke = Instant::now();
     let mut console_at = Instant::now();
+    // When the machine last said hello, and until when it gets none after a reboot's answer.
+    let mut since = Instant::now();
+    let mut rebooting: Option<Instant> = None;
     loop {
         if !online {
             // No hello on a line typed on as a console, nor on one that printed within QUIET: U-Boot's countdown and the
             // loader's safe-start window take a frame's bytes as keys (800-LNK-0043). Said once a hold, for the line.
             let hushed = { let mut st = lock(&state); st.expire(now()); st.hushed() };
-            let why = if hushed { Some("typed") } else if bus.printed().is_some_and(|t| t.elapsed() < QUIET) { Some("printing") } else { None };
+            let hold = if hushed { Some("typed") } else if bus.printed().is_some_and(|t| t.elapsed() < QUIET) { Some("printing") } else { None };
             let held = {
                 let mut st = lock(&state);
-                if why != st.hello_held {
-                    eprintln!("effector485: {}: {}", bus.spec(), match why {
+                if hold != st.hello_held {
+                    eprintln!("effector485: {}: {}", bus.spec(), match hold {
                         Some("typed") => format!("the line is typed on: no hello until {} s after its last input", HUSH.as_secs()),
                         Some(_) => format!("the line prints: no hello until it has been quiet for {} ms", QUIET.as_millis()),
                         None => "the line is quiet: hello again".to_string(),
                     });
-                    st.hello_held = why;
+                    st.hello_held = hold;
                     st.changed();
                 }
-                why.is_some()
+                hold.is_some()
             };
-            if held { std::thread::sleep(Duration::from_millis(200)); continue; }
+            if held || rebooting.is_some_and(|t| Instant::now() < t) { std::thread::sleep(Duration::from_millis(200)); continue; }
             // A machine that is not there is asked once each time, so the line stays free for the others and its console.
             match connect(&mut c, &bus) {
                 Ok(name) => {
@@ -147,7 +163,7 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
                     st.consoles[index].offered = true;
                     st.changed();
                     online = true;
-                    spoke = Instant::now();
+                    (spoke, since) = (Instant::now(), Instant::now());
                 }
                 Err(e) => {
                     let mut st = lock(&state);
@@ -164,11 +180,17 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
             }
         }
         let c = &mut c;
-        let mut lost = None;
-        let runs: Vec<String> = lock(&state).ops.iter().filter(|o| o.agent == agent && o.status == "running" && o.run.is_some()).map(|o| o.id.clone()).collect();
+        let mut lost: Option<String> = None;
+        // On a cable of one the line is the machine's: text on it while the machine answers is its restart or its firmware,
+        // whose countdown must see no frame (100004-LNK-0052). On a cable of several the text is the line's, no machine's.
+        let printed = bus.printed();
+        if !shared && printed.is_some_and(|t| t > since) { lost = Some(PRINTS.into()); }
+        let runs: Vec<String> = if lost.is_some() { Vec::new() } else {
+            lock(&state).ops.iter().filter(|o| o.agent == agent && o.status == "running" && o.run.is_some()).map(|o| o.id.clone()).collect()
+        };
         for id in &runs {
             spoke = Instant::now();
-            if let Err(e) = follow(c, &state, id) { if line_lost(e) { lost = Some(e); break; } }
+            if let Err(e) = follow(c, &state, id) { if line_lost(e) { lost = Some(why(c, &bus, e)); break; } }
         }
         if lost.is_none() {
             let next = {
@@ -188,22 +210,29 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
             match next {
                 Some((id, kind, params)) => {
                     eprintln!("effector485: {id}: {}", crate::ops::command(&kind, &params));
-                    if let Err(e) = execute(c, &state, &id, &kind, &params) {
-                        with(&state, &id, |op| if !op.ended() { op.fail(&explain(e)) });
-                        if line_lost(e) || c.master.line.failed() { lost = Some(e); }
+                    match execute(c, &state, &id, &kind, &params) {
+                        Err(e) => {
+                            let text = why(c, &bus, e);
+                            with(&state, &id, |op| if !op.ended() { op.fail(&text) });
+                            if line_lost(e) || c.master.line.failed() { lost = Some(text); }
+                        }
+                        // The machine restarts: it is taken as gone at once, and said hello to once it is back (100004-LNK-0052).
+                        Ok(()) if kind == "reboot" => { lost = Some(REBOOTING.into()); rebooting = Some(Instant::now() + REBOOT_WAIT); }
+                        Ok(()) => {}
                     }
                     spoke = Instant::now();
                 }
                 None if runs.is_empty() && { let st = lock(&state); let k = &st.consoles[index]; k.offered && (!k.pending.is_empty() || console_at.elapsed() >= CONSOLE_POLL) } => {
                     if let Err(e) = read_console(c, &state, index) {
-                        if line_lost(e) || c.master.line.failed() { lost = Some(e); }
+                        if line_lost(e) || c.master.line.failed() { lost = Some(why(c, &bus, e)); }
                     }
                     (console_at, spoke) = (Instant::now(), Instant::now());
                 }
-                None if runs.is_empty() && spoke.elapsed() >= KEEP_WARM => {
+                // No POLL while the line prints, as no hello (100004-LNK-0052).
+                None if runs.is_empty() && spoke.elapsed() >= KEEP_WARM && !printed.is_some_and(|t| t.elapsed() < QUIET) => {
                     let mut answer = [0u8; 16];
                     if let Err(e) = c.master.call(channel::CONTROL, kind::POLL, &[], &mut answer) {
-                        if line_lost(e) || c.master.line.failed() { lost = Some(e); }
+                        if line_lost(e) || c.master.line.failed() { lost = Some(why(c, &bus, e)); }
                     }
                     spoke = Instant::now();
                 }
@@ -211,8 +240,7 @@ pub fn work(state: Shared, index: usize, bus: Arc<Bus>, o: Options) {
             }
         }
         let mut st = lock(&state);
-        if let Some(e) = lost {
-            let why = if c.master.line.failed() && !bus.error().is_empty() { bus.error() } else { explain(e) };
+        if let Some(why) = lost {
             eprintln!("effector485: {spec}: {why}");
             (st.links[index].online, st.links[index].error) = (false, why);
             st.changed();

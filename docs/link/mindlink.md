@@ -74,7 +74,7 @@ A driver's proprietary file thus goes to a running machine with no disk written 
 | `type <text> [--pace <ms>]` | types the text there as the US keys give it, a character every `--pace` ms; a character no US key gives goes as itself. `--pace 0` sends as many as a frame holds at once |
 | `sniff [<seconds>]` | the line's raw bytes in hex as they come (default 10 s): on an RS-485 pair, listen on one converter while the other sends, to check the wiring and the rate |
 | `board <line>` | one line to a [multi-device](multi-device.md) board's control port (`type …`, `key …`, `move …`, `status`), and its answer |
-| `serve <dir> [--log <file>] [--console <command>] [--run] [--banner <text>]` | the slave: files in `<dir>` and its directories, the log read from `<file>`, a console running `<command>` through `/bin/sh -c`. Without `--console` there is no console. `--run` lets the master start programs in `<dir>`, as the user who serves: as good as a shell for whoever holds the cable. A program put over the link gets its owner's execute bit when it is run. `--banner` writes `<text>` (`\n` a line's end) to the line after the first answer, outside frames, as a console sharing the line would (800-LNK-0039's tests) |
+| `serve <dir> [--log <file>] [--console <command>] [--run] [--banner <text>]` | the slave: files in `<dir>` and its directories, the log read from `<file>`, a console running `<command>` through `/bin/sh -c`. Without `--console` there is no console. `--run` lets the master start programs in `<dir>`, as the user who serves: as good as a shell for whoever holds the cable. A program put over the link gets its owner's execute bit when it is run. `--banner` writes `<text>` (`\n` a line's end) to the line once, before the first answer, outside frames, as a board's boot lines come before its `link` answers (800-LNK-0039's tests; since 100004-LNK-0052 effector485 takes text after an answer as the machine's restart) |
 
 **Options:**
 
@@ -113,6 +113,7 @@ The cable is physical access to the machine (801-LNK-0044, the maintainer's deci
   - the network, the Wi-Fi station and the system monitor, lent to the programs it starts, with the policy broker's, the station's and the monitor's clients.
 
   A request whose client `init` did not grant is refused DENIED, and the log names the client missing (`[LINK] REBOOT REFUSED: INIT GAVE LINK NO LIFECYCLE CLIENT`). Once started, `link` logs what it holds: `[LINK] NO WORD IN link.conf LIMITS THE CABLE (801-LNK-0044); FROM INIT: …`.
+- **Files on a volume it cannot write** (100004-LNK-0053): where `init` could not make `data/link/`, as on a read-only card, and so granted `link` no client for it, a read there is NOT_FOUND and a change DENIED. A change on a read-only volume is DENIED too. The log says why: `[LINK] A CHANGE TO data/link/ REFUSED: THE VOLUME IS READ-ONLY`, or `… NO data/link/ FROM INIT, …`. IO is left for a disk that fails.
 - **What `init` does today** (the kernel session's, unchanged by 801-LNK-0044):
   - it starts `usb_serial` and `link` only when the boot volume holds a `link.conf`, empty or not;
   - it grants the clients above, beyond files, the log and programs, only with the word `dev` in it (800-KRN-0139).
