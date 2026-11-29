@@ -89,6 +89,7 @@ MIND Core's aarch64 image has run only in QEMU. The H5 board is the nearest thin
 
 **Settled later the same day,** with an FTDI adapter (FT232R, set to 3.3 V) on the host's COM16:
 - **The hang at power-on is the adapter's TX feeding the board.** A script held TX low (a break) while the board was off and released it when SPL started. The board, powered off alone and on again, then booted cleanly, with no stop at `Loading Environment`.
+- **With the FTDI wired right, no break is needed:** the board, powered off alone and on again, came up to the link 23 s later (`UPTIME MS=23060`). That is one try. The CH340 had no voltage jumper and was likely at 5 V.
 - **A held break does not stop the kernel:** the heartbeat went on blinking under it.
 - **A warm reset through the A31 watchdog works.**
   - U-Boot's `reset` at its prompt answered `resetting ...`, and SPL started again 0.7 s later.
