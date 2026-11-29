@@ -165,7 +165,7 @@ class VM:
                 firmware = ["-drive", f"if=pflash,format=raw,readonly=on,file={args.aavmf_code}", "-drive", f"if=pflash,format=raw,file={variables}"]
                 display = "ramfb"
             machine = ["-machine", getattr(args, "machine", None) or "virt,gic-version=3,highmem=off", *([] if "-cpu" in extra or getattr(args, "cpu_model", None) else ["-cpu", "max"]),
-                       *firmware, "-device", display, *([] if usb_input else ["-device", "virtio-keyboard-pci"]), *([] if "virtio-tablet-pci" in extra or usb_input else ["-device", "virtio-tablet-pci"])]
+                       *firmware, *([] if getattr(args, "headless", False) else ["-device", display]), *([] if usb_input else ["-device", "virtio-keyboard-pci"]), *([] if "virtio-tablet-pci" in extra or usb_input else ["-device", "virtio-tablet-pci"])]
         else:
             machine = ["-bios", args.firmware, *(["-machine", "pc,i8042=off"] if usb_input else []), *(["-machine", m] if (m := getattr(args, "machine", None)) else [])]
         self.process = subprocess.Popen(
@@ -20247,11 +20247,12 @@ def devicetree_suite(args, disk):
     finally:
         vm.close()
     console_channel_check(args, disk, machine)
+    headless_board_check(args, disk, machine)
 
 
-def fdt_with_node(blob, name, props):
+def fdt_with_node(blob, name, props, children=()):
     """A flattened device tree with node `name` added last under the root: `props` is [(name, bytes)], each name's string
-    taken from the tree's strings block or added to it (100000-KRN-0222's test tree)."""
+    taken from the tree's strings block or added to it (100000-KRN-0222's test tree); `children` [(name, props)] its nodes."""
     magic, total, off_struct, off_strings, off_rsvmap, version, last_comp, boot_cpu, size_strings, size_struct = struct.unpack(">10I", blob[:40])
     assert magic == 0xD00DFEED and version >= 17, (hex(magic), version)
     structure, strings = bytearray(blob[off_struct:off_struct + size_struct]), bytearray(blob[off_strings:off_strings + size_strings])
@@ -20261,9 +20262,11 @@ def fdt_with_node(blob, name, props):
         if at < 0: at = len(strings); strings.extend(prop.encode() + b"\0")
         return at
     pad = lambda b: b + b"\0" * (-len(b) % 4)
-    node = struct.pack(">I", 1) + pad(name.encode() + b"\0")
-    for prop, value in props: node += struct.pack(">III", 3, len(value), string(prop)) + pad(value)
-    node += struct.pack(">I", 2)
+    def begin(name, props):
+        out = struct.pack(">I", 1) + pad(name.encode() + b"\0")
+        for prop, value in props: out += struct.pack(">III", 3, len(value), string(prop)) + pad(value)
+        return out
+    node = begin(name, props) + b"".join(begin(child, child_props) + struct.pack(">I", 2) for child, child_props in children) + struct.pack(">I", 2)
     # The root's end: the last END_NODE before FDT_END.
     assert structure[-4:] == struct.pack(">I", 9) and structure[-8:-4] == struct.pack(">I", 2), structure[-8:].hex()
     structure[-8:-8] = node
@@ -20317,6 +20320,44 @@ def console_channel_check(args, disk, machine):
             print("PASS: console channel (100000-KRN-0222): virt's tree with a DesignWare UART's node in the console's page; the console's node lent to none, "
                   "init gave the shell the kernel's channel, and the shell's commands and their output came through it; a killed shell's successor "
                   "got the same channel, which init keeps for restarts, and answered through it, init's lines staying in the log", flush=True)
+        finally:
+            vm.close()
+
+
+def headless_board_check(args, disk, machine):
+    """100004-KRN-0297 and 100004-PRT-0019, a board as the Orange Pi Zero 3 is: no display at all, and a tree with a status
+    LED on an Allwinner pin controller. Here the controller's node stands on virt's PL061, whose data window takes the
+    flips harmlessly. The loader starts without a screen, init leaves the compositor out instead of restarting it for
+    ever, the kernel takes the LED's pin and keeps the port from lending, and the shell answers after the LED's seconds."""
+    with tempfile.TemporaryDirectory(prefix="mind-dtb-") as temp:
+        dumped, patched = Path(temp) / "virt.dtb", Path(temp) / "led.dtb"
+        ns = argparse.Namespace(**{**vars(args), "machine": machine, "uboot": None, "headless": True})
+        dump = VM(argparse.Namespace(**{**vars(ns), "machine": machine + f",dumpdtb={dumped}"}), disk.relative_to(ROOT).as_posix(), prompt=False)
+        try: dump.process.wait(timeout=60)
+        finally: dump.close()
+        cells = lambda *v: struct.pack(f">{len(v)}I", *v)
+        handle = 0x4D49
+        pins = fdt_with_node(dumped.read_bytes(), "pinctrl@9030000", [("compatible", b"allwinner,sun50i-h616-pinctrl\0"), ("reg", cells(0, 0x9030000, 0, 0x400)),
+                                                                     ("#gpio-cells", cells(3)), ("phandle", cells(handle))])
+        patched.write_bytes(fdt_with_node(pins, "leds", [("compatible", b"gpio-leds\0")],
+                                          [("led-0", [("function", b"power\0"), ("gpios", cells(handle, 0, 1, 0))]),
+                                           ("led-1", [("function", b"status\0"), ("gpios", cells(handle, 0, 2, 0))])]))
+        vm = VM(ns, disk.relative_to(ROOT).as_posix(), extra=["-dtb", str(patched)])
+        try:
+            require(vm.log, "BOOT: NO GRAPHICS OUTPUT: STARTING WITHOUT A SCREEN")
+            require(vm.log, "MIND CORE KERNEL: STATUS LED: PIN 2 OF THE PORT AT 0x9030000, FLIPPED EVERY SECOND BY THE BOOT CPU'S TICK")
+            time.sleep(5)
+            online = vm.command("cpus")
+            assert len(re.findall(r"ONLINE=true", online)) == vm.cpus, online
+            init = vm.service_logs("init", "compositor")
+            require(init, "[INIT] compositor NOT STARTED: NO SCREEN")
+            assert not re.search(r"compositor (PID|RESTARTED|QUARANTINED|EXITED)", init), init[-2000:]
+            assert "compositor" not in vm.services(), vm.services()
+            # The PL061's node is not lent to gpio: its page holds the pin controller's node, whose port the kernel drives.
+            assert re.search(r"PLATFORM NODE \d+ \(arm,pl061\) NOT LENT: ITS PAGES AT 0x9030000 HOLD ", vm.log), vm.log[-3000:]
+            print("PASS: headless board (100004-KRN-0297, 100004-PRT-0019): no display, so no screen at the loader and the compositor "
+                  "left out by init, not restarted; the tree's status LED on an Allwinner pin controller taken by the kernel, its port kept "
+                  "from lending, the shell answering 5 s after", flush=True)
         finally:
             vm.close()
 
