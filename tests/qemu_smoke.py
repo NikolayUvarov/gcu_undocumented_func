@@ -10961,6 +10961,10 @@ def hub_update_suite(args):
         (layout / "netpolicy.txt").write_text(f"# the updater may reach the hub\nupdater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
         (layout / "update.txt").write_text(f"# MIND Hub's release tree (100003-APP-0159)\nsource https://10.0.2.2:{port}/updates\npin {pin}\n"
                                            "channel stable\nautomatic fetch\nevery 5\n")
+        # The updater's reading client lent to a program (100003-APP-0151, 100003-KRN-0291): run by its path, so the root's.
+        if args.updread_elf:
+            (layout / "fixtures").mkdir()
+            shutil.copyfile(args.updread_elf, layout / "fixtures/updread.elf")
         image = boot_slots.Image.create(temp / "hub-update.img", layout)
         cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
         vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64",
@@ -10968,6 +10972,15 @@ def hub_update_suite(args):
         log = updater_log(vm, "[UPDATER] FETCH: VERSION 6 STAGED IN SLOT B", 900)
         require(log, "[UPDATER] METADATA: CHANNEL stable VERSION 6")
         staged = re.search(r"\[UPDATER\] FETCH: VERSION 6 STAGED IN SLOT B: [^\n]*", log).group(0)
+        # A program the shell lent the reading client to reads the state and is denied a fetch (update.wit 2.1).
+        if args.updread_elf:
+            out = vm.command("run fixtures/updread.elf", timeout=60)
+            require_all(out, "UPDREAD STUB: STATUS: SLOT A RUNNING 5 STAGED 6", "UPDREAD STUB: FETCH DENIED")
+            updater_log(vm, "[UPDATER] FETCH REFUSED (BADGE 2, PID", 30)
+            print("PASS: hubupdate: the shell lent a program the updater's reading client: status read through it (slot A, "
+                  "running 5, staged 6), fetch denied and logged (100003-APP-0151, 100003-UPD-0052)", flush=True)
+        else:
+            print("SKIP: the updater's reading client lent (100003-APP-0151): no tests/updread_stub build (scripts/x86_fixtures.sh)", flush=True)
         print(f"PASS: hubupdate (100003-APP-0159): MIND Core's updater, its source the hub's /updates, fetched release 6 from "
               f"tools/mindhub and staged it ({staged.split(': ', 2)[2]}); the hub served stable's channel as published and "
               f"refused the restricted channel test, naming why", flush=True)
@@ -11083,8 +11096,11 @@ def hub_check(args, disk):
         call("track", "POST", "/hub/agent/v1/requests/1/messages", '{"api":"hub-api 3","kind":"result","text":"The fan curve is gentler","release":"' + release + '"}')
         call("lander", "POST", "/hub/agent/v1/requests/1/state", '{"api":"hub-api 3","to":"landed","reason":"round 1"}')
         call("admin", "POST", "/hub/admin/v1/delivered", '{"api":"hub-api 3","release":"' + release + '","requests":[1]}')
-        require(vm.command("improve show 1", timeout=60), f"release {release} carries it; the hub does not know the release this machine runs: improve version RELEASE")
-        require(vm.command("improve check 1 works 'Quiet now'", timeout=60), "the hub does not know the release this machine runs")
+        require(vm.command("improve show 1", timeout=60), f"release {release} carries it; neither the updater nor the hub knows the release this machine runs: improve version RELEASE")
+        require(vm.command("improve check 1 works 'Quiet now'", timeout=60), "neither the updater nor the hub knows the release this machine runs")
+        # The updater's reading client is lent (REQUEST_UPDATE_READ, 100003-KRN-0291); a boot from the volume's root runs no
+        # numbered release, so improve says that rather than that it has no client.
+        require(vm.command("improve version", timeout=60), "the updater knows no release this machine runs (a boot from the volume's root has none): improve version RELEASE")
         require(vm.command("improve version 202611201200", timeout=60), "the hub knows this machine runs 202611201200")
         require(vm.command("improve show 1", timeout=60), f"your machine does not have release {release} yet (it runs 202611201200): update apply, or wait for the update")
         since = len(vm.log)
@@ -11111,11 +11127,12 @@ def hub_check(args, disk):
         out = vm.command("cat data/improve/waiting", timeout=30)
         assert not re.search(r"^\d", out, re.M), ("nothing waits after the verdict", out)
         assert f'"verdict":"works","release":"{release}"' in call("admin", "GET", "/hub/admin/v1/requests/1").replace(" ", ""), "the verdict on the release the machine runs"
-        # A text past 512 bytes (100003-NET-0100, parse.wit 5.1): `parse` takes the answer and gives the text's first piece, up
-        # to 512 bytes; the rest is improve's to read with json-text. The admin's comment, which a verified request still takes.
+        # A text past 512 bytes (100003-NET-0100, parse.wit 5.1): `parse` gives its first piece, up to 512 bytes, and improve
+        # reads the rest with json-text. The admin's comment, which a verified request still takes: 600 bytes, all 120 words
+        # shown (the first piece alone holds 102).
         call("admin", "POST", "/hub/admin/v1/requests/1/messages", '{"api":"hub-api 3","kind":"comment","text":"' + "long " * 120 + '"}')
         shown = vm.command("improve show 1", timeout=60)
-        require(shown, "long long long long")
+        assert shown.count("long") >= 120, (shown.count("long"), shown[-1500:])
         assert "the parse service refused" not in shown, shown[-1500:]
         # Another key than the pinned one: refused, whoever signed it.
         vm.command(f"improve setup mind.test 10.0.2.2 {port} {'0' * 64}", timeout=60)
@@ -20805,6 +20822,7 @@ def main():
     parser.add_argument("--audio-elf", help="test-only ELF built from tests/audio_stub (capture and playback together in the usbaudio suite, 000-DRV-0093); found where the fixture scripts put it")
     parser.add_argument("--video-elf", help="test-only ELF built from tests/video_stub (two cameras at once in the cameras suite, 158-DRV-0082); found where the fixture scripts put it")
     parser.add_argument("--levels-elf", help="test-only ELF built from tests/levels_stub (the audio levels through a plain client in the audio suite, 000-DRV-0057); found where the fixture scripts put it")
+    parser.add_argument("--updread-elf", help="test-only ELF built from tests/updread_stub (the updater's reading client lent to a program in the hubupdate suite, 100003-APP-0151); found where the fixture scripts put it")
     parser.add_argument("--secret-elf", help="test-only ELF built from tests/secret_stub (a console program's secret line in the shell suite, 000-APP-0126); found where the fixture scripts put it")
     parser.add_argument("--gateway-elf", help="test-only ELF built from tests/gateway_stub (stands in for effector_gw in the modes suite, 750-KRN-0120, 0121); found where the fixture scripts put it")
     parser.add_argument("--wlansim-elf", help="test-only ELF built from tests/wlansim (QEMU's stand-in radio, 550-NET-0018); found where the fixture scripts put it")
@@ -20844,7 +20862,7 @@ def main():
         Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-gateway-target/x86_64-unknown-none/release/gateway_stub"
     args.gateway_elf = args.gateway_elf or (str(gateway) if gateway.exists() else None)
     # The shell suite's console programs (000-APP-0126, 311-APP-0121): aarch64 beside the image, x86 in MIND_TEST_OUT.
-    for name in ("secret", "storewrite", "clip"):
+    for name in ("secret", "storewrite", "clip", "updread"):
         built = ROOT / IMAGE / f"fixture-{name}.elf" if args.arch == "aarch64" else \
             Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / f"mind-{name}-target/x86_64-unknown-none/release/{name}_stub"
         setattr(args, f"{name}_elf", getattr(args, f"{name}_elf") or (str(built) if built.exists() else None))
