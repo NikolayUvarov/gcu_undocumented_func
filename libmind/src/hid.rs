@@ -347,6 +347,9 @@ impl MagicTrackpad {
     /// The time passing with no report: a one-finger tap's click goes out when no touch followed it.
     pub fn tick(&mut self, now: u64, out: &mut impl FnMut(usize)) { self.gestures.tick(now, out); }
 
+    /// What the last touch's start or end was taken for, once (for the driver's log).
+    pub fn take_note(&mut self) -> Option<Note> { self.gestures.take_note() }
+
     fn one(&mut self, report: &[u8], now: u64, out: &mut impl FnMut(usize)) -> bool {
         let mut fingers = [Finger::default(); FINGERS];
         let Some((n, pressed)) = magic_trackpad_fingers(report, &mut fingers) else { return false };
@@ -374,13 +377,30 @@ pub struct Gestures {
     tapped: Option<u64>, locked: bool, locking: bool, sent: u8,
     // A one-finger tap's click, held back for DOUBLE_TAP_MS: a touch within it is a drag instead (as libinput and macOS).
     click_at: Option<u64>,
+    // What the last touch's start or end was taken for, for a driver's log (700-BLT-0013).
+    note: Option<Note>,
 }
+
+/// A touch's start or end as `Gestures` took it, for a driver to log: how long it lasted, the most fingers, how far
+/// it went, whether the pad was pressed, and what it was; or a touch's start so many ms after a tap's end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    Ended { ms: u64, fingers: usize, travel: i32, pressed: bool, taken: Taken },
+    Began { fingers: usize, after_tap_ms: Option<u64>, drag: bool },
+}
+
+/// What an ended touch was taken for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken { Click, RightClick, LockKept, LockLetGo, Nothing }
 
 impl Gestures {
     pub fn new() -> Self { Self::default() }
 
     /// The button last sent (pointer event bits).
     pub fn button(&self) -> u8 { self.sent }
+
+    /// What the last touch's start or end was taken for, once.
+    pub fn take_note(&mut self) -> Option<Note> { self.note.take() }
 
     /// The time passing with no frame (a driver calls it often, a trackpad untouched sends nothing): a held-back click
     /// goes out once no touch followed its tap.
@@ -413,7 +433,10 @@ impl Gestures {
             (None, n) if n > 0 => {
                 self.touch = Some((now, n, 0, pressed));
                 // One finger soon after a one-finger tap: the left button down, and it stays (the drag lock).
-                if n == 1 && !self.locked && self.tapped.is_some_and(|t| now.saturating_sub(t) <= DOUBLE_TAP_MS) { (self.locked, self.locking) = (true, true); self.click_at = None; }
+                let after_tap_ms = self.tapped.map(|t| now.saturating_sub(t));
+                let drag = n == 1 && !self.locked && after_tap_ms.is_some_and(|ms| ms <= DOUBLE_TAP_MS);
+                if drag { (self.locked, self.locking) = (true, true); self.click_at = None; }
+                self.note = Some(Note::Began { fingers: n, after_tap_ms, drag });
                 self.tapped = None;
             }
             (Some(t), n) if n > 0 => { t.1 = t.1.max(n); t.2 += delta.0.abs() + delta.1.abs(); t.3 |= pressed; }
@@ -421,16 +444,19 @@ impl Gestures {
                 let (start, most, travel, was_pressed) = *t;
                 self.touch = None;
                 let tap = !was_pressed && now.saturating_sub(start) <= TAP_MS && travel <= TAP_TRAVEL && self.held == 0;
-                if self.locking { self.locking = false; } // the touch that set the lock keeps it
-                else if self.locked { if tap { self.locked = false; } } // a later tap lets it go
+                let taken = if self.locking { self.locking = false; Taken::LockKept } // the touch that set the lock keeps it
+                else if self.locked { if tap { self.locked = false; Taken::LockLetGo } else { Taken::LockKept } } // a later tap lets it go
                 else if tap && most == 2 {
                     out(pointer_event(POINTER_RIGHT, 0, 0, 0));
                     out(pointer_event(0, 0, 0, 0));
+                    Taken::RightClick
                 } else if tap && most == 1 {
                     // A quick tap of one finger is a left click (the maintainer, 2026-11-29), sent by `tick` once no touch
                     // follows within DOUBLE_TAP_MS; a touch within it is the drag lock instead, with no click before it.
                     (self.tapped, self.click_at) = (Some(now), Some(now));
-                }
+                    Taken::Click
+                } else { Taken::Nothing };
+                self.note = Some(Note::Ended { ms: now.saturating_sub(start), fingers: most, travel, pressed: was_pressed, taken });
             }
             _ => {}
         }
