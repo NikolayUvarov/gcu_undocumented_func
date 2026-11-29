@@ -52,6 +52,15 @@ Linux's `hub_port_init` waits 10 ms after SET_ADDRESS, with the comment "let SET
   A failure says `REQUEST 80 06 0100 AT ADDRESS 0: COMPLETION n`. The first try is unchanged, and so are hub ports.
 - **Tested with that order forced on every first try** (a build not committed), QEMU on LEG9: "x86: USB image" passed in 194 s and "x86: keys, shell, tools" in 583 s.
 
+**Two more runs on the MacBook**, both with the JetFlash written from `fast-test` by the maintainer:
+- **9142bc9af** (the address-0 retry): tries 2 and 3 logged no `AT ADDRESS 0` failure, then `SLOT n REQUEST 80 06 0100: COMPLETION 4` at the new address.
+- **42df8fb69** (the second reset, and the read logged): `PORT 1: DEVICE DESCRIPTOR AT ADDRESS 0 READ (18 BYTES, …:1000, PACKET 64); THE PORT RESET AGAIN BEFORE ITS ADDRESS`, then `COMPLETION 4` again at the new address, in tries 2 and 3.
+
+- **The reading:** the stick answers at address 0, a whole descriptor with packet 64, and its Address Device completes. But it does not answer at its new address, even with Windows' order and 10 ms.
+- **The same port takes the maintainer's 64 GB stick** on the same build.
+- **The next step, made:** a transaction error at the first request after the address is asked again, all 18 bytes as Linux and Windows ask it, after 50, 100 and 200 ms. If one of them answers, the log says `THE DEVICE ANSWERED AT ITS ADDRESS n MS LATER`. Nothing else changes.
+- **The MacBook runs from the 64 GB stick meanwhile.** The JetFlash is tried again when the maintainer next writes it; nothing waits on it.
+
 ## Related
 
 [211-DRV-0004](211-DRV-0004-ehci.md) (the Mac's EHCI), 000-DRV-0077 (the attach debounce), 000-DRV-0079 (a further try resets the port).
