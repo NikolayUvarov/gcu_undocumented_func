@@ -8,8 +8,8 @@
 //! 1.3 (800-LNK-0002): `mind::usb::BADGE_SERIAL` names `usb_serial`, which claims the vendor-specific interface of a
 //! USB-serial converter by its vendor and product ID (`mind::usb::SERIAL_DEVICES`), and may send vendor requests to
 //! that device as a whole: such a converter has no other interface. `reports` and `reports-up-to` also take a bulk IN
-//! endpoint of up to 64-byte packets (on xHCI), which is then polled a packet at a time, as an interrupt one is: a
-//! converter's received bytes wait in `usb_host` for the client. The wire is unchanged.
+//! endpoint of up to 64-byte packets (on xHCI, and on OHCI since 100004-DRV-0067), which is then polled a packet at a
+//! time, as an interrupt one is: a converter's received bytes wait in `usb_host` for the client. The wire is unchanged.
 //!
 //! 1.4 (700-DRV-0043): `mind::usb::BADGE_BLUETOOTH` names `bt_hci`, which claims a Bluetooth controller's HCI
 //! interfaces (class 0xE0, subclass 1, protocol 1). Its `control` may also send the HCI's commands, which go to the
@@ -89,7 +89,7 @@ pub fn bulk(endpoint: Endpoint, handle: u32, address: u8, offset: u32, length: u
 
 /// The reports received on the interrupt IN endpoint with address `address` since the last call, written at the buffer's start as
 /// a length byte and the report each; returns their count. The first call starts polling the endpoint. 1.3: or the
-/// packets received on a bulk IN endpoint of up to 64-byte packets, each as a report (xHCI only).
+/// packets received on a bulk IN endpoint of up to 64-byte packets, each as a report (xHCI and OHCI).
 pub fn reports(endpoint: Endpoint, handle: u32, address: u8) -> Result<u16> {
     let words = [6 | MAJOR << 8 | ((handle) as usize) << 16 | ((address) as usize) << 48, 0];
     let reply = wire::call(endpoint, words, None)?;
@@ -152,7 +152,7 @@ pub fn isochronous_out(endpoint: Endpoint, handle: u32, address: u8, offset: u32
 
 /// 1.6 (158-DRV-0082): with `on`, keeps the claimed interface's bulk IN endpoint `address` polled, its transfers
 /// taken by `isochronous`, and `bulk` refused on it meanwhile; without, stops it and gives what was queued back to
-/// the controller. Errors as for `control`; invalid, no such endpoint or EHCI (which keeps no such stream);
+/// the controller. Errors as for `control`; invalid, no such endpoint, or EHCI or OHCI (which keep no such stream);
 /// no-memory, no room for the transfers on this controller.
 pub fn bulk_stream(endpoint: Endpoint, handle: u32, address: u8, on: bool) -> Result<()> {
     let words = [11 | MAJOR << 8 | ((handle) as usize) << 16 | ((address) as usize) << 48 | ((on) as usize) << 56, 0];
