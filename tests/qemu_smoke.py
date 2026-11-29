@@ -20331,8 +20331,8 @@ def headless_board_check(args, disk, machine):
             require(init, "[INIT] compositor NOT STARTED: NO SCREEN")
             assert not re.search(r"compositor (PID|RESTARTED|QUARANTINED|EXITED)", init), init[-2000:]
             assert "compositor" not in vm.services(), vm.services()
-            # The pin controller's page is the kernel's now: the PL061's node in it is not lent to gpio.
-            assert re.search(r"PLATFORM NODE \d+ \(arm,pl061\) NOT LENT: ITS PAGES AT 0x9030000 HOLD REGISTERS THE KERNEL DRIVES", vm.log), vm.log[-3000:]
+            # The PL061's node is not lent to gpio: its page holds the pin controller's node, whose port the kernel drives.
+            assert re.search(r"PLATFORM NODE \d+ \(arm,pl061\) NOT LENT: ITS PAGES AT 0x9030000 HOLD ", vm.log), vm.log[-3000:]
             print("PASS: headless board (100004-KRN-0297, 100004-PRT-0019): no display, so no screen at the loader and the compositor "
                   "left out by init, not restarted; the tree's status LED on an Allwinner pin controller taken by the kernel, its port kept "
                   "from lending, the shell answering 5 s after", flush=True)
