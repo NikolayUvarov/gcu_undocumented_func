@@ -24,11 +24,14 @@ On 2026-11-29 the repository's GitHub Actions queue held 63 runs waiting, some f
    - The session's GitHub tools may not cancel runs (403), so the maintainer cancels them, or they run out.
    - The landing gate on the maintainer's machines stays the gate.
 
+4. **Pages without a variable:** `pages.yml` asks GitHub whether this repository's Pages take their source from GitHub Actions (`GET /repos/…/pages`, `build_type` `workflow`) and deploys only then; elsewhere the run notes that Pages is off. The maintainer could not turn Pages on by issues-human, section 20 (2026-11-29), so the person's part is now that one switch.
+
 ## Acceptance criteria
 
 - [ ] Two pushes to a branch within a run's time: the first's run is cancelled.
 - [ ] A text-only push to `main` starts no run of CI or Pages.
 - [ ] A push to `main` that changes code still starts both.
+- [ ] With Pages off, the Pages run on `main` passes and notes that Pages is off; with it on, it deploys.
 
 ## Related
 

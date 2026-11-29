@@ -28,7 +28,7 @@ Step 2 of [215](215-mind-core-in-a-browser-tab.md): the page published on a stat
    - it boots the volume in Node: `wm` is typed at the shell's prompt, and the run ends when `wm` has read its programs from the volume;
    - it uploads the site as the Pages artifact.
    
-   Its deploy job runs only on `main`, in a repository whose variable `MIND_PAGES` is `on`.
+   Its deploy job runs only on `main`, in a repository whose Pages take their source from GitHub Actions: the workflow asks GitHub (since 000-KRN-0298; before, a variable `MIND_PAGES` was needed too).
 4. **The pointer:**
    - The canvas shows the browser's own pointer (`cursor: default`), so the hand sees at once where it is. The system's pointer follows it.
    - A click is sent with the browser's pointer's position, so it lands where the browser's pointer is.
@@ -37,7 +37,6 @@ Step 2 of [215](215-mind-core-in-a-browser-tab.md): the page published on a stat
 5. **The person's part:** [issues-human/README.md](../issues-human/README.md), section 20:
    - which repository publishes;
    - Pages' source set to GitHub Actions;
-   - the variable `MIND_PAGES`.
 
 ## Progress
 
@@ -56,7 +55,7 @@ Step 2 of [215](215-mind-core-in-a-browser-tab.md): the page published on a stat
   - the canvas shows the browser's pointer.
 
   Done on 2026-11-28, with the aarch64 build of 215-PRT-0017's branch.
-- [ ] **CI.** The workflow's build job passes on GitHub, on this branch or on `main`. The deploy job is skipped where `MIND_PAGES` is not `on`.
+- [ ] **CI.** The workflow's build job passes on GitHub, on this branch or on `main`. The deploy job is skipped where Pages is off.
 - [ ] **Published.** After landing and the maintainer's settings:
   - the workflow publishes from `main`;
   - the link opens the desktop;
