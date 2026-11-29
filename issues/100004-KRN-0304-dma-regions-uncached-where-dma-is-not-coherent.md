@@ -24,10 +24,10 @@ None of the boards' trees (`tests/data/fdt/`: H5, H618, A64) has `dma-coherent` 
 
 ## Acceptance criteria
 
-- [ ] Device-tree boards without `dma-coherent` map DMA regions Normal non-cacheable, and the kernel's alias is cleaned after zeroing; everything else is unchanged.
-- [ ] Host test and the QEMU case above pass; every suite that boots passes.
+- [x] Device-tree boards without `dma-coherent` map DMA regions Normal non-cacheable, and the kernel's alias is cleaned after zeroing; everything else is unchanged.
+- [x] Host test and the QEMU case above pass; every suite that boots passes (the groups below; the gate runs the rest).
 - [ ] A transfer on a board's EHCI or SD card reads back what was written (MOB's and DRV's run). Not claimed until seen.
-- [ ] `docs/profile` (aarch64 TCB and the boards' profiles) names the mapping and the alias rule.
+- [x] `docs/profile` (aarch64 TCB and the boards' profiles) names the mapping and the alias rule.
 
 ## Progress
 
@@ -40,6 +40,10 @@ None of the boards' trees (`tests/data/fdt/`: H5, H618, A64) has `dma-coherent` 
   - `fdt_host::dma_coherent_on_qemu_alone`: the three boards not coherent, both `virt` trees coherent (passes);
   - `devicetree_suite`: no line on `virt`'s own tree. `dma_uncached_check` renames `dma-coherent` in a dump of `virt`'s tree (same length) and boots it: the line, then a file written and read back on the boot volume.
 - **Builds:** all three kernels build (x86, aarch64, wasm). Kernel budget 8545 of 8580 on this branch alone.
+- **Tested on the machines:**
+  - host tests (b9f73e1669, x32-2);
+  - aarch64 programs, shell and four CPUs, with the devicetree suite's `dma_uncached_check`: the line, then `kernel.elf` read back through virtio_blk's uncached region with the host's SHA-256 (aa62c88fb2, x32-2);
+  - x86 boot, display, shell, memory, clock (aa62c88fb2, i9).
 - `sunxi_mmc` uses no DMA (`docs/profile/aarch64/tcb.md`), so the first driver this changes on a board is DRV's EHCI.
 
 ## Related
