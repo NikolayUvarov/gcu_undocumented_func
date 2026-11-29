@@ -1,6 +1,6 @@
 # 100004-PRT-0019 — The board's status LED blinks with the boot CPU's tick
 
-**Type:** kernel (`kernel/src/arch/aarch64`), the device tree reader (`common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.4, MC-12.1, MC-12.3
+**Type:** kernel (`kernel/src/arch/aarch64`), the device tree reader (`common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-29: landed in round 188 (`main` 21c05341d2), with 100004-KRN-0297; the gate passed 64 groups. The boards' runs are MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -28,7 +28,7 @@ MOB's message of 2026-11-29 (`KRN/2026-11-29T1003Z-MOB-the-orange-pi-zero-3s-fir
   - the Zero 3's LED is `PC13` (port 0x0300B048, pin 13);
   - the Zero Plus2's is `PA17` by its label (port 0x01C20800, pin 17);
   - none on the PinePhone (indicators only) or QEMU's `virt`.
-- [ ] **QEMU** (the `devicetree` suite's `headless_board_check`). `virt` with no display and a tree with a status LED on a pin controller placed on the PL061:
+- [x] **QEMU** (the `devicetree` suite's `headless_board_check`; 27fef927c4 through Effector, 2026-11-29: x32-2 444 s and PCU 616 s, in "aarch64: programs, shell and four CPUs"). `virt` with no display and a tree with a status LED on a pin controller placed on the PL061:
   - the boot line names pin 2 of the port at 0x9030000;
   - the PL061's node is not lent;
   - the shell answers 5 s later.
