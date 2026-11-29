@@ -70,10 +70,11 @@ sources = ["u-boot", "tf-a"]
 u-boot-defconfig = "orangepi_zero3_defconfig"
 tf-a-platform = "sun50i_h616"
 status-led = "PC13"  # the green status LED (sun50i-h616-orangepi-zero.dtsi, active high), lit by U-Boot at its start (100004-MOB-0014)
+power-led = "PC12"  # the red power LED (same file, `default-state = "on"`), lit by U-Boot with it
 file = "u-boot-sunxi-with-spl.bin"
 header = "eGON.BT0"
 header-offset = 4
-sha256 = "c767ebc07a1b33560cd8637cff145fb8dc7a2d5a501b4d4df404d3cca24e93dc"  # 820057 bytes, the same in two builds, with the status LED's preboot (100004-MOB-0014)
+sha256 = "c8d8a44419939a3bfde4f2256d7543b3c33a2acb1ae7fb3f8b60f565f743971b"  # 820057 bytes, the same in two builds, with the LEDs' preboot (100004-MOB-0014)
 built-with = "Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0"
 
 [board.orangepi-zero3.card]

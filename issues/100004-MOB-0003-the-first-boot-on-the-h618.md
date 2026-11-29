@@ -30,6 +30,43 @@ Its 2 GiB are the PinePhone's smaller memory. Its first boot is the same as the 
 - **Without a GOP:** this board's U-Boot has no video, so the loader finds no GOP. In QEMU under U-Boot without a display device the system reached `MIND>`.
 - **The card:** 100004-MOB-0001's `dist/boards/mind-orangepi-zero3.img`.
 
+## The first boot (2026-11-29): MIND Core on the Orange Pi Zero 3, from a card built of `fast-test`
+
+**The configuration:**
+- the Orange Pi Zero 3, H618, 2 GiB, with its expansion board (two USB, IR, audio out, microphone);
+- the card written by the maintainer with `./build-and-write.sh --board orangepi-zero3 --link 4`, built from
+  `fast-test` 5bf3e32b1. That is `main` with branches not yet gated, so this is no evidence for `main` (AGENTS.md
+  section 4) until the same is seen on a card built of `main`. The card's image `mind-orangepi-zero3.img` has
+  SHA-256 `26f0ec55b3b550d3…`;
+- the console: an FTDI FT232R (0403:6001) on the debug header, COM3 on LEG9, at 115200.
+
+**The console's lines** (kept in full by MOB):
+- `U-Boot SPL 2026.10`, `DRAM: 2048 MiB`, `Trying to boot from MMC1`, `BL31: v2.15.0`, `Detected Allwinner H616 SoC (1823)`;
+- U-Boot proper, its preboot `gpio: pin PC13 (gpio 77) value is 1` (100004-MOB-0014), the countdown;
+- our loader: `BOOT: THE LINE: 16550 AT 0x5000000, FROM THE DEVICE TREE`, `MANIFEST … VERIFIED, 47 IMAGES CHECKED`,
+  `KERNEL AND 46 SERVICES READ`, `NO GRAPHICS OUTPUT: STARTING WITHOUT A SCREEN`;
+- the kernel:
+  - `BOARD FROM THE DEVICE TREE: GICV2 … UART=0x5000000 16550 SHIFT 2 WIDTH 4 … TIMER PPI 27 CPUS 4 PSCI SMC`;
+  - `WATCHDOG: ALLWINNER A31'S AT 0x30090a0, A RESET AFTER 16 S WITHOUT THE BOOT CPU'S TICK`;
+  - `INIT STARTED`;
+- `init` READY at 0.33 s. Then the console is the link's (`NO SERIAL LINE: THE CONSOLE UART IS THE LINK'S`).
+
+**Through the link** (Windows' `mindlink --baud 115200 COM3`):
+- `hello`: `"MIND Core link", protocol 1`;
+- `sh cpus`: CPUs 0 to 3, each `ONLINE=true`;
+- `sh free`: `MEMORY: 1883 MIB, 38 MIB IN USE`;
+- `sh physmap`: the map from 0x40000000;
+- `sh time`: `TSC HZ=24000000`;
+- `reboot`: `restarting`, and 27 s later the board answered with `UPTIME MS=27420` and `init` READY again.
+
+**Not yet:**
+- the boot volume is mounted from nothing, because no driver serves the card (`[VFS] THE BOOT VOLUME … IS ON NO BLOCK
+  DEVICE`), which is 100004-MOB-0005;
+- the compositor, with no framebuffer, exits and is quarantined over and over (told to KRN).
+
+This issue's criteria are met on that build: four CPUs and the memory, the link, a reboot on command. The issue is
+closed once a card built of `main` shows the same.
+
 ## Related
 
 [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0007](100004-MOB-0007-the-axp313a-pmic.md), [100004-MOB-0008](100004-MOB-0008-memory-and-ipc-on-the-boards.md), [100004-PRT-0014](100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md) (the kernel leaving EL2, in `main`; no longer a block).
