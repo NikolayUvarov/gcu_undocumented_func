@@ -587,7 +587,10 @@ impl Stack {
             .filter(|c| !c.le && !c.outgoing && !c.started && matches!(c.step, Step::Up | Step::Secure) && now > c.since + INCOMING_MS).map(|c| (c.handle, c.step)));
         for (h, step) in late.into_iter().flatten() { if step == Step::Up { self.secure(h) } else { self.start_profile(h) } }
         if self.paging.is_none() && !self.scan.active() && self.ctl.commands_queued() == 0 {
-            let due = self.devices.list.iter().flatten().find(|d| now >= d.next_try && !self.conns.iter().flatten().any(|c| c.addr == d.addr)).copied();
+            // The device due longest goes first, the list's order breaking ties (700-BLT-0012): the first due in the list's
+            // order let an asleep LE mouse, tried again 2 s after each 30 s wait, take every turn from the devices after it.
+            let due = self.devices.list.iter().flatten().filter(|d| now >= d.next_try && !self.conns.iter().flatten().any(|c| c.addr == d.addr))
+                .min_by_key(|d| d.next_try).copied();
             if let Some(d) = due {
                 self.paging = Some((d.addr, now));
                 if let Some(dev) = self.devices.get_mut(d.addr) { dev.next_try = now + RETRY_MS; }
