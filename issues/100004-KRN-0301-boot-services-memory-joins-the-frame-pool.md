@@ -40,7 +40,7 @@ MOB, on the Orange Pi Zero Plus2 (H5, 512 MiB), 2026-11-29:
 
   Under U-Boot, U-Boot's own range ends at the top of RAM and holds its stack, so that range is kept whole. On the Zero Plus2 this is the 33 MiB at `0x5df70000`, so about 80 MiB of MOB's 113 is expected, not all of it. Taking the rest of that range would need the boot CPU off the firmware's stack. That is not done.
 - **x86 takes none.** PC firmware is known to touch boot-services memory from runtime services that were called without `SetVirtualAddressMap`. Linux keeps those ranges on x86 for that reason until after the call, and this kernel never makes the call. Linux on arm64 uses the ranges from the start, as this does.
-- **Boot line, aarch64 alone:** `MIND CORE KERNEL: FRAMES: n MIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, k RANGES OF IT KEPT`.
+- **Boot line, aarch64 alone:** `MIND CORE KERNEL: FRAMES: n KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, k RANGES OF IT KEPT`. `pool_covers_free_ram` adds those n KiB to the map's free RAM on aarch64.
 - **QEMU check:** `normal_suite` requires the line with `n > 0` on aarch64, `k > 0` under U-Boot, and no line on x86. Its memtest runs then write every frame of the pool, the taken ranges among them.
 
 ## Related
