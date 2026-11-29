@@ -20,7 +20,7 @@ MOB, on the Orange Pi Zero Plus2 (H5, 512 MiB), 2026-11-29:
 
 ## Acceptance criteria
 
-- [ ] QEMU aarch64 (AAVMF, and U-Boot's UEFI): the boot line shows the ranges taken, and every suite that boots passes. x86 takes none and prints no line (changed 2026-11-29; the reason under Progress).
+- [x] QEMU aarch64 (AAVMF, and U-Boot's UEFI): the boot line shows the ranges taken, and every suite that boots passes. x86 takes none and prints no line (changed 2026-11-29; the reason under Progress).
 - [ ] Nothing the kernel reads after the exit lies in a range it took (the device tree's copy checked by a test).
 - [ ] On the Zero Plus2, `free` shows about 113 MiB more (MOB's run). Not claimed until seen.
 
@@ -43,6 +43,18 @@ MOB, on the Orange Pi Zero Plus2 (H5, 512 MiB), 2026-11-29:
 - **x86 takes none.** PC firmware is known to touch boot-services memory from runtime services that were called without `SetVirtualAddressMap`. Linux keeps those ranges on x86 for that reason until after the call, and this kernel never makes the call. Linux on arm64 uses the ranges from the start, as this does.
 - **Boot line, aarch64 alone:** `MIND CORE KERNEL: FRAMES: n KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, k RANGES OF IT KEPT`. `pool_covers_free_ram` adds those n KiB to the map's free RAM on aarch64.
 - **QEMU check:** `normal_suite` requires the line with `n > 0` on aarch64, and that the range of `physmap` holding the line's SP is not boot-services memory unless a range was kept; no line on x86. Its memtest runs then write every frame of the pool, the taken ranges among them.
+
+**Tested on the machines (2026-11-29):**
+- 2d8cd5b9f5:
+  - AAVMF, 48.8 MiB taken: aarch64 programs, shell and four CPUs, and aarch64 16 CPUs (acc2);
+  - U-Boot, 42.7 MiB taken: the board from a device tree, under U-Boot (x32);
+  - RAM, ACPI and PCI above 4 GiB, with the memtest fill to the reserve (x32);
+- cc2c58b5d1: x86 boot, display, shell, memory, clock, with no line (x32).
+
+Criterion 2 in part:
+- The stack's range is checked against `physmap`.
+- The memtest runs write every frame of the pool, these ranges among them, and the suites go on after them.
+- The device tree and the ACPI tables are kept by address. No test reads them after a fill.
 
 ## Related
 
