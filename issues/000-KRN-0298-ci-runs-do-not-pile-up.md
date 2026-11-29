@@ -1,6 +1,6 @@
 # 000-KRN-0298 — CI runs do not pile up
 
-**Type:** CI (`.github/workflows/ci.yml`, `pages.yml`) · **Owner:** `KRN` (the kernel session, CI) · **Priority:** P1 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.2
+**Type:** CI (`.github/workflows/ci.yml`, `pages.yml`) · **Owner:** `KRN` (the kernel session, CI) · **Priority:** P1 · **Status:** in progress (2026-11-29: landed in round 188, `main` 21c05341d2) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.2
 
 ## Problem
 
@@ -32,6 +32,14 @@ On 2026-11-29 the repository's GitHub Actions queue held 63 runs waiting, some f
 - [ ] A text-only push to `main` starts no run of CI or Pages.
 - [ ] A push to `main` that changes code still starts both.
 - [ ] With Pages off, the Pages run on `main` passes and notes that Pages is off; with it on, it deploys.
+
+## Progress
+
+**2026-11-29**, after round 188 landed:
+- **A code push to `main` starts both:** 21c05341d2 started CI (run 3996) and Pages (run 6) at 13:13 UTC. Both wait in GitHub's queue.
+- **A text-only push:** the push that records this (the next text commit on `main`) is the first after the change. Whether it started a run is written here when seen. The text push at 12:36 (a0a3cbd708, run 3994) was before the change landed.
+- **The cancel on a branch and Pages' "off" note:** not seen yet.
+- **The older queue:** about 60 runs from before the change still wait. A run cannot be cancelled with this session's GitHub access (403), so they are cancelled in the Actions tab or left to run.
 
 ## Related
 

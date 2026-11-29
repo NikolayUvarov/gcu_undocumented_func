@@ -1,6 +1,6 @@
 # 100004-PRT-0019 — The board's status LED blinks with the boot CPU's tick
 
-**Type:** kernel (`kernel/src/arch/aarch64`), the device tree reader (`common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.4, MC-12.1, MC-12.3
+**Type:** kernel (`kernel/src/arch/aarch64`), the device tree reader (`common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-29: landed in round 188 (`main` 21c05341d2), with 100004-KRN-0297; the gate passed 64 groups. The boards' runs are MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 

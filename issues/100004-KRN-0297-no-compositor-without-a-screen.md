@@ -1,6 +1,6 @@
 # 100004-KRN-0297 — No compositor on a machine with no screen
 
-**Type:** `init` · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.4, MC-12.1
+**Type:** `init` · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-29: landed in round 188 (`main` 21c05341d2), with PRT-0019; the gate passed 64 groups. The board's run is MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.4, MC-12.1
 
 ## Problem
 

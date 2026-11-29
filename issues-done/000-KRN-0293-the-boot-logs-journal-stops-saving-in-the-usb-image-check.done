@@ -1,6 +1,6 @@
-# 000-KRN-0293 — The boot log's journal stops saving in the USB image check, twice in a gate
+# 000-KRN-0293 — The boot log's journal stops saving in the USB image check, twice in a gate — done
 
-**Type:** `vfs_server` journal, `logd` · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-29: the cause found) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-10.6, MC-12.1
+**Type:** `vfs_server` journal, `logd` · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** done (2026-11-29) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-10.6, MC-12.1
 
 ## Problem
 
@@ -44,12 +44,16 @@ The journal did not stop: the check could not see the line.
 ## Acceptance criteria
 
 1. [x] **The cause is named from a failed run's own lines:** `... 1501 MORE BYTES` after the shown 16 KiB, in each of i9's failed runs of 2026-11-29 (above).
-2. [ ] **If mended:** the group passes on the host that failed it, and the gate's other groups that read the log volume pass.
+2. [x] **If mended:** the group passes on the host that failed it, and the gate's other groups that read the log volume pass.
    - On i9, where `main` failed 5 of 6 runs in a row, the mend passed 6 of 6 (2026-11-29, 9ce6b5087e, 261 s to 272 s each; beside other lanes' groups).
    - On x32-2, `main` passed 3 of 3 (219 s to 238 s): its boot logs less before the line.
-   - The gate's groups are this request's round.
+   - The gate's groups are this request's round: round 188 (candidate 1638e534e1) passed "x86: USB image" on i9 in 269 s, with "x86: files and block writes" (i9) and "aarch64: files and the block store" (acc-2).
 
    (The criterion named x32; the failure lives on i9, so i9 is the host that shows the mend.)
+
+## Resolution
+
+The check did not see the line because the shell's `cat` shows at most 16 KiB of a file: the journal had saved it, past the shown part. `tests/usb_image_smoke.py`'s `saved_line` now asks for `cat log:<file> | grep <word>` and looks for the partition's line in what comes back, up to 20 times, 0.5 s apart; the header is still read with plain `cat`. Landed in round 188 (`main` 21c05341d2).
 
 ## Related
 
