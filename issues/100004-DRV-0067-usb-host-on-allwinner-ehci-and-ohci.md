@@ -252,13 +252,18 @@ What the log shows (`/home/un/.local/share/mind-bench/logs-2026-11-29/z3-ohci-2.
   - **On `pci-ohci` as `ich9-usb-ehci1`'s companion:** EHCI hands a full-speed keyboard over, and it types on the OHCI.
   - **It needs `init` to grant a PCI OHCI,** which only KRN can give (below), so it is in no CI group yet.
   - **Where it ran:** on LEG9 with QEMU 8.2.2, in a scratch tree of this branch with that grant added to `init`. That tree was never committed; its patch is the one given to KRN.
-    - x86 `pc,i8042=off`: passed, at both commits of this branch;
-    - aarch64 `virt`: passed.
+    - x86 `pc,i8042=off`: passed, at 4ac898d0d, 3afb72cdf and, after the stack fix below, d9d544d21;
+    - aarch64 `virt`: passed, at 3afb72cdf.
 - **A fault the groups found, fixed.** `usbaudio` (x86 "services, storage, audio") failed at first: `usb_host` faulted (vector 14) as `audio_gw` selected a USB audio device's streaming setting on xHCI.
   - **The cause:** the OHCI buses' set-up had grown `main`'s frame from 47 960 to 51 784 bytes of the 64 KiB stack, and that selection's path needs about 14 KiB on top of it.
   - **It was close before:** 61 656 bytes deep on that path.
   - **The fix (e7096fc2a):** each controller is set up, and an xHCI set up again after an error, by a function of its own that is never inlined. `main`'s frame is now 2 680 bytes (`-Z emit-stack-sizes`), and the request path's deepest is about 17 KiB.
   - `usbaudio` passed after it, and the board's run above uses it.
+- **Run on LEG9** (`scripts/ci_local.sh`, QEMU 8.2.2), all passed:
+  - `scripts/host_tests.sh` whole, with the OpenSSH server, at 618a646b4 (the stack fix changes no host-tested file);
+  - at e7096fc2a (the fix) and d9d544d21 (its note, text only), with the fixtures built from the fix:
+    - the x86 groups "keys, shell, tools" (`usb`, `ehci` and KRN's EHCI-alone check among them), "services, storage, audio" (`usbaudio`, `usbload`, `link`), "USB image" and "the cable with no words";
+    - the aarch64 group "programs, shell and four CPUs" (`usb`, `ehci`).
 
 **What KRN must still give:**
 1. **A PCI OHCI for `usb_host`** (class 0C:03:10), for the QEMU suite and for PCs with OHCI:
