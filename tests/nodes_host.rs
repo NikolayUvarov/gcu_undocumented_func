@@ -100,6 +100,28 @@ fn the_allwinner_boards_consoles_and_the_uarts_beside_them() {
 }
 
 #[test]
+fn each_boards_ehci_page_holds_its_usb_block_alone() {
+    // 100004-KRN-0303: an enabled EHCI's page holds its OHCI's registers and the PHY's pmuN, nothing else, so init may
+    // ask for it whole; the H5 and the H618 enable one EHCI, the PinePhone two.
+    for (blob, ehci, pages) in [(ZERO_PLUS2, "allwinner,sun8i-h3-ehci", vec![0x01c1_a000]), (ZERO3, "allwinner,sun50i-h616-ehci", vec![0x0520_0000]),
+                                (PINEPHONE, "allwinner,sun50i-a64-ehci", vec![0x01c1_a000, 0x01c1_b000])] {
+        let nodes = table(blob);
+        let found = named(&nodes, ehci);
+        assert_eq!(found.iter().map(|&(i, _)| nodes.pages(i, 0).unwrap().0).collect::<Vec<_>>(), pages, "{ehci}");
+        for (index, _) in found {
+            let sharers: Vec<&[u8]> = nodes.sharers(index, 0).map(|i| nodes.get(i).unwrap().compatible()).collect();
+            assert_eq!(sharers.len(), 2, "{ehci}: {:?}", sharers.iter().map(|c| String::from_utf8_lossy(c)).collect::<Vec<_>>());
+            assert!(sharers.iter().all(|c| nodes::usb_block(c)) && sharers.iter().any(|c| c.ends_with(b"-ohci")) && sharers.iter().any(|c| c.ends_with(b"-usb-phy")));
+        }
+    }
+    // A UART's page is no USB block's: the PinePhone's console shares it with UART1.
+    let nodes = table(PINEPHONE);
+    let (console, _) = named(&nodes, "snps,dw-apb-uart")[0];
+    assert!(nodes.sharers(console, 0).count() > 0 && nodes.sharers(console, 0).all(|i| !nodes::usb_block(nodes.get(i).unwrap().compatible())));
+    assert!(!nodes::usb_block(b"allwinner,sun50i-a64-mmc") && !nodes::usb_block(b"generic-ehci"));
+}
+
+#[test]
 fn the_table_keeps_its_bounds() {
     let mut nodes = Nodes::new();
     // A compatible string longer than a record keeps is cut, and the record says nothing more of it.

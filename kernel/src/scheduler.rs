@@ -188,6 +188,7 @@ struct Scheduler {
     revocation: [Option<Revocation>; cpu::MAX], // each CPU's revocation to go on with once it lets go of the lock
     devices: Vec<pci::Device>, // PCI enumeration: discovery is a kernel mechanism, the choice of drivers is init's
     dma: Vec<Region>, // DMA regions handed out to init; they outlive driver restarts
+    lent_whole: Vec<u64>, // pages lent with their sharers' registers, each once (100004-KRN-0303)
     reserve: usize, // frame pool bytes application-band tasks may not take (MEMORY_RESERVE, issue 169)
     composited: usize, // screen the compositor already holds a capability for
     next_node: u64, // capability identities are never reused
@@ -262,7 +263,7 @@ fn copy_out(space: &paging::Space, address: usize, bytes: &[u8]) -> bool {
 pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot: *info, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, states_second: 0 }); }
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot: *info, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, states_second: 0 }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -903,11 +904,13 @@ impl Scheduler {
             PLATFORM_IRQ if platform::irq(a) => Ok(Capability::Interrupt(a as u8)),
             // A platform node's register range, by its pages (100000-KRN-0171): never pages another node's registers share
             // (the A64's four UARTs share one), nor RAM, nor the registers the kernel drives itself.
-            PLATFORM_MMIO => {
+            PLATFORM_MMIO | PLATFORM_MMIO_WITH_SHARERS => {
                 let nodes = crate::platform_nodes::table();
                 let (base, bytes) = nodes.pages(a, b).ok_or(ERR_NOT_FOUND)?;
                 let end = base + bytes;
-                if let Some(other) = nodes.sharer(a, b) {
+                let whole = kind == PLATFORM_MMIO_WITH_SHARERS && nodes.sharer(a, b).is_some();
+                if whole && self.lent_whole.contains(&base) { return Err(ERR_BUSY); }
+                if let Some(other) = nodes.sharer(a, b).filter(|_| !whole) {
                     let name = |i: usize| nodes.get(i).map_or(&[][..], |n| n.compatible());
                     let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) NOT LENT: ITS PAGES AT {:#X} HOLD NODE {}'S REGISTERS ({})\n",
                         a, core::str::from_utf8(name(a)).unwrap_or("?"), base, other, core::str::from_utf8(name(other)).unwrap_or("?")));
@@ -924,6 +927,11 @@ impl Scheduler {
                 let console = platform::console() as u64;
                 if console >= base && console < end && self.console.is_some() { return Err(ERR_BUSY); } // its channel stands
                 if console >= base && console < end { MIRROR_LOGS.store(false, Ordering::Relaxed); } // its driver shows the logs now
+                if whole {
+                    self.lent_whole.push(base);
+                    let name = |i: usize| core::str::from_utf8(nodes.get(i).map_or(&[][..], |n| n.compatible())).unwrap_or("?");
+                    for other in nodes.sharers(a, b) { let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) LENT WITH ITS PAGES AT {:#X}, NODE {}'S REGISTERS ({}) IN THEM\n", a, name(a), base, other, name(other))); }
+                }
                 Ok(Capability::Mmio(base as usize, bytes as usize))
             }
             PLATFORM_NODES => Self::copy_out(crate::platform_nodes::table().as_bytes()),
