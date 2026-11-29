@@ -153,7 +153,7 @@ const PSCI_SYSTEM_OFF: u64 = 0x8400_0008;
 const PSCI_SYSTEM_RESET: u64 = 0x8400_0009;
 
 pub unsafe fn reboot() -> ! {
-    super::watchdog::stop(); // TF-A's reset may use the same timer
+    super::watchdog::backstop(); // TF-A's reset may not come back (the H5's, 100004-PRT-0020)
     serial_print("MIND CORE KERNEL: REBOOT VIA PSCI SYSTEM_RESET\n");
     psci(PSCI_SYSTEM_RESET, 0, 0, 0);
     crate::cpu::halt_all()

@@ -1,6 +1,6 @@
-# 313-STO-0054 — The two machines' check within its gate group's limit: one CPU each, and its time logged
+# 313-STO-0054 — The two machines' check within its gate group's limit: one CPU each, and its time logged — done
 
-**Type:** test (storage) · **Owner:** `STO` track · **Priority:** P2 · **Status:** open (2026-11-18) · **Blocked by:** — · **Main task:** [313](313-persistent-actors.md) · **Roadmap:** track B · **Constitution:** MC-12.1
+**Type:** test (storage) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-11-29) · **Blocked by:** — · **Main task:** [313](../issues/313-persistent-actors.md) · **Roadmap:** track B · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -31,6 +31,18 @@ So the check itself costs well under a minute here, on 1 CPU each. That alone do
 
 **Left:** the next round's gate, its store groups' logs showing the check's time.
 
+## Resolution
+
+Done on `claude/relaxed-meitner-5bmhpz` as 7a042413. It landed in round 149 (`main` bc279af4, the gate green on the pool).
+- **The two machines get one CPU each,** and the check logs its time.
+- **Here** (this session's container, QEMU 8.2.2 under TCG):
+  - x86 `store`: 35 passed; the check took 26 s;
+  - aarch64 `store`: 41 passed; the check took 21 s.
+- **In round 149's gate** (KRN's message `STO/2026-11-19T1102Z-KRN-…`), the check took:
+  - 22 s on x32-2, in x86's "files and block writes" (the group 979 s);
+  - 15 s on x32, in aarch64's "files and the block store" (the group 997 s).
+- **Not seen again:** acc-2's long store group of round 148. acc-2 was off in round 149, and its logs of round 148 were never read. The check costs well under a minute wherever it was timed, so it alone does not explain that group's 3500 s. If acc-2 ends a store group at the limit again, its logs are the thing to read.
+
 ## Related
 
-[313](313-persistent-actors.md), 313's move between two machines (2026-11-18).
+[313](../issues/313-persistent-actors.md), 313's move between two machines (2026-11-18).

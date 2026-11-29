@@ -10,7 +10,8 @@
 //! - `hci`: commands and events; `ctl`: the controller's command credit and ACL buffers; `acl`: ACL packets and L2CAP
 //!   reassembly; `l2cap`: channels and signalling;
 //! - `stack`: links, pairing, dispatch; `devices`: the devices listed and their keys; `scan`: the listening rounds;
-//! - `sdp`: the SDP server; `avdtp` and `sbc`: the A2DP source and its encoder; `hid`: the classic HID host;
+//! - `sdp`: the SDP server, and a client of a device's Device ID; `avdtp` and `sbc`: the A2DP source and its encoder;
+//!   `hid`: the classic HID host, and an Apple trackpad's touch reports;
 //!   `le`: the LE central.
 
 pub mod acl;

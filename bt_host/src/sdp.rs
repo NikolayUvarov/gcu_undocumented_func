@@ -1,5 +1,6 @@
 //! SDP (Core 5.3 Vol 3 Part B): data elements read and written, and a server that answers a peer's searches for the
 //! records we have: the A2DP source's (A2DP 5.3), and AVRCP's controller for a sink's volume. A sink may look for it before it connects its own channels.
+//! As a client, one question: a HID device's Device ID (700-BLT-0013), which tells an Apple trackpad.
 use crate::buf::be16;
 use crate::ctl::Ctl;
 use crate::l2cap::Channels;
@@ -213,4 +214,82 @@ pub fn answer(p: &[u8], out: &mut [u8; 512]) -> usize {
     let end = offset + n;
     if more { out[7 + n..10 + n].copy_from_slice(&[2, (end >> 8) as u8, end as u8]); } else { out[7 + n] = 0; }
     5 + len
+}
+
+/// The Device ID record's class (PnP Information) and what is read of it (Device ID 1.3, 5): the vendor, the product,
+/// its version, and whose vendor ID it is (1: the Bluetooth SIG's, 2: the USB-IF's).
+pub const PNP_INFORMATION: u16 = 0x1200;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceId { pub vendor: u16, pub product: u16, pub version: u16, pub source: u16 }
+/// The longest Device ID answer taken, its parts put together; the most asked for in one.
+pub const QUERY_MAX: usize = 256;
+pub const QUERY_PART: u16 = 200;
+
+/// A Service Search Attribute request for the Device ID record's attributes 0x0200-0x0205, with continuation state `cont`
+/// (its length byte first), into `out`; its length.
+pub fn device_id_request(tid: u16, cont: &[u8], out: &mut [u8; 32]) -> usize {
+    let cont = &cont[..cont.len().min(17)];
+    let params = [0x35, 0x03, 0x19, (PNP_INFORMATION >> 8) as u8, PNP_INFORMATION as u8, (QUERY_PART >> 8) as u8, QUERY_PART as u8, 0x35, 0x05, 0x0A, 0x02, 0x00, 0x02, 0x05];
+    let len = params.len() + cont.len();
+    out[..5].copy_from_slice(&[SEARCH_ATTRIBUTE_REQUEST, (tid >> 8) as u8, tid as u8, (len >> 8) as u8, len as u8]);
+    out[5..5 + params.len()].copy_from_slice(&params);
+    out[5 + params.len()..5 + len].copy_from_slice(cont);
+    5 + len
+}
+
+/// The first record with a vendor and a product in an answer's attribute lists.
+pub fn device_id(lists: &[u8]) -> Option<DeviceId> {
+    let records = element(lists).filter(|e| e.kind == SEQUENCE)?;
+    let mut found = None;
+    each(records.value, |record| {
+        if record.kind != SEQUENCE || found.is_some() { return true; }
+        let (mut id, mut rest, mut got) = (DeviceId::default(), record.value, 0u8);
+        // Pairs of an attribute ID and its value.
+        while let Some(a) = element(rest) {
+            let Some(v) = element(&rest[a.len..]) else { break };
+            if a.kind == UINT && a.value.len() == 2 && v.kind == UINT && v.value.len() == 2 {
+                let value = be16(v.value, 0);
+                match be16(a.value, 0) { 0x0201 => { id.vendor = value; got |= 1; } 0x0202 => { id.product = value; got |= 2; } 0x0203 => id.version = value, 0x0205 => id.source = value, _ => {} }
+            }
+            rest = &rest[a.len + v.len..];
+        }
+        if got == 3 { found = Some(id); }
+        true
+    });
+    found
+}
+
+/// What a client's answer gave: more asked for, or the end, with the Device ID if the device has one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer { More, Done(Option<DeviceId>) }
+
+/// Our Device ID question on an SDP channel we opened: its transaction and the answer's parts so far.
+#[derive(Clone, Copy, Debug)]
+pub struct Query { pub local: u16, tid: u16, got: [u8; QUERY_MAX], len: usize }
+
+impl Query {
+    pub const fn new(local: u16) -> Self { Self { local, tid: 0, got: [0; QUERY_MAX], len: 0 } }
+
+    /// The request on our channel; `cont` the continuation state of the answer so far ([0] at first).
+    pub fn ask(&mut self, ctl: &mut Ctl, chans: &Channels, handle: u16, cont: &[u8]) -> bool {
+        self.tid = self.tid.wrapping_add(1);
+        let mut b = [0u8; 32];
+        let n = device_id_request(self.tid, cont, &mut b);
+        chans.send(ctl, handle, self.local, &[&b[..n]])
+    }
+
+    /// A response on our channel: its part kept and the rest asked for, or the end. An error, a part that does not fit,
+    /// or a malformed answer ends it with no Device ID; a response to another transaction is left out.
+    pub fn answer(&mut self, ctl: &mut Ctl, chans: &Channels, handle: u16, p: &[u8]) -> Answer {
+        if p.len() < 5 || be16(p, 1) != self.tid { return Answer::More; }
+        let params = &p[5..p.len().min(5 + be16(p, 3) as usize)];
+        if p[0] != SEARCH_ATTRIBUTE_RESPONSE || params.len() < 3 { return Answer::Done(None); }
+        let count = be16(params, 0) as usize;
+        let (Some(part), Some(cont)) = (params.get(2..2 + count), params.get(2 + count..)) else { return Answer::Done(None) };
+        if self.len + count > QUERY_MAX || cont.is_empty() || cont.len() != 1 + cont[0] as usize { return Answer::Done(None); }
+        self.got[self.len..self.len + count].copy_from_slice(part);
+        self.len += count;
+        if cont[0] != 0 { return if self.ask(ctl, chans, handle, cont) { Answer::More } else { Answer::Done(None) }; }
+        Answer::Done(device_id(&self.got[..self.len]))
+    }
 }

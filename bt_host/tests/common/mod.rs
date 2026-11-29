@@ -106,7 +106,7 @@ impl Sim {
         while let Some(u) = self.stack.ups.take(&mut out) {
             got.push(match u {
                 Up::Keys => "keys".to_string(), Up::Keyboard(r) => format!("keyboard {:02X?}", r), Up::Pointer(r) => format!("pointer {:02X?}", r),
-                Up::Map(m) => format!("map of {} bytes", m.len()), Up::Report(id, r) => format!("report {} {:02X?}", id, r),
+                Up::Map(m) => format!("map of {} bytes", m.len()), Up::Report(id, r) => format!("report {} {:02X?}", id, r), Up::Touch(r) => format!("touch {:02X?}", r),
             });
         }
         got

@@ -52,15 +52,17 @@ pub struct Conn {
 }
 
 /// What the driver must act on: keys to keep; a boot keyboard's or mouse's report; a HID over GATT device's report map
-/// and its reports (the report ID first when the map has IDs), laid out by the map.
+/// and its reports (the report ID first when the map has IDs), laid out by the map; a Magic Trackpad's touch report
+/// (its ID first; empty when the trackpad went).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Up<'a> { Keys, Keyboard(&'a [u8]), Pointer(&'a [u8]), Map(&'a [u8]), Report(u8, &'a [u8]) }
+pub enum Up<'a> { Keys, Keyboard(&'a [u8]), Pointer(&'a [u8]), Map(&'a [u8]), Report(u8, &'a [u8]), Touch(&'a [u8]) }
 
 pub const UP_KEYS: u8 = 1;
 pub const UP_KEYBOARD: u8 = 2;
 pub const UP_POINTER: u8 = 3;
 pub const UP_MAP: u8 = 4;
 pub const UP_REPORT: u8 = 5;
+pub const UP_TOUCH: u8 = 6;
 /// The longest upcall: a report map and its kind.
 pub const UP_MAX: usize = 1 + crate::le::MAP_MAX;
 
@@ -75,7 +77,7 @@ impl Ups {
         let n = self.queue.take(out)?;
         let (kind, data) = (out[0], &out[1..n]);
         Some(match kind {
-            UP_KEYS => Up::Keys, UP_KEYBOARD => Up::Keyboard(data), UP_MAP => Up::Map(data),
+            UP_KEYS => Up::Keys, UP_KEYBOARD => Up::Keyboard(data), UP_MAP => Up::Map(data), UP_TOUCH => Up::Touch(data),
             UP_REPORT if !data.is_empty() => Up::Report(data[0], &data[1..]), _ => Up::Pointer(data),
         })
     }
@@ -477,6 +479,8 @@ impl Stack {
             _ => {
                 let Some(ch) = self.chans.get(cid).filter(|ch| ch.handle == handle && ch.state == l2cap::State::Open).copied() else { return };
                 match ch.psm {
+                    // Our own SDP channel carries the answers to the HID host's question; a peer's, its questions.
+                    l2cap::PSM_SDP if ch.initiator => self.hid.sdp_data(&mut self.ctl, &mut self.chans, handle, cid, payload),
                     l2cap::PSM_SDP => self.sdp.pdu(&mut self.ctl, &self.chans, handle, cid, payload),
                     l2cap::PSM_AVDTP => self.a2dp.data(&mut self.ctl, &mut self.chans, handle, cid, payload),
                     l2cap::PSM_AVCTP => self.avrcp.data(&mut self.ctl, &self.chans, handle, cid, payload),
@@ -504,6 +508,7 @@ impl Stack {
                             self.avrcp.opened(&mut self.ctl, &self.chans, handle, local, playing);
                         }
                         l2cap::PSM_HID_CONTROL | l2cap::PSM_HID_INTERRUPT => self.hid.opened(&mut self.ctl, &mut self.chans, handle, local, psm, initiator),
+                        l2cap::PSM_SDP if initiator => self.hid.sdp_opened(&mut self.ctl, &self.chans, handle, local),
                         _ => {}
                     }
                 }
@@ -513,6 +518,7 @@ impl Stack {
                         l2cap::PSM_AVDTP => self.a2dp.closed(&mut self.ctl, &mut self.chans, handle, local),
                         l2cap::PSM_AVCTP => self.avrcp.closed(handle, local),
                         l2cap::PSM_HID_CONTROL | l2cap::PSM_HID_INTERRUPT => self.hid.closed(&mut self.ctl, &mut self.chans, &mut self.ups, handle, local),
+                        l2cap::PSM_SDP => self.hid.sdp_gone(&mut self.ctl, handle, Some(local)),
                         _ => {}
                     }
                 }
@@ -521,6 +527,7 @@ impl Stack {
                     match psm {
                         l2cap::PSM_AVDTP => self.a2dp.refused(handle),
                         l2cap::PSM_HID_CONTROL | l2cap::PSM_HID_INTERRUPT => self.hid.refused(&mut self.ctl, &mut self.chans, handle),
+                        l2cap::PSM_SDP => self.hid.sdp_gone(&mut self.ctl, handle, None),
                         _ => {}
                     }
                 }
@@ -580,7 +587,10 @@ impl Stack {
             .filter(|c| !c.le && !c.outgoing && !c.started && matches!(c.step, Step::Up | Step::Secure) && now > c.since + INCOMING_MS).map(|c| (c.handle, c.step)));
         for (h, step) in late.into_iter().flatten() { if step == Step::Up { self.secure(h) } else { self.start_profile(h) } }
         if self.paging.is_none() && !self.scan.active() && self.ctl.commands_queued() == 0 {
-            let due = self.devices.list.iter().flatten().find(|d| now >= d.next_try && !self.conns.iter().flatten().any(|c| c.addr == d.addr)).copied();
+            // The device due longest goes first, the list's order breaking ties (700-BLT-0012): the first due in the list's
+            // order let an asleep LE mouse, tried again 2 s after each 30 s wait, take every turn from the devices after it.
+            let due = self.devices.list.iter().flatten().filter(|d| now >= d.next_try && !self.conns.iter().flatten().any(|c| c.addr == d.addr))
+                .min_by_key(|d| d.next_try).copied();
             if let Some(d) = due {
                 self.paging = Some((d.addr, now));
                 if let Some(dev) = self.devices.get_mut(d.addr) { dev.next_try = now + RETRY_MS; }

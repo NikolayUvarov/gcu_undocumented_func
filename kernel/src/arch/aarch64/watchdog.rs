@@ -1,12 +1,13 @@
 // The Allwinner SoCs' watchdog (100004-PRT-0015): the A31's, which the A64, the H5 and the H616 name in their device
 // trees, at the base board.rs's WATCHDOG holds; its registers as the SoCs' user manuals name them. Armed with the tick to
 // reset the whole system 16 s after the last feed (its longest interval), fed every second from the boot CPU's tick, and
-// stopped before a halt the kernel chose, a reboot (TF-A's SYSTEM_RESET may use the same timer) and a power-off. QEMU's
-// `virt` has none. The register code is sunxi_wdt.rs.
+// stopped before a halt the kernel chose and a power-off. Before a reboot it is armed at its shortest interval instead:
+// TF-A's SYSTEM_RESET on the H5 writes another watchdog (R_WDOG) and does not come back (100004-PRT-0020). QEMU's `virt`
+// has none. The register code is sunxi_wdt.rs.
 // With it, the board's status LED the device tree names (100004-PRT-0019): its pin made an output, then flipped on the
 // same tick, so an LED that stays lit or dark means the tick stopped, as the watchdog sees it. The kernel keeps that
 // port's registers (platform.rs): no service drives an Allwinner pin controller yet.
-use super::sunxi_wdt::{arm, disable, restart, Registers, SECONDS};
+use super::sunxi_wdt::{arm, arm_at, disable, restart, Registers, HALF, SECONDS};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -62,4 +63,12 @@ pub fn feed() {
 pub fn stop() {
     let base = BASE.swap(0, Ordering::AcqRel);
     if base != 0 { disable(&mut Mapped(base)); }
+}
+
+/// Before a reboot (100004-PRT-0020): no longer fed, and armed to reset the system 0.5 s on, before TF-A's own 1 s wait
+/// ends in a panic; where the firmware's reset works, it comes first.
+pub fn backstop() {
+    BASE.store(0, Ordering::Release);
+    let base = super::board::get(&super::board::WATCHDOG);
+    if base != 0 && arm_at(&mut Mapped(base), HALF).is_ok() { crate::serial_print("MIND CORE KERNEL: WATCHDOG: A RESET IN 0.5 S UNLESS THE FIRMWARE'S COMES FIRST\n"); }
 }

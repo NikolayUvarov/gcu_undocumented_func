@@ -247,7 +247,7 @@ def from_tcp(address, typed):
             data = connection.recv(65536)
             if not data:
                 return
-            yield data.decode("utf-8", "replace"), time.time()
+            yield data.decode("utf-8", "replace"), time.monotonic()  # the host's steady clock: the wall clock is set by steps
 
 
 def request(url, headers, body=None):
