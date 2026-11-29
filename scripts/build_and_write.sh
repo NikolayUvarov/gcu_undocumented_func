@@ -2,12 +2,16 @@
 # Pull a branch (or take one commit), build MIND Core, pack the USB image, then write it to a disk from an elevated
 # Windows PowerShell: the maintainer's one step from WSL to a written USB disk (docs/write-disk.md, section 5).
 # The clone it builds is the repository it lives in, also when it is started through a symbolic link from outside.
-# Usage: scripts/build_and_write.sh [--commit <id> | --image <file>] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number>   |   --list   |   --list-machines
+# Usage: scripts/build_and_write.sh [--commit <id> | --image <file>] [--no-build] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number>   |   --list   |   --list-machines
 #   --commit <id>  build that commit (a short or full hash, a tag) instead of the branch's latest; the clone returns
 #                  to the branch when the script ends, so this script stays in it.
 #   --image <file> write that image instead of building one (a trial built elsewhere); the image's MANIFEST must lie
 #                  beside it, so the steps after the write find its volume. Proprietary files, wallpapers and
 #                  mac/startup-disk.sh are not copied then.
+#   --no-build     write the image the last build of this clone left in dist/, with every step after the write as a
+#                  build's (proprietary files, pictures, the Mac's script, link.conf, the kept settings): only when
+#                  dist/.built-<arch> names this very commit (after --commit's checkout) and the same --slots; else it
+#                  is refused before anything is written, saying what dist/ holds (000-LNK-0051).
 #   --board <name> a board's card in place of a PC's disk (100004-MOB-0011): the aarch64 build packed, then made into the
 #                  card of that entry of scripts/boards.toml (scripts/board_image.py --list names them) with its firmware
 #                  from the entry's script, as dist/boards/mind-<name>.img; written as any image, the same checks before.
@@ -155,12 +159,13 @@ elif [[ -n $RESTORE_BRANCH ]]; then
 fi
 
 MODE_WORDS="development maintenance link-console remote-update link-remote-update"
-COMMIT=""; FLAGS=(); MODES=""; SLOTS=0; WIFIJOIN=0; LINK_BAUD=; LINK_RUN=0; LINK_DEV=0; LINK_ADDRESS=; KEEP_WIFI=0; KEEP_EFFECTOR=0; KEEP_SETTINGS=0; IMAGE_FILE=
+NO_BUILD=0; COMMIT=""; FLAGS=(); MODES=""; SLOTS=0; WIFIJOIN=0; LINK_BAUD=; LINK_RUN=0; LINK_DEV=0; LINK_ADDRESS=; KEEP_WIFI=0; KEEP_EFFECTOR=0; KEEP_SETTINGS=0; IMAGE_FILE=
 MACHINE=""; OLD_DISK=""; OLD_GIVEN=0; NEW_KEY=0; BOARD=""; LINK_RATE_GIVEN=0; PC_ONLY=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --commit) COMMIT="${2:?usage: $0 --commit <id> <disk number>}"; shift 2 ;;
         --image) IMAGE_FILE="$(realpath "${2:?usage: $0 --image <file> <disk number>}")"; shift 2 ;;
+        --no-build) NO_BUILD=1; shift ;;
         --board) BOARD="${2:?usage: $0 --board <name> <disk number>}"; shift 2
                  [[ $BOARD =~ ^[a-z0-9-]{1,40}$ ]] || { echo "--board <name>: a name of scripts/boards.toml (scripts/board_image.py --list): $BOARD" >&2; exit 1; } ;;
         --slots) SLOTS=1; shift ;;
@@ -816,7 +821,8 @@ fi
 if [[ "${1:-}" == "--list-machines" ]]; then list_machines; exit 0; fi
 [[ ($LINK_RUN == 1 || $SLOTS == 1 || -n $LINK_ADDRESS) && -z $LINK_BAUD ]] && LINK_BAUD=$([[ -n $BOARD ]] && echo 115200 || echo 460800)
 [[ $SLOTS == 1 && -n $IMAGE_FILE ]] && { echo "--slots builds the image; it does not go with --image" >&2; exit 1; }
-DISK="${1:?usage: build_and_write.sh [--commit <id>] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number> | --list | --list-machines}"
+[[ $NO_BUILD == 1 && -n $IMAGE_FILE ]] && { echo "--no-build writes the last build's image; --image names another: one of the two" >&2; exit 1; }
+DISK="${1:?usage: build_and_write.sh [--commit <id> | --image <file>] [--no-build] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number> | --list | --list-machines}"
 [[ "$DISK" =~ ^[0-9]+$ ]] || { echo "Disk number must be digits: $DISK" >&2; exit 1; }
 # The old disk is the one written unless --old-disk names another device.
 OLD_DISK=${OLD_DISK:-$DISK}
@@ -831,6 +837,18 @@ if [[ -n $IMAGE_FILE ]]; then
     [[ -f $MANIFEST_FILE ]] || { echo "No MANIFEST beside $IMAGE_FILE: the steps after the write could not find its volume" >&2; exit 1; }
     echo ">>> $([[ -n $BOARD ]] && echo "The card made from" || echo Writing) the given image $IMAGE_FILE (no build); its MANIFEST $(sha256sum "$MANIFEST_FILE" | cut -c1-16)"
 else
+# The last build's image is named by dist/.built-<arch> (000-LNK-0051): the commit it was built from and its slots.
+BUILT_STAMP="$REPO/dist/.built-$([[ -n $BOARD ]] && echo aarch64 || echo x86_64)"
+built_as() { echo "commit $(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo none) slots $SLOTS"; }
+if [[ $NO_BUILD == 1 ]]; then
+    if [[ ! -f $BUILT_STAMP || "$(cat "$BUILT_STAMP")" != "$(built_as)" ]]; then
+        echo "--no-build: dist/ holds no image built as this write asks ($(built_as)); dist/$(basename "$BUILT_STAMP"): $(cat "$BUILT_STAMP" 2>/dev/null || echo none). Build once without --no-build." >&2
+        exit 1
+    fi
+    echo ">>> --no-build: the image the last build left in dist/ ($(cat "$BUILT_STAMP")), not built again"
+    if [[ -z $BOARD && -x scripts/proprietary.sh ]]; then scripts/proprietary.sh fetch && HAVE_PROPRIETARY=1; fi
+else
+rm -f "$BUILT_STAMP"
 [[ -n "$COMMIT" ]] && echo ">>> Building commit $(git log -1 --format='%h %ad %s' --date=short)"
 echo ">>> build_and_write.sh $(git log -1 --format=%h -- scripts/build_and_write.sh) runs$([[ -n $UPDATED ]] && { [[ -n $RESTORE_BRANCH ]] && echo ", the commit's own" || echo ', the version the pull brought'; })"
 # Build first, then pack: make_usb_image.py lists the programs when it starts, so packing inside its own build misses new ones.
@@ -850,6 +868,8 @@ else
     python3 scripts/make_usb_image.py --no-build --force ${SLOT_ARGS[@]+"${SLOT_ARGS[@]}"}
     # Proprietary files (AGENTS.md, section 3): fetched into proprietary/ and checked now, copied onto the disk after the write.
     if [[ -x scripts/proprietary.sh ]]; then scripts/proprietary.sh fetch && HAVE_PROPRIETARY=1; fi
+fi
+mkdir -p "$REPO/dist" && built_as > "$BUILT_STAMP"
 fi
 fi
 

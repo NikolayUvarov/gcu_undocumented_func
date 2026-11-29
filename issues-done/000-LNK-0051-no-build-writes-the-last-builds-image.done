@@ -1,0 +1,63 @@
+# 000-LNK-0051 — `build_and_write.sh --no-build`: write the last build's image again, without building — done
+
+**Type:** tooling (`scripts/build_and_write.sh`) · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-11-29) · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-12.1
+
+## Problem
+
+The maintainer asked on 2026-11-29 while writing a disk again: "since the build is long, when we write again, do we have a `--no-build` flag, to just write without building?"
+
+The writer builds every time, which takes many minutes. It has `--image <file>`, which writes any image without a build. But `--image` skips the steps after the write that a build's image gets: the proprietary files, the desktop pictures and the Mac's script. The maintainer would also have to find the right file and its MANIFEST.
+
+Two cases need the same image written again:
+- a second disk;
+- a write that failed, or a stick that died.
+
+## Plan
+
+1. **`--no-build`:**
+   - It writes `dist/`'s image as a build would have left it.
+   - Every step after the write runs as after a build.
+   - The proprietary files are fetched and checked again for a PC's disk.
+2. **A stamp,** `dist/.built-<arch>`:
+   - It holds `commit <HEAD> slots <0|1>`.
+   - It is removed when a build starts, and written once the image is packed. A build that fails therefore leaves none.
+3. **A refusal before anything is written** when the stamp is missing or names another commit or another `--slots`. The refusal says what `dist/` holds.
+4. **The neighbouring options:**
+   - **With `--board`,** the card is made again from the last aarch64 build.
+   - **With `--image`,** it is refused: one of the two.
+5. **Tests and docs.**
+
+## Acceptance criteria
+
+- [x] **Refused before anything is built or written:**
+  - with no stamp;
+  - after a new commit;
+  - with another `--slots`;
+  - with `--board` when only a PC's build was made;
+  - with `--image`.
+- [x] **After a build,** `--no-build` neither builds nor packs. It fetches the proprietary files, gives the writer `dist/mind-core-usb.img` and puts `link.conf`.
+- [x] **With `--board`,** after an aarch64 build for one board, the other board's card is made from it, with nothing built.
+- [x] The writer's tests pass.
+- [x] `docs/write-disk.md` and its Russian copy say it.
+
+## Resolution
+
+Done on `claude/000-LNK-0051-no-build`:
+- **`scripts/build_and_write.sh`:**
+  - `--no-build`;
+  - the stamp `dist/.built-x86_64` or `dist/.built-aarch64`;
+  - the refusals;
+  - the header and the usage line.
+- **`tests/build_and_write_args_test.py`:** three tests in `Board`'s stand-in repository, made a git repository so the stamp names its commit:
+  - `test_no_build_writes_the_last_builds_image_and_does_every_step_after`;
+  - `test_no_build_refused_when_dist_holds_another_build`;
+  - `test_no_build_makes_a_boards_card_again_from_the_last_aarch64_build`.
+
+  The 22 tests of the file pass, and so do `build_and_write_keep_test.sh` and `build_and_write_machines_test.sh`.
+- **`docs/write-disk.md`, `docs/write-disk_RU.md`:** the option under section 5's one-step write.
+
+**What it does not cover:** a `dist/` built by hand, by `02_build.sh` and `make_usb_image.py` without the writer, has no stamp, so `--no-build` refuses it. `--image` is still the way to write such a file.
+
+## Related
+
+[000-LNK-0048](000-LNK-0048-sizes-in-gb-and-mb.done) (the writer's sizes), [801-LNK-0046](../issues/801-LNK-0046-each-machines-settings-kept-onto-any-new-disk.md) (the kept settings, which `--no-build` puts on as a build does), [100004-MOB-0011](../issues/100004-MOB-0011-the-boards-word-in-build-and-write.md) (`--board`).

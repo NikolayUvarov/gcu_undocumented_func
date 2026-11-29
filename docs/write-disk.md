@@ -94,6 +94,12 @@ On Windows, `05_write_usb_windows.ps1` writes USB disks only (README, "Write the
 - It opens an elevated PowerShell running `05_write_usb_windows.ps1`, which asks before it writes (`ERASE <number>`).
 - After the write it copies the proprietary files, the desktop pictures and an Intel Mac's `mac/startup-disk.sh` (section 6) onto the disk, and the test files its options ask for: `--link-dev`, `--keep-wifi`, `--wifi-ofdm` and others, listed in the script's header.
 - **`--slots`** writes an image with boot slots and an `update.txt` that takes releases from `data/link/rel/`. After that one write, `scripts/link_update.py` updates the machine over the link (351-KRN-0141).
+- **`--no-build`** writes again the image the last build of this clone left in `dist/`, to write a second disk or retry a failed write without building again (000-LNK-0051).
+  - **Every step after the write is still done,** as after a build: the proprietary files, the pictures, the Mac's script, `link.conf` and the kept settings.
+  - **It is refused before anything is written** unless `dist/.built-<arch>` names the very commit the clone is on (after `--commit`'s checkout) and the same `--slots`. The refusal says what `dist/` holds.
+  - **Each build writes that file anew,** once its image is packed. A build that fails leaves none.
+  - **With `--board`,** the card is made again from the last aarch64 build, so a card for the other board needs no build either.
+  - **It does not go with `--image`.**
 - **`--board <name>`** writes a board's microSD card in place of a PC's disk (100004-MOB-0011): `scripts/build_and_write.sh --board orangepi-zero3 <disk number>`.
   - **The names** are the entries of the catalog of devices, `scripts/boards.toml` (352-MOB-0010); `python3 scripts/board_image.py --list` lists them. Today: `orangepi-zero-plus2` (the Orange Pi Zero Plus 2 H5) and `orangepi-zero3` (the Orange Pi Zero 3).
   - **What it does:** the aarch64 build, its image, then the card, `dist/boards/mind-<name>.img`: the image's partitions moved past the board's firmware, with U-Boot and TF-A at 8 KiB, built by `scripts/board_uboot.sh` from the pinned sources. With `--image <file>`, the card is made from that aarch64 image instead of a build.
