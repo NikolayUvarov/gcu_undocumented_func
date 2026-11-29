@@ -1,0 +1,35 @@
+# 100003-APP-0163 — `improve` in a window of its own: the requests, a thread, an answer and a check
+
+**Type:** program (MIND Core) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Main task:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md), stage 6 · **Roadmap:** track G · **Constitution:** MC-10.2, MC-10.7, MC-11.5, MC-12.1
+
+**Recorded by:** the tools track, 2026-11-29, as stage 6's next part after [100003-APP-0153](100003-APP-0153-the-shells-notice-and-wms-mark.md): the design gives MIND Core's client "commands in the console, then a window in `wm`, then the phone's screen" ([docs/hub/README.md](../docs/hub/README.md), section 2).
+
+## Problem
+
+- `improve` is a console program: each command prints and ends. A user who sees ` HUB 2 ` in `wm`'s top bar is told to type `improve list` in the shell, then `improve show N`, then a `reply` with the question's number and quotes.
+- What waits for the user (an agent's question or proposal, a check) is the thing they most need to answer, and the hardest to answer by hand.
+
+## Plan
+
+- **`improve window`:** a text window, in `wm` or on the console's screen, by `libmind`'s `tui`, as `view` and `fm` draw.
+  - **The list:** each request's number, state and title, and what waits on it (`a question`, `a proposal`, `your check`, `the admin`). ↑↓, PgUp PgDn, Home End choose; Enter opens; `g` reads it again; Esc ends.
+  - **A request:** its title, kind, state and task, its text, then its thread, wrapped to the window; ↑↓ PgUp PgDn scroll. The bottom says what waits and the keys for it.
+  - **Answers, typed on the bottom line** (Enter sends it, Esc drops it):
+    - `r` a comment;
+    - `a` the answer to the agents' open question;
+    - an open proposal: `y` accepts it at once, `c` corrects it, `d` declines it (hub-api 3);
+    - a check that waits: `1` works, `2` partly, `3` does not work, with what the user saw, on the release this machine runs (the updater's, as `improve check` takes it).
+  - After a send, the request and the list are read again, and `data/improve/waiting` kept, as the console's commands do (100003-APP-0153). The status line says what was sent or why not.
+- **The logic is `improve/app/src/window.rs`,** with no system call: the list's and a request's rows, the keys and what each asks the program to do, the lines drawn into a `Grid`. `main.rs` does the hub's calls.
+- **`wm`'s mark** ` HUB 2 `: a click opens `improve window` in a window of its own, where it named the requests before.
+
+## Acceptance criteria
+
+- **Host tests** (`tests/improve_host.rs`): the list drawn and chosen; a request's thread wrapped and scrolled; each key in each state and what it asks; a typed line sent and dropped; what waits named with its keys.
+- **The QEMU `hub` suite:** `improve window` on the console's screen while the agents' question is open: the list read off the screen, the request opened, its question answered from the window, the hub's thread showing the answer.
+- **`wm`'s host test:** a click on the mark runs `improve window`.
+- **Docs:** [docs/hub/improve.md](../docs/hub/improve.md), the design's section 2.
+
+## Related
+
+[100003-APP-0151](../issues-done/100003-APP-0151-improve-on-mind-core.done) (`improve` on MIND Core), [100003-APP-0153](100003-APP-0153-the-shells-notice-and-wms-mark.md) (the notice and the mark), [100003-APP-0155](../issues-done/100003-APP-0155-the-users-answer-to-a-proposal.done) (a proposal's answer).

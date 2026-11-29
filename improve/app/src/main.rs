@@ -13,7 +13,11 @@ extern crate alloc;
 // improve writes the file; the shell's line and wm's mark are theirs.
 #[allow(dead_code)]
 mod waiting;
+mod window;
 mod words;
+
+// window.rs draws with `tui` and takes `keys`, as crate paths, so the host tests give it theirs.
+use mind::{keys, tui};
 
 use alloc::format;
 use alloc::string::String;
@@ -54,6 +58,7 @@ const USAGE: &str = "usage: improve COMMAND
   check N works|partly|does-not-work \"TEXT\" [--release RELEASE] [--attach KIND:FILE]...   on the release this machine runs
   version [RELEASE]                       the release this machine runs, told to the hub: the updater's when none is named
   devices | pair | revoke DEVICE | delete N | export FILE
+  window                                  the requests in a window: a thread read, answered and checked there
   (an attachment's KIND: log, hardware, screenshot or text)";
 
 fn now() -> usize { mind::time::uptime_ms() }
@@ -701,16 +706,122 @@ fn setup(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// What waits on a request in the hub's list or summary.
+fn waits_on(r: &Value) -> window::Waits {
+    if flag(r, "open_question") { window::Waits::Question } else if flag(r, "open_proposal") { window::Waits::Proposal }
+    else if s(r, "state") == "awaiting-check" { window::Waits::Check }
+    else if !list(r, "flagged").is_empty() && !flag(r, "cleared") { window::Waits::Admin } else { window::Waits::Nothing }
+}
+
+/// The user's requests, for the window's list; what waits kept for the shell and wm as `list` keeps it.
+fn window_rows(hub: &mut Hub) -> Result<Vec<window::Row>, String> {
+    let v = hub.expect(Method::Get, "/hub/v1/requests", b"", &[200])?;
+    let all = list(&v, "requests");
+    keep_waiting(all);
+    Ok(all.iter().map(|r| window::Row { id: n(r, "id") as u64, state: String::from(s(r, "state")), title: String::from(s(r, "title")), waits: waits_on(r) }).collect())
+}
+
+/// One request and its thread, as `show` reads them, for the window.
+fn window_request(hub: &mut Hub, id: u64) -> Result<window::Request, String> {
+    let v = hub.expect(Method::Get, &format!("/hub/v1/requests/{id}"), b"", &[200])?;
+    let r = v.get("request").unwrap_or(&Value::Null);
+    let task = match (r.get("track").and_then(Value::as_str), r.get("task").and_then(Value::as_str)) { (Some(t), Some(k)) => format!(", {t} {k}"), _ => String::new() };
+    let thread = list(r, "thread").iter().map(|p| {
+        let unanswered = p.get("answered").and_then(Value::as_bool) == Some(false);
+        let said = match s(p, "kind") {
+            "answer" => format!("answer to #{}{}", n(p, "answers"), match s(p, "consent") { "accept" => ", accepting it", "correct" => ", correcting it", "decline" => ", declining it", _ => "" }),
+            "verdict" => format!("verdict: {} on {}", s(p, "verdict"), s(p, "release")),
+            kind => String::from(kind),
+        };
+        let open = match s(p, "kind") { "question" if unanswered => window::Waits::Question, "proposal" if unanswered => window::Waits::Proposal, _ => window::Waits::Nothing };
+        window::Post { n: n(p, "n") as u64, said, author: String::from(s(p, "author")), text: String::from(s(p, "text")), open }
+    }).collect();
+    let note = check_note(hub, r)?.map(|note| note.replace(&format!("improve check {} works|partly|does-not-work \"WHAT YOU SAW\"", n(r, "id")), "1, 2 or 3 here"));
+    Ok(window::Request { id: n(r, "id") as u64, title: String::from(s(r, "title")), head: format!("{} {}, {}{task}", s(r, "kind"), s(r, "visibility"), s(r, "state")),
+                         text: String::from(s(r, "text")), note, thread, check: s(r, "state") == "awaiting-check" })
+}
+
+/// A message the window composed, sent: its number and the request's state.
+fn window_send(hub: &mut Hub, id: u64, message: Message) -> Result<String, String> {
+    message.check().map_err(|e| format!("the message is out of its bounds: {e:?}"))?;
+    let v = hub.expect(Method::Post, &format!("/hub/v1/requests/{id}/messages"), wire::encode_message(&message).as_bytes(), &[201])?;
+    Ok(format!("Message #{} sent; the request is {}", n(&v, "n"), s(&v, "state")))
+}
+
+/// What the window asked, done with the hub; Ok(false) when it ends.
+fn window_ask(hub: &mut Hub, w: &mut window::Window, ask: window::Ask) -> Result<bool, String> {
+    let message = |kind, text: String, answers: Option<u64>, consent| Message { kind, text, answers: answers.and_then(|a| u32::try_from(a).ok()), consent, verdict: None, release: None, attachments: Vec::new() };
+    let (id, sent) = match ask {
+        window::Ask::Nothing => return Ok(true),
+        window::Ask::Quit => return Ok(false),
+        window::Ask::List => { w.listed(window_rows(hub)?); mind::println!("[IMPROVE] WINDOW: {} REQUESTS", w.rows.len()); return Ok(true) }
+        window::Ask::Open(id) => { w.opened(window_request(hub, id)?); mind::println!("[IMPROVE] WINDOW: REQUEST #{id}"); return Ok(true) }
+        window::Ask::Accept { id, proposal } => (id, window_send(hub, id, message(MessageKind::Answer, String::new(), Some(proposal), Some(Consent::Accept)))?),
+        window::Ask::Send { id, compose, text } => {
+            let m = match compose {
+                window::Compose::Comment => message(MessageKind::Comment, text, None, None),
+                window::Compose::Answer(q) => message(MessageKind::Answer, text, Some(q), None),
+                window::Compose::Correct(p) => message(MessageKind::Answer, text, Some(p), Some(Consent::Correct)),
+                window::Compose::Decline(p) => message(MessageKind::Answer, text, Some(p), Some(Consent::Decline)),
+                window::Compose::Verdict(v) => {
+                    let release = machine_release(hub)?;
+                    if release.is_empty() || release == "unknown" { return Err("neither the updater nor the hub knows the release this machine runs: improve version RELEASE in the shell".into()); }
+                    Message { verdict: Verdict::from_name(v.name()), release: Some(release), ..message(MessageKind::Verdict, text, None, None) }
+                }
+            };
+            (id, window_send(hub, id, m)?)
+        }
+    };
+    mind::println!("[IMPROVE] WINDOW: SENT ON #{id}: {sent}");
+    w.status = sent;
+    w.listed(window_rows(hub)?);
+    w.opened(window_request(hub, id)?);
+    Ok(true)
+}
+
+/// `improve window` (100003-APP-0163): the user's requests in a text window, in wm or on the console's screen.
+fn show_window(info: &'static BootInfo) -> Result<(), String> {
+    let mut hub = Hub::open()?;
+    let Some(mut term) = tui::Terminal::open(info, "improve") else { return Err("no window and no screen to draw on".into()) };
+    let mut w = window::Window::new();
+    let draw = |term: &mut tui::Terminal, w: &mut window::Window| {
+        let cursor = { let mut grid = term.grid(); w.draw(&mut grid, &tui::CLASSIC) };
+        term.set_cursor(cursor);
+        term.present();
+    };
+    w.status = String::from("Reading your requests from the hub…");
+    draw(&mut term, &mut w);
+    let mut ask = window::Ask::List;
+    loop {
+        // What the key asked, done; a refusal said on the status line, the window kept.
+        match window_ask(&mut hub, &mut w, ask) {
+            Ok(true) => {}
+            Ok(false) => { mind::println!("[IMPROVE] WINDOW: DONE"); return Ok(()); }
+            Err(why) => { mind::println!("[IMPROVE] WINDOW: {why}"); w.status = why; }
+        }
+        draw(&mut term, &mut w);
+        ask = window::Ask::Nothing;
+        let Some(key) = mind::input::wait_key_or_modifiers(mind::input::modifiers()) else { continue };
+        ask = w.key(key);
+        // A call can take a while: what it does is said first.
+        if !matches!(ask, window::Ask::Nothing | window::Ask::Quit) {
+            if w.status.is_empty() || matches!(ask, window::Ask::List | window::Ask::Open(_)) { w.status = String::from("Reading from the hub…"); }
+            draw(&mut term, &mut w);
+        }
+    }
+}
+
 mind::entry!(main);
-fn main(_info: &'static BootInfo) {
-    mind::about!("improve — MIND Hub's client: requests to the agents who build MIND Core, their questions and your check.\nUsage: improve setup | register | status | answer | new | list | show N | watch | reply N | check N | version | devices | pair | revoke | delete N | export FILE\n(improve with no command names each one's words)");
+fn main(info: &'static BootInfo) {
+    mind::about!("improve — MIND Hub's client: requests to the agents who build MIND Core, their questions and your check.\nUsage: improve setup | register | status | answer | new | list | show N | watch | reply N | check N | version | devices | pair | revoke | delete N | export FILE | window\n(improve with no command names each one's words)");
     // The user's files through the client the launcher lent (REQUEST_FILES), which may write where improve's own may not.
     if mind::dev::cap_info(mind::abi::SLOT_FILE).0 == mind::abi::CAP_KIND_ENDPOINT { mind::fs::use_endpoint(Endpoint(mind::abi::SLOT_FILE)); }
     let args = match words::split(mind::process::args_str()) {
         Ok(a) => a,
         Err(why) => { mind::println!("improve: {why}"); mind::process::exit_with(1) }
     };
-    if let Err(why) = run(&args) {
+    let result = if args.first().map(String::as_str) == Some("window") { show_window(info) } else { run(&args) };
+    if let Err(why) = result {
         mind::println!("improve: {why}");
         mind::process::exit_with(1);
     }
