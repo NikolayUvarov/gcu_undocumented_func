@@ -18,25 +18,37 @@ firmware ran. Without the console there was no sign at all.
   `default-state = "on"` in Linux's tree) and `PC13` (green, status), from `sun50i-h616-orangepi-zero.dtsi`, both
   active high.
 - **`board_uboot.sh`:** with them, U-Boot is built with `CONFIG_CMD_GPIO` and `CONFIG_USE_PREBOOT`, and
-  `CONFIG_PREBOOT="gpio set PC12; gpio set PC13"`. So both LEDs light as soon as U-Boot proper runs, before its
-  countdown. The build checks that the preboot took. `SETTINGS` goes to 4, so the cached firmware is built again.
+  `CONFIG_PREBOOT="gpio set PC12; gpio set PC13; usb start"`: the LEDs go before the board's own preboot (`usb start` in
+  both defconfigs), which stays. So both LEDs light as soon as U-Boot proper runs, before its countdown. The build
+  checks that the preboot took. `SETTINGS` goes to 5, so the cached firmware is built again.
+- **The Zero Plus 2 (H5)** names its LEDs too: `PL10` (green, power, on `r_pio`) and `PA17` (red, status), from
+  `sun50i-h5-orangepi-zero-plus2.dts`. Its preboot is `gpio set PL10; gpio set PA17; usb start`.
 - **A heartbeat** (the maintainer, 2026-11-29: «Можем добавить hearbeat?»): the green LED toggled each second by the
   kernel once it runs, so a still LED means a frozen machine. That is the kernel's, asked of KRN/PRT
   (`KRN/2026-11-29T…-MOB-the-orange-pi-zero-3s-first-boot-and-a-heartbeat-on-its-green-led.md` on
   `internal-dev-messages`).
-- **The Zero Plus 2's** entry names no LED, and its firmware's bytes are unchanged (built again: the bytes known).
 - **docs/boards/allwinner-first-boot.md** and its Russian version say what the LED means.
 
 ## Acceptance criteria
 
-- [x] The Zero 3's firmware, built twice from the pinned sources, gives the same bytes: 820057 bytes, SHA-256
-      `c8d8a44419939a3bfde4f2256d7543b3c33a2acb1ae7fb3f8b60f565f743971b`. Its `.config` has `CONFIG_PREBOOT="gpio set
-      PC12; gpio set PC13"`. The Zero Plus 2's is the same as before.
+- [x] Each firmware, built twice from the pinned sources, gives the same bytes:
+  - the Zero 3: 820057 bytes, SHA-256 `4f31024e91f7d0e431f9c5904e775da7c4555ab2818c33717544d776ec179305`, `CONFIG_PREBOOT="gpio set PC12; gpio set PC13; usb start"`;
+  - the Zero Plus 2: 761269 bytes, SHA-256 `4563e7cd4016b5a59460c6314aea2ed0aceccee96bea16c75688f94ee6c0dfcd`, `CONFIG_PREBOOT="gpio set PL10; gpio set PA17; usb start"`.
+  The forms before (`c767ebc0…` with the green LED alone, `c8d8a444…` with both) left the board's own `usb start` out.
 - [x] `tests/board_image_test.py` (9) and `tests/build_and_write_args_test.py` (19) pass.
 - [x] On the board (MC-12.1), the green LED alone (the first form, `c767ebc0…`, `gpio set PC13`): with the card
       written from `fast-test` 5bf3e32b1, the maintainer: «зеленый оконек загорелся» (the green light came on). The
       console showed `gpio: pin PC13 (gpio 77) value is 1` before the countdown.
-- [ ] On the board: both LEDs with this form (`c8d8a444…`).
+- [ ] On each board: both LEDs with this form.
+
+## A flaky host case mended on the way: `board_stage1`'s clocks (100004-MOB-0012)
+
+`tests/board_stage1_test.py` failed about one run in three (`test_a_tcp_line_typed_on`,
+`test_an_effector_servers_serial_session`): `MISSING timer … 3.00 s on the kernel's clock, but 4.29 s on the host's`.
+The stand-in board answers `time` from `time.monotonic()`. The tool stamped a TCP chunk, and the stand-in server its
+pieces, with `time.time()`, which WSL sets by steps (1.29 s, twice). The tool now stamps local chunks with the steady
+clock, and the stand-in server stamps with it too. 8 runs of 8, then 3 of 3, pass. A real server's stamps are its own,
+compared only with each other.
 
 ## Related
 

@@ -13,7 +13,7 @@
 # MIND_BOARD_UBOOT=<file> uses that file instead; the cache is ${XDG_CACHE_HOME:-$HOME/.cache}/mind-board-uboot.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-SETTINGS=4  # the settings below; a new number builds again instead of taking the cached files
+SETTINGS=5  # the settings below; a new number builds again instead of taking the cached files
 
 FETCH_TOOLS=0
 [[ ${1:-} == --fetch-tools ]] && { FETCH_TOOLS=1; shift; }
@@ -88,7 +88,10 @@ for pin in ${POWER_LED:-} ${STATUS_LED:-}; do
     [[ $pin =~ ^P[A-L][0-9]{1,2}$ ]] || { echo "board_uboot: LED pin $pin is no Allwinner pin (PC13)" >&2; exit 1; }
     PREBOOT_LEDS+="${PREBOOT_LEDS:+; }gpio set $pin"
 done
+# The LEDs go before the board's own preboot (the H5's `usb start`), which stays.
 if [[ -n $PREBOOT_LEDS ]]; then
+    OWN_PREBOOT=$(sed -n 's/^CONFIG_PREBOOT="\(.*\)"$/\1/p' "$WORK/u-boot/.config")
+    PREBOOT_LEDS+="${OWN_PREBOOT:+; $OWN_PREBOOT}"
     "$SRC/u-boot-$UBOOT_TAG/scripts/config" --file "$WORK/u-boot/.config" --enable CMD_GPIO --enable USE_PREBOOT --set-str PREBOOT "$PREBOOT_LEDS"
 fi
 "${UB[@]}" olddefconfig >&2
