@@ -16,7 +16,7 @@ On 2026-11-29, on both Orange Pi boards, the cards were read-only and had no `da
 
 ## Acceptance criteria
 
-- [ ] Host cases: NOT_FOUND for a missing name and a missing directory; the read-only refusal for `PUT`, `MKDIR` and `DELETE`. *NOT_FOUND shown; the refusal is DENIED, with the reason in `link`'s log: the line's own text needs the protocol (below).*
+- [x] Host cases: NOT_FOUND for a missing name and a missing directory; the read-only refusal for `PUT`, `MKDIR` and `DELETE`.
 - [ ] On a board with a read-only card (MC-12.1): `get` and `stat` of a missing name say NOT_FOUND, and `put` says the volume is read-only.
 
 ## Progress (2026-11-29)
@@ -36,7 +36,7 @@ On 2026-11-29, on both Orange Pi boards, the cards were read-only and had no `da
 - **effector485 and mindlink** say for DENIED `… a volume the other end cannot write …`.
 - [mindlink.md](../docs/link/mindlink.md), "What the cable may do on MIND Core", and its Russian version say so.
 
-**What needs the protocol** (AGENTS.md, section 1): the line's own text `read-only volume`. An ERROR frame carries one byte, the code (protocol, sections 3 and 6), and no code means a read-only volume. Either a new code or a text after the code changes the protocol: a new edition in both languages, `linkproto`, `link` and both masters, and an explicit transition. Not done; for the owner to decide. Until then a master sees DENIED, and the machine's log has the reason.
+**What needed the protocol** (AGENTS.md, section 1): the line's own text `read-only volume`. An ERROR frame carries one byte, the code (protocol, sections 3 and 6), and no code meant a read-only volume. Left for the owner here, and made later the same day, below.
 
 **Tested** (LEG9's WSL2, 2026-11-29):
 - **`tests/link_refusal_host.rs`**, against a stand-in volume with or without `data/link/`, writable or not, failing or not:
@@ -48,9 +48,39 @@ On 2026-11-29, on both Orange Pi boards, the cards were read-only and had no `da
 - **`scripts/host_tests.sh`** in full, after `./02_build.sh`, with `MIND_SSHD`: passed.
 - **The x86 QEMU suite `link`**, on LEG9: passed. Its disk is writable, so it checks that a writable `data/link/` answers as before: `put`, `get`, `ls`, the log, and its refusals (`no such file or directory`, `not allowed`, `not empty`).
 
-**Not done** (MC-12.3):
-- the board criterion: the boards' cards hold the `link` of `fast-test` 79e8ff7ac, and writing a card is the maintainer's. It waits for a card with this `link`;
-- the line's text for a read-only volume, above.
+**Not done** (MC-12.3): the board criterion. The boards' cards hold the `link` of `fast-test` 79e8ff7ac, and writing a card is the maintainer's. It waits for a card with this `link`.
+
+## Progress (2026-11-29, later): READ_ONLY
+
+**The maintainer's decision** (2026-11-29, «это пока сделай», through the owner's session): a refusal code of its own, as one of the protocol's additions of 2026-11-29 within versions 1 and 2 (with 100004-LNK-0052's uptime), so that old masters and old slaves keep working.
+
+**First, what an old master does with a code it does not know.** A stand-in slave in Python (this session's `bench/newslave.py`) refuses each change with code 10. Against it, on LEG9:
+- **mindlink:** the bench's `mindlink.exe` of 2026-10-31 and `main` 358aa4ee7's mindlink said `mindlink: refused (code 10)` for `mkdir` and `rm` and exited 1. The next `hello` and `ls` were answered: nothing crashed or lost its frames;
+- **effector485:** the bench's `effector485.exe` of 2026-10-31 (API 1.0) and `main`'s, as daemons, failed the `mkdir` with `refused: refused (code 10)` and stayed online.
+
+**What changed:**
+- **The protocol** ([protocol.md](../docs/link/protocol.md) and its Russian version):
+  - READ_ONLY (10), the next free code in section 6, for a change where the slave's storage cannot be written: its volume is read-only, or holds no directory for it that could be made;
+  - a name or a grant that does not allow a change is still DENIED;
+  - a slave from before says DENIED or IO there.
+- **`linkproto`:** `code::READ_ONLY`.
+- **`link`** (`refusal.rs`): a change on a volume that answers `ReadOnly` is READ_ONLY, and so is one without `data/link/`'s client. Without the client `link` cannot tell a read-only volume from no disk, and READ_ONLY's definition covers both; the log says which may be the cause. This replaces the DENIED of the first commit. A name the volume does not allow stays DENIED.
+- **`mindlink serve`** answers READ_ONLY where its host's file system is read-only (`ErrorKind::ReadOnlyFilesystem`).
+- **mindlink and effector485** say `the other end's volume is read-only`.
+- [mindlink.md](../docs/link/mindlink.md) and [effector485.md](../docs/link/effector485.md), with their Russian versions, say so.
+
+**Tested** (LEG9's WSL2):
+- **`tests/link_refusal_host.rs`:**
+  - READ_ONLY for PUT_OPEN, MKDIR, DELETE, MOVE and RMDIR on a read-only volume, and for every change without `data/link/`, each with its reason;
+  - DENIED for a name the volume does not allow;
+  - NOT_FOUND, IO and EXISTS as before.
+- **effector485's `a_read_only_volume_in_words`:** the stand-in board refuses MKDIR with READ_ONLY. `mindlink mkdir` says `the other end's volume is read-only (code 10)`, and so does a `mkdir` operation, the daemon still online.
+- **`link` builds** for x86_64 and aarch64 with no warnings.
+- **Not host-tested:**
+  - that `Store` applies the rules: it runs on MIND Core's `fs` alone;
+  - `mindlink serve`'s read-only file system: making one needs a mount.
+
+**Not done** (MC-12.3): the board criterion still waits for a card with this `link`. The new master with the boards' `link` from before is in 100004-LNK-0052's progress: that `link` answers a `put` IO, not READ_ONLY.
 
 ## Related
 

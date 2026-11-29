@@ -11,9 +11,15 @@ A slave from before them refuses the new requests with UNSUPPORTED, and a name w
 
 **Additions of 2026-10-30** within versions 1 and 2: INPUT's payload (800-LNK-0032), the code reserved since version 1. A slave from before it refuses INPUT with UNSUPPORTED, as it did while the code was reserved.
 
-**Additions of 2026-11-29** within versions 1 and 2 (100004-LNK-0052): POLL's answer may carry the slave's uptime, which tells a master that the slave restarted.
-- A slave from before answers POLL empty, as it did. A master takes an empty answer as not told, and judges no restart by it.
-- A master from before reads POLL's answer into a buffer of 16 bytes and leaves it, so it takes the new answer as it took the empty one. effector485 has done so since 800-LNK-0020 (checked on 2026-11-29 with the bench's effector485 of 2026-10-31, API 1.0); mindlink sends no POLL.
+**Additions of 2026-11-29** within versions 1 and 2:
+- POLL's answer may carry the slave's uptime, which tells a master that the slave restarted (100004-LNK-0052);
+- a refusal code, READ_ONLY (10), for a change where the slave's storage cannot be written (100004-LNK-0053).
+
+What a slave from before does: it answers POLL empty, as it did, and a master takes an empty answer as not told, judging no restart by it. Where it cannot write, it refuses DENIED or IO.
+
+What a master from before does, checked on 2026-11-29 with the bench's effector485 and mindlink of 2026-10-31 (effector485's API 1.0) and with `main` 358aa4ee7's:
+- it reads POLL's answer into a buffer of 16 bytes and leaves it, so it takes the new answer as it took the empty one. effector485 has done so since 800-LNK-0020; mindlink sends no POLL;
+- it shows a code it does not know as a refusal with its number, `refused (code 10)`, and goes on.
 
 The frame, its version and the hello are unchanged.
 
@@ -297,6 +303,7 @@ The slave starts a program from its directory for the master, keeps its output a
 | 7 | UNSUPPORTED | an unknown channel or kind, or a request this slave does not serve |
 | 8 | NOT_EMPTY | a directory to remove without `recursive` holds something |
 | 9 | EXISTS | something of that name is in the way |
+| 10 | READ_ONLY | a change where the slave's storage cannot be written: its volume is read-only, or holds no directory for it that could be made (the additions of 2026-11-29; a slave from before says DENIED or IO). A name or a grant that does not allow the change is still DENIED |
 
 ## 7. What the protocol does not do
 

@@ -275,6 +275,7 @@ Open the daemon's address, `http://127.0.0.1:8485/`, in a browser on the same ma
   - `stop` typed at the countdown: the prompt, then `boot`; the board got only those bytes.
 - bytes the port gives at once when it opens, on a TCP line whose other end sends 860 bytes as it accepts: dropped, said once in the log, and the first hello 3 s after.
 - a restart told by the uptime (100004-LNK-0052): the stand-in board restarts with no line and answers at once. With POLL's uptime the daemon says `its uptime went back` once and finds boot 2; with POLL's answer empty, as from a slave from before, it judges nothing and the machine stays online as boot 1.
+- a read-only volume (100004-LNK-0053): the stand-in board refuses MKDIR with READ_ONLY, and both `mindlink mkdir` and a `mkdir` operation say `the other end's volume is read-only (code 10)`, the daemon still online.
 
   Unit tests in `console.rs` pace the typed bytes, share the input's numbers, tell when the line last printed outside frames, and tell a console's text from a damaged frame and noise.
 

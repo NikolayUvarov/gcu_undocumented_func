@@ -35,7 +35,13 @@ const RUNS_KEPT: usize = 32;
 struct Console { _child: Child, input: ChildStdin, output: Arc<Mutex<Vec<u8>>> }
 
 fn io(e: std::io::Error) -> u8 {
-    match e.kind() { ErrorKind::NotFound => code::NOT_FOUND, ErrorKind::PermissionDenied => code::DENIED, _ => code::IO }
+    match e.kind() {
+        ErrorKind::NotFound => code::NOT_FOUND,
+        ErrorKind::PermissionDenied => code::DENIED,
+        // A read-only file system, the protocol's additions of 2026-11-29 (100004-LNK-0053).
+        ErrorKind::ReadOnlyFilesystem => code::READ_ONLY,
+        _ => code::IO,
+    }
 }
 
 impl Dir {

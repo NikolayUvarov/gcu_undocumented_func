@@ -40,6 +40,7 @@ pub fn explain(e: Error) -> String {
             code::UNSUPPORTED => "the other end does not serve this",
             code::NOT_EMPTY => "the directory is not empty",
             code::EXISTS => "something of that name is there already",
+            code::READ_ONLY => "the other end's volume is read-only",
             _ => "refused",
         }),
     }

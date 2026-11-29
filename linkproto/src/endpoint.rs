@@ -65,6 +65,10 @@ pub mod code {
     pub const UNSUPPORTED: u8 = 7;
     pub const NOT_EMPTY: u8 = 8;
     pub const EXISTS: u8 = 9;
+    /// A change refused because the slave's storage cannot be written there: its volume is read-only, or holds no
+    /// directory for it that it could make (the additions of 2026-11-29, 100004-LNK-0053). A slave from before said
+    /// DENIED or IO.
+    pub const READ_ONLY: u8 = 10;
 }
 
 /// A byte stream to the other end, and a clock.

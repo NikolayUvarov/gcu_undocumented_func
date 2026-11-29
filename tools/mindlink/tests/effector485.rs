@@ -705,7 +705,8 @@ fn no_hello_while_the_line_prints() {
 }
 
 /// A stand-in board for 100004-LNK-0052 on a pseudo-terminal, its console UART the link's line. Its `link` answers HELLO,
-/// naming its boot, POLL, with its uptime or empty as a slave from before the additions of 2026-11-29, and REBOOT. A
+/// naming its boot, POLL, with its uptime or empty as a slave from before the additions of 2026-11-29, and REBOOT; it
+/// refuses MKDIR with READ_ONLY. A
 /// quick restart prints nothing and answers again at once; another restart, asked or its own, prints a firmware's lines with their pauses: the
 /// kernel's, the SPL's, U-Boot's countdown, which `stop` typed in it stops at a prompt that takes `boot`, and the loader's
 /// window; then it answers again. Each byte it gets is kept with its time and the stage it came in.
@@ -810,6 +811,8 @@ mod standin {
                     Ok(8)
                 }
                 (channel::CONTROL, kind::REBOOT) => { self.log.lock().unwrap().restart = Some(Restart::Asked); Ok(0) }
+                // Its card is read-only, as the boards' are (100004-LNK-0053).
+                (channel::FILES, kind::MKDIR) => Err(code::READ_ONLY),
                 _ => Err(code::UNSUPPORTED),
             }
         }
@@ -1025,6 +1028,25 @@ fn a_restart_told_by_the_uptime() {
     let (on, _, ep) = endpoints_until(&at2, "\"online\":true", 1);
     assert!(on && ep.contains("boot 1, protocol 1"), "{ep}");
     assert!(!std::fs::read_to_string(d.join("old.log")).unwrap().contains("restarted"));
+    std::fs::remove_dir_all(&d).ok();
+}
+
+// 100004-LNK-0053, the additions of 2026-11-29: a change refused READ_ONLY is said in words by mindlink and by effector485.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_only_volume_in_words() {
+    let d = std::env::temp_dir().join(format!("effector485-readonly-{}", std::process::id()));
+    std::fs::remove_dir_all(&d).ok();
+    std::fs::create_dir_all(d.join("state")).unwrap();
+    let board = standin::board(true);
+    let out = Command::new(MINDLINK).args(["--tries", "2", &board.path, "mkdir", "x"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("the other end's volume is read-only (code 10)"), "{said}");
+    let (_daemon, at) = daemon(&board.path, &d.join("state"));
+    assert!(endpoints_until(&at, "boot 1, protocol 1", 10).0);
+    let (code, out) = e485(&at, &["submit", "mkdir", "name=x", "--key", "ro-1", "--reason", "test: a read-only volume", "--wait"]);
+    assert!(code == 1 && out.contains("refused: the other end's volume is read-only (code 10)"), "{out}");
+    assert!(endpoints_until(&at, "\"online\":true", 1).0, "a refusal is no lost line");
     std::fs::remove_dir_all(&d).ok();
 }
 

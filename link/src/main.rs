@@ -63,7 +63,7 @@ impl Line for Port {
 }
 
 const _: () = assert!(refusal::NOT_FOUND == code::NOT_FOUND && refusal::DENIED == code::DENIED && refusal::IO == code::IO
-                      && refusal::NOT_EMPTY == code::NOT_EMPTY && refusal::EXISTS == code::EXISTS);
+                      && refusal::NOT_EMPTY == code::NOT_EMPTY && refusal::EXISTS == code::EXISTS && refusal::READ_ONLY == code::READ_ONLY);
 const _: () = assert!(refusal::PUT_OPEN == kind::PUT_OPEN && refusal::PUT_DATA == kind::PUT_DATA && refusal::PUT_CLOSE == kind::PUT_CLOSE
                       && refusal::DELETE == kind::DELETE && refusal::MKDIR == kind::MKDIR && refusal::MOVE == kind::MOVE && refusal::RMDIR == kind::RMDIR);
 

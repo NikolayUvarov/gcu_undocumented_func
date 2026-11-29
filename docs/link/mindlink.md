@@ -113,7 +113,9 @@ The cable is physical access to the machine (801-LNK-0044, the maintainer's deci
   - the network, the Wi-Fi station and the system monitor, lent to the programs it starts, with the policy broker's, the station's and the monitor's clients.
 
   A request whose client `init` did not grant is refused DENIED, and the log names the client missing (`[LINK] REBOOT REFUSED: INIT GAVE LINK NO LIFECYCLE CLIENT`). Once started, `link` logs what it holds: `[LINK] NO WORD IN link.conf LIMITS THE CABLE (801-LNK-0044); FROM INIT: …`.
-- **Files on a volume it cannot write** (100004-LNK-0053): where `init` could not make `data/link/`, as on a read-only card, and so granted `link` no client for it, a read there is NOT_FOUND and a change DENIED. A change on a read-only volume is DENIED too. The log says why: `[LINK] A CHANGE TO data/link/ REFUSED: THE VOLUME IS READ-ONLY`, or `… NO data/link/ FROM INIT, …`. IO is left for a disk that fails.
+- **Files on a volume it cannot write** (100004-LNK-0053): where `init` could not make `data/link/`, as on a read-only card, and so granted `link` no client for it, a read there is NOT_FOUND and a change READ_ONLY, the protocol's code since its additions of 2026-11-29. So is a change on a read-only volume. The log says why: `[LINK] A CHANGE TO data/link/ REFUSED: THE VOLUME IS READ-ONLY`, or `… NO data/link/ FROM INIT, …`. A name the volume does not allow is still DENIED, and IO is left for a disk that fails.
+  - **`mindlink` and `effector485` say** `the other end's volume is read-only (code 10)`; those from before say `refused (code 10)`.
+  - **`mindlink serve`** answers READ_ONLY where its host's file system is read-only.
 - **What `init` does today** (the kernel session's, unchanged by 801-LNK-0044):
   - it starts `usb_serial` and `link` only when the boot volume holds a `link.conf`, empty or not;
   - it grants the clients above, beyond files, the log and programs, only with the word `dev` in it (800-KRN-0139).
