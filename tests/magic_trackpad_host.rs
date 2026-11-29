@@ -183,3 +183,20 @@ fn the_trackpad_gone_lets_its_button_go() {
     // Forgotten: the next touch starts afresh, no movement from the old place.
     assert!(feed(&mut pad, &report(Model::Second, false, &[(1, 500, 500, true)]), 10).is_empty());
 }
+
+// The maintainer (2026-11-29, the Ryzen): a quick tap of one finger is a left click, as on macOS with "tap to click".
+#[test]
+fn a_quick_one_finger_tap_is_a_left_click() {
+    for model in MODELS {
+        let mut pad = MagicTrackpad::new();
+        feed(&mut pad, &report(model, false, &[(1, 0, 0, true)]), 0);
+        feed(&mut pad, &report(model, false, &[(1, 2, 1, true)]), 60);
+        assert_eq!(feed(&mut pad, &report(model, false, &[(1, 2, 1, false)]), 120), vec![(POINTER_LEFT, 0, 0, 0, 0), (0, 0, 0, 0, 0)]);
+        // Held too long, or moved far: no click; a stroke only moves the pointer.
+        feed(&mut pad, &report(model, false, &[(2, 0, 0, true)]), 1000);
+        assert!(feed(&mut pad, &report(model, false, &[]), 1400).is_empty());
+        feed(&mut pad, &report(model, false, &[(3, 0, 0, true)]), 2000);
+        feed(&mut pad, &report(model, false, &[(3, 300, 0, true)]), 2050);
+        assert!(feed(&mut pad, &report(model, false, &[]), 2100).iter().all(|e| e.0 == 0));
+    }
+}

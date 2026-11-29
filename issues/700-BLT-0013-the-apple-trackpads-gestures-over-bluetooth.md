@@ -112,6 +112,21 @@ On `claude/700-BLT-0013-trackpad-gestures` (from `main` 369846cd9), on LEG9:
 - All of `scripts/host_tests.sh` exits 0: 294 `test result: ok`, none failed.
 - The QEMU groups were not run here: the track's owner runs them.
 
+## On the Ryzen (2026-11-29, bench-55)
+
+Release 202611282243 = `claude/DRV-ryzen-bench-55-trackpad`: `main` 369846cd9 with this branch at 72aca3b79 and
+700-BLT-0012. "x86: services, storage, audio" and "x86: keys, shell, tools" passed on that commit.
+- `HID 001: DEVICE ID 05AC:030E, VERSION 0160 (USB-IF VENDOR ID): A MAGIC TRACKPAD`, then `TOUCH REPORTS ASKED FOR
+  (HANDSHAKE 0)`: the maintainer's trackpad is the first Magic Trackpad.
+- The Apple keyboard beside it: `DEVICE ID 05AC:0255 …: THE BOOT PROTOCOL KEPT`.
+- **The maintainer** (MC-12.1): «да, двигается, правый клик двумя пальцами прботает (быстрое касание и клик нажатием), но
+  нет клика по быстрому тапу одним пальцем. Прокрутка тремя пальцами работает». So the pointer moves, two fingers right
+  click (by a tap and by a press), and three fingers scroll. A quick one-finger tap gave no click.
+- **The one-finger tap, since:** a quick tap of one finger is a left click, as on macOS with "tap to click", in the
+  engine shared with the MacBook (`Gestures`). A touch soon after it still holds the left button (the drag lock), and
+  a tap while it is held still lets it go. `tests/hid_host.rs`'s two cases that said "one tap alone does nothing" now
+  say it clicks. `tests/magic_trackpad_host.rs` has a case for both models; without the change, it fails.
+
 ## Related
 
 - [700-BLT-0008](../issues-done/700-BLT-0008-classic-hid-host.done): the classic HID host, and the trackpad as a boot mouse.
