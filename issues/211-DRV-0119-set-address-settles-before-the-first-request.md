@@ -1,6 +1,6 @@
-# 211-DRV-0119 — `usb_host`: 10 ms after SET_ADDRESS before a device's first request
+# 211-DRV-0119 — `usb_host`: 10 ms after SET_ADDRESS before a device's first request, and the descriptor at address 0 on a further try
 
-**Type:** driver (`usb_host`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-11-29) · **Blocked by:** — · **Main task:** 211 (the MacBook Pro) · **Constitution:** MC-12.1
+**Type:** driver (`usb_host`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** 211 (the MacBook Pro) · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -36,6 +36,21 @@ Linux's `hub_port_init` waits 10 ms after SET_ADDRESS, with the comment "let SET
   - `ls` shows the boot volume;
   - the agent `mind_353abc18de2dbd0e` comes back on the Effector server.
 - [ ] If it still fails at the device descriptor, the next step is recorded here: Linux's "new scheme", an Address Device with BSR=1 and a 64-byte GET_DESCRIPTOR at address 0 first.
+
+## Progress (2026-11-29)
+
+- **The 10 ms** (`xhci.rs`, `address`) went into `fast-test` 06d2664f3.
+  - QEMU on LEG9: "x86: USB image" passed in 193 s and "x86: keys, shell, tools" in 594 s.
+  - On the MacBook, the same failure was seen after it: three tries of three, `COMPLETION 4` at the device descriptor. That stick may not have been written with this build; the maintainer did not say.
+- **The same port takes a different stick.** On the MacBook, the maintainer's 64 GB stick (`FFFF:5678`) is high speed on the same root port 1 and works with `fast-test` 2dfa18da4. So it is this stick on this path, not the port.
+- **The next step, made:** on a further try at a root port below SuperSpeed, `enumerate` does Linux's and Windows' order:
+  - an Address Device with BSR set, so no SET_ADDRESS is sent;
+  - a 64-byte GET_DESCRIPTOR at address 0;
+  - endpoint 0 on a fresh ring;
+  - an Address Device with BSR clear, and its 10 ms.
+
+  A failure says `REQUEST 80 06 0100 AT ADDRESS 0: COMPLETION n`. The first try is unchanged, and so are hub ports.
+- **Tested with that order forced on every first try** (a build not committed), QEMU on LEG9: "x86: USB image" passed in 194 s and "x86: keys, shell, tools" in 583 s.
 
 ## Related
 
