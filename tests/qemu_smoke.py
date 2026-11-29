@@ -20290,6 +20290,7 @@ def devicetree_suite(args, disk):
         assert board.groups() == (version, "0x8000000", "0x9000000", "1", "27", str(vm.cpus), conduit, "0x0", "YES"), board.groups()
         online = vm.command("cpus")
         assert len(re.findall(r"ONLINE=true", online)) == vm.cpus, online
+        assert "DMA: NOT COHERENT" not in vm.log, vm.log[-3000:]  # virt's PCI host is dma-coherent (100004-KRN-0304)
         # 100000-KRN-0171: the tree's device nodes, the PL011 lent to the shell through its node (the commands above came
         # through it) and AAVMF's disabled PL031 not listed, so not handed out.
         nodes = re.search(r"MIND CORE KERNEL: DEVICE TREE: (\d+) DEVICE NODES TO LEND, (\d+) OF THEM SHARING A PAGE WITH ANOTHER", vm.log)
@@ -20303,6 +20304,7 @@ def devicetree_suite(args, disk):
         vm.close()
     console_channel_check(args, disk, machine)
     headless_board_check(args, disk, machine)
+    dma_uncached_check(args, disk, machine)
 
 
 def fdt_with_node(blob, name, props, children=()):
@@ -20413,6 +20415,31 @@ def headless_board_check(args, disk, machine):
             print("PASS: headless board (100004-KRN-0297, 100004-PRT-0019): no display, so no screen at the loader and the compositor "
                   "left out by init, not restarted; the tree's status LED on an Allwinner pin controller taken by the kernel, its port kept "
                   "from lending, the shell answering 5 s after", flush=True)
+        finally:
+            vm.close()
+
+
+def dma_uncached_check(args, disk, machine):
+    """100004-KRN-0304, a tree as the Allwinner boards' are: no node `dma-coherent`. The kernel says DMA is not coherent and
+    maps DMA regions uncached, and the boot volume is written and read back through them. TCG keeps no caches, so this
+    shows the mapping works, not that a board's DMA is coherent with it."""
+    with tempfile.TemporaryDirectory(prefix="mind-dtb-") as temp:
+        dumped, patched = Path(temp) / "virt.dtb", Path(temp) / "noncoherent.dtb"
+        ns = argparse.Namespace(**{**vars(args), "machine": machine, "uboot": None})
+        dump = VM(argparse.Namespace(**{**vars(ns), "machine": machine + f",dumpdtb={dumped}"}), disk.relative_to(ROOT).as_posix(), prompt=False)
+        try: dump.process.wait(timeout=60)
+        finally: dump.close()
+        blob = dumped.read_bytes()
+        assert b"dma-coherent\0" in blob, "virt's tree names no dma-coherent"
+        patched.write_bytes(blob.replace(b"dma-coherent\0", b"dma-noncoher\0"))  # the same length: no offset moves
+        vm = VM(ns, disk.relative_to(ROOT).as_posix(), extra=["-dtb", str(patched)])
+        try:
+            require(vm.log, "MIND CORE KERNEL: DMA: NOT COHERENT (NO dma-coherent IN THE TREE): DMA REGIONS MAPPED UNCACHED")
+            require(vm.command("write data/dma.txt uncached"), "WROTE 9 BYTES")
+            require(vm.command("cat data/dma.txt"), "uncached")
+            require(vm.command("list"), "clock")
+            print("PASS: DMA not coherent (100004-KRN-0304): a tree with no dma-coherent, DMA regions mapped uncached, the boot volume "
+                  "written and read back through them", flush=True)
         finally:
             vm.close()
 

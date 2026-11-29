@@ -18,4 +18,5 @@ Listed as differences from the [x86-64 TCB](../tcb.md); a guarantee not named he
 ## Notes
 
 - The three VirtIO drivers are the DMA gap of this platform, as the x86 storage, audio and network drivers are there; an SMMU (QEMU `iommu=smmuv3`, roadmap K2) would take them out.
+- Where the device tree names no `dma-coherent` (the Allwinner boards), DMA is taken as not coherent (100004-KRN-0304). A DMA region is then mapped Normal non-cacheable for its task, and the kernel writes back and drops its own cached alias of the region after zeroing it; it does not write the region again. QEMU's `virt` is coherent, and its trees and ACPI keep the write-back mapping. That the boards' DMA sees what a driver wrote is not tested on a board yet (QEMU's TCG keeps no caches).
 - The ITS tables, the command queue and the redistributor's LPI tables are in the frame pool for the platform's lifetime ([kernel objects](../kernel-objects.md)); a device writing them by DMA could route interrupts, which is again the missing SMMU.
