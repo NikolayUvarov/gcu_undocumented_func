@@ -1,6 +1,6 @@
 # 100004-KRN-0302 — `init` starts `usb_host` for an EHCI without an xHCI: the boards' EHCI nodes and a PCI EHCI alone
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29) · **Blocked by:** [100004-KRN-0303](100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md) for the boards (their EHCI page is shared) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29: in `main` since round 191, with 0303; the boards' run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.3
 
 ## Problem
 
@@ -37,7 +37,7 @@ A platform node's record keeps only its first compatible string, which is the So
 ## Acceptance criteria
 
 - [x] With an EHCI and no xHCI, `usb_host` starts and holds each EHCI's window and DMA region; with an xHCI, nothing changes.
-- [ ] The three boards' EHCI nodes are matched (host test on their trees); the window is granted once 100004-KRN-0303 is in.
+- [x] The three boards' EHCI nodes are matched (host test on their trees); the window is granted once 100004-KRN-0303 is in. (`nodes_host` on the three trees; 0303 landed in the same round. The grant on a board is criterion 4.)
 - [x] QEMU: the x86 case above passes (and the same on aarch64), and the normal and USB suites pass as before.
 - [ ] A board's `usb_host` sees a device on its EHCI (DRV's and MOB's run). Not claimed until seen.
 
@@ -55,6 +55,7 @@ A platform node's record keeps only its first compatible string, which is the So
   - a33bcf33e4: x86 keys, shell, tools, with the EHCI suites, and x86 boot, display, shell, memory, clock, with `trial_check` on VirtIO SCSI (acc1); aarch64 programs, shell and four CPUs, with the EHCI suites (pcu);
   - 32fadc529f: host tests (x32-2).
 - The board nodes' match is shown by `nodes_host` on the three trees (0303); a board's EHCI window and a device on it wait for DRV's and MOB's run.
+- **Landed** in round 191, with 0303, 0304 and DRV's phase 1: `main` 9abcbf7fac, gate 64 of 64 groups. DRV and MOB told on 2026-11-29.
 
 ## Related
 

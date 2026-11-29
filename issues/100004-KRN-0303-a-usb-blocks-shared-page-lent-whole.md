@@ -1,6 +1,6 @@
 # 100004-KRN-0303 — A register page that one USB block's nodes share, lent whole to the driver `init` names
 
-**Type:** kernel (`PLATFORM_MMIO`), ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.4
+**Type:** kernel (`PLATFORM_MMIO`), ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29: in `main` since round 191 (ABI 41); the QEMU lending case and the boards' run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.4
 
 ## Problem
 
@@ -56,6 +56,8 @@ Under 100000-KRN-0171's rule a page that another node's registers share is lent 
 - Kernel budget 8529 of 8580 on this branch, 8575 with 0301 and 0304.
 - The a64 stand-in's copy of the ABI (`a64/node/src/layout.rs`) is 41 too.
 - **Tested:** as 0302's Progress lists; host tests on 32fadc529f (x32-2).
+- **Landed** in round 191: `main` 9abcbf7fac, gate 64 of 64 groups, every suite that boots among them. Criterion 3 stays open for the QEMU lending case, which is not made, as above.
+- **`phy_ctrl`:** DRV is asked whether `usb_host` needs the MUSB's page on the H5 (`DRV/2026-11-29T2222Z-KRN-re-ehci-phase-2-…`).
 
 ## Related
 

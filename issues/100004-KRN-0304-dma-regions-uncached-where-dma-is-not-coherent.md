@@ -1,6 +1,6 @@
 # 100004-KRN-0304 — DMA regions mapped uncached on a device-tree board whose DMA is not coherent
 
-**Type:** kernel (aarch64 `mmu`) · **Owner:** `KRN` (`PRT`) · **Priority:** P2 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64 `mmu`) · **Owner:** `KRN` (`PRT`) · **Priority:** P2 · **Status:** in progress (2026-11-29: in `main` since round 191; the boards' transfer left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -45,6 +45,9 @@ None of the boards' trees (`tests/data/fdt/`: H5, H618, A64) has `dma-coherent` 
   - aarch64 programs, shell and four CPUs, with the devicetree suite's `dma_uncached_check`: the line, then `kernel.elf` read back through virtio_blk's uncached region with the host's SHA-256 (aa62c88fb2, x32-2);
   - x86 boot, display, shell, memory, clock (aa62c88fb2, i9).
 - `sunxi_mmc` uses no DMA (`docs/profile/aarch64/tcb.md`), so the first driver this changes on a board is DRV's EHCI.
+
+
+**Landed** in round 191: `main` 9abcbf7fac, gate 64 of 64 groups. DRV and MOB told on 2026-11-29.
 
 ## Related
 

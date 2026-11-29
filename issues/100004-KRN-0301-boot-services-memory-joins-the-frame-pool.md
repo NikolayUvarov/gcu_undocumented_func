@@ -1,6 +1,6 @@
 # 100004-KRN-0301 — The firmware's boot-services memory joins the frame pool after the exit
 
-**Type:** kernel (`kernel/src/frames.rs`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1, MC-12.3
+**Type:** kernel (`kernel/src/frames.rs`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29: in `main` since round 191; criterion 2's reads after a fill and MOB's run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -56,6 +56,8 @@ Criterion 2 in part:
 - The memtest runs write every frame of the pool, these ranges among them, and the suites go on after them.
 - The device tree and the ACPI tables are kept by address. No test reads them after a fill.
 
+**Landed** in round 191: `main` 9abcbf7fac, gate 64 of 64 groups. MOB asked for criterion 3's run (`MOB/2026-11-29T2222Z-KRN-re-network-on-the-boards-…`).
+
 ## Related
 
-- 100004-PRT-0020 (the same run; on `claude/100004-PRT-0020-the-watchdog-backs-the-reboot` until it lands).
+- 100004-PRT-0020 (the same run).
