@@ -92,7 +92,7 @@ of the formats are taken (they are GPL), not their code.
 - [x] A mutation of the decoding fails the cases.
 - [x] `02_build.sh` and all of `scripts/host_tests.sh` pass.
 - [ ] The QEMU groups that start `bt_hci` pass.
-- [ ] On the Ryzen (MC-12.1), with the maintainer's trackpad:
+- [x] On the Ryzen (MC-12.1), with the maintainer's trackpad:
   - the log shows its `DEVICE ID` line and `TOUCH REPORTS ON`;
   - his two-finger click is a right click, and three fingers scroll, as on the MacBook;
   - if the touch reports do not come, the pointer still works through the boot protocol.
@@ -139,6 +139,18 @@ reading: the tap's click went out at once, so a program saw down, up and down ag
   The tap's case now waits for `tick`. Taking out the click's cancel fails the drag case.
 - `tests/hid_host.rs`: the MacBook's tap waits for `tick` too, and its drag-lock cases are as they were before the
   tap click.
+
+**Bench-58** (release 202611291034: bench-57 with the notes of 44bc84097, the first 60 touches logged). The maintainer
+did three taps and five tap-then-moving-touches, then: «готово - и касания сейчас работают, как ожидается». The notes:
+- **His taps:** 36 to 117 ms each, and their travel at most 128 raw units, about 1.3 mm. Both are well inside `TAP_MS` 250
+  and `TAP_TRAVEL` 200.
+- **His tap-then-touch:** the touch began 102 ms and 161 ms after the tap, inside `DOUBLE_TAP_MS` 300. Both were
+  `drag: true`, held through the drag (`LockKept`), and let go by a later tap (`LockLetGo`).
+- **One touch in some twenty** was not a tap: 379 ms with a travel of 230.
+- So the defaults suit his hand as they are. 700-BLT-0014 makes them settings.
+
+All the gestures are now seen on the Ryzen (MC-12.1): the pointer, a one-finger tap, a two-finger tap and press, the
+three-finger scroll, and a tap then a touch dragging.
 
 ## Related
 
