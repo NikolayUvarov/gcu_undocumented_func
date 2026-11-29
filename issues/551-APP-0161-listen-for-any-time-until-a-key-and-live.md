@@ -1,6 +1,6 @@
 # 551-APP-0161 — `listen` for any time, until a key, the two combined, and live
 
-**Type:** tools (`listen`) · **Owner:** tools track (`APP`) · **Priority:** P2 (the maintainer's word, 2026-11-29) · **Status:** in progress · **Blocked by:** — · **Main task:** [551](551-sound-on-pcs.md) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-12.1
+**Type:** tools (`listen`) · **Owner:** tools track (`APP`) · **Priority:** P2 (the maintainer's word, 2026-11-29) · **Status:** in progress (done in QEMU on x86; DRV's run on the Ryzen left) · **Blocked by:** — · **Main task:** [551](551-sound-on-pcs.md) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-12.1
 
 **Recorded by:** the tools track, 2026-11-29, from DRV's message `APP/2026-11-28T2127Z-DRV-the-maintainers-ask-listen-for-any-time-until-a-key-and-both.md`, which passes on the maintainer's word at the Ryzen with the USB speakerphone: «дай задачу APP добавить listen параметры для указания времени прослушки и бесконечной прослушки до нажатия клавиши и их комбинации».
 
@@ -33,6 +33,24 @@
   - a time it does not take refused.
 - **On the Ryzen with the speakerphone** (DRV's run, MC-12.1): a five-minute `listen` and a live run, each ended by its time and by a key.
 - **Docs:** `docs/voice/README.md` and `README_RU.md`.
+
+## Progress (2026-11-29)
+
+- **Written** as planned: `listen/src/ring.rs` (the time's words, the room, the ring) and `listen/src/main.rs` (the forms, the recording into the ring, `--vad` and `--live` with a time and a key).
+- **Found on the way:**
+  - reads always take a whole chunk of 8192 samples and cut it, as the gateway hands out whole buffers;
+  - the ring's count of what was written left out what a chunk longer than the ring dropped (`tests/listen_ring_host.rs` found it).
+- **Tested** in this container, QEMU x86_64, TCG, 4 CPUs, QEMU's AC97 with its silent `none` input (not the speakerphone, MC-12.1):
+  - `tests/listen_ring_host.rs`, 3 tests;
+  - **the QEMU `listen` suite**, its new `listen_times` and every older check (two of which named the old words, `[SECONDS]` and `60 S`, and now name the new ones):
+    - `listen 12`: `RECORDED 576000 FRAMES (12000 MS), PEAK 0, RMS 0, OVERFLOWS 0`, played back, nothing said of keeping less;
+    - `listen --until-key` in front: `KEEPING THE LAST 1 MIN OF IT FOR THE PLAYBACK`, then a key, `STOPPED BY A KEY AT 3712 MS`, played back;
+    - `listen 30s --until-key`: stopped by a key at 3712 ms, played back;
+    - `listen --vad --until-key`: stopped by a key at 3754 ms;
+    - `listen --live 2`: `LIVE: 96000 FRAMES (2000 MS) FROM THE MICROPHONE TO THE OUTPUT, PEAK 0, OVERFLOWS 0`;
+    - `listen 5h` refused with the usage line.
+  - Not run here: a recording longer than memory holds, so `KEPT THE LAST … MS` was not seen; a key ending `--live`.
+- **Left:** DRV's run on the Ryzen with the speakerphone, its five minutes and its live run, each ended by its time and by a key.
 
 ## Related
 
