@@ -726,3 +726,14 @@ fn a_region_the_controller_cannot_reach_is_refused() {
     assert_eq!(controller(1, 1, false, 0xFFFF_0000).err(), Some("DMA REGION CROSSES A 4 GIB LINE"));
     assert_eq!(with(|m| m.running()), false);
 }
+
+#[test]
+fn the_regions_tail_is_lent_to_the_companion() {
+    // An Allwinner SoC's EHCI lends its region's last bytes to its OHCI (usb_host/src/main.rs, 100004-DRV-0067), from a
+    // page's start; the isochronous stream keeps the rest, and no second loan takes what the stream needs.
+    let mut bus = bus(1, 1);
+    let tail = 96 * 1024 + 100;
+    assert_eq!(bus.hc.lend_tail(tail), Some((mind::usb::EHCI_DMA_BYTES - tail) & !0xFFF));
+    assert_eq!(bus.hc.lend_tail(mind::usb::EHCI_DMA_BYTES - 0x20000), None);
+    nothing_wrong();
+}

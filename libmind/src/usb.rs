@@ -59,6 +59,11 @@ pub const EHCI: [(usize, usize); 2] = [(3, 8), (7, 9)];
 /// of each one's register window (BAR0) and DMA region, of the first's size; init grants them as it does the EHCI ones.
 pub const XHCI: [(usize, usize); 1] = [(10, 11)];
 pub const EHCI_DMA_BYTES: usize = 128 * 1024 + 8 * 1024 + 768 * 1024;
+/// `usb_host`'s OHCI controllers on their own (100004-DRV-0067: a PCI OHCI, class 0C:03:10): the slots of each one's
+/// register window (BAR0) and DMA region, and the region's size. An Allwinner SoC's OHCI comes in its EHCI's page and
+/// region instead; init fills these slots once KRN grants a PCI OHCI (asked for, not done).
+pub const OHCI: [(usize, usize); 1] = [(13, 14)];
+pub const OHCI_DMA_BYTES: usize = 96 * 1024;
 
 /// One endpoint of an interface: address (bit 7: IN), attributes (bits 0-1: 1 isochronous, 2 bulk, 3 interrupt), packet
 /// size, interval. An isochronous endpoint's packet is wMaxPacketSize as is: bits 11-12 count its extra transactions.
