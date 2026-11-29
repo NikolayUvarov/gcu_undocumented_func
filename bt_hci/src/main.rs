@@ -50,6 +50,8 @@ const OUTPUT_LEAST: usize = 480;
 /// HID reports each logged, with what they gave the input, up to this many; then a line a minute (700-BLT-0008).
 const REPORTS_SHOWN: u32 = 1;
 const REPORTS_LINE_MS: u64 = 60_000;
+/// A trackpad's first touches logged with what the gestures took them for (700-BLT-0013's bench).
+const NOTES_SHOWN: u32 = 60;
 /// Where bulk OUT data sit in the USB buffer: past the reports and control data at its start.
 const BULK_OUT_AT: usize = 0x8000;
 
@@ -210,6 +212,7 @@ fn main(_info: &'static BootInfo) {
     let mut mapped: Option<mind::hid::Pointer> = None;
     // A Magic Trackpad's touches through the MacBook's gestures (700-BLT-0013).
     let mut trackpad = mind::hid::MagicTrackpad::new();
+    let mut notes = 0u32;
     // The gateway's sink while held, and its refusal said once.
     let (mut held, mut refused) = (false, false);
     let mut reports = Reports::default();
@@ -250,6 +253,8 @@ fn main(_info: &'static BootInfo) {
                 reports.touch += 1;
                 trackpad.feed(r, t, &mut |e| reports.call(mind::dev::input_key(e, e, false)));
                 reports.shown("TOUCH", r, reports.events - events, failed);
+                // The first touches' starts and ends as the gestures took them, for the bench (700-BLT-0013).
+                if let Some(note) = trackpad.take_note() { if notes < NOTES_SHOWN { notes += 1; say(format_args!("TRACKPAD AT {} MS: {:?}", t, note)); } }
             }
             Up::Keys => {}
         });
