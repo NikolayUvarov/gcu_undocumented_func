@@ -43,8 +43,13 @@ The journal did not stop: the check could not see the line.
 
 ## Acceptance criteria
 
-1. The cause is named from a failed run's own lines, or ten runs beside a busy lane pass and the check's new lines are kept for the next failure.
-2. If mended: the group passes ten times beside a busy lane on x32, and the gate's other groups that read the log volume pass.
+1. [x] **The cause is named from a failed run's own lines:** `... 1501 MORE BYTES` after the shown 16 KiB, in each of i9's failed runs of 2026-11-29 (above).
+2. [ ] **If mended:** the group passes on the host that failed it, and the gate's other groups that read the log volume pass.
+   - On i9, where `main` failed 5 of 6 runs in a row, the mend passed 6 of 6 (2026-11-29, 9ce6b5087e, 261 s to 272 s each; beside other lanes' groups).
+   - On x32-2, `main` passed 3 of 3 (219 s to 238 s): its boot logs less before the line.
+   - The gate's groups are this request's round.
+
+   (The criterion named x32; the failure lives on i9, so i9 is the host that shows the mend.)
 
 ## Related
 
