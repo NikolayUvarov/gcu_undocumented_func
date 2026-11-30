@@ -13,7 +13,7 @@
 **The path** (H616 and H618): the display engine 3.3's mixer 0 → TCON TOP → TCON TV 0 → TCON TOP → the DesignWare HDMI TX controller → Synopsys's HDMI 2.0 TX PHY behind Allwinner's glue → the micro-HDMI socket.
 - Clocks, gates and resets are in the CCU: PLL_VIDEO0, DE, TCON TOP, TCON TV 0, HDMI, HDMI-slow, CEC, HDCP.
 - The DE also needs SRAM C, which the system controller hands to it.
-- HPD and DDC are the HDMI controller's own; on the Zero 3 they are the SoC's dedicated pins, so no pin is muxed.
+- HPD and DDC are the HDMI controller's own. On the Zero 3 they are the SoC's dedicated pins, so no pin is muxed: Jernej's tree gives the HDMI node no pins, and Barzin Lotfabadi read a monitor's EDID with none. The H616's other HDMI pins (PI0–PI2, function 5) are the EMAC's here.
 
 **Public documentation is thin.** The H616 user manual covers the CCU and some blocks. The DE 3.3 has no public manual. Linux's DE33 support exists for the mixer only; the H616's display nodes, TCON and PHY variants are in unmerged series (sources below).
 
@@ -54,13 +54,13 @@ A ring-3 driver, `sunxi_display`, polled (no interrupt bound), in the shape of `
    - parse it with `display`'s parser (`display/src/edid.rs`, `timing.rs`, shared by path, DRV's own).
 4. **Choose a mode** (`mode.rs`). TCON TV 0 has no divider of its own: its pixel clock is the one init's CCU writes made (`clock=`, 148.5 MHz). So only timings at that clock, within 0.5 %, can be set.
    - The choice, in order: CTA 1080p60 if the monitor lists it; else its preferred timing; else the largest listed.
-   - With `screen=WxH` the mode must be that size; otherwise it must fit the region.
+   - The mode must fit the region; with `screen=WxH` it must also be that size.
    - With no EDID, 1080p60 is assumed: an HDMI sink takes it.
    - Above 148.5 MHz nothing: the PHY's settings here end there.
 5. **Light** (`pipeline::light`):
    1. DE33's clock block: mixer 0's reset, module gate and bus gate; the planes' mapping (every channel on core 0; port 0's slots on VI 0 and UI 0–2).
    2. Mixer 0: on, black behind every pipe, its size.
-   3. UI channel 0 (channel 6), overlay 0: XRGB8888 at the layer's full alpha, the region's address and pitch.
+   3. UI channel 0 (channel 6), overlay 0: its scaler off, XRGB8888 at the layer's full alpha, the region's address and pitch.
    4. The blender: pipe 0 from slot 1.
    5. TCON TOP: mixer 0 → TCON TV 0, TCON TV 0 → HDMI, TV 0's clock gate.
    6. TCON TV 0: stopped, interrupts off, pins tristated, the HDMI pad selected; channel 1's timing; the polarities in channel 0's register (the H616's quirk); then started.
@@ -89,7 +89,7 @@ Offsets as the driver uses them. No code was copied. The numbers are hardware pa
 | DE, 0x01000000, 4 MiB | DE33's clock block at +0x8000: resets +0x00, module gates +0x04, bus gate +0x08 (bit 0 mixer 0); planes' mapping CHN2CORE +0x24 = 0, PORT02CHN +0x28 = 0x0000A980 | — | Jernej Skrabec, "[PATCH v2 1/8] clk: sunxi-ng: de2: Fix Display Engine 3.3 definitions", "[PATCH v2 2/8] … Export register regmap for DE33", "[PATCH v2 6/8] drm/sun4i: Add planes driver" (2026-05-09); Linux `ccu-sun8i-de2.c` (the probe's writes of 0x24 and 0x28) |
 | | mixer 0's top at +0x8100: GLOBAL_CTL +0 (RT_EN), SIZE +8, CLK +0xC | | Linux `sun8i_mixer.c`/`.h` (`sun8i_mixer_init`, `_mode_set`, `SUN50I_MIXER_GLOBAL_*`) |
 | | mixer 0's blender at +0x281000 (display range +0x280000, blender +0x1000): PIPE_CTL, FCOLOR(n), INSIZE(n), COORD(n), ROUTE +0x80, PREMULTIPLY +0x84, BKCOLOR +0x88, OUTSIZE +0x8C, MODE(n) +0x90, OUTCTL +0xFC | | Linux `sun8i_mixer.h` (`SUN8I_MIXER_BLEND_*`, `DE2_BLD_BASE` for DE33) |
-| | UI channel 0 = channel 6 at +0x1C1000 (planes +0x100000, channel n at +0x1000 + n × 0x20000): ATTR, SIZE, COORD, PITCH, TOP_LADDR at +0…+0x10, TOP_HADDR +0x80, OVL_SIZE +0x88; XRGB8888 is format 4 | | Linux `sun8i_ui_layer.c`/`.h`, `sun8i_mixer.h` (`DE33_CH_BASE`, `_SIZE`, `map = {0, 6, 7, 8}`) |
+| | UI channel 0 = channel 6 at +0x1C1000 (planes +0x100000, channel n at +0x1000 + n × 0x20000): ATTR, SIZE, COORD, PITCH, TOP_LADDR at +0…+0x10, TOP_HADDR +0x80, OVL_SIZE +0x88; XRGB8888 is format 4; its scaler's VSU_CTRL at +0x1C4000 (0x4000 + n × 0x20000) | | Linux `sun8i_ui_layer.c`/`.h`, `sun8i_mixer.h` (`DE33_CH_BASE`, `_SIZE`, `map = {0, 6, 7, 8}`), `sun8i_vi_scaler.c`/`.h` (`DE33_VI_SCALER_UNIT_BASE`) |
 | TCON TOP, 0x06510000 | PORT_SEL +0x1C (DE0 field 1:0 = 2, TCON TV 0); GATE_SRC +0x20 (HDMI_SRC 29:28 = 1, TV 0 gate bit 20) | | Linux `sun8i_tcon_top.c`/`.h`; Jernej's `sun50i_h616_tcon_top_quirks` |
 | TCON TV 0, 0x06515000 | GCTL +0 (enable 31, PAD_SEL 1, IOMAP 0); GINT0/1; TCON0_IO_POL +0x88; IO_TRI +0x8C, +0xF4; TCON1_CTL +0x90 (enable 31, clock delay 8:4); BASIC0–5 +0x94…+0xA8 | | Linux `sun4i_tcon.c`/`.h` (`sun4i_tcon1_mode_set`, `_get_clk_delay`); Jernej's `sun50i_h616_tv_quirks` (`polarity_in_ch0`, `hdmi_pad`) and `SUN4I_TCON_GCTL_PAD_SEL` |
 | HDMI, 0x06000000, bytes | identity +0…7; IH status +0x104/105/108, mutes +0x184…, IH_MUTE +0x1FF; sampler +0x200; packetizer +0x801…; frame composer +0x1000…; PHY interface +0x3000…, PHY I2C +0x3020…; main controller +0x4001…; CSC +0x4100; DDC master +0x7E00… | | Linux `dw-hdmi.c`/`.h` (`dw_hdmi_setup`, `hdmi_phy_configure`, `dw_hdmi_phy_power_on/off`, `dw_hdmi_i2c_*`); U-Boot v2026.10 `drivers/video/dw_hdmi.c`, `include/dw_hdmi.h` (the polled DDC read) |
@@ -111,8 +111,17 @@ Offsets as the driver uses them. No code was copied. The numbers are hardware pa
 - `KRN`'s part as a request.
 
 **Phase 2** (the board), once `KRN`'s part is in:
-- a monitor on the Zero 3's micro-HDMI (the maintainer's hands);
-- `pattern` first, then the compositor's picture, then hot plug.
+1. A card built with `KRN`'s part, and a monitor that takes 1080p on the Zero 3's micro-HDMI (the maintainer's hands).
+2. `pattern` first, the compositor left aside. The lines to expect: `HDMI TX V2.12A`, `A MONITOR IS PLUGGED IN`, `MONITOR: …`, `LIT: 1920X1080 AT 60.000 HZ … THE PHY LOCKED IN … US`, and the bars on the screen. A fault names its step.
+3. What the sources leave unsure, to be settled there:
+   - the blender's base inside DE33's display range (Linux's `DE2_BLD_BASE`, 0x1000);
+   - the planes' mapping values;
+   - the DE's 600 MHz;
+   - whether the CEC and HDCP clocks and resets are needed;
+   - TCON TV 0's HDMI pad bit;
+   - the PHY's values at 148.5 MHz;
+   - TCON TOP on the H616, which Jernej says is "not directly compatible with H6" (his quirks add TCON TV 1 only).
+4. Then the compositor's picture (way A or B of point 7), an unplug and a plug, and the board's profile lines.
 
 **After that:**
 - other clocks than 148.5 MHz (the CCU's TCON and HDMI dividers through init, per mode);
@@ -220,6 +229,47 @@ The arguments: `allwinner,sun50i-h616-dw-hdmi clock=148500`, with `screen=1920x1
 
   Not claimed until seen.
 - [ ] **`docs/profile`:** the board's profile names the display path, its clocks and the DE as a bus master without an IOMMU, with `KRN`'s part.
+
+## Progress
+
+**2026-11-30, phase 1** on `claude/100004-DRV-0122-zero3-hdmi`.
+
+**The crate** `sunxi_display/`:
+- `soc.rs`: the `Soc` trait and the five windows;
+- `de33.rs`, `tcon.rs`, `hdmi.rs`: the blocks;
+- `mode.rs`: the mode chosen;
+- `pipeline.rs`: the order;
+- `ccu.rs`: `init`'s writes for `KRN`;
+- `main.rs`: the slots, arguments, log lines, the hot-plug poll and the compositor.
+
+`display/src/edid.rs` and `timing.rs` are shared by path. It is in `02_build.sh`'s list, so both architectures build it.
+
+**The host test** `tests/sunxi_display_host.rs`, 14 cases against a model written from the sources:
+- an unclocked controller refused before any write;
+- start: identity, glue, mutes, the DDC master's rate;
+- hot plug;
+- the EDID read byte for byte (256 reads in order), a base block alone (128 reads);
+- the DDC's faults after three tries, each wait bounded, a broken extension dropped;
+- the mode for seven monitors and for none, under several clocks, screens and regions;
+- `init`'s writes: 148.5 MHz from PLL_VIDEO0 at 1188 MHz, the DE at 600 MHz, every gate and reset, the order, SRAM C, STOP;
+- every value for 1080p60;
+- the order of the steps;
+- the lock: a slow one waited for; none, so the PHY off, the TCON stopped and no video path; a deaf PHY; a clock without a setting;
+- the dark state and a second light;
+- TCON values for 1080p50 and 720p60;
+- the Zero 3's tree.
+
+The model's PHY locks only when it was reset, then set to the H616's 148.5 MHz values, then powered.
+
+**Each check fails without its code.** 53 changes of the driver were tried one at a time: a line removed, a value changed, two steps swapped. Each was built and the test run. 52 are caught (one by the build). The one not caught swaps TCON TOP's routing with TCON TV 0's timing. Both still come before the TCON starts, which is all the sources ask, so no check holds them in that order.
+
+**Built and tested here** (LEG9, on 74ea22608, `main` a51f3d504 with this branch; `MIND_SSHD` an unpacked OpenSSH):
+- `sunxi_display` builds for aarch64 and x86-64 with no warnings; `./02_build.sh` succeeded.
+- `scripts/host_tests.sh`, all of it: passed.
+- `scripts/ci_local.sh`, four groups, all passed: build (x86); x86 services, storage, audio (1100 s); build (aarch64), with `sunxi_display.elf` in `aarch64_root/`; aarch64 programs, shell and four CPUs (808 s).
+- No suite starts the driver: `init` does not yet, which is `KRN`'s part.
+
+**The board:** the Zero 3 was rebooted once over the link into U-Boot for the `md` reads above, then booted its card's MIND Core again and answered `hello` on COM3. Nothing on it was changed.
 
 ## Related
 
