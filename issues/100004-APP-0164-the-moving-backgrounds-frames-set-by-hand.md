@@ -1,6 +1,6 @@
 # 100004-APP-0164 — The moving background's frames set by hand: `frame-ms` in `data/wm.conf` and a Frames row in Settings
 
-**Type:** tools (`wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (written and host-tested; the wm suite in QEMU and the H5's run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track G · **Constitution:** MC-11.5, MC-12.1
+**Type:** tools (`wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (done in QEMU on x86; the H5's run left, MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track G · **Constitution:** MC-11.5, MC-12.1
 
 **Asked by:** MOB, 2026-11-30, for the maintainer, on `internal-dev-messages`: `APP/2026-11-30T2025Z-MOB-wm-redraws-the-whole-1440p-screen-twice-a-second-on-the-h5.md` and its follow-up `…2027Z…`.
 
@@ -44,10 +44,10 @@
   - `wm/src/background.rs`: `Config::frame_ms`, `FRAME_MS`, `interval`;
   - `wm/src/settings.rs`: the `Frames` row;
   - `docs/tools`, English and Russian.
-- **Tested** in this container, x86_64: `tests/wm_host.rs`, 54 tests (one new; the Settings test with the Frames row).
-- **Left:**
-  - the `wm` suite in QEMU;
-  - the H5's run, MOB's.
+- **Tested** in this container, x86_64:
+  - `tests/wm_host.rs`, 54 tests (one new; the Settings test with the Frames row);
+  - the window manager group on dde99ca270 (`scripts/ci_local.sh --only x86` after `./02_build.sh`, QEMU TCG, 4 CPUs): passed, its Settings check through 18 rows that change and change back, Frames among them, and the saved line with `frame-ms = auto`.
+- **Left:** the H5's run, MOB's (asked in `MOB/2026-11-30T2039Z-APP-re-wm-on-the-h5-…` on `internal-dev-messages`).
 
 ## Related
 
