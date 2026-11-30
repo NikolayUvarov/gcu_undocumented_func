@@ -311,11 +311,13 @@ impl<B: Bus, C: Clock> Host<B, C> {
             self.bus.write(BYTCNT, bytes as u32);
         }
         self.bus.write(CARG, command.arg);
+        // A write's first word before the command, held (first_word).
+        let first = match &data { Data::Write { data, .. } if bytes > 0 => { self.first_word(command, data)?; 4 } _ => 0 };
         self.bus.write(CMD, flags);
         let limit = DATA_NS + BLOCK_NS * (bytes / block.max(1)) as u64;
         match data {
             Data::Read { out, .. } => self.read_fifo(command, &mut out[..bytes], limit)?,
-            Data::Write { data, .. } => self.write_fifo(command, &data[..bytes], limit)?,
+            Data::Write { data, .. } => self.write_fifo(command, &data[first..bytes], limit)?,
             Data::None => {}
         }
         self.until(command, COMMAND_DONE, COMMAND_NS, Stage::Command)?;
@@ -348,6 +350,17 @@ impl<B: Bus, C: Clock> Host<B, C> {
             if wait.over(&mut self.clock) { return Err(self.fault(What::Deadline(Stage::Data), command.index, command.arg)); }
         }
         Ok(())
+    }
+
+    // The FIFO's reset ends inside module clocks after its bit clears (mmc1 at 200 kHz: after a write at once, which it drops): written until held.
+    fn first_word(&mut self, command: &Command, data: &[u8]) -> Result<(), Fault> {
+        let word = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        let mut wait = Wait::new(&mut self.clock, RESET_NS);
+        loop {
+            self.bus.write(FIFO, word);
+            if self.bus.read(STATUS) & FIFO_EMPTY == 0 { return Ok(()); }
+            if wait.over(&mut self.clock) { return Err(self.fault(What::Deadline(Stage::Reset), command.index, command.arg)); }
+        }
     }
 
     // Words into the FIFO while it has room; the controller's errors end it.

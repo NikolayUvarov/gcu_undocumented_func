@@ -6,8 +6,10 @@
 use crate::host::*;
 use std::collections::VecDeque;
 
-/// The module clock U-Boot's probe of the controller leaves (its mmc_set_mod_clk to 24 MHz).
+/// The card clock undivided where U-Boot's probe of the controller set the module clock last (its mmc_set_mod_clk to 24 MHz).
 pub const BASE_HZ: u64 = 24_000_000;
+/// The card clock undivided on the Orange Pi Zero Plus 2's mmc1 as U-Boot leaves it, timed on the board (100004-MOB-0015).
+pub const MMC1_HZ: u64 = 200_000;
 const DEPTH: usize = 32; // the FIFO, in words
 const DRAIN: usize = 8; // words moved between the FIFO and the card at each register read
 pub const RCA: u16 = 0x0001;
@@ -50,6 +52,10 @@ pub struct Faults {
     pub zero_rca_first: bool,
     /// A low-speed card without four lines.
     pub low_speed: bool,
+    /// The card clock undivided where it is not BASE_HZ.
+    pub base_hz: Option<u64>,
+    /// Bus accesses after the FIFO reset's bit reads clear while the FIFO, still in reset inside, drops what is written.
+    pub fifo_lag: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -144,6 +150,8 @@ pub struct Model {
     fifo: VecDeque<u32>, outgoing: VecDeque<u32>, incoming: Vec<u32>, expected: usize, target: (u8, u32, bool), reading: bool,
     busy: u32,
     pub card: Card, pub faults: Faults, pub seen: Vec<Seen>, pub fifo_writes_while_full: u32,
+    /// The FIFO's reset still ending inside, in bus accesses; the words it dropped.
+    fifo_hold: u32, pub fifo_dropped: u32,
 }
 
 impl Model {
@@ -155,12 +163,17 @@ impl Model {
             tmout: 0xFFFF_FF40, width: 0, blksz: 0x200, bytcnt: 0x200, arg: 0, cmd: 0, resp: [0; 4], rint: 0, imask: 0,
             ntsr: 1 << 31, thldc: 0, samp_dl: 0, dmac: 0, idie: 0,
             fifo: VecDeque::new(), outgoing: VecDeque::new(), incoming: Vec::new(), expected: 0, target: (0, 0, false), reading: false,
-            busy: 0, card, faults, seen: Vec::new(), fifo_writes_while_full: 0,
+            busy: 0, card, faults, seen: Vec::new(), fifo_writes_while_full: 0, fifo_hold: 0, fifo_dropped: 0,
         }
     }
-    pub fn hz(&self) -> u64 { let d = (self.latched & DIVIDER) as u64; if d == 0 { BASE_HZ } else { BASE_HZ / (2 * d) } }
+    pub fn hz(&self) -> u64 {
+        let base = self.faults.base_hz.unwrap_or(BASE_HZ);
+        let d = (self.latched & DIVIDER) as u64;
+        if d == 0 { base } else { base / (2 * d) }
+    }
 
     fn tick(&mut self) {
+        self.fifo_hold = self.fifo_hold.saturating_sub(1);
         if self.gctrl & RESETS != 0 { if self.reset_reads == 0 { self.finish_reset(); } else { self.reset_reads -= 1; } }
         if self.reading { while self.fifo.len() < DEPTH { match self.outgoing.pop_front() { Some(w) => self.fifo.push_back(w), None => break } } }
         if self.expected > 0 {
@@ -170,6 +183,7 @@ impl Model {
     }
     fn finish_reset(&mut self) {
         let soft = self.resetting & SOFT_RESET != 0;
+        if self.resetting & FIFO_RESET != 0 { self.fifo_hold = self.faults.fifo_lag; }
         self.gctrl &= !RESETS;
         self.fifo.clear(); self.outgoing.clear(); self.incoming.clear(); self.expected = 0; self.reading = false;
         if soft { self.rint = 0; self.clkcr = 0; self.latched = 0; self.ntsr = 0; self.width = 0; }
@@ -314,6 +328,8 @@ impl Bus for Model {
         }
     }
     fn write(&mut self, offset: usize, value: u32) {
+        let held = self.fifo_hold > 0;
+        self.fifo_hold = self.fifo_hold.saturating_sub(1);
         match offset {
             GCTRL => { if value & RESETS != 0 { self.resetting = value & RESETS; self.reset_reads = 2; } self.gctrl = value; }
             CLKCR => self.clkcr = value,
@@ -333,6 +349,7 @@ impl Bus for Model {
             IDIE => self.idie = value,
             THLDC => self.thldc = value,
             SAMP_DL => self.samp_dl = value,
+            FIFO if held => self.fifo_dropped += 1,
             FIFO => { if self.fifo.len() >= DEPTH { self.fifo_writes_while_full += 1; self.rint |= FIFO_RUN; } else { self.fifo.push_back(value); } }
             _ => {}
         }

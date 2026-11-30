@@ -252,3 +252,22 @@ fn the_arguments_of_cmd52_and_cmd53() {
     assert_eq!(sdio::extended(false, 2, true, true, 0x8000, 3), 0x2D00_0003);
     assert_eq!(sdio::extended(true, 1, false, true, 0x18000, 512), 0x9700_0000);
 }
+
+#[test]
+fn a_write_just_after_the_fifos_reset_at_a_slow_module_clock_loses_no_word() {
+    // mmc1 on the board: the FIFO's reset ends inside after its bit reads clear, dropping what is written meanwhile.
+    let mut host = host(card(), Faults { base_hz: Some(MMC1_HZ), fifo_lag: 16, ..Faults::default() });
+    sdio::init(&mut host, sdio::Clocks { ident: 0, data: 0 }, true).unwrap();
+    sdio::set_block_size(&mut host, 1, 64).unwrap();
+    // bcm_fmac's first write, a backplane word in byte mode; then blocks and bytes.
+    sdio::write(&mut host, 1, 0x8600, true, 64, &0x0177_4181u32.to_le_bytes()).expect("a word written");
+    let data: Vec<u8> = (0..1000u32).map(|i| (i * 7 + 1) as u8).collect();
+    sdio::write(&mut host, 1, 0x200, true, 64, &data).expect("blocks then bytes written");
+    assert!(host.bus.fifo_dropped > 0, "the FIFO dropped the first tries");
+    let mut word = [0u8; 4];
+    sdio::read(&mut host, 1, 0x8600, true, 64, &mut word).unwrap();
+    assert_eq!(u32::from_le_bytes(word), 0x0177_4181);
+    let mut out = vec![0u8; 1000];
+    sdio::read(&mut host, 1, 0x200, true, 64, &mut out).unwrap();
+    assert_eq!(out, data);
+}
