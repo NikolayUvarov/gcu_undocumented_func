@@ -1,6 +1,6 @@
-# 000-UPD-0054 — "aarch64: an update from the previous release" fails on pcu: the updater stops after its metadata line
+# 000-UPD-0054 — "aarch64: an update from the previous release" fails on pcu: the updater stops after its metadata line — done
 
-**Type:** the `previous` suite, `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-11-30: cause named, fix made, three pcu runs passed; closed once it lands) · **Blocked by:** — · **Roadmap:** track A · **Constitution:** MC-12.2
+**Type:** the `previous` suite, `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** done (2026-11-30) · **Blocked by:** — · **Roadmap:** track A · **Constitution:** MC-12.2
 
 ## Problem
 
@@ -69,6 +69,23 @@ So the updater was still inside `raise_floor`, `drop_bundle` or `Store::open` (t
 - [x] The cause is named from a pcu run (r196's log; see The cause).
 - [x] The fix is made in the updater: a trial boot opens the store after its confirmation.
 - [x] The group passes three times running on pcu (b1d3857ed7: 2338 s, 164 s, 164 s).
+
+## Resolution
+
+**Cause:** the updater opened the block store at its start, before its loop, and the block store answers only once its mount is done. After a release was kept, that mount takes about 3300 of the block store's requests. On pcu that outlasted the check's reads before `SLOT B CONFIRMED ON THE DISK`. Named from r196's pcu log and its two x32 runs.
+
+**Fix** in `updater/src/main.rs` (`keep_store`):
+- a boot not on trial opens the store at its start, as before;
+- a trial boot opens it once init has answered;
+- the check is unchanged.
+
+**Landed in round 198** (`main` 7eb08f22ae, gate r198 green in all 64 groups). In that gate the group passed on pcu itself, in 2332 s with the previous release's build.
+
+**Before landing:**
+- three runs on pcu passed (2338 s, 164 s and 164 s);
+- the updater groups of both architectures passed.
+
+**The block store's mount time** is STO's, told in `STO/…-KRN-the-block-stores-mount-after-a-kept-release-takes-about-3300-requests.md`.
 
 ## Related
 
