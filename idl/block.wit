@@ -5,10 +5,17 @@
 /// set, after a driver's restart too, every call of its client is not-found, never the whole device. A drive that fails
 /// or does not answer is io (2.0, 000-KRN-0228), never peer: a client repeats a call only after peer or not-found, which
 /// a restarted driver answers. A major version: the answers of read, write and flush mean something else than in 1.x.
-/// 2.1 (352-KRN-0294): `model`, the drive's name for the installer's list.
-package mind:block@2.1.0;
+/// 2.1 (352-KRN-0294): `model`, the drive's name for the installer's list. 2.2 (307-KRN-0311, for 307-STO-0055): `flushing`,
+/// what a flush is on the drive, so that a client tells a drive that refuses every flush from a flush that failed.
+package mind:block@2.2.0;
 
 interface block {
+    /// What a flush is on the drive (2.2): `cache`, it sends a command that empties the drive's write cache; `none`, the
+    /// drive keeps no write cache, or has it off, so a write it acknowledged is on the medium and a flush is done at once;
+    /// `refused`, the drive refused the command, known once it did, until the driver restarts: a write it acknowledged
+    /// may still be in a cache no flush empties, and each flush is io.
+    enum flushing { cache, none, refused }
+
     /// Number of sectors; error not-found without a drive.
     sectors: func() -> result<u64, error-code>;
     /// Device kind (BLOCK_KIND_*, `mind::block::KIND_RAM` for the RAM disk), to tell drives apart.
@@ -39,4 +46,6 @@ interface block {
     /// other byte `?`, at most 40 bytes; empty when the driver keeps none or there is no drive. A window's client sees its
     /// drive's model.
     model: func() -> string<40>;
+    /// What a flush is on the drive now (2.2), `cache` without a drive.
+    flushing: func() -> flushing;
 }

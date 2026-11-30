@@ -1,6 +1,6 @@
 # `improve`: on any computer, and on MIND Core
 
-**Version:** 5 (2026-11-21): `hub-api 3`, a proposal answered with `--accept`, `--correct` or `--decline` (100003-APP-0155); 4 (2026-11-21): the shell's notice and `wm`'s mark (100003-APP-0153); 3 (2026-11-21): the user's check of the result on MIND Core; 2 (2026-11-21): MIND Core's `improve` (section 5, 100003-APP-0151); 1 (2026-11-21) · **Tasks:** [100003-APP-0150](../../issues-done/100003-APP-0150-improve-on-a-host.done), [100003-APP-0151](../../issues/100003-APP-0151-improve-on-mind-core.md) · **Design:** [README.md](README.md), sections 2, 4 and 10 · **Owner:** tools track (`APP`)
+**Version:** 5 (2026-11-21): `hub-api 3`, a proposal answered with `--accept`, `--correct` or `--decline` (100003-APP-0155); 4 (2026-11-21): the shell's notice and `wm`'s mark (100003-APP-0153); 3 (2026-11-21): the user's check of the result on MIND Core; 2 (2026-11-21): MIND Core's `improve` (section 5, 100003-APP-0151); 1 (2026-11-21) · **Tasks:** [100003-APP-0150](../../issues-done/100003-APP-0150-improve-on-a-host.done), [100003-APP-0151](../../issues-done/100003-APP-0151-improve-on-mind-core.done) · **Design:** [README.md](README.md), sections 2, 4 and 10 · **Owner:** tools track (`APP`)
 
 `improve` is MIND Hub's client for a computer that is not a MIND machine: Linux, macOS, any Unix. Through it a person files a request, answers the agents' questions and gives the verdict on the result. It also lists, pairs and revokes the person's devices. It speaks `hub-api 3` to a hub of `tools/mindhub`, signing each call with a key of its own. A browser does the same through the hub's pages; a MIND machine will do it with its own `improve` (stage 4), with the same commands.
 
@@ -103,7 +103,18 @@ improve reply 1 --answer 4 --accept
   - The shell says them above its first prompt, as `improve` last saw them: `IMPROVE: 2 REQUESTS WAIT FOR YOU: #1 #4 (improve list)`. It reads the file every 5 s, a program running or not, and says a change above its prompt on the console shown once no program is in front there. `change` tells it of a write it missed: the same requests gone and back between two looks.
   - `wm` marks them at its top bar's right end, ` HUB 2 `, and a click names them.
   - The file is as fresh as `improve`'s last look: `improve watch &` keeps it so while it runs.
-- **The version:** `improve version RELEASE` tells the hub the release this machine runs, as `update status` names it, so that a request a release carries awaits the user's check.
+- **Its window** (100003-APP-0163): `improve window` opens a text window of its own in `wm`, with what the shell lends `improve`. A click on `wm`'s mark starts it: `wm` asks the shell (`shell.wit` 1.13 `hub-window`), which opens its window and runs it there as typed, since a program `wm` starts gets no network of `wm`'s. Typed in the shell's window, or a console while `wm` runs, it opens the same. With no window manager running it ends and says so: the window broker marks a window no manager shows (`STATE_HIDDEN`), and `improve` leaves no window of its last lines waiting for a key there. Its other commands give the broker's client back at the start, so an error of theirs opens no such window either.
+  - **The list:** each request's number, state and title, and what waits on it (`a question for you`, `a proposal for you`, `your check`, `the admin`). ↑↓ PgUp PgDn Home End choose, Enter opens, `g` or F5 reads it again, Esc ends.
+  - **A request:** its kind, state and task, its text, the note on its release, then its thread, wrapped and scrolled with ↑↓ PgUp PgDn. The bottom row names the keys for what waits:
+    - `r` a comment; `a` the answer to the agents' open question;
+    - an open proposal: `y` accepts it at once, `c` corrects it and `d` declines it, with a line;
+    - a check that waits: `1` works, `2` partly, `3` does not work, with what the user saw, on the release this machine runs.
+  - **A line** is typed on the bottom row: Enter sends it, Esc drops it. After a send the request and the list are read again, and `data/improve/waiting` kept. A refusal is said on the status line; the window stays.
+  - It logs each step: `[IMPROVE] WINDOW: 2 REQUESTS`, `… REQUEST #4`, `… SENT ON #4: Message #6 sent; the request is in-progress`, `… DONE`.
+- **The version:** `improve` tells the hub the release this machine runs, so that a request a release carries awaits the user's check.
+  - It reads it from the updater's reading client (`REQUEST_UPDATE_READ`, update.wit 2.1's badge 2), which answers `status`, `metadata` and `kept` and refuses all else. The shell lends it with nothing asked, as it changes nothing; a script names it `update-read`.
+  - `check` and `show N` tell the hub when the updater's release differs from what the hub knows. `improve version` tells it by itself, `improve version RELEASE` a release named.
+  - With no release from the updater, it says why: the client not lent, the updater not answering, or a boot from the volume's root, which runs no release (`… : improve version RELEASE`).
 - **The check of the result** (design 6.3):
   - `show N` of a delivered request says whether the release that carries it is on this machine. If it is not: `your machine does not have release 202611211200 yet (it runs 202611201200): update apply, or wait for the update`. If the hub does not know what the machine runs, it says to tell it with `improve version`.
   - Once the machine runs it, the request waits for the check. `list` marks it, `watch` names it, and `show N` names the command.
@@ -115,7 +126,6 @@ improve reply 1 --answer 4 --accept
   - Then the agents accept, work and land the request, and the admin delivers it in a release. `improve` says the machine does not run it, at an unknown version and at an older one. At that release the check waits, and the user's `works` verifies the request, with that release in the verdict.
   - The admin and intake read the attached bytes back. `tests/improve_host.rs` tests its words.
 - **Not yet:**
-  - **Long texts.** A thread with a text past 512 bytes, or an answer past 16 KiB, is named as unread: `parse` reads no longer string or document yet (`issues/requests-NET.md`).
-  - **The running release:** not taken from the updater by itself. That needs a client of the updater that may only read its state, which `improve` does not get yet ([requests-UPD.md](../../issues/requests-UPD.md#a-client-of-the-updater-that-may-only-read-its-state-for-100003-app-0151)); until then the user tells it with `improve version`.
+  - **Answers past 16 KiB** are named as unread: `parse.json` reads no longer document. A text past 512 bytes within one is read whole, piece by piece (`parse.json-text`, parse.wit 5.1).
   - **Notices as they come:** the shell and `wm` say what `improve` saw at its last look. Nothing looks by itself unless `improve watch` runs.
 

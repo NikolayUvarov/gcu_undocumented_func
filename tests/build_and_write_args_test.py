@@ -302,6 +302,9 @@ class Board(unittest.TestCase):
     MAC = "mind_00000000000000aa"
     CONF = "effector-config 1\r\nserver https://192.0.2.7\r\npin leaf:" + "ab" * 32 + "\r\nhostname mind-mbp2\r\ntoken none\r\n"
     LINE = "effector 192.0.2.7 tcp 443 31536000 10000000000"
+    # The time servers every --effector-from card gets for timed (100004-LNK-0056): the plain ones give the first time.
+    TIME = "".join(f"timed {h} {p} 4294967295\n" for h, p in [("ptbtime1.ptb.de", "tcp 4460"), ("ptbtime1.ptb.de", "udp 123"),
+               ("ntppool1.time.nl", "tcp 4460"), ("ntppool1.time.nl", "udp 123"), ("ptbtime2.ptb.de", "udp 123"), ("time.cloudflare.com", "udp 123")])
 
     def kept_machine(self, conf=CONF, policy="collect log:\nupdate apply\n", changed=f"netcheck 192.0.2.1 icmp\n{LINE}\n", shipped=""):
         """A machine kept by an earlier write (801-LNK-0046), every file a dummy: its agent's identity beside the files
@@ -336,14 +339,14 @@ class Board(unittest.TestCase):
         self.assertEqual((self.card / "data/effector/effector.conf").read_text(),
                          "effector-config 1\nserver https://192.0.2.7\npin leaf:" + "ab" * 32 + "\ntoken none\nhostname mind-orangepi-zero3\n")
         self.assertEqual((self.card / "data/effector/policy").read_text(), "collect log:\nupdate apply\n")
-        self.assertEqual((self.card / "netpolicy.txt").read_text(), f"# the image's own\nnetcheck 10.0.2.2 icmp\n{self.LINE}\n",
-                         "the image's lines and the agent's, not the machine's others")
+        self.assertEqual((self.card / "netpolicy.txt").read_text(), f"# the image's own\nnetcheck 10.0.2.2 icmp\n{self.LINE}\n{self.TIME}",
+                         "the image's lines, the agent's and the time servers', not the machine's others")
         shell = (self.root / "powershell.log").read_text()
         self.assertIn("\\data\\mode.conf", shell)
         self.assertIn("-Value 'maintenance'", shell)
         self.assertIn("link: E:\\link.conf written (baud=115200 run dev uart mmc-write), read back", done.stdout)
         self.assertIn(f"effector-from: machine {self.MAC}'s effector.conf and policy put on E:\\data\\effector, host name mind-orangepi-zero3, read back", done.stdout)
-        self.assertIn(f"effector-from: E:\\netpolicy.txt, 3 line(s), holds the agent's: {self.LINE}, read back", done.stdout)
+        self.assertIn(f"effector-from: E:\\netpolicy.txt, 9 line(s), holds the agent's: {self.LINE}, and 6 time servers' for timed, read back", done.stdout)
         self.assertIn("the agent makes its own ID at its first start", done.stdout)
         self.assertNotIn("dummy-secret", done.stdout + done.stderr)
         self.assertEqual(self.tree(kept), before, "the kept machine's files left as they were")
@@ -355,7 +358,7 @@ class Board(unittest.TestCase):
         done = self.run_script("--board", "orangepi-zero-plus2", "--effector-from", self.MAC, "--mode=development,remote-update", "7")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(sorted(self.tree(self.card)), ["data/effector/effector.conf", "netpolicy.txt"])
-        self.assertEqual((self.card / "netpolicy.txt").read_text(), f"{self.LINE}\n", "no policy in the image: the agent's line alone")
+        self.assertEqual((self.card / "netpolicy.txt").read_text(), f"{self.LINE}\n{self.TIME}", "no policy in the image: the agent's line and the time servers'")
         self.assertTrue((self.card / "data/effector/effector.conf").read_text().endswith("\nhostname mind-orangepi-zero-plus2\n"))
         self.assertIn("keeps no owner's policy", done.stderr)
         shell = (self.root / "powershell.log").read_text()

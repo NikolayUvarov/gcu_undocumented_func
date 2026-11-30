@@ -183,7 +183,9 @@ fn tables(files: Endpoint, root: u32) {
 pub struct Nodes {
     /// The console, when it is a PL011 the shell's serial console drives.
     pub console: Option<usize>,
-    pub rtc: Option<usize>,
+    /// The RTC, with its first compatible string and whether every node sharing its page is one `rtc` may be lent with
+    /// it (100004-KRN-0312).
+    pub rtc: Option<(usize, &'static str, bool)>,
     pub pl061: Option<usize>,
     pub bcm2711: Option<usize>,
     pub tpm: Option<usize>,
@@ -222,7 +224,9 @@ pub fn platform_nodes() -> Nodes {
         let first = |at: &mut Option<usize>| { if at.is_none() { *at = Some(index); } };
         match node.compatible() {
             b"arm,pl011" | b"arm,sbsa-uart" if node.flags & NODE_CONSOLE != 0 => first(&mut found.console),
-            b"arm,pl031" => first(&mut found.rtc),
+            name if found.rtc.is_none() && mind::nodes::RTCS.iter().any(|r| r.as_bytes() == name) => {
+                found.rtc = mind::nodes::RTCS.iter().find(|r| r.as_bytes() == name).map(|&r| (index, r, false));
+            }
             b"arm,pl061" => first(&mut found.pl061),
             b"brcm,bcm2711-gpio" => first(&mut found.bcm2711),
             b"mind,tpm2" => first(&mut found.tpm),
@@ -246,10 +250,16 @@ pub fn platform_nodes() -> Nodes {
         *whole = records().is_some_and(|all| all.enumerate().filter(|(i, n)| i != index && n.regs[..n.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < page + 0x1000 && base + size > page))
             .all(|(_, n)| mind::nodes::usb_block(n.compatible())));
     }
+    // Whether the RTC's page holds no other registers but an R_INTC's: then it is asked for whole (the H5's).
+    if let Some((index, _, whole)) = found.rtc.as_mut() {
+        let page = records().and_then(|mut all| all.nth(*index)).map(|n| n.regs[0][0] & !0xFFF);
+        *whole = page.is_some_and(|page| records().is_some_and(|all| all.enumerate().filter(|(i, n)| i != index && n.regs[..n.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < page + 0x1000 && base + size > page))
+            .all(|(_, n)| mind::nodes::rtc_sharer(n.compatible()))));
+    }
     done(table);
     let at = |n: Option<usize>| n.map_or(-1, |i| i as i64);
     mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI {} {}, SDIO {}, EMAC {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
-        at(found.console), at(found.rtc), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), at(found.ehci[0].map(|e| e.0)), at(found.ehci[1].map(|e| e.0)), at(found.sdio), at(found.emac));
+        at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), at(found.ehci[0].map(|e| e.0)), at(found.ehci[1].map(|e| e.0)), at(found.sdio), at(found.emac));
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
 }

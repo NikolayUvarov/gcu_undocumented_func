@@ -1254,10 +1254,23 @@ impl Updater {
         self.failure = format!("{}: {}", what.strip_prefix("refused ").unwrap_or(what), why);
     }
 
+    /// The block store for kept releases, opened once, then the running release kept; opening waits for the store's mount (000-UPD-0054).
+    fn keep_store(&mut self) {
+        if self.store.is_none() {
+            match Store::open() {
+                Ok(store) => { mind::println!("[UPDATER] STORE: RELEASES ARE KEPT IN THE BLOCK STORE"); self.store = Some(store); }
+                Err(why) => mind::println!("[UPDATER] STORE: {}: NO RELEASE IS KEPT THERE", why),
+            }
+        }
+        self.keep_running();
+        self.trim();
+    }
+
     fn confirm(&mut self, why: &str) {
         let records = self.records();
         if plan::confirm(records, self.slot, 0).is_none() {
-            return mind::println!("[UPDATER] SLOT {}: THE RECORD NEEDS NO CONFIRMATION", slot_name(self.slot));
+            mind::println!("[UPDATER] SLOT {}: THE RECORD NEEDS NO CONFIRMATION", slot_name(self.slot));
+            return self.keep_store();
         }
         let keys = self.keys_to_hold(records);
         let Some(write) = plan::confirm(records, self.slot, keys) else { return };
@@ -1268,8 +1281,7 @@ impl Updater {
                 if mind::fs::remove(REFUSED).is_ok() { mind::println!("[UPDATER] {} REMOVED: A TRIAL WAS CONFIRMED SINCE", REFUSED); }
                 if keys > plan::keys(records) { mind::println!("[UPDATER] KEY FILE VERSION {} IN THE RECORDS: A SLOT WITH A LOWER ONE IS NOT BOOTED (MC-9.6)", keys); }
                 self.raise_floor();
-                self.keep_running();
-                self.trim();
+                self.keep_store();
             }
             Err(error) => { let _ = self.fail::<()>("confirm", error); }
         }
@@ -1415,13 +1427,8 @@ fn main(info: &'static BootInfo) {
         updater.raise_floor();
         // A transfer a restart cut is not resumed: the gateway begins it again.
         updater.drop_bundle("LEFT BY A RESTART");
-        // 351-UPD-0033: releases kept in the block store, once the running slot is confirmed.
-        match Store::open() {
-            Ok(store) => { mind::println!("[UPDATER] STORE: RELEASES ARE KEPT IN THE BLOCK STORE"); updater.store = Some(store); }
-            Err(why) => mind::println!("[UPDATER] STORE: {}: NO RELEASE IS KEPT THERE", why),
-        }
-        updater.keep_running();
-        updater.trim();
+        // 351-UPD-0033: releases kept in the block store, once the running slot is confirmed; a trial opens it at its confirmation (000-UPD-0054).
+        if !updater.trial { updater.keep_store(); }
         updater.refused_before();
         // The newer record names the other slot's trial, unconfirmed, falling back to this one: it ended here.
         // It is taken at the first boot after it, so that a later restart of this slot's own run is not taken for the trial's.
@@ -1459,7 +1466,7 @@ fn main(info: &'static BootInfo) {
                 }
                 // Refused: the trial spent, its reason kept, and the machine restarted into the slot before.
                 Ok(Ok(boot)) if boot.trial => { (waiting, next_automatic) = (false, None); updater.refused(&boot); }
-                Ok(Ok(_)) => waiting = false,
+                Ok(Ok(_)) => { waiting = false; updater.keep_store(); }
                 Err(mind::sys::Error::Other(ERR_TIMEOUT)) => ask_at = Some(now + ASK_MS),
                 other => {
                     if !said { said = true; mind::println!("[UPDATER] INIT DOES NOT SAY HOW THE BOOT WENT ({:?}): NOT CONFIRMED, ASKED AGAIN", other.map(|r| r.map(|b| (b.trial, b.confirmed)))); }

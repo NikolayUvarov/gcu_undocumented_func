@@ -6,7 +6,8 @@
 //! set, after a driver's restart too, every call of its client is not-found, never the whole device. A drive that fails
 //! or does not answer is io (2.0, 000-KRN-0228), never peer: a client repeats a call only after peer or not-found, which
 //! a restarted driver answers. A major version: the answers of read, write and flush mean something else than in 1.x.
-//! 2.1 (352-KRN-0294): `model`, the drive's name for the installer's list.
+//! 2.1 (352-KRN-0294): `model`, the drive's name for the installer's list. 2.2 (307-KRN-0311, for 307-STO-0055): `flushing`,
+//! what a flush is on the drive, so that a client tells a drive that refuses every flush from a flush that failed.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -16,8 +17,25 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:block";
-pub const VERSION: (u8, u8, u8) = (2, 1, 0);
+pub const VERSION: (u8, u8, u8) = (2, 2, 0);
 const MAJOR: usize = 2;
+
+/// What a flush is on the drive (2.2): `cache`, it sends a command that empties the drive's write cache; `none`, the
+/// drive keeps no write cache, or has it off, so a write it acknowledged is on the medium and a flush is done at once;
+/// `refused`, the drive refused the command, known once it did, until the driver restarts: a write it acknowledged
+/// may still be in a cache no flush empties, and each flush is io.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Flushing { #[default] Cache = 0, None = 1, Refused = 2 }
+impl Flushing {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Cache), 1 => Some(Self::None), 2 => Some(Self::Refused), _ => None } }
+}
+impl Wire for Flushing {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
 
 /// Number of sectors; error not-found without a drive.
 pub fn sectors(endpoint: Endpoint) -> Result<u64> {
@@ -111,6 +129,14 @@ pub fn model(endpoint: Endpoint) -> Result<Text<40>> {
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Text<40> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(Error::Invalid)? })
 }
 
+/// What a flush is on the drive now (2.2), `cache` without a drive.
+pub fn flushing(endpoint: Endpoint) -> Result<Flushing> {
+    let words = [10 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    let _ = wire::check_reply(&reply, [0xff0000, 0x0], false)?;
+    Ok(Flushing::from_code(wire::field(&reply, 0, 16, 8)).ok_or(Error::Invalid)?)
+}
+
 /// A request to the `block` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -123,6 +149,7 @@ pub enum Request {
     Flush,
     Window { index: u8, count: u32, first: u64 },
     Model,
+    Flushing,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -171,6 +198,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Model, call))
         }
+        10 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::Flushing, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -207,4 +238,7 @@ pub fn reply_window(call: Call, value: Result<()>) -> Result<()> {
 }
 pub fn reply_model(call: Call, value: &str) -> Result<()> {
     wire::reply_buffer(call, |w| codec::encode_str::<40>(value, w))
+}
+pub fn reply_flushing(call: Call, value: Flushing) -> Result<()> {
+    wire::finish(call, [((value) as usize) << 16, 0])
 }

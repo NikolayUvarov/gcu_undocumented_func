@@ -1,36 +1,62 @@
 #![no_std]
 #![no_main]
-// listen [seconds]: records from the microphone through audio_gw with a level meter, reports peak and RMS,
-// then plays the recording back. Esc stops early.
-// listen --vad [seconds]: speech detection on the microphone (mind::voice): every utterance with its start, length and
-// level. listen [--vad] --wav FILE: the same for a 16-bit PCM WAV file instead of the microphone; without --vad the
-// file is converted to 16 kHz mono, measured and played back.
+// listen [TIME] [--until-key]: records from the microphone through audio_gw with a level meter, reports peak and RMS,
+// then plays the recording back. TIME is 12, 90s or 5m; Esc stops early; --until-key ends at any key, with no TIME
+// whenever one is pressed (551-APP-0161). A recording longer than memory holds keeps its last minutes, and says so.
+// listen --vad [TIME] [--until-key]: speech detection on the microphone (mind::voice): every utterance with its start,
+// length and level. listen --live [TIME] [--until-key]: the microphone straight to the output, nothing kept.
+// listen [--vad] --wav FILE: the same for a 16-bit PCM WAV file instead of the microphone; without --vad the file is
+// converted to 16 kHz mono, measured and played back.
 extern crate alloc;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use mind::abi::BootInfo;
 use mind::gfx::Screen;
 use mind::mem::Pages;
 use mind::voice::{Detector, Microphone, Source, Stream, Utterance, Wav};
 
+mod ring;
+use ring::Ring;
+
 const RATE: usize = 48_000;
 const BACKGROUND: u32 = 0x00101018;
-const USAGE: &str = "USAGE: LISTEN [SECONDS] | LISTEN --vad [SECONDS] | LISTEN [--vad] --wav FILE";
+const USAGE: &str = "USAGE: LISTEN [TIME] [--until-key] | LISTEN --vad [TIME] [--until-key] | LISTEN --live [TIME] [--until-key] | LISTEN [--vad] --wav FILE  (TIME: 12, 90s, 5m)";
 
-struct Options { vad: bool, wav: Option<&'static str>, seconds: Option<usize> }
+struct Options { vad: bool, live: bool, until_key: bool, wav: Option<&'static str>, seconds: Option<usize> }
 
 fn options() -> Option<Options> {
-    let mut options = Options { vad: false, wav: None, seconds: None };
+    let mut options = Options { vad: false, live: false, until_key: false, wav: None, seconds: None };
     let mut words = mind::process::args_str().split_whitespace();
     while let Some(word) = words.next() {
         match word {
             "--vad" => options.vad = true,
+            "--live" => options.live = true,
+            "--until-key" => options.until_key = true,
             "--wav" => options.wav = Some(words.next()?),
-            number => options.seconds = Some(number.parse::<usize>().ok()?),
+            time => options.seconds = Some(ring::time(time)?),
         }
     }
-    if options.wav.is_some() && options.seconds.is_some() { return None; }
+    if options.wav.is_some() && (options.seconds.is_some() || options.until_key || options.live) { return None; }
+    if options.live && options.vad { return None; }
     Some(options)
+}
+
+/// When the microphone's listening ends: after `seconds` (None: none), at a key, or at Esc alone.
+#[derive(Clone, Copy)]
+struct Until { seconds: Option<usize>, any_key: bool }
+
+impl Until {
+    /// The words that name it: `12 S`, `UNTIL A KEY`, `5 MIN OR UNTIL A KEY`.
+    fn words(self) -> alloc::string::String {
+        match (self.seconds, self.any_key) {
+            (Some(s), false) => ring::said(s),
+            (Some(s), true) => format!("{} OR UNTIL A KEY", ring::said(s)),
+            (None, _) => alloc::string::String::from("UNTIL A KEY"),
+        }
+    }
+    /// Whether a key pressed now ends it: any key, or Esc.
+    fn key(self) -> bool { mind::input::read_key().is_some_and(|key| self.any_key || mind::input::is_escape(key)) }
 }
 
 fn samples(pages: &mut Pages) -> &mut [i16] {
@@ -60,7 +86,7 @@ fn rms(samples: &[i16]) -> i32 {
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
-    mind::about!("listen — records from the microphone, shows the level and plays the recording back; finds speech.\nUsage: listen [seconds] | listen --vad [seconds] | listen [--vad] --wav file\nA quiet recording is played back raised, at most 32 times, to a peak near full scale; the log says by how much.\n--vad prints each utterance (start, length, level); --wav takes a WAV file instead of the microphone.");
+    mind::about!("listen — records from the microphone, shows the level and plays the recording back; finds speech.\nUsage: listen [TIME] [--until-key] | listen --vad [TIME] [--until-key] | listen --live [TIME] [--until-key] | listen [--vad] --wav file\nTIME: 12 (seconds), 90s, 5m; 3 s by default, 10 s with --vad; Esc stops early. --until-key ends at any key: alone, whenever one is pressed; with TIME, at whichever comes first.\nA recording keeps for the playback all of it up to 10 minutes, its last minute until a key, less when memory holds less, and says so.\nA quiet recording is played back raised, at most 32 times, to a peak near full scale; the log says by how much.\n--vad prints each utterance (start, length, level); --live plays the microphone straight to the output and keeps nothing; --wav takes a WAV file instead of the microphone.");
     // In wm a window of its own (000-APP-0056: otherwise it ran unseen), where what went wrong is written too.
     let info = mind::windowed::pixels(info, 608, 336, "listen");
     let screen = Screen::new(info);
@@ -84,20 +110,27 @@ fn note(screen: &Option<Screen>, text: &str) {
 }
 
 fn run(screen: &Option<Screen>, options: Options) {
-    let title: &[u8] = match (options.vad, options.wav.is_some()) {
-        (false, false) => b"LISTEN - MICROPHONE (ESC: STOP)",
-        (true, false) => b"LISTEN - SPEECH IN THE MICROPHONE (ESC: STOP)",
-        (true, true) => b"LISTEN - SPEECH IN A FILE",
-        (false, true) => b"LISTEN - FILE",
+    let stop: &[u8] = if options.until_key { b"ANY KEY: STOP" } else { b"ESC: STOP" };
+    let title = match (options.vad, options.live, options.wav.is_some()) {
+        (false, false, false) => format!("LISTEN - MICROPHONE ({})", core::str::from_utf8(stop).unwrap_or("")),
+        (true, _, false) => format!("LISTEN - SPEECH IN THE MICROPHONE ({})", core::str::from_utf8(stop).unwrap_or("")),
+        (false, true, false) => format!("LISTEN - MICROPHONE TO THE OUTPUT ({})", core::str::from_utf8(stop).unwrap_or("")),
+        (true, _, true) => String::from("LISTEN - SPEECH IN A FILE"),
+        (false, _, true) => String::from("LISTEN - FILE"),
     };
+    let title = title.as_bytes();
     if let Some(screen) = screen {
         screen.clear(BACKGROUND);
         screen.text(24, 24, title, 2, 0x0080FFC0, None);
     }
+    // No TIME: 3 s (10 s for speech), or none with --until-key, which ends it; --live goes until a key unless timed.
+    let default = |seconds: usize| if options.until_key { None } else { Some(seconds) };
+    let until = |seconds| Until { seconds: options.seconds.or(seconds), any_key: options.until_key || (options.live && options.seconds.is_none()) };
     match (options.vad, options.wav) {
-        (false, None) => record(screen, options.seconds.unwrap_or(3).clamp(1, 10)),
+        (false, None) if options.live => live(screen, until(None)),
+        (false, None) => record(screen, until(default(3))),
         (true, None) => match Microphone::start() {
-            Ok(microphone) => detect(screen, Stream::new(microphone), Some(options.seconds.unwrap_or(10).clamp(1, 60))),
+            Ok(microphone) => detect(screen, Stream::new(microphone), Some(until(default(10)))),
             Err(error) => note(screen, &format!("[LISTEN] NO MICROPHONE: {:?}", error)),
         },
         (vad, Some(path)) => match Wav::open(path) {
@@ -110,34 +143,60 @@ fn run(screen: &Option<Screen>, options: Options) {
     }
 }
 
-// Records `seconds` of 48 kHz stereo, reports the level and plays the recording back.
-fn record(screen: &Option<Screen>, seconds: usize) {
-    let total = seconds * RATE * 2; // interleaved L/R
-    // The gateway hands out whole 4 KiB capture buffers: room for the last one, the recording is cut to `total`.
-    let Some(mut buffer) = Pages::new((total * 2).next_multiple_of(4096)) else { note(screen, "[LISTEN] OUT OF MEMORY"); return };
+// The room a recording keeps: as much as it asks, less while memory refuses, halved down to a second.
+fn room(wanted: usize) -> Option<(Pages, usize)> {
+    let mut samples = wanted.max(RATE * 2);
+    loop {
+        if let Some(pages) = Pages::new((samples * 2).next_multiple_of(4096)) { return Some((pages, samples)); }
+        if samples <= RATE * 2 { return None; }
+        samples = (samples / 2).max(RATE * 2) & !1;
+    }
+}
+
+// Records 48 kHz stereo until `until`, reports the level of all of it and plays back what was kept: all of it, or its
+// last minutes when memory holds less.
+fn record(screen: &Option<Screen>, until: Until) {
+    let total = until.seconds.map(|s| s * RATE * 2); // interleaved L/R
+    let wanted = ring::wanted(until.seconds, RATE * 2);
+    let Some((mut buffer, capacity)) = room(wanted) else { note(screen, "[LISTEN] OUT OF MEMORY"); return };
     if let Err(error) = mind::audio::record_start() { note(screen, &format!("[LISTEN] NO MICROPHONE: {:?}", error)); return; }
-    mind::println!("[LISTEN] RECORDING {} S", seconds);
-    let (mut filled, mut idle, mut overflows) = (0usize, 0usize, 0usize);
+    mind::println!("[LISTEN] RECORDING {}", until.words());
+    if total.is_none_or(|total| total > capacity) { mind::println!("[LISTEN] KEEPING THE LAST {} OF IT FOR THE PLAYBACK", ring::said(capacity / (RATE * 2))); }
+    // The gateway hands out whole 4 KiB capture buffers: they come into a chunk, then into the ring.
+    let mut chunk = alloc::vec![0i16; 8192];
+    let mut ring = Ring::new(capacity);
+    let (mut idle, mut overflows, mut loudest, mut squares) = (0usize, 0usize, 0i32, 0u64);
     let mut stopped = false;
-    while filled < total {
-        let (count, overflow) = mind::audio::record_read(&mut samples(&mut buffer)[filled..]).unwrap_or((0, false));
+    let mut keyed = false;
+    while total.is_none_or(|total| ring.written < total as u64) {
+        // Whole capture buffers into the chunk; what passes the end of the recording is cut.
+        let left = total.map_or(chunk.len(), |total| (total as u64 - ring.written).min(chunk.len() as u64) as usize);
+        let (count, overflow) = mind::audio::record_read(&mut chunk).unwrap_or((0, false));
+        let count = count.min(left);
         overflows += overflow as usize;
         if count > 0 {
-            let peak = peak(&samples(&mut buffer)[filled..filled + count]);
-            filled += count; idle = 0;
-            meter(screen, peak, b"RECORDING");
+            let got = &chunk[..count];
+            let p = peak(got);
+            loudest = loudest.max(p);
+            squares += got.iter().map(|s| (*s as i64 * *s as i64) as u64).sum::<u64>();
+            ring.write(samples(&mut buffer), got);
+            idle = 0;
+            meter(screen, p, b"RECORDING");
         } else {
             idle += 1;
             if idle > 100 { note(screen, "[LISTEN] NO INPUT FROM THE MICROPHONE"); break; } // 2 s without data
-            if mind::input::read_key().is_some_and(mind::input::is_escape) { stopped = true; break; }
             mind::time::sleep(20);
         }
+        if until.key() { if until.any_key { keyed = true; } else { stopped = true; } break; }
     }
     let _ = mind::audio::record_stop();
-    let filled = filled.min(total);
-    let recorded = &samples(&mut buffer)[..filled];
-    let peak = peak(recorded);
-    mind::println!("[LISTEN] RECORDED {} FRAMES ({} MS), PEAK {}, RMS {}, OVERFLOWS {}", filled / 2, filled / 2 * 1000 / RATE, peak, rms(recorded), overflows);
+    let written = ring.written as usize;
+    let whole = if written == 0 { 0 } else { isqrt(squares / written as u64) as i32 };
+    if keyed { mind::println!("[LISTEN] STOPPED BY A KEY AT {} MS", written / 2 * 1000 / RATE); }
+    mind::println!("[LISTEN] RECORDED {} FRAMES ({} MS), PEAK {}, RMS {}, OVERFLOWS {}", written / 2, written / 2 * 1000 / RATE, loudest, whole, overflows);
+    if ring.lost() { mind::println!("[LISTEN] KEPT THE LAST {} MS FOR THE PLAYBACK", ring.kept() / 2 * 1000 / RATE); }
+    let filled = ring.in_order(samples(&mut buffer)).len();
+    let peak = peak(&samples(&mut buffer)[..filled]);
     // A quiet microphone's recording is raised for the playback, and the log says by how much and from what level:
     // the recording's own level stays the one above (the microphone's gain is the drivers', 000-APP-0077).
     let gain = mind::voice::playback_gain(peak);
@@ -162,10 +221,10 @@ fn show(screen: &Option<Screen>, index: usize, utterance: &Utterance) {
     if y + 16 < screen.height { screen.text16(24, y, &line[9..], 0x00E0E0E0, None); }
 }
 
-/// Speech detection over a stream: the microphone for `seconds`, or a file to its end.
-fn detect<S: Source>(screen: &Option<Screen>, mut stream: Stream<S>, seconds: Option<usize>) where S::Error: core::fmt::Debug {
-    if let Some(seconds) = seconds { mind::println!("[LISTEN] LISTENING FOR SPEECH {} S", seconds); }
-    let limit = seconds.map(|s| s * mind::voice::RATE as usize);
+/// Speech detection over a stream: the microphone until `until`, or a file to its end.
+fn detect<S: Source>(screen: &Option<Screen>, mut stream: Stream<S>, until: Option<Until>) where S::Error: core::fmt::Debug {
+    if let Some(until) = until { mind::println!("[LISTEN] LISTENING FOR SPEECH {}", until.words()); }
+    let limit = until.and_then(|u| u.seconds).map(|s| s * mind::voice::RATE as usize);
     let mut detector = Detector::new();
     let (mut chunk, mut heard, mut total, mut idle) = (Vec::new(), 0usize, 0usize, 0usize);
     loop {
@@ -178,10 +237,10 @@ fn detect<S: Source>(screen: &Option<Screen>, mut stream: Stream<S>, seconds: Op
         total += chunk.len();
         detector.push(&chunk, &mut |u| { show(screen, heard, &u); heard += 1; });
         if limit.is_some_and(|limit| total >= limit) || stream.finished() { break; }
+        if until.is_some_and(|u| u.key()) { mind::println!("[LISTEN] STOPPED BY A KEY AT {} MS", total / 16); break; }
         if chunk.is_empty() {
             idle += 1;
             if idle > 100 { note(screen, "[LISTEN] NO INPUT FROM THE MICROPHONE"); break; } // 2 s without data
-            if mind::input::read_key().is_some_and(mind::input::is_escape) { break; }
             mind::time::sleep(20);
         } else {
             idle = 0;
@@ -191,6 +250,42 @@ fn detect<S: Source>(screen: &Option<Screen>, mut stream: Stream<S>, seconds: Op
     detector.finish(&mut |u| { show(screen, heard, &u); heard += 1; });
     meter(screen, 0, b"DONE");
     mind::println!("[LISTEN] {} UTTERANCES IN {} MS, NOISE FLOOR {} DBFS", heard, total / 16, detector.floor_dbfs());
+}
+
+/// The microphone straight to the output until `until`, nothing kept (551-APP-0161): a stream both ways of any length,
+/// whose counters say what it lost.
+fn live(screen: &Option<Screen>, until: Until) {
+    if let Err(error) = mind::audio::record_start() { note(screen, &format!("[LISTEN] NO MICROPHONE: {:?}", error)); return; }
+    let Ok(mut out) = mind::audio::Stream::new() else { let _ = mind::audio::record_stop(); note(screen, "[LISTEN] NO AUDIO OUTPUT"); return };
+    mind::println!("[LISTEN] THE MICROPHONE TO THE OUTPUT {}", until.words());
+    let total = until.seconds.map(|s| s * RATE * 2);
+    let mut chunk = alloc::vec![0i16; 8192];
+    let (mut passed, mut idle, mut overflows, mut loudest) = (0usize, 0usize, 0usize, 0i32);
+    let mut failed = None;
+    while total.is_none_or(|total| passed < total) {
+        let left = total.map_or(chunk.len(), |total| (total - passed).min(chunk.len()));
+        let (count, overflow) = mind::audio::record_read(&mut chunk).unwrap_or((0, false));
+        let count = count.min(left);
+        overflows += overflow as usize;
+        if count > 0 {
+            if let Err(error) = out.write(&chunk[..count]) { failed = Some(error); break; }
+            let p = peak(&chunk[..count]);
+            loudest = loudest.max(p);
+            passed += count;
+            idle = 0;
+            meter(screen, p, b"LIVE");
+        } else {
+            idle += 1;
+            if idle > 100 { note(screen, "[LISTEN] NO INPUT FROM THE MICROPHONE"); break; } // 2 s without data
+            mind::time::sleep(5);
+        }
+        if until.key() { mind::println!("[LISTEN] STOPPED BY A KEY AT {} MS", passed / 2 * 1000 / RATE); break; }
+    }
+    let _ = mind::audio::record_stop();
+    let _ = out.flush();
+    if let Some(error) = failed { note(screen, &format!("[LISTEN] PLAYBACK FAILED: {:?}", error)); }
+    meter(screen, 0, b"DONE");
+    mind::println!("[LISTEN] LIVE: {} FRAMES ({} MS) FROM THE MICROPHONE TO THE OUTPUT, PEAK {}, OVERFLOWS {}", passed / 2, passed / 2 * 1000 / RATE, loudest, overflows);
 }
 
 /// A file as the recognizer would hear it: 16 kHz mono, measured and played back (upsampled to 48 kHz stereo).

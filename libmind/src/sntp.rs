@@ -137,6 +137,12 @@ pub fn decide(clock_ms: i64, new_ms: i64, floor_ms: i64, first: bool, confirmed:
     Decision::Set
 }
 
+/// The time a round counts from and whether it is a first set (100004-NET-0104): the clock's reading, or, when the clock
+/// reads none (a board whose RTC is a clock in memory not yet set), the floor, and the round is then a first set.
+pub fn start(read_ms: Option<i64>, floor_ms: i64, first: bool) -> (i64, bool) {
+    match read_ms { Some(clock) => (clock, first), None => (floor_ms, true) }
+}
+
 /// Milliseconds since 1970 of the rtc service's day (since 2000-01-01) and second of the day.
 pub fn rtc_ms(date: u32, seconds: u32) -> i64 { (UNIX_2000 + date as i64 * 86_400 + seconds as i64) * 1000 }
 

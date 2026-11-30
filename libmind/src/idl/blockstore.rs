@@ -19,6 +19,7 @@
 //! A memory domain may be made with a limit of its own on what it retains, beside its owner's quota (312-STO-0046, 2.7).
 //! An owner may lend a client of its domain with fewer rights than its own, one that only reads (312-STO-0049, 2.8).
 //! A memory domain has a term and a mode: past it, the store forgets it, releases it or only reports it (312-STO-0050, 2.9).
+//! On a drive that refuses every flush, a write reaches only `written` (307-STO-0055, 2.10).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -28,7 +29,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:blockstore";
-pub const VERSION: (u8, u8, u8) = (2, 9, 0);
+pub const VERSION: (u8, u8, u8) = (2, 10, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed. `rights`: the badge of the client's capability does not allow the request
@@ -75,13 +76,15 @@ impl Wire for Codec {
 /// How far a write reached before its reply (MC-4.4): `volatile`, the store's medium is a RAM disk and nothing
 /// outlives a reset; `flushed`, the medium's driver acknowledged a flush after the write (what a flush reaches is the
 /// driver's to state, docs/storage); `copied`, the store's medium and the copy's on a second medium each flushed it,
-/// for names that have a copy (2.0; reached since 2.5, 309-STO-0040).
+/// for names that have a copy (2.0; reached since 2.5, 309-STO-0040); `written`, the medium's drive acknowledged the
+/// write but refuses every flush, so nothing says it reached the medium: a power cut may lose it (2.10, 307-STO-0055;
+/// after `copied`, so that the others keep their numbers).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Durability { #[default] Volatile = 0, Flushed = 1, Copied = 2 }
+pub enum Durability { #[default] Volatile = 0, Flushed = 1, Copied = 2, Written = 3 }
 impl Durability {
     /// The case with wire code `code`; None for a code the interface does not define.
-    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Volatile), 1 => Some(Self::Flushed), 2 => Some(Self::Copied), _ => None } }
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Volatile), 1 => Some(Self::Flushed), 2 => Some(Self::Copied), 3 => Some(Self::Written), _ => None } }
 }
 impl Wire for Durability {
     const MAX: usize = 1;

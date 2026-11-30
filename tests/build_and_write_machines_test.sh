@@ -8,10 +8,14 @@ for name in has_content rotate_kept keep_file refill_empty keep_effector_from pu
             use_machine machine_name_of machine_id_of disk_commit write_machine_record record_field list_machines choose_machine \
             old_stores_note read_old_disk save_machine_from keep_keystore_from policy_changes merge_policy put_keystore_to \
             wait_new_disk key_label log_label old_log_label machine_labels check_device_key set_key_aside \
-            effector_lines effector_from_check put_effector_from_to; do
+            effector_lines time_lines effector_from_check put_effector_from_to; do
     eval "$(awk -v n="$name" '$0 ~ "^" n "\\(\\) \\{" { on = 1 } on { print } on && (/^}$/ || ($0 ~ "^" n "\\(\\) \\{.*\\}$")) { exit }' "$ROOT/scripts/build_and_write.sh")"
     declare -F "$name" > /dev/null || { echo "FAIL: $name not found in build_and_write.sh"; exit 1; }
 done
+# The time servers' lines a board's card gets (100004-LNK-0056), as the script holds them.
+eval "$(awk '/^BOARD_TIME_LINES=\(/ { on = 1 } on { print } on && /^\)$/ { exit }' "$ROOT/scripts/build_and_write.sh")"
+(( ${#BOARD_TIME_LINES[@]} == 6 )) || { echo "FAIL: BOARD_TIME_LINES not found in build_and_write.sh"; exit 1; }
+TIME=$(printf '%s|' "${BOARD_TIME_LINES[@]}")
 SETTINGS_SKIP_DATA=(effector firmware wallpapers link wifitest.txt wifi-ofdm.txt wifijoin.txt)
 SETTINGS_SKIP_SYSTEM=(keystore netpolicy effector)
 KEPT_FILES=(wifi.kept device.key device.sealed device.locked wifi.country)
@@ -255,11 +259,11 @@ put_effector_from_to "$work/card" C > "$work/out" 2>&1 && status=0 || status=1
 check "the card's files, read back" "$status $(grep -c 'read back' "$work/out") $(cd "$work/card" && find . -type f | sort | tr '\n' ' ')" "0 2 ./data/effector/effector.conf ./data/effector/policy ./netpolicy.txt "
 check "the server's configuration with the card's own host name" "$(tr '\n' '|' < "$work/card/data/effector/effector.conf")" "effector-config 1|server https://effector.invalid|token none|hostname mind-orangepi-zero3|"
 check "the owner's policy" "$(cat "$work/card/data/effector/policy")" "policy-of-mbp2"
-check "the image's policy and the agent's line alone" "$(tr '\n' '|' < "$work/card/netpolicy.txt")" "shipped line|effector 192.0.2.7 tcp 443 600 1000|"
+check "the image's policy, the agent's line and the time servers'" "$(tr '\n' '|' < "$work/card/netpolicy.txt")" "shipped line|effector 192.0.2.7 tcp 443 600 1000|$TIME"
 check "nothing of the Mac's identity on the card" "$(grep -rl "$MAC\|journal-of\|dummy-key\|wifi-of\|zone-of" "$work/card" | wc -l)" 0
 check "the Mac's kept files as they were" "$(tree_sum "$MACHINES_KEEP/$MAC")" "$kept"
 put_effector_from_to "$work/card" C > /dev/null 2>&1
-check "put again, the agent's line is not doubled" "$(tr '\n' '|' < "$work/card/netpolicy.txt")" "shipped line|effector 192.0.2.7 tcp 443 600 1000|"
+check "put again, neither the agent's line nor the time servers' is doubled" "$(tr '\n' '|' < "$work/card/netpolicy.txt")" "shipped line|effector 192.0.2.7 tcp 443 600 1000|$TIME"
 put "$work/card2/data/effector" "a file where the directory goes"
 put_effector_from_to "$work/card2" C > "$work/out" 2>&1 && status=0 || status=1
 check "a card that cannot take them: said" "$status $(grep -c 'NOT put on C:' "$work/out")" "1 2"
