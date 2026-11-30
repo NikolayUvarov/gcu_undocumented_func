@@ -20654,6 +20654,10 @@ def devicetree_suite(args, disk):
         listed = re.search(r"\[INIT\] PLATFORM NODES: (\d+); CONSOLE (-?\d+), RTC (-?\d+), PL061 (-?\d+)", vm.log)
         assert nodes and listed and nodes[1] == listed[1] and int(nodes[1]) >= 4, (nodes, listed, vm.log[-3000:])
         assert int(listed[2]) >= 0 and listed[3] == "-1" and int(listed[4]) >= 0, listed.groups()
+        # 100004-KRN-0312: with no RTC node init starts rtc with no device, and it keeps a clock in memory (100004-MOB-0016).
+        assert "rtc" in vm.services(), vm.services()
+        require(vm.service_logs("rtc", "NO CLOCK DEVICE"), "[RTC] NO CLOCK DEVICE: A CLOCK IN MEMORY")
+        print("PASS: devicetree: no RTC node, so rtc started with no device keeps a clock in memory (100004-KRN-0312)", flush=True)
         print(f"PASS: devicetree: without ACPI the loader's line and the kernel's board come from the tree (GICv{version}, "
               f"the PL011, the timer's PPI 27, {vm.cpus} CPUs through PSCI, the ECAM; AAVMF's PL031 left out as disabled); the shell with every CPU online; "
               f"{nodes[1]} device nodes, {nodes[2]} sharing a page, the console's lent to the shell, the disabled PL031 not listed", flush=True)

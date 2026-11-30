@@ -1,7 +1,7 @@
 //! Host tests of the platform's nodes (common/nodes.rs and fdt.rs's `devices`, 100000-KRN-0171): which nodes of QEMU
 //! `virt`'s and the PinePhone's trees are devices to lend, their ranges and lines; that a page another node shares is
 //! lent to neither (the A64's four UARTs, the H5's UART0 and UART1); that the H618's console page is UART0's alone in its
-//! tree (100004-PRT-0013); and the table's bounds, as PLATFORM_NODES hands it out; the USB controllers the kernel stops (100004-KRN-0307).
+//! tree (100004-PRT-0013); and the table's bounds, as PLATFORM_NODES hands it out; the USB controllers the kernel stops (100004-KRN-0307); the boards' RTCs and their pages' sharers (100004-KRN-0312).
 #![allow(dead_code)]
 #[path = "../common/abi.rs"]
 mod abi;
@@ -123,6 +123,28 @@ fn each_boards_ehci_page_holds_its_usb_block_alone() {
     let (console, _) = named(&nodes, "snps,dw-apb-uart")[0];
     assert!(nodes.sharers(console, 0).count() > 0 && nodes.sharers(console, 0).all(|i| !nodes::usb_block(nodes.get(i).unwrap().compatible())));
     assert!(!nodes::usb_block(b"allwinner,sun50i-a64-mmc") && !nodes::usb_block(b"generic-ehci"));
+}
+
+#[test]
+fn each_boards_rtc_and_what_shares_its_page() {
+    // 100004-KRN-0312: init starts rtc on the node whose first compatible string is one of RTCS. The H5's RTC page holds
+    // the R_INTC's registers too, nothing else, so init asks for it whole; the H618's is its own; virt has none in its tree.
+    for (blob, rtc, page, sharer) in [(ZERO_PLUS2, "allwinner,sun50i-h5-rtc", 0x01f0_0000, Some("allwinner,sun8i-h3-r-intc")),
+                                      (ZERO3, "allwinner,sun50i-h616-rtc", 0x0700_0000, None)] {
+        let nodes = table(blob);
+        let found = named(&nodes, rtc);
+        assert_eq!(found.len(), 1, "{rtc}");
+        assert!(nodes::RTCS.contains(&rtc));
+        let index = found[0].0;
+        assert_eq!(nodes.pages(index, 0).unwrap().0, page, "{rtc}");
+        let sharers: Vec<String> = nodes.sharers(index, 0).map(|i| String::from_utf8_lossy(nodes.get(i).unwrap().compatible()).into_owned()).collect();
+        assert_eq!(sharers, sharer.into_iter().map(String::from).collect::<Vec<_>>(), "{rtc}");
+        assert!(nodes.sharers(index, 0).all(|i| nodes::rtc_sharer(nodes.get(i).unwrap().compatible())));
+    }
+    for blob in [VIRT_V2, VIRT_V3] { assert!(table(blob).iter().all(|n| !nodes::RTCS[1..].iter().any(|r| r.as_bytes() == n.compatible()))); }
+    // An RTC's page is lent with nothing but an R_INTC: not a UART's, not the CCU's.
+    assert!(nodes::rtc_sharer(b"allwinner,sun8i-h3-r-intc") && nodes::rtc_sharer(b"allwinner,sun50i-a64-r-intc"));
+    assert!(!nodes::rtc_sharer(b"snps,dw-apb-uart") && !nodes::rtc_sharer(b"allwinner,sun50i-h5-ccu") && !nodes::rtc_sharer(b"allwinner,sun50i-h5-rtc"));
 }
 
 #[test]
