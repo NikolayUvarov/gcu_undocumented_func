@@ -4375,13 +4375,13 @@ fn random_changes_copies_damage_and_remounts_match_a_model_of_both_media() {
 
 /// The medium as the service reads it (blockstore/src/main.rs, `Medium`): up to 128 sectors held, each read planned by
 /// `ahead::plan`, its calls to the driver counted (310-STO-0056).
-struct Ahead<'m> { medium: &'m mut Memory, held: Vec<u8>, at: u64, count: usize, calls: usize }
+struct Ahead<'m> { medium: &'m mut Memory, held: Vec<u8>, at: u64, count: usize, calls: usize, fetched: usize }
 impl<'m> Ahead<'m> {
     const MOST: usize = 128;
     const ROOM: usize = Self::MOST + store::RECORD_SECTORS;
-    fn new(medium: &'m mut Memory) -> Self { Ahead { medium, held: vec![0; Self::ROOM * SECTOR], at: 0, count: 0, calls: 0 } }
+    fn new(medium: &'m mut Memory) -> Self { Ahead { medium, held: vec![0; Self::ROOM * SECTOR], at: 0, count: 0, calls: 0, fetched: 0 } }
     fn fetch(&mut self, lba: u64, take: usize, after: usize) {
-        self.calls += 1;
+        (self.calls, self.fetched) = (self.calls + 1, self.fetched + take);
         let at = lba as usize * SECTOR;
         self.held[after * SECTOR..(after + take) * SECTOR].copy_from_slice(&self.medium.data[at..at + take * SECTOR]);
         (self.at, self.count) = (lba, take);
@@ -4402,7 +4402,7 @@ impl Device for Ahead<'_> {
             }
             ahead::Plan::Fresh { take } => self.fetch(lba, take, 0),
             ahead::Plan::Direct => {
-                (self.calls, self.count) = (self.calls + 1, 0);
+                (self.calls, self.fetched, self.count) = (self.calls + 1, self.fetched + n, 0);
                 let at = lba as usize * SECTOR;
                 out.copy_from_slice(&self.medium.data[at..at + out.len()]);
                 return true;
@@ -4429,9 +4429,10 @@ fn a_read_is_answered_from_what_is_held_or_reads_on_from_where_it_ends() {
     assert_eq!(plan(195, 33, 100, 128, 1000), Plan::Held, "the last 33 held");
     assert_eq!(plan(199, 33, 100, 128, 1000), Plan::Onward { kept: 29, from: 228, take: 128 });
     assert_eq!(plan(228, 33, 100, 128, 1000), Plan::Fresh { take: 128 }, "where they end: a read ahead from there");
-    assert_eq!(plan(99, 33, 100, 128, 1000), Plan::Fresh { take: 128 }, "before them");
-    assert_eq!(plan(500, 1, 100, 128, 1000), Plan::Fresh { take: 128 }, "past them");
-    assert_eq!(plan(0, 1, 0, 0, 1000), Plan::Fresh { take: 128 }, "nothing held");
+    // Out of sequence a read takes only what it asks; with none held (a pass starting) it reads ahead.
+    assert_eq!(plan(99, 33, 100, 128, 1000), Plan::Fresh { take: 33 }, "before them");
+    assert_eq!(plan(500, 1, 100, 128, 1000), Plan::Fresh { take: 1 }, "past them");
+    assert_eq!(plan(500, 1, 100, 0, 1000), Plan::Fresh { take: 128 }, "nothing held");
     // What is kept and what is read fit the buffer: 40 kept leave room for 121.
     assert_eq!(plan(188, 41, 100, 128, 1000), Plan::Onward { kept: 40, from: 228, take: 121 });
     assert_eq!(ahead::plan(188, 41, 100, 128, 1000, 128, 41), Plan::Onward { kept: 40, from: 228, take: 1 }, "room for one past those kept");
@@ -4461,8 +4462,30 @@ fn a_pass_calls_the_driver_once_per_128_sectors() {
     let mut room = Room::new(4096);
     let mut store = Store::mount(Ahead::new(&mut medium), &SEALER, None, &mut room.index, &mut room.heads, &mut room.pins, &mut room.holes, &mut room.buffer, &mut room.scratch, 0).unwrap();
     assert_eq!(store.device().calls, 1 + per_pass, "a store holding 300 blocks mounted");
+    assert_eq!(store.device().fetched, 128 + sectors - 1);
     assert_eq!(store.stats().blocks, 300);
     for cid in &cids { assert!(store.has(cid)); }
+    drop(store);
+    // A published tree of 20 files: the mount sizes it from its directory and the files' roots, each read alone.
+    let mut room = Room::new(4096);
+    let mut store = mount(&mut medium, &mut room).unwrap();
+    let files: Vec<Cid> = (0..20).map(|k| object(&mut store, 400 + k, 40_000)).collect();
+    let names: Vec<String> = (0..20).map(|k| format!("f{k:02}")).collect();
+    let entries: Vec<tree::Entry> = files.iter().zip(&names).map(|(cid, name)| entry(name, tree::Kind::File, 40_000, *cid)).collect();
+    let dir = directory(&mut store, &entries);
+    assert_eq!(store.publish(b"tree", 0, &dir, OWNER), Ok(1));
+    drop(store);
+    let mut room = Room::new(4096);
+    let mut store = Store::mount(Ahead::new(&mut medium), &SEALER, None, &mut room.index, &mut room.heads, &mut room.pins, &mut room.holes, &mut room.buffer, &mut room.scratch, 0).unwrap();
+    let (calls, fetched) = (store.device().calls, store.device().fetched);
+    assert_eq!(store.usage(OWNER).retained, 20 * 40_000, "the tree sized at the mount");
+    // The directory is read again for each entry (tree.rs's `tour`), and each file's root once: 41 reads.
+    assert_eq!(calls, 1 + per_pass + 41, "{calls} calls");
+    // Read ahead, they would have taken 41 times 128 sectors more than the pass; alone each takes its record's: the
+    // directory's 21 times, and each root, of three links, within a sector's bytes. One, the directory read right after
+    // the last file's root, which it follows on the medium, reads on in sequence.
+    let most = 21 * record_sectors(node(&entries).len()) + 20 * record_sectors(SECTOR) + 128;
+    assert!(fetched - (128 + sectors - 1) <= most, "{fetched} sectors, at most {most} past the pass");
 }
 
 #[test]

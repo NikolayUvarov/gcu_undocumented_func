@@ -19,9 +19,10 @@
 
 1. **The mount's cost in the log.** Once a mount ends, `blockstore` logs `THE MOUNT READ <n> SECTORS IN <k> CALLS TO THE DRIVER: <ms> MS`.
 2. **Each sector read once by a pass.** A read that starts inside the sectors held and runs past them keeps those it needs at the front of the buffer, and reads on from where they end. So a record that starts inside a window the scan read already is not read again, and a pass calls the driver once per 128 sectors.
-3. **Blank sectors checked by words.** A sector's eight-byte words are or-ed together, with no early exit: in a pass, in the blank check before a format and in a scrub step.
-4. **Measured** on aarch64 and x86 under TCG, in the case KRN saw: the trial boot's mount in "an update from the previous release". Before and after 2 and 3.
-5. **Not in this task:** hashing a block against its CID at its first read, not at the mount. It would halve a mount's CPU on a medium full of blocks, but a put that finds the block indexed, and a publication's completeness, trust the index without reading. Each would need to check an entry not yet checked, which changes what a mount's `CORRUPT` counts. That is a decision for 310, with this task's numbers.
+3. **Only a read in sequence reads ahead.** A read where the sectors held end, or with none held, reads ahead; any other takes only its own sectors. On aarch64 (below), the mount after a kept release made 482 reads after its pass, out of sequence, each taking 128 sectors: those of the nodes it reads to size the trees its names retain, by their count.
+4. **Blank sectors checked by words.** A sector's eight-byte words are or-ed together, with no early exit: in a pass, in the blank check before a format and in a scrub step.
+5. **Measured** on aarch64 and x86 under TCG, in the case KRN saw: the trial boot's mount in "an update from the previous release". Before and after 2 to 4.
+6. **Not in this task:** hashing a block against its CID at its first read, not at the mount. It would halve a mount's CPU on a medium full of blocks, but a put that finds the block indexed, and a publication's completeness, trust the index without reading. Each would need to check an entry not yet checked, which changes what a mount's `CORRUPT` counts. That is a decision for 310, with this task's numbers.
 
 ## Acceptance criteria
 

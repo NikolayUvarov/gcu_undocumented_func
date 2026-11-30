@@ -292,8 +292,9 @@ A store of layout 1 to 3 is refused and left as it is (MC-4.13), with `device` o
   - **A pass asks the driver for each sector once** (310-STO-0056).
     - A read that runs past the sectors held keeps those it needs and reads on from where they end. So a record that starts inside a window the scan read already is not read again.
     - Before, such a read started a new one at its own first sector: about one call per 99 sectors of a blank medium, not one per 128.
+    - Only a read in sequence reads ahead: one where the sectors held end, or with none held, as a pass or a scrub step starts. Any other takes only its own sectors. The nodes a mount reads here and there to size the trees its names retain each took 64 KiB before.
     - A blank sector is checked by its eight-byte words, with no early exit, in a pass, a scrub step and the check before a format.
-    - Host-tested through a device that counts its calls: a mount of 16384 sectors holding 300 blocks makes 129 calls, the superblock's read and one per 128 sectors.
+    - Host-tested through a device that counts its calls: a mount of 16384 sectors holding 300 blocks makes 129 calls, the superblock's read and one per 128 sectors. With a published tree of 20 files, each node that sizes it is read alone.
   - **The mount's cost is logged** (310-STO-0056): `[BLOCKSTORE] THE MOUNT READ <n> SECTORS IN <k> CALLS TO THE DRIVER: <ms> MS`.
   - **What a whole pass costs** (x86 QEMU under TCG, a blank VirtIO disk; the times of that configuration, not of a machine):
 
