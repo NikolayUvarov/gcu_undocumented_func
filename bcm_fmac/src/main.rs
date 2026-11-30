@@ -5,11 +5,16 @@
 // line is past the kernel's, so every status is polled); its firmware and NVRAM from data/firmware/brcm/ (SLOT_VFS, as
 // scripts/firmware/bcm43430.py fetches them), each checked by its size and SHA-256. Phase 1: the chip brought up, its
 // firmware's version and MAC address read and said. Phase 2a: the CLM blob loaded, the country said, the events a scan
-// and a join need asked for, the radio up, one scan at start whose networks are said; then its frames polled and its
-// events said as they come. It serves no interface and joins nothing yet (the issue says why). Argument: the node's
-// compatible string. Holds its registers and the firmware's files only.
-use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_VFS};
+// and a join need asked for, the radio up, one scan at start whose networks are said. Phase 2b: the firmware's
+// capabilities said, the radio (radio.rs) started, and idl/wlanfm.wit 1.0 (NET's draft) served on SLOT_SERVICE where
+// init lends it one (to the station `wlan` alone, MC-2.3); without it the frames are polled and the events said as they
+// come. Nothing is joined but what the station asks. Argument: the node's compatible string. Holds its registers and
+// the firmware's files only.
+use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_SERVICE, SLOT_VFS};
 use mind::dev::{cap_info, Mmio};
+use mind::idl::codec::List;
+use mind::idl::{wire, wlanfm};
+use mind::ipc::Endpoint;
 use mind::mem::Pages;
 
 #[allow(dead_code)]
@@ -23,7 +28,11 @@ mod chip;
 #[allow(dead_code)]
 mod event;
 #[allow(dead_code)]
+mod join;
+#[allow(dead_code)]
 mod nvram;
+#[allow(dead_code)]
+mod radio;
 #[allow(dead_code)]
 mod scan;
 #[allow(dead_code)]
@@ -204,7 +213,7 @@ fn phase_2a<B: host::Bus, C: host::Clock>(chip: &mut chip::Chip<B, C>, clm: Opti
         Ok(end) => end,
         Err(error) => { say(format_args!("SCAN NOT STARTED: {}", Why(error))); return; }
     };
-    let scan = chip.scan;
+    let scan = &chip.scan;
     for (k, bss) in scan.table.all().iter().enumerate() {
         say(format_args!("NETWORK {}: CHANNEL {} ({} MHZ, {} GHZ, CHANSPEC {:#06x}), RSSI {} DBM, {}, {}, {}", k + 1, bss.channel, bss.width, if bss.band == 2 { "2.4" } else if bss.band == 5 { "5" } else { "?" }, bss.chanspec, bss.rssi, Mac(bss.bssid), bss.security, Name(bss)));
     }
@@ -216,13 +225,13 @@ fn phase_2a<B: host::Bus, C: host::Clock>(chip: &mut chip::Chip<B, C>, clm: Opti
     if let Some(Err(error)) = end.stopped { say(format_args!("THE SCAN'S STOP (WLC_SCAN): {}", Why(error))); }
 }
 
-// The events the firmware sent since the last call, each said.
-fn say_events<B: host::Bus, C: host::Clock>(chip: &mut chip::Chip<B, C>) {
-    while let Some(e) = chip.events.pop() {
+// The firmware's events taken since the last call, each said.
+fn say_events(events: &mut chip::Events) {
+    while let Some(e) = events.pop() {
         say(format_args!("EVENT {} ({}): STATUS {} ({}), REASON {}, AUTH {}, FLAGS {:#06x}, ADDRESS {}, INTERFACE {} (INDEX {}, BSSCFG {}), {} BYTES OF DATA",
             e.kind, event::name(e.kind), e.status, event::status_name(e.status), e.reason, e.auth, e.flags, Mac(e.address), e.interface, e.index, e.bsscfg, e.length));
     }
-    if chip.events.lost > 0 { say(format_args!("{} EVENTS NOT KEPT: THE LOG'S QUEUE WAS FULL", chip.events.lost)); chip.events.lost = 0; }
+    if events.lost > 0 { say(format_args!("{} EVENTS NOT KEPT: THE LOG'S QUEUE WAS FULL", events.lost)); events.lost = 0; }
 }
 
 // Why bring-up stopped, in words where the error alone says little.
@@ -235,6 +244,153 @@ fn explain(stage: Stage, error: Error, nvram: &[u8]) {
             say(format_args!("RAM'S LAST WORD IS STILL THE NVRAM'S LENGTH WORD {:#010x}: THE FIRMWARE NEVER RAN OR NEVER TOOK THE NVRAM", last)),
         Error::NotStarted(last) => say(format_args!("RAM'S LAST WORD IS {:#010x}, NOT THE NVRAM'S LENGTH WORD: THE FIRMWARE RAN BUT DID NOT SET FUNCTION 2 READY", last)),
         _ => {}
+    }
+}
+
+// The firmware's capabilities (`cap`), a line per 140 characters (a log line keeps 200).
+fn say_capabilities<B: host::Bus, C: host::Clock>(chip: &mut chip::Chip<B, C>) {
+    let mut cap = [0u8; 600];
+    let all = match chip.get_variable("cap", &mut cap) {
+        Ok(length) => text(&cap[..length]).trim(),
+        Err(error) => { say(format_args!("\"cap\" FAILED: {}", Why(error))); return; }
+    };
+    let mut at = 0;
+    while at < all.len() {
+        let mut end = (at + 140).min(all.len());
+        while !all.is_char_boundary(end) { end -= 1; }
+        say(format_args!("CAPABILITIES (\"cap\"){}: {}", if at == 0 { "" } else { ", ON" }, &all[at..end]));
+        at = end;
+    }
+}
+
+// What the radio's start found.
+fn say_start<B: host::Bus, C: host::Clock>(start: &radio::Start, radio: &radio::Radio<B, C>) {
+    match start.supplicant {
+        Ok(value) => say(format_args!("THE FIRMWARE'S SUPPLICANT (\"sup_wpa\" READ {}): WPA2-PSK JOINS WITH THE STATION'S PMK", value)),
+        Err(error) => say(format_args!("NO SUPPLICANT IN THE FIRMWARE (\"sup_wpa\": {}): WPA2-PSK JOINS ANSWERED UNSUPPORTED", Why(error))),
+    }
+    match start.infra { Ok(value) => say(format_args!("INFRASTRUCTURE MODE (WLC_SET_INFRA 1): READ BACK {}", value)), Err(error) => say(format_args!("WLC_SET_INFRA FAILED: {}", Why(error))) }
+    match start.roam_off { Ok(value) => say(format_args!("THE FIRMWARE'S OWN ROAMING OFF (\"roam_off\" 1): READ BACK {}; WHICH BSS TO JOIN IS THE STATION'S", value)), Err(error) => say(format_args!("\"roam_off\" FAILED: {}", Why(error))) }
+    let info = radio.info();
+    say(format_args!("RADIO READY: {} CHANNELS NOW ({}), COUNTRY {}; NONE SET UNTIL THE STATION SETS ONE", info.channels.as_slice().len(), Channels(info.channels.as_slice()),
+        match &start.country { Some(c) => text(&c[..4]), None => "NOT READ" }));
+}
+
+const RECEIVED_CAP: usize = 9;
+/// The receive timeout, which is also the polling period; the waits deferred at most.
+const POLL_MS: u32 = 10;
+const WAITERS: usize = 4;
+
+// An address as the interface carries it: the low 48 bits, the first byte in bits 40-47.
+fn mac64(m: &[u8; 6]) -> u64 { m.iter().fold(0, |v, &b| v << 8 | b as u64) }
+fn mac6(v: u64) -> [u8; 6] { core::array::from_fn(|i| (v >> (40 - 8 * i)) as u8) }
+
+fn error(refusal: radio::Refusal) -> wlanfm::Error {
+    match refusal {
+        radio::Refusal::NoDevice => wlanfm::Error::NoDevice, radio::Refusal::Busy => wlanfm::Error::Busy, radio::Refusal::Empty => wlanfm::Error::Empty,
+        radio::Refusal::Invalid => wlanfm::Error::Invalid, radio::Refusal::Unsupported => wlanfm::Error::Unsupported, radio::Refusal::Failed => wlanfm::Error::Failed,
+    }
+}
+
+fn info(info: &radio::Info) -> wlanfm::Info {
+    let list = |c: &radio::Channels| List::from_slice(c.as_slice()).unwrap_or_default();
+    wlanfm::Info { mac: mac64(&info.mac), bands: info.bands, channels: list(&info.channels), supported: list(&info.supported), channel: info.channel }
+}
+
+fn heard(bss: &scan::Bss) -> wlanfm::Heard {
+    wlanfm::Heard {
+        bssid: mac64(&bss.bssid), ssid: List::from_slice(bss.ssid()).unwrap_or_default(), channel: bss.channel, signal: radio::signal(bss.rssi),
+        rsn: List::from_slice(bss.rsn.as_slice()).unwrap_or_default(), wpa: List::from_slice(bss.wpa.as_slice()).unwrap_or_default(),
+    }
+}
+
+fn happening(h: &radio::Happening) -> wlanfm::Event {
+    let happened = match h.happened { radio::Happened::ScanDone => wlanfm::Happened::ScanDone, radio::Happened::LinkUp => wlanfm::Happened::LinkUp, radio::Happened::LinkDown => wlanfm::Happened::LinkDown };
+    wlanfm::Event { happened, bssid: mac64(&h.bssid), channel: h.channel, reason: h.reason }
+}
+
+// idl/wlanfm.wit served on SLOT_SERVICE: the chip polled every POLL_MS, its events said, `wait` answered once an event
+// or a frame waits. The PMK's copy a join request left in the scratch buffer is wiped after the join.
+fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
+    say(format_args!("SERVING idl/wlanfm.wit {}.{}.{} (NET'S DRAFT) ON SLOT_SERVICE: MAC {}", wlanfm::VERSION.0, wlanfm::VERSION.1, wlanfm::VERSION.2, Mac(radio.mac)));
+    let mut scratch = [0u8; wlanfm::REQUEST_MAX];
+    let mut frame = [0u8; chip::FRAME_MAX];
+    let mut waiters: [Option<wire::Call>; WAITERS] = [const { None }; WAITERS];
+    let mut failures = 0u32;
+    loop {
+        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, POLL_MS);
+        if let Err(problem) = radio.poll() {
+            failures += 1;
+            if failures.is_power_of_two() { say(format_args!("POLL FAILED ({} SO FAR): {:?}", failures, problem)); }
+        }
+        say_events(&mut radio.said);
+        if radio.lost > 0 { say(format_args!("{} EVENTS FOR THE STATION NOT KEPT: ITS QUEUE WAS FULL", radio.lost)); radio.lost = 0; }
+        let (ready, frames) = radio.waiting();
+        if ready { for call in waiters.iter_mut().filter_map(Option::take) { let _ = wlanfm::reply_wait(call, frames); } }
+        let Ok(request) = received else { continue };
+        let (request, call) = match wlanfm::decode(&request, RECEIVED_CAP, &mut scratch) {
+            Ok(decoded) => decoded,
+            Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; }
+        };
+        let _ = match request {
+            wlanfm::Request::Info => wlanfm::reply_info(call, Ok(&info(&radio.info()))),
+            wlanfm::Request::Scan { channels } => {
+                let started = radio.scan(channels.as_slice());
+                if let Err(refusal) = started { say(format_args!("SCAN OF {} CHANNELS REFUSED: {:?}", channels.as_slice().len(), refusal)); }
+                wlanfm::reply_scan(call, started.map_err(error))
+            }
+            wlanfm::Request::Results { from } => match radio.results(from) {
+                Ok(list) => {
+                    let mut out: List<wlanfm::Heard, 16> = List::default();
+                    for bss in list { out.push(heard(bss)); }
+                    wlanfm::reply_results(call, Ok(out.as_slice()))
+                }
+                Err(refusal) => wlanfm::reply_results(call, Err(error(refusal))),
+            },
+            wlanfm::Request::Join { ssid, bssid, channel, security, pmk } => {
+                let security = match security { wlanfm::Security::Open => radio::Security::Open, wlanfm::Security::Wpa2Psk => radio::Security::Wpa2Psk };
+                let joined = radio.join(ssid.as_slice(), mac6(bssid), channel, security, pmk);
+                say(format_args!("JOIN {} AT {} ON CHANNEL {}, {}: {}", Ssid(ssid.as_slice()), Mac(mac6(bssid)), channel,
+                    match security { radio::Security::Open => "OPEN", radio::Security::Wpa2Psk => "WPA2-PSK BY THE FIRMWARE'S SUPPLICANT" },
+                    match joined { Ok(()) => "ASKED", Err(_) => "REFUSED" }));
+                join::wipe(&mut scratch);
+                wlanfm::reply_join(call, joined.map_err(error))
+            }
+            wlanfm::Request::Leave => wlanfm::reply_leave(call, radio.leave().map_err(error)),
+            wlanfm::Request::Event => match radio.event() {
+                Ok(h) => {
+                    say(format_args!("TO THE STATION: {:?} {} ON CHANNEL {}, REASON {}", h.happened, Mac(h.bssid), h.channel, h.reason));
+                    wlanfm::reply_event(call, Ok(&happening(&h)))
+                }
+                Err(refusal) => wlanfm::reply_event(call, Err(error(refusal))),
+            },
+            wlanfm::Request::Send { frame } => wlanfm::reply_send(call, radio.send(frame).map_err(error)),
+            wlanfm::Request::Receive => match radio.receive(&mut frame) {
+                Ok(n) => wlanfm::reply_receive(call, Ok(&frame[..n])),
+                Err(refusal) => wlanfm::reply_receive(call, Err(error(refusal))),
+            },
+            wlanfm::Request::Wait => {
+                let (ready, frames) = radio.waiting();
+                if ready { wlanfm::reply_wait(call, frames) } else {
+                    let mut call = call;
+                    match waiters.iter_mut().find(|w| w.is_none()) {
+                        Some(slot) if call.defer().is_ok() => { *slot = Some(call); Ok(()) }
+                        _ => wlanfm::reply_wait(call, 0),
+                    }
+                }
+            }
+            wlanfm::Request::SetCountry { code, limits } => {
+                let mut list = [radio::Limit { channel: 0, eirp: 0, listen: false }; 64];
+                for (k, l) in limits.as_slice().iter().enumerate() { list[k] = radio::Limit { channel: l.channel, eirp: l.eirp, listen: l.listen }; }
+                let applied = radio.set_country(code.as_str().as_bytes(), &list[..limits.as_slice().len()]);
+                match &applied {
+                    Ok(now) => say(format_args!("COUNTRY {} FROM THE STATION: {} CHANNELS, {} TO LISTEN ON ONLY; CHANNELS NOW {}; EIRP NOT APPLIED (THE FIRMWARE'S CLM KEEPS THE POWER)",
+                        code.as_str(), limits.as_slice().len(), limits.as_slice().iter().filter(|l| l.listen).count(), Channels(now.channels.as_slice()))),
+                    Err(refusal) => say(format_args!("COUNTRY {} FROM THE STATION: {:?}{}", code.as_str(), refusal, if radio.refused { "; THE FIRMWARE REFUSED IT: NOTHING SENT UNTIL ONE IT TAKES IS SET" } else { "" })),
+                }
+                wlanfm::reply_set_country(call, applied.map(|now| info(&now)).as_ref().map_err(|&refusal| error(refusal)))
+            }
+        };
     }
 }
 
@@ -295,18 +451,22 @@ fn main(_info: &'static BootInfo) {
         Ok(length) => say(format_args!("\"cur_etheraddr\" ANSWERED {} BYTES, NOT 6", length)),
         Err(error) => say(format_args!("\"cur_etheraddr\" FAILED: {:?}", error)),
     }
-    say_events(&mut chip);
+    say_events(&mut chip.events);
     phase_2a(&mut chip, clm);
-    say_events(&mut chip);
+    say_events(&mut chip.events);
     let counts = chip.counts;
     say(format_args!("CONTROL CHANNEL: {} FRAMES ({} ON THE EVENT CHANNEL, {} EMPTY, {} NO EVENT; {} DATA, {} STALE, {} DROPPED, {} BAD, {} SEQUENCE GAPS), MAILBOX {:#010x}",
         counts.frames, counts.events, counts.empty, counts.not_events, counts.data, counts.stale, counts.dropped, counts.bad, counts.gaps, chip.mailbox.unwrap_or(0)));
     if let Some((first, length)) = chip.not_event { say(format_args!("THE FIRST FRAME ON THE EVENT CHANNEL THAT WAS NO EVENT: {} BYTES, FROM {}", length, Hex(&first[..length.min(chip::NOT_EVENT_BYTES)]))); }
-    say(format_args!("NOTHING SERVED, NOTHING JOINED YET (100004-MOB-0015 PHASE 2A): FRAMES POLLED EVERY SECOND, EVENTS SAID AS THEY COME"));
+    say_capabilities(&mut chip);
+    let (mut radio, start) = radio::Radio::start(chip, mac);
+    say_start(&start, &radio);
+    if cap_info(SLOT_SERVICE).0 == CAP_KIND_ENDPOINT { serve(&mut radio); }
+    say(format_args!("NO SERVICE ENDPOINT IN SLOT_SERVICE (init lends none yet): idl/wlanfm.wit NOT SERVED; FRAMES POLLED EVERY SECOND, EVENTS SAID AS THEY COME"));
     loop {
         let _ = mind::time::sleep(1_000);
-        if let Err(error) = chip.poll() { say(format_args!("POLL FAILED: {:?}; NO MORE POLLS", error)); break; }
-        say_events(&mut chip);
+        if let Err(error) = radio.poll() { say(format_args!("POLL FAILED: {:?}; NO MORE POLLS", error)); break; }
+        say_events(&mut radio.said);
     }
     loop { let _ = mind::time::sleep(60_000); }
 }
