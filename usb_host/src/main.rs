@@ -61,7 +61,7 @@ struct Controller {
 const MAX_RESTARTS: u8 = 8;
 const RESTARTS_APART_MS: u64 = 600_000;
 
-struct Host { roots: &'static mut [Option<Controller>; XHCI_MAX], buffers: [Option<Mapping>; mind::usb::BADGES], scanned: u64, ehci: &'static mut [Option<ehci::Bus>; 2], ohci: &'static mut [Option<ohci::Bus>; 2], pending: [Option<Pending>; MAX_PENDING], deferred: u64, said_deferred: bool, tally: Tally }
+struct Host { roots: &'static mut [Option<Controller>; XHCI_MAX], buffers: [Option<Mapping>; mind::usb::BADGES], scanned: u64, ehci: &'static mut [Option<ehci::Bus>; EHCI_MAX], ohci: &'static mut [Option<ohci::Bus>; OHCI_MAX], pending: [Option<Pending>; MAX_PENDING], deferred: u64, said_deferred: bool, tally: Tally }
 
 // The bulk transfers answered from the loop in the minute so far, said once a minute when there were any (000-DRV-0101):
 // deferred, answered, answered not-found (device or controller gone), timed out, stopped for a client's new instance,
@@ -85,18 +85,25 @@ const BULK_SPIN_NS: u64 = if cfg!(feature = "defer-every-bulk") { 0 } else { 2_0
 const BULK_TIMEOUT_MS: u64 = 30_000;
 
 const XHCI_MAX: usize = 1 + mind::usb::XHCI.len();
+const EHCI_MAX: usize = mind::usb::EHCI.len();
+// An OHCI bus for each EHCI's companion (a board's node), and for each OHCI on its own (PCI).
+const OHCI_MAX: usize = EHCI_MAX + mind::usb::OHCI.len();
 
 // The controllers live in static memory: a service has no heap, and its stack is 64 KiB.
 static mut XHCI_ROOTS: [Option<Controller>; XHCI_MAX] = [const { None }; XHCI_MAX];
-static mut EHCI_BUSES: [Option<ehci::Bus>; 2] = [const { None }; 2];
-static mut OHCI_BUSES: [Option<ohci::Bus>; 2] = [const { None }; 2];
+static mut EHCI_BUSES: [Option<ehci::Bus>; EHCI_MAX] = [const { None }; EHCI_MAX];
+static mut OHCI_BUSES: [Option<ohci::Bus>; OHCI_MAX] = [const { None }; OHCI_MAX];
 // An Allwinner SoC's OHCI: this far into its EHCI's page (100004-DRV-0067).
 const OHCI_AT: usize = 0x400;
 
-// A handle's device byte: 0x20 times the xHCI controller plus a device's index there (213-DRV-0048), 0x40 times (EHCI
-// bus + 1) plus its index there (211-DRV-0004), or 0xC0 and 0x20 times the OHCI bus plus its index (100004-DRV-0067).
-fn ehci_device(handle: u32) -> Option<(usize, usize)> { let byte = ((handle >> 8) & 0xFF) as usize; (0x40..0xC0).contains(&byte).then(|| ((byte >> 6) - 1, byte & 0x3F)) }
-fn ohci_device(handle: u32) -> Option<(usize, usize)> { let byte = ((handle >> 8) & 0xFF) as usize; (byte >= 0xC0).then(|| ((byte - 0xC0) >> 5, byte & 0x1F)) }
+// A handle's device byte: 0x20 times the xHCI controller plus a device's index there (213-DRV-0048), EHCI_BYTE and
+// BUS_BYTES times the EHCI bus plus its index there (211-DRV-0004), or OHCI_BYTE and BUS_BYTES times the OHCI bus plus
+// its index (100004-DRV-0067): four EHCI buses and five OHCI ones fit (100004-MOB-0019).
+const EHCI_BYTE: usize = 0x40; const OHCI_BYTE: usize = 0x80; const BUS_BYTES: usize = 0x10;
+const _: () = assert!(XHCI_MAX * 0x20 <= EHCI_BYTE && EHCI_BYTE + EHCI_MAX * BUS_BYTES <= OHCI_BYTE && OHCI_BYTE + OHCI_MAX * BUS_BYTES <= 0x100);
+const _: () = assert!(MAX_DEVICES <= 0x20 && ehci::MAX_DEVICES <= BUS_BYTES && ohci::MAX_DEVICES <= BUS_BYTES);
+fn ehci_device(handle: u32) -> Option<(usize, usize)> { let byte = ((handle >> 8) & 0xFF) as usize; (EHCI_BYTE..OHCI_BYTE).contains(&byte).then(|| ((byte - EHCI_BYTE) / BUS_BYTES, byte % BUS_BYTES)) }
+fn ohci_device(handle: u32) -> Option<(usize, usize)> { let byte = ((handle >> 8) & 0xFF) as usize; (byte >= OHCI_BYTE).then(|| ((byte - OHCI_BYTE) / BUS_BYTES, byte % BUS_BYTES)) }
 fn xhci_device(handle: u32) -> (usize, usize) { let byte = ((handle >> 8) & 0xFF) as usize; (byte >> 5, byte & 0x1F) }
 fn handle(generation: u16, device_byte: usize, iface: usize) -> u32 { (generation as u32) << 16 | (device_byte as u32) << 8 | iface as u32 }
 
@@ -602,7 +609,7 @@ impl Host {
                 device.interfaces[iface].owner = badge;
                 let (info, generation) = (device.interfaces[iface].info, device.generation);
                 info.encode(self.buffer(badge)?);
-                return Ok(handle(generation, 0x40 * (b + 1) + index, iface));
+                return Ok(handle(generation, EHCI_BYTE + BUS_BYTES * b + index, iface));
             }
         }
         for o in 0..self.ohci.len() {
@@ -613,7 +620,7 @@ impl Host {
                 device.interfaces[iface].owner = badge;
                 let (info, generation) = (device.interfaces[iface].info, device.generation);
                 info.encode(self.buffer(badge)?);
-                return Ok(handle(generation, 0xC0 + 0x20 * o + index, iface));
+                return Ok(handle(generation, OHCI_BYTE + BUS_BYTES * o + index, iface));
             }
         }
         Err(Error::NotFound)
@@ -1361,8 +1368,8 @@ fn main(_info: &'static BootInfo) {
     let roots: &'static mut [Option<Controller>; XHCI_MAX] = unsafe { &mut *core::ptr::addr_of_mut!(XHCI_ROOTS) };
     // The first xHCI controller, then the further ones init granted (213-DRV-0048): their own registers and DMA regions.
     for (nth, (bar_slot, dma_slot)) in core::iter::once((SLOT_DEV0, SLOT_MEM)).chain(mind::usb::XHCI.iter().copied()).enumerate() { start_xhci(nth, bar_slot, dma_slot, &mut roots[nth]); }
-    let buses: &'static mut [Option<ehci::Bus>; 2] = unsafe { &mut *core::ptr::addr_of_mut!(EHCI_BUSES) };
-    let ohci_buses: &'static mut [Option<ohci::Bus>; 2] = unsafe { &mut *core::ptr::addr_of_mut!(OHCI_BUSES) };
+    let buses: &'static mut [Option<ehci::Bus>; EHCI_MAX] = unsafe { &mut *core::ptr::addr_of_mut!(EHCI_BUSES) };
+    let ohci_buses: &'static mut [Option<ohci::Bus>; OHCI_MAX] = unsafe { &mut *core::ptr::addr_of_mut!(OHCI_BUSES) };
     for (nth, &(bar_slot, dma_slot)) in mind::usb::EHCI.iter().enumerate() {
         if let Some(from) = start_ehci(nth, bar_slot, dma_slot, &mut buses[nth]) { companion_ohci(nth, bar_slot, dma_slot, from, &mut ohci_buses[nth]); }
     }
