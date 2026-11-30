@@ -9,7 +9,8 @@
 #   [firmware]                  what runs before our loader: the script that builds it from [source], its file and SHA-256;
 #                               the pins U-Boot's preboot sets high, in order: `power-led`, `status-led`, then `preboot-high`
 #                               (a module's power or reset line); `tree-enable` the labels of nodes the board's tree leaves
-#                               disabled that the build sets okay in it, the tree MIND Core gets (an expansion board's)
+#                               disabled that the build sets okay in it, the tree MIND Core gets (an expansion board's), and
+#                               `tree-pins` the pin group such a node takes as its default (`pinctrl-0`), by its label
 #   [card]                      the card's layout: `firmware` is "card" (on the card, at `firmware-offset` bytes) or "flash"
 #                               (the device's own, so the card leaves room for it; not made yet); `boot-start` is the boot
 #                               partition's first sector; `device-tree` the tree U-Boot hands over as the EFI device tree
@@ -44,11 +45,12 @@ tf-a-platform = "sun50i_a64"  # TF-A has one platform for the A64 and the H5
 status-led = "PA17"  # the red status LED (sun50i-h5-orangepi-zero-plus2.dts, active high), lit by U-Boot at its start (100004-MOB-0014)
 power-led = "PL10"  # the green power LED (same file, on r_pio, `default-state = "on"`), lit by U-Boot with it
 preboot-high = ["PA9"]  # the AP6212 Wi-Fi's WL_REG_ON: same file, `wifi_pwrseq` (mmc-pwrseq-simple) reset-gpios, active low; U-Boot sets it after the LEDs (100004-MOB-0017)
-tree-enable = ["ehci2", "ohci2", "ehci3", "ohci3"]  # the expansion board's two USB-A ports on the 13-pin header: HCI2 and HCI3 (sunxi-h3-h5.dtsi, disabled there, on usbphy 2 and 3; Armbian's usbhost2 and usbhost3 overlays); U-Boot's `usb start` brings them up (100004-MOB-0019)
+tree-enable = ["ehci2", "ohci2", "ehci3", "ohci3", "codec", "ir"]  # the expansion board's two USB-A ports on the 13-pin header: HCI2 and HCI3 (sunxi-h3-h5.dtsi, disabled there, on usbphy 2 and 3; Armbian's usbhost2 and usbhost3 overlays); U-Boot's `usb start` brings them up (100004-MOB-0019). Its audio, the codec's line out and microphone on the SoC's own balls, and its IR receiver: codec@1c22c00 and ir@1f02000 (the same file, disabled there; Linux's sun8i-orangepi-zero-interface-board.dtso), which U-Boot has no driver for, for audio_gw and sunxi_ir (100004-MOB-0020)
+tree-pins = { ir = "r_ir_rx_pin" }  # PL11 as S_CIR_RX (sunxi-h3-h5.dtsi's r_pio), as that overlay has it: a tree right for any OS; MIND Core's init muxes the pin itself (100004-DRV-0124, 100004-MOB-0020)
 file = "u-boot-sunxi-with-spl.bin"  # the SPL, BL31 and U-Boot, in U-Boot's sunxi image format
 header = "eGON.BT0"  # the SPL's header, at byte 4 (U-Boot's include/sunxi_image.h)
 header-offset = 4
-sha256 = "d9f7287f0cdce207205653b8c8019622edf9f24040d35748dd3afa23a8fdaf25"  # 761253 bytes, the same in two builds, with the LEDs' and PA9's preboot before its own and HCI2, HCI3 okay in its tree (100004-MOB-0014, 0017, 0019)
+sha256 = "a31bb52b95da8e02f9f6fc7a4adace326227db58d9a843ec95a0973d94b2803d"  # 761285 bytes, the same in two builds, with the LEDs' and PA9's preboot before its own and HCI2, HCI3, the codec and the IR receiver with its pin okay in its tree (100004-MOB-0014, 0017, 0019, 0020)
 built-with = "Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0"
 
 [board.orangepi-zero-plus2.card]
