@@ -10973,7 +10973,7 @@ def hub_update_suite(args):
             return r.status, body
         assert fetch("/updates/channels/stable") == (200, good)
         status, body = fetch("/updates/channels/test")
-        assert status == 404 and b"a restricted channel is served on the device's signature" in body, (status, body)
+        assert status == 404 and b"a restricted channel is served on a GET signed over the hub's challenge" in body, (status, body)
         layout = temp / "layout"
         boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
         (layout / "MIND/A/CHANNEL").write_bytes(kept)
