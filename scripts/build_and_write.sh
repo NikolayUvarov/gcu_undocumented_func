@@ -2,7 +2,7 @@
 # Pull a branch (or take one commit), build MIND Core, pack the USB image, then write it to a disk from an elevated
 # Windows PowerShell: the maintainer's one step from WSL to a written USB disk (docs/write-disk.md, section 5).
 # The clone it builds is the repository it lives in, also when it is started through a symbolic link from outside.
-# Usage: scripts/build_and_write.sh [--commit <id> | --image <file>] [--no-build] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--mmc-write] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number>   |   --list   |   --list-machines
+# Usage: scripts/build_and_write.sh [--commit <id> | --image <file>] [--no-build] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--mmc-write] [--effector-from <id>] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number>   |   --list   |   --list-machines
 #   --commit <id>  build that commit (a short or full hash, a tag) instead of the branch's latest; the clone returns
 #                  to the branch when the script ends, so this script stays in it.
 #   --image <file> write that image instead of building one (a trial built elsewhere); the image's MANIFEST must lie
@@ -38,6 +38,16 @@
 #                  other machine (`mindlink run`, effector485; 800-LNK-0009), once init gives link its endpoint.
 #   --mmc-write    a board's card: the word `mmc-write` in link.conf too, so init lets sunxi_mmc write the card
 #                  (100004-LNK-0054); without it the card stays read-only (100004-KRN-0299). Implies --link.
+#   --effector-from <id>  a board's card joins Effector as a new agent (100004-LNK-0055), with the server and the owner's
+#                  policy of the kept machine <id> (--list-machines). After the write: that machine's effector.conf, its
+#                  hostname line made the card's own (mind-<board>), and its policy in data/effector/; the `effector`
+#                  lines of its network policy (netpolicy/changed.txt, else shipped.txt) added to the image's
+#                  netpolicy.txt at the volume's root; data/mode.conf saying `maintenance` unless --mode= says otherwise;
+#                  each read back. The agent makes its own ID at its first start: nothing of the machine's identity
+#                  (agent_id, system/effector, keystore/, the device key) is read or copied. Refused before anything is
+#                  built: without --board; with --keep-*, --machine, --old-disk or --new-device-key; for a machine with
+#                  no effector.conf kept, or one without `token none` (a token is that machine's agent's own), or with no
+#                  `effector` line in its policy; with a --mode= holding neither development nor maintenance.
 #   --link-dev     as --link-run, with the word `dev` too: the developer mode (800-LNK-0012), the maintainer's decision
 #                  of 2026-10-21: link may also give the programs it starts the network and the Wi-Fi station, run the
 #                  built-in programs and restart the machine, once init grants it these (KRN). Whoever holds the cable
@@ -162,7 +172,7 @@ fi
 
 MODE_WORDS="development maintenance link-console remote-update link-remote-update"
 NO_BUILD=0; COMMIT=""; FLAGS=(); MODES=""; SLOTS=0; WIFIJOIN=0; LINK_BAUD=; LINK_RUN=0; LINK_DEV=0; LINK_ADDRESS=; MMC_WRITE=0; KEEP_WIFI=0; KEEP_EFFECTOR=0; KEEP_SETTINGS=0; IMAGE_FILE=
-MACHINE=""; OLD_DISK=""; OLD_GIVEN=0; NEW_KEY=0; BOARD=""; LINK_RATE_GIVEN=0; PC_ONLY=()
+MACHINE=""; OLD_DISK=""; OLD_GIVEN=0; NEW_KEY=0; BOARD=""; LINK_RATE_GIVEN=0; PC_ONLY=(); EFFECTOR_FROM=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --commit) COMMIT="${2:?usage: $0 --commit <id> <disk number>}"; shift 2 ;;
@@ -180,6 +190,8 @@ while [[ $# -gt 0 ]]; do
         --link=*) LINK_BAUD="${1#--link=}"; LINK_RATE_GIVEN=1; [[ "$LINK_BAUD" =~ ^[0-9]+$ ]] || { echo "--link=<baud>: digits" >&2; exit 1; }; shift ;;
         --link-run) LINK_RUN=1; shift ;;
         --mmc-write) MMC_WRITE=1; shift ;;
+        --effector-from) EFFECTOR_FROM="${2:?usage: $0 --effector-from <machine id> <disk number>}"; shift 2
+                         [[ $EFFECTOR_FROM =~ ^[A-Za-z0-9_-]{1,68}$ ]] || { echo "--effector-from <id>: 1 to 68 of A-Z a-z 0-9 _ -, as --list-machines shows it: $EFFECTOR_FROM" >&2; exit 1; } ;;
         --link-dev) LINK_RUN=1; LINK_DEV=1; shift ;;
         --link-address=*) LINK_ADDRESS="${1#--link-address=}"
                           [[ "$LINK_ADDRESS" =~ ^[0-9]+$ ]] && (( 10#$LINK_ADDRESS >= 1 && 10#$LINK_ADDRESS <= 247 )) || { echo "--link-address=<n>: 1 to 247" >&2; exit 1; }
@@ -212,6 +224,15 @@ done
 # --machine and --old-disk say whose kept settings go on the disk and where they are read from (801-LNK-0046).
 [[ ( -z $MACHINE && $OLD_GIVEN == 0 ) || $KEEP_WIFI == 1 || $KEEP_EFFECTOR == 1 ]] || { echo "--machine and --old-disk go with --keep-settings, --keep-wifi or --keep-effector: they say whose kept settings go on the disk" >&2; exit 1; }
 [[ $NEW_KEY == 0 || $KEEP_WIFI == 1 ]] || { echo "--new-device-key goes with --keep-wifi or --keep-settings: it sets the machine's kept device key aside" >&2; exit 1; }
+# --effector-from (100004-LNK-0055): a board's card with a new agent, so nothing that carries a kept machine's identity;
+# the agent runs only in the development or maintenance mode, maintenance unless --mode= names one.
+if [[ -n $EFFECTOR_FROM ]]; then
+    [[ -n $BOARD ]] || { echo "--effector-from gives a board's card a new Effector agent: it goes with --board (a PC's own disk keeps its agent with --keep-effector)" >&2; exit 1; }
+    ident=(); for o in ${PC_ONLY[@]+"${PC_ONLY[@]}"}; do case $o in --keep-*|--machine|--old-disk|--new-device-key) ident+=("$o") ;; esac; done
+    (( ${#ident[@]} == 0 )) || { echo "--effector-from gives the card a new agent of its own: ${ident[*]} would put a kept machine's identity (its agent, its device key) on it" >&2; exit 1; }
+    [[ -z $MODES || $MODES == *" development "* || $MODES == *" maintenance "* ]] || { echo "--effector-from needs development or maintenance in --mode=: init runs the agent only in them" >&2; exit 1; }
+    if [[ -z $MODES ]]; then MODES=" maintenance "; FLAGS+=("mode.conf:maintenance"); fi
+fi
 # A board's card (100004-MOB-0011): a device of the catalog; the options of a PC's disk and the MacBook's Wi-Fi tests refused;
 # the link on the console UART, at the rate the firmware left it at.
 if [[ -n $BOARD ]]; then
@@ -788,6 +809,68 @@ put_effector() {
     return $status
 }
 
+# A board's card joins Effector as a new agent (100004-LNK-0055), with the server's configuration and the owner's policy
+# of the kept machine EFFECTOR_FROM names; never its identity (agent_id, system/effector, keystore/, the device key).
+# The lines of that machine's network policy for the agent: its policy as changed, else as shipped.
+effector_lines() {
+    local f="$MACHINES_KEEP/$EFFECTOR_FROM/netpolicy/changed.txt"
+    [[ -f $f ]] || f="$MACHINES_KEEP/$EFFECTOR_FROM/netpolicy/shipped.txt"
+    [[ -f $f ]] || return 0
+    tr -d '\r' < "$f" | awk '$1 == "effector"'
+}
+# Before anything is built: a machine not kept, no configuration kept, a server that asks a token (the token is that
+# machine's agent's own, never copied) or a policy with no line for the agent refuses, saying why. No file is printed.
+effector_from_check() {
+    local d="$MACHINES_KEEP/$EFFECTOR_FROM"
+    if [[ ! -d $d ]]; then
+        echo ">>> --effector-from: nothing is kept for machine $EFFECTOR_FROM: scripts/build_and_write.sh --list-machines lists the kept ones. Nothing is written." >&2; return 1
+    fi
+    if [[ ! -s $d/effector/data/effector.conf ]]; then
+        echo ">>> --effector-from: machine $EFFECTOR_FROM has no Effector agent's configuration kept (effector/data/effector.conf): a write of its own disk with --keep-effector keeps it. Nothing is written." >&2; return 1
+    fi
+    if ! tr -d '\r' < "$d/effector/data/effector.conf" | awk '$1 == "token" && $2 == "none" && NF == 2 { ok = 1 } END { exit !ok }'; then
+        echo ">>> --effector-from: machine $EFFECTOR_FROM's effector.conf has no \`token none\`: its server asks an agent token, which is that machine's agent's own and never copied. Nothing is written." >&2; return 1
+    fi
+    if [[ -z $(effector_lines) ]]; then
+        echo ">>> --effector-from: machine $EFFECTOR_FROM's kept network policy (netpolicy/changed.txt, else shipped.txt) has no \`effector\` line: the agent would have no network. Nothing is written." >&2; return 1
+    fi
+    [[ -s $d/effector/data/policy ]] || echo "effector-from: machine $EFFECTOR_FROM keeps no owner's policy (effector/data/policy): the card's gateway then refuses every action that needs the owner's leave" >&2
+    echo "effector-from: the card joins Effector as a new agent, with machine $EFFECTOR_FROM's server and owner's policy (host name there $(record_field "$d/machine.txt" hostname)); the agent makes its own ID at its first start"
+}
+# Puts them on the volume at $1 (its letter $2, for the messages), each read back: effector.conf with the card's own
+# hostname line (mind-<board>) in place of the machine's, the owner's policy, and the agent's lines added to the image's
+# netpolicy.txt at the root, which the broker reads while no policy has been changed on the card.
+put_effector_from_to() {
+    local vol=$1 letter=$2 src="$MACHINES_KEEP/$EFFECTOR_FROM/effector/data" tmp status=0 shipped=/dev/null policy=0
+    [[ -s $src/policy ]] && policy=1
+    [[ -f $vol/netpolicy.txt ]] && shipped=$vol/netpolicy.txt
+    tmp=$(mktemp -d) || return 1
+    { tr -d '\r' < "$src/effector.conf" | awk '$1 != "hostname"'; printf 'hostname mind-%s\n' "$BOARD"; } > "$tmp/effector.conf" \
+        && awk 'FILENAME == ARGV[1] { sub(/\r$/, ""); seen[$0] = 1; print; next } !($0 in seen) { seen[$0] = 1; print }' "$shipped" <(effector_lines) > "$tmp/netpolicy.txt" \
+        || { rm -rf "$tmp"; return 1; }
+    mkdir -p "$vol/data/effector" && cp "$tmp/effector.conf" "$vol/data/effector/effector.conf" \
+        && { (( ! policy )) || cp "$src/policy" "$vol/data/effector/policy"; } && cp "$tmp/netpolicy.txt" "$vol/netpolicy.txt" && sync || status=1
+    if (( ! status )) && cmp -s "$tmp/effector.conf" "$vol/data/effector/effector.conf" && { (( ! policy )) || cmp -s "$src/policy" "$vol/data/effector/policy"; }; then
+        echo "effector-from: machine $EFFECTOR_FROM's effector.conf$( (( policy )) && echo " and policy") put on $letter:\\data\\effector, host name mind-$BOARD, read back"
+    else echo "effector-from: the agent's configuration NOT put on $letter:\\data\\effector" >&2; status=1; fi
+    if (( ! status )) && cmp -s "$tmp/netpolicy.txt" "$vol/netpolicy.txt"; then
+        echo "effector-from: $letter:\\netpolicy.txt, $(grep -c . "$tmp/netpolicy.txt") line(s), holds the agent's: $(effector_lines | paste -sd';' | sed 's/;/; /g'), read back"
+    else echo "effector-from: the agent's network policy NOT put on $letter:\\netpolicy.txt" >&2; status=1; fi
+    rm -rf "$tmp"
+    return $status
+}
+put_effector_from() {
+    local letter dir status=0
+    letter=$(winps "${PS_LETTER//__MANIFEST__/$(sha256sum "$MANIFEST_FILE" | cut -d' ' -f1)}" | tr -d '\r\n')
+    [[ $letter =~ ^[A-Z]$ ]] || { echo "effector-from: no volume MIND CORE holding this build (its MANIFEST) within 60 s" >&2; return 1; }
+    dir=$(mktemp -d)
+    sudo mount -t drvfs "$letter:" "$dir" -o "uid=$(id -u),gid=$(id -g)" || { rmdir "$dir"; return 1; }
+    put_effector_from_to "$dir" "$letter" || status=1
+    sudo umount "$dir"; rmdir "$dir"
+    winps "\$ProgressPreference = 'SilentlyContinue'; Write-VolumeCache -DriveLetter $letter" > /dev/null || true
+    return $status
+}
+
 # Everything else the owner set (800-LNK-0024): data/ and system/ but for what other options carry with their own
 # care (keystore, the network policy's merge, the agent) and what the script puts itself.
 SETTINGS_SKIP_DATA=(effector firmware wallpapers link wifitest.txt wifi-ofdm.txt wifijoin.txt)
@@ -845,8 +928,10 @@ if [[ "${1:-}" == "--list-machines" ]]; then list_machines; exit 0; fi
 [[ $SLOTS == 1 && -n $IMAGE_FILE ]] && { echo "--slots builds the image; it does not go with --image" >&2; exit 1; }
 [[ $MMC_WRITE == 1 && -z $BOARD ]] && { echo "--mmc-write is a board's card's word (sunxi_mmc): it goes with --board" >&2; exit 1; }
 [[ $NO_BUILD == 1 && -n $IMAGE_FILE ]] && { echo "--no-build writes the last build's image; --image names another: one of the two" >&2; exit 1; }
-DISK="${1:?usage: build_and_write.sh [--commit <id> | --image <file>] [--no-build] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--mmc-write] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number> | --list | --list-machines}"
+DISK="${1:?usage: build_and_write.sh [--commit <id> | --image <file>] [--no-build] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--mmc-write] [--effector-from <id>] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number> | --list | --list-machines}"
 [[ "$DISK" =~ ^[0-9]+$ ]] || { echo "Disk number must be digits: $DISK" >&2; exit 1; }
+# The kept machine a board's new agent takes its server from (100004-LNK-0055): checked before anything is built.
+if [[ -n $EFFECTOR_FROM ]]; then effector_from_check || exit 1; fi
 # The old disk is the one written unless --old-disk names another device.
 OLD_DISK=${OLD_DISK:-$DISK}
 
@@ -944,3 +1029,4 @@ if [[ -n $LINK_BAUD ]]; then put_link "$LINK_BAUD" || echo ">>> link.conf NOT pu
 put_seed || echo ">>> The random seed NOT put on the disk: on a CPU without RNDR nothing random works (100000-KRN-0279)." >&2
 if [[ $KEEP_WIFI == 1 ]]; then put_keystore || echo ">>> The remembered Wi-Fi networks NOT put on the disk." >&2; fi
 if [[ $KEEP_EFFECTOR == 1 ]]; then put_effector || echo ">>> The Effector agent's files NOT put on the disk." >&2; fi
+if [[ -n $EFFECTOR_FROM ]]; then put_effector_from || echo ">>> The new Effector agent's files NOT put on the card." >&2; fi
