@@ -44,3 +44,12 @@ The log (`logs/r184b/i9-11` on i9) tells which: whether `CLOCK` reported a secon
 - **The first measure** ranged from 3914 to 4222 MHz across runs: i9's 50 ms windows stretch by different amounts. When the PM timer's ticks over the same seconds stretch too, the two measures agree, as in run 2.
 
 So the check fails on a host that stretches both clocks, and the plan's step 2 (the check judges the measure's own window, and says which clock it doubts) is the way. The kernel's lines of the failed runs are the next read.
+
+## Another clock check on i9 (round 192, 2026-11-29)
+
+Gate r192b, candidate 31e776fd6b on `main` aa4fc8e9b2, lane i9 (`logs/r192b/` there). "x86: network, TLS and Effector" failed in `timed_check`, after 679 s:
+- the check asserts `25 000 <= guest < 26 500 and guest * 0.96 / 1000 <= slept < 33`;
+- it read `guest` 25 001 ms against the host's `slept` 23.908 s, so the guest's clock ran about 4.6% fast over those seconds.
+
+None of the candidate's requests touches the clock or `timed`. The same i9 stretch as above, now seen in a second check. The gate was stopped for another failure before its rerun, so whether it repeats is not known.
+

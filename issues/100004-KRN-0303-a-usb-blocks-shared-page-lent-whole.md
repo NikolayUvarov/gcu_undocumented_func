@@ -58,6 +58,7 @@ Under 100000-KRN-0171's rule a page that another node's registers share is lent 
 - **Tested:** as 0302's Progress lists; host tests on 32fadc529f (x32-2).
 - **Landed** in round 191: `main` 9abcbf7fac, gate 64 of 64 groups, every suite that boots among them. Criterion 3 stays open for the QEMU lending case, which is not made, as above.
 - **`phy_ctrl`:** DRV is asked whether `usb_host` needs the MUSB's page on the H5 (`DRV/2026-11-29T2222Z-KRN-re-ehci-phase-2-…`).
+- **`phy_ctrl`, answered (`KRN/2026-11-29T2250Z-DRV-…`, point 3):** not needed now. On the Zero Plus2, `init` grants one EHCI node (11), and `usb_host` sees its one port empty (`EHCI 0 PORT 1 PORTSC 00001000`). The board's only USB socket is the micro-USB that powers it. Whether U-Boot leaves PHY 0 routed to HCI0 is not known; DRV asks again if a run needs it. Plan step 3 is dropped from this task.
 
 ## Related
 
