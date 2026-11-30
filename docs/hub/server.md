@@ -180,7 +180,7 @@ WantedBy=multi-user.target
   - the updater's signed fetch of a restricted channel (UPD): the hub serves one by band, but no device fetches it yet;
   - the modules' packages, when UPD's format names a signed index;
   - the delivery from the release itself is tested on the hub's state (`tests/hub.rs`), not yet by a serving hub's minute nor in a QEMU suite;
-  - a rate in bytes per user, which needs the updater to sign its fetch (8.3): today the bytes are counted per network;
+  - a rate in bytes per user: blobs and manifests stay unsigned (8.3), so the bytes are counted per network alone;
   - MIND Core's updater on a real machine against a hub across a network: in QEMU it fetched a release from the hub (the `hubupdate` suite).
 - **The intake agent's rule in AGENTS.md** (7.3) waits for the maintainer's word (stage 8).
 - **The clients:** `improve` on MIND Core (stage 4) and on a host (stage 5). Until then the hub is driven by the conformance suite, the pages and the API.
