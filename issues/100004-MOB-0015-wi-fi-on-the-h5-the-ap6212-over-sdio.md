@@ -1,6 +1,6 @@
 # 100004-MOB-0015 — Wi-Fi on the Orange Pi Zero Plus 2: the AP6212's BCM43430 over SDIO
 
-**Type:** driver (the board's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: phase 1 seen on the board, below; phase 2 not begun) · **Blocked by:** for a station, the interface a FullMAC chip serves (`NET`, below); `KRN`'s part for the first run is in `main` (100004-KRN-0306, and MOB's preboot 100004-MOB-0017) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-11.5, MC-12.1, MC-12.3
+**Type:** driver (the board's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: phase 1 and phase 2a, the CLM, the events and a scan, seen on the board, below; the join not begun) · **Blocked by:** for a station, the interface a FullMAC chip serves (`NET`, below); `KRN`'s part for the first run is in `main` (100004-KRN-0306, and MOB's preboot 100004-MOB-0017) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -47,9 +47,10 @@ firmware and an NVRAM text into the chip's RAM over SDIO and then talks to it in
    card's `data/firmware/brcm/`, `link` over the link into `firmware/brcm/` (the link's `FIRMWARE` right). The driver
    reads them from there and checks each by its size and SHA-256.
 4. **The board** (below): needs `init` to start the driver on mmc1's node and the module powered.
-5. **After phase 1:** the CLM blob (`clmload`), the country, the event mask, `escan`, the join (WPA2-PSK by the
-   firmware's supplicant or by `wpa` through EAPOL frames), data frames to `netstack`, DHCP, the board's own MAC
-   address; then the Effector agent over it.
+5. **After phase 1:** phase 2a, the chip-side work that is the same whatever interface `NET` chooses: the CLM blob
+   (`clmload`), the country said, the event mask, the events parsed, `escan` and its networks (done, below); phase 2b:
+   the join (WPA2-PSK by the firmware's supplicant or by `wpa` through EAPOL frames), data frames to `netstack`, DHCP,
+   the board's own MAC address; then the Effector agent over it.
 
 ## Acceptance criteria
 
@@ -60,7 +61,14 @@ firmware and an NVRAM text into the chip's RAM over SDIO and then talks to it in
       address.
       Seen on 2026-11-30 ("The board run", below): `bcm_fmac` of `claude/100004-MOB-0015-h5-wifi-board` 8ae96644e
       replaced over the link on a card of `fast-test` afb3a8e54dc7.
-- [ ] **Phase 2:** a scan's networks; a WPA2-PSK join; DHCP; a ping; then the Effector agent over Wi-Fi.
+- [x] **Phase 2a, host tests:** the CLM blob in chunks and its status, the event mask, events parsed and kept, a frame
+      past one block sent as whole blocks, an escan's results into a table, a scan stopped at its deadline, against the
+      model (below).
+- [x] **Phase 2a, the board:** the CLM taken (`clmload_status` 0), the country said, the event mask set and read back,
+      the radio up, one scan at start whose networks are said with their channel, RSSI and security.
+      Seen on 2026-11-30 ("Phase 2a on the board", below): `bcm_fmac` of `claude/100004-MOB-0015-h5-wifi-scan`
+      928310ca0 replaced over the link on a card of `fast-test` afb3a8e54dc7.
+- [ ] **Phase 2b:** a WPA2-PSK join; DHCP; a ping; then the Effector agent over Wi-Fi.
 - **What is not tested** stays listed (MC-12.3): see "Not done, not tested".
 
 ## Read for this task
@@ -81,6 +89,16 @@ Written from these; no code is taken, so THIRD_PARTY.md names only the fetched f
   (below).
 - **linux-firmware** at `599764611a8ac213c6aa6dad17c941c2f46b53cb`, its `WHENCE` (the files' licences), and the files
   (next section).
+- **For phase 2a:** Broadcom's FullMAC structures as publicly described, as this session knew them: the firmware's
+  download header (`clmload`), `event_msgs`, the BDC header, the event message and its Ethernet and vendor headers, the
+  escan parameters and results, bss_info version 109, the chanspec encodings (D11N, D11AC), the WLC command numbers;
+  IEEE 802.11's RSN and WPA elements. Linux's brcmfmac (`common.c`, `fweh.c`, `fweh.h`, `cfg80211.c`, `fwil_types.h`,
+  `brcmu_d11.c`) as a check of the values and the order, not a source; not fetched in this session.
+- **The Allwinner H5 user manual** v1.0 (`Allwinner_H5_Manual_v1.0.pdf`, 705 pages, SHA-256
+  `00ba91b3aa77dec90dca187d9d6a2d5f1d16634979b0d1cdeda3655e0977ef19`, linux-sunxi.org's file as the Wayback Machine kept
+  it on 2023-11-27; dl.linux-sunxi.org did not answer): 4.3.4.22 SMHC1_CLK_REG, 5.3.3.2 the SMHC's clock sources,
+  5.3.5.2 SMHC_CLKDIV, 5.3.5.22 SMHC_NTSR, 5.3.5.43 SMHC_SAMP_DL. And U-Boot v2026.10's `mmc_set_mod_clk` and
+  `mmc_config_clock` (`drivers/mmc/sunxi_mmc.c`) for what U-Boot writes there.
 
 ## The firmware's files
 
@@ -271,8 +289,146 @@ the same bytes as the first run of these fixes at 1501 s, which showed the same 
   the first word before the command pass `tests/sunxi_mmc_host.rs`, not run on the board (replacing the boot card's
   driver under a running `vfs_server` was not tried).
 - **A faster card clock:** needs mmc1's module clock set (the CCU's SDMMC1 clock register, in the page the kernel's
-  pin controller shares, so not lendable; `init`'s `NODE_UPDATE`, 100004-KRN-0305, would be the way). Not asked of
-  `KRN` yet.
+  pin controller shares, so not lendable; `init`'s `NODE_UPDATE`, 100004-KRN-0305, would be the way). Its values are in
+  "mmc1's module clock (for `KRN`)" below; not asked of `KRN` yet.
+
+## Phase 2a (2026-11-30): the CLM, the events, one scan
+
+The chip-side work that is the same whichever interface `NET` chooses (below): nothing is served and nothing joined.
+
+**Made** (on `claude/100004-MOB-0015-h5-wifi-scan`, one step a commit: 960245b5e, 4bde08937, 928310ca0):
+- **`sdpcm.rs`:** the firmware's download header for `clmload` (flags BEGIN on the first chunk and END on the last,
+  the handler's version 1 in bits 15:12, type 2 a CLM, the chunk's length, a CRC of 0), chunks of 1400 bytes; a frame
+  past one block sent as whole blocks (as Linux's brcmfmac pads it: a CLM chunk's frame is 1448 bytes, sent as 1536);
+  the commands WLC_GET_VERSION (1), WLC_UP (2), WLC_SCAN (50), WLC_GET_VALID_CHANNELS (217); the firmware's error codes
+  by name for the log.
+- **`event.rs`:** an event in a frame's payload: the BDC header (version 2, the interface, its data offset in words
+  skipped), an Ethernet frame of type 0x886C, Broadcom's vendor header (subtype 0x8001, OUI 00:10:18, user subtype 1)
+  and the big-endian event message, its data's length checked against the frame; the mask of `event_msgs` (16 bytes,
+  events 0 to 127) and `WANTED`, what a scan and a join need: SET_SSID, JOIN, AUTH, DEAUTH, DEAUTH_IND, ASSOC,
+  REASSOC, DISASSOC, DISASSOC_IND, LINK, MIC_ERROR, ROAM, PSK_SUP, IF, ESCAN_RESULT.
+- **`scan.rs`:** `escan`'s parameters (version 1, start, a sync id, any SSID, BSSID and BSS type, active or passive, the
+  firmware's own probes and dwell times, every channel), WLC_SCAN's stop (one channel, -1); a result's data (a 12-byte
+  header, one bss_info of version 109, its length the buffer's less the header, its elements within it, as Linux
+  checks them); from a BSS its BSSID, SSID, control channel (bss_info's own where given, else the chanspec's in the
+  firmware's encoding), width, band, RSSI, and its security from the RSN and WPA elements and the privacy bit (AKMs
+  PSK, SAE, 802.1X, OWE, FT; ciphers TKIP, CCMP, GCMP); a table of 48 networks, each BSSID once at its strongest,
+  strongest first.
+- **`chip.rs`:** `set_variable`, `load_clm` (a refused chunk ends it and is named), `set_events` (read, set, read back),
+  events on the event and data channels parsed and kept in a queue of 16 for the log (past it counted), frames
+  without a payload and event-channel frames that are no event counted, frames past one read's 32 read on the next
+  poll; `chanspec_encoding`, `radio_up`, `valid_channels`; `scan`: the results of its sync id taken as they come until
+  the event that ends it, within its limit; past it stopped (WLC_SCAN) and its last event awaited 1 s.
+- **`main.rs`:** after `ver` and `cur_etheraddr`, once: the country before the CLM and after, never set by the driver
+  (the maintainer: no country or regulatory ties while testing); the CLM blob, now read from `data/firmware/brcm/` and
+  checked by its size (4733) and SHA-256 like the other two files (without it the driver goes on); `clmload_status`,
+  `clmver`; the chanspec encoding; the event mask; WLC_UP; the channels allowed; **one active scan of every allowed
+  channel at start, within 10 s**, a line per network, then a summary; then the frames polled every second as before
+  and each event said as it comes. The log keeps 200 characters of a line, so the lines are shorter and a network's
+  SSID comes last.
+
+**Tested** (LEG9's WSL2):
+- `tests/bcm_fmac_host.rs`, 38 tests (15 new). The model's firmware takes `clmload` and checks each chunk's header,
+  answers `clmload_status` (0 when the blob came whole), keeps `event_msgs` and sends only the events it asks for,
+  wants a frame past one block as whole blocks, answers WLC_GET_VERSION, WLC_UP (an escan before it is NOTUP) and
+  WLC_GET_VALID_CHANNELS, and scans made-up networks whose bss_info and elements the test builds from the published
+  layout. Checked: the chunks and their flags (4733, 1400 and 1401 bytes); a refused chunk; a blob not taken; the mask's
+  bits; events with signals after the BDC header, from the data channel, of another OUI, too long, without a payload,
+  past the queue; a scan's table (open, WEP, WPA2-PSK, WPA3-SAE, WPA/WPA2 mixed, 802.1X, hidden, 40 MHz, a network seen
+  twice, a result of another scan, one whose length is wrong); 50 results, more than one read takes; a scan that never
+  ends, stopped; no ESCAN_RESULT in the mask; the parameters' bytes; security, chanspecs, results that are none.
+- Each new check fails without its code: each piece undone in turn (22 of them), each caught by a test.
+- Builds: `bcm_fmac` for x86-64 and aarch64, `bash ./02_build.sh`; the full `scripts/host_tests.sh` passed (with
+  `tests/sunxi_sdio_host.rs`, 20, and `tests/sunxi_mmc_host.rs`); `scripts/ci_local.sh` groups `build (aarch64)` (414 s)
+  and `aarch64: programs, shell and four CPUs` (568 s) passed at 928310ca0 (QEMU has no such device, so `init` does not
+  start `bcm_fmac` there).
+
+The models are written from the same descriptions as the driver (MC-12.1): only the board says what the chip does.
+
+### Phase 2a on the board
+
+The configuration of "The board run" above: the card of `fast-test` afb3a8e54dc7, the firmware, the NVRAM and now the
+CLM blob (4733 bytes, the pinned SHA-256) in `data/firmware/brcm/`, `bcm_fmac` replaced over the link (not verified,
+until the next boot). Four builds on two boots; the last, 928310ca0 (`bcm_fmac` SHA-256
+`0c966a2604bbff63c0d64a5ab42042a642e8732cd2f159226138c6a25be849b9`), on a boot where the card's own phase-1 driver ran
+first. Its lines, the SSIDs and BSSIDs of the networks around left out (`…`):
+```
+442.110 bcm_fmac: [BCM_FMAC] COUNTRY ("country") BEFORE THE CLM: "#n", REVISION 0, CODE "#n"; NOT SET BY THE DRIVER
+442.250 bcm_fmac: [BCM_FMAC] CLM: 4733 BYTES IN 4 CHUNKS ("clmload"), STATUS ("clmload_status") 0: TAKEN
+442.270 bcm_fmac: [BCM_FMAC] CLM'S VERSION ("clmver"): API: 12.2; Data: Cypress.CYW4343W; Compiler: 1.29.4; ClmImport: 1.36.3; Customization: v1 200525; Creation: 2021-03-30 01:02:09
+442.280 bcm_fmac: [BCM_FMAC] COUNTRY ("country") AFTER THE CLM: "US", REVISION 0, CODE "US"; NOT SET BY THE DRIVER
+442.280 bcm_fmac: [BCM_FMAC] CHANSPECS (WLC_GET_VERSION): D11AC (2)
+442.300 bcm_fmac: [BCM_FMAC] EVENTS ("event_msgs"): THE FIRMWARE'S 00000000000040000000000000000000, ASKED eb1a0b00004040002000000000000000, READ BACK THE SAME
+442.300 bcm_fmac: [BCM_FMAC] EVENTS ASKED FOR: SET_SSID JOIN AUTH DEAUTH DEAUTH_IND ASSOC REASSOC DISASSOC DISASSOC_IND LINK MIC_ERROR ROAM PSK_SUP IF ESCAN_RESULT
+442.340 bcm_fmac: [BCM_FMAC] RADIO UP (WLC_UP)
+442.350 bcm_fmac: [BCM_FMAC] CHANNELS ALLOWED NOW (WLC_GET_VALID_CHANNELS): 11 OF THEM: 1 2 3 4 5 6 7 8 9 10 11
+442.350 bcm_fmac: [BCM_FMAC] SCAN ("escan", ACTIVE, EVERY CHANNEL THE FIRMWARE ALLOWS): ONCE AT START, WITHIN 10 S; NOTHING JOINED (100004-MOB-0015 PHASE 2A)
+442.840 bcm_fmac: [BCM_FMAC] NETWORK 1: CHANNEL 1 (40 MHZ, 2.4 GHZ, CHANSPEC 0x1803), RSSI -57 DBM, …, WPA2 PSK CCMP, "…"
+442.840 bcm_fmac: [BCM_FMAC] NETWORK 2: CHANNEL 8 (20 MHZ, 2.4 GHZ, CHANSPEC 0x1008), RSSI -63 DBM, …, WPA2 PSK CCMP, "…"
+442.840 bcm_fmac: [BCM_FMAC] NETWORK 3: CHANNEL 1 (20 MHZ, 2.4 GHZ, CHANSPEC 0x1001), RSSI -64 DBM, …, OPEN, "…"
+442.840 bcm_fmac: [BCM_FMAC] NETWORK 4: CHANNEL 8 (20 MHZ, 2.4 GHZ, CHANSPEC 0x1008), RSSI -64 DBM, …, WPA2 PSK CCMP, "…"
+442.840 bcm_fmac: [BCM_FMAC] NETWORK 5: CHANNEL 11 (40 MHZ, 2.4 GHZ, CHANSPEC 0x1909), RSSI -71 DBM, …, WPA/WPA2 PSK CCMP, "…"
+442.840 bcm_fmac: [BCM_FMAC] NETWORK 6: CHANNEL 8 (40 MHZ, 2.4 GHZ, CHANSPEC 0x180a), RSSI -75 DBM, …, WPA2/WPA3 PSK+SAE CCMP, (HIDDEN, 0 BYTES)
+442.840 bcm_fmac: [BCM_FMAC] NETWORK 7: CHANNEL 1 (20 MHZ, 2.4 GHZ, CHANSPEC 0x1001), RSSI -76 DBM, …, WPA2 PSK CCMP, "…"
+442.840 bcm_fmac: [BCM_FMAC] SCAN: 7 NETWORKS IN 484 MS; 20 RESULTS, 13 REPEATS, 0 PAST THE TABLE, 0 OF ANOTHER SCAN, 0 UNREAD; ENDED: SUCCESS
+442.840 bcm_fmac: [BCM_FMAC] CONTROL CHANNEL: 39 FRAMES (22 ON THE EVENT CHANNEL, 1 EMPTY, 0 NO EVENT; 0 DATA, 0 STALE, 0 DROPPED, 0 BAD, 0 SEQUENCE GAPS), MAILBOX 0x00040002
+```
+- **Every run alike** (four, at 6559 s, 6737 s, 95 s and 442 s of their boots, each with the lines its build had): the
+  CLM taken, the same `clmver`, the country, the mask; 6 to 8 networks in 484 to 502 ms, ended by the firmware's
+  SUCCESS, none unread. Across the runs:
+  channels 1, 3, 6, 8 and 11; 40 MHz networks whose chanspecs (0x1803, 0x1909, 0x180a) give control channels 1, 11
+  and 8 by their sideband; OPEN, WPA2 PSK CCMP, WPA/WPA2 PSK CCMP, WPA2 PSK+FT CCMP, WPA2/WPA3 PSK+SAE CCMP; one hidden;
+  RSSI -57 to -78 dBm. At mmc1's 200 kHz all of phase 2a takes 0.75 s, the scan 0.5 s of it; the 11 s before it
+  are the firmware's download.
+- **The country:** `#n` before the CLM, `US` revision 0 after it, the blob's own default; with it the firmware allows
+  channels 1 to 11, so a network on 12 or 13 is not seen. Left so, as the maintainer asked; the choice is his, later.
+- **The firmware's own event mask** asked for IF alone; it took this driver's and read it back the same.
+- **One frame a run on the event channel had no payload** (its length its headers'): counted as EMPTY; taken for the
+  firmware's window given alone, as Linux treats such frames; not checked further.
+- No event came in the 105 s after the scan (nothing joined), and the polls did not fail.
+
+**Not shown on the board:** a cold start with these builds (each came after the card's own phase-1 driver or another
+build on the same boot); a passive scan; a scan stopped at its deadline; more networks than one read takes, or than
+the table holds; the CLM blob missing; the events of a join.
+
+### mmc1's module clock (for `KRN`)
+
+For `init`'s masked write of mmc1's module clock (as 100004-KRN-0305 opens the Zero 3's EMAC clock), from the H5 user
+manual (Read for this task) and U-Boot's source:
+- **SMHC1_CLK_REG** at the CCU's 0x01C20000 + 0x008C = **0x01C2008C** (4.3.4.22, default 0): bit 31 SCLK_GATING (on;
+  "Max Clock = 200MHz"); bits 25:24 CLK_SRC_SEL (00 OSC24M, 01 PLL_PERIPH0(2X), 10 PLL_PERIPH1(2X)); bits 17:16
+  CLK_DIV_RATIO_N (/1, /2, /4, /8); bits 3:0 CLK_DIV_RATIO_M (m+1, 1 to 16); "SCLK = CLK_SRC_SEL/CLK_DIV_RATIO_N/
+  CLK_DIV_RATIO_M". Bits 30:26, 23:18 and 15:4 are reserved: no phase or delay fields here. PLL_PERIPH0(2X) is 1.2 GHz
+  by default (5.3.3.2).
+- **The card clock is half the manual's SCLK** at the controller's divider 0, seen: U-Boot leaves **0x8002000E**
+  (OSC24M, /4, /15: SCLK 400 kHz by the formula; computed from its `mmc_set_mod_clk` for the 400 kHz it identifies at,
+  not read after its boot path), and `bcm_fmac` times 199 584 to 200 396 Hz undivided. U-Boot's comment says why: "SoCs
+  since the A64 (H5, H6, H616) actually use the doubled rate of PLL6/PERIPH0 as an input clock, but compensate for that
+  with a fixed post-divider of 2 in the mod clock". At U-Boot's prompt it reads **0x80000000** (its probe's 24 MHz:
+  OSC24M, /1, /1, a 12 MHz card clock), read on the board.
+- **The timing settings:** SMHC_NTSR (0x5C) reads 0x81710000, its reset default (5.3.5.22): the new timing mode (bit
+  31), the phase clears on, sample phases 90°. SMHC_SAMP_DL (0x144) reads 0x80: the software delay on with 0 cells, as
+  U-Boot's `mmc_config_clock` writes it at every clock change; the manual (5.3.5.43) says a delay calibration is
+  "generally necessary" when the card clock changes, which neither U-Boot nor, as this session knew it, Linux does on
+  this SoC. Nothing in the CCU register to change with the clock.
+- **Proposed: 0x8100000B**: on, PLL_PERIPH0(2X), N /1, M 12: SCLK 100 MHz, a **card clock of 50 MHz** undivided. From
+  it `bcm_fmac` takes the least dividers, allowing a quarter for its timing's error: 79 (316 kHz) to identify and 2
+  (12.5 MHz) after, default speed. Or 0x8101000E (N /2, M 15: a card clock of 20 MHz), which the driver would run
+  undivided, the fastest it takes as it is. Either with NTSR and SAMP_DL as they are. Not tested at either.
+- **Tried in U-Boot** (2026-11-30, effector485's console on COM16, autoboot stopped): read 0x80000000, wrote
+  0x8100000B, read it back, `boot`; then `bcm_fmac` timed 200 396 Hz again: U-Boot's way to the EFI binary initializes
+  mmc1 once more (its "Card did not respond to voltage select! : -110") and writes 0x8002000E. So neither U-Boot's
+  prompt nor its preboot can set it: `init` must, after U-Boot, before `bcm_fmac` starts (U-Boot itself turns the card
+  clock off around a change).
+
+### Left for the join (phase 2b)
+
+`NET`'s choice of the interface (below); then the join from the table (WLC_SET_SSID or `join` with the BSS, `wsec`,
+`wpa_auth`; WPA2-PSK by the firmware's supplicant, `sup_wpa` and `wsec_pmk`, or EAPOL over data frames to `wpa`), the
+events already asked for (SET_SSID, LINK, PSK_SUP, DEAUTH); data frames (channel 2, behind the BDC header) to
+`netstack`; DHCP; the board's own MAC address (the firmware's b0:f1:ec:60:6e:a0, not the NVRAM's); the country, the
+maintainer's choice; mmc1's faster clock (`KRN`); a card written from a tree with these commits, for a cold start. Only
+the maintainer's own network would be joined, its passphrase never in the repository.
 
 ## A question for `NET`: the interface of a FullMAC chip
 
