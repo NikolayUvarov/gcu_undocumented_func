@@ -129,9 +129,9 @@ fn serve_conn<S: Socket>(mut conn: Conn<S>, ip: IpAddr, shared: &Mutex<Shared>, 
             }
             Err(_) => return,
         };
-        // The release tree: a file sent as it is read, outside the lock.
+        // The release tree: a file sent as it is read, outside the lock, which a channel's file takes for a moment.
         if crate::updates::ours(&req.path) {
-            match crate::updates::answer(options.updates.as_deref(), &mut conn.stream, &req, &network) {
+            match crate::updates::answer(options.updates.as_deref(), shared, (options.clock)(), &mut conn.stream, &req, &network) {
                 Ok((_, true)) if !req.close => continue,
                 Ok((_, true)) => return,
                 Ok((_, false)) => { conn.stream.finish(); linger(&mut conn.stream); return; }

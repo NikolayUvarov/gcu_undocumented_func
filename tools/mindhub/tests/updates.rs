@@ -1,6 +1,11 @@
 //! The hub's release tree under /updates/ (100003-APP-0159): a tree laid out as scripts/release.py publishes it, its
-//! public channels served with httpd's name checks and ranges, the restricted ones refused, and a rate per network.
+//! public channels served with httpd's name checks and ranges, a rate per network, and the restricted ones served on a
+//! device's GET signed over the hub's challenge when its user's band reaches them (8.3).
 
+use ed25519_dalek::SigningKey;
+use improve_proto::form::{DeviceKind, Joining, Registration};
+use improve_proto::{sign, wire, API};
+use mindhub::client::Client;
 use mindhub::server::{self, Options};
 use mindhub::updates::{Updates, RESTRICTED};
 use std::io::{Read, Write};
@@ -22,6 +27,7 @@ fn tree(dir: &Path, large: bool) -> Vec<u8> {
     put("channels/test", b"{\"channel\":\"test\",\"version\":202611250002}\n");
     put("timestamps/stable", b"stable 202611250001\n");
     put("timestamps/test", b"test 202611250002\n");
+    put("channels/dev", b"{\"channel\":\"dev\",\"version\":202611250003}\n");
     put("recovery/test", b"test recovery\n");
     put("releases/202611250001/x86_64/MANIFEST", b"manifest of 202611250001\n");
     put("keys/current", b"key 1\n");
@@ -170,4 +176,93 @@ fn the_release_tree_has_a_byte_rate_per_network_an_hour() {
     assert_eq!(ask(&addr, "GET", &target, &[]).status, 200, "120 000 counted, under the bound");
     assert_eq!(ask(&addr, "GET", &target, &["Range: bytes=0-9"]).status, 429);
     assert_eq!(ask(&addr, "GET", "/hub/v1/challenge", &[]).status, 200, "the API has buckets of its own");
+}
+
+// A GET of `target` signed by `key` over the challenge a public channel's answer carries.
+fn signed(addr: &str, key: &SigningKey, target: &str) -> Answer {
+    let given = ask(addr, "GET", "/updates/channels/stable", &[]);
+    let challenge = improve_proto::parse_hex32(&given.header("hub-challenge").expect("a channel's answer carries a challenge")).unwrap();
+    signed_over(addr, key, target, &challenge)
+}
+
+fn signed_over(addr: &str, key: &SigningKey, target: &str, challenge: &[u8; 32]) -> Answer {
+    let header = sign::header(key, "GET", target, b"", challenge).unwrap();
+    ask(addr, "GET", target, &[&format!("{}: {header}", sign::HEADER)])
+}
+
+#[test]
+fn a_restricted_channel_is_served_on_a_devices_signed_get_by_its_users_band() {
+    let root: PathBuf = std::env::temp_dir().join(format!("mindhub-tree-signed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    tree(&root, false);
+    let addr = hub("signed", Some(&root), 600);
+    let url = format!("http://{addr}");
+    let (device, stranger) = (SigningKey::from_bytes(&[7; 32]), SigningKey::from_bytes(&[8; 32]));
+    let id = improve_proto::hex(&sign::id(&device.verifying_key().to_bytes()));
+
+    // A channel's files carry the next challenge, signed or not, refused or not; a blob carries none.
+    let open = ask(&addr, "GET", "/updates/timestamps/stable", &[]);
+    assert!(open.status == 200 && open.header("hub-challenge").is_some_and(|c| c.len() == 64), "{}", open.head);
+    let unsigned = ask(&addr, "GET", "/updates/channels/test", &[]);
+    assert_eq!((unsigned.status, unsigned.text().trim()), (404, RESTRICTED));
+    assert!(unsigned.header("hub-challenge").is_some());
+    assert!(ask(&addr, "GET", &format!("/updates/blobs/{DIGEST}"), &[]).header("hub-challenge").is_none());
+
+    // A key the hub does not know, then a device that is pending.
+    let s = signed(&addr, &stranger, "/updates/channels/test");
+    assert!(s.status == 403 && s.text().contains("not registered"), "{} {}", s.status, s.text());
+    let mut d = Client::new(&url, &[], device.clone()).unwrap();
+    let reg = Registration { public_key: d.public_key(), name: "updater".into(), kind: DeviceKind::Mind, platform: "x86_64".into(),
+                             version: "202611250001".into(), joining: Joining::NewUser { display_name: "Signed".into() }, contact: None, work: None };
+    assert_eq!(d.call("POST", "/hub/v1/devices", wire::encode_registration(&reg).as_bytes()).unwrap().status, 201);
+    let p = signed(&addr, &device, "/updates/channels/test");
+    assert!(p.status == 403 && p.text().contains("not approved yet"), "{} {}", p.status, p.text());
+
+    // Approved at trust 0, band 0: test is beyond it.
+    let mut admin = Client::new(&url, &[], SigningKey::from_bytes(&[1; 32])).unwrap();
+    let body = format!(r#"{{"api":"{API}","decision":"approve","text":"Welcome"}}"#);
+    assert_eq!(admin.call("POST", &format!("/hub/admin/v1/devices/{id}/decision"), body.as_bytes()).unwrap().status, 200);
+    let user = d.call("GET", "/hub/v1/devices/me", b"").unwrap().json().get("user").and_then(|u| u.get("id")).and_then(|i| i.as_int()).expect("the device's user");
+    let band0 = signed(&addr, &device, "/updates/channels/test");
+    assert!(band0.status == 403 && band0.text().contains("beyond band 0"), "{} {}", band0.status, band0.text());
+    let mut trust = |value: i64| {
+        let body = format!(r#"{{"api":"{API}","trust":{value},"reason":"the test's band"}}"#);
+        assert_eq!(admin.call("POST", &format!("/hub/admin/v1/users/{user}/trust"), body.as_bytes()).unwrap().status, 200);
+    };
+
+    // Band 2: test's channel, timestamp and recovery order; dev still beyond it.
+    trust(256);
+    for (target, text) in [("/updates/channels/test", "{\"channel\":\"test\",\"version\":202611250002}\n"),
+                           ("/updates/timestamps/test", "test 202611250002\n"), ("/updates/recovery/test", "test recovery\n")] {
+        let a = signed(&addr, &device, target);
+        assert_eq!((a.status, a.text().as_str()), (200, text), "{target}");
+        assert!(a.header("hub-challenge").is_some(), "{target}");
+    }
+    let dev = signed(&addr, &device, "/updates/channels/dev");
+    assert!(dev.status == 403 && dev.text().contains("beyond band 2"), "{} {}", dev.status, dev.text());
+
+    // A challenge used once, one the hub never gave, a signature over another path, a header that is not one: 401.
+    let given = ask(&addr, "GET", "/updates/channels/stable", &[]);
+    let challenge = improve_proto::parse_hex32(&given.header("hub-challenge").unwrap()).unwrap();
+    assert_eq!(signed_over(&addr, &device, "/updates/channels/test", &challenge).status, 200);
+    let again = signed_over(&addr, &device, "/updates/channels/test", &challenge);
+    assert!(again.status == 401 && again.text().contains("it was used"), "{} {}", again.status, again.text());
+    assert_eq!(signed_over(&addr, &device, "/updates/channels/test", &[9; 32]).status, 401);
+    let given = ask(&addr, "GET", "/updates/channels/stable", &[]);
+    let challenge = improve_proto::parse_hex32(&given.header("hub-challenge").unwrap()).unwrap();
+    let header = sign::header(&device, "GET", "/updates/timestamps/test", b"", &challenge).unwrap();
+    let other = ask(&addr, "GET", "/updates/channels/test", &[&format!("{}: {header}", sign::HEADER)]);
+    assert!(other.status == 401 && other.text().contains("does not verify"), "{} {}", other.status, other.text());
+    assert_eq!(ask(&addr, "GET", "/updates/channels/test", &[&format!("{}: ed25519 zz", sign::HEADER)]).status, 401);
+
+    // Band 4: dev too. A public channel is served signed or not.
+    trust(512);
+    assert_eq!(signed(&addr, &device, "/updates/channels/dev").text(), "{\"channel\":\"dev\",\"version\":202611250003}\n");
+    assert_eq!(signed(&addr, &device, "/updates/channels/stable").status, 200);
+
+    // A negative trust: the public channels alone.
+    trust(-5);
+    let low = signed(&addr, &device, "/updates/channels/test");
+    assert!(low.status == 403 && low.text().contains("below 0"), "{} {}", low.status, low.text());
+    assert_eq!(ask(&addr, "GET", "/updates/channels/stable", &[]).status, 200);
 }
