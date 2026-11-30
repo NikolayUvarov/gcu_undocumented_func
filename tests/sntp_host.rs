@@ -225,3 +225,18 @@ fn fuzzed_samples_are_chosen_only_where_every_member_agrees() {
         }
     }
 }
+
+#[test]
+fn a_clock_that_reads_none_counts_from_the_floor_as_a_first_set() {
+    // 100004-NET-0104: a board whose RTC is a clock in memory reads none until set. The round counts from the floor and
+    // is a first set, so the step to the servers' time is taken; the floor still holds.
+    let floor = 1_764_000_000_000;
+    assert_eq!(start(Some(NOW), floor, false), (NOW, false));
+    assert_eq!(start(Some(NOW), floor, true), (NOW, true));
+    let (clock, first) = start(None, floor, false);
+    assert_eq!((clock, first), (floor, true));
+    let year_on = floor + 365 * 86_400_000;
+    assert_eq!(decide(clock, year_on, floor, first, false), Decision::Set);
+    assert_eq!(decide(clock, floor - 1000, floor, first, false), Decision::BeforeFloor);
+    assert_eq!(decide(clock, year_on, floor, false, false), Decision::StepTooLarge);
+}
