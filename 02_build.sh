@@ -101,6 +101,7 @@ USER_CRATES=(
     "rtl8168:rtl8168:rtl8168.elf"
     "sun8i_emac:sun8i_emac:sun8i_emac.elf"
     "sunxi_display:sunxi_display:sunxi_display.elf"
+    "sunxi_ir:sunxi_ir:sunxi_ir.elf"
     "rtw89_wifi:rtw89_wifi:rtw89_wifi.elf"
     "rtw88_wifi:rtw88_wifi:rtw88_wifi.elf"
     "bt_hci:bt_hci:bt_hci.elf"
