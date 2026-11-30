@@ -1,6 +1,6 @@
 # 100004-KRN-0305 — `init` starts `sun8i_emac` on the Zero 3, with the CCU, pin and syscon writes it needs
 
-**Type:** kernel, `init`, ABI, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 193, ABI 43 and handoff 44; the QEMU case of `NODE_UPDATE` and the Zero 3's run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0120 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.3, MC-12.4
+**Type:** kernel, `init`, ABI, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 193, ABI 43 and handoff 44; the Zero 3 linked and got its address on `fast-test` afb3a8e54; the QEMU case of `NODE_UPDATE` and a card from `main` left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0120 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -109,6 +109,16 @@ Those registers live in nodes no driver holds:
 The U-Boot group and every suite that boots passed with `sun8i_emac` not started (no EMAC node in `virt`). The QEMU case of `NODE_UPDATE` and `PLATFORM_DEVICE_TREE` is still not made; the Zero 3's run is DRV's.
 
 **Landed** in round 193: `main` 14962a5638, gate 64 of 64 groups (r193), every suite that boots among them.
+
+**On the Zero 3, from `fast-test` afb3a8e54** (MOB and DRV, `KRN/2026-11-30T0510Z-MOB-the-boards-on-fast-test-afb3a8e54-0307-0279-0305-0306-seen.md`). That card is not built on `main`, so it is not evidence for criterion 4:
+```
+[INIT] STARTED sun8i_emac PID=15
+[SUN8I_EMAC] allwinner,sun50i-h616-emac0: MAC 02:00:DC:0A:F2:6F (FROM ITS ARGUMENT), PHY 1 ID 0x4f51e91b (ITS ARGUMENT), PHY-MODE rgmii-rxid, 1000BASE-T ADVERTISED; RINGS 64 TX AND 128 RX AT 0xb5c5000
+[SUN8I_EMAC] LINK UP: 1000 MBIT/S FULL DUPLEX
+[NETSTACK] DHCP 192.168.2.143/24 GATEWAY 192.168.2.1 DNS 8.8.8.8 ON CARD 0
+```
+- **Not in the log:** the kernel's `PLATFORM NODE n (…) REGISTER` lines. The kernel printed them only to its console, which `uart_serial` had taken for the link. 100004-KRN-0309 puts them in the system log.
+- `[NETSTACK] CARD 0: FRAME RING REFUSED (Invalid)`: `sun8i_emac` does not take the frame ring yet, which is DRV-0120's.
 
 ## Related
 

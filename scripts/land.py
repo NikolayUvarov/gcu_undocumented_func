@@ -364,7 +364,9 @@ def estimates(work, expected):
 
 # Groups a machine does not take in the pool (000-KRN-0227): "x86: network, TLS and Effector" failed on x32-128 beside
 # its other lane in rounds 105, 106 and 107, each time at a different timed wait, and passed there alone each time.
-KEPT_OFF = {"x86: network, TLS and Effector": {"x32"}}
+# i9 (000-KRN-0296): under TCG the guest's TSC is WSL2's raw TSC, which is not its clock, so the groups that hold the
+# guest's clock to the host's (timed_check, clock_suite) fail there at times.
+KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}}
 
 
 def pick(queue, lane, ready, seconds, broken=()):
