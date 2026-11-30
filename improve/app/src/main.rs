@@ -784,15 +784,16 @@ fn window_ask(hub: &mut Hub, w: &mut window::Window, ask: window::Ask) -> Result
 fn show_window(info: &'static BootInfo) -> Result<(), String> {
     // A console program has no screen: its window is one the window broker gives, which only a window manager shows.
     if !mind::windowed::requested() { return Err("improve window opens a window of its own in wm: type it in the shell's window there (Ctrl+Alt+F5)".into()); }
-    let mut hub = Hub::open()?;
     let Some(mut term) = tui::Terminal::open(info, "improve") else { return Err("the window broker gave no window".into()) };
     // The broker marks a window that no manager shows (mind::window::STATE_HIDDEN): with no wm it would wait unseen.
+    // Checked before the hub, so that no error of the hub's opens a window of the last lines there either.
     if mind::windowed::surface().is_some_and(|s| s.state() == mind::window::STATE_HIDDEN) {
         mind::println!("improve: no window manager shows its window: start wm, then type improve window in the shell's window there (Ctrl+Alt+F5)");
         // Not exit_with: its window of the last lines would wait for a key that no manager can pass.
         mind::sys::call(mind::abi::SYSCALL_EXIT, 1, 0);
         unreachable!();
     }
+    let mut hub = Hub::open()?;
     let mut w = window::Window::new();
     let draw = |term: &mut tui::Terminal, w: &mut window::Window| {
         let cursor = { let mut grid = term.grid(); w.draw(&mut grid, &tui::CLASSIC) };
