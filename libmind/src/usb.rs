@@ -61,7 +61,7 @@ pub const XHCI: [(usize, usize); 1] = [(10, 11)];
 pub const EHCI_DMA_BYTES: usize = 128 * 1024 + 8 * 1024 + 768 * 1024;
 /// `usb_host`'s OHCI controllers on their own (100004-DRV-0067: a PCI OHCI, class 0C:03:10): the slots of each one's
 /// register window (BAR0) and DMA region, and the region's size. An Allwinner SoC's OHCI comes in its EHCI's page and
-/// region instead; init fills these slots once KRN grants a PCI OHCI (asked for, not done).
+/// region instead; init fills these slots for a PCI OHCI (100004-KRN-0308).
 pub const OHCI: [(usize, usize); 1] = [(13, 14)];
 pub const OHCI_DMA_BYTES: usize = 96 * 1024;
 
