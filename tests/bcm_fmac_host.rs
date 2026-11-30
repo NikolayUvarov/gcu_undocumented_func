@@ -7,6 +7,8 @@
 //! Phase 2a: the CLM blob in chunks and its status, the event mask, events parsed and kept, frames past one block padded
 //! to whole blocks, the radio up, an escan's results (made-up networks, built here from the published bss_info layout
 //! and IEEE 802.11's elements) into a table, a scan stopped at its deadline.
+//! Phase 2b, the chip: the join's values as laid out, a key not kept in the transmit buffer, a frame of no Ethernet
+//! frame's size not sent, the RSN and WPA elements a network sends kept as sent.
 #![allow(dead_code)]
 #[path = "../sunxi_mmc/src/host.rs"]
 mod host;
@@ -20,6 +22,8 @@ mod event;
 mod scan;
 #[path = "../bcm_fmac/src/nvram.rs"]
 mod nvram;
+#[path = "../bcm_fmac/src/join.rs"]
+mod join;
 #[path = "../bcm_fmac/src/sdpcm.rs"]
 mod sdpcm;
 #[path = "sdio_model.rs"]
@@ -91,7 +95,34 @@ struct Faults {
     clm_refuse: Option<usize>,
     /// A scan whose last event never comes (until it is stopped).
     scan_never_ends: bool,
+    /// A firmware without its supplicant: `sup_wpa` unsupported.
+    no_supplicant: bool,
+    /// A firmware without `join`: joined by WLC_SET_SSID.
+    no_join_iovar: bool,
+    /// `country` refused when set.
+    country_refused: bool,
 }
+
+/// What the model's firmware does after a join is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Plan {
+    /// Authenticated, associated, the link up, SET_SSID's success; and PSK_SUP keyed where its supplicant is on.
+    Joins,
+    /// As Joins, but the supplicant's handshake fails: PSK_SUP's status TIMEOUT with this reason.
+    HandshakeFails(u32),
+    /// The network not found: SET_SSID's status NO_NETWORKS.
+    NotFound,
+    /// Authentication refused with this 802.11 status, then SET_SSID's FAIL.
+    AuthRefused(u32),
+    /// Nothing at all.
+    Silent,
+}
+
+impl Default for Plan { fn default() -> Self { Plan::Joins } }
+
+/// A join as the model's firmware got it: `join`'s value or WLC_SET_SSID's, and its security then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Asked { value: Vec<u8>, by_ssid: bool, auth: u32, wsec: u32, wpa_auth: u32, sup_wpa: u32, infra: u32, pmk: Option<Vec<u8>> }
 
 /// The firmware's own event mask before the host sets one: IF alone.
 const DEFAULT_MASK: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -158,12 +189,17 @@ fn escan_data(sync: u16, info: Option<&[u8]>) -> Vec<u8> {
 /// An event's payload as the firmware sends it: a BDC header (`words` words of signals after it), an Ethernet frame of
 /// Broadcom's type, its vendor header, the event message (big-endian), then `data`.
 fn event_payload(kind: u32, status: u32, reason: u32, address: [u8; 6], data: &[u8], words: u8) -> Vec<u8> {
+    event_flagged(kind, status, reason, 1, address, data, words)
+}
+
+// The same with the message's flags (LINK's bit 0: the link up).
+fn event_flagged(kind: u32, status: u32, reason: u32, flags: u16, address: [u8; 6], data: &[u8], words: u8) -> Vec<u8> {
     let mut p = vec![0x20, 0, 0, words];
     p.extend(std::iter::repeat(0xAB).take(4 * words as usize));
     p.extend_from_slice(&MAC); p.extend_from_slice(&MAC); p.extend_from_slice(&0x886Cu16.to_be_bytes());
     p.extend_from_slice(&0x8001u16.to_be_bytes()); p.extend_from_slice(&((48 + data.len()) as u16).to_be_bytes());
     p.push(0); p.extend_from_slice(&[0x00, 0x10, 0x18]); p.extend_from_slice(&1u16.to_be_bytes());
-    p.extend_from_slice(&2u16.to_be_bytes()); p.extend_from_slice(&1u16.to_be_bytes());
+    p.extend_from_slice(&2u16.to_be_bytes()); p.extend_from_slice(&flags.to_be_bytes());
     for word in [kind, status, reason, 0, data.len() as u32] { p.extend_from_slice(&word.to_be_bytes()); }
     p.extend_from_slice(&address);
     let mut name = [0u8; 16]; name[..5].copy_from_slice(b"wlan0"); p.extend_from_slice(&name);
@@ -231,11 +267,29 @@ struct Dongle {
     scans: Vec<(u16, u8)>,
     stops: u32,
     stop_bytes: Vec<u8>,
+    /// Each scan's chanspecs (none: every channel).
+    scan_chanspecs: Vec<Vec<u16>>,
+    // Phase 2b: the variables a join sets, the joins and leaves asked, the country, the data frames.
+    vars: std::collections::BTreeMap<String, u32>,
+    infra: u32,
+    pmk: Option<Vec<u8>>,
+    joins: Vec<Asked>,
+    plan: Plan,
+    disassocs: Vec<Vec<u8>>,
+    associated: Option<[u8; 6]>,
+    country: [u8; 12],
+    countries: Vec<Vec<u8>>,
+    /// Each data frame from the host: its payload after the SDPCM headers, and its bytes over function 2.
+    host_data: Vec<Vec<u8>>,
+    /// The flow bits in the frames the model sends.
+    flow: u8,
+    /// A data frame from the host gets no window back (no frame after it).
+    data_no_window: bool,
 }
 
 impl Dongle {
     fn new(firmware: &[u8], nvram: &[u8], faults: Faults) -> Self {
-        let mut dongle = Dongle { chip_id: CHIP_ID, erom: erom(&CORES), ram: vec![0xEE; RAM], firmware: firmware.to_vec(), nvram: nvram.to_vec(), faults, mask: DEFAULT_MASK, io_type: 2, ..Dongle::default() };
+        let mut dongle = Dongle { chip_id: CHIP_ID, erom: erom(&CORES), ram: vec![0xEE; RAM], firmware: firmware.to_vec(), nvram: nvram.to_vec(), faults, mask: DEFAULT_MASK, io_type: 2, country: country_value(b"US"), ..Dongle::default() };
         dongle.reset();
         dongle
     }
@@ -342,6 +396,7 @@ impl Dongle {
     fn send(&mut self, channel: u8, payload: &[u8], window: u8) {
         let mut frame = vec![0u8; sdpcm::HEADER];
         let length = sdpcm::header(&mut frame, channel, self.sequence, payload.len());
+        frame[8] = self.flow;
         frame[9] = window;
         frame.extend_from_slice(payload);
         assert_eq!(frame.len(), length);
@@ -355,6 +410,45 @@ impl Dongle {
         if self.mask[kind as usize / 8] & 1 << (kind % 8) == 0 { return; }
         let payload = event_payload(kind, status, 0, [0; 6], data, 0);
         self.send(sdpcm::CHANNEL_EVENT, &payload, window);
+    }
+    // An event of a link: its reason, flags and address.
+    fn link_event(&mut self, kind: u32, status: u32, reason: u32, flags: u16, address: [u8; 6], window: u8) {
+        if self.mask[kind as usize / 8] & 1 << (kind % 8) == 0 { return; }
+        let payload = event_flagged(kind, status, reason, flags, address, &[], 0);
+        self.send(sdpcm::CHANNEL_EVENT, &payload, window);
+    }
+    // An Ethernet frame to the host on the data channel, behind a BDC header of `interface`.
+    fn data(&mut self, frame: &[u8], interface: u8, window: u8) {
+        let mut payload = vec![0x20, 0, interface, 0];
+        payload.extend_from_slice(frame);
+        self.send(sdpcm::CHANNEL_DATA, &payload, window);
+    }
+    // After a join asked (`value`, `join`'s or WLC_SET_SSID's): the events its plan says.
+    fn joined(&mut self, value: &[u8], by_ssid: bool, window: u8) {
+        let at = if by_ssid { 36 } else { 56 };
+        let mut bssid: [u8; 6] = value[at..at + 6].try_into().unwrap();
+        if bssid == [0xFF; 6] { bssid = AP; }
+        let sup = self.vars.get("sup_wpa").copied().unwrap_or(0) == 1;
+        match self.plan {
+            Plan::Joins | Plan::HandshakeFails(_) => {
+                self.link_event(event::AUTH, 0, 0, 0, bssid, window);
+                self.link_event(event::ASSOC, 0, 0, 0, bssid, window);
+                self.link_event(event::LINK, 0, 0, 1, bssid, window);
+                self.link_event(event::SET_SSID, 0, 0, 0, bssid, window);
+                self.associated = Some(bssid);
+                match self.plan {
+                    Plan::HandshakeFails(reason) if sup => self.link_event(event::PSK_SUP, 7, reason, 0, bssid, window),
+                    _ if sup => self.link_event(event::PSK_SUP, 6, 0, 0, bssid, window),
+                    _ => {}
+                }
+            }
+            Plan::NotFound => self.link_event(event::SET_SSID, 3, 0, 0, [0; 6], window),
+            Plan::AuthRefused(status) => {
+                self.link_event(event::AUTH, 1, status, 0, bssid, window);
+                self.link_event(event::SET_SSID, 1, 0, 0, bssid, window);
+            }
+            Plan::Silent => {}
+        }
     }
     // A CLM chunk (`clmload`'s value): its header checked, its bytes kept; an error code, or 0.
     fn clm_chunk(&mut self, value: &[u8]) -> i32 {
@@ -376,14 +470,18 @@ impl Dongle {
     }
     // An escan's value checked, its results then sent (where the mask asks for them), then its end.
     fn escan(&mut self, value: &[u8], window: u8) {
-        assert_eq!(value.len(), 72);
+        let count = u32::from_le_bytes(value[68..72].try_into().unwrap()) as usize;
+        assert_eq!(value.len(), 72 + 2 * count, "the parameters and the chanspecs the count says, no SSIDs");
         assert_eq!((u32::from_le_bytes(value[0..4].try_into().unwrap()), u16::from_le_bytes([value[4], value[5]])), (1, 1), "version 1, start");
         let sync = u16::from_le_bytes([value[6], value[7]]);
         assert!(value[8..44].iter().all(|&b| b == 0) && value[44..50] == [0xFF; 6] && value[50] == 2, "any SSID, any BSSID, any BSS type");
         for at in [52, 56, 60, 64] { assert_eq!(i32::from_le_bytes(value[at..at + 4].try_into().unwrap()), -1, "the firmware's own probes and times"); }
-        assert_eq!(u32::from_le_bytes(value[68..72].try_into().unwrap()), 0, "every channel");
+        let chanspecs: Vec<u16> = (0..count).map(|k| u16::from_le_bytes([value[72 + 2 * k], value[73 + 2 * k]])).collect();
         self.scans.push((sync, value[51]));
-        for net in self.networks.clone() { self.event(event::ESCAN_RESULT, event::PARTIAL, &escan_data(sync, Some(&bss_info(&net))), window); }
+        self.scan_chanspecs.push(chanspecs.clone());
+        // Only the networks on the channels asked (their control channel's 20 MHz chanspec, D11AC), or all.
+        let on = |net: &Net| chanspecs.is_empty() || chanspecs.contains(&(0x1000 | scan::channel(net.chanspec, 2).0 as u16)) || net.ctl_ch != 0 && chanspecs.contains(&(0x1000 | net.ctl_ch as u16));
+        for net in self.networks.clone().iter().filter(|n| on(n)) { self.event(event::ESCAN_RESULT, event::PARTIAL, &escan_data(sync, Some(&bss_info(net))), window); }
         for data in self.extra_results.clone() { self.event(event::ESCAN_RESULT, event::PARTIAL, &data, window); }
         if !self.faults.scan_never_ends { self.event(event::ESCAN_RESULT, event::SUCCESS, &escan_data(sync, None), window); }
     }
@@ -391,6 +489,13 @@ impl Dongle {
         let header = sdpcm::parse(&frame).expect("a host frame's header").expect("not empty");
         self.host_sequences.push(header.sequence);
         let window = if self.faults.no_credit { header.sequence.wrapping_add(1) } else { header.sequence.wrapping_add(8) };
+        if header.channel == sdpcm::CHANNEL_DATA {
+            self.host_data.push(frame[header.offset as usize..header.length as usize].to_vec());
+            // The firmware's window given back in a frame of no payload, as it sends them.
+            if !self.data_no_window { self.send(sdpcm::CHANNEL_EVENT, &[], window); }
+            self.host_frames.push(frame);
+            return;
+        }
         assert_eq!(header.channel, sdpcm::CHANNEL_CONTROL);
         let body = &frame[header.offset as usize..header.length as usize];
         let request = sdpcm::answer(body).expect("a BCDC header");
@@ -403,8 +508,10 @@ impl Dongle {
         let mut answer = vec![0u8; request.length as usize];
         let mut flags = request.flags;
         let mut code = 0i32;
-        // What the request starts once it is answered: a scan, or a scan's stop.
+        // What the request starts once it is answered: a scan, or a scan's stop; a join; a leave.
         let (mut scan, mut stop) = (None, false);
+        let (mut join, mut leave) = (None, false);
+        let int = |v: &[u8]| u32::from_le_bytes(v[..4].try_into().unwrap());
         match (request.cmd, name.as_str()) {
             (sdpcm::GET_VAR, "ver") => { let n = VERSION.len().min(answer.len()); answer[..n].copy_from_slice(&VERSION[..n]) }
             (sdpcm::GET_VAR, "cur_etheraddr") => answer[..6].copy_from_slice(&MAC),
@@ -417,12 +524,28 @@ impl Dongle {
             (sdpcm::UP, _) => self.radio_up = true,
             (sdpcm::GET_VALID_CHANNELS, _) => {
                 assert!(u32::from_le_bytes(value[..4].try_into().unwrap()) as usize >= CHANNELS.len(), "room for the list");
-                answer[..4].copy_from_slice(&(CHANNELS.len() as u32).to_le_bytes());
-                for (k, &c) in CHANNELS.iter().enumerate() { answer[4 + 4 * k..8 + 4 * k].copy_from_slice(&(c as u32).to_le_bytes()); }
+                // The CLM's US: 1 to 11; any other country here: 1 to 13.
+                let channels: Vec<u8> = if self.country[..2] == *b"US" { CHANNELS.to_vec() } else { (1..=13).collect() };
+                answer[..4].copy_from_slice(&(channels.len() as u32).to_le_bytes());
+                for (k, &c) in channels.iter().enumerate() { answer[4 + 4 * k..8 + 4 * k].copy_from_slice(&(c as u32).to_le_bytes()); }
             }
             (sdpcm::SET_VAR, "escan") if self.radio_up => scan = Some(value.clone()),
             (sdpcm::SET_VAR, "escan") => code = -4,
             (sdpcm::SCAN, _) => { self.stops += 1; self.stop_bytes = value.clone(); stop = true; }
+            (sdpcm::GET_VAR, "sup_wpa") if self.faults.no_supplicant => code = -23,
+            (sdpcm::SET_VAR, "sup_wpa") if self.faults.no_supplicant => code = -23,
+            (sdpcm::GET_VAR, "sup_wpa" | "wsec" | "wpa_auth" | "auth" | "roam_off") => answer[..4].copy_from_slice(&self.vars.get(name.as_str()).copied().unwrap_or(0).to_le_bytes()),
+            (sdpcm::SET_VAR, "sup_wpa" | "wsec" | "wpa_auth" | "auth" | "roam_off") => { assert_eq!(value.len(), 4); self.vars.insert(name.clone(), int(&value)); }
+            (sdpcm::SET_INFRA, _) => self.infra = int(&value),
+            (sdpcm::GET_INFRA, _) => answer[..4].copy_from_slice(&self.infra.to_le_bytes()),
+            (sdpcm::SET_WSEC_PMK, _) => { assert_eq!(value.len(), 68, "key_len, flags, 64 bytes of key"); self.pmk = Some(value.clone()); }
+            (sdpcm::SET_VAR, "join") if self.faults.no_join_iovar => code = -23,
+            (sdpcm::SET_VAR, "join") => join = Some((value.clone(), false)),
+            (sdpcm::SET_SSID, _) => join = Some((value.clone(), true)),
+            (sdpcm::DISASSOC, _) => { assert_eq!(value.len(), 12); self.disassocs.push(value.clone()); leave = true; }
+            (sdpcm::GET_VAR, "country") => answer[..12].copy_from_slice(&self.country),
+            (sdpcm::SET_VAR, "country") if self.faults.country_refused => code = -2,
+            (sdpcm::SET_VAR, "country") => { assert_eq!(value.len(), 12); self.country.copy_from_slice(&value); self.countries.push(value.clone()); }
             _ => code = -23,
         }
         if code != 0 { flags |= sdpcm::DCMD_ERROR; }
@@ -440,6 +563,17 @@ impl Dongle {
         // The events a request caused come after its answer.
         if let Some(value) = scan { self.escan(&value, window); }
         if stop { let sync = self.scans.last().map_or(0, |s| s.0); self.event(event::ESCAN_RESULT, event::ABORT, &escan_data(sync, None), window); }
+        if let Some((value, by_ssid)) = join {
+            let v = |name: &str| self.vars.get(name).copied().unwrap_or(0);
+            self.joins.push(Asked { value: value.clone(), by_ssid, auth: v("auth"), wsec: v("wsec"), wpa_auth: v("wpa_auth"), sup_wpa: v("sup_wpa"), infra: self.infra, pmk: self.pmk.clone() });
+            self.joined(&value, by_ssid, window);
+        }
+        if leave {
+            if let Some(bssid) = self.associated.take() {
+                self.link_event(event::DISASSOC, 0, 0, 0, bssid, window);
+                self.link_event(event::LINK, 0, 2, 0, bssid, window);
+            }
+        }
         if self.faults.long_event { self.send(sdpcm::CHANNEL_EVENT, &vec![0x5A; 3000], window); }
         self.host_frames.push(frame);
     }
@@ -1174,4 +1308,76 @@ fn an_ssid_and_an_address_as_text() {
     assert_eq!(scan::Mac([0xb0, 0xf1, 0xec, 0x60, 0x6e, 0xa0]).to_string(), "b0:f1:ec:60:6e:a0");
     assert_eq!(sdpcm::padded(1448, 512), 1536);
     assert_eq!((sdpcm::padded(1024, 512), sdpcm::padded(510, 512), sdpcm::padded(513, 512)), (1024, 512, 1024));
+}
+
+// ----- Phase 2b, the chip: the join's values, a key not kept, the elements a network sends.
+
+/// The access point the model's firmware joins where the station names none.
+const AP: [u8; 6] = [0x02, 0xAA, 0, 0, 0, 0x09];
+/// A made-up PMK: no network's.
+const PMK: [u8; 32] = [0x5A; 32];
+
+/// `country`'s 12 bytes for `code`: abbreviation, revision 0, code.
+fn country_value(code: &[u8; 2]) -> [u8; 12] { let mut v = [0u8; 12]; v[..2].copy_from_slice(code); v[8..10].copy_from_slice(code); v }
+
+#[test]
+fn the_joins_values_as_laid_out() {
+    let p = join::join_params(b"net", [1, 2, 3, 4, 5, 6], 0x1006, false);
+    let mut expected = vec![3, 0, 0, 0, b'n', b'e', b't'];
+    expected.extend([0u8; 29]);
+    expected.extend([0xFF, 0, 0, 0]); // the firmware's scan type
+    expected.extend(16u32.to_le_bytes()); // probes
+    expected.extend(320u32.to_le_bytes());
+    expected.extend(400u32.to_le_bytes());
+    expected.extend((-1i32).to_le_bytes()); // home time
+    expected.extend([1, 2, 3, 4, 5, 6, 0, 0, 1, 0, 0, 0, 0x06, 0x10]);
+    assert_eq!(p.to_vec(), expected);
+    assert_eq!(join::join_params(b"net", [0; 6], 1, true)[36], 1, "passive");
+    let s = join::ssid_params(b"net", [1, 2, 3, 4, 5, 6], 0x2B01);
+    assert_eq!(s.len(), 52);
+    assert_eq!(&s[36..], &[1, 2, 3, 4, 5, 6, 0, 0, 1, 0, 0, 0, 0x01, 0x2B, 0, 0]);
+    let pmk: [u8; 32] = core::array::from_fn(|k| k as u8 * 8);
+    let hex = join::pmk_hex(&pmk);
+    assert_eq!((&hex[..4], &hex[4..10], &hex[66..68]), (&[64, 0, 1, 0][..], &b"000810"[..], &b"f8"[..]));
+    let raw = join::pmk_raw(&pmk);
+    assert_eq!((&raw[..4], &raw[4..36], &raw[36..]), (&[32, 0, 0, 0][..], &pmk[..], &[0u8; 32][..]));
+    assert_eq!(join::disassoc(3, [1, 2, 3, 4, 5, 6]), [3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0]);
+    assert_eq!(join::country(*b"DE"), country_value(b"DE"));
+    assert_eq!((join::chanspec(6, scan::IO_D11AC), join::chanspec(6, scan::IO_D11N)), (0x1006, 0x2B06));
+    assert_eq!(scan::channel(join::chanspec(13, scan::IO_D11N), scan::IO_D11N), (13, 20, 2));
+    let mut key = [7u8; 8];
+    join::wipe(&mut key);
+    assert_eq!(key, [0; 8]);
+    // An escan of given chanspecs: their count, then each.
+    let mut value = [0u8; scan::PARAMS + 2 * scan::CHANNELS_MAX];
+    let n = scan::params_on(9, false, &[0x1001, 0x100B], &mut value);
+    assert_eq!((n, &value[68..76]), (76, &[2, 0, 0, 0, 0x01, 0x10, 0x0B, 0x10][..]));
+    assert_eq!(value[..68], scan::params(9, false)[..68]);
+}
+
+#[test]
+fn an_element_longer_than_the_bytes_kept_says_it_was_cut() {
+    let mut long = vec![48u8, 80];
+    long.extend((0..80).map(|k| k as u8));
+    let mut elements = element(0, b"x");
+    elements.extend(long.iter().copied());
+    elements.extend(wpa(&[2], &[2]));
+    elements.extend(rsn(&[4], &[2]));
+    let (rsn_kept, wpa_kept) = scan::rsn_and_wpa(&elements);
+    assert_eq!((rsn_kept.as_slice(), rsn_kept.whole, rsn_kept.cut()), (&long[..64], 82, true), "the first RSN element's first 64 bytes");
+    assert_eq!(wpa_kept.as_slice(), &wpa(&[2], &[2])[..]);
+    let (none, _) = scan::rsn_and_wpa(&[48, 10, 1]);
+    assert_eq!((none.whole, none.as_slice().len()), (0, 0), "an element past the rest is none");
+}
+
+#[test]
+fn a_key_sent_is_not_kept_and_a_frame_of_no_ethernet_size_is_not_sent() {
+    let mut bench = bench(Faults::default());
+    let mut chip = ready(&mut bench);
+    chip.command(sdpcm::SET_WSEC_PMK, &join::pmk_hex(&PMK)).unwrap();
+    assert_eq!(bench.dongle.borrow().pmk.as_deref(), Some(&join::pmk_hex(&PMK)[..]));
+    assert!(chip.tx_buffer().iter().all(|&b| b == 0), "the transmit buffer wiped after its write");
+    assert_eq!(chip.send_frame(&[0; 13]), Err(Error::FrameSize(13)));
+    assert_eq!(chip.send_frame(&[0; chip::FRAME_MAX + 1]), Err(Error::FrameSize(chip::FRAME_MAX + 1)));
+    assert!(bench.dongle.borrow().host_data.is_empty());
 }
