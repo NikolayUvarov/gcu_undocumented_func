@@ -15,6 +15,7 @@ Checked from the console by `scripts/board_stage1.py` ([docs/boards/allwinner-fi
 | The memory map, 512 MiB less the firmware's | — | not tested |
 | The shell's prompt on UART0 | — | not tested |
 | A reboot through PSCI | — | not tested |
+| The RTC: no time after a power-on, then set and read, kept across a restart (100004-MOB-0016) | — | not tested: `init` does not start `rtc` for its node yet |
 | The bench's components | — | to be named |
 
 ## The Wi-Fi's phase 1 on the board (100004-MOB-0015)
@@ -34,6 +35,23 @@ Run on 2026-11-30, twice on one boot (at 1501 s and 2165 s); the log lines are i
 | The firmware runs: HT, function 2 ready, `ver` and `cur_etheraddr` answered through BCDC | `FIRMWARE'S VERSION ("ver"): wl0: Mar 30 2021 01:12:21 version 7.45.98.118 (7d96287 CY) FWID 01-32059766`, `MAC ADDRESS ("cur_etheraddr"): b0:f1:ec:60:6e:a0` | seen; the frames then polled for two minutes without a failure |
 | The first start after power-on with this driver | — | not tested: each run came after earlier ones on the same boot |
 | mmc0's writes with `host.rs`'s first word before the command | — | not tested on the board (`tests/sunxi_mmc_host.rs` only) |
+
+## The Wi-Fi's phase 2a on the board (100004-MOB-0015)
+
+The same board and card; the CLM blob of `scripts/firmware/bcm43430.py` (4733 bytes) put with the other files into
+`data/firmware/brcm/`; `bcm_fmac` replaced over the link by builds of `claude/100004-MOB-0015-h5-wifi-scan`, the last
+928310ca0, SHA-256 `0c966a2604bbff63c0d64a5ab42042a642e8732cd2f159226138c6a25be849b9`. Run on 2026-11-30, four builds
+on two boots, each after the card's own phase-1 driver or another build on the same boot; the log lines are in the
+issue.
+
+| Statement | Run | Status |
+|---|---|---|
+| The firmware takes the CLM blob in four chunks by `clmload` | `CLM: 4733 BYTES IN 4 CHUNKS ("clmload"), STATUS ("clmload_status") 0: TAKEN`; `clmver` `API: 12.2; Data: Cypress.CYW4343W; …` | seen in every run |
+| The firmware's country, never set by the driver: `#n` before the CLM, `US` revision 0 after; 11 channels allowed | `COUNTRY ("country") …`, `CHANNELS ALLOWED NOW (WLC_GET_VALID_CHANNELS): 11 OF THEM: 1 … 11` | seen; a network on channel 12 or 13 would not be seen |
+| `event_msgs` set to the events a scan and a join need, read back the same; the chanspecs D11AC | `EVENTS ("event_msgs"): …, READ BACK THE SAME`, `CHANSPECS (WLC_GET_VERSION): D11AC (2)` | seen |
+| An active scan of the allowed channels ends by the firmware's SUCCESS, its networks with channel, width, RSSI and security | `SCAN: 7 NETWORKS IN 484 MS; 20 RESULTS, 13 REPEATS, …; ENDED: SUCCESS` and a `NETWORK …` line each | seen: 6 to 8 networks in 484 to 502 ms, 20 and 40 MHz, OPEN to WPA2/WPA3, one hidden; whether each is what is on the air not checked by another receiver |
+| A scan not ended in 10 s is stopped; more results than one read takes | — | not tested on the board (`tests/bcm_fmac_host.rs` only) |
+| The polls go on after the scan | no `POLL FAILED` in the 105 s after; no event came, nothing being joined | seen once |
 
 ## What exists before the board, and what it is evidence of
 
