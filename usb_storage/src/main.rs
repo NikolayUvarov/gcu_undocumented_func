@@ -36,8 +36,9 @@ impl Bot {
 
 // `lost`: the device stopped answering and was not claimed again; `returned`: a device came back, and no command runs
 // on it here (000-DRV-0058); `seen`: refusals already logged; `cache`: the caching page's WCE, None without one;
-// `denied`: the device refused the command `run` last ran (CHECK CONDITION); `said`: the flush lines already said.
-struct Storage { host: Host, bot: Bot, sectors: u64, protected: bool, lost: bool, returned: bool, seen: [(u8, Sense); SEEN], seen_count: usize, retried: usize, cache: Option<bool>, denied: bool, said: u8 }
+// `denied`: the device refused the command `run` last ran (CHECK CONDITION), `sensed` its sense; `said`: the flush lines
+// already said; `refused`: SYNCHRONIZE CACHE refused as not supported, until the driver restarts (block.wit 2.2, 307-STO-0055).
+struct Storage { host: Host, bot: Bot, sectors: u64, protected: bool, lost: bool, returned: bool, seen: [(u8, Sense); SEEN], seen_count: usize, retried: usize, cache: Option<bool>, denied: bool, sensed: Option<Sense>, said: u8, refused: bool }
 
 // Off: the Ryzen's boot stick behind a JMicron JM20329 lost the next command after every all-pages ask longer than the
 // header, at 192 bytes and at the length the header named alike (bench-54, 2026-11-28); so the cache is not asked and
@@ -213,7 +214,7 @@ impl Storage {
                 _ => None,
             }
         };
-        Some(Self { host, bot, sectors, protected, lost: false, returned: false, seen: [(0, Sense { key: 0, asc: 0, ascq: 0 }); SEEN], seen_count: 0, retried: 0, cache, denied: false, said: 0 })
+        Some(Self { host, bot, sectors, protected, lost: false, returned: false, seen: [(0, Sense { key: 0, asc: 0, ascq: 0 }); SEEN], seen_count: 0, retried: 0, cache, denied: false, sensed: None, said: 0, refused: false })
     }
 
     // A refusal in the log, each kind once (211-DRV-0019).
@@ -274,6 +275,7 @@ impl Storage {
             Cycle::Refused => {
                 self.denied = true;
                 let sense = sense(&mut self.host, &mut self.bot);
+                self.sensed = sense;
                 self.refused(command[0], sense);
                 if sense.is_some_and(Sense::changed) { return self.came_back(Why::MediumChanged, command[0]); }
                 if sense.is_some_and(Sense::attention) {
@@ -337,6 +339,7 @@ impl Driver for Storage {
             return Ok(());
         }
         self.denied = false;
+        self.sensed = None;
         match self.run(&[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0, false, PROBE) { // SYNCHRONIZE CACHE(10)
             Ok(_) => {
                 if first(&mut self.said, DONE) {
@@ -345,12 +348,17 @@ impl Driver for Storage {
                 Ok(())
             }
             Err(DriverError::Io) => {
+                // ILLEGAL REQUEST, an invalid opcode (0x20) or field in the CDB (0x24): the device does not take the command.
+                if self.denied && self.sensed.is_some_and(|s| s.key == 5 && matches!(s.asc, 0x20 | 0x24)) { self.refused = true; }
                 if self.denied && first(&mut self.said, REFUSED) { mind::println!("[USB] STORAGE: FLUSH: SYNCHRONIZE CACHE(10) REFUSED BY THE DEVICE (ITS SENSE ABOVE): ANSWERED AS FAILED, NEVER AS DONE"); }
                 if !self.denied && first(&mut self.said, UNANSWERED) { mind::println!("[USB] STORAGE: FLUSH: SYNCHRONIZE CACHE(10) NOT ANSWERED: ANSWERED AS FAILED, NEVER AS DONE"); }
                 Err(DriverError::Io)
             }
             Err(other) => Err(other),
         }
+    }
+    fn flushing(&self) -> mind::idl::block::Flushing {
+        if self.cache == Some(false) { mind::idl::block::Flushing::None } else if self.refused { mind::idl::block::Flushing::Refused } else { mind::idl::block::Flushing::Cache }
     }
     fn read_only(&self) -> bool { self.protected }
     fn returned(&mut self) -> bool { self.returned }

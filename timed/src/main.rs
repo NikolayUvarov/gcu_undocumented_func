@@ -366,7 +366,12 @@ fn round(floor: i64, first: bool, list: &mut Vec<Nts>) -> Option<i64> {
         else { mind::println!("[TIMED] NO SERVER TO ASK: NO NTS SERVER HAS KEYS, AND THE GRANT NAMES NO PLAIN ONE"); }
         return None;
     }
-    let Some(base) = read_clock() else { mind::println!("[TIMED] THE CLOCK CANNOT BE READ"); return None };
+    // A clock that reads none counts from the floor, and the round is a first set (100004-NET-0104, for 100004-MOB-0016).
+    let read = read_clock();
+    let (clock_ms, first) = sntp::start(read.as_ref().map(|b| b.now()), floor, first);
+    let unread = read.is_none();
+    if unread { mind::println!("[TIMED] THE CLOCK READS NONE: THIS ROUND COUNTS FROM THE FLOOR {} AS A FIRST SET", When(floor)); }
+    let base = read.unwrap_or(Base { clock_ms, at: mind::time::uptime_ms() as i64 });
     if !ask(&base, &mut servers, list) { return None; }
     for s in servers.iter().filter(|s| s.sample.is_none()) { mind::println!("[TIMED] {}: NO ANSWER IN {} MS", Ip(s.address, s.port), ANSWER_MS); }
     let answered: Vec<(usize, Sample)> = servers.iter().enumerate().filter_map(|(i, s)| s.sample.map(|sample| (i, sample))).collect();
@@ -405,8 +410,12 @@ fn round(floor: i64, first: bool, list: &mut Vec<Nts>) -> Option<i64> {
     match rtc::set(Endpoint::RTC, date, seconds) {
         Ok(Ok(())) => {
             let nts = if by_nts > 0 { alloc::format!(", {} BY NTS", by_nts) } else { String::new() };
-            mind::println!("[TIMED] SET {} (WAS {}, {:+} MS), {} OF {} SERVERS AGREED{}", When(sntp::rtc_ms(date, seconds)), When(at - offset_ms), offset_ms,
-                agreed.count_ones(), servers.len(), nts);
+            if !unread {
+                mind::println!("[TIMED] SET {} (WAS {}, {:+} MS), {} OF {} SERVERS AGREED{}", When(sntp::rtc_ms(date, seconds)), When(at - offset_ms), offset_ms,
+                    agreed.count_ones(), servers.len(), nts);
+            } else {
+                mind::println!("[TIMED] SET {} (THE CLOCK READ NONE), {} OF {} SERVERS AGREED{}", When(sntp::rtc_ms(date, seconds)), agreed.count_ones(), servers.len(), nts);
+            }
             Some(sntp::rtc_ms(date, seconds))
         }
         other => { mind::println!("[TIMED] NOTHING SET: THE CLOCK REFUSED, {:?}", other.map(|r| r.err())); None }

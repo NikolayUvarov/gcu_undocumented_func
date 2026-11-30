@@ -18,6 +18,13 @@ pub fn usb_block(compatible: &[u8]) -> bool {
     compatible.starts_with(b"allwinner,") && [&b"-ehci"[..], b"-ohci", b"-usb-phy"].iter().any(|end| compatible.ends_with(end))
 }
 
+/// The RTCs init starts `rtc` on, by the node's first compatible string (100004-KRN-0312, for 100004-MOB-0016).
+pub const RTCS: [&str; 3] = ["arm,pl031", "allwinner,sun50i-h5-rtc", "allwinner,sun50i-h616-rtc"];
+
+/// A node that may share an RTC's page, lent whole with it: an Allwinner R_INTC, which nothing in MIND Core drives (the
+/// H5's at 0x01F00C00, 100004-KRN-0312).
+pub fn rtc_sharer(compatible: &[u8]) -> bool { compatible.starts_with(b"allwinner,") && compatible.ends_with(b"-r-intc") }
+
 // The header right before the records, as PLATFORM_NODES hands them out.
 #[repr(C)]
 pub struct Nodes { header: PlatformNodes, list: [PlatformNode; PLATFORM_NODES_MAX] }

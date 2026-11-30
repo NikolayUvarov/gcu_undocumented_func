@@ -53,6 +53,14 @@ fn each_kind_of_flush_line_is_said_once() {
     assert!(!said.first(Said::DONE));
 }
 
+#[test]
+fn an_ata_flush_is_refused_by_abrt_alone() {
+    // 307-DRV-0121: ABRT with a medium or transfer fault is a flush that failed, not one the drive does not take.
+    assert!(cache::refused(cache::ABRT) && cache::refused(cache::ABRT | 0x01 | 0x02 | 0x08 | 0x20));
+    for fault in [cache::IDNF, cache::UNC, cache::ICRC] { assert!(!cache::refused(cache::ABRT | fault), "ABRT with {:02X}", fault); assert!(!cache::refused(fault)); }
+    assert!(!cache::refused(0));
+}
+
 // A MODE SENSE(6) answer: the header, `descriptors` bytes of block descriptors, then `pages`; byte 0 the mode data length.
 fn answer(header2: u8, descriptors: usize, pages: &[&Vec<u8>]) -> Vec<u8> {
     let mut data = vec![0, 0, header2, descriptors as u8];

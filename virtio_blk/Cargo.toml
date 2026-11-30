@@ -11,3 +11,7 @@ libmind = { path = "../libmind" }
 [profile.release]
 panic = "abort"
 opt-level = 3
+
+[features]
+# Test only (307-STO-0055): every flush answered as by a device that refuses it, for the store suite.
+refuse-flush-test = []

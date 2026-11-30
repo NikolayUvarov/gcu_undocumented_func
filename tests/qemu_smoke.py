@@ -19944,6 +19944,66 @@ def damage_record(image, sectors, which=0):
     return of[which]
 
 
+def store_refused_flush_check(args, disk):
+    """307-STO-0055: the store on a drive that refuses every flush. The boot volume's virtio_blk is the test build that
+    answers each flush as a device that does not take it (refuse-flush-test). The boot disk is on another bus (IDE on
+    x86 unless --disk names one, NVMe on aarch64), so only the store's own blank VirtIO disk is served by it. The store
+    formats it, says once that its drive refuses every flush, and publishes at the durability WRITTEN; after a reboot
+    the name and its object are found again, and its next publication is WRITTEN too."""
+    if not getattr(args, "refuse_flush_elf", None):
+        print("SKIP: a drive that refuses every flush: no refuse-flush-test build of virtio_blk (scripts/x86_fixtures.sh, build_aarch64.sh --fixtures)", flush=True)
+        return
+    boot = args
+    if getattr(args, "arch", None) == "aarch64" and getattr(args, "disk", "default") == "default":
+        boot = argparse.Namespace(**{**vars(args), "disk": "nvme"})  # aarch64's default boot disk is a VirtIO one
+    with tempfile.TemporaryDirectory(prefix="mind-refused-flush-") as temp:
+        temp = Path(temp)
+        volume = temp / "volume"
+        shutil.copytree(disk, volume, ignore=shutil.ignore_patterns("smoke-*"))
+        shutil.copyfile(args.refuse_flush_elf, volume / "virtio_blk.elf")
+        sign_manifest.sign_volume(volume)
+        store = temp / "store.img"
+        with store.open("wb") as f:
+            f.truncate(8 << 20)
+        extra = ["-drive", f"format=raw,file={store},if=none,id=store,snapshot=off", "-device", "virtio-blk-pci,drive=store"]
+        if getattr(args, "arch", None) != "aarch64":
+            extra += ["-cpu", "qemu64,+rdrand"]
+        vm = VM(boot, str(volume), reboot=True, extra=extra)
+
+        def store_log(until, tries=60):
+            log = ""
+            for _ in range(tries):
+                log = vm.command("dmesg -s blockstore", raw=True)
+                if until in log:
+                    return log
+                time.sleep(2)
+            raise AssertionError(f"{until!r} not in\n{log[-3000:]}")
+        try:
+            require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (BLANK)")
+            # The superblock's flush at the format is the first refused: the store is ready at WRITTEN.
+            require(store_log("[BLOCKSTORE] READY"), "DURABILITY=WRITTEN")
+            out = vm.command("blocks pattern 5000", raw=True, timeout=120)
+            put = re.search(r"PUT (\S+) SIZE 5000", out)
+            assert put, out
+            require(vm.command(f"blocks publish refused {put[1]}", raw=True), "PUBLISHED refused VERSION 1 (WRITTEN)")
+            require(vm.command("blocks stat", raw=True), "DURABILITY=WRITTEN")
+            require(vm.command("dmesg -s blockstore", raw=True), "[BLOCKSTORE] THE STORE'S DRIVE REFUSES EVERY FLUSH: A WRITE REACHES THE DRIVE, NOT KNOWN TO REACH ITS MEDIUM")
+            require(vm.command("dmesg -s virtio_blk", raw=True), "FLUSH: VIRTIO_BLK_T_FLUSH REFUSED BY THE DEVICE (STATUS 2)")
+            vm.send("reboot\n")
+            vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
+            vm.expect("MIND>", timeout=60)
+            time.sleep(1); vm.collect(); vm.output = ""
+            require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (THE STORE'S)")
+            store_log("[BLOCKSTORE] READY")
+            require(vm.command("blocks resolve refused", raw=True, timeout=120), f"refused VERSION 1 ROOT {put[1]}")
+            require(vm.command(f"blocks check {put[1]} pattern", raw=True), "CHECKED 5000 BYTES = PATTERN")
+            require(vm.command(f"blocks publish refused {put[1]} 1", raw=True), "PUBLISHED refused VERSION 2 (WRITTEN)")
+        finally:
+            vm.close()
+    print("PASS: a drive that refuses every flush: the store formats it, says so once, publishes at WRITTEN and finds the name "
+          "and its object again after a reboot (307-STO-0055)", flush=True)
+
+
 def store_copy_disk_check(args, disk):
     """309-KRN-0209: beside the boot disk, two blank VirtIO disks: the first is the block store's own, the next its copy's.
     blockstore holds a write client of each (slots 2 and 4), vfs_server neither, and after a reboot both are found again.
@@ -20573,6 +20633,10 @@ def devicetree_suite(args, disk):
         listed = re.search(r"\[INIT\] PLATFORM NODES: (\d+); CONSOLE (-?\d+), RTC (-?\d+), PL061 (-?\d+)", vm.log)
         assert nodes and listed and nodes[1] == listed[1] and int(nodes[1]) >= 4, (nodes, listed, vm.log[-3000:])
         assert int(listed[2]) >= 0 and listed[3] == "-1" and int(listed[4]) >= 0, listed.groups()
+        # 100004-KRN-0312: with no RTC node init starts rtc with no device, and it keeps a clock in memory (100004-MOB-0016).
+        assert "rtc" in vm.services(), vm.services()
+        require(vm.service_logs("rtc", "NO CLOCK DEVICE"), "[RTC] NO CLOCK DEVICE: A CLOCK IN MEMORY")
+        print("PASS: devicetree: no RTC node, so rtc started with no device keeps a clock in memory (100004-KRN-0312)", flush=True)
         print(f"PASS: devicetree: without ACPI the loader's line and the kernel's board come from the tree (GICv{version}, "
               f"the PL011, the timer's PPI 27, {vm.cpus} CPUs through PSCI, the ECAM; AAVMF's PL031 left out as disabled); the shell with every CPU online; "
               f"{nodes[1]} device nodes, {nodes[2]} sharing a page, the console's lent to the shell, the disabled PL031 not listed", flush=True)
@@ -21288,6 +21352,10 @@ def main():
     busy = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-wlansim-busy-target/x86_64-unknown-none/release/wlansim"
     args.busy_radio_elf = str(busy) if args.arch == "x86_64" and busy.exists() else None
     args.self_tuned_radio_elf = str(tuned) if args.arch == "x86_64" and tuned.exists() else None
+    # virtio_blk's build that refuses every flush (307-STO-0055): scripts/x86_fixtures.sh, or build_aarch64.sh --fixtures.
+    refusing = ROOT / IMAGE / "fixture-virtio-refuse.elf" if args.arch == "aarch64" else \
+        Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-virtio-refuse-target/x86_64-unknown-none/release/virtio_blk"
+    args.refuse_flush_elf = str(refusing) if refusing.exists() else None
     # keystore's build that takes no TPM in the boot's first minute (801-NET-0087): x86 only.
     late_keys = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-keystore-late-target/x86_64-unknown-none/release/keystore"
     args.late_tpm_keystore_elf = str(late_keys) if args.arch == "x86_64" and late_keys.exists() else None
@@ -21590,6 +21658,7 @@ def main():
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
+                store_refused_flush_check(args, disk)  # a drive that refuses every flush (307-STO-0055)
             wav = Path(tempfile.gettempdir()) / f"mind-core-{suite}.wav" if suite in ("audio", "tts", "tablet") else "none" if suite == "listen" else None
             # The tts suite's model disk (252-KRN-0230): its manifest alone, read-only, as models: holds it.
             models = model_disk(Path(tempfile.mkdtemp(prefix="mind-tts-models-"))) if suite == "tts" else None

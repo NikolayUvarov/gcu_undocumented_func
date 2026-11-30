@@ -1,6 +1,6 @@
 # The first boot on an Allwinner board: the Orange Pi Zero Plus 2 H5 and the Orange Pi Zero 3
 
-**Version:** 0.2 (2026-11-30): the card that joins Effector (100004-LNK-0055, section 2); 0.1 (2026-11-26) · **Issue:** [100004-MOB-0012](../../issues/100004-MOB-0012-the-boards-first-boot-step-by-step-and-its-run-script.md) · **Main task:** [100004](../../issues/100004-two-allwinner-boards-before-the-phone.md) (stage 1: [100004-MOB-0002](../../issues/100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0003](../../issues/100004-MOB-0003-the-first-boot-on-the-h618.md)) · **Constitution:** MC-7.1, MC-12.1, MC-12.2, MC-12.3 · **Russian version:** [allwinner-first-boot_RU.md](allwinner-first-boot_RU.md) (shorter; this one is the reference)
+**Version:** 0.5 (2026-11-30): the H5's expansion board's codec and IR receiver in its tree (100004-MOB-0020, section 4); 0.4 (2026-11-30): the H5's USB host ports on its expansion board (100004-MOB-0019, sections 1 and 4); 0.3 (2026-11-30): section 10, the clock and the time servers (100004-MOB-0016); 0.2 (2026-11-30): the card that joins Effector (100004-LNK-0055, section 2); 0.1 (2026-11-26) · **Issue:** [100004-MOB-0012](../../issues/100004-MOB-0012-the-boards-first-boot-step-by-step-and-its-run-script.md) · **Main task:** [100004](../../issues/100004-two-allwinner-boards-before-the-phone.md) (stage 1: [100004-MOB-0002](../../issues/100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0003](../../issues/100004-MOB-0003-the-first-boot-on-the-h618.md)) · **Constitution:** MC-7.1, MC-12.1, MC-12.2, MC-12.3 · **Russian version:** [allwinner-first-boot_RU.md](allwinner-first-boot_RU.md) (shorter; this one is the reference)
 
 > **No board has booted MIND Core yet.** These are the steps for the first time, written before the boards are wired. What each step expects comes from the scripts, the code and the firmware's documentation, and from QEMU `virt` under U-Boot's UEFI ([section 8](#8-the-rehearsal-in-qemu)), which is evidence for QEMU only (MC-12.1). Where a step does not hold on the board, the board's issue records what was seen instead.
 
@@ -15,6 +15,7 @@ The bench's own board (the maintainer, 2026-11-26: a development board with comp
 | The console | UART0, the 3-pin debug header, 3.3 V, 115200 8N1 | the same |
 | Memory | 512 MiB | 2 GiB |
 | Storage it boots from | the microSD card first (an 8 GB eMMC is on the board) | the microSD card first (no eMMC; a SPI NOR flash) |
+| USB host ports | on the board only the micro-USB, which is its power input (HCI0, shared with the OTG controller); the two USB-A ports of the Orange Pi Zero expansion board on the 13-pin header, HCI2 and HCI3, which the card's tree enables (100004-MOB-0019) | one USB-A (HCI1) |
 
 Besides the board:
 - **A microSD card** of 1 GB or more whose contents may be lost, and a **USB card reader**: the writer writes only a disk Windows calls a USB disk.
@@ -62,6 +63,13 @@ From WSL on the maintainer's machine, as for a USB stick ([docs/write-disk.md](.
    module's WL_REG_ON (the tree's `wifi_pwrseq`, 100004-MOB-0017), so the AP6212 is powered before MIND Core starts its
    driver: `gpio set PL10; gpio set PA17; gpio set PA9; usb start`. Its console line should be
    `gpio: pin PA9 (gpio 9) value is 1`, as the LEDs' are (not seen on the board yet); no LED shows the module powered.
+   With the expansion board on the 13-pin header, the card's tree has its two USB ports' controllers, HCI2 and HCI3, enabled
+   (100004-MOB-0019), so the same `usb start` should name `Bus usb@1c1c000` and `Bus usb@1c1d000`, and their OHCIs
+   `usb@1c1c400` and `usb@1c1d400`, besides HCI0's `usb@1c1a000` (not seen on the board yet). A USB keyboard there should
+   also be U-Boot's input (`In: serial,usbkbd`), so that `stop` typed on it stops the countdown, as on the console.
+   The same tree has the expansion board's audio codec (`codec`) and IR receiver (`ir`, its pin PL11's group as its
+   default pins) enabled for MIND Core's drivers (100004-MOB-0020). U-Boot has no driver for either, so its console
+   shows nothing of them.
 3. **Watch the lines come,** in this order (section 7 has them with what each shows):
    - U-Boot's SPL, then U-Boot's banner `U-Boot 2026.10 …` and its countdown, `Autoboot in 2 s: type stop for the U-Boot prompt`. Do not type: it boots on;
    - our loader's lines, `BOOT: …`, and `… IMAGES CHECKED`;
@@ -193,3 +201,18 @@ Each is read in the code or in a source, none seen on a board (MC-12.3):
 - **No device key:** a Cortex-A53 has no RNDR (100000-KRN-0279).
 - **The watchdog:** the A31's, armed by the kernel (100004-PRT-0015); a board that stops resets after 16 s.
 - **512 MiB on the H5:** in QEMU the system boots to the shell in 512 MiB (the CI group's memory); the board's map is smaller by what U-Boot and TF-A keep.
+
+## 10. The clock and the time servers
+
+Neither board has a battery for its RTC: the time is lost at power-off and kept across a restart. Until the clock is set after a power-on, `time` shows no time and the updater refuses every release as expired, on purpose ([100004-MOB-0016](../../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md)). The network sets it through `timed`, which needs these lines in the card's `netpolicy.txt`: two NTS servers and two plain ones, as at least two must agree, and NTS's key establishment is TLS, which needs a time already. The plain ones give the first time after a power-on, unauthenticated; the owner's `date set` over the link's cable gives one too, and the link's client gets it at once. The trade-off is in the boards' threat models:
+
+```
+timed ptbtime1.ptb.de tcp 4460 4294967295
+timed ptbtime1.ptb.de udp 123 4294967295
+timed ntppool1.time.nl tcp 4460 4294967295
+timed ntppool1.time.nl udp 123 4294967295
+timed ptbtime2.ptb.de udp 123 4294967295
+timed time.cloudflare.com udp 123 4294967295
+```
+
+What is made: `rtc` drives the H5's and the H616's RTC, and keeps a clock in memory with no device (host tests only). What is not: `init` starts no `rtc` on these boards yet, for the RTC's node or with no device (asked of `KRN`), and `timed` does not set a clock that reads none (asked of `NET`). Nothing of this has run on a board (MC-12.3).

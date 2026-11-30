@@ -40,7 +40,7 @@ const PID_OUT: u32 = 0; const PID_IN: u32 = 1 << 8; const PID_SETUP: u32 = 2 << 
 const T: u32 = 1; const TYPE_QH: u32 = 2;
 
 const RING: usize = 8; const QUEUE: usize = 8; const MAX_INTERRUPTS: usize = 16;
-const MAX_DEVICES: usize = 16; const MAX_PIPES: usize = 6; const MAX_DEPTH: u8 = 5;
+pub const MAX_DEVICES: usize = 16; const MAX_PIPES: usize = 6; const MAX_DEPTH: u8 = 5;
 const SCAN_TRIES: u8 = 3;
 const SWEEP_MS: u64 = 5_000; // every hub port is looked at this often; between, only those its status endpoint names
 
