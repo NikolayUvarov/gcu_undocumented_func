@@ -1,6 +1,6 @@
 # 100004-KRN-0305 — `init` starts `sun8i_emac` on the Zero 3, with the CCU, pin and syscon writes it needs
 
-**Type:** kernel, `init`, ABI, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-29: made on `claude/100004-KRN-0305-sun8i-emac-on-the-zero-3`) · **Blocked by:** [100000-KRN-0279](100000-KRN-0279-random-bytes-on-a-cpu-without-rndr.md) (ABI 42 before 43; the branch carries it) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0120 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.3, MC-12.4
+**Type:** kernel, `init`, ABI, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 193, ABI 43 and handoff 44; the QEMU case of `NODE_UPDATE` and the Zero 3's run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0120 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -98,6 +98,17 @@ Those registers live in nodes no driver holds:
 - Built: `init` for both architectures, the kernel for both, the driver for aarch64. Kernel 8637 lines of the budget's 8640.
 
 **Not made:** the QEMU case of `NODE_UPDATE` and `PLATFORM_DEVICE_TREE`. `virt` has no node `init` writes. Criterion 3 stays open for it and for the suites on the machines.
+
+**Tested on the machines (2026-11-30)** on c5f85265d7, this chain's head 4118fdcd5d merged with 100004-KRN-0308, on `main` 8bb81e5c29, gate tag `check-c5f85265-k193`. Fifteen groups passed:
+- i9: x86 keys, shell, tools; x86 network, TLS and Effector;
+- acc1: x86 boot, display, shell, memory, clock; x86 services, storage, audio; x86 an update from the previous release;
+- acc2: aarch64 programs, shell and four CPUs; aarch64 boot and fault containment; aarch64 an update from the previous release;
+- x32: aarch64 the board from a device tree, under U-Boot; x86 USB image; x86 the updater and an update through the link;
+- x32-2: host tests; aarch64 network, TLS and Effector; aarch64 an update through the link.
+
+The U-Boot group and every suite that boots passed with `sun8i_emac` not started (no EMAC node in `virt`). The QEMU case of `NODE_UPDATE` and `PLATFORM_DEVICE_TREE` is still not made; the Zero 3's run is DRV's.
+
+**Landed** in round 193: `main` 14962a5638, gate 64 of 64 groups (r193), every suite that boots among them.
 
 ## Related
 

@@ -1,6 +1,6 @@
 # 100000-KRN-0279 — Random bytes on a CPU without RNDR
 
-**Type:** security, porting (ABI) · **Owner:** `KRN` (the kernel session), with `NET` for `keystore` · **Priority:** P1 (2026-11-29: MOB's first ask for the boards' network) · **Status:** in progress (2026-11-29: made on `claude/100000-KRN-0279-random-without-rndr`) · **Blocked by:** — for the design and QEMU; a PinePhone or an Allwinner board for the run · **Main task:** [100000](100000-a-phone-the-pinephone-first.md) · **Roadmap:** track H · **Constitution:** MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** security, porting (ABI) · **Owner:** `KRN` (the kernel session), with `NET` for `keystore` · **Priority:** P1 (2026-11-29: MOB's first ask for the boards' network) · **Status:** in progress (2026-11-30: in `main` since round 193, ABI 42 and handoff 43; the boards' run left) · **Blocked by:** — for the design and QEMU; a PinePhone or an Allwinner board for the run · **Main task:** [100000](100000-a-phone-the-pinephone-first.md) · **Roadmap:** track H · **Constitution:** MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -74,6 +74,17 @@ This blocks stage 2 and later of 100000 (the network, the updater's signed fetch
     - read-only, the file is not used, and without another source keystore has no key.
 - **Docs:** `docs/api` (ABI 42, handoff 43); the aarch64 profile and TCB; both boards' profiles and TCBs.
 - **The H616's TRNG** (step 2) is not made.
+
+**Tested on the machines (2026-11-30)** on c5f85265d7, this chain's head 4118fdcd5d merged with 100004-KRN-0308, on `main` 8bb81e5c29, gate tag `check-c5f85265-k193`. Fifteen groups passed:
+- i9: x86 keys, shell, tools; x86 network, TLS and Effector;
+- acc1: x86 boot, display, shell, memory, clock; x86 services, storage, audio; x86 an update from the previous release;
+- acc2: aarch64 programs, shell and four CPUs; aarch64 boot and fault containment; aarch64 an update from the previous release;
+- x32: aarch64 the board from a device tree, under U-Boot; x86 USB image; x86 the updater and an update through the link;
+- x32-2: host tests; aarch64 network, TLS and Effector; aarch64 an update through the link.
+
+In the aarch64 network group `seed_check` printed `PASS: the loader's seed file on cortex-a72 (no RNDR): renewed before each use and read back, the kernel's generator seeded from THE SEED FILE, the device key made and tls ready from SEED; read-only, it is not used`. The x86 one ran on qemu64. QEMU's devices, not a board's: the boards' run is MOB's.
+
+**Landed** in round 193: `main` 14962a5638, gate 64 of 64 groups (r193), every suite that boots among them. Criterion 2 is met in part: `seed_check` ran on QEMU `virt` with a Cortex-A72 under AAVMF, not a Cortex-A53 under U-Boot, and the `net` suite's SFTP login ran on the default CPU, which has RNDR.
 
 ## Related
 
