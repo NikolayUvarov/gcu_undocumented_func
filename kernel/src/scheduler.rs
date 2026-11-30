@@ -373,6 +373,13 @@ impl Scheduler {
         if let Some(init) = self.tasks.iter_mut().flatten().find(|t| t.pid == 1) { for byte in line.bytes() { init.log.push(byte); } }
         self.for_the_log(line.trim_end());
     }
+    // A line made after boot: on the console while the kernel holds it and in the system log, which is all a board whose
+    // console the link took shows (100004-KRN-0309).
+    fn say(&mut self, args: core::fmt::Arguments) {
+        let line = alloc::format!("{}", args);
+        crate::serial_print(&line);
+        self.for_the_log(line.trim_end());
+    }
     // A line for the system log, which logd reads with STAT_KERNEL_LINES (000-KRN-0286): the last STAT_LINES are kept.
     fn for_the_log(&mut self, text: &str) {
         let len = text.len().min(STAT_LINE_BYTES);
@@ -922,7 +929,7 @@ impl Scheduler {
                 if whole && self.lent_whole.contains(&base) { return Err(ERR_BUSY); }
                 if let Some(other) = nodes.sharer(a, b).filter(|_| !whole) {
                     let name = |i: usize| nodes.get(i).map_or(&[][..], |n| n.compatible());
-                    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) NOT LENT: ITS PAGES AT {:#X} HOLD NODE {}'S REGISTERS ({})\n",
+                    self.say(format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) NOT LENT: ITS PAGES AT {:#X} HOLD NODE {}'S REGISTERS ({})\n",
                         a, core::str::from_utf8(name(a)).unwrap_or("?"), base, other, core::str::from_utf8(name(other)).unwrap_or("?")));
                     return Err(ERR_RIGHTS);
                 }
@@ -930,7 +937,7 @@ impl Scheduler {
                     .any(|r| crate::nodes::holds_ram(r.kind) && r.start < end && r.start + r.pages * 4096 > base);
                 if ram || platform::kernel_owns(base, end) {
                     let name = nodes.get(a).map_or(&[][..], |n| n.compatible());
-                    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) NOT LENT: ITS PAGES AT {:#X} HOLD {}\n",
+                    self.say(format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) NOT LENT: ITS PAGES AT {:#X} HOLD {}\n",
                         a, core::str::from_utf8(name).unwrap_or("?"), base, if ram { "RAM" } else { "REGISTERS THE KERNEL DRIVES" }));
                     return Err(ERR_RIGHTS);
                 }
@@ -940,7 +947,7 @@ impl Scheduler {
                 if whole {
                     self.lent_whole.push(base);
                     let name = |i: usize| core::str::from_utf8(nodes.get(i).map_or(&[][..], |n| n.compatible())).unwrap_or("?");
-                    for other in nodes.sharers(a, b) { let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) LENT WITH ITS PAGES AT {:#X}, NODE {}'S REGISTERS ({}) IN THEM\n", a, name(a), base, other, name(other))); }
+                    for other in nodes.sharers(a, b) { self.say(format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) LENT WITH ITS PAGES AT {:#X}, NODE {}'S REGISTERS ({}) IN THEM\n", a, name(a), base, other, name(other))); }
                 }
                 if !self.lent.contains(&(base, end)) { self.lent.push((base, end)); }
                 Ok(Capability::Mmio(base as usize, bytes as usize))
@@ -980,19 +987,21 @@ impl Scheduler {
                         let from = bar.base;
                         if unsafe { pci::move_bar(&mut self.devices[a], b, page) } {
                             bar.base = page;
-                            let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} MOVED FROM {:X} TO {:X}: ITS PAGE HELD REGISTERS OF {:06X}\n", b, device.location(), from, page, other));
+                            self.say(format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} MOVED FROM {:X} TO {:X}: ITS PAGE HELD REGISTERS OF {:06X}\n", b, device.location(), from, page, other));
                         }
                     }
                 }
                 let (start, end) = (bar.base & !0xFFF, (bar.base + bar.size).next_multiple_of(4096));
                 let mut sharers = self.devices.iter().enumerate().filter(|&(i, d)| i != a && d.class != device.class
                     && d.bars.iter().any(|b| !b.io && b.size != 0 && b.base < end && b.base + b.size > start));
-                if let Some((_, other)) = sharers.clone().find(|(_, d)| d.granted) {
-                    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} AT {:X} NOT GRANTED: ITS PAGE HOLDS REGISTERS OF {:06X}, ALREADY GRANTED\n", b, device.location(), bar.base, other.location()));
+                let granted = sharers.clone().find(|(_, d)| d.granted).map(|(_, d)| d.location());
+                let shared = sharers.next().map(|(_, d)| (d.location(), d.class));
+                if let Some(other) = granted {
+                    self.say(format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} AT {:X} NOT GRANTED: ITS PAGE HOLDS REGISTERS OF {:06X}, ALREADY GRANTED\n", b, device.location(), bar.base, other));
                     return Err(ERR_RIGHTS);
                 }
-                if let Some((_, other)) = sharers.next() {
-                    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} AT {:X} SHARES ITS PAGE WITH {:06X} (CLASS {:06X}), WHICH NO OTHER DRIVER GETS\n", b, device.location(), bar.base, other.location(), other.class));
+                if let Some((other, class)) = shared {
+                    self.say(format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} AT {:X} SHARES ITS PAGE WITH {:06X} (CLASS {:06X}), WHICH NO OTHER DRIVER GETS\n", b, device.location(), bar.base, other, class));
                 }
                 let enabled = unsafe { if kind == PLATFORM_DEVICE_BAR_IDLE { pci::registers_only(&device) } else { pci::enable_memory(&device) } };
                 if !enabled { return Err(ERR_IO); }
@@ -1278,7 +1287,7 @@ impl Scheduler {
             if let Some((device, entry)) = self.msi[vector] { s.masked = pci::msi_mask(&self.devices[device], entry, true); }
             if s.masked && s.said.is_none_or(|said| now >= said + STORM_SAY_MS) {
                 s.said = Some(now);
-                let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: MSI {} STORM: {} MESSAGES NOT TAKEN IN {} MS, MASKED UNTIL ITS DRIVER TAKES THE LAST\n", irq, s.lost, now - s.since));
+                self.say(format_args!("MIND CORE KERNEL: MSI {} STORM: {} MESSAGES NOT TAKEN IN {} MS, MASKED UNTIL ITS DRIVER TAKES THE LAST\n", irq, s.lost, now - s.since));
             }
         }
         self.storms[vector] = s;
@@ -1594,7 +1603,7 @@ impl Scheduler {
 
     // NODE_UPDATE (100004-KRN-0305): register `offset` of node `node`'s first range, its `mask` bits set to `value`'s, for
     // init's clocks, resets and pins; refused in a range lent to a driver, over RAM and over the kernel's own registers.
-    fn node_update(&self, node: usize, offset: usize, mask: u32, value: u32) -> Result<usize, usize> {
+    fn node_update(&mut self, node: usize, offset: usize, mask: u32, value: u32) -> Result<usize, usize> {
         let nodes = crate::platform_nodes::table();
         let record = nodes.get(node).filter(|n| n.reg_count > 0).ok_or(ERR_NOT_FOUND)?;
         let [base, size] = record.regs[0];
@@ -1605,7 +1614,7 @@ impl Scheduler {
         let old = unsafe { core::ptr::read_volatile(at as *const u32) };
         unsafe { core::ptr::write_volatile(at as *mut u32, old & !mask | value & mask); }
         let now = unsafe { core::ptr::read_volatile(at as *const u32) };
-        let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) REGISTER +{:#X}: {:#010X} -> {:#010X}\n",
+        self.say(format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) REGISTER +{:#X}: {:#010X} -> {:#010X}\n",
             node, core::str::from_utf8(record.compatible()).unwrap_or("?"), offset, old, now));
         Ok(now as usize)
     }

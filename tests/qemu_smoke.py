@@ -20548,6 +20548,14 @@ def console_channel_check(args, disk, machine):
             assert f"[INIT] shell PID={shell} KILLED" in again and re.search(r"\[INIT\] shell RESTARTED PID=\d+", again), again[-2000:]
             assert "SERIAL LINE" not in again, again[-2000:]
             assert vm.services()["shell"] != shell
+            # 100004-KRN-0309: a line the kernel makes after boot (here as init asks for the console's node) is in the system
+            # log as the kernel's record, which is all that shows it on a board whose console the link took. logd looks within 60 s.
+            deadline = time.monotonic() + 120
+            while "(arm,pl011) NOT LENT" not in (kernel := vm.command("dmesg -s kernel", raw=True, timeout=30)):
+                assert time.monotonic() < deadline, kernel[-1500:]
+                time.sleep(10)
+            assert re.search(r"MIND CORE KERNEL: PLATFORM NODE \d+ \(arm,pl011\) NOT LENT: ITS PAGES AT 0x9000000 HOLD NODE 35'S REGISTERS \(snps,dw-apb-uart\)", kernel), kernel[-1500:]
+            print("PASS: the kernel's NOT LENT line, made after boot, is in the system log as the kernel's record (100004-KRN-0309)", flush=True)
             print("PASS: console channel (100000-KRN-0222): virt's tree with a DesignWare UART's node in the console's page; the console's node lent to none, "
                   "init gave the shell the kernel's channel, and the shell's commands and their output came through it; a killed shell's successor "
                   "got the same channel, which init keeps for restarts, and answered through it, init's lines staying in the log", flush=True)

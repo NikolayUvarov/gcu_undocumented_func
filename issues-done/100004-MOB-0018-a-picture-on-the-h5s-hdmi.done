@@ -1,0 +1,105 @@
+# 100004-MOB-0018 — A picture on the H5's HDMI through U-Boot's GOP — done
+
+**Type:** board check (no change to the code or the firmware) · **Owner:** `MOB` · **Priority:** P2 · **Status:** done (2026-11-30) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+2026-11-30, card `fast-test` afb3a8e54, the Orange Pi Zero Plus 2 rebooted with an HDMI monitor attached. U-Boot
+(v2026.10, `scripts/board_uboot.sh`) set up DE2, TCON0 and the DW-HDMI controller from the monitor's EDID and handed
+the frame buffer over as the loader's GOP, and the compositor drew into it. The report that reached MOB said the monitor
+found no signal on the H5's input.
+
+The maintainer corrected it the same day: the input that stayed black, so that the monitor went back to another one,
+was the Orange Pi Zero 3's, whose firmware and MIND Core drive no display. The H5's input had a picture all along.
+
+## What was seen on the board
+
+All on the card written from `fast-test` afb3a8e54dc7 (U-Boot of settings 6, its preboot lines `gpio set PL10; PA17;
+PA9`): evidence for that card, not for `main` (MC-12.1). The logs are in the bench's `logs-2026-11-30/m18-*`.
+
+- **The maintainer** (2026-11-30, between about 09:40 and 10:00 UTC): on the H5's input of the shared monitor, a
+  Lenovo P24h-10, MIND Core's shell prompt `MIND>` as sharp text, and the monitor holds that input.
+- **The loader and the kernel,** the same on each boot of the day (08:57, 09:11, 09:19, 09:21 and 09:58 UTC):
+
+```
+MIND CORE BOOT: 1 GRAPHICS OUTPUTS
+MIND CORE BOOT: GOP 0: 2560x1440 STRIDE 2560 BGR FB 0x000000005E000000
+MIND CORE BOOT: GOP 0: NO EDID
+MIND CORE BOOT: 1 MODES; KEPT THE FIRMWARE'S 2560x1440: NO PREFERRED MODE
+MIND CORE BOOT: USING GOP 0: 2560x1440 STRIDE 2560 BGR FB 0x000000005E000000
+MIND CORE KERNEL: DEVICE TREE: A SIMPLE FRAMEBUFFER 2560x1440 AT 0x5e000000, NOT USED
+```
+
+  `NO EDID`: U-Boot's UEFI offers no EDID protocol, so the loader keeps the firmware's one mode.
+- **The compositor and the shell:**
+
+```
+[COMPOSITOR] SCREEN 2560X1440, STRIDE 2560, FORMAT BGR
+[COMPOSITOR] SCREEN OF PID 32 IN FRONT
+[COMPOSITOR] SCREEN IN FRONT #1: FIRST FRAME IN 61 MS, 0 OF 3686400 PIXELS NOT BLACK
+[SHELL] FIRST FRAME 2560X1440 AT 4.4 S
+[COMPOSITOR] SCREEN IN FRONT #1: 2 FRAMES IN 1000 MS, LONGEST 101 MS (THE TASK HELD 75 MS AT MOST), 3717032 PIXELS WRITTEN, 3686400 NOT BLACK
+[COMPOSITOR] SCREEN IN FRONT #1: 1 FRAMES IN 1000 MS, LONGEST 41 MS (THE TASK HELD 40 MS AT MOST), 12373 PIXELS WRITTEN, 3686400 NOT BLACK
+```
+
+  About one frame a second once the shell is drawn: what it writes, not a limit of the screen.
+- **The frame buffer in MIND Core's map** (`physmap`, 09:10): `0x5e000000-0x5ee0ffff 14400K reserved` and
+  `framebuffer`; the firmware's boot-services ranges around it join the frame pool (100004-KRN-0301), it does not.
+- **At U-Boot's prompt** (09:15 and 09:21, COM16 through effector485, the autoboot stopped by `stop`, then `boot`),
+  reads of the working state. The only writes were two bounded ones, undone before the boot: the HDMI controller's
+  address unscramble (`0x01ef0014`), set for the controller's reads and cleared after, as U-Boot leaves it; and the DDC
+  master's registers (`0x01ee7e00`…), driven as U-Boot's `hdmi_read_edid` drives them, to read the EDID. A plain reboot
+  at 09:58 left the board with none of them.
+  - `bdinfo`: `Video = sunxi_de2 active`, `FB base = 0x5e000000`, `FB size = 2560x1440x32`; `dm tree`: `sunxi_de2`, its
+    `vidconsole0` and `sunxi_dw_hdmi` probed.
+  - **The monitor's EDID** over the H5's own DDC: 256 bytes, both checksums right, a P24h-10, EDID 1.3 with an HDMI
+    vendor block; its first detailed timing 2560x1440 at 59.95 Hz, 241.5 MHz (reduced blanking, 2720 x 1481), its second
+    1920x1080 at 60 Hz, 148.5 MHz. U-Boot takes the first.
+
+| Register | Value | What it says |
+|---|---|---|
+| CCU `PLL_VIDEO` (0x01c20010) | `91000900` | on, locked, integer mode, N = 10, M = 1: 240 MHz, the closest below 241.5 that `sunxi_dw_hdmi_pll_set` finds (N at most 128) |
+| CCU `PLL_DE` (0x48), `DE_CLK` (0x104) | `91002301`, `81000000` | 432 MHz, locked; the DE clock from it, on |
+| CCU `TCON0_CLK`, `HDMI_CLK`, `HDMI_SLOW_CLK` (0x118, 0x150, 0x154) | `80000000` each | on, from the video PLL undivided; the DDC clock on |
+| CCU bus gates 1 (0x64), resets 1 (0x2c4) | `00001809`, `00001c09` | TCON0, HDMI and DE clocked and out of reset |
+| TCON0 `GCTL`, `GINT0` | `80000000`, `00005000` | on; TCON1's vertical-blank flag (bit 14) set |
+| TCON0 `TCON1_CTL`, basic 0 to 5 (0x90–0xa8) | `800001e0`; `09ff059f` x3, `0a9f006f`, `0b920025`, `001f0004` | on; 2560 x 1440, H total 2720 (back porch 112), V total 1481 (38), syncs 32 and 5 |
+| TCON0 0xfc, read three times | `200001ee`, `2000009c`, `30000505` | its low bits, the current line, change: it scans |
+| DE2 mixer 0 (0x01100000), UI channel 1 (0x01103000) | `00000001` … `059f09ff`; `00000401`, pitch `2800`, address `5e000000` | on, 2560 x 1440, XRGB8888 from the frame buffer |
+| HDMI PHY `POL`, `ANA_CFG1–3` (0x01ef0000, 0x20–0x28) | `00000200`; `01ffff7f`, `8063b000`, `0f8246b5` | V sync low; the four lanes' drivers on; the driver's settings above 148.5 MHz |
+| HDMI PHY `PLL_CFG1–3`, `ANA_STS` (0x2c–0x38) | `f2dc5fdf`, `800863c0`, `00000001`, `000afef0` | its PLL on, divider 1; calibration done |
+| DW-HDMI `FC_INVIDCONF`, `FC_IN*` (0x01ee1000–0x100d) | `38`; `00 0a a0 00 a0 05 29 30 00 20 00 03 05` | HDMI mode, H sync high, V sync low; 2560 + 160, 1440 + 41, H 48/32, V 3/5 |
+| DW-HDMI `PHY_STAT0` (0x3004), `MC_CLKDIS` (0x4001) | `02`, `74` | hot plug high; the pixel, TMDS and audio clocks on |
+
+## What was not done
+
+- **No change to U-Boot.** While the report still said the H5's input had no signal, a limit of U-Boot's HDMI modes to
+  148.5 MHz was built and tested on the host. The H5's mode of 2560x1440 at 240 MHz works, so it was dropped before it
+  was pushed: `scripts/board_uboot.sh`, `scripts/boards.toml` and the pinned SHA-256 are unchanged, and its cached
+  build (settings 7) was removed.
+- **What would matter later:** U-Boot's driver knows the H3/H5 HDMI PHY's settings only up to 148.5 MHz ("only for
+  following four PHY dividers") and uses the BSP's one setting above that, up to 297 MHz. On this monitor that path
+  gives a sharp picture. A monitor whose first mode is above 148.5 MHz and that shows nothing would point there first.
+
+## Acceptance criteria
+
+- [x] A picture on the H5's HDMI, seen on the board: the maintainer's sharp `MIND>` prompt on the P24h-10's H5 input,
+      the input held (card `fast-test` afb3a8e54).
+- [x] The loader's and the compositor's lines recorded with it: the GOP 2560x1440, stride 2560, BGR, at 0x5E000000, no
+      EDID protocol; the compositor's screen 2560X1440.
+- [x] The working state read at U-Boot's prompt (above), and the frame buffer kept out of the frame pool.
+- [x] The Zero Plus 2's profile, Screen row, says what was seen, for that card.
+
+## Related
+
+- [100004-MOB-0001](../issues/100004-MOB-0001-the-boards-sd-card.md): the card's U-Boot.
+- [100004-KRN-0301](../issues/100004-KRN-0301-boot-services-memory-joins-the-frame-pool.md): boot-services memory in the
+  pool; the frame buffer is not in it.
+- [211-KRN-0016](211-KRN-0016-the-screens-gop-and-boot-progress.done): the loader's GOP lines.
+
+## Resolution
+
+Done 2026-11-30 as a check on the board, with no change to the code or the firmware: the H5's HDMI works through
+U-Boot's DE2, TCON0 and DW-HDMI at 2560x1440 and the loader's GOP, MIND Core's shell shows on it, and the report of no
+signal was the Zero 3's input. Recorded here and in the Zero Plus 2's profile
+(`docs/profile/aarch64-orangepi-zero-plus2/README.md`, Screen row).

@@ -858,7 +858,7 @@ pub const STAT_DEVICES: usize = 9;
 // The kernel's lines for the system log, the last STAT_LINES (000-KRN-0286): `msg[1]` is the first sequence number wanted,
 // so a reader drains nothing and sees what it missed as a gap in the numbers.
 pub const STAT_KERNEL_LINES: usize = 10;
-pub const STAT_LINES: usize = 8;
+pub const STAT_LINES: usize = 32; // a grant's burst of lines within logd's look, 5 s (100004-KRN-0309)
 pub const STAT_LINE_BYTES: usize = 496;
 #[derive(Clone, Copy, Default, Debug)] #[repr(C)] pub struct StatHeader { pub version: u32, pub record_size: u32, pub count: u32, pub total: u32 }
 // What a task waits for (StatTask.wait); wait_on is the endpoint index, IRQ line or the server's PID.
