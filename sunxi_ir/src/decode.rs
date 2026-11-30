@@ -41,8 +41,11 @@ pub struct Code { pub protocol: Protocol, pub scancode: u32, pub toggle: Option<
 
 /// What a frame was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Decoded { Code(Code), /// NEC's repeat code: the key last sent is still held.
-    Repeat }
+pub enum Decoded {
+    Code(Code),
+    /// NEC's repeat code: the key last sent is still held.
+    Repeat,
+}
 
 // Whether `us` is within `low..=high`.
 fn within(level: Level, mark: bool, low: u32, high: u32) -> bool { level.mark == mark && (low..=high).contains(&level.us) }
@@ -163,8 +166,11 @@ pub const GAP_US: u32 = 7_000;
 
 /// What the assembler hands on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Frame<'a> { Levels(&'a [Level]), /// more levels than MAX_LEVELS
-    TooLong(usize) }
+pub enum Frame<'a> {
+    Levels(&'a [Level]),
+    /// More levels than MAX_LEVELS, so many.
+    TooLong(usize),
+}
 
 /// Levels gathered from the receiver's runs into frames: runs of one level merged, spaces before a frame's first burst
 /// dropped, and a frame ended by a space of GAP_US or by `end` (the receiver went idle).

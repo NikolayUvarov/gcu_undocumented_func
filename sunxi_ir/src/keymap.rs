@@ -121,7 +121,14 @@ pub const HELD_MS: u64 = 200;
 
 /// What a code is to the key it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Act { /** a new press */ Press, /** the held key, due to repeat */ Repeat, /** the held key, not due yet */ Held }
+pub enum Act {
+    /// A new press.
+    Press,
+    /// The held key, due to repeat.
+    Repeat,
+    /// The held key, not due yet.
+    Held,
+}
 
 /// Which codes are presses and which a held key's repeats.
 #[derive(Default)]

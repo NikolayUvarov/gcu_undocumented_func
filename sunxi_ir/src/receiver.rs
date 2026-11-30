@@ -8,8 +8,11 @@ pub const SILENCE_MS: u64 = 40;
 
 /// What a poll found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event<'a> { Frame(Frame<'a>), /// the FIFO overran: the frame then on the air is lost
-    Overrun }
+pub enum Event<'a> {
+    Frame(Frame<'a>),
+    /// The FIFO overran: the frame then on the air is lost.
+    Overrun,
+}
 
 pub struct Receiver<B: Bus> { pub cir: Cir<B>, assembler: Assembler, last_byte_ms: u64 }
 
