@@ -50,6 +50,8 @@ pub const R6_ERRORS: u32 = 0xE000;
 
 /// CMD5 is repeated until the card is ready, within this (the specification's 1 s, with room).
 pub const READY_NS: u64 = 2_000_000_000;
+/// The first CMD5 is asked again while unanswered, within this.
+pub const PROBE_NS: u64 = 50_000_000;
 /// Between two CMD5, and between two reads of a function's ready bit.
 pub const RETRY_NS: u64 = 10_000_000;
 /// The most bytes of one CMD53 in byte mode.
@@ -149,7 +151,15 @@ pub fn init<B: Bus, C: Clock>(host: &mut Host<B, C>, clocks: Clocks, four: bool)
     host.clock(clocks.ident).map_err(at(Step::Clock))?;
     let _ = host.command(&Command::new(52, direct(true, 0, false, IO_ABORT, RESET), Response::Short), Data::None);
     host.command(&Command::new(0, 0, Response::None), Data::None).map_err(at(Step::Idle))?;
-    let [probe, ..] = host.command(&Command::new(5, 0, Response::NoCrc), Data::None).map_err(at(Step::Probe))?;
+    // Just after RES the card does not answer yet (the AP6212 at 200 kHz: the second CMD5, 1 ms on): asked within PROBE_NS.
+    let start = host.clock.now_ns();
+    let probe = loop {
+        match host.command(&Command::new(5, 0, Response::NoCrc), Data::None) {
+            Ok([probe, ..]) => break probe,
+            Err(fault) if fault.no_answer() && host.clock.now_ns().saturating_sub(start) < PROBE_NS => host.pause(RETRY_NS),
+            Err(fault) => return Err(Failure::Fault(Step::Probe, fault)),
+        }
+    };
     if r4_functions(probe) == 0 { return Err(Failure::NoFunction(probe)); }
     let voltages = probe & OCR_MASK & OCR_VOLTAGES;
     if voltages == 0 { return Err(Failure::Voltage(probe)); }

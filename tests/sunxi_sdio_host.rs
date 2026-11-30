@@ -271,3 +271,25 @@ fn a_write_just_after_the_fifos_reset_at_a_slow_module_clock_loses_no_word() {
     sdio::read(&mut host, 1, 0x200, true, 64, &mut out).unwrap();
     assert_eq!(out, data);
 }
+
+#[test]
+fn a_card_that_does_not_answer_just_after_res_is_asked_again() {
+    // The AP6212 at 200 kHz leaves the first CMD5 after RES unanswered (the board, 100004-MOB-0015).
+    let (mut host, _) = ready(Faults::default());
+    host.bus.card.deaf_after_reset = 1;
+    let from = host.bus.seen.len();
+    let card = sdio::init(&mut host, CLOCKS, true).expect("set up again");
+    assert_eq!(card.rca, RCA);
+    let again = &host.bus.seen[from..];
+    assert_eq!(indices(again)[..4], [52, 0, 5, 5]);
+    assert_eq!((again[2].arg, again[3].arg, again[4].arg), (0, 0, sdio::OCR_VOLTAGES), "the probe asked again, then the voltages");
+    // A card that keeps silent fails at the probe within PROBE_NS.
+    host.bus.card.deaf_after_reset = u32::MAX;
+    let start = host.clock.now;
+    match sdio::init(&mut host, CLOCKS, true) {
+        Err(sdio::Failure::Fault(sdio::Step::Probe, fault)) => assert!(fault.no_answer()),
+        other => panic!("{other:?}"),
+    }
+    let took = host.clock.now - start;
+    assert!(took >= sdio::PROBE_NS && took < sdio::PROBE_NS + 3 * sdio::RETRY_NS, "{took} ns");
+}

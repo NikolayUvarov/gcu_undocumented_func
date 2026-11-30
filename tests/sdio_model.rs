@@ -73,6 +73,9 @@ pub struct Card {
     pub functions: Vec<Option<Box<dyn Function>>>,
     pub aborts: Vec<u8>,
     pub resets: u32,
+    /// CMD5s left unanswered after each RES (the AP6212 at 200 kHz: the first), and those still to come.
+    pub deaf_after_reset: u32,
+    deaf: u32,
     asked_rca: u32,
 }
 
@@ -94,7 +97,7 @@ impl Card {
         list.extend(functions.into_iter().map(Some));
         while list.len() < 8 { list.push(None); }
         let _ = count;
-        Card { state: State::Init, tries: 0, ready_after: 3, cccr, fbr: [[0; 0x100]; 8], cis, functions: list, aborts: Vec::new(), resets: 0, asked_rca: 0 }
+        Card { state: State::Init, tries: 0, ready_after: 3, cccr, fbr: [[0; 0x100]; 8], cis, functions: list, aborts: Vec::new(), resets: 0, deaf_after_reset: 0, deaf: 0, asked_rca: 0 }
     }
     pub fn count(&self) -> u8 { self.functions.iter().filter(|f| f.is_some()).count() as u8 }
     pub fn four(&self) -> bool { self.cccr[0x07] & 3 == 2 }
@@ -104,6 +107,7 @@ impl Card {
     }
     fn reset(&mut self) {
         self.resets += 1;
+        self.deaf = self.deaf_after_reset;
         self.state = State::Init;
         self.tries = 0;
         self.cccr[0x02] = 0;
@@ -237,6 +241,7 @@ impl Model {
         let card = &mut self.card;
         match index {
             0 => { assert_ne!(flags & INIT_SEQUENCE, 0, "CMD0 sends the 80 clocks first"); Reply::Silent }
+            5 if card.state <= State::Ready && card.deaf > 0 => { card.deaf -= 1; Reply::Timeout }
             5 if card.state <= State::Ready => {
                 assert_eq!(flags & CHECK_CRC, 0, "R4 has no CRC");
                 let offered = self.faults.ocr.unwrap_or(0x00FF_8000);
