@@ -103,6 +103,10 @@ const RECOVERY_RECORD: usize = 48 + 32;
 /// Recovery records whose places a mount remembers; past them, a new recovery key or a forget finds the rest by a scan.
 pub const RECOVERIES: usize = 4;
 
+// A flush: done, or refused by a drive that refuses every flush, which is no error (the medium says the write is then
+// only written, 307-STO-0055); false for one that failed.
+fn flushed<D: Device>(dev: &mut D) -> bool { dev.flush() || dev.refuses_flush() }
+
 /// The medium under the store: sectors of SECTOR bytes, read and written up to RECORD_SECTORS at a time.
 pub trait Device {
     fn sectors(&self) -> u64;
@@ -112,6 +116,9 @@ pub trait Device {
     /// Writes `data.len() / SECTOR` sectors at `lba`.
     fn write(&mut self, lba: u64, data: &[u8]) -> bool;
     fn flush(&mut self) -> bool;
+    /// Whether the drive refuses every flush (307-STO-0055): a flush that failed there is no error, and what is written
+    /// is only `written`, not known to be on the medium. A medium that cannot tell keeps the default.
+    fn refuses_flush(&mut self) -> bool { false }
     /// Drops what the device read ahead, so the next read reaches the medium: called where a pass or a scrub starts,
     /// which look for damage made behind the store's back.
     fn forget(&mut self) {}
@@ -817,7 +824,7 @@ impl<'a, D: Device> Store<'a, D> {
                 // Only a random key is kept off the medium: a derived one could be found again without its keeper.
                 let mut id = [0u8; 8];
                 let kept = (random && crypto.random(&mut id) && keeper.as_mut().is_some_and(|k| k.put(&id, &key))).then_some(id);
-                if !dev.write(0, &superblock(Some((&key, crypto)), kept.as_ref())) || !dev.flush() { return Err(Error::Device); }
+                if !dev.write(0, &superblock(Some((&key, crypto)), kept.as_ref())) || !flushed(&mut dev) { return Err(Error::Device); }
                 (key, Some(random), kept.map(|id| (id, key)))
             }
         };
@@ -1203,7 +1210,7 @@ impl<'a, D: Device> Store<'a, D> {
             if !self.dev.write(at, &self.buffer[..k * SECTOR]) { return Err(Error::Device); }
             at += k as u64;
         }
-        if !self.dev.flush() || !self.dev.write(lba, &self.buffer[..SECTOR]) || !self.dev.flush() { return Err(Error::Device); }
+        if !flushed(&mut self.dev) || !self.dev.write(lba, &self.buffer[..SECTOR]) || !flushed(&mut self.dev) { return Err(Error::Device); }
         Ok(())
     }
 
@@ -1239,7 +1246,7 @@ impl<'a, D: Device> Store<'a, D> {
         let n = seal_frame(self.crypto, keys, &mut self.buffer[..], lba, len, domain);
         // A scrub inside the blank run written now would read the record's middle as damaged: it goes on after it.
         if (lba + 1..lba + n as u64).contains(&self.scrub_at) { self.scrub_at = lba + n as u64; }
-        if !self.dev.write(lba, &self.buffer[..n * SECTOR]) || !self.dev.flush() { return Err(Error::Device); }
+        if !self.dev.write(lba, &self.buffer[..n * SECTOR]) || !flushed(&mut self.dev) { return Err(Error::Device); }
         Ok(())
     }
 
