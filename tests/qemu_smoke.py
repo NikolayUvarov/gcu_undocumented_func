@@ -11595,8 +11595,8 @@ def ohci_suite(args):
     by vfs_server as models: from USB and its files read back with the host's SHA-256 (many bulk transfers, the toggles
     carried by the ED); then pci-ohci as ich9-usb-ehci1's companion (masterbus), where EHCI hands a full-speed keyboard to it
     by its port's owner bit, as on the boards, and the keyboard types there. On x86 (pc) and on aarch64 (virt), the
-    controllers on PCI; it needs init's grant of a PCI OHCI in mind::usb::OHCI's slots, which KRN is asked for (not in a
-    CI group until then). QEMU's devices, not a board's (MC-12.1)."""
+    controllers on PCI, granted by init in mind::usb::OHCI's slots (100004-KRN-0308). QEMU's devices, not a board's
+    (MC-12.1)."""
     import copy
     import hashlib
     pc = copy.copy(args)

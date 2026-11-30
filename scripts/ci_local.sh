@@ -83,7 +83,7 @@ X86_GROUPS=(
     "x86: a release that loses the server, rolled back|$X86 --suites rollback"
     "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes"
     "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap"
-    "x86: keys, shell, tools|$X86 --suites keys,shell,tools,bench,windows,tablet,usb,ehci,nnd,iso,cameras"
+    "x86: keys, shell, tools|$X86 --suites keys,shell,tools,bench,windows,tablet,usb,ehci,ohci,nnd,iso,cameras"
     "x86: the window manager|$X86 --suites wm"
     "x86: files and block writes|$X86 --suites vfs,edit,disk,block,store,storefaults"
     "x86: the updater and an update through the link|$X86 --suites updater,linkupdate"
@@ -109,7 +109,7 @@ X86_GROUPS=(
 A64_GROUPS=(
     "build (aarch64)|ARCH=aarch64 ./02_build.sh --fixtures"
     "aarch64: boot and fault containment|python3 tests/aarch64_smoke.py"
-    "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,usb,ehci,devicetree,efivar,nnd"
+    "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,usb,ehci,ohci,devicetree,efivar,nnd"
     # The tools as aarch64's virt shows them: a 37-row screen, a VirtIO tablet, BOOTAA64.EFI (000-APP-0137, 000-KRN-0240).
     "aarch64: tools|$A64 --suites tools,iso"
     "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"

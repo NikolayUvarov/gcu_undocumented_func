@@ -1,6 +1,6 @@
 # 211-DRV-0119 — `usb_host`: 10 ms after SET_ADDRESS before a device's first request, and the descriptor at address 0 on a further try
 
-**Type:** driver (`usb_host`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-11-29) · **Blocked by:** — · **Main task:** 211 (the MacBook Pro) · **Constitution:** MC-12.1
+**Type:** driver (`usb_host`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-11-29; the JetFlash that showed it has stopped being recognized) · **Blocked by:** — · **Main task:** 211 (the MacBook Pro) · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -60,6 +60,12 @@ Linux's `hub_port_init` waits 10 ms after SET_ADDRESS, with the comment "let SET
 - **The same port takes the maintainer's 64 GB stick** on the same build.
 - **The next step, made:** a transaction error at the first request after the address is asked again, all 18 bytes as Linux and Windows ask it, after 50, 100 and 200 ms. If one of them answers, the log says `THE DEVICE ANSWERED AT ITS ADDRESS n MS LATER`. Nothing else changes.
 - **The MacBook runs from the 64 GB stick meanwhile.** The JetFlash is tried again when the maintainer next writes it; nothing waits on it.
+
+**The stick itself, later the same evening:**
+- The maintainer found the JetFlash noticeably slower than his other sticks in general, not only here.
+- On the next try to write it, the PC no longer recognized it.
+- **The reading:** a failing stick is the likelier cause. The delayed retry stays in, since it costs nothing to a device that answers at once.
+- **The MacBook's criterion** waits for another USB 2 stick that fails the same way, or is dropped if none does.
 
 ## Related
 
