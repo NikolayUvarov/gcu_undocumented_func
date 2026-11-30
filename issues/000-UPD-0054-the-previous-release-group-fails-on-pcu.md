@@ -1,6 +1,6 @@
 # 000-UPD-0054 — "aarch64: an update from the previous release" fails on pcu: the updater stops after its metadata line
 
-**Type:** the `previous` suite, `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-11-30: cause named from r196's pcu log; fix made, pcu runs left) · **Blocked by:** — · **Roadmap:** track A · **Constitution:** MC-12.2
+**Type:** the `previous` suite, `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-11-30: cause named, fix made, three pcu runs passed; closed once it lands) · **Blocked by:** — · **Roadmap:** track A · **Constitution:** MC-12.2
 
 ## Problem
 
@@ -54,12 +54,21 @@ So the updater was still inside `raise_floor`, `drop_bundle` or `Store::open` (t
   - one method, `keep_store`, opens the store once and keeps the running release, and every path calls it;
   - while a trial waits, nothing used the store anyway, as staging and rollback wait for the confirmation;
   - the check's wait is not changed.
+- **2026-11-30, the runs of b1d3857ed7:**
+  - **On pcu, three runs of "aarch64: an update from the previous release" passed.** They took 2338 s with the previous release's build, then 164 s and 164 s.
+  - **In each log, the confirmation came at line 415:** `SLOT B CONFIRMED ON THE DISK` while the block store was still mounting. Before, it came only after the mount.
+  - **In this session's container (QEMU under TCG):** the same group passed, its confirmation on the second `ps`, at the block store's 294th system call.
+  - **The groups the change touches passed:**
+    - "x86: an update from the previous release" on x32 (179 s);
+    - "x86: the updater and an update through the link" on acc2 (1516 s);
+    - "aarch64: the updater and the modes" on acc1 (1229 s).
+  - **Not a proof:** these are runs on those machines, through Effector (MC-12.2).
 
 ## Acceptance criteria
 
 - [x] The cause is named from a pcu run (r196's log; see The cause).
 - [x] The fix is made in the updater: a trial boot opens the store after its confirmation.
-- [ ] The group passes three times running on pcu.
+- [x] The group passes three times running on pcu (b1d3857ed7: 2338 s, 164 s, 164 s).
 
 ## Related
 
