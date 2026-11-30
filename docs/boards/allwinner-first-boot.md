@@ -195,15 +195,15 @@ Each is read in the code or in a source, none seen on a board (MC-12.3):
 
 ## 10. The clock and the time servers
 
-Neither board has a battery for its RTC: the time is lost at power-off and kept across a restart. Until the clock is set after a power-on, `time` shows no time and the updater refuses every release as expired, on purpose ([100004-MOB-0016](../../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md)). The network sets it through `timed`, which needs these lines in the card's `netpolicy.txt` (three NTS servers, as at least two must agree):
+Neither board has a battery for its RTC: the time is lost at power-off and kept across a restart. Until the clock is set after a power-on, `time` shows no time and the updater refuses every release as expired, on purpose ([100004-MOB-0016](../../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md)). The network sets it through `timed`, which needs these lines in the card's `netpolicy.txt`: two NTS servers and two plain ones, as at least two must agree, and NTS's key establishment is TLS, which needs a time already. The plain ones give the first time after a power-on, unauthenticated; the owner's `date set` over the link's cable gives one too, and the link's client gets it at once. The trade-off is in the boards' threat models:
 
 ```
 timed ptbtime1.ptb.de tcp 4460 4294967295
 timed ptbtime1.ptb.de udp 123 4294967295
-timed ptbtime2.ptb.de tcp 4460 4294967295
-timed ptbtime2.ptb.de udp 123 4294967295
 timed ntppool1.time.nl tcp 4460 4294967295
 timed ntppool1.time.nl udp 123 4294967295
+timed ptbtime2.ptb.de udp 123 4294967295
+timed time.cloudflare.com udp 123 4294967295
 ```
 
-What is made: `rtc` drives the H5's and the H616's RTC (host tests only). What is not: `init` does not start `rtc` for the RTC's node yet (asked of `KRN`), and `timed` does not set a clock that reads none (asked of `NET`). Nothing of this has run on a board (MC-12.3).
+What is made: `rtc` drives the H5's and the H616's RTC, and keeps a clock in memory with no device (host tests only). What is not: `init` starts no `rtc` on these boards yet, for the RTC's node or with no device (asked of `KRN`), and `timed` does not set a clock that reads none (asked of `NET`). Nothing of this has run on a board (MC-12.3).

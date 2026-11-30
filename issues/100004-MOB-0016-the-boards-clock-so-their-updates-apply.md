@@ -1,6 +1,6 @@
 # 100004-MOB-0016 — The boards' clock, so that a release over the cable or the network applies
 
-**Type:** integration (a board, the updater's clock) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: step 1 on `claude/100004-MOB-0016-allwinner-rtc`, host-tested) · **Blocked by:** the network on the boards (the H5's Wi-Fi and the Zero 3's Ethernet, both in work on their branches); `KRN` for `init`'s part (step 2, asked below); `NET` for `timed` on a clock that reads none (asked below) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-9.5, MC-12.1
+**Type:** integration (a board, the updater's clock) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: steps 1 and 1b on `claude/100004-MOB-0016-allwinner-rtc`, host-tested; step 2 asked of `KRN`; step 3's lines stated) · **Blocked by:** the network on the boards (the H5's Wi-Fi and the Zero 3's Ethernet, both in work on their branches); `KRN` for `init`'s part (step 2, asked below); `NET` for `timed` on a clock that reads none (asked below) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-9.5, MC-12.1
 
 ## Problem
 
@@ -14,7 +14,7 @@ On 2026-11-29 the H5 ran a card with slots and `mmc-write`, written from `fast-t
 - `[INIT] rtc NOT STARTED: NO DEVICE`;
 - `TIME: --:--:--`;
 - `timed` starts only with a network grant;
-- `date set` over the link is a line the shell asks its window about, and the boards have no window.
+- ~~`date set` over the link is a line the shell asks its window about~~ (corrected 2026-11-30: the link's client, in the developer mode or the owner's `link-console` mode, gets `date set` at once, `shell/src/clients.rs` and `tests/shell_host.rs`; it is a program's client that is asked in the window). It still needs `rtc` running, which it is not.
 
 So no release applies on a board, over the cable or otherwise.
 
@@ -133,19 +133,20 @@ after a power-on, and `rtc` answers `now` and `date` with none until it is set (
 `THE CLOCK CANNOT BE READ` and returns, every 10 s, so it never sets the clock: it reads the clock first to count its
 samples from it. Asked: when the clock cannot be read, count the round's samples from the floor (a base of the floor at
 that moment), so that the set is as a first set after boot: two servers that agree, never a time before the floor, the
-step not bounded; and say so in the log. Until then nothing sets the boards' clock after a power-on: `date set` over the
-link is a line the shell asks its window about, and the boards have no window.
+step not bounded; and say so in the log. Until then, after a power-on only the owner's `date set` over the link's cable
+can set the boards' clock, once `rtc` runs: the link's client gets it at once (`shell/src/clients.rs`).
 
-**Step 3, the time servers a board's card needs** (2026-11-30). `scripts/build_and_write.sh` is not changed here
-(100004-LNK-0055 changes it for the boards' Effector policy); these are the lines for the card's `netpolicy.txt`:
+**Step 3, the time servers a board's card needs** (2026-11-30; the two plain ones added the same day, below).
+`scripts/build_and_write.sh` is not changed here (100004-LNK-0055 changes it for the boards' Effector policy); these
+are the lines for the card's `netpolicy.txt`:
 
 ```
 timed ptbtime1.ptb.de tcp 4460 4294967295
 timed ptbtime1.ptb.de udp 123 4294967295
-timed ptbtime2.ptb.de tcp 4460 4294967295
-timed ptbtime2.ptb.de udp 123 4294967295
 timed ntppool1.time.nl tcp 4460 4294967295
 timed ntppool1.time.nl udp 123 4294967295
+timed ptbtime2.ptb.de udp 123 4294967295
+timed time.cloudflare.com udp 123 4294967295
 ```
 
 - **What `timed` takes,** read in its code (`timed/src/main.rs`, `libmind/src/sntp.rs`, `netpolicy/src/main.rs`) and
@@ -153,24 +154,53 @@ timed ntppool1.time.nl udp 123 4294967295
   - host names, resolved by the broker when the grant is made, or once the network is up (111-NET-0074);
   - a TCP rule makes its address an NTS server (RFC 8915, 111-NET-0075), its certificate checked for the name against
     the image's roots (`third_party/roots/cacert.pem`, which holds ISRG's and SSL.com's);
-  - **at least two servers that agree within a second** (`FEWER THAN 2 ANSWERS` otherwise), at most 4; so one server, as
-    `time.cloudflare.com` alone, never sets the clock. Three, so that one may fail.
+  - **at least two servers that agree within a second** (`FEWER THAN 2 ANSWERS` otherwise), at most 4 in all, the NTS
+    servers counted first (`SERVERS`; a plain one only in the room they leave); so one server, as `time.cloudflare.com`
+    alone, never sets the clock;
+  - an address with a UDP rule alone is a plain server (SNTP, no authentication); two NTS servers and two plain ones fill
+    the four.
   - Each line's name resolves to one address, separately. An NTS-KE whose NTP server is not that same address on a UDP
     rule of the grant is refused (`THE GRANT DOES NOT REACH ITS NTP SERVER`), and one that names it by a host name too.
 - **The servers,** each asked once from LEG9 on 2026-11-30 (a script of this session, not a test): NTS-KE over TLS 1.3,
   `ntske/1`, 8 cookies, no NTP server or port record (so the NTP server is the same address, port 123), one IPv4 address
   each: `ptbtime1.ptb.de` 192.53.103.108, `ptbtime2.ptb.de` 192.53.103.104 (PTB), `ntppool1.time.nl` 94.198.159.15
-  (Let's Encrypt certificates). Not chosen:
+  (Let's Encrypt certificates). The plain ones, each asked once over SNTP the same way: `ptbtime2.ptb.de` (stratum 1) and
+  `time.cloudflare.com` (stratum 3), within 0.03 s of LEG9's clock; as plain servers one address a line is enough. Not
+  chosen for NTS:
   - `time.cloudflare.com` (the same NTS-KE, an SSL.com certificate) resolves to two addresses, 162.159.200.1 and
-    162.159.200.123, so its two lines can resolve to different ones and its NTP be out of the grant; as a fourth pair,
-    `timed time.cloudflare.com tcp 4460 4294967295` and `timed time.cloudflare.com udp 123 4294967295`, it serves only
-    when both lines resolve to the same address;
+    162.159.200.123, so its `tcp 4460` line and its `udp 123` line can resolve to different ones, and its NTP be out of
+    the grant; as a plain server that does not matter;
   - `nts.netnod.se` names its NTP server 194.58.206.197, port 4123, outside a grant made from its name.
 - **What else the board needs:** the network with a DNS server from DHCP; `tls`, which needs random bytes (the card's
   seed, 100000-KRN-0279); `rtc` started for the RTC (step 2) and `timed` able to set a clock that reads none (`NET`'s
   part above). With the card read-only (no `mmc-write`), `timed`'s floor stays the build's commit time
   (`THE FLOOR WAS NOT STORED`).
 - **Not tried** from MIND Core: `timed` has met only QEMU's test servers and chrony (111-NET-0075), never these servers.
+
+**The first time after a power-on** (2026-11-30, from the Zero 3's `FailedToGetCurrentTime`). NTS cannot give it: its key
+establishment is TLS, and TLS checks the server's certificate against the time, so with no time every NTS-KE fails as
+the Effector agent's handshakes do. The first time must come from something that checks no certificate:
+- **The owner's `date set` over the link's cable.** The link's client in the developer mode or the `link-console` mode
+  gets it at once. It takes the shell's zone's time, UTC unless `data/clock.conf` names one.
+  - *Its cost in security:* none from the network, as the cable is the owner's (the threat model's debug UART). The time
+    is the host's, to the link's delay, and someone or something must send it after each power-on: the host's link tool
+    could send its UTC when it connects, an `LNK` task not asked yet. No time when no cable is connected.
+- **Plain NTP,** the two plain lines above beside the two NTS ones.
+  - *Its cost in security:* the answers are not authenticated. Two servers that agree do not help against an attacker on
+    the board's own path (its LAN, Wi-Fi or provider), who can answer for both. At the first set after a power-on such an
+    attacker can put the clock anywhere from `timed`'s floor (the build's commit time) to 2099:
+    - ahead, which makes releases and certificates expired (a denial of updates and TLS);
+    - back to any time after the floor, which makes valid again a release or a certificate that expired since then.
+  - After that set, NTS-KE has a time, and every 6 hours the two NTS servers count. Two plain answers can then tie them,
+    so nothing is set (`AS MANY SERVERS AGREE ON ANOTHER TIME`), but not outvote both. A step of more than 24 hours needs
+    every agreeing server to be NTS's.
+- **Recommended for this testing stage** (the maintainer: works first, hardening later): **both.** The cable's `date set`
+  where the cable is connected, as it is on the bench; the plain lines so that a board on the network alone gets a time.
+  Both need `rtc` running (step 2, or step 1b's clock in memory); the plain lines need `timed` to set a clock that reads
+  none as well (`NET`'s part above), the cable's `date set` does not.
+- **Hardening later:** at the first set after a power-on, NTS-KE's certificate checked without its validity dates, as
+  chrony's `nocerttimecheck` does, so that the plain lines can go (a `NET` task, `tls` and `timed`); or a battery on
+  RTC-VIO, so that the Allwinner RTC keeps the time.
 
 ## Related
 
