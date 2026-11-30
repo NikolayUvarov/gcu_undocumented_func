@@ -58,6 +58,15 @@ Criterion 2 in part:
 
 **Landed** in round 191: `main` 9abcbf7fac, gate 64 of 64 groups. MOB asked for criterion 3's run (`MOB/2026-11-29T2222Z-KRN-re-network-on-the-boards-…`).
 
+**On the Zero Plus2, from `fast-test` 493fb43a9 (DRV, `KRN/2026-11-29T2250Z-DRV-…`, point 4).** That card carries this task's code but is not built on `main`, so it is not evidence for criterion 3:
+```
+MIND CORE KERNEL: FRAMES: 115400 KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, 0 RANGES OF IT KEPT (THE BOOT CPU'S STACK AT 0x53bb8f60)
+MEMORY: 428 MIB, 42 MIB IN USE, 385 MIB FREE (THE FRAME POOL PROGRAMS RUN IN)
+```
+Criterion 3 waits for a card built on `main`.
+
+**A hazard this task opened (DRV, same message, point 1).** U-Boot leaves the Zero 3's OHCI1 running after the exit (`HCCONTROL 0000008F`, the HCCA at `0xBBF31F00` in its own memory). Its frame number and its descriptors' write-backs then land in frames this task gives to tasks. 100004-KRN-0307 stops the tree's EHCI and OHCI before the ranges join the pool; it is on its branch and in `fast-test` 3cd36d6479, and lands with the chain after round 192.
+
 ## Related
 
 - 100004-PRT-0020 (the same run).
