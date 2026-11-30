@@ -453,6 +453,7 @@ Requests that wait for a track to number them: [requests-EFF.md](requests-EFF.md
 
 | № | Task | Result |
 |---|---|---|
+| [100004-MOB-0018](../issues-done/100004-MOB-0018-a-picture-on-the-h5s-hdmi.done) | A picture on the H5's HDMI through U-Boot's GOP | seen on the card of `fast-test` afb3a8e54: GOP 2560x1440 at 0x5E000000, MIND Core's `MIND>` sharp on the P24h-10 (the maintainer); U-Boot's display registers and the monitor's EDID read at its prompt; the report of no signal was the Zero 3's input; no change to U-Boot |
 | [100004-KRN-0308](../issues-done/100004-KRN-0308-init-grants-a-pci-ohci-to-usb-host.done) | `init` grants a PCI OHCI to `usb_host`; the `ohci` suite in CI (DRV's 100004-DRV-0067) | BAR0 and 96 KiB of DMA in `mind::usb::OHCI`'s slots; `ohci` in the x86 keys and aarch64 programs groups; round 193 |
 | [313-STO-0054](../issues-done/313-STO-0054-the-two-machines-check-within-its-groups-limit.done) | The two machines' check within its gate group's limit | one CPU each, its time logged: 22 s and 15 s in round 149's gate |
 | [100004-PRT-0020](../issues-done/100004-PRT-0020-the-watchdog-backs-a-reboot.done) | A reboot on an Allwinner board backed by the A31's watchdog (MOB's ask) | Armed at 0.5 s before PSCI's `SYSTEM_RESET`; round 190; the Zero Plus2 comes back from a reboot on command, which it did not before |
