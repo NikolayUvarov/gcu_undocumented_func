@@ -1,6 +1,6 @@
 # 100004-MOB-0016 — The boards' clock, so that a release over the cable or the network applies
 
-**Type:** integration (a board, the updater's clock) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: step 1 on `claude/100004-MOB-0016-allwinner-rtc`, host-tested) · **Blocked by:** the network on the boards (the H5's Wi-Fi and the Zero 3's Ethernet, both in work on their branches); `KRN` for `init`'s part · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-9.5, MC-12.1
+**Type:** integration (a board, the updater's clock) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: step 1 on `claude/100004-MOB-0016-allwinner-rtc`, host-tested) · **Blocked by:** the network on the boards (the H5's Wi-Fi and the Zero 3's Ethernet, both in work on their branches); `KRN` for `init`'s part (step 2, asked below); `NET` for `timed` on a clock that reads none (asked below) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-9.5, MC-12.1
 
 ## Problem
 
@@ -82,6 +82,37 @@ So no release applies on a board, over the cable or otherwise.
   minute or while DATE's bit is set, and a clock no read set right skipping 29 February; a time past either register's range refused with nothing written; no time without the mark, after a
   power cycle, or for values no date has; a read at midnight of one second. A mutation of each check fails a test.
   `rtc` builds for x86-64 and aarch64. Not started by `init` and not seen on a board (MC-12.1).
+
+**Step 2, asked of `KRN` (2026-11-30): `init` starts `rtc` for the Allwinner RTC's node.** `init` is `KRN`'s, so this
+issue does not change it.
+- **The node:** in `hardware::platform_nodes`, the first node whose first compatible string is `allwinner,sun50i-h5-rtc`
+  (the Zero Plus 2: 0x01F00000, 0x400; node 22 of 35 in Linux v6.12's tree) or `allwinner,sun50i-h616-rtc` (the Zero 3:
+  0x07000000, 0x400, SPI 104; node 18 of 23), kept with its string as `Nodes::mmc` keeps its own. `arm,pl031` stays as it
+  is. Both are well inside `PLATFORM_NODES_MAX`.
+- **The page,** its first register range:
+  - the Zero 3's is the RTC's alone (`r_ccu` starts at 0x07010000): `PLATFORM_MMIO`;
+  - the H5's page 0x01F00000 holds `allwinner,sun8i-h3-r-intc` at 0x01F00C00 as well, so `PLATFORM_MMIO` refuses it
+    (`NOT LENT: ITS PAGES AT 0x1F00000 HOLD NODE 23'S REGISTERS`). It needs `PLATFORM_MMIO_WITH_SHARERS` (ABI 41), with the
+    R_INTC accepted as an RTC's sharer as `-ohci` and `-usb-phy` are an EHCI's: nothing in MIND Core drives the R_INTC,
+    and `rtc` touches only 0x000 to 0x014 and 0x11C of the page.
+- **What the kernel must not own there:** nothing it drives is in either page (the GIC, the console's UART at 0x01C28000
+  or 0x05000000, the watchdog and the status LED are elsewhere), so `kernel_owns` refuses neither; the kernel must not read
+  or write the RTC itself, as `rtc` alone holds it.
+- **The slots `rtc` expects:** `SLOT_SERVICE` (its endpoint, `ALL`) and `SLOT_DEV0` (the node's page, `CAP_KIND_MMIO`), and
+  as its argument the node's first compatible string, as `sunxi_mmc` gets its own. No line, no DMA, nothing else. On an
+  MMIO slot without an argument `rtc` drives a PL031, as now.
+- **On the board's log:** `[INIT] PLATFORM NODES: …, RTC <n>`, then `[RTC] allwinner,sun50i-…-rtc: ITS 32 KHZ FROM …`, and
+  after a power-on `[RTC] IT HOLDS NO TIME SET SINCE ITS POWER CAME: EVERY READING NONE UNTIL TIMED OR DATE SET SETS IT`.
+- **Its tests:** `tests/nodes_host.rs` with both boards' RTC nodes and the H5's sharer; the PL031 path unchanged in QEMU
+  (`aarch64: the board from a device tree, under U-Boot`).
+
+**Asked of `NET` (2026-11-30): `timed` sets a clock that reads none.** Without a battery the boards' RTC holds no time
+after a power-on, and `rtc` answers `now` and `date` with none until it is set (step 1). `timed`'s `round` then logs
+`THE CLOCK CANNOT BE READ` and returns, every 10 s, so it never sets the clock: it reads the clock first to count its
+samples from it. Asked: when the clock cannot be read, count the round's samples from the floor (a base of the floor at
+that moment), so that the set is as a first set after boot: two servers that agree, never a time before the floor, the
+step not bounded; and say so in the log. Until then nothing sets the boards' clock after a power-on: `date set` over the
+link is a line the shell asks its window about, and the boards have no window.
 
 ## Related
 
