@@ -3,7 +3,8 @@
 // audio_gw: ring 3 audio gateway. Intel High Definition Audio (551-DRV-0010, hda.rs) or, LEGACY, AC97 (QEMU's old card,
 // docs/legacy.md), or a USB Audio Class 1 device while one is plugged in (000-DRV-0073, usbaudio.rs): playback DMA ring of 32 buffers, capture ring of 16 (microphone), which the gateway empties into its own
 // copy every POLL_MS while it records; interrupts arrive as IPC messages on the service endpoint, client PCM comes
-// through their shared buffers.
+// through their shared buffers. On an Allwinner H3/H5 the SoC's own codec, when init names its node (100004-DRV-0123,
+// sunxi_codec.rs): its registers in SLOT_DEV0, the DMA engine's in SLOT_DEV1, polled.
 // Extension point for TTS: a speech synthesizer is an ordinary client feeding PCM to `play` (idl/audio.wit).
 use mind::abi::*;
 use mind::dev::{Irq, Ports};
@@ -17,6 +18,8 @@ mod btsink;
 mod codec;
 mod hda;
 mod levels;
+mod sunxi_codec;
+mod sunxi_dma;
 mod usbaudio;
 
 use levels::Amp;
@@ -246,15 +249,82 @@ impl Levels {
     }
 }
 
-// The device behind the gateway: HDA when init granted memory-mapped registers, AC97 when it granted ports; a USB audio
-// device in their place while it is plugged in.
-enum Device { Ac97(Ac97), Hda(hda::Hda), Usb(usbaudio::Usb) }
+// The H3/H5 codec's back end (100004-DRV-0123): a block's registers from their place in the page lent, the DMA region,
+// the clock.
+struct Block { mmio: mind::dev::Mmio, at: usize }
+impl sunxi_dma::Bus for Block {
+    fn read(&mut self, offset: usize) -> u32 { self.mmio.read32(self.at + offset) }
+    fn write(&mut self, offset: usize, value: u32) { self.mmio.write32(self.at + offset, value) }
+}
+struct Region(Mapping);
+impl sunxi_codec::Memory for Region { fn bytes(&mut self) -> &mut [u8] { self.0.as_mut_slice() } }
+struct Uptime;
+impl sunxi_codec::Clock for Uptime { fn now_ms(&mut self) -> u64 { mind::time::uptime_ms() as u64 } }
+type Sunxi = sunxi_codec::Codec<Block, Region, Uptime>;
+
+// The codec named by init's arguments: its node's compatible string and, optionally, `reg=` its registers' address.
+fn sunxi_args(args: &str) -> Option<Option<usize>> {
+    if !args.split_whitespace().any(|w| w == sunxi_codec::COMPATIBLE) { return None; }
+    Some(args.split_whitespace().find_map(|w| w.strip_prefix("reg=")).and_then(|v| usize::from_str_radix(v.trim_start_matches("0x"), 16).ok()))
+}
+
+fn open_sunxi(reg: Option<usize>) -> Option<Sunxi> {
+    use sunxi_codec::Fault;
+    let (kind, page, size) = mind::dev::cap_info(SLOT_DEV0);
+    if kind != CAP_KIND_MMIO || mind::dev::cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO || mind::dev::cap_info(SLOT_MEM).0 != CAP_KIND_DMA {
+        mind::println!("[AUDIO] SUNXI CODEC: INIT GAVE NOT ITS REGISTERS, THE DMA ENGINE'S AND A DMA REGION (SLOT_DEV0, SLOT_DEV1, SLOT_MEM)");
+        return None;
+    }
+    let base = reg.unwrap_or(page + sunxi_codec::IN_PAGE);
+    let Some(at) = base.checked_sub(page).filter(|at| at + sunxi_codec::DAC_TXDATA + 4 <= size) else {
+        mind::println!("[AUDIO] SUNXI CODEC: ITS REGISTERS AT {:#x} ARE NOT IN THE PAGES LENT ({:#x}, {} BYTES)", base, page, size);
+        return None;
+    };
+    let codec = Block { mmio: mind::dev::Mmio::map(SLOT_DEV0).ok()?, at };
+    let dma = Block { mmio: mind::dev::Mmio::map(SLOT_DEV1).ok()?, at: 0 };
+    let region = Mapping::new(SLOT_MEM).ok()?;
+    let physical = mem::dma_physical(SLOT_MEM).ok()? as u64;
+    match sunxi_codec::Codec::start(codec, dma, Region(region), physical, base as u32, Uptime, AUDIO_RATE as u32) {
+        Ok(mut d) => {
+            if !d.non_secure() { mind::println!("[AUDIO] SUNXI CODEC: DMA CHANNELS {} AND {} ARE SECURE (DMA_SEC_REG), NOT AS TF-A LEAVES THEM: THEIR TRANSFERS MAY FAIL", sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0); }
+            Some(d)
+        }
+        Err(fault) => {
+            match fault {
+                Fault::Rate(hz) => mind::println!("[AUDIO] SUNXI CODEC: {} HZ IS NO RATE IT TAKES", hz),
+                Fault::Region(bytes) => mind::println!("[AUDIO] SUNXI CODEC: ITS DMA REGION IS {} BYTES, FEWER THAN THE {} ITS RINGS TAKE", bytes, sunxi_codec::DMA_BYTES),
+                Fault::High(at) => mind::println!("[AUDIO] SUNXI CODEC: ITS DMA REGION AT {:#x} ENDS ABOVE 4 GIB: THE DMA ENGINE TAKES 32-BIT ADDRESSES", at),
+                Fault::CodecUnclocked => mind::println!("[AUDIO] SUNXI CODEC: ITS REGISTERS DO NOT KEEP WHAT IS WRITTEN: ITS BUS CLOCK IS GATED OR ITS RESET ASSERTED (CCU BUS_CLK_GATING_REG2 AND BUS_SOFT_RST_REG3 BIT 0, INIT'S TO OPEN)"),
+                Fault::DmaUnclocked => mind::println!("[AUDIO] SUNXI CODEC: THE DMA ENGINE'S REGISTERS DO NOT KEEP WHAT IS WRITTEN: ITS BUS CLOCK IS GATED OR ITS RESET ASSERTED (CCU BUS_CLK_GATING_REG0 AND BUS_SOFT_RST_REG0 BIT 6, INIT'S TO OPEN)"),
+                Fault::Busy(channel) => mind::println!("[AUDIO] SUNXI CODEC: DMA CHANNEL {} DOES NOT STOP", channel),
+            }
+            None
+        }
+    }
+}
+
+// A stream of the codec that does not move, in words (once a start).
+fn say_stall(stall: sunxi_codec::Stall) {
+    use sunxi_codec::Stall;
+    let state = |busy: bool| if busy { "BUSY" } else { "IDLE" };
+    match stall {
+        Stall::Dac { free } => mind::println!("[AUDIO] SUNXI CODEC: THE DAC TAKES NO SAMPLES ({} OF 128 FIFO WORDS FREE FOR {} MS): ITS MODULE CLOCK DOES NOT RUN (CCU PLL_AUDIO_CTRL_REG, AC_DIG_CLK_REG)", free, sunxi_codec::STALL_MS),
+        Stall::PlaybackDma { busy, free } => mind::println!("[AUDIO] SUNXI CODEC: THE PLAYBACK CHANNEL DOES NOT FEED THE DAC ({} OF 128 FIFO WORDS FREE FOR {} MS, THE CHANNEL {})", free, sunxi_codec::STALL_MS, state(busy)),
+        Stall::Adc { waiting } => mind::println!("[AUDIO] SUNXI CODEC: THE ADC GIVES NO SAMPLES ({} OF 32 FIFO WORDS WAITING FOR {} MS): ITS MODULE CLOCK, OR THE ANALOG PART'S ADC_AP_EN", waiting, sunxi_codec::STALL_MS),
+        Stall::CaptureDma { busy, waiting } => mind::println!("[AUDIO] SUNXI CODEC: THE CAPTURE CHANNEL DOES NOT EMPTY THE ADC ({} OF 32 FIFO WORDS WAITING FOR {} MS, THE CHANNEL {})", waiting, sunxi_codec::STALL_MS, state(busy)),
+    }
+}
+
+// The device behind the gateway: HDA when init granted memory-mapped registers, AC97 when it granted ports, the H3/H5's
+// codec when init named its node; a USB audio device in their place while it is plugged in.
+enum Device { Ac97(Ac97), Hda(hda::Hda), Usb(usbaudio::Usb), Sunxi(Sunxi) }
 // A second HD Audio function's interrupt line, where init puts it (its SLOT_AUDIO_IRQ1, 213-KRN-0127).
 const SECOND_IRQ: usize = 7;
 impl Device {
     // The device and the slot of its interrupt line. A second HD Audio function (SLOT_DEV1, 213-KRN-0127: the Ryzen's
     // analog one beside its GPU's HDMI audio) is driven when the first has no output path; both share the DMA region.
     fn open() -> Option<(Self, usize)> {
+        if let Some(reg) = sunxi_args(mind::process::args_str()) { return open_sunxi(reg).map(|d| (Device::Sunxi(d), SLOT_IRQ)); }
         if mind::dev::cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { return Ac97::init().map(|d| (Device::Ac97(d), SLOT_IRQ)); }
         if let Some(d) = hda::Hda::init(SLOT_DEV0, SLOT_MEM) { return Some((Device::Hda(d), SLOT_IRQ)); }
         if mind::dev::cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO { return None; }
@@ -263,19 +333,25 @@ impl Device {
         mind::println!("[AUDIO] HDA: DRIVING THE SECOND FUNCTION");
         Some((Device::Hda(d), SECOND_IRQ))
     }
-    fn free(&mut self) -> usize { match self { Device::Ac97(d) => d.free(), Device::Hda(d) => d.free(), Device::Usb(d) => d.free() } }
+    fn free(&mut self) -> usize { match self { Device::Ac97(d) => d.free(), Device::Hda(d) => d.free(), Device::Usb(d) => d.free(), Device::Sunxi(d) => d.free() } }
     // A stream the loop looks at every POLL_MS: HDA's while it plays or records, AC'97's capture (000-DRV-0066), a USB
     // device's streams (every usbaudio::PUMP_MS).
-    fn active(&self) -> bool { match self { Device::Hda(d) => d.active(), Device::Ac97(d) => d.capture, Device::Usb(d) => d.active() } }
-    fn drain(&mut self) { match self { Device::Ac97(d) => d.drain(), Device::Usb(d) => d.pump(), Device::Hda(_) => {} } }
-    fn play(&mut self, pcm: &[u8]) -> usize { match self { Device::Ac97(d) => d.play(pcm), Device::Hda(d) => d.play(pcm), Device::Usb(d) => d.play(pcm) } }
-    fn tone(&mut self, hz: usize, ms: usize) -> usize { match self { Device::Ac97(d) => d.tone(hz, ms), Device::Hda(d) => d.tone(hz, ms, sine), Device::Usb(d) => d.tone(hz, ms, sine) } }
-    fn reset(&mut self) { match self { Device::Ac97(d) => d.reset(), Device::Hda(d) => d.reset(), Device::Usb(d) => d.reset() } }
-    fn record_start(&mut self) -> bool { match self { Device::Ac97(d) => d.record_start(), Device::Hda(d) => d.record_start(), Device::Usb(d) => d.record_start() } }
-    fn record_stop(&mut self) { match self { Device::Ac97(d) => d.record_stop(), Device::Hda(d) => d.record_stop(), Device::Usb(d) => d.record_stop() } }
-    fn record_read(&mut self, out: &mut [u8]) -> (usize, bool) { match self { Device::Ac97(d) => d.record_read(out), Device::Hda(d) => d.record_read(out), Device::Usb(d) => d.record_read(out) } }
-    fn clear_status(&mut self) { match self { Device::Ac97(d) => d.clear_status(), Device::Hda(d) => d.clear_status(), Device::Usb(_) => {} } }
-    fn interrupt(&mut self) -> usize { match self { Device::Ac97(d) => { d.interrupt(); d.interrupts } Device::Hda(d) => { d.interrupt(); d.interrupts } Device::Usb(_) => 0 } }
+    fn active(&self) -> bool { match self { Device::Hda(d) => d.active(), Device::Ac97(d) => d.capture, Device::Usb(d) => d.active(), Device::Sunxi(d) => d.active() } }
+    // The codec's streams looked at, and a stall said (100004-DRV-0123).
+    fn drain(&mut self) {
+        match self {
+            Device::Ac97(d) => d.drain(), Device::Usb(d) => d.pump(), Device::Hda(_) => {}
+            Device::Sunxi(d) => { d.update(); if let Some(stall) = d.stall() { say_stall(stall); } }
+        }
+    }
+    fn play(&mut self, pcm: &[u8]) -> usize { match self { Device::Ac97(d) => d.play(pcm), Device::Hda(d) => d.play(pcm), Device::Usb(d) => d.play(pcm), Device::Sunxi(d) => d.play(pcm) } }
+    fn tone(&mut self, hz: usize, ms: usize) -> usize { match self { Device::Ac97(d) => d.tone(hz, ms), Device::Hda(d) => d.tone(hz, ms, sine), Device::Usb(d) => d.tone(hz, ms, sine), Device::Sunxi(d) => d.tone(hz, ms, sine) } }
+    fn reset(&mut self) { match self { Device::Ac97(d) => d.reset(), Device::Hda(d) => d.reset(), Device::Usb(d) => d.reset(), Device::Sunxi(d) => d.reset() } }
+    fn record_start(&mut self) -> bool { match self { Device::Ac97(d) => d.record_start(), Device::Hda(d) => d.record_start(), Device::Usb(d) => d.record_start(), Device::Sunxi(d) => d.record_start() } }
+    fn record_stop(&mut self) { match self { Device::Ac97(d) => d.record_stop(), Device::Hda(d) => d.record_stop(), Device::Usb(d) => d.record_stop(), Device::Sunxi(d) => d.record_stop() } }
+    fn record_read(&mut self, out: &mut [u8]) -> (usize, bool) { match self { Device::Ac97(d) => d.record_read(out), Device::Hda(d) => d.record_read(out), Device::Usb(d) => d.record_read(out), Device::Sunxi(d) => d.record_read(out) } }
+    fn clear_status(&mut self) { match self { Device::Ac97(d) => d.clear_status(), Device::Hda(d) => d.clear_status(), Device::Usb(_) => {}, Device::Sunxi(d) => d.update() } }
+    fn interrupt(&mut self) -> usize { match self { Device::Ac97(d) => { d.interrupt(); d.interrupts } Device::Hda(d) => { d.interrupt(); d.interrupts } Device::Usb(_) | Device::Sunxi(_) => 0 } }
     // A headphone jack to look at (551-DRV-0056), and the look.
     fn watches(&self) -> bool { matches!(self, Device::Hda(d) if d.watches()) }
     fn watch_jack(&mut self) { if let Device::Hda(d) = self { d.watch_jack(); } }
@@ -284,8 +360,9 @@ impl Device {
         match self {
             Device::Ac97(d) => Levels { output: Side { amp: d.master, setting: d.master.zero, switch: false, scaled: false },
                                         capture: Side { amp: AC97_RECORD, setting: 0, switch: false, scaled: false }, boost_qdb: levels::AC97_BOOST_QDB },
-            // A USB device's levels are the gateway's: it scales the samples (its feature unit is not used yet).
-            Device::Usb(_) => Levels { output: Side { amp: levels::SOFT_OUTPUT, setting: levels::SOFT_OUTPUT.zero, switch: false, scaled: true },
+            // A USB device's levels are the gateway's: it scales the samples (its feature unit is not used yet). So are
+            // the H3/H5 codec's: its analog part is init's (100004-DRV-0123).
+            Device::Usb(_) | Device::Sunxi(_) => Levels { output: Side { amp: levels::SOFT_OUTPUT, setting: levels::SOFT_OUTPUT.zero, switch: false, scaled: true },
                                        capture: Side { amp: levels::SOFT_CAPTURE, setting: levels::SOFT_CAPTURE.zero, switch: false, scaled: true }, boost_qdb: 0 },
             Device::Hda(d) => {
                 let side = |c: Option<hda::Control>, soft: Amp| match c { Some(c) => Side { amp: c.amp, setting: c.amp.zero, switch: false, scaled: false }, None => Side { amp: soft, setting: soft.zero, switch: false, scaled: true } };
@@ -299,6 +376,7 @@ impl Device {
         match self {
             Device::Ac97(d) => d.set_volume(s.setting, s.switch),
             Device::Usb(d) => d.out_factor = levels::factor_q15(levels::qdb(s.setting, s.amp), s.switch),
+            Device::Sunxi(d) => d.out_factor = levels::factor_q15(levels::qdb(s.setting, s.amp), s.switch),
             Device::Hda(d) => match d.out_amp {
                 Some(c) => {
                     d.set_amp(c, s.setting, s.switch);
@@ -314,6 +392,7 @@ impl Device {
         match self {
             Device::Ac97(d) => d.set_gain(s.setting, s.switch),
             Device::Usb(d) => d.in_factor = levels::factor_q15(levels::qdb(s.setting, s.amp), false),
+            Device::Sunxi(d) => d.in_factor = levels::factor_q15(levels::qdb(s.setting, s.amp), false),
             Device::Hda(d) => {
                 match d.in_amp { Some(c) => d.set_amp(c, s.setting, false), None => d.in_factor = levels::factor_q15(levels::qdb(s.setting, s.amp), false) }
                 if let Some(b) = d.boost_amp { d.set_amp(b, if s.switch { b.amp.steps - 1 } else { b.amp.zero }, false); }
@@ -379,6 +458,8 @@ fn main(_info: &'static BootInfo) {
             mind::println!("[AUDIO] HDA READY: {}; {} HZ STEREO S16, {} DMA BUFFERS, {}", d.summary(), AUDIO_RATE, BUFFERS, if line { "INTERRUPTS" } else { "POLLED" });
         }
         Some(Device::Usb(_)) => {}
+        Some(Device::Sunxi(d)) => mind::println!("[AUDIO] SUNXI CODEC READY: {}, {} HZ STEREO S16; DMA CHANNELS {} AND {}, {} BUFFERS TO PLAY AND {} TO CAPTURE; POLLED",
+                                                 sunxi_codec::COMPATIBLE, d.rate.hz, sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0, sunxi_codec::BUFFERS, sunxi_codec::CAPTURE_BUFFERS),
         None => mind::println!("[AUDIO] NO AUDIO DEVICE (HDA OR AC97); GATEWAY ANSWERS WITHOUT OUTPUT"),
     }
     // A USB audio device takes the codec's place while it is plugged in (000-DRV-0073); the codec waits in `internal`.
