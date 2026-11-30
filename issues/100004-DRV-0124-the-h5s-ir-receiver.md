@@ -115,7 +115,7 @@
   - the R_PRCM's page shared with the analog codec's register;
   - init's writes inside their nodes' ranges, in order, giving 0x81000002 (8 MHz), PL_CFG1 0x00002777 and PL_PULL0 0x00400005 from the manual's reset values.
 
-**Faults put in by hand,** one at a time, the tests built and run after each (`d124-mutate.py`, kept off the branch): 49 of 50 caught.
+**Faults put in by hand,** one at a time, the tests built and run after each (a script kept off the branch): 49 of 50 caught.
 - the input not inverted; no stop first; no noise threshold;
 - an idle threshold of 26 ms; one of 5 ms;
 - a sample clock too fine; durations from a fixed divider;
@@ -207,6 +207,13 @@ The branch `claude/100004-DRV-0124-h5-ir` has:
 - the board's profile row.
 
 Nothing of `init`, `kernel/`, `common/` or `idl/` changed. Nothing ran on a board.
+
+**Tested in this container (LEG9, WSL), on e27bcfc92 (`main` 4e40937d5 and this branch), `MIND_SSHD` an unpacked OpenSSH server:**
+- `scripts/host_tests.sh`, all of it, after `./02_build.sh`: passed, `tests/sunxi_ir_host.rs`'s 26 tests among them.
+- `scripts/ci_local.sh`:
+  - build (x86), build (aarch64): passed; `sunxi_ir.elf` in both images, its `.mind_about` section in each.
+  - aarch64: programs, shell and four CPUs: passed.
+  - x86: keys, shell, tools: failed once in the tablet suite, which read `[WM] WINDOW 2 PID 35` before the line was whole (the whole line is in its QEMU log; other tracks' QEMU runs shared the machine). Run again alone it stopped at the cameras suite for want of `tests/video_stub`, which the group "build (x86 test programs)" makes. With that group: passed, 51 suites, the tablet's among them.
 
 ### The board run, planned (phase 2)
 
