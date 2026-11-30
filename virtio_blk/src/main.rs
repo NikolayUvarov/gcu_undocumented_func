@@ -15,7 +15,7 @@ mod wait;
 
 const F_RO: u64 = 1 << 5; const F_FLUSH: u64 = 1 << 9;
 const T_IN: u32 = 0; const T_OUT: u32 = 1; const T_FLUSH: u32 = 4;
-const S_OK: u8 = 0;
+const S_OK: u8 = 0; const S_UNSUPP: u8 = 2;
 const DESC_NEXT: u16 = 1; const DESC_WRITE: u16 = 2;
 const QUEUE: u16 = 16; // entries; one request uses three
 // DMA region layout: descriptors, available ring, used ring (4 KiB aligned), request header and status, data buffer.
@@ -23,7 +23,8 @@ const AVAIL: usize = 16 * QUEUE as usize; const USED: usize = 0x1000; const HEAD
 const DATA: usize = 0x10000;
 
 // `said`: the flush lines already said.
-struct VirtioBlk { modern: Modern, dma: Dma, size: u16, notify: usize, last_used: u16, sectors: u64, features: u64, said: u8 }
+// `refused`: the device answered VIRTIO_BLK_S_UNSUPP to a flush, until the driver restarts (block.wit 2.2, 307-STO-0055).
+struct VirtioBlk { modern: Modern, dma: Dma, size: u16, notify: usize, last_used: u16, sectors: u64, features: u64, said: u8, refused: bool }
 
 // The kinds of flush line, each said once (307-DRV-0055).
 const DONE: u8 = 1; const NO_CACHE: u8 = 2; const REFUSED: u8 = 4; const UNANSWERED: u8 = 8;
@@ -46,7 +47,7 @@ impl VirtioBlk {
         if size < 3 { return None; }
         let sectors = modern.bar.read64(modern.layout.device.offset as usize); // capacity, in 512-byte sectors
         modern.ready();
-        Some(Self { modern, dma, size, notify, last_used: 0, sectors, features, said: 0 })
+        Some(Self { modern, dma, size, notify, last_used: 0, sectors, features, said: 0, refused: false })
     }
 
     fn descriptor(&mut self, index: usize, address: u64, length: u32, flags: u16, next: u16) {
@@ -99,7 +100,10 @@ impl Driver for VirtioBlk {
             if first(&mut self.said, NO_CACHE) { mind::println!("[VIRTIO_BLK] FLUSH: NO WRITE CACHE TO EMPTY (NO VIRTIO_BLK_F_FLUSH OFFERED: IT WRITES THROUGH): ANSWERED DONE, NO REQUEST SENT"); }
             return Ok(());
         }
-        match self.request(T_FLUSH, 0, 0) {
+        // The test build (refuse-flush-test) answers as a device that does not take the request, sending none.
+        let status = if cfg!(feature = "refuse-flush-test") { Some(S_UNSUPP) } else { self.request(T_FLUSH, 0, 0) };
+        if status == Some(S_UNSUPP) { self.refused = true; }
+        match status {
             Some(S_OK) => { if first(&mut self.said, DONE) { mind::println!("[VIRTIO_BLK] FLUSH: VIRTIO_BLK_T_FLUSH SENT, THE DEVICE SAID DONE"); } Ok(()) }
             Some(status) => {
                 if first(&mut self.said, REFUSED) { mind::println!("[VIRTIO_BLK] FLUSH: VIRTIO_BLK_T_FLUSH REFUSED BY THE DEVICE (STATUS {}): ANSWERED AS FAILED, NEVER AS DONE", status); }
@@ -107,6 +111,9 @@ impl Driver for VirtioBlk {
             }
             None => { if first(&mut self.said, UNANSWERED) { mind::println!("[VIRTIO_BLK] FLUSH: VIRTIO_BLK_T_FLUSH NOT ANSWERED BY ITS DEADLINE: ANSWERED AS FAILED, NEVER AS DONE"); } Err(DriverError::Io) }
         }
+    }
+    fn flushing(&self) -> mind::idl::block::Flushing {
+        if self.features & F_FLUSH == 0 { mind::idl::block::Flushing::None } else if self.refused { mind::idl::block::Flushing::Refused } else { mind::idl::block::Flushing::Cache }
     }
     fn read_only(&self) -> bool { self.features & F_RO != 0 }
 }

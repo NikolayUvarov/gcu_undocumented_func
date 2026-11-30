@@ -1,6 +1,6 @@
-# 100003-APP-0151 — `improve` on MIND Core: the console
+# 100003-APP-0151 — `improve` on MIND Core: the console — done
 
-**Type:** program (MIND Core) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress (done in QEMU on x86, in `main` since round 169, 2026-11-22; long texts wait for NET, the running release for UPD and KRN) · **Blocked by:** `NET`, for a thread's long texts alone: `parse.json`'s strings longer than 512 bytes ([requests-NET.md](requests-NET.md#parsejson-strings-longer-than-512-bytes-for-100003-app-0151)); `UPD` and `KRN`, for the running release read by itself: a reading client of the updater ([requests-UPD.md](requests-UPD.md#a-client-of-the-updater-that-may-only-read-its-state-for-100003-app-0151), [requests-KRN.md](requests-KRN.md#a-reading-client-of-the-updater-lent-to-a-program-for-100003-app-0151)). The rest does not wait · **Main task:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md), stage 4 · **Roadmap:** track G · **Constitution:** MC-10.2, MC-10.7, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1
+**Type:** program (MIND Core) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** done (2026-11-29) · **Blocked by:** — (were: `NET`'s long strings in `parse.json`, [100003-NET-0100](../issues/100003-NET-0100-long-strings-in-parse-json.md); `UPD`'s reading badge, [100003-UPD-0052](../issues/100003-UPD-0052-the-updaters-reading-badge.md); `KRN`'s reading client for programs, [100003-KRN-0291](../issues/100003-KRN-0291-a-reading-client-of-the-updater-for-programs.md)) · **Main task:** [100003](../issues/100003-mind-hub-requests-conversation-check-and-updates.md), stage 4 · **Roadmap:** track G · **Constitution:** MC-10.2, MC-10.7, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1
 
 ## Problem
 
@@ -61,11 +61,23 @@ A MIND machine has no client of MIND Hub. The separate hub answers `hub-api 2`, 
   - `improve_proto::runs_release` is the hub's rule, and `tools/mindhub` uses it from there.
   - The `hub` suite goes on to the verdict: the request accepted, worked, landed and delivered by the agents and the admin; the machine at an unknown version, then an older one, then the release; `works` verifies it.
   - It passes on x86. `improve/proto`'s tests (13), `mindhub`'s (33) and `improve/host`'s (2) pass.
-- **The running release by itself:** `improve` may not get the shell's client of the updater, which may update the machine. A client that may only read the updater's state is asked of UPD and KRN ([requests-UPD.md](requests-UPD.md), [requests-KRN.md](requests-KRN.md)). Until then the user tells the hub with `improve version`, reading `update status`.
+- **The running release by itself:** `improve` may not get the shell's client of the updater, which may update the machine. A client that may only read the updater's state is asked of UPD and KRN ([requests-UPD.md](../issues/requests-UPD.md), [requests-KRN.md](../issues/requests-KRN.md)). Until then the user tells the hub with `improve version`, reading `update status`.
 - **Left:**
-  - long texts and answers past 16 KiB, once NET's change to `parse` is in `main` (its record in [requests-NET.md](requests-NET.md));
+  - long texts and answers past 16 KiB, once NET's change to `parse` is in `main` (its record in [requests-NET.md](../issues/requests-NET.md));
   - the running release taken from the updater by itself, once that client is in `main`.
+
+## Resolution
+
+- **What was done:** `improve`, MIND Hub's client on MIND Core, with every command of the design (Progress above), and then what waited for other tracks:
+  - **Long texts.** A thread's text past 508 bytes is read whole: `parse.json` gives its first piece and `parse.json-text` the rest (parse.wit 5.1, 100003-NET-0100). An answer past 16 KiB is still named as unread, `parse.json`'s document bound.
+  - **The running release by itself.** The shell lends the updater's reading client (`SLOT_UPDATE_READ` 47, 100003-KRN-0291) to a program that asks for `REQUEST_UPDATE_READ`, with nothing asked, as it answers `status`, `metadata` and `kept` and refuses all else (update.wit 2.1, 100003-UPD-0052). A script names it `update-read`. `improve` asks for it: `improve version` with no release tells the hub what the updater says the machine runs, and `check` and `show N` tell it when the hub knows another. With none, it says why: the client not lent, the updater not answering, or a boot from the volume's root, which runs no release.
+- **Where:** `improve/app/src/main.rs`; `shell/src/main.rs` and `msh.rs`; `tests/updread_stub` (built for x86 and aarch64 by `scripts/x86_fixtures.sh` and `build_aarch64.sh`); `tests/qemu_smoke.py`; [docs/hub/improve.md](../docs/hub/improve.md) section 5, [docs/msh.md](../docs/msh.md) and its Russian.
+- **Tested** in this container, x86_64, 4 CPUs, 2026-11-29, on the branch's tree with `main` at 2c5160a25b merged:
+  - **the QEMU suite `hub`:** all of the above, and now an admin's comment of 600 bytes shown whole (its 120 words; the first piece alone holds 102), and `improve version` from a root boot naming why the updater gives no release;
+  - **the QEMU suite `hubupdate`:** at slot A's release 5 with release 6 staged, a console program (the stub) holding the lent client read `status` (`SLOT A RUNNING 5 STAGED 6`) and was denied `fetch`, and the updater logged `FETCH REFUSED (BADGE 2, PID …)`: 100003-UPD-0052's third criterion on a running system;
+  - `improve`'s own reading of the release through the client was not run on a slot boot in QEMU: the `hub` suite boots the volume's root. The stub is what shows the client's lending; `improve`'s use of the same call is built, not run.
+  - No aarch64 run in QEMU; the aarch64 build of the stub is in `build_aarch64.sh --fixtures`.
 
 ## Related
 
-[100003](100003-mind-hub-requests-conversation-check-and-updates.md), [100003-APP-0150](../issues-done/100003-APP-0150-improve-on-a-host.done) (on the tools branch until it lands), [docs/hub/README.md](../docs/hub/README.md), [000-NET-0045](../issues-done/000-NET-0045-secrets-per-program-in-keystore.done), [000-KRN-0170](../issues-done/000-KRN-0170-a-programs-own-data-directory.done), [000-NET-0047](../issues-done/000-NET-0047-http-for-api-clients.done).
+[100003](../issues/100003-mind-hub-requests-conversation-check-and-updates.md), [100003-APP-0150](../issues-done/100003-APP-0150-improve-on-a-host.done) (on the tools branch until it lands), [docs/hub/README.md](../docs/hub/README.md), [000-NET-0045](../issues-done/000-NET-0045-secrets-per-program-in-keystore.done), [000-KRN-0170](../issues-done/000-KRN-0170-a-programs-own-data-directory.done), [000-NET-0047](../issues-done/000-NET-0047-http-for-api-clients.done).

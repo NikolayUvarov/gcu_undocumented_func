@@ -28,7 +28,8 @@ const SHOWN_SECTORS: u64 = 2048; // a read-only instance hashes the disk's first
 struct Queue { sq: usize, cq: usize, tail: u16, head: u16, phase: bool, sq_bell: usize, cq_bell: usize, id: u16 }
 
 // `answer`: the last completion's dwords 3 (status) and 0, None when none came; `said`: the flush lines already said.
-struct Nvme { regs: Mmio, dma: Dma, admin: Queue, io: Queue, sectors: u64, cache: Cache, writes: bool, tag: Tag, refusals: guard::Refusals, answer: Option<(u32, u32)>, said: u8 }
+// `refused`: the controller refused FLUSH as an invalid opcode or field, until the driver restarts (block.wit 2.2, 307-STO-0055).
+struct Nvme { regs: Mmio, dma: Dma, admin: Queue, io: Queue, sectors: u64, cache: Cache, writes: bool, tag: Tag, refusals: guard::Refusals, answer: Option<(u32, u32)>, said: u8, refused: bool }
 
 // The kinds of flush line, each said once (307-DRV-0055).
 const DONE: u8 = 1; const NO_CACHE: u8 = 2; const REFUSED: u8 = 4; const UNANSWERED: u8 = 8;
@@ -57,7 +58,7 @@ impl Nvme {
         regs.write32(CC, 1 | 6 << 16 | 4 << 20); // EN, IOSQES 64 bytes, IOCQES 16 bytes
         if !wait_ms(timeout_ms, || regs.read32(CSTS) & 3 == 1) { return None; } // RDY, no fatal status
         let queue = |id: u16, sq: usize, cq: usize| Queue { sq, cq, tail: 0, head: 0, phase: true, sq_bell: 0x1000 + 2 * id as usize * stride, cq_bell: 0x1000 + (2 * id as usize + 1) * stride, id };
-        let mut nvme = Self { regs, dma, admin: queue(0, ADMIN_SQ, ADMIN_CQ), io: queue(1, IO_SQ, IO_CQ), sectors: 0, cache: Cache::Absent, writes, tag, refusals: guard::Refusals::new(), answer: None, said: 0 };
+        let mut nvme = Self { regs, dma, admin: queue(0, ADMIN_SQ, ADMIN_CQ), io: queue(1, IO_SQ, IO_CQ), sectors: 0, cache: Cache::Absent, writes, tag, refusals: guard::Refusals::new(), answer: None, said: 0, refused: false };
         // The controller (its vendor, model and firmware for the log; the volatile write cache, and for the instance that
         // writes whether it is on), then namespace 1: its size and LBA format.
         let identify = nvme.dma.physical(IDENTIFY);
@@ -219,6 +220,9 @@ impl Driver for Nvme {
         self.dma.bytes(DATA, bytes).copy_from_slice(&data[..bytes]);
         if self.transfer(OP_WRITE, lba, count) { Ok(()) } else { Err(DriverError::Io) }
     }
+    fn flushing(&self) -> mind::idl::block::Flushing {
+        if self.cache != Cache::On { mind::idl::block::Flushing::None } else if self.refused { mind::idl::block::Flushing::Refused } else { mind::idl::block::Flushing::Cache }
+    }
     fn flush(&mut self) -> Outcome {
         if !self.writes { self.refuse(format_args!("A FLUSH INSIDE THE DRIVER")); return Err(DriverError::Range); }
         if self.cache != Cache::On {
@@ -234,6 +238,8 @@ impl Driver for Nvme {
         match (done, self.answer) {
             (true, _) => { if first(&mut self.said, DONE) { mind::println!("{} FLUSH: FLUSH SENT, THE CONTROLLER SAID DONE", self.tag); } Ok(()) }
             (false, Some((status, _))) => {
+                // Generic status, invalid command opcode (0x01) or invalid field (0x02): the controller does not take FLUSH.
+                if status >> 25 & 7 == 0 && matches!(status >> 17 & 0xFF, 0x01 | 0x02) { self.refused = true; }
                 if first(&mut self.said, REFUSED) { mind::println!("{} FLUSH: FLUSH REFUSED BY THE CONTROLLER (STATUS TYPE {}, CODE {:#04x}): ANSWERED AS FAILED, NEVER AS DONE", self.tag, status >> 25 & 7, status >> 17 & 0xFF); }
                 Err(DriverError::Io)
             }
