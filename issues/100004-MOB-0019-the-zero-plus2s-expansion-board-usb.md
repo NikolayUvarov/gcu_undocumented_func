@@ -85,13 +85,50 @@ speed) is in one of its USB ports, and nothing sees it (2026-11-30):
 ## Acceptance criteria
 
 - [x] The H5 manual's HCI2 and HCI3 and the nodes, PHY and clocks in U-Boot's tree at the tag confirmed (above).
-- [ ] The Zero Plus 2's firmware, built twice from the pinned sources, gives the same bytes, and differs from the one
-      before only in the four nodes' status; the Zero 3's firmware is the bytes pinned before.
-- [ ] `usb_host` and `libmind` take four EHCIs; the host tests and the CI groups above pass.
+- [x] The Zero Plus 2's firmware, built twice from the pinned sources, gives the same bytes, and differs from the one
+      before only in the four nodes' status; the Zero 3's firmware is the bytes pinned before. (`d9f7287f…`, 761253
+      bytes; Progress.)
+- [ ] `usb_host` and `libmind` take four EHCIs; the host tests and the CI groups above pass. (Made; the host tests and
+      five groups passed, "x86: keys, shell, tools" only suite by suite: Progress.)
 - [ ] On the board (MC-12.1), with a card written from a tree carrying this and `init` keeping three nodes: U-Boot's
       `usb start` names `usb@1c1c000` and `usb@1c1d000`; the kernel halts HCI2's and HCI3's controllers if U-Boot left
       them running; `PLATFORM NODES: 40; … EHCI 12 n m`; `usb_host`'s EHCI 1 and EHCI 2 start with their companions, and
       the dongle is set up on the OHCI of the port it is in. Not claimed until seen.
+
+## Progress
+
+2026-11-30, on `claude/100004-MOB-0019-h5-expansion-usb`:
+
+- **The firmware** (`tree-enable`, plan step 1): built twice from the pinned sources with Ubuntu 24.04's
+  gcc-aarch64-linux-gnu 13.3.0, the second time in another cache directory (another path to the `.dtsi`): 761253 bytes,
+  SHA-256 `d9f7287f0cdce207205653b8c8019622edf9f24040d35748dd3afa23a8fdaf25`, both times (before:
+  `9d526141…`, 761269 bytes). Against the firmware before it:
+  - the SPL, U-Boot proper, BL31 and the environment are the same bytes, and the `.config` differs only in
+    `CONFIG_DEVICE_TREE_INCLUDES`;
+  - the tree in its FIT (`fdt-1`) has the same 152 nodes and the same properties but four: the `status` of
+    `/soc/usb@1c1c000`, `@1c1c400`, `@1c1d000` and `@1c1d400`, `disabled` before, `okay` now (16 bytes shorter);
+  - the Zero 3's firmware, built with settings 7, is the bytes pinned before, `4f31024e…`, 820057 bytes.
+- **What the kernel and `init` make of that tree** (a scratch host program over `common/fdt.rs`, `common/nodes.rs` and
+  `common/usb_halt.rs`, the code `tests/nodes_host.rs` takes; not committed): 39 nodes before U-Boot's own additions at
+  boot (35 in the tree before; the board's log counts one more), three `allwinner,sun8i-h3-ehci` nodes, each page's
+  sharers its own USB block's (HCI0: the PHY and OHCI0; HCI2: the PHY and OHCI2; HCI3: OHCI3 only, as the PHY's `pmu3`
+  is its fifth range), so each is lent whole; and `usb_halt::controllers` names all six controllers to stop if running.
+  The tree is kept on LEG9 (MOB's scratchpad, `m19-h5-uboot-tree.dtb`, SHA-256 `49568a05…`) for `KRN`'s host test.
+- **`usb_host` and `libmind`** (plan step 2): four pairs of EHCI slots, four EHCI and five OHCI buses, the handle's
+  device byte as planned.
+- **Tested on LEG9** (QEMU 8.2.2), on this branch's tree at `d2f57154f`:
+  - `./02_build.sh` (x86) and all of `scripts/host_tests.sh` with the OpenSSH server: passed (the USB host tests
+    `usb_ehci`, `usb_ohci`, `usb_close`, `usb_hub`, `usb_pending`, `usb_spill`, `usb_storage` among them; no IDL changed);
+  - `tests/board_image_test.py` and `tests/build_and_write_args_test.py`: passed;
+  - `scripts/ci_local.sh`: "build (x86)", "build (x86 test programs)", "x86: USB image", "build (aarch64)" and "aarch64:
+    programs, shell and four CPUs" (its `usb`, `ehci` and `ohci` suites on `virt`) passed;
+  - "x86: keys, shell, tools" failed three times, each at a different wait that ran out while other tracks' runs held
+    the machine (load average 15 to 49): the shell suite's third `svc boot` (its output complete, the prompt late), then
+    `tools`' `[LOAD] READY`, then `bench`'s `kbench ipc --quick`. Every one of its suites passed in one of the runs:
+    `keys` and `shell` in the second and third, `tools` in the third, and `usb`, `ehci` (with KRN's EHCI-alone check),
+    `ohci`, `bench`, `windows`, `tablet`, `nnd`, `iso` and `cameras` run by name with the group's arguments. The group as
+    one run is not claimed green.
+- **The board:** not run; the card is the maintainer's to write. Today's state is the logs named in the Problem.
 
 ## Related
 
