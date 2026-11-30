@@ -10700,6 +10700,11 @@ def previous_suite(args):
             log = vm.service_logs("updater", "SLOT B CONFIRMED ON THE DISK")
             require_all(log, "[UPDATER] SLOT B ON TRIAL, VERSION 6", "[UPDATER] SLOT B CONFIRMED ON THE DISK")
             assert "PANIC" not in vm.log, vm.log[-2000:]
+            # 310-STO-0056: what release 6's mount of the store holding release 5 cost, read once, never waited for.
+            store = vm.service_logs("blockstore")
+            cost = re.search(r"THE MOUNT READ (\d+) SECTORS IN (\d+) CALLS TO THE DRIVER: (\d+) MS", store)
+            print(f"TIME: release 6's mount of the store holding release 5: {cost[3]} ms, {cost[1]} sectors in {cost[2]} calls to the driver"
+                  if cost else "TIME: release 6's mount of the store holding release 5 had not ended when the check read its log", flush=True)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-previous-{args.cpus}cpu.log").write_text(vm.log)
