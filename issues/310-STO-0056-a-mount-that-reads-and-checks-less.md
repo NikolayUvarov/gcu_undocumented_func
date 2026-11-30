@@ -4,7 +4,7 @@
 
 ## Problem
 
-- **What KRN saw** (`STO/2026-11-30T1804Z-KRN-the-block-stores-mount-after-a-kept-release-takes-about-3300-requests.md` on `internal-dev-messages`; [000-UPD-0054](000-UPD-0054-the-previous-release-group-fails-on-pcu.md)):
+- **What KRN saw** (`STO/2026-11-30T1804Z-KRN-the-block-stores-mount-after-a-kept-release-takes-about-3300-requests.md` on `internal-dev-messages`; [000-UPD-0054](../issues-done/000-UPD-0054-the-previous-release-group-fails-on-pcu.done)):
   - The store's medium was 128 MiB, holding one kept release of 128 files.
   - On release 6's trial boot in "aarch64: an update from the previous release", `blockstore`'s mount made about 3300 system calls before it was ready, its CPU time rising the whole while.
   - That took about 9 of the check's `ps` reads on x32, and had not ended after some 30 minutes on pcu (4 CPUs, QEMU under TCG).
@@ -38,4 +38,4 @@
 
 - [310](310-the-index-on-the-medium.md): a mount that reads an index instead of every record.
 - [307-STO-0042](../issues-done/307-STO-0042-a-pass-over-the-medium-reads-ahead.done): the read-ahead, and what a pass costs by the medium's size.
-- [000-UPD-0054](000-UPD-0054-the-previous-release-group-fails-on-pcu.md): the updater no longer waits for the mount to confirm a trial.
+- [000-UPD-0054](../issues-done/000-UPD-0054-the-previous-release-group-fails-on-pcu.done): the updater no longer waits for the mount to confirm a trial.
