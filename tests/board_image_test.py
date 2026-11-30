@@ -233,6 +233,9 @@ class Catalog(unittest.TestCase):
         # The H5's Wi-Fi's WL_REG_ON (its tree's wifi_pwrseq), held high by U-Boot; the Zero 3 has no such pin (100004-MOB-0017).
         self.assertEqual(board_image.entry("orangepi-zero-plus2")["firmware"]["preboot-high"], ["PA9"])
         self.assertNotIn("preboot-high", board_image.entry("orangepi-zero3")["firmware"])
+        # The H5's expansion board's USB ports, HCI2 and HCI3, set okay in its tree; the Zero 3's tree as U-Boot has it (100004-MOB-0019).
+        self.assertEqual(board_image.entry("orangepi-zero-plus2")["firmware"]["tree-enable"], ["ehci2", "ohci2", "ehci3", "ohci3"])
+        self.assertNotIn("tree-enable", board_image.entry("orangepi-zero3")["firmware"])
 
     def test_refused_entries(self):
         with self.assertRaisesRegex(ValueError, "only firmware on the card is made yet"):
@@ -250,6 +253,11 @@ class Catalog(unittest.TestCase):
         for wrong in ('["PA9; reset"]', '["pa9"]', '"PA9"', '[9]'):
             with self.subTest(preboot_high=wrong), self.assertRaisesRegex(ValueError, "preboot-high is not a list of Allwinner pins"):
                 board_image.entry("orangepi-zero-plus2", self.variant('preboot-high = ["PA9"]', f"preboot-high = {wrong}"))
+        enabled = 'tree-enable = ["ehci2", "ohci2", "ehci3", "ohci3"]'
+        for wrong in ('["ehci2; ohci2"]', '["&ehci2"]', '["2ehci"]', '["usb@1c1c000"]', '[""]', '"ehci2"', '[2]', '["ehci2", "ehci2"]'):
+            with self.subTest(tree_enable=wrong), self.assertRaisesRegex(ValueError, "tree-enable is not a list of the tree's labels"):
+                board_image.entry("orangepi-zero-plus2", self.variant(enabled, f"tree-enable = {wrong}"))
+        self.assertEqual(board_image.entry("orangepi-zero-plus2", self.variant(enabled, 'tree-enable = ["Ehci_2"]'))["firmware"]["tree-enable"], ["Ehci_2"])
 
     def test_third_party_names_each_source_as_pinned(self):
         with board_image.CATALOG.open("rb") as f:
@@ -276,12 +284,12 @@ class Catalog(unittest.TestCase):
             e = board_image.entry(name)
             shown = subprocess.run(["bash", "-c", 'eval "$(python3 scripts/board_image.py --board "$1" --shell)" && '
                                     'echo "$PLAT|$DEFCONFIG|$FILE|$KNOWN|$UBOOT_TAG|$UBOOT_COMMIT|$TFA_TAG|$TFA_COMMIT|${UBOOT_URLS[1]}|${TFA_URLS[0]}'
-                                    '|$POWER_LED|$STATUS_LED|$PREBOOT_HIGH"', "-", name],
+                                    '|$POWER_LED|$STATUS_LED|$PREBOOT_HIGH|$TREE_ENABLE"', "-", name],
                                    cwd=ROOT, capture_output=True, text=True)
             u, t, fw = e["source"]["u-boot"], e["source"]["tf-a"], e["firmware"]
             self.assertEqual(shown.stdout.strip().split("|"), [fw["tf-a-platform"], fw["u-boot-defconfig"], fw["file"], fw["sha256"], u["tag"], u["commit"],
                                                               t["tag"], t["commit"], u["urls"][1], t["urls"][0], fw["power-led"], fw["status-led"],
-                                                              " ".join(fw.get("preboot-high", []))])
+                                                              " ".join(fw.get("preboot-high", [])), " ".join(fw.get("tree-enable", []))])
 
 
 if __name__ == "__main__":

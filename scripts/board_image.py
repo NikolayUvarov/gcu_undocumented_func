@@ -37,6 +37,8 @@ FIELDS = {"": ("title", "soc", "arch", "main-task"),
 UBOOT_FIELDS = ("u-boot-defconfig", "tf-a-platform")
 # An Allwinner pin's name, as U-Boot's `gpio` takes it (board_uboot.sh checks the same).
 PIN = re.compile(r"P[A-L][0-9]{1,2}")
+# A device tree label, as dtc takes `&label` (board_uboot.sh checks the same).
+LABEL = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def entry(name, catalog=CATALOG):
@@ -68,6 +70,9 @@ def entry(name, catalog=CATALOG):
     high = firmware.get("preboot-high", [])
     if not (isinstance(high, list) and all(isinstance(p, str) and PIN.fullmatch(p) for p in high)):
         raise ValueError(f"{name}: preboot-high is not a list of Allwinner pins, as [\"PA9\"]")
+    enable = firmware.get("tree-enable", [])
+    if not (isinstance(enable, list) and all(isinstance(n, str) and LABEL.fullmatch(n) for n in enable) and len(set(enable)) == len(enable)):
+        raise ValueError(f"{name}: tree-enable is not a list of the tree's labels, each once, as [\"ehci2\"]")
     digest = firmware["sha256"]
     if not (isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)):
         raise ValueError(f"{name}: sha256 is not 64 lower-case hex digits")
@@ -98,7 +103,7 @@ def shell(e):
     values = {"PLAT": firmware["tf-a-platform"], "DEFCONFIG": firmware["u-boot-defconfig"], "FILE": firmware["file"], "KNOWN": firmware["sha256"],
               "KNOWN_WITH": firmware["built-with"], "UBOOT_TAG": uboot["tag"], "UBOOT_COMMIT": uboot["commit"],
               "TFA_TAG": tfa["tag"], "TFA_COMMIT": tfa["commit"], "STATUS_LED": firmware.get("status-led", ""), "POWER_LED": firmware.get("power-led", ""),
-              "PREBOOT_HIGH": " ".join(firmware.get("preboot-high", []))}
+              "PREBOOT_HIGH": " ".join(firmware.get("preboot-high", [])), "TREE_ENABLE": " ".join(firmware.get("tree-enable", []))}
     lines = [f"{k}={shlex.quote(str(v))}" for k, v in values.items()]
     lines += [f"UBOOT_URLS=({' '.join(map(shlex.quote, uboot['urls']))})", f"TFA_URLS=({' '.join(map(shlex.quote, tfa['urls']))})"]
     return "\n".join(lines)
