@@ -205,6 +205,17 @@ On this machine (LEG9), at the branch's code commit:
   A first run of the x86 group without `build (x86 test programs)` stopped for want of its updater stub. It was not a
   test of this change.
 
+## Progress (2026-11-30, the H5)
+
+The card is `fast-test` e8898914f, written by the maintainer. `rtc` was replaced over the cable with 907f93f32's build (`rtc-m21-v2.elf`, SHA-256 `b4078f05…`). It was a `fast-test` card, so this is not evidence for `main`.
+```
+0.130 rtc: [RTC] allwinner,sun50i-h5-rtc: ITS 32 KHZ FROM THE INTERNAL 16 MHZ RC /32/N, NOT ACCURATE (LOSC_CTRL 0x00004000, N-1 15), AS U-BOOT LEFT IT; …   (the card's own rtc)
+2847.860 rtc: [RTC] allwinner,sun50i-h5-rtc: ITS 32 KHZ FROM THE 32768 HZ CRYSTAL, SELECTED NOW: A SECOND OF ITS COUNTER TOOK 1000 MS OF THE SYSTEM'S
+```
+- **The crystal is on the board and runs.** The status agreed and one second timed at 1000 ms, so the open question above is answered.
+- **Not shown yet:** `timed`'s corrections on the H5. The board has no network until the Wi-Fi joins (100004-MOB-0015, 100004-NET-0103), so the criterion stays open for that half.
+- **The H5 is left on the replaced `rtc`** until its next reboot.
+
 ## Related
 
 - [100004-MOB-0016](100004-MOB-0016-the-boards-clock-so-their-updates-apply.md): the RTC's driver, the mark in GP_DATA_REG7, and `timed` on a clock that reads none.
