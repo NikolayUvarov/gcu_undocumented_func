@@ -60,7 +60,7 @@ fn main(_info: &'static BootInfo) {
     let now = || mind::time::uptime_ms() as u64;
     ring.push(now(), own, "logd", 1, if observe { "[LOGD] READY: 2048 RECORDS OF 200 BYTES" } else { "[LOGD] NO OBSERVE PRIVILEGE: SOURCES ARE PIDS ONLY" });
     mind::println!("[LOGD] READY");
-    let (mut kernel_next, mut kernel_at, mut lines) = (0u64, 0u64, Pages::new(8192));
+    let (mut kernel_next, mut kernel_at, mut lines) = (0u64, 0u64, Pages::new(20 * 1024)); // STAT_LINES of StatLine at once
     loop {
         if now().saturating_sub(kernel_at) >= KERNEL_LOOK_MS {
             kernel_at = now();
