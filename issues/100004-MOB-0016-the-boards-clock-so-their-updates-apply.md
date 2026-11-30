@@ -84,6 +84,24 @@ So no release applies on a board, over the cable or otherwise.
   has; a read at midnight of one second. A mutation of each check fails a test.
   `rtc` builds for x86-64 and aarch64. Not started by `init` and not seen on a board (MC-12.1).
 
+**Step 1b, made (2026-11-30): with no device, a clock in memory** (`rtc/src/memory.rs`). Asked by the session that runs
+the boards, after the Zero 3's Effector agent (card of `fast-test` 9ec691a06) got DHCP and then failed every handshake with
+`HANDSHAKE WITH hesere.uz FAILED: FailedToGetCurrentTime`, `time` answering `TIME: --:--:--`.
+- **What it does:** started with no capability in `SLOT_DEV0` (neither CMOS ports nor an MMIO page), `rtc` logs `[RTC] NO
+  CLOCK DEVICE: A CLOCK IN MEMORY, NONE UNTIL TIMED OR DATE SET SETS IT, LOST AT A RESTART` and answers none until a set;
+  a set takes the time as of the monotonic clock's reading then, and each reading counts on from it, to 2099-12-31. The
+  time is lost when the machine restarts, and when `rtc` restarts. x86's CMOS ports and a PL031 or Allwinner page are
+  driven as before (the choice is by the capability's kind).
+- **What it gives:** TLS, the updater and `timed`'s floor checks work on any board once something sets the time, before
+  `init` lends the RTC's node, and on a board with no RTC at all.
+- **What it does not:** the time does not survive the trial boot of an update (step 4), which the Allwinner RTC keeps
+  across a restart; so it stands beside step 2, not in its place.
+- **Whose:** `rtc` is in no track's directories in TRACKS.md (its changes were `KRN`'s, 211-KRN-0051, `APP`'s, 000-APP-0099,
+  and the porting issue 202's), so it is changed here for this task. Starting `rtc` with no device is `init`'s, `KRN`'s
+  (below): today `init` says `rtc NOT STARTED: NO DEVICE` and starts nothing.
+- **Tested:** `tests/sunxi_rtc_host.rs`, `a_clock_in_memory_without_a_device`: none before a set, the time counted on across
+  midnight and a year, a reading taken before the set, a set out of range refused and the time kept, nothing past 2099.
+
 **Step 2, asked of `KRN` (2026-11-30): `init` starts `rtc` for the Allwinner RTC's node.** `init` is `KRN`'s, so this
 issue does not change it.
 - **The node:** in `hardware::platform_nodes`, the first node whose first compatible string is `allwinner,sun50i-h5-rtc`
@@ -106,6 +124,9 @@ issue does not change it.
   after a power-on `[RTC] IT HOLDS NO TIME SET SINCE ITS POWER CAME: EVERY READING NONE UNTIL TIMED OR DATE SET SETS IT`.
 - **Its tests:** `tests/nodes_host.rs` with both boards' RTC nodes and the H5's sharer; the PL031 path unchanged in QEMU
   (`aarch64: the board from a device tree, under U-Boot`).
+- **And on a board where no RTC node is found** (aarch64; x86 always lends the CMOS ports): start `rtc` with `SLOT_SERVICE`
+  alone instead of `rtc NOT STARTED: NO DEVICE`, so that it keeps a clock in memory (step 1b). This is the smaller change
+  and helps every board at once; the node is still wanted for the time across a restart.
 
 **Asked of `NET` (2026-11-30): `timed` sets a clock that reads none.** Without a battery the boards' RTC holds no time
 after a power-on, and `rtc` answers `now` and `date` with none until it is set (step 1). `timed`'s `round` then logs

@@ -1,7 +1,7 @@
 //! The Allwinner RTC of the H5 and the H616 (rtc/src/sunxi.rs, 100004-MOB-0016) against a model of its registers written
 //! from their user manuals' RTC chapters: the time and date read and set, through each access bit; the date across a
 //! month's and a year's end, the H5's leap year bit kept right; a time past what the registers hold refused; and no time
-//! answered until one is set after the RTC's power came.
+//! answered until one is set after the RTC's power came. And rtc's clock in memory, for no device (rtc/src/memory.rs).
 #[allow(dead_code)]
 mod ipc { #[derive(Clone, Copy)] pub struct Endpoint(pub usize); impl Endpoint { pub const RTC: Endpoint = Endpoint(2); } }
 // libmind/src/rtc.rs's calls to the rtc service, which these tests do not make.
@@ -30,6 +30,8 @@ mod civil { pub use crate::rtc::{civil_from_days, days_from_civil}; }
 #[path = "../rtc/src/sunxi.rs"]
 #[allow(dead_code)]
 mod sunxi;
+#[path = "../rtc/src/memory.rs"]
+mod memory;
 
 use sunxi::*;
 
@@ -301,4 +303,23 @@ fn a_read_at_midnight_is_of_one_second() {
             assert!(got == (day(2026, 12, 31), 86_399) || got == (day(2027, 1, 1), 0), "{kind:?}, tick at read {at}: {got:?}");
         }
     }
+}
+
+#[test]
+fn a_clock_in_memory_without_a_device() {
+    // None until set; then the time set, counted on by the monotonic clock, across midnight; nothing past 2099.
+    const S: u64 = 1_000_000_000;
+    let mut clock = memory::Memory::new();
+    assert_eq!(clock.read(5 * S), None);
+    assert!(clock.set(day(2026, 12, 31), 86_398, 7 * S + S / 2));
+    assert_eq!(clock.read(7 * S + S / 2), Some((day(2026, 12, 31), 86_398)));
+    assert_eq!(clock.read(8 * S + S / 2 - 1), Some((day(2026, 12, 31), 86_398)), "a second is whole before it counts");
+    assert_eq!(clock.read(9 * S + S / 2), Some((day(2027, 1, 1), 0)));
+    assert_eq!(clock.read(9 * S + S / 2 + 86_400 * 365 * S), Some((day(2028, 1, 1), 0)));
+    assert_eq!(clock.read(S), Some((day(2026, 12, 31), 86_398)), "a reading from before the set is the set");
+    for (days, seconds) in [(day(2026, 1, 1), 86_400), (LAST_DAY + 1, 0), (u32::MAX, 0)] { assert!(!clock.set(days, seconds, 0), "{days} {seconds}"); }
+    assert_eq!(clock.read(9 * S + S / 2), Some((day(2027, 1, 1), 0)), "a refused set keeps the time");
+    assert!(clock.set(LAST_DAY, 86_399, 0));
+    assert_eq!(clock.read(0), Some((LAST_DAY, 86_399)));
+    assert_eq!(clock.read(S), None, "past 2099-12-31");
 }
