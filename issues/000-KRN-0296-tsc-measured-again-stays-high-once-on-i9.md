@@ -68,7 +68,7 @@ So the kernel's second measure compares the raw TSC with WSL2's own clock.
 - In run 3 the guest's clock ran 3.0% fast over the next 30 s, after a second measure of 3789.
 - In round 192's gate (r192b), `timed_check` saw the guest's clock 4.6% fast.
 
-On the other lanes the host's clocksource is the TSC itself, so the two clocks the kernel compares are one. These checks have not failed there.
+On acc1 and x32 (read 2026-11-30) the host's clocksource is `tsc` itself, so the two clocks the kernel compares are one. Neither check has failed on those lanes.
 
 **What this does not say.** Nothing here is a fault of the kernel's measure. A PC whose TSC wanders against its own PM timer would need more than two re-measures; none has been seen, and this is not evidence about one (MC-12.1).
 
