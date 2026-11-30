@@ -1,6 +1,6 @@
 # 000-UPD-0054 — "aarch64: an update from the previous release" fails on pcu: the updater stops after its metadata line
 
-**Type:** the `previous` suite, `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** open (2026-11-30) · **Blocked by:** — · **Roadmap:** track A · **Constitution:** MC-12.2
+**Type:** the `previous` suite, `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-11-30: cause named, fix made, three pcu runs passed; closed once it lands) · **Blocked by:** — · **Roadmap:** track A · **Constitution:** MC-12.2
 
 ## Problem
 
@@ -29,17 +29,46 @@ So the updater was still inside `raise_floor`, `drop_bundle` or `Store::open` (t
 - or whether it was blocked for good;
 - why only pcu shows it: it has 4 cores, the fewest of the lanes, and the group ran nearly 40 minutes there, most of it before the trial boot.
 
+## The cause (2026-11-30, from r196's pcu log and r196's x32 runs)
+
+**The updater waits on the block store's mount before it confirms a trial on the disk.**
+- **Where it waits:** at its start the updater opened the block store (`Store::open`, `blockstore::stat`) before its loop. The block store answers only once its mount is done.
+- **How long the mount takes:** after a release was kept, the mount on a trial boot takes about 3300 block requests of its own.
+  - On x32 (r196's two runs), the updater's `STORE: RELEASES ARE KEPT` line came once the block store's system calls had reached 3391 and 3387.
+  - On pcu, the block store had reached 2851 when the check gave up.
+  - Through all of pcu's run, the updater stayed in `IPC_WAIT` with 593 system calls, while the block store's CPU ticks rose from 106 to 1262.
+- **So:** the confirmation on the disk, which comes in the loop after init answers, came only after the mount. On pcu that is later than the check's count of reads.
+- **Not blocked for good:** the block store was working the whole time. Why its mount after a kept release takes that many requests is the block store's (STO), and is not this task.
+
 ## Plan
 
 1. Run the group alone on pcu, and keep the whole QEMU log with every service's lines (`dmesg`, `logs` of `updater` and `blockstore`) at the point where the check gives up.
 2. Name what the updater waits for. If it is waiting, make the check wait on that event with a deadline instead of a count of reads. If it is blocked, fix the updater.
 3. Run the group three times on pcu.
 
+## Progress
+
+- **2026-11-30, the fix in the updater** (branch `claude/000-UPD-0054-trial-confirmed-before-the-store`):
+  - a boot not on trial opens the store at its start, as before;
+  - a trial boot opens it once its trial is answered: after the confirmation is written on the disk, or when the record needs none;
+  - one method, `keep_store`, opens the store once and keeps the running release, and every path calls it;
+  - while a trial waits, nothing used the store anyway, as staging and rollback wait for the confirmation;
+  - the check's wait is not changed.
+- **2026-11-30, the runs of b1d3857ed7:**
+  - **On pcu, three runs of "aarch64: an update from the previous release" passed.** They took 2338 s with the previous release's build, then 164 s and 164 s.
+  - **In each log, the confirmation came at line 415:** `SLOT B CONFIRMED ON THE DISK` while the block store was still mounting. Before, it came only after the mount.
+  - **In this session's container (QEMU under TCG):** the same group passed, its confirmation on the second `ps`, at the block store's 294th system call.
+  - **The groups the change touches passed:**
+    - "x86: an update from the previous release" on x32 (179 s);
+    - "x86: the updater and an update through the link" on acc2 (1516 s);
+    - "aarch64: the updater and the modes" on acc1 (1229 s).
+  - **Not a proof:** these are runs on those machines, through Effector (MC-12.2).
+
 ## Acceptance criteria
 
-- [ ] The cause is named from a pcu run.
-- [ ] The fix is made in the updater, or in the check's wait with the reason.
-- [ ] The group passes three times running on pcu.
+- [x] The cause is named from a pcu run (r196's log; see The cause).
+- [x] The fix is made in the updater: a trial boot opens the store after its confirmation.
+- [x] The group passes three times running on pcu (b1d3857ed7: 2338 s, 164 s, 164 s).
 
 ## Related
 
