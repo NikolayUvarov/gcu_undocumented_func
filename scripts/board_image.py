@@ -73,6 +73,9 @@ def entry(name, catalog=CATALOG):
     enable = firmware.get("tree-enable", [])
     if not (isinstance(enable, list) and all(isinstance(n, str) and LABEL.fullmatch(n) for n in enable) and len(set(enable)) == len(enable)):
         raise ValueError(f"{name}: tree-enable is not a list of the tree's labels, each once, as [\"ehci2\"]")
+    pins = firmware.get("tree-pins", {})
+    if not (isinstance(pins, dict) and all(n in enable and isinstance(g, str) and LABEL.fullmatch(g) for n, g in pins.items())):
+        raise ValueError(f"{name}: tree-pins is not a table of tree-enable's labels to their pin groups' labels, as {{ ir = \"r_ir_rx_pin\" }}")
     digest = firmware["sha256"]
     if not (isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)):
         raise ValueError(f"{name}: sha256 is not 64 lower-case hex digits")
@@ -103,7 +106,8 @@ def shell(e):
     values = {"PLAT": firmware["tf-a-platform"], "DEFCONFIG": firmware["u-boot-defconfig"], "FILE": firmware["file"], "KNOWN": firmware["sha256"],
               "KNOWN_WITH": firmware["built-with"], "UBOOT_TAG": uboot["tag"], "UBOOT_COMMIT": uboot["commit"],
               "TFA_TAG": tfa["tag"], "TFA_COMMIT": tfa["commit"], "STATUS_LED": firmware.get("status-led", ""), "POWER_LED": firmware.get("power-led", ""),
-              "PREBOOT_HIGH": " ".join(firmware.get("preboot-high", [])), "TREE_ENABLE": " ".join(firmware.get("tree-enable", []))}
+              "PREBOOT_HIGH": " ".join(firmware.get("preboot-high", [])), "TREE_ENABLE": " ".join(firmware.get("tree-enable", [])),
+              "TREE_PINS": " ".join(f"{n}={g}" for n, g in firmware.get("tree-pins", {}).items())}
     lines = [f"{k}={shlex.quote(str(v))}" for k, v in values.items()]
     lines += [f"UBOOT_URLS=({' '.join(map(shlex.quote, uboot['urls']))})", f"TFA_URLS=({' '.join(map(shlex.quote, tfa['urls']))})"]
     return "\n".join(lines)
