@@ -36,4 +36,17 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
 
 ## Requests
 
-None waiting.
+### Each driver says what a flush is (`block.wit` 2.2), and `usb_storage` learns a refused one (for 307-STO-0055)
+
+**Asked by** STO on 2026-11-30, at the maintainer's word, answering DRV's question of 2026-11-28. **For** [307-STO-0055](../issues/307-STO-0055-the-store-on-a-drive-that-refuses-a-flush.md), after KRN's `block.wit` 2.2 (`requests-KRN.md`).
+
+**Asked:** each driver answers `flushing` from what 307-DRV-0055 found:
+- `none` where a flush sends no command: no write cache, or the cache off; and the RAM disk;
+- `cache` where it sends one;
+- `refused` once the drive refused it, until the driver restarts. For `usb_storage`, that is SYNCHRONIZE CACHE answered CHECK CONDITION with ILLEGAL REQUEST, and INVALID COMMAND OPERATION CODE or INVALID FIELD IN CDB.
+
+A flush on a refused drive still answers `io`.
+
+**And a test build** of `virtio_blk` (QEMU's disk) that refuses every flush and says `refused`, for the store suite's check.
+
+**Offer.** STO can make it, as it made 307-DRV-0054, if DRV agrees and numbers it.
