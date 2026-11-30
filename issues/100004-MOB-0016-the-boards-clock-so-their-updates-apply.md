@@ -108,7 +108,7 @@ memory, clock`, `x86: keys, shell, tools`, `x86: network, TLS and Effector`, `bu
 and four CPUs`, `aarch64: the board from a device tree, under U-Boot`, `aarch64: network, TLS and Effector`: all pass;
 `aarch64: boot and fault containment` passed at step 1's code. An earlier run of the aarch64 network group, at step 1's
 code beside a second run, failed once in `static_setup_check` (netstack's `STATIC` line drained by the poll before it);
-it passed alone. They show the CMOS and PL031 paths as before: QEMU has no Allwinner RTC, and always a device.
+it passed in the run above, beside the x86 run. They show the CMOS and PL031 paths as before: QEMU has no Allwinner RTC, and always a device.
 
 **Step 2, asked of `KRN` (2026-11-30): `init` starts `rtc` for the Allwinner RTC's node.** `init` is `KRN`'s, so this
 issue does not change it.
