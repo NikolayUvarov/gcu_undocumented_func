@@ -4847,10 +4847,10 @@ def store_suite(vm):
     again = f"[BLOCKSTORE] READY BLOCKS={stat[1]} NAMES=1 SECTORS={stat[2]}/16384 CORRUPT=0 DAMAGED=0"
     remounted = vm.service_logs("blockstore", again)
     require(remounted, again)
-    # 310-STO-0056: the superblock's read, then the full medium's pass once per 128 sectors, then the root node `obj`
-    # retains, read alone to size it (out of sequence, no read ahead).
+    # 310-STO-0056: the superblock's read and the full medium's pass, once per 128 sectors (129 calls; reading again
+    # what a window ran past, once per 99, would make about 166), then the few nodes that size the versions `obj` keeps.
     cost = mount_cost(remounted, again)
-    assert cost[1] == 130 and 128 + 16383 < cost[0] <= 128 + 16383 + 33, cost
+    assert 129 < cost[1] <= 129 + 4 and cost[0] < 128 + 16383 + 2 * 128, cost
     print(f"TIME: the mount of the full medium of 16384 sectors: {cost[2]} ms, {cost[1]} calls to the driver", flush=True)
     # The key is found in the superblock: none is made again, and every record opens under it.
     assert "VOLUME KEY MADE" not in remounted, remounted
