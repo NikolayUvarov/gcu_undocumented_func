@@ -1,6 +1,6 @@
 # 307-STO-0055 — The store on a drive that refuses a flush: usable, at a durability named `written`
 
-**Type:** storage (service, interface) · **Owner:** `STO` track · **Priority:** P2 · **Status:** open (2026-11-30) · **Blocked by:** `block.wit` 2.2 (`requests-KRN.md`) and the drivers' `flushing` (`requests-DRV.md`) · **Main task:** [307](307-the-stores-own-partition.md) · **Roadmap:** track B · **Constitution:** MC-6.6, MC-12.3
+**Type:** storage (service, interface) · **Owner:** `STO` track · **Priority:** P2 · **Status:** open (2026-11-30: made on `claude/relaxed-meitner-5bmhpz`, in test) · **Blocked by:** [307-KRN-0311](307-KRN-0311-block-wit-2-2-what-a-flush-is-on-a-drive.md) (`block.wit` 2.2, made here at KRN's agreement) and [307-DRV-0121](307-DRV-0121-each-block-driver-answers-flushing.md) (the drivers' `flushing`, made here at DRV's word) · **Main task:** [307](307-the-stores-own-partition.md) · **Roadmap:** track B · **Constitution:** MC-6.6, MC-12.3
 
 ## Problem
 
@@ -10,9 +10,9 @@ The maintainer chose on 2026-11-30 to make such media usable, at a weaker durabi
 
 ## Plan
 
-- **`block.wit` 2.2** (KRN) and the drivers (DRV): `flushing`, either `cache`, `none` or `refused`.
+- **`block.wit` 2.2** (KRN, 307-KRN-0311) and the drivers (DRV, 307-DRV-0121): `flushing`, either `cache`, `none` or `refused`.
 - **`blockstore`:**
-  - it asks the drive's `flushing` at the mount. A flush answered `io` makes it ask again: `refused` is not an error;
+  - a flush answered `io` makes it ask the drive's `flushing`: `refused` is not an error. (At the mount it would learn nothing: every driver knows a refusal only from a flush it sent.);
   - from then on, on that drive, no flush is asked, and the log says once that writes reach the drive and are not known to reach its medium;
   - every change replies at the durability `written`.
 - **`blockstore.wit` 2.10:** `durability` gains `written`, after `copied`, so the earlier cases keep their numbers. `blocks` prints `WRITTEN`.

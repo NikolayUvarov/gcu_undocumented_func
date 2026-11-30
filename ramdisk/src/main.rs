@@ -37,6 +37,8 @@ impl Driver for Ram {
         if !core::mem::replace(&mut self.said, true) { mind::println!("[RAMDISK] FLUSH: NOTHING TO REACH (THE DISK IS THIS SERVICE'S MEMORY, GONE AT EVERY RESET): ANSWERED DONE"); }
         Ok(())
     }
+    // Its memory is the medium: nothing to empty (block.wit 2.2).
+    fn flushing(&self) -> mind::idl::block::Flushing { mind::idl::block::Flushing::None }
     fn read_only(&self) -> bool { matches!(self.store, Store::Lent(_)) }
 }
 

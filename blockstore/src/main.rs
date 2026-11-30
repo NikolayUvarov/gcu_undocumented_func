@@ -36,6 +36,7 @@ use mind::idl::blockstore::{self, Collected, Committed, CopyName, CopyStats, Dur
 use mind::idl::codec::{List, Text};
 use mind::idl::wire;
 use mind::ipc::{self, Endpoint};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use store::{slots_for, Crypto, Device, Entry, Extent, Head, Keeper, Pin, Store, Update, BLOCK_MAX, BUFFER, COMMIT_MAX, DOMAINS, KEY_KEPT, LAYOUT, SECTOR, VOLUME};
 
 const RECEIVED: usize = 9;
@@ -87,12 +88,31 @@ static mut COPY_BLOCK: [u8; BLOCK_MAX] = [0; BLOCK_MAX];
 const AHEAD: usize = BLOCK_MAX_SECTORS * SECTOR;
 static mut READ_AHEAD: [u8; AHEAD] = [0; AHEAD];
 static mut COPY_READ_AHEAD: [u8; AHEAD] = [0; AHEAD];
+// Whether the store's medium, and the copy's, refused a flush: what was written there since is only written (307-STO-0055).
+static STORE_WRITTEN: AtomicBool = AtomicBool::new(false);
+static COPY_WRITTEN: AtomicBool = AtomicBool::new(false);
+
+// How far a change reached now: on the store's medium alone, or on both media too (`copied`), each flushed or, on a
+// drive that refuses every flush, only written (307-STO-0055).
+fn reached(ram: bool, copied: bool) -> Durability {
+    let (store, copy) = (STORE_WRITTEN.load(Relaxed), COPY_WRITTEN.load(Relaxed));
+    match (copied, store, copy) {
+        (true, false, false) => Durability::Copied,
+        (true, true, true) => Durability::Written,
+        (true, ..) => Durability::Flushed,
+        (false, true, _) => Durability::Written,
+        (false, false, _) if ram => Durability::Volatile,
+        (false, false, _) => Durability::Flushed,
+    }
+}
 
 /// The block client as the store's medium, with the sectors last read ahead: a read inside them is answered from
 /// there, a write over them drops them, and `forget` drops them where a pass or a scrub starts.
-struct Medium { client: Client, ahead: &'static mut [u8; AHEAD], at: u64, held: usize }
+/// Once its drive is known to refuse every flush (307-STO-0055), no flush is asked of it again, and `written` says so to
+/// the replies.
+struct Medium { client: Client, ahead: &'static mut [u8; AHEAD], at: u64, held: usize, refused: bool, written: &'static AtomicBool }
 impl Medium {
-    fn new(client: Client, ahead: &'static mut [u8; AHEAD]) -> Self { Medium { client, ahead, at: 0, held: 0 } }
+    fn new(client: Client, ahead: &'static mut [u8; AHEAD], written: &'static AtomicBool) -> Self { Medium { client, ahead, at: 0, held: 0, refused: false, written } }
     // Sectors `count` from `lba` as the driver gives them, `out` filled exactly.
     fn direct(&mut self, lba: u64, out: &mut [u8]) -> bool {
         match self.client.read(lba, out.len() / SECTOR) {
@@ -124,7 +144,17 @@ impl Device for Medium {
         if lba < self.at + self.held as u64 && lba + (data.len() / SECTOR) as u64 > self.at { self.held = 0; }
         self.client.write(lba, data) == Ok(data.len() / SECTOR)
     }
-    fn flush(&mut self) -> bool { self.client.flush().is_ok() }
+    fn flush(&mut self) -> bool { !self.refused && self.client.flush().is_ok() }
+    // Asked after a flush that failed: whether the drive refuses every flush (block.wit 2.2), said once.
+    fn refuses_flush(&mut self) -> bool {
+        if !self.refused && self.client.flushing() == Ok(mind::idl::block::Flushing::Refused) {
+            self.refused = true;
+            self.written.store(true, Relaxed);
+            mind::println!("[BLOCKSTORE] {}'S DRIVE REFUSES EVERY FLUSH: A WRITE REACHES THE DRIVE, NOT KNOWN TO REACH ITS MEDIUM; EVERY CHANGE ON IT IS WRITTEN, NOT FLUSHED, AND NO FLUSH IS ASKED OF IT AGAIN",
+                           if core::ptr::eq(self.written, &COPY_WRITTEN) { "THE COPY" } else { "THE STORE" });
+        }
+        self.refused
+    }
     fn forget(&mut self) { self.held = 0; }
 }
 
@@ -414,7 +444,7 @@ fn mount_copy(main: Option<&mut Store<'static, Medium>>, ram: bool, secrets: &mu
     let beside = main.is_some();
     let keeper = lent.then_some(secrets as &mut dyn Keeper);
     let ahead = unsafe { &mut *core::ptr::addr_of_mut!(COPY_READ_AHEAD) };
-    match Store::mount(Gate::new(Medium::new(client, ahead), beside), &Sealing, keeper, index, heads, pinned, runs, record, walk, mind::time::monotonic_ns()) {
+    match Store::mount(Gate::new(Medium::new(client, ahead, &COPY_WRITTEN), beside), &Sealing, keeper, index, heads, pinned, runs, record, walk, mind::time::monotonic_ns()) {
         Ok(mut copy) => {
             copy.renew(mind::time::monotonic_ns());
             let kept = copy.key_source() == KEY_KEPT;
@@ -451,7 +481,7 @@ fn mount(index: &mut Option<*mut [Entry]>, secrets: &mut Secrets, lent: bool) ->
     };
     let keeper = (!ram && lent).then_some(secrets as &mut dyn Keeper);
     let ahead = unsafe { &mut *core::ptr::addr_of_mut!(READ_AHEAD) };
-    (Store::mount(Medium::new(client, ahead), &Sealing, keeper, index, heads, pinned, runs, record, walk, mind::time::monotonic_ns()), ram)
+    (Store::mount(Medium::new(client, ahead, &STORE_WRITTEN), &Sealing, keeper, index, heads, pinned, runs, record, walk, mind::time::monotonic_ns()), ram)
 }
 
 // The updater's owner, whose releases a quarter of a lasting medium is kept for (351-STO-0043, MC-9.3).
@@ -459,7 +489,7 @@ fn updater(owner: u16) -> bool { owner < FIRST_DOMAIN_CLIENT && owner & OWNER_BI
 
 // What a mount gave, logged: the store, or the reason every request is answered with.
 fn ready(mounted: Result<Store<'static, Medium>, store::Error>, ram: bool, lent: bool, waiting: bool) -> Result<Store<'static, Medium>, Error> {
-    let durability = if ram { Durability::Volatile } else { Durability::Flushed };
+    let durability = reached(ram, false);
     match mounted {
         Ok(mut store) => {
             store.renew(mind::time::monotonic_ns());
@@ -522,7 +552,7 @@ fn recover(key: &str, index: &mut Option<*mut [Entry]>, secrets: &mut Secrets, l
         Ok(client) => {
             // No store is mounted: its buffers are free.
             let (buffer, ahead) = unsafe { (&mut *core::ptr::addr_of_mut!(RECORD), &mut *core::ptr::addr_of_mut!(READ_AHEAD)) };
-            store::recover(&mut Medium::new(client, ahead), &Sealing, secrets, &recovery, buffer).map_err(error)
+            store::recover(&mut Medium::new(client, ahead, &STORE_WRITTEN), &Sealing, secrets, &recovery, buffer).map_err(error)
         }
         Err(_) => Err(Error::Device),
     };
@@ -541,9 +571,9 @@ fn main(_info: &'static BootInfo) {
     let mut secrets = Secrets(Endpoint(SECRETS), false);
     let mut index = None;
     let (mounted, ram) = mount(&mut index, &mut secrets, lent);
-    // How far a write reaches is the medium's: nothing outlives a reset on a RAM disk; elsewhere the driver acknowledged
-    // a flush after it, and what that reaches is the driver's to state (307-STO-0019).
-    let durability = if ram { Durability::Volatile } else { Durability::Flushed };
+    // How far a write reaches is the medium's (`reached`): nothing outlives a reset on a RAM disk; elsewhere the driver
+    // acknowledged a flush after it, what that reaches being the driver's to state (307-STO-0019), or, on a drive that
+    // refuses every flush, only the write (307-STO-0055).
     // Without a medium every request is answered with the reason, so clients are not left waiting.
     let mut store = ready(mounted, ram, lent, secrets.1);
     // A kept key keystore could not give yet: the medium is mounted again until it can (801-STO-0052).
@@ -633,7 +663,7 @@ fn main(_info: &'static BootInfo) {
         }
         if let Some(c) = copies.as_mut() { c.set_time(mind::time::monotonic_ns()); }
         // How far a change reached: both media, or the store's own.
-        let reach = |copied: bool| if copied { Durability::Copied } else { durability };
+        let reach = |copied: bool| reached(ram, copied);
         let refused = |operation| {
             if allowed(rights, operation) { return false; }
             mind::println!("[BLOCKSTORE] REFUSED {:?} FOR PID {} (BADGE {})", operation, pid, badge);
@@ -714,7 +744,7 @@ fn main(_info: &'static BootInfo) {
                 // Unmounted, the store says why rather than report an empty store (305-STO-0008).
                 let stats = store.as_ref().map_err(|e| *e).map(|s| {
                     let s = s.stats();
-                    Stats { blocks: s.blocks, bytes: s.bytes, used: s.used, sectors: s.sectors, corrupt: s.corrupt, damaged: s.damaged, capacity: s.capacity, names: s.names, durability }
+                    Stats { blocks: s.blocks, bytes: s.bytes, used: s.used, sectors: s.sectors, corrupt: s.corrupt, damaged: s.damaged, capacity: s.capacity, names: s.names, durability: reached(ram, false) }
                 });
                 blockstore::reply_stat(call, stats.as_ref().map_err(|e| *e))
             }
@@ -765,7 +795,7 @@ fn main(_info: &'static BootInfo) {
                 let id = parse(root).and_then(|root| {
                     let id = store.as_mut().map_err(|e| *e)?.pin(&root, owner).map_err(error)?;
                     mind::println!("[BLOCKSTORE] PINNED {} AS {} BY PID {} (BADGE {})", root, id, pid, badge);
-                    Ok(PinTaken { id, durability })
+                    Ok(PinTaken { id, durability: reached(ram, false) })
                 });
                 blockstore::reply_pin(call, id.as_ref().map_err(|e| *e))
             }
