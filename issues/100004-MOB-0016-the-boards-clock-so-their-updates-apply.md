@@ -102,6 +102,14 @@ the boards, after the Zero 3's Effector agent (card of `fast-test` 9ec691a06) go
 - **Tested:** `tests/sunxi_rtc_host.rs`, `a_clock_in_memory_without_a_device`: none before a set, the time counted on across
   midnight and a year, a reading taken before the set, a set out of range refused and the time kept, nothing past 2099.
 
+**The CI groups that run `rtc`,** on LEG9 with `scripts/ci_local.sh` and `MIND_SSHD`, at 0cd1dbc00 (steps 1 and 1b):
+`build (x86)`, `host tests` (all of `scripts/host_tests.sh`), `build (x86 test programs)`, `x86: boot, display, shell,
+memory, clock`, `x86: keys, shell, tools`, `x86: network, TLS and Effector`, `build (aarch64)`, `aarch64: programs, shell
+and four CPUs`, `aarch64: the board from a device tree, under U-Boot`, `aarch64: network, TLS and Effector`: all pass;
+`aarch64: boot and fault containment` passed at step 1's code. An earlier run of the aarch64 network group, at step 1's
+code beside a second run, failed once in `static_setup_check` (netstack's `STATIC` line drained by the poll before it);
+it passed alone. They show the CMOS and PL031 paths as before: QEMU has no Allwinner RTC, and always a device.
+
 **Step 2, asked of `KRN` (2026-11-30): `init` starts `rtc` for the Allwinner RTC's node.** `init` is `KRN`'s, so this
 issue does not change it.
 - **The node:** in `hardware::platform_nodes`, the first node whose first compatible string is `allwinner,sun50i-h5-rtc`
