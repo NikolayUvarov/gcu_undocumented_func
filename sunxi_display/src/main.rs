@@ -193,7 +193,8 @@ impl Driver {
 
     fn offer(&mut self, t: &timing::Timing, pitch: u32) {
         if cap_info(SLOT_DISPLAY).0 != CAP_KIND_ENDPOINT {
-            mind::println!("{} NO CLIENT OF THE COMPOSITOR GRANTED: THE REGION IS SHOWN AS IT IS", TAG);
+            if self.screen.is_some() { mind::println!("{} THE REGION IS THE FIRST SCREEN: THE COMPOSITOR DRAWS INTO IT", TAG); }
+            else { mind::println!("{} NO CLIENT OF THE COMPOSITOR GRANTED: THE REGION IS SHOWN AS IT IS", TAG); }
             return;
         }
         let result = wit::offer_screen(Endpoint(SLOT_DISPLAY), t.h_active, t.v_active, pitch, PixelFormat::Bgr, SLOT_MEM);

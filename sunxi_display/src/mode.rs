@@ -29,10 +29,8 @@ pub struct Limits { pub clock_khz: u32, pub screen: Option<(u16, u16)>, pub regi
 impl Limits {
     pub fn allows(&self, t: &Timing) -> bool {
         let near = (t.pixel_khz as u64).abs_diff(self.clock_khz as u64) * 1000 <= self.clock_khz as u64 * CLOCK_SLACK_PER_MILLE as u64;
-        let fits = match self.screen {
-            Some((w, h)) => t.h_active == w && t.v_active == h,
-            None => t.h_active as usize * 4 * t.v_active as usize <= self.region_bytes,
-        };
+        let sized = self.screen.map_or(true, |(w, h)| t.h_active == w && t.v_active == h);
+        let fits = sized && t.h_active as usize * 4 * t.v_active as usize <= self.region_bytes;
         near && fits && self.clock_khz <= PHY_MAX_KHZ && !t.interlaced && t.check().is_ok()
     }
 }

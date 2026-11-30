@@ -384,6 +384,7 @@ fn modes_at_the_clock_init_made() {
     // No EDID: 1080p60 assumed, unless the screen is another size or the clock another.
     assert_eq!(choose(None, &FHD_LIMITS), Some((CEA_1080P60, Assumed)));
     assert_eq!(choose(None, &mode::Limits { screen: Some((1280, 720)), ..FHD_LIMITS }), None);
+    assert_eq!(choose(None, &mode::Limits { region_bytes: 8_294_399, ..FHD_LIMITS }), None, "a first screen larger than its region");
     assert_eq!(choose(None, &mode::Limits { clock_khz: 74_250, ..FHD_LIMITS }), None);
     // Above the PHY's settings: nothing, whatever the monitor lists.
     assert_eq!(choose(Some(&edid(b"4K\n", &[UHD_60], &[])), &mode::Limits { clock_khz: 594_000, screen: None, region_bytes: 64 << 20 }), None);
