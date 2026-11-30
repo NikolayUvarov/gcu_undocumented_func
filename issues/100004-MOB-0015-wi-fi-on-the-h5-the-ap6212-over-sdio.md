@@ -1,6 +1,6 @@
 # 100004-MOB-0015 — Wi-Fi on the Orange Pi Zero Plus 2: the AP6212's BCM43430 over SDIO
 
-**Type:** driver (the board's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-29: phase 1 host-tested, not run on the board) · **Blocked by:** for a run on the board, `init`'s part and the module's power (below, asked of `KRN`); for a station, the interface a FullMAC chip serves (`NET`, below) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-11.5, MC-12.1, MC-12.3
+**Type:** driver (the board's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: phase 1 seen on the board, below; phase 2 not begun) · **Blocked by:** for a station, the interface a FullMAC chip serves (`NET`, below); `KRN`'s part for the first run is in `main` (100004-KRN-0306, and MOB's preboot 100004-MOB-0017) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -55,9 +55,11 @@ firmware and an NVRAM text into the chip's RAM over SDIO and then talks to it in
 
 - [x] **Phase 1, host tests:** the SDIO layer and the bring-up against models, the firmware's version and MAC address
       read through BCDC from a model (below).
-- [ ] **Phase 1, the board:** the log shows the SDIO card (MANFID `0x02d0:0xa9a6`), the chip 43430 revision 1, its
+- [x] **Phase 1, the board:** the log shows the SDIO card (MANFID `0x02d0:0xa9a6`), the chip 43430 revision 1, its
       cores, the RAM's size, the firmware and NVRAM read back, function 2 ready, the firmware's `ver` and the MAC
       address.
+      Seen on 2026-11-30 ("The board run", below): `bcm_fmac` of `claude/100004-MOB-0015-h5-wifi-board` 8ae96644e
+      replaced over the link on a card of `fast-test` afb3a8e54dc7.
 - [ ] **Phase 2:** a scan's networks; a WPA2-PSK join; DHCP; a ping; then the Effector agent over Wi-Fi.
 - **What is not tested** stays listed (MC-12.3): see "Not done, not tested".
 
@@ -103,7 +105,8 @@ kept in `proprietary/firmware/brcm/` (ignored by git), never committed nor in an
 **Made:**
 - **`sunxi_mmc/src/sdio.rs`** (plan, item 1). Identification at the controller's divider 65 (184 kHz from the 24 MHz
   module clock U-Boot's probe leaves), then divider 1 (12 MHz), default speed: high speed would need a module clock
-  the controller cannot set (no clock controller's service).
+  the controller cannot set (no clock controller's service). Since 2026-11-30 the card clock is timed and the
+  dividers chosen from it: the board's mmc1 runs at 200 kHz undivided ("The board run", below).
 - **`bcm_fmac/`**, in `02_build.sh`'s list: `chip.rs` (the backplane, the cores, the bring-up, the control channel),
   `sdpcm.rs` (SDPCM and BCDC), `nvram.rs` (the packed NVRAM), `main.rs` (the service). It includes `sunxi_mmc`'s
   `host.rs` and `sdio.rs` by path.
@@ -152,7 +155,7 @@ kept in `proprietary/firmware/brcm/` (ignored by git), never committed nor in an
 driver, and the firmware in the tests is made-up bytes. QEMU has no Allwinner controller and no SDIO chip.
 
 **Not done, not tested:**
-- **A run on the board:** `init` does not start the driver, and the module is not powered (below).
+- **A run on the board:** made on 2026-11-30 for phase 1 ("The board run", below), with what it did not show.
 - **Not used:** the chip's interrupt (polled), high speed, CMD53 by DMA (the FIFO by the CPU), the SDIO core's
   save-restore and sleep (HT stays asked while the driver runs, so the chip never sleeps), a retransmission asked
   after a lost frame (NAK), glommed frames (dropped), Bluetooth (the AP6212's UART1).
@@ -193,6 +196,83 @@ The driver needs no ABI call that does not exist: one node's registers (`PLATFOR
   0x02d0:0xa9a6, 2 FUNCTIONS, …, 4 DATA LINES`, `CHIP 43430 (0xa9a6) REVISION 1, …`, the cores, `RAM: … BYTES`,
   `FIRMWARE: 419798 BYTES …, READ BACK THE SAME`, `NVRAM: 500 BYTES …`, `HT CLOCK AVAILABLE`, `FUNCTION 2 READY`,
   `FIRMWARE'S VERSION ("ver"): wl0: … 7.45.98.118 …`, `MAC ADDRESS ("cur_etheraddr"): …`. A failure names its stage.
+
+## The board run (2026-11-30)
+
+**The configuration:** the Orange Pi Zero Plus 2 H5 on LEG9's COM16 (UART0, 115200, MIND Link); its card written from
+`fast-test` afb3a8e54dc7 (`init` starts `bcm_fmac` on the second `allwinner,sun50i-h5-mmc` node, 100004-KRN-0306; U-Boot
+v2026.10's preboot sets PA9, 100004-MOB-0017); the firmware and the NVRAM put over the link into `data/firmware/brcm/`;
+`bcm_fmac` replaced over the link (`mindlink replace`, not verified, until the next boot) by the builds below. The logs
+are on LEG9 in `~/.local/share/mind-bench/logs-2026-11-30/`.
+
+**First seen** (the card's own `bcm_fmac`, phase 1's e1079fb57): the card, the chip and its cores, then the first CMD53
+write never ended, and `init` restarted the driver every 11 s:
+```
+4.240 bcm_fmac: [BCM_FMAC] allwinner,sun50i-h5-mmc: KEPT FROM U-BOOT: CLKCR 0x00010000, WIDTH 0, NTSR 0x81710000, SAMP_DL 0x00000080; FIRMWARE 419798 BYTES, NVRAM 33 VARIABLES (500 BYTES PACKED)
+13.880 bcm_fmac: [BCM_FMAC] SDIO CARD: MANFID 0x02d0:0xa9a6, 2 FUNCTIONS, CCCR REVISION 0x32, CAPABILITY 0x02, RCA 0x0001, 4 DATA LINES
+16.020 bcm_fmac: [BCM_FMAC] BRING-UP STOPPED AT THE CORES (THE ENUMERATION ROM): Sdio(Fault(Fault { what: Deadline(Done), index: 53, arg: 2500591620, rint: 20, status: 109830, response: 4096 }))
+```
+
+**What bench builds of the driver found** (diagnostic programs in place of `bcm_fmac`, not committed):
+- **The card clock.** CMD0 with its 80-clock initialization sequence took 709.7 µs undivided, without it 309.2 µs: 80
+  clocks in 400.5 µs, **a card clock of 200 kHz undivided** on mmc1 as U-Boot leaves it (not the 24 MHz its probe sets;
+  which of its later uses of the controller set it was not looked into). The old dividers 65 and 1 made 1.5 kHz to
+  identify, the 9.6 s before the SDIO card's line, and 100 kHz after.
+- **The stall.** Sampled while it waited: right after the FIFO's reset (its GCTRL bit already clear) the word written
+  to the FIFO was not there (STATUS's FIFO empty, level 0); after the response the data machine went busy, asked for
+  data (RINT bit 4) and never got it, and the card stayed in its transfer state (R5 0x2800 on the next commands). The
+  same word written 1 ms after the reset, or with no reset, or after the response, went out: the card's CRC status
+  0b010, then data over. One line or four, divider 0 or 1, all alike. A CMD53 write to function 1's own registers
+  stalled the same way; a CMD52 write to a backplane byte went.
+- **The card after RES.** At 200 kHz the first CMD5 after RES and CMD0 is not answered and the second, 1 ms later, is
+  (three rounds, with and without WLAN_RESET in CCCR 0xF1; OCR 0x20ffff00). At 1.5 kHz CMD0 alone outlasted it.
+
+**The fixes**, one commit each, each with a model check that fails without it:
+1. `sunxi_mmc/src/host.rs` (7357aaf70): a write's first word goes into the FIFO before the command and is written
+   again until the FIFO holds it, within `RESET_NS`. The SDIO model's FIFO reset can end late (`fifo_lag`).
+2. `sunxi_mmc/src/sdio.rs` (0617c36f4): the first CMD5 is asked again while unanswered, `RETRY_NS` apart, within
+   `PROBE_NS` (50 ms); an empty slot still fails within 100 ms. The model's card can be deaf after RES.
+3. `sdio.rs`, `bcm_fmac/src/chip.rs` (8ae96644e): `sdio::card_clock` times the 80 clocks (undivided where they take
+   200 µs or more, else at a divider that makes them so long; the shortest of four each way), and `sdio::clocks` takes
+   the least dividers that bring the clock, a quarter faster than timed, to 400 kHz to identify and 25 MHz after. The
+   model's commands now take their card clocks' time; a test brings the chip up on mmc1 as the board has it.
+
+**Seen at the end** (8ae96644e, `bcm_fmac` SHA-256 `2a7f5c7b3330aa7993760a075d4c065323d25bf3bb03e37cce2f689e85c1b815`,
+the same bytes as the first run of these fixes at 1501 s, which showed the same lines):
+```
+2165.500 bcm_fmac: [BCM_FMAC] allwinner,sun50i-h5-mmc: KEPT FROM U-BOOT: CLKCR 0x00010000, WIDTH 1, NTSR 0x81710000, SAMP_DL 0x00000080; FIRMWARE 419798 BYTES, NVRAM 33 VARIABLES (500 BYTES PACKED)
+2165.580 bcm_fmac: [BCM_FMAC] SDIO CARD: MANFID 0x02d0:0xa9a6, 2 FUNCTIONS, CCCR REVISION 0x32, CAPABILITY 0x02, RCA 0x0001, 4 DATA LINES; CARD CLOCK 199854 HZ UNDIVIDED (TIMED), DIVIDERS 0 TO IDENTIFY, 0 AFTER
+2165.590 bcm_fmac: [BCM_FMAC] CHIP 43430 (0xa9a6) REVISION 1, PACKAGE 4, 5 CORES, INTERCONNECT 1 (ID 0x1541a9a6)
+2165.640 bcm_fmac: [BCM_FMAC] CORE 0x800 REVISION 49 AT 0x18000000, WRAPPER 0x18100000
+2165.640 bcm_fmac: [BCM_FMAC] CORE 0x812 REVISION 39 AT 0x18001000, WRAPPER 0x18101000
+2165.640 bcm_fmac: [BCM_FMAC] CORE 0x829 REVISION 21 AT 0x18002000, WRAPPER 0x18102000
+2165.640 bcm_fmac: [BCM_FMAC] CORE 0x82a REVISION 9 AT 0x18003000, WRAPPER 0x18103000
+2165.640 bcm_fmac: [BCM_FMAC] CORE 0x80e REVISION 22 AT 0x18004000, WRAPPER 0x18104000
+2165.670 bcm_fmac: [BCM_FMAC] RAM: 524288 BYTES (SOCRAM REVISION 22, INFO 0x0005a040)
+2176.400 bcm_fmac: [BCM_FMAC] FIRMWARE: 419798 BYTES INTO RAM AT 0, READ BACK THE SAME
+2176.420 bcm_fmac: [BCM_FMAC] NVRAM: 500 BYTES INTO RAM AT 0x7fe0c, READ BACK THE SAME
+2176.470 bcm_fmac: [BCM_FMAC] HT CLOCK AVAILABLE (CLOCK_CSR 0xd0)
+2176.560 bcm_fmac: [BCM_FMAC] FUNCTION 2 READY: THE FIRMWARE RUNS
+2176.560 bcm_fmac: [BCM_FMAC] UP IN 11061 MS
+2176.570 bcm_fmac: [BCM_FMAC] FIRMWARE'S VERSION ("ver"): wl0: Mar 30 2021 01:12:21 version 7.45.98.118 (7d96287 CY) FWID 01-32059766
+2176.580 bcm_fmac: [BCM_FMAC] MAC ADDRESS ("cur_etheraddr"): b0:f1:ec:60:6e:a0
+2176.580 bcm_fmac: [BCM_FMAC] CONTROL CHANNEL: 3 FRAMES (1 EVENTS, 0 STALE, 0 DROPPED, 0 BAD, 0 SEQUENCE GAPS), MAILBOX Some(262146); NOTHING SERVED YET (100004-MOB-0015 PHASE 1): FRAMES POLLED EVERY SECOND
+```
+- The MAC address is not the NVRAM's placeholder `00:90:4c:c5:12:38`; where the firmware took it from (the chip's OTP,
+  likely) it does not say. The mailbox 0x00040002: ready, protocol version 4. The frames then polled every second for two
+  minutes without a failure.
+- At 200 kHz the firmware's 419 798 bytes and their read-back take 10.7 s of the 11.1.
+
+**Not shown on the board:**
+- **A cold start with these fixes:** each run came after earlier ones on the same boot (the card's own `bcm_fmac`
+  first, then RES, which with WLAN_RESET resets the backplane too). The card's image still has the old driver until a
+  card is written from a tree with these commits.
+- **mmc0 with the first-word change:** `sunxi_mmc` (the boot card's driver) uses the same `host.rs`; its writes with
+  the first word before the command pass `tests/sunxi_mmc_host.rs`, not run on the board (replacing the boot card's
+  driver under a running `vfs_server` was not tried).
+- **A faster card clock:** needs mmc1's module clock set (the CCU's SDMMC1 clock register, in the page the kernel's
+  pin controller shares, so not lendable; `init`'s `NODE_UPDATE`, 100004-KRN-0305, would be the way). Not asked of
+  `KRN` yet.
 
 ## A question for `NET`: the interface of a FullMAC chip
 

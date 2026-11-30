@@ -50,6 +50,8 @@ pub const R6_ERRORS: u32 = 0xE000;
 
 /// CMD5 is repeated until the card is ready, within this (the specification's 1 s, with room).
 pub const READY_NS: u64 = 2_000_000_000;
+/// The first CMD5 is asked again while unanswered, within this.
+pub const PROBE_NS: u64 = 50_000_000;
 /// Between two CMD5, and between two reads of a function's ready bit.
 pub const RETRY_NS: u64 = 10_000_000;
 /// The most bytes of one CMD53 in byte mode.
@@ -101,6 +103,47 @@ impl From<Fault> for Error { fn from(fault: Fault) -> Self { Error::Fault(fault)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clocks { pub ident: u8, pub data: u8 }
 
+/// The card clocks asked: to identify, and after (default speed).
+pub const IDENT_HZ: u64 = 400_000;
+pub const DATA_HZ: u64 = 25_000_000;
+/// CMD0's initialization sequence, in card clocks; CMD0 is timed this many times each way, the shortest kept.
+pub const SEQUENCE_CLOCKS: u64 = 80;
+pub const TIMINGS: usize = 4;
+/// The sequence timed undivided where it takes this or more (400 kHz or less), else at a divider that makes it so long.
+pub const SLOW_NS: u64 = 200_000;
+
+/// The card clock undivided, in Hz, timed on U-Boot's module clock (mmc1's 200 kHz on the Orange Pi Zero Plus 2).
+pub fn card_clock<B: Bus, C: Clock>(host: &mut Host<B, C>) -> Result<u64, Fault> {
+    host.start()?;
+    host.width(false);
+    let ns = time_sequence(host, 0)?;
+    if ns >= SLOW_NS { return Ok(SEQUENCE_CLOCKS * 1_000_000_000 / ns); }
+    let divider = SLOW_NS.div_ceil(ns.max(1)).clamp(1, 255) as u8;
+    let ns = time_sequence(host, divider)?;
+    Ok(SEQUENCE_CLOCKS * 2 * divider as u64 * 1_000_000_000 / ns.max(1))
+}
+
+// The 80 clocks' ns at `divider`: CMD0 with its initialization sequence less CMD0 without, the shortest of TIMINGS each.
+fn time_sequence<B: Bus, C: Clock>(host: &mut Host<B, C>, divider: u8) -> Result<u64, Fault> {
+    host.clock(divider)?;
+    let mut shortest = [u64::MAX; 2];
+    for _ in 0..TIMINGS {
+        for (k, sequence) in [true, false].into_iter().enumerate() {
+            let start = host.clock.now_ns();
+            host.idle(sequence)?;
+            shortest[k] = shortest[k].min(host.clock.now_ns().saturating_sub(start));
+        }
+    }
+    Ok(shortest[0].saturating_sub(shortest[1]))
+}
+
+/// The least dividers that bring `hz` (taken a quarter faster, for the timing's error) to IDENT_HZ and to DATA_HZ.
+pub fn clocks(hz: u64) -> Clocks {
+    let fast = hz + hz / 4;
+    let divider = |limit: u64| if fast <= limit { 0 } else { fast.div_ceil(2 * limit).min(255) as u8 };
+    Clocks { ident: divider(IDENT_HZ), data: divider(DATA_HZ) }
+}
+
 /// The card as set up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -149,7 +192,15 @@ pub fn init<B: Bus, C: Clock>(host: &mut Host<B, C>, clocks: Clocks, four: bool)
     host.clock(clocks.ident).map_err(at(Step::Clock))?;
     let _ = host.command(&Command::new(52, direct(true, 0, false, IO_ABORT, RESET), Response::Short), Data::None);
     host.command(&Command::new(0, 0, Response::None), Data::None).map_err(at(Step::Idle))?;
-    let [probe, ..] = host.command(&Command::new(5, 0, Response::NoCrc), Data::None).map_err(at(Step::Probe))?;
+    // Just after RES the card does not answer yet (the AP6212 at 200 kHz: the second CMD5, 1 ms on): asked within PROBE_NS.
+    let start = host.clock.now_ns();
+    let probe = loop {
+        match host.command(&Command::new(5, 0, Response::NoCrc), Data::None) {
+            Ok([probe, ..]) => break probe,
+            Err(fault) if fault.no_answer() && host.clock.now_ns().saturating_sub(start) < PROBE_NS => host.pause(RETRY_NS),
+            Err(fault) => return Err(Failure::Fault(Step::Probe, fault)),
+        }
+    };
     if r4_functions(probe) == 0 { return Err(Failure::NoFunction(probe)); }
     let voltages = probe & OCR_MASK & OCR_VOLTAGES;
     if voltages == 0 { return Err(Failure::Voltage(probe)); }
