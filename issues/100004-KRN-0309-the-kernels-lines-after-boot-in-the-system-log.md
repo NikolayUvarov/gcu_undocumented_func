@@ -1,6 +1,6 @@
 # 100004-KRN-0309 — The kernel's lines after boot reach the system log, which is all a board whose console the link took shows
 
-**Type:** kernel, `logd` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for 100004-KRN-0305's board criterion · **Constitution:** MC-12.1, MC-12.3
+**Type:** kernel, `logd` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 195; criteria 1 and 2 met, the Zero 3's run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for 100004-KRN-0305's board criterion · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -28,6 +28,14 @@ The same holds for the other lines the kernel makes after boot as a driver is gr
 1. Both kernels build within the budget (8680).
 2. The aarch64 groups pass, among them "aarch64: programs, shell and four CPUs" with the new check, and the x86 services group (`dmesg -s kernel`'s minute line).
 3. On the Zero 3, `dmesg -s kernel` or the link's log holds the `REGISTER` lines of the EMAC's CCU, pin and syscon writes. This is a board run (DRV or MOB).
+
+## Progress
+
+**Landed** in round 195: `main` c01a46906b, gate r195 passed all 64 groups.
+- **Criterion 1:** both kernels built at 8676 lines of the budget's 8680.
+- **Criterion 2:** "aarch64: programs, shell and four CPUs", with the new `dmesg -s kernel` check, passed on acc2. The x86 services group passed on acc2.
+- One group failed once on i9, "x86: scheduling, isolation, heap", at the whole-frame check, and passed again alone on x32. That failure is 000-KRN-0264's pattern, and nothing of this task runs there (that issue's Progress).
+- **Criterion 3** is the Zero 3's run, on a card from `main` (DRV or MOB).
 
 ## Related
 
