@@ -964,7 +964,8 @@ impl Init {
                 // First xHCI controller (class 0C:03:30): registers in BAR0 (issue 164). Without one usb_host drives EHCIs
                 // alone, a PCI one or a board's node (100004-KRN-0302): SLOT_DEV0 and SLOT_MEM stay empty then.
                 let xhci = platform::find_device(0x0C_03_30, 0xFF_FF_FF, 0).ok();
-                if xhci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() { return Err(Error::NotFound); }
+                let ohci = platform::find_device(0x0C_03_10, 0xFF_FF_FF, 0).ok();
+                if xhci.is_none() && ohci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() { return Err(Error::NotFound); }
                 if let Some(device) = xhci {
                     self.devices[index] = Some(device);
                     grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
@@ -1001,6 +1002,16 @@ impl Init {
                     } };
                     let Some(&(bar_slot, dma_slot)) = slots.next() else { break };
                     grants.add(bar_slot, bar, 0); grants.add(dma_slot, platform::cap(PLATFORM_DMA, mind::usb::EHCI_DMA_BYTES, 0)?, 0);
+                }
+                // PCI OHCI controllers (class 0C:03:10, 100004-KRN-0308, for 100004-DRV-0067), alone or an EHCI's companion:
+                // each its BAR0 and its own DMA region in mind::usb::OHCI's slots.
+                for (nth, &(bar_slot, dma_slot)) in mind::usb::OHCI.iter().enumerate().filter(|_| ohci.is_some()) {
+                    let Ok(ohci) = platform::find_device(0x0C_03_10, 0xFF_FF_FF, nth) else { break };
+                    let bar = match Self::bar(&mut minted, ohci, 0, CAP_KIND_MMIO) { Ok(bar) => bar, Err(e) => {
+                        let at = mind::dev::device_config_at(SLOT_DEV0, ohci, 0x10).unwrap_or(0) & !0xF;
+                        mind::println!("[INIT] OHCI {}: REGISTERS AT {:08X} NOT GRANTED ({:?})", nth, at, e); continue
+                    } };
+                    grants.add(bar_slot, bar, 0); grants.add(dma_slot, platform::cap(PLATFORM_DMA, mind::usb::OHCI_DMA_BYTES, 0)?, 0);
                 }
             }
             // USB class drivers: a client of usb_host whose badge names the one class it may claim.
