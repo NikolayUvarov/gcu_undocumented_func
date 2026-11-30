@@ -98,6 +98,7 @@ mod hw {
     pub const TOP_SIZE: usize = 0x8108;
     pub const BLD: usize = 0x28_1000;
     pub const UI0: usize = 0x1C_1000; // planes 0x100000 + 0x1000 + channel 6 x 0x20000
+    pub const UI0_SCALER: usize = 0x1C_4000; // planes 0x100000 + 0x4000 + channel 6 x 0x20000: its VSU_CTRL
     // TCON TOP and TCON TV.
     pub const TOP_PORT_SEL: usize = 0x1C;
     pub const TOP_GATE_SRC: usize = 0x20;
@@ -137,7 +138,9 @@ impl Model {
         bytes[hw::REVISION_ID] = 0x2A;
         bytes[0x0006] = 0xF3;
         bytes[hw::PHY_CONF0] = hw::PDDQ; // the PHY comes up powered down
-        Model { words: HashMap::new(), bytes, phy: HashMap::new(), log: Vec::new(), now: 0, monitor, ddc_stuck: false,
+        // UI channel 0's scaler left on, as earlier software may leave it.
+        let words = HashMap::from([((Block::De, hw::UI0_SCALER), 0x11)]);
+        Model { words, bytes, phy: HashMap::new(), log: Vec::new(), now: 0, monitor, ddc_stuck: false,
                 phy_deaf: false, lock_after_us: Some(1_200), powered_at: None }
     }
     fn word(&self, block: Block, offset: usize) -> u32 { *self.words.get(&(block, offset)).unwrap_or(&0) }
@@ -450,6 +453,7 @@ fn light_programs_the_de_the_tcons_and_the_hdmi_for_1080p60() {
     assert_eq!(m.word(Block::De, hw::BLD + 0x88), 0xFF00_0000, "black behind");
     assert_eq!((m.word(Block::De, hw::UI0), m.word(Block::De, hw::UI0 + 0x4)), (0xFF00_0403, 0x0437_077F), "XRGB8888 at the layer's full alpha, enabled");
     assert_eq!((m.word(Block::De, hw::UI0 + 0xC), m.word(Block::De, hw::UI0 + 0x10), m.word(Block::De, hw::UI0 + 0x80)), (7680, 0x7E00_0000, 0));
+    assert_eq!(m.word(Block::De, hw::UI0_SCALER), 0, "the plane unscaled: its scaler off");
     // TCON TOP: mixer 0 to TCON TV 0, TCON TV 0 to the HDMI, its gate open.
     assert_eq!((m.word(Block::TconTop, hw::TOP_PORT_SEL), m.word(Block::TconTop, hw::TOP_GATE_SRC)), (2, 0x1010_0000));
     // TCON TV 0: CTA 1080p60 as Allwinner's channel 1 counts it.

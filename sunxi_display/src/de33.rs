@@ -63,6 +63,8 @@ pub const fn ui_pitch(ch: usize) -> usize { ch + 0x0C }
 pub const fn ui_top_laddr(ch: usize) -> usize { ch + 0x10 }
 pub const fn ui_top_haddr(ch: usize) -> usize { ch + 0x80 }
 pub const fn ui_ovl_size(ch: usize) -> usize { ch + 0x88 }
+/// A channel's scaler (DE33: every channel has a VI-style one, at 0x4000 into the channel's 0x20000), its control first.
+pub const fn scaler(n: usize) -> usize { PLANES + 0x4000 + 0x2_0000 * n }
 pub const ATTR_EN: u32 = 1;
 pub const ATTR_ALPHA_LAYER: u32 = 1 << 1; // the layer's alpha, not the pixels': the X byte of XRGB8888 is 0 here
 pub const FMT_XRGB8888: u32 = 4;
@@ -99,9 +101,11 @@ pub fn mixer<S: Soc>(soc: &mut S, width: u16, height: u16) {
 }
 
 /// UI channel 0's overlay 0 scanning `width`x`height` XRGB8888 pixels, `pitch` bytes a row, from `address` (below
-/// 4 GiB), then blended alone on pipe 0 (Linux's `sun8i_ui_layer_update_*` and `sun8i_mixer_commit`).
+/// 4 GiB), unscaled, then blended alone on pipe 0 (Linux's `sun8i_ui_layer_update_*`, `sun8i_vi_scaler_enable` and
+/// `sun8i_mixer_commit`).
 pub fn layer<S: Soc>(soc: &mut S, width: u16, height: u16, pitch: u32, address: u32) {
     let ch = channel(UI0);
+    soc.write32(Block::De, scaler(UI0), 0);
     soc.write32(Block::De, ui_size(ch), size(width, height));
     soc.write32(Block::De, ui_coord(ch), 0);
     soc.write32(Block::De, ui_ovl_size(ch), size(width, height));
