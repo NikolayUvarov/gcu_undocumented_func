@@ -4,7 +4,7 @@
 
 ## Problem
 
-**The maintainer (2026-11-30):** a screen on both ARM boards, worked on in parallel. The H5 gets its picture from U-Boot's GOP (another agent's task). This task is the Zero 3's.
+**The maintainer (2026-11-30):** a screen on both ARM boards, worked on in parallel. The H5 gets its picture from U-Boot's GOP ([100004-MOB-0018](../issues-done/100004-MOB-0018-a-picture-on-the-h5s-hdmi.done)). This task is the Zero 3's.
 
 **The Zero 3 has no picture at all.**
 - Mainline U-Boot does not drive the H616's display: the card's U-Boot has `CONFIG_VIDEO` off. So the loader starts without a GOP and `init` leaves the compositor out ([100004-KRN-0297](100004-KRN-0297-no-compositor-without-a-screen.md)).
