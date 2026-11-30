@@ -1,6 +1,6 @@
 # 100004-KRN-0305 — `init` starts `sun8i_emac` on the Zero 3, with the CCU, pin and syscon writes it needs
 
-**Type:** kernel, `init`, ABI, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-11-29) · **Blocked by:** [100000-KRN-0279](100000-KRN-0279-random-bytes-on-a-cpu-without-rndr.md) (order of work and of ABI versions alone) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0120 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.3, MC-12.4
+**Type:** kernel, `init`, ABI, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-29: made on `claude/100004-KRN-0305-sun8i-emac-on-the-zero-3`) · **Blocked by:** [100000-KRN-0279](100000-KRN-0279-random-bytes-on-a-cpu-without-rndr.md) (ABI 42 before 43; the branch carries it) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0120 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -53,6 +53,60 @@ Those registers live in nodes no driver holds:
 - [ ] `init` sets the EMAC's clock, reset, pins and syscon from the tree and DRV's values, then starts `sun8i_emac` with its region and arguments; elsewhere `NOT STARTED: NO DEVICE`.
 - [ ] Host tests and the QEMU case pass; every suite that boots passes.
 - [ ] On the Zero 3, `sun8i_emac` links and `netstack` gets an address by DHCP (DRV's run). Not claimed until seen.
+
+## Progress
+
+2026-11-29, on `claude/100004-KRN-0305-sun8i-emac-on-the-zero-3`, after 100000-KRN-0279 (ABI 42, handoff 43). DRV's `claude/100004-DRV-0120-zero3-emac` 1eed6f97d is merged in; it lands first, once it has its `mind::about!` line (returned in round 192).
+
+**The means, changed from step 1: two calls (ABI 43).**
+- **`PLATFORM_DEVICE_TREE` (20)** is a read-only copy of the tree the firmware handed over, made as `PLATFORM_ACPI_TABLE` is.
+  - `init` needs what a node says beyond its registers: the PHY's address, `phy-mode`, the delays and `local-mac-address`. The kernel's node table holds none of that.
+  - The loader has already wiped `rng-seed` from it (100000-KRN-0279).
+- **`NODE_UPDATE` (66)** is the masked write.
+  - It works on a node's first range, 4-aligned.
+  - It is refused in a range lent to a driver: every `PLATFORM_MMIO` range is now kept in `lent`.
+  - It is refused over RAM, and over a register the kernel drives (`kernel_owns`: the LED's port block, the watchdog).
+  - It answers the value read back, and logs `PLATFORM NODE n (…) REGISTER +off: old -> new`.
+  - The status LED's port block is never written by it, so the kernel's LED writes and these never share a register, and no shared lock is needed.
+
+**`init`:**
+- `Nodes` gains `emac`, `ccu`, `pins` and `syscon`, the H616's by compatible.
+- `emac_tree` reads the node from the tree's copy (`common/emac_setup.rs::read`).
+- `emac_open` makes DRV's writes, then the syscon's low half:
+  - the bus gate and reset;
+  - the 25 MHz;
+  - PI0–5 and PI7–16 at function 2, drive 3, no pull, with PI6 masked out of every word;
+  - the syscon from `syscon_bits`: RGMII only, delays in 100 ps steps, TX up to 700, RX up to 3100.
+- The arm:
+  - the EMAC's page in slot 2;
+  - 397 312 bytes of DMA, from the arena below 4 GiB and uncached on this tree;
+  - the endpoint with the right to badge;
+  - the arguments `allwinner,sun50i-h616-emac0 mode=… clock=0x… phy=… [mac=…]`.
+- A restart asserts the reset, then opens it again.
+- Ordering: `sun8i_emac` is boot image 56 (handoff 44), moved after `rtl8168` so it starts before `netstack`, which takes it as a wired card. It is configurable.
+- The A64's EMAC is not started: its CCU and pins are not in DRV's list.
+
+**Tests:**
+- `nodes_host::the_zero_3s_emac_and_what_init_writes_for_it`:
+  - the node reads as PHY 1, `rgmii-rxid`, 700 ps and no address;
+  - the clock register is 0x00058000 → 0x00051C06, DRV's value;
+  - the three nodes exist, each its own;
+  - the PI words stay in port I with PI6 kept;
+  - no other tree has the EMAC.
+- `services_host`: the order. `boot_abi_host`: handoff 44, 56 images, 1312 bytes.
+- `qemu_smoke.py`: `sun8i_emac NOT STARTED: NO DEVICE`.
+- Built: `init` for both architectures, the kernel for both, the driver for aarch64. Kernel 8637 lines of the budget's 8640.
+
+**Not made:** the QEMU case of `NODE_UPDATE` and `PLATFORM_DEVICE_TREE`. `virt` has no node `init` writes. Criterion 3 stays open for it and for the suites on the machines.
+
+**Tested on the machines (2026-11-30)** on c5f85265d7, this chain's head 4118fdcd5d merged with 100004-KRN-0308, on `main` 8bb81e5c29, gate tag `check-c5f85265-k193`. Fifteen groups passed:
+- i9: x86 keys, shell, tools; x86 network, TLS and Effector;
+- acc1: x86 boot, display, shell, memory, clock; x86 services, storage, audio; x86 an update from the previous release;
+- acc2: aarch64 programs, shell and four CPUs; aarch64 boot and fault containment; aarch64 an update from the previous release;
+- x32: aarch64 the board from a device tree, under U-Boot; x86 USB image; x86 the updater and an update through the link;
+- x32-2: host tests; aarch64 network, TLS and Effector; aarch64 an update through the link.
+
+The U-Boot group and every suite that boots passed with `sun8i_emac` not started (no EMAC node in `virt`). The QEMU case of `NODE_UPDATE` and `PLATFORM_DEVICE_TREE` is still not made; the Zero 3's run is DRV's.
 
 ## Related
 

@@ -105,3 +105,33 @@ pub unsafe fn init(address: u64) -> bool {
     if let Some(f) = b.framebuffer { let _ = writeln!(out, "MIND CORE KERNEL: DEVICE TREE: A SIMPLE FRAMEBUFFER {}x{} AT {:#x}, NOT USED\r", f.width, f.height, f.base); }
     true
 }
+
+/// The tree's USB controllers the firmware left running, stopped before its boot-services memory, which holds their
+/// lists, joins the frame pool (100004-KRN-0307). A range over RAM (`ram`) or past the identity map is not touched.
+pub unsafe fn stop_usb(address: u64, ram: impl Fn(u64) -> bool) {
+    use super::usb_halt::{self as halt, Kind};
+    let Some(tree) = blob(address).and_then(fdt::Tree::open) else { return };
+    let mut out = crate::PanicSerial;
+    halt::controllers(&tree, |kind, base, size| {
+        let at = mapped(base);
+        if at == 0 || size < 0x20 || base.saturating_add(size) > WINDOW || ram(base) { return; }
+        let read = |offset: usize| core::ptr::read_volatile((at + offset) as *const u32);
+        let write = |offset: usize, value: u32| core::ptr::write_volatile((at + offset) as *mut u32, value);
+        match kind {
+            Kind::Ehci => {
+                let op = halt::ehci_operational(read(0));
+                if op as u64 + 8 > size { return; }
+                let Some(command) = halt::ehci_stop(read(op)) else { return };
+                write(op, command);
+                let halted = (0..20).any(|_| { super::clock::spin_us(100); read(op + halt::USBSTS) & halt::HALTED != 0 });
+                let _ = writeln!(out, "MIND CORE KERNEL: DEVICE TREE: THE FIRMWARE LEFT THE EHCI AT {:#x} RUNNING: {}\r", base, if halted { "HALTED" } else { "NOT HALTED IN 2 MS" });
+            }
+            Kind::Ohci => {
+                let Some(control) = halt::ohci_stop(read(halt::HC_CONTROL)) else { return };
+                write(halt::HC_INTERRUPT_DISABLE, 1 << 31);
+                write(halt::HC_CONTROL, control);
+                let _ = writeln!(out, "MIND CORE KERNEL: DEVICE TREE: THE FIRMWARE LEFT THE OHCI AT {:#x} RUNNING (HCCA AT {:#x}): PUT IN USBRESET\r", base, read(halt::HC_HCCA));
+            }
+        }
+    });
+}

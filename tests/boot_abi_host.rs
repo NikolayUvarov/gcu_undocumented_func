@@ -29,8 +29,10 @@ fn abi10_prefix_offsets_survive_additional_images() {
     assert_eq!(offset_of!(BootInfo, extra_programs), size_of::<Abi10BootInfo>());
     // ABI 13: the link's words follow the images (800-KRN-0128).
     assert_eq!(offset_of!(BootInfo, link_present), size_of::<Abi10BootInfo>() + (BOOT_IMAGES - 36) * size_of::<ProgramImage>());
-    // Handoff 36: the live volume's address and length after boot_flags (352-KRN-0268).
-    assert_eq!(size_of::<BootInfo>(), offset_of!(BootInfo, live_volume_len) + size_of::<u64>());
+    // Handoff 36: the live volume's address and length after boot_flags (352-KRN-0268); handoff 43: the loader's seed
+    // last, its sources and its 32 bytes (100000-KRN-0279).
+    assert_eq!(offset_of!(BootInfo, random_source), offset_of!(BootInfo, live_volume_len) + size_of::<u64>());
+    assert_eq!(size_of::<BootInfo>(), (offset_of!(BootInfo, random_seed) + 32).next_multiple_of(8));
     assert!(size_of::<BootInfo>() <= 4096, "the scheduler grants one page for task boot information");
 }
 
@@ -55,17 +57,18 @@ fn version_read_needs_only_the_old_record() {
 // (110-NET-0070).
 #[test]
 fn the_handoff_takes_only_its_own_loader() {
-    assert_eq!(BOOT_HANDOFF_VERSION, 41);
+    assert_eq!(BOOT_HANDOFF_VERSION, 44);
     // A handoff is numbered above every ABI when it changes; an ABI change alone leaves it (ABI 26, 750-KRN-0192; ABI 29,
     // 100000-KRN-0222). It stays above every ABI a loader wrote in its place before the handoff existed (ABI 18 and older,
     // 351-KRN-0166). Handoffs 33, 34 and 35 came at ABI 32 (110-NET-0070, 112-NET-0072, 000-KRN-0235), as handoff 30 at ABI 29 (100000-KRN-0221), and ABIs 33 (801-KRN-0246), 34 (000-KRN-0217) and 35 (801-KRN-0261) left it. Handoff 36 came at ABI 35, with ABI 36
-    // (352-KRN-0268: BootInfo's live volume), handoff 38 at ABI 37 (213-KRN-0270: `display`), and handoff 41 at ABI 40
-    // (100004-KRN-0299: `sunxi_mmc`): the next change of the handoff takes a number above ABI_VERSION.
+    // (352-KRN-0268: BootInfo's live volume), handoff 38 at ABI 37 (213-KRN-0270: `display`), handoff 41 at ABI 40
+    // (100004-KRN-0299: `sunxi_mmc`), handoff 42 at ABI 41 (100004-KRN-0306: `bcm_fmac`), handoff 43 at
+    // ABI 42 (100000-KRN-0279: the seed), and handoff 44 at ABI 43 (100004-KRN-0305: `sun8i_emac`): the next change of the handoff takes a number above ABI_VERSION.
     assert!(BOOT_HANDOFF_VERSION > 18, "a handoff is above every ABI an older loader wrote in its place");
-    const ABI_AT_THE_HANDOFF: u32 = 40;
+    const ABI_AT_THE_HANDOFF: u32 = 43;
     assert!(BOOT_HANDOFF_VERSION > ABI_AT_THE_HANDOFF && ABI_VERSION >= ABI_AT_THE_HANDOFF, "a handoff that changed was numbered above every ABI then");
-    assert_eq!(BOOT_IMAGES, 54, "a change of the boot images is a change of the handoff");
-    assert_eq!(size_of::<BootInfo>(), 1240, "a change of BootInfo is a change of the handoff");
+    assert_eq!(BOOT_IMAGES, 56, "a change of the boot images is a change of the handoff");
+    assert_eq!(size_of::<BootInfo>(), 1312, "a change of BootInfo is a change of the handoff");
     // httpd serves through tls and parse, so it starts after both (110-NET-0070); it comes after effector, as the
     // gateway's lists of services hold the first 48 units alone (requests-EFF.md).
     let at = BOOT_SERVICES.iter().position(|&name| name == "httpd").unwrap();
@@ -82,7 +85,16 @@ fn the_handoff_takes_only_its_own_loader() {
     let shown = BOOT_SERVICES.iter().position(|&name| name == "display").unwrap();
     assert_eq!((BOOT_SERVICES[shown + 1], BOOT_FILES[shown]), ("sunxi_mmc", "display.elf"));
     let card = BOOT_SERVICES.iter().position(|&name| name == "sunxi_mmc").unwrap();
-    assert_eq!((BOOT_SERVICES[card + 1], BOOT_FILES[card]), ("shell", "sunxi_mmc.elf"));
+    assert_eq!((BOOT_SERVICES[card + 1], BOOT_FILES[card]), ("bcm_fmac", "sunxi_mmc.elf"));
+    // bcm_fmac, the H5's Wi-Fi on mmc1's SDIO, last before the shell; it reads its firmware through vfs_server, long
+    // before it in the order (100004-KRN-0306).
+    let radio = BOOT_SERVICES.iter().position(|&name| name == "bcm_fmac").unwrap();
+    assert_eq!((BOOT_SERVICES[radio + 1], BOOT_FILES[radio]), ("sun8i_emac", "bcm_fmac.elf"));
+    // sun8i_emac, the Zero 3's Ethernet, last before the shell; init starts it after rtl8168, before netstack, which
+    // takes it as a wired card (100004-KRN-0305).
+    let wired = BOOT_SERVICES.iter().position(|&name| name == "sun8i_emac").unwrap();
+    assert_eq!((BOOT_SERVICES[wired + 1], BOOT_FILES[wired]), ("shell", "sun8i_emac.elf"));
+    assert!(radio > BOOT_SERVICES.iter().position(|&name| name == "vfs_server").unwrap());
     assert!(BOOT_SERVICES.iter().position(|&name| name == "effector").unwrap() < 48, "the gateway's lists hold the effector session");
     assert!(at > BOOT_SERVICES.iter().position(|&name| name == "parse").unwrap() && at > BOOT_SERVICES.iter().position(|&name| name == "netpolicy").unwrap());
     // uart_serial serves the link's line on a board's UART, so it starts before link (100000-KRN-0221).

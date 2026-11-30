@@ -1,5 +1,5 @@
 {
-  "budget": 8580,
+  "budget": 8680,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -60,6 +60,16 @@
       "date": "2026-11-28",
       "to": 8580,
       "why": "215-PRT-0017 (447 lines: kernel/src/arch/wasm, 429, and 18 in the common part: boot taken out of _start, the ELF machine and the kernel's range for STAT on wasm): the kernel's layer for a browser tab, a third architecture beside x86_64 and aarch64. Its context (aarch64's frame), the descriptors paging.rs builds, its tick and lines, and the turn that hands a task's exits to scheduler::interrupt are MC-1.2's duties (protected execution contexts, mappings, hardware events) on that platform; they are the kernel's on every platform, so they cannot live in user space. The page's devices are not in it: they are the wasm_machine crate, as the a64 emulator is. A kernel built for one platform holds the common part and its own layer: 6698 lines on x86_64, 5936 on aarch64, 4993 on wasm. 8499 lines in all after it; about 80 of room."
+    },
+    {
+      "date": "2026-11-29",
+      "to": 8640,
+      "why": "100000-KRN-0279 (37 lines: kernel/src/random.rs, 22; SYSCALL_RANDOM on the scheduler's fast and locked paths and FEATURE_SEEDED in the tasks' BootInfo, 11; the modules and the seeding call in main.rs, 4): a random generator for tasks on a CPU without RDRAND or RNDR, the boards' A53s. Its seed exists only in the loader's handoff, before any task runs, and every task that makes a key or a TLS session needs it without depending on a service started after it (keystore starts before most services; the kernel is the one party all of them already trust with their memory). Only the key, the counter and the lock live in the kernel: the ChaCha20 block and the seed's policy are common/chacha20.rs and common/seed.rs, shared with the loader and the host tests. 8613 lines after it; about 27 of room."
+    },
+    {
+      "date": "2026-11-30",
+      "to": 8680,
+      "why": "100004-KRN-0307 (31 lines: kernel/src/arch/aarch64/devicetree.rs's stop_usb, 27; its module in mod.rs, 2; the call in main.rs, 2; which nodes and what to write are common/usb_halt.rs, outside kernel/src, shared with the host tests): the tree's EHCI and OHCI the firmware left running, stopped before its boot-services memory joins the frame pool. U-Boot leaves them walking lists and writing frame numbers in that memory (DRV saw the Zero 3's OHCI so), and the kernel alone hands that memory out, before any driver runs: no task could stop them first. 8669 lines after it; about 11 of room."
     }
   ]
 }

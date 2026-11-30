@@ -390,7 +390,7 @@ fn answers(ms: u32) -> bool {
 
 fn random(bytes: &mut [u8]) -> bool {
     let filled = mind::random::fill(bytes);
-    if !filled { mind::println!("[KEYSTORE] NO {}: NO DEVICE KEY", mind::random::SOURCE); }
+    if !filled { mind::println!("[KEYSTORE] NO {}: NO DEVICE KEY", mind::random::source()); }
     filled
 }
 

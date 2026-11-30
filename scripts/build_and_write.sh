@@ -301,6 +301,25 @@ put_link() {
     winps "${script//__CONF__/$conf}" | tr -d '\r'
 }
 
+# The random seed (100000-KRN-0279): 32 bytes of Windows' own generator in MIND\RANDOM of the volume holding this build,
+# which the loader renews at each boot, for a CPU without RNDR; made for each disk written, never in an image others share.
+read -r -d '' PS_SEED <<'PS' || true
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; trap { Write-Output "seed: $_"; exit 1 }
+for ($i = 0; $i -lt 30; $i++) {
+    $v = Get-Volume | Where-Object { $_.FileSystemLabel -eq 'MIND CORE' -and $_.DriveLetter } | Where-Object { $l = $_.DriveLetter; @("$($l):\MANIFEST", "$($l):\MIND\A\MANIFEST" | Where-Object { (Test-Path $_) -and (Get-FileHash $_).Hash -eq '__MANIFEST__' }).Count } | Select-Object -First 1
+    if ($v) { break }
+    $v = $null; Start-Sleep 2
+}
+if (-not $v) { Write-Output 'seed: no volume MIND CORE holding this build (its MANIFEST) within 60 s'; exit 1 }
+$d = "$($v.DriveLetter):\MIND"
+if (-not (Test-Path $d)) { Write-Output "seed: no $d (an image without slots): no seed file"; exit 0 }
+$b = New-Object byte[] 32; $r = [System.Security.Cryptography.RandomNumberGenerator]::Create(); $r.GetBytes($b); $r.Dispose()
+$f = "$d\RANDOM"; [System.IO.File]::WriteAllBytes($f, $b)
+Write-VolumeCache -DriveLetter $v.DriveLetter
+if ((Get-Item $f).Length -eq 32) { Write-Output "seed: $f written, 32 bytes, read back" } else { Write-Output "seed: $f NOT written"; exit 1 }
+PS
+put_seed() { winps "${PS_SEED//__MANIFEST__/$(sha256sum "$MANIFEST_FILE" | cut -d' ' -f1)}" | tr -d '\r'; }
+
 # A damaged or half-written old disk never erases what was saved (800-LNK-0036): a part or file of it that is missing
 # or empty keeps the one saved before, and a saved copy that is replaced stays beside it as <dir>.prev.
 has_content() { [[ -d $1 && -n $(find "$1" -type f -size +0c -print -quit) ]]; }
@@ -922,5 +941,6 @@ fi
 for flag in "${FLAGS[@]}"; do put_flag "$flag" || echo ">>> data/${flag%%:*} NOT put on the disk." >&2; done
 if [[ $WIFIJOIN == 1 ]]; then put_wifijoin || echo ">>> The Wi-Fi network NOT put on the disk." >&2; fi
 if [[ -n $LINK_BAUD ]]; then put_link "$LINK_BAUD" || echo ">>> link.conf NOT put on the disk." >&2; fi
+put_seed || echo ">>> The random seed NOT put on the disk: on a CPU without RNDR nothing random works (100000-KRN-0279)." >&2
 if [[ $KEEP_WIFI == 1 ]]; then put_keystore || echo ">>> The remembered Wi-Fi networks NOT put on the disk." >&2; fi
 if [[ $KEEP_EFFECTOR == 1 ]]; then put_effector || echo ">>> The Effector agent's files NOT put on the disk." >&2; fi
