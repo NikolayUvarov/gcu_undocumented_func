@@ -41,7 +41,8 @@
 #   --effector-from <id>  a board's card joins Effector as a new agent (100004-LNK-0055), with the server and the owner's
 #                  policy of the kept machine <id> (--list-machines). After the write: that machine's effector.conf, its
 #                  hostname line made the card's own (mind-<board>), and its policy in data/effector/; the `effector`
-#                  lines of its network policy (netpolicy/changed.txt, else shipped.txt) added to the image's
+#                  lines of its network policy (netpolicy/changed.txt, else shipped.txt) and the time servers' lines for
+#                  timed (100004-LNK-0056: no battery, and TLS needs a clock) added to the image's
 #                  netpolicy.txt at the volume's root; data/mode.conf saying `maintenance` unless --mode= says otherwise;
 #                  each read back. The agent makes its own ID at its first start: nothing of the machine's identity
 #                  (agent_id, system/effector, keystore/, the device key) is read or copied. Refused before anything is
@@ -818,6 +819,18 @@ effector_lines() {
     [[ -f $f ]] || return 0
     tr -d '\r' < "$f" | awk '$1 == "effector"'
 }
+# The time servers a board's card asks (100004-MOB-0016, 100004-LNK-0056): with no battery the clock is lost at power-off,
+# and TLS to the Effector server needs one. The plain NTP ones give the first time (NTS-KE's certificate needs a clock,
+# 100004-NET-0104); the NTS ones keep it honest after. Two must agree; timed asks at most four.
+BOARD_TIME_LINES=(
+    "timed ptbtime1.ptb.de tcp 4460 4294967295"
+    "timed ptbtime1.ptb.de udp 123 4294967295"
+    "timed ntppool1.time.nl tcp 4460 4294967295"
+    "timed ntppool1.time.nl udp 123 4294967295"
+    "timed ptbtime2.ptb.de udp 123 4294967295"
+    "timed time.cloudflare.com udp 123 4294967295"
+)
+time_lines() { printf '%s\n' "${BOARD_TIME_LINES[@]}"; }
 # Before anything is built: a machine not kept, no configuration kept, a server that asks a token (the token is that
 # machine's agent's own, never copied) or a policy with no line for the agent refuses, saying why. No file is printed.
 effector_from_check() {
@@ -846,7 +859,7 @@ put_effector_from_to() {
     [[ -f $vol/netpolicy.txt ]] && shipped=$vol/netpolicy.txt
     tmp=$(mktemp -d) || return 1
     { tr -d '\r' < "$src/effector.conf" | awk '$1 != "hostname"'; printf 'hostname mind-%s\n' "$BOARD"; } > "$tmp/effector.conf" \
-        && awk 'FILENAME == ARGV[1] { sub(/\r$/, ""); seen[$0] = 1; print; next } !($0 in seen) { seen[$0] = 1; print }' "$shipped" <(effector_lines) > "$tmp/netpolicy.txt" \
+        && awk 'FILENAME == ARGV[1] { sub(/\r$/, ""); seen[$0] = 1; print; next } !($0 in seen) { seen[$0] = 1; print }' "$shipped" <(effector_lines; time_lines) > "$tmp/netpolicy.txt" \
         || { rm -rf "$tmp"; return 1; }
     mkdir -p "$vol/data/effector" && cp "$tmp/effector.conf" "$vol/data/effector/effector.conf" \
         && { (( ! policy )) || cp "$src/policy" "$vol/data/effector/policy"; } && cp "$tmp/netpolicy.txt" "$vol/netpolicy.txt" && sync || status=1
@@ -854,7 +867,7 @@ put_effector_from_to() {
         echo "effector-from: machine $EFFECTOR_FROM's effector.conf$( (( policy )) && echo " and policy") put on $letter:\\data\\effector, host name mind-$BOARD, read back"
     else echo "effector-from: the agent's configuration NOT put on $letter:\\data\\effector" >&2; status=1; fi
     if (( ! status )) && cmp -s "$tmp/netpolicy.txt" "$vol/netpolicy.txt"; then
-        echo "effector-from: $letter:\\netpolicy.txt, $(grep -c . "$tmp/netpolicy.txt") line(s), holds the agent's: $(effector_lines | paste -sd';' | sed 's/;/; /g'), read back"
+        echo "effector-from: $letter:\\netpolicy.txt, $(grep -c . "$tmp/netpolicy.txt") line(s), holds the agent's: $(effector_lines | paste -sd';' | sed 's/;/; /g'), and ${#BOARD_TIME_LINES[@]} time servers' for timed, read back"
     else echo "effector-from: the agent's network policy NOT put on $letter:\\netpolicy.txt" >&2; status=1; fi
     rm -rf "$tmp"
     return $status
