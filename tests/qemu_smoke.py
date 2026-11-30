@@ -11044,7 +11044,14 @@ def hub_check(args, disk):
             extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
     try:
         vm.logged("IMPROVE: 2 REQUESTS WAIT FOR YOU: #3 #7 (improve list)", 0)
-        require(vm.command("improve", timeout=30), "usage: improve COMMAND")
+        # An error opens no window of its last lines: only `window` keeps the broker's client the shell lent.
+        out = vm.command("improve", timeout=30)
+        require(out, "usage: improve COMMAND")
+        assert "[WINDOW] ENDED" not in out, out
+        # `window` on the console with no manager: its window would stay hidden, so it says so and ends.
+        out = vm.command("improve window", timeout=30)
+        require(out, "improve: no window manager shows its window: start wm")
+        assert "[WINDOW] ENDED" not in out, out
         require(vm.command("improve status", timeout=30), "no hub yet: improve setup")
         out = vm.command(f"improve setup mind.test 10.0.2.2 {port} {pin}", timeout=60)
         require_all(out, f"hub mind.test:{port}", "this device's key ")
@@ -11159,7 +11166,7 @@ def hub_check(args, disk):
             vm.collect()
         print("PASS: hub: improve window (100003-APP-0163), started by a click on wm's mark through the shell's window, opened one of its own: the "
               "request whose check waits listed with its mark, opened with the check's keys, a comment sent from it to "
-              "the hub, Esc twice ended it", flush=True)
+              "the hub, Esc twice ended it; typed on the console with no manager it said so and ended, its window not left waiting", flush=True)
         since = len(vm.log)
         vm.hmp("sendkey alt-q")
         vm.serial(enter=False)

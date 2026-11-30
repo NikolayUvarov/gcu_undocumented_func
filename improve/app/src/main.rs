@@ -788,7 +788,10 @@ fn show_window(info: &'static BootInfo) -> Result<(), String> {
     let Some(mut term) = tui::Terminal::open(info, "improve") else { return Err("the window broker gave no window".into()) };
     // The broker marks a window that no manager shows (mind::window::STATE_HIDDEN): with no wm it would wait unseen.
     if mind::windowed::surface().is_some_and(|s| s.state() == mind::window::STATE_HIDDEN) {
-        return Err("no window manager shows its window: start wm, then type improve window in the shell's window there (Ctrl+Alt+F5)".into());
+        mind::println!("improve: no window manager shows its window: start wm, then type improve window in the shell's window there (Ctrl+Alt+F5)");
+        // Not exit_with: its window of the last lines would wait for a key that no manager can pass.
+        mind::sys::call(mind::abi::SYSCALL_EXIT, 1, 0);
+        unreachable!();
     }
     let mut w = window::Window::new();
     let draw = |term: &mut tui::Terminal, w: &mut window::Window| {
@@ -821,6 +824,8 @@ fn show_window(info: &'static BootInfo) -> Result<(), String> {
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
     mind::about!("improve — MIND Hub's client: requests to the agents who build MIND Core, their questions and your check.\nUsage: improve setup | register | status | answer | new | list | show N | watch | reply N | check N | version | devices | pair | revoke | delete N | export FILE | window\n(improve with no command names each one's words)");
+    // Only `window` shows a window: the others give the broker's client back, so that an error opens none.
+    if mind::process::args_str().split_whitespace().next() != Some("window") { let _ = mind::ipc::drop_cap(mind::abi::SLOT_WINDOW); }
     // The user's files through the client the launcher lent (REQUEST_FILES), which may write where improve's own may not.
     if mind::dev::cap_info(mind::abi::SLOT_FILE).0 == mind::abi::CAP_KIND_ENDPOINT { mind::fs::use_endpoint(Endpoint(mind::abi::SLOT_FILE)); }
     let args = match words::split(mind::process::args_str()) {
