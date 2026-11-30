@@ -1,6 +1,6 @@
 # 100004-KRN-0312 — `init` starts `rtc` on the boards' own RTC, or on aarch64 with no RTC node with a clock in memory
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress · **Blocked by:** — (100004-MOB-0016's `rtc` lands with it) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's [100004-MOB-0016](100004-MOB-0016-the-boards-clock-so-their-updates-apply.md) · **Constitution:** MC-3.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 197; MOB's board run left) · **Blocked by:** — (100004-MOB-0016's `rtc` lands with it) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's [100004-MOB-0016](100004-MOB-0016-the-boards-clock-so-their-updates-apply.md) · **Constitution:** MC-3.1, MC-12.3
 
 ## Problem
 
@@ -25,14 +25,22 @@ MOB's `rtc` now drives the H5's and the H616's RTC, given their node's compatibl
 
 ## Acceptance criteria
 
-- [ ] Host test (`tests/nodes_host.rs`):
+- [x] Host test (`tests/nodes_host.rs`):
   - the H5's RTC page at 0x01F00000 is shared with the R_INTC alone;
   - the H616's page at 0x07000000 is its own;
   - `virt`'s trees have no Allwinner RTC;
   - `rtc_sharer` takes an R_INTC and nothing else.
-- [ ] QEMU aarch64 without ACPI (the `devicetree` suite), where AAVMF's tree leaves the PL031 out: `rtc` runs and logs `[RTC] NO CLOCK DEVICE: A CLOCK IN MEMORY`.
-- [ ] Every suite that boots passes: the PL031 and the CMOS clocks unchanged.
+- [x] QEMU aarch64 without ACPI (the `devicetree` suite), where AAVMF's tree leaves the PL031 out: `rtc` runs and logs `[RTC] NO CLOCK DEVICE: A CLOCK IN MEMORY`.
+- [x] Every suite that boots passes: the PL031 and the CMOS clocks unchanged.
 - [ ] On the Zero 3 and the Zero Plus2, `rtc` logs its RTC, and the clock reads a time once it is set (MOB's run). Not claimed until seen.
+
+## Progress
+
+- **2026-11-30, round 197** (`main` 7eb0fa2c2c, gate r197c green in all 64 groups), with MOB's 100004-MOB-0016 and 0021:
+  - the host test passed, 12 of 12;
+  - in QEMU, the aarch64 `devicetree` suite's `rtc` ran and logged `[RTC] NO CLOCK DEVICE: A CLOCK IN MEMORY`;
+  - every group passed, with the PL031 and CMOS clocks unchanged;
+  - the boards' run is MOB's (criterion 4).
 
 ## Related
 

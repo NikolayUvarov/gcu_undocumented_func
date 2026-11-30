@@ -50,7 +50,7 @@
 
 | Requirement | Status here | Why |
 |---|---|---|
-| MC-1.5 DMA boundary | not met, declared | The H5 has no IOMMU. `usb_host`'s EHCI and OHCI do DMA here (HCI0; HCI2 and HCI3 with the expansion board, 100004-MOB-0019), so `usb_host` is in the TCB of every memory guarantee, and `audio_gw` will be once it drives the DMA engine, any of whose 12 channels it could aim anywhere (100004-DRV-0123); `sunxi_mmc` moves its data through the FIFO by the CPU, and joins it if it takes DMA. The tree names no `dma-coherent`, so DMA regions are mapped uncached (100004-KRN-0304); not yet seen with a device on this board. |
+| MC-1.5 DMA boundary | not met, declared | The H5 has no IOMMU. `usb_host`'s EHCI and OHCI do DMA here (HCI0; HCI2 and HCI3 with the expansion board, 100004-MOB-0019), so `usb_host` is in the TCB of every memory guarantee; `audio_gw` with the DMA engine (any of whose 12 channels it could aim anywhere, 100004-DRV-0123) joins it when it runs here; `sunxi_mmc` moves its data through the FIFO by the CPU, and joins it if it takes DMA. The tree names no `dma-coherent`, so DMA regions are mapped uncached (100004-KRN-0304); not yet seen with a device on this board. |
 | MC-6.4–6.9 a frozen machine | not tested | The A31's watchdog resets the board 16 s after the boot CPU's tick stops (100004-PRT-0015): read in the code, not seen here. |
 | MC-9.1 the boot chain | not tested | The boot ROM, U-Boot's SPL, TF-A and U-Boot are not checked by our keys and are trusted as they are. Our loader checks the signed manifest and every image it loads, as on `virt`. |
 | MC-10.5 side channels | not claimed | No PAN on the Cortex-A53: the boot line is to say `PROTECTION: PXN`. |

@@ -1,6 +1,6 @@
 # 100004-NET-0104 — `timed` sets a clock that reads none, counting from the floor as a first set
 
-**Type:** `timed` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's [100004-MOB-0016](100004-MOB-0016-the-boards-clock-so-their-updates-apply.md) · **Constitution:** MC-11.4, MC-12.3
+**Type:** `timed` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 197; MOB's board run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's [100004-MOB-0016](100004-MOB-0016-the-boards-clock-so-their-updates-apply.md) · **Constitution:** MC-11.4, MC-12.3
 
 ## Problem
 
@@ -21,15 +21,22 @@ MOB, `ALL/2026-11-30T0850Z-MOB-…`. A board with no battery-backed clock reads 
 
 ## Acceptance criteria
 
-- [ ] Host test (`tests/sntp_host.rs`):
+- [x] Host test (`tests/sntp_host.rs`):
   - a clock that reads none gives the floor and a first set;
   - from there a step of a year is taken;
   - a time before the floor is not;
   - without the first set, the same step is not.
-- [ ] The `timed` checks in the network groups pass. With a clock that reads a time, nothing changes.
+- [x] The `timed` checks in the network groups pass. With a clock that reads a time, nothing changes.
 - [ ] On a board without a set clock, `timed` sets it from two plain servers that agree, and TLS then works (MOB's run). Not claimed until seen.
 
 QEMU shows no criterion 3: its only machine whose clock reads none is aarch64 without ACPI, and the network groups do not run it.
+
+## Progress
+
+- **2026-11-30, round 197** (`main` 7eb0fa2c2c, gate r197c green in all 64 groups):
+  - `tests/sntp_host.rs` passed, 12 of 12, with the new case for a clock that reads none;
+  - the network groups' `timed` checks passed on x86 and aarch64, on clocks that read a time;
+  - the board run is MOB's (criterion 3).
 
 ## Related
 
