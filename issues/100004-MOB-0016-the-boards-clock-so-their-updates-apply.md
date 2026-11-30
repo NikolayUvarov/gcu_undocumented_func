@@ -78,9 +78,10 @@ So no release applies on a board, over the cable or otherwise.
 - **Tested** (this machine, `rustc --edition=2021 --test`): `tests/sunxi_rtc_host.rs`, 8 tests against a model of the
   registers written from the manuals (each access bit, a write ignored while it is set, a write landing later, the counters'
   month, year and LEAP rules), pass: the manuals' own example decoded; set through the access bits and read back; the date
-  across a month, a year and both Februaries; the H5's LEAP bit set right after a year's end, not by a read in the day's last
-  minute or while DATE's bit is set, and a clock no read set right skipping 29 February; a time past either register's range refused with nothing written; no time without the mark, after a
-  power cycle, or for values no date has; a read at midnight of one second. A mutation of each check fails a test.
+  across a month, a year and both Februaries; the H5's LEAP bit set right after a year's end, not by a read in the day's
+  last minute or while DATE's bit is set, and a clock no read set right skipping 29 February; a time past either
+  register's range refused with nothing written; no time without the mark, after a power cycle, or for values no date
+  has; a read at midnight of one second. A mutation of each check fails a test.
   `rtc` builds for x86-64 and aarch64. Not started by `init` and not seen on a board (MC-12.1).
 
 **Step 2, asked of `KRN` (2026-11-30): `init` starts `rtc` for the Allwinner RTC's node.** `init` is `KRN`'s, so this
@@ -113,6 +114,42 @@ samples from it. Asked: when the clock cannot be read, count the round's samples
 that moment), so that the set is as a first set after boot: two servers that agree, never a time before the floor, the
 step not bounded; and say so in the log. Until then nothing sets the boards' clock after a power-on: `date set` over the
 link is a line the shell asks its window about, and the boards have no window.
+
+**Step 3, the time servers a board's card needs** (2026-11-30). `scripts/build_and_write.sh` is not changed here
+(100004-LNK-0055 changes it for the boards' Effector policy); these are the lines for the card's `netpolicy.txt`:
+
+```
+timed ptbtime1.ptb.de tcp 4460 4294967295
+timed ptbtime1.ptb.de udp 123 4294967295
+timed ptbtime2.ptb.de tcp 4460 4294967295
+timed ptbtime2.ptb.de udp 123 4294967295
+timed ntppool1.time.nl tcp 4460 4294967295
+timed ntppool1.time.nl udp 123 4294967295
+```
+
+- **What `timed` takes,** read in its code (`timed/src/main.rs`, `libmind/src/sntp.rs`, `netpolicy/src/main.rs`) and
+  `docs/network/policy.md`:
+  - host names, resolved by the broker when the grant is made, or once the network is up (111-NET-0074);
+  - a TCP rule makes its address an NTS server (RFC 8915, 111-NET-0075), its certificate checked for the name against
+    the image's roots (`third_party/roots/cacert.pem`, which holds ISRG's and SSL.com's);
+  - **at least two servers that agree within a second** (`FEWER THAN 2 ANSWERS` otherwise), at most 4; so one server, as
+    `time.cloudflare.com` alone, never sets the clock. Three, so that one may fail.
+  - Each line's name resolves to one address, separately. An NTS-KE whose NTP server is not that same address on a UDP
+    rule of the grant is refused (`THE GRANT DOES NOT REACH ITS NTP SERVER`), and one that names it by a host name too.
+- **The servers,** each asked once from LEG9 on 2026-11-30 (a script of this session, not a test): NTS-KE over TLS 1.3,
+  `ntske/1`, 8 cookies, no NTP server or port record (so the NTP server is the same address, port 123), one IPv4 address
+  each: `ptbtime1.ptb.de` 192.53.103.108, `ptbtime2.ptb.de` 192.53.103.104 (PTB), `ntppool1.time.nl` 94.198.159.15
+  (Let's Encrypt certificates). Not chosen:
+  - `time.cloudflare.com` (the same NTS-KE, an SSL.com certificate) resolves to two addresses, 162.159.200.1 and
+    162.159.200.123, so its two lines can resolve to different ones and its NTP be out of the grant; as a fourth pair,
+    `timed time.cloudflare.com tcp 4460 4294967295` and `timed time.cloudflare.com udp 123 4294967295`, it serves only
+    when both lines resolve to the same address;
+  - `nts.netnod.se` names its NTP server 194.58.206.197, port 4123, outside a grant made from its name.
+- **What else the board needs:** the network with a DNS server from DHCP; `tls`, which needs random bytes (the card's
+  seed, 100000-KRN-0279); `rtc` started for the RTC (step 2) and `timed` able to set a clock that reads none (`NET`'s
+  part above). With the card read-only (no `mmc-write`), `timed`'s floor stays the build's commit time
+  (`THE FLOOR WAS NOT STORED`).
+- **Not tried** from MIND Core: `timed` has met only QEMU's test servers and chrony (111-NET-0075), never these servers.
 
 ## Related
 
