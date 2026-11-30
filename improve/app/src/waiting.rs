@@ -60,8 +60,8 @@ pub fn notice(ids: &[u64]) -> Option<String> {
 /// `wm`'s mark in its top bar, ` HUB 2 `; None when nothing waits.
 pub fn mark(ids: &[u64]) -> Option<String> { (!ids.is_empty()).then(|| format!(" HUB {} ", ids.len())) }
 
-/// What a click on `wm`'s mark says on its status line: what waits, and `improve`'s window, typed in the shell's window,
-/// where it is answered (100003-APP-0163).
+/// What `wm` says of what waits when its mark cannot open `improve`'s window (100003-APP-0163): the window, typed in the
+/// shell's window, where it is answered.
 pub fn said(ids: &[u64]) -> String {
     let shown: Vec<String> = ids.iter().take(8).map(|id| format!("#{id}")).collect();
     format!("MIND Hub: {} for you ({}{}): improve window in the shell's window", if ids.len() == 1 { String::from("a request waits") } else { format!("{} requests wait", ids.len()) },

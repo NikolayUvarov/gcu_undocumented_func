@@ -11086,7 +11086,14 @@ def hub_check(args, disk):
             extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
     try:
         vm.logged("IMPROVE: 2 REQUESTS WAIT FOR YOU: #3 #7 (improve list)", 0)
-        require(vm.command("improve", timeout=30), "usage: improve COMMAND")
+        # An error opens no window of its last lines: only `window` keeps the broker's client the shell lent.
+        out = vm.command("improve", timeout=30)
+        require(out, "usage: improve COMMAND")
+        assert "[WINDOW] ENDED" not in out, out
+        # `window` on the console with no manager: its window would stay hidden, so it says so and ends.
+        out = vm.command("improve window", timeout=30)
+        require(out, "improve: no window manager shows its window: start wm")
+        assert "[WINDOW] ENDED" not in out, out
         require(vm.command("improve status", timeout=30), "no hub yet: improve setup")
         out = vm.command(f"improve setup mind.test 10.0.2.2 {port} {pin}", timeout=60)
         require_all(out, f"hub mind.test:{port}", "this device's key ")
@@ -11158,9 +11165,9 @@ def hub_check(args, disk):
         top = screen_text(vm)[0]
         vm.serial(enter=False)
         assert top.rstrip().endswith("HUB 1"), top
-        # improve's window (100003-APP-0163): typed in the shell's window, it opens one of its own there, with the
-        # request whose check waits; the request opened and a comment sent from it; Esc twice ends it. What a program
-        # started from the shell's window prints goes to that window, not the serial line: the screen is read.
+        # improve's window (100003-APP-0163): started from the shell's window, it opens one of its own, with the request
+        # whose check waits; the request opened and a comment sent from it; Esc twice ends it. What a program started
+        # from the shell's window prints goes to that window, not the serial line: the screen is read.
         def on_screen(text, timeout=90):
             deadline = time.monotonic() + timeout
             while True:
@@ -11170,12 +11177,15 @@ def hub_check(args, disk):
                     return rows
                 assert time.monotonic() < deadline, (text, rows)
                 time.sleep(1)
+        # A click on the mark at the top bar's right end (no battery here): wm asks the shell (shell.wit 1.13), which
+        # opens its window and runs `improve window` there as typed.
         since = len(vm.log)
-        vm.hmp("sendkey ctrl-alt-f5"); vm.serial(enter=False)
-        vm.logged('"shell"', since, timeout=60)  # the shell's window, in front
-        time.sleep(.5)
-        since = len(vm.log)
-        vm.send_bytes(b"improve window\r")
+        for _ in range(20):
+            vm.hmp("mouse_move 100 -100")
+            time.sleep(.05)
+        vm.hmp("mouse_button 1"); time.sleep(.1); vm.hmp("mouse_button 0")
+        vm.serial(enter=False)
+        vm.logged("[WM] HUB WINDOW: MIND Hub's window: started in the shell's window", since, timeout=60)
         vm.logged('"improve" AT ', since, timeout=120)  # its own window, in front
         listed = on_screen("MIND Hub: your requests (1)")
         assert any(canon("Fan noise  [your check]") in row for row in listed), listed
@@ -11196,9 +11206,9 @@ def hub_check(args, disk):
             assert time.monotonic() < deadline, vm.log[gone:][-1500:]
             time.sleep(.5)
             vm.collect()
-        print("PASS: hub: improve window (100003-APP-0163), typed in the shell's window in wm, opened one of its own: the "
+        print("PASS: hub: improve window (100003-APP-0163), started by a click on wm's mark through the shell's window, opened one of its own: the "
               "request whose check waits listed with its mark, opened with the check's keys, a comment sent from it to "
-              "the hub, Esc twice ended it", flush=True)
+              "the hub, Esc twice ended it; typed on the console with no manager it said so and ended, its window not left waiting", flush=True)
         since = len(vm.log)
         vm.hmp("sendkey alt-q")
         vm.serial(enter=False)

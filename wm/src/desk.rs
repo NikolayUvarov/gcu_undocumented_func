@@ -487,6 +487,8 @@ pub enum Action {
     Close(u32),
     /// Start a program in a new window.
     Run(String),
+    /// MIND Hub's window, which the shell starts in its window (shell.wit 1.13, 100003-APP-0163).
+    HubWindow,
     /// Leave: the programs keep running, their windows hidden, until the next `wm`.
     Detach,
     /// Ask every program to end, then leave.
@@ -864,9 +866,9 @@ impl Wm {
         if pressed && y == 0 && self.desk.full_screen().is_none() {
             // The battery's item: a click shows the minutes, or the charge again (211-APP-0070).
             if self.chip().is_some_and(|chip| x + chip.chars().count() >= self.desk.cols) { self.battery_minutes = !self.battery_minutes; return Action::Redraw; }
-            // The hub's mark: what waits, on the status line, and where to answer it (100003-APP-0153, 0163).
+            // The hub's mark (100003-APP-0153): a click opens MIND Hub's window, where what waits is answered (100003-APP-0163).
             let (battery, hub) = self.right_chips();
-            if hub > 0 && x + battery < self.desk.cols && x + battery + hub >= self.desk.cols { self.notice = Some(crate::waiting::said(&self.hub)); return Action::Redraw; }
+            if hub > 0 && x + battery < self.desk.cols && x + battery + hub >= self.desk.cols { return Action::HubWindow; }
             if let Some(&(at, _, item)) = self.top_bar().0.iter().find(|&&(at, width, _)| x >= at && x < at + width) { return self.bar(item, at); }
         }
         // The status line's notice offers a command: a click on it runs that.
