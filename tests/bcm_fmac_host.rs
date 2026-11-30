@@ -353,11 +353,15 @@ fn packed() -> Vec<u8> { let mut out = [0u8; 512]; let n = nvram::pack(NVRAM_TEX
 
 struct Bench { dongle: Rc<RefCell<Dongle>>, host: Option<model::TestHost>, firmware: Vec<u8>, nvram: Vec<u8>, log: Vec<String> }
 
-fn bench(faults: Faults) -> Bench {
+fn bench(faults: Faults) -> Bench { bench_on(faults, model::Faults::default(), 0) }
+
+// On a controller and card of `controller`'s faults, the card deaf to `deaf` CMD5s after each RES.
+fn bench_on(faults: Faults, controller: model::Faults, deaf: u32) -> Bench {
     let (firmware, nvram) = (firmware(), packed());
     let dongle = Rc::new(RefCell::new(Dongle::new(&firmware, &nvram, faults)));
-    let card = model::Card::new(0x02D0, 0xA9A6, vec![Box::new(F1(dongle.clone())), Box::new(F2(dongle.clone()))]);
-    Bench { dongle, host: Some(model::host(card, model::Faults::default())), firmware, nvram, log: Vec::new() }
+    let mut card = model::Card::new(0x02D0, 0xA9A6, vec![Box::new(F1(dongle.clone())), Box::new(F2(dongle.clone()))]);
+    card.deaf_after_reset = deaf;
+    Bench { dongle, host: Some(model::host(card, controller)), firmware, nvram, log: Vec::new() }
 }
 
 type TestChip = chip::Chip<model::Model, model::TestClock>;
@@ -436,6 +440,32 @@ fn the_chip_comes_up_again_after_the_driver_restarts() {
     let mut mac = [0u8; 6];
     assert_eq!(chip.get_variable("cur_etheraddr", &mut mac), Ok(6));
     assert_eq!(bench.dongle.borrow().cores.iter().find(|c| c.id == 0x82A).unwrap().resets, 1, "the new backplane's ARM let run once");
+}
+
+#[test]
+fn the_chip_comes_up_on_mmc1_as_the_board_has_it() {
+    // The Orange Pi Zero Plus 2 (100004-MOB-0015): a 200 kHz card clock undivided, a FIFO reset that ends late, the card
+    // silent to the first CMD5 after RES; brought up from power-on, then again after a restart (whose RES the card takes).
+    let controller = model::Faults { base_hz: Some(model::MMC1_HZ), fifo_lag: 16, ..model::Faults::default() };
+    let mut bench = bench_on(Faults::default(), controller, 1);
+    let chip = bench.up().expect("the chip up");
+    bench.host = Some(chip.host);
+    let mut chip = bench.up().expect("up again");
+    let model = &chip.host.bus;
+    assert!(model.card.four() && model.hz() == model::MMC1_HZ, "data undivided, at {} Hz", model.hz());
+    assert!(model.fifo_dropped > 0);
+    let probes: Vec<u32> = model.seen.windows(2).filter(|w| w[0].index == 0 && w[1].index == 5).map(|w| w[0].flags & host::INIT_SEQUENCE).collect();
+    assert!(probes.len() == 2 && probes.iter().all(|&f| f != 0), "each set-up's CMD0 sends the 80 clocks first");
+    let line = "CARD CLOCK 200000 HZ UNDIVIDED (TIMED), DIVIDERS 0 TO IDENTIFY, 0 AFTER";
+    assert_eq!(bench.log.iter().filter(|l| l.starts_with("SDIO CARD: MANFID 0x02d0:0xa9a6") && l.ends_with(line)).count(), 2, "{:#?}", bench.log);
+    {
+        let d = bench.dongle.borrow();
+        assert_eq!(&d.ram[..d.firmware.len()], &d.firmware[..]);
+        assert!(d.running && d.booted);
+    }
+    let mut mac = [0u8; 6];
+    assert_eq!(chip.get_variable("cur_etheraddr", &mut mac), Ok(6));
+    assert_eq!(mac, MAC);
 }
 
 #[test]

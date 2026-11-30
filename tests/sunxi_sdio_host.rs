@@ -15,7 +15,7 @@ mod model;
 use host::*;
 use model::*;
 
-/// The clocks bcm_fmac asks of U-Boot's 24 MHz module clock: 184 kHz to identify, then 12 MHz.
+/// Clocks of the model's 24 MHz for most tests: 184 kHz to identify, then 12 MHz (bcm_fmac times its own, sdio::card_clock).
 const CLOCKS: sdio::Clocks = sdio::Clocks { ident: 65, data: 1 };
 
 /// A function of 64 KiB of memory, its registers its bytes; at a fixed address a FIFO of what was written there.
@@ -47,6 +47,7 @@ fn a_card_is_set_up_from_its_power_on() {
     // The reset (not answered before CMD5), CMD0, CMD5 to probe and three times until ready, CMD3, CMD7, then CMD52s.
     assert_eq!(indices(seen)[..9], [52, 0, 5, 5, 5, 5, 3, 7, 52]);
     assert_eq!(seen[0].arg, sdio::direct(true, 0, false, sdio::IO_ABORT, sdio::RESET));
+    assert_ne!(seen[1].flags & INIT_SEQUENCE, 0, "CMD0 sends the 80 clocks first");
     assert_eq!((seen[2].arg, seen[3].arg), (0, sdio::OCR_VOLTAGES));
     assert_eq!(seen[7].arg, (RCA as u32) << 16);
     // Identified at 400 kHz or less (24 MHz / 130), then 12 MHz on four lines.
@@ -251,4 +252,67 @@ fn the_arguments_of_cmd52_and_cmd53() {
     assert_eq!(sdio::direct(false, 0, false, 0x06, 0), 0x0000_0C00);
     assert_eq!(sdio::extended(false, 2, true, true, 0x8000, 3), 0x2D00_0003);
     assert_eq!(sdio::extended(true, 1, false, true, 0x18000, 512), 0x9700_0000);
+}
+
+#[test]
+fn a_write_just_after_the_fifos_reset_at_a_slow_module_clock_loses_no_word() {
+    // mmc1 on the board: the FIFO's reset ends inside after its bit reads clear, dropping what is written meanwhile.
+    let mut host = host(card(), Faults { base_hz: Some(MMC1_HZ), fifo_lag: 16, ..Faults::default() });
+    sdio::init(&mut host, sdio::Clocks { ident: 0, data: 0 }, true).unwrap();
+    sdio::set_block_size(&mut host, 1, 64).unwrap();
+    // bcm_fmac's first write, a backplane word in byte mode; then blocks and bytes.
+    sdio::write(&mut host, 1, 0x8600, true, 64, &0x0177_4181u32.to_le_bytes()).expect("a word written");
+    let data: Vec<u8> = (0..1000u32).map(|i| (i * 7 + 1) as u8).collect();
+    sdio::write(&mut host, 1, 0x200, true, 64, &data).expect("blocks then bytes written");
+    assert!(host.bus.fifo_dropped > 0, "the FIFO dropped the first tries");
+    let mut word = [0u8; 4];
+    sdio::read(&mut host, 1, 0x8600, true, 64, &mut word).unwrap();
+    assert_eq!(u32::from_le_bytes(word), 0x0177_4181);
+    let mut out = vec![0u8; 1000];
+    sdio::read(&mut host, 1, 0x200, true, 64, &mut out).unwrap();
+    assert_eq!(out, data);
+}
+
+#[test]
+fn a_card_that_does_not_answer_just_after_res_is_asked_again() {
+    // The AP6212 at 200 kHz leaves the first CMD5 after RES unanswered (the board, 100004-MOB-0015).
+    let (mut host, _) = ready(Faults::default());
+    host.bus.card.deaf_after_reset = 1;
+    let from = host.bus.seen.len();
+    let card = sdio::init(&mut host, CLOCKS, true).expect("set up again");
+    assert_eq!(card.rca, RCA);
+    let again = &host.bus.seen[from..];
+    assert_eq!(indices(again)[..4], [52, 0, 5, 5]);
+    assert_eq!((again[2].arg, again[3].arg, again[4].arg), (0, 0, sdio::OCR_VOLTAGES), "the probe asked again, then the voltages");
+    // A card that keeps silent fails at the probe within PROBE_NS.
+    host.bus.card.deaf_after_reset = u32::MAX;
+    let start = host.clock.now;
+    match sdio::init(&mut host, CLOCKS, true) {
+        Err(sdio::Failure::Fault(sdio::Step::Probe, fault)) => assert!(fault.no_answer()),
+        other => panic!("{other:?}"),
+    }
+    let took = host.clock.now - start;
+    assert!(took >= sdio::PROBE_NS && took < sdio::PROBE_NS + 3 * sdio::RETRY_NS, "{took} ns");
+}
+
+#[test]
+fn the_card_clock_is_timed_whatever_u_boot_left() {
+    // mmc1 as the board has it, U-Boot's probe's 24 MHz, a card's high speed: identified at 400 kHz or less, then 25 MHz or less.
+    for (base, ident, data) in [(MMC1_HZ, 0, 0), (BASE_HZ, 38, 1), (52_000_000, 82, 2)] {
+        let mut host = host(card(), Faults { base_hz: Some(base), ..Faults::default() });
+        let hz = sdio::card_clock(&mut host).unwrap();
+        assert!(hz.abs_diff(base) * 100 <= base, "{hz} Hz timed of {base}");
+        let zeros: Vec<u32> = host.bus.seen.iter().filter(|s| s.index == 0).map(|s| s.flags & INIT_SEQUENCE).collect();
+        assert!(zeros.len() >= 2 * sdio::TIMINGS && zeros.iter().filter(|&&f| f != 0).count() * 2 == zeros.len(), "CMD0 with the 80 clocks and without");
+        let clocks = sdio::clocks(hz);
+        assert_eq!((clocks.ident, clocks.data), (ident, data), "of {base}");
+        let from = host.bus.seen.len();
+        sdio::init(&mut host, clocks, true).unwrap();
+        let seen = &host.bus.seen[from..];
+        let select = seen.iter().position(|s| s.index == 7).unwrap();
+        assert!(seen[..=select].iter().all(|s| s.hz <= sdio::IDENT_HZ), "identified at {:?}", seen.iter().map(|s| s.hz).collect::<Vec<_>>());
+        assert!(host.bus.hz() <= sdio::DATA_HZ && host.bus.hz() * 4 > sdio::DATA_HZ.min(base), "data at {} Hz of {base}", host.bus.hz());
+    }
+    assert_eq!(sdio::clocks(320_000), sdio::Clocks { ident: 0, data: 0 });
+    assert_eq!(sdio::clocks(330_000), sdio::Clocks { ident: 1, data: 0 }, "a quarter's margin over the timing");
 }
