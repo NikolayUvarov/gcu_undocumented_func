@@ -1,6 +1,6 @@
 # 100004-KRN-0301 — The firmware's boot-services memory joins the frame pool after the exit
 
-**Type:** kernel (`kernel/src/frames.rs`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-29: in `main` since round 191; criterion 2's reads after a fill and MOB's run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1, MC-12.3
+**Type:** kernel (`kernel/src/frames.rs`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-11-30: in `main` since round 191; both boards' numbers seen on `fast-test` afb3a8e54; criterion 2's reads after a fill and a card from `main` left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -66,6 +66,12 @@ MEMORY: 428 MIB, 42 MIB IN USE, 385 MIB FREE (THE FRAME POOL PROGRAMS RUN IN)
 Criterion 3 waits for a card built on `main`.
 
 **A hazard this task opened (DRV, same message, point 1).** U-Boot leaves the Zero 3's OHCI1 running after the exit (`HCCONTROL 0000008F`, the HCCA at `0xBBF31F00` in its own memory). Its frame number and its descriptors' write-backs then land in frames this task gives to tasks. 100004-KRN-0307 stops the tree's EHCI and OHCI before the ranges join the pool; it is on its branch and in `fast-test` 3cd36d6479, and lands with the chain after round 192.
+
+**On both boards, from `fast-test` afb3a8e54** (MOB and DRV, `KRN/2026-11-30T0510Z-MOB-the-boards-on-fast-test-afb3a8e54-0307-0279-0305-0306-seen.md`). That card is not built on `main`, so it is not evidence for criterion 3:
+- Zero 3: `MIND CORE KERNEL: FRAMES: 82032 KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, 0 RANGES OF IT KEPT (THE BOOT CPU'S STACK AT 0xb5b49f00)`;
+- Zero Plus2: 115 400 KiB again.
+
+On that card both boards' EHCI and OHCI were stopped before these ranges joined the pool (100004-KRN-0307's Progress).
 
 ## Related
 
