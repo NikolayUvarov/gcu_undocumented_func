@@ -773,7 +773,7 @@ impl Wlan {
                 return Err(if named { wifi::Error::Unsupported } else { wifi::Error::NotFound });
             }
             // Without RDRAND there is no SNonce to trust: fail closed (issue 103).
-            if !mind::random::available() { mind::println!("[WLAN] NO {}: WPA2 REFUSED", mind::random::SOURCE); return Err(wifi::Error::Unsupported); }
+            if !mind::random::available() { mind::println!("[WLAN] NO {}: WPA2 REFUSED", mind::random::source()); return Err(wifi::Error::Unsupported); }
             Some(if kept { Secret::Kept } else { self.secret(ssid, passphrase, remember)? })
         } else {
             // An open network has no key to remember.
@@ -785,7 +785,7 @@ impl Wlan {
 
     // The station joins `ssid` with `secret`, none for an open network.
     fn join_with(&mut self, ssid: &[u8], secret: Option<Secret>, avoid: &[[u8; 6]], now: u64) -> Result<(), wifi::Error> {
-        if secret.is_some() && !mind::random::available() { mind::println!("[WLAN] NO {}: WPA2 REFUSED", mind::random::SOURCE); return Err(wifi::Error::Unsupported); }
+        if secret.is_some() && !mind::random::available() { mind::println!("[WLAN] NO {}: WPA2 REFUSED", mind::random::source()); return Err(wifi::Error::Unsupported); }
         let mut out = Out::default();
         let joined = self.station.join_avoiding(ssid, secret, avoid, now, &mut out, &mut self.tx);
         self.apply(out);
@@ -903,7 +903,7 @@ impl Wlan {
                 }
                 // A remembered network is WPA2's: without a random source its handshake is refused (issue 103), so no try.
                 if !mind::random::available() && self.held.as_ref().is_none_or(|h| h.pmk.is_some()) {
-                    mind::println!("[WLAN] AUTO-JOIN OFF: NO {}, WHICH A REMEMBERED NETWORK'S HANDSHAKE NEEDS", mind::random::SOURCE);
+                    mind::println!("[WLAN] AUTO-JOIN OFF: NO {}, WHICH A REMEMBERED NETWORK'S HANDSHAKE NEEDS", mind::random::source());
                     self.auto.left();
                     return;
                 }

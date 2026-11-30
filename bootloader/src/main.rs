@@ -30,6 +30,7 @@ const WATCHDOG_CODE: u64 = 0x4D49_4E44; // "MIND"; the firmware keeps the codes 
 // may be RAM or nothing on another board (QEMU `virt`'s PL011 at 0x0900_0000 was written on every board before).
 #[cfg(target_arch = "aarch64")]
 #[path = "../../common/fdt.rs"] mod fdt;
+#[path = "../../common/seed.rs"] #[allow(dead_code)] mod seed;
 #[cfg(target_arch = "aarch64")]
 mod line {
     use core::ptr::{read_volatile, write_volatile};
@@ -517,6 +518,64 @@ fn write_record(root: &mut uefi::proto::media::file::Directory, name: &str, data
 
 const RECORD_FILES: [&str; 2] = ["MIND\\BOOT0", "MIND\\BOOT1"];
 
+// The counter, which differs from boot to boot: one more input to the seed, never the only one.
+fn counter() -> u64 {
+    #[cfg(target_arch = "x86_64")] { unsafe { core::arch::x86_64::_rdtsc() } }
+    #[cfg(target_arch = "aarch64")] { let v: u64; unsafe { core::arch::asm!("mrs {}, cntvct_el0", out(reg) v); } v }
+}
+
+// The seed for the kernel's generator (100000-KRN-0279): the firmware's random protocol, the device tree's rng-seed
+// (wiped in place once read) and the seed file, renewed before its part is used. Every source found goes into it.
+#[cfg_attr(not(target_arch = "aarch64"), allow(unused_variables))]
+fn random_seed(services: &BootServices, image: Handle, device_tree: u64) -> (u32, [u8; 32]) {
+    use sha2::{Digest, Sha256};
+    let hash = |parts: &[&[u8]]| -> [u8; 32] {
+        let mut h = Sha256::new();
+        for part in parts { h.update((part.len() as u64).to_le_bytes()); h.update(part); }
+        h.finalize().into()
+    };
+    let mut rng = [0u8; 32];
+    let efi = services.get_handle_for_protocol::<uefi::proto::rng::Rng>().ok()
+        .and_then(|h| services.open_protocol_exclusive::<uefi::proto::rng::Rng>(h).ok())
+        .is_some_and(|mut p| p.get_rng(None, &mut rng).is_ok());
+    #[allow(unused_mut)] let (mut tree, mut tree_len) = ([0u8; 64], 0);
+    #[cfg(target_arch = "aarch64")] if device_tree != 0 {
+        let size = unsafe { u32::from_be(core::ptr::read_unaligned((device_tree + 4) as *const u32)) } as usize;
+        let blob = unsafe { core::slice::from_raw_parts(device_tree as *const u8, size) };
+        if let Some(value) = fdt::Tree::open(blob).and_then(|t| t.at_path(b"/chosen")).and_then(|n| n.prop("rng-seed")) {
+            tree_len = value.len().min(tree.len());
+            tree[..tree_len].copy_from_slice(&value[..tree_len]);
+            unsafe { core::ptr::write_bytes(value.as_ptr() as *mut u8, 0, value.len()); }
+        }
+    }
+    let at = counter();
+    let mut fresh = [0u8; 32 + 64 + 8];
+    fresh[..32].copy_from_slice(&rng); fresh[32..32 + tree_len].copy_from_slice(&tree[..tree_len]); fresh[96..].copy_from_slice(&at.to_le_bytes());
+    let mut root = own_file_system(services, image).and_then(|mut sfs| sfs.open_volume().ok());
+    let mut old = [0u8; seed::LEN + 1];
+    let held = root.as_mut().and_then(|r| read_file(r, "", seed::FILE, &mut old).ok()).map(|b| b.len());
+    let (file_part, outcome) = match root.as_mut() {
+        Some(r) => {
+            let (old_bytes, root) = (held.map(|n| &old[..n]), core::cell::RefCell::new(r));
+            let mut back = [0u8; seed::LEN + 1];
+            seed::from_file(&hash, old_bytes, &fresh, &mut |next| write_record(&mut root.borrow_mut(), seed::FILE, next),
+                &mut || read_file(&mut root.borrow_mut(), "", seed::FILE, &mut back).ok().and_then(|b| <[u8; seed::LEN]>::try_from(b).ok()))
+        }
+        None => (None, seed::File::Absent),
+    };
+    let combined = seed::combine(&hash, efi.then_some(&rng[..]), (tree_len > 0).then_some(&tree[..tree_len]), file_part.as_ref(), at);
+    if let seed::File::NotRenewed(why) = outcome { let _ = writeln!(Serial, "BOOT: {} ({})\r", outcome.name(), why); }
+    match combined {
+        Some((bytes, source)) => {
+            let _ = write!(Serial, "BOOT: RANDOM SEED FROM");
+            for (i, name) in seed::names(source).enumerate() { let _ = write!(Serial, "{}{}", if i == 0 { " " } else { ", " }, name); }
+            let _ = writeln!(Serial, "{}\r", if outcome == seed::File::Renewed { " (RENEWED)" } else { "" });
+            (source, bytes)
+        }
+        None => { let _ = writeln!(Serial, "BOOT: NO RANDOM SEED: NO EFI_RNG_PROTOCOL, NO rng-seed IN THE TREE, {}\r", outcome.name()); (0, [0; 32]) }
+    }
+}
+
 // The mark of how far this boot got (000-KRN-0211), on a volume with slots only. A write that fails is said on the
 // serial line and never stops the boot.
 fn mark(services: &BootServices, image: Handle, stage: mark::Stage) {
@@ -913,11 +972,12 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         let size = unsafe { u32::from_be(core::ptr::read_unaligned((device_tree + 4) as *const u32)) };
         let _ = writeln!(Serial, "BOOT: DEVICE TREE AT {:#x}, {} BYTES\r", device_tree, size);
     }
+    let (random_source, random_seed) = random_seed(system_table.boot_services(), image, device_tree);
     let (boot_info, kernel_stack, cpu_count) = {
         let boot_services = system_table.boot_services();
         let heap_len = 64 * 1024 * 1024; let heap_ptr = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, heap_len / 4096).unwrap() as *mut u8; let (ap_trampoline, apic_ids, cpu_count) = processors(boot_services);
         let handoff = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, 65).unwrap() as usize; let memory_map = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, MEMORY_MAP_PAGES).unwrap() as *mut StatPhys;
-        let info = BootInfo { fb_ptr, width, height, stride, programs: core::array::from_fn(|i| programs[i]), heap_ptr, heap_len, ap_trampoline, cpu_count, apic_ids, memory_map, memory_map_len: 0, pixel_format, pixel_masks, acpi_rsdp, cpu_features: 0, abi_version: BOOT_HANDOFF_VERSION, boot_volume, boot_slot, launch, efi_runtime, device_tree, photo_pause_s: pause_s, link_present, link_words, boot_flags: if safe { BOOT_SAFE } else { 0 }, live_volume, live_volume_len, extra_programs: core::array::from_fn(|i| programs[abi::BOOT_PREFIX_IMAGES + i]) }; unsafe { (handoff as *mut BootInfo).write(info); } (handoff, handoff + 65 * 4096, cpu_count)
+        let info = BootInfo { fb_ptr, width, height, stride, programs: core::array::from_fn(|i| programs[i]), heap_ptr, heap_len, ap_trampoline, cpu_count, apic_ids, memory_map, memory_map_len: 0, pixel_format, pixel_masks, acpi_rsdp, cpu_features: 0, abi_version: BOOT_HANDOFF_VERSION, boot_volume, boot_slot, launch, efi_runtime, device_tree, photo_pause_s: pause_s, link_present, link_words, boot_flags: if safe { BOOT_SAFE } else { 0 }, live_volume, live_volume_len, random_source, random_seed, extra_programs: core::array::from_fn(|i| programs[abi::BOOT_PREFIX_IMAGES + i]) }; unsafe { (handoff as *mut BootInfo).write(info); } (handoff, handoff + 65 * 4096, cpu_count)
     };
     // When asked, time for a photo of these lines before the screen changes (211-PRT-0004).
     if pause_s > 0 {

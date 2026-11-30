@@ -587,7 +587,7 @@ fn main(_info: &'static BootInfo) {
     let (entropy, outcome) = if mind::random::available() { ("RANDOM FROM ", "") } else { ("NO ", ": EVERY CONNECTION WILL BE REFUSED") };
     let (store, refused) = roots();
     let unparsed = if refused > 0 { alloc::format!(" ({} NOT PARSED)", refused) } else { alloc::string::String::new() };
-    mind::println!("[TLS] READY: TLS 1.3 CLIENT, {} ROOTS FROM {}{}, {}{}{}", store.len(), ROOTS_FILE, unparsed, entropy, mind::random::SOURCE, outcome);
+    mind::println!("[TLS] READY: TLS 1.3 CLIENT, {} ROOTS FROM {}{}, {}{}{}", store.len(), ROOTS_FILE, unparsed, entropy, mind::random::source(), outcome);
     drop(store);
     let mut scratch = Box::new([0u8; api::REQUEST_MAX]);
     let mut buffer = Box::new([0u8; CHUNK]);

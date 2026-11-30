@@ -1,7 +1,7 @@
 //! Host tests of the platform's nodes (common/nodes.rs and fdt.rs's `devices`, 100000-KRN-0171): which nodes of QEMU
 //! `virt`'s and the PinePhone's trees are devices to lend, their ranges and lines; that a page another node shares is
 //! lent to neither (the A64's four UARTs, the H5's UART0 and UART1); that the H618's console page is UART0's alone in its
-//! tree (100004-PRT-0013); and the table's bounds, as PLATFORM_NODES hands it out.
+//! tree (100004-PRT-0013); and the table's bounds, as PLATFORM_NODES hands it out; the USB controllers the kernel stops (100004-KRN-0307).
 #![allow(dead_code)]
 #[path = "../common/abi.rs"]
 mod abi;
@@ -9,6 +9,10 @@ mod abi;
 mod fdt;
 #[path = "../common/nodes.rs"]
 mod nodes;
+#[path = "../common/emac_setup.rs"]
+mod emac_setup;
+#[path = "../common/usb_halt.rs"]
+mod usb_halt;
 
 use abi::{PlatformNode, NODE_CONSOLE, NODE_MORE, NODE_REGS, PLATFORM_NODES_MAX};
 use nodes::Nodes;
@@ -174,4 +178,77 @@ fn registers_listed_as_reserved_or_io_are_not_ram() {
     for kind in [0, 11, 12, 13] { assert!(!nodes::holds_ram(kind), "kind {}", kind); }
     for kind in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15] { assert!(nodes::holds_ram(kind), "kind {}", kind); }
     assert!(!nodes::holds_ram(16) && !nodes::holds_ram(0x7000_0000), "an unknown or OEM type is not memory the system uses");
+}
+
+#[test]
+fn the_h5s_second_mmc_node_is_the_wifi_modules_sdio_alone() {
+    // 100004-KRN-0306: init gives bcm_fmac the second node named allwinner,sun50i-h5-mmc, as the Wi-Fi module's child is on
+    // no bus the CPU reaches. On the Zero Plus2 that is mmc1, behind which the tree puts the AP6212; the H618's mmc1 is
+    // disabled and the A64's are -a64-mmc, so neither board has such a node.
+    let nodes = table(ZERO_PLUS2);
+    let h5 = named(&nodes, "allwinner,sun50i-h5-mmc");
+    assert_eq!(h5.iter().map(|(_, n)| n.regs[0]).collect::<Vec<_>>(), [[0x01C0_F000, 0x1000], [0x01C1_0000, 0x1000]]);
+    for blob in [ZERO3, PINEPHONE, VIRT_V2, VIRT_V3] { assert!(named(&table(blob), "allwinner,sun50i-h5-mmc").is_empty()); }
+    let tree = fdt::Tree::open(ZERO_PLUS2).unwrap();
+    assert!(tree.find(|n| n.compatible(&["brcm,bcm4329-fmac"])).is_some());
+}
+
+#[test]
+fn the_zero_3s_emac_and_what_init_writes_for_it() {
+    // 100004-KRN-0305: init reads the EMAC node from the tree's copy by its first range, then writes the H616's clocks,
+    // pins and clock register. On the Zero 3: the PHY at MDIO 1, rgmii-rxid, 700 ps of TX delay, no address in the tree;
+    // the clock register's low half 0x1C06, so 0x00058000 at reset reads 0x00051C06 after, DRV's value.
+    let tree = fdt::Tree::open(ZERO3).unwrap();
+    let nodes = table(ZERO3);
+    let (index, emac) = named(&nodes, "allwinner,sun50i-h616-emac0")[0];
+    assert_eq!(emac.regs[0], [0x0502_0000, 0x1_0000]);
+    let read = emac_setup::read(&tree, emac.regs[0][0]).unwrap();
+    assert_eq!(read, emac_setup::Emac { phy: Some(1), mode: b"rgmii-rxid", tx_ps: 700, rx_ps: 0, mac: None });
+    let bits = emac_setup::syscon_bits(read.mode, read.tx_ps, read.rx_ps).unwrap();
+    assert_eq!((0x0005_8000 & !emac_setup::SYSCON_EMAC.2) | bits, 0x0005_1C06);
+    assert_eq!(emac_setup::syscon_bits(b"rmii", 0, 0), None);
+    assert_eq!(emac_setup::syscon_bits(b"rgmii", 800, 0), None);
+    // The nodes the writes go to are the tree's, each one page of its own, none of them the EMAC's.
+    for name in [emac_setup::H616_CCU, emac_setup::H616_PINS, emac_setup::H616_SYSCON] {
+        let found = named(&nodes, core::str::from_utf8(name).unwrap());
+        assert_eq!(found.len(), 1, "{:?}", core::str::from_utf8(name));
+        assert_ne!(found[0].0, index);
+    }
+    // Port I's words: PI6 kept in the configuration, drive and pull words; the others function 2, level 3, no pull.
+    let pins = emac_setup::H616_EMAC0.iter().filter(|w| w.0 == emac_setup::Block::Pins).collect::<Vec<_>>();
+    assert_eq!(pins[0].1, 0x120);
+    assert_eq!(pins[0].2 & 0xF << 24, 0);
+    assert!(pins.iter().all(|w| w.1 >= 0x120 && w.1 < 0x120 + 0x24));
+    // The other boards' trees hold no enabled EMAC of this kind.
+    for blob in [ZERO_PLUS2, PINEPHONE, VIRT_V2, VIRT_V3] { assert!(named(&table(blob), "allwinner,sun50i-h616-emac0").is_empty()); }
+}
+
+// The USB controllers the kernel stops before the firmware's memory joins the pool (100004-KRN-0307).
+fn usb_controllers(blob: &[u8]) -> Vec<(usb_halt::Kind, u64, u64)> {
+    let tree = fdt::Tree::open(blob).expect("a tree");
+    let mut found = Vec::new();
+    usb_halt::controllers(&tree, |kind, base, size| found.push((kind, base, size)));
+    found
+}
+
+#[test]
+fn the_usb_controllers_the_kernel_stops_are_the_enabled_ehci_and_ohci_nodes() {
+    use usb_halt::Kind::{Ehci, Ohci};
+    assert!(usb_controllers(VIRT_V2).is_empty() && usb_controllers(VIRT_V3).is_empty());
+    // The Zero 3's second pair, where DRV saw U-Boot's OHCI running (HcControl 0x8F); its first and last two are disabled.
+    assert_eq!(usb_controllers(ZERO3), [(Ehci, 0x520_0000, 0x100), (Ohci, 0x520_0400, 0x100)]);
+    assert_eq!(usb_controllers(ZERO_PLUS2), [(Ehci, 0x1c1_a000, 0x100), (Ohci, 0x1c1_a400, 0x100)]);
+    assert_eq!(usb_controllers(PINEPHONE).len(), 4);
+}
+
+#[test]
+fn what_the_kernel_writes_to_stop_them() {
+    // OHCI: DRV's 0x8F (operational, periodic and isochronous lists on) goes to USBRESET with no list; a suspended one too.
+    assert_eq!(usb_halt::ohci_stop(0x8F), Some(0x03));
+    assert_eq!(usb_halt::ohci_stop(0xC3), Some(0x03));
+    assert_eq!(usb_halt::ohci_stop(0x0603), None);
+    // EHCI: Run/Stop and both schedules off, the threshold kept; a halted one is left alone.
+    assert_eq!(usb_halt::ehci_stop(0x0008_0031), Some(0x0008_0000));
+    assert_eq!(usb_halt::ehci_stop(0x0008_0000), None);
+    assert_eq!(usb_halt::ehci_operational(0x0100_0010), 0x10);
 }
