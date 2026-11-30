@@ -149,7 +149,7 @@ impl Service {
         if session.ssh.is_some() { return Err(Error::Invalid); }
         let a = dotted(address);
         if !mind::random::available() {
-            mind::println!("[SSH] SESSION {} OF PID {}: NO {}: REFUSED", id, pid, mind::random::SOURCE);
+            mind::println!("[SSH] SESSION {} OF PID {}: NO {}: REFUSED", id, pid, mind::random::source());
             return Err(Error::NoEntropy);
         }
         let public = match keystore::public_key(KEYS) {
@@ -263,7 +263,7 @@ fn main(_info: &'static BootInfo) {
     mind::about!("ssh — the SSH service: reads files over SFTP for programs through the flows they lend, logged in as the device, each login signed by keystore.");
     let mut service = Service { sessions: Vec::new(), next: 0 };
     let (entropy, outcome) = if mind::random::available() { ("RANDOM FROM ", "") } else { ("NO ", ": EVERY CONNECTION WILL BE REFUSED") };
-    mind::println!("[SSH] READY: SFTP READS, LOGINS SIGNED BY THE KEY SERVICE, {}{}{}", entropy, mind::random::SOURCE, outcome);
+    mind::println!("[SSH] READY: SFTP READS, LOGINS SIGNED BY THE KEY SERVICE, {}{}{}", entropy, mind::random::source(), outcome);
     let mut scratch = Box::new([0u8; api::REQUEST_MAX]);
     let mut buffer = Box::new([0u8; READ_MAX]);
     let mut checked = 0u64;

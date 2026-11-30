@@ -5,6 +5,11 @@
 // each service's capabilities for restarts and gives up the platform privilege (MC-3.12). As the lifecycle owner it
 // restarts failed services within a budget and serves idl/init.wit: start, list, stop and restart services, stop an
 // application.
+#[path = "../../common/emac_setup.rs"]
+mod emac_setup;
+#[path = "../../common/fdt.rs"]
+#[allow(dead_code)]
+mod fdt;
 mod hardware;
 mod legacy;
 mod safe;
@@ -49,6 +54,8 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "nothing but its endpoint",
     "the Radeon's registers (BAR 5) as the firmware left the device; never stopped by init",
     "the SD slot's controller registers (its device-tree node); read-only unless link.conf says mmc-write",
+    "the Wi-Fi module's SDIO controller registers (the H5's mmc1 node); a reader of data/firmware/",
+    "the Zero 3's EMAC registers (its node's page), a DMA region below 4 GiB; init opened its clocks, reset and pins",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -61,6 +68,7 @@ const AUDIO_DMA_BYTES: usize = (33 + 17) * 4096; // playback: 32 buffers + list;
 const HDA_DMA_BYTES: usize = (32 + 16 + 3) * 4096; // the same rings, two buffer lists, CORB and RIRB (551-DRV-0010)
 const NET_DMA_BYTES: usize = 160 * 1024; // two virtqueues (64 KiB) and 48 frame buffers of 2 KiB
 const RTL8168_DMA_BYTES: usize = 2 * 1024 * 1024;
+const SUN8I_EMAC_DMA_BYTES: usize = 397_312; // 64 TX and 128 RX descriptors and their 2 KiB buffers (100004-DRV-0120)
 const RTL8852BE_DMA_BYTES: usize = 8 * 1024 * 1024;
 const WIFI_DMA_BYTES: usize = 512 * 1024; // bcm_wifi: the 64-bit descriptor rings and their frame buffers (550-DRV-0025)
 const RTL8821CE_DMA_BYTES: usize = 1024 * 1024; // rtw88_wifi: rings and buffers, from the arena below 4 GiB for its 32-bit DMA (550-KRN-0172)
@@ -85,6 +93,8 @@ const LOG_LABEL: &str = "MIND LOG";
 const VFS_WINDOW_FIRST: u8 = 2; // vfs_server's windows of a partitioned disk, from 2 up to the driver's last (307-KRN-0229)
 const STORE_TXT: &str = "store.txt"; // the owner's word on the store's partition: `partition <PARTUUID>` (307-KRN-0177)
 // The drivers whose disks may hold the store's own partition (307-KRN-0177, STO's 307).
+// The input devices' settings, which the drivers read and the shell's user client writes (700-KRN-0300).
+const INPUT_DIR: &str = "data/input";
 const STORE_DRIVERS: [&str; 7] = ["nvme", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2", "sunxi_mmc"];
 const EFFECTOR_MEMORY_MIB: u16 = 48; // the agent's benchmark: a 16 MiB chase and two 8 MiB copy buffers (750-KRN-0158)
 const EFFECTOR_TASKS: u16 = 32; // its benchmark's workers: a ceiling, the kernel allows one per online CPU (750-KRN-0159)
@@ -233,6 +243,8 @@ struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usi
               // the last run that did not end as asked, from its mark (801-UPD-0045).
               fault: Option<idl_init::Fault>, unfinished: Option<idl_init::Unfinished> }
 
+// The EMAC node's properties init passes on (100004-KRN-0305).
+struct EmacTree { phy: Option<u32>, mode: mind::util::FixedBuf<16>, tx_ps: u32, rx_ps: u32, mac: Option<[u8; 6]> }
 // A trial held for the Effector agent's word (801-KRN-0242): READY's time, the agent's last step and its detail, and
 // when a refused trial restarts the machine.
 #[derive(Default)]
@@ -640,9 +652,37 @@ impl Init {
         Ok(())
     }
 
+    // The Zero 3's EMAC node as the tree says (100004-KRN-0305): its PHY, mode, delays and address.
+    fn emac_tree(&self) -> Result<EmacTree> {
+        let node = self.nodes.emac.ok_or(Error::NotFound)?;
+        let base = hardware::object(PLATFORM_NODES, 0).and_then(|t| { let b = mind::nodes::read(t.1.as_slice()).and_then(|(_, mut r)| r.nth(node)).map(|n| n.regs[0][0]); hardware::done(t); b }).ok_or(Error::NotFound)?;
+        let tree = hardware::object(PLATFORM_DEVICE_TREE, 0).ok_or(Error::NotFound)?;
+        let read = fdt::Tree::open(tree.1.as_slice()).and_then(|t| emac_setup::read(&t, base)).map(|e| {
+            let mut mode = mind::util::FixedBuf::<16>::new();
+            let _ = core::fmt::Write::write_str(&mut mode, core::str::from_utf8(e.mode).unwrap_or(""));
+            EmacTree { phy: e.phy, mode, tx_ps: e.tx_ps, rx_ps: e.rx_ps, mac: e.mac }
+        });
+        hardware::done(tree);
+        read.ok_or_else(|| { mind::println!("[INIT] sun8i_emac: ITS NODE IS NOT IN THE DEVICE TREE'S COPY"); Error::NotFound })
+    }
+
+    // The EMAC's clocks, reset, pins and clock register in DRV's order, each a masked write the kernel makes; `again`
+    // asserts its reset first. The clock register's value as written.
+    fn emac_open(&self, emac: &EmacTree, again: bool) -> Result<u32> {
+        let at = |block| match block { emac_setup::Block::Ccu => self.nodes.ccu, emac_setup::Block::Pins => self.nodes.pins, emac_setup::Block::Syscon => self.nodes.syscon };
+        let bits = emac_setup::syscon_bits(emac.mode.as_str().as_bytes(), emac.tx_ps, emac.rx_ps)
+            .ok_or_else(|| { mind::println!("[INIT] sun8i_emac: MODE {} WITH DELAYS {} AND {} PS: NOT A CLOCK REGISTER'S VALUE", emac.mode.as_str(), emac.tx_ps, emac.rx_ps); Error::NotFound })?;
+        let stop = again.then_some(emac_setup::H616_EMAC0_STOP);
+        for (block, offset, mask, value) in stop.into_iter().chain(emac_setup::H616_EMAC0) {
+            platform::node_update(at(block).ok_or(Error::NotFound)?, offset, mask, value)?;
+        }
+        let (block, offset, mask) = emac_setup::SYSCON_EMAC;
+        platform::node_update(at(block).ok_or(Error::NotFound)?, offset, mask, bits)
+    }
+
     fn wired_cards(&self) -> [Option<&'static str>; 2] {
         let mut result = [None; 2]; let mut count = 0;
-        for name in ["virtio_net", "virtio_net#1", "rtl8168", "rtl8168#1"] {
+        for name in ["virtio_net", "virtio_net#1", "rtl8168", "rtl8168#1", "sun8i_emac"] {
             if self.plans[Self::index(name).unwrap()].is_some() && count < result.len() { result[count] = Some(name); count += 1; }
         }
         result
@@ -680,6 +720,8 @@ impl Init {
                 } else { platform::resume(device)?; }
             }
             if let Some(device) = self.others[index] { platform::resume(device)?; }
+            // A node has no PCI quiesce: the EMAC's reset is asserted, then it is opened again (100004-KRN-0305).
+            if services::base(name) == "sun8i_emac" { let emac = self.emac_tree()?; self.emac_open(&emac, true)?; }
             self.late_flow(index, &mut plan);
             let pid = self.spawn(index, plan)?;
             // A block driver started again holds no window: the store's is set again once its partition is checked (307-KRN-0177).
@@ -919,13 +961,20 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "ahci")?, ALL); grants.copy(SLOT_MEM, self.dma(index, AHCI_DMA_BYTES)?, 0);
             }
             "usb_host" => {
-                // First xHCI controller (class 0C:03:30): registers in BAR0 (issue 164).
-                let device = platform::find_device(0x0C_03_30, 0xFF_FF_FF, 0)?; self.devices[index] = Some(device);
-                grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
-                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); grants.copy(SLOT_MEM, self.dma(index, XHCI_DMA_BYTES)?, 0);
+                // First xHCI controller (class 0C:03:30): registers in BAR0 (issue 164). Without one usb_host drives EHCIs
+                // alone, a PCI one or a board's node (100004-KRN-0302): SLOT_DEV0 and SLOT_MEM stay empty then.
+                let xhci = platform::find_device(0x0C_03_30, 0xFF_FF_FF, 0).ok();
+                let ohci = platform::find_device(0x0C_03_10, 0xFF_FF_FF, 0).ok();
+                if xhci.is_none() && ohci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() { return Err(Error::NotFound); }
+                if let Some(device) = xhci {
+                    self.devices[index] = Some(device);
+                    grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
+                    grants.copy(SLOT_MEM, self.dma(index, XHCI_DMA_BYTES)?, 0);
+                }
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 // Further xHCI controllers in PCI order (213-KRN-0099, driven by 213-DRV-0048): each its BAR0 and its own
                 // DMA region in mind::usb::XHCI's slots; the second is stopped and resumed with the first.
-                for (nth, &(bar_slot, dma_slot)) in mind::usb::XHCI.iter().enumerate() {
+                for (nth, &(bar_slot, dma_slot)) in mind::usb::XHCI.iter().enumerate().filter(|_| xhci.is_some()) {
                     let Ok(xhci) = platform::find_device(0x0C_03_30, 0xFF_FF_FF, nth + 1) else { break };
                     let bar = match Self::bar(&mut minted, xhci, 0, CAP_KIND_MMIO) { Ok(bar) => bar, Err(e) => {
                         let at = mind::dev::device_config_at(SLOT_DEV0, xhci, 0x10).unwrap_or(0) & !0xF;
@@ -935,14 +984,34 @@ impl Init {
                     if nth == 0 { self.others[index] = Some(xhci); }
                 }
                 // EHCI controllers (class 0C:03:20, 211-DRV-0004): an Intel Mac's internal keyboard and trackpad sit
-                // behind them; each its BAR0 and its own DMA region.
-                for (nth, &(bar_slot, dma_slot)) in mind::usb::EHCI.iter().enumerate() {
+                // behind them; each its BAR0 and its own DMA region. Then a board's EHCI nodes (100004-KRN-0302): range 0,
+                // its page lent whole when only its own USB block's registers share it (100004-KRN-0303).
+                let mut slots = mind::usb::EHCI.iter();
+                for nth in 0..mind::usb::EHCI.len() {
                     let Ok(ehci) = platform::find_device(0x0C_03_20, 0xFF_FF_FF, nth) else { break };
                     let bar = match Self::bar(&mut minted, ehci, 0, CAP_KIND_MMIO) { Ok(bar) => bar, Err(e) => {
                         let at = mind::dev::device_config_at(SLOT_DEV0, ehci, 0x10).unwrap_or(0) & !0xF;
                         mind::println!("[INIT] EHCI {}: REGISTERS AT {:08X} NOT GRANTED ({:?})", nth, at, e); continue
                     } };
+                    let Some(&(bar_slot, dma_slot)) = slots.next() else { break };
                     grants.add(bar_slot, bar, 0); grants.add(dma_slot, platform::cap(PLATFORM_DMA, mind::usb::EHCI_DMA_BYTES, 0)?, 0);
+                }
+                for (node, whole) in self.nodes.ehci.into_iter().flatten() {
+                    let bar = match minted.mint(if whole { PLATFORM_MMIO_WITH_SHARERS } else { PLATFORM_MMIO }, node, 0) { Ok(bar) => bar, Err(e) => {
+                        mind::println!("[INIT] EHCI NODE {}: REGISTERS NOT GRANTED ({:?}){}", node, e, if whole { "" } else { ": ANOTHER DEVICE SHARES THEIR PAGE" }); continue
+                    } };
+                    let Some(&(bar_slot, dma_slot)) = slots.next() else { break };
+                    grants.add(bar_slot, bar, 0); grants.add(dma_slot, platform::cap(PLATFORM_DMA, mind::usb::EHCI_DMA_BYTES, 0)?, 0);
+                }
+                // PCI OHCI controllers (class 0C:03:10, 100004-KRN-0308, for 100004-DRV-0067), alone or an EHCI's companion:
+                // each its BAR0 and its own DMA region in mind::usb::OHCI's slots.
+                for (nth, &(bar_slot, dma_slot)) in mind::usb::OHCI.iter().enumerate().filter(|_| ohci.is_some()) {
+                    let Ok(ohci) = platform::find_device(0x0C_03_10, 0xFF_FF_FF, nth) else { break };
+                    let bar = match Self::bar(&mut minted, ohci, 0, CAP_KIND_MMIO) { Ok(bar) => bar, Err(e) => {
+                        let at = mind::dev::device_config_at(SLOT_DEV0, ohci, 0x10).unwrap_or(0) & !0xF;
+                        mind::println!("[INIT] OHCI {}: REGISTERS AT {:08X} NOT GRANTED ({:?})", nth, at, e); continue
+                    } };
+                    grants.add(bar_slot, bar, 0); grants.add(dma_slot, platform::cap(PLATFORM_DMA, mind::usb::OHCI_DMA_BYTES, 0)?, 0);
                 }
             }
             // USB class drivers: a client of usb_host whose badge names the one class it may claim.
@@ -1108,6 +1177,28 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, compatible);
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
+            }
+            // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's
+            // clock register opened by the kernel's masked writes, from the tree and DRV's list; then its page, a DMA region
+            // (the arena's, below 4 GiB; uncached on a tree without dma-coherent) and the tree's PHY, mode and address.
+            "sun8i_emac" => {
+                let node = self.nodes.emac.ok_or(Error::NotFound)?;
+                let emac = self.emac_tree()?;
+                let clock = self.emac_open(&emac, false)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
+                grants.copy(SLOT_MEM, self.dma(index, SUN8I_EMAC_DMA_BYTES)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL | CAP_BADGE);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("allwinner,sun50i-h616-emac0 mode={} clock={:#010x}", emac.mode.as_str(), clock));
+                if let Some(phy) = emac.phy { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" phy={}", phy)); }
+                if let Some(m) = emac.mac { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5])); }
+            }
+            // The H5's Wi-Fi module on mmc1's SDIO (100004-KRN-0306, for MOB's 100004-MOB-0015): the controller's registers, a
+            // reader for its firmware and NVRAM, and the compatible string. No line and no DMA: it polls through the FIFO.
+            "bcm_fmac" => {
+                let node = self.nodes.sdio.ok_or(Error::NotFound)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
+                grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
+                let _ = core::fmt::Write::write_str(&mut args, core::str::from_utf8(hardware::SDIO_WIFI).unwrap_or(""));
             }
             // Each instance its own disk: ramdisk for vfs_server's ram:, ramdisk#1 for the block store (300-KRN-0001), and
             // ramdisk#2 the boot volume the loader read into memory, read-only, on a live boot alone (352-KRN-0268).
@@ -2613,7 +2704,9 @@ fn scopes_of(name: &str) -> &'static [(usize, u16, &'static str, bool, bool)] {
         // The SSH server's files and its keys (112-NET-0072): data/, writable; sshd itself keeps SFTP off data/ssh/.
         "sshd" => &[(SLOT_VFS, mind::fs::BADGE_USER, "data", true, false)],
         // Bluetooth's devices and link keys (700-KRN-0280, for 700-BLT-0006): data/bluetooth/ alone, writable, made at start.
-        "bt_hci" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/bluetooth", true, true)],
+        "bt_hci" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/bluetooth", true, true), (SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
+        // The input devices' settings (700-KRN-0300, for 700-BLT-0014): read-only, made at start; the user's tools write them.
+        "usb_hid" => &[(SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
         _ => &[],
     }
 }
@@ -2655,7 +2748,7 @@ fn boot_order() -> impl Iterator<Item = usize> {
 // What a safe start may leave out (000-KRN-0076): the drivers and gateways of radios, cameras and sound, which a frozen
 // run was most likely in; only those a run of this slot was starting when it ended (000-KRN-0217). Their plans are
 // prepared and their devices stopped, so `svc start` starts them (000-KRN-0131), and so do they by themselves later.
-const SAFE_LEFT_OUT: [&str; 8] = ["bcm_wifi", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display"];
+const SAFE_LEFT_OUT: [&str; 9] = ["bcm_wifi", "bcm_fmac", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display"];
 // The run's mark is cleared this long after READY: a run that got that far ended well enough.
 const MARK_CLEAR_MS: usize = 60_000;
 

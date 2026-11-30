@@ -314,6 +314,8 @@ pub struct Board {
     pub watchdog: Option<u64>,
     /// The board's status LED on an Allwinner pin controller, blinked with the boot CPU's tick (100004-PRT-0019).
     pub status_led: Option<Led>,
+    /// Whether any node is `dma-coherent`: none on the Allwinner boards, whose DMA bypasses the caches (100004-KRN-0304).
+    pub dma_coherent: bool,
 }
 
 /// A pin of an Allwinner pin controller: its port's registers (configuration, then data at 0x10) and the pin's number.
@@ -412,7 +414,8 @@ pub fn board(tree: &Tree) -> Board {
         (width > 0 && height > 0 && stride as u64 >= 4 * width as u64 && size >= stride as u64 * height as u64).then_some(Framebuffer { base, size, width, height, stride, bgr })
     });
     let watchdog = enabled_compatible(tree, &["allwinner,sun6i-a31-wdt"]).and_then(|n| n.first_reg()).filter(|&(_, size)| size >= 0x20).map(|(base, _)| base);
-    Board { console: console_with(tree, gic.as_ref()), gic, timer, timer_erratum, psci, rtc, ecam, framebuffer, watchdog, status_led: status_led(tree) }
+    let dma_coherent = tree.find(|n| n.has("dma-coherent")).is_some();
+    Board { console: console_with(tree, gic.as_ref()), gic, timer, timer_erratum, psci, rtc, ecam, framebuffer, watchdog, status_led: status_led(tree), dma_coherent }
 }
 
 /// Calls `each` with the MPIDR (`reg`) of every enabled CPU of `/cpus` that PSCI starts, in the tree's order;

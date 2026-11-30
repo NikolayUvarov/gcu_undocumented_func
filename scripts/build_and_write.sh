@@ -2,7 +2,7 @@
 # Pull a branch (or take one commit), build MIND Core, pack the USB image, then write it to a disk from an elevated
 # Windows PowerShell: the maintainer's one step from WSL to a written USB disk (docs/write-disk.md, section 5).
 # The clone it builds is the repository it lives in, also when it is started through a symbolic link from outside.
-# Usage: scripts/build_and_write.sh [--commit <id> | --image <file>] [--no-build] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number>   |   --list   |   --list-machines
+# Usage: scripts/build_and_write.sh [--commit <id> | --image <file>] [--no-build] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--mmc-write] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number>   |   --list   |   --list-machines
 #   --commit <id>  build that commit (a short or full hash, a tag) instead of the branch's latest; the clone returns
 #                  to the branch when the script ends, so this script stays in it.
 #   --image <file> write that image instead of building one (a trial built elsewhere); the image's MANIFEST must lie
@@ -36,6 +36,8 @@
 #                  machine reads the log and moves files over a USB-serial converter (docs/link/mindlink.md).
 #   --link-run     as --link, with the word `run` in link.conf: link then starts programs from data/link/ for the
 #                  other machine (`mindlink run`, effector485; 800-LNK-0009), once init gives link its endpoint.
+#   --mmc-write    a board's card: the word `mmc-write` in link.conf too, so init lets sunxi_mmc write the card
+#                  (100004-LNK-0054); without it the card stays read-only (100004-KRN-0299). Implies --link.
 #   --link-dev     as --link-run, with the word `dev` too: the developer mode (800-LNK-0012), the maintainer's decision
 #                  of 2026-10-21: link may also give the programs it starts the network and the Wi-Fi station, run the
 #                  built-in programs and restart the machine, once init grants it these (KRN). Whoever holds the cable
@@ -159,7 +161,7 @@ elif [[ -n $RESTORE_BRANCH ]]; then
 fi
 
 MODE_WORDS="development maintenance link-console remote-update link-remote-update"
-NO_BUILD=0; COMMIT=""; FLAGS=(); MODES=""; SLOTS=0; WIFIJOIN=0; LINK_BAUD=; LINK_RUN=0; LINK_DEV=0; LINK_ADDRESS=; KEEP_WIFI=0; KEEP_EFFECTOR=0; KEEP_SETTINGS=0; IMAGE_FILE=
+NO_BUILD=0; COMMIT=""; FLAGS=(); MODES=""; SLOTS=0; WIFIJOIN=0; LINK_BAUD=; LINK_RUN=0; LINK_DEV=0; LINK_ADDRESS=; MMC_WRITE=0; KEEP_WIFI=0; KEEP_EFFECTOR=0; KEEP_SETTINGS=0; IMAGE_FILE=
 MACHINE=""; OLD_DISK=""; OLD_GIVEN=0; NEW_KEY=0; BOARD=""; LINK_RATE_GIVEN=0; PC_ONLY=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -177,6 +179,7 @@ while [[ $# -gt 0 ]]; do
         --link) LINK_BAUD=460800; shift ;;
         --link=*) LINK_BAUD="${1#--link=}"; LINK_RATE_GIVEN=1; [[ "$LINK_BAUD" =~ ^[0-9]+$ ]] || { echo "--link=<baud>: digits" >&2; exit 1; }; shift ;;
         --link-run) LINK_RUN=1; shift ;;
+        --mmc-write) MMC_WRITE=1; shift ;;
         --link-dev) LINK_RUN=1; LINK_DEV=1; shift ;;
         --link-address=*) LINK_ADDRESS="${1#--link-address=}"
                           [[ "$LINK_ADDRESS" =~ ^[0-9]+$ ]] && (( 10#$LINK_ADDRESS >= 1 && 10#$LINK_ADDRESS <= 247 )) || { echo "--link-address=<n>: 1 to 247" >&2; exit 1; }
@@ -294,9 +297,28 @@ PS
 put_link() {
     local script="${PS_LINK//__MANIFEST__/$(sha256sum "$MANIFEST_FILE" | cut -d' ' -f1)}"
     local conf="baud=$1"; [[ $LINK_RUN == 1 ]] && conf+=" run"; [[ $LINK_DEV == 1 ]] && conf+=" dev"; [[ -n $LINK_ADDRESS ]] && conf+=" address=$LINK_ADDRESS"
-    [[ -n $BOARD ]] && conf+=" uart"
+    [[ -n $BOARD ]] && conf+=" uart"; [[ $MMC_WRITE == 1 ]] && conf+=" mmc-write"
     winps "${script//__CONF__/$conf}" | tr -d '\r'
 }
+
+# The random seed (100000-KRN-0279): 32 bytes of Windows' own generator in MIND\RANDOM of the volume holding this build,
+# which the loader renews at each boot, for a CPU without RNDR; made for each disk written, never in an image others share.
+read -r -d '' PS_SEED <<'PS' || true
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; trap { Write-Output "seed: $_"; exit 1 }
+for ($i = 0; $i -lt 30; $i++) {
+    $v = Get-Volume | Where-Object { $_.FileSystemLabel -eq 'MIND CORE' -and $_.DriveLetter } | Where-Object { $l = $_.DriveLetter; @("$($l):\MANIFEST", "$($l):\MIND\A\MANIFEST" | Where-Object { (Test-Path $_) -and (Get-FileHash $_).Hash -eq '__MANIFEST__' }).Count } | Select-Object -First 1
+    if ($v) { break }
+    $v = $null; Start-Sleep 2
+}
+if (-not $v) { Write-Output 'seed: no volume MIND CORE holding this build (its MANIFEST) within 60 s'; exit 1 }
+$d = "$($v.DriveLetter):\MIND"
+if (-not (Test-Path $d)) { Write-Output "seed: no $d (an image without slots): no seed file"; exit 0 }
+$b = New-Object byte[] 32; $r = [System.Security.Cryptography.RandomNumberGenerator]::Create(); $r.GetBytes($b); $r.Dispose()
+$f = "$d\RANDOM"; [System.IO.File]::WriteAllBytes($f, $b)
+Write-VolumeCache -DriveLetter $v.DriveLetter
+if ((Get-Item $f).Length -eq 32) { Write-Output "seed: $f written, 32 bytes, read back" } else { Write-Output "seed: $f NOT written"; exit 1 }
+PS
+put_seed() { winps "${PS_SEED//__MANIFEST__/$(sha256sum "$MANIFEST_FILE" | cut -d' ' -f1)}" | tr -d '\r'; }
 
 # A damaged or half-written old disk never erases what was saved (800-LNK-0036): a part or file of it that is missing
 # or empty keeps the one saved before, and a saved copy that is replaced stays beside it as <dir>.prev.
@@ -819,10 +841,11 @@ if [[ "${1:-}" == "--list" ]]; then
 fi
 # The kept machines (801-LNK-0046): nothing is fetched, built or written.
 if [[ "${1:-}" == "--list-machines" ]]; then list_machines; exit 0; fi
-[[ ($LINK_RUN == 1 || $SLOTS == 1 || -n $LINK_ADDRESS) && -z $LINK_BAUD ]] && LINK_BAUD=$([[ -n $BOARD ]] && echo 115200 || echo 460800)
+[[ ($LINK_RUN == 1 || $SLOTS == 1 || $MMC_WRITE == 1 || -n $LINK_ADDRESS) && -z $LINK_BAUD ]] && LINK_BAUD=$([[ -n $BOARD ]] && echo 115200 || echo 460800)
 [[ $SLOTS == 1 && -n $IMAGE_FILE ]] && { echo "--slots builds the image; it does not go with --image" >&2; exit 1; }
+[[ $MMC_WRITE == 1 && -z $BOARD ]] && { echo "--mmc-write is a board's card's word (sunxi_mmc): it goes with --board" >&2; exit 1; }
 [[ $NO_BUILD == 1 && -n $IMAGE_FILE ]] && { echo "--no-build writes the last build's image; --image names another: one of the two" >&2; exit 1; }
-DISK="${1:?usage: build_and_write.sh [--commit <id> | --image <file>] [--no-build] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number> | --list | --list-machines}"
+DISK="${1:?usage: build_and_write.sh [--commit <id> | --image <file>] [--no-build] [--board <name>] [--slots] [--wifitest] [--wifi-ofdm[=<cores off>]] [--wifijoin] [--link[=<baud>]] [--link-run] [--link-dev] [--link-address=<n>] [--mmc-write] [--keep-wifi] [--keep-effector] [--keep-settings] [--machine <id>] [--old-disk <n>] [--new-device-key] [--mode=<modes>] <disk number> | --list | --list-machines}"
 [[ "$DISK" =~ ^[0-9]+$ ]] || { echo "Disk number must be digits: $DISK" >&2; exit 1; }
 # The old disk is the one written unless --old-disk names another device.
 OLD_DISK=${OLD_DISK:-$DISK}
@@ -918,5 +941,6 @@ fi
 for flag in "${FLAGS[@]}"; do put_flag "$flag" || echo ">>> data/${flag%%:*} NOT put on the disk." >&2; done
 if [[ $WIFIJOIN == 1 ]]; then put_wifijoin || echo ">>> The Wi-Fi network NOT put on the disk." >&2; fi
 if [[ -n $LINK_BAUD ]]; then put_link "$LINK_BAUD" || echo ">>> link.conf NOT put on the disk." >&2; fi
+put_seed || echo ">>> The random seed NOT put on the disk: on a CPU without RNDR nothing random works (100000-KRN-0279)." >&2
 if [[ $KEEP_WIFI == 1 ]]; then put_keystore || echo ">>> The remembered Wi-Fi networks NOT put on the disk." >&2; fi
 if [[ $KEEP_EFFECTOR == 1 ]]; then put_effector || echo ">>> The Effector agent's files NOT put on the disk." >&2; fi

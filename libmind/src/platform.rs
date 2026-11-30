@@ -22,4 +22,9 @@ pub fn quiesce(device: usize) -> Result<()> { check(syscall(SYSCALL_DEVICE_STATE
 /// Turns a stopped device's decoding and DMA on again for its next driver.
 pub fn resume(device: usize) -> Result<()> { check(syscall(SYSCALL_DEVICE_STATE, device, DEVICE_START, [0; 4]).result).map(drop) }
 /// Enables only memory decoding, with checked bus mastering off, using an owned BAR after bootstrap.
+/// Register `offset` of node `node`'s first range with its `mask` bits set to `value`'s, by the kernel (platform
+/// privilege, ABI 43, 100004-KRN-0305): the value read back.
+pub fn node_update(node: usize, offset: usize, mask: u32, value: u32) -> Result<u32> {
+    check(syscall(SYSCALL_NODE_UPDATE, node, offset, [mask as usize, value as usize, 0, 0]).result).map(|v| v as u32)
+}
 pub fn registers_only(device: usize) -> Result<()> { check(syscall(SYSCALL_DEVICE_STATE, device, DEVICE_REGISTERS, [0; 4]).result).map(drop) }

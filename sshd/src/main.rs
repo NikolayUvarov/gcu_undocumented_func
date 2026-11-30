@@ -278,7 +278,7 @@ mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("sshd — the SSH server: logins with the keys data/ssh/authorized_keys lists, file copy over SFTP into data/, the host key in keystore.");
     if mind::dev::cap_info(SLOT_VFS).0 != mind::abi::CAP_KIND_ENDPOINT || !mind::random::available() {
-        mind::println!("[SSHD] NO SCOPE OF {}/ OR NO {}: NOTHING LISTENS", ROOT, mind::random::SOURCE);
+        mind::println!("[SSHD] NO SCOPE OF {}/ OR NO {}: NOTHING LISTENS", ROOT, mind::random::source());
         loop { mind::time::sleep(usize::MAX / 2); }
     }
     mind::fs::use_scope(Endpoint(SLOT_VFS), ROOT);

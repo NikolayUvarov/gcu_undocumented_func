@@ -3,8 +3,12 @@
 // and bulk transfers through queue heads on the asynchronous schedule, interrupt IN endpoints through rings of
 // transfer descriptors on the periodic schedule, split transactions for full- and low-speed devices behind a
 // high-speed hub, and one isochronous IN stream of a high-speed device through a ring of iTDs (a camera, 158). The bus
-// (devices, hubs, interfaces) follows the xHCI one in main.rs.
+// (devices, hubs, interfaces) follows the xHCI one in main.rs. A full- or low-speed device on a root port is handed to
+// the companion controller by the port's owner bit, where the controller has one (100004-DRV-0067: the Allwinner
+// SoCs' OHCI, ohci.rs, which takes the tail of this controller's DMA region). tests/usb_ehci_host.rs runs this file
+// against a model of the controller.
 use alloc::vec::Vec;
+use crate::classes::barrier;
 use crate::iso_ring::{Descriptors, Ring};
 use crate::xhci::{wait, wait_for};
 use crate::{speed_name, Iface, CLASS_HUB, MAX_INTERFACES, SERVED};
@@ -25,7 +29,7 @@ const DMA_BYTES: usize = mind::usb::EHCI_DMA_BYTES;
 const CHUNK: usize = 16 * 1024; // bulk bytes per descriptor (five pages hold it at any alignment)
 // The isochronous stream (158): up to MAX_FRAMES iTDs, then their buffers, each page aligned; a queue of what they got.
 const ITDS: usize = 0x20000; const ITD: usize = 128; const MAX_FRAMES: usize = 64;
-const ISO_DATA: usize = ITDS + MAX_FRAMES * ITD; const ISO_BYTES: usize = DMA_BYTES - ISO_DATA;
+const ISO_DATA: usize = ITDS + MAX_FRAMES * ITD;
 const ISO_QUEUE: usize = 1 << 20;
 // iTD transaction words: active, the errors (data buffer, babble, transaction), the length from bit 16.
 const ITD_ACTIVE: u32 = 1 << 31; const ITD_ERRORS: u32 = 7 << 28;
@@ -60,7 +64,7 @@ struct Itds<'a> { dma: &'a mut Dma, packets: &'a mut Packets }
 impl Descriptors for Itds<'_> {
     fn active(&self, k: usize) -> bool { (0..8).any(|t| self.dma.read32(ITDS + k * ITD + 4 + t * 4) & ITD_ACTIVE != 0) }
     fn collect(&mut self, k: usize) {
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        barrier();
         let p = &mut *self.packets;
         for n in 0..8 / p.step {
             let word = self.dma.read32(ITDS + k * ITD + 4 + n * p.step * 4);
@@ -113,10 +117,16 @@ impl Packets {
     }
 }
 
+/// A root port after its reset, or before one: a high-speed device enabled, a full- or low-speed one (a companion
+/// controller's), or no device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Root { High, Full, Low, Nothing }
+
+// `companions`, `per_companion`: HCSPARAMS' N_CC and N_PCC (0: no companion, as on Intel chipsets).
 pub struct Ehci {
-    mmio: Mmio, dma: Dma, op: usize, pub ports: usize, high: u32,
+    mmio: Mmio, dma: Dma, op: usize, pub ports: usize, high: u32, pub companions: u8, pub per_companion: u8,
     qhs: u64, tds: [u64; MAX_TDS / 64], head: usize, chain: usize,
-    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, iso: Option<Iso>,
+    interrupts: [Option<Interrupt>; MAX_INTERRUPTS], pub last: u32, iso: Option<Iso>, iso_end: usize,
 }
 
 fn qh_at(i: usize) -> usize { QHS + i * QH }
@@ -125,7 +135,8 @@ fn td_at(i: usize) -> usize { TDS + i * TD }
 impl Ehci {
     pub fn init(mmio: Mmio, mut dma: Dma) -> Result<Self, &'static str> {
         if dma.len() < DMA_BYTES { return Err("DMA REGION TOO SMALL"); }
-        let op = mmio.read8(0) as usize;
+        // CAPLENGTH from the whole first register, as some SoCs' buses take no byte read there.
+        let op = (mmio.read32(0) & 0xFF) as usize;
         let (hcs, hcc) = (mmio.read32(4), mmio.read32(8));
         let (base, end) = (dma.physical(0), dma.physical(DMA_BYTES - 1));
         // Every structure and buffer shares the upper 32 address bits (CTRLDSSEGMENT); a 32-bit controller needs zero.
@@ -136,8 +147,9 @@ impl Ehci {
         mmio.write32(op, 2);
         if !wait(|| mmio.read32(op) & 2 == 0) { return Err("DID NOT RESET"); }
         dma.zero(0, LONG_AREA + LONG_SLOTS * RING * LONG);
-        let mut ehci = Self { mmio, dma, op, ports: (hcs & 0xF) as usize, high: (base >> 32) as u32, qhs: 0, tds: [0; MAX_TDS / 64], head: 0, chain: 0,
-            interrupts: [const { None }; MAX_INTERRUPTS], last: 0, iso: None };
+        let (companions, per_companion) = ((hcs >> 12 & 0xF) as u8, (hcs >> 8 & 0xF) as u8);
+        let mut ehci = Self { mmio, dma, op, ports: (hcs & 0xF) as usize, high: (base >> 32) as u32, companions, per_companion, qhs: 0, tds: [0; MAX_TDS / 64], head: 0, chain: 0,
+            interrupts: [const { None }; MAX_INTERRUPTS], last: 0, iso: None, iso_end: DMA_BYTES };
         // The asynchronous list's head (H, halted, linked to itself) and the periodic chain's head every frame names.
         ehci.head = ehci.qh_alloc().ok_or("NO QUEUE HEAD")?; ehci.chain = ehci.qh_alloc().ok_or("NO QUEUE HEAD")?;
         let (head, chain) = (qh_at(ehci.head), qh_at(ehci.chain));
@@ -152,13 +164,21 @@ impl Ehci {
         ehci.mmio.write32(op, 8 << 16 | 1 << 5 | 1 << 4 | 1); // 1 ms threshold, asynchronous and periodic schedules, run
         let mmio = &ehci.mmio;
         if !wait(|| mmio.read32(op + 4) & 1 << 12 == 0) { return Err("DID NOT RUN"); }
-        mmio.write32(op + 0x40, 1); // CONFIGFLAG: every port to this controller (Intel chipsets have no companions)
+        mmio.write32(op + 0x40, 1); // CONFIGFLAG: every port to this controller, until `hand_over` gives one to a companion
         if hcs & 1 << 4 != 0 { for port in 1..=ehci.ports { let at = ehci.portsc(port); mmio.write32(at, (mmio.read32(at) & !0x2A) | 1 << 12); } }
         mind::time::sleep(20);
         Ok(ehci)
     }
 
     fn physical(&self, offset: usize) -> u32 { self.dma.physical(offset) as u32 }
+    /// The region's last `bytes`, from a page's start, lent to the companion controller (the Allwinner SoCs' OHCI,
+    /// 100004-DRV-0067) before any stream: the isochronous stream keeps what is before them. Their offset.
+    pub fn lend_tail(&mut self, bytes: usize) -> Option<usize> {
+        let at = self.iso_end.checked_sub(bytes)? & !0xFFF;
+        if self.iso.is_some() || at < ISO_DATA + 4 * 4096 { return None; }
+        self.iso_end = at;
+        Some(at)
+    }
     fn write_qh(&mut self, at: usize, link: u32, characteristics: u32, capabilities: u32, token: u32) {
         self.dma.write32(at, link); self.dma.write32(at + 4, characteristics); self.dma.write32(at + 8, capabilities);
         self.dma.write32(at + 12, 0); self.dma.write32(at + 16, T); self.dma.write32(at + 20, T); self.dma.write32(at + 24, token);
@@ -190,23 +210,32 @@ impl Ehci {
         if value & 0x2A != 0 { self.mmio.write32(self.portsc(port), value); }
         value & 2 != 0
     }
-    /// Resets a root port; Some(3) for the high-speed device it then enables (full and low speed need a companion
-    /// controller, which Intel chipsets replace with the rate-matching hub).
-    pub fn enable_port(&mut self, port: usize) -> Option<u8> {
+    /// Resets a root port and says what is on it: a high-speed device it then enables, or a full- or low-speed one,
+    /// which only a companion controller serves (Intel chipsets put a rate-matching hub in its place). A low-speed
+    /// device is known by its line state before any reset (EHCI 1.0, 4.2.2), and is not reset.
+    pub fn enable_port(&mut self, port: usize) -> Root {
         let at = self.portsc(port);
         let value = self.mmio.read32(at);
-        if value & 1 == 0 { return None; }
-        if value & 4 != 0 { return Some(3); }
-        if (value >> 10) & 3 == 1 { mind::println!("[USB] EHCI PORT {}: A LOW-SPEED DEVICE, NO COMPANION CONTROLLER", port); return None; }
+        if value & 1 == 0 { return Root::Nothing; }
+        if value & 4 != 0 { return Root::High; }
+        if (value >> 10) & 3 == 1 { return Root::Low; }
         self.mmio.write32(at, (value & !(0x2A | 4)) | 1 << 8);
         mind::time::sleep(50);
         self.mmio.write32(at, self.mmio.read32(at) & !(0x2A | 4 | 1 << 8));
         let mmio = &self.mmio;
-        if !wait(|| mmio.read32(at) & 1 << 8 == 0) { return None; }
+        if !wait(|| mmio.read32(at) & 1 << 8 == 0) { return Root::Nothing; }
         mind::time::sleep(5);
-        if self.mmio.read32(at) & 4 == 0 { mind::println!("[USB] EHCI PORT {}: A FULL-SPEED DEVICE, NO COMPANION CONTROLLER", port); return None; }
-        Some(3)
+        let value = self.mmio.read32(at);
+        if value & 1 == 0 { Root::Nothing } else if value & 4 == 0 { Root::Full } else { Root::High }
     }
+    /// Gives root port `port` to its companion controller (the owner bit): its device is the companion's until it is
+    /// unplugged, when the port comes back to this controller by itself (EHCI 1.0, 4.2.2).
+    pub fn hand_over(&mut self, port: usize) {
+        let at = self.portsc(port);
+        self.mmio.write32(at, (self.mmio.read32(at) & !(0x2A | 4)) | 1 << 13);
+    }
+    /// Whether a companion controller holds root port `port`.
+    pub fn companion_holds(&self, port: usize) -> bool { self.port_status(port) & 1 << 13 != 0 }
 
     /// A queue head for endpoint `endpoint` of device `address`, linked into its schedule. Full- and low-speed
     /// devices behind a high-speed hub go through its transaction translator `tt` (hub address, port).
@@ -223,7 +252,7 @@ impl Ehci {
         let list = if kind == Kind::Interrupt { self.chain } else { self.head };
         let link = self.dma.read32(qh_at(list));
         self.write_qh(qh_at(qh), link, characteristics, capabilities, 0);
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        barrier();
         let me = self.physical(qh_at(qh)) | TYPE_QH;
         self.dma.write32(qh_at(list), me);
         Some(qh)
@@ -270,7 +299,7 @@ impl Ehci {
         let at = qh_at(qh);
         let toggle = self.dma.read32(at + 24) & TOGGLE; // bulk endpoints keep their data toggle in the queue head
         self.dma.write32(at + 20, T); self.dma.write32(at + 24, toggle);
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        barrier();
         let first = self.physical(td_at(tds[0]));
         self.dma.write32(at + 16, first);
         let mut halted = 0;
@@ -296,7 +325,7 @@ impl Ehci {
         self.dma.write32(at + 12, 0); self.dma.write32(at + 16, T); self.dma.write32(at + 20, T); self.dma.write32(at + 24, 0);
         let list = if periodic { self.chain } else { self.head };
         self.dma.write32(at, self.dma.read32(qh_at(list)));
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        barrier();
         let me = self.physical(at) | TYPE_QH;
         self.dma.write32(qh_at(list), me);
     }
@@ -353,7 +382,7 @@ impl Ehci {
         self.interrupts[slot] = Some(Interrupt { qh, tds, next: 0, length, buffer, stride, queue: alloc::vec![0; QUEUE * stride], lengths: [0; QUEUE], head: 0, count: 0, failed: false, reported: false });
         let at = qh_at(qh);
         self.dma.write32(at + 20, T); self.dma.write32(at + 24, 0);
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        barrier();
         let first = self.physical(td_at(tds[0]));
         self.dma.write32(at + 16, first);
         true
@@ -415,8 +444,9 @@ impl Ehci {
         let (slot, step) = (size * mult, 1usize << (interval.clamp(1, 4) - 1)); // microframes apart: 1, 2, 4 or 8
         let area = (8 / step * slot).next_multiple_of(4096);
         let mut frames = MAX_FRAMES;
-        while frames > 4 && frames * area > ISO_BYTES { frames /= 2; }
-        if frames * area > ISO_BYTES { return Err("PACKETS TOO LARGE"); }
+        let room = self.iso_end - ISO_DATA;
+        while frames > 4 && frames * area > room { frames /= 2; }
+        if frames * area > room { return Err("PACKETS TOO LARGE"); }
         let mut queue = Vec::new();
         if queue.try_reserve_exact(ISO_QUEUE).is_err() { return Err("NO MEMORY FOR ITS QUEUE"); }
         queue.resize(ISO_QUEUE, 0);
@@ -433,7 +463,7 @@ impl Ehci {
                 self.dma.write32(at + 0x40 + page * 4, self.high);
             }
         }
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        barrier();
         for j in 0..1024 { let itd = self.physical(ITDS + j % frames * ITD); self.dma.write32(FRAMES + j * 4, itd); }
         self.iso = Some(Iso { address, endpoint, ring: Ring::new(frames, self.frame()), packets: Packets { step, slot, area, queue, head: 0, len: 0, stats: IsoStats::default() } });
         self.pump_iso();
@@ -498,6 +528,9 @@ pub struct Bus {
 impl Bus {
     pub fn new(hc: Ehci, name: u8) -> Self {
         mind::println!("[USB] EHCI {}: {} PORTS", name, hc.ports);
+        if hc.companions > 0 {
+            mind::println!("[USB] EHCI {}: {} COMPANION CONTROLLERS OF {} PORTS EACH: FULL- AND LOW-SPEED DEVICES ON THE ROOT PORTS GO TO THEM", name, hc.companions, hc.per_companion);
+        }
         for port in 1..=hc.ports { mind::println!("[USB] EHCI {} PORT {} PORTSC {:08X}", name, port, hc.port_status(port)); }
         Self { hc, devices: [None; MAX_DEVICES], generation: 0, addresses: 1, root_tries: [0; 16], root_failed: 0, name, swept: 0, streaming: None, streamed: false }
     }
@@ -531,13 +564,27 @@ impl Bus {
     /// Looks at every root and hub port: new devices are set up, gone ones removed.
     pub fn scan(&mut self) {
         for port in 1..=self.hc.ports.min(15) {
+            // A port the companion holds is its own until the device there is unplugged.
+            if self.hc.companion_holds(port) { self.hc.acknowledge(port); continue; }
             let changed = self.hc.acknowledge(port);
             let connected = self.hc.connected(port);
             let present = (0..MAX_DEVICES).find(|&i| self.devices[i].is_some_and(|d| d.parent.is_none() && d.root as usize == port));
             if changed { self.root_failed &= !(1 << port); self.root_tries[port] = 0; mind::println!("[USB] EHCI {} PORT {}: {} (PORTSC {:08X})", self.name, port, if connected { "CONNECTED" } else { "DISCONNECTED" }, self.hc.port_status(port)); }
             if let Some(index) = present { if !connected || changed { self.remove(index); } else { continue; } }
             if !connected || self.root_failed & 1 << port != 0 { continue; }
-            let set_up = self.hc.enable_port(port).and_then(|speed| self.enumerate(port as u8, 0, speed, None));
+            let root = self.hc.enable_port(port);
+            let speed = match root { Root::Full => "FULL", _ => "LOW" };
+            let set_up = match root {
+                Root::High => self.enumerate(port as u8, 0, 3, None),
+                Root::Full | Root::Low if self.hc.companions > 0 => {
+                    self.hc.hand_over(port);
+                    self.hc.acknowledge(port);
+                    mind::println!("[USB] EHCI {} PORT {}: A {}-SPEED DEVICE, HANDED TO THE COMPANION CONTROLLER (PORTSC {:08X})", self.name, port, speed, self.hc.port_status(port));
+                    continue;
+                }
+                Root::Full | Root::Low => { mind::println!("[USB] EHCI {} PORT {}: A {}-SPEED DEVICE, NO COMPANION CONTROLLER", self.name, port, speed); None }
+                Root::Nothing => None,
+            };
             self.hc.acknowledge(port);
             if set_up.is_none() {
                 self.root_tries[port] += 1;

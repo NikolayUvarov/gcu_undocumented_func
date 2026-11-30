@@ -6,6 +6,8 @@ The kernel track numbers its own tasks (`NNN-KRN-MMMM`), so requests from other 
 
 The request on `bcm_wifi`'s DMA region and interrupt became [550-KRN-0091](550-KRN-0091-bcm-wifi-dma-and-its-interrupt.md) (2026-10-12). NRL's request for its host checks in CI became [900-KRN-0174](900-KRN-0174-nrl-checks-in-ci.md) (2026-10-28).
 
+STO's `block.wit` 2.2, what a flush is on a drive (for 307-STO-0055), became [307-KRN-0311](307-KRN-0311-block-wit-2-2-what-a-flush-is-on-a-drive.md) (2026-11-30), made by STO at its offer.
+
 APP's reading client of the updater lent to a program (for 100003-APP-0151) became [100003-KRN-0291](100003-KRN-0291-a-reading-client-of-the-updater-for-programs.md) (2026-11-28).
 
 NET's station endpoint with the badge right (for 550-NET-0058) became [550-KRN-0213](../issues-done/550-KRN-0213-the-stations-endpoint-may-badge-its-reading-client.done) (2026-11-05).
@@ -77,4 +79,3 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 2. **When 264 or a native inference runtime starts:**
    - `PT_TLS`, and threads in one address space with a wait on a memory word (262-KRN-0163 kept them "possible later, for a POSIX layer");
    - an application starting the helper programs its own package names.
-

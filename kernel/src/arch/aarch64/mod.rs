@@ -19,4 +19,6 @@ pub mod report;
 pub mod port;
 pub mod serial;
 mod sunxi_wdt;
+#[path = "../../../../common/usb_halt.rs"]
+mod usb_halt;
 pub mod watchdog;

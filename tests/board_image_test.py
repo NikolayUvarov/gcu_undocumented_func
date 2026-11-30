@@ -230,6 +230,9 @@ class Catalog(unittest.TestCase):
                 self.assertEqual((e["card"]["firmware-offset"], e["card"]["boot-start"]), (8192, 8192))
         self.assertTrue(board_image.entry("orangepi-zero-plus2")["emmc"]["present"])
         self.assertFalse(board_image.entry("orangepi-zero3")["emmc"]["present"])
+        # The H5's Wi-Fi's WL_REG_ON (its tree's wifi_pwrseq), held high by U-Boot; the Zero 3 has no such pin (100004-MOB-0017).
+        self.assertEqual(board_image.entry("orangepi-zero-plus2")["firmware"]["preboot-high"], ["PA9"])
+        self.assertNotIn("preboot-high", board_image.entry("orangepi-zero3")["firmware"])
 
     def test_refused_entries(self):
         with self.assertRaisesRegex(ValueError, "only firmware on the card is made yet"):
@@ -244,6 +247,9 @@ class Catalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sources tf-b are not in"):
             board_image.entry("orangepi-zero3", self.variant('sources = ["u-boot", "tf-a"]\nu-boot-defconfig = "orangepi_zero3',
                                                              'sources = ["u-boot", "tf-b"]\nu-boot-defconfig = "orangepi_zero3'))
+        for wrong in ('["PA9; reset"]', '["pa9"]', '"PA9"', '[9]'):
+            with self.subTest(preboot_high=wrong), self.assertRaisesRegex(ValueError, "preboot-high is not a list of Allwinner pins"):
+                board_image.entry("orangepi-zero-plus2", self.variant('preboot-high = ["PA9"]', f"preboot-high = {wrong}"))
 
     def test_third_party_names_each_source_as_pinned(self):
         with board_image.CATALOG.open("rb") as f:
@@ -269,11 +275,13 @@ class Catalog(unittest.TestCase):
         for name in BOARDS:
             e = board_image.entry(name)
             shown = subprocess.run(["bash", "-c", 'eval "$(python3 scripts/board_image.py --board "$1" --shell)" && '
-                                    'echo "$PLAT|$DEFCONFIG|$FILE|$KNOWN|$UBOOT_TAG|$UBOOT_COMMIT|$TFA_TAG|$TFA_COMMIT|${UBOOT_URLS[1]}|${TFA_URLS[0]}"', "-", name],
+                                    'echo "$PLAT|$DEFCONFIG|$FILE|$KNOWN|$UBOOT_TAG|$UBOOT_COMMIT|$TFA_TAG|$TFA_COMMIT|${UBOOT_URLS[1]}|${TFA_URLS[0]}'
+                                    '|$POWER_LED|$STATUS_LED|$PREBOOT_HIGH"', "-", name],
                                    cwd=ROOT, capture_output=True, text=True)
-            u, t = e["source"]["u-boot"], e["source"]["tf-a"]
-            self.assertEqual(shown.stdout.strip().split("|"), [e["firmware"]["tf-a-platform"], e["firmware"]["u-boot-defconfig"], e["firmware"]["file"],
-                                                              e["firmware"]["sha256"], u["tag"], u["commit"], t["tag"], t["commit"], u["urls"][1], t["urls"][0]])
+            u, t, fw = e["source"]["u-boot"], e["source"]["tf-a"], e["firmware"]
+            self.assertEqual(shown.stdout.strip().split("|"), [fw["tf-a-platform"], fw["u-boot-defconfig"], fw["file"], fw["sha256"], u["tag"], u["commit"],
+                                                              t["tag"], t["commit"], u["urls"][1], t["urls"][0], fw["power-led"], fw["status-led"],
+                                                              " ".join(fw.get("preboot-high", []))])
 
 
 if __name__ == "__main__":

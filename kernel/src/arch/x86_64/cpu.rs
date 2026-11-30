@@ -390,6 +390,7 @@ pub unsafe fn write_back(start: usize, len: usize) {
     while line < start + len { asm!("clflush [{}]", in(reg) line); line += 64; }
     asm!("mfence");
 }
+pub unsafe fn write_back_and_drop(start: usize, len: usize) { write_back(start, len) } // CLFLUSH drops the lines too
 /// Sleeps until an interrupt with interrupts enabled only meanwhile.
 pub unsafe fn wait_for_interrupt() { asm!("sti", "hlt", "cli"); }
 pub unsafe fn disable_interrupts() { asm!("cli"); }

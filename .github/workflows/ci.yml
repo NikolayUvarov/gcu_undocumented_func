@@ -186,8 +186,8 @@ jobs:
           - group: boot and fault containment
             smoke: true
           - group: programs, shell and four CPUs
-            # devicetree: virt without ACPI (210-KRN-0029); efivar: UEFI variables through AAVMF (351-KRN-0028)
-            suites: normal,shell,bench,smp,busy,usb,devicetree,efivar,nnd
+            # devicetree: virt without ACPI (210-KRN-0029); efivar: UEFI variables through AAVMF (351-KRN-0028); ehci: usb_host's EHCI on aarch64 (100004-DRV-0067)
+            suites: normal,shell,bench,smp,busy,usb,ehci,devicetree,efivar,nnd
           - group: tools
             # the tools as virt shows them (000-APP-0137, 000-KRN-0240)
             suites: tools

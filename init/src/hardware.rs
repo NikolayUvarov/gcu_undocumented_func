@@ -49,11 +49,11 @@ fn write(files: Endpoint, dir: u32, name: &str, data: &[u8]) -> bool {
 }
 
 // The kernel's memory object of `kind`, mapped, with its slot (dropped by `done` once the mapping is gone).
-fn object(kind: usize, a: usize) -> Option<(usize, Mapping)> {
+pub fn object(kind: usize, a: usize) -> Option<(usize, Mapping)> {
     let slot = platform::cap(kind, a, 0).ok()?;
     match Mapping::new(slot) { Ok(map) => Some((slot, map)), Err(_) => { let _ = mind::ipc::drop_cap(slot); None } }
 }
-fn done((slot, map): (usize, Mapping)) { drop(map); let _ = mind::ipc::drop_cap(slot); }
+pub fn done((slot, map): (usize, Mapping)) { drop(map); let _ = mind::ipc::drop_cap(slot); }
 
 /// Writes the report and the ACPI tables through `vfs_server`'s keeper (a client with the user's badge, for log:).
 pub fn report(keeper: usize) {
@@ -190,10 +190,27 @@ pub struct Nodes {
     /// The first Allwinner SD/MMC controller, mmc0, the SD slot, with its compatible string (100004-KRN-0299). Only the
     /// first: on the H5 the second `-h5-mmc` is the Wi-Fi's SDIO.
     pub mmc: Option<(usize, &'static str)>,
+    /// The H5's second `-h5-mmc`, mmc1, the Wi-Fi module's SDIO (100004-KRN-0306): its child, `brcm,bcm4329-fmac`, is on
+    /// no bus the CPU reaches, so the table does not list it; the second node is the rule MOB's 100004-MOB-0015 gives.
+    pub sdio: Option<usize>,
+    /// The Zero 3's EMAC (`allwinner,sun50i-h616-emac0`) and the H616 nodes its clocks, pins and clock register are in
+    /// (100004-KRN-0305).
+    pub emac: Option<usize>,
+    pub ccu: Option<usize>,
+    pub pins: Option<usize>,
+    pub syscon: Option<usize>,
+    /// The boards' EHCI nodes, in table order, and whether every node sharing each one's page is the same USB block's,
+    /// so it may be lent whole (100004-KRN-0302, 0303).
+    pub ehci: [Option<(usize, bool)>; 2],
 }
+
+// The Allwinner EHCIs usb_host drives, by the first compatible string, the SoC's own (100004-KRN-0302).
+const SUNXI_EHCI: [&[u8]; 3] = [b"allwinner,sun8i-h3-ehci", b"allwinner,sun50i-h616-ehci", b"allwinner,sun50i-a64-ehci"];
 
 // The SD/MMC controllers sunxi_mmc drives, by the compatible string it is told (100004-MOB-0005).
 const SUNXI_MMC: [&str; 3] = ["allwinner,sun50i-h616-mmc", "allwinner,sun50i-h5-mmc", "allwinner,sun50i-a64-mmc"];
+// The controller bcm_fmac drives, the H5's, once sunxi_mmc has the first of its kind (100004-KRN-0306).
+pub const SDIO_WIFI: &[u8] = b"allwinner,sun50i-h5-mmc";
 
 /// Reads the kernel's table and names what was found on the boot log.
 pub fn platform_nodes() -> Nodes {
@@ -212,14 +229,27 @@ pub fn platform_nodes() -> Nodes {
             b"allwinner,sun50i-h616-mmc" | b"allwinner,sun50i-h5-mmc" | b"allwinner,sun50i-a64-mmc" if found.mmc.is_none() => {
                 found.mmc = SUNXI_MMC.iter().find(|name| name.as_bytes() == node.compatible()).map(|&name| (index, name));
             }
+            SDIO_WIFI => first(&mut found.sdio),
+            b"allwinner,sun50i-h616-emac0" => first(&mut found.emac),
+            crate::emac_setup::H616_CCU => first(&mut found.ccu),
+            crate::emac_setup::H616_PINS => first(&mut found.pins),
+            crate::emac_setup::H616_SYSCON => first(&mut found.syscon),
             name if node.flags & NODE_CONSOLE != 0 => { let _ = core::fmt::Write::write_str(&mut other_console, core::str::from_utf8(name).unwrap_or("?")); }
+            name if SUNXI_EHCI.contains(&name) => { if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((index, false)); } }
             _ => {}
         }
     }
+    // Whether each EHCI's page holds only its own USB block's registers (its OHCI's, the PHY's pmuN): then it is asked for whole.
+    let records = || mind::nodes::read(table.1.as_slice()).map(|(_, records)| records);
+    for (index, whole) in found.ehci.iter_mut().flatten() {
+        let Some(page) = records().and_then(|mut all| all.nth(*index)).map(|n| n.regs[0][0] & !0xFFF) else { continue };
+        *whole = records().is_some_and(|all| all.enumerate().filter(|(i, n)| i != index && n.regs[..n.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < page + 0x1000 && base + size > page))
+            .all(|(_, n)| mind::nodes::usb_block(n.compatible())));
+    }
     done(table);
     let at = |n: Option<usize>| n.map_or(-1, |i| i as i64);
-    mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
-        at(found.console), at(found.rtc), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)));
+    mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI {} {}, SDIO {}, EMAC {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
+        at(found.console), at(found.rtc), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), at(found.ehci[0].map(|e| e.0)), at(found.ehci[1].map(|e| e.0)), at(found.sdio), at(found.emac));
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
 }

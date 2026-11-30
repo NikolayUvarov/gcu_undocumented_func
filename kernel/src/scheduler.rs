@@ -188,6 +188,8 @@ struct Scheduler {
     revocation: [Option<Revocation>; cpu::MAX], // each CPU's revocation to go on with once it lets go of the lock
     devices: Vec<pci::Device>, // PCI enumeration: discovery is a kernel mechanism, the choice of drivers is init's
     dma: Vec<Region>, // DMA regions handed out to init; they outlive driver restarts
+    lent_whole: Vec<u64>, // pages lent with their sharers' registers, each once (100004-KRN-0303)
+    lent: Vec<(u64, u64)>, // every node range lent to a driver, which NODE_UPDATE leaves alone (100004-KRN-0305)
     reserve: usize, // frame pool bytes application-band tasks may not take (MEMORY_RESERVE, issue 169)
     composited: usize, // screen the compositor already holds a capability for
     next_node: u64, // capability identities are never reused
@@ -221,10 +223,18 @@ static FAST_CALLS: [AtomicU64; cpu::MAX] = [const { AtomicU64::new(0) }; cpu::MA
 unsafe fn unlocked_syscall(cpu: usize, sp: usize) -> Option<usize> {
     let mailbox = MAILBOX[cpu].load(Ordering::Acquire) as *mut SyscallMailbox;
     if mailbox.is_null() { return None; }
-    let value = clock_syscall(core::ptr::read_volatile(core::ptr::addr_of!((*mailbox).syscall_num)), mailbox)?;
+    let number = core::ptr::read_volatile(core::ptr::addr_of!((*mailbox).syscall_num));
+    let value = if number == SYSCALL_RANDOM { random_syscall(mailbox) } else { clock_syscall(number, mailbox)? };
     core::ptr::write_volatile(core::ptr::addr_of_mut!((*mailbox).result), value);
     FAST_CALLS[cpu].fetch_add(1, Ordering::Relaxed);
     Some(sp)
+}
+
+// RANDOM (100000-KRN-0279): 32 bytes of the generator in msg[0..4], or ERR_NOT_FOUND without a seed; its lock is its own.
+unsafe fn random_syscall(mailbox: *mut SyscallMailbox) -> usize {
+    let Some(words) = crate::random::words() else { return ERR_NOT_FOUND };
+    for (i, word) in words.into_iter().enumerate() { core::ptr::write_volatile(core::ptr::addr_of_mut!((*mailbox).msg[i]), word); }
+    32
 }
 
 // RDTSC, UPTIME and CLOCK: the result, with CLOCK's resolution and TSC rate written into the mailbox; None for others.
@@ -262,7 +272,8 @@ fn copy_out(space: &paging::Space, address: usize, bytes: &[u8]) -> bool {
 pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot: *info, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, states_second: 0 }); }
+    let mut boot = *info; (boot.random_source, boot.random_seed) = (0, [0; 32]); // the generator holds it (100000-KRN-0279)
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, states_second: 0 }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -903,11 +914,13 @@ impl Scheduler {
             PLATFORM_IRQ if platform::irq(a) => Ok(Capability::Interrupt(a as u8)),
             // A platform node's register range, by its pages (100000-KRN-0171): never pages another node's registers share
             // (the A64's four UARTs share one), nor RAM, nor the registers the kernel drives itself.
-            PLATFORM_MMIO => {
+            PLATFORM_MMIO | PLATFORM_MMIO_WITH_SHARERS => {
                 let nodes = crate::platform_nodes::table();
                 let (base, bytes) = nodes.pages(a, b).ok_or(ERR_NOT_FOUND)?;
                 let end = base + bytes;
-                if let Some(other) = nodes.sharer(a, b) {
+                let whole = kind == PLATFORM_MMIO_WITH_SHARERS && nodes.sharer(a, b).is_some();
+                if whole && self.lent_whole.contains(&base) { return Err(ERR_BUSY); }
+                if let Some(other) = nodes.sharer(a, b).filter(|_| !whole) {
                     let name = |i: usize| nodes.get(i).map_or(&[][..], |n| n.compatible());
                     let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) NOT LENT: ITS PAGES AT {:#X} HOLD NODE {}'S REGISTERS ({})\n",
                         a, core::str::from_utf8(name(a)).unwrap_or("?"), base, other, core::str::from_utf8(name(other)).unwrap_or("?")));
@@ -924,7 +937,19 @@ impl Scheduler {
                 let console = platform::console() as u64;
                 if console >= base && console < end && self.console.is_some() { return Err(ERR_BUSY); } // its channel stands
                 if console >= base && console < end { MIRROR_LOGS.store(false, Ordering::Relaxed); } // its driver shows the logs now
+                if whole {
+                    self.lent_whole.push(base);
+                    let name = |i: usize| core::str::from_utf8(nodes.get(i).map_or(&[][..], |n| n.compatible())).unwrap_or("?");
+                    for other in nodes.sharers(a, b) { let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) LENT WITH ITS PAGES AT {:#X}, NODE {}'S REGISTERS ({}) IN THEM\n", a, name(a), base, other, name(other))); }
+                }
+                if !self.lent.contains(&(base, end)) { self.lent.push((base, end)); }
                 Ok(Capability::Mmio(base as usize, bytes as usize))
+            }
+            PLATFORM_DEVICE_TREE => {
+                let at = self.boot.device_tree;
+                let word = |o: u64| unsafe { u32::from_be(core::ptr::read_unaligned((at + o) as *const u32)) };
+                if at == 0 || at + 8 > crate::mmu::IDENTITY_END || word(0) != 0xd00d_feed || word(4) > 1 << 24 { return Err(ERR_NOT_FOUND); }
+                Self::copy_out(unsafe { core::slice::from_raw_parts(at as *const u8, word(4) as usize) })
             }
             PLATFORM_NODES => Self::copy_out(crate::platform_nodes::table().as_bytes()),
             PLATFORM_NODE_IRQ => {
@@ -1014,6 +1039,8 @@ impl Scheduler {
                 let bytes = a.checked_next_multiple_of(4096).filter(|&n| n > 0).ok_or(ERR_INVALID)?;
                 if self.dma.iter().map(Region::len).sum::<usize>() + bytes > DMA_LIMIT { return Err(ERR_NO_MEMORY); }
                 let region = Region::new(bytes, 64 * 1024).map_err(|_| ERR_NO_MEMORY)?;
+                // Where DMA is not coherent, the zeroes leave the kernel's cached alias before a device writes (100004-KRN-0304).
+                if !platform::dma_coherent() { unsafe { cpu::write_back_and_drop(region.ptr() as usize, region.len()); } }
                 let cap = Capability::Dma(region.ptr() as usize, region.len()); self.dma.push(region); Ok(cap)
             }
             // In escrow the holder only passes the privilege on to a service it spawns (issue 170).
@@ -1047,7 +1074,7 @@ impl Scheduler {
         let text = if flags & SPAWN_TEXT != 0 { Some(alloc::boxed::Box::try_new_in(Text::new(), Frames).map_err(|_| "OUT OF MEMORY: TEXT")?) } else { None };
         let screen = if has_screen { Some(Region::task(screen_bytes, 4096)?) } else { None };
         // A task learns how many CPUs were online at its start, as a program with workers needs (262-KRN-0178), and no CPU's address.
-        let mut info = self.boot; info.cpu_features = cpu::features(); info.fb_ptr = if has_screen { paging::USER_SCREEN as *mut u32 } else { core::ptr::null_mut() }; info.heap_ptr = core::ptr::null_mut(); info.heap_len = 0; info.programs = self.boot.programs.map(|image| ProgramImage { data: core::ptr::null(), len: image.len }); info.extra_programs = self.boot.extra_programs.map(|image| ProgramImage { data: core::ptr::null(), len: image.len }); info.ap_trampoline = 0; info.cpu_count = (0..cpu::COUNT.load(Ordering::Acquire)).filter(|&i| cpu::ONLINE[i].load(Ordering::Acquire)).count(); info.apic_ids = [0; 8]; info.abi_version = if cfg!(feature = "abi-test") { ABI_VERSION + 1 } else { ABI_VERSION }; info.efi_runtime = 0; info.device_tree = 0; info.live_volume = 0; info.live_volume_len = 0; // which images exist, not where; no CPU or firmware addresses
+        let mut info = self.boot; info.cpu_features = cpu::features() | if crate::random::seeded() { FEATURE_SEEDED } else { 0 }; info.fb_ptr = if has_screen { paging::USER_SCREEN as *mut u32 } else { core::ptr::null_mut() }; info.heap_ptr = core::ptr::null_mut(); info.heap_len = 0; info.programs = self.boot.programs.map(|image| ProgramImage { data: core::ptr::null(), len: image.len }); info.extra_programs = self.boot.extra_programs.map(|image| ProgramImage { data: core::ptr::null(), len: image.len }); info.ap_trampoline = 0; info.cpu_count = (0..cpu::COUNT.load(Ordering::Acquire)).filter(|&i| cpu::ONLINE[i].load(Ordering::Acquire)).count(); info.apic_ids = [0; 8]; info.abi_version = if cfg!(feature = "abi-test") { ABI_VERSION + 1 } else { ABI_VERSION }; info.efi_runtime = 0; info.device_tree = 0; info.live_volume = 0; info.live_volume_len = 0; // which images exist, not where; no CPU or firmware addresses
         // Whether the watchdog restarted the last run, a freeze's evidence for init's safe start (ABI 34, 000-KRN-0217).
         if crate::watchdog::restarted() { info.boot_flags |= BOOT_WATCHDOG_RESTARTED; }
         // Whether the last run of this slot ended in a fault the kernel recorded, the same evidence (ABI 35, 801-KRN-0261).
@@ -1565,6 +1592,24 @@ impl Scheduler {
         }
     }
 
+    // NODE_UPDATE (100004-KRN-0305): register `offset` of node `node`'s first range, its `mask` bits set to `value`'s, for
+    // init's clocks, resets and pins; refused in a range lent to a driver, over RAM and over the kernel's own registers.
+    fn node_update(&self, node: usize, offset: usize, mask: u32, value: u32) -> Result<usize, usize> {
+        let nodes = crate::platform_nodes::table();
+        let record = nodes.get(node).filter(|n| n.reg_count > 0).ok_or(ERR_NOT_FOUND)?;
+        let [base, size] = record.regs[0];
+        let at = base + offset as u64;
+        if offset % 4 != 0 || offset as u64 + 4 > size { return Err(ERR_INVALID); }
+        let ram = (0..self.boot.memory_map_len).map(|i| unsafe { *self.boot.memory_map.add(i) }).any(|r| crate::nodes::holds_ram(r.kind) && r.start <= at && at < r.start + r.pages * 4096);
+        if ram || at + 4 > crate::mmu::IDENTITY_END || platform::kernel_owns(at, at + 4) || self.lent.iter().any(|&(s, e)| s <= at && at < e) { return Err(ERR_RIGHTS); }
+        let old = unsafe { core::ptr::read_volatile(at as *const u32) };
+        unsafe { core::ptr::write_volatile(at as *mut u32, old & !mask | value & mask); }
+        let now = unsafe { core::ptr::read_volatile(at as *const u32) };
+        let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) REGISTER +{:#X}: {:#010X} -> {:#010X}\n",
+            node, core::str::from_utf8(record.compatible()).unwrap_or("?"), offset, old, now));
+        Ok(now as usize)
+    }
+
     unsafe fn syscall(&mut self, slot: usize, sp: usize, cpu: usize) -> usize {
         let ptr = self.mailbox(slot); let request = core::ptr::read_volatile(ptr);
         self.settle_kernel(slot);
@@ -1574,6 +1619,7 @@ impl Scheduler {
         #[cfg(all(feature = "protection-test", target_arch = "x86_64"))] if request.syscall_num == SYSCALL_LOG { crate::arch::report::probe::run(); }
         let result: Result<usize, usize> = match request.syscall_num {
             SYSCALL_RDTSC | SYSCALL_UPTIME | SYSCALL_CLOCK => Ok(clock_syscall(request.syscall_num, ptr).unwrap()),
+            SYSCALL_RANDOM => Ok(random_syscall(ptr)),
             // The legacy byte of the next event that has one (events without a byte are skipped).
             // A pointer event's byte is its horizontal steps, never a key's (211-KRN-0150).
             SYSCALL_READ_KEY => Ok(loop { match task.input.pop() { None => break 0, Some(event) if event_byte(event) != 0 && event_key(event) != KEY_POINTER => break event_byte(event) as usize, Some(_) => {} } }),
@@ -1753,6 +1799,7 @@ impl Scheduler {
                     }
                 }
             }
+            SYSCALL_NODE_UPDATE => if !self.holds(slot, Capability::Platform) { Err(ERR_RIGHTS) } else { self.node_update(request.arg1, request.arg2, request.msg[0] as u32, request.msg[1] as u32) },
             SYSCALL_BOOT_CONFIRM => if self.holds(slot, Capability::Platform) { Ok(crate::trial::confirm() as usize) } else { Err(ERR_RIGHTS) },
             SYSCALL_FIRMWARE_VARIABLE => if !matches!(self.cap(slot, request.arg1), Some(Capability::Firmware)) { Err(ERR_RIGHTS) } else { self.firmware_variable(slot, ptr, &request) },
             SYSCALL_MEMORY_RESERVE => {
@@ -1846,7 +1893,7 @@ impl Scheduler {
                 let (physical, size, writable, caching) = match cap {
                     Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 =>
                         (physical, size, rights & CAP_WRITE != 0, if screen(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Memory }),
-                    Some(Capability::Dma(physical, size)) => (physical, size, true, paging::Caching::Memory),
+                    Some(Capability::Dma(physical, size)) => (physical, size, true, if platform::dma_coherent() { paging::Caching::Memory } else { paging::Caching::Uncached }),
                     Some(Capability::Mmio(physical, size)) => (physical, size, true, if self.in_screens_bar(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Device }),
                     _ => (0, 0, false, paging::Caching::Memory),
                 };
