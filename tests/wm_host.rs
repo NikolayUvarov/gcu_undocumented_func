@@ -958,6 +958,28 @@ fn the_speed_sets_how_often_and_how_far_the_pattern_moves() {
     assert_eq!(Backdrop::new(fast, (64, 32), read_nothing).0.interval(), 166);
 }
 
+#[test]
+fn frame_ms_sets_the_time_between_the_patterns_frames_and_not_its_pace() {
+    // MOB's ask for the H5, whose one buffer is scanned out while it is written: fewer frames of a moving background.
+    let read_nothing = &mut |_: &str| None;
+    let (c, problems) = Config::parse("frame-ms = 5000\n");
+    assert!(problems.is_empty() && c.frame_ms == Some(5000), "{:?}", problems);
+    assert_eq!(Config::parse(&c.format()).0, c, "written and read back");
+    assert!(Config::default().format().contains("frame-ms = auto\n"));
+    assert_eq!(Config::parse("frame-ms = auto").0.frame_ms, None);
+    for wrong in ["frame-ms = 10", "frame-ms = 60001", "frame-ms = fast"] {
+        assert!(Config::parse(wrong).1.iter().any(|p| p.contains("frame-ms is auto or 50 to 60000")), "{wrong}");
+    }
+    // The time between frames is the one set, whatever the speed; the pattern moves as far in a second as before.
+    let mut set = c.clone();
+    set.speed = 20;
+    let (mut b, _) = Backdrop::new(set, (64, 32), read_nothing);
+    assert_eq!(b.interval(), 5000);
+    b.advance(1000);
+    assert_eq!(b.phase, 320, "speed 20's pace kept");
+    assert_eq!(Backdrop::new(Config::default(), (64, 32), read_nothing).0.interval(), 500, "auto: 500 / speed");
+}
+
 // A BMP of `w` × `h` 24-bit pixels, rows from the bottom (`down` false) or from the top.
 fn bmp(w: usize, h: usize, down: bool, pixel: impl Fn(usize, usize) -> u32) -> Vec<u8> {
     let stride = (w * 3 + 3) & !3;
@@ -1730,6 +1752,19 @@ fn every_page_and_row_of_settings_reacts() {
     assert_eq!(s.message.as_deref(), Some("Speed is at its lowest already: 1"));
     assert!(matches!(s.key(key(KEY_RIGHT), &config), Outcome::Changed(_)));
     assert!(s.message.is_none());
+    // The Frames row (frame-ms): auto first, ← stops there, → steps to 100 ms and on to a minute.
+    let mut s = Settings::new(&config, (160, 50));
+    s.key(key(KEY_ENTER), &config);
+    for _ in 0..ROWS.len() - 1 { s.key(key(KEY_DOWN), &config); }
+    assert_eq!(ROWS[s.row], "Frames");
+    assert!(screen(&s).contains("Frames      < auto: every 500 ms >  fewer frames, less tearing"), "{}", screen(&s));
+    assert_eq!(s.key(key(KEY_LEFT), &config), Outcome::Stay);
+    assert_eq!(s.message.as_deref(), Some("Frames is at its lowest already: auto: every 500 ms"));
+    match s.key(key(KEY_RIGHT), &config) { Outcome::Changed(c) => assert_eq!(c.frame_ms, Some(100)), other => panic!("{:?}", other) }
+    let mut minute = config.clone();
+    minute.frame_ms = Some(60_000);
+    assert_eq!(s.key(key(KEY_RIGHT), &minute), Outcome::Stay, "a minute is the most");
+    assert_eq!(s.message.as_deref(), Some("Frames is at its highest already: every 60 s"));
     // The zone row (000-APP-0099): ← → set it at once through the shell, 30 minutes a step, around its ends.
     for shell in [false, true] {
         let mut s = Settings::new(&config, (160, 50));
