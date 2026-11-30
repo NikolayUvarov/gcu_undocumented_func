@@ -268,7 +268,21 @@ These are `KRN`'s to make: `init`, the kernel, `common/`, the compositor and `di
 
 **Each check fails without its code.** 44 changes of `de2.rs` and `flip.rs` were tried one at a time: a check or a write removed, a value or an order changed. Each was built and the test run, and all 44 were caught.
 
-**Built and tested here** (LEG9): see the landing request and the branch's last commit for the runs.
+**Built and tested here** (LEG9, 2026-12-01, on 5b0819b9a: `main` e411f0ea2 with DRV-0122's branch and this one; `MIND_SSHD` an unpacked OpenSSH):
+- **The builds:** `sunxi_display` builds for aarch64 and x86-64 with no warnings, and `./02_build.sh` succeeded.
+- **`scripts/host_tests.sh`, all of it:** passed, 307 suites with both `sunxi_display` tests, on 1648038fe. The one change after it (`pause`'s arithmetic) was run again in the flip test and in the 44 changes.
+- **`scripts/ci_local.sh`, five groups, all passed:**
+
+  | Group | Time |
+  |---|---|
+  | build (x86) | 2 s |
+  | build (x86 test programs) | 165 s |
+  | x86: the window manager | 751 s |
+  | build (aarch64) | 232 s |
+  | aarch64: programs, shell and four CPUs | 564 s |
+
+- **Off the disk:** neither `usb_root/` nor `aarch64_root/` holds `sunxi_display.elf`.
+- **No suite starts the driver:** `init` does not yet, which is `KRN`'s part.
 
 **The board:** not touched. Nothing was read from it in phase 1.
 
