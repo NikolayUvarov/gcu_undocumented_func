@@ -100,6 +100,7 @@ fn explain(stage: Stage, error: Error, nvram: &[u8]) {
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
+    mind::about!("bcm_fmac — driver of a Broadcom FullMAC Wi-Fi chip on an Allwinner SD/MMC controller's SDIO slot (the Orange Pi\nZero Plus2's BCM43430A1), its firmware from data/firmware/brcm/.\nUsage: started by init with the controller's compatible string.");
     let args = mind::process::args_str();
     let compatible = args.split_whitespace().find(|word| word.contains(',')).unwrap_or("");
     if compatible.is_empty() || host::controller(compatible) != Some(host::Controller::Sd) {
