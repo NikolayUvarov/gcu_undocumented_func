@@ -12,7 +12,7 @@
 - **Why a mount costs that.** It scans the whole medium (310 is the way past that), and:
   - **The calls.** The scan reads a record's 33 sectors at a time, and the medium reads ahead the driver's 128. A read that runs past what is held starts a new read at its own first sector, so each 128 sectors read again the last 29: one call to the driver per 99 sectors, not per 128. A 128 MiB medium: about 2650 calls, not 2048.
   - **The blank check.** Every sector outside a record is checked byte by byte (`iter().any`), which stops at the first non-zero byte and so is not done in words. Measured on the host (x86, built without SIMD as the platform's targets are), 128 MiB takes 72 ms that way and 41 ms as a fold.
-  - **The records' checks.** Each block's record is opened (ChaCha20-Poly1305), then its bytes hashed against its CID (`libmind`'s SHA-256, in software). On the host, for 32 MiB: 86 ms to open and 190 ms to hash. The hash is about half the CPU a mount of a medium holding a release spends.
+  - **The records' checks.** Each block's record is opened (ChaCha20-Poly1305), then its bytes hashed against its CID (`libmind`'s SHA-256, in software). On the host, for 32 MiB: 86 ms to open and 190 ms to hash.
 - **Nothing in the log says what a mount cost.** KRN had to infer it from `ps`.
 
 ## Plan
@@ -22,7 +22,7 @@
 3. **Only a read in sequence reads ahead.** A read where the sectors held end, or with none held, reads ahead; any other takes only its own sectors. On aarch64 (below), the mount after a kept release made 482 reads after its pass, out of sequence, each taking 128 sectors: those of the nodes it reads to size the trees its names retain, by their count.
 4. **Blank sectors checked by words.** A sector's eight-byte words are or-ed together, with no early exit: in a pass, in the blank check before a format and in a scrub step.
 5. **Measured** on aarch64 and x86 under TCG, in the case KRN saw: the trial boot's mount in "an update from the previous release". Before and after 2 to 4.
-6. **Not in this task:** hashing a block against its CID at its first read, not at the mount. It would halve a mount's CPU on a medium full of blocks, but a put that finds the block indexed, and a publication's completeness, trust the index without reading. Each would need to check an entry not yet checked, which changes what a mount's `CORRUPT` counts. That is a decision for 310, with this task's numbers.
+6. **Not in this task:** hashing a block against its CID at its first read, not at the mount. A build without the mount's hash (an experiment, not kept) mounted KRN's case in 8.6 and 7.8 s on x86 against about 9.4 s with it. But a put that finds the block indexed, and a publication's completeness, trust the index without reading. Each would need to check an entry not yet checked, which changes what a mount's `CORRUPT` counts. That is a decision for 310, with this task's numbers.
 
 ## Acceptance criteria
 
