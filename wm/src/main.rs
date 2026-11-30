@@ -820,6 +820,20 @@ fn main(info: &'static BootInfo) {
                     manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
                     last_sync = 0;
                 }
+                Action::HubWindow => {
+                    // The shell starts it in its window, which lends improve the network that wm does not hold.
+                    let said = wm::waiting::said(&manager.wm.hub);
+                    let text = if !holds(SLOT_SHELL) { said } else {
+                        match mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::hub_window(Endpoint(SLOT_SHELL))) {
+                            Ok(Ok(())) => String::from("MIND Hub's window: started in the shell's window"),
+                            Ok(Err(mind::idl::shell::Error::Busy)) => format!("The shell's window runs a program: {said}"),
+                            Ok(Err(error)) => format!("MIND Hub's window not started ({error:?}): {said}"),
+                            Err(_) => format!("The shell does not answer: {said}"),
+                        }
+                    };
+                    mind::println!("[WM] HUB WINDOW: {}", text);
+                    manager.wm.notice = Some(text);
+                }
                 Action::Detach => {
                     let _ = api::detach(BROKER);
                     mind::println!("[WM] DETACHED: {} WINDOWS KEPT", manager.lives.len());

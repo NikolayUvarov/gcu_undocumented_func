@@ -2395,11 +2395,11 @@ fn the_hubs_mark_left_of_the_battery() {
     assert_eq!(right, " fm  HUB 2  ▮ 87% ", "the title, the mark, the battery");
     assert!(wm.top_bar().0.iter().all(|&(at, width, _)| at + width <= 142), "the items leave them room");
     assert!(wm.status().ends_with("BATTERY=▮ 87% HUB=2"), "{}", wm.status());
-    // A click on it says what waits on the status line, and where it is answered (100003-APP-0163); on the battery it
-    // still shows the minutes.
-    wm.pointer(148, 0, 1, 0);
+    // A click on it asks for MIND Hub's window, which the shell starts in its window (100003-APP-0163); on the battery
+    // it still shows the minutes.
+    assert_eq!(wm.pointer(148, 0, 1, 0), Action::HubWindow);
     wm.pointer(148, 0, 0, 0);
-    assert_eq!(wm.notice.as_deref(), Some("MIND Hub: 2 requests wait for you (#1 #4): improve window in the shell's window"));
+    assert_eq!(waiting::said(&wm.hub), "MIND Hub: 2 requests wait for you (#1 #4): improve window in the shell's window");
     assert_eq!(wm.chip().as_deref(), Some(" ▮ 87% "), "the battery's item unchanged");
     wm.pointer(157, 0, 1, 0);
     assert_eq!(wm.chip().as_deref(), Some(" ▮ 2:41 "));
