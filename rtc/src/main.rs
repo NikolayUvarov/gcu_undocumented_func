@@ -65,6 +65,7 @@ impl sunxi::Registers for Sunxi<'_> {
     fn read(&mut self, offset: usize) -> u32 { self.0.read32(offset) }
     fn write(&mut self, offset: usize, value: u32) { self.0.write32(offset, value) }
     fn pause(&mut self) { mind::time::sleep(5); }
+    fn now_ms(&mut self) -> u64 { mind::time::monotonic_ns() / 1_000_000 }
 }
 
 // The device in SLOT_DEV0: CMOS ports, the PL031's registers (RTCDR: seconds since 1970, UTC), an Allwinner RTC's, no
@@ -121,16 +122,12 @@ impl Clock {
     }
 }
 
-// The Allwinner RTC's 32 kHz source, as U-Boot left it, and whether it holds a time, said once (100004-MOB-0016).
+// The Allwinner RTC's most accurate 32 kHz source selected (100004-MOB-0021), then whether it holds a time, said once.
 fn announce(name: &str, kind: sunxi::Kind, registers: &Mmio) {
-    let losc = registers.read32(sunxi::LOSC_CTRL);
-    let source = match kind {
-        sunxi::Kind::Fields if losc & sunxi::EXTERNAL != 0 => "THE 32768 HZ CRYSTAL",
-        sunxi::Kind::Fields => "THE INTERNAL 16 MHZ RC /32/N, NOT ACCURATE",
-        sunxi::Kind::Days => "THE SOURCE LOSC_CTRL SELECTS",
-    };
-    mind::println!("[RTC] {}: ITS 32 KHZ FROM {} (LOSC_CTRL {:#010x}, N-1 {}), AS U-BOOT LEFT IT; WITHOUT A BATTERY THE TIME IS LOST AT POWER-OFF, KEPT ACROSS A RESTART",
-        name, source, losc, registers.read32(sunxi::PRESCALER) & 0x1F);
+    let choice = sunxi::select(kind, &mut Sunxi(registers));
+    mind::println!("[RTC] {}: {}", name, choice);
+    if let Some(text) = choice.time.text() { mind::println!("[RTC] {}", text); }
+    mind::println!("[RTC] WITHOUT A BATTERY THE TIME IS LOST AT POWER-OFF, KEPT ACROSS A RESTART");
     match sunxi::read(kind, &mut Sunxi(registers)) {
         Some((days, seconds)) => {
             let (year, month, day) = mind::rtc::civil_from_days(days);
