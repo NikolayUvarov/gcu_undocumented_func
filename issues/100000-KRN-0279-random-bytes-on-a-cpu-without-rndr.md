@@ -1,6 +1,6 @@
 # 100000-KRN-0279 — Random bytes on a CPU without RNDR
 
-**Type:** security, porting (ABI) · **Owner:** `KRN` (the kernel session), with `NET` for `keystore` · **Priority:** P1 (2026-11-29: MOB's first ask for the boards' network) · **Status:** in progress (2026-11-30: in `main` since round 193, ABI 42 and handoff 43; the boards' run left) · **Blocked by:** — for the design and QEMU; a PinePhone or an Allwinner board for the run · **Main task:** [100000](100000-a-phone-the-pinephone-first.md) · **Roadmap:** track H · **Constitution:** MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** security, porting (ABI) · **Owner:** `KRN` (the kernel session), with `NET` for `keystore` · **Priority:** P1 (2026-11-29: MOB's first ask for the boards' network) · **Status:** in progress (2026-11-30: in `main` since round 193, ABI 42 and handoff 43; both boards seeded from the seed file on `fast-test` afb3a8e54; a card from `main` with the firmware's version left) · **Blocked by:** — for the design and QEMU; a PinePhone or an Allwinner board for the run · **Main task:** [100000](100000-a-phone-the-pinephone-first.md) · **Roadmap:** track H · **Constitution:** MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -85,6 +85,14 @@ This blocks stage 2 and later of 100000 (the network, the updater's signed fetch
 In the aarch64 network group `seed_check` printed `PASS: the loader's seed file on cortex-a72 (no RNDR): renewed before each use and read back, the kernel's generator seeded from THE SEED FILE, the device key made and tls ready from SEED; read-only, it is not used`. The x86 one ran on qemu64. QEMU's devices, not a board's: the boards' run is MOB's.
 
 **Landed** in round 193: `main` 14962a5638, gate 64 of 64 groups (r193), every suite that boots among them. Criterion 2 is met in part: `seed_check` ran on QEMU `virt` with a Cortex-A72 under AAVMF, not a Cortex-A53 under U-Boot, and the `net` suite's SFTP login ran on the default CPU, which has RNDR.
+
+**On both boards, from `fast-test` afb3a8e54** (MOB and DRV, `KRN/2026-11-30T0510Z-MOB-the-boards-on-fast-test-afb3a8e54-0307-0279-0305-0306-seen.md`). That card is not built on `main`, so it is not evidence for criterion 3:
+- `MIND CORE KERNEL: RANDOM: SEEDED FROM THE SEED FILE` on both boards;
+- `[TLS] READY: … RANDOM FROM SEED` and `[SSH] READY: … RANDOM FROM SEED`; `keystore` made its device key (`DEVICE KEY READY: MIND B71FB3BF` on the H5);
+- the loader's `BOOT: RANDOM SEED FROM …` line was not captured: the link's log starts after the loader;
+- the Zero 3's `blockstore` says `VOLUME KEY MADE FROM RNDR`, which the A53 does not have. Its line prints `mind::random::SOURCE`; STO is asked to print `mind::random::source()` (`issues/requests-STO.md`, 9677d3acf9).
+
+Criterion 3 also asks for the firmware's version, which the report does not give.
 
 ## Related
 
