@@ -240,8 +240,7 @@ impl Flipper {
     // The wait before the next read at line `at`: short ones where the mixer may load, else one to just before that.
     fn pause(&self, at: u32) -> u32 {
         if self.near_load(at) { return POLL_US; }
-        let lines = self.scan.total - (self.scan.total - self.scan.active) - at;
-        let left = lines as u64 * self.scan.line_ns as u64 / 1000;
+        let left = (self.scan.active - at) as u64 * self.scan.line_ns as u64 / 1000;
         if left > WAKE_EARLY_US + POLL_US as u64 { (left - WAKE_EARLY_US) as u32 } else { POLL_US }
     }
 
