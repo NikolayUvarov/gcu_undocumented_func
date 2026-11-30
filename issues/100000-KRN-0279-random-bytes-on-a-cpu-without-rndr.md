@@ -75,6 +75,15 @@ This blocks stage 2 and later of 100000 (the network, the updater's signed fetch
 - **Docs:** `docs/api` (ABI 42, handoff 43); the aarch64 profile and TCB; both boards' profiles and TCBs.
 - **The H616's TRNG** (step 2) is not made.
 
+**Tested on the machines (2026-11-30)** on c5f85265d7, this chain's head 4118fdcd5d merged with 100004-KRN-0308, on `main` 8bb81e5c29, gate tag `check-c5f85265-k193`. Fifteen groups passed:
+- i9: x86 keys, shell, tools; x86 network, TLS and Effector;
+- acc1: x86 boot, display, shell, memory, clock; x86 services, storage, audio; x86 an update from the previous release;
+- acc2: aarch64 programs, shell and four CPUs; aarch64 boot and fault containment; aarch64 an update from the previous release;
+- x32: aarch64 the board from a device tree, under U-Boot; x86 USB image; x86 the updater and an update through the link;
+- x32-2: host tests; aarch64 network, TLS and Effector; aarch64 an update through the link.
+
+In the aarch64 network group `seed_check` printed `PASS: the loader's seed file on cortex-a72 (no RNDR): renewed before each use and read back, the kernel's generator seeded from THE SEED FILE, the device key made and tls ready from SEED; read-only, it is not used`. The x86 one ran on qemu64. QEMU's devices, not a board's: the boards' run is MOB's.
+
 ## Related
 
 [100000](100000-a-phone-the-pinephone-first.md) (found on the way, stage 0), [100004](100004-two-allwinner-boards-before-the-phone.md), [103](../issues-done/103-tls-service.done), `libmind/src/random.rs`.

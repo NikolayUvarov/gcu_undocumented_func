@@ -63,6 +63,15 @@ The H5's Wi-Fi module, the AP6212 (BCM43430), sits on SDIO behind the second MMC
 - **Docs:** README, `docs/api` (handoff 42), `docs/profile/bootstrap.md`, `docs/profile/aarch64/tcb.md`, and the Zero Plus2's profile.
 - **Passed locally:** the three host tests above, and `init` built for both architectures.
 
+**Tested on the machines (2026-11-30)** on c5f85265d7, this chain's head 4118fdcd5d merged with 100004-KRN-0308, on `main` 8bb81e5c29, gate tag `check-c5f85265-k193`. Fifteen groups passed:
+- i9: x86 keys, shell, tools; x86 network, TLS and Effector;
+- acc1: x86 boot, display, shell, memory, clock; x86 services, storage, audio; x86 an update from the previous release;
+- acc2: aarch64 programs, shell and four CPUs; aarch64 boot and fault containment; aarch64 an update from the previous release;
+- x32: aarch64 the board from a device tree, under U-Boot; x86 USB image; x86 the updater and an update through the link;
+- x32-2: host tests; aarch64 network, TLS and Effector; aarch64 an update through the link.
+
+The normal suite's `[INIT] bcm_fmac NOT STARTED: NO DEVICE` held on both architectures. The H5's run is MOB's.
+
 ## Related
 
 MOB's 100004-MOB-0015; [100004-KRN-0299](../issues-done/100004-KRN-0299-sunxi-mmc-a-boot-image-the-sd-slots-node-and-block-kind-mmc.done) (`sunxi_mmc` and `services::MOVED`); [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md) (the masked write, for the power pin later).

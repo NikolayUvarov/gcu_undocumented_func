@@ -99,6 +99,15 @@ Those registers live in nodes no driver holds:
 
 **Not made:** the QEMU case of `NODE_UPDATE` and `PLATFORM_DEVICE_TREE`. `virt` has no node `init` writes. Criterion 3 stays open for it and for the suites on the machines.
 
+**Tested on the machines (2026-11-30)** on c5f85265d7, this chain's head 4118fdcd5d merged with 100004-KRN-0308, on `main` 8bb81e5c29, gate tag `check-c5f85265-k193`. Fifteen groups passed:
+- i9: x86 keys, shell, tools; x86 network, TLS and Effector;
+- acc1: x86 boot, display, shell, memory, clock; x86 services, storage, audio; x86 an update from the previous release;
+- acc2: aarch64 programs, shell and four CPUs; aarch64 boot and fault containment; aarch64 an update from the previous release;
+- x32: aarch64 the board from a device tree, under U-Boot; x86 USB image; x86 the updater and an update through the link;
+- x32-2: host tests; aarch64 network, TLS and Effector; aarch64 an update through the link.
+
+The U-Boot group and every suite that boots passed with `sun8i_emac` not started (no EMAC node in `virt`). The QEMU case of `NODE_UPDATE` and `PLATFORM_DEVICE_TREE` is still not made; the Zero 3's run is DRV's.
+
 ## Related
 
 DRV's 100004-DRV-0120; [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md); [100004-KRN-0306](100004-KRN-0306-init-starts-bcm-fmac-on-the-h5s-mmc1.md) (the H5's Wi-Fi power pin, later through this call); 100004-PRT-0019 (the LED's port the kernel keeps).
