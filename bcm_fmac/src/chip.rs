@@ -3,11 +3,12 @@
 //! held while the firmware and the NVRAM go into its RAM and are read back, then let run; the clocks (ALP for the
 //! download, HT after) and function 2 ready, which says the firmware runs. Then the control channel: SDPCM frames on
 //! function 2, polled through the SDIO core's interrupt status (no line), a BCDC request and its answer; the firmware's
-//! events (event.rs), kept for the log (phase 2a).
+//! events (event.rs), kept for the log, and its scan's results (scan.rs), kept in a table (phase 2a).
 //! Written from what is publicly known of these chips; Linux's brcmfmac (sdio.c, chip.c, bcdc.c) was read as a check
 //! only, and no code was taken from it. No `mind` here: the host tests drive it against a model (tests/bcm_fmac_host.rs).
 use crate::event::{self, Event};
 use crate::host::{Bus, Clock, Host};
+use crate::scan::{self, Table};
 use crate::sdio;
 use crate::sdpcm::{self, Bad, Header};
 use core::fmt;
@@ -104,6 +105,9 @@ pub const HT_NS: u64 = 1_000_000_000;
 /// The firmware starts and sets function 2 ready (Linux allows it 3 s).
 pub const F2_NS: u64 = 3_000_000_000;
 pub const ANSWER_NS: u64 = 2_000_000_000;
+/// A scan's results awaited this long at most; a scan stopped after it, its last event awaited this long.
+pub const SCAN_NS: u64 = 10_000_000_000;
+pub const ABORT_NS: u64 = 1_000_000_000;
 /// How long a wait polls before it sleeps between polls.
 pub const SPIN_NS: u64 = 2_000_000;
 /// The enumeration ROM's words read at most, and the cores kept.
@@ -118,6 +122,8 @@ pub const TX_BYTES: usize = (sdpcm::HEADER + sdpcm::DCMD_HEADER + sdpcm::DCMD_MA
 pub const EVENTS: usize = 16;
 /// Of the first frame on the event channel that is no event, the bytes kept for the log.
 pub const NOT_EVENT_BYTES: usize = 32;
+/// WLC_GET_VALID_CHANNELS's list: its count, then its channels, this many at most.
+pub const CHANNELS: usize = 64;
 
 /// A step of the bring-up, for the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +226,16 @@ impl Events {
     }
 }
 
+/// A scan: its sync id, whether it runs, the status of the event that ended it; its results (BSSs of its sync id),
+/// those of another, results that were none, ESCAN_RESULT events while no scan ran; the networks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Scan { pub sync_id: u16, pub running: bool, pub status: Option<u32>, pub results: u32, pub other: u32, pub bad: u32, pub last_bad: Option<scan::Bad>, pub stray: u32, pub table: Table }
+
+/// How a scan ended: the status of its last event (none if it never came), whether it was stopped at its deadline (and
+/// the stop's answer), its time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanEnd { pub status: Option<u32>, pub stopped: Option<Result<(), Error>>, pub ns: u64 }
+
 /// A CLM blob loaded: its chunks, and `clmload_status` after them (0: taken).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clm { pub chunks: usize, pub status: u32 }
@@ -247,7 +263,10 @@ pub struct Chip<B: Bus, C: Clock> {
     pub counts: Counts,
     /// More frames waited when the last read stopped at FRAMES_MAX.
     rx_pending: bool,
+    /// The firmware's chanspec encoding (WLC_GET_VERSION), 0 until asked.
+    pub io_type: u32,
     pub events: Events,
+    pub scan: Scan,
     /// The first frame on the event channel that was no event: its payload's first bytes, and its length.
     pub not_event: Option<([u8; NOT_EVENT_BYTES], usize)>,
     rx: [u8; RX_BYTES],
@@ -317,8 +336,8 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         let none = Core::default();
         Chip {
             host, card, window: None, id: 0, cores: Cores::default(), needed: Needed { arm: none, socram: none, sdio: none, d11: none, pmu: 0 }, ram: 0,
-            tx_sequence: 0, window_max: 1, rx_sequence: 0, request: 0, mailbox: None, counts: Counts::default(), rx_pending: false,
-            events: Events::default(), not_event: None, rx: [0; RX_BYTES], tx: [0; TX_BYTES],
+            tx_sequence: 0, window_max: 1, rx_sequence: 0, request: 0, mailbox: None, counts: Counts::default(), rx_pending: false, io_type: 0,
+            events: Events::default(), scan: Scan::default(), not_event: None, rx: [0; RX_BYTES], tx: [0; TX_BYTES],
         }
     }
 
@@ -499,7 +518,7 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         Ok(Some((header, 0)))
     }
 
-    /// The firmware's frames read: events kept for the log, data counted (not served yet).
+    /// The firmware's frames read: events kept for the log or taken by a scan, data counted (not served yet).
     pub fn poll(&mut self) -> Result<bool, Error> {
         self.service(&mut |chip, header, length| { chip.incoming(header, length); Ok(()) })
     }
@@ -526,8 +545,19 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         }
     }
 
-    // An event, kept for the log.
-    fn event_in(&mut self, event: Event, _start: usize) { self.events.push(event); }
+    // An event whose payload starts at rx[start]: a scan's result into its table, its end noted; any other kept.
+    fn event_in(&mut self, event: Event, start: usize) {
+        if event.kind != event::ESCAN_RESULT { self.events.push(event); return; }
+        if !self.scan.running { self.scan.stray += 1; return; }
+        if event.status != event::PARTIAL { (self.scan.status, self.scan.running) = (Some(event.status), false); return; }
+        let at = start + event.data;
+        match scan::result(&self.rx[at..at + event.length], self.io_type) {
+            Ok((sync, Some(bss))) if sync == self.scan.sync_id => { self.scan.results += 1; self.scan.table.add(bss); }
+            Ok((_, Some(_))) => self.scan.other += 1,
+            Ok((_, None)) => {}
+            Err(bad) => { self.scan.bad += 1; self.scan.last_bad = Some(bad); }
+        }
+    }
 
     /// One BCDC request of `cmd` with `data` and room for `length` bytes of answer; the answer's data into `out`, its
     /// length. Waits for the firmware's credit, then for the answer of this request's id, within ANSWER_NS each.
@@ -587,6 +617,14 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         Ok(u32::from_le_bytes(value))
     }
 
+    /// A command with a 32-bit value, and the 32 bits it answers.
+    pub fn command_u32(&mut self, cmd: u32, set: bool, value: u32) -> Result<u32, Error> {
+        let mut out = [0u8; 4];
+        let length = self.request(cmd, set, &value.to_le_bytes(), 4, &mut out)?;
+        if length < 4 && !set { return Err(Error::Short(length)); }
+        Ok(u32::from_le_bytes(out))
+    }
+
     /// A CLM blob into the firmware (`clmload`, in chunks of CLM_CHUNK bytes, the first and the last flagged), then
     /// `clmload_status`; a failure names the chunk it came at (the chunks' count: the status).
     pub fn load_clm(&mut self, blob: &[u8]) -> Result<Clm, (usize, Error)> {
@@ -612,6 +650,42 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         Ok(Mask { before, asked, after })
     }
 
+    /// The firmware's chanspec encoding (WLC_GET_VERSION), kept for its scan results.
+    pub fn chanspec_encoding(&mut self) -> Result<u32, Error> {
+        self.io_type = self.command_u32(sdpcm::GET_VERSION, false, 0)?;
+        Ok(self.io_type)
+    }
+
+    /// The channels the firmware allows now (WLC_GET_VALID_CHANNELS) into `out`; their count.
+    pub fn valid_channels(&mut self, out: &mut [u8; CHANNELS]) -> Result<usize, Error> {
+        let mut list = [0u8; 4 + 4 * CHANNELS];
+        list[..4].copy_from_slice(&(CHANNELS as u32).to_le_bytes());
+        let ask = list;
+        let length = self.request(sdpcm::GET_VALID_CHANNELS, false, &ask, ask.len(), &mut list)?;
+        if length < 4 { return Err(Error::Short(length)); }
+        let count = (u32::from_le_bytes([list[0], list[1], list[2], list[3]]) as usize).min(CHANNELS).min((length - 4) / 4);
+        for (k, channel) in out[..count].iter_mut().enumerate() { *channel = list[4 + 4 * k]; }
+        Ok(count)
+    }
+
+    /// The radio up (WLC_UP), which a scan needs.
+    pub fn radio_up(&mut self) -> Result<(), Error> { self.command_u32(sdpcm::UP, true, 0).map(drop) }
+
+    /// One scan of every channel (`escan`), active unless `passive`: its results taken as they come until the event that
+    /// ends it, within `limit`; past it the scan is stopped (WLC_SCAN, channel -1) and its last event awaited ABORT_NS.
+    pub fn scan(&mut self, passive: bool, limit: u64) -> Result<ScanEnd, Error> {
+        let start = self.host.clock.now_ns();
+        let sync_id = self.scan.sync_id.wrapping_add(1).max(1);
+        self.scan = Scan { sync_id, running: true, ..Scan::default() };
+        if let Err(error) = self.set_variable("escan", &scan::params(sync_id, passive)) { self.scan.running = false; return Err(error); }
+        if self.wait(limit, |chip| { chip.poll()?; Ok(!chip.scan.running) })? {
+            return Ok(ScanEnd { status: self.scan.status, stopped: None, ns: self.host.clock.now_ns().saturating_sub(start) });
+        }
+        let stopped = self.request(sdpcm::SCAN, true, &scan::abort(), scan::ABORT, &mut []).map(drop);
+        self.wait(ABORT_NS, |chip| { chip.poll()?; Ok(!chip.scan.running) })?;
+        self.scan.running = false;
+        Ok(ScanEnd { status: self.scan.status, stopped: Some(stopped), ns: self.host.clock.now_ns().saturating_sub(start) })
+    }
 }
 
 /// The chip brought up from its card's power-on: the card clock timed, the card set up, the backplane reached on ALP, the chip and its cores

@@ -5,7 +5,8 @@
 //! frame, a halt. The firmware here is made-up bytes, the NVRAM a made-up text, and the chip is the model written from
 //! the same public knowledge as the driver: none of it says anything of the AP6212 on a board (MC-12.1).
 //! Phase 2a: the CLM blob in chunks and its status, the event mask, events parsed and kept, frames past one block padded
-//! to whole blocks.
+//! to whole blocks, the radio up, an escan's results (made-up networks, built here from the published bss_info layout
+//! and IEEE 802.11's elements) into a table, a scan stopped at its deadline.
 #![allow(dead_code)]
 #[path = "../sunxi_mmc/src/host.rs"]
 mod host;
@@ -15,6 +16,8 @@ mod sdio;
 mod chip;
 #[path = "../bcm_fmac/src/event.rs"]
 mod event;
+#[path = "../bcm_fmac/src/scan.rs"]
+mod scan;
 #[path = "../bcm_fmac/src/nvram.rs"]
 mod nvram;
 #[path = "../bcm_fmac/src/sdpcm.rs"]
@@ -86,10 +89,71 @@ struct Faults {
     halt: bool,
     /// The CLM chunk of this index refused (BADARG).
     clm_refuse: Option<usize>,
+    /// A scan whose last event never comes (until it is stopped).
+    scan_never_ends: bool,
 }
 
 /// The firmware's own event mask before the host sets one: IF alone.
 const DEFAULT_MASK: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// The channels the model's firmware allows.
+const CHANNELS: [u8; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+
+/// A made-up network the model's firmware finds: its bss_info's fields and its elements after the SSID's.
+#[derive(Clone)]
+struct Net { bssid: [u8; 6], ssid: Vec<u8>, chanspec: u16, ctl_ch: u8, rssi: i16, capability: u16, elements: Vec<u8> }
+
+// An element: its ID, its length, its body.
+fn element(id: u8, body: &[u8]) -> Vec<u8> { let mut e = vec![id, body.len() as u8]; e.extend_from_slice(body); e }
+
+// The body of an RSN (or, after its OUI and type, a WPA) element: version 1, a group cipher, pairwise ciphers, AKMs.
+fn suites(oui: [u8; 3], group: u8, pairwise: &[u8], akms: &[u8]) -> Vec<u8> {
+    let mut b = 1u16.to_le_bytes().to_vec();
+    b.extend_from_slice(&oui); b.push(group);
+    b.extend_from_slice(&(pairwise.len() as u16).to_le_bytes());
+    for &c in pairwise { b.extend_from_slice(&oui); b.push(c); }
+    b.extend_from_slice(&(akms.len() as u16).to_le_bytes());
+    for &a in akms { b.extend_from_slice(&oui); b.push(a); }
+    b
+}
+fn rsn(pairwise: &[u8], akms: &[u8]) -> Vec<u8> { let mut b = suites([0x00, 0x0F, 0xAC], 4, pairwise, akms); b.extend_from_slice(&[0, 0]); element(48, &b) }
+fn wpa(pairwise: &[u8], akms: &[u8]) -> Vec<u8> { let mut b = vec![0x00, 0x50, 0xF2, 1]; b.extend(suites([0x00, 0x50, 0xF2], 2, pairwise, akms)); element(221, &b) }
+
+// A bss_info, version 109: its 128 fixed bytes as the published layout places them, then its elements (SSID first).
+fn bss_info(net: &Net) -> Vec<u8> {
+    let mut elements = element(0, &net.ssid);
+    elements.extend(element(1, &[0x82, 0x84, 0x8B, 0x96]));
+    elements.extend(net.elements.iter().copied());
+    let mut b = vec![0u8; 128];
+    b[0..4].copy_from_slice(&109u32.to_le_bytes());
+    b[4..8].copy_from_slice(&((128 + elements.len()) as u32).to_le_bytes());
+    b[8..14].copy_from_slice(&net.bssid);
+    b[14..16].copy_from_slice(&100u16.to_le_bytes());
+    b[16..18].copy_from_slice(&net.capability.to_le_bytes());
+    b[18] = net.ssid.len() as u8;
+    b[19..19 + net.ssid.len()].copy_from_slice(&net.ssid);
+    b[52..56].copy_from_slice(&4u32.to_le_bytes());
+    b[72..74].copy_from_slice(&net.chanspec.to_le_bytes());
+    b[76] = 1;
+    b[78..80].copy_from_slice(&net.rssi.to_le_bytes());
+    b[80] = -92i8 as u8;
+    b[81] = (net.ctl_ch != 0) as u8;
+    b[88] = net.ctl_ch;
+    b[116..118].copy_from_slice(&128u16.to_le_bytes());
+    b[120..124].copy_from_slice(&(elements.len() as u32).to_le_bytes());
+    b.extend(elements);
+    b
+}
+
+// An escan result's data: its buffer's length, a version, the sync id, one BSS (or none).
+fn escan_data(sync: u16, info: Option<&[u8]>) -> Vec<u8> {
+    let bss = info.unwrap_or(&[]);
+    let mut d = ((12 + bss.len()) as u32).to_le_bytes().to_vec();
+    d.extend_from_slice(&109u32.to_le_bytes());
+    d.extend_from_slice(&sync.to_le_bytes());
+    d.extend_from_slice(&(info.is_some() as u16).to_le_bytes());
+    d.extend_from_slice(bss);
+    d
+}
 
 /// An event's payload as the firmware sends it: a BDC header (`words` words of signals after it), an Ethernet frame of
 /// Broadcom's type, its vendor header, the event message (big-endian), then `data`.
@@ -158,11 +222,20 @@ struct Dongle {
     clm_done: bool,
     clm_expected: Vec<u8>,
     mask: [u8; 16],
+    radio_up: bool,
+    io_type: u32,
+    networks: Vec<Net>,
+    /// Escan results sent as they are after the networks' (another scan's, or none).
+    extra_results: Vec<Vec<u8>>,
+    /// Each scan started: its sync id and type; each stop.
+    scans: Vec<(u16, u8)>,
+    stops: u32,
+    stop_bytes: Vec<u8>,
 }
 
 impl Dongle {
     fn new(firmware: &[u8], nvram: &[u8], faults: Faults) -> Self {
-        let mut dongle = Dongle { chip_id: CHIP_ID, erom: erom(&CORES), ram: vec![0xEE; RAM], firmware: firmware.to_vec(), nvram: nvram.to_vec(), faults, mask: DEFAULT_MASK, ..Dongle::default() };
+        let mut dongle = Dongle { chip_id: CHIP_ID, erom: erom(&CORES), ram: vec![0xEE; RAM], firmware: firmware.to_vec(), nvram: nvram.to_vec(), faults, mask: DEFAULT_MASK, io_type: 2, ..Dongle::default() };
         dongle.reset();
         dongle
     }
@@ -277,6 +350,12 @@ impl Dongle {
         self.to_host.push_back(frame);
         self.int_status |= 1 << 6;
     }
+    // An event the firmware sends where its mask asks for it.
+    fn event(&mut self, kind: u32, status: u32, data: &[u8], window: u8) {
+        if self.mask[kind as usize / 8] & 1 << (kind % 8) == 0 { return; }
+        let payload = event_payload(kind, status, 0, [0; 6], data, 0);
+        self.send(sdpcm::CHANNEL_EVENT, &payload, window);
+    }
     // A CLM chunk (`clmload`'s value): its header checked, its bytes kept; an error code, or 0.
     fn clm_chunk(&mut self, value: &[u8]) -> i32 {
         let k = self.clm_requests;
@@ -295,6 +374,19 @@ impl Dongle {
         if flags & 4 != 0 { self.clm_done = true; }
         0
     }
+    // An escan's value checked, its results then sent (where the mask asks for them), then its end.
+    fn escan(&mut self, value: &[u8], window: u8) {
+        assert_eq!(value.len(), 72);
+        assert_eq!((u32::from_le_bytes(value[0..4].try_into().unwrap()), u16::from_le_bytes([value[4], value[5]])), (1, 1), "version 1, start");
+        let sync = u16::from_le_bytes([value[6], value[7]]);
+        assert!(value[8..44].iter().all(|&b| b == 0) && value[44..50] == [0xFF; 6] && value[50] == 2, "any SSID, any BSSID, any BSS type");
+        for at in [52, 56, 60, 64] { assert_eq!(i32::from_le_bytes(value[at..at + 4].try_into().unwrap()), -1, "the firmware's own probes and times"); }
+        assert_eq!(u32::from_le_bytes(value[68..72].try_into().unwrap()), 0, "every channel");
+        self.scans.push((sync, value[51]));
+        for net in self.networks.clone() { self.event(event::ESCAN_RESULT, event::PARTIAL, &escan_data(sync, Some(&bss_info(&net))), window); }
+        for data in self.extra_results.clone() { self.event(event::ESCAN_RESULT, event::PARTIAL, &data, window); }
+        if !self.faults.scan_never_ends { self.event(event::ESCAN_RESULT, event::SUCCESS, &escan_data(sync, None), window); }
+    }
     fn received(&mut self, frame: Vec<u8>) {
         let header = sdpcm::parse(&frame).expect("a host frame's header").expect("not empty");
         self.host_sequences.push(header.sequence);
@@ -311,6 +403,8 @@ impl Dongle {
         let mut answer = vec![0u8; request.length as usize];
         let mut flags = request.flags;
         let mut code = 0i32;
+        // What the request starts once it is answered: a scan, or a scan's stop.
+        let (mut scan, mut stop) = (None, false);
         match (request.cmd, name.as_str()) {
             (sdpcm::GET_VAR, "ver") => { let n = VERSION.len().min(answer.len()); answer[..n].copy_from_slice(&VERSION[..n]) }
             (sdpcm::GET_VAR, "cur_etheraddr") => answer[..6].copy_from_slice(&MAC),
@@ -319,6 +413,16 @@ impl Dongle {
             (sdpcm::GET_VAR, "clmload_status") => answer[..4].copy_from_slice(&((!(self.clm_done && self.clm == self.clm_expected)) as u32).to_le_bytes()),
             (sdpcm::GET_VAR, "event_msgs") => answer[..16].copy_from_slice(&self.mask),
             (sdpcm::SET_VAR, "event_msgs") => { assert_eq!(value.len(), 16, "the mask's 16 bytes"); self.mask.copy_from_slice(&value); }
+            (sdpcm::GET_VERSION, _) => answer[..4].copy_from_slice(&self.io_type.to_le_bytes()),
+            (sdpcm::UP, _) => self.radio_up = true,
+            (sdpcm::GET_VALID_CHANNELS, _) => {
+                assert!(u32::from_le_bytes(value[..4].try_into().unwrap()) as usize >= CHANNELS.len(), "room for the list");
+                answer[..4].copy_from_slice(&(CHANNELS.len() as u32).to_le_bytes());
+                for (k, &c) in CHANNELS.iter().enumerate() { answer[4 + 4 * k..8 + 4 * k].copy_from_slice(&(c as u32).to_le_bytes()); }
+            }
+            (sdpcm::SET_VAR, "escan") if self.radio_up => scan = Some(value.clone()),
+            (sdpcm::SET_VAR, "escan") => code = -4,
+            (sdpcm::SCAN, _) => { self.stops += 1; self.stop_bytes = value.clone(); stop = true; }
             _ => code = -23,
         }
         if code != 0 { flags |= sdpcm::DCMD_ERROR; }
@@ -333,6 +437,9 @@ impl Dongle {
             self.send(sdpcm::CHANNEL_CONTROL, &stale, window);
         }
         self.send(sdpcm::CHANNEL_CONTROL, &payload, window);
+        // The events a request caused come after its answer.
+        if let Some(value) = scan { self.escan(&value, window); }
+        if stop { let sync = self.scans.last().map_or(0, |s| s.0); self.event(event::ESCAN_RESULT, event::ABORT, &escan_data(sync, None), window); }
         if self.faults.long_event { self.send(sdpcm::CHANNEL_EVENT, &vec![0x5A; 3000], window); }
         self.host_frames.push(frame);
     }
@@ -771,7 +878,7 @@ fn the_f2_address_and_the_window_bytes() {
     assert_eq!(bench.dongle.borrow().window, [0x80, 0x00, 0x00]);
 }
 
-// ----- Phase 2a: the CLM, the events.
+// ----- Phase 2a: the CLM, the events, the scan.
 
 /// A made-up CLM blob of `n` bytes.
 fn clm_blob(n: usize) -> Vec<u8> { (0..n).map(|i| (i * 7 + 3) as u8).collect() }
@@ -872,8 +979,199 @@ fn events_are_read_and_kept_for_the_log() {
     assert_eq!(std::iter::from_fn(|| chip.events.pop()).count(), chip::EVENTS);
 }
 
+// The networks the model's firmware finds; one seen twice, stronger the second time.
+fn networks() -> Vec<Net> {
+    let net = |n: u8, ssid: &[u8], chanspec: u16, ctl_ch: u8, rssi: i16, capability: u16, elements: Vec<u8>| Net { bssid: [0x02, 0, 0, 0, 0, n], ssid: ssid.to_vec(), chanspec, ctl_ch, rssi, capability, elements };
+    let mut mixed = wpa(&[2], &[2]);
+    mixed.extend(rsn(&[4], &[2, 8]));
+    vec![
+        net(1, b"open", 0x1001, 0, -70, 0x0001, vec![]),
+        net(2, b"wep", 0x1006, 6, -60, 0x0011, vec![]),
+        net(3, b"psk", 0x100B, 11, -55, 0x0011, rsn(&[4], &[2])),
+        net(4, b"sae", 0x1803, 0, -80, 0x0011, rsn(&[4], &[8])),
+        net(5, b"mixed", 0x100B, 13, -65, 0x0011, mixed),
+        net(6, b"", 0x1004, 4, -75, 0x0011, rsn(&[4], &[1])),
+        net(3, b"psk", 0x100B, 11, -40, 0x0011, rsn(&[4], &[2])),
+    ]
+}
+
+// A chip up with the events asked for, its chanspecs' encoding read and its radio up.
+fn ready(bench: &mut Bench) -> TestChip {
+    let mut chip = bench.up().unwrap();
+    chip.set_events(&event::WANTED).unwrap();
+    assert_eq!(chip.chanspec_encoding(), Ok(scan::IO_D11AC));
+    chip.radio_up().unwrap();
+    chip
+}
+
 #[test]
-fn a_frame_past_one_block_is_padded_to_whole_blocks() {
+fn a_scan_collects_each_network_once_strongest_first() {
+    let mut bench = bench(Faults::default());
+    let mut chip = ready(&mut bench);
+    {
+        let mut d = bench.dongle.borrow_mut();
+        d.networks = networks();
+        let mut wrong = bss_info(&d.networks[0]);
+        wrong[4] ^= 1; // its length not the buffer's
+        d.extra_results = vec![escan_data(77, Some(&bss_info(&d.networks[0]))), escan_data(1, Some(&wrong))];
+    }
+    let end = chip.scan(false, chip::SCAN_NS).unwrap();
+    assert_eq!((end.status, end.stopped), (Some(event::SUCCESS), None));
+    assert_eq!(bench.dongle.borrow().scans, [(1, scan::ACTIVE)]);
+    let s = chip.scan;
+    assert!(!s.running);
+    assert_eq!((s.results, s.table.repeats, s.other, s.bad, s.table.beyond), (7, 1, 1, 1, 0));
+    assert_eq!(s.last_bad, Some(scan::Bad::Length(bss_info(&networks()[0]).len() as u32 ^ 1)));
+    let seen: Vec<(u8, &[u8], u8, u16, i16, String)> = s.table.all().iter().map(|b| (b.bssid[5], b.ssid(), b.channel, b.width, b.rssi, b.security.to_string())).collect();
+    assert_eq!(seen, vec![
+        (3, &b"psk"[..], 11, 20, -40, "WPA2 PSK CCMP".to_string()),
+        (2, &b"wep"[..], 6, 20, -60, "WEP".to_string()),
+        (5, &b"mixed"[..], 13, 20, -65, "WPA/WPA2 PSK+SAE TKIP+CCMP".to_string()),
+        (1, &b"open"[..], 1, 20, -70, "OPEN".to_string()),
+        (6, &b""[..], 4, 20, -75, "WPA2 802.1X CCMP".to_string()),
+        (4, &b"sae"[..], 1, 40, -80, "WPA3 SAE CCMP".to_string()),
+    ], "the 40 MHz one's control channel from its chanspec; bss_info's own where it gives one");
+    assert!(s.table.all()[4].hidden() && s.table.all().iter().all(|b| b.band == 2 && b.noise == -92));
+    // A second scan: another sync id, a table of its own.
+    bench.dongle.borrow_mut().extra_results.clear();
+    chip.scan(true, chip::SCAN_NS).unwrap();
+    assert_eq!(bench.dongle.borrow().scans[1], (2, scan::PASSIVE));
+    assert_eq!((chip.scan.results, chip.scan.table.all().len()), (7, 6));
+}
+
+#[test]
+fn a_scan_of_more_results_than_one_read_takes_all_of_them() {
+    let mut bench = bench(Faults::default());
+    let mut chip = ready(&mut bench);
+    bench.dongle.borrow_mut().networks = (0..scan::TABLE as u8 + 2).map(|n| Net { bssid: [0x02, 1, 0, 0, 0, n], ssid: vec![b'n', n], chanspec: 0x1001, ctl_ch: 1, rssi: -30 - n as i16, capability: 1, elements: vec![] }).collect();
+    let end = chip.scan(false, chip::SCAN_NS).unwrap();
+    assert_eq!((end.status, end.stopped), (Some(event::SUCCESS), None), "the frames past one read's FRAMES_MAX read on the next poll");
+    assert!(end.ns < chip::SCAN_NS);
+    assert_eq!((chip.scan.results, chip.scan.table.all().len(), chip.scan.table.beyond), (scan::TABLE as u32 + 2, scan::TABLE, 2));
+    assert!(chip.scan.table.all().windows(2).all(|w| w[0].rssi >= w[1].rssi));
+}
+
+#[test]
+fn a_scan_that_does_not_end_in_time_is_stopped() {
+    let mut bench = bench(Faults { scan_never_ends: true, ..Faults::default() });
+    let mut chip = ready(&mut bench);
+    bench.dongle.borrow_mut().networks = networks()[..2].to_vec();
+    let start = chip.host.clock.now;
+    let end = chip.scan(false, chip::SCAN_NS).unwrap();
+    assert!(chip.host.clock.now - start >= chip::SCAN_NS && end.ns >= chip::SCAN_NS);
+    assert_eq!((end.status, end.stopped), (Some(event::ABORT), Some(Ok(()))));
+    let d = bench.dongle.borrow();
+    assert_eq!(d.stops, 1);
+    assert_eq!(d.stop_bytes, scan::abort());
+    assert_eq!(chip.scan.table.all().len(), 2, "the results before it kept");
+}
+
+#[test]
+fn a_scan_needs_the_radio_up_and_its_events_asked_for() {
+    let mut bench = bench(Faults::default());
+    let mut chip = bench.up().unwrap();
+    chip.set_events(&event::WANTED).unwrap();
+    assert_eq!(chip.scan(false, chip::SCAN_NS).err(), Some(Error::Status(-4)), "NOTUP");
+    assert!(!chip.scan.running);
+    // Without ESCAN_RESULT in the mask the firmware sends no result: the scan ends at its deadline, stopped.
+    let mut unmasked = bench_on(Faults::default(), model::Faults::default(), 0);
+    let mut chip = unmasked.up().unwrap();
+    chip.radio_up().unwrap();
+    unmasked.dongle.borrow_mut().networks = networks();
+    let end = chip.scan(false, 1_000_000_000).unwrap();
+    assert_eq!((end.status, end.stopped, chip.scan.results), (None, Some(Ok(())), 0));
+}
+
+#[test]
+fn the_valid_channels_are_read() {
+    let mut bench = bench(Faults::default());
+    let mut chip = bench.up().unwrap();
+    let mut channels = [0u8; chip::CHANNELS];
+    assert_eq!(chip.valid_channels(&mut channels), Ok(CHANNELS.len()));
+    assert_eq!(channels[..CHANNELS.len()], CHANNELS);
+}
+
+#[test]
+fn the_escan_parameters_and_the_stop_as_laid_out() {
+    let p = scan::params(0x1234, false);
+    let mut expected = vec![1, 0, 0, 0, 1, 0, 0x34, 0x12];
+    expected.extend([0u8; 36]); // no SSID
+    expected.extend([0xFF; 6]);
+    expected.extend([2, 0]);
+    for _ in 0..4 { expected.extend([0xFF; 4]); }
+    expected.extend([0; 4]);
+    assert_eq!(p.to_vec(), expected);
+    assert_eq!(scan::params(1, true)[51], 1, "passive");
+    let a = scan::abort();
+    let mut expected = vec![0u8; 36];
+    expected.extend([0xFF; 6]);
+    expected.extend([2, 0, 1, 0, 0, 0]);
+    for _ in 0..3 { expected.extend([0xFF; 4]); }
+    expected.extend([1, 0, 0, 0, 0xFF, 0xFF, 0, 0]);
+    assert_eq!(a.to_vec(), expected);
+}
+
+#[test]
+fn a_networks_security_from_its_elements() {
+    let sec = |capability: u16, elements: Vec<u8>| scan::security(capability, &elements).to_string();
+    assert_eq!(sec(0x0001, vec![]), "OPEN");
+    assert_eq!(sec(0x0011, vec![]), "WEP");
+    assert_eq!(sec(0x0011, rsn(&[4], &[2])), "WPA2 PSK CCMP");
+    assert_eq!(sec(0x0011, rsn(&[4], &[2, 4])), "WPA2 PSK+FT CCMP");
+    assert_eq!(sec(0x0011, rsn(&[4], &[2, 8])), "WPA2/WPA3 PSK+SAE CCMP");
+    assert_eq!(sec(0x0011, rsn(&[4], &[8])), "WPA3 SAE CCMP");
+    assert_eq!(sec(0x0011, rsn(&[4], &[18])), "OWE OWE CCMP");
+    assert_eq!(sec(0x0011, rsn(&[2, 4], &[1])), "WPA2 802.1X TKIP+CCMP");
+    assert_eq!(sec(0x0011, wpa(&[2], &[2])), "WPA PSK TKIP");
+    assert_eq!(sec(0x0011, rsn(&[8], &[0x99])), "WPA2 OTHER AKM GCMP");
+    // A list its count says is longer than the element is cut; an element past the rest, too.
+    let mut cut = rsn(&[4], &[2]);
+    cut[2 + 12] = 3; // its AKM count
+    assert_eq!(sec(0x0011, cut), "WPA2 CCMP (AN ELEMENT CUT SHORT)");
+    let mut past = rsn(&[4], &[2]);
+    past[1] += 4;
+    assert_eq!(sec(0x0011, past), "WEP (AN ELEMENT CUT SHORT)");
+    // A vendor element that is not WPA's.
+    assert_eq!(sec(0x0001, element(221, &[0x00, 0x50, 0xF2, 4, 1, 2])), "OPEN");
+}
+
+#[test]
+fn a_chanspec_gives_the_control_channel() {
+    // D11AC: 2.4 GHz 20 MHz; 40 MHz with the control channel below and above; 5 GHz 80 MHz, the lowest.
+    assert_eq!(scan::channel(0x1006, scan::IO_D11AC), (6, 20, 2));
+    assert_eq!(scan::channel(0x1803, scan::IO_D11AC), (1, 40, 2));
+    assert_eq!(scan::channel(0x1909, scan::IO_D11AC), (11, 40, 2));
+    assert_eq!(scan::channel(0xE02A, scan::IO_D11AC), (36, 80, 5));
+    assert_eq!(scan::channel(0xE32A, scan::IO_D11AC), (48, 80, 5));
+    // D11N: 2.4 GHz 20 MHz; 40 MHz below; 5 GHz 40 MHz above.
+    assert_eq!(scan::channel(0x2B06, scan::IO_D11N), (6, 20, 2));
+    assert_eq!(scan::channel(0x2D03, scan::IO_D11N), (1, 40, 2));
+    assert_eq!(scan::channel(0x1E26, scan::IO_D11N), (40, 40, 5));
+}
+
+#[test]
+fn escan_results_that_are_none_are_refused() {
+    let info = bss_info(&networks()[2]);
+    let good = escan_data(5, Some(&info));
+    assert!(matches!(scan::result(&good, 2), Ok((5, Some(b))) if b.ssid() == b"psk" && b.channel == 11));
+    assert_eq!(scan::result(&escan_data(5, None), 2), Ok((5, None)));
+    assert_eq!(scan::result(&good[..11], 2), Err(scan::Bad::Short(11)));
+    let mut buffer = good.clone(); buffer[0..4].copy_from_slice(&(good.len() as u32 + 1).to_le_bytes());
+    assert_eq!(scan::result(&buffer, 2), Err(scan::Bad::Buffer(good.len() as u32 + 1)));
+    let mut count = good.clone(); count[10] = 2;
+    assert_eq!(scan::result(&count, 2), Err(scan::Bad::Count(2)));
+    let mut version = good.clone(); version[12] = 108;
+    assert_eq!(scan::result(&version, 2), Err(scan::Bad::Version(108)));
+    let mut elements = good.clone(); elements[12 + 120] += 1;
+    assert!(matches!(scan::result(&elements, 2), Err(scan::Bad::Elements(128, _))));
+    let mut offset = good.clone(); offset[12 + 116] = 100;
+    assert!(matches!(scan::result(&offset, 2), Err(scan::Bad::Elements(100, _))));
+}
+
+#[test]
+fn an_ssid_and_an_address_as_text() {
+    assert_eq!(scan::Ssid(b"a \"b\" \\c\x01\xff").to_string(), "\"a \\\"b\\\" \\\\c\\x01\\xff\"");
+    assert_eq!(scan::Mac([0xb0, 0xf1, 0xec, 0x60, 0x6e, 0xa0]).to_string(), "b0:f1:ec:60:6e:a0");
     assert_eq!(sdpcm::padded(1448, 512), 1536);
     assert_eq!((sdpcm::padded(1024, 512), sdpcm::padded(510, 512), sdpcm::padded(513, 512)), (1024, 512, 1024));
 }

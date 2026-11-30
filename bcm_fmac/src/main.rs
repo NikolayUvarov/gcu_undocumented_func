@@ -23,6 +23,8 @@ mod event;
 #[allow(dead_code)]
 mod nvram;
 #[allow(dead_code)]
+mod scan;
+#[allow(dead_code)]
 mod sdpcm;
 
 use chip::{Error, Stage};

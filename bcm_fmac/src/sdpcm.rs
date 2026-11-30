@@ -87,6 +87,11 @@ pub const WINDOW_MAX: u8 = 0x40;
 pub const DCMD_HEADER: usize = 16;
 pub const GET_VAR: u32 = 262;
 pub const SET_VAR: u32 = 263;
+/// Commands besides the variables' (WLC_*): the firmware's chanspec encoding, the radio up, a scan (to stop one).
+pub const GET_VERSION: u32 = 1;
+pub const UP: u32 = 2;
+pub const SCAN: u32 = 50;
+pub const GET_VALID_CHANNELS: u32 = 217;
 pub const DCMD_ERROR: u32 = 1 << 0;
 pub const DCMD_SET: u32 = 1 << 1;
 /// What one control message carries at most (an Ethernet frame with its FCS, as the firmware takes it).
