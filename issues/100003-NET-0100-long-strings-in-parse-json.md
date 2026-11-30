@@ -1,6 +1,6 @@
 # 100003-NET-0100 — `parse.json` reads strings longer than 512 bytes, in pieces that never split a character
 
-**Type:** `parse`, IDL (`parse.wit` 5.1) · **Owner:** `NET` (the kernel session) · **Priority:** P1 · **Status:** in progress (in `main` since round 183, c2318c10b3, 2026-11-28; APP's read of a long thread left) · **Blocked by:** — · **Main task:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md), for [100003-APP-0151](100003-APP-0151-improve-on-mind-core.md) · **Constitution:** MC-11.11, MC-11.5, MC-12.4
+**Type:** `parse`, IDL (`parse.wit` 5.1) · **Owner:** `NET` (the kernel session) · **Priority:** P1 · **Status:** in progress (in `main` since round 183, c2318c10b3, 2026-11-28; APP's read of a long thread left) · **Blocked by:** — · **Main task:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md), for [100003-APP-0151](../issues-done/100003-APP-0151-improve-on-mind-core.done) · **Constitution:** MC-11.11, MC-11.5, MC-12.4
 
 ## Problem
 

@@ -254,7 +254,7 @@ impl Settings {
         let changed = match row {
             0 => self.rescaled(config, step),
             1 => {
-                let sizes: Vec<Option<u16>> = core::iter::once(None).chain(crate::pointer::SIZES.into_iter().map(Some)).collect();
+                let sizes: Vec<Option<u16>> = core::iter::once(None).chain(crate::pointer::SIZES.into_iter().map(Some)).chain(core::iter::once(Some(crate::pointer::NONE))).collect();
                 let at = sizes.iter().position(|&s| s == config.pointer).unwrap_or(0);
                 Some(Config { pointer: sizes[round(at, sizes.len())], ..config.clone() })
             }
@@ -268,7 +268,7 @@ impl Settings {
 
     /// The screen page's lines as shown: each row's name and value.
     pub fn screen_rows(&self, config: &Config) -> Vec<(&'static str, String)> {
-        let pointer = match config.pointer { None => format!("auto ({}%)", self.scale), Some(s) => format!("{}%", s) };
+        let pointer = match config.pointer { None => format!("auto ({}%)", self.scale), Some(crate::pointer::NONE) => String::from("none"), Some(s) => format!("{}%", s) };
         let colour = crate::pointer::COLOURS.get(config.pointer_colour).map_or("white", |c| c.0);
         Vec::from([(SCREEN_ROWS[0], format!("< {} >", self.scale_text(config.scale))), (SCREEN_ROWS[1], format!("< {} >", pointer)),
                    (SCREEN_ROWS[2], format!("< {} >", colour))])

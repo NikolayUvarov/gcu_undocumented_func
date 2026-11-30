@@ -10973,7 +10973,7 @@ def hub_update_suite(args):
             return r.status, body
         assert fetch("/updates/channels/stable") == (200, good)
         status, body = fetch("/updates/channels/test")
-        assert status == 404 and b"a restricted channel is served on the device's signature" in body, (status, body)
+        assert status == 404 and b"a restricted channel is served on a GET signed over the hub's challenge" in body, (status, body)
         layout = temp / "layout"
         boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
         (layout / "MIND/A/CHANNEL").write_bytes(kept)
@@ -10981,6 +10981,10 @@ def hub_update_suite(args):
         (layout / "netpolicy.txt").write_text(f"# the updater may reach the hub\nupdater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
         (layout / "update.txt").write_text(f"# MIND Hub's release tree (100003-APP-0159)\nsource https://10.0.2.2:{port}/updates\npin {pin}\n"
                                            "channel stable\nautomatic fetch\nevery 5\n")
+        # The updater's reading client lent to a program (100003-APP-0151, 100003-KRN-0291): run by its path, so the root's.
+        if args.updread_elf:
+            (layout / "fixtures").mkdir()
+            shutil.copyfile(args.updread_elf, layout / "fixtures/updread.elf")
         image = boot_slots.Image.create(temp / "hub-update.img", layout)
         cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
         vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64",
@@ -10988,6 +10992,15 @@ def hub_update_suite(args):
         log = updater_log(vm, "[UPDATER] FETCH: VERSION 6 STAGED IN SLOT B", 900)
         require(log, "[UPDATER] METADATA: CHANNEL stable VERSION 6")
         staged = re.search(r"\[UPDATER\] FETCH: VERSION 6 STAGED IN SLOT B: [^\n]*", log).group(0)
+        # A program the shell lent the reading client to reads the state and is denied a fetch (update.wit 2.1).
+        if args.updread_elf:
+            out = vm.command("run fixtures/updread.elf", timeout=60)
+            require_all(out, "UPDREAD STUB: STATUS: SLOT A RUNNING 5 STAGED 6", "UPDREAD STUB: FETCH DENIED")
+            updater_log(vm, "[UPDATER] FETCH REFUSED (BADGE 2, PID", 30)
+            print("PASS: hubupdate: the shell lent a program the updater's reading client: status read through it (slot A, "
+                  "running 5, staged 6), fetch denied and logged (100003-APP-0151, 100003-UPD-0052)", flush=True)
+        else:
+            print("SKIP: the updater's reading client lent (100003-APP-0151): no tests/updread_stub build (scripts/x86_fixtures.sh)", flush=True)
         print(f"PASS: hubupdate (100003-APP-0159): MIND Core's updater, its source the hub's /updates, fetched release 6 from "
               f"tools/mindhub and staged it ({staged.split(': ', 2)[2]}); the hub served stable's channel as published and "
               f"refused the restricted channel test, naming why", flush=True)
@@ -11004,8 +11017,8 @@ def hub_check(args, disk):
     """100003-APP-0151: `improve` on MIND Core against `tools/mindhub` on the host, over TLS 1.3 to the hub's pinned key
     (QEMU gives the host as 10.0.2.2): set up, registered and approved by the admin, a request filed, the agents'
     question answered in its thread; the release that carries it not on the machine yet, then on it, and the user's
-    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes named as unread until NET's change to
-    `parse` (requests-NET.md). The requests that wait for the user (100003-APP-0153): the shell says them above its
+    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes read whole (parse.wit 5.1); `improve version`
+    from a boot of the volume's root naming why the updater gives no release (100003-APP-0151). The requests that wait for the user (100003-APP-0153): the shell says them above its
     first prompt and when improve saw them change, and wm marks them in its top bar."""
     work = Path(tempfile.mkdtemp(prefix="mind-hub-"))
     target = Path(tempfile.gettempdir()) / "mind-mindhub-target"
@@ -11051,7 +11064,14 @@ def hub_check(args, disk):
             extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
     try:
         vm.logged("IMPROVE: 2 REQUESTS WAIT FOR YOU: #3 #7 (improve list)", 0)
-        require(vm.command("improve", timeout=30), "usage: improve COMMAND")
+        # An error opens no window of its last lines: only `window` keeps the broker's client the shell lent.
+        out = vm.command("improve", timeout=30)
+        require(out, "usage: improve COMMAND")
+        assert "[WINDOW] ENDED" not in out, out
+        # `window` on the console with no manager: its window would stay hidden, so it says so and ends.
+        out = vm.command("improve window", timeout=30)
+        require(out, "improve: no window manager shows its window: start wm")
+        assert "[WINDOW] ENDED" not in out, out
         require(vm.command("improve status", timeout=30), "no hub yet: improve setup")
         out = vm.command(f"improve setup mind.test 10.0.2.2 {port} {pin}", timeout=60)
         require_all(out, f"hub mind.test:{port}", "this device's key ")
@@ -11103,8 +11123,11 @@ def hub_check(args, disk):
         call("track", "POST", "/hub/agent/v1/requests/1/messages", '{"api":"hub-api 3","kind":"result","text":"The fan curve is gentler","release":"' + release + '"}')
         call("lander", "POST", "/hub/agent/v1/requests/1/state", '{"api":"hub-api 3","to":"landed","reason":"round 1"}')
         call("admin", "POST", "/hub/admin/v1/delivered", '{"api":"hub-api 3","release":"' + release + '","requests":[1]}')
-        require(vm.command("improve show 1", timeout=60), f"release {release} carries it; the hub does not know the release this machine runs: improve version RELEASE")
-        require(vm.command("improve check 1 works 'Quiet now'", timeout=60), "the hub does not know the release this machine runs")
+        require(vm.command("improve show 1", timeout=60), f"release {release} carries it; neither the updater nor the hub knows the release this machine runs: improve version RELEASE")
+        require(vm.command("improve check 1 works 'Quiet now'", timeout=60), "neither the updater nor the hub knows the release this machine runs")
+        # The updater's reading client is lent (REQUEST_UPDATE_READ, 100003-KRN-0291); a boot from the volume's root runs no
+        # numbered release, so improve says that rather than that it has no client.
+        require(vm.command("improve version", timeout=60), "the updater knows no release this machine runs (a boot from the volume's root has none): improve version RELEASE")
         require(vm.command("improve version 202611201200", timeout=60), "the hub knows this machine runs 202611201200")
         require(vm.command("improve show 1", timeout=60), f"your machine does not have release {release} yet (it runs 202611201200): update apply, or wait for the update")
         since = len(vm.log)
@@ -11120,6 +11143,51 @@ def hub_check(args, disk):
         top = screen_text(vm)[0]
         vm.serial(enter=False)
         assert top.rstrip().endswith("HUB 1"), top
+        # improve's window (100003-APP-0163): started from the shell's window, it opens one of its own, with the request
+        # whose check waits; the request opened and a comment sent from it; Esc twice ends it. What a program started
+        # from the shell's window prints goes to that window, not the serial line: the screen is read.
+        def on_screen(text, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if any(canon(text) in row for row in rows):
+                    return rows
+                assert time.monotonic() < deadline, (text, rows)
+                time.sleep(1)
+        # A click on the mark at the top bar's right end (no battery here): wm asks the shell (shell.wit 1.13), which
+        # opens its window and runs `improve window` there as typed.
+        since = len(vm.log)
+        for _ in range(20):
+            vm.hmp("mouse_move 100 -100")
+            time.sleep(.05)
+        vm.hmp("mouse_button 1"); time.sleep(.1); vm.hmp("mouse_button 0")
+        vm.serial(enter=False)
+        vm.logged("[WM] HUB WINDOW: MIND Hub's window: started in the shell's window", since, timeout=60)
+        vm.logged('"improve" AT ', since, timeout=120)  # its own window, in front
+        listed = on_screen("MIND Hub: your requests (1)")
+        assert any(canon("Fan noise  [your check]") in row for row in listed), listed
+        vm.hmp("sendkey ret"); vm.serial(enter=False)
+        on_screen("1 works  2 partly  3 does not work")
+        vm.send_bytes(b"r")
+        on_screen("Comment: ")
+        vm.send_bytes(b"Seen from the window\r")
+        on_screen(" sent; the request is ")
+        assert "Seen from the window" in call("admin", "GET", "/hub/admin/v1/requests/1"), "the comment reached the hub"
+        # Esc: back to the list, read again; Esc again: its window goes.
+        vm.hmp("sendkey esc"); vm.serial(enter=False)
+        on_screen("MIND Hub: your requests (1)")
+        gone = len(vm.log)
+        vm.hmp("sendkey esc"); vm.serial(enter=False)
+        deadline = time.monotonic() + 60
+        # One window left, the shell's: the console's check above took a number, and the pointer's place is said too.
+        while not re.search(r"\[WM\] MODE=\w+ FOCUS=\S+ WINDOWS=\d+@\S+(?: [A-Z]+=\S+)* HUB=", vm.log[gone:]):
+            assert time.monotonic() < deadline, vm.log[gone:][-1500:]
+            time.sleep(.5)
+            vm.collect()
+        print("PASS: hub: improve window (100003-APP-0163), started by a click on wm's mark through the shell's window, opened one of its own: the "
+              "request whose check waits listed with its mark, opened with the check's keys, a comment sent from it to "
+              "the hub, Esc twice ended it; typed on the console with no manager it said so and ended, its window not left waiting", flush=True)
         since = len(vm.log)
         vm.hmp("sendkey alt-q")
         vm.serial(enter=False)
@@ -11131,11 +11199,12 @@ def hub_check(args, disk):
         out = vm.command("cat data/improve/waiting", timeout=30)
         assert not re.search(r"^\d", out, re.M), ("nothing waits after the verdict", out)
         assert f'"verdict":"works","release":"{release}"' in call("admin", "GET", "/hub/admin/v1/requests/1").replace(" ", ""), "the verdict on the release the machine runs"
-        # A text past 512 bytes (100003-NET-0100, parse.wit 5.1): `parse` takes the answer and gives the text's first piece, up
-        # to 512 bytes; the rest is improve's to read with json-text. The admin's comment, which a verified request still takes.
+        # A text past 512 bytes (100003-NET-0100, parse.wit 5.1): `parse` gives its first piece, up to 512 bytes, and improve
+        # reads the rest with json-text. The admin's comment, which a verified request still takes: 600 bytes, all 120 words
+        # shown (the first piece alone holds 102).
         call("admin", "POST", "/hub/admin/v1/requests/1/messages", '{"api":"hub-api 3","kind":"comment","text":"' + "long " * 120 + '"}')
         shown = vm.command("improve show 1", timeout=60)
-        require(shown, "long long long long")
+        assert shown.count("long") >= 120, (shown.count("long"), shown[-1500:])
         assert "the parse service refused" not in shown, shown[-1500:]
         # Another key than the pinned one: refused, whoever signed it.
         vm.command(f"improve setup mind.test 10.0.2.2 {port} {'0' * 64}", timeout=60)
@@ -11151,8 +11220,8 @@ def hub_check(args, disk):
           "approved by the admin, a request filed with a log attached, the agents' question answered with a file, news watched, the export "
           "written into ram:, the track's proposal corrected from the machine (hub-api 3), the release that carries it not on the machine, "
           "then on it, and the user's verdict on it; what waits for "
-          "the user said by the shell above its first prompt and when it changed, and marked by wm (100003-APP-0153); a wrong pin refused; a text past 512 bytes named as unread "
-          "until NET's change to parse (100003-APP-0151, 0153, 0155)", flush=True)
+          "the user said by the shell above its first prompt and when it changed, and marked by wm (100003-APP-0153); a wrong pin refused; a text past 512 bytes read whole; "
+          "`improve version` from a root boot naming why the updater gives no release (100003-APP-0151, 0153, 0155)", flush=True)
 
 
 def tone_power(samples, rate, start, hz, seconds=0.04):
@@ -11914,7 +11983,7 @@ def listen_suite(vm, starts):
     require(logs(7), "[LISTEN] CANNOT READ nosuch.wav: File(NotFound)")
     vm.command("kill 7")
     require(vm.command("run listen --wav &"), "PID=8 NAME=listen BACKGROUND")
-    require(logs(8), "USAGE: LISTEN [SECONDS] | LISTEN --vad [SECONDS] | LISTEN [--vad] --wav FILE")
+    require(logs(8), "USAGE: LISTEN [TIME] [--until-key] | LISTEN --vad [TIME] [--until-key] | LISTEN --live [TIME] [--until-key] | LISTEN [--vad] --wav FILE")
     vm.command("kill 8")
     # hear (issue 078): commands recognized in a WAV file, the phrase outside the grammar refused; the microphone's
     # silence holds nothing.
@@ -11947,7 +12016,7 @@ def listen_suite(vm, starts):
     # The microphone has one owner at a time (idl/audio.wit 1.1): hear cannot record while listen does. hear asks once
     # listen holds it, for up to 60 s (000-APP-0131: on a loaded machine hear came before listen, or after its 10 s).
     pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen --vad 60 &"))[1]
-    require(logs(pid, "[LISTEN] LISTENING FOR SPEECH 60 S"), "[LISTEN] LISTENING FOR SPEECH 60 S")
+    require(logs(pid, "[LISTEN] LISTENING FOR SPEECH 1 MIN"), "[LISTEN] LISTENING FOR SPEECH 1 MIN")
     vm.send("hear 1\n")
     require(vm.expect("MIND> ", timeout=60, after="hear 1\n"), "HEAR: THE MICROPHONE IS BUSY (ANOTHER PROGRAM RECORDS)")
     vm.command(f"kill {pid}")
@@ -11960,11 +12029,60 @@ def listen_suite(vm, starts):
     vm.serial(enter=False)  # the screenshot was taken in QEMU's monitor
     vm.send("\x1b\n")
     vm.expect(f"PID={pid} EXITED. SHELL RESUMED.")
+    listen_times(vm)
     assert "FAULT PID=" not in vm.command("faults")
     print(f"PASS: microphone capture through audio_gw (48 kHz, AC97 PCM in, one owner), playback{' on an interrupt line shared with the network card, both drivers interrupted' if shared else ''}, program arguments, run by name, "
           f"speech detection on the microphone and in a WAV file ({len(starts)} phrases at {found} ms), "
           "voice commands recognized by hear, say's text on its screen (Cyrillic, whole), voice control in the shell (a tool started, the time spoken, a service stopped "
           "only after yes, a file read aloud, a phrase outside the grammar answered and nothing run)", flush=True)
+
+
+def listen_times(vm):
+    """551-APP-0161, the maintainer's ask through DRV: listen for a time past the old 10 s, until a key, and the two
+    combined; --vad the same; --live, the microphone straight to the output. QEMU's "none" backend gives silence at the
+    real rate, so each run takes its time."""
+    def done(pid, timeout=90):
+        text, deadline = "", time.monotonic() + timeout
+        while "[LISTEN] DONE" not in text:
+            assert time.monotonic() < deadline, text[-1500:]
+            time.sleep(1)
+            text += vm.command(f"logs {pid}")
+        return text
+    # 12 s, past the old bound: kept whole and played back.
+    pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen 12 &"))[1]
+    log = done(pid)
+    require_all(log, "[LISTEN] RECORDING 12 S", "[LISTEN] RECORDED 576000 FRAMES (12000 MS), PEAK 0, RMS 0, OVERFLOWS 0", "[LISTEN] PLAYED BACK")
+    assert "KEEPING THE LAST" not in log, log
+    vm.command(f"kill {pid}")
+    # Until a key, in front: its last minute kept, a key ends it, what was kept is played back.
+    for command, said in (("listen --until-key", "[LISTEN] RECORDING UNTIL A KEY"), ("listen 30s --until-key", "[LISTEN] RECORDING 30 S OR UNTIL A KEY"),
+                          ("listen --vad --until-key", "[LISTEN] LISTENING FOR SPEECH UNTIL A KEY")):
+        vm.send(command + "\n")
+        first = vm.expect(said, timeout=30)
+        time.sleep(2)
+        vm.send("x", raw=True)
+        out = vm.expect("[LISTEN] DONE", timeout=60)
+        require(out, "[LISTEN] STOPPED BY A KEY AT ")
+        if "--vad" in command:
+            require(out, " UTTERANCES IN ")
+        else:
+            require_all(out, "[LISTEN] PLAYED BACK", "OVERFLOWS 0")
+            if "30s" not in command:
+                require(first + out, "[LISTEN] KEEPING THE LAST 1 MIN OF IT FOR THE PLAYBACK")
+        vm.send("\x1b")
+        vm.expect("EXITED. SHELL RESUMED.", timeout=30)
+    # The microphone straight to the output for 2 s, nothing kept.
+    pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen --live 2 &"))[1]
+    log = done(pid)
+    require_all(log, "[LISTEN] THE MICROPHONE TO THE OUTPUT 2 S", "[LISTEN] LIVE: 96000 FRAMES (2000 MS) FROM THE MICROPHONE TO THE OUTPUT, PEAK 0, OVERFLOWS 0")
+    vm.command(f"kill {pid}")
+    # A time it does not take.
+    pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen 5h &"))[1]
+    require(done(pid), "USAGE: LISTEN [TIME] [--until-key]")
+    vm.command(f"kill {pid}")
+    print("PASS: listen (551-APP-0161): 12 s recorded whole past the old 10 s; until a key, and 30 s or a key, each ended by a "
+          "key and played back (the last minute kept until a key); --vad until a key; --live 2 s from the microphone to the "
+          "output; a time it does not take refused", flush=True)
 
 
 def voice_at_start_check(args, disk, wav):
@@ -18271,6 +18389,48 @@ def wm_suite(vm):
         # The fill of the 8 × 12 arrow at twice its size: 108 pixels within 16 × 24, its rows 2 to 10 and columns 1 to 6.
         xs, ys = [p[0] for p in found], [p[1] for p in found]
         assert (max(xs) - min(xs) + 1, max(ys) - min(ys) + 1) == (12, 18), (min(xs), max(xs), min(ys), max(ys))
+        # A move out of Settings, off the top bar (215-APP-0162: such a move draws the arrow alone, what was under it put
+        # back): the same 108 yellow pixels at the new place, nothing left at the old one.
+        keys("esc", text="MODE=NORMAL")
+        for move in mouse_moves(-150, 80):
+            vm.hmp(move)
+            time.sleep(.05)
+        moved = []
+        for _ in range(20):
+            time.sleep(.3)
+            _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+            width = int(size.split()[0])
+            moved = [(i // 3 % width, i // 3 // width) for i in range(0, len(pixels), 3) if pixels[i:i + 3] == b"\xff\xe0\x00"]
+            vm.serial(enter=False)
+            if len(moved) == 27 * 4 and min(p[0] for p in moved) < min(xs):
+                break
+        else:
+            raise AssertionError((len(moved), moved[:4], min(xs)))
+        mx, my = [p[0] for p in moved], [p[1] for p in moved]
+        assert (max(mx) - min(mx) + 1, max(my) - min(my) + 1) == (12, 18), (min(mx), max(mx), min(my), max(my))
+        # pointer = none past the largest size: no arrow drawn, before or after the mouse moves, its moves still taken.
+        keys("alt-s", text="MODE=SETTINGS")
+        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys("ret", text="SETTINGS=Screen:Scale")
+        keys("down", text="SETTINGS=Screen:Pointer")
+        for size in ["250", "300", "400", "500", "600", "800"]:
+            keys("right", text=f"; pointer = {size}; ")
+        keys("right", text="[WM] POINTER: NONE DRAWN, ITS EVENTS TAKEN (pointer = none)")
+        until("; pointer = none; pointer-colour = yellow; SAVED")
+        screen_has("Pointer     < none >")
+        before = re.findall(r"POINTER=(\d+,\d+)", "".join(seen))[-1]
+        for move in mouse_moves(200, -60):
+            vm.hmp(move)
+            time.sleep(.05)
+        time.sleep(1)
+        _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+        assert sum(1 for i in range(0, len(pixels), 3) if pixels[i:i + 3] == b"\xff\xe0\x00") == 0, "no arrow drawn"
+        keys("left", text="[WM] POINTER SIZE 800%: 64X96 PIXELS, YELLOW")
+        after = re.findall(r"POINTER=(\d+,\d+)", "".join(seen))[-1]
+        assert after != before, ("the moves taken with no pointer drawn", before, after)
+        for size in ["600", "500", "400", "300", "250", "200"]:
+            keys("left", text=f"; pointer = {size}; ")
+        keys("down", text="SETTINGS=Screen:Colour")
         keys("left", text="; pointer-colour = black; SAVED")
         keys("left", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("up", text="SETTINGS=Screen:Pointer")
@@ -18280,7 +18440,9 @@ def wm_suite(vm):
         require("".join(seen), "; scale = auto; pointer = auto; pointer-colour = white; SAVED")
         keys("esc", text="MODE=NORMAL")
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
-              "fill at twice its size), kept in data/wm.conf, then auto and white again", flush=True)
+              "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
+              "800% (no arrow drawn, the mouse's moves taken), "
+              "kept in data/wm.conf, then auto and white again (215-APP-0162)", flush=True)
 
     def screen_has(text):
         # `text` on the screen within 6 s; the screen.
@@ -21122,6 +21284,7 @@ def main():
     parser.add_argument("--audio-elf", help="test-only ELF built from tests/audio_stub (capture and playback together in the usbaudio suite, 000-DRV-0093); found where the fixture scripts put it")
     parser.add_argument("--video-elf", help="test-only ELF built from tests/video_stub (two cameras at once in the cameras suite, 158-DRV-0082); found where the fixture scripts put it")
     parser.add_argument("--levels-elf", help="test-only ELF built from tests/levels_stub (the audio levels through a plain client in the audio suite, 000-DRV-0057); found where the fixture scripts put it")
+    parser.add_argument("--updread-elf", help="test-only ELF built from tests/updread_stub (the updater's reading client lent to a program in the hubupdate suite, 100003-APP-0151); found where the fixture scripts put it")
     parser.add_argument("--secret-elf", help="test-only ELF built from tests/secret_stub (a console program's secret line in the shell suite, 000-APP-0126); found where the fixture scripts put it")
     parser.add_argument("--gateway-elf", help="test-only ELF built from tests/gateway_stub (stands in for effector_gw in the modes suite, 750-KRN-0120, 0121); found where the fixture scripts put it")
     parser.add_argument("--wlansim-elf", help="test-only ELF built from tests/wlansim (QEMU's stand-in radio, 550-NET-0018); found where the fixture scripts put it")
@@ -21161,7 +21324,7 @@ def main():
         Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-gateway-target/x86_64-unknown-none/release/gateway_stub"
     args.gateway_elf = args.gateway_elf or (str(gateway) if gateway.exists() else None)
     # The shell suite's console programs (000-APP-0126, 311-APP-0121): aarch64 beside the image, x86 in MIND_TEST_OUT.
-    for name in ("secret", "storewrite", "clip"):
+    for name in ("secret", "storewrite", "clip", "updread"):
         built = ROOT / IMAGE / f"fixture-{name}.elf" if args.arch == "aarch64" else \
             Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / f"mind-{name}-target/x86_64-unknown-none/release/{name}_stub"
         setattr(args, f"{name}_elf", getattr(args, f"{name}_elf") or (str(built) if built.exists() else None))

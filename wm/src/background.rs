@@ -149,9 +149,10 @@ impl Config {
                     },
                     "pointer" => match value.trim_end_matches('%').trim_end() {
                         "auto" => config.pointer = None,
+                        "none" => config.pointer = Some(crate::pointer::NONE),
                         n => match n.parse::<u16>().ok().filter(|n| crate::pointer::SIZES.contains(n)) {
                             Some(n) => config.pointer = Some(n),
-                            None => wrong("pointer is auto, 100, 150, 200, 250, 300, 400, 500, 600 or 800"),
+                            None => wrong("pointer is auto, 100, 150, 200, 250, 300, 400, 500, 600, 800 or none"),
                         },
                     },
                     "pointer-colour" => match crate::pointer::COLOURS.iter().position(|c| c.0 == value) {
@@ -177,7 +178,7 @@ impl Config {
         let place = PLACES.iter().find(|p| p.1 == self.place).map_or("bottom-right", |p| p.0);
         let pattern = PATTERNS.iter().find(|p| p.1 == self.pattern).map_or("waves", |p| p.0);
         let scale = self.scale.map_or(String::from("auto"), |s| format!("{}", s));
-        let pointer = self.pointer.map_or(String::from("auto"), |s| format!("{}", s));
+        let pointer = match self.pointer { None => String::from("auto"), Some(crate::pointer::NONE) => String::from("none"), Some(s) => format!("{}", s) };
         let colour = crate::pointer::COLOURS.get(self.pointer_colour).map_or("white", |c| c.0);
         format!("# wm's desktop background (000-APP-0047, 000-APP-0050), scale and pointer (000-APP-0061)\n\
                  # background = none | abstract | image <file> (BMP, PNG or JPEG) | combined <file> (the image under the pattern)\n\
@@ -187,7 +188,7 @@ impl Config {
                  # time-size = 50 | 75 | 100 | 125 | 150 | 200 | 250 | 300; text-size = 50 | 100 | 150 | 200 | 250 | 300 (percent)\n\
                  # face = digital | analog (a dial with hands, and gauges of the CPU load, the memory in use and the battery)\n\
                  # scale = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 (percent; auto: from the screen at each start)\n\
-                 # pointer = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 | 800 (percent of 8 x 12; auto: at the scale)\n\
+                 # pointer = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 | 800 | none (percent of 8 x 12; auto: at the scale; none: not drawn)\n\
                  # pointer-colour = white | black | yellow | orange | red | green | cyan | magenta\n\
                  background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nscale = {}\n\
                  pointer = {}\npointer-colour = {}\n",

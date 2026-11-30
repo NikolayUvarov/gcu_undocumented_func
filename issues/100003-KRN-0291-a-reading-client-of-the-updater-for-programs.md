@@ -1,6 +1,6 @@
 # 100003-KRN-0291 — A reading client of the updater for programs: `SLOT_UPDATE_READ` and `REQUEST_UPDATE_READ` (ABI 39)
 
-**Type:** ABI, `init` · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** in progress (in `main` since round 183, c2318c10b3, 2026-11-28; the shell's lending is APP's) · **Blocked by:** — · **Main task:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md), for [100003-APP-0151](100003-APP-0151-improve-on-mind-core.md) · **With:** [100003-UPD-0052](100003-UPD-0052-the-updaters-reading-badge.md) · **Constitution:** MC-3.11, MC-11.5, MC-12.4
+**Type:** ABI, `init` · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** in progress (in `main` since round 183, c2318c10b3, 2026-11-28; the shell's lending is APP's) · **Blocked by:** — · **Main task:** [100003](100003-mind-hub-requests-conversation-check-and-updates.md), for [100003-APP-0151](../issues-done/100003-APP-0151-improve-on-mind-core.done) · **With:** [100003-UPD-0052](100003-UPD-0052-the-updaters-reading-badge.md) · **Constitution:** MC-3.11, MC-11.5, MC-12.4
 
 ## Problem
 

@@ -3,8 +3,8 @@
 /// (REQUEST_SHELL), and a client gets only what the interface offers: the shell decides which commands it takes, and
 /// asks the user in its own window before one that changes the machine, except the clock its window manager sets (1.3),
 /// the keyboard's layout (1.10) and the machine's name (1.11). A console program's secret line (1.12) comes through a
-/// copy of the client badged for that alone.
-package mind:shell@1.12.0;
+/// copy of the client badged for that alone. MIND Hub's window (1.13) starts in the shell's window.
+package mind:shell@1.13.0;
 
 interface shell {
     /// Why the shell did not do it: no window broker client, or no memory for the window; (1.1) a command it does not
@@ -79,4 +79,9 @@ interface shell {
     /// client badged for this call alone; `refused` for any other client, and for a program that is not the console
     /// program in front of its session; `busy` while another line is being typed.
     secret-line: func(prompt: string<80>) -> result<bytes<256>, error>;
+    /// Starts `improve window` in the shell's window, opened if need be, as typed there (1.13, 100003-APP-0163): for the
+    /// window manager the shell started, whose MIND Hub mark a click asks it. `improve` then opens a window of its own,
+    /// with what the shell lends it, as from any command typed there. `refused` for any other client; `busy` while a
+    /// program runs in the front of that window; `unavailable` or `no-memory` when the window cannot open.
+    hub-window: func() -> result<_, error>;
 }

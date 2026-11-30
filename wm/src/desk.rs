@@ -487,6 +487,8 @@ pub enum Action {
     Close(u32),
     /// Start a program in a new window.
     Run(String),
+    /// MIND Hub's window, which the shell starts in its window (shell.wit 1.13, 100003-APP-0163).
+    HubWindow,
     /// Leave: the programs keep running, their windows hidden, until the next `wm`.
     Detach,
     /// Ask every program to end, then leave.
@@ -864,9 +866,9 @@ impl Wm {
         if pressed && y == 0 && self.desk.full_screen().is_none() {
             // The battery's item: a click shows the minutes, or the charge again (211-APP-0070).
             if self.chip().is_some_and(|chip| x + chip.chars().count() >= self.desk.cols) { self.battery_minutes = !self.battery_minutes; return Action::Redraw; }
-            // The hub's mark: what waits, on the status line (100003-APP-0153).
+            // The hub's mark (100003-APP-0153): a click opens MIND Hub's window, where what waits is answered (100003-APP-0163).
             let (battery, hub) = self.right_chips();
-            if hub > 0 && x + battery < self.desk.cols && x + battery + hub >= self.desk.cols { self.notice = Some(crate::waiting::said(&self.hub)); return Action::Redraw; }
+            if hub > 0 && x + battery < self.desk.cols && x + battery + hub >= self.desk.cols { return Action::HubWindow; }
             if let Some(&(at, _, item)) = self.top_bar().0.iter().find(|&&(at, width, _)| x >= at && x < at + width) { return self.bar(item, at); }
         }
         // The status line's notice offers a command: a click on it runs that.
@@ -1201,6 +1203,13 @@ impl Wm {
             }
             _ => {}
         }
+    }
+
+    /// Whether the pointer's move from cell `was` to where it is now changed nothing drawn but the pointer
+    /// (215-PRT-0018): in no menu, dialog, drag or placement, and over no item of the top bar, which lights under it.
+    pub fn moved_alone(&self, was: Option<(usize, usize)>) -> bool {
+        matches!(self.mode, Mode::Normal) && self.drag.is_none() && self.desk.held.is_none()
+            && was.is_some_and(|(_, y)| y != 0) && self.pointer.is_some_and(|(_, y)| y != 0)
     }
 
     /// The state line after each event.
