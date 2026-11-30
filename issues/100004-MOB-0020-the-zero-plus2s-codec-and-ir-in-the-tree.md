@@ -1,6 +1,6 @@
 # 100004-MOB-0020 — The Zero Plus 2's tree enables the expansion board's codec and IR receiver
 
-**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/board_image.py`, `scripts/boards.toml`), for DRV's 100004-DRV-0123 and 100004-DRV-0124 · **Owner:** `MOB` · **Priority:** P2 · **Status:** open (2026-11-30) · **Blocked by:** [100004-MOB-0019](100004-MOB-0019-the-zero-plus2s-expansion-board-usb.md) reaching `main` (this branch is built on it); for the run on the board, a card written again (the maintainer's act) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/board_image.py`, `scripts/boards.toml`), for DRV's 100004-DRV-0123 and 100004-DRV-0124 · **Owner:** `MOB` · **Priority:** P2 · **Status:** open (2026-11-30: built, two builds the same bytes; not seen on the board) · **Blocked by:** [100004-MOB-0019](100004-MOB-0019-the-zero-plus2s-expansion-board-usb.md) reaching `main` (this branch is built on it); for the run on the board, a card written again (the maintainer's act) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -65,15 +65,40 @@ pin state is applied. Its R_PIO driver does not even know the function: `sun8i_h
 
 ## Acceptance criteria
 
-- [ ] `codec`, `ir` and `r_ir_rx_pin` confirmed in U-Boot's tree at the tag, and no U-Boot driver acting on the nodes.
-- [ ] The Zero Plus 2's firmware, built twice from the pinned sources, gives the same bytes, and its tree differs from
+- [x] `codec`, `ir` and `r_ir_rx_pin` confirmed in U-Boot's tree at the tag, and no U-Boot driver acting on the nodes
+      (Problem).
+- [x] The Zero Plus 2's firmware, built twice from the pinned sources, gives the same bytes, and its tree differs from
       `d9f7287f…`'s only in the codec's and the receiver's `status` and the receiver's two pin properties, phandles
       mapped by node path; the SPL, U-Boot proper, BL31 and the environment are the same bytes; the Zero 3's firmware is
-      the bytes pinned before.
-- [ ] `tests/board_image_test.py` and `tests/build_and_write_args_test.py` pass.
+      the bytes pinned before. (`a31bb52b…`, 761285 bytes; Progress.)
+- [x] `tests/board_image_test.py` and `tests/build_and_write_args_test.py` pass.
 - [ ] On the board (MC-12.1), with a card written from a tree carrying this: U-Boot boots as before, and the kernel's
       `PLATFORM NODES` line counts the two nodes more. Not claimed until seen; the drivers' own runs are DRV-0123's and
       DRV-0124's.
+
+## Progress
+
+2026-11-30, on `claude/100004-MOB-0020-h5-codec-and-ir-in-the-tree` (built on 100004-MOB-0019's branch at `940ed470f`):
+
+- **The firmware** (plan steps 1 to 4): built twice from the pinned sources with Ubuntu 24.04's gcc-aarch64-linux-gnu
+  13.3.0, the second time in another cache directory (other paths to the sources and the `.dtsi`), and once more there
+  with the script as committed: 761285 bytes, SHA-256
+  `a31bb52b95da8e02f9f6fc7a4adace326227db58d9a843ec95a0973d94b2803d`, each time (before: `d9f7287f…`, 761253 bytes).
+  The build's own check printed the six nodes `okay` and `ir's pins: default, r-ir-rx-pin`. Against `d9f7287f…`:
+  - the SPL, the FIT's `uboot`, `atf` and `scp` images and the environment are the same bytes, and the `.config` differs
+    only in `CONFIG_DEVICE_TREE_INCLUDES`'s path;
+  - the tree in its FIT (`fdt-1`, 33528 bytes before, 33560 now), decompiled with the build's `dtc` and compared node by
+    node with phandles mapped by path (a scratch script, not committed): the same 152 nodes and 111 phandles; 68
+    phandles renumbered (0x24–0x66 up by one, `r-ir-rx-pin` from 0x67 to 0x24) and the 12 properties that reference
+    them changed with them, each cell to its own node's new number; besides those, four properties:
+    `/soc/codec@1c22c00` `status` and `/soc/ir@1f02000` `status`, `disabled` before, `okay` now, and the receiver's
+    new `pinctrl-names = "default"` and `pinctrl-0`, pointing at `/soc/pinctrl@1f02c00/r-ir-rx-pin`;
+  - the Zero 3's firmware, built with settings 8, is the bytes pinned before, `4f31024e…`.
+- **The build's check refuses a wrong tree:** its Python, run alone on the built FIT, failed for `ir=r_i2c_pins` (the
+  node's `pinctrl-0` is not that group) and for `codec=r_ir_rx_pin` (the codec has no `pinctrl-0`), and passed for the
+  entry as it is.
+- **Tested on LEG9:** `tests/board_image_test.py` (9 tests) and `tests/build_and_write_args_test.py` (26): passed.
+- **The board:** not run; the card is the maintainer's to write.
 
 ## Related
 
