@@ -94,8 +94,6 @@ pub const MAILBOX_HALT: u32 = 1 << 4;
 /// Function 2's address: the chip common core's window, in 32-bit words.
 pub const F2_ADDRESS: u32 = ENUM_BASE & (WINDOW_SIZE - 1) | ACCESS_32;
 
-/// The controller's dividers of the 24 MHz module clock U-Boot's probe leaves: 184 kHz to identify, then 12 MHz.
-pub const CLOCKS: sdio::Clocks = sdio::Clocks { ident: 65, data: 1 };
 /// The deadlines, in ns.
 pub const F1_NS: u64 = 100_000_000;
 pub const ALP_NS: u64 = 100_000_000;
@@ -506,13 +504,16 @@ impl<B: Bus, C: Clock> Chip<B, C> {
     }
 }
 
-/// The chip brought up from its card's power-on: the card set up, the backplane reached on ALP, the chip and its cores
+/// The chip brought up from its card's power-on: the card clock timed, the card set up, the backplane reached on ALP, the chip and its cores
 /// found, the ARM held while `firmware` goes to RAM's start and `nvram` (packed, nvram.rs) to its end, each read back;
 /// the ARM let run, HT, function 2 ready. Each step is said through `log`; a failure names its stage.
 pub fn up<B: Bus, C: Clock>(mut host: Host<B, C>, firmware: &[u8], nvram: &[u8], log: &mut dyn FnMut(fmt::Arguments)) -> Result<Chip<B, C>, (Stage, Error)> {
-    let card = sdio::init(&mut host, CLOCKS, true).map_err(|failure| (Stage::Card, Error::Card(failure)))?;
-    log(format_args!("SDIO CARD: MANFID {:#06x}:{:#06x}, {} FUNCTIONS, CCCR REVISION {:#04x}, CAPABILITY {:#04x}, RCA {:#06x}, {} DATA LINE{}",
-        card.vendor, card.device, card.functions, card.revision, card.capability, card.rca, if card.four_bit { 4 } else { 1 }, if card.four_bit { "S" } else { "" }));
+    // The dividers from the card clock timed: U-Boot leaves mmc1's at 200 kHz undivided on this board, not its probe's 24 MHz.
+    let hz = sdio::card_clock(&mut host).map_err(|fault| (Stage::Card, Error::Card(sdio::Failure::Fault(sdio::Step::Clock, fault))))?;
+    let clocks = sdio::clocks(hz);
+    let card = sdio::init(&mut host, clocks, true).map_err(|failure| (Stage::Card, Error::Card(failure)))?;
+    log(format_args!("SDIO CARD: MANFID {:#06x}:{:#06x}, {} FUNCTIONS, CCCR REVISION {:#04x}, CAPABILITY {:#04x}, RCA {:#06x}, {} DATA LINE{}; CARD CLOCK {} HZ UNDIVIDED (TIMED), DIVIDERS {} TO IDENTIFY, {} AFTER",
+        card.vendor, card.device, card.functions, card.revision, card.capability, card.rca, if card.four_bit { 4 } else { 1 }, if card.four_bit { "S" } else { "" }, hz, clocks.ident, clocks.data));
     if card.vendor != 0x02D0 || card.functions < 2 { return Err((Stage::Card, Error::NotBroadcom(card.vendor, card.device))); }
     let mut chip = Chip::new(host, card);
     bring_up(&mut chip, firmware, nvram, log)?;

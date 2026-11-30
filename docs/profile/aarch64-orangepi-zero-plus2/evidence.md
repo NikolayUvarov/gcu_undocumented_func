@@ -17,6 +17,24 @@ Checked from the console by `scripts/board_stage1.py` ([docs/boards/allwinner-fi
 | A reboot through PSCI | — | not tested |
 | The bench's components | — | to be named |
 
+## The Wi-Fi's phase 1 on the board (100004-MOB-0015)
+
+The board on LEG9's COM16 (UART0, 115200, MIND Link); its card written from `fast-test` afb3a8e54dc7 (U-Boot v2026.10
+with MOB's preboot, `init` with 100004-KRN-0306); the firmware files of `scripts/firmware/bcm43430.py` put over the link
+into `data/firmware/brcm/`; `bcm_fmac` replaced over the link (not verified, until the next boot) by the build of
+`claude/100004-MOB-0015-h5-wifi-board` 8ae96644e, SHA-256 `2a7f5c7b3330aa7993760a075d4c065323d25bf3bb03e37cce2f689e85c1b815`.
+Run on 2026-11-30, twice on one boot (at 1501 s and 2165 s); the log lines are in the issue.
+
+| Statement | Run | Status |
+|---|---|---|
+| mmc1's card clock undivided, as U-Boot leaves it: 200 kHz | `CARD CLOCK 199854 HZ UNDIVIDED (TIMED)` (CMD0 with and without its 80 clocks) | seen on one boot; U-Boot's cause not looked into |
+| The AP6212 answers on mmc1's SDIO, so the module is powered: MANFID 0x02d0:0xa9a6, 2 functions, CCCR 0x32, 4 data lines | `SDIO CARD: …` | seen |
+| The chip 43430 revision 1 (A1), 5 cores from its enumeration ROM, 524 288 bytes of RAM | `CHIP 43430 (0xa9a6) REVISION 1, …`, `CORE …`, `RAM: 524288 BYTES` | seen |
+| The firmware (419 798 bytes) and the packed NVRAM (500 bytes) written with the ARM held and read back the same | `FIRMWARE: … READ BACK THE SAME`, `NVRAM: … READ BACK THE SAME` | seen; 10.7 s at 200 kHz |
+| The firmware runs: HT, function 2 ready, `ver` and `cur_etheraddr` answered through BCDC | `FIRMWARE'S VERSION ("ver"): wl0: Mar 30 2021 01:12:21 version 7.45.98.118 (7d96287 CY) FWID 01-32059766`, `MAC ADDRESS ("cur_etheraddr"): b0:f1:ec:60:6e:a0` | seen; the frames then polled for two minutes without a failure |
+| The first start after power-on with this driver | — | not tested: each run came after earlier ones on the same boot |
+| mmc0's writes with `host.rs`'s first word before the command | — | not tested on the board (`tests/sunxi_mmc_host.rs` only) |
+
 ## What exists before the board, and what it is evidence of
 
 | Statement | Evidence | Of what only |

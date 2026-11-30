@@ -283,6 +283,31 @@ What the log shows (`/home/un/.local/share/mind-bench/logs-2026-11-29/z3-ohci-2.
    - **What `usb_stop` would cost.** U-Boot's `usb stop` would stop both controllers, but its drivers then switch off their clocks and assert their resets, and `usb_host` could no longer reach them.
    - **Proposed:** the kernel stops the tree's enabled EHCI and OHCI nodes before the boot-services memory joins the pool (USBCMD's run bit, then HCRESET; HcCommandStatus.HCR). That takes no clock. Or such pages are kept out until `usb_host` has started.
 
+## Progress (2026-11-30, the board's own card)
+
+**The card:** written by the maintainer from `fast-test` 9ec691a06 (with `--slots --link-dev --mmc-write --effector-from …`), so the card's own `usb_host` has OHCI and nothing was replaced. It is a `fast-test` card, not evidence for `main`.
+
+- **The firmware's controllers are stopped first** (100004-KRN-0307, item 2 above):
+  - `THE FIRMWARE LEFT THE EHCI AT 0x5200000 RUNNING: HALTED`;
+  - `THE FIRMWARE LEFT THE OHCI AT 0x5200400 RUNNING (HCCA AT 0xbbf31f00): PUT IN USBRESET`;
+  - `usb_host` then reads `HCCONTROL 00000003`.
+- **At boot** the dongle (046D:C534) was set up on OHCI1 as before, both interfaces polled.
+- **With the maintainer's keys and mouse** (2026-11-30):
+  ```
+  163.520 usb_host: [USB] OHCI ENDPOINT DESCRIPTOR 4: FIRST REPORT (8 BYTES)
+  166.100 usb_host: [USB] OHCI ENDPOINT DESCRIPTOR 5: FIRST REPORT (8 BYTES)
+  166.100 usb_hid: [USB_HID] 046D:C534 REPORT [02, 01, 00, 00, 00, 00, 00, 00]
+  166.230 usb_hid: [USB_HID] 046D:C534 REPORT [02, 00, 00, 00, 00, 00, 00, 00]
+  166.310 usb_hid: [USB_HID] 046D:C534 REPORT [02, 01, 00, 00, 00, 00, 00, 00]
+  ```
+  - Descriptor 4 is the keyboard's endpoint 81, and descriptor 5 the mouse's endpoint 82.
+  - `usb_hid` logs a pointer's first three reports only, here button 1 pressed, released and pressed. It never logs a keyboard's keys.
+- **Not shown:**
+  - a key reaching the shell: the board has no screen, and its shell's console is the link;
+  - a high-speed device or a stick on EHCI1;
+  - the H5's port.
+- **KRN's two items** (above) are done: the PCI OHCI grant as 100004-KRN-0308, with `ohci` in two CI groups; the firmware's controllers stopped as 100004-KRN-0307. Both are in `main` since round 193.
+
 ## Related
 
 [100004](100004-two-allwinner-boards-before-the-phone.md), [100001](100001-telephony-sms-and-calls-through-the-modem.md), [164](../issues-done/164-usb-hid-keyboard-and-mouse.done).
