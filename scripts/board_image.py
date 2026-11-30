@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shlex
 import struct
 import subprocess
@@ -34,6 +35,8 @@ FIELDS = {"": ("title", "soc", "arch", "main-task"),
           "emmc": ("present", "note")}
 # What board_uboot.sh takes from an entry whose firmware is built from U-Boot and TF-A.
 UBOOT_FIELDS = ("u-boot-defconfig", "tf-a-platform")
+# An Allwinner pin's name, as U-Boot's `gpio` takes it (board_uboot.sh checks the same).
+PIN = re.compile(r"P[A-L][0-9]{1,2}")
 
 
 def entry(name, catalog=CATALOG):
@@ -62,6 +65,9 @@ def entry(name, catalog=CATALOG):
         raise ValueError(f"{name}: sources {', '.join(unknown)} are not in [source]")
     if {"u-boot", "tf-a"} <= set(firmware["sources"]) and any(f not in firmware for f in UBOOT_FIELDS):
         raise ValueError(f"{name}: [firmware] lacks {', '.join(f for f in UBOOT_FIELDS if f not in firmware)}")
+    high = firmware.get("preboot-high", [])
+    if not (isinstance(high, list) and all(isinstance(p, str) and PIN.fullmatch(p) for p in high)):
+        raise ValueError(f"{name}: preboot-high is not a list of Allwinner pins, as [\"PA9\"]")
     digest = firmware["sha256"]
     if not (isinstance(digest, str) and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)):
         raise ValueError(f"{name}: sha256 is not 64 lower-case hex digits")
@@ -91,7 +97,8 @@ def shell(e):
     firmware, uboot, tfa = e["firmware"], e["source"]["u-boot"], e["source"]["tf-a"]
     values = {"PLAT": firmware["tf-a-platform"], "DEFCONFIG": firmware["u-boot-defconfig"], "FILE": firmware["file"], "KNOWN": firmware["sha256"],
               "KNOWN_WITH": firmware["built-with"], "UBOOT_TAG": uboot["tag"], "UBOOT_COMMIT": uboot["commit"],
-              "TFA_TAG": tfa["tag"], "TFA_COMMIT": tfa["commit"], "STATUS_LED": firmware.get("status-led", ""), "POWER_LED": firmware.get("power-led", "")}
+              "TFA_TAG": tfa["tag"], "TFA_COMMIT": tfa["commit"], "STATUS_LED": firmware.get("status-led", ""), "POWER_LED": firmware.get("power-led", ""),
+              "PREBOOT_HIGH": " ".join(firmware.get("preboot-high", []))}
     lines = [f"{k}={shlex.quote(str(v))}" for k, v in values.items()]
     lines += [f"UBOOT_URLS=({' '.join(map(shlex.quote, uboot['urls']))})", f"TFA_URLS=({' '.join(map(shlex.quote, tfa['urls']))})"]
     return "\n".join(lines)

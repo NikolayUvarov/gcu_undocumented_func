@@ -23,4 +23,5 @@ Checked from the console by `scripts/board_stage1.py` ([docs/boards/allwinner-fi
 |---|---|---|
 | The kernel's reader takes the GIC, the timer, PSCI, four CPUs and the 16550 console from Linux v6.12's tree of this board | `tests/fdt_host.rs` (`the_orange_pi_zero_plus2s_tree`), `tests/nodes_host.rs` | Linux's tree, not U-Boot's copy, on the host |
 | The card's layout: U-Boot at 8 KiB, the partitions from 4 MiB, the volumes read whole | `tests/board_image_test.py` | the card's bytes, made on the host |
+| The card's U-Boot sets `PA9`, the Wi-Fi module's WL_REG_ON, high at its preboot, after the LEDs (100004-MOB-0017) | the built `CONFIG_PREBOOT`, checked by `scripts/board_uboot.sh`; the bytes pinned in `scripts/boards.toml`; `tests/board_image_test.py` for the entry | the firmware's settings, built on the host; the pin's level never measured |
 | MIND Core boots to the shell under U-Boot's UEFI at EL2 on four Cortex-A53 | the CI group `aarch64: the board from a device tree, under U-Boot` | QEMU `virt` only (MC-12.1) |
