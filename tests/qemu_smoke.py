@@ -11202,7 +11202,8 @@ def hub_check(args, disk):
         gone = len(vm.log)
         vm.hmp("sendkey esc"); vm.serial(enter=False)
         deadline = time.monotonic() + 60
-        while not re.search(r"\[WM\] MODE=\w+ FOCUS=\S+ WINDOWS=1@\S+ HUB", vm.log[gone:]):
+        # One window left, the shell's: the console's check above took a number, and the pointer's place is said too.
+        while not re.search(r"\[WM\] MODE=\w+ FOCUS=\S+ WINDOWS=\d+@\S+(?: [A-Z]+=\S+)* HUB=", vm.log[gone:]):
             assert time.monotonic() < deadline, vm.log[gone:][-1500:]
             time.sleep(.5)
             vm.collect()
