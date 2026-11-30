@@ -4,7 +4,9 @@
 //! (CMD5, CMD3, CMD7, CMD52, CMD53, the CCCR, the FBRs, a CIS) as the driver was written from, and its functions are the
 //! test's. It says nothing of a board (MC-12.1).
 use crate::host::*;
+use std::cell::Cell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 /// The card clock undivided where U-Boot's probe of the controller set the module clock last (its mmc_set_mod_clk to 24 MHz).
 pub const BASE_HZ: u64 = 24_000_000;
@@ -156,6 +158,8 @@ pub struct Model {
     pub card: Card, pub faults: Faults, pub seen: Vec<Seen>, pub fifo_writes_while_full: u32,
     /// The FIFO's reset still ending inside, in bus accesses; the words it dropped.
     fifo_hold: u32, pub fifo_dropped: u32,
+    /// The card clocks' time of the commands sent, in ns, taken by TestClock at its next reading.
+    pub elapsed: Rc<Cell<u64>>,
 }
 
 impl Model {
@@ -167,7 +171,7 @@ impl Model {
             tmout: 0xFFFF_FF40, width: 0, blksz: 0x200, bytcnt: 0x200, arg: 0, cmd: 0, resp: [0; 4], rint: 0, imask: 0,
             ntsr: 1 << 31, thldc: 0, samp_dl: 0, dmac: 0, idie: 0,
             fifo: VecDeque::new(), outgoing: VecDeque::new(), incoming: Vec::new(), expected: 0, target: (0, 0, false), reading: false,
-            busy: 0, card, faults, seen: Vec::new(), fifo_writes_while_full: 0, fifo_hold: 0, fifo_dropped: 0,
+            busy: 0, card, faults, seen: Vec::new(), fifo_writes_while_full: 0, fifo_hold: 0, fifo_dropped: 0, elapsed: Rc::default(),
         }
     }
     pub fn hz(&self) -> u64 {
@@ -208,6 +212,9 @@ impl Model {
             return;
         }
         self.seen.push(Seen { index, arg, flags, hz: self.hz(), width: self.width, blksz: self.blksz, bytcnt: self.bytcnt });
+        // Its clocks: the 48 bits, CMD0's 80 before them, the response's bits (a response's timeout as long).
+        let clocks = 48 + if flags & INIT_SEQUENCE != 0 { 80 } else { 0 } + if flags & RESPONSE == 0 { 0 } else if flags & LONG != 0 { 136 } else { 48 };
+        self.elapsed.set(self.elapsed.get() + clocks * 1_000_000_000 / self.hz());
         if self.faults.stuck == Some(index) { return; }
         // Before its address the card answers at 400 kHz or less only.
         if self.card.state < State::Standby && index != 0 && self.hz() > 400_000 { self.rint |= RESPONSE_TIMEOUT | COMMAND_DONE; return; }
@@ -240,7 +247,7 @@ impl Model {
     fn reply(&mut self, index: u8, arg: u32, flags: u32) -> Reply {
         let card = &mut self.card;
         match index {
-            0 => { assert_ne!(flags & INIT_SEQUENCE, 0, "CMD0 sends the 80 clocks first"); Reply::Silent }
+            0 => Reply::Silent,
             5 if card.state <= State::Ready && card.deaf > 0 => { card.deaf -= 1; Reply::Timeout }
             5 if card.state <= State::Ready => {
                 assert_eq!(flags & CHECK_CRC, 0, "R4 has no CRC");
@@ -361,14 +368,19 @@ impl Bus for Model {
     }
 }
 
-/// 1 µs at each reading of the clock, 10 ms at each sleep (a tick on aarch64).
+/// 1 µs at each reading of the clock, and the card clocks' time of the commands sent since; 10 ms at each sleep (a tick
+/// on aarch64).
 #[derive(Default)]
-pub struct TestClock { pub now: u64, pub sleeps: u32 }
+pub struct TestClock { pub now: u64, pub sleeps: u32, pub card: Rc<Cell<u64>> }
 impl Clock for TestClock {
-    fn now_ns(&mut self) -> u64 { self.now += 1_000; self.now }
+    fn now_ns(&mut self) -> u64 { self.now += 1_000 + self.card.take(); self.now }
     fn sleep(&mut self) { self.now += 10_000_000; self.sleeps += 1; }
 }
 
 pub type TestHost = Host<Model, TestClock>;
 
-pub fn host(card: Card, faults: Faults) -> TestHost { Host::new(Model::new(card, faults), TestClock::default(), true) }
+pub fn host(card: Card, faults: Faults) -> TestHost {
+    let model = Model::new(card, faults);
+    let clock = TestClock { card: model.elapsed.clone(), ..TestClock::default() };
+    Host::new(model, clock, true)
+}

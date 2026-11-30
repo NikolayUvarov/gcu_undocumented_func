@@ -278,17 +278,26 @@ impl<B: Bus, C: Clock> Host<B, C> {
     /// One command, its data and its end; the response's words (RESP0 first). On a failure the controller is reset, and a
     /// transfer of several blocks is stopped with CMD12, so the next command finds both ready.
     pub fn command(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> {
-        let result = self.run(command, data);
+        let result = self.run(command, data, command.index == 0);
         if result.is_err() {
             self.recover();
-            if command.auto_stop && self.run(&Command::new(12, 0, Response::Busy), Data::None).is_err() { self.recover(); }
+            if command.auto_stop && self.run(&Command::new(12, 0, Response::Busy), Data::None, false).is_err() { self.recover(); }
         }
         result
     }
 
-    fn run(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> {
+    /// CMD0 with the 80 clocks of the initialization sequence before it, or without, for timing the card clock (sdio.rs).
+    #[allow(dead_code)]
+    pub fn idle(&mut self, sequence: bool) -> Result<(), Fault> {
+        let result = self.run(&Command::new(0, 0, Response::None), Data::None, sequence).map(drop);
+        if result.is_err() { self.recover(); }
+        result
+    }
+
+    // `sequence`: the 80 clocks of the initialization sequence before the command.
+    fn run(&mut self, command: &Command, data: Data, sequence: bool) -> Result<[u32; 4], Fault> {
         let mut flags = START | (command.index & 0x3F) as u32;
-        if command.index == 0 { flags |= INIT_SEQUENCE; } // 80 clocks first
+        if sequence { flags |= INIT_SEQUENCE; }
         if command.index == 12 { flags |= STOP_ABORT; }
         flags |= match command.response {
             Response::None => 0,
