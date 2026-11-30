@@ -1,6 +1,6 @@
 # 100004-KRN-0307 — The tree's EHCI and OHCI the firmware left running are stopped before its memory joins the frame pool
 
-Type: bug · Owner: KRN · Priority: P1 · Status: in progress · Blocked by: — · Roadmap: H / 100004 · Constitution: MC-3.1, MC-5.4, MC-12.3
+**Type:** kernel (`kernel/src/arch/aarch64/devicetree.rs`), bug · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 193; criteria 1 and 2 met, the boards' runs left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-3.1, MC-5.4, MC-12.3
 
 ## Problem
 
@@ -59,6 +59,8 @@ QEMU cannot show criteria 3 and 4: its `virt` machine has no EHCI or OHCI in the
 - x32-2: host tests; aarch64 network, TLS and Effector; aarch64 an update through the link.
 
 No tree in QEMU has such a node, so no line was printed and nothing changed there, as criterion 2 says. Criteria 3 and 4 are the boards' runs.
+
+**Landed** in round 193: `main` 14962a5638, gate 64 of 64 groups (r193), every suite that boots among them.
 
 ## Related
 

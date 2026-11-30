@@ -1,6 +1,6 @@
 # 100004-KRN-0305 — `init` starts `sun8i_emac` on the Zero 3, with the CCU, pin and syscon writes it needs
 
-**Type:** kernel, `init`, ABI, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-29: made on `claude/100004-KRN-0305-sun8i-emac-on-the-zero-3`) · **Blocked by:** [100000-KRN-0279](100000-KRN-0279-random-bytes-on-a-cpu-without-rndr.md) (ABI 42 before 43; the branch carries it) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0120 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.3, MC-12.4
+**Type:** kernel, `init`, ABI, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 193, ABI 43 and handoff 44; the QEMU case of `NODE_UPDATE` and the Zero 3's run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0120 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -107,6 +107,8 @@ Those registers live in nodes no driver holds:
 - x32-2: host tests; aarch64 network, TLS and Effector; aarch64 an update through the link.
 
 The U-Boot group and every suite that boots passed with `sun8i_emac` not started (no EMAC node in `virt`). The QEMU case of `NODE_UPDATE` and `PLATFORM_DEVICE_TREE` is still not made; the Zero 3's run is DRV's.
+
+**Landed** in round 193: `main` 14962a5638, gate 64 of 64 groups (r193), every suite that boots among them.
 
 ## Related
 

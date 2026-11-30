@@ -213,7 +213,6 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md) | `init` starts `sun8i_emac` on the Zero 3: the EMAC's node, an uncached DMA region, and the CCU, pin and syscon writes it needs through a masked write the kernel makes (ABI) (DRV's 100004-DRV-0120) | `KRN` | P1 | 100000-KRN-0279 (order) | H / 100004 |
 | [100004-KRN-0306](100004-KRN-0306-init-starts-bcm-fmac-on-the-h5s-mmc1.md) | `init` starts `bcm_fmac` for the H5's Wi-Fi on MMC1, after `vfs_server` (MOB's 100004-MOB-0015) | `KRN` | P1 | — | H / 100004 |
 | [100004-KRN-0307](100004-KRN-0307-the-firmwares-usb-stopped-before-its-memory-joins-the-pool.md) | The tree's EHCI and OHCI the firmware left running are stopped before its boot-services memory joins the frame pool (DRV's report on the Zero 3) | `KRN` | P1 | — | H / 100004 |
-| [100004-KRN-0308](100004-KRN-0308-init-grants-a-pci-ohci-to-usb-host.md) | `init` grants a PCI OHCI to `usb_host`, and the `ohci` suite runs in CI (DRV's 100004-DRV-0067) | `KRN` | P2 | — | H / 100004 |
 | [211-KRN-0053](211-KRN-0053-debug-mode-programs-log-to-the-log-volume.md) | Debug mode: with `log:debug.txt` the loader gives every program a log client, so what it prints reaches this boot's log file (made; the QEMU check left) | `KRN` | P1 | — | track A |
 | [211-DRV-0017](211-DRV-0017-usb-input-delayed-by-hub-polling.md) | USB input a second late on the MacBook Pro: EHCI hub ports were polled by control transfers that each slept a tick (fixed, the Mac's run left) | `DRV` | P0 | — | track A |
 | [211-DRV-0119](211-DRV-0119-set-address-settles-before-the-first-request.md) | `usb_host`: 10 ms after SET_ADDRESS before a device's first request (the MacBook's USB 2 stick: a transaction error at the device descriptor) | `DRV` | P1 | — | 211 |
@@ -448,6 +447,7 @@ Requests that wait for a track to number them: [requests-EFF.md](requests-EFF.md
 
 | № | Task | Result |
 |---|---|---|
+| [100004-KRN-0308](../issues-done/100004-KRN-0308-init-grants-a-pci-ohci-to-usb-host.done) | `init` grants a PCI OHCI to `usb_host`; the `ohci` suite in CI (DRV's 100004-DRV-0067) | BAR0 and 96 KiB of DMA in `mind::usb::OHCI`'s slots; `ohci` in the x86 keys and aarch64 programs groups; round 193 |
 | [313-STO-0054](../issues-done/313-STO-0054-the-two-machines-check-within-its-groups-limit.done) | The two machines' check within its gate group's limit | one CPU each, its time logged: 22 s and 15 s in round 149's gate |
 | [100004-PRT-0020](../issues-done/100004-PRT-0020-the-watchdog-backs-a-reboot.done) | A reboot on an Allwinner board backed by the A31's watchdog (MOB's ask) | Armed at 0.5 s before PSCI's `SYSTEM_RESET`; round 190; the Zero Plus2 comes back from a reboot on command, which it did not before |
 | [700-BLT-0012](../issues-done/700-BLT-0012-the-device-due-longest-is-paged-first.done) | The device due longest is paged first: one listed after an asleep LE mouse is not starved | of the devices due, the one whose next try came first is paged; on the Ryzen the keyboard listed after the asleep mouse was paged 55 s after `bt_hci`'s start and connected |

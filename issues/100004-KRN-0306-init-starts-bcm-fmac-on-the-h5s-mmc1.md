@@ -1,6 +1,6 @@
 # 100004-KRN-0306 — `init` starts `bcm_fmac` for the H5's Wi-Fi on MMC1
 
-**Type:** `init`, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-29: made on `claude/100004-KRN-0306-bcm-fmac-on-mmc1`) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0015 · **Constitution:** MC-3.1, MC-3.7, MC-12.3
+**Type:** `init`, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 193, handoff 42; MOB's run on the Zero Plus2 left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0015 · **Constitution:** MC-3.1, MC-3.7, MC-12.3
 
 ## Problem
 
@@ -40,8 +40,8 @@ The H5's Wi-Fi module, the AP6212 (BCM43430), sits on SDIO behind the second MMC
 
 ## Acceptance criteria
 
-- [ ] `init` starts `bcm_fmac` for the H5's MMC1 with its registers and a firmware reader, after `vfs_server`, and for no node elsewhere.
-- [ ] Host tests above pass; QEMU on both architectures shows `NOT STARTED: NO DEVICE` and the suites pass.
+- [x] `init` starts `bcm_fmac` for the H5's MMC1 with its registers and a firmware reader, after `vfs_server`, and for no node elsewhere.
+- [x] Host tests above pass; QEMU on both architectures shows `NOT STARTED: NO DEVICE` and the suites pass.
 - [ ] On the Zero Plus2, `bcm_fmac`'s lines show the chip's `ver` (MOB's run). Not claimed until seen.
 
 ## Progress
@@ -71,6 +71,8 @@ The H5's Wi-Fi module, the AP6212 (BCM43430), sits on SDIO behind the second MMC
 - x32-2: host tests; aarch64 network, TLS and Effector; aarch64 an update through the link.
 
 The normal suite's `[INIT] bcm_fmac NOT STARTED: NO DEVICE` held on both architectures. The H5's run is MOB's.
+
+**Landed** in round 193: `main` 14962a5638, gate 64 of 64 groups (r193), every suite that boots among them.
 
 ## Related
 

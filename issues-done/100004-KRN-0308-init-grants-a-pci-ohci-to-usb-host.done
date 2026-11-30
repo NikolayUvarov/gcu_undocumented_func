@@ -1,6 +1,6 @@
-# 100004-KRN-0308 — `init` grants a PCI OHCI to `usb_host`, and the `ohci` suite runs in CI
+# 100004-KRN-0308 — `init` grants a PCI OHCI to `usb_host`, and the `ohci` suite runs in CI — done
 
-**Type:** init · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-3.3, MC-12.1
+**Type:** init · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-11-30) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-3.3, MC-12.1
 
 ## Problem
 
@@ -29,7 +29,7 @@ A PCI OHCI (class 0C:03:10) is driven on its own, from `mind::usb::OHCI`'s slots
 
 - [x] The `ohci` suite passes on x86 and aarch64, on the machines.
 - [x] Both groups it joins pass.
-- [ ] Every suite that boots passes: no machine without a PCI OHCI changes.
+- [x] Every suite that boots passes: no machine without a PCI OHCI changes.
 
 ## Progress
 
@@ -38,6 +38,15 @@ A PCI OHCI (class 0C:03:10) is driven on its own, from `mind::usb::OHCI`'s slots
 - **CI:** `ohci` joins "x86: keys, shell, tools" and "aarch64: programs, shell and four CPUs"; DRV's suite text names the grant.
 - **README:** `usb_host`'s row and the services started on their device.
 - **Tested on the machines** on c5f85265d7 (this branch merged with KRN's chain head 4118fdcd5d, on `main` 8bb81e5c29, tag `check-c5f85265-k193`). Fifteen groups passed, among them both groups `ohci` joins: x86 keys, shell, tools on i9 and aarch64 programs, shell and four CPUs on acc2, with `pci-ohci` alone and as `ich9-usb-ehci1`'s companion. The other thirteen are listed in 100004-KRN-0307's Progress. QEMU's devices, not a machine's (MC-12.1).
+
+## Resolution
+
+Landed in round 193: `main` 14962a5638, gate 64 of 64 groups.
+- **`init`'s `usb_host` arm** (`init/src/main.rs`) grants each PCI OHCI's BAR0 and 96 KiB of DMA in `mind::usb::OHCI`'s slots, and starts `usb_host` when an OHCI is its only controller.
+- **DRV's `ohci` suite** runs in "x86: keys, shell, tools" and "aarch64: programs, shell and four CPUs" (`scripts/ci_local.sh`).
+- **`usb_host`'s row** in README says so.
+
+QEMU's `pci-ohci` alone and as `ich9-usb-ehci1`'s companion, not a machine's OHCI (MC-12.1). What a restart of `usb_host` leaves running is named under Plan, as it was for a PCI EHCI.
 
 ## Related
 
