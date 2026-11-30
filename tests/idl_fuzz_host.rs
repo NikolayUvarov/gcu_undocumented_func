@@ -110,6 +110,7 @@ mod idl {
     #[path = "../../libmind/src/idl/voice.rs"] pub mod voice;
     #[path = "../../libmind/src/idl/wifi.rs"] pub mod wifi;
     #[path = "../../libmind/src/idl/window.rs"] pub mod window;
+    #[path = "../../libmind/src/idl/wlanfm.rs"] pub mod wlanfm;
     #[path = "../../libmind/src/idl/wlanhw.rs"] pub mod wlanhw;
 }
 
@@ -359,7 +360,7 @@ fn every_receiver_survives_fuzzed_messages() {
         owned!(audio), owned!(battery), owned!(block), borrowed!(blockstore), owned!(clipboard), owned!(display), borrowed!(effector), owned!(gpio), owned!(init), owned!(install), owned!(keyboard),
         borrowed!(keystore), owned!(loader), owned!(log), borrowed!(net), owned!(netpolicy), borrowed!(nn), borrowed!(parse), owned!(rtc),
         borrowed!(serial), owned!(shell), borrowed!(socket), borrowed!(ssh), owned!(sysinfo), borrowed!(tls), borrowed!(tpm), owned!(tts), borrowed!(update), owned!(usb), borrowed!(vfs),
-        owned!(video), owned!(voice), owned!(wifi), owned!(window), borrowed!(wlanhw),
+        owned!(video), owned!(voice), owned!(wifi), owned!(window), borrowed!(wlanfm), borrowed!(wlanhw),
     ];
     let mut names: Vec<String> = receivers.iter().map(|r| r.0.to_string()).collect(); names.sort();
     let mut modules = generated_modules(); modules.sort();
@@ -452,6 +453,7 @@ types! {
     voice: Action Order;
     wifi: Security Error State Reason Network Status Standing Channel Country Countries CountryState CountryStatus Origin CountryOrigin;
     window: Error Kind Placement Info;
+    wlanfm: Error Info Heard Security Happened Event Limit;
     wlanhw: Error Info Filter Sent Limit;
 }
 

@@ -1,0 +1,62 @@
+/// A FullMAC Wi-Fi radio (`bcm_fmac`, 100004-MOB-0015), for the station service `wlan` alone (100004-NET-0103, MC-2.3):
+/// the chip's firmware scans, joins, makes the WPA2 handshake and passes Ethernet frames, so the driver moves those and
+/// keeps nothing of the station's policy. Which network to join, in what order, which to set aside, the remembered
+/// networks, the passphrase and the country are the station's: the radio gets the PMK the station derived, never the
+/// passphrase. A SoftMAC radio serves `wlanhw` instead; `wlan` takes whichever the radio's endpoint serves.
+///
+/// Events come in order through `event`, which answers `empty` when none is waiting, and `wait` answers once one is.
+/// A scan's results are read with `results` after its `scan-done` event; a new scan drops the old results.
+///
+/// 1.0 (100004-NET-0103): a draft for MOB's remarks, not fixed yet.
+package mind:wlanfm@1.0.0;
+
+interface wlanfm {
+    /// Why a request failed. `no-device`: the chip is not up; `busy`: a scan or join is under way, or the transmit
+    /// queue is full; `empty`: nothing is waiting; `invalid`: a channel, SSID or frame the radio does not take;
+    /// `unsupported`: a security the firmware cannot make; `failed`: the chip did not do it.
+    enum error { no-device, busy, empty, invalid, unsupported, failed }
+
+    /// The radio: its MAC address (low 48 bits, first byte in bits 40-47), its bands (bit 0: 2.4 GHz, bit 1: 5 GHz), the
+    /// channels it may use now (20 MHz each; once limits are set, those they leave), its own channels whatever the
+    /// limits, and the channel it is joined on (0: none).
+    record info { mac: u64, bands: u8, channels: list<u8, 64>, supported: list<u8, 64>, channel: u8 }
+
+    /// One network the scan heard: its BSSID, SSID, channel, signal as minus dBm (60 is -60 dBm, 0 not measured), and
+    /// the beacon's RSN and WPA elements as sent (empty when absent), from which the station reads its security.
+    record heard { bssid: u64, ssid: list<u8, 32>, channel: u8, signal: u8, rsn: list<u8, 64>, wpa: list<u8, 64> }
+
+    /// How to join: `open`, or `wpa2-psk` with the 32-byte PMK, for which the firmware's supplicant makes the 4-way
+    /// handshake (CCMP pairwise and group).
+    enum security { open, wpa2-psk }
+
+    /// What happened, in order. `scan-done`: the results are ready; `link-up`: joined `bssid` on `channel`; `link-down`:
+    /// the link ended, with the firmware's reason code (802.11 reason or status, 0 if none).
+    enum happened { scan-done, link-up, link-down }
+    record event { happened: happened, bssid: u64, channel: u8, reason: u16 }
+
+    info: func() -> result<info, error>;
+    /// Starts a scan of `channels` (empty: every channel the limits leave), active only where the limits let the radio
+    /// send. Its end is a `scan-done` event.
+    scan: func(channels: list<u8, 64>) -> result<_, error>;
+    /// The last scan's results, from `from` on, at most 16 at a time.
+    results: func(from: u16) -> result<list<heard, 16>, error>;
+    /// Joins `ssid` at `bssid` on `channel`; the outcome is a `link-up` or `link-down` event.
+    join: func(ssid: list<u8, 32>, bssid: u64, channel: u8, security: security, pmk: bytes<32>) -> result<_, error>;
+    /// Leaves the network, if any; a `link-down` event follows.
+    leave: func() -> result<_, error>;
+    /// The oldest event. Error empty: none is waiting.
+    event: func() -> result<event, error>;
+
+    /// Sends one Ethernet frame over the link. Error invalid: no link, or a frame too short or too long.
+    send: func(frame: bytes<1514>) -> result<_, error>;
+    /// The oldest received Ethernet frame. Error empty: none is waiting.
+    receive: func() -> result<bytes<1514>, error>;
+    /// Answers once an event or a received frame is waiting; returns how many frames are.
+    wait: func() -> u32;
+
+    /// The country's limit on one channel, as `wlanhw`'s: the most EIRP in dBm, and whether the radio may only listen.
+    record limit { channel: u8, eirp: u8, listen: bool }
+    /// Applies country `code`'s limits (two capital letters, or `00`) through the firmware's country setting; answers
+    /// the radio's info after. `failed`: the firmware refused them, and the radio sends nothing until limits it takes are set.
+    set-country: func(code: string<2>, limits: list<limit, 64>) -> result<info, error>;
+}
