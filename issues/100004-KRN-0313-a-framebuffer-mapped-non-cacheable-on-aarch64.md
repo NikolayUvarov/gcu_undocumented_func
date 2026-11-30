@@ -1,6 +1,6 @@
 # 100004-KRN-0313 — aarch64 maps a framebuffer's user pages Normal non-cacheable
 
-**Type:** kernel (aarch64 `mmu`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: made; the H5's run is MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's ask `KRN/2026-11-30T1433Z-MOB-…` · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64 `mmu`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 198; the H5's run is MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's ask `KRN/2026-11-30T1433Z-MOB-…` · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -25,8 +25,16 @@ The Zero 3's screen in a DMA region (DRV's 100004-DRV-0122) is already mapped No
 
 ## Acceptance criteria
 
-- [ ] The aarch64 kernel builds within the line budget, and the aarch64 suites that draw (the display and `wm` groups) pass in QEMU, the picture unchanged.
+- [x] The aarch64 kernel builds within the line budget, and the aarch64 suites that draw (the display and `wm` groups) pass in QEMU, the picture unchanged.
 - [ ] On the H5 with `wm`, the artefacts of older frames are gone (MOB's run). Not claimed until seen. Whole-picture shifts that remain point at the HDMI signal at 241.5 MHz (100004-MOB-0018), which is MOB's.
+
+## Progress
+
+- **2026-11-30:**
+  - in `fast-test` e9bd50f8d6 for MOB's H5 run;
+  - the aarch64 `normal` and `devicetree` suites passed in this session's container, among them the pixel checks;
+  - landed in round 198 (`main` 7eb08f22ae, gate r198 green in all 64 groups, every aarch64 group among them);
+  - the H5's picture is MOB's run (criterion 2).
 
 ## Related
 
