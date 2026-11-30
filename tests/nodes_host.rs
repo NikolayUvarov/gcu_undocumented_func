@@ -1,7 +1,7 @@
 //! Host tests of the platform's nodes (common/nodes.rs and fdt.rs's `devices`, 100000-KRN-0171): which nodes of QEMU
 //! `virt`'s and the PinePhone's trees are devices to lend, their ranges and lines; that a page another node shares is
 //! lent to neither (the A64's four UARTs, the H5's UART0 and UART1); that the H618's console page is UART0's alone in its
-//! tree (100004-PRT-0013); and the table's bounds, as PLATFORM_NODES hands it out.
+//! tree (100004-PRT-0013); and the table's bounds, as PLATFORM_NODES hands it out; the USB controllers the kernel stops (100004-KRN-0307).
 #![allow(dead_code)]
 #[path = "../common/abi.rs"]
 mod abi;
@@ -11,6 +11,8 @@ mod fdt;
 mod nodes;
 #[path = "../common/emac_setup.rs"]
 mod emac_setup;
+#[path = "../common/usb_halt.rs"]
+mod usb_halt;
 
 use abi::{PlatformNode, NODE_CONSOLE, NODE_MORE, NODE_REGS, PLATFORM_NODES_MAX};
 use nodes::Nodes;
@@ -219,4 +221,34 @@ fn the_zero_3s_emac_and_what_init_writes_for_it() {
     assert!(pins.iter().all(|w| w.1 >= 0x120 && w.1 < 0x120 + 0x24));
     // The other boards' trees hold no enabled EMAC of this kind.
     for blob in [ZERO_PLUS2, PINEPHONE, VIRT_V2, VIRT_V3] { assert!(named(&table(blob), "allwinner,sun50i-h616-emac0").is_empty()); }
+}
+
+// The USB controllers the kernel stops before the firmware's memory joins the pool (100004-KRN-0307).
+fn usb_controllers(blob: &[u8]) -> Vec<(usb_halt::Kind, u64, u64)> {
+    let tree = fdt::Tree::open(blob).expect("a tree");
+    let mut found = Vec::new();
+    usb_halt::controllers(&tree, |kind, base, size| found.push((kind, base, size)));
+    found
+}
+
+#[test]
+fn the_usb_controllers_the_kernel_stops_are_the_enabled_ehci_and_ohci_nodes() {
+    use usb_halt::Kind::{Ehci, Ohci};
+    assert!(usb_controllers(VIRT_V2).is_empty() && usb_controllers(VIRT_V3).is_empty());
+    // The Zero 3's second pair, where DRV saw U-Boot's OHCI running (HcControl 0x8F); its first and last two are disabled.
+    assert_eq!(usb_controllers(ZERO3), [(Ehci, 0x520_0000, 0x100), (Ohci, 0x520_0400, 0x100)]);
+    assert_eq!(usb_controllers(ZERO_PLUS2), [(Ehci, 0x1c1_a000, 0x100), (Ohci, 0x1c1_a400, 0x100)]);
+    assert_eq!(usb_controllers(PINEPHONE).len(), 4);
+}
+
+#[test]
+fn what_the_kernel_writes_to_stop_them() {
+    // OHCI: DRV's 0x8F (operational, periodic and isochronous lists on) goes to USBRESET with no list; a suspended one too.
+    assert_eq!(usb_halt::ohci_stop(0x8F), Some(0x03));
+    assert_eq!(usb_halt::ohci_stop(0xC3), Some(0x03));
+    assert_eq!(usb_halt::ohci_stop(0x0603), None);
+    // EHCI: Run/Stop and both schedules off, the threshold kept; a halted one is left alone.
+    assert_eq!(usb_halt::ehci_stop(0x0008_0031), Some(0x0008_0000));
+    assert_eq!(usb_halt::ehci_stop(0x0008_0000), None);
+    assert_eq!(usb_halt::ehci_operational(0x0100_0010), 0x10);
 }
