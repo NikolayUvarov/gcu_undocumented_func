@@ -1,11 +1,16 @@
 #![no_std]
 #![no_main]
-// LEGACY: the CMOS RTC on ISA ports (docs/legacy.md); the PL031 of aarch64 `virt` is the other clock (issue 202).
+// LEGACY: the CMOS RTC on ISA ports (docs/legacy.md); the PL031 of aarch64 `virt` is the other clock (issue 202), the
+// Allwinner boards' own RTC the third, when init names its node's compatible string, and with no device a clock held in
+// memory (100004-MOB-0016).
 // Ring 3 RTC driver: answers CALL with the time since midnight and the date (UTC), and sets them for the client with the
 // setting badge; it keeps the time zone the clocks show the time in, which the same client sets (idl/rtc.wit 1.3).
 mod cmos;
+mod memory;
+mod sunxi;
+mod civil { pub use mind::rtc::{civil_from_days, days_from_civil}; }
 use cmos::{decode_time, encode_date, encode_time};
-use mind::abi::{BootInfo, CAP_KIND_MMIO, SLOT_DEV0};
+use mind::abi::{BootInfo, CAP_KIND_MMIO, CAP_KIND_PORTS, SLOT_DEV0};
 use mind::dev::{cap_info, Mmio, Ports};
 use mind::idl::{rtc, wire};
 use mind::ipc::Endpoint;
@@ -54,16 +59,48 @@ fn read_date(cmos: Ports) -> Option<u32> {
     None
 }
 
-// The device in SLOT_DEV0: CMOS ports, or the PL031's registers (RTCDR: seconds since 1970, UTC).
-enum Clock { Cmos(Ports), Pl031(Mmio) }
+// The Allwinner RTC's registers; a write waits for its access bit 5 ms at a time.
+struct Sunxi<'a>(&'a Mmio);
+impl sunxi::Registers for Sunxi<'_> {
+    fn read(&mut self, offset: usize) -> u32 { self.0.read32(offset) }
+    fn write(&mut self, offset: usize, value: u32) { self.0.write32(offset, value) }
+    fn pause(&mut self) { mind::time::sleep(5); }
+}
+
+// The device in SLOT_DEV0: CMOS ports, the PL031's registers (RTCDR: seconds since 1970, UTC), an Allwinner RTC's, no
+// device (a clock in memory), or one it does not drive (every reading none).
+enum Clock { Cmos(Ports), Pl031(Mmio), Sunxi(Mmio, sunxi::Kind), Memory(memory::Memory), Absent }
 const DAYS_1970_TO_2000: u32 = 10957;
 impl Clock {
-    fn time(&self) -> Option<usize> { match self { Self::Cmos(cmos) => read_time(*cmos), Self::Pl031(rtc) => Some(rtc.read32(0) as usize % 86400) } }
-    fn date(&self) -> Option<u32> { match self { Self::Cmos(cmos) => read_date(*cmos), Self::Pl031(rtc) => (rtc.read32(0) / 86400).checked_sub(DAYS_1970_TO_2000) } }
+    fn time(&self) -> Option<usize> {
+        match self {
+            Self::Cmos(cmos) => read_time(*cmos),
+            Self::Pl031(rtc) => Some(rtc.read32(0) as usize % 86400),
+            Self::Sunxi(rtc, kind) => sunxi::read(*kind, &mut Sunxi(rtc)).map(|(_, seconds)| seconds as usize),
+            Self::Memory(clock) => clock.read(mind::time::monotonic_ns()).map(|(_, seconds)| seconds as usize),
+            Self::Absent => None,
+        }
+    }
+    fn date(&self) -> Option<u32> {
+        match self {
+            Self::Cmos(cmos) => read_date(*cmos),
+            Self::Pl031(rtc) => (rtc.read32(0) / 86400).checked_sub(DAYS_1970_TO_2000),
+            Self::Sunxi(rtc, kind) => sunxi::read(*kind, &mut Sunxi(rtc)).map(|(days, _)| days),
+            Self::Memory(clock) => clock.read(mind::time::monotonic_ns()).map(|(days, _)| days),
+            Self::Absent => None,
+        }
+    }
     // The clock set to `date` (days since 2000-01-01) and `seconds` since midnight (211-KRN-0051).
-    fn set(&self, date: u32, seconds: u32) -> Result<(), rtc::Error> {
+    fn set(&mut self, date: u32, seconds: u32) -> Result<(), rtc::Error> {
         let civil = mind::rtc::civil_from_days(date);
         match self {
+            // Its own check: the counters read the time within 3 s of it, so a set at a day's end is not refused.
+            Self::Sunxi(rtc, kind) => return sunxi::set(*kind, &mut Sunxi(rtc), date, seconds).map_err(|why| {
+                mind::println!("[RTC] NOT SET: {}", why.text());
+                if why == sunxi::Refused::Range { rtc::Error::Invalid } else { rtc::Error::Unavailable }
+            }),
+            Self::Memory(clock) => return if clock.set(date, seconds, mind::time::monotonic_ns()) { Ok(()) } else { Err(rtc::Error::Invalid) },
+            Self::Absent => return Err(rtc::Error::Unavailable),
             Self::Cmos(cmos) => {
                 let read = |reg: u8| -> u8 { cmos.out8(0x70, reg); cmos.in8(0x71) };
                 let write = |reg: u8, value: u8| { cmos.out8(0x70, reg); cmos.out8(0x71, value) };
@@ -84,11 +121,44 @@ impl Clock {
     }
 }
 
+// The Allwinner RTC's 32 kHz source, as U-Boot left it, and whether it holds a time, said once (100004-MOB-0016).
+fn announce(name: &str, kind: sunxi::Kind, registers: &Mmio) {
+    let losc = registers.read32(sunxi::LOSC_CTRL);
+    let source = match kind {
+        sunxi::Kind::Fields if losc & sunxi::EXTERNAL != 0 => "THE 32768 HZ CRYSTAL",
+        sunxi::Kind::Fields => "THE INTERNAL 16 MHZ RC /32/N, NOT ACCURATE",
+        sunxi::Kind::Days => "THE SOURCE LOSC_CTRL SELECTS",
+    };
+    mind::println!("[RTC] {}: ITS 32 KHZ FROM {} (LOSC_CTRL {:#010x}, N-1 {}), AS U-BOOT LEFT IT; WITHOUT A BATTERY THE TIME IS LOST AT POWER-OFF, KEPT ACROSS A RESTART",
+        name, source, losc, registers.read32(sunxi::PRESCALER) & 0x1F);
+    match sunxi::read(kind, &mut Sunxi(registers)) {
+        Some((days, seconds)) => {
+            let (year, month, day) = mind::rtc::civil_from_days(days);
+            mind::println!("[RTC] IT HOLDS {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC, SET SINCE ITS POWER CAME", year, month, day, seconds / 3600, seconds / 60 % 60, seconds % 60);
+        }
+        None => mind::println!("[RTC] IT HOLDS NO TIME SET SINCE ITS POWER CAME: EVERY READING NONE UNTIL TIMED OR DATE SET SETS IT"),
+    }
+}
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     // UTC until the shell sets it from data/clock.conf (000-APP-0099).
     let mut zone = rtc::Offset { west: false, minutes: 0 };
-    let clock = match cap_info(SLOT_DEV0).0 { CAP_KIND_MMIO => Mmio::map(SLOT_DEV0).map(Clock::Pl031).unwrap_or(Clock::Cmos(Ports(SLOT_DEV0))), _ => Clock::Cmos(Ports(SLOT_DEV0)) };
+    // A node's compatible string among the arguments names an Allwinner RTC; none, the PL031 (100004-MOB-0016).
+    let compatible = mind::process::args_str().split_whitespace().find(|word| word.contains(','));
+    let mut clock = match (cap_info(SLOT_DEV0).0, compatible) {
+        (CAP_KIND_MMIO, None | Some("arm,pl031")) => Mmio::map(SLOT_DEV0).map(Clock::Pl031).unwrap_or(Clock::Cmos(Ports(SLOT_DEV0))),
+        (CAP_KIND_MMIO, Some(name)) => match (sunxi::Kind::of(name), Mmio::map(SLOT_DEV0)) {
+            (Some(kind), Ok(registers)) => { announce(name, kind, &registers); Clock::Sunxi(registers, kind) }
+            (Some(_), Err(_)) => { mind::println!("[RTC] {}: ITS REGISTERS NOT MAPPED; EVERY READING NONE", name); Clock::Absent }
+            (None, _) => { mind::println!("[RTC] {} IS NOT A CLOCK IT DRIVES; EVERY READING NONE", name); Clock::Absent }
+        },
+        (CAP_KIND_PORTS, _) => Clock::Cmos(Ports(SLOT_DEV0)),
+        _ => {
+            mind::println!("[RTC] NO CLOCK DEVICE: A CLOCK IN MEMORY, NONE UNTIL TIMED OR DATE SET SETS IT, LOST AT A RESTART");
+            Clock::Memory(memory::Memory::new())
+        }
+    };
     loop {
         // Requests are checked against idl/rtc.wit before they are served (MC-2.4).
         let Ok(request) = Endpoint::SERVICE.recv(RECEIVED) else { continue };
