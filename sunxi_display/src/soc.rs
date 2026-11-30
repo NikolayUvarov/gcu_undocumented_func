@@ -1,5 +1,5 @@
-//! The H616's display blocks as the driver reaches them (100004-DRV-0122): five register windows init lends, each named
-//! by a `Block`, and a clock. No `mind` here, so the host tests drive the driver against a model of the blocks
+//! The display blocks as the driver reaches them: the H616's five register windows init lends (100004-DRV-0122), and
+//! the H5's two for the page flip on U-Boot's mode (100004-DRV-0125), each named by a `Block`, and a clock. No `mind` here, so the host tests drive the driver against a model of the blocks
 //! (tests/sunxi_display_host.rs).
 
 /// A window init lends, by its first byte's physical address on the H616.
@@ -15,6 +15,10 @@ pub enum Block {
     TconTop,
     /// TCON TV 0 (0x06515000, 4 KiB): the timing generator of the HDMI output.
     TconTv,
+    /// The H5's display engine 2.0, RT-mixer 0 (0x01100000): its global registers and UI channel 1's layers.
+    De2Mixer,
+    /// The H5's TCON TV, the tree's `tcon0` (0x01C0C000, 4 KiB): only read, for the line it scans.
+    H5Tcon,
 }
 
 impl Block {
@@ -26,6 +30,8 @@ impl Block {
             Block::Phy => (0x0601_0000, 0x40),
             Block::TconTop => (0x0651_0000, 0x24),
             Block::TconTv => (0x0651_5000, 0x100),
+            Block::De2Mixer => (0x0110_0000, 0x3090),
+            Block::H5Tcon => (0x01C0_C000, 0x100),
         }
     }
 }

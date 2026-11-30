@@ -10,16 +10,22 @@
 // 100004-KRN-0304), 7 TCON TOP, 8 TCON TV 0, SLOT_DISPLAY a client of the compositor badged BADGE_SCREEN (optional).
 // Arguments: the node's compatible string, `clock=` (the pixel clock in kHz init's CCU writes made), `screen=WxH` (the
 // region is a screen of that size: the mode must match it) and `pattern` (colour bars drawn into the region first).
-use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_DEV1, SLOT_DISPLAY, SLOT_IRQ, SLOT_MEM};
+// On the H5 (100004-DRV-0125, the mixer node's compatible string) it changes no mode: it takes U-Boot's scan-out as it is
+// and flips the layer between the GOP's framebuffer and the buffers of its region at vertical blank (flip.rs). Slots
+// there: SLOT_DEV0 DE2's RT-mixer 0, SLOT_DEV1 the TCON TV (only read), SLOT_MEM the region of back buffers. Arguments:
+// `fb=` (the GOP framebuffer's physical address) and `test` (flips between it and colour bars, for the board's check).
+use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, PIXEL_BGR, SLOT_DEV0, SLOT_DEV1, SLOT_DISPLAY, SLOT_IRQ, SLOT_MEM};
 use mind::dev::{cap_info, Dma, Mmio};
 use mind::idl::display::{self as wit, PixelFormat};
 use mind::ipc::Endpoint;
 
 mod ccu;
+mod de2;
 mod de33;
 #[allow(dead_code)]
 #[path = "../../display/src/edid.rs"]
 mod edid;
+mod flip;
 mod hdmi;
 mod mode;
 mod pipeline;
@@ -34,22 +40,28 @@ use soc::Block;
 const TAG: &str = "[SUNXI_DISPLAY]";
 /// The HDMI outputs driven, by the controller node's first compatible string: the H616's (and the H618's, T507's, H700's).
 const COMPATIBLE: [&str; 1] = ["allwinner,sun50i-h616-dw-hdmi"];
+/// The H5's DE2 mixer 0 (its tree has the H3's compatible string): the page flip on U-Boot's mode.
+const FLIP_COMPATIBLE: &str = "allwinner,sun8i-h3-de2-mixer-0";
+/// The H5's board check (`test`): flips between the GOP's framebuffer and colour bars, a second each.
+const TEST_FLIPS: usize = 6;
 const SLOT_TCON_TOP: usize = 7;
 const SLOT_TCON_TV: usize = 8;
 /// How often the hot-plug line is read.
 const POLL_MS: usize = 500;
 
 // The arguments init passes.
-struct Args<'a> { compatible: &'a str, clock_khz: u32, screen: Option<(u16, u16)>, pattern: bool }
+struct Args<'a> { compatible: &'a str, clock_khz: u32, screen: Option<(u16, u16)>, pattern: bool, fb: Option<u64>, test: bool }
 
 fn args(text: &str) -> Args<'_> {
-    let mut args = Args { compatible: "", clock_khz: ccu::PIXEL_KHZ, screen: None, pattern: false };
+    let mut args = Args { compatible: "", clock_khz: ccu::PIXEL_KHZ, screen: None, pattern: false, fb: None, test: false };
     for word in text.split_whitespace() {
         if let Some(value) = word.strip_prefix("clock=") { args.clock_khz = value.parse().unwrap_or(0); }
         else if let Some(value) = word.strip_prefix("screen=") {
             args.screen = value.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).filter(|&(w, h)| w > 0 && h > 0);
         }
+        else if let Some(value) = word.strip_prefix("fb=0x") { args.fb = u64::from_str_radix(value, 16).ok(); }
         else if word == "pattern" { args.pattern = true; }
+        else if word == "test" { args.test = true; }
         else if word.contains(',') { args.compatible = word; }
     }
     args
@@ -59,7 +71,10 @@ fn args(text: &str) -> Args<'_> {
 struct Board { de: Mmio, hdmi: Mmio, phy: Mmio, top: Mmio, tv: Mmio }
 impl Board {
     fn window(&self, block: Block) -> &Mmio {
-        match block { Block::De => &self.de, Block::Hdmi => &self.hdmi, Block::Phy => &self.phy, Block::TconTop => &self.top, Block::TconTv => &self.tv }
+        match block {
+            Block::De => &self.de, Block::Hdmi => &self.hdmi, Block::Phy => &self.phy, Block::TconTop => &self.top, Block::TconTv => &self.tv,
+            Block::De2Mixer | Block::H5Tcon => unreachable!("the H5's blocks on the H616"),
+        }
     }
 }
 impl soc::Soc for Board {
@@ -67,12 +82,31 @@ impl soc::Soc for Board {
     fn write32(&mut self, block: Block, offset: usize, value: u32) { self.window(block).write32(offset, value) }
     fn read8(&mut self, offset: usize) -> u8 { self.hdmi.read8(offset) }
     fn write8(&mut self, offset: usize, value: u8) { self.hdmi.write8(offset, value) }
-    fn now_us(&mut self) -> u64 { mind::time::monotonic_ns() / 1000 }
-    fn delay_us(&mut self, us: u32) {
-        if us >= 1000 { mind::time::sleep(us as usize / 1000); return; }
-        let end = mind::time::monotonic_ns() + us as u64 * 1000;
-        while mind::time::monotonic_ns() < end { core::hint::spin_loop(); }
+    fn now_us(&mut self) -> u64 { now_us() }
+    fn delay_us(&mut self, us: u32) { delay_us(us) }
+}
+
+fn now_us() -> u64 { mind::time::monotonic_ns() / 1000 }
+// Whole milliseconds asleep, less than one spun.
+fn delay_us(us: u32) {
+    if us >= 1000 { mind::time::sleep(us as usize / 1000); return; }
+    let end = mind::time::monotonic_ns() + us as u64 * 1000;
+    while mind::time::monotonic_ns() < end { core::hint::spin_loop(); }
+}
+
+/// The H5's two windows for the flip: DE2's RT-mixer 0, and the TCON TV, which is only read.
+struct H5 { mixer: Mmio, tcon: Mmio }
+impl soc::Soc for H5 {
+    fn read32(&mut self, block: Block, offset: usize) -> u32 {
+        match block { Block::De2Mixer => self.mixer.read32(offset), Block::H5Tcon => self.tcon.read32(offset), _ => unreachable!("the H616's blocks on the H5") }
     }
+    fn write32(&mut self, block: Block, offset: usize, value: u32) {
+        match block { Block::De2Mixer => self.mixer.write32(offset, value), _ => unreachable!("the flip writes only the mixer") }
+    }
+    fn read8(&mut self, _offset: usize) -> u8 { unreachable!("no HDMI controller on the flip's path") }
+    fn write8(&mut self, _offset: usize, _value: u8) { unreachable!("no HDMI controller on the flip's path") }
+    fn now_us(&mut self) -> u64 { now_us() }
+    fn delay_us(&mut self, us: u32) { delay_us(us) }
 }
 
 // A window in `slot`, mapped, holding the bytes the driver uses.
@@ -130,12 +164,12 @@ impl core::fmt::Display for Mode<'_> {
 
 /// Eight vertical bars (white, yellow, cyan, green, magenta, red, blue, black) with a white frame: first light's
 /// picture before the compositor draws.
-fn pattern(region: &mut Dma, width: usize, height: usize, pitch: usize) {
+fn pattern(region: &mut Dma, base: usize, width: usize, height: usize, pitch: usize) {
     const BARS: [u32; 8] = [0xFFFFFF, 0xFFFF00, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0x0000FF, 0x000000];
     for y in 0..height {
         for x in 0..width {
             let edge = x < 4 || y < 4 || x + 4 >= width || y + 4 >= height;
-            region.write32(y * pitch + x * 4, if edge { 0xFFFFFF } else { BARS[x * 8 / width] });
+            region.write32(base + y * pitch + x * 4, if edge { 0xFFFFFF } else { BARS[x * 8 / width] });
         }
     }
 }
@@ -177,7 +211,7 @@ impl Driver {
             mind::println!("{} THE REGION AT {:#x} IS NOT BELOW 4 GIB: THE PLANE TAKES 32-BIT ADDRESSES", TAG, physical);
             return;
         };
-        if self.pattern { pattern(&mut self.region, t.h_active as usize, t.v_active as usize, pitch as usize); }
+        if self.pattern { pattern(&mut self.region, 0, t.h_active as usize, t.v_active as usize, pitch as usize); }
         match pipeline::light(&mut self.board, &t, self.args_clock, pipeline::Scanout { address, pitch }) {
             Ok(lit) => {
                 mind::println!("{} LIT: {} ({}), DVI, FROM {:#x} PITCH {}; THE PHY LOCKED IN {} US{}", TAG, Mode(&t), match why {
@@ -212,9 +246,10 @@ impl Driver {
 }
 
 mind::entry!(main);
-fn main(_info: &'static BootInfo) {
-    mind::about!("sunxi_display — driver of the Allwinner H616's HDMI output (DE 3.3, TCON TV, DesignWare HDMI): the monitor's EDID, a mode, a framebuffer scanned out.\nUsage: started by init with the node's compatible string, clock=, screen=WxH and pattern.");
+fn main(info: &'static BootInfo) {
+    mind::about!("sunxi_display — driver of the Allwinner H616's HDMI output (DE 3.3, TCON TV, DesignWare HDMI): the monitor's EDID, a mode, a framebuffer scanned out; on the H5, page flips at vertical blank on U-Boot's mode (DE2).\nUsage: started by init with the node's compatible string, clock=, screen=WxH and pattern; on the H5, fb= and test.");
     let args = args(mind::process::args_str());
+    if args.compatible == FLIP_COMPATIBLE { h5(info, &args) }
     if !args.compatible.is_empty() && !COMPATIBLE.contains(&args.compatible) {
         mind::println!("{} {} IS NO HDMI OUTPUT THIS DRIVER SERVES: NOT DRIVEN", TAG, args.compatible);
         idle();
@@ -244,3 +279,78 @@ fn main(_info: &'static BootInfo) {
 
 // Nothing to drive: the grant held, nothing more done with it.
 fn idle() -> ! { loop { mind::time::sleep(3_600_000); } }
+
+// --- The H5: page flips on U-Boot's mode (100004-DRV-0125) ---
+
+struct Refused(flip::Refusal, flip::Screen, flip::Region);
+impl core::fmt::Display for Refused {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let Refused(why, screen, region) = self;
+        match *why {
+            flip::Refusal::MixerOff => f.write_str("DE2'S MIXER 0 IS OFF"),
+            flip::Refusal::MixerSize(size) => write!(f, "THE MIXER'S OUTPUT IS {}X{}, NOT THE SCREEN'S {}X{}", (size & 0x1FFF) + 1, (size >> 16 & 0x1FFF) + 1, screen.width, screen.height),
+            flip::Refusal::Layer(l) => write!(f, "UI CHANNEL 1'S LAYER 0 IS NOT THE SCREEN'S XRGB8888 (ATTR {:#x}, SIZE {:#x}, PITCH {}, AT {:#x})", l.attr, l.size, l.pitch, l.address),
+            flip::Refusal::Address(at) => write!(f, "THE LAYER SCANS {:#x}: NEITHER THE GOP'S FRAMEBUFFER{} NOR A BUFFER OF THE REGION BELOW 4 GIB", at,
+                                                 if screen.fb.is_none() { " (NO fb= GIVEN)" } else { "" }),
+            flip::Refusal::Region => write!(f, "THE REGION, {} BYTES AT {:#x}, HOLDS NO {}-BYTE BUFFER BELOW 4 GIB APART FROM THE GOP'S", region.len, region.physical, screen.frame_bytes()),
+            flip::Refusal::TconOff => f.write_str("THE TCON OR ITS CHANNEL 1 IS OFF"),
+            flip::Refusal::TconLines(lines) => write!(f, "THE TCON SHOWS {} LINES, NOT THE SCREEN'S {}", lines, screen.height),
+            flip::Refusal::Stopped => write!(f, "THE TCON'S LINE COUNTER DOES NOT MOVE IN {} MS", flip::STOPPED_US / 1000),
+            flip::Refusal::Pending => f.write_str("A LOAD OF THE MIXER'S REGISTERS ASKED FOR BEFORE NEVER HAPPENED"),
+        }
+    }
+}
+
+struct Failed(flip::Fault);
+impl core::fmt::Display for Failed {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self.0 {
+            flip::Fault::NoBuffer(k) => write!(f, "NO BUFFER {}", k),
+            flip::Fault::Busy => f.write_str("A LOAD IS STILL PENDING: NOTHING WRITTEN"),
+            flip::Fault::Broken => f.write_str("AN EARLIER FLIP WAS GIVEN UP"),
+            flip::Fault::NotTaken { frames } => write!(f, "THE MIXER DID NOT LOAD IT IN {} FRAMES: THE LAYER POINTED BACK AT THE GOP'S FRAMEBUFFER, NO MORE FLIPS", frames),
+            flip::Fault::Stopped => f.write_str("THE SCAN STOPPED: THE LAYER POINTED BACK AT THE GOP'S FRAMEBUFFER, NO MORE FLIPS"),
+        }
+    }
+}
+
+// A flip, or the way back to the GOP's framebuffer (`buffer` 0), asked for and waited for, said.
+fn flipped(flipper: &mut flip::Flipper, board: &mut H5, buffer: usize, why: &str) -> bool {
+    let done = if buffer == 0 { flipper.back(board) } else { flipper.flip(board, buffer).and_then(|_| flipper.wait(board)) };
+    match done {
+        Ok(d) => { mind::println!("{} {}: BUFFER {} SCANNED AFTER {} FRAME STARTS, IN {} US", TAG, why, d.buffer, d.frames, d.waited_us); true }
+        Err(fault) => { mind::println!("{} {}: BUFFER {} NOT FLIPPED: {}", TAG, why, buffer, Failed(fault)); false }
+    }
+}
+
+fn h5(info: &BootInfo, args: &Args) -> ! {
+    let (Some(mixer), Some(tcon)) = (map(SLOT_DEV0, Block::De2Mixer), map(SLOT_DEV1, Block::H5Tcon)) else { mind::println!("{} NO DEVICE: NOT DRIVEN", TAG); idle() };
+    if cap_info(SLOT_MEM).0 != CAP_KIND_DMA { mind::println!("{} NO DMA REGION IN SLOT_MEM: NOTHING TO FLIP TO", TAG); idle() }
+    let Ok(mut region) = Dma::map(SLOT_MEM) else { mind::println!("{} THE REGION IN SLOT_MEM DID NOT MAP", TAG); idle() };
+    if info.pixel_format != PIXEL_BGR || info.width == 0 { mind::println!("{} NO BGR SCREEN FROM THE LOADER: NOTHING TO FLIP", TAG); idle() }
+    let mut board = H5 { mixer, tcon };
+    let screen = flip::Screen { width: info.width as u32, height: info.height as u32, stride: info.stride as u32, fb: args.fb };
+    let span = flip::Region { physical: region.physical(0), len: region.len() as u64 };
+    let mut flipper = match flip::adopt(&mut board, screen, span) {
+        Ok(flipper) => flipper,
+        Err(why) => { mind::println!("{} {}: U-BOOT'S SCAN-OUT NOT TAKEN: {}; NOTHING WRITTEN", TAG, FLIP_COMPATIBLE, Refused(why, screen, span)); idle() }
+    };
+    let (s, hz_milli) = (flipper.scan, 1_000_000_000_000 / (flipper.scan.frame_us().max(1) * 1000));
+    mind::println!("{} {}: U-BOOT'S SCAN-OUT TAKEN AS IT IS: {}X{} FROM {:#x}, PITCH {}, XRGB8888; THE TCON SCANS {} LINES, {} SHOWN, START DELAY {}, A LINE EVERY {} NS ({}.{:03} HZ, MEASURED); BUFFERS 1 TO {} IN THE REGION FROM {:#x}; NOTHING WRITTEN",
+                   TAG, FLIP_COMPATIBLE, screen.width, screen.height, flipper.buffers[0], screen.stride * 4, s.total, s.active, s.start_delay, s.line_ns,
+                   hz_milli / 1000, hz_milli % 1000, flipper.count - 1, flipper.buffers[1]);
+    // A driver started again may find a buffer of the region on the screen.
+    if flipper.front != 0 && !flipped(&mut flipper, &mut board, 0, "BACK TO THE GOP'S FRAMEBUFFER") { idle() }
+    if args.test {
+        let frame = screen.frame_bytes() as usize;
+        for k in 1..flipper.count { pattern(&mut region, (k - 1) * frame, screen.width as usize, screen.height as usize, screen.stride as usize * 4); }
+        for n in 0..TEST_FLIPS {
+            let buffer = if n % 2 == 0 { 1 + n / 2 % (flipper.count - 1) } else { 0 };
+            if !flipped(&mut flipper, &mut board, buffer, "TEST FLIP") { idle() }
+            mind::time::sleep(1000);
+        }
+        let _ = flipped(&mut flipper, &mut board, 0, "TEST DONE, BACK TO THE GOP'S FRAMEBUFFER");
+    }
+    mind::println!("{} THE COMPOSITOR'S SIDE (DISPLAY.WIT 1.6, KRN'S) IS NOT HERE YET: NO FLIPS", TAG);
+    idle()
+}

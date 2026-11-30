@@ -43,6 +43,10 @@ pub const BASIC4: usize = 0xA4;
 pub const BASIC5: usize = 0xA8;
 pub const TCON1_IO_POL: usize = 0xF0;
 pub const TCON1_IO_TRI: usize = 0xF4;
+/// Bits 11:0 of the debug register: the line channel 1 scans now, blank lines included (the H616 manual's TV_DEBUG_REG;
+/// the H5's manual leaves 0xFC out, and its bits move the same way on the H5, 100004-MOB-0018).
+pub const DEBUG: usize = 0xFC;
+pub const DEBUG_LINE_MASK: u32 = 0xFFF;
 
 /// TCON TV 0's channel-1 values for a progressive timing, as the registers take them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
