@@ -156,7 +156,6 @@ impl Minted {
     }
     fn keep(&mut self, slot: usize) { self.slots[self.count] = slot; self.count += 1; }
     // The real-time clock: CMOS ports (LEGACY) on x86, a PL031's node on aarch64 (100000-KRN-0171).
-    fn clock(&mut self, node: Option<usize>) -> Result<usize> { if cfg!(target_arch = "aarch64") { self.mint(PLATFORM_MMIO, node.ok_or(Error::NotFound)?, 0) } else { self.ports(0x70, 2) } }
     // The platform's serial line: COM1 (LEGACY) on x86; on aarch64 the console's node when it is a PL011 lent by its page,
     // else the console as the kernel's byte channel (a 16550, or a page another device shares, 100000-KRN-0222).
     fn serial(&mut self, node: Option<usize>) -> Result<usize> {
@@ -916,7 +915,19 @@ impl Init {
         let mut args = mind::util::FixedBuf::<ARGS_KEPT>::new();
         match BOOT_SERVICES[image] {
             // LEGACY: CMOS RTC (ISA ports), PS/2 keyboard controller and primary IDE channel below (docs/legacy.md).
-            "rtc" => { grants.add(SLOT_SERVICE, self.server(&mut minted, "rtc")?, ALL); grants.add(SLOT_DEV0, minted.clock(self.nodes.rtc)?, 0); }
+            // The PL031, an Allwinner board's RTC with its compatible string (its page whole where an R_INTC shares it), or
+            // on aarch64 with neither no device: rtc then keeps a clock in memory (100004-KRN-0312, for 100004-MOB-0016).
+            "rtc" => {
+                grants.add(SLOT_SERVICE, self.server(&mut minted, "rtc")?, ALL);
+                match self.nodes.rtc {
+                    Some((node, compatible, whole)) => match minted.mint(if whole { PLATFORM_MMIO_WITH_SHARERS } else { PLATFORM_MMIO }, node, 0) {
+                        Ok(page) => { grants.add(SLOT_DEV0, page, 0); let _ = core::fmt::Write::write_str(&mut args, compatible); }
+                        Err(e) => mind::println!("[INIT] rtc: {} NOT GRANTED ({:?}): A CLOCK IN MEMORY", compatible, e),
+                    },
+                    None if cfg!(target_arch = "aarch64") => {}
+                    None => grants.add(SLOT_DEV0, minted.ports(0x70, 2)?, 0),
+                }
+            }
             "ps2_kbd" => {
                 // No controller (Intel Macs, many newer machines): its status port reads all ones (issue 164).
                 let status = minted.ports(0x64, 1)?;
