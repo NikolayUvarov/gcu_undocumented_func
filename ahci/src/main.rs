@@ -48,7 +48,8 @@ impl Ports for Hba<'_> {
 
 // `room`: the data area's bytes in the DMA region; `failing`: whether the last command failed, so that a run of
 // failures is logged once; `cache`: what a flush does, from IDENTIFY.
-struct Ahci { hba: Mmio, dma: Dma, port: usize, sectors: u64, room: usize, failing: bool, cache: Flush, said: Said }
+// `refused`: the drive refused its flush command (ABRT), until the driver restarts (block.wit 2.2, for 307-STO-0055).
+struct Ahci { hba: Mmio, dma: Dma, port: usize, sectors: u64, room: usize, failing: bool, cache: Flush, said: Said, refused: bool }
 
 // How a command failed: the drive ended it with an error (its TFD: error and status), or it did not end by its deadline.
 enum Failed { Error(u32), Late }
@@ -80,7 +81,7 @@ impl Ahci {
             Answer::Signature(_, false) => {}
         })?;
         let room = dma.len() - DATA;
-        let mut device = Self { hba, dma, port, sectors: 0, room, failing: false, cache: Flush::Send(cache::FLUSH_CACHE_EXT), said: Said::new() };
+        let mut device = Self { hba, dma, port, sectors: 0, room, failing: false, cache: Flush::Send(cache::FLUSH_CACHE_EXT), said: Said::new(), refused: false };
         device.start()?;
         let mut identify = [0u8; 512];
         device.command(0xEC, 0, 0, &mut identify, COMMAND_NS)?;
@@ -172,6 +173,8 @@ impl Driver for Ahci {
         match self.issue(command, 0, 0, 0, false, FLUSH_NS) {
             Ok(()) => { if self.said.first(Said::DONE) { mind::println!("[AHCI] PORT {}: FLUSH: {} SENT, THE DRIVE SAID DONE", port, name); } Ok(()) }
             Err(Failed::Error(tfd)) => {
+                // ABRT in the error register: the drive does not take the command, so no flush will empty its cache.
+                if (tfd >> 8) & 0x04 != 0 { self.refused = true; }
                 if self.said.first(Said::REFUSED) { mind::println!("[AHCI] PORT {}: FLUSH: {} REFUSED BY THE DRIVE (ERROR {:02X}, STATUS {:02X}): ANSWERED AS FAILED, NEVER AS DONE", port, name, tfd >> 8, tfd & 0xFF); }
                 Err(DriverError::Io)
             }
@@ -180,6 +183,9 @@ impl Driver for Ahci {
                 Err(DriverError::Io)
             }
         }
+    }
+    fn flushing(&self) -> mind::idl::block::Flushing {
+        match self.cache { Flush::Send(_) if self.refused => mind::idl::block::Flushing::Refused, Flush::Send(_) => mind::idl::block::Flushing::Cache, _ => mind::idl::block::Flushing::None }
     }
     fn read_only(&self) -> bool { false }
 }
