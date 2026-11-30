@@ -77,7 +77,7 @@
   - unsigned it is answered 404 as before; a bad signature or challenge 401; a key the hub does not know, a device pending, rejected or revoked, a band too low or a negative trust 403, each naming why;
   - every answer to a channel's file, public or not, refused or not, carries the next `Hub-Challenge`.
 - **Not as the answer said:** the answer said every `/updates/` answer would carry a challenge. Blobs, manifests and keys carry none: they are fetched unsigned, and the 116 files of one release would push the other 31 challenges of the network out (`PER_NETWORK`), `improve`'s with them.
-- **Tested** in this container, x86_64: `tools/mindhub/tests/updates.rs`, a fourth test, with a device registered and approved through the API and its user's trust set by the admin; the hub's 45 tests pass. The `hubupdate` suite reads the new 404 text; it was not run again here.
+- **Tested** in this container, x86_64: `tools/mindhub/tests/updates.rs`, a fourth test, with a device registered and approved through the API and its user's trust set by the admin; the hub's 45 tests pass. The `hubupdate` suite reads the new 404 text: the network, TLS and Effector group passed on ed28d855c6 (`scripts/ci_local.sh --only x86`, QEMU TCG, 4 CPUs), `hub` and `hubupdate` with it.
 - **Left:**
   - the updater's signed fetch (UPD): until it signs, no device fetches a restricted channel;
   - the packages, which wait for UPD's signed index;
