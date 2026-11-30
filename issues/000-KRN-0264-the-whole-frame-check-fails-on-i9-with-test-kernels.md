@@ -43,11 +43,11 @@ The `isolation` suite checks that the compositor copies whole frames. `app2` num
 - runs beside a loaded i9, or with QEMU's CPU time cut, to bring it back;
 - the whole picture of a failing first screen.
 
-## Related
-
-000-KRN-0086 (the whole-frame copy), [801-KRN-0261](../issues-done/801-KRN-0261-every-stop-of-a-trial-falls-back-and-is-recorded.done) (round 154), [000-KRN-0233](000-KRN-0233-the-compositor-compares-every-frame-of-an-idle-shell.md).
-
 **Round 195 (2026-11-30): the normal kernel too.** "x86: scheduling, isolation, heap" failed once on i9 in gate r195 (candidate c01a46906b), on the first screen: `top 2, bottom 7; [(2, 7)]`.
 - It passed again alone on x32 (153 s).
 - The group runs the normal kernel, so the pattern is not the test kernels' alone. The candidate's one kernel change, 100004-KRN-0309, adds lines for the system log when a device is granted; nothing of it runs while frames are copied.
 - Whether i9 ran other tracks' operations at the time is not recorded.
+
+## Related
+
+000-KRN-0086 (the whole-frame copy), [801-KRN-0261](../issues-done/801-KRN-0261-every-stop-of-a-trial-falls-back-and-is-recorded.done) (round 154), [000-KRN-0233](000-KRN-0233-the-compositor-compares-every-frame-of-an-idle-shell.md).
