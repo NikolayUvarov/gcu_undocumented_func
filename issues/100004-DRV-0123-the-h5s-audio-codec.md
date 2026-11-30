@@ -302,6 +302,14 @@ The branch `claude/100004-DRV-0123-h5-audio-codec` has:
 
 Nothing of `init`, `kernel/`, `common/` or `idl/` changed. Nothing ran on a board.
 
+**Run in this container (LEG9, WSL), 2026-11-30, on the branch's tree:**
+- `./02_build.sh`: passed;
+- all of `scripts/host_tests.sh`, with `MIND_SSHD` the unpacked OpenSSH server: passed, `tests/sunxi_codec_host.rs`'s 22 among them;
+- `scripts/ci_local.sh` with the groups `build (x86)`, `x86: services, storage, audio`, `build (aarch64)` and `aarch64: programs, shell and four CPUs`: all four passed;
+- `audio_gw` built by hand for `aarch64-unknown-none-softfloat`, which `build (aarch64)` skips while it is in `X86_ONLY`: no warning.
+
+These say the change breaks nothing on x86-64 and `virt`, where the codec never starts. They say nothing of the H5 (MC-12.1).
+
 ### The board run, planned (phase 2)
 
 **Before the run:**
