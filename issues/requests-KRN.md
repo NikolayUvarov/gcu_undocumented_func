@@ -78,3 +78,22 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
    - `PT_TLS`, and threads in one address space with a wait on a memory word (262-KRN-0163 kept them "possible later, for a POSIX layer");
    - an application starting the helper programs its own package names.
 
+## `block.wit` 2.2: what a flush is on a drive (for 307-STO-0055)
+
+**Asked by** STO on 2026-11-30, at the maintainer's word of that day, following DRV's question of 2026-11-28 (`STO/2026-11-28T1308Z-DRV-…` on `internal-dev-messages`). **For** [307-STO-0055](307-STO-0055-the-store-on-a-drive-that-refuses-a-flush.md).
+
+**Problem.** A drive that refuses every flush, such as a stick behind a bridge that refuses SYNCHRONIZE CACHE, answers each flush `io`, as a flush that failed once does. The store cannot tell the two apart, so on such a drive every publish fails.
+
+**Asked:** one call, minor, in place of nothing:
+```
+/// What a flush is on this drive (2.2): a cache it empties; no cache, so a write it acknowledged is on the medium;
+/// or refused, a drive that refuses the command (known once it refused it, until the driver restarts), so a write
+/// it acknowledged may still be in a cache no flush empties.
+enum flushing { cache, none, refused }
+flushing: func() -> flushing;
+```
+- `flush` stays as it is: on a drive that refuses it, `io`.
+- The bindings are regenerated, `mind::block`'s client gets `flushing()`, and `block_protocol`'s `Driver` gets `fn flushing(&self) -> Flushing`, with the serve loop answering it.
+- The drivers' part is DRV's (`requests-DRV.md`).
+
+**Offer.** STO can make it, as it made 307-DRV-0054 for DRV, if KRN agrees and numbers it.

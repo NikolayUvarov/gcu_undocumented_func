@@ -1,6 +1,6 @@
 # 100004-KRN-0306 — `init` starts `bcm_fmac` for the H5's Wi-Fi on MMC1
 
-**Type:** `init`, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 193, handoff 42; MOB's run on the Zero Plus2 left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0015 · **Constitution:** MC-3.1, MC-3.7, MC-12.3
+**Type:** `init`, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 193, handoff 42; on `fast-test` afb3a8e54 the chip answers and bring-up stops at its first CMD53, which is MOB's; `ver` from a card built on `main` left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0015 · **Constitution:** MC-3.1, MC-3.7, MC-12.3
 
 ## Problem
 
@@ -73,6 +73,13 @@ The H5's Wi-Fi module, the AP6212 (BCM43430), sits on SDIO behind the second MMC
 The normal suite's `[INIT] bcm_fmac NOT STARTED: NO DEVICE` held on both architectures. The H5's run is MOB's.
 
 **Landed** in round 193: `main` 14962a5638, gate 64 of 64 groups (r193), every suite that boots among them.
+
+**On the Zero Plus2, from `fast-test` afb3a8e54** (MOB, `KRN/2026-11-30T0510Z-MOB-the-boards-on-fast-test-afb3a8e54-0307-0279-0305-0306-seen.md`). That card is not built on `main`, so it is not evidence for criterion 3:
+- `bcm_fmac` started on the `allwinner,sun50i-h5-mmc` node and read the firmware (419 798 bytes) and the NVRAM from `data/firmware/`;
+- the SDIO card answered (MANFID `0x02d0:0xa9a6`, 4 data lines), and the chip is a 43430 revision 1 with 5 cores;
+- bring-up stopped at the cores: the first CMD53 write's data phase never ends. That is MOB's, and MOB is working on it.
+
+So the grant this task makes works on the board: the registers, the firmware's reader and the compatible.
 
 ## Related
 
