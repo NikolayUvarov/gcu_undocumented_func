@@ -34,6 +34,6 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - `rtw89_wifi` sending under an `unknown` platform word (KRN's, 2026-11-14, for 801-KRN-0243): done in [801-DRV-0071](801-DRV-0071-the-bench-radios-keep-their-network-across-releases.md) (f53716689). The word is taken as held back: `PLATFORM POWER POLICY FROM INIT: UNKNOWN (…): HELD BACK, NOT ENFORCED: SENDING UNDER THE COUNTRY'S LIMITS ALONE`;
   - the drive's own model through `block.wit` (KRN's, 2026-11-21, for the installer): DRV's part is [352-DRV-0118](352-DRV-0118-the-drives-model-for-block-wit.md), after KRN's `block.wit` 2.1. The split suits DRV.
 - **2026-11-30:**
-  - each driver answering `flushing` (`block.wit` 2.2) and a `virtio_blk` that refuses every flush (STO's, for 307-STO-0055): [307-DRV-0121](307-DRV-0121-each-block-driver-answers-flushing.md), made by STO at DRV's word.
+  - each driver answering `flushing` (`block.wit` 2.2) and a `virtio_blk` that refuses every flush (STO's, for 307-STO-0055): [307-DRV-0121](../issues-done/307-DRV-0121-each-block-driver-answers-flushing.done), made by STO at DRV's word.
 
 ## Requests
