@@ -4762,6 +4762,13 @@ def guest_seconds(vm):
     return int(hours) * 3600 + int(minutes) * 60 + int(seconds)
 
 
+def mount_cost(logs, ready):
+    """310-STO-0056: the sectors, calls and milliseconds of the store's mount logged last before the line `ready`."""
+    costs = list(re.finditer(r"\[BLOCKSTORE\] THE MOUNT READ (\d+) SECTORS IN (\d+) CALLS TO THE DRIVER: (\d+) MS", logs[:logs.rindex(ready)]))
+    assert costs, logs[-3000:]
+    return tuple(int(n) for n in costs[-1].groups())
+
+
 def store_suite(vm):
     """Main tasks 300-302 (storage track): the block store through the `blocks` tool and the shell's client (badge
     get, put and publish). An object of 4 MiB + 1 byte (the pattern of tests/dag_host.rs) gets the root an independent
@@ -4781,6 +4788,9 @@ def store_suite(vm):
     ready = "[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS=1/16384 CORRUPT=0 DAMAGED=0"
     logs = vm.service_logs("blockstore", ready)
     require(logs, ready)
+    # 310-STO-0056: the mount's cost logged; the blank check and the pass ask the driver once per 128 sectors each.
+    mounted = mount_cost(logs, ready)
+    assert mounted[:2] == (16384 + 16383, 256), mounted
     # 351-STO-0043: on the RAM disk nothing is kept for later, so nothing is set aside for the updater.
     assert "KEPT FOR THE UPDATER" not in logs, logs
     # 251-STO-0013: the index sized from the medium, its capacity what stat gives.
@@ -4837,6 +4847,10 @@ def store_suite(vm):
     again = f"[BLOCKSTORE] READY BLOCKS={stat[1]} NAMES=1 SECTORS={stat[2]}/16384 CORRUPT=0 DAMAGED=0"
     remounted = vm.service_logs("blockstore", again)
     require(remounted, again)
+    # 310-STO-0056: the superblock's read, then the full medium's pass once per 128 sectors.
+    cost = mount_cost(remounted, again)
+    assert cost[:2] == (128 + 16383, 129), cost
+    print(f"TIME: the mount of the full medium of 16384 sectors: {cost[2]} ms, {cost[1]} calls to the driver", flush=True)
     # The key is found in the superblock: none is made again, and every record opens under it.
     assert "VOLUME KEY MADE" not in remounted, remounted
     # 303-STO-0001: right after a mount every block's lease runs (60 s): no block goes; the earlier versions' name

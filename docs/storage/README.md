@@ -289,6 +289,12 @@ A store of layout 1 to 3 is refused and left as it is (MC-4.13), with `device` o
   - A store is scanned whole. Every frame's record is opened, and a block is checked against its CID (and a node against the schema); only intact blocks enter the index. A frame whose seal does not open is counted corrupt.
   - Non-blank sectors outside every frame are counted as damaged. The scan resynchronizes at the next frame, so a damaged frame loses only its own record.
   - **The medium is read ahead** (307-STO-0042). Each read takes the driver's whole buffer, 128 sectors. A read inside the sectors last taken is answered from them, and a write over them drops them. Every pass and every scrub step drops them first, since those look for damage made behind the store's back.
+  - **A pass asks the driver for each sector once** (310-STO-0056).
+    - A read that runs past the sectors held keeps those it needs and reads on from where they end. So a record that starts inside a window the scan read already is not read again.
+    - Before, such a read started a new one at its own first sector: about one call per 99 sectors of a blank medium, not one per 128.
+    - A blank sector is checked by its eight-byte words, with no early exit, in a pass, a scrub step and the check before a format.
+    - Host-tested through a device that counts its calls: a mount of 16384 sectors holding 300 blocks makes 129 calls, the superblock's read and one per 128 sectors.
+  - **The mount's cost is logged** (310-STO-0056): `[BLOCKSTORE] THE MOUNT READ <n> SECTORS IN <k> CALLS TO THE DRIVER: <ms> MS`.
   - **What a whole pass costs** (x86 QEMU under TCG, a blank VirtIO disk; the times of that configuration, not of a machine):
 
     | | 1 GiB | 4 GiB |
