@@ -133,7 +133,10 @@ def test_a_pool_takes_the_longest_first():
     kept = [("x86", "x86: network, TLS and Effector"), ("x86", "short")]
     times = {"x86: network, TLS and Effector": 900, "short": 10}
     assert land.pick(kept, "x32", {"x86"}, times) == ("x86", "short") == land.pick(kept, "x32-2", {"x86"}, times)
-    assert land.pick(kept, "i9", {"x86"}, times) == ("x86", "x86: network, TLS and Effector")
+    assert land.pick(kept, "acc1", {"x86"}, times) == ("x86", "x86: network, TLS and Effector")
+    # 000-KRN-0296: i9's raw TSC is not WSL2's clock, so neither group that holds the guest's clock to the host's goes there.
+    assert land.pick(kept, "i9", {"x86"}, times) == ("x86", "short")
+    assert land.pick([("x86", "x86: TSC measured again"), ("x86", "short")], "i9", {"x86"}, {"x86: TSC measured again": 60, "short": 10}) == ("x86", "short")
     assert land.pick(queue, "i9", set(), {}, broken={"x86"}) is None
     # A machine Effector lists as off gives no lane (round 47).
     endpoints = [{"id": land.MACHINES["rz"]["agent"], "online": True}, {"id": land.MACHINES["acc1"]["agent"], "online": False, "last_seen": "20:07"}]
