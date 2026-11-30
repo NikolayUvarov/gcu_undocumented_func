@@ -11,7 +11,7 @@
 
 ## Plan
 
-- **`improve window`:** a text window of its own in `wm`, by `libmind`'s `tui`, as `view` and `fm` draw. `improve` is a console program with no screen, so from a console it says where it opens.
+- **`improve window`:** a text window of its own in `wm`, by `libmind`'s `tui`, as `view` and `fm` draw. `improve` is a console program with no screen, so with no window manager it says where it opens.
   - **The list:** each request's number, state and title, and what waits on it (`a question`, `a proposal`, `your check`, `the admin`). ↑↓, PgUp PgDn, Home End choose; Enter opens; `g` reads it again; Esc ends.
   - **A request:** its title, kind, state and task, its text, then its thread, wrapped to the window; ↑↓ PgUp PgDn scroll. The bottom says what waits and the keys for it.
   - **Answers, typed on the bottom line** (Enter sends it, Esc drops it):
@@ -23,7 +23,7 @@
 - **The logic is `improve/app/src/window.rs`,** with no system call: the list's and a request's rows, the keys and what each asks the program to do, the lines drawn into a `Grid`. `main.rs` does the hub's calls.
 - **`wm`'s mark** ` HUB 2 `: a click names the requests and where to answer them, `improve window in the shell's window`.
   - **Not opened by `wm` itself:** a program `wm` starts gets no network, TLS or `parse` from it (`wm/src/main.rs`, `start`), so `improve` started there could not reach the hub.
-  - **From the shell's window** the shell lends what `improve` asks for, and with `REQUEST_WINDOW` a window of its own. The shell lends a console program that asks for one a window client from its window alone: from a console no window manager may show it.
+  - **From the shell** (its window in `wm`, or a console while `wm` runs) the shell lends what `improve` asks for, and with `REQUEST_WINDOW` a client of the window broker. A window no manager shows is marked `STATE_HIDDEN` by the broker: `improve window` then ends, saying to start `wm`, rather than wait unseen.
   - **Later:** a click that opens it at once, through a call of `shell.wit` that starts `improve window` as typed in the shell's window, for the window manager the shell started.
 
 ## Acceptance criteria
@@ -35,7 +35,8 @@
 
 ## Progress (2026-11-29)
 
-- **Written:** `improve/app/src/window.rs` (the list, a request, the keys, the typed line, the drawing), `main.rs` (`improve window`, the hub's calls for it), the shell's rule for a console program's window, `wm`'s mark naming the window; docs/hub/improve.md section 5 and the design's section 2.
+- **Written:** `improve/app/src/window.rs` (the list, a request, the keys, the typed line, the drawing), `main.rs` (`improve window`, the hub's calls for it, the window's state looked at), `wm`'s mark naming the window; docs/hub/improve.md section 5 and the design's section 2.
+- **Returned once** (round r192b, `LANDING/2026-11-29T2358Z-KRN-round-31e776fd.md`): a first way changed the shell to lend a console program's window client from its window alone. `wintest`, a console program that opens windows from a console, then had none, and the `wm` and the keys, shell, tools groups failed. The shell's rule is back as it was; `improve` looks at its window's state instead.
 - **Found on the way:**
   - a program `wm` starts gets no network, TLS or `parse` from it, so the window opens from the shell's window, not from the mark;
   - what a program started from the shell's window prints goes to that window, not the serial line, so the QEMU check reads the screen.
