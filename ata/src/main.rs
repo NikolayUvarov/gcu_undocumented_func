@@ -65,8 +65,8 @@ impl Driver for Ata {
         match r {
             Ok(()) => if self.said.first(Said::DONE) { mind::println!("[ATA] FLUSH: {} SENT, THE DRIVE SAID DONE", name); },
             Err(Fault::Error) => {
-                // ABRT in the error register: the drive does not take the command, so no flush will empty its cache.
-                if self.ide.error() & ide::ABRT != 0 { self.refused = true; }
+                // ABRT alone: the drive does not take the command, so no flush will empty its cache.
+                if cache::refused(self.ide.error()) { self.refused = true; }
                 if self.said.first(Said::REFUSED) { mind::println!("[ATA] FLUSH: {} REFUSED BY THE DRIVE: ANSWERED AS FAILED, NEVER AS DONE", name); }
             }
             Err(_) => if self.said.first(Said::UNANSWERED) { mind::println!("[ATA] FLUSH: {} NOT ANSWERED BY ITS DEADLINE: ANSWERED AS FAILED, NEVER AS DONE", name); },

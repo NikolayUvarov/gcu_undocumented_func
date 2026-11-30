@@ -173,8 +173,8 @@ impl Driver for Ahci {
         match self.issue(command, 0, 0, 0, false, FLUSH_NS) {
             Ok(()) => { if self.said.first(Said::DONE) { mind::println!("[AHCI] PORT {}: FLUSH: {} SENT, THE DRIVE SAID DONE", port, name); } Ok(()) }
             Err(Failed::Error(tfd)) => {
-                // ABRT in the error register: the drive does not take the command, so no flush will empty its cache.
-                if (tfd >> 8) & 0x04 != 0 { self.refused = true; }
+                // ABRT alone in the error register: the drive does not take the command, so no flush will empty its cache.
+                if cache::refused((tfd >> 8) as u8) { self.refused = true; }
                 if self.said.first(Said::REFUSED) { mind::println!("[AHCI] PORT {}: FLUSH: {} REFUSED BY THE DRIVE (ERROR {:02X}, STATUS {:02X}): ANSWERED AS FAILED, NEVER AS DONE", port, name, tfd >> 8, tfd & 0xFF); }
                 Err(DriverError::Io)
             }
