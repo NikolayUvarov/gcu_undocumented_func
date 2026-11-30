@@ -11,6 +11,8 @@ mod abi;
 mod arch;
 #[path = "../libmind/src/sys.rs"]
 mod sys;
+// The one type of the generated block interface that block_protocol's Driver names, as block.wit 2.2 has it.
+mod idl { pub mod block { #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)] pub enum Flushing { #[default] Cache = 0, None = 1, Refused = 2 } } }
 #[path = "../libmind/src/block_protocol.rs"]
 mod block_protocol;
 use abi::*;
@@ -51,6 +53,12 @@ const WHOLE: Windows = Windows::new();
 fn a_driver_that_cannot_tell_reports_no_return() {
     // 000-KRN-0085: only a driver that notices its medium going and coming back answers true, and serve then ends it.
     assert!(!Memory::new(8).returned() && !ReadOnly.returned());
+}
+
+#[test]
+fn a_driver_that_cannot_tell_answers_a_cache_that_a_flush_empties() {
+    // 307-KRN-0311: only a driver that knows better answers none or refused; the store then flushes as before.
+    assert!(Memory::new(8).flushing() == idl::block::Flushing::Cache && ReadOnly.flushing() == idl::block::Flushing::Cache);
 }
 
 #[test]
