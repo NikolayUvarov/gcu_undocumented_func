@@ -11,6 +11,6 @@ What each guarantee would rest on when MIND Core runs on the Orange Pi Zero Plus
 | The board's layout | U-Boot's device tree, believed for where each device is; the kernel's reader (`common/fdt.rs`, `arch/aarch64/devicetree.rs`) | host tests of Linux's tree only |
 | The console | The kernel's 16550 code and its byte channel (100000-KRN-0222): UART1 shares UART0's page, so no task gets the UART's registers; the shell holds the channel | host tests only (100000-PRT-0010) |
 | A frozen machine restarts | The A31's watchdog and the kernel's feeding of it (100004-PRT-0015) | not tested |
-| Calendar time | Not provided here: no RTC driver for this SoC | — |
+| Calendar time | The H5's RTC counters and `rtc`'s Allwinner part (`rtc/src/sunxi.rs`), once `init` starts it for the node; what sets them, `timed` and its servers ([clocks.md](../clocks.md)) or the shell's `date set`; until a set after power came, no time at all | host tests only (`tests/sunxi_rtc_host.rs`); not started by `init` |
 | The device key; TLS | The kernel's generator and the loader's seed from the card's seed file (100000-KRN-0279), with the card's secrecy; not run on the board | `kernel/src/random.rs`, `common/chacha20.rs`, `common/seed.rs`, the loader |
 | The bench's components | *to be named* (README, "The bench's components") | — |

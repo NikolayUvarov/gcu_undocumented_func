@@ -1,6 +1,6 @@
 # 100004-MOB-0016 — The boards' clock, so that a release over the cable or the network applies
 
-**Type:** integration (a board, the updater's clock) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-11-30) · **Blocked by:** the network on the boards (the H5's Wi-Fi and the Zero 3's Ethernet, both in work on their branches); `KRN` for `init`'s part · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-9.5, MC-12.1
+**Type:** integration (a board, the updater's clock) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: step 1 on `claude/100004-MOB-0016-allwinner-rtc`, host-tested) · **Blocked by:** the network on the boards (the H5's Wi-Fi and the Zero 3's Ethernet, both in work on their branches); `KRN` for `init`'s part · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-9.5, MC-12.1
 
 ## Problem
 
@@ -27,8 +27,61 @@ So no release applies on a board, over the cable or otherwise.
 
 ## Acceptance criteria
 
-- [ ] Host case of the Allwinner RTC's registers (read, set, the date across a month and a year).
+- [x] Host case of the Allwinner RTC's registers (read, set, the date across a month and a year): `tests/sunxi_rtc_host.rs` (2026-11-30, below).
 - [ ] On the H5 and the Zero 3: `time` shows the date after `timed`, and a release over the cable applies and is confirmed.
+
+## Progress (2026-11-30)
+
+**Step 1, made** on `claude/100004-MOB-0016-allwinner-rtc`: `rtc/src/sunxi.rs`, and `rtc/src/main.rs` choosing it.
+- **The nodes,** as U-Boot v2026.10 builds the cards' trees (`scripts/board_uboot.sh`'s sources) and as Linux v6.12's trees in
+  `tests/data/fdt/` give them, the same in both. The plan's `allwinner,sun6i-a31-rtc` is not the H5's: the A64's tree
+  names `allwinner,sun50i-a64-rtc` (then `-h3-rtc`), whose manual was not read, so the A64 is not driven.
+
+  | Board | Node (its first compatible) | Registers | Its page | In the kernel's table |
+  |---|---|---|---|---|
+  | Zero Plus 2 (H5) | `allwinner,sun50i-h5-rtc` (`sunxi-h3-h5.dtsi`'s `rtc@1f00000`, `sun50i-h5.dtsi`'s compatible) | 0x01F00000, 0x400 | shared: `allwinner,sun8i-h3-r-intc` at 0x01F00C00 | node 22 of 35 |
+  | Zero 3 (H618) | `allwinner,sun50i-h616-rtc` (`sun50i-h616.dtsi`'s `rtc@7000000`; the Zero 3's tree includes it) | 0x07000000, 0x400, SPI 104 | its own (`r_ccu` starts at 0x07010000) | node 18 of 23 |
+
+- **The registers,** from the user manuals' RTC chapters (H5 rev. 1.0, 4.8; H616 rev. 1.0, 3.13), the same offsets on both:
+  - `LOSC_CTRL_REG` (0x00): bit 8 `RTC_HHMMSS_ACCE` and bit 7 `RTC_YYMMDD_ACCE` (H616: `RTC_DAY_ACCE`), set by a write to
+    the time or the date until it reaches the counter; while one is set its register "cannot be written". The H5's bit 0,
+    `LOSC_SRC_SEL`: 0 at power-on, the internal 16 MHz RC /32/N; 1 the external 32768 Hz oscillator (key 0x16AA to write).
+    The H616's manual names those bits reserved.
+  - `RTC_YY_MM_DD_REG` (0x10, H5): day 4:0, month 11:8, year 21:16 (0–63, no base named), `LEAP` bit 22, which "can not
+    set by hardware" and which software sets. `RTC_DAY_REG` (0x10, H616): a count of days, 15:0, no epoch named.
+  - `RTC_HH_MM_SS_REG` (0x14): second 5:0, minute 13:8, hour 20:16; on the H5 the week day 31:29 (Monday 0).
+  - `GP_DATA_REG7` (0x11C): 0 at power-on, kept while RTC-VIO holds (H5: above 1.0 V, H616: 0.7 V), as the counters are.
+  - Both counters are undefined ("UDF") at power-on.
+- **What `rtc` does** with a node's compatible string among its arguments (`init` gives none today, so a PL031 is as before):
+  - **Reads** the date, the time and the date again, so both are of one second; a value no date or time has is none.
+  - **Sets** the time, then the date, each once its access bit is clear, then waits until the counters read the time it
+    was given (within 3 s, the manuals giving a write a second); a bit that stays set, or counters that do not take the
+    time, refuse the set (`unavailable`), and a time past the registers' range is `invalid`.
+  - **The range and the epochs** (the manuals name none): the H616's days from 1970-01-01, as Linux's and Allwinner's
+    drivers count them, to 2099-12-31, the end of `rtc.wit`'s range; the H5's year from 2000, so 2000 to 2063 (Linux's
+    driver counts from 1970, which would leave 2033).
+  - **The H5's LEAP bit,** which its hardware keeps across a year's end: set on each set, and written again for the year
+    read on any read before 29 February, outside the day's last minute, while DATE's access bit is clear (a read never
+    waits), so the next February has its right length.
+  - **No time until it is set after the power came.** A set clears the mark in `GP_DATA_REG7` first and writes it
+    (`0x4D494E44`) last; without it every reading is none. So the counters' undefined power-on values (the H616's count
+    reads as a date of 2000–2099 for more than half of them), or a time Linux set with its other year base, are never
+    taken as the time, and the updater goes on refusing every release until `timed` or `date set` sets the clock.
+  - **The 32 kHz source** is as U-Boot left it: U-Boot v2026.10 and TF-A v2.15.0 write none of the RTC's registers (their
+    sources only define its base), so the H5 counts from the internal RC (about 31 kHz, not 32768 Hz: it drifts between
+    `timed`'s sets) unless a later step selects the crystal the SoC's tree names; the H616 from its power-on source, the
+    internal RC its manual calls not accurate. `rtc` does not change it, and logs `LOSC_CTRL_REG` and N at its start:
+    `[RTC] allwinner,sun50i-h5-rtc: ITS 32 KHZ FROM THE INTERNAL 16 MHZ RC /32/N, NOT ACCURATE (LOSC_CTRL 0x…, N-1 15),
+    AS U-BOOT LEFT IT; WITHOUT A BATTERY THE TIME IS LOST AT POWER-OFF, KEPT ACROSS A RESTART`, then whether it holds a
+    time.
+  - Neither board has a battery on RTC-VIO: the time is lost at power-off and kept across a restart.
+- **Tested** (this machine, `rustc --edition=2021 --test`): `tests/sunxi_rtc_host.rs`, 8 tests against a model of the
+  registers written from the manuals (each access bit, a write ignored while it is set, a write landing later, the counters'
+  month, year and LEAP rules), pass: the manuals' own example decoded; set through the access bits and read back; the date
+  across a month, a year and both Februaries; the H5's LEAP bit set right after a year's end, not by a read in the day's last
+  minute or while DATE's bit is set, and a clock no read set right skipping 29 February; a time past either register's range refused with nothing written; no time without the mark, after a
+  power cycle, or for values no date has; a read at midnight of one second. A mutation of each check fails a test.
+  `rtc` builds for x86-64 and aarch64. Not started by `init` and not seen on a board (MC-12.1).
 
 ## Related
 

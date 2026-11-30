@@ -15,6 +15,7 @@ Checked from the console by `scripts/board_stage1.py` ([docs/boards/allwinner-fi
 | The memory map, 512 MiB less the firmware's | — | not tested |
 | The shell's prompt on UART0 | — | not tested |
 | A reboot through PSCI | — | not tested |
+| The RTC: no time after a power-on, then set and read, kept across a restart (100004-MOB-0016) | — | not tested: `init` does not start `rtc` for its node yet |
 | The bench's components | — | to be named |
 
 ## What exists before the board, and what it is evidence of
