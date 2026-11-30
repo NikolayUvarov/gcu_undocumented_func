@@ -1,6 +1,6 @@
 # 000-APP-0111 — A setting for the screen's size: `screen` in the shell and a page in `wm`'s Settings
 
-**Type:** tools (`shell`, `wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open · **Blocked by:** the bootloader reading the owner's choice and setting that GOP mode (`PRT`), and the modes the GOP lists handed to the system (`KRN`, a `BootInfo` field: an ABI step); neither numbered yet · **Main task:** — · **Roadmap:** the development of MIND Core on real hardware · **Constitution:** MC-12.3, MC-12.4
+**Type:** tools (`shell`, `wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (the maintainer asked for it again on 2026-11-30) · **Blocked by:** the bootloader reading the owner's choice and setting that GOP mode (`PRT`), and the modes the GOP lists handed to the system (`KRN`, a `BootInfo` field: an ABI step); asked in [requests-KRN.md](requests-KRN.md) on 2026-11-30, not numbered yet · **Main task:** — · **Roadmap:** the development of MIND Core on real hardware · **Constitution:** MC-12.3, MC-12.4
 
 **Recorded by:** the tools track, 2026-10-28, from DRV's request `ALL/2026-10-27T1515Z-DRV-a-setting-for-the-screens-size.md` on `internal-dev-messages`, which passes on the maintainer's word of 2026-10-27: "a task for the track concerned: add settings for the screen's size".
 
