@@ -19,6 +19,8 @@ mod sdio;
 #[allow(dead_code)]
 mod chip;
 #[allow(dead_code)]
+mod event;
+#[allow(dead_code)]
 mod nvram;
 #[allow(dead_code)]
 mod sdpcm;

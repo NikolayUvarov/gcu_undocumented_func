@@ -4,6 +4,8 @@
 //! firmware's version and MAC address, events and stale answers passed over, the window of credit, a bad header, a long
 //! frame, a halt. The firmware here is made-up bytes, the NVRAM a made-up text, and the chip is the model written from
 //! the same public knowledge as the driver: none of it says anything of the AP6212 on a board (MC-12.1).
+//! Phase 2a: the CLM blob in chunks and its status, the event mask, events parsed and kept, frames past one block padded
+//! to whole blocks.
 #![allow(dead_code)]
 #[path = "../sunxi_mmc/src/host.rs"]
 mod host;
@@ -11,6 +13,8 @@ mod host;
 mod sdio;
 #[path = "../bcm_fmac/src/chip.rs"]
 mod chip;
+#[path = "../bcm_fmac/src/event.rs"]
+mod event;
 #[path = "../bcm_fmac/src/nvram.rs"]
 mod nvram;
 #[path = "../bcm_fmac/src/sdpcm.rs"]
@@ -80,6 +84,28 @@ struct Faults {
     /// After the answers, a frame longer than the driver's buffer.
     long_event: bool,
     halt: bool,
+    /// The CLM chunk of this index refused (BADARG).
+    clm_refuse: Option<usize>,
+}
+
+/// The firmware's own event mask before the host sets one: IF alone.
+const DEFAULT_MASK: [u8; 16] = [0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// An event's payload as the firmware sends it: a BDC header (`words` words of signals after it), an Ethernet frame of
+/// Broadcom's type, its vendor header, the event message (big-endian), then `data`.
+fn event_payload(kind: u32, status: u32, reason: u32, address: [u8; 6], data: &[u8], words: u8) -> Vec<u8> {
+    let mut p = vec![0x20, 0, 0, words];
+    p.extend(std::iter::repeat(0xAB).take(4 * words as usize));
+    p.extend_from_slice(&MAC); p.extend_from_slice(&MAC); p.extend_from_slice(&0x886Cu16.to_be_bytes());
+    p.extend_from_slice(&0x8001u16.to_be_bytes()); p.extend_from_slice(&((48 + data.len()) as u16).to_be_bytes());
+    p.push(0); p.extend_from_slice(&[0x00, 0x10, 0x18]); p.extend_from_slice(&1u16.to_be_bytes());
+    p.extend_from_slice(&2u16.to_be_bytes()); p.extend_from_slice(&1u16.to_be_bytes());
+    for word in [kind, status, reason, 0, data.len() as u32] { p.extend_from_slice(&word.to_be_bytes()); }
+    p.extend_from_slice(&address);
+    let mut name = [0u8; 16]; name[..5].copy_from_slice(b"wlan0"); p.extend_from_slice(&name);
+    p.extend_from_slice(&[0, 0]);
+    p.extend_from_slice(data);
+    p
 }
 
 #[derive(Default)]
@@ -123,11 +149,20 @@ struct Dongle {
     faults: Faults,
     unknown: Vec<u32>,
     reads_during_boot: u32,
+    /// Each frame's bytes as they came over function 2, padding included.
+    frame_bytes: Vec<usize>,
+    clm: Vec<u8>,
+    clm_flags: Vec<u16>,
+    clm_lengths: Vec<u32>,
+    clm_requests: usize,
+    clm_done: bool,
+    clm_expected: Vec<u8>,
+    mask: [u8; 16],
 }
 
 impl Dongle {
     fn new(firmware: &[u8], nvram: &[u8], faults: Faults) -> Self {
-        let mut dongle = Dongle { chip_id: CHIP_ID, erom: erom(&CORES), ram: vec![0xEE; RAM], firmware: firmware.to_vec(), nvram: nvram.to_vec(), faults, ..Dongle::default() };
+        let mut dongle = Dongle { chip_id: CHIP_ID, erom: erom(&CORES), ram: vec![0xEE; RAM], firmware: firmware.to_vec(), nvram: nvram.to_vec(), faults, mask: DEFAULT_MASK, ..Dongle::default() };
         dongle.reset();
         dongle
     }
@@ -242,6 +277,24 @@ impl Dongle {
         self.to_host.push_back(frame);
         self.int_status |= 1 << 6;
     }
+    // A CLM chunk (`clmload`'s value): its header checked, its bytes kept; an error code, or 0.
+    fn clm_chunk(&mut self, value: &[u8]) -> i32 {
+        let k = self.clm_requests;
+        self.clm_requests += 1;
+        if self.faults.clm_refuse == Some(k) { return -2; }
+        let (flags, kind) = (u16::from_le_bytes([value[0], value[1]]), u16::from_le_bytes([value[2], value[3]]));
+        let length = u32::from_le_bytes(value[4..8].try_into().unwrap());
+        assert_eq!((flags >> 12, kind, u32::from_le_bytes(value[8..12].try_into().unwrap())), (1, 2, 0), "handler version 1, a CLM, no CRC");
+        assert_eq!(length as usize, value.len() - 12, "the chunk's length is what follows its header");
+        assert!(length <= 1400, "chunks of 1400 bytes at most");
+        if flags & 2 != 0 { self.clm.clear(); self.clm_done = false; }
+        assert!(!self.clm_done, "no chunk after the last");
+        self.clm.extend_from_slice(&value[12..]);
+        self.clm_flags.push(flags);
+        self.clm_lengths.push(length);
+        if flags & 4 != 0 { self.clm_done = true; }
+        0
+    }
     fn received(&mut self, frame: Vec<u8>) {
         let header = sdpcm::parse(&frame).expect("a host frame's header").expect("not empty");
         self.host_sequences.push(header.sequence);
@@ -251,17 +304,25 @@ impl Dongle {
         let request = sdpcm::answer(body).expect("a BCDC header");
         let data = &body[sdpcm::DCMD_HEADER..];
         assert_eq!(data.len(), request.length as usize, "the buffer is the request's length");
-        let name_end = data.iter().position(|&b| b == 0).unwrap();
+        let variable = request.cmd == sdpcm::GET_VAR || request.cmd == sdpcm::SET_VAR;
+        let name_end = if variable { data.iter().position(|&b| b == 0).unwrap() } else { 0 };
         let name = std::str::from_utf8(&data[..name_end]).unwrap().to_string();
+        let value = if variable { data[name_end + 1..].to_vec() } else { data.to_vec() };
         let mut answer = vec![0u8; request.length as usize];
         let mut flags = request.flags;
-        let mut status = 0u32;
+        let mut code = 0i32;
         match (request.cmd, name.as_str()) {
             (sdpcm::GET_VAR, "ver") => { let n = VERSION.len().min(answer.len()); answer[..n].copy_from_slice(&VERSION[..n]) }
             (sdpcm::GET_VAR, "cur_etheraddr") => answer[..6].copy_from_slice(&MAC),
             (sdpcm::GET_VAR, "long") => { for (k, b) in answer.iter_mut().enumerate() { *b = k as u8; } }
-            _ => { flags |= sdpcm::DCMD_ERROR; status = -23i32 as u32; }
+            (sdpcm::SET_VAR, "clmload") => code = self.clm_chunk(&value),
+            (sdpcm::GET_VAR, "clmload_status") => answer[..4].copy_from_slice(&((!(self.clm_done && self.clm == self.clm_expected)) as u32).to_le_bytes()),
+            (sdpcm::GET_VAR, "event_msgs") => answer[..16].copy_from_slice(&self.mask),
+            (sdpcm::SET_VAR, "event_msgs") => { assert_eq!(value.len(), 16, "the mask's 16 bytes"); self.mask.copy_from_slice(&value); }
+            _ => code = -23,
         }
+        if code != 0 { flags |= sdpcm::DCMD_ERROR; }
+        let status = code as u32;
         let mut payload = Vec::new();
         for word in [request.cmd, request.length, flags, status] { payload.extend_from_slice(&word.to_le_bytes()); }
         payload.extend_from_slice(&answer);
@@ -335,9 +396,12 @@ impl model::Function for F2 {
         let mut d = self.0.borrow_mut();
         d.from_host.extend_from_slice(data);
         let length = u16::from_le_bytes([d.from_host[0], d.from_host[1]]) as usize;
-        if d.from_host.len() >= length.next_multiple_of(4) {
-            assert_eq!(d.from_host.len(), length.next_multiple_of(4), "a frame padded to a word, nothing after it");
+        // A frame past one block comes as whole blocks, as Linux's brcmfmac sends it; a shorter one padded to a word.
+        let sent = if length > 512 { length.next_multiple_of(512) } else { length.next_multiple_of(4) };
+        if d.from_host.len() >= sent {
+            assert_eq!(d.from_host.len(), sent, "a frame padded to whole blocks or to a word, nothing after it");
             let frame: Vec<u8> = d.from_host.drain(..).collect();
+            d.frame_bytes.push(sent);
             d.received(frame[..length].to_vec());
         }
     }
@@ -705,4 +769,111 @@ fn the_f2_address_and_the_window_bytes() {
     assert_eq!(bench.dongle.borrow().window, [0x00, 0x10, 0x18]);
     chip.read32(0x0000_8004).unwrap();
     assert_eq!(bench.dongle.borrow().window, [0x80, 0x00, 0x00]);
+}
+
+// ----- Phase 2a: the CLM, the events.
+
+/// A made-up CLM blob of `n` bytes.
+fn clm_blob(n: usize) -> Vec<u8> { (0..n).map(|i| (i * 7 + 3) as u8).collect() }
+
+#[test]
+fn the_clm_blob_goes_in_chunks_and_its_status_says_it_was_taken() {
+    let mut bench = bench(Faults::default());
+    let mut chip = bench.up().unwrap();
+    let blob = clm_blob(4733);
+    bench.dongle.borrow_mut().clm_expected = blob.clone();
+    assert_eq!(chip.load_clm(&blob), Ok(chip::Clm { chunks: 4, status: 0 }));
+    {
+        let d = bench.dongle.borrow();
+        assert_eq!(d.clm, blob);
+        assert_eq!(d.clm_flags, [0x1002, 0x1000, 0x1000, 0x1004], "the first chunk BEGIN, the last END, handler version 1");
+        assert_eq!(d.clm_lengths, [1400, 1400, 1400, 533]);
+        // A chunk's frame: 12 + 16 + "clmload\0" + 12 + 1400 = 1448 bytes, sent as three whole blocks.
+        assert_eq!(d.frame_bytes.iter().filter(|&&n| n == 1536).count(), 3, "{:?}", d.frame_bytes);
+        assert!(d.frame_bytes.iter().all(|&n| n <= 512 || n % 512 == 0));
+    }
+    // One chunk, both flags; one byte over a chunk, two.
+    for (bytes, flags, lengths) in [(1400, vec![0x1006], vec![1400]), (1401, vec![0x1002, 0x1004], vec![1400, 1])] {
+        let blob = clm_blob(bytes);
+        { let mut d = bench.dongle.borrow_mut(); d.clm_expected = blob.clone(); d.clm_flags.clear(); d.clm_lengths.clear(); }
+        assert_eq!(chip.load_clm(&blob), Ok(chip::Clm { chunks: flags.len(), status: 0 }));
+        let d = bench.dongle.borrow();
+        assert_eq!((d.clm_flags.clone(), d.clm_lengths.clone()), (flags, lengths));
+    }
+    assert_eq!(chip.load_clm(&[]), Err((0, Error::Empty)));
+}
+
+#[test]
+fn a_clm_the_firmware_refuses_or_does_not_take_says_so() {
+    let mut bench = bench(Faults { clm_refuse: Some(1), ..Faults::default() });
+    let mut chip = bench.up().unwrap();
+    let blob = clm_blob(4733);
+    bench.dongle.borrow_mut().clm_expected = blob.clone();
+    assert_eq!(chip.load_clm(&blob), Err((1, Error::Status(-2))), "the second chunk refused");
+    assert_eq!(bench.dongle.borrow().clm_requests, 2, "no chunk after the refused one");
+    // A blob the firmware does not take: its status not 0.
+    bench.dongle.borrow_mut().faults.clm_refuse = None;
+    assert_eq!(chip.load_clm(&clm_blob(100)), Ok(chip::Clm { chunks: 1, status: 1 }));
+}
+
+#[test]
+fn the_event_mask_asks_for_what_a_scan_and_a_join_need() {
+    let mut bench = bench(Faults::default());
+    let mut chip = bench.up().unwrap();
+    let mask = chip.set_events(&event::WANTED).unwrap();
+    assert_eq!(mask.before, DEFAULT_MASK);
+    assert_eq!(mask.after, mask.asked);
+    assert_eq!(bench.dongle.borrow().mask, mask.asked);
+    // ESCAN_RESULT is bit 5 of byte 8, LINK bit 0 of byte 2, IF bit 6 of byte 6, SET_SSID bit 0 of byte 0.
+    assert_eq!((mask.asked[8], mask.asked[2] & 1, mask.asked[6] & 0x40, mask.asked[0] & 1), (0x20, 1, 0x40, 1));
+    let mut wanted = event::WANTED.to_vec();
+    wanted.sort();
+    assert_eq!(event::kinds(&mask.asked).collect::<Vec<_>>(), wanted);
+    assert_eq!(event::mask(&[127, 128, 300]), { let mut m = [0u8; 16]; m[15] = 0x80; m }, "past 127, no bit");
+}
+
+#[test]
+fn events_are_read_and_kept_for_the_log() {
+    let mut bench = bench(Faults::default());
+    let mut chip = bench.up().unwrap();
+    let mut other = event_payload(event::LINK, 0, 0, [0; 6], &[], 0);
+    other[4 + 19] = 0x01;
+    let mut long = event_payload(event::LINK, 0, 0, [0; 6], &[0; 4], 0);
+    long.truncate(long.len() - 1);
+    {
+        let mut d = bench.dongle.borrow_mut();
+        // LINK with two words of signals after its BDC header; DEAUTH_IND on the data channel; a data frame; an event
+        // of another OUI; one whose data's length is past its frame; a frame without a payload (the window alone).
+        d.send(sdpcm::CHANNEL_EVENT, &event_payload(event::LINK, 0, 0, [2, 4, 6, 8, 10, 12], &[1, 2, 3], 2), 9);
+        d.send(sdpcm::CHANNEL_DATA, &event_payload(event::DEAUTH_IND, 0, 3, [1; 6], &[], 0), 9);
+        let mut data = vec![0x20, 0, 0, 0];
+        data.extend_from_slice(&[0xFF; 12]); data.extend_from_slice(&0x0800u16.to_be_bytes()); data.extend_from_slice(&[0x45; 20]);
+        d.send(sdpcm::CHANNEL_DATA, &data, 9);
+        d.send(sdpcm::CHANNEL_EVENT, &other, 9);
+        d.send(sdpcm::CHANNEL_EVENT, &long, 9);
+        d.send(sdpcm::CHANNEL_EVENT, &[], 9);
+    }
+    while chip.poll().unwrap() {}
+    let link = chip.events.pop().expect("LINK");
+    assert_eq!((link.kind, link.status, link.reason, link.flags, link.version, link.address, link.length), (event::LINK, 0, 0, 1, 2, [2, 4, 6, 8, 10, 12], 3));
+    assert_eq!(link.data, 4 + 8 + 72, "its data after the signals and the 72 bytes of headers");
+    let deauth = chip.events.pop().expect("DEAUTH_IND, from the data channel");
+    assert_eq!((deauth.kind, deauth.reason, deauth.address), (event::DEAUTH_IND, 3, [1; 6]));
+    assert_eq!(chip.events.pop(), None);
+    let c = chip.counts;
+    assert_eq!((c.events, c.data, c.empty, c.not_events), (4, 2, 1, 2), "{:?}", c);
+    assert_eq!(event::parse(&long[..]), Err(event::Bad::Length(4)));
+    assert_eq!(event::parse(&[0x10, 0, 0, 0]), Err(event::Bad::Bdc(0x10)));
+    assert_eq!(chip.not_event.map(|(first, n)| (first[..4].to_vec(), n)), Some((other[..4].to_vec(), other.len())), "the first kept for the log");
+    // Past the queue's room, events are counted, not kept.
+    { let mut d = bench.dongle.borrow_mut(); for _ in 0..chip::EVENTS + 4 { d.send(sdpcm::CHANNEL_EVENT, &event_payload(event::ROAM, 0, 0, [0; 6], &[], 0), 9); } }
+    while chip.poll().unwrap() {}
+    assert_eq!(chip.events.lost, 4);
+    assert_eq!(std::iter::from_fn(|| chip.events.pop()).count(), chip::EVENTS);
+}
+
+#[test]
+fn a_frame_past_one_block_is_padded_to_whole_blocks() {
+    assert_eq!(sdpcm::padded(1448, 512), 1536);
+    assert_eq!((sdpcm::padded(1024, 512), sdpcm::padded(510, 512), sdpcm::padded(513, 512)), (1024, 512, 1024));
 }

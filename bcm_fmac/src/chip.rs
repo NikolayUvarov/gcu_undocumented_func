@@ -2,9 +2,11 @@
 //! backplane through function 1 (a 32 KiB window, 32-bit words by CMD53), its cores from the enumeration ROM, the ARM
 //! held while the firmware and the NVRAM go into its RAM and are read back, then let run; the clocks (ALP for the
 //! download, HT after) and function 2 ready, which says the firmware runs. Then the control channel: SDPCM frames on
-//! function 2, polled through the SDIO core's interrupt status (no line), a BCDC request and its answer.
+//! function 2, polled through the SDIO core's interrupt status (no line), a BCDC request and its answer; the firmware's
+//! events (event.rs), kept for the log (phase 2a).
 //! Written from what is publicly known of these chips; Linux's brcmfmac (sdio.c, chip.c, bcdc.c) was read as a check
 //! only, and no code was taken from it. No `mind` here: the host tests drive it against a model (tests/bcm_fmac_host.rs).
+use crate::event::{self, Event};
 use crate::host::{Bus, Clock, Host};
 use crate::sdio;
 use crate::sdpcm::{self, Bad, Header};
@@ -111,7 +113,11 @@ pub const CORES: usize = 24;
 pub const FRAMES_MAX: usize = 32;
 /// The receive buffer: a frame this long is read whole; a longer one is drained and dropped.
 pub const RX_BYTES: usize = 2048;
-pub const TX_BYTES: usize = sdpcm::HEADER + sdpcm::DCMD_HEADER + sdpcm::DCMD_MAX + 4;
+pub const TX_BYTES: usize = (sdpcm::HEADER + sdpcm::DCMD_HEADER + sdpcm::DCMD_MAX).next_multiple_of(F2_BLOCK);
+/// The events kept for the log until it takes them.
+pub const EVENTS: usize = 16;
+/// Of the first frame on the event channel that is no event, the bytes kept for the log.
+pub const NOT_EVENT_BYTES: usize = 32;
 
 /// A step of the bring-up, for the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +169,10 @@ pub enum Error {
     Status(i32),
     /// The request does not fit in one control message.
     TooLong(usize),
+    /// A CLM blob of no bytes.
+    Empty,
+    /// A variable's answer shorter than its value.
+    Short(usize),
 }
 
 impl From<sdio::Error> for Error { fn from(error: sdio::Error) -> Self { Error::Sdio(error) } }
@@ -186,9 +196,37 @@ impl Cores {
 #[derive(Clone, Copy, Debug)]
 pub struct Needed { pub arm: Core, pub socram: Core, pub sdio: Core, pub d11: Core, pub pmu: u32 }
 
-/// What the control channel counted.
+/// What the control channel counted: frames without a payload (the firmware's window given alone), and of the event
+/// channel's frames those not one of the firmware's events.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Counts { pub frames: u32, pub events: u32, pub data: u32, pub dropped: u32, pub bad: u32, pub gaps: u32, pub stale: u32 }
+pub struct Counts { pub frames: u32, pub events: u32, pub data: u32, pub dropped: u32, pub bad: u32, pub gaps: u32, pub stale: u32, pub empty: u32, pub not_events: u32 }
+
+/// The firmware's events kept for the log, oldest first; those that found it full counted.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Events { list: [Event; EVENTS], head: usize, count: usize, pub lost: u32 }
+
+impl Events {
+    fn push(&mut self, event: Event) {
+        if self.count == EVENTS { self.lost += 1; return; }
+        self.list[(self.head + self.count) % EVENTS] = event;
+        self.count += 1;
+    }
+
+    pub fn pop(&mut self) -> Option<Event> {
+        if self.count == 0 { return None; }
+        let event = self.list[self.head];
+        (self.head, self.count) = ((self.head + 1) % EVENTS, self.count - 1);
+        Some(event)
+    }
+}
+
+/// A CLM blob loaded: its chunks, and `clmload_status` after them (0: taken).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clm { pub chunks: usize, pub status: u32 }
+
+/// `event_msgs` as the firmware had it, as set, as read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mask { pub before: [u8; event::MASK_BYTES], pub asked: [u8; event::MASK_BYTES], pub after: [u8; event::MASK_BYTES] }
 
 /// The chip as bring-up left it: its card, the window last set, its ID and cores, its RAM; the control channel's state.
 pub struct Chip<B: Bus, C: Clock> {
@@ -207,6 +245,11 @@ pub struct Chip<B: Bus, C: Clock> {
     /// The last value of the firmware's mailbox data.
     pub mailbox: Option<u32>,
     pub counts: Counts,
+    /// More frames waited when the last read stopped at FRAMES_MAX.
+    rx_pending: bool,
+    pub events: Events,
+    /// The first frame on the event channel that was no event: its payload's first bytes, and its length.
+    pub not_event: Option<([u8; NOT_EVENT_BYTES], usize)>,
     rx: [u8; RX_BYTES],
     tx: [u8; TX_BYTES],
 }
@@ -274,7 +317,8 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         let none = Core::default();
         Chip {
             host, card, window: None, id: 0, cores: Cores::default(), needed: Needed { arm: none, socram: none, sdio: none, d11: none, pmu: 0 }, ram: 0,
-            tx_sequence: 0, window_max: 1, rx_sequence: 0, request: 0, mailbox: None, counts: Counts::default(), rx: [0; RX_BYTES], tx: [0; TX_BYTES],
+            tx_sequence: 0, window_max: 1, rx_sequence: 0, request: 0, mailbox: None, counts: Counts::default(), rx_pending: false,
+            events: Events::default(), not_event: None, rx: [0; RX_BYTES], tx: [0; TX_BYTES],
         }
     }
 
@@ -394,23 +438,26 @@ impl<B: Bus, C: Clock> Chip<B, C> {
 
     // ----- The control channel.
 
-    // The SDIO core's interrupt status, acknowledged; the mailbox read and acknowledged; frames read while any come.
-    // Each frame goes to `frame`, with its header and its length in rx (0: drained, too long).
+    // The SDIO core's interrupt status, acknowledged; the mailbox read and acknowledged; frames read while any come (and
+    // while more waited after the last read's FRAMES_MAX). Each frame goes to `frame`, with its header and its length in
+    // rx (0: drained, too long).
     fn service(&mut self, frame: &mut dyn FnMut(&mut Self, Header, usize) -> Result<(), Error>) -> Result<bool, Error> {
         let sd = self.needed.sdio.base;
         let status = self.read32(sd + SD_INT_STATUS)? & INT_HOST;
-        if status == 0 { return Ok(false); }
-        self.write32(sd + SD_INT_STATUS, status)?;
+        if status == 0 && !self.rx_pending { return Ok(false); }
+        if status != 0 { self.write32(sd + SD_INT_STATUS, status)?; }
         if status & INT_MAILBOX != 0 {
             let data = self.read32(sd + SD_TO_HOST_MAILBOX_DATA)?;
             self.write32(sd + SD_TO_CHIP_MAILBOX, MAILBOX_ACK)?;
             self.mailbox = Some(data);
             if data & MAILBOX_HALT != 0 { return Err(Error::Halted(data)); }
         }
-        if status & INT_FRAME != 0 {
-            for _ in 0..FRAMES_MAX {
+        if status & INT_FRAME != 0 || self.rx_pending {
+            self.rx_pending = false;
+            for k in 0..FRAMES_MAX {
                 let Some((header, length)) = self.read_frame()? else { break };
                 frame(self, header, length)?;
+                if k + 1 == FRAMES_MAX { self.rx_pending = true; }
             }
         }
         Ok(true)
@@ -452,14 +499,35 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         Ok(Some((header, 0)))
     }
 
-    /// The firmware's frames read and counted for a while: events and data are not served yet.
+    /// The firmware's frames read: events kept for the log, data counted (not served yet).
     pub fn poll(&mut self) -> Result<bool, Error> {
-        self.service(&mut |chip, header, _| { chip.count(header); Ok(()) })
+        self.service(&mut |chip, header, length| { chip.incoming(header, length); Ok(()) })
     }
 
-    fn count(&mut self, header: Header) {
-        match header.channel { sdpcm::CHANNEL_EVENT => self.counts.events += 1, sdpcm::CHANNEL_DATA => self.counts.data += 1, _ => self.counts.dropped += 1 }
+    // A frame that is no answer: an event (on either channel) parsed, the rest counted.
+    fn incoming(&mut self, header: Header, length: usize) {
+        let channel = header.channel;
+        match channel { sdpcm::CHANNEL_EVENT => self.counts.events += 1, sdpcm::CHANNEL_DATA => self.counts.data += 1, _ => { self.counts.dropped += 1; return; } }
+        if length == 0 { return; }
+        let start = header.offset as usize;
+        if start == length { self.counts.empty += 1; return; }
+        match event::parse(&self.rx[start..length]) {
+            Ok(Some(event)) => self.event_in(event, start),
+            Ok(None) | Err(_) if channel == sdpcm::CHANNEL_EVENT => {
+                self.counts.not_events += 1;
+                if self.not_event.is_none() {
+                    let mut first = [0u8; NOT_EVENT_BYTES];
+                    let take = (length - start).min(NOT_EVENT_BYTES);
+                    first[..take].copy_from_slice(&self.rx[start..start + take]);
+                    self.not_event = Some((first, length - start));
+                }
+            }
+            _ => {}
+        }
     }
+
+    // An event, kept for the log.
+    fn event_in(&mut self, event: Event, _start: usize) { self.events.push(event); }
 
     /// One BCDC request of `cmd` with `data` and room for `length` bytes of answer; the answer's data into `out`, its
     /// length. Waits for the firmware's credit, then for the answer of this request's id, within ANSWER_NS each.
@@ -471,7 +539,7 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         let id = self.request;
         let payload = sdpcm::dcmd(&mut self.tx[sdpcm::HEADER..], cmd, set, 0, id, data, length);
         let frame = sdpcm::header(&mut self.tx, sdpcm::CHANNEL_CONTROL, self.tx_sequence, payload);
-        let padded = frame.next_multiple_of(4);
+        let padded = sdpcm::padded(frame, F2_BLOCK);
         self.tx[frame..padded].fill(0);
         self.set_window(ENUM_BASE)?;
         sdio::write(&mut self.host, 2, F2_ADDRESS, true, F2_BLOCK, &self.tx[..padded])?;
@@ -479,7 +547,7 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         let mut result = None;
         let answered = self.wait(ANSWER_NS, |chip| {
             chip.service(&mut |chip, header, length| {
-                if header.channel != sdpcm::CHANNEL_CONTROL || length == 0 { chip.count(header); return Ok(()); }
+                if header.channel != sdpcm::CHANNEL_CONTROL || length == 0 { chip.incoming(header, length); return Ok(()); }
                 let start = header.offset as usize;
                 let Some(answer) = sdpcm::answer(&chip.rx[start..length]) else { chip.counts.dropped += 1; return Ok(()) };
                 if answer.id() != id { chip.counts.stale += 1; return Ok(()); }
@@ -502,6 +570,48 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         let length = sdpcm::variable(&mut query, name, &[]);
         self.request(sdpcm::GET_VAR, false, &query[..length], length + out.len(), out)
     }
+
+    /// A firmware variable (iovar) set to `value`.
+    pub fn set_variable(&mut self, name: &str, value: &[u8]) -> Result<(), Error> {
+        let mut buffer = [0u8; sdpcm::DCMD_MAX];
+        if name.len() + 1 + value.len() > buffer.len() { return Err(Error::TooLong(name.len() + 1 + value.len())); }
+        let length = sdpcm::variable(&mut buffer, name, value);
+        self.request(sdpcm::SET_VAR, true, &buffer[..length], length, &mut []).map(drop)
+    }
+
+    /// A firmware variable of 32 bits.
+    pub fn get_u32(&mut self, name: &str) -> Result<u32, Error> {
+        let mut value = [0u8; 4];
+        let length = self.get_variable(name, &mut value)?;
+        if length < 4 { return Err(Error::Short(length)); }
+        Ok(u32::from_le_bytes(value))
+    }
+
+    /// A CLM blob into the firmware (`clmload`, in chunks of CLM_CHUNK bytes, the first and the last flagged), then
+    /// `clmload_status`; a failure names the chunk it came at (the chunks' count: the status).
+    pub fn load_clm(&mut self, blob: &[u8]) -> Result<Clm, (usize, Error)> {
+        if blob.is_empty() { return Err((0, Error::Empty)); }
+        let chunks = blob.len().div_ceil(sdpcm::CLM_CHUNK);
+        let mut value = [0u8; sdpcm::DLOAD_HEADER + sdpcm::CLM_CHUNK];
+        for (k, chunk) in blob.chunks(sdpcm::CLM_CHUNK).enumerate() {
+            let length = sdpcm::dload(&mut value, k == 0, k + 1 == chunks, chunk);
+            self.set_variable("clmload", &value[..length]).map_err(|error| (k, error))?;
+        }
+        let status = self.get_u32("clmload_status").map_err(|error| (chunks, error))?;
+        Ok(Clm { chunks, status })
+    }
+
+    /// `event_msgs` read, set to the bits of `kinds` alone, and read back.
+    pub fn set_events(&mut self, kinds: &[u32]) -> Result<Mask, Error> {
+        let mut before = [0u8; event::MASK_BYTES];
+        self.get_variable("event_msgs", &mut before)?;
+        let asked = event::mask(kinds);
+        self.set_variable("event_msgs", &asked)?;
+        let mut after = [0u8; event::MASK_BYTES];
+        self.get_variable("event_msgs", &mut after)?;
+        Ok(Mask { before, asked, after })
+    }
+
 }
 
 /// The chip brought up from its card's power-on: the card clock timed, the card set up, the backplane reached on ALP, the chip and its cores
