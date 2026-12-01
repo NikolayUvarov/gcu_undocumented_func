@@ -20,7 +20,7 @@ docs/storage/README.md lists the limits: the whole index in memory, at most 2^32
 ## Tasks
 
 - [310-STO-0048](../issues-done/310-STO-0048-the-longest-free-runs-kept.done): the store keeps its longest blank runs when it meets more than its list holds, so a long journal's gaps no longer hide the free tail. Done 2026-11-12.
-- [310-STO-0056](310-STO-0056-a-mount-that-reads-and-checks-less.md): a mount that asks the driver once per 128 sectors and checks blank sectors by words, its cost in the log; measured after a kept release, where KRN saw about 3300 requests. Opened 2026-11-30.
+- [310-STO-0056](../issues-done/310-STO-0056-a-mount-that-reads-and-checks-less.done): a mount that asks the driver once per 128 sectors and checks blank sectors by words, its cost in the log; measured after a kept release, where KRN saw about 3300 requests: each sector read about once, the time bound by the work on each record under TCG. Done 2026-12-01.
 
 ## Acceptance criteria
 
