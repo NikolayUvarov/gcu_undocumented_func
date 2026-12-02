@@ -1,6 +1,6 @@
-# 000-APP-0154 — `wm`'s Run window (Alt+R) keeps a history of what was entered
+# 000-APP-0154 — `wm`'s Run window (Alt+R) keeps a history of what was entered — done
 
-**Type:** tools (`wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 (the maintainer's word, 2026-11-21, passed on by DRV) · **Status:** in progress (done in QEMU on x86, in `main` since round 169, 2026-11-22; the Ryzen's run left) · **Blocked by:** — · **Main task:** — · **Roadmap:** track G · **Constitution:** MC-12.1
+**Type:** tools (`wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 (the maintainer's word, 2026-11-21, passed on by DRV) · **Status:** done (2026-12-02) · **Blocked by:** — · **Main task:** — · **Roadmap:** track G · **Constitution:** MC-12.1
 
 **Recorded by:** the tools track, 2026-11-21, from DRV's message `APP/2026-11-21T1325Z-DRV-request-wms-run-window-keeps-a-history-of-what-was-entered.md` on `internal-dev-messages`. It passes on the maintainer's word after `camera -c 0` and `camera -c 1` were started through Alt+R on the Ryzen: «окно Alt+R (запуска программ) должно поддерживать историю введённых команд, поставь задачу треку APP».
 
@@ -39,6 +39,12 @@
 - **Tested** in this container, x86_64, 4 CPUs: `tests/wm_host.rs` (49 tests) and the `wm` suite pass. In the suite, `clock` run from the Run window is kept in `data/wm-run.txt`, and ↑ with Enter starts it again.
 - **Left:** the Ryzen's run, where the maintainer asked for it (MC-12.1: QEMU's screen and keyboard are not the Ryzen's).
 
+## Resolution
+
+- **Done** in `main` (the code since its round, as Progress says); the last criterion, the real machine:
+  - Ryzen: the maintainer's run on 2026-12-02 passed: `camera -c 0` and `camera -c 1` entered in `wm`'s Run window (Alt+R), ↑ and ↓ stepped back through them.
+  - The Ryzen's build is the one on its stick that day; this session did not read its version (MC-12.1).
+
 ## Related
 
-[211-APP-0040](../issues-done/211-APP-0040-the-shells-commands-in-console.done) (the shell's commands in `wm` and `console`), [158-APP-0147](158-APP-0147-switching-between-cameras-in-camera-and-wm.md) (`camera -c N`, the lines that asked for it).
+[211-APP-0040](../issues-done/211-APP-0040-the-shells-commands-in-console.done) (the shell's commands in `wm` and `console`), [158-APP-0147](../issues-done/158-APP-0147-switching-between-cameras-in-camera-and-wm.done) (`camera -c N`, the lines that asked for it).
