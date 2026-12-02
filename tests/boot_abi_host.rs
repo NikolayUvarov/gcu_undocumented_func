@@ -32,7 +32,9 @@ fn abi10_prefix_offsets_survive_additional_images() {
     // Handoff 36: the live volume's address and length after boot_flags (352-KRN-0268); handoff 43: the loader's seed
     // last, its sources and its 32 bytes (100000-KRN-0279).
     assert_eq!(offset_of!(BootInfo, random_source), offset_of!(BootInfo, live_volume_len) + size_of::<u64>());
-    assert_eq!(size_of::<BootInfo>(), (offset_of!(BootInfo, random_seed) + 32).next_multiple_of(8));
+    // Handoff 46: the first screen's modes after the seed, the choice last (100004-KRN-0324).
+    assert_eq!(offset_of!(BootInfo, screen_modes), offset_of!(BootInfo, random_seed) + 32);
+    assert_eq!(size_of::<BootInfo>(), (offset_of!(BootInfo, screen_choice) + 4).next_multiple_of(8));
     assert!(size_of::<BootInfo>() <= 4096, "the scheduler grants one page for task boot information");
 }
 
@@ -57,18 +59,18 @@ fn version_read_needs_only_the_old_record() {
 // (110-NET-0070).
 #[test]
 fn the_handoff_takes_only_its_own_loader() {
-    assert_eq!(BOOT_HANDOFF_VERSION, 45);
+    assert_eq!(BOOT_HANDOFF_VERSION, 46);
     // A handoff is numbered above every ABI when it changes; an ABI change alone leaves it (ABI 26, 750-KRN-0192; ABI 29,
     // 100000-KRN-0222). It stays above every ABI a loader wrote in its place before the handoff existed (ABI 18 and older,
     // 351-KRN-0166). Handoffs 33, 34 and 35 came at ABI 32 (110-NET-0070, 112-NET-0072, 000-KRN-0235), as handoff 30 at ABI 29 (100000-KRN-0221), and ABIs 33 (801-KRN-0246), 34 (000-KRN-0217) and 35 (801-KRN-0261) left it. Handoff 36 came at ABI 35, with ABI 36
     // (352-KRN-0268: BootInfo's live volume), handoff 38 at ABI 37 (213-KRN-0270: `display`), handoff 41 at ABI 40
     // (100004-KRN-0299: `sunxi_mmc`), handoff 42 at ABI 41 (100004-KRN-0306: `bcm_fmac`), handoff 43 at
-    // ABI 42 (100000-KRN-0279: the seed), handoff 44 at ABI 43 (100004-KRN-0305: `sun8i_emac`), and handoff 45 at ABI 43 (100004-KRN-0315: `sunxi_display` and `sunxi_ir`): the next change of the handoff takes a number above ABI_VERSION.
+    // ABI 42 (100000-KRN-0279: the seed), handoff 44 at ABI 43 (100004-KRN-0305: `sun8i_emac`), handoff 45 at ABI 43 (100004-KRN-0315: `sunxi_display` and `sunxi_ir`), and handoff 46 at ABI 44 (100004-KRN-0324: the first screen's modes): the next change of the handoff takes a number above ABI_VERSION.
     assert!(BOOT_HANDOFF_VERSION > 18, "a handoff is above every ABI an older loader wrote in its place");
-    const ABI_AT_THE_HANDOFF: u32 = 43;
+    const ABI_AT_THE_HANDOFF: u32 = 44;
     assert!(BOOT_HANDOFF_VERSION > ABI_AT_THE_HANDOFF && ABI_VERSION >= ABI_AT_THE_HANDOFF, "a handoff that changed was numbered above every ABI then");
     assert_eq!(BOOT_IMAGES, 58, "a change of the boot images is a change of the handoff");
-    assert_eq!(size_of::<BootInfo>(), 1344, "a change of BootInfo is a change of the handoff");
+    assert_eq!(size_of::<BootInfo>(), 1480, "a change of BootInfo is a change of the handoff");
     // httpd serves through tls and parse, so it starts after both (110-NET-0070); it comes after effector, as the
     // gateway's lists of services hold the first 48 units alone (requests-EFF.md).
     let at = BOOT_SERVICES.iter().position(|&name| name == "httpd").unwrap();
