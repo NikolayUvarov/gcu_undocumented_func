@@ -20,6 +20,8 @@
 // (309-STO-0041).
 mod copies;
 mod store;
+// What a read of the medium takes from the driver: a module of its own, so the host tests drive it (310-STO-0056).
+mod ahead;
 
 // store.rs names these as crate::cid, crate::dag, crate::sha256 and crate::tree, so the host tests build it from the
 // libmind files.
@@ -84,8 +86,8 @@ static mut COPY_RECORD: [u8; BUFFER] = [0; BUFFER];
 static mut COPY_BLOCK: [u8; BLOCK_MAX] = [0; BLOCK_MAX];
 
 // What a read takes from the driver at once: its whole transfer buffer, so a pass over the medium, which reads a record's
-// sectors at a time, asks the driver a quarter as often.
-const AHEAD: usize = BLOCK_MAX_SECTORS * SECTOR;
+// sectors at a time, asks the driver a quarter as often. The sectors of a read that runs past them stay before them.
+const AHEAD: usize = (BLOCK_MAX_SECTORS + store::RECORD_SECTORS) * SECTOR;
 static mut READ_AHEAD: [u8; AHEAD] = [0; AHEAD];
 static mut COPY_READ_AHEAD: [u8; AHEAD] = [0; AHEAD];
 // Whether the store's medium, and the copy's, refused a flush: what was written there since is only written (307-STO-0055).
@@ -107,16 +109,34 @@ fn reached(ram: bool, copied: bool) -> Durability {
 }
 
 /// The block client as the store's medium, with the sectors last read ahead: a read inside them is answered from
-/// there, a write over them drops them, and `forget` drops them where a pass or a scrub starts.
+/// there, one that runs past them reads on from where they end (`ahead::plan`), a write over them drops them, and
+/// `forget` drops them where a pass or a scrub starts.
 /// Once its drive is known to refuse every flush (307-STO-0055), no flush is asked of it again, and `written` says so to
 /// the replies.
-struct Medium { client: Client, ahead: &'static mut [u8; AHEAD], at: u64, held: usize, refused: bool, written: &'static AtomicBool }
+/// `calls` and `fetched` count its reads from the driver and their sectors, for the mount's line (310-STO-0056).
+struct Medium { client: Client, ahead: &'static mut [u8; AHEAD], at: u64, held: usize, refused: bool, written: &'static AtomicBool, calls: u32, fetched: u64 }
 impl Medium {
-    fn new(client: Client, ahead: &'static mut [u8; AHEAD], written: &'static AtomicBool) -> Self { Medium { client, ahead, at: 0, held: 0, refused: false, written } }
+    fn new(client: Client, ahead: &'static mut [u8; AHEAD], written: &'static AtomicBool) -> Self { Medium { client, ahead, at: 0, held: 0, refused: false, written, calls: 0, fetched: 0 } }
     // Sectors `count` from `lba` as the driver gives them, `out` filled exactly.
     fn direct(&mut self, lba: u64, out: &mut [u8]) -> bool {
+        self.held = 0;
+        (self.calls, self.fetched) = (self.calls + 1, self.fetched + (out.len() / SECTOR) as u64);
         match self.client.read(lba, out.len() / SECTOR) {
             Ok(data) if data.len() == out.len() => { out.copy_from_slice(data); true }
+            _ => false,
+        }
+    }
+    // Reads `take` sectors at `lba` to hold after the first `after` sectors of the buffer, whether the driver gave at
+    // least `need`; `held` counts those it gave.
+    fn fetch(&mut self, lba: u64, take: usize, need: usize, after: usize) -> bool {
+        self.held = 0;
+        (self.calls, self.fetched) = (self.calls + 1, self.fetched + take as u64);
+        match self.client.read(lba, take) {
+            Ok(data) if data.len() >= need * SECTOR => {
+                self.ahead[after * SECTOR..after * SECTOR + data.len()].copy_from_slice(data);
+                (self.at, self.held) = (lba, data.len() / SECTOR);
+                true
+            }
             _ => false,
         }
     }
@@ -124,17 +144,19 @@ impl Medium {
 impl Device for Medium {
     fn sectors(&self) -> u64 { self.client.sectors() }
     fn writable(&self) -> bool { !self.client.read_only() }
+    // A read ahead that fails (a bad sector further on) leaves the read as asked.
     fn read(&mut self, lba: u64, out: &mut [u8]) -> bool {
-        let count = (out.len() / SECTOR) as u64;
-        if lba < self.at || lba + count > self.at + self.held as u64 {
-            self.held = 0;
-            let ahead = self.client.sectors().saturating_sub(lba).min(BLOCK_MAX_SECTORS as u64) as usize;
-            // A read past what was asked that fails (a bad sector further on) leaves the read as asked.
-            if (ahead as u64) < count { return self.direct(lba, out); }
-            match self.client.read(lba, ahead) {
-                Ok(data) if data.len() >= out.len() => { self.ahead[..data.len()].copy_from_slice(data); (self.at, self.held) = (lba, data.len() / SECTOR); }
-                _ => return self.direct(lba, out),
+        let count = out.len() / SECTOR;
+        match ahead::plan(lba, count, self.at, self.held, self.client.sectors(), BLOCK_MAX_SECTORS, AHEAD / SECTOR) {
+            ahead::Plan::Held => {}
+            ahead::Plan::Onward { kept, from, take } => {
+                let start = (lba - self.at) as usize * SECTOR;
+                self.ahead.copy_within(start..start + kept * SECTOR, 0);
+                if !self.fetch(from, take, count - kept, kept) { return self.direct(lba, out); }
+                (self.at, self.held) = (lba, kept + self.held);
             }
+            ahead::Plan::Fresh { take } => if !self.fetch(lba, take, count, 0) { return self.direct(lba, out); },
+            ahead::Plan::Direct => return self.direct(lba, out),
         }
         let from = (lba - self.at) as usize * SECTOR;
         out.copy_from_slice(&self.ahead[from..from + out.len()]);
@@ -481,7 +503,15 @@ fn mount(index: &mut Option<*mut [Entry]>, secrets: &mut Secrets, lent: bool) ->
     };
     let keeper = (!ram && lent).then_some(secrets as &mut dyn Keeper);
     let ahead = unsafe { &mut *core::ptr::addr_of_mut!(READ_AHEAD) };
-    (Store::mount(Medium::new(client, ahead, &STORE_WRITTEN), &Sealing, keeper, index, heads, pinned, runs, record, walk, mind::time::monotonic_ns()), ram)
+    let started = mind::time::monotonic_ns();
+    let mut mounted = Store::mount(Medium::new(client, ahead, &STORE_WRITTEN), &Sealing, keeper, index, heads, pinned, runs, record, walk, started);
+    // What the mount's scan cost, so that a slow one shows in the log (310-STO-0056).
+    if let Ok(store) = mounted.as_mut() {
+        let ms = mind::time::monotonic_ns().saturating_sub(started) / 1_000_000;
+        let medium = store.device();
+        mind::println!("[BLOCKSTORE] THE MOUNT READ {} SECTORS IN {} CALLS TO THE DRIVER: {} MS", medium.fetched, medium.calls, ms);
+    }
+    (mounted, ram)
 }
 
 // The updater's owner, whose releases a quarter of a lasting medium is kept for (351-STO-0043, MC-9.3).
