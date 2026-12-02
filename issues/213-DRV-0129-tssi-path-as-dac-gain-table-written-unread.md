@@ -37,8 +37,8 @@ is written unread, as Linux's `rtw89_rfk_parser` writes every TSSI table. Path A
 - The change and the host case. Without the change the case fails with
   `Failure { stage: ConfigureA, cause: Fault { kind: PowerState, register: 88632, value: 460359520 } … }`, as the
   Ryzen's line. With it every `tests/rtw89*_host.rs` passes on LEG9, and `rtw89_wifi` builds for x86_64.
-- **Not shown:** the Ryzen's run. A boot that joins on 2.4 GHz is needed, with Bluetooth paging (the machine prefers
-  channel 40 when it hears it first).
+- **Not shown:** the Ryzen's run. A boot whose first join is on 2.4 GHz is needed, with Bluetooth paging then; the
+  station tries channel 8 first at a boot when it hears it there (213-DRV-0087), as in boot 140.
 
 ## Related
 
