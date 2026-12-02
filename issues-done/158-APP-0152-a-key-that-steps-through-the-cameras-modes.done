@@ -1,12 +1,12 @@
-# 158-APP-0152 — A key in `camera` and `wm`'s camera that steps through the camera's modes
+# 158-APP-0152 — A key in `camera` and `wm`'s camera that steps through the camera's modes — done
 
-**Type:** tools (`camera`, `wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (done in QEMU on x86, 2026-11-22; the Ryzen's cameras left) · **Blocked by:** — (`video.wit` 1.1's `modes` and `opened`, [158-DRV-0083](158-DRV-0083-a-cameras-modes-listed-and-chosen.md), in `main` since round 169) · **Main task:** [158](158-video-capture.md) · **Roadmap:** track G · **Constitution:** MC-12.1, MC-12.4
+**Type:** tools (`camera`, `wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-02) · **Blocked by:** — (`video.wit` 1.1's `modes` and `opened`, [158-DRV-0083](../issues/158-DRV-0083-a-cameras-modes-listed-and-chosen.md), in `main` since round 169) · **Main task:** [158](../issues/158-video-capture.md) · **Roadmap:** track G · **Constitution:** MC-12.1, MC-12.4
 
 **Asked by:** DRV, `APP/2026-11-21T1259Z-DRV-request-a-key-in-camera-that-steps-through-the-cameras-modes.md` on `internal-dev-messages`, at the maintainer's word of 2026-11-21: «переключение камеры должно быть доступно и из самого приложения, как устройства, так и её режимов». Numbered on 2026-11-21.
 
 ## Problem
 
-- **The camera itself** can be switched from inside the program since [158-APP-0147](158-APP-0147-switching-between-cameras-in-camera-and-wm.md): `-c <n>`, `n` or Tab.
+- **The camera itself** can be switched from inside the program since [158-APP-0147](../issues-done/158-APP-0147-switching-between-cameras-in-camera-and-wm.done): `-c <n>`, `n` or Tab.
 - **Its modes** cannot. `camera` opens the size and rate it asks for, and the gateway scales.
 
 ## Plan
@@ -28,9 +28,15 @@ Once `video.wit` 1.1's `modes(camera)` is on a branch to build against:
 - **The `vfs` suite's camera check** against the gateway's test pattern with more than one mode, if 158-DRV-0083 gives it some. Otherwise one mode, named.
 - **The Ryzen's USB cameras,** with DRV.
 
+## Resolution
+
+- **Done** in `main` (the code since its round, as Progress says); the last criterion, the real machine:
+  - Ryzen: the maintainer's run on 2026-12-02 passed: `m` stepped through the modes of the Ryzen's USB cameras.
+  - The Ryzen's build is the one on its stick that day; this session did not read its version (MC-12.1).
+
 ## Related
 
-[158](158-video-capture.md), [158-APP-0147](158-APP-0147-switching-between-cameras-in-camera-and-wm.md), [158-DRV-0083](158-DRV-0083-a-cameras-modes-listed-and-chosen.md).
+[158](../issues/158-video-capture.md), [158-APP-0147](../issues-done/158-APP-0147-switching-between-cameras-in-camera-and-wm.done), [158-DRV-0083](../issues/158-DRV-0083-a-cameras-modes-listed-and-chosen.md).
 
 ## Progress (2026-11-21)
 
