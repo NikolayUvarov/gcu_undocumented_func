@@ -124,6 +124,14 @@ fn bcm_fmac_starts_after_vfs_server_and_can_be_turned_off() {
 }
 
 #[test]
+fn bcm_fmac_starts_after_bcm_wifi_and_before_wlan_which_drives_it() {
+    // 100004-KRN-0318: a radio wlan takes over idl/wlanfm.wit, so it is moved to just after bcm_wifi, before wlan.
+    let units = units();
+    assert_eq!(at(&units, "bcm_fmac"), at(&units, "bcm_wifi") + 1);
+    assert!(at(&units, "bcm_fmac") < at(&units, "wlan"));
+}
+
+#[test]
 fn the_boards_display_and_ir_drivers_start_last_before_the_shell_and_can_be_turned_off() {
     // 100004-KRN-0315: sunxi_display and sunxi_ir follow sun8i_emac, and the shell follows them.
     let units = units();

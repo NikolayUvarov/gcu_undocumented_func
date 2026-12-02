@@ -60,7 +60,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "nothing but its endpoint",
     "the Radeon's registers (BAR 5) as the firmware left the device; never stopped by init",
     "the SD slot's controller registers (its device-tree node); read-only unless link.conf says mmc-write",
-    "the Wi-Fi module's SDIO controller registers (the H5's mmc1 node); a reader of data/firmware/",
+    "a server endpoint for idl/wlanfm.wit; the Wi-Fi module's SDIO controller registers (the H5's mmc1 node); a reader of data/firmware/",
     "the Zero 3's EMAC registers (its node's page), a DMA region below 4 GiB; init opened its clocks, reset and pins",
     "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
@@ -88,9 +88,12 @@ const RTL8821CE_DMA_BYTES: usize = 1024 * 1024; // rtw88_wifi: rings and buffers
 const WIFI_RADIO: usize = 2;
 const WIFI_KEYS: usize = 3;
 const WIFI_CARD: usize = 4;
-// The radios wlan may drive (idl/wlanhw.wit): the MacBook Pro's bcm_wifi (550-DRV-0027), the DEXP's rtw88_wifi
-// (550-KRN-0172), the Ryzen's rtw89_wifi (213-KRN-0123), else QEMU's stand-in; the first that runs.
-const RADIOS: [&str; 4] = ["bcm_wifi", "rtw88_wifi", "rtw89_wifi", "wlansim"];
+// The radios wlan may drive: over idl/wlanhw.wit the MacBook Pro's bcm_wifi (550-DRV-0027), the DEXP's rtw88_wifi
+// (550-KRN-0172), the Ryzen's rtw89_wifi (213-KRN-0123), else QEMU's stand-in; over idl/wlanfm.wit the H5's bcm_fmac
+// (100004-KRN-0318); the first that runs.
+const RADIOS: [&str; 5] = ["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wlansim"];
+// The FullMAC radios, whose firmware joins: wlan is told with its argument `fullmac` (100004-NET-0103).
+const FULLMAC_RADIOS: [&str; 1] = ["bcm_fmac"];
 const INPUT_DMA_BYTES: usize = 24 * 1024; // per device 12 KiB: the event queue (two pages), then up to 64 events of 8 bytes
 const SLOT_INPUT_IRQ1: usize = 7; // virtio_input: the second device's interrupt
 const SLOT_AUDIO_IRQ1: usize = 7; // audio_gw: the second HD Audio function's interrupt
@@ -1288,8 +1291,9 @@ impl Init {
                 if let Some(phy) = emac.phy { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" phy={}", phy)); }
                 if let Some(m) = emac.mac { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5])); }
             }
-            // The H5's Wi-Fi module on mmc1's SDIO (100004-KRN-0306, for MOB's 100004-MOB-0015): the controller's registers, a
-            // reader for its firmware and NVRAM, and the compatible string. No line and no DMA: it polls through the FIFO.
+            // The H5's Wi-Fi module on mmc1's SDIO (100004-KRN-0306, for MOB's 100004-MOB-0015): its endpoint, which serves
+            // idl/wlanfm.wit to wlan (100004-KRN-0318), the controller's registers, a reader for its firmware and NVRAM,
+            // and the compatible string. No line and no DMA: it polls through the FIFO.
             "bcm_fmac" => {
                 let node = self.nodes.sdio.ok_or(Error::NotFound)?;
                 // mmc1's module clock to 50 MHz, a masked write the kernel makes in the CCU, before the driver times it
@@ -1298,6 +1302,7 @@ impl Init {
                     let (offset, mask, value) = mind::nodes::H5_MMC1_CLOCK;
                     if let Err(e) = platform::node_update(ccu, offset, mask, value) { mind::println!("[INIT] bcm_fmac: SDMMC1_CLK_REG NOT SET ({:?}): U-BOOT'S CLOCK", e); }
                 }
+                grants.add(SLOT_SERVICE, self.server(&mut minted, "bcm_fmac")?, ALL);
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
                 grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
                 let _ = core::fmt::Write::write_str(&mut args, core::str::from_utf8(hardware::SDIO_WIFI).unwrap_or(""));
@@ -1565,6 +1570,7 @@ impl Init {
                 // With the badge right: it mints the reading client, BADGE_WIFI, of its own endpoint (550-KRN-0213).
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL | CAP_BADGE);
                 self.lend(&mut grants, WIFI_RADIO, radio)?;
+                if FULLMAC_RADIOS.contains(&radio) { let _ = core::fmt::Write::write_str(&mut args, "fullmac"); }
                 if self.present("keystore") { grants.add(WIFI_KEYS, self.badged(&mut minted, "keystore", mind::network::BADGE_KEY_STATION)?, CLIENT); }
             }
             // The broker mints flow grants from an unbadged stack client that may badge (which itself may open nothing),
