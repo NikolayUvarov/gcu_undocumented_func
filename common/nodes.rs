@@ -42,8 +42,27 @@ pub fn rtc_sharer(compatible: &[u8]) -> bool { compatible.starts_with(b"allwinne
 #[repr(C)]
 pub struct Nodes { header: PlatformNodes, list: [PlatformNode; PLATFORM_NODES_MAX] }
 
+/// The H616's display blocks, which U-Boot's tree for the Zero 3 does not name (100004-KRN-0320, for DRV's
+/// 100004-DRV-0122): the kernel adds them on a tree with the H616's CCU and none of them, at Jernej Skrabec's ranges,
+/// with no line (the driver polls). The DE bus first, then the HDMI controller, its PHY, TCON TOP and TCON TV 0.
+pub const H616_DISPLAY: [(&[u8], u64, u64); 5] = [
+    (b"allwinner,sun50i-h616-de33", 0x0100_0000, 0x40_0000),
+    (b"allwinner,sun50i-h616-dw-hdmi", 0x0600_0000, 0x1_0000),
+    (b"allwinner,sun50i-h616-hdmi-phy", 0x0601_0000, 0x1_0000),
+    (b"allwinner,sun50i-h616-tcon-top", 0x0651_0000, 0x1000),
+    (b"allwinner,sun50i-h616-tcon-tv", 0x0651_5000, 0x1000),
+];
+const H616_CCU: &[u8] = b"allwinner,sun50i-h616-ccu";
+
 impl Nodes {
     pub const fn new() -> Nodes { Nodes { header: PlatformNodes { count: 0, left_out: 0 }, list: [PlatformNode::EMPTY; PLATFORM_NODES_MAX] } }
+
+    /// Adds H616_DISPLAY's nodes when the tree has the H616's CCU and none of them; how many were added.
+    pub fn add_h616_display(&mut self) -> usize {
+        let has = |nodes: &Self, name: &[u8]| nodes.iter().any(|n| n.compatible() == name);
+        if !has(self, H616_CCU) || H616_DISPLAY.iter().any(|&(name, _, _)| has(self, name)) { return 0; }
+        H616_DISPLAY.iter().filter(|&&(name, base, size)| self.add(name, 0, &[(base, size)], &[])).count()
+    }
 
     pub fn count(&self) -> usize { self.header.count as usize }
     pub fn left_out(&self) -> usize { self.header.left_out as usize }

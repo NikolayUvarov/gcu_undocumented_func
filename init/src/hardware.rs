@@ -215,6 +215,9 @@ pub struct Nodes {
     /// The H5's DE2 mixer 0 and TCON TV, for sunxi_display's flip (100004-KRN-0319, for DRV's 100004-DRV-0125).
     pub de2_mixer: Option<usize>,
     pub tcon_tv: Option<usize>,
+    /// The H616's display blocks in mind::nodes::H616_DISPLAY's order, nodes the kernel adds for the Zero 3
+    /// (100004-KRN-0320, for DRV's 100004-DRV-0122).
+    pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -264,6 +267,9 @@ pub fn platform_nodes() -> Nodes {
             crate::cir::H5_R_PINS => first(&mut found.r_pins),
             name if found.ir.is_none() && crate::cir::CIR.iter().any(|c| c.as_bytes() == name) => found.ir = crate::cir::CIR.iter().find(|c| c.as_bytes() == name).map(|&c| (index, c)),
             mind::nodes::H5_DE2_MIXER0 => first(&mut found.de2_mixer),
+            name if mind::nodes::H616_DISPLAY.iter().any(|&(c, _, _)| c == name) => {
+                if let Some(k) = mind::nodes::H616_DISPLAY.iter().position(|&(c, _, _)| c == name) { first(&mut found.h616_display[k]); }
+            }
             mind::nodes::H3_TCON_TV => first(&mut found.tcon_tv),
             crate::emac_setup::H616_PINS => first(&mut found.pins),
             crate::emac_setup::H616_SYSCON => first(&mut found.syscon),
@@ -289,8 +295,8 @@ pub fn platform_nodes() -> Nodes {
     let at = |n: Option<usize>| n.map_or(-1, |i| i as i64);
     // Each EHCI found, up to usb_host's four (100004-KRN-0314); -1 when there is none.
     let ehci = Each(&found.ehci);
-    mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI{}, SDIO {}, EMAC {}, CCU {}, CODEC {}, IR {}, DE2 {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
-        at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), ehci, at(found.sdio), at(found.emac), at(found.ccu), at(found.codec.map(|(node, _)| node)), at(found.ir.map(|(node, _)| node)), at(found.de2_mixer));
+    mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI{}, SDIO {}, EMAC {}, CCU {}, CODEC {}, IR {}, DE2 {}, H616 DISPLAY {} OF {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
+        at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), ehci, at(found.sdio), at(found.emac), at(found.ccu), at(found.codec.map(|(node, _)| node)), at(found.ir.map(|(node, _)| node)), at(found.de2_mixer), found.h616_display.iter().flatten().count(), found.h616_display.len());
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
 }
