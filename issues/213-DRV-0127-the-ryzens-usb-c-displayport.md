@@ -184,12 +184,32 @@ claude/213-DRV-0127-usb-c-displayport, COMMIT 3e763f9fefb7`; the USB-C monitor o
 **Bench release 202612021426** (slot B confirmed): this branch at 9f6cfefa6 with DRV's 213-DRV-0129, 0130 and 0131 merged
 in a bench tree only, at the coordinator's word, for their board run (`BUILD: BRANCH HEAD, COMMIT 861a7cf73578`): `display`'s
 lines as in 202612021324 (the GOP's link read over AUX3 again, 24 requests, the engine as found), both HDMI screens up.
-That boot ended at 15:25 UTC, 55 minutes in, with nothing asking for it: neither the server's operations nor the cable's
-list a reboot, the cable's link went silent then, and the machine came up in Linux (the firmware's order after a
-reset). No log of MIND Core's last minutes survives (the stick keeps the hardware reports only). The release before it
-(202612021324, this branch alone) had run 56 minutes without one. The cause is not known: `display`'s only periodic work
-after its start is two more HPD senses read every 50 ms. At 18:03 UTC the machine was put back to MIND Core on the same
-slot (Linux's `boot_switch.py once`): the same lines again, both HDMI screens up.
+That boot (142) ended at 15:25 UTC, 55 minutes in.
+
+*Corrected on 2026-12-03.* This note first read that end as a reset with no log of MIND Core's last minutes left. That
+was wrong: the boot's own log, `log:/boot0142.log`, survived on the stick, and it ends with a clean shutdown by the
+machine's power button, not a reset or a crash:
+
+```
+[ 3310.502] init(1) [INIT] THE POWER BUTTON WAS PRESSED: SHUTTING DOWN
+[ 3310.502] init(1) [INIT] TURNING OFF THE MACHINE: THE VOLUMES WRITTEN, THE SERVICES STOPPED
+[ 3310.689] init(1) [INIT] effector ENDED WITHIN THE NOTICE
+```
+
+- `init` acts on the chipset's latched `PWRBTN_STS` alone, which no software sets.
+- The site's network had been down from about 15:00 to 15:25 UTC on every MIND machine there. The press came 12 s after
+  the Ryzen reached the server again, and the machine was then started in Linux for another project's work.
+- The investigation is 213-DRV-0132 (on `claude/213-DRV-0132-the-bench-boots-end-at-1525`, open). It reads each of the
+  three merged fixes and `display` for what could stop the machine, and finds none.
+- What would name such an end at the next boot, the AMD FCH's record of the last reset, is asked of `KRN`:
+  `KRN/2026-12-02T2113Z-DRV-the-amd-fchs-record-of-the-last-reset-read-at-boot.md` on `internal-dev-messages`.
+
+At 18:03 UTC the machine was put back to MIND Core on the same slot (Linux's `boot_switch.py once`): boot 143, the same
+build. It showed the same lines again, with both HDMI screens up. It ran 3 h 5 min, to 21:08 UTC when its whole log was
+read, and no service ended or restarted.
+
+The maintainer saw the picture on the USB-C monitor with this branch's build (the monitor attached at power-on, the
+firmware's own screen).
 
 **What phase 1 leaves for the maintainer's hands** (not done; the build on the Ryzen now does the reading): a USB-C
 monitor plugged in after boot is followed and read on the host model only. On the machine it needs the USB-C monitor
