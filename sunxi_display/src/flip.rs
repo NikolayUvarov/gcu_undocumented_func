@@ -34,8 +34,9 @@ pub const LIMIT: u64 = 1 << 32;
 pub struct Screen { pub width: u32, pub height: u32, pub stride: u32, pub fb: Option<u64> }
 
 impl Screen {
-    /// A frame's bytes rounded up to whole pages: the buffers' spacing in the region.
-    pub fn frame_bytes(&self) -> u64 { (self.stride as u64 * 4 * self.height as u64).next_multiple_of(4096) }
+    /// A frame's bytes, pitch times height: the buffers' spacing in the region, as display.wit 1.6 lays them out for
+    /// the compositor too.
+    pub fn frame_bytes(&self) -> u64 { self.stride as u64 * 4 * self.height as u64 }
 }
 
 /// The DMA region of the back buffers: its physical address and length.
@@ -109,6 +110,8 @@ pub struct Flipper {
     /// The buffer the mixer scans.
     pub front: usize,
     pub scan: Scan,
+    /// The screen the buffers hold.
+    pub screen: Screen,
     pending: Option<Pending>,
     broken: bool,
 }
@@ -182,7 +185,7 @@ pub fn adopt<S: Soc>(soc: &mut S, screen: Screen, region: Region) -> Result<Flip
         if soc.now_us() - start > MISSED_FRAMES as u64 * scan.frame_us() { return Err(Refusal::Pending); }
         soc.delay_us(POLL_US);
     }
-    Ok(Flipper { buffers, count: count + 1, front: shown.unwrap_or(0), scan, pending: None, broken: false })
+    Ok(Flipper { buffers, count: count + 1, front: shown.unwrap_or(0), scan, screen, pending: None, broken: false })
 }
 
 impl Flipper {

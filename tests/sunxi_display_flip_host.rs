@@ -4,12 +4,18 @@
 //! 5.10.8); its GLB registers, which are not double-buffered; and the TCON's line counter (0xFC, bits 11:0) moving at
 //! 2720 pixels a line at 240 MHz over 1481 lines, U-Boot's 2560x1440 as 100004-MOB-0018 read it on the board. Where in
 //! the blank the mixer loads is not documented: the tests take several load points and need the driver right for each.
+//! Also the flip loop over display.wit 1.6 (frames.rs) against a model of the compositor that keeps its own book
+//! (compositor/src/flip.rs): what the DE scans at each call, a flip that does not take, the ends of the flips.
 //! The model says what the sources say, not what the board does (MC-12.1, MC-12.2): the board's run is phase 2.
 #![allow(dead_code)]
 #[path = "../sunxi_display/src/de2.rs"]
 mod de2;
 #[path = "../sunxi_display/src/flip.rs"]
 mod flip;
+#[path = "../sunxi_display/src/frames.rs"]
+mod frames;
+#[path = "../compositor/src/flip.rs"]
+mod book;
 #[path = "../sunxi_display/src/soc.rs"]
 mod soc;
 #[path = "../sunxi_display/src/tcon.rs"]
@@ -25,7 +31,9 @@ mod nodes;
 
 use flip::{Fault, Flipped, Refusal, Region, Screen};
 use soc::{Block, Soc};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
 
 // The registers as the sources give them, apart from the driver's constants so that a wrong one shows.
 mod hw {
@@ -100,6 +108,8 @@ struct Model {
     /// The next wait is stretched by this much (a late wake-up).
     stretch_ns: u64,
     reads: usize,
+    /// Time past which the driver is said to wait for ever.
+    limit_ns: u64,
 }
 
 impl Model {
@@ -107,7 +117,7 @@ impl Model {
         let mixer: BTreeMap<usize, u32> = MIXER.iter().copied().collect();
         let active = mixer.iter().filter(|(o, _)| **o >= hw::OVL_UI1).map(|(o, v)| (*o, *v)).collect();
         Model { mixer, active, tcon: TCON.iter().copied().collect(), rdy: false, log: Vec::new(), now_ns: 0, phase: 700,
-                load_line: START_DELAY as u64, scanning: true, frozen_line: 0, skip: 0, stuck: false, stretch_ns: 0, reads: 0 }
+                load_line: START_DELAY as u64, scanning: true, frozen_line: 0, skip: 0, stuck: false, stretch_ns: 0, reads: 0, limit_ns: 10_000_000_000 }
     }
     fn lines(&self, ns: u64) -> u64 { ns * 1000 / LINE_PS + self.phase }
     fn line(&self) -> u32 { if self.scanning { (self.lines(self.now_ns) % V_TOTAL) as u32 } else { self.frozen_line } }
@@ -116,7 +126,7 @@ impl Model {
         let point = |m: &Model, t: u64| (m.lines(t) + V_TOTAL - m.load_line) / V_TOTAL;
         let (before, after) = (point(self, self.now_ns), point(self, self.now_ns + ns));
         self.now_ns += ns;
-        assert!(self.now_ns < 10_000_000_000, "the driver waits for ever");
+        assert!(self.now_ns < self.limit_ns, "the driver waits for ever");
         if !self.scanning { return; }
         for _ in before..after {
             if !self.rdy || self.stuck { continue; }
@@ -452,4 +462,256 @@ fn the_h5s_tree_has_the_mixer_and_the_tcon_the_driver_reads() {
     }
     // What the driver reads lies in its windows: the mixer's last register, the TCON's line counter.
     assert!(de2::UI_SIZE + 4 <= Block::De2Mixer.window().1 && tcon::DEBUG + 4 <= Block::H5Tcon.window().1);
+}
+
+// --- The flip loop over display.wit 1.6 (frames.rs) ---
+
+use frames::{End, Note, Refused, Tally};
+
+// The registers through a model shared with the compositor's, which looks at what the DE scans at each call.
+struct Regs(Rc<RefCell<Model>>);
+impl Soc for Regs {
+    fn read32(&mut self, block: Block, offset: usize) -> u32 { self.0.borrow_mut().read32(block, offset) }
+    fn write32(&mut self, block: Block, offset: usize, value: u32) { self.0.borrow_mut().write32(block, offset, value) }
+    fn read8(&mut self, offset: usize) -> u8 { self.0.borrow_mut().read8(offset) }
+    fn write8(&mut self, offset: usize, value: u8) { self.0.borrow_mut().write8(offset, value) }
+    fn now_us(&mut self) -> u64 { self.0.borrow_mut().now_us() }
+    fn delay_us(&mut self, us: u32) { self.0.borrow_mut().delay_us(us) }
+}
+
+// What the compositor does at the driver's next call.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// A frame comes after this long: drawn into the buffer its book names, which is handed over.
+    Frame(u64),
+    /// The same, with a load another asked for pending when the answer goes (the flip finds RDY set).
+    Busy,
+    /// A buffer handed over as it is, whatever the book says.
+    Hand(u8),
+    /// A frame, and from then on the mixer loads nothing.
+    Stick,
+    /// A frame, and the scan stops.
+    Freeze,
+    /// An error answered.
+    Fail(Refused),
+}
+
+// Each call as the compositor saw it: what the DE scanned (its address loaded), what its layer register held, and
+// whether a load was pending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Seen { scanned: u32, layer: u32, pending: bool, writes: usize }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Call { Offer { count: u8, width: u32, height: u32, pitch: u32, seen: Seen }, Next { shown: u8, seen: Seen, answer: Result<u8, Refused> }, Gone(Seen) }
+
+// The compositor's side as a model: its own book of the buffers (compositor/src/flip.rs), frames as scripted.
+struct Compositor { model: Rc<RefCell<Model>>, book: Option<book::Book>, damage: Vec<[u32; 2]>, steps: VecDeque<Step>, refuse: Option<Refused>, calls: Vec<Call>, region: u64 }
+
+// Buffer `b`'s address as the compositor lays them out: 0 the framebuffer, then the region's, pitch * height apart.
+fn address(b: u8) -> u32 { if b == 0 { GOP as u32 } else { (REGION + (b as u64 - 1) * FRAME) as u32 } }
+
+impl Compositor {
+    fn new(model: &Rc<RefCell<Model>>, steps: &[Step]) -> Compositor {
+        Compositor { model: model.clone(), book: None, damage: Vec::new(), steps: steps.iter().copied().collect(), refuse: None, calls: Vec::new(), region: region().len }
+    }
+    fn seen(&self) -> Seen {
+        let m = self.model.borrow();
+        Seen { scanned: m.scanned(), layer: m.mixer[&hw::UI_TOP_LADD], pending: m.rdy, writes: m.writes().len() }
+    }
+    fn nexts(&self) -> Vec<(u8, Seen)> { self.calls.iter().filter_map(|c| if let Call::Next { shown, seen, .. } = c { Some((*shown, *seen)) } else { None }).collect() }
+    fn gone(&self) -> Option<Seen> { self.calls.iter().find_map(|c| if let Call::Gone(seen) = c { Some(*seen) } else { None }) }
+    // A frame drawn: every row changed, the buffer after the shown one drawn and handed over; never one the DE scans or
+    // is about to.
+    fn frame(&mut self, ns: u64) -> u8 {
+        self.model.borrow_mut().advance(ns);
+        let book = self.book.as_mut().expect("offered");
+        book.add(&mut self.damage, |_| [0, W - 1]);
+        let b = book.next().expect("a buffer to draw");
+        assert!(book.pending());
+        book.drawn(&mut self.damage, b as usize);
+        let seen = self.seen();
+        assert!(address(b as u8) != seen.scanned && !(seen.pending && address(b as u8) == seen.layer), "drew into buffer {} while the DE scans it: {:?}", b, seen);
+        b as u8
+    }
+}
+
+impl frames::Compositor for Compositor {
+    fn offer_buffers(&mut self, count: u8, width: u32, height: u32, pitch: u32) -> Result<(), Refused> {
+        self.calls.push(Call::Offer { count, width, height, pitch, seen: self.seen() });
+        if let Some(why) = self.refuse { return Err(why); }
+        if !book::fits(count, width, height, pitch, (W as usize, H as usize, W as usize), self.region as usize) { return Err(Refused::BadScreen); }
+        self.damage = vec![book::NONE; (count as usize + 1) * H as usize];
+        self.book = Some(book::Book::new(count as usize + 1, W as usize, H as usize, &mut self.damage));
+        Ok(())
+    }
+    fn next_frame(&mut self, shown: u8) -> Result<u8, Refused> {
+        let seen = self.seen();
+        let answer = match self.book.as_mut().map(|book| book.shown(shown as usize)) {
+            None => Err(Refused::NoScreen),
+            Some(false) => Err(Refused::BadScreen),
+            Some(true) => match self.steps.pop_front().unwrap_or(Step::Fail(Refused::NoAnswer)) {
+                Step::Frame(ns) => Ok(self.frame(ns)),
+                Step::Busy => { let b = self.frame(20_000_000); self.model.borrow_mut().rdy = true; Ok(b) }
+                Step::Hand(b) => Ok(b),
+                Step::Stick => { let b = self.frame(20_000_000); self.model.borrow_mut().stuck = true; Ok(b) }
+                Step::Freeze => { let b = self.frame(20_000_000); self.model.borrow_mut().freeze(); Ok(b) }
+                Step::Fail(why) => Err(why),
+            },
+        };
+        self.calls.push(Call::Next { shown, seen, answer });
+        answer
+    }
+    fn screen_gone(&mut self) -> Result<(), Refused> {
+        self.calls.push(Call::Gone(self.seen()));
+        self.book = None;
+        Ok(())
+    }
+}
+
+// The loop run on U-Boot's scan-out against the compositor's steps: its end, its notes, the compositor and the model.
+fn looped(model: Model, screen: Screen, steps: &[Step], refuse: Option<Refused>) -> (End, Vec<Note>, Compositor, Rc<RefCell<Model>>) {
+    let model = Rc::new(RefCell::new(model));
+    let mut regs = Regs(model.clone());
+    let mut f = flip::adopt(&mut regs, screen, region()).expect("U-Boot's scan-out taken");
+    let mut compositor = Compositor::new(&model, steps);
+    compositor.refuse = refuse;
+    let mut notes = Vec::new();
+    let end = frames::run(&mut f, &mut regs, &mut compositor, &mut |note| notes.push(note));
+    (end, notes, compositor, model)
+}
+
+// Every call told the compositor the buffer the DE scans, and no load pending would change it.
+fn shown_is_scanned(compositor: &Compositor) {
+    for (shown, seen) in compositor.nexts() {
+        assert!(seen.scanned == address(shown) && (!seen.pending || seen.layer == seen.scanned), "next-frame({}) while {:?}", shown, seen);
+    }
+}
+
+#[test]
+fn the_loop_offers_the_region_and_flips_each_frame_handed_over() {
+    let steps = [Step::Frame(65_000_000); 9];
+    let (end, notes, compositor, model) = looped(Model::new(), screen(), &steps, None);
+    // Offered once, first, with buffer 0 on the screen: the region's two buffers of the GOP's shape.
+    let Call::Offer { count, width, height, pitch, seen } = compositor.calls[0] else { panic!("{:?}", compositor.calls) };
+    assert_eq!((count, width, height, pitch, seen.scanned, seen.pending), (2, W, H, W * 4, GOP as u32, false));
+    // Each buffer the compositor handed over flipped to, and reported shown at the next call.
+    let shown: Vec<u8> = compositor.nexts().iter().map(|n| n.0).collect();
+    assert_eq!(shown, [0, 1, 2, 0, 1, 2, 0, 1, 2, 0]);
+    shown_is_scanned(&compositor);
+    let m = model.borrow();
+    assert_eq!(m.loads(), [1, 2, 0, 1, 2, 0, 1, 2, 0].map(address));
+    untouched_but_the_address(&m);
+    // The first flip said, nothing missed; the compositor's silence ends the flips on buffer 0, and it is told.
+    assert!(matches!(notes[..], [Note::Offered { answer: Ok(()), .. }, Note::First(flip::Flipped { buffer: 1, .. })]), "{:?}", notes);
+    assert!(matches!(end, End::Compositor { why: Refused::NoAnswer, back: Ok(flip::Flipped { buffer: 0, .. }), gone: Ok(()) }), "{:?}", end);
+    assert_eq!(compositor.gone().map(|s| (s.scanned, s.pending)), Some((GOP as u32, false)));
+}
+
+#[test]
+fn a_compositor_that_stops_answering_gets_buffer_0_back_before_screen_gone() {
+    for why in [Refused::NoAnswer, Refused::NoScreen, Refused::Denied, Refused::BadScreen] {
+        // Four frames: buffer 1 on the screen when the compositor fails.
+        let steps = [Step::Frame(65_000_000), Step::Frame(65_000_000), Step::Frame(65_000_000), Step::Frame(65_000_000), Step::Fail(why)];
+        let (end, _, compositor, model) = looped(Model::new(), screen(), &steps, None);
+        assert!(matches!(end, End::Compositor { why: w, back: Ok(flip::Flipped { buffer: 0, .. }), gone: Ok(()) } if w == why), "{:?}: {:?}", why, end);
+        // Flipped back and that load seen before the goodbye: the compositor then draws into what the DE scans.
+        assert_eq!(compositor.gone().map(|s| (s.scanned, s.layer, s.pending)), Some((GOP as u32, GOP as u32, false)), "{:?}", why);
+        assert!(matches!(compositor.calls.last(), Some(Call::Gone(_))));
+        assert_eq!(model.borrow().loads(), [1, 2, 0, 1, 0].map(address));
+    }
+}
+
+#[test]
+fn a_flip_the_mixer_never_loads_ends_the_flips_with_the_layer_back_on_buffer_0() {
+    for (last, fault) in [(Step::Stick, flip::Fault::NotTaken { frames: flip::MISSED_FRAMES }), (Step::Freeze, flip::Fault::Stopped)] {
+        let steps = [Step::Frame(65_000_000), last];
+        let (end, _, compositor, model) = looped(Model::new(), screen(), &steps, None);
+        assert_eq!(end, End::GaveUp { fault, gone: Ok(()) });
+        // The layer's address back at the GOP's framebuffer, its load asked for, then the goodbye; no call after it.
+        let m = model.borrow();
+        assert_eq!(m.writes()[m.writes().len() - 2..], [Event::W32(Block::De2Mixer, hw::UI_TOP_LADD, GOP as u32), Event::W32(Block::De2Mixer, hw::GLB_DBUFFER, 1)]);
+        let gone = compositor.gone().expect("screen-gone");
+        assert_eq!((gone.layer, gone.pending, gone.writes), (GOP as u32, true, m.writes().len()), "{:?}", last);
+        assert!(matches!(compositor.calls.last(), Some(Call::Gone(_))));
+        // Buffer 2 asked for and never loaded: the DE still scans buffer 1 until a load comes.
+        assert_eq!((m.loads(), m.scanned()), ([1].map(address).to_vec(), address(1)));
+    }
+}
+
+#[test]
+fn a_flip_that_does_not_take_keeps_the_buffer_shown_and_is_counted() {
+    // A load another asked for pending when buffer 2 comes; then a buffer past the count.
+    let steps = [Step::Frame(65_000_000), Step::Busy, Step::Frame(65_000_000), Step::Hand(7), Step::Frame(65_000_000)];
+    let (end, notes, compositor, model) = looped(Model::new(), screen(), &steps, None);
+    let missed: Vec<Note> = notes.iter().filter(|n| matches!(n, Note::Missed { .. })).copied().collect();
+    assert_eq!(missed, [Note::Missed { buffer: 2, fault: flip::Fault::Busy, total: 1, kept: 1 }, Note::Missed { buffer: 7, fault: flip::Fault::NoBuffer(7), total: 2, kept: 2 }]);
+    // The shown buffer kept in the next call each time; the book hands buffer 2 again, drawn anew.
+    let shown: Vec<u8> = compositor.nexts().iter().map(|n| n.0).collect();
+    assert_eq!(shown, [0, 1, 1, 2, 2, 0]);
+    shown_is_scanned(&compositor);
+    // Nothing written for a flip that did not take: two writes for each of the three that did (the last to buffer 0, so
+    // the end needs no way back).
+    let m = model.borrow();
+    assert_eq!(m.writes().len(), 2 * 3, "{:?}", m.writes());
+    // The other's load put buffer 1 in again, what the driver had written.
+    assert_eq!(m.loads(), [1, 1, 2, 0].map(address));
+    assert!(matches!(end, End::Compositor { why: Refused::NoAnswer, back: Ok(flip::Flipped { buffer: 0, .. }), .. }));
+}
+
+#[test]
+fn the_flips_are_counted_once_a_minute() {
+    // A frame every 400 to 416 ms for two minutes and a half, one flip missed in the first minute.
+    let mut model = Model::new();
+    model.limit_ns = 200_000_000_000;
+    let mut steps: Vec<Step> = (0..375u64).map(|k| Step::Frame(400_000_000 + k * 7_919_000 % 16_000_000)).collect();
+    steps[10] = Step::Busy;
+    let (_, notes, compositor, _) = looped(model, screen(), &steps, None);
+    let minutes: Vec<Tally> = notes.iter().filter_map(|n| if let Note::Minute(t) = n { Some(*t) } else { None }).collect();
+    assert_eq!(minutes.len(), 2, "{:?}", minutes);
+    for (k, t) in minutes.iter().enumerate() {
+        assert!(t.span_us >= frames::MINUTE_US && t.span_us < frames::MINUTE_US + 500_000, "{:?}", t);
+        // About 145 frames a minute, each 408 ms on average and a flip's wait.
+        assert!((138..=150).contains(&(t.taken + t.missed)), "{:?}", t);
+        assert_eq!(t.missed, if k == 0 { 1 } else { 0 });
+        // Frames come at any line, so some flip waits most of a frame and sees the counter wrap once; none more.
+        assert!(t.most_frames == 1 && t.longest_us > FRAME_NS / 2000 && t.longest_us <= FRAME_NS / 1000 + 200, "{:?}", t);
+    }
+    assert_eq!(compositor.nexts().len(), 376);
+}
+
+#[test]
+fn an_offer_the_compositor_refuses_flips_nothing() {
+    let (end, notes, compositor, model) = looped(Model::new(), screen(), &[Step::Frame(65_000_000)], Some(Refused::BadScreen));
+    assert_eq!(end, End::NotOffered(Refused::BadScreen));
+    assert!(matches!(notes[..], [Note::Offered { count: 2, answer: Err(Refused::BadScreen), .. }]));
+    assert_eq!((compositor.calls.len(), model.borrow().writes()), (1, vec![]));
+}
+
+#[test]
+fn a_driver_started_on_a_buffer_of_the_region_offers_with_buffer_0_shown() {
+    let mut model = Model::new();
+    model.mixer.insert(hw::UI_TOP_LADD, address(2));
+    model.active.insert(hw::UI_TOP_LADD, address(2));
+    let (_, _, compositor, model) = looped(model, Screen { fb: Some(GOP), ..screen() }, &[Step::Frame(65_000_000)], None);
+    let Call::Offer { seen, .. } = compositor.calls[0] else { panic!("{:?}", compositor.calls) };
+    assert_eq!((seen.scanned, seen.pending), (GOP as u32, false));
+    shown_is_scanned(&compositor);
+    assert_eq!(model.borrow().loads(), [0, 1, 0].map(address));
+}
+
+#[test]
+fn the_buffers_lie_as_display_wit_1_6_lays_them_out() {
+    // pitch * height apart from the region's start, as the compositor writes them, in the region init lends: two
+    // frames, each rounded up to whole pages. 1366 x 768 has a frame of no whole pages.
+    for (w, h) in [(2560u32, 1440u32), (1920, 1080), (1366, 768)] {
+        let mut model = Model::new();
+        let size = de2::size(w, h);
+        for (offset, value) in [(hw::GLB_SIZE, size), (hw::UI_MBSIZE, size), (hw::UI_SIZE, size), (hw::UI_PITCH, w * 4)] { model.mixer.insert(offset, value); }
+        model.tcon.insert(hw::BASIC0, (w - 1) << 16 | (h - 1));
+        let frame = w as u64 * 4 * h as u64;
+        let len = nodes::FLIP_BUFFERS as u64 * frame.next_multiple_of(4096);
+        let f = flip::adopt(&mut model, Screen { width: w, height: h, stride: w, fb: None }, Region { physical: REGION, len }).expect("taken");
+        assert_eq!(f.count - 1, nodes::FLIP_BUFFERS, "{}x{}", w, h);
+        for k in 1..f.count { assert_eq!(f.buffers[k], REGION + (k as u64 - 1) * frame, "{}x{} buffer {}", w, h, k); }
+        assert!(book::fits((f.count - 1) as u8, w, h, w * 4, (w as usize, h as usize, w as usize), len as usize), "{}x{}", w, h);
+    }
 }

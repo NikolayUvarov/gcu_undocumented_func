@@ -1,6 +1,6 @@
 # 100004-DRV-0125 — A tear-free screen on the Orange Pi Zero Plus2 (Allwinner H5): a page flip at vertical blank on U-Boot's mode
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-11-30; phase 1 on `claude/100004-DRV-0125-h5-page-flip`) · **Blocked by:** `KRN`'s part below (the grants, a region, the boot image, `display.wit` 1.6 and the compositor's side); [100004-DRV-0122](100004-DRV-0122-the-zero-3s-hdmi-display.md) (this branch builds on its `sunxi_display`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-03: phase 1 in `main` since round 200, with `KRN`'s part, 100004-KRN-0319 and 0323; phase 2's loop on `claude/100004-DRV-0125-h5-flip-loop`) · **Blocked by:** `init`'s test of the screen (`self.fb`), `KRN`'s (Progress, phase 2); then the board run (the `test` flips, then the loop, with the maintainer at the screen) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
 
 ## Problem
 
@@ -76,7 +76,7 @@ The driver depends on none of these (below). The board shows them in phase 2.
 
 - **The buffers.**
   - Buffer 0 is the GOP's framebuffer (0x5E000000, 14 745 600 bytes, kept out of the frame pool as now).
-  - Buffers 1 and 2 lie in a DMA region `init` lends: uncached, below 4 GiB, each a frame of stride × height × 4 bytes rounded up to whole pages.
+  - Buffers 1 and 2 lie in a DMA region `init` lends: uncached, below 4 GiB, each a frame of stride × height × 4 bytes, one after the other (`display.wit` 1.6's layout, the compositor's too; `init` rounds the region up to whole pages).
   - One region buffer is enough for double buffering. Two give triple buffering, which is recommended: a full redraw takes four frames (about 65 ms), and with a third buffer the compositor never waits for a flip before it starts drawing the next frame. It costs 14 MiB of the board's 512 MiB.
 - **A flip:**
   1. The flip is refused, with nothing written, while a load is pending. That covers the driver's own flip not yet waited for, and anyone else's (DOUBLE_BUFFER_RDY reads 1).
@@ -218,7 +218,8 @@ These are `KRN`'s to make: `init`, the kernel, `common/`, the compositor and `di
 - [x] **Phase 1:** the design, the registers with their sources, the `display.wit` 1.6 proposal and `KRN`'s part (this issue).
 - [x] **The driver's H5 mode** builds for aarch64 and x86-64 without warnings.
 - [x] **The host test against a model passes,** and each check fails without its code (Progress).
-- [ ] **`KRN`'s part** (grants, region, boot image) and `display.wit` 1.6 with the compositor's side are in `main`.
+- [x] **`KRN`'s part** (grants, region, boot image) and `display.wit` 1.6 with the compositor's side are in `main` (round 200: 100004-KRN-0319, 0323).
+- [x] **Phase 2's loop** over `display.wit` 1.6 builds for aarch64 and x86-64 without warnings, and its host tests against the register model and a model of the compositor's book pass (Progress, phase 2).
 - [ ] **On the H5:**
   - the `test` flips logged with their frames and times;
   - then `wm`'s dynamic background and moved windows without tearing at 2560x1440, as the maintainer sees them.
@@ -285,6 +286,57 @@ These are `KRN`'s to make: `init`, the kernel, `common/`, the compositor and `di
 - **No suite starts the driver:** `init` does not yet, which is `KRN`'s part.
 
 **The board:** not touched. Nothing was read from it in phase 1.
+
+**2026-12-03, phase 2: the loop** on `claude/100004-DRV-0125-h5-flip-loop`, from `main` 9324d1878 (round 200: phase 1, 100004-KRN-0319 and 0323 in). Nothing of `init`, the compositor, `common/`, `libmind` or `idl/` changed. Nothing ran on a board.
+
+**The loop** (`frames.rs`, without `mind`; `main.rs` calls it through `mind::idl::display`), as `KRN`'s message of 2026-12-02 (`DRV/2026-12-02T0650Z-…`) reads the design:
+1. **After U-Boot's scan-out is taken** (and the `test` flips, when `display-test` asks for them), with buffer 0 on the screen: `offer-buffers` through the client badged `BADGE_FLIP` in `SLOT_DISPLAY`, the region's buffers (2 on the H5), the GOP's width, height and pitch. A driver started on a region buffer flips back to buffer 0 first.
+2. **Then, for ever:** `next-frame(shown)`, 0 first; the buffer handed over flipped to at vertical blank (flip.rs: its address, then DOUBLE_BUFFER_RDY); the load waited for; that buffer is `shown` in the next call.
+3. **A flip that does not take** (a load another asked for still pending, or a buffer past the count): nothing written, the buffer shown kept and reported again, the miss counted and logged.
+4. **A flip the mixer never loads, or a scan that stops:** flip.rs points the layer back at buffer 0 with its load asked for; then `screen-gone`. No more flips.
+5. **A compositor that answers `next-frame` with an error, or not at all:** the layer flipped back to buffer 0 and that load waited for; then `screen-gone`. No more flips.
+6. **No client in `SLOT_DISPLAY`** (the compositor not running when `init` started the driver): no flips, said; the compositor draws into the GOP's framebuffer as before.
+
+**The buffers' spacing** is now pitch × height, `display.wit` 1.6's layout and the compositor's (`buffer()` in `compositor/src/main.rs`). Phase 1 rounded each up to whole pages; at 2560x1440 (3600 pages a frame) the two are the same, at 1366x768 they are not.
+
+**The log lines** a board check can look for:
+- `[SUNXI_DISPLAY] 2 BUFFERS OF THE REGION OFFERED TO THE COMPOSITOR (DISPLAY.WIT 1.6), 2560X1440 PITCH 10240: TAKEN`;
+- `[SUNXI_DISPLAY] FIRST FLIP: BUFFER 1 SCANNED AFTER f FRAME STARTS, IN t US`;
+- once a minute in which frames came: `[SUNXI_DISPLAY] FLIPS IN n S: a TAKEN, b MISSED; LONGEST WAIT t US, AT MOST f FRAME STARTS`;
+- a miss (the first 8, then each power of two): `[SUNXI_DISPLAY] FLIP TO BUFFER k MISSED (n SO FAR): <why>; BUFFER j KEPT ON THE SCREEN`;
+- the end, if it comes: `[SUNXI_DISPLAY] FLIPS ENDED: <why>; [BACK TO THE GOP'S FRAMEBUFFER: …;] THE COMPOSITOR TOLD THE SCREEN IS GONE: TAKEN`, and the compositor's `FLIP BY PID n ENDED: SCREEN GONE; THE FRAMEBUFFER ALONE AGAIN`;
+- without a client: `[SUNXI_DISPLAY] NO CLIENT OF THE COMPOSITOR GRANTED: NO FLIPS; …`.
+
+**The host test** `tests/sunxi_display_flip_host.rs`, 22 cases (14 before). The loop's eight run against the register model and a model of the compositor that keeps the compositor's own book (`compositor/src/flip.rs`, `Book` and `fits`), draws a frame after a scripted time, and records what the DE scanned at each call:
+- the offer first, with buffer 0 scanned and nothing pending; each handed buffer flipped to and loaded, in turn (1, 2, 0, …); at every `next-frame` the buffer reported is the one the DE scans, and no load pending would change it; the compositor never draws into a buffer the DE scans or is about to; nothing of the mixer or the TCON written but the address and the load;
+- a compositor that stops answering, or answers no-screen, denied or bad-screen, with buffer 1 shown: back to buffer 0, its load seen, before `screen-gone`;
+- a flip the mixer never loads, and a scan that stops: the layer's address back at the GOP's framebuffer and its load asked for, then `screen-gone`, and no call after it;
+- a flip that finds another's load pending, and a buffer past the count: nothing written, the buffer shown kept in the next call, both counted;
+- frames every 400 to 416 ms for 150 s: two minute lines, each of 60 s, about 145 flips, one miss in the first, the longest wait under a frame and at most one frame start;
+- an offer refused: no flip, nothing written; a driver started on a region buffer: offered with buffer 0 scanned;
+- the buffers pitch × height apart at 2560x1440, 1920x1080 and 1366x768 in the region `init` lends (`nodes::FLIP_BUFFERS` frames rounded up to pages), and the compositor's `fits` takes the offer.
+
+**Each check fails without its code:** 16 changes of `frames.rs` and `flip.rs` were tried one at a time; 15 were caught. The one not caught reports the buffer asked for instead of the buffer flipped to when the flip took, which are the same buffer.
+
+**Built and tested here** (LEG9, WSL, 2026-12-03, on b3ea403cd: `main` 9324d1878 and this loop; `MIND_SSHD` an unpacked OpenSSH server):
+- `sunxi_display` builds for aarch64 and x86-64 with no warnings.
+- `scripts/ci_local.sh`, all passed:
+
+  | Group | Time |
+  |---|---|
+  | build (x86) | 440 s |
+  | host tests (all of `scripts/host_tests.sh`: `sunxi_display_flip_host`'s 22, `compositor_flip_host`, `idl_host` and `idl_fuzz_host` among them) | 1820 s |
+  | build (aarch64) | 295 s |
+  | aarch64: programs, shell and four CPUs (its `normal` suite reads `[INIT] sunxi_display NOT STARTED: NO DEVICE` in QEMU) | 707 s |
+
+  The aarch64 group first failed in 1 s, before QEMU started: the QMP socket's path under the run's `TMPDIR` was longer than 108 bytes. Run again with a shorter `TMPDIR`, it passed.
+- No suite runs the loop: QEMU has no DE2. No new IDL type, so `idl_fuzz_host`'s list is unchanged.
+
+**`init` does not start the H5's path, as read in its code** (not run on a board; the 2026-12-02 message `KRN/2026-12-02T2235Z-DRV-also-the-h5s-flip-never-starts-…`, after DRV-0122's `KRN/…T2201Z-…`):
+- `init` grants `sunxi_display` on the H5 only when `self.fb.0`, its own `BootInfo.fb_ptr`, is not null (`init/src/main.rs`, the grant and `flip_bytes`).
+- The kernel spawns `init` without `SPAWN_SCREEN`, which nulls that pointer. So the boot log should say `[INIT] sunxi_display NOT STARTED: NO DEVICE`, and the compositor gets no `SLOT_FLIP` region.
+- Where the pointer is not null, it is the task's own mapping, not the physical address. So `fb=` would make the driver refuse U-Boot's scan-out (`THE LAYER SCANS 0x5e000000: NEITHER THE GOP'S FRAMEBUFFER …`).
+- Both are `KRN`'s to fix, in `init`. The driver needs no change: without `fb=` it takes the layer's address at its first start as the GOP's.
 
 ## Related
 
