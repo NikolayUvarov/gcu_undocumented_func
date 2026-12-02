@@ -1207,6 +1207,12 @@ impl Init {
             // reader for its firmware and NVRAM, and the compatible string. No line and no DMA: it polls through the FIFO.
             "bcm_fmac" => {
                 let node = self.nodes.sdio.ok_or(Error::NotFound)?;
+                // mmc1's module clock to 50 MHz, a masked write the kernel makes in the CCU, before the driver times it
+                // (100004-KRN-0310); refused, the driver runs at U-Boot's 200 kHz and says so.
+                if let Some(ccu) = self.nodes.ccu {
+                    let (offset, mask, value) = mind::nodes::H5_MMC1_CLOCK;
+                    if let Err(e) = platform::node_update(ccu, offset, mask, value) { mind::println!("[INIT] bcm_fmac: SDMMC1_CLK_REG NOT SET ({:?}): U-BOOT'S CLOCK", e); }
+                }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
                 grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
                 let _ = core::fmt::Write::write_str(&mut args, core::str::from_utf8(hardware::SDIO_WIFI).unwrap_or(""));
