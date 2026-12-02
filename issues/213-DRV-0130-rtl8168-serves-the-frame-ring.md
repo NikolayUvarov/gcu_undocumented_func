@@ -19,6 +19,10 @@ default route):
   task (PID 5, the compositor), and 700 000 wake IPIs a minute against 295 000 when idle.
 - Meanwhile the Effector agent's session over card 0 stalled: `TCP SOCKET 1 TO 37.140.216.52:443: NOTHING RECEIVED
   FOR 5063 MS`, `BYTES AGAIN AFTER 6447 MS` (and 7664 ms twenty seconds later).
+- Earlier the same day (release of `claude/213-DRV-0126-hdmi-a-2-second`, A2DP streaming to the speaker), card 0 sent
+  nothing for ten minutes in a row, and each of them still passed it over 114 to 580 times
+  (`CARD 0 IN THE LAST MINUTE: 0 FRAMES TAKEN, 0 REFUSED OR UNANSWERED, 580 VISITS PASSED OVER …`); a boot before it,
+  up to 1017. So empty `receive` and `info` calls alone spend the budget.
 - On 2026-11-26 the same budget capped 30 minutes of transfers ([213-DRV-0031](213-DRV-0031-rtl8168-wired-network.md):
   about 337 000 visits passed over a minute).
 
