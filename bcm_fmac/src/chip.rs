@@ -118,8 +118,12 @@ pub const FRAMES_MAX: usize = 32;
 /// The receive buffer: a frame this long is read whole; a longer one is drained and dropped.
 pub const RX_BYTES: usize = 2048;
 pub const TX_BYTES: usize = (sdpcm::HEADER + sdpcm::DCMD_HEADER + sdpcm::DCMD_MAX).next_multiple_of(F2_BLOCK);
-/// The events kept for the log until it takes them.
-pub const EVENTS: usize = 16;
+/// The events kept until taken: as many as one poll reads frames, so a poll loses none.
+pub const EVENTS: usize = FRAMES_MAX;
+/// An Ethernet frame's bytes at most (no FCS), and the received frames kept until taken.
+pub const FRAME_MAX: usize = 1514;
+pub const ETHERNET_MIN: usize = 14;
+pub const RX_FRAMES: usize = 8;
 /// Of the first frame on the event channel that is no event, the bytes kept for the log.
 pub const NOT_EVENT_BYTES: usize = 32;
 /// WLC_GET_VALID_CHANNELS's list: its count, then its channels, this many at most.
@@ -179,6 +183,10 @@ pub enum Error {
     Empty,
     /// A variable's answer shorter than its value.
     Short(usize),
+    /// The firmware asked the host to stop sending data (the SDPCM header's flow bits).
+    Flow(u8),
+    /// A data frame shorter than an Ethernet header or longer than FRAME_MAX.
+    FrameSize(usize),
 }
 
 impl From<sdio::Error> for Error { fn from(error: sdio::Error) -> Self { Error::Sdio(error) } }
@@ -203,16 +211,51 @@ impl Cores {
 pub struct Needed { pub arm: Core, pub socram: Core, pub sdio: Core, pub d11: Core, pub pmu: u32 }
 
 /// What the control channel counted: frames without a payload (the firmware's window given alone), and of the event
-/// channel's frames those not one of the firmware's events.
+/// channel's frames those not one of the firmware's events; of the data channel's, the Ethernet frames kept, those that
+/// found the queue full, those of no Ethernet frame's size or of another interface; the frames sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Counts { pub frames: u32, pub events: u32, pub data: u32, pub dropped: u32, pub bad: u32, pub gaps: u32, pub stale: u32, pub empty: u32, pub not_events: u32 }
+pub struct Counts {
+    pub frames: u32, pub events: u32, pub data: u32, pub dropped: u32, pub bad: u32, pub gaps: u32, pub stale: u32, pub empty: u32, pub not_events: u32,
+    pub received: u32, pub rx_full: u32, pub rx_odd: u32, pub sent: u32,
+}
+
+/// The Ethernet frames received, oldest first, until taken; those that found it full counted (Counts::rx_full).
+#[derive(Clone, Copy, Debug)]
+pub struct Frames { list: [[u8; FRAME_MAX]; RX_FRAMES], lengths: [usize; RX_FRAMES], head: usize, count: usize }
+
+impl Default for Frames { fn default() -> Self { Frames { list: [[0; FRAME_MAX]; RX_FRAMES], lengths: [0; RX_FRAMES], head: 0, count: 0 } } }
+
+impl Frames {
+    pub fn len(&self) -> usize { self.count }
+    pub fn is_empty(&self) -> bool { self.count == 0 }
+
+    fn push(&mut self, frame: &[u8]) -> bool {
+        if self.count == RX_FRAMES { return false; }
+        let at = (self.head + self.count) % RX_FRAMES;
+        self.list[at][..frame.len()].copy_from_slice(frame);
+        self.lengths[at] = frame.len();
+        self.count += 1;
+        true
+    }
+
+    /// The oldest frame into `out`; its length.
+    pub fn pop(&mut self, out: &mut [u8]) -> Option<usize> {
+        if self.count == 0 { return None; }
+        let length = self.lengths[self.head].min(out.len());
+        out[..length].copy_from_slice(&self.list[self.head][..length]);
+        (self.head, self.count) = ((self.head + 1) % RX_FRAMES, self.count - 1);
+        Some(length)
+    }
+
+    pub fn clear(&mut self) { (self.head, self.count) = (0, 0); }
+}
 
 /// The firmware's events kept for the log, oldest first; those that found it full counted.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Events { list: [Event; EVENTS], head: usize, count: usize, pub lost: u32 }
 
 impl Events {
-    fn push(&mut self, event: Event) {
+    pub fn push(&mut self, event: Event) {
         if self.count == EVENTS { self.lost += 1; return; }
         self.list[(self.head + self.count) % EVENTS] = event;
         self.count += 1;
@@ -257,6 +300,8 @@ pub struct Chip<B: Bus, C: Clock> {
     pub tx_sequence: u8,
     pub window_max: u8,
     pub rx_sequence: u8,
+    /// The flow bits of the firmware's last frame: data waits while any is set.
+    pub flow: u8,
     request: u16,
     /// The last value of the firmware's mailbox data.
     pub mailbox: Option<u32>,
@@ -267,6 +312,8 @@ pub struct Chip<B: Bus, C: Clock> {
     pub io_type: u32,
     pub events: Events,
     pub scan: Scan,
+    /// The Ethernet frames received on the data channel.
+    pub frames: Frames,
     /// The first frame on the event channel that was no event: its payload's first bytes, and its length.
     pub not_event: Option<([u8; NOT_EVENT_BYTES], usize)>,
     rx: [u8; RX_BYTES],
@@ -336,10 +383,14 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         let none = Core::default();
         Chip {
             host, card, window: None, id: 0, cores: Cores::default(), needed: Needed { arm: none, socram: none, sdio: none, d11: none, pmu: 0 }, ram: 0,
-            tx_sequence: 0, window_max: 1, rx_sequence: 0, request: 0, mailbox: None, counts: Counts::default(), rx_pending: false, io_type: 0,
-            events: Events::default(), scan: Scan::default(), not_event: None, rx: [0; RX_BYTES], tx: [0; TX_BYTES],
+            tx_sequence: 0, window_max: 1, rx_sequence: 0, flow: 0, request: 0, mailbox: None, counts: Counts::default(), rx_pending: false, io_type: 0,
+            events: Events::default(), scan: Scan::default(), frames: Frames::default(), not_event: None, rx: [0; RX_BYTES], tx: [0; TX_BYTES],
         }
     }
+
+    /// The transmit buffer, for the host tests' check that a key is not kept in it.
+    #[cfg(test)]
+    pub fn tx_buffer(&self) -> &[u8] { &self.tx }
 
     fn f1_read(&mut self, register: u32) -> Result<u8, Error> { Ok(sdio::read_byte(&mut self.host, 1, register)?) }
     fn f1_write(&mut self, register: u32, value: u8) -> Result<(), Error> { Ok(sdio::write_byte(&mut self.host, 1, register, value)?) }
@@ -501,6 +552,7 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         if header.sequence != self.rx_sequence { self.counts.gaps += 1; }
         self.rx_sequence = header.sequence.wrapping_add(1);
         if header.window.wrapping_sub(self.tx_sequence) <= sdpcm::WINDOW_MAX { self.window_max = header.window; }
+        self.flow = header.flow;
         let length = header.length as usize;
         if length <= sdpcm::FIRST_READ { return Ok(Some((header, length))); }
         let rest = (length - sdpcm::FIRST_READ).next_multiple_of(4);
@@ -518,12 +570,13 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         Ok(Some((header, 0)))
     }
 
-    /// The firmware's frames read: events kept for the log or taken by a scan, data counted (not served yet).
+    /// The firmware's frames read: events kept or taken by a scan, Ethernet frames kept until taken.
     pub fn poll(&mut self) -> Result<bool, Error> {
         self.service(&mut |chip, header, length| { chip.incoming(header, length); Ok(()) })
     }
 
-    // A frame that is no answer: an event (on either channel) parsed, the rest counted.
+    // A frame that is no answer: an event (on either channel) parsed, an Ethernet frame on the data channel kept, the rest
+    // counted.
     fn incoming(&mut self, header: Header, length: usize) {
         let channel = header.channel;
         match channel { sdpcm::CHANNEL_EVENT => self.counts.events += 1, sdpcm::CHANNEL_DATA => self.counts.data += 1, _ => { self.counts.dropped += 1; return; } }
@@ -532,6 +585,7 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         if start == length { self.counts.empty += 1; return; }
         match event::parse(&self.rx[start..length]) {
             Ok(Some(event)) => self.event_in(event, start),
+            Ok(None) if channel == sdpcm::CHANNEL_DATA => self.frame_in(start, length),
             Ok(None) | Err(_) if channel == sdpcm::CHANNEL_EVENT => {
                 self.counts.not_events += 1;
                 if self.not_event.is_none() {
@@ -541,8 +595,37 @@ impl<B: Bus, C: Clock> Chip<B, C> {
                     self.not_event = Some((first, length - start));
                 }
             }
-            _ => {}
+            _ => self.counts.rx_odd += 1,
         }
+    }
+
+    // The Ethernet frame after the BDC header of the payload at rx[start..length] (event::parse found its header): kept
+    // where it is one of interface 0's and no longer than FRAME_MAX.
+    fn frame_in(&mut self, start: usize, length: usize) {
+        let Ok((at, interface)) = event::bdc(&self.rx[start..length]) else { self.counts.rx_odd += 1; return };
+        let frame = start + at..length;
+        if interface != 0 || frame.len() > FRAME_MAX { self.counts.rx_odd += 1; return; }
+        if self.frames.push(&self.rx[frame]) { self.counts.received += 1; } else { self.counts.rx_full += 1; }
+    }
+
+    /// One Ethernet frame to the firmware on the data channel, behind a BDC header (version 2, priority 0, interface 0):
+    /// at once where the firmware's window and flow bits let it go, after one more poll where not; else NoCredit or Flow.
+    pub fn send_frame(&mut self, frame: &[u8]) -> Result<(), Error> {
+        if frame.len() < ETHERNET_MIN || frame.len() > FRAME_MAX { return Err(Error::FrameSize(frame.len())); }
+        if !sdpcm::credit(self.tx_sequence, self.window_max) || self.flow != 0 { self.poll()?; }
+        if !sdpcm::credit(self.tx_sequence, self.window_max) { return Err(Error::NoCredit); }
+        if self.flow != 0 { return Err(Error::Flow(self.flow)); }
+        let payload = event::BDC_HEADER + frame.len();
+        self.tx[sdpcm::HEADER..sdpcm::HEADER + event::BDC_HEADER].copy_from_slice(&[event::BDC_VERSION << 4, 0, 0, 0]);
+        self.tx[sdpcm::HEADER + event::BDC_HEADER..sdpcm::HEADER + payload].copy_from_slice(frame);
+        let length = sdpcm::header(&mut self.tx, sdpcm::CHANNEL_DATA, self.tx_sequence, payload);
+        let padded = sdpcm::padded(length, F2_BLOCK);
+        self.tx[length..padded].fill(0);
+        self.set_window(ENUM_BASE)?;
+        sdio::write(&mut self.host, 2, F2_ADDRESS, true, F2_BLOCK, &self.tx[..padded])?;
+        self.tx_sequence = self.tx_sequence.wrapping_add(1);
+        self.counts.sent += 1;
+        Ok(())
     }
 
     // An event whose payload starts at rx[start]: a scan's result into its table, its end noted; any other kept.
@@ -572,7 +655,10 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         let padded = sdpcm::padded(frame, F2_BLOCK);
         self.tx[frame..padded].fill(0);
         self.set_window(ENUM_BASE)?;
-        sdio::write(&mut self.host, 2, F2_ADDRESS, true, F2_BLOCK, &self.tx[..padded])?;
+        let written = sdio::write(&mut self.host, 2, F2_ADDRESS, true, F2_BLOCK, &self.tx[..padded]);
+        // A request may carry a key (the PMK): not kept past its write.
+        self.tx[..padded].fill(0);
+        written?;
         self.tx_sequence = self.tx_sequence.wrapping_add(1);
         let mut result = None;
         let answered = self.wait(ANSWER_NS, |chip| {
@@ -616,6 +702,12 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         if length < 4 { return Err(Error::Short(length)); }
         Ok(u32::from_le_bytes(value))
     }
+
+    /// A firmware variable of 32 bits set.
+    pub fn set_u32(&mut self, name: &str, value: u32) -> Result<(), Error> { self.set_variable(name, &value.to_le_bytes()) }
+
+    /// A command that sets `data`, its answer not read.
+    pub fn command(&mut self, cmd: u32, data: &[u8]) -> Result<(), Error> { self.request(cmd, true, data, data.len(), &mut []).map(drop) }
 
     /// A command with a 32-bit value, and the 32 bits it answers.
     pub fn command_u32(&mut self, cmd: u32, set: bool, value: u32) -> Result<u32, Error> {
@@ -675,17 +767,29 @@ impl<B: Bus, C: Clock> Chip<B, C> {
     /// ends it, within `limit`; past it the scan is stopped (WLC_SCAN, channel -1) and its last event awaited ABORT_NS.
     pub fn scan(&mut self, passive: bool, limit: u64) -> Result<ScanEnd, Error> {
         let start = self.host.clock.now_ns();
-        let sync_id = self.scan.sync_id.wrapping_add(1).max(1);
-        self.scan = Scan { sync_id, running: true, ..Scan::default() };
-        if let Err(error) = self.set_variable("escan", &scan::params(sync_id, passive)) { self.scan.running = false; return Err(error); }
+        self.start_scan(passive, &[])?;
         if self.wait(limit, |chip| { chip.poll()?; Ok(!chip.scan.running) })? {
             return Ok(ScanEnd { status: self.scan.status, stopped: None, ns: self.host.clock.now_ns().saturating_sub(start) });
         }
-        let stopped = self.request(sdpcm::SCAN, true, &scan::abort(), scan::ABORT, &mut []).map(drop);
+        let stopped = self.stop_scan();
         self.wait(ABORT_NS, |chip| { chip.poll()?; Ok(!chip.scan.running) })?;
         self.scan.running = false;
         Ok(ScanEnd { status: self.scan.status, stopped: Some(stopped), ns: self.host.clock.now_ns().saturating_sub(start) })
     }
+
+    /// A scan started (`escan`) of `chanspecs` (none: every channel the firmware allows), active unless `passive`; the
+    /// old table dropped. Its results come with the polls, its end clears `scan.running`.
+    pub fn start_scan(&mut self, passive: bool, chanspecs: &[u16]) -> Result<(), Error> {
+        let sync_id = self.scan.sync_id.wrapping_add(1).max(1);
+        self.scan = Scan { sync_id, running: true, ..Scan::default() };
+        let mut value = [0u8; scan::PARAMS + 2 * scan::CHANNELS_MAX];
+        let length = scan::params_on(sync_id, passive, chanspecs, &mut value);
+        if let Err(error) = self.set_variable("escan", &value[..length]) { self.scan.running = false; return Err(error); }
+        Ok(())
+    }
+
+    /// The scan under way stopped (WLC_SCAN, one channel of -1); its last event comes with the polls.
+    pub fn stop_scan(&mut self) -> Result<(), Error> { self.request(sdpcm::SCAN, true, &scan::abort(), scan::ABORT, &mut []).map(drop) }
 }
 
 /// The chip brought up from its card's power-on: the card clock timed, the card set up, the backplane reached on ALP, the chip and its cores

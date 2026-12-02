@@ -1,6 +1,6 @@
 # 100004-MOB-0015 — Wi-Fi on the Orange Pi Zero Plus 2: the AP6212's BCM43430 over SDIO
 
-**Type:** driver (the board's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: phase 1 and phase 2a, the CLM, the events and a scan, seen on the board, below; the join not begun) · **Blocked by:** for a station, the interface a FullMAC chip serves (`NET`, below); `KRN`'s part for the first run is in `main` (100004-KRN-0306, and MOB's preboot 100004-MOB-0017) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-11.5, MC-12.1, MC-12.3
+**Type:** driver (the board's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: phase 1 and phase 2a seen on the board; phase 2b: the firmware's supplicant checked on the board, `bcm_fmac` serves NET's draft of `wlanfm.wit` 1.0 against the model, below; no join on the board) · **Blocked by:** for a station on the board, `init`'s grant of `bcm_fmac`'s service endpoint to `wlan` (`KRN`) and `wlan`'s side of `wlanfm.wit` (100004-NET-0103); `KRN`'s part for the first run is in `main` (100004-KRN-0306, and MOB's preboot 100004-MOB-0017) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -68,7 +68,12 @@ firmware and an NVRAM text into the chip's RAM over SDIO and then talks to it in
       the radio up, one scan at start whose networks are said with their channel, RSSI and security.
       Seen on 2026-11-30 ("Phase 2a on the board", below): `bcm_fmac` of `claude/100004-MOB-0015-h5-wifi-scan`
       928310ca0 replaced over the link on a card of `fast-test` afb3a8e54dc7.
-- [ ] **Phase 2b:** a WPA2-PSK join; DHCP; a ping; then the Effector agent over Wi-Fi.
+- [x] **Phase 2b, the board's firmware:** its supplicant answers (`sup_wpa`), takes `sup_wpa` 1, `wsec` 4, `wpa_auth`
+      0x80 and a PMK by WLC_SET_WSEC_PMK, nothing joined. Seen on 2026-11-30 ("Phase 2b on the board", below).
+- [x] **Phase 2b, host tests:** `bcm_fmac` serves NET's draft of `wlanfm.wit` 1.0: each call against the model, a
+      join (open and WPA2-PSK) and its link up and down, a leave, frames both ways, the country (below).
+- [ ] **Phase 2b, the board:** `wlan` joins a WPA2 network through `bcm_fmac` (100004-NET-0103); DHCP; a ping; then the
+      Effector agent over Wi-Fi.
 - **What is not tested** stays listed (MC-12.3): see "Not done, not tested".
 
 ## Read for this task
@@ -99,6 +104,13 @@ Written from these; no code is taken, so THIRD_PARTY.md names only the fetched f
   it on 2023-11-27; dl.linux-sunxi.org did not answer): 4.3.4.22 SMHC1_CLK_REG, 5.3.3.2 the SMHC's clock sources,
   5.3.5.2 SMHC_CLKDIV, 5.3.5.22 SMHC_NTSR, 5.3.5.43 SMHC_SAMP_DL. And U-Boot v2026.10's `mmc_set_mod_clk` and
   `mmc_config_clock` (`drivers/mmc/sunxi_mmc.c`) for what U-Boot writes there.
+- **For phase 2b:** Linux's brcmfmac at torvalds/linux master, read on 2026-11-30 as a check, no code taken:
+  `feature.c` (the firmware's supplicant found by `sup_wpa`, the `cap` strings), `cfg80211.c` (`brcmf_set_pmk`, the
+  `join` parameters and the fallback to WLC_SET_SSID, `brcmf_is_linkup`/`linkdown`/`nonetwork`, the country of an ISO
+  3166 code with revision 0, `00` ignored). Broadcom's FullMAC structures as publicly described (`wsec_pmk_t`, the
+  join and assoc parameters, `scb_val_t`, the WLC command numbers, the supplicant's states and reasons), and Infineon's
+  wifi-host-driver (`whd_wifi.c`: the events a join waits for, a 64-character key flagged as a passphrase) as this
+  session knew them, not fetched.
 
 ## The firmware's files
 
@@ -421,7 +433,7 @@ manual (Read for this task) and U-Boot's source:
   prompt nor its preboot can set it: `init` must, after U-Boot, before `bcm_fmac` starts (U-Boot itself turns the card
   clock off around a change).
 
-### Left for the join (phase 2b)
+### Left for the join (phase 2b, as it stood after phase 2a)
 
 `NET`'s choice of the interface (below); then the join from the table (WLC_SET_SSID or `join` with the BSS, `wsec`,
 `wpa_auth`; WPA2-PSK by the firmware's supplicant, `sup_wpa` and `wsec_pmk`, or EAPOL over data frames to `wpa`), the
@@ -430,7 +442,121 @@ events already asked for (SET_SSID, LINK, PSK_SUP, DEAUTH); data frames (channel
 maintainer's choice; mmc1's faster clock (`KRN`); a card written from a tree with these commits, for a cold start. Only
 the maintainer's own network would be joined, its passphrase never in the repository.
 
-## A question for `NET`: the interface of a FullMAC chip
+## Phase 2b (2026-11-30): the firmware's supplicant, NET's `wlanfm.wit` draft, the server
+
+NET chose (100004-NET-0103) a new interface, `idl/wlanfm.wit`, which `wlan` drives; its 1.0 draft
+(`claude/100004-NET-0103-wlanfm` 28129518dd) asked whether the firmware takes the PMK for its own supplicant, whether
+the events fit, and whether a frame by call is enough. Made on `claude/100004-MOB-0015-h5-wifi-wlanfm`, NET's branch
+merged in (a965dbe21).
+
+### Phase 2b on the board: the firmware's supplicant
+
+A bench build of `bcm_fmac` (not committed: the phase 2a driver of 99789ad44 with NET's merge, and after phase 2a a
+check that asks the firmware and sets back what it set; SHA-256
+`36eb345df53f6826ec77798717bb55c616f19f93f44eb6a93baf6f34c009ddc8`) replaced over the link on the board and card of
+phase 2a; nothing joined, a dummy PMK (bytes 0x00 to 0x1f), no network's. Its lines
+(`~/.local/share/mind-bench/logs-2026-11-30/h5-mob15-2b-supcheck.txt`):
+```
+6499.320 bcm_fmac: [BCM_FMAC] CHECK: CAPABILITIES ("cap"): 158 BYTES; idsup false, idauth false, sae true, mfp true
+6499.320 bcm_fmac: [BCM_FMAC] CHECK: cap[0..140]: ap sta wme 802.11d 802.11h rm cac ampdu ampdu_tx ampdu_rx amsdurx radio_pwrsave p2p mchan p2po anqpo dfrts txpwrcache stbc-tx stbc-rx-1ss wn
+6499.320 bcm_fmac: [BCM_FMAC] CHECK: cap[140..158]: m bsstrans mfp sae
+6499.320 bcm_fmac: [BCM_FMAC] CHECK: "sup_wpa" READ 0 (0x0)
+6499.330 bcm_fmac: [BCM_FMAC] CHECK: "wsec" READ 512 (0x200)
+6499.330 bcm_fmac: [BCM_FMAC] CHECK: "wpa_auth" READ 0 (0x0)
+6499.340 bcm_fmac: [BCM_FMAC] CHECK: "auth" READ 0 (0x0)
+6499.340 bcm_fmac: [BCM_FMAC] CHECK: "roam_off" READ 0 (0x0)
+6499.350 bcm_fmac: [BCM_FMAC] CHECK: "sup_wpa_tmo" READ FAILED: THE FIRMWARE'S ERROR -25 (NOTREADY)
+6499.350 bcm_fmac: [BCM_FMAC] CHECK: "sup_wpa2_eapver" READ 0 (0x0)
+6499.360 bcm_fmac: [BCM_FMAC] CHECK: "mfp" READ 1 (0x1)
+6499.370 bcm_fmac: [BCM_FMAC] CHECK: "wpa_cap" READ 140 (0x8c)
+6499.370 bcm_fmac: [BCM_FMAC] CHECK: WLC_GET_INFRA 0
+6499.380 bcm_fmac: [BCM_FMAC] CHECK: "sup_wpa" SET 0x1: TAKEN; READ BACK THE SAME
+6499.390 bcm_fmac: [BCM_FMAC] CHECK: "wsec" SET 0x4: TAKEN; READ BACK THE SAME
+6499.400 bcm_fmac: [BCM_FMAC] CHECK: "wpa_auth" SET 0x80: TAKEN; READ BACK THE SAME
+6499.410 bcm_fmac: [BCM_FMAC] CHECK: WLC_SET_WSEC_PMK (THE 32 BYTES, FLAGS 0) WITH A DUMMY PMK: TAKEN
+6499.410 bcm_fmac: [BCM_FMAC] CHECK: WLC_SET_WSEC_PMK (64 HEX DIGITS, FLAG PASSPHRASE) WITH A DUMMY PMK: TAKEN
+6499.420 bcm_fmac: [BCM_FMAC] CHECK: "sup_wpa" BACK TO 0: TAKEN; READ Ok(0)
+6499.430 bcm_fmac: [BCM_FMAC] CHECK: "wsec" BACK TO 0: TAKEN; READ Ok(0)
+6499.440 bcm_fmac: [BCM_FMAC] CHECK: "wpa_auth" BACK TO 0: TAKEN; READ Ok(0)
+6499.450 bcm_fmac: [BCM_FMAC] CHECK: DONE; NOTHING JOINED
+```
+- **`cap` has no `idsup`**, though the firmware's build name has `idsup-idauth`. But `sup_wpa` answers, and that is how
+  Linux's brcmfmac finds the firmware's supplicant (its `feature.c`: `brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_FWSUP,
+  "sup_wpa")`, read from torvalds/linux master on 2026-11-30); `idauth` is the authenticator, an access point's.
+- **The PMK** went in both forms: the 32 bytes with no flag (as Linux's brcmfmac sends it now, `brcmf_set_pmk` through
+  `brcmf_set_wsec(…, 0)`), and 64 hex digits flagged as a passphrase (as its first version of the offload sent it).
+  Taken says the firmware accepted the call, not that a handshake with it works: only a join shows that.
+- **`sae`** is in `cap`: the firmware may make SAE itself, but Linux gives it the passphrase for that (`sae_password`),
+  not a PMK, which `wlanfm`'s rule (the radio never gets the passphrase) excludes.
+- **The firmware's defaults:** infrastructure mode 0 (WLC_GET_INFRA), so the driver sets 1; `wsec` 0x200 and `mfp` 1
+  (management frame protection capable), `wpa_cap` 0x8c (the RSN capabilities it sends, MFPC set); `roam_off` 0 (the
+  firmware roams by itself).
+
+**The path chosen: the firmware's supplicant with the station's PMK**, as NET's draft has it: no EAPOL path to `wpa`
+for WPA2-PSK. The PMK goes as 64 hex digits flagged as a passphrase (the form the offload first had in Linux and that
+Infineon's wifi-host-driver gives for a 64-character key); the board took the other form too. WPA3-SAE stays for a
+later EAPOL/SAE path (100004-NET-0103, "Not in this task").
+
+### Made (one step a commit)
+
+- **619afff59, the chip:** `join.rs`, the join's values (`wsec`, `wpa_auth`, `auth`, infrastructure mode, the PMK in
+  either form, `join`'s parameters and WLC_SET_SSID's, WLC_DISASSOC's, `country`'s, a 20 MHz chanspec, a wipe of key
+  bytes); `chip.rs`, Ethernet frames on the data channel kept (8, interface 0's, at most 1514 bytes) and sent behind a
+  BDC header (busy on no window or the firmware's flow bits), the transmit buffer zeroed after each control request, a
+  scan started and stopped without waiting; `scan.rs`, escan of given chanspecs, a network's RSN and WPA elements kept
+  as sent (64 bytes and their whole length); `linker.ld`, a 256 KiB stack.
+- **ea3a8eedb, the radio and its server:** `radio.rs`, each call of the draft, host-tested apart from the messages, and
+  `main.rs`'s loop that serves it on SLOT_SERVICE:
+  - **start:** `sup_wpa` read, WLC_SET_INFRA 1, `roam_off` 1 (which BSS to join is the station's), the firmware's
+    country and channels read; the firmware's `cap` said;
+  - **`info`:** `cur_etheraddr`, 2.4 GHz, the firmware's channels under the station's limits, 1 to 13 as its own, the
+    link's channel;
+  - **`scan`/`results`:** escan of the channels' 20 MHz chanspecs (none: every channel it may use), passive where a
+    limit says listen only; `scan-done` at its end, or 1 s after a stop at 10 s; the table, 16 at a time, busy while a
+    scan runs; signal as minus dBm;
+  - **`join`:** `auth` open; `wsec`, `wpa_auth` and `sup_wpa` off, or AES, WPA2-PSK and the supplicant with the PMK;
+    `join` (WLC_SET_SSID where refused), passive on a listen-only channel; `link-up` once SET_SSID's success, LINK up
+    and, for WPA2, PSK_SUP keyed have come, in any order (as Infineon's host driver waits for them, as known); else one
+    `link-down` with the reason (an AUTH's or ASSOC's 802.11 status where one came); left after 15 s; a link up is left
+    first; the PMK's copies wiped (the request buffer, the value, the transmit buffer);
+  - **`leave`:** WLC_DISASSOC (reason 3) and `link-down` at once; the firmware's own end of the link awaited 1 s at
+    most, so its events do not end the next join; nothing joined: no event;
+  - **`event`/`wait`:** 16 events kept for the station (past them counted); `wait` deferred until an event or a frame
+    waits;
+  - **`send`/`receive`:** over a link only; busy on no window or flow;
+  - **`set-country`:** the code to `country` (abbreviation, revision 0, code, as Linux's brcmfmac without a table);
+    `00`, which the firmware has no code for, restores the firmware's own where the station set another; the limits'
+    channels and listen-only channels kept; EIRP not applied (the CLM keeps the power); a refusal leaves the link and
+    sends nothing, scans passive, until a code it takes.
+  - **Without a SLOT_SERVICE endpoint** (as `init` starts it now) it polls and says the events as in phase 2a.
+
+**Tested** (LEG9's WSL2): `tests/bcm_fmac_host.rs`, 57 tests (19 new), against the model of phase 2a whose firmware
+now keeps the join's variables, the PMK and the country, answers `join` by a plan (joined, keyed or not, not found,
+authentication refused, the handshake failed, nothing), ends a link on WLC_DISASSOC, and passes data frames both ways
+with a window after each: a scan of given channels and its pages, a scan stopped, open and WPA2 joins (the PMK's form
+and the order of the three events), each refused join, the fallback to WLC_SET_SSID, a lost link and a leave (one
+link-down each), a join right after a leave, a roam, frames out (BDC header, padding to blocks, flow, window) and in
+(order, other interfaces, too long, the queue full, dropped with no link), the country (listen-only channels, `00`,
+codes refused, the firmware's refusal), the station's queue full. Undoing each piece of the new code in turn (87 of
+them) fails a test. Builds: `bcm_fmac` for aarch64 and x86-64, `bash ./02_build.sh`; the full `scripts/host_tests.sh`
+passed (1249 s; `tests/sunxi_sdio_host.rs` 20, `tests/idl_fuzz_host.rs` with `wlanfm`); `scripts/ci_local.sh` groups
+`build (aarch64)` (223 s) and `aarch64: programs, shell and four CPUs` (645 s) passed at 4b308ba22 (QEMU has no such
+device, so `init` does not start `bcm_fmac` there).
+
+**Not done, not tested:** a join on the board (no passphrase is on the board, and none may be handled by this task);
+the board's run of the server (`init` lends `bcm_fmac` no service endpoint yet); data on the air; MIC_ERROR (no TKIP
+joins); the firmware's own roaming (off); a network with a TKIP group cipher (`wsec` is AES alone, as the draft's CCMP
+pairwise and group); a cold start with these builds.
+
+### Waits for others
+
+- **`NET`:** the remarks on the draft (sent through the coordinator), 1.0 fixed, then `wlan`'s side; `bcm_fmac` follows
+  small changes.
+- **`KRN`:** `init` lends `bcm_fmac` a service endpoint and gives `wlan` its client (the grant of 100004-NET-0103's plan,
+  item 4); mmc1's module clock (100004-KRN-0310) for more than about 100 KB/s.
+- **Then MOB, on the board:** the maintainer's own network joined by `wlan` (its passphrase never here), DHCP, a ping.
+
+## A question for `NET`: the interface of a FullMAC chip (answered: 100004-NET-0103, way 1)
 
 `wlanhw.wit` 2.0 moves raw 802.11 MPDUs; `wlan` does scanning, joining and WPA2 above it. A FullMAC chip has no raw
 frames: it scans (`escan`), joins (`SET_SSID` or `join`), and does the 4-way handshake itself if asked (`sup_wpa`,
@@ -442,4 +568,6 @@ driver serving `wifi.wit` and `net.wit` itself, as `wlan` does. To be asked on `
 
 [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md) (the controller), [100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md)
 (Effector over the UART until then), [550-DRV-0027](550-DRV-0027-bcm4331-frame-service.md) (`bcm_wifi`,
-the BCM4331's raw-frame radio), [100004](100004-two-allwinner-boards-before-the-phone.md).
+the BCM4331's raw-frame radio), [100004-NET-0103](100004-NET-0103-a-fullmac-radio-that-wlan-drives.md) (`wlanfm.wit`,
+which `wlan` drives), [100004-KRN-0310](100004-KRN-0310-init-sets-the-h5s-mmc1-module-clock.md) (mmc1's clock),
+[100004](100004-two-allwinner-boards-before-the-phone.md).

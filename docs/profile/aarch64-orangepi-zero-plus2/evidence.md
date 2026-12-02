@@ -53,6 +53,22 @@ issue.
 | A scan not ended in 10 s is stopped; more results than one read takes | — | not tested on the board (`tests/bcm_fmac_host.rs` only) |
 | The polls go on after the scan | no `POLL FAILED` in the 105 s after; no event came, nothing being joined | seen once |
 
+## The Wi-Fi's firmware supplicant on the board (100004-MOB-0015, phase 2b)
+
+The same board and card; a bench build of `bcm_fmac` (not committed: phase 2a's driver and, after it, a check that
+asks the firmware and sets back what it set; SHA-256 `36eb345df53f6826ec77798717bb55c616f19f93f44eb6a93baf6f34c009ddc8`)
+replaced over the link, once, on 2026-11-30. Nothing joined; the PMK a dummy (bytes 0x00 to 0x1f). The log lines are in
+the issue.
+
+| Statement | Run | Status |
+|---|---|---|
+| The firmware's `cap` lists no `idsup`; it lists `sae` and `mfp` | `CHECK: CAPABILITIES ("cap"): 158 BYTES; idsup false, idauth false, sae true, mfp true` | seen |
+| The firmware has its supplicant: `sup_wpa` reads 0, takes 1 and reads it back | `"sup_wpa" READ 0`, `"sup_wpa" SET 0x1: TAKEN; READ BACK THE SAME` | seen (how Linux's brcmfmac finds it) |
+| `wsec` 4 (AES) and `wpa_auth` 0x80 (WPA2-PSK) taken and read back | `"wsec" SET 0x4: TAKEN; READ BACK THE SAME`, `"wpa_auth" SET 0x80: …` | seen |
+| WLC_SET_WSEC_PMK takes a PMK, as 32 bytes and as 64 hex digits flagged as a passphrase | `WLC_SET_WSEC_PMK (…) WITH A DUMMY PMK: TAKEN`, both | seen: taken, not used; a handshake with it not tested |
+| The firmware starts in infrastructure mode 0, `roam_off` 0, `wsec` 0x200, `mfp` 1, `wpa_cap` 0x8c | `WLC_GET_INFRA 0`, `"roam_off" READ 0`, `"wsec" READ 512`, … | seen; `bcm_fmac` now sets infrastructure mode 1 and `roam_off` 1 at start (not run on the board) |
+| `bcm_fmac` serves `wlanfm.wit` 1.0 (NET's draft): scan, join, leave, events, frames, country | — | not tested on the board: `tests/bcm_fmac_host.rs` against the model only; `init` lends it no service endpoint yet |
+
 ## What exists before the board, and what it is evidence of
 
 | Statement | Evidence | Of what only |

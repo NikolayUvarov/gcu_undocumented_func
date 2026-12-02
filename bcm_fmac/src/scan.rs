@@ -38,6 +38,19 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 { u32::from_le_bytes([bytes[at], bytes
 /// `escan`'s value: a scan of `sync_id`, of any network on every channel, active unless `passive`.
 pub fn params(sync_id: u16, passive: bool) -> [u8; PARAMS] {
     let mut out = [0u8; PARAMS];
+    params_on(sync_id, passive, &[], &mut out);
+    out
+}
+
+/// The chanspecs one scan takes at most (2.4 GHz's 14 and more).
+pub const CHANNELS_MAX: usize = 64;
+
+/// `escan`'s value into out[..]: a scan of `sync_id`, of any network on `chanspecs` (none: every channel; past
+/// CHANNELS_MAX left out), active unless `passive`; its length, PARAMS and two bytes a chanspec.
+pub fn params_on(sync_id: u16, passive: bool, chanspecs: &[u16], out: &mut [u8]) -> usize {
+    let chanspecs = &chanspecs[..chanspecs.len().min(CHANNELS_MAX)];
+    let length = PARAMS + 2 * chanspecs.len();
+    out[..length].fill(0);
     out[0..4].copy_from_slice(&VERSION.to_le_bytes());
     out[4..6].copy_from_slice(&START.to_le_bytes());
     out[6..8].copy_from_slice(&sync_id.to_le_bytes());
@@ -45,9 +58,12 @@ pub fn params(sync_id: u16, passive: bool) -> [u8; PARAMS] {
     out[44..50].fill(0xFF);
     out[50] = BSS_TYPE_ANY;
     out[51] = if passive { PASSIVE } else { ACTIVE };
-    // The probes and the active, passive and home dwell times the firmware's own (-1); every channel (0).
+    // The probes and the active, passive and home dwell times the firmware's own (-1); the channels' count (0: every
+    // channel; no SSIDs in its upper half), then the chanspecs.
     for at in [52, 56, 60, 64] { out[at..at + 4].copy_from_slice(&(-1i32).to_le_bytes()); }
-    out
+    out[68..72].copy_from_slice(&(chanspecs.len() as u32).to_le_bytes());
+    for (k, chanspec) in chanspecs.iter().enumerate() { out[PARAMS + 2 * k..PARAMS + 2 * k + 2].copy_from_slice(&chanspec.to_le_bytes()); }
+    length
 }
 
 /// WLC_SCAN's value that stops a scan: one channel, -1.
@@ -181,7 +197,27 @@ pub fn channel(chanspec: u16, io_type: u32) -> (u8, u16, u8) {
     ((centre as i16 + offset) as u8, width, band)
 }
 
-/// A network seen: from one bss_info, its strongest where it came more than once.
+/// Of an RSN or WPA element, the bytes kept as sent (its ID and length too): wlanfm.wit 1.0's bound, a whole element.
+pub const ELEMENT_KEPT: usize = 257;
+
+/// One element as sent, its first ELEMENT_KEPT bytes; `whole` its whole length (its ID and length included).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Element { pub bytes: [u8; ELEMENT_KEPT], pub kept: u16, pub whole: u16 }
+
+impl Default for Element { fn default() -> Self { Element { bytes: [0; ELEMENT_KEPT], kept: 0, whole: 0 } } }
+
+impl Element {
+    pub fn as_slice(&self) -> &[u8] { &self.bytes[..self.kept as usize] }
+    /// Longer than the bytes kept.
+    pub fn cut(&self) -> bool { self.whole as usize > self.kept as usize }
+    fn from(element: &[u8]) -> Self {
+        let mut kept = Element { whole: element.len() as u16, kept: element.len().min(ELEMENT_KEPT) as u16, ..Element::default() };
+        kept.bytes[..kept.kept as usize].copy_from_slice(&element[..kept.kept as usize]);
+        kept
+    }
+}
+
+/// A network seen: from one bss_info, its strongest where it came more than once; its first RSN and WPA elements.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bss {
     pub bssid: [u8; 6],
@@ -196,12 +232,32 @@ pub struct Bss {
     pub capability: u16,
     pub beacon: u16,
     pub security: Security,
+    pub rsn: Element,
+    pub wpa: Element,
 }
 
 impl Bss {
     pub fn ssid(&self) -> &[u8] { &self.ssid[..self.ssid_length as usize] }
     /// No SSID, or one of zeros only: a hidden network.
     pub fn hidden(&self) -> bool { self.ssid().iter().all(|&b| b == 0) }
+    /// Its capability's Privacy bit: set by a WEP network and an RSN or WPA one, clear on an open one.
+    pub fn privacy(&self) -> bool { self.capability & PRIVACY != 0 }
+}
+
+/// The first RSN element and the first WPA element (vendor 00:50:F2, type 1) of `elements`, each as sent; an element
+/// past the rest ends the walk.
+pub fn rsn_and_wpa(elements: &[u8]) -> (Element, Element) {
+    let (mut rsn, mut wpa) = (Element::default(), Element::default());
+    let mut at = 0;
+    while at + 2 <= elements.len() {
+        let (id, length) = (elements[at], elements[at + 1] as usize);
+        if at + 2 + length > elements.len() { break; }
+        let element = &elements[at..at + 2 + length];
+        if id == ELEMENT_RSN && rsn.whole == 0 { rsn = Element::from(element); }
+        if id == ELEMENT_VENDOR && length >= 4 && element[2..5] == WPA_OUI && element[5] == 1 && wpa.whole == 0 { wpa = Element::from(element); }
+        at += 2 + length;
+    }
+    (rsn, wpa)
 }
 
 /// An escan result that is none.
@@ -244,7 +300,9 @@ pub fn result(data: &[u8], io_type: u32) -> Result<(u16, Option<Bss>), Bad> {
     // bss_info's own control channel where it gives one (an 802.11n network's), else the chanspec's.
     bss.channel = if info[88] != 0 { info[88] } else { control };
     (bss.width, bss.band) = (width, band);
-    bss.security = security(bss.capability, &info[offset as usize..offset as usize + elements as usize]);
+    let elements = &info[offset as usize..offset as usize + elements as usize];
+    bss.security = security(bss.capability, elements);
+    (bss.rsn, bss.wpa) = rsn_and_wpa(elements);
     Ok((sync, Some(bss)))
 }
 

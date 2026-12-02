@@ -38,8 +38,9 @@ pub const ESCAN_RESULT: u32 = 69;
 /// What a scan and a later join need: the scan's results, the join's steps, the link, the firmware's supplicant.
 pub const WANTED: [u32; 15] = [SET_SSID, JOIN, AUTH, DEAUTH, DEAUTH_IND, ASSOC, REASSOC, DISASSOC, DISASSOC_IND, LINK, MIC_ERROR, ROAM, PSK_SUP, IF, ESCAN_RESULT];
 
-// An event's status.
+// An event's status: done, failed (an AUTH's or ASSOC's refusal, its 802.11 status in `reason`), the scan stopped.
 pub const SUCCESS: u32 = 0;
+pub const FAIL: u32 = 1;
 pub const ABORT: u32 = 4;
 /// An escan result that carries one BSS, more to come.
 pub const PARTIAL: u32 = 8;
