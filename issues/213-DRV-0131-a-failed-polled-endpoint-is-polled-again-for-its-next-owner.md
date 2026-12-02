@@ -1,6 +1,6 @@
 # 213-DRV-0131 — `usb_host`: a polled endpoint that failed is polled again for its next owner, so the cable's converter comes back
 
-**Type:** driver (`usb_host`, xHCI) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-02: the revival and its host cases on `claude/213-DRV-0131-a-failed-polled-endpoint-polled-again`; the Ryzen's run left) · **Blocked by:** — · **Main task:** [213](213-amd-ryzen-pc.md), [800](800-mind-link.md) · **Constitution:** MC-6.1, MC-12.1
+**Type:** driver (`usb_host`, xHCI) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-03: the revival and its host cases on `claude/213-DRV-0131-a-failed-polled-endpoint-polled-again`, run on the Ryzen for 4 hours with no endpoint failing; left: a transaction error there) · **Blocked by:** — · **Main task:** [213](213-amd-ryzen-pc.md), [800](800-mind-link.md) · **Constitution:** MC-6.1, MC-12.1
 
 ## Problem
 
@@ -57,6 +57,17 @@ events are polled the same way.
   - `usb_hid` forgets a device whose reports fail without releasing it, so even on xHCI its interface is not claimed
     again until a replug. Releasing it there would loop on EHCI and OHCI until they revive too, so it waits for them.
   - `usb_serial`'s two lines a second while a converter cannot be claimed (LNK's file) could be said once.
+
+**2026-12-02, on the Ryzen:** bench release 202612021426, boots 142 (55 min) and 143 (3 h 5 min) on slot B (`BUILD:
+BRANCH HEAD, COMMIT 861a7cf73578`). The tree is `claude/213-DRV-0127-usb-c-displayport` 9f6cfefa6 with this branch at
+6bbc85827 and 213-DRV-0129 and 0130 merged.
+- **No polled endpoint failed in either boot.** No `INTERRUPT TRANSFER FAILED` or `POLLED AGAIN FOR ITS NEXT OWNER` line
+  appeared.
+- The cable's converter was found once at the start (`[SERIAL] CH340 1A86:7523 (VERSION 0x31) …`) and never lost.
+- `usb_host`, `usb_serial` and `usb_hid` were each started once.
+- So **the revival did not run** on the machine. Its criterion waits for a transaction error on the converter's endpoint
+  (a plug on the same hub, as in boot 140). 213-DRV-0132 read the revival for what could stop a long boot and found
+  nothing: it runs only when an interface is claimed or released, with deadlines and no loop.
 
 ## Related
 
