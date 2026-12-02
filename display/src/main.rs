@@ -9,6 +9,7 @@
 // pipes for underflows (213-DRV-0103). start.rs is that order, on the Radeon's windows here.
 extern crate alloc;
 #[allow(dead_code)] mod atom;
+#[allow(dead_code)] mod aux;
 #[allow(dead_code)] mod batches;
 #[allow(dead_code)] mod dcn;
 #[allow(dead_code)] mod ddc;

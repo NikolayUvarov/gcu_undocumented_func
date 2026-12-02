@@ -559,6 +559,12 @@ pub fn ddc_writable_on(writes: &[R], reg: Reg) -> Result<Writable, Refused> {
     if ok { Ok(Writable(reg)) } else { Err(Refused::OffRoute(o)) }
 }
 
+/// A write of a DisplayPort AUX transfer or of a USB-C PHY's alternate-mode answer (213-DRV-0127): one of `writes`' registers
+/// at its own instance, else refused.
+pub fn writable_at(writes: &[(R, u8)], reg: Reg) -> Result<Writable, Refused> {
+    if writes.iter().any(|&(r, i)| r.at(i) == Some(reg)) { Ok(Writable(reg)) } else { Err(Refused::OffRoute(reg.offset())) }
+}
+
 const fn seg1(d: u32) -> u32 { (dcn::SEGMENT[1] + d) * 4 }
 const fn seg2(d: u32) -> u32 { (dcn::SEGMENT[2] + d) * 4 }
 
