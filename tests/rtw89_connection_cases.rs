@@ -100,10 +100,9 @@ fn service_channel<B:crate::btc_session::DeviceIo>(service:&mut crate::receive_s
 }
 
 // 213-DRV-0032: the native path, begun receive-only (receive_service), admitted on the station's country when it first
-// sends, then served for data on the same attempt.
+// sends, then served for data on the same attempt: `then` takes the data service and the station's next try.
 #[cfg(rtw89_service)]
-#[test]
-fn a_receive_only_start_is_admitted_under_the_stations_country_and_served(){
+fn from_receive_only(then:impl FnOnce(crate::service::Service<'_,'_,'_,'_,'_,'_,'_,Device>,&[u8])){
     use crate::{codec::{self,Reader,Wire,Writer},service::Service,service_ipc::ipc,wlanhw,btc_session::{data_mode,listen},
         phy::{Phy,channel::Policy},receive_service::{self,Ask,ReceiveOnly}};
     use crate::phy::channel::calibration_policy::PlatformInput as P;
@@ -166,16 +165,52 @@ fn a_receive_only_start_is_admitted_under_the_stations_country_and_served(){
             let mut served=Service::new(&mut data).unwrap();
             let info=ipc::buffer(1,&[]);assert!(served.step());let(words,bytes)=ipc::response(info).unwrap();
             let mut r=Reader::new(&bytes[..words[0]>>16]);assert_eq!(wlanhw::Info::decode(&mut r).unwrap().channel,6);
-            // The station's next try goes out, acknowledged.
-            let sent=ipc::buffer(4,&body[..length]);assert!(served.step());assert!(served.step());
-            let(words,bytes)=ipc::response(sent).unwrap();assert_eq!(words,[2<<16,0]);
-            let mut r=Reader::new(&bytes[..2]);assert_eq!(wlanhw::Sent::decode(&mut r).unwrap(),wlanhw::Sent{acked:true,attempts:1});
-            let stopped=served.stop();assert!(stopped.failure.is_none());
-            assert!(matches!(stopped.shutdown,Shutdown::Attempted{radio:None,transmit:tx::Stop{request:None,idle:None}}));
-            assert_eq!(ipc::outstanding(),0);assert_eq!(ipc::duplicates(),0);
+            then(served,&body[..length]);
         }
         let stop=transmit.stop(&mut bus);assert!(stop.request.is_none()&&stop.idle.is_none());
         rings.stop(&mut bus);runtime_mac::disable_radio(&mut bus).unwrap();download::stop(&mut bus,&mut queue);
         model::power_off(&mut bus.station.base.inner);
+    });
+}
+
+#[cfg(rtw89_service)]
+#[test]
+fn a_receive_only_start_is_admitted_under_the_stations_country_and_served(){
+    use crate::{codec::{Reader,Wire},service_ipc::ipc,wlanhw};
+    from_receive_only(|mut served,body|{
+        // The station's next try goes out, acknowledged.
+        let sent=ipc::buffer(4,body);assert!(served.step());assert!(served.step());
+        let(words,bytes)=ipc::response(sent).unwrap();assert_eq!(words,[2<<16,0]);
+        let mut r=Reader::new(&bytes[..2]);assert_eq!(wlanhw::Sent::decode(&mut r).unwrap(),wlanhw::Sent{acked:true,attempts:1});
+        let stopped=served.stop();assert!(stopped.failure.is_none());
+        assert!(matches!(stopped.shutdown,Shutdown::Attempted{radio:None,transmit:tx::Stop{request:None,idle:None}}));
+        assert_eq!(ipc::outstanding(),0);assert_eq!(ipc::duplicates(),0);
+    });
+}
+
+// 213-DRV-0133: the Ryzen of 2026-12-02 on this path. Scanned receive-only over every channel and joined on 6, the
+// station loses its network (the access point restarted, back on another channel) and scans again: the scan's first
+// tune ends the data service as no-device, and `serve`'s stop says the station left 6 for 1, on which `main` exits so
+// that `init` starts a driver that tunes every channel again. Before, the tune was invalid and every scan heard 6 alone.
+#[cfg(rtw89_service)]
+#[test]
+fn a_scan_after_the_network_is_lost_ends_the_data_mode_for_a_fresh_receive_only_driver(){
+    use crate::{receive_service::{self,Event},service::{Fatal,Left},service_ipc::ipc,wlanhw};
+    from_receive_only(|mut served,body|{
+        let sent=ipc::buffer(4,body);assert!(served.step());assert!(served.step());assert_eq!(ipc::response(sent).unwrap().0,[2<<16,0]);
+        // The rejoin on 6 after the loss: the network's filter again, then a try nobody answers but the model's ACK.
+        let mut filter=[0;17];let mut w=crate::codec::Writer::new(&mut filter);
+        crate::codec::Wire::encode(&wlanhw::Filter{all_beacons:false,bssid:0x020101010101,own:0},&mut w).unwrap();
+        let change=ipc::buffer(3,&filter);assert!(served.step());assert_eq!(ipc::response(change).unwrap().0,[0,0]);
+        // The scan's first channel.
+        let tune=ipc::words(2,1);assert!(!served.step(),"the tune ends the data service");
+        assert_eq!(ipc::response(tune).unwrap().0,[crate::wire::STATUS_ERROR,wlanhw::Error::NoDevice as usize]);
+        let mut events=vec![];while let Some(e)=served.take_event(){events.push(e)}
+        assert!(events.contains(&Event::Left{channel:6,asked:1,linked:false}),"{events:?}");
+        let stopped=served.stop();
+        assert!(matches!(stopped.failure,Some(Fatal::Left(Left{channel:6,asked:1,linked:false}))));
+        assert!(matches!(stopped.shutdown,Shutdown::Attempted{radio:None,transmit:tx::Stop{request:None,idle:None}}));
+        assert_eq!(receive_service::data_stop(stopped).left(),Some((6,1)),"main exits for a fresh driver");
+        assert_eq!(ipc::outstanding(),0);assert_eq!(ipc::duplicates(),0);
     });
 }

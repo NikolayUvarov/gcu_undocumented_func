@@ -21,11 +21,65 @@ fn service_info_advertises_only_the_actual_admitted_2g20_channel(){run(0,true,tr
 });}
 
 #[test]
-fn service_same_channel_is_idempotent_and_other_channels_are_invalid(){run(0,true,true,|data,c|{
+fn service_same_channel_is_idempotent_and_channels_it_cannot_tune_are_invalid(){run(0,true,true,|data,c|{
     ipc::reset();let mut service=Service::new(data).unwrap();
-    for channel in[0,1,6,13,14,255]{let id=ipc::words(2,channel);assert!(service.step());
+    for channel in[0,6,14,255,6]{let id=ipc::words(2,channel);assert!(service.step());
         if channel==6{assert_eq!(words(id),[0,0]);}else{error(id,wlanhw::Error::Invalid);}}
-    assert_eq!(c.borrow().published,0);assert!(c.borrow().cam_packets.is_empty());drop(service);clean();
+    assert!(service.take_event().is_none());
+    assert_eq!(c.borrow().published,0);assert!(c.borrow().cam_packets.is_empty());let stopped=service.stop();assert!(stopped.failure.is_none());clean();
+});}
+
+// 213-DRV-0133: any other channel this radio tunes ends the data mode as no-device, with its line, so that the driver
+// restarts receive-only; before, it was invalid, and a station that lost its network scanned the admitted channel alone.
+#[test]
+fn service_another_channel_ends_the_data_mode_as_no_device(){for asked in[1,5,13,36,40,100,165]{run(0,true,true,|data,c|{
+    use crate::{receive_service::Event,service::Left};
+    ipc::reset();let mut service=Service::new(data).unwrap();
+    let id=ipc::words(2,asked);assert!(!service.step(),"channel {asked} ends the service");error(id,wlanhw::Error::NoDevice);
+    assert_eq!(service.take_event(),Some(Event::Left{channel:6,asked:asked as u8,linked:false}));
+    assert_eq!(c.borrow().published,0,"nothing sent");
+    let stopped=service.stop();
+    assert!(matches!(stopped.failure,Some(Fatal::Left(Left{channel:6,asked:a,linked:false})) if usize::from(a)==asked));
+    assert!(stopped.owner.snapshot().is_some(),"the data mode shut down");clean();
+});}}
+
+// 213-DRV-0133: the Ryzen of 2026-12-02 as a model. Joined on its channel, the access point goes silent (its restart);
+// the station's rejoin there sets the network's filter again and sends unanswered; its scan then tunes channel 1 first.
+// The data mode ends at that tune, so the restarted driver hears every channel; the scan's own sends never reach channel 6.
+#[test]
+fn service_a_scan_after_a_lost_network_ends_the_data_mode(){run(0,true,true,|data,c|{
+    use crate::{receive_service::Event,service::Left};
+    ipc::reset();let mut service=Service::new(data).unwrap();
+    let id=ipc::buffer(3,&filter(false));assert!(service.step());assert_eq!(words(id),[0,0]);
+    c.borrow_mut().buffers=vec![crate::captures::frame(&to_station(1,&[0x11,4,0,0,21,0xc0]),0,0)];assert!(service.step());
+    assert!(matches!(service.take_event(),Some(Event::Linked{channel:6,aid:Some(21),..})));
+    for _ in 0..3{c.borrow_mut().incoming.push(bss_beacon());ipc::advance(100);assert!(service.step());let _=service.take_event();}
+    // Silent: the station's rejoin, with the network's filter again (the link told NO_LINK) and its authentication.
+    ipc::advance(3000);assert!(service.step());let _=service.take_event();
+    let id=ipc::buffer(3,&filter(false));assert!(service.step());assert_eq!(words(id),[0,0]);
+    let sent=ipc::buffer(4,&body(&frame(),12,3));assert!(service.step());assert!(service.step());assert_eq!(words(sent)[0]&255,0);
+    let published=c.borrow().published;
+    // The scan: channel 1, then its filter and probe request, which the stopped service never takes.
+    let tune=ipc::words(2,1);let scan=ipc::buffer(3,&filter(true));
+    assert!(!service.step(),"the tune ends the service");error(tune,wlanhw::Error::NoDevice);
+    let mut events=vec![];while let Some(e)=service.take_event(){events.push(e)}
+    assert!(events.contains(&Event::Left{channel:6,asked:1,linked:false}),"{events:?}");
+    let stopped=service.stop();assert!(matches!(stopped.failure,Some(Fatal::Left(Left{channel:6,asked:1,linked:false}))));
+    assert_eq!(c.borrow().published,published,"nothing sent after the tune");assert!(ipc::response(scan).is_none());
+});}
+
+// 213-DRV-0133: `wifi leave` then `wifi scan`: the station left with the link still told to the firmware; the tune ends it.
+#[test]
+fn service_a_tune_elsewhere_with_the_link_still_told_ends_the_data_mode(){run(0,true,true,|data,c|{
+    use crate::{receive_service::Event,service::Left};
+    ipc::reset();let mut service=Service::new(data).unwrap();
+    let id=ipc::buffer(3,&filter(false));assert!(service.step());assert_eq!(words(id),[0,0]);
+    c.borrow_mut().buffers=vec![crate::captures::frame(&to_station(1,&[0x11,4,0,0,7,0xc0]),0,0)];assert!(service.step());
+    assert!(matches!(service.take_event(),Some(Event::Linked{aid:Some(7),..})));
+    let tune=ipc::words(2,40);assert!(!service.step());error(tune,wlanhw::Error::NoDevice);
+    assert_eq!(service.take_event(),Some(Event::Left{channel:6,asked:40,linked:true}));
+    let stopped=service.stop();assert!(matches!(stopped.failure,Some(Fatal::Left(Left{channel:6,asked:40,linked:true}))));
+    assert!(stopped.owner.snapshot().is_some());clean();
 });}
 
 #[test]

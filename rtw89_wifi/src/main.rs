@@ -287,6 +287,9 @@ fn served(event: receive_service::Event) {
         receive_service::Event::Stalled { channel, quiet_ms, frames, sent, acked } =>
             mind::println!("[RTW89] RECEIVE STALLED ON CHANNEL {}: NO FRAME FOR {} MS ({} BEFORE; {} SENT, {} ACKNOWLEDGED SINCE THE LAST): THE DATA MODE STOPS (801-DRV-0071)",
                 channel, quiet_ms, frames, sent, acked),
+        receive_service::Event::Left { channel, asked, linked } =>
+            mind::println!("[RTW89] THE STATION TUNES TO CHANNEL {}, OFF ADMITTED CHANNEL {}{}: NO-DEVICE, THE DATA MODE ENDS; A FRESH DRIVER LISTENS ON EVERY CHANNEL (213-DRV-0133)",
+                asked, channel, if linked { " (THE FIRMWARE STILL TOLD OF A LINK)" } else { "" }),
         receive_service::Event::Unheard { channel, count, ms, heard_ms } =>
             mind::println!("[RTW89] {} UNICAST SENDS IN A ROW NOT ACKNOWLEDGED ON CHANNEL {} OVER {} MS; THE LAST FRAME HEARD {} MS AGO (801-DRV-0071)",
                 count, channel, ms, heard_ms),
@@ -568,6 +571,13 @@ fn main(_info: &'static BootInfo) {
     let report = startup::run(&mut attempt);
     pieces("DIAGNOSTIC", &report);
     let clean = [&report.stop, &report.power_off, &report.quiesce].iter().all(|step| matches!(step, Some(Ok(()))));
+    // 213-DRV-0133: the station left the admitted channel; no fault, so a clean stop exits whatever RESTART_AFTER_FAILURE says.
+    if let Some((_, Error::Served(stop))) = &report.failure {
+        if let (Some((admitted, asked)), true) = (stop.left(), clean) {
+            mind::println!("[RTW89] THE STATION LEFT CHANNEL {} FOR {}: EXITING, SO THAT INIT STARTS A FRESH DRIVER THAT LISTENS ON EVERY CHANNEL (213-DRV-0133)", admitted, asked);
+            mind::process::exit_with(0)
+        }
+    }
     if RESTART_AFTER_FAILURE && report.failure.is_some() && clean {
         mind::println!("[RTW89] THE DEVICE STOPPED CLEANLY: EXITING, SO THAT INIT STARTS A FRESH DRIVER (DEBUG)");
         mind::process::exit_with(1)
