@@ -216,7 +216,7 @@ struct StorePart { driver: &'static str, number: u8, id: partition::Id, first: u
 #[derive(Clone, Copy)]
 struct VfsPart { driver: &'static str, window: u8, number: u8, id: partition::Id, first: u64, count: u32 }
 
-struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usize>; UNITS], devices: [Option<usize>; UNITS], others: [Option<usize>; UNITS], keepers: [Option<usize>; UNITS], restarts: [[u64; RESTART_BUDGET]; UNITS], quarantined: [bool; UNITS], cool: [(usize, usize); UNITS], starts: [u32; UNITS], stopped: [bool; UNITS], missing: [bool; UNITS], screen_mib: u16, fb: (u64, usize), store: Option<(Option<&'static str>, Option<&'static str>)>, store_part: Option<Option<StorePart>>,
+struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usize>; UNITS], devices: [Option<usize>; UNITS], others: [Option<usize>; UNITS], keepers: [Option<usize>; UNITS], restarts: [[u64; RESTART_BUDGET]; UNITS], quarantined: [bool; UNITS], cool: [(usize, usize); UNITS], starts: [u32; UNITS], stopped: [bool; UNITS], missing: [bool; UNITS], screen_mib: u16, fb: (u64, usize, usize, usize), store: Option<(Option<&'static str>, Option<&'static str>)>, store_part: Option<Option<StorePart>>,
               // vfs_server's windows of partitioned disks (307-KRN-0229), and the volume the firmware booted from.
               // vfs_whole: the drivers whose whole disk vfs_server holds, where the store takes no partition.
               vfs_parts: [Option<VfsPart>; VFS_PARTS], vfs_whole: [bool; UNITS], boot_volume: BootVolume,
@@ -1317,14 +1317,23 @@ impl Init {
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, de, 0)?, 0);
                 grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, hdmi, 0)?, 0);
                 grants.add(SLOT_IRQ, minted.mint(PLATFORM_MMIO, phy, 0)?, 0);
-                grants.copy(SLOT_MEM, self.dma(index, H616_SCREEN_BYTES)?, 0);
+                // The boot screen the kernel made for it (100004-KRN-0321): the compositor's frame is what the DE scans, at
+                // that size; with none (the kernel could not make it), a region of its own and no screen.
+                let screen = self.fb.0 != 0;
+                let region = match self.dma[index] {
+                    Some(slot) => slot,
+                    None => { let slot = if screen { platform::cap(PLATFORM_SCREEN_DMA, 0, 0)? } else { platform::cap(PLATFORM_DMA, H616_SCREEN_BYTES, 0)? }; self.dma[index] = Some(slot); slot }
+                };
+                grants.copy(SLOT_MEM, region, 0);
                 grants.add(SLOT_TCON_TOP, minted.mint(PLATFORM_MMIO, top, 0)?, 0);
                 grants.add(SLOT_TCON_TV, minted.mint(PLATFORM_MMIO, tv, 0)?, 0);
-                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("allwinner,sun50i-h616-dw-hdmi clock={}{}", khz, if self.link_word("display-test") { " pattern" } else { "" }));
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("allwinner,sun50i-h616-dw-hdmi clock={}", khz));
+                if screen { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" screen={}x{}", self.fb.2, self.fb.3)); }
+                if self.link_word("display-test") { let _ = core::fmt::Write::write_str(&mut args, " pattern"); }
             }
             "sunxi_display" => {
                 let (Some(mixer), Some(tcon)) = (self.nodes.de2_mixer, self.nodes.tcon_tv) else { return Err(Error::NotFound) };
-                let (fb, frame) = self.fb;
+                let (fb, frame, _, _) = self.fb;
                 if fb == 0 || frame == 0 { return Err(Error::NotFound); }
                 let registers = minted.mint(PLATFORM_MMIO, mixer, 0)?;
                 grants.add(SLOT_DEV0, minted.window(registers, mind::nodes::DE2_MIXER_WINDOW)?, 0);
@@ -3040,7 +3049,7 @@ fn main(info: &'static BootInfo) { wire::with_timeout(CALL_LIMIT_MS, || boot(inf
 
 fn boot(info: &'static BootInfo) {
     let screen_mib = (info.stride * info.height * 4).div_ceil(1 << 20) as u16;
-    let mut init = Init { plans: [None; UNITS], pids: [0; UNITS], dma: [None; UNITS], devices: [None; UNITS], others: [None; UNITS], keepers: [None; UNITS], restarts: [[0; RESTART_BUDGET]; UNITS], quarantined: [false; UNITS], cool: [(0, 0); UNITS], starts: [0; UNITS], stopped: [false; UNITS], missing: [false; UNITS], screen_mib, fb: (info.fb_ptr as u64, info.stride * info.height * 4), store: None, store_part: None,
+    let mut init = Init { plans: [None; UNITS], pids: [0; UNITS], dma: [None; UNITS], devices: [None; UNITS], others: [None; UNITS], keepers: [None; UNITS], restarts: [[0; RESTART_BUDGET]; UNITS], quarantined: [false; UNITS], cool: [(0, 0); UNITS], starts: [0; UNITS], stopped: [false; UNITS], missing: [false; UNITS], screen_mib, fb: (info.fb_ptr as u64, info.stride * info.height * 4, info.width, info.height), store: None, store_part: None,
                          vfs_parts: [None; VFS_PARTS], vfs_whole: [false; UNITS], boot_volume: info.boot_volume,
                          link: (info.link_present != 0).then_some(info.link_words),
                          boot: idl_init::Boot { slot: info.boot_slot.slot as u8, trial: info.boot_slot.trial != 0, ..Default::default() },
