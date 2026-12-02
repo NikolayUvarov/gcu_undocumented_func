@@ -27,30 +27,32 @@ events are polled the same way.
 - `usb_host/src/revive.rs` (no kernel, host-tested): what a failed endpoint needs by its completion code (xHCI 1.2,
   4.6.8): after a transaction error its toggle is kept (Reset Endpoint with TSP, as Linux's soft retry); after a stall
   the toggle starts again and the device's halt is cleared (CLEAR_FEATURE ENDPOINT_HALT); otherwise the host's side
-  alone. The Reset Endpoint command's control word.
+  alone. The Reset Endpoint command's control word. `said()`: an endpoint that fails each time it is polled again is
+  logged the first three times, then at the 4th, 8th, 16th and on, so it cannot fill the log.
 - `xhci.rs`: the polled endpoint keeps the code it failed with; `revive()`: Reset Endpoint, its dequeue past the
   transfers it left, ARMED transfers queued again, the failure cleared.
 - `main.rs`: `release()` and `release_all()` revive each failed polled endpoint of the interface for its next owner
   (the device's halt cleared after a stall), with one line:
-  `[USB] XHCI n: SLOT s ENDPOINT d: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION c (ITS TOGGLE KEPT) (213-DRV-0131)`.
+  `[USB] XHCI n: SLOT s ENDPOINT d: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION c (ITS TOGGLE KEPT), r TIMES SO FAR (213-DRV-0131)`;
+  it and `INTERRUPT TRANSFER FAILED` follow `said()`.
   `usb_serial` releases a lost converter and claims it again a second later, `usb_hid` likewise, so they read again.
 - A device that is really gone fails again, and its port's change removes it, as before.
 
 ## Acceptance criteria
 
-- Host cases (`tests/usb_revive_host.rs`): each code's revival and the command's word.
+- Host cases (`tests/usb_revive_host.rs`): each code's revival, the command's word and which failures are logged.
 - On the Ryzen: after a transaction error on the converter's endpoint (a plug on the same hub), the revival line, then
   the converter's line once and the link connected again, with no second-by-second loop.
 
 ## Progress
 
 **2026-12-02, on the branch:**
-- The revival, as planned, for xHCI. `tests/usb_revive_host.rs`: 4 cases pass; `usb_host` builds for x86_64 without
+- The revival, as planned, for xHCI. `tests/usb_revive_host.rs`: 5 cases pass; `usb_host` builds for x86_64 without
   warnings.
 - **Not shown:** the Ryzen. The xHCI commands themselves have no host model (EHCI and OHCI have); only the machine shows
   the endpoint polled again. A plug on the converter's hub made the error once; it may not come again at will.
 - **Not done here:** EHCI and OHCI keep their failed endpoints the same way (`ehci.rs`, `ohci.rs`); `usb_serial`'s
-  two lines a second while a converter keeps failing (LNK's file) could be said once.
+  two lines a second while a converter cannot be claimed (LNK's file) could be said once.
 
 ## Related
 
