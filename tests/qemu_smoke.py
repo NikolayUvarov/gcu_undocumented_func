@@ -52,7 +52,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1335,6 +1335,10 @@ def normal_suite(vm):
             assert re.search(r"\[INIT\] PLATFORM NODES: \d+; CONSOLE \d+, RTC \d+, PL061 \d+", log), log[-1500:]
     else:
         assert re.search(r"\[INIT\] PLATFORM POWER POLICY FOR WLAN: ABSENT \([1-9]\d* AML TABLES READ WHOLE, NONE NAMES WRDS, RWRD, RWSI, RWGS OR RTAG\)", log), log[-1500:]
+    if vm.arch == "aarch64":
+        # 100004-KRN-0316: audio_gw is on the aarch64 image for the H5's codec alone, which QEMU's virt has not.
+        assert "audio_gw" not in services, services
+        require(log, "[INIT] audio_gw NOT STARTED: NO DEVICE")
     if vm.arch != "aarch64":
         # 550-KRN-0061, 213-KRN-0114: QEMU has no Broadcom or Realtek card, so init starts none of their drivers.
         for name in ("bcm_wifi", "rtl8168", "rtw89_wifi", "display"):
@@ -1343,8 +1347,9 @@ def normal_suite(vm):
     # 100004-KRN-0299: neither machine has an Allwinner SD/MMC controller, so sunxi_mmc is not started.
     assert "sunxi_mmc" not in services, services
     require(log, "[INIT] sunxi_mmc NOT STARTED: NO DEVICE")
-    # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC.
-    for name in ("bcm_fmac", "sun8i_emac"):
+    # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
+    # 100004-KRN-0315: nor a board's display engine or the H5's CIR.
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
@@ -4762,6 +4767,13 @@ def guest_seconds(vm):
     return int(hours) * 3600 + int(minutes) * 60 + int(seconds)
 
 
+def mount_cost(logs, ready):
+    """310-STO-0056: the sectors, calls and milliseconds of the store's mount logged last before the line `ready`."""
+    costs = list(re.finditer(r"\[BLOCKSTORE\] THE MOUNT READ (\d+) SECTORS IN (\d+) CALLS TO THE DRIVER: (\d+) MS", logs[:logs.rindex(ready)]))
+    assert costs, logs[-3000:]
+    return tuple(int(n) for n in costs[-1].groups())
+
+
 def store_suite(vm):
     """Main tasks 300-302 (storage track): the block store through the `blocks` tool and the shell's client (badge
     get, put and publish). An object of 4 MiB + 1 byte (the pattern of tests/dag_host.rs) gets the root an independent
@@ -4781,6 +4793,9 @@ def store_suite(vm):
     ready = "[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS=1/16384 CORRUPT=0 DAMAGED=0"
     logs = vm.service_logs("blockstore", ready)
     require(logs, ready)
+    # 310-STO-0056: the mount's cost logged; the blank check and the pass ask the driver once per 128 sectors each.
+    mounted = mount_cost(logs, ready)
+    assert mounted[:2] == (16384 + 16383, 256), mounted
     # 351-STO-0043: on the RAM disk nothing is kept for later, so nothing is set aside for the updater.
     assert "KEPT FOR THE UPDATER" not in logs, logs
     # 251-STO-0013: the index sized from the medium, its capacity what stat gives.
@@ -4837,6 +4852,11 @@ def store_suite(vm):
     again = f"[BLOCKSTORE] READY BLOCKS={stat[1]} NAMES=1 SECTORS={stat[2]}/16384 CORRUPT=0 DAMAGED=0"
     remounted = vm.service_logs("blockstore", again)
     require(remounted, again)
+    # 310-STO-0056: the superblock's read and the full medium's pass, once per 128 sectors (129 calls; reading again
+    # what a window ran past, once per 99, would make about 166), then the few nodes that size the versions `obj` keeps.
+    cost = mount_cost(remounted, again)
+    assert 129 < cost[1] <= 129 + 4 and cost[0] < 128 + 16383 + 2 * 128, cost
+    print(f"TIME: the mount of the full medium of 16384 sectors: {cost[2]} ms, {cost[1]} calls to the driver", flush=True)
     # The key is found in the superblock: none is made again, and every record opens under it.
     assert "VOLUME KEY MADE" not in remounted, remounted
     # 303-STO-0001: right after a mount every block's lease runs (60 s): no block goes; the earlier versions' name
@@ -10700,6 +10720,11 @@ def previous_suite(args):
             log = vm.service_logs("updater", "SLOT B CONFIRMED ON THE DISK")
             require_all(log, "[UPDATER] SLOT B ON TRIAL, VERSION 6", "[UPDATER] SLOT B CONFIRMED ON THE DISK")
             assert "PANIC" not in vm.log, vm.log[-2000:]
+            # 310-STO-0056: what release 6's mount of the store holding release 5 cost, read once, never waited for.
+            store = vm.service_logs("blockstore")
+            cost = re.search(r"THE MOUNT READ (\d+) SECTORS IN (\d+) CALLS TO THE DRIVER: (\d+) MS", store)
+            print(f"TIME: release 6's mount of the store holding release 5: {cost[3]} ms, {cost[1]} sectors in {cost[2]} calls to the driver"
+                  if cost else "TIME: release 6's mount of the store holding release 5 had not ended when the check read its log", flush=True)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-previous-{args.cpus}cpu.log").write_text(vm.log)
@@ -16447,6 +16472,8 @@ def nts_check(args, disk, cpu, certificates):
             # Resolved at the grant, or (a boot service's grant made before DHCP) once the network came up (111-NET-0074).
             policy_log = vm.command("dmesg -s netpolicy", raw=True)
             require(policy_log, "[NETPOLICY] timed: mind.test IS 10.0.2.2")
+            # The lines' term holds whether a name resolved at the grant or waited for the network (100004-NET-0105).
+            assert re.search(r"\[NETPOLICY\] GRANT \d+ TO timed: [^\n]*, 4294967295 S, \d+ BYTES", policy_log), policy_log[-3000:]
             if "WAITS FOR THE NETWORK" in policy_log:
                 require(policy_log, "RULES ADDED, ITS HOST NAMES RESOLVED ONCE THE NETWORK CAME UP")
             shown = re.search(r"DATE: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", vm.command("date"))[1]
@@ -18671,7 +18698,7 @@ def wm_suite(vm):
         # on a field of the date page sets the clock at once.
         kept = re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", "".join(seen))[-1]
         rows = ["Picture", "Image file", "Pattern", "Speed", "Contrast", "Complexity", "Brightness", "Time", "Seconds", "Time size", "Date", "CPU load",
-                "Free memory", "Battery", "Network", "Text size", "Place", "Face"]
+                "Free memory", "Battery", "Network", "Text size", "Place", "Face", "Frames"]
         keys("alt-s", text="MODE=SETTINGS")
         keys("ret", text="SETTINGS=Background:Picture")
         changed = 0
@@ -18985,7 +19012,7 @@ def wm_suite(vm):
     keys("right", text="[WM] SETTINGS background = image data/background.bmp")
     keys("right", text="[WM] SETTINGS background = combined data/background.bmp")  # the image under the pattern (000-APP-0100)
     keys("right", text="[WM] SETTINGS background = none")
-    require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; scale = auto; pointer = auto; pointer-colour = white; SAVED")
+    require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; frame-ms = auto; scale = auto; pointer = auto; pointer-colour = white; SAVED")
     keys("esc")
     time.sleep(.5)
     screen = screen_text(vm)
@@ -19421,6 +19448,25 @@ def windows_suite(vm):
           "saved places, one manager at a time, plain clients refused, close all ends the programs", flush=True)
 
 
+def screen_mode_check(args):
+    """100004-KRN-0324: the mode data/displays.txt asks for (`mode first 1024x768`) is the screen's where OVMF lists it,
+    the shell's `second` line beside it left alone; one OVMF does not list leaves the loader's own choice."""
+    for asked, expect in [(b"1024x768", "1024X768"), (b"1234x567", None)]:
+        with tempfile.TemporaryDirectory(prefix="smoke-screen-mode-", dir=ROOT / IMAGE) as temp:
+            image, _, _ = raw_fat_image(Path(temp), extra={"data/displays.txt": b"second keep\nmode first " + asked + b"\n"})
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-vga", "std"])
+            try:
+                screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+                assert screen, vm.log[-2000:]
+                if expect: assert screen[1] == expect, (asked, screen[1])
+                else: assert screen[1] != "1234X567", screen[1]
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+            finally:
+                vm.close()
+    print("PASS: screen mode (100004-KRN-0324): `mode first 1024x768` in data/displays.txt gave a 1024x768 screen on VGA std, "
+          "and a mode OVMF does not list left the loader's own choice", flush=True)
+
+
 def display_suite(args, disk):
     # Colours are right on every QEMU display adapter: the compositor converts to the framebuffer's pixel format.
     for name, display in [("std", ["-vga", "std"]), ("virtio", ["-vga", "virtio"]), ("ramfb", ["-vga", "none", "-device", "ramfb"])]:
@@ -19447,6 +19493,8 @@ def display_suite(args, disk):
         finally:
             vm.close()
     print("PASS: cyan and red reach the screen unchanged on VGA std, virtio-vga and ramfb; the compositor logs the screen and the one in front, the shell its first frame", flush=True)
+    if args.arch == "x86_64":
+        screen_mode_check(args)
     if args.arch == "x86_64":
         no_serial_check(args, disk)
     autorun_check(args, disk)

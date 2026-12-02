@@ -10,14 +10,17 @@
 // A display driver may offer a second screen (display.wit 1.3, 213-KRN-0272): the first is mirrored into it, scaled to
 // fit and centred, or stretched over it as the shell chooses (1.4, 213-KRN-0273), with the same marks; and a third
 // through its second client, each at its own size (1.5, 213-KRN-0285).
-use mind::abi::{pixel_to_device, BootInfo, ERR_TIMEOUT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, SLOT_MEM};
+// A driver that scans the first screen from buffers it flips at vertical blank takes its frames instead of the framebuffer
+// (1.6, 100004-KRN-0323, the H5's sunxi_display): each drawn into a buffer it neither scans nor holds (flip.rs).
+use mind::abi::{pixel_to_device, BootInfo, CAP_KIND_DMA, ERR_TIMEOUT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, SLOT_MEM};
 use mind::dev::{compositor_pull, compositor_pull_frame, compositor_release, Frame};
-use mind::display::{placed, remote_center, remote_of, remote_pixel, sampled, screen_name, screen_of, shown, taps_of, Remote, DRIVER_SCREENS};
+use mind::display::{placed, remote_center, remote_of, remote_pixel, sampled, screen_name, screen_of, shown, taps_of, Remote, BADGE_FLIP, DRIVER_SCREENS, SLOT_FLIP};
 use mind::idl::display::{self, Error, Fit, Mirror, Mode, PixelFormat, RemoteState, Request};
 use mind::idl::wire;
 use mind::ipc::Endpoint;
 use mind::mem::{Mapping, Pages};
 
+mod flip;
 mod second;
 use second::{Budget, Shape};
 
@@ -258,6 +261,7 @@ fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire
         Request::Capture => Some(Lit::Capture), Request::Camera => Some(Lit::Camera), Request::Mode => None,
         Request::Remote { state } => remote_of(badge).map(|mark| Lit::Remote(mark, state)),
         Request::OfferScreen { .. } | Request::ScreenGone | Request::MirrorFit { .. } | Request::Mirror => None, // second_screen's and mirror's
+        Request::OfferBuffers { .. } | Request::NextFrame { .. } => None, // flip_request's
     };
     let _ = match request {
         Request::Camera => display::reply_camera(call),
@@ -276,11 +280,119 @@ fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire
             display::reply_capture(call, copy)
         }
         Request::OfferScreen { .. } | Request::ScreenGone | Request::MirrorFit { .. } | Request::Mirror => Ok(()),
+        Request::OfferBuffers { .. } | Request::NextFrame { .. } => Ok(()),
     };
     lit
 }
 
 const SOURCE_SLOT: usize = 9; // the kernel puts the active screen capability here
+
+// The flip a driver asked for (1.6): what each buffer holds, its damage table, the driver's PID and its waiting call.
+struct Flip { book: flip::Book, damage: Pages, pid: u64, waiting: Option<wire::Call> }
+impl Flip {
+    fn table<'a>(&self) -> &'a mut [[u32; 2]] {
+        unsafe { core::slice::from_raw_parts_mut(self.damage.address() as *mut [u32; 2], self.book.count * self.book.height) }
+    }
+}
+// The marks lit now: the capture dot, the camera, the remote marks with their states.
+#[derive(Clone, Copy)]
+struct Lits { dot: bool, camera: bool, remotes: [Option<RemoteState>; 2] }
+impl Lits {
+    fn draw(&self, info: &BootInfo, target: *mut u32, shadow: *const u32, valid: bool) {
+        if self.dot { mark(info, target, shadow, valid, true, dot(info.width, info.height)); }
+        if self.camera { mark(info, target, shadow, valid, true, camera(info.width, info.height)); }
+        for (slot, which) in [Remote::Link, Remote::Effector].into_iter().enumerate() {
+            if let Some(state) = self.remotes[slot] { mark(info, target, shadow, valid, true, remote(which, state, info.width, info.height)); }
+        }
+    }
+}
+// The corner every mark lies in, as columns and rows (x0, y0, x1, y1): put back in each buffer while marks come and go.
+fn corner(info: &BootInfo) -> (u32, usize, u32, usize) {
+    let (w, h) = (info.width, info.height);
+    let shapes = dot(w, h).chain(camera(w, h)).chain(remote(Remote::Link, RemoteState::Changing, w, h)).chain(remote(Remote::Effector, RemoteState::Changing, w, h));
+    shapes.fold((u32::MAX, usize::MAX, 0, 0), |(x0, y0, x1, y1), (x, y, _)| (x0.min(x as u32), y0.min(y), x1.max(x as u32), y1.max(y)))
+}
+// Buffer `b`: 0 the framebuffer, the others one after the other in the region.
+fn buffer(info: &BootInfo, gop: *mut u32, region: *mut u32, b: usize) -> *mut u32 {
+    if b == 0 { gop } else { unsafe { region.add((b - 1) * info.stride * info.height) } }
+}
+// The waiting next-frame answered when a frame came since the one the DE scans: the buffer after it drawn with its own
+// damage from the shadow, the lit marks over it, and handed over.
+fn present(info: &BootInfo, f: &mut Flip, gop: *mut u32, region: *mut u32, shadow: *const u32, valid: bool, lits: Lits) {
+    let Some(b) = f.book.next().filter(|_| f.book.pending() && f.waiting.is_some()) else { return };
+    let (target, table) = (buffer(info, gop, region, b), f.table());
+    for (y, &[first, last]) in f.book.damage_of(table, b).iter().enumerate() {
+        if first > last { continue; }
+        let row = y * info.stride;
+        for i in row + first as usize..row + last as usize + 1 {
+            let pixel = unsafe { core::ptr::read(shadow.add(i)) };
+            let device = if info.pixel_format == PIXEL_BGR { pixel } else { pixel_to_device(pixel, info.pixel_format, info.pixel_masks) };
+            unsafe { core::ptr::write_volatile(target.add(i), device); }
+        }
+    }
+    lits.draw(info, target, shadow, valid);
+    f.book.drawn(table, b);
+    if let Some(call) = f.waiting.take() { let _ = display::reply_next_frame(call, Ok(b as u8)); }
+}
+// The flip ended (screen-gone, the driver's end, a new offer): the framebuffer brought up to date and drawn alone again.
+fn unflip(info: &BootInfo, flip: &mut Option<Flip>, gop: *mut u32, shadow: *const u32, valid: bool, lits: Lits, why: &str, lines: &mut Budget) {
+    let Some(f) = flip.take() else { return };
+    let table = f.table();
+    for (y, &[first, last]) in f.book.damage_of(table, 0).iter().enumerate() {
+        if first > last { continue; }
+        let row = y * info.stride;
+        for i in row + first as usize..row + last as usize + 1 {
+            let pixel = unsafe { core::ptr::read(shadow.add(i)) };
+            let device = if info.pixel_format == PIXEL_BGR { pixel } else { pixel_to_device(pixel, info.pixel_format, info.pixel_masks) };
+            unsafe { core::ptr::write_volatile(gop.add(i), device); }
+        }
+    }
+    lits.draw(info, gop, shadow, valid);
+    tell(lines, format_args!("[COMPOSITOR] FLIP BY PID {} ENDED: {}; THE FRAMEBUFFER ALONE AGAIN", f.pid, why));
+}
+// A flipping driver's call (1.6): its badge from init alone (MC-3.11); an offer checked against the region held here.
+#[allow(clippy::too_many_arguments)]
+fn flip_request(info: &BootInfo, request: Request, mut call: wire::Call, badge: u16, sender: u64, flip: &mut Option<Flip>, region: Option<&Mapping>,
+                gop: *mut u32, shadow: *const u32, valid: bool, lits: Lits, lines: &mut Budget) {
+    if badge != BADGE_FLIP {
+        tell(lines, format_args!("[COMPOSITOR] FLIP REFUSED: PID {} (BADGE {}) IS NO FLIPPING DRIVER (MC-3.11)", sender, badge));
+        let _ = match request { Request::NextFrame { .. } => display::reply_next_frame(call, Err(Error::Denied)), _ => display::reply_offer_buffers(call, Err(Error::Denied)) };
+        return;
+    }
+    match request {
+        Request::OfferBuffers { count, width, height, pitch } => {
+            unflip(info, flip, gop, shadow, valid, lits, "OFFERED AGAIN", lines);
+            let answer = match region {
+                None => Err(Error::NoScreen),
+                Some(r) if !flip::fits(count, width, height, pitch, (info.width, info.height, info.stride), r.len()) => Err(Error::BadScreen),
+                Some(_) => match Pages::new((count as usize + 1) * info.height * 8) {
+                    None => Err(Error::NoMemory),
+                    Some(mut damage) => {
+                        let table = unsafe { core::slice::from_raw_parts_mut(damage.as_mut_slice().as_mut_ptr() as *mut [u32; 2], (count as usize + 1) * info.height) };
+                        let book = flip::Book::new(count as usize + 1, info.width, info.height, table);
+                        *flip = Some(Flip { book, damage, pid: sender, waiting: None });
+                        Ok(())
+                    }
+                },
+            };
+            match answer {
+                Ok(()) => tell(lines, format_args!("[COMPOSITOR] FLIP BY PID {}: THE FRAMEBUFFER AND {} BUFFERS OF {}X{}, PITCH {}", sender, count, width, height, pitch)),
+                Err(e) => tell(lines, format_args!("[COMPOSITOR] FLIP BY PID {} REFUSED: {} BUFFERS OF {}X{}, PITCH {}: {:?}", sender, count, width, height, pitch, e)),
+            }
+            let _ = display::reply_offer_buffers(call, answer);
+        }
+        Request::NextFrame { shown } => {
+            let Some(f) = flip.as_mut().filter(|f| f.pid == sender) else { let _ = display::reply_next_frame(call, Err(Error::NoScreen)); return };
+            if !f.book.shown(shown as usize) { let _ = display::reply_next_frame(call, Err(Error::BadScreen)); return; }
+            if let Some(old) = f.waiting.take() { let _ = display::reply_next_frame(old, Err(Error::Denied)); }
+            if call.defer().is_err() { let _ = display::reply_next_frame(call, Err(Error::NoMemory)); return; }
+            f.waiting = Some(call);
+            let target = region.map_or(core::ptr::null_mut(), |r| r.as_ptr::<u32>());
+            present(info, f, gop, target, shadow, valid, lits);
+        }
+        _ => {}
+    }
+}
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
@@ -304,6 +416,10 @@ fn main(info: &'static BootInfo) {
     let mut screens: [Option<Second>; DRIVER_SCREENS] = [None, None]; // the second and third screens a driver lent (213-KRN-0272, 0285)
     let mut second_lines = Budget::new();
     let mut fit = Fit::Keep; // how the first screen is shown on the second (213-KRN-0273), until the shell chooses
+    // The region init lends for a flipping driver's buffers (1.6, 100004-KRN-0323), and the flip once it offers them.
+    let region = if mind::dev::cap_info(SLOT_FLIP).0 == CAP_KIND_DMA { Mapping::new(SLOT_FLIP).ok() } else { None };
+    let mut flip: Option<Flip> = None;
+    let (marks_box, mut marks_were, mut flip_lines) = (corner(info), false, Budget::new());
     let format = match info.pixel_format { PIXEL_BGR => "BGR", PIXEL_RGB => "RGB", PIXEL_BITMASK => "BIT MASKS", _ => "UNKNOWN" };
     say(&mut watch.lines, format_args!("[COMPOSITOR] SCREEN {}X{}, STRIDE {}, FORMAT {}", info.width, info.height, info.stride, format));
     loop {
@@ -350,7 +466,9 @@ fn main(info: &'static BootInfo) {
             }
             let held_ms = if held { (mind::time::monotonic_ns() - start) / 1_000_000 } else { 0 };
             if core::mem::take(&mut held) { let _ = compositor_release(SOURCE_SLOT); }
-            for y in 0..info.height {
+            // Flipping: what changed goes to every buffer's damage, drawn when the driver asks for a frame (1.6).
+            if let Some(f) = flip.as_mut() { let table = f.table(); f.book.add(table, |y| unsafe { core::ptr::read(spans.add(y)) }); }
+            else { for y in 0..info.height {
                 let ([first, last], row) = (unsafe { core::ptr::read(spans.add(y)) }, y * info.stride);
                 for i in row + first as usize..row + last as usize + 1 {
                     let pixel = unsafe { core::ptr::read(shadow.add(i)) };
@@ -358,7 +476,7 @@ fn main(info: &'static BootInfo) {
                     unsafe { core::ptr::write_volatile(gop.add(i), device); }
                     written += 1;
                 }
-            }
+            } }
             for screen2 in screens.iter().flatten() { if valid { screen2.update(info, shadow, spans); } else { screen2.redraw(info, shadow, true); } }
             valid = true;
             let (now, took) = (mind::time::uptime_ms(), (mind::time::monotonic_ns() - start) / 1_000_000);
@@ -381,29 +499,44 @@ fn main(info: &'static BootInfo) {
             watch.second = now; watch.frames = 0; watch.longest = 0; watch.held = 0; watch.written = 0;
         }
         // The capture dot: drawn over every frame while captures come, then the screen under it put back once.
+        let marks_on = captured.is_some() || filmed.is_some() || remotes.iter().any(Option::is_some);
         if let Some(at) = captured {
             let capturing = mind::time::uptime_ms() - at < DOT_MS;
-            mark(info, gop, shadow, valid, capturing, dot(info.width, info.height));
+            if flip.is_none() { mark(info, gop, shadow, valid, capturing, dot(info.width, info.height)); }
             for s2 in screens.iter().flatten() { s2.mark(info, shadow, valid, capturing, dot(s2.shape.size.0, s2.shape.size.1)); }
             if !capturing { captured = None; }
         }
         if let Some(at) = filmed {
             let streaming = mind::time::uptime_ms() - at < DOT_MS;
-            mark(info, gop, shadow, valid, streaming, camera(info.width, info.height));
+            if flip.is_none() { mark(info, gop, shadow, valid, streaming, camera(info.width, info.height)); }
             for s2 in screens.iter().flatten() { s2.mark(info, shadow, valid, streaming, camera(s2.shape.size.0, s2.shape.size.1)); }
             if !streaming { filmed = None; }
         }
         for (slot, which) in [Remote::Link, Remote::Effector].into_iter().enumerate() {
             if let Some((at, state)) = remotes[slot] {
                 let shown = mind::time::uptime_ms() - at < REMOTE_MS;
-                mark(info, gop, shadow, valid, shown, remote(which, state, info.width, info.height));
+                if flip.is_none() { mark(info, gop, shadow, valid, shown, remote(which, state, info.width, info.height)); }
                 for s2 in screens.iter().flatten() { s2.mark(info, shadow, valid, shown, remote(which, state, s2.shape.size.0, s2.shape.size.1)); }
                 if !shown { remotes[slot] = None; tell(&mut remote_lines, format_args!("[COMPOSITOR] REMOTE MARK {:?}: OFF", which)); }
             }
         }
+        // Flipping (1.6): the marks' corner put back in each buffer while marks come and go; the driver's end gives the
+        // framebuffer back; a waiting driver gets the next frame.
+        let lits = Lits { dot: captured.is_some(), camera: filmed.is_some(), remotes: [remotes[0].map(|(_, s)| s), remotes[1].map(|(_, s)| s)] };
+        if let Some(f) = flip.as_mut() { if marks_on || marks_were { let table = f.table(); f.book.add_box(table, marks_box); } }
+        marks_were = marks_on;
+        if flip.as_ref().is_some_and(|f| !mind::process::alive(f.pid)) { unflip(info, &mut flip, gop, shadow, valid, lits, "THE DRIVER ENDED", &mut flip_lines); }
+        let region_at = region.as_ref().map_or(core::ptr::null_mut(), |r| r.as_ptr::<u32>());
+        if let Some(f) = flip.as_mut() { present(info, f, gop, region_at, shadow, valid, lits); }
         // Wait for the next frame, answering requests meanwhile (without a service endpoint: just wait).
         match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if frame == Frame::Busy { 1 } else { FRAME_MS }) {
             Ok(request) => match display::decode(&request, RECEIVED_CAP) {
+                Ok((decoded @ (Request::OfferBuffers { .. } | Request::NextFrame { .. }), call)) =>
+                    flip_request(info, decoded, call, request.badge, request.sender, &mut flip, region.as_ref(), gop, shadow, valid, lits, &mut flip_lines),
+                Ok((Request::ScreenGone, call)) if request.badge == BADGE_FLIP => {
+                    unflip(info, &mut flip, gop, shadow, valid, lits, "SCREEN GONE", &mut flip_lines);
+                    let _ = display::reply_screen_gone(call, Ok(()));
+                }
                 Ok((decoded @ (Request::OfferScreen { .. } | Request::ScreenGone), call)) =>
                     second_screen(info, decoded, call, request.badge, request.sender, &mut screens, fit, shadow, valid, &mut second_lines),
                 Ok((decoded @ (Request::MirrorFit { .. } | Request::Mirror), call)) =>

@@ -1,0 +1,25 @@
+# 100004-NET-0105 — A rule line that waits for the network keeps its term and volume
+
+**Type:** bug, `netpolicy` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-02: in `main` since round 200, 2ffcee581; the board's hour is MOB's to see) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's report · **Constitution:** MC-4.1, MC-12.3
+
+## Problem
+
+MOB, `ALL/2026-11-30T1226Z-MOB-timed-loses-its-grant-after-an-hour-…`. On the Zero 3, `timed` lost its network grant one hour after the boot, and the clock was never corrected again.
+
+The cause is in `policy_for`. A rule line names a program, an address, a protocol, and optionally a port, a term in seconds and a volume in bytes. The term and volume were read only from lines whose rule was made at once. A line whose address is a host name waits for the network (100004-NET-0104's pending lines), so its term and volume were never read. A grant with no term read gets `SECONDS`, one hour, and `expire()` ends it then. `timed`'s lines all name its servers by name.
+
+## Plan
+
+- **`mind::network::line_limits`** reads a line's term and volume. It is the same for a line whose rule is made now and for one that waits for the network.
+- **`policy_for`** counts a line's limits when its rule was made or when the line joined the pending ones.
+- A grant whose every line has no term stays unlimited, as for lines with addresses.
+
+## Acceptance criteria
+
+- [x] Host test `netpolicy_host`: a line's term and volume are read before its name resolves (6 of 6).
+- [x] QEMU `nts` (x86): `timed`'s grant over its pending `mind.test` lines has no term (`4294967295 S`).
+- [ ] On the Zero 3: `timed` still holds its grant after an hour (MOB's run). Not claimed until seen.
+
+## Related
+
+- 100004-NET-0104: `timed` on a clock that reads none; the lines that wait for the network.
