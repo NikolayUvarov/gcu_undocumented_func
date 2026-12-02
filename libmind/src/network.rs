@@ -114,6 +114,12 @@ pub fn listen_line(line: &str) -> Option<(&str, u16, [(u32, u8); LISTEN_NETWORKS
 /// The ports a browsing grant may use at most.
 pub const BROWSE_PORTS: usize = 4;
 
+/// A rule line's term in seconds and volume in bytes (`<program> <address> <protocol> [<port> [<seconds> [<bytes>]]]`),
+/// read whether its address resolves at the grant or waits for the network (100004-NET-0105).
+pub fn line_limits(words: &[&str]) -> (Option<u32>, Option<u64>) {
+    (words.get(4).and_then(|s| s.parse().ok()), words.get(5).and_then(|b| b.parse().ok()))
+}
+
 /// A browsing grant's line of the network policy (000-NET-0049): `browse <program> public tcp <port>[,<port>...]
 /// [<seconds> [<bytes>]]`, at most BROWSE_PORTS ports, none 0. Its program, ports, term and volume, or None.
 pub fn browse_line(line: &str) -> Option<(&str, [u16; BROWSE_PORTS], usize, Option<u32>, Option<u64>)> {
