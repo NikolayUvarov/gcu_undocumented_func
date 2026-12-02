@@ -1,0 +1,21 @@
+# 000-NET-0106 — `httpd`'s TLS host test reads every day's log, so a run across midnight UTC passes — done
+
+**Type:** test · **Owner:** `NET` · **Priority:** P3 · **Status:** done (2026-12-02) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.2
+
+## Problem
+
+STO's report, `NET/2026-12-01T0209Z-STO-httpds-tls-test-fails-across-midnight-utc.md`. `tools/httpd/tests/tls.rs`'s `tls_1_2_and_plain_http_refused` failed once, in a host-tests group that ran over midnight UTC:
+- `httpd` wrote the two failed handshakes to `logs/httpd-2026-11-30.log`;
+- after its 300 ms sleep, the test computed the day afresh, 2026-12-01, and read a file that did not exist.
+
+## Plan
+
+The test reads every `logs/httpd-*.log` file there is, so the two lines are counted whichever day they fell on.
+
+## Acceptance criteria
+
+- [x] `cargo test --release --test tls` in `tools/httpd`: 4 of 4 passed.
+
+## Resolution
+
+Done in `tools/httpd/tests/tls.rs`, on `claude/100004-NET-0105-a-waiting-lines-term`. The run across midnight itself was not reproduced: the clock is not the test's to move.

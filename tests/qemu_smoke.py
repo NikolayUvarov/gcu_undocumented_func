@@ -16467,6 +16467,8 @@ def nts_check(args, disk, cpu, certificates):
             # Resolved at the grant, or (a boot service's grant made before DHCP) once the network came up (111-NET-0074).
             policy_log = vm.command("dmesg -s netpolicy", raw=True)
             require(policy_log, "[NETPOLICY] timed: mind.test IS 10.0.2.2")
+            # The lines' term holds whether a name resolved at the grant or waited for the network (100004-NET-0105).
+            assert re.search(r"\[NETPOLICY\] GRANT \d+ TO timed: [^\n]*, 4294967295 S, \d+ BYTES", policy_log), policy_log[-3000:]
             if "WAITS FOR THE NETWORK" in policy_log:
                 require(policy_log, "RULES ADDED, ITS HOST NAMES RESOLVED ONCE THE NETWORK CAME UP")
             shown = re.search(r"DATE: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", vm.command("date"))[1]
