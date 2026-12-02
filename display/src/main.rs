@@ -13,6 +13,7 @@ extern crate alloc;
 #[allow(dead_code)] mod batches;
 #[allow(dead_code)] mod dcn;
 #[allow(dead_code)] mod ddc;
+#[allow(dead_code)] mod dp;
 #[allow(dead_code)] mod edid;
 #[allow(dead_code)] mod hpd;
 #[allow(dead_code)] mod light;

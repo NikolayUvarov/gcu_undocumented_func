@@ -585,3 +585,21 @@ Sources added (Linux v7.0, first 16 hex digits of SHA-256): `display/dc/dcn21/dc
 `link_dp_capability.c` 8a32444b27309621, `display/dc/bios/bios_parser2.c` 4e6695e9300df2cb,
 `display/dc/clk_mgr/dcn21/rn_clk_mgr.c` 7fc52a3c89b770c8 (`rn_clk_mgr_vbios_smu.c` fe95011e0942d513, above). The DPCD's addresses and bits are the VESA
 DisplayPort standard's, as Linux's `drm_dp.h` names them.
+
+**What the Ryzen's tables write in DP mode** (213-DRV-0127, `tests/display_dp_host.rs` with `MIND_AMD_VBIOS`, on LEG9
+against a register model; PHY E's statuses answered as the first-light case answers PHY A's; nothing ran on the machine):
+- *Table 12 with `ATOM_DP_DTO`* for OTG 2 at 268.5 MHz: 52 steps, 3 writes: `OTG2_PIXEL_RATE_CNTL` 0, `DP_DTO2_PHASE` =
+  0x1000FC20 (the pixel clock in Hz), `OTG2_PIXEL_RATE_CNTL.DP_DTO0_ENABLE` 1. **It never writes `DP_DTO2_MODULO`**: the
+  DTO's reference (DPREFCLK in Hz) must already be in the modulo, so step 1's USB-C batch reads every OTG's phase and
+  modulo; Display Core on later engines writes the modulo itself (`dcn31_program_pix_clk`).
+- *Table 76 ENABLE*, DP, 4 lanes, HBR (`symclk_10khz` 27000), HPD 4, DIG E: 596 steps, 12 calls, 430 us, 50 writes:
+  `DIG4_DIG_BE_CNTL` (mode DP, front end E), `DP4_DP_CONFIG` = 3 (four lanes: the table writes it too), `DIG4_DIG_BE_EN_CNTL`,
+  `DIG4_DIG_LANE_ENABLE` = 0xF, `UNIPHYE_LINK_CNTL` and `_CHANNEL_XBAR_CNTL`, PHY E's `DPCSTX4`/`RDPCSTX4` (its PLL set-up
+  through `PHY_CNTL7`-`14` and the lanes' requests in `PHY_CNTL3`), `RDPCSTX4_RDPCSTX_PHY_CNTL6`'s lane power states and PLL
+  enables (bits 0-15; the alternate-mode bits 16-19 kept), `SYMCLKE_CLOCK_ENABLE` = 1; and once **PHY A's
+  `RDPCSTX0_RDPCSTX_PHY_FUSE0`** (`RDPCS_PHY_DP_MPLLB_V2I` = 2), the write table 12 makes for every PHY (213-DRV-0112):
+  with PHY A the firmware's, `display` leaves it unmade where the register holds the value and refuses it otherwise (0126).
+- *Table 76 SETUP_VSEMPH* (`dplaneset` 0x09: swing 1, pre-emphasis 1): 107 steps, 4 writes, one per lane, to PHY E's
+  `RDPCSTX4_RDPCSTX_PHY_CNTL15`-`17`/`CNTL14` (segment 2 dwords 0x2CAF-0x2CB2).
+- *Table 76 DISABLE*: 220 steps, 28 writes, all on PHY E's path, DIG E and DP E (`DP4_DP_LINK_CNTL`,
+  `DP4_DP_DPHY_TRAINING_PATTERN_SEL` zeroed as for HDMI), `SYMCLKE` off, the lanes powered down in `PHY_CNTL6` (bits 0-15).
