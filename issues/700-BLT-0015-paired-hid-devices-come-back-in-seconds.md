@@ -1,6 +1,6 @@
 # 700-BLT-0015 — Paired HID devices come back within seconds of the start, not after a minute
 
-**Type:** library (`bt_host`), driver (`bt_hci`) · **Owner:** `BLT` · **Priority:** P1 · **Status:** open (2026-12-02) · **Blocked by:** — · **Roadmap:** [700](700-bluetooth.md) · **Constitution:** MC-6.1, MC-12.1
+**Type:** library (`bt_host`), driver (`bt_hci`) · **Owner:** `BLT` · **Priority:** P1 · **Status:** open (2026-12-02: on its branch and on the Ryzen; the MX awake and a key press not seen yet) · **Blocked by:** — · **Roadmap:** [700](700-bluetooth.md) · **Constitution:** MC-6.1, MC-12.1
 
 ## Problem
 
@@ -83,7 +83,7 @@ so every page misses the window. He asks for a pairing window:
 
 ## Acceptance criteria
 
-- [ ] Host cases (`bt_host/tests/reconnect.rs`) against a model controller:
+- [x] Host cases (`bt_host/tests/reconnect.rs`) against a model controller:
   - the Ryzen's list, with the mouse asleep (its LE connection never completes) and the keyboard asleep (its pages
     fail after 5.12 s): the trackpad is paged and connected within 10 s of the start, while the mouse's LE
     connection is pending;
@@ -102,13 +102,57 @@ so every page misses the window. He asks for a pairing window:
     the typing takes;
   - the asks file: a new or changed file is an ask, the same file read again is not;
   - a channel held for security waits 70 s for a passkey and is admitted after.
-- [ ] Each new check fails with its code removed (mutation checks).
-- [ ] `bt_host`'s suites and all of `scripts/host_tests.sh` pass, and the CI groups "build (x86)", "build (x86 test
+- [x] Each new check fails with its code removed (mutation checks).
+- [x] `bt_host`'s suites and all of `scripts/host_tests.sh` pass, and the CI groups "build (x86)", "build (x86 test
       programs)" and "x86: keys, shell, tools" pass.
 - [ ] On the Ryzen (MC-12.1): the trackpad, and the MX when it is awake, come within a few seconds of `bt_hci`'s UP.
       The log has each device's first try and the time it came.
 - [ ] On the Ryzen (MC-12.1): the Apple keyboard, put into pairing mode within a window, is paired again. The passkey
-      line comes, he types it, and the keyboard types into MIND Core.
+      line comes, he types it, and the keyboard types into MIND Core. Not needed on 2026-12-02: the keyboard had kept
+      its key. It connected with it at 09:55 UTC and again at this release's start.
+
+## Progress (2026-12-02)
+
+On `claude/700-BLT-0015-hid-back-in-seconds`: 68d11fce1 (this issue), 2ca6d69e8 (the order), b08d1bd75 (the pairing
+window). 36ecc6976 merges `claude/213-DRV-0126-hdmi-a-2-second` (a0f109707, not in `main` yet), so that the Ryzen keeps
+its three monitors. The landing request names that dependency. On LEG9:
+- `bt_host`'s cargo suites pass, `reconnect.rs` 8 of 8. With each piece of the change removed in turn, a case fails:
+  - one slot for both transports;
+  - the round before the choice;
+  - a round not held back by a device due;
+  - no rank;
+  - no one-at-a-time fallback;
+  - no LE turn;
+  - no hold after a cancel;
+  - no lines;
+  - a flat back-off;
+  - no window pace;
+  - no short page, or a short first page;
+  - the owner's ask ignored;
+  - no start window;
+  - no window-over line;
+  - pending channels timed out;
+  - the asks file re-read as new, or its time ignored;
+  - no window after a refused key.
+- All of `scripts/host_tests.sh` exits 0: 309 `test result: ok`, none failed.
+- `02_build.sh` passes. The CI groups "build (x86)", "build (x86 test programs)" and "x86: keys, shell, tools"
+  (645 s) pass.
+
+**On the Ryzen:** release 202612021004 of 36ecc6976, slot B confirmed at 10:10:07 UTC. `bt_hci` was UP at 4.17 s,
+and the times below are from its start. The JBL was switched off and the MX asleep throughout.
+
+| Device | First tried | Came | Lines |
+|---|---|---|---|
+| Apple keyboard (HID) | 0.1 s | 1.8 s | `CAME 1.8 S AFTER THE START; FIRST TRIED AT 0.1 S, 0 TRIES FAILED BEFORE`; encrypted with its kept key, `HID 001: READY` |
+| Magic Trackpad (HID) | 1.8 s | 20.7 s | three pages failed while it slept: the first full, then two of 2.56 s, 0.5 s apart (its pairing window); the fourth took it: `CAME 20.7 S AFTER THE START; FIRST TRIED AT 1.8 S, 3 TRIES FAILED BEFORE` |
+| MX Vertical (LE HID) | 0.1 s | — | asleep: 30 s waits 2 s apart, summed each 10 min (`41 IN A ROW` at 1314 s) |
+| JBL Flip 5 (audio) | 7.0 s | — | off: status 04 after 5.12 s, then after 15, 30 and 60 s |
+
+- The RTL8852B made a page and an LE connection at once: the keyboard was paged at 4.376 s, beside the MX's LE
+  connection from 4.378 s. The keyboard connected at 6.050 s. There was no Command Disallowed, so no fallback.
+- No listening round ran before the devices. With links up, none runs at all, as before.
+- Not seen yet: the MX awake (none clicked it in 31 minutes), and a key press or touch after the start (no `HID
+  REPORT` line by 1916 s).
 
 ## Related
 
