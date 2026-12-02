@@ -129,8 +129,9 @@ fn tls_1_2_and_plain_http_refused() {
     let _ = plain.read_to_end(&mut rest);
     assert!(!String::from_utf8_lossy(&rest).contains("HTTP/1.1 200"), "no answer in clear");
     std::thread::sleep(Duration::from_millis(300));
-    let day = httpd::date::day(std::time::SystemTime::now());
-    let log = fs::read_to_string(dir.join(format!("logs/httpd-{day}.log"))).unwrap();
+    // The log is one file a day, and a run may cross midnight UTC: every day's file is read (000-NET-0106).
+    let log: String = fs::read_dir(dir.join("logs")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("httpd-"))
+        .map(|e| fs::read_to_string(e.path()).unwrap()).collect();
     assert_eq!(log.matches("(the TLS handshake failed: ").count(), 2, "{log}");
 }
 
