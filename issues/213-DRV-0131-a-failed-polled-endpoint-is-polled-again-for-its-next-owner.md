@@ -47,8 +47,9 @@ events are polled the same way.
 ## Progress
 
 **2026-12-02, on the branch:**
-- The revival, as planned, for xHCI. `tests/usb_revive_host.rs`: 5 cases pass; `usb_host` builds for x86_64 without
-  warnings.
+- The revival, as planned, for xHCI. `tests/usb_revive_host.rs`: 5 cases pass; `usb_host` builds for x86_64 and
+  aarch64 without warnings; `02_build.sh` (x86) and all of `scripts/host_tests.sh` (with OpenSSH's server) exit 0 on
+  LEG9.
 - **Not shown:** the Ryzen. The xHCI commands themselves have no host model (EHCI and OHCI have); only the machine shows
   the endpoint polled again. A plug on the converter's hub made the error once; it may not come again at will.
 - **Not done here:**
