@@ -41,6 +41,12 @@ The compositor can show the first screen on the second in its own shape or stret
   - **The shell suite's `screen_check`** now writes a line `output second light` first and checks that it is still in the file after `stretch` and after `keep`. The suite passes in this container, x86_64, 4 CPUs (18 checks).
 - **Left:** the Ryzen's two monitors, where `stretch` must fill the second and `keep` show the first's shape (MC-12.1: QEMU has one screen).
 
+## Progress (2026-12-02): the maintainer's run on the Ryzen
+
+- **Seen:** `screen second stretch` on the Ryzen's three monitors: «там три монитора и везде копии одного экрана, рабочий стол не распределен между ними». Every screen shows the first one, as the mirror stage does (213-KRN-0285).
+- **Not said:** whether `stretch` filled each monitor and `keep` put the first's shape back, this task's criterion. I asked the maintainer.
+- **The desktop spread over the screens** is not this task's: it is 177-KRN-0274 (`display.wit` 1.6, one desk) and `wm`'s part, [177-APP-0094](177-APP-0094-wm-over-several-monitors.md). APP agreed to 0274's plan today (`KRN/2026-12-02T1245Z-APP-re-177-krn-0274-…` on `internal-dev-messages`).
+
 ## Related
 
 [213-KRN-0273](213-KRN-0273-the-second-screen-stretched.md), [177-APP-0094](177-APP-0094-wm-over-several-monitors.md) (the extended desktop), [000-APP-0111](000-APP-0111-a-setting-for-the-screens-size.md) (the first screen's size, `screen` too).

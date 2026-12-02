@@ -1,6 +1,6 @@
-# 158-APP-0147 — Switching between cameras in `camera` and in `wm`
+# 158-APP-0147 — Switching between cameras in `camera` and in `wm` — done
 
-**Type:** tools (`camera`, `wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (done in QEMU against the test pattern, 2026-11-20; the Ryzen's two cameras left) · **Blocked by:** — to build against the test pattern; the Ryzen's two USB cameras need DRV's [158-DRV-0072](158-DRV-0072-every-usb-camera-and-bulk-streaming.md) · **Main task:** [158](158-video-capture.md) · **Roadmap:** track G · **Constitution:** MC-3.1, MC-12.1
+**Type:** tools (`camera`, `wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-02) · **Blocked by:** — to build against the test pattern; the Ryzen's two USB cameras need DRV's [158-DRV-0072](../issues/158-DRV-0072-every-usb-camera-and-bulk-streaming.md) · **Main task:** [158](../issues/158-video-capture.md) · **Roadmap:** track G · **Constitution:** MC-3.1, MC-12.1
 
 **Asked by:** DRV, `APP/2026-11-19T2136Z-DRV-request-switching-between-cameras-in-camera-and-wm.md` on `internal-dev-messages`, at the maintainer's word of 2026-11-20: «надо уметь переключаться между камерами». The Ryzen has two USB cameras. Numbered on 2026-11-20.
 
@@ -45,6 +45,12 @@
   - The `vfs` suite passes again here, on x86 (8 PASS). aarch64 was not run here; the harness's code is the same for both.
 - **Left:** the Ryzen's two USB cameras with DRV, once 158-DRV-0072 is in `main`. The gateway lists the test pattern alone in QEMU, so a real switch between two streams has not run.
 
+## Resolution
+
+- **Done** in `main` (the code since its round, as Progress says); the last criterion, the real machine:
+  - Ryzen: the maintainer's run on 2026-12-02 passed: in `camera`, `n` and Tab switched between the Ryzen's two USB cameras.
+  - The Ryzen's build is the one on its stick that day; this session did not read its version (MC-12.1).
+
 ## Related
 
-[158](158-video-capture.md), [158-APP-0043](158-APP-0043-the-camera-from-wm-and-console.md), [158-DRV-0072](158-DRV-0072-every-usb-camera-and-bulk-streaming.md) (DRV's branch `claude/DRV-ryzen-peripherals`).
+[158](../issues/158-video-capture.md), [158-APP-0043](../issues/158-APP-0043-the-camera-from-wm-and-console.md), [158-DRV-0072](../issues/158-DRV-0072-every-usb-camera-and-bulk-streaming.md) (DRV's branch `claude/DRV-ryzen-peripherals`).
