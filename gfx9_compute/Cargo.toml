@@ -1,0 +1,14 @@
+[package]
+name = "gfx9_compute"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+# Compute on the Ryzen's GPU (178-DRV-0128): no libmind and no I/O yet, so the host tests run it and it stays no_std
+# (scripts/host_tests.sh builds it for x86_64-unknown-none). Phase 2 adds the service.
+[dependencies]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
