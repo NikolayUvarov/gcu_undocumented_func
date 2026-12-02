@@ -6,7 +6,7 @@
 /// Effector services, and gets `denied` (`rights` for `run`) otherwise, and for `stop-task`; init reads the policy itself.
 /// A client badged `BADGE_NOTICE` (the Effector agent's, 1.12, 750-KRN-0194) may ask `stop-notice`, say `agent-step`
 /// (1.13) and ask what any client may ask; it gets `denied` (`rights` for `run`) for every lifecycle change.
-package mind:init@1.15.0;
+package mind:init@1.16.0;
 
 interface init {
     /// Why a lifecycle request failed: no such service or task, it already runs or does not, it may not be stopped, its
@@ -22,8 +22,9 @@ interface init {
     /// (already running), not-found (no such service or no device), rights (cannot be started after boot).
     run: func(name: string<16>) -> result<u64, error-code>;
     /// The boot services and their further instances in boot order (1.1; up to 32 since issue 205, 64 since 1.2: a
-    /// third VirtIO disk made 33, 251-KRN-0031).
-    list: func() -> result<list<service, 64>, error>;
+    /// third VirtIO disk made 33, 251-KRN-0031; 96 since 1.16: handoff 45's 58 images and 7 instances made 65,
+    /// 100004-KRN-0315).
+    list: func() -> result<list<service, 96>, error>;
     /// Stops a running service; init does not restart it until it is started again, and its clients' calls fail with
     /// ERR_PEER meanwhile (1.1).
     stop: func(name: string<16>) -> result<_, error>;
@@ -77,7 +78,8 @@ interface init {
     /// start`, `mode` (an Effector service, no mode on), `no link.conf` or `failed`. What runs now is `list`'s. Any
     /// client may ask.
     record planned { name: string<16>, place: u8, enabled: bool, essential: bool, after: string<16>, off: string<32> }
-    boot-plan: func() -> result<list<planned, 64>, error>;
+    /// Up to 96 since 1.16, as `list` (100004-KRN-0315).
+    boot-plan: func() -> result<list<planned, 96>, error>;
     /// Where this boot's plan came from (1.10, 173-KRN-0036): `absent` (no data/services.txt: every service in its
     /// order), `read` (the file, its refused lines aside), `ignored` (a safe start asked at the bootloader: the file not
     /// read) or `unreadable` (no boot volume when init looked). Any client may ask.
