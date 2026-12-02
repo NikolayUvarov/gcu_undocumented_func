@@ -283,4 +283,5 @@ interface accel {
   - The microcode was fetched and checked: `scripts/firmware/green_sardine.py`.
   - The crate `gfx9_compute` (no_std library) and the kernels crate `gfx9_compute/kernels` were written; `scripts/gpu_kernels.sh` builds the kernels.
   - Host tests: `tests/gfx9_compute_host.rs` (22) and `tests/gfx9_kernels_host.rs` (3), all in `scripts/host_tests.sh`.
+  - On LEG9, on this branch: `scripts/ci_local.sh --group "=build (x86)"` passed, and so did all of `scripts/host_tests.sh` (with `MIND_SSHD`). `tests/gate_test.py` now counts 509 host-test calls and sees each one fail the run.
   - Nothing was released to the Ryzen.
