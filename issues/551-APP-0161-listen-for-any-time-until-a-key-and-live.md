@@ -1,6 +1,6 @@
 # 551-APP-0161 — `listen` for any time, until a key, the two combined, and live
 
-**Type:** tools (`listen`) · **Owner:** tools track (`APP`) · **Priority:** P2 (the maintainer's word, 2026-11-29) · **Status:** in progress (done in QEMU on x86; DRV's run on the Ryzen left) · **Blocked by:** — · **Main task:** [551](551-sound-on-pcs.md) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-12.1
+**Type:** tools (`listen`) · **Owner:** tools track (`APP`) · **Priority:** P2 (the maintainer's word, 2026-11-29) · **Status:** in progress (done in QEMU on x86; on the Ryzen, 2026-12-02, the recording ran and its playback was not heard: why, asked) · **Blocked by:** — · **Main task:** [551](551-sound-on-pcs.md) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-12.1
 
 **Recorded by:** the tools track, 2026-11-29, from DRV's message `APP/2026-11-28T2127Z-DRV-the-maintainers-ask-listen-for-any-time-until-a-key-and-both.md`, which passes on the maintainer's word at the Ryzen with the USB speakerphone: «дай задачу APP добавить listen параметры для указания времени прослушки и бесконечной прослушки до нажатия клавиши и их комбинации».
 
@@ -51,6 +51,18 @@
     - `listen 5h` refused with the usage line.
   - Not run here: a recording longer than memory holds, so `KEPT THE LAST … MS` was not seen; a key ending `--live`.
 - **Left:** DRV's run on the Ryzen with the speakerphone, its five minutes and its live run, each ended by its time and by a key.
+
+## Progress (2026-12-02): the maintainer's run on the Ryzen
+
+- **Seen:** «listen вроде отработал, а playback нет». The recording ran; the playback was not heard.
+- **Two causes, read from the code; which one held is not known yet:**
+  - **Esc.** `listen TIME` without `--until-key` ends early only on Esc, and Esc means stop, with no playback (`stopped`, as before 0161). A key ends with the playback only under `--until-key`.
+  - **The output.** `play_all` plays on the gateway's output. On the Ryzen that may be the HDA or HDMI device rather than the USB speakerphone the recording came from.
+- **Asked of the maintainer:**
+  - `listen 10` left to its end, and `listen 30s --until-key` ended by a key other than Esc;
+  - the lines each prints, `[LISTEN] PLAYED BACK` or `[LISTEN] PLAYBACK FAILED: …`;
+  - `volume`'s line, which names the output.
+- **This session has no logs of its own:** Effector's `collect_logs` for MIND Core asks for a program the server does not configure, and the Ryzen's screenshot timed out.
 
 ## Related
 
