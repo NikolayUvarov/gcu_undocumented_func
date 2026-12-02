@@ -9,7 +9,7 @@
 // idl/keystore.wit: the certificate and the public key to anyone; signatures only to the signer's badge (the TLS
 // service) for TLS, a client's and (1.7) a server's, to the SSH service's badge for SSH logins (1.2) and to the SSH
 // server's for its key exchanges (1.8), only for data
-// of the form the purpose names, and within each one's budget (per boot; a TLS server's, a minute); the Wi-Fi station's remembered networks (1.1, wifi.rs) and its country (1.3) only to the station's badge;
+// of the form the purpose names, and within each one's budget (per boot; a TLS server's, a minute); the Wi-Fi station's remembered networks (1.1, wifi.rs), a PMK for a FullMAC radio's join (1.9) and its country (1.3) only to the station's badge;
 // each program's secrets (1.4, secrets.rs) only to the client the loader got for that program, and the block store's own
 // (1.5) only to the client init badged for it; `key-state` to anyone, `unlock` and `passphrase-set` only to the
 // passphrase's badge (1.6). Holds: an RTC client (slot 2) for the certificate's start
@@ -435,6 +435,13 @@ fn main(info: &'static BootInfo) {
                 let result = keys.wifi(request.badge, request.sender, "KEYS").and_then(|w| w.keys(request.sender, ssid.as_slice(), authenticator, supplicant, anonce.as_slice(), snonce.as_slice()));
                 let reply = keystore::reply_wifi_keys(call, result.as_ref().map(|k| &k[..]).map_err(|e| *e));
                 if let Ok(mut k) = result { stored::wipe(&mut k); }
+                reply
+            }
+            // A remembered network's PMK for a FullMAC radio's join (1.9): the station's badge alone, the copy wiped after.
+            Ok((keystore::Request::WifiPmk { ssid }, call)) => {
+                let mut result = keys.wifi(request.badge, request.sender, "PMK").and_then(|w| w.pmk(request.sender, ssid.as_slice()));
+                let reply = keystore::reply_wifi_pmk(call, result.as_ref().map(|k| &k[..]).map_err(|e| *e));
+                if let Ok(k) = result.as_mut() { stored::wipe(k); }
                 reply
             }
             Ok((keystore::Request::WifiForget { ssid }, call)) => {

@@ -2,7 +2,8 @@
 // in `system/keystore/wifi.kept`, wrapped under a key derived from the device key (wpa::kept), so the file opens where
 // the device key does: sealed by the TPM where there is one, else whoever has the disk reads both
 // (docs/profile/threat-model.md). Only the station's badge reaches these (main.rs checks it); it gets each handshake's
-// keys, never a PMK, at most BUDGET a minute, and every answer and refusal is logged. On a boot on trial (801-NET-0079)
+// keys, and a PMK only for a FullMAC radio's join (1.9, 100004-NET-0103), whose firmware makes the handshake; both at
+// most BUDGET a minute together, and every answer and refusal is logged. On a boot on trial (801-NET-0079)
 // `wifi.kept` is the slot before's and is not written: the networks go to `wifi.trial`, under a key bound to the trial's
 // release as well, which only that release opens; once it boots not on trial, that file becomes `wifi.kept`.
 use crate::stored::{self, wipe};
@@ -136,10 +137,15 @@ impl Wifi {
         Ok(())
     }
 
-    /// The handshake's KCK, KEK and TK.
-    pub fn keys(&mut self, pid: u64, ssid: &[u8], ap: u64, own: u64, anonce: &[u8], snonce: &[u8]) -> Result<[u8; 48], Error> {
+    // A new minute of the budget, once the last one ended.
+    fn minute(&mut self) {
         let now = mind::time::uptime_ms();
         if now - self.minute >= MINUTE_MS { self.minute = now; self.used = 0; }
+    }
+
+    /// The handshake's KCK, KEK and TK.
+    pub fn keys(&mut self, pid: u64, ssid: &[u8], ap: u64, own: u64, anonce: &[u8], snonce: &[u8]) -> Result<[u8; 48], Error> {
+        self.minute();
         let refuse = |why: &str, error: Error| { mind::println!("[KEYSTORE] REFUSED WI-FI KEYS FOR {} FOR PID {}: {}", Shown(ssid), pid, why); Err(error) };
         let (Ok(anonce), Ok(snonce)) = (<&[u8; 32]>::try_from(anonce), <&[u8; 32]>::try_from(snonce)) else { return refuse("NONCES NOT 32 BYTES", Error::Invalid) };
         let Some(pmk) = self.kept.get(ssid) else { return refuse("NOT KEPT", Error::Invalid) };
@@ -154,6 +160,19 @@ impl Wifi {
         for part in [&mut ptk.kck, &mut ptk.kek, &mut ptk.tk] { wipe(part); }
         mind::println!("[KEYSTORE] WI-FI KEYS FOR {} FOR PID {} ({} OF {} THIS MINUTE)", Shown(ssid), pid, self.used, BUDGET);
         Ok(keys)
+    }
+
+    /// The network's PMK (1.9, 100004-NET-0103), for a FullMAC radio's firmware, which makes the handshake: within the
+    /// budget `keys` counts.
+    pub fn pmk(&mut self, pid: u64, ssid: &[u8]) -> Result<[u8; 32], Error> {
+        self.minute();
+        let refuse = |why: &str, error: Error| { mind::println!("[KEYSTORE] REFUSED THE WI-FI PMK OF {} FOR PID {}: {}", Shown(ssid), pid, why); Err(error) };
+        let Some(pmk) = self.kept.get(ssid) else { return refuse("NOT KEPT", Error::Invalid) };
+        if self.used >= BUDGET { return refuse("BUDGET USED", Error::Budget); }
+        self.used += 1;
+        let pmk = *pmk;
+        mind::println!("[KEYSTORE] THE WI-FI PMK OF {} FOR PID {}, A FULLMAC RADIO'S JOIN ({} OF {} THIS MINUTE)", Shown(ssid), pid, self.used, BUDGET);
+        Ok(pmk)
     }
 
     pub fn forget(&mut self, pid: u64, ssid: &[u8]) -> Result<bool, Error> {
