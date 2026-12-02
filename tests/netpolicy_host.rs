@@ -76,3 +76,16 @@ fn which_addresses_a_network_holds() {
     assert!(in_network(ip(128, 0, 0, 1), ip(128, 0, 0, 0), 1) && !in_network(ip(127, 0, 0, 1), ip(128, 0, 0, 0), 1));
     assert!(!in_network(ip(10, 0, 2, 2), ip(10, 0, 2, 0), 33));
 }
+
+#[test]
+fn a_lines_term_and_volume_are_read_before_its_name_resolves() {
+    // 100004-NET-0105: the boards' time lines name a term of 2^32-1 s; a grant made before DHCP took the default hour.
+    use network::line_limits;
+    let words = |line: &'static str| line.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(line_limits(&words("timed ptbtime1.ptb.de udp 123 4294967295")), (Some(u32::MAX), None));
+    assert_eq!(line_limits(&words("agent hesere.uz tcp 443 7200 1000000")), (Some(7200), Some(1_000_000)));
+    assert_eq!(line_limits(&words("timed time.cloudflare.com udp 123")), (None, None));
+    assert_eq!(line_limits(&words("timed dns")), (None, None));
+    assert_eq!(line_limits(&words("timed 1.2.3.4 udp 123 soon")), (None, None));
+    assert_eq!(line_limits(&words("timed 1.2.3.4 udp 123 4294967296")), (None, None));
+}
