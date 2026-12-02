@@ -702,6 +702,12 @@ impl Init {
         Ok(())
     }
 
+    // The bytes of the H5's back buffers for sunxi_display's flip (100004-KRN-0319, 0323), when its nodes and a screen are there.
+    fn flip_bytes(&self) -> Option<usize> {
+        (self.nodes.de2_mixer.is_some() && self.nodes.tcon_tv.is_some() && self.fb.0 != 0 && self.fb.1 != 0)
+            .then(|| mind::nodes::FLIP_BUFFERS * self.fb.1.next_multiple_of(4096))
+    }
+
     // The H616's display clocks, resets and SRAM C in DRV's order (100004-KRN-0320), each a masked write the kernel makes,
     // PLL_VIDEO0's lock read for up to 10 ms after its writes; `again` first asserts the DE's, TCON TV's and HDMI's
     // resets, as the region is used again. The TCON TV's clock made, in kHz, read back.
@@ -1036,6 +1042,9 @@ impl Init {
                 if self.screen_mib == 0 { return Err(Error::NotFound); }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "compositor")?, ALL); // requests from the shell's display client (151)
                 grants.add(SLOT_MEM, minted.mint(PLATFORM_FRAMEBUFFER, 0, 0)?, 0); grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_DISPLAY)?, 0);
+                // The H5's flip (display.wit 1.6, 100004-KRN-0323): the region of sunxi_display's back buffers, made here
+                // as the compositor starts first, the same capability the driver gets.
+                if let Some(bytes) = self.flip_bytes() { grants.copy(mind::display::SLOT_FLIP, self.dma(service_index("sunxi_display"), bytes)?, 0); }
             }
             "ata" => {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "ata")?, ALL);
@@ -1339,6 +1348,8 @@ impl Init {
                 grants.add(SLOT_DEV0, minted.window(registers, mind::nodes::DE2_MIXER_WINDOW)?, 0);
                 grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, tcon, 0)?, 0);
                 grants.copy(SLOT_MEM, self.dma(index, mind::nodes::FLIP_BUFFERS * frame.next_multiple_of(4096))?, 0);
+                // Its client of the compositor, which draws the frames into the buffers it does not scan (100004-KRN-0323).
+                if self.running(service_index("compositor")) { grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_FLIP)?, CLIENT); }
                 let mixer_name = core::str::from_utf8(mind::nodes::H5_DE2_MIXER0).unwrap_or("");
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} fb={:#x}{}", mixer_name, fb, if self.link_word("display-test") { " test" } else { "" }));
             }
@@ -1860,7 +1871,8 @@ impl Init {
             "effector" => Quota { tasks: EFFECTOR_TASKS, endpoints: 1, memory_mib: EFFECTOR_MEMORY_MIB },
             // On top of the default, three screens: the compositor's shadow copy of the framebuffer, and the two sealed
             // copies `record` holds, the frame it codes and the one before (211-KRN-0095); 20 MiB each at 2880 × 1800.
-            "compositor" => Quota { memory_mib: (HEAP_MAX_BYTES >> 20) as u16 + 3 * self.screen_mib, ..Quota::default() },
+            // With the H5's flip it maps the back buffers too (100004-KRN-0323).
+            "compositor" => Quota { memory_mib: (HEAP_MAX_BYTES >> 20) as u16 + 3 * self.screen_mib + if self.flip_bytes().is_some() { mind::nodes::FLIP_BUFFERS as u16 * self.screen_mib } else { 0 }, ..Quota::default() },
             _ => Quota::default(),
         };
         let mut kept = ([0u8; ARGS_KEPT], args.as_str().len());
