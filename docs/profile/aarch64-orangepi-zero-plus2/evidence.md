@@ -67,7 +67,24 @@ the issue.
 | `wsec` 4 (AES) and `wpa_auth` 0x80 (WPA2-PSK) taken and read back | `"wsec" SET 0x4: TAKEN; READ BACK THE SAME`, `"wpa_auth" SET 0x80: …` | seen |
 | WLC_SET_WSEC_PMK takes a PMK, as 32 bytes and as 64 hex digits flagged as a passphrase | `WLC_SET_WSEC_PMK (…) WITH A DUMMY PMK: TAKEN`, both | seen: taken, not used; a handshake with it not tested |
 | The firmware starts in infrastructure mode 0, `roam_off` 0, `wsec` 0x200, `mfp` 1, `wpa_cap` 0x8c | `WLC_GET_INFRA 0`, `"roam_off" READ 0`, `"wsec" READ 512`, … | seen; `bcm_fmac` now sets infrastructure mode 1 and `roam_off` 1 at start (not run on the board) |
-| `bcm_fmac` serves `wlanfm.wit` 1.0 (NET's draft): scan, join, leave, events, frames, country | — | not tested on the board: `tests/bcm_fmac_host.rs` against the model only; `init` lends it no service endpoint yet |
+| `bcm_fmac` serves `wlanfm.wit` 1.0 (NET's draft): scan, join, leave, events, frames, country | — | superseded: the next run |
+
+### Phase 2b under `wlan` (2026-12-02)
+
+**The configuration:**
+- the board and its card of `fast-test` 7a0af44dc654 (slot A);
+- the firmware, NVRAM and CLM blob put again over the link;
+- slot B: the release of `claude/MOB-h5-bench-wifi` b53a6fd03 (`main` 9324d1878 with 100004-MOB-0015's server, 100004-NET-0103's `wlan` side and 100004-KRN-0318's grant), put by `scripts/link_update.py` and run on trial three times, each refused after 600 s for want of the Effector server;
+- on the last two, `bcm_fmac` of 375cc2761 and a bench-only `wlan` with a 256 KiB stack replaced over the link (not verified, until the next boot).
+
+The log lines are in the issue.
+
+| Statement | Run | Status |
+|---|---|---|
+| `init` writes mmc1's module clock (100004-KRN-0310) and `bcm_fmac` runs mmc1 at 12.5 MHz | `REGISTER +0x8C: 0x8002000E -> 0x8100000B`, `CARD CLOCK 50221287 HZ UNDIVIDED (TIMED), DIVIDERS 79 TO IDENTIFY, 2 AFTER`, `UP IN 519 MS` | seen on three boots of the bench |
+| `bcm_fmac` serves `wlanfm.wit` 1.0 on the endpoint `init` lends it, and `wlan` takes it as its FullMAC radio | `SERVING idl/wlanfm.wit 1.0.0 ON SLOT_SERVICE`, `[WLAN] FULLMAC RADIO …`, `COUNTRY 00 FROM THE STATION …` | seen |
+| A scan through the station: `scan`, `scan-done`, `results` | `mindlink run wifi scan`: 9 networks | seen with 375cc2761's `bcm_fmac` and the bench-only `wlan` stack; refused (`invalid`) before 375cc2761, and `wlan` faulted on the results with its 64 KiB stack |
+| `join`, `leave`, a link's events, frames, a TKIP group | — | not tested on the board: no network is remembered there |
 
 ## What exists before the board, and what it is evidence of
 
