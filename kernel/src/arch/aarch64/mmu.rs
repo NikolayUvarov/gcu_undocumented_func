@@ -40,8 +40,8 @@ pub fn leaf(physical: u64, writable: bool, executable: bool, device: bool) -> u6
     physical | PAGE_DESC | AF | NG | PXN | AP_EL0 | if writable { 0 } else { AP_RO } | if executable { 0 } else { UXN }
         | if device { ATTR_DEVICE } else { ATTR_NORMAL | INNER_SHAREABLE }
 }
-/// A user page of a framebuffer: as other memory here (the x86 kernel makes it write-combining, 000-KRN-0081).
-pub fn write_combining(entry: u64) -> u64 { entry }
+/// A user page of a framebuffer: Normal non-cacheable, Linux's write-combining here, as a scan-out engine reads memory past the caches (100004-KRN-0313).
+pub fn write_combining(entry: u64) -> u64 { entry & !ATTR_MASK | ATTR_UNCACHED }
 /// A user page of a DMA region where DMA is not coherent: Normal memory, not cached (100004-KRN-0304).
 pub fn dma_uncached(entry: u64) -> u64 { entry & !ATTR_MASK | ATTR_UNCACHED }
 pub fn user_table(entry: u64) -> bool { entry & 3 == TABLE }

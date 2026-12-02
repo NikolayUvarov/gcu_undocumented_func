@@ -15,6 +15,7 @@ done
 (cd tests/secret_stub && cargo build --release --target-dir "$OUT/mind-secret-target") # a console program asking for a secret line (000-APP-0126)
 (cd tests/storewrite_stub && cargo build --release --target-dir "$OUT/mind-storewrite-target") # a write through a read-only store scope (311-APP-0121)
 (cd tests/clip_stub && cargo build --release --target-dir "$OUT/mind-clip-target") # the clipboard from a program in front and behind (000-APP-0032)
+(cd tests/updread_stub && cargo build --release --target-dir "$OUT/mind-updread-target") # the updater's reading client lent to a program (100003-APP-0151)
 (cd tests/levels_stub && cargo build --release --target-dir "$OUT/mind-levels-target") # the audio levels through a plain client (000-DRV-0057)
 (cd tests/video_stub && cargo build --release --target-dir "$OUT/mind-video-target") # two cameras at once through the video gateway (158-DRV-0082)
 (cd tests/audio_stub && cargo build --release --target-dir "$OUT/mind-audio-target") # capture and playback together through audio_gw (000-DRV-0093)
@@ -25,6 +26,7 @@ done
 (cd tests/wlansim && cargo build --release --features slow --target-dir "$OUT/mind-wlansim-slow-target") # 550-NET-0030
 (cd tests/wlansim && cargo build --release --features no-country --target-dir "$OUT/mind-wlansim-nocountry-target") # 550-NET-0035
 (cd keystore && cargo build --release --features late-tpm-test --target-dir "$OUT/mind-keystore-late-target") # a TPM that answers late (801-NET-0087)
+(cd virtio_blk && cargo build --release --features refuse-flush-test --target-dir "$OUT/mind-virtio-refuse-target") # a drive that refuses every flush (307-STO-0055)
 (cd tests/wlansim && cargo build --release --features self-tuned --target-dir "$OUT/mind-wlansim-selftuned-target") # 801-NET-0085
 (cd tests/wlansim && cargo build --release --features busy --target-dir "$OUT/mind-wlansim-busy-target") # 801-NET-0095
 for variant in panic:panic abi:abi loader-abi:loader-abi trial:trial x2apic:x2apic bar-move:bar xsave-pad:xsave-pad protection:protection tsc-skew:tsc-skew watchdog:watchdog watchdog-late:watchdog-late; do

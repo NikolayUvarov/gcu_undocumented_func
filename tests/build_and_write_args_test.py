@@ -1,9 +1,11 @@
 """scripts/build_and_write.sh's argument checks: only the refusals of --mode= (751-LNK-0030), --machine, --old-disk and
 --new-device-key, and --list-machines (801-LNK-0046), which end the script before anything is built or written. wslpath, which the script
 calls before its arguments, is a stand-in. --board (100004-MOB-0011): its refusals, and its steps in a stand-in repository whose build,
-packer, card maker and PowerShell only record what they were asked: no build, no disk, no Windows."""
+packer, card maker and PowerShell only record what they were asked: no build, no disk, no Windows. --effector-from
+(100004-LNK-0055): its refusals, and what it puts on a stand-in card from a kept machine of dummy files in a temporary HOME."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -171,10 +173,18 @@ class Board(unittest.TestCase):
         self.stub("scripts/proprietary.sh", f'#!/bin/sh\necho "proprietary $*" >> {log}\n', repo)
         self.stub("scripts/disk_copy.sh", f'#!/bin/sh\necho "disk_copy $*" >> {log}\n', repo)
         (repo / "05_write_usb_windows.ps1").write_text("")
-        # PowerShell: the code it is given, decoded, in powershell.log; link.conf's write answered as the real one answers.
+        # PowerShell: the code it is given, decoded, in powershell.log; link.conf's write answered as the real one answers,
+        # and the volume holding the build named E.
         self.stub("powershell.exe", '#!/usr/bin/env python3\nimport base64, sys\ncode = base64.b64decode(sys.argv[sys.argv.index("-EncodedCommand") + 1]).decode("utf-16-le")\n'
                   f'open("{self.root / "powershell.log"}", "a").write(code + "\\n----\\n")\n'
-                  'if "link.conf" in code:\n    conf = code.split("-Value \'")[1].split("\'")[0]\n    print(f"link: E:\\\\link.conf written ({conf}), read back")\n')
+                  'if "link.conf" in code:\n    conf = code.split("-Value \'")[1].split("\'")[0]\n    print(f"link: E:\\\\link.conf written ({conf}), read back")\n'
+                  'if "Write-Output $v.DriveLetter; exit 0" in code:\n    print("E")\n')
+        # WSL's mount of E: is a link to the stand-in card's volume; nothing is mounted.
+        self.stub("sudo", '#!/bin/sh\ncase "$1" in\n    mount) rmdir "$5" && ln -s "$CARD_VOLUME" "$5" ;;\n    umount) rm "$2" && mkdir "$2" ;;\n'
+                  '    *) echo "unexpected sudo $*" >&2; exit 1 ;;\nesac\n')
+        self.card = self.root / "card"
+        self.card.mkdir()
+        self.env["CARD_VOLUME"] = str(self.card)
         self.env["REPO"] = str(repo)
         return repo, log
 
@@ -288,6 +298,101 @@ class Board(unittest.TestCase):
                          [f"card --board orangepi-zero-plus2 --image {repo}/dist/mind-core-usb-aarch64.img --output {repo}/dist/boards/mind-orangepi-zero-plus2.img --force"],
                          "the card made again, nothing built and no proprietary files")
         self.assertIn("link: E:\\link.conf written (baud=115200 uart), read back", done.stdout)
+
+    MAC = "mind_00000000000000aa"
+    CONF = "effector-config 1\r\nserver https://192.0.2.7\r\npin leaf:" + "ab" * 32 + "\r\nhostname mind-mbp2\r\ntoken none\r\n"
+    LINE = "effector 192.0.2.7 tcp 443 31536000 10000000000"
+    # The time servers every --effector-from card gets for timed (100004-LNK-0056): the plain ones give the first time.
+    TIME = "".join(f"timed {h} {p} 4294967295\n" for h, p in [("ptbtime1.ptb.de", "tcp 4460"), ("ptbtime1.ptb.de", "udp 123"),
+               ("ntppool1.time.nl", "tcp 4460"), ("ntppool1.time.nl", "udp 123"), ("ptbtime2.ptb.de", "udp 123"), ("time.cloudflare.com", "udp 123")])
+
+    def kept_machine(self, conf=CONF, policy="collect log:\nupdate apply\n", changed=f"netcheck 192.0.2.1 icmp\n{LINE}\n", shipped=""):
+        """A machine kept by an earlier write (801-LNK-0046), every file a dummy: its agent's identity beside the files
+        --effector-from takes. None leaves a file out."""
+        d = self.root / "home/.config/mind/machines" / self.MAC
+        files = {"machine.txt": f"id {self.MAC}\nhostname mind-mbp2\nprint -\nsaved 2026-11-29T19:35Z\ncommit -\ndevice-key MIND 5097010F\n",
+                 "effector/data/effector.conf": conf, "effector/data/policy": policy, "effector/data/agent_id": f"{self.MAC}\n",
+                 "effector/data/token": "dummy-secret-token\n", "effector/system/agent_id": f"{self.MAC}\n",
+                 "effector/system/journal": "dummy-secret-journal", "keystore/device.key": "dummy-secret-key",
+                 "keystore/wifi.kept": "dummy-secret-wifi", "settings/data/clock.conf": "dummy-secret-zone",
+                 "netpolicy/changed.txt": changed, "netpolicy/shipped.txt": shipped}
+        for name, text in files.items():
+            if text is not None:
+                (d / name).parent.mkdir(parents=True, exist_ok=True)
+                (d / name).write_bytes(text.encode())
+        return d
+
+    @staticmethod
+    def tree(d):
+        return {str(p.relative_to(d)): p.read_bytes() for p in sorted(Path(d).rglob("*")) if p.is_file()}
+
+    def test_a_boards_card_joins_effector(self):
+        """--effector-from (100004-LNK-0055): the kept machine's server and owner's policy, its agent's policy line beside the
+        image's, the maintenance mode; the card's own host name; nothing of the machine's identity."""
+        repo, log = self.repository()
+        kept = self.kept_machine()
+        before = self.tree(kept)
+        (self.card / "netpolicy.txt").write_text("# the image's own\r\nnetcheck 10.0.2.2 icmp\r\n")
+        done = self.run_script("--board", "orangepi-zero3", "--slots", "--link-dev", "--mmc-write", "--effector-from", self.MAC, "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(sorted(self.tree(self.card)), ["data/effector/effector.conf", "data/effector/policy", "netpolicy.txt"])
+        self.assertEqual((self.card / "data/effector/effector.conf").read_text(),
+                         "effector-config 1\nserver https://192.0.2.7\npin leaf:" + "ab" * 32 + "\ntoken none\nhostname mind-orangepi-zero3\n")
+        self.assertEqual((self.card / "data/effector/policy").read_text(), "collect log:\nupdate apply\n")
+        self.assertEqual((self.card / "netpolicy.txt").read_text(), f"# the image's own\nnetcheck 10.0.2.2 icmp\n{self.LINE}\n{self.TIME}",
+                         "the image's lines, the agent's and the time servers', not the machine's others")
+        shell = (self.root / "powershell.log").read_text()
+        self.assertIn("\\data\\mode.conf", shell)
+        self.assertIn("-Value 'maintenance'", shell)
+        self.assertIn("link: E:\\link.conf written (baud=115200 run dev uart mmc-write), read back", done.stdout)
+        self.assertIn(f"effector-from: machine {self.MAC}'s effector.conf and policy put on E:\\data\\effector, host name mind-orangepi-zero3, read back", done.stdout)
+        self.assertIn(f"effector-from: E:\\netpolicy.txt, 9 line(s), holds the agent's: {self.LINE}, and 6 time servers' for timed, read back", done.stdout)
+        self.assertIn("the agent makes its own ID at its first start", done.stdout)
+        self.assertNotIn("dummy-secret", done.stdout + done.stderr)
+        self.assertEqual(self.tree(kept), before, "the kept machine's files left as they were")
+        self.assertIn("card --board orangepi-zero3", log.read_text())
+
+    def test_the_policy_as_shipped_and_a_mode_given(self):
+        repo, log = self.repository()
+        self.kept_machine(policy=None, changed=None, shipped=f"{self.LINE}\n# a comment\n")
+        done = self.run_script("--board", "orangepi-zero-plus2", "--effector-from", self.MAC, "--mode=development,remote-update", "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(sorted(self.tree(self.card)), ["data/effector/effector.conf", "netpolicy.txt"])
+        self.assertEqual((self.card / "netpolicy.txt").read_text(), f"{self.LINE}\n{self.TIME}", "no policy in the image: the agent's line and the time servers'")
+        self.assertTrue((self.card / "data/effector/effector.conf").read_text().endswith("\nhostname mind-orangepi-zero-plus2\n"))
+        self.assertIn("keeps no owner's policy", done.stderr)
+        shell = (self.root / "powershell.log").read_text()
+        self.assertIn("-Value 'development remote-update'", shell)
+        self.assertNotIn("'maintenance'", shell)
+
+    def test_effector_from_refused(self):
+        repo, log = self.repository()
+        kept = self.kept_machine()
+        cases = [(["--effector-from", self.MAC], "it goes with --board"),
+                 (["--board", "orangepi-zero3", "--effector-from", "../x"], "--effector-from <id>: 1 to 68 of"),
+                 (["--board", "orangepi-zero3", "--effector-from", "mind_00000000000000bb"], "nothing is kept for machine mind_00000000000000bb"),
+                 (["--board", "orangepi-zero3", "--effector-from", self.MAC, "--link-dev", "--mode=link-console"], "--effector-from needs development or maintenance")]
+        for option in (["--keep-effector"], ["--keep-settings"], ["--keep-wifi"], ["--keep-effector", "--machine", self.MAC],
+                       ["--keep-wifi", "--new-device-key"], ["--keep-wifi", "--old-disk", "4"]):
+            cases.append((["--board", "orangepi-zero3", "--effector-from", self.MAC, *option], "would put a kept machine's identity"))
+        for args, said in cases:
+            with self.subTest(args=args):
+                self.assertIn(said, self.refused(*args))
+        # What the kept machine lacks: its configuration, a server that asks no token, a line for the agent.
+        for change, said in ((dict(conf=None), "has no Effector agent's configuration kept"),
+                             (dict(conf="effector-config 1\nserver https://192.0.2.7\n"), "has no `token none`"),
+                             (dict(conf="effector-config 1\n# token none\ntoken none extra\n"), "has no `token none`"),
+                             (dict(changed="netcheck 192.0.2.1 icmp\n", shipped=f"{self.LINE}\n"), "has no `effector` line")):
+            with self.subTest(change=change):
+                shutil.rmtree(kept)
+                self.kept_machine(**{**dict(conf=self.CONF, changed=f"{self.LINE}\n", shipped=""), **change})
+                err = self.refused("--board", "orangepi-zero3", "--effector-from", self.MAC)
+                self.assertIn(said, err)
+                self.assertIn("Nothing is written.", err)
+                self.assertNotIn("dummy-secret", err)
+        self.assertFalse(log.exists(), "nothing built")
+        self.assertFalse((self.root / "powershell.log").exists(), "nothing written")
+        self.assertEqual(self.tree(self.card), {}, "nothing on the card")
 
 
 class PullFirst(unittest.TestCase):

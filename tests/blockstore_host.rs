@@ -154,9 +154,9 @@ fn plant_under(medium: &mut Memory, lba: u64, record: &[u8], domain: u16, volume
 /// keeper keeps it, so that it knows a free marker; `stop_after` stops it, as a cut does, after that many writes and
 /// flushes (`ops`): every later one fails and changes nothing. `fail_flush` refuses every flush (309-STO-0040).
 #[derive(Clone)]
-struct Memory { data: Vec<u8>, writes: Vec<u32>, writable: bool, fail_write: bool, flushes: usize, reads: usize, fail_read_at: Option<usize>, written: usize, fail_write_at: Option<usize>, kept: Option<[u8; 32]>, ops: usize, stop_after: Option<usize>, fail_flush: bool }
+struct Memory { data: Vec<u8>, writes: Vec<u32>, writable: bool, fail_write: bool, flushes: usize, reads: usize, fail_read_at: Option<usize>, written: usize, fail_write_at: Option<usize>, kept: Option<[u8; 32]>, ops: usize, stop_after: Option<usize>, fail_flush: bool, refuse_flush: bool }
 impl Memory {
-    fn new(sectors: usize) -> Self { Self { data: vec![0; sectors * SECTOR], writes: vec![0; sectors], writable: true, fail_write: false, flushes: 0, reads: 0, fail_read_at: None, written: 0, fail_write_at: None, kept: None, ops: 0, stop_after: None, fail_flush: false } }
+    fn new(sectors: usize) -> Self { Self { data: vec![0; sectors * SECTOR], writes: vec![0; sectors], writable: true, fail_write: false, flushes: 0, reads: 0, fail_read_at: None, written: 0, fail_write_at: None, kept: None, ops: 0, stop_after: None, fail_flush: false, refuse_flush: false } }
     fn flip(&mut self, sector: u64, byte: usize) { self.data[sector as usize * SECTOR + byte] ^= 0x10; }
     // The volume key: in the superblock, or the one the test gave for a key kept off the medium.
     fn volume(&self) -> [u8; 32] { self.kept.unwrap_or_else(|| self.data[48..80].try_into().unwrap()) }
@@ -191,6 +191,8 @@ impl Device for &mut Memory {
         true
     }
     fn flush(&mut self) -> bool { if self.stopped() || self.fail_flush { return false; } self.flushes += 1; true }
+    // A drive that refuses every flush (307-STO-0055): its flushes fail, and it says so when asked.
+    fn refuses_flush(&mut self) -> bool { self.fail_flush && self.refuse_flush }
 }
 
 struct Room { index: Vec<Entry>, heads: Vec<Head>, pins: Vec<Pin>, holes: Vec<Extent>, buffer: Box<[u8; BUFFER]>, scratch: Box<[u8; dag::CHUNK]>, now: u64 }
@@ -805,7 +807,7 @@ fn a_change_of_term_cut_after_any_write_leaves_the_old_term_or_the_new_one() {
         assert!((1..=2).contains(&on.len()), "{n}: {on:?}");
         let latest = on.iter().max_by_key(|t| t.2).unwrap();
         let mut room = Room::new(64).at(LEASE_NS + 1);
-        let mut store = mount(&mut cut, &mut room).unwrap();
+        let store = mount(&mut cut, &mut room).unwrap();
         let term = store.domain_term(id, OWNER).map(|t| (t.until, t.mode as u16));
         assert_eq!(term, Ok((latest.3, latest.1)), "{n}: {on:?}");
         assert!(term == Ok((TERM, Report as u16)) || term == Ok((TERM + 100, Forget as u16)), "{n}: {term:?}");
@@ -936,6 +938,38 @@ fn a_name_changes_only_from_the_version_expected() {
     // Another name is independent; the same root may be named twice.
     assert_eq!(store.publish(b"docs/a.txt", 0, &b, OWNER), Ok(1));
     assert_eq!(store.stats().names, 2);
+}
+
+#[test]
+fn a_drive_that_refuses_every_flush_takes_the_store_and_one_whose_flush_failed_does_not() {
+    // 307-STO-0055: every flush fails on both media; one says its drive refuses every flush.
+    let (mut refusing, mut failing) = (Memory::new(4096), Memory::new(4096));
+    for (m, refuses) in [(&mut refusing, true), (&mut failing, false)] { m.fail_flush = true; m.refuse_flush = refuses; }
+    // A blank medium is formatted, a block put and a name published on the drive that refuses: no error, no flush.
+    let mut room = Room::new(128);
+    let mut store = mount(&mut refusing, &mut room).unwrap();
+    let cid = object_of(&mut store, &noise(1, 9000));
+    assert_eq!(store.publish(b"a", 0, &cid, OWNER), Ok(1));
+    assert_eq!(store.publish(b"a", 1, &cid, OWNER), Ok(2));
+    drop(store);
+    assert_eq!(refusing.flushes, 0);
+    // Found again at the next mount: the writes reached the medium here, as nothing was cut.
+    let mut room = Room::new(128);
+    let mut again = mount(&mut refusing, &mut room).unwrap();
+    assert_eq!(again.resolve(b"a"), Ok((2, cid)));
+    assert_eq!(read_object(&mut again, &cid), noise(1, 9000));
+    drop(again);
+    // A flush that failed on a drive that does not refuse it: the format fails, and on a medium formatted before, the
+    // publish fails with the device's error, as before.
+    let mut room = Room::new(128);
+    assert_eq!(mount(&mut failing, &mut room).err(), Some(Error::Device));
+    failing.fail_flush = false;
+    let mut room = Room::new(128);
+    let mut store = mount(&mut failing, &mut room).unwrap();
+    let cid = object_of(&mut store, &noise(2, 9000));
+    store.device().fail_flush = true;
+    assert_eq!(store.publish(b"b", 0, &cid, OWNER), Err(Error::Device));
+    assert_eq!(store.resolve(b"b"), Err(Error::NotFound));
 }
 
 #[test]

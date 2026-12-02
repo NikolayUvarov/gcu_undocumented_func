@@ -36,6 +36,12 @@ pub fn why(flush: Flush) -> &'static str {
     match flush { Flush::Absent => "IDENTIFY WORD 82 BIT 5 CLEAR: NONE", Flush::Off => "IDENTIFY WORD 85 BIT 5 CLEAR: IT IS OFF", Flush::Send(_) => "" }
 }
 
+/// The error register's bits a flush's answer is read by (ACS-3, 6.3): ABRT, and those naming a medium or transfer fault.
+pub const ABRT: u8 = 0x04; pub const IDNF: u8 = 0x10; pub const UNC: u8 = 0x40; pub const ICRC: u8 = 0x80;
+
+/// Whether a flush the drive ended with an error was refused: ABRT alone, never with a fault a failed write also sets.
+pub fn refused(error: u8) -> bool { error & (ABRT | IDNF | UNC | ICRC) == ABRT }
+
 /// What a flush's log has said, each kind once: done, no cache, refused, not answered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Said(u8);

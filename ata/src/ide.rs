@@ -4,6 +4,8 @@
 pub const DATA: u16 = 0x1F0; pub const COUNT: u16 = 0x1F2; pub const LBA0: u16 = 0x1F3; pub const LBA1: u16 = 0x1F4;
 pub const LBA2: u16 = 0x1F5; pub const DRIVE: u16 = 0x1F6; pub const COMMAND: u16 = 0x1F7; pub const CONTROL: u16 = 0x3F6;
 pub const BSY: u8 = 0x80; pub const DRQ: u8 = 0x08; pub const ERR: u8 = 0x01;
+/// The error register, read after a command that ended with ERR.
+pub const ERROR: u16 = 0x1F1;
 
 /// The most sectors one command moves: its count register's 8 bits, 0 meaning 256.
 pub const MAX_SECTORS: usize = 256;
@@ -133,6 +135,9 @@ impl<B: Bus> Ide<B> {
         }
         self.finished(COMMAND_NS)
     }
+
+    /// The error register after a command the drive ended with ERR.
+    pub fn error(&self) -> u8 { self.bus.in8(ERROR) }
 
     /// `command`, FLUSH CACHE or FLUSH CACHE EXT: neither takes an address or a count.
     pub fn flush(&self, command: u8) -> Result<(), Fault> {

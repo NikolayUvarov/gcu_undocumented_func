@@ -1,6 +1,6 @@
 # 177-APP-0127 — A display mode chosen by hand for each output, as well as `auto`
 
-**Type:** tools (`displays`, `wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (the maintainer will say when to start) · **Blocked by:** `KRN`: the file's format, the list of modes the loader reports, and the grant to write that file; 177's steps 1–2 · **Main task:** [177](177-display-output.md) · **Constitution:** MC-12.3
+**Type:** tools (`displays`, `wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (wanted: the maintainer's word of 2026-11-30, «Еще нет до сих пор реализации назначения пользователем разрешения экрана») · **Blocked by:** `KRN` and `PRT`: the file's format, the list of modes the loader reports, and the grant to write that file, asked in [requests-KRN.md](requests-KRN.md) on 2026-11-30; for a second output's mode, 177's steps 1–2 · **Main task:** [177](177-display-output.md) · **Constitution:** MC-12.3
 
 **Asked by:** DRV, for the maintainer, 2026-11-08 (`APP/2026-11-08T1210Z-DRV-a-mode-chosen-by-hand-and-two-screens-on-the-dexp.md` on `internal-dev-messages`). The two screens' places are [177-APP-0094](177-APP-0094-wm-over-several-monitors.md)'s, now wanted for the DEXP. Numbered on 2026-11-08.
 

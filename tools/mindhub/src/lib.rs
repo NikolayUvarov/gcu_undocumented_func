@@ -11,6 +11,7 @@ pub mod flag;
 pub mod http;
 pub mod hub;
 pub mod journal;
+pub mod link;
 pub mod pages;
 pub mod server;
 pub mod updates;

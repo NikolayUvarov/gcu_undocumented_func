@@ -74,6 +74,9 @@ pub fn header(out: &mut [u8], channel: u8, sequence: u8, payload: usize) -> usiz
     length as usize
 }
 
+/// The bytes sent for a frame of `length`: past one block, whole blocks (as Linux's brcmfmac pads them); else words.
+pub fn padded(length: usize, block: usize) -> usize { if length > block { length.next_multiple_of(block) } else { length.next_multiple_of(4) } }
+
 /// Whether the host may send `sequence` under the firmware's `window` (both counting up and wrapping).
 pub fn credit(sequence: u8, window: u8) -> bool { let ahead = window.wrapping_sub(sequence); ahead != 0 && ahead & 0x80 == 0 }
 
@@ -84,6 +87,11 @@ pub const WINDOW_MAX: u8 = 0x40;
 pub const DCMD_HEADER: usize = 16;
 pub const GET_VAR: u32 = 262;
 pub const SET_VAR: u32 = 263;
+/// Commands besides the variables' (WLC_*): the firmware's chanspec encoding, the radio up, a scan (to stop one).
+pub const GET_VERSION: u32 = 1;
+pub const UP: u32 = 2;
+pub const SCAN: u32 = 50;
+pub const GET_VALID_CHANNELS: u32 = 217;
 pub const DCMD_ERROR: u32 = 1 << 0;
 pub const DCMD_SET: u32 = 1 << 1;
 /// What one control message carries at most (an Ethernet frame with its FCS, as the firmware takes it).
@@ -122,4 +130,36 @@ pub fn variable(out: &mut [u8], name: &str, value: &[u8]) -> usize {
     out[name.len()] = 0;
     out[name.len() + 1..name.len() + 1 + value.len()].copy_from_slice(value);
     name.len() + 1 + value.len()
+}
+
+/// The firmware's download header (`clmload`'s value): flags (the first and last chunk, the handler's version 1 in
+/// bits 15:12), the type (2: a CLM), the chunk's length, a CRC of 0; then the chunk.
+pub const DLOAD_HEADER: usize = 12;
+pub const DL_BEGIN: u16 = 0x0002;
+pub const DL_END: u16 = 0x0004;
+pub const DLOAD_VERSION: u16 = 1 << 12;
+pub const DL_TYPE_CLM: u16 = 2;
+/// A CLM blob goes in chunks of this many bytes at most (as Linux's brcmfmac sends it).
+pub const CLM_CHUNK: usize = 1400;
+
+/// One chunk of a CLM blob into out[..]: its header, then `chunk`; the bytes written.
+pub fn dload(out: &mut [u8], first: bool, last: bool, chunk: &[u8]) -> usize {
+    let flags = DLOAD_VERSION | if first { DL_BEGIN } else { 0 } | if last { DL_END } else { 0 };
+    out[0..2].copy_from_slice(&flags.to_le_bytes());
+    out[2..4].copy_from_slice(&DL_TYPE_CLM.to_le_bytes());
+    out[4..8].copy_from_slice(&(chunk.len() as u32).to_le_bytes());
+    out[8..12].copy_from_slice(&0u32.to_le_bytes());
+    out[DLOAD_HEADER..DLOAD_HEADER + chunk.len()].copy_from_slice(chunk);
+    DLOAD_HEADER + chunk.len()
+}
+
+/// The firmware's error code (BCME) by name, for the log.
+pub fn error_name(code: i32) -> &'static str {
+    match code {
+        -1 => "ERROR", -2 => "BADARG", -3 => "BADOPTION", -4 => "NOTUP", -5 => "NOTDOWN", -7 => "NOTSTA", -9 => "RADIOOFF",
+        -11 => "NOCLK", -14 => "BUFTOOSHORT", -15 => "BUFTOOLONG", -16 => "BUSY", -17 => "NOTASSOCIATED", -19 => "OUTOFRANGECHAN",
+        -20 => "BADCHAN", -22 => "NORESOURCE", -23 => "UNSUPPORTED", -24 => "BADLEN", -25 => "NOTREADY", -26 => "EPERM",
+        -27 => "NOMEM", -29 => "RANGE", -30 => "NOTFOUND", -37 => "VERSION", -43 => "SCANREJECT",
+        _ => "?",
+    }
 }

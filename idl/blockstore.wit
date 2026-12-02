@@ -18,7 +18,8 @@
 /// A memory domain may be made with a limit of its own on what it retains, beside its owner's quota (312-STO-0046, 2.7).
 /// An owner may lend a client of its domain with fewer rights than its own, one that only reads (312-STO-0049, 2.8).
 /// A memory domain has a term and a mode: past it, the store forgets it, releases it or only reports it (312-STO-0050, 2.9).
-package mind:blockstore@2.9.0;
+/// On a drive that refuses every flush, a write reaches only `written` (307-STO-0055, 2.10).
+package mind:blockstore@2.10.0;
 
 interface blockstore {
     /// Why a request failed. `rights`: the badge of the client's capability does not allow the request
@@ -43,8 +44,10 @@ interface blockstore {
     /// How far a write reached before its reply (MC-4.4): `volatile`, the store's medium is a RAM disk and nothing
     /// outlives a reset; `flushed`, the medium's driver acknowledged a flush after the write (what a flush reaches is the
     /// driver's to state, docs/storage); `copied`, the store's medium and the copy's on a second medium each flushed it,
-    /// for names that have a copy (2.0; reached since 2.5, 309-STO-0040).
-    enum durability { volatile, flushed, copied }
+    /// for names that have a copy (2.0; reached since 2.5, 309-STO-0040); `written`, the medium's drive acknowledged the
+    /// write but refuses every flush, so nothing says it reached the medium: a power cut may lose it (2.10, 307-STO-0055;
+    /// after `copied`, so that the others keep their numbers).
+    enum durability { volatile, flushed, copied, written }
 
     /// Intact blocks and their bytes; sectors of the log and of the medium; records found corrupt and non-blank
     /// sectors outside every record; how many blocks the index can hold; names published; how far every write reaches

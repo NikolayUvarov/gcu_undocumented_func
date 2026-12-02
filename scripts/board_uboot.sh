@@ -9,12 +9,15 @@
 # A board with LEDs in its entry (power, status) gets them lit by U-Boot as soon as U-Boot runs (CONFIG_PREBOOT
 # `gpio set`): with no console at hand, they say the card's U-Boot started (100004-MOB-0014).
 # Then its `preboot-high` pins go high, a module's power or reset line (the H5's Wi-Fi's WL_REG_ON, 100004-MOB-0017).
+# Its `tree-enable` labels name nodes the board's tree leaves disabled, set okay in U-Boot's tree, the one MIND Core gets:
+# an expansion board's controllers, the H5's HCI2 and HCI3, which U-Boot's own `usb start` then brings up (100004-MOB-0019),
+# and its codec and IR receiver, which U-Boot has no driver for; `tree-pins` gives such a node its default pins (100004-MOB-0020).
 # Needs aarch64-linux-gnu-gcc, make, bison, flex, swig, bc, python3 (3.11 or later) with setuptools and pyelftools, OpenSSL's headers.
 # --fetch-tools: bison, swig and pyelftools as Ubuntu packages unpacked into the cache (apt-get download, no root).
 # MIND_BOARD_UBOOT=<file> uses that file instead; the cache is ${XDG_CACHE_HOME:-$HOME/.cache}/mind-board-uboot.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-SETTINGS=6  # the settings below; a new number builds again instead of taking the cached files
+SETTINGS=8  # the settings below; a new number builds again instead of taking the cached files
 
 FETCH_TOOLS=0
 [[ ${1:-} == --fetch-tools ]] && { FETCH_TOOLS=1; shift; }
@@ -95,13 +98,55 @@ if [[ -n $PREBOOT_PINS ]]; then
     PREBOOT_PINS+="${OWN_PREBOOT:+; $OWN_PREBOOT}"
     "$SRC/u-boot-$UBOOT_TAG/scripts/config" --file "$WORK/u-boot/.config" --enable CMD_GPIO --enable USE_PREBOOT --set-str PREBOOT "$PREBOOT_PINS"
 fi
+# The nodes set okay: a .dtsi of `&label { status = "okay"; };`, a `tree-pins` node's with its group as its default pins,
+# that U-Boot's build includes at the end of every tree it builds (CONFIG_DEVICE_TREE_INCLUDES), so a label must be in each
+# tree of the board's SoC, as the SoC's own are.
+TREE_DTSI=$WORK/tree-enable.dtsi
+if [[ -n ${TREE_ENABLE:-} ]]; then
+    for label in $TREE_ENABLE; do
+        [[ $label =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "board_uboot: $label is no device tree label (ehci2)" >&2; exit 1; }
+        group=""
+        for pair in ${TREE_PINS:-}; do if [[ ${pair%%=*} == "$label" ]]; then group=${pair#*=}; fi; done
+        if [[ -z $group ]]; then echo "&$label { status = \"okay\"; };" >> "$TREE_DTSI"; continue; fi
+        [[ $group =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "board_uboot: $group is no pin group's label (r_ir_rx_pin)" >&2; exit 1; }
+        echo "&$label { pinctrl-names = \"default\"; pinctrl-0 = <&$group>; status = \"okay\"; };" >> "$TREE_DTSI"
+    done
+    "$SRC/u-boot-$UBOOT_TAG/scripts/config" --file "$WORK/u-boot/.config" --set-str DEVICE_TREE_INCLUDES "$TREE_DTSI"
+fi
 "${UB[@]}" olddefconfig >&2
 "${UB[@]}" -j"$(nproc)" all u-boot-initial-env >&2
 grep -q '^CONFIG_EFI_LOADER=y' "$WORK/u-boot/.config" || { echo "board_uboot: $DEFCONFIG has no UEFI loader" >&2; exit 1; }
 grep -q '^CONFIG_AUTOBOOT_STOP_STR="stop"' "$WORK/u-boot/.config" || { echo "board_uboot: the countdown would stop on any key" >&2; exit 1; }
 if [[ -n $PREBOOT_PINS ]]; then grep -qF "CONFIG_PREBOOT=\"$PREBOOT_PINS\"" "$WORK/u-boot/.config" || { echo "board_uboot: the preboot's pins (LEDs, preboot-high) did not take" >&2; exit 1; }; fi
 if grep -a -q -E '^boot_targets=.*\b(pxe|dhcp)\b' "$WORK/u-boot/u-boot-initial-env"; then echo "board_uboot: U-Boot still boots from the network" >&2; exit 1; fi
+# Each node `tree-enable` names is okay in the tree the firmware carries (its FIT's fdt-1), a `tree-pins` node's default pins
+# its group, read with U-Boot's pylibfdt.
+if [[ -n ${TREE_ENABLE:-} ]]; then
+    python3 -I - "$WORK/u-boot/scripts/dtc/pylibfdt" "$WORK/u-boot/u-boot-sunxi-with-spl.fit.itb" "$TREE_ENABLE" "${TREE_PINS:-}" <<'PY' || { echo "board_uboot: tree-enable did not take" >&2; exit 1; }
+import sys
+sys.path.insert(0, sys.argv[1])
+import libfdt
+fit = libfdt.Fdt(open(sys.argv[2], "rb").read())
+tree = libfdt.Fdt(bytes(fit.getprop(fit.path_offset("/images/fdt-1"), "data")))
+symbols = tree.path_offset("/__symbols__")
+pins = dict(pair.split("=", 1) for pair in sys.argv[4].split())
+for label in sys.argv[3].split():
+    path = tree.getprop(symbols, label).as_str()
+    node = tree.path_offset(path)
+    status = tree.getprop(node, "status").as_str()
+    print(f"board_uboot: {label} ({path}): {status}", file=sys.stderr)
+    if status != "okay":
+        sys.exit(1)
+    if label in pins:
+        group = tree.getprop(symbols, pins[label]).as_str()
+        names, first = tree.getprop(node, "pinctrl-names").as_str(), tree.getprop(node, "pinctrl-0").as_uint32()
+        print(f"board_uboot: {label}'s pins: {names}, {tree.get_name(tree.node_offset_by_phandle(first))}", file=sys.stderr)
+        if (names, first) != ("default", tree.get_phandle(tree.path_offset(group))):
+            sys.exit(1)
+PY
+fi
 cp "$WORK/u-boot/.config" "$OUT/u-boot.config"
+if [[ -n ${TREE_ENABLE:-} ]]; then cp "$TREE_DTSI" "$OUT/"; fi
 cp "$WORK/u-boot/u-boot-initial-env" "$OUT/"
 cp "$BL31" "$OUT/bl31.bin"
 cp "$WORK/u-boot/$FILE" "$BIN.new"
