@@ -4629,3 +4629,272 @@ fn the_release_on_the_ryzens_tables_lights_both_and_a_cold_phy_bs_table_12_that_
     assert_eq!((f.state(), f.held(), f.second_state()), (hpd::State::Lit, Some((1, light::Screen::Second)), Some(hpd::State::Stopped)));
     assert!(!evs(&m, from).iter().any(|x| matches!(x, Ev::Write(o, _) if hdmi_a_1s(*o) || pipe_s(1, *o) || hdmi_a_2s(*o) || pipe_s(2, *o))));
 }
+
+// --- the firmware's own screen on HDMI-A-1 (213-DRV-0126) ---
+
+// The Ryzen as step 1 found it on 2026-12-02 (release 202612020712): the GOP on HDMI-A-1 at 3440x1440 from OTG 0, DIG A's
+// front end into PHY A's enabled back end, its surface at the frame buffer's base at a pitch of 3456; a monitor in each
+// socket; DP-2 dark. The GOP's timing 3600x1500 at 324 MHz, its PER_HTOTAL for a 48 MHz reference.
+fn gop_on_hdmi_a_1() -> Engine {
+    let mut e = plugged_both();
+    e.frame_us = 16_667;
+    let mut put = |r: R, i: u8, v: u32| { e.regs.insert(reg(r, i), v); };
+    put(R::DigFeCntl, 0, 1 << 24);
+    put(R::DigFeCntl, 4, 7);
+    put(R::DigBeCntl, 0, 1 << 8);
+    put(R::DigBeEnCntl, 0, 0x101);
+    put(R::DigBeCntl, 4, 0);
+    put(R::DigBeEnCntl, 4, 0);
+    for (r, v) in [(R::OtgHTotal, 3599), (R::OtgVTotal, 1499), (R::OtgHBlankStartEnd, 112 << 16 | 3552), (R::OtgVBlankStartEnd, 57 << 16 | 1497),
+        (R::HubpPriViewportDimension, 1440 << 16 | 3440), (R::HubpreqSurfacePitch, 3455), (R::HubpreqDstDimensions, 136_533),
+        (R::HubpreqPrimarySurfaceAddressHigh, 0xF4), (R::HubpreqPrimarySurfaceAddress, 0)] {
+        put(r, 0, v);
+    }
+    e
+}
+// The GOP's surface on the model: 3456 x 1440 x 4 bytes from the frame buffer's base, past slot 5's start (0x1000000).
+const GOP_WIDE: (u64, (u64, u64)) = (0xF4_0000_0000, (0xF4_0000_0000, 3456 * 1440 * 4));
+
+#[test]
+fn the_screen_is_the_second_unless_the_firmwares_surface_reaches_into_slot_5_then_the_third_and_refused_where_none_is_clear() {
+    let base = |pitch: u32, height: u32, high: u32, low: u32| {
+        let mut s = found();
+        for (r, v) in [(R::HubpreqPrimarySurfaceAddressHigh, high), (R::HubpreqPrimarySurfaceAddress, low), (R::DcnVmFbLocationBase, 0xF400),
+                       (R::HubpreqSurfacePitch, pitch - 1), (R::HubpPriViewportDimension, height << 16 | 2560)] { s.set(r, 0, v); }
+        s
+    };
+    let (f, _) = EXPECTED;
+    let both = [light::Screen::Second, light::Screen::Third];
+    // DP-2's 2560x1600 GOP (213-DRV-0113's machine): slot 5 clear, the second screen as before.
+    let s = base(2560, 1600, 0xF4, 0);
+    assert_eq!(light::firmware_surface(&s, &f), Some((0xF4_0000_0000, (0xF4_0000_0000, 2560 * 1600 * 4))));
+    assert_eq!(light::screen_for(&s, &f, &both), Ok(light::Screen::Second));
+    // HDMI-A-1's 3440x1440 GOP at a pitch of 3456: its last 3 MiB in slot 5, so the third screen; never the second alone.
+    let s = base(3456, 1440, 0xF4, 0);
+    assert_eq!(light::firmware_surface(&s, &f), Some(GOP_WIDE));
+    assert_eq!(light::screen_for(&s, &f, &both), Ok(light::Screen::Third));
+    assert_eq!(light::screen_for(&s, &f, &[light::Screen::Second]), Err(Refusal::FirmwareSurface(light::Screen::Second)));
+    assert_eq!(light::screen_for(&s, &f, &[light::Screen::Third]), Ok(light::Screen::Third));
+    // One that reaches into slot 7 too: no screen.
+    let s = base(3456, 4000, 0xF4, 0);
+    assert_eq!(light::screen_for(&s, &f, &both), Err(Refusal::FirmwareSurface(light::Screen::Third)));
+    assert_eq!(Refusal::FirmwareSurface(light::Screen::Third).to_string(), "THE FIRMWARE'S SCAN-OUT SURFACE REACHES INTO SLOT 7 (THE THIRD SCREEN'S PIXELS), AND NO SCREEN CLEAR OF IT IS LEFT");
+    // A surface past both slots, or ending where slot 5 begins: the second screen.
+    assert_eq!(light::screen_for(&base(3456, 1440, 0xF4, 0x0400_0000), &f, &both), Ok(light::Screen::Second));
+    assert_eq!(light::screen_for(&base(4096, 1024, 0xF4, 0), &f, &both), Ok(light::Screen::Second));
+    // Its address not read: the second, as before this task.
+    assert_eq!(light::firmware_surface(&found(), &f), None);
+    assert_eq!(light::screen_for(&found(), &f, &both), Ok(light::Screen::Second));
+    // prepare_on takes it: HDMI-A-1's run on the third screen beside the wide GOP.
+    let l = light::prepare_on(&base(3456, 1440, 0xF4, 0), HDMI_A_1, timing::CEA_1080P60, dcn::Signal::Hdmi, "TESTBUILD").unwrap();
+    assert_eq!(l.screen, light::Screen::Third);
+}
+
+#[test]
+fn the_firmwares_socket_is_told_from_step_1_only_where_its_one_back_end_is_a_sockets() {
+    let mut s = found();
+    assert_eq!(light::firmware_socket(&s), None); // PHY E: DP-2
+    s.set(R::DigBeEnCntl, 4, 0); s.set(R::DigBeEnCntl, 0, 0x101);
+    assert_eq!(light::firmware_socket(&s), Some(HDMI_A_1));
+    s.set(R::DigBeEnCntl, 0, 0); s.set(R::DigBeEnCntl, 1, 0x101);
+    assert_eq!(light::firmware_socket(&s), Some(light::HDMI_A_2));
+    // Two back ends, two timing generators, or step 1 not read in full: not told.
+    let mut two = s.clone(); two.set(R::DigBeEnCntl, 0, 0x101);
+    assert_eq!(light::firmware_socket(&two), None);
+    let mut runs = s.clone(); runs.set(R::OtgControl, 1, 0x0001_0001);
+    assert_eq!(light::firmware_socket(&runs), None);
+    let mut part = s.clone(); part.set_batches(9);
+    assert_eq!(light::firmware_socket(&part), None);
+}
+
+#[test]
+fn table_12s_write_of_phy_as_fuse0_with_phy_a_the_firmwares_is_left_where_it_holds_the_value_and_refused_otherwise() {
+    let fuse = boot66(PHY_A_FUSE0);
+    let img = |t76: Vec<u8>| image(&[(12, [mov(PHY_A_FUSE0, fuse), mov(seg(1, 0xA1), 1), mov(PHY_B_CNTL0, 0x0020_0001), vec![EOT]].concat()),
+        (4, [mov(seg(2, 0x216B), 0x1F), vec![EOT]].concat()), (76, [mov(seg(2, 0x21B0), 1), t76, vec![EOT]].concat())]);
+    // The GOP on PHY A, from OTG 0 and front end A; HDMI-A-2 on OTG 1 and front end B.
+    let f = light::Firmware { otg: 0, opp: 0, dig_fe: 0, phy: 0, hubps: [true, false, false, false] };
+    let c = Choice { pipe: dcn::Pipe { otg: 1, opp: 1, dig_fe: 1 }, output: light::HDMI_A_2, attached: [false, true, false, false] };
+    let l = Light::new(f, c, timing::CEA_1080P60).unwrap();
+    assert_eq!(l.guard().check(Reg::new(PHY_A_FUSE0).unwrap()), Err(Refused::Firmware(PHY_A_FUSE0)));
+    // It holds the value (the GOP's own table 12 set it): not written, the stages go on.
+    let mut e = engine();
+    e.regs.insert(PHY_A_FUSE0, fuse);
+    let (outcome, log) = run_light(&l, &img(vec![]), &mut e, STAGES, false);
+    assert_eq!(outcome, Outcome::Stopped { done: 8 }, "{:#?}", &log[log.len().saturating_sub(8)..]);
+    assert!(!writes(&e).iter().any(|w| w.0 == PHY_A_FUSE0) && e.regs[&PHY_A_FUSE0] == fuse);
+    assert!(log.iter().any(|x| x == &format!("S2 T12 LEFT PHY A'S RDPCSTX_PHY_FUSE0 AT 1783C AS IT IS: TABLE 12 SETS IT FOR EVERY PHY, AND IT HOLDS THAT VALUE ({:08X})", fuse)), "{:#?}", log);
+    // It does not: refused as the firmware's, stages 2 and 1 undone, PHY A's FUSE0 never written.
+    let mut e = engine();
+    let before = e.regs.clone();
+    let (outcome, _) = run_light(&l, &img(vec![]), &mut e, STAGES, false);
+    assert_eq!(outcome, Outcome::Failed { stage: 2, why: Failure::Refused(Refused::Firmware(PHY_A_FUSE0)) });
+    assert!(!writes(&e).iter().any(|w| w.0 == PHY_A_FUSE0));
+    restored_but(&e, &before, &[]);
+    // Any other write to PHY A, its value held or not: refused as the firmware's, everything undone.
+    let mut e = engine();
+    e.regs.insert(PHY_A_FUSE0, fuse);
+    e.regs.insert(PHY_A_CNTL0, 0x0020_0001);
+    let (outcome, _) = run_light(&l, &img(mov(PHY_A_CNTL0, 0x0020_0001)), &mut e, STAGES, false);
+    assert_eq!(outcome, Outcome::Failed { stage: 8, why: Failure::Refused(Refused::Firmware(PHY_A_CNTL0)) });
+    assert!(!writes(&e).iter().any(|w| w.0 == PHY_A_CNTL0 || w.0 == PHY_A_FUSE0));
+}
+
+#[test]
+fn with_the_gop_on_hdmi_a_1_the_release_lights_hdmi_a_2_on_pipe_1_in_its_mode_offered_as_the_third_screen_writing_nothing_of_the_gops() {
+    let table: &'static [u8] = Box::leak(vfct(&plain()).into_boxed_slice());
+    let p = release();
+    let e = gop_on_hdmi_a_1();
+    let before = e.regs.clone();
+    let mut m = ryzen_2(e, hdmi_monitor(), third_monitor());
+    let mut log = Log(vec![]);
+    let s = start_with(&mut m, &p, table, &mut log);
+    // HDMI-A-2 the first run: pipe 1, front end B, 1366x768 from its EDID, its picture in slot 7 through slot 8.
+    let run = s.run.as_ref().expect("no run");
+    assert_eq!((run.outcome, run.light.choice.output, run.light.choice.pipe, run.light.screen),
+               (Outcome::Stopped { done: 16 }, light::HDMI_A_2, dcn::Pipe { otg: 1, opp: 1, dig_fe: 1 }, light::Screen::Third), "{:#?}", m.said);
+    assert_eq!((run.light.firmware.otg, run.light.firmware.dig_fe, run.light.firmware.phy), (0, 0, 0));
+    assert!(s.second.is_none());
+    for x in ["HDMI-A-1 IS THE FIRMWARE'S OWN SCREEN: LEFT AS IT IS; HDMI-A-2 TAKEN: HPD 2 SENSES A MONITOR; HDMI_A_2 FULL: ITS EDID AND ALL 16 STAGES",
+              "STEP 3'S MODE: 1366x768 AT 85500 KHZ IN Hdmi SIGNALLING, THE EDID'S PREFERRED TIMING",
+              "STEP 3'S PICTURE IN SLOT 7, OFFERED AS THE THIRD SCREEN THROUGH SLOT 8: THE FIRMWARE'S SURFACE REACHES INTO SLOT 5",
+              "HDMI-A-1: NO SECOND HDMI RUN THERE (SECOND_HDMI FULL): IT IS THE FIRMWARE'S OWN SCREEN, LEFT AS IT IS"] {
+        assert!(said(&m, x), "no {:?} in {:#?}", x, m.said);
+    }
+    assert!(said_start(&m, "THE THIRD SCREEN OFFERED ") && !said_start(&m, "STEP 3 NOT RUN") && !said_start(&m, "HDMI-A-2: SECOND HDMI RUN"), "{:#?}", m.said);
+    assert!(log.0.iter().any(|l| l == "S0 STEP 3'S PIPE: OTG1 OPP1 DIG B FRONT END, PHY B (HDMI-A-2), HPD 2; MODE 1366x768 AT 85.5 MHZ IN HDMI SIGNALLING (CTA VIC 0)"), "{:#?}", &log.0[..12]);
+    {
+        let b = m.at.0.borrow();
+        // One offer, of the third screen; slot 5 never written; HUBP1 scans slot 7 (the frame buffer's base + 0x2400000).
+        assert_eq!(b.e.ev.iter().filter(|x| matches!(x, Ev::Offer(..) | Ev::OfferThird(..))).cloned().collect::<Vec<_>>(), [Ev::OfferThird(1366, 768, 5632)]);
+        assert!(b.e.surface.is_empty() && !b.e.third.is_empty());
+        let ws = writes(&b.e);
+        assert!(ws.contains(&(reg(R::HubpreqPrimarySurfaceAddressHigh, 1), 0xF4)) && ws.contains(&(reg(R::HubpreqPrimarySurfaceAddress, 1), 0x0240_0000)));
+        // Every write the run's guard allows; none of HDMI-A-1's blocks (the GOP's PHY A, DIG A, DDC1) nor of pipe 0; the
+        // GOP's watched registers as found; HDMI-A-1's EDID never read (the I2C engine never on DDC1).
+        for (o, _) in &ws {
+            assert!(run.light.guard().check_at(Reg::new(*o).unwrap(), 16).is_ok(), "{:05X}", o);
+            assert!(!hdmi_a_1s(*o) && !pipe_s(0, *o), "the GOP's {:05X} written", o);
+        }
+        for o in watched(&run.light) { assert_eq!(b.e.regs.get(&o), before.get(&o), "{:05X}", o); }
+        assert!(!b.i2c.writes.iter().any(|&(o, v)| o == I2C_CONTROL && (v >> 8) & 7 == 0 && v & 1 != 0), "a transfer on DDC1");
+    }
+    lines_fit(&m, &log.0);
+    // Followed: the GOP's monitor out and in is named, nothing read or written for it.
+    let mut w = s.writer.unwrap();
+    let mut f = start::Follower::new(&mut m, &mut w, s.run, &p).expect("nothing followed").with_second(s.second);
+    assert_eq!((f.firmware(), f.state(), f.held()), (Some(HDMI_A_1), hpd::State::Lit, Some((1, light::Screen::Third))));
+    let (from, i2c) = (ev_len(&m), m.at.0.borrow().i2c.writes.len());
+    let mut out = Log(vec![]);
+    follow_2(&mut m, &mut w, &mut f, &p, table, [false, true], 1000, &mut out);
+    follow_2(&mut m, &mut w, &mut f, &p, table, [true, true], 1000, &mut out);
+    for x in ["HDMI-A-1: ITS MONITOR TAKEN OUT; IT IS THE FIRMWARE'S OWN SCREEN, LEFT AS IT IS", "HDMI-A-1: A MONITOR PLUGGED IN THERE; IT IS THE FIRMWARE'S OWN SCREEN, LEFT AS IT IS"] {
+        assert!(said(&m, x), "no {:?} in {:#?}", x, m.said);
+    }
+    assert!(evs(&m, from).is_empty() && m.at.0.borrow().i2c.writes.len() == i2c, "{:?}", evs(&m, from));
+    // HDMI-A-2's taken out: its run taken back through slot 8, every register as before; HDMI-A-1 then named, not run.
+    follow_2(&mut m, &mut w, &mut f, &p, table, [true, false], 3000, &mut out);
+    assert_eq!(evs(&m, from).iter().filter(|x| matches!(x, Ev::GoneThird | Ev::Gone | Ev::Offer(..) | Ev::OfferThird(..))).cloned().collect::<Vec<_>>(), [Ev::GoneThird]);
+    as_before(&m.at.0.borrow().e, &before, &[]);
+    assert!(said(&m, "HDMI-A-1: A MONITOR THERE; IT IS THE FIRMWARE'S OWN SCREEN, LEFT AS IT IS: NOTHING RUN"), "{:#?}", m.said);
+    assert!(said(&m, "HDMI SOCKETS NOW: HDMI-A-1 THE FIRMWARE'S OWN SCREEN; HDMI-A-2 NO MONITOR"), "{:#?}", m.said);
+    assert_eq!(f.state(), hpd::State::Dark);
+    // Put back: lit again in its own mode, on the third screen.
+    let from = ev_len(&m);
+    follow_2(&mut m, &mut w, &mut f, &p, table, [true, true], 5000, &mut out);
+    assert_eq!((f.state(), f.output(), f.held()), (hpd::State::Lit, Some(light::HDMI_A_2), Some((1, light::Screen::Third))), "{:#?}", m.said);
+    assert!(evs(&m, from).contains(&Ev::OfferThird(1366, 768, 5632)) && !evs(&m, from).iter().any(|x| matches!(x, Ev::Write(o, _) if hdmi_a_1s(*o) || pipe_s(0, *o))));
+    assert!(said(&m, "HDMI SOCKETS NOW: HDMI-A-1 THE FIRMWARE'S OWN SCREEN; HDMI-A-2 LIT ON OTG1 (16 STAGES, THIRD SCREEN)"), "{:#?}", m.said);
+    lines_fit(&m, &out.0);
+}
+
+#[test]
+fn with_the_gop_on_hdmi_a_1_and_hdmi_a_2_empty_nothing_is_lit_and_a_monitor_plugged_into_hdmi_a_2_is() {
+    let table: &'static [u8] = Box::leak(vfct(&plain()).into_boxed_slice());
+    let p = release();
+    let mut e = gop_on_hdmi_a_1();
+    e.regs.insert(reg(R::HpdIntStatus, 1), 0);
+    let mut m = ryzen_2(e, hdmi_monitor(), vec![]);
+    let s = start_with(&mut m, &p, table, &mut Log(vec![]));
+    // As before this task: HDMI-A-1 taken and refused, PHY A named as driven; nothing written.
+    assert!(s.run.is_none() && said(&m, "STEP 3 NOT RUN: PHY A (HDMI-A-1) IS ALREADY DRIVEN") && device(&m.at.0.borrow().e).is_empty(), "{:#?}", m.said);
+    let mut w = s.writer.unwrap();
+    let mut f = start::Follower::new(&mut m, &mut w, s.run, &p).expect("nothing followed").with_second(s.second);
+    m.at.0.borrow_mut().i2c.monitor2 = third_monitor();
+    let mut out = Log(vec![]);
+    follow_2(&mut m, &mut w, &mut f, &p, table, [true, true], 5000, &mut out);
+    assert_eq!((f.state(), f.output(), f.held(), f.firmware()), (hpd::State::Lit, Some(light::HDMI_A_2), Some((1, light::Screen::Third)), Some(HDMI_A_1)), "{:#?}", m.said);
+    assert!(m.at.0.borrow().e.ev.contains(&Ev::OfferThird(1366, 768, 5632)));
+    assert!(said(&m, "A MONITOR ON HDMI-A-2: STEPS 1 TO 4 RAN AGAIN ON IT, THE SECOND OUTPUT Lit"), "{:#?}", m.said);
+}
+
+#[test]
+fn a_gop_on_dp_2_reaching_into_slot_5_puts_hdmi_a_1_on_the_third_screen_and_refuses_hdmi_a_2_the_second() {
+    let table: &'static [u8] = Box::leak(vfct(&plain()).into_boxed_slice());
+    let p = release();
+    let mut e = plugged_both();
+    for (r, v) in [(R::HubpPriViewportDimension, 1440 << 16 | 3440), (R::HubpreqSurfacePitch, 3455), (R::HubpreqPrimarySurfaceAddressHigh, 0xF4),
+                   (R::HubpreqPrimarySurfaceAddress, 0)] {
+        e.regs.insert(reg(r, 0), v);
+    }
+    let mut m = ryzen_2(e, hdmi_monitor(), third_monitor());
+    let s = start_with(&mut m, &p, table, &mut Log(vec![]));
+    assert_eq!(s.run.as_ref().map(|r| (r.outcome, r.light.choice.output, r.light.screen)), Some((Outcome::Stopped { done: 16 }, HDMI_A_1, light::Screen::Third)));
+    assert!(s.second.is_none());
+    assert!(said(&m, "HDMI-A-2: SECOND HDMI RUN NOT MADE: THE FIRMWARE'S SCAN-OUT SURFACE REACHES INTO SLOT 5 (THE SECOND SCREEN'S PIXELS), AND NO SCREEN CLEAR OF IT IS LEFT"), "{:#?}", m.said);
+    let b = m.at.0.borrow();
+    assert_eq!(b.e.ev.iter().filter(|x| matches!(x, Ev::Offer(..) | Ev::OfferThird(..))).cloned().collect::<Vec<_>>(), [Ev::OfferThird(3440, 1440, 13824)]);
+    assert!(b.e.surface.is_empty() && !writes(&b.e).iter().any(|w| hdmi_a_2s(w.0) || pipe_s(2, w.0)));
+}
+
+#[test]
+fn the_ryzens_own_tables_light_hdmi_a_2_beside_the_gop_on_hdmi_a_1_leaving_phy_as_fuse0() {
+    let skip = |why: String| { use std::io::Write; let _ = writeln!(std::io::stderr(), "the_ryzens_own_tables_light_hdmi_a_2_beside_the_gop_on_hdmi_a_1 SKIPPED: {}", why); };
+    let Ok(path) = std::env::var("MIND_AMD_VBIOS") else { skip("MIND_AMD_VBIOS is not set (the Ryzen's VBIOS image, not in the repository)".into()); return };
+    let Ok(bytes) = std::fs::read(&path) else { skip(format!("{} cannot be read", path)); return };
+    let table: &'static [u8] = Box::leak(vfct(&bytes).into_boxed_slice());
+    for warm in [false, true] {
+        // PHY B's statuses answered; PHY A's FUSE0 as the GOP's table 12 for 324 MHz leaves it (as after HDMI-A-1's own run).
+        let mut e = gop_on_hdmi_a_1();
+        let a = answered_on(1);
+        let base = engine();
+        e.set.extend(a.set.iter().skip(base.set.len()).cloned());
+        e.follow.extend(a.follow.iter().skip(base.follow.len()).cloned());
+        e.derived.extend(a.derived.iter().skip(base.derived.len()).cloned());
+        e.regs.insert(PHY_A_FUSE0, 0xB038_003E);
+        if warm { e.regs.insert(phy(0x2937 + 0xD8), 0x300); }
+        let before = e.regs.clone();
+        let mut m = ryzen_2(e, hdmi_monitor(), third_monitor());
+        let (outcome, log, _, run) = production_start(&mut m, &release(), table);
+        assert_eq!(outcome, Some(Outcome::Stopped { done: 16 }), "warm {}: {:#?}", warm, &log[log.len().saturating_sub(12)..]);
+        let run = run.unwrap();
+        // Table 12 ran in stage 2 and its write of PHY A's FUSE0, the GOP's PHY, was left unmade (the detail held).
+        assert!(log.iter().any(|l| l.starts_with("S2 PIXEL CLOCK DONE; THE FIRMWARE'S PIPE UNCHANGED") && l.contains("TABLE 12 ")), "warm {}: {:#?}", warm, log.iter().filter(|l| l.starts_with("S2")).collect::<Vec<_>>());
+        let b = m.at.0.borrow();
+        assert!(!writes(&b.e).iter().any(|w| w.0 == PHY_A_FUSE0));
+        for (o, _) in writes(&b.e) { assert!(!hdmi_a_1s(o) && !pipe_s(0, o), "warm {}: the GOP's {:05X} written", warm, o); }
+        for o in watched(&run.light) { assert_eq!(b.e.regs.get(&o), before.get(&o), "{:05X}", o); }
+        assert_eq!(b.e.regs[&PHY_A_FUSE0], 0xB038_003E);
+        assert!(b.e.ev.contains(&Ev::OfferThird(1366, 768, 5632)));
+    }
+}
+
+#[test]
+fn with_the_gop_on_hdmi_a_1_and_the_third_screens_slots_missing_hdmi_a_2_stays_dark_said_and_nothing_is_written() {
+    let table: &'static [u8] = Box::leak(vfct(&plain()).into_boxed_slice());
+    for (pixels, client, why) in [(false, true, "SLOT 7 NOT GRANTED, SLOT 8 GRANTED"), (true, false, "SLOT 7 GRANTED, SLOT 8 NOT GRANTED")] {
+        let mut e = gop_on_hdmi_a_1();
+        (e.no_third_pixels, e.no_third_client) = (!pixels, !client);
+        let mut m = ryzen_2(e, hdmi_monitor(), third_monitor());
+        let s = start_with(&mut m, &release(), table, &mut Log(vec![]));
+        assert!(s.run.is_none() && said(&m, &format!("STEP 3 NOT RUN: THE FIRMWARE'S SURFACE REACHES INTO SLOT 5, AND THE THIRD SCREEN'S SLOTS ARE NOT BOTH GRANTED: {}", why)), "{:#?}", m.said);
+        assert!(device(&m.at.0.borrow().e).is_empty());
+    }
+    // First light alone needs no screen: a bring-up build of 8 stages runs them on pipe 1.
+    let mut e = gop_on_hdmi_a_1();
+    e.no_third_pixels = true;
+    let mut m = ryzen_2(e, hdmi_monitor(), third_monitor());
+    let plan = setting::plan(setting::Setting::Light, setting::Bringup { stages_allowed: dcn::FIRST_LIGHT, ..setting::Bringup::RELEASE });
+    let s = start_with(&mut m, &plan, table, &mut Log(vec![]));
+    assert_eq!(s.run.as_ref().map(|r| (r.outcome, r.light.choice.output, r.light.screen)), Some((Outcome::Stopped { done: 8 }, light::HDMI_A_2, light::Screen::Third)), "{:#?}", m.said);
+}

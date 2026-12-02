@@ -83,6 +83,12 @@ impl Screen {
     /// Its pixels' place in BAR 0, so past the frame buffer's base.
     pub fn offset(self) -> u64 { match self { Screen::Second => SURFACE_OFFSET, Screen::Third => THIRD_SURFACE_OFFSET } }
     pub fn other(self) -> Screen { match self { Screen::Second => Screen::Third, Screen::Third => Screen::Second } }
+    /// Whether its range of BAR 0, at the frame buffer's GPU address `fb_base`, is clear of `surface` (a GPU address and
+    /// its bytes): the firmware's scan-out surface, which a 3440x1440 GOP stretches past slot 5's start (213-DRV-0126).
+    pub fn clear_of(self, fb_base: u64, surface: (u64, u64)) -> bool {
+        let (start, end) = (fb_base.saturating_add(self.offset()), fb_base.saturating_add(self.offset() + SURFACE_BYTES as u64));
+        end <= surface.0 || surface.0.saturating_add(surface.1) <= start
+    }
 }
 fn row_on<E: Engine>(s: Screen, e: &mut E, y: usize, pitch: usize, pixels: &[u32]) -> bool {
     match s { Screen::Second => e.row(y, pitch, pixels), Screen::Third => e.third_row(y, pitch, pixels) }
@@ -330,14 +336,46 @@ pub fn expected(o: Output) -> (Firmware, Choice) {
     (f, Choice { pipe: Pipe { dig_fe: o.phy, ..c.pipe }, output: o, ..c })
 }
 
+/// The firmware's scan-out surface (213-DRV-0126), from step 1's values: its HUBP's address (batch 4) and the bytes of its
+/// pitch (batch 4) by its viewport's height (batch 9), at 4 bytes a pixel as step 4 takes the firmware's format; with the
+/// frame buffer's GPU address (batch 6). None where step 1 did not read them.
+pub fn firmware_surface(s: &Store, f: &Firmware) -> Option<(u64, (u64, u64))> {
+    let pipe = (0..4u8).find(|&n| f.hubps[n as usize])?;
+    let address = (s.field(R::HubpreqPrimarySurfaceAddressHigh, pipe, PRIMARY_SURFACE_ADDRESS_HIGH)? as u64) << 32 | s.get(R::HubpreqPrimarySurfaceAddress, pipe)? as u64;
+    let pitch = s.field(R::HubpreqSurfacePitch, pipe, PITCH)? as u64 + 1;
+    let height = s.field(R::HubpPriViewportDimension, pipe, PRI_VIEWPORT_HEIGHT)? as u64;
+    let fb_base = (s.field(R::DcnVmFbLocationBase, 0, VM_16MIB)? as u64) << 24;
+    Some((fb_base, (address, pitch * height * 4)))
+}
+
+/// The driver screen a run takes (213-DRV-0126): the first of `wanted` whose range of BAR 0 is clear of the firmware's
+/// scan-out surface, so that its pixels are never the firmware's; the first when step 1 did not read that surface.
+pub fn screen_for(s: &Store, f: &Firmware, wanted: &[Screen]) -> Result<Screen, Refusal> {
+    let Some((fb_base, surface)) = firmware_surface(s, f) else { return wanted.first().copied().ok_or(Refusal::NoScreen) };
+    wanted.iter().copied().find(|w| w.clear_of(fb_base, surface)).ok_or(Refusal::FirmwareSurface(wanted.last().copied().unwrap_or(Screen::Second)))
+}
+
+/// The HDMI socket whose PHY the firmware's own pipe drives (213-DRV-0126): step 1 read in full, one timing generator
+/// running and one board back end enabled, as `assess_for` tells the firmware's pipe, and that back end a socket's PHY.
+/// That socket's monitor is the compositor's first screen; display leaves it as it is.
+pub fn firmware_socket(s: &Store) -> Option<Output> {
+    if s.batches() < crate::batches::STEP3_BATCHES { return None; }
+    let runs = (0..4).filter(|&t| s.field(R::OtgControl, t, OTG_CURRENT_MASTER_EN_STATE) == Some(1)).count();
+    let enabled = |p: &u8| s.field(R::DigBeEnCntl, *p, DIG_ENABLE) == Some(1);
+    let phy = BOARD_PHYS.iter().copied().find(enabled).filter(|_| runs == 1 && BOARD_PHYS.iter().filter(|&p| enabled(p)).count() == 1)?;
+    SOCKETS.iter().copied().find(|o| o.phy == phy)
+}
+
 /// Step 3 ready for its run on HDMI-A-1, as `prepare_on`.
 pub fn prepare(s: &Store, timing: Timing, signal: Signal, build: &'static str) -> Result<Light, Refusal> { prepare_on(s, HDMI_A_1, timing, signal, build) }
 
 /// Step 3 ready for its run on `output` from step 1's values, as display starts it and as a monitor plugged in starts it
-/// again (213-DRV-0096): the pipes `assess_for` finds, the plan for `timing` in `signal`, step 4's reference, the build.
+/// again (213-DRV-0096): the pipes `assess_for` finds, the plan for `timing` in `signal`, step 4's reference, the build,
+/// and the second screen, or the third where the firmware's surface reaches into the second's range (213-DRV-0126).
 pub fn prepare_on(s: &Store, output: Output, timing: Timing, signal: Signal, build: &'static str) -> Result<Light, Refusal> {
     let (f, c) = assess_for(s, output)?;
-    Ok(Light::new_with(f, c, timing, signal)?.with_reference(reference(s, &f, &c)).with_build(build))
+    let screen = screen_for(s, &f, &[Screen::Second, Screen::Third])?;
+    Ok(Light::new_with(f, c, timing, signal)?.with_reference(reference(s, &f, &c)).with_build(build).with_screen(screen))
 }
 
 /// Why step 3 does not run.
@@ -380,6 +418,10 @@ pub enum Refusal {
     SharesLit,
     /// The guard has no room left for the blocks of another lit pipe.
     GuardFull,
+    /// The firmware's scan-out surface reaches into this screen's range of BAR 0, the last one left (213-DRV-0126).
+    FirmwareSurface(Screen),
+    /// No screen asked for.
+    NoScreen,
     Plan(PlanError),
 }
 
@@ -404,6 +446,8 @@ impl fmt::Display for Refusal {
             Refusal::OtherBackEnd(p) => write!(f, "DIG BACK END {} IS ENABLED, AND IS NEITHER THE FIRMWARE'S NOR DISPLAY'S", LETTERS[*p as usize % 5]),
             Refusal::SharesLit => f.write_str("THE CHOSEN PIPE SHARES A BLOCK WITH THE PIPE DISPLAY HAS LIT"),
             Refusal::GuardFull => f.write_str("THE GUARD HAS NO ROOM LEFT FOR ANOTHER LIT PIPE'S BLOCKS"),
+            Refusal::FirmwareSurface(s) => write!(f, "THE FIRMWARE'S SCAN-OUT SURFACE REACHES INTO SLOT {} (THE {} SCREEN'S PIXELS), AND NO SCREEN CLEAR OF IT IS LEFT", s.slot(), s.name()),
+            Refusal::NoScreen => f.write_str("NO SCREEN ASKED FOR"),
             Refusal::Plan(e) => write!(f, "THE PLAN: {:?}", e),
             Refusal::Surface { bytes } => write!(f, "THE MODE'S SURFACE, {} BYTES, DOES NOT FIT SLOT 5'S {}", bytes, SURFACE_BYTES),
         }
@@ -1167,7 +1211,8 @@ impl<E: Engine> atom::Machine for Adapter<'_, E> {
     fn write(&mut self, reg: Reg, value: u32) -> bool {
         let w = match self.guard.check(reg) {
             Ok(w) => w,
-            Err(Refused::OffRoute(o) | Refused::Lit(o)) if o == TABLE12_SETS_FOR_EVERY_PHY && self.tag.2 == dcn::TABLE_SETPIXELCLOCK => return self.leave(reg, value),
+            // PHY A the firmware's too (213-DRV-0126): left where it holds the value, never written.
+            Err(Refused::OffRoute(o) | Refused::Lit(o) | Refused::Firmware(o)) if o == TABLE12_SETS_FOR_EVERY_PHY && self.tag.2 == dcn::TABLE_SETPIXELCLOCK => return self.leave(reg, value),
             Err(r) => { self.refused = Some(r); return false; }
         };
         let Some(old) = self.engine.read(reg) else { self.unreadable = Some(reg.offset()); return false };
@@ -1196,7 +1241,7 @@ impl<E: Engine> Adapter<'_, E> {
             self.out.line(format_args!("{}{} T{} LEFT PHY A'S RDPCSTX_PHY_FUSE0 AT {:05X} AS IT IS: TABLE 12 SETS IT FOR EVERY PHY, AND IT HOLDS THAT VALUE ({:08X})",
                 tag.0, tag.1, tag.2, o, old));
         } else {
-            self.refused = Some(if self.guard.check(reg) == Err(Refused::Lit(o)) { Refused::Lit(o) } else { Refused::OffRoute(o) });
+            self.refused = Some(self.guard.check(reg).err().unwrap_or(Refused::OffRoute(o)));
             self.out.line(format_args!("{}{} T{} REFUSED PHY A'S RDPCSTX_PHY_FUSE0 AT {:05X}: TABLE 12 SETS IT FOR EVERY PHY, AND THIS WRITE WOULD CHANGE IT FROM {:08X} TO {:08X}",
                 tag.0, tag.1, tag.2, o, old, value));
         }
