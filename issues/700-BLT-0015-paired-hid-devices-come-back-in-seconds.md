@@ -34,6 +34,15 @@ The trackpad came 57 s after `bt_hci` was up. The code (`bt_host/src/stack.rs`, 
 
 Then the keyboard's page failed after its 5.12 s (it was asleep too), and only then was the trackpad paged.
 
+**The maintainer's addition (2026-12-02, later):** his Apple keyboard has forgotten the Ryzen. Its old key is still in
+`data/bluetooth`. He puts it into pairing mode, but it stays there only about 15 s. `bt_hci` pages it once a minute
+after its back-off (`STILL NOT CONNECTED: 10 TRIES IN 10 MIN FAILED (THE LAST STATUS 04) … TRIED AGAIN EACH 60 S`),
+so every page misses the window. He asks for a pairing window:
+- a listed HID device not connected, or whose key failed, is paged often enough to meet a 15 s pairing mode;
+- this runs for five minutes after the start, and again for five minutes when the owner asks through a file;
+- the long back-off stays outside the window;
+- the passkey line is said the moment it comes, and the passkey request lives as long as the HCI allows.
+
 ## Plan
 
 - **The LE connection gets its own slot.** It runs beside a BR/EDR page, so an asleep LE device never holds the
@@ -54,6 +63,21 @@ Then the keyboard's page failed after its 5.12 s (it was asleep too), and only t
 - **HID before audio.** Of the devices due at the same time, the HID devices go first, then the LE ones, then the
   audio ones. The list's order breaks the remaining ties. The device due longest still goes first (700-BLT-0012).
 - **The back-off is kept:** 15, 30 and 60 s after BR/EDR failures, 2 s for an LE device.
+- **A pairing window of `WINDOW_MS` (5 min).** While it lasts, a classic device that is not linked is paged again
+  `WINDOW_RETRY_MS` (0.5 s) after a failed page, not after its back-off. Each page after its first gets the page timeout
+  `WINDOW_PAGE_TIMEOUT` (0x1000 slots, 2.56 s: both page trains of a device that scans every 1.28 s). So a page starts
+  about every 3 s, and any 15 s holds two pages or more, one of them whole, even beside a speaker's pages.
+  - It opens for every classic HID device at the start.
+  - It opens for a device whose key was refused (05 or 06).
+  - It opens for a device the owner names in `data/inbox/bt-pair.txt`, a line an address. `bt_hci` reads that file
+    every 3 s. A delivery that changes its text or time is a new ask. A device not listed, or an LE one (looked for every
+    2 s anyway), gets no window, and the line says why.
+  - When a window ends with the device not connected, one line says so, and its back-off (60 s after three failures)
+    comes back.
+- **The passkey.** `TYPE nnnnnn ON IT, THEN ENTER` is said in the step its event comes, as before. An L2CAP channel a
+  device asked for before the link was secure no longer times out after 30 s while it waits. The link's security, or its
+  end, ends it. So a passkey typed slowly still opens the device's channels. The host sets no other limit on the
+  pairing; the controller's and the keyboard's own timeouts stay theirs.
 - **One line a device** says when it first came after the start: how long after the start it came, when it was
   first tried, and how many tries failed before. The first try's own line says how long after the start it was made.
 
@@ -68,13 +92,23 @@ Then the keyboard's page failed after its 5.12 s (it was asleep too), and only t
   - a controller that refuses concurrent attempts (Command Disallowed): the stack makes one at a time, the trackpad
     still comes within 15 s, and the mouse's refused try is not counted as a failure;
   - two LE devices, one asleep: the other is connected within `LE_TURN_MS` and a few seconds;
-  - the back-off: an asleep keyboard is paged again after 15, 30 and 60 s, while the mouse's LE waits go on;
-  - the line for each device: when it came, when it was first tried, how many tries failed.
+  - the back-off: an asleep speaker is paged again after 15, 30 and 60 s, and so is the keyboard once its window is
+    over;
+  - the line for each device: when it came, when it was first tried, how many tries failed;
+  - the start's pairing window: an asleep keyboard's pages; any 15 s of the window holds two or more, one whole; the
+    first page full and the rest short; the window's end said once;
+  - the owner's ask: a keyboard that forgot us, in pairing mode for 15 s at a time its back-off would miss, is caught.
+    Its old key is refused, it pairs again with a passkey said in the step it was shown, and the link waits the minute
+    the typing takes;
+  - the asks file: a new or changed file is an ask, the same file read again is not;
+  - a channel held for security waits 70 s for a passkey and is admitted after.
 - [ ] Each new check fails with its code removed (mutation checks).
 - [ ] `bt_host`'s suites and all of `scripts/host_tests.sh` pass, and the CI groups "build (x86)", "build (x86 test
       programs)" and "x86: keys, shell, tools" pass.
 - [ ] On the Ryzen (MC-12.1): the trackpad, and the MX when it is awake, come within a few seconds of `bt_hci`'s UP.
       The log has each device's first try and the time it came.
+- [ ] On the Ryzen (MC-12.1): the Apple keyboard, put into pairing mode within a window, is paired again. The passkey
+      line comes, he types it, and the keyboard types into MIND Core.
 
 ## Related
 

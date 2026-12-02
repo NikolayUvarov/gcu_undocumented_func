@@ -37,6 +37,8 @@ pub struct Device {
     pub quiet_tries: u32, pub summed_at: u64,
     /// Since the stack started (700-BLT-0015): when it was first tried, and whether it has come.
     pub tried_at: Option<u64>, pub came: bool,
+    /// Until when it is in a pairing window (paged every few seconds, not after its back-off); 0: in none.
+    pub window_until: u64,
 }
 
 pub struct Devices { pub list: [Option<Device>; DEVICES] }
@@ -75,7 +77,7 @@ impl Devices {
             let (Some(addr), Some(kind), true) = (addr, kind, known) else { bad(n + 1, line); continue };
             if self.get(addr).is_some() { continue; }
             match self.list.iter_mut().find(|d| d.is_none()) {
-                Some(slot) => *slot = Some(Device { addr, kind, random, tone, hz44, volume, key: None, ltk: None, next_try: 0, failures: 0, quiet_tries: 0, summed_at: 0, tried_at: None, came: false }),
+                Some(slot) => *slot = Some(Device { addr, kind, random, tone, hz44, volume, key: None, ltk: None, next_try: 0, failures: 0, quiet_tries: 0, summed_at: 0, tried_at: None, came: false, window_until: 0 }),
                 None => bad(n + 1, line),
             }
         }
@@ -120,3 +122,30 @@ impl Devices {
         at
     }
 }
+
+/// The owner's asks for a pairing window (`data/inbox/bt-pair.txt`, 700-BLT-0015), a line an address: the file as last
+/// read, so that one that appears, or whose text or time changes, is a new ask, and the same delivery read again is not.
+#[derive(Default)]
+pub struct PairAsks { last: Option<(u64, u32)> }
+
+impl PairAsks {
+    pub const fn new() -> Self { Self { last: None } }
+
+    /// The file now, its text and time (None: not there): on a new ask each address in it goes to `each`, each line not
+    /// understood to `bad` with its number; whether it was a new ask.
+    pub fn read(&mut self, file: Option<(&str, u32)>, mut each: impl FnMut(Addr), mut bad: impl FnMut(usize, &str)) -> bool {
+        let seen = file.map(|(t, modified)| (fnv(t.as_bytes()), modified));
+        if seen == self.last { return false; }
+        self.last = seen;
+        let Some((text, _)) = file else { return false };
+        for (n, line) in text.lines().enumerate() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() { continue; }
+            match words(line).next().and_then(Addr::parse) { Some(a) => each(a), None => bad(n + 1, line) }
+        }
+        true
+    }
+}
+
+/// FNV-1a, 64 bits: enough to tell one delivery's text from another's.
+fn fnv(bytes: &[u8]) -> u64 { bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x0100_0000_01B3)) }

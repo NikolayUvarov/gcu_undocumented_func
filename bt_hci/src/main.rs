@@ -10,8 +10,10 @@
 //!   inquiries, 700-BLT-0003; and a usb_host kept busy on the boot stick's xHCI looks like a hung machine).
 //! - Else the host stack (bt_host, linked in for the testing stage, 700-BLT-0005 and on): it pages, pairs and serves
 //!   only the devices `data/bluetooth/devices.txt` or a list delivered to `data/inbox/bt-devices.txt` names, and runs
-//!   the listening rounds `data/bt-listen.txt` (or `data/inbox/bt-listen.txt`) asks for.
+//!   the listening rounds `data/bt-listen.txt` (or `data/inbox/bt-listen.txt`) asks for. A device the owner names in
+//!   `data/inbox/bt-pair.txt` gets a pairing window of five minutes (700-BLT-0015).
 
+use bt_host::devices::PairAsks;
 use bt_host::driver::{self, Bring, Firmware, Next, Port, PortError};
 use bt_host::stack::{Stack, Up};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, SLOT_AUDIO, SLOT_DEV0, SLOT_FILE, SLOT_PRIV, SLOT_VFS};
@@ -44,6 +46,10 @@ const KEYS: &str = "data/bluetooth/keys.txt";
 /// The same put in Effector's delivery root, so that a bench names its devices and asks for rounds from afar.
 const INBOX_DEVICES: &str = "data/inbox/bt-devices.txt";
 const INBOX_LISTEN: &str = "data/inbox/bt-listen.txt";
+/// The owner's ask for a pairing window, a line an address, below `data/` (700-BLT-0015); read this often. A delivery
+/// that changes the file's text or time is a new ask.
+const INBOX_PAIR: &str = "inbox/bt-pair.txt";
+const PAIR_POLL_MS: u64 = 3_000;
 /// The machine's output read from the audio gateway's sink a tenth of a second ahead, at least 10 ms at a time.
 const OUTPUT_FRAMES: usize = 4_800;
 const OUTPUT_LEAST: usize = 480;
@@ -132,6 +138,19 @@ fn read_text<'a>(path: &str, buf: &'a mut [u8]) -> Option<&'a str> {
     core::str::from_utf8(&buf[..n]).ok()
 }
 
+/// The owner's ask through the reader's `data` directory, held from before the scope: its text and time.
+fn read_pair<'a>(data: &mind::fs::Dir, buf: &'a mut [u8]) -> Option<(&'a str, u32)> {
+    let (n, modified) = mind::idl::wire::with_timeout(2_000, || -> Result<(usize, u32), ()> {
+        let mut file = data.file(INBOX_PAIR, 0).map_err(|_| ())?;
+        let modified = file.metadata().map_err(|_| ())?.modified;
+        if file.size() > buf.len() { return Err(()); }
+        let mut at = 0;
+        while at < file.size() { let n = file.read(&mut buf[at..]).map_err(|_| ())?; if n == 0 { break; } at += n; }
+        Ok((at, modified))
+    }).ok()?;
+    Some((core::str::from_utf8(&buf[..n]).ok()?, modified))
+}
+
 /// The keys file written whole; false when it could not be.
 fn write_keys(stack: &Stack) -> bool {
     let mut text = [0u8; 2048];
@@ -178,6 +197,8 @@ fn main(_info: &'static BootInfo) {
         stack.devices.load(t, |n, line| say(format_args!("{} LINE {} NOT UNDERSTOOD: {}", path, n, line)));
     };
     load(&mut stack, INBOX_DEVICES, &mut text);
+    // The data directory through the reader, kept: the owner's ask for a pairing window is read there after the scope.
+    let data = mind::fs::Dir::open("data").ok();
     // A writable client of data/bluetooth when init grants one (asked of KRN): from here every file is in it.
     let writable = mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT;
     if writable { mind::fs::use_scope(Endpoint(SLOT_FILE), BLUETOOTH_DIR); }
@@ -217,8 +238,18 @@ fn main(_info: &'static BootInfo) {
     let (mut held, mut refused) = (false, false);
     let mut reports = Reports::default();
     let mut output = [0i16; 2 * OUTPUT_FRAMES];
+    let mut asks = PairAsks::new();
+    let mut pair_poll = 0;
+    if data.is_none() { say(format_args!("data/{} NOT READ: NO DIRECTORY data THROUGH THE READER", INBOX_PAIR)); }
     loop {
         let t = now();
+        // A device the owner names gets a pairing window (700-BLT-0015).
+        if let Some(data) = data.as_ref().filter(|_| t >= pair_poll) {
+            pair_poll = t + PAIR_POLL_MS;
+            let file = read_pair(data, &mut text);
+            let stack = &mut d.stack;
+            asks.read(file, |a| stack.pairing_window(a, t), |n, line| say(format_args!("data/{} LINE {} NOT UNDERSTOOD: {}", INBOX_PAIR, n, line)));
+        }
         let next = d.step(&mut usb, &mut |u| match u {
             Up::Keyboard(r) => {
                 let (events, failed) = (reports.events, reports.failed);
