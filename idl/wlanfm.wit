@@ -1,4 +1,4 @@
-/// A FullMAC Wi-Fi radio (`bcm_fmac`, 100004-MOB-0015), for the station service `wlan` alone (100004-NET-0103, MC-2.3):
+/// A FullMAC radio (`bcm_fmac`, 100004-MOB-0015), for the station service `wlan` alone (100004-NET-0103, MC-2.3):
 /// the chip's firmware scans, joins, makes the WPA2 handshake and passes Ethernet frames, so the driver moves those and
 /// keeps nothing of the station's policy. Which network to join, in what order, which to set aside, the remembered
 /// networks, the passphrase and the country are the station's: the radio gets the PMK the station derived, never the
@@ -7,12 +7,12 @@
 /// Events come in order through `event`, which answers `empty` when none is waiting, and `wait` answers once one is.
 /// A scan's results are read with `results` after its `scan-done` event; a new scan drops the old results.
 ///
-/// 1.0 (100004-NET-0103): a draft for MOB's remarks, not fixed yet.
+/// 1.0 (100004-NET-0103): the first version, with MOB's remarks on the draft (`NET/2026-11-30T0953Z-MOB-…`).
 package mind:wlanfm@1.0.0;
 
 interface wlanfm {
     /// Why a request failed. `no-device`: the chip is not up; `busy`: a scan or join is under way, or the transmit
-    /// queue is full; `empty`: nothing is waiting; `invalid`: a channel, SSID or frame the radio does not take;
+    /// queue is full; `empty`: nothing is waiting; `invalid`: a channel, SSID, PMK or frame the radio does not take;
     /// `unsupported`: a security the firmware cannot make; `failed`: the chip did not do it.
     enum error { no-device, busy, empty, invalid, unsupported, failed }
 
@@ -21,33 +21,46 @@ interface wlanfm {
     /// limits, and the channel it is joined on (0: none).
     record info { mac: u64, bands: u8, channels: list<u8, 64>, supported: list<u8, 64>, channel: u8 }
 
-    /// One network the scan heard: its BSSID, SSID, channel, signal as minus dBm (60 is -60 dBm, 0 not measured), and
-    /// the beacon's RSN and WPA elements as sent (empty when absent), from which the station reads its security.
-    record heard { bssid: u64, ssid: list<u8, 32>, channel: u8, signal: u8, rsn: list<u8, 64>, wpa: list<u8, 64> }
+    /// One network the scan heard: its BSSID, SSID, control channel, signal as minus dBm (60 is -60 dBm, 0 not
+    /// measured), whether its capabilities set Privacy (an open network clears it, a WEP one sets it with neither
+    /// element), and the beacon's RSN and WPA elements whole, element ID and length bytes included, empty when absent.
+    /// An element longer than its list keeps its first bytes and its own length byte, so a cut one is seen as cut.
+    record heard { bssid: u64, ssid: list<u8, 32>, channel: u8, signal: u8, privacy: bool, rsn: list<u8, 257>, wpa: list<u8, 257> }
 
-    /// How to join: `open`, or `wpa2-psk` with the 32-byte PMK, for which the firmware's supplicant makes the 4-way
-    /// handshake (CCMP pairwise and group).
-    enum security { open, wpa2-psk }
+    /// How to join: `open`; `wpa2-psk` with the 32-byte PMK, for which the firmware's supplicant makes the 4-way
+    /// handshake with CCMP pairwise and group; `wpa2-psk-tkip-group`, the same with a TKIP group cipher, as WPA/WPA2
+    /// mixed networks keep, which the station asks for only when the network's RSN names a TKIP group.
+    enum security { open, wpa2-psk, wpa2-psk-tkip-group }
 
-    /// What happened, in order. `scan-done`: the results are ready; `link-up`: joined `bssid` on `channel`; `link-down`:
-    /// the link ended, with the firmware's reason code (802.11 reason or status, 0 if none).
+    /// What happened, in order. `scan-done`: the results are ready (a scan the firmware does not end is stopped after
+    /// 10 s, and this follows). `link-up`: joined `bssid` on `channel`, the handshake done for a key; a `link-up` while
+    /// joined means the firmware moved to another BSS of the network. `link-down`: the link or the join ended, with
+    /// its cause and the code behind it.
     enum happened { scan-done, link-up, link-down }
-    record event { happened: happened, bssid: u64, channel: u8, reason: u16 }
+    /// Why a link or a join ended: `none` (not a `link-down`); `left` (asked); `not-found` (no such BSS answered);
+    /// `refused` (authentication or association refused, `reason` the 802.11 status); `handshake` (the 4-way handshake
+    /// failed, `reason` the firmware supplicant's code); `deauthenticated` and `disassociated` (by the access point,
+    /// `reason` the 802.11 reason); `lost` (beacons lost); `timeout` (the radio's own deadline for the join).
+    enum cause { none, left, not-found, refused, handshake, deauthenticated, disassociated, lost, timeout }
+    record event { happened: happened, bssid: u64, channel: u8, cause: cause, reason: u16 }
 
     info: func() -> result<info, error>;
-    /// Starts a scan of `channels` (empty: every channel the limits leave), active only where the limits let the radio
-    /// send. Its end is a `scan-done` event.
+    /// Starts a scan of `channels` (empty: every channel the limits leave), passive where any channel asked for is
+    /// listen-only. Its end is a `scan-done` event.
     scan: func(channels: list<u8, 64>) -> result<_, error>;
-    /// The last scan's results, from `from` on, at most 16 at a time.
+    /// The last scan's results, from `from` on, at most 16 at a time, each BSSID once at its strongest; an empty list
+    /// past the end. Error busy: a scan is under way.
     results: func(from: u16) -> result<list<heard, 16>, error>;
-    /// Joins `ssid` at `bssid` on `channel`; the outcome is a `link-up` or `link-down` event.
+    /// Joins `ssid` at `bssid` on `channel` (a zero `bssid`: any BSS of the SSID); the outcome is a `link-up` or a
+    /// `link-down` event. The PMK is exactly 32 bytes for the WPA2 cases, else error invalid; for `open` it is ignored.
     join: func(ssid: list<u8, 32>, bssid: u64, channel: u8, security: security, pmk: bytes<32>) -> result<_, error>;
-    /// Leaves the network, if any; a `link-down` event follows.
+    /// Leaves the network. A `link-down` follows only if a link or a join was under way.
     leave: func() -> result<_, error>;
     /// The oldest event. Error empty: none is waiting.
     event: func() -> result<event, error>;
 
-    /// Sends one Ethernet frame over the link. Error invalid: no link, or a frame too short or too long.
+    /// Sends one Ethernet frame, 14 to 1514 bytes, over the link. Error invalid: no link, or a frame too short or too
+    /// long; busy: the firmware takes no frame now.
     send: func(frame: bytes<1514>) -> result<_, error>;
     /// The oldest received Ethernet frame. Error empty: none is waiting.
     receive: func() -> result<bytes<1514>, error>;
@@ -56,7 +69,9 @@ interface wlanfm {
 
     /// The country's limit on one channel, as `wlanhw`'s: the most EIRP in dBm, and whether the radio may only listen.
     record limit { channel: u8, eirp: u8, listen: bool }
-    /// Applies country `code`'s limits (two capital letters, or `00`) through the firmware's country setting; answers
-    /// the radio's info after. `failed`: the firmware refused them, and the radio sends nothing until limits it takes are set.
+    /// Applies country `code`'s limits (two capital letters, or `00`) through the firmware's country setting, and
+    /// answers the radio's info after. For `00`, which a firmware may lack, the radio keeps its own country with these
+    /// limits on top. A FullMAC firmware keeps its power per country, so `eirp` may not be applied. `failed`: the
+    /// firmware refused them, and the radio leaves, scans passively and sends nothing until limits it takes are set.
     set-country: func(code: string<2>, limits: list<limit, 64>) -> result<info, error>;
 }
