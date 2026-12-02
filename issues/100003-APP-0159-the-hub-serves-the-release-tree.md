@@ -81,7 +81,7 @@
 - **Left:**
   - the updater's signed fetch (UPD): until it signs, no device fetches a restricted channel;
   - the packages, which wait for UPD's signed index;
-  - a rate in bytes per user, which the signature now allows.
+  - a rate in bytes per user: blobs and manifests stay unsigned (8.3, as agreed), so their bytes have no user, and they are counted per network alone.
 
 ## Related
 
