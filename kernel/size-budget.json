@@ -1,5 +1,5 @@
 {
-  "budget": 8705,
+  "budget": 8725,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -80,6 +80,11 @@
       "date": "2026-12-02",
       "to": 8705,
       "why": "100004-KRN-0320 (5 lines in arch/aarch64/devicetree.rs; the blocks' list and the rule are common/nodes.rs's add_h616_display, outside kernel/src, with its host test): the H616's five display blocks added to the platform nodes' table on a tree that names none of them (the Zero 3's U-Boot tree). What PLATFORM_MMIO lends is the kernel's table, checked against every other node, RAM and the kernel's own registers (MC-3.1, MC-3.3); init cannot add to it. 8702 lines after it; about 3 of room."
+    },
+    {
+      "date": "2026-12-02",
+      "to": 8725,
+      "why": "100004-KRN-0321 (21 lines in scheduler.rs: make_screen, 17; PLATFORM_SCREEN_DMA, 2; its flag, 2): on a board with no screen from the firmware and the H616's display, the boot screen made in a frame-pool region before init, and that region as a DMA capability for sunxi_display. Every task's BootInfo and the framebuffer PLATFORM_FRAMEBUFFER lends are the kernel's, set before the first task runs (MC-3.1, MC-11.1): no service could make the screen the compositor and the driver share. 8723 lines after it; about 2 of room."
     }
   ]
 }

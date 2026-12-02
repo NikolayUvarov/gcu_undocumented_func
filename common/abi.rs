@@ -85,11 +85,14 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // a CPU without RDRAND or RNDR (100000-KRN-0279).
 // ABI 43 adds PLATFORM_DEVICE_TREE and SYSCALL_NODE_UPDATE: the tree's properties and the clocks, resets and pins of nodes
 // no driver holds, for init (100004-KRN-0305).
+// ABI 44 adds PLATFORM_SCREEN_DMA: the boot screen the kernel made in a region of its own where the firmware gave none
+// and a display engine it knows is there (the Zero 3's HDMI), as a DMA region for the engine's driver (100004-KRN-0321);
+// and KEY_VOLUME_UP, KEY_VOLUME_DOWN and KEY_MUTE, for a remote's and a keyboard's volume keys (100004-KRN-0322).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 43;
+pub const ABI_VERSION: u32 = 44;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -630,6 +633,10 @@ pub const PLATFORM_MMIO_WITH_SHARERS: usize = 19;
 // A read-only copy of the flattened device tree the firmware handed over, ERR_NOT_FOUND without one (ABI 43,
 // 100004-KRN-0305): what a node's properties say beyond its registers and lines (a PHY's address, delays, a MAC address).
 pub const PLATFORM_DEVICE_TREE: usize = 20;
+// The boot screen as a DMA region, ERR_NOT_FOUND unless the kernel made it (ABI 44, 100004-KRN-0321): with no screen from
+// the firmware and the H616's display blocks, one frame of MADE_SCREEN below 4 GiB, which PLATFORM_FRAMEBUFFER gives too.
+pub const PLATFORM_SCREEN_DMA: usize = 21;
+pub const MADE_SCREEN: (usize, usize) = (1920, 1080);
 // The platform's devices outside PCI (100000-KRN-0171): the device tree's enabled nodes that have registers on the CPU's
 // bus (not the memory, the interrupt controller and the PCI host the kernel drives), or on a board without a tree the
 // same records the kernel makes from the ACPI tables (its UART, PL031, pin controllers and TPM).
@@ -685,6 +692,9 @@ pub const KEY_F1: u16 = 16; // F1..F12 = 16..27
 pub const KEY_SHIFT: u16 = 28; pub const KEY_CTRL: u16 = 29; pub const KEY_ALT: u16 = 30; pub const KEY_CAPS_LOCK: u16 = 31;
 // PrintScreen (E0 37 from a PC keyboard, HID usage 0x46), for a screenshot key (ABI 15, 000-KRN-0149).
 pub const KEY_PRINT_SCREEN: u16 = 33;
+// Volume up, down and mute: an IR remote's (sunxi_ir, 100004-DRV-0124) or a keyboard's consumer keys, for whoever holds
+// audio.wit's set-volume to act on (ABI 44, 100004-KRN-0322).
+pub const KEY_VOLUME_UP: u16 = 34; pub const KEY_VOLUME_DOWN: u16 = 35; pub const KEY_MUTE: u16 = 36;
 // A pointer event (issue 156): the modifier byte holds the buttons (POINTER_*), the character field the movement:
 // bits 0-8 dx, 9-17 dy (both signed, dy grows downwards), 18-21 the wheel (signed, positive: towards the user).
 pub const KEY_POINTER: u16 = 32;
