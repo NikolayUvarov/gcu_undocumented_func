@@ -306,6 +306,8 @@ fn a_device_listed_is_paged_paired_and_secured() {
 #[test]
 fn a_page_that_fails_is_tried_again_later() {
     let mut s = Sim::new("11:22:33:44:55:66 hid\n");
+    // Outside the pairing window a HID device has at the start (700-BLT-0015): its back-off.
+    s.stack.devices.get_mut(PEER).unwrap().window_until = 0;
     s.tick(10);
     let mut p = vec![0x04, 0, 0];
     p.extend_from_slice(&PEER.0);

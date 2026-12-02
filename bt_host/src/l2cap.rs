@@ -137,7 +137,7 @@ impl Channels {
         if c.state != State::Pending { return; }
         let result = if accept { SUCCESS } else { SECURITY_BLOCK };
         command(ctl, handle, SIGNALLING, CONNECTION_RESPONSE, c.ident, &[&w(if accept { local } else { 0 }), &w(c.remote), &w(result), &w(0)]);
-        if accept { self.configure(ctl, i, MTU); } else { self.list[i] = None; changes.push(Change::Refused { handle, psm: c.psm, result }); }
+        if accept { if let Some(c) = self.list[i].as_mut() { c.since = ctl.now; } self.configure(ctl, i, MTU); } else { self.list[i] = None; changes.push(Change::Refused { handle, psm: c.psm, result }); }
     }
 
     /// Closes a channel: a Disconnection Request, the channel gone once answered.
@@ -170,11 +170,12 @@ impl Channels {
         }
     }
 
-    /// Channels that took too long to set up or to close are dropped.
+    /// Channels that took too long to set up or to close are dropped. One held pending for the link's security waits as
+    /// long as the pairing does (a passkey typed on a keyboard, 700-BLT-0015): the link's end or its security ends it.
     pub fn tick(&mut self, ctl: &mut Ctl, changes: &mut Changes) {
         for slot in self.list.iter_mut() {
             let Some(c) = *slot else { continue };
-            if c.state == State::Open || ctl.now < c.since + SETUP_MS { continue; }
+            if matches!(c.state, State::Open | State::Pending) || ctl.now < c.since + SETUP_MS { continue; }
             ctl.say(format_args!("L2CAP CHANNEL {:04X} TO PSM {:04X}: NO ANSWER IN {} S ({:?})", c.local, c.psm, SETUP_MS / 1000, c.state));
             if c.initiator && c.state != State::Closing { changes.push(Change::Refused { handle: c.handle, psm: c.psm, result: NO_RESOURCES }); }
             *slot = None;
