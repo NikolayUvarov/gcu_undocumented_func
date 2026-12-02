@@ -181,6 +181,10 @@ claude/213-DRV-0127-usb-c-displayport, COMMIT 3e763f9fefb7`; the USB-C monitor o
 - HDMI-A-1 lit as the second screen (3440x1440) and HDMI-A-2 as the third (1366x768), as before; both USB-C HPDs followed
   (`DP-2: HPD 4 FOLLOWED ... THE FIRMWARE'S OWN SCREEN`, `DP-1: HPD 3 FOLLOWED ... SENSE 0`); no failure in the log.
 
+**Bench release 202612021426** (slot B confirmed): this branch at 9f6cfefa6 with DRV's 213-DRV-0129, 0130 and 0131 merged
+in a bench tree only, at the coordinator's word, for their board run (`BUILD: BRANCH HEAD, COMMIT 861a7cf73578`): `display`'s
+lines as in 202612021324 (the GOP's link read over AUX3 again, 24 requests, the engine as found), both HDMI screens up.
+
 **What phase 1 leaves for the maintainer's hands** (not done; the build on the Ryzen now does the reading): a USB-C
 monitor plugged in after boot is followed and read on the host model only. On the machine it needs the USB-C monitor
 taken out before a restart (the GOP then on HDMI-A-1, also 0126's open case), plugged in after MIND Core is up, taken
