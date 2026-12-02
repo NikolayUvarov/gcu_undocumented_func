@@ -3,9 +3,10 @@
 //! (213-DRV-0096) and the standing check (213-DRV-0103). Steps 2 to 4 take the HDMI socket whose HPD senses a monitor,
 //! HDMI-A-1 first, and both senses are followed after them, HDMI-A-2 as far as the plan lets it (213-DRV-0112). The other
 //! socket's monitor gets a run of its own beside the first, on the next free pipe, as SECOND_HDMI asks (213-DRV-0113);
-//! with it off one socket is lit at a time (the engine has four pipes). main.rs runs it on the Radeon's windows, the host cases
-//! (`tests/display_light_host.rs`) on a model: a plan that reads nothing maps nothing, one that writes nothing makes no
-//! writer.
+//! with it off one socket is lit at a time (the engine has four pipes). A socket whose PHY the firmware's own pipe drives is
+//! left as it is, the compositor's first screen, and the other socket's monitor taken first (213-DRV-0126). main.rs runs
+//! it on the Radeon's windows, the host cases (`tests/display_light_host.rs`) on a model: a plan that reads nothing maps
+//! nothing, one that writes nothing makes no writer.
 
 use crate::batches::{self, Bus, Order, Out, Store};
 use crate::dcn::{self, field::{DC_HPD_EN, DC_HPD_SENSE}, Output, Reg, R};
@@ -63,8 +64,9 @@ pub fn start<'a, D: Device>(d: &mut D, plan: &Plan, id: u32, engine: usize, vfct
     let mut writer = window.filter(|_| plan.writes()).map(|w| d.writer(w));
     let output = choose(d, plan, &store);
     let edid = step2(d, plan, output, &store, writer.as_mut(), out);
-    // The other socket's monitor, not taken: its EDID read all the same, before any stage runs.
-    let other = light::other(&output).filter(|o| sensed(&store, o));
+    // The other socket's monitor, not taken: its EDID read all the same, before any stage runs; never the firmware's own.
+    let firmware = light::firmware_socket(&store);
+    let other = light::other(&output).filter(|o| sensed(&store, o) && Some(*o) != firmware);
     let other_edid = match (other, writer.as_mut()) { (Some(o), Some(w)) => untaken_edid(plan, o, &store, w, out), _ => None };
     let t3 = d.now_us();
     let mut run = step3(d, plan, output, &store, writer.as_mut(), vfct, edid.as_ref(), build, out);
@@ -73,11 +75,12 @@ pub fn start<'a, D: Device>(d: &mut D, plan: &Plan, id: u32, engine: usize, vfct
     let ms = |us: u64| (us / 1000, us % 1000 / 100);
     let (a, b, c) = (ms(t1.saturating_sub(started)), ms(t2.saturating_sub(t1)), ms(t3.saturating_sub(t2)));
     let name = order_name(plan.order);
+    let screen = run.as_ref().map_or("SECOND", |r| r.light.screen.name());
     match times.and_then(|t| t.offered_us.map(|o| t.start_us + o)) {
         Some(offered) => {
             let (e, f) = (ms(offered.saturating_sub(started)), ms(offered.saturating_sub(t3)));
-            d.say(format_args!("THE SECOND SCREEN OFFERED {}.{} MS AFTER DISPLAY'S START, IN THE {} ORDER: BEFORE STEP 1 {}.{} MS, STEP 1 {}.{} MS, STEP 2 {}.{} MS, STEP 3 TO THE OFFER {}.{} MS",
-                e.0, e.1, name, a.0, a.1, b.0, b.1, c.0, c.1, f.0, f.1));
+            d.say(format_args!("THE {} SCREEN OFFERED {}.{} MS AFTER DISPLAY'S START, IN THE {} ORDER: BEFORE STEP 1 {}.{} MS, STEP 1 {}.{} MS, STEP 2 {}.{} MS, STEP 3 TO THE OFFER {}.{} MS",
+                screen, e.0, e.1, name, a.0, a.1, b.0, b.1, c.0, c.1, f.0, f.1));
         }
         None => { let e = ms(d.now_us().saturating_sub(t3)); d.say(format_args!("NO SECOND SCREEN OFFERED, IN THE {} ORDER: BEFORE STEP 1 {}.{} MS, STEP 1 {}.{} MS, STEP 2 {}.{} MS, STEP 3 {}.{} MS", name, a.0, a.1, b.0, b.1, c.0, c.1, e.0, e.1)) }
     }
@@ -90,7 +93,10 @@ pub fn start<'a, D: Device>(d: &mut D, plan: &Plan, id: u32, engine: usize, vfct
     let second = match (other, writer.as_mut()) {
         (Some(o), Some(w)) => second_run(d, plan, run.as_mut(), o, other_edid.as_ref(), w, vfct, build, out),
         (None, _) if plan.second_hdmi != setting::SecondHdmi::Off => {
-            d.say(format_args!("SECOND HDMI RUN NOT MADE (SECOND_HDMI {}): NO MONITOR SENSED IN THE OTHER HDMI SOCKET", plan.second_hdmi.word()));
+            match light::other(&output).filter(|o| Some(*o) == firmware) {
+                Some(fw) => d.say(format_args!("{}: NO SECOND HDMI RUN THERE (SECOND_HDMI {}): IT IS THE FIRMWARE'S OWN SCREEN, LEFT AS IT IS", light::name(&fw), plan.second_hdmi.word())),
+                None => d.say(format_args!("SECOND HDMI RUN NOT MADE (SECOND_HDMI {}): NO MONITOR SENSED IN THE OTHER HDMI SOCKET", plan.second_hdmi.word())),
+            }
             None
         }
         _ => None,
@@ -124,7 +130,17 @@ fn read_all(bus: &mut impl Bus, plan: &Plan, out: &mut dyn Out, store: &mut Stor
 /// The socket steps 2 to 4 take (213-DRV-0112): the one whose HPD senses a monitor. When both do, HDMI-A-1, or HDMI-A-2 in
 /// a build that takes it first (`HdmiFirst`) where the plan takes it; the other is taken second beside it (213-DRV-0113),
 /// or named as not driven in a build with SECOND_HDMI off. HDMI-A-2 only where the plan takes it; HDMI-A-1 when none does.
+/// A socket whose PHY the firmware's own pipe drives is the compositor's first screen: left as it is, the other socket
+/// taken when its monitor is in and the plan takes it (213-DRV-0126); else as before, step 3 naming the PHY as driven.
 fn choose<D: Device>(d: &mut D, plan: &Plan, s: &Store) -> Output {
+    if let Some((fw, o)) = light::firmware_socket(s).and_then(|fw| light::other(&fw).map(|o| (fw, o))).filter(|(_, o)| sensed(s, o) && plan.takes(o)) {
+        if o == light::HDMI_A_2 {
+            d.say(format_args!("{} IS THE FIRMWARE'S OWN SCREEN: LEFT AS IT IS; HDMI-A-2 TAKEN: HPD 2 SENSES A MONITOR; HDMI_A_2 {}: {}", light::name(&fw), plan.hdmi_a_2.word(), plan.hdmi_a_2.what()));
+        } else {
+            d.say(format_args!("{} IS THE FIRMWARE'S OWN SCREEN: LEFT AS IT IS; {} TAKEN: HPD {} SENSES A MONITOR", light::name(&fw), light::name(&o), o.hpd + 1));
+        }
+        return o;
+    }
     let second_first = plan.hdmi_first == setting::HdmiFirst::HdmiA2;
     match (sensed(s, &light::HDMI_A_1), sensed(s, &light::HDMI_A_2)) {
         (true, true) if second_first && plan.takes(&light::HDMI_A_2) => {
@@ -224,6 +240,16 @@ fn step3<'a, D: Device>(d: &mut D, plan: &Plan, output: Output, store: &Store, w
     };
     if stages == 0 { light::describe(&plan3, false, out); return None; }
     let Some(writer) = writer else { d.say(format_args!("STEP 3 NOT RUN: STEP 1 DID NOT MAP THE ENGINE'S WINDOW")); return None };
+    // The picture in the third screen (213-DRV-0126): its slots needed past first light.
+    if plan3.screen == light::Screen::Third {
+        let (pixels, client) = light::Screens::third_granted(writer);
+        let word = |g: bool| if g { "GRANTED" } else { "NOT GRANTED" };
+        if stages > dcn::FIRST_LIGHT && !(pixels && client) {
+            d.say(format_args!("STEP 3 NOT RUN: THE FIRMWARE'S SURFACE REACHES INTO SLOT 5, AND THE THIRD SCREEN'S SLOTS ARE NOT BOTH GRANTED: SLOT 7 {}, SLOT 8 {}", word(pixels), word(client)));
+            return None;
+        }
+        d.say(format_args!("STEP 3'S PICTURE IN SLOT 7, OFFERED AS THE THIRD SCREEN THROUGH SLOT 8: THE FIRMWARE'S SURFACE REACHES INTO SLOT 5"));
+    }
     let Some((0x1002, 0x1638, image)) = vfct.and_then(atom::vfct_image) else { d.say(format_args!("STEP 3 NOT RUN: NO VBIOS IMAGE FOR 1002:1638")); return None };
     let Ok(image) = atom::Image::new(image) else { d.say(format_args!("STEP 3 NOT RUN: THE VBIOS IMAGE HAS NO ATOM ROM HEADER")); return None };
     let mut interp = Box::new(atom::Interpreter::new(image));
@@ -273,6 +299,8 @@ fn second_run<'a, D: Device>(d: &mut D, plan: &Plan, first: Option<&mut Run<'a>>
     if o == light::HDMI_A_2 { read += batches::read_second(w, plan.batches >= batches::BATCHES, &mut named, &mut store).registers_read; }
     let refused = |d: &mut D, why: &dyn fmt::Display| d.say(format_args!("{}: SECOND HDMI RUN NOT MADE: {}", name, why));
     let next = match light::assess_beside(&store, o, &first.light.firmware, &lit) { Ok((_, c)) => c.pipe.otg, Err(why) => { refused(d, &why); return None; } };
+    // Its screen's range of BAR 0 clear of the firmware's surface (213-DRV-0126), before pipe 2 is read.
+    if let Err(why) = light::screen_for(&store, &first.light.firmware, &[screen]) { refused(d, &why); return None; }
     read += batches::read_pipe(w, next, &mut named, &mut store).registers_read;
     let (timing, signal, why) = light::mode_for(edid, fallback(&o));
     if plan.edid_on(&o) {
@@ -317,13 +345,19 @@ fn second_run<'a, D: Device>(d: &mut D, plan: &Plan, first: Option<&mut Run<'a>>
 /// followed as the first was; a monitor plugged in again then gets the pipe and screen left free. Each run's picture has
 /// its standing check, which reads the other display pipe too: a new underflow or request timeout undoes the run on whose
 /// pipe it is (the firmware's: the run whose check found it), as the watch does; after a failure nothing more is tried.
+/// The socket whose PHY the firmware's own pipe drives is never lit: its plugs are named, nothing run (213-DRV-0126).
 pub struct Follower<'a> {
     run: Option<Run<'a>>, state: hpd::State, f: Option<hpd::Pair>, account: light::Standing, next: u64, standing: bool,
     /// Each socket's HPD sense, when it is followed.
     senses: [Option<Reg>; 2],
     /// The second HDMI run beside the first, while its stages are in place (213-DRV-0113), and its standing check's account.
     second: Option<Run<'a>>, account2: light::Standing,
+    /// The socket the firmware's own pipe drives, as a run or a plug's step 1 found it (213-DRV-0126).
+    firmware: Option<Output>,
 }
+
+/// The socket whose PHY a run's firmware pipe drives, if one (213-DRV-0126).
+fn firmware_of(r: &Run) -> Option<Output> { light::SOCKETS.iter().copied().find(|o| o.phy == r.light.firmware.phy) }
 
 /// The display pipe a standing check's failure is on, if it names one (213-DRV-0113).
 fn pipe_hit(why: &light::Failure) -> Option<u8> {
@@ -364,7 +398,8 @@ impl<'a> Follower<'a> {
         }
         let account = light::Standing::new(w.now_us());
         let next = w.now_us() + light::STANDING_US;
-        Some(Follower { run, state, f, account, next, standing: plan.standing_check, senses, second: None, account2: account })
+        let firmware = run.as_ref().and_then(firmware_of);
+        Some(Follower { run, state, f, account, next, standing: plan.standing_check, senses, second: None, account2: account, firmware })
     }
 
     /// With the start's second HDMI run (213-DRV-0113): its socket's unplug followed while its stages are in place; after a
@@ -388,6 +423,8 @@ impl<'a> Follower<'a> {
     pub fn state(&self) -> hpd::State { self.state }
     /// The output steps 3 and 4 last ran on (lit while the state is), if any.
     pub fn output(&self) -> Option<Output> { self.run.as_ref().map(|r| r.light.choice.output) }
+    /// The socket the firmware's own pipe drives, as display knows it (213-DRV-0126).
+    pub fn firmware(&self) -> Option<Output> { self.firmware }
 
     /// The first run's picture undone after its standing check (213-DRV-0103): the mark kept, nothing tried again on it.
     fn undo_first<E: light::Engine>(&mut self, w: &mut E, why: light::Failure, out: &mut dyn Out) {
@@ -436,6 +473,7 @@ impl<'a> Follower<'a> {
                 (_, Some(r)) => ("LIT", Some(lit(r))),
                 // The second run failed or was undone on the socket the first is not on: not tried again this boot.
                 (None, None) if self.second_state() == Some(hpd::State::Stopped) && self.run.as_ref().is_some_and(|r| socket(&r.light.choice.output) != i) => ("STOPPED AFTER A FAILURE", None),
+                (None, None) if self.firmware == Some(light::SOCKETS[i]) => ("THE FIRMWARE'S OWN SCREEN", None),
                 _ => (match self.f.as_ref().and_then(|f| f.sense(i)) { Some(true) => "A MONITOR, NOT LIT", Some(false) => "NO MONITOR", None => "NOT FOLLOWED" }, None),
             };
         }
@@ -514,6 +552,15 @@ impl<'a> Follower<'a> {
                 drop(self.run.take()); // the last run's journal and interpreter let go before the next is made
                 let mut store = Store::default();
                 read_all(w, plan, out, &mut store);
+                // The firmware's own screen's socket (213-DRV-0126): left as it is, nothing run, the output dark.
+                if let Some(fw) = light::firmware_socket(&store) { self.firmware = Some(fw); }
+                if self.firmware == Some(output) {
+                    (self.state, self.next) = (hpd::State::Dark, w.now_us() + light::STANDING_US);
+                    pair.set(self.state, i);
+                    d.say(format_args!("{}: A MONITOR THERE; IT IS THE FIRMWARE'S OWN SCREEN, LEFT AS IT IS: NOTHING RUN", light::name(&output)));
+                    self.say_sockets(d, plan);
+                    return;
+                }
                 let edid = match ddc::line_of(&output) {
                     Some(line) if plan.edid_on(&output) => ddc::read_on(line, &store, w, out).ok().and_then(|r| ddc::describe(&r, out)),
                     _ => None,
@@ -525,6 +572,10 @@ impl<'a> Follower<'a> {
                 if i == 0 { d.say(format_args!("A MONITOR PLUGGED IN: STEPS 1 TO 4 RAN AGAIN, THE SECOND OUTPUT {:?}", self.state)); }
                 else { d.say(format_args!("A MONITOR ON {}: STEPS 1 TO 4 RAN AGAIN ON IT, THE SECOND OUTPUT {:?}", light::name(&output), self.state)); }
                 self.say_sockets(d, plan);
+            }
+            // A monitor in the firmware's own screen's socket (213-DRV-0126): named, nothing read or run there.
+            hpd::Event::Busy(i) if self.firmware == Some(light::SOCKETS[i]) => {
+                d.say(format_args!("{}: A MONITOR PLUGGED IN THERE; IT IS THE FIRMWARE'S OWN SCREEN, LEFT AS IT IS", light::name(&light::SOCKETS[i])));
             }
             // A monitor beside the lit socket with SECOND_HDMI on, and no second run failed or undone: the second run there.
             hpd::Event::Busy(i) if plan.second_hdmi != setting::SecondHdmi::Off && matches!(pair.second(), None | Some(hpd::State::Dark)) => {
@@ -549,6 +600,10 @@ impl<'a> Follower<'a> {
                 // Its EDID, where the plan reads it, on the engine as it is now; else its blocks read again (HDMI-A-2's).
                 if plan.edid_on(&o) { let store = engine_now(w, plan, &o, out); untaken_edid(plan, o, &store, w, out); }
                 else if i == 1 { batches::read_second(w, true, out, &mut Store::default()); }
+            }
+            // The firmware's own screen's monitor taken out (213-DRV-0126): named, nothing read.
+            hpd::Event::Gone(i) if self.firmware == Some(light::SOCKETS[i]) => {
+                d.say(format_args!("{}: ITS MONITOR TAKEN OUT; IT IS THE FIRMWARE'S OWN SCREEN, LEFT AS IT IS", light::name(&light::SOCKETS[i])));
             }
             // A monitor taken out of a socket not driven: said when it is HDMI-A-2's or the other socket is lit (HDMI-A-1
             // alone stays as quiet as before), and HDMI-A-2's blocks read again.

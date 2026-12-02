@@ -435,11 +435,14 @@ fn step1_in(order: batches::Order, regs: HashMap<u32, u32>, unmapped: &[u32]) ->
     (reads(&ev), store, report, lines(&ev).iter().map(|x| x.to_string()).collect())
 }
 
-// What steps 3 and 4 take from step 1's values: the pipes chosen, and the reference of the firmware's.
-fn taken(s: &batches::Store) -> (Result<(light::Firmware, light::Choice), light::Refusal>, Option<light::Reference>) {
+// What steps 3 and 4 take from step 1's values: the pipes chosen, the reference of the firmware's, and the screen whose
+// range of BAR 0 is clear of the firmware's surface (213-DRV-0126).
+type Taken = (Result<(light::Firmware, light::Choice), light::Refusal>, Option<light::Reference>, Option<Result<light::Screen, light::Refusal>>);
+fn taken(s: &batches::Store) -> Taken {
     let found = light::assess(s);
     let reference = found.as_ref().ok().and_then(|(f, c)| light::reference(s, f, c));
-    (found, reference)
+    let screen = found.as_ref().ok().map(|(f, _)| light::screen_for(s, f, &[light::Screen::Second, light::Screen::Third]));
+    (found, reference, screen)
 }
 
 #[test]
@@ -473,10 +476,22 @@ fn the_production_order_reads_only_what_steps_2_to_4_take_in_the_surveys_order_a
 fn steps_3_and_4_take_the_same_from_either_orders_step_1() {
     let (_, ss, _, _) = step1_in(batches::Order::Survey, ryzen_state(), &[]);
     let (_, ps, _, _) = step1_in(batches::Order::Production, ryzen_state(), &[]);
-    let (found, reference) = taken(&ss);
+    let (found, reference, screen) = taken(&ss);
     assert_eq!(found, Ok(light::EXPECTED));
     assert!(reference.is_some());
-    assert_eq!(taken(&ps), (found, reference));
+    assert_eq!(screen, Some(Ok(light::Screen::Second)));
+    assert_eq!(taken(&ps), (found, reference, screen));
+    // A GOP of 3440x1440 at a pitch of 3456 from the frame buffer's base reaches into slot 5: the third screen in either
+    // order, as the production order reads the firmware's surface address too (213-DRV-0126).
+    let mut wide = ryzen_state();
+    wide.insert(reg(R::HubpreqSurfacePitch, 0), 3455);
+    wide.insert(reg(R::HubpPriViewportDimension, 0), 1440 << 16 | 3440);
+    let (_, ss, _, _) = step1_in(batches::Order::Survey, wide.clone(), &[]);
+    let (_, ps, _, _) = step1_in(batches::Order::Production, wide, &[]);
+    let (f, _, screen) = taken(&ss);
+    assert_eq!(light::firmware_surface(&ss, &f.unwrap().0), Some((0xF4_0000_0000, (0xF4_0000_0000, 3456 * 1440 * 4))));
+    assert_eq!(screen, Some(Ok(light::Screen::Third)));
+    assert_eq!(taken(&ps), taken(&ss));
 }
 
 #[test]
@@ -502,7 +517,11 @@ fn no_register_the_production_order_leaves_unread_changes_what_steps_3_and_4_tak
     let mut names_b = busy_a.clone();
     names_b.insert(reg(R::DigBeCntl, 4), (1 << 1) << 8);
     names_b.insert(reg(R::DigFeCntl, 1), 1 << 24);
-    let states = [ryzen_state(), busy_a, names_b];
+    // The GOP's surface 3440x1440 at a pitch of 3456 from the frame buffer's base: past slot 5's start (213-DRV-0126).
+    let mut wide = ryzen_state();
+    wide.insert(reg(R::HubpreqSurfacePitch, 0), 3455);
+    wide.insert(reg(R::HubpPriViewportDimension, 0), 1440 << 16 | 3440);
+    let states = [ryzen_state(), busy_a, names_b, wide];
     for kind in batches::USED {
         if !(1..=10).any(|b| batches::plan(b, &firmware_known()).iter().any(|n| n.r == kind)) { continue; }
         let gone: Vec<u32> = (0..kind.instances()).map(|i| reg(kind, i)).collect();

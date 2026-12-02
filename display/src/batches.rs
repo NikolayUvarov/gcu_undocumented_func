@@ -240,12 +240,13 @@ pub const BOARD_PHYS: [u8; 4] = [0, 1, 3, 4];
 /// instance the survey reads it: the production order reads these alone (213-DRV-0098). `tests/display_batches_host.rs`
 /// and `tests/display_ddc_host.rs` show that each is taken, and that no other register the survey reads changes what
 /// steps 2 to 4 do.
-pub const USED: [R; 77] = {
+pub const USED: [R; 79] = {
     use R::*;
     [// Batch 1: HPD 1's sense. Batch 2: which timing generator runs, from which OPP; the firmware's timing for stage 9.
      HpdIntStatus, OtgControl, OptcDataSourceSelect, OtgHTotal, OtgVTotal, OtgHBlankStartEnd, OtgVBlankStartEnd,
-     // Batches 3 and 4: the powered HUBPs, what they follow, the firmware's surface's format and pitch.
-     DomainPgStatus, HubpCntl, HubpSurfaceConfig, HubpreqSurfacePitch,
+     // Batches 3 and 4: the powered HUBPs, what they follow, the firmware's surface's format, pitch and address (its
+     // extent decides which screen's range of BAR 0 a run may take, 213-DRV-0126).
+     DomainPgStatus, HubpCntl, HubpSurfaceConfig, HubpreqSurfacePitch, HubpreqPrimarySurfaceAddress, HubpreqPrimarySurfaceAddressHigh,
      // Batch 5: the DIG front and back ends. Batch 6: the frame buffer's base. Batch 8: the DMCUB's control.
      DigFeCntl, DigBeCntl, DigBeEnCntl, DcnVmFbLocationBase, DmcubCntl,
      // Batch 9: the firmware's HUBP and OTG, stage 9's reference and what pipe 1 copies.
