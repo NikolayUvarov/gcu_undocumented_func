@@ -1771,6 +1771,17 @@ fn the_stations_country_goes_to_the_firmware_and_its_limits_are_kept() {
     let mut bench = bench(Faults::default());
     let (mut radio, _) = started(&mut bench);
     let limits: Vec<radio::Limit> = (1..=13).map(|c| radio::Limit { channel: c, eirp: 20, listen: c >= 12 }).collect();
+    // 00 with 12 and 13 listen-only (wlan's, seen on the board): the firmware keeps its own US, so the station's 13 channels
+    // are scanned on the 11 it takes, actively; 12 and 13 alone are none it takes (100004-NET-0103 asks its own channels).
+    let info = radio.set_country(b"00", &limits).unwrap();
+    assert_eq!(info.channels.as_slice(), CHANNELS);
+    assert_eq!(radio.scan(&(1..=13).collect::<Vec<u8>>()), Ok(()));
+    assert_eq!((bench.dongle.borrow().scan_chanspecs.last().unwrap().len(), bench.dongle.borrow().scans.last().unwrap().1), (11, scan::ACTIVE), "1 to 11, active");
+    assert!(poll_until(&mut radio, |r| r.waiting().0));
+    assert_eq!(radio.scan(&[12, 13]), Err(radio::Refusal::Invalid), "none the firmware takes");
+    assert_eq!(radio.scan(&[14]), Err(radio::Refusal::Invalid), "not the chip's");
+    assert!(bench.dongle.borrow().countries.is_empty(), "00 set no firmware country");
+    events(&mut radio);
     let info = radio.set_country(b"DE", &limits).unwrap();
     assert_eq!(bench.dongle.borrow().countries, [country_value(b"DE").to_vec()], "abbreviation DE, revision 0, code DE");
     assert_eq!(info.channels.as_slice(), (1..=13).collect::<Vec<u8>>(), "the firmware's channels under DE");

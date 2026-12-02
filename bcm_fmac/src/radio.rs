@@ -202,16 +202,20 @@ impl<B: Bus, C: Clock> Radio<B, C> {
 
     /// A scan of `channels` (none: every channel the radio may use now), started; its end is a ScanDone. Passive where
     /// the limits leave any of them to listen on only (the firmware's escan has one type for all its channels), and
-    /// over the firmware's channels, passive, while it refused the station's country.
+    /// over the firmware's channels, passive, while it refused the station's country. A channel of the chip's that the
+    /// limits leave but the firmware's own country does not (12 and 13 under its `US`) is not scanned: invalid only a
+    /// channel not the chip's, one the limits leave out, one twice, or none the firmware takes.
     pub fn scan(&mut self, channels: &[u8]) -> Result<(), Refusal> {
         if self.scanning.is_some() || matches!(self.link, Link::Joining(_)) { return Err(Refusal::Busy); }
         let allowed = if self.refused { self.firmware } else { self.channels() };
-        let mut seen = 0u64;
+        let (mut seen, mut asked) = (0u64, Channels::default());
         for &c in channels {
-            if !allowed.contains(c) || seen & bit(c) != 0 { return Err(Refusal::Invalid); }
+            if !SUPPORTED.contains(&c) || seen & bit(c) != 0 { return Err(Refusal::Invalid); }
+            if !self.refused && self.limits.is_some_and(|l| l.allowed & bit(c) == 0) { return Err(Refusal::Invalid); }
             seen |= bit(c);
+            if allowed.contains(c) { asked.push(c); }
         }
-        let list = if channels.is_empty() { allowed } else { Channels::from(channels) };
+        let list = if channels.is_empty() { allowed } else { asked };
         if list.count == 0 { return Err(Refusal::Invalid); }
         let passive = self.refused || list.as_slice().iter().any(|&c| self.listen_only(c));
         let mut chanspecs = [0u16; 64];
