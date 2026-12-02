@@ -184,6 +184,12 @@ claude/213-DRV-0127-usb-c-displayport, COMMIT 3e763f9fefb7`; the USB-C monitor o
 **Bench release 202612021426** (slot B confirmed): this branch at 9f6cfefa6 with DRV's 213-DRV-0129, 0130 and 0131 merged
 in a bench tree only, at the coordinator's word, for their board run (`BUILD: BRANCH HEAD, COMMIT 861a7cf73578`): `display`'s
 lines as in 202612021324 (the GOP's link read over AUX3 again, 24 requests, the engine as found), both HDMI screens up.
+That boot ended at 15:25 UTC, 55 minutes in, with nothing asking for it: neither the server's operations nor the cable's
+list a reboot, the cable's link went silent then, and the machine came up in Linux (the firmware's order after a
+reset). No log of MIND Core's last minutes survives (the stick keeps the hardware reports only). The release before it
+(202612021324, this branch alone) had run 56 minutes without one. The cause is not known: `display`'s only periodic work
+after its start is two more HPD senses read every 50 ms. At 18:03 UTC the machine was put back to MIND Core on the same
+slot (Linux's `boot_switch.py once`): the same lines again, both HDMI screens up.
 
 **What phase 1 leaves for the maintainer's hands** (not done; the build on the Ryzen now does the reading): a USB-C
 monitor plugged in after boot is followed and read on the host model only. On the machine it needs the USB-C monitor
