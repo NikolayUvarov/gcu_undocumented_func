@@ -14,6 +14,7 @@ mod hub;
 mod iso_ring;
 mod ohci;
 mod pending;
+mod revive;
 mod spill;
 mod xhci;
 
@@ -142,6 +143,17 @@ impl core::fmt::Display for Path {
 
 impl Controller {
     fn small(&mut self, length: usize) -> &mut [u8] { self.xhci.dma.bytes(SMALL, length) }
+
+    // A polled endpoint of device `index` that failed is polled again for its next owner, the device's halt cleared
+    // after a stall (213-DRV-0131): a transaction error from a neighbour's plug no longer ends it until a replug.
+    fn revive(&mut self, index: usize, slot: u8, address: u8) {
+        let Some((code, revivals)) = self.xhci.revive(slot, dci(address)) else { return };
+        let revival = revive::revival(code);
+        if revival.clear_halt { let _ = self.control(index, 0x02, 1, 0, address as u16, 0); } // CLEAR_FEATURE ENDPOINT_HALT
+        if !revive::said(revivals - 1) { return; }
+        mind::println!("[USB] {}SLOT {} ENDPOINT {}: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION {} ({}), {} TIMES SO FAR (213-DRV-0131)", Tag(self.xhci.number), slot, dci(address), code,
+            if revival.keep_toggle { "ITS TOGGLE KEPT" } else if revival.clear_halt { "ITS HALT CLEARED ON THE DEVICE" } else { "ITS TOGGLE RESET" }, revivals);
+    }
 
     // A control transfer on device `index`'s endpoint 0 (data in the SMALL area).
     fn control(&mut self, index: usize, request_type: u8, request: u8, value: u16, windex: u16, length: u16) -> core::result::Result<usize, u32> {
@@ -596,7 +608,9 @@ impl Host {
                 let Some(device) = root.devices[index].as_mut() else { continue };
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
                 device.interfaces[iface].owner = badge;
-                let (info, generation) = (device.interfaces[iface].info, device.generation);
+                let (info, generation, slot) = (device.interfaces[iface].info, device.generation, device.slot);
+                // A polled endpoint that failed under the last owner runs again for this one (213-DRV-0131).
+                for endpoint in info.endpoints() { root.revive(index, slot, endpoint.address); }
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, 0x20 * c + index, iface));
             }
@@ -649,7 +663,7 @@ impl Host {
         let device = root.devices[index].as_mut().ok_or(Error::NotFound)?;
         device.interfaces[iface].owner = 0;
         let (slot, info) = (device.slot, device.interfaces[iface].info);
-        for endpoint in info.endpoints() { root.xhci.forget(slot, dci(endpoint.address)); }
+        for endpoint in info.endpoints() { root.xhci.forget(slot, dci(endpoint.address)); root.revive(index, slot, endpoint.address); }
         // Its streams end, and the device goes back to setting 0.
         root.end_bulk_streams(index, info.number);
         if root.xhci.streams_of(slot, Some(info.number)) != 0 { let _ = root.close_streams(index, info.number, 0); }
@@ -681,7 +695,7 @@ impl Host {
             for index in 0..MAX_DEVICES {
                 let Some(device) = root.devices[index] else { continue };
                 for iface in (0..device.count).filter(|&i| device.interfaces[i].owner == badge) {
-                    for endpoint in device.interfaces[iface].info.endpoints() { root.xhci.forget(device.slot, dci(endpoint.address)); }
+                    for endpoint in device.interfaces[iface].info.endpoints() { root.xhci.forget(device.slot, dci(endpoint.address)); root.revive(index, device.slot, endpoint.address); }
                     if let Some(d) = root.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
                     let number = device.interfaces[iface].info.number;
                     root.end_bulk_streams(index, number);
