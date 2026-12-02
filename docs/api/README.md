@@ -221,6 +221,8 @@ Handoff 43 adds `random_source` and `random_seed` after `live_volume_len`: the l
 
 Handoff 44 adds `sun8i_emac`, the Zero 3's Ethernet, after `bcm_fmac` and last before the shell; `init` starts it after `rtl8168`, before `netstack` (100004-KRN-0305): 56 images, `BootInfo` 1312 bytes.
 
+Handoff 45 adds `sunxi_display` and `sunxi_ir`, the boards' display engines and the H5's IR receiver, after `sun8i_emac` and last before the shell (100004-KRN-0315): 58 images, `BootInfo` 1344 bytes. `audio_gw` is on the aarch64 image too, started there on the H5's codec alone (100004-KRN-0316).
+
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`.
 

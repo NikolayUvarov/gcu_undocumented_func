@@ -22,7 +22,7 @@ BOOT_FILES = re.findall(r'"([\w-]+\.elf)"', re.search(r"BOOT_FILES[^=]*=\s*\[(.*
 ARCHES = {
     "x86_64": {"root": "usb_root", "efi": "EFI/BOOT/BOOTX64.EFI", "machine": b">\x00", "missing": (), "image": "dist/mind-core-usb.img",
                "boot": "UEFI x64, Secure Boot disabled. This is not a Legacy BIOS image."},
-    "aarch64": {"root": "aarch64_root", "efi": "EFI/BOOT/BOOTAA64.EFI", "machine": b"\xb7\x00", "missing": ("ps2_kbd.elf", "ata.elf", "audio_gw.elf"),
+    "aarch64": {"root": "aarch64_root", "efi": "EFI/BOOT/BOOTAA64.EFI", "machine": b"\xb7\x00", "missing": ("ps2_kbd.elf", "ata.elf"),
                 "image": "dist/mind-core-usb-aarch64.img",
                 "boot": "UEFI AArch64, Secure Boot disabled: QEMU virt with AAVMF (./03_run_qemu_aarch64.sh --image), boards with UEFI firmware (issue 205)."},
 }

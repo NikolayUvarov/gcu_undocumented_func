@@ -7,6 +7,10 @@
 // application.
 #[path = "../../common/emac_setup.rs"]
 mod emac_setup;
+#[path = "../../common/sunxi_codec_setup.rs"]
+mod sunxi_codec_setup;
+#[path = "../../sunxi_ir/src/cir.rs"]
+mod cir;
 #[path = "../../common/fdt.rs"]
 #[allow(dead_code)]
 mod fdt;
@@ -34,7 +38,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "VirtIO input BARs and MSI-X vectors (or IRQs), up to two devices; 24 KiB DMA; input", "framebuffer; display", "ports 0x1F0-0x1F7, 0x3F6", "AHCI registers; 128 KiB DMA",
     "xHCI registers; 512 KiB DMA", "a USB client for mass storage interfaces", "a USB client for HID interfaces; input", "VirtIO block BAR; 128 KiB DMA", "NVMe registers; 128 KiB DMA",
     "8 MiB of memory", "write clients of the block devices", "a USB client for serial converters", "the console UART (COM1's ports, the console's node, or the kernel's console channel) and its line, with link.conf's `uart`", "the serial line's client (a converter's, or the console UART's); a VFS client confined to data/link/; a log reader; an application's loader client", "a write client of its own disk (else of ramdisk#1) and of its copy's when there is one; keystore's client for its own secrets", "pin controller registers; a VFS client", "the embedded controller's two ports (ECDT)",
-    "spawn privilege; a VFS client of system/own/ for the programs' own directories; the key service's client for the programs' secrets clients", "HD Audio registers and line, a second function's too; or AC97 ports and IRQ; DMA", "an audio client; a read-only scope of models: with the model disk; its quota by its line of data/memory.conf, read at each start", "a VFS client (video/synthetic) and a display client (the camera mark)",
+    "spawn privilege; a VFS client of system/own/ for the programs' own directories; the key service's client for the programs' secrets clients", "HD Audio registers and line, a second function's too; or AC97 ports and IRQ; or the H5's codec and DMA engine pages, init having opened its clocks and analog path; DMA", "an audio client; a read-only scope of models: with the model disk; its quota by its line of data/memory.conf, read at each start", "a VFS client (video/synthetic) and a display client (the camera mark)",
     "network card BAR and MSI-X vector (or ports and IRQ); 160 KiB DMA",
     "RTL8168 BAR2 initially non-mastering; 2 MiB DMA; MSI if available; net endpoint",
     "RTL8852BE BAR2 initially non-mastering; retained 8 MiB disjoint command/RX DMA; read-only VFS; MAC/RX diagnostic, no radio endpoint",
@@ -56,6 +60,8 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the SD slot's controller registers (its device-tree node); read-only unless link.conf says mmc-write",
     "the Wi-Fi module's SDIO controller registers (the H5's mmc1 node); a reader of data/firmware/",
     "the Zero 3's EMAC registers (its node's page), a DMA region below 4 GiB; init opened its clocks, reset and pins",
+    "nothing yet: not started until init grants it a display engine (100004-KRN-0315, for DRV's 100004-DRV-0125)",
+    "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -665,6 +671,40 @@ impl Init {
         read.ok_or_else(|| { mind::println!("[INIT] sun8i_emac: ITS NODE IS NOT IN THE DEVICE TREE'S COPY"); Error::NotFound })
     }
 
+    // The H5 codec's audio PLL, clocks, resets and analog part in DRV's order (100004-KRN-0316), each a masked write the
+    // kernel makes; `again` first puts the DMA engine and the codec into reset, as the gateway's region is used again.
+    fn codec_open(&self, again: bool) -> Result<()> {
+        use sunxi_codec_setup as codec;
+        let (ccu, analog) = (self.nodes.ccu.ok_or(Error::NotFound)?, self.nodes.codec_analog.ok_or(Error::NotFound)?);
+        if again { for (offset, mask, value) in codec::CLOSE { platform::node_update(ccu, offset, mask, value)?; } }
+        for (offset, mask, value) in codec::PLL { platform::node_update(ccu, offset, mask, value)?; }
+        let mut locked = false;
+        for _ in 0..codec::LOCK_READS {
+            if platform::node_update(ccu, codec::PLL_AUDIO_CTRL, 0, 0)? & codec::PLL_LOCK != 0 { locked = true; break; }
+            mind::time::sleep(1);
+        }
+        if !locked {
+            mind::println!("[INIT] audio_gw: THE H5'S AUDIO PLL DID NOT LOCK IN {} MS: THE CODEC IS NOT OPENED", codec::LOCK_READS);
+            return Err(Error::NotFound);
+        }
+        for (offset, mask, value) in codec::OPEN { platform::node_update(ccu, offset, mask, value)?; }
+        for (address, value) in codec::ANALOG {
+            let mut read = 0;
+            for (mask, step) in codec::analog_steps(address, value) { read = platform::node_update(analog, 0, mask, step)?; }
+            if read & 0xFF != value as u32 { mind::println!("[INIT] audio_gw: ANALOG REGISTER {:#04x} READS {:#04x}, {:#04x} WRITTEN", address, read & 0xFF, value); }
+        }
+        Ok(())
+    }
+
+    // The H5's CIR in DRV's order (100004-KRN-0317): its reset, bus and module clocks in the R_PRCM, PL11's function and
+    // pull-up in R_PIO, before its page is lent; the IR module clock read back for the driver's `clock=`.
+    fn ir_open(&self) -> Result<u32> {
+        let at = |block| match block { cir::Block::RCcu => self.nodes.r_ccu, cir::Block::RPins => self.nodes.r_pins };
+        for (block, offset, mask, value) in cir::H5_OPEN { platform::node_update(at(block).ok_or(Error::NotFound)?, offset, mask, value)?; }
+        let (block, offset) = cir::H5_IR_CLOCK;
+        platform::node_update(at(block).ok_or(Error::NotFound)?, offset, 0, 0)
+    }
+
     // The EMAC's clocks, reset, pins and clock register in DRV's order, each a masked write the kernel makes; `again`
     // asserts its reset first. The clock register's value as written.
     fn emac_open(&self, emac: &EmacTree, again: bool) -> Result<u32> {
@@ -721,6 +761,8 @@ impl Init {
             if let Some(device) = self.others[index] { platform::resume(device)?; }
             // A node has no PCI quiesce: the EMAC's reset is asserted, then it is opened again (100004-KRN-0305).
             if services::base(name) == "sun8i_emac" { let emac = self.emac_tree()?; self.emac_open(&emac, true)?; }
+            // The H5 codec's DMA engine runs in a circle until reset: reset, then opened again (100004-KRN-0316).
+            if services::base(name) == "audio_gw" && self.nodes.codec.is_some() { self.codec_open(true)?; }
             self.late_flow(index, &mut plan);
             let pid = self.spawn(index, plan)?;
             // A block driver started again holds no window: the store's is set again once its partition is checked (307-KRN-0177).
@@ -1207,10 +1249,28 @@ impl Init {
             // reader for its firmware and NVRAM, and the compatible string. No line and no DMA: it polls through the FIFO.
             "bcm_fmac" => {
                 let node = self.nodes.sdio.ok_or(Error::NotFound)?;
+                // mmc1's module clock to 50 MHz, a masked write the kernel makes in the CCU, before the driver times it
+                // (100004-KRN-0310); refused, the driver runs at U-Boot's 200 kHz and says so.
+                if let Some(ccu) = self.nodes.ccu {
+                    let (offset, mask, value) = mind::nodes::H5_MMC1_CLOCK;
+                    if let Err(e) = platform::node_update(ccu, offset, mask, value) { mind::println!("[INIT] bcm_fmac: SDMMC1_CLK_REG NOT SET ({:?}): U-BOOT'S CLOCK", e); }
+                }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
                 grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
                 let _ = core::fmt::Write::write_str(&mut args, core::str::from_utf8(hardware::SDIO_WIFI).unwrap_or(""));
             }
+            // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin
+            // opened, then its page lent whole with R_PIO's registers, which share it (MC-3.1's cost, the profile's);
+            // the input privilege, as a keyboard's; data/input/ read-only (`scopes_of`). It polls: no line.
+            "sunxi_ir" => {
+                let (node, compatible) = self.nodes.ir.ok_or(Error::NotFound)?;
+                let clock = self.ir_open()?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO_WITH_SHARERS, node, 0)?, 0);
+                grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} clock={:#010x}", compatible, clock));
+            }
+            // The boards' display engines (100004-DRV-0122, 0125): an image for now, started once their grants are made.
+            "sunxi_display" => return Err(Error::NotFound),
             // Each instance its own disk: ramdisk for vfs_server's ram:, ramdisk#1 for the block store (300-KRN-0001), and
             // ramdisk#2 the boot volume the loader read into memory, read-only, on a live boot alone (352-KRN-0268).
             "ramdisk" => {
@@ -1310,6 +1370,8 @@ impl Init {
                 grants.add(8, self.badged(&mut minted, "keystore", mind::network::BADGE_KEY_LOADER)?, CLIENT);
             }
             "audio_gw" => {
+                // On aarch64 it has only the H5's codec to drive (100004-KRN-0316); elsewhere there, no device.
+                if cfg!(target_arch = "aarch64") && self.nodes.codec.is_none() { return Err(Error::NotFound); }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "audio_gw")?, ALL);
                 // Intel HD Audio (class 04:03, 551-DRV-0010): BAR0's registers, its line where it has one below 16 (else
                 // the gateway polls) and a DMA region. Every PC has it; it wins over AC97.
@@ -1338,6 +1400,15 @@ impl Init {
                         grants.add(SLOT_DEV0, mixer, 0); grants.add(SLOT_DEV1, bus_master, 0); grants.add(SLOT_IRQ, irq, 0);
                         grants.copy(SLOT_MEM, self.dma(index, AUDIO_DMA_BYTES)?, 0);
                     }
+                }
+                // The H5's internal codec on the expansion board (100004-KRN-0316, for DRV's 100004-DRV-0123): its clocks,
+                // resets and analog part opened, then the codec's page, the DMA engine's and a region; it polls, no line.
+                else if let Some((codec, base)) = self.nodes.codec {
+                    self.codec_open(false)?;
+                    grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, codec, 0)?, 0);
+                    grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, self.nodes.dma.ok_or(Error::NotFound)?, 0)?, 0);
+                    grants.copy(SLOT_MEM, self.dma(index, AUDIO_DMA_BYTES)?, 0);
+                    let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} reg={:#x}", core::str::from_utf8(sunxi_codec_setup::CODEC).unwrap_or(""), base));
                 }
                 // A USB audio device's interfaces (213-KRN-0263, 000-DRV-0073): after the codecs, so a machine with only
                 // a USB device gets it too.
@@ -2717,7 +2788,7 @@ fn scopes_of(name: &str) -> &'static [(usize, u16, &'static str, bool, bool)] {
         // Bluetooth's devices and link keys (700-KRN-0280, for 700-BLT-0006): data/bluetooth/ alone, writable, made at start.
         "bt_hci" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/bluetooth", true, true), (SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
         // The input devices' settings (700-KRN-0300, for 700-BLT-0014): read-only, made at start; the user's tools write them.
-        "usb_hid" => &[(SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
+        "usb_hid" | "sunxi_ir" => &[(SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
         _ => &[],
     }
 }
