@@ -86,7 +86,8 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 43 adds PLATFORM_DEVICE_TREE and SYSCALL_NODE_UPDATE: the tree's properties and the clocks, resets and pins of nodes
 // no driver holds, for init (100004-KRN-0305).
 // ABI 44 adds PLATFORM_SCREEN_DMA: the boot screen the kernel made in a region of its own where the firmware gave none
-// and a display engine it knows is there (the Zero 3's HDMI), as a DMA region for the engine's driver (100004-KRN-0321).
+// and a display engine it knows is there (the Zero 3's HDMI), as a DMA region for the engine's driver (100004-KRN-0321);
+// and KEY_VOLUME_UP, KEY_VOLUME_DOWN and KEY_MUTE, for a remote's and a keyboard's volume keys (100004-KRN-0322).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
@@ -691,6 +692,9 @@ pub const KEY_F1: u16 = 16; // F1..F12 = 16..27
 pub const KEY_SHIFT: u16 = 28; pub const KEY_CTRL: u16 = 29; pub const KEY_ALT: u16 = 30; pub const KEY_CAPS_LOCK: u16 = 31;
 // PrintScreen (E0 37 from a PC keyboard, HID usage 0x46), for a screenshot key (ABI 15, 000-KRN-0149).
 pub const KEY_PRINT_SCREEN: u16 = 33;
+// Volume up, down and mute: an IR remote's (sunxi_ir, 100004-DRV-0124) or a keyboard's consumer keys, for whoever holds
+// audio.wit's set-volume to act on (ABI 44, 100004-KRN-0322).
+pub const KEY_VOLUME_UP: u16 = 34; pub const KEY_VOLUME_DOWN: u16 = 35; pub const KEY_MUTE: u16 = 36;
 // A pointer event (issue 156): the modifier byte holds the buttons (POINTER_*), the character field the movement:
 // bits 0-8 dx, 9-17 dy (both signed, dy grows downwards), 18-21 the wheel (signed, positive: towards the user).
 pub const KEY_POINTER: u16 = 32;
