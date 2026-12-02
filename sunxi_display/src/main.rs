@@ -133,10 +133,10 @@ impl core::fmt::Display for Why {
         match self.0 {
             hdmi::Fault::Unclocked => f.write_str("THE HDMI CONTROLLER'S IDENTITY READS AS ZERO: ITS BUS CLOCK IS GATED OR ITS RESET HELD (THE CCU'S HDMI_BGR_REG, INIT'S TO OPEN)"),
             hdmi::Fault::DdcNak(at) => write!(f, "THE MONITOR DID NOT ANSWER THE DDC READ OF EDID BYTE {}", at),
-            hdmi::Fault::DdcTimeout(at) => write!(f, "THE DDC READ OF EDID BYTE {} DID NOT END WITHIN {} MS (IS THE 24 MHZ HDMI-SLOW CLOCK OPEN?)", at, hdmi::I2C_US / 1000),
+            hdmi::Fault::DdcTimeout(at) => write!(f, "THE DDC READ OF EDID BYTE {} DID NOT END WITHIN {} MS (IS TCON TV 0'S HDMI PAD SELECTED, THE 24 MHZ HDMI-SLOW CLOCK OPEN?)", at, hdmi::I2C_US / 1000),
             hdmi::Fault::PhyI2c(register) => write!(f, "THE PHY DID NOT TAKE A WRITE TO ITS REGISTER {:#04x} OVER THE CONTROLLER'S PHY I2C", register),
             hdmi::Fault::PhyClock(khz) => write!(f, "THE PHY HAS NO SETTING FOR A {} KHZ PIXEL CLOCK", khz),
-            hdmi::Fault::NoLock => write!(f, "THE PHY'S PLL DID NOT LOCK WITHIN {} MS (IS THE HDMI TMDS CLOCK RUNNING?)", hdmi::LOCK_US / 1000),
+            hdmi::Fault::NoLock => write!(f, "THE PHY'S PLL DID NOT LOCK WITHIN {} MS (IS THE HDMI TMDS CLOCK RUNNING, THE PHY OUT OF ITS LOW-POWER STATE?)", hdmi::LOCK_US / 1000),
         }
     }
 }

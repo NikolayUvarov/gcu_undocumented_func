@@ -1,7 +1,8 @@
 //! sunxi_display (100004-DRV-0122) against a model of the H616's display blocks written from the sources the issue
 //! names (Linux's sun4i DRM and DesignWare HDMI drivers, Jernej Skrabec's DE33 and H616 work, U-Boot's dw_hdmi): a DDC
 //! master that reads a monitor's EDID a byte at a time, a PHY behind the controller's I2C whose PLL locks only when it
-//! was reset, then set to the H616's 148.5 MHz values and powered, and the DE, TCON and glue as plain registers whose
+//! was reset, then set to the H616's 148.5 MHz values and powered out of its low-power state (SVSRET), and the DE, TCON
+//! and glue as plain registers whose
 //! writes are logged in order. Also init's CCU and syscon writes (the request to KRN) applied to a model CCU, the mode
 //! chosen for several monitors, and the Zero 3's tree. The model says what the sources say, not what the board does
 //! (MC-12.1, MC-12.2): the board's run is phase 2.
@@ -85,6 +86,7 @@ mod hw {
     pub const I2CM_SS_SCL_LCNT_0: usize = 0x7E0E;
     pub const TXPWRON: u8 = 0x08;
     pub const PDDQ: u8 = 0x10;
+    pub const SVSRET: u8 = 0x20; // the HDMI 2.0 TX PHY out of its low-power state (Linux's `has_svsret`)
     // The HDMI 2.0 TX PHY's registers and the H616's values at 148.5 MHz, 8 bits a colour (Jernej Skrabec's tables),
     // with Linux's fixed ones (PLLPHBYCTRL 0, MSM_CTRL's feedback clock, the clock termination override).
     pub const PHY_148: [(u8, u16); 9] = [(0x06, 0x0051), (0x15, 0x0003), (0x10, 0x0019), (0x13, 0x0000), (0x17, 0x0006),
@@ -103,6 +105,7 @@ mod hw {
     pub const TOP_PORT_SEL: usize = 0x1C;
     pub const TOP_GATE_SRC: usize = 0x20;
     pub const TV_GCTL: usize = 0x00;
+    pub const TV_PAD_SEL: u32 = 1 << 1;
     pub const TV0_IO_POL: usize = 0x88;
     pub const TV1_CTL: usize = 0x90;
     pub const TV_BASIC0: usize = 0x94;
@@ -145,7 +148,8 @@ impl Model {
     }
     fn word(&self, block: Block, offset: usize) -> u32 { *self.words.get(&(block, offset)).unwrap_or(&0) }
     fn byte(&self, offset: usize) -> u8 { self.bytes[offset] }
-    // The PHY locks when powered, set to the H616's 148.5 MHz values since its last reset, after lock_after_us.
+    // The PHY locks when powered out of its low-power state, set to the H616's 148.5 MHz values since its last reset,
+    // after lock_after_us.
     fn locked(&self) -> bool {
         let set = hw::PHY_148.iter().all(|(r, v)| self.phy.get(r) == Some(v));
         match (self.powered_at, self.lock_after_us) { (Some(at), Some(after)) => set && self.now >= at + after, _ => false }
@@ -175,7 +179,9 @@ impl Soc for Model {
         match offset {
             // Status bits are cleared by writing them.
             hw::IH_I2CM_STAT0 | hw::IH_I2CMPHY_STAT0 => self.bytes[offset] &= !value,
-            hw::I2CM_OPERATION if !self.ddc_stuck => {
+            // On the Zero 3 the DDC master's transfer never ends until TCON TV 0 selects the HDMI pad (the board's run
+            // of 2026-12-02: timed out without it; ended in 829 us with it, 100004-DRV-0122).
+            hw::I2CM_OPERATION if !self.ddc_stuck && self.word(Block::TconTv, hw::TV_GCTL) & hw::TV_PAD_SEL != 0 => {
                 let at = self.bytes[hw::I2CM_SEGPTR] as usize * 256 + self.bytes[hw::I2CM_ADDRESS] as usize;
                 let answer = self.monitor.as_ref().filter(|m| self.bytes[hw::I2CM_SLAVE] == 0x50 && value == 1 && m.nak_from.map_or(true, |n| at < n))
                     .map(|m| *m.edid.get(at).unwrap_or(&0xFF));
@@ -197,7 +203,7 @@ impl Soc for Model {
             hw::MC_PHYRSTZ => { if value & 1 != 0 { self.phy.clear(); } self.bytes[offset] = value; }
             hw::PHY_CONF0 => {
                 self.bytes[offset] = value;
-                let on = value & hw::TXPWRON != 0 && value & hw::PDDQ == 0;
+                let on = value & hw::TXPWRON != 0 && value & hw::PDDQ == 0 && value & hw::SVSRET != 0;
                 if on && self.powered_at.is_none() { self.powered_at = Some(self.now); }
                 if !on { self.powered_at = None; }
             }
@@ -295,6 +301,7 @@ fn start_reads_the_identity_sets_the_glue_and_the_ddc_master() {
     assert_eq!(m.word(Block::Phy, hw::GLUE_REXT), 0x80C0_0000, "the resistor calibration on, the high half Linux's H6 value");
     assert_eq!(m.byte(hw::IH_MUTE), 0x03, "every interrupt muted: the driver polls");
     assert_eq!((m.byte(hw::I2CM_DIV), m.byte(hw::I2CM_SS_SCL_HCNT_0), m.byte(hw::I2CM_SS_SCL_LCNT_0)), (0, 0xD8, 0xFE), "standard mode, about 50 kHz from 24 MHz");
+    assert_eq!(m.word(Block::TconTv, hw::TV_GCTL), hw::TV_PAD_SEL, "TCON TV 0 stopped with the HDMI pad selected, as Linux's TCON bind leaves it");
 }
 
 #[test]
@@ -317,6 +324,8 @@ fn the_edid_is_read_over_ddc_a_byte_at_a_time() {
     assert_eq!(&buf[..], &monitor.edid[..], "the base block and the CTA extension, byte for byte");
     let reads: Vec<u16> = m.log.iter().filter_map(|e| if let Event::Ddc(at) = e { Some(*at) } else { None }).collect();
     assert_eq!(reads, (0..256).collect::<Vec<u16>>(), "each byte once, in order, at slave 0x50 segment 0");
+    let pad = m.first(|e| matches!(e, Event::W32(Block::TconTv, 0, v) if v & hw::TV_PAD_SEL != 0));
+    assert!(pad < m.first(|e| matches!(e, Event::Ddc(_))), "the HDMI pad selected before the DDC is used");
     let e = pipeline::parse(&buf[..256]).unwrap();
     assert_eq!((e.name(), e.vic_count, e.preferred()), (&b"FHD"[..], 3, Some(CEA_1080P60)));
 }
@@ -470,11 +479,13 @@ fn light_programs_the_de_the_tcons_and_the_hdmi_for_1080p60() {
     assert_eq!((fc(hw::FC_INVACTV1), fc(hw::FC_INVACTV0), fc(hw::FC_INVBLANK)), (0x04, 0x38, 45));
     assert_eq!((fc(hw::FC_HSYNCINDELAY0), fc(hw::FC_HSYNCINWIDTH0), fc(hw::FC_VSYNCINDELAY), fc(hw::FC_VSYNCINWIDTH)), (88, 44, 4, 5));
     for (register, value) in hw::PHY_148 { assert_eq!(m.phy.get(&register), Some(&value), "PHY register {:#04x}", register); }
-    assert_eq!(m.byte(hw::PHY_CONF0) & (hw::TXPWRON | hw::PDDQ), hw::TXPWRON, "the transmitter powered");
+    assert_eq!(m.byte(hw::PHY_CONF0) & (hw::TXPWRON | hw::PDDQ | hw::SVSRET), hw::TXPWRON | hw::SVSRET, "the transmitter powered, out of its low-power state");
     assert_eq!((m.byte(hw::MC_CLKDIS), m.byte(hw::MC_FLOWCTRL)), (0x7C, 0), "pixel and TMDS clocks in, no colour conversion");
     assert_eq!((m.byte(hw::VP_PR_CD), m.byte(hw::VP_CONF) & 0x7F, m.byte(hw::VP_STUFF) & 0x27, m.byte(hw::VP_REMAP)), (0x40, 0x47, 0x27, 0), "the packetizer bypassed");
     assert_eq!((m.byte(hw::TX_INVID0), m.byte(hw::TX_INSTUFFING)), (0x01, 0x07), "RGB 8 bits a colour in");
     assert_eq!(m.byte(hw::MC_SWRSTZ), 0xFD, "the TMDS overflow cleared");
+    let reset = m.last(|e| matches!(e, Event::W8(hw::MC_SWRSTZ, _)));
+    assert_eq!(m.log[reset..].iter().filter(|e| matches!(e, Event::W8(hw::FC_INVIDCONF, 0x70))).count(), 1, "then one frame composer write, as Linux does past v1.30a");
 }
 
 #[test]
@@ -502,6 +513,8 @@ fn light_s_order_is_the_scan_out_first_then_the_tcon_then_the_hdmi() {
     assert!(m.first(|e| matches!(e, Event::W8(hw::MC_PHYRSTZ, 1))) < first_setting && phy_reset < last_setting, "each pass sets the PHY after its reset");
     assert!(last_setting < power_on && power_on < video, "the PHY set, powered and locked before the video path");
     assert_eq!(m.log.iter().filter(|e| matches!(e, Event::W8(hw::MC_PHYRSTZ, 1))).count(), 2, "the PHY set twice, as its documentation asks");
+    let svsret = m.first(|e| matches!(e, Event::W8(hw::PHY_CONF0, v) if v & hw::SVSRET != 0));
+    assert!(svsret < m.first(|e| matches!(e, Event::W8(hw::MC_PHYRSTZ, 1))), "out of the low-power state before the first reset, as Linux's hdmi_phy_configure");
 }
 
 #[test]

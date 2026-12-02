@@ -85,15 +85,21 @@ pub fn route<S: Soc>(soc: &mut S) {
     soc.modify32(Block::TconTop, TOP_GATE_SRC, HDMI_SRC_MASK | TV0_GATE, HDMI_FROM_TV0 | TV0_GATE);
 }
 
-/// TCON TV 0 stopped, its interrupts off and its pins tristated (the HDMI is reached inside the SoC), the HDMI pad
-/// selected, then `t`'s timing on channel 1, which drives the outputs.
-pub fn set<S: Soc>(soc: &mut S, t: &Timing) {
+/// TCON TV 0 stopped, its interrupts off and its pins tristated (the HDMI is reached inside the SoC), then the HDMI
+/// pad selected: at the start, before the EDID is read, as Linux's TCON does at its bind (`sun4i_tcon_init_regs`, then
+/// Jernej Skrabec's `hdmi_pad` quirk: "h616 has to enable pad for HDMI").
+pub fn init<S: Soc>(soc: &mut S) {
     soc.write32(Block::TconTv, GCTL, 0);
     soc.write32(Block::TconTv, GINT0, 0);
     soc.write32(Block::TconTv, GINT1, 0);
     soc.write32(Block::TconTv, TCON0_IO_TRI, !0);
     soc.write32(Block::TconTv, TCON1_IO_TRI, !0);
     soc.modify32(Block::TconTv, GCTL, GCTL_PAD_SEL, GCTL_PAD_SEL);
+}
+
+/// TCON TV 0 stopped, the HDMI pad kept, then `t`'s timing on channel 1, which drives the outputs.
+pub fn set<S: Soc>(soc: &mut S, t: &Timing) {
+    soc.modify32(Block::TconTv, GCTL, GCTL_ENABLE, 0);
     let c = channel1(t);
     soc.modify32(Block::TconTv, TCON1_CTL, TCON1_CLK_DELAY_MASK | TCON1_INTERLACE | TCON1_SRC_MASK, c.clk_delay << 4);
     for (i, value) in c.basic.iter().enumerate() { soc.write32(Block::TconTv, BASIC0 + 4 * i, *value); }
