@@ -274,3 +274,32 @@ fn what_the_kernel_writes_to_stop_them() {
     assert_eq!(usb_halt::ehci_stop(0x0008_0000), None);
     assert_eq!(usb_halt::ehci_operational(0x0100_0010), 0x10);
 }
+
+#[test]
+fn the_h5s_mmc1_clock_and_its_ccu() {
+    // 100004-KRN-0310: SDMMC1_CLK_REG at CCU+0x08C, MOB's value within its mask: gated on, PLL_PERIPH0(2X) at 1.2 GHz,
+    // N /1, M /12, so SCLK 100 MHz and the card's 50 MHz, the most the H5's mmc1 runs.
+    let (offset, mask, value) = nodes::H5_MMC1_CLOCK;
+    assert_eq!((offset, mask), (0x08C, 0x8303_000F));
+    assert_eq!(value & !mask, 0);
+    assert_ne!(value & 0x8000_0000, 0);
+    assert_eq!((value >> 24) & 3, 1);
+    let sclk = 1_200_000_000u32 / (1 << ((value >> 16) & 3)) / ((value & 0xF) + 1);
+    assert_eq!((sclk, sclk / 2), (100_000_000, 50_000_000));
+    // The H5's tree has its CCU at 0x01C20000, a page the kernel keeps; the H618's has its own, and virt's none.
+    let h5 = table(ZERO_PLUS2);
+    let ccu = named(&h5, "allwinner,sun50i-h5-ccu");
+    assert_eq!(ccu.len(), 1);
+    assert_eq!(h5.pages(ccu[0].0, 0).unwrap().0, 0x01c2_0000);
+    assert!(named(&table(ZERO3), "allwinner,sun50i-h5-ccu").is_empty());
+    for blob in [VIRT_V2, VIRT_V3] { assert!(named(&table(blob), "allwinner,sun50i-h5-ccu").is_empty()); }
+}
+
+#[test]
+fn the_h5s_four_ehcis_with_the_expansion_board() {
+    // 100004-KRN-0314, for MOB's 100004-MOB-0019: the board's tree has HCI0 to HCI3's EHCIs (HCI2 and HCI3 enabled by the
+    // card's tree for the expansion board); init keeps up to four, as mind::usb::EHCI has four slot pairs.
+    let h5 = table(ZERO_PLUS2);
+    let ehcis = named(&h5, "allwinner,sun8i-h3-ehci");
+    assert!(!ehcis.is_empty() && ehcis.len() <= 4, "{}", ehcis.len());
+}

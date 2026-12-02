@@ -18,6 +18,11 @@ pub fn usb_block(compatible: &[u8]) -> bool {
     compatible.starts_with(b"allwinner,") && [&b"-ehci"[..], b"-ohci", b"-usb-phy"].iter().any(|end| compatible.ends_with(end))
 }
 
+/// The H5's CCU, where init sets mmc1's module clock before it starts bcm_fmac (100004-KRN-0310).
+pub const H5_CCU: &[u8] = b"allwinner,sun50i-h5-ccu";
+/// SDMMC1_CLK_REG's masked write (MOB's values, the H5 manual's 4.3.4.22): PLL_PERIPH0(2X), N 1, M 12, so SCLK 100 MHz
+/// and a 50 MHz card clock. The offset, the mask and the value.
+pub const H5_MMC1_CLOCK: (usize, u32, u32) = (0x08C, 0x8303_000F, 0x8100_000B);
 /// The RTCs init starts `rtc` on, by the node's first compatible string (100004-KRN-0312, for 100004-MOB-0016).
 pub const RTCS: [&str; 3] = ["arm,pl031", "allwinner,sun50i-h5-rtc", "allwinner,sun50i-h616-rtc"];
 
