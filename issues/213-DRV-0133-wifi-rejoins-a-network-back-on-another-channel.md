@@ -66,7 +66,13 @@ MacBook (`bcm_wifi`) rejoined with.
     ends the data service, and `serve`'s stop says the station left 6 for 1.
 
   Against the old `set-channel` the four new cases fail.
-- [ ] The full host tests, the x86 build and the x86 QEMU groups that start `wlan`.
+- [x] The full host tests, the x86 build and the x86 QEMU group that starts `wlan` (over `wlansim`; `rtw89_wifi` has no
+  device in QEMU), on LEG9, 2026-12-03:
+  - all of `scripts/host_tests.sh` with OpenSSH's server exits 0, at 5bdbdaf24; `rtw89_service_host` has 374 passed and
+    1 ignored, and again at e4cebdb4b;
+  - `scripts/ci_local.sh` at e4cebdb4b: "build (x86)" PASS, "x86: network, TLS and Effector" PASS in 2218 s;
+  - `rtw89_wifi` builds without warnings. It is x86 alone (`build_aarch64.sh`'s `X86_ONLY`), so no aarch64 group
+    builds it.
 - [x] On the Ryzen: with the station joined, a scan after `wifi leave` (in software, no router restart, no cable out)
   logs both lines, `init` restarts `rtw89_wifi` once, the fresh driver's scan hears every channel, and the station
   joins CoolNet2 again. This holds for that machine, that driver build and that access point (MC-12.1); see Progress.
