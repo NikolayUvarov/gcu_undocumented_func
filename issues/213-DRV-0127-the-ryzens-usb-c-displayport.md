@@ -106,22 +106,24 @@ The smallest path that lights a USB-C monitor as another screen, with hot-plug, 
 ## Acceptance criteria
 
 Phase 1, on models (host cases, not proofs: MC-12.2):
-- [ ] The AUX engine model: native read and write, I2C over AUX, DEFER retried, NACK, no reply, the HPD gone, the engine
+- [x] The AUX engine model: native read and write, I2C over AUX, DEFER retried, NACK, no reply, the HPD gone, the engine
   held by the DMCU refused; only the line's registers written; the engine as found after each.
-- [ ] The EDID read over AUX from a sink model; the DPCD's capabilities and lane status parsed.
-- [ ] Training against a sink model that asks for more swing and pre-emphasis: trained; one that never locks: refused
+- [x] The EDID read over AUX from a sink model; the DPCD's capabilities and lane status parsed.
+- [x] Training against a sink model that asks for more swing and pre-emphasis: trained; one that never locks: refused
   at swing 3, at five tries, at a lost clock recovery; the patterns and DPCD writes in Display Core's order.
-- [ ] The link's size for a mode within the sink's, the board's and the alternate mode's limits; a mode no link carries
+- [x] The link's size for a mode within the sink's, the board's and the alternate mode's limits; a mode no link carries
   refused.
-- [ ] The alternate mode read, awaited and the PHY taken and given back in Display Core's order.
-- [ ] The DP plan: Display Core's order, only the chosen pipe's, DIG's and PHY's blocks, never the firmware's pipe; with
+- [x] The alternate mode read, awaited and the PHY taken and given back in Display Core's order.
+- [x] The DP plan: Display Core's order, only the chosen pipe's, DIG's and PHY's blocks, never the firmware's pipe; with
   `MIND_AMD_VBIOS` naming the Ryzen's image, its tables 12 (DP DTO) and 76 (DP enable, drive, disable) on PHY E run to
-  their end on a model and write only PHY E's, DIG E's and the OTG's clock blocks.
-- [ ] Every earlier case unchanged (the display host suites).
+  their end on a model and write only PHY E's, DIG E's and the OTG's clock blocks (and table 12's known write of PHY A's
+  `FUSE0`, which the guard of 0126 handles).
+- [x] Every earlier case unchanged (the display host suites).
 
 Phase 1, on the Ryzen (MC-12.1):
-- [ ] With the USB-C monitor attached at power-on, the release reads the USB-C batch and the GOP's link's DPCD; both HDMI
-  monitors lit as before.
+- [x] With the USB-C monitor attached at power-on, the release reads the USB-C batch and the GOP's link's DPCD; both HDMI
+  monitors lit as before. Release 202612021324, above.
+- [ ] A USB-C monitor plugged in after boot: the alternate mode, its DPCD and EDID read over AUX (the maintainer's hands).
 
 Phase 2:
 - [ ] A USB-C monitor plugged after boot lit and offered as a screen; dark and let go on unplug; lit again on replug.
@@ -129,8 +131,62 @@ Phase 2:
 
 ## Progress
 
-**2026-12-02:** the path read and the design written (above; hwdocs). The branch is `origin/main` with
-`claude/213-DRV-0126-hdmi-a-2-second` and `claude/700-BLT-0015-hid-back-in-seconds` merged (the Ryzen runs both now).
+**2026-12-02:** the path read and the design written (above; hwdocs). The branch is `origin/main` (7bc525030, round
+200: ABI 44, handoff 46) with `claude/213-DRV-0126-hdmi-a-2-second` and `claude/700-BLT-0015-hid-back-in-seconds` merged
+(the Ryzen runs both now).
+
+**The code** (plan items 2 to 4; branch `claude/213-DRV-0127-usb-c-displayport`):
+- `dcn.rs`: the AUX engines, the DP blocks, the DDC3/DDC4 pads, the DP DTOs and `RDPCSTX_PHY_CNTL6`, with their fields.
+- `aux.rs`: AUX transfers in Display Core's order; native DPCD reads and writes, the EDID over I2C-over-AUX; DEFER,
+  timeouts and invalid replies tried again; only the line's engine and pads written (`light::writable_at`); the engine
+  given back as step 1 found it.
+- `dp.rs`: DP-2 and DP-1; the DPCD's capabilities and link status; the alternate mode and the PHY's take and give-back;
+  the link's size; 8b/10b training against two narrow interfaces; the DP pipe's plan, its off plan, the pattern and the
+  drive (table 76's `SETUP_VSEMPH`).
+- `batches.rs`: step 1's batch 15, read only (the DIG, DP block and PHY register of a line only with a sink on it, the PHY
+  register last).
+- `usbc.rs`, `start.rs`: at start, each USB-C sink's DPCD and EDID read over AUX: the firmware's screen's link shown,
+  nothing of its pipe written; a sink no one drives gets its link chosen, not lit. After it, both USB-C HPDs followed; a
+  plug awaited in the alternate mode (200 ms) and read the same way; the firmware's screen's plug and unplug named, its
+  link's status read, nothing run. The build switch `USB_C` (`Dpcd` in a release).
+
+**On the model** (host cases, not proofs: MC-12.2), each new check seen to fail with its code taken out:
+- `tests/display_aux_host.rs`, 19 cases: the AUX engine and a sink: reads, writes, the EDID, DEFER, NACK, silence, invalid
+  replies, the HPD gone, the DMCU holding the engine, a refused grant, the engine enabled and its pads in AUX mode, only
+  the line's registers written, the engine as found after every session; batch 15; the start's read of the firmware's
+  screen and of a sink no one drives; a plug after boot settled, awaited in the alternate mode and read; the firmware's
+  screen's replug; a plug that never enters the mode.
+- `tests/display_dp_host.rs`, 14 cases: capabilities, status, the alternate mode, the link's size, training (the drive
+  raised as asked, TPS4/TPS3/TPS2, failures at swing 3, at five tries, at a lost clock recovery, at five equalization
+  tries, a failed write), the plans' order and blocks, the off plan; the Ryzen's tables 12 and 76 in DP mode on PHY E
+  (`MIND_AMD_VBIOS`): they end and write only DP-2's path and OTG 2's DTO, but for PHY A's `FUSE0` (hwdocs).
+- The display suites: light 107, batches 19, ddc 10, hpd 9, display 16, atom 11, picture 6, screen 4, taps 5: all passed,
+  the HDMI layouts unchanged.
+
+**Found on the way** (hwdocs): table 12 with `ATOM_DP_DTO` writes the DTO's phase and enable, never its modulo; batch 15
+reads the modulos the firmware left.
+
+**Release 202612021324 on the Ryzen** (the server's `update_agent`, slot A confirmed; `init`'s `BUILD: BRANCH
+claude/213-DRV-0127-usb-c-displayport, COMMIT 3e763f9fefb7`; the USB-C monitor on at power-on, so `USING GOP 0: 2560x1600`):
+- Batch 15 read 55 registers, nothing written: DP-2's HPD 4 senses; AUX3 on, watching HPD 4, held by nobody; the DDC4 pads
+  in AUX mode with `DDC_PAD4_I2CMODE` 1; DIG E in DP mode from OTG 0, trained, four lanes, the stream on; PHY E in the
+  alternate mode with four lanes (`RDPCSTX4_RDPCSTX_PHY_CNTL6` 00194444); every OTG's DTO modulo 598.875 MHz. DP-1 has no
+  sink: its DIG, DP block and PHY were not read. The PHY register's read did not hang the machine.
+- `DP-2: THE FIRMWARE'S OWN SCREEN (PHY E DRIVES IT): LEFT AS IT IS; ITS LINK READ OVER AUX3, NOTHING OF ITS PIPE WRITTEN`;
+  `AUX3: 24 REQUESTS, 0 DEFERS, 0 RETRIES IN 13791 US; 2 WRITES PUT BACK, 4 OF 4 REGISTERS AS BATCH 15 READ THEM`;
+  `DPCD 1.2: AT MOST HBR2 x 4 LANES; ENHANCED FRAMING 1, TPS3 1, TPS4 0, DOWN-SPREAD 1`;
+  `THE LINK AS SET: HBR x 4 LANES (0x100 0A, 0x101 84); LANES 0-3 7777 (1 CR, 2 EQ, 4 LOCKED), ALIGNED 1; SINK COUNT 1`;
+  the EDID read over I2C-over-AUX, two blocks, its preferred timing 2560x1600 at 59.972 Hz, 268.5 MHz. The GOP's link is
+  the one `dp::choose` picks for that mode.
+- HDMI-A-1 lit as the second screen (3440x1440) and HDMI-A-2 as the third (1366x768), as before; both USB-C HPDs followed
+  (`DP-2: HPD 4 FOLLOWED ... THE FIRMWARE'S OWN SCREEN`, `DP-1: HPD 3 FOLLOWED ... SENSE 0`); no failure in the log.
+
+**What phase 1 leaves for the maintainer's hands** (not done; the build on the Ryzen now does the reading): a USB-C
+monitor plugged in after boot is followed and read on the host model only. On the machine it needs the USB-C monitor
+taken out before a restart (the GOP then on HDMI-A-1, also 0126's open case), plugged in after MIND Core is up, taken
+out and plugged in again; the log then shows the alternate mode's arrival, the sink's DPCD and EDID over AUX and the link
+`display` would choose. The firmware's own USB-C screen taken out and put back shows its link's status after a replug
+(the question of training it again, above).
 
 ## Related
 

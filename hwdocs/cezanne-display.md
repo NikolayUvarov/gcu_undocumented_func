@@ -603,3 +603,25 @@ against a register model; PHY E's statuses answered as the first-light case answ
   `RDPCSTX4_RDPCSTX_PHY_CNTL15`-`17`/`CNTL14` (segment 2 dwords 0x2CAF-0x2CB2).
 - *Table 76 DISABLE*: 220 steps, 28 writes, all on PHY E's path, DIG E and DP E (`DP4_DP_LINK_CNTL`,
   `DP4_DP_DPHY_TRAINING_PATTERN_SEL` zeroed as for HDMI), `SYMCLKE` off, the lanes powered down in `PHY_CNTL6` (bits 0-15).
+
+**What the firmware leaves on the USB-C outputs** (213-DRV-0127, step 1's batch 15 and the AUX read under MIND Core on
+the Ryzen, release 202612021324, 2026-12-02, the USB-C monitor on at power-on, so the GOP's own pipe drives DP-2):
+- *DP-2*: HPD 4 senses, enabled. `DP_AUX3`: enabled (`AUX_CONTROL` 01340101: `AUX_EN`, `AUX_LS_READ_EN`, `AUX_HPD_SEL` 3),
+  held by nobody, its last transfer's status left (`AUX_SW_STATUS` 01000001); `AUX_DPHY_TX_CONTROL` 00021C4D,
+  `AUX_DPHY_RX_CONTROL0` 103D1110 (Display Core's default), `_RX_CONTROL1` 00004500. The DDC4 pads in AUX mode
+  (`DC_GPIO_DDC4_MASK` CF410000) **while `DDC_PAD4_I2CMODE` reads 1** (`DC_GPIO_AUX_CTRL_5` 0001F2AA, every pad's bit set):
+  the GOP trained and runs the link with it so; `display`'s AUX session clears it for its transfers, as Display Core does,
+  and puts it back.
+- *DIG E and DP4*: the back end enabled in DP mode from front end E, which takes OTG 0; trained, four lanes, the stream on,
+  M/N 32644/32768 measured by the hardware, MSA 2720x1646 total, 112/43 start, 2560x1600 active.
+  `DP_DPHY_TRAINING_PATTERN_SEL` is left at 2 (TPS3), with training complete.
+- *PHY E*: `RDPCSTX4_RDPCSTX_PHY_CNTL6` 00194444: DisplayPort's lanes (`DPALT_DISABLE` 0), four of them (`DPALT_DP4`),
+  no acknowledge, the reference clock on and requested; the four lanes' power states and PLL enables set. The read did
+  not hang the machine.
+- *The DP DTOs*: OTG 0's on with phase 0x1000FC20 (268.5 MHz); **every OTG's modulo is 0x23B21B78 (598.875 MHz, DPREFCLK)**,
+  so table 12's phase alone suffices on a free OTG.
+- *The sink* (over AUX3: 24 requests, no DEFER, no retry, 13.8 ms): DPCD 1.2, at most HBR2 on four lanes, enhanced framing,
+  TPS3, no TPS4, down-spread; **the GOP trained it at HBR on four lanes** (0x100 0A, 0x101 84), every lane CR, EQ and locked,
+  aligned, power D0: the link `dp::choose` picks for 2560x1600 at 268.5 MHz. Its EDID (two blocks) read over
+  I2C-over-AUX.
+- *DP-1*: no sink; `DP_AUX2` off (`AUX_CONTROL` 01040000), the DDC3 pads not in AUX mode; its DIG, DP block and PHY not read.
