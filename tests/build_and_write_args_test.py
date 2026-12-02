@@ -2,8 +2,14 @@
 --new-device-key, and --list-machines (801-LNK-0046), which end the script before anything is built or written. wslpath, which the script
 calls before its arguments, is a stand-in. --board (100004-MOB-0011): its refusals, and its steps in a stand-in repository whose build,
 packer, card maker and PowerShell only record what they were asked: no build, no disk, no Windows. --effector-from
-(100004-LNK-0055): its refusals, and what it puts on a stand-in card from a kept machine of dummy files in a temporary HOME."""
+(100004-LNK-0055): its refusals, and what it puts on a stand-in card from a kept machine of dummy files in a temporary HOME.
+A board's card written again with --keep-* (100004-LNK-0057): its own agent, device key, policy and settings kept, a new card's
+new agent, and the refusals that keep one machine's identity off another's disk. --effector-allow: the owner's policy rules on
+the card, checked by the script as the gateway's parser and put as the shell's `effector policy allow` puts them, both
+compared with that Rust code built from this tree."""
+import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -149,10 +155,10 @@ class Board(unittest.TestCase):
         self.assertIn("--board <name>: one of orangepi-zero-plus2, orangepi-zero3", err)
         self.assertIn("--board <name>: a name of scripts/boards.toml", self.refused("--board", "../x"))
 
-    def test_the_options_of_a_pcs_disk(self):
-        for option in (["--keep-settings"], ["--keep-wifi"], ["--keep-effector", "--machine", "mind_00aa"], ["--wifitest"], ["--wifi-ofdm=6"], ["--wifijoin"]):
+    def test_the_macbooks_wifi_tests(self):
+        for option in (["--wifitest"], ["--wifi-ofdm=6"], ["--wifijoin"]):
             with self.subTest(option=option):
-                self.assertIn("--board makes a board's new card:", self.refused("--board", "orangepi-zero3", *option))
+                self.assertIn("--board makes a board's card: --wifi", self.refused("--board", "orangepi-zero3", *option))
 
     def test_a_link_rate_other_than_the_firmwares(self):
         self.assertIn("a board's console UART keeps the firmware's 115200", self.refused("--board", "orangepi-zero3", "--link=460800"))
@@ -174,11 +180,17 @@ class Board(unittest.TestCase):
         self.stub("scripts/disk_copy.sh", f'#!/bin/sh\necho "disk_copy $*" >> {log}\n', repo)
         (repo / "05_write_usb_windows.ps1").write_text("")
         # PowerShell: the code it is given, decoded, in powershell.log; link.conf's write answered as the real one answers,
-        # and the volume holding the build named E.
-        self.stub("powershell.exe", '#!/usr/bin/env python3\nimport base64, sys\ncode = base64.b64decode(sys.argv[sys.argv.index("-EncodedCommand") + 1]).decode("utf-16-le")\n'
+        # and the volume holding the build named E. Before a keep, the old disk's state is E, or OLD_STATE; the writer
+        # leaves the card holding NEW_CARD's files, as a written card holds the new image's.
+        self.stub("powershell.exe", '#!/usr/bin/env python3\nimport base64, os, shutil, sys\ncode = base64.b64decode(sys.argv[sys.argv.index("-EncodedCommand") + 1]).decode("utf-16-le")\n'
                   f'open("{self.root / "powershell.log"}", "a").write(code + "\\n----\\n")\n'
                   'if "link.conf" in code:\n    conf = code.split("-Value \'")[1].split("\'")[0]\n    print(f"link: E:\\\\link.conf written ({conf}), read back")\n'
-                  'if "Write-Output $v.DriveLetter; exit 0" in code:\n    print("E")\n')
+                  'if "Write-Output $v.DriveLetter; exit 0" in code:\n    print("E")\n'
+                  'if "Get-Disk -Number" in code and "\'fresh\'" in code:\n    print(os.environ.get("OLD_STATE", "E"))\n'
+                  'if "Start-Process powershell -Verb RunAs" in code and os.environ.get("NEW_CARD"):\n'
+                  '    shutil.rmtree(os.environ["CARD_VOLUME"]); shutil.copytree(os.environ["NEW_CARD"], os.environ["CARD_VOLUME"])\n')
+        # The old disk's wait polls every 3 s: no time passes here.
+        self.stub("sleep", "#!/bin/sh\nexit 0\n")
         # WSL's mount of E: is a link to the stand-in card's volume; nothing is mounted.
         self.stub("sudo", '#!/bin/sh\ncase "$1" in\n    mount) rmdir "$5" && ln -s "$CARD_VOLUME" "$5" ;;\n    umount) rm "$2" && mkdir "$2" ;;\n'
                   '    *) echo "unexpected sudo $*" >&2; exit 1 ;;\nesac\n')
@@ -372,9 +384,9 @@ class Board(unittest.TestCase):
                  (["--board", "orangepi-zero3", "--effector-from", "../x"], "--effector-from <id>: 1 to 68 of"),
                  (["--board", "orangepi-zero3", "--effector-from", "mind_00000000000000bb"], "nothing is kept for machine mind_00000000000000bb"),
                  (["--board", "orangepi-zero3", "--effector-from", self.MAC, "--link-dev", "--mode=link-console"], "--effector-from needs development or maintenance")]
-        for option in (["--keep-effector"], ["--keep-settings"], ["--keep-wifi"], ["--keep-effector", "--machine", self.MAC],
-                       ["--keep-wifi", "--new-device-key"], ["--keep-wifi", "--old-disk", "4"]):
-            cases.append((["--board", "orangepi-zero3", "--effector-from", self.MAC, *option], "would put a kept machine's identity"))
+        for option in (["--keep-effector", "--machine", self.MAC], ["--keep-wifi", "--new-device-key"],
+                       ["--keep-wifi", "--old-disk", "4"], ["--keep-settings", "--machine", "mind_00000000000000e3"]):
+            cases.append((["--board", "orangepi-zero3", "--effector-from", self.MAC, *option], "name or change a kept machine's identity"))
         for args, said in cases:
             with self.subTest(args=args):
                 self.assertIn(said, self.refused(*args))
@@ -393,6 +405,344 @@ class Board(unittest.TestCase):
         self.assertFalse(log.exists(), "nothing built")
         self.assertFalse((self.root / "powershell.log").exists(), "nothing written")
         self.assertEqual(self.tree(self.card), {}, "nothing on the card")
+
+    # A board's card written again (100004-LNK-0057). Its agent's ID, as the agent made it at its first start.
+    BOARD_ID = "mind_00000000000000e3"
+    # RFC 8032's test vector 2 (section 7.1), stored as keystore stores a seed (MINDKEY1, the seed, their SHA-256): its
+    # public label is MIND 3D4017C3.
+    SEED = bytes.fromhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+    KEY = b"MINDKEY1" + SEED + hashlib.sha256(b"MINDKEY1" + SEED).digest()
+    BOARD_CONF = "effector-config 1\nserver https://192.0.2.7\npin leaf:" + "ab" * 32 + "\ntoken none\nhostname mind-orangepi-zero3\n# the board's own\n"
+
+    def boards_card(self, **more):
+        """The Zero 3's card as the board left it, every file a dummy: the agent it made at its first start, its device key,
+        the lines --effector-from put in the root policy, its mode, its clock and an old release in the link's scratch."""
+        files = {"EFI/BOOT/BOOTAA64.EFI": b"loader", "MANIFEST": b"MIND-MANIFEST 1\ncommit 0123\n",
+                 "netpolicy.txt": f"{self.LINE}\n{self.TIME}".encode(),
+                 "system/effector/agent_id": f"{self.BOARD_ID}\n".encode(), "system/effector/machine": b"Allwinner H618, 1 GiB\n",
+                 "system/effector/journal": b"dummy-secret-board-journal", "data/effector/effector.conf": self.BOARD_CONF.encode(),
+                 "data/effector/policy": b"collect log:\n", "system/keystore/device.key": self.KEY,
+                 "data/mode.conf": b"maintenance remote-update\r\n", "data/clock.conf": b"dummy-secret-board-zone",
+                 "data/link/rel/old.release": b"an old release", **more}
+        for name, data in files.items():
+            (self.card / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.card / name).write_bytes(data)
+
+    def new_card(self):
+        """What the writer leaves on the card: the new image's volume, which ships no policy."""
+        new = self.root / "new-card"
+        for name, data in {"EFI/BOOT/BOOTAA64.EFI": b"new loader", "MANIFEST": b"MIND-MANIFEST 1\ncommit 4567\n"}.items():
+            (new / name).parent.mkdir(parents=True, exist_ok=True)
+            (new / name).write_bytes(data)
+        self.env["NEW_CARD"] = str(new)
+
+    def nothing_written(self):
+        shell = self.root / "powershell.log"
+        self.assertNotIn("Start-Process", shell.read_text() if shell.exists() else "", "the writer never opened")
+
+    KEEP_ARGS = ("--board", "orangepi-zero3", "--slots", "--link-dev", "--mmc-write", "--keep-settings", "--effector-from")
+
+    def test_a_boards_card_written_again_keeps_its_agent(self):
+        """The command of every write of the Zero 3's card: its own agent, device key, policy and settings come back,
+        --effector-from is not used, and nothing of the machine whose server it took goes on it."""
+        repo, log = self.repository()
+        kept_pc = self.kept_machine()
+        pc_before = self.tree(kept_pc)
+        self.boards_card()
+        old = self.tree(self.card)
+        self.new_card()
+        done = self.run_script(*self.KEEP_ARGS, self.MAC, "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        card = self.tree(self.card)
+        for name in ("system/effector/agent_id", "system/effector/journal", "system/effector/machine", "data/effector/effector.conf",
+                     "data/effector/policy", "system/keystore/device.key", "data/mode.conf", "data/clock.conf"):
+            self.assertEqual(card.get(name), old[name], name)
+        self.assertEqual(card["MANIFEST"], b"MIND-MANIFEST 1\ncommit 4567\n", "the new image")
+        self.assertNotIn("data/link/rel/old.release", card, "the link's scratch is not kept")
+        self.assertNotIn("netpolicy.txt", card, "the new image ships no policy, and --effector-from put none")
+        self.assertEqual(card["system/netpolicy/netpolicy.txt"].decode(), f"{self.LINE}\n{self.TIME}",
+                         "the agent's line and the time servers' kept, each once")
+        self.assertIn(f"effector-from: not used: the card keeps machine {self.BOARD_ID}'s own agent", done.stdout)
+        self.assertIn("effector-from: the card's own data/mode.conf, kept, stays", done.stdout)
+        self.assertNotIn("\\data\\mode.conf", (self.root / "powershell.log").read_text(), "no mode put over the card's own")
+        self.assertIn("link: E:\\link.conf written (baud=115200 run dev uart mmc-write), read back", done.stdout)
+        record = (self.root / "home/.config/mind/machines" / self.BOARD_ID / "machine.txt").read_text()
+        for line in (f"id {self.BOARD_ID}", "hostname mind-orangepi-zero3", "print Allwinner H618, 1 GiB", "commit 0123",
+                     "device-key MIND 3D4017C3", "board orangepi-zero3"):
+            self.assertIn(line + "\n", record)
+        self.assertFalse([n for n, data in card.items() if self.MAC.encode() in data or b"mind-mbp2" in data or b"dummy-secret-token" in data],
+                         "nothing of the machine whose server the card took")
+        self.assertEqual(self.tree(kept_pc), pc_before, "that machine's kept files as they were")
+        self.assertNotIn("dummy-secret", done.stdout + done.stderr)
+        self.assertNotIn(self.SEED.hex(), done.stdout + done.stderr)
+
+        # Written again after the owner changed its policy on the board, with --effector-from's lines still at the old
+        # root (a card of before this task): the agent's and timed's lines stay, each once, beside the owner's.
+        (self.card / "system/netpolicy/netpolicy.txt").write_text(f"{self.LINE}\n{self.TIME}netcheck 192.168.2.1 icmp\n")
+        (self.card / "netpolicy.txt").write_bytes(f"{self.LINE}\n{self.TIME}".replace("\n", "\r\n").encode())
+        done = self.run_script(*self.KEEP_ARGS, self.MAC, "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        card = self.tree(self.card)
+        self.assertEqual(card["system/netpolicy/netpolicy.txt"].decode(), f"{self.LINE}\n{self.TIME}netcheck 192.168.2.1 icmp\n")
+        self.assertEqual(card["system/effector/agent_id"], old["system/effector/agent_id"])
+        self.assertEqual(card["system/keystore/device.key"], self.KEY)
+
+    def test_keep_effector_alone_keeps_the_agent_and_its_policy(self):
+        """--keep-effector alone: the agent and the policy holding its line; the device key is the card's new one."""
+        repo, log = self.repository()
+        self.boards_card()
+        self.new_card()
+        done = self.run_script("--board", "orangepi-zero3", "--link-dev", "--mmc-write", "--keep-effector", "--mode=maintenance", "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        card = self.tree(self.card)
+        self.assertEqual(card["system/effector/agent_id"], f"{self.BOARD_ID}\n".encode())
+        self.assertEqual(card["system/netpolicy/netpolicy.txt"].decode(), f"{self.LINE}\n{self.TIME}")
+        self.assertNotIn("system/keystore/device.key", card, "no --keep-wifi: keystore makes a new key")
+        self.assertNotIn("data/clock.conf", card, "no --keep-settings")
+        self.assertIn("-Value 'maintenance'", (self.root / "powershell.log").read_text())
+
+    def test_a_new_card_gets_the_new_agent(self):
+        """The same command on a card that names no machine: the new agent from --effector-from, nothing kept; refused
+        while a machine is kept as that board's, whose agent the card more likely is to get."""
+        repo, log = self.repository()
+        self.kept_machine()
+        self.new_card()
+        self.env["OLD_STATE"] = "fresh"
+        done = self.run_script(*self.KEEP_ARGS, self.MAC, "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("Disk 7 holds no volume MIND CORE (a new card): nothing is saved from it.", done.stdout)
+        self.assertIn("nothing is kept, and the card joins Effector as a new agent", done.stdout)
+        card = self.tree(self.card)
+        self.assertEqual(card["data/effector/effector.conf"].decode(),
+                         "effector-config 1\nserver https://192.0.2.7\npin leaf:" + "ab" * 32 + "\ntoken none\nhostname mind-orangepi-zero3\n")
+        self.assertEqual(card["netpolicy.txt"].decode(), f"{self.LINE}\n{self.TIME}")
+        self.assertFalse([n for n in card if n.startswith(("system/", "data/clock"))], "nothing kept on a new card")
+        self.assertIn("-Value 'maintenance'", (self.root / "powershell.log").read_text())
+        self.assertEqual(sorted(p.name for p in (self.root / "home/.config/mind/machines").iterdir()), [self.MAC], "no machine kept")
+
+        # A card of the same board's model, seen to name no machine, while a Zero 3 is kept: refused, naming it.
+        board = self.root / "home/.config/mind/machines" / self.BOARD_ID
+        board.mkdir()
+        (board / "machine.txt").write_text(f"id {self.BOARD_ID}\nhostname mind-orangepi-zero3\nboard orangepi-zero3\n")
+        self.forget_steps(log)
+        shutil.rmtree(self.card); self.card.mkdir()
+        (self.card / "EFI/BOOT").mkdir(parents=True); (self.card / "EFI/BOOT/BOOTAA64.EFI").write_bytes(b"loader")
+        self.env["OLD_STATE"] = "E"
+        err = self.refused(*self.KEEP_ARGS, self.MAC)
+        self.assertIn(f"Disk 99 names no machine, and {self.BOARD_ID} is kept as orangepi-zero3's: --keep-settings --machine <id>", err)
+        self.assertIn("Nothing is written.", err)
+        self.nothing_written()
+        # The other board's model has none kept: its card gets the new agent.
+        done = self.run_script("--board", "orangepi-zero-plus2", "--keep-settings", "--effector-from", self.MAC, "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.tree(self.card)["data/effector/effector.conf"].decode().endswith("\nhostname mind-orangepi-zero-plus2\n"))
+        # A card not seen at all (Enter, or no card in the reader) never gets a new agent.
+        self.env["OLD_STATE"] = "absent"
+        self.env["OLD_DISK_WAIT"] = "0"
+        self.forget_steps(log)
+        self.assertIn("No machine to keep the settings of", self.refused("--board", "orangepi-zero-plus2", "--keep-settings", "--effector-from", self.MAC))
+        self.nothing_written()
+
+    def test_a_kept_machine_goes_only_on_its_own_kind(self):
+        """A PC's machine never goes on a board's card, a board's never on another board's card or a PC's disk, and a
+        board's write reads no PC's disk: each refused before the writer opens."""
+        repo, log = self.repository()
+        kept_pc = self.kept_machine()
+        board = self.root / "home/.config/mind/machines" / self.BOARD_ID
+        board.mkdir()
+        (board / "machine.txt").write_text(f"id {self.BOARD_ID}\nhostname mind-orangepi-zero3\nboard orangepi-zero3\n")
+        keep = self.tree(self.root / "home")
+        (self.card / "EFI/BOOT").mkdir(parents=True)
+        (self.card / "EFI/BOOT/BOOTAA64.EFI").write_bytes(b"loader")
+        cases = [(("--board", "orangepi-zero3", "--keep-settings", "--machine", self.MAC),
+                  f"Machine {self.MAC} is kept for a PC's disk, and this write makes board orangepi-zero3's card"),
+                 (("--board", "orangepi-zero-plus2", "--keep-effector", "--machine", self.BOARD_ID),
+                  f"Machine {self.BOARD_ID} is kept for board orangepi-zero3's card, and this write makes board orangepi-zero-plus2's card"),
+                 (("--keep-settings", "--machine", self.BOARD_ID),
+                  f"Machine {self.BOARD_ID} is kept for board orangepi-zero3's card, and this write makes a PC's disk")]
+        for args, said in cases:
+            with self.subTest(args=args):
+                self.forget_steps(log)
+                err = self.refused(*args)
+                self.assertIn(said, err)
+                self.assertIn("Nothing is written.", err)
+                self.nothing_written()
+        # A PC's disk put in the card reader by mistake: not read, nothing written.
+        shutil.rmtree(self.card); self.card.mkdir()
+        for name, data in {"EFI/BOOT/BOOTX64.EFI": b"loader", "system/effector/agent_id": b"mind_00000000000000dd\n"}.items():
+            (self.card / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.card / name).write_bytes(data)
+        self.forget_steps(log)
+        err = self.refused("--board", "orangepi-zero3", "--keep-settings")
+        self.assertIn("Disk 99 is not a board's card (no EFI\\BOOT\\BOOTAA64.EFI on its volume MIND CORE)", err)
+        self.nothing_written()
+        self.assertEqual(self.tree(self.root / "home"), keep, "nothing kept, nothing changed")
+        self.assertEqual(sorted(self.tree(self.card)), ["EFI/BOOT/BOOTX64.EFI", "system/effector/agent_id"], "the disk as it was")
+
+
+    POLICY = "# dummy-secret-policy\r\neffector-policy 1\r\nagent on\r\nupdate check\r\ncollect log:\r\n"
+
+    def test_effector_allow_on_a_new_agents_card(self):
+        """--effector-allow (100004-LNK-0057): the rules in the card's policy after --effector-from put it, each in place
+        of the rule of its key, the file read back; the policy's other lines never printed."""
+        repo, log = self.repository()
+        kept = self.kept_machine(policy=self.POLICY)
+        before = self.tree(kept)
+        done = self.run_script("--board", "orangepi-zero3", "--link-dev", "--mmc-write", "--effector-from", self.MAC,
+                               "--effector-allow", "update   apply", "--effector-allow", "reboot on", "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.card / "data/effector/policy").read_text(),
+                         "# dummy-secret-policy\neffector-policy 1\nagent on\nupdate apply\ncollect log:\nreboot on\n")
+        self.assertIn("effector-allow: the card's Effector policy gets `update apply`; `reboot on` after the agent's files", done.stdout)
+        self.assertIn("effector-allow: E:\\data\\effector\\policy holds `update apply`, `reboot on`, 4 rules the gateway parses, read back", done.stdout)
+        self.assertNotIn("dummy-secret", done.stdout + done.stderr)
+        self.assertNotIn("collect log:", done.stdout + done.stderr)
+        self.assertEqual(self.tree(kept), before, "the kept machine's policy as it was")
+
+    def test_effector_allow_on_a_kept_agents_card(self):
+        """With the board's own agent kept, the rule takes the place of its kept policy's rule of the same key."""
+        repo, log = self.repository()
+        self.boards_card(**{"data/effector/policy": b"effector-policy 1\nagent on\nupdate check\n"})
+        self.new_card()
+        done = self.run_script("--board", "orangepi-zero3", "--link-dev", "--mmc-write", "--keep-settings", "--effector-allow", "update apply", "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.card / "data/effector/policy").read_text(), "effector-policy 1\nagent on\nupdate apply\n")
+        self.assertEqual((self.card / "system/effector/agent_id").read_text(), f"{self.BOARD_ID}\n")
+        # Written again with the same rule: still one `update` line.
+        done = self.run_script("--board", "orangepi-zero3", "--link-dev", "--mmc-write", "--keep-settings", "--effector-allow", "update apply", "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.card / "data/effector/policy").read_text(), "effector-policy 1\nagent on\nupdate apply\n")
+
+    def test_a_policy_the_gateway_would_refuse_is_never_written(self):
+        """Rules that make the card's whole policy one the gateway refuses (which allows nothing) leave it as it was."""
+        repo, log = self.repository()
+        roots = "".join(f"collect data/r{i}/\n" for i in range(8))
+        self.kept_machine(policy="effector-policy 1\nagent on\n" + roots)
+        done = self.run_script("--board", "orangepi-zero3", "--effector-from", self.MAC, "--effector-allow", "collect data/more/", "7")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.card / "data/effector/policy").read_text(), "effector-policy 1\nagent on\n" + roots, "as --effector-from put it")
+        self.assertIn("policy NOT changed: with the rules given the gateway would refuse it at its line 11 (too many of one rule)", done.stderr)
+        self.assertIn(">>> The owner's Effector policy rules NOT put on the card", done.stderr)
+
+    def test_effector_allow_refused(self):
+        repo, log = self.repository()
+        self.kept_machine(policy=self.POLICY)
+        board = ("--board", "orangepi-zero3", "--effector-from", self.MAC)
+        cases = [(("--effector-allow", "update apply"), "--effector-allow gives a board's card rules of the owner's Effector policy"),
+                 (("--board", "orangepi-zero3", "--effector-allow", "update apply"), "it goes with --effector-from, --keep-effector or --keep-settings"),
+                 ((*board, "--effector-allow", "update now"), "--effector-allow \"update now\": the gateway would refuse it (a rule's words are wrong"),
+                 ((*board, "--effector-allow", "service init restart"), "the gateway would refuse it (a protected name or tree"),
+                 ((*board, "--effector-allow", "collect data/effector/"), "the gateway would refuse it (a protected name or tree"),
+                 ((*board, "--effector-allow", "frobnicate on"), "the gateway would refuse it (a key the grammar does not know"),
+                 ((*board, "--effector-allow", "update apply # please"), "the gateway would refuse it (a rule's words are wrong"),
+                 ((*board, "--effector-allow", "# update apply"), "a rule of the policy, not a comment or its first line"),
+                 ((*board, "--effector-allow", "effector-policy 1"), "a rule of the policy, not a comment or its first line"),
+                 ((*board, "--effector-allow", "update apply\nreboot on"), "printable ASCII on one line only"),
+                 ((*board, "--effector-allow", "update apply", "--effector-allow", "update fetch"), "two rules for `update`"),
+                 ((*board, "--effector-allow", "service sysmon start", "--effector-allow", "service sysmon stop"), "two rules for `service sysmon`")]
+        for args, said in cases:
+            with self.subTest(args=args):
+                self.assertIn(said, self.refused(*args))
+        self.assertFalse(log.exists(), "nothing built")
+        self.assertFalse((self.root / "powershell.log").exists(), "nothing written")
+
+
+class PolicyGrammar(unittest.TestCase):
+    """The script's check of an owner's Effector policy (policy_check) against the gateway's parser, Policy::parse in
+    libmind/src/effector/policy.rs, and its rule edit (policy_allow) against the shell's `effector policy allow`,
+    policyedit::edit in shell/src/policyedit.rs: both built from this tree, both given the same files, the same answer."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.dir.name)
+        (cls.root / "check.rs").write_text(
+            "#![allow(dead_code)]\nextern crate alloc;\n"
+            f"#[path = \"{ROOT / 'libmind/src/effector/policy.rs'}\"] mod policy;\n#[path = \"{ROOT / 'shell/src/policyedit.rs'}\"] mod policyedit;\n"
+            "fn check(t: &str) -> Result<u16, (u16, &'static str)> { policy::Policy::parse(t.as_bytes()).map(|p| p.rules()).map_err(|e| (e.line, \"refused\")) }\n"
+            "fn main() {\n    let a: Vec<String> = std::env::args().collect();\n    match a[1].as_str() {\n"
+            "        \"check\" => for f in &a[2..] { match policy::Policy::parse(&std::fs::read(f).unwrap()) { Ok(p) => println!(\"ok {}\", p.rules()), Err(e) => println!(\"{} {:?}\", e.line, e.kind) } },\n"
+            "        _ => { let cur = std::fs::read_to_string(&a[2]).ok(); match policyedit::edit(cur.as_deref(), policyedit::Asked::Allow(&a[3]), check) { Ok((out, _, _)) => print!(\"{}\", out), Err(_) => print!(\"REFUSED\") } }\n"
+            "    }\n}\n")
+        subprocess.run(["rustc", "--edition=2021", "-o", str(cls.root / "check"), str(cls.root / "check.rs")], cwd=ROOT, check=True, capture_output=True, timeout=300)
+        text = (ROOT / "scripts/build_and_write.sh").read_text()
+        cls.functions = "".join(re.search(rf"^{name}\(\) {{(?:[^\n]*}}\n|\n.*?^}}\n)", text, re.S | re.M).group(0) for name in ("policy_check", "policy_identity", "policy_allow"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dir.cleanup()
+
+    def files(self, texts):
+        paths = []
+        for i, data in enumerate(texts):
+            path = self.root / f"policy-{self._testMethodName}-{i}"
+            if data is not None:
+                path.write_bytes(data if isinstance(data, bytes) else data.encode())
+            paths.append(str(path))
+        return paths
+
+    def bash(self, script, *args):
+        return subprocess.run(["bash", "-c", self.functions + script, "_", *args], capture_output=True, text=True, timeout=120).stdout
+
+    KEY = "0123456789abcdef" * 4
+    H = "effector-policy 1\n"
+
+    def corpus(self):
+        H, KEY = self.H, self.KEY
+        rules = ["agent on", "agent off", "agent maybe", "agent", "service sysmon restart", "service sysmon start,stop,restart",
+                 "service sysmon start,", "service Sysmon start", "service init start", "service effector_gw stop",
+                 "service a_name_of_seventeen start", "service x", "log ring", "log boot", "log other", "collect data/reports/",
+                 "collect data/reports", "collect log:", "collect log:/", "collect log:/x/", "collect data/effector/",
+                 "collect data/effector", "collect data/apps/x/", "collect data/", "collect data/../x/", "collect data//x/",
+                 "collect system/", "collect data/a\\b/", "collect data/" + "x" * 130 + "/", "deliver data/inbox/", "deliver data/",
+                 "deliver log:/x/", "deliver data/effector/", "packages on", "packages yes", f"package-key demo {KEY}",
+                 f"package-key * {KEY}", f"package-key Demo {KEY}", "package-key demo 0123", f"package-key demo {KEY.upper()}",
+                 "update apply", "update check", "update fetch", "update off", "update now", "update", "update apply extra",
+                 "reboot on", "screen off", "test none", "test files,log", "test firmware", "test files,files", "test bogus", "test",
+                 "test files extra", "test sysinfo,file,files,log,lifecycle,network,display,window-manager,gpio",
+                 "test sysinfo,file,files,log,lifecycle,network,display,window-manager", "max-bytes 1048576", "max-bytes 0",
+                 "max-bytes 01", "max-bytes +5", "max-bytes 1073741824", "max-bytes 1073741825", "max-bytes 99999999999",
+                 "max-bytes abc", "frobnicate on", "a b c d e", "effector-policy 1", "\tupdate\tapply ", "  update   apply  "]
+        texts = [H + r + "\n" for r in rules]
+        texts += [H + r + "\n" + r + "\n" for r in ("agent on", "service x start", "log ring", "collect log:", "deliver data/i/",
+                                                    "packages on", f"package-key demo {KEY}", "update apply", "reboot on", "test none", "max-bytes 5")]
+        texts += ["", "# only a comment\n", "\n\n", "effector-policy 2\n", "effector-policy 1 x\n", "update apply\n",
+                  "# c\n\n  effector-policy 1\nupdate apply\n", H + "update apply\r\n", H + "update check\nupdate apply\n",
+                  H + "collect log:\ncollect log:/\n", H + f"package-key demo {KEY}\npackage-key demo {KEY[::-1]}\n",
+                  H + "".join(f"service s{i} start\n" for i in range(17)), H + "".join(f"collect data/r{i}/\n" for i in range(9)),
+                  H + "".join(f"package-key k{i} {KEY}\n" for i in range(9)), H + "# " + "x" * 198 + "\n", H + "# " + "x" * 199 + "\n",
+                  H + "update\x01apply\n", H + "update apply\x7f\n", H + "update\rapply\n", (H + "update apply\x00\n").encode(),
+                  (H + "# \xff\n").encode("latin-1"), H + "# привет\nupdate apply\n", H + "# " + "x" * 120 + "\n" * 0,
+                  H + ("# " + "x" * 98 + "\n") * 40 + "update apply\n", H + ("# " + "x" * 98 + "\n") * 41,
+                  H + "service x start\nservice y stop\nlog ring\nlog boot\nupdate apply\nmax-bytes 5\ntest none\n"]
+        return texts
+
+    def test_the_check_agrees_with_the_gateways_parser(self):
+        texts = self.corpus()
+        paths = self.files(texts)
+        gateway = subprocess.run([str(self.root / "check"), "check", *paths], capture_output=True, text=True, check=True).stdout.splitlines()
+        script = self.bash('for f; do policy_check "$f" || true; done', *paths).splitlines()
+        self.assertEqual(len(gateway), len(texts))
+        for text, want, got in zip(texts, gateway, script):
+            with self.subTest(policy=text):
+                self.assertEqual(got, want)
+        self.assertGreater(sum(line.startswith("ok") for line in gateway), 20)
+        self.assertGreater(len({line.split()[1] for line in gateway if not line.startswith("ok")}), 8, "every kind of refusal")
+
+    def test_a_rule_is_put_as_the_shells_effector_policy_allow_puts_it(self):
+        H, KEY = self.H, self.KEY
+        currents = [None, "", "\n \n", H, "# owner\r\n" + H + "agent on\r\nupdate check\r\n", H + "service x start\nservice y stop\n",
+                    H + "collect log:\n# update apply\nupdate fetch\n", H + f"package-key demo {KEY}\n", "agent on\n",
+                    H + "update check\nupdate fetch\n", H + "  update   check  \nreboot on", H + "".join(f"collect data/r{i}/\n" for i in range(8))]
+        rules = ["update apply", "service x restart", "service z start", "collect log:", "collect data/new/", f"package-key demo {KEY[::-1]}",
+                 "reboot off", "test files"]
+        for current in currents:
+            for rule in rules:
+                with self.subTest(current=current, rule=rule):
+                    path = self.files([current])[0]
+                    want = subprocess.run([str(self.root / "check"), "allow", path, rule], capture_output=True, text=True, check=True).stdout
+                    got = self.bash('policy_allow "$1" "$2" > "$1.new" && if policy_check "$1.new" > /dev/null; then cat "$1.new"; else printf REFUSED; fi', path, rule)
+                    self.assertEqual(got, want)
 
 
 class PullFirst(unittest.TestCase):
