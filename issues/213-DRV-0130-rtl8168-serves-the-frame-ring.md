@@ -19,6 +19,9 @@ default route):
   task (PID 5, the compositor), and 700 000 wake IPIs a minute against 295 000 when idle.
 - Meanwhile the Effector agent's session over card 0 stalled: `TCP SOCKET 1 TO 37.140.216.52:443: NOTHING RECEIVED
   FOR 5063 MS`, `BYTES AGAIN AFTER 6447 MS` (and 7664 ms twenty seconds later).
+- Ten minutes later, while the server read the 494 KB boot log: `1627 FRAMES TAKEN … 4320 VISITS PASSED OVER` in a
+  minute, and the session got nothing for 32 s twice (`BYTES AGAIN AFTER 32448 MS`, `… 32499 MS`). Every minute to 3060 s
+  passed card 0 over, 2 to 979 times, at about 150 frames.
 - Earlier the same day (release of `claude/213-DRV-0126-hdmi-a-2-second`, A2DP streaming to the speaker), card 0 sent
   nothing for ten minutes in a row, and each of them still passed it over 114 to 580 times
   (`CARD 0 IN THE LAST MINUTE: 0 FRAMES TAKEN, 0 REFUSED OR UNANSWERED, 580 VISITS PASSED OVER …`); a boot before it,
