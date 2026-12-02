@@ -31,11 +31,11 @@ events are polled the same way.
   logged the first three times, then at the 4th, 8th, 16th and on, so it cannot fill the log.
 - `xhci.rs`: the polled endpoint keeps the code it failed with; `revive()`: Reset Endpoint, its dequeue past the
   transfers it left, ARMED transfers queued again, the failure cleared.
-- `main.rs`: `release()` and `release_all()` revive each failed polled endpoint of the interface for its next owner
-  (the device's halt cleared after a stall), with one line:
+- `main.rs`: `release()`, `release_all()` and the xHCI `claim()` revive each failed polled endpoint of the interface for
+  its next owner (the device's halt cleared after a stall), with one line:
   `[USB] XHCI n: SLOT s ENDPOINT d: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION c (ITS TOGGLE KEPT), r TIMES SO FAR (213-DRV-0131)`;
   it and `INTERRUPT TRANSFER FAILED` follow `said()`.
-  `usb_serial` releases a lost converter and claims it again a second later, `usb_hid` likewise, so they read again.
+  `usb_serial` releases a lost converter and claims it again a second later, so it reads again.
 - A device that is really gone fails again, and its port's change removes it, as before.
 
 ## Acceptance criteria
@@ -51,8 +51,11 @@ events are polled the same way.
   warnings.
 - **Not shown:** the Ryzen. The xHCI commands themselves have no host model (EHCI and OHCI have); only the machine shows
   the endpoint polled again. A plug on the converter's hub made the error once; it may not come again at will.
-- **Not done here:** EHCI and OHCI keep their failed endpoints the same way (`ehci.rs`, `ohci.rs`); `usb_serial`'s
-  two lines a second while a converter cannot be claimed (LNK's file) could be said once.
+- **Not done here:**
+  - EHCI and OHCI keep their failed endpoints the same way (`ehci.rs`, `ohci.rs`).
+  - `usb_hid` forgets a device whose reports fail without releasing it, so even on xHCI its interface is not claimed
+    again until a replug. Releasing it there would loop on EHCI and OHCI until they revive too, so it waits for them.
+  - `usb_serial`'s two lines a second while a converter cannot be claimed (LNK's file) could be said once.
 
 ## Related
 

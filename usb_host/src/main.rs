@@ -608,7 +608,9 @@ impl Host {
                 let Some(device) = root.devices[index].as_mut() else { continue };
                 let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
                 device.interfaces[iface].owner = badge;
-                let (info, generation) = (device.interfaces[iface].info, device.generation);
+                let (info, generation, slot) = (device.interfaces[iface].info, device.generation, device.slot);
+                // A polled endpoint that failed under the last owner runs again for this one (213-DRV-0131).
+                for endpoint in info.endpoints() { root.revive(index, slot, endpoint.address); }
                 info.encode(self.buffer(badge)?);
                 return Ok(handle(generation, 0x20 * c + index, iface));
             }
