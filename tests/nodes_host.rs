@@ -303,3 +303,24 @@ fn the_h5s_four_ehcis_with_the_expansion_board() {
     let ehcis = named(&h5, "allwinner,sun8i-h3-ehci");
     assert!(!ehcis.is_empty() && ehcis.len() <= 4, "{}", ehcis.len());
 }
+
+#[test]
+fn the_h5s_mixer_and_tcon_for_the_flip_share_no_page() {
+    // 100004-KRN-0319, for DRV's 100004-DRV-0125: mixer 0 at 0x01100000, of which the first 16 KiB are lent, and the
+    // TCON TV's page at 0x01C0C000; no other node's registers in either, so each is lent as it is.
+    let h5 = table(ZERO_PLUS2);
+    let mixer = named(&h5, core::str::from_utf8(nodes::H5_DE2_MIXER0).unwrap());
+    let tcon = named(&h5, core::str::from_utf8(nodes::H3_TCON_TV).unwrap());
+    assert_eq!((mixer.len(), tcon.len()), (1, 1));
+    let (base, bytes) = h5.pages(mixer[0].0, 0).unwrap();
+    assert_eq!(base, 0x0110_0000);
+    let (offset, length) = nodes::DE2_MIXER_WINDOW;
+    assert!(offset % 4096 == 0 && length % 4096 == 0 && offset + length <= bytes as usize && length == 16 * 1024);
+    assert_eq!(h5.pages(tcon[0].0, 0).unwrap(), (0x01c0_c000, 0x1000));
+    assert_eq!((h5.sharer(mixer[0].0, 0), h5.sharer(tcon[0].0, 0)), (None, None));
+    // Elsewhere neither is found, so sunxi_display is not started there.
+    for blob in [VIRT_V2, VIRT_V3, ZERO3] { assert!(named(&table(blob), "allwinner,sun8i-h3-de2-mixer-0").is_empty()); }
+    // Two buffers of the GOP's 2560x1440 frame: 7200 pages, past the arena's 8 MiB share, so from the frame pool.
+    let frame = 2560usize * 1440 * 4;
+    assert_eq!(nodes::FLIP_BUFFERS * frame.next_multiple_of(4096), 29_491_200);
+}

@@ -36,6 +36,10 @@ const STORM_LOST: u32 = 1000; const STORM_MS: u64 = 100; const STORM_SAY_MS: u64
 #[derive(Clone, Copy)] struct Storm { since: u64, lost: u32, masked: bool, said: Option<u64> }
 impl Storm { const NONE: Self = Self { since: 0, lost: 0, masked: false, said: None }; }
 const DMA_LIMIT: usize = 16 * 1024 * 1024; // all DMA regions handed out through PLATFORM_DMA, from the kernel arena
+// A DMA region larger than LARGE_DMA, a screen's back buffers, comes from the frame pool below 4 GiB instead, up to
+// LARGE_DMA_LIMIT in all (100004-KRN-0319): the arena is 64 MiB and holds the kernel's own objects too.
+const LARGE_DMA: usize = 8 * 1024 * 1024;
+const LARGE_DMA_LIMIT: usize = 64 * 1024 * 1024;
 
 // Identity of a capability in the derivation tree: a copy or mint is a child of its source; a move keeps the node.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -1046,8 +1050,10 @@ impl Scheduler {
             PLATFORM_DMA => {
                 // 64 KiB aligned so a driver's data buffer does not cross a DMA boundary.
                 let bytes = a.checked_next_multiple_of(4096).filter(|&n| n > 0).ok_or(ERR_INVALID)?;
-                if self.dma.iter().map(Region::len).sum::<usize>() + bytes > DMA_LIMIT { return Err(ERR_NO_MEMORY); }
-                let region = Region::new(bytes, 64 * 1024).map_err(|_| ERR_NO_MEMORY)?;
+                let large = bytes > LARGE_DMA;
+                let used = self.dma.iter().filter(|r| r.from_frames() == large).map(Region::len).sum::<usize>();
+                if used + bytes > if large { LARGE_DMA_LIMIT } else { DMA_LIMIT } { return Err(ERR_NO_MEMORY); }
+                let region = if large { Region::below(bytes, 64 * 1024, 1 << 32) } else { Region::new(bytes, 64 * 1024) }.map_err(|_| ERR_NO_MEMORY)?;
                 // Where DMA is not coherent, the zeroes leave the kernel's cached alias before a device writes (100004-KRN-0304).
                 if !platform::dma_coherent() { unsafe { cpu::write_back_and_drop(region.ptr() as usize, region.len()); } }
                 let cap = Capability::Dma(region.ptr() as usize, region.len()); self.dma.push(region); Ok(cap)

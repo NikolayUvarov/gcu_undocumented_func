@@ -23,6 +23,14 @@ pub const H5_CCU: &[u8] = b"allwinner,sun50i-h5-ccu";
 /// SDMMC1_CLK_REG's masked write (MOB's values, the H5 manual's 4.3.4.22): PLL_PERIPH0(2X), N 1, M 12, so SCLK 100 MHz
 /// and a 50 MHz card clock. The offset, the mask and the value.
 pub const H5_MMC1_CLOCK: (usize, u32, u32) = (0x08C, 0x8303_000F, 0x8100_000B);
+/// The H5's DE2 mixer 0 and TCON TV, on which sunxi_display flips U-Boot's scan-out (100004-KRN-0319, for DRV's
+/// 100004-DRV-0125).
+pub const H5_DE2_MIXER0: &[u8] = b"allwinner,sun8i-h3-de2-mixer-0";
+pub const H3_TCON_TV: &[u8] = b"allwinner,sun8i-h3-tcon-tv";
+/// The mixer's window lent: its first 16 KiB, GLB, BLD, OVL_V and OVL_UI channel 1; the scalers and post-processing stay out.
+pub const DE2_MIXER_WINDOW: (usize, usize) = (0, 16 * 1024);
+/// The back buffers of the GOP's frame in the driver's region; one is the least it takes.
+pub const FLIP_BUFFERS: usize = 2;
 /// The RTCs init starts `rtc` on, by the node's first compatible string (100004-KRN-0312, for 100004-MOB-0016).
 pub const RTCS: [&str; 3] = ["arm,pl031", "allwinner,sun50i-h5-rtc", "allwinner,sun50i-h616-rtc"];
 
