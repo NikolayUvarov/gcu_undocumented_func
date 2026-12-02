@@ -1,7 +1,9 @@
 // Host cases of display's AUX channel (213-DRV-0127): DPCD reads and writes and the EDID over I2C-over-AUX on a model of
 // DCN 2.1's AUX engine (its arbiter, enable and reset, indexed buffer, request on GO, reply and status bits) with a
 // DisplayPort sink on its line; DEFER, NACK, a sink that does not answer, the HPD gone and the DMCU holding the engine; the
-// engine given back as step 1 found it after every session; and nothing written outside the line's registers.
+// engine given back as step 1 found it after every session; and nothing written outside the line's registers. Then
+// phase 1's use of it (usbc.rs): step 1's batch 15 read only, the start's read of a USB-C sink (the firmware's screen or
+// one no one drives), and the follower's plug after boot awaited in the alternate mode and read the same way.
 #![allow(dead_code)]
 #[path = "../display/src/timing.rs"] mod timing;
 #[path = "../display/src/edid.rs"] mod edid;
@@ -11,6 +13,11 @@
 #[path = "../display/src/light.rs"] mod light;
 #[path = "../display/src/picture.rs"] mod picture;
 #[path = "../display/src/aux.rs"] mod aux;
+#[path = "../display/src/hpd.rs"] mod hpd;
+#[path = "../display/src/ddc.rs"] mod ddc;
+#[path = "../display/src/setting.rs"] mod setting;
+#[path = "../display/src/dp.rs"] mod dp;
+#[path = "../display/src/usbc.rs"] mod usbc;
 
 use aux::{Failure, Line, AUX2, AUX3};
 use batches::{Bus, Out, Store};
@@ -76,12 +83,14 @@ struct Engine {
     deny: bool,
     /// The pads' bits at each GO: AUX_PADn_MODE, DDC_PADn_I2CMODE.
     pads_at_go: Vec<(u32, u32)>,
+    /// The platform enters the alternate mode at this time (DPALT_DISABLE reads 1 before it); None: in it already.
+    alt_at: Option<u64>,
 }
 
 impl Engine {
     fn new(line: Line) -> Engine {
         let mut e = Engine { regs: HashMap::new(), clock: 0, ev: vec![], line, buf: [0; 32], index: 0, sink: Sink::default(), requests: vec![],
-                             dmcu: false, deny: false, pads_at_go: vec![] };
+                             dmcu: false, deny: false, pads_at_go: vec![], alt_at: None };
         // As step 1 might find a line the firmware never used: the engine off, its pads in I2C mode (batch 12 read
         // DC_GPIO_AUX_CTRL_5 0001F2AA), HPD select 0; the HPD sensing a sink.
         for n in 0..5 { e.regs.insert(reg(R::HpdIntStatus, n), 0); }
@@ -149,7 +158,12 @@ impl Bus for Engine {
             self.index += 1;
             return Some(v);
         }
-        let v = *self.regs.get(&o)?;
+        if o == reg(R::RdpcsPhyCntl6, self.line.phy) {
+            let out = self.alt_at.is_some_and(|t| self.clock < t);
+            return Some(RDPCS_PHY_DPALT_DISABLE.put(out as u32) | RDPCS_PHY_DPALT_DP4.put(1) | RDPCS_PHY_DP_REF_CLK_EN.put(!out as u32));
+        }
+        // Registers the model does not keep read 0, as an idle block's.
+        let v = *self.regs.get(&o).unwrap_or(&0);
         if o == self.aux(R::AuxArbControl) && self.dmcu { return Some((v & !AUX_REG_RW_CNTL_STATUS.mask()) | AUX_REG_RW_CNTL_STATUS.put(2)); }
         Some(v)
     }
@@ -434,4 +448,180 @@ fn the_registers_are_the_headers() {
     assert_eq!(reg(R::RdpcsPhyCntl6, 3), seg2(0x2BCE));
     assert_eq!(reg(R::DpDtoPhase, 1), (0xC0 + 0x85) * 4);
     assert_eq!(reg(R::DpDtoModulo, 0), (0xC0 + 0x82) * 4);
+}
+
+// --- phase 1's use of it (usbc.rs) ---
+
+impl light::Canvas for Engine {
+    fn row(&mut self, _y: usize, _pitch: usize, _pixels: &[u32]) -> bool { false }
+    fn sample(&mut self, _x: usize, _y: usize, _pitch: usize) -> Option<u32> { None }
+}
+impl light::Screens for Engine {
+    fn offer(&mut self, _w: u16, _h: u16, _p: u32) -> Result<(), light::ScreenRefused> { Err(light::ScreenRefused::Unavailable) }
+    fn gone(&mut self) -> Result<(), light::ScreenRefused> { Err(light::ScreenRefused::Unavailable) }
+}
+
+/// A sink with DPCD 1.2's capabilities (HBR2, four lanes, enhanced framing, TPS3, down-spread) and a 2560x1600 EDID.
+fn dp_sink(e: &mut Engine) {
+    e.sink.dpcd[..4].copy_from_slice(&[0x12, 0x14, 0xC4, 0x01]);
+    // The EDID's first detailed timing, preferred: 268.5 MHz, 2560 + 160 (48, 32), 1600 + 46 (3, 10), +h -v.
+    let d = [0xE2u8, 0x68, 0x00, 0xA0, 0xA0, 0x40, 0x2E, 0x60, 0x30, 0x20, 0x3A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1A];
+    e.sink.edid[0x36..0x36 + 18].copy_from_slice(&d);
+    e.sink.edid[18] = 1;
+    e.sink.edid[19] = 4;
+    let sum = e.sink.edid[..127].iter().fold(0u8, |s, x| s.wrapping_add(*x));
+    e.sink.edid[127] = 0u8.wrapping_sub(sum);
+}
+fn usbc_store(e: &mut Engine) -> Store {
+    let mut s = Store::default();
+    let mut out = Lines(vec![]);
+    batches::read_usbc(e, &mut out, &mut s);
+    s
+}
+fn release() -> setting::Plan { setting::plan(setting::Setting::Light, setting::Bringup::RELEASE) }
+
+#[test]
+fn the_usb_c_lines_agree_across_batch_15_aux_and_dp() {
+    for (i, (name, hpd, engine, phy)) in batches::USBC_LINES.iter().copied().enumerate() {
+        let l = aux::LINES[i];
+        assert_eq!((name, hpd, engine, phy), (l.output, l.hpd, l.engine, l.phy));
+        assert_eq!((dp::OUTPUTS[i].hpd, dp::OUTPUTS[i].phy), (hpd, phy));
+        assert_eq!(dp::line_of(&dp::OUTPUTS[i]), Some(l));
+        assert_eq!(dp::name(&dp::OUTPUTS[i]), name);
+    }
+}
+
+#[test]
+fn batch_15_reads_only_and_reads_a_lines_dig_dp_block_and_phy_only_with_a_sink_the_phy_last() {
+    let mut e = Engine::new(AUX3);
+    let mut out = Lines(vec![]);
+    let mut s = Store::default();
+    let r = batches::read_usbc(&mut e, &mut out, &mut s);
+    assert!(e.written().is_empty());
+    let read: Vec<u32> = e.ev.iter().filter_map(|x| if let Ev::Read(o) = x { Some(*o) } else { None }).collect();
+    assert_eq!(read.len(), r.registers_read);
+    // Never the AUX buffer (a read moves its index); DP-2's DIG E, DP E and PHY E read, its PHY last; DP-1's none of them.
+    for i in 0..5 { assert!(!read.contains(&reg(R::AuxSwData, i))); }
+    assert_eq!(*read.last().unwrap(), reg(R::RdpcsPhyCntl6, 4));
+    for (r, i) in [(R::DigBeCntl, 4), (R::DpLinkCntl, 4), (R::DpMsaTimingParam4, 4), (R::DpDtoModulo, 3)] { assert!(read.contains(&reg(r, i)), "{} {}", r.name(), i); }
+    for (r, i) in [(R::DigBeCntl, 3), (R::DpLinkCntl, 3), (R::RdpcsPhyCntl6, 3)] { assert!(!read.contains(&reg(r, i)), "{} {} read without a sink", r.name(), i); }
+    assert!(out.0.iter().any(|l| l == "B15 DP-1: HPD 3 SENSES NO SINK: ITS DIG, DP BLOCK AND PHY NOT READ"), "{:#?}", out.0);
+    assert!(out.0.iter().any(|l| l.starts_with("B15 DP-2 PHY E'S ALTERNATE MODE: DISPLAYPORT 1, FOUR LANES 1, ACK 0, REF CLK 1")), "{:#?}", out.0);
+    assert!(s.get(R::AuxArbControl, 3).is_some() && s.get(R::RdpcsPhyCntl6, 4).is_some());
+    // Within display's 180 bytes a line (the log keeps 200 a record, with its prefix).
+    for l in &out.0 { assert!(l.len() <= 180, "{} bytes: {}", l.len(), l); }
+    // No sink on either line: nothing of either PHY read.
+    let mut e = Engine::new(AUX3);
+    e.regs.insert(reg(R::HpdIntStatus, 3), 0);
+    batches::read_usbc(&mut e, &mut Lines(vec![]), &mut Store::default());
+    assert!(!e.ev.iter().any(|x| matches!(x, Ev::Read(o) if *o == reg(R::RdpcsPhyCntl6, 4) || *o == reg(R::RdpcsPhyCntl6, 3))));
+}
+
+#[test]
+fn at_start_the_firmwares_usb_c_screen_is_read_over_aux_and_nothing_of_its_pipe_written() {
+    let mut e = Engine::new(AUX3).as_used();
+    dp_sink(&mut e);
+    e.sink.dpcd[0x100..0x102].copy_from_slice(&[0x14, 0x84]);
+    e.sink.dpcd[0x202..0x205].copy_from_slice(&[0x77, 0x77, 0x01]);
+    let store = usbc_store(&mut e);
+    e.ev.clear();
+    let (mut say, mut out) = (Lines(vec![]), Lines(vec![]));
+    usbc::at_start(&release(), &store, Some(&mut e), Some(4), &mut say, &mut out);
+    let allowed: Vec<u32> = AUX3.writes().iter().map(|&(r, i)| reg(r, i)).collect();
+    for o in e.written() { assert!(allowed.contains(&o), "{:05X} written", o); }
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: THE FIRMWARE'S OWN SCREEN (PHY E DRIVES IT): LEFT AS IT IS")), "{:#?}", say.0);
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: THE LINK AS SET: HBR2 x 4 LANES (0x100 14, 0x101 84); LANES 0-3 7777")), "{:#?}", say.0);
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: DPCD 1.2: AT MOST HBR2 x 4 LANES; ENHANCED FRAMING 1, TPS3 1, TPS4 0")), "{:#?}", say.0);
+    assert!(out.0.iter().any(|l| l.contains("D PREFERRED: 2560x1600") ), "{:#?}", out.0);
+    // The firmware's screen gets no link chosen; the engine is as batch 15 found it.
+    assert!(!say.0.iter().any(|l| l.contains("WOULD GO OVER")));
+    for l in say.0.iter().chain(&out.0) { assert!(l.len() <= 180, "{} bytes: {}", l.len(), l); }
+    for (r, i) in AUX3.restored() { assert_eq!(e.regs[&reg(r, i)], store.get(r, i).unwrap()); }
+}
+
+#[test]
+fn at_start_a_sink_no_one_drives_is_read_and_its_link_chosen_not_lit() {
+    let mut e = Engine::new(AUX3);
+    dp_sink(&mut e);
+    let store = usbc_store(&mut e);
+    let (mut say, mut out) = (Lines(vec![]), Lines(vec![]));
+    usbc::at_start(&release(), &store, Some(&mut e), Some(0), &mut say, &mut out);
+    assert!(say.0.iter().any(|l| l == "DP-2: A SINK NO ONE DRIVES: READ OVER AUX3; NOT LIT IN THIS BUILD"), "{:#?}", say.0);
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: ITS MODE 2560x1600 AT 268500 KHZ WOULD GO OVER HBR x 4 LANES")), "{:#?}", say.0);
+    assert!(say.0.iter().any(|l| l.starts_with("DP-1: HPD 3 SENSES NO SINK")));
+    for l in &say.0 { assert!(l.len() <= 180 && !l.starts_with("DP-2: DP-2"), "{} bytes: {}", l.len(), l); }
+    // Under the read setting batch 15 is all: no AUX transfer.
+    let mut e = Engine::new(AUX3);
+    let store = usbc_store(&mut e);
+    e.ev.clear();
+    let read = setting::plan(setting::Setting::Read, setting::Bringup::RELEASE);
+    usbc::at_start(&read, &store, Some(&mut e), None, &mut Lines(vec![]), &mut Lines(vec![]));
+    assert!(e.written().is_empty() && e.requests.is_empty());
+}
+
+#[test]
+fn a_plug_after_boot_is_counted_once_settled_awaited_in_the_alternate_mode_and_read() {
+    let mut e = Engine::new(AUX3);
+    dp_sink(&mut e);
+    e.regs.insert(reg(R::HpdIntStatus, 3), 0);
+    e.regs.insert(reg(R::HpdControl, 3), DC_HPD_EN.put(1));
+    let mut say = Lines(vec![]);
+    let mut f = usbc::Follow::new(&release(), &mut e, Some(0), &mut say).unwrap();
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: HPD 4 FOLLOWED EVERY 50 MS")), "{:#?}", say.0);
+    // The monitor in: the HPD up; the platform enters the alternate mode 30 ms later.
+    e.regs.insert(reg(R::HpdIntStatus, 3), 0b10);
+    let (mut say, mut out) = (Lines(vec![]), Lines(vec![]));
+    let mut polls = 0;
+    while f.plugs == 0 && polls < 40 {
+        if polls == 9 { e.alt_at = Some(e.clock + 30_000); }
+        f.poll(&mut e, &mut say, &mut out);
+        e.clock += 50_000;
+        polls += 1;
+    }
+    assert_eq!(f.plugs, 1);
+    assert!((10..=13).contains(&polls), "counted after {} polls", polls);
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: THE ALTERNATE MODE AFTER ") && l.contains("DISPLAYPORT, FOUR LANES 1")), "{:#?}", say.0);
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: ITS MODE 2560x1600 AT 268500 KHZ WOULD GO OVER HBR x 4 LANES")), "{:#?}", say.0);
+    let allowed: Vec<u32> = AUX3.writes().iter().map(|&(r, i)| reg(r, i)).collect();
+    for o in e.written() { assert!(allowed.contains(&o), "{:05X} written", o); }
+    // A blip shorter than the settling is not counted; the unplug is, and named.
+    e.regs.insert(reg(R::HpdIntStatus, 3), 0);
+    f.poll(&mut e, &mut say, &mut out);
+    e.clock += 50_000;
+    e.regs.insert(reg(R::HpdIntStatus, 3), 0b10);
+    for _ in 0..20 { f.poll(&mut e, &mut say, &mut out); e.clock += 50_000; }
+    assert_eq!((f.plugs, f.unplugs), (1, 0));
+    e.regs.insert(reg(R::HpdIntStatus, 3), 0);
+    for _ in 0..20 { f.poll(&mut e, &mut say, &mut out); e.clock += 50_000; }
+    assert_eq!(f.unplugs, 1);
+    assert!(say.0.iter().any(|l| l == "DP-2: UNPLUGGED (HPD 4); NOTHING OF IT WAS LIT"), "{:#?}", say.0);
+}
+
+#[test]
+fn a_replug_of_the_firmwares_usb_c_screen_runs_nothing_and_a_plug_that_never_enters_the_mode_is_not_read() {
+    let mut e = Engine::new(AUX3).as_used();
+    dp_sink(&mut e);
+    e.regs.insert(reg(R::HpdControl, 3), DC_HPD_EN.put(1));
+    let mut f = usbc::Follow::new(&release(), &mut e, Some(4), &mut Lines(vec![])).unwrap();
+    let (mut say, mut out) = (Lines(vec![]), Lines(vec![]));
+    e.regs.insert(reg(R::HpdIntStatus, 3), 0);
+    for _ in 0..20 { f.poll(&mut e, &mut say, &mut out); e.clock += 50_000; }
+    e.regs.insert(reg(R::HpdIntStatus, 3), 0b10);
+    for _ in 0..20 { f.poll(&mut e, &mut say, &mut out); e.clock += 50_000; }
+    assert_eq!((f.plugs, f.unplugs), (1, 1));
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: UNPLUGGED (HPD 4): THE FIRMWARE'S OWN SCREEN; NOTHING RUN")), "{:#?}", say.0);
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: PLUGGED (HPD 4): THE FIRMWARE'S OWN SCREEN; NOTHING RUN, ITS LINK NOT TRAINED AGAIN")), "{:#?}", say.0);
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: THE LINK AS SET:")), "its link's status not read: {:#?}", say.0);
+    assert!(!say.0.iter().any(|l| l.contains("WOULD GO OVER")));
+    // A sink whose platform never gives DisplayPort the lanes: the wait ends at 200 ms and no AUX transfer is made.
+    let mut e = Engine::new(AUX3);
+    e.regs.insert(reg(R::HpdIntStatus, 3), 0);
+    e.regs.insert(reg(R::HpdControl, 3), DC_HPD_EN.put(1));
+    e.alt_at = Some(u64::MAX);
+    let mut f = usbc::Follow::new(&release(), &mut e, None, &mut Lines(vec![])).unwrap();
+    e.regs.insert(reg(R::HpdIntStatus, 3), 0b10);
+    let mut say = Lines(vec![]);
+    for _ in 0..20 { f.poll(&mut e, &mut say, &mut Lines(vec![])); e.clock += 50_000; }
+    assert!(say.0.iter().any(|l| l.starts_with("DP-2: NOT IN THE ALTERNATE MODE AFTER ")), "{:#?}", say.0);
+    assert!(e.requests.is_empty() && e.written().is_empty());
 }

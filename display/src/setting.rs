@@ -71,14 +71,15 @@ impl fmt::Display for Args<'_> {
 /// beside the first (213-DRV-0113). A bring-up build sets one away from it to go less far. They change only what `Light`
 /// does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Bringup { pub survey_order: bool, pub undo_after_stages: bool, pub stages_allowed: u8, pub hdmi_a_2: HdmiA2, pub hdmi_first: HdmiFirst, pub second_hdmi: SecondHdmi }
+pub struct Bringup { pub survey_order: bool, pub undo_after_stages: bool, pub stages_allowed: u8, pub hdmi_a_2: HdmiA2, pub hdmi_first: HdmiFirst, pub second_hdmi: SecondHdmi,
+                     pub usb_c: UsbC }
 
 impl Bringup {
     pub const RELEASE: Bringup = Bringup { survey_order: false, undo_after_stages: false, stages_allowed: STAGES, hdmi_a_2: HdmiA2::Full, hdmi_first: HdmiFirst::HdmiA1,
-                                           second_hdmi: SecondHdmi::Full };
+                                           second_hdmi: SecondHdmi::Full, usb_c: UsbC::Dpcd };
     pub fn is_release(&self) -> bool {
         !self.survey_order && !self.undo_after_stages && self.stages_allowed >= STAGES && self.hdmi_a_2 == HdmiA2::Full && self.hdmi_first == HdmiFirst::HdmiA1
-            && self.second_hdmi == SecondHdmi::Full
+            && self.second_hdmi == SecondHdmi::Full && self.usb_c == UsbC::Dpcd
     }
 }
 
@@ -93,6 +94,7 @@ impl fmt::Display for Bringup {
         if self.hdmi_first != HdmiFirst::HdmiA1 { write!(f, " HDMI_FIRST {}", self.hdmi_first.word())?; }
         // Named only: its word, with every switch set, would take the line past 180 bytes; the start's lines name it.
         if self.second_hdmi != SecondHdmi::Full { f.write_str(" SECOND_HDMI")?; }
+        if self.usb_c != UsbC::Dpcd { write!(f, " USB_C {}", self.usb_c.word())?; }
         f.write_str("; ONLY WHAT LIGHT DOES CHANGES")
     }
 }
@@ -146,6 +148,16 @@ impl SecondHdmi {
     }
 }
 
+/// How far display goes on the USB-C outputs (213-DRV-0127): none; step 1's batch 15 read; also, for a sink on a line,
+/// its DPCD and EDID read over AUX (the AUX engine written, given back as found; nothing of any pipe), at start and at each
+/// plug, and its link chosen, not lit (phase 1's release). Lighting is phase 2's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UsbC { Off, Read, Dpcd }
+
+impl UsbC {
+    pub fn word(self) -> &'static str { match self { UsbC::Off => "OFF", UsbC::Read => "READ", UsbC::Dpcd => "DPCD" } }
+}
+
 /// What display's start does, from the setting and the build's bring-up switches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -170,6 +182,8 @@ pub struct Plan {
     pub hdmi_first: HdmiFirst,
     /// The second HDMI run beside the first (213-DRV-0113).
     pub second_hdmi: SecondHdmi,
+    /// The USB-C outputs (213-DRV-0127): batch 15 under `Read`; their sinks read over AUX and followed under `Light`.
+    pub usb_c: UsbC,
 }
 
 impl Plan {
@@ -200,17 +214,17 @@ impl Plan {
 pub fn plan(setting: Setting, b: Bringup) -> Plan {
     let order = if b.survey_order { Order::Survey } else { Order::Production };
     let none = Plan { setting, order, batches: 0, edid: false, stages: 0, undo_after_stages: false, hotplug: false, standing_check: false, watch_frames: WATCH_FRAMES,
-                      hdmi_a_2: HdmiA2::Read, hdmi_first: HdmiFirst::HdmiA1, second_hdmi: SecondHdmi::Off };
+                      hdmi_a_2: HdmiA2::Read, hdmi_first: HdmiFirst::HdmiA1, second_hdmi: SecondHdmi::Off, usb_c: UsbC::Off };
     match setting {
         Setting::Off => none,
-        Setting::Read => Plan { batches: BATCHES, ..none },
+        Setting::Read => Plan { batches: BATCHES, usb_c: UsbC::Read, ..none },
         Setting::Light => {
             let stages = b.stages_allowed.min(STAGES);
             // What follows the stages needs them in place, not undone; the standing check needs stage 15's picture.
             let follows = stages > 0 && !b.undo_after_stages;
             let standing_check = follows && stages >= 15;
             Plan { batches: BATCHES, edid: true, stages, undo_after_stages: b.undo_after_stages && stages > 0, hotplug: follows, standing_check,
-                   watch_frames: if standing_check { SHORT_WATCH_FRAMES } else { WATCH_FRAMES }, hdmi_a_2: b.hdmi_a_2, hdmi_first: b.hdmi_first, second_hdmi: b.second_hdmi, ..none }
+                   watch_frames: if standing_check { SHORT_WATCH_FRAMES } else { WATCH_FRAMES }, hdmi_a_2: b.hdmi_a_2, hdmi_first: b.hdmi_first, second_hdmi: b.second_hdmi, usb_c: b.usb_c, ..none }
         }
     }
 }
