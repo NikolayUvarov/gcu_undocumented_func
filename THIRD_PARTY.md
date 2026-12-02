@@ -133,6 +133,10 @@ The RTL8821C Bluetooth controller's `rtl_bt/rtl8821c_fw.bin` and `rtl_bt/rtl8821
 
 The RTL8852B Bluetooth controller's `rtl_bt/rtl8852bu_fw.bin` (`bt_hci`, 700-BLT-0004; the Ryzen's RTL8852BE) comes from the same `linux-firmware` commit and licence, fetched by [`scripts/firmware/rtl8852b_bt.py`](scripts/firmware/rtl8852b_bt.py) through `scripts/proprietary.sh fetch`. It has no configuration file. It stays in ignored `proprietary/firmware/rtl_bt/` and reaches a disk's `data/firmware/rtl_bt/` the same way; [its pin and layout](hwdocs/rtl8852b-bt.md). `bt_hci`'s loader for its format is written from the file's layout; Linux's GPL `btrtl.c` was read for facts only, and no code was taken from it.
 
+### AMD's GC 9.3 microcode kept in the same personal store
+
+The Ryzen GPU's GC 9.3 microcode for `gfx9_compute` (178-DRV-0128), `amdgpu/green_sardine_{ce,pfp,me,mec,rlc}.bin` with `LICENSE.amdgpu`, is fetched from official `linux-firmware` commit `599764611a8ac213c6aa6dad17c941c2f46b53cb` by [`scripts/firmware/green_sardine.py`](scripts/firmware/green_sardine.py), through `scripts/proprietary.sh fetch`, and checked by size and SHA-256. AMD's terms (WHENCE: "Redistributable. See LICENSE.amdgpu") permit binary redistribution with the notice and forbid reverse engineering, decompilation and disassembly. The files stay in ignored `proprietary/firmware/amdgpu/` and reach a disk's `data/firmware/amdgpu/` with `copy` or `link`, never this repository or an image. `gfx9_compute` reads only their headers (sizes, offsets, versions) and hands the payload to the GPU's PSP unchanged.
+
 ### Bluetooth: specification data in the host stack
 
 `bt_host` (700-BLT-0005 and on) is written from the Bluetooth SIG's public specifications: Core 5.3, A2DP 1.3.2, AVDTP 1.3, AVRCP 1.6.2 with AVCTP 1.4, HID 1.1. No code of BlueZ, Linux or libsbc was taken. Two tables are the specification's own data:
