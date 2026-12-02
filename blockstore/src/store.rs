@@ -691,6 +691,13 @@ fn parse_header(sector: &[u8]) -> Option<(Cid, usize)> {
     Some((Cid::from_bytes(&sector[16..52]).ok()?, len))
 }
 
+/// Whether every byte is zero, read eight at a time with no early exit, as a pass checks every blank sector (310-STO-0056).
+pub fn zeros(bytes: &[u8]) -> bool {
+    let words = bytes.chunks_exact(8);
+    let rest = words.remainder().iter().fold(0, |a, &b| a | b);
+    words.fold(0u64, |a, w| a | u64::from_ne_bytes(w.try_into().unwrap())) == 0 && rest == 0
+}
+
 // Whether every sector of the medium is zero.
 fn blank<D: Device>(dev: &mut D, buffer: &mut [u8; BUFFER]) -> Result<bool, Error> {
     let sectors = dev.sectors();
@@ -698,7 +705,7 @@ fn blank<D: Device>(dev: &mut D, buffer: &mut [u8; BUFFER]) -> Result<bool, Erro
     while lba < sectors {
         let window = (sectors - lba).min(RECORD_SECTORS as u64) as usize;
         if !dev.read(lba, &mut buffer[..window * SECTOR]) { return Err(Error::Device); }
-        if buffer[..window * SECTOR].iter().any(|&b| b != 0) { return Ok(false); }
+        if !zeros(&buffer[..window * SECTOR]) { return Ok(false); }
         lba += window as u64;
     }
     Ok(true)
@@ -885,7 +892,7 @@ impl<'a, D: Device> Store<'a, D> {
                     next = here + self.record(here, n as u64, domain, sweep, &mut run, &mut freed)?;
                     break;
                 }
-                if sector.iter().any(|&b| b != 0) {
+                if !zeros(sector) {
                     self.damaged += 1;
                     self.occupied(&mut run, here, 1);
                 } else {
@@ -1978,7 +1985,7 @@ impl<'a, D: Device> Store<'a, D> {
                     next = here + covers;
                     break;
                 }
-                if sector.iter().any(|&b| b != 0) { self.scrubbing.damaged += 1; }
+                if !zeros(sector) { self.scrubbing.damaged += 1; }
             }
             read += next - lba;
             self.scrub_at = next;

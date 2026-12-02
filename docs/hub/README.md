@@ -301,7 +301,7 @@ The same as `httpd` ([server.md](../update/server.md)):
     - it is served to a device approved and not revoked, whose user's band reaches the channel;
     - an unsigned GET is answered `404` as before, a bad signature or challenge `401`, and a device unknown, pending, rejected or revoked, a band too low or a negative trust `403`, each with its reason.
   - **The updater's side** is UPD's: it signs its fetch with the hub key `improve` uses, through keystore. Until it does, no device fetches a restricted channel.
-- **Bandwidth:** a rate per user and per source network. A large blob is served with ranges, so that a cut download goes on where it stopped. The hub counts requests a minute and bytes an hour per network today (`--updates-per-minute`, `--updates-mib-per-hour`); per user it needs the signed fetch (8.3).
+- **Bandwidth:** a rate per user and per source network. A large blob is served with ranges, so that a cut download goes on where it stopped. The hub counts requests a minute and bytes an hour per network (`--updates-per-minute`, `--updates-mib-per-hour`). Per user it cannot: blobs and manifests are fetched unsigned (8.3), so their bytes name no user.
 
 ### 8.4 Which request a release carries
 
