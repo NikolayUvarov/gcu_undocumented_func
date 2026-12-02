@@ -44,6 +44,8 @@ impl Sim {
             let mut ev = vec![1, op as u8, (op >> 8) as u8];
             ev.extend_from_slice(&ret);
             self.stack.event(hci::EV_COMMAND_COMPLETE, &ev);
+            // A connection cancelled ends with LE Connection Complete, Unknown Connection Identifier (Core 5.3 Vol 4 Part E 7.8.13).
+            if op == hci::LE_CREATE_CONNECTION_CANCEL { self.stack.event(hci::EV_LE_META, &[hci::LE_CONNECTION_COMPLETE, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]); }
         }
         self.drain_log();
         self.commands.extend(got.iter().cloned());
