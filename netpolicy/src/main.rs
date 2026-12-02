@@ -125,8 +125,8 @@ fn lookup(program: &str, name: &str, (server, port): (u32, u16)) -> Looked {
 // The rules, term and volume the policy names for `program`. Lines: `program address tcp|udp|icmp [port [seconds
 // [bytes]]]` or `program dns` (UDP to the configured DNS server, port 53); `#` starts a comment. The address may be a
 // host name, looked up when the grant is made at the `resolver` the file names (else the stack's DNS server); a name
-// that does not resolve gives no rule. The grant gets the shortest term and the smallest volume any of its lines names
-// (the defaults where none does).
+// that does not resolve gives no rule. The grant gets the shortest term and the smallest volume any of its lines names,
+// a line that waits for the network too (the defaults where none does).
 // Its `listen` lines (110-NET-0052) give the ports it may listen on and the networks peers may connect from. The host
 // names its rules were resolved from come with them, one an address, at most 8 (socket.wit 2.12, 111-NET-0074); a
 // name that waits for the network is kept as a pending line.
@@ -159,6 +159,7 @@ fn policy_for(program: &str, dns: u32) -> Policy {
         }
         let words: Vec<&str> = line.split_whitespace().collect();
         if words.len() < 2 || !words[0].eq_ignore_ascii_case(program) || words[0].eq_ignore_ascii_case("resolver") || words[0].eq_ignore_ascii_case("browse") { continue; }
+        let waiting = pending.len();
         let rule = if words[1].eq_ignore_ascii_case("dns") {
             (dns != 0).then_some(Rule { address: dns, port: 53, protocol: Protocol::Udp })
         } else {
@@ -189,10 +190,14 @@ fn policy_for(program: &str, dns: u32) -> Policy {
                 Rule { address, port, protocol }
             })
         };
+        // A line's term and volume count whether its rule is made now or waits for the network (100004-NET-0105).
+        if rule.is_some() || pending.len() > waiting {
+            let (s, b) = mind::network::line_limits(&words);
+            if let Some(s) = s { seconds = Some(seconds.map_or(s, |t| t.min(s))); }
+            if let Some(b) = b { bytes = Some(bytes.map_or(b, |v| v.min(b))); }
+        }
         let Some(rule) = rule else { continue };
         if rules.len() < 16 { rules.push(rule); }
-        if let Some(s) = words.get(4).and_then(|s| s.parse::<u32>().ok()) { seconds = Some(seconds.map_or(s, |t| t.min(s))); }
-        if let Some(b) = words.get(5).and_then(|b| b.parse::<u64>().ok()) { bytes = Some(bytes.map_or(b, |v| v.min(b))); }
     }
     // A name whose rule did not fit among the 16 is not registered.
     names.retain(|n| rules.iter().any(|r| r.address == n.address));
