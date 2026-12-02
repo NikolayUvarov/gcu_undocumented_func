@@ -214,3 +214,15 @@ fn letter_commands_in_either_layout() {
     assert_eq!(Key(event(0, 'з' as u32, MOD_CTRL)).latin(), None);
     assert_eq!(Key(event(KEY_ENTER, '\n' as u32, 0)).latin(), None);
 }
+
+#[test]
+fn the_volume_keys_are_codes_of_their_own() {
+    // 100004-KRN-0322 (ABI 44): after KEY_PRINT_SCREEN, none another key's or the pointer's, each an event word's key.
+    let others = [KEY_CHAR, KEY_ENTER, KEY_ESC, KEY_TAB, KEY_BACKSPACE, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_PAGE_UP,
+                  KEY_PAGE_DOWN, KEY_INSERT, KEY_DELETE, KEY_F1, KEY_F1 + 11, KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_CAPS_LOCK, KEY_POINTER, KEY_PRINT_SCREEN];
+    for (k, code) in [KEY_VOLUME_UP, KEY_VOLUME_DOWN, KEY_MUTE].into_iter().enumerate() {
+        assert_eq!(code, KEY_PRINT_SCREEN + 1 + k as u16);
+        assert!(!others.contains(&code));
+        assert_eq!(event_key(input_event(0, code, 0, true, 0)), code);
+    }
+}
