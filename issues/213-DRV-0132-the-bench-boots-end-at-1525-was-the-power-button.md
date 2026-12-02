@@ -1,6 +1,6 @@
 # 213-DRV-0132 — The Ryzen's bench boot ended at 15:25 UTC on 2026-12-02: the power button, not a reset
 
-**Type:** investigation (the Ryzen's bench build) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-02: the cause read from the boot's own log; the same build watched again) · **Blocked by:** — · **Main task:** [213](213-amd-ryzen-pc.md) · **Constitution:** MC-12.1, MC-12.3
+**Type:** investigation (the Ryzen's bench build) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-02: the cause read from the boot's own log; the same build watched 3 h with no end; left: the request to `KRN` posted, and Linux's record of that end read the next time the machine is in Linux) · **Blocked by:** — · **Main task:** [213](213-amd-ryzen-pc.md) · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -111,8 +111,10 @@ the site who brought the network back, then turned this machine over to Linux fo
 the MacBook (BCM4331) joined again by 15:12:36. The Ryzen's `wlan` scanned 19 times from 2506 s to 3290 s and heard no
 remembered network: `[WLAN] AUTO-JOIN: NO REMEMBERED NETWORK HEARD, 1 KEPT (TRY 19)`. Meanwhile `rtw89_wifi` counted
 PPDUs (2 150 910 to 2 222 441 from 3130 s to 3310 s) and no beacon. It is the first loss of the access point in the
-Ryzen's logs kept on LEG9, and the same `wlan` joined again on two other drivers. So `rtw89_wifi`'s scan after a loss
-is the first suspect. It is a task of its own, not this one's.
+Ryzen's logs kept on LEG9, and the same `wlan` joined again on two other drivers. At the boot's start, the first scan
+heard six access points within 2.1 s (`[RTW89] HEARD … ON 5 GHZ CHANNEL 40` to 60). After the loss, 19 scans of 5.5 s each
+heard none that `wlan` remembers. So `rtw89_wifi`'s scan after a loss is the first suspect. It is a task of its own,
+not this one's.
 
 **What would have named the cause at once.** The AMD FCH keeps the cause of the last reset or power-off in
 `FCH::PM::S5_RESET_STATUS` (PM base `0xFED80300` + `0xC0`, write 1 to clear). Linux 7.0 reads it at boot and clears it
@@ -131,11 +133,23 @@ timer's own `FIRED` bit (`IT RESTARTED THE LAST RUN`), and only when no other sy
 `WATCHDOG: AMD FCH, A RESET AFTER 30 S …` without that clause says nothing of boot 142's end, as Linux ran in between.
 Reading the register is `KRN`'s code, so it is asked of `KRN` in a message.
 
-**The watch (boot 143, the same build on slot B, from 18:03 UTC):**
-- the ring every 3 minutes through the server, into `ryzen-watch-HHMMSS.txt` on LEG9, the last 10 kept;
-- the agent's state every 30 s.
+**The watch: no end in 3 hours.** Boot 143 ran the same build on slot B from about 18:03:22 UTC.
 
-The result goes here when it ends.
+- **How it was watched:** the ring every 3 minutes through the server (54 reads, none failed) and the agent's state
+  every 30 s, from 18:07 to 21:08 UTC. The agent was online throughout.
+- **The whole boot log:** `log:/boot0143.log` was read at 21:08 (498 105 bytes, to 11 106 s, 3 h 5 min, against boot
+  142's 55 min).
+- **What it shows:**
+  - no service ended or restarted, and no power-button line;
+  - every minute's `TIMED WAITS` line after minute 0 says `0 FOUND LATE BY THE BOOT CPU'S TICK`;
+  - card 0 (`rtl8168`, the frame ring attached at 3.5 s) was the default route from 19.8 s and was never passed over;
+  - no line of 213-DRV-0131's.
+- **The agent's session over card 0 stalled 15 times:** `NOTHING RECEIVED FOR` 5 to 6.7 s, `BYTES AGAIN AFTER` up to
+  18 080 ms (at 6168 s), and one reconnect at 663 s within 5 s. The DEXP's session, over Wi-Fi, stalled too in the
+  minutes compared (18:03 to 18:13, one at 18:10:29 against the Ryzen's 18:10:35). These stalls are therefore not shown
+  to be the card's. 213-DRV-0130's criterion of a session without stalls stays open for that issue to judge.
+
+A `collect_file` of the log with `max_bytes` 8 000 000 failed with `io`; with 4 000 000 it succeeded.
 
 ## Related
 
