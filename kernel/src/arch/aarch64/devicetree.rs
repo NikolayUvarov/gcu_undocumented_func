@@ -71,10 +71,15 @@ pub unsafe fn init(address: u64) -> bool {
     let mut reserved = 0;
     fdt::reserved(&tree, |start, size| { if board::reserve(start, size) { reserved += 1; } });
     // The devices init may lend, the console flagged (100000-KRN-0171).
-    crate::platform_nodes::build(|table| fdt::devices(&tree, |d| {
-        let flags = if d.console { crate::abi::NODE_CONSOLE } else { 0 } | if d.more { crate::abi::NODE_MORE } else { 0 };
-        table.add(d.compatible, flags, &d.regs[..d.reg_count], &d.lines[..d.line_count]);
-    }));
+    // The H616's display blocks the Zero 3's tree leaves out, added after the tree's own (100004-KRN-0320).
+    let mut display = 0;
+    crate::platform_nodes::build(|table| {
+        fdt::devices(&tree, |d| {
+            let flags = if d.console { crate::abi::NODE_CONSOLE } else { 0 } | if d.more { crate::abi::NODE_MORE } else { 0 };
+            table.add(d.compatible, flags, &d.regs[..d.reg_count], &d.lines[..d.line_count]);
+        });
+        display = table.add_h616_display();
+    });
     let nodes = crate::platform_nodes::table();
     let shared = (0..nodes.count()).filter(|&i| (0..nodes.get(i).map_or(0, |n| n.reg_count as usize)).any(|r| nodes.sharer(i, r).is_some())).count();
     let mut out = crate::PanicSerial;
@@ -86,6 +91,7 @@ pub unsafe fn init(address: u64) -> bool {
         board::get(&board::UART), uart.0, uart.1, uart.2, board::get(&board::UART_LINE), board::get(&board::TIMER_PPI), started,
         match b.psci { Some(fdt::Conduit::Smc) => "SMC", Some(fdt::Conduit::Hvc) => "HVC", None => "NONE" }, board::get(&board::RTC),
         if b.ecam.is_some() { "YES" } else { "NONE" }, reserved, board::get(&board::ENTRY_EL));
+    if display > 0 { let _ = writeln!(out, "MIND CORE KERNEL: THE H616'S {} DISPLAY BLOCKS ADDED AS NODES: THE TREE NAMES NONE\r", display); }
     let _ = writeln!(out, "MIND CORE KERNEL: DEVICE TREE: {} DEVICE NODES TO LEND{}, {} OF THEM SHARING A PAGE WITH ANOTHER: THOSE PAGES ARE LENT TO NONE\r",
         nodes.count(), if nodes.left_out() > 0 { " (MORE LEFT OUT)" } else { "" }, shared);
     if b.console.is_none() { crate::serial_print("MIND CORE KERNEL: DEVICE TREE: NO CONSOLE THIS KERNEL DRIVES IN stdout-path\n"); }

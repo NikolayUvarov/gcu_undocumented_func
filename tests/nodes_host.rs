@@ -324,3 +324,22 @@ fn the_h5s_mixer_and_tcon_for_the_flip_share_no_page() {
     let frame = 2560usize * 1440 * 4;
     assert_eq!(nodes::FLIP_BUFFERS * frame.next_multiple_of(4096), 29_491_200);
 }
+
+#[test]
+fn the_zero_3s_display_blocks_are_added_and_share_no_page() {
+    // 100004-KRN-0320, for DRV's 100004-DRV-0122: U-Boot's Zero 3 tree names no display block, so the kernel adds the
+    // H616's five at Jernej Skrabec's ranges; each window then holds nothing else, and no other tree gets them.
+    let mut zero3 = table(ZERO3);
+    let before = zero3.count();
+    assert_eq!(zero3.add_h616_display(), 5);
+    assert_eq!(zero3.count(), before + 5);
+    for (k, &(name, base, size)) in nodes::H616_DISPLAY.iter().enumerate() {
+        let index = before + k;
+        assert_eq!(zero3.get(index).unwrap().compatible(), name);
+        assert_eq!(zero3.pages(index, 0), Some((base, size)));
+        assert_eq!(zero3.sharer(index, 0), None, "{}", core::str::from_utf8(name).unwrap());
+    }
+    // Added once: a table that has them gets none again.
+    assert_eq!(zero3.add_h616_display(), 0);
+    for blob in [ZERO_PLUS2, PINEPHONE, VIRT_V2, VIRT_V3] { assert_eq!(table(blob).add_h616_display(), 0); }
+}
