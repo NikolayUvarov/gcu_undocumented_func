@@ -63,9 +63,26 @@ On the model (host cases, not proofs: MC-12.2):
 - [x] Every earlier case unchanged: the firmware on DP-2, both HDMI sockets lit (the display host suites).
 
 On the Ryzen (MC-12.1):
-- [ ] With the USB-C monitor attached, the release lights HDMI-A-1 and HDMI-A-2 as before (the log).
+- [x] With the USB-C monitor attached, the release lights HDMI-A-1 and HDMI-A-2 as before (the log). Release 202612020928, below.
 - [ ] With no monitor on USB-C at boot, the log shows HDMI-A-2 lit and offered, and the compositor shows frames on that screen.
 - [ ] The maintainer's look at the second monitor.
+
+## Progress
+
+**2026-12-02, the code** (branch `claude/213-DRV-0126-hdmi-a-2-second`, ae0384f01): plan items 1 to 3.
+- `light.rs`: `firmware_socket`, `firmware_surface`, `screen_for`, `Screen::clear_of`, `Refusal::FirmwareSurface`. `prepare_on` takes the screen, and the FUSE0 write is left where PHY A is the firmware's.
+- `start.rs`: `choose`, `start`, `step3` (the third screen's slots), `second_run` (its screen clear), and the follower's plugs on the firmware's socket.
+- `batches.rs`: `USED` gains the two address registers, so step 1 reads 8 more registers (151 on the Ryzen).
+
+**The host cases** (`tests/display_light_host.rs`, `tests/display_batches_host.rs`):
+- Seven new cases in the light suite, and the batches suite's `taken` now includes the screen, with the wide GOP's state. Each new check was seen to fail with its code taken out.
+- The display suites: light 107 (with `MIND_AMD_VBIOS` naming the Ryzen's image, its own tables included), batches 19, hpd 9, ddc 10, display 16, atom 11, picture 6, screen 4, taps 5. All passed.
+
+**Release 202612020928 on the Ryzen** (the server's `update_agent`, slot A confirmed; `init`'s `BUILD: BRANCH claude/213-DRV-0126-hdmi-a-2-second, COMMIT ae0384f01ba6`). All three monitors were attached, so the GOP was on USB-C: `USING GOP 0: 2560x1600 STRIDE 2560`.
+- Step 1 read 151 registers. HDMI-A-1 was lit in 16 stages on OTG1 and offered: `[COMPOSITOR] SECOND SCREEN 3440X1440, PITCH 13824`.
+- HDMI-A-2 was lit as the second run: `HDMI-A-2: SECOND HDMI RUN ON OTG2 Lit: 16 STAGES IN PLACE, ... OFFERED AS THE THIRD SCREEN THROUGH SLOT 8` and `[COMPOSITOR] THIRD SCREEN 1366X768, PITCH 5632`.
+- Every stage reported the firmware's pipe unchanged, and both watches were clean.
+- This task's own case (no USB-C monitor at boot) needs that monitor taken out for one boot. It has not run on the Ryzen yet.
 
 ## Related
 
