@@ -1,6 +1,6 @@
 # 100004-NET-0105 — A rule line that waits for the network keeps its term and volume
 
-**Type:** bug, `netpolicy` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-02: made; landing next) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's report · **Constitution:** MC-4.1, MC-12.3
+**Type:** bug, `netpolicy` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-02: in `main` since round 200, 2ffcee581; the board's hour is MOB's to see) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's report · **Constitution:** MC-4.1, MC-12.3
 
 ## Problem
 

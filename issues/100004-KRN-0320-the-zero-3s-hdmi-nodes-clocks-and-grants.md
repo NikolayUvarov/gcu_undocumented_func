@@ -1,6 +1,6 @@
 # 100004-KRN-0320 — The Zero 3's HDMI: the kernel adds the H616's display nodes; `init` opens their clocks and lends them to `sunxi_display`
 
-**Type:** kernel, `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-02: points 1 to 6 and 8 made, way a; the board's first light is MOB's; point 7, the region as the first screen, left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0122](100004-DRV-0122-the-zero-3s-hdmi-display.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel, `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-02: in `main` since round 200, 2ffcee581; the board's first light is MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0122](100004-DRV-0122-the-zero-3s-hdmi-display.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -27,7 +27,7 @@ DRV-0122's `sunxi_display` drives the Zero 3's DE33, TCON and DW-HDMI. U-Boot's 
 
 - [x] Host test `nodes_host`: the Zero 3's tree gets the five nodes once, each sharing no page; the Zero Plus2's, the PinePhone's and `virt`'s get none. `sunxi_display_host` passes with `ccu.rs` unchanged.
 - [x] The kernel and `init` build for aarch64, and `init` for x86.
-- [ ] QEMU on both architectures: every suite that boots passes; `sunxi_display NOT STARTED: NO DEVICE`.
+- [x] QEMU on both architectures: every suite that boots passes; `sunxi_display NOT STARTED: NO DEVICE`. Round 200's gate passed every group on 2ffcee581.
 - [ ] On the Zero 3 with an HDMI monitor and `display-test`:
   - the kernel's line and `init`'s 14 `NODE_UPDATE` lines;
   - `PLL_VIDEO0` locked;

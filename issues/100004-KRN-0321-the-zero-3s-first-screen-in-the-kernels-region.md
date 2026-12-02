@@ -1,6 +1,6 @@
 # 100004-KRN-0321 — The Zero 3's first screen: the kernel makes the boot screen in a region the HDMI scans (ABI 44)
 
-**Type:** kernel, `init`, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-02: made; the board's run is MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0122](100004-DRV-0122-the-zero-3s-hdmi-display.md), point 7 · **Constitution:** MC-1.5, MC-11.1, MC-12.3, MC-12.4
+**Type:** kernel, `init`, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-02: in `main` since round 200, 2ffcee581 (ABI 44); the board's run is MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0122](100004-DRV-0122-the-zero-3s-hdmi-display.md), point 7 · **Constitution:** MC-1.5, MC-11.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -25,7 +25,7 @@ The Zero 3's U-Boot has no video, so the loader hands over no screen. `init` the
 
 - [x] Host tests `boot_abi_host`, `runtime` (ABI 44 pinned), `nodes_host`, and the drivers' that take these files.
 - [x] The kernel and `init` build for both architectures.
-- [ ] QEMU on both architectures: every suite that boots passes. No QEMU machine lacks a screen and has the H616's nodes, so nothing changes there.
+- [x] QEMU on both architectures: every suite that boots passes. No QEMU machine lacks a screen and has the H616's nodes, so nothing changes there. Round 200's gate passed every group on 2ffcee581.
 - [ ] On the Zero 3 with an HDMI monitor that takes 1920x1080: the kernel's line, `compositor STARTED`, `sunxi_display`'s mode line, and the shell's window on the monitor (MOB's run). Not claimed until seen.
 
 ## Not in this task
