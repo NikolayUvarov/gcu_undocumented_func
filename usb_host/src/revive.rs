@@ -19,6 +19,10 @@ pub const fn revival(code: u32) -> Revival {
     }
 }
 
+/// Whether the n-th failure of an endpoint polled again (0: before any revival) is logged: the first three, then at
+/// 4, 8, 16 and on, so one that fails each time it is polled again does not fill the log.
+pub const fn said(revivals: u32) -> bool { revivals < 3 || revivals.is_power_of_two() }
+
 /// The Reset Endpoint command's control word (TRB type 14): TSP at bit 9, the endpoint (DCI) at 16, the slot at 24.
 pub const fn reset_endpoint(slot: u8, dci: u8, keep_toggle: bool) -> u32 {
     14 << 10 | (keep_toggle as u32) << 9 | (dci as u32) << 16 | (slot as u32) << 24

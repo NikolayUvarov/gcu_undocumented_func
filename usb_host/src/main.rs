@@ -147,11 +147,12 @@ impl Controller {
     // A polled endpoint of device `index` that failed is polled again for its next owner, the device's halt cleared
     // after a stall (213-DRV-0131): a transaction error from a neighbour's plug no longer ends it until a replug.
     fn revive(&mut self, index: usize, slot: u8, address: u8) {
-        let Some(code) = self.xhci.revive(slot, dci(address)) else { return };
+        let Some((code, revivals)) = self.xhci.revive(slot, dci(address)) else { return };
         let revival = revive::revival(code);
         if revival.clear_halt { let _ = self.control(index, 0x02, 1, 0, address as u16, 0); } // CLEAR_FEATURE ENDPOINT_HALT
-        mind::println!("[USB] {}SLOT {} ENDPOINT {}: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION {} ({}) (213-DRV-0131)", Tag(self.xhci.number), slot, dci(address), code,
-            if revival.keep_toggle { "ITS TOGGLE KEPT" } else if revival.clear_halt { "ITS HALT CLEARED ON THE DEVICE" } else { "ITS TOGGLE RESET" });
+        if !revive::said(revivals - 1) { return; }
+        mind::println!("[USB] {}SLOT {} ENDPOINT {}: POLLED AGAIN FOR ITS NEXT OWNER AFTER COMPLETION {} ({}), {} TIMES SO FAR (213-DRV-0131)", Tag(self.xhci.number), slot, dci(address), code,
+            if revival.keep_toggle { "ITS TOGGLE KEPT" } else if revival.clear_halt { "ITS HALT CLEARED ON THE DEVICE" } else { "ITS TOGGLE RESET" }, revivals);
     }
 
     // A control transfer on device `index`'s endpoint 0 (data in the SMALL area).

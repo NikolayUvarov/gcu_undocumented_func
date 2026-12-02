@@ -30,3 +30,9 @@ fn the_reset_endpoint_word_carries_type_14_tsp_the_endpoint_and_the_slot() {
     assert_eq!(word & 0x1FF, 0); // the cycle bit is the ring's to set, the rest reserved
     assert_eq!(reset_endpoint(16, 31, false), 14 << 10 | 31 << 16 | 16 << 24);
 }
+
+#[test]
+fn an_endpoint_that_fails_each_time_it_is_revived_is_logged_ever_more_rarely() {
+    let said: Vec<u32> = (0..70).filter(|&n| revive::said(n)).collect();
+    assert_eq!(said, [0, 1, 2, 4, 8, 16, 32, 64]);
+}

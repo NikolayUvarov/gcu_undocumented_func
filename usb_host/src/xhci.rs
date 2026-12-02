@@ -53,8 +53,8 @@ const QUEUE: usize = 8;
 // packet, so the device holds what does not fit (NAK) instead of the oldest report being dropped; `in_flight` counts the
 // transfers on the ring.
 pub struct Interrupt { pub slot: u8, pub dci: u8, ring: Ring, length: u32, queue: [[u8; REPORT_BYTES]; QUEUE], lengths: [u8; QUEUE], head: usize, count: usize, pub failed: bool, reported: bool, lossless: bool, in_flight: usize,
-                       // The completion code it failed with, for its revival (213-DRV-0131).
-                       code: u32 }
+                       // The completion code it failed with, and the times it was polled again since it was armed (213-DRV-0131).
+                       code: u32, revivals: u32 }
 
 const MAX_INTERRUPTS: usize = 8; const MAX_DONE: usize = 8;
 
@@ -858,7 +858,7 @@ impl Xhci {
         if ring.trbs != INTERRUPT_TRBS { return false; }
         let Some(index) = self.interrupts.iter().position(Option::is_none) else { return false };
         let length = (packet as u32).min(REPORT_BYTES as u32).max(1);
-        self.interrupts[index] = Some(Interrupt { slot, dci, ring, length, queue: [[0; REPORT_BYTES]; QUEUE], lengths: [0; QUEUE], head: 0, count: 0, failed: false, reported: false, lossless, in_flight: ARMED, code: 0 });
+        self.interrupts[index] = Some(Interrupt { slot, dci, ring, length, queue: [[0; REPORT_BYTES]; QUEUE], lengths: [0; QUEUE], head: 0, count: 0, failed: false, reported: false, lossless, in_flight: ARMED, code: 0, revivals: 0 });
         for _ in 0..ARMED { self.queue_report(index); }
         self.doorbell(slot, dci as u32);
         true
@@ -869,8 +869,8 @@ impl Xhci {
 
     /// A polled endpoint that failed is polled again for its next owner (213-DRV-0131): Reset Endpoint (its toggle kept
     /// after a transaction error), its dequeue past the transfers it left, ARMED transfers queued anew. The code it
-    /// failed with, or None if it had not failed. The device's own halt (a stall) is the caller's to clear.
-    pub fn revive(&mut self, slot: u8, dci: u8) -> Option<u32> {
+    /// failed with and the times it was revived, or None if it had not failed. The device's halt (a stall) is the caller's.
+    pub fn revive(&mut self, slot: u8, dci: u8) -> Option<(u32, u32)> {
         let index = self.armed(slot, dci)?;
         let interrupt = self.interrupts[index].as_mut().filter(|i| i.failed)?;
         let (ring, code) = (interrupt.ring, interrupt.code);
@@ -879,9 +879,11 @@ impl Xhci {
         let _ = self.command(dequeue, TYPE_SET_DEQUEUE << 10 | (dci as u32) << 16 | (slot as u32) << 24);
         let interrupt = self.interrupts[index].as_mut()?;
         (interrupt.failed, interrupt.code, interrupt.count, interrupt.in_flight) = (false, 0, 0, ARMED);
+        interrupt.revivals = interrupt.revivals.saturating_add(1);
+        let revivals = interrupt.revivals;
         for _ in 0..ARMED { self.queue_report(index); }
         self.doorbell(slot, dci as u32);
-        Some(code)
+        Some((code, revivals))
     }
 
     // One more transfer on interrupt endpoint `index`, into the report buffer its ring position names.
@@ -899,7 +901,11 @@ impl Xhci {
         interrupt.in_flight = interrupt.in_flight.saturating_sub(1);
         let code = status >> 24;
         // The first report and a failure are logged: a keyboard that sends nothing shows which (211-DRV-0003).
-        if !matches!(code, SUCCESS | SHORT_PACKET) { interrupt.failed = true; interrupt.code = code; mind::println!("[USB] {}SLOT {} ENDPOINT {}: INTERRUPT TRANSFER FAILED (COMPLETION {})", Tag(self.number), interrupt.slot, interrupt.dci, code); return; }
+        if !matches!(code, SUCCESS | SHORT_PACKET) {
+            (interrupt.failed, interrupt.code) = (true, code);
+            if revive::said(interrupt.revivals) { mind::println!("[USB] {}SLOT {} ENDPOINT {}: INTERRUPT TRANSFER FAILED (COMPLETION {})", Tag(self.number), interrupt.slot, interrupt.dci, code); }
+            return;
+        }
         if !interrupt.reported {
             interrupt.reported = true;
             let at = (pointer.wrapping_sub(self.dma.physical(interrupt.ring.page)) / TRB as u64) as usize;
