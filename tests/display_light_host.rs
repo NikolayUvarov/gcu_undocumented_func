@@ -16,6 +16,9 @@ extern crate alloc;
 #[path = "../display/src/ddc.rs"] mod ddc;
 #[path = "../display/src/setting.rs"] mod setting;
 #[path = "../display/src/start.rs"] mod start;
+#[path = "../display/src/aux.rs"] mod aux;
+#[path = "../display/src/dp.rs"] mod dp;
+#[path = "../display/src/usbc.rs"] mod usbc;
 
 use batches::{Bus, Out, Store};
 use dcn::{Reg, Step, R};
@@ -2205,7 +2208,7 @@ fn bringups() -> Vec<setting::Bringup> {
     let mut all = vec![];
     for survey_order in [false, true] { for undo_after_stages in [false, true] { for stages_allowed in 0..=dcn::STAGES + 1 { for hdmi_a_2 in [Read, Edid, FirstLight, Full] {
         for hdmi_first in [setting::HdmiFirst::HdmiA1, setting::HdmiFirst::HdmiA2] { for second_hdmi in [S::Off, S::Read, S::FirstLight, S::FirstLightUndone, S::Full] {
-            all.push(setting::Bringup { survey_order, undo_after_stages, stages_allowed, hdmi_a_2, hdmi_first, second_hdmi });
+            all.push(setting::Bringup { survey_order, undo_after_stages, stages_allowed, hdmi_a_2, hdmi_first, second_hdmi, ..setting::Bringup::RELEASE });
         } }
     } } } }
     all
@@ -3489,8 +3492,8 @@ fn hdmi_a_2_is_lit_in_full_in_a_release_and_each_level_of_its_switch_plans_what_
     assert_eq!((read.takes(&HDMI_A_2), read.edid_on(&HDMI_A_2), read.stages_on(&HDMI_A_2), read.writes()), (true, false, 0, false));
     // main.rs: the release's level committed, in the build's switches.
     let main = include_str!("../display/src/main.rs");
-    for c in ["const HDMI_A_2: setting::HdmiA2 = setting::HdmiA2::Full;", "hdmi_a_2: HDMI_A_2, hdmi_first: HDMI_FIRST, second_hdmi: SECOND_HDMI }",
-              "const SECOND_HDMI: setting::SecondHdmi = setting::SecondHdmi::Full;"] { assert!(main.contains(c), "{}", c); }
+    for c in ["const HDMI_A_2: setting::HdmiA2 = setting::HdmiA2::Full;", "hdmi_a_2: HDMI_A_2, hdmi_first: HDMI_FIRST, second_hdmi: SECOND_HDMI, usb_c: USB_C }",
+              "const SECOND_HDMI: setting::SecondHdmi = setting::SecondHdmi::Full;", "const USB_C: setting::UsbC = setting::UsbC::Dpcd;"] { assert!(main.contains(c), "{}", c); }
     // The release end to end on the model: HDMI-A-2's monitor alone lit in 16 stages, refused nothing.
     let table = vfct(&good_b());
     let mut m = ryzen_2(plugged_2(), vec![], hdmi_monitor());

@@ -9,9 +9,11 @@
 // pipes for underflows (213-DRV-0103). start.rs is that order, on the Radeon's windows here.
 extern crate alloc;
 #[allow(dead_code)] mod atom;
+#[allow(dead_code)] mod aux;
 #[allow(dead_code)] mod batches;
 #[allow(dead_code)] mod dcn;
 #[allow(dead_code)] mod ddc;
+#[allow(dead_code)] mod dp;
 #[allow(dead_code)] mod edid;
 #[allow(dead_code)] mod hpd;
 #[allow(dead_code)] mod light;
@@ -20,6 +22,7 @@ mod screen;
 #[allow(dead_code)] mod setting;
 #[allow(dead_code)] mod start;
 #[allow(dead_code)] mod timing;
+#[allow(dead_code)] mod usbc;
 use mind::abi::{BootInfo, CAP_KIND_MEMORY, CAP_KIND_MMIO, SLOT_DEV0, SLOT_DEV1, SLOT_IRQ, SLOT_MEM};
 // The paths screen.rs is written against (its host cases model them).
 use mind::{abi, dev, idl, ipc, sys};
@@ -44,8 +47,11 @@ const STAGES_ALLOWED: u8 = dcn::STAGES;
 const HDMI_A_2: setting::HdmiA2 = setting::HdmiA2::Full;
 const HDMI_FIRST: setting::HdmiFirst = setting::HdmiFirst::HdmiA1;
 const SECOND_HDMI: setting::SecondHdmi = setting::SecondHdmi::Full;
+/// USB_C (213-DRV-0127): Off, Read (step 1's batch 15) or Dpcd (the release's: also each USB-C sink's DPCD and EDID over
+/// AUX at start and at each plug, its link chosen, not lit).
+const USB_C: setting::UsbC = setting::UsbC::Dpcd;
 const BRINGUP: setting::Bringup = setting::Bringup { survey_order: SURVEY_ORDER, undo_after_stages: UNDO_AFTER_STAGES, stages_allowed: STAGES_ALLOWED,
-                                                     hdmi_a_2: HDMI_A_2, hdmi_first: HDMI_FIRST, second_hdmi: SECOND_HDMI };
+                                                     hdmi_a_2: HDMI_A_2, hdmi_first: HDMI_FIRST, second_hdmi: SECOND_HDMI, usb_c: USB_C };
 /// Between two log lines, so that a burst is not dropped.
 const LINE_PACE_MS: usize = 20;
 
@@ -98,7 +104,7 @@ fn main(_info: &'static BootInfo) {
     let begun = start::start(&mut radeon, &plan, id, engine, image, build, started, out);
     if let Ok(after) = device_config(ENGINE, 4) { mind::println!("[DISPLAY] COMMAND {:04X} AFTER STEP 1", after & 0xFFFF); }
     if let Some(mut w) = begun.writer {
-        if let Some(mut follower) = start::Follower::new(&mut radeon, &mut w, begun.run, &plan).map(|f| f.with_second(begun.second)) {
+        if let Some(mut follower) = start::Follower::new(&mut radeon, &mut w, begun.run, &plan).map(|f| f.with_second(begun.second).with_usbc(begun.usbc)) {
             loop {
                 mind::time::sleep(follower.sleep_ms());
                 follower.poll(&mut radeon, &mut w, &plan, image, build, out);

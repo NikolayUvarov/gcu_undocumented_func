@@ -115,10 +115,16 @@ pub enum R {
     // Read by batch 12 (213-DRV-0112): DDC line 2 (HDMI-A-2's, DC_GPIO_DDC2) and the DDC pads' I2C mode, which Display
     // Core's hw_ddc sets for a hardware I2C transfer on DCN 2.x.
     DcI2cDdc2HwStatus, DcI2cDdc2Speed, DcI2cDdc2Setup, DcGpioDdc2Mask, DcGpioDdc2A, DcGpioDdc2En, DcGpioDdc2Y, DcGpioAuxCtrl5, PhyAuxCntl,
+    // The USB-C outputs' DisplayPort (213-DRV-0127): the AUX engines (DP_AUXn), the DP blocks beside each DIG (DPn), the
+    // DDC3 and DDC4 pads (the AUX lines of DP-1 and DP-2), the OTGs' DP DTOs (DCCG) and each PHY's alternate-mode register.
+    AuxControl, AuxSwControl, AuxArbControl, AuxInterruptControl, AuxSwStatus, AuxSwData, AuxDphyTxControl, AuxDphyRxControl0, AuxDphyRxControl1,
+    DpLinkCntl, DpPixelFormat, DpMsaColorimetry, DpConfig, DpVidStreamCntl, DpSteerFifo, DpMsaMisc, DpDphyInternalCtrl, DpVidTiming, DpVidN, DpVidM,
+    DpLinkFramingCntl, DpDphyCntl, DpDphyTrainingPatternSel, DpDphyPrbsCntl, DpDphyScramCntl, DpSecFraming4, DpMsaTimingParam1, DpMsaTimingParam2,
+    DpMsaTimingParam3, DpMsaTimingParam4, DcGpioDdc3Mask, DcGpioDdc4Mask, DpDtoPhase, DpDtoModulo, RdpcsPhyCntl6,
 }
 
 /// Every register of the map, for walks over all of them.
-pub const ALL: [R; 182] = {
+pub const ALL: [R; 217] = {
     use R::*;
     [OtgHTotal, OtgHBlankStartEnd, OtgHSyncA, OtgHSyncACntl, OtgHTimingCntl, OtgVTotal, OtgVTotalMin, OtgVTotalMax,
      OtgVBlankStartEnd, OtgVSyncA, OtgVSyncACntl, OtgControl, OtgBlankControl, OtgInterlaceControl, OtgStatus,
@@ -150,7 +156,11 @@ pub const ALL: [R; 182] = {
      DcI2cControl, DcI2cArbitration, DcI2cSwStatus, DcI2cDdc1HwStatus, DcI2cDdc1Speed, DcI2cDdc1Setup, DcI2cTransaction,
      MicrosecondTimeBaseDiv, DcGpioDdc1Mask, DcGpioDdc1A, DcGpioDdc1En, DcGpioDdc1Y, DcI2cData,
      HdmiControl, HdmiVbiPacketControl, HdmiGc, HdmiGenericPacketControl0, HdmiGenericPacketControl1, AfmtCntl, AfmtVbiPacketControl, AfmtVbiPacketControl1, AfmtGenericHdr, AfmtGeneric0, AfmtGeneric1, AfmtGeneric2, AfmtGeneric3, AfmtGeneric4, AfmtGeneric5, AfmtGeneric6, AfmtGeneric7,
-     DcI2cDdc2HwStatus, DcI2cDdc2Speed, DcI2cDdc2Setup, DcGpioDdc2Mask, DcGpioDdc2A, DcGpioDdc2En, DcGpioDdc2Y, DcGpioAuxCtrl5, PhyAuxCntl]
+     DcI2cDdc2HwStatus, DcI2cDdc2Speed, DcI2cDdc2Setup, DcGpioDdc2Mask, DcGpioDdc2A, DcGpioDdc2En, DcGpioDdc2Y, DcGpioAuxCtrl5, PhyAuxCntl,
+     AuxControl, AuxSwControl, AuxArbControl, AuxInterruptControl, AuxSwStatus, AuxSwData, AuxDphyTxControl, AuxDphyRxControl0, AuxDphyRxControl1,
+     DpLinkCntl, DpPixelFormat, DpMsaColorimetry, DpConfig, DpVidStreamCntl, DpSteerFifo, DpMsaMisc, DpDphyInternalCtrl, DpVidTiming, DpVidN, DpVidM,
+     DpLinkFramingCntl, DpDphyCntl, DpDphyTrainingPatternSel, DpDphyPrbsCntl, DpDphyScramCntl, DpSecFraming4, DpMsaTimingParam1, DpMsaTimingParam2,
+     DpMsaTimingParam3, DpMsaTimingParam4, DcGpioDdc3Mask, DcGpioDdc4Mask, DpDtoPhase, DpDtoModulo, RdpcsPhyCntl6]
 };
 
 impl R {
@@ -172,6 +182,12 @@ impl R {
                 | DcGpioDdc1Mask | DcGpioDdc1A | DcGpioDdc1En | DcGpioDdc1Y | DcI2cData => 1,
             DcI2cDdc2HwStatus | DcI2cDdc2Speed | DcI2cDdc2Setup | DcGpioDdc2Mask | DcGpioDdc2A | DcGpioDdc2En | DcGpioDdc2Y | DcGpioAuxCtrl5
                 | PhyAuxCntl => 1,
+            DcGpioDdc3Mask | DcGpioDdc4Mask => 1,
+            AuxControl | AuxSwControl | AuxArbControl | AuxInterruptControl | AuxSwStatus | AuxSwData | AuxDphyTxControl | AuxDphyRxControl0
+                | AuxDphyRxControl1 => DIGS,
+            DpLinkCntl | DpPixelFormat | DpMsaColorimetry | DpConfig | DpVidStreamCntl | DpSteerFifo | DpMsaMisc | DpDphyInternalCtrl | DpVidTiming
+                | DpVidN | DpVidM | DpLinkFramingCntl | DpDphyCntl | DpDphyTrainingPatternSel | DpDphyPrbsCntl | DpDphyScramCntl | DpSecFraming4
+                | DpMsaTimingParam1 | DpMsaTimingParam2 | DpMsaTimingParam3 | DpMsaTimingParam4 | RdpcsPhyCntl6 => DIGS,
             DchubbubArbDramStateCntl => 1,
             DchubbubArbWatermarkChangeCntl => 1,
             DchubbubGlobalTimerCntl => 1,
@@ -318,6 +334,21 @@ impl R {
             AfmtGeneric5 => (2, 0x2092 + 0x100 * i),
             AfmtGeneric6 => (2, 0x2093 + 0x100 * i),
             AfmtGeneric7 => (2, 0x2094 + 0x100 * i),
+            // 213-DRV-0127 (dcn_2_1_0_offset.h, dpcs_2_1_0_offset.h; Linux v7.0): DP_AUX0_ at 0x1F50, stride 0x1C; DP0_ at
+            // 0x2108, stride 0x100 as the DIG's; DP_DTO0_ in DCCG beside OTG0_PIXEL_RATE_CNTL, stride 4; RDPCSTX0_ stride 0xD8.
+            AuxControl => (2, 0x1F50 + 0x1C * i), AuxSwControl => (2, 0x1F51 + 0x1C * i), AuxArbControl => (2, 0x1F52 + 0x1C * i),
+            AuxInterruptControl => (2, 0x1F53 + 0x1C * i), AuxSwStatus => (2, 0x1F54 + 0x1C * i), AuxSwData => (2, 0x1F56 + 0x1C * i),
+            AuxDphyTxControl => (2, 0x1F59 + 0x1C * i), AuxDphyRxControl0 => (2, 0x1F5A + 0x1C * i), AuxDphyRxControl1 => (2, 0x1F5B + 0x1C * i),
+            DpLinkCntl => (2, 0x2108 + 0x100 * i), DpPixelFormat => (2, 0x2109 + 0x100 * i), DpMsaColorimetry => (2, 0x210A + 0x100 * i),
+            DpConfig => (2, 0x210B + 0x100 * i), DpVidStreamCntl => (2, 0x210C + 0x100 * i), DpSteerFifo => (2, 0x210D + 0x100 * i),
+            DpMsaMisc => (2, 0x210E + 0x100 * i), DpDphyInternalCtrl => (2, 0x210F + 0x100 * i), DpVidTiming => (2, 0x2110 + 0x100 * i),
+            DpVidN => (2, 0x2111 + 0x100 * i), DpVidM => (2, 0x2112 + 0x100 * i), DpLinkFramingCntl => (2, 0x2113 + 0x100 * i),
+            DpDphyCntl => (2, 0x2117 + 0x100 * i), DpDphyTrainingPatternSel => (2, 0x2118 + 0x100 * i), DpDphyPrbsCntl => (2, 0x211D + 0x100 * i),
+            DpDphyScramCntl => (2, 0x211E + 0x100 * i), DpSecFraming4 => (2, 0x2130 + 0x100 * i), DpMsaTimingParam1 => (2, 0x214C + 0x100 * i),
+            DpMsaTimingParam2 => (2, 0x214D + 0x100 * i), DpMsaTimingParam3 => (2, 0x214E + 0x100 * i), DpMsaTimingParam4 => (2, 0x214F + 0x100 * i),
+            DcGpioDdc3Mask => (2, 0x28D8), DcGpioDdc4Mask => (2, 0x28DC),
+            DpDtoPhase => (1, 0x81 + 4 * i), DpDtoModulo => (1, 0x82 + 4 * i),
+            RdpcsPhyCntl6 => (2, 0x2946 + 0xD8 * i),
         };
         Reg::new((SEGMENT[segment] + dword) * 4).ok()
     }
@@ -456,6 +487,17 @@ impl R {
             AfmtGeneric5 => "AFMT_GENERIC_5",
             AfmtGeneric6 => "AFMT_GENERIC_6",
             AfmtGeneric7 => "AFMT_GENERIC_7",
+            AuxControl => "AUX_CONTROL", AuxSwControl => "AUX_SW_CONTROL", AuxArbControl => "AUX_ARB_CONTROL",
+            AuxInterruptControl => "AUX_INTERRUPT_CONTROL", AuxSwStatus => "AUX_SW_STATUS", AuxSwData => "AUX_SW_DATA",
+            AuxDphyTxControl => "AUX_DPHY_TX_CONTROL", AuxDphyRxControl0 => "AUX_DPHY_RX_CONTROL0", AuxDphyRxControl1 => "AUX_DPHY_RX_CONTROL1",
+            DpLinkCntl => "DP_LINK_CNTL", DpPixelFormat => "DP_PIXEL_FORMAT", DpMsaColorimetry => "DP_MSA_COLORIMETRY", DpConfig => "DP_CONFIG",
+            DpVidStreamCntl => "DP_VID_STREAM_CNTL", DpSteerFifo => "DP_STEER_FIFO", DpMsaMisc => "DP_MSA_MISC",
+            DpDphyInternalCtrl => "DP_DPHY_INTERNAL_CTRL", DpVidTiming => "DP_VID_TIMING", DpVidN => "DP_VID_N", DpVidM => "DP_VID_M",
+            DpLinkFramingCntl => "DP_LINK_FRAMING_CNTL", DpDphyCntl => "DP_DPHY_CNTL", DpDphyTrainingPatternSel => "DP_DPHY_TRAINING_PATTERN_SEL",
+            DpDphyPrbsCntl => "DP_DPHY_PRBS_CNTL", DpDphyScramCntl => "DP_DPHY_SCRAM_CNTL", DpSecFraming4 => "DP_SEC_FRAMING4",
+            DpMsaTimingParam1 => "DP_MSA_TIMING_PARAM1", DpMsaTimingParam2 => "DP_MSA_TIMING_PARAM2", DpMsaTimingParam3 => "DP_MSA_TIMING_PARAM3",
+            DpMsaTimingParam4 => "DP_MSA_TIMING_PARAM4", DcGpioDdc3Mask => "DC_GPIO_DDC3_MASK", DcGpioDdc4Mask => "DC_GPIO_DDC4_MASK",
+            DpDtoPhase => "PHASE", DpDtoModulo => "MODULO", RdpcsPhyCntl6 => "RDPCSTX_PHY_CNTL6",
         }
     }
 
@@ -490,6 +532,14 @@ impl R {
             MpcOutMux => "MPC_OUT",
             DchubbubArbWatermark | DchubbubArbDfReqOutstand | DchubbubArbSatLevel | DchubbubArbDramStateCntl | DchubbubArbWatermarkChangeCntl | DchubbubGlobalTimerCntl | DppclkDtoCtrl | RefclkCntl => "",
             DppclkDtoParam => "DPPCLK",
+            AuxControl | AuxSwControl | AuxArbControl | AuxInterruptControl | AuxSwStatus | AuxSwData | AuxDphyTxControl | AuxDphyRxControl0
+                | AuxDphyRxControl1 => "DP_AUX",
+            DpLinkCntl | DpPixelFormat | DpMsaColorimetry | DpConfig | DpVidStreamCntl | DpSteerFifo | DpMsaMisc | DpDphyInternalCtrl | DpVidTiming
+                | DpVidN | DpVidM | DpLinkFramingCntl | DpDphyCntl | DpDphyTrainingPatternSel | DpDphyPrbsCntl | DpDphyScramCntl | DpSecFraming4
+                | DpMsaTimingParam1 | DpMsaTimingParam2 | DpMsaTimingParam3 | DpMsaTimingParam4 => "DP",
+            DcGpioDdc3Mask | DcGpioDdc4Mask => "",
+            DpDtoPhase | DpDtoModulo => "DP_DTO",
+            RdpcsPhyCntl6 => "RDPCSTX",
             _ => "OTG",
         }
     }
@@ -682,6 +732,73 @@ pub mod field {
     pub const OPTC_UNDERFLOW_OCCURRED_STATUS: Field = f(10, 1);
     pub const OPTC_UNDERFLOW_CLEAR: Field = f(12, 1);
     pub const PGFSM_POWER_ON: u32 = 0;
+    // 213-DRV-0127 (dcn_2_1_0_sh_mask.h, dpcs_2_1_0_sh_mask.h): the AUX engine's.
+    pub const AUX_EN: Field = f(0, 1);
+    pub const AUX_RESET: Field = f(4, 1);
+    pub const AUX_RESET_DONE: Field = f(5, 1);
+    pub const AUX_LS_READ_EN: Field = f(8, 1);
+    pub const AUX_HPD_SEL: Field = f(20, 3);
+    pub const AUX_SW_GO: Field = f(0, 1);
+    pub const AUX_SW_START_DELAY: Field = f(4, 4);
+    pub const AUX_SW_WR_BYTES: Field = f(16, 5);
+    pub const AUX_REG_RW_CNTL_STATUS: Field = f(2, 2); // 1 software, 2 the DMCU
+    pub const AUX_SW_USE_AUX_REG_REQ: Field = f(16, 1);
+    pub const AUX_SW_DONE_USING_AUX_REG: Field = f(17, 1);
+    pub const AUX_SW_DONE_ACK: Field = f(1, 1);
+    pub const AUX_SW_DONE: Field = f(0, 1);
+    pub const AUX_SW_REPLY_BYTE_COUNT: Field = f(24, 5);
+    pub const AUX_SW_DATA_RW: Field = f(0, 1);
+    pub const AUX_SW_DATA: Field = f(8, 8);
+    pub const AUX_SW_INDEX: Field = f(16, 5);
+    pub const AUX_SW_AUTOINCREMENT_DISABLE: Field = f(31, 1);
+    pub const AUX_RX_RECEIVE_WINDOW: Field = f(8, 3);
+    pub const AUX_RX_TIMEOUT_LEN: Field = f(8, 7);
+    pub const AUX_RX_TIMEOUT_LEN_MUL: Field = f(15, 2);
+    /// AUX_SW_STATUS's error bits: the HPD gone, the receiver's timeouts, an invalid reply.
+    pub const AUX_SW_HPD_DISCON: u32 = 1 << 9;
+    pub const AUX_SW_RX_TIMEOUT_STATE: u32 = 7 << 4;
+    pub const AUX_SW_RX_TIMEOUT: u32 = 1 << 7;
+    pub const AUX_SW_RX_INVALID: u32 = 1 << 14 | 1 << 20 | 1 << 22 | 1 << 23; // INVALID_STOP, RECV_NO_DET, RECV_INVALID_H, _L
+    /// DC_GPIO_DDCn_MASK's AUX mode (AUX_PADn_MODE); DC_GPIO_AUX_CTRL_5's I2C mode and PHY_AUX_CNTL's receiver select of pads 3, 4.
+    pub const AUX_PAD_MODE: Field = f(16, 1);
+    pub const DDC_PAD3_I2CMODE: Field = f(14, 1);
+    pub const DDC_PAD4_I2CMODE: Field = f(15, 1);
+    pub const AUX3_PAD_RXSEL: Field = f(14, 2);
+    pub const AUX4_PAD_RXSEL: Field = f(16, 2);
+    // The DP block's.
+    pub const DP_LINK_TRAINING_COMPLETE: Field = f(4, 1);
+    pub const DP_PIXEL_ENCODING: Field = f(0, 3);
+    pub const DP_COMPONENT_DEPTH: Field = f(24, 3);
+    pub const DP_MSA_MISC0: Field = f(24, 8);
+    pub const DP_MSA_MISC1: Field = f(0, 8);
+    pub const DP_UDI_LANES: Field = f(0, 2);
+    pub const DP_VID_STREAM_ENABLE: Field = f(0, 1);
+    pub const DP_VID_STREAM_DIS_DEFER: Field = f(8, 2);
+    pub const DP_VID_STREAM_STATUS: Field = f(16, 1);
+    pub const DP_STEER_FIFO_RESET: Field = f(0, 1);
+    pub const DP_VID_M_N_GEN_EN: Field = f(8, 1);
+    pub const DP_VID_N_MUL: Field = f(10, 2);
+    pub const DP_VID_N_M: Field = f(0, 24); // DP_VID_N, DP_VID_M
+    pub const DP_IDLE_BS_INTERVAL: Field = f(0, 18);
+    pub const DP_VBID_DISABLE: Field = f(24, 1);
+    pub const DP_VID_ENHANCED_FRAME_MODE: Field = f(28, 1);
+    pub const DPHY_BYPASS: Field = f(16, 1);
+    pub const DPHY_TRAINING_PATTERN_SEL: Field = f(0, 2);
+    pub const DPHY_PRBS_EN: Field = f(0, 1);
+    pub const DPHY_SCRAMBLER_ADVANCE: Field = f(4, 1);
+    pub const DPHY_SCRAMBLER_BS_COUNT: Field = f(8, 10);
+    pub const DP_SST_SDP_SPLITTING: Field = f(0, 1);
+    pub const LOW16: Field = f(0, 16); // DP_MSA_VTOTAL, _VSTART, _VHEIGHT
+    pub const HIGH16: Field = f(16, 16); // DP_MSA_HTOTAL, _HSTART, _HWIDTH
+    pub const DP_MSA_VSYNCWIDTH: Field = f(0, 15);
+    pub const DP_MSA_VSYNCPOLARITY: Field = f(15, 1);
+    pub const DP_MSA_HSYNCWIDTH: Field = f(16, 15);
+    pub const DP_MSA_HSYNCPOLARITY: Field = f(31, 1);
+    // RDPCSTX_PHY_CNTL6: the USB-C PHY's alternate mode as the platform set it, and the driver's answer.
+    pub const RDPCS_PHY_DPALT_DP4: Field = f(16, 1);
+    pub const RDPCS_PHY_DPALT_DISABLE: Field = f(17, 1);
+    pub const RDPCS_PHY_DPALT_DISABLE_ACK: Field = f(18, 1);
+    pub const RDPCS_PHY_DP_REF_CLK_EN: Field = f(19, 1);
 }
 
 /// VBIOS command tables first light calls, with the parameter revision DCN 2.1's VBIOS has.
@@ -860,7 +977,7 @@ impl Plan {
         let (mask, value) = fields.iter().fold((0, 0), |(m, v), (field, x)| (m | field.mask(), v | field.put(*x)));
         self.push(Step::Update { reg, mask, value })
     }
-    fn wait(&mut self, reg: Reg, field: Field, value: u32, timeout_us: u32) -> Result<(), PlanError> {
+    pub(crate) fn wait(&mut self, reg: Reg, field: Field, value: u32, timeout_us: u32) -> Result<(), PlanError> {
         self.push(Step::Wait { reg, mask: field.mask(), value: field.put(value), timeout_us })
     }
     /// The registers the plan writes.
@@ -1034,7 +1151,7 @@ pub fn steps_in(plan: &Plan, n: u8) -> impl Iterator<Item = Step> + '_ {
 /// Stage 3's VSTARTUP_START: the lines of the vertical blank after the sync (step 4 keeps it for its plane).
 pub fn vstartup(otg: &Otg) -> u32 { (otg.v_blank_end - otg.v_sync_end).clamp(1, 0x3FF) }
 
-fn write_timing(plan: &mut Plan, t: u8, otg: &Otg) -> Result<(), PlanError> {
+pub(crate) fn write_timing(plan: &mut Plan, t: u8, otg: &Otg) -> Result<(), PlanError> {
     use field::*;
     use R::*;
     plan.update(reg(OtgControl, t)?, &[(OTG_MASTER_EN, 0)])?;

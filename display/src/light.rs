@@ -359,11 +359,17 @@ pub fn screen_for(s: &Store, f: &Firmware, wanted: &[Screen]) -> Result<Screen, 
 /// running and one board back end enabled, as `assess_for` tells the firmware's pipe, and that back end a socket's PHY.
 /// That socket's monitor is the compositor's first screen; display leaves it as it is.
 pub fn firmware_socket(s: &Store) -> Option<Output> {
+    let phy = firmware_phy(s)?;
+    SOCKETS.iter().copied().find(|o| o.phy == phy)
+}
+
+/// The board PHY the firmware's own pipe drives, as `firmware_socket` tells it: an HDMI socket's, or a USB-C output's
+/// (213-DRV-0127: PHY E when the USB-C monitor is in at power-on).
+pub fn firmware_phy(s: &Store) -> Option<u8> {
     if s.batches() < crate::batches::STEP3_BATCHES { return None; }
     let runs = (0..4).filter(|&t| s.field(R::OtgControl, t, OTG_CURRENT_MASTER_EN_STATE) == Some(1)).count();
     let enabled = |p: &u8| s.field(R::DigBeEnCntl, *p, DIG_ENABLE) == Some(1);
-    let phy = BOARD_PHYS.iter().copied().find(enabled).filter(|_| runs == 1 && BOARD_PHYS.iter().filter(|&p| enabled(p)).count() == 1)?;
-    SOCKETS.iter().copied().find(|o| o.phy == phy)
+    BOARD_PHYS.iter().copied().find(enabled).filter(|_| runs == 1 && BOARD_PHYS.iter().filter(|&p| enabled(p)).count() == 1)
 }
 
 /// Step 3 ready for its run on HDMI-A-1, as `prepare_on`.
@@ -557,6 +563,12 @@ pub fn ddc_writable_on(writes: &[R], reg: Reg) -> Result<Writable, Refused> {
     let o = reg.offset();
     let ok = writes.iter().any(|r| (0..r.instances()).any(|i| r.at(i).map(|x| x.offset()) == Some(o)));
     if ok { Ok(Writable(reg)) } else { Err(Refused::OffRoute(o)) }
+}
+
+/// A write of a DisplayPort AUX transfer or of a USB-C PHY's alternate-mode answer (213-DRV-0127): one of `writes`' registers
+/// at its own instance, else refused.
+pub fn writable_at(writes: &[(R, u8)], reg: Reg) -> Result<Writable, Refused> {
+    if writes.iter().any(|&(r, i)| r.at(i) == Some(reg)) { Ok(Writable(reg)) } else { Err(Refused::OffRoute(reg.offset())) }
 }
 
 const fn seg1(d: u32) -> u32 { (dcn::SEGMENT[1] + d) * 4 }
