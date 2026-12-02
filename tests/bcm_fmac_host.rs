@@ -7,9 +7,9 @@
 //! Phase 2a: the CLM blob in chunks and its status, the event mask, events parsed and kept, frames past one block padded
 //! to whole blocks, the radio up, an escan's results (made-up networks, built here from the published bss_info layout
 //! and IEEE 802.11's elements) into a table, a scan stopped at its deadline.
-//! Phase 2b: the radio that serves idl/wlanfm.wit (radio.rs), call by call: its start, a scan of given channels and its
-//! results, joins (open, WPA2-PSK with the PMK for the firmware's supplicant) and what the firmware says of them, the
-//! link's end, a leave, Ethernet frames both ways, the country. The model's firmware answers as the published
+//! Phase 2b: the radio that serves idl/wlanfm.wit 1.0 (radio.rs), call by call: its start, a scan of given channels and
+//! its results, joins (open, WPA2-PSK with a CCMP or a TKIP group, the PMK for the firmware's supplicant) and what the
+//! firmware says of them, each link-down's cause, the link's end, a leave, Ethernet frames both ways, the country. The model's firmware answers as the published
 //! descriptions say; nothing here is the AP6212's own behaviour, and no network is joined anywhere.
 #![allow(dead_code)]
 #[path = "../sunxi_mmc/src/host.rs"]
@@ -1361,15 +1361,15 @@ fn the_joins_values_as_laid_out() {
 }
 
 #[test]
-fn an_element_longer_than_the_bytes_kept_says_it_was_cut() {
-    let mut long = vec![48u8, 80];
-    long.extend((0..80).map(|k| k as u8));
+fn an_element_is_kept_whole_up_to_its_257_bytes() {
+    let mut long = vec![48u8, 255];
+    long.extend((0..255).map(|k| k as u8));
     let mut elements = element(0, b"x");
     elements.extend(long.iter().copied());
     elements.extend(wpa(&[2], &[2]));
     elements.extend(rsn(&[4], &[2]));
     let (rsn_kept, wpa_kept) = scan::rsn_and_wpa(&elements);
-    assert_eq!((rsn_kept.as_slice(), rsn_kept.whole, rsn_kept.cut()), (&long[..64], 82, true), "the first RSN element's first 64 bytes");
+    assert_eq!((rsn_kept.as_slice(), rsn_kept.whole, rsn_kept.cut()), (&long[..], 257, false), "the first RSN element whole, its ID and length too");
     assert_eq!(wpa_kept.as_slice(), &wpa(&[2], &[2])[..]);
     let (none, _) = scan::rsn_and_wpa(&[48, 10, 1]);
     assert_eq!((none.whole, none.as_slice().len()), (0, 0), "an element past the rest is none");
@@ -1405,9 +1405,11 @@ fn poll_until(radio: &mut TestRadio, mut done: impl FnMut(&mut TestRadio) -> boo
 
 fn events(radio: &mut TestRadio) -> Vec<radio::Happening> { std::iter::from_fn(|| radio.event().ok()).collect() }
 
-fn up(bssid: [u8; 6], channel: u8) -> radio::Happening { radio::Happening { happened: radio::Happened::LinkUp, bssid, channel, reason: 0 } }
-fn down(bssid: [u8; 6], channel: u8, reason: u16) -> radio::Happening { radio::Happening { happened: radio::Happened::LinkDown, bssid, channel, reason } }
-const SCAN_DONE: radio::Happening = radio::Happening { happened: radio::Happened::ScanDone, bssid: [0; 6], channel: 0, reason: 0 };
+fn up(bssid: [u8; 6], channel: u8) -> radio::Happening { radio::Happening { happened: radio::Happened::LinkUp, bssid, channel, cause: radio::Cause::None, reason: 0 } }
+fn down(bssid: [u8; 6], channel: u8, cause: radio::Cause, reason: u16) -> radio::Happening { radio::Happening { happened: radio::Happened::LinkDown, bssid, channel, cause, reason } }
+// The station's own leave: cause left, 802.11's reason 3 sent.
+fn left(bssid: [u8; 6], channel: u8) -> radio::Happening { down(bssid, channel, radio::Cause::Left, 3) }
+const SCAN_DONE: radio::Happening = radio::Happening { happened: radio::Happened::ScanDone, bssid: [0; 6], channel: 0, cause: radio::Cause::None, reason: 0 };
 
 // A radio joined to the open network at AP on channel 6.
 fn joined_open(bench: &mut Bench) -> TestRadio {
@@ -1457,8 +1459,8 @@ fn a_scan_of_given_channels_ends_in_scan_done_and_its_results_are_read_in_pages(
         assert_eq!(d.scan_chanspecs.last().unwrap(), &[0x1001, 0x1006], "20 MHz chanspecs of the channels asked, D11AC");
         assert_eq!(d.scans.last().unwrap().1, scan::ACTIVE);
     }
-    let seen: Vec<(u8, u8)> = radio.results(0).unwrap().iter().map(|b| (b.bssid[5], b.channel)).collect();
-    assert_eq!(seen, [(2, 6), (1, 1), (4, 1)], "only channels 1 and 6, strongest first");
+    let seen: Vec<(u8, u8, bool)> = radio.results(0).unwrap().iter().map(|b| (b.bssid[5], b.channel, b.privacy())).collect();
+    assert_eq!(seen, [(2, 6, true), (1, 1, false), (4, 1, true)], "only channels 1 and 6, strongest first; Privacy set but on the open one");
     // The elements as sent, the signal as minus dBm.
     let sae = radio.results(0).unwrap()[2];
     assert_eq!(sae.rsn.as_slice(), &rsn(&[4], &[8])[..]);
@@ -1506,7 +1508,7 @@ fn an_open_join_is_told_to_the_firmware_and_its_link_comes_up() {
     // Joined while up: the old link left first, its link-down before the new link-up.
     radio.join(b"open", [0; 6], 1, radio::Security::Open, &[]).unwrap();
     radio.poll().unwrap();
-    assert_eq!(events(&mut radio), [down(AP, 6, 0), up(AP, 1)], "no BSSID: any of the SSID, the firmware's in its event");
+    assert_eq!(events(&mut radio), [left(AP, 6), up(AP, 1)], "no BSSID: any of the SSID, the firmware's in its event");
     let d = bench.dongle.borrow();
     assert_eq!(d.disassocs.len(), 1);
     assert_eq!(d.joins[1].value[56..62], [0xFF; 6], "the broadcast BSSID to the firmware");
@@ -1560,14 +1562,35 @@ fn a_wpa2_join_gives_the_pmk_to_the_firmwares_supplicant_and_waits_for_its_keys(
 }
 
 #[test]
-fn a_join_that_fails_is_one_link_down_with_its_reason() {
-    for (plan, security, reason) in [(Plan::NotFound, radio::Security::Open, 0), (Plan::AuthRefused(17), radio::Security::Open, 17), (Plan::HandshakeFails(15), radio::Security::Wpa2Psk, 15)] {
+fn a_wpa2_join_with_a_tkip_group_asks_for_aes_and_tkip() {
+    let mut bench = bench(Faults::default());
+    let (mut radio, _) = started(&mut bench);
+    radio.join(b"mixed", AP, 11, radio::Security::Wpa2PskTkipGroup, &PMK).unwrap();
+    let asked = bench.dongle.borrow().joins[0].clone();
+    assert_eq!((asked.auth, asked.wsec, asked.wpa_auth, asked.sup_wpa), (0, join::WSEC_AES | join::WSEC_TKIP, join::WPA2_AUTH_PSK, 1), "wsec 6, WPA2-PSK, the supplicant on");
+    assert!(asked.pmk.is_some(), "the PMK before the join");
+    radio.poll().unwrap();
+    assert_eq!(events(&mut radio), [up(AP, 11)], "up once keyed, as WPA2-PSK");
+    // Its PMK exactly 32 bytes, and not without the firmware's supplicant.
+    let (mut radio, _) = started(&mut bench_on(Faults::default(), model::Faults::default(), 0));
+    assert_eq!(radio.join(b"mixed", AP, 11, radio::Security::Wpa2PskTkipGroup, &PMK[..31]), Err(radio::Refusal::Invalid));
+    let mut none = bench_on(Faults { no_supplicant: true, ..Faults::default() }, model::Faults::default(), 0);
+    let (mut radio, _) = started(&mut none);
+    assert_eq!(radio.join(b"mixed", AP, 11, radio::Security::Wpa2PskTkipGroup, &PMK), Err(radio::Refusal::Unsupported));
+    assert!(none.dongle.borrow().joins.is_empty());
+}
+
+#[test]
+fn a_join_that_fails_is_one_link_down_with_its_cause_and_reason() {
+    use radio::Cause;
+    for (plan, security, cause, reason) in [(Plan::NotFound, radio::Security::Open, Cause::NotFound, 0), (Plan::AuthRefused(17), radio::Security::Open, Cause::Refused, 17),
+                                            (Plan::HandshakeFails(15), radio::Security::Wpa2Psk, Cause::Handshake, 15)] {
         let mut bench = bench(Faults::default());
         let (mut radio, _) = started(&mut bench);
         bench.dongle.borrow_mut().plan = plan;
         radio.join(b"net", AP, 6, security, &PMK).unwrap();
         radio.poll().unwrap();
-        assert_eq!(events(&mut radio), [down(AP, 6, reason)], "{:?}", plan);
+        assert_eq!(events(&mut radio), [down(AP, 6, cause, reason)], "{:?}", plan);
         assert_eq!(radio.link, radio::Link::Idle);
         // What the firmware says after it is no second link-down.
         bench.dongle.borrow_mut().link_event(event::LINK, 0, 1, 0, AP, 30);
@@ -1581,9 +1604,22 @@ fn a_join_that_fails_is_one_link_down_with_its_reason() {
     let start = radio.chip.host.clock.now;
     radio.join(b"net", AP, 6, radio::Security::Open, &[]).unwrap();
     assert!(poll_until(&mut radio, |r| r.waiting().0));
-    assert_eq!(events(&mut radio), [down(AP, 6, 0)]);
+    assert_eq!(events(&mut radio), [down(AP, 6, Cause::Timeout, 0)]);
     assert!(radio.chip.host.clock.now - start >= radio::JOIN_NS);
     assert_eq!(bench.dongle.borrow().disassocs.len(), 1, "the join left");
+    // An authentication with no answer (TIMEOUT), then SET_SSID's FAIL: no such BSS answered.
+    let mut bench = bench_on(Faults::default(), model::Faults::default(), 0);
+    let (mut radio, _) = started(&mut bench);
+    bench.dongle.borrow_mut().plan = Plan::Silent;
+    radio.join(b"net", AP, 6, radio::Security::Open, &[]).unwrap();
+    { let mut d = bench.dongle.borrow_mut(); d.link_event(event::AUTH, 2, 0, 0, AP, 20); d.link_event(event::SET_SSID, 1, 0, 0, AP, 20); }
+    radio.poll().unwrap();
+    assert_eq!(events(&mut radio), [down(AP, 6, Cause::NotFound, 0)]);
+    // An association refused (status 17), then the firmware's own deauthentication: refused, its status.
+    radio.join(b"net", AP, 6, radio::Security::Open, &[]).unwrap();
+    { let mut d = bench.dongle.borrow_mut(); d.link_event(event::ASSOC, 1, 17, 0, AP, 20); d.link_event(event::DEAUTH, 0, 1, 0, AP, 20); }
+    radio.poll().unwrap();
+    assert_eq!(events(&mut radio), [down(AP, 6, Cause::Refused, 17)]);
 }
 
 #[test]
@@ -1629,19 +1665,24 @@ fn a_link_lost_or_left_is_one_link_down() {
         d.link_event(event::LINK, 0, 2, 0, AP, 30);
     }
     radio.poll().unwrap();
-    assert_eq!(events(&mut radio), [down(AP, 6, 7)]);
+    assert_eq!(events(&mut radio), [down(AP, 6, radio::Cause::Deauthenticated, 7)]);
     assert_eq!(radio.info().channel, 0);
-    // A LINK down alone ends a link too.
+    // A LINK down alone ends a link too: beacons lost.
     let mut radio = joined_open(&mut bench_on(Faults::default(), model::Faults::default(), 0));
     radio.chip.events.push(event::Event { kind: event::LINK, reason: 1, ..event::Event::default() });
     radio.poll().unwrap();
-    assert_eq!(events(&mut radio), [down(AP, 6, 1)]);
+    assert_eq!(events(&mut radio), [down(AP, 6, radio::Cause::Lost, 1)]);
+    // The access point's disassociation (reason 8).
+    let mut radio = joined_open(&mut bench_on(Faults::default(), model::Faults::default(), 0));
+    radio.chip.events.push(event::Event { kind: event::DISASSOC_IND, reason: 8, ..event::Event::default() });
+    radio.poll().unwrap();
+    assert_eq!(events(&mut radio), [down(AP, 6, radio::Cause::Disassociated, 8)]);
     // Left by the station: WLC_DISASSOC with reason 3 and the BSSID; a link-down at once, the firmware's own end of the
     // link (DISASSOC, LINK down) taken without a second.
     let mut bench = bench_on(Faults::default(), model::Faults::default(), 0);
     let mut radio = joined_open(&mut bench);
     assert_eq!(radio.leave(), Ok(()));
-    assert_eq!(events(&mut radio), [down(AP, 6, 0)]);
+    assert_eq!(events(&mut radio), [left(AP, 6)]);
     assert_eq!(bench.dongle.borrow().disassocs[0], join::disassoc(3, AP).to_vec());
     radio.poll().unwrap();
     assert!(events(&mut radio).is_empty());
@@ -1749,7 +1790,7 @@ fn the_stations_country_goes_to_the_firmware_and_its_limits_are_kept() {
     let fewer: Vec<radio::Limit> = (1..=11).map(|c| radio::Limit { channel: c, eirp: 20, listen: false }).collect();
     let info = radio.set_country(b"DE", &fewer).unwrap();
     assert_eq!(info.channels.as_slice(), CHANNELS);
-    assert_eq!(events(&mut radio), [down(AP, 13, 0)]);
+    assert_eq!(events(&mut radio), [left(AP, 13)]);
     // 00: no firmware code; the firmware's own (US) again, as the station set another.
     let info = radio.set_country(b"00", &limits).unwrap();
     assert_eq!(bench.dongle.borrow().countries.last().unwrap(), &country_value(b"US").to_vec());
@@ -1771,7 +1812,7 @@ fn a_country_the_firmware_refuses_leaves_the_link_and_sends_nothing() {
     bench.dongle.borrow_mut().faults.country_refused = true;
     let limits = [radio::Limit { channel: 1, eirp: 20, listen: false }];
     assert_eq!(radio.set_country(b"XX", &limits).err(), Some(radio::Refusal::Failed));
-    assert_eq!(events(&mut radio), [down(AP, 6, 0)]);
+    assert_eq!(events(&mut radio), [left(AP, 6)]);
     assert!(radio.refused && radio.info().channels.as_slice().is_empty());
     assert_eq!(radio.join(b"open", AP, 6, radio::Security::Open, &[]), Err(radio::Refusal::Failed));
     // It still listens: a scan of the firmware's channels, passive.
@@ -1807,7 +1848,7 @@ fn a_join_right_after_a_leave_is_not_ended_by_the_old_links_last_events() {
     bench.dongle.borrow_mut().plan = Plan::Silent;
     radio.join(b"open", AP, 6, radio::Security::Open, &[]).unwrap();
     radio.poll().unwrap();
-    assert_eq!(events(&mut radio), [down(AP, 6, 0)], "the leave's link-down alone");
+    assert_eq!(events(&mut radio), [left(AP, 6)], "the leave's link-down alone");
     assert!(matches!(radio.link, radio::Link::Joining(_)), "the new join still under way");
 }
 

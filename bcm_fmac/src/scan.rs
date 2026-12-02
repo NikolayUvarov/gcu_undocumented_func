@@ -197,12 +197,12 @@ pub fn channel(chanspec: u16, io_type: u32) -> (u8, u16, u8) {
     ((centre as i16 + offset) as u8, width, band)
 }
 
-/// Of an RSN or WPA element, the bytes kept as sent (its ID and length too): wlanfm.wit 1.0's bound.
-pub const ELEMENT_KEPT: usize = 64;
+/// Of an RSN or WPA element, the bytes kept as sent (its ID and length too): wlanfm.wit 1.0's bound, a whole element.
+pub const ELEMENT_KEPT: usize = 257;
 
 /// One element as sent, its first ELEMENT_KEPT bytes; `whole` its whole length (its ID and length included).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Element { pub bytes: [u8; ELEMENT_KEPT], pub kept: u8, pub whole: u16 }
+pub struct Element { pub bytes: [u8; ELEMENT_KEPT], pub kept: u16, pub whole: u16 }
 
 impl Default for Element { fn default() -> Self { Element { bytes: [0; ELEMENT_KEPT], kept: 0, whole: 0 } } }
 
@@ -211,7 +211,7 @@ impl Element {
     /// Longer than the bytes kept.
     pub fn cut(&self) -> bool { self.whole as usize > self.kept as usize }
     fn from(element: &[u8]) -> Self {
-        let mut kept = Element { whole: element.len() as u16, kept: element.len().min(ELEMENT_KEPT) as u8, ..Element::default() };
+        let mut kept = Element { whole: element.len() as u16, kept: element.len().min(ELEMENT_KEPT) as u16, ..Element::default() };
         kept.bytes[..kept.kept as usize].copy_from_slice(&element[..kept.kept as usize]);
         kept
     }
@@ -240,6 +240,8 @@ impl Bss {
     pub fn ssid(&self) -> &[u8] { &self.ssid[..self.ssid_length as usize] }
     /// No SSID, or one of zeros only: a hidden network.
     pub fn hidden(&self) -> bool { self.ssid().iter().all(|&b| b == 0) }
+    /// Its capability's Privacy bit: set by a WEP network and an RSN or WPA one, clear on an open one.
+    pub fn privacy(&self) -> bool { self.capability & PRIVACY != 0 }
 }
 
 /// The first RSN element and the first WPA element (vendor 00:50:F2, type 1) of `elements`, each as sent; an element

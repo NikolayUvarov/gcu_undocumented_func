@@ -5,8 +5,9 @@
 //! FullMAC structures; Linux's brcmfmac (cfg80211.c, fwil_types.h) and Infineon's wifi-host-driver were read as a
 //! check of the values only, no code taken.
 
-/// `wsec`: no cipher, or AES (CCMP).
+/// `wsec`: no cipher, TKIP, AES (CCMP); a TKIP group with a CCMP pairwise is both.
 pub const WSEC_NONE: u32 = 0;
+pub const WSEC_TKIP: u32 = 2;
 pub const WSEC_AES: u32 = 4;
 /// `wpa_auth`: none, or WPA2 with a pre-shared key.
 pub const WPA_AUTH_NONE: u32 = 0;

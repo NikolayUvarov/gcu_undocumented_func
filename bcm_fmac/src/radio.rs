@@ -1,4 +1,4 @@
-//! The radio that `bcm_fmac` serves as `idl/wlanfm.wit` 1.0 (NET's draft, 100004-NET-0103; 100004-MOB-0015 phase 2b):
+//! The radio that `bcm_fmac` serves as `idl/wlanfm.wit` 1.0 (100004-NET-0103; 100004-MOB-0015 phase 2b):
 //! what each call does to the chip, apart from the service's messages (main.rs), so that the host tests drive it against
 //! the model. The station's policy stays the station's (MC-2.3): the radio scans the channels it is given, joins the
 //! network it is given with the PMK it is given, says what came of it in events, and moves Ethernet frames.
@@ -7,6 +7,8 @@
 //!   refuses `join`, as Linux's brcmfmac falls back). The link is up once the firmware said all of: associated
 //!   (SET_SSID), the link (LINK) and, for WPA2, the keys (PSK_SUP keyed), as Infineon's own host driver waits for them.
 //!   A link-down ends a join or a link once, whatever the firmware says after; a join not up within JOIN_NS is left.
+//!   Its cause: `left` (the station's leave), `not-found`, `refused` (an AUTH's or ASSOC's 802.11 status), `handshake`
+//!   (PSK_SUP's reason), `deauthenticated`/`disassociated` (the 802.11 reason), `lost` (LINK down alone), `timeout`.
 //! - **The country:** the station's code goes to the firmware's `country` (none is set before: the maintainer, no
 //!   country ties while testing); `00` has no firmware code, so it restores the firmware's own where the station set
 //!   another; the limits' channels and listen-only channels are kept here. Their EIRP is not applied: the firmware's
@@ -26,12 +28,23 @@ pub enum Refusal { NoDevice, Busy, Empty, Invalid, Unsupported, Failed }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Happened { ScanDone, LinkUp, LinkDown }
 
-/// An event for the station: what happened, the BSS and channel of the link, the firmware's reason (0: none).
+/// Why a link or a join ended, as wlanfm's `cause` (None: not a link-down).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Happening { pub happened: Happened, pub bssid: [u8; 6], pub channel: u8, pub reason: u16 }
+pub enum Cause { None, Left, NotFound, Refused, Handshake, Deauthenticated, Disassociated, Lost, Timeout }
 
+/// An event for the station: what happened, the BSS and channel of the link, why it ended and the code behind it (an
+/// 802.11 status or reason, or the firmware supplicant's; 0: none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Security { Open, Wpa2Psk }
+pub struct Happening { pub happened: Happened, pub bssid: [u8; 6], pub channel: u8, pub cause: Cause, pub reason: u16 }
+
+/// WPA2-PSK with a TKIP group: `wsec` AES and TKIP, as a WPA/WPA2 mixed network's RSN names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Security { Open, Wpa2Psk, Wpa2PskTkipGroup }
+
+impl Security {
+    /// A key for the firmware's supplicant.
+    pub fn keyed(self) -> bool { self != Security::Open }
+}
 
 /// The country's limit on one channel, as the station gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,9 +84,9 @@ pub const SUP_KEYED: u32 = 6;
 pub const LINK_UP: u16 = 1;
 
 /// A join under way: its BSS and channel, whether WPA2's keys are awaited, what the firmware said of it so far, when it
-/// began, and the 802.11 status of a refused authentication or association (0: none yet).
+/// began, and whether an authentication or association was refused, with its 802.11 status (0: none yet).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Joining { pub bssid: [u8; 6], pub channel: u8, pub secure: bool, pub associated: bool, pub linked: bool, pub keyed: bool, pub started: u64, pub reason: u16 }
+pub struct Joining { pub bssid: [u8; 6], pub channel: u8, pub secure: bool, pub associated: bool, pub linked: bool, pub keyed: bool, pub started: u64, pub refused: bool, pub reason: u16 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link { Idle, Joining(Joining), Up { bssid: [u8; 6], channel: u8 } }
@@ -90,7 +103,7 @@ struct Scanning { started: u64, stopped: Option<u64> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Start { pub supplicant: Result<u32, Error>, pub infra: Result<u32, Error>, pub roam_off: Result<u32, Error>, pub country: Option<[u8; join::COUNTRY_VALUE]>, pub channels: Result<usize, Error> }
 
-const NONE: Happening = Happening { happened: Happened::ScanDone, bssid: [0; 6], channel: 0, reason: 0 };
+const NONE: Happening = Happening { happened: Happened::ScanDone, bssid: [0; 6], channel: 0, cause: Cause::None, reason: 0 };
 
 fn bit(channel: u8) -> u64 { if channel < 64 { 1 << channel } else { 0 } }
 
@@ -217,14 +230,15 @@ impl<B: Bus, C: Clock> Radio<B, C> {
         Ok(&all[from..(from + RESULTS).min(all.len())])
     }
 
-    /// A join of `ssid` at `bssid` (none: any of that SSID) on `channel`, open or WPA2-PSK with `pmk` for the firmware's
-    /// supplicant; its outcome a LinkUp or a LinkDown. A link up is left first.
+    /// A join of `ssid` at `bssid` (none: any of that SSID) on `channel`, open or WPA2-PSK (a CCMP or a TKIP group) with
+    /// `pmk` for the firmware's supplicant, exactly 32 bytes (ignored for open); its outcome a LinkUp or a LinkDown. A link
+    /// up is left first.
     pub fn join(&mut self, ssid: &[u8], bssid: [u8; 6], channel: u8, security: Security, pmk: &[u8]) -> Result<(), Refusal> {
         if self.scanning.is_some() || matches!(self.link, Link::Joining(_)) { return Err(Refusal::Busy); }
         if self.refused { return Err(Refusal::Failed); }
         if ssid.is_empty() || ssid.len() > 32 || bssid[0] & 1 != 0 || !self.channels().contains(channel) { return Err(Refusal::Invalid); }
-        if security == Security::Wpa2Psk && pmk.len() != join::PMK { return Err(Refusal::Invalid); }
-        if security == Security::Wpa2Psk && !self.supplicant { return Err(Refusal::Unsupported); }
+        if security.keyed() && pmk.len() != join::PMK { return Err(Refusal::Invalid); }
+        if security.keyed() && !self.supplicant { return Err(Refusal::Unsupported); }
         if matches!(self.link, Link::Up { .. }) { self.leave()?; }
         self.secure(security, pmk).map_err(|_| Refusal::Failed)?;
         let target = if bssid == [0; 6] { [0xFF; 6] } else { bssid };
@@ -235,7 +249,7 @@ impl<B: Bus, C: Clock> Radio<B, C> {
             Err(_) => return Err(Refusal::Failed),
         }
         let started = self.now();
-        self.link = Link::Joining(Joining { bssid, channel, secure: security == Security::Wpa2Psk, associated: false, linked: false, keyed: false, started, reason: 0 });
+        self.link = Link::Joining(Joining { bssid, channel, secure: security.keyed(), associated: false, linked: false, keyed: false, started, refused: false, reason: 0 });
         Ok(())
     }
 
@@ -249,8 +263,8 @@ impl<B: Bus, C: Clock> Radio<B, C> {
                 if self.supplicant { self.chip.set_u32("sup_wpa", 0)?; }
                 Ok(())
             }
-            Security::Wpa2Psk => {
-                self.chip.set_u32("wsec", join::WSEC_AES)?;
+            Security::Wpa2Psk | Security::Wpa2PskTkipGroup => {
+                self.chip.set_u32("wsec", if security == Security::Wpa2Psk { join::WSEC_AES } else { join::WSEC_AES | join::WSEC_TKIP })?;
                 self.chip.set_u32("wpa_auth", join::WPA2_AUTH_PSK)?;
                 self.chip.set_u32("sup_wpa", 1)?;
                 let mut key = [0u8; join::PMK];
@@ -264,8 +278,9 @@ impl<B: Bus, C: Clock> Radio<B, C> {
         }
     }
 
-    /// The link or the join under way left (WLC_DISASSOC, the station leaving): a LinkDown at once, then the firmware's
-    /// own end of the link awaited LEAVE_NS at most and taken silently. Nothing joined: nothing done, no event.
+    /// The link or the join under way left (WLC_DISASSOC, the station leaving): a LinkDown at once, cause `left` with
+    /// the reason sent, then the firmware's own end of the link awaited LEAVE_NS at most and taken silently. Nothing
+    /// joined: nothing done, no event.
     pub fn leave(&mut self) -> Result<(), Refusal> {
         let (bssid, channel) = match self.link {
             Link::Idle => return Ok(()),
@@ -273,7 +288,7 @@ impl<B: Bus, C: Clock> Radio<B, C> {
             Link::Up { bssid, channel } => (bssid, channel),
         };
         self.chip.command(sdpcm::DISASSOC, &join::disassoc(join::REASON_LEAVING, bssid)).map_err(|_| Refusal::Failed)?;
-        self.down(bssid, channel, 0);
+        self.down(bssid, channel, Cause::Left, join::REASON_LEAVING as u16);
         self.leaving = true;
         let start = self.now();
         while self.leaving && self.now().saturating_sub(start) < LEAVE_NS {
@@ -285,11 +300,11 @@ impl<B: Bus, C: Clock> Radio<B, C> {
         Ok(())
     }
 
-    // The link ended: a LinkDown, the frames kept for it dropped.
-    fn down(&mut self, bssid: [u8; 6], channel: u8, reason: u16) {
+    // The link ended: a LinkDown with its cause, the frames kept for it dropped.
+    fn down(&mut self, bssid: [u8; 6], channel: u8, cause: Cause, reason: u16) {
         self.link = Link::Idle;
         self.chip.frames.clear();
-        self.push(Happening { happened: Happened::LinkDown, bssid, channel, reason });
+        self.push(Happening { happened: Happened::LinkDown, bssid, channel, cause, reason });
     }
 
     /// One Ethernet frame sent over the link; busy while the firmware gives no window or holds data back.
@@ -353,7 +368,7 @@ impl<B: Bus, C: Clock> Radio<B, C> {
         }
         if self.scanning.is_some() && !self.chip.scan.running {
             self.scanning = None;
-            self.push(Happening { happened: Happened::ScanDone, bssid: [0; 6], channel: 0, reason: 0 });
+            self.push(Happening { happened: Happened::ScanDone, bssid: [0; 6], channel: 0, cause: Cause::None, reason: 0 });
         }
         if !matches!(self.link, Link::Up { .. }) && !self.chip.frames.is_empty() {
             self.idle_frames += self.chip.frames.len() as u32;
@@ -363,31 +378,40 @@ impl<B: Bus, C: Clock> Radio<B, C> {
 
     fn on_event(&mut self, e: &Event) {
         let reason = e.reason.min(u16::MAX as u32) as u16;
-        let ends = matches!(e.kind, event::DEAUTH | event::DEAUTH_IND | event::DISASSOC | event::DISASSOC_IND) || e.kind == event::LINK && e.flags & LINK_UP == 0;
+        // What ends a link or a join, and its cause: the AP's or the firmware's deauthentication or disassociation, or
+        // the link down alone (beacons lost).
+        let ends = match e.kind {
+            event::DEAUTH | event::DEAUTH_IND => Some(Cause::Deauthenticated),
+            event::DISASSOC | event::DISASSOC_IND => Some(Cause::Disassociated),
+            event::LINK if e.flags & LINK_UP == 0 => Some(Cause::Lost),
+            _ => None,
+        };
         match self.link {
-            Link::Idle => { if self.leaving && (ends || e.kind == event::SET_SSID) { self.leaving = false; } }
+            Link::Idle => { if self.leaving && (ends.is_some() || e.kind == event::SET_SSID) { self.leaving = false; } }
             Link::Joining(mut j) => {
                 match e.kind {
-                    event::AUTH | event::ASSOC | event::REASSOC if e.status != event::SUCCESS => { if reason != 0 { j.reason = reason; } }
+                    event::AUTH | event::ASSOC | event::REASSOC if e.status == event::FAIL => { j.refused = true; j.reason = reason; }
                     event::SET_SSID if e.status == event::SUCCESS => { j.associated = true; if e.address != [0; 6] { j.bssid = e.address; } }
-                    event::SET_SSID => return self.down(j.bssid, j.channel, if j.reason != 0 { j.reason } else { reason }),
+                    event::SET_SSID if j.refused => return self.down(j.bssid, j.channel, Cause::Refused, j.reason),
+                    event::SET_SSID => return self.down(j.bssid, j.channel, Cause::NotFound, 0),
                     event::LINK if e.flags & LINK_UP != 0 => j.linked = true,
                     event::PSK_SUP if e.status == SUP_KEYED => j.keyed = true,
-                    event::PSK_SUP => return self.down(j.bssid, j.channel, reason),
-                    _ if ends => return self.down(j.bssid, j.channel, if reason != 0 { reason } else { j.reason }),
-                    _ => {}
+                    event::PSK_SUP => return self.down(j.bssid, j.channel, Cause::Handshake, reason),
+                    _ => if let Some(cause) = ends {
+                        return if j.refused { self.down(j.bssid, j.channel, Cause::Refused, j.reason) } else { self.down(j.bssid, j.channel, cause, reason) };
+                    },
                 }
                 self.link = if j.associated && j.linked && (!j.secure || j.keyed) {
-                    self.push(Happening { happened: Happened::LinkUp, bssid: j.bssid, channel: j.channel, reason: 0 });
+                    self.push(Happening { happened: Happened::LinkUp, bssid: j.bssid, channel: j.channel, cause: Cause::None, reason: 0 });
                     Link::Up { bssid: j.bssid, channel: j.channel }
                 } else { Link::Joining(j) };
             }
             Link::Up { bssid, channel } => {
-                if ends { return self.down(bssid, channel, reason); }
+                if let Some(cause) = ends { return self.down(bssid, channel, cause, reason); }
                 // Roaming is off; should the firmware still move to another BSS, the station hears of it as a new link.
                 if e.kind == event::ROAM && e.status == event::SUCCESS && e.address != bssid && e.address != [0; 6] {
                     self.link = Link::Up { bssid: e.address, channel };
-                    self.push(Happening { happened: Happened::LinkUp, bssid: e.address, channel, reason: 0 });
+                    self.push(Happening { happened: Happened::LinkUp, bssid: e.address, channel, cause: Cause::None, reason: 0 });
                 }
             }
         }
@@ -414,7 +438,7 @@ impl<B: Bus, C: Clock> Radio<B, C> {
         if let Link::Joining(j) = self.link {
             if now.saturating_sub(j.started) >= JOIN_NS {
                 let _ = self.chip.command(sdpcm::DISASSOC, &join::disassoc(join::REASON_LEAVING, j.bssid));
-                self.down(j.bssid, j.channel, j.reason);
+                self.down(j.bssid, j.channel, Cause::Timeout, 0);
             }
         }
     }

@@ -6,7 +6,7 @@
 // scripts/firmware/bcm43430.py fetches them), each checked by its size and SHA-256. Phase 1: the chip brought up, its
 // firmware's version and MAC address read and said. Phase 2a: the CLM blob loaded, the country said, the events a scan
 // and a join need asked for, the radio up, one scan at start whose networks are said. Phase 2b: the firmware's
-// capabilities said, the radio (radio.rs) started, and idl/wlanfm.wit 1.0 (NET's draft) served on SLOT_SERVICE where
+// capabilities said, the radio (radio.rs) started, and idl/wlanfm.wit 1.0 (100004-NET-0103) served on SLOT_SERVICE where
 // init lends it one (to the station `wlan` alone, MC-2.3); without it the frames are polled and the events said as they
 // come. Nothing is joined but what the station asks. Argument: the node's compatible string. Holds its registers and
 // the firmware's files only.
@@ -300,19 +300,26 @@ fn info(info: &radio::Info) -> wlanfm::Info {
 fn heard(bss: &scan::Bss) -> wlanfm::Heard {
     wlanfm::Heard {
         bssid: mac64(&bss.bssid), ssid: List::from_slice(bss.ssid()).unwrap_or_default(), channel: bss.channel, signal: radio::signal(bss.rssi),
+        privacy: bss.privacy(),
         rsn: List::from_slice(bss.rsn.as_slice()).unwrap_or_default(), wpa: List::from_slice(bss.wpa.as_slice()).unwrap_or_default(),
     }
 }
 
 fn happening(h: &radio::Happening) -> wlanfm::Event {
     let happened = match h.happened { radio::Happened::ScanDone => wlanfm::Happened::ScanDone, radio::Happened::LinkUp => wlanfm::Happened::LinkUp, radio::Happened::LinkDown => wlanfm::Happened::LinkDown };
-    wlanfm::Event { happened, bssid: mac64(&h.bssid), channel: h.channel, reason: h.reason }
+    let cause = match h.cause {
+        radio::Cause::None => wlanfm::Cause::None, radio::Cause::Left => wlanfm::Cause::Left, radio::Cause::NotFound => wlanfm::Cause::NotFound,
+        radio::Cause::Refused => wlanfm::Cause::Refused, radio::Cause::Handshake => wlanfm::Cause::Handshake,
+        radio::Cause::Deauthenticated => wlanfm::Cause::Deauthenticated, radio::Cause::Disassociated => wlanfm::Cause::Disassociated,
+        radio::Cause::Lost => wlanfm::Cause::Lost, radio::Cause::Timeout => wlanfm::Cause::Timeout,
+    };
+    wlanfm::Event { happened, bssid: mac64(&h.bssid), channel: h.channel, cause, reason: h.reason }
 }
 
 // idl/wlanfm.wit served on SLOT_SERVICE: the chip polled every POLL_MS, its events said, `wait` answered once an event
 // or a frame waits. The PMK's copy a join request left in the scratch buffer is wiped after the join.
 fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
-    say(format_args!("SERVING idl/wlanfm.wit {}.{}.{} (NET'S DRAFT) ON SLOT_SERVICE: MAC {}", wlanfm::VERSION.0, wlanfm::VERSION.1, wlanfm::VERSION.2, Mac(radio.mac)));
+    say(format_args!("SERVING idl/wlanfm.wit {}.{}.{} ON SLOT_SERVICE: MAC {}", wlanfm::VERSION.0, wlanfm::VERSION.1, wlanfm::VERSION.2, Mac(radio.mac)));
     let mut scratch = [0u8; wlanfm::REQUEST_MAX];
     let mut frame = [0u8; chip::FRAME_MAX];
     let mut waiters: [Option<wire::Call>; WAITERS] = [const { None }; WAITERS];
@@ -348,10 +355,16 @@ fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
                 Err(refusal) => wlanfm::reply_results(call, Err(error(refusal))),
             },
             wlanfm::Request::Join { ssid, bssid, channel, security, pmk } => {
-                let security = match security { wlanfm::Security::Open => radio::Security::Open, wlanfm::Security::Wpa2Psk => radio::Security::Wpa2Psk };
+                let security = match security {
+                    wlanfm::Security::Open => radio::Security::Open, wlanfm::Security::Wpa2Psk => radio::Security::Wpa2Psk,
+                    wlanfm::Security::Wpa2PskTkipGroup => radio::Security::Wpa2PskTkipGroup,
+                };
                 let joined = radio.join(ssid.as_slice(), mac6(bssid), channel, security, pmk);
                 say(format_args!("JOIN {} AT {} ON CHANNEL {}, {}: {}", Ssid(ssid.as_slice()), Mac(mac6(bssid)), channel,
-                    match security { radio::Security::Open => "OPEN", radio::Security::Wpa2Psk => "WPA2-PSK BY THE FIRMWARE'S SUPPLICANT" },
+                    match security {
+                        radio::Security::Open => "OPEN", radio::Security::Wpa2Psk => "WPA2-PSK BY THE FIRMWARE'S SUPPLICANT",
+                        radio::Security::Wpa2PskTkipGroup => "WPA2-PSK, TKIP GROUP, BY THE FIRMWARE'S SUPPLICANT",
+                    },
                     match joined { Ok(()) => "ASKED", Err(_) => "REFUSED" }));
                 join::wipe(&mut scratch);
                 wlanfm::reply_join(call, joined.map_err(error))
@@ -359,7 +372,7 @@ fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
             wlanfm::Request::Leave => wlanfm::reply_leave(call, radio.leave().map_err(error)),
             wlanfm::Request::Event => match radio.event() {
                 Ok(h) => {
-                    say(format_args!("TO THE STATION: {:?} {} ON CHANNEL {}, REASON {}", h.happened, Mac(h.bssid), h.channel, h.reason));
+                    say(format_args!("TO THE STATION: {:?} {} ON CHANNEL {}, CAUSE {:?}, REASON {}", h.happened, Mac(h.bssid), h.channel, h.cause, h.reason));
                     wlanfm::reply_event(call, Ok(&happening(&h)))
                 }
                 Err(refusal) => wlanfm::reply_event(call, Err(error(refusal))),
