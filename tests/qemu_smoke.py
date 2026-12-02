@@ -19446,6 +19446,25 @@ def windows_suite(vm):
           "saved places, one manager at a time, plain clients refused, close all ends the programs", flush=True)
 
 
+def screen_mode_check(args):
+    """100004-KRN-0324: the mode data/displays.txt asks for (`mode first 1024x768`) is the screen's where OVMF lists it,
+    the shell's `second` line beside it left alone; one OVMF does not list leaves the loader's own choice."""
+    for asked, expect in [(b"1024x768", "1024X768"), (b"1234x567", None)]:
+        with tempfile.TemporaryDirectory(prefix="smoke-screen-mode-", dir=ROOT / IMAGE) as temp:
+            image, _, _ = raw_fat_image(Path(temp), extra={"data/displays.txt": b"second keep\nmode first " + asked + b"\n"})
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-vga", "std"])
+            try:
+                screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+                assert screen, vm.log[-2000:]
+                if expect: assert screen[1] == expect, (asked, screen[1])
+                else: assert screen[1] != "1234X567", screen[1]
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+            finally:
+                vm.close()
+    print("PASS: screen mode (100004-KRN-0324): `mode first 1024x768` in data/displays.txt gave a 1024x768 screen on VGA std, "
+          "and a mode OVMF does not list left the loader's own choice", flush=True)
+
+
 def display_suite(args, disk):
     # Colours are right on every QEMU display adapter: the compositor converts to the framebuffer's pixel format.
     for name, display in [("std", ["-vga", "std"]), ("virtio", ["-vga", "virtio"]), ("ramfb", ["-vga", "none", "-device", "ramfb"])]:
@@ -19472,6 +19491,8 @@ def display_suite(args, disk):
         finally:
             vm.close()
     print("PASS: cyan and red reach the screen unchanged on VGA std, virtio-vga and ramfb; the compositor logs the screen and the one in front, the shell its first frame", flush=True)
+    if args.arch == "x86_64":
+        screen_mode_check(args)
     if args.arch == "x86_64":
         no_serial_check(args, disk)
     autorun_check(args, disk)

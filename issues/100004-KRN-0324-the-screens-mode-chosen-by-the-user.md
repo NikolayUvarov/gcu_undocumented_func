@@ -34,7 +34,7 @@ APP's request (`issues/requests-KRN.md`, 2026-11-30) and the maintainer's word: 
   - the modes handed over, deduplicated and capped.
 - [x] `boot_abi_host`: handoff 46, the fields after the seed, 1480 bytes.
 - [x] The loader builds for x86 and aarch64; the kernel and `dzen-clock` too.
-- [ ] QEMU, where OVMF lists several modes: with `mode first 1024x768` the screen is 1024x768 and `screen_choice` is `SCREEN_SET`; with a mode not listed, `SCREEN_NOT_LISTED`. This is APP's check with its shell side, or a QEMU case added with it.
+- [ ] QEMU `display` suite on x86 (`screen_mode_check`), where OVMF lists several modes: with `mode first 1024x768` beside the shell's `second keep` the compositor's screen is 1024x768; a mode OVMF does not list leaves the loader's choice. `screen_choice` itself is read by APP's shell side, with its check.
 - [ ] On the Ryzen or the MacBook through Effector (APP's).
 
 ## Related
