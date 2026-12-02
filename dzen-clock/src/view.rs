@@ -65,6 +65,10 @@ mod tests {
             live_volume_len: 0,
             random_source: 0,
             random_seed: [0; 32],
+            screen_modes: [0; crate::abi::SCREEN_MODES_MAX],
+            screen_mode_count: 0,
+            screen_asked: 0,
+            screen_choice: 0,
             extra_programs: [ProgramImage { data: core::ptr::null(), len: 0 }; BOOT_IMAGES - BOOT_PREFIX_IMAGES],
         }
     }
