@@ -55,7 +55,7 @@ const _: () = assert!(DMA_BYTES <= mind::usb::OHCI_DMA_BYTES);
 const CHUNK: usize = 8192; // bulk bytes per TD: from a page's start, two pages (4.3.1.3.1)
 
 const RING: usize = 8; const QUEUE: usize = 8; const MAX_INTERRUPTS: usize = 16;
-const MAX_DEVICES: usize = 16; const MAX_PIPES: usize = 6; const MAX_DEPTH: u8 = 5;
+pub const MAX_DEVICES: usize = 16; const MAX_PIPES: usize = 6; const MAX_DEPTH: u8 = 5;
 const SCAN_TRIES: u8 = 3;
 const SWEEP_MS: u64 = 5_000; // every hub port is looked at this often; between, only those its status endpoint names
 const DEBOUNCE_MS: usize = 100; // after a connection, before the reset (USB 2.0, 7.1.7.3)

@@ -289,6 +289,25 @@ A store of layout 1 to 3 is refused and left as it is (MC-4.13), with `device` o
   - A store is scanned whole. Every frame's record is opened, and a block is checked against its CID (and a node against the schema); only intact blocks enter the index. A frame whose seal does not open is counted corrupt.
   - Non-blank sectors outside every frame are counted as damaged. The scan resynchronizes at the next frame, so a damaged frame loses only its own record.
   - **The medium is read ahead** (307-STO-0042). Each read takes the driver's whole buffer, 128 sectors. A read inside the sectors last taken is answered from them, and a write over them drops them. Every pass and every scrub step drops them first, since those look for damage made behind the store's back.
+  - **A pass asks the driver for each sector once** (310-STO-0056).
+    - A read that runs past the sectors held keeps those it needs and reads on from where they end. So a record that starts inside a window the scan read already is not read again.
+    - Before, such a read started a new one at its own first sector: about one call per 99 sectors of a blank medium, not one per 128.
+    - Only a read in sequence reads ahead: one where the sectors held end, or with none held, as a pass or a scrub step starts. Any other takes only its own sectors. The nodes a mount reads here and there to size the trees its names retain each took 64 KiB before.
+    - A blank sector is checked by its eight-byte words, with no early exit, in a pass, a scrub step and the check before a format.
+    - Host-tested through a device that counts its calls: a mount of 16384 sectors holding 300 blocks makes 129 calls, the superblock's read and one per 128 sectors. With a published tree of 20 files, each node that sizes it is read alone.
+  - **The mount's cost is logged** (310-STO-0056): `[BLOCKSTORE] THE MOUNT READ <n> SECTORS IN <k> CALLS TO THE DRIVER: <ms> MS`.
+  - **What the mount after a kept release costs** (310-STO-0056).
+    - The case is release 6's trial boot in "an update from the previous release": a store of 128 MiB (262144 sectors) holding release 5.
+    - These are times of QEMU under TCG in one container with 4 CPUs, not of a machine (MC-12.1). x86 has the medium on AHCI, aarch64 on VirtIO.
+
+    | | sectors read | calls to the driver | ms on x86 (7 or 8 runs) | ms on aarch64 (4 runs) |
+    |---|---|---|---|---|
+    | before 310-STO-0056 | 396097 (x86), 396730 (aarch64) | 3095, 3100 | 8424 to 11049, median 9834 | 7907 to 9787, mean 8833 |
+    | after | 265408, 265653 | 2900, 2906 | 7999 to 11345, median 9306 | 7216 to 8110, mean 7751 |
+
+    - Each sector is now read about once. The calls fell by 6%, since the nodes read after the pass to size the kept release's tree now take a call each, where reading ahead had held some together.
+    - The time is within the runs' spread on x86, and about an eighth less on aarch64. Under TCG this mount is bound by the work on each record, not by the calls.
+    - A build without the mount's hash of each block (an experiment, not kept) took 8599 and 7798 ms on x86.
   - **What a whole pass costs** (x86 QEMU under TCG, a blank VirtIO disk; the times of that configuration, not of a machine):
 
     | | 1 GiB | 4 GiB |
@@ -439,6 +458,7 @@ Chosen names have a copy on a second medium, which the store itself keeps in ste
   | Reply | When |
   |---|---|
   | `copied` | the name has a copy, and the copy took all three steps; for a commit, every name of it has a copy |
+  | `written` | as `copied`, but both media's drives refuse every flush (307-STO-0055); one of them alone refusing gives `flushed`, which the other's flush reached |
   | `flushed` (`volatile` on a RAM disk) | the name has no copy; or the copy did not take a step: the store's change stands and the name is **behind** (logged `<name> BEHIND ON THE COPY, ITS BLOCKS NOT PUT THERE: Device`, or `ITS NAME NOT MOVED THERE`); or a commit with a name that has none, its copied names still followed |
 
   A name the store removes loses its copy; published again, it has none until asked.
@@ -772,7 +792,7 @@ A **name** is a stable entity, its **versions** are the immutable roots it has p
 
 - **Compare-and-swap.** `publish(name, expected, root)` succeeds only if `expected` is the name's current version (0 for a new name), and returns the new version. Of two publishers that read the same version, the first wins and the second gets `conflict`. Nothing of the refused publication is written, and the loser decides what to do: read the new head, merge, try again. This is the declared protocol for concurrent updates.
 - **Only complete roots (MC-4.4).** Before a publication, the store checks with `dag::complete` that every block of the root's object is stored. Every node is read and checked against its CID and the shape, and every chunk is looked up. A missing block is refused with `incomplete` and a tree out of shape with `invalid`. A name therefore never points at data the store has not received.
-- **Durability.** Blocks are flushed when they are put, and the name record is flushed before the reply. The durability level is what the device's flush gives; on the RAM disk that lasts until the next reset.
+- **Durability.** Blocks are flushed when they are put, and the name record is flushed before the reply. The durability level is what the device's flush gives; on the RAM disk that lasts until the next reset. On a drive that refuses every flush, nothing is flushed, and the reply says `written` (307-STO-0055, below).
 - **Record (layout 4).** Sealed in one sector, written only into a blank sector: `MIND-REF`, layout version (u16), name length (u16), version (u64), the root's CID (36 bytes, zero for a removal), the root of the version before (36 bytes, zero for the first), the name padded with zeros to 64 bytes, the kind (0: the version points at its root, 1: it removes the name), zero, the owner (the publisher's badge, u16), and the SHA-256 of these 160 bytes.
 - **History (303-STO-0003, MC-4.5).** A name keeps its newest 4 versions: the current one and up to 3 before it. Each record links the root of the version before it, so the links are explicit on the medium. When mounting, the newest valid version of each name is current and the next valid ones are kept up to 4; a collection frees the records of older versions. `history` lists the kept versions, newest first. Every kept version retains its object (Retention, below).
   - **A removal ends the versions before it:** none older than one is kept, in memory or by a mount, whatever order the mount meets their records in. Before 309-STO-0040 a mount could keep such a version again, from a commit record that stayed because another name kept its own version from it, and lying after the removal on the medium; a collection had freed that version's object, so every collection after the mount was refused with `incomplete`. 309-STO-0040's random model found it; `a_removal_ends_the_versions_before_it_at_a_mount_too` fails without the fix.
@@ -1175,11 +1195,19 @@ The rule is host-tested (`rights_come_from_the_badge` in `tests/blockstore_host.
 | `volatile` | the store's medium is a RAM disk (`KIND_RAM`) | nothing outlives a reset |
 | `flushed` | any other medium | the medium's driver acknowledged a flush after the write. What that reaches depends on the driver and the device: `virtio_blk`, for one, answers a flush at once when the device offers none. That is asked of the drivers track for each driver ([requests-DRV.md](../../issues/requests-DRV.md)) |
 | `copied` | a name with a copy on a second medium, whose change the copy took | the store's medium and the copy's each flushed it (Copies on a second medium, 309-STO-0040); host-tested, and run in QEMU on x86 and aarch64, where `init` lends the copy's disk |
+| `written` | the store's medium's drive refuses every flush (`blockstore.wit` 2.10, 307-STO-0055) | the drive acknowledged the writes; nothing says they reached its medium (below) |
 
 - `publish`, `unpublish`, `commit` and `pin` reply with the class, and `stat` gives the medium's.
 - A `put` reports none: until a name or a pin retains its object, a block is retained only by its lease (MC-4.11), and its class is the medium's.
 - The store's log says it once it mounts (`DURABILITY=VOLATILE`), and `blocks` prints it after each write.
 - A 1.x client is refused by the major version on the wire.
+
+**A drive that refuses every flush (307-STO-0055).** Some drives refuse the flush command itself: a stick behind a bridge that refuses SYNCHRONIZE CACHE is one. Their driver answers each flush `io`, as for a flush that failed once, and since `block.wit` 2.2 (307-KRN-0311) it also says `flushing` = `refused`, which it knows once the drive refused it, until it restarts. Each driver's sign of a refusal is DRV's ([requests-DRV.md](../../issues/requests-DRV.md)).
+- **What the store does.** A flush answered `io` makes it ask the drive's `flushing`. If the answer is `refused`, the flush is not counted as failed: the write it followed stands, and the store asks that drive for no flush again until it restarts. Its log says so once: `[BLOCKSTORE] THE STORE'S DRIVE REFUSES EVERY FLUSH: A WRITE REACHES THE DRIVE, NOT KNOWN TO REACH ITS MEDIUM; …` (`THE COPY'S` for the copy's).
+- **A flush that failed, not refused** (`flushing` still `cache`), fails the change as before: `io`, and nothing is published.
+- **What `written` promises:** the drive acknowledged every write of the change, in order, before the reply. Nothing says they reached its medium. A power cut, or the drive's removal, may lose the writes since the last ones it kept, in any order. The next mount keeps what checks, every block against its CID and every record against its seal, and drops the rest, counted as corrupt or damaged (`stat`). So after a power cut a name may come back at an older version, or not at all; it never comes back pointing at a root whose blocks do not check.
+- **Until the first refusal** the store does not know: the mount asks no flush, so its `READY` line says `flushed` until a change makes a flush. A fresh driver after a reboot learns it again from the first flush.
+- **Tested:** `tests/blockstore_host.rs` (a medium whose flush is refused takes the store; one whose flush failed does not), and the `store` suite in QEMU on x86 and aarch64: the store's blank VirtIO disk served by the test build of `virtio_blk` that refuses every flush (`refuse-flush-test`), the boot disk on another bus, publishing `WRITTEN` before and after a reboot. No real drive that refuses a flush has been run.
 
 On the platform today:
 - the store runs on its RAM disk, `volatile`, unless `init` gives it a VirtIO disk, `flushed` (300-KRN-0025);

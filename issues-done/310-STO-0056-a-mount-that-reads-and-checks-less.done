@@ -1,0 +1,69 @@
+# 310-STO-0056 — A mount that asks the driver less and checks blank sectors by words, its cost in the log — done
+
+**Type:** service (storage) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-12-01) · **Blocked by:** — · **Main task:** [310](../issues/310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.4, MC-12.1, MC-12.2
+
+## Problem
+
+- **What KRN saw** (`STO/2026-11-30T1804Z-KRN-the-block-stores-mount-after-a-kept-release-takes-about-3300-requests.md` on `internal-dev-messages`; [000-UPD-0054](000-UPD-0054-the-previous-release-group-fails-on-pcu.done)):
+  - The store's medium was 128 MiB, holding one kept release of 128 files.
+  - On release 6's trial boot in "aarch64: an update from the previous release", `blockstore`'s mount made about 3300 system calls before it was ready, its CPU time rising the whole while.
+  - That took about 9 of the check's `ps` reads on x32, and had not ended after some 30 minutes on pcu (4 CPUs, QEMU under TCG).
+  - Until the mount ends, every client of the store waits: the updater's kept releases, `storefs` and the shell's `blocks`.
+- **Why a mount costs that.** It scans the whole medium (310 is the way past that), and:
+  - **The calls.** The scan reads a record's 33 sectors at a time, and the medium reads ahead the driver's 128. A read that runs past what is held starts a new read at its own first sector, so each 128 sectors read again the last 29: one call to the driver per 99 sectors, not per 128. A 128 MiB medium: about 2650 calls, not 2048.
+  - **The blank check.** Every sector outside a record is checked byte by byte (`iter().any`), which stops at the first non-zero byte and so is not done in words. Measured on the host (x86, built without SIMD as the platform's targets are), 128 MiB takes 72 ms that way and 41 ms as a fold.
+  - **The records' checks.** Each block's record is opened (ChaCha20-Poly1305), then its bytes hashed against its CID (`libmind`'s SHA-256, in software). On the host, for 32 MiB: 86 ms to open and 190 ms to hash.
+- **Nothing in the log says what a mount cost.** KRN had to infer it from `ps`.
+
+## Plan
+
+1. **The mount's cost in the log.** Once a mount ends, `blockstore` logs `THE MOUNT READ <n> SECTORS IN <k> CALLS TO THE DRIVER: <ms> MS`.
+2. **Each sector read once by a pass.** A read that starts inside the sectors held and runs past them keeps those it needs at the front of the buffer, and reads on from where they end. So a record that starts inside a window the scan read already is not read again, and a pass calls the driver once per 128 sectors.
+3. **Only a read in sequence reads ahead.** A read where the sectors held end, or with none held, reads ahead; any other takes only its own sectors. On aarch64 (below), the mount after a kept release made 482 reads after its pass, out of sequence, each taking 128 sectors: those of the nodes it reads to size the trees its names retain, by their count.
+4. **Blank sectors checked by words.** A sector's eight-byte words are or-ed together, with no early exit: in a pass, in the blank check before a format and in a scrub step.
+5. **Measured** on aarch64 and x86 under TCG, in the case KRN saw: the trial boot's mount in "an update from the previous release". Before and after 2 to 4.
+6. **Not in this task:** hashing a block against its CID at its first read, not at the mount. A build without the mount's hash (an experiment, not kept) mounted KRN's case in 8.6 and 7.8 s on x86 against about 9.4 s with it. But a put that finds the block indexed, and a publication's completeness, trust the index without reading. Each would need to check an entry not yet checked, which changes what a mount's `CORRUPT` counts. That is a decision for 310, with this task's numbers.
+
+## Acceptance criteria
+
+- [x] The mount's line is logged, and the `store` suite reads it on x86 and aarch64.
+- [x] A pass calls the driver once per 128 sectors of a blank medium. This is host-tested on `Medium`'s rule through a device that counts its calls, and read from the line in QEMU.
+- [x] The blank check by words is host-tested: a sector with one byte set, at each place, is not blank.
+- [x] The mount after a kept release is measured before and after, on aarch64 and x86 under TCG, and recorded here and in `docs/storage`.
+- [x] The suites that mount a store pass:
+  - x86: files and block writes; services, storage, audio; the updater and an update through the link; an update from the previous release;
+  - aarch64: files and the block store; an update from the previous release.
+
+## Resolution
+
+**Done** on `claude/relaxed-meitner-5bmhpz` (2026-12-01).
+
+- **The mount's line** (`blockstore/src/main.rs`): `[BLOCKSTORE] THE MOUNT READ <n> SECTORS IN <k> CALLS TO THE DRIVER: <ms> MS`.
+  - The `store` suite reads it on x86 and aarch64: a blank RAM disk of 16384 sectors formatted in 256 calls (32767 sectors), and the full medium mounted again in 132.
+  - The `previous` suite prints release 6's line once, never waiting for it. Since 000-UPD-0054 the trial boot opens the store after its confirmation, so the line is often not there yet when the check reads.
+- **What a read takes** (`blockstore/src/ahead.rs`, used by `Medium`):
+  - a read that runs past the sectors held keeps those it needs and reads on from where they end;
+  - only a read in sequence reads ahead.
+- **Blank sectors checked by words** (`store.rs`, `zeros`): in a pass, a scrub step and the blank check.
+- **Host tests** (`tests/blockstore_host.rs`):
+  - the read plan;
+  - a mount of 16384 sectors through a device that counts its calls: a blank medium formatted in 256, one holding 300 blocks mounted in 129, and a published tree of 20 files sized by reads of its records alone;
+  - a byte set anywhere is not blank.
+- **Measured:** KRN's case, before and after, on x86 (8 and 7 runs) and aarch64 (4 and 4), recorded in [docs/storage](../docs/storage/README.md).
+  - The sectors read fell by a third (396097 to 265408 on x86), to about the medium once. The calls fell by 6%.
+  - The time: within the runs' spread on x86 (median 9834 to 9306 ms), and about an eighth less on aarch64 (mean 8833 to 7751 ms).
+  - Under TCG this mount is bound by the work on each record. A build without the mount's hash (an experiment, not kept) took 8599 and 7798 ms on x86.
+- **Tested** in this session's container (4 CPUs, QEMU under TCG), on `db16fbca1` (`main` 00d228792 merged):
+  - the builds and the host tests;
+  - x86: files and block writes; services, storage, audio; the updater and an update through the link; an update from the previous release;
+  - aarch64: files and the block store; an update from the previous release.
+- **Not done:**
+  - no real drive's time is measured, so what fewer sectors save there is not known (MC-12.1);
+  - the hash at a block's first read instead of the mount (Plan 6) is left to 310;
+  - so is SHA-256 in the processor's instructions, which on aarch64 would need a bit of `BootInfo.cpu_features` from KRN.
+
+## Related
+
+- [310](../issues/310-the-index-on-the-medium.md): a mount that reads an index instead of every record.
+- [307-STO-0042](307-STO-0042-a-pass-over-the-medium-reads-ahead.done): the read-ahead, and what a pass costs by the medium's size.
+- [000-UPD-0054](000-UPD-0054-the-previous-release-group-fails-on-pcu.done): the updater no longer waits for the mount to confirm a trial.

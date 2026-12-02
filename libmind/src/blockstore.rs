@@ -68,7 +68,7 @@ pub fn narrowed(held: u16, wanted: u16) -> Option<u16> {
 }
 
 /// A durability class (its number in idl/blockstore.wit's `durability`) as the log and the tools write it (307-STO-0019).
-pub fn class(durability: u8) -> &'static str { ["VOLATILE", "FLUSHED", "COPIED"].get(durability as usize).copied().unwrap_or("?") }
+pub fn class(durability: u8) -> &'static str { ["VOLATILE", "FLUSHED", "COPIED", "WRITTEN"].get(durability as usize).copied().unwrap_or("?") }
 
 /// Bytes of a store's recovery key (308-STO-0028).
 pub const RECOVERY_KEY: usize = 16;

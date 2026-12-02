@@ -52,7 +52,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1335,6 +1335,10 @@ def normal_suite(vm):
             assert re.search(r"\[INIT\] PLATFORM NODES: \d+; CONSOLE \d+, RTC \d+, PL061 \d+", log), log[-1500:]
     else:
         assert re.search(r"\[INIT\] PLATFORM POWER POLICY FOR WLAN: ABSENT \([1-9]\d* AML TABLES READ WHOLE, NONE NAMES WRDS, RWRD, RWSI, RWGS OR RTAG\)", log), log[-1500:]
+    if vm.arch == "aarch64":
+        # 100004-KRN-0316: audio_gw is on the aarch64 image for the H5's codec alone, which QEMU's virt has not.
+        assert "audio_gw" not in services, services
+        require(log, "[INIT] audio_gw NOT STARTED: NO DEVICE")
     if vm.arch != "aarch64":
         # 550-KRN-0061, 213-KRN-0114: QEMU has no Broadcom or Realtek card, so init starts none of their drivers.
         for name in ("bcm_wifi", "rtl8168", "rtw89_wifi", "display"):
@@ -1343,8 +1347,9 @@ def normal_suite(vm):
     # 100004-KRN-0299: neither machine has an Allwinner SD/MMC controller, so sunxi_mmc is not started.
     assert "sunxi_mmc" not in services, services
     require(log, "[INIT] sunxi_mmc NOT STARTED: NO DEVICE")
-    # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC.
-    for name in ("bcm_fmac", "sun8i_emac"):
+    # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
+    # 100004-KRN-0315: nor a board's display engine or the H5's CIR.
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
@@ -4762,6 +4767,13 @@ def guest_seconds(vm):
     return int(hours) * 3600 + int(minutes) * 60 + int(seconds)
 
 
+def mount_cost(logs, ready):
+    """310-STO-0056: the sectors, calls and milliseconds of the store's mount logged last before the line `ready`."""
+    costs = list(re.finditer(r"\[BLOCKSTORE\] THE MOUNT READ (\d+) SECTORS IN (\d+) CALLS TO THE DRIVER: (\d+) MS", logs[:logs.rindex(ready)]))
+    assert costs, logs[-3000:]
+    return tuple(int(n) for n in costs[-1].groups())
+
+
 def store_suite(vm):
     """Main tasks 300-302 (storage track): the block store through the `blocks` tool and the shell's client (badge
     get, put and publish). An object of 4 MiB + 1 byte (the pattern of tests/dag_host.rs) gets the root an independent
@@ -4781,6 +4793,9 @@ def store_suite(vm):
     ready = "[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS=1/16384 CORRUPT=0 DAMAGED=0"
     logs = vm.service_logs("blockstore", ready)
     require(logs, ready)
+    # 310-STO-0056: the mount's cost logged; the blank check and the pass ask the driver once per 128 sectors each.
+    mounted = mount_cost(logs, ready)
+    assert mounted[:2] == (16384 + 16383, 256), mounted
     # 351-STO-0043: on the RAM disk nothing is kept for later, so nothing is set aside for the updater.
     assert "KEPT FOR THE UPDATER" not in logs, logs
     # 251-STO-0013: the index sized from the medium, its capacity what stat gives.
@@ -4837,6 +4852,11 @@ def store_suite(vm):
     again = f"[BLOCKSTORE] READY BLOCKS={stat[1]} NAMES=1 SECTORS={stat[2]}/16384 CORRUPT=0 DAMAGED=0"
     remounted = vm.service_logs("blockstore", again)
     require(remounted, again)
+    # 310-STO-0056: the superblock's read and the full medium's pass, once per 128 sectors (129 calls; reading again
+    # what a window ran past, once per 99, would make about 166), then the few nodes that size the versions `obj` keeps.
+    cost = mount_cost(remounted, again)
+    assert 129 < cost[1] <= 129 + 4 and cost[0] < 128 + 16383 + 2 * 128, cost
+    print(f"TIME: the mount of the full medium of 16384 sectors: {cost[2]} ms, {cost[1]} calls to the driver", flush=True)
     # The key is found in the superblock: none is made again, and every record opens under it.
     assert "VOLUME KEY MADE" not in remounted, remounted
     # 303-STO-0001: right after a mount every block's lease runs (60 s): no block goes; the earlier versions' name
@@ -10700,6 +10720,11 @@ def previous_suite(args):
             log = vm.service_logs("updater", "SLOT B CONFIRMED ON THE DISK")
             require_all(log, "[UPDATER] SLOT B ON TRIAL, VERSION 6", "[UPDATER] SLOT B CONFIRMED ON THE DISK")
             assert "PANIC" not in vm.log, vm.log[-2000:]
+            # 310-STO-0056: what release 6's mount of the store holding release 5 cost, read once, never waited for.
+            store = vm.service_logs("blockstore")
+            cost = re.search(r"THE MOUNT READ (\d+) SECTORS IN (\d+) CALLS TO THE DRIVER: (\d+) MS", store)
+            print(f"TIME: release 6's mount of the store holding release 5: {cost[3]} ms, {cost[1]} sectors in {cost[2]} calls to the driver"
+                  if cost else "TIME: release 6's mount of the store holding release 5 had not ended when the check read its log", flush=True)
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-previous-{args.cpus}cpu.log").write_text(vm.log)
@@ -10973,7 +10998,7 @@ def hub_update_suite(args):
             return r.status, body
         assert fetch("/updates/channels/stable") == (200, good)
         status, body = fetch("/updates/channels/test")
-        assert status == 404 and b"a restricted channel is served on the device's signature" in body, (status, body)
+        assert status == 404 and b"a restricted channel is served on a GET signed over the hub's challenge" in body, (status, body)
         layout = temp / "layout"
         boot_slots.layout(volume, layout, floor=json.loads(kept.split(b"\n")[0])["minimum"])
         (layout / "MIND/A/CHANNEL").write_bytes(kept)
@@ -10981,6 +11006,10 @@ def hub_update_suite(args):
         (layout / "netpolicy.txt").write_text(f"# the updater may reach the hub\nupdater 10.0.2.2 tcp {port} 3600 {64 << 20}\n")
         (layout / "update.txt").write_text(f"# MIND Hub's release tree (100003-APP-0159)\nsource https://10.0.2.2:{port}/updates\npin {pin}\n"
                                            "channel stable\nautomatic fetch\nevery 5\n")
+        # The updater's reading client lent to a program (100003-APP-0151, 100003-KRN-0291): run by its path, so the root's.
+        if args.updread_elf:
+            (layout / "fixtures").mkdir()
+            shutil.copyfile(args.updread_elf, layout / "fixtures/updread.elf")
         image = boot_slots.Image.create(temp / "hub-update.img", layout)
         cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
         vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64",
@@ -10988,6 +11017,15 @@ def hub_update_suite(args):
         log = updater_log(vm, "[UPDATER] FETCH: VERSION 6 STAGED IN SLOT B", 900)
         require(log, "[UPDATER] METADATA: CHANNEL stable VERSION 6")
         staged = re.search(r"\[UPDATER\] FETCH: VERSION 6 STAGED IN SLOT B: [^\n]*", log).group(0)
+        # A program the shell lent the reading client to reads the state and is denied a fetch (update.wit 2.1).
+        if args.updread_elf:
+            out = vm.command("run fixtures/updread.elf", timeout=60)
+            require_all(out, "UPDREAD STUB: STATUS: SLOT A RUNNING 5 STAGED 6", "UPDREAD STUB: FETCH DENIED")
+            updater_log(vm, "[UPDATER] FETCH REFUSED (BADGE 2, PID", 30)
+            print("PASS: hubupdate: the shell lent a program the updater's reading client: status read through it (slot A, "
+                  "running 5, staged 6), fetch denied and logged (100003-APP-0151, 100003-UPD-0052)", flush=True)
+        else:
+            print("SKIP: the updater's reading client lent (100003-APP-0151): no tests/updread_stub build (scripts/x86_fixtures.sh)", flush=True)
         print(f"PASS: hubupdate (100003-APP-0159): MIND Core's updater, its source the hub's /updates, fetched release 6 from "
               f"tools/mindhub and staged it ({staged.split(': ', 2)[2]}); the hub served stable's channel as published and "
               f"refused the restricted channel test, naming why", flush=True)
@@ -11004,8 +11042,8 @@ def hub_check(args, disk):
     """100003-APP-0151: `improve` on MIND Core against `tools/mindhub` on the host, over TLS 1.3 to the hub's pinned key
     (QEMU gives the host as 10.0.2.2): set up, registered and approved by the admin, a request filed, the agents'
     question answered in its thread; the release that carries it not on the machine yet, then on it, and the user's
-    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes named as unread until NET's change to
-    `parse` (requests-NET.md). The requests that wait for the user (100003-APP-0153): the shell says them above its
+    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes read whole (parse.wit 5.1); `improve version`
+    from a boot of the volume's root naming why the updater gives no release (100003-APP-0151). The requests that wait for the user (100003-APP-0153): the shell says them above its
     first prompt and when improve saw them change, and wm marks them in its top bar."""
     work = Path(tempfile.mkdtemp(prefix="mind-hub-"))
     target = Path(tempfile.gettempdir()) / "mind-mindhub-target"
@@ -11051,7 +11089,14 @@ def hub_check(args, disk):
             extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
     try:
         vm.logged("IMPROVE: 2 REQUESTS WAIT FOR YOU: #3 #7 (improve list)", 0)
-        require(vm.command("improve", timeout=30), "usage: improve COMMAND")
+        # An error opens no window of its last lines: only `window` keeps the broker's client the shell lent.
+        out = vm.command("improve", timeout=30)
+        require(out, "usage: improve COMMAND")
+        assert "[WINDOW] ENDED" not in out, out
+        # `window` on the console with no manager: its window would stay hidden, so it says so and ends.
+        out = vm.command("improve window", timeout=30)
+        require(out, "improve: no window manager shows its window: start wm")
+        assert "[WINDOW] ENDED" not in out, out
         require(vm.command("improve status", timeout=30), "no hub yet: improve setup")
         out = vm.command(f"improve setup mind.test 10.0.2.2 {port} {pin}", timeout=60)
         require_all(out, f"hub mind.test:{port}", "this device's key ")
@@ -11103,8 +11148,11 @@ def hub_check(args, disk):
         call("track", "POST", "/hub/agent/v1/requests/1/messages", '{"api":"hub-api 3","kind":"result","text":"The fan curve is gentler","release":"' + release + '"}')
         call("lander", "POST", "/hub/agent/v1/requests/1/state", '{"api":"hub-api 3","to":"landed","reason":"round 1"}')
         call("admin", "POST", "/hub/admin/v1/delivered", '{"api":"hub-api 3","release":"' + release + '","requests":[1]}')
-        require(vm.command("improve show 1", timeout=60), f"release {release} carries it; the hub does not know the release this machine runs: improve version RELEASE")
-        require(vm.command("improve check 1 works 'Quiet now'", timeout=60), "the hub does not know the release this machine runs")
+        require(vm.command("improve show 1", timeout=60), f"release {release} carries it; neither the updater nor the hub knows the release this machine runs: improve version RELEASE")
+        require(vm.command("improve check 1 works 'Quiet now'", timeout=60), "neither the updater nor the hub knows the release this machine runs")
+        # The updater's reading client is lent (REQUEST_UPDATE_READ, 100003-KRN-0291); a boot from the volume's root runs no
+        # numbered release, so improve says that rather than that it has no client.
+        require(vm.command("improve version", timeout=60), "the updater knows no release this machine runs (a boot from the volume's root has none): improve version RELEASE")
         require(vm.command("improve version 202611201200", timeout=60), "the hub knows this machine runs 202611201200")
         require(vm.command("improve show 1", timeout=60), f"your machine does not have release {release} yet (it runs 202611201200): update apply, or wait for the update")
         since = len(vm.log)
@@ -11120,6 +11168,51 @@ def hub_check(args, disk):
         top = screen_text(vm)[0]
         vm.serial(enter=False)
         assert top.rstrip().endswith("HUB 1"), top
+        # improve's window (100003-APP-0163): started from the shell's window, it opens one of its own, with the request
+        # whose check waits; the request opened and a comment sent from it; Esc twice ends it. What a program started
+        # from the shell's window prints goes to that window, not the serial line: the screen is read.
+        def on_screen(text, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if any(canon(text) in row for row in rows):
+                    return rows
+                assert time.monotonic() < deadline, (text, rows)
+                time.sleep(1)
+        # A click on the mark at the top bar's right end (no battery here): wm asks the shell (shell.wit 1.13), which
+        # opens its window and runs `improve window` there as typed.
+        since = len(vm.log)
+        for _ in range(20):
+            vm.hmp("mouse_move 100 -100")
+            time.sleep(.05)
+        vm.hmp("mouse_button 1"); time.sleep(.1); vm.hmp("mouse_button 0")
+        vm.serial(enter=False)
+        vm.logged("[WM] HUB WINDOW: MIND Hub's window: started in the shell's window", since, timeout=60)
+        vm.logged('"improve" AT ', since, timeout=120)  # its own window, in front
+        listed = on_screen("MIND Hub: your requests (1)")
+        assert any(canon("Fan noise  [your check]") in row for row in listed), listed
+        vm.hmp("sendkey ret"); vm.serial(enter=False)
+        on_screen("1 works  2 partly  3 does not work")
+        vm.send_bytes(b"r")
+        on_screen("Comment: ")
+        vm.send_bytes(b"Seen from the window\r")
+        on_screen(" sent; the request is ")
+        assert "Seen from the window" in call("admin", "GET", "/hub/admin/v1/requests/1"), "the comment reached the hub"
+        # Esc: back to the list, read again; Esc again: its window goes.
+        vm.hmp("sendkey esc"); vm.serial(enter=False)
+        on_screen("MIND Hub: your requests (1)")
+        gone = len(vm.log)
+        vm.hmp("sendkey esc"); vm.serial(enter=False)
+        deadline = time.monotonic() + 60
+        # One window left, the shell's: the console's check above took a number, and the pointer's place is said too.
+        while not re.search(r"\[WM\] MODE=\w+ FOCUS=\S+ WINDOWS=\d+@\S+(?: [A-Z]+=\S+)* HUB=", vm.log[gone:]):
+            assert time.monotonic() < deadline, vm.log[gone:][-1500:]
+            time.sleep(.5)
+            vm.collect()
+        print("PASS: hub: improve window (100003-APP-0163), started by a click on wm's mark through the shell's window, opened one of its own: the "
+              "request whose check waits listed with its mark, opened with the check's keys, a comment sent from it to "
+              "the hub, Esc twice ended it; typed on the console with no manager it said so and ended, its window not left waiting", flush=True)
         since = len(vm.log)
         vm.hmp("sendkey alt-q")
         vm.serial(enter=False)
@@ -11131,11 +11224,12 @@ def hub_check(args, disk):
         out = vm.command("cat data/improve/waiting", timeout=30)
         assert not re.search(r"^\d", out, re.M), ("nothing waits after the verdict", out)
         assert f'"verdict":"works","release":"{release}"' in call("admin", "GET", "/hub/admin/v1/requests/1").replace(" ", ""), "the verdict on the release the machine runs"
-        # A text past 512 bytes (100003-NET-0100, parse.wit 5.1): `parse` takes the answer and gives the text's first piece, up
-        # to 512 bytes; the rest is improve's to read with json-text. The admin's comment, which a verified request still takes.
+        # A text past 512 bytes (100003-NET-0100, parse.wit 5.1): `parse` gives its first piece, up to 512 bytes, and improve
+        # reads the rest with json-text. The admin's comment, which a verified request still takes: 600 bytes, all 120 words
+        # shown (the first piece alone holds 102).
         call("admin", "POST", "/hub/admin/v1/requests/1/messages", '{"api":"hub-api 3","kind":"comment","text":"' + "long " * 120 + '"}')
         shown = vm.command("improve show 1", timeout=60)
-        require(shown, "long long long long")
+        assert shown.count("long") >= 120, (shown.count("long"), shown[-1500:])
         assert "the parse service refused" not in shown, shown[-1500:]
         # Another key than the pinned one: refused, whoever signed it.
         vm.command(f"improve setup mind.test 10.0.2.2 {port} {'0' * 64}", timeout=60)
@@ -11151,8 +11245,8 @@ def hub_check(args, disk):
           "approved by the admin, a request filed with a log attached, the agents' question answered with a file, news watched, the export "
           "written into ram:, the track's proposal corrected from the machine (hub-api 3), the release that carries it not on the machine, "
           "then on it, and the user's verdict on it; what waits for "
-          "the user said by the shell above its first prompt and when it changed, and marked by wm (100003-APP-0153); a wrong pin refused; a text past 512 bytes named as unread "
-          "until NET's change to parse (100003-APP-0151, 0153, 0155)", flush=True)
+          "the user said by the shell above its first prompt and when it changed, and marked by wm (100003-APP-0153); a wrong pin refused; a text past 512 bytes read whole; "
+          "`improve version` from a root boot naming why the updater gives no release (100003-APP-0151, 0153, 0155)", flush=True)
 
 
 def tone_power(samples, rate, start, hz, seconds=0.04):
@@ -11914,7 +12008,7 @@ def listen_suite(vm, starts):
     require(logs(7), "[LISTEN] CANNOT READ nosuch.wav: File(NotFound)")
     vm.command("kill 7")
     require(vm.command("run listen --wav &"), "PID=8 NAME=listen BACKGROUND")
-    require(logs(8), "USAGE: LISTEN [SECONDS] | LISTEN --vad [SECONDS] | LISTEN [--vad] --wav FILE")
+    require(logs(8), "USAGE: LISTEN [TIME] [--until-key] | LISTEN --vad [TIME] [--until-key] | LISTEN --live [TIME] [--until-key] | LISTEN [--vad] --wav FILE")
     vm.command("kill 8")
     # hear (issue 078): commands recognized in a WAV file, the phrase outside the grammar refused; the microphone's
     # silence holds nothing.
@@ -11947,7 +12041,7 @@ def listen_suite(vm, starts):
     # The microphone has one owner at a time (idl/audio.wit 1.1): hear cannot record while listen does. hear asks once
     # listen holds it, for up to 60 s (000-APP-0131: on a loaded machine hear came before listen, or after its 10 s).
     pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen --vad 60 &"))[1]
-    require(logs(pid, "[LISTEN] LISTENING FOR SPEECH 60 S"), "[LISTEN] LISTENING FOR SPEECH 60 S")
+    require(logs(pid, "[LISTEN] LISTENING FOR SPEECH 1 MIN"), "[LISTEN] LISTENING FOR SPEECH 1 MIN")
     vm.send("hear 1\n")
     require(vm.expect("MIND> ", timeout=60, after="hear 1\n"), "HEAR: THE MICROPHONE IS BUSY (ANOTHER PROGRAM RECORDS)")
     vm.command(f"kill {pid}")
@@ -11960,11 +12054,60 @@ def listen_suite(vm, starts):
     vm.serial(enter=False)  # the screenshot was taken in QEMU's monitor
     vm.send("\x1b\n")
     vm.expect(f"PID={pid} EXITED. SHELL RESUMED.")
+    listen_times(vm)
     assert "FAULT PID=" not in vm.command("faults")
     print(f"PASS: microphone capture through audio_gw (48 kHz, AC97 PCM in, one owner), playback{' on an interrupt line shared with the network card, both drivers interrupted' if shared else ''}, program arguments, run by name, "
           f"speech detection on the microphone and in a WAV file ({len(starts)} phrases at {found} ms), "
           "voice commands recognized by hear, say's text on its screen (Cyrillic, whole), voice control in the shell (a tool started, the time spoken, a service stopped "
           "only after yes, a file read aloud, a phrase outside the grammar answered and nothing run)", flush=True)
+
+
+def listen_times(vm):
+    """551-APP-0161, the maintainer's ask through DRV: listen for a time past the old 10 s, until a key, and the two
+    combined; --vad the same; --live, the microphone straight to the output. QEMU's "none" backend gives silence at the
+    real rate, so each run takes its time."""
+    def done(pid, timeout=90):
+        text, deadline = "", time.monotonic() + timeout
+        while "[LISTEN] DONE" not in text:
+            assert time.monotonic() < deadline, text[-1500:]
+            time.sleep(1)
+            text += vm.command(f"logs {pid}")
+        return text
+    # 12 s, past the old bound: kept whole and played back.
+    pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen 12 &"))[1]
+    log = done(pid)
+    require_all(log, "[LISTEN] RECORDING 12 S", "[LISTEN] RECORDED 576000 FRAMES (12000 MS), PEAK 0, RMS 0, OVERFLOWS 0", "[LISTEN] PLAYED BACK")
+    assert "KEEPING THE LAST" not in log, log
+    vm.command(f"kill {pid}")
+    # Until a key, in front: its last minute kept, a key ends it, what was kept is played back.
+    for command, said in (("listen --until-key", "[LISTEN] RECORDING UNTIL A KEY"), ("listen 30s --until-key", "[LISTEN] RECORDING 30 S OR UNTIL A KEY"),
+                          ("listen --vad --until-key", "[LISTEN] LISTENING FOR SPEECH UNTIL A KEY")):
+        vm.send(command + "\n")
+        first = vm.expect(said, timeout=30)
+        time.sleep(2)
+        vm.send("x", raw=True)
+        out = vm.expect("[LISTEN] DONE", timeout=60)
+        require(out, "[LISTEN] STOPPED BY A KEY AT ")
+        if "--vad" in command:
+            require(out, " UTTERANCES IN ")
+        else:
+            require_all(out, "[LISTEN] PLAYED BACK", "OVERFLOWS 0")
+            if "30s" not in command:
+                require(first + out, "[LISTEN] KEEPING THE LAST 1 MIN OF IT FOR THE PLAYBACK")
+        vm.send("\x1b")
+        vm.expect("EXITED. SHELL RESUMED.", timeout=30)
+    # The microphone straight to the output for 2 s, nothing kept.
+    pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen --live 2 &"))[1]
+    log = done(pid)
+    require_all(log, "[LISTEN] THE MICROPHONE TO THE OUTPUT 2 S", "[LISTEN] LIVE: 96000 FRAMES (2000 MS) FROM THE MICROPHONE TO THE OUTPUT, PEAK 0, OVERFLOWS 0")
+    vm.command(f"kill {pid}")
+    # A time it does not take.
+    pid = re.search(r"STARTED PID=(\d+) NAME=listen", vm.command("run listen 5h &"))[1]
+    require(done(pid), "USAGE: LISTEN [TIME] [--until-key]")
+    vm.command(f"kill {pid}")
+    print("PASS: listen (551-APP-0161): 12 s recorded whole past the old 10 s; until a key, and 30 s or a key, each ended by a "
+          "key and played back (the last minute kept until a key); --vad until a key; --live 2 s from the microphone to the "
+          "output; a time it does not take refused", flush=True)
 
 
 def voice_at_start_check(args, disk, wav):
@@ -16329,6 +16472,8 @@ def nts_check(args, disk, cpu, certificates):
             # Resolved at the grant, or (a boot service's grant made before DHCP) once the network came up (111-NET-0074).
             policy_log = vm.command("dmesg -s netpolicy", raw=True)
             require(policy_log, "[NETPOLICY] timed: mind.test IS 10.0.2.2")
+            # The lines' term holds whether a name resolved at the grant or waited for the network (100004-NET-0105).
+            assert re.search(r"\[NETPOLICY\] GRANT \d+ TO timed: [^\n]*, 4294967295 S, \d+ BYTES", policy_log), policy_log[-3000:]
             if "WAITS FOR THE NETWORK" in policy_log:
                 require(policy_log, "RULES ADDED, ITS HOST NAMES RESOLVED ONCE THE NETWORK CAME UP")
             shown = re.search(r"DATE: (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", vm.command("date"))[1]
@@ -18271,6 +18416,48 @@ def wm_suite(vm):
         # The fill of the 8 × 12 arrow at twice its size: 108 pixels within 16 × 24, its rows 2 to 10 and columns 1 to 6.
         xs, ys = [p[0] for p in found], [p[1] for p in found]
         assert (max(xs) - min(xs) + 1, max(ys) - min(ys) + 1) == (12, 18), (min(xs), max(xs), min(ys), max(ys))
+        # A move out of Settings, off the top bar (215-APP-0162: such a move draws the arrow alone, what was under it put
+        # back): the same 108 yellow pixels at the new place, nothing left at the old one.
+        keys("esc", text="MODE=NORMAL")
+        for move in mouse_moves(-150, 80):
+            vm.hmp(move)
+            time.sleep(.05)
+        moved = []
+        for _ in range(20):
+            time.sleep(.3)
+            _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+            width = int(size.split()[0])
+            moved = [(i // 3 % width, i // 3 // width) for i in range(0, len(pixels), 3) if pixels[i:i + 3] == b"\xff\xe0\x00"]
+            vm.serial(enter=False)
+            if len(moved) == 27 * 4 and min(p[0] for p in moved) < min(xs):
+                break
+        else:
+            raise AssertionError((len(moved), moved[:4], min(xs)))
+        mx, my = [p[0] for p in moved], [p[1] for p in moved]
+        assert (max(mx) - min(mx) + 1, max(my) - min(my) + 1) == (12, 18), (min(mx), max(mx), min(my), max(my))
+        # pointer = none past the largest size: no arrow drawn, before or after the mouse moves, its moves still taken.
+        keys("alt-s", text="MODE=SETTINGS")
+        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys("ret", text="SETTINGS=Screen:Scale")
+        keys("down", text="SETTINGS=Screen:Pointer")
+        for size in ["250", "300", "400", "500", "600", "800"]:
+            keys("right", text=f"; pointer = {size}; ")
+        keys("right", text="[WM] POINTER: NONE DRAWN, ITS EVENTS TAKEN (pointer = none)")
+        until("; pointer = none; pointer-colour = yellow; SAVED")
+        screen_has("Pointer     < none >")
+        before = re.findall(r"POINTER=(\d+,\d+)", "".join(seen))[-1]
+        for move in mouse_moves(200, -60):
+            vm.hmp(move)
+            time.sleep(.05)
+        time.sleep(1)
+        _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+        assert sum(1 for i in range(0, len(pixels), 3) if pixels[i:i + 3] == b"\xff\xe0\x00") == 0, "no arrow drawn"
+        keys("left", text="[WM] POINTER SIZE 800%: 64X96 PIXELS, YELLOW")
+        after = re.findall(r"POINTER=(\d+,\d+)", "".join(seen))[-1]
+        assert after != before, ("the moves taken with no pointer drawn", before, after)
+        for size in ["600", "500", "400", "300", "250", "200"]:
+            keys("left", text=f"; pointer = {size}; ")
+        keys("down", text="SETTINGS=Screen:Colour")
         keys("left", text="; pointer-colour = black; SAVED")
         keys("left", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("up", text="SETTINGS=Screen:Pointer")
@@ -18280,7 +18467,9 @@ def wm_suite(vm):
         require("".join(seen), "; scale = auto; pointer = auto; pointer-colour = white; SAVED")
         keys("esc", text="MODE=NORMAL")
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
-              "fill at twice its size), kept in data/wm.conf, then auto and white again", flush=True)
+              "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
+              "800% (no arrow drawn, the mouse's moves taken), "
+              "kept in data/wm.conf, then auto and white again (215-APP-0162)", flush=True)
 
     def screen_has(text):
         # `text` on the screen within 6 s; the screen.
@@ -18509,7 +18698,7 @@ def wm_suite(vm):
         # on a field of the date page sets the clock at once.
         kept = re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", "".join(seen))[-1]
         rows = ["Picture", "Image file", "Pattern", "Speed", "Contrast", "Complexity", "Brightness", "Time", "Seconds", "Time size", "Date", "CPU load",
-                "Free memory", "Battery", "Network", "Text size", "Place", "Face"]
+                "Free memory", "Battery", "Network", "Text size", "Place", "Face", "Frames"]
         keys("alt-s", text="MODE=SETTINGS")
         keys("ret", text="SETTINGS=Background:Picture")
         changed = 0
@@ -18823,7 +19012,7 @@ def wm_suite(vm):
     keys("right", text="[WM] SETTINGS background = image data/background.bmp")
     keys("right", text="[WM] SETTINGS background = combined data/background.bmp")  # the image under the pattern (000-APP-0100)
     keys("right", text="[WM] SETTINGS background = none")
-    require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; scale = auto; pointer = auto; pointer-colour = white; SAVED")
+    require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; frame-ms = auto; scale = auto; pointer = auto; pointer-colour = white; SAVED")
     keys("esc")
     time.sleep(.5)
     screen = screen_text(vm)
@@ -19259,6 +19448,25 @@ def windows_suite(vm):
           "saved places, one manager at a time, plain clients refused, close all ends the programs", flush=True)
 
 
+def screen_mode_check(args):
+    """100004-KRN-0324: the mode data/displays.txt asks for (`mode first 1024x768`) is the screen's where OVMF lists it,
+    the shell's `second` line beside it left alone; one OVMF does not list leaves the loader's own choice."""
+    for asked, expect in [(b"1024x768", "1024X768"), (b"1234x567", None)]:
+        with tempfile.TemporaryDirectory(prefix="smoke-screen-mode-", dir=ROOT / IMAGE) as temp:
+            image, _, _ = raw_fat_image(Path(temp), extra={"data/displays.txt": b"second keep\nmode first " + asked + b"\n"})
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-vga", "std"])
+            try:
+                screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+                assert screen, vm.log[-2000:]
+                if expect: assert screen[1] == expect, (asked, screen[1])
+                else: assert screen[1] != "1234X567", screen[1]
+                assert "PANIC" not in vm.log, vm.log[-2000:]
+            finally:
+                vm.close()
+    print("PASS: screen mode (100004-KRN-0324): `mode first 1024x768` in data/displays.txt gave a 1024x768 screen on VGA std, "
+          "and a mode OVMF does not list left the loader's own choice", flush=True)
+
+
 def display_suite(args, disk):
     # Colours are right on every QEMU display adapter: the compositor converts to the framebuffer's pixel format.
     for name, display in [("std", ["-vga", "std"]), ("virtio", ["-vga", "virtio"]), ("ramfb", ["-vga", "none", "-device", "ramfb"])]:
@@ -19285,6 +19493,8 @@ def display_suite(args, disk):
         finally:
             vm.close()
     print("PASS: cyan and red reach the screen unchanged on VGA std, virtio-vga and ramfb; the compositor logs the screen and the one in front, the shell its first frame", flush=True)
+    if args.arch == "x86_64":
+        screen_mode_check(args)
     if args.arch == "x86_64":
         no_serial_check(args, disk)
     autorun_check(args, disk)
@@ -19780,6 +19990,66 @@ def damage_record(image, sectors, which=0):
         f.seek(-1, 1)
         f.write(bytes([byte[0] ^ 0x10]))
     return of[which]
+
+
+def store_refused_flush_check(args, disk):
+    """307-STO-0055: the store on a drive that refuses every flush. The boot volume's virtio_blk is the test build that
+    answers each flush as a device that does not take it (refuse-flush-test). The boot disk is on another bus (IDE on
+    x86 unless --disk names one, NVMe on aarch64), so only the store's own blank VirtIO disk is served by it. The store
+    formats it, says once that its drive refuses every flush, and publishes at the durability WRITTEN; after a reboot
+    the name and its object are found again, and its next publication is WRITTEN too."""
+    if not getattr(args, "refuse_flush_elf", None):
+        print("SKIP: a drive that refuses every flush: no refuse-flush-test build of virtio_blk (scripts/x86_fixtures.sh, build_aarch64.sh --fixtures)", flush=True)
+        return
+    boot = args
+    if getattr(args, "arch", None) == "aarch64" and getattr(args, "disk", "default") == "default":
+        boot = argparse.Namespace(**{**vars(args), "disk": "nvme"})  # aarch64's default boot disk is a VirtIO one
+    with tempfile.TemporaryDirectory(prefix="mind-refused-flush-") as temp:
+        temp = Path(temp)
+        volume = temp / "volume"
+        shutil.copytree(disk, volume, ignore=shutil.ignore_patterns("smoke-*"))
+        shutil.copyfile(args.refuse_flush_elf, volume / "virtio_blk.elf")
+        sign_manifest.sign_volume(volume)
+        store = temp / "store.img"
+        with store.open("wb") as f:
+            f.truncate(8 << 20)
+        extra = ["-drive", f"format=raw,file={store},if=none,id=store,snapshot=off", "-device", "virtio-blk-pci,drive=store"]
+        if getattr(args, "arch", None) != "aarch64":
+            extra += ["-cpu", "qemu64,+rdrand"]
+        vm = VM(boot, str(volume), reboot=True, extra=extra)
+
+        def store_log(until, tries=60):
+            log = ""
+            for _ in range(tries):
+                log = vm.command("dmesg -s blockstore", raw=True)
+                if until in log:
+                    return log
+                time.sleep(2)
+            raise AssertionError(f"{until!r} not in\n{log[-3000:]}")
+        try:
+            require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (BLANK)")
+            # The superblock's flush at the format is the first refused: the store is ready at WRITTEN.
+            require(store_log("[BLOCKSTORE] READY"), "DURABILITY=WRITTEN")
+            out = vm.command("blocks pattern 5000", raw=True, timeout=120)
+            put = re.search(r"PUT (\S+) SIZE 5000", out)
+            assert put, out
+            require(vm.command(f"blocks publish refused {put[1]}", raw=True), "PUBLISHED refused VERSION 1 (WRITTEN)")
+            require(vm.command("blocks stat", raw=True), "DURABILITY=WRITTEN")
+            require(vm.command("dmesg -s blockstore", raw=True), "[BLOCKSTORE] THE STORE'S DRIVE REFUSES EVERY FLUSH: A WRITE REACHES THE DRIVE, NOT KNOWN TO REACH ITS MEDIUM")
+            require(vm.command("dmesg -s virtio_blk", raw=True), "FLUSH: VIRTIO_BLK_T_FLUSH REFUSED BY THE DEVICE (STATUS 2)")
+            vm.send("reboot\n")
+            vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
+            vm.expect("MIND>", timeout=60)
+            time.sleep(1); vm.collect(); vm.output = ""
+            require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (THE STORE'S)")
+            store_log("[BLOCKSTORE] READY")
+            require(vm.command("blocks resolve refused", raw=True, timeout=120), f"refused VERSION 1 ROOT {put[1]}")
+            require(vm.command(f"blocks check {put[1]} pattern", raw=True), "CHECKED 5000 BYTES = PATTERN")
+            require(vm.command(f"blocks publish refused {put[1]} 1", raw=True), "PUBLISHED refused VERSION 2 (WRITTEN)")
+        finally:
+            vm.close()
+    print("PASS: a drive that refuses every flush: the store formats it, says so once, publishes at WRITTEN and finds the name "
+          "and its object again after a reboot (307-STO-0055)", flush=True)
 
 
 def store_copy_disk_check(args, disk):
@@ -20411,6 +20681,10 @@ def devicetree_suite(args, disk):
         listed = re.search(r"\[INIT\] PLATFORM NODES: (\d+); CONSOLE (-?\d+), RTC (-?\d+), PL061 (-?\d+)", vm.log)
         assert nodes and listed and nodes[1] == listed[1] and int(nodes[1]) >= 4, (nodes, listed, vm.log[-3000:])
         assert int(listed[2]) >= 0 and listed[3] == "-1" and int(listed[4]) >= 0, listed.groups()
+        # 100004-KRN-0312: with no RTC node init starts rtc with no device, and it keeps a clock in memory (100004-MOB-0016).
+        assert "rtc" in vm.services(), vm.services()
+        require(vm.service_logs("rtc", "NO CLOCK DEVICE"), "[RTC] NO CLOCK DEVICE: A CLOCK IN MEMORY")
+        print("PASS: devicetree: no RTC node, so rtc started with no device keeps a clock in memory (100004-KRN-0312)", flush=True)
         print(f"PASS: devicetree: without ACPI the loader's line and the kernel's board come from the tree (GICv{version}, "
               f"the PL011, the timer's PPI 27, {vm.cpus} CPUs through PSCI, the ECAM; AAVMF's PL031 left out as disabled); the shell with every CPU online; "
               f"{nodes[1]} device nodes, {nodes[2]} sharing a page, the console's lent to the shell, the disabled PL031 not listed", flush=True)
@@ -20488,6 +20762,14 @@ def console_channel_check(args, disk, machine):
             assert f"[INIT] shell PID={shell} KILLED" in again and re.search(r"\[INIT\] shell RESTARTED PID=\d+", again), again[-2000:]
             assert "SERIAL LINE" not in again, again[-2000:]
             assert vm.services()["shell"] != shell
+            # 100004-KRN-0309: a line the kernel makes after boot (here as init asks for the console's node) is in the system
+            # log as the kernel's record, which is all that shows it on a board whose console the link took. logd looks within 60 s.
+            deadline = time.monotonic() + 120
+            while "(arm,pl011) NOT LENT" not in (kernel := vm.command("dmesg -s kernel", raw=True, timeout=30)):
+                assert time.monotonic() < deadline, kernel[-1500:]
+                time.sleep(10)
+            assert re.search(r"MIND CORE KERNEL: PLATFORM NODE \d+ \(arm,pl011\) NOT LENT: ITS PAGES AT 0x9000000 HOLD NODE 35'S REGISTERS \(snps,dw-apb-uart\)", kernel), kernel[-1500:]
+            print("PASS: the kernel's NOT LENT line, made after boot, is in the system log as the kernel's record (100004-KRN-0309)", flush=True)
             print("PASS: console channel (100000-KRN-0222): virt's tree with a DesignWare UART's node in the console's page; the console's node lent to none, "
                   "init gave the shell the kernel's channel, and the shell's commands and their output came through it; a killed shell's successor "
                   "got the same channel, which init keeps for restarts, and answered through it, init's lines staying in the log", flush=True)
@@ -21050,6 +21332,7 @@ def main():
     parser.add_argument("--audio-elf", help="test-only ELF built from tests/audio_stub (capture and playback together in the usbaudio suite, 000-DRV-0093); found where the fixture scripts put it")
     parser.add_argument("--video-elf", help="test-only ELF built from tests/video_stub (two cameras at once in the cameras suite, 158-DRV-0082); found where the fixture scripts put it")
     parser.add_argument("--levels-elf", help="test-only ELF built from tests/levels_stub (the audio levels through a plain client in the audio suite, 000-DRV-0057); found where the fixture scripts put it")
+    parser.add_argument("--updread-elf", help="test-only ELF built from tests/updread_stub (the updater's reading client lent to a program in the hubupdate suite, 100003-APP-0151); found where the fixture scripts put it")
     parser.add_argument("--secret-elf", help="test-only ELF built from tests/secret_stub (a console program's secret line in the shell suite, 000-APP-0126); found where the fixture scripts put it")
     parser.add_argument("--gateway-elf", help="test-only ELF built from tests/gateway_stub (stands in for effector_gw in the modes suite, 750-KRN-0120, 0121); found where the fixture scripts put it")
     parser.add_argument("--wlansim-elf", help="test-only ELF built from tests/wlansim (QEMU's stand-in radio, 550-NET-0018); found where the fixture scripts put it")
@@ -21089,7 +21372,7 @@ def main():
         Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-gateway-target/x86_64-unknown-none/release/gateway_stub"
     args.gateway_elf = args.gateway_elf or (str(gateway) if gateway.exists() else None)
     # The shell suite's console programs (000-APP-0126, 311-APP-0121): aarch64 beside the image, x86 in MIND_TEST_OUT.
-    for name in ("secret", "storewrite", "clip"):
+    for name in ("secret", "storewrite", "clip", "updread"):
         built = ROOT / IMAGE / f"fixture-{name}.elf" if args.arch == "aarch64" else \
             Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / f"mind-{name}-target/x86_64-unknown-none/release/{name}_stub"
         setattr(args, f"{name}_elf", getattr(args, f"{name}_elf") or (str(built) if built.exists() else None))
@@ -21117,6 +21400,10 @@ def main():
     busy = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-wlansim-busy-target/x86_64-unknown-none/release/wlansim"
     args.busy_radio_elf = str(busy) if args.arch == "x86_64" and busy.exists() else None
     args.self_tuned_radio_elf = str(tuned) if args.arch == "x86_64" and tuned.exists() else None
+    # virtio_blk's build that refuses every flush (307-STO-0055): scripts/x86_fixtures.sh, or build_aarch64.sh --fixtures.
+    refusing = ROOT / IMAGE / "fixture-virtio-refuse.elf" if args.arch == "aarch64" else \
+        Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-virtio-refuse-target/x86_64-unknown-none/release/virtio_blk"
+    args.refuse_flush_elf = str(refusing) if refusing.exists() else None
     # keystore's build that takes no TPM in the boot's first minute (801-NET-0087): x86 only.
     late_keys = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-keystore-late-target/x86_64-unknown-none/release/keystore"
     args.late_tpm_keystore_elf = str(late_keys) if args.arch == "x86_64" and late_keys.exists() else None
@@ -21419,6 +21706,7 @@ def main():
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
+                store_refused_flush_check(args, disk)  # a drive that refuses every flush (307-STO-0055)
             wav = Path(tempfile.gettempdir()) / f"mind-core-{suite}.wav" if suite in ("audio", "tts", "tablet") else "none" if suite == "listen" else None
             # The tts suite's model disk (252-KRN-0230): its manifest alone, read-only, as models: holds it.
             models = model_disk(Path(tempfile.mkdtemp(prefix="mind-tts-models-"))) if suite == "tts" else None

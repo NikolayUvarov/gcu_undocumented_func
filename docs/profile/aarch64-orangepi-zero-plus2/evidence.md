@@ -15,6 +15,7 @@ Checked from the console by `scripts/board_stage1.py` ([docs/boards/allwinner-fi
 | The memory map, 512 MiB less the firmware's | — | not tested |
 | The shell's prompt on UART0 | — | not tested |
 | A reboot through PSCI | — | not tested |
+| The RTC: no time after a power-on, then set and read, kept across a restart (100004-MOB-0016) | — | not tested: `init` does not start `rtc` for its node yet |
 | The bench's components | — | to be named |
 
 ## The Wi-Fi's phase 1 on the board (100004-MOB-0015)
@@ -75,4 +76,6 @@ the issue.
 | The kernel's reader takes the GIC, the timer, PSCI, four CPUs and the 16550 console from Linux v6.12's tree of this board | `tests/fdt_host.rs` (`the_orange_pi_zero_plus2s_tree`), `tests/nodes_host.rs` | Linux's tree, not U-Boot's copy, on the host |
 | The card's layout: U-Boot at 8 KiB, the partitions from 4 MiB, the volumes read whole | `tests/board_image_test.py` | the card's bytes, made on the host |
 | The card's U-Boot sets `PA9`, the Wi-Fi module's WL_REG_ON, high at its preboot, after the LEDs (100004-MOB-0017) | the built `CONFIG_PREBOOT`, checked by `scripts/board_uboot.sh`; the bytes pinned in `scripts/boards.toml`; `tests/board_image_test.py` for the entry | the firmware's settings, built on the host; the pin's level never measured |
+| The card's tree has HCI2 and HCI3 (`ehci2`, `ohci2`, `ehci3`, `ohci3`) `okay`, and nothing else in the firmware changed (100004-MOB-0019) | `scripts/board_uboot.sh` reads the four nodes' status in the built firmware's tree; two builds in two cache directories gave the same bytes (`d9f7287f…`, 761253 bytes), and against the firmware before them only those four statuses differ; `tests/board_image_test.py` for the entry | the firmware, built on the host; U-Boot's `usb start` on them and `usb_host` on them not seen |
+| The card's tree also has the codec (`codec`) and the IR receiver (`ir`) `okay`, the receiver's default pins PL11's group `r_ir_rx_pin`, and nothing else in the firmware changed (100004-MOB-0020) | `scripts/board_uboot.sh` reads the six nodes' status and the receiver's `pinctrl-names` and `pinctrl-0` in the built firmware's tree; two builds in two cache directories gave the same bytes (`a31bb52b…`, 761285 bytes, the firmware pinned now); against `d9f7287f…` the SPL, U-Boot proper, BL31 and the environment are the same bytes, and the tree, its phandles mapped by node path (68 of 111 renumbered by dtc for the new reference), differs only in those two statuses and two pin properties; `tests/board_image_test.py` for the entry | the firmware, built on the host; the nodes in the kernel's table and the drivers on them not seen |
 | MIND Core boots to the shell under U-Boot's UEFI at EL2 on four Cortex-A53 | the CI group `aarch64: the board from a device tree, under U-Boot` | QEMU `virt` only (MC-12.1) |

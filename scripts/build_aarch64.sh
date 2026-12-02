@@ -9,7 +9,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/aarch64_root"
 TARGET=aarch64-unknown-none-softfloat
-X86_ONLY=" ata ps2_kbd audio_gw bcm_wifi rtl8168 rtw89_wifi " # crate directories: port I/O (docs/legacy.md); bcm_wifi: no aarch64 target has the chip
+X86_ONLY=" ata ps2_kbd bcm_wifi rtl8168 rtw89_wifi " # crate directories: port I/O (docs/legacy.md); bcm_wifi: no aarch64 target has the chip
 mapfile -t CRATES < <(sed -n '/^USER_CRATES=(/,/^)/{s/^ *"\([^"]*\)"$/\1/p}' "$ROOT/02_build.sh")
 [[ ${#CRATES[@]} -gt 20 ]] || { echo "USER_CRATES not found in 02_build.sh" >&2; exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT/EFI/BOOT" "$OUT/LICENSES" "$OUT/voice" "$OUT/diag"
@@ -72,13 +72,16 @@ if [[ "${1:-}" == --fixtures ]]; then
     (cd "$ROOT/tests/wlansim" && cargo build --release --target "$TARGET")
     cp "$ROOT/tests/wlansim/target/$TARGET/release/wlansim" "$OUT/fixture-wlansim.elf"
     # The shell suite's console programs: a secret line (000-APP-0126) and a write through a read-only store scope (311-APP-0121).
-    for stub in secret storewrite clip; do
+    for stub in secret storewrite clip updread; do
         (cd "$ROOT/tests/${stub}_stub" && cargo build --release --target "$TARGET")
         cp "$ROOT/tests/${stub}_stub/target/$TARGET/release/${stub}_stub" "$OUT/fixture-$stub.elf"
     done
     # The kernel that takes only the next handoff version, for a refused trial (351-KRN-0167).
     (cd "$ROOT/kernel" && cargo build --release --target "$TARGET" --features loader-abi-test --target-dir "$ROOT/kernel/target/loader-abi")
     cp "$ROOT/kernel/target/loader-abi/$TARGET/release/kernel" "$OUT/fixture-kernel-loader-abi.elf"
+    # The VirtIO block driver that refuses every flush, for the store on such a drive (307-STO-0055).
+    (cd "$ROOT/virtio_blk" && cargo build --release --target "$TARGET" --features refuse-flush-test --target-dir "$ROOT/virtio_blk/target/refuse-flush")
+    cp "$ROOT/virtio_blk/target/refuse-flush/$TARGET/release/virtio_blk" "$OUT/fixture-virtio-refuse.elf"
 fi
 # The bootloader signed for Secure Boot if $MIND_SECURE_BOOT_KEYS names the keys (351-UPD-0012), then the boot
 # manifest and its signature over everything staged (350-UPD-0002).

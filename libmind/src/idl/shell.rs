@@ -4,7 +4,7 @@
 //! (REQUEST_SHELL), and a client gets only what the interface offers: the shell decides which commands it takes, and
 //! asks the user in its own window before one that changes the machine, except the clock its window manager sets (1.3),
 //! the keyboard's layout (1.10) and the machine's name (1.11). A console program's secret line (1.12) comes through a
-//! copy of the client badged for that alone.
+//! copy of the client badged for that alone. MIND Hub's window (1.13) starts in the shell's window.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -14,7 +14,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:shell";
-pub const VERSION: (u8, u8, u8) = (1, 12, 0);
+pub const VERSION: (u8, u8, u8) = (1, 13, 0);
 const MAJOR: usize = 1;
 
 /// Why the shell did not do it: no window broker client, or no memory for the window; (1.1) a command it does not
@@ -283,6 +283,18 @@ pub fn secret_line(endpoint: Endpoint, prompt: &str, out: &mut [u8]) -> Result<c
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); let data = codec::decode_bytes::<256>(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)?; out.get_mut(..data.len()).ok_or(SysError::Invalid)?.copy_from_slice(data); data.len() }))
 }
 
+/// Starts `improve window` in the shell's window, opened if need be, as typed there (1.13, 100003-APP-0163): for the
+/// window manager the shell started, whose MIND Hub mark a click asks it. `improve` then opens a window of its own,
+/// with what the shell lends it, as from any command typed there. `refused` for any other client; `busy` while a
+/// program runs in the front of that window; `unavailable` or `no-memory` when the window cannot open.
+pub fn hub_window(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
+    let words = [15 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// A request to the `shell` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -300,6 +312,7 @@ pub enum Request {
     Hostname,
     SetHostname { name: Text<63> },
     SecretLine { prompt: Text<80> },
+    HubWindow,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -393,6 +406,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::SecretLine { prompt }, call))
         }
+        15 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::HubWindow, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -454,4 +471,8 @@ pub fn reply_set_hostname(call: Call, value: core::result::Result<(), Error>) ->
 pub fn reply_secret_line(call: Call, value: core::result::Result<&[u8], Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| codec::encode_bytes::<256>(value, w))
+}
+pub fn reply_hub_window(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
 }

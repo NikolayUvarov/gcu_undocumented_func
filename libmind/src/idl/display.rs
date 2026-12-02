@@ -3,7 +3,8 @@
 //! it in SLOT_DISPLAY (kernel issue 151); the shell's `screenshot` uses it, and the video gateway lights the camera
 //! mark with it (1.1); `link` and the Effector gateway light the marks of who can reach the machine from outside (1.2);
 //! a display driver offers it a second screen, which it mirrors the first screen into (1.3, 213-KRN-0272), kept in shape or
-//! stretched as the shell chooses (1.4, 213-KRN-0273), and a third screen through a second client (1.5, 213-KRN-0285).
+//! stretched as the shell chooses (1.4, 213-KRN-0273), and a third screen through a second client (1.5, 213-KRN-0285);
+//! a driver that scans the first screen from buffers it flips at vertical blank takes its frames (1.6, 100004-KRN-0323).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -13,7 +14,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:display";
-pub const VERSION: (u8, u8, u8) = (1, 5, 0);
+pub const VERSION: (u8, u8, u8) = (1, 6, 0);
 const MAJOR: usize = 1;
 
 /// Why a capture failed: no task has a screen in front yet, or there is no memory for the copy; `denied`: a
@@ -198,6 +199,33 @@ pub fn mirror(endpoint: Endpoint) -> Result<core::result::Result<Mirror, Error>>
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Mirror as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+/// 1.6 (100004-KRN-0323, for DRV's 100004-DRV-0125): a driver badged `BADGE_FLIP` by init that scans the first screen
+/// itself, flipping at vertical blank between buffer 0, the boot framebuffer, and buffers 1 to `count`, which lie one
+/// after the other, `pitch * height` bytes each, in the region init lends it and this compositor alike. It hands them
+/// over: `bad-screen` when their shape is not the first screen's (the same width, height and stride) or they do not
+/// fit the region, `no-screen` when the compositor holds no region. Offering again starts over; `screen-gone` from
+/// the same client, or the driver's end, gives the first screen back to buffer 0 alone.
+pub fn offer_buffers(endpoint: Endpoint, count: u8, width: u32, height: u32, pitch: u32) -> Result<core::result::Result<(), Error>> {
+    let words = [9 | MAJOR << 8 | ((count) as usize) << 16 | ((width) as usize) << 24, ((height) as usize) << 0 | ((pitch) as usize) << 32];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
+/// The next frame to scan, a long call: answered once the compositor has drawn a frame into a buffer that is neither
+/// `shown` nor handed over, with what changed since that buffer was last drawn, marks included, and with nothing
+/// written to it until the next call. `shown` is the buffer the DE scans now (0 before the first flip); a call
+/// releases the buffer the last answer handed over. `no-screen` before `offer-buffers`, `bad-screen` for a buffer
+/// past `count`.
+pub fn next_frame(endpoint: Endpoint, shown: u8) -> Result<core::result::Result<u8, Error>> {
+    let words = [10 | MAJOR << 8 | ((shown) as usize) << 16, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let _ = wire::check_reply(&reply, [0xff0000, 0x0], false)?;
+    Ok(Ok(wire::field(&reply, 0, 16, 8) as u8))
+}
+
 /// A request to the `display` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -209,6 +237,8 @@ pub enum Request {
     ScreenGone,
     MirrorFit { fit: Fit },
     Mirror,
+    OfferBuffers { count: u8, width: u32, height: u32, pitch: u32 },
+    NextFrame { shown: u8 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -259,6 +289,14 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Mirror, call))
         }
+        9 => {
+            wire::body(request, cap, [0xffffffffff0000, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
+            Ok((Request::OfferBuffers { count: wire::field(&words, 0, 16, 8) as u8, width: wire::field(&words, 0, 24, 32) as u32, height: wire::field(&words, 1, 0, 32) as u32, pitch: wire::field(&words, 1, 32, 32) as u32 }, Call::words(request, cap)))
+        }
+        10 => {
+            wire::body(request, cap, [0xff0000, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::NextFrame { shown: wire::field(&words, 0, 16, 8) as u8 }, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -293,4 +331,12 @@ pub fn reply_mirror_fit(call: Call, value: core::result::Result<(), Error>) -> R
 pub fn reply_mirror(call: Call, value: core::result::Result<&Mirror, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_offer_buffers(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_next_frame(call: Call, value: core::result::Result<u8, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [((value) as usize) << 16, 0])
 }

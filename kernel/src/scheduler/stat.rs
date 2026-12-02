@@ -132,7 +132,7 @@ impl Scheduler {
                     m.page_tables += (task.space.table_count() * 4096) as u64; m.shared += task.heap.shared_bytes() as u64;
                 }
                 m.objects = self.orphans.iter().map(|o| o.region.len() as u64).sum();
-                m.dma = self.dma.iter().map(|r| r.len() as u64).sum();
+                m.dma = self.dma.iter().filter(|r| !r.from_frames()).map(|r| r.len() as u64).sum(); // the arena's, as its limit
                 let (frames, frames_free) = crate::frames::stats(); m.frames = frames as u64; m.frames_free = frames_free as u64;
                 m.endpoints = (FIRST_ENDPOINT..self.endpoints.len()).filter(|&e| self.endpoints[e]).count() as u64;
                 out.push(m);

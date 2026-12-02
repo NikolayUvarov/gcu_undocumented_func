@@ -36,6 +36,10 @@ const STORM_LOST: u32 = 1000; const STORM_MS: u64 = 100; const STORM_SAY_MS: u64
 #[derive(Clone, Copy)] struct Storm { since: u64, lost: u32, masked: bool, said: Option<u64> }
 impl Storm { const NONE: Self = Self { since: 0, lost: 0, masked: false, said: None }; }
 const DMA_LIMIT: usize = 16 * 1024 * 1024; // all DMA regions handed out through PLATFORM_DMA, from the kernel arena
+// A DMA region larger than LARGE_DMA, a screen's back buffers, comes from the frame pool below 4 GiB instead, up to
+// LARGE_DMA_LIMIT in all (100004-KRN-0319): the arena is 64 MiB and holds the kernel's own objects too.
+const LARGE_DMA: usize = 8 * 1024 * 1024;
+const LARGE_DMA_LIMIT: usize = 64 * 1024 * 1024;
 
 // Identity of a capability in the derivation tree: a copy or mint is a child of its source; a move keeps the node.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -189,6 +193,7 @@ struct Scheduler {
     devices: Vec<pci::Device>, // PCI enumeration: discovery is a kernel mechanism, the choice of drivers is init's
     dma: Vec<Region>, // DMA regions handed out to init; they outlive driver restarts
     lent_whole: Vec<u64>, // pages lent with their sharers' registers, each once (100004-KRN-0303)
+    made_screen: bool, // the boot screen is a region the kernel made, not the firmware's (100004-KRN-0321)
     lent: Vec<(u64, u64)>, // every node range lent to a driver, which NODE_UPDATE leaves alone (100004-KRN-0305)
     reserve: usize, // frame pool bytes application-band tasks may not take (MEMORY_RESERVE, issue 169)
     composited: usize, // screen the compositor already holds a capability for
@@ -273,7 +278,7 @@ pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
     let mut boot = *info; (boot.random_source, boot.random_seed) = (0, [0; 32]); // the generator holds it (100000-KRN-0279)
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, states_second: 0 }); }
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, states_second: 0 }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -371,6 +376,33 @@ impl Scheduler {
         // Kept, and in init's log too, which the shell's `logs 1` drains: after boot nothing reads the kept lines.
         crate::klog::keep(&line);
         if let Some(init) = self.tasks.iter_mut().flatten().find(|t| t.pid == 1) { for byte in line.bytes() { init.log.push(byte); } }
+        self.for_the_log(line.trim_end());
+    }
+    // A line made after boot: on the console while the kernel holds it and in the system log, which is all a board whose
+    // console the link took shows (100004-KRN-0309).
+    // No screen from the firmware, and the H616's display blocks: the boot screen is one MADE_SCREEN frame in a region below
+    // 4 GiB, which the compositor takes as the framebuffer and sunxi_display scans (100004-KRN-0321).
+    fn make_screen(&mut self) {
+        if !self.boot.fb_ptr.is_null() { return; }
+        let nodes = crate::platform_nodes::table();
+        if !crate::nodes::H616_DISPLAY.iter().all(|&(name, _, _)| nodes.iter().any(|n| n.compatible() == name)) { return; }
+        let (width, height) = MADE_SCREEN;
+        let region = match Region::below((width * height * 4).next_multiple_of(4096), 64 * 1024, 1 << 32) {
+            Ok(region) => region,
+            Err(why) => return self.say(format_args!("MIND CORE KERNEL: NO SCREEN FROM THE FIRMWARE, NONE MADE FOR THE H616'S HDMI: {}\n", why)),
+        };
+        if !platform::dma_coherent() { unsafe { cpu::write_back_and_drop(region.ptr() as usize, region.len()); } }
+        self.boot.fb_ptr = region.ptr() as *mut u32;
+        (self.boot.width, self.boot.height, self.boot.stride, self.boot.pixel_format, self.boot.pixel_masks) = (width, height, width, PIXEL_BGR, [0; 3]);
+        let at = region.ptr() as usize;
+        self.dma.push(region);
+        self.made_screen = true;
+        self.say(format_args!("MIND CORE KERNEL: NO SCREEN FROM THE FIRMWARE: THE BOOT SCREEN IS THE KERNEL'S, {}X{} AT {:#X}, FOR THE H616'S HDMI\n", width, height, at));
+    }
+
+    fn say(&mut self, args: core::fmt::Arguments) {
+        let line = alloc::format!("{}", args);
+        crate::serial_print(&line);
         self.for_the_log(line.trim_end());
     }
     // A line for the system log, which logd reads with STAT_KERNEL_LINES (000-KRN-0286): the last STAT_LINES are kept.
@@ -922,7 +954,7 @@ impl Scheduler {
                 if whole && self.lent_whole.contains(&base) { return Err(ERR_BUSY); }
                 if let Some(other) = nodes.sharer(a, b).filter(|_| !whole) {
                     let name = |i: usize| nodes.get(i).map_or(&[][..], |n| n.compatible());
-                    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) NOT LENT: ITS PAGES AT {:#X} HOLD NODE {}'S REGISTERS ({})\n",
+                    self.say(format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) NOT LENT: ITS PAGES AT {:#X} HOLD NODE {}'S REGISTERS ({})\n",
                         a, core::str::from_utf8(name(a)).unwrap_or("?"), base, other, core::str::from_utf8(name(other)).unwrap_or("?")));
                     return Err(ERR_RIGHTS);
                 }
@@ -930,7 +962,7 @@ impl Scheduler {
                     .any(|r| crate::nodes::holds_ram(r.kind) && r.start < end && r.start + r.pages * 4096 > base);
                 if ram || platform::kernel_owns(base, end) {
                     let name = nodes.get(a).map_or(&[][..], |n| n.compatible());
-                    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) NOT LENT: ITS PAGES AT {:#X} HOLD {}\n",
+                    self.say(format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) NOT LENT: ITS PAGES AT {:#X} HOLD {}\n",
                         a, core::str::from_utf8(name).unwrap_or("?"), base, if ram { "RAM" } else { "REGISTERS THE KERNEL DRIVES" }));
                     return Err(ERR_RIGHTS);
                 }
@@ -940,11 +972,13 @@ impl Scheduler {
                 if whole {
                     self.lent_whole.push(base);
                     let name = |i: usize| core::str::from_utf8(nodes.get(i).map_or(&[][..], |n| n.compatible())).unwrap_or("?");
-                    for other in nodes.sharers(a, b) { let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) LENT WITH ITS PAGES AT {:#X}, NODE {}'S REGISTERS ({}) IN THEM\n", a, name(a), base, other, name(other))); }
+                    for other in nodes.sharers(a, b) { self.say(format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) LENT WITH ITS PAGES AT {:#X}, NODE {}'S REGISTERS ({}) IN THEM\n", a, name(a), base, other, name(other))); }
                 }
                 if !self.lent.contains(&(base, end)) { self.lent.push((base, end)); }
                 Ok(Capability::Mmio(base as usize, bytes as usize))
             }
+            PLATFORM_SCREEN_DMA if self.made_screen => Ok(Capability::Dma(self.boot.fb_ptr as usize, frame_bytes(&self.boot))),
+            PLATFORM_SCREEN_DMA => Err(ERR_NOT_FOUND),
             PLATFORM_DEVICE_TREE => {
                 let at = self.boot.device_tree;
                 let word = |o: u64| unsafe { u32::from_be(core::ptr::read_unaligned((at + o) as *const u32)) };
@@ -980,19 +1014,21 @@ impl Scheduler {
                         let from = bar.base;
                         if unsafe { pci::move_bar(&mut self.devices[a], b, page) } {
                             bar.base = page;
-                            let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} MOVED FROM {:X} TO {:X}: ITS PAGE HELD REGISTERS OF {:06X}\n", b, device.location(), from, page, other));
+                            self.say(format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} MOVED FROM {:X} TO {:X}: ITS PAGE HELD REGISTERS OF {:06X}\n", b, device.location(), from, page, other));
                         }
                     }
                 }
                 let (start, end) = (bar.base & !0xFFF, (bar.base + bar.size).next_multiple_of(4096));
                 let mut sharers = self.devices.iter().enumerate().filter(|&(i, d)| i != a && d.class != device.class
                     && d.bars.iter().any(|b| !b.io && b.size != 0 && b.base < end && b.base + b.size > start));
-                if let Some((_, other)) = sharers.clone().find(|(_, d)| d.granted) {
-                    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} AT {:X} NOT GRANTED: ITS PAGE HOLDS REGISTERS OF {:06X}, ALREADY GRANTED\n", b, device.location(), bar.base, other.location()));
+                let granted = sharers.clone().find(|(_, d)| d.granted).map(|(_, d)| d.location());
+                let shared = sharers.next().map(|(_, d)| (d.location(), d.class));
+                if let Some(other) = granted {
+                    self.say(format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} AT {:X} NOT GRANTED: ITS PAGE HOLDS REGISTERS OF {:06X}, ALREADY GRANTED\n", b, device.location(), bar.base, other));
                     return Err(ERR_RIGHTS);
                 }
-                if let Some((_, other)) = sharers.next() {
-                    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} AT {:X} SHARES ITS PAGE WITH {:06X} (CLASS {:06X}), WHICH NO OTHER DRIVER GETS\n", b, device.location(), bar.base, other.location(), other.class));
+                if let Some((other, class)) = shared {
+                    self.say(format_args!("MIND CORE KERNEL: PCI: BAR {} OF {:06X} AT {:X} SHARES ITS PAGE WITH {:06X} (CLASS {:06X}), WHICH NO OTHER DRIVER GETS\n", b, device.location(), bar.base, other, class));
                 }
                 let enabled = unsafe { if kind == PLATFORM_DEVICE_BAR_IDLE { pci::registers_only(&device) } else { pci::enable_memory(&device) } };
                 if !enabled { return Err(ERR_IO); }
@@ -1037,8 +1073,10 @@ impl Scheduler {
             PLATFORM_DMA => {
                 // 64 KiB aligned so a driver's data buffer does not cross a DMA boundary.
                 let bytes = a.checked_next_multiple_of(4096).filter(|&n| n > 0).ok_or(ERR_INVALID)?;
-                if self.dma.iter().map(Region::len).sum::<usize>() + bytes > DMA_LIMIT { return Err(ERR_NO_MEMORY); }
-                let region = Region::new(bytes, 64 * 1024).map_err(|_| ERR_NO_MEMORY)?;
+                let large = bytes > LARGE_DMA;
+                let used = self.dma.iter().filter(|r| r.from_frames() == large).map(Region::len).sum::<usize>();
+                if used + bytes > if large { LARGE_DMA_LIMIT } else { DMA_LIMIT } { return Err(ERR_NO_MEMORY); }
+                let region = if large { Region::below(bytes, 64 * 1024, 1 << 32) } else { Region::new(bytes, 64 * 1024) }.map_err(|_| ERR_NO_MEMORY)?;
                 // Where DMA is not coherent, the zeroes leave the kernel's cached alias before a device writes (100004-KRN-0304).
                 if !platform::dma_coherent() { unsafe { cpu::write_back_and_drop(region.ptr() as usize, region.len()); } }
                 let cap = Capability::Dma(region.ptr() as usize, region.len()); self.dma.push(region); Ok(cap)
@@ -1278,7 +1316,7 @@ impl Scheduler {
             if let Some((device, entry)) = self.msi[vector] { s.masked = pci::msi_mask(&self.devices[device], entry, true); }
             if s.masked && s.said.is_none_or(|said| now >= said + STORM_SAY_MS) {
                 s.said = Some(now);
-                let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: MSI {} STORM: {} MESSAGES NOT TAKEN IN {} MS, MASKED UNTIL ITS DRIVER TAKES THE LAST\n", irq, s.lost, now - s.since));
+                self.say(format_args!("MIND CORE KERNEL: MSI {} STORM: {} MESSAGES NOT TAKEN IN {} MS, MASKED UNTIL ITS DRIVER TAKES THE LAST\n", irq, s.lost, now - s.since));
             }
         }
         self.storms[vector] = s;
@@ -1594,7 +1632,7 @@ impl Scheduler {
 
     // NODE_UPDATE (100004-KRN-0305): register `offset` of node `node`'s first range, its `mask` bits set to `value`'s, for
     // init's clocks, resets and pins; refused in a range lent to a driver, over RAM and over the kernel's own registers.
-    fn node_update(&self, node: usize, offset: usize, mask: u32, value: u32) -> Result<usize, usize> {
+    fn node_update(&mut self, node: usize, offset: usize, mask: u32, value: u32) -> Result<usize, usize> {
         let nodes = crate::platform_nodes::table();
         let record = nodes.get(node).filter(|n| n.reg_count > 0).ok_or(ERR_NOT_FOUND)?;
         let [base, size] = record.regs[0];
@@ -1605,7 +1643,7 @@ impl Scheduler {
         let old = unsafe { core::ptr::read_volatile(at as *const u32) };
         unsafe { core::ptr::write_volatile(at as *mut u32, old & !mask | value & mask); }
         let now = unsafe { core::ptr::read_volatile(at as *const u32) };
-        let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) REGISTER +{:#X}: {:#010X} -> {:#010X}\n",
+        self.say(format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) REGISTER +{:#X}: {:#010X} -> {:#010X}\n",
             node, core::str::from_utf8(record.compatible()).unwrap_or("?"), offset, old, now));
         Ok(now as usize)
     }
@@ -2074,6 +2112,7 @@ pub fn spawn_init() -> Result<u64, &'static str> {
     locked(|| unsafe {
         let mut caps = [None; SLOT_DYNAMIC];
         let s = scheduler(); let ep = FIRST_ENDPOINT; s.endpoints[ep] = true; // init's own endpoint, charged to its quota below
+        s.make_screen();
         caps[SLOT_SERVICE] = Some(Capability::Endpoint(ep, ENDPOINT_ALL, 0));
         caps[SLOT_DEV0] = Some(Capability::Platform); caps[SLOT_DEV1] = Some(Capability::Spawn);
         let nodes = core::array::from_fn(|i| if caps[i].is_some() { s.root() } else { Node::default() });

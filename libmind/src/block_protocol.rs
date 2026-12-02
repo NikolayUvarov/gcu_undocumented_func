@@ -52,6 +52,9 @@ pub trait Driver {
     fn write(&mut self, _lba: u64, _count: usize, _data: &[u8]) -> Outcome { Err(DriverError::Range) }
     /// Empties the drive's write cache.
     fn flush(&mut self) -> Outcome { Ok(()) }
+    /// What a flush is on the drive (block.wit 2.2, for 307-STO-0055): a driver that cannot tell keeps the default, a
+    /// command sent.
+    fn flushing(&self) -> crate::idl::block::Flushing { crate::idl::block::Flushing::Cache }
     /// The medium is write-protected, or the driver cannot write.
     fn read_only(&self) -> bool { true }
     /// The medium went away and came back while the driver ran, so it may be another one (000-KRN-0085): `block::serve`

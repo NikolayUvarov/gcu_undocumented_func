@@ -52,16 +52,18 @@ pub const BULK_STREAM_BYTES: usize = 4096;
 pub const MAX_ENDPOINTS: usize = 4;
 
 /// `usb_host`'s EHCI controllers (211-DRV-0004): the slots of each one's register window and DMA region, and the
-/// region's size; init grants them, after the xHCI controller's own. 128 KiB of schedules and buffers, then an
-/// isochronous stream's 64 descriptors and 768 KiB of their buffers (158).
-pub const EHCI: [(usize, usize); 2] = [(3, 8), (7, 9)];
+/// region's size; init grants them, after the xHCI controller's own, PCI EHCIs first, then a board's EHCI nodes. Four:
+/// the H5 with its expansion board has three nodes, HCI0, HCI2 and HCI3 (100004-MOB-0019). 128 KiB of schedules and
+/// buffers, then an isochronous stream's 64 descriptors and 768 KiB of their buffers (158): 904 KiB a controller, from
+/// the kernel's arena, its OHCI companion's 96 KiB among them.
+pub const EHCI: [(usize, usize); 4] = [(3, 8), (7, 9), (15, 16), (17, 18)];
 /// `usb_host`'s further xHCI controllers after the first (213-DRV-0048: the Ryzen 9 5900HX machine's second): the slots
 /// of each one's register window (BAR0) and DMA region, of the first's size; init grants them as it does the EHCI ones.
 pub const XHCI: [(usize, usize); 1] = [(10, 11)];
 pub const EHCI_DMA_BYTES: usize = 128 * 1024 + 8 * 1024 + 768 * 1024;
 /// `usb_host`'s OHCI controllers on their own (100004-DRV-0067: a PCI OHCI, class 0C:03:10): the slots of each one's
 /// register window (BAR0) and DMA region, and the region's size. An Allwinner SoC's OHCI comes in its EHCI's page and
-/// region instead; init fills these slots once KRN grants a PCI OHCI (asked for, not done).
+/// region instead; init fills these slots for a PCI OHCI (100004-KRN-0308).
 pub const OHCI: [(usize, usize); 1] = [(13, 14)];
 pub const OHCI_DMA_BYTES: usize = 96 * 1024;
 

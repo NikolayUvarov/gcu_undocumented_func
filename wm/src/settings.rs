@@ -13,10 +13,13 @@ use alloc::{format, string::String, vec::Vec};
 
 pub const PAGES: [&str; 6] = ["Background", "Keyboard", "Date and time", "Network", "Sound", "Screen"];
 /// The background page's rows.
-pub const ROWS: [&str; 18] = ["Picture", "Image file", "Pattern", "Speed", "Contrast", "Complexity", "Brightness", "Time", "Seconds", "Time size", "Date",
-    "CPU load", "Free memory", "Battery", "Network", "Text size", "Place", "Face"];
+pub const ROWS: [&str; 19] = ["Picture", "Image file", "Pattern", "Speed", "Contrast", "Complexity", "Brightness", "Time", "Seconds", "Time size", "Date",
+    "CPU load", "Free memory", "Battery", "Network", "Text size", "Place", "Face", "Frames"];
 // The rows ← and → step through (the others: the file typed, and boxes ticked).
-const STEPPED: [usize; 10] = [0, 2, 3, 4, 5, 6, 9, 15, 16, 17];
+const STEPPED: [usize; 11] = [0, 2, 3, 4, 5, 6, 9, 15, 16, 17, FRAMES_ROW];
+// The moving pattern's frames (`frame-ms`): auto, then the times between them offered, in ms.
+const FRAMES_ROW: usize = 18;
+const FRAMES: [Option<u32>; 10] = [None, Some(100), Some(250), Some(500), Some(1000), Some(2000), Some(5000), Some(10_000), Some(30_000), Some(60_000)];
 const FILE: usize = 1;
 const PLACES: [Place; 5] = [Place::TopLeft, Place::TopRight, Place::Center, Place::BottomLeft, Place::BottomRight];
 // The speeds offered; the percentages go in fives.
@@ -254,7 +257,7 @@ impl Settings {
         let changed = match row {
             0 => self.rescaled(config, step),
             1 => {
-                let sizes: Vec<Option<u16>> = core::iter::once(None).chain(crate::pointer::SIZES.into_iter().map(Some)).collect();
+                let sizes: Vec<Option<u16>> = core::iter::once(None).chain(crate::pointer::SIZES.into_iter().map(Some)).chain(core::iter::once(Some(crate::pointer::NONE))).collect();
                 let at = sizes.iter().position(|&s| s == config.pointer).unwrap_or(0);
                 Some(Config { pointer: sizes[round(at, sizes.len())], ..config.clone() })
             }
@@ -268,7 +271,7 @@ impl Settings {
 
     /// The screen page's lines as shown: each row's name and value.
     pub fn screen_rows(&self, config: &Config) -> Vec<(&'static str, String)> {
-        let pointer = match config.pointer { None => format!("auto ({}%)", self.scale), Some(s) => format!("{}%", s) };
+        let pointer = match config.pointer { None => format!("auto ({}%)", self.scale), Some(crate::pointer::NONE) => String::from("none"), Some(s) => format!("{}%", s) };
         let colour = crate::pointer::COLOURS.get(config.pointer_colour).map_or("white", |c| c.0);
         Vec::from([(SCREEN_ROWS[0], format!("< {} >", self.scale_text(config.scale))), (SCREEN_ROWS[1], format!("< {} >", pointer)),
                    (SCREEN_ROWS[2], format!("< {} >", colour))])
@@ -373,6 +376,7 @@ impl Settings {
             15 => c.text_size = next(&TEXT_SIZES, c.text_size, step),
             16 => c.place = PLACES[cycle(PLACES.iter().position(|p| *p == c.place).unwrap_or(4), PLACES.len())],
             17 => c.face = FACES[cycle(FACES.iter().position(|f| f.1 == c.face).unwrap_or(0), FACES.len())].1,
+            FRAMES_ROW => c.frame_ms = next(&FRAMES, c.frame_ms, step),
             _ => return None,
         }
         (c != *config).then_some(c)
@@ -622,12 +626,13 @@ impl Settings {
             6 => format!("{}%", config.info),
             9 => format!("{}%", config.time_size),
             15 => format!("{}%", config.text_size),
+            FRAMES_ROW => frames(config),
             _ => String::new(),
         };
         match row {
             FILE if file.is_empty() => String::from("Type the image's file here (BMP, PNG or JPEG), then Enter; F3 or Enter: browse"),
             FILE => format!("{} is the picture already: choose another, or Esc", file),
-            3..=6 | 9 | 15 => format!("{} is at its {} already: {}", ROWS[row], if step < 0 { "lowest" } else { "highest" }, value),
+            3..=6 | 9 | 15 | FRAMES_ROW => format!("{} is at its {} already: {}", ROWS[row], if step < 0 { "lowest" } else { "highest" }, value),
             _ => format!("{} stays as it is", ROWS[row]),
         }
     }
@@ -713,7 +718,8 @@ impl Settings {
                    (ROWS[12], check(config.memory)), (ROWS[13], format!("{}  its charge, and the time left or to full", check(config.battery))),
                    (ROWS[14], format!("{}  every card's frames a second, in and out", check(config.net))),
                    (ROWS[15], format!("< {}% >  the lines under the time", config.text_size)), (ROWS[16], format!("< {} >", place)),
-                   (ROWS[17], String::from(if config.face == Face::Analog { "< analog >  a dial, and gauges of CPU, memory, battery" } else { "< digital >  digits, and a graph of the CPU" }))])
+                   (ROWS[17], String::from(if config.face == Face::Analog { "< analog >  a dial, and gauges of CPU, memory, battery" } else { "< digital >  digits, and a graph of the CPU" })),
+                   (ROWS[FRAMES_ROW], format!("< {} >  fewer frames, less tearing", frames(config)))])
     }
 
     /// Draws the window; returns where the text cursor is (on the image file's row while it is chosen).
@@ -859,6 +865,15 @@ impl Settings {
 }
 
 // The next of `steps` from `now`: up or down (stopping at the ends), or on (0: back to the first after the last).
+// The moving pattern's frames as the Frames row says them: auto with its time at this speed, or the time set.
+fn frames(config: &Config) -> String {
+    let say = |ms: u32| if ms >= 1000 && ms % 1000 == 0 { format!("every {} s", ms / 1000) } else { format!("every {} ms", ms) };
+    match config.frame_ms {
+        None => format!("auto: {}", say(500 / config.speed.clamp(1, 10) as u32)),
+        Some(ms) => say(ms),
+    }
+}
+
 fn next<T: Copy + PartialOrd>(steps: &[T], now: T, step: i32) -> T {
     let (first, last) = (steps[0], steps[steps.len() - 1]);
     match step {

@@ -183,7 +183,9 @@ fn tables(files: Endpoint, root: u32) {
 pub struct Nodes {
     /// The console, when it is a PL011 the shell's serial console drives.
     pub console: Option<usize>,
-    pub rtc: Option<usize>,
+    /// The RTC, with its first compatible string and whether every node sharing its page is one `rtc` may be lent with
+    /// it (100004-KRN-0312).
+    pub rtc: Option<(usize, &'static str, bool)>,
     pub pl061: Option<usize>,
     pub bcm2711: Option<usize>,
     pub tpm: Option<usize>,
@@ -201,7 +203,31 @@ pub struct Nodes {
     pub syscon: Option<usize>,
     /// The boards' EHCI nodes, in table order, and whether every node sharing each one's page is the same USB block's,
     /// so it may be lent whole (100004-KRN-0302, 0303).
-    pub ehci: [Option<(usize, bool)>; 2],
+    pub ehci: [Option<(usize, bool)>; mind::usb::EHCI.len()],
+    /// The H5's codec, its analog part and the DMA engine, for audio_gw (100004-KRN-0316, for DRV's 100004-DRV-0123).
+    pub codec: Option<(usize, u64)>,
+    pub codec_analog: Option<usize>,
+    pub dma: Option<usize>,
+    /// The first CIR receiver, the R_PRCM and the R_PIO, for sunxi_ir (100004-KRN-0317, for DRV's 100004-DRV-0124).
+    pub ir: Option<(usize, &'static str)>,
+    pub r_ccu: Option<usize>,
+    pub r_pins: Option<usize>,
+    /// The H5's DE2 mixer 0 and TCON TV, for sunxi_display's flip (100004-KRN-0319, for DRV's 100004-DRV-0125).
+    pub de2_mixer: Option<usize>,
+    pub tcon_tv: Option<usize>,
+    /// The H616's display blocks in mind::nodes::H616_DISPLAY's order, nodes the kernel adds for the Zero 3
+    /// (100004-KRN-0320, for DRV's 100004-DRV-0122).
+    pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
+}
+
+// The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
+struct Each<'a>(&'a [Option<(usize, bool)>]);
+impl core::fmt::Display for Each<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let mut any = false;
+        for (node, _) in self.0.iter().flatten() { write!(f, " {}", node)?; any = true; }
+        if any { Ok(()) } else { f.write_str(" -1") }
+    }
 }
 
 // The Allwinner EHCIs usb_host drives, by the first compatible string, the SoC's own (100004-KRN-0302).
@@ -222,7 +248,9 @@ pub fn platform_nodes() -> Nodes {
         let first = |at: &mut Option<usize>| { if at.is_none() { *at = Some(index); } };
         match node.compatible() {
             b"arm,pl011" | b"arm,sbsa-uart" if node.flags & NODE_CONSOLE != 0 => first(&mut found.console),
-            b"arm,pl031" => first(&mut found.rtc),
+            name if found.rtc.is_none() && mind::nodes::RTCS.iter().any(|r| r.as_bytes() == name) => {
+                found.rtc = mind::nodes::RTCS.iter().find(|r| r.as_bytes() == name).map(|&r| (index, r, false));
+            }
             b"arm,pl061" => first(&mut found.pl061),
             b"brcm,bcm2711-gpio" => first(&mut found.bcm2711),
             b"mind,tpm2" => first(&mut found.tpm),
@@ -231,7 +259,18 @@ pub fn platform_nodes() -> Nodes {
             }
             SDIO_WIFI => first(&mut found.sdio),
             b"allwinner,sun50i-h616-emac0" => first(&mut found.emac),
-            crate::emac_setup::H616_CCU => first(&mut found.ccu),
+            crate::emac_setup::H616_CCU | mind::nodes::H5_CCU => first(&mut found.ccu),
+            crate::sunxi_codec_setup::CODEC if found.codec.is_none() => found.codec = Some((index, node.regs[0][0])),
+            crate::sunxi_codec_setup::ANALOG_NODE => first(&mut found.codec_analog),
+            crate::sunxi_codec_setup::DMA => first(&mut found.dma),
+            crate::cir::H5_R_CCU => first(&mut found.r_ccu),
+            crate::cir::H5_R_PINS => first(&mut found.r_pins),
+            name if found.ir.is_none() && crate::cir::CIR.iter().any(|c| c.as_bytes() == name) => found.ir = crate::cir::CIR.iter().find(|c| c.as_bytes() == name).map(|&c| (index, c)),
+            mind::nodes::H5_DE2_MIXER0 => first(&mut found.de2_mixer),
+            name if mind::nodes::H616_DISPLAY.iter().any(|&(c, _, _)| c == name) => {
+                if let Some(k) = mind::nodes::H616_DISPLAY.iter().position(|&(c, _, _)| c == name) { first(&mut found.h616_display[k]); }
+            }
+            mind::nodes::H3_TCON_TV => first(&mut found.tcon_tv),
             crate::emac_setup::H616_PINS => first(&mut found.pins),
             crate::emac_setup::H616_SYSCON => first(&mut found.syscon),
             name if node.flags & NODE_CONSOLE != 0 => { let _ = core::fmt::Write::write_str(&mut other_console, core::str::from_utf8(name).unwrap_or("?")); }
@@ -246,10 +285,18 @@ pub fn platform_nodes() -> Nodes {
         *whole = records().is_some_and(|all| all.enumerate().filter(|(i, n)| i != index && n.regs[..n.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < page + 0x1000 && base + size > page))
             .all(|(_, n)| mind::nodes::usb_block(n.compatible())));
     }
+    // Whether the RTC's page holds no other registers but an R_INTC's: then it is asked for whole (the H5's).
+    if let Some((index, _, whole)) = found.rtc.as_mut() {
+        let page = records().and_then(|mut all| all.nth(*index)).map(|n| n.regs[0][0] & !0xFFF);
+        *whole = page.is_some_and(|page| records().is_some_and(|all| all.enumerate().filter(|(i, n)| i != index && n.regs[..n.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < page + 0x1000 && base + size > page))
+            .all(|(_, n)| mind::nodes::rtc_sharer(n.compatible()))));
+    }
     done(table);
     let at = |n: Option<usize>| n.map_or(-1, |i| i as i64);
-    mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI {} {}, SDIO {}, EMAC {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
-        at(found.console), at(found.rtc), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), at(found.ehci[0].map(|e| e.0)), at(found.ehci[1].map(|e| e.0)), at(found.sdio), at(found.emac));
+    // Each EHCI found, up to usb_host's four (100004-KRN-0314); -1 when there is none.
+    let ehci = Each(&found.ehci);
+    mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI{}, SDIO {}, EMAC {}, CCU {}, CODEC {}, IR {}, DE2 {}, H616 DISPLAY {} OF {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
+        at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), ehci, at(found.sdio), at(found.emac), at(found.ccu), at(found.codec.map(|(node, _)| node)), at(found.ir.map(|(node, _)| node)), at(found.de2_mixer), found.h616_display.iter().flatten().count(), found.h616_display.len());
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
 }

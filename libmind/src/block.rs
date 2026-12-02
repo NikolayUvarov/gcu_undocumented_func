@@ -78,6 +78,8 @@ pub fn serve(kind: usize, mut driver: Option<&mut dyn Driver>) -> ! {
                 }
                 block::reply_window(call, set)
             }
+            // What a flush is on the drive (2.2, for 307-STO-0055); a command sent without a drive.
+            Ok((block::Request::Flushing, call)) => block::reply_flushing(call, driver.as_deref().map_or(block::Flushing::Cache, |d| d.flushing())),
             Ok((block::Request::Model, call)) => {
                 // Printable ASCII by now, so a str; nothing without a drive (2.1, 352-KRN-0294).
                 let (bytes, len) = protocol::shown_model(driver.as_deref().map_or(&[][..], |d| d.model()));
@@ -167,6 +169,8 @@ impl Device {
         if result.is_err() { let _ = ipc::drop_cap(sealed); } // still ours if the message was not delivered
         result
     }
+    /// What a flush is on the drive (block.wit 2.2): a command sent, none needed, or refused by the drive.
+    pub fn flushing(&self) -> Result<block::Flushing> { block::flushing(self.endpoint) }
     /// Asks the drive to write its cache to the medium.
     pub fn flush(&mut self) -> Result<()> {
         if self.returned { return Err(Error::NotFound); }

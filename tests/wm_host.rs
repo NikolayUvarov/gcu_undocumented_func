@@ -958,6 +958,28 @@ fn the_speed_sets_how_often_and_how_far_the_pattern_moves() {
     assert_eq!(Backdrop::new(fast, (64, 32), read_nothing).0.interval(), 166);
 }
 
+#[test]
+fn frame_ms_sets_the_time_between_the_patterns_frames_and_not_its_pace() {
+    // MOB's ask for the H5, whose one buffer is scanned out while it is written: fewer frames of a moving background.
+    let read_nothing = &mut |_: &str| None;
+    let (c, problems) = Config::parse("frame-ms = 5000\n");
+    assert!(problems.is_empty() && c.frame_ms == Some(5000), "{:?}", problems);
+    assert_eq!(Config::parse(&c.format()).0, c, "written and read back");
+    assert!(Config::default().format().contains("frame-ms = auto\n"));
+    assert_eq!(Config::parse("frame-ms = auto").0.frame_ms, None);
+    for wrong in ["frame-ms = 10", "frame-ms = 60001", "frame-ms = fast"] {
+        assert!(Config::parse(wrong).1.iter().any(|p| p.contains("frame-ms is auto or 50 to 60000")), "{wrong}");
+    }
+    // The time between frames is the one set, whatever the speed; the pattern moves as far in a second as before.
+    let mut set = c.clone();
+    set.speed = 20;
+    let (mut b, _) = Backdrop::new(set, (64, 32), read_nothing);
+    assert_eq!(b.interval(), 5000);
+    b.advance(1000);
+    assert_eq!(b.phase, 320, "speed 20's pace kept");
+    assert_eq!(Backdrop::new(Config::default(), (64, 32), read_nothing).0.interval(), 500, "auto: 500 / speed");
+}
+
 // A BMP of `w` × `h` 24-bit pixels, rows from the bottom (`down` false) or from the top.
 fn bmp(w: usize, h: usize, down: bool, pixel: impl Fn(usize, usize) -> u32) -> Vec<u8> {
     let stride = (w * 3 + 3) & !3;
@@ -1730,6 +1752,19 @@ fn every_page_and_row_of_settings_reacts() {
     assert_eq!(s.message.as_deref(), Some("Speed is at its lowest already: 1"));
     assert!(matches!(s.key(key(KEY_RIGHT), &config), Outcome::Changed(_)));
     assert!(s.message.is_none());
+    // The Frames row (frame-ms): auto first, ← stops there, → steps to 100 ms and on to a minute.
+    let mut s = Settings::new(&config, (160, 50));
+    s.key(key(KEY_ENTER), &config);
+    for _ in 0..ROWS.len() - 1 { s.key(key(KEY_DOWN), &config); }
+    assert_eq!(ROWS[s.row], "Frames");
+    assert!(screen(&s).contains("Frames      < auto: every 500 ms >  fewer frames, less tearing"), "{}", screen(&s));
+    assert_eq!(s.key(key(KEY_LEFT), &config), Outcome::Stay);
+    assert_eq!(s.message.as_deref(), Some("Frames is at its lowest already: auto: every 500 ms"));
+    match s.key(key(KEY_RIGHT), &config) { Outcome::Changed(c) => assert_eq!(c.frame_ms, Some(100)), other => panic!("{:?}", other) }
+    let mut minute = config.clone();
+    minute.frame_ms = Some(60_000);
+    assert_eq!(s.key(key(KEY_RIGHT), &minute), Outcome::Stay, "a minute is the most");
+    assert_eq!(s.message.as_deref(), Some("Frames is at its highest already: every 60 s"));
     // The zone row (000-APP-0099): ← → set it at once through the shell, 30 minutes a step, around its ends.
     for shell in [false, true] {
         let mut s = Settings::new(&config, (160, 50));
@@ -1944,6 +1979,12 @@ fn the_pointer_has_a_size_and_a_colour() {
     assert!(text.contains("pointer = auto\npointer-colour = white\n"), "{}", text);
     let (_, problems) = background::Config::parse("pointer = 175; pointer-colour = blue");
     assert!(problems.iter().any(|p| p.contains("pointer is auto, 100, 150")) && problems.iter().any(|p| p.contains("pointer-colour is white, black")), "{:?}", problems);
+    // `pointer = none` (215-PRT-0018): kept and written back, and nothing to draw.
+    let (c, problems) = background::Config::parse("pointer = none\n");
+    assert!(problems.is_empty() && c.pointer == Some(pointer::NONE), "{:?}", problems);
+    assert!(c.format().contains("pointer = none\n"));
+    assert_eq!(background::Config::parse(&c.format()).0, c);
+    assert_eq!(pointer::size(pointer::percent(c.pointer, 200)), (0, 0));
     // Settings' screen page: ↓ to the pointer's rows; ← → step them, each going round; a click chooses and steps.
     let config = background::Config::default();
     let mut s = Settings::new(&config, (160, 50));
@@ -1956,7 +1997,8 @@ fn the_pointer_has_a_size_and_a_colour() {
     for _ in 0..10 {
         match s.key(key(KEY_RIGHT), &now) { Outcome::Changed(c) => { sizes.push(c.pointer); now = c; } other => panic!("{:?}", other) }
     }
-    assert_eq!(sizes, [Some(100), Some(150), Some(200), Some(250), Some(300), Some(400), Some(500), Some(600), Some(800), None]);
+    assert_eq!(sizes, [Some(100), Some(150), Some(200), Some(250), Some(300), Some(400), Some(500), Some(600), Some(800), Some(pointer::NONE)], "none after the largest");
+    assert_eq!(s.screen_rows(&now)[1].1, "< none >");
     match s.key(key(KEY_LEFT), &now) { Outcome::Changed(c) => assert_eq!(c.pointer, Some(800)), other => panic!("{:?}", other) }
     s.key(key(KEY_DOWN), &now);
     let mut colours = Vec::new();
@@ -1966,7 +2008,7 @@ fn the_pointer_has_a_size_and_a_colour() {
     assert_eq!(colours, ["black", "yellow", "orange", "red", "green", "cyan", "magenta", "white"]);
     assert_eq!(now.scale, None, "the scale stays");
     let inner = s.area().inner();
-    match s.click(inner.x + 20, inner.y + 2, &now) { Outcome::Changed(c) => assert_eq!(c.pointer, Some(100)), other => panic!("{:?}", other) }
+    match s.click(inner.x + 20, inner.y + 2, &now) { Outcome::Changed(c) => assert_eq!(c.pointer, None, "from none round to auto"), other => panic!("{:?}", other) }
     assert_eq!(s.screen_row, 1);
     // The status names the row.
     let mut wm = Wm::new(160, 50);
@@ -2388,10 +2430,11 @@ fn the_hubs_mark_left_of_the_battery() {
     assert_eq!(right, " fm  HUB 2  ▮ 87% ", "the title, the mark, the battery");
     assert!(wm.top_bar().0.iter().all(|&(at, width, _)| at + width <= 142), "the items leave them room");
     assert!(wm.status().ends_with("BATTERY=▮ 87% HUB=2"), "{}", wm.status());
-    // A click on it says what waits on the status line; on the battery it still shows the minutes.
-    wm.pointer(148, 0, 1, 0);
+    // A click on it asks for MIND Hub's window, which the shell starts in its window (100003-APP-0163); on the battery
+    // it still shows the minutes.
+    assert_eq!(wm.pointer(148, 0, 1, 0), Action::HubWindow);
     wm.pointer(148, 0, 0, 0);
-    assert_eq!(wm.notice.as_deref(), Some("MIND Hub: 2 requests wait for you (#1 #4): improve list in the shell"));
+    assert_eq!(waiting::said(&wm.hub), "MIND Hub: 2 requests wait for you (#1 #4): improve window in the shell's window");
     assert_eq!(wm.chip().as_deref(), Some(" ▮ 87% "), "the battery's item unchanged");
     wm.pointer(157, 0, 1, 0);
     assert_eq!(wm.chip().as_deref(), Some(" ▮ 2:41 "));
@@ -2619,4 +2662,30 @@ fn the_desk_over_three_screens() {
     desk.place(1, Rect::new(700, 10, 60, 20));
     desk.arrange(layout((430, 90), &[Beside { size: (170, 48), side: Side::Left, of: 0 }]));
     assert_eq!(desk.screen_of(desk.get(1).unwrap().rect), 0, "the right screen gone");
+}
+
+#[test]
+fn a_move_of_the_pointer_alone() {
+    // 215-PRT-0018: a move that changes nothing drawn but the pointer is drawn alone; over the top bar, whose items light
+    // under it, in a menu, or while a window is dragged, the rest is drawn too.
+    let mut wm = Wm::new(160, 50);
+    assert!(!wm.moved_alone(None), "the first move");
+    wm.pointer(40, 20, 0, 0);
+    let was = wm.pointer;
+    wm.pointer(50, 25, 0, 0);
+    assert!(wm.moved_alone(was));
+    wm.pointer(50, 0, 0, 0);
+    assert!(!wm.moved_alone(Some((50, 25))), "onto the top bar");
+    assert!(!wm.moved_alone(Some((50, 0))), "off it");
+    wm.pointer(50, 25, 0, 0);
+    wm.key(alt_char('p'));
+    assert!(matches!(wm.mode, Mode::Menu(_)));
+    wm.pointer(52, 26, 0, 0);
+    assert!(!wm.moved_alone(Some((50, 25))), "in the menu");
+    wm.key(key(KEY_ESC));
+    wm.desk.add(text(1, "one"));
+    let r = wm.desk.get(1).unwrap().rect;
+    wm.pointer(r.x + 3, r.y, 1, 0);
+    wm.pointer(r.x + 8, r.y + 2, 1, 0);
+    assert!(!wm.moved_alone(Some((r.x + 3, r.y))), "dragging a window");
 }

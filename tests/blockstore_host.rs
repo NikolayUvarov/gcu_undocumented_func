@@ -25,6 +25,8 @@ mod journal;
 mod store;
 #[path = "../blockstore/src/copies.rs"]
 mod copies;
+#[path = "../blockstore/src/ahead.rs"]
+mod ahead;
 #[path = "../libmind/src/blockstore.rs"]
 mod rights;
 
@@ -154,9 +156,9 @@ fn plant_under(medium: &mut Memory, lba: u64, record: &[u8], domain: u16, volume
 /// keeper keeps it, so that it knows a free marker; `stop_after` stops it, as a cut does, after that many writes and
 /// flushes (`ops`): every later one fails and changes nothing. `fail_flush` refuses every flush (309-STO-0040).
 #[derive(Clone)]
-struct Memory { data: Vec<u8>, writes: Vec<u32>, writable: bool, fail_write: bool, flushes: usize, reads: usize, fail_read_at: Option<usize>, written: usize, fail_write_at: Option<usize>, kept: Option<[u8; 32]>, ops: usize, stop_after: Option<usize>, fail_flush: bool }
+struct Memory { data: Vec<u8>, writes: Vec<u32>, writable: bool, fail_write: bool, flushes: usize, reads: usize, fail_read_at: Option<usize>, written: usize, fail_write_at: Option<usize>, kept: Option<[u8; 32]>, ops: usize, stop_after: Option<usize>, fail_flush: bool, refuse_flush: bool }
 impl Memory {
-    fn new(sectors: usize) -> Self { Self { data: vec![0; sectors * SECTOR], writes: vec![0; sectors], writable: true, fail_write: false, flushes: 0, reads: 0, fail_read_at: None, written: 0, fail_write_at: None, kept: None, ops: 0, stop_after: None, fail_flush: false } }
+    fn new(sectors: usize) -> Self { Self { data: vec![0; sectors * SECTOR], writes: vec![0; sectors], writable: true, fail_write: false, flushes: 0, reads: 0, fail_read_at: None, written: 0, fail_write_at: None, kept: None, ops: 0, stop_after: None, fail_flush: false, refuse_flush: false } }
     fn flip(&mut self, sector: u64, byte: usize) { self.data[sector as usize * SECTOR + byte] ^= 0x10; }
     // The volume key: in the superblock, or the one the test gave for a key kept off the medium.
     fn volume(&self) -> [u8; 32] { self.kept.unwrap_or_else(|| self.data[48..80].try_into().unwrap()) }
@@ -191,6 +193,8 @@ impl Device for &mut Memory {
         true
     }
     fn flush(&mut self) -> bool { if self.stopped() || self.fail_flush { return false; } self.flushes += 1; true }
+    // A drive that refuses every flush (307-STO-0055): its flushes fail, and it says so when asked.
+    fn refuses_flush(&mut self) -> bool { self.fail_flush && self.refuse_flush }
 }
 
 struct Room { index: Vec<Entry>, heads: Vec<Head>, pins: Vec<Pin>, holes: Vec<Extent>, buffer: Box<[u8; BUFFER]>, scratch: Box<[u8; dag::CHUNK]>, now: u64 }
@@ -805,7 +809,7 @@ fn a_change_of_term_cut_after_any_write_leaves_the_old_term_or_the_new_one() {
         assert!((1..=2).contains(&on.len()), "{n}: {on:?}");
         let latest = on.iter().max_by_key(|t| t.2).unwrap();
         let mut room = Room::new(64).at(LEASE_NS + 1);
-        let mut store = mount(&mut cut, &mut room).unwrap();
+        let store = mount(&mut cut, &mut room).unwrap();
         let term = store.domain_term(id, OWNER).map(|t| (t.until, t.mode as u16));
         assert_eq!(term, Ok((latest.3, latest.1)), "{n}: {on:?}");
         assert!(term == Ok((TERM, Report as u16)) || term == Ok((TERM + 100, Forget as u16)), "{n}: {term:?}");
@@ -936,6 +940,38 @@ fn a_name_changes_only_from_the_version_expected() {
     // Another name is independent; the same root may be named twice.
     assert_eq!(store.publish(b"docs/a.txt", 0, &b, OWNER), Ok(1));
     assert_eq!(store.stats().names, 2);
+}
+
+#[test]
+fn a_drive_that_refuses_every_flush_takes_the_store_and_one_whose_flush_failed_does_not() {
+    // 307-STO-0055: every flush fails on both media; one says its drive refuses every flush.
+    let (mut refusing, mut failing) = (Memory::new(4096), Memory::new(4096));
+    for (m, refuses) in [(&mut refusing, true), (&mut failing, false)] { m.fail_flush = true; m.refuse_flush = refuses; }
+    // A blank medium is formatted, a block put and a name published on the drive that refuses: no error, no flush.
+    let mut room = Room::new(128);
+    let mut store = mount(&mut refusing, &mut room).unwrap();
+    let cid = object_of(&mut store, &noise(1, 9000));
+    assert_eq!(store.publish(b"a", 0, &cid, OWNER), Ok(1));
+    assert_eq!(store.publish(b"a", 1, &cid, OWNER), Ok(2));
+    drop(store);
+    assert_eq!(refusing.flushes, 0);
+    // Found again at the next mount: the writes reached the medium here, as nothing was cut.
+    let mut room = Room::new(128);
+    let mut again = mount(&mut refusing, &mut room).unwrap();
+    assert_eq!(again.resolve(b"a"), Ok((2, cid)));
+    assert_eq!(read_object(&mut again, &cid), noise(1, 9000));
+    drop(again);
+    // A flush that failed on a drive that does not refuse it: the format fails, and on a medium formatted before, the
+    // publish fails with the device's error, as before.
+    let mut room = Room::new(128);
+    assert_eq!(mount(&mut failing, &mut room).err(), Some(Error::Device));
+    failing.fail_flush = false;
+    let mut room = Room::new(128);
+    let mut store = mount(&mut failing, &mut room).unwrap();
+    let cid = object_of(&mut store, &noise(2, 9000));
+    store.device().fail_flush = true;
+    assert_eq!(store.publish(b"b", 0, &cid, OWNER), Err(Error::Device));
+    assert_eq!(store.resolve(b"b"), Err(Error::NotFound));
 }
 
 #[test]
@@ -4335,4 +4371,134 @@ fn random_changes_copies_damage_and_remounts_match_a_model_of_both_media() {
     }
     assert!(copied > 15 && refused > 20 && caught > 4 && repaired > 50 && at_mount > 3, "{copied} {refused} {caught} {repaired} {at_mount}");
     assert!(lost >= 2 && rebuilt >= 4 && checked >= 2 && conflicts >= 10, "{lost} {rebuilt} {checked} {conflicts}");
+}
+
+/// The medium as the service reads it (blockstore/src/main.rs, `Medium`): up to 128 sectors held, each read planned by
+/// `ahead::plan`, its calls to the driver counted (310-STO-0056).
+struct Ahead<'m> { medium: &'m mut Memory, held: Vec<u8>, at: u64, count: usize, calls: usize, fetched: usize }
+impl<'m> Ahead<'m> {
+    const MOST: usize = 128;
+    const ROOM: usize = Self::MOST + store::RECORD_SECTORS;
+    fn new(medium: &'m mut Memory) -> Self { Ahead { medium, held: vec![0; Self::ROOM * SECTOR], at: 0, count: 0, calls: 0, fetched: 0 } }
+    fn fetch(&mut self, lba: u64, take: usize, after: usize) {
+        (self.calls, self.fetched) = (self.calls + 1, self.fetched + take);
+        let at = lba as usize * SECTOR;
+        self.held[after * SECTOR..(after + take) * SECTOR].copy_from_slice(&self.medium.data[at..at + take * SECTOR]);
+        (self.at, self.count) = (lba, take);
+    }
+}
+impl Device for Ahead<'_> {
+    fn sectors(&self) -> u64 { self.medium.writes.len() as u64 }
+    fn writable(&self) -> bool { self.medium.writable }
+    fn read(&mut self, lba: u64, out: &mut [u8]) -> bool {
+        let n = out.len() / SECTOR;
+        match ahead::plan(lba, n, self.at, self.count, self.sectors(), Self::MOST, Self::ROOM) {
+            ahead::Plan::Held => {}
+            ahead::Plan::Onward { kept, from, take } => {
+                let start = (lba - self.at) as usize * SECTOR;
+                self.held.copy_within(start..start + kept * SECTOR, 0);
+                self.fetch(from, take, kept);
+                (self.at, self.count) = (lba, kept + take);
+            }
+            ahead::Plan::Fresh { take } => self.fetch(lba, take, 0),
+            ahead::Plan::Direct => {
+                (self.calls, self.fetched, self.count) = (self.calls + 1, self.fetched + n, 0);
+                let at = lba as usize * SECTOR;
+                out.copy_from_slice(&self.medium.data[at..at + out.len()]);
+                return true;
+            }
+        }
+        let start = (lba - self.at) as usize * SECTOR;
+        out.copy_from_slice(&self.held[start..start + out.len()]);
+        true
+    }
+    fn write(&mut self, lba: u64, data: &[u8]) -> bool {
+        if lba < self.at + self.count as u64 && lba + (data.len() / SECTOR) as u64 > self.at { self.count = 0; }
+        Device::write(&mut &mut *self.medium, lba, data)
+    }
+    fn flush(&mut self) -> bool { Device::flush(&mut &mut *self.medium) }
+    fn forget(&mut self) { self.count = 0; }
+}
+
+#[test]
+fn a_read_is_answered_from_what_is_held_or_reads_on_from_where_it_ends() {
+    use ahead::{plan, Plan};
+    let plan = |lba, count, at, held, sectors| plan(lba, count, at, held, sectors, 128, 161);
+    // 128 sectors held from 100, on a medium of 1000.
+    assert_eq!(plan(100, 33, 100, 128, 1000), Plan::Held);
+    assert_eq!(plan(195, 33, 100, 128, 1000), Plan::Held, "the last 33 held");
+    assert_eq!(plan(199, 33, 100, 128, 1000), Plan::Onward { kept: 29, from: 228, take: 128 });
+    assert_eq!(plan(228, 33, 100, 128, 1000), Plan::Fresh { take: 128 }, "where they end: a read ahead from there");
+    // Out of sequence a read takes only what it asks; with none held (a pass starting) it reads ahead.
+    assert_eq!(plan(99, 33, 100, 128, 1000), Plan::Fresh { take: 33 }, "before them");
+    assert_eq!(plan(500, 1, 100, 128, 1000), Plan::Fresh { take: 1 }, "past them");
+    assert_eq!(plan(500, 1, 100, 0, 1000), Plan::Fresh { take: 128 }, "nothing held");
+    // What is kept and what is read fit the buffer: 40 kept leave room for 121.
+    assert_eq!(plan(188, 41, 100, 128, 1000), Plan::Onward { kept: 40, from: 228, take: 121 });
+    assert_eq!(ahead::plan(188, 41, 100, 128, 1000, 128, 41), Plan::Onward { kept: 40, from: 228, take: 1 }, "room for one past those kept");
+    // Near the medium's end a read ahead holds what is left; a read past the end is read as asked.
+    assert_eq!(plan(950, 33, 900, 64, 1000), Plan::Onward { kept: 14, from: 964, take: 36 });
+    assert_eq!(plan(980, 33, 0, 0, 1000), Plan::Direct);
+    assert_eq!(plan(990, 33, 900, 100, 1000), Plan::Direct, "held to the end, and still short");
+}
+
+#[test]
+fn a_pass_calls_the_driver_once_per_128_sectors() {
+    // 310-STO-0056: a mount used to read again the sectors a window ran past, one call per 99 sectors.
+    let sectors = 16384usize;
+    let per_pass = (sectors - 1).div_ceil(128);
+    let mut medium = Memory::new(sectors);
+    {
+        let mut room = Room::new(4096);
+        let mut store = Store::mount(Ahead::new(&mut medium), &SEALER, None, &mut room.index, &mut room.heads, &mut room.pins, &mut room.holes, &mut room.buffer, &mut room.scratch, 0).unwrap();
+        // The blank check reads from sector 0, the format writes the superblock, and the pass reads from sector 1.
+        assert_eq!(store.device().calls, sectors.div_ceil(128) + per_pass, "a blank medium formatted");
+    }
+    let mut room = Room::new(4096);
+    let mut store = mount(&mut medium, &mut room).unwrap();
+    let cids: Vec<Cid> = (0..300usize).map(|k| store.put(Codec::Raw, &block(k, 1 + k * 97 % BLOCK_MAX)).unwrap()).collect();
+    drop(store);
+    // Mounted again with records across the medium: the superblock's read, then each sector once.
+    let mut room = Room::new(4096);
+    let mut store = Store::mount(Ahead::new(&mut medium), &SEALER, None, &mut room.index, &mut room.heads, &mut room.pins, &mut room.holes, &mut room.buffer, &mut room.scratch, 0).unwrap();
+    assert_eq!(store.device().calls, 1 + per_pass, "a store holding 300 blocks mounted");
+    assert_eq!(store.device().fetched, 128 + sectors - 1);
+    assert_eq!(store.stats().blocks, 300);
+    for cid in &cids { assert!(store.has(cid)); }
+    drop(store);
+    // A published tree of 20 files: the mount sizes it from its directory and the files' roots, each read alone.
+    let mut room = Room::new(4096);
+    let mut store = mount(&mut medium, &mut room).unwrap();
+    let files: Vec<Cid> = (0..20).map(|k| object(&mut store, 400 + k, 40_000)).collect();
+    let names: Vec<String> = (0..20).map(|k| format!("f{k:02}")).collect();
+    let entries: Vec<tree::Entry> = files.iter().zip(&names).map(|(cid, name)| entry(name, tree::Kind::File, 40_000, *cid)).collect();
+    let dir = directory(&mut store, &entries);
+    assert_eq!(store.publish(b"tree", 0, &dir, OWNER), Ok(1));
+    drop(store);
+    let mut room = Room::new(4096);
+    let mut store = Store::mount(Ahead::new(&mut medium), &SEALER, None, &mut room.index, &mut room.heads, &mut room.pins, &mut room.holes, &mut room.buffer, &mut room.scratch, 0).unwrap();
+    let (calls, fetched) = (store.device().calls, store.device().fetched);
+    assert_eq!(store.usage(OWNER).retained, 20 * 40_000, "the tree sized at the mount");
+    // The directory is read again for each entry (tree.rs's `tour`), and each file's root once: 41 reads.
+    assert_eq!(calls, 1 + per_pass + 41, "{calls} calls");
+    // Read ahead, they would have taken 41 times 128 sectors more than the pass; alone each takes its record's: the
+    // directory's 21 times, and each root, of three links, within a sector's bytes. One, the directory read right after
+    // the last file's root, which it follows on the medium, reads on in sequence.
+    let most = 21 * record_sectors(node(&entries).len()) + 20 * record_sectors(SECTOR) + 128;
+    assert!(fetched - (128 + sectors - 1) <= most, "{fetched} sectors, at most {most} past the pass");
+}
+
+#[test]
+fn a_sector_with_one_byte_set_anywhere_is_not_blank() {
+    for len in [0, 1, 7, 8, 9, 15, 16, SECTOR, 3 * SECTOR + 5] {
+        let mut bytes = vec![0u8; len];
+        assert!(store::zeros(&bytes), "{len} zeros");
+        for at in 0..len {
+            for bit in [0x01, 0x80] {
+                bytes[at] = bit;
+                assert!(!store::zeros(&bytes), "{len} bytes, {bit:#x} at {at}");
+                bytes[at] = 0;
+            }
+        }
+    }
 }

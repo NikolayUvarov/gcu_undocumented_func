@@ -143,6 +143,9 @@ const WINDOW: usize = CONSOLES;
 const WINDOWS: usize = 32;
 const SESSIONS: usize = CONSOLES + WINDOWS;
 fn is_window(session: usize) -> bool { session >= WINDOW }
+
+// What MIND Hub's window runs (shell.wit 1.13, 100003-APP-0163).
+const HUB_WINDOW: &str = "improve window";
 // A window's number in its title and lines: none for the first, ` 2` for the second.
 fn window_number(window: usize) -> String { if window == 0 { String::new() } else { alloc::format!(" {}", window + 1) } }
 const OWNERS: usize = 32;
@@ -519,8 +522,30 @@ impl Shell {
                     // while the user types it.
                     secretctl::ask(self, call, message.sender, message.badge, slot, prompt.as_str());
                 }
+                commands::Request::HubWindow => {
+                    // MIND Hub's window (shell.wit 1.13, 100003-APP-0163): for the window manager the shell started, whose
+                    // mark a click asks it. A program wm starts has no network of wm's, so improve runs here.
+                    let result = if self.managers.contains(&message.sender) { self.hub_window() } else { Err(commands::Error::Refused) };
+                    self.note(format_args!("THE WINDOW MANAGER ASKED FOR MIND HUB'S WINDOW: {}", match result { Ok(()) => "STARTED IN THE SHELL'S WINDOW", Err(commands::Error::Busy) => "THE SHELL'S WINDOW IS BUSY", Err(_) => "NOT STARTED" }));
+                    let _ = commands::reply_hub_window(call, result);
+                }
             }
         }
+    }
+
+    // `improve window` in the shell's window, opened if need be, as typed there: shown after its prompt, run in its
+    // session, which lends what improve asks for. Busy while a program runs in the front of that window.
+    fn hub_window(&mut self) -> Result<(), commands::Error> {
+        let (session, _) = self.open_window(false)?;
+        let back = self.active;
+        if !self.activate(session) { return Err(commands::Error::Unavailable); }
+        let busy = self.focused.is_some() || self.console.is_some();
+        if !busy {
+            let _ = writeln!(self.term, "{}", HUB_WINDOW);
+            self.command(HUB_WINDOW.as_bytes());
+        }
+        self.activate(back);
+        if busy { Err(commands::Error::Busy) } else { Ok(()) }
     }
 
     // The one `wm` running when this shell starts, which a shell before this one started: it gets the screen again. Its
@@ -954,6 +979,9 @@ impl Shell {
             .then(|| storescope::named(args)).flatten();
         let firmware_granted = granted("firmware") && !help;
         let recover_granted = granted("recover") && !help;
+        // The updater's reading client (100003-KRN-0291): status, metadata and kept alone, nothing it changes, so nothing is
+        // asked; a script names it as `update-read`.
+        let update_read = requests & mind::process::REQUEST_UPDATE_READ != 0 && mind::dev::cap_info(SLOT_UPDATE_READ).0 != 0 && granted("update-read");
         // The clipboard's client (000-APP-0032), lent below: as decided before any question takes `self`.
         let clip_wanted = requests & mind::process::REQUEST_CLIPBOARD != 0 && granted("clipboard");
         // The camera for a program that asks for it: starting it is the user's request, so nothing more is asked (the
@@ -983,7 +1011,7 @@ impl Shell {
                       (needs.lifecycle, SLOT_LIFECYCLE, SLOT_INIT), (window, SLOT_WINDOW, SLOT_WINDOWS), (window_manager, SLOT_WINDOW, SLOT_WINDOW_MANAGER),
                       (display, SLOT_DISPLAY, SLOT_DISPLAY), (gpio, SLOT_GPIO, SLOT_GPIO), (camera, SLOT_CAMERA, SLOT_CAMERA), (blockstore && domain.is_none(), SLOT_BLOCKSTORE, SLOT_BLOCKSTORE),
                       (blockstore_read && domain.is_none(), SLOT_BLOCKSTORE, SLOT_BLOCKSTORE_READ), (firmware, SLOT_FIRMWARE, SLOT_FIRMWARE), (parse, SLOT_PARSE, SLOT_PARSE),
-                      (wifi, SLOT_WIFI, SLOT_WIFI), (recover, SLOT_RECOVER, SLOT_RECOVER)];
+                      (wifi, SLOT_WIFI, SLOT_WIFI), (recover, SLOT_RECOVER, SLOT_RECOVER), (update_read, SLOT_UPDATE_READ, SLOT_UPDATE_READ)];
         let lent = wanted.iter().filter(|w| w.0).map(|&(_, slot, cap)| (slot, cap)).chain(extra.iter().copied())
             .try_for_each(|(slot, cap)| match lend(slot, cap) { Ok(Ok(())) => Ok(()), Err(error) | Ok(Err(error)) => Err(error) });
         if scoped { let _ = mind::ipc::drop_cap(SCOPE_RECEIVE); } // the loader holds its copy now
