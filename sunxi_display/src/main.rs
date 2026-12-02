@@ -11,9 +11,11 @@
 // Arguments: the node's compatible string, `clock=` (the pixel clock in kHz init's CCU writes made), `screen=WxH` (the
 // region is a screen of that size: the mode must match it) and `pattern` (colour bars drawn into the region first).
 // On the H5 (100004-DRV-0125, the mixer node's compatible string) it changes no mode: it takes U-Boot's scan-out as it is
-// and flips the layer between the GOP's framebuffer and the buffers of its region at vertical blank (flip.rs). Slots
-// there: SLOT_DEV0 DE2's RT-mixer 0, SLOT_DEV1 the TCON TV (only read), SLOT_MEM the region of back buffers. Arguments:
-// `fb=` (the GOP framebuffer's physical address) and `test` (flips between it and colour bars, for the board's check).
+// and flips the layer between the GOP's framebuffer and the buffers of its region at vertical blank (flip.rs), each
+// buffer the compositor drew a frame into (display.wit 1.6, frames.rs). Slots there: SLOT_DEV0 DE2's RT-mixer 0,
+// SLOT_DEV1 the TCON TV (only read), SLOT_MEM the region of back buffers, SLOT_DISPLAY a client of the compositor badged
+// BADGE_FLIP. Arguments: `fb=` (the GOP framebuffer's physical address) and `test` (flips between it and colour bars
+// first, for the board's check).
 use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, PIXEL_BGR, SLOT_DEV0, SLOT_DEV1, SLOT_DISPLAY, SLOT_IRQ, SLOT_MEM};
 use mind::dev::{cap_info, Dma, Mmio};
 use mind::idl::display::{self as wit, PixelFormat};
@@ -26,6 +28,7 @@ mod de33;
 #[path = "../../display/src/edid.rs"]
 mod edid;
 mod flip;
+mod frames;
 mod hdmi;
 mod mode;
 mod pipeline;
@@ -247,7 +250,7 @@ impl Driver {
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
-    mind::about!("sunxi_display — driver of the Allwinner H616's HDMI output (DE 3.3, TCON TV, DesignWare HDMI): the monitor's EDID, a mode, a framebuffer scanned out; on the H5, page flips at vertical blank on U-Boot's mode (DE2).\nUsage: started by init with the node's compatible string, clock=, screen=WxH and pattern; on the H5, fb= and test.");
+    mind::about!("sunxi_display — driver of the Allwinner H616's HDMI output (DE 3.3, TCON TV, DesignWare HDMI): the monitor's EDID, a mode, a framebuffer scanned out; on the H5, the compositor's frames flipped at vertical blank on U-Boot's mode (DE2).\nUsage: started by init with the node's compatible string, clock=, screen=WxH and pattern; on the H5, fb= and test.");
     let args = args(mind::process::args_str());
     if args.compatible == FLIP_COMPATIBLE { h5(info, &args) }
     if !args.compatible.is_empty() && !COMPATIBLE.contains(&args.compatible) {
@@ -349,8 +352,77 @@ fn h5(info: &BootInfo, args: &Args) -> ! {
             if !flipped(&mut flipper, &mut board, buffer, "TEST FLIP") { idle() }
             mind::time::sleep(1000);
         }
-        let _ = flipped(&mut flipper, &mut board, 0, "TEST DONE, BACK TO THE GOP'S FRAMEBUFFER");
+        if !flipped(&mut flipper, &mut board, 0, "TEST DONE, BACK TO THE GOP'S FRAMEBUFFER") { idle() }
     }
-    mind::println!("{} THE COMPOSITOR'S SIDE (DISPLAY.WIT 1.6, KRN'S) IS NOT HERE YET: NO FLIPS", TAG);
+    if cap_info(SLOT_DISPLAY).0 != CAP_KIND_ENDPOINT {
+        mind::println!("{} NO CLIENT OF THE COMPOSITOR GRANTED: NO FLIPS; THE COMPOSITOR DRAWS INTO THE GOP'S FRAMEBUFFER AS IT IS SCANNED", TAG);
+        idle()
+    }
+    let end = frames::run(&mut flipper, &mut board, &mut Client(Endpoint(SLOT_DISPLAY)), &mut say);
+    match end {
+        frames::End::NotOffered(_) => mind::println!("{} NO FLIPS: THE COMPOSITOR DRAWS INTO THE GOP'S FRAMEBUFFER AS IT IS SCANNED", TAG),
+        frames::End::GaveUp { fault, gone } => mind::println!("{} FLIPS ENDED: {}; THE COMPOSITOR TOLD THE SCREEN IS GONE: {}", TAG, Failed(fault), Answer(gone)),
+        frames::End::Compositor { why, back, gone } =>
+            mind::println!("{} FLIPS ENDED: THE COMPOSITOR'S NEXT-FRAME {}; {}; THE COMPOSITOR TOLD THE SCREEN IS GONE: {}", TAG, Answer(Err(why)), Back(back), Answer(gone)),
+    }
     idle()
+}
+
+/// The client of the compositor init granted, badged BADGE_FLIP: display.wit 1.6's calls.
+struct Client(Endpoint);
+impl frames::Compositor for Client {
+    fn offer_buffers(&mut self, count: u8, width: u32, height: u32, pitch: u32) -> Result<(), frames::Refused> { refused(wit::offer_buffers(self.0, count, width, height, pitch)) }
+    fn next_frame(&mut self, shown: u8) -> Result<u8, frames::Refused> { refused(wit::next_frame(self.0, shown)) }
+    fn screen_gone(&mut self) -> Result<(), frames::Refused> { refused(wit::screen_gone(self.0)) }
+}
+
+fn refused<T>(result: mind::sys::Result<Result<T, wit::Error>>) -> Result<T, frames::Refused> {
+    match result {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(wit::Error::NoScreen)) => Err(frames::Refused::NoScreen),
+        Ok(Err(wit::Error::NoMemory)) => Err(frames::Refused::NoMemory),
+        Ok(Err(wit::Error::Denied)) => Err(frames::Refused::Denied),
+        Ok(Err(wit::Error::BadScreen)) => Err(frames::Refused::BadScreen),
+        Err(_) => Err(frames::Refused::NoAnswer),
+    }
+}
+
+// The compositor's answer to a call of 1.6, in words.
+struct Answer(Result<(), frames::Refused>);
+impl core::fmt::Display for Answer {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.write_str(match self.0 {
+            Ok(()) => "TAKEN",
+            Err(frames::Refused::NoScreen) => "REFUSED: NO SCREEN",
+            Err(frames::Refused::NoMemory) => "REFUSED: NO MEMORY",
+            Err(frames::Refused::Denied) => "REFUSED: DENIED",
+            Err(frames::Refused::BadScreen) => "REFUSED: BAD SCREEN",
+            Err(frames::Refused::NoAnswer) => "NOT ANSWERED",
+        })
+    }
+}
+
+// The way back to the GOP's framebuffer when the compositor stopped answering.
+struct Back(Result<flip::Flipped, flip::Fault>);
+impl core::fmt::Display for Back {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self.0 {
+            Ok(d) => write!(f, "BACK TO THE GOP'S FRAMEBUFFER: BUFFER {} SCANNED AFTER {} FRAME STARTS, IN {} US", d.buffer, d.frames, d.waited_us),
+            Err(fault) => write!(f, "BACK TO THE GOP'S FRAMEBUFFER: NOT FLIPPED: {}", Failed(fault)),
+        }
+    }
+}
+
+// The loop's lines: the offer, the first flip, a flip missed (the first 8, then each power of two), and a count a minute.
+fn say(note: frames::Note) {
+    match note {
+        frames::Note::Offered { count, width, height, pitch, answer } =>
+            mind::println!("{} {} BUFFERS OF THE REGION OFFERED TO THE COMPOSITOR (DISPLAY.WIT 1.6), {}X{} PITCH {}: {}", TAG, count, width, height, pitch, Answer(answer)),
+        frames::Note::First(d) => mind::println!("{} FIRST FLIP: BUFFER {} SCANNED AFTER {} FRAME STARTS, IN {} US", TAG, d.buffer, d.frames, d.waited_us),
+        frames::Note::Missed { buffer, fault, total, kept } => if total <= 8 || total.is_power_of_two() {
+            mind::println!("{} FLIP TO BUFFER {} MISSED ({} SO FAR): {}; BUFFER {} KEPT ON THE SCREEN", TAG, buffer, total, Failed(fault), kept)
+        },
+        frames::Note::Minute(t) => mind::println!("{} FLIPS IN {} S: {} TAKEN, {} MISSED; LONGEST WAIT {} US, AT MOST {} FRAME STARTS", TAG,
+                                                   t.span_us / 1_000_000, t.taken, t.missed, t.longest_us, t.most_frames),
+    }
 }
