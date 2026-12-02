@@ -1,6 +1,6 @@
-# 100004-KRN-0322 — Key codes for volume up, volume down and mute (ABI 44)
+# 100004-KRN-0322 — Key codes for volume up, volume down and mute (ABI 44) — done
 
-**Type:** ABI · **Owner:** `KRN` · **Priority:** P3 · **Status:** in progress (2026-12-02: made; it lands with 0321's ABI 44) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0124](100004-DRV-0124-the-h5s-ir-receiver.md) · **Constitution:** MC-11.1, MC-12.4
+**Type:** ABI · **Owner:** `KRN` · **Priority:** P3 · **Status:** done (2026-12-02) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0124](../issues/100004-DRV-0124-the-h5s-ir-receiver.md) · **Constitution:** MC-11.1, MC-12.4
 
 ## Problem
 
@@ -18,8 +18,12 @@ DRV-0124's `sunxi_ir` decodes a remote's volume and mute keys, but the input pat
 ## Acceptance criteria
 
 - [x] Host test `keys_host`: the three codes follow `KEY_PRINT_SCREEN`, belong to no other key, and round-trip through an event word.
-- [ ] Landed with ABI 44.
+- [x] Landed with ABI 44 (round 200).
 
 ## Related
 
 - 100004-KRN-0321: ABI 44. 000-KRN-0149: `KEY_PRINT_SCREEN`, ABI 15.
+
+## Resolution
+
+In `main` since round 200 (2ffcee581), in ABI 44 with 0321's `PLATFORM_SCREEN_DMA`: `KEY_VOLUME_UP` 34, `KEY_VOLUME_DOWN` 35, `KEY_MUTE` 36 in `common/abi.rs`; `keys_host` checks them. Their senders (`sunxi_ir`, `usb_hid`) and users are DRV's and APP's.

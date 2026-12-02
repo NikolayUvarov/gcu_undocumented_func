@@ -1,6 +1,6 @@
 # 100004-KRN-0324 — The screen's mode chosen by the user: the loader sets the mode `data/displays.txt` asks for and hands the modes to the system (handoff 46)
 
-**Type:** loader (`PRT`), handoff · **Owner:** `KRN` (with `PRT`, the same session) · **Priority:** P2 · **Status:** in progress (2026-12-02: made; the shell and `wm` sides are APP's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) (made in its round), for APP's 000-APP-0111 and 177-APP-0127 · **Constitution:** MC-11.1, MC-12.3, MC-12.4
+**Type:** loader (`PRT`), handoff · **Owner:** `KRN` (with `PRT`, the same session) · **Priority:** P2 · **Status:** in progress (2026-12-02: in `main` since round 200, 2ffcee581 (handoff 46); the shell and `wm` sides are APP's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) (made in its round), for APP's 000-APP-0111 and 177-APP-0127 · **Constitution:** MC-11.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -34,7 +34,7 @@ APP's request (`issues/requests-KRN.md`, 2026-11-30) and the maintainer's word: 
   - the modes handed over, deduplicated and capped.
 - [x] `boot_abi_host`: handoff 46, the fields after the seed, 1480 bytes.
 - [x] The loader builds for x86 and aarch64; the kernel and `dzen-clock` too.
-- [ ] QEMU `display` suite on x86 (`screen_mode_check`), where OVMF lists several modes: with `mode first 1024x768` beside the shell's `second keep` the compositor's screen is 1024x768; a mode OVMF does not list leaves the loader's choice. `screen_choice` itself is read by APP's shell side, with its check.
+- [x] QEMU `display` suite on x86 (`screen_mode_check`), where OVMF lists several modes: with `mode first 1024x768` beside the shell's `second keep` the compositor's screen is 1024x768; a mode OVMF does not list leaves the loader's choice. `screen_choice` itself is read by APP's shell side, with its check. Round 200's gate passed every group on 2ffcee581.
 - [ ] On the Ryzen or the MacBook through Effector (APP's).
 
 ## Related

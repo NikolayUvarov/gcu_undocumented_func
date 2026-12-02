@@ -1,6 +1,6 @@
 # 100004-KRN-0323 — `display.wit` 1.6: the compositor draws a flipping driver's frames (the H5's tear-free screen)
 
-**Type:** IDL, `compositor`, `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-02: made; the driver's loop is DRV's, the board's run MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0125](100004-DRV-0125-a-tear-free-screen-on-the-h5.md), item 6 · **Constitution:** MC-3.1, MC-3.11, MC-12.3, MC-12.4
+**Type:** IDL, `compositor`, `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-02: in `main` since round 200, 2ffcee581; the driver's loop is DRV's, the board's run MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0125](100004-DRV-0125-a-tear-free-screen-on-the-h5.md), item 6 · **Constitution:** MC-3.1, MC-3.11, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -35,7 +35,7 @@ With 100004-KRN-0319's grants, `sunxi_display` can flip the H5's DE2 layer betwe
   - an offer fits the screen and the region.
 - [x] `idl_host`, `idl_fuzz_host`, `display_host`, `display_screen_host`, `tests/idl_test.py`, and `mind_idl.py --check`.
 - [x] The compositor and `init` build for both architectures.
-- [ ] QEMU on both architectures: every suite that boots passes. Without the H5's nodes there is no region and no flip, so the compositor's path is the one before.
+- [x] QEMU on both architectures: every suite that boots passes. Without the H5's nodes there is no region and no flip, so the compositor's path is the one before. Round 200's gate passed every group on 2ffcee581.
 - [ ] On the Zero Plus2, with DRV's loop:
   - `FLIP BY PID n: THE FRAMEBUFFER AND 2 BUFFERS OF 2560X1440`;
   - the driver's flips;

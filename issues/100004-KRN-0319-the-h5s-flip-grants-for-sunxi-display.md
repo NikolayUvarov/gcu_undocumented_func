@@ -1,6 +1,6 @@
 # 100004-KRN-0319 — The H5's flip: `init` lends `sunxi_display` the mixer, the TCON and back buffers from the frame pool
 
-**Type:** kernel, `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-02: made; the board's test run is MOB's and the maintainer's; `display.wit` 1.6 with APP left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0125](100004-DRV-0125-a-tear-free-screen-on-the-h5.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel, `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-02: in `main` since round 200, 2ffcee581; the board's test run is MOB's and the maintainer's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0125](100004-DRV-0125-a-tear-free-screen-on-the-h5.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -28,7 +28,7 @@ The kernel handed out DMA regions only from its 64 MiB arena, 16 MiB in all, so 
 
 - [x] Host test `nodes_host`: both nodes in the H5's tree, neither sharing a page; the window inside the mixer's range; the region's size.
 - [x] The kernel and `init` build for both architectures.
-- [ ] QEMU on both architectures: every suite that boots passes; `sunxi_display NOT STARTED: NO DEVICE`.
+- [x] QEMU on both architectures: every suite that boots passes; `sunxi_display NOT STARTED: NO DEVICE`. Round 200's gate passed every group on 2ffcee581.
 - [ ] On the Zero Plus2 with `display-test`: the region made, the driver's `TEST FLIP: BUFFER k SCANNED AFTER f FRAME STARTS` lines, six one-second flashes of colour bars seen by the maintainer. Not claimed until seen.
 
 ## Not in this task
