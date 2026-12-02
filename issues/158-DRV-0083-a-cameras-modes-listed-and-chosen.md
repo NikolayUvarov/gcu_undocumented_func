@@ -6,7 +6,7 @@
 
 The maintainer (2026-11-21): switching must be possible from inside the application, of the camera **and of its modes**.
 
-- **The camera** is switched in `camera` and in `wm` since [158-APP-0147](158-APP-0147-switching-between-cameras-in-camera-and-wm.md).
+- **The camera** is switched in `camera` and in `wm` since [158-APP-0147](../issues-done/158-APP-0147-switching-between-cameras-in-camera-and-wm.done).
 - **The modes** cannot be:
   - `video.wit` 1.0 gives a camera one size and rate (`cameras`: the largest YUY2 frame up to 640 wide);
   - `open(camera, width, height, rate)` takes the frame size nearest to what was asked and scales it;
@@ -146,4 +146,4 @@ This holds for that machine, those cameras and that release (MC-12.1).
 
 ## Related
 
-[158-DRV-0082](158-DRV-0082-a-stream-for-each-camera.md), [158-DRV-0084](158-DRV-0084-mjpeg-frames-decoded.md), [158-APP-0147](158-APP-0147-switching-between-cameras-in-camera-and-wm.md).
+[158-DRV-0082](158-DRV-0082-a-stream-for-each-camera.md), [158-DRV-0084](158-DRV-0084-mjpeg-frames-decoded.md), [158-APP-0147](../issues-done/158-APP-0147-switching-between-cameras-in-camera-and-wm.done).

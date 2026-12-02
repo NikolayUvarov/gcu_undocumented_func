@@ -47,6 +47,9 @@ pub const INFO: (u8, u8) = (0, 100);
 /// The sizes of the time's digits and of the other lines, in percent of their first size (000-APP-0068).
 pub const TIME_SIZES: [u16; 8] = [50, 75, 100, 125, 150, 200, 250, 300];
 pub const TEXT_SIZES: [u16; 6] = [50, 100, 150, 200, 250, 300];
+/// The time between the moving pattern's frames, in ms, when it is set rather than `auto` (MOB's ask for the H5, whose
+/// one buffer is scanned out while it is written): fewer frames tear less often; the pattern keeps its pace.
+pub const FRAME_MS: (u32, u32) = (50, 60_000);
 
 /// What the background shows. `None` shows nothing over the `░` cells, whatever `show` says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,12 +67,14 @@ pub struct Config {
     /// The pointer's size in percent of its 8 × 12 arrow, None: `auto`, at wm's scale; its colour, an index into
     /// `crate::pointer::COLOURS` (000-APP-0061).
     pub pointer: Option<u16>, pub pointer_colour: usize,
+    /// The ms between the moving pattern's frames; None: `auto`, 500 / speed.
+    pub frame_ms: Option<u32>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self { picture: Picture::Abstract, pattern: Pattern::Waves, speed: 1, contrast: 20, complexity: 2, info: 30, time: true, date: true, cpu: true, memory: true, net: false, place: Place::BottomRight,
-               battery: false, seconds: true, time_size: 100, text_size: 100, face: Face::Digital, scale: None, pointer: None, pointer_colour: 0 }
+               battery: false, seconds: true, time_size: 100, text_size: 100, face: Face::Digital, scale: None, pointer: None, pointer_colour: 0, frame_ms: None }
     }
 }
 
@@ -80,8 +85,8 @@ impl Config {
     /// names `memory` or `seconds`, written before it could be chosen, shows it, 000-APP-0064, 000-APP-0068),
     /// `time-size = 50 | 75 | 100 | … | 300`, `text-size = 50 | 100 | … | 300` (percent), `face = digital | analog`,
     /// `place = top-left | top-right | center | bottom-left | bottom-right`, `scale = auto | 100 | 150 | … | 600`,
-    /// `pointer = auto | 100 | 150 | … | 800`, `pointer-colour = white | black | yellow | …` (wm's, 000-APP-0061). What
-    /// is not said stays the default; each
+    /// `pointer = auto | 100 | 150 | … | 800`, `pointer-colour = white | black | yellow | …` (wm's, 000-APP-0061),
+    /// `frame-ms = auto | 50..60000` (the time between the moving pattern's frames). What is not said stays the default; each
     /// part not understood is named in the second value.
     pub fn parse(text: &str) -> (Self, Vec<String>) {
         let mut config = Self::default();
@@ -155,6 +160,13 @@ impl Config {
                             None => wrong("pointer is auto, 100, 150, 200, 250, 300, 400, 500, 600, 800 or none"),
                         },
                     },
+                    "frame-ms" => match value {
+                        "auto" => config.frame_ms = None,
+                        n => match n.parse::<u32>().ok().filter(|n| (FRAME_MS.0..=FRAME_MS.1).contains(n)) {
+                            Some(n) => config.frame_ms = Some(n),
+                            None => wrong("frame-ms is auto or 50 to 60000"),
+                        },
+                    },
                     "pointer-colour" => match crate::pointer::COLOURS.iter().position(|c| c.0 == value) {
                         Some(n) => config.pointer_colour = n,
                         None => wrong("pointer-colour is white, black, yellow, orange, red, green, cyan or magenta"),
@@ -183,6 +195,7 @@ impl Config {
         format!("# wm's desktop background (000-APP-0047, 000-APP-0050), scale and pointer (000-APP-0061)\n\
                  # background = none | abstract | image <file> (BMP, PNG or JPEG) | combined <file> (the image under the pattern)\n\
                  # pattern = waves | rings | aurora | blobs; speed = 1..50; complexity = 1..5; info = 0..100 (the brightness of what is shown)\n\
+                 # frame-ms = auto | 50..60000 (the ms between the moving pattern's frames; auto: 500 / speed; more: fewer frames, the same pace)\n\
                  # contrast = 0..100 (combined: the image's brightness from 100 - contrast to 100 + contrast percent)\n\
                  # show = time, seconds, date, cpu, memory, battery, net | none; place = top-left | top-right | center | bottom-left | bottom-right\n\
                  # time-size = 50 | 75 | 100 | 125 | 150 | 200 | 250 | 300; text-size = 50 | 100 | 150 | 200 | 250 | 300 (percent)\n\
@@ -190,10 +203,11 @@ impl Config {
                  # scale = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 (percent; auto: from the screen at each start)\n\
                  # pointer = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 | 800 | none (percent of 8 x 12; auto: at the scale; none: not drawn)\n\
                  # pointer-colour = white | black | yellow | orange | red | green | cyan | magenta\n\
-                 background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nscale = {}\n\
+                 background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nframe-ms = {}\nscale = {}\n\
                  pointer = {}\npointer-colour = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
-                self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place, scale,
+                self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
+                self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
                 pointer, colour)
     }
 }
@@ -872,8 +886,11 @@ impl Backdrop {
         self.traffic.push(rates);
     }
 
-    /// How often the pattern is drawn again (ms): twice a second at speed 1, 20 times from speed 10.
-    pub fn interval(&self) -> usize { 500 / self.config.speed.clamp(1, 10) as usize }
+    /// How often the pattern is drawn again (ms): `frame-ms` when set; else twice a second at speed 1, 20 times from
+    /// speed 10.
+    pub fn interval(&self) -> usize {
+        self.config.frame_ms.map_or_else(|| 500 / self.config.speed.clamp(1, 10) as usize, |ms| ms as usize)
+    }
 
     /// The pattern `ms` milliseconds on: `speed` × 16 eighths of a table step a second.
     pub fn advance(&mut self, ms: usize) {

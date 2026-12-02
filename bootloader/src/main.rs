@@ -157,6 +157,17 @@ fn link_conf(services: &BootServices, image: Handle) -> (u32, [u8; abi::LINK_WOR
     (1, words)
 }
 
+// The first screen's mode data/displays.txt asks for on the loader's own volume (100004-KRN-0324): `mode first WxH`.
+fn displays_asked(services: &BootServices, image: Handle) -> Option<(usize, usize)> {
+    let mut sfs = own_file_system(services, image)?;
+    let mut root = sfs.open_volume().ok()?;
+    let mut buffer = [0u8; 2048];
+    edid::asked(read_file(&mut root, "DATA\\", "DISPLAYS.TXT", &mut buffer).ok()?)
+}
+
+// The first screen's modes for the system (100004-KRN-0324): the drawable ones, the one asked for and what was done.
+struct Screens { modes: [u32; abi::SCREEN_MODES_MAX], count: u32, asked: u32, choice: u32 }
+
 // How long the loader looks for the safe start's key (173-KRN-0036), after keys already pressed since the firmware
 // started; it adds this much to every boot.
 const SAFE_KEY_MS: usize = 1000;
@@ -228,8 +239,9 @@ impl core::fmt::Display for Shown {
 // framebuffer, else the first with one, else the first. With two GPUs (a MacBook Pro's) or the console splitter's own
 // GOP the first one listed may not be the screen's. Opened without taking it from the console: progress keeps showing.
 // Sets the monitor's preferred mode from the output's EDID when it is listed with a linear framebuffer (211-PRT-0011);
-// else keeps the firmware's mode if it has one, else switches to the largest such mode up to 1920x1200.
-fn select_display(system_table: &SystemTable<Boot>) -> Result<(*mut u32, ModeInfo), &'static str> {
+// else keeps the firmware's mode if it has one, else switches to the largest such mode up to 1920x1200. A mode
+// data/displays.txt asks for wins where it is listed drawable (100004-KRN-0324); `screens` says what was listed and done.
+fn select_display(system_table: &SystemTable<Boot>, asked: Option<(usize, usize)>, screens: &mut Screens) -> Result<(*mut u32, ModeInfo), &'static str> {
     let services = system_table.boot_services();
     let handles = services.locate_handle_buffer(SearchType::from_proto::<GraphicsOutput>()).map_err(|_| "no graphics output")?;
     let params = |handle| OpenProtocolParams { handle, agent: services.image_handle(), controller: None };
@@ -255,7 +267,15 @@ fn select_display(system_table: &SystemTable<Boot>) -> Result<(*mut u32, ModeInf
     let mut count = 0;
     for mode in gop.modes(services).take(MODES_MAX) { let (w, h) = mode.info().resolution(); modes[count] = (w, h, drawable(mode.info())); count += 1; }
     let current = gop.current_mode_info();
-    let (n, why) = match edid::choose(&modes[..count], drawable(&current), preferred) {
+    screens.count = edid::listed(&modes[..count], &mut screens.modes) as u32;
+    screens.asked = asked.map_or(0, |(w, h)| (w as u32) << 16 | h as u32);
+    let choice = edid::choose(&modes[..count], drawable(&current), preferred, asked);
+    screens.choice = match (asked, choice) { (None, _) => abi::SCREEN_AUTO, (Some(_), edid::Choice::Asked(_)) => abi::SCREEN_SET, _ => abi::SCREEN_NOT_LISTED };
+    if let (Some((w, h)), false) = (asked, matches!(choice, edid::Choice::Asked(_))) {
+        say(system_table, format_args!("data/displays.txt ASKS FOR {}x{}: NOT LISTED WITH A LINEAR FRAMEBUFFER, OR LARGER THAN 2880x1800", w, h));
+    }
+    let (n, why) = match choice {
+        edid::Choice::Asked(n) => (n, "THE ONE data/displays.txt ASKS FOR"),
         edid::Choice::Preferred(n) => (n, "THE MONITOR'S PREFERRED"),
         edid::Choice::Largest(n) => (n, "THE FIRMWARE'S HAS NO LINEAR FRAMEBUFFER: THE LARGEST UP TO 1920x1200"),
         edid::Choice::Keep => (usize::MAX, if preferred.is_some() { "THE PREFERRED NOT LISTED WITH A LINEAR FRAMEBUFFER, OR LARGER THAN 2880x1800" } else { "NO PREFERRED MODE" }),
@@ -267,7 +287,7 @@ fn select_display(system_table: &SystemTable<Boot>) -> Result<(*mut u32, ModeInf
         gop.set_mode(&mode).map_err(|_| "cannot set a mode with a linear framebuffer")?;
         say(system_table, format_args!("{} MODES; SET {}x{}: {}", count, w, h, why));
     } else {
-        say(system_table, format_args!("{} MODES; KEPT THE FIRMWARE'S {}x{}: {}", count, w, h, if n == usize::MAX { why } else { "THE MONITOR'S PREFERRED" }));
+        say(system_table, format_args!("{} MODES; KEPT THE FIRMWARE'S {}x{}: {}", count, w, h, why));
     }
     let (fb_ptr, info) = (gop.frame_buffer().as_mut_ptr().cast::<u32>(), gop.current_mode_info());
     say(system_table, format_args!("USING GOP {}: {}", chosen, Shown(info, fb_ptr as u64)));
@@ -943,7 +963,9 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
     say(&system_table, format_args!("KERNEL AND {} SERVICES READ", programs.iter().filter(|p| p.len > 0).count()));
     // No graphics output at all (U-Boot drives no display on a board whose panel it does not know): on aarch64 the
     // system starts without a screen, its console on the serial line (100000-PRT-0009); x86 stops as before.
-    let display = match (select_display(&system_table), chained) {
+    let asked = displays_asked(system_table.boot_services(), image);
+    let mut screens = Screens { modes: [0; abi::SCREEN_MODES_MAX], count: 0, asked: 0, choice: abi::SCREEN_AUTO };
+    let display = match (select_display(&system_table, asked, &mut screens), chained) {
         (Ok(display), _) => Some(display),
         #[cfg(target_arch = "aarch64")]
         (Err("no graphics output"), _) => {
@@ -977,7 +999,7 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         let boot_services = system_table.boot_services();
         let heap_len = 64 * 1024 * 1024; let heap_ptr = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, heap_len / 4096).unwrap() as *mut u8; let (ap_trampoline, apic_ids, cpu_count) = processors(boot_services);
         let handoff = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, 65).unwrap() as usize; let memory_map = boot_services.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::LOADER_DATA, MEMORY_MAP_PAGES).unwrap() as *mut StatPhys;
-        let info = BootInfo { fb_ptr, width, height, stride, programs: core::array::from_fn(|i| programs[i]), heap_ptr, heap_len, ap_trampoline, cpu_count, apic_ids, memory_map, memory_map_len: 0, pixel_format, pixel_masks, acpi_rsdp, cpu_features: 0, abi_version: BOOT_HANDOFF_VERSION, boot_volume, boot_slot, launch, efi_runtime, device_tree, photo_pause_s: pause_s, link_present, link_words, boot_flags: if safe { BOOT_SAFE } else { 0 }, live_volume, live_volume_len, random_source, random_seed, extra_programs: core::array::from_fn(|i| programs[abi::BOOT_PREFIX_IMAGES + i]) }; unsafe { (handoff as *mut BootInfo).write(info); } (handoff, handoff + 65 * 4096, cpu_count)
+        let info = BootInfo { fb_ptr, width, height, stride, programs: core::array::from_fn(|i| programs[i]), heap_ptr, heap_len, ap_trampoline, cpu_count, apic_ids, memory_map, memory_map_len: 0, pixel_format, pixel_masks, acpi_rsdp, cpu_features: 0, abi_version: BOOT_HANDOFF_VERSION, boot_volume, boot_slot, launch, efi_runtime, device_tree, photo_pause_s: pause_s, link_present, link_words, boot_flags: if safe { BOOT_SAFE } else { 0 }, live_volume, live_volume_len, random_source, random_seed, extra_programs: core::array::from_fn(|i| programs[abi::BOOT_PREFIX_IMAGES + i]), screen_modes: screens.modes, screen_mode_count: screens.count, screen_asked: screens.asked, screen_choice: screens.choice }; unsafe { (handoff as *mut BootInfo).write(info); } (handoff, handoff + 65 * 4096, cpu_count)
     };
     // When asked, time for a photo of these lines before the screen changes (211-PRT-0004).
     if pause_s > 0 {

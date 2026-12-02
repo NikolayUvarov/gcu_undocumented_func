@@ -19,6 +19,16 @@ impl Region {
         Ok(Self { ptr, layout, frames: false })
     }
 
+    // A DMA region from the frame pool, wholly below `limit` (100004-KRN-0319); none before the pool exists.
+    pub fn below(size: usize, alignment: usize, limit: u64) -> Result<Self, &'static str> {
+        if !crate::frames::ready() { return Err("NO FRAME POOL YET"); }
+        let layout = Layout::from_size_align(size.max(1), alignment).map_err(|_| "INVALID ALLOCATION SIZE")?;
+        let ptr = crate::frames::allocate_below(layout, limit).ok_or("OUT OF MEMORY")?;
+        Ok(Self { ptr, layout, frames: true })
+    }
+
+    pub fn from_frames(&self) -> bool { self.frames }
+
     // Task memory: from the frame pool once it exists (issue 150), else from the arena.
     pub fn task(size: usize, alignment: usize) -> Result<Self, &'static str> {
         if !crate::frames::ready() { return Self::new(size, alignment); }

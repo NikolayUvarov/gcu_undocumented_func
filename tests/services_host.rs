@@ -115,12 +115,22 @@ fn sun8i_emac_starts_after_rtl8168_and_before_netstack() {
 
 #[test]
 fn bcm_fmac_starts_after_vfs_server_and_can_be_turned_off() {
-    // 100004-KRN-0306: it reads its firmware and NVRAM through vfs_server, so it starts after it, last before the shell;
+    // 100004-KRN-0306: it reads its firmware and NVRAM through vfs_server, so it starts after it, before the shell;
     // a radio's driver, so data/services.txt may turn it off, as bcm_wifi.
     let units = units();
     assert!(at(&units, "bcm_fmac") > at(&units, "vfs_server"));
-    assert_eq!(at(&units, "shell"), at(&units, "bcm_fmac") + 1);
+    assert!(at(&units, "shell") > at(&units, "bcm_fmac"));
     assert!(configurable("bcm_fmac"));
+}
+
+#[test]
+fn the_boards_display_and_ir_drivers_start_last_before_the_shell_and_can_be_turned_off() {
+    // 100004-KRN-0315: sunxi_display and sunxi_ir follow sun8i_emac, and the shell follows them.
+    let units = units();
+    assert_eq!(at(&units, "sunxi_ir"), at(&units, "sunxi_display") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "sunxi_ir") + 1);
+    assert!(at(&units, "sunxi_display") > at(&units, "sun8i_emac"));
+    assert!(configurable("sunxi_display") && configurable("sunxi_ir"));
 }
 
 #[test]

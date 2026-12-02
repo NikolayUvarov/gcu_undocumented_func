@@ -3,11 +3,11 @@
 
 // The UEFI bootloader passes the kernel only system service images; the loader service reads applications from disk.
 // The kernel starts only image 0 (`init`); init decides which of the others to start and what each one receives.
-pub const BOOT_IMAGES: usize = 56;
+pub const BOOT_IMAGES: usize = 58;
 // ABI 10's image array stays in the fixed prefix; later images are appended after all ABI 10 fields.
 pub const BOOT_PREFIX_IMAGES: usize = 36;
-pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "shell"];
-pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "shell.elf"];
+pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "shell"];
+pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "sunxi_display.elf", "sunxi_ir.elf", "shell.elf"];
 // Further instances of a boot image, one per device (issue 105): `<image>#<n>` runs image `<image>` for its n-th device.
 // init starts each right after the image's first instance; netstack holds the network card drivers in slots 2 and 3.
 pub const SERVICE_INSTANCES: [&str; 7] = ["virtio_net#1", "ramdisk#1", "virtio_blk#1", "virtio_blk#2", "rtl8168#1", "ramdisk#2", "nvme#1"]; // ramdisk#1: the block store's disk without one of its own (300-KRN-0001); virtio_blk#1, #2: the second and third VirtIO disks (300-KRN-0025, 251-KRN-0031: boot, models and store on aarch64); rtl8168#1: the DEXP's second wired port (211-KRN-0187); ramdisk#2: the boot volume in memory, on a live boot (352-KRN-0268); nvme#1: the second NVMe controller, read-only (213-KRN-0282, for 213-DRV-0060)
@@ -85,11 +85,14 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // a CPU without RDRAND or RNDR (100000-KRN-0279).
 // ABI 43 adds PLATFORM_DEVICE_TREE and SYSCALL_NODE_UPDATE: the tree's properties and the clocks, resets and pins of nodes
 // no driver holds, for init (100004-KRN-0305).
+// ABI 44 adds PLATFORM_SCREEN_DMA: the boot screen the kernel made in a region of its own where the firmware gave none
+// and a display engine it knows is there (the Zero 3's HDMI), as a DMA region for the engine's driver (100004-KRN-0321);
+// and KEY_VOLUME_UP, KEY_VOLUME_DOWN and KEY_MUTE, for a remote's and a keyboard's volume keys (100004-KRN-0322).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 43;
+pub const ABI_VERSION: u32 = 44;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -110,7 +113,11 @@ pub const ABI_VERSION: u32 = 43;
 // Handoff 44: `sun8i_emac`, the Zero 3's Ethernet, after `bcm_fmac` and last before the shell (100004-KRN-0305), adds an image.
 // Every handoff keeps ABI 10's record in front (the screen, acpi_rsdp, abi_version, boot_slot), so that a kernel that
 // refuses one still says why and, on a trial, restarts into the fallback (351-KRN-0167).
-pub const BOOT_HANDOFF_VERSION: u32 = 44;
+// Handoff 46: the first screen's modes, the one data/displays.txt asked for and what the loader did with it, after the
+// seed (100004-KRN-0324).
+// Handoff 45: `sunxi_display` and `sunxi_ir`, the boards' display engines and the H5's IR receiver, after `sun8i_emac`
+// and last before the shell (100004-KRN-0315), add two images.
+pub const BOOT_HANDOFF_VERSION: u32 = 46;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;
@@ -129,7 +136,15 @@ pub const BOOT_LAST_RUN_FAULTED: u32 = 4;
     pub live_volume: u64, pub live_volume_len: u64,
     // The loader's seed (100000-KRN-0279): which sources gave it (seed.rs's FROM_*, 0: none) and its 32 bytes. The kernel
     // takes it into its generator and wipes it; tasks get 0 and zeros.
-    pub random_source: u32, pub random_seed: [u8; 32] }
+    pub random_source: u32, pub random_seed: [u8; 32],
+    // The first screen's modes (handoff 46, 100004-KRN-0324, APP's request): each drawable mode the GOP listed up to
+    // PIXELS_MAX, once, as width << 16 | height, in the GOP's order; how many; the mode `data/displays.txt` asked for
+    // (`mode first WIDTHxHEIGHT`, 0 for `auto` or none); and what the loader did with it (SCREEN_*).
+    pub screen_modes: [u32; SCREEN_MODES_MAX], pub screen_mode_count: u32, pub screen_asked: u32, pub screen_choice: u32 }
+pub const SCREEN_MODES_MAX: usize = 32;
+pub const SCREEN_AUTO: u32 = 0; // nothing asked: the monitor's preferred mode, else the firmware's (211-PRT-0011)
+pub const SCREEN_SET: u32 = 1; // the mode asked is the screen's
+pub const SCREEN_NOT_LISTED: u32 = 2; // the mode asked is not listed with a linear framebuffer, or is past PIXELS_MAX: auto
 impl BootInfo {
     pub fn image(&self, index: usize) -> Option<&ProgramImage> {
         if index < BOOT_PREFIX_IMAGES { self.programs.get(index) } else { self.extra_programs.get(index - BOOT_PREFIX_IMAGES) }
@@ -628,6 +643,10 @@ pub const PLATFORM_MMIO_WITH_SHARERS: usize = 19;
 // A read-only copy of the flattened device tree the firmware handed over, ERR_NOT_FOUND without one (ABI 43,
 // 100004-KRN-0305): what a node's properties say beyond its registers and lines (a PHY's address, delays, a MAC address).
 pub const PLATFORM_DEVICE_TREE: usize = 20;
+// The boot screen as a DMA region, ERR_NOT_FOUND unless the kernel made it (ABI 44, 100004-KRN-0321): with no screen from
+// the firmware and the H616's display blocks, one frame of MADE_SCREEN below 4 GiB, which PLATFORM_FRAMEBUFFER gives too.
+pub const PLATFORM_SCREEN_DMA: usize = 21;
+pub const MADE_SCREEN: (usize, usize) = (1920, 1080);
 // The platform's devices outside PCI (100000-KRN-0171): the device tree's enabled nodes that have registers on the CPU's
 // bus (not the memory, the interrupt controller and the PCI host the kernel drives), or on a board without a tree the
 // same records the kernel makes from the ACPI tables (its UART, PL031, pin controllers and TPM).
@@ -683,6 +702,9 @@ pub const KEY_F1: u16 = 16; // F1..F12 = 16..27
 pub const KEY_SHIFT: u16 = 28; pub const KEY_CTRL: u16 = 29; pub const KEY_ALT: u16 = 30; pub const KEY_CAPS_LOCK: u16 = 31;
 // PrintScreen (E0 37 from a PC keyboard, HID usage 0x46), for a screenshot key (ABI 15, 000-KRN-0149).
 pub const KEY_PRINT_SCREEN: u16 = 33;
+// Volume up, down and mute: an IR remote's (sunxi_ir, 100004-DRV-0124) or a keyboard's consumer keys, for whoever holds
+// audio.wit's set-volume to act on (ABI 44, 100004-KRN-0322).
+pub const KEY_VOLUME_UP: u16 = 34; pub const KEY_VOLUME_DOWN: u16 = 35; pub const KEY_MUTE: u16 = 36;
 // A pointer event (issue 156): the modifier byte holds the buttons (POINTER_*), the character field the movement:
 // bits 0-8 dx, 9-17 dy (both signed, dy grows downwards), 18-21 the wheel (signed, positive: towards the user).
 pub const KEY_POINTER: u16 = 32;
