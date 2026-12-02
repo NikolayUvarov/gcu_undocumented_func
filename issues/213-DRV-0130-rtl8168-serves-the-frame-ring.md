@@ -57,7 +57,8 @@ sends wait for one kick a poll.
 **2026-12-02, on the branch:**
 - The pump, the adapter and the driver's ring, as planned. `tests/rtl8168_frame_ring_host.rs`: 6 cases pass. Three
   mutations each fail a case: sending while the card is not ready, ignoring a full ring, sending a checksum slot.
-  `tests/rtl8168_host.rs` (22) passes; `rtl8168` builds for x86_64.
+  `tests/rtl8168_host.rs` (22) passes; `rtl8168` builds for x86_64. `02_build.sh` (x86) and all of
+  `scripts/host_tests.sh` (with OpenSSH's server) exit 0 on LEG9. QEMU's suites start no `rtl8168` (no such card there).
 - **Not shown:** the Ryzen. QEMU has no RTL8168, so only the machine shows the ring served and the budget no longer
   spent.
 
