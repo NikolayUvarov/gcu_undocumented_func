@@ -11,6 +11,8 @@ mod emac_setup;
 mod sunxi_codec_setup;
 #[path = "../../sunxi_ir/src/cir.rs"]
 mod cir;
+#[path = "../../sunxi_display/src/ccu.rs"]
+mod display_ccu;
 #[path = "../../common/fdt.rs"]
 #[allow(dead_code)]
 mod fdt;
@@ -60,7 +62,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the SD slot's controller registers (its device-tree node); read-only unless link.conf says mmc-write",
     "the Wi-Fi module's SDIO controller registers (the H5's mmc1 node); a reader of data/firmware/",
     "the Zero 3's EMAC registers (its node's page), a DMA region below 4 GiB; init opened its clocks, reset and pins",
-    "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page; back buffers of the GOP's frame, kept; nothing elsewhere yet",
+    "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
@@ -76,6 +78,10 @@ const NET_DMA_BYTES: usize = 160 * 1024; // two virtqueues (64 KiB) and 48 frame
 const RTL8168_DMA_BYTES: usize = 2 * 1024 * 1024;
 const SUN8I_EMAC_DMA_BYTES: usize = 397_312; // 64 TX and 128 RX descriptors and their 2 KiB buffers (100004-DRV-0120)
 const RTL8852BE_DMA_BYTES: usize = 8 * 1024 * 1024;
+const H616_SCREEN_BYTES: usize = 8 * 1024 * 1024; // sunxi_display on the Zero 3: one 1920x1080 frame of 4 bytes a pixel (100004-DRV-0122)
+// sunxi_display's TCON slots on the Zero 3 (100004-DRV-0122): TCON TOP and TCON TV 0.
+const SLOT_TCON_TOP: usize = 7;
+const SLOT_TCON_TV: usize = 8;
 const WIFI_DMA_BYTES: usize = 512 * 1024; // bcm_wifi: the 64-bit descriptor rings and their frame buffers (550-DRV-0025)
 const RTL8821CE_DMA_BYTES: usize = 1024 * 1024; // rtw88_wifi: rings and buffers, from the arena below 4 GiB for its 32-bit DMA (550-KRN-0172)
 // The Wi-Fi station's slots (550-KRN-0097): the radio's client and keystore's in wlan, wlan's client in netstack (its third card).
@@ -696,6 +702,32 @@ impl Init {
         Ok(())
     }
 
+    // The H616's display clocks, resets and SRAM C in DRV's order (100004-KRN-0320), each a masked write the kernel makes,
+    // PLL_VIDEO0's lock read for up to 10 ms after its writes; `again` first asserts the DE's, TCON TV's and HDMI's
+    // resets, as the region is used again. The TCON TV's clock made, in kHz, read back.
+    fn display_open(&self, again: bool) -> Result<u32> {
+        use display_ccu as ccu;
+        let ccu_node = self.nodes.ccu.ok_or(Error::NotFound)?;
+        let write = |w: &ccu::Write| {
+            let node = match w.node { ccu::Node::Ccu => Some(ccu_node), ccu::Node::Syscon => self.nodes.syscon };
+            platform::node_update(node.ok_or(Error::NotFound)?, w.offset, w.mask, w.value)
+        };
+        if again { for w in &ccu::STOP { write(w)?; } }
+        for (n, w) in ccu::OPEN.iter().enumerate() {
+            if n == ccu::WAIT_LOCK_AFTER {
+                let mut locked = false;
+                for _ in 0..10 {
+                    if platform::node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)? & ccu::PLL_LOCK != 0 { locked = true; break; }
+                    mind::time::sleep(1);
+                }
+                if !locked { mind::println!("[INIT] sunxi_display: PLL_VIDEO0 DID NOT LOCK IN 10 MS: THE DISPLAY IS NOT OPENED"); return Err(Error::NotFound); }
+            }
+            write(w)?;
+        }
+        let video0 = ccu::pll_video_khz(platform::node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)?);
+        ccu::tcon_tv_khz(platform::node_update(ccu_node, ccu::TCON_TV0_CLK, 0, 0)?, video0).ok_or(Error::NotFound)
+    }
+
     // The H5's CIR in DRV's order (100004-KRN-0317): its reset, bus and module clocks in the R_PRCM, PL11's function and
     // pull-up in R_PIO, before its page is lent; the IR module clock read back for the driver's `clock=`.
     fn ir_open(&self) -> Result<u32> {
@@ -763,6 +795,8 @@ impl Init {
             if services::base(name) == "sun8i_emac" { let emac = self.emac_tree()?; self.emac_open(&emac, true)?; }
             // The H5 codec's DMA engine runs in a circle until reset: reset, then opened again (100004-KRN-0316).
             if services::base(name) == "audio_gw" && self.nodes.codec.is_some() { self.codec_open(true)?; }
+            // The H616's DE reads the region until its reset: reset, then opened again (100004-KRN-0320).
+            if services::base(name) == "sunxi_display" && self.nodes.h616_display.iter().all(Option::is_some) { self.display_open(true)?; }
             self.late_flow(index, &mut plan);
             let pid = self.spawn(index, plan)?;
             // A block driver started again holds no window: the store's is set again once its partition is checked (307-KRN-0177).
@@ -1272,8 +1306,22 @@ impl Init {
             // The H5's flip at vertical blank on U-Boot's scan-out as it is (100004-KRN-0319, for DRV's 100004-DRV-0125): mixer
             // 0's first 16 KiB; the TCON TV's page, which the driver only reads (MMIO is lent writable: there is no
             // read-only kind); back buffers of the GOP's frame, from the frame pool below 4 GiB and kept across restarts;
-            // init writes nothing for it. `display-test` in link.conf asks for the board's check of six flips. The
-            // Zero 3's engine (100004-DRV-0122) waits for its own grants.
+            // init writes nothing for it. `display-test` in link.conf asks for the board's check of six flips.
+            // The Zero 3's DE33 and HDMI (100004-KRN-0320, for DRV's 100004-DRV-0122), nodes the kernel adds: init opens
+            // their clocks, resets and SRAM C, then lends the five windows and a region of one 1920x1080 frame; the
+            // driver lights the monitor's mode at the pixel clock made; `display-test` asks for its pattern.
+            "sunxi_display" if self.nodes.h616_display.iter().all(Option::is_some) => {
+                let [Some(de), Some(hdmi), Some(phy), Some(top), Some(tv)] = self.nodes.h616_display else { return Err(Error::NotFound) };
+                let khz = self.display_open(false)?;
+                grants.add(SLOT_SERVICE, self.server(&mut minted, "sunxi_display")?, ALL);
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, de, 0)?, 0);
+                grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, hdmi, 0)?, 0);
+                grants.add(SLOT_IRQ, minted.mint(PLATFORM_MMIO, phy, 0)?, 0);
+                grants.copy(SLOT_MEM, self.dma(index, H616_SCREEN_BYTES)?, 0);
+                grants.add(SLOT_TCON_TOP, minted.mint(PLATFORM_MMIO, top, 0)?, 0);
+                grants.add(SLOT_TCON_TV, minted.mint(PLATFORM_MMIO, tv, 0)?, 0);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("allwinner,sun50i-h616-dw-hdmi clock={}{}", khz, if self.link_word("display-test") { " pattern" } else { "" }));
+            }
             "sunxi_display" => {
                 let (Some(mixer), Some(tcon)) = (self.nodes.de2_mixer, self.nodes.tcon_tv) else { return Err(Error::NotFound) };
                 let (fb, frame) = self.fb;

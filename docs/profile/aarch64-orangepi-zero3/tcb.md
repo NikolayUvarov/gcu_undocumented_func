@@ -5,7 +5,7 @@ What each guarantee would rest on when MIND Core runs on the Orange Pi Zero 3 (H
 | Guarantee | TCB on this board | Status |
 |---|---|---|
 | Every guarantee | **The firmware:** the H618's boot ROM; U-Boot's SPL, which sets the AXP313a's DRAM rail and sets up the DRAM; TF-A's BL31, which stays resident at EL3 as PSCI and the secure monitor; U-Boot and its UEFI until `ExitBootServices`. None is checked by our keys; U-Boot and TF-A are built from the pinned sources of `scripts/boards.toml` by `scripts/board_uboot.sh` | not tested |
-| Memory isolation between tasks; kernel integrity | The CPU (MMU, exception levels); the EL2 state the kernel leaves (100004-PRT-0014); the bootloader and the kernel. `usb_host`, whose EHCI and OHCI do DMA (100004-DRV-0067); the MMC and Ethernet drivers join it when they use DMA, as the IOMMU the tree names is not driven (MC-1.5) | not tested |
+| Memory isolation between tasks; kernel integrity | The CPU (MMU, exception levels); the EL2 state the kernel leaves (100004-PRT-0014); the bootloader and the kernel. `usb_host`, whose EHCI and OHCI do DMA (100004-DRV-0067); `sunxi_display`, which aims the DE's planes (100004-KRN-0320); the MMC and Ethernet drivers join it when they use DMA, as the IOMMU the tree names is not driven (MC-1.5) | not tested |
 | CPU start, reset and power off | PSCI as TF-A's BL31 implements it, by SMC | not tested |
 | Interrupt delivery | The GIC-400 (GICv2) without a GICv2m frame | not tested |
 | The board's layout | U-Boot's device tree, believed for where each device is; the kernel's reader (`common/fdt.rs`, `arch/aarch64/devicetree.rs`) | host tests of Linux's tree only |
