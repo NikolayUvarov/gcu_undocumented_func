@@ -36,6 +36,10 @@ pub fn remote_pixel(mark: Remote, dx: isize, dy: isize, radius: isize) -> bool {
 pub const BADGE_SCREEN: u16 = 3;
 /// `display`'s second client of the compositor (213-KRN-0285): it offers the third screen (`display.wit` 1.5).
 pub const BADGE_THIRD_SCREEN: u16 = 4;
+/// A driver that scans the first screen from buffers it flips (`display.wit` 1.6, 100004-KRN-0323): the H5's
+/// `sunxi_display`, whose region init lends the compositor too, in SLOT_FLIP.
+pub const BADGE_FLIP: u16 = 5;
+pub const SLOT_FLIP: usize = 7;
 /// The driver screens the compositor holds: the second and the third.
 pub const DRIVER_SCREENS: usize = 2;
 /// The driver screen a caller's badge offers or lets go, from init's grant alone (MC-3.11): 0 the second, 1 the third.
