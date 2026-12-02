@@ -17,8 +17,8 @@ const VADD_GROUP: u32 = 64;
 const MATMUL_GROUP: u32 = 8;
 
 fn code() -> Vec<u8> {
-    let dir = std::env::var("MIND_GPU_KERNELS").expect("MIND_GPU_KERNELS: the directory scripts/gpu_kernels.sh built the kernels into");
-    std::fs::read(std::path::Path::new(&dir).join("gfx9_kernels.elf")).expect("gfx9_kernels.elf")
+    let dir = std::env::var("MIND_GPU_KERNELS").expect("MIND_GPU_KERNELS: the target directory scripts/gpu_kernels.sh built the kernels in");
+    std::fs::read(std::path::Path::new(&dir).join("amdgcn-amd-amdhsa/release/gfx9_kernels.elf")).expect("gfx9_kernels.elf")
 }
 
 #[test]
