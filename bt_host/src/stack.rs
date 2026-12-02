@@ -7,7 +7,7 @@ use crate::avdtp;
 use crate::avrcp;
 use crate::buf::{le16, Addr, Queue};
 use crate::ctl::Ctl;
-use crate::devices::{Devices, Kind, Ltk};
+use crate::devices::{Device, Devices, Kind, Ltk};
 use crate::hci;
 use crate::hid;
 use crate::l2cap::{self, Admit, Change, Changes, Channels};
@@ -20,6 +20,12 @@ pub const CONNS: usize = 4;
 pub const PAGE_MS: u64 = 8_000;
 /// An LE connection is waited for longer: a device advertises only while it is awake (a mouse moved, a key pressed).
 pub const LE_CONNECT_MS: u64 = 30_000;
+/// An LE wait is cut to this while another device waits for its slot (700-BLT-0015): an asleep one holds none back.
+pub const LE_TURN_MS: u64 = 5_000;
+/// A cancelled LE connection holds the slot until its LE Connection Complete comes, at most this long.
+pub const LE_CANCEL_MS: u64 = 3_000;
+/// Command Disallowed: a controller's answer to a second connection made while one is (Core 5.3 Vol 1 Part F 2.12).
+pub const DISALLOWED: u8 = 0x0C;
 /// The LE supervision timeout given at least, in 10 ms: 2 s.
 pub const LE_TIMEOUT: u16 = 200;
 pub const RETRY_MS: u64 = 15_000;
@@ -98,9 +104,30 @@ pub struct Stack {
     /// The controller's features (Read Local Supported Features) and whether its buffers are known.
     pub features: [u8; 8],
     pub ready: bool,
-    /// A page or an LE connection being made: the device, since when.
+    /// A BR/EDR page being made: the device, since when.
     pub paging: Option<(Addr, u64)>,
+    /// An LE connection being made beside it (700-BLT-0015), and one cancelled whose end has not come yet (since when).
+    pub connecting: Option<(Addr, u64)>,
+    pub le_cancelled: Option<u64>,
+    /// The controller refused a connection while another was made: from then on one is made at a time.
+    pub one_at_a_time: bool,
     pub started: bool,
+    /// When the stack started: each device's first try and return are said from it.
+    pub started_at: u64,
+}
+
+/// Milliseconds said as seconds and a tenth.
+struct Secs(u64);
+
+impl core::fmt::Display for Secs {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { write!(f, "{}.{}", self.0 / 1000, self.0 % 1000 / 100) }
+}
+
+/// A first try's words in its line: how long after the start it was made.
+struct First(Option<u64>);
+
+impl core::fmt::Display for First {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { self.0.map_or(Ok(()), |ms| write!(f, ": THE FIRST TRY, {} S AFTER THE START", Secs(ms))) }
 }
 
 impl Default for Stack { fn default() -> Self { Self::new() } }
@@ -110,7 +137,7 @@ fn conn_at(conns: &[Option<Conn>], handle: u16) -> Option<usize> { conns.iter().
 impl Stack {
     pub fn new() -> Self {
         Self { ctl: Ctl::new(), chans: Channels::new(), conns: [const { None }; CONNS], devices: Devices::new(), scan: Scan::new(), sdp: sdp::Server::new(),
-               a2dp: avdtp::Source::new(), avrcp: avrcp::Control::new(), hid: hid::Hosts::new(), le: le::Central::new(), ups: Ups::default(), features: [0; 8], ready: false, paging: None, started: false }
+               a2dp: avdtp::Source::new(), avrcp: avrcp::Control::new(), hid: hid::Hosts::new(), le: le::Central::new(), ups: Ups::default(), features: [0; 8], ready: false, paging: None, connecting: None, le_cancelled: None, one_at_a_time: false, started: false, started_at: 0 }
     }
 
     pub fn say(&mut self, args: core::fmt::Arguments) { self.ctl.say(args) }
@@ -124,7 +151,7 @@ impl Stack {
     /// listed, so a machine without them keeps its radio quiet.
     pub fn start(&mut self, now: u64) {
         self.ctl.now = now;
-        self.started = true;
+        (self.started, self.started_at) = (true, now);
         self.ctl.command(hci::READ_LOCAL_FEATURES, &[]);
         self.ctl.command(hci::READ_BUFFER_SIZE, &[]);
         self.ctl.command(hci::SET_EVENT_MASK, &EVENT_MASK.to_le_bytes());
@@ -298,13 +325,25 @@ impl Stack {
     fn failed(&mut self, op: u16, status: u8) {
         self.say(format_args!("COMMAND {:04X} FAILED: STATUS {:02X}", op, status));
         match op {
-            hci::CREATE_CONNECTION | hci::LE_CREATE_CONNECTION => if let Some((addr, _)) = self.paging.take() { self.page_failed(addr, status); },
+            hci::CREATE_CONNECTION => if let Some((addr, _)) = self.paging.take() { let other = !self.le_idle(); self.refused(addr, status, other); },
+            hci::LE_CREATE_CONNECTION => if let Some((addr, _)) = self.connecting.take() { let other = self.paging.is_some(); self.refused(addr, status, other); },
             hci::AUTHENTICATION_REQUESTED | hci::SET_CONNECTION_ENCRYPTION => {
                 // The link it was for cannot be secured: closed.
                 if let Some(c) = self.conns.iter().flatten().find(|c| matches!(c.step, Step::Authenticating | Step::Encrypting)) { let h = c.handle; self.disconnect(h); }
             }
             _ => {}
         }
+    }
+
+    /// A connection the controller refused. Command Disallowed while the other transport's was made: the controller makes
+    /// one at a time (said once), and the device, not counted as failed, goes next; any other status is a failure.
+    fn refused(&mut self, addr: Addr, status: u8, other: bool) {
+        if status != DISALLOWED || !other { self.page_failed(addr, status); return; }
+        if !self.one_at_a_time {
+            self.one_at_a_time = true;
+            self.say(format_args!("THE CONTROLLER MAKES ONE CONNECTION AT A TIME (STATUS 0C WHILE ANOTHER WAS MADE): THE TRIES TAKE TURNS, AN LE WAIT CUT TO {} S WHILE ANOTHER DEVICE WAITS", LE_TURN_MS / 1000));
+        }
+        if let Some(d) = self.devices.get_mut(addr) { d.next_try = 0; }
     }
 
     fn page_failed(&mut self, addr: Addr, status: u8) {
@@ -336,11 +375,19 @@ impl Stack {
         let Some(slot) = self.conns.iter().position(Option::is_none) else { self.ctl.command(hci::DISCONNECT, &[handle as u8, (handle >> 8) as u8, 0x13]); return };
         let kind = self.devices.get(addr).map(|d| d.kind);
         let failed = self.devices.get(addr).map_or(0, |d| d.failures);
-        if let Some(d) = self.devices.get_mut(addr) { (d.failures, d.quiet_tries) = (0, 0); }
+        let first = self.devices.get(addr).filter(|d| !d.came).map(|d| d.tried_at);
+        if let Some(d) = self.devices.get_mut(addr) { (d.failures, d.quiet_tries, d.came) = (0, 0, true); }
         self.ctl.link_up(handle, le);
         self.conns[slot] = Some(Conn { handle, addr, le, outgoing, step: Step::Up, encrypted, kind, since: self.ctl.now, started: false, repaired: false, used_key: false, pdu: Pdu::new() });
         self.say(format_args!("{} CONNECTED{}: HANDLE {:03X}, {}", addr, if le { " OVER LE" } else { "" }, handle, if outgoing { "WE PAGED IT" } else { "IT CAME TO US" }));
         if failed >= LOUD_TRIES { self.say(format_args!("{}: CONNECTED AFTER {} FAILED TRIES", addr, failed)); }
+        // Once a device, since the start (700-BLT-0015): when it came, when it was first tried, the tries failed before.
+        let came = Secs(self.ctl.now - self.started_at);
+        match (first, kind) {
+            (Some(Some(at)), Some(k)) => self.say(format_args!("{} ({}): CAME {} S AFTER THE START; FIRST TRIED AT {} S, {} TRIES FAILED BEFORE", addr, k.name(), came, Secs(at - self.started_at), failed)),
+            (Some(None), Some(k)) => self.say(format_args!("{} ({}): CAME {} S AFTER THE START, BEFORE ITS FIRST TRY", addr, k.name(), came)),
+            _ => {}
+        }
         if le { self.le.link_up(&mut self.ctl, handle, addr, random, self.devices.get(addr).and_then(|d| d.ltk)); return; }
         if outgoing { self.secure(handle); }
     }
@@ -547,10 +594,14 @@ impl Stack {
         match sub {
             hci::LE_CONNECTION_COMPLETE | hci::LE_ENHANCED_CONNECTION_COMPLETE if p.len() >= 11 => {
                 let (status, handle, role, random, addr) = (p[0], le16(p, 1), p[3], p[4] & 1 != 0, Addr::from_wire(&p[5..]));
-                let paged = self.paging.map(|(a, _)| a);
-                // A failure names no peer: it is the connection we asked for (or the one cancelled, counted already).
-                if status != 0 { if let Some(a) = paged { self.paging = None; self.page_failed(a, status); } return; }
-                if paged == Some(addr) { self.paging = None; }
+                let paged = self.connecting.map(|(a, _)| a);
+                // A failure names no peer: it is the connection being made, else the one cancelled (counted already).
+                if status != 0 {
+                    match paged { Some(a) => { self.connecting = None; self.page_failed(a, status); } None => self.le_cancelled = None }
+                    return;
+                }
+                if paged == Some(addr) { self.connecting = None; }
+                self.le_cancelled = None;
                 if role != 0 || self.devices.get(addr).is_none() { self.disconnect(handle); return; }
                 self.link_up(handle, addr, true, random, true, false);
             }
@@ -568,17 +619,23 @@ impl Stack {
         self.chans.tick(&mut self.ctl, &mut changes);
         self.apply(&changes);
         if !self.ready { return; }
-        let busy = self.links() > 0 || self.paging.is_some();
-        self.scan.tick(&mut self.ctl, busy);
         // A page that never ended: cancelled.
         if let Some((addr, since)) = self.paging {
-            let le = self.devices.get(addr).is_some_and(|d| d.kind == Kind::LeHid);
-            if now > since + if le { LE_CONNECT_MS } else { PAGE_MS + 4_000 } {
-                if self.devices.get(addr).is_some_and(|d| d.failures < LOUD_TRIES) {
-                    self.ctl.say(format_args!("{}: {}: CANCELLED", addr, if le { "NOT ADVERTISING" } else { "NO ANSWER TO THE PAGE" }));
-                }
-                if le { self.ctl.command(hci::LE_CREATE_CONNECTION_CANCEL, &[]); } else { self.ctl.command(hci::CREATE_CONNECTION_CANCEL, &addr.0); }
+            if now > since + PAGE_MS + 4_000 {
+                if self.devices.get(addr).is_some_and(|d| d.failures < LOUD_TRIES) { self.ctl.say(format_args!("{}: NO ANSWER TO THE PAGE: CANCELLED", addr)); }
+                self.ctl.command(hci::CREATE_CONNECTION_CANCEL, &addr.0);
                 self.paging = None;
+                self.page_failed(addr, 0x04);
+            }
+        }
+        // An LE connection waits for the device's advertising, but only its turn while another device waits for its slot.
+        if self.le_cancelled.is_some_and(|at| now > at + LE_CANCEL_MS) { self.le_cancelled = None; }
+        if let Some((addr, since)) = self.connecting {
+            let waited = if self.next_due(now, if self.one_at_a_time { None } else { Some(true) }).is_some() { LE_TURN_MS } else { LE_CONNECT_MS };
+            if now > since + waited {
+                if self.devices.get(addr).is_some_and(|d| d.failures < LOUD_TRIES) { self.ctl.say(format_args!("{}: NOT ADVERTISING: CANCELLED", addr)); }
+                self.ctl.command(hci::LE_CREATE_CONNECTION_CANCEL, &[]);
+                (self.connecting, self.le_cancelled) = (None, Some(now));
                 self.page_failed(addr, 0x04);
             }
         }
@@ -586,36 +643,58 @@ impl Stack {
         let late: [Option<(u16, Step)>; CONNS] = core::array::from_fn(|i| self.conns[i].as_ref()
             .filter(|c| !c.le && !c.outgoing && !c.started && matches!(c.step, Step::Up | Step::Secure) && now > c.since + INCOMING_MS).map(|c| (c.handle, c.step)));
         for (h, step) in late.into_iter().flatten() { if step == Step::Up { self.secure(h) } else { self.start_profile(h) } }
-        if self.paging.is_none() && !self.scan.active() && self.ctl.commands_queued() == 0 {
-            // The device due longest goes first, the list's order breaking ties (700-BLT-0012): the first due in the list's
-            // order let an asleep LE mouse, tried again 2 s after each 30 s wait, take every turn from the devices after it.
-            let due = self.devices.list.iter().flatten().filter(|d| now >= d.next_try && !self.conns.iter().flatten().any(|c| c.addr == d.addr))
-                .min_by_key(|d| d.next_try).copied();
-            if let Some(d) = due {
-                self.paging = Some((d.addr, now));
-                if let Some(dev) = self.devices.get_mut(d.addr) { dev.next_try = now + RETRY_MS; }
-                let loud = d.failures < LOUD_TRIES;
-                if d.kind == Kind::LeHid {
-                    if loud { self.say(format_args!("{}: CONNECTING OVER LE ({} ADDRESS)", d.addr, if d.random { "RANDOM" } else { "PUBLIC" })); }
-                    self.ctl.command(hci::LE_CREATE_CONNECTION, &le::create_connection(d.addr, d.random));
-                } else {
-                    if loud { self.say(format_args!("{}: PAGING ({})", d.addr, d.kind.name())); }
-                    let mut b = [0u8; 13];
-                    b[..6].copy_from_slice(&d.addr.0);
-                    // DM1 to DH5, page scan repetition R1, no clock offset, no role switch: we stay the central.
-                    b[6..8].copy_from_slice(&0xCC18u16.to_le_bytes());
-                    b[8] = 1;
-                    b[12] = 0;
-                    self.ctl.command(hci::CREATE_CONNECTION, &b);
-                }
+        // The devices before a listening round (700-BLT-0015): a page and an LE connection at once, unless the controller
+        // makes one at a time; a round waits while a device is due or being connected.
+        if !self.scan.active() && self.ctl.commands_queued() == 0 {
+            if self.one_at_a_time {
+                if self.paging.is_none() && self.le_idle() { if let Some(d) = self.next_due(now, None) { self.try_device(d, now); } }
+            } else {
+                if self.paging.is_none() { if let Some(d) = self.next_due(now, Some(false)) { self.try_device(d, now); } }
+                if self.le_idle() { if let Some(d) = self.next_due(now, Some(true)) { self.try_device(d, now); } }
             }
         }
+        let busy = self.links() > 0 || self.paging.is_some() || !self.le_idle() || self.next_due(now, None).is_some();
+        self.scan.tick(&mut self.ctl, busy);
         self.a2dp.tick(&mut self.ctl, &mut self.chans);
         // A sink watching the playback hears the stream start and stop.
         let playing = self.a2dp.state == avdtp::State::Streaming;
         self.avrcp.playing(&mut self.ctl, &self.chans, playing);
         self.hid.tick(&mut self.ctl, &mut self.chans);
         self.le.tick(&mut self.ctl);
+    }
+
+    /// Whether the LE slot is free: no LE connection being made, and none cancelled whose end has not come.
+    fn le_idle(&self) -> bool { self.connecting.is_none() && self.le_cancelled.is_none() }
+
+    /// The device to try next, of those due, not linked and not being tried, over LE or BR/EDR (None: either): the one
+    /// due longest (700-BLT-0012), at a tie by its kind's rank, then the list's order (700-BLT-0015).
+    fn next_due(&self, now: u64, le: Option<bool>) -> Option<Device> {
+        let trying = |a: Addr| self.paging.is_some_and(|(p, _)| p == a) || self.connecting.is_some_and(|(c, _)| c == a);
+        self.devices.list.iter().flatten()
+            .filter(|d| now >= d.next_try && le.is_none_or(|le| le == (d.kind == Kind::LeHid)) && !trying(d.addr) && !self.conns.iter().flatten().any(|c| c.addr == d.addr))
+            .min_by_key(|d| (d.next_try, d.kind.rank())).copied()
+    }
+
+    /// A page, or an LE connection, started for the device; its first try since the start says when.
+    fn try_device(&mut self, d: Device, now: u64) {
+        let first = First(d.tried_at.is_none().then(|| now - self.started_at));
+        if let Some(dev) = self.devices.get_mut(d.addr) { dev.next_try = now + RETRY_MS; dev.tried_at.get_or_insert(now); }
+        let loud = d.failures < LOUD_TRIES;
+        if d.kind == Kind::LeHid {
+            self.connecting = Some((d.addr, now));
+            if loud { self.say(format_args!("{}: CONNECTING OVER LE ({} ADDRESS){}", d.addr, if d.random { "RANDOM" } else { "PUBLIC" }, first)); }
+            self.ctl.command(hci::LE_CREATE_CONNECTION, &le::create_connection(d.addr, d.random));
+        } else {
+            self.paging = Some((d.addr, now));
+            if loud { self.say(format_args!("{}: PAGING ({}){}", d.addr, d.kind.name(), first)); }
+            let mut b = [0u8; 13];
+            b[..6].copy_from_slice(&d.addr.0);
+            // DM1 to DH5, page scan repetition R1, no clock offset, no role switch: we stay the central.
+            b[6..8].copy_from_slice(&0xCC18u16.to_le_bytes());
+            b[8] = 1;
+            b[12] = 0;
+            self.ctl.command(hci::CREATE_CONNECTION, &b);
+        }
     }
 
     /// PCM for the stream (16-bit stereo, 48 kHz), from the audio gateway's sink; it replaces the tone while it comes.

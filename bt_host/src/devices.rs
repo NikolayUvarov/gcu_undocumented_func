@@ -15,6 +15,8 @@ pub enum Kind { Audio, Hid, LeHid }
 
 impl Kind {
     pub fn name(self) -> &'static str { match self { Kind::Audio => "AUDIO", Kind::Hid => "HID", Kind::LeHid => "LE HID" } }
+    /// The order of devices due at once (700-BLT-0015): input before audio, a classic page (it ends in 5.12 s) before an LE wait.
+    pub fn rank(self) -> u8 { match self { Kind::Hid => 0, Kind::LeHid => 1, Kind::Audio => 2 } }
 }
 
 /// An LE link's long term key as the peripheral distributed it (or as LE Secure Connections made it, EDIV and Rand 0).
@@ -33,6 +35,8 @@ pub struct Device {
     pub next_try: u64, pub failures: u32,
     /// Once its failures are no longer said one by one: the tries since the last line that summed them up, and when.
     pub quiet_tries: u32, pub summed_at: u64,
+    /// Since the stack started (700-BLT-0015): when it was first tried, and whether it has come.
+    pub tried_at: Option<u64>, pub came: bool,
 }
 
 pub struct Devices { pub list: [Option<Device>; DEVICES] }
@@ -71,7 +75,7 @@ impl Devices {
             let (Some(addr), Some(kind), true) = (addr, kind, known) else { bad(n + 1, line); continue };
             if self.get(addr).is_some() { continue; }
             match self.list.iter_mut().find(|d| d.is_none()) {
-                Some(slot) => *slot = Some(Device { addr, kind, random, tone, hz44, volume, key: None, ltk: None, next_try: 0, failures: 0, quiet_tries: 0, summed_at: 0 }),
+                Some(slot) => *slot = Some(Device { addr, kind, random, tone, hz44, volume, key: None, ltk: None, next_try: 0, failures: 0, quiet_tries: 0, summed_at: 0, tried_at: None, came: false }),
                 None => bad(n + 1, line),
             }
         }
