@@ -3,7 +3,8 @@
 //! the levels into a 64-byte FIFO that overruns: the receiver's start, NEC (with its extended and 32-bit forms and its
 //! repeat code), RC-5 and RC-6 frames from synthetic pulse trains, timing within and beyond a remote's tolerance, a FIFO
 //! overrun, packet ends with and without the trailing space, a held key's repeats, the keys a code names (the protocols'
-//! own command sets, data/input/ir.conf) and their event words through the shared PS/2 decoder. Also the H5's tree: the
+//! own command sets, data/input/ir.conf) and their event words through the shared PS/2 decoder, volume up, volume down and
+//! mute as ABI 44's key codes (100004-KRN-0322), and a code's address and command for the log. Also the H5's tree: the
 //! CIR's node, disabled, the page it shares with R_PIO, and init's clock, reset and pin writes. The model is written from
 //! the manual and the protocols, not from the hardware: it says nothing of a board (MC-12.1).
 #![allow(dead_code)]
@@ -26,7 +27,7 @@ mod receiver;
 
 use cir::{Block, Cir, Fault, Timing};
 use decode::{Code, Decoded, Frame, Level, Protocol};
-use keymap::{Act, Key, Keymap, Presses, Said};
+use keymap::{Act, Key, Keymap, Out, Presses, Said};
 use receiver::{Event, Receiver};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -649,8 +650,17 @@ fn keys_reach_the_input_path_as_a_keyboard_s() {
     assert_eq!(word(Key::Delete), Some((KEY_DELETE, '\0')));
     for d in 0..10u8 { assert_eq!(word(Key::Digit(d)), Some((KEY_CHAR, (b'0' + d) as char)), "digit {}", d); }
     for n in 1..=12u8 { assert_eq!(word(Key::F(n)), Some((KEY_F1 + n as u16 - 1, '\0')), "F{}", n); }
-    // Volume and mute have no key in the input path yet.
-    for key in [Key::VolumeUp, Key::VolumeDown, Key::Mute] { assert_eq!(key.scancode(), None); }
+    // Volume and mute: no scan code in the shared decoder, a key code of their own (ABI 44), sent as a press with no
+    // legacy byte that a program reads as any key.
+    for (key, want) in [(Key::VolumeUp, KEY_VOLUME_UP), (Key::VolumeDown, KEY_VOLUME_DOWN), (Key::Mute, KEY_MUTE)] {
+        assert_eq!((key.scancode(), key.code()), (None, Some(want)), "{:?}", key);
+        let word = keymap::press(want, 0);
+        assert_eq!((event_key(word), event_pressed(word), event_byte(word), event_char(word), event_mods(word)), (want, true, 0, 0, 0), "{:?}", key);
+        assert_eq!(keys::Key::from_event(word), Some(keys::Key(word)), "{:?}", key);
+        assert_eq!(event_mods(keymap::press(want, MOD_SHIFT)), MOD_SHIFT);
+    }
+    // Every other key goes through the decoder: no key code of its own.
+    for key in [Key::Up, Key::Enter, Key::Esc, Key::Digit(0), Key::F(12), Key::Space] { assert_eq!(key.code(), None, "{:?}", key); }
     for (name, key) in [("ok", Key::Enter), ("back", Key::Esc), ("0", Key::Digit(0)), ("f12", Key::F(12)), ("volumeup", Key::VolumeUp)] { assert_eq!(Key::by_name(name), Some(key)); }
     for name in ["f0", "f13", "10", "Up", ""] { assert_eq!(Key::by_name(name), None, "{:?}", name); }
 }
@@ -740,4 +750,77 @@ fn the_driver_takes_the_cir_nodes_of_the_a31_family() {
         assert!(node.compatible(&["allwinner,sun6i-a31-ir"]), "{} is of the A31's family", first);
         assert!(cir::CIR.contains(&first));
     }
+}
+
+// The driver's path from a frame to the input path at `now`: what keymap::out sends, the volume keys' words made.
+fn outs(map: &Keymap, presses: &mut Presses, got: &[(u64, Got)]) -> Vec<(u64, Out)> {
+    got.iter().filter_map(|(at, g)| if let Got::Decoded(d) = g { map.out(presses, *d, *at).map(|o| (*at, o)) } else { None }).collect()
+}
+
+#[test]
+fn a_remote_s_volume_keys_taught_in_ir_conf_go_on_as_their_own_key_codes() {
+    use abi::*;
+    // The owner's lines for a NEC remote of address 0x04 (the codes its NO KEY lines named).
+    let mut map = Keymap::new();
+    assert_eq!(map.read(b"nec 0x0418 volumeup\nnec 0x0419 volumedown\nnec 0x041a mute\nnec 0x0410 up\n").keys, 4);
+    let mut rig = Rig::at(8_000_000);
+    // Volume up held for some 800 ms: the frame, then a repeat code each 108 ms.
+    rig.play(&nec(0x04, 0x18));
+    rig.idle(108_000 - 67_500);
+    for _ in 0..7 { rig.play(&nec_repeat()); rig.idle(108_000 - 11_813); }
+    rig.idle(200_000);
+    for command in [0x19, 0x1a, 0x10, 0x55] { rig.play(&nec(0x04, command)); rig.idle(250_000); }
+    let mut got = Vec::new();
+    for _ in 0..250 { let polled = rig.run(10, 10); got.extend(polled.into_iter().map(|g| (rig.now_ms, g))); }
+    let mut presses = Presses::new();
+    let outs = outs(&map, &mut presses, &got);
+    let kinds: Vec<Out> = outs.iter().map(|o| o.1).collect();
+    // The press, its repeats once held 500 ms (two of the seven repeat codes), the other keys, and the unknown code.
+    assert_eq!(kinds, vec![Out::Code(KEY_VOLUME_UP), Out::Code(KEY_VOLUME_UP), Out::Code(KEY_VOLUME_UP), Out::Code(KEY_VOLUME_DOWN), Out::Code(KEY_MUTE),
+                           Out::Scan { extended: true, make: 0x48 }, Out::Unmapped(Code { protocol: Protocol::Nec, scancode: 0x0455, toggle: None })]);
+    assert!(outs[1].0 - outs[0].0 >= keymap::REPEAT_DELAY_MS, "{:?}", outs);
+    // The unknown code's address and command, as its log line names them.
+    assert_eq!(Protocol::Nec.parts(0x0455), (0x04, 0x55));
+    // Without the file, the same frames send no volume key: NEC has no common command set.
+    let mut presses = Presses::new();
+    assert!(self::outs(&Keymap::new(), &mut presses, &got).iter().all(|o| matches!(o.1, Out::Unmapped(_))));
+}
+
+#[test]
+fn the_protocols_own_volume_codes_go_on_as_key_codes() {
+    use abi::*;
+    let map = Keymap::new();
+    let out = |protocol, scancode, toggle| map.out(&mut Presses::new(), Decoded::Code(Code { protocol, scancode, toggle }), 0);
+    // RC-5's TV commands 16, 17 and 13; the MCE remotes' 0x10, 0x11 and 0x0E.
+    assert_eq!(out(Protocol::Rc5, 0x0010, Some(false)), Some(Out::Code(KEY_VOLUME_UP)));
+    assert_eq!(out(Protocol::Rc5, 0x0011, Some(false)), Some(Out::Code(KEY_VOLUME_DOWN)));
+    assert_eq!(out(Protocol::Rc5, 0x000D, Some(false)), Some(Out::Code(KEY_MUTE)));
+    assert_eq!(out(Protocol::Rc6Mce, 0x800F_0410, Some(true)), Some(Out::Code(KEY_VOLUME_UP)));
+    assert_eq!(out(Protocol::Rc6Mce, 0x800F_0411, Some(true)), Some(Out::Code(KEY_VOLUME_DOWN)));
+    assert_eq!(out(Protocol::Rc6Mce, 0x800F_040E, Some(true)), Some(Out::Code(KEY_MUTE)));
+    // Through the receiver: RC-5 volume up, the key held (same toggle), then pressed again (toggle flipped).
+    let mut rig = Rig::at(24_000_000);
+    for toggle in [false, false, false, false, false, false, true] { rig.play(&rc5(true, toggle, 0, 16)); rig.idle(114_000 - 24_900); }
+    let mut got = Vec::new();
+    for _ in 0..100 { let polled = rig.run(10, 10); got.extend(polled.into_iter().map(|g| (rig.now_ms, g))); }
+    let outs = outs(&map, &mut Presses::new(), &got);
+    assert_eq!(outs.first().map(|o| o.1), Some(Out::Code(KEY_VOLUME_UP)));
+    assert_eq!(outs.last().map(|o| o.1), Some(Out::Code(KEY_VOLUME_UP)));
+    // Pressed, repeated once held 500 ms, pressed again: the toggle flipped.
+    assert_eq!(outs.len(), 3, "{:?}", outs);
+}
+
+#[test]
+fn a_code_s_address_and_command_for_the_log() {
+    assert_eq!(Protocol::Nec.parts(0x0418), (0x04, 0x18));
+    assert_eq!(Protocol::NecX.parts(0x34_1245), (0x3412, 0x45));
+    assert_eq!(Protocol::Nec32.parts(0x1234_5678), (0x1234, 0x5678));
+    assert_eq!(Protocol::Rc5.parts(0x0110), (0x01, 0x10));
+    assert_eq!(Protocol::Rc6.parts(0x0A0C), (0x0A, 0x0C));
+    assert_eq!(Protocol::Rc6Mce.parts(0x800F_0410), (0x80_0F04, 0x10));
+    // A decoded frame's scancode split back into what the remote sent.
+    let Some(Decoded::Code(c)) = decode::decode(&levels(&nec(0x04, 0x55))) else { panic!("NEC") };
+    assert_eq!(c.protocol.parts(c.scancode), (0x04, 0x55));
+    let Some(Decoded::Code(c)) = decode::decode(&levels(&nec_bytes([0x34, 0x12, 0x45, 0xBA], 1.0))) else { panic!("NEC extended") };
+    assert_eq!(c.protocol.parts(c.scancode), (0x3412, 0x45));
 }
