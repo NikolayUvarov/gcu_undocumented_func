@@ -60,7 +60,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the SD slot's controller registers (its device-tree node); read-only unless link.conf says mmc-write",
     "the Wi-Fi module's SDIO controller registers (the H5's mmc1 node); a reader of data/firmware/",
     "the Zero 3's EMAC registers (its node's page), a DMA region below 4 GiB; init opened its clocks, reset and pins",
-    "nothing yet: not started until init grants it a display engine (100004-KRN-0315, for DRV's 100004-DRV-0125)",
+    "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page; back buffers of the GOP's frame, kept; nothing elsewhere yet",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
@@ -210,7 +210,7 @@ struct StorePart { driver: &'static str, number: u8, id: partition::Id, first: u
 #[derive(Clone, Copy)]
 struct VfsPart { driver: &'static str, window: u8, number: u8, id: partition::Id, first: u64, count: u32 }
 
-struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usize>; UNITS], devices: [Option<usize>; UNITS], others: [Option<usize>; UNITS], keepers: [Option<usize>; UNITS], restarts: [[u64; RESTART_BUDGET]; UNITS], quarantined: [bool; UNITS], cool: [(usize, usize); UNITS], starts: [u32; UNITS], stopped: [bool; UNITS], missing: [bool; UNITS], screen_mib: u16, store: Option<(Option<&'static str>, Option<&'static str>)>, store_part: Option<Option<StorePart>>,
+struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usize>; UNITS], devices: [Option<usize>; UNITS], others: [Option<usize>; UNITS], keepers: [Option<usize>; UNITS], restarts: [[u64; RESTART_BUDGET]; UNITS], quarantined: [bool; UNITS], cool: [(usize, usize); UNITS], starts: [u32; UNITS], stopped: [bool; UNITS], missing: [bool; UNITS], screen_mib: u16, fb: (u64, usize), store: Option<(Option<&'static str>, Option<&'static str>)>, store_part: Option<Option<StorePart>>,
               // vfs_server's windows of partitioned disks (307-KRN-0229), and the volume the firmware booted from.
               // vfs_whole: the drivers whose whole disk vfs_server holds, where the store takes no partition.
               vfs_parts: [Option<VfsPart>; VFS_PARTS], vfs_whole: [bool; UNITS], boot_volume: BootVolume,
@@ -1269,8 +1269,22 @@ impl Init {
                 grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} clock={:#010x}", compatible, clock));
             }
-            // The boards' display engines (100004-DRV-0122, 0125): an image for now, started once their grants are made.
-            "sunxi_display" => return Err(Error::NotFound),
+            // The H5's flip at vertical blank on U-Boot's scan-out as it is (100004-KRN-0319, for DRV's 100004-DRV-0125): mixer
+            // 0's first 16 KiB; the TCON TV's page, which the driver only reads (MMIO is lent writable: there is no
+            // read-only kind); back buffers of the GOP's frame, from the frame pool below 4 GiB and kept across restarts;
+            // init writes nothing for it. `display-test` in link.conf asks for the board's check of six flips. The
+            // Zero 3's engine (100004-DRV-0122) waits for its own grants.
+            "sunxi_display" => {
+                let (Some(mixer), Some(tcon)) = (self.nodes.de2_mixer, self.nodes.tcon_tv) else { return Err(Error::NotFound) };
+                let (fb, frame) = self.fb;
+                if fb == 0 || frame == 0 { return Err(Error::NotFound); }
+                let registers = minted.mint(PLATFORM_MMIO, mixer, 0)?;
+                grants.add(SLOT_DEV0, minted.window(registers, mind::nodes::DE2_MIXER_WINDOW)?, 0);
+                grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, tcon, 0)?, 0);
+                grants.copy(SLOT_MEM, self.dma(index, mind::nodes::FLIP_BUFFERS * frame.next_multiple_of(4096))?, 0);
+                let mixer_name = core::str::from_utf8(mind::nodes::H5_DE2_MIXER0).unwrap_or("");
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} fb={:#x}{}", mixer_name, fb, if self.link_word("display-test") { " test" } else { "" }));
+            }
             // Each instance its own disk: ramdisk for vfs_server's ram:, ramdisk#1 for the block store (300-KRN-0001), and
             // ramdisk#2 the boot volume the loader read into memory, read-only, on a live boot alone (352-KRN-0268).
             "ramdisk" => {
@@ -2978,7 +2992,7 @@ fn main(info: &'static BootInfo) { wire::with_timeout(CALL_LIMIT_MS, || boot(inf
 
 fn boot(info: &'static BootInfo) {
     let screen_mib = (info.stride * info.height * 4).div_ceil(1 << 20) as u16;
-    let mut init = Init { plans: [None; UNITS], pids: [0; UNITS], dma: [None; UNITS], devices: [None; UNITS], others: [None; UNITS], keepers: [None; UNITS], restarts: [[0; RESTART_BUDGET]; UNITS], quarantined: [false; UNITS], cool: [(0, 0); UNITS], starts: [0; UNITS], stopped: [false; UNITS], missing: [false; UNITS], screen_mib, store: None, store_part: None,
+    let mut init = Init { plans: [None; UNITS], pids: [0; UNITS], dma: [None; UNITS], devices: [None; UNITS], others: [None; UNITS], keepers: [None; UNITS], restarts: [[0; RESTART_BUDGET]; UNITS], quarantined: [false; UNITS], cool: [(0, 0); UNITS], starts: [0; UNITS], stopped: [false; UNITS], missing: [false; UNITS], screen_mib, fb: (info.fb_ptr as u64, info.stride * info.height * 4), store: None, store_part: None,
                          vfs_parts: [None; VFS_PARTS], vfs_whole: [false; UNITS], boot_volume: info.boot_volume,
                          link: (info.link_present != 0).then_some(info.link_words),
                          boot: idl_init::Boot { slot: info.boot_slot.slot as u8, trial: info.boot_slot.trial != 0, ..Default::default() },
