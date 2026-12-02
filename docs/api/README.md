@@ -223,6 +223,8 @@ Handoff 44 adds `sun8i_emac`, the Zero 3's Ethernet, after `bcm_fmac` and last b
 
 Handoff 45 adds `sunxi_display` and `sunxi_ir`, the boards' display engines and the H5's IR receiver, after `sun8i_emac` and last before the shell (100004-KRN-0315): 58 images, `BootInfo` 1344 bytes. `audio_gw` is on the aarch64 image too, started there on the H5's codec alone (100004-KRN-0316).
 
+Handoff 46 adds the first screen's modes after the seed (100004-KRN-0324, APP's request): `screen_modes`, each drawable mode the GOP listed up to 2880x1800, once, as `width << 16 | height` in the GOP's order (at most `SCREEN_MODES_MAX`, 32), `screen_mode_count`, `screen_asked`, the mode the line `mode first WIDTHxHEIGHT` of `data/displays.txt` asked for (0 for `mode first auto` or no line), and `screen_choice`: `SCREEN_AUTO` (nothing asked: the monitor's preferred mode from its EDID, else the firmware's, 211-PRT-0011), `SCREEN_SET` (the mode asked is the screen's), `SCREEN_NOT_LISTED` (it is not listed with a linear framebuffer, or is past 2880x1800: chosen as if nothing were asked). The loader reads the file from its own volume before it picks the mode. Tasks get them as the loader wrote them; `BootInfo` 1480 bytes.
+
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`.
 

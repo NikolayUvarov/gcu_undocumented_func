@@ -25,9 +25,38 @@ pub fn preferred(edid: &[u8]) -> Result<(usize, usize), Refused> {
     Ok((width, height))
 }
 
+/// The first screen's mode `data/displays.txt` asks for (100004-KRN-0324): the last line `mode first WIDTHxHEIGHT`, or
+/// `mode first auto`, which asks for none; None too without such a line. Words in any case; other lines are not ours.
+pub fn asked(text: &[u8]) -> Option<(usize, usize)> {
+    let mut asked = None;
+    for line in text.split(|&b| b == b'\n') {
+        let line = core::str::from_utf8(line).unwrap_or("");
+        let mut words = line.split_ascii_whitespace();
+        let (Some(mode), Some(first), Some(size), None) = (words.next(), words.next(), words.next(), words.next()) else { continue };
+        if !mode.eq_ignore_ascii_case("mode") || !first.eq_ignore_ascii_case("first") { continue; }
+        if size.eq_ignore_ascii_case("auto") { asked = None; continue; }
+        let Some((w, h)) = size.split_once(['x', 'X']) else { continue };
+        if let (Ok(w), Ok(h)) = (w.parse::<usize>(), h.parse::<usize>()) { if w > 0 && h > 0 && w < 1 << 16 && h < 1 << 16 { asked = Some((w, h)); } }
+    }
+    asked
+}
+
+/// The modes handed to the system: each drawable one up to PIXELS_MAX, once, as width << 16 | height, in the GOP's order.
+pub fn listed(modes: &[(usize, usize, bool)], out: &mut [u32]) -> usize {
+    let mut count = 0;
+    for &(w, h, ok) in modes {
+        if !ok || w * h > PIXELS_MAX || w >= 1 << 16 || h >= 1 << 16 || count == out.len() { continue; }
+        let word = (w as u32) << 16 | h as u32;
+        if !out[..count].contains(&word) { out[count] = word; count += 1; }
+    }
+    count
+}
+
 /// What the loader does with the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
+    /// Mode `n` is the one data/displays.txt asked for: set it (or keep it, if current).
+    Asked(usize),
     /// Mode `n` is the monitor's preferred one: set it (or keep it, if current).
     Preferred(usize),
     /// The firmware's mode stays: no preferred mode, or it is not listed with a linear framebuffer, or it is larger than
@@ -42,7 +71,10 @@ pub enum Choice {
 /// The mode to use among `modes` (width, height, drawable), with the firmware's current one drawable or not and the
 /// monitor's preferred size if its EDID gave one. Without an EDID the firmware's mode is kept: a mode the monitor did not
 /// say it shows may leave the screen dark.
-pub fn choose(modes: &[(usize, usize, bool)], current_drawable: bool, preferred: Option<(usize, usize)>) -> Choice {
+pub fn choose(modes: &[(usize, usize, bool)], current_drawable: bool, preferred: Option<(usize, usize)>, asked: Option<(usize, usize)>) -> Choice {
+    if let Some((w, h)) = asked.filter(|&(w, h)| w * h <= PIXELS_MAX) {
+        if let Some(n) = modes.iter().position(|&(mw, mh, ok)| ok && mw == w && mh == h) { return Choice::Asked(n); }
+    }
     if let Some((w, h)) = preferred.filter(|&(w, h)| w * h <= PIXELS_MAX) {
         if let Some(n) = modes.iter().position(|&(mw, mh, ok)| ok && mw == w && mh == h) { return Choice::Preferred(n); }
     }
