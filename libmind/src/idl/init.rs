@@ -36,11 +36,12 @@ impl Wire for Error {
 
 /// A boot service: its PID (0 if it does not run), how often init started it, whether it runs or is quarantined
 /// (it failed too often; `run` lifts that), what it holds, and whether it runs an image from data/link/ in place of
-/// its verified boot image (1.6, `replace`).
+/// its verified boot image (1.6, `replace`). `holds` is cut to 32 bytes since 1.16, so 80 services take the stack
+/// 64 did at 1.15: a client decodes the list on its stack (the shell's `reboot`, 100004-KRN-0315).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Service { pub name: Text<16>, pub pid: u64, pub starts: u32, pub running: bool, pub quarantined: bool, pub holds: Text<48>, pub replaced: bool }
+pub struct Service { pub name: Text<16>, pub pid: u64, pub starts: u32, pub running: bool, pub quarantined: bool, pub holds: Text<32>, pub replaced: bool }
 impl Wire for Service {
-    const MAX: usize = <Text<16> as Wire>::MAX + <u64 as Wire>::MAX + <u32 as Wire>::MAX + <bool as Wire>::MAX + <bool as Wire>::MAX + <Text<48> as Wire>::MAX + <bool as Wire>::MAX;
+    const MAX: usize = <Text<16> as Wire>::MAX + <u64 as Wire>::MAX + <u32 as Wire>::MAX + <bool as Wire>::MAX + <bool as Wire>::MAX + <Text<32> as Wire>::MAX + <bool as Wire>::MAX;
     fn encode(&self, w: &mut Writer) -> Option<()> { self.name.encode(w)?; self.pid.encode(w)?; self.starts.encode(w)?; self.running.encode(w)?; self.quarantined.encode(w)?; self.holds.encode(w)?; self.replaced.encode(w)?; Some(()) }
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { name: Wire::decode(r)?, pid: Wire::decode(r)?, starts: Wire::decode(r)?, running: Wire::decode(r)?, quarantined: Wire::decode(r)?, holds: Wire::decode(r)?, replaced: Wire::decode(r)? }) }
 }
@@ -202,9 +203,9 @@ pub fn run(endpoint: Endpoint, name: &str) -> Result<u64> {
 }
 
 /// The boot services and their further instances in boot order (1.1; up to 32 since issue 205, 64 since 1.2: a
-/// third VirtIO disk made 33, 251-KRN-0031; 96 since 1.16: handoff 45's 58 images and 7 instances made 65,
+/// third VirtIO disk made 33, 251-KRN-0031; 80 since 1.16: handoff 45's 58 images and 7 instances made 65,
 /// 100004-KRN-0315).
-pub fn list(endpoint: Endpoint) -> Result<core::result::Result<List<Service, 96>, Error>> {
+pub fn list(endpoint: Endpoint) -> Result<core::result::Result<List<Service, 80>, Error>> {
     let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
@@ -212,9 +213,9 @@ pub fn list(endpoint: Endpoint) -> Result<core::result::Result<List<Service, 96>
     };
     let reply = wire::call_buffer(endpoint, 2 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
-    let length = wire::buffer_reply(&reply, 7970, false, false)?;
+    let length = wire::buffer_reply(&reply, 5362, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
-    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Service, 96> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Service, 80> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
 /// Stops a running service; init does not restart it until it is started again, and its clients' calls fail with
@@ -346,8 +347,8 @@ pub fn link_console(endpoint: Endpoint) -> Result<core::result::Result<bool, Err
     Ok(Ok(wire::field(&reply, 0, 16, 1) != 0))
 }
 
-/// Up to 96 since 1.16, as `list` (100004-KRN-0315).
-pub fn boot_plan(endpoint: Endpoint) -> Result<core::result::Result<List<Planned, 96>, Error>> {
+/// Up to 80 since 1.16, as `list` (100004-KRN-0315).
+pub fn boot_plan(endpoint: Endpoint) -> Result<core::result::Result<List<Planned, 80>, Error>> {
     let mut buffer = wire::Wiped(Pages::new(8192).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
@@ -355,9 +356,9 @@ pub fn boot_plan(endpoint: Endpoint) -> Result<core::result::Result<List<Planned
     };
     let reply = wire::call_buffer(endpoint, 12 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
-    let length = wire::buffer_reply(&reply, 7010, false, false)?;
+    let length = wire::buffer_reply(&reply, 5842, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
-    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Planned, 96> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Planned, 80> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
 pub fn configuration(endpoint: Endpoint) -> Result<core::result::Result<Configuration, Error>> {
@@ -472,7 +473,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
         }
         2 => {
             let mut copy = [0u8; 1];
-            let (call, length) = wire::take_buffer(request, cap, 7970, &mut copy)?;
+            let (call, length) = wire::take_buffer(request, cap, 5362, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::List, call))
@@ -540,7 +541,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
         }
         12 => {
             let mut copy = [0u8; 1];
-            let (call, length) = wire::take_buffer(request, cap, 7010, &mut copy)?;
+            let (call, length) = wire::take_buffer(request, cap, 5842, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::BootPlan, call))
@@ -586,7 +587,7 @@ pub fn reply_run(call: Call, value: Result<u64>) -> Result<()> {
 }
 pub fn reply_list(call: Call, value: core::result::Result<&[Service], Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
-    wire::reply_buffer(call, |w| codec::encode_slice::<Service, 96>(value, w))
+    wire::reply_buffer(call, |w| codec::encode_slice::<Service, 80>(value, w))
 }
 pub fn reply_stop(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
@@ -626,7 +627,7 @@ pub fn reply_link_console(call: Call, value: core::result::Result<bool, Error>) 
 }
 pub fn reply_boot_plan(call: Call, value: core::result::Result<&[Planned], Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
-    wire::reply_buffer(call, |w| codec::encode_slice::<Planned, 96>(value, w))
+    wire::reply_buffer(call, |w| codec::encode_slice::<Planned, 80>(value, w))
 }
 pub fn reply_configuration(call: Call, value: core::result::Result<Configuration, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
