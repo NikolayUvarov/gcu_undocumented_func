@@ -67,6 +67,11 @@ fn bluetooth_on_path_b_does_not_fail_the_restores_of_the_calibrations(){run(2,|d
     let done=result.unwrap();assert_eq!(state,State::ChannelTuned);assert_eq!(done.tssi.reports,[[160,100],[200,142]]);
 });}
 #[test]
+fn path_as_dac_gain_table_read_back_changed_does_not_fail_tssi(){run(2,|d|{d.dac_gain_a=true;},0,|d,result,state|{
+    let done=result.unwrap();assert_eq!(state,State::ChannelTuned);assert_eq!(done.tssi.reports,[[160,100],[200,142]]);
+    assert_eq!(d.inner.get(0x15a38,4),0);
+});}
+#[test]
 fn all_three_policy_bound_authorities_are_checked_before_any_rfk_or_mcc(){for invalid in 1..=3{run(2, |_|{},invalid,|d,result,state|{
     assert_eq!(result.unwrap_err().stage,Stage::Guard);assert_eq!(state,State::ChannelTuned);
     assert!(d.channel.as_ref().unwrap().commands.is_empty()&&d.channel.as_ref().unwrap().shots.is_empty());

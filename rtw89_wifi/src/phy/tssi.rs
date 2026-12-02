@@ -89,9 +89,9 @@ fn configure(bus:&mut impl RegisterIo,cal:&Calibration,path:usize,subband:Subban
         (Subband::Ghz5High,0)=>tables::ALIGN_A_5G3_ALL_DEFS,(Subband::Ghz5High,_)=>tables::ALIGN_B_5G3_ALL_DEFS};
     let blocks=if path==0{[tables::DAC_GAIN_DEFS_A,slope,align,tables::SLOPE_DEFS_A]}
         else{[tables::DAC_GAIN_DEFS_B,slope,align,tables::SLOPE_DEFS_B]};
-    // Path B's DAC gain table read back changed at 0x7a10, 0x7a1c and 0x7a2c on the Ryzen (2026-11-08), as its thermal
-    // table and RF 0x85 did (2026-11-06): path B is shared with Bluetooth.
-    if path==1{table_unread(bus,blocks[0])?;}else{table(bus,blocks[0])?;}
+    // Each path's DAC gain table is written unread, as Linux's rtw89_rfk_parser: on the Ryzen path B's read back changed at
+    // 0x7a10, 0x7a1c and 0x7a2c (2026-11-08), path A's at 0x5a38 on 2.4 GHz channel 8 while Bluetooth paged (2026-12-02).
+    table_unread(bus,blocks[0])?;
     for block in &blocks[1..]{table(bus,block)?;}Ok(())
 }
 // _tssi_get_ofdm_group: the board's OFDM DE group, or between two (TSSI_EXTRA_GROUP: their average).
