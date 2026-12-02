@@ -1,5 +1,5 @@
 {
-  "budget": 8680,
+  "budget": 8705,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -70,6 +70,16 @@
       "date": "2026-11-30",
       "to": 8680,
       "why": "100004-KRN-0307 (31 lines: kernel/src/arch/aarch64/devicetree.rs's stop_usb, 27; its module in mod.rs, 2; the call in main.rs, 2; which nodes and what to write are common/usb_halt.rs, outside kernel/src, shared with the host tests): the tree's EHCI and OHCI the firmware left running, stopped before its boot-services memory joins the frame pool. U-Boot leaves them walking lists and writing frame numbers in that memory (DRV saw the Zero 3's OHCI so), and the kernel alone hands that memory out, before any driver runs: no task could stop them first. 8669 lines after it; about 11 of room."
+    },
+    {
+      "date": "2026-12-02",
+      "to": 8700,
+      "why": "100004-KRN-0319 (21 lines: frames.rs's allocate_below, 9; memory.rs's Region::below and from_frames, 7; PLATFORM_DMA's choice of pool and its own limit in scheduler.rs, 5): a DMA region over 8 MiB, the H5's two 2560x1440 back buffers for sunxi_display, from the frame pool wholly below 4 GiB, as the 64 MiB arena cannot give 28 MiB. Physically contiguous memory a device may write is the kernel's to hand out, from the frames only it holds, and below the bound a device reaches (MC-1.5, MC-3.1): no task can make it. 8697 lines after it; about 3 of room."
+    },
+    {
+      "date": "2026-12-02",
+      "to": 8705,
+      "why": "100004-KRN-0320 (5 lines in arch/aarch64/devicetree.rs; the blocks' list and the rule are common/nodes.rs's add_h616_display, outside kernel/src, with its host test): the H616's five display blocks added to the platform nodes' table on a tree that names none of them (the Zero 3's U-Boot tree). What PLATFORM_MMIO lends is the kernel's table, checked against every other node, RAM and the kernel's own registers (MC-3.1, MC-3.3); init cannot add to it. 8702 lines after it; about 3 of room."
     }
   ]
 }
