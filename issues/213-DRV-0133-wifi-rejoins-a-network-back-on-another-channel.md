@@ -29,6 +29,12 @@ MacBook (`bcm_wifi`) rejoined with.
 - **`service.rs`:** in data mode, a `set-channel` to any other channel this radio tunes (`band::band`) ends the data
   mode. The station that asks it has left the admitted channel's network: a scan after a loss, `wifi leave` and a scan,
   or a join elsewhere. `dot11` scans only when it is not joined or joining.
+  - **Agreed with NET on 2026-11-28** (`internal-dev-messages`: DRV's question in
+    `NET/2026-11-28T0920Z-DRV-re-0097-…`, NET's answer in `DRV/2026-11-28T1108Z-NET-re-0097-0098-…`). `wlan` never tunes
+    the radio away while it is joined and means to stay: no background scan, no roaming, a rejoin on the same channel.
+    So a tune to another channel can itself mean "the station left", with no change to `wlanhw.wit`. NET will ask for a
+    `leave` call in a wlanhw 2.1 before `wlan` gains roaming or a background scan. DRV named that task 213-DRV-0117
+    then, but never opened it; this is it.
   - The tune is answered `no-device`, wlanhw's "the radio is not up".
   - The service logs `Event::Left` and stops as `Fatal::Left` (the admitted channel, the one asked, whether the firmware
     was still told of a link). The data mode shuts down as for any stop.
@@ -40,10 +46,13 @@ MacBook (`bcm_wifi`) rejoined with.
 - **Lines:** `[RTW89] THE STATION TUNES TO CHANNEL c, OFF ADMITTED CHANNEL a: NO-DEVICE, THE DATA MODE ENDS; A FRESH
   DRIVER LISTENS ON EVERY CHANNEL (213-DRV-0133)`, then
   `[RTW89] THE STATION LEFT CHANNEL a FOR c: EXITING, SO THAT INIT STARTS A FRESH DRIVER THAT LISTENS ON EVERY CHANNEL (213-DRV-0133)`.
-- **Not taken:** a retune inside the data mode, as Linux's channel context moves. The data session is built one-way
-  from the startup session, its checks hold the admitted channel's RF registers, and its calibration is that channel's.
-  A return to the receive-only service in the same process would rebuild the DMA rings that `init` clears between two
-  instances.
+- **Not taken:**
+  - a retune inside the data mode, as Linux's channel context moves. The data session is built one-way from the startup
+    session, its checks hold the admitted channel's RF registers, and its calibration is that channel's;
+  - a return to the receive-only service in the same process, which the 2026-11-28 message proposed. It would rebuild
+    the startup session and the DMA rings that `init` clears between two instances. The restart reuses the path a
+    stalled receive takes (801-DRV-0071). Its cost is the restart budget (Limits), and the in-process return is the way
+    to remove that cost later.
 
 ## Acceptance criteria
 
