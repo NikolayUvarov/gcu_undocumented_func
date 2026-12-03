@@ -5,7 +5,6 @@
 use super::board;
 use crate::abi::NODE_CONSOLE;
 
-pub const PORTS: [(u16, u16); 0] = [];
 pub fn ports(_start: usize, _end: usize) -> bool { false }
 /// The table from board.rs's record, when the device tree did not fill it.
 pub fn nodes() {
