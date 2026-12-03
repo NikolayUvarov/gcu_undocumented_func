@@ -226,3 +226,12 @@ fn the_volume_keys_are_codes_of_their_own() {
         assert_eq!(event_key(input_event(0, code, 0, true, 0)), code);
     }
 }
+
+#[test]
+fn the_volume_keys_are_named() {
+    // 100004-KRN-0330: a remote's volume keys (DRV's `sunxi_ir`, ABI 44) are named, not `Unknown`.
+    for (code, named) in [(KEY_VOLUME_UP, keys::Code::VolumeUp), (KEY_VOLUME_DOWN, keys::Code::VolumeDown), (KEY_MUTE, keys::Code::Mute)] {
+        let Event::Key(word) = key(code, 0) else { unreachable!() };
+        assert_eq!(Key::from_event(word).map(Key::code), Some(named));
+    }
+}
