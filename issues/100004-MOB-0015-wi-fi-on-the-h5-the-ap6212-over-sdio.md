@@ -1,6 +1,6 @@
 # 100004-MOB-0015 — Wi-Fi on the Orange Pi Zero Plus 2: the AP6212's BCM43430 over SDIO
 
-**Type:** driver (the board's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: phase 1 and phase 2a seen on the board; phase 2b: the firmware's supplicant checked on the board, `bcm_fmac` serves NET's draft of `wlanfm.wit` 1.0 against the model, below; no join on the board) · **Blocked by:** for a station on the board, `init`'s grant of `bcm_fmac`'s service endpoint to `wlan` (`KRN`) and `wlan`'s side of `wlanfm.wit` (100004-NET-0103); `KRN`'s part for the first run is in `main` (100004-KRN-0306, and MOB's preboot 100004-MOB-0017) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-11.5, MC-12.1, MC-12.3
+**Type:** driver (the board's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-02: `bcm_fmac` serves `wlanfm.wit` 1.0 to `wlan` on the board, scan and results through the station seen; no join on the board yet, below) · **Blocked by:** a join on the board: the maintainer's network joined once by its owner (its passphrase is never this task's), on a trial boot of the bench release; `wlan`'s stack (100004-NET-0103, asked); the landing of 100004-NET-0103's `wlan` side and 100004-KRN-0318 with this server; `KRN`'s part for the first run is in `main` (100004-KRN-0306, and MOB's preboot 100004-MOB-0017) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -71,7 +71,12 @@ firmware and an NVRAM text into the chip's RAM over SDIO and then talks to it in
 - [x] **Phase 2b, the board's firmware:** its supplicant answers (`sup_wpa`), takes `sup_wpa` 1, `wsec` 4, `wpa_auth`
       0x80 and a PMK by WLC_SET_WSEC_PMK, nothing joined. Seen on 2026-11-30 ("Phase 2b on the board", below).
 - [x] **Phase 2b, host tests:** `bcm_fmac` serves NET's draft of `wlanfm.wit` 1.0: each call against the model, a
-      join (open and WPA2-PSK) and its link up and down, a leave, frames both ways, the country (below).
+      join (open and WPA2-PSK) and its link up and down, a leave, frames both ways, the country (below). Since
+      2026-12-02 the fixed 1.0: `privacy`, whole elements, the TKIP group, each link-down's cause.
+- [x] **Phase 2b, the board, the server under `wlan`:** `bcm_fmac` serves `wlanfm.wit` 1.0 on the endpoint `init` lends
+      it (100004-KRN-0318), `wlan` takes it as its FullMAC radio, sets the country `00`, and a scan through the station
+      (`wifi scan` over the link) lists the networks around. Seen on 2026-12-02 ("Phase 2b with `wlan` on the board",
+      below), with `wlan`'s stack raised on the bench only.
 - [ ] **Phase 2b, the board:** `wlan` joins a WPA2 network through `bcm_fmac` (100004-NET-0103); DHCP; a ping; then the
       Effector agent over Wi-Fi.
 - **What is not tested** stays listed (MC-12.3): see "Not done, not tested".
@@ -543,10 +548,15 @@ passed (1249 s; `tests/sunxi_sdio_host.rs` 20, `tests/idl_fuzz_host.rs` with `wl
 `build (aarch64)` (223 s) and `aarch64: programs, shell and four CPUs` (645 s) passed at 4b308ba22 (QEMU has no such
 device, so `init` does not start `bcm_fmac` there).
 
-**Not done, not tested:** a join on the board (no passphrase is on the board, and none may be handled by this task);
-the board's run of the server (`init` lends `bcm_fmac` no service endpoint yet); data on the air; MIC_ERROR (no TKIP
-joins); the firmware's own roaming (off); a network with a TKIP group cipher (`wsec` is AES alone, as the draft's CCMP
-pairwise and group); a cold start with these builds.
+**Not done, not tested:**
+- a join on the board (no passphrase is on the board, and none may be handled by this task);
+- data on the air;
+- MIC_ERROR (no TKIP joins);
+- the firmware's own roaming (off);
+- a network with a TKIP group cipher (`wsec` 6 since 2026-12-02, model only);
+- a cold start with these builds.
+
+The server's run on the board: below, 2026-12-02.
 
 ### Waits for others
 
@@ -555,6 +565,101 @@ pairwise and group); a cold start with these builds.
 - **`KRN`:** `init` lends `bcm_fmac` a service endpoint and gives `wlan` its client (the grant of 100004-NET-0103's plan,
   item 4); mmc1's module clock (100004-KRN-0310) for more than about 100 KB/s.
 - **Then MOB, on the board:** the maintainer's own network joined by `wlan` (its passphrase never here), DHCP, a ping.
+
+Since 2026-12-02: NET's 1.0 and `wlan`'s side and KRN's grant are made. What waits is below ("Phase 2b with `wlan` on
+the board").
+
+## Phase 2b with `wlan` on the board (2026-12-02)
+
+`wlanfm.wit` 1.0 was fixed by NET (35124492d) with MOB's remarks; `wlan`'s FullMAC side
+(`claude/100004-NET-0103-wlan-fullmac` df4df6292) and `init`'s grant (`claude/100004-KRN-0318-bcm-fmac-serves-wlan`
+04fd12f0a) waited for this server.
+
+**Made** (on `claude/100004-MOB-0015-h5-wifi-wlanfm`, `main` 9324d1878 and 35124492d merged in):
+- **bd4233335, 1.0 as fixed:**
+  - `heard.privacy`, the capability's Privacy bit;
+  - `rsn` and `wpa` whole, up to 257 bytes with their ID and length, so none is cut;
+  - `wpa2-psk-tkip-group`: `wsec` 6 (AES and TKIP), WPA2-PSK, the firmware's supplicant; the PMK exactly 32 bytes;
+  - `event.cause`, each link-down's:
+    - `left`: the radio's leave, reason 3 sent;
+    - `not-found`: SET_SSID failed with no refusal before it; an AUTH or ASSOC that timed out is none;
+    - `refused`: an AUTH's or ASSOC's FAIL, its 802.11 status;
+    - `handshake`: PSK_SUP not keyed, its reason;
+    - `deauthenticated` and `disassociated`: the 802.11 reason;
+    - `lost`: LINK down alone;
+    - `timeout`: the 15 s join deadline.
+- **375cc2761, the scan's channels** (found on the board, below): a channel of the chip's (1 to 13) that the station's
+  limits leave is scanned where the firmware takes it and skipped where it does not; invalid stay a channel not the
+  chip's, one the limits leave out, one twice, or a list of which the firmware takes none.
+
+**Tested** (LEG9's WSL2):
+- `tests/bcm_fmac_host.rs`, 58 tests: each cause, the TKIP group's `wsec`, the privacy bit, a 257-byte element kept whole,
+  the station's 13 channels under `00` scanned on the 11 the firmware's US takes.
+- bd4233335: `scripts/ci_local.sh` groups `build (x86)` and `host tests` (2609 s) passed.
+- The bench `claude/MOB-h5-bench-wifi` b53a6fd03 (`main` with this branch, NET's and KRN's): `build (aarch64)`,
+  `aarch64: programs, shell and four CPUs` (872 s) and `aarch64: network, TLS and Effector` (2067 s) passed. QEMU has no
+  FullMAC radio: `wlan`'s FullMAC path does not run there.
+
+**The board run:** the Orange Pi Zero Plus2 on LEG9's COM16, its card of `fast-test` 7a0af44dc654 (slot A,
+`--slots --link-dev --mmc-write --keep-settings`), the firmware, NVRAM and CLM blob put again into `data/firmware/brcm/`
+over the link (the card's write had none). The bench's release 202612022137 went into slot B by
+`scripts/link_update.py` at 115200 bit/s (117 files, 3320 s; the updater refused it as `Expired` until the board's
+clock was set by `date set` over the link: it held none since its power came). Three trial boots of slot B, each
+refused after 600 s, as no network reaches the Effector server; then slot A. Their lines, the bench's own build:
+```
+0.090 init: [INIT] BUILD: BRANCH claude/MOB-h5-bench-wifi, COMMIT b53a6fd03dfb
+4.740 bcm_fmac: [BCM_FMAC] SDIO CARD: MANFID 0x02d0:0xa9a6, 2 FUNCTIONS, CCCR REVISION 0x32, CAPABILITY 0x02, RCA 0x0001, 4 DATA LINES; CARD CLOCK 50221287 HZ UNDIVIDED (TIMED), DIVIDERS 79 TO IDENTIFY, 2 AFTER
+5.040 kernel: MIND CORE KERNEL: PLATFORM NODE 18 (allwinner,sun50i-h5-ccu) REGISTER +0x8C: 0x8002000E -> 0x8100000B
+5.190 bcm_fmac: [BCM_FMAC] UP IN 519 MS
+6.090 bcm_fmac: [BCM_FMAC] THE FIRMWARE'S SUPPLICANT ("sup_wpa" READ 0): WPA2-PSK JOINS WITH THE STATION'S PMK
+6.120 bcm_fmac: [BCM_FMAC] RADIO READY: 11 CHANNELS NOW (1 2 3 4 5 6 7 8 9 10 11), COUNTRY US; NONE SET UNTIL THE STATION SETS ONE
+6.130 bcm_fmac: [BCM_FMAC] SERVING idl/wlanfm.wit 1.0.0 ON SLOT_SERVICE: MAC b0:f1:ec:60:6e:a0
+6.140 wlan: [WLAN] FULLMAC RADIO B0:F1:EC:60:6E:A0, 13 CHANNELS OF ITS OWN, 11 UNDER ITS LIMITS NOW: ITS FIRMWARE SCANS, JOINS AND MAKES THE HANDSHAKE
+6.210 bcm_fmac: [BCM_FMAC] COUNTRY 00 FROM THE STATION: 13 CHANNELS, 2 TO LISTEN ON ONLY; CHANNELS NOW 1 2 3 4 5 6 7 8 9 10 11; EIRP NOT APPLIED (THE FIRMWARE'S CLM KEEPS THE POWER)
+6.230 wlan: [WLAN] AUTO-JOIN: NO REMEMBERED NETWORK; A JOIN NEEDS THE USER
+6.660 init: [INIT] TRIAL BOOT: EVERY BOOT SERVICE STARTED, THE BOOT VOLUME MOUNTED; CONFIRMED ONCE THE EFFECTOR SERVER ACCEPTS THE AGENT'S HEARTBEAT, WITHIN 600 S OF READY
+```
+- **mmc1's clock (100004-KRN-0310):** `init`'s masked write took U-Boot's 0x8002000E to 0x8100000B; `bcm_fmac` timed a
+  card clock of 50.1 to 50.2 MHz undivided and runs at 12.5 MHz (divider 2): the bring-up, the firmware's 419 798 bytes
+  read back, takes 519 ms (11 061 ms at U-Boot's 200 kHz).
+- **The scan through the station** (`mindlink run wifi scan`):
+  - **First:** `wlan`, under `00`, asked its 13 channels, and `bcm_fmac` refused them as invalid: `SCAN OF 13 CHANNELS
+    REFUSED: Invalid`. The firmware keeps its CLM's US, so it takes 1 to 11. Fixed by 375cc2761.
+  - **Then:** with that build replaced over the link, `wlan` faulted decoding the results:
+    `wlan PID=24 FAULT VECTOR 36`; `faults` gave ESR 0x92000007 at its stack's guard page, in
+    `<List<wlanfm::Heard, 16> as Wire>::decode`. Sixteen heards of two 257-byte elements are past the 64 KiB a task
+    has without PT_GNU_STACK. NET was told (`NET/2026-12-02T2305Z-MOB-…`).
+  - **Last:** with a bench-only `wlan` of 256 KiB of stack (53515a1f0, not for landing) also replaced, `wifi scan` listed
+    the 9 networks around, the maintainer's among them.
+- **`wifi join` from the link** reads its `--passphrase-file` in `data/link/`: tried with a made-up network and a
+  made-up passphrase, answered `no network of that name was heard`.
+- **Also seen on these boots** (for 100004-MOB-0019, 0020, DRV-0123, DRV-0124):
+  - `PLATFORM NODES: … EHCI 12 14 16`: the card's tree has three EHCIs, and `usb_host` drove EHCI 0 to 2. A Logitech
+    receiver (046D:C534) answered on OHCI 1.
+  - `audio_gw` started but said `SUNXI CODEC: ITS REGISTERS AT 0x1c22c00 ARE NOT IN THE PAGES LENT (0x0, 4096 BYTES)`,
+    while the kernel logged the codec-analog writes `init` asked.
+  - `sunxi_ir` was RECEIVING.
+  - `sunxi_display NOT STARTED: NO DEVICE`.
+
+**Not shown on the board:**
+- a join;
+- DHCP over Wi-Fi;
+- data on the air;
+- the Effector agent over Wi-Fi;
+- a trial confirmed;
+- a cold start of this build.
+
+The trial is refused without the Effector server, which needs the network, which needs a remembered network. So the
+maintainer joins his network once, on a trial of the bench release.
+
+`~/.local/share/mind-bench/h5-wifi-join.sh` on LEG9 does it:
+1. it puts a new version of the release over the link;
+2. on the trial boot, it puts his `~/.config/mind/wifijoin` into `data/link/` for `wifi join … --passphrase-file …
+   --remember`, then removes it;
+3. it follows the log to the trial's confirmation.
+
+The passphrase is never printed and never in the repository. `keystore` keeps the network under the trial's release
+(`wifi.trial`), which becomes `wifi.kept` once that release boots not on trial.
 
 ## A question for `NET`: the interface of a FullMAC chip (answered: 100004-NET-0103, way 1)
 
