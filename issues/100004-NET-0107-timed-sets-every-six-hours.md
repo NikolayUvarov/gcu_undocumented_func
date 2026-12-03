@@ -31,6 +31,7 @@ That is about 1,440 writes to the card and 1,440 to the RTC a day.
 2026-12-03, on `claude/100004-NET-0107-timed-sets-every-six-hours`:
 - `sleep_for` and `KEPT_MS` (500) in `timed/src/main.rs`.
 - `docs/profile/clocks.md`'s "When" line names the minute's limit and the offset left alone.
+- **Run here, x86 QEMU, `--suites net`:** 26 checks passed, `timed_check` among them. Its first set took the clock from 2024 to the host's time, 0.6 s apart. A sleep across the step lasted 25 002 ms. The wlansim fixtures' checks were skipped, as `scripts/x86_fixtures.sh` was not run here.
 
 ## Related
 
