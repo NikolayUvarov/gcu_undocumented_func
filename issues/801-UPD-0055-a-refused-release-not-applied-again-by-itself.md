@@ -30,6 +30,7 @@ A machine whose trial fails for any reason would loop the same way, over the cab
 - `refused_version()` reads `system/updater/refused`'s first line. `Updater::refused_again` is checked after `check()` in `automatic()` and `cable()`.
 - The cable's look then ends as a refused one: `cable_seen` is kept, so the next looks cost nothing until the timestamp changes.
 - `tests/qemu_smoke.py`'s `refused_cable_check` was added to the `cable` suite.
+- **Run here, x86 QEMU, `--suites cable`:** `cable_without_words_check` and `refused_cable_check` passed. The refusal was said once; in three looks nothing was fetched, applied or written as a boot record; `update status` named it.
 
 ## Related
 
