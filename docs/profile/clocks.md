@@ -20,7 +20,7 @@
   - **never before the floor:** the commit time of the build (`MIND_SOURCE_TIME`) and the latest time it set, kept in `system/timed/floor`, which only its badge opens;
   - **never past 2099,** which the RTC does not keep;
   - **a step of more than 24 hours only at the first set since boot.**
-- **When:** every 10 s until the first set, then every 6 hours.
+- **When:** every 10 s until the first set, then every 6 hours. Until 100004-NET-0107 a round came every minute, as the kernel's wait lasts a minute at most; MOB's Zero 3 showed 203 sets in its log's window. At a later round, an offset under 500 ms is left alone: the RTC keeps whole seconds, and the Zero 3's offset stayed near -200 ms set after set.
 - **Only the calendar clock moves.** `UPTIME`, `CLOCK`, sleeps and IPC timeouts are untouched. A script's 25-second sleep across a step of more than two years lasted 25 001 ms by the monotonic clock and about 24 s by the host's (QEMU x86).
 - **What it is trusted for:**
   - an answer anyone on the path can forge is taken only within these bounds;
