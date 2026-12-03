@@ -471,3 +471,157 @@ path) has not run there.
   `dce_i2c_hw.h` 564cce137d26fa97, `display/dc/gpio/dcn21/hw_factory_dcn21.c` 91c7d9551313dc55, `display/dc/gpio/ddc_regs.h`
   be557c14bd8ad921, `display/dc/gpio/hw_ddc.c` 1d7050f023503344, `display/dc/resource/dcn10/dcn10_resource.c`
   996fe77254fada1c.
+
+## The USB-C outputs: DisplayPort in alternate mode (213-DRV-0127)
+
+Read on 2026-12-02 from Linux v7.0's source (below) and the VBIOS's tables above; nothing here has run on the machine
+unless it says so. Both DisplayPort paths are USB-C connectors (encoder caps 0x10F: `ATOM_ENCODER_CAP_RECORD_HBR2_EN`,
+`_HBR3_EN` and `_USB_C_TYPE`, which `bios_parser_get_encoder_cap_info` turns into `DP_IS_USB_C`). The maintainer's
+2560x1600 monitor is on DP-2; DP-1 is the other USB-C socket, the same in every respect at its own instances.
+
+| | DP-2 (path 4, the firmware's when its monitor is in at power-on) | DP-1 (path 3) |
+|---|---|---|
+| PHY, DIG back end | E: `UNIPHYE_*`, `DIG4_*`, `DP4_*` (DIG and DP blocks: stride 0x100 dwords from `DIG0_`/`DP0_`), `RDPCSTX4_`/`DPCSTX4_` (stride 0xD8) | D: `DIG3_`, `DP3_`, `RDPCSTX3_` |
+| AUX engine | `DP_AUX3_*` (`AUX_CONTROL` segment 2 dword 0x1FA4; stride 0x1C from `DP_AUX0_` at 0x1F50) | `DP_AUX2_*` (0x1F88) |
+| AUX/DDC pads | `DC_GPIO_DDC4_MASK` (0x28DC: `AUX_PAD4_MODE` bit 16), `DC_GPIO_AUX_CTRL_5.DDC_PAD4_I2CMODE` (bit 15), `PHY_AUX_CNTL.AUX4_PAD_RXSEL` (bits 16-17) | `DC_GPIO_DDC3_MASK` (0x28D8), `DDC_PAD3_I2CMODE` (bit 14), `AUX3_PAD_RXSEL` (bits 14-15) |
+| HPD | pin 4: `HPD3_DC_HPD_INT_STATUS` (0x1F2C), `AUX_HPD_SEL` 3 | pin 3: `HPD2_` (0x1F24), `AUX_HPD_SEL` 2 |
+| Alternate mode | `RDPCSTX4_RDPCSTX_PHY_CNTL6` (0x2CA6) | `RDPCSTX3_RDPCSTX_PHY_CNTL6` (0x2BCE) |
+| VBIOS ids | encoder 0x21 (UNIPHY2), connector 0x13 (DisplayPort), table 76's `phyid` 4, `hpdsel` 4 | encoder 0x20 (UNIPHY1), connector 0x13, `phyid` 3, `hpdsel` 3 |
+
+The AUX engine's index is the DDC line's (`engines[ddc_pin->pin_data->en]` in Display Core, `aux_regs[channel - 1]` in
+`dcn21_link_encoder_create`): DDC4 is the engine at index 3.
+
+**Who enters the alternate mode: the platform, not the display driver.** Nothing in `amdgpu` for DCN 2.1 negotiates USB
+Power Delivery, enters DisplayPort alternate mode or sets a Type-C mux. The display driver only reads what the platform
+(the board's PD controller and the SoC's firmware that owns the USB-C PHY) has set, in the PHY's `RDPCSTX_PHY_CNTL6`:
+- `RDPCS_PHY_DPALT_DISABLE` (bit 17): 0 while the PHY's lanes are DisplayPort's (`dcn20_link_encoder_is_in_alt_mode`);
+- `RDPCS_PHY_DPALT_DP4` (bit 16): 1 for four DisplayPort lanes, else at most two (USB 3 shares the connector;
+  `dcn20_link_encoder_get_max_link_cap`);
+- `RDPCS_PHY_DPALT_DISABLE_ACK` (bit 18): the driver's answer. To take the PHY (`dcn21_link_encoder_acquire_phy`): refuse
+  if `DPALT_DISABLE` is 1, write the ACK 0, wait 40 us, refuse (and write the ACK back to 1) if `DPALT_DISABLE` became 1,
+  then `RDPCS_PHY_DP_REF_CLK_EN` (bit 19) = 1. To give it back after the output is off (`dcn21_link_encoder_release_phy`,
+  from `dcn21_link_encoder_disable_output` for a DP signal): the ACK 1, `DP_REF_CLK_EN` 0.
+- After a plug, Display Core waits for the alternate mode at most 200 ms, 500 us apart, before reading the sink
+  (`wait_for_entering_dp_alt_mode`, `link_detection.c`, for a PHY endpoint with `DP_IS_USB_C`).
+- Renoir's resource sets `usbc_combo_phy_reset_wa`: before the first training of a plugged USB-C link, the PHY is enabled
+  and disabled once (`apply_usbc_combo_phy_reset_wa`, `link_dp_capability.c`: "PHY will sometimes be in bad state on
+  hotplugging display from certain USB-C dongle").
+- The register block also has `RDPCSTX_DPALT_CONTROL_REG` (`RDPCS_ALLOW_DRIVER_ACCESS`, `RDPCS_DRIVER_ACCESS_BLOCKED`) and
+  the `RDPCSTX_DMCU_DPALT_*` shadows; Display Core writes none of them (only the VBIOS's own table reads
+  `DMCU_DPALT_DIS_BLOCK_REG`, above).
+
+**What the host does need of the SMU:** on Renoir, Display Core tells the SMU the largest DisplayPort symbol clock in use
+when a link's rate changes (`rn_notify_link_rate_change` → `VBIOSSMC_MSG_SetPhyclkVoltageByFreq`, message 0xA, the clock
+in MHz rounded up, `rn_clk_mgr_vbios_smu.c`), through the display mailbox `display` already holds (`MP1_SMN_C2PMSG_67`, `_83`,
+`_91`). It sets the PHY's voltage for that clock; TMDS outputs do not send it.
+
+**The AUX channel** (`dce_aux.c`, `dce_aux.h`, `dcn21_resource.c`; DCN 2.1 has no `AUXN_IMPCAL`/`AUXP_IMPCAL`):
+- *Initialized once per link* by Display Core (`enc2_hw_init`, `dcn10_aux_initialize`): `AUX_DPHY_RX_CONTROL0` =
+  0x103D1110 and `AUX_DPHY_TX_CONTROL` = 0x21C7A (the defaults: this VBIOS's `dce_info` is 4.3 and has no golden table),
+  `AUX_CONTROL.AUX_HPD_SEL` = the link's HPD (3 for DP-2), `AUX_LS_READ_EN` 0, `AUX_RX_RECEIVE_WINDOW` 0.
+- *The pads in AUX mode* (`hw_ddc.c`, `GPIO_DDC_CONFIG_TYPE_MODE_AUX`): `AUX_PADn_MODE` = 1 in the line's
+  `DC_GPIO_DDCn_MASK`, `DDC_PADn_I2CMODE` = 0. Step 1's batch 12 found pads 1 to 5 all in I2C mode
+  (`DC_GPIO_AUX_CTRL_5` 0001F2AA) on a boot where the GOP had trained DP-2: what `AUX_PAD4_MODE` was then is not known.
+- *The engine taken*: not if `AUX_ARB_CONTROL.AUX_REG_RW_CNTL_STATUS` is 2 (the DMCU holds it); `AUX_CONTROL.AUX_EN` set if
+  clear, with `AUX_RESET` 1 then 0, each waited on `AUX_RESET_DONE`; then `AUX_SW_USE_AUX_REG_REQ` = 1 and the status
+  must read 1 (software). Given back with `AUX_SW_DONE_USING_AUX_REG` = 1, `AUX_SW_USE_AUX_REG_REQ` = 0.
+- *A request*: `AUX_INTERRUPT_CONTROL.AUX_SW_DONE_ACK` = 1; wait for `AUX_SW_STATUS.AUX_SW_DONE` 0; `AUX_SW_CONTROL`'s
+  `AUX_SW_WR_BYTES` = 3 (+1 with a length, + the data of a write); `AUX_SW_DATA` written byte by byte: the first with
+  `AUX_SW_INDEX` 0 and `AUX_SW_AUTOINCREMENT_DISABLE` 1, the next ones with it 0: the command nibble over address bits
+  19-16, address 15-8, 7-0, length - 1, the data; then `AUX_SW_GO`. Commands: native write 0x80, native read 0x90, I2C
+  write 0x00, I2C read 0x10, with 0x40 for middle-of-transaction (MOT).
+- *The reply*: wait for `AUX_SW_DONE` 1 (Display Core waits up to 2400 us; the engine's own receive timeout is
+  `AUX_DPHY_RX_CONTROL1.AUX_RX_TIMEOUT_LEN`/`_MUL`); `AUX_SW_HPD_DISCON` → the sink is gone; `AUX_SW_RX_TIMEOUT_STATE` or
+  `AUX_SW_RX_TIMEOUT` → timeout; `AUX_SW_RX_INVALID_STOP`, `_RECV_NO_DET`, `_RECV_INVALID_H`/`_L` → an invalid reply;
+  `AUX_SW_REPLY_BYTE_COUNT` 0 → invalid; else `AUX_SW_DATA` read back from index 0 with `AUX_SW_DATA_RW` 1: the reply
+  code in the first byte's high nibble (0 ACK, 1 NACK, 2 DEFER for native; I2C's NACK 4 and DEFER 8 in the same nibble),
+  then the data. Display Core retries a DEFER up to 6 times, a timeout 3, an invalid reply 2 (`dce_aux_transfer_with_retries`).
+- *The EDID* is I2C over AUX at address 0x50: the offset written with MOT, then 16 bytes at a time read with MOT, the
+  last without.
+
+**The DisplayPort stream on DCN 2.1** (`link_dpms.c`, `link_dp_training*.c`, `dcn10_link_encoder.c`,
+`dcn10_stream_encoder.c`, `dcn20_stream_encoder.c`, `dce_clock_source.c`, `command_table2.c`):
+- *The pixel clock* is the OTG's DP DTO: VBIOS table 12 (setpixelclock 1.7) with `pll_id` `ATOM_DP_DTO` (11), encoder mode
+  DP (0), the CRTC and the pixel clock (`dce112_program_pix_clk` for `CLOCK_SOURCE_ID_DP_DTO`, no resync after). The
+  table writes `DP_DTOn_PHASE`/`_MODULO` and `OTGn_PIXEL_RATE_CNTL.DP_DTO0_ENABLE` (segment 1 dwords 0x81 + 4n, 0x82 + 4n,
+  0x80 + 4n): the state step 1 found on the firmware's own OTG0.
+- *No table 4 for DP*: the front end is `DIG_FE_CNTL.DIG_SOURCE_SELECT` = the OTG and the DP stream registers:
+  `DP_PIXEL_FORMAT` (RGB, 8 bits a colour: encoding 0, depth 1), `DP_MSA_COLORIMETRY.DP_MSA_MISC0` (8 bits a colour, sRGB:
+  0x20), `DP_MSA_MISC` bits 6 and 7 cleared, `DP_MSA_TIMING_PARAM1` to `4` (totals; active start from the sync's leading
+  edge; sync widths with polarity 1 for negative; active size), `DP_SEC_FRAMING4.DP_SST_SDP_SPLITTING` 0.
+- *The back end*: `DIG_BE_CNTL.DIG_MODE` 0 (DP) and the front end's bit; `DP_CONFIG.DP_UDI_LANES` = lanes - 1,
+  `DP_DPHY_SCRAM_CNTL.DPHY_SCRAMBLER_ADVANCE` 1 (`enc1_configure_encoder`).
+- *The PHY*: the PHY taken (above), then VBIOS table 76 (dig1transmittercontrol 1.6), ENABLE, `digmode` 0, the lane
+  count, `symclk_10khz` = the link rate's symbol clock (code x 27 MHz: 1.62, 2.7, 5.4, 8.1 Gbit/s give 162, 270, 540,
+  810 MHz), `hpdsel`, `digfe_sel`, connector 0x13. Lane drive: table 76 action 11 (`SETUP_VSEMPH`) with `dplaneset` = the
+  DPCD's `TRAINING_LANEx_SET` byte (swing in bits 1-0, pre-emphasis in 4-3); `transmitter_control_v1_6` passes no lane
+  select, so one call sets every lane. Off: table 76 DISABLE, then `DP_DPHY_TRAINING_PATTERN_SEL` 0,
+  `DP_LINK_TRAINING_COMPLETE` 0, `DP_DPHY_INTERNAL_CTRL` 0, then the PHY given back.
+- *Training* (8b/10b, DP 1.4): DPCD `0x102` = 0; `0x108` = 1; `0x107` = 0x10 (0.5 % down-spread) where `0x003` bit 0
+  allows it; `0x101` = lanes | 0x80 (enhanced framing); `0x100` = the rate code. Clock recovery with `DPHY_TRAINING_PATTERN_SEL`
+  0 (TPS1), `DP_LINK_TRAINING_COMPLETE` 0, `DPHY_BYPASS` 0, `DPHY_PRBS_EN` 0; the drive set; DPCD `0x102` = 0x21 and
+  `0x103`-`0x106` in one 5-byte write; after 100 us (or `0x00E`'s interval x 4 ms) `0x202`-`0x207` read: done when each
+  lane's `CR_DONE`; else the largest swing and pre-emphasis any lane asks for, capped so that their sum is at most 3; a
+  failure at swing 3 or after five tries at the same swing. Equalization with TPS4 (pattern 3, DPCD 0x07) where `0x003`
+  bit 7 says the sink has it, else TPS3 (2, DPCD 0x23) where `0x002` bit 6 does, else TPS2 (1, 0x22); after 400 us (or
+  `0x00E`'s) done when every lane has `CR_DONE`, `CHANNEL_EQ_DONE` and `SYMBOL_LOCKED` and `0x204` bit 0 is set; a lost
+  `CR_DONE` fails it; five tries. Then DPCD `0x102` = 0 and the source to video idle: `DP_LINK_FRAMING_CNTL`
+  (`DP_IDLE_BS_INTERVAL` 0x2000, `DP_VBID_DISABLE` 0, `DP_VID_ENHANCED_FRAME_MODE` 1), `DPHY_SCRAMBLER_BS_COUNT` 0x1FF,
+  `DP_LINK_TRAINING_COMPLETE` 1; 5 ms later the status read again. Display Core tries a link four times
+  (`LINK_TRAINING_ATTEMPTS`).
+- *The link's size*: the first of 1, 2, 4 lanes at RBR, then at HBR, HBR2, HBR3 whose `rate x lanes x 8` bits carry
+  `pixel clock x 24` (`decide_dp_link_settings`), within the sink's `0x001`/`0x002`, the board's HBR3 and the alternate
+  mode's lanes.
+- *Unblank* (`enc2_stream_encoder_dp_unblank`): `DP_VID_M_N_GEN_EN` 0, `DP_VID_N` 0x8000, `DP_VID_M` = 0x8000 x pixel
+  clock / symbol clock, `DP_VID_M_N_GEN_EN` 1; `DP_VID_STREAM_ENABLE` 0 and `DP_VID_STREAM_STATUS` awaited 0; `DIG_START`
+  1, 1 us, 0; `DP_STEER_FIFO_RESET` 1, 10 us, 0; 100 us; `DP_VID_STREAM_ENABLE` 1.
+  Blank: `DP_VID_STREAM_DIS_DEFER` 2, `DP_VID_STREAM_ENABLE` 0, `DP_VID_STREAM_STATUS` awaited 0, `DP_STEER_FIFO_RESET` 1.
+
+Sources added (Linux v7.0, first 16 hex digits of SHA-256): `display/dc/dcn21/dcn21_link_encoder.c` 33eaa4e5341597fc,
+`display/dc/dio/dcn20/dcn20_link_encoder.c` 921616777001550a, `display/dc/dio/dcn20/dcn20_stream_encoder.c`
+6b0ad29ddeea3617, `display/dc/dce/dce_aux.c` 00f35c65631a0aef, `display/dc/dce/dce_aux.h` f51d9d651200fb20,
+`display/dc/link/link_detection.c` 1ec96cf5658936a8, `display/dc/link/link_dpms.c` 8b2e110a16df7eb2,
+`display/dc/link/protocols/link_dp_training.c` a6c055aef305567a, `link_dp_training_8b_10b.c` 39641d05de308eb1,
+`link_dp_capability.c` 8a32444b27309621, `display/dc/bios/bios_parser2.c` 4e6695e9300df2cb,
+`display/dc/clk_mgr/dcn21/rn_clk_mgr.c` 7fc52a3c89b770c8 (`rn_clk_mgr_vbios_smu.c` fe95011e0942d513, above). The DPCD's addresses and bits are the VESA
+DisplayPort standard's, as Linux's `drm_dp.h` names them.
+
+**What the Ryzen's tables write in DP mode** (213-DRV-0127, `tests/display_dp_host.rs` with `MIND_AMD_VBIOS`, on LEG9
+against a register model; PHY E's statuses answered as the first-light case answers PHY A's; nothing ran on the machine):
+- *Table 12 with `ATOM_DP_DTO`* for OTG 2 at 268.5 MHz: 52 steps, 3 writes: `OTG2_PIXEL_RATE_CNTL` 0, `DP_DTO2_PHASE` =
+  0x1000FC20 (the pixel clock in Hz), `OTG2_PIXEL_RATE_CNTL.DP_DTO0_ENABLE` 1. **It never writes `DP_DTO2_MODULO`**: the
+  DTO's reference (DPREFCLK in Hz) must already be in the modulo, so step 1's USB-C batch reads every OTG's phase and
+  modulo; Display Core on later engines writes the modulo itself (`dcn31_program_pix_clk`).
+- *Table 76 ENABLE*, DP, 4 lanes, HBR (`symclk_10khz` 27000), HPD 4, DIG E: 596 steps, 12 calls, 430 us, 50 writes:
+  `DIG4_DIG_BE_CNTL` (mode DP, front end E), `DP4_DP_CONFIG` = 3 (four lanes: the table writes it too), `DIG4_DIG_BE_EN_CNTL`,
+  `DIG4_DIG_LANE_ENABLE` = 0xF, `UNIPHYE_LINK_CNTL` and `_CHANNEL_XBAR_CNTL`, PHY E's `DPCSTX4`/`RDPCSTX4` (its PLL set-up
+  through `PHY_CNTL7`-`14` and the lanes' requests in `PHY_CNTL3`), `RDPCSTX4_RDPCSTX_PHY_CNTL6`'s lane power states and PLL
+  enables (bits 0-15; the alternate-mode bits 16-19 kept), `SYMCLKE_CLOCK_ENABLE` = 1; and once **PHY A's
+  `RDPCSTX0_RDPCSTX_PHY_FUSE0`** (`RDPCS_PHY_DP_MPLLB_V2I` = 2), the write table 12 makes for every PHY (213-DRV-0112):
+  with PHY A the firmware's, `display` leaves it unmade where the register holds the value and refuses it otherwise (0126).
+- *Table 76 SETUP_VSEMPH* (`dplaneset` 0x09: swing 1, pre-emphasis 1): 107 steps, 4 writes, one per lane, to PHY E's
+  `RDPCSTX4_RDPCSTX_PHY_CNTL15`-`17`/`CNTL14` (segment 2 dwords 0x2CAF-0x2CB2).
+- *Table 76 DISABLE*: 220 steps, 28 writes, all on PHY E's path, DIG E and DP E (`DP4_DP_LINK_CNTL`,
+  `DP4_DP_DPHY_TRAINING_PATTERN_SEL` zeroed as for HDMI), `SYMCLKE` off, the lanes powered down in `PHY_CNTL6` (bits 0-15).
+
+**What the firmware leaves on the USB-C outputs** (213-DRV-0127, step 1's batch 15 and the AUX read under MIND Core on
+the Ryzen, release 202612021324, 2026-12-02, the USB-C monitor on at power-on, so the GOP's own pipe drives DP-2):
+- *DP-2*: HPD 4 senses, enabled. `DP_AUX3`: enabled (`AUX_CONTROL` 01340101: `AUX_EN`, `AUX_LS_READ_EN`, `AUX_HPD_SEL` 3),
+  held by nobody, its last transfer's status left (`AUX_SW_STATUS` 01000001); `AUX_DPHY_TX_CONTROL` 00021C4D,
+  `AUX_DPHY_RX_CONTROL0` 103D1110 (Display Core's default), `_RX_CONTROL1` 00004500. The DDC4 pads in AUX mode
+  (`DC_GPIO_DDC4_MASK` CF410000) **while `DDC_PAD4_I2CMODE` reads 1** (`DC_GPIO_AUX_CTRL_5` 0001F2AA, every pad's bit set):
+  the GOP trained and runs the link with it so; `display`'s AUX session clears it for its transfers, as Display Core does,
+  and puts it back.
+- *DIG E and DP4*: the back end enabled in DP mode from front end E, which takes OTG 0; trained, four lanes, the stream on,
+  M/N 32644/32768 measured by the hardware, MSA 2720x1646 total, 112/43 start, 2560x1600 active.
+  `DP_DPHY_TRAINING_PATTERN_SEL` is left at 2 (TPS3), with training complete.
+- *PHY E*: `RDPCSTX4_RDPCSTX_PHY_CNTL6` 00194444: DisplayPort's lanes (`DPALT_DISABLE` 0), four of them (`DPALT_DP4`),
+  no acknowledge, the reference clock on and requested; the four lanes' power states and PLL enables set. The read did
+  not hang the machine.
+- *The DP DTOs*: OTG 0's on with phase 0x1000FC20 (268.5 MHz); **every OTG's modulo is 0x23B21B78 (598.875 MHz, DPREFCLK)**,
+  so table 12's phase alone suffices on a free OTG.
+- *The sink* (over AUX3: 24 requests, no DEFER, no retry, 13.8 ms): DPCD 1.2, at most HBR2 on four lanes, enhanced framing,
+  TPS3, no TPS4, down-spread; **the GOP trained it at HBR on four lanes** (0x100 0A, 0x101 84), every lane CR, EQ and locked,
+  aligned, power D0: the link `dp::choose` picks for 2560x1600 at 268.5 MHz. Its EDID (two blocks) read over
+  I2C-over-AUX.
+- *DP-1*: no sink; `DP_AUX2` off (`AUX_CONTROL` 01040000), the DDC3 pads not in AUX mode; its DIG, DP block and PHY not read.

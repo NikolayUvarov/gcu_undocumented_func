@@ -12,7 +12,7 @@ use crate::batches::{self, Bus, Order, Out, Store};
 use crate::dcn::{self, field::{DC_HPD_EN, DC_HPD_SENSE}, Output, Reg, R};
 use crate::light::Clock;
 use crate::setting::{self, Plan};
-use crate::{atom, ddc, edid, hpd, light, timing};
+use crate::{atom, ddc, edid, hpd, light, timing, usbc};
 use alloc::boxed::Box;
 use core::fmt;
 
@@ -48,8 +48,9 @@ pub trait Device {
 pub struct Run<'a> { pub light: Box<light::Light>, pub interp: Box<atom::Interpreter<'a>>, pub journal: Box<light::Journal>, pub outcome: light::Outcome, pub times: light::Times }
 
 /// What the start did: the registers step 1 read, the writes steps 3 and 4 left in their journal (the second run's with
-/// them), the writer if one was made, the run, and the second HDMI run beside it when its stages ran (213-DRV-0113).
-pub struct Started<'a, W> { pub read: usize, pub written: usize, pub writer: Option<W>, pub run: Option<Run<'a>>, pub second: Option<Run<'a>> }
+/// them), the writer if one was made, the run, the second HDMI run beside it when its stages ran (213-DRV-0113), and the
+/// USB-C lines' follower (213-DRV-0127).
+pub struct Started<'a, W> { pub read: usize, pub written: usize, pub writer: Option<W>, pub run: Option<Run<'a>>, pub second: Option<Run<'a>>, pub usbc: Option<usbc::Follow> }
 
 pub fn order_name(order: Order) -> &'static str { if order == Order::Survey { "SURVEY'S" } else { "PRODUCTION" } }
 
@@ -102,7 +103,11 @@ pub fn start<'a, D: Device>(d: &mut D, plan: &Plan, id: u32, engine: usize, vfct
         _ => None,
     };
     let written = written + second.as_ref().map_or(0, |r| r.journal.len());
-    Started { read, written, writer, run, second }
+    // The USB-C outputs after the HDMI runs (213-DRV-0127): each sink read over AUX as USB_C lets display go, then followed.
+    let firmware_phy = light::firmware_phy(&store);
+    usbc::at_start(plan, &store, writer.as_mut(), firmware_phy, &mut Say(d), out);
+    let usbc = writer.as_mut().and_then(|w| usbc::Follow::new(plan, w, firmware_phy, &mut Say(d)));
+    Started { read, written, writer, run, second, usbc }
 }
 
 /// Step 1 on the engine's window: the registers it read, kept in `store`, and the window when it mapped one.
@@ -118,6 +123,9 @@ fn step1<D: Device>(d: &mut D, plan: &Plan, id: u32, engine: usize, store: &mut 
     }
     let Some(mut window) = d.map() else { d.say(format_args!("THE ENGINE'S WINDOW NOT MAPPED: STEP 1 NOT RUN")); return (0, None) };
     let read = read_all(&mut window, plan, out, store);
+    // The USB-C outputs' batch 15 (213-DRV-0127), read only, after all eleven.
+    let usbc = plan.usb_c >= setting::UsbC::Read && plan.batches >= batches::BATCHES;
+    let read = read + if usbc { batches::read_usbc(&mut window, out, store).registers_read } else { 0 };
     (read, Some(window))
 }
 
@@ -206,6 +214,13 @@ impl Out for Naming<'_> {
     fn note(&mut self, args: fmt::Arguments) { self.inner.note(format_args!("{}: {}", self.name, args)) }
     fn part(&mut self) { self.inner.part() }
     fn failed(&mut self) { self.inner.failed() }
+}
+
+/// display's own lines as a log, for the USB-C outputs' summary (213-DRV-0127): each line said at once, no pause.
+struct Say<'a, D: Device>(&'a mut D);
+impl<D: Device> Out for Say<'_, D> {
+    fn line(&mut self, args: fmt::Arguments) { self.0.say(args) }
+    fn pause(&mut self, _ms: u32) {}
 }
 
 /// HDMI-A-2's monitor not driven because the build goes no further there than reading its blocks.
@@ -354,6 +369,8 @@ pub struct Follower<'a> {
     second: Option<Run<'a>>, account2: light::Standing,
     /// The socket the firmware's own pipe drives, as a run or a plug's step 1 found it (213-DRV-0126).
     firmware: Option<Output>,
+    /// The USB-C lines' HPDs (213-DRV-0127).
+    usbc: Option<usbc::Follow>,
 }
 
 /// The socket whose PHY a run's firmware pipe drives, if one (213-DRV-0126).
@@ -399,7 +416,7 @@ impl<'a> Follower<'a> {
         let account = light::Standing::new(w.now_us());
         let next = w.now_us() + light::STANDING_US;
         let firmware = run.as_ref().and_then(firmware_of);
-        Some(Follower { run, state, f, account, next, standing: plan.standing_check, senses, second: None, account2: account, firmware })
+        Some(Follower { run, state, f, account, next, standing: plan.standing_check, senses, second: None, account2: account, firmware, usbc: None })
     }
 
     /// With the start's second HDMI run (213-DRV-0113): its socket's unplug followed while its stages are in place; after a
@@ -419,7 +436,10 @@ impl<'a> Follower<'a> {
     pub fn second_held(&self) -> Option<(u8, light::Screen)> { self.second.as_ref().map(|r| (r.light.choice.pipe.otg, r.light.screen)) }
 
     /// How long display sleeps between two polls.
-    pub fn sleep_ms(&self) -> usize { if self.f.is_some() { hpd::POLL_MS } else { (light::STANDING_US / 1000) as usize } }
+    pub fn sleep_ms(&self) -> usize { if self.f.is_some() || self.usbc.is_some() { hpd::POLL_MS } else { (light::STANDING_US / 1000) as usize } }
+    /// With the start's USB-C follower (213-DRV-0127), polled first at each poll.
+    pub fn with_usbc(mut self, u: Option<usbc::Follow>) -> Follower<'a> { self.usbc = u; self }
+    pub fn usbc(&self) -> Option<&usbc::Follow> { self.usbc.as_ref() }
     pub fn state(&self) -> hpd::State { self.state }
     /// The output steps 3 and 4 last ran on (lit while the state is), if any.
     pub fn output(&self) -> Option<Output> { self.run.as_ref().map(|r| r.light.choice.output) }
@@ -483,6 +503,7 @@ impl<'a> Follower<'a> {
 
     /// One poll after the sleep: the standing check when it is due, then both HPD senses.
     pub fn poll<D: Device>(&mut self, d: &mut D, w: &mut D::Writer, plan: &Plan, vfct: Option<&'a [u8]>, build: &'static str, out: &mut dyn Out) {
+        if let Some(u) = self.usbc.as_mut() { u.poll(w, &mut Say(d), out); }
         // The standing checks, once a second, of each run whose picture is up (stage 15 in place), the first's then the second's.
         if self.standing && w.now_us() >= self.next {
             self.next = w.now_us() + light::STANDING_US;
