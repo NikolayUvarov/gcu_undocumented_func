@@ -2015,10 +2015,17 @@ fn the_rings_frames_to_send_are_dropped_with_no_link() {
     bench.dongle.borrow_mut().data_no_window = true;
     radio.serve_ring(true);
     ring.to_send.extend((0..12).map(|n| ethernet(n, 60, MAC)));
-    assert!(radio.pump(&mut ring).unwrap().held);
+    let first = radio.pump(&mut ring).unwrap();
+    assert!(first.held);
     radio.serve_ring(false);
     radio.serve_ring(true);
-    assert_eq!(radio.pump(&mut ring).unwrap().held, true, "the next one of the ring's, not the dropped one");
+    bench.dongle.borrow_mut().data_no_window = false;
+    bench.dongle.borrow_mut().send(sdpcm::CHANNEL_EVENT, &[], radio.chip.tx_sequence.wrapping_add(8));
+    radio.poll().unwrap();
+    let second = radio.pump(&mut ring).unwrap();
+    assert_eq!(first.sent + second.sent, 11, "the held frame went with its ring");
+    let order: Vec<u8> = bench.dongle.borrow().host_data.iter().map(|f| f[4]).collect();
+    assert_eq!(order, (0..12).filter(|&n| n != first.sent as u8).collect::<Vec<u8>>());
 }
 
 #[test]
