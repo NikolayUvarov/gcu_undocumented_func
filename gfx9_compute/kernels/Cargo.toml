@@ -1,0 +1,20 @@
+[package]
+name = "gfx9_kernels"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+# The GPU's first kernels (178-DRV-0128), built by rustc's own AMDGPU target for the Ryzen's gfx90c: no clang, no ROCm
+# (scripts/gpu_kernels.sh). A code object, linked by rust-lld.
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
