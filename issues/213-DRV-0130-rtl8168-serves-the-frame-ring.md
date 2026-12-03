@@ -93,6 +93,12 @@ Not shown:
   where boot 140 passed it over.
 - **213-DRV-0031's wired transfers** were not measured again.
 
+**2026-12-03, with `main` 9324d1878 merged** (LEG9, `MIND_SSHD`): `scripts/ci_local.sh` passed these groups:
+- "build (x86)";
+- "host tests" (7198 passed, 0 failed);
+- "build (x86 test programs)";
+- "x86: network, TLS and Effector" (`netstack`'s ring with `virtio_net`, 4 CPUs).
+
 ## Related
 
 [213-DRV-0031](213-DRV-0031-rtl8168-wired-network.md) (its plan's step 4: the ring "or explicitly reject attach until
