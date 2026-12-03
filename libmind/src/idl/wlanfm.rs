@@ -9,6 +9,12 @@
 //! A scan's results are read with `results` after its `scan-done` event; a new scan drops the old results.
 //!
 //! 1.0 (100004-NET-0103): the first version, with MOB's remarks on the draft (`NET/2026-11-30T0953Z-MOB-…`).
+//!
+//! 1.1 (100004-MOB-0022, MOB's draft for NET): the network stack's frame ring passed on. The station passes the region
+//! the stack lent it with net.wit 1.2's `attach` on to the radio (`attach`), and the stack's kicks (`kick`), so that
+//! Ethernet frames go between the chip and the stack with no call each; the layout, the kicks and their second are
+//! net.wit 1.2's. Only over a link, and only frames from the radio's own address are sent. While a ring is served,
+//! `receive` answers empty and `wait` counts no frames.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -18,7 +24,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:wlanfm";
-pub const VERSION: (u8, u8, u8) = (1, 0, 0);
+pub const VERSION: (u8, u8, u8) = (1, 1, 0);
 const MAJOR: usize = 1;
 
 /// Why a request failed. `no-device`: the chip is not up; `busy`: a scan or join is under way, or the transmit
@@ -272,6 +278,26 @@ pub fn set_country(endpoint: Endpoint, code: &str, limits: &[Limit]) -> Result<c
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Info as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+/// Uses `ring` as the stack's frame ring (1.1, net.wit 1.2's layout), passed on by the station; returns the slots per
+/// direction. A new ring replaces the old one. Error invalid: the region is not one; no-device: the chip is not up.
+pub fn attach(endpoint: Endpoint, ring: usize) -> Result<core::result::Result<u32, Error>> {
+    let words = [11 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, Some((ring, false)))?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let _ = wire::check_reply(&reply, [0xffffffff0000, 0x0], false)?;
+    Ok(Ok(wire::field(&reply, 0, 16, 32) as u32))
+}
+
+/// The stack queued frames or still uses the ring (1.1). Error invalid: no ring is attached (the station attaches
+/// again, as the stack does).
+pub fn kick(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
+    let words = [12 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 1516;
 
@@ -288,6 +314,8 @@ pub enum Request<'a> {
     Receive,
     Wait,
     SetCountry { code: Text<2>, limits: List<Limit, 64> },
+    Attach { ring: usize },
+    Kick,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -372,6 +400,14 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::SetCountry { code, limits }, call))
         }
+        11 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_MEMORY, true)?;
+            Ok((Request::Attach { ring: cap }, Call::words(request, cap)))
+        }
+        12 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::Kick, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -414,4 +450,12 @@ pub fn reply_wait(call: Call, value: u32) -> Result<()> {
 pub fn reply_set_country(call: Call, value: core::result::Result<&Info, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_attach(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [((value) as usize) << 16, 0])
+}
+pub fn reply_kick(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
 }

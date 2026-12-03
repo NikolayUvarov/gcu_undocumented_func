@@ -1753,10 +1753,17 @@ fn frames_received_wait_for_the_station_in_order() {
     assert_eq!(out[0], 2);
     assert_eq!(radio.receive(&mut out), Err(radio::Refusal::Empty));
     assert_eq!((radio.chip.counts.received, radio.chip.counts.rx_odd), (2, 3));
-    // More than the queue holds: the rest counted.
-    { let mut d = bench.dongle.borrow_mut(); for n in 0..chip::RX_FRAMES as u8 + 3 { d.data(&frame(n, 60), 0, 40); } }
+    // More than the queue holds: the rest wait in the chip for the next poll, in order, none dropped (100004-MOB-0022).
+    { let mut d = bench.dongle.borrow_mut(); for n in 0..chip::RX_FRAMES as u8 + 3 { d.data(&frame(10 + n, 60), 0, 40); } }
     radio.poll().unwrap();
-    assert_eq!((radio.waiting().1 as usize, radio.chip.counts.rx_full), (chip::RX_FRAMES, 3));
+    assert_eq!((radio.waiting().1 as usize, radio.chip.counts.rx_full, radio.chip.pending()), (chip::RX_FRAMES, 0, true));
+    radio.poll().unwrap();
+    assert_eq!(radio.waiting().1 as usize, chip::RX_FRAMES, "a poll with the queue full reads nothing");
+    for n in 0..chip::RX_FRAMES as u8 { assert_eq!(radio.receive(&mut out), Ok(60)); assert_eq!(out[0], 10 + n); }
+    radio.poll().unwrap();
+    assert_eq!((radio.waiting().1, radio.chip.pending()), (3, false));
+    for n in 0..3 { assert_eq!(radio.receive(&mut out), Ok(60)); assert_eq!(out[0], 10 + chip::RX_FRAMES as u8 + n); }
+    assert_eq!(radio.chip.counts.rx_full, 0);
     // Once the link is down, its frames are dropped; frames with no link up are not kept.
     bench.dongle.borrow_mut().link_event(event::DEAUTH_IND, 0, 7, 0, AP, 40);
     radio.poll().unwrap();
@@ -1875,3 +1882,170 @@ fn a_roam_the_firmware_makes_anyway_is_a_new_link_up() {
     assert_eq!(radio.link, radio::Link::Up { bssid: other, channel: 6 });
 }
 
+
+// ----- 100004-MOB-0022: the data path's meter and the stack's frame ring.
+
+fn ethernet(n: u8, length: usize, source: [u8; 6]) -> Vec<u8> {
+    let mut f = vec![n; length];
+    f[6..12].copy_from_slice(&source);
+    f[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+    f
+}
+
+/// A ring as the stack's: received frames queued for it up to `room`, frames it queued to send (a length, 0: a slot that
+/// is no frame).
+#[derive(Default)]
+struct TestRing { room: usize, received: VecDeque<Vec<u8>>, to_send: VecDeque<Vec<u8>> }
+impl radio::Ring for TestRing {
+    fn deliver(&mut self, frame: &[u8]) -> bool { if self.received.len() == self.room { return false; } self.received.push_back(frame.to_vec()); true }
+    fn take(&mut self, out: &mut [u8; chip::FRAME_MAX]) -> Option<usize> {
+        let frame = self.to_send.pop_front()?;
+        out[..frame.len()].copy_from_slice(&frame);
+        Some(frame.len())
+    }
+}
+
+#[test]
+fn the_meter_counts_the_polls_the_frames_read_and_sent_with_their_time() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    let before = radio.chip.meter;
+    radio.poll().unwrap();
+    let after = radio.chip.meter;
+    assert_eq!((after.polls - before.polls, after.reads - before.reads, after.empty - before.empty), (1, 0, 0), "no frame: the status read alone");
+    assert!(after.status_ns > before.status_ns && after.poll_ns - before.poll_ns >= after.status_ns - before.status_ns);
+    { let mut d = bench.dongle.borrow_mut(); for n in 0..3 { d.data(&ethernet(n, 1514, AP), 0, 40); } }
+    radio.poll().unwrap();
+    let m = radio.chip.meter;
+    assert_eq!((m.polls - after.polls, m.reads - after.reads, m.empty - after.empty), (1, 3, 1), "three frames, then a read that found none");
+    assert!(m.read_max > 0 && m.read_ns - after.read_ns >= m.read_max && m.read_ns - after.read_ns <= 3 * m.read_max);
+    assert_eq!(radio.send(&ethernet(1, 60, MAC)), Ok(()));
+    assert_eq!(radio.chip.meter.sends - m.sends, 1);
+    assert!(radio.chip.meter.send_ns > m.send_ns && radio.chip.meter.send_max > 0);
+}
+
+#[test]
+fn frames_go_through_the_stacks_ring_with_no_call_each() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    let mut ring = TestRing { room: 32, ..TestRing::default() };
+    radio.serve_ring(true);
+    { let mut d = bench.dongle.borrow_mut(); for n in 1..=3 { d.data(&ethernet(n, 100 * n as usize, AP), 0, 40); } }
+    radio.poll().unwrap();
+    let mut out = [0u8; chip::FRAME_MAX];
+    assert_eq!(radio.waiting(), (false, 0), "frames for the ring wake no wait");
+    assert_eq!(radio.receive(&mut out), Err(radio::Refusal::Empty), "nor go by receive");
+    // Out: the stack's frames, from the radio's own address, behind a BDC header; the rest dropped.
+    ring.to_send.extend([ethernet(7, 60, MAC), ethernet(8, 60, AP), ethernet(9, 1514, MAC), vec![0; 13], vec![]]);
+    let moved = radio.pump(&mut ring).unwrap();
+    assert_eq!(moved, radio::Moved { delivered: 3, sent: 2, dropped: 3, held: false });
+    assert_eq!(ring.received, [ethernet(1, 100, AP), ethernet(2, 200, AP), ethernet(3, 300, AP)]);
+    let d = bench.dongle.borrow();
+    assert_eq!(d.host_data, [[&[0x20, 0, 0, 0][..], &ethernet(7, 60, MAC)].concat(), [&[0x20, 0, 0, 0][..], &ethernet(9, 1514, MAC)].concat()]);
+    drop(d);
+    // Served no more: frames by receive again.
+    radio.serve_ring(false);
+    bench.dongle.borrow_mut().data(&ethernet(4, 60, AP), 0, 40);
+    radio.poll().unwrap();
+    assert_eq!(radio.waiting(), (true, 1));
+    assert_eq!(radio.receive(&mut out), Ok(60));
+    assert_eq!(out[0], 4);
+}
+
+#[test]
+fn a_full_ring_leaves_the_frames_in_the_chip_and_none_is_lost() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    let mut ring = TestRing { room: 5, ..TestRing::default() };
+    radio.serve_ring(true);
+    let count = 3 * chip::RX_FRAMES + 2;
+    { let mut d = bench.dongle.borrow_mut(); for n in 0..count { d.data(&ethernet(n as u8, 60, AP), 0, 40); } }
+    radio.poll().unwrap();
+    let mut got = Vec::new();
+    for _ in 0..20 {
+        let moved = radio.pump(&mut ring).unwrap();
+        assert!(moved.delivered as usize <= 5);
+        got.extend(ring.received.drain(..).map(|f| f[0]));
+        if got.len() == count { break; }
+    }
+    assert_eq!(got, (0..count as u8).collect::<Vec<u8>>(), "every frame, in order");
+    assert_eq!((radio.chip.counts.rx_full, radio.chip.counts.received as usize), (0, count));
+    // With room enough, one pass polls the chip again while frames wait there.
+    ring.room = 64;
+    { let mut d = bench.dongle.borrow_mut(); for n in 0..2 * chip::RX_FRAMES { d.data(&ethernet(n as u8, 60, AP), 0, 40); } }
+    radio.poll().unwrap();
+    assert_eq!(radio.pump(&mut ring).unwrap().delivered as usize, 2 * chip::RX_FRAMES);
+}
+
+#[test]
+fn a_frame_the_firmware_gives_no_window_for_is_held_for_the_next_pass() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    let mut ring = TestRing { room: 32, ..TestRing::default() };
+    radio.serve_ring(true);
+    bench.dongle.borrow_mut().data_no_window = true;
+    ring.to_send.extend((0..12).map(|n| ethernet(n, 60, MAC)));
+    let first = radio.pump(&mut ring).unwrap();
+    assert!(first.held && first.sent < 12 && first.dropped == 0);
+    let sent = bench.dongle.borrow().host_data.len();
+    assert_eq!(sent as u32, first.sent);
+    assert_eq!(radio.pump(&mut ring).unwrap(), radio::Moved { held: true, ..radio::Moved::default() }, "still no window: held again, nothing lost");
+    // The window again: the held frame first, then the rest, in order.
+    bench.dongle.borrow_mut().data_no_window = false;
+    bench.dongle.borrow_mut().send(sdpcm::CHANNEL_EVENT, &[], radio.chip.tx_sequence.wrapping_add(8));
+    radio.poll().unwrap();
+    let second = radio.pump(&mut ring).unwrap();
+    assert_eq!((first.sent + second.sent, second.held), (12, false));
+    let order: Vec<u8> = bench.dongle.borrow().host_data.iter().map(|f| f[4]).collect();
+    assert_eq!(order, (0..12).collect::<Vec<u8>>());
+}
+
+#[test]
+fn the_rings_frames_to_send_are_dropped_with_no_link() {
+    let mut bench = bench(Faults::default());
+    let (mut radio, _) = started(&mut bench);
+    let mut ring = TestRing { room: 32, ..TestRing::default() };
+    radio.serve_ring(true);
+    ring.to_send.extend([ethernet(1, 60, MAC), ethernet(2, 60, MAC)]);
+    assert_eq!(radio.pump(&mut ring).unwrap(), radio::Moved { dropped: 2, ..radio::Moved::default() });
+    assert!(bench.dongle.borrow().host_data.is_empty());
+    // A frame held back for the window is dropped with the ring it came from.
+    let mut bench = self::bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    bench.dongle.borrow_mut().data_no_window = true;
+    radio.serve_ring(true);
+    ring.to_send.extend((0..12).map(|n| ethernet(n, 60, MAC)));
+    assert!(radio.pump(&mut ring).unwrap().held);
+    radio.serve_ring(false);
+    radio.serve_ring(true);
+    assert_eq!(radio.pump(&mut ring).unwrap().held, true, "the next one of the ring's, not the dropped one");
+}
+
+#[test]
+fn an_empty_event_or_receive_is_known_before_the_call_is_decoded() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    assert!(radio.nothing_for(true) && radio.nothing_for(false));
+    bench.dongle.borrow_mut().data(&ethernet(1, 60, AP), 0, 40);
+    radio.poll().unwrap();
+    assert!(radio.nothing_for(true) && !radio.nothing_for(false), "a frame for receive");
+    radio.serve_ring(true);
+    assert!(radio.nothing_for(false), "frames for the ring go by no receive");
+    radio.serve_ring(false);
+    bench.dongle.borrow_mut().link_event(event::DEAUTH_IND, 0, 7, 0, AP, 40);
+    radio.poll().unwrap();
+    assert!(!radio.nothing_for(true) && radio.nothing_for(false), "the link-down waits; its frames were dropped");
+    assert_eq!(radio.event().map(|e| e.happened), Ok(radio::Happened::LinkDown));
+    assert!(radio.nothing_for(true));
+}
+
+#[test]
+fn the_calls_answered_unmapped_are_wlanfms_event_and_receive() {
+    // main.rs answers calls 6 and 8 empty before decoding them: the 6th and 8th functions of the interface.
+    let wit = std::fs::read_to_string("idl/wlanfm.wit").unwrap();
+    let functions: Vec<&str> = wit.lines().map(str::trim).filter(|l| !l.starts_with("///") && l.contains(": func(")).map(|l| l.split(':').next().unwrap()).collect();
+    assert_eq!(functions.iter().position(|&f| f == "event").map(|k| k + 1), Some(6));
+    assert_eq!(functions.iter().position(|&f| f == "receive").map(|k| k + 1), Some(8));
+    let main = std::fs::read_to_string("bcm_fmac/src/main.rs").unwrap();
+    assert!(main.contains("const EVENT: usize = 6;") && main.contains("const RECEIVE: usize = 8;"));
+}

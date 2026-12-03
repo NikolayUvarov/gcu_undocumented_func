@@ -333,6 +333,9 @@ struct Wlan {
     full: Option<Box<fullmac::Station>>,
     // FullMAC frames held back as busy and dropped that the log named, and when it last did.
     full_said: (u64, u64),
+    // The stack's frame ring passed on to a FullMAC radio of wlanfm.wit 1.1, which moves the frames itself
+    // (100004-MOB-0022, MOB's draft for NET): the station takes none by `receive` while it holds.
+    ring_out: bool,
 }
 
 impl Wlan {
@@ -425,6 +428,7 @@ impl Wlan {
                        Bssid(own), channels.len(), info.channels.as_slice().len());
         self.full = Some(Box::new(fullmac::Station::new(own, channels)));
         self.full_said = (0, 0);
+        self.ring_out = false;
         self.took(own, channels);
     }
 
@@ -797,7 +801,7 @@ impl Wlan {
                 self.full_said = (dropped, now);
             }
         }
-        service_turn::receive_batch(self, || mind::time::monotonic_ns() / 1_000_000, |wlan| wlan.pump_frame());
+        if !self.ring_out { service_turn::receive_batch(self, || mind::time::monotonic_ns() / 1_000_000, |wlan| wlan.pump_frame()); }
         if self.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).is_none() { return; }
         let now = mind::time::uptime_ms() as u64;
         if let Some(full) = self.full.as_mut() { say(full.tick(now, &mut Fm(self.deadline), &mut KeptPmk(self.deadline))); }
@@ -894,6 +898,35 @@ impl Wlan {
                     }
                 }
             }
+            // A FullMAC radio of wlanfm.wit 1.1 takes the stack's ring itself (100004-MOB-0022, MOB's draft for NET): the
+            // ring and the kicks go on to it. A radio that did not answer leaves the stack's call unanswered, so the stack
+            // neither revokes a ring the radio may hold nor takes one for refused.
+            net::Request::Attach { ring } if self.full.is_some() => {
+                let answer = radio_call(self.deadline, || wlanfm::attach(RADIO, ring));
+                let _ = mind::ipc::drop_cap(ring);
+                match answer {
+                    Ok(Ok(slots)) => {
+                        self.ring_out = true;
+                        mind::println!("[WLAN] THE STACK'S FRAME RING PASSED ON TO THE FULLMAC RADIO: {} SLOTS EACH WAY, NO CALL A FRAME", slots);
+                        net::reply_attach(call, Ok(slots))
+                    }
+                    Ok(Err(error)) => {
+                        self.ring_out = false;
+                        mind::println!("[WLAN] THE FULLMAC RADIO REFUSED THE STACK'S FRAME RING ({:?}): A CALL A FRAME", error);
+                        net::reply_attach(call, Err(if error == wlanfm::Error::NoDevice { net::Error::NoDevice } else { net::Error::Invalid }))
+                    }
+                    Err(_) => wire::reject(wire::Reject::Invalid),
+                }
+            }
+            net::Request::Kick if self.full.is_some() => match radio_call(self.deadline, || wlanfm::kick(RADIO)) {
+                Ok(Ok(())) => { self.busy_ms = mind::time::uptime_ms() as u64; net::reply_kick(call, Ok(())) }
+                Ok(Err(error)) => {
+                    if self.ring_out { mind::println!("[WLAN] THE FULLMAC RADIO HOLDS NO FRAME RING ({:?}): THE STACK ATTACHES AGAIN", error); }
+                    self.ring_out = false;
+                    net::reply_kick(call, Err(if error == wlanfm::Error::NoDevice { net::Error::NoDevice } else { net::Error::Invalid }))
+                }
+                Err(_) => wire::reject(wire::Reject::Invalid),
+            },
             // No checksum offload and no shared ring: frames go by call (net.wit 1.0).
             net::Request::SendPartial { .. } => net::reply_send_partial(call, Err(net::Error::Invalid)),
             net::Request::Attach { ring } => { let _ = mind::ipc::drop_cap(ring); net::reply_attach(call, Err(net::Error::Invalid)) }
@@ -1240,7 +1273,7 @@ fn main(_info: &'static BootInfo) {
                           channels: ([0; catalogue::CHANNELS], 0), chosen: None, kept: false, running: None, confirmed: false, refused: false, first: false,
                           reader: mind::ipc::mint_badged(Endpoint::SERVICE.0, mind::abi::CAP_WRITE | mind::abi::CAP_GRANT, BADGE_WIFI).ok(), tuned: false, checked: 0, restarted: None,
                           tuned_to: 0, again: None, had_radio: false, try_began: 0, nothing_kept: false, keystore_failed: false,
-                          held: None, offered: None, full: fullmac.then(|| Box::new(fullmac::Station::new([0; 6], &[]))), full_said: (0, 0) };
+                          held: None, offered: None, full: fullmac.then(|| Box::new(fullmac::Station::new([0; 6], &[]))), full_said: (0, 0), ring_out: false };
     if wlan.reader.is_none() { mind::println!("[WLAN] NO READING CLIENT: THE STATION'S ENDPOINT HAS NO RIGHT TO BADGE (wifi.wit's reader answers unsupported)"); }
     let mut scratch = [0u8; net::REQUEST_MAX];
     let mut last = State::Off;
