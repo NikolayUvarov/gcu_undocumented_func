@@ -104,6 +104,10 @@ pub fn flush(root: usize) {
 pub fn kernel_root() -> usize {
     KERNEL_ROOT.load(Ordering::Acquire)
 }
+/// Entries made valid where none were, and a range removed: as `flush`, the space reloaded (100004-KRN-0327 changed aarch64 alone).
+pub fn published(root: usize) { flush(root) }
+pub fn table_ready() {}
+pub fn flush_range(root: usize, _start: usize, _size: usize) { flush(root) }
 
 pub unsafe fn init(map: &[crate::abi::StatPhys]) -> Result<(), &'static str> {
     HUGE.store(core::arch::x86_64::__cpuid(0x80000001).edx & (1 << 26) != 0, Ordering::Relaxed);
