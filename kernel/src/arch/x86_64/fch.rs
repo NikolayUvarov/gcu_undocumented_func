@@ -74,6 +74,15 @@ pub fn arm(r: &mut impl Registers, seconds: u32) -> Result<Armed, &'static str> 
     Ok(Armed { base, restarted })
 }
 
+/// The FCH's record of the last end on Zen's FCH, read and cleared (213-KRN-0329, common/fch_reset.rs): a 32-bit word of
+/// the PM block, reached as the timer's are; None on another FCH, or one that does not answer.
+pub fn last_end(r: &mut impl Registers) -> Option<u32> {
+    let (id, revision) = r.smbus();
+    if id != SMBUS || revision < FIRST_REVISION { return None; }
+    let value = r.timer(PM + crate::fch_reset::OFFSET);
+    crate::fch_reset::take(value, |value| r.set_timer(PM + crate::fch_reset::OFFSET, value))
+}
+
 /// The count started again.
 pub fn feed(r: &mut impl Registers, base: u32) {
     let control = r.timer(base + CONTROL) & !(FIRED | TRIGGER);

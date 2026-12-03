@@ -3117,8 +3117,9 @@ fn boot(info: &'static BootInfo) {
     let last = firmware.and_then(last_mark);
     init.fault = firmware.and_then(take_fault);
     let (restarted, faulted) = (info.boot_flags & BOOT_WATCHDOG_RESTARTED != 0, info.boot_flags & BOOT_LAST_RUN_FAULTED != 0);
+    let hardware = info.boot_flags & BOOT_LAST_END_HARDWARE != 0; // the chipset's record (ABI 45, 213-KRN-0329)
     if let Some(safe::Read::Kept(mark)) = last { init.unfinished = Some(idl_init::Unfinished { slot: mark.slot, watchdog: restarted }); }
-    let decision = safe::decide(last, slot, restarted || faulted);
+    let decision = safe::decide(last, slot, restarted || faulted || hardware);
     init.mark = safe::Mark { slot, starting: 0, suspected: decision.suspected };
     let marked = firmware.is_some_and(|f| mind::firmware::set_in(f, RUN_MARK_NAME, &RUN_MARK_GUID, mind::firmware::BOOT_VARIABLE, &init.mark.bytes()).is_ok());
     let (named, back) = (names_of(decision.named), safe::RETURN_MS / 1000);
@@ -3132,7 +3133,7 @@ fn boot(info: &'static BootInfo) {
         (safe::Why::Once, _) => mind::println!("[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: {}", named.as_str()),
         (safe::Why::Twice, _) => mind::println!("[INIT] SAFE START: THE LAST RUN DID NOT END AS ASKED, THE SECOND IN A ROW WHILE THESE STARTED; NOT STARTED: {}", named.as_str()),
         (safe::Why::Evidence, _) => mind::println!("[INIT] SAFE START: THE LAST RUN DID NOT END AS ASKED, {}; NOT STARTED: {}",
-                                                   if restarted { "THE WATCHDOG RESTARTED IT" } else { "THE KERNEL STOPPED IT ON A FAULT" }, named.as_str()),
+                                                   if restarted { "THE WATCHDOG RESTARTED IT" } else if faulted { "THE KERNEL STOPPED IT ON A FAULT" } else { "THE CHIPSET RECORDED A FAULT'S OR A WATCHDOG'S END" }, named.as_str()),
     }
     if decision.left_out != 0 { mind::println!("[INIT] WHAT THE SAFE START LEFT OUT STARTS AGAIN BY ITSELF FROM {} S PAST READY", back); }
     let first = decision.suspected & !decision.left_out;

@@ -42,6 +42,9 @@ mod chacha20;
 #[path = "../../common/seed.rs"]
 #[allow(dead_code)]
 mod seed;
+#[path = "../../common/fch_reset.rs"]
+#[allow(dead_code)]
+mod fch_reset;
 use abi::BootInfo;
 // The processor and platform: only through these names (issue 200).
 mod arch;

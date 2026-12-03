@@ -88,11 +88,12 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 44 adds PLATFORM_SCREEN_DMA: the boot screen the kernel made in a region of its own where the firmware gave none
 // and a display engine it knows is there (the Zero 3's HDMI), as a DMA region for the engine's driver (100004-KRN-0321);
 // and KEY_VOLUME_UP, KEY_VOLUME_DOWN and KEY_MUTE, for a remote's and a keyboard's volume keys (100004-KRN-0322).
+// ABI 45 adds BOOT_LAST_END_HARDWARE: the chipset recorded a fault's or a watchdog's end of the last run (213-KRN-0329).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 44;
+pub const ABI_VERSION: u32 = 45;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -127,6 +128,9 @@ pub const BOOT_WATCHDOG_RESTARTED: u32 = 2;
 // Set by the kernel in the tasks' copy (ABI 35): the last run of this slot ended in a kernel panic, an exception in the
 // kernel or an interrupt it has no handler for, which the kernel recorded as it stopped; a freeze's evidence (801-KRN-0261).
 pub const BOOT_LAST_RUN_FAULTED: u32 = 4;
+// Set by the kernel in the tasks' copy (ABI 45): the chipset recorded that the last run ended by a thermal trip, a CPU
+// shutdown, a sync flood, a parity error or a watchdog (the AMD FCH's S5 reset status, 213-KRN-0329); the same evidence.
+pub const BOOT_LAST_END_HARDWARE: u32 = 8;
 #[derive(Clone, Copy)] #[repr(C)] pub struct BootInfo { pub fb_ptr: *mut u32, pub width: usize, pub height: usize, pub stride: usize, pub programs: [ProgramImage; BOOT_PREFIX_IMAGES], pub heap_ptr: *mut u8, pub heap_len: usize, pub ap_trampoline: usize, pub cpu_count: usize, pub apic_ids: [u32; 8], pub memory_map: *const StatPhys, pub memory_map_len: usize, pub pixel_format: u32, pub pixel_masks: [u32; 3], pub acpi_rsdp: u64, pub cpu_features: u64, pub abi_version: u32,
     pub boot_volume: BootVolume, pub boot_slot: BootSlot, pub launch: LaunchRecord, pub efi_runtime: u64, pub device_tree: u64, pub photo_pause_s: u32,
     pub extra_programs: [ProgramImage; BOOT_IMAGES - BOOT_PREFIX_IMAGES],
