@@ -8,14 +8,16 @@
 // and a join need asked for, the radio up, one scan at start whose networks are said. Phase 2b: the firmware's
 // capabilities said, the radio (radio.rs) started, and idl/wlanfm.wit 1.0 (100004-NET-0103) served on SLOT_SERVICE where
 // init lends it one (to the station `wlan` alone, MC-2.3); without it the frames are polled and the events said as they
-// come. Nothing is joined but what the station asks. Argument: the node's compatible string. Holds its registers and
-// the firmware's files only.
+// come. Nothing is joined but what the station asks. Since 100004-MOB-0022 (wlanfm.wit 1.1, MOB's draft for NET) the
+// network stack's frame ring, passed on by the station, carries the Ethernet frames with no call each. Argument: the
+// node's compatible string. Holds its registers and the firmware's files only.
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_SERVICE, SLOT_VFS};
 use mind::dev::{cap_info, Mmio};
 use mind::idl::codec::List;
 use mind::idl::{wire, wlanfm};
 use mind::ipc::Endpoint;
-use mind::mem::Pages;
+use mind::mem::{Mapping, Pages};
+use mind::netring;
 
 #[allow(dead_code)]
 #[path = "../../sunxi_mmc/src/host.rs"]
@@ -282,9 +284,9 @@ const SUMMARY_MS: u64 = 60_000;
 const KINDS: usize = 5;
 
 /// What the service did since its last line: calls by kind (count, ns, the most), timeouts of the wait for a call, sends
-/// answered busy, the most frames the queue held; the chip's meter and counts at the last line.
+/// answered busy, the most frames the queue held, what the ring moved; the chip's meter and counts at the last line.
 #[derive(Default)]
-struct Summary { calls: [(u32, u64, u64); KINDS], idle: u32, busy: u32, queue: usize, meter: chip::Meter, counts: chip::Counts, since: u64 }
+struct Summary { calls: [(u32, u64, u64); KINDS], idle: u32, busy: u32, queue: usize, ring: radio::Moved, meter: chip::Meter, counts: chip::Counts, since: u64 }
 
 fn us(ns: u64, n: u32) -> u64 { if n == 0 { 0 } else { ns / n as u64 / 1000 } }
 
@@ -310,8 +312,38 @@ impl Summary {
                 reads, us(m.read_ns - self.meter.read_ns, reads), m.read_max / 1000, m.empty - self.meter.empty));
             say(format_args!("FRAMES, LAST {} S: {} RECEIVED, {} DROPPED AS THE QUEUE WAS FULL (MOST {} HELD), {} SENT AT {} US (MOST {} US), {} SENDS ANSWERED BUSY",
                 seconds, c.received - self.counts.received, c.rx_full - self.counts.rx_full, self.queue, sends, us(m.send_ns - self.meter.send_ns, sends), m.send_max / 1000, self.busy));
+            if radio.ring || self.ring != radio::Moved::default() {
+                say(format_args!("THE STACK'S RING, LAST {} S: {} FRAMES INTO IT, {} SENT FROM IT, {} DROPPED (NO LINK, ANOTHER SOURCE, NO FRAME'S SIZE)",
+                    seconds, self.ring.delivered, self.ring.sent, self.ring.dropped));
+            }
         }
         *self = Summary { meter: chip::Meter { poll_max: 0, status_max: 0, read_max: 0, send_max: 0, ..m }, counts: c, since: now, ..Summary::default() };
+    }
+}
+
+/// A ring without a kick for this long is not served, and received frames go to `receive` again (net.wit 1.2's second).
+const RING_IDLE_MS: u64 = 1000;
+
+/// The stack's frame ring as passed on by the station: its mapping, the ring over it, the station's PID that passed it,
+/// its last kick.
+struct Shared { _mapping: Mapping, ring: netring::Ring, owner: u64, kicked: u64 }
+
+// The ring for radio.rs: a slot that asks a checksum completed is no frame the radio sends (it offers none).
+struct Lanes(netring::Ring);
+impl radio::Ring for Lanes {
+    fn deliver(&mut self, frame: &[u8]) -> bool { self.0.deliver(frame) }
+    fn take(&mut self, out: &mut [u8; chip::FRAME_MAX]) -> Option<usize> {
+        self.0.take_sent(out).map(|f| if f.start != 0 || f.offset != 0 { 0 } else { f.len })
+    }
+}
+
+fn now_ms() -> u64 { mind::time::monotonic_ns() / 1_000_000 }
+
+// One pass of the ring, its counts added to the summary's; a failure counted with the polls'.
+fn pump<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>, shared: &Shared, summary: &mut Summary, failures: &mut u32) {
+    match radio.pump(&mut Lanes(shared.ring)) {
+        Ok(moved) => { summary.ring.delivered += moved.delivered; summary.ring.sent += moved.sent; summary.ring.dropped += moved.dropped; }
+        Err(problem) => { *failures += 1; if failures.is_power_of_two() { say(format_args!("RING PASS FAILED ({} SO FAR): {:?}", failures, problem)); } }
     }
 }
 
@@ -364,6 +396,7 @@ fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
     let mut waiters: [Option<wire::Call>; WAITERS] = [const { None }; WAITERS];
     let mut failures = 0u32;
     let mut summary = Summary { since: mind::time::monotonic_ns(), ..Summary::default() };
+    let mut shared: Option<Shared> = None;
     loop {
         summary.say(radio, mind::time::monotonic_ns());
         let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, POLL_MS);
@@ -373,12 +406,22 @@ fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
             failures += 1;
             if failures.is_power_of_two() { say(format_args!("POLL FAILED ({} SO FAR): {:?}", failures, problem)); }
         }
+        // The ring: dropped once the station that passed it ended; not served a second after its last kick.
+        if shared.as_ref().is_some_and(|s| !mind::process::alive(s.owner)) {
+            shared = None; radio.serve_ring(false);
+            say(format_args!("FRAME RING DROPPED: THE STATION THAT PASSED IT ENDED; FRAMES BY receive AGAIN"));
+        }
+        if let Some(s) = shared.as_ref() {
+            if now_ms().saturating_sub(s.kicked) < RING_IDLE_MS { pump(radio, s, &mut summary, &mut failures); }
+            else if radio.ring { radio.serve_ring(false); say(format_args!("FRAME RING: NO KICK FOR {} MS: FRAMES BY receive AGAIN UNTIL THE NEXT", RING_IDLE_MS)); }
+        }
         say_events(&mut radio.said);
         if radio.lost > 0 { say(format_args!("{} EVENTS FOR THE STATION NOT KEPT: ITS QUEUE WAS FULL", radio.lost)); radio.lost = 0; }
         let (ready, frames) = radio.waiting();
         summary.queue = summary.queue.max(frames as usize);
         if ready { for call in waiters.iter_mut().filter_map(Option::take) { let _ = wlanfm::reply_wait(call, frames); } }
         let Ok(request) = received else { continue };
+        let sender = request.sender;
         let (request, call) = match wlanfm::decode(&request, RECEIVED_CAP, &mut scratch) {
             Ok(decoded) => decoded,
             Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; }
@@ -441,6 +484,32 @@ fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
                     }
                 }
             }
+            // The stack's ring, passed on by the station (wlanfm.wit 1.1): a new one replaces the old.
+            wlanfm::Request::Attach { ring } => {
+                let mapped = match Mapping::new(ring) {
+                    Ok(mapping) if mapping.len() >= netring::BYTES && mapping.address() % 64 == 0 => {
+                        let lanes = unsafe { netring::Ring::new(mapping.as_ptr::<u8>()) };
+                        shared = Some(Shared { _mapping: mapping, ring: lanes, owner: sender, kicked: now_ms() });
+                        radio.serve_ring(true);
+                        say(format_args!("FRAME RING ATTACHED (PASSED ON BY PID {}): {} SLOTS EACH WAY; FRAMES NO LONGER A CALL EACH", sender, netring::SLOTS));
+                        Ok(netring::SLOTS as u32)
+                    }
+                    Ok(mapping) => { say(format_args!("FRAME RING REFUSED: {} BYTES AT {:#x}, NOT A RING", mapping.len(), mapping.address())); Err(wlanfm::Error::Invalid) }
+                    Err(problem) => { let _ = mind::ipc::drop_cap(ring); say(format_args!("FRAME RING NOT MAPPED: {:?}", problem)); Err(wlanfm::Error::Invalid) }
+                };
+                if let Some(s) = shared.as_ref() { pump(radio, s, &mut summary, &mut failures); }
+                wlanfm::reply_attach(call, mapped)
+            }
+            wlanfm::Request::Kick => match shared.as_mut() {
+                Some(s) => {
+                    s.kicked = now_ms();
+                    if !radio.ring { radio.serve_ring(true); say(format_args!("FRAME RING: KICKED AGAIN, SERVED")); }
+                    let s = &*s;
+                    pump(radio, s, &mut summary, &mut failures);
+                    wlanfm::reply_kick(call, Ok(()))
+                }
+                None => wlanfm::reply_kick(call, Err(wlanfm::Error::Invalid)),
+            },
             wlanfm::Request::SetCountry { code, limits } => {
                 let mut list = [radio::Limit { channel: 0, eirp: 0, listen: false }; 64];
                 for (k, l) in limits.as_slice().iter().enumerate() { list[k] = radio::Limit { channel: l.channel, eirp: l.eirp, listen: l.listen }; }
