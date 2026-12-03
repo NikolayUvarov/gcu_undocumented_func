@@ -51,6 +51,9 @@ is written unread, as Linux's `rtw89_rfk_parser` writes every TSSI table. Path A
 - The case in `tests/rtw89_channel_rfk_cases.rs` passes with the change. Without it, it fails with the Ryzen's failure,
   field for field.
 - Every `tests/rtw89*_host.rs` and all of `scripts/host_tests.sh` pass on LEG9.
+- With `main` 9324d1878 merged (2026-12-03, LEG9, `MIND_SSHD`), `scripts/ci_local.sh` passed these groups: "build (x86)",
+  "host tests" (7193 passed, 0 failed), "build (x86 test programs)" and "x86: network, TLS and Effector" (`wlan`
+  against `wlansim`, 4 CPUs). QEMU has no RTL8852BE, so no suite starts `rtw89_wifi`.
 
 **On the Ryzen** (MC-12.1): boot 143 of the bench release 202612021426 (2026-12-02, from 18:03 UTC, slot B, `BUILD:
 BRANCH HEAD, COMMIT 861a7cf73578`). The tree is `claude/213-DRV-0127-usb-c-displayport` 9f6cfefa6 with this branch at
