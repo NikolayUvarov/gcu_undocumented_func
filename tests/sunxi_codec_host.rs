@@ -860,3 +860,14 @@ fn the_boards_tree_has_the_codec_disabled_and_its_neighbours_as_the_request_says
     assert_eq!(nodes.line(codec[0], 0), Some(29));
     assert_eq!(nodes.sharer(codec[0], 0), None, "its page's I2S nodes stay disabled");
 }
+
+#[test]
+fn the_registers_are_placed_from_inits_reg_alone_as_cap_info_names_no_address() {
+    // The kernel's CAP_INFO answers 0 for an MMIO capability's address; the board then said NOT IN THE PAGES LENT (0x0).
+    let codec = hw::CODEC as usize;
+    assert_eq!(sunxi_codec::placed(Some(codec), 4096), Some((sunxi_codec::IN_PAGE, hw::CODEC)));
+    assert_eq!(sunxi_codec::placed(None, 4096), None, "no reg=: no address for the DMA engine's FIFO writes");
+    assert_eq!(sunxi_codec::placed(Some(codec), 0xC20), None, "TXDATA past the capability lent");
+    assert_eq!(sunxi_codec::placed(Some(codec), 0xC24), Some((0xC00, hw::CODEC)), "TXDATA's last byte inside");
+    assert_eq!(sunxi_codec::placed(Some(0x1_0000_0C00), 4096), None, "an address the DMA engine's 32 bits cannot take");
+}
