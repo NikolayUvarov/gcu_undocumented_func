@@ -524,4 +524,23 @@ mod tests {
         wrapped.begin(5000);
         assert_eq!(wrapped.next(5000), None);
     }
+
+    #[test]
+    fn a_fullmac_radio_is_asked_after_a_passed_request_while_it_brings_and_a_period_after_nothing() {
+        // 100004-NET-0108: not at every client's call, as `wlan` did 5500 to 8300 times in 10 s on the H5.
+        let mut asking = wlan_turn::Asking::default();
+        assert!(asking.due(0, 10), "never asked: due");
+        asking.asked(false, 0);
+        assert!(!asking.due(5, 10), "nothing came 5 ms ago: not due");
+        assert!(asking.due(10, 10), "a poll period after nothing: due");
+        asking.asked(true, 10);
+        assert!(asking.due(11, 10), "the last ask brought something: due at once");
+        asking.asked(false, 11);
+        assert!(!asking.due(12, 10));
+        asking.passed();
+        assert!(asking.due(12, 10), "a request passed to the radio: due at once");
+        asking.asked(false, 12);
+        assert!(!asking.due(13, 10), "the passed request answered for by that ask");
+        assert!(asking.due(5, 10), "a clock that went back asks rather than waits");
+    }
 }
