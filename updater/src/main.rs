@@ -294,6 +294,20 @@ fn kind(path: &str) -> Kind { plan::kind(path, &BOOT_FILES, LOADER) }
 
 fn slot_name(slot: u8) -> &'static str { if slot == b'A' { "A" } else { "B" } }
 
+// A trial's refusal kept in system/updater/refused (801-UPD-0037): its first line and its reason.
+fn refusal() -> Option<(String, String)> {
+    let file = File::open(REFUSED).ok()?;
+    let mut data = [0u8; REFUSED_MAX];
+    let n = file.read_at(0, &mut data).unwrap_or(0).min(file.size());
+    let text = core::str::from_utf8(&data[..n]).unwrap_or("");
+    Some((String::from(text.lines().next().unwrap_or("")), String::from(text.lines().find_map(|l| l.strip_prefix("why ")).unwrap_or(""))))
+}
+
+// The version a trial refused, from that first line (801-UPD-0055); 0 when none or not a number.
+fn refused_version() -> u64 {
+    refusal().and_then(|(what, _)| what.strip_prefix("refused version ")?.split(' ').next()?.parse().ok()).unwrap_or(0)
+}
+
 // A trial's refusal for the slot before to report (801-UPD-0037): the refused version, its slot and the fallback, why,
 // and the trial's log; whether it was written.
 fn keep_refusal(version: &str, slot: u8, fallback: u8, why: &str, log: &str) -> bool {
@@ -337,6 +351,8 @@ struct Updater {
     order_seen: u64, order_refused: Option<(u64, String)>,
     /// The SHA-256 of the cable's timestamp last looked at (801-UPD-0039): a release is taken again only once it changes.
     cable_seen: [u8; 32],
+    /// The refused version a check by itself last left alone, said once (801-UPD-0055).
+    refused_said: u64,
 }
 
 /// Where the channel the updater holds came from.
@@ -1245,13 +1261,9 @@ impl Updater {
 
     // A trial refused before (801-UPD-0037): said at start, and the update state's failure until a trial is confirmed.
     fn refused_before(&mut self) {
-        let Ok(file) = File::open(REFUSED) else { return };
-        let mut data = [0u8; REFUSED_MAX];
-        let n = file.read_at(0, &mut data).unwrap_or(0).min(file.size());
-        let text = core::str::from_utf8(&data[..n]).unwrap_or("");
-        let (what, why) = (text.lines().next().unwrap_or(""), text.lines().find_map(|l| l.strip_prefix("why ")).unwrap_or(""));
+        let Some((what, why)) = refusal() else { return };
         mind::println!("[UPDATER] A TRIAL REFUSED BEFORE ({}): {}; {}", REFUSED, what, why);
-        self.failure = format!("{}: {}", what.strip_prefix("refused ").unwrap_or(what), why);
+        self.failure = format!("{}: {}", what.strip_prefix("refused ").unwrap_or(&what), why);
     }
 
     /// The block store for kept releases, opened once, then the running release kept; opening waits for the store's mount (000-UPD-0054).
@@ -1340,6 +1352,20 @@ impl Updater {
         written
     }
 
+    /// Whether `version` is the one a trial refused (801-UPD-0055): a check by itself, automatic or the cable's, stages and
+    /// applies it no more, so the slot it fell back to does not try it again at each boot; a newer one is taken, and
+    /// `update apply` still applies it. Said once.
+    fn refused_again(&mut self, version: u64) -> bool {
+        if version == 0 || version != refused_version() { return false; }
+        // The check found it and cleared the state's failure: the refusal stays the failure until a trial is confirmed.
+        if let Some((what, why)) = refusal() { self.failure = format!("{}: {}", what.strip_prefix("refused ").unwrap_or(&what), why); }
+        if self.refused_said != version {
+            mind::println!("[UPDATER] VERSION {} WAS REFUSED ON TRIAL ({}): NOT STAGED OR APPLIED AGAIN BY ITSELF; A NEWER RELEASE IS", version, REFUSED);
+            self.refused_said = version;
+        }
+        true
+    }
+
     // What update.txt asks it to do by itself; whether to try again soon, since the source did not answer. The cable's
     // directory, if update.txt names it, is taken by `cable` instead, whatever `automatic` says.
     fn automatic(&mut self) -> bool {
@@ -1347,8 +1373,11 @@ impl Updater {
         if what == Automatic::None || self.config.source.is_none() { return false; }
         if matches!(&self.config.source, Some(Source::Directory(dir)) if dir.trim_end_matches('/') == CABLE) { return false; }
         let unanswered = |result: Result<(), Error>| matches!(result, Err(Error::Network | Error::NoParser));
-        let checked = self.check().map(drop);
+        let checked = self.check();
+        let version = checked.as_ref().map_or(0, |offer| offer.version);
+        let checked = checked.map(drop);
         if checked.is_err() || what == Automatic::Check { return unanswered(checked); }
+        if self.refused_again(version) { return false; }
         let fetched = self.fetch().map(drop);
         if fetched.is_err() || what == Automatic::Fetch { return unanswered(fetched); }
         let tries = self.config.tries;
@@ -1370,7 +1399,7 @@ impl Updater {
         mind::println!("[UPDATER] THE CABLE'S {}: A NEW TIMESTAMP OF CHANNEL {}", CABLE, self.config.channel);
         // Checked, fetched and applied as an automatic run is, with the cable's directory lent as the source: the same lines.
         let own = self.config.source.replace(Source::Directory(String::from(CABLE)));
-        let staged = self.check().and_then(|_| self.fetch());
+        let staged = match self.check() { Ok(offer) if self.refused_again(offer.version) => Err(Error::Older), Ok(_) => self.fetch(), Err(error) => Err(error) };
         self.config.source = own;
         match staged {
             Ok(_) => { let tries = self.config.tries; let _ = self.apply(tries); }
@@ -1388,7 +1417,7 @@ fn main(info: &'static BootInfo) {
     let slot = match info.boot_slot.slot { _ if live => 0, BOOT_SLOT_A => b'A', BOOT_SLOT_B => b'B', _ => 0 };
     let mut updater = Updater { config: config(), slot, trial: info.boot_slot.trial != 0, manifest: info.boot_slot.manifest, running: 0, staged: 0, minimum: 0, held: None,
                                 failure: String::new(), install: None, handles: 0, store: None, trusted: None, stamp_seen: 0,
-                                order_seen: 0, order_refused: None, cable_seen: [0; 32] };
+                                order_seen: 0, order_refused: None, cable_seen: [0; 32], refused_said: 0 };
     // The highest timestamp version taken before (351-UPD-0028): a lower one is refused.
     updater.stamp_seen = kept_stamp(&updater.config.channel);
     // The recovery orders applied before (351-UPD-0030): one not above them is refused.
