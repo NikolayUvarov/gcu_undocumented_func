@@ -1,6 +1,6 @@
-# 000-KRN-0326 — The x86 watchdog and panic test kernels stop at 20 s of uptime, not 20 s of ticks
+# 000-KRN-0326 — The x86 watchdog and panic test kernels stop at 20 s of uptime, not 20 s of ticks — done
 
-**Type:** kernel (test kernels) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-03: made on its branch) · **Blocked by:** — · **Main task:** none; for [000-KRN-0076](000-KRN-0076-a-frozen-machine-restarts-and-starts-safely.md)'s suite · **Constitution:** MC-12.2, MC-12.9
+**Type:** kernel (test kernels) · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-03) · **Blocked by:** — · **Main task:** none; for [000-KRN-0076](../issues/000-KRN-0076-a-frozen-machine-restarts-and-starts-safely.md)'s suite · **Constitution:** MC-12.2, MC-12.9
 
 ## Problem
 
@@ -23,16 +23,26 @@ The landing gate of round 202 (candidate 0a15309711ae, 2026-12-03) failed the gr
 
 ## Acceptance criteria
 
-- [ ] The x86 kernel and the `watchdog-test`, `watchdog-late-test` and `panic-test` kernels build with no warning.
-- [ ] The x86 groups that boot these kernels pass:
+- [x] The x86 kernel and the `watchdog-test`, `watchdog-late-test` and `panic-test` kernels build with no warning.
+- [x] The x86 groups that boot these kernels pass:
   - `x86: the watchdog`;
   - `x86: boot, display, shell, memory, clock`, whose boot suite runs the panic kernel;
   - `x86: a release that loses the server, rolled back`, whose rollback suite runs a release with the panic kernel.
-- [ ] The landing gate runs every group.
+- [x] The landing gate runs every group.
 
 ## Related
 
-- [000-KRN-0076](000-KRN-0076-a-frozen-machine-restarts-and-starts-safely.md): the watchdog and the safe start.
-- 000-KRN-0217 and [000-KRN-0241](../issues-done/000-KRN-0241-the-safe-start-notice-read-across-a-kernel-line.done): the safe start's list, and an earlier fix to this suite on x32.
+- [000-KRN-0076](../issues/000-KRN-0076-a-frozen-machine-restarts-and-starts-safely.md): the watchdog and the safe start.
+- 000-KRN-0217 and [000-KRN-0241](000-KRN-0241-the-safe-start-notice-read-across-a-kernel-line.done): the safe start's list, and an earlier fix to this suite on x32.
 - 801-KRN-0261: the panic test's second panic.
 - Round 202's answer in `LANDING/` on `internal-dev-messages`.
+
+## Resolution
+
+In `main` since round 204 (009ce1896e66). `kernel/src/arch/x86_64/interrupts.rs` takes the `watchdog-test` and `watchdog-late-test` stop, and the `panic-test` kernel's second panic, when `milliseconds()` reaches 20 000.
+
+- **Built** from `main` 009ce1896 on 2026-12-03: the normal x86 kernel and the three test kernels each give the same two warnings and no other, `frames.rs`'s `BOOT_SERVICES` and `take_boot_services` never used. They are used on aarch64 alone since 100004-KRN-0301, so they are not this task's; they are removed in a commit of their own.
+- **Round 204's gate** (candidate 009ce1896e66):
+  - `x86: the watchdog` and `x86: boot, display, shell, memory, clock` passed at once.
+  - `x86: a release that loses the server, rolled back` failed once on acc2: the trial left `system/effector/journal.new` in what slot A reads. That is the agent's compaction at a trial boot, EFF's request in [requests-EFF.md](../issues/requests-EFF.md) (seen in rounds 149 and 200 too), not this task's path. The group passed when it ran again alone, on x32.
+- **What it does not show.** One green gate does not show that round 202's failure cannot come back (MC-12.2); the first boot's console was not kept then. If it comes back, the gate's log of that group is the place to look.
