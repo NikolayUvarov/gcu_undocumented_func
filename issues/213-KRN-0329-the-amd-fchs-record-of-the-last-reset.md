@@ -45,6 +45,7 @@ On an AMD FCH that `fch::arm` accepts (SMBus `1022:790B`, revision 0x51 or later
 - **Built:** the kernel for x86 and aarch64, and `init`.
 - **The kernel grows by 19 lines.** Its budget rises to 8780 in a commit of its own (d65b1cf37), after round 204 brought 100004-KRN-0327's.
 - **No warning.** 0539ebbec removes the dead code every kernel warned of (x86: `frames.rs`'s boot-services take, used on aarch64 alone; aarch64: `RAM_END` and `PORTS`). The x86, aarch64 and wasm kernels, and the x86 and aarch64 test kernels, build with none.
+- **Round 205 returned it.** Two copies of the ABI's number were still 44: `tests/runtime.rs`'s and the browser stand-in's (`a64/node/src/layout.rs`, which `a64/tests/layout.rs` checks). Both are 45 now.
 
 ## Related
 

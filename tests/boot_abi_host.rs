@@ -65,7 +65,7 @@ fn the_handoff_takes_only_its_own_loader() {
     // 351-KRN-0166). Handoffs 33, 34 and 35 came at ABI 32 (110-NET-0070, 112-NET-0072, 000-KRN-0235), as handoff 30 at ABI 29 (100000-KRN-0221), and ABIs 33 (801-KRN-0246), 34 (000-KRN-0217) and 35 (801-KRN-0261) left it. Handoff 36 came at ABI 35, with ABI 36
     // (352-KRN-0268: BootInfo's live volume), handoff 38 at ABI 37 (213-KRN-0270: `display`), handoff 41 at ABI 40
     // (100004-KRN-0299: `sunxi_mmc`), handoff 42 at ABI 41 (100004-KRN-0306: `bcm_fmac`), handoff 43 at
-    // ABI 42 (100000-KRN-0279: the seed), handoff 44 at ABI 43 (100004-KRN-0305: `sun8i_emac`), handoff 45 at ABI 43 (100004-KRN-0315: `sunxi_display` and `sunxi_ir`), and handoff 46 at ABI 44 (100004-KRN-0324: the first screen's modes): the next change of the handoff takes a number above ABI_VERSION.
+    // ABI 42 (100000-KRN-0279: the seed), handoff 44 at ABI 43 (100004-KRN-0305: `sun8i_emac`), handoff 45 at ABI 43 (100004-KRN-0315: `sunxi_display` and `sunxi_ir`), and handoff 46 at ABI 44 (100004-KRN-0324: the first screen's modes), which ABI 45 (213-KRN-0329) left: the next change of the handoff takes a number above ABI_VERSION.
     assert!(BOOT_HANDOFF_VERSION > 18, "a handoff is above every ABI an older loader wrote in its place");
     const ABI_AT_THE_HANDOFF: u32 = 44;
     assert!(BOOT_HANDOFF_VERSION > ABI_AT_THE_HANDOFF && ABI_VERSION >= ABI_AT_THE_HANDOFF, "a handoff that changed was numbered above every ABI then");
