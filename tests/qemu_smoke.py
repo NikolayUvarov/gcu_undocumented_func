@@ -10928,6 +10928,61 @@ def cable_without_words_check(args):
         shutil.rmtree(temp, ignore_errors=True)
 
 
+def refused_cable_check(args):
+    """801-UPD-0055 (MOB's report from the Zero Plus2): a release a trial refused is not taken again from the cable by
+    the slot it fell back to. The update suite's image (release 5 in slot A, confirmed) with release 6 in data/link/rel/
+    as scripts/link_update.py puts it, and system/updater/refused naming version 6 as slot B's refused trial leaves it.
+    The updater says so once, stages and applies nothing at that look or the next, writes no boot record and keeps the
+    refusal as its state's failure."""
+    if not raw_tools() or not shutil.which("openssl"):
+        print("SKIP: refused cable needs mkfs.fat, fsck.fat, mtools and openssl", flush=True)
+        return
+    temp = Path(tempfile.mkdtemp(prefix="mind-refused-cable-"))
+    arch = args.arch
+    image, server, _, _, _, manifest6, _, _ = link_release_image(temp, arch, {})
+    files = {path: (server / path).read_bytes() for path in link_update.release_files(manifest6, arch, 6, release_tool.key_versions(release_tool.destination(server)))}
+    files["channels/stable"] = (server / "channels/stable").read_bytes()
+    files["timestamps/stable"] = test_timestamp(files["channels/stable"], 100)
+    refusal = b"refused version 6 in slot B, falling back to slot A\nwhy NO HEARTBEAT ACCEPTED IN 600 S: no-network\nlog none\n"
+    made = set()
+    for path, data in [*((f"data/link/{link_update.DIR}/{p}", d) for p, d in files.items()), ("system/updater/refused", refusal)]:
+        parts = path.split("/")[:-1]
+        for n in range(1, len(parts) + 1):
+            if (folder := "/".join(parts[:n])) not in made:
+                subprocess.run(["mmd", "-i", image.drive, f"::{folder}"], env=MTOOLS_ENV, capture_output=True)  # one there is left
+                made.add(folder)
+        image.write(path, data)
+    records = boot_slots.records(image.path)
+    cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
+    vm = VM(args, str(image.path), raw=True, snapshot=False, reboot=True, rtc="utc", ahci=arch == "x86_64", extra=[*cpu, "-nic", "none"])
+    said = "[UPDATER] VERSION 6 WAS REFUSED ON TRIAL (system/updater/refused): NOT STAGED OR APPLIED AGAIN BY ITSELF; A NEWER RELEASE IS"
+    try:
+        deadline, log = time.monotonic() + 180, ""
+        while said not in log and time.monotonic() < deadline:
+            log = vm.command("dmesg -s updater", raw=True)
+            time.sleep(2)
+        require(log, said)
+        require(log, "[UPDATER] A TRIAL REFUSED BEFORE (system/updater/refused): refused version 6 in slot B")
+        require(log, "[UPDATER] THE CABLE'S data/link/rel: A NEW TIMESTAMP OF CHANNEL stable")
+        # The cable is looked at every 20 s: the next looks take nothing either, and the refusal is said once.
+        time.sleep(45)
+        log = vm.command("dmesg -s updater", raw=True)
+        assert log.count(said) == 1, log[-3000:]
+        for line in ("[UPDATER] FETCH", "[UPDATER] APPLY", "[UPDATER] RECORD"):
+            assert line not in log, (line, log[-3000:])
+        require(vm.command("update status", raw=True), "UPDATE: THE LAST FAILURE: version 6 in slot B, falling back to slot A: NO HEARTBEAT ACCEPTED IN 600 S: no-network")
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-refused-cable-{args.cpus}cpu.log").write_text(vm.log)
+    assert boot_slots.records(image.path) == records, "no boot record written"
+    assert image.read("system/updater/refused") == refusal
+    boot_slots_check.fsck(image)
+    shutil.rmtree(temp, ignore_errors=True)
+    print("PASS: refused cable: release 6 in data/link/rel/, which a trial refused, is left alone by the slot it fell back "
+          "to: said once, nothing staged or applied at three looks, no boot record written, the refusal kept (801-UPD-0055)", flush=True)
+
+
 def slot_applications_check(args):
     """351-KRN-0151: on a disk booted from slot A, the loader opens applications from the root while the slot holds none
     (a slot staged before 351-UPD-0023), and from MIND/A/ only once it holds any *.elf outside BOOT_FILES."""
@@ -21527,6 +21582,7 @@ def main():
             continue
         if suite == "cable":  # 801-LNK-0044's check, a group of its own so that each stays under the gate's limit (000-KRN-0249)
             cable_without_words_check(args)
+            refused_cable_check(args)
             continue
         if suite == "modes":
             modes_suite(args)
