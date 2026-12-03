@@ -1,5 +1,5 @@
 {
-  "budget": 8760,
+  "budget": 8780,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -90,6 +90,11 @@
       "date": "2026-12-03",
       "to": 8760,
       "why": "100004-KRN-0327 (28 lines: arch/aarch64/mmu.rs's published, table_ready and flush_range, 11; their x86_64 and wasm forms, which keep the whole flush, 6; scheduler.rs's paced reap and its marks, 10; paging.rs's call, 1): a map on aarch64 ends in a barrier, not an invalidation of every core's TLB, and an unmap invalidates its own pages by address, since MOB timed a buffer call's MEM_MAP and FREE at 100 and 70-97 us on the H5; and CPU 0 reaps exited tasks at once after one ended, else once each 10 ms, not after every wake under the lock every CPU's system calls wait for. Page tables, the TLB and the tasks' memory are the kernel's (MC-1.2, MC-3.6): no task can invalidate a translation or free another's frames. 8751 lines after it; about 9 of room."
+    },
+    {
+      "date": "2026-12-03",
+      "to": 8780,
+      "why": "213-KRN-0329 (19 lines: arch/x86_64/fch.rs's last_end, 6; arch/x86_64/watchdog.rs's read and line, the HARDWARE_END mark and its accessor, 7; the aarch64 and wasm accessors, 1 each; main.rs's module of common/fch_reset.rs, 3; scheduler.rs's BOOT_LAST_END_HARDWARE, 1): at each boot on an AMD FCH the kernel reads FCH::PM::S5_RESET_STATUS, says in its log why the machine last reset or powered off, clears the record, and tells init in ABI 45's boot flag when a fault or a watchdog ended the run, so the safe start takes it as a freeze. The FCH's PM block is already the kernel's for its watchdog, the record must be read and cleared once, before any task runs, and BootInfo is the kernel's (MC-1.2, MC-3.1): no service could read it first. 8768 lines after it, 0539ebbec's two fewer counted; about 12 of room."
     }
   ]
 }
