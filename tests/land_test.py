@@ -138,6 +138,11 @@ def test_a_pool_takes_the_longest_first():
     assert land.pick(kept, "i9", {"x86"}, times) == ("x86", "short")
     assert land.pick([("x86", "x86: TSC measured again"), ("x86", "short")], "i9", {"x86"}, {"x86: TSC measured again": 60, "short": 10}) == ("x86", "short")
     assert land.pick(queue, "i9", set(), {}, broken={"x86"}) is None
+    # 000-KRN-0331: PCU no longer takes the aarch64 groups that put through the link, which outran their limit there; another lane does.
+    for name in ("aarch64: an update through the link", "aarch64: the cable with no words"):
+        link = [("aarch64", name), ("aarch64", "b")]
+        assert land.pick(link, "pcu", {"aarch64"}, {name: 1800, "b": 1}) == ("aarch64", "b")
+        assert land.pick(link, "x32-2", {"aarch64"}, {name: 1800, "b": 1}) == ("aarch64", name)
     # A machine Effector lists as off gives no lane (round 47).
     endpoints = [{"id": land.MACHINES["rz"]["agent"], "online": True}, {"id": land.MACHINES["acc1"]["agent"], "online": False, "last_seen": "20:07"}]
     assert land.online_lanes(["rz", "rz-2", "acc1", "pcu"], endpoints) == (["rz", "rz-2"], {"acc1": "20:07", "pcu": "never"})

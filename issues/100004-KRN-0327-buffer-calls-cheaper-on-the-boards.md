@@ -40,6 +40,9 @@ MOB timed `bcm_fmac` on the Orange Pi Zero Plus2 (H5, four Cortex-A53) during a 
   - Every group passed, the heap suite's TLB checks among them. Two failed once and passed when they ran again alone, on x32.
   - `x86: a release that loses the server, rolled back`: the Effector agent's `journal.new` left by a trial (EFF's request in `requests-EFF.md`), x86, whose TLB code this task does not change.
   - `aarch64: an update through the link` ran past its 3300 s limit on pcu, its log silent after the releases were made; it took 2048 s there in round 202. Alone on x32 it passed in 1768 s (1746 s in round 203, with this task's first version). Not explained. If it fails again, this task's aarch64 map and unmap are the first suspect.
+- **2026-12-03, round 205: the same group outran its limit on PCU again.** This task's TLB change, the first suspect, is not its cause as measured (000-KRN-0331):
+  - on one host CPU, `main` put 1.4 MB through the link in 232.7 s, the same with this task's TLB part undone in 248.5 s, and round 202's `main` in 243.5 s;
+  - the gate keeps the group off PCU (000-KRN-0331).
 
 ## Acceptance criteria
 
