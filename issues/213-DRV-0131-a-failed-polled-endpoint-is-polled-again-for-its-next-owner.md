@@ -69,6 +69,18 @@ BRANCH HEAD, COMMIT 861a7cf73578`). The tree is `claude/213-DRV-0127-usb-c-displ
   (a plug on the same hub, as in boot 140). 213-DRV-0132 read the revival for what could stop a long boot and found
   nothing: it runs only when an interface is claimed or released, with deadlines and no loop.
 
+**2026-12-03, with `main` 9324d1878 merged** (LEG9, `MIND_SSHD`, 4 CPUs): `scripts/ci_local.sh` passed these groups:
+- "build (x86)";
+- "host tests" (7197 passed, 0 failed);
+- "build (x86 test programs)";
+- "x86: services, storage, audio" (`usbaudio`, `usbload`, `link`);
+- "x86: keys, shell, tools" (`usb`, `ehci`, `ohci`, `cameras`);
+- "x86: the cable with no words";
+- "x86: USB image".
+
+These suites show the paths the change sits on still work. None of them checks for a failed endpoint polled again, so
+the revival itself is shown by the host cases only.
+
 ## Related
 
 [800-LNK-0002](800-LNK-0002-usb-serial-ftdi-and-ch340.md) (`usb_serial`), [000-DRV-0101](000-DRV-0101-usb-host-starts-bulk-transfers-and-answers-from-its-loop.md),
