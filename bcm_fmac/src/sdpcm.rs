@@ -92,6 +92,13 @@ pub const GET_VERSION: u32 = 1;
 pub const UP: u32 = 2;
 pub const SCAN: u32 = 50;
 pub const GET_VALID_CHANNELS: u32 = 217;
+/// The join's commands (phase 2b): infrastructure mode, the BSS joined, a join by SSID, leaving, the PMK.
+pub const GET_INFRA: u32 = 19;
+pub const SET_INFRA: u32 = 20;
+pub const GET_BSSID: u32 = 23;
+pub const SET_SSID: u32 = 26;
+pub const DISASSOC: u32 = 52;
+pub const SET_WSEC_PMK: u32 = 268;
 pub const DCMD_ERROR: u32 = 1 << 0;
 pub const DCMD_SET: u32 = 1 << 1;
 /// What one control message carries at most (an Ethernet frame with its FCS, as the firmware takes it).
