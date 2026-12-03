@@ -82,6 +82,12 @@ Until the interface is written, MOB goes on with what is the same either way: th
 - **`keystore.wit` 1.9** (`wifi-pmk`): a remembered network's PMK, to the station's badge alone, `invalid` when not kept, within `wifi-keys`' 60 a minute, each answer logged; implemented in `keystore`. Over a FullMAC radio the PMK then reaches the station and the chip's firmware, stated in `docs/profile/threat-model.md` and the board's threat model as a cost, not a guarantee.
 - **Run here:** `wlan` and `keystore` built for x86 and aarch64 with no warning; `tests/wlan_fullmac_host.rs` 13 of 13, each code path's removal failing one of them (37 removals tried); `tests/idl_fuzz_host.rs` 3 of 3, `tests/wlan_auto_host.rs`, `idl_host`, `secrets_host`, `wifi_host`, `wifijoin_host` and `tests/network_budget` passed; `scripts/mind_idl.py --check` up to date, `tests/idl_test.py` passed. Not run: the QEMU suites (the second criterion), nor anything on the board.
 
+2026-12-03: **`wlan`'s stack, 256 KiB** (MOB's `NET/2026-12-02T2305Z-MOB-…`).
+- **Seen on the Zero Plus2:** `wlan` faulted at its first FullMAC scan's `results`, in `<List<wlanfm::Heard, 16> as Wire>::decode`, on the guard page below its 64 KiB stack. Sixteen `heard`s of two 257-byte elements are about 9 KB a copy, copied through the answer's frames.
+- **The fix:** `wlan/linker.ld` asks 256 KiB in PT_GNU_STACK (262-KRN-0164), as `display` and `rtw89_wifi` do. Both builds carry it (`readelf -l`: 0x40000).
+- **MOB's check:** a bench `wlan` with the same 256 KiB listed the 9 networks around through `bcm_fmac`. This commit's own build on the board is not seen yet.
+- **MOB's remark** (scan the radio's `info.channels` after `set-country` rather than the country's): not taken here. `bcm_fmac` now skips the channels its firmware refuses (MOB-0015 375cc2761).
+
 ## Related
 
 - 100004-MOB-0015: Wi-Fi on the H5, the AP6212 over SDIO.
