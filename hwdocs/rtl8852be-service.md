@@ -14,8 +14,10 @@ coordinator and KRN endpoint/configuration grants remain separate prerequisites.
 
 - `info` reports the actual board MAC, only the already admitted channel,
   20 MHz 2.4 GHz legacy CCK/OFDM capability, and a 2346-byte MPDU limit.
-- Setting that same channel succeeds without changing hardware. Every other
-  channel, including zero, is invalid. This is not multi-channel scanning.
+- Setting that same channel succeeds without changing hardware. A channel the
+  radio cannot tune, including zero, is invalid. Since 213-DRV-0133 any other
+  channel ends the data mode as `no-device`, and the driver restarts
+  receive-only (below). This is not multi-channel scanning.
 - `set-filter` uses the actual active CAM command, done ACK, DMA completion,
   software policy and epoch retirement. Successful change also discards frames
   already serialized into the service's previous-epoch queue.
@@ -181,7 +183,7 @@ It then serves `wlanhw` 2.0, receive-only (as of 2026-11-08):
 - **Before this,** the scan's first probe on channel 1 admitted channel 1 (2026-11-06). Data mode then held channel 1 alone, and the network, on channel 8, was never heard.
 
 **In data mode** (`service.rs`):
-- `set-channel` takes the admitted channel only; others are `invalid`;
+- `set-channel` takes the admitted channel without a change, and channels the radio cannot tune are `invalid`. **Any other channel ends the data mode** (213-DRV-0133): the station that asks it has left the network, after a loss, after `wifi leave` or to join elsewhere (`dot11` scans only when not joined or joining). The tune is answered `no-device`, the service logs `THE STATION TUNES TO CHANNEL c, OFF ADMITTED CHANNEL a: NO-DEVICE, THE DATA MODE ENDS; …` and stops as `Fatal::Left`. `main.rs` exits once the device stopped cleanly, whatever `RESTART_AFTER_FAILURE` says (`… EXITING, SO THAT INIT STARTS A FRESH DRIVER THAT LISTENS ON EVERY CHANNEL`). The fresh driver serves receive-only, and `wlan` starts anew over it (550-NET-0061). Before, the tune was `invalid`: on the Ryzen of 2026-12-02 the access point restarted on channel 8, and 19 scans heard channel 40 alone;
 - `set-country` keeps the channel when the new limits still let the radio send there at no less EIRP than it was admitted under. It answers `info` and logs `[RTW89] COUNTRY XX IN DATA MODE: CHANNEL n KEPT`.
 - **Otherwise, for now, a debug mode** (`KEEP_SENDING` in `service.rs`, the maintainer's decision of 2026-11-08: everything runs first, hardening later). The driver logs `… NOT ALLOWED AT ITS ADMITTED POWER: SENDING SHOULD STOP; DEBUG MODE KEEPS SENDING`, answers `info` as if the limits were applied, and keeps sending at the admitted power. **This breaks wlanhw 1.2's rule** that a radio which cannot apply its limits sends nothing.
 - With `KEEP_SENDING` false, it answers `failed` and logs `… NOTHING SENT UNTIL A COUNTRY ALLOWS IT`, and every `send` is `failed` until a country it can keep. The host tests run both modes.
@@ -223,7 +225,7 @@ It then serves `wlanhw` 2.0, receive-only (as of 2026-11-08):
 After a stop with `RESTART_AFTER_FAILURE` false, or one that did not quiesce, it answers `no-device` for as long as the process lives (`absent_forever`).
 
 **Its limits:**
-- data mode keeps the one channel it admitted. It has no retune or recalibration of another channel, so a station that loses its network there cannot scan elsewhere until the driver restarts;
+- data mode keeps the one channel it admitted. It has no retune or recalibration of another channel: a station that tunes elsewhere costs a restart of the driver (213-DRV-0133), one of `init`'s 3 in 60 s;
 - a scan's dwell includes the passive tune: the station's timer starts before `set-channel` is answered. The `SCAN` line measures the tunes on the hardware.
 
 **Host tests:** `tests/rtw89_receive_service_cases.rs` and `tests/rtw89_service_cases.rs` in `rtw89_service_host.rs` run the real setup over the initial-PHY fixture and the IPC seam. They cover:

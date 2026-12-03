@@ -78,7 +78,11 @@ const PROBE_MINUTES:u32=10;
 
 #[derive(Debug)]
 pub(crate) enum Fatal{Radio(data_mode::Failure),Ipc(sys::Error),Clock,TransmitTimeout(tx::Seen),UnknownAttempts,RetainedControl,Frame(frames::Error),
-    ReceiveStalled(Stall)}
+    ReceiveStalled(Stall),Left(Left)}
+/// 213-DRV-0133: the station asked `asked`, a channel this radio tunes, off the admitted `channel`; whether the firmware
+/// was still told of a link. Not a fault: the data mode serves one channel, so the driver restarts receive-only.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub(crate) struct Left{pub channel:u8,pub asked:u8,pub linked:bool}
 /// A stalled receive (QUIET_MS): how long no frame came, the frames before, and the sends finished and acknowledged since.
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub(crate) struct Stall{pub quiet_ms:u64,pub frames:u64,pub sent:u32,pub acked:u32}
@@ -243,7 +247,7 @@ impl<'s,'q,'memory,'p,'a,'command,'receive,B:DeviceIo> Service<'s,'q,'memory,'p,
     /// The channel is listen-only and was admitted for `bssid`, whose beacon was heard at `heard_ms` (213-DRV-0087).
     pub(crate) fn listening_to(mut self,bssid:[u8;6],heard_ms:u64)->Self{self.listen=Some((bssid,heard_ms));self}
     #[cfg(test)]
-    pub(crate) fn take_event(&mut self)->Option<Event>{self.event.take()}
+    pub(crate) fn take_event(&mut self)->Option<Event>{self.event.take().or_else(||self.later.take())}
     #[cfg(test)]
     pub(crate) fn take_recovery(&mut self)->Option<data_mode::Recovery>{self.data().take_recovery()}
     #[cfg(test)]
@@ -748,8 +752,16 @@ impl<'s,'q,'memory,'p,'a,'command,'receive,B:DeviceIo> Service<'s,'q,'memory,'p,
         match request{
             wlanhw::Request::Info=>{let info=self.info();let _=wlanhw::reply_info(call,Ok(&info));},
             wlanhw::Request::SetChannel{channel}=>{
-                let result=if channel==self.data().channel(){Ok(())}else{Err(wlanhw::Error::Invalid)};
-                let _=wlanhw::reply_set_channel(call,result);
+                let admitted=self.data().channel();
+                if channel==admitted||band::band(channel).is_none(){
+                    let result=if channel==admitted{Ok(())}else{Err(wlanhw::Error::Invalid)};let _=wlanhw::reply_set_channel(call,result);return
+                }
+                // 213-DRV-0133: a station tuning elsewhere has left this network: no-device, and a fresh driver scans every channel.
+                let _=wlanhw::reply_set_channel(call,Err(wlanhw::Error::NoDevice));
+                let left=Left{channel:admitted,asked:channel,linked:self.linked.is_some()};
+                let event=Event::Left{channel:admitted,asked:channel,linked:left.linked};
+                if self.event.is_none(){self.event=Some(event)}else{self.later=Some(event)}
+                self.fail(Fatal::Left(left));
             },
             wlanhw::Request::SetFilter{filter}=>{
                 // 213-DRV-0091: another filter ends the link the firmware was told of, before its CAM entry is replaced.
@@ -846,7 +858,10 @@ impl<'s,'q,'memory,'p,'a,'command,'receive,B:DeviceIo> Service<'s,'q,'memory,'p,
             while let Some(e)=self.owner.as_deref_mut().and_then(|data|data.take_firmware_error()){
                 events(Event::FirmwareError{count:e.count,ctrl:e.ctrl,raw:e.raw,ser:e.ser,code:e.code,name:e.name,level:e.level,event:e.event})}
             if !more{break}
-        }self.stop()
+        }
+        // A line the last step left waiting (213-DRV-0133's leave behind another) goes out before the stop.
+        if let Some(event)=self.later.take(){events(event)}
+        self.stop()
     }
 }
 impl<B:DeviceIo> Drop for Service<'_,'_,'_,'_,'_,'_,'_,B>{

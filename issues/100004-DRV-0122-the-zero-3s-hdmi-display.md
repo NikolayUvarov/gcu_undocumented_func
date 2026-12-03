@@ -1,6 +1,6 @@
 # 100004-DRV-0122 — `sunxi_display`: a picture on the Orange Pi Zero 3's HDMI (the Allwinner H616's display engine 3.3, TCON TV and DesignWare HDMI)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-11-30; phase 1 on `claude/100004-DRV-0122-zero3-hdmi`) · **Blocked by:** for the board, `KRN`'s part below (the request, to be sent on `internal-dev-messages`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-6.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-11-30; phase 1 in `main`; phase 2 on `claude/100004-DRV-0122-zero3-hdmi-lit`) · **Blocked by:** for the compositor's picture, `KRN`: `init` lends the driver a region of its own and no `screen=` on the board (Progress, 2026-12-02; the request on `internal-dev-messages`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-6.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -220,15 +220,16 @@ The arguments: `allwinner,sun50i-h616-dw-hdmi clock=148500`, with `screen=1920x1
 - [x] **Phase 1:** the design, the register map with sources, and the request (this issue).
 - [x] **The driver** builds for aarch64 and x86-64, listed in `02_build.sh`, with its `mind::about!` line.
 - [x] **The host test** against a model passes: EDID over DDC, the mode chosen, the programming order, the PHY lock's wait, `init`'s writes. Each check fails without its code: mutations of the driver are caught (Progress).
-- [ ] **`KRN`'s part** (the request) is in `main`.
+- [x] **`KRN`'s part** (the request) is in `main`: 100004-KRN-0320 and 0321, round 200 (`main` 9324d1878). On the board point 7's grant does not reach the driver (Progress, 2026-12-02).
 - [ ] **On the Zero 3 with a monitor:**
-  - the EDID read and logged;
-  - 1920 × 1080 lit (`LIT:` with the lock time);
-  - the colour bars, then the compositor's picture;
-  - an unplug and a plug followed.
+  - [x] the EDID read and logged;
+  - [x] 1920 × 1080 lit (`LIT:` with the lock time);
+  - [x] the colour bars: seen by the maintainer on 2026-12-03 (Progress); their order was not reported;
+  - [ ] the compositor's picture (waits for `KRN`'s `init` fix);
+  - [ ] an unplug and a plug followed.
 
   Not claimed until seen.
-- [ ] **`docs/profile`:** the board's profile names the display path, its clocks and the DE as a bus master without an IOMMU, with `KRN`'s part.
+- [x] **`docs/profile`:** the board's profile names the display path, its clocks and the DE as a bus master without an IOMMU, with `KRN`'s part (its Screen and MC-1.5 rows, 100004-KRN-0320); the Screen row's evidence is the board's run of 2026-12-02 (this branch).
 
 ## Progress
 
@@ -270,6 +271,67 @@ The model's PHY locks only when it was reset, then set to the H616's 148.5 MHz v
 - No suite starts the driver: `init` does not yet, which is `KRN`'s part.
 
 **The board:** the Zero 3 was rebooted once over the link into U-Boot for the `md` reads above, then booted its card's MIND Core again and answered `hello` on COM3. Nothing on it was changed.
+
+**2026-12-02, phase 2** on `claude/100004-DRV-0122-zero3-hdmi-lit` (from `main` 9324d1878, round 200, with `KRN`'s part).
+
+**What the board showed first.** Release 202612022118 (`main` 9324d1878) on the Zero 3 (Effector agent `mind_1e8775b267ad2e3c`), with the Lenovo P24h-10 on its micro-HDMI:
+- `HDMI TX V2.12A (PRODUCT A0 C1, PHY TYPE F3)` and `A MONITOR IS PLUGGED IN`: the controller clocked, the hot-plug line read;
+- `NO EDID: THE DDC READ OF EDID BYTE 0 DID NOT END WITHIN 10 MS`, three tries;
+- `NOT LIT: THE PHY'S PLL DID NOT LOCK WITHIN 5 MS`.
+
+`init`'s 14 CCU writes had all gone in (its `NODE_UPDATE` lines), PLL_VIDEO0 locked. The PHY's I2C writes were all answered, so the controller's I2C to the PHY worked.
+
+**The causes,** both against Linux and Jernej Skrabec's `sun4i-drm-refactor` branch (read 2026-12-02):
+1. **The DDC: TCON TV 0's HDMI pad.** Linux's TCON stops itself and selects the HDMI pad (`SUN4I_TCON_GCTL_PAD_SEL`, Jernej's `hdmi_pad` quirk, "h616 has to enable pad for HDMI") at its bind, before the HDMI's EDID read. Phase 1 selected it only when lighting, after the EDID. A bench build (release 202612022149) that selects it at the start read EDID byte 0 in 829 µs, with the I2C master's done bit, muted or not. Release 202612022118, without it, never ended a transfer. So on this board the DDC needs the pad (two builds, one board, MC-12.1).
+2. **The lock: the PHY's low-power state.** The HDMI 2.0 TX PHY (type 0xF3) has SVSRET: Linux's `hdmi_phy_configure` sets PHY_CONF0 bit 5 before the PHY's reset (`has_svsret` in `dw_hdmi_phys`). Phase 1 never set it. With it the PLL locked in 204 µs.
+
+**The fix,** e5c0dc81a:
+- `tcon::init` at the start: TCON TV 0 stopped, its interrupts off, its pins tristated, then the HDMI pad. `tcon::set` only stops the TCON, so the pad stays.
+- `hdmi::phy` sets SVSRET after the power-down of each pass, before the reset.
+- The TMDS overflow is cleared with one frame composer write after the TMDS reset, as Linux's `dw_hdmi_clear_overflow` does on every version but v1.30a (phase 1 wrote it four times).
+- The fault lines name the pad and the low-power state.
+
+**The host test.** The model's DDC ends a transfer only with the pad selected, as the board showed, and its PHY locks only out of the low-power state. New checks: the pad at start and before the first DDC read; SVSRET before the first PHY reset; one composer write after the TMDS reset. Each fails when its driver line is removed or moved (tried: the pad left out, the pad moved to the light, SVSRET left out, SVSRET after the reset, `set` zeroing GCTL, four composer writes).
+
+**The board with e5c0dc81a,** release 202612022155 (`BUILD: BRANCH claude/100004-DRV-0122-zero3-hdmi-lit, COMMIT e5c0dc81a8d8`), slot A confirmed:
+- `MONITOR: LEN 61AE "P24h-10" (2017), EDID 1.3, HDMI, PREFERRED 2560X1440 AT 59.951 HZ, 241.500 MHZ`: the base block and its extension, read in about 210 ms;
+- `LIT: 1920X1080 AT 60.000 HZ, 148.500 MHZ (CTA-861 1080P60, LISTED), DVI, FROM 0xb5c10000 PITCH 7680; THE PHY LOCKED IN 204 US`;
+- `NO CLIENT OF THE COMPOSITOR GRANTED: THE REGION IS SHOWN AS IT IS`.
+
+**What the bench build's register dumps showed** (release 202612022149, not committed): after the light,
+- PHY_STAT0 0x03 (HPD and lock), PHY_CONF0 0x2E;
+- the PHY's registers read back over its I2C as written (CPCE 0x0051, CURR 0x0019, …);
+- TCON TOP: PORT_SEL 2 (mixer 0 to TCON TV 0), GATE_SRC 0x10100000 (the HDMI from TV 0, TV 0's gate);
+- TCON TV 0: GCTL 0x80000003, TCON1_CTL 0x800001E0, BASIC0–5 as the host test says, its line counter moving (0x129, then 0x358);
+- DE33: the clock block's three bits set, PORT02CHN 0xA980, mixer 0 on at 1920 × 1080, pipe 0 on from slot 1, UI channel 0 XRGB8888 at the region with pitch 7680.
+
+So the TCON runs and the HDMI transmits. **The picture itself is not seen yet:** the maintainer's look decides the blender's base, the planes' mapping and the DE's clock (Plan, phase 2, point 3).
+
+**For that look** the board was left on release 202612022205: e5c0dc81a with one bench line, `pattern` forced on, not committed (`BUILD: … COMMIT e5c0dc81a8d8+CHANGES`). Its line: `LIT: … THE PHY LOCKED IN 203 US; COLOUR BARS DRAWN`. The card's `link.conf` has no `display-test`, so e5c0dc81a alone shows the region as `init` left it.
+
+What the monitor should show at 1920 × 1080, 60 Hz: eight vertical bars, from left to right white, yellow, cyan, green, magenta, red, blue and black, inside a white frame 4 pixels wide.
+- Yellow and cyan swapped would mean red and blue are swapped.
+- A black screen with a signal would mean the plane or the blender is not showing the region.
+
+**Settled on the board** (Plan, phase 2, point 3):
+- TCON TV 0's HDMI pad bit: needed, and before the DDC;
+- the PHY's values at 148.5 MHz: the PLL locks with them;
+- TCON TOP on the H616: the H6's layout routes mixer 0 to TCON TV 0 and TCON TV 0 to the HDMI, and the TCON runs.
+
+Not settled: whether the CEC and HDCP clocks are needed (`init` still opens them).
+
+**2026-12-03, the maintainer's look.** On release 202612022205, he switched the monitor (Lenovo P24h-10) to the Zero 3's HDMI input and answered «да, цветные полосы есть»: the colour bars are on the screen. So the DE33's blender, mixer 0's UI plane and the DE's clock show the region as set. He did not say whether yellow and cyan are in their places, so the red/blue order is not confirmed. This is evidence for this board, monitor and build only (MC-12.1).
+
+**Found for `KRN` (read in the code, not tested).** The driver's line said `REGION 8192 KIB AT 0xb5c10000` without `THE FIRST SCREEN`. So `init` passed no `screen=` and lent an 8 MiB region of its own (`PLATFORM_DMA`), not the kernel's boot screen (`PLATFORM_SCREEN_DMA`), although the kernel made it (`THE BOOT SCREEN IS THE KERNEL'S, 1920X1080`) and the compositor drew into it.
+- `init` decides by `self.fb.0 != 0` (`init/src/main.rs`, the `sunxi_display` grant). `fb` is `info.fb_ptr` of `init`'s own `BootInfo`.
+- The kernel's `spawn_internal` nulls `fb_ptr` in every task spawned without `SPAWN_SCREEN` (`kernel/src/scheduler.rs`), and `init` is spawned without it (`spawn_init`).
+- So the monitor shows the driver's region and not the compositor's frame. The request went to `KRN` on `internal-dev-messages`.
+
+**Tested here** (LEG9, on e5c0dc81a; `MIND_SSHD` an unpacked OpenSSH):
+- `./02_build.sh` for aarch64 succeeded, `sunxi_display` with no warnings.
+- `tests/sunxi_display_host.rs`, 14 cases: passed.
+- `scripts/ci_local.sh`: build (x86) passed (211 s); host tests passed (1958 s).
+- Not run: the aarch64 QEMU groups. No QEMU machine has the H616's display nodes, so `sunxi_display` is not started there (`qemu_smoke.py` checks `NOT STARTED`).
 
 ## Related
 

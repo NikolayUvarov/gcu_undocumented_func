@@ -21,6 +21,11 @@ pub const SECOND: u8 = 12;
 /// Batches 13 and 14 (213-DRV-0113): the pipe a second run would take, and its plane, read by `read_pipe`.
 pub const PIPE: u8 = 13;
 pub const PLANE: u8 = 14;
+/// Batch 15 (213-DRV-0127): the USB-C outputs' DisplayPort, read by `read_usbc`.
+pub const USBC: u8 = 15;
+/// The USB-C lines as batch 15 reads them (`aux::LINES` and `dp::OUTPUTS` agree, by a host case): the output's name, its
+/// HPD block, its AUX engine and its PHY, DIG and DP block; DP-2 first.
+pub const USBC_LINES: [(&str, u8, u8, u8); 2] = [("DP-2", 3, 3, 4), ("DP-1", 2, 2, 3)];
 /// The most registers one batch reads (batch 2: 19 for each of the four timing generators).
 pub const MAX_REGISTERS: usize = 80;
 /// After a batch's name is logged and before its first read: long enough for the line to be kept.
@@ -240,12 +245,13 @@ pub const BOARD_PHYS: [u8; 4] = [0, 1, 3, 4];
 /// instance the survey reads it: the production order reads these alone (213-DRV-0098). `tests/display_batches_host.rs`
 /// and `tests/display_ddc_host.rs` show that each is taken, and that no other register the survey reads changes what
 /// steps 2 to 4 do.
-pub const USED: [R; 77] = {
+pub const USED: [R; 79] = {
     use R::*;
     [// Batch 1: HPD 1's sense. Batch 2: which timing generator runs, from which OPP; the firmware's timing for stage 9.
      HpdIntStatus, OtgControl, OptcDataSourceSelect, OtgHTotal, OtgVTotal, OtgHBlankStartEnd, OtgVBlankStartEnd,
-     // Batches 3 and 4: the powered HUBPs, what they follow, the firmware's surface's format and pitch.
-     DomainPgStatus, HubpCntl, HubpSurfaceConfig, HubpreqSurfacePitch,
+     // Batches 3 and 4: the powered HUBPs, what they follow, the firmware's surface's format, pitch and address (its
+     // extent decides which screen's range of BAR 0 a run may take, 213-DRV-0126).
+     DomainPgStatus, HubpCntl, HubpSurfaceConfig, HubpreqSurfacePitch, HubpreqPrimarySurfaceAddress, HubpreqPrimarySurfaceAddressHigh,
      // Batch 5: the DIG front and back ends. Batch 6: the frame buffer's base. Batch 8: the DMCUB's control.
      DigFeCntl, DigBeCntl, DigBeEnCntl, DcnVmFbLocationBase, DmcubCntl,
      // Batch 9: the firmware's HUBP and OTG, stage 9's reference and what pipe 1 copies.
@@ -267,7 +273,7 @@ pub const USED: [R; 77] = {
 pub fn title(batch: u8) -> &'static str {
     match batch {
         1 => "HPD", 2 => "OTG STATE", 3 => "POWER", 4 => "HUBP", 5 => "DIG", 6 => "APERTURE", 7 => "CLOCKS", 8 => "DMCUB",
-        9 => "PIPE REFERENCE", 10 => "PATH AND SHARED", 11 => "DDC1", SECOND => "HDMI-A-2", PIPE => "PIPE", PLANE => "PIPE PLANE", _ => "?",
+        9 => "PIPE REFERENCE", 10 => "PATH AND SHARED", 11 => "DDC1", SECOND => "HDMI-A-2", PIPE => "PIPE", PLANE => "PIPE PLANE", USBC => "USB-C", _ => "?",
     }
 }
 
@@ -364,8 +370,8 @@ impl fmt::Display for Opt {
 pub struct Report { pub batches_read: u8, pub registers_read: usize }
 
 /// Every value a run read, for step 3 to choose its pipe from: all eleven batches (305 registers on the Ryzen's state in
-/// the survey's order) and batch 12's own (213-DRV-0112).
-pub const STORE: usize = 336;
+/// the survey's order), batch 12's own (213-DRV-0112) and batch 15's (213-DRV-0127, at most 70).
+pub const STORE: usize = 400;
 #[derive(Clone, Copy, Debug)]
 pub struct Store { items: [Option<(R, u8, u32)>; STORE], len: usize, batches: u8 }
 
@@ -870,4 +876,113 @@ fn summarize_otg(v: &Values, n: u8, out: &mut dyn Out) {
             if sync_start(OtgHSyncA) != 0 || sync_start(OtgVSyncA) != 0 { ", SYNC NOT FROM 0" } else { "" })),
         None => out.line(format_args!("B2 OTG{}: RUNNING {}, CLOCK_ON {}, FROM OPP {}; NO TIMING IN ITS REGISTERS", n, state, clock, opp)),
     }
+}
+
+/// Batch 15's first part: both USB-C lines' HPD, AUX engines (never AUX_SW_DATA, whose read moves its index) and AUX pads,
+/// and every OTG's DP DTO (table 12 sets the phase, not the modulo: hwdocs). The AUX and GPIO blocks are always on:
+/// Display Core sets up every link's AUX at its start and step 1's batch 12 read the pads.
+fn usbc_list() -> List {
+    use R::*;
+    let mut list = List::new();
+    for (_, hpd, _, _) in USBC_LINES { list.push(HpdIntStatus, hpd); list.push(HpdControl, hpd); }
+    for (_, _, e, _) in USBC_LINES {
+        for r in [AuxControl, AuxSwControl, AuxArbControl, AuxInterruptControl, AuxSwStatus, AuxDphyTxControl, AuxDphyRxControl0, AuxDphyRxControl1] { list.push(r, e); }
+    }
+    for r in [DcGpioDdc4Mask, DcGpioDdc3Mask, DcGpioAuxCtrl5, PhyAuxCntl] { list.push(r, 0); }
+    for t in 0..4 { list.push(OtgPixelRateCntl, t); list.push(DpDtoPhase, t); list.push(DpDtoModulo, t); }
+    list
+}
+
+/// Batch 15's second part, for a line whose HPD senses a sink: its DIG's front and back ends and its DP block, the PHY's
+/// RDPCSTX_PHY_CNTL6 last (a PHY register, which Display Core reads at every USB-C detection; read only with a sink in,
+/// when the platform powers the PHY, and last, so that a hang names it).
+fn usbc_sink_list(phy: u8) -> List {
+    use R::*;
+    let mut list = List::new();
+    for r in [DigFeCntl, DigBeCntl, DigBeEnCntl, DpLinkCntl, DpConfig, DpVidStreamCntl, DpDphyTrainingPatternSel, DpDphyCntl, DpDphyScramCntl,
+              DpLinkFramingCntl, DpVidTiming, DpVidN, DpVidM, DpPixelFormat, DpMsaTimingParam1, DpMsaTimingParam2, DpMsaTimingParam3, DpMsaTimingParam4] {
+        list.push(r, phy);
+    }
+    list.push(RdpcsPhyCntl6, phy);
+    list
+}
+
+fn read_usbc_list(bus: &mut impl Bus, what: fmt::Arguments, list: &List, out: &mut dyn Out, store: &mut Store, report: &mut Report, values: &mut Values) {
+    out.line(format_args!("B15 {}: READING {} REGISTERS NEXT, NEVER WRITTEN (213-DRV-0127)", what, list.len()));
+    out.pause(PAUSE_BEFORE_READ_MS);
+    for n in list.iter() {
+        let v = bus.read(n.reg);
+        match v {
+            Some(v) => { out.line(format_args!("B15 {} = {:08X}", n, v)); report.registers_read += 1; store.set(n.r, n.inst, v); }
+            None => out.note(format_args!("B15 {}: NOT MAPPED, NOT READ", n)),
+        }
+        values.push(n, v);
+    }
+}
+
+/// A count of lanes from DP_CONFIG, or a dash.
+struct Lanes(Option<u32>);
+impl fmt::Display for Lanes { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { match self.0 { Some(l) => write!(f, "{}", l + 1), None => f.write_str("-") } } }
+/// An MSA register's two halves, high over low, or a dash.
+struct Halves(Option<u32>);
+impl fmt::Display for Halves { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { match self.0 { Some(x) => write!(f, "{}/{}", x >> 16, x & 0xFFFF), None => f.write_str("-") } } }
+/// DisplayPort's lanes in the alternate mode: 1 where RDPCS_PHY_DPALT_DISABLE reads 0.
+struct Dp(Option<u32>);
+impl fmt::Display for Dp { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { match self.0 { Some(d) => write!(f, "{}", 1 - d.min(1)), None => f.write_str("-") } } }
+
+/// Batch 15 (213-DRV-0127): the USB-C outputs as the firmware left them, read whole in either order and never written,
+/// summed up in notes both orders log: each line's HPD, AUX engine and pads, the DTOs; then, for a line whose HPD senses a
+/// sink, its DIG, DP block and PHY's alternate mode.
+pub fn read_usbc(bus: &mut impl Bus, out: &mut dyn Out, store: &mut Store) -> Report {
+    use R::*;
+    out.part();
+    let mut report = Report::default();
+    let mut v = Values::new();
+    read_usbc_list(bus, format_args!("{}: HPD, AUX AND DTOS", title(USBC)), &usbc_list(), out, store, &mut report, &mut v);
+    let held = |a: Option<u32>| match a.map(|a| AUX_REG_RW_CNTL_STATUS.get(a)) { Some(0) => "NOBODY", Some(1) => "SOFTWARE", Some(2) => "THE DMCU", Some(_) => "BOTH", None => "-" };
+    for (name, hpd, e, _) in USBC_LINES {
+        let g = |r: R, i: u8, f: Field| Opt(v.field(r, i, f));
+        out.note(format_args!("B15 {} HPD {} (HPD{}_): SENSE {}, ENABLED {}; AUX{}: EN {}, HPD_SEL {}, HELD BY {}, SW_STATUS {} (DONE {}, REPLY BYTES {})",
+            name, hpd + 1, hpd, g(HpdIntStatus, hpd, DC_HPD_SENSE), g(HpdControl, hpd, DC_HPD_EN), e, g(AuxControl, e, AUX_EN),
+            g(AuxControl, e, AUX_HPD_SEL), held(v.get(AuxArbControl, e)), Hex32(v.get(AuxSwStatus, e)), g(AuxSwStatus, e, AUX_SW_DONE),
+            g(AuxSwStatus, e, AUX_SW_REPLY_BYTE_COUNT)));
+        out.note(format_args!("B15 {} AUX{}: CONTROL {}, SW_CONTROL {}, TX {}, RX0 {}, RX1 {}", name, e, Hex32(v.get(AuxControl, e)), Hex32(v.get(AuxSwControl, e)),
+            Hex32(v.get(AuxDphyTxControl, e)), Hex32(v.get(AuxDphyRxControl0, e)), Hex32(v.get(AuxDphyRxControl1, e))));
+    }
+    let g = |r: R, i: u8, f: Field| Opt(v.field(r, i, f));
+    out.note(format_args!("B15 THE AUX PADS: DDC4 AUX MODE {} ({}), DDC3 AUX MODE {} ({}); I2C MODE PAD4 {} PAD3 {}; RXSEL 4:{} 3:{} (AUX_CTRL_5 {}, PHY_AUX_CNTL {})",
+        g(DcGpioDdc4Mask, 0, AUX_PAD_MODE), Hex32(v.get(DcGpioDdc4Mask, 0)), g(DcGpioDdc3Mask, 0, AUX_PAD_MODE), Hex32(v.get(DcGpioDdc3Mask, 0)),
+        g(DcGpioAuxCtrl5, 0, DDC_PAD4_I2CMODE), g(DcGpioAuxCtrl5, 0, DDC_PAD3_I2CMODE), g(PhyAuxCntl, 0, AUX4_PAD_RXSEL),
+        g(PhyAuxCntl, 0, AUX3_PAD_RXSEL), Hex32(v.get(DcGpioAuxCtrl5, 0)), Hex32(v.get(PhyAuxCntl, 0))));
+    out.note(format_args!("B15 DP DTOS (ENABLE, PHASE, MODULO): OTG0 {} {} {}; OTG1 {} {} {}; OTG2 {} {} {}; OTG3 {} {} {}",
+        g(OtgPixelRateCntl, 0, DP_DTO_ENABLE), Hex32(v.get(DpDtoPhase, 0)), Hex32(v.get(DpDtoModulo, 0)),
+        g(OtgPixelRateCntl, 1, DP_DTO_ENABLE), Hex32(v.get(DpDtoPhase, 1)), Hex32(v.get(DpDtoModulo, 1)),
+        g(OtgPixelRateCntl, 2, DP_DTO_ENABLE), Hex32(v.get(DpDtoPhase, 2)), Hex32(v.get(DpDtoModulo, 2)),
+        g(OtgPixelRateCntl, 3, DP_DTO_ENABLE), Hex32(v.get(DpDtoPhase, 3)), Hex32(v.get(DpDtoModulo, 3))));
+    for (name, hpd, _, p) in USBC_LINES {
+        if v.field(HpdIntStatus, hpd, DC_HPD_SENSE) != Some(1) {
+            out.note(format_args!("B15 {}: HPD {} SENSES NO SINK: ITS DIG, DP BLOCK AND PHY NOT READ", name, hpd + 1));
+            continue;
+        }
+        let letter = LETTERS[p as usize];
+        let mut s = Values::new();
+        read_usbc_list(bus, format_args!("{}'S DIG {}, DP{} AND PHY {}", name, letter, p, letter), &usbc_sink_list(p), out, store, &mut report, &mut s);
+        let g = |r: R, f: Field| Opt(s.field(r, p, f));
+        out.note(format_args!("B15 {} DIG {}: FE FROM OTG {}, BE ENABLED {}, MODE {}, FROM FE MASK {}; DP{}: TRAINED {}, LANES {}, PATTERN {}, BYPASS {}",
+            name, letter, g(DigFeCntl, DIG_SOURCE_SELECT), g(DigBeEnCntl, DIG_ENABLE), g(DigBeCntl, DIG_MODE), g(DigBeCntl, DIG_FE_SOURCE_SELECT), p,
+            g(DpLinkCntl, DP_LINK_TRAINING_COMPLETE), Lanes(s.field(DpConfig, p, DP_UDI_LANES)), g(DpDphyTrainingPatternSel, DPHY_TRAINING_PATTERN_SEL),
+            g(DpDphyCntl, DPHY_BYPASS)));
+        out.note(format_args!("B15 {} DP{} STREAM: ON {} (STATUS {}), M/N {}/{} (GEN {}), FORMAT {}, FRAMING {}, SCRAM {}", name, p,
+            g(DpVidStreamCntl, DP_VID_STREAM_ENABLE), g(DpVidStreamCntl, DP_VID_STREAM_STATUS), g(DpVidM, DP_VID_N_M), g(DpVidN, DP_VID_N_M),
+            g(DpVidTiming, DP_VID_M_N_GEN_EN), Hex32(s.get(DpPixelFormat, p)), Hex32(s.get(DpLinkFramingCntl, p)), Hex32(s.get(DpDphyScramCntl, p))));
+        out.note(format_args!("B15 {} MSA: TOTAL {}, START {}, SYNC {}, ACTIVE {}", name, Halves(s.get(DpMsaTimingParam1, p)), Halves(s.get(DpMsaTimingParam2, p)),
+            Hex32(s.get(DpMsaTimingParam3, p)), Halves(s.get(DpMsaTimingParam4, p))));
+        out.note(format_args!("B15 {} PHY {}'S ALTERNATE MODE: DISPLAYPORT {}, FOUR LANES {}, ACK {}, REF CLK {} (RDPCSTX{}_RDPCSTX_PHY_CNTL6 {})",
+            name, letter, Dp(s.field(RdpcsPhyCntl6, p, RDPCS_PHY_DPALT_DISABLE)), g(RdpcsPhyCntl6, RDPCS_PHY_DPALT_DP4), g(RdpcsPhyCntl6, RDPCS_PHY_DPALT_DISABLE_ACK),
+            g(RdpcsPhyCntl6, RDPCS_PHY_DP_REF_CLK_EN), p, Hex32(s.get(RdpcsPhyCntl6, p))));
+    }
+    report.batches_read = 1;
+    out.pause(PAUSE_BETWEEN_BATCHES_MS);
+    out.note(format_args!("B15 {} DONE: {} REGISTERS READ, NOTHING WRITTEN", title(USBC), report.registers_read));
+    report
 }

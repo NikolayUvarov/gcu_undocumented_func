@@ -54,6 +54,8 @@ Everything else was written for this project, including the 8×8 bitmap font in 
 
 `display/src/atom.rs` (213-DRV-0086) interprets the ATOM BIOS's command tables from the bytecode's facts as Linux v7.0's `drivers/gpu/drm/amd/amdgpu/atom.c` and `atom.h` give them (the opcode numbers, argument kinds and alignments, the table header, the work and parameter spaces; Copyright 2008 Advanced Micro Devices, Inc., author Stanislaw Skowronek, MIT licence); the code is this project's. Its host test names registers of `drivers/gpu/drm/amd/include/asic_reg/dpcs/dpcs_2_1_0_offset.h` (MIT). The VBIOS image it reads in that test is the vendor's and is not in the repository.
 
+`gfx9_compute/src/{regs,pm4,queue,vm,dispatch,firmware}.rs` (178-DRV-0128) use hardware facts about the Cezanne GPU's GC 9.3 block, its PSP and its SMU: register offsets and fields, the v9 MQD's layout, PM4 packet layouts, the GPU page tables' entry bits, the microcode files' headers and the PSP's command and ring layouts, read from Linux v7.0's `drivers/gpu/drm/amd/` (`include/renoir_ip_offset.h`, `include/v9_structs.h`, `include/asic_reg/{gc,nbio,hdp,mp,smuio}/*`, `amdgpu/{soc15d.h,gfx_v9_0.c,gfxhub_v1_0.c,gmc_v9_0.c,amdgpu_vm.h,amdgpu_ucode.h,psp_gfx_if.h,psp_v12_0.c,amdgpu_psp.c}`; Copyright Advanced Micro Devices, Inc., MIT licence). `gfx9_compute/src/{code_object,msgpack}.rs` are written from LLVM's "User Guide for AMDGPU Backend" (the code object's ELF header, notes and kernel descriptor) and the MessagePack specification. [The issue](issues/178-DRV-0128-the-ryzens-gpu-runs-a-compute-kernel.md) names the files and their hashes. No implementation is copied from Linux or LLVM; the GPU's microcode is not in the repository (below).
+
 The [RTL8852BE serial H2C notes](hwdocs/rtl8852be-h2c-runtime.md) also compare protocol facts with Realtek's vendor `fwcmd.c` at `68212c16b229080742280f954b3ffde173e63fcc`. No GPL-only vendor implementation is copied; the existing Linux BSD-3-Clause adaptation and notice remain the implementation's source attribution.
 
 ## Rust dependencies (fetched by Cargo, not stored here)
@@ -133,6 +135,10 @@ The RTL8821C Bluetooth controller's `rtl_bt/rtl8821c_fw.bin` and `rtl_bt/rtl8821
 
 The RTL8852B Bluetooth controller's `rtl_bt/rtl8852bu_fw.bin` (`bt_hci`, 700-BLT-0004; the Ryzen's RTL8852BE) comes from the same `linux-firmware` commit and licence, fetched by [`scripts/firmware/rtl8852b_bt.py`](scripts/firmware/rtl8852b_bt.py) through `scripts/proprietary.sh fetch`. It has no configuration file. It stays in ignored `proprietary/firmware/rtl_bt/` and reaches a disk's `data/firmware/rtl_bt/` the same way; [its pin and layout](hwdocs/rtl8852b-bt.md). `bt_hci`'s loader for its format is written from the file's layout; Linux's GPL `btrtl.c` was read for facts only, and no code was taken from it.
 
+### AMD's GC 9.3 microcode kept in the same personal store
+
+The Ryzen GPU's GC 9.3 microcode for `gfx9_compute` (178-DRV-0128), `amdgpu/green_sardine_{ce,pfp,me,mec,rlc}.bin` with `LICENSE.amdgpu`, is fetched from official `linux-firmware` commit `599764611a8ac213c6aa6dad17c941c2f46b53cb` by [`scripts/firmware/green_sardine.py`](scripts/firmware/green_sardine.py), through `scripts/proprietary.sh fetch`, and checked by size and SHA-256. AMD's terms (WHENCE: "Redistributable. See LICENSE.amdgpu") permit binary redistribution with the notice and forbid reverse engineering, decompilation and disassembly. The files stay in ignored `proprietary/firmware/amdgpu/` and reach a disk's `data/firmware/amdgpu/` with `copy` or `link`, never this repository or an image. `gfx9_compute` reads only their headers (sizes, offsets, versions) and hands the payload to the GPU's PSP unchanged.
+
 ### Bluetooth: specification data in the host stack
 
 `bt_host` (700-BLT-0005 and on) is written from the Bluetooth SIG's public specifications: Core 5.3, A2DP 1.3.2, AVDTP 1.3, AVRCP 1.6.2 with AVCTP 1.4, HID 1.1. No code of BlueZ, Linux or libsbc was taken. Two tables are the specification's own data:
@@ -161,6 +167,7 @@ The SBC test vectors (`bt_host/tests/data/sbc_*.hex`) are this encoder's output.
 - QEMU, Rust toolchain, Python.
 - The TLA+ tools (`tla2tools.jar` 1.7.4, MIT licence, [tlaplus/tlaplus](https://github.com/tlaplus/tlaplus)) to check the models of `docs/assurance`; `scripts/model_check.sh` fetches them and checks their SHA-256; Java.
 - Optional: a Vosk speech model for the `tts` test (`--asr-model`).
+- The pinned nightly's own AMDGPU target (`amdgcn-amd-amdhsa`, its LLVM backend, `core` built from `rust-src`, `rust-lld`) builds `gfx9_compute/kernels` into a gfx90c code object (`scripts/gpu_kernels.sh`, 178-DRV-0128); no clang or ROCm is used.
 - Binaryen (`binaryen` 132.0.0 from npm, Apache-2.0, [WebAssembly/binaryen](https://github.com/WebAssembly/binaryen)): `wasm-opt` lowers the wasm64 kernel to wasm32 for a browser tab (215-PRT-0017); `web/package.json` and its lock file pin it, and `scripts/build_wasm.sh` fetches it with `npm ci`. Nothing of it is in the module it writes.
 
 The optional NRL `nrl/tools/generate_evaluation_fixture.py` uses the same pinned PyTorch environment and decoder-oracle provenance to generate original next-token metric checks in `nrl/tests/fixtures/evaluate-v0.json`; no additional model, corpus or third-party implementation is imported.
