@@ -12,7 +12,7 @@ pub const CONFIGURABLE: [&str; 34] = ["blockstore", "storefs", "gpio", "battery"
 pub const NEEDS: [(&str, &str); 13] = [("storefs", "blockstore"), ("netpolicy", "netstack"), ("timed", "netpolicy"), ("tls", "netstack"), ("tls", "keystore"), ("ssh", "netstack"), ("ssh", "keystore"), ("tts", "audio_gw"),
                                          ("httpd", "netpolicy"), ("httpd", "tls"), ("httpd", "parse"), ("sshd", "netpolicy"), ("sshd", "keystore")];
 // What init grants the first only when the second already runs: the first starts after it.
-pub const BEFORE: [(&str, &str); 22] = [("wlan", "bcm_wifi"), ("wlan", "rtw88_wifi"), ("wlan", "wlansim"), ("wlan", "keystore"), ("netstack", "virtio_net"), ("netstack", "rtl8168"), ("netstack", "sun8i_emac"),
+pub const BEFORE: [(&str, &str); 23] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac"), ("wlan", "rtw88_wifi"), ("wlan", "wlansim"), ("wlan", "keystore"), ("netstack", "virtio_net"), ("netstack", "rtl8168"), ("netstack", "sun8i_emac"),
                                         ("netstack", "wlan"), ("updater", "tls"), ("updater", "parse"), ("updater", "netpolicy"), ("shell", "battery"),
                                         ("shell", "wlan"), ("shell", "ssh"), ("shell", "updater"), ("shell", "blockstore"), ("shell", "gpio"), ("shell", "video_gw"),
                                         ("shell", "nnd"), ("shell", "storefs"), ("blockstore", "keystore"), ("timed", "tls")];
@@ -21,8 +21,9 @@ pub const BEFORE: [(&str, &str); 22] = [("wlan", "bcm_wifi"), ("wlan", "rtw88_wi
 // tls's (111-NET-0075), and nothing needs timed; sunxi_mmc, placed last so that no index the gateway's lists hold moves,
 // serves a disk vfs_server mounts (100004-KRN-0299); usb_hid reads its settings through vfs_server (700-KRN-0300), and
 // nothing before vfs_server takes keys; sun8i_emac, placed last as sunxi_mmc is, is a wired card netstack takes, so it
-// starts after rtl8168 and before netstack (100004-KRN-0305).
-pub const MOVED: [(&str, &str); 5] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168")];
+// starts after rtl8168 and before netstack (100004-KRN-0305); bcm_fmac, placed last as they are, is a radio wlan takes,
+// so it starts after bcm_wifi, past vfs_server for its firmware and before wlan (100004-KRN-0318).
+pub const MOVED: [(&str, &str); 6] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("bcm_fmac", "bcm_wifi")];
 
 // The images in init's start order: BOOT_SERVICES' order from 1, each of MOVED put just after the one it follows.
 pub fn start_images(images: &'static [&'static str]) -> impl Iterator<Item = usize> {
