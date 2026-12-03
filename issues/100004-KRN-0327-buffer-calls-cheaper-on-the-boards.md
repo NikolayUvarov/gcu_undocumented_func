@@ -27,12 +27,21 @@ MOB timed `bcm_fmac` on the Orange Pi Zero Plus2 (H5, four Cortex-A53) during a 
    - `empty`, `none` and errors go in the words, with no MEM_MAP and no FREE.
    - A request with input is still copied out of the mapped buffer before it is decoded (MC-2.11).
    - The client and the wire format do not change.
+   - A call the server defers (`Call::defer`) maps its buffer then: the slot it came in takes the next request's capability before the deferred answer.
+6. **The kernel's budget** rises in a commit of its own, naming these lines (MC-1.2).
+
+## Progress
+
+- **2026-12-03, round 203's gate (candidate 1dd4dffa3cda): red.**
+  - `wifi` said "the station does not answer" in five network groups on both architectures. `wlan` defers a client's scan; `reply_buffer` then mapped `RECEIVED_CAP`, which held the next request's capability or none. `tools` (`view`) and the boot's `app` stopped on the same path.
+  - Mended: `Call::defer` maps the buffer as it defers. Host test `a_call_with_no_input_...` now also answers a deferred `check` after the slot took another request; it fails without the mend.
+  - The kernel was 26 lines above its budget (`tests/kernel_budget_test.py`): 28 lines of this task. The budget rises in its own commit.
 
 ## Acceptance criteria
 
 - [x] The kernel builds for x86 and aarch64 with no new warning.
 - [x] Host tests:
-  - `tests/idl_host.rs` `a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_into_it`, which fails on `main`'s `wire.rs`;
+  - `tests/idl_host.rs` `a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_into_it`, which fails on `main`'s `wire.rs` and on the first version's `defer`;
   - `idl_fuzz`, `effector_wire`, `display_screen`, `storefs` and `rtw89_service`, which use `wire`, pass.
 - [ ] Every QEMU group passes on both architectures (the landing gate): the `heap` suite's "no stale TLB entries" among them.
 - [ ] On the H5 (MOB's run): MEM_MAP and FREE of a buffer call, and the calls answered empty, timed again. Not claimed until seen (MC-12.9).
