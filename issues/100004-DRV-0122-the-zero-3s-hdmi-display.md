@@ -224,7 +224,8 @@ The arguments: `allwinner,sun50i-h616-dw-hdmi clock=148500`, with `screen=1920x1
 - [ ] **On the Zero 3 with a monitor:**
   - [x] the EDID read and logged;
   - [x] 1920 × 1080 lit (`LIT:` with the lock time);
-  - [ ] the colour bars, then the compositor's picture;
+  - [x] the colour bars: seen by the maintainer on 2026-12-03 (Progress); their order was not reported;
+  - [ ] the compositor's picture (waits for `KRN`'s `init` fix);
   - [ ] an unplug and a plug followed.
 
   Not claimed until seen.
@@ -318,6 +319,8 @@ What the monitor should show at 1920 × 1080, 60 Hz: eight vertical bars, from l
 - TCON TOP on the H616: the H6's layout routes mixer 0 to TCON TV 0 and TCON TV 0 to the HDMI, and the TCON runs.
 
 Not settled: whether the CEC and HDCP clocks are needed (`init` still opens them).
+
+**2026-12-03, the maintainer's look.** On release 202612022205, he switched the monitor (Lenovo P24h-10) to the Zero 3's HDMI input and answered «да, цветные полосы есть»: the colour bars are on the screen. So the DE33's blender, mixer 0's UI plane and the DE's clock show the region as set. He did not say whether yellow and cyan are in their places, so the red/blue order is not confirmed. This is evidence for this board, monitor and build only (MC-12.1).
 
 **Found for `KRN` (read in the code, not tested).** The driver's line said `REGION 8192 KIB AT 0xb5c10000` without `THE FIRST SCREEN`. So `init` passed no `screen=` and lent an 8 MiB region of its own (`PLATFORM_DMA`), not the kernel's boot screen (`PLATFORM_SCREEN_DMA`), although the kernel made it (`THE BOOT SCREEN IS THE KERNEL'S, 1920X1080`) and the compositor drew into it.
 - `init` decides by `self.fb.0 != 0` (`init/src/main.rs`, the `sunxi_display` grant). `fb` is `info.fb_ptr` of `init`'s own `BootInfo`.
