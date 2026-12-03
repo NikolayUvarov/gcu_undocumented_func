@@ -174,8 +174,12 @@ pub fn buffer_reply(reply: &[usize; 2], max: usize, optional: bool, fallible: bo
 pub struct Call { mapping: Option<Mapping>, cap: usize, received: bool, reply: usize, unmapped: Option<usize> }
 impl Call {
     pub fn words(request: &Received, cap: usize) -> Self { Self { mapping: None, cap, received: request.cap_received, reply: 0, unmapped: None } }
-    /// Keeps the right to answer this call later (IPC_SAVE_REPLY), so the server can receive other requests meanwhile.
-    pub fn defer(&mut self) -> Result<()> { if self.reply == 0 { self.reply = ipc::save_reply()?; } Ok(()) }
+    /// Keeps the right to answer this call later (IPC_SAVE_REPLY), its buffer mapped now: its slot takes the next request's.
+    pub fn defer(&mut self) -> Result<()> {
+        if let Some(max_reply) = self.unmapped.take() { self.mapping = Some(Mapping::new(self.cap).ok().filter(|m| m.len() >= max_reply).ok_or(Error::Invalid)?); }
+        if self.reply == 0 { self.reply = ipc::save_reply()?; }
+        Ok(())
+    }
 }
 
 /// Sends the reply words to the caller of `call` (the last caller, or the saved one of a deferred call).

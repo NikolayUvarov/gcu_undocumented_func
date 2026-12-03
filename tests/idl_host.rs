@@ -176,15 +176,26 @@ fn updater(request: &ipc::Received) {
 // 100004-KRN-0327: the updater's `check`, a buffer call with no input, answering an offer or, when CHECK_FAILS, an error.
 thread_local! { static CHECK_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
+fn offer() -> idl::update::Offer { idl::update::Offer { channel: Text::new("stable").unwrap(), version: 7, minimum: 3, expires: Text::new("2027-01-01").unwrap(), running: 6 } }
+
 fn checker(request: &ipc::Received) {
     use idl::update;
-    let mut scratch = [0u8; update::REQUEST_MAX];
-    let offer = update::Offer { channel: Text::new("stable").unwrap(), version: 7, minimum: 3, expires: Text::new("2027-01-01").unwrap(), running: 6 };
+    let (mut scratch, offer) = ([0u8; update::REQUEST_MAX], offer());
     let _ = match update::decode(request, ipc::SERVER_SLOT, &mut scratch) {
         Ok((update::Request::Check, call)) => update::reply_check(call, if CHECK_FAILS.with(|f| f.get()) { Err(update::Error::NoSource) } else { Ok(&offer) }),
         Ok(_) => unreachable!("only check is asked"),
         Err(reason) => wire::reject(reason),
     };
+}
+
+// The same `check` deferred, answered after the receive slot took a request with no capability (as wlan's scans).
+fn deferring_checker(request: &ipc::Received) {
+    use idl::update;
+    let mut scratch = [0u8; update::REQUEST_MAX];
+    let Ok((update::Request::Check, mut call)) = update::decode(request, ipc::SERVER_SLOT, &mut scratch) else { unreachable!("only check is asked") };
+    call.defer().unwrap();
+    let _ = ipc::request([0, 0], None);
+    let _ = update::reply_check(call, Ok(&offer()));
 }
 
 fn serve(f: fn(&ipc::Received)) -> ipc::Endpoint { ipc::SERVER.with(|s| *s.borrow_mut() = Some(f)); ipc::Endpoint(3) }
@@ -416,4 +427,7 @@ fn a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_int
     let before = maps();
     assert_eq!(sample::put(serve(server), &[1, 2, 3], b"note"), Ok(Ok(())));
     assert_eq!(maps(), before + 1);
+    // A deferred call maps its buffer as it is deferred: the slot it came in holds another request's when it is answered.
+    let offer = idl::update::check(serve(deferring_checker)).unwrap().unwrap();
+    assert_eq!((offer.channel.as_str(), offer.version), ("stable", 7), "answered into the deferred call's own buffer");
 }
