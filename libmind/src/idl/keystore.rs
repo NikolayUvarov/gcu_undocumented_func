@@ -43,6 +43,11 @@
 //! bytes and nothing else, for the SSH server's badge (`BADGE_KEY_SSH_HOST`, `mind::network`) alone, at most 60 a
 //! minute: the device key serves as the machine's SSH host key without leaving this service. No other form the device
 //! key signs is 32 bytes long, so such a signature counts for no TLS handshake and no SSH login.
+//!
+//! 1.9 (100004-NET-0103): a remembered network's PMK, for a FullMAC radio whose firmware makes the 4-way handshake
+//! itself (`wlanfm`, the H5's BCM43430). Only the station's badge may ask (`wifi-pmk`), just before each join over
+//! such a radio, within the budget of `wifi-keys`, each answer logged. The PMK then reaches the station and the radio's
+//! firmware: over a FullMAC radio a remembered network is no longer kept from them (MC-11.9 holds over `wlanhw` alone).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -52,7 +57,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:keystore";
-pub const VERSION: (u8, u8, u8) = (1, 8, 0);
+pub const VERSION: (u8, u8, u8) = (1, 9, 0);
 const MAJOR: usize = 1;
 
 /// Why a request failed. `missing` (1.4): no secret of that name is kept.
@@ -426,6 +431,22 @@ pub fn passphrase_set(endpoint: Endpoint, old: &str, new: &str) -> Result<core::
     Ok(Ok(()))
 }
 
+/// The PMK of network `ssid` (1.9), for a FullMAC radio's join, whose firmware makes the handshake (station badge
+/// only; `invalid` when the network is not kept, `budget` past 60 a minute counted with `wifi-keys`).
+pub fn wifi_pmk(endpoint: Endpoint, ssid: &[u8]) -> Result<core::result::Result<List<u8, 32>, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_slice::<u8, 32>(ssid, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 21 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 34, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<u8, 32> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 16420;
 
@@ -452,6 +473,7 @@ pub enum Request<'a> {
     KeyState,
     Unlock { passphrase: Text<128> },
     PassphraseSet { old: Text<128>, new: Text<128> },
+    WifiPmk { ssid: List<u8, 32> },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -613,6 +635,14 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::PassphraseSet { old, new }, call))
         }
+        21 => {
+            let (call, length) = wire::take_buffer(request, cap, 34, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let ssid = <List<u8, 32> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::WifiPmk { ssid }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -697,4 +727,8 @@ pub fn reply_unlock(call: Call, value: core::result::Result<(), Error>) -> Resul
 pub fn reply_passphrase_set(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |_| Some(()))
+}
+pub fn reply_wifi_pmk(call: Call, value: core::result::Result<&[u8], Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_slice::<u8, 32>(value, w))
 }
