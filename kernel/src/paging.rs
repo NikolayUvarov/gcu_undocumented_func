@@ -176,6 +176,7 @@ impl Space {
             return Err("PAGE TABLE LIMIT");
         }
         let table = Region::task(PAGE, PAGE)?;
+        mmu::table_ready();
         let pointer = table.ptr() as usize;
         self.tables.try_reserve(1).map_err(|_| "OUT OF MEMORY")?;
         self.tables.push(table);
@@ -256,7 +257,7 @@ impl Space {
         if result.is_err() {
             self.unmap(virtual_start, size);
         } else {
-            self.flush();
+            mmu::published(self.root());
         }
         result
     }
@@ -360,7 +361,7 @@ impl Space {
                 retired.push(self.tables.swap_remove(index));
             }
         }
-        self.flush();
+        mmu::flush_range(self.root(), start, size);
         // The list keeps the capacity growth would give its length, so its memory depends only on the tables held.
         let capacity = self.tables.len().next_power_of_two().max(4);
         if self.tables.capacity() > capacity { self.tables.shrink_to(capacity); }

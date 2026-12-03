@@ -37,8 +37,11 @@ mod mem {
     }
     /// The server's view of the buffer that came with the request (the same memory).
     pub struct Mapping { address: usize, length: usize }
+    // How many times a server mapped a client's buffer (100004-KRN-0327).
+    thread_local! { pub static MAPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
     impl Mapping {
         pub fn new(slot: usize) -> crate::sys::Result<Self> {
+            MAPS.with(|m| m.set(m.get() + 1));
             let (address, length) = crate::ipc::memory(slot).ok_or(crate::sys::Error::Rights)?;
             Ok(Self { address, length })
         }
@@ -166,6 +169,20 @@ fn updater(request: &ipc::Received) {
     let _ = match update::decode(request, ipc::SERVER_SLOT, &mut scratch) {
         Ok((update::Request::Kept, call)) => update::reply_kept(call, &(0..KEPT.with(|k| k.get())).map(kept_release).collect::<Vec<_>>()),
         Ok(_) => unreachable!("only kept is asked"),
+        Err(reason) => wire::reject(reason),
+    };
+}
+
+// 100004-KRN-0327: the updater's `check`, a buffer call with no input, answering an offer or, when CHECK_FAILS, an error.
+thread_local! { static CHECK_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+fn checker(request: &ipc::Received) {
+    use idl::update;
+    let mut scratch = [0u8; update::REQUEST_MAX];
+    let offer = update::Offer { channel: Text::new("stable").unwrap(), version: 7, minimum: 3, expires: Text::new("2027-01-01").unwrap(), running: 6 };
+    let _ = match update::decode(request, ipc::SERVER_SLOT, &mut scratch) {
+        Ok((update::Request::Check, call)) => update::reply_check(call, if CHECK_FAILS.with(|f| f.get()) { Err(update::Error::NoSource) } else { Ok(&offer) }),
+        Ok(_) => unreachable!("only check is asked"),
         Err(reason) => wire::reject(reason),
     };
 }
@@ -380,4 +397,23 @@ fn video_1_1_lists_the_modes_and_the_one_open_and_a_1_0_gateway_refuses_them() {
     assert_eq!(video::modes(endpoint, 0).map(|_| ()), Err(sys::Error::Invalid), "1.0 has no method 6");
     assert_eq!(video::opened(endpoint).map(|_| ()), Err(sys::Error::Invalid), "nor 7");
     assert_eq!(video::cameras(endpoint).map(|c| c.len()), Ok(0), "1.0's own calls still answered");
+}
+
+#[test]
+fn a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_into_it() {
+    // 100004-KRN-0327: an error, `empty` or `none` goes in the reply's words, with no map and unmap of the client's page.
+    let endpoint = serve(checker);
+    let maps = || mem::MAPS.with(|m| m.get());
+    CHECK_FAILS.with(|f| f.set(true));
+    let before = maps();
+    assert_eq!(idl::update::check(endpoint).unwrap().err(), Some(idl::update::Error::NoSource));
+    assert_eq!(maps(), before, "an error answered unmapped");
+    CHECK_FAILS.with(|f| f.set(false));
+    let offer = idl::update::check(endpoint).unwrap().unwrap();
+    assert_eq!((offer.channel.as_str(), offer.version, offer.minimum, offer.expires.as_str(), offer.running), ("stable", 7, 3, "2027-01-01", 6));
+    assert_eq!(maps(), before + 1, "an offer written into the mapped buffer");
+    // A request with input is still copied out of the mapped buffer before it is decoded (MC-2.11).
+    let before = maps();
+    assert_eq!(sample::put(serve(server), &[1, 2, 3], b"note"), Ok(Ok(())));
+    assert_eq!(maps(), before + 1);
 }

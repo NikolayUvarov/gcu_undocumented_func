@@ -56,6 +56,9 @@ pub fn kernel_root() -> usize { KERNEL_ROOT.load(Ordering::Acquire) }
 
 /// The space's translations changed: the emulator forgets cached ones.
 pub fn flush(_root: usize) { super::run::flush_translations(); }
+pub fn published(root: usize) { flush(root) }
+pub fn table_ready() {}
+pub fn flush_range(root: usize, _start: usize, _size: usize) { flush(root) }
 
 /// The space the emulator walks from now on.
 pub unsafe fn activate(root: usize) { super::run::set_root(root as u64); }
