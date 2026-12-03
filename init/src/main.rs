@@ -704,9 +704,12 @@ impl Init {
 
     // The bytes of the H5's back buffers for sunxi_display's flip (100004-KRN-0319, 0323), when its nodes and a screen are there.
     fn flip_bytes(&self) -> Option<usize> {
-        (self.nodes.de2_mixer.is_some() && self.nodes.tcon_tv.is_some() && self.fb.0 != 0 && self.fb.1 != 0)
+        (self.nodes.de2_mixer.is_some() && self.nodes.tcon_tv.is_some() && self.screen())
             .then(|| mind::nodes::FLIP_BUFFERS * self.fb.1.next_multiple_of(4096))
     }
+
+    // Whether the kernel has a boot screen, by its shape (100004-KRN-0325): init's own BootInfo maps none, so its fb_ptr is null.
+    fn screen(&self) -> bool { self.fb.1 != 0 && self.fb.2 != 0 && self.fb.3 != 0 }
 
     // The H616's display clocks, resets and SRAM C in DRV's order (100004-KRN-0320), each a masked write the kernel makes,
     // PLL_VIDEO0's lock read for up to 10 ms after its writes; `again` first asserts the DE's, TCON TV's and HDMI's
@@ -1328,7 +1331,7 @@ impl Init {
                 grants.add(SLOT_IRQ, minted.mint(PLATFORM_MMIO, phy, 0)?, 0);
                 // The boot screen the kernel made for it (100004-KRN-0321): the compositor's frame is what the DE scans, at
                 // that size; with none (the kernel could not make it), a region of its own and no screen.
-                let screen = self.fb.0 != 0;
+                let screen = self.screen();
                 let region = match self.dma[index] {
                     Some(slot) => slot,
                     None => { let slot = if screen { platform::cap(PLATFORM_SCREEN_DMA, 0, 0)? } else { platform::cap(PLATFORM_DMA, H616_SCREEN_BYTES, 0)? }; self.dma[index] = Some(slot); slot }
@@ -1343,7 +1346,7 @@ impl Init {
             "sunxi_display" => {
                 let (Some(mixer), Some(tcon)) = (self.nodes.de2_mixer, self.nodes.tcon_tv) else { return Err(Error::NotFound) };
                 let (fb, frame, _, _) = self.fb;
-                if fb == 0 || frame == 0 { return Err(Error::NotFound); }
+                if !self.screen() { return Err(Error::NotFound); }
                 let registers = minted.mint(PLATFORM_MMIO, mixer, 0)?;
                 grants.add(SLOT_DEV0, minted.window(registers, mind::nodes::DE2_MIXER_WINDOW)?, 0);
                 grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, tcon, 0)?, 0);
@@ -1351,7 +1354,10 @@ impl Init {
                 // Its client of the compositor, which draws the frames into the buffers it does not scan (100004-KRN-0323).
                 if self.running(service_index("compositor")) { grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_FLIP)?, CLIENT); }
                 let mixer_name = core::str::from_utf8(mind::nodes::H5_DE2_MIXER0).unwrap_or("");
-                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} fb={:#x}{}", mixer_name, fb, if self.link_word("display-test") { " test" } else { "" }));
+                // `fb=` is the framebuffer's physical address, which the driver compares with the layer's; none when unknown.
+                let _ = core::fmt::Write::write_str(&mut args, mixer_name);
+                if fb != 0 { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" fb={:#x}", fb)); }
+                if self.link_word("display-test") { let _ = core::fmt::Write::write_str(&mut args, " test"); }
             }
             // Each instance its own disk: ramdisk for vfs_server's ram:, ramdisk#1 for the block store (300-KRN-0001), and
             // ramdisk#2 the boot volume the loader read into memory, read-only, on a live boot alone (352-KRN-0268).
@@ -3059,9 +3065,16 @@ mind::entry!(main);
 // A service that does not answer never stops the boot or the supervision of the others (000-KRN-0075).
 fn main(info: &'static BootInfo) { wire::with_timeout(CALL_LIMIT_MS, || boot(info)) }
 
+// The boot screen's physical address from the kernel's physical map (100004-KRN-0325), for sunxi_display's `fb=`; 0 if none.
+fn framebuffer_at() -> u64 {
+    let (mut buffer, mut at) = ([0u8; 1024], 0);
+    let _ = mind::stat::each::<StatPhys>(STAT_PHYSMAP, 0, &mut buffer, |p| { if p.kind == PHYS_FRAMEBUFFER && p.pages != 0 { at = p.start; false } else { true } });
+    at
+}
+
 fn boot(info: &'static BootInfo) {
     let screen_mib = (info.stride * info.height * 4).div_ceil(1 << 20) as u16;
-    let mut init = Init { plans: [None; UNITS], pids: [0; UNITS], dma: [None; UNITS], devices: [None; UNITS], others: [None; UNITS], keepers: [None; UNITS], restarts: [[0; RESTART_BUDGET]; UNITS], quarantined: [false; UNITS], cool: [(0, 0); UNITS], starts: [0; UNITS], stopped: [false; UNITS], missing: [false; UNITS], screen_mib, fb: (info.fb_ptr as u64, info.stride * info.height * 4, info.width, info.height), store: None, store_part: None,
+    let mut init = Init { plans: [None; UNITS], pids: [0; UNITS], dma: [None; UNITS], devices: [None; UNITS], others: [None; UNITS], keepers: [None; UNITS], restarts: [[0; RESTART_BUDGET]; UNITS], quarantined: [false; UNITS], cool: [(0, 0); UNITS], starts: [0; UNITS], stopped: [false; UNITS], missing: [false; UNITS], screen_mib, fb: (framebuffer_at(), info.stride * info.height * 4, info.width, info.height), store: None, store_part: None,
                          vfs_parts: [None; VFS_PARTS], vfs_whole: [false; UNITS], boot_volume: info.boot_volume,
                          link: (info.link_present != 0).then_some(info.link_words),
                          boot: idl_init::Boot { slot: info.boot_slot.slot as u8, trial: info.boot_slot.trial != 0, ..Default::default() },
