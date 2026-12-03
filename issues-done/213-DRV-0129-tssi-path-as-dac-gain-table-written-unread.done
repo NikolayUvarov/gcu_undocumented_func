@@ -71,7 +71,9 @@ BRANCH HEAD, COMMIT 861a7cf73578`). The tree is `claude/213-DRV-0127-usb-c-displ
 - Boot 142's first join was on 5 GHz channel 40, which does not take this path.
 
 **Seen in passing, not this task's:** after the access point restarted in boot 142, the Ryzen's `wlan` did not join
-again. 213-DRV-0132 notes this for a task of its own. This change runs only in a channel's TSSI calibration, not in a scan.
+again. That is 213-DRV-0133, on `claude/213-DRV-0133-wifi-rejoin`: in data mode the driver refused to tune off the
+admitted channel, so every scan listened on channel 40 only. This change runs only in a channel's TSSI calibration, not in
+a scan.
 
 ## Related
 
