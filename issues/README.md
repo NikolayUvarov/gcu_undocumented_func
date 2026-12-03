@@ -475,6 +475,7 @@ Requests that wait for a track to number them: [requests-EFF.md](requests-EFF.md
 
 | № | Task | Result |
 |---|---|---|
+| [213-DRV-0129](../issues-done/213-DRV-0129-tssi-path-as-dac-gain-table-written-unread.done) | `rtw89_wifi`: path A's TSSI DAC gain table written unread, as path B's and as Linux (the Ryzen's 2.4 GHz admission failed at `0x5a38`, 2026-12-02) | `phy/tssi.rs`; a host case that fails without it; on the Ryzen (bench boot 143) the first join on 2.4 GHz channel 8 admitted while Bluetooth paged, no `ConfigureA` failure in 3 h |
 | [100004-KRN-0315](../issues-done/100004-KRN-0315-boot-images-sunxi-display-and-sunxi-ir.done) | Boot images `sunxi_display` and `sunxi_ir` (handoff 45), `audio_gw` on the aarch64 image, and `init.wit` 1.16 for 65 units | In `main` since round 200 (2ffcee581) |
 | [100004-KRN-0322](../issues-done/100004-KRN-0322-volume-key-codes.done) | Key codes for volume up, volume down and mute (ABI 44) | In `main` since round 200 (2ffcee581), in ABI 44 with 0321's `PLATFORM_SCREEN_DMA` |
 | [000-NET-0106](../issues-done/000-NET-0106-httpds-tls-test-across-midnight-utc.done) | `httpd`'s TLS host test failed when its run crossed midnight UTC, reading only the new day's log (STO's report) | the test reads every day's log file (`tools/httpd/tests/tls.rs`) |

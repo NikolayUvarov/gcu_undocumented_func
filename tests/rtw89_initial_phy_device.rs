@@ -17,13 +17,15 @@ pub(super) struct Device {
     // Bluetooth coexistence on path B, as the Ryzen showed it (2026-11-06): RF 0x85 and TSSI's offset table there read back
     // otherwise than written.
     pub(super) bt_path_b: bool,
+    // Path A's TSSI DAC gain table, as the Ryzen read 0x5a38 back on 2.4 GHz channel 8 while Bluetooth paged (2026-12-02).
+    pub(super) dac_gain_a: bool,
 }
 impl Device {
     pub(super) fn new(inner: model::Device) -> Self {
         Self { channel: None, inner, rf: [[0; 256]; 2], rf_read: None, lte: [0; 2], lte_pending: None, bt: 0,
             drck: false, addck: [false; 2], msbk: [[false; 2]; 2], dadck: [[false; 2]; 2],
             nctl_stuck: false, rck_stuck: false, drck_stuck: false, fail_write: None, on_scan: Vec::new(),
-            agc_live: false, agc: 0, bt_path_b: false }
+            agc_live: false, agc: 0, bt_path_b: false, dac_gain_a: false }
     }
     pub(super) fn agc_live(&mut self) { self.agc_live = true; }
     fn write(&mut self, at: usize, width: usize, value: u32) -> io::Result<()> {
@@ -84,6 +86,7 @@ impl RegisterIo for Device {
         if self.bt_path_b && (0x17c00..0x17c40).contains(&at) { return Ok(self.inner.get(at, 4) ^ 1); }
         // Path B's TSSI DAC gain table, as the Ryzen read it back while Bluetooth was active (2026-11-08).
         if self.bt_path_b && (0x17a00..0x17ad0).contains(&at) { return Ok(!self.inner.get(at, 4)); }
+        if self.dac_gain_a && at == 0x15a38 { return Ok(0x1b70_8760); }
         if at == 0xac { return Ok(self.bt); }
         if at == 0xdaf8 { let command = self.lte_pending.unwrap(); assert_eq!(command >> 30, 2); return Ok(self.lte[usize::from(command & 255 == 0x3c)]); }
         if at == 0x1174c {
