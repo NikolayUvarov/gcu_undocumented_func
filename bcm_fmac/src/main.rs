@@ -273,6 +273,10 @@ fn say_start<B: host::Bus, C: host::Clock>(start: &radio::Start, radio: &radio::
     }
     match start.infra { Ok(value) => say(format_args!("INFRASTRUCTURE MODE (WLC_SET_INFRA 1): READ BACK {}", value)), Err(error) => say(format_args!("WLC_SET_INFRA FAILED: {}", Why(error))) }
     match start.roam_off { Ok(value) => say(format_args!("THE FIRMWARE'S OWN ROAMING OFF (\"roam_off\" 1): READ BACK {}; WHICH BSS TO JOIN IS THE STATION'S", value)), Err(error) => say(format_args!("\"roam_off\" FAILED: {}", Why(error))) }
+    match start.glom {
+        Ok(value) => say(format_args!("THE FIRMWARE'S GLOMMING TO THE HOST OFF (\"bus:txglom\" 0): READ BACK {}; A SUPERFRAME WOULD BE DROPPED AS TOO LONG", value)),
+        Err(error) => say(format_args!("\"bus:txglom\" 0 FAILED: {}; ITS SUPERFRAMES ARE DROPPED AS TOO LONG", Why(error))),
+    }
     let info = radio.info();
     say(format_args!("RADIO READY: {} CHANNELS NOW ({}), COUNTRY {}; NONE SET UNTIL THE STATION SETS ONE", info.channels.as_slice().len(), Channels(info.channels.as_slice()),
         match &start.country { Some(c) => text(&c[..4]), None => "NOT READ" }));
@@ -310,8 +314,9 @@ impl Summary {
             say(format_args!("THE CHIP, LAST {} S: {} POLLS AT {} US (MOST {} US), STATUS READ {} US (MOST {} US); {} FRAMES READ AT {} US (MOST {} US), {} READS FOUND NONE",
                 seconds, polls, us(m.poll_ns - self.meter.poll_ns, polls), m.poll_max / 1000, us(m.status_ns - self.meter.status_ns, polls), m.status_max / 1000,
                 reads, us(m.read_ns - self.meter.read_ns, reads), m.read_max / 1000, m.empty - self.meter.empty));
-            say(format_args!("FRAMES, LAST {} S: {} RECEIVED, {} DROPPED AS THE QUEUE WAS FULL (MOST {} HELD), {} SENT AT {} US (MOST {} US), {} SENDS ANSWERED BUSY",
-                seconds, c.received - self.counts.received, c.rx_full - self.counts.rx_full, self.queue, sends, us(m.send_ns - self.meter.send_ns, sends), m.send_max / 1000, self.busy));
+            say(format_args!("FRAMES, LAST {} S: {} IN, {} PAST THE QUEUE (MOST {} HELD), {} OUT AT {} US (MOST {} US), {} BUSY; {} SEQUENCE GAPS, {} DROPPED (TOO LONG, NO CHANNEL)",
+                seconds, c.received - self.counts.received, c.rx_full - self.counts.rx_full, self.queue, sends, us(m.send_ns - self.meter.send_ns, sends), m.send_max / 1000, self.busy,
+                c.gaps - self.counts.gaps, c.dropped - self.counts.dropped));
             if radio.ring || self.ring != radio::Moved::default() {
                 say(format_args!("THE STACK'S RING, LAST {} S: {} FRAMES INTO IT, {} SENT FROM IT, {} DROPPED (NO LINK, ANOTHER SOURCE, NO FRAME'S SIZE)",
                     seconds, self.ring.delivered, self.ring.sent, self.ring.dropped));
