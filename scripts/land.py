@@ -366,7 +366,9 @@ def estimates(work, expected):
 # its other lane in rounds 105, 106 and 107, each time at a different timed wait, and passed there alone each time.
 # i9 (000-KRN-0296): under TCG the guest's TSC is WSL2's raw TSC, which is not its clock, so the groups that hold the
 # guest's clock to the host's (timed_check, clock_suite) fail there at times.
-KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}}
+# PCU (000-KRN-0331): the link's aarch64 update outran its 3300 s in rounds 204 and 205 with nine tenths put, where it took
+# 2048 s in round 202; it takes about 1800 s on x32-128.
+KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "aarch64: an update through the link": {"pcu"}}
 
 
 def pick(queue, lane, ready, seconds, broken=()):
