@@ -1,6 +1,6 @@
 # 100004-KRN-0318 — `init` gives `wlan` the client of `bcm_fmac` as its radio
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-02: made on its branch; it lands with `wlan`'s FullMAC side and `bcm_fmac`'s server) · **Blocked by:** 100004-NET-0103 (`wlan` over `wlanfm`), MOB's `bcm_fmac` server · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for 100004-NET-0103 and MOB's 100004-MOB-0015 · **Constitution:** MC-2.3, MC-3.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-03: in `main` since round 201, 423725cb41be, with NET-0103 and MOB-0015; the board's join and ping wait) · **Blocked by:** 100004-NET-0103 (`wlan` over `wlanfm`), MOB's `bcm_fmac` server · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for 100004-NET-0103 and MOB's 100004-MOB-0015 · **Constitution:** MC-2.3, MC-3.1, MC-12.3
 
 ## Problem
 
@@ -18,7 +18,7 @@
 
 - [x] Host test `services_host`: `bcm_fmac` just after `bcm_wifi`, before `wlan`, after `vfs_server`.
 - [x] `init` builds for both architectures.
-- [ ] QEMU on both architectures: every suite that boots passes; `wlan` still takes `wlansim`.
+- [x] QEMU on both architectures: every suite that boots passes; `wlan` still takes `wlansim` (round 201's gate, 64 groups green on 423725cb41be).
 - [ ] On the Zero Plus2, with `bcm_fmac`'s server and `wlan`'s FullMAC side: `wlan` started with `fullmac` over `bcm_fmac`, a scan through `wifi`, a join and a ping (MOB's run). Not claimed until seen.
 
 ## Related
