@@ -79,6 +79,9 @@ pub enum Event {
     /// No Wi-Fi frame for `quiet_ms` in data mode (service.rs's QUIET_MS): the frames before, the sends finished and
     /// acknowledged since; the service stops (801-DRV-0071).
     Stalled { channel: u8, quiet_ms: u64, frames: u64, sent: u32, acked: u32 },
+    /// The station asked `asked`, off the admitted `channel` (213-DRV-0133), the firmware still told of a link or not:
+    /// answered `no-device`, the data mode ends, and the driver restarts to listen on every channel.
+    Left { channel: u8, asked: u8, linked: bool },
     /// `count` unicast sends in a row not acknowledged over `ms`; the last frame heard `heard_ms` ago. Logged once a run.
     Unheard { channel: u8, count: u32, ms: u64, heard_ms: u64 },
     /// A send refused on a listen-only channel (213-DRV-0087): no beacon of its receiver heard there since the tune, or a
@@ -165,6 +168,16 @@ pub struct Admission { pub channel: u8, failure: connection::Failure }
 #[allow(dead_code)]
 pub struct Data { failure: Option<service::Fatal>, shutdown: data_mode::Shutdown, registers: Option<crate::btc_session::Snapshot>,
     changes: service::Changes }
+impl Stop {
+    /// The data mode ended because the station tuned elsewhere (213-DRV-0133): the admitted channel and the one asked.
+    pub fn left(&self) -> Option<(u8, u8)> {
+        match self { Stop::Data(Data { failure: Some(service::Fatal::Left(l)), .. }) => Some((l.channel, l.asked)), _ => None }
+    }
+}
+/// The data service's end as `serve` returns it.
+pub(crate) fn data_stop<B: DeviceIo>(stopped: service::Stopped<'_, '_, '_, '_, '_, '_, '_, B>) -> Stop {
+    Stop::Data(Data { failure: stopped.failure, shutdown: stopped.shutdown, registers: stopped.owner.snapshot(), changes: stopped.changes })
+}
 
 struct Waiter { call: wire::Call, deadline: u64 }
 // One scan's counts, from the filter that began it.
@@ -617,8 +630,7 @@ pub fn serve<B: DeviceIo>(bus: &mut B, queues: &mut Queues<'_>, receiving: &post
         Ok(served) => {
             let served = served.under(admitted.eirp_half_dbm, service.settings());
             let served = match heard { Some(h) if admitted.listen => served.listening_to(h.bssid, h.at_ms), _ => served };
-            let stopped = served.run(&mut events);
-            Stop::Data(Data { failure: stopped.failure, shutdown: stopped.shutdown, registers: stopped.owner.snapshot(), changes: stopped.changes })
+            data_stop(served.run(&mut events))
         }
         Err(error) => Stop::Ipc(error),
     };
