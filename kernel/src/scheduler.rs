@@ -1118,6 +1118,8 @@ impl Scheduler {
         if crate::watchdog::restarted() { info.boot_flags |= BOOT_WATCHDOG_RESTARTED; }
         // Whether the last run of this slot ended in a fault the kernel recorded, the same evidence (ABI 35, 801-KRN-0261).
         if crate::firmware::faulted() { info.boot_flags |= BOOT_LAST_RUN_FAULTED; }
+        // Whether the chipset recorded a fault's or a watchdog's end of the last run, the same evidence (ABI 45, 213-KRN-0329).
+        if crate::watchdog::hardware_end() { info.boot_flags |= BOOT_LAST_END_HARDWARE; }
         unsafe { (abi.ptr() as *mut BootInfo).write(info); }
         let args = &args[..args.len().min(ARGS_MAX)];
         unsafe { let page = core::slice::from_raw_parts_mut(abi.ptr().add(ARGS_OFFSET), 2 + ARGS_MAX); page[..2].copy_from_slice(&(args.len() as u16).to_le_bytes()); page[2..2 + args.len()].copy_from_slice(args); }
