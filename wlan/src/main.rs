@@ -148,6 +148,9 @@ impl Drop for Held {
 
 // A FullMAC radio's wlanfm client (100004-NET-0103) as the station's `fullmac::Radio`, each call under the deadline.
 struct Fm(Deadline);
+// Set when a request went to a FullMAC radio, for the next turn to ask it what followed (100004-NET-0108).
+static PASSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+fn passed() { PASSED.store(true, core::sync::atomic::Ordering::Relaxed); }
 
 // A wlanfm answer as the station takes it: no answer, or a driver that ended, is `Gone`.
 fn answered<T>(answer: mind::sys::Result<Result<T, wlanfm::Error>>) -> Result<T, fullmac::Fault> {
@@ -163,7 +166,7 @@ fn answered<T>(answer: mind::sys::Result<Result<T, wlanfm::Error>>) -> Result<T,
 }
 
 impl fullmac::Radio for Fm {
-    fn scan(&mut self, channels: &[u8]) -> Result<(), fullmac::Fault> { answered(radio_call(self.0, || wlanfm::scan(RADIO, channels))) }
+    fn scan(&mut self, channels: &[u8]) -> Result<(), fullmac::Fault> { passed(); answered(radio_call(self.0, || wlanfm::scan(RADIO, channels))) }
     fn results(&mut self, from: u16, each: &mut dyn FnMut(&fullmac::Heard)) -> Result<usize, fullmac::Fault> {
         let page = answered(radio_call(self.0, || wlanfm::results(RADIO, from)))?;
         for h in page.as_slice() {
@@ -173,10 +176,11 @@ impl fullmac::Radio for Fm {
     }
     fn join(&mut self, ssid: &[u8], bssid: u64, channel: u8, how: fullmac::Join, pmk: &[u8; 32]) -> Result<(), fullmac::Fault> {
         let security = match how { fullmac::Join::Open => wlanfm::Security::Open, fullmac::Join::Wpa2Psk => wlanfm::Security::Wpa2Psk, fullmac::Join::Wpa2PskTkipGroup => wlanfm::Security::Wpa2PskTkipGroup };
+        passed();
         answered(radio_call(self.0, || wlanfm::join(RADIO, ssid, bssid, channel, security, pmk)))
     }
-    fn leave(&mut self) -> Result<(), fullmac::Fault> { answered(radio_call(self.0, || wlanfm::leave(RADIO))) }
-    fn send(&mut self, frame: &[u8]) -> Result<(), fullmac::Fault> { answered(radio_call(self.0, || wlanfm::send(RADIO, frame))) }
+    fn leave(&mut self) -> Result<(), fullmac::Fault> { passed(); answered(radio_call(self.0, || wlanfm::leave(RADIO))) }
+    fn send(&mut self, frame: &[u8]) -> Result<(), fullmac::Fault> { passed(); answered(radio_call(self.0, || wlanfm::send(RADIO, frame))) }
 }
 
 // A wlanfm event as the station takes it.
@@ -280,6 +284,8 @@ struct Wlan {
     backlog: Backlog,
     // When a frame last went to the radio or came from it (801-NET-0094).
     busy_ms: u64,
+    // When a FullMAC radio is next asked for its events and frames (100004-NET-0108).
+    asking: service_turn::Asking,
     deadline: Deadline,
     // Whether the radio has answered `info`: until then the station has no channels and answers no-device.
     radio: bool,
@@ -784,10 +790,14 @@ impl Wlan {
     fn pump_full(&mut self) {
         let now = mind::time::uptime_ms() as u64;
         let mut radio = Fm(self.deadline);
+        if PASSED.swap(false, core::sync::atomic::Ordering::Relaxed) { self.asking.passed(); }
+        let due = self.asking.due(now, POLL_MS as u64);
+        let mut brought = false;
         if let Some(full) = self.full.as_mut() {
             if full.holding() > 0 { full.flush(now, &mut radio); self.busy_ms = now; }
-            for _ in 0..EVENTS {
+            for _ in 0..if due { EVENTS } else { 0 } {
                 let Ok(Ok(event)) = radio_call(self.deadline, || wlanfm::event(RADIO)) else { break };
+                brought = true;
                 say(full.event(&event_of(&event), now, &mut radio));
             }
             let dropped = full.dropped();
@@ -797,7 +807,10 @@ impl Wlan {
                 self.full_said = (dropped, now);
             }
         }
-        service_turn::receive_batch(self, || mind::time::monotonic_ns() / 1_000_000, |wlan| wlan.pump_frame());
+        if due {
+            service_turn::receive_batch(self, || mind::time::monotonic_ns() / 1_000_000, |wlan| { let came = wlan.pump_frame(); brought |= came; came });
+            self.asking.asked(brought, now);
+        }
         if self.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).is_none() { return; }
         let now = mind::time::uptime_ms() as u64;
         if let Some(full) = self.full.as_mut() { say(full.tick(now, &mut Fm(self.deadline), &mut KeptPmk(self.deadline))); }
@@ -879,8 +892,14 @@ impl Wlan {
             }
             net::Request::Receive => {
                 // Frames the radio holds first, so one that came since the last turn is answered now, not at the next ask.
-                if self.queue.count == 0 && self.radio && self.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).is_some() {
-                    for _ in 0..RECEIVE_FIRST { if !self.pump_frame() || self.queue.count > 0 { break; } }
+                // A FullMAC radio only when it is due to be asked (100004-NET-0108): else the stack's ask is answered at once.
+                let now = mind::time::uptime_ms() as u64;
+                if self.full.is_some() && PASSED.swap(false, core::sync::atomic::Ordering::Relaxed) { self.asking.passed(); }
+                let ask = self.full.is_none() || self.asking.due(now, POLL_MS as u64);
+                if self.queue.count == 0 && self.radio && ask && self.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).is_some() {
+                    let mut brought = false;
+                    for _ in 0..RECEIVE_FIRST { let came = self.pump_frame(); brought |= came; if !came || self.queue.count > 0 { break; } }
+                    if self.full.is_some() { self.asking.asked(brought, now); }
                 }
                 let mut frame = [0u8; ETHERNET_MAX];
                 match self.queue.pop(&mut frame) { Some(len) => net::reply_receive(call, Ok(&frame[..len])), None => net::reply_receive(call, Err(net::Error::Empty)) }
@@ -1232,7 +1251,7 @@ fn main(_info: &'static BootInfo) {
     if mind::dev::cap_info(RADIO.0).0 != mind::abi::CAP_KIND_ENDPOINT { mind::println!("[WLAN] NO RADIO: NOTHING TO DRIVE"); mind::process::exit_with(1) }
     // `init` names a FullMAC radio (`bcm_fmac`) with the word `fullmac` (100004-NET-0103); without it the radio is SoftMAC.
     let fullmac = mind::process::args_str().split_whitespace().any(|word| word == "fullmac");
-    let mut wlan = Wlan { station: Station::new([0; 6], &[], false), busy_ms: 0,
+    let mut wlan = Wlan { station: Station::new([0; 6], &[], false), busy_ms: 0, asking: service_turn::Asking::default(),
                           backlog: Backlog { frames: alloc::vec![0; HELD_FRAMES * FRAME_MAX], slots: [(0, 0, false, 0); HELD_FRAMES], head: 0, count: 0, dropped: 0, said: 0, said_ms: 0 }, deadline: Deadline::after(0, 0), radio: false, own: [0; 6], tx: [0; FRAME_MAX], rx: [0; ETHERNET_MAX],
                           radio_frame: [0; FRAME_MAX + RADIO_HEADER],
                           queue: Queue { frames: alloc::vec![0; QUEUE * ETHERNET_MAX], lens: [0; QUEUE], head: 0, count: 0 }, counters: net::Counters::default(),
