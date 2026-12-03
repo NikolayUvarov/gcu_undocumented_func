@@ -1,6 +1,6 @@
 # 213-KRN-0329 — The AMD FCH's record of the last reset, read and cleared at boot, said and passed to `init`
 
-**Type:** kernel (x86 FCH), ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-03: made on its branch; the kernel's budget waits for round 204) · **Blocked by:** — · **Main task:** 213, for DRV's 213-DRV-0132 · **Constitution:** MC-6.1, MC-12.1, MC-12.3
+**Type:** kernel (x86 FCH), ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-03: made on its branch, its budget raised; for the landing queue) · **Blocked by:** — · **Main task:** 213, for DRV's 213-DRV-0132 · **Constitution:** MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -43,7 +43,8 @@ On an AMD FCH that `fch::arm` accepts (SMBus `1022:790B`, revision 0x51 or later
   - it sets `BOOT_LAST_END_HARDWARE` (ABI 45) when a fault bit is set.
 - **`init`** takes the flag as the same evidence as the other two. It says "THE CHIPSET RECORDED A FAULT'S OR A WATCHDOG'S END".
 - **Built:** the kernel for x86 and aarch64, and `init`.
-- **The kernel grows by 19 lines.** Its budget rises in a commit of its own once 100004-KRN-0327's budget is in `main`.
+- **The kernel grows by 19 lines.** Its budget rises to 8780 in a commit of its own (d65b1cf37), after round 204 brought 100004-KRN-0327's.
+- **No warning.** 0539ebbec removes the dead code every kernel warned of (x86: `frames.rs`'s boot-services take, used on aarch64 alone; aarch64: `RAM_END` and `PORTS`). The x86, aarch64 and wasm kernels, and the x86 and aarch64 test kernels, build with none.
 
 ## Related
 
