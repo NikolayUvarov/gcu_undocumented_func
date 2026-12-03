@@ -1,0 +1,53 @@
+# 100004-KRN-0327 — Buffer calls cheaper on the boards: no TLB flush on a map, by address on an unmap, the reaper paced, no map for an empty answer
+
+**Type:** kernel, `libmind` (`wire`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-03: made on its branch) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-2.6, MC-2.11, MC-3.6, MC-12.2, MC-12.9
+
+## Problem
+
+MOB timed `bcm_fmac` on the Orange Pi Zero Plus2 (H5, four Cortex-A53) during a download (`KRN/2026-12-03T1138Z-MOB-…`).
+
+- **The cost.** Each IDL buffer call cost its server about 100 us in MEM_MAP of the client's page and 70–97 us in its FREE. `wlan` made 5500 to 8300 such calls in 10 s.
+- **What the code does** (read from `main` 0a15309711ae, KRN's answer `MOB/…-KRN-what-a-buffer-calls-map-and-free-do-on-aarch64-…`):
+  1. On aarch64, every map and every unmap ends in `TLBI VMALLE1IS`: the whole TLB of all four cores, broadcast. A map needs none, since ARMv8 caches no translation that faults.
+  2. CPU 0's idle loop runs `reap()` after every wake, under the one scheduler lock that every other CPU's system calls wait for. It scans every task, every interrupt line against every task's capabilities, and the endpoints.
+  3. A server maps the client's page for every buffer call (`wire::take_buffer`), even one with no input whose answer is `empty` or an error. MOB answers those unmapped by hand in `bcm_fmac` (e9e7205b9).
+- **Which costs how much on the H5** is not known from the code. KRN asked MOB for a timing that tells the lock's wait from the TLB's work.
+
+## Plan
+
+1. **aarch64 map.** `mmu::published`: `DSB ISHST; ISB`, no invalidation, after entries made valid where none were. `map_pages` writes only invalid entries.
+   - `mmu::table_ready`: a new table's zeroed page is made visible to the walker (`DSB ISHST`) before an entry points to it.
+2. **aarch64 unmap.** `mmu::flush_range`: `TLBI VAAE1IS` for each page of the range, at every level, broadcast, up to 64 pages; a larger range by `TLBI VMALLE1IS`.
+   - A page-table page freed by the unmap lies on the path of an invalidated address, so its cached walks go too.
+   - A change of an entry that stays valid (`set_write`) and a retried fault still invalidate everything.
+   - A space live on another CPU is still waited for until that CPU switches away, as before (MC-3.6).
+3. **x86 and wasm** keep their flush for both (MC-12.9: not measured there).
+4. **`reap()`** runs at once after a task ended or memory was left to free (`reap_soon`), else at most once each 10 ms (`REAP_MS`, one aarch64 tick).
+5. **`wire::take_buffer`.** A request with no input leaves the client's buffer unmapped. `reply_buffer` maps it only to write a reply, and refuses it as `take_buffer` would (`STATUS_INVALID`) if it cannot hold the reply.
+   - `empty`, `none` and errors go in the words, with no MEM_MAP and no FREE.
+   - A request with input is still copied out of the mapped buffer before it is decoded (MC-2.11).
+   - The client and the wire format do not change.
+   - A call the server defers (`Call::defer`) maps its buffer then: the slot it came in takes the next request's capability before the deferred answer.
+6. **The kernel's budget** rises in a commit of its own, naming these lines (MC-1.2).
+
+## Progress
+
+- **2026-12-03, round 203's gate (candidate 1dd4dffa3cda): red.**
+  - `wifi` said "the station does not answer" in five network groups on both architectures. `wlan` defers a client's scan; `reply_buffer` then mapped `RECEIVED_CAP`, which held the next request's capability or none. `tools` (`view`) and the boot's `app` stopped on the same path.
+  - Mended: `Call::defer` maps the buffer as it defers. Host test `a_call_with_no_input_...` now also answers a deferred `check` after the slot took another request; it fails without the mend.
+  - The kernel was 26 lines above its budget (`tests/kernel_budget_test.py`): 28 lines of this task. The budget rises in its own commit.
+
+## Acceptance criteria
+
+- [x] The kernel builds for x86 and aarch64 with no new warning.
+- [x] Host tests:
+  - `tests/idl_host.rs` `a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_into_it`, which fails on `main`'s `wire.rs` and on the first version's `defer`;
+  - `idl_fuzz`, `effector_wire`, `display_screen`, `storefs` and `rtw89_service`, which use `wire`, pass.
+- [ ] Every QEMU group passes on both architectures (the landing gate): the `heap` suite's "no stale TLB entries" among them.
+- [ ] On the H5 (MOB's run): MEM_MAP and FREE of a buffer call, and the calls answered empty, timed again. Not claimed until seen (MC-12.9).
+
+## Related
+
+- MOB's 100004-MOB-0022 and its `bcm_fmac` change e9e7205b9.
+- NET's 100004-NET-0108 (`wlan` asks the radio less).
+- `docs/profile/aarch64/README.md` (the TLB row).

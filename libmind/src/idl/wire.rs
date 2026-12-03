@@ -169,13 +169,17 @@ pub fn buffer_reply(reply: &[usize; 2], max: usize, optional: bool, fallible: bo
     }
 }
 
-/// What a server needs to answer one request: the client's buffer (mapped) for buffer calls. Dropping it unmaps the
-/// buffer and frees the received capability.
-pub struct Call { mapping: Option<Mapping>, cap: usize, received: bool, reply: usize }
+/// What a server needs to answer one request: the client's buffer for buffer calls, mapped once a reply writes into it
+/// (`unmapped`: the reply's largest size, until then). Dropping it unmaps the buffer and frees the received capability.
+pub struct Call { mapping: Option<Mapping>, cap: usize, received: bool, reply: usize, unmapped: Option<usize> }
 impl Call {
-    pub fn words(request: &Received, cap: usize) -> Self { Self { mapping: None, cap, received: request.cap_received, reply: 0 } }
-    /// Keeps the right to answer this call later (IPC_SAVE_REPLY), so the server can receive other requests meanwhile.
-    pub fn defer(&mut self) -> Result<()> { if self.reply == 0 { self.reply = ipc::save_reply()?; } Ok(()) }
+    pub fn words(request: &Received, cap: usize) -> Self { Self { mapping: None, cap, received: request.cap_received, reply: 0, unmapped: None } }
+    /// Keeps the right to answer this call later (IPC_SAVE_REPLY), its buffer mapped now: its slot takes the next request's.
+    pub fn defer(&mut self) -> Result<()> {
+        if let Some(max_reply) = self.unmapped.take() { self.mapping = Some(Mapping::new(self.cap).ok().filter(|m| m.len() >= max_reply).ok_or(Error::Invalid)?); }
+        if self.reply == 0 { self.reply = ipc::save_reply()?; }
+        Ok(())
+    }
 }
 
 /// Sends the reply words to the caller of `call` (the last caller, or the saved one of a deferred call).
@@ -198,9 +202,12 @@ impl Drop for Call {
 /// Server side of a buffer call: checks the header and the buffer, then copies the request into private memory before
 /// anything is decoded (the client could change its buffer meanwhile, MC-2.11). Returns the call and the copy length.
 pub fn take_buffer<const M: usize>(request: &Received, cap: usize, max_reply: usize, copy: &mut [u8; M]) -> core::result::Result<(Call, usize), Reject> {
-    let mut call = Call { mapping: None, cap, received: request.cap_received, reply: 0 };
+    let mut call = Call { mapping: None, cap, received: request.cap_received, reply: 0, unmapped: None };
     let length = request.data[0] >> 16;
     if request.data[1] != 0 || length > M || length >> 32 != 0 || !request.cap_received || crate::dev::cap_info(cap).0 != CAP_KIND_MEMORY { return Err(Reject::Invalid); }
+    // A request with no input maps nothing yet: `empty`, `none` and errors go in the words, with no map and unmap of the
+    // client's page, which cost a server about 170 us on the H5 (100004-KRN-0327).
+    if length == 0 { call.unmapped = Some(max_reply); return Ok((call, 0)); }
     let mapping = Mapping::new(cap).map_err(|_| Reject::Invalid)?;
     if mapping.len() < length || mapping.len() < max_reply { return Err(Reject::Invalid); }
     copy[..length].copy_from_slice(&mapping.as_slice()[..length]);
@@ -210,6 +217,10 @@ pub fn take_buffer<const M: usize>(request: &Received, cap: usize, max_reply: us
 
 /// Answers a buffer call: `encode` writes the result into the client's buffer.
 pub fn reply_buffer(mut call: Call, encode: impl FnOnce(&mut super::codec::Writer) -> Option<()>) -> Result<()> {
+    // A buffer left unmapped is mapped now, and refused as `take_buffer` would have if it cannot hold the reply.
+    if let Some(max_reply) = call.unmapped.take() {
+        match Mapping::new(call.cap) { Ok(mapping) if mapping.len() >= max_reply => call.mapping = Some(mapping), _ => return finish(call, [STATUS_INVALID, 0]) }
+    }
     let Some(mapping) = call.mapping.as_mut() else { return finish(call, [STATUS_INVALID, 0]) };
     let mut writer = super::codec::Writer::new(mapping.as_mut_slice());
     let words = match encode(&mut writer) { Some(()) => [writer.len() << 16, 0], None => [STATUS_ERROR, crate::abi::ERR_NO_MEMORY] };
