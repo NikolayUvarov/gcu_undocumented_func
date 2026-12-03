@@ -71,13 +71,13 @@ pub fn advance() -> bool {
         let seconds = ticks * TICK_MS / 1000;
         super::clock::on_second(seconds);
         super::watchdog::feed();
-        // A test kernel stops every CPU for good 20 s after the machine's first boot: the watchdog must restart it (000-KRN-0076).
-        if cfg!(any(feature = "watchdog-test", feature = "watchdog-late-test")) && seconds == 20 && super::watchdog::fresh() {
+        // A test kernel stops every CPU for good 20 s after the machine's first boot, by the uptime init counts in, not the ticks a busy host loses (000-KRN-0326).
+        if cfg!(any(feature = "watchdog-test", feature = "watchdog-late-test")) && milliseconds() >= 20_000 && super::watchdog::fresh() {
             crate::serial_print("MIND CORE KERNEL: WATCHDOG TEST: EVERY CPU STOPPED FOR GOOD\n");
             crate::cpu::freeze();
         }
         // The panic test's second panic, while the safe start's list is starting (801-KRN-0261).
-        #[cfg(feature = "panic-test")] if seconds == 20 && crate::firmware::PANIC_STAGE.load(Ordering::Relaxed) == 1 { panic!("panic test, 20 s past the boot"); }
+        #[cfg(feature = "panic-test")] if milliseconds() >= 20_000 && crate::firmware::PANIC_STAGE.load(Ordering::Relaxed) == 1 { panic!("panic test, 20 s past the boot"); }
     }
     ticks % (QUANTUM_MS / TICK_MS) == 0
 }
