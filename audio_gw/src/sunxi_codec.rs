@@ -12,6 +12,16 @@ use crate::sunxi_dma::{self, Bus, Channel, Side, DESCRIPTOR_BYTES};
 pub const COMPATIBLE: &str = "allwinner,sun8i-h3-codec";
 /// Where the codec's registers start in the page lent: the node's 0x01C22C00.
 pub const IN_PAGE: usize = 0xC00;
+/// The size of the page init lends, 4 KiB.
+pub const PAGE: usize = 0x1000;
+
+/// Where the registers lie in the capability lent (a page from a page boundary) and the DMA's address of the FIFO, from
+/// init's `reg=` alone: the kernel's CAP_INFO names no physical address (none without `reg=`, or past what is lent).
+pub fn placed(reg: Option<usize>, lent: usize) -> Option<(usize, u32)> {
+    let base = reg?;
+    let at = base % PAGE;
+    (at + DAC_TXDATA + 4 <= lent && base + DAC_TXDATA + 4 <= u32::MAX as usize).then_some((at, base as u32))
+}
 
 // The digital part's registers (8.1.4).
 pub const DAC_DPC: usize = 0x00;
