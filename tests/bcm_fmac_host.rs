@@ -539,8 +539,10 @@ impl Dongle {
             (sdpcm::SCAN, _) => { self.stops += 1; self.stop_bytes = value.clone(); stop = true; }
             (sdpcm::GET_VAR, "sup_wpa") if self.faults.no_supplicant => code = -23,
             (sdpcm::SET_VAR, "sup_wpa") if self.faults.no_supplicant => code = -23,
+            // The firmware's glomming to the host is on (7) until set, as the board's firmware answered.
+            (sdpcm::GET_VAR, "bus:txglom") => answer[..4].copy_from_slice(&self.vars.get("bus:txglom").copied().unwrap_or(7).to_le_bytes()),
             (sdpcm::GET_VAR, "sup_wpa" | "wsec" | "wpa_auth" | "auth" | "roam_off") => answer[..4].copy_from_slice(&self.vars.get(name.as_str()).copied().unwrap_or(0).to_le_bytes()),
-            (sdpcm::SET_VAR, "sup_wpa" | "wsec" | "wpa_auth" | "auth" | "roam_off") => { assert_eq!(value.len(), 4); self.vars.insert(name.clone(), int(&value)); }
+            (sdpcm::SET_VAR, "sup_wpa" | "wsec" | "wpa_auth" | "auth" | "roam_off" | "bus:txglom") => { assert_eq!(value.len(), 4); self.vars.insert(name.clone(), int(&value)); }
             (sdpcm::SET_INFRA, _) => self.infra = int(&value),
             (sdpcm::GET_INFRA, _) => answer[..4].copy_from_slice(&self.infra.to_le_bytes()),
             (sdpcm::SET_WSEC_PMK, _) => { assert_eq!(value.len(), 68, "key_len, flags, 64 bytes of key"); self.pmk = Some(value.clone()); }
@@ -1425,6 +1427,7 @@ fn the_radio_starts_with_its_supplicant_infrastructure_mode_and_roaming_off() {
     let mut bench = bench(Faults::default());
     let (radio, start) = started(&mut bench);
     assert_eq!((start.supplicant, start.infra, start.roam_off, start.channels), (Ok(0), Ok(1), Ok(1), Ok(11)));
+    assert_eq!((start.glom, bench.dongle.borrow().vars.get("bus:txglom").copied()), (Ok(0), Some(0)), "the firmware's glomming to the host off (100004-MOB-0022)");
     assert_eq!(start.country, Some(country_value(b"US")));
     assert!(radio.supplicant);
     let d = bench.dongle.borrow();
@@ -1529,19 +1532,19 @@ fn a_wpa2_join_gives_the_pmk_to_the_firmwares_supplicant_and_waits_for_its_keys(
     // Up once the firmware said all three, whatever their order: associated (SET_SSID), keyed (PSK_SUP), the link (LINK).
     {
         let mut d = bench.dongle.borrow_mut();
-        d.link_event(event::SET_SSID, 0, 0, 0, AP, 20);
-        d.link_event(event::PSK_SUP, radio::SUP_KEYED, 0, 0, AP, 20);
+        d.link_event(event::SET_SSID, 0, 0, 0, AP, 40);
+        d.link_event(event::PSK_SUP, radio::SUP_KEYED, 0, 0, AP, 40);
     }
     radio.poll().unwrap();
     assert!(events(&mut radio).is_empty() && matches!(radio.link, radio::Link::Joining(j) if j.associated && j.keyed && !j.linked), "no LINK yet: not up");
-    bench.dongle.borrow_mut().link_event(event::LINK, 0, 0, 1, AP, 20);
+    bench.dongle.borrow_mut().link_event(event::LINK, 0, 0, 1, AP, 40);
     radio.poll().unwrap();
     assert_eq!(events(&mut radio), [up(AP, 11)]);
     let mut bench3 = bench_on(Faults::default(), model::Faults::default(), 0);
     let (mut radio3, _) = started(&mut bench3);
     bench3.dongle.borrow_mut().plan = Plan::Silent;
     radio3.join(b"psk", AP, 11, radio::Security::Wpa2Psk, &PMK).unwrap();
-    { let mut d = bench3.dongle.borrow_mut(); d.link_event(event::LINK, 0, 0, 1, AP, 20); d.link_event(event::SET_SSID, 0, 0, 0, AP, 20); }
+    { let mut d = bench3.dongle.borrow_mut(); d.link_event(event::LINK, 0, 0, 1, AP, 40); d.link_event(event::SET_SSID, 0, 0, 0, AP, 40); }
     radio3.poll().unwrap();
     assert!(events(&mut radio3).is_empty(), "associated with the link, no keys: not up");
     // The PMK not kept in the transmit buffer once sent.
@@ -2015,10 +2018,17 @@ fn the_rings_frames_to_send_are_dropped_with_no_link() {
     bench.dongle.borrow_mut().data_no_window = true;
     radio.serve_ring(true);
     ring.to_send.extend((0..12).map(|n| ethernet(n, 60, MAC)));
-    assert!(radio.pump(&mut ring).unwrap().held);
+    let first = radio.pump(&mut ring).unwrap();
+    assert!(first.held);
     radio.serve_ring(false);
     radio.serve_ring(true);
-    assert_eq!(radio.pump(&mut ring).unwrap().held, true, "the next one of the ring's, not the dropped one");
+    bench.dongle.borrow_mut().data_no_window = false;
+    bench.dongle.borrow_mut().send(sdpcm::CHANNEL_EVENT, &[], radio.chip.tx_sequence.wrapping_add(8));
+    radio.poll().unwrap();
+    let second = radio.pump(&mut ring).unwrap();
+    assert_eq!(first.sent + second.sent, 11, "the held frame went with its ring");
+    let order: Vec<u8> = bench.dongle.borrow().host_data.iter().map(|f| f[4]).collect();
+    assert_eq!(order, (0..12).filter(|&n| n != first.sent as u8).collect::<Vec<u8>>());
 }
 
 #[test]

@@ -121,9 +121,9 @@ pub struct Limits { pub code: [u8; 2], pub allowed: u64, pub listen: u64 }
 struct Scanning { started: u64, stopped: Option<u64> }
 
 /// What the radio's start found, for the log: `sup_wpa` (read: the firmware has its supplicant), infrastructure mode
-/// and roaming off set, the firmware's country read, its channels.
+/// and roaming off set, the firmware's glomming to the host off (read back), the firmware's country read, its channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Start { pub supplicant: Result<u32, Error>, pub infra: Result<u32, Error>, pub roam_off: Result<u32, Error>, pub country: Option<[u8; join::COUNTRY_VALUE]>, pub channels: Result<usize, Error> }
+pub struct Start { pub supplicant: Result<u32, Error>, pub infra: Result<u32, Error>, pub roam_off: Result<u32, Error>, pub glom: Result<u32, Error>, pub country: Option<[u8; join::COUNTRY_VALUE]>, pub channels: Result<usize, Error> }
 
 const NONE: Happening = Happening { happened: Happened::ScanDone, bssid: [0; 6], channel: 0, cause: Cause::None, reason: 0 };
 
@@ -170,6 +170,9 @@ impl<B: Bus, C: Clock> Radio<B, C> {
         let supplicant = chip.get_u32("sup_wpa");
         let infra = chip.command_u32(sdpcm::SET_INFRA, true, join::INFRA).and_then(|_| chip.command_u32(sdpcm::GET_INFRA, false, 0));
         let roam_off = chip.set_u32("roam_off", 1).and_then(|()| chip.get_u32("roam_off"));
+        // The firmware's glomming to the host off: on the H5 its default ("bus:txglom" 7) sent two frames in one
+        // superframe, which the chip's reading takes for one too long and drops (100004-MOB-0022).
+        let glom = chip.set_u32("bus:txglom", 0).and_then(|()| chip.get_u32("bus:txglom"));
         let mut value = [0u8; join::COUNTRY_VALUE];
         let original = chip.get_variable("country", &mut value).ok().map(|_| value);
         let mut radio = Radio {
@@ -178,7 +181,7 @@ impl<B: Bus, C: Clock> Radio<B, C> {
             ring: false, held: None,
         };
         let channels = radio.read_channels();
-        (radio, Start { supplicant, infra, roam_off, country: original, channels })
+        (radio, Start { supplicant, infra, roam_off, glom, country: original, channels })
     }
 
     // The firmware's channels now (WLC_GET_VALID_CHANNELS).
