@@ -1,6 +1,6 @@
 # 177-KRN-0274 — The desk over all the screens: one desktop shown across every monitor, the compositor's part of 177's step 2
 
-**Type:** `compositor`, IDL (`display.wit`), design with APP · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** open (2026-12-03: APP answered one desk, `KRN/2026-12-02T1245Z-APP-…`; the desk's calls are `display.wit` 1.7, as 1.6 went to the H5's flip, 100004-KRN-0323; `place` is relative, KRN's answer `APP/…-KRN-re-one-desk-…`) · **Blocked by:** — · **Main task:** [177](177-display-output.md) (step 2), for [213](213-amd-ryzen-pc.md)'s three monitors · **Constitution:** MC-3.11, MC-6.1, MC-12.3, MC-12.4
+**Type:** `compositor`, IDL (`display.wit`), design with APP · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-12-03: `display.wit` 1.7 and the compositor's side on `claude/177-KRN-0274-one-desk`; APP answered one desk, `KRN/2026-12-02T1245Z-APP-…`; `place` is relative, KRN's answer `APP/…-KRN-re-one-desk-…`) · **Blocked by:** — · **Main task:** [177](177-display-output.md) (step 2), for [213](213-amd-ryzen-pc.md)'s three monitors · **Constitution:** MC-3.11, MC-6.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -42,14 +42,39 @@ The maintainer asked for this twice.
 
 ## Acceptance criteria
 
-- [ ] `display.wit` 1.7 agreed with APP (one desk, 2026-12-02; `place` relative, 2026-12-03), versioned, the fuzzer with it.
+- [ ] `display.wit` 1.7 agreed with APP (one desk, 2026-12-02; `place` relative, 2026-12-03; `desk-drawn` and `desk-error` asked 2026-12-03), versioned, the fuzzer with it. Versioned and fuzzed on the branch; APP's word on `desk-drawn` waits.
 - [ ] Host tests:
-  - each screen's part of the desk, for 1, 2 and 3 screens of different sizes and places;
-  - the copy within each screen's bounds and the surface's;
+  - [x] each screen's part of the desk, for 1, 2 and 3 screens of different sizes and places (`tests/compositor_desk_host.rs`);
+  - [x] the copy within each screen's bounds and the surface's;
   - the mirror back when the task in front changes or the surface goes.
-- [ ] **No screen's part of the desk is scaled** (DRV's ask, 2026-11-27): text drawn on the desk is copied 1:1 to each screen. A host test shows each screen's part copied pixel for pixel, and no scaled copy can pass for it. The mirror, while another task is in front, blends what it shrinks ([213-KRN-0290](../issues-done/213-KRN-0290-the-mirror-averages-what-it-shrinks.done)).
+- [x] **No screen's part of the desk is scaled** (DRV's ask, 2026-11-27): text drawn on the desk is copied 1:1 to each screen. A host test shows each screen's part copied pixel for pixel, and no scaled copy can pass for it. The mirror, while another task is in front, blends what it shrinks ([213-KRN-0290](../issues-done/213-KRN-0290-the-mirror-averages-what-it-shrinks.done)).
 - [ ] QEMU: every gate group passes with no driver screen.
 - [ ] **On the Ryzen with its three monitors** (MC-12.1): one desk across them; the pointer and a window cross each edge; the marks show on all three.
+
+## Progress
+
+**2026-12-03, on `claude/177-KRN-0274-one-desk`:**
+- **`display.wit` 1.7.** The calls agreed with APP, and two more:
+  - `screens`: each screen's name, size, place and the first marked; the desk's size; the `generation`.
+  - `place NAME SIDE OTHER ALIGN`, relative, from a client with no badge; up to 8 names, kept until the compositor restarts.
+  - `name-screen`, a driver's connector name for its own screen.
+  - `desk-surface` (the lease, of one generation's size), **`desk-drawn`** and `desk-gone`.
+  - **Why `desk-drawn`.** The plan copied the desk "between that task's frames", but a task's frames are the kernel's marks on its own screen (`COMPOSITOR_PULL`). `wm` draws into the lent desk, which the kernel does not watch. So `wm` says which rectangle it drew; the compositor copies it to every screen it covers before it answers, and no screen shows half a frame.
+  - **`desk-error`**, an enum of its own. `display`'s driver (DRV's) matches every case of `error`, so new cases there would break its build.
+- **The layout** (`compositor/src/desk.rs`):
+  - the screens left to right in the order offered, tops aligned, unless placed;
+  - a place against a screen not on the desk, in a loop, or overlapping one laid before it, falls back, so no two screens overlap.
+- **The compositor:**
+  - while the lender is in front, each screen shows its own part 1:1, the first through the shadow, as a frame;
+  - the marks are drawn over each screen's part;
+  - a change of layout makes the lease stale and the screens mirror again; so does another task in front, `desk-gone`, or the lender's end.
+- **Tested:**
+  - host tests `compositor_desk` (6), `idl_fuzz` (the new types listed), `display_screen` and `display_light`;
+  - the compositor builds for x86 and aarch64, and so do `display`, `shell`, `record`, `effector_gw` and `wm`.
+- **Not yet:**
+  - the mirror's return is not host-tested;
+  - no QEMU run;
+  - no run on the Ryzen.
 
 ## Related
 

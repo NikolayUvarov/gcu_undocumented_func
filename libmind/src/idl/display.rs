@@ -4,7 +4,8 @@
 //! mark with it (1.1); `link` and the Effector gateway light the marks of who can reach the machine from outside (1.2);
 //! a display driver offers it a second screen, which it mirrors the first screen into (1.3, 213-KRN-0272), kept in shape or
 //! stretched as the shell chooses (1.4, 213-KRN-0273), and a third screen through a second client (1.5, 213-KRN-0285);
-//! a driver that scans the first screen from buffers it flips at vertical blank takes its frames (1.6, 100004-KRN-0323).
+//! a driver that scans the first screen from buffers it flips at vertical blank takes its frames (1.6, 100004-KRN-0323);
+//! the screens stand side by side on one desk, which the task in front may draw across all of them (1.7, 177-KRN-0274).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -14,7 +15,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:display";
-pub const VERSION: (u8, u8, u8) = (1, 6, 0);
+pub const VERSION: (u8, u8, u8) = (1, 7, 0);
 const MAJOR: usize = 1;
 
 /// Why a capture failed: no task has a screen in front yet, or there is no memory for the copy; `denied`: a
@@ -99,6 +100,73 @@ impl Wire for Mirror {
     const MAX: usize = <u16 as Wire>::MAX + <u16 as Wire>::MAX + <Fit as Wire>::MAX + <u16 as Wire>::MAX + <u16 as Wire>::MAX;
     fn encode(&self, w: &mut Writer) -> Option<()> { self.width.encode(w)?; self.height.encode(w)?; self.fit.encode(w)?; self.picture_width.encode(w)?; self.picture_height.encode(w)?; Some(()) }
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { width: Wire::decode(r)?, height: Wire::decode(r)?, fit: Wire::decode(r)?, picture_width: Wire::decode(r)?, picture_height: Wire::decode(r)? }) }
+}
+
+/// 1.7 (177-KRN-0274): a screen on the desk: its name, its size in pixels, and its top-left corner on the desk. The
+/// first screen, the one the firmware lit, is `boot` and comes first in the list; a driver screen is the name its
+/// driver gave (`name-screen`), else `second` or `third`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Screen { pub name: Text<16>, pub width: u16, pub height: u16, pub x: u16, pub y: u16, pub first: bool }
+impl Wire for Screen {
+    const MAX: usize = <Text<16> as Wire>::MAX + <u16 as Wire>::MAX + <u16 as Wire>::MAX + <u16 as Wire>::MAX + <u16 as Wire>::MAX + <bool as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.name.encode(w)?; self.width.encode(w)?; self.height.encode(w)?; self.x.encode(w)?; self.y.encode(w)?; self.first.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { name: Wire::decode(r)?, width: Wire::decode(r)?, height: Wire::decode(r)?, x: Wire::decode(r)?, y: Wire::decode(r)?, first: Wire::decode(r)? }) }
+}
+
+/// The desk: the screens on it, the size of the rectangle that holds them all, and a generation that changes whenever
+/// any of these change: a screen offered, gone or offered at another mode, a name, a place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Desk { pub screens: List<Screen, 4>, pub width: u16, pub height: u16, pub generation: u32 }
+impl Wire for Desk {
+    const MAX: usize = <List<Screen, 4> as Wire>::MAX + <u16 as Wire>::MAX + <u16 as Wire>::MAX + <u32 as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.screens.encode(w)?; self.width.encode(w)?; self.height.encode(w)?; self.generation.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { screens: Wire::decode(r)?, width: Wire::decode(r)?, height: Wire::decode(r)?, generation: Wire::decode(r)? }) }
+}
+
+/// Why a desk call failed: `no-screen`, `no-memory`, `denied` and `bad-screen` as `error`; `stale`, a desk lent for
+/// a layout that changed since; `bad-name`, a screen's name that is empty, longer than 16, not of letters, digits
+/// and `-`, or another screen's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DeskError { #[default] NoScreen = 0, NoMemory = 1, Denied = 2, BadScreen = 3, Stale = 4, BadName = 5 }
+impl DeskError {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::NoScreen), 1 => Some(Self::NoMemory), 2 => Some(Self::Denied), 3 => Some(Self::BadScreen), 4 => Some(Self::Stale), 5 => Some(Self::BadName), _ => None } }
+}
+impl Wire for DeskError {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+/// Where a screen stands against another: its left edge on the other's right (`right-of`), its right edge on the
+/// other's left, its top on the other's bottom (`below`) or its bottom on the other's top.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Side { #[default] RightOf = 0, LeftOf = 1, Below = 2, Above = 3 }
+impl Side {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::RightOf), 1 => Some(Self::LeftOf), 2 => Some(Self::Below), 3 => Some(Self::Above), _ => None } }
+}
+impl Wire for Side {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+/// The edge the two share beside it: `start` the top (`right-of`, `left-of`) or the left (`below`, `above`), `end` the
+/// bottom or the right.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Align { #[default] Start = 0, End = 1 }
+impl Align {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Start), 1 => Some(Self::End), _ => None } }
+}
+impl Wire for Align {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
 }
 
 pub fn mode(endpoint: Endpoint) -> Result<Mode> {
@@ -226,6 +294,94 @@ pub fn next_frame(endpoint: Endpoint, shown: u8) -> Result<core::result::Result<
     Ok(Ok(wire::field(&reply, 0, 16, 8) as u8))
 }
 
+/// The desk now. Any client may ask.
+pub fn screens(endpoint: Endpoint) -> Result<Desk> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 11 | MAJOR << 8, &buffer, length)?;
+    let length = wire::buffer_reply(&reply, 118, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Desk as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
+}
+
+/// The place of the screen `name` against the screen `other`, kept by name for the screens offered now and later,
+/// until the next place of `name` or the compositor's restart; at most 8 names (`no-memory` past them). The
+/// compositor lays the desk out from the first screen: a screen with no place, or whose place names a screen not on
+/// the desk, or would close a loop or overlap a screen laid before it, stands right of the one before it in the
+/// list, tops aligned, or right of the desk if that overlaps too. Only a client with no badge may place (the
+/// shell's, from `data/displays.txt`); others get `denied`. `bad-name` for a malformed name or `other` = `name`.
+pub fn place(endpoint: Endpoint, name: &str, side: Side, other: &str, align: Align) -> Result<core::result::Result<(), DeskError>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<16>(name, &mut w).ok_or(SysError::Invalid)?;
+        side.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_str::<16>(other, &mut w).ok_or(SysError::Invalid)?;
+        align.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 12 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(DeskError::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
+}
+
+/// The caller's driver screen (`BADGE_SCREEN` or `BADGE_THIRD_SCREEN`, as `offer-screen`) is named by its connector
+/// (`HDMI-A-1`, `DP-2`), until its `screen-gone`; called after its offer. `no-screen` before an offer, `denied`
+/// from any other client.
+pub fn name_screen(endpoint: Endpoint, name: &str) -> Result<core::result::Result<(), DeskError>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<16>(name, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 13 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(DeskError::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
+}
+
+/// The task whose screen is in front lends the desk it draws: `pixels` holds at least `width * height` pixels of
+/// `generation`'s desk, `0x00RRGGBB` as a task's own screen, row after row, the stride its width. A lease, kept
+/// until `desk-gone`, the caller's end, or a change of the layout, after which it answers `stale` and the screens
+/// mirror the first again until a desk of the new generation is lent. While the lender is in front, each screen
+/// shows its own part of the desk 1:1, the first screen included, unscaled, with the marks over it; while another
+/// task is, every driver screen mirrors the first, as before. `stale` for another generation (read `screens`
+/// again), `bad-screen` for pixels too few, `denied` from a task not in front.
+pub fn desk_surface(endpoint: Endpoint, generation: u32, pixels: usize) -> Result<core::result::Result<(), DeskError>> {
+    let words = [14 | MAJOR << 8 | ((generation) as usize) << 16, 0];
+    let reply = wire::call(endpoint, words, Some((pixels, false)))?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(DeskError::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
+/// A frame is drawn into the lent desk: the rectangle that changed. Answered once each screen it covers shows it,
+/// so the lender draws nothing there meanwhile and no screen shows half a frame. `no-screen` with no desk lent by
+/// the caller, `stale` after the layout changed.
+pub fn desk_drawn(endpoint: Endpoint, x: u16, y: u16, width: u16, height: u16) -> Result<core::result::Result<(), DeskError>> {
+    let words = [15 | MAJOR << 8 | ((x) as usize) << 16 | ((y) as usize) << 32 | ((width) as usize) << 48, ((height) as usize) << 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(DeskError::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
+/// The lent desk is let go: the screens mirror the first again, and the compositor unmaps it before it answers.
+pub fn desk_gone(endpoint: Endpoint) -> Result<core::result::Result<(), DeskError>> {
+    let words = [16 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(DeskError::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// A request to the `display` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -239,6 +395,12 @@ pub enum Request {
     Mirror,
     OfferBuffers { count: u8, width: u32, height: u32, pitch: u32 },
     NextFrame { shown: u8 },
+    Screens,
+    Place { name: Text<16>, side: Side, other: Text<16>, align: Align },
+    NameScreen { name: Text<16> },
+    DeskSurface { generation: u32, pixels: usize },
+    DeskDrawn { x: u16, y: u16, width: u16, height: u16 },
+    DeskGone,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -297,6 +459,44 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             wire::body(request, cap, [0xff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::NextFrame { shown: wire::field(&words, 0, 16, 8) as u8 }, Call::words(request, cap)))
         }
+        11 => {
+            let mut copy = [0u8; 1];
+            let (call, length) = wire::take_buffer(request, cap, 118, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::Screens, call))
+        }
+        12 => {
+            let mut copy = [0u8; 38];
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            let name = <Text<16> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let side = <Side as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let other = <Text<16> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let align = <Align as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::Place { name, side, other, align }, call))
+        }
+        13 => {
+            let mut copy = [0u8; 18];
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            let name = <Text<16> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::NameScreen { name }, call))
+        }
+        14 => {
+            wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_MEMORY, true)?;
+            Ok((Request::DeskSurface { generation: wire::field(&words, 0, 16, 32) as u32, pixels: cap }, Call::words(request, cap)))
+        }
+        15 => {
+            wire::body(request, cap, [0xffffffffffff0000, 0xffff], CAP_KIND_NONE, false)?;
+            Ok((Request::DeskDrawn { x: wire::field(&words, 0, 16, 16) as u16, y: wire::field(&words, 0, 32, 16) as u16, width: wire::field(&words, 0, 48, 16) as u16, height: wire::field(&words, 1, 0, 16) as u16 }, Call::words(request, cap)))
+        }
+        16 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::DeskGone, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -339,4 +539,27 @@ pub fn reply_offer_buffers(call: Call, value: core::result::Result<(), Error>) -
 pub fn reply_next_frame(call: Call, value: core::result::Result<u8, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [((value) as usize) << 16, 0])
+}
+pub fn reply_screens(call: Call, value: &Desk) -> Result<()> {
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_place(call: Call, value: core::result::Result<(), DeskError>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |_| Some(()))
+}
+pub fn reply_name_screen(call: Call, value: core::result::Result<(), DeskError>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |_| Some(()))
+}
+pub fn reply_desk_surface(call: Call, value: core::result::Result<(), DeskError>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_desk_drawn(call: Call, value: core::result::Result<(), DeskError>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_desk_gone(call: Call, value: core::result::Result<(), DeskError>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
 }
