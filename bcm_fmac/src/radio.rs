@@ -223,6 +223,10 @@ impl<B: Bus, C: Clock> Radio<B, C> {
         Ok(happening)
     }
 
+    /// Whether `event` (else `receive`) would answer empty now: no event waits for the station, or no frame (none goes
+    /// by `receive` while the ring is served).
+    pub fn nothing_for(&self, event: bool) -> bool { if event { self.count == 0 } else { self.waiting().1 == 0 } }
+
     /// Whether an event or a received frame waits, and how many frames do; frames that go to the ring are not counted.
     pub fn waiting(&self) -> (bool, u32) {
         let frames = if self.ring { 0 } else { self.chip.frames.len() as u32 };

@@ -316,6 +316,10 @@ impl Summary {
 }
 
 const RECEIVED_CAP: usize = 9;
+/// wlanfm.wit's `event` and `receive`, its 6th and 8th functions: the numbers its calls carry (tests/bcm_fmac_host.rs
+/// reads them from the .wit).
+const EVENT: usize = 6;
+const RECEIVE: usize = 8;
 /// The receive timeout, which is also the polling period; the waits deferred at most.
 const POLL_MS: u32 = 10;
 const WAITERS: usize = 4;
@@ -379,6 +383,16 @@ fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
         summary.queue = summary.queue.max(frames as usize);
         if ready { for call in waiters.iter_mut().filter_map(Option::take) { let _ = wlanfm::reply_wait(call, frames); } }
         let Ok(request) = received else { continue };
+        // An `event` or a `receive` with nothing to give is answered `empty` before the client's buffer is mapped: on the
+        // H5 the mapping and its end took about 170 of the 200 us of each such call, most of the calls (100004-MOB-0022).
+        let method = request.data[0] & 0xFF;
+        if (method == EVENT || method == RECEIVE) && request.is_call && request.irq.is_none() && request.data[0] >> 8 & 0xFF == wlanfm::VERSION.0 as usize
+            && radio.nothing_for(method == EVENT) {
+            let call = wire::Call::words(&request, RECEIVED_CAP);
+            let _ = if method == EVENT { wlanfm::reply_event(call, Err(wlanfm::Error::Empty)) } else { wlanfm::reply_receive(call, Err(wlanfm::Error::Empty)) };
+            summary.call(if method == EVENT { 2 } else { 0 }, mind::time::monotonic_ns().saturating_sub(start));
+            continue;
+        }
         let (request, call) = match wlanfm::decode(&request, RECEIVED_CAP, &mut scratch) {
             Ok(decoded) => decoded,
             Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; }
