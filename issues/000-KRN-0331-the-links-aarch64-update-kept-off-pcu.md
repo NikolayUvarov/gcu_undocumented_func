@@ -1,10 +1,12 @@
-# 000-KRN-0331 — The link's aarch64 update kept off PCU in the gate's pool, as it outran its limit there
+# 000-KRN-0331 — The aarch64 groups that put through the link kept off PCU in the gate's pool, as they outran their limit there
 
 **Type:** landing gate (`scripts/land.py`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-03: made on its branch; why PCU slowed is not found) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2, MC-12.9
 
 ## Problem
 
 "aarch64: an update through the link" ran past its 3300 s limit on PCU in rounds 204 and 205. Each time it passed when it ran again alone on x32, in 1768 s.
+
+"aarch64: the cable with no words", which puts a release through the same link, ran past it on PCU in round 206, with 28.2 of 32.5 MB put. It took 1803 s there in round 200. In round 206 the update ran on x32-128 and passed in 1788 s.
 
 - **How far it got.** The runs' images, left on PCU, held 124 and 125 of 131 files, 29.2 and 29.5 MB of 32.5 MB. The put through the link was going on, at about 9.5 KB/s.
 - **Before.** On PCU the put took 1000 to 1300 s from late October to mid-November, then 1500 to 1800 s to the end of November, and 1876 s in round 202 (17 KB/s). The group then took 2048 s of its 3300.
@@ -28,14 +30,14 @@ On this session's container, 4 CPUs, QEMU 8.2.2 as on PCU; `MIND_PUT_BYTES` made
 
 ## Plan
 
-1. **Keep the group off PCU** in the pool: `KEPT_OFF` in `scripts/land.py`, as x32 and i9 keep off the groups that failed there (000-KRN-0227, 000-KRN-0296). It runs on the other aarch64 lanes.
+1. **Keep both groups off PCU** in the pool: `KEPT_OFF` in `scripts/land.py`, as x32 and i9 keep off the groups that failed there (000-KRN-0227, 000-KRN-0296). They run on the other aarch64 lanes.
 2. **Say so** where the pool's lanes are described (`docs/effector.md`).
 3. **Find why PCU slowed**, when PCU is free of gates: the group alone there from a tree already built, and the probe on round 202's tree and on `main`'s.
 
 ## Acceptance criteria
 
-- [x] `tests/land_test.py`: PCU takes another aarch64 group before this one, and x32 still takes it. The check fails without the change.
-- [ ] A gate of the change passes, with the group on another lane.
+- [x] `tests/land_test.py`: PCU takes another aarch64 group before either, and x32 still takes them. The check fails without the change.
+- [ ] A gate of the change passes, with the groups on other lanes.
 - [ ] Why PCU's put slowed is found, or this says what was ruled out there.
 
 ## Related
