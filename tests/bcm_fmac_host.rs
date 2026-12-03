@@ -2020,3 +2020,32 @@ fn the_rings_frames_to_send_are_dropped_with_no_link() {
     radio.serve_ring(true);
     assert_eq!(radio.pump(&mut ring).unwrap().held, true, "the next one of the ring's, not the dropped one");
 }
+
+#[test]
+fn an_empty_event_or_receive_is_known_before_the_call_is_decoded() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    assert!(radio.nothing_for(true) && radio.nothing_for(false));
+    bench.dongle.borrow_mut().data(&ethernet(1, 60, AP), 0, 40);
+    radio.poll().unwrap();
+    assert!(radio.nothing_for(true) && !radio.nothing_for(false), "a frame for receive");
+    radio.serve_ring(true);
+    assert!(radio.nothing_for(false), "frames for the ring go by no receive");
+    radio.serve_ring(false);
+    bench.dongle.borrow_mut().link_event(event::DEAUTH_IND, 0, 7, 0, AP, 40);
+    radio.poll().unwrap();
+    assert!(!radio.nothing_for(true) && radio.nothing_for(false), "the link-down waits; its frames were dropped");
+    assert_eq!(radio.event().map(|e| e.happened), Ok(radio::Happened::LinkDown));
+    assert!(radio.nothing_for(true));
+}
+
+#[test]
+fn the_calls_answered_unmapped_are_wlanfms_event_and_receive() {
+    // main.rs answers calls 6 and 8 empty before decoding them: the 6th and 8th functions of the interface.
+    let wit = std::fs::read_to_string("idl/wlanfm.wit").unwrap();
+    let functions: Vec<&str> = wit.lines().map(str::trim).filter(|l| !l.starts_with("///") && l.contains(": func(")).map(|l| l.split(':').next().unwrap()).collect();
+    assert_eq!(functions.iter().position(|&f| f == "event").map(|k| k + 1), Some(6));
+    assert_eq!(functions.iter().position(|&f| f == "receive").map(|k| k + 1), Some(8));
+    let main = std::fs::read_to_string("bcm_fmac/src/main.rs").unwrap();
+    assert!(main.contains("const EVENT: usize = 6;") && main.contains("const RECEIVE: usize = 8;"));
+}
