@@ -3,6 +3,8 @@
 # taken from scripts/build_and_write.sh by name, run on plain directories. `sudo mount` and `umount` are stand-ins that
 # link the mount point to a directory, so no disk, mount or Windows is involved; every file is a dummy.
 set -euo pipefail
+# Listings are compared in C order, whatever the machine's locale (a Russian one sorts without case).
+export LC_ALL=C
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 for name in has_content rotate_kept keep_file refill_empty keep_effector_from put_effector_to keep_settings_from put_settings_to \
             use_machine machine_name_of machine_id_of disk_commit write_machine_record record_field list_machines choose_machine \

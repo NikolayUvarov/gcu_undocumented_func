@@ -756,9 +756,7 @@ impl<'s,'q,'memory,'p,'a,'command,'receive,B:DeviceIo> Service<'s,'q,'memory,'p,
                 if channel==admitted||band::band(channel).is_none(){
                     let result=if channel==admitted{Ok(())}else{Err(wlanhw::Error::Invalid)};let _=wlanhw::reply_set_channel(call,result);return
                 }
-                // 213-DRV-0133: a station that tunes elsewhere has left this channel's network (a scan after a loss, a
-                // join elsewhere); refused here, its scans heard the admitted channel alone (the Ryzen, 2026-12-02). The
-                // data mode ends as no-device, and the driver restarts to listen on every channel.
+                // 213-DRV-0133: a station tuning elsewhere has left this network: no-device, and a fresh driver scans every channel.
                 let _=wlanhw::reply_set_channel(call,Err(wlanhw::Error::NoDevice));
                 let left=Left{channel:admitted,asked:channel,linked:self.linked.is_some()};
                 let event=Event::Left{channel:admitted,asked:channel,linked:left.linked};

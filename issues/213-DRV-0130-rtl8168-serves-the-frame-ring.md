@@ -1,6 +1,6 @@
 # 213-DRV-0130 — `rtl8168` serves the stack's frame ring, so a visit of the stack needs no call while nothing moves
 
-**Type:** driver (`rtl8168`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-02: the ring served and its host cases on `claude/213-DRV-0130-rtl8168-frame-ring`; the Ryzen's run left) · **Blocked by:** — · **Main task:** [213](213-amd-ryzen-pc.md), [550](550-network-on-real-hardware.md) · **Constitution:** MC-6.1, MC-12.1
+**Type:** driver (`rtl8168`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-03: the ring served on the Ryzen, card 0 never passed over in a 3-hour boot; left: the agent's session without stalls, camera streams, 213-DRV-0031's transfers) · **Blocked by:** — · **Main task:** [213](213-amd-ryzen-pc.md), [550](550-network-on-real-hardware.md) · **Constitution:** MC-6.1, MC-12.1
 
 ## Problem
 
@@ -61,6 +61,43 @@ sends wait for one kick a poll.
   `scripts/host_tests.sh` (with OpenSSH's server) exit 0 on LEG9. QEMU's suites start no `rtl8168` (no such card there).
 - **Not shown:** the Ryzen. QEMU has no RTL8168, so only the machine shows the ring served and the budget no longer
   spent.
+
+**2026-12-02, on the Ryzen:** bench release 202612021426, boots 142 and 143 on slot B (`BUILD: BRANCH HEAD, COMMIT
+861a7cf73578`). The tree is `claude/213-DRV-0127-usb-c-displayport` 9f6cfefa6 with this branch at 06c63eaec and 213-DRV-0129
+and 0131 merged. Logs: `log:/boot0142.log`, `log:/boot0143.log`, and the ring read every 3 minutes of boot 143.
+
+Shown:
+- **The ring attached** in both boots, at 3.5 s: `[RTL8168] FRAME RING ATTACHED: 32 SLOTS EACH WAY`, then
+  `[NETSTACK] CARD 0: FRAME RING ATTACHED` and `CARD 0 READY (FRAME RING)`.
+- **Card 0 never passed over in boot 143.** That boot ran 3 h 5 min (18:03 to 21:08 UTC), and card 0 was the default route
+  from 19.8 s to the end.
+  - No `CARD 0 IN THE LAST MINUTE … VISITS PASSED OVER` line appeared. Meanwhile the server read the log ring every 3
+    minutes (about 333 KB each time) and the whole 498 KB log at the end.
+  - The Wi-Fi card, card 2, still answers a call a frame. It was passed over in eight of the first 12 minutes (424 to
+    2263 visits).
+  - `rtl8168` and `netstack` were each started once and never restarted.
+- **Boot 142** ran 55 min and ended on the power button (213-DRV-0132). Card 0 was the default route from 16.6 s and was
+  never passed over. It carried the agent's session again after the site's 25-minute network outage, with no restart of
+  `rtl8168` or `netstack`.
+
+Not shown:
+- **The agent's session without stalls.** In boot 143 the session over card 0 stalled 15 times:
+  - `NOTHING RECEIVED FOR` lasted 5.0 to 6.7 s, and `BYTES AGAIN AFTER` came 5.1 to 18.1 s later (the longest at
+    6168 s);
+  - one reconnect, after a transport error at 663.5 s, was connected again at 668.7 s;
+  - the DEXP's session to the same server, over Wi-Fi, stalled in the same minutes (18:03 to 18:13 UTC compared: 18:10:29
+    against the Ryzen's 18:10:35).
+
+  So the stalls are not shown to be the card's, and not shown not to be. The criterion stays open.
+- **Camera streams.** No camera streamed in boot 142 or 143. Card 0 was therefore not seen in the minutes of camera streams
+  where boot 140 passed it over.
+- **213-DRV-0031's wired transfers** were not measured again.
+
+**2026-12-03, with `main` 9324d1878 merged** (LEG9, `MIND_SSHD`): `scripts/ci_local.sh` passed these groups:
+- "build (x86)";
+- "host tests" (7198 passed, 0 failed);
+- "build (x86 test programs)";
+- "x86: network, TLS and Effector" (`netstack`'s ring with `virtio_net`, 4 CPUs).
 
 ## Related
 
