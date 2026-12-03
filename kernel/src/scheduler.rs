@@ -614,6 +614,7 @@ impl Scheduler {
     // Common exit path (exit, kill, exception): wakes clients waiting for a reply from the task.
     fn terminate(&mut self, slot: usize, notify: bool, reason: usize) {
         let task = self.tasks[slot].as_mut().unwrap(); let pid = task.pid; task.state = State::Exited; let send = task.pending_cap.take(); task.exit_reason = reason;
+        reap_soon();
         // The console's channel ends with the last live task that holds it: the kernel's line and log are its own again.
         if self.console.is_some() && !self.tasks.iter().flatten().any(|t| t.state != State::Exited && (t.cspace.contains(&Some(Capability::Console)) || t.pending_cap.as_ref().is_some_and(|p| p.cap == Capability::Console))) {
             self.console = None; MIRROR_LOGS.store(true, Ordering::Relaxed); unsafe { crate::arch::serial::console_interrupts(false, false); }
@@ -764,7 +765,7 @@ impl Scheduler {
     fn retire(&mut self, region: Region, owner: Option<(usize, u64)>) -> bool {
         if !self.referenced(region.ptr() as usize, region.len()) { return false; }
         if let Some((slot, _)) = owner { self.tasks[slot].as_mut().unwrap().heap.retained += region.len(); }
-        self.orphans.push(Orphan { region, owner });
+        self.orphans.push(Orphan { region, owner }); reap_soon();
         true
     }
 
@@ -1914,7 +1915,7 @@ impl Scheduler {
                 Some((physical, size)) => {
                     // The detaching task keeps paying for the object while it lives (heap quota).
                     let region = task.heap.detach(&mut task.space, request.arg1).unwrap(); task.heap.retained += size;
-                    self.orphans.push(Orphan { region, owner: Some((slot, task.pid)) });
+                    self.orphans.push(Orphan { region, owner: Some((slot, task.pid)) }); reap_soon();
                     let node = self.root(); Ok(Self::insert(task, Capability::Memory(physical, size, CAP_READ | CAP_WRITE), node).unwrap())
                 }
             },
@@ -2232,7 +2233,18 @@ unsafe fn between_pieces(cpu: usize, event: Event, sp: usize) -> usize {
 }
 
 // Called from the BSP idle loop: reclaims memory of exited tasks.
-pub fn reap() { locked(|| unsafe { scheduler().reap() }) }
+// CPU 0's idle pass reaps at once after a task ended or memory was left to free, else at most once each REAP_MS: it
+// scans every task under the lock that every other CPU's system calls wait for (100004-KRN-0327).
+static REAP_SOON: AtomicBool = AtomicBool::new(true);
+static REAPED_MS: AtomicU64 = AtomicU64::new(0);
+const REAP_MS: u64 = 10;
+fn reap_soon() { REAP_SOON.store(true, Ordering::Release); }
+pub fn reap() {
+    let now = interrupts::milliseconds();
+    if !REAP_SOON.swap(false, Ordering::AcqRel) && now.wrapping_sub(REAPED_MS.load(Ordering::Relaxed)) < REAP_MS { return; }
+    REAPED_MS.store(now, Ordering::Relaxed);
+    locked(|| unsafe { scheduler().reap() })
+}
 
 // Test-only (000-KRN-0077): the edu device's registers; from 10 s on, CPU 1 raises its interrupt for 2 ms at each pass
 // through idle, far faster than anyone takes it, and does not sleep (an idle CPU gets no tick to wake it).
