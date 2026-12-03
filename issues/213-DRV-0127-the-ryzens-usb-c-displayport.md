@@ -1,6 +1,6 @@
 # 213-DRV-0127 — `display`: a monitor on the Ryzen's USB-C (DisplayPort alternate mode) lit by MIND Core, also when plugged in after boot
 
-**Type:** driver (`display`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-02; phase 1 on `claude/213-DRV-0127-usb-c-displayport`) · **Blocked by:** — for phase 1; phase 2's lighting by the maintainer's hands (a plug after boot) and, with three monitors, KRN's screen (below) · **Main task:** [213](213-amd-ryzen-pc.md) · **Roadmap:** the drivers track · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** driver (`display`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-03: phase 1's code and its run with USB-C at power-on on `claude/213-DRV-0127-usb-c-displayport`, asked to land; left: the plug after boot, phase 2) · **Blocked by:** — for phase 1; phase 2's lighting by the maintainer's hands (a plug after boot) and, with three monitors, KRN's screen (below) · **Main task:** [213](213-amd-ryzen-pc.md) · **Roadmap:** the drivers track · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -217,6 +217,21 @@ taken out before a restart (the GOP then on HDMI-A-1, also 0126's open case), pl
 out and plugged in again; the log then shows the alternate mode's arrival, the sink's DPCD and EDID over AUX and the link
 `display` would choose. The firmware's own USB-C screen taken out and put back shows its link's status after a replug
 (the question of training it again, above).
+
+**2026-12-03, with `main` 9324d1878 merged** (LEG9, `MIND_SSHD`, 4 CPUs): `scripts/ci_local.sh` passed these groups:
+- "build (x86)";
+- "host tests" (7241 passed, 0 failed);
+- "build (x86 test programs)";
+- "x86: boot, display, shell, memory, clock".
+
+Two groups failed once and then passed when run again alone, as the gate runs a failed group:
+- **"x86: services, storage, audio"** failed in `sound_kept_check`. One second after `MIND>` the shell had not yet logged
+  `THE LEVELS FROM data/sound.conf`. That check has failed once and passed before (DRV's landing request for 000-DRV-0073,
+  2026-11-20).
+- **"x86: keys, shell, tools"** failed in `console_check`. `ps` caught `init` in `CALL`, not `RECV`.
+
+Neither `display` nor `bt_hci` runs in QEMU (`NOT STARTED: NO DEVICE` in those suites' logs). The same two groups passed
+on 213-DRV-0131's branch, on the same `main`, between the failure and the rerun.
 
 ## Related
 
