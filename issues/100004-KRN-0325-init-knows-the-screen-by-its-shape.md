@@ -30,6 +30,7 @@ DRV found two faults in `init`'s grants to `sunxi_display` (`KRN/2026-12-02T2201
 - **`fb=`:** `framebuffer_at()` reads `STAT_PHYSMAP` page by page for `PHYS_FRAMEBUFFER`. It gives 0 when the record has no pages, and `fb=` is then left out.
 - **Docs:** `docs/profile/bootstrap.md`'s `sunxi_display` row.
 - **Built:** `init` for both architectures, no warning.
+- **Run here, x86 QEMU, `--suites normal,display`:** 11 checks passed, the screen mode and the colours on VGA std, virtio-vga and ramfb among them. QEMU has none of the boards' display nodes, so this shows only that nothing else changed.
 
 ## Related
 
