@@ -75,8 +75,10 @@ On the Ryzen (MC-12.1):
 - `batches.rs`: `USED` gains the two address registers, so step 1 reads 8 more registers (151 on the Ryzen).
 
 **The host cases** (`tests/display_light_host.rs`, `tests/display_batches_host.rs`):
-- Seven new cases in the light suite, and the batches suite's `taken` now includes the screen, with the wide GOP's state. Each new check was seen to fail with its code taken out.
+- Eight new cases in the light suite, and the batches suite's `taken` now includes the screen, with the wide GOP's state. Each new check was seen to fail with its code taken out.
 - The display suites: light 107 (with `MIND_AMD_VBIOS` naming the Ryzen's image, its own tables included), batches 19, hpd 9, ddc 10, display 16, atom 11, picture 6, screen 4, taps 5. All passed.
+- `scripts/host_tests.sh` whole, at ae0384f01, on LEG9: exit 0, 308 Rust results, 7185 passed, none failed. The cases needing the Ryzen's image printed SKIPPED there.
+- `scripts/ci_local.sh`, the groups `build (x86)`, `build (x86 test programs)` and `x86: boot, display, shell, memory, clock`, at 9ab1144b7 (the code of ae0384f01), on LEG9: all PASS.
 
 **Release 202612020928 on the Ryzen** (the server's `update_agent`, slot A confirmed; `init`'s `BUILD: BRANCH claude/213-DRV-0126-hdmi-a-2-second, COMMIT ae0384f01ba6`). All three monitors were attached, so the GOP was on USB-C: `USING GOP 0: 2560x1600 STRIDE 2560`.
 - Step 1 read 151 registers. HDMI-A-1 was lit in 16 stages on OTG1 and offered: `[COMPOSITOR] SECOND SCREEN 3440X1440, PITCH 13824`.
