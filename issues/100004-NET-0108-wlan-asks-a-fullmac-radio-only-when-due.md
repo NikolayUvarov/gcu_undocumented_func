@@ -1,6 +1,6 @@
 # 100004-NET-0108 — `wlan` asks a FullMAC radio for its events and frames only when it is due, not at every client's call
 
-**Type:** `wlan` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-03: made on its branch; MOB's run on the H5 waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3
+**Type:** `wlan` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-03: in `main` since round 204; MOB's run on the H5 waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3
 
 ## Problem
 
@@ -29,7 +29,7 @@ MOB timed `bcm_fmac`'s service loop on the Orange Pi Zero Plus2 during a downloa
 
 - [x] `wlan` builds for x86 and aarch64 with no warning.
 - [x] Host test: `tests/network_budget_host.rs` `a_fullmac_radio_is_asked_after_a_passed_request_while_it_brings_and_a_period_after_nothing`.
-- [ ] The QEMU suites that run `wlan` pass on both architectures. QEMU has no FullMAC radio, so they show only that the SoftMAC path did not change.
+- [x] The QEMU suites that run `wlan` pass on both architectures (round 204's gate). QEMU has no FullMAC radio, so they show only that the SoftMAC path did not change.
 - [ ] On the H5 (MOB's run): far fewer `wlanfm` calls during a download, with no loss of throughput. Not claimed until seen.
 
 ## Related

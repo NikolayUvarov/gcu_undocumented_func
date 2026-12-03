@@ -1,6 +1,6 @@
 # 100004-KRN-0327 — Buffer calls cheaper on the boards: no TLB flush on a map, by address on an unmap, the reaper paced, no map for an empty answer
 
-**Type:** kernel, `libmind` (`wire`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-03: made on its branch) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-2.6, MC-2.11, MC-3.6, MC-12.2, MC-12.9
+**Type:** kernel, `libmind` (`wire`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-03: in `main` since round 204; MOB's H5 timing waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-2.6, MC-2.11, MC-3.6, MC-12.2, MC-12.9
 
 ## Problem
 
@@ -36,6 +36,10 @@ MOB timed `bcm_fmac` on the Orange Pi Zero Plus2 (H5, four Cortex-A53) during a 
   - `wifi` said "the station does not answer" in five network groups on both architectures. `wlan` defers a client's scan; `reply_buffer` then mapped `RECEIVED_CAP`, which held the next request's capability or none. `tools` (`view`) and the boot's `app` stopped on the same path.
   - Mended: `Call::defer` maps the buffer as it defers. Host test `a_call_with_no_input_...` now also answers a deferred `check` after the slot took another request; it fails without the mend.
   - The kernel was 26 lines above its budget (`tests/kernel_budget_test.py`): 28 lines of this task. The budget rises in its own commit.
+- **2026-12-03, round 204's gate (candidate 009ce1896e66): green; in `main`.**
+  - Every group passed, the heap suite's TLB checks among them. Two failed once and passed when they ran again alone, on x32.
+  - `x86: a release that loses the server, rolled back`: the Effector agent's `journal.new` left by a trial (EFF's request in `requests-EFF.md`), x86, whose TLB code this task does not change.
+  - `aarch64: an update through the link` ran past its 3300 s limit on pcu, its log silent after the releases were made; it took 2048 s there in round 202. Alone on x32 it passed in 1768 s (1746 s in round 203, with this task's first version). Not explained. If it fails again, this task's aarch64 map and unmap are the first suspect.
 
 ## Acceptance criteria
 
@@ -43,7 +47,7 @@ MOB timed `bcm_fmac` on the Orange Pi Zero Plus2 (H5, four Cortex-A53) during a 
 - [x] Host tests:
   - `tests/idl_host.rs` `a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_into_it`, which fails on `main`'s `wire.rs` and on the first version's `defer`;
   - `idl_fuzz`, `effector_wire`, `display_screen`, `storefs` and `rtw89_service`, which use `wire`, pass.
-- [ ] Every QEMU group passes on both architectures (the landing gate): the `heap` suite's "no stale TLB entries" among them.
+- [x] Every QEMU group passes on both architectures (the landing gate): the `heap` suite's "no stale TLB entries" among them.
 - [ ] On the H5 (MOB's run): MEM_MAP and FREE of a buffer call, and the calls answered empty, timed again. Not claimed until seen (MC-12.9).
 
 ## Related
