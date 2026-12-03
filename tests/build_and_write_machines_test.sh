@@ -3,12 +3,15 @@
 # taken from scripts/build_and_write.sh by name, run on plain directories. `sudo mount` and `umount` are stand-ins that
 # link the mount point to a directory, so no disk, mount or Windows is involved; every file is a dummy.
 set -euo pipefail
+# Listings are compared in C order, whatever the machine's locale (a Russian one sorts without case).
+export LC_ALL=C
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 for name in has_content rotate_kept keep_file refill_empty keep_effector_from put_effector_to keep_settings_from put_settings_to \
             use_machine machine_name_of machine_id_of disk_commit write_machine_record record_field list_machines choose_machine \
             old_stores_note read_old_disk save_machine_from keep_keystore_from policy_changes merge_policy put_keystore_to \
             wait_new_disk key_label log_label old_log_label machine_labels check_device_key set_key_aside \
-            effector_lines time_lines effector_from_check put_effector_from_to; do
+            effector_lines time_lines effector_from_check put_effector_from_to with_agent_lines medium kind_name kind_check \
+            card_check board_machines new_agent_check shipped_lines keep_policy_from agent_kept; do
     eval "$(awk -v n="$name" '$0 ~ "^" n "\\(\\) \\{" { on = 1 } on { print } on && (/^}$/ || ($0 ~ "^" n "\\(\\) \\{.*\\}$")) { exit }' "$ROOT/scripts/build_and_write.sh")"
     declare -F "$name" > /dev/null || { echo "FAIL: $name not found in build_and_write.sh"; exit 1; }
 done
@@ -24,7 +27,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 HOME=$work/home MACHINES_KEEP=$work/home/.config/mind/machines
 MACHINE_DIR="" KEEP_DIR="" POLICY_KEEP="" EFFECTOR_KEEP="" SETTINGS_KEEP="" READ_OLD=0
 KEEP_WIFI=1 KEEP_EFFECTOR=1 KEEP_SETTINGS=1 WIFIJOIN=0 KEEP_WIFI_NAME=TestNet WIFIJOIN_CONF=$work/none
-DISK=4 OLD_DISK=4 MACHINE="" OLD_LETTER="" NEW_KEY=0 DISK_KEY_LABEL=""
+DISK=4 OLD_DISK=4 MACHINE="" OLD_LETTER="" NEW_KEY=0 DISK_KEY_LABEL="" BOARD="" EFFECTOR_FROM="" OLD_FRESH=0 KEEP_NONE=0
 cd "$ROOT" # put_keystore_to takes the tree's tests/hardware/wifijoin.msh
 fail=0
 check() { if [[ $2 == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: wanted '$3', got '$2'"; fail=1; fi; }
@@ -88,7 +91,7 @@ check "the Mac's agent kept as its own" "$(tr -d '\r\n' < "$MACHINES_KEEP/$MAC/e
 check "the DEXP's agent kept as its own" "$(tr -d '\r\n' < "$MACHINES_KEEP/$DEXP/effector/system/agent_id") $(cat "$MACHINES_KEEP/$DEXP/effector/data/policy")" "$DEXP policy-of-dexp"
 check "each one's Wi-Fi keys and settings its own" "$(cat "$MACHINES_KEEP/$MAC/keystore/device.key" "$MACHINES_KEEP/$DEXP/keystore/device.key") $(cat "$MACHINES_KEEP/$MAC/settings/data/clock.conf" "$MACHINES_KEEP/$DEXP/settings/data/clock.conf")" "dummy-key-of-mbp2dummy-key-of-dexp zone-of-mbp2zone-of-dexp"
 check "each one's network policy as changed" "$(grep -h netcheck "$MACHINES_KEEP/$MAC/netpolicy/changed.txt" "$MACHINES_KEEP/$DEXP/netpolicy/changed.txt" | tr '\n' ' ')" "netcheck of-mbp2 icmp netcheck of-dexp icmp "
-check "the Mac's machine.txt" "$(cat "$MACHINES_KEEP/$MAC/machine.txt" | grep -v '^saved' | tr '\n' ' ')" "id $MAC hostname mind-mbp2 print CPU of mbp2, 16 GiB commit 0123456789ab device-key - "
+check "the Mac's machine.txt" "$(cat "$MACHINES_KEEP/$MAC/machine.txt" | grep -v '^saved' | tr '\n' ' ')" "id $MAC hostname mind-mbp2 print CPU of mbp2, 16 GiB commit 0123456789ab device-key - board - "
 check "machine.txt says when" "$(grep -c '^saved 20[0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]Z$' "$MACHINES_KEEP/$DEXP/machine.txt")" 1
 check "the directories are the owner's alone" "$(stat -c %a "$MACHINES_KEEP" "$MACHINES_KEEP/$MAC" "$MACHINES_KEEP/$MAC/keystore" | tr '\n' ' ')$(find "$MACHINES_KEEP" -type f ! -perm 600 | wc -l)" "700 700 700 0"
 check "what the writer copies itself is not kept" "$(find "$MACHINES_KEEP" -path '*firmware*' | wc -l)" 0
@@ -267,6 +270,83 @@ check "put again, neither the agent's line nor the time servers' is doubled" "$(
 put "$work/card2/data/effector" "a file where the directory goes"
 put_effector_from_to "$work/card2" C > "$work/out" 2>&1 && status=0 || status=1
 check "a card that cannot take them: said" "$status $(grep -c 'NOT put on C:' "$work/out")" "1 2"
+
+# A board's card written again keeps its own agent (100004-LNK-0057): the Zero 3's card, read as a PC's disk is, into its
+# own machine's directory, recorded as that board's; its agent, key and policy put on the new card.
+BOARD=orangepi-zero3 EFFECTOR_FROM="" MACHINES_KEEP=$work/boards
+ZERO3=mind_00000000000000e3 AGENT="effector 192.0.2.7 tcp 443 600 1000"
+board_card() {
+    local d=$1
+    put "$d/EFI/BOOT/BOOTAA64.EFI" "loader"; put "$d/MANIFEST" "MIND-MANIFEST 1\ncommit 0123456789abcdef\n"
+    put "$d/system/effector/agent_id" "$ZERO3\n"; put "$d/system/effector/journal" "journal-of-zero3"
+    put "$d/data/effector/effector.conf" "effector-config 1\ntoken none\nhostname mind-orangepi-zero3\n"; put "$d/data/effector/policy" "policy-of-zero3"
+    put "$d/system/keystore/device.key" "dummy-key-of-zero3"; put "$d/data/mode.conf" "maintenance\n"
+    # The root as --effector-from left it, and the policy as the owner changed it on the board.
+    put "$d/netpolicy.txt" "$AGENT\r\n$(printf '%s\\r\\n' "${BOARD_TIME_LINES[@]}")"
+    put "$d/system/netpolicy/netpolicy.txt" "$AGENT\n$(printf '%s\\n' "${BOARD_TIME_LINES[@]}")netcheck 192.168.2.1 icmp\n"
+}
+board_card "$work/zero3"; VOLUME[Z]=$work/zero3
+MACHINE="" OLD_DISK=7 OLD_LETTER=Z; read_disk
+check "the board's card read into its own machine's directory" "$status $MACHINE $(record_field "$MACHINES_KEEP/$ZERO3/machine.txt" board) $(record_field "$MACHINES_KEEP/$ZERO3/machine.txt" hostname)" "0 $ZERO3 orangepi-zero3 mind-orangepi-zero3"
+check "--effector-from's lines at the old root are the board's own, not the image's" "$(wc -c < "$MACHINES_KEEP/$ZERO3/netpolicy/shipped.txt")" 0
+check "its agent is kept" "$(agent_kept && echo yes)" yes
+put "$work/zero3-new/EFI/BOOT/BOOTAA64.EFI" "new loader"
+put_settings_to "$work/zero3-new" && put_keystore_to "$work/zero3-new" N > /dev/null 2>&1 && put_effector_to "$work/zero3-new"
+check "the new card has the board's agent, key and mode" "$(tr -d '\n' < "$work/zero3-new/system/effector/agent_id") $(cat "$work/zero3-new/system/effector/journal" "$work/zero3-new/system/keystore/device.key") $(cat "$work/zero3-new/data/mode.conf")" "$ZERO3 journal-of-zero3dummy-key-of-zero3 maintenance"
+check "its policy: the agent's line, timed's and the owner's, each once" "$(tr '\n' '|' < "$work/zero3-new/system/netpolicy/netpolicy.txt")" "$AGENT|$TIME""netcheck 192.168.2.1 icmp|"
+check "no join at start on a board with no network kept" "$(ls "$work/zero3-new" | tr '\n' ' ')" "EFI data system "
+# Written again from that card (its policy changed, a new image shipping a line of its own): still each once.
+VOLUME[Y]=$work/zero3-new
+MACHINE="" OLD_DISK=7 OLD_LETTER=Y; read_disk
+put "$work/zero3-third/EFI/BOOT/BOOTAA64.EFI" "loader"; put "$work/zero3-third/netpolicy.txt" "shipped line\r\n"
+put_keystore_to "$work/zero3-third" N > /dev/null 2>&1
+check "written again: the image's line, then the board's, each once" "$status $(tr '\n' '|' < "$work/zero3-third/system/netpolicy/netpolicy.txt")" "0 shipped line|$AGENT|$TIME""netcheck 192.168.2.1 icmp|"
+# --keep-effector alone keeps the policy, as the agent's line is there, and no device key.
+KEEP_WIFI=0 KEEP_SETTINGS=0 MACHINES_KEEP=$work/boards-eff
+MACHINE="" OLD_DISK=7 OLD_LETTER=Z; read_disk
+put "$work/zero3-eff/EFI/BOOT/BOOTAA64.EFI" "loader"
+put_keystore_to "$work/zero3-eff" N > /dev/null 2>&1 && put_effector_to "$work/zero3-eff"
+check "--keep-effector alone: the agent and its policy, no key kept" "$status $(ls "$MACHINES_KEEP/$ZERO3" | tr '\n' ' ')$(tr -d '\n' < "$work/zero3-eff/system/effector/agent_id") $(grep -c . "$work/zero3-eff/system/netpolicy/netpolicy.txt") $(ls "$work/zero3-eff/system" | tr '\n' ' ')" "0 effector machine.txt netpolicy $ZERO3 8 effector netpolicy "
+KEEP_WIFI=1 KEEP_SETTINGS=1 MACHINES_KEEP=$work/boards
+# A line the owner added twice goes back once.
+put "$work/twice/shipped.txt" ""; put "$work/twice/changed.txt" "netcheck 192.168.2.1 icmp\n$AGENT\nnetcheck 192.168.2.1 icmp\n"
+check "a line added twice goes back once" "$(POLICY_KEEP=$work/twice merge_policy /dev/null | tr '\n' '|')" "netcheck 192.168.2.1 icmp|$AGENT|"
+zero3_kept=$(tree_sum "$MACHINES_KEEP/$ZERO3")
+
+# One machine's identity never on another kind's disk.
+mkdir -p "$MACHINES_KEEP/$MAC"; cp "$HOME/.config/mind/machines/$MAC/machine.txt" "$MACHINES_KEEP/$MAC/"
+MACHINE=$MAC OLD_DISK=7 OLD_LETTER=""; read_disk
+check "a PC's machine on a board's card: refused" "$status $(grep -c "Machine $MAC is kept for a PC's disk, and this write makes board orangepi-zero3's card" "$work/out")" "1 1"
+BOARD=orangepi-zero-plus2 MACHINE=$ZERO3 OLD_DISK=7 OLD_LETTER=""; read_disk
+check "one board's machine on another board's card: refused" "$status $(grep -c "Machine $ZERO3 is kept for board orangepi-zero3's card, and this write makes board orangepi-zero-plus2's card" "$work/out")" "1 1"
+BOARD="" MACHINE="" OLD_DISK=7 OLD_LETTER=Z; read_disk
+check "a board's card read for a PC's disk: refused" "$status $(grep -c "Machine $ZERO3 is kept for board orangepi-zero3's card, and this write makes a PC's disk" "$work/out")" "1 1"
+BOARD=orangepi-zero3 MACHINE="" OLD_DISK=4 OLD_LETTER=M; read_disk
+check "a PC's disk in the card reader: not read" "$status $(grep -c 'Disk 4 is not a board.s card' "$work/out") $(ls "$MACHINES_KEEP" | tr '\n' ' ')" "1 1 $MAC $ZERO3 "
+check "the refusals changed nothing kept" "$(tree_sum "$MACHINES_KEEP/$ZERO3")" "$zero3_kept"
+
+# --effector-from with --keep-*: a card seen to name no machine gets the new agent, unless one is kept as that board's.
+EFFECTOR_FROM=$MAC
+put "$work/blank-card/EFI/BOOT/BOOTAA64.EFI" "loader"; VOLUME[B]=$work/blank-card
+BOARD=orangepi-zero-plus2 MACHINE="" OLD_DISK=8 OLD_LETTER=B; read_disk
+check "a card naming no machine: the new agent, nothing kept" "$status $KEEP_NONE [$MACHINE] $(grep -c 'the card joins Effector as a new agent' "$work/out") $(agent_kept && echo kept || echo new)" "0 1 [] 1 new"
+BOARD=orangepi-zero-plus2 MACHINE="" OLD_DISK=8 OLD_LETTER="" OLD_FRESH=1; read_disk
+check "a new card (no volume MIND CORE): the new agent" "$status $KEEP_NONE" "0 1"
+BOARD=orangepi-zero3 MACHINE="" OLD_DISK=8 OLD_LETTER=B OLD_FRESH=0; read_disk
+check "while a machine is kept as that board's: refused, named" "$status $(grep -c "names no machine, and $ZERO3 is kept as orangepi-zero3's" "$work/out")" "1 1"
+BOARD=orangepi-zero-plus2 MACHINE="" OLD_DISK=8 OLD_LETTER="" OLD_FRESH=0; read_disk
+check "a card not seen: never a new agent" "$status $KEEP_NONE $(grep -c 'No machine to keep the settings of' "$work/out")" "1 0 1"
+put "$work/hosted/EFI/BOOT/BOOTAA64.EFI" "loader"; put "$work/hosted/data/machine/name" "mind-h5\n"; VOLUME[H]=$work/hosted
+BOARD=orangepi-zero-plus2 MACHINE="" OLD_DISK=8 OLD_LETTER=H; read_disk
+check "a card naming a machine with no agent: its settings kept, the new agent" "$status $KEEP_NONE $MACHINE $(agent_kept && echo kept || echo new)" "0 0 host-mind-h5 new"
+# The new agent's lines go into a policy as changed that the keep put back, as the broker reads that one.
+put "$MACHINES_KEEP/$MAC/effector/data/effector.conf" "effector-config 1\ntoken none\nhostname mind-mbp2\n"; put "$MACHINES_KEEP/$MAC/netpolicy/changed.txt" "$AGENT\n"
+put "$work/card3/netpolicy.txt" "shipped line\n"; put "$work/card3/system/netpolicy/netpolicy.txt" "shipped line\nnetcheck of-h5 icmp\n"
+put_effector_from_to "$work/card3" C > "$work/out" 2>&1 && status=0 || status=1
+check "the new agent's lines in the root and the changed policy" "$status $(tr '\n' '|' < "$work/card3/netpolicy.txt") $(tr '\n' '|' < "$work/card3/system/netpolicy/netpolicy.txt")" "0 shipped line|$AGENT|$TIME shipped line|netcheck of-h5 icmp|$AGENT|$TIME"
+put_effector_from_to "$work/card3" C > /dev/null 2>&1
+check "put twice, still each once" "$(sort "$work/card3/system/netpolicy/netpolicy.txt" | uniq -d | wc -l)" 0
+EFFECTOR_FROM="" BOARD="" MACHINES_KEEP=$HOME/.config/mind/machines
 
 [[ $fail == 0 ]] && echo "build_and_write machines: all passed"
 exit "$fail"

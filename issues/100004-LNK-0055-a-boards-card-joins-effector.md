@@ -59,6 +59,7 @@ What must not go on the card is a kept machine's identity: its agent ID, its jou
 
 ## Related
 
+- [100004-LNK-0057](100004-LNK-0057-a-boards-card-keeps-its-agent.md): a card written again keeps the board's own agent. With `--keep-effector` or `--keep-settings`, `--effector-from` no longer refuses them: it gives a new agent only to a card with no agent of its own. `--machine`, `--old-disk` and `--new-device-key` stay refused with it.
 - [100004-MOB-0016](100004-MOB-0016-the-boards-clock-so-their-updates-apply.md): the boards' clock. Until they have one, the updater refuses every release as expired, through Effector too. Releases through Effector also need `remote-update` in the mode and `update apply` in the owner's policy (751).
 - [100004-DRV-0120](100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.md): the Zero 3's Ethernet.
 - [801-LNK-0046](801-LNK-0046-each-machines-settings-kept-onto-any-new-disk.md): the machines' stores.
