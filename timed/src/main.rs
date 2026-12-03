@@ -33,6 +33,8 @@ const FLOOR: &str = "system/timed/floor";
 const FLOOR_NEW: &str = "system/timed/floor.new";
 const ANSWER_MS: usize = 2000; // how long the answers are waited for
 const AGAIN_MS: usize = 6 * 3600 * 1000; // after a set
+const KEPT_MS: i64 = 500; // an offset a clock of whole seconds keeps: under it a later round sets nothing
+const WAIT_MAX_MS: usize = 60_000; // the longest the kernel's wait lasts (SYSCALL_WAIT)
 const RETRY_MS: usize = 10_000; // until the first set
 
 // The commit time of the build (MIND_SOURCE_TIME, seconds since 1970, from 02_build.sh): no release runs before it.
@@ -394,6 +396,11 @@ fn round(floor: i64, first: bool, list: &mut Vec<Nts>) -> Option<i64> {
     }
     let clock = base.now();
     let new = clock + offset_ms;
+    // The RTC holds whole seconds: a later round leaves an offset under half a second, which a set cannot take off.
+    if !first && offset_ms.abs() < KEPT_MS {
+        mind::println!("[TIMED] NOTHING SET: THE CLOCK IS {:+} MS OFF, UNDER THE {} MS A CLOCK OF WHOLE SECONDS KEEPS", offset_ms, KEPT_MS);
+        return None;
+    }
     // Every server that agreed authenticated by NTS: a step beyond 24 hours is taken at any set (the floor still holds).
     let authenticated = by_nts == agreed.count_ones();
     match sntp::decide(clock, new, floor, first, authenticated) {
@@ -422,6 +429,16 @@ fn round(floor: i64, first: bool, list: &mut Vec<Nts>) -> Option<i64> {
     }
 }
 
+// A sleep of `ms`, past the minute one kernel wait lasts at most (100004-NET-0107).
+fn sleep_for(ms: usize) {
+    let end = mind::time::uptime_ms() + ms;
+    loop {
+        let now = mind::time::uptime_ms();
+        if now >= end { return; }
+        mind::time::sleep((end - now).min(WAIT_MAX_MS));
+    }
+}
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let mut floor = BUILT_MS.max(read_floor());
@@ -433,9 +450,9 @@ fn main(_info: &'static BootInfo) {
             Some(set) => {
                 first = false;
                 if set > floor { floor = set; write_floor(set); }
-                mind::time::sleep(AGAIN_MS);
+                sleep_for(AGAIN_MS);
             }
-            None => { mind::time::sleep(if first { RETRY_MS } else { AGAIN_MS }); }
+            None => { sleep_for(if first { RETRY_MS } else { AGAIN_MS }); }
         }
     }
 }
