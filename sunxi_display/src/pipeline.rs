@@ -17,10 +17,11 @@ pub const EDID_TRIES: u32 = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scanout { pub address: u32, pub pitch: u32 }
 
-/// The controller found: its identity, then the PHY glue and the DDC master set.
+/// The controller found: its identity, then the PHY glue, TCON TV 0's HDMI pad and the DDC master set.
 pub fn start<S: Soc>(soc: &mut S) -> Result<Identity, Fault> {
     let id = hdmi::identity(soc)?;
     hdmi::glue(soc);
+    tcon::init(soc);
     hdmi::init(soc);
     Ok(id)
 }

@@ -77,6 +77,7 @@ pub const PHY_I2CM_INT: usize = 0x3027;
 pub const PHY_I2CM_CTLINT: usize = 0x3028;
 pub const CONF0_TXPWRON: u8 = 0x08;
 pub const CONF0_PDDQ: u8 = 0x10;
+pub const CONF0_SVSRET: u8 = 0x20;
 pub const CONF0_SELDATAENPOL: u8 = 0x02;
 pub const CONF0_SELDIPIF: u8 = 0x01;
 pub const TST0_TSTCLR: u8 = 0x20;
@@ -282,13 +283,15 @@ pub fn phy_off<S: Soc>(soc: &mut S) {
 }
 
 /// The PHY set for `pixel_khz` and powered, twice (Linux's `hdmi_phy_configure` with the Synopsys 3D TX PHY's
-/// sequence): the time its PLL took to lock on the last pass.
+/// sequence): out of its low-power state (SVSRET, which the HDMI 2.0 TX PHY has), reset, set, powered; the time its PLL
+/// took to lock on the last pass.
 pub fn phy<S: Soc>(soc: &mut S, pixel_khz: u32) -> Result<u64, Fault> {
     let s = phy_setting(pixel_khz).ok_or(Fault::PhyClock(pixel_khz))?;
     let mut locked = None;
     for _ in 0..PHY_PASSES {
         soc.modify8(PHY_CONF0, CONF0_SELDATAENPOL | CONF0_SELDIPIF, CONF0_SELDATAENPOL);
         phy_off(soc);
+        soc.modify8(PHY_CONF0, CONF0_SVSRET, CONF0_SVSRET);
         soc.write8(MC_PHYRSTZ, 1);
         soc.write8(MC_PHYRSTZ, 0);
         soc.write8(MC_HEACPHY_RST, 1);
@@ -313,7 +316,9 @@ pub fn phy<S: Soc>(soc: &mut S, pixel_khz: u32) -> Result<u64, Fault> {
 }
 
 /// The pixel and TMDS clocks into the controller, RGB 8 bits a colour through it untouched (no colour conversion, no
-/// pixel repetition), then the TMDS overflow cleared: Linux's `dw_hdmi_setup` after the PHY, for DVI.
+/// pixel repetition), then the TMDS overflow cleared: Linux's `dw_hdmi_setup` after the PHY, for DVI. The clearing is a
+/// TMDS software reset and one write of a frame composer register, as `dw_hdmi_clear_overflow` does on every version but
+/// v1.30a (four there).
 pub fn video<S: Soc>(soc: &mut S) {
     soc.write8(FC_CTRLDUR, 12);
     soc.write8(FC_EXCTRLDUR, 32);
@@ -342,5 +347,5 @@ pub fn video<S: Soc>(soc: &mut S) {
     for at in TX_GYDATA0..TX_GYDATA0 + 6 { soc.write8(at, 0); }
     soc.write8(MC_SWRSTZ, !SWRSTZ_TMDS);
     let conf = soc.read8(FC_INVIDCONF);
-    for _ in 0..4 { soc.write8(FC_INVIDCONF, conf); }
+    soc.write8(FC_INVIDCONF, conf);
 }
