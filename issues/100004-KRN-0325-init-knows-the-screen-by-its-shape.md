@@ -1,6 +1,6 @@
 # 100004-KRN-0325 — `init` knows the boot screen by its shape and passes `fb=` as a physical address
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-03: made on its branch; the boards' runs wait) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0122 and 0125 · **Constitution:** MC-2.3, MC-12.3
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-03: in `main` since round 202, 0a15309711ae; DRV's runs on the boards wait) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0122 and 0125 · **Constitution:** MC-2.3, MC-12.3
 
 ## Problem
 
@@ -19,7 +19,7 @@ DRV found two faults in `init`'s grants to `sunxi_display` (`KRN/2026-12-02T2201
 ## Acceptance criteria
 
 - [x] `init` builds for x86 and aarch64 with no warning.
-- [ ] The QEMU suites on both architectures pass. Neither machine has the boards' display nodes, so this shows only that nothing else changed.
+- [x] The QEMU suites on both architectures pass (round 202's gate, green on 0a15309711ae). Neither machine has the boards' display nodes, so this shows only that nothing else changed.
 - [ ] On the Zero 3: `sunxi_display` says `, THE FIRST SCREEN` and the monitor shows the compositor's frame (DRV's run). Not claimed until seen.
 - [ ] On the Zero Plus2 with a monitor: `sunxi_display` starts with `fb=` the GOP's physical address, and the compositor flips through `SLOT_FLIP` (DRV's run). Not claimed until seen.
 

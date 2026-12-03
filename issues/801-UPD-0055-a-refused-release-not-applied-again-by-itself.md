@@ -1,6 +1,6 @@
 # 801-UPD-0055 — A release a trial refused is not applied again by itself at each boot of the slot before
 
-**Type:** updater · **Owner:** `UPD` (the kernel session) · **Priority:** P2 · **Status:** in progress (2026-12-03: made on its branch; its QEMU check is to run) · **Blocked by:** — · **Main task:** [801](801-the-bench-stays-manageable.md) · **Constitution:** MC-9.2, MC-9.4
+**Type:** updater · **Owner:** `UPD` (the kernel session) · **Priority:** P2 · **Status:** in progress (2026-12-03: in `main` since round 202, 0a15309711ae; MOB's run on the board waits) · **Blocked by:** — · **Main task:** [801](801-the-bench-stays-manageable.md) · **Constitution:** MC-9.2, MC-9.4
 
 ## Problem
 
@@ -20,8 +20,8 @@ A machine whose trial fails for any reason would loop the same way, over the cab
 ## Acceptance criteria
 
 - [x] The updater builds for x86 and aarch64 with no warning.
-- [ ] `refused_cable_check` in the `cable` suite passes on x86 and aarch64. It checks that the refusal is said once, that nothing is fetched, applied or written as a record in three looks, that the refusal is kept, and that `update status` names it.
-- [ ] The suites `cable`, `linkupdate`, `updater` and `rollback` pass. They are this change's neighbours.
+- [x] `refused_cable_check` in the `cable` suite passes on x86 and aarch64 (round 202's gate, green on 0a15309711ae). It checks that the refusal is said once, that nothing is fetched, applied or written as a record in three looks, that the refusal is kept, and that `update status` names it.
+- [x] The suites `cable`, `linkupdate`, `updater` and `rollback` pass (round 202's gate, both architectures). They are this change's neighbours.
 - [ ] On the Zero Plus2: after a refused trial, slot A stays (MOB's run). Not claimed until seen.
 
 ## Progress

@@ -1,6 +1,6 @@
 # 100004-NET-0107 — `timed` sets the clock every 6 hours, not every minute, and leaves an offset under half a second
 
-**Type:** `timed` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-03: made on its branch; QEMU and the board wait) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.3
+**Type:** `timed` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-03: in `main` since round 202, 0a15309711ae; MOB's run on the board waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.3
 
 ## Problem
 
@@ -23,7 +23,7 @@ That is about 1,440 writes to the card and 1,440 to the RTC a day.
 ## Acceptance criteria
 
 - [x] `timed` builds for x86 and aarch64 with no warning.
-- [ ] The QEMU `net` suite's `timed_check` passes on both architectures. Its RTC starts two years behind, so the first set is still made.
+- [x] The QEMU `net` suite's `timed_check` passes on both architectures (round 202's gate, green on 0a15309711ae). Its RTC starts two years behind, so the first set is still made.
 - [ ] On the Zero 3: one set at boot, then none within the next hour; the floor is stored once (MOB's run). Not claimed until seen.
 
 ## Progress
