@@ -280,7 +280,7 @@ The barriers (`dmb oshst` before a channel starts, `dmb oshld` before captured b
 
 - [x] Phase 1: `audio_gw` builds for x86-64 and aarch64; `tests/sunxi_codec_host.rs` passes (22 tests), and the faults put in by hand are caught but the two named above (this container, 2026-11-30).
 - [x] QEMU: no path, said above.
-- [ ] `KRN`'s part and MOB's tree are in, and `init` starts `audio_gw` on the Zero Plus2 with the codec's node.
+- [x] `KRN`'s part and MOB's tree are in, and `init` starts `audio_gw` on the Zero Plus2 with the codec's node (Progress, 2026-12-03).
 - [ ] **On the Zero Plus2,** with the interface board, headphones or a speaker on its jack, the maintainer at the board:
   - the kernel's NODE_UPDATE lines, PLL_AUDIO locked, and the analog registers read back as written;
   - `[AUDIO] SUNXI CODEC READY`, and no line of a secure DMA channel or a stall;
@@ -309,6 +309,17 @@ Nothing of `init`, `kernel/`, `common/` or `idl/` changed. Nothing ran on a boar
 - `audio_gw` built by hand for `aarch64-unknown-none-softfloat`, which `build (aarch64)` skips while it is in `X86_ONLY`: no warning.
 
 These say the change breaks nothing on x86-64 and `virt`, where the codec never starts. They say nothing of the H5 (MC-12.1).
+
+### 2026-12-03, the first board start: the registers' page, fixed
+
+On the Zero Plus2, `audio_gw` started with the codec's node (`init` 100004-KRN-0316, in `main` 9324d1878; bench `claude/MOB-h5-bench-wifi` 23bad0fed), and the kernel logged `init`'s writes to the analog node (`PLATFORM NODE 31 (allwinner,sun8i-h3-codec-analog) REGISTER +0x0: …`). Then:
+```
+[AUDIO] SUNXI CODEC: ITS REGISTERS AT 0x1c22c00 ARE NOT IN THE PAGES LENT (0x0, 4096 BYTES)
+```
+- **The cause, ours:** the gateway took the lent page's address from `CAP_INFO`, which the kernel answers 0 for an MMIO capability by design (`kernel/src/scheduler.rs`: a driver learns what it was granted "without seeing physical memory addresses").
+- **The fix** on `claude/100004-DRV-0123-codec-page-offset` e6b07456b: `sunxi_codec::placed` takes the registers' offset in the page from `init`'s `reg=` (0x01C22C00 → 0xC00), and `reg=` is also the FIFO's address for the DMA engine. Without `reg=` the gateway refuses with its own line, as the DMA engine would have no address.
+- **Tested** on LEG9 (WSL2), at e6b07456b: `tests/sunxi_codec_host.rs` 23 cases (the new one checks the offset, no `reg=`, TXDATA past the page, a 33-bit address); `scripts/ci_local.sh` "build (x86)", "host tests", "build (x86 test programs)", "x86: services, storage, audio" and "build (aarch64)": all passed.
+- **Not run on the board yet:** the first release with it, 202612030802 to the H5 through Effector, did not arrive (the Wi-Fi's download was too slow; 100004-MOB-0015's follow-up).
 
 ### The board run, planned (phase 2)
 

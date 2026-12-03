@@ -270,21 +270,23 @@ fn sunxi_args(args: &str) -> Option<Option<usize>> {
 
 fn open_sunxi(reg: Option<usize>) -> Option<Sunxi> {
     use sunxi_codec::Fault;
-    let (kind, page, size) = mind::dev::cap_info(SLOT_DEV0);
+    let (kind, _, size) = mind::dev::cap_info(SLOT_DEV0);
     if kind != CAP_KIND_MMIO || mind::dev::cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO || mind::dev::cap_info(SLOT_MEM).0 != CAP_KIND_DMA {
         mind::println!("[AUDIO] SUNXI CODEC: INIT GAVE NOT ITS REGISTERS, THE DMA ENGINE'S AND A DMA REGION (SLOT_DEV0, SLOT_DEV1, SLOT_MEM)");
         return None;
     }
-    let base = reg.unwrap_or(page + sunxi_codec::IN_PAGE);
-    let Some(at) = base.checked_sub(page).filter(|at| at + sunxi_codec::DAC_TXDATA + 4 <= size) else {
-        mind::println!("[AUDIO] SUNXI CODEC: ITS REGISTERS AT {:#x} ARE NOT IN THE PAGES LENT ({:#x}, {} BYTES)", base, page, size);
+    let Some((at, base)) = sunxi_codec::placed(reg, size) else {
+        match reg {
+            None => mind::println!("[AUDIO] SUNXI CODEC: INIT NAMED NO reg= IN ITS ARGUMENTS: THE DMA ENGINE HAS NO ADDRESS FOR ITS FIFO"),
+            Some(base) => mind::println!("[AUDIO] SUNXI CODEC: ITS REGISTERS AT {:#x} ARE NOT IN THE PAGE LENT ({} BYTES FROM {:#x})", base, size, base & !(sunxi_codec::PAGE - 1)),
+        }
         return None;
     };
     let codec = Block { mmio: mind::dev::Mmio::map(SLOT_DEV0).ok()?, at };
     let dma = Block { mmio: mind::dev::Mmio::map(SLOT_DEV1).ok()?, at: 0 };
     let region = Mapping::new(SLOT_MEM).ok()?;
     let physical = mem::dma_physical(SLOT_MEM).ok()? as u64;
-    match sunxi_codec::Codec::start(codec, dma, Region(region), physical, base as u32, Uptime, AUDIO_RATE as u32) {
+    match sunxi_codec::Codec::start(codec, dma, Region(region), physical, base, Uptime, AUDIO_RATE as u32) {
         Ok(mut d) => {
             if !d.non_secure() { mind::println!("[AUDIO] SUNXI CODEC: DMA CHANNELS {} AND {} ARE SECURE (DMA_SEC_REG), NOT AS TF-A LEAVES THEM: THEIR TRANSFERS MAY FAIL", sunxi_codec::PLAYBACK.0, sunxi_codec::CAPTURE.0); }
             Some(d)
