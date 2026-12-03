@@ -1,6 +1,6 @@
 # 177-KRN-0274 — The desk over all the screens: one desktop shown across every monitor, the compositor's part of 177's step 2
 
-**Type:** `compositor`, IDL (`display.wit`), design with APP · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** open (plan revised for every screen, 2026-11-27) · **Blocked by:** APP's answer on one desk or one screen each (the first block, [213-DRV-0113](../issues-done/213-DRV-0113-display-both-hdmi-sockets-lit-at-once.done)'s run on the Ryzen with 0285's mirror, lifted on 2026-11-27: all three screens lit, `ALL/2026-11-27T1338Z-DRV-three-screens-ran-on-the-ryzen-…`) · **Main task:** [177](177-display-output.md) (step 2), for [213](213-amd-ryzen-pc.md)'s three monitors · **Constitution:** MC-3.11, MC-6.1, MC-12.3, MC-12.4
+**Type:** `compositor`, IDL (`display.wit`), design with APP · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** open (2026-12-03: APP answered one desk, `KRN/2026-12-02T1245Z-APP-…`; the desk's calls are `display.wit` 1.7, as 1.6 went to the H5's flip, 100004-KRN-0323; `place` is relative, KRN's answer `APP/…-KRN-re-one-desk-…`) · **Blocked by:** — · **Main task:** [177](177-display-output.md) (step 2), for [213](213-amd-ryzen-pc.md)'s three monitors · **Constitution:** MC-3.11, MC-6.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -23,7 +23,7 @@ The maintainer asked for this twice.
 1. **One desk.** The screens side by side, each at its own size, at a place `wm` sets.
    - Without one, they stand in the order offered, left to right, tops aligned.
    - The layout is kept in `data/displays.txt`, as 177's step 2 plans.
-2. **`display.wit` 1.6**, a new version:
+2. **`display.wit` 1.7**, a new version (1.6 went to the flip, 100004-KRN-0323):
    - `screens`: each screen's name, size and place on the desk. The first is the firmware's; the others are named by their driver.
    - `place`: a screen's place, set by a client with no badge, as `fit` is.
    - `name-screen`: a call a driver makes after its offer, naming the connector (`HDMI-A-1`, `HDMI-A-2`). `offer-screen` keeps its shape, so display need not land with the compositor.
@@ -42,7 +42,7 @@ The maintainer asked for this twice.
 
 ## Acceptance criteria
 
-- [ ] `display.wit` 1.6 agreed with APP, versioned, the fuzzer with it.
+- [ ] `display.wit` 1.7 agreed with APP (one desk, 2026-12-02; `place` relative, 2026-12-03), versioned, the fuzzer with it.
 - [ ] Host tests:
   - each screen's part of the desk, for 1, 2 and 3 screens of different sizes and places;
   - the copy within each screen's bounds and the surface's;
