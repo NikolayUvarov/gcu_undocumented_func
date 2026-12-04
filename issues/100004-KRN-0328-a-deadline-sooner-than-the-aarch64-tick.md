@@ -1,6 +1,6 @@
 # 100004-KRN-0328 — A wait or deadline sooner than the aarch64 tick ends on time, not on the next 10 ms tick
 
-**Type:** kernel (aarch64 timer) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-04: made on its branch) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3, MC-12.9
+**Type:** kernel (aarch64 timer) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-04: in `main` since round 208; the H5's timing awaited) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3, MC-12.9
 
 ## Problem
 
@@ -45,9 +45,11 @@ Not measured beyond that board (MC-12.9).
 - **The cause.** The counter starts with the machine, not with the kernel: QEMU's goes on through a reset, and a board's need not restart either. Uptime read from it did not fall at a restart, so the agent and the updater, which compare it with the uptime they kept, saw none.
 - **The fix.** `clock::now_ns()` counts from the count at its first reading in this boot (`clock::base`), as x86's counts from its TSC base. `due_at` adds that base back to arm the timer. The kernel stays at 8780 lines.
 
+**2026-12-04, round 208 green, in `main` 9617b5aa7:** every group of `scripts/ci_local.sh --list` passed on five Effector machines (acc1, acc2, pcu, x32, x32-2), among them the four that failed in round 207. `x86: USB image` failed once on acc1 at its "swap at once" check and passed when run again alone on x32, as in round 205; it is DRV's test and the change is aarch64's only (passed to DRV, `DRV/2026-12-04T0746Z-KRN-…`). GitHub's runners did not take the commit's jobs (queued). Open for MOB's run on the H5 (criterion 3).
+
 ## Acceptance criteria
 
-- [ ] Every QEMU group on both architectures passes (the landing gate).
+- [x] Every QEMU group on both architectures passes (the landing gate): round 208, on 9617b5aa7.
 - [x] A test shows a 1 ms receive timeout on aarch64 QEMU ending within a stated bound, not at 10 ms: `kbench_check`, its median below 8 ms (996 µs above). QEMU's own timing is the evidence there only.
 - [ ] On the H5 (MOB's run): the ping and `wlan`'s busy turn timed again. Not claimed until seen.
 
