@@ -41,6 +41,10 @@ Not measured beyond that board (MC-12.9).
 
   QEMU's timing on one host only (MC-12.9); a receive's deadline may end up to a millisecond early, as `deadline` says.
 
+**2026-12-04, round 207 red:** four aarch64 groups that restart the machine failed: `effector-update` ("NO RESTART SINCE IT WAS APPLIED", on acc1 and again on x32), the cable with no words, an update through the link and the updater and the modes.
+- **The cause.** The counter starts with the machine, not with the kernel: QEMU's goes on through a reset, and a board's need not restart either. Uptime read from it did not fall at a restart, so the agent and the updater, which compare it with the uptime they kept, saw none.
+- **The fix.** `clock::now_ns()` counts from the count at its first reading in this boot (`clock::base`), as x86's counts from its TSC base. `due_at` adds that base back to arm the timer. The kernel stays at 8780 lines.
+
 ## Acceptance criteria
 
 - [ ] Every QEMU group on both architectures passes (the landing gate).
