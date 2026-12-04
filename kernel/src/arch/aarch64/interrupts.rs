@@ -65,15 +65,15 @@ pub fn advance(ticks: u64) -> bool {
     }
     before / slice != (before + ticks) / slice
 }
-// Uptime from the counter, not the ticks, so that a deadline can end between two (100004-KRN-0328).
+// Uptime from the counter since this boot, not the ticks, so that a deadline can end between two (100004-KRN-0328).
 pub fn milliseconds() -> u64 { super::clock::now_ns() / 1_000_000 }
 
 /// The scheduler's nearest sleep's or deadline's end, in nanoseconds of uptime: the boot CPU, which ends them, has its
 /// timer fire then when that is before its next tick (100004-KRN-0328); another CPU wakes it to arm it.
 pub fn due_at(ns: u64) {
-    if ns == u64::MAX { return; }
-    let at = (ns as u128 * super::clock::tsc_hz() as u128).div_ceil(1_000_000_000) as u64;
-    if at >= NEXT_TICK.load(Ordering::Relaxed) { return; }
+    // In u128: no deadline (u64::MAX) and any past the tick end here, none wraps.
+    let at = super::clock::base() as u128 + (ns as u128 * super::clock::tsc_hz() as u128).div_ceil(1_000_000_000);
+    let at = match u64::try_from(at) { Ok(at) if at < NEXT_TICK.load(Ordering::Relaxed) => at, _ => return };
     let before = SOONER.fetch_min(at, Ordering::Relaxed);
     if crate::cpu::id() == 0 { unsafe { asm!("msr cntv_cval_el0, {}", in(reg) at.min(before)); } } else if at < before { unsafe { super::cpu::wake(0); } }
 }
