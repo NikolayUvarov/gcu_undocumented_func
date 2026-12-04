@@ -419,6 +419,7 @@ impl Scheduler {
     // also finds a task whose budget period ended and bounds a missed mark to one tick. A pass over the tasks after
     // every event held the lock most of the time with 16 CPUs (171-KRN-0009).
     fn wake_idle(&mut self, this: usize, every: bool) {
+        interrupts::due_at(self.next_wake.min(self.next_expiry.saturating_mul(1_000_000))); // 100004-KRN-0328
         let count = cpu::COUNT.load(Ordering::Acquire);
         let mut ready = core::mem::replace(&mut self.readied, Cpus::NONE);
         if every {
@@ -470,7 +471,8 @@ impl Scheduler {
         self.tasks[slot].as_mut().unwrap().cpu = to;
         true
     }
-    // Sleeps and IPC deadlines end on the boot CPU's tick, every millisecond, the source of every other (000-KRN-0083);
+    // Sleeps and IPC deadlines end on the boot CPU's tick, every millisecond, the source of every other (000-KRN-0083), or
+    // on aarch64's 10 ms tick its timer fired sooner for the nearest (100004-KRN-0328);
     // the tasks are looked at only once the earliest is due. Idle CPUs whose tasks that makes ready get a wake IPI (issue
     // 171); `every`, at a time slice's end, also finds the tasks whose budget period ended.
     fn timers(&mut self, cpu: usize, every: bool) {

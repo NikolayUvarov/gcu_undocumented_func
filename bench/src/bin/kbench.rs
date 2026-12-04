@@ -211,6 +211,13 @@ fn timer(run: &mut Run) {
         let early = if stats.min < asked { format!("; {} of {} shorter than asked", samples.iter().filter(|&&s| s < asked).count(), n) } else { String::new() };
         run.note(format!("sleep {} ms: median {}, shortest {}, longest {}{}", ms, report::duration(stats.median), report::duration(stats.min), report::duration(stats.max), early));
     }
+    // A receive nothing answers ends at its timeout, between two ticks as well (100004-KRN-0328).
+    let Ok(endpoint) = Endpoint::create() else { return run.fail("receive, 1 ms timeout", "no endpoint") };
+    let n = run.reps(100);
+    let mut samples: Vec<u64> = (0..n).map(|_| { let t = now(); let _ = endpoint.recv_timeout(0, 1); now() - t }).collect();
+    let _ = ipc::drop_cap(endpoint.0);
+    let stats = run.row("receive, 1 ms timeout", &mut samples, 1);
+    run.note(format!("receive, 1 ms timeout: median {}, shortest {}, longest {}", report::duration(stats.median), report::duration(stats.min), report::duration(stats.max)));
 }
 
 fn processes(run: &mut Run) {

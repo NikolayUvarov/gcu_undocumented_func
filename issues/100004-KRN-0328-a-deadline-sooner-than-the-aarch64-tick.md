@@ -1,6 +1,6 @@
 # 100004-KRN-0328 — A wait or deadline sooner than the aarch64 tick ends on time, not on the next 10 ms tick
 
-**Type:** kernel (aarch64 timer) · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-03: recorded from MOB's report) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3, MC-12.9
+**Type:** kernel (aarch64 timer) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-04: made on its branch) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3, MC-12.9
 
 ## Problem
 
@@ -18,10 +18,33 @@ Not measured beyond that board (MC-12.9).
 2. **Rejected: a shorter tick.** It is the smaller change, but it costs every CPU an interrupt more often, idle or not. Measure it against the one-shot before choosing.
 3. **x86 is unchanged.** Its 1 ms tick already bounds a wait.
 
+## Progress
+
+**2026-12-04, on `claude/100004-KRN-0328-a-deadline-sooner-than-the-tick`:**
+- **The clock.** aarch64's `interrupts::milliseconds()` reads the counter, not the ticks, as x86's does once its TSC is measured. An IPC deadline is kept in those milliseconds and could not end between two ticks before.
+- **The timer.** The scheduler hands its nearest sleep's or deadline's end (`next_wake`, `next_expiry`) to `interrupts::due_at` at the end of every pass, in `wake_idle`.
+  - On aarch64, when that end comes before the next tick, the boot CPU's timer is armed for it. The boot CPU ends sleeps and deadlines (`timers`), so its timer is the one armed.
+  - Another CPU records the end and wakes the boot CPU (`SGI_WAKE`), which arms it in its own pass.
+  - The early interrupt counts no tick: `rearm` returns none, so it is `Event::Clock`, and the tick goes on a step after the last one.
+  - x86 and the browser's kernel keep their tick (`due_at` does nothing there).
+- **No cost to an idle machine.** Nothing is armed sooner unless a task waits for less than a tick. `link`'s inbox, read with a 1 ms timeout before it waits up to a second on the serial port, is such a wait once a second when idle.
+- **The test.** `kbench`'s `timer` group times a receive with a 1 ms timeout that nothing answers. `kbench_check` holds the median of it and of `sleep 1 ms` below 8 ms on both architectures, where aarch64's was held to no bound.
+- **The kernel** is 8780 lines, its budget.
+- **Built** for x86, aarch64 and the browser (wasm64) with no warning.
+- **Run** in this session's container, QEMU 8.2.2, 4 vCPUs, the `bench` suite on both architectures: passed, `diag/quick.msh`'s `kbench timer ipc` now 5 rows.
+
+  | `kbench timer` | aarch64 | x86 |
+  |---|---|---|
+  | sleep 1 ms (median, shortest, longest) | 1.24, 1.15, 2.00 ms | 1.98, 1.24, 2.08 ms |
+  | sleep 10 ms | 10.3, 10.2, 12.0 ms | 11.0, 10.4, 11.0 ms |
+  | receive, 1 ms timeout | 996 µs, 542 µs, 1.40 ms | 992 µs, 821 µs, 1.35 ms |
+
+  QEMU's timing on one host only (MC-12.9); a receive's deadline may end up to a millisecond early, as `deadline` says.
+
 ## Acceptance criteria
 
-- [ ] Every QEMU group on both architectures passes.
-- [ ] A test shows a 1 ms receive timeout on aarch64 QEMU ending within a stated bound, not at 10 ms. QEMU's own timing is the evidence there only.
+- [ ] Every QEMU group on both architectures passes (the landing gate).
+- [x] A test shows a 1 ms receive timeout on aarch64 QEMU ending within a stated bound, not at 10 ms: `kbench_check`, its median below 8 ms (996 µs above). QEMU's own timing is the evidence there only.
 - [ ] On the H5 (MOB's run): the ping and `wlan`'s busy turn timed again. Not claimed until seen.
 
 ## Related
