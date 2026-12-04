@@ -1,6 +1,6 @@
 # 213-KRN-0329 — The AMD FCH's record of the last reset, read and cleared at boot, said and passed to `init`
 
-**Type:** kernel (x86 FCH), ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-03: made on its branch, its budget raised; for the landing queue) · **Blocked by:** — · **Main task:** 213, for DRV's 213-DRV-0132 · **Constitution:** MC-6.1, MC-12.1, MC-12.3
+**Type:** kernel (x86 FCH), ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-04: in `main` since round 206; the Ryzen's run waits) · **Blocked by:** — · **Main task:** 213, for DRV's 213-DRV-0132 · **Constitution:** MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -27,7 +27,7 @@ On an AMD FCH that `fch::arm` accepts (SMBus `1022:790B`, revision 0x51 or later
 ## Acceptance criteria
 
 - [x] The host cases above pass (`tests/fch_watchdog_host.rs`, 12, two of them new).
-- [ ] Every QEMU group passes. QEMU has no AMD FCH, so the read is not exercised there (MC-12.1).
+- [x] Every QEMU group passes: round 206's gate (candidate a02b58166e1d), every group at once. QEMU has no AMD FCH, so the read is not exercised there (MC-12.1).
 - [ ] On the Ryzen (the maintainer's or DRV's run): a power-button end, and a watchdog end, named by the next boot. Not claimed until seen.
 
 ## Progress
@@ -46,6 +46,7 @@ On an AMD FCH that `fch::arm` accepts (SMBus `1022:790B`, revision 0x51 or later
 - **The kernel grows by 19 lines.** Its budget rises to 8780 in a commit of its own (d65b1cf37), after round 204 brought 100004-KRN-0327's.
 - **No warning.** 0539ebbec removes the dead code every kernel warned of (x86: `frames.rs`'s boot-services take, used on aarch64 alone; aarch64: `RAM_END` and `PORTS`). The x86, aarch64 and wasm kernels, and the x86 and aarch64 test kernels, build with none.
 - **Round 205 returned it.** Two copies of the ABI's number were still 44: `tests/runtime.rs`'s and the browser stand-in's (`a64/node/src/layout.rs`, which `a64/tests/layout.rs` checks). Both are 45 now.
+- **In `main` since round 206** (a02b58166e1d), with 000-KRN-0331. Its gate ran twice more before: once its session's proxy moved under it, once the session's machine restarted.
 
 ## Related
 

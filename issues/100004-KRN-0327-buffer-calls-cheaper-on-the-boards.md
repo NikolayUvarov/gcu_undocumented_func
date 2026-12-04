@@ -43,6 +43,10 @@ MOB timed `bcm_fmac` on the Orange Pi Zero Plus2 (H5, four Cortex-A53) during a 
 - **2026-12-03, round 205: the same group outran its limit on PCU again.** This task's TLB change, the first suspect, is not its cause as measured (000-KRN-0331):
   - on one host CPU, `main` put 1.4 MB through the link in 232.7 s, the same with this task's TLB part undone in 248.5 s, and round 202's `main` in 243.5 s;
   - the gate keeps the group off PCU (000-KRN-0331).
+- **2026-12-04, on PCU itself: the step does come with this task's TLB change, but only with four vCPUs** (000-KRN-0331's "Measured on PCU"):
+  - the put of 1.4 MB took 152 to 165 s with it and 70 to 81 s with it undone; round 202's tree took 67 to 71 s; with one vCPU, 68 s either way;
+  - one `TLBI RVAAE1IS` per unmap in place of one per page was as slow, and undoing either half alone did not bring the speed back;
+  - so it is not the invalidations' cost to the guest but QEMU's threads on a host with no core to spare. The change stays; the H5's timing decides it (MC-12.9).
 
 ## Acceptance criteria
 
