@@ -18,6 +18,8 @@ pub fn advance(ticks: u64) -> bool {
     before / slice != (before + ticks) / slice
 }
 pub fn milliseconds() -> u64 { TICKS.load(Ordering::Relaxed).wrapping_mul(TICK_MS) }
+// Sleeps and deadlines end on the page's tick (100004-KRN-0328 is aarch64's).
+pub fn due_at(_ns: u64) {}
 /// Kernel code is never interrupted here: nothing to let in.
 pub unsafe fn window() {}
 pub fn without<T>(f: impl FnOnce() -> T) -> T { f() }

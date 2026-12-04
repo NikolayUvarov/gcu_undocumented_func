@@ -25,7 +25,7 @@ let steps = [
     {name: "sound", cmd: "dmesg -s audio_gw", why: "the sound device (551-DRV-0010)"},
     {name: "battery", cmd: "dmesg -s battery", why: "the battery and the power source (211-PRT-0008)"},
     {name: "check", cmd: "check kernel clock files sound", why: "self-tests: sleeps not shorter than asked (000-KRN-0065), the volumes, sound (551-DRV-0010); its full log: log:checkNNNN.txt"},
-    {name: "kbench", cmd: "kbench timer ipc", why: "sleeps (000-KRN-0083, 000-KRN-0065), IPC round trips between CPUs (000-KRN-0084); its full log: log:kbenchNNNN.txt"},
+    {name: "kbench", cmd: "kbench timer ipc", why: "sleeps and a receive's timeout (000-KRN-0083, 000-KRN-0065, 100004-KRN-0328), IPC round trips between CPUs (000-KRN-0084); its full log: log:kbenchNNNN.txt"},
     {name: "bench", cmd: "bench files", why: "writes and reads on ram:, data/ and log: (000-KRN-0078); its full log: log:benchNNNN.txt"},
     {name: "cpus-after", cmd: "cpus", why: "the processors' time after the measurements"},
     {name: "faults-after", cmd: "faults", why: "faults during the run"},

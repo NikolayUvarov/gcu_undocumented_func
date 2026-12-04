@@ -174,6 +174,8 @@ pub unsafe fn load() {
 }
 
 pub fn milliseconds_per_tick() -> u64 { TICK_MS }
+// The 1 ms tick bounds every sleep and deadline already (100004-KRN-0328).
+pub fn due_at(_ns: u64) {}
 
 // Uptime: the monotonic clock once it is calibrated (a tick the CPU took late is not lost), else the ticks.
 pub fn milliseconds() -> u64 {

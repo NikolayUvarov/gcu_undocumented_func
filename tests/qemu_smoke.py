@@ -2179,7 +2179,7 @@ KBENCH_ROWS = {"syscall": ["uptime (empty call)", "monotonic clock read", "task 
                "caps": ["mint and drop", "badged mint and drop", "mint and revoke", "endpoint create+drop",
                         "revoke 10 nodes", "revoke 100 nodes", "revoke 1000 nodes", "revoke 10000 nodes"],
                "memory": ["a page: take and free", "1 MiB take+touch+free"],
-               "timer": ["sleep 1 ms", "sleep 10 ms"],
+               "timer": ["sleep 1 ms", "sleep 10 ms", "receive, 1 ms timeout"],
                "process": ["start (the loader)", "start to running", "exit to gone"]}
 DURATION = re.compile(r"([\d.]+) (ns|µs|ms|s)")
 
@@ -2223,8 +2223,9 @@ def kbench_check(vm):
     # A sleep is never shorter than asked and at most a tick longer, give or take QEMU's timing (000-KRN-0065).
     assert "shorter than asked" not in output, output[-3000:]
     assert rows["sleep 1 ms"][1] >= 1e6 and rows["sleep 10 ms"][1] >= 10e6 and rows["sleep 10 ms"][0] <= 40e6, rows
-    # The 1 ms tick on x86 (000-KRN-0083): a sleep of 1 ms no longer waits for a 10 ms tick.
-    assert vm.arch != "x86_64" or rows["sleep 1 ms"][0] < 8e6, rows
+    # A sleep or receive timeout of 1 ms waits for no 10 ms tick: x86's tick is 1 ms (000-KRN-0083), aarch64's timer fires
+    # for the nearest end before its tick (100004-KRN-0328). QEMU's timing only (MC-12.9).
+    assert rows["sleep 1 ms"][0] < 8e6 and rows["receive, 1 ms timeout"][0] < 8e6, rows
     assert rows["start to running"][0] >= rows["start (the loader)"][0], rows
     width = max(len(line) for line in output.splitlines() if line.startswith(("┌", "└")))
     assert width <= 79, width
@@ -2356,7 +2357,7 @@ def diag_check(vm):
     assert len(re.findall(r"^\d\d ok \d+ ms ", summary, re.M)) == steps and "BUILD:" in summary and "RUNNING NOW" not in summary, summary[-3000:]
     kbench = re.search(r"^\d\d ok \d+ ms  (\d\d-kbench\.txt)", summary, re.M)  # its number moves as steps are added
     assert kbench, summary[-3000:]
-    require(vm.command(f"cat {where}/{kbench[1]}"), "kbench: 4 measurements, 0 failed")
+    require(vm.command(f"cat {where}/{kbench[1]}"), "kbench: 5 measurements, 0 failed")  # timer 3 (100004-KRN-0328), ipc 2
     require(vm.command("msh --check diag/full.msh"), "OK, REQUIRES: files sysinfo log lifecycle network camera")
     print(f"PASS: diag/quick.msh: {steps} steps in {done[3]} s, each in its file under {where} with summary.txt; diag/full.msh accepted", flush=True)
 
