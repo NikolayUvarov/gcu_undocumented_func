@@ -1,6 +1,6 @@
 # 100004-DRV-0124 — `sunxi_ir`: the IR receiver on the Orange Pi Zero Plus 2's expansion board (the H5's CIR receiver)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-11-30; phase 1 on `claude/100004-DRV-0124-h5-ir`) · **Blocked by:** for the board, `KRN`'s part below (to be sent on `internal-dev-messages`) and the card's tree enabling the node (`MOB`'s U-Boot build, or `KRN`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-3.1, MC-3.7, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-03: phase 1 in `main` with 100004-KRN-0317 since round 200; phase 2, the volume keys, on `claude/100004-DRV-0124-ir-volume-keys`) · **Blocked by:** the board run (the expansion board and a remote on the Zero Plus 2, a card with the CIR's node enabled, 100004-MOB-0020) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-3.1, MC-3.7, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -46,7 +46,7 @@
 
 **Phase 1** (this branch): the driver, a host test against a model, and what `KRN` must give.
 
-**Phase 2:** the board run, below, once `KRN`'s part and the tree are in.
+**Phase 2:** the volume keys, once `KRN` gave them codes (100004-KRN-0322, ABI 44); then the board run, below, once `KRN`'s part and the tree are in.
 
 ### Phase 1: the driver
 
@@ -79,7 +79,7 @@
   - polled every 10 ms: the FIFO holds some 40 ms of the densest frame;
   - a key goes on as a press and a release of its PS/2 set 1 scan code through a decoder of its own and `mind::keyboard::deliver`, so a program sees the word a keyboard's key gives;
   - **no key is logged** (a remote's digits may be a code). A code with no key is logged once, as the line that maps it: `NO KEY FOR nec 0x0018: A LINE "nec 0x0018 <key>" IN data/input/ir.conf GIVES IT ONE`. The first 16 frames of no protocol are logged with their first 12 levels, then each 64th; overruns at each power of two;
-  - **volume and mute have no key in the input path** (no `KEY_*` for them): said once a code, not sent (a proposal to `KRN` below);
+  - **volume and mute** go as presses of `KEY_VOLUME_UP`, `KEY_VOLUME_DOWN` and `KEY_MUTE` (ABI 44, 100004-KRN-0322), as the shared decoder has no scan code for them (phase 2, below);
   - without the input privilege it still logs codes, which is enough to learn a remote.
 
 **Tests.** `tests/sunxi_ir_host.rs`, run by `scripts/host_tests.sh` as every `tests/*_host.rs` is, has 26 tests.
@@ -176,7 +176,7 @@
 7. **Its arguments:** `allwinner,sun6i-a31-ir clock=0x81000002`, the clock being step 4's read-back. Without `clock=` it assumes 8 MHz and says so.
 8. **A boot image `sunxi_ir`** (`sunxi_ir.elf`, a new handoff), or however `KRN` starts it. It is configurable as the other drivers are: `CONFIGURABLE` in `init/src/services.rs` is `KRN`'s, and this branch leaves it alone.
 
-**A proposal for the input path** (`common/abi.rs`, `KRN`'s): key codes for volume up, volume down and mute, for example `KEY_VOLUME_UP` 34, `KEY_VOLUME_DOWN` 35, `KEY_MUTE` 36 after `KEY_PRINT_SCREEN` 33. With them:
+**A proposal for the input path** (`common/abi.rs`, `KRN`'s), made as [100004-KRN-0322](../issues-done/100004-KRN-0322-volume-key-codes.done) (ABI 44, round 200) and used by this driver since phase 2: key codes for volume up, volume down and mute, for example `KEY_VOLUME_UP` 34, `KEY_VOLUME_DOWN` 35, `KEY_MUTE` 36 after `KEY_PRINT_SCREEN` 33. With them:
 - this driver sends the RC-5 and MCE codes that name them, and the owner's `volumeup` lines;
 - `usb_hid` could send a keyboard's consumer-page keys;
 - a program holding `audio.wit`'s `set-volume` (the shell, or `wm` through `INPUT_LISTEN`, `APP`'s) acts on them.
@@ -186,12 +186,14 @@ Until then they are logged and not sent.
 
 - [x] Phase 1: the crate builds for x86-64 and aarch64; `tests/sunxi_ir_host.rs` passes (26 tests), and the faults put in by hand are caught but the one named above (this container, 2026-11-30).
 - [x] QEMU: no path, said above.
-- [ ] The card's tree enables the CIR, `KRN`'s part (above) is in, and `init` starts the driver on the Zero Plus 2 with its node.
+- [x] Phase 2: volume up, volume down and mute sent as ABI 44's key codes; a code with no key logged with its address and command; `tests/sunxi_ir_host.rs` passes (29 tests) and the faults put in by hand are caught (Progress, phase 2).
+- [ ] The card's tree enables the CIR, `KRN`'s part (above) is in, and `init` starts the driver on the Zero Plus 2 with its node. (`KRN`'s part and the tree's build are in `main`; seen on the board: not yet.)
 - [ ] **On the Zero Plus 2,** with the expansion board on the 13-pin header and a remote:
   - the kernel's `NODE_UPDATE` lines for the R_PRCM and R_PIO;
   - the driver's start line;
   - a press of each of the remote's keys gives a `NO KEY FOR` line;
-  - with those lines in `data/input/ir.conf`, its arrows, OK, Back and digits reach the shell.
+  - with those lines in `data/input/ir.conf`, its arrows, OK, Back and digits reach the shell;
+  - its volume and mute keys, taught there, give the driver's `VOLUME UP SENT AS KEY CODE 34` line and its kin.
 
   Recorded with the board, the expansion board, the remote and the build (MC-12.1). Not claimed until seen.
 - [ ] `docs/profile/aarch64-orangepi-zero-plus2` says what was seen.
@@ -215,6 +217,43 @@ Nothing of `init`, `kernel/`, `common/` or `idl/` changed. Nothing ran on a boar
   - aarch64: programs, shell and four CPUs: passed.
   - x86: keys, shell, tools: failed once in the tablet suite, which read `[WM] WINDOW 2 PID 35` before the line was whole (the whole line is in its QEMU log; other tracks' QEMU runs shared the machine). Run again alone it stopped at the cameras suite for want of `tests/video_stub`, which the group "build (x86 test programs)" makes. With that group: passed, 51 suites, the tablet's among them.
 
+### 2026-12-03, phase 2: the volume keys
+
+On `claude/100004-DRV-0124-ir-volume-keys`, from `main` 9324d1878 (round 200, ABI 44). Nothing of `init`, `kernel/`, `common/`, `libmind` or `idl/` changed. Nothing ran on a board.
+
+**What changed in `sunxi_ir`:**
+- **The volume keys go on.** `volumeup`, `volumedown` and `mute`, from the owner's lines in `data/input/ir.conf` or from the RC-5 TV and MCE remotes' own codes, are sent as presses of `KEY_VOLUME_UP` (34), `KEY_VOLUME_DOWN` (35) and `KEY_MUTE` (36), 100004-KRN-0322's codes:
+  - the event word carries the key code, the decoder's modifiers, no character and no legacy byte, as no scan code made it (`keymap::press`);
+  - the shared PS/2 decoder has no scan code for them, so they do not pass through it;
+  - a held volume key repeats as any key: after 500 ms, then at each frame or NEC repeat code.
+- **What goes on is decided in `keymap.rs`** (`Keymap::out`: a scan code for the decoder, a key code, or a code with no key), so the host test drives the same path `main.rs` takes.
+- **A code with no key** is logged once with its address and command, so the maintainer can teach it: `NO KEY FOR nec 0x0418 (ADDRESS 0x04, COMMAND 0x18): A LINE "nec 0x0418 <key>" IN data/input/ir.conf GIVES IT ONE`. NEC32's address and command are 16 bits each; the other protocols' command is the scancode's low byte.
+- **The first of each volume key sent is logged once,** for the board's check: `VOLUME UP SENT AS KEY CODE 34 (THE FIRST; THE NEXT NOT LOGGED)`, and the same for 35 VOLUME DOWN and 36 MUTE. Other keys are still not logged.
+- **No default table:** this issue names no remote, so a NEC remote's codes are taught in `data/input/ir.conf`. The built-in RC-5 and MCE codes are the protocols' own, as before.
+
+**Tests:** `tests/sunxi_ir_host.rs`, 29 tests (26 before):
+- `a_remote_s_volume_keys_taught_in_ir_conf_go_on_as_their_own_key_codes`: a NEC remote of address 0x04 taught by three lines; volume up held some 800 ms through the receiver's model (the frame, then seven repeat codes), then volume down, mute, Up and an unknown code: a press, two repeats once held 500 ms, the other two key codes, Up's scan code, and the unknown code; without the file, none of them is a key.
+- `the_protocols_own_volume_codes_go_on_as_key_codes`: RC-5's 16, 17 and 13 and the MCE codes; RC-5 volume up held (same toggle), then pressed again (the toggle flipped), through the receiver.
+- `a_code_s_address_and_command_for_the_log`: each protocol's split, and decoded frames split back into what the remote sent.
+- `keys_reach_the_input_path_as_a_keyboard_s`: the volume keys' event words (key code, pressed, no byte, no character, the modifiers), and `libmind`'s `Key::from_event` takes them as presses.
+
+**Faults put in by hand,** one at a time, the test built and run after each (a script kept off the branch): 14 of 14 caught. Among them: a volume key with no code, up and down swapped, Enter given a code of its own, the word not pressed, a legacy byte, the modifiers dropped, held keys not held, an unknown code dropped, NEC's repeat code ignored, the `volumeup` name lost, RC-5's 16 made volume down, the MCE mute made Esc, NEC32 split as the others, and extended NEC's address cut to a byte.
+
+**Built and tested here** (LEG9, WSL, 2026-12-03, on 603a77126: `main` 9324d1878 and this change; `MIND_SSHD` an unpacked OpenSSH server):
+- `sunxi_ir` builds for aarch64 and x86-64 with no warnings.
+- `scripts/ci_local.sh`, all passed:
+
+  | Group | Time |
+  |---|---|
+  | build (x86) | 212 s |
+  | host tests (all of `scripts/host_tests.sh`: `sunxi_ir_host`'s 29 and `keys_host` among them) | 1377 s |
+  | build (aarch64) | 251 s |
+  | aarch64: programs, shell and four CPUs (its `normal` suite reads `[INIT] sunxi_ir NOT STARTED: NO DEVICE` in QEMU) | 648 s |
+
+- QEMU has no Allwinner CIR, so no suite runs the driver. No new IDL type: `idl_fuzz_host`'s list is unchanged.
+
+**Who acts on the keys:** no program yet. A holder of `audio.wit`'s `set-volume` (the shell, or `wm` through `INPUT_LISTEN`) is `APP`'s, as 100004-KRN-0322 says. `keys` shows them as `code=Unknown`, as `mind::input::Code` names no volume key (`KRN`'s `libmind`).
+
 ### The board run, planned (phase 2)
 
 **Before the run:**
@@ -227,6 +266,7 @@ Nothing of `init`, `kernel/`, `common/` or `idl/` changed. Nothing ran on a boar
 2. `[SUNXI_IR] allwinner,sun6i-a31-ir: RECEIVING; IR CLOCK 8000000 HZ (FROM ITS ARGUMENT), A SAMPLE EACH 8000 NS, A PACKET ENDS AFTER 20480 US; POLLED EVERY 10 MS; NEC, RC-5 AND RC-6`.
 3. The maintainer presses each key of his remote: one `NO KEY FOR <protocol> <scancode>` line a key.
 4. Those lines, with key names, written to `data/input/ir.conf` from the shell: `data/input/ir.conf READ: n KEYS`. The arrows, OK, Back and digits then reach the shell.
+5. The remote's volume and mute keys, taught as `volumeup`, `volumedown` and `mute`: one line each, the first time, `[SUNXI_IR] VOLUME UP SENT AS KEY CODE 34 (THE FIRST; THE NEXT NOT LOGGED)` (35 VOLUME DOWN, 36 MUTE). No program acts on them yet: that is `APP`'s (the shell or `wm`, as 100004-KRN-0322 says), and `keys` shows them as `code=Unknown`, as `mind::input`'s `Code` has no name for them (`KRN`'s).
 
 **What each failure points to:**
 

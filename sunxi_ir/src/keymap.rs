@@ -1,9 +1,11 @@
 //! Which key a remote's code is: the codes a protocol's own command set fixes (RC-5's TV commands, the MCE remotes'
 //! RC-6 codes), then the owner's lines in data/input/ir.conf, which come first; no table of a particular remote. A held
-//! key repeats as a keyboard's does. Keys go on as PS/2 set 1 scan codes for the shared decoder (mind::keys). No `mind`
-//! here: tests/sunxi_ir_host.rs.
+//! key repeats as a keyboard's does. Keys go on as PS/2 set 1 scan codes for the shared decoder (mind::keys); volume up,
+//! volume down and mute, which it has no scan code for, as event words of ABI 44's key codes (100004-KRN-0322). No
+//! `mind` here: tests/sunxi_ir_host.rs.
 #![allow(dead_code)]
-use crate::decode::{Code, Protocol};
+use crate::abi::{input_event, KEY_MUTE, KEY_VOLUME_DOWN, KEY_VOLUME_UP};
+use crate::decode::{Code, Decoded, Protocol};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key { Up, Down, Left, Right, Enter, Esc, Backspace, Tab, Home, End, PageUp, PageDown, Insert, Delete, Space, Digit(u8), F(u8), VolumeUp, VolumeDown, Mute }
@@ -24,7 +26,7 @@ impl Key {
         (1..=12).contains(&n).then_some(Key::F(n))
     }
 
-    /// Its PS/2 set 1 make code, with the E0 prefix or not; None for a key the input path has no code for yet (volume, mute).
+    /// Its PS/2 set 1 make code, with the E0 prefix or not; None for a key the shared decoder has none for (`code`).
     pub fn scancode(self) -> Option<(bool, u8)> {
         Some(match self {
             Key::Esc => (false, 0x01), Key::Digit(0) => (false, 0x0B), Key::Digit(d @ 1..=9) => (false, 0x01 + d),
@@ -36,7 +38,15 @@ impl Key {
             Key::Digit(_) | Key::F(_) | Key::VolumeUp | Key::VolumeDown | Key::Mute => return None,
         })
     }
+
+    /// Its key code in the event word, for the keys the shared decoder has no scan code for: volume and mute.
+    pub fn code(self) -> Option<u16> {
+        match self { Key::VolumeUp => Some(KEY_VOLUME_UP), Key::VolumeDown => Some(KEY_VOLUME_DOWN), Key::Mute => Some(KEY_MUTE), _ => None }
+    }
 }
+
+/// The event word of a press of key code `code` with modifiers `mods`: no legacy byte, as no scan code made it.
+pub fn press(code: u16, mods: u8) -> usize { input_event(0, code, mods, true, 0) }
 
 // RC-5's commands for system 0 (TV 1), from Philips' command tables: digits 0-9, mute 13, volume 16 and 17, the cursor
 // 80, 81, 85, 86 and its acknowledge 87. Scancode: address << 8 | the 7-bit command.
@@ -98,6 +108,28 @@ impl Keymap {
         let file = self.entries[..self.count].iter().rev().find(|e| e.0 == code.protocol && e.1 == code.scancode).map(|e| e.2);
         file.or_else(|| built_in(code.protocol, code.scancode))
     }
+
+    /// What a decoded frame at `now` sends: None for a held key not due to repeat, or a repeat code with nothing held.
+    pub fn out(&self, presses: &mut Presses, decoded: Decoded, now: u64) -> Option<Out> {
+        let (code, act) = match decoded {
+            Decoded::Code(code) => (code, presses.code(code, now)),
+            Decoded::Repeat => presses.repeat(now)?,
+        };
+        if act == Act::Held { return None; }
+        let Some(key) = self.key(code) else { return Some(Out::Unmapped(code)) };
+        key.code().map(Out::Code).or_else(|| key.scancode().map(|(extended, make)| Out::Scan { extended, make }))
+    }
+}
+
+/// What a frame comes to for the input path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Out {
+    /// A key's PS/2 set 1 make code, after E0 or not, for the shared decoder.
+    Scan { extended: bool, make: u8 },
+    /// A key code the shared decoder has no scan code for (volume, mute), sent as a press of its own.
+    Code(u16),
+    /// A code no key is mapped to.
+    Unmapped(Code),
 }
 
 /// The key a protocol's own command set gives a scancode.
