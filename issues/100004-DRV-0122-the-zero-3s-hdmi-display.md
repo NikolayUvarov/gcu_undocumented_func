@@ -1,6 +1,6 @@
 # 100004-DRV-0122 — `sunxi_display`: a picture on the Orange Pi Zero 3's HDMI (the Allwinner H616's display engine 3.3, TCON TV and DesignWare HDMI)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-11-30; phase 1 in `main`; phase 2 on `claude/100004-DRV-0122-zero3-hdmi-lit`) · **Blocked by:** for the compositor's picture, `KRN`: `init` lends the driver a region of its own and no `screen=` on the board (Progress, 2026-12-02; the request on `internal-dev-messages`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-6.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-07: phase 2 and KRN-0325 in `main`; the first screen and compositor captured on the board) · **Blocked by:** the maintainer's visual check and HDMI unplug/replug · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-6.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -225,13 +225,24 @@ The arguments: `allwinner,sun50i-h616-dw-hdmi clock=148500`, with `screen=1920x1
   - [x] the EDID read and logged;
   - [x] 1920 × 1080 lit (`LIT:` with the lock time);
   - [x] the colour bars: seen by the maintainer on 2026-12-03 (Progress); their order was not reported;
-  - [ ] the compositor's picture (waits for `KRN`'s `init` fix);
+  - [ ] the compositor's picture on the physical monitor (2026-12-07: the shared first screen and a console screenshot confirmed; the maintainer's visual check pending);
   - [ ] an unplug and a plug followed.
 
   Not claimed until seen.
 - [x] **`docs/profile`:** the board's profile names the display path, its clocks and the DE as a bus master without an IOMMU, with `KRN`'s part (its Screen and MC-1.5 rows, 100004-KRN-0320); the Screen row's evidence is the board's run of 2026-12-02 (this branch).
 
 ## Progress
+
+### 2026-12-07: the compositor on the first screen, from current main
+
+Release **202612071701**, exact `main` **1ce4c4de371dd6d913c45f358f4cb0fae4f0310b**, built on LEG9 from `codex/MOB-board-main-20261207`, replaced the earlier colour-bars bench through Effector. Slot A was confirmed, with B retained as fallback. No card or firmware was rewritten. This run is described in [the board evidence](../docs/profile/aarch64-orangepi-zero3/evidence.md#2026-12-07-the-first-screen-from-main).
+
+- `sunxi_display` takes the first screen at **0x40050000**, 8100 KiB, and reads the same Lenovo P24h-10 EDID.
+- At 3.611 s it logs **1920x1080, 60 Hz, 148.5 MHz, DVI**, pitch 7680, PHY lock **203 us**, and `THE REGION IS THE FIRST SCREEN: THE COMPOSITOR DRAWS INTO IT`.
+- The compositor reports non-black pixels; Effector's screenshot shows the shell console. This confirms the software drawing path, not a person's observation of the monitor.
+- `init` confirms the trial at 20.956 s, **16 s after ready**; the updater confirms slot A on disk at 21.151 s.
+- The maintainer was asked to check the physical image. HDMI unplug/replug has not been exercised in this run. The issue remains open.
+
 
 **2026-11-30, phase 1** on `claude/100004-DRV-0122-zero3-hdmi`.
 
