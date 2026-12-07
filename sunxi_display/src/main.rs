@@ -418,11 +418,11 @@ fn say(note: frames::Note) {
     match note {
         frames::Note::Offered { count, width, height, pitch, answer } =>
             mind::println!("{} {} BUFFERS OF THE REGION OFFERED TO THE COMPOSITOR (DISPLAY.WIT 1.6), {}X{} PITCH {}: {}", TAG, count, width, height, pitch, Answer(answer)),
-        frames::Note::First(d) => mind::println!("{} FIRST FLIP: BUFFER {} SCANNED AFTER {} FRAME STARTS, IN {} US", TAG, d.buffer, d.frames, d.waited_us),
+        frames::Note::First(d) => mind::println!("{} FIRST FLIP: BUFFER {} SCANNED AFTER {} FRAME STARTS, IN {} US; ASKED AT LINE {}, LOAD SEEN AT LINE {}", TAG, d.buffer, d.frames, d.waited_us, d.asked_line, d.seen_line),
         frames::Note::Missed { buffer, fault, total, kept } => if total <= 8 || total.is_power_of_two() {
             mind::println!("{} FLIP TO BUFFER {} MISSED ({} SO FAR): {}; BUFFER {} KEPT ON THE SCREEN", TAG, buffer, total, Failed(fault), kept)
         },
-        frames::Note::Minute(t) => mind::println!("{} FLIPS IN {} S: {} TAKEN, {} MISSED; LONGEST WAIT {} US, AT MOST {} FRAME STARTS", TAG,
-                                                   t.span_us / 1_000_000, t.taken, t.missed, t.longest_us, t.most_frames),
+        frames::Note::Minute(t) => mind::println!("{} FLIPS IN {} S: {} TAKEN, {} MISSED; LONGEST WAIT {} US, AT MOST {} FRAME STARTS; LOADS SEEN AT LINES {}..{}", TAG,
+                                                   t.span_us / 1_000_000, t.taken, t.missed, t.longest_us, t.most_frames, t.min_seen_line, t.max_seen_line),
     }
 }

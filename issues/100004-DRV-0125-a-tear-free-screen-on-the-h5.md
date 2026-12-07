@@ -1,6 +1,6 @@
 # 100004-DRV-0125 — A tear-free screen on the Orange Pi Zero Plus2 (Allwinner H5): a page flip at vertical blank on U-Boot's mode
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-07: phase 2 exercised on the H5, release 202612071704; the physical tearing check pending) · **Blocked by:** the maintainer's observation of the six test flips and moving windows/background · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-07: phase 2 exercised on the H5, release 202612071704; the maintainer reports that physical tearing remains) · **Blocked by:** diagnosis and correction of visible tearing; the six test flips · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
 
 ## Problem
 
@@ -235,7 +235,7 @@ Release **202612071704**, source **541283cda21d62c8916b71ef6b3f87907e1982af**: `
 
 [Board evidence](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#2026-12-07-slot-update-display-and-ir) records the configuration and artifacts. U-Boot's 2560x1440, pitch 10240 is kept; the driver measures **59.587 Hz** and accepts both back buffers. The first flip loads buffer 1 after one frame start in **15786 us**. Ten consecutive 60-second intervals record **34304 flips taken, zero missed**, longest wait **58597 us**, at most one observed frame start. A long scheduled wait is not a claim that no monitor frame was missed. The console screenshot and then `wm` started from the shell were captured.
 
-The `display-test` word was not added to the card: the six colour flips remain untested. The maintainer was asked to check tearing in moving windows and a dynamic background; no answer is recorded yet. A screenshot and flip counters do not establish that visual criterion.
+The `display-test` word was not added to the card: the six colour flips remain untested. The maintainer reports that tearing remains with moving windows. This fails the visual acceptance criterion despite the flip counters. The combined DRV-0125/0124 landing request of 17:32 UTC was withdrawn by `LANDING/2026-12-07T1845Z-DRV-withdraw-h5-flip-ir-physical-tearing-remains.md`. The cause is not established. The driver now preserves the TCON line observed after the flip request and at completion; the first flip and the minimum/maximum completion observation each minute are logged. These are polling observations, not exact hardware latch positions. No switch timing or buffer ownership rule is changed by this diagnostic addition.
 
 On the source tree above, the focused host suites passed on LEG9: `sunxi_display_flip_host` **22**, `sunxi_display_host` **14**, `sunxi_ir_host` **29**, `compositor_flip_host` **4**. The aarch64 build with fixtures passed. QEMU programs/shell/four-CPU results are recorded with the landing request; QEMU has no DE2 and cannot establish this board's scan-out behavior.
 
