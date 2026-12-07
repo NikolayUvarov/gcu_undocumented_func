@@ -1,6 +1,6 @@
 # 100004-MOB-0022 — The H5's Wi-Fi fast enough for a release through Effector
 
-**Type:** driver (`bcm_fmac`'s data path) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-03: the cause measured on the board and fixed in `bcm_fmac`, the firmware's glomming; a 31 MB release through Effector confirmed on the H5; the frame ring drafted for NET, weak on a weak link) · **Blocked by:** — (the ring: NET's answer on `wlanfm.wit` 1.1, and MOB's fix of its weakness) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-11.5, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver (`bcm_fmac`'s data path) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-07: main changes and DRV's display/IR branches updated through Wi-Fi; four deliveries and syscall/timer timings recorded; ring weak-link diagnosis pending) · **Blocked by:** the ring's weak-link behavior (NET agreed to the 1.1 shape on 2026-12-03) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-11.5, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -28,6 +28,12 @@ An SDIO card at mmc1's 50 MHz module clock (12.5 MHz card clock, four lines) mov
 - [x] Throughput before and after, measured on the board (below).
 - [x] A release through Effector confirmed by `init` on the H5 (202612031120, below).
 - [ ] The frame ring through the station: NET's answer on the draft, and the ring as good as calls on a weak link.
+
+## Progress, 2026-12-07
+
+Release 202612071704 (541283cda: main 1ce4c4de3 with DRV-0125/0124) confirmed in slot A over Wi-Fi, B retained. Four 1 MiB deliveries completed at **91.5, 112.4, 115.0 and 109.6 KiB/s**, each SHA-256 matched. Idle gateway ping: **30/30**, mean 25.963 ms; five pings during a confirmed active delivery: **5/5**, mean 60.647 ms, maximum 146.045 ms. The latter is a small sample, not evidence of long-term stability.
+
+[Timings and reproducible diagnostic source](../docs/boards/2026-12-07-h5-timings.md) record full `kbench` results, five exact 1000-alive rounds, one-page map/free timing and radio counters. The one-page measurements exclude IPC and do not establish the entire driver call's cost. Exact empty-without-map counts and ten-second busy-turn measurements still need instrumentation. The ring draft was not installed in this run; weak-signal loss remains open. NET's answer agrees to the 1.1 shape and assigns the interface/station implementation to NET once MOB's weak-link fix is shown.
 
 ## Measured on the board (2026-12-03)
 

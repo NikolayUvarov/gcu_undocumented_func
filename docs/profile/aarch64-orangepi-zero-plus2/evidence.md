@@ -1,4 +1,4 @@
-# Evidence — `aarch64/OrangePi-ZeroPlus2-0` (a skeleton: no run on the board yet)
+# Evidence — `aarch64/OrangePi-ZeroPlus2-0`
 
 A statement of this profile becomes tested only by a run on this board, recorded here with its configuration: the board's revision, the card's SHA-256, U-Boot's and TF-A's versions from the banner, the adapter's chip, the host and its port (MC-12.1). Tests are not proofs (MC-12.2).
 
@@ -96,3 +96,22 @@ The log lines are in the issue.
 | The card's tree has HCI2 and HCI3 (`ehci2`, `ohci2`, `ehci3`, `ohci3`) `okay`, and nothing else in the firmware changed (100004-MOB-0019) | `scripts/board_uboot.sh` reads the four nodes' status in the built firmware's tree; two builds in two cache directories gave the same bytes (`d9f7287f…`, 761253 bytes), and against the firmware before them only those four statuses differ; `tests/board_image_test.py` for the entry | the firmware, built on the host; U-Boot's `usb start` on them and `usb_host` on them not seen |
 | The card's tree also has the codec (`codec`) and the IR receiver (`ir`) `okay`, the receiver's default pins PL11's group `r_ir_rx_pin`, and nothing else in the firmware changed (100004-MOB-0020) | `scripts/board_uboot.sh` reads the six nodes' status and the receiver's `pinctrl-names` and `pinctrl-0` in the built firmware's tree; two builds in two cache directories gave the same bytes (`a31bb52b…`, 761285 bytes, the firmware pinned now); against `d9f7287f…` the SPL, U-Boot proper, BL31 and the environment are the same bytes, and the tree, its phandles mapped by node path (68 of 111 renumbered by dtc for the new reference), differs only in those two statuses and two pin properties; `tests/board_image_test.py` for the entry | the firmware, built on the host; the nodes in the kernel's table and the drivers on them not seen |
 | MIND Core boots to the shell under U-Boot's UEFI at EL2 on four Cortex-A53 | the CI group `aarch64: the board from a device tree, under U-Boot` | QEMU `virt` only (MC-12.1) |
+
+## 2026-12-07: slot update, display and IR
+
+**Configuration:** the maintainer's Orange Pi Zero Plus2 H5, its existing SD card, firmware and expansion board, Lenovo P24h-10 over HDMI at U-Boot's 2560x1440, FTDI UART on LEG9 COM16 at 115200; AP6212 Wi-Fi on channel 8. The PCB revision, whole-card hash and firmware banners were not recaptured. No firmware was rewritten. Release **202612071704**, source **541283cda21d62c8916b71ef6b3f87907e1982af** (`main` 1ce4c4de3 plus DRV-0125 loop 409e9307a and DRV-0124 volume keys 54f690f8d), built on LEG9. Bundle SHA-256 `c0d645e79273d4f7306cccdbe51a3fc87586eab8bb5496884382f7d6b00dc9fb`.
+
+Effector operation `20261207170629.683280336_005814` completed with slot A confirmed, B retained. `init` confirmed at 42.093 s, 35 s after ready; the on-disk record followed at 43.259 s. The boot is `log:/boot0106.log`, initially collected by `20261207171715.515521964_005817`: 45938 bytes, SHA-256 `8ab031111bc30447386cb96fb029ff2abd95532d665382339ec936892762a9a0`.
+
+The display's lines, with log prefixes omitted:
+
+```text
+U-BOOT'S SCAN-OUT TAKEN AS IT IS: 2560X1440 FROM 0x5e000000, PITCH 10240, XRGB8888
+THE TCON SCANS 1481 LINES, 1440 SHOWN, START DELAY 30, A LINE EVERY 11332 NS (59.587 HZ, MEASURED)
+2 BUFFERS OF THE REGION OFFERED TO THE COMPOSITOR (DISPLAY.WIT 1.6), 2560X1440 PITCH 10240: TAKEN
+FIRST FLIP: BUFFER 1 SCANNED AFTER 1 FRAME STARTS, IN 15786 US
+```
+
+Ten successive 60-second reports: **3344, 3417, 3482, 3453, 3421, 3452, 3468, 3443, 3416, 3408** flips taken; **zero missed** in each. Longest reported wait across them: **58597 us**, at most one observed frame start. The intervals include console activity and four network transfers; they are not a moving-window tearing test. The shell screenshot was collected by `20261207171716.032426141_005818`; `wm`, launched from the shell, by `20261207172707.138979778_005826`. A direct `link run wm` ended with `NO SYSINFO`; the ordinary shell launch worked. Physical image inspection, moving windows/background and the six `display-test` colour flips are still pending.
+
+**IR receiver, the same release:** `init`'s R_PRCM/R_PIO writes and the CIR/R_PIO shared-page grant precede `sunxi_ir` at 5.262 s: `RECEIVING; IR CLOCK 8000000 HZ`, sample 8000 ns, packet end 20480 us, polled every 10 ms, NEC/RC-5/RC-6. The driver reports no `data/input/ir.conf` at 5.412 s. This establishes startup and configuration, not reception of a physical remote key or delivery of volume/mute events. Those remain untested.
