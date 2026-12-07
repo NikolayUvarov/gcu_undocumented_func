@@ -200,6 +200,10 @@ Until then they are logged and not sent.
 
 ## Progress
 
+### 2026-12-07: physical remote check prepared
+
+At the maintainer's request, the H5's second console now runs `keys` (PID 60 on this boot). A synthetic F7 delivered over the owner's serial cable was reported as `code=F(7) mods=-`, confirming the foreground observer. This is not an IR reception test. The maintainer was asked for the remote's identity and separate presses of 1, 2, 3, Up, Down and OK; no reply or physical reception result has been recorded. No mapping file was written. The receiver remains PID 37 on release 202612071704: the later diagnostic display updates did not activate a new slot.
+
 ### 2026-12-07: the CIR grant and receiver on the H5
 
 Release **202612071704**, source **541283cda21d62c8916b71ef6b3f87907e1982af** (`main` 1ce4c4de3 plus DRV-0125's loop and these volume keys), confirmed in slot A after a Wi-Fi update. [Board evidence](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#2026-12-07-slot-update-display-and-ir) names the setup and boot log.
