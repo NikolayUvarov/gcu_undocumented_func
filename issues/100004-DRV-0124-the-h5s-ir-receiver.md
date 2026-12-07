@@ -1,6 +1,6 @@
 # 100004-DRV-0124 — `sunxi_ir`: the IR receiver on the Orange Pi Zero Plus 2's expansion board (the H5's CIR receiver)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-03: phase 1 in `main` with 100004-KRN-0317 since round 200; phase 2, the volume keys, on `claude/100004-DRV-0124-ir-volume-keys`) · **Blocked by:** the board run (the expansion board and a remote on the Zero Plus 2, a card with the CIR's node enabled, 100004-MOB-0020) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-3.1, MC-3.7, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-07: the driver starts with the CIR grant on H5 release 202612071704; physical key tests pending) · **Blocked by:** the maintainer's remote control presses and mapping · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-3.1, MC-3.7, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -187,7 +187,7 @@ Until then they are logged and not sent.
 - [x] Phase 1: the crate builds for x86-64 and aarch64; `tests/sunxi_ir_host.rs` passes (26 tests), and the faults put in by hand are caught but the one named above (this container, 2026-11-30).
 - [x] QEMU: no path, said above.
 - [x] Phase 2: volume up, volume down and mute sent as ABI 44's key codes; a code with no key logged with its address and command; `tests/sunxi_ir_host.rs` passes (29 tests) and the faults put in by hand are caught (Progress, phase 2).
-- [ ] The card's tree enables the CIR, `KRN`'s part (above) is in, and `init` starts the driver on the Zero Plus 2 with its node. (`KRN`'s part and the tree's build are in `main`; seen on the board: not yet.)
+- [x] The card's tree enables the CIR, `KRN`'s part (above) is in, and `init` starts the driver on the Zero Plus 2 with its node (release 202612071704, 2026-12-07; Progress).
 - [ ] **On the Zero Plus 2,** with the expansion board on the 13-pin header and a remote:
   - the kernel's `NODE_UPDATE` lines for the R_PRCM and R_PIO;
   - the driver's start line;
@@ -196,9 +196,16 @@ Until then they are logged and not sent.
   - its volume and mute keys, taught there, give the driver's `VOLUME UP SENT AS KEY CODE 34` line and its kin.
 
   Recorded with the board, the expansion board, the remote and the build (MC-12.1). Not claimed until seen.
-- [ ] `docs/profile/aarch64-orangepi-zero-plus2` says what was seen.
+- [x] `docs/profile/aarch64-orangepi-zero-plus2` says what was seen.
 
 ## Progress
+
+### 2026-12-07: the CIR grant and receiver on the H5
+
+Release **202612071704**, source **541283cda21d62c8916b71ef6b3f87907e1982af** (`main` 1ce4c4de3 plus DRV-0125's loop and these volume keys), confirmed in slot A after a Wi-Fi update. [Board evidence](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#2026-12-07-slot-update-display-and-ir) names the setup and boot log.
+
+The log records `init`'s R_PRCM/R_PIO writes and the shared CIR/R_PIO page grant. At **5.262 s**, `sunxi_ir` reports `RECEIVING`, **8 MHz** IR clock, **8000 ns** samples, **20480 us** packet-end interval, polled every **10 ms**. At 5.412 s it reports no `data/input/ir.conf`, so only the built-in RC-5 TV/MCE tables apply. No physical remote press or volume/mute input event was captured; those criteria remain open. The 29 host cases passed on this source, as did the aarch64 build with fixtures.
+
 
 ### 2026-11-30, phase 1
 
