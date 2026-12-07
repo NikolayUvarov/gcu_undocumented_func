@@ -1,6 +1,6 @@
 # 100004-DRV-0124 — `sunxi_ir`: the IR receiver on the Orange Pi Zero Plus 2's expansion board (the H5's CIR receiver)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-07: the driver starts with the CIR grant on H5 release 202612071704; physical key tests pending) · **Blocked by:** the maintainer's remote control presses and mapping · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-3.1, MC-3.7, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-07: 14 physical LED-strip remote codes decoded on H5 release 202612071704; key mapping pending) · **Blocked by:** remote button-to-action mapping and delivery/volume checks · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-3.1, MC-3.7, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -191,7 +191,7 @@ Until then they are logged and not sent.
 - [ ] **On the Zero Plus 2,** with the expansion board on the 13-pin header and a remote:
   - the kernel's `NODE_UPDATE` lines for the R_PRCM and R_PIO;
   - the driver's start line;
-  - a press of each of the remote's keys gives a `NO KEY FOR` line;
+  - a press of each of the remote's keys gives a `NO KEY FOR` line (14 distinct physical codes received on 2026-12-07; a complete labelled inventory of this remote is not yet available);
   - with those lines in `data/input/ir.conf`, its arrows, OK, Back and digits reach the shell;
   - its volume and mute keys, taught there, give the driver's `VOLUME UP SENT AS KEY CODE 34` line and its kin.
 
@@ -200,15 +200,25 @@ Until then they are logged and not sent.
 
 ## Progress
 
+### 2026-12-07: fourteen codes from a physical LED-strip remote
+
+The maintainer pressed buttons and identified the device as the remote for a multicolour LED-strip controller (model and printed button labels not supplied). On the same H5/expansion board and release 202612071704, source 541283cda21d62c8916b71ef6b3f87907e1982af, `sunxi_ir` PID 37 logged fourteen distinct **NECX** codes, each with address `0x00ef`:
+
+```text
+0xef04, 0xef05, 0xef06, 0xef08, 0xef09, 0xef0a, 0xef0c, 0xef0e, 0xef10, 0xef0d, 0xef01, 0xef00, 0xef12, 0xef16
+```
+
+Each was a `NO KEY FOR necx ...` line. This confirms the receiver's physical signal path and decoding of these button presses. It does not identify their printed labels, cover every key on the remote, or establish repeat/hold behavior. No `data/input/ir.conf` was written, so these codes have not been turned into navigation or volume actions. The foreground `keys` observer remains ready; its earlier synthetic F7 is not counted as an IR event. Raw log: `h5-ir-led-remote-2034.txt` in the private board archive.
+
 ### 2026-12-07: physical remote check prepared
 
-At the maintainer's request, the H5's second console now runs `keys` (PID 60 on this boot). A synthetic F7 delivered over the owner's serial cable was reported as `code=F(7) mods=-`, confirming the foreground observer. This is not an IR reception test. The maintainer was asked for the remote's identity and separate presses of 1, 2, 3, Up, Down and OK; no reply or physical reception result has been recorded. No mapping file was written. The receiver remains PID 37 on release 202612071704: the later diagnostic display updates did not activate a new slot.
+At the maintainer's request, the H5's second console now runs `keys` (PID 60 on this boot). A synthetic F7 delivered over the owner's serial cable was reported as `code=F(7) mods=-`, confirming the foreground observer. This is not an IR reception test. The maintainer was asked for the remote's identity and separate presses of 1, 2, 3, Up, Down and OK; the later reply and physical reception result are recorded below. No mapping file was written. The receiver remains PID 37 on release 202612071704: the later diagnostic display updates did not activate a new slot.
 
 ### 2026-12-07: the CIR grant and receiver on the H5
 
 Release **202612071704**, source **541283cda21d62c8916b71ef6b3f87907e1982af** (`main` 1ce4c4de3 plus DRV-0125's loop and these volume keys), confirmed in slot A after a Wi-Fi update. [Board evidence](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#2026-12-07-slot-update-display-and-ir) names the setup and boot log.
 
-The log records `init`'s R_PRCM/R_PIO writes and the shared CIR/R_PIO page grant. At **5.262 s**, `sunxi_ir` reports `RECEIVING`, **8 MHz** IR clock, **8000 ns** samples, **20480 us** packet-end interval, polled every **10 ms**. At 5.412 s it reports no `data/input/ir.conf`, so only the built-in RC-5 TV/MCE tables apply. No physical remote press or volume/mute input event was captured; those criteria remain open. The 29 host cases passed on this source, as did the aarch64 build with fixtures.
+The log records `init`'s R_PRCM/R_PIO writes and the shared CIR/R_PIO page grant. At **5.262 s**, `sunxi_ir` reports `RECEIVING`, **8 MHz** IR clock, **8000 ns** samples, **20480 us** packet-end interval, polled every **10 ms**. At 5.412 s it reports no `data/input/ir.conf`, so only the built-in RC-5 TV/MCE tables apply. No physical remote press was captured during that startup check; the later LED-strip remote reception is recorded below. Taught-key and volume/mute delivery remain open. The 29 host cases passed on this source, as did the aarch64 build with fixtures.
 
 
 ### 2026-11-30, phase 1
