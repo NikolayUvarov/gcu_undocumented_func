@@ -1,6 +1,6 @@
 # 100004-MOB-0022 — The H5's Wi-Fi fast enough for a release through Effector
 
-**Type:** driver (`bcm_fmac`'s data path) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-07: main changes and DRV's display/IR branches updated through Wi-Fi; four deliveries and syscall/timer timings recorded; ring weak-link diagnosis pending) · **Blocked by:** the ring's weak-link behavior (NET agreed to the 1.1 shape on 2026-12-03) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-11.5, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver (`bcm_fmac`'s data path) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-07: main changes and DRV's display/IR branches updated through Wi-Fi; small deliveries passed, but three later release downloads failed; ring weak-link diagnosis pending) · **Blocked by:** stalled long transfers and the ring's weak-link behavior; [EFF interrupted-download request](requests-EFF.md#a-cut-archive-download-goes-on-from-where-it-stopped-krn-2026-11-19-for-801s-s7-and-s8) (NET agreed to the 1.1 shape on 2026-12-03) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-11.5, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -34,6 +34,14 @@ An SDIO card at mmc1's 50 MHz module clock (12.5 MHz card clock, four lines) mov
 Release 202612071704 (541283cda: main 1ce4c4de3 with DRV-0125/0124) confirmed in slot A over Wi-Fi, B retained. Four 1 MiB deliveries completed at **91.5, 112.4, 115.0 and 109.6 KiB/s**, each SHA-256 matched. Idle gateway ping: **30/30**, mean 25.963 ms; five pings during a confirmed active delivery: **5/5**, mean 60.647 ms, maximum 146.045 ms. The latter is a small sample, not evidence of long-term stability.
 
 [Timings and reproducible diagnostic source](../docs/boards/2026-12-07-h5-timings.md) record full `kbench` results, five exact 1000-alive rounds, one-page map/free timing and radio counters. The one-page measurements exclude IPC and do not establish the entire driver call's cost. Exact empty-without-map counts and ten-second busy-turn measurements still need instrumentation. The ring draft was not installed in this run; weak-signal loss remains open. NET's answer agrees to the 1.1 shape and assigns the interface/station implementation to NET once MOB's weak-link fix is shown.
+
+### Later on 2026-12-07: long transfers fail on the no-ring path
+
+Three attempts to deliver the 33011896-byte diagnostic release 202612071900 ended `upload` without activating a new slot: operations `20261207190243.654154684_005828`, `20261207190432.358672174_005829` and `20261207191437.964244706_005831`. The active software remained release 202612071704. The third attempt followed rejoin and a verified shell foreground; the first console shortcut had left wm focused, so the second attempt is not a console-versus-wm comparison.
+
+The serial log records `/api/commands/file BODY: Transport`, multi-second TCP stalls, then Wi-Fi deauthentication (reason 4), automatic rejoin and DHCP recovery. The second connection closed after 5460 KiB in 185437 ms (29 KiB/s); that is a socket total, not the verified archive offset. Nearby firmware counters show no receive drops or sequence gaps. Effector intentionally exited after 300 s without a server answer, was restarted by init, recovered the failed command and eventually acknowledged it. This is not a crash or a board reboot. A later signal sample was -62 dBm; gateway ping returned 5/5, minimum/mean/maximum 18.408/287.029/800.880 ms.
+
+The root cause of the radio-path stalls is not isolated. The prior short successful runs do not establish long-transfer stability. The existing EFF request to resume a partial download was supplemented on main (`fb7e915e3`) and EFF/NET notified on `internal-dev-messages`; a fourth identical download was not attempted. [Detailed observations](../docs/boards/2026-12-07-h5-timings.md#later-long-transfer-failures).
 
 ## Measured on the board (2026-12-03)
 
