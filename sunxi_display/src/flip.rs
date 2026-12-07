@@ -93,9 +93,9 @@ pub enum Fault {
 
 /// A flip that took effect: the buffer now scanned, the frame starts (the line counter's wraps) seen since it was asked
 /// for, and the time it took. Frames: 0 or 1 as a rule, by where in the blank the counter wraps and the mixer loads;
-/// more when the load was asked after a load point or the mixer let a frame go.
+/// more when the load was asked after a load point or the mixer let a frame go. The lines are polling observations, not latch timestamps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Flipped { pub buffer: usize, pub frames: u32, pub waited_us: u64 }
+pub struct Flipped { pub buffer: usize, pub frames: u32, pub waited_us: u64, pub asked_line: u32, pub seen_line: u32 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pending { buffer: usize, at_us: u64, line: u32 }
@@ -204,7 +204,10 @@ impl Flipper {
     /// the load point of the MISSED_FRAMES-th frame start, or in a frame's time more when the scan stops, the flip is
     /// given up.
     pub fn wait<S: Soc>(&mut self, soc: &mut S) -> Result<Flipped, Fault> {
-        let Some(Pending { buffer, at_us, line: asked }) = self.pending else { return Ok(Flipped { buffer: self.front, frames: 0, waited_us: 0 }) };
+        let Some(Pending { buffer, at_us, line: asked }) = self.pending else {
+            let at = line(soc);
+            return Ok(Flipped { buffer: self.front, frames: 0, waited_us: 0, asked_line: at, seen_line: at });
+        };
         let deadline = at_us + (MISSED_FRAMES as u64 + 1) * self.scan.frame_us();
         // Frame starts are counted from the line at which the load was asked for.
         let (mut last, mut frames) = (asked, 0);
@@ -217,7 +220,7 @@ impl Flipper {
             if loaded {
                 self.pending = None;
                 self.front = buffer;
-                return Ok(Flipped { buffer, frames, waited_us: soc.now_us() - at_us });
+                return Ok(Flipped { buffer, frames, waited_us: soc.now_us() - at_us, asked_line: asked, seen_line: at });
             }
             if frames >= MISSED_FRAMES && !self.near_load(at) { return Err(self.give_up(soc, Fault::NotTaken { frames })); }
             if soc.now_us() >= deadline { return Err(self.give_up(soc, Fault::Stopped)); }
@@ -228,7 +231,7 @@ impl Flipper {
     /// Back to the GOP's framebuffer, waited for: before the compositor draws there alone again.
     pub fn back<S: Soc>(&mut self, soc: &mut S) -> Result<Flipped, Fault> {
         if self.pending.is_some() { self.wait(soc)?; }
-        if self.front == 0 { return Ok(Flipped { buffer: 0, frames: 0, waited_us: 0 }); }
+        if self.front == 0 { return self.wait(soc); }
         self.flip(soc, 0)?;
         self.wait(soc)
     }

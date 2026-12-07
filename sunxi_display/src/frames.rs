@@ -28,7 +28,7 @@ pub trait Compositor {
 /// The flips counted since the last count: taken, missed (not taken, the buffer shown kept), the longest wait from the
 /// flip asked to its load seen, the most frame starts any flip saw, and the time the count covers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Tally { pub taken: u32, pub missed: u32, pub longest_us: u64, pub most_frames: u32, pub span_us: u64 }
+pub struct Tally { pub taken: u32, pub missed: u32, pub longest_us: u64, pub most_frames: u32, pub span_us: u64, pub min_seen_line: u32, pub max_seen_line: u32 }
 
 /// What the loop has to say, worded by main.rs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +80,9 @@ pub fn run<S: Soc, C: Compositor>(flipper: &mut Flipper, soc: &mut S, compositor
         match flipper.flip(soc, buffer as usize).and_then(|_| flipper.wait(soc)) {
             Ok(done) => {
                 shown = done.buffer as u8;
+                // These are polling observations, not the line at which the hardware actually latched the address.
+                tally.min_seen_line = if tally.taken == 0 { done.seen_line } else { tally.min_seen_line.min(done.seen_line) };
+                tally.max_seen_line = tally.max_seen_line.max(done.seen_line);
                 tally.taken += 1;
                 tally.longest_us = tally.longest_us.max(done.waited_us);
                 tally.most_frames = tally.most_frames.max(done.frames);
