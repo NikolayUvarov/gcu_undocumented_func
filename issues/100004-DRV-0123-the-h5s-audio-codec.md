@@ -1,6 +1,6 @@
 # 100004-DRV-0123 — The H5's audio codec: the Orange Pi Zero interface board's line-out and microphone through `audio_gw`
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-11-30; phase 1 done on `claude/100004-DRV-0123-h5-audio-codec`) · **Blocked by:** for the board, `KRN`'s part below (to be sent on `internal-dev-messages`), the codec's node enabled in the card's tree (MOB's `scripts/board_uboot.sh`), and [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-07: playback commands complete on the H5; physical sound check pending) · **Blocked by:** the maintainer's listening result and microphone/loopback checks · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -291,6 +291,12 @@ The barriers (`dmb oshst` before a channel starts, `dmb oshld` before captured b
 - [ ] `docs/profile/aarch64-orangepi-zero-plus2` says what was heard, and its TCB names `audio_gw` with the DMA engine.
 
 ## Progress
+
+### 2026-12-07: playback on release 202612071704
+
+The maintainer confirmed headphones or a speaker are attached to the expansion board. On source `541283cda21d62c8916b71ef6b3f87907e1982af`, the already running `audio_gw` accepted three separate `beep` runs over the serial owner link: 440 Hz for 500 ms on both channels, 440 Hz for 1000 ms on the left, and 880 Hz for 1000 ms on the right. Each reported `DEVICE=true RATE=48000`, the requested duration played, and `DONE`; each process ended with status 0. Before playback, the original unmuted 100% volume was reduced to the quantized 29% (-33 dB) setting.
+
+These are software completion observations. The maintainer's listening result has not arrived, so audible sound, correct physical channels, silence and microphone capture are not yet established. No recording was made.
 
 ### 2026-11-30, phase 1
 

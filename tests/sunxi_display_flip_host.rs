@@ -283,6 +283,8 @@ fn the_flip_is_seen_once_the_mixer_loaded_it_and_soon_after() {
             assert_eq!((model.scanned(), model.loads().len()), (REGION as u32, 1), "{}", case);
             // The counter's wraps between: none when asked before the load point of its count, else one.
             assert_eq!(done.frames, if (asked as u64) < load_line { 0 } else { 1 }, "{}", case);
+            assert_eq!(done.asked_line, asked, "{}", case);
+            assert_eq!(done.seen_line, model.line(), "{}", case);
             // Seen within a few short waits of the load.
             let late = model.now_ns - model.loaded_ns();
             assert!(late <= 3 * flip::POLL_US as u64 * 1000, "{}: seen {} us after the load", case, late / 1000);
@@ -407,7 +409,7 @@ fn buffers_take_turns_and_back_returns_to_the_gops() {
     assert_eq!((f.front, model.scanned()), (0, GOP as u32));
     // Already there: nothing written.
     let before = model.writes().len();
-    assert_eq!(f.back(&mut model), Ok(Flipped { buffer: 0, frames: 0, waited_us: 0 }));
+    assert!(matches!(f.back(&mut model), Ok(Flipped { buffer: 0, frames: 0, waited_us: 0, asked_line, seen_line }) if asked_line == seen_line));
     assert_eq!(model.writes().len(), before);
     // A flip still pending is waited for first.
     f.flip(&mut model, 1).expect("asked for");
