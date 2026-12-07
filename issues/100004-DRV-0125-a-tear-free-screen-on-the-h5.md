@@ -240,6 +240,8 @@ The `display-test` word was not added to the card: the six colour flips remain u
 On the source tree above, the focused host suites passed on LEG9: `sunxi_display_flip_host` **22**, `sunxi_display_host` **14**, `sunxi_ir_host` **29**, `compositor_flip_host` **4**. The aarch64 build with fixtures passed. QEMU programs/shell/four-CPU results are recorded with the landing request; QEMU has no DE2 and cannot establish this board's scan-out behavior.
 
 
+**Diagnostic follow-up:** code `4bb856f91` built for aarch64 with fixtures on LEG9. The focused flip/display/compositor suites passed (22 + 14 + 4 cases); the same code with documentation through `51ad7de90` passed the aarch64 programs/shell/four-CPU group on i9-128 through Effector (512 s, operation `20261207190111.797367728_005827`). The code was merged into fast-test before tests; none ran there. Release 202612071900 was prepared but all three Wi-Fi delivery attempts failed with `upload`, before activation ([MOB-0022](100004-MOB-0022-the-h5s-wi-fi-fast-enough-for-a-release.md)). Thus no new scan-line observations have been collected on hardware, and the board still runs 202612071704. The diagnostic change is not a tearing fix and has not been resubmitted for landing.
+
 **2026-11-30, phase 1** on `claude/100004-DRV-0125-h5-page-flip`, which branches from DRV-0122's `claude/100004-DRV-0122-zero3-hdmi` 7ebfb65a8 with `main` e411f0ea2 merged.
 
 **The driver** `sunxi_display`:
