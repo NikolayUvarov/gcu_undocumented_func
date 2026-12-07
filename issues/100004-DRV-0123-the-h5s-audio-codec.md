@@ -1,6 +1,6 @@
 # 100004-DRV-0123 — The H5's audio codec: the Orange Pi Zero interface board's line-out and microphone through `audio_gw`
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-07: playback commands complete on the H5; physical sound check pending) · **Blocked by:** the maintainer's listening result and microphone/loopback checks · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-07: the maintainer heard the H5 test tones; stereo order and microphone pending) · **Blocked by:** physical left/right channel order and microphone/loopback checks · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -288,7 +288,7 @@ The barriers (`dmb oshst` before a channel starts, `dmb oshld` before captured b
   - `listen 5`, the maintainer speaking: the level shown, the recording played back and heard.
 
   Recorded with the board, the interface board, what was plugged in and the build (MC-12.1). Not claimed until heard.
-- [ ] `docs/profile/aarch64-orangepi-zero-plus2` says what was heard, and its TCB names `audio_gw` with the DMA engine.
+- [x] `docs/profile/aarch64-orangepi-zero-plus2` says what was heard, and its TCB names `audio_gw` with the DMA engine.
 
 ## Progress
 
@@ -296,7 +296,13 @@ The barriers (`dmb oshst` before a channel starts, `dmb oshld` before captured b
 
 The maintainer confirmed headphones or a speaker are attached to the expansion board. On source `541283cda21d62c8916b71ef6b3f87907e1982af`, the already running `audio_gw` accepted three separate `beep` runs over the serial owner link: 440 Hz for 500 ms on both channels, 440 Hz for 1000 ms on the left, and 880 Hz for 1000 ms on the right. Each reported `DEVICE=true RATE=48000`, the requested duration played, and `DONE`; each process ended with status 0. Before playback, the original unmuted 100% volume was reduced to the quantized 29% (-33 dB) setting. The original unmuted 100% was restored after the three completed runs, without playing another tone.
 
-These are software completion observations. The maintainer's listening result has not arrived, so audible sound, correct physical channels, silence and microphone capture are not yet established. No recording was made.
+The initial runs had software completion observations only. The later repeat below establishes audible sound; physical channel order, silence and microphone capture remain untested. No recording was made.
+
+### 2026-12-07: the maintainer heard the repeated tones
+
+On the same H5 release 202612071704, the maintainer requested a repeat. Volume 50 was quantized to **52%, -22.50 dB**. The owner link ran `beep 440 1000`, then `beep left 440 1500`, then `beep right 880 1500`, with approximately one-second gaps. Each reported `DEVICE=true RATE=48000`, its duration played and `DONE`, and ended with status 0. The original unmuted 100% was then restored.
+
+The maintainer confirmed that the tones were audible, and explicitly said the sides were not checked. This establishes sound through the attached speaker/headphones on the expansion board for this build; it does not establish physical left/right routing, absence of distortion, or microphone operation. No recording was made. Raw log: `h5-audio-repeat-2035.txt` in the private board archive.
 
 ### 2026-11-30, phase 1
 

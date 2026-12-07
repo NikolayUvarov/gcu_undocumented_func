@@ -118,8 +118,12 @@ Ten successive 60-second reports: **3344, 3417, 3482, 3453, 3421, 3452, 3468, 34
 
 ### Playback follow-up on the same H5 release
 
-On 2026-12-07 at about 18:46 UTC, the maintainer confirmed a speaker or headphones connected. Three owner-link runs completed with status 0 and `DEVICE=true RATE=48000`: `beep 440 500`, `beep left 440 1000`, `beep right 880 1000`. Volume was temporarily lowered from unmuted 100% to quantized 29% (-33 dB), then restored to unmuted 100% without another playback. Software completion does not establish sound at the jack or the physical channel order. The listening answer and microphone check remain pending ([DRV-0123](../../../issues/100004-DRV-0123-the-h5s-audio-codec.md)).
+On 2026-12-07 at about 18:46 UTC, the maintainer confirmed a speaker or headphones connected. Three owner-link runs completed with status 0 and `DEVICE=true RATE=48000`: `beep 440 500`, `beep left 440 1000`, `beep right 880 1000`. Volume was temporarily lowered from unmuted 100% to quantized 29% (-33 dB), then restored to unmuted 100% without another playback. Software completion does not establish sound at the jack or the physical channel order. The later listening result is recorded below; physical channel order and microphone remain pending ([DRV-0123](../../../issues/100004-DRV-0123-the-h5s-audio-codec.md)).
 
 ### Interrupted diagnostic update
 
 Three later deliveries of the 33011896-byte diagnostic release 202612071900 failed with `upload` without activating it. The board remained on confirmed release 202612071704. The serial evidence shows TCP stalls, Wi-Fi loss/rejoin and the agent's deliberate restart after 300 s without a server answer; no crash is inferred. [The timings record](../../boards/2026-12-07-h5-timings.md#later-long-transfer-failures) gives the exact operations, times and limits. The initial successful short transfers are not evidence of long-transfer stability.
+
+### Audible tones confirmed by the maintainer
+
+Still on H5 release 202612071704, source 541283cda21d62c8916b71ef6b3f87907e1982af, the requested repeat ran `beep 440 1000`, `beep left 440 1500` and `beep right 880 1500`, with one-second gaps and volume quantized to 52% (-22.50 dB). All three completed with status 0 at 48 kHz. The maintainer heard the tones and explicitly did not check the sides. The attached output is a speaker or headphones on the expansion board; its model is not recorded. The original unmuted 100% was restored. Audibility is confirmed for this setup; physical channel order, distortion and microphone capture are not. No recording was made.
