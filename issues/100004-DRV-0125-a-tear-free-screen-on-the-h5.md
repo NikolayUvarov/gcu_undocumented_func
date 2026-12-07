@@ -1,6 +1,6 @@
 # 100004-DRV-0125 — A tear-free screen on the Orange Pi Zero Plus2 (Allwinner H5): a page flip at vertical blank on U-Boot's mode
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-07: phase 2 exercised on the H5, release 202612071704; the maintainer reports that physical tearing remains) · **Blocked by:** diagnosis and correction of visible tearing; the six test flips · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-07: phase 2 exercised on the H5, release 202612071704; the maintainer reports that physical tearing remains) · **Blocked by:** diagnosis and correction of visible tearing; [KRN snapshot diagnostics request](requests-KRN.md#h5-compositor-snapshot-diagnostics-after-the-physical-tearing-check-failed); the six test flips · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
 
 ## Problem
 
