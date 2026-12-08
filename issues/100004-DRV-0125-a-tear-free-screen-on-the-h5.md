@@ -229,6 +229,14 @@ These are `KRN`'s to make: `init`, the kernel, `common/`, the compositor and `di
 
 ## Progress
 
+### 2026-12-08: sleeping polls of the hardware load bit
+
+The H5 still runs release 202612071704, whose driver spins on `monotonic_ns()` for each sub-millisecond pause. A controlled interval around 20 gateway pings on 2026-12-08 added 4,600,412 system calls and 298 CPU ticks to `sunxi_display`; the pings completed in 19.838 s and the surrounding `ps` calls add time. This identifies clock polling overhead, not the cause of the radio stalls or visible tearing. The kernel serves these clock calls without its scheduler lock.
+
+The driver now separates the startup measurement's 50 us sampling from load observations: pending loads are checked after sleeping at least 1 ms, with the existing longer sleep during active scan. The mixer's load bit remains clear after the hardware latch, so the old buffer is still released only after that bit is observed clear. Register writes, buffer ownership and the original absolute deadline are unchanged. A late poll may observe an additional counter wrap after the latch; counters and scan-line samples remain observations rather than exact latch times.
+
+The host model records the hardware latch time independently of the next poll, models the production delay's whole-millisecond sleep, and adds checks for no short runtime waits, load visibility after a stretched wait, and the fixed deadline after a late wake with stopped scan. The crate builds for aarch64 and x86-64 on LEG9 without warnings. The expanded host suite compiles but has not run yet; it follows the built commit's merge into fast-test. Hardware CPU use, throughput and tearing will be checked separately. This is not a claim that tearing or network stalls are fixed.
+
 ### 2026-12-07: phase 2 running on the H5
 
 Release **202612071704**, source **541283cda21d62c8916b71ef6b3f87907e1982af**: `main` 1ce4c4de3 plus this loop (409e9307a) and DRV-0124's volume keys (54f690f8d). It built on LEG9, was merged and pushed into `fast-test` as d5217ddfe before tests, then installed over Wi-Fi through Effector. Slot A confirmed, B retained. No build or test ran on `fast-test`.
