@@ -154,7 +154,7 @@ its private `system/effector`:
 | `token` → `system/effector/token` | the agent | moved from `data/effector/token` at the first start; the owner may then remove the copy |
 | `agent_id` | the owner (optional), in `data/effector` | the agent's ID the server knows (1–64 of `[A-Za-z0-9_-]`): taken at a start that finds none in `system/effector`, so a disk written afresh keeps it |
 | `agent_id` | the agent, once, in `system/effector` | the owner's, or `mind_` and 16 hex digits from the random source |
-| `journal` | the agent, in `system/effector` | `effector-journal 1`, then one line per answer, appended and flushed before its ACK, and a `done` line once it needs no more ACK (`effector/src/journal.rs`); compacted at each start through `journal.new` |
+| `journal` | the agent, in `system/effector` | `effector-journal 1`, then one line per answer, appended and flushed before its ACK, and a `done` line once it needs no more ACK (`effector/src/journal.rs`); compacted through `journal.new` on ordinary starts, or after explicit trial confirmation (801-EFF-0038) |
 | `artifact` | the agent, in `system/effector` | the screenshot or log of the answer waiting for its ACK, after a line naming its command, size, SHA-256 and when its run time ends (750-EFF-0025); removed once acknowledged |
 | `executed` | the agent, in `system/effector` | the count of commands answered, kept across restarts for telemetry |
 
@@ -193,6 +193,21 @@ is not in CI.
 - A command is journaled with its answer, then the answer is sent; an ACK the
   server failed is retried with back-off; after a restart the saved answers are
   sent again, never run again, and a redelivered command gets its saved answer.
+- On a trial boot, recovery reads the previous slot's journal without renaming,
+  deleting or rewriting either journal file. Heartbeat and telemetry continue;
+  polling, commands and saved ACKs wait for an explicit `init::boot` confirmation,
+  checked every two seconds independently of a pending update. A refused,
+  deciding or unavailable answer never releases this hold. Confirmation repairs
+  and compacts the journal before replay resumes; failed maintenance keeps the
+  hold. A new-only recovered journal is promoted before being rewritten, and
+  an I/O error never means an empty history. A foreign-machine identity or a
+  missing required private identity/token is refused on trial without migrating
+  fallback files; explicit `token none` still needs no private token. This is
+  the implemented 801-EFF-0038 path, with native rollback validation still pending.
+  On an ordinary boot, a readable journal whose maintenance fails still supplies
+  its saved answers. Heartbeat and the existing unjournaled command/refusal/reboot
+  path continue; appends, done lines and artifact removal stay disabled until
+  recovery on another start. This preserves the degraded behavior of 801-EFF-0032.
 
 **As boot services** (2026-10-22; `init` starts them since 750-KRN-0119): `init`
 starts both with `--service` in the development or maintenance mode
