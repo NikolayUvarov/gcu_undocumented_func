@@ -2,6 +2,10 @@
 
 This folder keeps the code audits of MIND Core and their assessments. The maintainer audits; an agent assesses each finding against the code.
 
+## Latest board audit
+
+- [2026-12-08 boards and Effector](2026-12-08-boards-effector-audit.md): fixed download/journal/polling issues, native rollback evidence, pending WLAN/tearing/heartbeat work.
+
 ## Files
 
 - `YYYY-MM-DD-baseline.md`: the state of the repository before an audit (what is done, against the Constitution's stages), with the commits it describes.

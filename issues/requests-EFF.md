@@ -98,4 +98,4 @@ KRN's November 17 request, its DEXP evidence and the independent-scheduling acce
 
 ### Trial journal request taken by EFF (2026-12-08)
 
-The November 19 request and rounds 149/200's evidence are recorded in [801-EFF-0038](801-EFF-0038-trial-journal-stays-read-only.md). Its native rollback acceptance remains open; the unchanged-state check is not relaxed.
+The November 19 request and rounds 149/200's evidence are recorded in [801-EFF-0038](../issues-done/801-EFF-0038-trial-journal-stays-read-only.done). Corrected source passed native x86/aarch64 rollback with the unchanged-state check intact; full candidate gate/landing remains pending.

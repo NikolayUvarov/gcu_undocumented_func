@@ -1,6 +1,6 @@
 # Platform profile `aarch64/OrangePi-Zero3-0` — selected board observations
 
-**Version:** 0.2 (2026-12-07), selected board observations · **Issue:** [100004-MOB-0013](../../../issues/100004-MOB-0013-the-boards-profiles-as-skeletons.md) · **Main task:** [100004](../../../issues/100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** [v1.6](../../../constitution/EN/MIND_CORE_Constitution_v1.6.md), stage 0 · **Roadmap:** track H
+**Version:** 0.3 (2026-12-08), selected board observations · **Issue:** [100004-MOB-0013](../../../issues/100004-MOB-0013-the-boards-profiles-as-skeletons.md) · **Main task:** [100004](../../../issues/100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** [v1.6](../../../constitution/EN/MIND_CORE_Constitution_v1.6.md), stage 0 · **Roadmap:** track H
 
 **Only the named runs support the corresponding rows.** This profile began as a skeleton. Selected USB and display observations are now recorded in [evidence.md](evidence.md); untested rows retain their limits. A screenshot is evidence of the compositor's output, not a visual check of the monitor. A run does not establish the other statements in this profile (MC-12.1, MC-12.3).
 
@@ -46,7 +46,7 @@
 |---|---|---|---|---|
 | *to be named* | | | | |
 
-## Conformance: what this board would change (none of it tested)
+## Conformance: declared limits and selected observations
 
 | Requirement | Status here | Why |
 |---|---|---|
@@ -54,8 +54,8 @@
 | MC-6.4–6.9 a frozen machine | not tested | The A31's watchdog resets the board 16 s after the boot CPU's tick stops (100004-PRT-0015): read in the code, not seen here. |
 | MC-9.1 the boot chain | not tested | The boot ROM, U-Boot's SPL, TF-A and U-Boot are not checked by our keys and are trusted as they are. Our loader checks the signed manifest and every image it loads, as on `virt`. |
 | MC-10.5 side channels | not claimed | No PAN on the Cortex-A53: the boot line is to say `PROTECTION: PXN`. |
-| MC-12.1 evidence | none | No run on this board. |
+| MC-12.1 evidence | selected observations only | The named runs in [evidence.md](evidence.md) establish their slot-update, Ethernet/Effector and display observations only; unchecked requirements stay unchecked and no QEMU result is inherited. |
 
 ## Not yet
 
-Everything above, run on the board: the first boot (100004-MOB-0003), Effector over UART0 (100004-MOB-0004), the MMC controller (100004-MOB-0005), the AXP313a (100004-MOB-0007), the suites in 2 GiB (100004-MOB-0008). The steps of the first boot: [docs/boards/allwinner-first-boot.md](../../boards/allwinner-first-boot.md).
+The selected observations do not close the remaining board tasks. Full suites in 2 GiB (100004-MOB-0008), the AXP313a work (100004-MOB-0007), HDMI unplug/replug and each row's unchecked conditions remain open. The original first-boot procedure is [docs/boards/allwinner-first-boot.md](../../boards/allwinner-first-boot.md).
