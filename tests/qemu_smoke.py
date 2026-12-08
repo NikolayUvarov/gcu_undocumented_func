@@ -15575,6 +15575,9 @@ def effector_update_suite(args):
     try:
         require(vm.command("dmesg -s init", raw=True), "[INIT] MODE: DEVELOPMENT; REMOTE UPDATE (data/mode.conf)")
         logged(vm, "effector", "EFFECTOR: CONNECTED TO 10.0.2.2", 120)
+        # A cut inside a gateway piece resumes from its confirmed prefix, not the socket's byte count.
+        cut = len(bundle) // 2 + 17
+        server.inject("/api/commands/file", "cut_download", cut)
         on = server.queue(agent, "update_agent", payload, program="MIND Core")
         server.publish(bundle, command_id=on, bundle=True)
         started = time.monotonic()
@@ -15610,7 +15613,9 @@ def effector_update_suite(args):
         require(log, f"EFFECTOR: {on}: updated 6, slot B confirmed")
         result = server.operation(on)
         assert result["status"] == "completed" and result["result"]["stdout"] == "updated 6, slot B confirmed", result
-        assert len(downloads(on)) == 1, downloads(on)
+        requests = downloads(on)
+        assert len(requests) == 2, requests
+        assert [(r["status"], r.get("range")) for r in requests] == [(200, None), (206, f"bytes={cut // 32768 * 32768}-")], requests
         require(logged(vm, "updater", "[UPDATER] SLOT B CONFIRMED ON THE DISK", 120), "[UPDATER] SLOT B ON TRIAL, VERSION 6")
         # The agent removed its kept answer last, which leaves the volume marked changed until a flush.
         require(vm.command("sync"), "OK")
@@ -15627,7 +15632,7 @@ def effector_update_suite(args):
     assert image.read("MIND/B/INSTALL/BUNDLE.ZIP") is None and image.read("system/effector/update") is None
     boot_slots_check.fsck(image)
     shutil.rmtree(temp, ignore_errors=True)
-    print("PASS: effector-update with remote-update on: the agent downloads release 6's bundle into the gateway, which "
+    print("PASS: effector-update with remote-update on: the agent resumes a cut bundle at its gateway-confirmed offset, then "
           "streams it to the updater; release 6 is staged in slot B and applied, the machine restarts into slot B on trial, "
           "init confirms it on the agent's accepted (its steps logged as they changed, 801-KRN-0242), and once it is confirmed the "
           "agent answers the command it kept across the restart: completed, updated 6, slot B confirmed", flush=True)
