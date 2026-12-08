@@ -4,7 +4,7 @@
 
 ## Configuration and observations
 
-Orange Pi Zero Plus2 H5 with the Orange Pi Zero interface board; the maintainer identifies the attached output as **speakers** (model and cable routing not recorded). Last confirmed installed release: 202612080506, source `3d5312f924737321a269ccf46cff2812425babb5`, confirmed slot A. The test used the owner serial link at 115200 and the existing audio gateway (PID 15). No software was replaced for this check.
+Orange Pi Zero Plus2 H5 with the Orange Pi Zero interface board; the maintainer identifies the attached output as **speakers** (model not recorded; the maintainer says the speakers/cables have not been checked on another source). Last confirmed installed release: 202612080506, source `3d5312f924737321a269ccf46cff2812425babb5`, confirmed slot A. The test used the owner serial link at 115200 and the existing audio gateway (PID 15). No software was replaced for this check.
 
 At about 18:19 UTC, volume was lowered from unmuted 100% to quantized 52% (-22.50 dB). `beep left 440 2000` and, after a two-second pause, `beep right 880 2000` both reported 48 kHz, completion and process exit 0. The maintainer heard **low on the right, high on the left**, and both tones pulsed instead of remaining continuous. Software completion did not establish correct channel routing or continuity.
 
