@@ -108,6 +108,7 @@ struct Model {
     /// The next wait is stretched by this much (a late wake-up).
     stretch_ns: u64,
     reads: usize,
+    delays: Vec<u32>,
     /// Time past which the driver is said to wait for ever.
     limit_ns: u64,
 }
@@ -117,7 +118,7 @@ impl Model {
         let mixer: BTreeMap<usize, u32> = MIXER.iter().copied().collect();
         let active = mixer.iter().filter(|(o, _)| **o >= hw::OVL_UI1).map(|(o, v)| (*o, *v)).collect();
         Model { mixer, active, tcon: TCON.iter().copied().collect(), rdy: false, log: Vec::new(), now_ns: 0, phase: 700,
-                load_line: START_DELAY as u64, scanning: true, frozen_line: 0, skip: 0, stuck: false, stretch_ns: 0, reads: 0, limit_ns: 10_000_000_000 }
+                load_line: START_DELAY as u64, scanning: true, frozen_line: 0, skip: 0, stuck: false, stretch_ns: 0, reads: 0, delays: Vec::new(), limit_ns: 10_000_000_000 }
     }
     fn lines(&self, ns: u64) -> u64 { ns * 1000 / LINE_PS + self.phase }
     fn line(&self) -> u32 { if self.scanning { (self.lines(self.now_ns) % V_TOTAL) as u32 } else { self.frozen_line } }
@@ -128,12 +129,12 @@ impl Model {
         self.now_ns += ns;
         assert!(self.now_ns < self.limit_ns, "the driver waits for ever");
         if !self.scanning { return; }
-        for _ in before..after {
+        for frame in before..after {
             if !self.rdy || self.stuck { continue; }
             if self.skip > 0 { self.skip -= 1; continue; }
             for (offset, value) in self.mixer.iter().filter(|(o, _)| **o >= hw::OVL_UI1) { self.active.insert(*offset, *value); }
             self.rdy = false;
-            let at = self.now_ns;
+            let at = ((frame * V_TOTAL + self.load_line - self.phase) * LINE_PS).div_ceil(1000);
             self.log.push(Event::Load(self.active[&hw::UI_TOP_LADD], at));
         }
     }
@@ -177,7 +178,12 @@ impl Soc for Model {
     fn read8(&mut self, offset: usize) -> u8 { panic!("a byte read at {:#x}: no HDMI controller on the flip's path", offset) }
     fn write8(&mut self, offset: usize, _value: u8) { panic!("a byte write at {:#x}: no HDMI controller on the flip's path", offset) }
     fn now_us(&mut self) -> u64 { self.advance(100); self.now_ns / 1000 }
-    fn delay_us(&mut self, us: u32) { let stretch = std::mem::take(&mut self.stretch_ns); self.advance(us as u64 * 1000 + stretch); }
+    fn delay_us(&mut self, us: u32) {
+        self.delays.push(us);
+        let stretch = std::mem::take(&mut self.stretch_ns);
+        let waited = if us >= 1000 { us / 1000 * 1000 } else { us };
+        self.advance(waited as u64 * 1000 + stretch);
+    }
 }
 
 fn screen() -> Screen { Screen { width: W, height: H, stride: W, fb: None } }
@@ -277,17 +283,18 @@ fn the_flip_is_seen_once_the_mixer_loaded_it_and_soon_after() {
             let mut f = adopted(&mut model);
             model.go_to_line(asked);
             f.flip(&mut model, 1).expect("asked for");
+            let first_frame = model.lines(model.now_ns) / V_TOTAL;
             let done = f.wait(&mut model).expect("flipped");
             let case = format!("load at line {}, asked at line {}", load_line, asked);
             // Never before the load: the mixer scans the buffer when the driver says so.
             assert_eq!((model.scanned(), model.loads().len()), (REGION as u32, 1), "{}", case);
-            // The counter's wraps between: none when asked before the load point of its count, else one.
-            assert_eq!(done.frames, if (asked as u64) < load_line { 0 } else { 1 }, "{}", case);
+            // These are wraps observed through polling; a load just before wrap may be seen after it.
+            assert_eq!(done.frames as u64, model.lines(model.now_ns) / V_TOTAL - first_frame, "{}", case);
             assert_eq!(done.asked_line, asked, "{}", case);
             assert_eq!(done.seen_line, model.line(), "{}", case);
-            // Seen within a few short waits of the load.
+            // The model records the hardware latch time, not the time when a delayed poll saw it.
             let late = model.now_ns - model.loaded_ns();
-            assert!(late <= 3 * flip::POLL_US as u64 * 1000, "{}: seen {} us after the load", case, late / 1000);
+            assert!(late <= 1_001_000, "{}: seen {} us after the load", case, late / 1000);
         }
     }
 }
@@ -303,9 +310,57 @@ fn a_flip_asked_just_after_the_load_point_waits_a_whole_frame() {
     let reads = model.reads;
     let done = f.wait(&mut model).expect("flipped");
     assert_eq!((done.buffer, done.frames, model.scanned()), (2, 1, (REGION + FRAME) as u32));
-    assert!(done.waited_us * 1000 >= FRAME_NS - LINE_PS / 1000 - 1000 && done.waited_us * 1000 <= FRAME_NS + 200_000, "{} us", done.waited_us);
-    // Asleep for most of the frame: short waits only around the blank.
-    assert!(model.reads - reads <= 150, "{} reads in a frame's wait", model.reads - reads);
+    assert!(done.waited_us * 1000 >= FRAME_NS - LINE_PS / 1000 - 1000 && done.waited_us * 1000 <= FRAME_NS + 1_001_000, "{} us", done.waited_us);
+    // The load stays visible: a few sleeping polls suffice even when a whole frame is waited.
+    assert!(model.reads - reads <= 20, "{} reads in a frame's wait", model.reads - reads);
+}
+
+#[test]
+fn the_runtime_poll_sleeps_even_at_the_load_point() {
+    for load in [0, 30, 1440, 1478] {
+        for asked in [0, 29, 31, 49, 400, 1100, 1360, 1439, 1440, 1470, 1480] {
+            let mut model = Model::new();
+            model.load_line = load;
+            let mut f = adopted(&mut model);
+            model.go_to_line(asked);
+            model.delays.clear();
+            f.flip(&mut model, 1).unwrap();
+            f.wait(&mut model).unwrap();
+            assert!(!model.delays.is_empty());
+            assert!(model.delays.iter().all(|us| *us >= 1000), "load {} asked {}: {:?}", load, asked, model.delays);
+            assert!(model.delays.len() <= 8, "load {} asked {}: {:?}", load, asked, model.delays);
+            assert_eq!(model.scanned(), REGION as u32);
+        }
+    }
+}
+
+#[test]
+fn a_late_wake_keeps_the_old_buffer_until_the_load_is_seen() {
+    let mut model = Model::new();
+    let mut f = adopted(&mut model);
+    model.go_to_line(900);
+    f.flip(&mut model, 1).unwrap();
+    assert_eq!((f.front, model.scanned()), (0, GOP as u32));
+    model.stretch_ns = 2 * FRAME_NS;
+    let done = f.wait(&mut model).unwrap();
+    assert_eq!((done.buffer, f.front, model.scanned()), (1, 1, REGION as u32));
+    assert!(model.now_ns > model.loaded_ns() + FRAME_NS);
+    untouched_but_the_address(&model);
+}
+
+#[test]
+fn a_late_wake_does_not_renew_a_stopped_scans_deadline() {
+    let mut model = Model::new();
+    let mut f = adopted(&mut model);
+    model.go_to_line(900);
+    f.flip(&mut model, 1).unwrap();
+    model.freeze();
+    model.delays.clear();
+    model.stretch_ns = 5 * FRAME_NS;
+    assert_eq!(f.wait(&mut model), Err(Fault::Stopped));
+    assert_eq!(model.delays.len(), 1);
+    assert_eq!(f.front, 0);
+    assert_eq!(model.mixer[&hw::UI_TOP_LADD], GOP as u32);
 }
 
 #[test]
@@ -316,21 +371,27 @@ fn frame_starts_are_counted_from_the_flip_not_from_the_wait() {
     let mut f = adopted(&mut model);
     model.go_to_line(1479);
     f.flip(&mut model, 1).expect("asked for");
+    let first_frame = model.lines(model.now_ns) / V_TOTAL;
     model.go_to_line(5);
-    assert_eq!(f.wait(&mut model).map(|d| (d.buffer, d.frames)), Ok((1, 1)));
+    let done = f.wait(&mut model).unwrap();
+    assert_eq!(done.buffer, 1);
+    assert_eq!(done.frames as u64, model.lines(model.now_ns) / V_TOTAL - first_frame);
 }
 
 #[test]
 fn a_frame_the_mixer_lets_pass_is_waited_through() {
-    for (load_line, skip, frames) in [(30, 1, 2), (30, 2, 3), (1440, 1, 1), (1440, 2, 2)] { // two let go: loaded in the third blank
+    for (load_line, skip) in [(30, 1), (30, 2), (1440, 1), (1440, 2)] { // two let go: loaded in the third blank
         let mut model = Model::new();
         model.load_line = load_line;
         let mut f = adopted(&mut model);
         model.go_to_line(900);
         model.skip = skip;
         f.flip(&mut model, 1).expect("asked for");
+        let first_frame = model.lines(model.now_ns) / V_TOTAL;
         let done = f.wait(&mut model).expect("flipped after the frames let pass");
-        assert_eq!((done.frames, model.scanned()), (frames, REGION as u32), "{} frames let go, the load at line {}", skip, load_line);
+        assert_eq!(model.scanned(), REGION as u32);
+        assert_eq!(done.frames as u64, model.lines(model.now_ns) / V_TOTAL - first_frame, "{} frames let go, the load at line {}", skip, load_line);
+        assert!(done.waited_us * 1000 >= skip as u64 * FRAME_NS);
     }
 }
 
@@ -674,8 +735,8 @@ fn the_flips_are_counted_once_a_minute() {
         // About 145 frames a minute, each 408 ms on average and a flip's wait.
         assert!((138..=150).contains(&(t.taken + t.missed)), "{:?}", t);
         assert_eq!(t.missed, if k == 0 { 1 } else { 0 });
-        // Frames come at any line, so some flip waits most of a frame and sees the counter wrap once; none more.
-        assert!(t.most_frames == 1 && t.longest_us > FRAME_NS / 2000 && t.longest_us <= FRAME_NS / 1000 + 200, "{:?}", t);
+        // A load near the counter's end may be observed after its wrap, in the second frame seen.
+        assert!((1..=2).contains(&t.most_frames) && t.longest_us > FRAME_NS / 2000 && t.longest_us <= FRAME_NS / 1000 + 1001, "{:?}", t);
     }
     assert_eq!(compositor.nexts().len(), 376);
 }
