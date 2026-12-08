@@ -1,6 +1,6 @@
 # 100004-DRV-0123 — The H5's audio codec: the Orange Pi Zero interface board's line-out and microphone through `audio_gw`
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-07: the maintainer heard the H5 test tones; stereo order and microphone pending) · **Blocked by:** physical left/right channel order and microphone/loopback checks · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-08: microphone capture/replay heard continuously; beep gaps and physical channel order remain) · **Blocked by:** APP continuous beep request; controlled left/right speaker/cable check · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -291,6 +291,14 @@ The barriers (`dmb oshst` before a channel starts, `dmb oshld` before captured b
 - [x] `docs/profile/aarch64-orangepi-zero-plus2` says what was heard, and its TCB names `audio_gw` with the DMA engine.
 
 ## Progress
+
+### Listening check, 2026-12-08 18:19–18:21 UTC
+
+On installed release 202612080506 (source `3d5312f924737321a269ccf46cff2812425babb5`), the maintainer identified the output as speakers. Left 440 Hz / 2000 ms was heard on the right; right 880 Hz / 2000 ms on the left; both pulsed. The same speakers and cables have **not** been checked on another source (the maintainer's reply). This is an observed inversion in the complete path, not yet an established driver routing defect. Do not swap PCM channels without that control.
+
+With explicit readiness and an announced lead, `listen 5` captured 240000 stereo frames / 5000 ms, peak 32768, RMS 1259, zero reported overflows, and replayed them. The maintainer heard the voice **intelligibly and continuously**. The gain stayed at 0 dB with boost off. The retained window was stopped after `DONE`; original unmuted 100% volume was restored. No captured speech was retained or uploaded.
+
+The codec host model reproduces **320 silent frames (6.667 ms)** between beep's 4800-frame generation chunks. A 16 KiB stream of the same PCM is continuous in the control. Existing 23 cases plus the two diagnostics passed; this reproduces a defect, it does not establish a hardware fix. The minimal application correction belongs to APP: one `audio::Stream` across chunks and notes, flush at the end; [request](requests-APP.md#continuous-beep-output-between-generation-chunks-drv-2026-12-08). The task remains open for that fix and physical recheck. [Audit and retained evidence](../issues-audit/2026-12-08-h5-audio-listening-audit.md).
 
 ### 2026-12-07: playback on release 202612071704
 
