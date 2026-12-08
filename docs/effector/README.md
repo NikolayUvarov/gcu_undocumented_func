@@ -255,7 +255,7 @@ every request (MC-10.6).
 - **Incoming downloads** (801-EFF-0037: `deliver_file`, `update_agent`, and deployment packages):
   - at most five HTTP attempts, with 1/2/4/8-second pauses after transport loss, inside the same gateway origin's
     execution deadline; a new pinned TLS connection after a cut;
-  - 10-second header/send/connection bounds and a 60-second body-idle bound, all capped by the execution deadline;
+  - 10-second header-idle/send/connection bounds and a 60-second body-idle bound, all capped by the execution deadline;
   - `Range: bytes=N-` starts at the last successful gateway write, in 32 KiB pieces. An incomplete local piece is
     fetched again. A failed or unanswered gateway write is terminal, since its persistence is uncertain;
   - the first response must be `200` with the exact full length; a continuation must be `206` with the exact start,
