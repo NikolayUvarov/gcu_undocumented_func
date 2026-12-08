@@ -1449,7 +1449,7 @@ fn recover(agent: &mut Agent) -> Box<Session> {
                 agent.journal_problem = alloc::format!("STARTUP MAINTENANCE: {:?}", e);
                 mind::println!("EFFECTOR: JOURNAL NOT COMPACTED: {:?}; SAVED ANSWERS KEPT, NEW COMMANDS UNJOURNALED", e);
             }
-            Box::new(session)
+            session
         }
         Err(e) => fail(format_args!("JOURNAL REFUSED: {:?}", e)),
     }

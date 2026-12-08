@@ -1,5 +1,5 @@
 //! A trial reads the previous slot's journal until init explicitly confirms this boot (801-EFF-0038).
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use crate::{journal, session::{self, Session}, update::Trial};
 
 pub const MAX_BYTES: usize = 8 * session::RECORDS_MAX * journal::LINE_MAX;
@@ -30,6 +30,21 @@ pub fn notice<T: Copy + Eq>(last: &mut Option<T>, step: T, send: impl FnOnce() -
     true
 }
 
+// The journal decoder and session constructor each use large bounded arrays; their stack frames must not overlap.
+#[inline(never)]
+fn decode(bytes: &[u8], agent: &str) -> Result<(Vec<session::Record>, Vec<bool>), Error> {
+    let result = journal::read(bytes, agent);
+    match &result {
+        Ok((records, count, done)) => Ok((records[..*count].iter().flatten().copied().collect(), done[..*count].to_vec())),
+        Err(e) => Err(Error::Journal(*e)),
+    }
+}
+
+#[inline(never)]
+fn restored(agent: &str, records: &[session::Record], done: &[bool], now: u64) -> Result<Box<Session>, Error> {
+    Session::restore(agent, records, done, now).map(Box::new).map_err(Error::Journal)
+}
+
 pub struct Gate { held: bool, source: Option<Name>, check_at: u64, failure: Option<Error> }
 impl Gate {
     pub fn new(trial: bool) -> Self { Self { held: trial, source: None, check_at: 0, failure: None } }
@@ -38,7 +53,8 @@ impl Gate {
     pub fn failure(&self) -> Option<Error> { self.failure }
 
     /// Trial recovery has no write side effects; an unreadable primary never falls through to a different history.
-    pub fn restore(&mut self, files: &mut impl Files, agent: &str, now: u64) -> Result<Session, Error> {
+    #[inline(never)]
+    pub fn restore(&mut self, files: &mut impl Files, agent: &str, now: u64) -> Result<Box<Session>, Error> {
         let bytes = match files.read(Name::Journal, MAX_BYTES)? {
             Some(bytes) => { self.source = Some(Name::Journal); bytes }
             None => match files.read(Name::New, MAX_BYTES)? {
@@ -47,9 +63,8 @@ impl Gate {
             },
         };
         if bytes.len() > MAX_BYTES { return Err(Error::Bounds); }
-        let (records, count, done) = journal::read(&bytes, agent).map_err(Error::Journal)?;
-        let records: Vec<_> = records[..count].iter().flatten().copied().collect();
-        let mut session = Session::restore(agent, &records, &done[..count], now).map_err(Error::Journal)?;
+        let (records, done) = decode(&bytes, agent)?;
+        let mut session = restored(agent, &records, &done, now)?;
         session.hold_journal(self.held);
         if !self.held {
             if let Err(e) = self.maintain(files, &session) { self.failure = Some(e); session.fail_journal(); }
