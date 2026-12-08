@@ -198,7 +198,7 @@ queue pauses, final credit/flow refusals, poll gaps/errors and the empty-unmappe
 The [source and measurement note](../docs/boards/2026-12-08-h5-network-diagnostics.md) distinguishes these observations
 from loss, firmware delay and scheduler delay. Source `9be2a3c4b` built for aarch64 and x86_64, then was published in
 `fast-test` `92e084856`. After publication, all 70 BCM cases (five new) and 20 SDIO cases passed on the own branch.
-No new physical throughput or weak-link claim is made.
+The same driver was then deployed in combined source `51ea90c03`, confirmed H5 release 202612080419. Its minute counters are running; a 1 MiB delivery completed with its original digest in 7.368 s. This does not close the long-load or weak-link criteria: the deployed station still uses calls, and the successful 33 MB interrupted update is evidence of EFF-0037 resumption, not a radio fix. The measurement note gives the exact configuration and the mixed ping interval.
 
 ## Related
 

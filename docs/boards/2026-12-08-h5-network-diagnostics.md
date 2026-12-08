@@ -72,3 +72,12 @@ queue pause versus credit/flow refusal, and the completion boundary after a fail
 including held-frame order and full-ring backpressure, ran unchanged. These exercise the production driver through
 the existing SDIO model; they do not simulate RF loss or establish physical throughput. There is no new H5 hardware
 result or full integration-gate result for this source.
+
+
+## Deployment observation on the combined board branch
+
+The same driver source is installed in confirmed H5 slot B release **202612080419**, combined source `51ea90c03c598c47d93ef9efef6dc8c5f8d6846e`. It also contains separate display and Effector changes; this is evidence of that combined configuration. Its idle minute logs report actual unmapped-empty calls, fresh poll-gap maxima, and zero credit/flow refusal, queue pause or poll error. The station still uses per-frame calls; no physical ring claim follows.
+
+A 1 MiB delivery on that configuration completed in 7.368 s (operation `20261208045156.943737744_005866`), SHA-256 `39c937a7a16c6ed0eabbdff8c2a7d76bfad41049bae12171c16fcc70f09a6f4f` matched. Five pings began while it was running and continued after completion, all answered; this mixed interval is not a five-ping loaded sample or a sustained-stability result. Ordinary 33 MB and 8 MiB files were refused `bounds` before download and are not load tests.
+
+Before this driver deployment, EFF-0037 recovered a real closed connection at acknowledged offset 19,595,264 of a 33,029,568-byte signed bundle and the updater confirmed this new slot. That successful recovery belongs to the Effector change: 8/20 pings were still lost during that prior-build download. The link's long-load cause and weak-signal ring behavior remain open.
