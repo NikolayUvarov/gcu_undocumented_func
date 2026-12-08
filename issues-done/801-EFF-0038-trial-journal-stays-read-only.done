@@ -1,6 +1,6 @@
-# 801-EFF-0038 — Keep the previous slot's agent journal read-only until the trial is confirmed
+# 801-EFF-0038 — Keep the previous slot's agent journal read-only until the trial is confirmed — done
 
-Type: fix · Owner: EFF / Codex (temporary assignment, 2026-12-08) · Priority: P1 · Status: in progress · Blocked by: native rollback validation · Roadmap: V / 801 S3 · Constitution: MC-12.1, MC-12.3
+Type: fix · Owner: EFF / Codex (temporary assignment, 2026-12-08) · Priority: P1 · Status: done (2026-12-08) · Blocked by: — · Roadmap: V / 801 S3 · Constitution: MC-12.1, MC-12.3
 
 ## Problem
 
@@ -22,7 +22,7 @@ Skipping just the startup rewrite is insufficient. ACK completion appends a `don
 - [x] Host: a full journal cannot evict a record or admit an action while held; pending ACKs wait, while heartbeats and final shutdown heartbeat remain schedulable.
 - [x] Host: explicit confirmation repairs the torn tail once and resumes identical stored answers without repeating actions; subsequent appends and full-journal rewrites remain parseable.
 - [x] Host: failed write/flush/remove/rename retains a recoverable history and keeps new commands held; read errors do not become an empty journal.
-- [ ] Both native architectures build, focused/affected host checks pass after raw publication, and native rollback still checks the previous slot's files unchanged.
+- [x] Both native architectures build, focused/affected host checks pass after raw publication, and native rollback still checks the previous slot's files unchanged.
 
 ## Progress
 
@@ -36,8 +36,15 @@ The existing journal format and service interfaces are unchanged. Maintenance af
 
 ## Related
 
-- [801 S3](801-the-bench-stays-manageable.md)
-- [801-EFF-0034](801-EFF-0034-the-kept-update-waits-for-inits-word.md)
+- [801 S3](../issues/801-the-bench-stays-manageable.md)
+- [801-EFF-0034](../issues/801-EFF-0034-the-kept-update-waits-for-inits-word.md)
 - [Native behavior](../docs/effector/README.md)
 - `internal-dev-messages:EFF/2026-11-19T1102Z-KRN-the-agents-journal-rewritten-on-a-trial-boot.md`
 - `internal-dev-messages:EFF/2026-12-02T1115Z-KRN-the-journal-rewritten-on-a-trial-boot-again-round-200.md`
+
+
+## Resolution
+
+The production gate recovers without mutating the prior slot's journal during trial, holds command/ACK writes until actual init confirmation, then repairs once and resumes saved results. Failed maintenance remains held; ordinary degraded heartbeat behavior is retained. The initial native stack regression was corrected by returning a boxed Session and separating decoding/construction frames, without increasing the native stack or relaxing tests.
+
+Corrected source `00b5b3ef0959591c4bcb34facc5adfe434314427` passed all 151 affected host cases and native `effector,effector-update,rollback` suites on x86-64 and aarch64 after raw publication. With the server absent, trials lasted609/607 s, returned to the original slot/agent identity and left the files read by that slot unchanged under the existing comparator. On physical H5, combined source `3d5312f92`, release202612080506, recovered58 saved results in read-only trial mode, then compacted only after init confirmed and returned the update result. [Validation](../docs/validation/2026-12-08-effector-trial-journal.md) names the operations, original failures and limits. Full candidate gate/landing remains the integrator's work; physical forced fallback and power-loss behavior are not claimed.
