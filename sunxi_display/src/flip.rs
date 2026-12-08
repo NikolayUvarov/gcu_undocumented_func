@@ -19,8 +19,10 @@ pub const MISSED_FRAMES: u32 = 3;
 /// move is waited for.
 pub const MEASURE_LINES: u32 = 512;
 pub const STOPPED_US: u64 = 100_000;
-/// A short wait between reads, near a frame's start.
-pub const POLL_US: u32 = 50;
+/// Short startup samples preserve the line-period measurement.
+pub const MEASURE_POLL_US: u32 = 50;
+/// The load bit stays clear after the latch: wait asleep between observations, without spinning on the clock.
+pub const LOAD_POLL_US: u32 = 1_000;
 /// How long before the next frame starts a longer wait ends.
 pub const WAKE_EARLY_US: u64 = 1_000;
 /// Lines past the blank in which the mixer's load is still looked for with short waits.
@@ -91,9 +93,9 @@ pub enum Fault {
     Stopped,
 }
 
-/// A flip that took effect: the buffer now scanned, the frame starts (the line counter's wraps) seen since it was asked
-/// for, and the time it took. Frames: 0 or 1 as a rule, by where in the blank the counter wraps and the mixer loads;
-/// more when the load was asked after a load point or the mixer let a frame go. The lines are polling observations, not latch timestamps.
+/// A flip that took effect: the buffer scanned, observed counter wraps, and time until its load was seen.
+/// A sleeping poll may see an extra wrap after the latch; long scheduling delays may hide whole frames.
+/// Neither the wrap count nor the observed lines are hardware latch timestamps or a missed-frame count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Flipped { pub buffer: usize, pub frames: u32, pub waited_us: u64, pub asked_line: u32, pub seen_line: u32 }
 
@@ -138,7 +140,7 @@ fn measure<S: Soc>(soc: &mut S, total: u32) -> Result<u32, Refusal> {
     let mut once = || {
         let (start, from) = (soc.now_us(), line(soc));
         loop {
-            soc.delay_us(POLL_US);
+            soc.delay_us(MEASURE_POLL_US);
             let (now, at) = (soc.now_us(), line(soc));
             let moved = (at + total - from) % total;
             if moved >= lines { return Ok(((now - start) * 1000 / moved as u64) as u32); }
@@ -183,7 +185,7 @@ pub fn adopt<S: Soc>(soc: &mut S, screen: Screen, region: Region) -> Result<Flip
     let start = soc.now_us();
     while de2::pending(soc) {
         if soc.now_us() - start > MISSED_FRAMES as u64 * scan.frame_us() { return Err(Refusal::Pending); }
-        soc.delay_us(POLL_US);
+        soc.delay_us(LOAD_POLL_US);
     }
     Ok(Flipper { buffers, count: count + 1, front: shown.unwrap_or(0), scan, screen, pending: None, broken: false })
 }
@@ -243,11 +245,11 @@ impl Flipper {
         at <= blank + LOAD_SLACK_LINES || at + blank >= self.scan.total
     }
 
-    // The wait before the next read at line `at`: short ones where the mixer may load, else one to just before that.
+    // Sleep between load observations, or until just before the blank when most of a frame remains.
     fn pause(&self, at: u32) -> u32 {
-        if self.near_load(at) { return POLL_US; }
+        if self.near_load(at) { return LOAD_POLL_US; }
         let left = (self.scan.active - at) as u64 * self.scan.line_ns as u64 / 1000;
-        if left > WAKE_EARLY_US + POLL_US as u64 { (left - WAKE_EARLY_US) as u32 } else { POLL_US }
+        if left > WAKE_EARLY_US + LOAD_POLL_US as u64 { (left - WAKE_EARLY_US) as u32 } else { LOAD_POLL_US }
     }
 
     // A flip the mixer did not take: the layer pointed back at the GOP's framebuffer with its load asked for again, so
