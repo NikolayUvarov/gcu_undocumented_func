@@ -180,10 +180,11 @@ is not in CI.
 **How it behaves:**
 
 - One HTTPS connection to the pinned server (`tls.wit` 1.2 `connect-pins`),
-  reconnected with back-off from 1 to 30 s. Every request is bounded by 10 s
+  reconnected with back-off from 1 to 30 s. Ordinary requests are bounded by 10 s
   of silence: long enough for TCP to resend a segment lost twice on a lossy
   Wi-Fi (1 + 2 + 4 s), so a burst of loss slows a heartbeat instead of costing
-  a new connection; a stalled server delays a heartbeat by at most that.
+  a new connection. Incoming files use the separate bounds below; synchronous
+  downloads still delay heartbeats (the independent-heartbeat request remains open).
 - Heartbeat every 1.5 s, before anything else in the loop; poll at least every
   10 s, at once again after a command or an accepted ACK (the server hands one
   command a poll), with `at_capacity=1` while an answer waits for its ACK, so
@@ -251,6 +252,21 @@ every request (MC-10.6).
   - **Since contract 1.3** (750-EFF-0021), the gateway then reads the file back under that name.
   - **The answer's `stdout`** is `delivered PATH SIZE SHA256` as read. It is kept in `system/effector/result` until the
     server takes it.
+- **Incoming downloads** (801-EFF-0037: `deliver_file`, `update_agent`, and deployment packages):
+  - at most five HTTP attempts, with 1/2/4/8-second pauses after transport loss, inside the same gateway origin's
+    execution deadline; a new pinned TLS connection after a cut;
+  - 10-second header/send/connection bounds and a 60-second body-idle bound, all capped by the execution deadline;
+  - `Range: bytes=N-` starts at the last successful gateway write, in 32 KiB pieces. An incomplete local piece is
+    fetched again. A failed or unanswered gateway write is terminal, since its persistence is uncertain;
+  - the first response must be `200` with the exact full length; a continuation must be `206` with the exact start,
+    end, total and remaining length. Coding, chunking, `200` after a nonzero range, `416` and inconsistent ranges
+    are refused, without falling back to a full download. The gateway/updater still checks the original whole SHA-256
+    and size before commit; resumption is within one command and live gateway handle, not across a process restart;
+  - the log names each resumed offset and the final phase/offset/cause. Authenticated received bytes refresh local
+    server liveness; empty polls do not. Transport exhaustion is reported as `io`, an elapsed execution term as
+    `expired`, and size/range mismatch as `digest`, instead of the old generic `upload`. This does not send heartbeats during the synchronous transfer or establish
+    radio stability. The command's queue expiry and its execution budget remain separate as in `Origin`.
+
 - **`exec` of `reboot`** (`reboot on`): the gateway admits it, answers, and 10 s later asks `init`, which checks the policy
   again (750-KRN-0154); meanwhile the session keeps and sends its answer, or sends it after the restart.
   - **With the boot disk gone** (801-KRN-0251): when the file cannot be read now, the policy `init` last read whole and parsed decides the reboot and the gateway's `service` requests, and `init` logs `THE OWNER'S POLICY CANNOT BE READ NOW: THE ONE READ AT <s> S DECIDES`. A file that reads but is absent or unparsable still allows nothing.

@@ -12,10 +12,11 @@
 // Heads and JSON bodies are read by the parser service (MC-11.11); the token is never printed. One line per event.
 extern crate alloc;
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
+use core::cell::Cell;
 mod workers;
 use effector::session::{self, Accepted, Artifact, Outcome, Session, Time};
-use effector::{bench, config, journal, telemetry, update, wire};
+use effector::{bench, config, incoming, journal, telemetry, update, wire};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_LIFECYCLE, SLOT_NETWORK, SLOT_PARSE, SLOT_TLS, SLOT_VFS};
 use mind::effector::{OWNER_DIR, SESSION_DIR, SLOT_GATEWAY};
 use mind::idl::codec::Text;
@@ -106,36 +107,94 @@ fn cut_short() -> bool {
 }
 
 // A TLS session of the flow grant; a receive waits up to `idle_ms` for a byte, so every request is bounded.
-struct Link { session: u32, idle_ms: usize }
+struct Link { session: u32, limits: Rc<Cell<incoming::Limits>>, progress: Rc<Cell<usize>> }
 impl Transport for Link {
     fn send(&mut self, data: &[u8]) -> Result<(), http::Error> {
-        let (mut sent, deadline) = (0, now() + REQUEST_MS);
+        let (mut sent, deadline) = (0, (now() as u64).saturating_add(REQUEST_MS as u64).min(self.limits.get().deadline_ms));
         while sent < data.len() {
+            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
             let end = data.len().min(sent + 4096);
             let n = match tls::send(TLS, self.session, &data[sent..end]) {
                 Ok(Ok(n)) => n as usize, Ok(Err(tls::Error::Again)) => 0, _ => return Err(http::Error::Transport),
             };
-            if n == 0 { if now() >= deadline || cut_short() { return Err(http::Error::Transport); } mind::time::sleep(2); }
+            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
+            if n == 0 { mind::time::sleep(2); }
             sent += n;
         }
         Ok(())
     }
     fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, http::Error> {
-        let deadline = now() + self.idle_ms;
+        let deadline = self.limits.get().until(now() as u64);
         let length = buffer.len().min(4096);
         loop {
+            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
             match tls::receive(TLS, self.session, length as u32, &mut buffer[..length]) {
-                Ok(Ok(n)) if n > 0 => return Ok(n as usize),
+                Ok(Ok(n)) if n > 0 => {
+                    self.progress.set(now());
+                    if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
+                    return Ok(n as usize);
+                }
                 Ok(Ok(_)) | Ok(Err(tls::Error::Again)) => {}
                 Ok(Err(tls::Error::Closed)) => return Ok(0),
                 _ => return Err(http::Error::Transport),
             }
-            if now() >= deadline || cut_short() { return Err(http::Error::Transport); }
+            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
             mind::time::sleep(2);
         }
     }
 }
 impl Drop for Link { fn drop(&mut self) { let _ = tls::close(TLS, self.session); } }
+
+struct DownloadClock;
+impl incoming::Clock for DownloadClock {
+    fn response(&self, head: &http::Head) { clock_from(head.date); }
+    fn now_ms(&self) -> u64 { now() as u64 }
+    fn interrupted(&self) -> bool { cut_short() }
+}
+struct Incoming<'a> { agent: &'a mut Agent, route: &'a str, query: &'a str, handle: u32 }
+impl incoming::Clock for Incoming<'_> {
+    fn now_ms(&self) -> u64 { now() as u64 }
+    fn interrupted(&self) -> bool { cut_short() }
+}
+struct IncomingTarget(u32);
+impl incoming::Target for IncomingTarget {
+    fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<(), session::Failure> {
+        match gateway::write(GATEWAY, self.0, offset, bytes) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(failure(e)),
+            Err(_) => Err(session::Failure::Io),
+        }
+    }
+}
+impl incoming::Peer for Incoming<'_> {
+    fn pause(&mut self, milliseconds: u64) { mind::time::sleep(milliseconds as usize); }
+    fn retry(&mut self, attempt: u8, offset: u64, error: incoming::Error) {
+        mind::println!("EFFECTOR: DOWNLOAD {} RESUME {} AT {}: {:?} {:?}", self.route, attempt, offset, error.phase, error.cause);
+    }
+    fn attempt(&mut self, transfer: &mut incoming::Transfer) -> Result<(), incoming::Error> {
+        use incoming::{Error, Phase};
+        transfer.check(&DownloadClock, Phase::Connect)?;
+        // The transfer owns its finite retry schedule, apart from the idle agent's reconnect schedule.
+        self.agent.reconnect_at = 0;
+        self.agent.connect_until(transfer.deadline()).ok_or(Error::http(Phase::Connect, http::Error::Transport))?;
+        let mut connection = self.agent.connection.take().unwrap();
+        let limits = connection.transport().limits.clone();
+        let progress = connection.transport().progress.clone();
+        let text = alloc::format!("https://{}:{}{}{}{}", self.agent.config.host(), self.agent.config.port(), self.agent.config.base_path(), self.route, self.query);
+        let authorization = alloc::format!("Bearer {}", self.agent.token);
+        let headers = [("X-Effector-Agent-ID", self.agent.agent_id.as_str()), ("Authorization", authorization.as_str())];
+        let headers = if self.agent.token.is_empty() { &headers[..1] } else { &headers[..] };
+        let result = Url::parse(&text).map_err(|e| Error::http(Phase::Head, e)).and_then(|url| {
+            incoming::receive(&mut connection, &url, headers, &mut mind::parse::Service(PARSER), transfer,
+                &mut IncomingTarget(self.handle), &DownloadClock, &limits)
+        });
+        // Authenticated bytes, not empty polls, keep a long transfer from looking like server silence.
+        self.agent.answered_at = self.agent.answered_at.max(progress.get());
+        limits.set(incoming::Limits::REQUEST);
+        if result.is_ok() && connection.open() { self.agent.connection = Some(connection); }
+        result
+    }
+}
 
 /// A file the gateway opened, read in its pieces as an upload's body.
 struct Pieces { handle: u32, offset: u64, size: u64, piece: Vec<u8>, at: usize, end: usize, failed: Option<session::Failure> }
@@ -319,12 +378,17 @@ struct Agent {
 
 impl Agent {
     #[inline(never)]
-    fn connect(&mut self) -> Option<&mut Connection<Link>> {
+    fn connect(&mut self) -> Option<&mut Connection<Link>> { self.connect_until(u64::MAX) }
+
+    fn connect_until(&mut self, deadline_ms: u64) -> Option<&mut Connection<Link>> {
+        if now() as u64 >= deadline_ms || cut_short() { return None; }
         if self.connection.is_some() { return self.connection.as_deref_mut(); }
         let last = LAST.load(core::sync::atomic::Ordering::Relaxed);
         if now() < self.reconnect_at && !last { return None; }
         // The last heartbeat's connection waits only what is left of its time.
-        let connect_ms = if last { LAST_UNTIL.load(core::sync::atomic::Ordering::Relaxed).saturating_sub(now()).max(100) as u32 } else { CONNECT_MS };
+        let connect_ms = if last { LAST_UNTIL.load(core::sync::atomic::Ordering::Relaxed).saturating_sub(now()).max(1) as u32 } else { CONNECT_MS };
+        let connect_ms = (connect_ms as u64).min(deadline_ms.saturating_sub(now() as u64)) as u32;
+        if connect_ms == 0 { return None; }
         let mut pins = mind::idl::codec::List::<tls::Pin, 2>::default();
         for p in self.config.pins() {
             let mut digest = mind::idl::codec::List::default();
@@ -339,6 +403,8 @@ impl Agent {
             self.tell_init(init::AgentStep::NoNetwork, &detail);
         }
         let attempt = attached.ok().and_then(|r| r.ok()).ok_or("attach").and_then(|session| {
+            let connect_ms = (connect_ms as u64).min(deadline_ms.saturating_sub(now() as u64)) as u32;
+            if connect_ms == 0 || cut_short() { let _ = tls::close(TLS, session); return Err("deadline"); }
             match tls::connect_pins(TLS, session, self.config.tls_name(), address, self.config.port(), pins.as_slice(), connect_ms) {
                 Ok(Ok(_)) => Ok(session),
                 other => {
@@ -354,9 +420,10 @@ impl Agent {
         });
         match attempt {
             Ok(session) => {
+                if now() as u64 >= deadline_ms || cut_short() { let _ = tls::close(TLS, session); return None; }
                 mind::println!("EFFECTOR: CONNECTED TO {} (PINNED)", self.config.host());
                 self.reconnect_ms = 1000;
-                self.connection = Some(Box::new(Connection::new(Link { session, idle_ms: REQUEST_MS })));
+                self.connection = Some(Box::new(Connection::new(Link { session, limits: Rc::new(Cell::new(incoming::Limits::REQUEST)), progress: Rc::new(Cell::new(0)) })));
                 self.connection.as_deref_mut()
             }
             Err(_) => {
@@ -950,7 +1017,7 @@ impl Agent {
             Ok(Err(e)) => return Final::Failed(failure(e)),
             Err(_) => return Final::Failed(Failure::Unsupported),
         };
-        let result = self.download(id, size, handle);
+        let result = self.download(id, size, handle, o.deadline_ms);
         match result.and_then(|()| match gateway::deliver_commit(GATEWAY, handle) { Ok(Ok(d)) => Ok(d), Ok(Err(e)) => Err(failure(e)), Err(_) => Err(Failure::Io) }) {
             Ok(d) => {
                 // The answer names the file as the gateway read it back (750-EFF-0021); delivered either way.
@@ -966,47 +1033,20 @@ impl Agent {
     /// The command's file from `/api/commands/file`, written into the gateway's incoming transfer `handle` in its pieces,
     /// in order; more than `size` bytes is `digest`.
     #[inline(never)]
-    fn download(&mut self, id: &str, size: u64, handle: u32) -> Result<(), session::Failure> {
+    fn download(&mut self, id: &str, size: u64, handle: u32, deadline: u64) -> Result<(), session::Failure> {
         let query = alloc::format!("?agent_id={}&command_id={}", self.agent_id, id);
-        self.fetch_into("/api/commands/file", &query, size, handle)
+        self.fetch_into("/api/commands/file", &query, size, handle, deadline)
     }
 
-    /// `route`'s body into the gateway's incoming transfer `handle` in its pieces, in order; more than `size` is `digest`.
+    /// Resumes only from gateway-confirmed bytes, with the original execution deadline and a whole-file digest at commit.
     #[inline(never)]
-    fn fetch_into(&mut self, route: &str, query: &str, size: u64, handle: u32) -> Result<(), session::Failure> {
-        use session::Failure;
-        let (mut piece, mut offset, mut failed) = (Vec::with_capacity(PIECE), 0u64, None);
-        let status = {
-            let mut sink = |data: &[u8]| -> bool {
-                for b in data.chunks(PIECE) {
-                    if offset + (piece.len() + b.len()) as u64 > size { failed = Some(Failure::Digest); return false; }
-                    let room = PIECE - piece.len();
-                    piece.extend_from_slice(&b[..b.len().min(room)]);
-                    if piece.len() == PIECE {
-                        match gateway::write(GATEWAY, handle, offset, &piece) {
-                            Ok(Ok(())) => {}
-                            Ok(Err(e)) => { mind::println!("EFFECTOR: THE GATEWAY REFUSED {} BYTES AT {}: {:?}", piece.len(), offset, e); failed = Some(failure(e)); return false; }
-                            Err(e) => { mind::println!("EFFECTOR: THE GATEWAY DID NOT ANSWER A WRITE AT {}: {:?}", offset, e); failed = Some(Failure::Io); return false; }
-                        }
-                        offset += PIECE as u64;
-                        piece.clear();
-                        piece.extend_from_slice(&b[b.len().min(room)..]);
-                    }
-                }
-                true
-            };
-            self.send(Method::Get, route, query, "application/json", None, Some(&mut sink))
-        };
-        match (status, failed) {
-            (_, Some(f)) => Err(f),
-            (Some(200), None) if !piece.is_empty() => match gateway::write(GATEWAY, handle, offset, &piece) {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(e)) => { mind::println!("EFFECTOR: THE GATEWAY REFUSED {} BYTES AT {}: {:?}", piece.len(), offset, e); Err(failure(e)) }
-                Err(e) => { mind::println!("EFFECTOR: THE GATEWAY DID NOT ANSWER A WRITE AT {}: {:?}", offset, e); Err(Failure::Io) }
-            },
-            (Some(200), None) => Ok(()),
-            _ => Err(Failure::Upload),
-        }
+    fn fetch_into(&mut self, route: &str, query: &str, size: u64, handle: u32, deadline: u64) -> Result<(), session::Failure> {
+        let result = incoming::run(&mut Incoming { agent: self, route, query, handle }, size, deadline);
+        if workers::stop_marked().is_some() { self.stop_now(None); }
+        result.map_err(|f| {
+            mind::println!("EFFECTOR: DOWNLOAD {} FAILED {:?} AT {}/{} AFTER {} CONNECTIONS: {:?}", route, f.error.phase, f.offset, size, f.attempts, f.error.cause);
+            f.error.failure()
+        })
     }
 
     /// `deploy` in its MIND form (750-EFF-0008, contract 1.5 `mind-package-1`): the archive from
@@ -1028,7 +1068,7 @@ impl Agent {
                 Ok(Ok(h)) => h, Ok(Err(e)) => return Err(package_failure(e)), Err(_) => return Err(Failure::Unsupported),
             };
             let route = alloc::format!("/api/deployment/download/{}", package_id);
-            if let Err(f) = self.fetch_into(&route, "", p.size, handle) { let _ = gateway::close(GATEWAY, handle); return Err(f); }
+            if let Err(f) = self.fetch_into(&route, "", p.size, handle, o.deadline_ms) { let _ = gateway::close(GATEWAY, handle); return Err(f); }
             match gateway::package_commit(GATEWAY, handle) {
                 Ok(Ok(r)) => Ok(r),
                 Ok(Err(e)) => Err(package_failure(e)),
@@ -1077,7 +1117,7 @@ impl Agent {
             Err(_) => return Final::Failed(Failure::Unsupported),
         };
         mind::println!("EFFECTOR: {}: A RELEASE OF {} BYTES TO THE UPDATER", id, size);
-        if let Err(f) = self.download(id, size, handle) { let _ = gateway::close(GATEWAY, handle); return Final::Failed(f); }
+        if let Err(f) = self.download(id, size, handle, o.deadline_ms) { let _ = gateway::close(GATEWAY, handle); return Final::Failed(f); }
         let staged = match gateway::update_commit(GATEWAY, handle) {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => return self.update_answer(id, 1, &alloc::format!("not staged: {}", reason(e)), reason(e)),
