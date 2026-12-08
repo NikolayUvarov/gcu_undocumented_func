@@ -30,6 +30,8 @@ Skipping just the startup rewrite is insufficient. ACK completion appends a `don
 
 Independent read-only review found and closed a normal-start maintenance-error regression: the saved history now remains available to heartbeat/ACK and the existing unjournaled command/refusal/reboot path, while unsafe new journal writes stay disabled. No physical trial result is claimed.
 
+The first native `effector` runs on both architectures then failed before the first ACK. Release-binary inspection found overlapping by-value journal/session stack frames exceeding the 64 KiB native stack. The correction returns the session boxed and separates decoding and session construction into non-inlined frames. It builds on both architectures; corrected execution is pending. The original failures remain in the [validation record](../docs/validation/2026-12-08-effector-trial-journal.md#native-startup-regression-found-after-the-host-checks), and no fixture or stack limit is relaxed.
+
 The existing journal format and service interfaces are unchanged. Maintenance after explicit confirmation is permitted in the same process, so a healthy confirmed agent does not need another reboot to resume. This task does not assert that every other service preserves all private files or make the synchronous heartbeat independently scheduled.
 
 ## Related
