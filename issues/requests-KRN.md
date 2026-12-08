@@ -94,3 +94,18 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 3. State which evidence would distinguish a partial source snapshot from a scan-out artifact. DRV will collect it on the H5 and continue the DE2-side diagnosis.
 
 No change to the kernel or compositor is made by DRV. This request does not ask to weaken the tearing acceptance criterion or to infer it from QEMU or counters.
+
+
+## H5 display restart cannot recover its scan-out (DRV, 2026-12-08)
+
+**For:** 100004-DRV-0125; MC-6.1, MC-12.1, MC-12.3.
+
+On H5 confirmed release 202612071704, source 541283cda21d62c8916b71ef6b3f87907e1982af, the running display driver had adopted U-Boot's GOP at 0x5e000000 and was scanning a flip buffer at 0x40230000. An owner-link replacement with the host-tested driver f4eb2ac8e (ELF SHA-256 8754a686e5f78e04ce25bbd766dd09ce448c8ece4bd07501c7385d3db8c45c39) stopped PID 36 and started PID 65. The replacement refused with `THE LAYER SCANS 0x40230000: NEITHER THE GOP'S FRAMEBUFFER (NO fb= GIVEN) NOR A BUFFER OF THE REGION BELOW 4 GIB; NOTHING WRITTEN`. Compositor reported that PID 36 ended and reverted to the framebuffer path.
+
+The service never entered its flip loop, so its zero CPU/syscall delta is not an improvement measurement. The session returned the service to its boot image and restarted this test board; the original release again adopted U-Boot's scan-out and accepted both buffers. No slot was overwritten.
+
+Source follow-up on exact source 541283cda establishes the missing address: init calls `framebuffer_at()` at the beginning of boot; this function calls `STAT_PHYSMAP`, ignores its error and returns zero. Kernel `spawn_init` grants Platform/Spawn and the service endpoint, but no Observe/Control; `scheduler::control` refuses STAT without one of those rights. The zero is retained in `self.fb`, so `fb=` never enters the saved plan. The DMA region does match: `flip::adopt` reaches this refusal for `(None, Some(buffer))`. Its message misleadingly says neither address matches. This is not evidence that replace dropped arguments or lost DMA.
+
+Please make this early physical-map read authorized and handle failure explicitly, for example by obtaining a temporary Observe from the already held Platform and dropping it after the read. Preserve the driver's refusal when the original GOP is unknown. Test the initial init grants, a nonzero GOP address, and restart/replace while a back buffer is scanned. DRV will clarify its diagnostic wording under 0125.
+
+[Audit record](../issues-audit/2026-12-08-h5-display-restart-audit.md). DRV continues the new driver through a whole-slot update instead of repeating hot replacement.
