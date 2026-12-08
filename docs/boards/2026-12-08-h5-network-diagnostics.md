@@ -58,9 +58,17 @@ single counter identifies the root cause by itself.
 
 ## Validation state
 
-The native aarch64 and x86_64 release builds passed on this branch (7.87 s and 8.15 s). `tests/bcm_fmac_host.rs` compiled with five new cases:
-replenished valid and invalid transmit rings, interval peaks/cumulative counters, queue pause versus credit/flow
-refusal, and the completion boundary after a failed poll. These exercise the production driver through the existing
-SDIO model; they do not simulate RF loss or establish physical throughput. Tests have not yet been run: the source
-must first be published to `fast-test`, then the saved test binary will run on this own branch. There is no new H5
-hardware result or full integration-gate result for this source.
+Source `9be2a3c4b40d6b222289977811f9a5c5a2c8cf9c` was built on this own branch: native aarch64 and x86_64 release
+builds passed (7.87 s and 8.15 s). The coordinator then published it in `fast-test`
+`92e0848564f846de6391599c75c1922d7766a5d4`; tests ran only after that acknowledgement, on this own branch:
+
+| Check | Result |
+|---|---|
+| `rustc --edition=2021 --test tests/bcm_fmac_host.rs -o /tmp/mind-h5-network-bcm-fmac-tests`, then that binary | 70 passed, 0 failed, 0 ignored; 0.03 s |
+| `rustc --edition=2021 --test tests/sunxi_sdio_host.rs -o /tmp/mind-h5-network-sdio-tests`, then that binary | 20 passed, 0 failed, 0 ignored; 0.01 s |
+
+The five new BCM cases cover replenished valid and invalid transmit rings, interval peaks/cumulative counters,
+queue pause versus credit/flow refusal, and the completion boundary after a failed poll. All 65 previous BCM cases,
+including held-frame order and full-ring backpressure, ran unchanged. These exercise the production driver through
+the existing SDIO model; they do not simulate RF loss or establish physical throughput. There is no new H5 hardware
+result or full integration-gate result for this source.

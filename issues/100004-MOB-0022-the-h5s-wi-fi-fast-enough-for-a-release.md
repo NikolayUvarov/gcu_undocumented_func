@@ -176,8 +176,9 @@ per-frame path does not use that loop, so this is not claimed as the cause of it
 The chip log now resets its actual interval maxima (previously lifetime peaks were labelled `LAST ... S`) and reports
 queue pauses, final credit/flow refusals, poll gaps/errors and the empty-unmapped reply counts once per minute.
 The [source and measurement note](../docs/boards/2026-12-08-h5-network-diagnostics.md) distinguishes these observations
-from loss, firmware delay and scheduler delay. The aarch64 release build passed and five new SDIO-model cases compiled;
-execution awaits raw publication. No new physical throughput or weak-link claim is made.
+from loss, firmware delay and scheduler delay. Source `9be2a3c4b` built for aarch64 and x86_64, then was published in
+`fast-test` `92e084856`. After publication, all 70 BCM cases (five new) and 20 SDIO cases passed on the own branch.
+No new physical throughput or weak-link claim is made.
 
 ## Related
 
