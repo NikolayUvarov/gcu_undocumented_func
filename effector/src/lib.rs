@@ -7,6 +7,7 @@ pub mod incoming;
 pub mod bench;
 pub mod config;
 pub mod journal;
+pub mod trial_journal;
 pub mod json;
 pub mod session;
 pub mod telemetry;

@@ -1,0 +1,262 @@
+//! Actual trial recovery and session admission against a faulting file adapter (801-EFF-0038).
+#![allow(dead_code)]
+extern crate alloc;
+#[path = "../libmind/src/sha256.rs"] mod sha256;
+#[path = "../effector/src/session.rs"] mod session;
+#[path = "../effector/src/journal.rs"] mod journal;
+#[path = "../effector/src/update.rs"] mod update;
+#[path = "../effector/src/trial_journal.rs"] mod trial_journal;
+use session::{Accepted, Command, Final, Outcome, Session, Time};
+use trial_journal::{Error, Files, Gate, Name};
+use update::Trial;
+
+#[derive(Clone, Default)]
+struct Disk { journal: Option<Vec<u8>>, new: Option<Vec<u8>>, operations: Vec<&'static str>, fault: Option<&'static str> }
+impl Files for Disk {
+    fn read(&mut self, name: Name, _: usize) -> Result<Option<Vec<u8>>, Error> {
+        self.operations.push(if name == Name::Journal { "read-journal" } else { "read-new" });
+        if self.fault == Some("read") { return Err(Error::Io); }
+        Ok(if name == Name::Journal { self.journal.clone() } else { self.new.clone() })
+    }
+    fn write_new(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.operations.push("write-new");
+        self.new = Some(bytes.to_vec());
+        if self.fault == Some("write") { self.new.as_mut().unwrap().truncate(bytes.len() / 2); return Err(Error::Io); }
+        if self.fault == Some("flush") { return Err(Error::Io); }
+        Ok(())
+    }
+    fn remove_journal(&mut self) -> Result<(), Error> {
+        self.operations.push("remove-journal");
+        if self.fault == Some("remove") { return Err(Error::Io); }
+        self.journal = None;
+        Ok(())
+    }
+    fn promote(&mut self) -> Result<(), Error> {
+        self.operations.push("promote");
+        if self.fault == Some("promote") { return Err(Error::Io); }
+        self.journal = Some(self.new.take().ok_or(Error::Io)?);
+        Ok(())
+    }
+}
+
+fn command(id: &str) -> Command<'_> {
+    Command { id, agent_id: "mind-test", action: "unknown", program: "", payload: "{}", expires_unix: Some(100) }
+}
+fn time(ms: u64) -> Time { Time { monotonic_ms: ms, unix_seconds: Some(1) } }
+fn accepted(s: &mut Session, ms: u64) {
+    let beat = s.heartbeat(ms).unwrap().unwrap();
+    s.heartbeat_done(beat, Outcome::Accepted, ms, 0).unwrap();
+}
+fn encoded(s: &Session) -> Vec<u8> {
+    let mut out = Vec::new();
+    assert!(journal::write_all(s.journal(), &mut |b| { out.extend_from_slice(b); true }));
+    out
+}
+fn saved(count: usize, done: bool) -> Disk {
+    let mut records = Vec::new();
+    for i in 0..count {
+        let mut s = Session::new("mind-test", &[], 0).unwrap();
+        let Accepted::Store(store) = s.receive_with(command(&format!("cmd-{i}")), time(0), Final::Completed).unwrap() else { panic!() };
+        records.push(store.record);
+    }
+    let s = Session::restore("mind-test", &records, &vec![done; count], 0).unwrap();
+    Disk { journal: Some(encoded(&s)), ..Disk::default() }
+}
+fn read_only(d: &Disk) { assert!(d.operations.iter().all(|op| op.starts_with("read-")), "{:?}", d.operations); }
+
+#[test]
+fn trial_restores_records_and_torn_tail_without_touching_either_file() {
+    let mut disk = saved(2, false);
+    disk.journal.as_mut().unwrap().extend_from_slice(b"cut-command deadbeef");
+    disk.new = Some(b"stale incomplete rewrite".to_vec());
+    let before = disk.clone();
+    let mut gate = Gate::new(true);
+    let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
+    assert_eq!(s.record_count(), 2);
+    accepted(&mut s, 0);
+    for state in [None, Some(Trial::Deciding), Some(Trial::Refused), Some(Trial::NoTrial)] {
+        assert!(!gate.observe(state, &mut disk, &mut s).unwrap());
+        assert!(s.next_ack(time(1_000_000)).unwrap().is_none());
+        assert!(s.poll(1_000_000).unwrap().is_none());
+        assert!(!s.runnable(&command("new"), time(1)));
+        assert_eq!(s.receive(command("new"), time(1)), Err(session::Error::Busy));
+        assert_eq!(gate.rewrite(&mut disk, &s), Err(Error::Held));
+    }
+    read_only(&disk);
+    assert_eq!((&disk.journal, &disk.new), (&before.journal, &before.new));
+    assert!(gate.held() && s.journal_held());
+}
+
+#[test]
+fn confirmed_transition_repairs_once_then_replays_the_exact_saved_answer() {
+    let mut disk = saved(2, false);
+    disk.journal.as_mut().unwrap().extend_from_slice(b"cut-command abab");
+    disk.new = Some(b"old partial rewrite".to_vec());
+    let mut gate = Gate::new(true);
+    let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
+    let before: Vec<_> = s.journal().collect();
+    accepted(&mut s, 0);
+    assert!(gate.observe(Some(Trial::Confirmed), &mut disk, &mut s).unwrap());
+    assert!(!gate.held() && !s.journal_held());
+    let operations = disk.operations.clone();
+    assert!(!gate.observe(Some(Trial::Confirmed), &mut disk, &mut s).unwrap());
+    assert_eq!(disk.operations, operations);
+    assert_eq!(disk.journal.as_ref().unwrap(), &encoded(&s));
+    assert!(disk.new.is_none());
+    let ack = s.next_ack(time(1)).unwrap().unwrap();
+    assert_eq!(ack.record, before[0].0);
+    s.ack_done(ack, Outcome::Accepted, 1, 0).unwrap();
+    assert_eq!(s.next_ack(time(2)).unwrap().unwrap().record, before[1].0);
+    assert!(!s.runnable(&command("cmd-0"), time(3)));
+}
+
+#[test]
+fn new_only_is_read_on_trial_and_promoted_before_it_is_rewritten() {
+    let mut disk = saved(1, true);
+    disk.new = disk.journal.take();
+    let before = disk.new.clone();
+    let mut gate = Gate::new(true);
+    let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
+    read_only(&disk);
+    assert!(disk.journal.is_none());
+    assert_eq!(disk.new, before);
+    gate.observe(Some(Trial::Confirmed), &mut disk, &mut s).unwrap();
+    assert_eq!(&disk.operations[2..], &["promote", "write-new", "remove-journal", "promote"]);
+    assert_eq!(disk.journal, before);
+}
+
+#[test]
+fn current_journal_wins_over_new_and_an_io_error_never_becomes_empty_history() {
+    let mut disk = saved(1, false);
+    disk.new = Some(b"not a journal".to_vec());
+    assert_eq!(Gate::new(true).restore(&mut disk, "mind-test", 0).unwrap().record_count(), 1);
+    assert_eq!(disk.operations, ["read-journal"]);
+    disk.operations.clear();
+    disk.fault = Some("read");
+    assert!(matches!(Gate::new(true).restore(&mut disk, "mind-test", 0), Err(Error::Io)));
+    assert_eq!(disk.operations, ["read-journal"]);
+}
+
+#[test]
+fn malformed_and_oversize_history_refuse_without_writes() {
+    for bytes in [b"effector-journal 2\n".to_vec(), vec![b'x'; trial_journal::MAX_BYTES + 1]] {
+        let mut disk = Disk { journal: Some(bytes), ..Disk::default() };
+        assert!(Gate::new(true).restore(&mut disk, "mind-test", 0).is_err());
+        read_only(&disk);
+    }
+}
+
+#[test]
+fn full_expired_journal_cannot_evict_or_execute_until_confirmation() {
+    let mut disk = saved(session::RECORDS_MAX, true);
+    let before = disk.journal.clone();
+    let mut gate = Gate::new(true);
+    let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
+    let now = Time { monotonic_ms: 1, unix_seconds: Some(200) };
+    let cmd = Command { expires_unix: Some(300), ..command("new") };
+    assert!(!s.runnable(&cmd, now));
+    assert_eq!(s.receive(cmd, now), Err(session::Error::Busy));
+    assert_eq!(disk.journal, before);
+    gate.observe(Some(Trial::Confirmed), &mut disk, &mut s).unwrap();
+    assert!(s.runnable(&cmd, now));
+    let Accepted::Store(store) = s.receive_with(cmd, now, Final::Completed).unwrap() else { panic!() };
+    assert!(store.rewrite);
+    gate.rewrite(&mut disk, &s).unwrap();
+    s.stored(store, true).unwrap();
+    assert_eq!(journal::read(disk.journal.as_ref().unwrap(), "mind-test").unwrap().1, session::RECORDS_MAX);
+}
+
+#[test]
+fn failed_confirmation_maintenance_keeps_admission_held_and_history_recoverable() {
+    for fault in ["write", "flush", "remove", "promote"] {
+        let mut disk = saved(2, false);
+        let before = disk.journal.clone();
+        let mut gate = Gate::new(true);
+        let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
+        disk.fault = Some(fault);
+        assert_eq!(gate.observe(Some(Trial::Confirmed), &mut disk, &mut s), Err(Error::Io));
+        assert!(gate.held() && s.journal_held());
+        assert_eq!(s.receive(command("new"), time(1)), Err(session::Error::Busy));
+        disk.fault = None;
+        let restored = Gate::new(true).restore(&mut disk, "mind-test", 0).unwrap();
+        assert_eq!(encoded(&restored), before.clone().unwrap());
+        assert!(gate.observe(Some(Trial::Confirmed), &mut disk, &mut s).unwrap());
+        assert_eq!(disk.journal, before);
+    }
+}
+
+#[test]
+fn absent_and_empty_journals_do_not_create_new_on_trial() {
+    for existing in [None, Some(Vec::new()), Some(journal::HEADER.as_bytes().to_vec())] {
+        let mut disk = Disk { journal: existing.clone(), ..Disk::default() };
+        let mut gate = Gate::new(true);
+        let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
+        assert_eq!(s.record_count(), 0);
+        assert_eq!(disk.journal, existing);
+        assert!(disk.new.is_none());
+        read_only(&disk);
+        assert!(gate.observe(Some(Trial::Confirmed), &mut disk, &mut s).unwrap());
+        assert!(!s.journal_held());
+        assert_eq!(disk.journal, existing.map(|_| journal::HEADER.as_bytes().to_vec()));
+    }
+}
+
+#[test]
+fn ordinary_boot_compacts_and_keeps_done_replay_state() {
+    let mut disk = saved(3, true);
+    let expected = disk.journal.clone();
+    disk.journal.as_mut().unwrap().extend_from_slice(b"partial");
+    let s = Gate::new(false).restore(&mut disk, "mind-test", 0).unwrap();
+    assert!(!s.journal_held() && !s.busy());
+    assert_eq!(disk.journal, expected);
+    assert_eq!(&disk.operations[1..], &["write-new", "remove-journal", "promote"]);
+}
+
+#[test]
+fn ordinary_boot_maintenance_failure_preserves_heartbeat_and_degraded_command_path() {
+    for fault in ["write", "flush", "remove", "promote"] {
+        let mut disk = saved(1, false);
+        let mut gate = Gate::new(false);
+        disk.fault = Some(fault);
+        let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
+        assert_eq!(gate.failure(), Some(Error::Io));
+        assert!(!gate.held() && !gate.writable());
+        assert!(s.journal_failed() && !s.journal_held());
+        accepted(&mut s, 0);
+        assert!(s.poll(0).unwrap().is_some(), "the native poll can still dispatch its unjournaled refusal/reboot path");
+        assert!(s.next_ack(time(0)).unwrap().is_some(), "the complete saved result is still available");
+        assert_eq!(s.receive(command("new"), time(1)), Err(session::Error::Journal));
+        disk.fault = None;
+        let recovered = Gate::new(true).restore(&mut disk, "mind-test", 0).unwrap();
+        assert_eq!(recovered.record_count(), 1);
+    }
+}
+
+#[test]
+fn confirmation_checks_are_periodic_and_heartbeats_continue() {
+    let mut disk = saved(1, false);
+    let mut gate = Gate::new(true);
+    let mut s = gate.restore(&mut disk, "mind-test", 0).unwrap();
+    assert!(gate.check_due(0));
+    assert!(!gate.check_due(1));
+    assert!(!gate.check_due(trial_journal::CHECK_MS - 1));
+    assert!(gate.check_due(trial_journal::CHECK_MS));
+    accepted(&mut s, 0);
+    accepted(&mut s, 30_000);
+    assert!(s.registered() && s.journal_held());
+    s.stop(30_001);
+    accepted(&mut s, 30_001);
+    assert!(s.shutdown_done());
+    read_only(&disk);
+}
+
+#[test]
+fn failed_accepted_notice_is_retried_until_init_acknowledges_it() {
+    let mut last = Some("started");
+    let mut attempts = 0;
+    assert!(!trial_journal::notice(&mut last, "accepted", || { attempts += 1; false }));
+    assert_eq!(last, Some("started"));
+    assert!(trial_journal::notice(&mut last, "accepted", || { attempts += 1; true }));
+    assert!(trial_journal::notice(&mut last, "accepted", || { attempts += 1; panic!("already acknowledged") }));
+    assert_eq!((last, attempts), (Some("accepted"), 2));
+}
