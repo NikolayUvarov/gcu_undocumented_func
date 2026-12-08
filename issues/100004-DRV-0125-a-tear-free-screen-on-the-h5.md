@@ -1,6 +1,6 @@
 # 100004-DRV-0125 — A tear-free screen on the Orange Pi Zero Plus2 (Allwinner H5): a page flip at vertical blank on U-Boot's mode
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-07: phase 2 exercised on the H5, release 202612071704; the maintainer reports that physical tearing remains) · **Blocked by:** diagnosis and correction of visible tearing; [KRN snapshot diagnostics request](requests-KRN.md#h5-compositor-snapshot-diagnostics-after-the-physical-tearing-check-failed); the six test flips · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-08: sleeping polls deployed in release 202612080419, CPU overhead reduced; physical tearing remains unverified after the change) · **Blocked by:** diagnosis and correction of visible tearing; [KRN snapshot diagnostics request](requests-KRN.md#h5-compositor-snapshot-diagnostics-after-the-physical-tearing-check-failed); the six test flips · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
 
 ## Problem
 
@@ -213,6 +213,10 @@ These are `KRN`'s to make: `init`, the kernel, `common/`, the compositor and `di
 - the TCON's vertical-blank interrupt (SPI 86) in place of the poll;
 - the H616's DE33 (DRV-0122), whose mixer has its own double-buffer register (Linux's `SUN50I_MIXER_GLOBAL_DBUFF`).
 
+## Restart follow-up, 2026-12-08
+
+The first attempt to hot-replace the driver refused to adopt the running back buffer because no original `fb=` was passed. Source review identifies init's unauthorized early STAT_PHYSMAP call; the retained DMA region matches, despite the driver's ambiguous refusal wording. The session restored the original release by a normal board restart. The zero syscall delta from the refused replacement is not evidence for the sleeping-poll change. [Audit and KRN request](../issues-audit/2026-12-08-h5-display-restart-audit.md). Clarify the DRV refusal wording when this lifecycle case is integrated; retain the refusal while the original GOP address is unknown.
+
 ## Acceptance criteria
 
 - [x] **Phase 1:** the design, the registers with their sources, the `display.wit` 1.6 proposal and `KRN`'s part (this issue).
@@ -231,11 +235,17 @@ These are `KRN`'s to make: `init`, the kernel, `common/`, the compositor and `di
 
 ### 2026-12-08: sleeping polls of the hardware load bit
 
-The H5 still runs release 202612071704, whose driver spins on `monotonic_ns()` for each sub-millisecond pause. A controlled interval around 20 gateway pings on 2026-12-08 added 4,600,412 system calls and 298 CPU ticks to `sunxi_display`; the pings completed in 19.838 s and the surrounding `ps` calls add time. This identifies clock polling overhead, not the cause of the radio stalls or visible tearing. The kernel serves these clock calls without its scheduler lock.
+The baseline H5 ran release 202612071704, whose driver spins on `monotonic_ns()` for each sub-millisecond pause. A controlled interval around 20 gateway pings on 2026-12-08 added 4,600,412 system calls and 298 CPU ticks to `sunxi_display`; the pings completed in 19.838 s and the surrounding `ps` calls add time. This identifies clock polling overhead, not the cause of the radio stalls or visible tearing. The kernel serves these clock calls without its scheduler lock.
 
 The driver now separates the startup measurement's 50 us sampling from load observations: pending loads are checked after sleeping at least 1 ms, with the existing longer sleep during active scan. The mixer's load bit remains clear after the hardware latch, so the old buffer is still released only after that bit is observed clear. Register writes, buffer ownership and the original absolute deadline are unchanged. A late poll may observe an additional counter wrap after the latch; counters and scan-line samples remain observations rather than exact latch times.
 
 The host model records the hardware latch time independently of the next poll, models the production delay's whole-millisecond sleep, and adds checks for no short runtime waits, load visibility after a stretched wait, and the fixed deadline after a late wake with stopped scan. The crate builds for aarch64 and x86-64 on LEG9 without warnings. After code `f4eb2ac8e` reached fast-test in `92e084856`, the focused host suites passed on the own branch on LEG9: flip **25**, display **14**, compositor flip **4**, no ignored cases. Restoring the old 50 us load poll in an isolated mutant makes the new runtime-sleep check fail. Hardware CPU use, throughput and tearing will be checked separately; no tests ran on fast-test. This is not a claim that tearing or network stalls are fixed.
+
+### 2026-12-08: confirmed deployment and CPU observation
+
+Release **202612080419**, source **51ea90c03c598c47d93ef9efef6dc8c5f8d6846e**, is confirmed in slot B; A retains 202612071704. On each release, wm was running in the background on console 1 and `keys` was foreground on console 2. Around a 20-ping interval (~20 s, plus surrounding `ps` calls), the old driver added **4,600,412 system calls / 298 CPU ticks**, and the sleeping driver **13,846 / 7**. This is an observed reduction in this setup, not a proof of a fixed CPU budget. Idle ping was 20/20 on each: mean 18.955 ms before and 20.487 ms after; no network improvement follows from these samples.
+
+The new driver continues flipping, with roughly 3432–3464 requests per minute and no reported missed load in the sampled minutes. Completion scan-line observations range into active scan; they are the time of the software observation, not an exact hardware latch timestamp. Physical tearing and the six colour flips remain unchecked. [Board evidence](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#2026-12-08-resumption-and-sleeping-display-polls) records the source and limits. The previous withdrawal from landing remains in force for the incomplete tearing task.
 
 ### 2026-12-07: phase 2 running on the H5
 

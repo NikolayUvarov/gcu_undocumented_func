@@ -131,3 +131,16 @@ Still on H5 release 202612071704, source 541283cda21d62c8916b71ef6b3f87907e1982a
 ### Physical LED-strip remote reception
 
 The maintainer pressed buttons on the remote of a multicolour LED-strip controller. On the same H5 release 202612071704, `sunxi_ir` logged fourteen unique `NO KEY FOR necx` codes with address 0x00ef: 0xef04, 0xef05, 0xef06, 0xef08, 0xef09, 0xef0a, 0xef0c, 0xef0e, 0xef10, 0xef0d, 0xef01, 0xef00, 0xef12, 0xef16. The remote's model and button labels were not supplied. This establishes physical reception and decoding of those presses; it does not establish a complete remote inventory, repeat/hold behavior or application key delivery. No mapping was installed. The earlier cable-injected F7 only validated the `keys` observer and is not IR evidence. See [DRV-0124](../../../issues/100004-DRV-0124-the-h5s-ir-receiver.md).
+
+
+## 2026-12-08: resumption and sleeping display polls
+
+Own branch `codex/100004-DRV-0125-h5-tearing`, source `51ea90c03c598c47d93ef9efef6dc8c5f8d6846e`, includes EFF-0037, MOB-0022's bounded TX loop/backpressure meter, and DRV-0125's sleeping load polling. Built on its own branch and merged into fast-test before tests, never built or tested there. Release **202612080419** is confirmed in slot B; previous **202612071704** remains in A.
+
+The deployed server delivered a 33,029,568-byte signed bundle despite a closed HTTP connection: the new agent resumed from gateway-confirmed offset 19,595,264, the original whole SHA-256 matched, and the updater installed 127 files / 32,765,920 bytes. Operation `20261208042240.173472846_005855` completed with slot B confirmed. [EFF evidence](../../validation/2026-12-08-effector-incoming.md) contains the hash and native x86/aarch64 integration results. A real resumed update is demonstrated; independent heartbeat during download and a stable radio link are not.
+
+On the previous boot, ping during that download lost 8 of 20 packets, with replies 12.324/295.608/835.905 ms minimum/mean/maximum. The new radio meter is now deployed, but its idle zero-error counts do not diagnose that load. The card still uses the no-ring path.
+
+With wm background on console 1 and `keys` foreground on console 2, comparable ~20-second idle-ping intervals changed `sunxi_display` from 4,600,412 system calls and 298 CPU ticks to 13,846 calls and 7 ticks. These are process counter differences, with `ps` overhead at the interval edges; no strict CPU guarantee is asserted. Both intervals received 20/20 pings (mean 18.955 ms before, 20.487 ms after). The driver continues flips and records observed TCON lines, but the user has not repeated the physical tearing check. A smooth display is still not claimed.
+
+Hot replacement before the slot update refused scan-out adoption because init had not passed `fb=`. The old release was restored by a normal H5 restart; no zero-activity sample from the refused driver counts as a performance result. [Audit](../../../issues-audit/2026-12-08-h5-display-restart-audit.md) records the missing Observe grant to init's early physical-map read and the request to KRN.

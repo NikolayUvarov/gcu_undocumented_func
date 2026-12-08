@@ -1,6 +1,6 @@
 # 100004-MOB-0022 — The H5's Wi-Fi fast enough for a release through Effector
 
-**Type:** driver (`bcm_fmac`'s data path) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-07: main changes and DRV's display/IR branches updated through Wi-Fi; small deliveries passed, but three later release downloads failed; ring weak-link diagnosis pending) · **Blocked by:** stalled long transfers and the ring's weak-link behavior; [EFF interrupted-download request](requests-EFF.md#a-cut-archive-download-goes-on-from-where-it-stopped-krn-2026-11-19-for-801s-s7-and-s8) (NET agreed to the 1.1 shape on 2026-12-03) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-11.5, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver (`bcm_fmac`'s data path) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-08: 33 MB update resumed and confirmed; radio counters deployed, loaded loss and ring weak-link diagnosis remain) · **Blocked by:** loaded radio-path stalls and the ring's weak-link behavior; EFF resumption completed in [801-EFF-0037](../issues-done/801-EFF-0037-resume-incoming-downloads.done) (NET agreed to the 1.1 shape on 2026-12-03) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-11.5, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -42,6 +42,12 @@ Three attempts to deliver the 33011896-byte diagnostic release 202612071900 ende
 The serial log records `/api/commands/file BODY: Transport`, multi-second TCP stalls, then Wi-Fi deauthentication (reason 4), automatic rejoin and DHCP recovery. The second connection closed after 5460 KiB in 185437 ms (29 KiB/s); that is a socket total, not the verified archive offset. Nearby firmware counters show no receive drops or sequence gaps. Effector intentionally exited after 300 s without a server answer, was restarted by init, recovered the failed command and eventually acknowledged it. This is not a crash or a board reboot. A later signal sample was -62 dBm; gateway ping returned 5/5, minimum/mean/maximum 18.408/287.029/800.880 ms.
 
 The root cause of the radio-path stalls is not isolated. The prior short successful runs do not establish long-transfer stability. The existing EFF request to resume a partial download was supplemented on main (`fb7e915e3`) and EFF/NET notified on `internal-dev-messages`; a fourth identical download was not attempted. [Detailed observations](../docs/boards/2026-12-07-h5-timings.md#later-long-transfer-failures).
+
+## Progress, 2026-12-08
+
+[EFF-0037](../issues-done/801-EFF-0037-resume-incoming-downloads.done) resumed the actual 33,029,568-byte signed update after `Http(Closed)` at acknowledged offset 19,595,264. The whole digest matched, and combined source `51ea90c03` reached confirmed slot B as release 202612080419. The download took about 301 s including recovery. This satisfies a practical interrupted-update case, not link stability: during that download on the previous no-ring/display build, gateway ping lost 8 of 20 requests (mean of replies 295.608 ms, maximum 835.905 ms).
+
+The new release includes the 32-attempt TX pump bound and minute backpressure counters. Its current station path still refuses frame-ring attachment and uses calls; the bound is not credited as a fix for that path's stalls. Idle observations on the new build show no queue pauses, missing credit, flow refusals or poll errors; their bounded minute maxima now reset. Loaded counters are still being collected. A 33 MB and an 8 MiB ordinary `deliver_file` were refused `bounds` before transfer by the owner's policy; the following idle ping sample is explicitly excluded from loaded measurements. The policy was not raised for a diagnostic.
 
 ## Measured on the board (2026-12-03)
 
