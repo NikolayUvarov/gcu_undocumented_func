@@ -50,3 +50,12 @@ Effector update operation `20261207170325.122827049_005813` completed with slot 
 ```
 
 The excerpt omits log prefixes but retains the values. The captured screenshot (Effector operation `20261207171124.319358582_005815`, 85701 bytes, SHA-256 `19eede882846970cdb75c8cf59e9f10dd457edc48ccf9756d614cd2a1c476f40`) shows the shell console. It establishes that the compositor draws the screen; it does not establish that the HDMI cable and monitor show it. The maintainer subsequently confirmed that the console is visible and sharp on the physical HDMI monitor. Unplug/replug remains pending. These observations are for this board and release only, not QEMU or other monitors (MC-12.1).
+
+
+## 2026-12-08: confirmed agent update and display retained
+
+Same bench board, card, firmware and monitor as the named December 7 run; their complete identities were not recaptured. Shared aarch64 release **202612080506**, combined own-branch source **3d5312f924737321a269ccf46cff2812425babb5**, built on its own branch and published in raw fast-test 313f04b74 before hardware checks. Bundle 33,035,568 bytes, SHA-256 `f810aa38d1eb346fbe536d5663741734876b7a7e929dc0001d6dd09eaf354c0d`.
+
+Effector operation `20261208052518.945396530_005878` ran from 05:25:26.656 to 05:29:39.760 UTC and completed with **slot B confirmed**; slot A keeps 202612071701. The new EFF-0038 agent read 19 saved results with its trial journal held read-only, connected using the existing explicit `token none`, then compacted only after init confirmation and returned the kept update result. Init accepted the heartbeat 16 s after READY. Native x86/aarch64 update/rollback evidence is separate in [the EFF validation](../../validation/2026-12-08-effector-trial-journal.md); no physical forced fallback was performed here.
+
+`sunxi_display` again reads the P24h-10 EDID and reports 1920x1080 at 60 Hz, pixel clock 148.5 MHz, pitch 7680; the PHY locks in 204 us and the compositor draws the first screen. Screenshot operation `20261208053049.670417078_005880` returns a readable console, including trial confirmation and the final ACK. The gateway's PNG is scaled to 1280x720; this does not change the logged hardware mode. The maintainer's physical clarity confirmation remains the December 7 observation, not a new visual assertion. HDMI reconnect is still pending.
