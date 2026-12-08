@@ -217,6 +217,8 @@ pub struct Needed { pub arm: Core, pub socram: Core, pub sdio: Core, pub d11: Co
 pub struct Counts {
     pub frames: u32, pub events: u32, pub data: u32, pub dropped: u32, pub bad: u32, pub gaps: u32, pub stale: u32, pub empty: u32, pub not_events: u32,
     pub received: u32, pub rx_full: u32, pub rx_odd: u32, pub sent: u32,
+    /// Polls leaving unread frames behind a full queue; data sends refused for credit or flow, after their retry poll.
+    pub rx_paused: u32, pub tx_no_credit: u32, pub tx_flow: u32,
 }
 
 /// What the data path cost, for the log: the polls of the chip (the SDIO core's status read, the frames after it), the
@@ -226,6 +228,8 @@ pub struct Counts {
 pub struct Meter {
     pub polls: u32, pub poll_ns: u64, pub poll_max: u64, pub status_ns: u64, pub status_max: u64,
     pub reads: u32, pub read_ns: u64, pub read_max: u64, pub empty: u32, pub sends: u32, pub send_ns: u64, pub send_max: u64,
+    /// The longest interval from a service return to the next entry; includes scheduling, other work and logging.
+    pub poll_gap_max: u64, pub poll_errors: u32,
 }
 
 fn spent(total: &mut u64, most: &mut u64, ns: u64) { *total += ns; *most = (*most).max(ns); }
@@ -324,6 +328,7 @@ pub struct Chip<B: Bus, C: Clock> {
     pub mailbox: Option<u32>,
     pub counts: Counts,
     pub meter: Meter,
+    last_poll_end: Option<u64>,
     /// More frames waited when the last read stopped at FRAMES_MAX.
     rx_pending: bool,
     /// The firmware's chanspec encoding (WLC_GET_VERSION), 0 until asked.
@@ -401,7 +406,7 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         let none = Core::default();
         Chip {
             host, card, window: None, id: 0, cores: Cores::default(), needed: Needed { arm: none, socram: none, sdio: none, d11: none, pmu: 0 }, ram: 0,
-            tx_sequence: 0, window_max: 1, rx_sequence: 0, flow: 0, request: 0, mailbox: None, counts: Counts::default(), meter: Meter::default(), rx_pending: false, io_type: 0,
+            tx_sequence: 0, window_max: 1, rx_sequence: 0, flow: 0, request: 0, mailbox: None, counts: Counts::default(), meter: Meter::default(), last_poll_end: None, rx_pending: false, io_type: 0,
             events: Events::default(), scan: Scan::default(), frames: Frames::default(), not_event: None, rx: [0; RX_BYTES], tx: [0; TX_BYTES],
         }
     }
@@ -526,15 +531,27 @@ impl<B: Bus, C: Clock> Chip<B, C> {
 
     // ----- The control channel.
 
-    // The SDIO core's interrupt status, acknowledged; the mailbox read and acknowledged; frames read while any come (and
-    // while more waited after the last read's FRAMES_MAX). Each frame goes to `frame`, with its header and its length in
-    // rx (0: drained, too long). With `room`, the reading stops while the received frames' queue is full: the rest wait
-    // in the chip for the next poll, not dropped (100004-MOB-0022).
+    /// The cumulative meter and this interval's maxima; sampling starts new maxima without touching the data path.
+    pub fn take_meter(&mut self) -> Meter {
+        let meter = self.meter;
+        self.meter.poll_max = 0;
+        self.meter.status_max = 0;
+        self.meter.read_max = 0;
+        self.meter.send_max = 0;
+        self.meter.poll_gap_max = 0;
+        meter
+    }
+
+    // Acknowledges status and reads at most FRAMES_MAX frames, stopping before a full queue when `room` is required.
     fn service(&mut self, room: bool, frame: &mut dyn FnMut(&mut Self, Header, usize) -> Result<(), Error>) -> Result<bool, Error> {
         let start = self.host.clock.now_ns();
+        if let Some(end) = self.last_poll_end { self.meter.poll_gap_max = self.meter.poll_gap_max.max(start.saturating_sub(end)); }
         let result = self.service_timed(room, frame);
-        let ns = self.host.clock.now_ns().saturating_sub(start);
+        let end = self.host.clock.now_ns();
+        self.last_poll_end = Some(end);
+        let ns = end.saturating_sub(start);
         self.meter.polls += 1;
+        if result.is_err() { self.meter.poll_errors += 1; }
         spent(&mut self.meter.poll_ns, &mut self.meter.poll_max, ns);
         result
     }
@@ -556,7 +573,7 @@ impl<B: Bus, C: Clock> Chip<B, C> {
         if status & INT_FRAME != 0 || self.rx_pending {
             self.rx_pending = false;
             for k in 0..FRAMES_MAX {
-                if room && self.frames.len() == RX_FRAMES { self.rx_pending = true; break; }
+                if room && self.frames.len() == RX_FRAMES { self.counts.rx_paused += 1; self.rx_pending = true; break; }
                 let Some((header, length)) = self.read_frame()? else { break };
                 frame(self, header, length)?;
                 if k + 1 == FRAMES_MAX { self.rx_pending = true; }
@@ -661,8 +678,8 @@ impl<B: Bus, C: Clock> Chip<B, C> {
     pub fn send_frame(&mut self, frame: &[u8]) -> Result<(), Error> {
         if frame.len() < ETHERNET_MIN || frame.len() > FRAME_MAX { return Err(Error::FrameSize(frame.len())); }
         if !sdpcm::credit(self.tx_sequence, self.window_max) || self.flow != 0 { self.poll()?; }
-        if !sdpcm::credit(self.tx_sequence, self.window_max) { return Err(Error::NoCredit); }
-        if self.flow != 0 { return Err(Error::Flow(self.flow)); }
+        if !sdpcm::credit(self.tx_sequence, self.window_max) { self.counts.tx_no_credit += 1; return Err(Error::NoCredit); }
+        if self.flow != 0 { self.counts.tx_flow += 1; return Err(Error::Flow(self.flow)); }
         let payload = event::BDC_HEADER + frame.len();
         self.tx[sdpcm::HEADER..sdpcm::HEADER + event::BDC_HEADER].copy_from_slice(&[event::BDC_VERSION << 4, 0, 0, 0]);
         self.tx[sdpcm::HEADER + event::BDC_HEADER..sdpcm::HEADER + payload].copy_from_slice(frame);

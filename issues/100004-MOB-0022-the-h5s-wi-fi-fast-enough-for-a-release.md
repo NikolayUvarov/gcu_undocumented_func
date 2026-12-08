@@ -180,6 +180,19 @@ refuse; it is MOB's to fix before that the ring's weakness on a weak link (above
 - Glommed superframes are dropped, not split: with `bus:txglom` 0 none came; a firmware that refuses it is said in the log.
 - Steady throughput past 2 MiB on a good signal, and anything on another board or AP (MC-12.1).
 
+## December 8 continuation: bounded ring work and measurements
+
+The long-transfer failures and later TCP stalls remain unresolved. A separate confirmed ring-library defect is
+fixed: a concurrently refilled transmit ring could keep `Radio::pump` in its transmit loop indefinitely; each pass
+now attempts at most 32 slots, including invalid or held frames, before receiving and returning. The board's current
+per-frame path does not use that loop, so this is not claimed as the cause of its failures.
+
+The chip log now resets its actual interval maxima (previously lifetime peaks were labelled `LAST ... S`) and reports
+queue pauses, final credit/flow refusals, poll gaps/errors and the empty-unmapped reply counts once per minute.
+The [source and measurement note](../docs/boards/2026-12-08-h5-network-diagnostics.md) distinguishes these observations
+from loss, firmware delay and scheduler delay. The aarch64 release build passed and five new SDIO-model cases compiled;
+execution awaits raw publication. No new physical throughput or weak-link claim is made.
+
 ## Related
 
 [100004-MOB-0015](100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.md) (`bcm_fmac`, `wlanfm.wit`),

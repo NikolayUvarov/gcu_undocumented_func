@@ -104,6 +104,8 @@ pub struct Moved { pub delivered: u32, pub sent: u32, pub dropped: u32, pub held
 
 /// The chip's polls one pass of the ring makes at most while frames wait in it and the ring has room.
 pub const RING_POLLS: usize = 8;
+/// Attempts per pass, including invalid frames and a held frame; a concurrent producer cannot postpone receiving.
+pub const RING_TX: usize = 32;
 
 /// A join under way: its BSS and channel, whether WPA2's keys are awaited, what the firmware said of it so far, when it
 /// began, and whether an authentication or association was refused, with its 802.11 status (0: none yet).
@@ -367,13 +369,13 @@ impl<B: Bus, C: Clock> Radio<B, C> {
     pub fn serve_ring(&mut self, on: bool) { self.ring = on; self.held = None; }
 
     /// One pass between the chip and `ring`: the frames the stack queued sent while the firmware takes them (one it
-    /// answers busy held for the next pass), then the received frames delivered while the ring has room, the chip polled
+    /// answers busy held for the next pass, RING_TX attempts at most), then the received frames delivered while the ring has room, the chip polled
     /// again while more wait there (RING_POLLS at most). Frames taken with no link up, from another source address, or
     /// of no Ethernet frame's size are dropped, as the station's `send` refuses them.
     pub fn pump(&mut self, ring: &mut dyn Ring) -> Result<Moved, Error> {
         let mut moved = Moved::default();
         let mut frame = [0u8; chip::FRAME_MAX];
-        loop {
+        for _ in 0..RING_TX {
             let length = match self.held.take() {
                 Some((held, length)) => { frame[..length].copy_from_slice(&held[..length]); length }
                 None => match ring.take(&mut frame) { Some(length) => length, None => break },
