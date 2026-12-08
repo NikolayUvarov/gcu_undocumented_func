@@ -172,7 +172,16 @@ class EffectorServerTests(unittest.TestCase):
         self.fixture.inject("/api/commands/file", "cut_download", 27)
         with self.assertRaises(http.client.IncompleteRead):
             self.request("GET", route)
+        status, tail, headers = self.request("GET", route, headers={"Range": "bytes=27-"})
+        self.assertEqual((status, tail), (206, data[27:]))
+        self.assertEqual(headers["Content-Range"], f"bytes 27-{len(data) - 1}/{len(data)}")
+        self.assertEqual(int(headers["Content-Length"]), len(data) - 27)
         self.assertEqual(self.request("GET", route)[1], data)
+        for value in (f"bytes={len(data)}-", f"bytes={len(data) + 1}-"):
+            status, body, headers = self.request("GET", route, headers={"Range": value})
+            self.assertEqual((status, body, headers["Content-Range"]), (416, b"", f"bytes */{len(data)}"))
+        for value in ("bytes=-10", "bytes=1-2", "bytes=1-,3-", "items=1-"):
+            self.assertEqual(self.request("GET", route, headers={"Range": value})[0], 400)
 
     def test_an_update_bundle_is_served_for_its_command(self):
         self.heartbeat()
