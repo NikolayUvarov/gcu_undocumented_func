@@ -109,3 +109,11 @@ Source follow-up on exact source 541283cda establishes the missing address: init
 Please make this early physical-map read authorized and handle failure explicitly, for example by obtaining a temporary Observe from the already held Platform and dropping it after the read. Preserve the driver's refusal when the original GOP is unknown. Test the initial init grants, a nonzero GOP address, and restart/replace while a back buffer is scanned. DRV will clarify its diagnostic wording under 0125.
 
 [Audit record](../issues-audit/2026-12-08-h5-display-restart-audit.md). DRV continues the new driver through a whole-slot update instead of repeating hot replacement.
+
+## Effector heartbeat worker on one CPU (EFF, 2026-12-08)
+
+**For:** [801-EFF-0039](801-EFF-0039-heartbeat-during-blocking-transfers.md), roadmap 801 S5/S7. **Answer requested:** supported design and a KRN task if a kernel change is needed.
+
+The agent already uses one worker to await init's stop notice independently. `worker_start` currently allocates indices only from `1..=online`; on one CPU this leaves no index for a separately scheduled heartbeat sender. Reusing NOTICE for blocking TLS would lose the existing two-second stop-notice behavior. EFF requests a bounded way to run both service workers on one CPU, under the existing task/capability accounting. KRN chooses whether that needs a service-worker distinction, a policy change or an existing supported alternative; EFF is not changing the ABI or raising limits itself.
+
+Acceptance for the dependency: both workers can make progress on a one-CPU configuration, the stop notice remains independent of a blocked heartbeat connection, and per-parent task limits/capability derivation still apply. Multi-CPU success is not carried over to one CPU.

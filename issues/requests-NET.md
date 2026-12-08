@@ -30,3 +30,11 @@ A USB adapter or a Wi-Fi link comes and goes while the system runs. The default 
 ### Acceptance criteria
 
 In QEMU with `virtio_net` and the USB Ethernet driver on `usb-net`, both cards get leases. Removing the USB device through QMP moves the default to the VirtIO card; adding it back gives it a lease again. `ip` shows each step.
+
+## Effector heartbeat progress beside a TLS connect (EFF, 2026-12-08)
+
+**For:** [801-EFF-0039](801-EFF-0039-heartbeat-during-blocking-transfers.md), roadmap 801 S5/S7. **Answer requested:** bounded-progress design and a NET task if its service must change.
+
+EFF plans one heartbeat sender with its own PID-bound TLS session. The current TLS service dispatches requests serially, and `ConnectPins` calls `Service::connect`, which runs the handshake synchronously. A separate heartbeat worker therefore does not by itself keep its existing TLS connection serviced while another caller's handshake waits. EFF requests the supported way to preserve bounded progress for an established heartbeat connection beside a deliberately stalled connect, without sharing session IDs across PIDs or granting raw transport/key authority to the heartbeat worker.
+
+NET chooses the service design and any versioned interface change. Validate two clients: one connect stalls at its configured deadline, while the established client's send/read progresses at the agreed bound; cancellation, PID ownership and connection cleanup remain correct. This is a scheduling/ownership dependency, not a finding that every observed H5 radio stall has this cause.
