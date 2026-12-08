@@ -1,0 +1,66 @@
+# H5 long transfers: bounded ring work and driver measurements, 2026-12-08
+
+Continuation of [100004-MOB-0022](../../issues/100004-MOB-0022-the-h5s-wi-fi-fast-enough-for-a-release.md),
+on `codex/100004-MOB-0022-long-transfers`, based on `fb7e915e39b6de5535aea993ce0c2e35a6c95dd0`.
+This changes the driver library and its log. It does not enable the draft frame-ring interface, change the firmware,
+country, radio settings or network timeouts, or establish why the physical link stalls.
+
+## Observed before these changes
+
+The December 7 observations (the coordinating branch's `docs/boards/2026-12-07-h5-timings.md` at
+`e8f27341d33b85c7e8b33834dfa79df9ddf2e693`) concern H5 release `202612071704`, source
+`541283cda21d62c8916b71ef6b3f87907e1982af`: the per-frame `wlanfm` 1.0 path, with no frame ring installed.
+Four 1 MiB deliveries succeeded at 91.5–115.0 KiB/s. Three later 33,011,896-byte release downloads failed with
+BODY Transport/`upload`; one logged DEAUTH_IND reason 4 and a later rejoin. Nearby counters showed no receive-queue
+loss or SDPCM sequence gap. Neither the small successes nor those counters establish sustained reliability.
+
+The maintainer's December 8 read-only log capture, from the same boot, still shows TCP acknowledgement and receive
+pauses of roughly 7–9 seconds. For the sampled minute windows `bcm_fmac` reported 9,771–11,540 calls, 191–277 received
+frames, no send answered Busy, no queue loss and no sequence gap. The chip poll maximum remained exactly 4,684 us
+in every sampled window. Private input files are `/tmp/mind-boards-20261208/{bcm-tail,net-tail}.txt`; they are not
+committed. This is evidence of continuing stalls, not evidence that the new source fixes them.
+
+## Two source defects addressed
+
+`Radio::pump` previously drained the transmit ring until empty or firmware refusal. Its consumer releases each slot,
+so a producer can refill it concurrently; the finite ring size does not bound this loop. Even invalid slots can keep
+the loop running without touching the chip. A pass now attempts at most 32 transmit slots, counting a held frame and
+invalid slots, before processing received frames and returning to its caller. Frames not taken remain in the ring;
+the existing held-frame ordering and the independent limit of eight extra receive polls remain. This is a work-count
+bound, not a wall-clock bound. The current board image does not call this ring path: this defect is not a demonstrated
+cause of its stalls, or of the earlier weak-link ring experiment.
+
+The log's `LAST ... S` chip maxima were lifetime maxima: `Summary` cleared only its snapshot, while the live
+`Chip::meter` kept each maximum forever. `Chip::take_meter` now returns the cumulative work counters and current
+interval peaks, then clears the live peaks. Serving starts with a fresh sample, excluding bring-up work. Sampling
+does not clear frames, firmware credit, counters or the last poll's completion time.
+
+## New bounded measurements
+
+One extra `BACKPRESSURE` line accompanies the existing minute summaries:
+
+- `RX QUEUE PAUSES`: polls stopped at a full eight-frame queue. This counts decisions to stop reading, not frames
+  discarded and not the number still in the chip; `PAST THE QUEUE` remains the separate loss counter.
+- `SENDS WITHOUT CREDIT` and `FLOW REFUSALS`: final data-send refusals after the existing retry poll. A call which has
+  both conditions reports the credit refusal first, as before. No extra poll or firmware query is introduced.
+- `POLL GAP MOST`: the largest interval from one chip-service return to the next entry. It includes IPC waits, other
+  driver work, logging and time off CPU; it is not a direct scheduler, firmware or RF latency measurement.
+- `POLL ERRORS`: failed chip-service calls, including failures during control-command handling.
+- `EMPTY UNMAPPED RECEIVE/EVENT`: the actual early empty-reply branch before IDL buffer decoding. These are branch
+  counts, not new measurements of the kernel's map/free operations or successful delivery to a live caller.
+- `SDPCM TX/WINDOW/FLOW`: the host sequence, firmware credit limit and flow byte at sampling time. This is a snapshot,
+  not an inventory of every earlier firmware state.
+
+Existing clock reads delimit the poll gap; there is no extra per-frame syscall, allocation or register read for these
+measurements. The summary adds bounded console output once per minute while work or poll errors are observed.
+The next controlled board comparison must correlate these counters with TCP stalls and display/service load; no
+single counter identifies the root cause by itself.
+
+## Validation state
+
+The native aarch64 and x86_64 release builds passed on this branch (7.87 s and 8.15 s). `tests/bcm_fmac_host.rs` compiled with five new cases:
+replenished valid and invalid transmit rings, interval peaks/cumulative counters, queue pause versus credit/flow
+refusal, and the completion boundary after a failed poll. These exercise the production driver through the existing
+SDIO model; they do not simulate RF loss or establish physical throughput. Tests have not yet been run: the source
+must first be published to `fast-test`, then the saved test binary will run on this own branch. There is no new H5
+hardware result or full integration-gate result for this source.
