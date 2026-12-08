@@ -1,6 +1,6 @@
 # 801-EFF-0038 — Keep the previous slot's agent journal read-only until the trial is confirmed
 
-Type: fix · Owner: EFF / Codex (temporary assignment, 2026-12-08) · Priority: P1 · Status: in progress · Blocked by: focused and native rollback validation · Roadmap: V / 801 S3 · Constitution: MC-12.1, MC-12.3
+Type: fix · Owner: EFF / Codex (temporary assignment, 2026-12-08) · Priority: P1 · Status: in progress · Blocked by: native rollback validation · Roadmap: V / 801 S3 · Constitution: MC-12.1, MC-12.3
 
 ## Problem
 
@@ -18,15 +18,17 @@ Skipping just the startup rewrite is insufficient. ACK completion appends a `don
 
 ## Acceptance criteria
 
-- [ ] Trial recovery and Deciding/Refused/unavailable/NoTrial observations perform no journal writes, removals or renames, even after an accepted heartbeat.
-- [ ] A full journal cannot evict a record or admit an action while held; pending ACKs wait, while heartbeats and final shutdown heartbeat remain schedulable.
-- [ ] Explicit confirmation repairs the torn tail once and resumes identical stored answers without repeating actions; subsequent appends and full-journal rewrites remain parseable.
-- [ ] Failed write/flush/remove/rename retains a recoverable history and keeps new commands held; read errors do not become an empty journal.
+- [x] Host: trial recovery and Deciding/Refused/unavailable/NoTrial observations perform no journal writes, removals or renames, even after an accepted heartbeat.
+- [x] Host: a full journal cannot evict a record or admit an action while held; pending ACKs wait, while heartbeats and final shutdown heartbeat remain schedulable.
+- [x] Host: explicit confirmation repairs the torn tail once and resumes identical stored answers without repeating actions; subsequent appends and full-journal rewrites remain parseable.
+- [x] Host: failed write/flush/remove/rename retains a recoverable history and keeps new commands held; read errors do not become an empty journal.
 - [ ] Both native architectures build, focused/affected host checks pass after raw publication, and native rollback still checks the previous slot's files unchanged.
 
 ## Progress
 
-2026-12-08: the native x86-64 and aarch64 release builds passed (1.39 s / 10.18 s); twelve production-core fault tests compile but have not run, pending raw publication. Independent read-only review found and closed a normal-start maintenance-error regression: the saved history now remains available to heartbeat/ACK and the existing unjournaled command/refusal/reboot path, while unsafe new journal writes stay disabled. No physical trial result is claimed.
+2026-12-08: source `181403aabe0b0df7feb1cbd0589a44802345c112` builds for native x86-64 and aarch64 (1.41 s / 2.85 s, the latter including Cargo lock wait). After raw publication `f292fd38c`, all twelve new production-core fault tests and all fourteen EFF host harnesses passed: 151 tests, no failures or ignored tests. See [validation](../docs/validation/2026-12-08-effector-trial-journal.md). Native rollback validation remains pending; the issue stays open.
+
+Independent read-only review found and closed a normal-start maintenance-error regression: the saved history now remains available to heartbeat/ACK and the existing unjournaled command/refusal/reboot path, while unsafe new journal writes stay disabled. No physical trial result is claimed.
 
 The existing journal format and service interfaces are unchanged. Maintenance after explicit confirmation is permitted in the same process, so a healthy confirmed agent does not need another reboot to resume. This task does not assert that every other service preserves all private files or make the synchronous heartbeat independently scheduled.
 
