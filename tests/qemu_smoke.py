@@ -19994,11 +19994,13 @@ def reef_check(args, disk):
     second on wm's 240 x 67 cells, nothing over it. Each minute wm logs its frame times and the scene's steps, fish,
     segment, dropped time, memory and the free memory; once a minute a key goes from QEMU's monitor to wm and the time
     to its state line is taken. The numbers are this host's and this QEMU's, printed as such (MC-12.1); the checks hold
-    the scene's memory still, the free memory from falling, the fish within 32 and the travel going on."""
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"])
+    the scene's memory still, the free memory from falling, the fish within 32 and the travel going on. On aarch64 the
+    screen is the firmware's (ramfb sets no other mode)."""
+    x86 = args.arch == "x86_64"
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"] if x86 else [])
     try:
         screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
-        assert screen and screen[1] == "1920X1080", vm.log[-2000:]
+        assert screen and (screen[1] == "1920X1080" or not x86), vm.log[-2000:]
         mark = len(vm.log)
         vm.send("wm\n")
         vm.logged("[WM] READY", mark)
@@ -20035,7 +20037,7 @@ def reef_check(args, disk):
     assert scene[-1][4] > scene[0][4], [s[4] for s in scene]  # and the camera on through the reef
     assert scene[1][7] > 0 and scene[-1][7] + 2 >= scene[1][7], [s[7] for s in scene]  # the free memory, after the first minute, does not fall
     assert all(f[2] > 0 for f in frames[1:]), frames
-    print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU ({args.qemu}), "
+    print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU for {args.arch}, "
           f"{args.cpus} CPUs; {reef[1]}x{reef[2]} cells, {reef[3]} KiB", flush=True)
     print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB", flush=True)
     for k, (f, s) in enumerate(zip(frames[1:], scene[1:]), 1):
@@ -21927,7 +21929,7 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset (giveup, 500-ASR-0012, only when named, with --isolation-elf): boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),reef (000-APP-0171, x86: wm's aquarium for --reef-minutes)")
+    parser.add_argument("--suites", help="comma-separated subset (giveup, 500-ASR-0012, only when named, with --isolation-elf): boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
