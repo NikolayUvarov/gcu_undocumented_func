@@ -43,7 +43,7 @@ Before the first release a new version replaces the old one and no older one is 
 - **Model files, read only:** a VFS scope of the model disk (`models:`, 251) and one of `data/models/`. It writes no file.
 - **Its memory:** a quota the owner sets with a line `nnd <MiB>` of `data/memory.conf`, which `init` reads at each start and restart, as the loader reads it for programs (262-KRN-0160; `KRN`'s answer to question 3). The ceiling is a program's, and large pages for weights come from the quota (262-KRN-0161).
   - Its clients' models, workspaces and outputs all come from it. When it is spent, a request is refused (`no-memory`), never served out of another task's memory (MC-5.1, MC-5.5).
-- **Workers:** the same line gives the right to start them (`SPAWN_WORKERS`, 262-KRN-0163), at most one live worker per online CPU, as the kernel bounds them.
+- **Workers:** the same line gives the right to start them (`SPAWN_WORKERS`, 262-KRN-0163), at most one live worker per online CPU (two on one), as the kernel bounds them.
   - **Without the line,** `nnd` has the default quota and no workers. It then parses and runs nothing: `load` and `open` answer `no-workers`, and `status` shows `workers-max` 0.
 - **The system log** (`logd`).
 - **Its own endpoint,** whose clients the shell lends (below).

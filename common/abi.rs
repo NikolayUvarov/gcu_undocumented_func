@@ -89,11 +89,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // and a display engine it knows is there (the Zero 3's HDMI), as a DMA region for the engine's driver (100004-KRN-0321);
 // and KEY_VOLUME_UP, KEY_VOLUME_DOWN and KEY_MUTE, for a remote's and a keyboard's volume keys (100004-KRN-0322).
 // ABI 45 adds BOOT_LAST_END_HARDWARE: the chipset recorded a fault's or a watchdog's end of the last run (213-KRN-0329).
+// ABI 46: WORKER_START lets a program have two live workers on one online CPU, as on two, so that one can wait while the
+// other works (801-KRN-0333: the Effector agent's stop notice and its heartbeat).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 45;
+pub const ABI_VERSION: u32 = 46;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -553,7 +555,8 @@ pub const BLOCK_KIND_MMC: usize = 7; // an SD card or eMMC behind an SD/MMC cont
 // A transfer is a copy (a child the sender can revoke) unless CAP_TRANSFER_MOVE moves it out of the sender's table.
 pub const CAP_TRANSFER_MOVE: usize = 1 << 8;
 // IPC_SEND, IPC_CALL, IPC_RECV: arg1 = endpoint handle, arg2 = receive slot | timeout in milliseconds << IPC_TIMEOUT_SHIFT
-// (0: wait without limit; 10 ms granularity; issue 172: before, the timeout was in arg1). On expiry the call fails with ERR_TIMEOUT: a waiting send leaves the queue with its
+// (0: wait without limit; issue 172: before, the timeout was in arg1). It is counted on the millisecond uptime: it ends up to a
+// millisecond before that many have passed, then as the task is woken (100004-KRN-0328; SYSCALL_WAIT's sleep never ends early). On expiry the call fails with ERR_TIMEOUT: a waiting send leaves the queue with its
 // capability, a caller stops waiting and the server's later reply fails with ERR_PEER.
 pub const IPC_TIMEOUT_SHIFT: usize = 32;
 // Senders wait on an endpoint in the order they sent, each until received or its timeout (back-pressure, MC-2.5,
@@ -851,7 +854,7 @@ pub const TEXT_NOWAIT: usize = 1;
 // program's ELF asks; more than STACK_MAX_BYTES: ERR_INVALID), msg[2] = address of a Grant array, msg[3] = grant count
 // -> PID. The worker runs the caller's own program in an address space of its own, with exactly the granted
 // capabilities (copied or moved as at SPAWN; never a privilege), on another CPU while one is free. Only a task started
-// with SPAWN_WORKERS may (else ERR_RIGHTS); at most one live worker per online CPU, each counted in the caller's task
+// with SPAWN_WORKERS may (else ERR_RIGHTS); at most one live worker per online CPU and two on one (ABI 46), each counted in the caller's task
 // quota (ERR_LIMIT). Its image, stack and memory are charged to the caller; it ends when the caller ends.
 pub const SYSCALL_WORKER_START: usize = 64;
 // RANDOM (100000-KRN-0279): msg[0..4] = 32 bytes of the kernel's generator, result = 32; ERR_NOT_FOUND while it has no
