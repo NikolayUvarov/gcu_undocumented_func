@@ -79,6 +79,7 @@ pub mod sha256;
 pub mod stat;
 pub mod sys;
 pub mod time;
+pub mod tls; // the TLS service's client, connects waited for on the program's side (801-NET-0110)
 pub mod wallclock;
 pub mod tts;
 pub mod tui;

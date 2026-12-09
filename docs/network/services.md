@@ -105,6 +105,26 @@ What NTS-KE (RFC 8915) asks of TLS, for `timed` (111-NET-0073):
 - **How it is made:** rustls's unbuffered connections do not offer the exporter. Each connection gets its own key log, which keeps the exporter secret alone; `tls` derives the bytes from it (`tls/src/exporter.rs`) and wipes the copies it used. The session's other secrets are not logged anywhere, and no secret leaves `tls`.
 - **Checked:** the derivation against OpenSSL 3.0.13's `-keymatexport` for a SHA-256 and a SHA-384 suite (`tests/tls_exporter_host.rs`).
 
+## A client connection that waits for no peer (`idl/tls.wit` 2.0)
+
+Since 801-NET-0110, no call into `tls` waits for a peer. Under 1.x a client's `connect` ran TCP and the handshake inside the call, up to its timeout (60 s at most), and every other session's `send` and `receive` waited behind it.
+
+- **`start(session, name, address, port, client-certificate, timeout)`**, and `start-pinned`, `start-pins` and `start-alpn` (the 1.x `connect` calls' arguments):
+  - check the arguments;
+  - begin TCP through the client's flow (`socket.wit` 2.13 `tcp-open`, which answers at once);
+  - answer at once.
+- **`connected(session)`:**
+  - asks the stack whether TCP is set up (`tcp-opened`);
+  - then takes the handshake as far as the bytes that have arrived allow;
+  - answers `again` until it is done, then the suite and group, or the error. The error is `timeout` past the start's bound.
+  - How it went is answered again until `close`.
+  - `send`, `receive` and `export` answer `again` until then.
+- **The log lines are those of 1.x:** `VERIFIED`, `REFUSED: CERTIFICATE …`, `HANDSHAKE WITH … FAILED`, `… FAILED: Timeout`. A connection past its bound is logged and its socket freed even if its client does not ask.
+- **The waiting shape stays for programs.** `mind::tls::connect`, `connect_pinned`, `connect_pins` and `connect_alpn` take the 1.x arguments and answer as before: they start, then ask `connected` every 2 ms. The waiting is in the program, so a program waits only for its own server.
+  - `download`, `get`, `updater`, `effector`, `improve`, `timed`, `webcheck` and the shell's `https` use them.
+  - The Effector agent can ask `connected` itself, between its heartbeats (801-EFF-0039).
+- **A 1.x client is refused**, as a client of another major version is.
+
 ## The SSH server (`sshd`, 112-NET-0072)
 
 `sshd` takes SSH logins and file copies (OpenSSH's `scp` since 9.0, and `sftp`). The protocol is the `ssh` crate's server role (112-NET-0071): curve25519-sha256 with strict key exchange, chacha20-poly1305@openssh.com, an ssh-ed25519 host key, public keys only.

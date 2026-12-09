@@ -4,7 +4,7 @@
 //! connections too; the service holds no network access of its own. Server certificates are verified against the root
 //! store `tlsroots.pem` on the boot disk. With `client-certificate`, the device certificate is offered when a server
 //! asks for one and the key service signs the handshake: the TLS service never sees the private key. A session belongs
-//! to the process that attached it; the service runs one handshake at a time. 1.1 adds `connect-pinned`: a server known
+//! to the process that attached it; until 2.0 the service ran one client handshake at a time. 1.1 adds `connect-pinned`: a server known
 //! by its key alone, such as the update server (351-NET-0002). 1.2 adds `connect-pins` (750-NET-0020): a server known by
 //! one of two pins, so that a pin can rotate, with its name, validity and purpose still checked; and a client badged
 //! `BADGE_TLS_NO_DEVICE` (`mind::network`, 351-NET-0022) is refused `client-certificate` (`denied`): a launcher lends
@@ -26,6 +26,14 @@
 //!
 //! 1.5 (801-NET-0081): `connect-pins` logs a certificate whose start is after the system clock instead of refusing it,
 //! so that a machine whose clock is far behind (a flat battery) still reaches a server it knows by its pin.
+//!
+//! 2.0 (801-NET-0110): no call waits for a peer. A client's connection is begun by `start` (or `start-pinned`,
+//! `start-pins`, `start-alpn`), which checks its arguments, begins the TCP connection through the client's flow
+//! (socket.wit 2.13 `tcp-open`) and answers at once; `connected` then takes the TCP connection and the handshake as
+//! far as the network and the peer allow, as `served` does for an accepted session. So one client's slow or silent
+//! server holds up no other session, its owner's included. `send`, `receive` and `export` answer `again` until the
+//! handshake is done. The `connect` calls of 1.x are gone: a 1.x client is refused (a client of another major).
+//! `libmind`'s `mind::tls` keeps the waiting shape for a program that wants it, on the program's side.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -35,8 +43,8 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:tls";
-pub const VERSION: (u8, u8, u8) = (1, 5, 0);
-const MAJOR: usize = 1;
+pub const VERSION: (u8, u8, u8) = (2, 0, 0);
+const MAJOR: usize = 2;
 
 /// Why a request failed. `certificate`: the server certificate is not valid for the name or not trusted;
 /// `handshake`: the handshake failed otherwise; `no-entropy`: the processor has no RDRAND (the service fails
@@ -104,9 +112,10 @@ pub fn attach(endpoint: Endpoint, flow: usize) -> Result<core::result::Result<u3
     Ok(Ok(wire::field(&reply, 0, 16, 32) as u32))
 }
 
-/// TCP to `address`:`port`, then the TLS 1.3 handshake verifying the server for `name` (a DNS name or an IPv4
-/// address in dotted form).
-pub fn connect(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, client_certificate: bool, timeout_ms: u32) -> Result<core::result::Result<Peer, Error>> {
+/// Begins TCP to `address`:`port`, then the TLS 1.3 handshake verifying the server for `name` (a DNS name or an
+/// IPv4 address in dotted form), and answers at once (2.0): `connected` tells how it goes. `timeout-ms` (100 to
+/// 60000) bounds both from now.
+pub fn start(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, client_certificate: bool, timeout_ms: u32) -> Result<core::result::Result<(), Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
@@ -119,6 +128,24 @@ pub fn connect(endpoint: Endpoint, session: u32, name: &str, address: u32, port:
         w.len()
     };
     let reply = wire::call_buffer(endpoint, 2 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
+}
+
+/// A started session's connection taken as far as the network and the peer allow (2.0): `again` while TCP or the
+/// handshake goes on; the suite and group once it is done; `timeout` past the start's bound; `refused`,
+/// `certificate`, `handshake` and the others of 1.x when it failed. How it went is answered again until `close`;
+/// a failed session holds no connection.
+pub fn connected(endpoint: Endpoint, session: u32) -> Result<core::result::Result<Peer, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        session.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 3 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 5, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -134,7 +161,7 @@ pub fn send(endpoint: Endpoint, session: u32, data: &[u8]) -> Result<core::resul
         codec::encode_bytes::<4096>(data, &mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 3 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 4 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 4, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -150,7 +177,7 @@ pub fn receive(endpoint: Endpoint, session: u32, length: u32, out: &mut [u8]) ->
         length.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 4 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 5 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 4098, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -159,7 +186,7 @@ pub fn receive(endpoint: Endpoint, session: u32, length: u32, out: &mut [u8]) ->
 
 /// Sends close_notify, closes the connection and frees the session and the lent flow.
 pub fn close(endpoint: Endpoint, session: u32) -> Result<core::result::Result<(), Error>> {
-    let words = [5 | MAJOR << 8 | ((session) as usize) << 16, 0];
+    let words = [6 | MAJOR << 8 | ((session) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -173,17 +200,17 @@ pub fn certificate(endpoint: Endpoint, out: &mut [u8]) -> Result<core::result::R
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 6 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 7 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 514, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); let data = codec::decode_bytes::<512>(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)?; out.get_mut(..data.len()).ok_or(SysError::Invalid)?.copy_from_slice(data); data.len() }))
 }
 
-/// As `connect`, the server verified by its key alone (1.1): the SHA-256 of its certificate's SubjectPublicKeyInfo
+/// As `start`, the server verified by its key alone (1.1): the SHA-256 of its certificate's SubjectPublicKeyInfo
 /// must be `pin` (32 bytes), or the connection is refused (`certificate`). No root, name or validity period is
 /// checked; the handshake's signature by that key is. `name` is sent as the server name.
-pub fn connect_pinned(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, pin: &[u8], timeout_ms: u32) -> Result<core::result::Result<Peer, Error>> {
+pub fn start_pinned(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, pin: &[u8], timeout_ms: u32) -> Result<core::result::Result<(), Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
@@ -195,20 +222,20 @@ pub fn connect_pinned(endpoint: Endpoint, session: u32, name: &str, address: u32
         timeout_ms.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 7 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 8 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
-    let length = wire::buffer_reply(&reply, 5, false, false)?;
-    let length = length.ok_or(SysError::Invalid)?;
-    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Peer as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
 }
 
-/// As `connect`, the server trusted by one of `pins` (one or two; the second is the next one, for rotation) instead
+/// As `start`, the server trusted by one of `pins` (one or two; the second is the next one, for rotation) instead
 /// of the root store (1.2). Still checked: the certificate's name against `name` (a DNS name or an IPv4 address),
 /// its end by the system clock, the server-authentication purpose when it names purposes, `CA:false`, and the
 /// handshake's signature by its key. Its issuer is not looked for: a server may send its leaf alone. A server that
 /// matches no pin, or fails a check, is refused (`certificate`). Since 1.5 (801-NET-0081) a certificate whose start
 /// is after the system clock is logged, not refused: such a clock is taken as wrong, and the pin binds the key.
-pub fn connect_pins(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, pins: &[Pin], timeout_ms: u32) -> Result<core::result::Result<Peer, Error>> {
+pub fn start_pins(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, pins: &[Pin], timeout_ms: u32) -> Result<core::result::Result<(), Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
@@ -220,11 +247,11 @@ pub fn connect_pins(endpoint: Endpoint, session: u32, name: &str, address: u32, 
         timeout_ms.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 8 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 9 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
-    let length = wire::buffer_reply(&reply, 5, false, false)?;
-    let length = length.ok_or(SysError::Invalid)?;
-    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Peer as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
 }
 
 /// The session listens on TCP `port` of its lent flow, holding up to `backlog` (1 to 16) connections set up and
@@ -233,7 +260,7 @@ pub fn connect_pins(endpoint: Endpoint, session: u32, name: &str, address: u32, 
 /// there and holds no certificate, or its first does not hold the device key; `invalid`: the session is connected
 /// or listens already.
 pub fn listen(endpoint: Endpoint, session: u32, port: u16, backlog: u8) -> Result<core::result::Result<(), Error>> {
-    let words = [9 | MAJOR << 8 | ((session) as usize) << 16 | ((port) as usize) << 48, ((backlog) as usize) << 0];
+    let words = [10 | MAJOR << 8 | ((session) as usize) << 16 | ((port) as usize) << 48, ((backlog) as usize) << 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -250,7 +277,7 @@ pub fn accept(endpoint: Endpoint, listener: u32) -> Result<core::result::Result<
         listener.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 10 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 11 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 10, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -269,16 +296,16 @@ pub fn served(endpoint: Endpoint, session: u32) -> Result<core::result::Result<P
         session.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 11 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 12 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 5, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Peer as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
-/// As `connect` without the device certificate, offering the application protocol `protocol` (1.4): a server that
+/// As `start` without the device certificate, offering the application protocol `protocol` (1.4): a server that
 /// does not agree on it is refused (`handshake`).
-pub fn connect_alpn(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, protocol: &str, timeout_ms: u32) -> Result<core::result::Result<Peer, Error>> {
+pub fn start_alpn(endpoint: Endpoint, session: u32, name: &str, address: u32, port: u16, protocol: &str, timeout_ms: u32) -> Result<core::result::Result<(), Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
@@ -290,16 +317,16 @@ pub fn connect_alpn(endpoint: Endpoint, session: u32, name: &str, address: u32, 
         timeout_ms.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 12 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 13 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
-    let length = wire::buffer_reply(&reply, 5, false, false)?;
-    let length = length.ok_or(SysError::Invalid)?;
-    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Peer as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
 }
 
 /// `length` bytes (1 to 64) of keying material from the session's TLS 1.3 exporter (RFC 8446, section 7.5) for
-/// `label` and `context` (1.4). `invalid` before the handshake is done, or for another length; `again` while a
-/// served handshake goes on. The same label and context give the peer the same bytes.
+/// `label` and `context` (1.4). `invalid` for another length or a session never started; `again` while its
+/// handshake goes on (2.0: a client's too). The same label and context give the peer the same bytes.
 pub fn export(endpoint: Endpoint, session: u32, label: &str, context: &[u8], length: u8, out: &mut [u8]) -> Result<core::result::Result<usize, Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
@@ -310,7 +337,7 @@ pub fn export(endpoint: Endpoint, session: u32, label: &str, context: &[u8], len
         length.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 13 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 14 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 66, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -324,17 +351,18 @@ pub const REQUEST_MAX: usize = 4102;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request<'a> {
     Attach { flow: usize },
-    Connect { session: u32, name: Text<253>, address: u32, port: u16, client_certificate: bool, timeout_ms: u32 },
+    Start { session: u32, name: Text<253>, address: u32, port: u16, client_certificate: bool, timeout_ms: u32 },
+    Connected { session: u32 },
     Send { session: u32, data: &'a [u8] },
     Receive { session: u32, length: u32 },
     Close { session: u32 },
     Certificate,
-    ConnectPinned { session: u32, name: Text<253>, address: u32, port: u16, pin: &'a [u8], timeout_ms: u32 },
-    ConnectPins { session: u32, name: Text<253>, address: u32, port: u16, pins: List<Pin, 2>, timeout_ms: u32 },
+    StartPinned { session: u32, name: Text<253>, address: u32, port: u16, pin: &'a [u8], timeout_ms: u32 },
+    StartPins { session: u32, name: Text<253>, address: u32, port: u16, pins: List<Pin, 2>, timeout_ms: u32 },
     Listen { session: u32, port: u16, backlog: u8 },
     Accept { listener: u32 },
     Served { session: u32 },
-    ConnectAlpn { session: u32, name: Text<253>, address: u32, port: u16, protocol: Text<32>, timeout_ms: u32 },
+    StartAlpn { session: u32, name: Text<253>, address: u32, port: u16, protocol: Text<32>, timeout_ms: u32 },
     Export { session: u32, label: Text<64>, context: &'a [u8], length: u8 },
 }
 
@@ -351,7 +379,7 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             Ok((Request::Attach { flow: cap }, Call::words(request, cap)))
         }
         2 => {
-            let (call, length) = wire::take_buffer(request, cap, 5, &mut *scratch)?;
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
             let session = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
@@ -361,9 +389,17 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             let client_certificate = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
             let timeout_ms = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
             if !r.done() { return Err(Reject::Invalid); }
-            Ok((Request::Connect { session, name, address, port, client_certificate, timeout_ms }, call))
+            Ok((Request::Start { session, name, address, port, client_certificate, timeout_ms }, call))
         }
         3 => {
+            let (call, length) = wire::take_buffer(request, cap, 5, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let session = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::Connected { session }, call))
+        }
+        4 => {
             let (call, length) = wire::take_buffer(request, cap, 4, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -372,7 +408,7 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Send { session, data }, call))
         }
-        4 => {
+        5 => {
             let (call, length) = wire::take_buffer(request, cap, 4098, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -381,19 +417,19 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Receive { session, length }, call))
         }
-        5 => {
+        6 => {
             wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::Close { session: wire::field(&words, 0, 16, 32) as u32 }, Call::words(request, cap)))
         }
-        6 => {
+        7 => {
             let (call, length) = wire::take_buffer(request, cap, 514, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Certificate, call))
         }
-        7 => {
-            let (call, length) = wire::take_buffer(request, cap, 5, &mut *scratch)?;
+        8 => {
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
             let session = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
@@ -403,10 +439,10 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             let pin = codec::decode_bytes::<32>(&mut r).ok_or(Reject::Invalid)?;
             let timeout_ms = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
             if !r.done() { return Err(Reject::Invalid); }
-            Ok((Request::ConnectPinned { session, name, address, port, pin, timeout_ms }, call))
+            Ok((Request::StartPinned { session, name, address, port, pin, timeout_ms }, call))
         }
-        8 => {
-            let (call, length) = wire::take_buffer(request, cap, 5, &mut *scratch)?;
+        9 => {
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
             let session = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
@@ -416,13 +452,13 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             let pins = <List<Pin, 2> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
             let timeout_ms = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
             if !r.done() { return Err(Reject::Invalid); }
-            Ok((Request::ConnectPins { session, name, address, port, pins, timeout_ms }, call))
+            Ok((Request::StartPins { session, name, address, port, pins, timeout_ms }, call))
         }
-        9 => {
+        10 => {
             wire::body(request, cap, [0xffffffffffff0000, 0xff], CAP_KIND_NONE, false)?;
             Ok((Request::Listen { session: wire::field(&words, 0, 16, 32) as u32, port: wire::field(&words, 0, 48, 16) as u16, backlog: wire::field(&words, 1, 0, 8) as u8 }, Call::words(request, cap)))
         }
-        10 => {
+        11 => {
             let (call, length) = wire::take_buffer(request, cap, 10, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -430,7 +466,7 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Accept { listener }, call))
         }
-        11 => {
+        12 => {
             let (call, length) = wire::take_buffer(request, cap, 5, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -438,8 +474,8 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Served { session }, call))
         }
-        12 => {
-            let (call, length) = wire::take_buffer(request, cap, 5, &mut *scratch)?;
+        13 => {
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
             let session = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
@@ -449,9 +485,9 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             let protocol = <Text<32> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
             let timeout_ms = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
             if !r.done() { return Err(Reject::Invalid); }
-            Ok((Request::ConnectAlpn { session, name, address, port, protocol, timeout_ms }, call))
+            Ok((Request::StartAlpn { session, name, address, port, protocol, timeout_ms }, call))
         }
-        13 => {
+        14 => {
             let (call, length) = wire::take_buffer(request, cap, 66, &mut *scratch)?;
             let copy: &'a [u8; REQUEST_MAX] = scratch;
             let mut r = Reader::new(&copy[..length]);
@@ -470,7 +506,11 @@ pub fn reply_attach(call: Call, value: core::result::Result<u32, Error>) -> Resu
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [((value) as usize) << 16, 0])
 }
-pub fn reply_connect(call: Call, value: core::result::Result<&Peer, Error>) -> Result<()> {
+pub fn reply_start(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |_| Some(()))
+}
+pub fn reply_connected(call: Call, value: core::result::Result<&Peer, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
 }
@@ -490,13 +530,13 @@ pub fn reply_certificate(call: Call, value: core::result::Result<&[u8], Error>) 
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| codec::encode_bytes::<512>(value, w))
 }
-pub fn reply_connect_pinned(call: Call, value: core::result::Result<&Peer, Error>) -> Result<()> {
+pub fn reply_start_pinned(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
-    wire::reply_buffer(call, |w| value.encode(w))
+    wire::reply_buffer(call, |_| Some(()))
 }
-pub fn reply_connect_pins(call: Call, value: core::result::Result<&Peer, Error>) -> Result<()> {
+pub fn reply_start_pins(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
-    wire::reply_buffer(call, |w| value.encode(w))
+    wire::reply_buffer(call, |_| Some(()))
 }
 pub fn reply_listen(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
@@ -510,9 +550,9 @@ pub fn reply_served(call: Call, value: core::result::Result<&Peer, Error>) -> Re
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
 }
-pub fn reply_connect_alpn(call: Call, value: core::result::Result<&Peer, Error>) -> Result<()> {
+pub fn reply_start_alpn(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
-    wire::reply_buffer(call, |w| value.encode(w))
+    wire::reply_buffer(call, |_| Some(()))
 }
 pub fn reply_export(call: Call, value: core::result::Result<&[u8], Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
