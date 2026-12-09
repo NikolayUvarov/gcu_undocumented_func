@@ -39,8 +39,8 @@ fn the_camera_is_continuous_through_every_stop_and_leg() {
     // DWELL_MS; each leg covers LEG; position and speed never jump, also across a segment's boundary.
     let (z0, v0) = schedule(-TRAVEL_MS / 2);
     assert_eq!(z0, aquarium::world::dwell_z(-1) + LEG / 2, "halfway through the first approach");
-    assert!(v0 > q!(1.5), "cruising at the start: {}", v0);
     let cruise = (LEG * 1000 / (TRAVEL_MS - EASE_MS)) as F;
+    assert!(close(v0, cruise, 2), "cruising at the start: {} against {}", v0, cruise);
     let (mut last, mut last_v) = schedule(-TRAVEL_MS / 2);
     let mut stops = 0;
     let mut clock = -TRAVEL_MS / 2;

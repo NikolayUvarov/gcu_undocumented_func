@@ -1,6 +1,6 @@
 //! The reef the camera swims through (000-APP-0171): segments 8 units long, each made from (seed, its number) alone,
 //! kept in a window of 12 around the camera; an anemone with three clownfish every sixth segment, where the camera
-//! of `travel` stops for 24 s before it swims on for 36 s (6 s of easing at each end); fish that live there, wander or
+//! of `travel` stops for 24 s before it swims on for 60 s (6 s of easing at each end), the reference's defaults; fish that live there, wander or
 //! swim in schools, each with an identity that outlives the segment it came from. Positions are counted from the
 //! window's first segment and moved back a whole segment at a time, exactly, so long travel adds no jitter.
 use super::draw::{outline, shafts, Grid, View, FOG_FAR, REEF, ROCK};
@@ -26,7 +26,7 @@ const CAM_Y: F = q!(-0.25);
 /// How far in front of an anemone the camera stops.
 const VIEW_DIST: F = q!(3.2);
 pub const DWELL_MS: i64 = 24_000;
-pub const TRAVEL_MS: i64 = 36_000;
+pub const TRAVEL_MS: i64 = 60_000;
 pub const EASE_MS: i64 = 6_000;
 /// From one anemone to the next (Q16 units, 48).
 pub const LEG: i64 = STATION_EVERY * SEG as i64;
