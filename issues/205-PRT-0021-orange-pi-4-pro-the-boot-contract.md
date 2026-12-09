@@ -1,6 +1,6 @@
 # 205-PRT-0021 — Orange Pi 4 Pro (A733): the boot contract
 
-**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** open (2026-12-09) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-09: pinned candidate builder; no hardware boot yet) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -32,6 +32,21 @@ MOB's request of 2026-12-09, for [205-MOB-0023](205-MOB-0023-a733-boot-and-devic
 - [ ] The SD layout is checked against the boot package's region by the build.
 - [ ] The handoff contract is written in `docs/boards/` from the trace, not from the vendor's documents alone.
 - [ ] A UART trace on the board, from reset to the kernel's first line, is recorded with the firmware and build IDs.
+
+## Progress (2026-12-09)
+
+[`tools/a733_firmware/build.py`](../tools/a733_firmware/README.md) implements
+the EDK2 candidate build at pinned EDK2/platform revisions, applies the upstream
+patches and validates the trampoline before making the vendor ARM-tagged uImage.
+The local platform variant uses RAM-only variables and omits SPI FVB/FTW drivers;
+the build emits its diff, licenses and source/toolchain/hash manifest. It never
+executes the upstream deploy script or changes the supported board catalog.
+A clean candidate build completed on i9 (Ubuntu 24.04, GCC 13.3.0), via
+Effector operation `20261209185453.056578657_006315`, with source pins checked
+and cached Git objects reused in fresh working trees. The explicit final FDF
+region fills the complete 4 MiB volume. Matching the full UART `E` prologue
+distinguishes the entry from repeated later UART checkpoints.
+The SD layout, actual firmware handoff and UART boot remain unfinished.
 
 ## Related
 

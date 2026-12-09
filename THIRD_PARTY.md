@@ -163,6 +163,21 @@ The SBC test vectors (`bt_host/tests/data/sbc_*.hex`) are this encoder's output.
 
 ## Tools used at build or test time (not distributed)
 
+- The experimental [`tools/a733_firmware/build.py`](tools/a733_firmware/build.py)
+  builds [TianoCore EDK2](https://github.com/tianocore/edk2) commit
+  `b03a21a63e3bd001f52c527e5a57feddb53a690b` with the
+  [edk2-a733 platform](https://github.com/by-ai-for-ai/edk2-a733) commit
+  `408c9cb091d0aa991b78a20cc8162b4ace385a4d` and its two EDK2 patches.
+  EDK2 and the platform declare BSD-2-Clause-Patent; EDK2's pinned submodules
+  retain their individual notices. Sources remain in the external build
+  directory; neither sources nor candidate firmware binaries are vendored here.
+  The output includes both top-level license notices, the local platform diff
+  selecting RAM-only variables (SPI FVB/FTW removed), and a source/hash manifest.
+  The upstream bitmap artwork has a separate project-specific permission;
+  its logo driver is excluded from this candidate.
+  This is a bring-up candidate, not firmware distributed in a MIND disk image.
+  No vendor boot0, ATF/BL31 or SCP binary is fetched or packaged by this tool.
+
 - OVMF (EDK II UEFI firmware, BSD-2-Clause-Patent) to boot QEMU; installed by the system package manager or placed next to the launch scripts.
 - QEMU, Rust toolchain, Python.
 - The TLA+ tools (`tla2tools.jar` 1.7.4, MIT licence, [tlaplus/tlaplus](https://github.com/tlaplus/tlaplus)) to check the models of `docs/assurance`; `scripts/model_check.sh` fetches them and checks their SHA-256; Java.
