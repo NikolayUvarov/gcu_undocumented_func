@@ -1,6 +1,6 @@
 # 100004-NET-0109 — `wlan` takes no frame from a FullMAC radio that the station's queue has no room for
 
-**Type:** `wlan` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-2.5, MC-12.3
+**Type:** `wlan` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-09: in `main` since round 210; the H5 run waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-2.5, MC-12.3
 
 ## Problem
 
@@ -29,7 +29,7 @@ Whether the H5's queue actually overflowed is not measured yet.
   - 32 queued, 18 left in the radio and none lost;
   - the radio's events asked at every turn;
   - eight taken at the next turn after the stack takes ten.
-- [ ] The QEMU suites that run `wlan` pass on both architectures (the landing gate). QEMU has no FullMAC radio, so they show only that the SoftMAC path did not change.
+- [x] The QEMU suites that run `wlan` pass on both architectures (the landing gate): round 210 (`main` fbd33f86bb35), whose gate passed all 52 groups on both architectures on candidate ad5529d028ba (`x86: the window manager` passed when run again alone on x32-128, after a 12 s wait for `wm` ran out on its second lane while the machine's load was 37 on 32 threads). QEMU has no FullMAC radio, so they show only that the SoftMAC path did not change.
 - [ ] On the H5 (MOB's run): the minute's line during a long download, with 0 dropped. Not claimed until seen.
 
 ## Progress

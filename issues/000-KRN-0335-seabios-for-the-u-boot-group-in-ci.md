@@ -1,6 +1,6 @@
 # 000-KRN-0335 — GitHub CI's aarch64 job installs `seabios`, whose ROM U-Boot's bochs-display needs
 
-**Type:** CI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1
+**Type:** CI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-09: in `main` since round 210; GitHub CI has not run it) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -18,6 +18,8 @@ GitHub's runners took CI jobs again on 2026-12-09, after days in the queue. On r
 - [ ] GitHub CI's "aarch64 (the board from a device tree, under U-Boot's UEFI …)" passes on this branch's commit, or fails only past QEMU's start.
 
 ## Progress
+
+- 2026-12-09: in `main` since round 210 (fbd33f86bb35). The Effector gate has no U-Boot ROM question (its machines have `seabios`). GitHub CI ran nothing from 08:13 UTC on: the candidate's 43 jobs and every later run stayed queued, with no run in progress, so the criterion is not met yet.
 
 ## Related
 

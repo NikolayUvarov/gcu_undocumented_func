@@ -1,6 +1,6 @@
-# 801-KRN-0333 — Two live workers on one CPU, so that one can wait while the other works (ABI 46)
+# 801-KRN-0333 — Two live workers on one CPU, so that one can wait while the other works (ABI 46) — done
 
-**Type:** kernel, ABI · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** [801](801-the-bench-stays-manageable.md), for EFF's 801-EFF-0039 · **Constitution:** MC-2.5, MC-12.4, MC-12.7
+**Type:** kernel, ABI · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-09) · **Blocked by:** — · **Main task:** [801](../issues/801-the-bench-stays-manageable.md), for EFF's 801-EFF-0039 · **Constitution:** MC-2.5, MC-12.4, MC-12.7
 
 ## Problem
 
@@ -31,7 +31,7 @@ The heartbeat's own worker, its TLS session and its use of the second index are 
 - [x] The kernel builds for x86 and aarch64 with no warning, within its budget (8780 lines).
 - [x] Host tests: `tests/runtime.rs` (ABI 46), `boot_abi_host`.
 - [x] The QEMU `smp` suite on one CPU and on four: two workers on one CPU, one per CPU on four, the next refused (`x86: one CPU`, `x86: AVX state, one CPU`, the 4-CPU groups).
-- [ ] Every QEMU group on both architectures passes (the landing gate).
+- [x] Every QEMU group on both architectures passes (the landing gate): round 210 (`main` fbd33f86bb35), whose gate passed all 52 groups on both architectures on candidate ad5529d028ba (`x86: the window manager` passed when run again alone on x32-128, after a 12 s wait for `wm` ran out on its second lane while the machine's load was 37 on 32 threads).
 
 ## Progress
 
@@ -44,6 +44,15 @@ The heartbeat's own worker, its TLS session and its use of the second index are 
 - **acc-2 and acc-1:** `x86: network, TLS and Effector` and `aarch64: network, TLS and Effector` passed, every program built for ABI 46.
 
 A first run of the x86 network group on acc-2 had not built the test programs (`build (x86 test programs)`). It used `wlansim` from an earlier build, for ABI 45, which `libmind` refuses, so `wlan` never started. Run again with them built, it passed. This is what ABI 46 asks: every program built anew.
+
+## Resolution
+
+In `main` since round 210 (fbd33f86bb35), ABI 46:
+- `WORKER_START` (`kernel/src/scheduler.rs`) lets a program have two live workers when one CPU is online, one per online CPU otherwise, and refuses the next with `ERR_LIMIT`;
+- the ABI's number is 46 in `common/abi.rs`, `a64/node/src/layout.rs` and `tests/runtime.rs`, and every program is built anew for it;
+- `tests/qemu_smoke.py`'s workers check counts `max(CPUs, 2)`.
+
+EFF's 801-EFF-0039 can give the agent's stop notice and its heartbeat a worker each on a one-CPU machine.
 
 ## Related
 
