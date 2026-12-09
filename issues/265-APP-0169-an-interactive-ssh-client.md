@@ -48,4 +48,4 @@ The SSH service logs in as the device and reads files over SFTP. Nothing gives t
 
 ## Related
 
-[265](265-remote-terminals.md), [265-APP-0167](../issues-done/265-APP-0167-a-vt100-emulator-in-libmind.done), [265-APP-0168](265-APP-0168-telnet.md), [351-NET-0027](351-NET-0027-the-ssh-service.md) (the service, `REQUEST_SSH`), [351-APP-0084](../issues-done/351-APP-0084-the-shell-lends-the-ssh-client.done) (the shell lends the SSH client).
+[265](265-remote-terminals.md), [265-APP-0167](../issues-done/265-APP-0167-a-vt100-emulator-in-libmind.done), [265-APP-0168](../issues-done/265-APP-0168-telnet.done), [351-NET-0027](351-NET-0027-the-ssh-service.md) (the service, `REQUEST_SSH`), [351-APP-0084](../issues-done/351-APP-0084-the-shell-lends-the-ssh-client.done) (the shell lends the SSH client).

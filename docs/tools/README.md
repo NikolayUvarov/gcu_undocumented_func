@@ -190,7 +190,7 @@ Eleven building blocks; the tools in §4 are thin on top of them.
 
 ### F11. `mind::vt` — a terminal emulator (265-APP-0167)
 
-- **What it is.** `libmind/src/vt.rs`, behind the `alloc` feature: a VT100/xterm emulator for the programs that show a remote program's screen, `telnet` ([265-APP-0168](../../issues/265-APP-0168-telnet.md)) and `sshc` ([265-APP-0169](../../issues/265-APP-0169-an-interactive-ssh-client.md)). It answers for the terminal type `xterm`.
+- **What it is.** `libmind/src/vt.rs`, behind the `alloc` feature: a VT100/xterm emulator for the programs that show a remote program's screen, `telnet` ([265-APP-0168](../../issues-done/265-APP-0168-telnet.done)) and `sshc` ([265-APP-0169](../../issues/265-APP-0169-an-interactive-ssh-client.md)). It answers for the terminal type `xterm`.
 - **Its API.**
   - `Vt::new(cols, rows)`, and `feed(&[u8])` for the remote side's bytes;
   - `cell(x, y)`, `row(back, y)`, `text(y)`, `cursor()`, `title()`, `alternate()`, `history_len()`;
