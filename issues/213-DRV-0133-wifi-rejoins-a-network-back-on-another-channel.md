@@ -1,6 +1,6 @@
 # 213-DRV-0133 — `rtw89_wifi`: a station that tunes elsewhere ends the data mode, so the Ryzen rejoins a network that came back on another channel
 
-**Type:** driver (`rtw89_wifi`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-03: the fix and its host cases on `claude/213-DRV-0133-wifi-rejoin`; shown on the Ryzen after `wifi leave`) · **Blocked by:** — · **Main task:** [213](213-amd-ryzen-pc.md) · **Constitution:** MC-6.1, MC-6.4, MC-6.5, MC-12.1, MC-12.2
+**Type:** driver (`rtw89_wifi`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-09: in `main` since round 201; shown on the Ryzen after `wifi leave`; left: the case of the title, an access point back on another channel) · **Blocked by:** the Ryzen back on MIND Core (it has run Linux since 2026-12-03), then an access point that comes back on another channel · **Main task:** [213](213-amd-ryzen-pc.md) · **Constitution:** MC-6.1, MC-6.4, MC-6.5, MC-12.1, MC-12.2
 
 ## Problem
 
@@ -76,6 +76,9 @@ MacBook (`bcm_wifi`) rejoined with.
 - [x] On the Ryzen: with the station joined, a scan after `wifi leave` (in software, no router restart, no cable out)
   logs both lines, `init` restarts `rtw89_wifi` once, the fresh driver's scan hears every channel, and the station
   joins CoolNet2 again. This holds for that machine, that driver build and that access point (MC-12.1); see Progress.
+- [ ] On the Ryzen, on a build from `main`: the access point lost and back on another channel than the one admitted, and
+  the station joins it again by itself, with no command typed. Added on 2026-12-09: it is the case in the title, which
+  the criterion above reaches only through `wifi leave`.
 
 ## Progress
 
@@ -108,6 +111,16 @@ HEARD` on try 1 after the replace, tries 1 and 2 after the put-back); try 2 and 
 measured: on a channel where the station may send, it dwells `DWELL_ACTIVE_MS` (100 ms) for a probe's answer, but
 the receive-only driver refuses the probe request, so the channel is listened to for less than one beacon interval
 (102.4 ms) less the tune.
+
+**2026-12-09: in `main` since round 201** (423725cb41be, 2026-12-03; the branch's commit 43fe07551), with the gate of that
+round green.
+- The driver run on the Ryzen above is `main`'s `rtw89_wifi` but for one comment line: the branch's 657626d5e with the
+  bench's `phy/tssi.rs`, which is 213-DRV-0129's as landed in the same round. The branch then put that comment on one
+  line (e4cebdb4b).
+- **Left:** the access point itself back on another channel. No MIND build has run on the Ryzen since 2026-12-03 17:17
+  UTC: it runs Linux for the maintainer's other project, and its MIND agent is offline. Once it runs `main` again, the
+  next restart of the access point on another channel shows it, or the maintainer's router moved to another channel on
+  purpose, if he wants that.
 
 ## Limits
 

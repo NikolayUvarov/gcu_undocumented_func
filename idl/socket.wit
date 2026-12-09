@@ -54,7 +54,11 @@
 /// name checks a server's certificate for that name. The grant still reaches only the addresses resolved for it. A
 /// name the broker could not resolve for want of a network when it made the grant (a boot service's, before DHCP) it
 /// resolves once the network is up, and adds the rule to the live grant (`policy-add`).
-package mind:socket@2.12.0;
+///
+/// 2.13 (801-NET-0110): a TCP connection begun without waiting for it. `tcp-open` starts it and answers at once with
+/// the socket, under the same rules, policy and charges as `tcp-connect`; `tcp-opened` says whether it is set up yet.
+/// So a service that makes connections for several clients (`tls`) waits for none of them in a call.
+package mind:socket@2.13.0;
 
 interface socket {
     /// Why a request failed.
@@ -192,4 +196,10 @@ interface socket {
     /// its policy's host names that resolved only after it was made. A rule it holds already is left as it is.
     /// `not-found`: no grant with that badge; `invalid`: a rule of address 0; `limit`: past 16 rules.
     policy-add: func(badge: u16, rules: list<rule, 16>) -> result<_, error>;
+    /// A TCP connection to `address` and `port` begun, answered at once with its socket (2.13), as `tcp-connect` with
+    /// no wait: the same errors but `timeout`, which the caller keeps; `tcp-opened` says when it is set up.
+    tcp-open: func(address: u32, port: u16) -> result<u32, error>;
+    /// Whether the connection of `socket` (opened by `tcp-open` or `tcp-connect`) is set up (2.13): `again` while it
+    /// is being set up, `refused` once the peer refused or reset it (the socket stays the caller's to `close`).
+    tcp-opened: func(socket: u32) -> result<_, error>;
 }

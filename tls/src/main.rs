@@ -8,7 +8,9 @@
 // its lent flow and each connection it accepts is a session served with the device certificate (or tlsserver.pem's
 // chain for the device key), its handshake taken as far as the peer's bytes allow at each call, so no peer is waited
 // for. 1.4 (111-NET-0073): a client session may offer one application protocol (ALPN), and any established session's
-// client may derive keying material from its exporter (`exporter.rs`). Random bytes come from RDRAND only: without it
+// client may derive keying material from its exporter (`exporter.rs`). 2.0 (801-NET-0110): a client's connection is
+// started and taken a step at each `connected`, TCP included (socket.wit 2.13), so no call waits for a peer.
+// Random bytes come from RDRAND only: without it
 // every connection is refused. Holds: an RTC client (slot 2,
 // certificate times), a VFS client (slot 3, the root store and the server's chain), the key service's signer client (slot 4).
 extern crate alloc;
@@ -21,6 +23,7 @@ mod provider;
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -138,11 +141,16 @@ struct Listener { socket: u32, config: Arc<ServerConfig> }
 /// An accepted session's handshake (1.3): the peer, when it must be done, and how it went once it is over.
 struct Serving { address: u32, port: u16, until: u64, outcome: Option<Result<Peer, Error>> }
 
+/// A client connection started (2.0, 801-NET-0110): what its log line says of the server, the protocol it offers,
+/// when it must be done, whether TCP is set up, and how it went once it is over.
+struct Opening { name: String, how: &'static str, unmatched: &'static str, pinned: bool, alpn: Option<String>, until: u64, tcp: bool,
+                 outcome: Option<Result<Peer, Error>> }
+
 struct Session {
     id: u32, owner: u64, flow: usize,
     conn: Option<Conn>, link: Option<Link>, device: Option<Arc<device::Device>>, secret: Option<Arc<exporter::Secret>>,
     incoming: Vec<u8>, outgoing: Vec<u8>, plain: VecDeque<u8>, peer_closed: bool,
-    listener: Option<Listener>, serving: Option<Serving>,
+    listener: Option<Listener>, serving: Option<Serving>, opening: Option<Opening>,
 }
 
 // One state of a connection of either side handled: what it gave, whether `write` went out (once the connection can
@@ -203,7 +211,7 @@ fn handle<D>(status: UnbufferedStatus<'_, '_, D>, link: &mut Link, outgoing: &mu
 impl Session {
     fn new(id: u32, owner: u64, flow: usize) -> Box<Session> {
         Box::new(Session { id, owner, flow, conn: None, link: None, device: None, secret: None, incoming: Vec::new(), outgoing: Vec::new(), plain: VecDeque::new(),
-                           peer_closed: false, listener: None, serving: None })
+                           peer_closed: false, listener: None, serving: None, opening: None })
     }
 
     // One state of the connection handled; `write` is done when the connection can take application data (the bool).
@@ -252,21 +260,20 @@ impl Session {
         }
     }
 
-    fn handshake(&mut self, deadline: u64) -> Result<(), Failure> {
-        loop {
-            match self.pump(None, deadline)?.0 {
-                Step::Ready => return Ok(()),
-                Step::Closed => return Err(Error::Handshake.into()),
-                Step::NeedData | Step::Progress => {
-                    let link = self.link.as_mut().ok_or(Error::Invalid)?;
-                    if !link.fill(&mut self.incoming)? {
-                        if link.eof { return Err(Error::Closed.into()); }
-                        if now() > deadline { return Err(Error::Timeout.into()); }
-                        mind::time::sleep(2);
-                    }
-                }
+    // A started client connection taken as far as the network and the peer allow (2.0): whether it is done. TCP is
+    // asked, not waited for; then the handshake goes as far as the bytes that have arrived.
+    fn opened(&mut self) -> Result<bool, Failure> {
+        let opening = self.opening.as_ref().ok_or(Error::Invalid)?;
+        let until = opening.until;
+        if !opening.tcp {
+            let link = self.link.as_ref().ok_or(Error::Invalid)?;
+            match flow(socket::tcp_opened(link.flow, link.socket)) {
+                Ok(()) => if let Some(opening) = self.opening.as_mut() { opening.tcp = true },
+                Err(Error::Again) => return Ok(false),
+                Err(error) => return Err(error.into()),
             }
         }
+        self.advance(until)
     }
 }
 
@@ -327,8 +334,9 @@ impl Service {
         Ok(config)
     }
 
-    fn connect(&mut self, id: u32, pid: u64, name: &str, address: u32, port: u16, client_certificate: bool, pins: Option<pinned::Pinned>, alpn: Option<&str>,
-               timeout: u32) -> Result<Peer, Error> {
+    // Begins a client connection (2.0): the arguments checked, TCP begun through the client's flow, nothing waited for.
+    fn start(&mut self, id: u32, pid: u64, name: &str, address: u32, port: u16, client_certificate: bool, pins: Option<pinned::Pinned>, alpn: Option<&str>,
+             timeout: u32) -> Result<(), Error> {
         if !mind::random::available() { return Err(Error::NoEntropy); }
         let server = pki_types::ServerName::try_from(name).map_err(|_| Error::Invalid)?.to_owned();
         let device = if client_certificate { Some(Arc::new(device::Device::new(KEYS).ok_or(Error::Denied)?)) } else { None };
@@ -340,24 +348,48 @@ impl Service {
         let secret = Arc::new(exporter::Secret::new());
         let config = Arc::new(self.config(device.clone(), pins, alpn, secret.clone())?);
         let session = self.session(id, pid)?;
-        if session.conn.is_some() || session.listener.is_some() || session.serving.is_some() { return Err(Error::Invalid); }
-        let deadline = now() + timeout.clamp(100, 60_000) as u64;
+        if session.conn.is_some() || session.listener.is_some() || session.serving.is_some() || session.opening.is_some() { return Err(Error::Invalid); }
+        let until = now() + timeout.clamp(100, 60_000) as u64;
         let endpoint = Endpoint(session.flow);
-        let socket = flow(socket::tcp_connect(endpoint, address, port, timeout.clamp(100, 60_000)))?;
+        let socket = flow(socket::tcp_open(endpoint, address, port))?;
+        let conn = match UnbufferedClientConnection::new(config, server) {
+            Ok(conn) => conn,
+            Err(error) => {
+                mind::println!("[TLS] SESSION {} OF PID {}: HANDSHAKE WITH {} FAILED: {:?}", id, pid, name, error);
+                let _ = socket::close(endpoint, socket);
+                return Err(Error::Handshake);
+            }
+        };
         session.link = Some(Link { flow: endpoint, socket, eof: false });
+        session.conn = Some(Conn::Client(conn));
         session.device = device;
         session.secret = Some(secret);
-        let id = session.id;
-        let result = match UnbufferedClientConnection::new(config, server) {
-            Ok(conn) => { session.conn = Some(Conn::Client(conn)); session.handshake(deadline) }
-            Err(error) => Err(Failure::Tls(error)),
+        session.opening = Some(Opening { name: name.into(), how, unmatched, pinned, alpn: alpn.map(String::from), until, tcp: false, outcome: None });
+        Ok(())
+    }
+
+    // Takes started session `id`'s connection as far as the network and the peer allow (2.0): `again` while TCP or the
+    // handshake goes on, then how it went, logged once; a failed one's connection is closed.
+    fn connected(&mut self, id: u32, pid: u64) -> Result<Peer, Error> {
+        let session = self.session(id, pid)?;
+        let Some(opening) = session.opening.as_ref() else { return Err(Error::Invalid) };
+        if let Some(outcome) = opening.outcome { return outcome; }
+        let until = opening.until;
+        let result = match session.opened() {
+            Ok(true) => Ok(()),
+            Ok(false) if now() > until => Err(Failure::Client(Error::Timeout)),
+            Ok(false) => return Err(Error::Again),
+            Err(failure) => Err(failure),
         };
+        let Some(opening) = session.opening.as_ref() else { return Err(Error::Invalid) };
+        let (name, how, unmatched, pinned, alpn) = (opening.name.clone(), opening.how, opening.unmatched, opening.pinned, opening.alpn.clone());
+        let alpn = alpn.as_deref();
         // A server that did not agree on the protocol offered (1.4).
         let agreed = session.conn.as_ref().and_then(|c| c.state().alpn_protocol());
         let disagreed = result.is_ok() && alpn.is_some_and(|p| agreed != Some(p.as_bytes()));
         let result = if disagreed { Err(Failure::Client(Error::Handshake)) } else { result };
-        let how = match alpn { Some(p) if agreed == Some(p.as_bytes()) => alloc::format!("{}, PROTOCOL {}", how, p), _ => how.into() };
-        match result {
+        let how: String = match alpn { Some(p) if agreed == Some(p.as_bytes()) => alloc::format!("{}, PROTOCOL {}", how, p), _ => how.into() };
+        let outcome = match result {
             Ok(()) => {
                 let (suite, group) = negotiated(session.conn.as_ref().ok_or(Error::Invalid)?);
                 let sent = session.device.as_ref().is_some_and(|d| d.sent.load(Ordering::Relaxed));
@@ -381,7 +413,9 @@ impl Service {
                 session.secret = None;
                 Err(error)
             }
-        }
+        };
+        if let Some(opening) = session.opening.as_mut() { opening.outcome = Some(outcome); }
+        outcome
     }
 
     // `out.len()` bytes of the established session's exporter for `label` and `context` (1.4).
@@ -436,7 +470,9 @@ impl Service {
     // lent flow.
     fn end(&mut self, index: usize) {
         let mut session = self.sessions.swap_remove(index);
-        if session.conn.is_some() { let _ = session.pump(Some(Write::CloseNotify), now() + IDLE_MS); }
+        // No close_notify on a connection TCP has not set up (2.0): there is nothing to send it on.
+        let unopened = session.opening.as_ref().is_some_and(|o| !o.tcp);
+        if session.conn.is_some() && !unopened { let _ = session.pump(Some(Write::CloseNotify), now() + IDLE_MS); }
         if let Some(link) = session.link.take() { let _ = socket::close(link.flow, link.socket); }
         if let Some(listener) = session.listener.take() { let _ = socket::close(Endpoint(session.flow), listener.socket); }
         let _ = ipc::drop_cap(session.flow);
@@ -557,10 +593,13 @@ impl Service {
         outcome
     }
 
-    // Before `send` and `receive`: an accepted session's handshake done (`again` while it goes on); any other session as it is.
+    // Before `send`, `receive` and `export`: an accepted session's handshake, or a started client's connection (2.0),
+    // done (`again` while it goes on); any other session as it is.
     fn ready(&mut self, id: u32, pid: u64) -> Result<(), Error> {
-        if self.session(id, pid)?.serving.is_none() { return Ok(()); }
-        self.served(id, pid).map(drop)
+        let session = self.session(id, pid)?;
+        if session.serving.is_some() { return self.served(id, pid).map(drop); }
+        if session.opening.is_some() { return self.connected(id, pid).map(drop); }
+        Ok(())
     }
 
     fn close(&mut self, id: u32, pid: u64) -> Result<(), Error> {
@@ -578,6 +617,10 @@ impl Service {
         let late: Vec<(u32, u64)> = self.sessions.iter()
             .filter(|s| s.serving.as_ref().is_some_and(|v| v.outcome.is_none() && now() > v.until)).map(|s| (s.id, s.owner)).collect();
         for (id, pid) in late { let _ = self.served(id, pid); }
+        // Started client connections past their time (2.0), logged and their sockets freed though no one asks.
+        let late: Vec<(u32, u64)> = self.sessions.iter()
+            .filter(|s| s.opening.as_ref().is_some_and(|o| o.outcome.is_none() && now() > o.until)).map(|s| (s.id, s.owner)).collect();
+        for (id, pid) in late { let _ = self.connected(id, pid); }
     }
 }
 
@@ -600,22 +643,23 @@ fn main(_info: &'static BootInfo) {
         let _ = match api::decode(&request, RECEIVED, &mut scratch) {
             Err(reason) => wire::reject(reason),
             Ok((api::Request::Attach { flow }, call)) => api::reply_attach(call, service.attach(flow, pid)),
-            Ok((api::Request::Connect { session, name, address, port, client_certificate, timeout_ms }, call)) => {
+            Ok((api::Request::Start { session, name, address, port, client_certificate, timeout_ms }, call)) => {
                 // A client badged BADGE_TLS_NO_DEVICE may not present the device certificate (351-NET-0022).
-                let peer = if client_certificate && badge & BADGE_TLS_NO_DEVICE != 0 {
+                let started = if client_certificate && badge & BADGE_TLS_NO_DEVICE != 0 {
                     mind::println!("[TLS] PID {}: THE DEVICE CERTIFICATE REFUSED TO A CLIENT WITHOUT THE RIGHT TO IT", pid);
                     Err(Error::Denied)
-                } else { service.connect(session, pid, name.as_str(), address, port, client_certificate, None, None, timeout_ms) };
-                api::reply_connect(call, peer.as_ref().map_err(|e| *e))
+                } else { service.start(session, pid, name.as_str(), address, port, client_certificate, None, None, timeout_ms) };
+                api::reply_start(call, started)
             }
-            Ok((api::Request::ConnectPinned { session, name, address, port, pin, timeout_ms }, call)) => {
-                let peer = match <[u8; 32]>::try_from(pin) {
-                    Ok(pin) => service.connect(session, pid, name.as_str(), address, port, false, Some(pinned::Pinned::key(pin, service.provider.clone())), None, timeout_ms),
+            Ok((api::Request::Connected { session }, call)) => api::reply_connected(call, service.connected(session, pid).as_ref().map_err(|e| *e)),
+            Ok((api::Request::StartPinned { session, name, address, port, pin, timeout_ms }, call)) => {
+                let started = match <[u8; 32]>::try_from(pin) {
+                    Ok(pin) => service.start(session, pid, name.as_str(), address, port, false, Some(pinned::Pinned::key(pin, service.provider.clone())), None, timeout_ms),
                     Err(_) => Err(Error::Invalid),
                 };
-                api::reply_connect_pinned(call, peer.as_ref().map_err(|e| *e))
+                api::reply_start_pinned(call, started)
             }
-            Ok((api::Request::ConnectPins { session, name, address, port, pins, timeout_ms }, call)) => {
+            Ok((api::Request::StartPins { session, name, address, port, pins, timeout_ms }, call)) => {
                 let list = pins.as_slice();
                 let mut chosen = pinned::Pinned { pins: [(pinned::Kind::Leaf, [0; 32]); 2], count: 0, checked: true, provider: service.provider.clone() };
                 let mut valid = (1..=2).contains(&list.len());
@@ -624,12 +668,12 @@ fn main(_info: &'static BootInfo) {
                     match <[u8; 32]>::try_from(pin.digest.as_slice()) { Ok(digest) => *slot = (kind, digest), Err(_) => valid = false }
                 }
                 chosen.count = list.len().min(2);
-                let peer = if valid { service.connect(session, pid, name.as_str(), address, port, false, Some(chosen), None, timeout_ms) } else { Err(Error::Invalid) };
-                api::reply_connect_pins(call, peer.as_ref().map_err(|e| *e))
+                let started = if valid { service.start(session, pid, name.as_str(), address, port, false, Some(chosen), None, timeout_ms) } else { Err(Error::Invalid) };
+                api::reply_start_pins(call, started)
             }
-            Ok((api::Request::ConnectAlpn { session, name, address, port, protocol, timeout_ms }, call)) => {
-                let peer = service.connect(session, pid, name.as_str(), address, port, false, None, Some(protocol.as_str()), timeout_ms);
-                api::reply_connect_alpn(call, peer.as_ref().map_err(|e| *e))
+            Ok((api::Request::StartAlpn { session, name, address, port, protocol, timeout_ms }, call)) => {
+                let started = service.start(session, pid, name.as_str(), address, port, false, None, Some(protocol.as_str()), timeout_ms);
+                api::reply_start_alpn(call, started)
             }
             Ok((api::Request::Export { session, label, context, length }, call)) => {
                 let mut out = [0u8; exporter::LENGTH_MAX];

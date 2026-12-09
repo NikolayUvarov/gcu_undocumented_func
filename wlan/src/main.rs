@@ -339,6 +339,9 @@ struct Wlan {
     full: Option<Box<fullmac::Station>>,
     // FullMAC frames held back as busy and dropped that the log named, and when it last did.
     full_said: (u64, u64),
+    // The queue's room for a FullMAC radio's frames, and the counts the minute's line last named with its time (100004-NET-0109).
+    room: service_turn::Room,
+    minute: (u64, u64, u64, u64),
 }
 
 impl Wlan {
@@ -775,6 +778,8 @@ impl Wlan {
 
     // One frame a FullMAC radio received (100004-NET-0103), for the stack once joined; false when none was waiting.
     fn full_frame(&mut self) -> bool {
+        // No frame is taken that the queue has no room for: it waits in the radio until the stack takes one (100004-NET-0109).
+        if !self.room.take(self.queue.count, QUEUE) { return false; }
         let deadline = self.deadline;
         let len = match radio_call(deadline, || wlanfm::receive(RADIO, &mut self.rx)) { Ok(Ok(len)) => len.min(ETHERNET_MAX), _ => return false };
         self.busy_ms = mind::time::uptime_ms() as u64;
@@ -809,12 +814,26 @@ impl Wlan {
         }
         if due {
             service_turn::receive_batch(self, || mind::time::monotonic_ns() / 1_000_000, |wlan| { let came = wlan.pump_frame(); brought |= came; came });
-            self.asking.asked(brought, now);
+            // A full queue stopped the ask, not an empty radio: it is due again as soon as the stack takes a frame.
+            self.asking.asked(brought || self.queue.count == QUEUE, now);
         }
+        self.say_minute(now);
         if self.deadline.remaining(mind::time::monotonic_ns() / 1_000_000).is_none() { return; }
         let now = mind::time::uptime_ms() as u64;
         if let Some(full) = self.full.as_mut() { say(full.tick(now, &mut Fm(self.deadline), &mut KeptPmk(self.deadline))); }
         self.waiting(now);
+    }
+
+    // A FullMAC station's minute, when frames came: received, dropped, stops for a full queue, highest fill (100004-NET-0109).
+    fn say_minute(&mut self, now: u64) {
+        let (at, received, dropped, stops) = self.minute;
+        if at != 0 && now.saturating_sub(at) < 60_000 { return; }
+        let (r, d, s) = (self.counters.received - received, self.counters.dropped - dropped, self.room.stops - stops);
+        if at != 0 && (r, d, s) != (0, 0, 0) {
+            mind::println!("[WLAN] A MINUTE OF THE STATION'S FRAMES: {} RECEIVED, {} DROPPED, {} STOPS FOR A FULL QUEUE, AT MOST {} OF {} QUEUED", r, d, s, self.room.highest, QUEUE);
+        }
+        self.minute = (now.max(1), self.counters.received, self.counters.dropped, self.room.stops);
+        self.room.highest = self.queue.count;
     }
 
     // Yield between radio frames; the time slice never shortens a started frame's radio/key-store calls.
@@ -1259,7 +1278,7 @@ fn main(_info: &'static BootInfo) {
                           channels: ([0; catalogue::CHANNELS], 0), chosen: None, kept: false, running: None, confirmed: false, refused: false, first: false,
                           reader: mind::ipc::mint_badged(Endpoint::SERVICE.0, mind::abi::CAP_WRITE | mind::abi::CAP_GRANT, BADGE_WIFI).ok(), tuned: false, checked: 0, restarted: None,
                           tuned_to: 0, again: None, had_radio: false, try_began: 0, nothing_kept: false, keystore_failed: false,
-                          held: None, offered: None, full: fullmac.then(|| Box::new(fullmac::Station::new([0; 6], &[]))), full_said: (0, 0) };
+                          held: None, offered: None, full: fullmac.then(|| Box::new(fullmac::Station::new([0; 6], &[]))), full_said: (0, 0), room: service_turn::Room::default(), minute: (0, 0, 0, 0) };
     if wlan.reader.is_none() { mind::println!("[WLAN] NO READING CLIENT: THE STATION'S ENDPOINT HAS NO RIGHT TO BADGE (wifi.wit's reader answers unsupported)"); }
     let mut scratch = [0u8; net::REQUEST_MAX];
     let mut last = State::Off;

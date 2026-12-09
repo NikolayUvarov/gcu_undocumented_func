@@ -1357,6 +1357,10 @@ def normal_suite(vm):
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
     shell = str(services["shell"])
     assert fronts[:3] == [shell, "5", shell], (fronts, shell)
+    # 100004-KRN-0332: init read the boot screen's address (sunxi_display's `fb=`) under an observe privilege of its own.
+    init = vm.command("dmesg -s init", raw=True)
+    assert "THE BOOT SCREEN'S ADDRESS NOT READ" not in init, init
+    assert getattr(vm.args, "headless", False) or re.search(r"\[INIT\] THE BOOT SCREEN AT 0x[0-9a-f]{4,}", init), init
     # 000-KRN-0110, last: `stop` halts, and the kernel says so on COM1 and over the screen once the other CPUs stopped.
     vm.send("stop\n")
     vm.expect("MIND CORE KERNEL: THE SYSTEM IS STOPPED", timeout=30)
@@ -3468,8 +3472,8 @@ def revocation_steps_check(vm):
 
 
 def workers_check(vm):
-    """262-KRN-0163: a program the owner names in data/memory.conf starts workers of itself, at most one per online CPU,
-    each on a CPU of its own while one is free; a worker's fault ends only that worker, and killing the program ends
+    """262-KRN-0163: a program the owner names in data/memory.conf starts workers of itself, at most one per online CPU
+    and two on one (801-KRN-0333), each on a CPU of its own while one is free; a worker's fault ends only that worker, and killing the program ends
     its workers. Without the owner's line it starts none."""
     def memtest(args):
         vm.send(f"memtest {args}\n")
@@ -3478,10 +3482,11 @@ def workers_check(vm):
     vm.command("mkdir data")
     require(vm.command("write data/memory.conf memtest 160"), "WROTE 12 BYTES")
     cpus = vm.cpus
-    output = memtest(f"workers {cpus + 1}")
-    require(output, f"[MEMTEST] WORKER {cpus + 1} REFUSED Other")
-    require(output, f"[MEMTEST] WORKERS {cpus} STARTED, {cpus} COUNTED 200000 EACH")
-    faulting = min(3, cpus)  # one CPU allows one worker, which then faults
+    allowed = max(cpus, 2)  # one CPU allows two, so that one can wait while the other works (801-KRN-0333)
+    output = memtest(f"workers {allowed + 1}")
+    require(output, f"[MEMTEST] WORKER {allowed + 1} REFUSED Other")
+    require(output, f"[MEMTEST] WORKERS {allowed} STARTED, {allowed} COUNTED 200000 EACH")
+    faulting = min(3, allowed)
     output = memtest(f"workers {faulting} fault")
     require(output, "ENDED Fault(")
     require(output, f"[MEMTEST] WORKERS {faulting} STARTED, {faulting - 1} COUNTED 200000 EACH")
@@ -3495,7 +3500,7 @@ def workers_check(vm):
     require(output, "kbench: 2 measurements, 0 failed")
     require(vm.command("rm data/memory.conf"), "OK")
     held = f"held, the program and its {cpus - 1} workers ran on {cpus} CPUs, and killing it ended them" if cpus > 1 else "one CPU: no held check"
-    print(f"PASS: workers (262-KRN-0163): none without the owner's line; {cpus} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
+    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line; {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
 
 
 def nnd_check(vm):
@@ -12354,6 +12359,11 @@ def tts_holdings_check(vm, models):
         assert found, vm.command(f"stat {pid}", raw=True)
         return int(found[1]) >> 20
 
+    def task_quota(pid):
+        found = re.search(r"QUOTA TASKS=\d+/(\d+) ", vm.command(f"stat {pid}", raw=True))
+        assert found, vm.command(f"stat {pid}", raw=True)
+        return int(found[1])
+
     def restart(old):
         require(vm.command(f"kill {old}", raw=True), "KILLED PID=")
         for _ in range(60):
@@ -12376,14 +12386,16 @@ def tts_holdings_check(vm, models):
     vm.command("mkdir data")
     require(vm.command("write data/memory.conf tts 48"), "WROTE 7 BYTES")
     pid = restart(pid)
-    require(vm.service_logs("init", "[INIT] tts: 48 MIB"), "[INIT] tts: 48 MIB BY data/memory.conf")
+    require(vm.service_logs("init", "[INIT] tts: 48 MIB"), "[INIT] tts: 48 MIB AND WORKERS BY data/memory.conf")
     assert quota(pid) == 48, quota(pid)
+    assert task_quota(pid) == 32, task_quota(pid)  # 178-KRN-0337: workers for the neural voice's products, as nnd's
     require(vm.command("rm data/memory.conf"), "OK")
     pid = restart(pid)
-    require(vm.service_logs("init", "[INIT] tts: NO LINE"), "[INIT] tts: NO LINE IN data/memory.conf: THE DEFAULT QUOTA")
+    require(vm.service_logs("init", "[INIT] tts: NO LINE"), "[INIT] tts: NO LINE IN data/memory.conf: THE DEFAULT QUOTA, NO WORKERS")
     assert quota(pid) == default, (quota(pid), default)
+    assert task_quota(pid) == 0, task_quota(pid)
     print(f"PASS: tts's holdings (252-KRN-0230): {'a read-only scope of models: in slot 7' if models else 'no scope without the model disk'}; "
-          f"48 MiB by its line of data/memory.conf, read at a restart, and {default} MiB without one", flush=True)
+          f"48 MiB and workers (a task quota of 32, 178-KRN-0337) by its line of data/memory.conf, read at a restart, and {default} MiB without one", flush=True)
 
 
 def tts_suite(vm, wav, asr_model=None):
@@ -16173,6 +16185,10 @@ def tls_suite(args, disk):
     rogue, _ = _https_server(certificates, "rogue")
     asking, asking_context = _https_server(certificates, "server")
     ports = {name: server.server_address[1] for name, server in (("good", good), ("rogue", rogue), ("asking", asking))}
+    # 801-NET-0110: a server that takes the connection and never speaks, for a handshake that waits to its bound.
+    silent, taken = socket.socket(), []
+    silent.bind(("127.0.0.1", 0)); silent.listen(4)
+    ports["silent"] = silent.getsockname()[1]
     network = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
     # Copies of clock that also ask for the network, the TLS client (351-APP-0017) and the SSH service's (351-APP-0084):
     # tlsclock has a rule in the policy, tlsnone none; scripts that declare only `network`, or one client, start tlsclock too.
@@ -16181,7 +16197,8 @@ def tls_suite(args, disk):
     elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") | 64 | 131072 | 16777216).to_bytes(4, "little")
     for name in ("tlsclock", "tlsnone"):
         (disk / f"{name}.elf").write_bytes(elf)
-    (disk / "netpolicy.txt").write_text(f"tlsclock 10.0.2.2 tcp {ports['good']} 600 100000\nwebcheck 10.0.2.2 tcp {ports['asking']} 600 100000\n")
+    (disk / "netpolicy.txt").write_text(f"tlsclock 10.0.2.2 tcp {ports['good']} 600 100000\nwebcheck 10.0.2.2 tcp {ports['asking']} 600 100000\n"
+                                        f"webcheck 10.0.2.2 tcp {ports['silent']} 600 100000\n")
     (disk / "data").mkdir(exist_ok=True)
     (disk / "data/notls.msh").write_text("#!msh\nrequires: network\nrun tlsclock &\n")
     (disk / "data/tls.msh").write_text("#!msh\nrequires: network tls\nrun tlsclock &\n")
@@ -16224,6 +16241,45 @@ def tls_suite(args, disk):
         log = vm.command("dmesg -s tls")
         for line in ("mind.test VERIFIED, SUITE", "other.test REFUSED: CERTIFICATE NotValidForName", "mind.test REFUSED: CERTIFICATE UnknownIssuer"):
             require(log, line)
+        # 801-NET-0110 (tls.wit 2.0): a handshake that waits for a silent server holds up no other session. webcheck's
+        # waits in the background to its 10 s bound; the shell's https, started after it, is served meanwhile. Under
+        # 1.x the service took one connect at a time, so the shell's was served only after the silent one timed out.
+        stalled = vm.command(f"run webcheck https://10.0.2.2:{ports['silent']}/silent --name silent.test &")
+        require(stalled, "BACKGROUND")
+        silent.settimeout(.1)
+        for _ in range(100):  # its TCP connection set up: the silent server takes it and says nothing
+            try:
+                taken.append(silent.accept()[0])
+                break
+            except socket.timeout:
+                pass
+        assert taken, "webcheck's connection never reached the silent server"
+        page = vm.command(f"https 10.0.2.2:{ports['good']} /beside mind.test")
+        require(page, "hello from the host: /beside to nobody")
+        for _ in range(60):
+            log = vm.command("dmesg -s tls")
+            if "silent.test FAILED: Timeout" in log:
+                break
+            time.sleep(.5)
+        served, timed_out = log.rfind("mind.test VERIFIED, SUITE"), log.find("silent.test FAILED: Timeout")
+        assert 0 <= served < timed_out, ("the shell's session served after the silent one's bound", log[-3000:])
+        # A client that ends while its connection waits: the service's look each second closes its session and socket.
+        ended = vm.command(f"run webcheck https://10.0.2.2:{ports['silent']}/ended --name ended.test &")
+        pid = re.search(r"PID=(\d+) NAME=webcheck BACKGROUND", ended)[1]
+        for _ in range(100):
+            try:
+                taken.append(silent.accept()[0])
+                break
+            except socket.timeout:
+                pass
+        require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+        ended = f"PROCESS {int(pid) + BASE} ENDED: SESSION"  # tls's own words: a PID as the kernel counts it
+        for _ in range(20):
+            if ended in (log := vm.command("dmesg -s tls")):
+                break
+            time.sleep(.5)
+        require(log, ended)
+        assert "ended.test VERIFIED" not in log and "ended.test FAILED" not in log, log[-2000:]
         # The device certificate: the server trusts exactly it; offered only with -c.
         pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
         der = ssl.PEM_cert_to_DER_cert(pem)
@@ -16274,6 +16330,8 @@ def tls_suite(args, disk):
         vm.close()
         for server in (good, rogue, asking):
             server.shutdown()
+        for connection in (*taken, silent):
+            connection.close()
         (Path(tempfile.gettempdir()) / f"mind-core-tls-{args.cpus}cpu.log").write_text(vm.log)
     vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=[*network, *(["-cpu", without] if without else [])])
     try:
@@ -16285,7 +16343,8 @@ def tls_suite(args, disk):
         vm.close()
     print("PASS: TLS 1.3 client service: HTTPS with the server certificate verified (by name and by address; AES-256-GCM, "
           "AES-128-GCM and ChaCha20-Poly1305; X25519 and P-256), wrong name, "
-          "untrusted CA and refused port reported; the device certificate offered with -c and signed for by the key service, "
+          "untrusted CA and refused port reported; a handshake waiting for a silent server held up no other session "
+          "(801-NET-0110); the device certificate offered with -c and signed for by the key service, "
           f"which only the TLS service may ask; no {entropy}: no key and no connection", flush=True)
     device_key_check(args, with_entropy)
     passphrase_wait_check(args, with_entropy)
@@ -19210,6 +19269,54 @@ def wm_suite(vm):
     print("PASS: wm: reboot typed in console asks in the shell's window and, once agreed, restarts the machine", flush=True)
 
 
+def trackpad_settings(vm):
+    """700-BLT-0014, and 700-KRN-0300's criterion 2: usb_hid reads data/input/trackpad.conf through its read-only scope
+    of data/input/ at start and every 2 s; the shell writes the file, the driver's log shows it read and its settings in
+    force, with no restart, and its own write through the scope is refused. Its effect on a trackpad's gestures is the
+    host tests' (tests/trackpad_settings_host.rs); QEMU has no Apple trackpad."""
+    def until(line, times=1, seconds=30):
+        # usb_hid's lines in the system log, once `line` is there `times` times.
+        deadline = time.monotonic() + seconds
+        while True:
+            out = vm.command("dmesg -s usb_hid", raw=True)
+            if out.count(line) >= times:
+                return out
+            if time.monotonic() > deadline:
+                raise AssertionError((line, times, out[-3000:]))
+            time.sleep(.5)
+    pid = vm.services()["usb_hid"]
+    defaults = ("[USB_HID] TRACKPAD SETTINGS: tap-ms 250, tap-travel-mm 2.0, double-tap-ms 300, tap-to-click on, tap-drag on, "
+                "scroll-fingers 3, natural-scroll on, speed 100")
+    until("[USB_HID] NO data/input/trackpad.conf: THE DEFAULTS")
+    out = until(defaults)
+    assert "NO SCOPE OF data/input/" not in out, out[-3000:]
+    # The shell writes the file whole: the format's line, a setting, and one past its range.
+    for command, answer in [("write ram:tp.conf trackpad-config 1", "WROTE"), ("write ram:tp.line tap-ms 300", "WROTE"),
+                            ("cat ram:tp.line >> ram:tp.conf", "BYTES ADDED TO ram:tp.conf"), ("write ram:tp.line speed 9000", "WROTE"),
+                            ("cat ram:tp.line >> ram:tp.conf", "BYTES ADDED TO ram:tp.conf"),
+                            ("cat ram:tp.conf > data/input/trackpad.conf", "40 BYTES WRITTEN TO /data/input/trackpad.conf")]:
+        require(vm.command(command), answer)
+    until("[USB_HID] data/input/trackpad.conf READ, 1 LINE NOT READ")
+    until('[USB_HID] data/input/trackpad.conf LINE 3 NOT READ: speed takes 25 to 400: "speed 9000"')
+    until("[USB_HID] TRACKPAD SETTINGS: tap-ms 300, tap-travel-mm 2.0, double-tap-ms 300, tap-to-click on, tap-drag on, "
+          "scroll-fingers 3, natural-scroll on, speed 100")
+    # The driver's write through its scope, tried once the file is there: vfs_server refuses it, the file stays the shell's.
+    until("[USB_HID] data/input/trackpad.conf OPENED FOR WRITING THROUGH ITS SCOPE: REFUSED (Denied), AS IT SHOULD BE")
+    written = vm.command("cat data/input/trackpad.conf")
+    require(written, "tap-ms 300")
+    require(written, "speed 9000")
+    # Another version is refused whole, and the defaults come back; so they do when the file is removed. No restart.
+    require(vm.command("write data/input/trackpad.conf trackpad-config 2"), "WROTE")
+    until("[USB_HID] data/input/trackpad.conf REFUSED: it is version 2, and only version 1 is read; THE DEFAULTS")
+    until(defaults, times=2)
+    require(vm.command("rm data/input/trackpad.conf"), "OK")
+    until("[USB_HID] NO data/input/trackpad.conf: THE DEFAULTS", times=2)
+    assert vm.services()["usb_hid"] == pid, (pid, vm.services()["usb_hid"])
+    out = until("[USB_HID] data/input/trackpad.conf OPENED FOR WRITING")
+    assert out.count("OPENED FOR WRITING") == 1, out[-3000:]
+    print("PASS: usb_hid: data/input/trackpad.conf read through its read-only scope, changes applied with no restart, its write refused", flush=True)
+
+
 def usb_suite(vm):
     """USB keyboards and pointers (issue 164): usb_host finds a keyboard behind a hub and a tablet on a root port (and a
     mouse plugged in later), usb_hid turns their reports into keys and pointer events; devices come and go at run time,
@@ -19230,6 +19337,7 @@ def usb_suite(vm):
     assert started.index("[INIT] STARTED vfs_server PID") < started.index("[INIT] STARTED usb_hid PID"), started[-3000:]
     assert "usb_hid: NO FILES IN" not in started, started[-3000:]
     require(vm.command("ls data"), "input")
+    trackpad_settings(vm)
 
     def typed(keys, hold=None):
         # The keys program's lines for keys sent to the USB keyboard.

@@ -6,9 +6,10 @@
 // keyboard leaves it to the host; the driver serves the keyboard service (idl/keyboard.wit) as ps2_kbd does. Every
 // keyboard's lights show the decoder's Num, Caps and Scroll Lock (000-DRV-0070). A pointing device's reports, laid out
 // by its report descriptor, become pointer events for the focused task. Devices are claimed as they come; one that
-// goes away is let go.
+// goes away is let go. A MacBook's trackpad goes by the user's settings, data/input/trackpad.conf, read through the
+// read-only scope in SLOT_INPUT_SETTINGS at start and every 2 s (700-BLT-0014).
 use mind::abi::{BootInfo, SLOT_DEV0};
-use mind::hid::{report_descriptor_length, wellspring, Keyboard, Pointer, Trackpad, LIGHTS_REQUEST, WELLSPRING_LONGEST, WELLSPRING_MODE};
+use mind::hid::{report_descriptor_length, wellspring, GestureSettings, Keyboard, Pointer, Trackpad, LIGHTS_REQUEST, WELLSPRING_LONGEST, WELLSPRING_MODE};
 use mind::idl::{keyboard, wire};
 use mind::ipc::Endpoint;
 use mind::keys::{Locks, Ps2};
@@ -53,7 +54,7 @@ fn report_ids(descriptor: &[u8]) -> [u64; 4] {
 // this driver serves; Err(Some): a request failed.
 // `keyboard`: the handle of interface 0 of the same device when this driver holds it (an Apple trackpad's mode switch
 // goes there).
-fn setup(host: &mut Host, handle: u32, info: &Interface, first: bool, keyboard: Option<u32>, now: u64) -> Result<Device, Option<Error>> {
+fn setup(host: &mut Host, handle: u32, info: &Interface, first: bool, keyboard: Option<u32>, now: u64, settings: GestureSettings) -> Result<Device, Option<Error>> {
     let endpoint = info.endpoints().iter().find(|e| e.is_interrupt() && e.is_in()).ok_or(None)?.address;
     let (number, name) = (info.number as u16, (info.vendor, info.product));
     // Each interface claimed, for a machine whose keys do not arrive (211-DRV-0003).
@@ -66,7 +67,9 @@ fn setup(host: &mut Host, handle: u32, info: &Interface, first: bool, keyboard: 
         // Its report descriptor, for packets that are not fingers.
         if first { if let Ok(n) = host.control(handle, 0x81, 6, 0x2200, number, 1024) { dump(name, "TRACKPAD REPORT DESCRIPTOR", &host.buffer()[..n]); } }
         mind::println!("[USB_HID] {:04X}:{:04X} TRACKPAD: FINGERS FROM ENDPOINT {:02X} AFTER THE MODE SWITCH IN {} MS", name.0, name.1, endpoint, SWITCH_AFTER_MS);
-        return Ok(Device { switch: Some((control, now + SWITCH_AFTER_MS)), ..device(Kind::Trackpad(Trackpad::new()), [0; 4]) });
+        let mut pad = Trackpad::new();
+        pad.configure(settings);
+        return Ok(Device { switch: Some((control, now + SWITCH_AFTER_MS)), ..device(Kind::Trackpad(pad), [0; 4]) });
     }
     let _ = host.control(handle, 0x21, 0x0A, 0, number, 0); // SET_IDLE 0: reports only on change
     if info.subclass == 1 && info.protocol == 1 {
@@ -168,14 +171,19 @@ fn main(_info: &'static BootInfo) {
     // A trackpad's last packet of fingers, by vendor and product: its device's mouse interface is ignored meanwhile.
     let mut pads = [(0u16, 0u16, 0u64); PADS];
     let deliver = |decoder: &mut Ps2, byte: u8| { if let Some(event) = decoder.feed(byte) { mind::keyboard::deliver("USB_HID", decoder, event); } };
+    // The trackpad's settings: a change of the file applies to every trackpad at once.
+    let mut settings = mind::trackpad_conf::Reader::new("[USB_HID]");
     loop {
         let now = mind::time::uptime_ms() as u64;
+        if let Some(changed) = settings.poll(now) {
+            for device in devices.iter_mut().flatten() { if let Kind::Trackpad(pad) = &mut device.kind { pad.configure(changed); } }
+        }
         // Interfaces that failed: tried again now and then; one whose device is gone, or that failed every time, is given back.
         for entry in failed.iter_mut() {
             let Some(retry) = entry.as_mut().filter(|f| now >= f.at) else { continue };
             let Some(free) = devices.iter().position(Option::is_none) else { break };
             let keyboard = held(&devices, &retry.info);
-            match setup(&mut host, retry.handle, &retry.info, false, keyboard, now) {
+            match setup(&mut host, retry.handle, &retry.info, false, keyboard, now, settings.settings()) {
                 Ok(device) => { devices[free] = Some(device); *entry = None; }
                 Err(Some(error)) if retry.tries < RETRIES && !matches!(error, Error::NotFound | Error::Peer) => { retry.tries += 1; retry.at = now + RETRY_MS; }
                 Err(error) => {
@@ -192,7 +200,7 @@ fn main(_info: &'static BootInfo) {
             while let Some(free) = devices.iter().position(Option::is_none) {
                 let Ok((handle, info)) = host.claim() else { break };
                 let keyboard = held(&devices, &info);
-                match setup(&mut host, handle, &info, true, keyboard, now) {
+                match setup(&mut host, handle, &info, true, keyboard, now, settings.settings()) {
                     Ok(device) => devices[free] = Some(device),
                     Err(Some(error)) if !matches!(error, Error::NotFound | Error::Peer) => {
                         mind::println!("[USB_HID] {:04X}:{:04X} INTERFACE {} NOT SET UP: {:?}, TRIED AGAIN IN {} S", info.vendor, info.product, info.number, error, RETRY_MS / 1000);

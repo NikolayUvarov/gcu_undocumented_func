@@ -43,6 +43,7 @@ pub mod gpio;
 pub mod heap;
 pub mod hostname;
 pub mod hid;
+pub mod trackpad_conf; // the trackpad's settings' file read by usb_hid and bt_hci (700-BLT-0014)
 pub mod http;
 pub mod http_serve;
 pub mod multipart;
@@ -78,6 +79,7 @@ pub mod sha256;
 pub mod stat;
 pub mod sys;
 pub mod time;
+pub mod tls; // the TLS service's client, connects waited for on the program's side (801-NET-0110)
 pub mod wallclock;
 pub mod tts;
 pub mod tui;

@@ -31,6 +31,7 @@ An audit's results are evidence of what was reviewed at that commit, not a proof
 
 | File | What |
 |---|---|
+| [2026-12-09-orangepi4pro-a733-audit.md](2026-12-09-orangepi4pro-a733-audit.md) | A733 live hardware inventory, UEFI/layout and DT blockers, Ubuntu NPU execution baseline, native support limits and owner requests |
 | [2026-12-08-h5-audio-listening-audit.md](2026-12-08-h5-audio-listening-audit.md) | H5 microphone heard continuously; beep chunk padding reproduced; reversed speaker channels await a controlled routing check |
 | [2026-12-08-h5-display-restart-audit.md](2026-12-08-h5-display-restart-audit.md) | H5 display replacement refuses an unrecognized active buffer; recovered by the original boot, KRN lifecycle request |
 | [2026-10-16-astra-x86-targeted.md](../docs/validation/2026-10-16-astra-x86-targeted.md) | Frozen c493 source: nine targeted host/TLC/x86 groups pass; retained failures, exact configurations and full-gate/physical limits |

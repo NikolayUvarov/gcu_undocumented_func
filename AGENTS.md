@@ -127,7 +127,9 @@ The tracks — codes, ranges, directories, owners, branches, statuses and starti
 3. **`gate`:** every group of `scripts/ci_local.sh --list`, once, on the candidate's exact tree.
    - The groups run in parallel over the Effector machines (presets `full`, and `no-i9` while another gate loads i9).
    - A group that failed runs once more, alone, before the gate is called red ([docs/effector.md](docs/effector.md), section 1).
-   - GitHub CI green on the candidate's commit is a gate too.
+   - The checks run on the gate's machines (the maintainer's decision, 2026-12-09): GitHub's CI is not waited for, since its runners have
+     taken no job since that morning. So the gate's groups hold every check of `.github/workflows/ci.yml`: the aarch64 USB image
+     (000-KRN-0336), the network benchmark and the clean tree after the build (000-KRN-0338, in the landing queue).
 4. **`push`:** `main` fast-forwards to the candidate, after a green gate of that very commit.
    - If `main` moved meanwhile by text-only commits, they are merged in without another gate.
    - If it moved with code, the round starts again.

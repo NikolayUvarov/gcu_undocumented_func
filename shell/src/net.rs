@@ -384,7 +384,7 @@ pub fn policy(shell: &mut crate::Shell, args: &[u8]) {
 
 // TLS over the shell's own flow (idl/tls.wit, issue 103): https, tls cert.
 use mind::abi::SLOT_TLS;
-use mind::idl::tls;
+use mind::tls;
 
 const TLS: Endpoint = Endpoint(SLOT_TLS);
 

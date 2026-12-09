@@ -2,8 +2,9 @@
 //! (mind::keys), as virtio_input does for VirtIO keyboards, and the decoder's locks its lights' output report
 //! (000-DRV-0070); a mouse's or tablet's reports, laid out by its report descriptor, become pointer events (relative,
 //! or absolute as a share of the screen); a trackpad's fingers, the MacBook's (211-DRV-0018) or a Magic Trackpad's
-//! over Bluetooth (700-BLT-0013), become gestures. No system calls: tests/hid_host.rs, tests/lock_lights_host.rs,
-//! tests/magic_trackpad_host.rs.
+//! over Bluetooth (700-BLT-0013), become gestures, by the user's settings in data/input/trackpad.conf (700-BLT-0014).
+//! No system calls: tests/hid_host.rs, tests/lock_lights_host.rs, tests/magic_trackpad_host.rs,
+//! tests/trackpad_settings_host.rs, tests/trackpad_conf_fuzz_host.rs.
 use crate::abi::{pointer_absolute, pointer_event, pointer_scroll, POINTER_LEFT, POINTER_RIGHT, POINTER_SCALE};
 use crate::keys::Locks;
 
@@ -250,13 +251,10 @@ pub const WELLSPRING_LONGEST: u16 = (TRACKPAD_HEADER + 16 * TRACKPAD_FINGER) as 
 const TRACKPAD_HEADER: usize = 30;
 const TRACKPAD_FINGER: usize = 28;
 const TRACKPAD_BUTTON: usize = 15;
-// Raw units a screen pixel, a scroll step, and a tap's limits.
+// Raw units a screen pixel and a scroll step; a tap's limits and the speed are the user's (`GestureSettings`).
 const MOTION_DIVISOR: i32 = 8;
 const SCROLL_STEP: i32 = 160;
 const AXIS_LOCK: i32 = 60;
-const TAP_MS: u64 = 250;
-const TAP_TRAVEL: i32 = 200;
-const DOUBLE_TAP_MS: u64 = 300; // from a tap's end to the next touch, for the drag lock
 
 /// One finger as a trackpad's parser gives it to `Gestures`: the device's tracking ID, where it is in about the
 /// Wellspring's units (some 95 a millimetre, Y growing upwards), whether it touches.
@@ -296,6 +294,10 @@ impl Trackpad {
 
     /// The time passing with no packet: a one-finger tap's click goes out when no touch followed it.
     pub fn tick(&mut self, now: u64, out: &mut impl FnMut(usize)) { self.gestures.tick(now, out); }
+
+    /// The user's settings from now on (700-BLT-0014), and those in force.
+    pub fn configure(&mut self, settings: GestureSettings) { self.gestures.configure(settings); }
+    pub fn settings(&self) -> GestureSettings { self.gestures.settings() }
 }
 
 /// Apple's Magic Trackpads over Bluetooth in their multitouch mode (700-BLT-0013): the first (05AC:030E) sends report
@@ -350,6 +352,10 @@ impl MagicTrackpad {
     /// What the last touch's start or end was taken for, once (for the driver's log).
     pub fn take_note(&mut self) -> Option<Note> { self.gestures.take_note() }
 
+    /// The user's settings from now on (700-BLT-0014), and those in force.
+    pub fn configure(&mut self, settings: GestureSettings) { self.gestures.configure(settings); }
+    pub fn settings(&self) -> GestureSettings { self.gestures.settings() }
+
     fn one(&mut self, report: &[u8], now: u64, out: &mut impl FnMut(usize)) -> bool {
         let mut fingers = [Finger::default(); FINGERS];
         let Some((n, pressed)) = magic_trackpad_fingers(report, &mut fingers) else { return false };
@@ -357,10 +363,12 @@ impl MagicTrackpad {
         true
     }
 
-    /// The trackpad gone: a button it held let go, its touches forgotten.
+    /// The trackpad gone: a button it held let go, its touches forgotten, the settings kept.
     pub fn reset(&mut self, out: &mut impl FnMut(usize)) {
         if self.gestures.button() != 0 { out(pointer_event(0, 0, 0, 0)); }
+        let settings = self.gestures.settings();
         *self = Self::new();
+        self.configure(settings);
     }
 }
 
@@ -369,13 +377,15 @@ impl MagicTrackpad {
 /// click, of two fingers a right click; three fingers scroll, vertically or horizontally by the way they first move, in the content's direction
 /// (macOS's natural scrolling). A touch soon after a one-finger tap holds the left button down, whether that touch moves
 /// or taps, until a later tap or a press of the pad (the drag lock): one finger drags a window by its title, lifted and
-/// put down again as often as needed.
+/// put down again as often as needed. Those are the defaults; `GestureSettings` changes the limits of a tap and a drag,
+/// turns tap clicks and the drag lock off, scrolls with two fingers, against the content, and sets the speed (700-BLT-0014).
 #[derive(Default)]
 pub struct Gestures {
+    settings: GestureSettings,
     fingers: usize, ids: u16, last: Option<(i32, i32)>, carry: (i32, i32), scroll: (i32, i32), axis: u8, held: u8, touch: Option<(u64, usize, i32, bool)>,
     // The end of the last one-finger tap; the drag lock, and whether the current touch set it; the button last sent.
     tapped: Option<u64>, locked: bool, locking: bool, sent: u8,
-    // A one-finger tap's click, held back for DOUBLE_TAP_MS: a touch within it is a drag instead (as libinput and macOS).
+    // A one-finger tap's click, held back for double-tap-ms: a touch within it is a drag instead (as libinput and macOS).
     click_at: Option<u64>,
     // What the last touch's start or end was taken for, for a driver's log (700-BLT-0013).
     note: Option<Note>,
@@ -402,10 +412,16 @@ impl Gestures {
     /// What the last touch's start or end was taken for, once.
     pub fn take_note(&mut self) -> Option<Note> { self.note.take() }
 
+    /// The settings in force.
+    pub fn settings(&self) -> GestureSettings { self.settings }
+
+    /// The user's settings from now on: the next touch, stroke and tick go by them, nothing else forgotten.
+    pub fn configure(&mut self, settings: GestureSettings) { self.settings = settings; }
+
     /// The time passing with no frame (a driver calls it often, a trackpad untouched sends nothing): a held-back click
     /// goes out once no touch followed its tap.
     pub fn tick(&mut self, now: u64, out: &mut impl FnMut(usize)) {
-        if self.click_at.is_some_and(|t| now.saturating_sub(t) > DOUBLE_TAP_MS) {
+        if self.click_at.is_some_and(|t| now.saturating_sub(t) > self.settings.double_tap_ms()) {
             self.click_at = None;
             out(pointer_event(POINTER_LEFT, 0, 0, 0));
             out(pointer_event(0, 0, 0, 0));
@@ -434,7 +450,7 @@ impl Gestures {
                 self.touch = Some((now, n, 0, pressed));
                 // One finger soon after a one-finger tap: the left button down, and it stays (the drag lock).
                 let after_tap_ms = self.tapped.map(|t| now.saturating_sub(t));
-                let drag = n == 1 && !self.locked && after_tap_ms.is_some_and(|ms| ms <= DOUBLE_TAP_MS);
+                let drag = n == 1 && !self.locked && self.settings.tap_drag() && after_tap_ms.is_some_and(|ms| ms <= self.settings.double_tap_ms());
                 if drag { (self.locked, self.locking) = (true, true); self.click_at = None; }
                 self.note = Some(Note::Began { fingers: n, after_tap_ms, drag });
                 self.tapped = None;
@@ -443,17 +459,25 @@ impl Gestures {
             (Some(t), _) => {
                 let (start, most, travel, was_pressed) = *t;
                 self.touch = None;
-                let tap = !was_pressed && now.saturating_sub(start) <= TAP_MS && travel <= TAP_TRAVEL && self.held == 0;
+                let s = self.settings;
+                let tap = !was_pressed && now.saturating_sub(start) <= s.tap_ms() && travel <= s.tap_travel() && self.held == 0;
+                // Tap clicks off: a tap clicks nothing and sets no drag lock; one set before still ends with a tap.
+                let click = tap && s.tap_to_click();
                 let taken = if self.locking { self.locking = false; Taken::LockKept } // the touch that set the lock keeps it
                 else if self.locked { if tap { self.locked = false; Taken::LockLetGo } else { Taken::LockKept } } // a later tap lets it go
-                else if tap && most == 2 {
+                else if click && most == 2 {
                     out(pointer_event(POINTER_RIGHT, 0, 0, 0));
                     out(pointer_event(0, 0, 0, 0));
                     Taken::RightClick
-                } else if tap && most == 1 {
+                } else if click && most == 1 && s.tap_drag() {
                     // A quick tap of one finger is a left click (the maintainer, 2026-11-29), sent by `tick` once no touch
-                    // follows within DOUBLE_TAP_MS; a touch within it is the drag lock instead, with no click before it.
+                    // follows within double-tap-ms; a touch within it is the drag lock instead, with no click before it.
                     (self.tapped, self.click_at) = (Some(now), Some(now));
+                    Taken::Click
+                } else if click && most == 1 {
+                    // No drag lock to wait for: the click at once.
+                    out(pointer_event(POINTER_LEFT, 0, 0, 0));
+                    out(pointer_event(0, 0, 0, 0));
                     Taken::Click
                 } else { Taken::Nothing };
                 self.note = Some(Note::Ended { ms: now.saturating_sub(start), fingers: most, travel, pressed: was_pressed, taken });
@@ -468,22 +492,28 @@ impl Gestures {
         let held = if self.locked { POINTER_LEFT } else { held };
         let changed = held != self.sent;
         self.sent = held;
-        if count >= 3 {
+        // Three fingers scroll; two as well where the settings say so, unless the pad or the drag lock holds a button
+        // (one finger presses, another drags).
+        if count >= 3 || (count == 2 && self.settings.scroll_fingers() == 2 && held == 0) {
             self.scroll = (self.scroll.0 + delta.0, self.scroll.1 + delta.1);
             if self.axis == 0 && self.scroll.0.abs().max(self.scroll.1.abs()) >= AXIS_LOCK { self.axis = if self.scroll.1.abs() >= self.scroll.0.abs() { 1 } else { 2 }; }
             let (mut wheel, mut across) = (0, 0);
             if self.axis == 1 { wheel = self.scroll.1 / SCROLL_STEP; self.scroll.1 -= wheel * SCROLL_STEP; }
             if self.axis == 2 { across = -(self.scroll.0 / SCROLL_STEP); self.scroll.0 += across * SCROLL_STEP; }
+            // Natural scrolling off: the wheel's way, against the content.
+            if !self.settings.natural_scroll() { (wheel, across) = (-wheel, -across); }
             if wheel != 0 || across != 0 || changed { out(pointer_scroll(held, 0, 0, wheel.clamp(-8, 7), across.clamp(-8, 7))); }
             return;
         }
-        // One finger moves the pointer, and any number while the pad is held (a drag); faster strokes go further.
+        // One finger moves the pointer, and any number while the pad is held (a drag); faster strokes go further, and
+        // the speed setting scales it all (per cent: the carry is kept in hundredths of the divisor).
         let (dx, dy) = if count == 1 || held != 0 {
-            let speed = delta.0.abs().max(delta.1.abs());
-            let gain = if speed > 80 { 3 } else if speed > 30 { 2 } else { 1 };
+            let stroke = delta.0.abs().max(delta.1.abs());
+            let gain = (if stroke > 80 { 3 } else if stroke > 30 { 2 } else { 1 }) * self.settings.speed();
             let x = delta.0 * gain + self.carry.0; let y = -delta.1 * gain + self.carry.1;
-            self.carry = (x % MOTION_DIVISOR, y % MOTION_DIVISOR);
-            (x / MOTION_DIVISOR, y / MOTION_DIVISOR)
+            const DIVISOR: i32 = MOTION_DIVISOR * 100;
+            self.carry = (x % DIVISOR, y % DIVISOR);
+            (x / DIVISOR, y / DIVISOR)
         } else { (0, 0) };
         if dx == 0 && dy == 0 && !changed { return; }
         let (mut dx, mut dy) = (dx, dy);
@@ -493,6 +523,361 @@ impl Gestures {
             (dx, dy) = (dx - sx, dy - sy);
             if dx == 0 && dy == 0 { break; }
         }
+    }
+}
+
+/// The trackpad's settings' file (700-BLT-0014): `data/input/trackpad.conf`, read by `usb_hid` and `bt_hci` through
+/// the read-only scope of `data/input/` (700-KRN-0300), written by the user's tools. Its first line, blank and `#` lines
+/// aside, is `trackpad-config 1`; then a setting a line, `key value`, `#` starting a comment. A key not given keeps its
+/// default, a later line of the same key wins, a line not understood is passed over and named, and a file of another
+/// version is refused whole: the defaults hold.
+pub const SETTINGS_FILE: &str = "trackpad.conf";
+pub const SETTINGS_PATH: &str = "data/input/trackpad.conf";
+pub const SETTINGS_FORMAT: &str = "trackpad-config";
+pub const SETTINGS_VERSION: u32 = 1;
+// Raw units a millimetre for a tap's travel: the Wellspring 7 gives some 95 (and a Magic Trackpad, doubled, 94); 100
+// keeps 2.0 mm at the 200 units 700-BLT-0013's bench found suit.
+const UNITS_A_MM: i32 = 100;
+
+/// What a setting takes: whole numbers, tenths written with one decimal, or `on` and `off` (1 and 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind { Number { min: u16, max: u16 }, Tenths { min: u16, max: u16 }, Switch }
+
+/// A setting's key in the file, what it takes, its default, and the step a menu moves it by (in its own units: tenths
+/// for `Tenths`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Key { pub name: &'static str, pub kind: Kind, pub default: u16, pub step: u16 }
+
+/// The settings, in the file's order: `KEYS[setting as usize]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting { TapMs, TapTravelMm, DoubleTapMs, TapToClick, TapDrag, ScrollFingers, NaturalScroll, Speed }
+
+pub const SETTINGS: [Setting; 8] = [Setting::TapMs, Setting::TapTravelMm, Setting::DoubleTapMs, Setting::TapToClick, Setting::TapDrag,
+                                    Setting::ScrollFingers, Setting::NaturalScroll, Setting::Speed];
+
+/// Every key with its values and default, in the file's order. The timings and the travel are those 700-BLT-0013's
+/// bench showed suit the maintainer's hand (his taps 36-117 ms and at most 1.3 mm; a touch 102-161 ms after a tap).
+pub const KEYS: [Key; 8] = [
+    Key { name: "tap-ms", kind: Kind::Number { min: 50, max: 1000 }, default: 250, step: 10 },
+    Key { name: "tap-travel-mm", kind: Kind::Tenths { min: 5, max: 100 }, default: 20, step: 5 },
+    Key { name: "double-tap-ms", kind: Kind::Number { min: 100, max: 1000 }, default: 300, step: 10 },
+    Key { name: "tap-to-click", kind: Kind::Switch, default: 1, step: 1 },
+    Key { name: "tap-drag", kind: Kind::Switch, default: 1, step: 1 },
+    Key { name: "scroll-fingers", kind: Kind::Number { min: 2, max: 3 }, default: 3, step: 1 },
+    Key { name: "natural-scroll", kind: Kind::Switch, default: 1, step: 1 },
+    Key { name: "speed", kind: Kind::Number { min: 25, max: 400 }, default: 100, step: 25 },
+];
+
+impl Setting {
+    pub fn key(self) -> &'static Key { &KEYS[self as usize] }
+    /// The setting a key names (ASCII case aside).
+    pub fn named(name: &[u8]) -> Option<Setting> { SETTINGS.iter().copied().find(|s| s.key().name.as_bytes().eq_ignore_ascii_case(name)) }
+}
+
+impl Key {
+    /// The least and the most it takes, in its own units.
+    pub fn range(&self) -> (u16, u16) { match self.kind { Kind::Number { min, max } | Kind::Tenths { min, max } => (min, max), Kind::Switch => (0, 1) } }
+
+    /// A value as the file writes it; None out of form or range. `on` and `off` in any case.
+    pub fn read(&self, text: &[u8]) -> Option<u16> {
+        // Checked: nine digits times ten wrap a u32, and a wrapped value could fall in range (the fuzzer's find).
+        let tenths = |whole: &[u8], tenth: u32| number(whole)?.checked_mul(10)?.checked_add(tenth);
+        let value = match self.kind {
+            Kind::Number { .. } => number(text)?,
+            Kind::Tenths { .. } => match text.iter().position(|&b| b == b'.') {
+                Some(at) if text.len() == at + 2 => tenths(&text[..at], number(&text[at + 1..])?)?,
+                Some(_) => return None,
+                None => tenths(text, 0)?,
+            },
+            Kind::Switch if text.eq_ignore_ascii_case(b"on") => 1,
+            Kind::Switch if text.eq_ignore_ascii_case(b"off") => 0,
+            Kind::Switch => return None,
+        };
+        let (min, max) = self.range();
+        (min as u32..=max as u32).contains(&value).then_some(value as u16)
+    }
+
+    /// A value as the file writes it.
+    pub fn shown(&'static self, value: u16) -> Value { Value(self, value) }
+}
+
+// Decimal digits alone, at most nine of them.
+fn number(text: &[u8]) -> Option<u32> {
+    (!text.is_empty() && text.len() <= 9 && text.iter().all(u8::is_ascii_digit)).then(|| text.iter().fold(0, |n, &d| n * 10 + (d - b'0') as u32))
+}
+
+/// A setting's value as the file writes it: `300`, `2.0`, `on`.
+#[derive(Clone, Copy)]
+pub struct Value(&'static Key, u16);
+
+impl core::fmt::Display for Value {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self.0.kind {
+            Kind::Number { .. } => write!(f, "{}", self.1),
+            Kind::Tenths { .. } => write!(f, "{}.{}", self.1 / 10, self.1 % 10),
+            Kind::Switch => f.write_str(if self.1 != 0 { "on" } else { "off" }),
+        }
+    }
+}
+
+/// Why a line or a `set` was not taken; said as the command and the log show it (`tap-ms takes 50 to 1000`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal { NoSuchKey, NotKeyAndValue, Value(Setting) }
+
+impl core::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match *self {
+            Refusal::NoSuchKey => f.write_str("no such key"),
+            Refusal::NotKeyAndValue => f.write_str("a setting is a key and its value"),
+            Refusal::Value(setting) => {
+                let key = setting.key();
+                let (min, max) = key.range();
+                match key.kind {
+                    Kind::Switch => write!(f, "{} takes on or off", key.name),
+                    Kind::Number { .. } => write!(f, "{} takes {} to {}", key.name, min, max),
+                    Kind::Tenths { .. } => write!(f, "{} takes {} to {}, one decimal", key.name, key.shown(min), key.shown(max)),
+                }
+            }
+        }
+    }
+}
+
+/// Why a whole file was not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused { Empty, NotTheFormat, Version(u32) }
+
+impl core::fmt::Display for Refused {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match *self {
+            Refused::Empty => f.write_str("it holds only blank lines and comments"),
+            Refused::NotTheFormat => write!(f, "its first line is not \"{} {}\"", SETTINGS_FORMAT, SETTINGS_VERSION),
+            Refused::Version(v) => write!(f, "it is version {}, and only version {} is read", v, SETTINGS_VERSION),
+        }
+    }
+}
+
+/// The trackpad's settings: every key's value, the defaults where the file says nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GestureSettings { values: [u16; 8] }
+
+impl Default for GestureSettings { fn default() -> Self { Self::DEFAULTS } }
+
+/// The file's whole text for a writer: the format's line, then every key in order.
+pub struct SettingsText { bytes: [u8; 256], len: usize }
+
+impl SettingsText {
+    pub fn as_bytes(&self) -> &[u8] { &self.bytes[..self.len] }
+    pub fn as_str(&self) -> &str { core::str::from_utf8(self.as_bytes()).unwrap_or("") }
+}
+
+impl core::fmt::Write for SettingsText {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.len + text.len();
+        if end > self.bytes.len() { return Err(core::fmt::Error); }
+        self.bytes[self.len..end].copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+impl GestureSettings {
+    pub const DEFAULTS: Self = {
+        let mut values = [0u16; 8];
+        let mut i = 0;
+        while i < KEYS.len() { values[i] = KEYS[i].default; i += 1; }
+        Self { values }
+    };
+
+    pub fn get(&self, setting: Setting) -> u16 { self.values[setting as usize] }
+
+    /// A value in the setting's own units (tenths, 1 for on), refused out of its range.
+    pub fn set_value(&mut self, setting: Setting, value: u16) -> Result<(), Refusal> {
+        let (min, max) = setting.key().range();
+        if !(min..=max).contains(&value) { return Err(Refusal::Value(setting)); }
+        self.values[setting as usize] = value;
+        Ok(())
+    }
+
+    /// A key and a value as the file writes them (`tap-ms`, `300`).
+    pub fn set(&mut self, key: &str, value: &str) -> Result<(), Refusal> { self.set_bytes(key.as_bytes(), value.as_bytes()) }
+
+    fn set_bytes(&mut self, key: &[u8], value: &[u8]) -> Result<(), Refusal> {
+        let setting = Setting::named(key).ok_or(Refusal::NoSuchKey)?;
+        let value = setting.key().read(value).ok_or(Refusal::Value(setting))?;
+        self.set_value(setting, value)
+    }
+
+    /// The file's settings over the defaults; `skipped` gets each line passed over (its number from 1, its bytes, why).
+    pub fn parse(text: &[u8], mut skipped: impl FnMut(usize, &[u8], Refusal)) -> Result<Self, Refused> {
+        let mut settings = Self::DEFAULTS;
+        let mut format = false;
+        for (index, line) in text.split(|&b| b == b'\n').enumerate() {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let said = line.split(|&b| b == b'#').next().unwrap_or(&[]);
+            let mut words = said.split(|b| b.is_ascii_whitespace()).filter(|w| !w.is_empty());
+            let (first, second, more) = (words.next(), words.next(), words.next().is_some());
+            let Some(first) = first else { continue };
+            if !format {
+                // The first line that says anything names the format and its version.
+                if !first.eq_ignore_ascii_case(SETTINGS_FORMAT.as_bytes()) || more { return Err(Refused::NotTheFormat); }
+                match second.and_then(number) {
+                    Some(SETTINGS_VERSION) => format = true,
+                    Some(version) => return Err(Refused::Version(version)),
+                    None => return Err(Refused::NotTheFormat),
+                }
+                continue;
+            }
+            let result = match (second, more) { (Some(value), false) => settings.set_bytes(first, value), _ => Err(Refusal::NotKeyAndValue) };
+            if let Err(why) = result { skipped(index + 1, line, why); }
+        }
+        if format { Ok(settings) } else { Err(Refused::Empty) }
+    }
+
+    /// The whole file: `trackpad-config 1`, then every key in the table's order, so that a write keeps no stale line.
+    pub fn text(&self) -> SettingsText {
+        let mut out = SettingsText { bytes: [0; 256], len: 0 };
+        let _ = self.write_text(&mut out); // 144 bytes at most
+        out
+    }
+
+    pub fn write_text(&self, out: &mut impl core::fmt::Write) -> core::fmt::Result {
+        writeln!(out, "{} {}", SETTINGS_FORMAT, SETTINGS_VERSION)?;
+        for setting in SETTINGS { writeln!(out, "{} {}", setting.key().name, self.shown(setting))?; }
+        Ok(())
+    }
+
+    /// A setting's value as the file writes it.
+    pub fn shown(&self, setting: Setting) -> Value { setting.key().shown(self.get(setting)) }
+
+    /// The longest touch that is a tap, ms.
+    pub fn tap_ms(&self) -> u64 { self.get(Setting::TapMs) as u64 }
+    /// The most a tap may move, in the gestures' raw units.
+    pub fn tap_travel(&self) -> i32 { self.get(Setting::TapTravelMm) as i32 * UNITS_A_MM / 10 }
+    /// From a tap's end to a touch that makes it a drag, ms.
+    pub fn double_tap_ms(&self) -> u64 { self.get(Setting::DoubleTapMs) as u64 }
+    pub fn tap_to_click(&self) -> bool { self.get(Setting::TapToClick) != 0 }
+    pub fn tap_drag(&self) -> bool { self.get(Setting::TapDrag) != 0 }
+    pub fn scroll_fingers(&self) -> usize { self.get(Setting::ScrollFingers) as usize }
+    pub fn natural_scroll(&self) -> bool { self.get(Setting::NaturalScroll) != 0 }
+    /// The pointer's speed, per cent.
+    pub fn speed(&self) -> i32 { self.get(Setting::Speed) as i32 }
+}
+
+/// The settings on one line, for a log: `tap-ms 250, tap-travel-mm 2.0, …`.
+impl core::fmt::Display for GestureSettings {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        for (i, setting) in SETTINGS.iter().enumerate() { write!(f, "{}{} {}", if i > 0 { ", " } else { "" }, setting.key().name, self.shown(*setting))?; }
+        Ok(())
+    }
+}
+
+/// What a driver found when it looked for the settings' file: no scope of `data/input/`, no file, a read that failed,
+/// or its bytes (`cut`: as many as it reads, so there may be more).
+#[derive(Clone, Copy, Debug)]
+pub enum Look<'a> { NoScope, Missing, Failed, Text { text: &'a [u8], cut: bool } }
+
+/// A line of a driver's log about the settings' file (each after the driver's tag).
+#[derive(Clone, Copy, Debug)]
+pub enum Said<'a> {
+    NoScope, Missing, Failed, Refused(Refused),
+    Read { skipped: usize }, Skipped { line: usize, text: &'a [u8], why: Refusal }, More(usize), Cut(usize),
+    InForce(GestureSettings),
+}
+
+// A line of the file in the log: printable ASCII, anything else as '?', 48 bytes at most.
+struct Shown<'a>(&'a [u8]);
+impl core::fmt::Display for Shown<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        for &b in self.0.iter().take(48) { write!(f, "{}", if (0x20..0x7F).contains(&b) { b as char } else { '?' })?; }
+        f.write_str(if self.0.len() > 48 { "..." } else { "" })
+    }
+}
+
+impl core::fmt::Display for Said<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let path = SETTINGS_PATH;
+        match *self {
+            Said::NoScope => write!(f, "{} NOT READ: NO SCOPE OF data/input/; THE DEFAULTS", path),
+            Said::Missing => write!(f, "NO {}: THE DEFAULTS", path),
+            Said::Failed => write!(f, "{} NOT READ: THE FILE SERVICE DID NOT ANSWER; THE SETTINGS IN FORCE KEPT", path),
+            Said::Refused(why) => write!(f, "{} REFUSED: {}; THE DEFAULTS", path, why),
+            Said::Read { skipped: 0 } => write!(f, "{} READ", path),
+            Said::Read { skipped } => write!(f, "{} READ, {} LINE{} NOT READ", path, skipped, if skipped == 1 { "" } else { "S" }),
+            Said::Skipped { line, text, why } => write!(f, "{} LINE {} NOT READ: {}: \"{}\"", path, line, why, Shown(text)),
+            Said::More(n) => write!(f, "{}: {} MORE LINES NOT READ", path, n),
+            Said::Cut(n) => write!(f, "{}: ONLY ITS FIRST {} BYTES READ, A LINE CUT THERE PASSED OVER", path, n),
+            Said::InForce(settings) => write!(f, "TRACKPAD SETTINGS: {}", settings),
+        }
+    }
+}
+
+/// Lines not understood named in the log at each change of the file.
+pub const LINES_NAMED: usize = 8;
+
+// What the file was when last looked at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Was { Nothing, NoScope, Missing, Failed, Text }
+
+/// A driver's view of the settings' file, looked at again and again: the settings in force, and what to log, once a
+/// change. A file read the same as before says nothing; one that cannot be read keeps the settings in force; no file,
+/// no scope and a refused file give the defaults.
+pub struct SettingsFile { was: Was, digest: Option<u64>, settings: GestureSettings }
+
+impl Default for SettingsFile { fn default() -> Self { Self::new() } }
+
+impl SettingsFile {
+    pub const fn new() -> Self { Self { was: Was::Nothing, digest: None, settings: GestureSettings::DEFAULTS } }
+
+    pub fn settings(&self) -> GestureSettings { self.settings }
+
+    /// What a look found; `say` gets the log's lines. Some(the settings in force) at the first look and when they changed.
+    pub fn seen(&mut self, look: Look, say: &mut impl FnMut(Said)) -> Option<GestureSettings> {
+        let first = self.was == Was::Nothing;
+        let settings = match look {
+            Look::NoScope | Look::Missing => {
+                let (was, said) = if matches!(look, Look::NoScope) { (Was::NoScope, Said::NoScope) } else { (Was::Missing, Said::Missing) };
+                if self.was != was { say(said); }
+                (self.was, self.digest) = (was, None);
+                GestureSettings::DEFAULTS
+            }
+            Look::Failed => {
+                if self.was != Was::Failed { say(Said::Failed); }
+                self.was = Was::Failed;
+                self.settings
+            }
+            Look::Text { text, cut } => {
+                // Trailing blanks aside: a writer's line end, written apart from its text, gives no second read.
+                let digest = text.trim_ascii_end().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+                let again = self.digest == Some(digest);
+                (self.was, self.digest) = (Was::Text, Some(digest));
+                if again { self.settings } else { Self::read(text, cut, say) }
+            }
+        };
+        let changed = first || settings != self.settings;
+        self.settings = settings;
+        if !changed { return None; }
+        say(Said::InForce(settings));
+        Some(settings)
+    }
+
+    // A text not read before: what it gives, with its lines not understood named (the first LINES_NAMED).
+    fn read(text: &[u8], cut: bool, say: &mut impl FnMut(Said)) -> GestureSettings {
+        // Cut: only whole lines, the one the read ended in passed over.
+        let body = if cut { &text[..text.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1)] } else { text };
+        let mut skipped = 0;
+        let result = GestureSettings::parse(body, |_, _, _| skipped += 1);
+        let settings = match result {
+            Err(why) => { say(Said::Refused(why)); GestureSettings::DEFAULTS }
+            Ok(settings) => {
+                say(Said::Read { skipped });
+                let mut named = 0;
+                let _ = GestureSettings::parse(body, |line, text, why| { named += 1; if named <= LINES_NAMED { say(Said::Skipped { line, text, why }); } });
+                if skipped > LINES_NAMED { say(Said::More(skipped - LINES_NAMED)); }
+                settings
+            }
+        };
+        if cut { say(Said::Cut(text.len())); }
+        settings
     }
 }
 

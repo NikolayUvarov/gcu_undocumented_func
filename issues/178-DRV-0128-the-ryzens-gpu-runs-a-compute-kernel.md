@@ -1,6 +1,6 @@
 # 178-DRV-0128 — The Ryzen's integrated GPU runs a compute kernel (178 step 3, the AMD GPU first)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-02; phase 1 on `claude/178-DRV-0128-ryzen-gpu-compute`) · **Blocked by:** phase 2: `KRN`'s grants (below, "What KRN is asked for"); programs: 178 step 2 (`accel.wit`, `KRN`'s) · **Main task:** [178](178-models-on-every-accelerator.md) step 3; [174](174-full-use-of-pc-hardware.md) step 7a · **Roadmap:** tracks A and H · **Constitution:** MC-1.5, MC-2.3, MC-3.3, MC-5.1, MC-6.1, MC-6.3, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-09: phase 1 in `main` since round 201, its criteria met; phase 2 not started) · **Blocked by:** phase 2: `KRN`'s grants (below, "What KRN is asked for"; asked on 2026-12-02, no answer yet) and the Ryzen back on MIND Core (it has run Linux since 2026-12-03); programs: 178 step 2 (`accel.wit`, `KRN`'s) · **Main task:** [178](178-models-on-every-accelerator.md) step 3; [174](174-full-use-of-pc-hardware.md) step 7a · **Roadmap:** tracks A and H · **Constitution:** MC-1.5, MC-2.3, MC-3.3, MC-5.1, MC-6.1, MC-6.3, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -285,3 +285,16 @@ interface accel {
   - Host tests: `tests/gfx9_compute_host.rs` (22) and `tests/gfx9_kernels_host.rs` (3), all in `scripts/host_tests.sh`.
   - On LEG9, on this branch: `scripts/ci_local.sh --group "=build (x86)"` passed, and so did all of `scripts/host_tests.sh` (with `MIND_SSHD`). `tests/gate_test.py` now counts 509 host-test calls and sees each one fail the run.
   - Nothing was released to the Ryzen.
+- **2026-12-09: phase 1 is in `main` since round 201** (423725cb41be, 2026-12-03; the branch's commit 1611184b8), with the
+  gate of that round green.
+  - Phase 1's criteria are met in `main`: `scripts/firmware/green_sardine.py` wired into `scripts/proprietary.sh fetch`
+    and named in THIRD_PARTY.md, with no firmware file committed; `gfx9_compute` and its kernels built and their host
+    tests run by `scripts/host_tests.sh`; the KRN request and the `accel.wit` draft written. They are host cases, not
+    proofs (MC-12.2), and nothing of it has run on the GPU.
+  - The request went to `KRN` on `internal-dev-messages`:
+    `KRN/2026-12-02T1424Z-DRV-for-178-drv-0128-the-ryzens-gpu-compute-grants-and-accel-wit-draft.md`. No answer has come
+    yet, and no `KRN` task holds it.
+  - **Phase 2 waits for** those grants, and for the Ryzen back on MIND Core: since 2026-12-03 17:17 UTC it runs Linux for
+    the maintainer's other project, and its MIND agent is offline. The Linux session's read-only `amdgpu_firmware_info`
+    and `lspci -vvv -s 05:00.0` (phase 2's first step) are not read yet: the machine is the maintainer's until he gives
+    it back.

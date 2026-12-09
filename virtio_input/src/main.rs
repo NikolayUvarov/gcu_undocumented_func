@@ -68,6 +68,7 @@ impl Device {
         let mut name = [0u8; 32];
         let len = Self::config(&modern, CFG_ID_NAME, 0).min(name.len());
         for (i, byte) in name[..len].iter_mut().enumerate() { *byte = modern.bar.read8(modern.layout.device.offset as usize + CFG_DATA + i); }
+        let len = events::name_len(&name[..len]);
         let axis = |code: u16| {
             if Self::config(&modern, CFG_ABS_INFO, code as u8) < 8 { return Axis { min: 0, max: 32767 }; }
             Axis { min: Self::config32(&modern, 0) as i32, max: Self::config32(&modern, 4) as i32 }

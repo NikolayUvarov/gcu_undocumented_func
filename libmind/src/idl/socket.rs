@@ -55,6 +55,10 @@
 //! name checks a server's certificate for that name. The grant still reaches only the addresses resolved for it. A
 //! name the broker could not resolve for want of a network when it made the grant (a boot service's, before DHCP) it
 //! resolves once the network is up, and adds the rule to the live grant (`policy-add`).
+//!
+//! 2.13 (801-NET-0110): a TCP connection begun without waiting for it. `tcp-open` starts it and answers at once with
+//! the socket, under the same rules, policy and charges as `tcp-connect`; `tcp-opened` says whether it is set up yet.
+//! So a service that makes connections for several clients (`tls`) waits for none of them in a call.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -64,7 +68,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:socket";
-pub const VERSION: (u8, u8, u8) = (2, 12, 0);
+pub const VERSION: (u8, u8, u8) = (2, 13, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed.
@@ -703,6 +707,26 @@ pub fn policy_add(endpoint: Endpoint, badge: u16, rules: &[Rule]) -> Result<core
     Ok(Ok(()))
 }
 
+/// A TCP connection to `address` and `port` begun, answered at once with its socket (2.13), as `tcp-connect` with
+/// no wait: the same errors but `timeout`, which the caller keeps; `tcp-opened` says when it is set up.
+pub fn tcp_open(endpoint: Endpoint, address: u32, port: u16) -> Result<core::result::Result<u32, Error>> {
+    let words = [33 | MAJOR << 8 | ((address) as usize) << 16 | ((port) as usize) << 48, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let _ = wire::check_reply(&reply, [0xffffffff0000, 0x0], false)?;
+    Ok(Ok(wire::field(&reply, 0, 16, 32) as u32))
+}
+
+/// Whether the connection of `socket` (opened by `tcp-open` or `tcp-connect`) is set up (2.13): `again` while it
+/// is being set up, `refused` once the peer refused or reset it (the socket stays the caller's to `close`).
+pub fn tcp_opened(endpoint: Endpoint, socket: u32) -> Result<core::result::Result<(), Error>> {
+    let words = [34 | MAJOR << 8 | ((socket) as usize) << 16, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 4102;
 
@@ -741,6 +765,8 @@ pub enum Request<'a> {
     PolicyNames { badge: u16, names: List<Named, 8> },
     GrantNames,
     PolicyAdd { badge: u16, rules: List<Rule, 16> },
+    TcpOpen { address: u32, port: u16 },
+    TcpOpened { socket: u32 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -976,6 +1002,14 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::PolicyAdd { badge, rules }, call))
         }
+        33 => {
+            wire::body(request, cap, [0xffffffffffff0000, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::TcpOpen { address: wire::field(&words, 0, 16, 32) as u32, port: wire::field(&words, 0, 48, 16) as u16 }, Call::words(request, cap)))
+        }
+        34 => {
+            wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::TcpOpened { socket: wire::field(&words, 0, 16, 32) as u32 }, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -1107,4 +1141,12 @@ pub fn reply_grant_names(call: Call, value: core::result::Result<&[Named], Error
 pub fn reply_policy_add(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |_| Some(()))
+}
+pub fn reply_tcp_open(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [((value) as usize) << 16, 0])
+}
+pub fn reply_tcp_opened(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
 }

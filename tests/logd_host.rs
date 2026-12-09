@@ -35,6 +35,18 @@ fn clips_text_and_names_on_character_boundaries() {
 }
 
 #[test]
+fn a_record_is_one_line_of_text() {
+    // 000-KRN-0336: virtio_input named its device with the config field's NUL, and grep took the saved log for binary.
+    let mut r = Ring::new();
+    r.push(0, 4, "virtio_input", 1, "[VIRTIO_INPUT] QEMU Virtio Keyboard\0 KEYBOARD QUEUE=64");
+    assert_eq!(r.get(0).unwrap().text(), "[VIRTIO_INPUT] QEMU Virtio Keyboard KEYBOARD QUEUE=64");
+    r.push(0, 4, "x", 1, "a\tb\x1b[31mc\rd\ne\x7ff ж");
+    assert_eq!(r.get(1).unwrap().text(), "a b [31mc d e f ж");
+    r.push(0, 4, "x", 1, &"\0".repeat(300));
+    assert_eq!(r.get(2).unwrap().text(), "");
+}
+
+#[test]
 fn limits_each_sender() {
     let mut r = Ring::new();
     let mut kept = 0;

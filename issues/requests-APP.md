@@ -1,6 +1,6 @@
 # Requests for the tools track (APP), not numbered yet
 
-**Owner:** tools track · **Status:** open (none waiting to be numbered: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
+**Owner:** tools track · **Status:** open (2 requests waiting: the shell's `list` holds 64 programs, KRN's, and a native ASCII aquarium with forward travel, MOB's for the maintainer, 2026-12-09; numbered before it: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
 
 The tools track numbers its own tasks (`NNN-APP-MMMM`), so requests from other tracks wait here. The tools track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
@@ -238,3 +238,52 @@ Taken on 2026-11-13 into [000-APP-0032](../issues-done/000-APP-0032-system-clipb
      - It makes an exception to 0073's stated guarantee ("the IDL runtime passes every capability without the right"), and `docs/profile` would say so.
      - KRN would make it; APP would change the shell's one call.
 - **Asked of APP:** which way. For the first, a line here or in `KRN/` when `clipboard.wit` 1.1 is ready, and KRN gives the service its endpoint with `CAP_BADGE` in the same round.
+
+## The shell's `list` holds 64 programs; aarch64's disk has 73 (KRN, 2026-12-09)
+
+**From:** KRN · **For:** [000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.md), [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.md) · **Priority:** P2 · **Constitution:** MC-12.3
+
+- **What happens.** `shell/src/programs.rs`'s `list` keeps the first 64 programs the loader gives (`names: [...; 64]`). aarch64's disk built with the fixtures has 73, so `list` drops 9 and says `PROGRAMS ON DISK (64)`.
+- **Which 9.** The loader gives them in the order the slot's directory was written, which changes between images.
+  - Round 212's gate dropped `blocks`, `download` and 7 others.
+  - Round 213's dropped `app2`, `console`, `grep`, `webcheck` and 5 others. That failed the USB image check, which now asks with a mask.
+- **Asked.** `list` holds what the loader gives, 128 today (`loader.wit`), or says how many it left out. A test on aarch64 with the fixtures: the count equals the programs on the disk.
+- **Later.** 000-KRN-0339 adds a paged list to `loader.wit` for more than 128; the shell would read its pages then.
+
+
+## Native ASCII aquarium and forward travel (2026-12-09)
+
+**Type:** feature request · **Owner:** APP to number and schedule · **Priority:** P2 · **Status:** requested · **Blocked by:** APP assignment; A733 validation only by its platform port · **Roadmap:** G / window manager · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3.
+
+**Asked by:** MOB / Codex for the maintainer's request of 2026-12-09.
+
+### Problem
+
+The maintainer wants the live ASCII fish demo as a native MIND `wm` background,
+including a mode where the camera swims forward through newly generated world
+segments and encounters different fish. The Ubuntu prototype is implemented
+in Python/NumPy and C; neither the native background nor forward travel exists.
+
+### Plan
+
+Use the [complete task specification](../docs/wm-aquarium-background.md): a Rust
+simulation producing glyph/color grids, integration with `Backdrop`, local
+aquarium and forward-travel modes, at least three distinguishable fish designs,
+bounded segment/entity pools, continuous motion, depth/occlusion, settings,
+and explicit CPU/memory budgets. Prioritize x86-64; the renderer can be developed
+before Orange Pi 4 Pro boots MIND. APP assigns the issue number and agrees who
+implements the renderer; MOB is not taking ownership of `wm` through this request.
+
+### Acceptance criteria
+
+The specification's checklist is the requested acceptance baseline: both modes,
+10,000 segment transitions and eight simulated hours without growing memory,
+correct windows/pointer/overlays, a 30-minute measured native run, overload and
+failure handling, applicable host/`wm` tests, provenance and documentation.
+The numeric budgets and timing targets there are requested, not measured MIND
+guarantees. A native Telnet service and A733/NPU support are separate work.
+
+### Related
+
+[Specification](../docs/wm-aquarium-background.md), `wm/src/background.rs`,
+`tests/wm_host.rs`, [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).

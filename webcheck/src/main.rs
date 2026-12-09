@@ -19,7 +19,8 @@ use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_NETWORK, SLOT_PARSE, SLOT_TLS}
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::http::{self, Connection, Method, Transport, Url};
-use mind::idl::{socket, tls};
+use mind::idl::socket;
+use mind::tls;
 use mind::ipc::Endpoint;
 
 mind::request!(REQUEST_CONSOLE | REQUEST_NETWORK | REQUEST_PARSE | REQUEST_TLS);
