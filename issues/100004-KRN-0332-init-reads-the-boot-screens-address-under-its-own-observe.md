@@ -21,12 +21,22 @@ This is a fault of 100004-KRN-0325, not of the replacement: the DMA region match
 
 ## Acceptance criteria
 
-- [ ] `init` builds for x86 and aarch64 with no warning.
-- [ ] The normal suite passes on x86 and aarch64 QEMU (AAVMF with ramfb, and U-Boot's UEFI with bochs-display) and finds the boot screen's address. QEMU has none of the boards' display nodes, so this shows the read, not `sunxi_display`.
+- [x] `init` builds for x86 and aarch64 with no warning.
+- [x] The normal suite passes on x86 and aarch64 QEMU (AAVMF with ramfb, and U-Boot's UEFI with bochs-display) and finds the boot screen's address. QEMU has none of the boards' display nodes, so this shows the read, not `sunxi_display`.
 - [ ] Every QEMU group on both architectures passes (the landing gate).
 - [ ] On the H5 (DRV's run): `sunxi_display`'s arguments carry `fb=` the GOP's address, and a restart while a back buffer is scanned returns the scan-out. Not claimed until seen.
 
 ## Progress
+
+2026-12-09, on `claude/100004-KRN-0332-init-reads-the-screens-address`:
+- **The fix:** `framebuffer_at()` mints its own observe privilege, reads the map, and drops the privilege; it logs a failed read and names an address found.
+- **The check** sits at the end of the normal suite. Placed first, its `dmesg` took the shell's PID 1, which the clock checks expect.
+- **Built** for x86 and aarch64 in this session's container: `init` with no warning.
+- **Run** in the same container (QEMU 8.2.2, 4 vCPUs), the normal suite, all three passed:
+  - x86 under OVMF: `[INIT] THE BOOT SCREEN AT 0x80000000`;
+  - aarch64 under AAVMF with ramfb;
+  - aarch64 under U-Boot's UEFI with bochs-display (`--uboot`, `virt,acpi=off,gic-version=2,virtualization=on`, cortex-a53): `[INIT] THE BOOT SCREEN AT 0x11000000`.
+- On `main` the same read was refused, and no such line was written.
 
 ## Related
 
