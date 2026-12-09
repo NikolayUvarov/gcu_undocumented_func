@@ -1,0 +1,36 @@
+# 000-APP-0171 — A native ASCII aquarium as `wm`'s background, with forward travel
+
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`), the renderer included · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** — (the Orange Pi 4 Pro check alone waits for [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md) and [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md)) · **Asked by:** MOB, for the maintainer (2026-12-09) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3
+
+## Problem
+
+The maintainer's Ubuntu demo draws procedural fish and an anemone as a grid of coloured ASCII glyphs, in Python, NumPy and C. The maintainer wants it as a background of `wm`, natively, with a second mode where the camera swims forward through a generated world and meets different fish. Neither exists in MIND Core. `wm`'s `Backdrop` already schedules an animation, draws a background frame and its overlays, and shows what windows leave uncovered.
+
+## Plan
+
+The specification is [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md); this task carries it out. In short:
+
+1. **A simulation apart from its drawing:** a `no_std` Rust module with a `step` and a `render` that fills bounded grids of glyphs and RGB colours, adapted from the pinned reference (ASCII Lab, MIT) and recorded in `THIRD_PARTY.md`.
+2. **The local aquarium** as a choice of `wm`'s background, in its settings and `data/wm.conf`, drawn into the existing frame under the windows and the clock's overlay, at a fixed step with a bounded catch-up.
+3. **Forward travel:** world segments with stable identities made from `(seed, segment)`, kept in a bounded window around the camera, with fog at the far range, near-plane clipping and origin rebasing.
+4. **Fish with stable identities,** at least three designs (a clownfish, a small schooling fish, a flatter reef fish), whose pose survives crossing a segment's boundary.
+5. **Bounds:** at most 32 fish, 12 segments and 16 MiB of workspace as the specification asks, 10 frames a second by default (5 to 20). The work stops while the background is covered or `wm` is not in front, and a static background stands in on a refused allocation.
+6. **On x86 first,** then a supported aarch64 machine; the Orange Pi 4 Pro once it boots MIND Core.
+
+The numbers above are requested limits, not measured guarantees (MC-12.3). A native telnet viewer of the scene is not part of this task.
+
+## Acceptance criteria
+
+The specification's checklist, in short:
+
+- both modes run natively, their settings kept and a wrong value named; choosing another background frees the scene;
+- a fixed seed and fixed steps give the same segments and motion on one build and target, whatever the frames' timing;
+- host tests cross at least 10 000 segments and simulate eight hours (pause and resume, rebasing, long gaps), with every pool within its cap, memory at a stable bound, and no NaN or bad index;
+- windows, menus, the pointer and the clock stay right while fish move, and changing resolution, scale or background leaves no stale cells or stretched fish;
+- a 30-minute run at 1920 × 1080 on a named x86 machine, with its build, seed, sizes, timings, frame rate, memory and input latency recorded as that machine's measurement (MC-12.1);
+- refused allocations, missed frames and pause and resume are checked, with the static fallback;
+- tests, `THIRD_PARTY.md` and the user's documentation updated. The task does not close with the local mode alone.
+
+## Related
+
+[docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md), [requests-APP.md](requests-APP.md#native-ascii-aquarium-and-forward-travel-2026-12-09), [000-APP-0091](000-APP-0091-wms-background-by-rows.md) (`wm`'s background by rows), `wm/src/background.rs`, `tests/wm_host.rs`.
