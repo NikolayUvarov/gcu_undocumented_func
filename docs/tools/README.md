@@ -75,7 +75,7 @@ Line editing (arrows, Home/End, Del), history, completion of program names and p
 
 ## 3. Foundation
 
-Ten building blocks; the tools in §4 are thin on top of them.
+Eleven building blocks; the tools in §4 are thin on top of them.
 
 | ID | Block | Where | Size | Can start |
 |---|---|---|---|---|
@@ -89,6 +89,7 @@ Ten building blocks; the tools in §4 are thin on top of them.
 | F8 | Write path: block write, RAM disk, VFS v2 with directory handles | drivers, `vfs_server`, kernel (badges) | L | After F6; VFS part is its C8 port |
 | F9 | `sysmon` service | new service | M | After F5, F6 |
 | F10 | `logd` service | new service | S–M | After F6 |
+| F11 | Terminal emulator `mind::vt` | `libmind` | M | Done (265-APP-0167) |
 
 ### F1. Program heap
 
@@ -186,6 +187,33 @@ Ten building blocks; the tools in §4 are thin on top of them.
 - `init` and the services write to it; `dmesg` reads it. Kernel faults come through `sysmon` (`FAULTS`); the kernel keeps writing only its boot line and panics to COM1.
 - Later: the audit trail of authority changes (MC-10.3).
 - Done in issue 069 (`logd/`, `idl/log.wit`, `dmesg/`): 256 fixed slots of 256 bytes, sequence numbers for gap detection, a dropped count, and a rate limit of 64 records a second per sender (refused records are counted and noted, MC-10.2); the name comes from the kernel's task records through the observe privilege. Services do not call a logging API: every `println!` line of a process that holds a `logd` client (slot 12) goes to `logd`, so existing service messages arrived unchanged; `init`'s lines from before `logd` ran are kept and sent then. Deviations: kernel faults are not copied into the log yet (`faults` and `sysmon` show them); records get the time they arrive.
+
+### F11. `mind::vt` — a terminal emulator (265-APP-0167)
+
+- **What it is.** `libmind/src/vt.rs`, behind the `alloc` feature: a VT100/xterm emulator for the programs that show a remote program's screen, `telnet` ([265-APP-0168](../../issues/265-APP-0168-telnet.md)) and `sshc` ([265-APP-0169](../../issues/265-APP-0169-an-interactive-ssh-client.md)). It answers for the terminal type `xterm`.
+- **Its API.**
+  - `Vt::new(cols, rows)`, and `feed(&[u8])` for the remote side's bytes;
+  - `cell(x, y)`, `row(back, y)`, `text(y)`, `cursor()`, `title()`, `alternate()`, `history_len()`;
+  - `draw(&mut Grid, back)` copies the screen, or the screen `back` lines up the scrollback, into a `mind::tui` grid;
+  - `key(Key)` and `paste(&str)` give the bytes to send, `take_replies()` the answers to DSR and DA, `take_bells()` the bells;
+  - `resize(cols, rows)` keeps what fits.
+- **What it reads.**
+  - C0 controls: BEL, BS, HT, LF, VT, FF, CR, SO and SI, and CAN and SUB, which end a sequence;
+  - ESC: IND, NEL, HTS, RI, DECSC and DECRC, DECKPAM and DECKPNM, RIS, DECALN, and G0 and G1 as ASCII, UK or DEC line drawing;
+  - CSI: the cursor moves, ED, EL, ECH, ICH, DCH, IL, DL, SU, SD, REP, DECSTBM, TBC, CBT, DECSTR, the modes 4 and 20, and SGR with the 16, 256 and 24-bit colours;
+  - the DEC modes 1, 6, 7, 25, 47, 1047, 1048, 1049 and 2004;
+  - the questions DSR 5 and 6, DA1 and DA2, and OSC 0 and 2 for the title.
+- **What it does not draw** (MC-12.3): italic, underline, blink and strike, since a cell holds colours only; double-width and double-height lines; 132 columns; the reverse screen; left and right margins; mouse reports; DCS strings (sixel, DECRQSS). Combining marks are dropped. Bold shows as the bright colour.
+- **Its bounds.** The remote side is untrusted:
+  - a screen of at most 300 × 120 cells and 1000 lines of scrollback;
+  - 16 parameters of at most 9999, an OSC string of 512 bytes, 256 bytes of replies waiting;
+  - so a terminal holds at most about 4.97 MB of heap, during a resize to the largest screen. The fuzz target measured 4.7 MB for its worst stream.
+- **Evidence, on the host only** (MC-12.1, MC-12.2):
+  - `tests/vt_host.rs`: each sequence to cells, cursor and replies; keys in both cursor modes; bracketed paste; resizing;
+  - the same file: the screens of `top`, `htop`, `vi` and `mc`, recorded at 80 × 24 on a Linux host by `tests/vt_record.sh` (util-linux `script`, tmux 3.4), each drawn to the screen and cursor tmux drew;
+  - `tests/vt_fuzz_host.rs`: any bytes in any pieces give what one call gives, any bytes between any resizes, and the heap's bound.
+
+  On MIND Core the checks are those of `telnet` and `sshc`.
 
 ## 4. The tools
 

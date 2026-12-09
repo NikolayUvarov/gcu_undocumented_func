@@ -1,6 +1,6 @@
 # 265-APP-0168 — `telnet`: a Telnet client on the VT100 emulator
 
-**Type:** tools (new program `telnet/`, the shell) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** [265-APP-0167](265-APP-0167-a-vt100-emulator-in-libmind.md) (the emulator) · **Main task:** [265](265-remote-terminals.md), stage 1 · **Roadmap:** track G, with track D · **Constitution:** MC-5.1, MC-7.1, MC-10.2, MC-10.3, MC-11.6, MC-11.11
+**Type:** tools (new program `telnet/`, the shell) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), stage 1 · **Roadmap:** track G, with track D · **Constitution:** MC-5.1, MC-7.1, MC-10.2, MC-10.3, MC-11.6, MC-11.11
 
 ## Problem
 
@@ -62,4 +62,4 @@ Network equipment (switches, routers, terminal servers for serial lines), old se
 
 ## Related
 
-[265](265-remote-terminals.md), [265-APP-0167](265-APP-0167-a-vt100-emulator-in-libmind.md), [docs/network/policy.md](../docs/network/policy.md) (grants, the question at run time), [requests-APP.md](requests-APP.md) (the shell's question about a flow, for 000-NET-0049).
+[265](265-remote-terminals.md), [265-APP-0167](../issues-done/265-APP-0167-a-vt100-emulator-in-libmind.done), [docs/network/policy.md](../docs/network/policy.md) (grants, the question at run time), [requests-APP.md](requests-APP.md) (the shell's question about a flow, for 000-NET-0049).

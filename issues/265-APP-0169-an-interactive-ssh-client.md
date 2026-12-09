@@ -1,6 +1,6 @@
 # 265-APP-0169 — `ssh`: an interactive SSH client (the program `sshc`)
 
-**Type:** tools (new program `sshc/`, the shell) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** [265-APP-0167](265-APP-0167-a-vt100-emulator-in-libmind.md) (the emulator); NET's interactive sessions in the SSH service (`ssh.wit` 1.1, [requests-NET.md](requests-NET.md)) · **Main task:** [265](265-remote-terminals.md), stage 1 · **Roadmap:** track G, with track D · **Constitution:** MC-3.1, MC-7.1, MC-10.3, MC-11.4, MC-11.6, MC-11.9, MC-11.11, MC-12.4
+**Type:** tools (new program `sshc/`, the shell) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** NET's interactive sessions in the SSH service (`ssh.wit` 1.1, [requests-NET.md](requests-NET.md)) · **Main task:** [265](265-remote-terminals.md), stage 1 · **Roadmap:** track G, with track D · **Constitution:** MC-3.1, MC-7.1, MC-10.3, MC-11.4, MC-11.6, MC-11.9, MC-11.11, MC-12.4
 
 ## Problem
 
@@ -48,4 +48,4 @@ The SSH service logs in as the device and reads files over SFTP. Nothing gives t
 
 ## Related
 
-[265](265-remote-terminals.md), [265-APP-0167](265-APP-0167-a-vt100-emulator-in-libmind.md), [265-APP-0168](265-APP-0168-telnet.md), [351-NET-0027](351-NET-0027-the-ssh-service.md) (the service, `REQUEST_SSH`), [351-APP-0084](../issues-done/351-APP-0084-the-shell-lends-the-ssh-client.done) (the shell lends the SSH client).
+[265](265-remote-terminals.md), [265-APP-0167](../issues-done/265-APP-0167-a-vt100-emulator-in-libmind.done), [265-APP-0168](265-APP-0168-telnet.md), [351-NET-0027](351-NET-0027-the-ssh-service.md) (the service, `REQUEST_SSH`), [351-APP-0084](../issues-done/351-APP-0084-the-shell-lends-the-ssh-client.done) (the shell lends the SSH client).
