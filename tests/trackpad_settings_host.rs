@@ -167,7 +167,9 @@ fn a_driver_says_each_change_once() {
                                                "data/input/trackpad.conf LINE 3 NOT READ: speed takes 25 to 400: \"speed 9000\"".to_string(),
                                                format!("TRACKPAD SETTINGS: {}", s1)], Some(s1)));
     assert_eq!(file.settings(), s1);
-    // Looked at again unchanged: nothing.
+    // Looked at again unchanged: nothing; nor when only its last line end came later (the shell's write is two).
+    assert_eq!(look(&mut file, text(v1)), (vec![], None));
+    assert_eq!(look(&mut file, text(v1.trim_end())), (vec![], None));
     assert_eq!(look(&mut file, text(v1)), (vec![], None));
     // A read that fails keeps what is in force, said once; the same text after it says nothing.
     assert_eq!(look(&mut file, Look::Failed), (vec!["data/input/trackpad.conf NOT READ: THE FILE SERVICE DID NOT ANSWER; THE SETTINGS IN FORCE KEPT".to_string()], None));

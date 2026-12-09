@@ -846,7 +846,8 @@ impl SettingsFile {
                 self.settings
             }
             Look::Text { text, cut } => {
-                let digest = text.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+                // Trailing blanks aside: a writer's line end, written apart from its text, gives no second read.
+                let digest = text.trim_ascii_end().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
                 let again = self.digest == Some(digest);
                 (self.was, self.digest) = (Was::Text, Some(digest));
                 if again { self.settings } else { Self::read(text, cut, say) }
