@@ -74,6 +74,7 @@ On `claude/700-BLT-0014-trackpad-conf`, from `main` 1c232b1cb.
 - **The reader,** `mind::trackpad_conf::Reader`, in both drivers:
   - It reads through `SLOT_INPUT_SETTINGS` at the first turn of the driver's loop and every 2 s after (`usb_hid`: every trackpad at once; `bt_hci`: the Magic Trackpad).
   - Each look waits at most 250 ms; a full file is 2048 bytes, and a line the read cut is passed over and said.
+  - A text read again unchanged says nothing, trailing blanks aside. On aarch64 a look fell between the shell's two writes (the text, then its line end), and the same refusal was logged twice; `d03ff1f6a` stops that.
   - It logs, after the driver's tag, once a change:
     - `NO data/input/trackpad.conf: THE DEFAULTS`;
     - `data/input/trackpad.conf READ[, N LINES NOT READ]`, then up to 8 lines `… LINE n NOT READ: <why>: "<the line>"`;
@@ -108,6 +109,16 @@ On `claude/700-BLT-0014-trackpad-conf`, from `main` 1c232b1cb.
   - its own write through the scope is refused (`Denied`), and the file still holds what the shell wrote;
   - version 2 is refused and the defaults come back, removing the file says so again, and `usb_hid` keeps its PID throughout.
   QEMU has no Apple trackpad: what the settings do to touches is the host cases'.
+
+**Run on LEG9 (WSL), with `scripts/ci_local.sh`:**
+- `build (x86)` and `build (x86 test programs)`: passed on `650e99eb6`, and again on `d03ff1f6a`.
+- `host tests`, all of `scripts/host_tests.sh`: passed on `650e99eb6`. On `d03ff1f6a` every host test that includes `hid.rs` passed again: `hid_host` 21, `lock_lights_host` 8, `magic_trackpad_host` 10, `trackpad_settings_host` 19, `trackpad_conf_fuzz_host` 4.
+- `x86: services, storage, audio` and `x86: keys, shell, tools` (with the usb, ehci and ohci suites): passed on `d03ff1f6a`.
+  - Both had failed once on `650e99eb6` in suites that do not touch either driver: `list -l` timed out, and so did a monitor's screen. That run shared the machine with another session's 48 busy loops.
+  - The usb, ehci and ohci suites passed alone under that load as well.
+- `build (aarch64)`: passed on `73a957e25` and on `d03ff1f6a`. The aarch64 usb suite passed on `73a957e25` with this case's lines as on x86, and the usb, ehci and ohci suites passed on `d03ff1f6a`.
+  - The group `aarch64: programs, shell and four CPUs` stopped earlier, in `kbench_check`. A timing benchmark there failed as the other session's busy loops started again.
+  - So that group as a whole is left to the landing gate.
 
 **Not shown yet:**
 - On the Ryzen, with the maintainer's Magic Trackpad over Bluetooth, a change of the file followed within 2 s with no restart (criterion 2, MC-12.1). `bt_hci`'s reader runs only after a device is listed, which QEMU has none of, so it is shown by the host cases and that run alone.
