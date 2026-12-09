@@ -131,3 +131,88 @@ At MIND commit `1813ea5d0`, `bootloader/src/main.rs` explicitly permits aarch64 
 After the maintainer exchanged monitors, Ubuntu remained reachable but HDMI PHY HPD reported out, the output was disabled, and the framebuffer still held the old 1366x768 mode. A reboot explicitly requested by the maintainer restored **3440x1440 at 60 Hz**, physical HPD in and a powered/locked PHY; the maintainer confirmed the visible image. No failed services or actual storage-I/O error lines were observed. Reboot restored operation; the hotplug cause has not been isolated or fixed. Private before/after logs are in `D:\OrangePi4\diagnosis-20261209\hdmi-hotplug\`. A future A733 display acceptance must include disconnect/reconnect and a change of monitor without reboot.
 
 Later that day, at the maintainer's request, `sapozhkov/ascii-lab-public` commit `d6e51e28144702ba7134d1c520c45d2c5b6d1557` was installed in the board user's home. A local adapter displays its clownfish character grid through Linux fbdev, with two pages and `FBIOPAN_DISPLAY`, on the existing 3440x1440 HDMI mode. Fullscreen playback measured about **29.4 frames/s** and the maintainer confirmed smooth motion and correct proportions. This measurement covers cached playback of a 660-frame, 22-second loop. It is Ubuntu display evidence, not a MIND graphics or live-model rendering benchmark. The upstream repository, Python environment, cache and adapter remain outside the MIND repository; local reproduction instructions are in `/home/un/ascii-monitor/README-monitor.txt` on the board.
+
+## Follow-up: NVMe recovered under vendor Ubuntu (2026-12-09)
+
+The maintainer authorized boot-time Gen1 and power/reset diagnosis. On vendor
+`5.15.147-sun60iw2`, `sunxi-pcie` 1.2.3, an overlay set the running PCIe node's
+`max-link-speed` to 1. Both the live DT and the bridge's target/link capability
+confirmed Gen1, but the boot still ended with `Speed change timeout`, no endpoint
+and `PCIE_LINK_STAT = 0`. PCIe/NVMe support is built into this kernel.
+
+The driver-owned PL3 slot-power and PD22 PERST# GPIOs were outputs at high level;
+Linux reported enabled 3.3 V/1.8 V regulators and active PCIe clocks. These are
+software observations, not voltage/oscilloscope measurements. A controlled retry
+disabled LTSSM, held PERST# low for one second with slot power left on, released
+it, cleared the timed-out speed-change bit, and enabled LTSSM. Within 100 ms the
+link status became `0x13` and an NVMe endpoint appeared. The planned slot power
+cycle was not needed and was not executed.
+
+A second boot isolated the recovery further: clearing bit 17 at DBI `0x0600080c`
+alone did not recover the link within five seconds. Toggling LTSSM enable bit 0
+at `0x06400c00` after that clear did, without changing the power/reset GPIOs.
+This establishes a working retry for this configuration; it does not establish
+the exact original PHY/link-training failure or all SSD compatibility.
+
+The endpoint is Realtek **10ec:5765**, model **HYV128X3(XT)**, firmware **VC400618**,
+capacity **128,035,676,160 bytes**. No partition table or filesystem was reported.
+SMART reported no critical warning, media/data-integrity errors or error-log
+entries. Read-only direct transfers of 512 MiB, 1 GiB and 4 GiB succeeded; the
+4 GiB transfer took 21.303 s, about 202 MB/s. No write/format operation was made.
+
+Ubuntu now has a root-owned `/usr/local/sbin/a733-pcie-recover.py` and
+`a733-pcie-recover.service`, with the `a733-pcie-gen1` DT overlay. The workaround
+checks board compatible, exact kernel release, PCIe compatible, controller ID,
+Gen1, an active host, and no existing endpoint before the bounded retry/rescan.
+It leaves the regulators, PHY and GPIOs to the installed drivers. It recovered
+the disk automatically on two consecutive reboots (boot IDs
+`8289b57d-1c81-42af-820f-432265b7c879` and `65a175a2-9316-4288-9a8c-b2a6598c220b`).
+This runs after the SD-root kernel starts: **it is not yet an NVMe-root boot
+solution or MIND NVMe support**. Gen3, cold power-on, sustained writes, flush and
+recovery under load remain untested. Disable the unit and remove the named
+overlay from `user_overlays` to return to the original configuration.
+
+The installed [workaround sources](repro/a733-pcie/README.md) are retained here;
+private logs are in `D:\OrangePi4\mind-port-20261209\nvme-recovery\`. Relevant external
+references, not hardware evidence for our board:
+[the matching vendor issue](https://github.com/orangepi-xunlong/orangepi-build/issues/342),
+[a Gen1 workaround report](https://github.com/CarterPerez-dev/orangepi-4-pro-nvme-fix),
+and [edk2-a733 PCIe source](https://github.com/by-ai-for-ai/edk2-a733/blob/408c9cb091d0aa991b78a20cc8162b4ace385a4d/Platform/OrangePi/OrangePi4ProPkg/Drivers/SunxiPcieDxe/SunxiPcieDxe.c).
+
+## Follow-up: firmware implementation started (2026-12-09)
+
+`tools/a733_firmware/build.py` starts the firmware portion of MOB-0023. It builds
+the external EDK2/A733 candidate at pinned source commits and prepares a checked
+uImage entry for the vendor U-Boot development path. The build is separate from
+the supported-board catalog and performs no deployment. The work is now numbered as
+205-PRT-0021 and 205-KRN-0340; PRT/KRN delegated implementation to Codex, retaining
+review and landing. The candidate excludes SPI FVB/FTW drivers and uses RAM-only
+UEFI variables, because the upstream default persists variables in SPI. The discovered external project reports
+working firmware on a 4 GiB Orange Pi 4 Pro, but MIND has not booted through it.
+The planned first experiment uses SD chainloading and Ubuntu fallback, not an
+SPI write. The candidate built successfully on i9, Ubuntu 24.04/GCC 13.3.0,
+through Effector operation `20261209185453.056578657_006315`. The builder
+requires the complete 4 MiB volume and the unique entry prologue before wrapping
+it for U-Boot. No MIND or UEFI hardware boot follows from this build result.
+After the fast-test merge, own-branch `9d90d1bd6` passed six packaging checks and
+independent U-Boot `dumpimage` inspection/extraction on i9 (Effector operation
+`20261209190006.318750493_006317`). The extracted FD matched byte-for-byte. The
+compiled Gen1 overlay matched the deployed DTBO's SHA-256. Firmware artifact
+hashes and remaining acceptance steps are in [PRT-0021](../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md).
+
+## Follow-up: continuous monitor animation (2026-12-09)
+
+The private Ubuntu monitor adapter now offers `clownfish-monitor live` and
+`clownfish-monitor loop`. Live mode generates randomized steering targets with
+continuous position, heading, tail and anemone state, instead of replaying a
+22-second recording. Native raster helpers and reduced point sampling sustain
+about 19–20 displayed frames/s at 3440x1440; the existing cached mode remains
+available at about 29.4 frames/s. The original scripted prey-hunting event is
+disabled in live mode. Two queued frames bound memory; a supervised worker
+exits with its display service. The upstream tracked files remain unchanged.
+A framebuffer screenshot was inspected and service metrics remained stable for
+five minutes; later service metrics remained stable beyond ten minutes. The
+maintainer then confirmed that the live motion and fish shape look normal on
+the attached monitor. This is Ubuntu monitor-demo evidence; no MIND display
+claim changes. Sources, build and
+control instructions remain in `/home/un/ascii-monitor/README-monitor.txt`.

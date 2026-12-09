@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-09 · **Owner:** MOB / Codex · **Task:** [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md) · **Constitution:** MC-12.1, MC-12.3
 
-## Observed state
+## Preparation state — 2026-12-09
 
 The maintainer requested partitioning the installed SSD for Ubuntu and a future
 MIND dual boot, and preparation of an NVMe boot test. The board remains on the
@@ -69,13 +69,33 @@ are saved on the board under `/home/un/nvme-prep-20261209/` and locally under
 `D:\OrangePi4\mind-port-20261209\nvme-boot-prep\`. They are board-specific
 experiment assets, not a supported MIND image writer.
 
+## Hardware trial — 2026-12-10
+
+The prepared one-shot trial was armed after refreshing the Ubuntu clone and
+another clean offline `e2fsck -fn`. A real restart selected `/dev/nvme0n1p2`
+as `/`; its UUID matched the prepared NVMe filesystem, and the boot ID changed.
+The initramfs log confirmed that the normal SD script was restored before
+selecting NVMe. The kernel enumerated the namespace before mounting its ext4
+root. The controller still logged `Speed change timeout`, then used a Gen1
+x1 link; this is not a claim that the native PCIe problem has disappeared.
+
+A 16 MiB random temporary file was written with fsync and read back using
+direct I/O; both SHA-256 values matched. No I/O or ext4 error was seen in
+the inspected boot storage messages. The SD was mounted read-only and
+`boot.scr` matched `boot-sd.scr`. A second real restart returned to the
+expected SD root; `a733-nvme-boot-test status` reported normal SD boot.
+The aquarium was restarted there. The MIND allocation remains unformatted.
+
+This verifies **Ubuntu on an NVMe root, loaded by the SD boot chain**, and
+the normal next-restart return to SD. It does not verify boot without SD,
+a cold power-on, deliberate missing-device/filesystem failures, sustained
+SSD reliability, or MIND on A733. The private record contains both boot IDs,
+UUIDs, the read/write hashes and the storage log.
+
 ## Remaining acceptance
 
-1. Activate the prepared trial when a restart is intended; verify that `/` is
-   `/dev/nvme0n1p2`, rather than inferring success from SSH availability.
-2. Check the early hook log, flush/read/write behavior and subsequent SD recovery.
-3. Exercise cold power-on and failure recovery on this exact configuration.
-4. Complete the separate A733 firmware/kernel/storage port before claiming MIND
+1. Exercise cold power-on and failure recovery on this exact configuration.
+2. Complete the separate A733 firmware/kernel/storage port before claiming MIND
    or permanent dual-boot support. The shared EFI partition is only prepared space.
 
 The EDK2 candidate built through Effector was also downloaded after the
