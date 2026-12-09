@@ -7,7 +7,7 @@
 - **The bound.** `idl/loader.wit` answers `list` with `list<program, 128>`. `loader`'s `programs()` pushes each `*.elf` of the booted slot with `List::push`, which returns `false` when the list is full; the loader ignores it.
 - **How close it is.** aarch64's slot built with the fixtures holds 124 programs and services (2026-12-09, round 213's tree): four more, and `list` drops some without a word.
 - **Which ones would be dropped.** The ones past 128 in the order `vfs_server` reads the directory. That order is the one QEMU's vvfat read its host directory in (`make_usb_image.py`), or the one the updater wrote, so it changes between images.
-- **The shell's own bound.** The shell's `list` holds 64 already (APP's, `issues/requests-APP.md`). It was found when round 213's gate dropped `app2` there ([000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.md)).
+- **The shell's own bound.** The shell's `list` holds 64 already (APP's, `issues/requests-APP.md`). It was found when round 213's gate dropped `app2` there ([000-KRN-0336](../issues-done/000-KRN-0336-the-aarch64-usb-images-log-partition-check.done)).
 
 ## Plan
 
@@ -24,5 +24,5 @@
 
 ## Related
 
-- [000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.md): where the shell's 64 showed.
+- [000-KRN-0336](../issues-done/000-KRN-0336-the-aarch64-usb-images-log-partition-check.done): where the shell's 64 showed.
 - `issues/requests-APP.md`: the shell's `list` bound.
