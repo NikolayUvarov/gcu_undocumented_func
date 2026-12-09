@@ -4,6 +4,8 @@
 
 The kernel track numbers its own tasks (`NNN-KRN-MMMM`), so requests from other tracks wait here. The kernel track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
+MOB's A733 platform resources (2026-12-09) became [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), the device tree in the kernel, and [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), the NPU's resources (2026-12-09).
+
 DRV's H5 display restart that could not recover its scan-out (2026-12-08) became [100004-KRN-0332](100004-KRN-0332-init-reads-the-boot-screens-address-under-its-own-observe.md) (2026-12-09).
 
 EFF's heartbeat worker on one CPU (2026-12-08) became [801-KRN-0333](../issues-done/801-KRN-0333-two-workers-on-one-cpu.done) (2026-12-09).
