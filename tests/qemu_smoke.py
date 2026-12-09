@@ -40,6 +40,7 @@ import boot_slots  # noqa: E402
 import serve_httpd  # noqa: E402
 import serve_release  # noqa: E402
 import http_api_stub  # noqa: E402
+import telnetsim  # noqa: E402
 import release as release_tool  # noqa: E402
 import link_update  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts" / "voice_dictate"))
@@ -12945,6 +12946,250 @@ def download_check(args, disk):
         (Path(tempfile.gettempdir()) / f"mind-core-download-{args.cpus}cpu.log").write_text(vm.log)
 
 
+def telnet_check(args, disk):
+    """265-APP-0168: telnet against tests/telnetsim.py over QEMU's network, on a machine of its own. On the console: a
+    switch's login and its full-screen menu read off the screen, the local prompt's status and AYT, the server's Bye.
+    ending the session and --dump's file; --raw against a line protocol, UTF-8 both ways; a port its grant does not name
+    asked of the user, refused with N and let through once with O. In wm: its window given the whole screen sends NAWS,
+    and the menu drawn again shows the new size. The log holds the sessions' lines and nothing typed or shown."""
+    switch, line, asked = telnetsim.serve("switch"), telnetsim.serve("line"), telnetsim.serve("line")
+    sw, ln, unnamed = (server.server_address[1] for server in (switch, line, asked))
+    policy = disk / "netpolicy.txt"
+    kept = policy.read_text() if policy.exists() else None
+    policy.write_text((kept or "") + "# telnet reaches two stand-ins for 10 minutes, up to 1 MiB each (265-APP-0168)\n"
+                      + "".join(f"telnet 10.0.2.2 tcp {port} 600 {1 << 20}\n" for port in (sw, ln)))
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        cols, rows = telnet_console(vm, switch, sw)
+        telnet_raw(vm, line, ln)
+        telnet_asked(vm, asked, unnamed)
+        full = telnet_window(vm, switch, sw)
+        # MC-10.2, MC-10.3: the sessions' lines in the log, and nothing typed or shown.
+        log = vm.command("dmesg -s telnet")
+        refused = re.findall(rf"\[TELNET\] 10\.0\.2\.2:{sw} OPTIONS REFUSED: ([\d ]+)", log)
+        assert {int(n) for found in refused for n in found.split()} == {34, 5}, log  # LINEMODE asked, STATUS offered
+        require_all(log, f"[TELNET] 10.0.2.2:{sw} CONNECTED {cols}x{rows}",
+                    f"[TELNET] 10.0.2.2:{sw} CLOSED BY THE SERVER, ", f"[TELNET] 10.0.2.2:{sw} SIZE {full[0]}x{full[1]}",
+                    f"[TELNET] 10.0.2.2:{ln} CONNECTED (RAW)", f"[TELNET] 10.0.2.2:{ln} CLOSED BY THE SERVER, ",
+                    f"[TELNET] 10.0.2.2:{unnamed} NOT IN ITS GRANT: THE USER IS ASKED",
+                    f"[TELNET] 10.0.2.2:{unnamed} NOT CONNECTED: REFUSED BY THE USER")
+        lines = [row for row in ANSI.sub("", vm.log).splitlines() if "[TELNET]" in row]
+        for typed in ("admin", "secret-pw", "HELO", "мир", "MIND-SW24", "Bye."):
+            assert not any(typed in row for row in lines), (typed, lines)
+        assert "secret-pw" not in vm.log, "the password typed is nowhere in the log"
+        print("PASS: telnet's log: CONNECTED, the options refused, SIZE, CLOSED BY THE SERVER with the bytes each way, "
+              "the question and its refusal; nothing typed or shown, the password nowhere", flush=True)
+    finally:
+        vm.close()
+        for server in (switch, line, asked):
+            server.shutdown()
+        if kept is None:
+            policy.unlink(missing_ok=True)
+        else:
+            policy.write_text(kept)
+        (Path(tempfile.gettempdir()) / f"mind-core-telnet-{args.cpus}cpu.log").write_text(vm.log)
+
+
+def telnet_screen(vm, *texts, tries=40):
+    """The screen once every one of `texts` shows on it."""
+    for _ in range(tries):
+        time.sleep(.25)
+        screen = screen_text(vm)
+        vm.serial(enter=False)  # the screenshot was taken in QEMU's monitor; no Enter for the session
+        if all(any(canon(text) in row for row in screen) for text in texts):
+            return screen
+    raise AssertionError((texts, screen))
+
+
+def telnet_size(vm, since, port, what):
+    """The size telnet logged since `since` for the session with `port`: `what` is CONNECTED or SIZE."""
+    found = re.findall(rf"\[TELNET\] 10\.0\.2\.2:{port} {what} (\d+)x(\d+)", ANSI.sub("", vm.log[since:]))
+    assert found, vm.log[since:][-2000:]
+    return tuple(map(int, found[-1]))
+
+
+def telnet_ended(vm, key=b"x"):
+    """A key closes the window telnet keeps after its session; the shell's prompt."""
+    since = len(vm.log)
+    vm.send_bytes(key)
+    vm.logged("MIND> ", since, timeout=30)
+    time.sleep(.2)
+    vm.collect()
+    vm.output = ""
+
+
+def telnet_console(vm, switch, port):
+    """On the console: the switch's login, its menu, the local prompt, the server's close and --dump's file."""
+    require_all(vm.command("help telnet"), "a Telnet client on a VT100/xterm screen", "Ctrl+]: the local prompt")
+    events, since = switch.events, len(vm.log)
+    mark = events.mark()
+    vm.send(f"telnet --dump ram:switch.txt 10.0.2.2 {port}\n")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED ", since, timeout=60)
+    cols, rows = telnet_size(vm, since, port, "CONNECTED")
+    # The size the screen gives (its last row is telnet's status line), and XTERM first.
+    assert events.wait("naws", since=mark) == (cols, rows), (events.of("naws"), cols, rows)
+    assert events.wait("ttype", since=mark) == ("XTERM",), events.of("ttype")
+    events.wait("state", "username", since=mark)
+    vm.send_bytes(b"admim\x7fn\r")  # the server echoes: each key goes at once, a typo erased with Backspace
+    events.wait("state", "password", since=mark)
+    vm.send_bytes(b"secret-pw\r")
+    assert events.wait("login", since=mark) == ("admin",)
+    events.wait("drawn", since=mark)
+    # The server refused BINARY both ways: an Enter went as CR NUL.
+    sent = b"".join(item[0] for item in events.of("bytes"))
+    assert b"n\r\x00" in sent and b"secret-pw\r\x00" in sent, sent[-200:]
+    assert ("DONT", 0) in events.of("refused") and ("WONT", 0) in events.of("refused"), events.items
+    # The menu: reverse video, DEC line drawing, bold, UTF-8 from a server without BINARY, the remote title.
+    screen = telnet_screen(vm, "MIND-SW24 MANAGEMENT", f"Window: {cols}x{rows}")
+    assert len(screen) == rows + 1, (len(screen), rows)
+    assert canon("MIND-SW24 MANAGEMENT") in screen[0], screen[0]
+    width = max(30, min(cols, 60))
+    assert screen[2].startswith(canon("┌" + "─" * (width - 2) + "┐")), screen[2]
+    assert screen[3].startswith(canon("│ Terminal: XTERM")) and screen[3][width - 1] == canon("│"), screen[3]
+    assert screen[5].startswith(canon("│ Location: Ташкент, стойка 3")), screen[5]
+    assert screen[10].startswith(canon("└" + "─" * (width - 2) + "┘")), screen[10]
+    for text in (f"telnet 10.0.2.2:{port}", "mind-sw24", "PLAIN TEXT", "Ctrl+] commands"):
+        assert canon(text) in screen[-1], (text, screen[-1])
+    # 2: the version, in green.
+    mark = events.mark()
+    vm.send_bytes(b"2")
+    assert events.wait("drawn", since=mark) == (cols, rows, "version")
+    telnet_screen(vm, telnetsim.VERSION)
+    # Ctrl+]: the local prompt; status names the options in force each way.
+    vm.send_bytes(b"\x1d")
+    telnet_screen(vm, "telnet> ")
+    vm.send_bytes(b"status\r")
+    screen = telnet_screen(vm, f"10.0.2.2:{port}, ", "THE SERVER: ECHO SGA; THIS CLIENT: SGA TTYPE NAWS", "THE SERVER ECHOES")
+    assert canon("PLAIN TEXT") in next(row for row in screen if canon(f"10.0.2.2:{port}, ") in row)
+    # send ayt: the server's [Yes] on its last row, once the note is put away (Ctrl+], Esc).
+    mark = events.mark()
+    vm.send_bytes(b"\x1dsend ayt\r")
+    assert events.wait("command", "AYT", since=mark) == ("AYT",)
+    telnet_screen(vm, "SENT AYT")
+    vm.send_bytes(b"\x1d\x1b")
+    screen = telnet_screen(vm, "[Yes]")
+    assert screen[rows - 1].startswith(canon("[Yes]")), screen[rows - 1]
+    # q: the server's Bye. and its close end the session; the window says so and stays until a key.
+    since = len(vm.log)
+    vm.send_bytes(b"q")
+    events.wait("state", "bye")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CLOSED BY THE SERVER, ", since)
+    vm.logged("[TELNET] SCREEN WRITTEN TO ram:switch.txt", since)
+    screen = telnet_screen(vm, f"10.0.2.2:{port}: CLOSED BY THE SERVER", "Any key closes the window.")
+    assert any(row.startswith(canon("Bye.")) for row in screen), screen
+    telnet_ended(vm)
+    out = vm.command("cat ram:switch.txt")
+    require_all(out, "MIND-SW24 MANAGEMENT", "┌" + "─" * (width - 2) + "┐", "│ Terminal: XTERM", f"│ Window: {cols}x{rows}",
+                "│ Location: Ташкент, стойка 3", "└" + "─" * (width - 2) + "┘", telnetsim.VERSION, "Bye.")
+    print(f"PASS: telnet on the console: the switch's options (ECHO, SGA, XTERM, NAWS {cols}x{rows}; BINARY refused, Enter as "
+          "CR NUL), its login with a typo erased, its menu read off the screen (reverse video, line drawing, UTF-8, the "
+          "remote title beside PLAIN TEXT), status and AYT from Ctrl+], the server's Bye. and close told in the window; "
+          "--dump wrote its text", flush=True)
+    return cols, rows
+
+
+def telnet_raw(vm, line, port):
+    """--raw against a line protocol: no negotiation, a line typed and edited here and sent whole with CR LF."""
+    events, since = line.events, len(vm.log)
+    mark = events.mark()
+    vm.send(f"telnet --raw --dump ram:line.txt 10.0.2.2 {port}\n")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED (RAW) ", since, timeout=60)
+    telnet_screen(vm, "220 telnetsim ready")
+    vm.send_bytes("HELO мирр\x7f\r".encode())
+    assert events.wait("line", since=mark) == ("HELO мир\r\n".encode(),), events.items
+    telnet_screen(vm, "250 HELO мир")
+    since = len(vm.log)
+    vm.send_bytes(b"QUIT\r")
+    events.wait("state", "bye", since=mark)
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CLOSED BY THE SERVER, ", since)
+    vm.logged("[TELNET] SCREEN WRITTEN TO ram:line.txt", since)
+    telnet_ended(vm)
+    assert [item[0] for item in events.of("line")[-2:]] == ["HELO мир\r\n".encode(), b"QUIT\r\n"], events.items
+    out = vm.command("cat ram:line.txt")
+    require_all(out, "220 telnetsim ready", "HELO мир\n", "250 HELO мир", "QUIT", "221 bye")
+    print("PASS: telnet --raw: the line protocol's bytes as they are (no option sent), a line edited and sent whole with "
+          "CR LF, UTF-8 both ways, the server's close", flush=True)
+
+
+def telnet_asked(vm, server, port):
+    """A port telnet's grant does not name: asked of the user at the shell (socket.wit 2.8); N refuses it, O lets it once."""
+    def ask(key):
+        since = len(vm.log)
+        vm.send(f"telnet --raw 10.0.2.2 {port}\n")
+        vm.logged("ALWAYS? ", since, timeout=30)
+        time.sleep(.6)  # a key in the first 500 ms does not answer it (flowask::GUARD_MS)
+        vm.send_bytes(key)
+        return since
+    since = ask(b"n")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} NOT CONNECTED: REFUSED BY THE USER", since)
+    telnet_screen(vm, f"10.0.2.2:{port}: REFUSED BY THE USER", "Any key closes the window.")
+    telnet_ended(vm)
+    out = to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", ""))
+    require_all(out, f"[TELNET] 10.0.2.2:{port} NOT IN ITS GRANT: THE USER IS ASKED", "NETWORK: telnet (PID ",
+                f") ASKS TO REACH 10.0.2.2:{port}", 'ITS REASON, IN ITS OWN WORDS: "the host on its command line"', "NO\n")
+    assert not server.events.of("state"), server.events.items
+    since = ask(b"o")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED (RAW)", since)
+    server.events.wait("state", "connected")
+    telnet_screen(vm, "220 telnetsim ready")
+    vm.send_bytes(b"QUIT\r")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CLOSED BY THE SERVER, ", since)
+    telnet_ended(vm)
+    require(to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", "")), "ONCE\n")
+    print("PASS: telnet to a port its grant does not name: the shell asks; N refuses it, said in the window and the log, "
+          "and nothing reaches the server; O lets one connection through", flush=True)
+
+
+def telnet_window(vm, switch, port):
+    """In wm: telnet started in the shell's window opens a window of its own; given the whole screen (Alt+F), it sends
+    NAWS again, and the server's menu, drawn again, shows the new size."""
+    events, since = switch.events, len(vm.log)
+    vm.send("wm\n")
+    vm.expect("[WM] READY", timeout=180)
+    vm.hmp("sendkey ctrl-alt-f5")  # the shell's window (211-APP-0045), in front
+    vm.serial(enter=False)
+    vm.logged('"shell"', since, timeout=30)
+    time.sleep(1)
+    since, mark = len(vm.log), events.mark()
+    vm.send_bytes(f"telnet --dump ram:window.txt 10.0.2.2 {port}\r".encode())  # through wm to the shell's window
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED ", since, timeout=60)
+    first = telnet_size(vm, since, port, "CONNECTED")
+    assert events.wait("naws", since=mark) == first, (events.of("naws"), first)
+    events.wait("state", "username", since=mark)
+    vm.send_bytes(b"admin\r")  # to telnet's window, in front as a new window is
+    events.wait("state", "password", since=mark)
+    vm.send_bytes(b"secret-pw\r")
+    assert events.wait("drawn", since=mark) == (*first, "")
+    since, mark = len(vm.log), events.mark()
+    vm.hmp("sendkey alt-f")  # the window in front gets the whole screen (211-APP-0014)
+    vm.serial(enter=False)
+    vm.logged(f"[TELNET] 10.0.2.2:{port} SIZE ", since)
+    full = telnet_size(vm, since, port, "SIZE")
+    assert full[0] > first[0] and full[1] > first[1], (first, full)
+    assert events.wait("naws", since=mark) == full, events.of("naws")
+    assert events.wait("drawn", since=mark) == (*full, ""), events.items[mark:]
+    since = len(vm.log)
+    vm.send_bytes(b"q")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CLOSED BY THE SERVER, ", since)
+    vm.logged("[TELNET] SCREEN WRITTEN TO ram:window.txt", since)
+    vm.send_bytes(b"x")  # its window goes
+    time.sleep(1.5)
+    since = len(vm.log)
+    vm.hmp("sendkey alt-w")  # the shell's window goes
+    time.sleep(.5)
+    vm.hmp("sendkey alt-q")  # and wm
+    vm.serial(enter=False)
+    vm.logged("SHELL RESUMED.", since, timeout=30)
+    time.sleep(.3)
+    vm.collect()
+    vm.output = ""
+    out = vm.command("cat ram:window.txt")
+    require_all(out, f"│ Window: {full[0]}x{full[1]}", "Bye.")
+    print(f"PASS: telnet in wm: a window of its own at {first[0]}x{first[1]}, given the whole screen it sent NAWS "
+          f"{full[0]}x{full[1]}, and the server's menu drawn again showed it", flush=True)
+    return full
+
+
 def service_runs(vm, port):
     """750-NET-0019: HTTP for services over one TLS session of the TLS service: a JSON POST with its chunked answer,
     100 more requests on the same connection, and a stream the server holds for 55 s before its body."""
@@ -21558,7 +21803,7 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),telnet (265-APP-0168, also in tools),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--tap", help="netbench suite over this tap interface (host address 10.0.2.2/24) instead of user networking")
@@ -21873,6 +22118,9 @@ def main():
             if suite == "net":
                 net_suite(args, disk)
                 continue
+            if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
+                telnet_check(args, disk)
+                continue
             if suite == "download":  # net's downloads, `get` and the API clients' checks alone (000-NET-0047)
                 download_check(args, disk)
                 continue
@@ -21912,8 +22160,9 @@ def main():
             if suite == "efivar":  # aarch64 (AAVMF); on x86 the boot suite runs it
                 efivar_check(args, disk)
                 continue
-            if suite == "tools":  # its own raw disk, booted twice (173-APP-0092)
+            if suite == "tools":  # its own raw disk, booted twice (173-APP-0092); telnet on a machine with a network
                 svc_boot_check(args)
+                telnet_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
                 store_copy_disk_check(args, disk)
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)

@@ -588,6 +588,29 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
   - `nncheck share PATH ID SECONDS` and `nncheck other SESSION JOB ID`: a session and a job held by one client, and another client's calls on them.
 - **Where a model runs:** the `nnd` suite runs `NRL`'s pinned model from `data/models/` on the configurations its PASS line names. That is evidence for those configurations only (MC-12.1, MC-12.2). Another model, machine or configuration is not covered by it.
 
+### 4.15 `telnet` — a Telnet client (265-APP-0168)
+
+- **What it does.** `telnet HOST [PORT]` (port 23 by default) opens a Telnet session (RFC 854, 855) on `mind::vt` (F11): in a `wm` window, or on a screen of its own without `wm`. `telnet --raw HOST PORT` sends and shows a port's bytes as they are, with no option negotiated, to check a port or talk to a line protocol. `HOST` is an IPv4 address or a name.
+- **The network.** It asks for `REQUEST_NETWORK`, and its flow grant decides what it reaches (MC-11.6, [docs/network/policy.md](../network/policy.md)):
+  - a host the policy names, `telnet 192.168.1.1 tcp 23` (a name also needs `telnet dns`);
+  - a host it does not name is asked for (`socket.wit` 2.8 `ask`), and the shell puts the question to the user (N, O, S or A). A refusal is said in the window and in the log, and nothing is retried.
+- **The options.** ECHO from the server; SUPPRESS-GO-AHEAD and BINARY both ways; NAWS, sent again at each change of the window's size; TERMINAL-TYPE, answered `XTERM`, then `VT100`. Any other option is refused once (DONT or WONT, RFC 1143's Q method), so no loop, and its number logged. IAC is doubled in data both ways. Enter goes as CR LF in BINARY or the raw mode, else as CR NUL.
+- **Typing.** A server that echoes gets each key at once; otherwise the line is typed and edited here, with local echo, and sent whole.
+- **The screen.** The emulator's cells over all rows but the last; the last is the status line: `telnet HOST:PORT`, the remote program's title (OSC 0 or 2), and **PLAIN TEXT** all the time, since nothing is encrypted. The window's title follows the remote one. Shift+PgUp and Shift+PgDn move through the scrollback.
+- **Ctrl+]** opens the local prompt: `close`, `send brk|ip|ao|ayt|ec`, `status` (the host and port, the options in force each way, the bytes each way), `resume` (or Esc), `help`.
+- **Limits** (MC-5.1): the grant's term and volume; the emulator's bounds (F11); at most 64 KiB read before the screen is drawn again; a subnegotiation is read up to 64 bytes.
+- **Its end.** The server's close, a reset, or the grant's end, each told below the last screen in its own words (MC-7.1). The window stays until a key. `--dump FILE` writes the emulator's text to `FILE`, in the user's files, when the session ends.
+- **The log** (MC-10.3): `[TELNET] HOST:PORT CONNECTED COLSxROWS`, `OPTIONS REFUSED: …`, `SIZE COLSxROWS`, `CLOSED BY THE SERVER, n BYTES IN, m OUT` and the like. Nothing typed or shown: a password crosses the line in plain text, and the log never holds it (MC-10.2).
+- **Checks.**
+  - The host tests: `tests/telnet_host.rs`. They cover the option state machine against a switch's login, BusyBox's `telnetd` and a server that asks for every option, and a stream recorded from inetutils' `telnetd`; IAC both ways; CR LF and CR NUL; NAWS again on a resize; refusals not answered again.
+  - The `tools` suite (or `telnet` alone), on x86 and aarch64, against the stand-in `tests/telnetsim.py` over QEMU's network:
+    - a switch's login and its menu read off the screen;
+    - `status` and `send ayt`;
+    - the server's close;
+    - `--raw` against a line protocol;
+    - a port not in the grant asked of the user, refused with N and let through with O;
+    - in `wm`, the window given the whole screen sends NAWS again.
+
 ## 5. Phases
 
 ```mermaid
