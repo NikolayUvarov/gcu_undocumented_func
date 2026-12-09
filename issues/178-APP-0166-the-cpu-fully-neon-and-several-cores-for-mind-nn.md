@@ -75,6 +75,14 @@
   - without a line, `WORKERS 0` and the bench says one CPU;
   - with `dictate 320` in `data/memory.conf`, 3 workers; every bench line says the same values or text, and the toy's text is the host's.
 - **`speak`** starts the pool too (32 MiB), after its voice is ready, and says `WORKERS N`. Its QEMU check stops at `--ids`, before the voice, so its products over the workers are measured only on a machine with the voice.
+- **The `tools` suite passed** on 1cb60c9c5 (2026-12-09, through Effector, Ubuntu 22.04, QEMU 8.2.2 (qemu.org), TCG, 4 CPUs; QEMU's emulation, not a machine's, MC-12.1). In both, 3 workers, and every bench line the same values or text. The times are the best of three, on one CPU and then on four; the emulated CPU has no AVX2:
+
+  | | f32 256³ | i8 256³ in panels |
+  |---|---|---|
+  | x86, `acc-2` | 223 → 58 ms | 87 → 23 ms |
+  | aarch64, `acc-1` | 1268 → 327 ms | 17 → 5 ms |
+
+  Two earlier runs on `x32` (92d1d78cf) passed the same check (x86 526 → 140 ms) but failed later: the `data/` the check made came before `docs/` in `fm`'s root (fixed in 1cb60c9c5), then the machine's disk was full.
 - **Not yet:** the `tts` service (init's boot service: whether init gives it workers through `data/memory.conf` is to be checked); the model file shared with the workers instead of B copied each product (262-KRN-0162's object), which would let a decoder's one-row products gain too.
 
 ## Related
