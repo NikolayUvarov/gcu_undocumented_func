@@ -1,13 +1,13 @@
 # 213-DRV-0127 — `display`: a monitor on the Ryzen's USB-C (DisplayPort alternate mode) lit by MIND Core, also when plugged in after boot
 
-**Type:** driver (`display`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-03: phase 1's code and its run with USB-C at power-on on `claude/213-DRV-0127-usb-c-displayport`, asked to land; left: the plug after boot, phase 2) · **Blocked by:** — for phase 1; phase 2's lighting by the maintainer's hands (a plug after boot) and, with three monitors, KRN's screen (below) · **Main task:** [213](213-amd-ryzen-pc.md) · **Roadmap:** the drivers track · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** driver (`display`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-09: phase 1 in `main` since round 201, its run with USB-C at power-on shown; left: phase 1's plug after boot on the Ryzen, then phase 2) · **Blocked by:** the Ryzen back on MIND Core (it has run Linux since 2026-12-03) and the maintainer's hands for a plug after boot; phase 2 also his word on training the firmware's link again after a replug and, with three monitors, KRN's screen (below) · **Main task:** [213](213-amd-ryzen-pc.md) · **Roadmap:** the drivers track · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
 `display` lights the Ryzen's two HDMI sockets itself ([213-DRV-0078](../issues-done/213-DRV-0078-a-display-driver-for-the-ryzens-radeon.done),
 [0112](../issues-done/213-DRV-0112-display-a-monitor-on-the-ryzens-other-hdmi-socket.done),
 [0113](../issues-done/213-DRV-0113-display-both-hdmi-sockets-lit-at-once.done),
-[0126](213-DRV-0126-hdmi-a-2-second-when-the-firmware-holds-hdmi-a-1.md)), follows both HDMI HPDs, and never touches the
+[0126](../issues-done/213-DRV-0126-hdmi-a-2-second-when-the-firmware-holds-hdmi-a-1.done)), follows both HDMI HPDs, and never touches the
 firmware's own pipe. A monitor on the USB-C socket (DisplayPort alternate mode; the maintainer's LG 2560x1600) works only
 when it is attached at power-on: the firmware's GOP then drives it (DP-2, PHY E, OTG0) and MIND Core uses that frame
 buffer. Plugged in after boot, nothing lights it: `display` has no DisplayPort path at all (no AUX channel, no DPCD, no
@@ -199,7 +199,7 @@ machine's power button, not a reset or a crash:
 - `init` acts on the chipset's latched `PWRBTN_STS` alone, which no software sets.
 - The site's network had been down from about 15:00 to 15:25 UTC on every MIND machine there. The press came 12 s after
   the Ryzen reached the server again, and the machine was then started in Linux for another project's work.
-- The investigation is 213-DRV-0132 (on `claude/213-DRV-0132-the-bench-boots-end-at-1525`, open). It reads each of the
+- The investigation is [213-DRV-0132](213-DRV-0132-the-bench-boots-end-at-1525-was-the-power-button.md) (open). It reads each of the
   three merged fixes and `display` for what could stop the machine, and finds none.
 - What would name such an end at the next boot, the AMD FCH's record of the last reset, is asked of `KRN`:
   `KRN/2026-12-02T2113Z-DRV-the-amd-fchs-record-of-the-last-reset-read-at-boot.md` on `internal-dev-messages`.
@@ -233,9 +233,24 @@ Two groups failed once and then passed when run again alone, as the gate runs a 
 Neither `display` nor `bt_hci` runs in QEMU (`NOT STARTED: NO DEVICE` in those suites' logs). The same two groups passed
 on 213-DRV-0131's branch, on the same `main`, between the failure and the rerun.
 
+**2026-12-09: phase 1 is in `main` since round 201** (423725cb41be, 2026-12-03; the branch's commit da970f61a), with
+213-DRV-0126, which it builds on, and the gate of that round green.
+- **Shown:** every phase 1 criterion on the models, and the run with the USB-C monitor attached at power-on
+  (release 202612021324, then the bench boots 142 and 143).
+- **Not shown:** a USB-C monitor plugged in after boot, on the Ryzen. No MIND build has run there since 2026-12-03
+  17:17 UTC: the machine runs Linux for the maintainer's other project, and its MIND agent is offline. The run needs
+  the machine back on MIND Core with a build from `main`, then the maintainer's hands: the USB-C monitor out before a
+  restart, plugged in once MIND Core is up, taken out and plugged in again. That boot with no USB-C monitor also shows
+  213-DRV-0126's case with `main`'s `display`.
+- **Phase 2 waits for that run and for two answers from the maintainer:**
+  - whether `display` may train the firmware's DP link again after a replug, which writes PHY E's DP registers (this
+    issue recommends yes);
+  - whether to ask `KRN` for a fourth screen, or for slot 5 past the GOP's actual frame buffer. The request above is
+    written here and has not been sent to `KRN`.
+
 ## Related
 
-[213](213-amd-ryzen-pc.md); [213-DRV-0126](213-DRV-0126-hdmi-a-2-second-when-the-firmware-holds-hdmi-a-1.md) (the
+[213](213-amd-ryzen-pc.md); [213-DRV-0126](../issues-done/213-DRV-0126-hdmi-a-2-second-when-the-firmware-holds-hdmi-a-1.done) (the
 firmware's socket, the screen clear of the GOP's surface); [213-DRV-0112](../issues-done/213-DRV-0112-display-a-monitor-on-the-ryzens-other-hdmi-socket.done)
 and [0113](../issues-done/213-DRV-0113-display-both-hdmi-sockets-lit-at-once.done) (a second output beside the first);
 [213-DRV-0095](../issues-done/213-DRV-0095-display-the-second-outputs-mode-from-its-edid.done) (the EDID over DDC);

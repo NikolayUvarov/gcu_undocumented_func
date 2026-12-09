@@ -1,11 +1,11 @@
-# 100004-LNK-0055 — `build_and_write.sh --effector-from`: a board's card joins Effector as a new agent
+# 100004-LNK-0055 — `build_and_write.sh --effector-from`: a board's card joins Effector as a new agent — done
 
-**Type:** tooling (`scripts/build_and_write.sh`) · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress (2026-11-30; the writer's part on `claude/100004-LNK-0055-board-effector`, the board run left) · **Blocked by:** — (the run on the Zero 3 needs a card the maintainer writes) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-7.5, MC-12.1, MC-12.3
+**Type:** tooling (`scripts/build_and_write.sh`) · **Owner:** `LNK` · **Priority:** P1 · **Status:** done (2026-12-09) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-7.5, MC-12.1, MC-12.3
 
 ## Problem
 
 The maintainer wants the two Orange Pi boards on the Effector server, so that releases reach them by themselves (2026-11-30). The Zero 3 has a network now. Its card from `fast-test` afb3a8e54 showed:
-- `[NETSTACK] DHCP 192.168.2.143/24 …` over its Ethernet ([100004-DRV-0120](100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.md));
+- `[NETSTACK] DHCP 192.168.2.143/24 …` over its Ethernet ([100004-DRV-0120](../issues/100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.md));
 - `[TLS] READY … RANDOM FROM SEED`;
 - a device key made by keystore.
 
@@ -51,18 +51,49 @@ What must not go on the card is a kept machine's identity: its agent ID, its jou
 
 - [x] The writer's tests: every refusal, before anything is built or written; the card's `effector.conf` with its own host name, the owner's policy, and `netpolicy.txt` with the image's lines and the agent's; no `agent_id`, token, journal, keystore or settings of the machine on the card; the kept machine's files unchanged; the agent's line not doubled when put twice.
 - [x] The docs, in English and Russian.
-- [ ] **On the Zero 3,** a card written with `--board orangepi-zero3 --slots --link-dev --mmc-write --effector-from <id>`:
+- [x] **On the Zero 3,** a card written with `--board orangepi-zero3 --slots --link-dev --mmc-write --effector-from <id>`:
   - the boot log shows `EFFECTOR: CONNECTED TO … (PINNED)`;
   - the server lists a new agent `mind_…`, named `mind-orangepi-zero3`, beside the machine whose server it took, which stays as it was.
 
-  The maintainer writes the card.
+  The maintainer writes the card. Shown on 2026-11-30, with 100004-LNK-0056's time servers: see the Resolution.
+
+## Resolution
+
+**The change**, in `main` since round 195 (c01a46906bef, 2026-11-30; the branch's commit 3246f9c7c):
+- `scripts/build_and_write.sh`: `--effector-from <id>` with `--board`, the refusals of plan item 2 before anything is
+  built, and the files of plan item 1 put on the card's boot volume and read back;
+- `tests/build_and_write_args_test.py` and `tests/build_and_write_machines_test.sh`;
+- the script's header, `docs/write-disk.md` and `docs/boards/allwinner-first-boot.md`, each with its Russian version.
+
+**On the Zero 3** (MC-12.1: that board, its card, the server hesere.uz), 2026-11-30. The maintainer wrote its card from
+`fast-test` 9eb773fff with `--board orangepi-zero3 --slots --link-dev --mmc-write --effector-from <the MacBook's id>
+--mode=maintenance,link-console`. That tree's `scripts/build_and_write.sh` is byte for byte the one in `main` after round
+197, which also has 100004-LNK-0056's time servers. The board's log:
+
+```
+[TIMED] SET 2026-11-30 11:04:36 (THE CLOCK READ NONE), 2 OF 2 SERVERS AGREED
+[TLS] SESSION 7 OF PID 36: hesere.uz VERIFIED BY ITS PIN, SUITE 1303, GROUP 001D, CLIENT CERTIFICATE NOT SENT
+EFFECTOR: CONNECTED TO hesere.uz (PINNED)
+EFFECTOR: THE SERVER WAITS FOR THE OWNER TO ACTIVATE THIS AGENT
+```
+
+- The server listed a new agent, `mind_b91c6071877800c1`, named `mind-orangepi-zero3`, online and not activated: the
+  owner's step.
+- The MacBook, `mind_353abc18de2dbd0e`, whose server and policy the card took, stayed on the server as its own agent. It
+  was online there on 2026-12-02 (213-DRV-0132's table of that day's outage).
+- The record: `ALL/2026-11-30T1105Z-MOB-the-zero-3-sets-its-clock-and-connects-to-effector-0312-net-0104-seen.md` on
+  `internal-dev-messages`. It claimed nothing for `main` then, because the script was still on its branches; it is the
+  same script now.
+
+**Not covered:** a card written again makes another new agent with `--effector-from` alone. Keeping a board's agent
+across writes is 100004-LNK-0057.
 
 ## Related
 
-- [100004-LNK-0057](100004-LNK-0057-a-boards-card-keeps-its-agent.md): a card written again keeps the board's own agent. With `--keep-effector` or `--keep-settings`, `--effector-from` no longer refuses them: it gives a new agent only to a card with no agent of its own. `--machine`, `--old-disk` and `--new-device-key` stay refused with it.
-- [100004-MOB-0016](100004-MOB-0016-the-boards-clock-so-their-updates-apply.md): the boards' clock. Until they have one, the updater refuses every release as expired, through Effector too. Releases through Effector also need `remote-update` in the mode and `update apply` in the owner's policy (751).
-- [100004-DRV-0120](100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.md): the Zero 3's Ethernet.
-- [801-LNK-0046](801-LNK-0046-each-machines-settings-kept-onto-any-new-disk.md): the machines' stores.
-- [800-LNK-0023](800-LNK-0023-keep-the-effector-agent-across-a-write.md): `--keep-effector`, a machine's own agent kept across a write.
-- [100004-LNK-0054](../issues-done/100004-LNK-0054-mmc-write-on-a-boards-card.done): `--mmc-write`.
-- [100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md): Effector to the boards over their UART.
+- [100004-LNK-0057](../issues/100004-LNK-0057-a-boards-card-keeps-its-agent.md): a card written again keeps the board's own agent. With `--keep-effector` or `--keep-settings`, `--effector-from` no longer refuses them: it gives a new agent only to a card with no agent of its own. `--machine`, `--old-disk` and `--new-device-key` stay refused with it.
+- [100004-MOB-0016](../issues/100004-MOB-0016-the-boards-clock-so-their-updates-apply.md): the boards' clock. Until they have one, the updater refuses every release as expired, through Effector too. Releases through Effector also need `remote-update` in the mode and `update apply` in the owner's policy (751).
+- [100004-DRV-0120](../issues/100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.md): the Zero 3's Ethernet.
+- [801-LNK-0046](../issues/801-LNK-0046-each-machines-settings-kept-onto-any-new-disk.md): the machines' stores.
+- [800-LNK-0023](../issues/800-LNK-0023-keep-the-effector-agent-across-a-write.md): `--keep-effector`, a machine's own agent kept across a write.
+- [100004-LNK-0054](100004-LNK-0054-mmc-write-on-a-boards-card.done): `--mmc-write`.
+- [100004-MOB-0004](../issues/100004-MOB-0004-effector-to-the-boards-over-their-uart.md): Effector to the boards over their UART.

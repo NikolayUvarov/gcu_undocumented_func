@@ -1,6 +1,6 @@
-# 213-DRV-0126 — `display`: HDMI-A-2 lit as a second screen when the firmware's own screen is on HDMI-A-1
+# 213-DRV-0126 — `display`: HDMI-A-2 lit as a second screen when the firmware's own screen is on HDMI-A-1 — done
 
-**Type:** driver (`display`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-02; code on `claude/213-DRV-0126-hdmi-a-2-second`) · **Blocked by:** — · **Main task:** [213](213-amd-ryzen-pc.md) · **Roadmap:** the drivers track · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** driver (`display`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** done (2026-12-09) · **Blocked by:** — · **Main task:** [213](../issues/213-amd-ryzen-pc.md) · **Roadmap:** the drivers track · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -19,7 +19,7 @@ The big monitor was lit and the second one stayed black.
 **The cause in the code.**
 - `start::choose` takes HDMI-A-1 first whenever both sockets have a monitor. Step 3 on it is refused, because the firmware's one back end is PHY A (`light::assess_for`'s `HdmiDriven`).
 - HDMI-A-2 is then only a *second* HDMI run, which waits for HDMI-A-1's first light. That light is never made, so HDMI-A-2 stays dark.
-- Earlier cases ([213-DRV-0078](../issues-done/213-DRV-0078-a-display-driver-for-the-ryzens-radeon.done), [0112](../issues-done/213-DRV-0112-display-a-monitor-on-the-ryzens-other-hdmi-socket.done), [0113](../issues-done/213-DRV-0113-display-both-hdmi-sockets-lit-at-once.done)) all had the firmware on DP-2 (the USB-C output, PHY E).
+- Earlier cases ([213-DRV-0078](213-DRV-0078-a-display-driver-for-the-ryzens-radeon.done), [0112](213-DRV-0112-display-a-monitor-on-the-ryzens-other-hdmi-socket.done), [0113](213-DRV-0113-display-both-hdmi-sockets-lit-at-once.done)) all had the firmware on DP-2 (the USB-C output, PHY E).
 
 **A second cause, found while reading it.** A screen's pixels may overlap the GOP's own frame buffer.
 - The second screen's pixels are BAR 0's slot 5, [0x1000000, 0x2400000). init grants that range "past the GOP's screen ([0, 0xFA0000))", the 2560x1600 GOP of DP-2.
@@ -64,8 +64,9 @@ On the model (host cases, not proofs: MC-12.2):
 
 On the Ryzen (MC-12.1):
 - [x] With the USB-C monitor attached, the release lights HDMI-A-1 and HDMI-A-2 as before (the log). Release 202612020928, below.
-- [ ] With no monitor on USB-C at boot, the log shows HDMI-A-2 lit and offered, and the compositor shows frames on that screen.
-- [ ] The maintainer's look at the second monitor.
+- [x] With no monitor on USB-C at boot, the log shows HDMI-A-2 lit and offered, and the compositor shows frames on that
+  screen. Release 202612021004, its boot of 2026-12-02 11:58 UTC, below.
+- [x] The maintainer's look at the second monitor: 2026-12-02 12:01 UTC, below.
 
 ## Progress
 
@@ -86,6 +87,56 @@ On the Ryzen (MC-12.1):
 - Every stage reported the firmware's pipe unchanged, and both watches were clean.
 - This task's own case (no USB-C monitor at boot) needs that monitor taken out for one boot. It has not run on the Ryzen yet.
 
+**2026-12-02, this task's own case on the Ryzen.** Release 202612021004 (slot B; `BUILD: BRANCH
+claude/700-BLT-0015-hid-back-in-seconds, COMMIT 36ecc697658e`), the Bluetooth branch with this one merged so that the
+Ryzen kept its monitors. Its `display/` is the same as in the commit that landed, 1a40b83fb. The maintainer took the USB-C
+monitor out, and the machine was restarted on the same slot, booting at about 11:58 UTC. The ring, read through
+the server (`ryzen-0126-noUSBC-ring.txt` in the bench folder of 2026-12-02):
+- `USING GOP 0: 3440x1440 STRIDE 3456 BGR FB 0x00000000D0000000`: the firmware on HDMI-A-1.
+- `HDMI-A-1 IS THE FIRMWARE'S OWN SCREEN: LEFT AS IT IS; HDMI-A-2 TAKEN: HPD 2 SENSES A MONITOR; HDMI_A_2 FULL: ITS EDID
+  AND ALL 16 STAGES`.
+- `STEP 3'S MODE: 1366x768 AT 85500 KHZ IN Hdmi SIGNALLING, THE EDID'S PREFERRED TIMING` and `STEP 3'S PICTURE IN SLOT 7,
+  OFFERED AS THE THIRD SCREEN THROUGH SLOT 8: THE FIRMWARE'S SURFACE REACHES INTO SLOT 5`.
+- `STEP 3'S PIPE: OTG1 OPP1 DIG B FRONT END, PHY B (HDMI-A-2)`. Each of the 16 stages ended with `THE FIRMWARE'S PIPE
+  UNCHANGED (30 REGISTERS)`, and stage 15 `WATCHED 60 FRAMES IN 1004 MS CLEAN`. Step 1 read 166 registers; step 3 made
+  178 writes.
+- `[COMPOSITOR] THIRD SCREEN 1366X768, PITCH 5632, Bgr, FROM PID 39: THE FIRST MIRRORED AT 1366X571 FROM 0,98` at 6.3 s.
+  The compositor's frames went on (`SCREEN IN FRONT #3: 4 FRAMES IN 1001 MS …`), mirrored on that screen.
+- `HDMI-A-1: NO SECOND HDMI RUN THERE (SECOND_HDMI FULL): IT IS THE FIRMWARE'S OWN SCREEN, LEFT AS IT IS`, and
+  `HPD 2 FOLLOWED TOO, FOR HDMI-A-2`.
+
+**The maintainer's look**, 12:01 UTC. He was asked to look for the big screen's picture on the HDMI-A-2 monitor (TFG),
+reduced to 1366x571 with black bands above and below, and for the big monitor's picture whole, with nothing written over
+its bottom lines. His answer: everything on the monitor was as described. He then plugged the USB-C monitor in again, and it stayed dark:
+a plug after boot is 213-DRV-0127's case.
+
+## Resolution
+
+**The change**, in `main` since round 201 (423725cb41be, 2026-12-03; the branch's commit 1a40b83fb):
+- `display/src/light.rs`: the firmware's socket (`firmware_socket`) and surface (`firmware_surface`); a screen clear of
+  that surface (`screen_for`, `Screen::clear_of`, `Refusal::FirmwareSurface`); table 12's write of PHY A's `FUSE0` left
+  unmade where the firmware's PHY A holds its value, and refused otherwise.
+- `display/src/start.rs`: the other socket taken first when the firmware holds one; the third screen when the firmware's
+  surface reaches into slot 5; no second run on the firmware's socket, its plugs named and nothing run.
+- `display/src/batches.rs`: step 1 reads the firmware's surface address.
+
+**On the host** (cases, not proofs: MC-12.2): the new cases in `tests/display_light_host.rs` and
+`tests/display_batches_host.rs`, each seen to fail without its code, and all of `scripts/host_tests.sh`.
+
+**On the Ryzen** (MC-12.1: that machine, its three monitors and these builds):
+- the USB-C monitor attached at power-on (the GOP on DP-2), release 202612020928: HDMI-A-1 lit as the second screen and
+  HDMI-A-2 as the third, as before;
+- no USB-C monitor at boot (the GOP on HDMI-A-1 at 3440x1440), release 202612021004: HDMI-A-2 lit on OTG1 and offered as
+  the third screen, the firmware's pipe unchanged, and the maintainer saw its picture and the big monitor's whole.
+
+**Not covered here:**
+- `main`'s `display` also has [213-DRV-0127](../issues/213-DRV-0127-the-ryzens-usb-c-displayport.md) since the same
+  round. With it, a boot with no USB-C monitor has run only on the host models. 0127's open run on the Ryzen (that
+  monitor out at boot, then plugged in) shows this case again with `main`'s code.
+- Slot 5 granted past the GOP's actual frame buffer, named above as a question for `KRN`, is not made. With a GOP wider
+  than 0x1000000 bytes, `display` has one driver screen, the third. 213-DRV-0127's question of a fourth screen is the
+  same one.
+
 ## Related
 
-[213](213-amd-ryzen-pc.md); [213-DRV-0112](../issues-done/213-DRV-0112-display-a-monitor-on-the-ryzens-other-hdmi-socket.done) (HDMI-A-2's run); [213-DRV-0113](../issues-done/213-DRV-0113-display-both-hdmi-sockets-lit-at-once.done) (both sockets, the third screen); KRN's [213-KRN-0285](213-KRN-0285-three-screens-a-client-of-the-compositor-per-driver-screen.md) (slots 7 and 8) and [213-KRN-0271](../issues-done/213-KRN-0271-displays-grant-for-first-light.done) (slot 5's grant).
+[213](../issues/213-amd-ryzen-pc.md); [213-DRV-0112](213-DRV-0112-display-a-monitor-on-the-ryzens-other-hdmi-socket.done) (HDMI-A-2's run); [213-DRV-0113](213-DRV-0113-display-both-hdmi-sockets-lit-at-once.done) (both sockets, the third screen); KRN's [213-KRN-0285](../issues/213-KRN-0285-three-screens-a-client-of-the-compositor-per-driver-screen.md) (slots 7 and 8) and [213-KRN-0271](213-KRN-0271-displays-grant-for-first-light.done) (slot 5's grant).
