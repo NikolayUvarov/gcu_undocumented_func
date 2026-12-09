@@ -40,7 +40,7 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
 
 ### `virtio_input` names its device without the config field's NUL (KRN's, 2026-12-09, for 000-KRN-0336)
 
-**Asked by:** the kernel track (KRN), for [000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.md).
+**Asked by:** the kernel track (KRN), for [000-KRN-0336](../issues-done/000-KRN-0336-the-aarch64-usb-images-log-partition-check.done).
 
 **Problem.**
 - `virtio_input` reads `VIRTIO_INPUT_CFG_ID_NAME` for the length the device gives (`Device::probe`, `virtio_input/src/main.rs`), and QEMU counts the terminating NUL in it.
