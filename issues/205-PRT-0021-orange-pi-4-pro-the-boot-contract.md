@@ -1,0 +1,55 @@
+# 205-PRT-0021 — Orange Pi 4 Pro (A733): the boot contract
+
+**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-09: pinned candidate builder; no hardware boot yet) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+
+## Problem
+
+MOB's request of 2026-12-09, for [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md); evidence in the [audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md).
+
+- **No UEFI from the vendor's U-Boot.** It disables `CONFIG_EFI_LOADER`, and MIND's board images start `BOOTAA64.EFI` through UEFI.
+- **A layout that overlaps.** The vendor's boot package starts at byte 16793600, inside the region the H5/H618 SD layout uses.
+- **A device tree MIND does not read yet.** It has no `stdout-path`, a UART compatible `allwinner,uart-v100`, and an interrupt parent (`allwinner,sunxi-wakeupgen`) between peripherals and the GIC. These are the kernel's part: [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md).
+- **One UEFI candidate.** `by-ai-for-ai/edk2-a733` (v0.6.5) reports an SD chainload path through U-Boot and a native SPI boot. That is external evidence, not a MIND result.
+
+## Plan
+
+1. **The firmware path.** Either the edk2-a733 SD chainload or a U-Boot built with `EFI_LOADER`, chosen by MOB with PRT, keeping Ubuntu on the board as the fallback.
+   - Its sources and licences are pinned in THIRD_PARTY.md.
+   - A file that may not be redistributed goes to `proprietary/` by a fetching script, never into the repository.
+   - No SPI write for the first boot.
+2. **The SD layout.** No region of MIND's image overlaps the boot package. A board-catalog check refuses any layout that would.
+3. **The handoff contract,** in `docs/boards/`:
+   - the memory map and reservations (BL31 at 0x48000000, 16 MiB);
+   - the device tree the firmware passes, and the exception level at entry;
+   - PSCI 1.1 and the eight CPUs (MPIDRs 0x000 to 0x700);
+   - the console: UART0 at 0x02500000, 24 MHz, 115200 8N1.
+4. **The early UART trace,** from reset to MIND's bootloader and the kernel's first line, before the image is called bootable.
+5. **Who does what.** MOB / Codex makes the firmware scripts, the board catalog entry and the image on its own branch, citing this task. PRT reviews what reaches `bootloader/` and `kernel/src/arch/`, and makes any part of it there itself. Code lands through the queue.
+
+## Acceptance criteria
+
+- [ ] The firmware's inputs are pinned (sources, licences, hashes), and a proprietary file stays out of the repository and the image.
+- [ ] The SD layout is checked against the boot package's region by the build.
+- [ ] The handoff contract is written in `docs/boards/` from the trace, not from the vendor's documents alone.
+- [ ] A UART trace on the board, from reset to the kernel's first line, is recorded with the firmware and build IDs.
+
+## Progress (2026-12-09)
+
+[`tools/a733_firmware/build.py`](../tools/a733_firmware/README.md) implements
+the EDK2 candidate build at pinned EDK2/platform revisions, applies the upstream
+patches and validates the trampoline before making the vendor ARM-tagged uImage.
+The local platform variant uses RAM-only variables and omits SPI FVB/FTW drivers;
+the build emits its diff, licenses and source/toolchain/hash manifest. It never
+executes the upstream deploy script or changes the supported board catalog.
+A clean candidate build completed on i9 (Ubuntu 24.04, GCC 13.3.0), via
+Effector operation `20261209185453.056578657_006315`, with source pins checked
+and cached Git objects reused in fresh working trees. The explicit final FDF
+region fills the complete 4 MiB volume. Matching the full UART `E` prologue
+distinguishes the entry from repeated later UART checkpoints.
+The SD layout, actual firmware handoff and UART boot remain unfinished.
+
+## Related
+
+- [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md): the kernel's part.
+- [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md): MOB's tasks.
+- [100004-PRT-0020](../issues-done/100004-PRT-0020-the-watchdog-backs-a-reboot.done): the watchdog behind a reboot on the H5.

@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** 1 request waiting (2026-12-09: `virtio_input`'s device name without its NUL, KRN's) · **Recorded by:** the kernel track (KRN), 2026-10-09
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** 2 requests waiting (2026-12-09: `virtio_input` device name; A733 NPU boundary) · **Recorded by:** the kernel track (KRN), 2026-10-09; MOB / Codex, 2026-12-09
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -51,3 +51,13 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
 **Asked.** The name cut at its first NUL, and trailing spaces dropped if any, before it is kept or printed.
 
 **Already done on KRN's side, on `claude/000-KRN-0336-the-aarch64-usb-images-log`:** `logd` keeps a record to one line of text. A NUL is dropped and any other control character becomes a space, so no driver's stray byte makes the saved log binary again. The driver's own fix is still worth making: its name is used beyond the log.
+
+## A733 NPU driver boundary (2026-12-09)
+
+**For:** [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md) · **Priority:** P1 feasibility · **Roadmap:** A, G, H / 178 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+
+Please agree ownership and a numbered driver task for the Orange Pi 4 Pro's VIPLite NPU, following 178's common accelerator interface. MOB / Codex can perform board work under the maintainer's Orange Pi assignment; this request avoids silently taking the shared accelerator/driver interface.
+
+Ubuntu executed three vendor graph jobs (three IRQ completions, roughly 2.9 ms each, no golden output). The public vendor driver has an OS-port header; the installed runtime depends on Linux ioctl/pthread. MMIO is `0x03600000`, DT SPI 65 via wakeupgen, with separate power/clock/reset dependencies. Linux's NPU pool is above 4 GiB. Its DMA isolation and usable graph compiler/runtime licensing remain unverified.
+
+Requested outcome: owner/task mapping, native service and OS-adapter approach, clock/power and command validation boundaries, bounded queues and reset/cancellation, coordinated with KRN grants and NRL's golden graph. No MIND support claim until hardware execution and isolation/resource checks pass. Details and source pin: [audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md).

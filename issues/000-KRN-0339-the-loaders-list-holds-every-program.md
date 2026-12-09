@@ -1,0 +1,28 @@
+# 000-KRN-0339 — The loader's list holds every program on the disk
+
+**Type:** `loader`, IDL · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.3, MC-12.4
+
+## Problem
+
+- **The bound.** `idl/loader.wit` answers `list` with `list<program, 128>`. `loader`'s `programs()` pushes each `*.elf` of the booted slot with `List::push`, which returns `false` when the list is full; the loader ignores it.
+- **How close it is.** aarch64's slot built with the fixtures holds 124 programs and services (2026-12-09, round 213's tree): four more, and `list` drops some without a word.
+- **Which ones would be dropped.** The ones past 128 in the order `vfs_server` reads the directory. That order is the one QEMU's vvfat read its host directory in (`make_usb_image.py`), or the one the updater wrote, so it changes between images.
+- **The shell's own bound.** The shell's `list` holds 64 already (APP's, `issues/requests-APP.md`). It was found when round 213's gate dropped `app2` there ([000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.md)).
+
+## Plan
+
+1. **A paged list** in a new minor version of `loader.wit`. For example, `list-from: func(start: u32) -> list<program, 64>`, in the order of names, with the total, so a client reads every entry in a stable order. `list` stays and says nothing new.
+2. **No silent drop.** `programs()` counts what it could not hold and logs it once.
+3. **The clients.** `libmind` reads the pages. The shell and `wm` are APP's: a request names the new call.
+4. **A test** with more than 128 programs on the disk: copies of one ELF under other names, made by the test on its own disk. `list -l` counts them all.
+
+## Acceptance criteria
+
+- [ ] `loader.wit`'s new version lists more than 128 programs, in the order of names; the old `list` is unchanged.
+- [ ] A disk with more programs than a page lists them all; the count is exact (a QEMU suite on x86 and aarch64).
+- [ ] The loader logs a list it had to cut, if any call still cuts one.
+
+## Related
+
+- [000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.md): where the shell's 64 showed.
+- `issues/requests-APP.md`: the shell's `list` bound.

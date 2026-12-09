@@ -19,6 +19,12 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 
 | № | Task | Type / owner | Priority | Blocked by | Roadmap |
 |---|---|---|---|---|---|
+| [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) | Orange Pi 4 Pro A733: firmware candidate build, first SD boot and device baseline; Ubuntu NVMe recovered, no MIND boot yet | `MOB` / Codex | P1 | PRT-0021; KRN-0340 | H / 205 |
+| [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md) | A733 NPU: native execution path, compiler/runtime feasibility and golden-model baseline; Ubuntu hardware execution observed | `MOB` with `DRV`, `KRN`, `NRL` | P1 | MOB-0023; KRN-0341; DRV/NRL requests | A, G, H / 178 |
+| [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md) | Orange Pi 4 Pro (A733): the boot contract: firmware with UEFI (edk2-a733 or U-Boot with `EFI_LOADER`), an SD layout clear of the boot package, the handoff written from a UART trace | `PRT`; firmware and board by MOB / Codex | P1 | — | H / 205 |
+| [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md) | A733's device tree in the kernel: SPIs through the wakeupgen parent, `allwinner,uart-v100`, the console without `stdout-path`, `allwinner,wdt-v103` | `KRN`; MOB / Codex may make it | P1 | board run: PRT-0021 | H / 205 |
+| [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md) | A733's NPU: registers, SPI 65 and a DMA contract (IOMMU shown, or a bounded pool the TCB trusts) | `KRN` with `DRV` | P2 | KRN-0340; DRV's NPU boundary | A, G / 178 |
+| [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.md) | The loader's list holds every program: `loader.wit`'s 128 with 124 used on aarch64; a paged list, no silent drop | `KRN` | P2 | — | — |
 | [900-NRL-0017](900-NRL-0017-native-runtime-and-nnd-integration.md) | Portable session executor and native nnd integration | `NRL` / Codex | P1 | 262-APP-0112; 262-KRN-0178; named-target native suite | G / 900 T11 |
 | [213-KRN-0114](213-KRN-0114-realtek-driver-startup.md) | Realtek boot images, non-mastering BAR grants and retained-DMA firmware diagnostic | `KRN` / ASTRA auditor-fixer | P1 | x86 and hardware checks | H / 213 |
 | [000-ASR-0010](000-ASR-0010-owned-tcp-refusal-fixture.md) | Reserve a non-listening TCP endpoint for the exact QEMU connection-refused assertion | `ASR` / ASTRA auditor-fixer | P1 | Full gate | Assurance |
