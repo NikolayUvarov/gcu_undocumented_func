@@ -128,10 +128,16 @@ impl<'a> Tree<'a> {
         (path.first() == Some(&b'/')).then(|| self.at_path(path))?
     }
 
-    /// The console `/chosen` names in `stdout-path`, and the options after its `:` ("115200n8").
+    /// Whether neither explicit console property is present; malformed choices never select a fallback.
+    pub fn stdout_uses_serial0(&self) -> bool {
+        self.at_path(b"/chosen").is_none_or(|n| !n.has("stdout-path") && !n.has("linux,stdout-path"))
+    }
+
+    /// The explicit console, or serial0 only when neither console property exists, and its colon options.
     pub fn stdout(&self) -> Option<(Node<'a>, &'a [u8])> {
+        if self.stdout_uses_serial0() { return Some((self.resolve(b"serial0")?, b"")); }
         let chosen = self.at_path(b"/chosen")?;
-        let path = chosen.string("stdout-path").or_else(|| chosen.string("linux,stdout-path"))?;
+        let path = if chosen.has("stdout-path") { chosen.string("stdout-path")? } else { chosen.string("linux,stdout-path")? };
         let (name, options) = match path.iter().position(|&b| b == b':') { Some(i) => (&path[..i], &path[i + 1..]), None => (path, &path[path.len()..]) };
         Some((self.resolve(name)?, options))
     }
@@ -296,6 +302,12 @@ pub enum Conduit { Smc, Hvc }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Framebuffer { pub base: u64, pub size: u64, pub width: u32, pub height: u32, pub stride: u32, pub bgr: bool }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchdogKind { A31, V103 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Watchdog { pub base: u64, pub kind: WatchdogKind }
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Board {
     pub gic: Option<Gic>,
@@ -310,8 +322,8 @@ pub struct Board {
     /// A generic ECAM PCI host: its base and its first and last bus.
     pub ecam: Option<(u64, u8, u8)>,
     pub framebuffer: Option<Framebuffer>,
-    /// The Allwinner A31's watchdog, which the A64, the H5 and the H616 name too: its registers' base (100004-PRT-0015).
-    pub watchdog: Option<u64>,
+    /// A supported Allwinner watchdog and its register layout (205-KRN-0340).
+    pub watchdog: Option<Watchdog>,
     /// The board's status LED on an Allwinner pin controller, blinked with the boot CPU's tick (100004-PRT-0019).
     pub status_led: Option<Led>,
     /// Whether any node is `dma-coherent`: none on the Allwinner boards, whose DMA bypasses the caches (100004-KRN-0304).
@@ -361,9 +373,20 @@ pub fn gic(tree: &Tree) -> Option<Gic> {
 
 // Interrupt `index` of `node` when it goes to `gic` (three cells: kind, number, flags): (kind, number).
 fn interrupt(node: &Node, gic: &Gic, index: usize) -> Option<(u32, u32)> {
-    if gic.phandle.is_none() || node.interrupt_parent() != gic.phandle { return None; }
+    let parent = node.interrupt_parent()?;
+    let gic_parent = gic.phandle?;
+    let forwarded = parent != gic_parent;
+    if forwarded {
+        let bridge = node.tree.by_phandle(parent)?;
+        if !(0..=bridge.depth).all(|d| bridge.ancestor(d).is_some_and(|n| n.enabled())) || !bridge.has("interrupt-controller") || bridge.u32("#interrupt-cells") != Some(3)
+            || !bridge.compatible(&["allwinner,sunxi-wakeupgen"]) || bridge.interrupt_parent() != Some(gic_parent) { return None; }
+    }
     let value = node.prop("interrupts")?;
-    Some((be32(value, index * 12)?, be32(value, index * 12 + 4)?))
+    let at = index.checked_mul(12)?;
+    let spec = (be32(value, at)?, be32(value, at.checked_add(4)?)?);
+    be32(value, at.checked_add(8)?)?;
+    if forwarded && spec.0 != 0 { return None; }
+    Some(spec)
 }
 fn spi(node: &Node, gic: Option<&Gic>) -> Option<u32> { interrupt(node, gic?, 0).filter(|&(kind, _)| kind == 0).map(|(_, n)| n) }
 
@@ -378,12 +401,13 @@ pub fn console(tree: &Tree) -> Option<Uart> { console_with(tree, gic(tree).as_re
 
 fn console_with(tree: &Tree, gic: Option<&Gic>) -> Option<Uart> {
     let (node, options) = tree.stdout()?;
-    if !node.enabled() { return None; }
-    let kind = if node.compatible(&["arm,pl011", "arm,sbsa-uart"]) { UartKind::Pl011 } else if node.compatible(&["snps,dw-apb-uart", "ns16550a", "ns16550", "ns16450"]) {
-        let shift = node.u32("reg-shift").unwrap_or(0);
-        let width = node.u32("reg-io-width").unwrap_or(1);
-        if shift > 3 || !matches!(width, 1 | 2 | 4) { return None; }
-        UartKind::Ns16550 { shift: shift as u8, width: width as u8, designware: node.compatible(&["snps,dw-apb-uart"]) }
+    if !(0..=node.depth).all(|d| node.ancestor(d).is_some_and(|n| n.enabled())) { return None; }
+    let sunxi = node.compatible(&["allwinner,uart-v100"]);
+    let kind = if node.compatible(&["arm,pl011", "arm,sbsa-uart"]) { UartKind::Pl011 } else if node.compatible(&["snps,dw-apb-uart", "ns16550a", "ns16550", "ns16450", "allwinner,uart-v100"]) {
+        let shift = if node.has("reg-shift") { node.u32("reg-shift")? } else if sunxi { 2 } else { 0 };
+        let width = if node.has("reg-io-width") { node.u32("reg-io-width")? } else if sunxi { 4 } else { 1 };
+        if shift > 3 || !matches!(width, 1 | 2 | 4) || (sunxi && (shift != 2 || width != 4)) { return None; }
+        UartKind::Ns16550 { shift: shift as u8, width: width as u8, designware: sunxi || node.compatible(&["snps,dw-apb-uart"]) }
     } else { return None };
     let (base, _) = node.first_reg()?;
     if base == 0 { return None; }
@@ -413,7 +437,11 @@ pub fn board(tree: &Tree) -> Board {
         let bgr = match n.string("format")? { b"a8r8g8b8" | b"x8r8g8b8" => true, b"a8b8g8r8" | b"x8b8g8r8" => false, _ => return None };
         (width > 0 && height > 0 && stride as u64 >= 4 * width as u64 && size >= stride as u64 * height as u64).then_some(Framebuffer { base, size, width, height, stride, bgr })
     });
-    let watchdog = enabled_compatible(tree, &["allwinner,sun6i-a31-wdt"]).and_then(|n| n.first_reg()).filter(|&(_, size)| size >= 0x20).map(|(base, _)| base);
+    let watchdog = enabled_compatible(tree, &["allwinner,sun6i-a31-wdt", "allwinner,wdt-v103"]).and_then(|n| {
+        let (base, size) = n.first_reg()?;
+        let kind = if n.compatible(&["allwinner,wdt-v103"]) { WatchdogKind::V103 } else { WatchdogKind::A31 };
+        (base != 0 && size >= 0x20).then_some(Watchdog { base, kind })
+    });
     let dma_coherent = tree.find(|n| n.has("dma-coherent")).is_some();
     Board { console: console_with(tree, gic.as_ref()), gic, timer, timer_erratum, psci, rtc, ecam, framebuffer, watchdog, status_led: status_led(tree), dma_coherent }
 }
