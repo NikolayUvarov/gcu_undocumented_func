@@ -28,12 +28,22 @@ The heartbeat's own worker, its TLS session and its use of the second index are 
 
 ## Acceptance criteria
 
-- [ ] The kernel builds for x86 and aarch64 with no warning, within its budget (8780 lines).
-- [ ] Host tests: `tests/runtime.rs` (ABI 46), `boot_abi_host`.
-- [ ] The QEMU `smp` suite on one CPU and on four: two workers on one CPU, one per CPU on four, the next refused (`x86: one CPU`, `x86: AVX state, one CPU`, the 4-CPU groups).
+- [x] The kernel builds for x86 and aarch64 with no warning, within its budget (8780 lines).
+- [x] Host tests: `tests/runtime.rs` (ABI 46), `boot_abi_host`.
+- [x] The QEMU `smp` suite on one CPU and on four: two workers on one CPU, one per CPU on four, the next refused (`x86: one CPU`, `x86: AVX state, one CPU`, the 4-CPU groups).
 - [ ] Every QEMU group on both architectures passes (the landing gate).
 
 ## Progress
+
+2026-12-09, on `claude/801-KRN-0333-two-workers-on-one-cpu`. Checked together with 100004-KRN-0332, 0334 and 100004-NET-0109 on one merge of them over `main` 29834c8fd (`claude/KRN-check-0332-0334`, e70365968):
+- **Kernel size:** `scripts/kernel_budget.py`, 8780 lines, the budget.
+- **Host tests here:** `tests/boot_abi_host.rs`, 9 passed. `tests/runtime.rs`: 44 passed, among them the ABI's (48, 46); the 4 that read the image's ELF files were left to the host group on x32.
+- **acc-1 through Effector**, `scripts/ci_local.sh`: `build (x86)`, `build (x86 test programs)`, `x86: one CPU` and `x86: AVX state, one CPU` passed. Both said `PASS: workers (262-KRN-0163, 801-KRN-0333): … 2 counted on a shared page and one more refused; one that faulted ended alone`.
+- **This session's container** (QEMU 8.2.2, 4 vCPUs): aarch64 `normal,smp` passed, `… 4 counted on a shared page and one more refused …`; x86 `normal,display` passed.
+- **x32-128:** the `host tests` group passed (`build (x86)` first).
+- **acc-2 and acc-1:** `x86: network, TLS and Effector` and `aarch64: network, TLS and Effector` passed, every program built for ABI 46.
+
+A first run of the x86 network group on acc-2 had not built the test programs (`build (x86 test programs)`). It used `wlansim` from an earlier build, for ABI 45, which `libmind` refuses, so `wlan` never started. Run again with them built, it passed. This is what ABI 46 asks: every program built anew.
 
 ## Related
 
