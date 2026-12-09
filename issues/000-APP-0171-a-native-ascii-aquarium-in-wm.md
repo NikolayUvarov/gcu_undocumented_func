@@ -13,9 +13,24 @@ The specification is [docs/wm-aquarium-background.md](../docs/wm-aquarium-backgr
 1. **A simulation apart from its drawing:** a `no_std` Rust module with a `step` and a `render` that fills bounded grids of glyphs and RGB colours, adapted from the pinned reference (ASCII Lab, MIT) and recorded in `THIRD_PARTY.md`.
 2. **The local aquarium** as a choice of `wm`'s background, in its settings and `data/wm.conf`, drawn into the existing frame under the windows and the clock's overlay, at a fixed step with a bounded catch-up.
 3. **Forward travel:** world segments with stable identities made from `(seed, segment)`, kept in a bounded window around the camera, with fog at the far range, near-plane clipping and origin rebasing.
-4. **Fish with stable identities,** at least three designs (a clownfish, a small schooling fish, a flatter reef fish), whose pose survives crossing a segment's boundary.
-5. **Bounds:** at most 32 fish, 12 segments and 16 MiB of workspace as the specification asks, 10 frames a second by default (5 to 20). The work stops while the background is covered or `wm` is not in front, and a static background stands in on a refused allocation.
-6. **On x86 first,** then a supported aarch64 machine; the Orange Pi 4 Pro once it boots MIND Core.
+4. **The hybrid camera** (the maintainer's clarification, MOB's message of 2026-12-09 21:12):
+   - in the same three-dimensional world, the camera approaches the familiar three fish and the anemone;
+   - it stops there while the fish, plants and light rays go on moving, then travels forward again;
+   - its position and speed stay continuous: real travel, not a cut between scenes.
+
+   The Ubuntu prototype's defaults are a 24-second dwell and a 36-second travel with six seconds of easing, starting halfway through the first approach. They are the prototype's settings, not requirements measured on MIND Core.
+5. **Fish with stable identities,** at least three designs (a clownfish, a small schooling fish, a flatter reef fish), whose pose survives crossing a segment's boundary.
+6. **Bounds:** at most 32 fish, 12 segments and 16 MiB of workspace as the specification asks, 10 frames a second by default (5 to 20). The work stops while the background is covered or `wm` is not in front, and a static background stands in on a refused allocation.
+7. **On x86 first,** then a supported aarch64 machine; the Orange Pi 4 Pro once it boots MIND Core.
+
+**References.** The maintainer's checkout `ascii-aquarium/`, beside the MIND repository and not in it, is the behavioural reference. It is MIT, with its pinned upstream's notice; the upstream's preview images and video are CC BY 4.0. Its parts:
+
+- `src/live-scene.py`: the three-fish scene;
+- `src/forward_scene.py`: the bounded reef, the projection, the encounters, the anemone stations and the light shafts;
+- `src/hybrid_camera.py`: the dwell and the eased travel;
+- `tests/test_forward.py` and `tests/test_hybrid_camera.py`: cases to carry over as host tests.
+
+Its HTTP, nc and Telnet transports, framebuffer adapters and systemd files are Ubuntu demonstration code and are not carried over.
 
 The numbers above are requested limits, not measured guarantees (MC-12.3). A native telnet viewer of the scene is not part of this task.
 
@@ -24,6 +39,7 @@ The numbers above are requested limits, not measured guarantees (MC-12.3). A nat
 The specification's checklist, in short:
 
 - both modes run natively, their settings kept and a wrong value named; choosing another background frees the scene;
+- the camera's distance and speed stay continuous through every dwell and travel, its world boundaries included (the reference's `test_hybrid_camera.py` cases);
 - a fixed seed and fixed steps give the same segments and motion on one build and target, whatever the frames' timing;
 - host tests cross at least 10 000 segments and simulate eight hours (pause and resume, rebasing, long gaps), with every pool within its cap, memory at a stable bound, and no NaN or bad index;
 - windows, menus, the pointer and the clock stay right while fish move, and changing resolution, scale or background leaves no stale cells or stretched fish;
