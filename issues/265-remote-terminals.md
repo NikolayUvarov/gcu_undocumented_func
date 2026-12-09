@@ -26,15 +26,15 @@
 |---|---|---|
 | A VT100/xterm emulator in `libmind` (`mind::vt`): bytes in, cells and replies out, keys to bytes | [265-APP-0167](../issues-done/265-APP-0167-a-vt100-emulator-in-libmind.done) | `APP` |
 | `telnet`: an RFC 854 client with option negotiation, on the emulator, in a `wm` window or on the console | [265-APP-0168](265-APP-0168-telnet.md) | `APP` |
-| Interactive sessions in the SSH service (`ssh.wit` 1.1): the host key asked first, `pty-req` with `shell` or `exec`, data both ways, `window-change`, the exit status, several sessions served at once | [requests-NET.md](requests-NET.md) | `NET` |
+| Interactive sessions in the SSH service (`ssh.wit` 1.1): the host key asked first, `pty-req` with `shell` or `exec`, data both ways, `window-change`, the exit status, several sessions served at once | [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md) | `NET` |
 | `ssh`, an interactive client (the program `sshc`): known hosts by the user's answer, the device key's login, the emulator | [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md) | `APP` |
 
-### Stage 2: `sshd` and `ssh/` (NET's, asked in [requests-NET.md](requests-NET.md))
+### Stage 2: `sshd` and `ssh/` (NET's)
 
-- rekeying in both roles of `ssh/`;
-- the console as a terminal: UTF-8, line editing and history, `window-change`;
-- several sessions, and several channels in one, at once;
-- the old SCP protocol, `scp -O` (112's stage 2, now asked).
+- rekeying in both roles of `ssh/`: [265-NET-0112](265-NET-0112-rekeying-in-both-roles-of-ssh.md);
+- the console as a terminal: UTF-8, line editing and history, `window-change`: [265-NET-0113](265-NET-0113-sshds-console-as-a-terminal.md);
+- several sessions, and several channels in one, at once: [265-NET-0114](265-NET-0114-several-sessions-and-channels-in-sshd.md);
+- the old SCP protocol, `scp -O` (112's stage 2, now asked): [265-NET-0115](265-NET-0115-the-old-scp-protocol-in-sshd.md).
 
 ### Stage 3: later (intention only)
 
@@ -42,7 +42,7 @@
   - a VT100 output for `mind::tui::Terminal` (`APP`);
   - a program's console carried by a session (`NET` and `KRN`);
   - the remote rule letting named programs run (`APP`'s shell).
-- It is asked in [requests-NET.md](requests-NET.md) as the last request, and designed once stages 1 and 2 are done.
+- It is [265-NET-0116](265-NET-0116-programs-in-an-ssh-session.md), designed once stages 1 and 2 are done.
 
 ### What holds throughout
 
@@ -56,7 +56,7 @@
 ## Acceptance criteria
 
 - [265-APP-0167](../issues-done/265-APP-0167-a-vt100-emulator-in-libmind.done), [265-APP-0168](265-APP-0168-telnet.md) and [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md) done, each with its own criteria.
-- NET's requests numbered, and stage 2's done. Stage 3 stays an intention until it is asked.
+- NET's requests numbered (265-NET-0111 to 0116, 2026-12-09), and stage 2's done. Stage 3 stays an intention until it is asked.
 - `docs/tools/README.md` (both languages) describes `telnet` and `ssh`, and `docs/network/services.md` (NET) `sshd`'s new console.
 
 ## Related

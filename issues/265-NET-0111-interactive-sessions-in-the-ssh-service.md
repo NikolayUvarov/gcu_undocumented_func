@@ -1,0 +1,38 @@
+# 265-NET-0111 — Interactive sessions in the SSH service: the host key asked first, a console or `exec`, several sessions served at once
+
+**Type:** `ssh_service`, `ssh.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** open (2026-12-09) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), for [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md) · **Constitution:** MC-5.1, MC-5.2, MC-7.1, MC-10.2, MC-11.6, MC-11.9, MC-12.4, MC-12.7
+
+APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the maintainer's word.
+
+## Problem
+
+- The SSH service (`ssh_service/`, `idl/ssh.wit` 1.0, [351-NET-0027](351-NET-0027-the-ssh-service.md)) opens only the `sftp` subsystem. `sshc` ([265-APP-0169](265-APP-0169-an-interactive-ssh-client.md)) needs a console on another machine.
+- A new server's host key cannot be learnt without a pin: `connect` checks the key against the pin the client gives, so a client cannot show a new key to the user before anything is signed for it.
+- The service serves one request at a time, and each call waits on the server inside it. A console waiting on its server would hold `download sftp://` and every other console.
+
+## Plan (NET's design)
+
+- **The host key alone:** `host-key(session, address, port, timeout-ms) -> bytes<32>`: the key exchange, then the SHA-256 of the server's ssh-ed25519 host key blob. No login, nothing signed, the connection closed. The client shows it, and the user's answer is the pin of a later `terminal`.
+- **A console or a command:** `terminal(session, address, port, user, pin, term, cols, rows, command, timeout-ms)`: the login as `connect`'s, then a session channel with `pty-req` and `shell`, or `exec` when `command` is not empty.
+- **Data:** `send(session, data)`; `receive(session, wait-ms) -> (data, closed, exit-status)`, its wait bounded; `resize(session, cols, rows)` sends `window-change`; `signal(session, name)`.
+- **Flow control in the client role:** `CHANNEL_WINDOW_ADJUST` as data are taken; a bounded buffer each way.
+- **No call waits on a peer for another session:** as `tls.wit` 2.0 took it ([801-NET-0110](../issues-done/801-NET-0110-a-client-handshake-stepped-as-a-served-one.done)), a connect, key exchange and login are taken in steps as far as the server's bytes allow, and a later call tells how it goes.
+  - If the 1.0 calls keep their meaning, the interface is `ssh.wit` 1.1.
+  - If they must change for this, it is 2.0. The service then refuses 1.0 with a message naming it, and `download`'s client moves in the same change (MC-12.4; no reader of both before the first release).
+- **Bounds:** 4 sessions for one client and 8 in all; 64 KiB buffered each way per session; a `receive` waits 1 s at most (MC-5.1, MC-5.2).
+- **The log, as today:** each session, refusal and pin mismatch, with the channel's kind (console or `exec`), its end and exit status, and its byte counts; never its data (MC-10.2).
+- **Authority:** a session still runs on the client's own flow (`attach`), so the network policy that applies to the client applies to it (MC-11.6). The device key stays in `keystore`, which signs each login (MC-11.9).
+
+## Acceptance criteria
+
+- [ ] `ssh.wit` 1.1 (or 2.0 as above) generated and committed; `ssh_service` and its clients build for x86 and aarch64.
+- [ ] Host tests against OpenSSH's server: `host-key` gives the key's SHA-256 with nothing signed; a console; `exec` with its exit status; `window-change` seen by `stty size`; 1 MiB of output through the window.
+- [ ] Two sessions of two clients: one's server stalled to its deadline while the other's console and an SFTP read progress.
+- [ ] A fifth session of one client and a ninth in all refused as `limit`, and logged.
+- [ ] The QEMU check through `sshc` is [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md)'s.
+
+## Related
+
+- [351-NET-0027](351-NET-0027-the-ssh-service.md): the service as it is.
+- [351-NET-0026](../issues-done/351-NET-0026-the-ssh-protocol.done): the protocol in `ssh/`.
+- [265-NET-0112](265-NET-0112-rekeying-in-both-roles-of-ssh.md): rekeying, which a long console needs as well.
