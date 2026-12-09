@@ -14,7 +14,7 @@ pub const PAGES: u64 = IMAGE + (2 << 30);
 pub const HEAP: u64 = IMAGE + (3 << 30);
 pub const HEAP_BYTES: usize = 16 << 20;
 pub const BOOT_INFO_ABI_VERSION: usize = 720;
-pub const ABI_VERSION: u32 = 45;
+pub const ABI_VERSION: u32 = 46;
 /// SyscallMailbox: syscall_num, arg1, arg2, result, then four message words.
 pub const MAILBOX_NUMBER: usize = 0;
 pub const MAILBOX_ARG1: usize = 8;

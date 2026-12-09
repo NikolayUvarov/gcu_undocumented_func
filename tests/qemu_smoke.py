@@ -3453,8 +3453,8 @@ def revocation_steps_check(vm):
 
 
 def workers_check(vm):
-    """262-KRN-0163: a program the owner names in data/memory.conf starts workers of itself, at most one per online CPU,
-    each on a CPU of its own while one is free; a worker's fault ends only that worker, and killing the program ends
+    """262-KRN-0163: a program the owner names in data/memory.conf starts workers of itself, at most one per online CPU
+    and two on one (801-KRN-0333), each on a CPU of its own while one is free; a worker's fault ends only that worker, and killing the program ends
     its workers. Without the owner's line it starts none."""
     def memtest(args):
         vm.send(f"memtest {args}\n")
@@ -3463,10 +3463,11 @@ def workers_check(vm):
     vm.command("mkdir data")
     require(vm.command("write data/memory.conf memtest 160"), "WROTE 12 BYTES")
     cpus = vm.cpus
-    output = memtest(f"workers {cpus + 1}")
-    require(output, f"[MEMTEST] WORKER {cpus + 1} REFUSED Other")
-    require(output, f"[MEMTEST] WORKERS {cpus} STARTED, {cpus} COUNTED 200000 EACH")
-    faulting = min(3, cpus)  # one CPU allows one worker, which then faults
+    allowed = max(cpus, 2)  # one CPU allows two, so that one can wait while the other works (801-KRN-0333)
+    output = memtest(f"workers {allowed + 1}")
+    require(output, f"[MEMTEST] WORKER {allowed + 1} REFUSED Other")
+    require(output, f"[MEMTEST] WORKERS {allowed} STARTED, {allowed} COUNTED 200000 EACH")
+    faulting = min(3, allowed)
     output = memtest(f"workers {faulting} fault")
     require(output, "ENDED Fault(")
     require(output, f"[MEMTEST] WORKERS {faulting} STARTED, {faulting - 1} COUNTED 200000 EACH")
@@ -3480,7 +3481,7 @@ def workers_check(vm):
     require(output, "kbench: 2 measurements, 0 failed")
     require(vm.command("rm data/memory.conf"), "OK")
     held = f"held, the program and its {cpus - 1} workers ran on {cpus} CPUs, and killing it ended them" if cpus > 1 else "one CPU: no held check"
-    print(f"PASS: workers (262-KRN-0163): none without the owner's line; {cpus} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
+    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line; {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
 
 
 def nnd_check(vm):
