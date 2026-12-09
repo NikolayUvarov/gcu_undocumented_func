@@ -1,6 +1,6 @@
 # Native ASCII aquarium background with forward travel
 
-**Type:** feature specification · **Owner:** APP, to number and schedule; renderer ownership to be agreed · **Priority:** P2 · **Status:** requested (2026-12-09), not implemented · **Blocked by:** APP task assignment; Orange Pi 4 Pro validation alone waits for its platform port · **Roadmap:** G, user tools / window manager · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3.
+**Type:** feature specification · **Owner:** APP, as [000-APP-0171](../issues/000-APP-0171-a-native-ascii-aquarium-in-wm.md), the renderer included · **Priority:** P2 · **Status:** numbered (2026-12-09), not implemented · **Blocked by:** —; Orange Pi 4 Pro validation alone waits for its platform port · **Roadmap:** G, user tools / window manager · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3.
 
 Requested by the maintainer on 2026-12-09. The binding track request is in
 [requests-APP](../issues/requests-APP.md#native-ascii-aquarium-and-forward-travel-2026-12-09).
