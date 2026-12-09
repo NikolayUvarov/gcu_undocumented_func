@@ -20042,6 +20042,11 @@ def reef_check(args, disk):
     assert scene[-1][4] > scene[0][4], [s[4] for s in scene]  # and the camera on through the reef
     assert scene[1][7] > 0 and scene[-1][7] + 2 >= scene[1][7], [s[7] for s in scene]  # the free memory, after the first minute, does not fall
     assert all(f[2] > 0 for f in frames[1:]), frames
+    # Frames drawn in less than half their interval leave room for the 10 a second asked: at least 8 come (a run at
+    # 1920 x 1080 drew each in 20 ms and showed 6.7 a second while the next was timed from a late start).
+    drawn = sum(f[0] for f in frames[1:]) / len(frames[1:])
+    rate = sum(f[2] for f in frames[1:]) / max(sum(f[3] for f in frames[1:]), 1)
+    assert drawn >= 50 or rate >= 8, (drawn, rate, frames)
     print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU for {args.arch}, "
           f"{args.cpus} CPUs; {reef[1]}x{reef[2]} cells, {reef[3]} KiB", flush=True)
     print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB", flush=True)
@@ -20051,7 +20056,7 @@ def reef_check(args, disk):
     print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}: the scene's memory "
           f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
           f"{scene[-1][4] - scene[0][4]} segments travelled, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
-          f"first minute and {scene[-1][7]} MiB at the end; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
+          f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of 10, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
           f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 
 
