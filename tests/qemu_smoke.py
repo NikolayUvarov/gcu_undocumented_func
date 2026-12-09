@@ -1357,6 +1357,10 @@ def normal_suite(vm):
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
     shell = str(services["shell"])
     assert fronts[:3] == [shell, "5", shell], (fronts, shell)
+    # 100004-KRN-0332: init read the boot screen's address (sunxi_display's `fb=`) under an observe privilege of its own.
+    init = vm.command("dmesg -s init", raw=True)
+    assert "THE BOOT SCREEN'S ADDRESS NOT READ" not in init, init
+    assert getattr(vm.args, "headless", False) or re.search(r"\[INIT\] THE BOOT SCREEN AT 0x[0-9a-f]{4,}", init), init
     # 000-KRN-0110, last: `stop` halts, and the kernel says so on COM1 and over the screen once the other CPUs stopped.
     vm.send("stop\n")
     vm.expect("MIND CORE KERNEL: THE SYSTEM IS STOPPED", timeout=30)
@@ -2132,15 +2136,34 @@ TOY_TEXT = "нет нет дом нет нет дом нет нет дом не�
 def dictate_check(vm):
     """250: dictate runs the whole chain in the system (a network file read and checked, features, encoder, greedy
     search) and gives the host's text, with tests/dictate_toy.bin (scripts/voice_dictate/toy.py) in place of the 71 MB
-    model; and refuses a damaged file."""
-    def run(command):
+    model; and refuses a damaged file. 178-APP-0166: named in data/memory.conf, it runs its large products on the other
+    CPUs too, and `dictate --bench` gives the same products and text on one CPU and on all."""
+    def run(command, timeout=60):
         vm.send(command + "\n")
-        return vm.expect("MIND> ", timeout=60, after=command + "\n")
+        return vm.expect("MIND> ", timeout=timeout, after=command + "\n")
     out = run("dictate --model toy.bin fbank.wav")
-    simd = re.search(r"DICTATE: MODEL 9604 BYTES, READ IN \d+ MS, CHECKED IN \d+ MS; SIMD (AVX2|NONE)", out)
+    simd = re.search(r"DICTATE: MODEL 9604 BYTES, READ IN \d+ MS, CHECKED IN \d+ MS; SIMD (AVX2|NONE); WORKERS 0", out)
     assert simd and f"TEXT: {TOY_TEXT}" in out and "331 MS OF SPEECH" in out, out[-2000:]
     require(run("dictate --model toy-damaged.bin fbank.wav"), "dictate: toy-damaged.bin: Format(\"checksum\")")
     print(f"PASS: dictate in the system: the toy transducer's text is the host's (SIMD {simd[1]}); a damaged file is refused", flush=True)
+    out = run("dictate --bench --model toy.bin fbank.wav", timeout=300)
+    assert "BENCH: ONE CPU OF" in out and "THE OWNER DID NOT NAME DICTATE" in out and "CPUS 0 US" not in out, out[-2000:]
+    made = "OK" in vm.command("mkdir data")  # the suite's later checks (fm) expect no data/ here
+    require(vm.command("write data/memory.conf dictate 320"), "WROTE 12 BYTES")
+    try:
+        out = run("dictate --bench --model toy.bin fbank.wav", timeout=300)
+    finally:
+        require(vm.command("rm data/memory.conf"), "OK")
+        if made:
+            require(vm.command("rm data"), "OK")
+    head = re.search(r"BENCH: (\d+) CPUS, (\d+) WORKERS; SIMD (AVX2|NONE)", out)
+    assert head and int(head[1]) == vm.cpus >= 2 and int(head[2]) == vm.cpus - 1, out[-2000:]
+    lines = re.findall(r"BENCH: (F32 256X256X256|I8 256X256X256 IN PANELS|THE MODEL ON 331 MS OF SPEECH), (AVX2|NO SIMD): 1 CPU (\d+) US, (\d+) CPUS (\d+) US, THE SAME (VALUES|TEXT)", out)
+    assert len(lines) == 3 * (2 if head[3] == "AVX2" else 1) and all(int(l[3]) == int(head[1]) for l in lines), out[-3000:]
+    assert f"TEXT: {TOY_TEXT}" in out and "DIFFERENT" not in out and "DID NOT ANSWER" not in out, out[-2000:]
+    times = ", ".join(f"{l[0].split(' ')[0]} {l[1]} {int(l[2]) // 1000}/{int(l[4]) // 1000} ms" for l in lines[:2])
+    print(f"PASS: dictate with {head[2]} workers (named in data/memory.conf): products of 256 cubed and the toy's text the same on "
+          f"1 CPU and on {head[1]} ({times}, QEMU's emulation, not a machine's); without the line, one CPU", flush=True)
 
 
 def speak_dictionary():
@@ -3449,8 +3472,8 @@ def revocation_steps_check(vm):
 
 
 def workers_check(vm):
-    """262-KRN-0163: a program the owner names in data/memory.conf starts workers of itself, at most one per online CPU,
-    each on a CPU of its own while one is free; a worker's fault ends only that worker, and killing the program ends
+    """262-KRN-0163: a program the owner names in data/memory.conf starts workers of itself, at most one per online CPU
+    and two on one (801-KRN-0333), each on a CPU of its own while one is free; a worker's fault ends only that worker, and killing the program ends
     its workers. Without the owner's line it starts none."""
     def memtest(args):
         vm.send(f"memtest {args}\n")
@@ -3459,10 +3482,11 @@ def workers_check(vm):
     vm.command("mkdir data")
     require(vm.command("write data/memory.conf memtest 160"), "WROTE 12 BYTES")
     cpus = vm.cpus
-    output = memtest(f"workers {cpus + 1}")
-    require(output, f"[MEMTEST] WORKER {cpus + 1} REFUSED Other")
-    require(output, f"[MEMTEST] WORKERS {cpus} STARTED, {cpus} COUNTED 200000 EACH")
-    faulting = min(3, cpus)  # one CPU allows one worker, which then faults
+    allowed = max(cpus, 2)  # one CPU allows two, so that one can wait while the other works (801-KRN-0333)
+    output = memtest(f"workers {allowed + 1}")
+    require(output, f"[MEMTEST] WORKER {allowed + 1} REFUSED Other")
+    require(output, f"[MEMTEST] WORKERS {allowed} STARTED, {allowed} COUNTED 200000 EACH")
+    faulting = min(3, allowed)
     output = memtest(f"workers {faulting} fault")
     require(output, "ENDED Fault(")
     require(output, f"[MEMTEST] WORKERS {faulting} STARTED, {faulting - 1} COUNTED 200000 EACH")
@@ -3476,7 +3500,7 @@ def workers_check(vm):
     require(output, "kbench: 2 measurements, 0 failed")
     require(vm.command("rm data/memory.conf"), "OK")
     held = f"held, the program and its {cpus - 1} workers ran on {cpus} CPUs, and killing it ended them" if cpus > 1 else "one CPU: no held check"
-    print(f"PASS: workers (262-KRN-0163): none without the owner's line; {cpus} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
+    print(f"PASS: workers (262-KRN-0163, 801-KRN-0333): none without the owner's line; {allowed} counted on a shared page and one more refused; one that faulted ended alone; {held}; kbench: a worker starts in {rows['worker start'][0] / 1e6:.1f} ms and answers a call in {rows['worker call and reply'][0] / 1000:.1f} µs", flush=True)
 
 
 def nnd_check(vm):
@@ -11759,6 +11783,16 @@ def hda_suite(args):
         loud = [i for i, sample in enumerate(left) if sample]
         assert loud, "HDA produced no audio"
         beep_demo_tones(left, rate, loud[0])
+        # 100004-APP-0165: the trumpets' 2150 ms, cut into 100 ms blocks as beep makes them, play with no silence between
+        # them. The gateway pads a buffer it is given only in part with zeros, as the H5's codec does: a block played on
+        # its own left 320 silent frames after each (DRV's H5 run, 2026-12-08).
+        trumpets = left[loud[0]:loud[0] + int(rate * 2.1)]
+        silences, run = [], 0
+        for at, sample in enumerate(trumpets):
+            run = run + 1 if sample == 0 else 0
+            if run == 64:
+                silences.append(round((at - 63) / rate, 3))
+        assert not silences, f"silences of 64 frames or more in the trumpets, at seconds {silences[:8]} ({len(silences)} in all)"
         vm = VM(args, IMAGE, audio="none", audio_card="HDA")
         try:
             require(vm.command("run listen 1 &"), "PID=1 NAME=listen BACKGROUND")
@@ -11782,7 +11816,7 @@ def hda_suite(args):
     finally:
         vm.close()
     print(f"PASS: Intel HD Audio: codec {found[1]}:{found[2]}, line out {found[3]} <- DAC {found[4]}, line in {found[5]} -> ADC {found[6]} ({found[7].lower()}); "
-          "beep's tones through the output stream, a second recorded from the input stream; a second controller lent beside the first; "
+          "beep's tones through the output stream with no silence between its blocks, a second recorded from the input stream; a second controller lent beside the first; "
           f"the levels at 0 dB: volume {levels[1]} % of {levels[2]} settings{levels[3] or ''}, gain {levels[4]} % of {levels[5]}{levels[6] or ''}, boost {levels[7].lower()}", flush=True)
 
 

@@ -112,7 +112,7 @@ const STORE_TXT: &str = "store.txt"; // the owner's word on the store's partitio
 const INPUT_DIR: &str = "data/input";
 const STORE_DRIVERS: [&str; 7] = ["nvme", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2", "sunxi_mmc"];
 const EFFECTOR_MEMORY_MIB: u16 = 48; // the agent's benchmark: a 16 MiB chase and two 8 MiB copy buffers (750-KRN-0158)
-const EFFECTOR_TASKS: u16 = 32; // its benchmark's workers: a ceiling, the kernel allows one per online CPU (750-KRN-0159)
+const EFFECTOR_TASKS: u16 = 32; // its benchmark's workers: a ceiling, the kernel allows one per online CPU, two on one (750-KRN-0159)
 const RECOVERY_RESERVE_MIB: usize = 32; // frame pool kept for services and their restarts (issue 169)
 const CALL_LIMIT_MS: u32 = 10_000; // every call init makes to a service ends within this, answered or not (000-KRN-0075)
 const MOUNT_LIMIT_MS: u32 = 60_000; // the mount and the flush before a restart: a slow USB stick takes seconds
@@ -3072,9 +3072,17 @@ mind::entry!(main);
 fn main(info: &'static BootInfo) { wire::with_timeout(CALL_LIMIT_MS, || boot(info)) }
 
 // The boot screen's physical address from the kernel's physical map (100004-KRN-0325), for sunxi_display's `fb=`; 0 if none.
+// Statistics need the observe privilege, which init holds only in escrow: it mints its own for this read and drops it (100004-KRN-0332).
 fn framebuffer_at() -> u64 {
-    let (mut buffer, mut at) = ([0u8; 1024], 0);
-    let _ = mind::stat::each::<StatPhys>(STAT_PHYSMAP, 0, &mut buffer, |p| { if p.kind == PHYS_FRAMEBUFFER && p.pages != 0 { at = p.start; false } else { true } });
+    let (mut buffer, mut at, mut minted) = ([0u8; 1024], 0, Minted::new());
+    let read = minted.mint(PLATFORM_PRIVILEGE, CAP_KIND_OBSERVE, 0)
+        .and_then(|_| mind::stat::each::<StatPhys>(STAT_PHYSMAP, 0, &mut buffer, |p| { if p.kind == PHYS_FRAMEBUFFER && p.pages != 0 { at = p.start; false } else { true } }));
+    drop(minted);
+    match read {
+        Err(error) => mind::println!("[INIT] THE BOOT SCREEN'S ADDRESS NOT READ: {:?}; NO fb= FOR THE DISPLAY", error),
+        Ok(()) if at != 0 => mind::println!("[INIT] THE BOOT SCREEN AT {:#x}", at),
+        Ok(()) => {}
+    }
     at
 }
 

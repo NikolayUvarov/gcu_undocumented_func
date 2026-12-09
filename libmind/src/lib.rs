@@ -120,6 +120,8 @@ pub mod voice;
 #[cfg(feature = "alloc")]
 pub mod nn;
 #[cfg(feature = "alloc")]
+pub mod nn_pool;
+#[cfg(feature = "alloc")]
 pub mod model_file;
 pub mod virtio;
 #[doc(hidden)]
