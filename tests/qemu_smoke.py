@@ -2148,12 +2148,14 @@ def dictate_check(vm):
     print(f"PASS: dictate in the system: the toy transducer's text is the host's (SIMD {simd[1]}); a damaged file is refused", flush=True)
     out = run("dictate --bench --model toy.bin fbank.wav", timeout=300)
     assert "BENCH: ONE CPU OF" in out and "THE OWNER DID NOT NAME DICTATE" in out and "CPUS 0 US" not in out, out[-2000:]
-    vm.command("mkdir data")
+    made = "OK" in vm.command("mkdir data")  # the suite's later checks (fm) expect no data/ here
     require(vm.command("write data/memory.conf dictate 320"), "WROTE 12 BYTES")
     try:
         out = run("dictate --bench --model toy.bin fbank.wav", timeout=300)
     finally:
         require(vm.command("rm data/memory.conf"), "OK")
+        if made:
+            require(vm.command("rm data"), "OK")
     head = re.search(r"BENCH: (\d+) CPUS, (\d+) WORKERS; SIMD (AVX2|NONE)", out)
     assert head and int(head[1]) == vm.cpus >= 2 and int(head[2]) == vm.cpus - 1, out[-2000:]
     lines = re.findall(r"BENCH: (F32 256X256X256|I8 256X256X256 IN PANELS|THE MODEL ON 331 MS OF SPEECH), (AVX2|NO SIMD): 1 CPU (\d+) US, (\d+) CPUS (\d+) US, THE SAME (VALUES|TEXT)", out)
