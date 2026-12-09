@@ -57,3 +57,13 @@ fn keys_become_set_1_scan_codes() {
     assert_eq!(scancode(0), None);
     assert_eq!(scancode(BTN_LEFT), None);
 }
+
+#[test]
+fn a_name_ends_at_its_first_nul() {
+    // QEMU counts the NUL in ID_NAME's length: the name kept and logged stops before it (000-DRV-0135).
+    assert_eq!(name_len(b"QEMU Virtio Keyboard\0"), 20);
+    assert_eq!(name_len(b"QEMU Virtio Tablet\0\0\0"), 18);
+    assert_eq!(name_len(b"no nul at all"), 13);
+    assert_eq!(name_len(b"\0"), 0);
+    assert_eq!(name_len(b""), 0);
+}

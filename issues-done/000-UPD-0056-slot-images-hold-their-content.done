@@ -1,6 +1,6 @@
-# 000-UPD-0056 — The suites' images with slots grow to hold their content: a build with both slots outgrew 64 MiB
+# 000-UPD-0056 — The suites' images with slots grow to hold their content: a build with both slots outgrew 64 MiB — done
 
-**Type:** tests (`scripts/boot_slots.py`) · **Owner:** `UPD` · **Priority:** P1 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
+**Type:** tests (`scripts/boot_slots.py`) · **Owner:** `UPD` · **Priority:** P1 · **Status:** done (2026-12-09) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
 
 ## Problem
 
@@ -27,7 +27,7 @@
 ## Acceptance criteria
 
 - [x] The candidate's build, laid out with both slots, makes an image that holds it: 128 MiB for round 212's.
-- [ ] `x86: boot, display, shell, memory, clock` and the other groups with such images pass in a landing gate.
+- [x] `x86: boot, display, shell, memory, clock` and the other groups with such images pass in a landing gate.
 
 ## Progress
 
@@ -37,6 +37,10 @@
   - `needed_megabytes` gives 128, and `Image.create` made a 128 MiB image;
   - `MIND/B` holds its 123 files, 66.6 MB free.
 - **`needed_megabytes`:** 64 for a tiny tree, 128 for one 70 MiB file.
+
+## Resolution
+
+In `main` since round 213 (d1ecf755309e). `needed_megabytes` in `scripts/boot_slots.py` sizes an image with slots to hold its content, and `Image.create` grows to it: 128 MiB for this build. Round 213's gate on candidate 582266b84583 passed `x86: boot, display, shell, memory, clock` (x32-2) and the other groups with such images, the ones round 212 failed among them.
 
 ## Related
 

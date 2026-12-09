@@ -1,6 +1,6 @@
-# 801-NET-0110 — A TLS client's connect and handshake taken in steps, as a served one's, so no session waits on another's peer
+# 801-NET-0110 — A TLS client's connect and handshake taken in steps, as a served one's, so no session waits on another's peer — done
 
-**Type:** `tls`, `tls.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** [801](801-the-bench-stays-manageable.md), for EFF's 801-EFF-0039 · **Constitution:** MC-2.5, MC-12.4, MC-12.7
+**Type:** `tls`, `tls.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** done (2026-12-09) · **Blocked by:** — · **Main task:** [801](../issues/801-the-bench-stays-manageable.md), for EFF's 801-EFF-0039 · **Constitution:** MC-2.5, MC-12.4, MC-12.7
 
 ## Problem
 
@@ -71,7 +71,11 @@ The plan was made with three changes of detail, decided while making it.
 
 - [x] `tls.wit` 2.0 generated and committed; `tls` and every client built for x86 and aarch64.
 - [x] Two clients, one connect stalled to its deadline while the other's connection and `send`/`receive` progress (the QEMU `tls` suite, as above); cancellation and cleanup: a client that ends while its connection waits has its session closed. PID ownership is 1.x's lookup of every call, unchanged.
-- [ ] The QEMU network groups pass on both architectures (the landing gate).
+- [x] The QEMU network groups pass on both architectures (the landing gate).
+
+## Resolution
+
+In `main` since round 213 (d1ecf755309e). `tls.wit` 2.0: a client's connect and handshake are taken in steps, as a served one's, so a peer that stalls holds only its own session. Round 213's gate on candidate 582266b84583 passed `x86: network, TLS and Effector`, `aarch64: network, TLS and Effector`, `aarch64: network above 4 GiB` and `x86: network benchmark`. EFF's heartbeat on it is 801-EFF-0039.
 
 ## Related
 
