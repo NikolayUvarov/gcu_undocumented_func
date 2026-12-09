@@ -1,6 +1,6 @@
 # 100004-KRN-0328 — A wait or deadline sooner than the aarch64 tick ends on time, not on the next 10 ms tick
 
-**Type:** kernel (aarch64 timer) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-04: in `main` since round 208; the H5's timing awaited) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3, MC-12.9
+**Type:** kernel (aarch64 timer) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-09: in `main` since round 208; on the H5 the timer is timed, `wlan`'s busy turn awaited) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3, MC-12.9
 
 ## Problem
 
@@ -46,6 +46,12 @@ Not measured beyond that board (MC-12.9).
 - **The fix.** `clock::now_ns()` counts from the count at its first reading in this boot (`clock::base`), as x86's counts from its TSC base. `due_at` adds that base back to arm the timer. The kernel stays at 8780 lines.
 
 **2026-12-04, round 208 green, in `main` 9617b5aa7:** every group of `scripts/ci_local.sh --list` passed on five Effector machines (acc1, acc2, pcu, x32, x32-2), among them the four that failed in round 207. `x86: USB image` failed once on acc1 at its "swap at once" check and passed when run again alone on x32, as in round 205; it is DRV's test and the change is aarch64's only (passed to DRV, `DRV/2026-12-04T0746Z-KRN-…`). GitHub's runners did not take the commit's jobs (queued). Open for MOB's run on the H5 (criterion 3).
+
+**2026-12-07, MOB's run on the H5** (release 202612071704, source 541283cda: `main` 1ce4c4de3 with DRV's display loop and IR keys; four CPUs; `KRN/2026-12-07T1733Z-MOB-h5-main-timings-and-the-measurements-still-open.md`; the evidence, `docs/boards/2026-12-07-h5-timings.md` at [2463b4cd7](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/2463b4cd7977cdfc3cb44c681009d4cfc9e1830e/docs/boards/2026-12-07-h5-timings.md) (not in `main` yet)):
+- `kbench timer`: `sleep 1 ms` median and shortest 1.01 ms, longest 1.49 ms; `sleep 10 ms` median 10.0 ms, longest 10.1 ms; a receive with a 1 ms timeout: median 998 µs, shortest 766 µs, longest 1.22 ms. The tick no longer bounds a short wait on the board.
+- **The 766 µs is within the timeout's meaning.** An IPC timeout is counted on the millisecond uptime: its deadline is the uptime's whole milliseconds at the call plus the timeout (`Scheduler::deadline`), so it ends up to a millisecond early, then the wake's delay. A sleep (`SYSCALL_WAIT`) is counted in nanoseconds and does not end early. `common/abi.rs` still said "10 ms granularity" there; it is corrected with the next ABI change.
+- The gateway's ping over Wi-Fi, idle, 30 of 30: 11.9 / 26.0 / 78.5 ms (shortest / mean / longest); 5 of 5 within a download, 11.8 / 60.6 / 146 ms. It was 10 to 30 ms before (`KRN/2026-12-03T1138Z-MOB-…`). So the tick was not what kept the ping there; the radio's path is MOB's 100004-MOB-0022.
+- Criterion 3 stays open: `wlan`'s busy turn has not been timed apart yet (MOB: the 60-second window mixes idle time and must not be divided into it).
 
 ## Acceptance criteria
 
