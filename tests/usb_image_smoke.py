@@ -376,6 +376,10 @@ def debug_mode(vm, name):
 
 # 211-KRN-0050: a program on a disk that is gone is refused within 15 s; the harness's own 8 s fell short on a loaded lane (000-KRN-0254).
 REFUSED_WAIT = 15
+# usb_storage's wait for a device that does not answer: CLAIM_TRIES (20) claims, Claims::pause (100 ms) apart.
+CLAIM_WAIT = 1.9
+# A stick usb_host set up this long before usb_storage gave up was there for its last claims (000-DRV-0134).
+SET_UP_SLACK = .5
 
 
 def unplugged(vm, booted, name):
@@ -414,12 +418,21 @@ def unplugged(vm, booted, name):
     # before a stick is taken out; the image is read on the host as this leaves it.
     require(vm.command("sync"), "OK")
     # 000-DRV-0058: the same stick out and in again at once, so that vfs_server asks nothing of it meanwhile (QEMU lets
-    # go of a USB drive at device_del). The next request finds it enumerated again, not gone: usb_storage runs nothing
+    # go of a USB drive just after device_del). The next request finds it enumerated again, not gone: usb_storage runs nothing
     # on it and ends, init starts it again, and a file written before reads back as it was.
     before = vm.command("dmesg -s usb_storage", raw=True).splitlines()
-    for command in ("device_del usbstick", f"drive_add 0 if=none,id=usbdisk4,format=raw,file={booted}", "device_add usb-storage,drive=usbdisk4,id=usbstick4"):
-        answer = vm.hmp(command)
+    host_before = vm.command("dmesg -s usb_host", raw=True).splitlines()
+    # Not paced as typed (000-DRV-0134): at hmp's 10 ms a byte the stick stayed out over 2 s, past usb_storage's wait.
+    started = time.monotonic()
+    answer = vm.qmp("human-monitor-command", **{"command-line": "device_del usbstick"})
+    assert answer.strip() == "", ("device_del usbstick", answer)
+    while any(drive["device"] == "usbdisk2" for drive in vm.qmp("query-block")):  # QEMU lets go of the file ~60 ms later
+        assert time.monotonic() - started < 10, "QEMU kept the stick's drive after device_del"
+        time.sleep(.005)
+    for command in (f"drive_add 0 if=none,id=usbdisk4,format=raw,file={booted}", "device_add usb-storage,drive=usbdisk4,id=usbstick4"):
+        answer = vm.qmp("human-monitor-command", **{"command-line": command})
         assert answer.strip() in ("", "OK"), (command, answer)
+    swapped = time.monotonic() - started
     require(vm.service_logs("usb_host", "SUPER SPEED"), "SUPER SPEED")
     for _ in range(40):
         if "NAME=memmap" in vm.command("run memmap &"):
@@ -429,8 +442,12 @@ def unplugged(vm, booted, name):
         raise AssertionError("memmap does not start after the same stick was put back")
     came_back(vm, 2)
     swap = [line for line in vm.command("dmesg -s usb_storage", raw=True).splitlines() if line not in before]
-    assert any("NO ANSWER TO" in line for line in swap) and not any(line.endswith("[USB] STORAGE: THE DEVICE IS GONE") for line in swap), swap
+    assert any("NO ANSWER TO" in line for line in swap), swap
+    gone = [line for line in swap if line.endswith("[USB] STORAGE: THE DEVICE IS GONE")]
+    if gone:  # only when the stick stayed out past usb_storage's wait (000-DRV-0134)
+        gone_while_out(swap, gone, [line for line in vm.command("dmesg -s usb_host", raw=True).splitlines() if line not in host_before], swapped)
     require(vm.command("cat log:note.txt"), "written on MIND CORE")
+    print(f"the same stick out and in: swapped in {swapped:.3f} s on the host; {'gone, then back' if gone else 'never gone'}", flush=True)
     # 000-DRV-0058: a copy of the stick one MiB longer swapped in at once: another capacity is not used at all, as
     # before, while vfs_server checks a medium only after it saw the drive not answer. No restart; nothing written.
     longer = booted.with_name(booted.stem + "-longer" + booted.suffix)
@@ -444,6 +461,8 @@ def unplugged(vm, booted, name):
         answer = vm.hmp(command)
         assert answer.strip() in ("", "OK"), (command, answer)
     require(vm.service_logs("usb_host", "SUPER SPEED"), "SUPER SPEED")
+    # Flushed before it goes out, as above: a journal save since the last flush left it marked dirty on a loaded host (000-DRV-0134).
+    require(vm.command("sync"), "OK")
     answer = vm.hmp("device_del usbstick4")
     assert answer.strip() in ("", "OK"), ("device_del usbstick4", answer)
     require(vm.service_logs("usb_host", "DISCONNECTED"), "DISCONNECTED")
@@ -501,6 +520,21 @@ def refused(vm, times):
     started = time.monotonic()
     require(vm.command("run memmap", timeout=REFUSED_WAIT), "CANNOT READ THE PROGRAM")
     times.append(time.monotonic() - started)
+
+
+def gone_while_out(swap, gone, host, swapped):
+    # 000-DRV-0134: "gone" in the swap is right only after usb_storage's whole wait, the stick set up as it gave up, then back.
+    at = lambda line: float(re.search(r"^\s*\[ *(\d+\.\d+)\]", line)[1])
+    asked = next(line for line in swap if "NO ANSWER TO" in line)
+    back = next((line for line in swap if "A DEVICE CAME BACK, ENUMERATED AGAIN" in line), None)
+    ready = next((line for line in host if re.search(r"ON PORT \S+ \(SUPER SPEED\)", line)), None)
+    order = len(gone) == 1 and back and ready and swap.index(asked) < swap.index(gone[0]) < swap.index(back)
+    assert order, ("not one gone between the request and the return", swapped, swap, host)
+    waited, out = at(gone[0]) - at(asked), at(ready) - at(asked)
+    assert waited >= CLAIM_WAIT, (f"usb_storage gave up {waited:.3f} s after the request, before its whole wait", swapped, swap)
+    assert out >= waited - SET_UP_SLACK, (f"usb_host set the stick up {out:.3f} s after the request, usb_storage gave up at {waited:.3f} s", swapped, swap, host)
+    print(f"the same stick out and in: a request while it was out; usb_storage gave up after {waited:.3f} s, usb_host set the "
+          f"stick up {out:.3f} s after the request, and the next request found it back", flush=True)
 
 
 def another_manifest(image, name):
