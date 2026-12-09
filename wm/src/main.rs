@@ -22,7 +22,7 @@ use mind::keys::Key;
 use mind::mem::Mapping;
 use mind::tui::{Rect, Terminal, DARK};
 use mind::window::{Kind, Surface, STATE_CLOSE, TITLE};
-use wm::background::{self, Backdrop, Config, Info, Power};
+use wm::background::{self, Backdrop, Cells, Config, Info, Power};
 use wm::desk::{Action, Content, Mode, Win, Wm, BACKGROUND};
 use wm::menu::{self, Kind as ProgramKind};
 
@@ -512,6 +512,12 @@ fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: us
     };
     for index in cells {
         painted += 1;
+        // The reef's glyph in its cell (000-APP-0171); the frame's pixels elsewhere.
+        if let Some(c) = backdrop.cell(index % cols, index / cols) {
+            if let Some(done) = run.take() { flush(done); }
+            screen.glyph_cell(origin.0 + index % cols * cell.0, origin.1 + index / cols * cell.1, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
+            continue;
+        }
         run = match run {
             Some((first, length)) if first + length == index && index % cols != 0 => Some((first, length + 1)),
             Some(done) => { flush(done); Some((index, 1)) }
@@ -520,6 +526,26 @@ fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: us
     }
     if let Some(done) = run { flush(done); }
     painted
+}
+
+// wm's cells as the aquarium draws on them (000-APP-0171), then its start in the log, and what stands in when its memory
+// was refused.
+fn place_reef(backdrop: &mut Backdrop, term: &Terminal, cell: (usize, usize)) -> Option<String> {
+    let (_, x, y) = term.screen()?;
+    let problem = backdrop.place(Cells { origin: (x, y), size: cell, cols: term.cols(), rows: term.rows() });
+    reef_line(backdrop);
+    problem
+}
+
+// `[WM] AQUARIUM SEED 3 (RANDOM): TRAVEL ON 160X50 CELLS, 1210 KIB, 10 FRAMES A SECOND` when a reef started: the seed
+// gives the same reef again (`aquarium-seed`).
+fn reef_line(backdrop: &mut Backdrop) {
+    if !core::mem::take(&mut backdrop.started) { return; }
+    let Some(scene) = backdrop.scene.as_ref() else { return };
+    let motion = if scene.settings.motion == wm::aquarium::Motion::Travel { "TRAVEL" } else { "AQUARIUM" };
+    let grid = scene.grid();
+    mind::println!("[WM] AQUARIUM SEED {} ({}): {} ON {}X{} CELLS, {} KIB, {} FRAMES A SECOND", scene.seed, if scene.settings.seed.is_some() { "SET" } else { "RANDOM" }, motion,
+                   grid.cols, grid.rows, scene.workspace() / 1024, scene.settings.fps);
 }
 
 // The background's frame time, logged at the first frame and then once a minute (000-APP-0091): what drawing it and
@@ -661,6 +687,9 @@ fn main(info: &'static BootInfo) {
     let mut cell = wm::scale::cell(scale);
     let Some(mut term) = Terminal::scaled(screen, cell) else { return };
     let (_, mut x0, mut y0) = term.screen().unwrap();
+    // The aquarium's seed when wm.conf says `random`: a new reef at each start, logged (000-APP-0171).
+    backdrop.seed = mind::random::u64().unwrap_or_else(|| mind::time::uptime_ms() as u64) as u32;
+    let problem = place_reef(&mut backdrop, &term, cell).or(problem);
     let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new() };
     (manager.wm.pixels, manager.wm.scale, backdrop.zoom) = (pixels, scale, scale as usize);
     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS ON {}X{}", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, pixels.0, pixels.1);
@@ -948,6 +977,7 @@ fn main(info: &'static BootInfo) {
                     let saved = save(&config);
                     let pointer_before = (backdrop.config.pointer, backdrop.config.pointer_colour);
                     let problem = backdrop.change(config, &mut |file| read_file(file, 32 << 20));
+                    reef_line(&mut backdrop);
                     manager.wm.background = backdrop.config.clone();
                     manager.wm.desk.background = backdrop.shown();
                     (next_pattern, next_info) = (0, 0);
@@ -971,6 +1001,7 @@ fn main(info: &'static BootInfo) {
                             if let Some((_, gx, gy)) = term.screen() { (x0, y0) = (gx, gy); }
                             manager.wm.rescale(term.cols(), term.rows(), scale);
                             backdrop.zoom = scale as usize;
+                            if let Some(problem) = place_reef(&mut backdrop, &term, cell) { mind::println!("[WM] {}", problem); manager.wm.notice = Some(problem); }
                             (shown_background, shown_pointer, px, py) = (Vec::new(), None, screen.width / 2, screen.height / 2);
                             screen.clear(0);
                             mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS, {}X{} OF THEM", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, term.cols(), term.rows());
@@ -1086,6 +1117,10 @@ fn main(info: &'static BootInfo) {
             next_sound = 0;
             if mic_meter.take().is_some() { mind::println!("[WM] SOUND PAGE METER STOPPED"); }
             (metered, next_meter) = (false, 0);
+        }
+        // The reef holds while no cell shows it: no steps, and none to catch up once a cell shows it again (000-APP-0171).
+        if backdrop.scene.is_some() && !shown_background.is_empty() && !shown_background.contains(&true) && now >= next_pattern {
+            (last_pattern, next_pattern) = (now, now + backdrop.interval());
         }
         let pattern_due = backdrop.moving() && now >= next_pattern;
         if backdrop.shown() && (pattern_due || now >= next_info) {

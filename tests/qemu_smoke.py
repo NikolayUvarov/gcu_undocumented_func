@@ -18483,11 +18483,27 @@ def wm_suite(vm):
     assert lit > 16, lit
     both = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert both, "".join(seen[mark:])[-2000:]
+    # The aquarium (000-APP-0171): its reef on wm's cells from the seed set, within its memory; the desktop read off
+    # the screen as the font's glyphs; the fish, the arms and the light moving between two screenshots.
+    mark = len(seen)
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20", again=.5)
+    require(out, "[WM] BACKGROUND background = aquarium;")
+    reef = re.search(r"\[WM\] AQUARIUM SEED 7 \(SET\): AQUARIUM ON (\d+)X(\d+) CELLS, (\d+) KIB, 20 FRAMES A SECOND", out)
+    assert reef and int(reef[3]) <= 16 << 10, out[-2000:]
+    glyphs = sum(len(row) - row.count(" ") - row.count("?") for row in screen[2:-2])
+    assert glyphs > 500, screen[10:20]
+    width, height = len(screen[0]) * 8, len(screen) * 16
+    moved = sum(colour(px, py) != colour(px, py, 1) for py in range(32, height - 32, 8) for px in range(0, width, 8))
+    assert moved > 50, moved
+    swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
+    assert swam, "".join(seen[mark:])[-2000:]
     require(vm.command("rm data/wm.conf"), "OK")
     require(vm.command('write ram:fmrun.msh print("FM RAN IT")'), "WROTE")  # for fm's Enter on a script (000-APP-0067)
     print("PASS: wm background: data/wm.conf's none keeps the desktop's ░ cells; a BMP, a PNG and a JPEG cover the "
           f"desktop; the aurora pattern at speed 20 moves fast, its first frame drawn in {frame[1]} ms; combined, the "
-          f"picture keeps its colours under the moving light ({kept} of {len(points)} points), its frame in {both[1]} ms", flush=True)
+          f"picture keeps its colours under the moving light ({kept} of {len(points)} points), its frame in {both[1]} ms; "
+          f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
+          f"{moved} points moving, its frame in {swam[1]} ms", flush=True)
     seen.clear()  # the PIDs and windows below are the next wm's
     read[0] = len(vm.log)
 
@@ -19170,6 +19186,8 @@ def wm_suite(vm):
                 assert last_state().endswith("SETTINGS=Background:Image file"), last_state()
                 keys("up", text="SETTINGS=Background:Picture")
                 keys("right", text="[WM] SETTINGS background = combined data/sky.jpg;")  # under the pattern (000-APP-0100)
+                keys("right", text="[WM] SETTINGS background = aquarium;")  # the reef (000-APP-0171)
+                require("".join(seen), "[WM] AQUARIUM SEED ")
                 keys("right", text="[WM] SETTINGS ")
                 assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] == kept, (row, seen[-1])
                 keys("down", text="SETTINGS=Background:Image file")
@@ -19459,16 +19477,18 @@ def wm_suite(vm):
     keys("ret")
     keys("right", text="[WM] SETTINGS background = image data/background.bmp")
     keys("right", text="[WM] SETTINGS background = combined data/background.bmp")  # the image under the pattern (000-APP-0100)
+    keys("right", text="[WM] SETTINGS background = aquarium")  # the reef (000-APP-0171)
     keys("right", text="[WM] SETTINGS background = none")
-    require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; frame-ms = auto; scale = auto; pointer = auto; pointer-colour = white; SAVED")
+    require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; frame-ms = auto; scale = auto; pointer = auto; pointer-colour = white; "
+            "aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; aquarium-animation = on; aquarium-seed = random; SAVED")
     keys("esc")
     time.sleep(.5)
     screen = screen_text(vm)
     vm.serial(enter=False)
     free = [row[84:158] for row in screen[27:46]]
     assert sum(row.count(canon("░")) for row in free) > 600, free
-    print("PASS: wm settings: Alt+S opens them; the background switched to an image's fallback and to none, the desktop "
-          "follows at once, and data/wm.conf keeps it", flush=True)
+    print("PASS: wm settings: Alt+S opens them; the background switched to an image's fallback, combined, the aquarium and none, "
+          "the desktop follows at once, and data/wm.conf keeps it", flush=True)
     clock_from_settings()
     keyboard_from_settings()
     every_entry_reacts()

@@ -3,16 +3,19 @@
 //! or baseline JPEG) or the image lit and dimmed by the moving pattern (`combined`, 000-APP-0100), with the time, the
 //! date and the CPU load drawn over it, pale. The pattern's speed, contrast and
 //! complexity and the information's brightness are set too. It is drawn into a frame of pixels that `wm` copies to the
-//! desktop's cells nothing covers. Host-tested in tests/wm_host.rs.
+//! desktop's cells nothing covers. Host-tested in tests/wm_host.rs. `aquarium` (000-APP-0171) is a reef of fish drawn
+//! in glyphs, one a cell, under the windows; the information is drawn over its cells dimmed.
+use crate::aquarium::{self, Aquarium};
 use crate::{jpegdec, png};
 use alloc::{format, string::String, vec, vec::Vec};
 
 /// Where `wm` keeps the configuration, among the user's files.
 pub const FILE: &str = "data/wm.conf";
 
-/// `Combined`: the image, made brighter and darker where the pattern is (000-APP-0100).
+/// `Combined`: the image, made brighter and darker where the pattern is (000-APP-0100). `Aquarium`: the reef
+/// (000-APP-0171).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Picture { None, Abstract, Image(String), Combined(String) }
+pub enum Picture { None, Abstract, Image(String), Combined(String), Aquarium }
 
 impl Picture {
     /// The image's file, alone or under the pattern.
@@ -69,12 +72,15 @@ pub struct Config {
     pub pointer: Option<u16>, pub pointer_colour: usize,
     /// The ms between the moving pattern's frames; None: `auto`, 500 / speed.
     pub frame_ms: Option<u32>,
+    /// The aquarium's motion, camera speed, fish, brightness, frames a second, pause and seed (000-APP-0171).
+    pub aquarium: aquarium::Settings,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self { picture: Picture::Abstract, pattern: Pattern::Waves, speed: 1, contrast: 20, complexity: 2, info: 30, time: true, date: true, cpu: true, memory: true, net: false, place: Place::BottomRight,
-               battery: false, seconds: true, time_size: 100, text_size: 100, face: Face::Digital, scale: None, pointer: None, pointer_colour: 0, frame_ms: None }
+               battery: false, seconds: true, time_size: 100, text_size: 100, face: Face::Digital, scale: None, pointer: None, pointer_colour: 0, frame_ms: None,
+               aquarium: aquarium::Settings::default() }
     }
 }
 
@@ -86,8 +92,10 @@ impl Config {
     /// `time-size = 50 | 75 | 100 | … | 300`, `text-size = 50 | 100 | … | 300` (percent), `face = digital | analog`,
     /// `place = top-left | top-right | center | bottom-left | bottom-right`, `scale = auto | 100 | 150 | … | 600`,
     /// `pointer = auto | 100 | 150 | … | 800`, `pointer-colour = white | black | yellow | …` (wm's, 000-APP-0061),
-    /// `frame-ms = auto | 50..60000` (the time between the moving pattern's frames). What is not said stays the default; each
-    /// part not understood is named in the second value.
+    /// `frame-ms = auto | 50..60000` (the time between the moving pattern's frames); the aquarium's (000-APP-0171)
+    /// `aquarium-motion = aquarium | travel`, `aquarium-speed = 0..10`, `aquarium-fish = 1..5`, `aquarium-brightness =
+    /// 10..100`, `aquarium-fps = 5..20`, `aquarium-animation = on | paused`, `aquarium-seed = random | 0..4294967295`.
+    /// What is not said stays the default; each part not understood is named in the second value.
     pub fn parse(text: &str) -> (Self, Vec<String>) {
         let mut config = Self::default();
         let mut problems = Vec::new();
@@ -108,7 +116,8 @@ impl Config {
                             ("abstract", "") => config.picture = Picture::Abstract,
                             ("image", file) if !file.is_empty() => config.picture = Picture::Image(String::from(file)),
                             ("combined", file) if !file.is_empty() => config.picture = Picture::Combined(String::from(file)),
-                            _ => wrong("background is none, abstract, image <file> or combined <file>"),
+                            ("aquarium", "") => config.picture = Picture::Aquarium,
+                            _ => wrong("background is none, abstract, image <file>, combined <file> or aquarium"),
                         }
                     }
                     "pattern" => match PATTERNS.iter().find(|p| p.0 == value) {
@@ -167,6 +176,26 @@ impl Config {
                             None => wrong("frame-ms is auto or 50 to 60000"),
                         },
                     },
+                    "aquarium-motion" => match aquarium::MOTIONS.iter().find(|m| m.0 == value) {
+                        Some(&(_, motion)) => config.aquarium.motion = motion,
+                        None => wrong("aquarium-motion is aquarium or travel"),
+                    },
+                    "aquarium-speed" => match number(value, aquarium::SPEED) { Some(n) => config.aquarium.speed = n, None => wrong("aquarium-speed is 0 to 10") },
+                    "aquarium-fish" => match number(value, aquarium::DENSITY) { Some(n) => config.aquarium.density = n, None => wrong("aquarium-fish is 1 to 5") },
+                    "aquarium-brightness" => match number(value, aquarium::BRIGHTNESS) { Some(n) => config.aquarium.brightness = n, None => wrong("aquarium-brightness is 10 to 100") },
+                    "aquarium-fps" => match number(value, aquarium::FPS) { Some(n) => config.aquarium.fps = n, None => wrong("aquarium-fps is 5 to 20") },
+                    "aquarium-animation" => match value {
+                        "on" => config.aquarium.paused = false,
+                        "paused" => config.aquarium.paused = true,
+                        _ => wrong("aquarium-animation is on or paused"),
+                    },
+                    "aquarium-seed" => match value {
+                        "random" => config.aquarium.seed = None,
+                        n => match n.parse::<u32>() {
+                            Ok(n) => config.aquarium.seed = Some(n),
+                            Err(_) => wrong("aquarium-seed is random or 0 to 4294967295"),
+                        },
+                    },
                     "pointer-colour" => match crate::pointer::COLOURS.iter().position(|c| c.0 == value) {
                         Some(n) => config.pointer_colour = n,
                         None => wrong("pointer-colour is white, black, yellow, orange, red, green, cyan or magenta"),
@@ -185,7 +214,9 @@ impl Config {
     /// The configuration as `parse` reads it back.
     pub fn format(&self) -> String {
         let picture = match &self.picture { Picture::None => String::from("none"), Picture::Abstract => String::from("abstract"), Picture::Image(file) => format!("image {}", file),
-                                            Picture::Combined(file) => format!("combined {}", file) };
+                                            Picture::Combined(file) => format!("combined {}", file), Picture::Aquarium => String::from("aquarium") };
+        let a = &self.aquarium;
+        let motion = aquarium::MOTIONS.iter().find(|m| m.1 == a.motion).map_or("aquarium", |m| m.0);
         let shown: Vec<&str> = [(self.time, "time"), (self.seconds, "seconds"), (self.date, "date"), (self.cpu, "cpu"), (self.memory, "memory"), (self.battery, "battery"), (self.net, "net")].iter().filter(|s| s.0).map(|s| s.1).collect();
         let place = PLACES.iter().find(|p| p.1 == self.place).map_or("bottom-right", |p| p.0);
         let pattern = PATTERNS.iter().find(|p| p.1 == self.pattern).map_or("waves", |p| p.0);
@@ -193,7 +224,7 @@ impl Config {
         let pointer = match self.pointer { None => String::from("auto"), Some(crate::pointer::NONE) => String::from("none"), Some(s) => format!("{}", s) };
         let colour = crate::pointer::COLOURS.get(self.pointer_colour).map_or("white", |c| c.0);
         format!("# wm's desktop background (000-APP-0047, 000-APP-0050), scale and pointer (000-APP-0061)\n\
-                 # background = none | abstract | image <file> (BMP, PNG or JPEG) | combined <file> (the image under the pattern)\n\
+                 # background = none | abstract | image <file> (BMP, PNG or JPEG) | combined <file> (the image under the pattern) | aquarium\n\
                  # pattern = waves | rings | aurora | blobs; speed = 1..50; complexity = 1..5; info = 0..100 (the brightness of what is shown)\n\
                  # frame-ms = auto | 50..60000 (the ms between the moving pattern's frames; auto: 500 / speed; more: fewer frames, the same pace)\n\
                  # contrast = 0..100 (combined: the image's brightness from 100 - contrast to 100 + contrast percent)\n\
@@ -203,12 +234,18 @@ impl Config {
                  # scale = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 (percent; auto: from the screen at each start)\n\
                  # pointer = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 | 800 | none (percent of 8 x 12; auto: at the scale; none: not drawn)\n\
                  # pointer-colour = white | black | yellow | orange | red | green | cyan | magenta\n\
+                 # aquarium-motion = aquarium (the camera stays at the anemone) | travel (it swims on, stopping at each anemone)\n\
+                 # aquarium-speed = 0..10 (the camera's; 5 the reef's own pace, 0 holds it); aquarium-fish = 1..5\n\
+                 # aquarium-brightness = 10..100; aquarium-fps = 5..20; aquarium-animation = on | paused\n\
+                 # aquarium-seed = random (a new reef at each start, logged) | 0..4294967295 (the same reef each time)\n\
                  background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nframe-ms = {}\nscale = {}\n\
-                 pointer = {}\npointer-colour = {}\n",
+                 pointer = {}\npointer-colour = {}\naquarium-motion = {}\naquarium-speed = {}\naquarium-fish = {}\naquarium-brightness = {}\naquarium-fps = {}\n\
+                 aquarium-animation = {}\naquarium-seed = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
-                pointer, colour)
+                pointer, colour, motion, a.speed, a.density, a.brightness, a.fps, if a.paused { "paused" } else { "on" },
+                a.seed.map_or(String::from("random"), |s| format!("{}", s)))
     }
 }
 
@@ -833,8 +870,18 @@ pub fn overlay(frame: &mut [u32], width: usize, height: usize, unit: usize, zoom
 
 /// The background's state in `wm`: its frame (the screen's pixels, or half of them each way when that would not fit
 /// in 4 MiB), the picture scaled once, the pattern's phase, the CPU samples and the network's.
-/// `zoom`: wm's scale in percent, which the information's glyphs and margins follow (000-APP-0061).
-pub struct Backdrop { pub config: Config, pub width: usize, pub height: usize, pub unit: usize, pub zoom: usize, pub frame: Vec<u32>, base: Option<Vec<u32>>, pub phase: u32, carry: usize, pub cpu: Vec<u8>, pub traffic: Vec<(u64, u64)> }
+/// `zoom`: wm's scale in percent, which the information's glyphs and margins follow (000-APP-0061). The aquarium
+/// (000-APP-0171): its scene on wm's cells, the seed a `random` one takes, the cells under the information, and
+/// whether a scene started since it was last said.
+pub struct Backdrop {
+    pub config: Config, pub width: usize, pub height: usize, pub unit: usize, pub zoom: usize, pub frame: Vec<u32>, base: Option<Vec<u32>>, pub phase: u32, carry: usize,
+    pub cpu: Vec<u8>, pub traffic: Vec<(u64, u64)>,
+    pub scene: Option<Aquarium>, pub cells: Cells, pub seed: u32, spot: Option<(usize, usize, usize, usize)>, pub started: bool,
+}
+
+/// wm's cells on the screen: where the first is, a cell's size in pixels, how many across and down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cells { pub origin: (usize, usize), pub size: (usize, usize), pub cols: usize, pub rows: usize }
 
 impl Backdrop {
     /// For a screen of `screen` pixels; `image` reads the file `image <file>` names (None: the pattern is drawn instead,
@@ -842,7 +889,8 @@ impl Backdrop {
     pub fn new(config: Config, screen: (usize, usize), image: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> (Self, Option<String>) {
         let unit = if screen.0 * screen.1 * 4 <= 4 << 20 { 1 } else { 2 };
         let (width, height) = (screen.0 / unit, screen.1 / unit);
-        let mut backdrop = Self { config: Config { picture: Picture::None, ..config.clone() }, width, height, unit, zoom: 100, frame: Vec::new(), base: None, phase: 0, carry: 0, cpu: Vec::new(), traffic: Vec::new() };
+        let mut backdrop = Self { config: Config { picture: Picture::None, ..config.clone() }, width, height, unit, zoom: 100, frame: Vec::new(), base: None, phase: 0, carry: 0, cpu: Vec::new(),
+                                  traffic: Vec::new(), scene: None, cells: Cells::default(), seed: 0, spot: None, started: false };
         let problem = backdrop.change(config, image);
         (backdrop, problem)
     }
@@ -855,10 +903,19 @@ impl Backdrop {
             (None, None) => config.picture == self.config.picture,
             _ => false,
         };
+        let settings = config.aquarium;
         self.config = config;
-        if same { return None; }
-        // The old picture goes before the new one is read.
-        (self.frame, self.base) = (Vec::new(), None);
+        if same {
+            // The same reef with other settings; another motion or seed starts it again.
+            if let Some(scene) = self.scene.as_mut() {
+                let (motion, seed) = (scene.settings.motion, scene.seed);
+                if !scene.configure(settings) { return Some(String::from("the aquarium's new reef did not fit in memory: the old one stays")); }
+                self.started = (motion, seed) != (scene.settings.motion, scene.seed);
+            }
+            return None;
+        }
+        // The old picture goes before the new one is read; another background frees the reef.
+        (self.frame, self.base, self.scene, self.spot) = (Vec::new(), None, None, None);
         let mut problem = None;
         if let Some(file) = self.config.picture.file() {
             let mut base = vec![DARK; self.width * self.height];
@@ -868,7 +925,36 @@ impl Backdrop {
             }
         }
         if self.shown() { self.frame = vec![DARK; self.width * self.height]; }
+        if self.config.picture == Picture::Aquarium { problem = self.start(); }
         problem
+    }
+
+    /// wm's cells, at the start and when the scale changes: the reef drawn on them (000-APP-0171).
+    pub fn place(&mut self, cells: Cells) -> Option<String> {
+        self.cells = cells;
+        if self.config.picture != Picture::Aquarium { return None; }
+        if self.scene.as_mut().is_some_and(|scene| scene.resize(cells.cols, cells.rows)) { self.spot = None; return None; }
+        self.start()
+    }
+
+    // The reef on wm's cells once they are known; None when it started or waits for them, else the still background
+    // that stands in (its memory refused).
+    fn start(&mut self) -> Option<String> {
+        self.scene = None;
+        self.spot = None;
+        if self.cells.cols == 0 || self.cells.rows == 0 { return None; }
+        let seed = self.config.aquarium.seed.unwrap_or(self.seed);
+        self.scene = Aquarium::new(self.config.aquarium, seed, self.cells.cols, self.cells.rows);
+        self.started = self.scene.is_some();
+        if self.scene.is_some() { None } else { Some(format!("the aquarium needs more memory than wm may give it ({} MiB): a still background instead", aquarium::BUDGET >> 20)) }
+    }
+
+    /// The scene's cell (col, row) of wm's grid, drawn as a glyph; None: the frame's pixels there (the information over
+    /// the dimmed reef, or no reef).
+    pub fn cell(&self, col: usize, row: usize) -> Option<aquarium::Cell> {
+        let scene = self.scene.as_ref()?;
+        if let Some((c0, r0, c1, r1)) = self.spot { if (c0..c1).contains(&col) && (r0..r1).contains(&row) { return None; } }
+        scene.grid().cell(col, row).copied()
     }
 
     /// The desktop shows the background, not the `░` cells.
@@ -889,11 +975,13 @@ impl Backdrop {
     /// How often the pattern is drawn again (ms): `frame-ms` when set; else twice a second at speed 1, 20 times from
     /// speed 10.
     pub fn interval(&self) -> usize {
+        if self.config.picture == Picture::Aquarium { return 1000 / self.config.aquarium.fps.clamp(aquarium::FPS.0, aquarium::FPS.1) as usize; }
         self.config.frame_ms.map_or_else(|| 500 / self.config.speed.clamp(1, 10) as usize, |ms| ms as usize)
     }
 
     /// The pattern `ms` milliseconds on: `speed` × 16 eighths of a table step a second.
     pub fn advance(&mut self, ms: usize) {
+        if let Some(scene) = self.scene.as_mut() { scene.advance(ms as u64); return; }
         let total = self.carry + ms * self.config.speed.max(1) as usize * 16;
         self.phase = self.phase.wrapping_add((total / 1000) as u32);
         self.carry = total % 1000;
@@ -903,12 +991,40 @@ impl Backdrop {
     pub fn render(&mut self, info: &Info, glyph: Glyph) {
         if !self.shown() { return; }
         match &self.base {
+            _ if self.config.picture == Picture::Aquarium => self.reef(),
             Some(base) if matches!(self.config.picture, Picture::Combined(_)) => combined(&mut self.frame, base, self.width, self.height, &self.config, self.phase),
             Some(base) => self.frame.copy_from_slice(base),
             None => pattern(&mut self.frame, self.width, self.height, &self.config, self.phase),
         }
         let info = Info { cpu: &self.cpu, traffic: &self.traffic, ..*info };
         overlay(&mut self.frame, self.width, self.height, self.unit, self.zoom, &self.config, &info, glyph);
+    }
+
+    // The reef drawn again; under the information, its cells dimmed and put into the frame, a colour a cell, for the
+    // information to be drawn over them. Without a reef, the frame dark and still.
+    fn reef(&mut self) {
+        self.spot = None;
+        let Some(scene) = self.scene.as_mut() else { self.frame.fill(DARK); return };
+        scene.render();
+        let Some(((x, y, w, h), _, _)) = layout(&self.config, self.width, self.height, self.unit, self.zoom) else { return };
+        let Cells { origin, size: (cw, ch), cols, rows } = self.cells;
+        if cw == 0 || ch == 0 { return; }
+        // The cells the information's box touches, one more around it for its shadow.
+        let (left, top) = ((x * self.unit).saturating_sub(origin.0) / cw, (y * self.unit).saturating_sub(origin.1) / ch);
+        let (right, bottom) = (((x + w) * self.unit).saturating_sub(origin.0).div_ceil(cw), ((y + h) * self.unit).saturating_sub(origin.1).div_ceil(ch));
+        let spot = (left.saturating_sub(1), top.saturating_sub(1), (right + 1).min(cols), (bottom + 1).min(rows));
+        scene.dim(spot.0..spot.2, spot.1..spot.3);
+        let unit = self.unit.max(1);
+        for row in spot.1..spot.3 {
+            for col in spot.0..spot.2 {
+                let Some(cell) = scene.grid().cell(col, row) else { continue };
+                let (sx, sy) = (origin.0 + col * cw, origin.1 + row * ch);
+                for fy in sy / unit..((sy + ch) / unit).min(self.height) {
+                    for fx in sx / unit..((sx + cw) / unit).min(self.width) { self.frame[fy * self.width + fx] = cell.bg; }
+                }
+            }
+        }
+        self.spot = Some(spot);
     }
 
     /// The colour of the screen's pixel (x, y).
@@ -946,5 +1062,8 @@ impl Backdrop {
     }
 
     /// The pattern moves (a picture alone does not): `abstract`, `combined`, or a picture that could not be read.
-    pub fn moving(&self) -> bool { self.shown() && (self.base.is_none() || matches!(self.config.picture, Picture::Combined(_))) }
+    pub fn moving(&self) -> bool {
+        if self.config.picture == Picture::Aquarium { return self.scene.as_ref().is_some_and(|s| !s.settings.paused); }
+        self.shown() && (self.base.is_none() || matches!(self.config.picture, Picture::Combined(_)))
+    }
 }
