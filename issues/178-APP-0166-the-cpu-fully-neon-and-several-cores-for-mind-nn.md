@@ -41,6 +41,22 @@
   2. **`nnd` and the voice engines built for `aarch64-unknown-none`**, hard-float, where NEON is on and the intrinsics and the compiler's own vectorizing work. That adds a target to `rust-toolchain.toml` and a line to `scripts/build_aarch64.sh` for those crates: `KRN`'s files. 250-KRN-0056 names this "the tools track's step".
 - **Next:** asking KRN which. The second serves every engine at once; the first can start alone.
 
+## Progress (2026-12-09): the split, host-tested (plan, step 2)
+
+- **`gemm::split(m, n, parts, align)`** (`libmind/src/nn/gemm.rs`) cuts an m x n output for at most `parts` workers:
+  - first into blocks of whole rows, whose counts differ by one at most;
+  - when there are fewer rows than workers (a decoder's step has one), each block's columns as well, in runs of `align` (16 for B in panels; also the AVX2 kernel's width).
+- **`gemm::f32_part` and `gemm::i8_part`** compute one part: what a worker will run. For that, the i8 kernels (AVX2 and plain) take C's row stride.
+- **`tests/nn_host.rs`, `products_split_over_workers_equal_one_worker`.** For 1 to 16 workers, nine shapes (one row, no k, no rows, 160 columns), align 1 and 16, with and without SIMD:
+  - every element of C lies in exactly one part;
+  - the parts give the whole product to the bit: f32, i8 in rows and i8 in panels.
+- **The tests' SIMD switch.** It is one for the process. The three tests that turn it now hold a lock, as the tests run in parallel: the new test failed once without it.
+- **The product's functions are public now** (`Shape`, `Layout`, `f32`, `i8` and the parts), for `bench nn` and the workers' layer.
+- **Next, step 2's layer.**
+  - The program's workers would hold the model file in a shared memory object, read once (262-KRN-0162), and a shared scratch for A and C.
+  - Its own CPU would take one part. Large products only: below a size, one IPC round trip per worker costs more than it saves (`kbench workers` gives the figure).
+  - It needs the program's line in `data/memory.conf` (`SPAWN_WORKERS`, 262-KRN-0163); nothing new from `KRN`.
+
 ## Related
 
 [178](178-models-on-every-accelerator.md); [262](262-model-runtime-on-the-machines-full-hardware.md) (`nnd`); 262-KRN-0178 (`nnd` as a boot service); DRV's 178-DRV-0128 (the Ryzen's GPU, step 3).
