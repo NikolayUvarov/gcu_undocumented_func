@@ -16,7 +16,7 @@ The host run client timed out because `listen` retains its window after `DONE`; 
 
 | Finding | Evidence | Disposition |
 |---|---|---|
-| Periodic silence between beep chunks | Source and host model reproduce 320 silent frames (6.667 ms) between 100 ms chunks with zero FIFO underruns | [APP request](../issues/requests-APP.md#continuous-beep-output-between-generation-chunks-drv-2026-12-08); physical rerun required after its fix |
+| Periodic silence between beep chunks | Source and host model reproduce 320 silent frames (6.667 ms) between 100 ms chunks with zero FIFO underruns | [100004-APP-0165](../issues/100004-APP-0165-beep-plays-its-notes-as-one-stream.md); physical rerun required after its fix |
 | Left/right heard opposite to requested | The maintainer's two listening reports, through speakers | DRV-0123 stays open; first establish the same speakers/cables on a known left/right source, then trace the board path if the inversion remains. No blanket sample swap is justified yet |
 | Microphone had no physical evidence | Five seconds captured without reported overflow; the maintainer heard intelligible uninterrupted speech | This check passed on this configuration; broader audio task remains open |
 
