@@ -56,7 +56,7 @@ The specification's checklist, in short:
   - `fish.rs`: three designs of fish (a clownfish, a small schooling fish, a flatter reef fish) with identities from the seed;
   - `reef.rs`: the anemone's arms swaying on a coral stem, rocks, corals and sand;
   - `draw.rs`: the projection, the fog, the near-plane clipping, the light shafts and the grid of glyphs and colours;
-  - `world.rs`: segments of 8 units made from `(seed, segment)` in a window of 12, the travel camera's dwell and eased leg (24 s, 36 s, 6 s), origin rebasing, at most 32 fish;
+  - `world.rs`: segments of 8 units made from `(seed, segment)` in a window of 12, the travel camera's dwell and eased leg (24 s, 60 s, 6 s, and a first approach of 30 s: the reference's later defaults, MOB's message of 2026-12-09 22:24), origin rebasing, at most 32 fish;
   - `mod.rs`: the settings, steps of 50 ms with at most 8 caught up, and the 16 MiB budget, a refused allocation giving `None`.
 - **In `wm`:**
   - `background = aquarium` and the keys `aquarium-motion`, `-speed`, `-fish`, `-brightness`, `-fps`, `-animation` and `-seed` in `data/wm.conf`, a wrong value named;
