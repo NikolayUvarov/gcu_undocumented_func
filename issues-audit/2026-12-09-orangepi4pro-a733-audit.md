@@ -194,6 +194,11 @@ SPI write. The candidate built successfully on i9, Ubuntu 24.04/GCC 13.3.0,
 through Effector operation `20261209185453.056578657_006315`. The builder
 requires the complete 4 MiB volume and the unique entry prologue before wrapping
 it for U-Boot. No MIND or UEFI hardware boot follows from this build result.
+After the fast-test merge, own-branch `9d90d1bd6` passed six packaging checks and
+independent U-Boot `dumpimage` inspection/extraction on i9 (Effector operation
+`20261209190006.318750493_006317`). The extracted FD matched byte-for-byte. The
+compiled Gen1 overlay matched the deployed DTBO's SHA-256. Firmware artifact
+hashes and remaining acceptance steps are in [PRT-0021](../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md).
 
 ## Follow-up: continuous monitor animation (2026-12-09)
 
@@ -206,6 +211,8 @@ available at about 29.4 frames/s. The original scripted prey-hunting event is
 disabled in live mode. Two queued frames bound memory; a supervised worker
 exits with its display service. The upstream tracked files remain unchanged.
 A framebuffer screenshot was inspected and service metrics remained stable for
-five minutes. This is Ubuntu monitor-demo evidence; physical acceptance of the
-new live mode is pending, and no MIND display claim changes. Sources, build and
+five minutes; later service metrics remained stable beyond ten minutes. The
+maintainer then confirmed that the live motion and fish shape look normal on
+the attached monitor. This is Ubuntu monitor-demo evidence; no MIND display
+claim changes. Sources, build and
 control instructions remain in `/home/un/ascii-monitor/README-monitor.txt`.

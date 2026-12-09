@@ -46,6 +46,15 @@ Effector operation `20261209185453.056578657_006315`, with source pins checked
 and cached Git objects reused in fresh working trees. The explicit final FDF
 region fills the complete 4 MiB volume. Matching the full UART `E` prologue
 distinguishes the entry from repeated later UART checkpoints.
+After merging into `fast-test`, Effector operation
+`20261209190006.318750493_006317` tested own-branch commit `9d90d1bd6` on i9:
+six packaging tests passed; U-Boot `dumpimage` accepted the container and
+extracted bytes identical to the patched FD. Artifact hashes and the builder
+hash matched; the firmware GUID index excluded SPI FVB, FTW and the logo driver.
+FD SHA-256: `2e16ce2d83fcbbcd37a7c6b63bc3c38f23758515d87c01e731e06b5542154c91`;
+uImage SHA-256: `55f06cd38a285c7f7a9113c1e3563ce09f2565c39a6240ed63dd025775ae0f7f`.
+No kernel/loader/catalog/image-builder code changed, and no MIND QEMU or
+hardware-boot claim is made by these firmware-tool checks.
 The SD layout, actual firmware handoff and UART boot remain unfinished.
 
 ## Related
