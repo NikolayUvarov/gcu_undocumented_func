@@ -176,7 +176,7 @@ struct Pending { slot: usize }
 
 pub struct Session {
     agent: Id, records: [Option<Saved>; RECORDS_MAX], pending: Option<Pending>, saving: Option<Store>,
-    store_sequence: u64, journal_failed: bool, registered: bool, stopping: bool,
+    store_sequence: u64, journal_failed: bool, journal_held: bool, registered: bool, stopping: bool,
     wake_pending: bool, shutdown_attempt: Option<Attempt>, shutdown_done: bool,
     heartbeat: Lane, poll: Lane, ack: Lane,
 }
@@ -189,7 +189,7 @@ impl Session {
         if recovered.len() > RECORDS_MAX { return Err(Error::Full); }
         let mut session = Self {
             agent: Id::new(agent_id)?, records: [None; RECORDS_MAX], pending: None, saving: None,
-            store_sequence: 0, journal_failed: false, registered: false, stopping: false,
+            store_sequence: 0, journal_failed: false, journal_held: false, registered: false, stopping: false,
             wake_pending: false, shutdown_attempt: None, shutdown_done: false,
             heartbeat: Lane::new(now_ms), poll: Lane::new(now_ms), ack: Lane::new(now_ms),
         };
@@ -205,6 +205,9 @@ impl Session {
     pub fn busy(&self) -> bool { self.pending.is_some() || self.records.iter().flatten().any(|r| r.durable && !r.done) }
     pub fn stopping(&self) -> bool { self.stopping }
     pub fn journal_failed(&self) -> bool { self.journal_failed }
+    pub(crate) fn fail_journal(&mut self) { self.journal_failed = true; }
+    pub(crate) fn hold_journal(&mut self, held: bool) { self.journal_held = held; }
+    pub fn journal_held(&self) -> bool { self.journal_held }
     pub fn record_count(&self) -> usize { self.records.iter().flatten().filter(|r| r.durable).count() }
     pub fn record(&self, slot: usize) -> Option<Record> { self.records.get(slot).and_then(|s| s.filter(|r| r.durable).map(|r| r.record)) }
     /// What the journal holds, oldest first: each record (with the one being saved) and whether it needs no more ACK.
@@ -235,7 +238,7 @@ impl Session {
     }
     /// Polls go on with the journal failed (801-EFF-0032): its commands are answered unjournaled, `receive` refusing them.
     pub fn poll(&mut self, now_ms: u64) -> Result<Option<Attempt>, Error> {
-        if !self.registered || self.stopping { return Ok(None); }
+        if !self.registered || self.stopping || self.journal_held { return Ok(None); }
         self.poll.begin(now_ms)
     }
     pub fn poll_done(&mut self, attempt: Attempt, result: Outcome, now_ms: u64, jitter: u32) -> Result<(), Error> {
@@ -265,7 +268,7 @@ impl Session {
     /// Whether an action may run for `command` now: the agent free, the command new and not expired, and room for its
     /// answer in the journal. An action never runs when its answer could not be kept.
     pub fn runnable(&self, command: &Command<'_>, now: Time) -> bool {
-        !self.busy() && !self.stopping && self.fresh(command) == Ok(true) && self.room(now).is_some()
+        !self.journal_held && !self.busy() && !self.stopping && self.fresh(command) == Ok(true) && self.room(now).is_some()
             && deadline(command.expires_unix, now).is_ok_and(|d| d.map_or(true, |d| d > now.monotonic_ms))
     }
 
@@ -295,7 +298,7 @@ impl Session {
 
     /// As `receive`, with `done` as a new command's answer (what its action did); an expired one stays `expired`.
     pub fn receive_with(&mut self, command: Command<'_>, now: Time, done: Final) -> Result<Accepted, Error> {
-        if self.stopping { return Err(Error::Busy); }
+        if self.stopping || self.journal_held { return Err(Error::Busy); }
         if self.journal_failed { return Err(Error::Journal); }
         let (id, identity) = command.identity(self.agent)?;
         if let Some(slot) = self.records.iter().position(|s| s.is_some_and(|s| s.record.id == id)) {
@@ -329,7 +332,7 @@ impl Session {
     /// The next answer to send. With the journal failed, the answer it could not keep is sent too (801-EFF-0032): its
     /// action ran or was refused, and a silence would only have the server ask again after a restart.
     pub fn next_ack(&mut self, now: Time) -> Result<Option<Ack>, Error> {
-        if !self.registered || self.saving.is_some() { return Ok(None); }
+        if !self.registered || self.saving.is_some() || self.journal_held { return Ok(None); }
         for _ in 0..RECORDS_MAX {
             if self.pending.is_none() {
                 let Some(slot) = self.records.iter().position(|s| s.is_some_and(|s| s.durable && !s.done)) else { return Ok(None); };

@@ -308,25 +308,39 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _download(self, data, fault):
         if data is None:
             self._error(404, "fixture file not published")
-        elif fault and fault.kind == "cut_download":
-            self.record["status"] = 200
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data[:max(0, min(len(data) - 1, int(fault.value or len(data) // 2)))])
-            self.wfile.flush()
+            return
+        ranged = self.headers.get("Range")
+        self.record["range"] = ranged
+        start = 0
+        if ranged is not None:
+            match = re.fullmatch(r"bytes=([0-9]{1,20})-", ranged)
+            if match is None:
+                self._error(400, "one open byte range required")
+                return
+            start = int(match[1])
+            if start >= len(data):
+                self.record["status"] = 416
+                self.send_response(416)
+                self.send_header("Content-Length", "0")
+                self.send_header("Content-Range", f"bytes */{len(data)}")
+                self.end_headers()
+                return
+        status = 206 if ranged is not None else 200
+        self.connection.settimeout(60)
+        self.record["status"] = status
+        self.send_response(status)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data) - start))
+        if ranged is not None:
+            self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+        self.end_headers()
+        end = len(data)
+        if fault and fault.kind == "cut_download":
+            end = start + max(0, min(len(data) - start - 1, int(fault.value or (len(data) - start) // 2)))
             self.close_connection = True
-        else:
-            # The agent streams a download into its gateway as it reads (a release into the updater): a slow reader,
-            # given a minute for each 64 KiB, since one TLS write is timed whole.
-            self.connection.settimeout(60)
-            self.record["status"] = 200
-            self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            for at in range(0, len(data), 65536):
-                self.wfile.write(data[at:at + 65536])
+        for at in range(start, end, 65536):
+            self.wfile.write(data[at:min(at + 65536, end)])
+        self.wfile.flush()
 
     def _post(self):
         fixture = self.server.fixture
