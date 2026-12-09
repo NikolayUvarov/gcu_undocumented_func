@@ -11759,6 +11759,16 @@ def hda_suite(args):
         loud = [i for i, sample in enumerate(left) if sample]
         assert loud, "HDA produced no audio"
         beep_demo_tones(left, rate, loud[0])
+        # 100004-APP-0165: the trumpets' 2150 ms, cut into 100 ms blocks as beep makes them, play with no silence between
+        # them. The gateway pads a buffer it is given only in part with zeros, as the H5's codec does: a block played on
+        # its own left 320 silent frames after each (DRV's H5 run, 2026-12-08).
+        trumpets = left[loud[0]:loud[0] + int(rate * 2.1)]
+        silences, run = [], 0
+        for at, sample in enumerate(trumpets):
+            run = run + 1 if sample == 0 else 0
+            if run == 64:
+                silences.append(round((at - 63) / rate, 3))
+        assert not silences, f"silences of 64 frames or more in the trumpets, at seconds {silences[:8]} ({len(silences)} in all)"
         vm = VM(args, IMAGE, audio="none", audio_card="HDA")
         try:
             require(vm.command("run listen 1 &"), "PID=1 NAME=listen BACKGROUND")
@@ -11782,7 +11792,7 @@ def hda_suite(args):
     finally:
         vm.close()
     print(f"PASS: Intel HD Audio: codec {found[1]}:{found[2]}, line out {found[3]} <- DAC {found[4]}, line in {found[5]} -> ADC {found[6]} ({found[7].lower()}); "
-          "beep's tones through the output stream, a second recorded from the input stream; a second controller lent beside the first; "
+          "beep's tones through the output stream with no silence between its blocks, a second recorded from the input stream; a second controller lent beside the first; "
           f"the levels at 0 dB: volume {levels[1]} % of {levels[2]} settings{levels[3] or ''}, gain {levels[4]} % of {levels[5]}{levels[6] or ''}, boost {levels[7].lower()}", flush=True)
 
 
