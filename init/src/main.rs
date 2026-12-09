@@ -3072,9 +3072,17 @@ mind::entry!(main);
 fn main(info: &'static BootInfo) { wire::with_timeout(CALL_LIMIT_MS, || boot(info)) }
 
 // The boot screen's physical address from the kernel's physical map (100004-KRN-0325), for sunxi_display's `fb=`; 0 if none.
+// Statistics need the observe privilege, which init holds only in escrow: it mints its own for this read and drops it (100004-KRN-0332).
 fn framebuffer_at() -> u64 {
-    let (mut buffer, mut at) = ([0u8; 1024], 0);
-    let _ = mind::stat::each::<StatPhys>(STAT_PHYSMAP, 0, &mut buffer, |p| { if p.kind == PHYS_FRAMEBUFFER && p.pages != 0 { at = p.start; false } else { true } });
+    let (mut buffer, mut at, mut minted) = ([0u8; 1024], 0, Minted::new());
+    let read = minted.mint(PLATFORM_PRIVILEGE, CAP_KIND_OBSERVE, 0)
+        .and_then(|_| mind::stat::each::<StatPhys>(STAT_PHYSMAP, 0, &mut buffer, |p| { if p.kind == PHYS_FRAMEBUFFER && p.pages != 0 { at = p.start; false } else { true } }));
+    drop(minted);
+    match read {
+        Err(error) => mind::println!("[INIT] THE BOOT SCREEN'S ADDRESS NOT READ: {:?}; NO fb= FOR THE DISPLAY", error),
+        Ok(()) if at != 0 => mind::println!("[INIT] THE BOOT SCREEN AT {:#x}", at),
+        Ok(()) => {}
+    }
     at
 }
 
