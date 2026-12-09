@@ -49,6 +49,10 @@ const LOG_LINES: u32 = 24; // in all, so screens that change often cannot fill t
 #[derive(Default)]
 struct Watch { screens: u32, since: usize, second: usize, frames: u32, longest: usize, held: usize, written: usize, lines: u32 }
 
+// A minute of copies, said once a minute while frames came: whole, forced while the task ran, busy answers (100004-KRN-0334).
+#[derive(Default)]
+struct Minute { at: usize, frames: u32, held: u32, forced: u32, busy: u32, copy_ms: usize, hold_ms: usize, fronts: u32 }
+
 // One line of the watch while lines are left.
 fn say(lines: &mut u32, line: core::fmt::Arguments) { if *lines < LOG_LINES { *lines += 1; mind::println!("{}", line); } }
 
@@ -413,6 +417,7 @@ fn main(info: &'static BootInfo) {
     let mut busy = None::<usize>; // since when the screen changed while its task ran
     let (mut front, mut front_lines) = (0u64, 0u32); // the PID whose screen is in front (750-KRN-0192), and its lines logged
     let mut watch = Watch::default();
+    let mut minute = Minute { at: mind::time::uptime_ms(), ..Minute::default() };
     let mut screens: [Option<Second>; DRIVER_SCREENS] = [None, None]; // the second and third screens a driver lent (213-KRN-0272, 0285)
     let mut second_lines = Budget::new();
     let mut fit = Fit::Keep; // how the first screen is shown on the second (213-KRN-0273), until the shell chooses
@@ -427,14 +432,16 @@ fn main(info: &'static BootInfo) {
         // found drawing is held at its next wait (000-KRN-0186); one that never waits is copied as it is after FORCE_MS
         // (000-KRN-0086).
         let (mut frame, mut owner) = compositor_pull_frame(SOURCE_SLOT).unwrap_or((Frame::Unchanged, front));
+        let mut forced = false;
         if frame == Frame::Busy {
+            minute.busy += 1;
             let since = *busy.get_or_insert(mind::time::uptime_ms());
-            if mind::time::uptime_ms() - since >= FORCE_MS { (frame, owner) = compositor_pull(SOURCE_SLOT).unwrap_or((Frame::Unchanged, owner)); }
+            if mind::time::uptime_ms() - since >= FORCE_MS { (frame, owner) = compositor_pull(SOURCE_SLOT).unwrap_or((Frame::Unchanged, owner)); forced = true; }
         } else {
             busy = None;
         }
         if owner != front {
-            front = owner;
+            front = owner; minute.fronts += 1;
             if front == 0 { say(&mut front_lines, format_args!("[COMPOSITOR] NO SCREEN IN FRONT")); }
             else { say(&mut front_lines, format_args!("[COMPOSITOR] SCREEN OF PID {} IN FRONT", front)); }
         }
@@ -487,10 +494,19 @@ fn main(info: &'static BootInfo) {
             } else {
                 watch.frames += 1; watch.longest = watch.longest.max(took as usize); watch.held = watch.held.max(held_ms as usize); watch.written += written;
             }
+            minute.frames += 1; minute.copy_ms = minute.copy_ms.max(took as usize);
+            if forced { minute.forced += 1; } else if frame == Frame::Dirty { minute.held += 1; minute.hold_ms = minute.hold_ms.max(held_ms as usize); }
         }
         if held { let _ = compositor_release(SOURCE_SLOT); }
         // Each watched second the screen changed, after the release: its frames, the longest copy, what it shows.
         let now = mind::time::uptime_ms();
+        if now - minute.at >= 60_000 {
+            if minute.frames > 0 {
+                mind::println!("[COMPOSITOR] A MINUTE OF COPIES, PID {} IN FRONT: {} FRAMES, {} WHOLE (THE TASK HELD), {} FORCED WHILE IT RAN, {} BUSY ANSWERS, LONGEST COPY {} MS, LONGEST HOLD {} MS, {} CHANGES IN FRONT",
+                    front, minute.frames, minute.held, minute.forced, minute.busy, minute.copy_ms, minute.hold_ms, minute.fronts);
+            }
+            minute = Minute { at: now, ..Minute::default() };
+        }
         if watch.screens > 0 && now - watch.since < WATCH_MS + 1000 && now - watch.second >= 1000 {
             if watch.written > 0 {
                 let shown = lit(info, shadow);
