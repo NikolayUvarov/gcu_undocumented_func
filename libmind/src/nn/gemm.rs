@@ -4,6 +4,7 @@
 //! for several workers (`split`, `f32_part`, `i8_part`), each part's sums the whole product's to the bit (178-APP-0166).
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 /// A matrix in a slice, row major: `rows` rows of `cols` elements, `stride` apart.
 #[derive(Clone, Copy)]
@@ -40,6 +41,26 @@ pub fn split(m: usize, n: usize, parts: usize, align: usize) -> Vec<Part> {
     out
 }
 
+/// A product as `f32` or `i8` received it, offered to the program's workers (178-APP-0166).
+pub enum Product<'p> {
+    F32 { a: &'p [f32], sa: Shape, b: &'p [f32], sb: Shape, c: &'p mut [f32], sc: Shape },
+    I8 { a: &'p [u8], sa: Shape, za: u8, b: &'p [i8], sb: Shape, layout: Layout, zb: i8, c: &'p mut [i32] },
+}
+
+/// What runs a product on the program's workers: true once c holds the result, false to leave it to this CPU.
+pub type Workers = fn(&mut Product<'_>) -> bool;
+
+static WORKERS: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Sets, or with None clears, what `f32` and `i8` offer each product to first (`mind::nn_pool` sets it).
+pub fn set_workers(workers: Option<Workers>) { WORKERS.store(workers.map_or(core::ptr::null_mut(), |w| w as *mut ()), Ordering::Release) }
+
+fn workers() -> Option<Workers> {
+    let at = WORKERS.load(Ordering::Acquire);
+    // SAFETY: a non-null value was stored from a `Workers` by set_workers.
+    (!at.is_null()).then(|| unsafe { core::mem::transmute::<*mut (), Workers>(at) })
+}
+
 /// Whether the products use SIMD; `Some(false)` turns it off, `Some(true)` back on where the processor has it.
 pub fn simd(set: Option<bool>) -> bool {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -52,10 +73,24 @@ pub fn simd(set: Option<bool>) -> bool {
     { let _ = set; false }
 }
 
-/// c += a b: `a` is m x k, `b` k x n, `c` m x n.
+/// c += a b: `a` is m x k, `b` k x n, `c` m x n; offered to the program's workers first.
 pub fn f32(a: &[f32], sa: Shape, b: &[f32], sb: Shape, c: &mut [f32], sc: Shape) {
+    assert!(f32_fits(a, sa, b, sb, c, sc));
+    if let Some(workers) = workers() {
+        if workers(&mut Product::F32 { a, sa, b, sb, c: &mut *c, sc }) { return; }
+    }
+    f32_here(a, sa, b, sb, c, sc)
+}
+
+// Whether the shapes agree and fit the slices.
+fn f32_fits(a: &[f32], sa: Shape, b: &[f32], sb: Shape, c: &[f32], sc: Shape) -> bool {
+    sb.rows == sa.cols && sc.rows == sa.rows && sc.cols == sb.cols && sa.fits(a.len()) && sb.fits(b.len()) && sc.fits(c.len())
+}
+
+// c += a b on this CPU.
+fn f32_here(a: &[f32], sa: Shape, b: &[f32], sb: Shape, c: &mut [f32], sc: Shape) {
     let (m, k, n) = (sa.rows, sa.cols, sb.cols);
-    assert!(sb.rows == k && sc.rows == m && sc.cols == n && sa.fits(a.len()) && sb.fits(b.len()) && sc.fits(c.len()));
+    assert!(f32_fits(a, sa, b, sb, c, sc));
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if x86::avx2() {
         // SAFETY: the shapes fit the slices (asserted), and the processor has AVX2 and FMA.
@@ -78,12 +113,16 @@ pub fn f32_part(a: &[f32], sa: Shape, b: &[f32], sb: Shape, c: &mut [f32], sc: S
     assert!(r0 <= r1 && r1 <= sa.rows && c0 <= c1 && c1 <= sb.cols && sc.rows == sa.rows && sc.cols == sb.cols);
     if r0 == r1 || c0 == c1 || sa.cols == 0 { return; }
     let rows = r1 - r0;
-    f32(&a[r0 * sa.stride..], Shape { rows, ..sa }, &b[c0..], Shape { cols: c1 - c0, ..sb }, &mut c[r0 * sc.stride + c0..], Shape { rows, cols: c1 - c0, stride: sc.stride });
+    f32_here(&a[r0 * sa.stride..], Shape { rows, ..sa }, &b[c0..], Shape { cols: c1 - c0, ..sb }, &mut c[r0 * sc.stride + c0..], Shape { rows, cols: c1 - c0, stride: sc.stride });
 }
 
-/// c = (a - za)(b - zb): `a` is m x k, `b` k x n laid out as `layout` says, `c` m x n (dense).
+/// c = (a - za)(b - zb): `a` is m x k, `b` k x n laid out as `layout` says, `c` m x n (dense); offered to the program's
+/// workers first.
 pub fn i8(a: &[u8], sa: Shape, za: u8, b: &[i8], sb: Shape, layout: Layout, zb: i8, c: &mut [i32]) {
-    assert!(c.len() == sa.rows * sb.cols);
+    assert!(c.len() == sa.rows * sb.cols && i8_fits(a, sa, b, sb, layout));
+    if let Some(workers) = workers() {
+        if workers(&mut Product::I8 { a, sa, za, b, sb, layout, zb, c: &mut *c }) { return; }
+    }
     i8_into(a, sa, za, b, sb, layout, zb, c, sb.cols);
 }
 
@@ -103,12 +142,17 @@ pub fn i8_part(a: &[u8], sa: Shape, za: u8, b: &[i8], sb: Shape, layout: Layout,
     }
 }
 
+// Whether A and B agree and fit their slices, B in its layout.
+fn i8_fits(a: &[u8], sa: Shape, b: &[i8], sb: Shape, layout: Layout) -> bool {
+    let (k, n) = (sa.cols, sb.cols);
+    sb.rows == k && sa.fits(a.len()) && sb.fits(b.len()) && (layout == Layout::Rows || (k % 2 == 0 && n % 16 == 0 && b.len() >= k * n))
+}
+
 // c = (a - za)(b - zb) with c's rows `ldc` apart.
 fn i8_into(a: &[u8], sa: Shape, za: u8, b: &[i8], sb: Shape, layout: Layout, zb: i8, c: &mut [i32], ldc: usize) {
     let (m, k, n) = (sa.rows, sa.cols, sb.cols);
-    assert!(sb.rows == k && sa.fits(a.len()) && sb.fits(b.len()) && n <= ldc && (m == 0 || (m - 1) * ldc + n <= c.len()));
+    assert!(i8_fits(a, sa, b, sb, layout) && n <= ldc && (m == 0 || (m - 1) * ldc + n <= c.len()));
     let panels = layout == Layout::Panels;
-    assert!(!panels || (k % 2 == 0 && n % 16 == 0 && b.len() >= k * n));
     // A less its zero point, in i16 pairs along k (k made even with a zero).
     let k2 = k + (k & 1);
     let mut a16 = vec![0i16; m * k2];

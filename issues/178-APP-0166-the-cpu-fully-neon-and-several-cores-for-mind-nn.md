@@ -21,16 +21,16 @@
    - The split's arithmetic first, host-tested.
    - Then `nnd`'s job protocol, within the job's quota (MC-5.1).
    - What the kernel must give (`SPAWN_WORKERS`, shared memory between workers) goes to `KRN` as a request.
-3. **`bench nn`:** a model's time on 1 core and on N, and with and without SIMD, so the gain is measured on each machine (MC-12.1).
+3. **`dictate --bench`** (in place of `bench nn`, as `bench` is `KRN`'s): products and a model's time on 1 core and on N, and with and without SIMD, so the gain is measured on each machine (MC-12.1).
 
 ## Acceptance criteria
 
 - **Host tests:**
   - the NEON products against the plain loops on random shapes, int8 exactly and f32 within tolerance (run where an aarch64 host or QEMU's user mode is at hand);
   - the row split for 1 to 16 workers, every row once, the same output as one worker.
-- **QEMU,** x86 and aarch64: the `nncheck` suite as before, and `bench nn`'s lines.
-- **On the Ryzen and a board:** `bench nn` on 1 and N cores, with SIMD, the configuration named.
-- **Docs:** `docs/nn` or the runtime's README; `bench nn` in `docs/tools`.
+- **QEMU,** x86 and aarch64: the `nncheck` suite as before, and `dictate --bench`'s lines.
+- **On the Ryzen and a board:** `dictate --bench` on 1 and N cores, with SIMD, the configuration named.
+- **Docs:** `docs/voice` (section 7), `dictate --bench` in its help.
 
 ## Progress (2026-12-09): how NEON can reach a program
 
@@ -56,6 +56,25 @@
   - The program's workers would hold the model file in a shared memory object, read once (262-KRN-0162), and a shared scratch for A and C.
   - Its own CPU would take one part. Large products only: below a size, one IPC round trip per worker costs more than it saves (`kbench workers` gives the figure).
   - It needs the program's line in `data/memory.conf` (`SPAWN_WORKERS`, 262-KRN-0163); nothing new from `KRN`.
+
+## Progress (2026-12-09): the workers' layer (plan, step 2)
+
+- **`gemm`'s hook.** `gemm::f32` and `gemm::i8` check the shapes, then offer each product to what `gemm::set_workers` set; without it, or when it declines, the product runs on this CPU as before.
+- **`mind::nn_pool`** (`libmind/src/nn_pool.rs`):
+  - `start(workers, mib)` starts workers of the program, each holding only a memory object it shares with the program (`mib` MiB) and two endpoints: one to take parts, one to answer. `Error::Rights` when the owner did not name the program in `data/memory.conf`.
+  - A product of 4 M multiply-adds or more (`MIN_WORK`) that fits the object is copied in: A, B and C dense, B in panels as it is. It is split (`gemm::split`, runs of 16 columns). This CPU computes the first part; each other part goes to a worker, which computes it in place and answers. C is copied back.
+  - The workers round as the program does: the header carries its SIMD switch.
+  - A worker that ends (its exit notice comes to the answers' endpoint) or does not answer in 30 s ends the pool. Its part is computed here, the result is still whole, and later products run on one CPU.
+  - `offer(Some(false))` keeps products on this CPU, to time one CPU against all.
+- **`dictate`** starts the pool after the model is checked: `cpu_count - 1` workers, 16 MiB. Its first line says `WORKERS N`.
+- **`dictate --bench`** times, with and without SIMD (AVX2 where there is one), each the best of three:
+  - an f32 product of 256 cubed and an i8 one with B in panels, on one CPU and on all, comparing the values' checksums;
+  - the model on the WAV, comparing the texts.
+- **Host test** `products_through_the_workers_hook_equal_this_cpus`: with a hook that computes every product in five parts, MatMul, MatMulInteger and the toy transducer's whole chain give the same values and text.
+- **QEMU check** in `dictate_check` (the `tools` suite, x86 and aarch64, 4 CPUs):
+  - without a line, `WORKERS 0` and the bench says one CPU;
+  - with `dictate 320` in `data/memory.conf`, 3 workers; every bench line says the same values or text, and the toy's text is the host's.
+- **Not yet:** `speak` and the `tts` service (their own lines and a worker check in `main`); the model file shared with the workers instead of B copied each product (262-KRN-0162's object), which would let a decoder's one-row products gain too.
 
 ## Related
 
