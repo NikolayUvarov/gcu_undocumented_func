@@ -12,10 +12,11 @@
 // Heads and JSON bodies are read by the parser service (MC-11.11); the token is never printed. One line per event.
 extern crate alloc;
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
+use core::cell::Cell;
 mod workers;
 use effector::session::{self, Accepted, Artifact, Outcome, Session, Time};
-use effector::{bench, config, journal, telemetry, update, wire};
+use effector::{bench, config, incoming, journal, telemetry, trial_journal, update, wire};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_LIFECYCLE, SLOT_NETWORK, SLOT_PARSE, SLOT_TLS, SLOT_VFS};
 use mind::effector::{OWNER_DIR, SESSION_DIR, SLOT_GATEWAY};
 use mind::idl::codec::Text;
@@ -48,7 +49,6 @@ const RECONNECT_MAX_MS: usize = 30_000;
 const PIECE: usize = 32768; // the gateway's transfers move this much a call
 const RAW: usize = 3 * 4096; // an artifact is encoded this much at a time (a multiple of 3: base64 without padding)
 const INLINE_MAX: u64 = 8 << 20; // an artifact's bytes, so its ACK as base64 stays below the server's 12 MiB
-const JOURNAL_MAX: usize = 8 * session::RECORDS_MAX * journal::LINE_MAX; // compacted at each start, so far above its need
 
 fn now() -> usize { mind::time::uptime_ms() }
 // The server's time less the device's, in seconds, from the `Date` of the server's last answer; 0 until one came
@@ -106,36 +106,94 @@ fn cut_short() -> bool {
 }
 
 // A TLS session of the flow grant; a receive waits up to `idle_ms` for a byte, so every request is bounded.
-struct Link { session: u32, idle_ms: usize }
+struct Link { session: u32, limits: Rc<Cell<incoming::Limits>>, progress: Rc<Cell<usize>> }
 impl Transport for Link {
     fn send(&mut self, data: &[u8]) -> Result<(), http::Error> {
-        let (mut sent, deadline) = (0, now() + REQUEST_MS);
+        let (mut sent, deadline) = (0, (now() as u64).saturating_add(REQUEST_MS as u64).min(self.limits.get().deadline_ms));
         while sent < data.len() {
+            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
             let end = data.len().min(sent + 4096);
             let n = match tls::send(TLS, self.session, &data[sent..end]) {
                 Ok(Ok(n)) => n as usize, Ok(Err(tls::Error::Again)) => 0, _ => return Err(http::Error::Transport),
             };
-            if n == 0 { if now() >= deadline || cut_short() { return Err(http::Error::Transport); } mind::time::sleep(2); }
+            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
+            if n == 0 { mind::time::sleep(2); }
             sent += n;
         }
         Ok(())
     }
     fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, http::Error> {
-        let deadline = now() + self.idle_ms;
+        let deadline = self.limits.get().until(now() as u64);
         let length = buffer.len().min(4096);
         loop {
+            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
             match tls::receive(TLS, self.session, length as u32, &mut buffer[..length]) {
-                Ok(Ok(n)) if n > 0 => return Ok(n as usize),
+                Ok(Ok(n)) if n > 0 => {
+                    self.progress.set(now());
+                    if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
+                    return Ok(n as usize);
+                }
                 Ok(Ok(_)) | Ok(Err(tls::Error::Again)) => {}
                 Ok(Err(tls::Error::Closed)) => return Ok(0),
                 _ => return Err(http::Error::Transport),
             }
-            if now() >= deadline || cut_short() { return Err(http::Error::Transport); }
+            if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
             mind::time::sleep(2);
         }
     }
 }
 impl Drop for Link { fn drop(&mut self) { let _ = tls::close(TLS, self.session); } }
+
+struct DownloadClock;
+impl incoming::Clock for DownloadClock {
+    fn response(&self, head: &http::Head) { clock_from(head.date); }
+    fn now_ms(&self) -> u64 { now() as u64 }
+    fn interrupted(&self) -> bool { cut_short() }
+}
+struct Incoming<'a> { agent: &'a mut Agent, route: &'a str, query: &'a str, handle: u32 }
+impl incoming::Clock for Incoming<'_> {
+    fn now_ms(&self) -> u64 { now() as u64 }
+    fn interrupted(&self) -> bool { cut_short() }
+}
+struct IncomingTarget(u32);
+impl incoming::Target for IncomingTarget {
+    fn write(&mut self, offset: u64, bytes: &[u8]) -> Result<(), session::Failure> {
+        match gateway::write(GATEWAY, self.0, offset, bytes) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(failure(e)),
+            Err(_) => Err(session::Failure::Io),
+        }
+    }
+}
+impl incoming::Peer for Incoming<'_> {
+    fn pause(&mut self, milliseconds: u64) { mind::time::sleep(milliseconds as usize); }
+    fn retry(&mut self, attempt: u8, offset: u64, error: incoming::Error) {
+        mind::println!("EFFECTOR: DOWNLOAD {} RESUME {} AT {}: {:?} {:?}", self.route, attempt, offset, error.phase, error.cause);
+    }
+    fn attempt(&mut self, transfer: &mut incoming::Transfer) -> Result<(), incoming::Error> {
+        use incoming::{Error, Phase};
+        transfer.check(&DownloadClock, Phase::Connect)?;
+        // The transfer owns its finite retry schedule, apart from the idle agent's reconnect schedule.
+        self.agent.reconnect_at = 0;
+        self.agent.connect_until(transfer.deadline()).ok_or(Error::http(Phase::Connect, http::Error::Transport))?;
+        let mut connection = self.agent.connection.take().unwrap();
+        let limits = connection.transport().limits.clone();
+        let progress = connection.transport().progress.clone();
+        let text = alloc::format!("https://{}:{}{}{}{}", self.agent.config.host(), self.agent.config.port(), self.agent.config.base_path(), self.route, self.query);
+        let authorization = alloc::format!("Bearer {}", self.agent.token);
+        let headers = [("X-Effector-Agent-ID", self.agent.agent_id.as_str()), ("Authorization", authorization.as_str())];
+        let headers = if self.agent.token.is_empty() { &headers[..1] } else { &headers[..] };
+        let result = Url::parse(&text).map_err(|e| Error::http(Phase::Head, e)).and_then(|url| {
+            incoming::receive(&mut connection, &url, headers, &mut mind::parse::Service(PARSER), transfer,
+                &mut IncomingTarget(self.handle), &DownloadClock, &limits)
+        });
+        // Authenticated bytes, not empty polls, keep a long transfer from looking like server silence.
+        self.agent.answered_at = self.agent.answered_at.max(progress.get());
+        limits.set(incoming::Limits::REQUEST);
+        if result.is_ok() && connection.open() { self.agent.connection = Some(connection); }
+        result
+    }
+}
 
 /// A file the gateway opened, read in its pieces as an upload's body.
 struct Pieces { handle: u32, offset: u64, size: u64, piece: Vec<u8>, at: usize, end: usize, failed: Option<session::Failure> }
@@ -310,6 +368,7 @@ struct Agent {
     pool: Box<workers::Pool>, // the session's workers: the benchmark's on every CPU, and init's stop notice
     fallback: String, // the updater's line of a refused trial it fell back from, reported in each heartbeat (801-EFF-0029)
     journal_problem: String, // why the journal was not written, once it was not (801-EFF-0032)
+    journal_gate: trial_journal::Gate,
     vfs_pid: u64, // vfs_server's PID at this start, as init lists it (0: not said)
     degraded: bool, // the journal cannot be written and vfs_server is the same: commands answered unjournaled
     vfs_checked_at: usize, // when vfs_server's PID is asked again, while the journal cannot be written
@@ -319,12 +378,17 @@ struct Agent {
 
 impl Agent {
     #[inline(never)]
-    fn connect(&mut self) -> Option<&mut Connection<Link>> {
+    fn connect(&mut self) -> Option<&mut Connection<Link>> { self.connect_until(u64::MAX) }
+
+    fn connect_until(&mut self, deadline_ms: u64) -> Option<&mut Connection<Link>> {
+        if now() as u64 >= deadline_ms || cut_short() { return None; }
         if self.connection.is_some() { return self.connection.as_deref_mut(); }
         let last = LAST.load(core::sync::atomic::Ordering::Relaxed);
         if now() < self.reconnect_at && !last { return None; }
         // The last heartbeat's connection waits only what is left of its time.
-        let connect_ms = if last { LAST_UNTIL.load(core::sync::atomic::Ordering::Relaxed).saturating_sub(now()).max(100) as u32 } else { CONNECT_MS };
+        let connect_ms = if last { LAST_UNTIL.load(core::sync::atomic::Ordering::Relaxed).saturating_sub(now()).max(1) as u32 } else { CONNECT_MS };
+        let connect_ms = (connect_ms as u64).min(deadline_ms.saturating_sub(now() as u64)) as u32;
+        if connect_ms == 0 { return None; }
         let mut pins = mind::idl::codec::List::<tls::Pin, 2>::default();
         for p in self.config.pins() {
             let mut digest = mind::idl::codec::List::default();
@@ -339,6 +403,8 @@ impl Agent {
             self.tell_init(init::AgentStep::NoNetwork, &detail);
         }
         let attempt = attached.ok().and_then(|r| r.ok()).ok_or("attach").and_then(|session| {
+            let connect_ms = (connect_ms as u64).min(deadline_ms.saturating_sub(now() as u64)) as u32;
+            if connect_ms == 0 || cut_short() { let _ = tls::close(TLS, session); return Err("deadline"); }
             match tls::connect_pins(TLS, session, self.config.tls_name(), address, self.config.port(), pins.as_slice(), connect_ms) {
                 Ok(Ok(_)) => Ok(session),
                 other => {
@@ -354,9 +420,10 @@ impl Agent {
         });
         match attempt {
             Ok(session) => {
+                if now() as u64 >= deadline_ms || cut_short() { let _ = tls::close(TLS, session); return None; }
                 mind::println!("EFFECTOR: CONNECTED TO {} (PINNED)", self.config.host());
                 self.reconnect_ms = 1000;
-                self.connection = Some(Box::new(Connection::new(Link { session, idle_ms: REQUEST_MS })));
+                self.connection = Some(Box::new(Connection::new(Link { session, limits: Rc::new(Cell::new(incoming::Limits::REQUEST)), progress: Rc::new(Cell::new(0)) })));
                 self.connection.as_deref_mut()
             }
             Err(_) => {
@@ -610,6 +677,7 @@ impl Agent {
     /// one replaces it, so a redelivery of the last gets the same answer again (750-EFF-0033).
     #[inline(never)]
     fn finished(&self, record: &session::Record) {
+        if !self.journal_gate.writable() { return; }
         let mut line = [0u8; journal::LINE_MAX];
         let n = journal::done_line(record, &mut line);
         let path = self.path("journal");
@@ -620,15 +688,8 @@ impl Agent {
 
     /// The journal written again whole (a record was dropped to make room): to `journal.new`, then put in its place.
     #[inline(never)]
-    fn rewrite_journal(&self, session: &Session) -> bool {
-        let (path, new) = (self.path("journal"), self.path("journal.new"));
-        let Ok(mut file) = File::open_mode(&new, MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE) else { return false };
-        let mut at = 0;
-        let written = journal::write_all(session.journal(), &mut |b| { let ok = file.write_at(at, b).map(|w| w == b.len()).unwrap_or(false); at += b.len(); ok });
-        if !written || file.flush().is_err() { return false; }
-        drop(file);
-        let _ = fs::remove(&path);
-        fs::rename(&new, &path).is_ok()
+    fn rewrite_journal(&mut self, session: &Session) -> bool {
+        self.journal_gate.rewrite(&mut JournalFiles { dir: &self.dir }, session).is_ok()
     }
 
     /// One more command answered: the session's count and the total kept across restarts (`executed`).
@@ -641,6 +702,7 @@ impl Agent {
 
     #[inline(never)]
     fn append_journal(&mut self, record: &session::Record) -> bool {
+        if !self.journal_gate.writable() { return false; }
         let path = self.path("journal");
         let mut file = match File::open_mode(&path, MODE_WRITE | MODE_CREATE) { Ok(f) => f, Err(e) => { self.journal_problem = alloc::format!("OPEN: {:?}", e); return false } };
         if file.size() == 0 { if let Err(e) = file.write_at(0, journal::HEADER.as_bytes()) { self.journal_problem = alloc::format!("HEADER: {:?}", e); return false; } }
@@ -656,6 +718,7 @@ impl Agent {
     /// One poll: each command is journaled with its answer before the answer is sent (MC-6.6).
     #[inline(never)]
     fn poll(&mut self, session: &mut Session) -> (Outcome, bool) {
+        if self.journal_gate.held() { return (Outcome::Retry, false); }
         let mut took_command = false;
         // While an answer waits for its ACK the agent takes no new command: the server delivers each command once, so
         // `at_capacity=1` asks it to hold them (contract 1.0) rather than hand over one that would be refused.
@@ -749,6 +812,7 @@ impl Agent {
 
     /// A command's answer made durable before its ACK (MC-6.6), and said in one line.
     fn keep_answer(&mut self, session: &mut Session, received: Result<Accepted, session::Error>, id: &str, action: &str) {
+        if self.journal_gate.held() { return; }
         match received {
             Ok(Accepted::Store(store)) => {
                 let durable = if store.rewrite { self.rewrite_journal(session) } else { self.append_journal(&store.record) };
@@ -950,7 +1014,7 @@ impl Agent {
             Ok(Err(e)) => return Final::Failed(failure(e)),
             Err(_) => return Final::Failed(Failure::Unsupported),
         };
-        let result = self.download(id, size, handle);
+        let result = self.download(id, size, handle, o.deadline_ms);
         match result.and_then(|()| match gateway::deliver_commit(GATEWAY, handle) { Ok(Ok(d)) => Ok(d), Ok(Err(e)) => Err(failure(e)), Err(_) => Err(Failure::Io) }) {
             Ok(d) => {
                 // The answer names the file as the gateway read it back (750-EFF-0021); delivered either way.
@@ -966,47 +1030,20 @@ impl Agent {
     /// The command's file from `/api/commands/file`, written into the gateway's incoming transfer `handle` in its pieces,
     /// in order; more than `size` bytes is `digest`.
     #[inline(never)]
-    fn download(&mut self, id: &str, size: u64, handle: u32) -> Result<(), session::Failure> {
+    fn download(&mut self, id: &str, size: u64, handle: u32, deadline: u64) -> Result<(), session::Failure> {
         let query = alloc::format!("?agent_id={}&command_id={}", self.agent_id, id);
-        self.fetch_into("/api/commands/file", &query, size, handle)
+        self.fetch_into("/api/commands/file", &query, size, handle, deadline)
     }
 
-    /// `route`'s body into the gateway's incoming transfer `handle` in its pieces, in order; more than `size` is `digest`.
+    /// Resumes only from gateway-confirmed bytes, with the original execution deadline and a whole-file digest at commit.
     #[inline(never)]
-    fn fetch_into(&mut self, route: &str, query: &str, size: u64, handle: u32) -> Result<(), session::Failure> {
-        use session::Failure;
-        let (mut piece, mut offset, mut failed) = (Vec::with_capacity(PIECE), 0u64, None);
-        let status = {
-            let mut sink = |data: &[u8]| -> bool {
-                for b in data.chunks(PIECE) {
-                    if offset + (piece.len() + b.len()) as u64 > size { failed = Some(Failure::Digest); return false; }
-                    let room = PIECE - piece.len();
-                    piece.extend_from_slice(&b[..b.len().min(room)]);
-                    if piece.len() == PIECE {
-                        match gateway::write(GATEWAY, handle, offset, &piece) {
-                            Ok(Ok(())) => {}
-                            Ok(Err(e)) => { mind::println!("EFFECTOR: THE GATEWAY REFUSED {} BYTES AT {}: {:?}", piece.len(), offset, e); failed = Some(failure(e)); return false; }
-                            Err(e) => { mind::println!("EFFECTOR: THE GATEWAY DID NOT ANSWER A WRITE AT {}: {:?}", offset, e); failed = Some(Failure::Io); return false; }
-                        }
-                        offset += PIECE as u64;
-                        piece.clear();
-                        piece.extend_from_slice(&b[b.len().min(room)..]);
-                    }
-                }
-                true
-            };
-            self.send(Method::Get, route, query, "application/json", None, Some(&mut sink))
-        };
-        match (status, failed) {
-            (_, Some(f)) => Err(f),
-            (Some(200), None) if !piece.is_empty() => match gateway::write(GATEWAY, handle, offset, &piece) {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(e)) => { mind::println!("EFFECTOR: THE GATEWAY REFUSED {} BYTES AT {}: {:?}", piece.len(), offset, e); Err(failure(e)) }
-                Err(e) => { mind::println!("EFFECTOR: THE GATEWAY DID NOT ANSWER A WRITE AT {}: {:?}", offset, e); Err(Failure::Io) }
-            },
-            (Some(200), None) => Ok(()),
-            _ => Err(Failure::Upload),
-        }
+    fn fetch_into(&mut self, route: &str, query: &str, size: u64, handle: u32, deadline: u64) -> Result<(), session::Failure> {
+        let result = incoming::run(&mut Incoming { agent: self, route, query, handle }, size, deadline);
+        if workers::stop_marked().is_some() { self.stop_now(None); }
+        result.map_err(|f| {
+            mind::println!("EFFECTOR: DOWNLOAD {} FAILED {:?} AT {}/{} AFTER {} CONNECTIONS: {:?}", route, f.error.phase, f.offset, size, f.attempts, f.error.cause);
+            f.error.failure()
+        })
     }
 
     /// `deploy` in its MIND form (750-EFF-0008, contract 1.5 `mind-package-1`): the archive from
@@ -1028,7 +1065,7 @@ impl Agent {
                 Ok(Ok(h)) => h, Ok(Err(e)) => return Err(package_failure(e)), Err(_) => return Err(Failure::Unsupported),
             };
             let route = alloc::format!("/api/deployment/download/{}", package_id);
-            if let Err(f) = self.fetch_into(&route, "", p.size, handle) { let _ = gateway::close(GATEWAY, handle); return Err(f); }
+            if let Err(f) = self.fetch_into(&route, "", p.size, handle, o.deadline_ms) { let _ = gateway::close(GATEWAY, handle); return Err(f); }
             match gateway::package_commit(GATEWAY, handle) {
                 Ok(Ok(r)) => Ok(r),
                 Ok(Err(e)) => Err(package_failure(e)),
@@ -1077,7 +1114,7 @@ impl Agent {
             Err(_) => return Final::Failed(Failure::Unsupported),
         };
         mind::println!("EFFECTOR: {}: A RELEASE OF {} BYTES TO THE UPDATER", id, size);
-        if let Err(f) = self.download(id, size, handle) { let _ = gateway::close(GATEWAY, handle); return Final::Failed(f); }
+        if let Err(f) = self.download(id, size, handle, o.deadline_ms) { let _ = gateway::close(GATEWAY, handle); return Final::Failed(f); }
         let staged = match gateway::update_commit(GATEWAY, handle) {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => return self.update_answer(id, 1, &alloc::format!("not staged: {}", reason(e)), reason(e)),
@@ -1130,15 +1167,16 @@ impl Agent {
     /// accepted, an update waiting for its confirmation counts from now (801-EFF-0031).
     fn tell_init(&mut self, step: init::AgentStep, detail: &str) {
         if self.step == Some(step) { return; }
-        self.step = Some(step);
         if mind::dev::cap_info(SLOT_LIFECYCLE).0 != CAP_KIND_ENDPOINT { return; }
         let mut end = detail.len().min(64);
         while !detail.is_char_boundary(end) { end -= 1; }
-        match init::agent_step(Endpoint(SLOT_LIFECYCLE), step, &detail[..end]) {
-            Ok(Ok(())) => {}
-            other => mind::println!("EFFECTOR: init WAS NOT TOLD {:?}: {:?}", step, other.map_err(|_| ())),
-        }
-        if step == init::AgentStep::Accepted { if let Some(u) = self.update.as_mut() { u.since = now(); } }
+        let accepted = trial_journal::notice(&mut self.step, step, || {
+            match mind::idl::wire::with_timeout(200, || init::agent_step(Endpoint(SLOT_LIFECYCLE), step, &detail[..end])) {
+                Ok(Ok(())) => true,
+                other => { mind::println!("EFFECTOR: init WAS NOT TOLD {:?}: {:?}", step, other.map_err(|_| ())); false }
+            }
+        });
+        if accepted && step == init::AgentStep::Accepted { if let Some(u) = self.update.as_mut() { u.since = now(); } }
     }
 
     /// One heartbeat saying `shutting_down`, before a restart the agent knows of; then no heartbeat or poll until the
@@ -1167,6 +1205,7 @@ impl Agent {
     /// older answer waits; journaled before its ACK, then its file removed.
     #[inline(never)]
     fn update_step(&mut self, session: &mut Session) {
+        if self.journal_gate.held() { return; }
         let Some(u) = self.update.as_mut() else { return };
         if now() < u.look_at || session.busy() { return; }
         u.look_at = now() + UPDATE_LOOK_MS;
@@ -1197,6 +1236,18 @@ impl Agent {
         let durable = matches!(received, Ok(Accepted::Store(_)) | Ok(Accepted::Replay));
         self.keep_answer(session, received, &p.id, &p.action);
         if durable { let _ = fs::remove(&self.path("update")); }
+    }
+
+    fn trial_journal_step(&mut self, session: &mut Session) {
+        if session.stopping() || cut_short() { return; }
+        if !self.journal_gate.check_due(now() as u64) { return; }
+        let trial = mind::idl::wire::with_timeout(200, || init::boot(Endpoint(SLOT_LIFECYCLE))).ok().and_then(Result::ok)
+            .map(|b| update::trial(b.trial, b.deciding, b.confirmed));
+        match self.journal_gate.observe(trial, &mut JournalFiles { dir: &self.dir }, session) {
+            Ok(true) => { mind::println!("EFFECTOR: TRIAL CONFIRMED: JOURNAL COMPACTED, SAVED ANSWERS RESUME"); session.wake(now() as u64); }
+            Ok(false) => {}
+            Err(e) => mind::println!("EFFECTOR: TRIAL CONFIRMED BUT JOURNAL MAINTENANCE FAILED: {:?}; COMMANDS AND ACKS STILL HELD", e),
+        }
     }
 
     /// One telemetry sample (750-EFF-0014): the gateway's counters and the network cards, rates against the last one.
@@ -1305,6 +1356,40 @@ fn read_file(path: &str, max: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+struct JournalFiles<'a> { dir: &'a str }
+impl JournalFiles<'_> {
+    fn path(&self, name: trial_journal::Name) -> String { alloc::format!("{}/{}", self.dir, name.as_str()) }
+}
+impl trial_journal::Files for JournalFiles<'_> {
+    fn read(&mut self, name: trial_journal::Name, max: usize) -> Result<Option<Vec<u8>>, trial_journal::Error> {
+        use trial_journal::Error;
+        let file = match File::open(&self.path(name)) { Ok(f) => f, Err(fs::Error::NotFound) => return Ok(None), Err(_) => return Err(Error::Io) };
+        if file.size() > max { return Err(Error::Bounds); }
+        let mut bytes = alloc::vec![0; file.size()];
+        let mut at = 0;
+        while at < bytes.len() {
+            let n = file.read_at(at, &mut bytes[at..]).map_err(|_| Error::Io)?;
+            if n == 0 || n > bytes.len() - at { return Err(Error::Io); }
+            at += n;
+        }
+        Ok(Some(bytes))
+    }
+    fn write_new(&mut self, bytes: &[u8]) -> Result<(), trial_journal::Error> {
+        use trial_journal::{Error, Name};
+        let mut file = File::open_mode(&self.path(Name::New), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).map_err(|_| Error::Io)?;
+        if file.write_at(0, bytes).map_err(|_| Error::Io)? != bytes.len() { return Err(Error::Io); }
+        file.flush().map_err(|_| Error::Io)
+    }
+    fn remove_journal(&mut self) -> Result<(), trial_journal::Error> {
+        match fs::remove(&self.path(trial_journal::Name::Journal)) {
+            Ok(()) | Err(fs::Error::NotFound) => Ok(()), _ => Err(trial_journal::Error::Io),
+        }
+    }
+    fn promote(&mut self) -> Result<(), trial_journal::Error> {
+        fs::rename(&self.path(trial_journal::Name::New), &self.path(trial_journal::Name::Journal)).map_err(|_| trial_journal::Error::Io)
+    }
+}
+
 /// The machine record beside the kept identity (750-EFF-0017): an identity recorded on another machine was copied here
 /// with the disk's settings, so its agent ID, journal and count are set aside and the record is this machine's. The
 /// configuration's hostname, written for that machine, gives way to one of this machine's own until the owner names it.
@@ -1326,11 +1411,15 @@ fn machine(agent: &mut Agent) -> Option<String> {
     let (foreign_id, foreign_host) = match config::machine(recorded.as_deref(), &print) {
         config::Machine::This { foreign } => (None, String::from(foreign)),
         config::Machine::Unrecorded => {
-            if write("").is_err() { fail(format_args!("CANNOT WRITE {}", path)); }
-            mind::println!("EFFECTOR: MACHINE {} RECORDED FOR THE KEPT IDENTITY", print);
+            if agent.journal_gate.held() { mind::println!("EFFECTOR: TRIAL: MACHINE RECORD LEFT FOR A CONFIRMED START"); }
+            else {
+                if write("").is_err() { fail(format_args!("CANNOT WRITE {}", path)); }
+                mind::println!("EFFECTOR: MACHINE {} RECORDED FOR THE KEPT IDENTITY", print);
+            }
             (None, String::new())
         }
         config::Machine::Other { print: there } => {
+            if agent.journal_gate.held() { fail(format_args!("TRIAL IDENTITY REFUSED: KEPT MACHINE {} DIFFERS FROM {}; FALLBACK JOURNAL NOT CHANGED", there, print)); }
             let old = read_file(&agent.path("agent_id"), 80).and_then(|b| config::agent_id(&b).map(String::from));
             let (journal, aside) = (agent.path("journal"), agent.path("journal.foreign"));
             let _ = fs::remove(&aside);
@@ -1353,23 +1442,21 @@ fn machine(agent: &mut Agent) -> Option<String> {
 }
 
 #[inline(never)]
-fn recover(agent: &Agent) -> (Vec<session::Record>, Vec<bool>) {
-    // A rewrite cut between removing the journal and renaming its new form: the new form is whole (it was flushed).
-    let (path, new) = (agent.path("journal"), agent.path("journal.new"));
-    if File::open(&path).is_err() && File::open(&new).is_ok() { let _ = fs::rename(&new, &path); }
-    let _ = fs::remove(&new);
-    if File::open(&path).is_err() { return (Vec::new(), Vec::new()); }
-    // Never read as empty: a journal too large to read refuses the start, so no saved answer is forgotten.
-    let Some(bytes) = read_file(&path, JOURNAL_MAX) else { fail(format_args!("JOURNAL REFUSED: OVER {} BYTES OR UNREADABLE", JOURNAL_MAX)) };
-    let result = journal::read(&bytes, &agent.agent_id);
-    match &result {
-        Ok((records, n, done)) => (records[..*n].iter().flatten().copied().collect(), done[..*n].to_vec()),
+fn recover(agent: &mut Agent) -> Box<Session> {
+    match agent.journal_gate.restore(&mut JournalFiles { dir: &agent.dir }, &agent.agent_id, now() as u64) {
+        Ok(session) => {
+            if let Some(e) = agent.journal_gate.failure() {
+                agent.journal_problem = alloc::format!("STARTUP MAINTENANCE: {:?}", e);
+                mind::println!("EFFECTOR: JOURNAL NOT COMPACTED: {:?}; SAVED ANSWERS KEPT, NEW COMMANDS UNJOURNALED", e);
+            }
+            session
+        }
         Err(e) => fail(format_args!("JOURNAL REFUSED: {:?}", e)),
     }
 }
 
 #[inline(never)]
-fn start() -> (Box<Agent>, Box<Session>, Option<usize>) {
+fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     let mut words = mind::process::args_str().split_whitespace();
     // Started by init in a mode with `--service` (750-KRN-0119): the owner's directory and its own private one.
     let service_conf = alloc::format!("{}/effector.conf", OWNER_DIR);
@@ -1411,7 +1498,7 @@ fn start() -> (Box<Agent>, Box<Session>, Option<usize>) {
     let mut agent = Box::new(Agent { config, token: String::new(), agent_id: String::new(), own_hostname: hostname.clone(), hostname, dir, connection: None, reconnect_at: 0, reconnect_ms: 1000, body: Vec::new(), activation_noted: false, activated: false,
         telemetry_at: 0, last: None, telemetry_said: None, executed: 0, executed_total: 0, cpu_model: cpu_model(),
         load: None, load_at: 0, busy_since: None, held: None, running: None, update: None, restart_at: None, quiet_until: 0,
-        answered_at: now(), problem: String::from("NOT CONNECTED YET"), step: None, pool: Box::new(workers::Pool::new()), fallback: String::new(), journal_problem: String::new(), vfs_pid: vfs_pid(), degraded: false, vfs_checked_at: 0 });
+        answered_at: now(), problem: String::from("NOT CONNECTED YET"), step: None, pool: Box::new(workers::Pool::new()), fallback: String::new(), journal_problem: String::new(), journal_gate: trial_journal::Gate::new(trial), vfs_pid: vfs_pid(), degraded: false, vfs_checked_at: 0 });
     let kept = if service && !agent.config.no_token() { read_file(&agent.path("token"), config::TOKEN_MAX + 2) } else { None };
     match kept.as_deref().and_then(config::token).or_else(|| owner_token.as_deref().and_then(config::token)) {
         _ if agent.config.no_token() => mind::println!("EFFECTOR: NO AGENT TOKEN (token none): THE SERVER ASKS NONE"),
@@ -1419,6 +1506,7 @@ fn start() -> (Box<Agent>, Box<Session>, Option<usize>) {
         None => fail(format_args!("NO VALID TOKEN FILE BESIDE THE CONFIGURATION")),
     }
     if service && !agent.config.no_token() && kept.as_deref().and_then(config::token).is_none() {
+        if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT PRIVATE TOKEN; FALLBACK FILES NOT CHANGED")); }
         let written = File::open_mode(&agent.path("token"), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).and_then(|mut f| { f.write_at(0, agent.token.as_bytes())?; f.write_at(agent.token.len(), b"\n")?; f.flush() });
         if written.is_err() { fail(format_args!("CANNOT KEEP THE TOKEN IN {}", SESSION_DIR)); }
         mind::println!("EFFECTOR: THE TOKEN IS KEPT IN {}; THE OWNER MAY REMOVE {}/token", SESSION_DIR, OWNER_DIR);
@@ -1430,6 +1518,7 @@ fn start() -> (Box<Agent>, Box<Session>, Option<usize>) {
     match read_file(&id_path, 80) {
         Some(bytes) => match config::agent_id(&bytes) { Some(id) => agent.agent_id = String::from(id), None => fail(format_args!("agent_id IS MALFORMED")) },
         None if service && owner_id.is_some() => {
+            if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
             let Some(id) = owner_id.as_deref().and_then(config::agent_id) else { fail(format_args!("{}/agent_id IS MALFORMED", OWNER_DIR)) };
             let written = File::open_mode(&id_path, MODE_WRITE | MODE_CREATE).and_then(|mut f| { f.write_at(0, id.as_bytes())?; f.write_at(id.len(), b"\n")?; f.flush() });
             if written.is_err() { fail(format_args!("CANNOT WRITE {}", id_path)); }
@@ -1437,6 +1526,7 @@ fn start() -> (Box<Agent>, Box<Session>, Option<usize>) {
             mind::println!("EFFECTOR: AGENT ID {} FROM {}/agent_id, KEPT IN {}", id, OWNER_DIR, SESSION_DIR);
         }
         None => {
+            if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
             let Some(random) = mind::random::u64() else { fail(format_args!("NO RANDOM SOURCE FOR THE AGENT ID")) };
             let mut out = [0u8; 21];
             let id = config::new_agent_id(random, &mut out);
@@ -1446,11 +1536,10 @@ fn start() -> (Box<Agent>, Box<Session>, Option<usize>) {
             mind::println!("EFFECTOR: NEW AGENT ID {}", id);
         }
     }
-    let (records, done) = recover(&agent);
-    let count = records.len();
-    let session = match Session::restore(&agent.agent_id, &records, &done, now() as u64) { Ok(s) => Box::new(s), Err(e) => fail(format_args!("SESSION: {:?}", e)) };
+    let session = recover(&mut agent);
+    let count = session.record_count();
     agent.executed_total = read_file(&agent.path("executed"), 24).and_then(|b| core::str::from_utf8(&b).ok().and_then(|t| t.trim().parse().ok())).unwrap_or(0);
-    let waiting = done.iter().filter(|d| !**d).count();
+    let waiting = session.journal().filter(|(_, done)| !*done).count();
     // An update applied before a restart (751-EFF-0023): answered once the updater's view settles (`update_step`).
     if let Some(bytes) = read_file(&agent.path("update"), update::FILE_MAX) {
         match update::read(&bytes).filter(|p| p.agent_id == agent.agent_id) {
@@ -1460,22 +1549,22 @@ fn start() -> (Box<Agent>, Box<Session>, Option<usize>) {
                 mind::println!("EFFECTOR: UPDATE {} TO VERSION {}: {}", pending.id, pending.staged, if restarted { "THE MACHINE RESTARTED; ITS ANSWER FOLLOWS THE UPDATER'S STATE" } else { "NO RESTART SINCE IT WAS APPLIED" });
                 agent.update = Some(Box::new(UpdateWait { pending, restarted, since: now(), look_at: 0, trial: None, confirmed_at: None }));
             }
+            None if trial => mind::println!("EFFECTOR: {}/update IS MALFORMED OR ANOTHER AGENT'S: LEFT AS IS ON TRIAL", agent.dir),
             None => { mind::println!("EFFECTOR: {}/update IS MALFORMED OR ANOTHER AGENT'S: REMOVED", agent.dir); let _ = fs::remove(&agent.path("update")); }
         }
     }
-    // Compacted at each start: each record once, with one done line (a redelivered answer adds another).
-    if count > 0 && !agent.rewrite_journal(&session) { mind::println!("EFFECTOR: JOURNAL: NOT COMPACTED, KEPT AS IT WAS"); }
+    if trial { mind::println!("EFFECTOR: TRIAL: JOURNAL READ ONLY; COMPACTION, COMMANDS AND ACKS WAIT FOR init CONFIRMATION"); }
     mind::println!("EFFECTOR: AGENT {} TO {}{} ({} SAVED RESULTS, {} TO ACKNOWLEDGE)", agent.agent_id, agent.config.host(), agent.config.base_path(), count, waiting);
 
     (agent, session, run_for)
 }
 
 mind::entry!(main);
-fn main(_info: &'static BootInfo) {
+fn main(info: &'static BootInfo) {
     // A worker of the session's (750-KRN-0159): the benchmark's batch on another CPU, or init's stop notice.
     if let Some((index, argument)) = mind::process::worker() { return workers::run(index, argument); }
     mind::about!("effector — the Effector agent's session (750-EFF-0006): heartbeat, poll, the gateway's actions and telemetry with a pinned Effector server.\nUsage: effector data/effector/effector.conf [--for SECONDS]");
-    let (mut agent, mut session, run_for) = start();
+    let (mut agent, mut session, run_for) = start(info.boot_slot.trial != 0);
     agent.tell_init(init::AgentStep::Started, "");
     agent.look_at_updates();
     // init's stop notice, awaited on a worker of its own: the session's loop never blocks (750-EFF-0006).
@@ -1533,6 +1622,7 @@ fn main(_info: &'static BootInfo) {
             Ok(None) => {}
             Err(e) => fail(format_args!("HEARTBEAT SCHEDULE: {:?}", e)),
         }
+        agent.trial_journal_step(&mut session);
         match session.next_ack(time()) {
             Ok(Some(ack)) => {
                 let outcome = agent.ack(&ack, session.answered(ack.record.id));
@@ -1555,7 +1645,7 @@ fn main(_info: &'static BootInfo) {
             if agent.telemetry_at == 0 { agent.telemetry_at = now() + 5000; }
             if now() >= agent.telemetry_at { agent.telemetry(); agent.telemetry_at = now() + telemetry::PERIOD_MS as usize; }
         }
-        agent.bench_step(&mut session);
+        if !session.journal_held() { agent.bench_step(&mut session); }
         agent.update_step(&mut session);
         match if quiet { Ok(None) } else { session.poll(now() as u64) } {
             Ok(Some(attempt)) => {
