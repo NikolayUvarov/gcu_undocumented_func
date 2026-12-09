@@ -12325,6 +12325,11 @@ def tts_holdings_check(vm, models):
         assert found, vm.command(f"stat {pid}", raw=True)
         return int(found[1]) >> 20
 
+    def task_quota(pid):
+        found = re.search(r"QUOTA TASKS=\d+/(\d+) ", vm.command(f"stat {pid}", raw=True))
+        assert found, vm.command(f"stat {pid}", raw=True)
+        return int(found[1])
+
     def restart(old):
         require(vm.command(f"kill {old}", raw=True), "KILLED PID=")
         for _ in range(60):
@@ -12347,14 +12352,16 @@ def tts_holdings_check(vm, models):
     vm.command("mkdir data")
     require(vm.command("write data/memory.conf tts 48"), "WROTE 7 BYTES")
     pid = restart(pid)
-    require(vm.service_logs("init", "[INIT] tts: 48 MIB"), "[INIT] tts: 48 MIB BY data/memory.conf")
+    require(vm.service_logs("init", "[INIT] tts: 48 MIB"), "[INIT] tts: 48 MIB AND WORKERS BY data/memory.conf")
     assert quota(pid) == 48, quota(pid)
+    assert task_quota(pid) == 32, task_quota(pid)  # 178-KRN-0337: workers for the neural voice's products, as nnd's
     require(vm.command("rm data/memory.conf"), "OK")
     pid = restart(pid)
-    require(vm.service_logs("init", "[INIT] tts: NO LINE"), "[INIT] tts: NO LINE IN data/memory.conf: THE DEFAULT QUOTA")
+    require(vm.service_logs("init", "[INIT] tts: NO LINE"), "[INIT] tts: NO LINE IN data/memory.conf: THE DEFAULT QUOTA, NO WORKERS")
     assert quota(pid) == default, (quota(pid), default)
+    assert task_quota(pid) == 0, task_quota(pid)
     print(f"PASS: tts's holdings (252-KRN-0230): {'a read-only scope of models: in slot 7' if models else 'no scope without the model disk'}; "
-          f"48 MiB by its line of data/memory.conf, read at a restart, and {default} MiB without one", flush=True)
+          f"48 MiB and workers (a task quota of 32, 178-KRN-0337) by its line of data/memory.conf, read at a restart, and {default} MiB without one", flush=True)
 
 
 def tts_suite(vm, wav, asr_model=None):

@@ -128,8 +128,8 @@ const EFFECTOR_CONF: &str = "data/effector/effector.conf"; // the owner's server
 const KEYED: [&str; 5] = ["blockstore", "storefs", "wlan", "tls", "ssh"];
 const NND_MODELS: usize = 2; // nnd: a read-only scope of the model disk, models: (262-KRN-0178)
 const NN_MODELS_DIR: &str = "data/models"; // the owner's models on the boot volume, nnd's SLOT_VFS scope (262-KRN-0178)
-// nnd's task quota with its line: a ceiling on its live workers, which the kernel bounds by the online CPUs too; init
-// starts before the other CPUs and cannot count them (262-KRN-0178).
+// nnd's and tts's task quota with a line: a ceiling on their live workers, which the kernel bounds by the online CPUs too;
+// init starts before the other CPUs and cannot count them (262-KRN-0178, 178-KRN-0337).
 const NND_TASKS: u16 = 32;
 // The units that start only with a flow the policy names (801-KRN-0250), how often init looks whether a line names one
 // it did not start, and how many pages of 16 lines it reads at most.
@@ -918,17 +918,19 @@ impl Init {
     }
 
     // tts's quota by its line of data/memory.conf, read at each start, for the neural voice (252-KRN-0230): its MiB, 0 for
-    // HEAP_MAX_BYTES; without a line the default quota, and the formant voice alone.
+    // HEAP_MAX_BYTES, and workers for its products as nnd's (178-KRN-0337); without a line the default quota and none.
     fn tts_memory(&mut self, mut plan: Plan) -> Plan {
         match self.memory_line("tts") {
             Some(mib) => {
                 let mib = if mib == 0 { (HEAP_MAX_BYTES >> 20) as u16 } else { mib };
-                plan.quota = Quota { memory_mib: mib, ..Quota::default() };
-                mind::println!("[INIT] tts: {} MIB BY {}", mib, mind::memconf::FILE);
+                plan.flags |= SPAWN_WORKERS;
+                plan.quota = Quota { tasks: NND_TASKS, memory_mib: mib, ..Quota::default() };
+                mind::println!("[INIT] tts: {} MIB AND WORKERS BY {}", mib, mind::memconf::FILE);
             }
             None => {
+                plan.flags &= !SPAWN_WORKERS;
                 plan.quota = Quota::default();
-                mind::println!("[INIT] tts: NO LINE IN {}: THE DEFAULT QUOTA", mind::memconf::FILE);
+                mind::println!("[INIT] tts: NO LINE IN {}: THE DEFAULT QUOTA, NO WORKERS", mind::memconf::FILE);
             }
         }
         plan
