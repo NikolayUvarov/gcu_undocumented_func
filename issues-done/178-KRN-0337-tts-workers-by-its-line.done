@@ -1,6 +1,6 @@
-# 178-KRN-0337 — `init` gives `tts` workers by its line of `data/memory.conf`, as `nnd`'s
+# 178-KRN-0337 — `init` gives `tts` workers by its line of `data/memory.conf`, as `nnd`'s — done
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** [178](178-models-on-every-accelerator.md), for APP's [178-APP-0166](178-APP-0166-the-cpu-fully-neon-and-several-cores-for-mind-nn.md) · **Constitution:** MC-2.5, MC-3.11
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-09) · **Blocked by:** — · **Main task:** [178](../issues/178-models-on-every-accelerator.md), for APP's [178-APP-0166](../issues/178-APP-0166-the-cpu-fully-neon-and-several-cores-for-mind-nn.md) · **Constitution:** MC-2.5, MC-3.11
 
 ## Problem
 
@@ -23,7 +23,7 @@ APP's request of 2026-12-09 (`requests-KRN.md`, "`tts`'s workers by its line of 
 
 - [x] `init` builds for x86 and aarch64 with no warning.
 - [x] The `tts` suite passes on x86 QEMU: the line, 48 MiB and a task quota of 32 with a line, and none without one.
-- [ ] Every QEMU group on both architectures passes (the landing gate).
+- [x] Every QEMU group on both architectures passes (the landing gate): round 211 (`main` 43b04287c58a), whose gate passed all 52 groups on candidate 43b04287c58a.
 
 ## Progress
 
@@ -31,6 +31,10 @@ APP's request of 2026-12-09 (`requests-KRN.md`, "`tts`'s workers by its line of 
 - **Built** for x86 and aarch64: `init` with no warning.
 - **x86 `tts` suite:** passed, `PASS: tts's holdings (252-KRN-0230): … 48 MiB and workers (a task quota of 32, 178-KRN-0337) by its line of data/memory.conf, read at a restart, and 16 MiB without one`.
 - **Not tested here:** `tts` starting a worker. APP's pool is not in `tts` yet; the right and the quota are what this task gives.
+
+## Resolution
+
+In `main` since round 211 (43b04287c58a). With a line in `data/memory.conf`, `init` starts `tts` with `SPAWN_WORKERS` and a task quota of 32, as `nnd`, and logs `… MIB AND WORKERS BY data/memory.conf`; without one, the default quota and no workers. `tts` starting its pool is APP's (178-APP-0166).
 
 ## Related
 

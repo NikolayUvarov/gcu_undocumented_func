@@ -8,7 +8,7 @@ DRV's H5 display restart that could not recover its scan-out (2026-12-08) became
 
 EFF's heartbeat worker on one CPU (2026-12-08) became [801-KRN-0333](../issues-done/801-KRN-0333-two-workers-on-one-cpu.done) (2026-12-09).
 
-APP's `tts` workers by its line of `data/memory.conf` (2026-12-09) became [178-KRN-0337](178-KRN-0337-tts-workers-by-its-line.md) (2026-12-09).
+APP's `tts` workers by its line of `data/memory.conf` (2026-12-09) became [178-KRN-0337](../issues-done/178-KRN-0337-tts-workers-by-its-line.done) (2026-12-09).
 
 DRV's H5 compositor snapshot diagnostics (2026-12-07) became [100004-KRN-0334](100004-KRN-0334-the-compositors-minute-of-copies.md) (2026-12-09).
 
