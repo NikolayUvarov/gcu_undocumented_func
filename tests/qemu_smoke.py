@@ -1112,6 +1112,20 @@ def hardware_report_check(vm):
     assert size and int(size[1]) > 4000, log[-2000:]
 
 
+def every_program_listed(vm):
+    """000-APP-0170: `list` names every application on the boot disk, not the first 64 (aarch64's disk has more)."""
+    listing = vm.command("list")
+    count = int(re.search(r"PROGRAMS ON DISK \((\d+)\)", listing)[1])
+    listed = {name for line in listing.split("SERVICES (")[0].splitlines() if line.startswith("  ") for name in line.split()}
+    services = set(re.search(r"SERVICES \(STARTED AT BOOT; SVC SHOWS THEIR STATE\):(.*)", listing)[1].split())
+    if (ROOT / vm.disk).is_dir():
+        on_disk = {p.stem for p in (ROOT / vm.disk).glob("*.elf")} - {"kernel"} - services
+        assert count == len(listed) == len(on_disk) and listed == on_disk, (sorted(listed ^ on_disk), listing)
+        assert ("THE LOADER LISTS 128 PROGRAMS AT MOST" in listing) == (len(on_disk) >= 128), listing
+    assert "clock" in listed and count == len(listed), listing
+    print(f"PASS: list names all {count} applications on the disk")
+
+
 def normal_suite(vm):
     # No pin controller on QEMU with ACPI (virt's tables name none, issue 206): gpio is not started (issue 207). With a
     # device tree, virt's PL061 is a platform node, and gpio drives it (100000-KRN-0171). No ECDT either: no embedded
@@ -1144,7 +1158,7 @@ def normal_suite(vm):
         assert tick and ("pit=off" not in (getattr(vm.args, "machine", None) or "")) == ("NOT COUNTING" not in tick[0]), vm.log[-3000:]
     hardware_report_check(vm)
     baseline = heap_used(vm)
-    require(vm.command("list"), "clock")
+    every_program_listed(vm)
     require(vm.command("run clock &"), "PID=1 NAME=clock BACKGROUND")
     require(vm.command("run clock &"), "PID=2 NAME=clock BACKGROUND")
     require(vm.command("run app &"), "PID=3 NAME=app BACKGROUND")
