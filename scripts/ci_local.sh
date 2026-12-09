@@ -69,7 +69,7 @@ python3 -c 'import tomllib' 2>/dev/null || [[ ! -x /opt/mind-python3.11/bin/pyth
 # Group name | command; a failed "build" step skips the rest of its part. No group runs much past 15 minutes on un-rizen,
 # so the gate's lanes share them out evenly (suites timed one by one on 2026-10-29).
 HOST_GROUPS=(
-    "build (x86)|./02_build.sh"
+    "build (x86)|build_clean ./02_build.sh"
     "network driver without legacy|(cd virtio_net && cargo build --release --no-default-features --target-dir $TMP/virtio-net-modern-only)"
     "host tests|scripts/host_tests.sh"
     "models (TLC)|scripts/model_check.sh"
@@ -104,10 +104,12 @@ X86_GROUPS=(
     "x86: USB image|python3 scripts/make_usb_image.py --no-build --force && python3 tests/usb_image_smoke.py --firmware $OVMF"
     "x86: Secure Boot with our keys|python3 tests/secure_boot_smoke.py && python3 tests/dbx_update_smoke.py"
     "x86: reproducible build|scripts/reproducible.sh"
+    # The benchmark on user networking, checked as GitHub ran it (000-KRN-0338); over a tap interface with --tap.
+    "x86: network benchmark|$X86 --suites netbench"
 )
 [[ $TAP == 1 ]] && X86_GROUPS+=("x86: network benchmark (tap)|tap_bench")
 A64_GROUPS=(
-    "build (aarch64)|ARCH=aarch64 ./02_build.sh --fixtures"
+    "build (aarch64)|ARCH=aarch64 build_clean ./02_build.sh --fixtures"
     "aarch64: boot and fault containment|python3 tests/aarch64_smoke.py"
     # The image written to a stick, booted from xHCI, its log partition read on the host (000-KRN-0336): GitHub alone ran it.
     "aarch64: USB image|python3 scripts/make_usb_image.py --arch aarch64 --no-build --force && python3 tests/usb_image_smoke.py --arch aarch64"
@@ -140,8 +142,16 @@ tap_bench() {
         sudo ip tuntap add dev mindtap0 mode tap user "$(id -un)" && sudo ip addr add 10.0.2.2/24 dev mindtap0 &&
             sudo ip link set mindtap0 up
     } || return 1
-    $X86 --suites netbench && python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 --firmware "$OVMF" \
-        --suites netbench --tap mindtap0 --bench-runs 2
+    python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 --firmware "$OVMF" --suites netbench --tap mindtap0 --bench-runs 2
+}
+
+# A build, then the tree as GitHub's CI checked it (000-KRN-0338): the build changed no tracked file (a clone may hold
+# changes from before; only the build's count), and the IDL bindings are what the .wit files give.
+build_clean() {
+    local before; before=$(git diff HEAD | sha256sum)
+    "$@" || return 1
+    python3 scripts/mind_idl.py --check || return 1
+    [[ "$(git diff HEAD | sha256sum)" == "$before" ]] || { echo "THE BUILD CHANGED TRACKED FILES:"; git status --short --untracked-files=no; return 1; }
 }
 
 # With --group, a group runs only if its name contains one of the texts, or is the one named after "=".
