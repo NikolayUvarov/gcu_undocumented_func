@@ -205,10 +205,9 @@ impl Telnet {
         }
     }
 
-    /// What Enter sends: CR LF on a line (the client echoes) and in raw mode, CR NUL to a server that echoes, CR in BINARY.
-    pub fn enter(&self) -> &'static [u8] {
-        if self.raw || !self.echoes() { b"\r\n" } else if self.us[BINARY as usize] == Q::Yes { b"\r" } else { b"\r\0" }
-    }
+    /// What Enter sends through `send_data`: CR LF on a line (the client echoes) and in raw mode; to a server that
+    /// echoes a CR, which `send_data` follows with NUL outside BINARY.
+    pub fn enter(&self) -> &'static [u8] { if self.raw || !self.echoes() { b"\r\n" } else { b"\r" } }
 
     /// A command from the local prompt.
     pub fn command(&mut self, command: Command) { self.out.extend_from_slice(&[IAC, command.code()]); }
