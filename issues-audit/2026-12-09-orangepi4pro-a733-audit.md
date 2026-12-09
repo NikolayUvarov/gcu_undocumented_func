@@ -107,3 +107,27 @@ Before a MIND NPU claim: pin the compiler and graph ABI; compare a redistributab
 5. Return to PCIe/NVMe only when the endpoint is visible and the maintainer is ready to resume that investigation.
 
 No MIND build, QEMU suite, hardware gate or `fast-test` build was run for this text-only audit. It neither closes task 205 nor task 178.
+
+## Follow-up: sufficient data to begin the first boot (2026-12-09)
+
+Further read-only inspection, retained under `D:\OrangePi4\mind-port-20261209\first-boot-followup\`, narrows the missing evidence:
+
+- The actual SD regions for `boot0` and `boot_package` match the installed Ubuntu 1.0.6 artifacts by SHA-256, at the offsets recorded above. This pins the running inputs, not their reproducibility from source.
+- The captured Linux boot log reports all eight CPUs started at **EL1**, firmware PSCI **1.1** and SMCCC **1.2**, GIC redistributors at `0x03460000 + CPU * 0x20000`, and a 24 MHz virtual architectural timer. These observations apply to the vendor Linux boot path, not a replacement UEFI build.
+- The live DT timer has **GIC phandle 2 as its direct interrupt parent**. The wakeupgen problem concerns peripheral SPIs; it does not prevent the current FDT reader from identifying this timer's PPI. The vendor [wakeupgen reference](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/irqchip/irq-sunxi-wakeupgen.c) passes SPI specifiers to the GIC unchanged and rejects PPIs. Any resolver must preserve that distinction.
+- The vendor [early UART reference](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/uart/early_printk.c) uses 32-bit MMIO with a four-byte register stride, TX at `0x00`, USR at `0x7c`, and TX-not-full bit 1. Linux names UART0 at `0x02500000`, 24 MHz, 115200 8N1. This supports an early transmit path preserving firmware clock/divisor settings; it does not establish the header's physical pinout. The captured UART pin strings are empty.
+
+No additional broad hardware inventory is needed before firmware and early-console implementation starts. The remaining first-boot dependencies are:
+
+1. Exact firmware build/packaging inputs and a working EFI loader or an explicit alternative handoff.
+2. Board-revision-specific debug-UART pinout and voltage, a trace from reset, and bootloader `version`, `printenv`, `bdinfo`/load-address information.
+3. The memory reservations and DT/entry record at the actual handoff, including the UEFI memory map when that path is used. Linux's `/proc/iomem` is not a substitute.
+4. For a usable native SD shell after early kernel entry: MMC v5p3x clock/reset/pins, DMA/address-width/cache and command/IRQ behavior from matching reference material.
+
+At MIND commit `1813ea5d0`, `bootloader/src/main.rs` explicitly permits aarch64 boot without GOP and loads the kernel/system services through UEFI before `ExitBootServices`. A first UART kernel/init milestone therefore does not wait for NPU, GPU, Wi-Fi, audio, NVMe or a complete HDMI driver. Native storage and wired Effector remain part of the later operational milestone in MOB-0023.
+
+### HDMI recovery observation
+
+After the maintainer exchanged monitors, Ubuntu remained reachable but HDMI PHY HPD reported out, the output was disabled, and the framebuffer still held the old 1366x768 mode. A reboot explicitly requested by the maintainer restored **3440x1440 at 60 Hz**, physical HPD in and a powered/locked PHY; the maintainer confirmed the visible image. No failed services or actual storage-I/O error lines were observed. Reboot restored operation; the hotplug cause has not been isolated or fixed. Private before/after logs are in `D:\OrangePi4\diagnosis-20261209\hdmi-hotplug\`. A future A733 display acceptance must include disconnect/reconnect and a change of monitor without reboot.
+
+Later that day, at the maintainer's request, `sapozhkov/ascii-lab-public` commit `d6e51e28144702ba7134d1c520c45d2c5b6d1557` was installed in the board user's home. A local adapter displays its clownfish character grid through Linux fbdev, with two pages and `FBIOPAN_DISPLAY`, on the existing 3440x1440 HDMI mode. Fullscreen playback measured about **29.4 frames/s** and the maintainer confirmed smooth motion and correct proportions. This measurement covers cached playback of a 660-frame, 22-second loop. It is Ubuntu display evidence, not a MIND graphics or live-model rendering benchmark. The upstream repository, Python environment, cache and adapter remain outside the MIND repository; local reproduction instructions are in `/home/un/ascii-monitor/README-monitor.txt` on the board.

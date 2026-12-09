@@ -22,6 +22,12 @@ The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NP
 - [ ] Ethernet survives sustained traffic while Effector remains responsive; an update and its recovery path are demonstrated on this board.
 - [ ] Every inventory row has a tested support statement or a named remaining task/limitation; no inherited H5/H618 claim. Tests and the board profile are updated with exact build/firmware IDs.
 
+## Progress (2026-12-09): first-boot evidence narrowed
+
+The [audit follow-up](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md#follow-up-sufficient-data-to-begin-the-first-boot-2026-12-09) pins actual SD boot bytes, extracts EL1/PSCI/GICR/timer evidence, and identifies the UART register interface in the vendor reference. The timer directly names the GIC; wakeupgen handling is needed for peripheral SPIs. No further broad inventory blocks starting firmware and early-UART work. The physical UART connector/voltage and power-on log, reproducible EFI-capable firmware and its actual memory handoff remain missing. MMC behavior is needed for the subsequent native-storage milestone.
+
+Ubuntu HDMI recovered at 3440x1440/60 after the maintainer requested a reboot following monitor exchange. This is recovery evidence, not a hotplug fix. Add monitor replacement/reconnection to the eventual board display tasks.
+
 ## Related
 
 - [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md), A733 NPU feasibility and native integration prerequisites.
