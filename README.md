@@ -18,6 +18,7 @@ MIND Core — операционная система, написанная с �
 - **Boot and update:** its own UEFI bootloader, a signed boot manifest, A/B slots with a trial boot and fallback, reproducible builds, Secure Boot with our own keys (tested in QEMU).
 - **Drivers in user space:** AHCI (SATA), NVMe, VirtIO (block, network, input), xHCI, EHCI and OHCI USB (keyboards, mice, storage, a UVC camera), Intel HDA sound, PS/2, TPM 2.0.
 - **Network:** a TCP/IP stack in user space with DHCP and DNS, a TLS 1.3 client, HTTPS downloads, a network policy that grants flows.
+- **Effector downloads:** bounded continuation from the gateway-confirmed offset within one command, with whole-digest checks; [implementation and validation status](issues/801-EFF-0037-resume-incoming-downloads.md).
 - **Storage:** FAT12/16/32 with writes, a content-addressed block store (Merkle DAG), checkpoints.
 - **User space:** a shell with its own script language (msh), a window manager, a file manager, an editor, text-to-speech and voice commands, system monitors.
 - **Assurance:** a [Constitution](constitution/EN/MIND_CORE_Constitution_v1.6.md) of numbered requirements; QEMU test suites on x86_64 and aarch64; TLA+ models checked with TLC.
