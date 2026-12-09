@@ -1,15 +1,16 @@
 //! The products under MatMul, MatMulInteger and Conv: C += A B in f32, and C = (A - za)(B - zb) in i32, exactly.
 //! AVX2 with FMA when the processor and the system enable them (CPUID and XCR0, checked once), else plain loops;
-//! the two f32 paths round differently (FMA rounds once), the i32 ones agree to the bit.
+//! the two f32 paths round differently (FMA rounds once), the i32 ones agree to the bit. A product splits into parts
+//! for several workers (`split`, `f32_part`, `i8_part`), each part's sums the whole product's to the bit (178-APP-0166).
 use alloc::vec;
 use alloc::vec::Vec;
 
 /// A matrix in a slice, row major: `rows` rows of `cols` elements, `stride` apart.
 #[derive(Clone, Copy)]
-pub(crate) struct Shape { pub rows: usize, pub cols: usize, pub stride: usize }
+pub struct Shape { pub rows: usize, pub cols: usize, pub stride: usize }
 
 impl Shape {
-    pub(crate) fn dense(rows: usize, cols: usize) -> Self { Self { rows, cols, stride: cols } }
+    pub fn dense(rows: usize, cols: usize) -> Self { Self { rows, cols, stride: cols } }
     fn fits(&self, len: usize) -> bool { self.cols <= self.stride && (self.rows == 0 || self.cols == 0 || (self.rows - 1) * self.stride + self.cols <= len) }
 }
 
@@ -18,7 +19,26 @@ impl Shape {
 /// lays MatMulInteger's weights out so (tensor code 7): one load then gives a vpmaddwd its operand, and a panel is read
 /// straight through.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Layout { Rows, Panels }
+pub enum Layout { Rows, Panels }
+
+/// One worker's part of a product's output: rows `rows.0..rows.1`, columns `cols.0..cols.1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part { pub rows: (usize, usize), pub cols: (usize, usize) }
+
+/// An m x n output split for at most `parts` workers (178-APP-0166): blocks of whole rows whose counts differ by one at
+/// most; with fewer rows than workers, each block's columns split too, in runs of `align` columns (16 for B in panels)
+/// but the last. Every element lies in exactly one part; an empty output has none.
+pub fn split(m: usize, n: usize, parts: usize, align: usize) -> Vec<Part> {
+    if m == 0 || n == 0 { return Vec::new(); }
+    let (parts, align) = (parts.max(1), align.max(1));
+    let (r, units) = (m.min(parts), n.div_ceil(align));
+    let c = (parts / r).min(units);
+    let mut out = Vec::with_capacity(r * c);
+    for i in 0..r {
+        for j in 0..c { out.push(Part { rows: (m * i / r, m * (i + 1) / r), cols: ((units * j / c * align).min(n), (units * (j + 1) / c * align).min(n)) }); }
+    }
+    out
+}
 
 /// Whether the products use SIMD; `Some(false)` turns it off, `Some(true)` back on where the processor has it.
 pub fn simd(set: Option<bool>) -> bool {
@@ -33,7 +53,7 @@ pub fn simd(set: Option<bool>) -> bool {
 }
 
 /// c += a b: `a` is m x k, `b` k x n, `c` m x n.
-pub(crate) fn f32(a: &[f32], sa: Shape, b: &[f32], sb: Shape, c: &mut [f32], sc: Shape) {
+pub fn f32(a: &[f32], sa: Shape, b: &[f32], sb: Shape, c: &mut [f32], sc: Shape) {
     let (m, k, n) = (sa.rows, sa.cols, sb.cols);
     assert!(sb.rows == k && sc.rows == m && sc.cols == n && sa.fits(a.len()) && sb.fits(b.len()) && sc.fits(c.len()));
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -52,10 +72,41 @@ pub(crate) fn f32(a: &[f32], sa: Shape, b: &[f32], sb: Shape, c: &mut [f32], sc:
     }
 }
 
+/// c += a b over one part of c only, as a worker runs it: the same sums as the whole product's, element by element.
+pub fn f32_part(a: &[f32], sa: Shape, b: &[f32], sb: Shape, c: &mut [f32], sc: Shape, part: Part) {
+    let ((r0, r1), (c0, c1)) = (part.rows, part.cols);
+    assert!(r0 <= r1 && r1 <= sa.rows && c0 <= c1 && c1 <= sb.cols && sc.rows == sa.rows && sc.cols == sb.cols);
+    if r0 == r1 || c0 == c1 || sa.cols == 0 { return; }
+    let rows = r1 - r0;
+    f32(&a[r0 * sa.stride..], Shape { rows, ..sa }, &b[c0..], Shape { cols: c1 - c0, ..sb }, &mut c[r0 * sc.stride + c0..], Shape { rows, cols: c1 - c0, stride: sc.stride });
+}
+
 /// c = (a - za)(b - zb): `a` is m x k, `b` k x n laid out as `layout` says, `c` m x n (dense).
-pub(crate) fn i8(a: &[u8], sa: Shape, za: u8, b: &[i8], sb: Shape, layout: Layout, zb: i8, c: &mut [i32]) {
+pub fn i8(a: &[u8], sa: Shape, za: u8, b: &[i8], sb: Shape, layout: Layout, zb: i8, c: &mut [i32]) {
+    assert!(c.len() == sa.rows * sb.cols);
+    i8_into(a, sa, za, b, sb, layout, zb, c, sb.cols);
+}
+
+/// The same over one part of c only (c m x n, dense), as a worker runs it; in panels the part's columns are whole panels.
+pub fn i8_part(a: &[u8], sa: Shape, za: u8, b: &[i8], sb: Shape, layout: Layout, zb: i8, c: &mut [i32], part: Part) {
+    let ((r0, r1), (c0, c1), (k, n)) = (part.rows, part.cols, (sa.cols, sb.cols));
+    assert!(r0 <= r1 && r1 <= sa.rows && c0 <= c1 && c1 <= n && c.len() == sa.rows * n);
+    if r0 == r1 || c0 == c1 { return; }
+    let (a, sa, c) = (&a[r0 * sa.stride..], Shape { rows: r1 - r0, ..sa }, &mut c[r0 * n + c0..]);
+    match layout {
+        Layout::Rows if k == 0 => i8_into(a, sa, za, b, Shape { cols: c1 - c0, ..sb }, layout, zb, c, n),
+        Layout::Rows => i8_into(a, sa, za, &b[c0..], Shape { cols: c1 - c0, ..sb }, layout, zb, c, n),
+        Layout::Panels => {
+            assert!(c0 % 16 == 0 && (c1 - c0) % 16 == 0);
+            i8_into(a, sa, za, &b[c0 * k..], Shape::dense(k, c1 - c0), layout, zb, c, n)
+        }
+    }
+}
+
+// c = (a - za)(b - zb) with c's rows `ldc` apart.
+fn i8_into(a: &[u8], sa: Shape, za: u8, b: &[i8], sb: Shape, layout: Layout, zb: i8, c: &mut [i32], ldc: usize) {
     let (m, k, n) = (sa.rows, sa.cols, sb.cols);
-    assert!(sb.rows == k && sa.fits(a.len()) && sb.fits(b.len()) && c.len() == m * n);
+    assert!(sb.rows == k && sa.fits(a.len()) && sb.fits(b.len()) && n <= ldc && (m == 0 || (m - 1) * ldc + n <= c.len()));
     let panels = layout == Layout::Panels;
     assert!(!panels || (k % 2 == 0 && n % 16 == 0 && b.len() >= k * n));
     // A less its zero point, in i16 pairs along k (k made even with a zero).
@@ -66,16 +117,16 @@ pub(crate) fn i8(a: &[u8], sa: Shape, za: u8, b: &[i8], sb: Shape, layout: Layou
     }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if x86::avx2() {
-        // SAFETY: a16 is m x k2, b fits k x n in its layout (asserted), c is m x n; the processor has AVX2.
+        // SAFETY: a16 is m x k2, b fits k x n in its layout, c m rows of n, ldc apart (asserted); the processor has AVX2.
         unsafe {
-            if panels { x86::i8_panels(m, k, n, a16.as_ptr(), b.as_ptr(), zb, c.as_mut_ptr()) } else { x86::i8(m, k, n, a16.as_ptr(), k2, b.as_ptr(), sb.stride, zb, c.as_mut_ptr()) }
+            if panels { x86::i8_panels(m, k, n, a16.as_ptr(), b.as_ptr(), zb, c.as_mut_ptr(), ldc) } else { x86::i8(m, k, n, a16.as_ptr(), k2, b.as_ptr(), sb.stride, zb, c.as_mut_ptr(), ldc) }
         };
         return;
     }
     if panels {
         for i in 0..m {
             let row = &a16[i * k..(i + 1) * k];
-            for (panel, out) in b.chunks_exact(16 * k).zip(c[i * n..(i + 1) * n].chunks_exact_mut(16)) {
+            for (panel, out) in b.chunks_exact(16 * k).zip(c[i * ldc..i * ldc + n].chunks_exact_mut(16)) {
                 let mut acc = [0i32; 16];
                 for (pair, w) in row.chunks_exact(2).zip(panel.chunks_exact(32)) {
                     for (o, w) in acc.iter_mut().zip(w.chunks_exact(2)) { *o += pair[0] as i32 * (w[0] as i32 - zb as i32) + pair[1] as i32 * (w[1] as i32 - zb as i32); }
@@ -94,7 +145,7 @@ pub(crate) fn i8(a: &[u8], sa: Shape, za: u8, b: &[i8], sb: Shape, layout: Layou
             let col = &b[kk * sb.stride..kk * sb.stride + n];
             for (o, &w) in acc.iter_mut().zip(col) { *o += s * (w as i32 - zb as i32); }
         }
-        c[i * n..(i + 1) * n].copy_from_slice(&acc);
+        c[i * ldc..i * ldc + n].copy_from_slice(&acc);
     }
 }
 
@@ -212,33 +263,33 @@ mod x86 {
         }
     }
 
-    // a: m x k2 in i16 (k2 even), b: k x n in i8 rows ldb apart, c: m x n.
+    // a: m x k2 in i16 (k2 even), b: k x n in i8 rows ldb apart, c: m x n, rows ldc apart.
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn i8(m: usize, k: usize, n: usize, a: *const i16, k2: usize, b: *const i8, ldb: usize, zb: i8, c: *mut i32) {
+    pub(super) unsafe fn i8(m: usize, k: usize, n: usize, a: *const i16, k2: usize, b: *const i8, ldb: usize, zb: i8, c: *mut i32, ldc: usize) {
         let mut j = 0;
         while j + 16 <= n {
             let mut i = 0;
-            while i + 6 <= m { i8_wide::<6>(i, j, k, a, k2, b, ldb, zb, c, n); i += 6; }
-            while i < m { i8_wide::<1>(i, j, k, a, k2, b, ldb, zb, c, n); i += 1; }
+            while i + 6 <= m { i8_wide::<6>(i, j, k, a, k2, b, ldb, zb, c, ldc); i += 6; }
+            while i < m { i8_wide::<1>(i, j, k, a, k2, b, ldb, zb, c, ldc); i += 1; }
             j += 16;
         }
         for i in 0..m {
             for jj in j..n {
                 let mut s = 0i32;
                 for kk in 0..k { s += *a.add(i * k2 + kk) as i32 * (*b.add(kk * ldb + jj) as i32 - zb as i32); }
-                *c.add(i * n + jj) = s;
+                *c.add(i * ldc + jj) = s;
             }
         }
     }
 
-    // a: m x k in i16 (k even), b: k x n in panels (Layout::Panels), c: m x n.
+    // a: m x k in i16 (k even), b: k x n in panels (Layout::Panels), c: m x n, rows ldc apart.
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn i8_panels(m: usize, k: usize, n: usize, a: *const i16, b: *const i8, zb: i8, c: *mut i32) {
+    pub(super) unsafe fn i8_panels(m: usize, k: usize, n: usize, a: *const i16, b: *const i8, zb: i8, c: *mut i32, ldc: usize) {
         for p in 0..n / 16 {
             let panel = b.add(p * 16 * k);
             let mut i = 0;
-            while i + 6 <= m { i8_panel::<6>(i, p * 16, k, a, panel, zb, c, n); i += 6; }
-            while i < m { i8_panel::<1>(i, p * 16, k, a, panel, zb, c, n); i += 1; }
+            while i + 6 <= m { i8_panel::<6>(i, p * 16, k, a, panel, zb, c, ldc); i += 6; }
+            while i < m { i8_panel::<1>(i, p * 16, k, a, panel, zb, c, ldc); i += 1; }
         }
     }
 

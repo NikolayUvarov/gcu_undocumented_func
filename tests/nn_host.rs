@@ -20,6 +20,10 @@ mod voice { pub use super::math; }
 
 use nn::{Data, Tensor};
 
+// gemm's SIMD switch is one for the process: a test that turns it holds this, as the tests run in parallel.
+static SIMD_SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn simd_switch() -> std::sync::MutexGuard<'static, ()> { SIMD_SWITCH.lock().unwrap_or_else(|e| e.into_inner()) }
+
 fn f(shape: &[usize], v: &[f32]) -> Tensor { Tensor::f32(shape.to_vec(), v.to_vec()) }
 fn i(shape: &[usize], v: &[i64]) -> Tensor { Tensor::i64(shape.to_vec(), v.to_vec()) }
 
@@ -220,6 +224,7 @@ impl Lcg {
 
 #[test]
 fn simd_products_equal_plain_loops() {
+    let _simd = simd_switch();
     // Where the host has AVX2 and FMA: the same products with and without them, at sizes with every kind of edge.
     let mut rng = Lcg(7);
     let none = node(vec![]);
@@ -266,6 +271,64 @@ fn simd_products_equal_plain_loops() {
         assert!(nn::ops::run("Transpose", &none, &[Some(weight)]).is_err());
     }
     println!("SIMD: {}", nn::gemm::simd(None));
+}
+
+#[test]
+fn products_split_over_workers_equal_one_worker() {
+    let _simd = simd_switch();
+    // 178-APP-0166: for 1 to 16 workers, each element of the output in exactly one part, and the parts' products the
+    // whole's to the bit, with and without SIMD: f32, i8 in rows and i8 in panels.
+    use nn::gemm::{self, Layout, Shape};
+    let mut rng = Lcg(11);
+    let shapes = [(1usize, 40usize, 64usize), (1, 9, 7), (3, 17, 50), (7, 64, 48), (37, 30, 33), (100, 8, 16), (5, 0, 7), (0, 4, 4), (16, 6, 160)];
+    for &(m, k, n) in &shapes {
+        let fa: Vec<f32> = (0..m * k).map(|_| rng.float()).collect();
+        let fb: Vec<f32> = (0..k * n).map(|_| rng.float()).collect();
+        let fc: Vec<f32> = (0..m * n).map(|_| rng.float()).collect();
+        let ua: Vec<u8> = (0..m * k).map(|_| rng.next() as u8).collect();
+        let ib: Vec<i8> = (0..k * n).map(|_| rng.next() as i8).collect();
+        let (sa, sb, sc) = (Shape::dense(m, k), Shape::dense(k, n), Shape::dense(m, n));
+        let panels = k % 2 == 0 && n % 16 == 0;
+        let mut packed = Vec::with_capacity(k * n);
+        if panels { for p in 0..n / 16 { for r in 0..k / 2 { for c in 0..16 { packed.push(ib[2 * r * n + 16 * p + c]); packed.push(ib[(2 * r + 1) * n + 16 * p + c]); } } } }
+        for simd in [true, false] {
+            gemm::simd(Some(simd));
+            let mut whole = fc.clone();
+            gemm::f32(&fa, sa, &fb, sb, &mut whole, sc);
+            let mut whole8 = vec![0i32; m * n];
+            gemm::i8(&ua, sa, 5, &ib, sb, Layout::Rows, -3, &mut whole8);
+            for workers in 1..=16 {
+                for align in [1, 16] {
+                    let parts = gemm::split(m, n, workers, align);
+                    assert!(parts.len() <= workers && (m * n == 0 || !parts.is_empty()), "{} x {}, {} workers", m, n, workers);
+                    let mut seen = vec![0u8; m * n];
+                    for p in &parts {
+                        assert!(p.cols.0 % align == 0 && (p.cols.1 % align == 0 || p.cols.1 == n), "{:?}", p);
+                        for i in p.rows.0..p.rows.1 { for j in p.cols.0..p.cols.1 { seen[i * n + j] += 1; } }
+                    }
+                    assert!(seen.iter().all(|&s| s == 1), "{} x {}, {} workers, align {}", m, n, workers, align);
+                    let mut c = fc.clone();
+                    let mut c8 = vec![0i32; m * n];
+                    for &p in &parts {
+                        gemm::f32_part(&fa, sa, &fb, sb, &mut c, sc, p);
+                        gemm::i8_part(&ua, sa, 5, &ib, sb, Layout::Rows, -3, &mut c8, p);
+                    }
+                    assert!(c.iter().zip(&whole).all(|(x, y)| x.to_bits() == y.to_bits()), "f32 {} x {} x {}, {} workers, SIMD {}", m, k, n, workers, simd);
+                    assert_eq!(c8, whole8, "i8 {} x {} x {}, {} workers, SIMD {}", m, k, n, workers, simd);
+                    if panels && align == 16 {
+                        let mut c8 = vec![0i32; m * n];
+                        for &p in &parts { gemm::i8_part(&ua, sa, 5, &packed, sb, Layout::Panels, -3, &mut c8, p); }
+                        assert_eq!(c8, whole8, "panels {} x {} x {}, {} workers, SIMD {}", m, k, n, workers, simd);
+                    }
+                }
+            }
+        }
+        gemm::simd(Some(true));
+    }
+    // Rows first: 100 rows over 16 workers are 16 blocks of 6 or 7 rows; one row over 8 is 4 runs of 16 columns of 64.
+    let parts = gemm::split(100, 64, 16, 16);
+    assert!(parts.len() == 16 && parts.iter().all(|p| p.cols == (0, 64) && (6..=7).contains(&(p.rows.1 - p.rows.0))));
+    assert_eq!(gemm::split(1, 64, 8, 16).iter().map(|p| p.cols).collect::<Vec<_>>(), vec![(0, 16), (16, 32), (32, 48), (48, 64)]);
 }
 
 #[test]
@@ -558,6 +621,7 @@ const TOY_TEXT: &str = "нет нет дом нет нет дом нет нет 
 
 #[test]
 fn the_toy_transducer() {
+    let _simd = simd_switch();
     // tests/dictate_toy.bin (scripts/voice_dictate/toy.py): the whole chain on a few KB of random weights, with and
     // without SIMD, gives one text.
     let words = load("tests/dictate_toy.bin");
