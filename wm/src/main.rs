@@ -549,16 +549,22 @@ fn reef_line(backdrop: &mut Backdrop) {
 }
 
 // The background's frame time, logged at the first frame and then once a minute (000-APP-0091): what drawing it and
-// putting it on the screen took, on average and at most.
+// putting it on the screen took, on average and at most. With the aquarium, its scene's state and the free memory too
+// (000-APP-0171).
 #[derive(Default)]
 struct FrameTimes { frames: usize, total_ms: usize, worst_ms: usize, since: usize, logged: bool }
 impl FrameTimes {
-    fn add(&mut self, ms: usize, now: usize, backdrop: &Backdrop) {
+    fn add(&mut self, ms: usize, now: usize, backdrop: &Backdrop, free: Option<u64>) {
         if self.frames == 0 { self.since = now; }
         (self.frames, self.total_ms, self.worst_ms) = (self.frames + 1, self.total_ms + ms, self.worst_ms.max(ms));
         if self.logged && now < self.since + 60_000 { return; }
         mind::println!("[WM] BACKGROUND FRAME {} MS ON AVERAGE, {} MS AT MOST, {} FRAMES IN {} S ({}X{} BLOCKS OF {} PX)", self.total_ms / self.frames, self.worst_ms,
                        self.frames, (now - self.since) / 1000, backdrop.width, backdrop.height, backdrop.unit);
+        if let Some(scene) = backdrop.scene.as_ref() {
+            let world = scene.world();
+            mind::println!("[WM] AQUARIUM STEP {}: {} FISH ({} MADE, {} GONE), SEGMENT {}, {} MS DROPPED, {} KIB, {}", world.steps, world.fish.len(), world.made,
+                           world.retired, world.origin, scene.dropped_ms, scene.workspace() / 1024, wm::background::memory_line(free));
+        }
         *self = FrameTimes { logged: true, ..FrameTimes::default() };
     }
 }
@@ -1246,7 +1252,7 @@ fn main(info: &'static BootInfo) {
         }
         if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();
-        if let Some(began) = frame_began { frame_times.add(after - began, after, &backdrop); }
+        if let Some(began) = frame_began { frame_times.add(after - began, after, &backdrop, free); }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
         let wait = if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
         mind::time::sleep(wait);
