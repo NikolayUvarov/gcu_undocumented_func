@@ -1,0 +1,49 @@
+# 000-KRN-0336 — The aarch64 USB image's log partition check fails: a line logged and flushed is not in the saved log
+
+**Type:** `logd`, `vfs_server`, CI · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-12-09: found, not explained) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
+
+## Problem
+
+GitHub's runners took the CI jobs again on 2026-12-09. On round 209's candidate (77531902b8fa), the aarch64 job "boot and fault containment" failed in its USB image step (`tests/usb_image_smoke.py --arch aarch64`, `.github/workflows/ci.yml`):
+
+```
+AssertionError: ('LOG-PARTITION-CHECK', 'cat log:boot0001.log | grep LOG-PARTITION-CHECK\nSTARTED PID=26 NAME=grep FOREGROUND\nMIND> ')
+```
+
+- The check logs `LOG-PARTITION-CHECK` with `logger`, runs `sync`, which answers `OK`, and reads the saved log back whole through `grep`: the line is not there.
+- In the local repetition (`main` 29834c8fd with 100004-KRN-0332, QEMU 8.2.2 in this session's container), the saved log ends at uptime 19.5 s, about when `blockstore`'s mount (12.5 s of reads) ended. `cat` shows 16 KiB and "1032 MORE BYTES"; nothing later reached the file.
+- **The gate never runs this step.** `scripts/ci_local.sh` has the USB image group for x86 only ("x86: USB image"), which passes. GitHub's CI workflow has not completed a run for days (every run queued or cancelled), so nothing ran it either.
+
+## What is known
+
+Run on x32-128 through Effector: each commit built for aarch64 with `--fixtures`, the image made, and the smoke run.
+
+| Commit | What it is | Result |
+|---|---|---|
+| 77531902b8fa | round 209's candidate | fails (GitHub CI) |
+| 29834c8fd (+ 100004-KRN-0332) | before round 209 | fails (this container) |
+| 07f7d23cc | before 100004-KRN-0328 | fails |
+| 009ce1896, baa47ab07 | with and without 100004-KRN-0327 | fail |
+| 4843fd775, 8eb3eef88 | before round 204; round 201's record | fail |
+| 7bc525030 | round 200's record, 2026-12-02 | fails |
+| e411f0ea2, c01a46906 | 2026-11-30 | fail elsewhere (no assertion line; exit 120 with an empty log) |
+
+- So neither 100004-KRN-0328 nor 100004-KRN-0327 brought it.
+- Its start is not found yet. The last change to the check, 000-KRN-0293 (2026-11-29, it reads the saved log whole through `grep`), is the earliest point to look at.
+
+## Plan
+
+1. **Find when the saved log stops growing on aarch64.** Look at `logd`'s saves and `vfs_server`'s writes to `log:` after the first, and at what `sync` flushes.
+2. **Bring the check into the gate:** an aarch64 USB image group in `scripts/ci_local.sh`, once it passes, so the Effector gate covers what only GitHub covered.
+3. **Find the November commits' other failure,** if it bears on this.
+
+## Acceptance criteria
+
+- [ ] `tests/usb_image_smoke.py --arch aarch64` passes on `main`'s tree.
+- [ ] The gate runs it (a group in `scripts/ci_local.sh --list`).
+
+## Related
+
+- 000-KRN-0293: the check as it is.
+- 211-KRN-0019, 211-KRN-0223: the log partition and its flush.
+- 000-KRN-0335: the same CI run's U-Boot group, a missing ROM.
