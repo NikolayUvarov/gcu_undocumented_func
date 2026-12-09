@@ -331,6 +331,48 @@ fn products_split_over_workers_equal_one_worker() {
     assert_eq!(gemm::split(1, 64, 8, 16).iter().map(|p| p.cols).collect::<Vec<_>>(), vec![(0, 16), (16, 32), (32, 48), (48, 64)]);
 }
 
+// A stand-in for the program's workers: every product in five parts, on this CPU.
+static HOOKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn in_parts(product: &mut nn::gemm::Product<'_>) -> bool {
+    use nn::gemm::{self, Layout, Product};
+    match product {
+        Product::F32 { a, sa, b, sb, c, sc } => for part in gemm::split(sa.rows, sb.cols, 5, 16) { gemm::f32_part(a, *sa, b, *sb, c, *sc, part) },
+        Product::I8 { a, sa, za, b, sb, layout, zb, c } => {
+            for part in gemm::split(sa.rows, sb.cols, 5, if *layout == Layout::Panels { 16 } else { 1 }) { gemm::i8_part(a, *sa, *za, b, *sb, *layout, *zb, c, part) }
+        }
+    }
+    HOOKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    true
+}
+
+#[test]
+fn products_through_the_workers_hook_equal_this_cpus() {
+    // 178-APP-0166: with gemm's hook set, MatMul, MatMulInteger and the toy transducer's whole chain give the same values.
+    let _simd = simd_switch();
+    let mut rng = Lcg(23);
+    let none = node(vec![]);
+    let mut cases = Vec::new();
+    for _ in 0..12 {
+        let (m, k, n) = (1 + rng.below(40), 1 + rng.below(60), 1 + rng.below(60));
+        let fa = f(&[m, k], &(0..m * k).map(|_| rng.float()).collect::<Vec<_>>());
+        let fb = f(&[k, n], &(0..k * n).map(|_| rng.float()).collect::<Vec<_>>());
+        let ua = Tensor { shape: vec![m, k], data: Data::U8((0..m * k).map(|_| rng.next() as u8).collect()) };
+        let ib = Tensor { shape: vec![k, n], data: Data::I8((0..k * n).map(|_| rng.next() as i8).collect()) };
+        cases.push((fa, fb, ua, ib));
+    }
+    let all = |cases: &[(Tensor, Tensor, Tensor, Tensor)]| -> Vec<Vec<Tensor>> { cases.iter().map(|(fa, fb, ua, ib)| [run("MatMul", &none, &[fa, fb]), run("MatMulInteger", &none, &[ua, ib])].concat()).collect() };
+    let words = load("tests/dictate_toy.bin");
+    let dictation = dictation::Dictation::new(nn::Model::parse(bytes(&words), true).unwrap()).unwrap();
+    let samples = fbank_signal();
+    let (here, text) = (all(&cases), dictation.text(&samples).unwrap());
+    nn::gemm::set_workers(Some(in_parts));
+    let (parted, parted_text) = (all(&cases), dictation.text(&samples).unwrap());
+    nn::gemm::set_workers(None);
+    assert!(HOOKED.load(std::sync::atomic::Ordering::SeqCst) >= 24);
+    assert_eq!(here, parted);
+    assert_eq!(text, parted_text);
+}
+
 #[test]
 fn convolutions_as_products() {
     // Conv (im2col and the products) against the definition, in 1 and 2 dimensions, with groups, padding, strides
