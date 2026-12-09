@@ -2132,15 +2132,34 @@ TOY_TEXT = "нет нет дом нет нет дом нет нет дом не�
 def dictate_check(vm):
     """250: dictate runs the whole chain in the system (a network file read and checked, features, encoder, greedy
     search) and gives the host's text, with tests/dictate_toy.bin (scripts/voice_dictate/toy.py) in place of the 71 MB
-    model; and refuses a damaged file."""
-    def run(command):
+    model; and refuses a damaged file. 178-APP-0166: named in data/memory.conf, it runs its large products on the other
+    CPUs too, and `dictate --bench` gives the same products and text on one CPU and on all."""
+    def run(command, timeout=60):
         vm.send(command + "\n")
-        return vm.expect("MIND> ", timeout=60, after=command + "\n")
+        return vm.expect("MIND> ", timeout=timeout, after=command + "\n")
     out = run("dictate --model toy.bin fbank.wav")
-    simd = re.search(r"DICTATE: MODEL 9604 BYTES, READ IN \d+ MS, CHECKED IN \d+ MS; SIMD (AVX2|NONE)", out)
+    simd = re.search(r"DICTATE: MODEL 9604 BYTES, READ IN \d+ MS, CHECKED IN \d+ MS; SIMD (AVX2|NONE); WORKERS 0", out)
     assert simd and f"TEXT: {TOY_TEXT}" in out and "331 MS OF SPEECH" in out, out[-2000:]
     require(run("dictate --model toy-damaged.bin fbank.wav"), "dictate: toy-damaged.bin: Format(\"checksum\")")
     print(f"PASS: dictate in the system: the toy transducer's text is the host's (SIMD {simd[1]}); a damaged file is refused", flush=True)
+    out = run("dictate --bench --model toy.bin fbank.wav", timeout=300)
+    assert "BENCH: ONE CPU OF" in out and "THE OWNER DID NOT NAME DICTATE" in out and "CPUS 0 US" not in out, out[-2000:]
+    made = "OK" in vm.command("mkdir data")  # the suite's later checks (fm) expect no data/ here
+    require(vm.command("write data/memory.conf dictate 320"), "WROTE 12 BYTES")
+    try:
+        out = run("dictate --bench --model toy.bin fbank.wav", timeout=300)
+    finally:
+        require(vm.command("rm data/memory.conf"), "OK")
+        if made:
+            require(vm.command("rm data"), "OK")
+    head = re.search(r"BENCH: (\d+) CPUS, (\d+) WORKERS; SIMD (AVX2|NONE)", out)
+    assert head and int(head[1]) == vm.cpus >= 2 and int(head[2]) == vm.cpus - 1, out[-2000:]
+    lines = re.findall(r"BENCH: (F32 256X256X256|I8 256X256X256 IN PANELS|THE MODEL ON 331 MS OF SPEECH), (AVX2|NO SIMD): 1 CPU (\d+) US, (\d+) CPUS (\d+) US, THE SAME (VALUES|TEXT)", out)
+    assert len(lines) == 3 * (2 if head[3] == "AVX2" else 1) and all(int(l[3]) == int(head[1]) for l in lines), out[-3000:]
+    assert f"TEXT: {TOY_TEXT}" in out and "DIFFERENT" not in out and "DID NOT ANSWER" not in out, out[-2000:]
+    times = ", ".join(f"{l[0].split(' ')[0]} {l[1]} {int(l[2]) // 1000}/{int(l[4]) // 1000} ms" for l in lines[:2])
+    print(f"PASS: dictate with {head[2]} workers (named in data/memory.conf): products of 256 cubed and the toy's text the same on "
+          f"1 CPU and on {head[1]} ({times}, QEMU's emulation, not a machine's); without the line, one CPU", flush=True)
 
 
 def speak_dictionary():
@@ -11759,6 +11778,16 @@ def hda_suite(args):
         loud = [i for i, sample in enumerate(left) if sample]
         assert loud, "HDA produced no audio"
         beep_demo_tones(left, rate, loud[0])
+        # 100004-APP-0165: the trumpets' 2150 ms, cut into 100 ms blocks as beep makes them, play with no silence between
+        # them. The gateway pads a buffer it is given only in part with zeros, as the H5's codec does: a block played on
+        # its own left 320 silent frames after each (DRV's H5 run, 2026-12-08).
+        trumpets = left[loud[0]:loud[0] + int(rate * 2.1)]
+        silences, run = [], 0
+        for at, sample in enumerate(trumpets):
+            run = run + 1 if sample == 0 else 0
+            if run == 64:
+                silences.append(round((at - 63) / rate, 3))
+        assert not silences, f"silences of 64 frames or more in the trumpets, at seconds {silences[:8]} ({len(silences)} in all)"
         vm = VM(args, IMAGE, audio="none", audio_card="HDA")
         try:
             require(vm.command("run listen 1 &"), "PID=1 NAME=listen BACKGROUND")
@@ -11782,7 +11811,7 @@ def hda_suite(args):
     finally:
         vm.close()
     print(f"PASS: Intel HD Audio: codec {found[1]}:{found[2]}, line out {found[3]} <- DAC {found[4]}, line in {found[5]} -> ADC {found[6]} ({found[7].lower()}); "
-          "beep's tones through the output stream, a second recorded from the input stream; a second controller lent beside the first; "
+          "beep's tones through the output stream with no silence between its blocks, a second recorded from the input stream; a second controller lent beside the first; "
           f"the levels at 0 dB: volume {levels[1]} % of {levels[2]} settings{levels[3] or ''}, gain {levels[4]} % of {levels[5]}{levels[6] or ''}, boost {levels[7].lower()}", flush=True)
 
 

@@ -4,6 +4,7 @@
 // through the audio gateway (resampled to 48 kHz) or written to a WAV. The voice and its dictionary are used only if
 // their SHA-256 are the ones the model disk's MANIFEST.json lists (MC-4.2). `--ids` prints the phoneme ids only.
 // Built for x86_64 with SSE2 (targets/x86_64-mind-float.json), AVX2 where the processor has it; in soft float on aarch64.
+// Named in data/memory.conf, it runs the large products on the other CPUs too (mind::nn_pool, 178-APP-0166).
 extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -20,6 +21,8 @@ mind::request!(REQUEST_CONSOLE, memory: 320);
 const USAGE: &str = "Usage: speak [--speaker N] [--wav FILE] [--model FILE] [--dictionary FILE] [--ids] (text... | --file FILE)";
 const MODEL: &str = "models:tts-ru-vosk-0.7/voice.bin";
 const DICTIONARY: &str = "models:tts-ru-vosk-0.7/russian.dic";
+/// The pool's shared memory: a long sentence's largest product.
+const POOL_MIB: usize = 32;
 
 struct Options<'a> { speaker: i64, wav: Option<&'a str>, model: &'a str, dictionary: &'a str, ids: bool, file: Option<&'a str>, text: String }
 
@@ -41,7 +44,8 @@ fn options(args: &str) -> Option<Options<'_>> {
 }
 
 mind::entry!(main);
-fn main(_info: &'static BootInfo) {
+fn main(info: &'static BootInfo) {
+    if mind::nn_pool::worker() { return; }
     mind::about!("speak — Russian text said by a neural voice (252).\nUsage: speak [--speaker N] [--wav FILE] [--model FILE] [--dictionary FILE] [--ids] (text... | --file FILE)\n--speaker: the voice's speaker (Vosk TTS 0.7: 0 a woman, 3 a man).\n--wav: write the speech to FILE (22.05 kHz) instead of playing it.\n--file: say the text of a UTF-8 file.\n--ids: print the phoneme ids only.\nThe voice and dictionary are on the model disk (models:tts-ru-vosk-0.7/).");
     let args = mind::process::args_str();
     let Some(mut o) = options(&args) else { mind::println!("{}", USAGE); return };
@@ -61,7 +65,9 @@ fn main(_info: &'static BootInfo) {
     let model_file = match mind::model_file::read(o.model) { Ok(f) => f, Err(e) => { mind::println!("speak: {}; not used", e); return } };
     let voice = match Model::parse(model_file.bytes(), true).and_then(|m| Voice::new(m, dictionary)) { Ok(v) => v, Err(e) => { mind::println!("speak: {}: {:?}", o.model, e); return } };
     let ready = mind::time::monotonic_ns();
-    mind::println!("SPEAK: VOICE {} BYTES, DICTIONARY {} WORDS, READY IN {} MS; SIMD {}", model_file.len(), voice.dictionary().words(), (ready - start) / 1_000_000, if nn::gemm::simd(None) { "AVX2" } else { "NONE" });
+    let cpus = info.cpu_count.max(1) as usize;
+    let workers = if cpus > 1 { mind::nn_pool::start(cpus - 1, POOL_MIB).unwrap_or(0) } else { 0 };
+    mind::println!("SPEAK: VOICE {} BYTES, DICTIONARY {} WORDS, READY IN {} MS; SIMD {}; WORKERS {}", model_file.len(), voice.dictionary().words(), (ready - start) / 1_000_000, if nn::gemm::simd(None) { "AVX2" } else { "NONE" }, workers);
     let settings = Settings { speaker: o.speaker, ..Settings::default() };
     let playing = o.wav.is_none() && mind::audio::info().map(|i| i.present).unwrap_or(false);
     if o.wav.is_none() && !playing { mind::println!("speak: no audio device; use --wav FILE"); return; }

@@ -1,0 +1,90 @@
+# 178-APP-0166 — The CPU, fully: NEON on aarch64 and several cores for `mind::nn`, measured by `bench nn`
+
+**Type:** tools (`libmind/src/nn`, `nnd`, `bench`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (taken 2026-12-09) · **Blocked by:** — · **Main task:** [178](178-models-on-every-accelerator.md), step 1 · **Roadmap:** track G · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+**Asked by:** DRV, 2026-12-02, for the maintainer («как ускорить вывод»), `APP/2026-12-02T1232Z-DRV-inference-faster-all-cores-in-nnd-and-neon-on-the-boards-178-step-1.md` on `internal-dev-messages`. Step 1 of [178](178-models-on-every-accelerator.md) is `APP`'s, with `KRN`.
+
+## Problem
+
+- **One core.** `libmind/src/nn/gemm.rs` runs a model's matrix products on one CPU. The Ryzen 9 5900HX has 8 cores and 16 threads.
+- **Plain loops on aarch64.** On x86 the products use AVX2 with FMA. On aarch64 they are plain loops, while every board (the H5, the H618) has NEON, which is base ARMv8-A.
+- **No workers on the Ryzen.** `nnd` logs `[NND] READY: QUOTA 16 MIB, 0 WORKERS AT MOST (NO SPAWN_WORKERS: NOTHING PARSED OR RUN)` there, so it runs no model at all.
+  - This is the machine's setting, not a fault: without a line `nnd <MiB>` in `data/memory.conf`, `init` gives `nnd` the default quota and no right to workers (262-KRN-0178).
+  - A line such as `nnd 2048` gives both at the next start.
+
+## Plan
+
+1. **NEON** for the f32 and int8 products on aarch64 (`core::arch::aarch64`), beside the AVX2 path.
+   - The same results as the plain loops: exactly for int8; for f32, within the tolerance the x86 path keeps.
+   - The plain loops stay for a CPU with neither, and for the tests' reference.
+2. **Several cores.** A product's rows (or tiles) split over the workers of one job, each writing its own rows of the output.
+   - The split's arithmetic first, host-tested.
+   - Then `nnd`'s job protocol, within the job's quota (MC-5.1).
+   - What the kernel must give (`SPAWN_WORKERS`, shared memory between workers) goes to `KRN` as a request.
+3. **`dictate --bench`** (in place of `bench nn`, as `bench` is `KRN`'s): products and a model's time on 1 core and on N, and with and without SIMD, so the gain is measured on each machine (MC-12.1).
+
+## Acceptance criteria
+
+- **Host tests:**
+  - the NEON products against the plain loops on random shapes, int8 exactly and f32 within tolerance (run where an aarch64 host or QEMU's user mode is at hand);
+  - the row split for 1 to 16 workers, every row once, the same output as one worker.
+- **QEMU,** x86 and aarch64: the `nncheck` suite as before, and `dictate --bench`'s lines.
+- **On the Ryzen and a board:** `dictate --bench` on 1 and N cores, with SIMD, the configuration named.
+- **Docs:** `docs/voice` (section 7), `dictate --bench` in its help.
+
+## Progress (2026-12-09): how NEON can reach a program
+
+- **The kernel is ready.** It saves V0–V31, FPCR and FPSR for every task and lets EL0 use them (250-KRN-0056, in `main` since 2026-10-10).
+- **The compiler is not, on our target.** Programs are built for `aarch64-unknown-none-softfloat`. There `#[target_feature(enable = "neon")]` is refused: `enabling the neon target feature on the current target is unsound due to ABI issues` (lint `aarch64_softfloat_neon`, deny by default, rust-lang/rust#134375, to become a hard error). Tried in this container with the pinned toolchain.
+- **Two ways, to choose with KRN:**
+  1. **Inline assembly** with `.arch_extension simd`, as `tests/busy_app.rs` writes its V registers. Nothing changes in the build. The kernels for f32 (`fmla` by element, a 4 × 16 block) and int8 (`smlal` into i32, as the A53 has no `sdot`) are written by hand.
+  2. **`nnd` and the voice engines built for `aarch64-unknown-none`**, hard-float, where NEON is on and the intrinsics and the compiler's own vectorizing work. That adds a target to `rust-toolchain.toml` and a line to `scripts/build_aarch64.sh` for those crates: `KRN`'s files. 250-KRN-0056 names this "the tools track's step".
+- **Next:** asking KRN which. The second serves every engine at once; the first can start alone.
+
+## Progress (2026-12-09): the split, host-tested (plan, step 2)
+
+- **`gemm::split(m, n, parts, align)`** (`libmind/src/nn/gemm.rs`) cuts an m x n output for at most `parts` workers:
+  - first into blocks of whole rows, whose counts differ by one at most;
+  - when there are fewer rows than workers (a decoder's step has one), each block's columns as well, in runs of `align` (16 for B in panels; also the AVX2 kernel's width).
+- **`gemm::f32_part` and `gemm::i8_part`** compute one part: what a worker will run. For that, the i8 kernels (AVX2 and plain) take C's row stride.
+- **`tests/nn_host.rs`, `products_split_over_workers_equal_one_worker`.** For 1 to 16 workers, nine shapes (one row, no k, no rows, 160 columns), align 1 and 16, with and without SIMD:
+  - every element of C lies in exactly one part;
+  - the parts give the whole product to the bit: f32, i8 in rows and i8 in panels.
+- **The tests' SIMD switch.** It is one for the process. The three tests that turn it now hold a lock, as the tests run in parallel: the new test failed once without it.
+- **The product's functions are public now** (`Shape`, `Layout`, `f32`, `i8` and the parts), for `bench nn` and the workers' layer.
+- **Next, step 2's layer.**
+  - The program's workers would hold the model file in a shared memory object, read once (262-KRN-0162), and a shared scratch for A and C.
+  - Its own CPU would take one part. Large products only: below a size, one IPC round trip per worker costs more than it saves (`kbench workers` gives the figure).
+  - It needs the program's line in `data/memory.conf` (`SPAWN_WORKERS`, 262-KRN-0163); nothing new from `KRN`.
+
+## Progress (2026-12-09): the workers' layer (plan, step 2)
+
+- **`gemm`'s hook.** `gemm::f32` and `gemm::i8` check the shapes, then offer each product to what `gemm::set_workers` set; without it, or when it declines, the product runs on this CPU as before.
+- **`mind::nn_pool`** (`libmind/src/nn_pool.rs`):
+  - `start(workers, mib)` starts workers of the program, each holding only a memory object it shares with the program (`mib` MiB) and two endpoints: one to take parts, one to answer. `Error::Rights` when the owner did not name the program in `data/memory.conf`.
+  - A product of 4 M multiply-adds or more (`MIN_WORK`) that fits the object is copied in: A, B and C dense, B in panels as it is. It is split (`gemm::split`, runs of 16 columns). This CPU computes the first part; each other part goes to a worker, which computes it in place and answers. C is copied back.
+  - The workers round as the program does: the header carries its SIMD switch.
+  - A worker that ends (its exit notice comes to the answers' endpoint) or does not answer in 30 s ends the pool. Its part is computed here, the result is still whole, and later products run on one CPU.
+  - `offer(Some(false))` keeps products on this CPU, to time one CPU against all.
+- **`dictate`** starts the pool after the model is checked: `cpu_count - 1` workers, 16 MiB. Its first line says `WORKERS N`.
+- **`dictate --bench`** times, with and without SIMD (AVX2 where there is one), each the best of three:
+  - an f32 product of 256 cubed and an i8 one with B in panels, on one CPU and on all, comparing the values' checksums;
+  - the model on the WAV, comparing the texts.
+- **Host test** `products_through_the_workers_hook_equal_this_cpus`: with a hook that computes every product in five parts, MatMul, MatMulInteger and the toy transducer's whole chain give the same values and text.
+- **QEMU check** in `dictate_check` (the `tools` suite, x86 and aarch64, 4 CPUs):
+  - without a line, `WORKERS 0` and the bench says one CPU;
+  - with `dictate 320` in `data/memory.conf`, 3 workers; every bench line says the same values or text, and the toy's text is the host's.
+- **`speak`** starts the pool too (32 MiB), after its voice is ready, and says `WORKERS N`. Its QEMU check stops at `--ids`, before the voice, so its products over the workers are measured only on a machine with the voice.
+- **The `tools` suite passed** on 1cb60c9c5 (2026-12-09, through Effector, Ubuntu 22.04, QEMU 8.2.2 (qemu.org), TCG, 4 CPUs; QEMU's emulation, not a machine's, MC-12.1). In both, 3 workers, and every bench line the same values or text. The times are the best of three, on one CPU and then on four; the emulated CPU has no AVX2:
+
+  | | f32 256³ | i8 256³ in panels |
+  |---|---|---|
+  | x86, `acc-2` | 223 → 58 ms | 87 → 23 ms |
+  | aarch64, `acc-1` | 1268 → 327 ms | 17 → 5 ms |
+
+  Two earlier runs on `x32` (92d1d78cf) passed the same check (x86 526 → 140 ms) but failed later: the `data/` the check made came before `docs/` in `fm`'s root (fixed in 1cb60c9c5), then the machine's disk was full.
+- **Not yet:** the `tts` service (init's boot service: whether init gives it workers through `data/memory.conf` is to be checked); the model file shared with the workers instead of B copied each product (262-KRN-0162's object), which would let a decoder's one-row products gain too.
+
+## Related
+
+[178](178-models-on-every-accelerator.md); [262](262-model-runtime-on-the-machines-full-hardware.md) (`nnd`); 262-KRN-0178 (`nnd` as a boot service); DRV's 178-DRV-0128 (the Ryzen's GPU, step 3).

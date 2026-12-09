@@ -31,6 +31,21 @@ With QEMU's two outputs (or two screens in `BootInfo`), `wm` shows a window on e
 - **Tested** in this container, x86_64: `tests/wm_host.rs`'s `the_desk_over_three_screens` (DP-2's 3440x1440 between two 1366x768 HDMI monitors: a window from the left one to the middle and on to the right, the middle's edges crossed, the right one gone), with the 51 tests before it; the QEMU `wm` suite passes (17 checks) on its one screen.
 - **For KRN's 1.5,** what `wm` needs of it is the same for three as for two: each screen's size and where it lies. The layout is planned as lines `screen N SIDE of M` in the shell's `data/displays.txt`, given to `wm` at its start; not written yet.
 
+## Progress (2026-12-09): KRN's `display.wit` 1.7, and the desk from its `screens`
+
+- **Agreed with KRN** (`KRN/2026-12-02T1245Z-APP-re-177-krn-0274-…`, `APP/2026-12-03T1233Z-KRN-re-one-desk-…` and `…1458Z-KRN-display-wit-1-7-is-on-its-branch-…` on `internal-dev-messages`):
+  - one desk;
+  - `screens` gives each screen's name, size and place in pixels, and a `generation`;
+  - `wm` lends the desk's memory (`desk-surface`) and calls `desk-drawn` with each frame's changed rectangle;
+  - `place NAME right-of|left-of|below|above OTHER [start|end]` sets a screen's place, kept by the shell in `data/displays.txt`.
+- **Written, with no system calls:** `screens::from_pixels`. It makes `wm`'s `Layout` of cells from the desk's pixel size and its screens' places, the first screen first. A cell across two screens' edge is on neither.
+- **Tested:** `tests/wm_host.rs`'s `the_desk_from_display_wit_1_7s_screens_in_pixels`, the Ryzen's three monitors at 200% and two screens at 150%, with the 54 tests before it.
+- **Waits for:** 1.7 in `main`. KRN's branch `claude/177-KRN-0274-one-desk` is in `fast-test`, not in the landing queue; asked on 2026-12-09. Then:
+  - `wm` draws into the desk and calls `desk-drawn`;
+  - the pointer's area is the desk;
+  - the shell's `screen place …` and the Settings page.
+- **The maintainer's run on the Ryzen, 2026-12-02:** three monitors, each showing the first screen; the desk spread over them is this task's and 0274's.
+
 ## Related
 
 [177](177-display-output.md) (display output).
