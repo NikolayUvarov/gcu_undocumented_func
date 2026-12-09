@@ -1,0 +1,46 @@
+# 178-APP-0166 — The CPU, fully: NEON on aarch64 and several cores for `mind::nn`, measured by `bench nn`
+
+**Type:** tools (`libmind/src/nn`, `nnd`, `bench`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (taken 2026-12-09) · **Blocked by:** — · **Main task:** [178](178-models-on-every-accelerator.md), step 1 · **Roadmap:** track G · **Constitution:** MC-5.1, MC-12.1, MC-12.3
+
+**Asked by:** DRV, 2026-12-02, for the maintainer («как ускорить вывод»), `APP/2026-12-02T1232Z-DRV-inference-faster-all-cores-in-nnd-and-neon-on-the-boards-178-step-1.md` on `internal-dev-messages`. Step 1 of [178](178-models-on-every-accelerator.md) is `APP`'s, with `KRN`.
+
+## Problem
+
+- **One core.** `libmind/src/nn/gemm.rs` runs a model's matrix products on one CPU. The Ryzen 9 5900HX has 8 cores and 16 threads.
+- **Plain loops on aarch64.** On x86 the products use AVX2 with FMA. On aarch64 they are plain loops, while every board (the H5, the H618) has NEON, which is base ARMv8-A.
+- **No workers on the Ryzen.** `nnd` logs `[NND] READY: QUOTA 16 MIB, 0 WORKERS AT MOST (NO SPAWN_WORKERS: NOTHING PARSED OR RUN)` there, so it runs no model at all.
+  - This is the machine's setting, not a fault: without a line `nnd <MiB>` in `data/memory.conf`, `init` gives `nnd` the default quota and no right to workers (262-KRN-0178).
+  - A line such as `nnd 2048` gives both at the next start.
+
+## Plan
+
+1. **NEON** for the f32 and int8 products on aarch64 (`core::arch::aarch64`), beside the AVX2 path.
+   - The same results as the plain loops: exactly for int8; for f32, within the tolerance the x86 path keeps.
+   - The plain loops stay for a CPU with neither, and for the tests' reference.
+2. **Several cores.** A product's rows (or tiles) split over the workers of one job, each writing its own rows of the output.
+   - The split's arithmetic first, host-tested.
+   - Then `nnd`'s job protocol, within the job's quota (MC-5.1).
+   - What the kernel must give (`SPAWN_WORKERS`, shared memory between workers) goes to `KRN` as a request.
+3. **`bench nn`:** a model's time on 1 core and on N, and with and without SIMD, so the gain is measured on each machine (MC-12.1).
+
+## Acceptance criteria
+
+- **Host tests:**
+  - the NEON products against the plain loops on random shapes, int8 exactly and f32 within tolerance (run where an aarch64 host or QEMU's user mode is at hand);
+  - the row split for 1 to 16 workers, every row once, the same output as one worker.
+- **QEMU,** x86 and aarch64: the `nncheck` suite as before, and `bench nn`'s lines.
+- **On the Ryzen and a board:** `bench nn` on 1 and N cores, with SIMD, the configuration named.
+- **Docs:** `docs/nn` or the runtime's README; `bench nn` in `docs/tools`.
+
+## Progress (2026-12-09): how NEON can reach a program
+
+- **The kernel is ready.** It saves V0–V31, FPCR and FPSR for every task and lets EL0 use them (250-KRN-0056, in `main` since 2026-10-10).
+- **The compiler is not, on our target.** Programs are built for `aarch64-unknown-none-softfloat`. There `#[target_feature(enable = "neon")]` is refused: `enabling the neon target feature on the current target is unsound due to ABI issues` (lint `aarch64_softfloat_neon`, deny by default, rust-lang/rust#134375, to become a hard error). Tried in this container with the pinned toolchain.
+- **Two ways, to choose with KRN:**
+  1. **Inline assembly** with `.arch_extension simd`, as `tests/busy_app.rs` writes its V registers. Nothing changes in the build. The kernels for f32 (`fmla` by element, a 4 × 16 block) and int8 (`smlal` into i32, as the A53 has no `sdot`) are written by hand.
+  2. **`nnd` and the voice engines built for `aarch64-unknown-none`**, hard-float, where NEON is on and the intrinsics and the compiler's own vectorizing work. That adds a target to `rust-toolchain.toml` and a line to `scripts/build_aarch64.sh` for those crates: `KRN`'s files. 250-KRN-0056 names this "the tools track's step".
+- **Next:** asking KRN which. The second serves every engine at once; the first can start alone.
+
+## Related
+
+[178](178-models-on-every-accelerator.md); [262](262-model-runtime-on-the-machines-full-hardware.md) (`nnd`); 262-KRN-0178 (`nnd` as a boot service); DRV's 178-DRV-0128 (the Ryzen's GPU, step 3).

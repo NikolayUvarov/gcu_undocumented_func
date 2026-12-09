@@ -2626,6 +2626,27 @@ fn the_windows_on_two_screens() {
 }
 
 #[test]
+fn the_desk_from_display_wit_1_7s_screens_in_pixels() {
+    // The Ryzen's three monitors as 177-KRN-0274's `screens` would place them, each right of the one before, tops aligned,
+    // at wm's 200% (cells of 16 x 32): DP-2 2560x1600 (the first), HDMI-A-1 3440x1440, HDMI-A-2 1366x768.
+    let placed = [screens::Placed { x: 2560, y: 0, width: 3440, height: 1440, first: false },
+                  screens::Placed { x: 0, y: 0, width: 2560, height: 1600, first: true },
+                  screens::Placed { x: 6000, y: 0, width: 1366, height: 768, first: false }];
+    let l = screens::from_pixels((7366, 1600), &placed, (16, 32));
+    assert_eq!(l.screens, vec![Rect::new(0, 0, 160, 50), Rect::new(160, 0, 215, 45), Rect::new(375, 0, 85, 24)], "the first first, then as given");
+    assert_eq!((l.cols, l.rows), (460, 50));
+    assert_eq!((l.screen_of(170, 10), l.beside(0, screens::Side::Right), l.beside(1, screens::Side::Right)), (1, Some(1), Some(2)));
+    // At 150% (12 x 24) 1366 is not whole cells: the cell across the edge is on neither screen.
+    let two = [screens::Placed { x: 0, y: 0, width: 1366, height: 768, first: true }, screens::Placed { x: 1366, y: 0, width: 1920, height: 1080, first: false }];
+    let l = screens::from_pixels((3286, 1080), &two, (12, 24));
+    assert_eq!(l.screens, vec![Rect::new(0, 0, 113, 32), Rect::new(114, 0, 159, 45)]);
+    assert_eq!(l.cols, 273);
+    // One screen: the desk is that screen.
+    let one = [screens::Placed { x: 0, y: 0, width: 1280, height: 800, first: true }];
+    assert_eq!(screens::from_pixels((1280, 800), &one, (8, 16)), screens::layout((160, 50), &[]));
+}
+
+#[test]
 fn the_desk_over_three_screens() {
     use screens::{layout, Beside, Side};
     // The Ryzen's three monitors (the maintainer's word of 2026-11-27): DP-2's 3440x1440 first, an HDMI monitor's 1366x768
