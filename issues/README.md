@@ -488,6 +488,8 @@ Requests that wait for a track to number them: [requests-EFF.md](requests-EFF.md
 
 | № | Task | Result |
 |---|---|---|
+| [801-EFF-0038](../issues-done/801-EFF-0038-trial-journal-stays-read-only.done) | Trial journal stays read-only until init confirms, then saved answers resume | 151 host checks; native x86/aarch64 agent/update/rollback, unchanged files after609/607 s trial; physical H5 confirmed update. Candidate gate pending |
+| [801-EFF-0037](../issues-done/801-EFF-0037-resume-incoming-downloads.done) | Incoming downloads resume at the gateway-confirmed offset within the original deadline | 161 Rust and 15 HTTPS host checks; native x86/aarch64 interrupted-update suites; physical H5 33 MB resumed and slot B confirmed; full landing gate pending |
 | [000-KRN-0331](../issues-done/000-KRN-0331-the-links-aarch64-update-kept-off-pcu.done) | The aarch64 groups that put through the link kept off PCU in the gate's pool, as they outran their 3300 s there in rounds 204 to 206 | In `main` since round 206 (a02b58166e1d); on PCU the step needs 100004-KRN-0327's TLB change and four vCPUs, and no change of the invalidations removes it |
 | [000-KRN-0326](../issues-done/000-KRN-0326-the-watchdog-test-stops-by-the-uptime-clock.done) | The x86 watchdog and panic test kernels stop at 20 s of uptime, not 20 s of ticks a busy host drops (round 202's `x86: the watchdog` on x32) | In `main` since round 204 (009ce1896); the watchdog and boot groups passed in its gate |
 | [100004-KRN-0330](../issues-done/100004-KRN-0330-the-volume-keys-named-for-programs.done) | The volume keys named in `mind::input`'s `Code` (`VolumeUp`, `VolumeDown`, `Mute`) for DRV's remote | In `main` since round 204 (009ce1896); `keys_host` |
