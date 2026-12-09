@@ -231,8 +231,9 @@ fn main(_info: &'static BootInfo) {
     let pointer = mind::hid::Pointer::boot();
     // A HID over GATT device's layout, from its report map.
     let mut mapped: Option<mind::hid::Pointer> = None;
-    // A Magic Trackpad's touches through the MacBook's gestures (700-BLT-0013).
+    // A Magic Trackpad's touches through the MacBook's gestures (700-BLT-0013), by the user's settings (700-BLT-0014).
     let mut trackpad = mind::hid::MagicTrackpad::new();
+    let mut settings = mind::trackpad_conf::Reader::new("[BT]");
     let mut notes = 0u32;
     // The gateway's sink while held, and its refusal said once.
     let (mut held, mut refused) = (false, false);
@@ -243,6 +244,8 @@ fn main(_info: &'static BootInfo) {
     if data.is_none() { say(format_args!("data/{} NOT READ: NO DIRECTORY data THROUGH THE READER", INBOX_PAIR)); }
     loop {
         let t = now();
+        // data/input/trackpad.conf, through the read-only scope of data/input/, at start and every 2 s.
+        if let Some(changed) = settings.poll(t) { trackpad.configure(changed); }
         // A device the owner names gets a pairing window (700-BLT-0015).
         if let Some(data) = data.as_ref().filter(|_| t >= pair_poll) {
             pair_poll = t + PAIR_POLL_MS;

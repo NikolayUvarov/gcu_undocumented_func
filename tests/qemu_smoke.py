@@ -19181,6 +19181,54 @@ def wm_suite(vm):
     print("PASS: wm: reboot typed in console asks in the shell's window and, once agreed, restarts the machine", flush=True)
 
 
+def trackpad_settings(vm):
+    """700-BLT-0014, and 700-KRN-0300's criterion 2: usb_hid reads data/input/trackpad.conf through its read-only scope
+    of data/input/ at start and every 2 s; the shell writes the file, the driver's log shows it read and its settings in
+    force, with no restart, and its own write through the scope is refused. Its effect on a trackpad's gestures is the
+    host tests' (tests/trackpad_settings_host.rs); QEMU has no Apple trackpad."""
+    def until(line, times=1, seconds=30):
+        # usb_hid's lines in the system log, once `line` is there `times` times.
+        deadline = time.monotonic() + seconds
+        while True:
+            out = vm.command("dmesg -s usb_hid", raw=True)
+            if out.count(line) >= times:
+                return out
+            if time.monotonic() > deadline:
+                raise AssertionError((line, times, out[-3000:]))
+            time.sleep(.5)
+    pid = vm.services()["usb_hid"]
+    defaults = ("[USB_HID] TRACKPAD SETTINGS: tap-ms 250, tap-travel-mm 2.0, double-tap-ms 300, tap-to-click on, tap-drag on, "
+                "scroll-fingers 3, natural-scroll on, speed 100")
+    until("[USB_HID] NO data/input/trackpad.conf: THE DEFAULTS")
+    out = until(defaults)
+    assert "NO SCOPE OF data/input/" not in out, out[-3000:]
+    # The shell writes the file whole: the format's line, a setting, and one past its range.
+    for command, answer in [("write ram:tp.conf trackpad-config 1", "WROTE"), ("write ram:tp.line tap-ms 300", "WROTE"),
+                            ("cat ram:tp.line >> ram:tp.conf", "BYTES ADDED TO ram:tp.conf"), ("write ram:tp.line speed 9000", "WROTE"),
+                            ("cat ram:tp.line >> ram:tp.conf", "BYTES ADDED TO ram:tp.conf"),
+                            ("cat ram:tp.conf > data/input/trackpad.conf", "40 BYTES WRITTEN TO /data/input/trackpad.conf")]:
+        require(vm.command(command), answer)
+    until("[USB_HID] data/input/trackpad.conf READ, 1 LINE NOT READ")
+    until('[USB_HID] data/input/trackpad.conf LINE 3 NOT READ: speed takes 25 to 400: "speed 9000"')
+    until("[USB_HID] TRACKPAD SETTINGS: tap-ms 300, tap-travel-mm 2.0, double-tap-ms 300, tap-to-click on, tap-drag on, "
+          "scroll-fingers 3, natural-scroll on, speed 100")
+    # The driver's write through its scope, tried once the file is there: vfs_server refuses it, the file stays the shell's.
+    until("[USB_HID] data/input/trackpad.conf OPENED FOR WRITING THROUGH ITS SCOPE: REFUSED (Denied), AS IT SHOULD BE")
+    written = vm.command("cat data/input/trackpad.conf")
+    require(written, "tap-ms 300")
+    require(written, "speed 9000")
+    # Another version is refused whole, and the defaults come back; so they do when the file is removed. No restart.
+    require(vm.command("write data/input/trackpad.conf trackpad-config 2"), "WROTE")
+    until("[USB_HID] data/input/trackpad.conf REFUSED: it is version 2, and only version 1 is read; THE DEFAULTS")
+    until(defaults, times=2)
+    require(vm.command("rm data/input/trackpad.conf"), "OK")
+    until("[USB_HID] NO data/input/trackpad.conf: THE DEFAULTS", times=2)
+    assert vm.services()["usb_hid"] == pid, (pid, vm.services()["usb_hid"])
+    out = until("[USB_HID] data/input/trackpad.conf OPENED FOR WRITING")
+    assert out.count("OPENED FOR WRITING") == 1, out[-3000:]
+    print("PASS: usb_hid: data/input/trackpad.conf read through its read-only scope, changes applied with no restart, its write refused", flush=True)
+
+
 def usb_suite(vm):
     """USB keyboards and pointers (issue 164): usb_host finds a keyboard behind a hub and a tablet on a root port (and a
     mouse plugged in later), usb_hid turns their reports into keys and pointer events; devices come and go at run time,
@@ -19201,6 +19249,7 @@ def usb_suite(vm):
     assert started.index("[INIT] STARTED vfs_server PID") < started.index("[INIT] STARTED usb_hid PID"), started[-3000:]
     assert "usb_hid: NO FILES IN" not in started, started[-3000:]
     require(vm.command("ls data"), "input")
+    trackpad_settings(vm)
 
     def typed(keys, hold=None):
         # The keys program's lines for keys sent to the USB keyboard.
