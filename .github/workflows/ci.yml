@@ -235,7 +235,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: QEMU for aarch64, AAVMF and FAT tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils ipxe-qemu dosfstools mtools swtpm swtpm-tools
+        # seabios holds vgabios-bochs-display.bin, the ROM of U-Boot's bochs-display (000-KRN-0335).
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64 qemu-utils ipxe-qemu seabios dosfstools mtools swtpm swtpm-tools
       - name: Toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - name: Build for aarch64
