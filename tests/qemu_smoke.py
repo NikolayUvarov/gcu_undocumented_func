@@ -12965,12 +12965,12 @@ def telnet_check(args, disk):
         telnet_raw(vm, line, ln)
         telnet_asked(vm, asked, unnamed)
         full = telnet_window(vm, switch, sw)
-        # MC-10.2, MC-10.3: the sessions' lines in the log, and nothing typed or shown.
-        log = vm.command("dmesg -s telnet")
+        # MC-10.2, MC-10.3: the console sessions' lines in the log (a session in a window logs to the shell's window,
+        # its console), and nothing typed or shown.
+        log = ANSI.sub("", vm.log)
         refused = re.findall(rf"\[TELNET\] 10\.0\.2\.2:{sw} OPTIONS REFUSED: ([\d ]+)", log)
-        assert {int(n) for found in refused for n in found.split()} == {34, 5}, log  # LINEMODE asked, STATUS offered
-        require_all(log, f"[TELNET] 10.0.2.2:{sw} CONNECTED {cols}x{rows}",
-                    f"[TELNET] 10.0.2.2:{sw} CLOSED BY THE SERVER, ", f"[TELNET] 10.0.2.2:{sw} SIZE {full[0]}x{full[1]}",
+        assert {int(n) for found in refused for n in found.split()} == {34, 5}, refused  # LINEMODE asked, STATUS offered
+        require_all(log, f"[TELNET] 10.0.2.2:{sw} CONNECTED {cols}x{rows}", f"[TELNET] 10.0.2.2:{sw} CLOSED BY THE SERVER, ",
                     f"[TELNET] 10.0.2.2:{ln} CONNECTED (RAW)", f"[TELNET] 10.0.2.2:{ln} CLOSED BY THE SERVER, ",
                     f"[TELNET] 10.0.2.2:{unnamed} NOT IN ITS GRANT: THE USER IS ASKED",
                     f"[TELNET] 10.0.2.2:{unnamed} NOT CONNECTED: REFUSED BY THE USER")
@@ -12978,7 +12978,7 @@ def telnet_check(args, disk):
         for typed in ("admin", "secret-pw", "HELO", "мир", "MIND-SW24", "Bye."):
             assert not any(typed in row for row in lines), (typed, lines)
         assert "secret-pw" not in vm.log, "the password typed is nowhere in the log"
-        print("PASS: telnet's log: CONNECTED, the options refused, SIZE, CLOSED BY THE SERVER with the bytes each way, "
+        print("PASS: telnet's log: CONNECTED, the options refused, CLOSED BY THE SERVER with the bytes each way, "
               "the question and its refusal; nothing typed or shown, the password nowhere", flush=True)
     finally:
         vm.close()
@@ -13143,7 +13143,8 @@ def telnet_asked(vm, server, port):
 
 def telnet_window(vm, switch, port):
     """In wm: telnet started in the shell's window opens a window of its own; given the whole screen (Alt+F), it sends
-    NAWS again, and the server's menu, drawn again, shows the new size."""
+    NAWS again, and the server's menu, drawn again, shows the new size. Its log goes to the shell's window, its
+    console, so the server's events and --dump's file tell what happened."""
     events, since = switch.events, len(vm.log)
     vm.send("wm\n")
     vm.expect("[WM] READY", timeout=180)
@@ -13153,26 +13154,23 @@ def telnet_window(vm, switch, port):
     time.sleep(1)
     since, mark = len(vm.log), events.mark()
     vm.send_bytes(f"telnet --dump ram:window.txt 10.0.2.2 {port}\r".encode())  # through wm to the shell's window
-    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED ", since, timeout=60)
-    first = telnet_size(vm, since, port, "CONNECTED")
-    assert events.wait("naws", since=mark) == first, (events.of("naws"), first)
+    vm.logged(f'"telnet 10.0.2.2:{port}"', since, timeout=60)  # its window
+    first = events.wait("naws", since=mark)
     events.wait("state", "username", since=mark)
     vm.send_bytes(b"admin\r")  # to telnet's window, in front as a new window is
     events.wait("state", "password", since=mark)
     vm.send_bytes(b"secret-pw\r")
     assert events.wait("drawn", since=mark) == (*first, "")
-    since, mark = len(vm.log), events.mark()
+    mark = events.mark()
     vm.hmp("sendkey alt-f")  # the window in front gets the whole screen (211-APP-0014)
     vm.serial(enter=False)
-    vm.logged(f"[TELNET] 10.0.2.2:{port} SIZE ", since)
-    full = telnet_size(vm, since, port, "SIZE")
+    full = events.wait("naws", since=mark)
     assert full[0] > first[0] and full[1] > first[1], (first, full)
-    assert events.wait("naws", since=mark) == full, events.of("naws")
     assert events.wait("drawn", since=mark) == (*full, ""), events.items[mark:]
-    since = len(vm.log)
+    mark = events.mark()
     vm.send_bytes(b"q")
-    vm.logged(f"[TELNET] 10.0.2.2:{port} CLOSED BY THE SERVER, ", since)
-    vm.logged("[TELNET] SCREEN WRITTEN TO ram:window.txt", since)
+    events.wait("state", "bye", since=mark)
+    time.sleep(1.5)  # the end in its window, the screen written
     vm.send_bytes(b"x")  # its window goes
     time.sleep(1.5)
     since = len(vm.log)
