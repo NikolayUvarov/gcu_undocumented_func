@@ -1,6 +1,6 @@
 # 213-DRV-0130 — `rtl8168` serves the stack's frame ring, so a visit of the stack needs no call while nothing moves
 
-**Type:** driver (`rtl8168`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-03: the ring served on the Ryzen, card 0 never passed over in a 3-hour boot; left: the agent's session without stalls, camera streams, 213-DRV-0031's transfers) · **Blocked by:** — · **Main task:** [213](213-amd-ryzen-pc.md), [550](550-network-on-real-hardware.md) · **Constitution:** MC-6.1, MC-12.1
+**Type:** driver (`rtl8168`) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-09: in `main` since round 201; the ring served on the Ryzen, card 0 never passed over in a 3-hour boot; left: the agent's session without stalls, camera streams, 213-DRV-0031's transfers, all on the Ryzen) · **Blocked by:** the Ryzen back on MIND Core (it has run Linux since 2026-12-03) · **Main task:** [213](213-amd-ryzen-pc.md), [550](550-network-on-real-hardware.md) · **Constitution:** MC-6.1, MC-12.1
 
 ## Problem
 
@@ -92,6 +92,15 @@ Not shown:
 - **Camera streams.** No camera streamed in boot 142 or 143. Card 0 was therefore not seen in the minutes of camera streams
   where boot 140 passed it over.
 - **213-DRV-0031's wired transfers** were not measured again.
+
+**2026-12-09: in `main` since round 201** (423725cb41be, 2026-12-03; the branch's commit 3a1750502), with the gate of that
+round green. QEMU's suites start no `rtl8168`, so the gate says nothing of the ring on the card.
+- **Shown** (the bench release 202612021426, whose `rtl8168` is this branch's): the ring attached, and card 0 never passed
+  over in boots 142 and 143.
+- **Not shown, all on the Ryzen:** the agent's session without stalls, with the stalls told apart from the network's;
+  minutes of camera streams and log reads with card 0 never passed over; 213-DRV-0031's wired transfers measured again.
+- **What they wait for:** no MIND build has run on the Ryzen since 2026-12-03 17:17 UTC. It runs Linux for the
+  maintainer's other project, and its MIND agent is offline.
 
 **2026-12-03, with `main` 9324d1878 merged** (LEG9, `MIND_SSHD`): `scripts/ci_local.sh` passed these groups:
 - "build (x86)";

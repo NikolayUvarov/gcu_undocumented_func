@@ -1,6 +1,6 @@
 # 100004-LNK-0057 — A board's card written again keeps the board's Effector agent and device key, and takes the owner's policy rules
 
-**Type:** writer (`scripts/build_and_write.sh`) · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress (2026-12-02; the writer's part on `claude/100004-LNK-0057-board-keeps-its-agent`, the board run left) · **Blocked by:** — (the run on the Zero 3 needs a card the maintainer writes) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-7.5, MC-12.1, MC-12.3
+**Type:** writer (`scripts/build_and_write.sh`) · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress (2026-12-09: in `main` since round 201; the keep seen on the H5, and the Zero 3's releases through the server no longer refused; left: the Zero 3's card written again, keeping its agent and device key) · **Blocked by:** — (the next write of the Zero 3's card, the maintainer's act) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-7.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -54,16 +54,59 @@ On 2026-12-02 the Orange Pi Zero 3's card was written again with `--board orange
 - [x] `--effector-allow`: the rules on a new agent's card and on a kept agent's card, each in place of the rule of its key and never doubled, read back; a policy the gateway would refuse never written; every refusal before anything is built. The script's check and edit give the gateway's and the shell's answers on every policy and rule of the corpus (`tests/build_and_write_args_test.py`, `PolicyGrammar`).
 - [x] The docs, in English and Russian.
 - [ ] **On the Zero 3** (MC-12.1): its card, written again with `--board orangepi-zero3 --slots --link-dev --mmc-write --keep-settings --effector-from mind_353abc18de2dbd0e --effector-allow "update apply" <n>`:
-  - comes up as `mind_f808848841176c39` again, with no new activation, and its boot log shows `EFFECTOR: CONNECTED TO … (PINNED)`;
+  - comes up as its own agent again, with no new activation, and its boot log shows `EFFECTOR: CONNECTED TO … (PINNED)`. The agent was `mind_f808848841176c39` when this was written, and is `mind_1e8775b267ad2e3c` since 2026-12-02 (Progress);
   - keystore logs the same `DEVICE KEY READY: MIND …` label as before the write;
   - a release sent through the server is no longer refused by the gateway's policy (`update-begin`), once the board has a clock (100004-MOB-0016).
 
-  The maintainer activates `mind_f808848841176c39` once and writes the card. `mind_b91c6071877800c1` cannot come back: its files were on the card written over.
+  The maintainer activated `mind_1e8775b267ad2e3c` on 2026-12-02 and writes the card. `mind_b91c6071877800c1` and `mind_f808848841176c39` cannot come back: their files were on cards written over.
+
+## Progress (2026-12-09)
+
+**In `main` since round 201** (423725cb41be, 2026-12-03; the branch's commit c2fcb1ae2), with the gate of that round green.
+The cards below were written on 2026-12-02 from `fast-test` 7a0af44dc, whose `scripts/build_and_write.sh` is byte for byte
+the one in `main`.
+
+**The H5 kept its agent and device key** (MC-12.1: the H5, not the Zero 3 that the criterion names). Its card was written
+again with `--keep-settings` and `--effector-from`. Its kept store, `mind_c6011736a9a6e7b3`, recorded the old card's device
+key `MIND 64364FDE`. The board's log at 09:45 UTC, over its cable:
+
+```
+[KEYSTORE] DEVICE KEY FROM system/keystore/device.key (ON DISK, NOT SEALED)
+[KEYSTORE] DEVICE KEY READY: MIND 64364FDE (ED25519, CERTIFICATE 240 BYTES)
+EFFECTOR: AGENT mind_c6011736a9a6e7b3 TO hesere.uz/effector (0 SAVED RESULTS, 0 TO ACKNOWLEDGE)
+```
+
+It connected once its Wi-Fi joined on 2026-12-03, and the maintainer activated it then for the first time. So "no new
+activation" was not shown there.
+
+**The Zero 3 came up as a new agent.** Its card was written with `--keep-settings --effector-from mind_353abc18de2dbd0e
+--effector-allow "update apply"`. Its log at 09:45 UTC:
+- `DEVICE KEY MADE AND STORED`, `DEVICE KEY READY: MIND D43C88C1`;
+- `EFFECTOR: NEW AGENT ID mind_1e8775b267ad2e3c`, not `mind_f808848841176c39`.
+
+**Why, as far as it was read:**
+- Its kept store, `host-mind-orangepi-zero3` (saved 09:37 UTC), holds no agent ID and no device key. So the card read
+  before the write had none to keep, and the store is named by the host name instead.
+- Asked that day whether the card had been written twice, the first time without `--keep-settings`, the maintainer said
+  it possibly had. Such a first write would have left nothing for the second to keep.
+- The script's path for this case was not traced further.
+
+**The third point of the criterion was shown on the Zero 3.** With `update apply` put by `--effector-allow`, releases
+202612021159 and 202612022118 went through the server's `update_agent`, and `init` confirmed each one. The gateway did not
+refuse `update-begin`.
+
+**Left:** the Zero 3's card written again with `--keep-settings`. It should come up as `mind_1e8775b267ad2e3c` with no
+new activation and the device key `MIND D43C88C1`. The write is the maintainer's. Since 2026-12-09 the boards' cards and
+releases are worked by Codex's session (`ALL/2026-12-09T1003Z-DRV-MOB-who-works-on-what-the-orange-pi-port-with-codex.md`
+on `internal-dev-messages`); this criterion stays LNK's.
+
+**Not changed here:** `docs/write-disk.md` section 5 and its Russian version still name `mind_f808848841176c39` as the
+agent to keep. They are left for a change of their own.
 
 ## Related
 
-- [100004-LNK-0055](100004-LNK-0055-a-boards-card-joins-effector.md): `--effector-from`, the new agent.
-- [100004-LNK-0056](100004-LNK-0056-the-time-servers-on-a-boards-card.md): the time servers' lines.
+- [100004-LNK-0055](../issues-done/100004-LNK-0055-a-boards-card-joins-effector.done): `--effector-from`, the new agent (done).
+- [100004-LNK-0056](../issues-done/100004-LNK-0056-the-time-servers-on-a-boards-card.done): the time servers' lines (done).
 - [801-LNK-0046](801-LNK-0046-each-machines-settings-kept-onto-any-new-disk.md): each machine's settings kept apart.
 - [800-LNK-0023](800-LNK-0023-keep-the-effector-agent-across-a-write.md), [800-LNK-0024](800-LNK-0024-keep-the-owners-settings-across-a-write.md): `--keep-effector`, `--keep-settings`.
 - [100004-MOB-0011](100004-MOB-0011-the-boards-word-in-build-and-write.md): `--board`.
