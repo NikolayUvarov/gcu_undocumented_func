@@ -1,6 +1,6 @@
 # 100004-NET-0108 — `wlan` asks a FullMAC radio for its events and frames only when it is due, not at every client's call
 
-**Type:** `wlan` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-03: in `main` since round 204; MOB's run on the H5 waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3
+**Type:** `wlan` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-09: in `main` since round 204; the H5's first run recorded, a download timed apart awaited) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3
 
 ## Problem
 
@@ -24,6 +24,13 @@ MOB timed `bcm_fmac`'s service loop on the Orange Pi Zero Plus2 during a downloa
 3. **The stack's `receive`** with nothing queued asks a FullMAC radio only when due. Otherwise it answers `empty` at once.
 4. **`wait` stays unused.** `wlan` cannot hold a call to the radio while it serves the stack.
 5. **A SoftMAC radio** (`wlanhw`, `wlansim`) is asked as before.
+
+## Progress
+
+- **2026-12-07, MOB's run on the H5** (release 202612071704, `main` 1ce4c4de3 with DRV's display loop and IR keys; `KRN/2026-12-07T1733Z-MOB-h5-main-timings-and-the-measurements-still-open.md`; the evidence, `docs/boards/2026-12-07-h5-timings.md` at [2463b4cd7](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/2463b4cd7977cdfc3cb44c681009d4cfc9e1830e/docs/boards/2026-12-07-h5-timings.md) (not in `main` yet)):
+  - four 1 MiB deliveries, checked: 91.5, 112.4, 115.0 and 109.6 KiB/s end to end;
+  - `bcm_fmac` in one 60-second window ending at uptime 545.8 s: 13804 calls (`receive` 7820, `send` 494, `event` 5490) and 4785 idle waits; 1718 frames in, 494 out; no queue overflow, busy send, sequence gap or dropped bundle in that window. Before, `wlan` made 5500 to 8300 calls in 10 s during a download (`KRN/2026-12-03T1138Z-MOB-…`);
+  - the window holds idle time, so it does not give the calls per second of a download (MOB); criterion 4 waits for a download timed apart, and for a throughput measured before this task on the same board to compare with.
 
 ## Acceptance criteria
 
