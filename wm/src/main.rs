@@ -537,7 +537,7 @@ fn place_reef(backdrop: &mut Backdrop, term: &Terminal, cell: (usize, usize)) ->
     problem
 }
 
-// `[WM] AQUARIUM SEED 3 (RANDOM): TRAVEL ON 160X50 CELLS, 1210 KIB, 10 FRAMES A SECOND` when a reef started: the seed
+// `[WM] AQUARIUM SEED 3 (RANDOM): TRAVEL ON 160X50 CELLS, 181 KIB, 10 FRAMES A SECOND` when a reef started: the seed
 // gives the same reef again (`aquarium-seed`).
 fn reef_line(backdrop: &mut Backdrop) {
     if !core::mem::take(&mut backdrop.started) { return; }
