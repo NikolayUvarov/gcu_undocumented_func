@@ -1,6 +1,6 @@
 # 000-KRN-0336 — The aarch64 USB image's log partition check fails: a line logged and flushed is not in the saved log
 
-**Type:** `logd`, `vfs_server`, CI · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-12-09: found, not explained) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
+**Type:** `logd`, CI · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-09: explained; `logd` fixed and the group added on its branch) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
 
 ## Problem
 
@@ -37,10 +37,30 @@ Run on x32-128 through Effector: each commit built for aarch64 with `--fixtures`
 2. **Bring the check into the gate:** an aarch64 USB image group in `scripts/ci_local.sh`, once it passes, so the Effector gate covers what only GitHub covered.
 3. **Find the November commits' other failure,** if it bears on this.
 
+## Found (2026-12-09)
+
+**The line was saved; `grep` did not print it.**
+- **Where it was seen.** The run was repeated on this branch (`main` a4c0843b0, QEMU 8.2.2 in this session's container), with the booted disk kept. On the host, `mtype` reads `boot0001.log`: 18505 bytes, `[   23.472] shell(33) LOG-PARTITION-CHECK` at byte 17324.
+- **What `grep` met.** The same file has two NUL bytes, at 2752 and 2970: `[VIRTIO_INPUT] QEMU Virtio Keyboard\0 KEYBOARD …` and the tablet's line. `virtio_input` prints the device's `ID_NAME` config field for the length QEMU gives, and that length counts the field's NUL.
+- **Why it printed nothing.** `grep` (`search/src/grep.rs`) takes a stream with a NUL in its first 4 KiB for binary, and prints none of its lines. So `cat log:… | grep LOG-PARTITION-CHECK` found the line and showed nothing.
+- **Why only aarch64.** Only aarch64's `virt` has these devices; x86 boots with PS/2 and USB.
+- **A correction.** The earlier note here said "nothing later reached the file". That was wrong: `cat` on the screen shows a file's first 16 KiB, and its "1032 MORE BYTES" held the rest.
+
+**Done on `claude/000-KRN-0336-the-aarch64-usb-images-log`:**
+- **`logd` keeps a record to one line of text** (`logd/src/ring.rs`). A NUL is dropped, and any other control character becomes a space: tab, escape, carriage return, line feed, DEL. So no service's stray byte makes the system log, or the file saved from it, binary for a reader.
+  - Host test `a_record_is_one_line_of_text` (`tests/logd_host.rs`). It fails on `main`'s ring and passes here: 5 tests.
+- **The aarch64 group: `aarch64: USB image`** in `scripts/ci_local.sh`, the same commands as GitHub's step. `scripts/land.py` estimates it at 420 s.
+- **Run here** (QEMU 8.2.2, 4 vCPUs): built for aarch64 with the fixtures, `tests/usb_image_smoke.py --arch aarch64` passed, all four parts:
+  - the image;
+  - the store's own partition;
+  - the GPT disk beside a Linux partition;
+  - the slots.
+- **DRV asked** (`issues/requests-DRV.md`): `virtio_input` cuts the name at its NUL. Its name is used beyond the log.
+
 ## Acceptance criteria
 
-- [ ] `tests/usb_image_smoke.py --arch aarch64` passes on `main`'s tree.
-- [ ] The gate runs it (a group in `scripts/ci_local.sh --list`).
+- [ ] `tests/usb_image_smoke.py --arch aarch64` passes on `main`'s tree. (It passes on this branch's tree in this session's container; `main`'s once this lands.)
+- [ ] The gate runs it (a group in `scripts/ci_local.sh --list`): `aarch64: USB image`, on this branch; checked once a gate runs it.
 
 ## Related
 
