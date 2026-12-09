@@ -50,9 +50,16 @@ The plan was made with three changes of detail, decided while making it.
 - **A connection past its bound** is ended by the service's once-a-second look, even if its client asks no more.
 - **No close_notify** is sent on a connection that TCP never set up.
 
-**Tested so far:**
-- Built for x86 with no warning: `tls`, `netstack`, `libmind`, and every program above.
-- `scripts/mind_idl.py --check`: 36 interfaces up to date.
+**Tested** in this session's container (QEMU 8.2.2, 4 vCPUs), on the branch over `main` f5aad4705:
+- **Built** for x86 and aarch64: `tls`, `netstack`, `libmind` and every program above, with no warning of theirs.
+- **`scripts/mind_idl.py --check`:** 36 interfaces up to date. Host tests `idl_host` 11, `idl_fuzz_host` 3 and `effector_wire_host` 19 passed.
+- **x86:**
+  - the `tls` and `net` suites passed, 40 checks;
+  - the `effector` suite passed, the agent through `mind::tls::connect_pins`. That covers the server out of reach, a server with another certificate, and the clock at 2000.
+- **aarch64:** the `tls` and `effector` suites passed, the new checks among them.
+- **The new checks' lines (x86):**
+  - `[ 10.589] … SESSION 9 OF PID 29: mind.test VERIFIED` came before `[ 20.043] … SESSION 8 OF PID 33: silent.test FAILED: Timeout`;
+  - `PROCESS 44 ENDED: SESSION 10 CLOSED` for the killed client.
 
 **Criterion 2 is checked in QEMU, not on the host.**
 - The service's session logic runs on rustls's unbuffered connections in a `no_std` program; a host harness for it would be a second copy of the service.
@@ -62,8 +69,8 @@ The plan was made with three changes of detail, decided while making it.
 
 ## Acceptance criteria
 
-- [ ] `tls.wit` 2.0 generated and committed; `tls` and every client built for x86 and aarch64.
-- [ ] Two clients, one connect stalled to its deadline while the other's connection and `send`/`receive` progress (the QEMU `tls` suite, as above); cancellation and cleanup: a client that ends while its connection waits has its session closed. PID ownership is 1.x's lookup of every call, unchanged.
+- [x] `tls.wit` 2.0 generated and committed; `tls` and every client built for x86 and aarch64.
+- [x] Two clients, one connect stalled to its deadline while the other's connection and `send`/`receive` progress (the QEMU `tls` suite, as above); cancellation and cleanup: a client that ends while its connection waits has its session closed. PID ownership is 1.x's lookup of every call, unchanged.
 - [ ] The QEMU network groups pass on both architectures (the landing gate).
 
 ## Related
