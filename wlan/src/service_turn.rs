@@ -25,3 +25,15 @@ impl Asking {
     pub fn due(&self, now: u64, period: u64) -> bool { self.passed || self.brought || self.empty_at.map_or(true, |at| now < at || now - at >= period) }
     pub fn asked(&mut self, brought: bool, now: u64) { (self.passed, self.brought) = (false, brought); if !brought { self.empty_at = Some(now); } }
 }
+
+// A FullMAC radio's next frame is taken only while the stack's queue has room, so none is dropped after it (100004-NET-0109).
+#[derive(Default)]
+pub struct Room { pub stops: u64, pub highest: usize }
+impl Room {
+    pub fn take(&mut self, queued: usize, capacity: usize) -> bool {
+        self.highest = self.highest.max(queued);
+        if queued < capacity { return true; }
+        self.stops += 1;
+        false
+    }
+}
