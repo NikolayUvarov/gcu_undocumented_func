@@ -1119,11 +1119,6 @@ def normal_suite(vm):
     services = vm.services()
     tree = vm.arch == "aarch64" and "acpi=off" in (getattr(vm.args, "machine", None) or "")
     assert ("gpio" in services) == tree and "battery" not in services, services
-    # 100004-KRN-0332: init reads the boot screen's physical address (sunxi_display's `fb=`) under an observe privilege of
-    # its own; without it the kernel refused the read and the H5's driver never got `fb=`.
-    init = vm.command("dmesg -s init", raw=True)
-    assert "THE BOOT SCREEN'S ADDRESS NOT READ" not in init, init
-    assert getattr(vm.args, "headless", False) or re.search(r"\[INIT\] THE BOOT SCREEN AT 0x[0-9a-f]{4,}", init), init
     if vm.arch == "aarch64":
         if not tree: require(vm.log, "[INIT] gpio NOT STARTED: NO DEVICE")  # init's lines reach the serial line there
         else: require(vm.log, "[GPIO] pl061 WITH 8 PINS")
@@ -1362,6 +1357,10 @@ def normal_suite(vm):
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
     shell = str(services["shell"])
     assert fronts[:3] == [shell, "5", shell], (fronts, shell)
+    # 100004-KRN-0332: init read the boot screen's address (sunxi_display's `fb=`) under an observe privilege of its own.
+    init = vm.command("dmesg -s init", raw=True)
+    assert "THE BOOT SCREEN'S ADDRESS NOT READ" not in init, init
+    assert getattr(vm.args, "headless", False) or re.search(r"\[INIT\] THE BOOT SCREEN AT 0x[0-9a-f]{4,}", init), init
     # 000-KRN-0110, last: `stop` halts, and the kernel says so on COM1 and over the screen once the other CPUs stopped.
     vm.send("stop\n")
     vm.expect("MIND CORE KERNEL: THE SYSTEM IS STOPPED", timeout=30)
