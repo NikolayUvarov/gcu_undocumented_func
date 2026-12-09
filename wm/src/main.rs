@@ -1132,7 +1132,11 @@ fn main(info: &'static BootInfo) {
         if backdrop.shown() && (pattern_due || now >= next_info) {
             if pattern_due {
                 backdrop.advance(now - last_pattern);
-                (last_pattern, next_pattern) = (now, now + backdrop.interval());
+                // The aquarium keeps its frames a second: the next frame is due an interval after this one was, not after
+                // it began late, unless it is a whole interval late (000-APP-0171).
+                let interval = backdrop.interval();
+                let next = if backdrop.scene.is_some() && now < next_pattern + interval { next_pattern + interval } else { now + interval };
+                (last_pattern, next_pattern) = (now, next);
             }
             if now >= next_info {
                 next_info = now + INFO_MS;
