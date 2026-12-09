@@ -57,6 +57,18 @@ Run on x32-128 through Effector: each commit built for aarch64 with `--fixtures`
   - the slots.
 - **DRV asked** (`issues/requests-DRV.md`): `virtio_input` cuts the name at its NUL. Its name is used beyond the log.
 
+## Found in round 213's gate (2026-12-09)
+
+**The group failed once, on acc2, before the log check:** `app2` was not in `list`.
+- **The cause.** The shell's `list` holds 64 programs (`shell/src/programs.rs`), and aarch64's image built with the fixtures has 73. So `list` drops 9, and says `PROGRAMS ON DISK (64)`.
+- **Why the 9 change.** They are the first past 64 in the order the loader reads the slot's directory. `make_usb_image.py` makes the volume with QEMU's vvfat, which reads its host directory in that file system's order.
+  - Round 212's run on acc1 dropped `blocks`, `download` and 7 others.
+  - Round 213's run on acc2 dropped `app2`, `console`, `grep`, `webcheck` and 5 others.
+- **Not this round's.** No request of round 213 adds a program.
+- **Done on this branch.** The check lists its four programs by a mask (`list app*,*clock`): the shell matches before it counts, so the bound does not reach them.
+  - The bound itself is the shell's, which is APP's: a request in `issues/requests-APP.md`.
+  - The loader's own list holds 128 (`idl/loader.wit`), and aarch64's slot has 124 programs and services: [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.md).
+
 ## Acceptance criteria
 
 - [ ] `tests/usb_image_smoke.py --arch aarch64` passes on `main`'s tree. (It passes on this branch's tree in this session's container; `main`'s once this lands.)
