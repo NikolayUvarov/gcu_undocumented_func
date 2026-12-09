@@ -32,6 +32,15 @@
 - **On the Ryzen and a board:** `bench nn` on 1 and N cores, with SIMD, the configuration named.
 - **Docs:** `docs/nn` or the runtime's README; `bench nn` in `docs/tools`.
 
+## Progress (2026-12-09): how NEON can reach a program
+
+- **The kernel is ready.** It saves V0–V31, FPCR and FPSR for every task and lets EL0 use them (250-KRN-0056, in `main` since 2026-10-10).
+- **The compiler is not, on our target.** Programs are built for `aarch64-unknown-none-softfloat`. There `#[target_feature(enable = "neon")]` is refused: `enabling the neon target feature on the current target is unsound due to ABI issues` (lint `aarch64_softfloat_neon`, deny by default, rust-lang/rust#134375, to become a hard error). Tried in this container with the pinned toolchain.
+- **Two ways, to choose with KRN:**
+  1. **Inline assembly** with `.arch_extension simd`, as `tests/busy_app.rs` writes its V registers. Nothing changes in the build. The kernels for f32 (`fmla` by element, a 4 × 16 block) and int8 (`smlal` into i32, as the A53 has no `sdot`) are written by hand.
+  2. **`nnd` and the voice engines built for `aarch64-unknown-none`**, hard-float, where NEON is on and the intrinsics and the compiler's own vectorizing work. That adds a target to `rust-toolchain.toml` and a line to `scripts/build_aarch64.sh` for those crates: `KRN`'s files. 250-KRN-0056 names this "the tools track's step".
+- **Next:** asking KRN which. The second serves every engine at once; the first can start alone.
+
 ## Related
 
 [178](178-models-on-every-accelerator.md); [262](262-model-runtime-on-the-machines-full-hardware.md) (`nnd`); 262-KRN-0178 (`nnd` as a boot service); DRV's 178-DRV-0128 (the Ryzen's GPU, step 3).
