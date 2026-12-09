@@ -30,7 +30,10 @@ fn a_switchs_login() {
     assert!(data.is_empty());
     let mut answer = vec![IAC, DO, ECHO, IAC, DO, SGA, IAC, WILL, TTYPE, IAC, WILL, NAWS, IAC, SB, NAWS, 0, 80, 0, 24, IAC, SE];
     assert_eq!(t.take_out(), answer, "each taken, and the size sent at once");
-    assert!(t.echoes() && t.enter() == b"\r\0", "a server that echoes gets CR NUL");
+    assert!(t.echoes());
+    let enter = t.enter();
+    t.send_data(enter);
+    assert_eq!(t.take_out(), b"\r\0", "a server that echoes gets CR NUL");
     let data = screen(&mut t, &[IAC, SB, TTYPE, 1, IAC, SE, b'\r', b'\n', b'U', b's', b'e', b'r', b':', b' ', IAC, SB, TTYPE, 1, IAC, SE, IAC, SB, TTYPE, 1, IAC, SE]);
     assert_eq!(data, b"\r\nUser: ");
     answer = [&[IAC, SB, TTYPE, 0][..], b"XTERM", &[IAC, SE, IAC, SB, TTYPE, 0], b"VT100", &[IAC, SE, IAC, SB, TTYPE, 0], b"VT100", &[IAC, SE]].concat();
@@ -131,13 +134,21 @@ fn cr_lf_and_cr_nul() {
     assert_eq!(screen(&mut t, b"\0d"), b"d", "across two reads too");
     t.send_data(b"x\ry\r\nz\r");
     assert_eq!(t.take_out(), b"x\r\0y\r\nz\r\0", "a CR alone goes with NUL");
+    // Enter to a server that echoes, outside BINARY: CR NUL, one NUL.
+    screen(&mut t, &[IAC, WILL, ECHO]);
+    let _ = t.take_out();
+    let enter = t.enter();
+    t.send_data(enter);
+    assert_eq!(t.take_out(), b"\r\0");
     // In BINARY both ways, CR is a byte like another.
-    screen(&mut t, &[IAC, DO, BINARY, IAC, WILL, BINARY, IAC, WILL, ECHO]);
+    screen(&mut t, &[IAC, DO, BINARY, IAC, WILL, BINARY]);
     let _ = t.take_out();
     assert_eq!(screen(&mut t, b"a\r\0b"), b"a\r\0b");
     t.send_data(b"x\ry");
     assert_eq!(t.take_out(), b"x\ry");
-    assert_eq!(t.enter(), b"\r");
+    let enter = t.enter();
+    t.send_data(enter);
+    assert_eq!(t.take_out(), b"\r", "Enter in BINARY: CR alone");
 }
 
 #[test]

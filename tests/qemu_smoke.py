@@ -13060,7 +13060,7 @@ def telnet_console(vm, switch, port):
     events.wait("drawn", since=mark)
     # The server refused BINARY both ways: an Enter went as CR NUL.
     sent = b"".join(item[0] for item in events.of("bytes"))
-    assert b"n\r\x00" in sent and b"secret-pw\r\x00" in sent, sent[-200:]
+    assert b"n\r\x00" in sent and b"secret-pw\r\x00" in sent and b"\r\x00\x00" not in sent, sent[-200:]
     assert ("DONT", 0) in events.of("refused") and ("WONT", 0) in events.of("refused"), events.items
     # The menu: reverse video, DEC line drawing, bold, UTF-8 from a server without BINARY, the remote title.
     screen = telnet_screen(vm, "MIND-SW24 MANAGEMENT", f"Window: {cols}x{rows}")
