@@ -1,6 +1,6 @@
 # 100004-APP-0165 — `beep` plays its notes as one stream, with no silence between its blocks
 
-**Type:** tools (`beep`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (written; the QEMU `hda` suite and DRV's H5 run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H and G · **Constitution:** MC-12.1, MC-12.3
+**Type:** tools (`beep`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (done in QEMU on x86, 2026-12-09; DRV's H5 run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H and G · **Constitution:** MC-12.1, MC-12.3
 
 **Asked by:** DRV, 2026-12-08, in [requests-APP.md](requests-APP.md) ("Continuous beep output between generation chunks") and `APP/2026-12-08T1836Z-DRV-beep-chunk-gaps-on-h5.md` on `internal-dev-messages`, from the H5 listening check of [100004-DRV-0123](100004-DRV-0123-the-h5s-audio-codec.md). The evidence: [the audio audit](../issues-audit/2026-12-08-h5-audio-listening-audit.md).
 
@@ -43,7 +43,10 @@
   - the `hda` suite's check (07a8ce6b0a);
   - `beep/src/main.rs`, which now writes every block to one `Stream` and flushes it at the end.
 - **Built** for x86_64 and aarch64 (`aarch64-unknown-none-softfloat`). `tests/beep_host.rs` passes (5).
-- **Not run yet:** the `hda` and `audio` suites. This container has no QEMU, and the Effector machines are taken by round r209's gate.
+- **The QEMU suites** (2026-12-09, through Effector, Ubuntu 22.04, QEMU 8.2.2 (qemu.org), OVMF 2022.02, TCG, 4 CPUs; QEMU's emulation, not a machine, MC-12.1):
+  - **without the fix,** on 07a8ce6b0a, on `acc-1`: the `hda` suite failed as it should. It found 20 silences of 64 frames or more in the trumpets, at 0.1, 0.207, 0.313, 0.42 s and so on: one after each block of 100 ms (4800 frames, padded to the next 4 KiB buffer);
+  - **with the fix,** on 1dfd4359e, on `acc-2`: `hda` and `audio` passed. `hda` says "beep's tones through the output stream with no silence between its blocks"; `audio` gives the opening, the notes, the pause, `left` and `right` as before.
+- **Left:** DRV's listening run on the H5, with the build's commit.
 
 ## Related
 
