@@ -542,9 +542,12 @@ def run(args, booted):
             baseline = heap_used(vm)
         cpus = vm.command("cpus")
         assert cpus.count("ONLINE=true") == args.cpus, cpus
-        listing = vm.command("list")
+        # By a mask: the shell's list holds 64 programs and aarch64's image with fixtures has 73, so a plain list drops 9 in
+        # the order vvfat read the host's directory (000-KRN-0336; the shell's bound is APP's, issues/requests-APP.md).
+        listing = vm.command("list app*,*clock")
+        require(listing, "PROGRAMS ON DISK MATCHING app*,*clock (4):")
         for name in ["app", "app2", "clock", "dzen-clock"]:
-            require(listing, name)
+            require(listing, f"  {name} ")
         for pid, name in enumerate(["app", "app2", "clock", "dzen-clock"], 1):
             require(vm.command(f"run {name} &"), f"PID={pid} NAME={name} BACKGROUND")
         first = task_rows(vm)
