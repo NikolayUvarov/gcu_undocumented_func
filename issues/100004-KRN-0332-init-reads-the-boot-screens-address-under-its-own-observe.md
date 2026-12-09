@@ -1,6 +1,6 @@
 # 100004-KRN-0332 — `init` reads the boot screen's address under an observe privilege of its own, so `fb=` reaches `sunxi_display`
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0125 · **Constitution:** MC-2.3, MC-6.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-09: in `main` since round 210; the H5 run waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0125 · **Constitution:** MC-2.3, MC-6.1, MC-12.3
 
 ## Problem
 
@@ -23,7 +23,7 @@ This is a fault of 100004-KRN-0325, not of the replacement: the DMA region match
 
 - [x] `init` builds for x86 and aarch64 with no warning.
 - [x] The normal suite passes on x86 and aarch64 QEMU (AAVMF with ramfb, and U-Boot's UEFI with bochs-display) and finds the boot screen's address. QEMU has none of the boards' display nodes, so this shows the read, not `sunxi_display`.
-- [ ] Every QEMU group on both architectures passes (the landing gate).
+- [x] Every QEMU group on both architectures passes (the landing gate): round 210 (`main` fbd33f86bb35), whose gate passed all 52 groups on both architectures on candidate ad5529d028ba (`x86: the window manager` passed when run again alone on x32-128, after a 12 s wait for `wm` ran out on its second lane while the machine's load was 37 on 32 threads).
 - [ ] On the H5 (DRV's run): `sunxi_display`'s arguments carry `fb=` the GOP's address, and a restart while a back buffer is scanned returns the scan-out. Not claimed until seen.
 
 ## Progress

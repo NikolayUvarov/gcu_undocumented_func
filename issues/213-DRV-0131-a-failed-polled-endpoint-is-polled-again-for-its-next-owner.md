@@ -1,6 +1,6 @@
 # 213-DRV-0131 — `usb_host`: a polled endpoint that failed is polled again for its next owner, so the cable's converter comes back
 
-**Type:** driver (`usb_host`, xHCI) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-03: the revival and its host cases on `claude/213-DRV-0131-a-failed-polled-endpoint-polled-again`, run on the Ryzen for 4 hours with no endpoint failing; left: a transaction error there) · **Blocked by:** — · **Main task:** [213](213-amd-ryzen-pc.md), [800](800-mind-link.md) · **Constitution:** MC-6.1, MC-12.1
+**Type:** driver (`usb_host`, xHCI) · **Owner:** `DRV` · **Priority:** P1 · **Status:** in progress (2026-12-09: in `main` since round 201; run on the Ryzen for 4 hours with no endpoint failing; left: a transaction error there, and the revival seen) · **Blocked by:** the Ryzen back on MIND Core (it has run Linux since 2026-12-03) · **Main task:** [213](213-amd-ryzen-pc.md), [800](800-mind-link.md) · **Constitution:** MC-6.1, MC-12.1
 
 ## Problem
 
@@ -80,6 +80,17 @@ BRANCH HEAD, COMMIT 861a7cf73578`). The tree is `claude/213-DRV-0127-usb-c-displ
 
 These suites show the paths the change sits on still work. None of them checks for a failed endpoint polled again, so
 the revival itself is shown by the host cases only.
+
+**2026-12-09: in `main` since round 201** (423725cb41be, 2026-12-03; the branch's commit 8925aa0c0), with the gate of that
+round green.
+- **Not shown:** the revival on the Ryzen. It needs a transaction error on the converter's endpoint, as a plug on the
+  same hub made in boot 140, and that may not come at will.
+- **What it waits for:** no MIND build has run on the Ryzen since 2026-12-03 17:17 UTC. It runs Linux for the
+  maintainer's other project, and its MIND agent is offline. Once it runs a build from `main` again, a device plugged
+  into the converter's hub (port 1.2, as the speakerphone was) is the way to try for the error. That plug needs someone
+  at the machine.
+- [213-DRV-0132](213-DRV-0132-the-bench-boots-end-at-1525-was-the-power-button.md), now in `main`, read the revival
+  for what could stop a long boot and found nothing.
 
 ## Related
 

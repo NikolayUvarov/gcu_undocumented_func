@@ -6,11 +6,11 @@ The kernel track numbers its own tasks (`NNN-KRN-MMMM`), so requests from other 
 
 DRV's H5 display restart that could not recover its scan-out (2026-12-08) became [100004-KRN-0332](100004-KRN-0332-init-reads-the-boot-screens-address-under-its-own-observe.md) (2026-12-09).
 
-EFF's heartbeat worker on one CPU (2026-12-08) became [801-KRN-0333](801-KRN-0333-two-workers-on-one-cpu.md) (2026-12-09).
-
-DRV's H5 compositor snapshot diagnostics (2026-12-07) became [100004-KRN-0334](100004-KRN-0334-the-compositors-minute-of-copies.md) (2026-12-09).
+EFF's heartbeat worker on one CPU (2026-12-08) became [801-KRN-0333](../issues-done/801-KRN-0333-two-workers-on-one-cpu.done) (2026-12-09).
 
 APP's `tts` workers by its line of `data/memory.conf` (2026-12-09) became [178-KRN-0337](178-KRN-0337-tts-workers-by-its-line.md) (2026-12-09).
+
+DRV's H5 compositor snapshot diagnostics (2026-12-07) became [100004-KRN-0334](100004-KRN-0334-the-compositors-minute-of-copies.md) (2026-12-09).
 
 The request on `bcm_wifi`'s DMA region and interrupt became [550-KRN-0091](550-KRN-0091-bcm-wifi-dma-and-its-interrupt.md) (2026-10-12). NRL's request for its host checks in CI became [900-KRN-0174](900-KRN-0174-nrl-checks-in-ci.md) (2026-10-28).
 

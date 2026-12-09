@@ -1,6 +1,6 @@
 # 100004-KRN-0334 — The compositor names a minute of its copies, so that a torn source can be told from a torn scan-out
 
-**Type:** `compositor` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0125 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** `compositor` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-09: in `main` since round 210; the H5 run waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0125 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -31,7 +31,7 @@ DRV's request of 2026-12-07 (`requests-KRN.md`, "H5 compositor snapshot diagnost
 ## Acceptance criteria
 
 - [x] `compositor` builds for x86 and aarch64 with no warning.
-- [ ] The QEMU display suites pass on both architectures (the landing gate). QEMU shows only that nothing else changed. The minute's line comes only after a minute of frames, and a run that shows it is named here when one does.
+- [x] The QEMU display suites pass on both architectures (the landing gate): round 210 (`main` fbd33f86bb35), whose gate passed all 52 groups on both architectures on candidate ad5529d028ba (`x86: the window manager` passed when run again alone on x32-128, after a 12 s wait for `wm` ran out on its second lane while the machine's load was 37 on 32 threads). QEMU shows only that nothing else changed. The minute's line comes only after a minute of frames, and a run that shows it is named here when one does.
 - [ ] On the H5 (DRV's run): minute lines taken while the tearing is seen, with the kernel's `LET GO` lines of the same time. Not claimed until seen.
 
 ## Progress

@@ -1,6 +1,6 @@
 # 700-BLT-0015 — Paired HID devices come back within seconds of the start, not after a minute
 
-**Type:** library (`bt_host`), driver (`bt_hci`) · **Owner:** `BLT` · **Priority:** P1 · **Status:** open (2026-12-02: on its branch and on the Ryzen; the MX awake and a key press not seen yet) · **Blocked by:** — · **Roadmap:** [700](700-bluetooth.md) · **Constitution:** MC-6.1, MC-12.1
+**Type:** library (`bt_host`), driver (`bt_hci`) · **Owner:** `BLT` · **Priority:** P1 · **Status:** open (2026-12-09: in `main` since round 201; on the Ryzen the keyboard and the trackpad came within seconds when awake; left: the MX awake at the start, and the keyboard paired again with a passkey) · **Blocked by:** the Ryzen back on MIND Core (it has run Linux since 2026-12-03); the maintainer's hands (the MX woken at the start; a keyboard that forgot the Ryzen) · **Roadmap:** [700](700-bluetooth.md) · **Constitution:** MC-6.1, MC-12.1
 
 ## Problem
 
@@ -154,9 +154,38 @@ and the times below are from its start. The JBL was switched off and the MX asle
 - Not seen yet: the MX awake (none clicked it in 31 minutes), and a key press or touch after the start (no `HID
   REPORT` line by 1916 s).
 
+## Progress (2026-12-09)
+
+**In `main` since round 201** (423725cb41be, 2026-12-03; the branch's commit 94484fd1c), with the gate of that round green.
+
+**Three more boots on the Ryzen** with this code, read through the server, all with the JBL off. Release 202612021324
+(`claude/213-DRV-0127-usb-c-displayport`, which has this branch) and the bench release 202612021426 (`861a7cf73578`,
+boots 142 and 143). Times from `bt_hci`'s UP:
+
+| Boot | Apple keyboard | Magic Trackpad | MX Vertical (LE) |
+|---|---|---|---|
+| 202612021324 (its first 108 s read) | 23.6 s, 3 tries failed (asleep) | 20.1 s, 1 failed | not by 108 s |
+| 142 (55 min) | 23.6 s, 4 failed (asleep) | 6.6 s, none failed | 1395.2 s, 43 failed |
+| 143 (3 h 5 min) | 0.7 s, none failed | 24.7 s, 5 failed (asleep) | not at all |
+
+- **Awake, each HID device came within seconds:** the keyboard in 0.7 s (boot 143) and 1.8 s (release 202612021004),
+  the trackpad in 6.6 s (boot 142), each at its first try.
+- **Asleep, each was paged within its pairing window**, about every 3 s, and came when it woke: 20 to 25 s.
+- **The MX came once,** in boot 142 at 1399.7 s: `CONNECTED OVER LE … WE PAGED IT`, encrypted with its key, `HID READY`
+  at 1401.2 s. When it woke is not known, so "within a few seconds" of its wake is not shown.
+- **A touch was read** in boot 142: `HID REPORT 1 TOUCH: … -> 1 INPUT EVENTS, 0 REFUSED` at 942.5 s.
+
+**Left:**
+- **The first criterion's MX part:** the MX awake when `bt_hci` comes up, for example clicked during the boot.
+- **The second criterion:** the keyboard had kept its key at every start, so the passkey path has not run on the Ryzen.
+  It needs a keyboard that has forgotten the Ryzen, put into pairing mode within a window.
+- **Both** need the Ryzen back on MIND Core (it has run Linux since 2026-12-03 17:17 UTC, and its MIND agent is offline)
+  and the maintainer's hands.
+
 ## Related
 
 - [700-BLT-0012](../issues-done/700-BLT-0012-the-device-due-longest-is-paged-first.done) (the device due longest
   first), [700-BLT-0011](700-BLT-0011-quiet-reconnect-tries.md) (quiet tries), [700-BLT-0009](../issues-done/700-BLT-0009-le-pairing-and-hid-over-gatt.done)
   (the LE central).
-- 213-DRV-0126 (`claude/213-DRV-0126-hdmi-a-2-second`, not in `main` yet): the release the Ryzen ran on 2026-12-02.
+- [213-DRV-0126](../issues-done/213-DRV-0126-hdmi-a-2-second-when-the-firmware-holds-hdmi-a-1.done) (done, in `main`
+  since round 201): the release the Ryzen ran on 2026-12-02.

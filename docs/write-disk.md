@@ -139,7 +139,7 @@ On Windows, `05_write_usb_windows.ps1` writes USB disks only (README, "Write the
       - with `--effector-from`, a card that names no machine while a machine is kept as that board's. `--keep-settings --machine <id>` without `--effector-from` then puts that board's agent on the card, and `--effector-from` without a `--keep` option makes a new agent, as for a second board of the same model;
       - a card not seen at all (Enter, or no card in the reader), which never gets a new agent.
     - **A disk that Windows keeps offline** (every MIND disk has the same MBR signature, so Windows takes a second one offline), or a card reader with no card, is waited for and never taken for a new card.
-    - **Not seen on a board yet** (MC-12.1): the Zero 3 written again, keeping its agent `mind_f808848841176c39`, is the task's open criterion.
+    - **Not seen on a board yet** (MC-12.1): the Zero 3 written again, keeping its own agent (now `mind_1e8775b267ad2e3c`), is the task's open criterion.
   - **Refused with it:** `--wifitest`, `--wifi-ofdm` and `--wifijoin`, the MacBook's Wi-Fi tests. No proprietary files, desktop pictures or `mac/startup-disk.sh` are put on a card.
   - **No board has booted such a card yet:** the first boots are 100004-MOB-0002 and 0003, and their steps are in [boards/allwinner-first-boot.md](boards/allwinner-first-boot.md).
 - **`--mode=maintenance`** puts `data/mode.conf` with that one line on the disk, so `init` starts in the maintenance mode and runs the Effector agent's services (750-KRN-0143). `--mode=development` and `--mode=development,maintenance` work the same way.
