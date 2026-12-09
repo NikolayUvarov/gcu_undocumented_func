@@ -1,0 +1,108 @@
+//! A native ASCII aquarium as wm's background (000-APP-0171, docs/wm-aquarium-background.md): fish, an anemone, rocks,
+//! corals and plankton in a three-dimensional reef, drawn as a grid of coloured glyphs of the 8 × 16 font. The camera
+//! stays at the anemone (`aquarium`) or swims forward through a reef made segment by segment, stopping at each
+//! anemone on its way (`travel`). After ASCII Lab's clownfish (THIRD_PARTY.md). Fixed point and fixed steps of 50 ms:
+//! the same seed and the same steps give the same scene, whenever the frames come. No system calls:
+//! tests/aquarium_host.rs.
+pub mod draw;
+pub mod fish;
+pub mod math;
+pub mod reef;
+pub mod world;
+
+pub use draw::{Cell, Grid};
+pub use world::Motion;
+
+use math::{q, F};
+use world::World;
+
+pub const MOTIONS: [(&str, Motion); 2] = [("aquarium", Motion::Aquarium), ("travel", Motion::Travel)];
+/// The ranges of the settings: the camera's speed (5 is the reef's own pace, 0 holds the camera), the fish (1 few,
+/// 5 many), the brightness (percent) and the frames a second.
+pub const SPEED: (u8, u8) = (0, 10);
+pub const DENSITY: (u8, u8) = (1, 5);
+pub const BRIGHTNESS: (u8, u8) = (10, 100);
+pub const FPS: (u8, u8) = (5, 20);
+
+/// The aquarium's settings, as `data/wm.conf` keeps them. `seed` None: a new one at each start, logged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings { pub motion: Motion, pub speed: u8, pub density: u8, pub brightness: u8, pub fps: u8, pub paused: bool, pub seed: Option<u32> }
+
+impl Default for Settings {
+    fn default() -> Self { Self { motion: Motion::Aquarium, speed: 5, density: 3, brightness: 90, fps: 10, paused: false, seed: None } }
+}
+
+/// The step every simulation takes.
+pub const STEP_MS: u64 = 50;
+/// The most steps one call catches up: after a longer wait the scene slows down instead of racing (`dropped_ms`).
+pub const CATCH_UP: u64 = 8;
+/// The memory the scene may hold, its grid included; wm's frame is apart.
+pub const BUDGET: usize = 16 << 20;
+
+/// The scene, its grid and its clock.
+pub struct Aquarium { pub settings: Settings, pub seed: u32, world: World, grid: Grid, carry: u64, pub dropped_ms: u64, pub frames: u64 }
+
+impl Aquarium {
+    /// The scene for `seed` on a grid of `cols` × `rows`; None when its memory is refused or beyond `BUDGET`.
+    pub fn new(settings: Settings, seed: u32, cols: usize, rows: usize) -> Option<Self> { Self::within(settings, seed, cols, rows, BUDGET) }
+
+    /// `new` within a budget of `budget` bytes.
+    pub fn within(settings: Settings, seed: u32, cols: usize, rows: usize, budget: usize) -> Option<Self> {
+        let world = World::new(seed as u64, settings.motion, settings.density, settings.speed)?;
+        if world.bytes() > budget { return None; }
+        let grid = Grid::new(cols, rows)?;
+        let a = Aquarium { settings, seed, world, grid, carry: 0, dropped_ms: 0, frames: 0 };
+        (a.workspace() <= budget).then_some(a)
+    }
+
+    /// Another grid size (the screen, the font or wm's scale changed); false, the old one kept, when refused.
+    pub fn resize(&mut self, cols: usize, rows: usize) -> bool {
+        if (cols, rows) == (self.grid.cols, self.grid.rows) { return true; }
+        self.grid = Grid { cols: 0, rows: 0, cells: alloc::vec::Vec::new(), depth: alloc::vec::Vec::new(), owner: alloc::vec::Vec::new() };
+        match Grid::new(cols, rows) { Some(g) => { self.grid = g; true } None => false }
+    }
+
+    /// Other settings: another motion starts the reef again (false when its memory is refused, the old one kept).
+    pub fn configure(&mut self, settings: Settings) -> bool {
+        if settings.motion != self.settings.motion || settings.seed.is_some_and(|s| s != self.seed) {
+            let seed = settings.seed.unwrap_or(self.seed);
+            let Some(world) = World::new(seed as u64, settings.motion, settings.density, settings.speed) else { return false };
+            (self.world, self.seed) = (world, seed);
+        }
+        (self.world.speed, self.world.density) = (settings.speed.min(SPEED.1), settings.density.clamp(DENSITY.0, DENSITY.1));
+        self.settings = settings;
+        true
+    }
+
+    /// `ms` milliseconds on, in whole steps of 50 ms, at most `CATCH_UP` of them; paused, none. The steps taken.
+    pub fn advance(&mut self, ms: u64) -> u64 {
+        if self.settings.paused { self.carry = 0; return 0; }
+        let total = self.carry + ms;
+        let mut n = total / STEP_MS;
+        self.carry = total % STEP_MS;
+        if n > CATCH_UP { self.dropped_ms += (n - CATCH_UP) * STEP_MS; n = CATCH_UP; }
+        for _ in 0..n { self.world.step(); }
+        n
+    }
+
+    /// The grid drawn at the scene's present step.
+    pub fn render(&mut self) -> &Grid {
+        self.world.draw(&mut self.grid);
+        let k = (self.settings.brightness.clamp(BRIGHTNESS.0, BRIGHTNESS.1) as F * math::ONE) / 100;
+        if k < math::ONE { let (c, r) = (self.grid.cols, self.grid.rows); self.grid.dim(0..c, 0..r, k); }
+        self.frames += 1;
+        &self.grid
+    }
+
+    pub fn grid(&self) -> &Grid { &self.grid }
+
+    /// The cells `cols` × `rows` dimmed, where the clock and the gauges are drawn over them.
+    pub fn dim(&mut self, cols: core::ops::Range<usize>, rows: core::ops::Range<usize>) { self.grid.dim(cols, rows, q!(0.35)); }
+
+    /// The bytes the scene holds, its grid included.
+    pub fn workspace(&self) -> usize { core::mem::size_of::<Self>() + self.world.bytes() + self.grid.bytes() }
+
+    pub fn check(&self) -> Result<(), &'static str> { self.world.check() }
+    pub fn digest(&self) -> u64 { self.world.digest() }
+    pub fn world(&self) -> &World { &self.world }
+}

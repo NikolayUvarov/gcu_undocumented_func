@@ -1,6 +1,6 @@
 # 000-APP-0171 — A native ASCII aquarium as `wm`'s background, with forward travel
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`), the renderer included · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** — (the Orange Pi 4 Pro check alone waits for [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md) and [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md)) · **Asked by:** MOB, for the maintainer (2026-12-09) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`), the renderer included · **Priority:** P2 · **Status:** in progress (2026-12-09) · **Blocked by:** — (the Orange Pi 4 Pro check alone waits for [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md) and [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md)) · **Asked by:** MOB, for the maintainer (2026-12-09) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -46,6 +46,37 @@ The specification's checklist, in short:
 - a 30-minute run at 1920 × 1080 on a named x86 machine, with its build, seed, sizes, timings, frame rate, memory and input latency recorded as that machine's measurement (MC-12.1);
 - refused allocations, missed frames and pause and resume are checked, with the static fallback;
 - tests, `THIRD_PARTY.md` and the user's documentation updated. The task does not close with the local mode alone.
+
+## Progress
+
+2026-12-09, on `claude/wizardly-franklin-kec1a9`:
+
+- **The scene** is `wm/src/aquarium/`, `no_std` and in Q16.16 fixed point, adapted from the pinned ASCII Lab reference (MIT, `THIRD_PARTY.md`, `LICENSES/MIT-ascii-lab.txt`):
+  - `math.rs`: the fixed-point maths;
+  - `fish.rs`: three designs of fish (a clownfish, a small schooling fish, a flatter reef fish) with identities from the seed;
+  - `reef.rs`: the anemone's arms swaying on a coral stem, rocks, corals and sand;
+  - `draw.rs`: the projection, the fog, the near-plane clipping, the light shafts and the grid of glyphs and colours;
+  - `world.rs`: segments of 8 units made from `(seed, segment)` in a window of 12, the travel camera's dwell and eased leg (24 s, 36 s, 6 s), origin rebasing, at most 32 fish;
+  - `mod.rs`: the settings, steps of 50 ms with at most 8 caught up, and the 16 MiB budget, a refused allocation giving `None`.
+- **In `wm`:**
+  - `background = aquarium` and the keys `aquarium-motion`, `-speed`, `-fish`, `-brightness`, `-fps`, `-animation` and `-seed` in `data/wm.conf`, a wrong value named;
+  - Settings' background page has rows for them;
+  - the reef is drawn on wm's cells under the windows, the cells under the clock's lines dimmed;
+  - it holds while no cell of the desktop shows, another background frees it, and a refused allocation leaves a still dark desktop with a notice;
+  - the seed is the kernel's random number unless set, and the log line `[WM] AQUARIUM SEED …` names it.
+- **Host tests:**
+  - `tests/aquarium_host.rs`, 10 tests: the maths; the camera's continuity through every dwell and leg; the same digest whatever the frames' timing; 10 000 segments and eight hours within every cap; the fallback on a refused budget; and a frame with three designs, the anemone and open water. It is built optimized with its assertions in `scripts/host_tests.sh`.
+  - `tests/wm_host.rs`: the keys, their errors, the placement under the information, resize, pause, travel and the settings rows.
+- **The QEMU wm suite** (`tests/qemu_smoke.py`) starts `wm` on the aquarium with seed 7. It checks:
+  - the log line and the memory;
+  - the glyphs read off the screen;
+  - points moving between two screenshots;
+  - the Settings cycle through the aquarium.
+
+**Still to do:**
+- the 30-minute measurement at 1920 × 1080 on a named x86 machine;
+- input latency while fish move;
+- the Orange Pi 4 Pro.
 
 ## Related
 

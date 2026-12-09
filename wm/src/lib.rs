@@ -5,6 +5,7 @@ extern crate alloc;
 
 pub use mind::{jpegdec, keys, png, tui};
 
+pub mod aquarium;
 pub mod background;
 pub mod desk;
 pub mod menu;
