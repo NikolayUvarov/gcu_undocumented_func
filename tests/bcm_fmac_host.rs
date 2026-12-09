@@ -1928,6 +1928,131 @@ fn the_meter_counts_the_polls_the_frames_read_and_sent_with_their_time() {
 }
 
 #[test]
+fn sampling_the_meter_resets_interval_peaks_but_not_cumulative_work_or_poll_history() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    radio.chip.take_meter();
+    radio.chip.host.clock.now += 2_000_000_000;
+    bench.dongle.borrow_mut().data(&ethernet(3, 1514, AP), 0, 40);
+    radio.poll().unwrap();
+    radio.send(&ethernet(4, 1514, MAC)).unwrap();
+    let before = radio.chip.meter;
+    assert!(before.poll_gap_max >= 2_000_000_000 && before.read_max > 0 && before.send_max > 0);
+    assert_eq!(radio.chip.take_meter(), before);
+    let baseline = radio.chip.meter;
+    assert_eq!(baseline, chip::Meter { poll_max: 0, status_max: 0, read_max: 0, send_max: 0, poll_gap_max: 0, ..before });
+    assert_eq!(radio.chip.frames.len(), 1, "sampling leaves queued data in place");
+    radio.poll().unwrap();
+    let next = radio.chip.take_meter();
+    assert!(next.poll_gap_max > 0 && next.poll_gap_max < 2_000_000_000, "a past two-second scheduling gap is not this interval's gap");
+    assert_eq!(next.send_max, 0, "no send in the second interval");
+    assert!(next.read_max < before.read_max, "only the shorter credit frame was read in this interval");
+    assert!(next.poll_max < before.poll_max, "the previous long-frame poll does not leak into the next interval");
+    assert_eq!(next.send_ns, before.send_ns);
+    assert_eq!(next.sends, before.sends);
+    assert!(next.poll_ns > before.poll_ns && next.polls == before.polls + 1);
+}
+
+#[test]
+fn queue_pause_and_send_refusal_counters_distinguish_backpressure_without_dropping_data() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    let before = radio.chip.counts;
+    { let mut d = bench.dongle.borrow_mut(); for n in 0..chip::RX_FRAMES + 1 { d.data(&ethernet(n as u8, 60, AP), 0, 40); } }
+    radio.poll().unwrap();
+    assert_eq!(radio.chip.counts.rx_paused, before.rx_paused + 1);
+    radio.poll().unwrap();
+    assert_eq!(radio.chip.counts.rx_paused, before.rx_paused + 2);
+    assert_eq!(radio.chip.counts.rx_full, before.rx_full, "a pause is not a discarded frame");
+    assert_eq!(radio.chip.counts.received, before.received + chip::RX_FRAMES as u32);
+    let mut frame = [0; chip::FRAME_MAX];
+    for n in 0..chip::RX_FRAMES { assert_eq!(radio.receive(&mut frame), Ok(60)); assert_eq!(frame[0], n as u8); }
+    radio.poll().unwrap();
+    assert_eq!(radio.receive(&mut frame), Ok(60));
+    assert_eq!(frame[0], chip::RX_FRAMES as u8, "the frame behind the full queue is read later");
+    assert_eq!(radio.chip.counts.rx_paused, before.rx_paused + 2);
+    bench.dongle.borrow_mut().flow = 1;
+    bench.dongle.borrow_mut().send(sdpcm::CHANNEL_EVENT, &[], 40);
+    radio.poll().unwrap();
+    assert_eq!(radio.send(&ethernet(2, 60, MAC)), Err(radio::Refusal::Busy));
+    assert_eq!(radio.chip.counts.tx_flow, before.tx_flow + 1);
+    assert_eq!(radio.chip.counts.tx_no_credit, before.tx_no_credit);
+    bench.dongle.borrow_mut().flow = 0;
+    bench.dongle.borrow_mut().data_no_window = true;
+    bench.dongle.borrow_mut().send(sdpcm::CHANNEL_EVENT, &[], radio.chip.tx_sequence);
+    radio.poll().unwrap();
+    assert_eq!(radio.send(&ethernet(3, 60, MAC)), Err(radio::Refusal::Busy));
+    assert_eq!(radio.chip.counts.tx_no_credit, before.tx_no_credit + 1);
+    assert_eq!(radio.chip.counts.tx_flow, before.tx_flow + 1);
+}
+
+#[test]
+fn a_failed_poll_is_counted_and_its_return_starts_the_next_gap() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    radio.chip.take_meter();
+    let before = radio.chip.meter;
+    bench.dongle.borrow_mut().faults.bad_header_once = true;
+    bench.dongle.borrow_mut().data(&ethernet(2, 60, AP), 0, 40);
+    assert!(radio.poll().is_err());
+    assert_eq!(radio.chip.meter.poll_errors, before.poll_errors + 1);
+    assert_eq!(radio.chip.meter.polls, before.polls + 1);
+    assert!(radio.chip.take_meter().poll_max > 0);
+    radio.chip.host.clock.now += 3_000_000_000;
+    radio.poll().unwrap();
+    assert!(radio.chip.take_meter().poll_gap_max >= 3_000_000_000);
+    assert_eq!(radio.chip.meter.poll_errors, before.poll_errors + 1);
+}
+
+/// A producer that replaces each taken slot; its finite limit lets an unbounded implementation fail without hanging.
+struct RefilledRing { left: usize, taken: usize, invalid: bool, received: Vec<Vec<u8>> }
+impl radio::Ring for RefilledRing {
+    fn take(&mut self, out: &mut [u8; chip::FRAME_MAX]) -> Option<usize> {
+        if self.left == 0 { return None; }
+        self.left -= 1;
+        out[..60].copy_from_slice(&ethernet(self.taken as u8, 60, MAC));
+        self.taken += 1;
+        Some(if self.invalid { usize::MAX } else { 60 })
+    }
+    fn deliver(&mut self, frame: &[u8]) -> bool { self.received.push(frame.to_vec()); true }
+}
+
+#[test]
+fn a_refilled_transmit_ring_yields_to_receiving_with_work_left_for_the_next_pass() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    radio.serve_ring(true);
+    let mut ring = RefilledRing { left: 128, taken: 0, invalid: false, received: Vec::new() };
+    let incoming = ethernet(77, 100, AP);
+    bench.dongle.borrow_mut().data(&incoming, 0, 40);
+    radio.poll().unwrap();
+    let first = radio.pump(&mut ring).unwrap();
+    assert_eq!(first, radio::Moved { sent: 32, delivered: 1, ..radio::Moved::default() });
+    assert_eq!((ring.taken, ring.left), (32, 96));
+    assert_eq!(ring.received, [incoming]);
+    let second = radio.pump(&mut ring).unwrap();
+    assert_eq!(second.sent, 32);
+    assert_eq!(ring.left, 64, "a producer still ready cannot monopolize either pass");
+    let sent: Vec<u8> = bench.dongle.borrow().host_data.iter().map(|f| f[4]).collect();
+    assert_eq!(sent, (0..64).collect::<Vec<u8>>(), "a yield does not drop or reorder the next slot");
+}
+
+#[test]
+fn an_invalid_continuously_refilled_ring_has_the_same_work_bound_and_does_not_starve_rx() {
+    let mut bench = bench(Faults::default());
+    let mut radio = joined_open(&mut bench);
+    radio.serve_ring(true);
+    let mut ring = RefilledRing { left: 128, taken: 0, invalid: true, received: Vec::new() };
+    let incoming = ethernet(55, 60, AP);
+    bench.dongle.borrow_mut().data(&incoming, 0, 40);
+    radio.poll().unwrap();
+    assert_eq!(radio.pump(&mut ring).unwrap(), radio::Moved { dropped: 32, delivered: 1, ..radio::Moved::default() });
+    assert_eq!(ring.left, 96);
+    assert_eq!(ring.received, [incoming]);
+    assert!(bench.dongle.borrow().host_data.is_empty());
+}
+
+#[test]
 fn frames_go_through_the_stacks_ring_with_no_call_each() {
     let mut bench = bench(Faults::default());
     let mut radio = joined_open(&mut bench);

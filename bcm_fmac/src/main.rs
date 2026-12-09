@@ -288,7 +288,7 @@ const KINDS: usize = 5;
 /// What the service did since its last line: calls by kind (count, ns, the most), timeouts of the wait for a call, sends
 /// answered busy, the most frames the queue held; the chip's meter and counts at the last line.
 #[derive(Default)]
-struct Summary { calls: [(u32, u64, u64); KINDS], idle: u32, busy: u32, queue: usize, meter: chip::Meter, counts: chip::Counts, since: u64 }
+struct Summary { calls: [(u32, u64, u64); KINDS], idle: u32, busy: u32, empty_unmapped: [u32; 2], queue: usize, meter: chip::Meter, counts: chip::Counts, since: u64 }
 
 fn us(ns: u64, n: u32) -> u64 { if n == 0 { 0 } else { ns / n as u64 / 1000 } }
 
@@ -296,12 +296,12 @@ impl Summary {
     fn call(&mut self, kind: usize, ns: u64) { let c = &mut self.calls[kind]; c.0 += 1; c.1 += ns; c.2 = c.2.max(ns); }
 
     // The lines once SUMMARY_MS passed, if anything was asked or moved; then the counts start again.
-    fn say<B: host::Bus, C: host::Clock>(&mut self, radio: &radio::Radio<B, C>, now: u64) {
+    fn say<B: host::Bus, C: host::Clock>(&mut self, radio: &mut radio::Radio<B, C>, now: u64) {
         if now.saturating_sub(self.since) < SUMMARY_MS * 1_000_000 { return; }
-        let (m, c) = (radio.chip.meter, radio.chip.counts);
+        let (m, c) = (radio.chip.take_meter(), radio.chip.counts);
         let seconds = now.saturating_sub(self.since) / 1_000_000_000;
         let calls: u32 = self.calls.iter().map(|c| c.0).sum();
-        if calls > 0 || c.received != self.counts.received || c.sent != self.counts.sent {
+        if calls > 0 || c.received != self.counts.received || c.sent != self.counts.sent || m.poll_errors != self.meter.poll_errors {
             let polls = m.polls - self.meter.polls;
             let reads = m.reads - self.meter.reads;
             let sends = m.sends - self.meter.sends;
@@ -315,8 +315,12 @@ impl Summary {
             say(format_args!("FRAMES, LAST {} S: {} IN, {} PAST THE QUEUE (MOST {} HELD), {} OUT AT {} US (MOST {} US), {} BUSY; {} SEQUENCE GAPS, {} DROPPED (TOO LONG, NO CHANNEL)",
                 seconds, c.received - self.counts.received, c.rx_full - self.counts.rx_full, self.queue, sends, us(m.send_ns - self.meter.send_ns, sends), m.send_max / 1000, self.busy,
                 c.gaps - self.counts.gaps, c.dropped - self.counts.dropped));
+            say(format_args!("BACKPRESSURE, LAST {} S: {} RX QUEUE PAUSES, {} SENDS WITHOUT CREDIT, {} FLOW REFUSALS; POLL GAP MOST {} US, {} POLL ERRORS; EMPTY UNMAPPED RECEIVE {} EVENT {}; SDPCM TX {} WINDOW {} FLOW {:#04x}",
+                seconds, c.rx_paused - self.counts.rx_paused, c.tx_no_credit - self.counts.tx_no_credit, c.tx_flow - self.counts.tx_flow,
+                m.poll_gap_max / 1000, m.poll_errors - self.meter.poll_errors, self.empty_unmapped[0], self.empty_unmapped[1],
+                radio.chip.tx_sequence, radio.chip.window_max, radio.chip.flow));
         }
-        *self = Summary { meter: chip::Meter { poll_max: 0, status_max: 0, read_max: 0, send_max: 0, ..m }, counts: c, since: now, ..Summary::default() };
+        *self = Summary { meter: m, counts: c, since: now, ..Summary::default() };
     }
 }
 
@@ -372,7 +376,7 @@ fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
     let mut frame = [0u8; chip::FRAME_MAX];
     let mut waiters: [Option<wire::Call>; WAITERS] = [const { None }; WAITERS];
     let mut failures = 0u32;
-    let mut summary = Summary { since: mind::time::monotonic_ns(), ..Summary::default() };
+    let mut summary = Summary { meter: radio.chip.take_meter(), counts: radio.chip.counts, since: mind::time::monotonic_ns(), ..Summary::default() };
     loop {
         summary.say(radio, mind::time::monotonic_ns());
         let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, POLL_MS);
@@ -394,6 +398,7 @@ fn serve<B: host::Bus, C: host::Clock>(radio: &mut radio::Radio<B, C>) -> ! {
         if (method == EVENT || method == RECEIVE) && request.is_call && request.irq.is_none() && request.data[0] >> 8 & 0xFF == wlanfm::VERSION.0 as usize
             && radio.nothing_for(method == EVENT) {
             let call = wire::Call::words(&request, RECEIVED_CAP);
+            summary.empty_unmapped[usize::from(method == EVENT)] += 1;
             let _ = if method == EVENT { wlanfm::reply_event(call, Err(wlanfm::Error::Empty)) } else { wlanfm::reply_receive(call, Err(wlanfm::Error::Empty)) };
             summary.call(if method == EVENT { 2 } else { 0 }, mind::time::monotonic_ns().saturating_sub(start));
             continue;

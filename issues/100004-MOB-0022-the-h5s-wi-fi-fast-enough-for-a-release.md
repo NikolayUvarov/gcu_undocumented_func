@@ -166,6 +166,20 @@ refuse; it is MOB's to fix before that the ring's weakness on a weak link (above
 - Glommed superframes are dropped, not split: with `bus:txglom` 0 none came; a firmware that refuses it is said in the log.
 - Steady throughput past 2 MiB on a good signal, and anything on another board or AP (MC-12.1).
 
+## December 8 continuation: bounded ring work and measurements
+
+The long-transfer failures and later TCP stalls remain unresolved. A separate confirmed ring-library defect is
+fixed: a concurrently refilled transmit ring could keep `Radio::pump` in its transmit loop indefinitely; each pass
+now attempts at most 32 slots, including invalid or held frames, before receiving and returning. The board's current
+per-frame path does not use that loop, so this is not claimed as the cause of its failures.
+
+The chip log now resets its actual interval maxima (previously lifetime peaks were labelled `LAST ... S`) and reports
+queue pauses, final credit/flow refusals, poll gaps/errors and the empty-unmapped reply counts once per minute.
+The [source and measurement note](../docs/boards/2026-12-08-h5-network-diagnostics.md) distinguishes these observations
+from loss, firmware delay and scheduler delay. Source `9be2a3c4b` built for aarch64 and x86_64, then was published in
+`fast-test` `92e084856`. After publication, all 70 BCM cases (five new) and 20 SDIO cases passed on the own branch.
+The same driver was then deployed in combined source `51ea90c03`, confirmed H5 release 202612080419. Its minute counters are running; a 1 MiB delivery completed with its original digest in 7.368 s. This does not close the long-load or weak-link criteria: the deployed station still uses calls, and the successful 33 MB interrupted update is evidence of EFF-0037 resumption, not a radio fix. The measurement note gives the exact configuration and the mixed ping interval.
+
 ## Related
 
 [100004-MOB-0015](100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.md) (`bcm_fmac`, `wlanfm.wit`),
