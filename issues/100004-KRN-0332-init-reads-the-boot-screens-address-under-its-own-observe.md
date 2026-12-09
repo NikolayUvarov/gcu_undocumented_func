@@ -36,7 +36,7 @@ This is a fault of 100004-KRN-0325, not of the replacement: the DMA region match
   - x86 under OVMF: `[INIT] THE BOOT SCREEN AT 0x80000000`;
   - aarch64 under AAVMF with ramfb;
   - aarch64 under U-Boot's UEFI with bochs-display (`--uboot`, `virt,acpi=off,gic-version=2,virtualization=on`, cortex-a53): `[INIT] THE BOOT SCREEN AT 0x11000000`.
-- On `main` the same read was refused, and no such line was written.
+- On `main` the read goes without the privilege, which `scheduler::control` refuses (read in the code, as DRV did; not run here), and nothing is logged of it.
 
 ## Related
 
