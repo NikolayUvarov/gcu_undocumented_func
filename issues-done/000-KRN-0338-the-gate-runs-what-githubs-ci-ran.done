@@ -1,6 +1,6 @@
-# 000-KRN-0338 — The gate runs what GitHub's CI ran: the network benchmark, and a tree the build leaves clean
+# 000-KRN-0338 — The gate runs what GitHub's CI ran: the network benchmark, and a tree the build leaves clean — done
 
-**Type:** CI (`scripts/ci_local.sh`, `scripts/land.py`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
+**Type:** CI (`scripts/ci_local.sh`, `scripts/land.py`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-09) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
 
 ## Problem
 
@@ -24,7 +24,7 @@
 ## Acceptance criteria
 
 - [x] `scripts/ci_local.sh --list` names `x86: network benchmark`; `build_clean` refuses a build that changes a tracked file and passes one that does not, a clone's earlier changes aside.
-- [ ] A landing gate runs both, green.
+- [x] A landing gate runs both, green.
 
 ## Progress
 
@@ -36,6 +36,10 @@
   - with a failing build: refused.
 - **`ARCH=aarch64 build_clean …`:** bash hands a function's temporary assignment to the commands it runs; checked.
 - **`--suites netbench` on x86** (`main` with 000-KRN-0336, QEMU 8.2.2): passed in 110 s, offload off and on.
+
+## Resolution
+
+In `main` since round 213 (d1ecf755309e). `scripts/ci_local.sh` runs `x86: network benchmark` after `x86: reproducible build`, and both builds through `build_clean`, which refuses a build that changes a tracked file. Round 213's gate on candidate 582266b84583 ran both: the builds on every lane and the benchmark on x32, all green.
 
 ## Related
 
