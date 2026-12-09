@@ -1,10 +1,10 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-09: Ubuntu evidence collected, MIND not booted) · **Blocked by:** [PRT boot contract](requests-PRT.md#a733-boot-contract-2026-12-09), [KRN platform resources](requests-KRN.md#a733-platform-resources-2026-12-09) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-09: firmware implementation started; Ubuntu NVMe recovered; MIND not booted) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
-The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NPU and peripherals. The existing board images target H5/H618. The A733 vendor boot package overlaps their disk layout, its U-Boot disables UEFI loading, and its DT/resource bindings differ. A working Ubuntu installation is now available on a validated replacement microSD; the HUADISK NVMe still has no enumerated endpoint.
+The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NPU and peripherals. The existing board images target H5/H618. The A733 vendor boot package overlaps their disk layout, its U-Boot disables UEFI loading, and its DT/resource bindings differ. A working Ubuntu installation is available on a validated replacement microSD. A bounded Gen1 link retry now makes the HUADISK NVMe usable after Ubuntu's SD-root boot; native MIND support and NVMe-root boot remain unimplemented.
 
 ## Plan
 
@@ -27,6 +27,16 @@ The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NP
 The [audit follow-up](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md#follow-up-sufficient-data-to-begin-the-first-boot-2026-12-09) pins actual SD boot bytes, extracts EL1/PSCI/GICR/timer evidence, and identifies the UART register interface in the vendor reference. The timer directly names the GIC; wakeupgen handling is needed for peripheral SPIs. No further broad inventory blocks starting firmware and early-UART work. The physical UART connector/voltage and power-on log, reproducible EFI-capable firmware and its actual memory handoff remain missing. MMC behavior is needed for the subsequent native-storage milestone.
 
 Ubuntu HDMI recovered at 3440x1440/60 after the maintainer requested a reboot following monitor exchange. This is recovery evidence, not a hotplug fix. Add monitor replacement/reconnection to the eventual board display tasks.
+
+Implementation starts with [`tools/a733_firmware`](../tools/a733_firmware/README.md):
+a pinned EDK2/platform build and checked uImage packaging, without deployment or
+a supported-board declaration. PRT/KRN numbered the work as PRT-0021 and
+KRN-0340 and explicitly delegated it to Codex on its own branch in
+`MOB/2026-12-09T1801Z-KRN-PRT-a733-tasks-numbered-codex-may-make-them.md`.
+Their review and the landing queue remain required. The candidate uses RAM-only
+UEFI variables and excludes the upstream SPI FVB/FTW drivers.
+The NVMe follow-up in the audit records two automatic Ubuntu recoveries and
+read-only transfers; no SSD partitioning or native storage claim follows.
 
 ## Related
 
