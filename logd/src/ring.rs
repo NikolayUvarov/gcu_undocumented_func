@@ -60,9 +60,13 @@ impl Ring {
         let record = &mut self.records[(self.next % SLOTS as u64) as usize];
         let text = clip(text, TEXT);
         let name = clip(name, NAME);
-        *record = Record { seq: self.next, time_ms, pid, name: [0; NAME], level: level.min(3), len: text.len() as u8, text: [0; TEXT] };
+        *record = Record { seq: self.next, time_ms, pid, name: [0; NAME], level: level.min(3), len: 0, text: [0; TEXT] };
         record.name[..name.len()].copy_from_slice(name.as_bytes());
-        record.text[..text.len()].copy_from_slice(text.as_bytes());
+        // A record is one line of text (000-KRN-0336): a NUL is dropped, any other control character becomes a space.
+        for &byte in text.as_bytes().iter().filter(|&&b| b != 0) {
+            record.text[record.len as usize] = if byte < 0x20 || byte == 0x7f { b' ' } else { byte };
+            record.len += 1;
+        }
         self.next += 1;
     }
 
