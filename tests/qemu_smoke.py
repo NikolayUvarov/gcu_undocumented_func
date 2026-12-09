@@ -1114,13 +1114,14 @@ def hardware_report_check(vm):
 
 
 def every_program_listed(vm):
-    """000-APP-0170: `list` names every application on the boot disk, not the first 64 (aarch64's disk has more)."""
+    """000-APP-0170: `list` names every application on the boot disk, not the first 64 (aarch64's disk has more), as
+    `loader.wit` names them: in 16 bytes at most (fixture-kernel-loader-abi.elf is fixture-kernel-l)."""
     listing = vm.command("list")
     count = int(re.search(r"PROGRAMS ON DISK \((\d+)\)", listing)[1])
     listed = {name for line in listing.split("SERVICES (")[0].splitlines() if line.startswith("  ") for name in line.split()}
     services = set(re.search(r"SERVICES \(STARTED AT BOOT; SVC SHOWS THEIR STATE\):(.*)", listing)[1].split())
     if (ROOT / vm.disk).is_dir():
-        on_disk = {p.stem for p in (ROOT / vm.disk).glob("*.elf")} - {"kernel"} - services
+        on_disk = {p.stem[:16] for p in (ROOT / vm.disk).glob("*.elf")} - {"kernel"} - services
         assert count == len(listed) == len(on_disk) and listed == on_disk, (sorted(listed ^ on_disk), listing)
         assert ("THE LOADER LISTS 128 PROGRAMS AT MOST" in listing) == (len(on_disk) >= 128), listing
     assert "clock" in listed and count == len(listed), listing
