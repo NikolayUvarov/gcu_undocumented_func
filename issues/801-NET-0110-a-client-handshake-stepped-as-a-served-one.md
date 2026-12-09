@@ -1,6 +1,6 @@
 # 801-NET-0110 — A TLS client's connect and handshake taken in steps, as a served one's, so no session waits on another's peer
 
-**Type:** `tls`, `tls.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** planned (2026-12-09) · **Blocked by:** — · **Main task:** [801](801-the-bench-stays-manageable.md), for EFF's 801-EFF-0039 · **Constitution:** MC-2.5, MC-12.4, MC-12.7
+**Type:** `tls`, `tls.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** [801](801-the-bench-stays-manageable.md), for EFF's 801-EFF-0039 · **Constitution:** MC-2.5, MC-12.4, MC-12.7
 
 ## Problem
 
@@ -11,7 +11,7 @@ EFF's request of 2026-12-08 (`requests-NET.md`, "Effector heartbeat progress bes
 - The Effector agent's heartbeat in a worker of its own (801-EFF-0039, with 801-KRN-0333's second worker on one CPU) would still wait behind the agent's own reconnect.
 - The server role already avoids this. `served` takes an accepted session's handshake as far as the peer's bytes allow and answers `again` meanwhile (1.3, 110-NET-0069).
 
-## Plan (NET's design; not made yet)
+## Plan (NET's design)
 
 1. **`tls.wit` 2.0.** A connect no longer finishes in its call.
    - **`connect*`:** checks its arguments, starts the TCP connect through the client's flow, and answers at once.
@@ -25,10 +25,45 @@ EFF's request of 2026-12-08 (`requests-NET.md`, "Effector heartbeat progress bes
    - Host: a stalled connect and an established session served in turn, the established one progressing at every turn; the stalled one times out at its deadline; PID ownership and cleanup.
    - QEMU: the network suites' TLS checks on both architectures.
 
+## Made (2026-12-09, on `claude/801-NET-0110-a-client-handshake-stepped`)
+
+The plan was made with three changes of detail, decided while making it.
+
+**1. The calls are named `start*`, not `connect*`.** A call that answers before the connection is made is not called `connect`.
+- `tls.wit` 2.0 has `start`, `start-pinned`, `start-pins` and `start-alpn`, with the 1.x arguments; each answers `result<_, error>` at once.
+- `connected(session)` steps the connection, as planned.
+- `mind::tls`, a new module of `libmind`, re-exports the generated client. Beside it, it keeps `connect`, `connect_pinned`, `connect_pins` and `connect_alpn` with their 1.x signatures: start, then ask `connected` every 2 ms.
+- So each calling program changes one line, its import, and nothing else: `download`, `effector`, `get`, `improve`, `timed`, `updater`, `webcheck` and the shell's `https`.
+- `httpd`, which only serves, keeps the generated client.
+
+**2. `socket.wit` 2.13 (plan point 2): `tcp-connect` answers only once it is set up,** so it cannot serve this.
+- `tcp-open` begins the connection under the same rules, policy and charges, and answers at once with the socket.
+- `tcp-opened` says `again` while it is being set up, `refused` once the peer refused or reset it, and ok once set up.
+- In `netstack`, `tcp-connect` and `tcp-open` share one `begin`.
+
+**3. Point 4, the bound per call, holds in this form:** a call to `connected` asks the stack once, then takes the handshake as far as the bytes that have arrived allow, as `served` does, and waits for none.
+
+**What the `tls` service does now:**
+- **`start`** checks what `connect` checked (entropy, the name, the device's right, the pins, the protocol), builds the configuration, opens TCP and the rustls client connection, and records the bound.
+- **`connected`** logs the outcome once, with the 1.x lines, and keeps it until `close`.
+- **`send`, `receive` and `export`** answer `again` until the connection is done.
+- **A connection past its bound** is ended by the service's once-a-second look, even if its client asks no more.
+- **No close_notify** is sent on a connection that TCP never set up.
+
+**Tested so far:**
+- Built for x86 with no warning: `tls`, `netstack`, `libmind`, and every program above.
+- `scripts/mind_idl.py --check`: 36 interfaces up to date.
+
+**Criterion 2 is checked in QEMU, not on the host.**
+- The service's session logic runs on rustls's unbuffered connections in a `no_std` program; a host harness for it would be a second copy of the service.
+- The `tls` suite instead starts `webcheck` in the background against a host socket that takes the connection and never speaks. It then runs the shell's `https` to the good server, and checks that the shell's session is `VERIFIED` in `tls`'s log before the silent one's `FAILED: Timeout`.
+- Under 1.x it would come after: the service took one connect at a time.
+- A second `webcheck` to the silent server is killed while its connection waits; `tls` logs `PROCESS n ENDED: SESSION m CLOSED`, and nothing else of that connection.
+
 ## Acceptance criteria
 
 - [ ] `tls.wit` 2.0 generated and committed; `tls` and every client built for x86 and aarch64.
-- [ ] Host test: two clients, one connect stalled to its deadline while the other's `send`/`receive` progress at each turn; cancellation, PID ownership and cleanup.
+- [ ] Two clients, one connect stalled to its deadline while the other's connection and `send`/`receive` progress (the QEMU `tls` suite, as above); cancellation and cleanup: a client that ends while its connection waits has its session closed. PID ownership is 1.x's lookup of every call, unchanged.
 - [ ] The QEMU network groups pass on both architectures (the landing gate).
 
 ## Related

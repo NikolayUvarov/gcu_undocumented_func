@@ -16207,6 +16207,10 @@ def tls_suite(args, disk):
     rogue, _ = _https_server(certificates, "rogue")
     asking, asking_context = _https_server(certificates, "server")
     ports = {name: server.server_address[1] for name, server in (("good", good), ("rogue", rogue), ("asking", asking))}
+    # 801-NET-0110: a server that takes the connection and never speaks, for a handshake that waits to its bound.
+    silent, taken = socket.socket(), []
+    silent.bind(("127.0.0.1", 0)); silent.listen(4)
+    ports["silent"] = silent.getsockname()[1]
     network = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
     # Copies of clock that also ask for the network, the TLS client (351-APP-0017) and the SSH service's (351-APP-0084):
     # tlsclock has a rule in the policy, tlsnone none; scripts that declare only `network`, or one client, start tlsclock too.
@@ -16215,7 +16219,8 @@ def tls_suite(args, disk):
     elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") | 64 | 131072 | 16777216).to_bytes(4, "little")
     for name in ("tlsclock", "tlsnone"):
         (disk / f"{name}.elf").write_bytes(elf)
-    (disk / "netpolicy.txt").write_text(f"tlsclock 10.0.2.2 tcp {ports['good']} 600 100000\nwebcheck 10.0.2.2 tcp {ports['asking']} 600 100000\n")
+    (disk / "netpolicy.txt").write_text(f"tlsclock 10.0.2.2 tcp {ports['good']} 600 100000\nwebcheck 10.0.2.2 tcp {ports['asking']} 600 100000\n"
+                                        f"webcheck 10.0.2.2 tcp {ports['silent']} 600 100000\n")
     (disk / "data").mkdir(exist_ok=True)
     (disk / "data/notls.msh").write_text("#!msh\nrequires: network\nrun tlsclock &\n")
     (disk / "data/tls.msh").write_text("#!msh\nrequires: network tls\nrun tlsclock &\n")
@@ -16258,6 +16263,45 @@ def tls_suite(args, disk):
         log = vm.command("dmesg -s tls")
         for line in ("mind.test VERIFIED, SUITE", "other.test REFUSED: CERTIFICATE NotValidForName", "mind.test REFUSED: CERTIFICATE UnknownIssuer"):
             require(log, line)
+        # 801-NET-0110 (tls.wit 2.0): a handshake that waits for a silent server holds up no other session. webcheck's
+        # waits in the background to its 10 s bound; the shell's https, started after it, is served meanwhile. Under
+        # 1.x the service took one connect at a time, so the shell's was served only after the silent one timed out.
+        stalled = vm.command(f"run webcheck https://10.0.2.2:{ports['silent']}/silent --name silent.test &")
+        require(stalled, "BACKGROUND")
+        silent.settimeout(.1)
+        for _ in range(100):  # its TCP connection set up: the silent server takes it and says nothing
+            try:
+                taken.append(silent.accept()[0])
+                break
+            except socket.timeout:
+                pass
+        assert taken, "webcheck's connection never reached the silent server"
+        page = vm.command(f"https 10.0.2.2:{ports['good']} /beside mind.test")
+        require(page, "hello from the host: /beside to nobody")
+        for _ in range(60):
+            log = vm.command("dmesg -s tls")
+            if "silent.test FAILED: Timeout" in log:
+                break
+            time.sleep(.5)
+        served, timed_out = log.rfind("mind.test VERIFIED, SUITE"), log.find("silent.test FAILED: Timeout")
+        assert 0 <= served < timed_out, ("the shell's session served after the silent one's bound", log[-3000:])
+        # A client that ends while its connection waits: the service's look each second closes its session and socket.
+        ended = vm.command(f"run webcheck https://10.0.2.2:{ports['silent']}/ended --name ended.test &")
+        pid = re.search(r"PID=(\d+) NAME=webcheck BACKGROUND", ended)[1]
+        for _ in range(100):
+            try:
+                taken.append(silent.accept()[0])
+                break
+            except socket.timeout:
+                pass
+        require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+        ended = f"PROCESS {int(pid) + BASE} ENDED: SESSION"  # tls's own words: a PID as the kernel counts it
+        for _ in range(20):
+            if ended in (log := vm.command("dmesg -s tls")):
+                break
+            time.sleep(.5)
+        require(log, ended)
+        assert "ended.test VERIFIED" not in log and "ended.test FAILED" not in log, log[-2000:]
         # The device certificate: the server trusts exactly it; offered only with -c.
         pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
         der = ssl.PEM_cert_to_DER_cert(pem)
@@ -16308,6 +16352,8 @@ def tls_suite(args, disk):
         vm.close()
         for server in (good, rogue, asking):
             server.shutdown()
+        for connection in (*taken, silent):
+            connection.close()
         (Path(tempfile.gettempdir()) / f"mind-core-tls-{args.cpus}cpu.log").write_text(vm.log)
     vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=[*network, *(["-cpu", without] if without else [])])
     try:
@@ -16319,7 +16365,8 @@ def tls_suite(args, disk):
         vm.close()
     print("PASS: TLS 1.3 client service: HTTPS with the server certificate verified (by name and by address; AES-256-GCM, "
           "AES-128-GCM and ChaCha20-Poly1305; X25519 and P-256), wrong name, "
-          "untrusted CA and refused port reported; the device certificate offered with -c and signed for by the key service, "
+          "untrusted CA and refused port reported; a handshake waiting for a silent server held up no other session "
+          "(801-NET-0110); the device certificate offered with -c and signed for by the key service, "
           f"which only the TLS service may ask; no {entropy}: no key and no connection", flush=True)
     device_key_check(args, with_entropy)
     passphrase_wait_check(args, with_entropy)

@@ -20,7 +20,8 @@ use args::{Data, Form, Options, Output};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_PARSE, SLOT_SHELL, SLOT_TLS};
 use mind::fs::File;
 use mind::http::{self, Connection, Method, Source, Transport, Url};
-use mind::idl::{shell, socket, tls};
+use mind::idl::{shell, socket};
+use mind::tls;
 use mind::ipc::Endpoint;
 use mind::multipart::{Multipart, Part};
 

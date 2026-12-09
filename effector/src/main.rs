@@ -23,7 +23,8 @@ use mind::idl::codec::Text;
 use mind::idl::effector as gateway;
 use mind::fs::{self, File, MODE_CREATE, MODE_WRITE};
 use mind::http::{self, Connection, Method, Transport, Url};
-use mind::idl::{init, parse, socket, tls};
+use mind::idl::{init, parse, socket};
+use mind::tls;
 use mind::ipc::Endpoint;
 
 mind::request!(REQUEST_CONSOLE | REQUEST_NETWORK | REQUEST_PARSE | REQUEST_TLS | REQUEST_FILE);
