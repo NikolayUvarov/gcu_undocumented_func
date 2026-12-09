@@ -333,7 +333,7 @@ SECONDS = {
     "x86: services, storage, audio": 561, "x86: scheduling, isolation, heap": 110, "x86: NVMe boot disk": 87,
     "x86: 16 CPUs": 121, "x86: RAM above 4 GiB": 944, "x86: one CPU": 125, "x86: AVX state": 53,
     "x86: AVX state, one CPU": 39, "x86: no PIT": 127, "x86: x2APIC": 190, "x86: padded vector area": 87,
-    "x86: protection probes": 35, "x86: TSC measured again": 49, "x86: the watchdog": 130, "x86: USB image": 85,
+    "x86: protection probes": 35, "x86: TSC measured again": 49, "x86: the watchdog": 130, "x86: USB image": 85, "x86: network benchmark": 120,
     "x86: Secure Boot with our keys": 23, "x86: reproducible build": 743,
     "aarch64: boot and fault containment": 205, "aarch64: programs, shell and four CPUs": 432,
     "aarch64: files and the block store": 380, "aarch64: network, TLS and Effector": 789, "aarch64: the updater and the modes": 572,
