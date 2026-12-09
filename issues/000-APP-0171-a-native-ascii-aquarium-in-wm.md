@@ -73,9 +73,50 @@ The specification's checklist, in short:
   - points moving between two screenshots;
   - the Settings cycle through the aquarium.
 
+## Progress (2026-12-09, later): QEMU runs and the measurements
+
+These are measurements of the named hosts under QEMU with TCG, not of a machine running MIND Core itself (MC-12.1). Nothing here carries over to hardware.
+
+- **The wm suite, x86** (`i9_4e6882212251`, QEMU 8.2.2, at fdee88ad8): passes, 17 checks.
+  - The aquarium's check: seed 7 on 160 × 50 cells in 181 KiB, 3415 glyphs read off the screen, 7278 points moving between two screenshots, a frame in 63 ms.
+  - The run at a520d3d1a had found the Settings page's lines ending with the pointer's keys; they now end with the aquarium's (`AQUARIUM_KEYS`).
+- **`reef`, 30 minutes at 1920 × 1080** (`tests/qemu_smoke.py --suites reef`, on `un-rizen_2a8b108d5593`, a Ryzen 9 5900HX, QEMU 8.2.2 with TCG and 4 CPUs, at da1dbe239). It ran travel from seed 2026 at 10 frames a second on 240 × 67 cells:
+
+  | Measure | Value |
+  |---|---|
+  | The scene's memory | 316 KiB in every minute |
+  | A frame | 19–23 ms on average, 112 ms at most |
+  | Steps | 34 930 |
+  | Dropped | 0 ms |
+  | Segments travelled | 124 |
+  | Fish | at most 22 at once; 690 made, 676 gone |
+  | Free memory | 303 MiB from the first minute to the last |
+  | A key from QEMU's monitor to `wm`'s state line | 37 ms median of 30, 102 ms at most |
+
+  It showed 6.6 to 6.8 frames a second of the 10 asked, because the next frame was timed from a late start. With the fix (dbbcafaf4), 5 minutes on the same host gave:
+  - 10.2 to 10.4 frames a second;
+  - 16–20 ms a frame;
+  - 0 ms dropped;
+  - a key in 17 ms median, 21 ms at most.
+
+  The suite now requires 8 frames a second when frames take less than half their interval.
+- **`reef`, 5 minutes on aarch64** (`acc-2_a01a5832facb`, a Core i3-12100, QEMU 8.2.2 with TCG for aarch64, 4 CPUs, at 452c49ff8). Under ramfb the screen is the firmware's 800 × 600, 100 × 37 cells:
+
+  | Measure | Value |
+  |---|---|
+  | The scene's memory | 110 KiB throughout |
+  | A frame | 32–105 ms on average |
+  | Frames a second | 5.7 to 9.8 |
+  | Dropped | 3.3 s in all, the catch-up bound at work |
+  | Fish | at most 22 |
+  | Segments travelled | 16 |
+  | Free memory | 364 MiB throughout |
+  | A key | 29 ms median |
+
+- **Host tests,** on `i9_4e6882212251` at fdee88ad8: `scripts/host_tests.sh` gave 309 results ok up to its SSH lines, which need OpenSSH's server, not installed there. The lines from the aquarium's on were run apart.
+
 **Still to do:**
-- the 30-minute measurement at 1920 × 1080 on a named x86 machine;
-- input latency while fish move;
+- the 30-minute run at 1920 × 1080 on an x86 machine running MIND Core itself, with its input latency;
 - the Orange Pi 4 Pro.
 
 ## Related
