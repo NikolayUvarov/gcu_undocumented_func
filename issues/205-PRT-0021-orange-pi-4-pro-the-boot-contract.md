@@ -62,3 +62,13 @@ The SD layout, actual firmware handoff and UART boot remain unfinished.
 - [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md): the kernel's part.
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md): MOB's tasks.
 - [100004-PRT-0020](../issues-done/100004-PRT-0020-the-watchdog-backs-a-reboot.done): the watchdog behind a reboot on the H5.
+
+## Bench update — 2026-12-10
+
+The [bring-up record](../docs/boards/orangepi4pro-a733-bringup.md) separates
+captured Linux DT/parser evidence, the tested Ubuntu NVMe-root boot and SD
+return, and the staged, unbooted UEFI candidate. KRN-0340's implementation
+is on its own branch and in fast-test; local FDT/watchdog/IR regressions pass,
+with remote builds/tests ongoing. The three-pin debug header is located in
+the manual, but no USB-UART is connected yet. The physical MIND acceptance
+criteria remain open.
