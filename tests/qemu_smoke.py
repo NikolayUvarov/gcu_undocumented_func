@@ -18110,6 +18110,11 @@ def netbench_suite(args, disk):
           "upload, UDP round trips, CPU time of netstack and the drivers, offload off and on", flush=True)
 
 
+# The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171).
+AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
+                 "aquarium-animation = on; aquarium-seed = random")
+
+
 def wm_suite(vm):
     """The window manager (issue 088): fm, clock and top in three windows on one screen (text frames and content, the
     clock's pixels); keys reach only the window in front; halves, quarters, maximize and snapping by keys and by
@@ -18804,9 +18809,9 @@ def wm_suite(vm):
         keys(*["down"] * 5, text="SETTINGS=Screen")
         keys("ret", text="SETTINGS=Screen:Scale")
         screen_has("Scale       < auto (100%) >")
-        keys("right", text="; scale = 100; pointer = auto; pointer-colour = white; SAVED")
+        keys("right", text=f"; scale = 100; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
         keys("right", text="[WM] SCALE 150%: CELLS OF 12X24 PIXELS, 106X33 OF THEM")
-        require("".join(seen), "; scale = 150; pointer = auto; pointer-colour = white; SAVED")
+        require("".join(seen), f"; scale = 150; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
         wait(lines=0)
         after = state()[2]
         for id, (x, y, w, h) in before.items():
@@ -18825,7 +18830,7 @@ def wm_suite(vm):
             raise AssertionError(rows)
         assert len(rows) == 33 and len(rows[0]) == 106, (len(rows), len(rows[0]))
         keys("left", text="[WM] SCALE 100%: CELLS OF 8X16 PIXELS, 160X50 OF THEM")
-        keys("left", text="; scale = auto; pointer = auto; pointer-colour = white; SAVED")
+        keys("left", text=f"; scale = auto; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
         screen_has("Scale       < auto (100%) >")
         print("PASS: wm scale: auto gives 100% on 1280 × 800; Settings' screen page set 150% (12 × 24 cells, 106 × 33 of "
               "them, the frames in the same share of the screen, the text read at that cell, kept in data/wm.conf), then "
@@ -18837,7 +18842,7 @@ def wm_suite(vm):
         keys("right", text="; pointer = 150; ")
         keys("right", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("down", text="SETTINGS=Screen:Colour")
-        keys("right", text="; pointer-colour = black; SAVED")
+        keys("right", text=f"; pointer-colour = black; {AQUARIUM_KEYS}; SAVED")
         keys("right", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, YELLOW")
         screen_has("Pointer     < 200% >")
         screen_has("Colour      < yellow >")
@@ -18886,7 +18891,7 @@ def wm_suite(vm):
         for size in ["250", "300", "400", "500", "600", "800"]:
             keys("right", text=f"; pointer = {size}; ")
         keys("right", text="[WM] POINTER: NONE DRAWN, ITS EVENTS TAKEN (pointer = none)")
-        until("; pointer = none; pointer-colour = yellow; SAVED")
+        until(f"; pointer = none; pointer-colour = yellow; {AQUARIUM_KEYS}; SAVED")
         screen_has("Pointer     < none >")
         before = re.findall(r"POINTER=(\d+,\d+)", "".join(seen))[-1]
         for move in mouse_moves(200, -60):
@@ -18901,13 +18906,13 @@ def wm_suite(vm):
         for size in ["600", "500", "400", "300", "250", "200"]:
             keys("left", text=f"; pointer = {size}; ")
         keys("down", text="SETTINGS=Screen:Colour")
-        keys("left", text="; pointer-colour = black; SAVED")
+        keys("left", text=f"; pointer-colour = black; {AQUARIUM_KEYS}; SAVED")
         keys("left", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("up", text="SETTINGS=Screen:Pointer")
         keys("left", text="; pointer = 150; ")
         keys("left", text="; pointer = 100; ")
         keys("left", text="[WM] POINTER SIZE 100% (AUTO): 8X12 PIXELS, WHITE")
-        require("".join(seen), "; scale = auto; pointer = auto; pointer-colour = white; SAVED")
+        require("".join(seen), f"; scale = auto; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
               "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
@@ -19459,7 +19464,7 @@ def wm_suite(vm):
     keys("right", text="[WM] SETTINGS background = aquarium")  # the reef (000-APP-0171)
     keys("right", text="[WM] SETTINGS background = none")
     require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; frame-ms = auto; scale = auto; pointer = auto; pointer-colour = white; "
-            "aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; aquarium-animation = on; aquarium-seed = random; SAVED")
+            f"{AQUARIUM_KEYS}; SAVED")
     keys("esc")
     time.sleep(.5)
     screen = screen_text(vm)
