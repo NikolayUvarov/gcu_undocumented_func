@@ -22,7 +22,7 @@ Whether the H5's queue actually overflowed is not measured yet.
 
 ## Acceptance criteria
 
-- [ ] `wlan` builds for x86 and aarch64 with no warning.
+- [x] `wlan` builds for x86 and aarch64 with no warning.
 - [x] Host test `tests/network_budget_host.rs` `a_full_station_queue_takes_no_frame_from_the_radio_and_draining_resumes_when_the_stack_takes_one`:
   - a paused stack;
   - 50 frames in the radio;
@@ -37,6 +37,10 @@ Whether the H5's queue actually overflowed is not measured yet.
 2026-12-09, on `claude/100004-NET-0109-no-frame-taken-without-room`:
 - the plan's points 1 to 3 are made;
 - `tests/network_budget` passed: 28 and 5 tests, the new one among the 28.
+- **Checked on one merge** with 100004-KRN-0332, 0334 and 801-KRN-0333 over `main` 29834c8fd (`claude/KRN-check-0332-0334`, e70365968):
+  - built for x86 and aarch64 in this session's container, `wlan` with no warning;
+  - through Effector, `x86: network, TLS and Effector` (acc-2) and `aarch64: network, TLS and Effector` (acc-1) passed, the stand-in radio `wlansim` joined;
+  - the SoftMAC path did not change; QEMU has no FullMAC radio.
 
 ## Related
 
