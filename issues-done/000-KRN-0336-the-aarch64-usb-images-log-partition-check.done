@@ -1,6 +1,6 @@
-# 000-KRN-0336 — The aarch64 USB image's log partition check fails: a line logged and flushed is not in the saved log
+# 000-KRN-0336 — The aarch64 USB image's log partition check fails: a line logged and flushed is not in the saved log — done
 
-**Type:** `logd`, CI · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-09: explained; `logd` fixed and the group added on its branch) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
+**Type:** `logd`, CI · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-09) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
 
 ## Problem
 
@@ -67,12 +67,20 @@ Run on x32-128 through Effector: each commit built for aarch64 with `--fixtures`
 - **Not this round's.** No request of round 213 adds a program.
 - **Done on this branch.** The check lists its four programs by a mask (`list app*,*clock`): the shell matches before it counts, so the bound does not reach them.
   - The bound itself is the shell's, which is APP's: a request in `issues/requests-APP.md`.
-  - The loader's own list holds 128 (`idl/loader.wit`), and aarch64's slot has 124 programs and services: [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.md).
+  - The loader's own list holds 128 (`idl/loader.wit`), and aarch64's slot has 124 programs and services: [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md).
 
 ## Acceptance criteria
 
-- [ ] `tests/usb_image_smoke.py --arch aarch64` passes on `main`'s tree. (It passes on this branch's tree in this session's container; `main`'s once this lands.)
-- [ ] The gate runs it (a group in `scripts/ci_local.sh --list`): `aarch64: USB image`, on this branch; checked once a gate runs it.
+- [x] `tests/usb_image_smoke.py --arch aarch64` passes on `main`'s tree: round 214's gate, on x32-2, on candidate 54079cf15a07, which is `main`.
+- [x] The gate runs it (a group in `scripts/ci_local.sh --list`): `aarch64: USB image`, in rounds 213 and 214.
+
+## Resolution
+
+In `main` since round 214 (9208baf40fb4); the log fix since round 213 (d1ecf755309e).
+- **The cause.** `virtio_input` kept QEMU's NUL in its device's name, and it reached the saved log, so `grep` took the file for binary.
+- **The fix.** `logd` keeps each record to one line of text: a NUL is dropped and any other control character becomes a space. The driver's own fix is DRV's 000-DRV-0135, in `main` since round 213.
+- **The check.** `aarch64: USB image` is a gate group. It lists its four programs by a mask, past the shell's 64-name `list` (APP's [000-APP-0170](../issues/000-APP-0170-the-shells-list-holds-every-program.md)). The loader's own bound of 128 is [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md).
+- **The gates.** Round 213's run of it failed once, at `list`, and passed alone on x32. Round 214's passed on x32-2.
 
 ## Related
 
