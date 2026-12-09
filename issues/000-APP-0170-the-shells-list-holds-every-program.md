@@ -1,6 +1,6 @@
 # 000-APP-0170 — The shell's `list` holds every program the loader gives
 
-**Type:** tools (`shell/src/programs.rs`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** — · **Asked by:** KRN, for [000-KRN-0336](../issues-done/000-KRN-0336-the-aarch64-usb-images-log-partition-check.done) and [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.md) · **Roadmap:** track G · **Constitution:** MC-12.3
+**Type:** tools (`shell/src/programs.rs`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** — · **Asked by:** KRN, for [000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.md) and [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.md) · **Roadmap:** track G · **Constitution:** MC-12.3
 
 ## Problem
 
@@ -20,4 +20,4 @@
 
 ## Related
 
-[requests-APP.md](requests-APP.md#the-shells-list-holds-64-programs-aarch64s-disk-has-73-krn-2026-12-09), [000-KRN-0336](../issues-done/000-KRN-0336-the-aarch64-usb-images-log-partition-check.done), [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.md), `idl/loader.wit`.
+[requests-APP.md](requests-APP.md#the-shells-list-holds-64-programs-aarch64s-disk-has-73-krn-2026-12-09), [000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.md), [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.md), `idl/loader.wit`.
