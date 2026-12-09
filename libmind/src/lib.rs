@@ -124,6 +124,8 @@ pub mod nn;
 pub mod nn_pool;
 #[cfg(feature = "alloc")]
 pub mod model_file;
+#[cfg(feature = "alloc")]
+pub mod vt; // a VT100 and xterm terminal emulator for telnet and ssh (265-APP-0167)
 pub mod virtio;
 #[doc(hidden)]
 pub mod rt;

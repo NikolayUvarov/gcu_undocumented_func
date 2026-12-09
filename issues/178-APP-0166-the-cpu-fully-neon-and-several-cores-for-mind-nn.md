@@ -83,7 +83,7 @@
   | aarch64, `acc-1` | 1268 → 327 ms | 17 → 5 ms |
 
   Two earlier runs on `x32` (92d1d78cf) passed the same check (x86 526 → 140 ms) but failed later: the `data/` the check made came before `docs/` in `fm`'s root (fixed in 1cb60c9c5), then the machine's disk was full.
-- **Not yet:** the `tts` service (init's boot service: whether init gives it workers through `data/memory.conf` is to be checked); the model file shared with the workers instead of B copied each product (262-KRN-0162's object), which would let a decoder's one-row products gain too.
+- **Not yet:** the `tts` service. `init` starts it and reads its line for the quota alone, so it has no `SPAWN_WORKERS`: asked of KRN in [requests-KRN.md](requests-KRN.md) (2026-12-09); the model file shared with the workers instead of B copied each product (262-KRN-0162's object), which would let a decoder's one-row products gain too.
 
 ## Related
 
