@@ -74,7 +74,8 @@
 - **QEMU check** in `dictate_check` (the `tools` suite, x86 and aarch64, 4 CPUs):
   - without a line, `WORKERS 0` and the bench says one CPU;
   - with `dictate 320` in `data/memory.conf`, 3 workers; every bench line says the same values or text, and the toy's text is the host's.
-- **Not yet:** `speak` and the `tts` service (their own lines and a worker check in `main`); the model file shared with the workers instead of B copied each product (262-KRN-0162's object), which would let a decoder's one-row products gain too.
+- **`speak`** starts the pool too (32 MiB), after its voice is ready, and says `WORKERS N`. Its QEMU check stops at `--ids`, before the voice, so its products over the workers are measured only on a machine with the voice.
+- **Not yet:** the `tts` service (init's boot service: whether init gives it workers through `data/memory.conf` is to be checked); the model file shared with the workers instead of B copied each product (262-KRN-0162's object), which would let a decoder's one-row products gain too.
 
 ## Related
 
