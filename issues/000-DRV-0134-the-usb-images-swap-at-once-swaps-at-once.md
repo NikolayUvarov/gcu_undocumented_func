@@ -62,7 +62,7 @@ Numbered from KRN's message of 2026-12-04 on `internal-dev-messages` (`DRV/2026-
 - "build (x86)": PASS (213 s); "host tests", all of `scripts/host_tests.sh`: PASS, 7367 passed, 0 failed (1656 s); "build (x86 test programs)": PASS (383 s); "x86: USB image": PASS (188 s, the swap 0.111 s, never gone);
 - "x86: USB image" loaded, 2 runs: both passed (0.131 and 0.138 s, never gone).
 
-**Not run:** the suite on aarch64 (`--arch aarch64`, GitHub's CI job), which takes the same swap: on `main` it fails earlier, at the log partition check that runs before the swap (000-KRN-0336).
+**aarch64**, which takes the same swap: on `main` the suite fails earlier, at the log partition check (000-KRN-0336). With KRN's `claude/000-KRN-0336-the-aarch64-usb-images-log` ad656da36 merged into this commit (a scratch tree, not pushed), "build (aarch64)" (321 s) and its new group "aarch64: USB image" (239 s, the swap 0.111 s, never gone) passed, alone.
 
 ## Related
 
