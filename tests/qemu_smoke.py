@@ -13141,6 +13141,25 @@ def telnet_asked(vm, server, port):
           "and nothing reaches the server; O lets one connection through", flush=True)
 
 
+def telnet_drawn(events, mark):
+    """The size the server's menu was drawn at after the last NAWS from `mark` on: a window may be sized again as it
+    is placed, and each NAWS draws the menu again at its size."""
+    deadline = time.monotonic() + 60
+    while True:
+        items = list(events.items[mark:])
+        size, drawn = None, None
+        for item in items:
+            if item[0] == "naws":
+                size, drawn = item[1:], None
+            elif item[0] == "drawn" and size is not None:
+                drawn = item[1:]
+        if drawn is not None:
+            assert drawn == (*size, ""), items
+            return size
+        assert time.monotonic() < deadline, items
+        time.sleep(.2)
+
+
 def telnet_window(vm, switch, port):
     """In wm: telnet started in the shell's window opens a window of its own; given the whole screen (Alt+F), it sends
     NAWS again, and the server's menu, drawn again, shows the new size. Its log goes to the shell's window, its
@@ -13155,18 +13174,18 @@ def telnet_window(vm, switch, port):
     since, mark = len(vm.log), events.mark()
     vm.send_bytes(f"telnet --dump ram:window.txt 10.0.2.2 {port}\r".encode())  # through wm to the shell's window
     vm.logged(f'"telnet 10.0.2.2:{port}"', since, timeout=60)  # its window
-    first = events.wait("naws", since=mark)
+    events.wait("naws", since=mark)
     events.wait("state", "username", since=mark)
     vm.send_bytes(b"admin\r")  # to telnet's window, in front as a new window is
     events.wait("state", "password", since=mark)
     vm.send_bytes(b"secret-pw\r")
-    assert events.wait("drawn", since=mark) == (*first, "")
+    first = telnet_drawn(events, mark)
     mark = events.mark()
     vm.hmp("sendkey alt-f")  # the window in front gets the whole screen (211-APP-0014)
     vm.serial(enter=False)
-    full = events.wait("naws", since=mark)
+    events.wait("naws", since=mark)
+    full = telnet_drawn(events, mark)
     assert full[0] > first[0] and full[1] > first[1], (first, full)
-    assert events.wait("drawn", since=mark) == (*full, ""), events.items[mark:]
     mark = events.mark()
     vm.send_bytes(b"q")
     events.wait("state", "bye", since=mark)
