@@ -1,6 +1,6 @@
 # 265-APP-0169 — `ssh`: an interactive SSH client (the program `sshc`)
 
-**Type:** tools (new program `sshc/`, the shell) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** NET's interactive sessions in the SSH service (`ssh.wit` 1.1, [requests-NET.md](requests-NET.md)) · **Main task:** [265](265-remote-terminals.md), stage 1 · **Roadmap:** track G, with track D · **Constitution:** MC-3.1, MC-7.1, MC-10.3, MC-11.4, MC-11.6, MC-11.9, MC-11.11, MC-12.4
+**Type:** tools (new program `sshc/`, the shell) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** NET's interactive sessions in the SSH service (`ssh.wit` 1.1, [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md)) · **Main task:** [265](265-remote-terminals.md), stage 1 · **Roadmap:** track G, with track D · **Constitution:** MC-3.1, MC-7.1, MC-10.3, MC-11.4, MC-11.6, MC-11.9, MC-11.11, MC-12.4
 
 ## Problem
 

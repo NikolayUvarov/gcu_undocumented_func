@@ -1,0 +1,13 @@
+[Unit]
+Description=Recover the audited Orange Pi 4 Pro BSP PCIe Gen1 link
+After=systemd-udev-trigger.service
+ConditionPathExists=/sys/bus/platform/devices/6000000.pcie
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/a733-pcie-recover.py
+RemainAfterExit=yes
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target
