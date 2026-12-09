@@ -43,3 +43,28 @@ MOB's request of 2026-12-09, for [205-MOB-0023](205-MOB-0023-a733-boot-and-devic
 - [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md): the boot contract.
 - [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md): the NPU's resources, after this.
 - `common/fdt.rs` (`interrupt`, `console`, the watchdog), `kernel/src/arch/aarch64/devicetree.rs`, `serial.rs`.
+
+## Progress — 2026-12-10 (MOB / Codex)
+
+Implementation on `codex/205-KRN-0340-a733-dt` adds the explicit wakeupgen
+SPI forwarding rule, vendor UART layout, absent-property-only serial0 fallback,
+and a distinct V103 watchdog layout. The watchdog differs from A31: CTRL 0x0c,
+CFG 0x10, MODE 0x14, with 0x16aa0000 on CFG/MODE writes. It must not be
+selected merely as an A31-compatible device.
+
+Register evidence: Orange Pi vendor Linux commit
+`3de7a14a69f9e1fcbfec914c972a5398f0abd6d9`,
+[bsp/drivers/watchdog/sunxi_wdt.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/watchdog/sunxi_wdt.c)
+(`wdt_v103_reg`, restart/start/stop),
+[bsp/drivers/irqchip/irq-sunxi-wakeupgen.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/irqchip/irq-sunxi-wakeupgen.c)
+(three cells, SPI only, unchanged parent specifier), and
+[bsp/drivers/uart/sunxi-uart-ng.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/uart/sunxi-uart-ng.h)
+(TX 0x00, USR 0x7c, register width/stride in its driver).
+No vendor implementation or board DTB is copied into this change.
+
+The AArch64 kernel and UEFI loader compile locally. Tests and hardware
+acceptance remain pending in this progress record. The user currently has
+HDMI only, no USB-UART adapter connected; physical early-boot observation
+must be arranged before claiming the board criteria. The prepared Linux
+trial booted Ubuntu from NVMe and returned to SD on its next restart; this
+is not a MIND boot or native MIND PCIe evidence.
