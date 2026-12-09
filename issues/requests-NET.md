@@ -50,3 +50,58 @@ Please correlate wall-time charged to the card with `wlan`'s FullMAC pump/receiv
 Please prevent consuming the next FullMAC data frame when the station has no capacity, or provide an equivalently bounded retention mechanism. Preserve event/control/timer/client progress and verify upstream firmware behavior under backpressure. Add bounded minute deltas for the existing station `received/dropped`, queue high-water and full-queue stops; the H5 shell's `net` currently has no card client, and the stack's exposed counters do not reveal these drops. Regression: 32 station frames held, producer continues, consumer temporarily paused by budget; no next data frame is consumed and discarded before room exists, other work progresses, draining resumes after the consumer frees space.
 
 Actual H5 WLAN overflow is still unmeasured. The next loaded sample recorded 892 BCM queue pauses, largest poll gap13.230 ms and no BCM drop/gap/credit/flow/error; netstack recorded a 7,778 ms receive stall, 1,887 skipped visits and seven TX refusals/unanswered. A second20-ping interval all answered (mean142.267 ms, maximum338.137 ms). The later full update completed with slot A release202612080506 confirmed; neither that completion nor40/40 pings in two short windows proves stable continuous transport.
+
+## Remote terminals: `ssh` and `sshd` (APP, 2026-12-09, for 265)
+
+**Asked by** APP on 2026-12-09, for main task [265](265-remote-terminals.md), at the maintainer's word: «оформи необходимые доработки как ssh, так и sshd в виде задач». Six requests, in the order of need. The first blocks [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md); the others are `sshd`'s and `ssh/`'s own. Each is a proposal: the network track decides the design and numbers each as its task.
+
+### 1. Interactive sessions in the SSH service (`idl/ssh.wit` 1.1)
+
+- **Problem.** The service (`ssh_service/`, `ssh.wit` 1.0) opens only the `sftp` subsystem and serves one request at a time. `sshc` (265-APP-0169) needs a console on another machine, and must know a new server's host key before anything is signed for it.
+- **Plan (a proposal):**
+  - `host-key(session, address, port, timeout-ms) -> bytes<32>`: the key exchange alone, then the SHA-256 of the server's ssh-ed25519 host key blob; no login, nothing signed. The client shows it and the user answers.
+  - `terminal(session, address, port, user, pin, term, cols, rows, command, timeout-ms)`: the login as today, then a session channel with `pty-req` and `shell`, or `exec` when `command` is not empty.
+  - `send(session, data)`; `receive(session, wait-ms) -> (data, closed, exit-status)`, with the wait bounded; `resize(session, cols, rows)` sends `window-change`; `signal(session, name)`.
+  - The client role's flow control: `CHANNEL_WINDOW_ADJUST` as data are taken, a bounded buffer each way.
+  - **Several sessions served at once,** so a console waiting on its server holds neither `download sftp://` nor another console. Per-client and total bounds (MC-5.1, MC-5.2).
+  - Logged as today: each session, refusal and pin mismatch, with the channel's kind (console or `exec`) and its exit status; no data.
+- **Acceptance (a proposal).** Host tests against OpenSSH's server: a console, `exec` with its status, `window-change` seen by `stty size`, a 1 MiB output through the window. QEMU (`net` suite) through `sshc` is 265-APP-0169's.
+
+### 2. Rekeying in both roles of `ssh/`
+
+- **Problem.** A peer's later KEXINIT ends the session (112-NET-0071, 351-NET-0026). OpenSSH asks for a rekey after about 1 GiB with `chacha20-poly1305`, so an `scp` of a larger file to or from `sshd` ends midway, and so does a long `download sftp://`.
+- **Plan (a proposal):** answer a peer's KEXINIT with a new exchange, with OpenSSH's strict key exchange kept, and start one past a bound (1 GiB or 1 hour, as OpenSSH). The packet counters follow strict KEX's rules. Data sent during the exchange wait, bounded.
+- **Acceptance (a proposal).** Host tests against OpenSSH's client and server with `-o RekeyLimit=1M`, both roles: 16 MiB each way, equal SHA-256. QEMU (`tls` suite): `scp` of 8 MiB into `data/` and back with `RekeyLimit=1M`.
+
+### 3. `sshd`'s console as a terminal
+
+- **Problem.** `ssh/src/server.rs` keeps only ASCII 0x20–0x7E of a console's input: Cyrillic is dropped, and arrows, Home, End and Del arrive as stray bytes. There is no history, and `window-change` is not answered.
+- **Plan (a proposal):**
+  - UTF-8 input, a bounded line of characters, not bytes;
+  - the line editing the shell's own console has (056): ←/→, Home/End, Del, Ctrl+←/→ by word, ↑/↓ through the session's history (32 lines), Esc clearing the line;
+  - `window-change` taken, for stage 3's programs.
+  - The editor may be shared with the shell's console through `libmind`. The shell's side is APP's, asked back if needed.
+- **Acceptance (a proposal).** Host tests with OpenSSH's client: a Cyrillic line reaches `Owner::command` whole, and history and editing keys give the expected lines. QEMU (`tls` suite): a directory with a Cyrillic name made over SFTP, then `ls` typed in a console with that name lists it.
+
+### 4. Several sessions and channels at once in `sshd`
+
+- **Problem.** `sshd` takes one session at a time, and one channel in it. A console and a file copy cannot run side by side, and OpenSSH's connection sharing (`ControlMaster`) opens a second channel, which is refused.
+- **Plan (a proposal):** up to 4 sessions at once (one per key by default), and up to 4 channels in one. The limits of 112 (connections a minute, bytes written, files open) stay, counted per key and in all (MC-5.1, MC-5.2). Each channel is logged as now.
+- **Acceptance (a proposal).** Host tests: two channels in one connection, a console and `sftp`. QEMU (`tls` suite): a console open while `scp` copies a file; a fifth session refused and logged.
+
+### 5. The old SCP protocol in `sshd` (`scp -O`)
+
+- **Problem.** OpenSSH 8.9, Ubuntu 22.04's (on `acc-1`, `acc-2` and `x32-128`), uses the old SCP protocol by default. `scp file mind@machine:` fails there without `-s`. This is 112's stage 2 "if asked for": the maintainer asks now.
+- **Plan (a proposal):** `exec` of `scp -t PATH` and `scp -f PATH` for a key with the `files` right, within the same root as SFTP (`data/`, `data/ssh/` refused). Files only: no `-r` at first, no times kept unless `-p`. Bounded lines, and the same limits and log as SFTP.
+- **Acceptance (a proposal).** Host tests with `scp -O` both ways and a path outside the root refused. QEMU (`tls` suite): `scp -O` into `data/` and back, equal SHA-256.
+
+### 6. Later: programs, full-screen ones included, in an SSH session (265's stage 3)
+
+- **Problem.** A session runs the shell's lines only. `top`, `fm` and `edit` draw through `mind::tui::Terminal` on the screen or in a `wm` window, and nothing carries them over a channel.
+- **Plan (to be designed with APP and KRN once 1 to 4 are done):**
+  - a VT100 output for `mind::tui::Terminal` and keys read from bytes (APP, with 265-APP-0167's tables);
+  - a program's console carried by a session, with `window-change` as a resize (NET, with KRN's part for the program's console);
+  - the shell's remote rule letting the programs the owner names run (APP).
+
+  No program gets authority through a session that the remote rule (112-APP-0136) does not give.
+- **Acceptance:** to be set with the design.
