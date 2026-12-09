@@ -19,6 +19,8 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 
 | № | Task | Type / owner | Priority | Blocked by | Roadmap |
 |---|---|---|---|---|---|
+| [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) | Orange Pi 4 Pro A733: firmware contract, first SD boot and device baseline; Ubuntu evidence collected, no MIND boot yet | `MOB` / Codex | P1 | PRT boot contract; KRN platform resources | H / 205 |
+| [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md) | A733 NPU: native execution path, compiler/runtime feasibility and golden-model baseline; Ubuntu hardware execution observed | `MOB` with `DRV`, `KRN`, `NRL` | P1 | MOB-0023; DRV/KRN/NRL requests | A, G, H / 178 |
 | [900-NRL-0017](900-NRL-0017-native-runtime-and-nnd-integration.md) | Portable session executor and native nnd integration | `NRL` / Codex | P1 | 262-APP-0112; 262-KRN-0178; named-target native suite | G / 900 T11 |
 | [213-KRN-0114](213-KRN-0114-realtek-driver-startup.md) | Realtek boot images, non-mastering BAR grants and retained-DMA firmware diagnostic | `KRN` / ASTRA auditor-fixer | P1 | x86 and hardware checks | H / 213 |
 | [000-ASR-0010](000-ASR-0010-owned-tcp-refusal-fixture.md) | Reserve a non-listening TCP endpoint for the exact QEMU connection-refused assertion | `ASR` / ASTRA auditor-fixer | P1 | Full gate | Assurance |
