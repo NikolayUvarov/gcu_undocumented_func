@@ -335,7 +335,7 @@ SECONDS = {
     "x86: AVX state, one CPU": 39, "x86: no PIT": 127, "x86: x2APIC": 190, "x86: padded vector area": 87,
     "x86: protection probes": 35, "x86: TSC measured again": 49, "x86: the watchdog": 130, "x86: USB image": 85,
     "x86: Secure Boot with our keys": 23, "x86: reproducible build": 743,
-    "aarch64: boot and fault containment": 205, "aarch64: programs, shell and four CPUs": 432,
+    "aarch64: boot and fault containment": 205, "aarch64: USB image": 420, "aarch64: programs, shell and four CPUs": 432,
     "aarch64: files and the block store": 380, "aarch64: network, TLS and Effector": 789, "aarch64: the updater and the modes": 572,
     "aarch64: an update from the previous release": 1500,  # the previous tree built for aarch64, then two boots (801-UPD-0040)
     "aarch64: an update through the link": 899, "aarch64: the link": 225,
