@@ -1441,7 +1441,7 @@ impl Scheduler {
     }
 
     // WORKER_START: a copy of the caller's own program on another CPU, with exactly the granted capabilities and no
-    // privilege; at most one live worker per online CPU, each counted in the caller's task quota (262-KRN-0163).
+    // privilege; at most one live worker per online CPU and two on one, each counted in the caller's task quota (262-KRN-0163, 801-KRN-0333).
     unsafe fn worker_start(&mut self, slot: usize, request: &SyscallMailbox) -> Result<usize, usize> {
         let task = self.tasks[slot].as_ref().unwrap();
         // The kept program lives in the caller's task, which stays while the worker is made.
@@ -1455,7 +1455,7 @@ impl Scheduler {
         if self.used_tasks(slot) + 1 > task.quota_tasks { return Err(ERR_LIMIT); }
         let online = (0..cpu::COUNT.load(Ordering::Acquire)).filter(|&i| cpu::ONLINE[i].load(Ordering::Acquire)).count() as u64;
         let taken = |index: u64| self.tasks.iter().flatten().any(|t| t.worker_of == Some(creator) && t.state != State::Exited && worker_index(t) == index);
-        let index = (1..=online).find(|&index| !taken(index)).ok_or(ERR_LIMIT)?;
+        let index = (1..=online.max(2)).find(|&index| !taken(index)).ok_or(ERR_LIMIT)?;
         let (caps, nodes, moves, sent) = self.grants(slot, request.msg[2], request.msg[3], false)?;
         let worker = Worker { creator, index, argument: request.arg1 as u64, stack };
         let pid = self.spawn_internal(source, name, &[], if service { SPAWN_SERVICE } else { 0 }, caps, nodes, Some(creator), (0, 0, memory), Some(worker)).map_err(spawn_error)?;
