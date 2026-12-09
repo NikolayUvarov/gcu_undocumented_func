@@ -15,6 +15,7 @@ import math
 import json
 import os
 from pathlib import Path
+import platform
 import queue
 import re
 import shutil
@@ -19962,6 +19963,69 @@ def screen_mode_check(args):
           "and a mode OVMF does not list left the loader's own choice", flush=True)
 
 
+REEF_CONF = ("background = aquarium; aquarium-motion = travel; aquarium-seed = 2026; aquarium-fps = 10; scale = 100; "
+             "show = time, seconds, date, cpu, memory")
+
+
+def reef_check(args, disk):
+    """000-APP-0171: wm's aquarium for --reef-minutes (30) at 1920 x 1080, travelling from seed 2026 at 10 frames a
+    second on wm's 240 x 67 cells, nothing over it. Each minute wm logs its frame times and the scene's steps, fish,
+    segment, dropped time, memory and the free memory; once a minute a key goes from QEMU's monitor to wm and the time
+    to its state line is taken. The numbers are this host's and this QEMU's, printed as such (MC-12.1); the checks hold
+    the scene's memory still, the free memory from falling, the fish within 32 and the travel going on."""
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"])
+    try:
+        screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+        assert screen and screen[1] == "1920X1080", vm.log[-2000:]
+        mark = len(vm.log)
+        vm.send("wm\n")
+        vm.logged("[WM] READY", mark)
+        clean = lambda: to_ordinal(ANSI.sub("", vm.log[mark:]).replace("\r", ""))
+        reef = re.search(r"\[WM\] AQUARIUM SEED 2026 \(SET\): TRAVEL ON (\d+)X(\d+) CELLS, (\d+) KIB, 10 FRAMES A SECOND", clean())
+        assert reef, clean()[-3000:]
+        begun, latencies = time.monotonic(), []
+        while (left := args.reef_minutes * 60 - (time.monotonic() - begun)) > 0:
+            time.sleep(min(60, left))
+            vm.collect()
+            since = len(vm.log)
+            vm.hmp("sendkey alt-tab")
+            sent = time.monotonic()
+            while "[WM] MODE=" not in vm.log[since:]:
+                assert time.monotonic() - sent < 10, vm.log[since:][-2000:]
+                time.sleep(.002)
+                vm.collect()
+            latencies.append((time.monotonic() - sent) * 1000)
+            vm.serial(enter=False)
+        time.sleep(61)  # the last minute's lines
+        log = clean()
+        vm.hmp("sendkey alt-q"); vm.serial(enter=False)
+        vm.logged("RESUMED.", mark)
+    finally:
+        vm.close()
+    frames = [tuple(map(int, m)) for m in re.findall(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE, (\d+) MS AT MOST, (\d+) FRAMES IN (\d+) S", log)]
+    # The free memory is read once a second: the first line, at the first frame, may come before it ("MEM - FREE": -1).
+    scene = [tuple(int(v or -1) for v in m) for m in re.findall(r"\[WM\] AQUARIUM STEP (\d+): (\d+) FISH \((\d+) MADE, (\d+) GONE\), SEGMENT (-?\d+), (\d+) MS DROPPED, (\d+) KIB, MEM (?:(\d+) MiB|-) FREE", log)]
+    minutes = int(args.reef_minutes)
+    assert len(frames) >= minutes and len(scene) >= minutes, log[-3000:]
+    assert all(s[6] == scene[0][6] for s in scene), [s[6] for s in scene]  # the scene's memory does not grow
+    assert all(s[1] <= 32 for s in scene), [s[1] for s in scene]
+    assert all(b[0] > a[0] for a, b in zip(scene, scene[1:])), [s[0] for s in scene]  # its clock goes on
+    assert scene[-1][4] > scene[0][4], [s[4] for s in scene]  # and the camera on through the reef
+    assert scene[1][7] > 0 and scene[-1][7] + 2 >= scene[1][7], [s[7] for s in scene]  # the free memory, after the first minute, does not fall
+    assert all(f[2] > 0 for f in frames[1:]), frames
+    print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU ({args.qemu}), "
+          f"{args.cpus} CPUs; {reef[1]}x{reef[2]} cells, {reef[3]} KiB", flush=True)
+    print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB", flush=True)
+    for k, (f, s) in enumerate(zip(frames[1:], scene[1:]), 1):
+        print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}", flush=True)
+    latencies.sort()
+    print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}: the scene's memory "
+          f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
+          f"{scene[-1][4] - scene[0][4]} segments travelled, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
+          f"first minute and {scene[-1][7]} MiB at the end; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
+          f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
+
+
 def display_suite(args, disk):
     # Colours are right on every QEMU display adapter: the compositor converts to the framebuffer's pixel format.
     for name, display in [("std", ["-vga", "std"]), ("virtio", ["-vga", "virtio"]), ("ramfb", ["-vga", "none", "-device", "ramfb"])]:
@@ -21841,9 +21905,10 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),reef (000-APP-0171, x86: wm's aquarium for --reef-minutes)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
+    parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
     parser.add_argument("--tap", help="netbench suite over this tap interface (host address 10.0.2.2/24) instead of user networking")
     parser.add_argument("--tts-models-disk", help="a model disk holding tts-ru-vosk-0.7/voice.bin and russian.dic in its MANIFEST.json, for the ttsneural suite (252-APP-0128)")
     parser.add_argument("--asr-model", help="optional Vosk model directory (Russian) to check that tts speech is recognizable")
@@ -22054,6 +22119,10 @@ def main():
             if suite == "bench":
                 (disk / "video").mkdir()  # the video gateway's test pattern stands in for a camera (issue 158)
                 (disk / "video/synthetic").write_bytes(b"the video gateway's test pattern stands in for a camera\n")
+            if suite == "reef":  # the screen and the reef it measures (000-APP-0171)
+                (disk / "data").mkdir(exist_ok=True)
+                (disk / "data/displays.txt").write_text("mode first 1920x1080\n")
+                (disk / "data/wm.conf").write_text(REEF_CONF)
             if suite == "wm":
                 (disk / "docs").mkdir()
                 (disk / "docs/notes.txt").write_text(NOTES, encoding="utf-8")
@@ -22158,6 +22227,9 @@ def main():
                 continue
             if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
                 telnet_check(args, disk)
+                continue
+            if suite == "reef":  # wm's aquarium for --reef-minutes at 1920 x 1080 (000-APP-0171)
+                reef_check(args, disk)
                 continue
             if suite == "download":  # net's downloads, `get` and the API clients' checks alone (000-NET-0047)
                 download_check(args, disk)
