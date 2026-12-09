@@ -15,7 +15,11 @@ Cut the name at its first NUL before it is kept or printed. The rule is `events:
 ## Acceptance criteria
 
 - [x] `events::name_len` gives the length up to the first NUL, or the whole length without one; `tests/virtio_input_host.rs`'s `a_name_ends_at_its_first_nul` passes (LEG9, 2026-12-09).
-- [ ] In QEMU, `virtio_input`'s lines show `QEMU Virtio Keyboard KEYBOARD …` and `QEMU Virtio Tablet …` with no control character (the x86 groups' logs).
+- [ ] In QEMU, `virtio_input`'s lines show `QEMU Virtio Keyboard KEYBOARD …` and `QEMU Virtio Tablet …` with no control character (the x86 groups' logs). The tablet's line is shown (Progress); the keyboard's is not in the logs kept by that group.
+
+## Progress
+
+**2026-12-09, LEG9 (WSL2), at 884cb02d0:** `scripts/ci_local.sh` "build (x86)", "build (x86 test programs)", "host tests" and "x86: keys, shell, tools" passed. That group's log holds `[VIRTIO_INPUT] QEMU Virtio Tablet X=0..32767 Y=0..32767 QUEUE=64 MSI-X`, with no NUL or other control character before ` X=` (read with `cat -A`). This is QEMU's evidence only (MC-12.9).
 
 ## Related
 
