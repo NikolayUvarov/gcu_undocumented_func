@@ -1,11 +1,11 @@
 //! The fish's intelligence (000-APP-0174): a setting of its own, apart from the camera modes and off by default, so
 //! that its cost is the user's choice. Off, the fish steer by their rules (fish.rs, world.rs) and nothing here runs.
-//! On, a steering model decides for each fish at most four times a second: at most `PER_STEP` decisions a step, and
-//! none once `BUDGET_US` of the step's time is spent; a decision that does not fit waits in a line as long as the
+//! On, a steering model (steering.rs) decides for each fish at most four times a second the way it swims, its rules
+//! still choosing where to (food, home, a place in the reef or by its school): at most `PER_STEP` decisions a step,
+//! and none once `BUDGET_US` of the step's time is spent; a decision that does not fit waits in a line as long as the
 //! pool of fish, each fish in it once, and is counted as put off. The model runs on a backend chosen apart: `cpu`, or
-//! `npu`, named and refused while MIND Core has no accelerator for it, never replaced by another in silence. No model
-//! is in yet: `on` is refused by name until one is, and the rules steer.
-use super::math::{F, V3};
+//! `npu`, named and refused while MIND Core has no accelerator for it, never replaced by another in silence.
+use super::math::V3;
 use super::world::{World, MAX_FISH};
 
 /// Where a steering model runs.
@@ -26,14 +26,16 @@ pub const DECIDE_EVERY: u64 = 5;
 pub const PER_STEP: usize = 8;
 pub const BUDGET_US: u64 = 2_000;
 
-/// A steering model: for fish `i` of `world`, where it swims and how hard, or None to leave it to its rules.
+/// A steering model: for fish `i` of `world`, the way it wants to swim (a direction in the world, its length how
+/// much), or None to leave it to its rules; and the memory it holds.
 pub trait Steer {
-    fn decide(&mut self, world: &World, i: usize) -> Option<(V3, F)>;
+    fn decide(&mut self, world: &World, i: usize) -> Option<V3>;
+    fn bytes(&self) -> usize { 0 }
 }
 
-/// Why `on` is not: the backend chosen is not available, or no model is in.
+/// Why `on` is not: the backend chosen is not available, or the model's memory was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal { Backend(Backend), NoModel }
+pub enum Refusal { Backend(Backend), Memory }
 
 /// The line of fish waiting for a decision and what the brain did: decisions made, put off (a fish due while it still
 /// waited, or left when the step's count or time ran out), the steps it ran and the time it took (µs) in all and in
@@ -76,10 +78,7 @@ impl Brain {
             let id = self.line[done];
             done += 1;
             let Some(i) = world.fish.iter().position(|f| f.id == id) else { continue };
-            if let Some((target, cruise)) = model.decide(world, i) {
-                let f = &mut world.fish[i];
-                (f.target, f.cruise) = (target, cruise);
-            }
+            world.fish[i].steer = model.decide(world, i);
             self.made += 1;
         }
         self.line.copy_within(done..self.len, 0);

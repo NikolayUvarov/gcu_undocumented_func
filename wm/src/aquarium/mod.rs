@@ -11,6 +11,7 @@ pub mod fish;
 pub mod food;
 pub mod math;
 pub mod reef;
+pub mod steering;
 pub mod world;
 
 pub use brain::{Backend, Refusal};
@@ -58,7 +59,7 @@ pub const BUDGET: usize = 16 << 20;
 /// the fish followed, of Showcase's phase and of the intelligence wm has logged. The fish's brain, its steering model
 /// if one is in, and the clock that times its decisions (µs; `still`, none: only their count bounds a step).
 pub struct Aquarium { pub settings: Settings, pub seed: u32, world: World, grid: Grid, carry: u64, pub dropped_ms: u64, pub frames: u64, pub refused: Option<u32>, told: (u64, Option<(Phase, i64)>),
-                      pub brain: Brain, model: Option<Box<dyn Steer>>, pub clock: fn() -> u64, told_mind: Option<Mind> }
+                      pub brain: Brain, model: Option<Box<dyn Steer>>, pub clock: fn() -> u64, told_mind: Option<Mind>, budget: usize }
 
 /// The intelligence as wm logs it: off, refused (why), or on with its backend.
 pub type Mind = Option<Result<Backend, Refusal>>;
@@ -75,10 +76,25 @@ impl Aquarium {
         let world = World::new(seed as u64, settings.motion, settings.density, settings.speed)?;
         if world.bytes() > budget { return None; }
         let grid = Grid::new(cols, rows)?;
-        let mut a = Aquarium { settings, seed, world, grid, carry: 0, dropped_ms: 0, frames: 0, refused: None, told: (0, None), brain: Brain::default(), model: None, clock: still, told_mind: None };
+        let mut a = Aquarium { settings, seed, world, grid, carry: 0, dropped_ms: 0, frames: 0, refused: None, told: (0, None), brain: Brain::default(), model: None, clock: still,
+                               told_mind: None, budget };
         a.world.times = bounded(settings.show);
         a.refused = a.world.set_follow(settings.follow).err();
-        (a.workspace() <= budget).then_some(a)
+        if a.workspace() > budget { return None; }
+        a.think_or_not();
+        Some(a)
+    }
+
+    // The model in when the intelligence is on and its memory fits the budget (000-APP-0174); off, the fish's ways
+    // forgotten and the rules steering them.
+    fn think_or_not(&mut self) {
+        if self.settings.intelligence && self.settings.brain.available() && self.model.is_none() {
+            self.model = steering::Mlp::v1().filter(|m| self.workspace() + m.bytes() <= self.budget).map(|m| Box::new(m) as Box<dyn Steer>);
+        }
+        if !matches!(self.mind(), Some(Ok(_))) {
+            self.brain.forget();
+            for f in self.world.fish.iter_mut() { f.steer = None; }
+        }
     }
 
     /// Another grid size (the screen, the font or wm's scale changed); false, the old one kept, when refused.
@@ -107,19 +123,19 @@ impl Aquarium {
         }
         (self.world.speed, self.world.density) = (settings.speed.min(SPEED.1), settings.density.clamp(DENSITY.0, DENSITY.1));
         self.settings = settings;
-        if self.mind() != Some(Ok(settings.brain)) { self.brain.forget(); }
+        self.think_or_not();
         true
     }
 
-    /// A steering model in, for the backend it runs on (000-APP-0174): until one is, `on` is refused.
+    /// Another steering model in place of steering-v1 (000-APP-0174).
     pub fn load(&mut self, model: Box<dyn Steer>) { self.model = Some(model); }
 
-    /// The intelligence: None off; refused, the rules steering, when its backend is not available or no model is in;
-    /// else on, with its backend.
+    /// The intelligence: None off; refused, the rules steering, when its backend is not available or the model's
+    /// memory was refused; else on, with its backend.
     pub fn mind(&self) -> Mind {
         if !self.settings.intelligence { return None; }
         let brain = self.settings.brain;
-        Some(if !brain.available() { Err(Refusal::Backend(brain)) } else if self.model.is_none() { Err(Refusal::NoModel) } else { Ok(brain) })
+        Some(if !brain.available() { Err(Refusal::Backend(brain)) } else if self.model.is_none() { Err(Refusal::Memory) } else { Ok(brain) })
     }
 
     /// What wm logs once: the intelligence when it changed (at the start too).
@@ -168,8 +184,8 @@ impl Aquarium {
 
     pub fn grid(&self) -> &Grid { &self.grid }
 
-    /// The bytes the scene holds, its grid included.
-    pub fn workspace(&self) -> usize { core::mem::size_of::<Self>() + self.world.bytes() + self.grid.bytes() }
+    /// The bytes the scene holds, its grid and steering model included.
+    pub fn workspace(&self) -> usize { core::mem::size_of::<Self>() + self.world.bytes() + self.grid.bytes() + self.model.as_ref().map_or(0, |m| m.bytes()) }
 
     pub fn check(&self) -> Result<(), &'static str> { self.world.check() }
     pub fn digest(&self) -> u64 { self.world.digest() }

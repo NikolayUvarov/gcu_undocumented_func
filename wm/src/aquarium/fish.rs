@@ -181,6 +181,8 @@ pub struct Fish {
     /// How hungry it is (0..ONE, 000-APP-0173), the food it goes for (its segment and number there), and the seconds
     /// left of the moment it saw it, when it glides and turns its head to it.
     pub hunger: F, pub prey: Option<(i64, u8)>, pub stare: F,
+    /// The way the steering model last wanted it to swim, in the world (000-APP-0174); None, its rules steer it.
+    pub steer: Option<V3>,
     pub rng: Rng,
 }
 
@@ -200,7 +202,7 @@ impl Fish {
         // hungry from none to half at first, from its identity alone
         let hunger = (hash(id, 0xF00D) & 0x7FFF) as F;
         Self { id, design, length, role, tag: 0, pos, yaw, pitch: 0, speed: q!(0.2), effort: q!(0.5), phase: 0, spin: 0, target: pos, cruise: q!(0.6), timer: 0, rest: 0,
-               hunger, prey: None, stare: 0, rng }
+               hunger, prey: None, stare: 0, steer: None, rng }
     }
 
     /// Where its mouth is: at the snout, 0.45 of its length ahead of its middle.
@@ -209,9 +211,13 @@ impl Fish {
     /// The direction it swims in.
     pub fn heading(&self) -> V3 { let cp = cos(self.pitch); V3::new(mul(cos(self.yaw), cp), sin(self.pitch), mul(sin(self.yaw), cp)) }
 
+    /// How fast it swims, in the world's units a second.
+    pub fn velocity(&self) -> V3 { self.heading().scale(mul(self.speed, mul(self.length, shape(self.design).pace))) }
+
     /// One step of 50 ms: turn towards the target, beat the tail as hard as it wants to go, be slowed by the water.
     pub fn step(&mut self) {
-        let to = self.target.sub(self.pos);
+        // The steering model's way, while it steers, else the way to its target.
+        let to = self.steer.unwrap_or_else(|| self.target.sub(self.pos));
         let dist = to.len().max(q!(0.01));
         let swing = turn_to(self.yaw, atan2(to.z, to.x));
         let resting = self.rest > 0;
@@ -230,7 +236,8 @@ impl Fish {
         // It eases off to make a tight turn, and glides to a halt while it rests.
         let c = cos(swing).max(0);
         let mut want = if resting || staring { 0 } else { mul(self.cruise, q!(0.4) + mul(q!(0.6), mul(c, c))) };
-        if !resting && dist < q!(0.35) { want = mul(want, q!(0.5) + dist); }
+        // Near its target it slows; the model slows it with a weaker wish (its 0.6 the pull of an even swim).
+        if self.steer.is_some() { want = mul(want, div(dist, q!(0.6)).min(ONE)); } else if !resting && dist < q!(0.35) { want = mul(want, q!(0.5) + dist); }
         let rate = if want < self.effort { q!(2.2) } else { q!(1.1) + mul(q!(2.2), (want - q!(1.2)).max(0)) };
         self.effort += mul(mul(want - self.effort, rate), STEP);
         let hz = q!(0.7) + mul(q!(1.05), self.effort);
