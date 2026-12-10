@@ -17110,7 +17110,8 @@ def sshd_check(args, disk, cpu):
     (directory / "authorized_keys").write_text(f"# the owner's keys\nfiles {' '.join(keys['files'])}\nconsole {' '.join(keys['console'])}\n{' '.join(keys['stranger'][:2])} no rights\n")
     policy = disk / "netpolicy.txt"
     before = policy.read_text() if policy.exists() else None
-    policy.write_text((before or "") + "listen sshd tcp 22 from 10.0.2.0/24\n")
+    # 64 MiB for the hour: the 8 MiB copied up and back with new keys would pass a grant's default 16 MiB.
+    policy.write_text((before or "") + "listen sshd tcp 22 from 10.0.2.0/24 3600 67108864\n")
     port = free_port()
     network = ["-nic", "none", "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:22", "-device", "virtio-net-pci,netdev=n0"]
     upload = work / "upload.bin"
