@@ -1,6 +1,6 @@
-# 000-UPD-0057 — The suites' images with slots leave room to stage a release: round 215's updater ran out of space
+# 000-UPD-0057 — The suites' images with slots leave room to stage a release: round 215's updater ran out of space — done
 
-**Type:** tests (`scripts/boot_slots.py`) · **Owner:** `UPD` · **Priority:** P1 · **Status:** in progress (2026-12-10: made on its branch) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
+**Type:** tests (`scripts/boot_slots.py`) · **Owner:** `UPD` · **Priority:** P1 · **Status:** done (2026-12-10) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1, MC-12.2
 
 ## Problem
 
@@ -23,7 +23,7 @@ The cause is how large these images are.
 ## Acceptance criteria
 
 - [x] `tests/boot_slots_test.py` (in `scripts/host_tests.sh`): an image without slots as before; slot A alone, and both slots, leave room for twice slot A.
-- [ ] Round 215's candidate with this change: the `hubupdate` and `updater` suites pass on x86 (here, then in a landing gate). Here: passed, see Progress; the gate is left.
+- [x] Round 215's candidate with this change: the `hubupdate` and `updater` suites pass on x86 (here, then in a landing gate). Here: passed, see Progress; in round 216's gate, which carried the same requests, see Resolution.
 
 ## Progress
 
@@ -32,6 +32,14 @@ The cause is how large these images are.
 - **`--suites updater`** with the gate's arguments: passed, 18 checks.
 - **The same candidate with `main`'s `boot_slots.py`:** `hubupdate` failed as in the gate. The updater fetched up to file 107 of 119, and `VERSION 6 STAGED IN SLOT B` never came.
 - **Round 215's `aarch64: the updater and the modes`** on acc1 stopped at the same step, past its 55 minutes. This change covers it too; aarch64 has not run here.
+
+## Resolution
+
+In `main` since round 216 (c2bf9a650ebb). `needed_megabytes` in `scripts/boot_slots.py` counts slot A's files twice more for an image with slots; `tests/boot_slots_test.py` in `scripts/host_tests.sh`. Round 216's gate, on round 215's requests with this one, passed every group, among them:
+- `x86: network, TLS and Effector` (with `hubupdate`), 37 minutes on acc2;
+- `x86: the updater and an update through the link`, 25 minutes on acc1;
+- `aarch64: the updater and the modes`, 19 minutes on x32;
+- `host tests`, with `boot_slots_test.py`, on x32.
 
 ## Related
 
