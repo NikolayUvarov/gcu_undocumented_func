@@ -72,6 +72,9 @@ impl Pointer {
 
 /// PS/2 set 1 bytes of a Linux key code (press; a release adds 0x80 to the last byte): codes 1-88 are the set 1 make
 /// codes; the others the keyboard driver knows take the E0 prefix. None for keys without one.
+/// A device's name as kept and shown: its ID_NAME bytes up to the first NUL (QEMU counts the NUL in the length).
+pub fn name_len(name: &[u8]) -> usize { name.iter().position(|&byte| byte == 0).unwrap_or(name.len()) }
+
 pub fn scancode(code: u16) -> Option<(bool, u8)> {
     Some(match code {
         1..=88 => (false, code as u8),

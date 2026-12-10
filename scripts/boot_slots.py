@@ -112,6 +112,16 @@ def layout(volume, out, both=False, with_applications=True, with_loader=True, fl
     return out
 
 
+def needed_megabytes(source):
+    """MiB an image needs for the files under `source`: each file in whole 4 KiB clusters, and, with slots, room for the
+    updater to stage one more release (slot A's files again, in the other slot and in its blob store, 000-UPD-0057);
+    a quarter more for FAT16's tables and directories, and 4 MiB besides; rounded up to 64 MiB."""
+    clusters = lambda root: sum(-(-p.stat().st_size // 4096) * 4096 for p in Path(root).rglob("*") if p.is_file())
+    data = clusters(source) + 2 * clusters(Path(source) / "MIND" / "A")
+    need = (data * 5 // 4 + (4 << 20)) >> 20
+    return -(-need // 64) * 64
+
+
 class Image:
     """A raw disk image with an MBR and one FAT partition: files read and written through mtools."""
     def __init__(self, path):
@@ -122,8 +132,10 @@ class Image:
 
     @classmethod
     def create(cls, path, source, megabytes=64):
-        """An image of `megabytes` with an EFI system partition holding FAT16 and the files of `source`."""
+        """An image of `megabytes` with an EFI system partition holding FAT16 and the files of `source`; larger, in steps
+        of 64 MiB, when they would not fit (000-UPD-0056: a build with both slots outgrew 64 MiB)."""
         path, start = Path(path), 2048
+        megabytes = max(megabytes, needed_megabytes(source))
         sectors = (megabytes << 20) // 512 - start
         with path.open("wb") as f:
             f.truncate(megabytes << 20)

@@ -4,6 +4,8 @@
 #[allow(dead_code)]
 #[path = "../kernel/src/arch/x86_64/fch.rs"]
 mod fch;
+#[path = "../common/fch_reset.rs"]
+mod fch_reset;
 
 use fch::*;
 
@@ -19,13 +21,14 @@ struct Model {
     count: u32,
     pm_reads: usize,
     log: Vec<(u32, u32)>,
+    s5: u32, // FCH::PM::S5_RESET_STATUS, each bit written 1 cleared (213-KRN-0329)
 }
 
 impl Model {
     // As the Ryzen's firmware may leave it: WDT_TMREN clear, the ACPI MMIO block decoded, the watchdog disabled in PM.
     fn zen() -> Self {
         Model { smbus: (SMBUS, 0x51), pm: [0, 0, 0, WDT_DISABLE, MMIOEN, 0, 0, 0], pm_sticks: true, tmren_sticks: true, decoded: true,
-                acpi_disabled: false, control: POWER_OFF, count: 0xFFFF, pm_reads: 0, log: Vec::new() }
+                acpi_disabled: false, control: POWER_OFF, count: 0xFFFF, pm_reads: 0, log: Vec::new(), s5: 0 }
     }
     fn answers(&self, address: u32) -> bool {
         let base = address & !0xF;
@@ -43,6 +46,7 @@ impl Registers for Model {
         if sticks { self.pm[offset as usize] = value; }
     }
     fn timer(&mut self, address: u32) -> u32 {
+        if address == PM + fch_reset::OFFSET { return self.s5; }
         assert!(address & 0xF == CONTROL || address & 0xF == COUNT, "{address:#x}");
         if !self.answers(address) { return u32::MAX; }
         if address & 0xF == COUNT { return self.count; }
@@ -50,6 +54,7 @@ impl Registers for Model {
         if address & !0xF == TIMER_IN_ACPI_MMIO && self.acpi_disabled && !tmren { self.control | DISABLED } else { self.control }
     }
     fn set_timer(&mut self, address: u32, value: u32) {
+        if address == PM + fch_reset::OFFSET { self.log.push((address, value)); self.s5 &= !value; return; }
         assert!(self.answers(address), "a write where the timer does not answer: {address:#x}");
         self.log.push((address, value));
         if address & 0xF == COUNT { self.count = value; return; }
@@ -175,4 +180,42 @@ fn fed_every_second_and_stopped_before_a_reboot() {
     stop(&mut m, base);
     assert_eq!(m.control & RUN, 0);
     assert_eq!(m.log.last(), Some(&(base, 0)));
+}
+
+// 213-KRN-0329: the FCH's record of the last end (S5_RESET_STATUS), read once at boot and cleared.
+fn said(value: u32) -> String { let mut out = String::new(); fch_reset::say(value, &mut out).unwrap(); out }
+
+#[test]
+fn the_last_ends_bits_are_named_and_the_record_written_back_exactly_once() {
+    let mut m = Model::zen();
+    m.s5 = 1 << 1 | 1 << 21;
+    assert_eq!(last_end(&mut m), Some(1 << 1 | 1 << 21));
+    assert_eq!(m.log, vec![(PM + fch_reset::OFFSET, 1 << 1 | 1 << 21)], "written back once, as read");
+    assert_eq!(m.s5, 0, "cleared, so the next boot sees only the next end");
+    assert_eq!(said(1 << 1 | 1 << 21), "THE POWER BUTTON HELD FOR 4 S; AN ACPI POWER STATE TRANSITION");
+    assert_eq!((1 << 1 | 1 << 21) & fch_reset::FAULTS, 0, "an end as asked is no fault");
+    m.log.clear();
+    assert_eq!(last_end(&mut m), Some(0));
+    assert!(m.log.is_empty(), "nothing recorded: nothing written");
+    assert_eq!(said(0), "NONE RECORDED");
+    // Every bit Linux names keeps its name; an unnamed one is said by its number; the faults and the watchdog are evidence.
+    assert_eq!(said(1 << 25 | 1 << 28), "THE HARDWARE WATCHDOG EXPIRED; BIT 28");
+    for bit in [0, 9, 23, 24, 25, 27, 29, 30, 31] { assert_ne!(1u32 << bit & fch_reset::FAULTS, 0, "bit {bit}"); }
+    for bit in [1, 2, 4, 16, 17, 18, 19, 20, 21, 22, 26] { assert_eq!(1u32 << bit & fch_reset::FAULTS, 0, "bit {bit}"); }
+    assert_eq!(fch_reset::NAMES.len(), 20);
+}
+
+#[test]
+fn all_ones_is_ignored_and_an_fch_arm_refuses_is_not_touched() {
+    let mut m = Model::zen();
+    m.s5 = u32::MAX;
+    assert_eq!(last_end(&mut m), None, "a register that does not answer");
+    assert!(m.log.is_empty());
+    for smbus in [(0x780B_1022, 0x51), (SMBUS, FIRST_REVISION - 1), (0x7A23_8086, 0x10)] {
+        let mut m = Model::zen();
+        m.smbus = smbus;
+        m.s5 = 1 << 25;
+        assert_eq!(last_end(&mut m), None);
+        assert_eq!((m.log.len(), m.s5), (0, 1 << 25), "{smbus:?}: neither read nor written");
+    }
 }

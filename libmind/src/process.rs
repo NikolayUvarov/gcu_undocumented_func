@@ -167,7 +167,7 @@ pub fn watch(pid: u64, endpoint: crate::ipc::Endpoint) -> Result<()> { crate::sy
 
 /// Starts a worker (262-KRN-0163): a copy of this program on another CPU, holding exactly `grants` (copied or moved into
 /// its fixed slots), with `argument` in its `worker()`; `stack` bytes of stack, 0 for what the ELF asks. Only a program
-/// its launcher started with SPAWN_WORKERS may (`Error::Rights`); one live worker per online CPU (`Error::Other(ERR_LIMIT)`).
+/// its launcher started with SPAWN_WORKERS may (`Error::Rights`); one live worker per online CPU, two on one (ABI 46; `Error::Other(ERR_LIMIT)`).
 /// The worker ends when this program ends; `watch` gives its exit notice.
 pub fn start_worker(argument: u64, stack: usize, grants: &[Grant]) -> Result<u64> {
     check(syscall(SYSCALL_WORKER_START, argument as usize, stack, [0, 0, grants.as_ptr() as usize, grants.len()]).result).map(|pid| pid as u64)

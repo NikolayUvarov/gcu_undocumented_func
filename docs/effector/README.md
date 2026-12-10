@@ -154,7 +154,7 @@ its private `system/effector`:
 | `token` → `system/effector/token` | the agent | moved from `data/effector/token` at the first start; the owner may then remove the copy |
 | `agent_id` | the owner (optional), in `data/effector` | the agent's ID the server knows (1–64 of `[A-Za-z0-9_-]`): taken at a start that finds none in `system/effector`, so a disk written afresh keeps it |
 | `agent_id` | the agent, once, in `system/effector` | the owner's, or `mind_` and 16 hex digits from the random source |
-| `journal` | the agent, in `system/effector` | `effector-journal 1`, then one line per answer, appended and flushed before its ACK, and a `done` line once it needs no more ACK (`effector/src/journal.rs`); compacted at each start through `journal.new` |
+| `journal` | the agent, in `system/effector` | `effector-journal 1`, then one line per answer, appended and flushed before its ACK, and a `done` line once it needs no more ACK (`effector/src/journal.rs`); compacted through `journal.new` on ordinary starts, or after explicit trial confirmation (801-EFF-0038) |
 | `artifact` | the agent, in `system/effector` | the screenshot or log of the answer waiting for its ACK, after a line naming its command, size, SHA-256 and when its run time ends (750-EFF-0025); removed once acknowledged |
 | `executed` | the agent, in `system/effector` | the count of commands answered, kept across restarts for telemetry |
 
@@ -180,10 +180,11 @@ is not in CI.
 **How it behaves:**
 
 - One HTTPS connection to the pinned server (`tls.wit` 1.2 `connect-pins`),
-  reconnected with back-off from 1 to 30 s. Every request is bounded by 10 s
+  reconnected with back-off from 1 to 30 s. Ordinary requests are bounded by 10 s
   of silence: long enough for TCP to resend a segment lost twice on a lossy
   Wi-Fi (1 + 2 + 4 s), so a burst of loss slows a heartbeat instead of costing
-  a new connection; a stalled server delays a heartbeat by at most that.
+  a new connection. Incoming files use the separate bounds below; synchronous
+  downloads still delay heartbeats (the independent-heartbeat request remains open).
 - Heartbeat every 1.5 s, before anything else in the loop; poll at least every
   10 s, at once again after a command or an accepted ACK (the server hands one
   command a poll), with `at_capacity=1` while an answer waits for its ACK, so
@@ -192,6 +193,21 @@ is not in CI.
 - A command is journaled with its answer, then the answer is sent; an ACK the
   server failed is retried with back-off; after a restart the saved answers are
   sent again, never run again, and a redelivered command gets its saved answer.
+- On a trial boot, recovery reads the previous slot's journal without renaming,
+  deleting or rewriting either journal file. Heartbeat and telemetry continue;
+  polling, commands and saved ACKs wait for an explicit `init::boot` confirmation,
+  checked every two seconds independently of a pending update. A refused,
+  deciding or unavailable answer never releases this hold. Confirmation repairs
+  and compacts the journal before replay resumes; failed maintenance keeps the
+  hold. A new-only recovered journal is promoted before being rewritten, and
+  an I/O error never means an empty history. A foreign-machine identity or a
+  missing required private identity/token is refused on trial without migrating
+  fallback files; explicit `token none` still needs no private token. This is
+  the implemented 801-EFF-0038 path, with native rollback validation still pending.
+  On an ordinary boot, a readable journal whose maintenance fails still supplies
+  its saved answers. Heartbeat and the existing unjournaled command/refusal/reboot
+  path continue; appends, done lines and artifact removal stay disabled until
+  recovery on another start. This preserves the degraded behavior of 801-EFF-0032.
 
 **As boot services** (2026-10-22; `init` starts them since 750-KRN-0119): `init`
 starts both with `--service` in the development or maintenance mode
@@ -251,6 +267,21 @@ every request (MC-10.6).
   - **Since contract 1.3** (750-EFF-0021), the gateway then reads the file back under that name.
   - **The answer's `stdout`** is `delivered PATH SIZE SHA256` as read. It is kept in `system/effector/result` until the
     server takes it.
+- **Incoming downloads** (801-EFF-0037: `deliver_file`, `update_agent`, and deployment packages):
+  - at most five HTTP attempts, with 1/2/4/8-second pauses after transport loss, inside the same gateway origin's
+    execution deadline; a new pinned TLS connection after a cut;
+  - 10-second header-idle/send/connection bounds and a 60-second body-idle bound, all capped by the execution deadline;
+  - `Range: bytes=N-` starts at the last successful gateway write, in 32 KiB pieces. An incomplete local piece is
+    fetched again. A failed or unanswered gateway write is terminal, since its persistence is uncertain;
+  - the first response must be `200` with the exact full length; a continuation must be `206` with the exact start,
+    end, total and remaining length. Coding, chunking, `200` after a nonzero range, `416` and inconsistent ranges
+    are refused, without falling back to a full download. The gateway/updater still checks the original whole SHA-256
+    and size before commit; resumption is within one command and live gateway handle, not across a process restart;
+  - the log names each resumed offset and the final phase/offset/cause. Authenticated received bytes refresh local
+    server liveness; empty polls do not. Transport exhaustion is reported as `io`, an elapsed execution term as
+    `expired`, and size/range mismatch as `digest`, instead of the old generic `upload`. This does not send heartbeats during the synchronous transfer or establish
+    radio stability. The command's queue expiry and its execution budget remain separate as in `Origin`.
+
 - **`exec` of `reboot`** (`reboot on`): the gateway admits it, answers, and 10 s later asks `init`, which checks the policy
   again (750-KRN-0154); meanwhile the session keeps and sends its answer, or sends it after the restart.
   - **With the boot disk gone** (801-KRN-0251): when the file cannot be read now, the policy `init` last read whole and parsed decides the reboot and the gateway's `service` requests, and `init` logs `THE OWNER'S POLICY CANNOT BE READ NOW: THE ONE READ AT <s> S DECIDES`. A file that reads but is absent or unparsable still allows nothing.

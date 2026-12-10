@@ -37,6 +37,8 @@ mod waiting;
 mod screens;
 #[path = "../common/font16.rs"]
 mod font16;
+#[path = "../wm/src/aquarium/mod.rs"]
+mod aquarium;
 
 use abi::*;
 use desk::{Action, Content, Desk, Hit, Mode, Win, Wm};
@@ -939,6 +941,85 @@ fn each_pattern_has_its_own_look_contrast_and_complexity() {
 }
 
 #[test]
+fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
+    use aquarium::Motion;
+    use background::Cells;
+    // Its keys (000-APP-0171), read back as written; a wrong value is named and leaves the default.
+    let d = Config::default().aquarium;
+    assert_eq!((d.motion, d.speed, d.density, d.brightness, d.fps, d.paused, d.seed), (Motion::Aquarium, 5, 3, 90, 10, false, None));
+    let (c, problems) = Config::parse("background = aquarium\naquarium-motion = travel; aquarium-speed = 0; aquarium-fish = 5\naquarium-brightness = 40\n\
+                                       aquarium-fps = 20\naquarium-animation = paused\naquarium-seed = 4294967295");
+    assert!(problems.is_empty(), "{:?}", problems);
+    let a = c.aquarium;
+    assert_eq!((c.picture.clone(), a.motion, a.speed, a.density, a.brightness, a.fps, a.paused, a.seed), (Picture::Aquarium, Motion::Travel, 0, 5, 40, 20, true, Some(u32::MAX)));
+    assert_eq!(Config::parse(&c.format()).0, c);
+    assert!(c.format().contains("background = aquarium\n") && c.format().contains("aquarium-seed = 4294967295\n"), "{}", c.format());
+    assert!(Config::default().format().contains("aquarium-motion = aquarium\naquarium-speed = 5\naquarium-fish = 3\naquarium-brightness = 90\naquarium-fps = 10\naquarium-animation = on\naquarium-seed = random\n"));
+    let (c, problems) = Config::parse("aquarium-motion = swim\naquarium-speed = 11\naquarium-fish = 0\naquarium-brightness = 5\naquarium-fps = 30\naquarium-animation = off\naquarium-seed = -1\nbackground = aquarium now");
+    assert_eq!(problems.len(), 8, "{:?}", problems);
+    assert!(problems[0].contains("aquarium-motion is aquarium or travel") && problems[7].contains("or aquarium"), "{:?}", problems);
+    assert_eq!((c.aquarium, c.picture), (d, Picture::Abstract));
+
+    // Shown: the reef waits for wm's cells, then starts on them; a frame of 100 ms at 10 a second, and it moves.
+    let read_nothing = &mut |_: &str| None;
+    let config = Config { picture: Picture::Aquarium, aquarium: aquarium::Settings { seed: Some(7), ..d }, ..Config::default() };
+    let (mut b, problem) = Backdrop::new(config.clone(), (1280, 800), read_nothing);
+    assert!(problem.is_none() && b.scene.is_none() && b.shown() && !b.moving());
+    b.render(&Info::default(), &glyph);
+    assert!(b.cell(0, 0).is_none() && b.frame.iter().all(|&p| p == background::DARK || p != 0), "without its cells: the still frame");
+    let cells = Cells { origin: (0, 16), size: (8, 16), cols: 160, rows: 48 };
+    assert!(b.place(cells).is_none());
+    assert!(b.started && b.moving() && b.interval() == 100);
+    let scene = b.scene.as_ref().unwrap();
+    assert_eq!((scene.seed, scene.grid().cols, scene.grid().rows), (7, 160, 48));
+    b.advance(1000);
+    assert_eq!(b.scene.as_ref().unwrap().world().steps, 8, "a second late: eight steps at most");
+    b.render(&Info { seconds: Some(12 * 3600), ..Info::default() }, &glyph);
+    // Away from the information, a cell is the reef's glyph; under it, the frame's pixels: the reef dimmed, the time over it.
+    let far = b.cell(10, 10).expect("the reef's cell");
+    assert_eq!(far, *b.scene.as_ref().unwrap().grid().cell(10, 10).unwrap());
+    let ((x, y, w, h), _, _) = layout(&b.config, b.width, b.height, b.unit, b.zoom).unwrap();
+    let (col, row) = ((x + w / 2) * b.unit / 8, ((y + h / 2) * b.unit).saturating_sub(16) / 16);
+    assert!(b.cell(col, row).is_none(), "under the information");
+    let under = b.frame[(y + h / 2) * b.width + x + w / 2];
+    assert_ne!(under, 0, "the information's box holds the dimmed reef or the information");
+    // The same scale, other cells: the reef on them; paused, it holds; another background frees it.
+    assert!(b.place(Cells { cols: 80, rows: 24, size: (16, 32), ..cells }).is_none());
+    assert_eq!((b.scene.as_ref().unwrap().grid().cols, b.scene.as_ref().unwrap().grid().rows), (80, 24));
+    let mut paused = config.clone();
+    paused.aquarium.paused = true;
+    assert!(b.change(paused.clone(), read_nothing).is_none() && b.scene.is_some() && !b.moving());
+    b.started = false;
+    paused.aquarium.motion = Motion::Travel;
+    assert!(b.change(paused, read_nothing).is_none() && b.started, "another motion: the reef starts again");
+    assert_eq!(b.scene.as_ref().unwrap().settings.motion, Motion::Travel);
+    assert!(b.change(Config::default(), read_nothing).is_none() && b.scene.is_none() && b.cell(10, 10).is_none(), "the pattern: the reef freed");
+    assert!(b.change(config, read_nothing).is_none() && b.scene.is_some(), "the cells known: it starts at once");
+
+    // Settings: the picture steps on to the aquarium; its rows take the image's and the pattern's places.
+    use settings::{Outcome, Settings, SCENE_ROWS};
+    let combined = Config { picture: Picture::Combined("data/sky.png".into()), ..Config::default() };
+    let mut s = Settings::new(&combined, (160, 50));
+    s.key(key(KEY_ENTER), &combined);
+    let Outcome::Changed(chosen) = s.key(key(KEY_RIGHT), &combined) else { panic!("the picture row") };
+    assert_eq!(chosen.picture, Picture::Aquarium);
+    let rows = s.rows(&chosen);
+    assert_eq!(rows[1..6].iter().map(|r| r.0).collect::<Vec<_>>(), SCENE_ROWS);
+    assert!(rows[1].1.contains("< aquarium >") && rows[5].1.contains("< on >  a new reef at each start") && rows[18].1.contains("< 10 a second >"), "{:?}", rows);
+    s.key(key(KEY_DOWN), &chosen);
+    let Outcome::Changed(travel) = s.key(key(KEY_LEFT), &chosen) else { panic!("motion") };
+    assert_eq!(travel.aquarium.motion, Motion::Travel);
+    s.key(key(KEY_DOWN), &travel);
+    let mut held = travel.clone();
+    held.aquarium.speed = 0;
+    assert_eq!(s.key(key(KEY_LEFT), &held), Outcome::Stay);
+    assert_eq!(s.message.as_deref(), Some("Camera is at its lowest already: 0"));
+    for _ in 0..3 { s.key(key(KEY_DOWN), &travel); }
+    let Outcome::Changed(paused) = s.key(key(KEY_ENTER), &travel) else { panic!("animation") };
+    assert!(paused.aquarium.paused);
+}
+
+#[test]
 fn the_speed_sets_how_often_and_how_far_the_pattern_moves() {
     let read_nothing = &mut |_: &str| None;
     let (mut b, _) = Backdrop::new(Config::default(), (64, 32), read_nothing);
@@ -1307,7 +1388,8 @@ fn settings_open_from_the_top_bar_and_change_the_background() {
     assert!(wm.status().starts_with("MODE=NORMAL"));
     assert_eq!(wm.key(alt_char('s')), Action::Redraw);
     assert!(wm.status().starts_with("MODE=SETTINGS"));
-    // Into the page: the picture cycles abstract → image → combined (000-APP-0100) → none → abstract.
+    // Into the page: the picture cycles abstract → image → combined (000-APP-0100) → aquarium (000-APP-0171) → none →
+    // abstract.
     wm.key(key(KEY_ENTER));
     assert!(wm.status().ends_with("SETTINGS=Background:Picture"), "{}", wm.status());
     match wm.key(key(KEY_RIGHT)) { Action::Settings(c) => assert_eq!(c.picture, Picture::Image("data/background.bmp".into())), other => panic!("{:?}", other) }
@@ -1315,7 +1397,11 @@ fn settings_open_from_the_top_bar_and_change_the_background() {
     assert!(draw_wm(&mut wm).iter().any(|row| row.contains("combined (the image, lit by the pattern)")));
     assert!(draw_wm(&mut wm).iter().any(|row| row.contains("< 20% >  the image's brightness, up and down")));
     assert!(draw_wm(&mut wm).iter().any(|row| row.contains("[ ]  every card's frames a second, in and out")), "the net row (000-APP-0096)");
-    match wm.key(key(KEY_RIGHT)) { Action::Settings(c) => assert_eq!(c.picture, Picture::None), other => panic!("{:?}", other) }
+    match wm.key(key(KEY_RIGHT)) { Action::Settings(c) => { assert_eq!(c.picture, Picture::Aquarium); wm.background = c }, other => panic!("{:?}", other) }
+    wm.key(key(KEY_DOWN));
+    assert!(wm.status().ends_with("SETTINGS=Background:Motion"), "{}", wm.status());
+    wm.key(key(KEY_UP));
+    match wm.key(key(KEY_RIGHT)) { Action::Settings(c) => { assert_eq!(c.picture, Picture::None); wm.background = c }, other => panic!("{:?}", other) }
     match wm.key(chr(' ')) { Action::Settings(c) => assert_eq!(c.picture, Picture::Abstract), other => panic!("{:?}", other) }
     // The pattern's kind cycles; the speed, contrast, complexity and brightness step and stop at their ends.
     wm.key(key(KEY_DOWN));
@@ -2623,6 +2709,27 @@ fn the_windows_on_two_screens() {
     // Back to one screen: the second's windows come onto the first at their place and share of it.
     wm.desk.arrange(layout((320, 90), &[]));
     assert_eq!((wm.desk.cols, rect(&wm.desk, 5)), (320, (9, 8, 53, 13)));
+}
+
+#[test]
+fn the_desk_from_display_wit_1_7s_screens_in_pixels() {
+    // The Ryzen's three monitors as 177-KRN-0274's `screens` would place them, each right of the one before, tops aligned,
+    // at wm's 200% (cells of 16 x 32): DP-2 2560x1600 (the first), HDMI-A-1 3440x1440, HDMI-A-2 1366x768.
+    let placed = [screens::Placed { x: 2560, y: 0, width: 3440, height: 1440, first: false },
+                  screens::Placed { x: 0, y: 0, width: 2560, height: 1600, first: true },
+                  screens::Placed { x: 6000, y: 0, width: 1366, height: 768, first: false }];
+    let l = screens::from_pixels((7366, 1600), &placed, (16, 32));
+    assert_eq!(l.screens, vec![Rect::new(0, 0, 160, 50), Rect::new(160, 0, 215, 45), Rect::new(375, 0, 85, 24)], "the first first, then as given");
+    assert_eq!((l.cols, l.rows), (460, 50));
+    assert_eq!((l.screen_of(170, 10), l.beside(0, screens::Side::Right), l.beside(1, screens::Side::Right)), (1, Some(1), Some(2)));
+    // At 150% (12 x 24) 1366 is not whole cells: the cell across the edge is on neither screen.
+    let two = [screens::Placed { x: 0, y: 0, width: 1366, height: 768, first: true }, screens::Placed { x: 1366, y: 0, width: 1920, height: 1080, first: false }];
+    let l = screens::from_pixels((3286, 1080), &two, (12, 24));
+    assert_eq!(l.screens, vec![Rect::new(0, 0, 113, 32), Rect::new(114, 0, 159, 45)]);
+    assert_eq!(l.cols, 273);
+    // One screen: the desk is that screen.
+    let one = [screens::Placed { x: 0, y: 0, width: 1280, height: 800, first: true }];
+    assert_eq!(screens::from_pixels((1280, 800), &one, (8, 16)), screens::layout((160, 50), &[]));
 }
 
 #[test]

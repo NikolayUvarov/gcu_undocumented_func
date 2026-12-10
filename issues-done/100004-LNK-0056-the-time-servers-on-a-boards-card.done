@@ -1,0 +1,67 @@
+# 100004-LNK-0056 — The time servers on a board's card that joins Effector — done
+
+**Type:** writer (`scripts/build_and_write.sh`) · **Owner:** `LNK` · **Priority:** P1 · **Status:** done (2026-12-09) · **Blocked by:** — · **Roadmap:** the boards (100004), Effector on them · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+A board has no battery, so its clock is lost at every power-off. On 2026-11-30 the Zero 3 came up from a card written with `--effector-from` (100004-LNK-0055): its agent started and DHCP gave it an address, but every TLS handshake to the server failed with `FailedToGetCurrentTime`. The updater refuses every release for the same reason.
+
+The time now comes from two places:
+- `rtc` runs on the boards: on the RTC node, or as a clock in memory (100004-MOB-0016, 100004-KRN-0312);
+- `timed` sets a clock that reads none from the first round (100004-NET-0104).
+
+But `timed` starts only when the network policy names a time server, and `--effector-from` put only the agent's `effector` lines on the card.
+
+## Plan
+
+- `--effector-from` also adds the six time-server lines that 100004-MOB-0016 chose and checked against `timed`'s code to the card's `netpolicy.txt`:
+  - two NTS servers (ptbtime1.ptb.de, ntppool1.time.nl);
+  - four plain NTP ones (both of those, ptbtime2.ptb.de, time.cloudflare.com).
+- The lines are kept in the script (`BOARD_TIME_LINES`).
+- **Security:** the plain ones give the first time, because NTS-KE's certificate needs a clock. Anyone on the board's path can therefore move that first time. That is accepted while the boards are tested; the trade-off is written in 100004-MOB-0016 and the threat models.
+
+## Acceptance criteria
+
+- [x] `--effector-from` puts the six `timed` lines into the card's `netpolicy.txt` beside the image's and the agent's, without doubles, read back (`tests/build_and_write_args_test.py`).
+- [x] On the Zero 3, from a card written so on a tree with 100004-KRN-0312 and 100004-NET-0104:
+  - `timed` sets the clock;
+  - TLS to the server succeeds;
+  - the agent's `CONNECTED` line appears.
+
+  Shown on 2026-11-30: see the Resolution.
+
+## Resolution
+
+**The change**, in `main` since round 197 (7eb0fa2c2c98, 2026-11-30; the branch's commit e8775551f):
+`scripts/build_and_write.sh` keeps the six lines in `BOARD_TIME_LINES` and puts them into the card's `netpolicy.txt` with
+`--effector-from`, beside the image's and the agent's lines, once each, read back. `tests/build_and_write_args_test.py`
+and `tests/build_and_write_machines_test.sh` check them on a stand-in card.
+
+**On the Zero 3** (MC-12.1: that board, its card, its network), 2026-11-30. The maintainer wrote its card from
+`fast-test` 9eb773fff, which holds this branch's commit e8775551f and 100004-KRN-0312's and 100004-NET-0104's branch as
+it landed (0dd94cb86). Its `scripts/build_and_write.sh` is byte for byte the one in `main` after round 197. The board's
+log:
+
+```
+[RTC] IT HOLDS NO TIME SET SINCE ITS POWER CAME: EVERY READING NONE UNTIL TIMED OR DATE SET SETS IT
+[NETPOLICY] GRANT 1 TO timed: 0 RULES, 6 WAITING FOR THE NETWORK, 3600 S, 16777216 BYTES
+[NETPOLICY] GRANT 1 TO timed: 5 RULES ADDED, ITS HOST NAMES RESOLVED ONCE THE NETWORK CAME UP
+[TIMED] 192.53.103.104:123: OFFSET +606840 MS, ROUND TRIP 60 MS, AGREES
+[TIMED] 162.159.200.1:123: OFFSET +606837 MS, ROUND TRIP 19 MS, AGREES
+[TIMED] SET 2026-11-30 11:04:36 (THE CLOCK READ NONE), 2 OF 2 SERVERS AGREED
+[TLS] SESSION 7 OF PID 36: hesere.uz VERIFIED BY ITS PIN, SUITE 1303, GROUP 001D, CLIENT CERTIFICATE NOT SENT
+EFFECTOR: CONNECTED TO hesere.uz (PINNED)
+```
+
+The record: `ALL/2026-11-30T1105Z-MOB-the-zero-3-sets-its-clock-and-connects-to-effector-0312-net-0104-seen.md` on
+`internal-dev-messages`.
+
+**Seen besides, not this task's:**
+- `ptbtime1.ptb.de` resolved and then timed out, so 5 of the 6 rules were added. Two plain servers still agreed.
+- NTS-KE failed before the first set, as expected, since TLS has no clock until then.
+
+Both went to `NET` in that message. The plain servers' first time stays the trade-off that 100004-MOB-0016 writes down.
+
+## Related
+
+[100004-LNK-0055](100004-LNK-0055-a-boards-card-joins-effector.done) (the option), 100004-MOB-0016 (the boards' clock, the lines and their trade-off), 100004-KRN-0312 (`init` starts `rtc`), 100004-NET-0104 (`timed` on a clock that reads none), `docs/write-disk.md` section 5.

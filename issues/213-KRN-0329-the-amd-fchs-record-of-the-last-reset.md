@@ -1,6 +1,6 @@
 # 213-KRN-0329 — The AMD FCH's record of the last reset, read and cleared at boot, said and passed to `init`
 
-**Type:** kernel (x86 FCH), ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-03: recorded from DRV's request) · **Blocked by:** — · **Main task:** 213, for DRV's 213-DRV-0132 · **Constitution:** MC-6.1, MC-12.1, MC-12.3
+**Type:** kernel (x86 FCH), ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-04: in `main` since round 206; the Ryzen's run waits) · **Blocked by:** — · **Main task:** 213, for DRV's 213-DRV-0132 · **Constitution:** MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -26,9 +26,27 @@ On an AMD FCH that `fch::arm` accepts (SMBus `1022:790B`, revision 0x51 or later
 
 ## Acceptance criteria
 
-- [ ] The host cases above pass.
-- [ ] Every QEMU group passes. QEMU has no AMD FCH, so the read is not exercised there (MC-12.1).
+- [x] The host cases above pass (`tests/fch_watchdog_host.rs`, 12, two of them new).
+- [x] Every QEMU group passes: round 206's gate (candidate a02b58166e1d), every group at once. QEMU has no AMD FCH, so the read is not exercised there (MC-12.1).
 - [ ] On the Ryzen (the maintainer's or DRV's run): a power-button end, and a watchdog end, named by the next boot. Not claimed until seen.
+
+## Progress
+
+**2026-12-03, on `claude/213-KRN-0329-the-fchs-last-end`:**
+- **The names, the faults and the read's rule** are `common/fch_reset.rs`, outside `kernel/src`.
+  - The faults are the bits that say a run ended not as asked: the thermal trips (0, 9), a CPU shutdown (23), the failed-boot timer (24), the watchdog (25), sync floods (27, 31), the failed handshake (29) and a parity error (30).
+  - An unnamed bit is said by its number.
+- **The kernel** (`fch.rs`'s `last_end`, `watchdog.rs`'s `amd`):
+  - it reads the record before arming the FCH's timer;
+  - it says the line;
+  - it writes the value back once when a bit is set;
+  - it sets `BOOT_LAST_END_HARDWARE` (ABI 45) when a fault bit is set.
+- **`init`** takes the flag as the same evidence as the other two. It says "THE CHIPSET RECORDED A FAULT'S OR A WATCHDOG'S END".
+- **Built:** the kernel for x86 and aarch64, and `init`.
+- **The kernel grows by 19 lines.** Its budget rises to 8780 in a commit of its own (d65b1cf37), after round 204 brought 100004-KRN-0327's.
+- **No warning.** 0539ebbec removes the dead code every kernel warned of (x86: `frames.rs`'s boot-services take, used on aarch64 alone; aarch64: `RAM_END` and `PORTS`). The x86, aarch64 and wasm kernels, and the x86 and aarch64 test kernels, build with none.
+- **Round 205 returned it.** Two copies of the ABI's number were still 44: `tests/runtime.rs`'s and the browser stand-in's (`a64/node/src/layout.rs`, which `a64/tests/layout.rs` checks). Both are 45 now.
+- **In `main` since round 206** (a02b58166e1d), with 000-KRN-0331. Its gate ran twice more before: once its session's proxy moved under it, once the session's machine restarted.
 
 ## Related
 

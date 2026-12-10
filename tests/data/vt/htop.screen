@@ -1,0 +1,24 @@
+
+    0[                            0.0%] Tasks: 2, 0 thr, 0 kthr; 1 running
+    1[                            0.0%] Load average: 0.10 0.25 0.13
+    2[                            0.0%] Uptime: 00:18:03
+    3[                            0.0%]
+  Mem[|||||                 148M/15.7G]
+  Swp[                           0K/0K]
+
+  [Main] [I/O]
+    PID△USER       PRI  NI  VIRT   RES   SHR S  CPU% MEM%   TIME+  Command
+      1 root        20   0  5400  4064  3392 R   N/A  0.0  0:00.00 htop -d 600
+      2 root        20   0  3136  2004  1892 S   N/A  0.0  0:00.00 └─ sleep 600
+
+
+
+
+
+
+
+
+
+
+
+F1Help  F2Setup F3SearchF4FilterF5List  F6SortByF7Nice -F8Nice +F9Kill  F10Quit

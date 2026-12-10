@@ -14,7 +14,8 @@ use alloc::vec::Vec;
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, ERR_TIMEOUT, SLOT_FILE, SLOT_NETWORK, SLOT_PARSE, SLOT_SSH, SLOT_TLS};
 use mind::fs::{self, File, MODE_CREATE, MODE_WRITE};
 use mind::http::{self, Head, Parser, Sink, Transport, Url};
-use mind::idl::{socket, ssh, tls, wire};
+use mind::idl::{socket, ssh, wire};
+use mind::tls;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use mind::ipc::Endpoint;
 

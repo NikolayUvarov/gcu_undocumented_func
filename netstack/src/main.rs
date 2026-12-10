@@ -1037,21 +1037,19 @@ impl Stack {
                 });
                 socket::reply_udp_receive(call, result.map(|()| &datagram))
             }
-            socket::Request::TcpConnect { address, port, timeout_ms } => {
-                let Some(link) = self.route(address) else { let _ = socket::reply_tcp_connect(call, Err(Error::NoNetwork)); return moved };
-                let socket = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RECEIVE]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
-                let local = self.port();
-                let l = self.link(link);
-                let handle = l.sockets.add(socket);
-                let connected = l.sockets.get_mut::<tcp::Socket>(handle).connect(l.iface.context(), IpEndpoint::new(ip(address), port), local);
-                match connected.map_err(|_| Error::Invalid).and_then(|()| self.take(owner, Kind::Tcp, link, handle)) {
-                    Ok(index) => { let deadline = now_ms() + timeout_ms.clamp(100, 60_000) as u64; self.wait(call, |call| Waiting::Connect { call, index, deadline }) }
-                    Err(error) => {
-                        let sockets = &mut self.link(link).sockets;
-                        if sockets.iter().any(|(h, _)| h == handle) { sockets.remove(handle); }
-                        socket::reply_tcp_connect(call, Err(error))
-                    }
-                }
+            socket::Request::TcpConnect { address, port, timeout_ms } => match self.begin(address, port, owner) {
+                Ok(index) => { let deadline = now_ms() + timeout_ms.clamp(100, 60_000) as u64; self.wait(call, |call| Waiting::Connect { call, index, deadline }) }
+                Err(error) => socket::reply_tcp_connect(call, Err(error)),
+            },
+            // Begun and answered at once (2.13, 801-NET-0110): the caller asks `tcp-opened` and keeps its own deadline.
+            socket::Request::TcpOpen { address, port } => socket::reply_tcp_open(call, self.begin(address, port, owner).map(|index| self.id(index))),
+            socket::Request::TcpOpened { socket: id } => {
+                let result = self.slot(id, owner, Kind::Tcp).and_then(|(_, slot)| match self.link(slot.link).sockets.get_mut::<tcp::Socket>(slot.handle).state() {
+                    tcp::State::SynSent | tcp::State::SynReceived => Err(Error::Again),
+                    tcp::State::Closed => Err(Error::Refused),
+                    _ => Ok(()),
+                });
+                socket::reply_tcp_opened(call, result)
             }
             socket::Request::TcpSend { socket: id, data } => {
                 let result = self.slot(id, owner, Kind::Tcp).and_then(|(_, slot)| {
@@ -1116,6 +1114,22 @@ impl Stack {
     fn sockets_of(&self, badge: u16) -> u32 { self.slots.iter().flatten().filter(|s| s.owner.1 == badge).count() as u32 }
 
     // Parks a call that waits for the network; it is answered from `poll`.
+    // A TCP connection to `address`:`port` begun for `owner`: its slot, set up once its state is established.
+    fn begin(&mut self, address: u32, port: u16, owner: (u64, u16)) -> Result<usize, Error> {
+        let link = self.route(address).ok_or(Error::NoNetwork)?;
+        let socket = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RECEIVE]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
+        let local = self.port();
+        let l = self.link(link);
+        let handle = l.sockets.add(socket);
+        let connected = l.sockets.get_mut::<tcp::Socket>(handle).connect(l.iface.context(), IpEndpoint::new(ip(address), port), local);
+        let taken = connected.map_err(|_| Error::Invalid).and_then(|()| self.take(owner, Kind::Tcp, link, handle));
+        if taken.is_err() {
+            let sockets = &mut self.link(link).sockets;
+            if sockets.iter().any(|(h, _)| h == handle) { sockets.remove(handle); }
+        }
+        taken
+    }
+
     fn wait(&mut self, mut call: wire::Call, make: impl FnOnce(wire::Call) -> Waiting) -> mind::sys::Result<()> {
         call.defer()?;
         self.waiting.push(make(call));
@@ -1263,7 +1277,7 @@ fn main(_info: &'static BootInfo) {
                 socket::Request::Resolve { server, port, .. } => policy.allows(grant, Protocol::Udp, if *server != 0 { *server } else { dns }, if *port != 0 { *port } else { 53 }, now),
                 socket::Request::UdpOpen { .. } => policy.allows(grant, Protocol::Udp, 0, 0, now),
                 socket::Request::UdpSend { address, port, .. } => policy.allows(grant, Protocol::Udp, *address, *port, now),
-                socket::Request::TcpConnect { address, port, .. } => policy.allows(grant, Protocol::Tcp, *address, *port, now),
+                socket::Request::TcpConnect { address, port, .. } | socket::Request::TcpOpen { address, port } => policy.allows(grant, Protocol::Tcp, *address, *port, now),
                 socket::Request::TcpListen { port, .. } => policy.may_listen(grant, *port, now),
                 socket::Request::Close { .. } => Ok(()),
                 _ => policy.alive(grant, now),
@@ -1278,7 +1292,7 @@ fn main(_info: &'static BootInfo) {
             }
             Ok(()) => {
                 let grant = match policy::access(badge) { Access::Grant(grant) => Some(grant), _ => None };
-                if let (Some(grant), socket::Request::TcpConnect { address, port, .. }) = (grant, &decoded) { policy.audit(grant, *address, *port); policy.spend(grant, *address, *port); }
+                if let (Some(grant), socket::Request::TcpConnect { address, port, .. } | socket::Request::TcpOpen { address, port }) = (grant, &decoded) { policy.audit(grant, *address, *port); policy.spend(grant, *address, *port); }
                 let source = |address: u32, port: u16| grant.is_none_or(|g| policy.allows(g, Protocol::Udp, address, port, now).is_ok());
                 let (sent, received) = stack.handle(decoded, call, owner, &source);
                 if let Some(grant) = grant { policy.charge(grant, sent, received); }
@@ -1322,6 +1336,8 @@ fn refuse(request: socket::Request, call: wire::Call, error: Error) -> mind::sys
         socket::Request::PolicyNames { .. } => socket::reply_policy_names(call, Err(error)),
         socket::Request::GrantNames => socket::reply_grant_names(call, Err(error)),
         socket::Request::PolicyAdd { .. } => socket::reply_policy_add(call, Err(error)),
+        socket::Request::TcpOpen { .. } => socket::reply_tcp_open(call, Err(error)),
+        socket::Request::TcpOpened { .. } => socket::reply_tcp_opened(call, Err(error)),
     }
 }
 

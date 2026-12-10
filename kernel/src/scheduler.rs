@@ -419,6 +419,7 @@ impl Scheduler {
     // also finds a task whose budget period ended and bounds a missed mark to one tick. A pass over the tasks after
     // every event held the lock most of the time with 16 CPUs (171-KRN-0009).
     fn wake_idle(&mut self, this: usize, every: bool) {
+        interrupts::due_at(self.next_wake.min(self.next_expiry.saturating_mul(1_000_000))); // 100004-KRN-0328
         let count = cpu::COUNT.load(Ordering::Acquire);
         let mut ready = core::mem::replace(&mut self.readied, Cpus::NONE);
         if every {
@@ -470,7 +471,8 @@ impl Scheduler {
         self.tasks[slot].as_mut().unwrap().cpu = to;
         true
     }
-    // Sleeps and IPC deadlines end on the boot CPU's tick, every millisecond, the source of every other (000-KRN-0083);
+    // Sleeps and IPC deadlines end on the boot CPU's tick, every millisecond, the source of every other (000-KRN-0083), or
+    // on aarch64's 10 ms tick its timer fired sooner for the nearest (100004-KRN-0328);
     // the tasks are looked at only once the earliest is due. Idle CPUs whose tasks that makes ready get a wake IPI (issue
     // 171); `every`, at a time slice's end, also finds the tasks whose budget period ended.
     fn timers(&mut self, cpu: usize, every: bool) {
@@ -614,6 +616,7 @@ impl Scheduler {
     // Common exit path (exit, kill, exception): wakes clients waiting for a reply from the task.
     fn terminate(&mut self, slot: usize, notify: bool, reason: usize) {
         let task = self.tasks[slot].as_mut().unwrap(); let pid = task.pid; task.state = State::Exited; let send = task.pending_cap.take(); task.exit_reason = reason;
+        reap_soon();
         // The console's channel ends with the last live task that holds it: the kernel's line and log are its own again.
         if self.console.is_some() && !self.tasks.iter().flatten().any(|t| t.state != State::Exited && (t.cspace.contains(&Some(Capability::Console)) || t.pending_cap.as_ref().is_some_and(|p| p.cap == Capability::Console))) {
             self.console = None; MIRROR_LOGS.store(true, Ordering::Relaxed); unsafe { crate::arch::serial::console_interrupts(false, false); }
@@ -764,7 +767,7 @@ impl Scheduler {
     fn retire(&mut self, region: Region, owner: Option<(usize, u64)>) -> bool {
         if !self.referenced(region.ptr() as usize, region.len()) { return false; }
         if let Some((slot, _)) = owner { self.tasks[slot].as_mut().unwrap().heap.retained += region.len(); }
-        self.orphans.push(Orphan { region, owner });
+        self.orphans.push(Orphan { region, owner }); reap_soon();
         true
     }
 
@@ -1117,6 +1120,8 @@ impl Scheduler {
         if crate::watchdog::restarted() { info.boot_flags |= BOOT_WATCHDOG_RESTARTED; }
         // Whether the last run of this slot ended in a fault the kernel recorded, the same evidence (ABI 35, 801-KRN-0261).
         if crate::firmware::faulted() { info.boot_flags |= BOOT_LAST_RUN_FAULTED; }
+        // Whether the chipset recorded a fault's or a watchdog's end of the last run, the same evidence (ABI 45, 213-KRN-0329).
+        if crate::watchdog::hardware_end() { info.boot_flags |= BOOT_LAST_END_HARDWARE; }
         unsafe { (abi.ptr() as *mut BootInfo).write(info); }
         let args = &args[..args.len().min(ARGS_MAX)];
         unsafe { let page = core::slice::from_raw_parts_mut(abi.ptr().add(ARGS_OFFSET), 2 + ARGS_MAX); page[..2].copy_from_slice(&(args.len() as u16).to_le_bytes()); page[2..2 + args.len()].copy_from_slice(args); }
@@ -1436,7 +1441,7 @@ impl Scheduler {
     }
 
     // WORKER_START: a copy of the caller's own program on another CPU, with exactly the granted capabilities and no
-    // privilege; at most one live worker per online CPU, each counted in the caller's task quota (262-KRN-0163).
+    // privilege; at most one live worker per online CPU and two on one, each counted in the caller's task quota (262-KRN-0163, 801-KRN-0333).
     unsafe fn worker_start(&mut self, slot: usize, request: &SyscallMailbox) -> Result<usize, usize> {
         let task = self.tasks[slot].as_ref().unwrap();
         // The kept program lives in the caller's task, which stays while the worker is made.
@@ -1450,7 +1455,7 @@ impl Scheduler {
         if self.used_tasks(slot) + 1 > task.quota_tasks { return Err(ERR_LIMIT); }
         let online = (0..cpu::COUNT.load(Ordering::Acquire)).filter(|&i| cpu::ONLINE[i].load(Ordering::Acquire)).count() as u64;
         let taken = |index: u64| self.tasks.iter().flatten().any(|t| t.worker_of == Some(creator) && t.state != State::Exited && worker_index(t) == index);
-        let index = (1..=online).find(|&index| !taken(index)).ok_or(ERR_LIMIT)?;
+        let index = (1..=online.max(2)).find(|&index| !taken(index)).ok_or(ERR_LIMIT)?;
         let (caps, nodes, moves, sent) = self.grants(slot, request.msg[2], request.msg[3], false)?;
         let worker = Worker { creator, index, argument: request.arg1 as u64, stack };
         let pid = self.spawn_internal(source, name, &[], if service { SPAWN_SERVICE } else { 0 }, caps, nodes, Some(creator), (0, 0, memory), Some(worker)).map_err(spawn_error)?;
@@ -1912,7 +1917,7 @@ impl Scheduler {
                 Some((physical, size)) => {
                     // The detaching task keeps paying for the object while it lives (heap quota).
                     let region = task.heap.detach(&mut task.space, request.arg1).unwrap(); task.heap.retained += size;
-                    self.orphans.push(Orphan { region, owner: Some((slot, task.pid)) });
+                    self.orphans.push(Orphan { region, owner: Some((slot, task.pid)) }); reap_soon();
                     let node = self.root(); Ok(Self::insert(task, Capability::Memory(physical, size, CAP_READ | CAP_WRITE), node).unwrap())
                 }
             },
@@ -2230,7 +2235,18 @@ unsafe fn between_pieces(cpu: usize, event: Event, sp: usize) -> usize {
 }
 
 // Called from the BSP idle loop: reclaims memory of exited tasks.
-pub fn reap() { locked(|| unsafe { scheduler().reap() }) }
+// CPU 0's idle pass reaps at once after a task ended or memory was left to free, else at most once each REAP_MS: it
+// scans every task under the lock that every other CPU's system calls wait for (100004-KRN-0327).
+static REAP_SOON: AtomicBool = AtomicBool::new(true);
+static REAPED_MS: AtomicU64 = AtomicU64::new(0);
+const REAP_MS: u64 = 10;
+fn reap_soon() { REAP_SOON.store(true, Ordering::Release); }
+pub fn reap() {
+    let now = interrupts::milliseconds();
+    if !REAP_SOON.swap(false, Ordering::AcqRel) && now.wrapping_sub(REAPED_MS.load(Ordering::Relaxed)) < REAP_MS { return; }
+    REAPED_MS.store(now, Ordering::Relaxed);
+    locked(|| unsafe { scheduler().reap() })
+}
 
 // Test-only (000-KRN-0077): the edu device's registers; from 10 s on, CPU 1 raises its interrupt for 2 ms at each pass
 // through idle, far faster than anyone takes it, and does not sleep (an idle CPU gets no tick to wake it).

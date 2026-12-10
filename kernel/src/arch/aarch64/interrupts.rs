@@ -24,6 +24,9 @@ const QUANTUM_MS: u64 = 10;
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static TIMER_STEP: AtomicU64 = AtomicU64::new(0);
 static NEXT_TICK: AtomicU64 = AtomicU64::new(0); // the counter's value at the next tick
+// The counter's value at the nearest sleep's or deadline's end before the next tick, for which the boot CPU's timer fires
+// early (100004-KRN-0328); MAX: none.
+static SOONER: AtomicU64 = AtomicU64::new(u64::MAX);
 // SGIs (software interrupts between CPUs, issue 203): stop, tick, wake.
 pub const SGI_STOP: u32 = 1; pub const SGI_TICK: u32 = 2; pub const SGI_WAKE: u32 = 3;
 
@@ -62,7 +65,18 @@ pub fn advance(ticks: u64) -> bool {
     }
     before / slice != (before + ticks) / slice
 }
-pub fn milliseconds() -> u64 { TICKS.load(Ordering::Relaxed).wrapping_mul(TICK_MS) }
+// Uptime from the counter since this boot, not the ticks, so that a deadline can end between two (100004-KRN-0328).
+pub fn milliseconds() -> u64 { super::clock::now_ns() / 1_000_000 }
+
+/// The scheduler's nearest sleep's or deadline's end, in nanoseconds of uptime: the boot CPU, which ends them, has its
+/// timer fire then when that is before its next tick (100004-KRN-0328); another CPU wakes it to arm it.
+pub fn due_at(ns: u64) {
+    // In u128: no deadline (u64::MAX) and any past the tick end here, none wraps.
+    let at = super::clock::base() as u128 + (ns as u128 * super::clock::tsc_hz() as u128).div_ceil(1_000_000_000);
+    let at = match u64::try_from(at) { Ok(at) if at < NEXT_TICK.load(Ordering::Relaxed) => at, _ => return };
+    let before = SOONER.fetch_min(at, Ordering::Relaxed);
+    if crate::cpu::id() == 0 { unsafe { asm!("msr cntv_cval_el0, {}", in(reg) at.min(before)); } } else if at < before { unsafe { super::cpu::wake(0); } }
+}
 
 /// Lets the interrupts pending on this CPU in, from kernel code that runs with them off (262-KRN-0165).
 pub unsafe fn window() { asm!("msr daifclr, #2", "isb", "msr daifset, #2", options(nostack)); }
@@ -145,14 +159,16 @@ pub unsafe fn load() {
     asm!("msr icc_igrpen1_el1, {}", "isb", in(reg) 1u64);
 }
 
-// The next tick a step after the last one, not after now; returns how many ticks passed (more than one when taken late).
+// The next tick a step after the last one, not after now, or a sooner end before it; returns how many ticks passed
+// (more than one when taken late, none when it fired for a sooner end).
 unsafe fn rearm() -> u64 {
     let (step, now): (u64, u64) = (TIMER_STEP.load(Ordering::Relaxed).max(1), super::clock::count());
     let next = NEXT_TICK.load(Ordering::Relaxed);
     let passed = if now >= next { (now - next) / step + 1 } else { 0 };
     let next = next + passed * step;
     NEXT_TICK.store(next, Ordering::Relaxed);
-    asm!("msr cntv_cval_el0, {}", in(reg) next);
+    let sooner = SOONER.load(Ordering::Relaxed); if now >= sooner { let _ = SOONER.compare_exchange(sooner, u64::MAX, Ordering::Relaxed, Ordering::Relaxed); }
+    asm!("msr cntv_cval_el0, {}", in(reg) next.min(SOONER.load(Ordering::Relaxed)));
     passed
 }
 

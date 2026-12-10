@@ -55,6 +55,27 @@ pub fn layout(first: (usize, usize), others: &[Beside]) -> Layout {
     Layout { cols, rows, screens }
 }
 
+/// A screen as `display.wit` 1.7's `screens` gives it (177-KRN-0274): its place on the desk and its size, in pixels, and
+/// whether it is the first, the firmware's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placed { pub x: usize, pub y: usize, pub width: usize, pub height: usize, pub first: bool }
+
+/// The desk of cells of `cell` pixels over a desk of `desk` pixels and its screens, the first screen first: each screen
+/// has the cells wholly on it; a cell across two screens' edge, or where none is, is in the desk but on no screen.
+pub fn from_pixels(desk: (usize, usize), screens: &[Placed], cell: (usize, usize)) -> Layout {
+    let (cw, ch) = (cell.0.max(1), cell.1.max(1));
+    let first = screens.iter().filter(|s| s.first).chain(screens.iter().filter(|s| !s.first));
+    let cells = |s: &Placed| {
+        let (x0, y0) = (s.x.div_ceil(cw), s.y.div_ceil(ch));
+        let (x1, y1) = ((s.x + s.width) / cw, (s.y + s.height) / ch);
+        Rect::new(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
+    };
+    let screens: Vec<Rect> = first.map(cells).collect();
+    let cols = (desk.0 / cw).max(screens.iter().map(|r| r.x + r.w).max().unwrap_or(0));
+    let rows = (desk.1 / ch).max(screens.iter().map(|r| r.y + r.h).max().unwrap_or(0));
+    Layout { cols, rows, screens }
+}
+
 fn holds(r: &Rect, x: usize, y: usize) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
 
 impl Layout {

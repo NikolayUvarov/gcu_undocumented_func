@@ -153,6 +153,8 @@ fn legacy_bytes_and_event_words() {
 fn vt_text_utf8_and_line_endings() {
     assert_eq!(vt("aЖ€\r\n\n".as_bytes()), vec![ch('a', 0), ch('Ж', 0), ch('€', 0), Event::Key(event(KEY_ENTER, 10, 0)), Event::Key(event(KEY_ENTER, 10, 0))]);
     assert_eq!(vt(b"\x7f\x08\t\x03\x1a"), vec![Event::Key(event(KEY_BACKSPACE, 8, 0)), Event::Key(event(KEY_BACKSPACE, 8, 0)), Event::Key(event(KEY_TAB, 9, 0)), ch('c', MOD_CTRL), Event::Attention]);
+    // Ctrl+\, ], ^ and _: the control bytes past Ctrl+Z (265-APP-0168).
+    assert_eq!(vt(b"\x1c\x1d\x1e\x1f"), vec![ch('\\', MOD_CTRL), ch(']', MOD_CTRL), ch('^', MOD_CTRL), ch('_', MOD_CTRL)]);
     // A broken UTF-8 sequence is dropped, the next character survives.
     assert_eq!(vt(&[0xD0, b'x']), vec![ch('x', 0)]);
 }
@@ -224,5 +226,14 @@ fn the_volume_keys_are_codes_of_their_own() {
         assert_eq!(code, KEY_PRINT_SCREEN + 1 + k as u16);
         assert!(!others.contains(&code));
         assert_eq!(event_key(input_event(0, code, 0, true, 0)), code);
+    }
+}
+
+#[test]
+fn the_volume_keys_are_named() {
+    // 100004-KRN-0330: a remote's volume keys (DRV's `sunxi_ir`, ABI 44) are named, not `Unknown`.
+    for (code, named) in [(KEY_VOLUME_UP, keys::Code::VolumeUp), (KEY_VOLUME_DOWN, keys::Code::VolumeDown), (KEY_MUTE, keys::Code::Mute)] {
+        let Event::Key(word) = key(code, 0) else { unreachable!() };
+        assert_eq!(Key::from_event(word).map(Key::code), Some(named));
     }
 }

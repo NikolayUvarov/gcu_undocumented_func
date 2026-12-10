@@ -524,4 +524,59 @@ mod tests {
         wrapped.begin(5000);
         assert_eq!(wrapped.next(5000), None);
     }
+
+    #[test]
+    fn a_fullmac_radio_is_asked_after_a_passed_request_while_it_brings_and_a_period_after_nothing() {
+        // 100004-NET-0108: not at every client's call, as `wlan` did 5500 to 8300 times in 10 s on the H5.
+        let mut asking = wlan_turn::Asking::default();
+        assert!(asking.due(0, 10), "never asked: due");
+        asking.asked(false, 0);
+        assert!(!asking.due(5, 10), "nothing came 5 ms ago: not due");
+        assert!(asking.due(10, 10), "a poll period after nothing: due");
+        asking.asked(true, 10);
+        assert!(asking.due(11, 10), "the last ask brought something: due at once");
+        asking.asked(false, 11);
+        assert!(!asking.due(12, 10));
+        asking.passed();
+        assert!(asking.due(12, 10), "a request passed to the radio: due at once");
+        asking.asked(false, 12);
+        assert!(!asking.due(13, 10), "the passed request answered for by that ask");
+        assert!(asking.due(5, 10), "a clock that went back asks rather than waits");
+    }
+
+    // A FullMAC turn as `wlan`'s `pump_full` makes it: its events while due, then frames while the queue has room.
+    fn full_turn(now: u64, radio: &mut usize, queued: &mut usize, room: &mut wlan_turn::Room, asking: &mut wlan_turn::Asking) -> bool {
+        if !asking.due(now, 10) { return false; }
+        let mut brought = false;
+        wlan_turn::receive_batch(&mut (), || now, |_| {
+            if !room.take(*queued, QUEUE) || *radio == 0 { return false; }
+            (*radio, *queued, brought) = (*radio - 1, *queued + 1, true);
+            true
+        });
+        asking.asked(brought || *queued == QUEUE, now);
+        true
+    }
+    const QUEUE: usize = 32;
+
+    #[test]
+    fn a_full_station_queue_takes_no_frame_from_the_radio_and_draining_resumes_when_the_stack_takes_one() {
+        // 100004-NET-0109: `full_frame` took the radio's frame before the queue could refuse it, and dropped it (MOB's H5 report).
+        let (mut room, mut asking, mut radio, mut queued) = (wlan_turn::Room::default(), wlan_turn::Asking::default(), 50, 0);
+        // The stack is paused (netstack's card budget): ten turns fill the queue, and the rest wait in the radio.
+        let asked = (0..10).filter(|&now| full_turn(now, &mut radio, &mut queued, &mut room, &mut asking)).count();
+        assert_eq!((queued, radio), (QUEUE, 50 - QUEUE), "no frame taken past the queue's room, none lost");
+        assert_eq!(asked, 10, "the radio's events are still asked at every turn while the queue is full");
+        assert!(room.stops >= 6 && room.highest == QUEUE, "{} stops, highest {}", room.stops, room.highest);
+        // The stack takes ten: the next turn takes the radio's next eight at once (one batch), the one after the rest of the room.
+        queued -= 10;
+        assert!(full_turn(10, &mut radio, &mut queued, &mut room, &mut asking));
+        assert_eq!((queued, radio), (QUEUE - 2, 50 - QUEUE - 8));
+        assert!(full_turn(11, &mut radio, &mut queued, &mut room, &mut asking));
+        assert_eq!((queued, radio), (QUEUE, 50 - QUEUE - 10));
+        // The stack drains it all: the radio's last frames come, then an empty ask waits a poll period.
+        queued = 0;
+        for now in 12..14 { full_turn(now, &mut radio, &mut queued, &mut room, &mut asking); }
+        assert_eq!((queued, radio), (50 - QUEUE - 10, 0));
+        assert!(!asking.due(14, 10) && asking.due(23, 10), "an ask that found the radio empty with room in the queue: a poll period");
+    }
 }

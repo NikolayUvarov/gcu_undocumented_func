@@ -6,6 +6,8 @@
 // MANIFEST.json lists for it (MC-4.2). `dictate --features file.wav` prints Kaldi's log-mel filter bank,
 // one line per frame, so the voice suite compares it with kaldi-native-fbank's. The text is only printed (MC-11.5).
 // Built for x86_64 with SSE2 (targets/x86_64-mind-float.json), AVX2 where the processor has it; in soft float on aarch64.
+// Named in data/memory.conf, it runs the large products on the other CPUs too (mind::nn_pool, 178-APP-0166);
+// `dictate --bench file.wav` times products and the model on one CPU and on all, with and without SIMD.
 extern crate alloc;
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -19,17 +21,21 @@ use mind::voice::{Stream, Wav};
 // machine (383 MiB since ABI 13): the loader refuses a request larger than its own quota.
 mind::request!(REQUEST_CONSOLE, memory: 320);
 
-const USAGE: &str = "Usage: dictate [--model FILE] file.wav | dictate --features file.wav";
+const USAGE: &str = "Usage: dictate [--bench] [--model FILE] file.wav | dictate --features file.wav";
+/// The pool's shared memory: a long utterance's largest product, and the bench's.
+const POOL_MIB: usize = 16;
 /// The Russian model as `scripts/models.py disk --add` puts it on the model disk.
 const MODEL: &str = "models:asr-ru-vosk-0.54/dictate.bin";
 
 mind::entry!(main);
-fn main(_info: &'static BootInfo) {
-    mind::about!("dictate — speech to text (250).\nUsage: dictate [--model FILE] file.wav\n       dictate --features file.wav\n--model: a network file from scripts/voice_dictate/convert.py (default models:asr-ru-vosk-0.54/dictate.bin).\n--features: the 80 log-mel bands of every 10 ms, as Kaldi computes them.");
+fn main(info: &'static BootInfo) {
+    if mind::nn_pool::worker() { return; }
+    mind::about!("dictate — speech to text (250).\nUsage: dictate [--model FILE] file.wav\n       dictate --features file.wav\n--model: a network file from scripts/voice_dictate/convert.py (default models:asr-ru-vosk-0.54/dictate.bin).\n--features: the 80 log-mel bands of every 10 ms, as Kaldi computes them.\n--bench: products and the model timed on one CPU and on all, with and without SIMD; all CPUs only when the owner names dictate in data/memory.conf.");
     let args = mind::process::args_str();
     let words: Vec<&str> = args.split_whitespace().collect();
-    let (features, model, wav) = match words[..] {
-        ["--features", wav] => (true, MODEL, wav),
+    let bench = words.first() == Some(&"--bench");
+    let (features, model, wav) = match words[bench as usize..] {
+        ["--features", wav] if !bench => (true, MODEL, wav),
         ["--model", model, wav] => (false, model, wav),
         [wav] if !wav.starts_with("--") => (false, MODEL, wav),
         _ => { mind::println!("{}", USAGE); return }
@@ -43,7 +49,11 @@ fn main(_info: &'static BootInfo) {
     let bytes = file.len();
     let dictation = match Model::parse(file.bytes(), true).and_then(Dictation::new) { Ok(d) => d, Err(error) => { mind::println!("dictate: {}: {:?}", model, error); return } };
     let parsed = mind::time::monotonic_ns();
-    mind::println!("DICTATE: MODEL {} BYTES, READ IN {} MS, CHECKED IN {} MS; SIMD {}", bytes, (read - start) / 1_000_000, (parsed - read) / 1_000_000, if nn::gemm::simd(None) { "AVX2" } else { "NONE" });
+    let cpus = info.cpu_count.max(1) as usize;
+    let workers = if cpus > 1 { mind::nn_pool::start(cpus - 1, POOL_MIB) } else { Ok(0) };
+    mind::println!("DICTATE: MODEL {} BYTES, READ IN {} MS, CHECKED IN {} MS; SIMD {}; WORKERS {}", bytes, (read - start) / 1_000_000, (parsed - read) / 1_000_000, if nn::gemm::simd(None) { "AVX2" } else { "NONE" }, workers.unwrap_or(0));
+    if let (Err(mind::Error::Rights), true) = (workers, bench) { mind::println!("BENCH: ONE CPU OF {}: THE OWNER DID NOT NAME DICTATE IN data/memory.conf", cpus); }
+    if bench { return benchmark(&dictation, &samples, cpus); }
     let text = dictation.text(&samples);
     let done = mind::time::monotonic_ns();
     match text {
@@ -53,6 +63,54 @@ fn main(_info: &'static BootInfo) {
         }
         Err(error) => mind::println!("dictate: {:?}", error),
     }
+}
+
+// Products of a model's size and the whole model, on this CPU and with the workers, with and without SIMD: their times,
+// and whether the workers gave the same values (178-APP-0166).
+fn benchmark(dictation: &Dictation, samples: &[i16], cpus: usize) {
+    let workers = mind::nn_pool::workers();
+    let all = if workers > 0 { alloc::format!("{} CPUS", workers + 1) } else { alloc::string::String::from("NO WORKERS") };
+    let modes: &[bool] = if nn::gemm::simd(None) { &[true, false] } else { &[false] };
+    mind::println!("BENCH: {} CPUS, {} WORKERS; SIMD {}", cpus, workers, if modes[0] { "AVX2" } else { "NONE" });
+    let (m, k, n) = (256, 256, 256);
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+    let fa: Vec<f32> = (0..m * k).map(|_| (next() % 2001) as f32 / 1000.0 - 1.0).collect();
+    let fb: Vec<f32> = (0..k * n).map(|_| (next() % 2001) as f32 / 1000.0 - 1.0).collect();
+    let ua: Vec<u8> = (0..m * k).map(|_| next() as u8).collect();
+    let ib: Vec<i8> = (0..k * n).map(|_| next() as i8).collect();
+    let (sa, sb, sc) = (nn::gemm::Shape::dense(m, k), nn::gemm::Shape::dense(k, n), nn::gemm::Shape::dense(m, n));
+    for &simd in modes {
+        nn::gemm::simd(Some(simd));
+        let label = if simd { "AVX2" } else { "NO SIMD" };
+        // Each timed three times, the best kept: (microseconds, the values' bits).
+        let f32_on = |offer: bool| best(|| { mind::nn_pool::offer(Some(offer)); let mut c = alloc::vec![0f32; m * n]; nn::gemm::f32(&fa, sa, &fb, sb, &mut c, sc); c.iter().map(|x| x.to_bits() as u64).sum::<u64>() });
+        let (one, many) = (f32_on(false), f32_on(true));
+        report(&alloc::format!("F32 {}X{}X{}, {}", m, k, n, label), one, many, &all, "VALUES");
+        let i8_on = |offer: bool| best(|| { mind::nn_pool::offer(Some(offer)); let mut c = alloc::vec![0i32; m * n]; nn::gemm::i8(&ua, sa, 7, &ib, sb, nn::gemm::Layout::Panels, -3, &mut c); c.iter().map(|&x| x as u32 as u64).sum::<u64>() });
+        let (one, many) = (i8_on(false), i8_on(true));
+        report(&alloc::format!("I8 {}X{}X{} IN PANELS, {}", m, k, n, label), one, many, &all, "VALUES");
+        let text_on = |offer: bool| { mind::nn_pool::offer(Some(offer)); let t = mind::time::monotonic_ns(); let text = dictation.text(samples).ok(); ((mind::time::monotonic_ns() - t) / 1000, text) };
+        let ((one, a), (many, b)) = (text_on(false), text_on(true));
+        report(&alloc::format!("THE MODEL ON {} MS OF SPEECH, {}", samples.len() as u64 * 1000 / 16_000, label), (one, a.is_some() as u64), (many, (a == b) as u64 * a.is_some() as u64), &all, "TEXT");
+        if simd == modes[0] { if let Some(text) = &b { mind::println!("TEXT: {}", text); } }
+    }
+    nn::gemm::simd(Some(true));
+    mind::nn_pool::offer(Some(true));
+}
+
+// The shortest of three runs in microseconds, with the last run's checksum.
+fn best(mut run: impl FnMut() -> u64) -> (u64, u64) {
+    let mut out = (u64::MAX, 0);
+    for _ in 0..3 { let t = mind::time::monotonic_ns(); let sum = run(); out = (out.0.min((mind::time::monotonic_ns() - t) / 1000), sum); }
+    out
+}
+
+// One line: this CPU's time, all CPUs' time and whether they agree (a checksum, or 1 for the same text).
+fn report(what: &str, one: (u64, u64), many: (u64, u64), all: &str, kind: &str) {
+    if mind::nn_pool::workers() == 0 { return mind::println!("BENCH: {}: 1 CPU {} US", what, one.0); }
+    let same = if kind == "TEXT" { many.1 == 1 } else { one.1 == many.1 };
+    mind::println!("BENCH: {}: 1 CPU {} US, {} {} US, {}", what, one.0, all, many.0, if same { alloc::format!("THE SAME {}", kind) } else { alloc::format!("DIFFERENT {}", kind) });
 }
 
 // The WAV's samples, 16 kHz mono.

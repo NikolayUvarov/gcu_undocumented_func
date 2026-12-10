@@ -29,7 +29,8 @@ use improve_proto::{sign, wire, work};
 use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_TLS, SLOT_UPDATE_READ};
 use mind::http::{self, Connection, Method, Transport, Url};
 use mind::idl::codec::List;
-use mind::idl::{keystore, parse, socket, tls, update};
+use mind::idl::{keystore, parse, socket, update};
+use mind::tls;
 use mind::ipc::Endpoint;
 use words::Config;
 

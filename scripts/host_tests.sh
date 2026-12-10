@@ -10,7 +10,7 @@ rustc --edition=2021 --test tests/tts_host.rs -o "$OUT/tts-tests"
 "$OUT/tts-tests"
 # Every tests/*_host.rs, but those built on a line of their own (flags, a crate, an order): a new test needs no line
 # here, so tracks that add tests do not meet in this file (000-KRN-0238).
-OWN_LINES=" blockstore gfx9_kernels hostname index journal listen network_budget nts regdb rtw89_service rtw89_station_filter tls_exporter tts vector voice "
+OWN_LINES=" aquarium blockstore gfx9_kernels hostname index journal listen network_budget nts regdb rtw89_service rtw89_station_filter tls_exporter tts vector voice "
 for file in tests/*_host.rs; do
     test=$(basename "$file" _host.rs)
     [[ $OWN_LINES == *" $test "* ]] && continue
@@ -50,6 +50,10 @@ cc -std=c11 -Wall -Wextra -Werror -O1 -o "$OUT/rp2-link-tests" devices/rp2-link/
 cargo test --quiet --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target"
 # The server's role against OpenSSH's client (ssh, scp, sftp), and its fuzz target (112-NET-0071).
 cargo test --quiet --features server --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target" --test server_openssh --test server_fuzz --test keys
+# wm's aquarium crosses 10 000 segments and eight hours of its clock: optimized, its checks of overflow and assertions
+# kept (000-APP-0171).
+rustc --edition=2021 -O -C debug-assertions=on --test tests/aquarium_host.rs -o "$OUT/aquarium-tests"
+"$OUT/aquarium-tests"
 # The store's tests seal every record and time 100 000 puts: optimized, its checks of overflow and assertions kept (308-STO-0021).
 rustc --edition=2021 -O -C debug-assertions=on --test tests/blockstore_host.rs -o "$OUT/blockstore-tests"
 "$OUT/blockstore-tests"
@@ -76,6 +80,7 @@ python3 scripts/kernel_budget.py # the kernel's size against kernel/size-budget.
 python3 tests/font_test.py
 python3 tests/manifest_test.py
 python3 tests/release_test.py
+python3 tests/boot_slots_test.py # the suites' images with slots hold their files and room to stage a release (000-UPD-0057)
 python3 tests/qemu_trial_test.py # a trial boot's confirmation read from the console's log (000-KRN-0210)
 python3 tests/qemu_stuck_test.py # a wait that ran out keeps the CPUs' registers (000-KRN-0214)
 python3 tests/app_package_test.py

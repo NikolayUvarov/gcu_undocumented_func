@@ -112,7 +112,7 @@ const STORE_TXT: &str = "store.txt"; // the owner's word on the store's partitio
 const INPUT_DIR: &str = "data/input";
 const STORE_DRIVERS: [&str; 7] = ["nvme", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2", "sunxi_mmc"];
 const EFFECTOR_MEMORY_MIB: u16 = 48; // the agent's benchmark: a 16 MiB chase and two 8 MiB copy buffers (750-KRN-0158)
-const EFFECTOR_TASKS: u16 = 32; // its benchmark's workers: a ceiling, the kernel allows one per online CPU (750-KRN-0159)
+const EFFECTOR_TASKS: u16 = 32; // its benchmark's workers: a ceiling, the kernel allows one per online CPU, two on one (750-KRN-0159)
 const RECOVERY_RESERVE_MIB: usize = 32; // frame pool kept for services and their restarts (issue 169)
 const CALL_LIMIT_MS: u32 = 10_000; // every call init makes to a service ends within this, answered or not (000-KRN-0075)
 const MOUNT_LIMIT_MS: u32 = 60_000; // the mount and the flush before a restart: a slow USB stick takes seconds
@@ -128,8 +128,8 @@ const EFFECTOR_CONF: &str = "data/effector/effector.conf"; // the owner's server
 const KEYED: [&str; 5] = ["blockstore", "storefs", "wlan", "tls", "ssh"];
 const NND_MODELS: usize = 2; // nnd: a read-only scope of the model disk, models: (262-KRN-0178)
 const NN_MODELS_DIR: &str = "data/models"; // the owner's models on the boot volume, nnd's SLOT_VFS scope (262-KRN-0178)
-// nnd's task quota with its line: a ceiling on its live workers, which the kernel bounds by the online CPUs too; init
-// starts before the other CPUs and cannot count them (262-KRN-0178).
+// nnd's and tts's task quota with a line: a ceiling on their live workers, which the kernel bounds by the online CPUs too;
+// init starts before the other CPUs and cannot count them (262-KRN-0178, 178-KRN-0337).
 const NND_TASKS: u16 = 32;
 // The units that start only with a flow the policy names (801-KRN-0250), how often init looks whether a line names one
 // it did not start, and how many pages of 16 lines it reads at most.
@@ -918,17 +918,19 @@ impl Init {
     }
 
     // tts's quota by its line of data/memory.conf, read at each start, for the neural voice (252-KRN-0230): its MiB, 0 for
-    // HEAP_MAX_BYTES; without a line the default quota, and the formant voice alone.
+    // HEAP_MAX_BYTES, and workers for its products as nnd's (178-KRN-0337); without a line the default quota and none.
     fn tts_memory(&mut self, mut plan: Plan) -> Plan {
         match self.memory_line("tts") {
             Some(mib) => {
                 let mib = if mib == 0 { (HEAP_MAX_BYTES >> 20) as u16 } else { mib };
-                plan.quota = Quota { memory_mib: mib, ..Quota::default() };
-                mind::println!("[INIT] tts: {} MIB BY {}", mib, mind::memconf::FILE);
+                plan.flags |= SPAWN_WORKERS;
+                plan.quota = Quota { tasks: NND_TASKS, memory_mib: mib, ..Quota::default() };
+                mind::println!("[INIT] tts: {} MIB AND WORKERS BY {}", mib, mind::memconf::FILE);
             }
             None => {
+                plan.flags &= !SPAWN_WORKERS;
                 plan.quota = Quota::default();
-                mind::println!("[INIT] tts: NO LINE IN {}: THE DEFAULT QUOTA", mind::memconf::FILE);
+                mind::println!("[INIT] tts: NO LINE IN {}: THE DEFAULT QUOTA, NO WORKERS", mind::memconf::FILE);
             }
         }
         plan
@@ -3072,9 +3074,17 @@ mind::entry!(main);
 fn main(info: &'static BootInfo) { wire::with_timeout(CALL_LIMIT_MS, || boot(info)) }
 
 // The boot screen's physical address from the kernel's physical map (100004-KRN-0325), for sunxi_display's `fb=`; 0 if none.
+// Statistics need the observe privilege, which init holds only in escrow: it mints its own for this read and drops it (100004-KRN-0332).
 fn framebuffer_at() -> u64 {
-    let (mut buffer, mut at) = ([0u8; 1024], 0);
-    let _ = mind::stat::each::<StatPhys>(STAT_PHYSMAP, 0, &mut buffer, |p| { if p.kind == PHYS_FRAMEBUFFER && p.pages != 0 { at = p.start; false } else { true } });
+    let (mut buffer, mut at, mut minted) = ([0u8; 1024], 0, Minted::new());
+    let read = minted.mint(PLATFORM_PRIVILEGE, CAP_KIND_OBSERVE, 0)
+        .and_then(|_| mind::stat::each::<StatPhys>(STAT_PHYSMAP, 0, &mut buffer, |p| { if p.kind == PHYS_FRAMEBUFFER && p.pages != 0 { at = p.start; false } else { true } }));
+    drop(minted);
+    match read {
+        Err(error) => mind::println!("[INIT] THE BOOT SCREEN'S ADDRESS NOT READ: {:?}; NO fb= FOR THE DISPLAY", error),
+        Ok(()) if at != 0 => mind::println!("[INIT] THE BOOT SCREEN AT {:#x}", at),
+        Ok(()) => {}
+    }
     at
 }
 
@@ -3117,8 +3127,9 @@ fn boot(info: &'static BootInfo) {
     let last = firmware.and_then(last_mark);
     init.fault = firmware.and_then(take_fault);
     let (restarted, faulted) = (info.boot_flags & BOOT_WATCHDOG_RESTARTED != 0, info.boot_flags & BOOT_LAST_RUN_FAULTED != 0);
+    let hardware = info.boot_flags & BOOT_LAST_END_HARDWARE != 0; // the chipset's record (ABI 45, 213-KRN-0329)
     if let Some(safe::Read::Kept(mark)) = last { init.unfinished = Some(idl_init::Unfinished { slot: mark.slot, watchdog: restarted }); }
-    let decision = safe::decide(last, slot, restarted || faulted);
+    let decision = safe::decide(last, slot, restarted || faulted || hardware);
     init.mark = safe::Mark { slot, starting: 0, suspected: decision.suspected };
     let marked = firmware.is_some_and(|f| mind::firmware::set_in(f, RUN_MARK_NAME, &RUN_MARK_GUID, mind::firmware::BOOT_VARIABLE, &init.mark.bytes()).is_ok());
     let (named, back) = (names_of(decision.named), safe::RETURN_MS / 1000);
@@ -3132,7 +3143,7 @@ fn boot(info: &'static BootInfo) {
         (safe::Why::Once, _) => mind::println!("[INIT] THE LAST RUN DID NOT END AS ASKED, NO SIGN OF A FREEZE: A NORMAL START; A SECOND SUCH RUN LEAVES OUT: {}", named.as_str()),
         (safe::Why::Twice, _) => mind::println!("[INIT] SAFE START: THE LAST RUN DID NOT END AS ASKED, THE SECOND IN A ROW WHILE THESE STARTED; NOT STARTED: {}", named.as_str()),
         (safe::Why::Evidence, _) => mind::println!("[INIT] SAFE START: THE LAST RUN DID NOT END AS ASKED, {}; NOT STARTED: {}",
-                                                   if restarted { "THE WATCHDOG RESTARTED IT" } else { "THE KERNEL STOPPED IT ON A FAULT" }, named.as_str()),
+                                                   if restarted { "THE WATCHDOG RESTARTED IT" } else if faulted { "THE KERNEL STOPPED IT ON A FAULT" } else { "THE CHIPSET RECORDED A FAULT'S OR A WATCHDOG'S END" }, named.as_str()),
     }
     if decision.left_out != 0 { mind::println!("[INIT] WHAT THE SAFE START LEFT OUT STARTS AGAIN BY ITSELF FROM {} S PAST READY", back); }
     let first = decision.suspected & !decision.left_out;

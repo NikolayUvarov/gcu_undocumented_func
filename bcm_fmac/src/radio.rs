@@ -13,6 +13,11 @@
 //!   country ties while testing); `00` has no firmware code, so it restores the firmware's own where the station set
 //!   another; the limits' channels and listen-only channels are kept here. Their EIRP is not applied: the firmware's
 //!   CLM keeps the power per country.
+//! - **The stack's frame ring** (100004-MOB-0022): where the station passes on the ring the network stack lent it
+//!   (net.wit 1.2's layout), Ethernet frames go between the chip and the ring with no call each: received frames into
+//!   it while it has room (the rest wait in the chip), the frames the stack queued to the firmware while it takes them,
+//!   one held back while it gives no window. Only over a link, and only frames from the radio's own address go out, as
+//!   the station's `send` checks them; while a ring is served, `receive` answers empty.
 //! No `mind` here: tests/bcm_fmac_host.rs drives it.
 use crate::chip::{self, Chip, Error};
 use crate::event::{self, Event};
@@ -83,6 +88,25 @@ pub const SUP_KEYED: u32 = 6;
 /// LINK's flag: the link is up.
 pub const LINK_UP: u16 = 1;
 
+/// The stack's frame ring as the radio uses it (net.wit 1.2's, passed on by the station): received frames go into it,
+/// and the frames the stack queued come out of it.
+pub trait Ring {
+    /// Queues a received frame; false while the ring is full.
+    fn deliver(&mut self, frame: &[u8]) -> bool;
+    /// The oldest frame the stack queued, into `out`: its length; 0 for a slot that holds no frame the radio sends.
+    fn take(&mut self, out: &mut [u8; chip::FRAME_MAX]) -> Option<usize>;
+}
+
+/// What one pass of the ring moved: frames delivered into it, sent from it, and those dropped (taken with no link, of
+/// another source address, or of no Ethernet frame's size); whether a frame is held back for the firmware's window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Moved { pub delivered: u32, pub sent: u32, pub dropped: u32, pub held: bool }
+
+/// The chip's polls one pass of the ring makes at most while frames wait in it and the ring has room.
+pub const RING_POLLS: usize = 8;
+/// Attempts per pass, including invalid frames and a held frame; a concurrent producer cannot postpone receiving.
+pub const RING_TX: usize = 32;
+
 /// A join under way: its BSS and channel, whether WPA2's keys are awaited, what the firmware said of it so far, when it
 /// began, and whether an authentication or association was refused, with its 802.11 status (0: none yet).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,9 +123,9 @@ pub struct Limits { pub code: [u8; 2], pub allowed: u64, pub listen: u64 }
 struct Scanning { started: u64, stopped: Option<u64> }
 
 /// What the radio's start found, for the log: `sup_wpa` (read: the firmware has its supplicant), infrastructure mode
-/// and roaming off set, the firmware's country read, its channels.
+/// and roaming off set, the firmware's glomming to the host off (read back), the firmware's country read, its channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Start { pub supplicant: Result<u32, Error>, pub infra: Result<u32, Error>, pub roam_off: Result<u32, Error>, pub country: Option<[u8; join::COUNTRY_VALUE]>, pub channels: Result<usize, Error> }
+pub struct Start { pub supplicant: Result<u32, Error>, pub infra: Result<u32, Error>, pub roam_off: Result<u32, Error>, pub glom: Result<u32, Error>, pub country: Option<[u8; join::COUNTRY_VALUE]>, pub channels: Result<usize, Error> }
 
 const NONE: Happening = Happening { happened: Happened::ScanDone, bssid: [0; 6], channel: 0, cause: Cause::None, reason: 0 };
 
@@ -134,6 +158,9 @@ pub struct Radio<B: Bus, C: Clock> {
     pub said: chip::Events,
     /// Frames that came while no link was up, dropped.
     pub idle_frames: u32,
+    /// The stack's ring is served (frames go through it, not `receive`); a frame from it the firmware did not take yet.
+    pub ring: bool,
+    held: Option<([u8; chip::FRAME_MAX], usize)>,
 }
 
 impl<B: Bus, C: Clock> Radio<B, C> {
@@ -145,14 +172,18 @@ impl<B: Bus, C: Clock> Radio<B, C> {
         let supplicant = chip.get_u32("sup_wpa");
         let infra = chip.command_u32(sdpcm::SET_INFRA, true, join::INFRA).and_then(|_| chip.command_u32(sdpcm::GET_INFRA, false, 0));
         let roam_off = chip.set_u32("roam_off", 1).and_then(|()| chip.get_u32("roam_off"));
+        // The firmware's glomming to the host off: on the H5 its default ("bus:txglom" 7) sent two frames in one
+        // superframe, which the chip's reading takes for one too long and drops (100004-MOB-0022).
+        let glom = chip.set_u32("bus:txglom", 0).and_then(|()| chip.get_u32("bus:txglom"));
         let mut value = [0u8; join::COUNTRY_VALUE];
         let original = chip.get_variable("country", &mut value).ok().map(|_| value);
         let mut radio = Radio {
             chip, mac, supplicant: supplicant.is_ok(), firmware: Channels::default(), original, country_set: false, limits: None, refused: false,
             link: Link::Idle, queue: [NONE; EVENTS], head: 0, count: 0, lost: 0, scanning: None, leaving: false, said: chip::Events::default(), idle_frames: 0,
+            ring: false, held: None,
         };
         let channels = radio.read_channels();
-        (radio, Start { supplicant, infra, roam_off, country: original, channels })
+        (radio, Start { supplicant, infra, roam_off, glom, country: original, channels })
     }
 
     // The firmware's channels now (WLC_GET_VALID_CHANNELS).
@@ -197,8 +228,15 @@ impl<B: Bus, C: Clock> Radio<B, C> {
         Ok(happening)
     }
 
-    /// Whether an event or a received frame waits, and how many frames do.
-    pub fn waiting(&self) -> (bool, u32) { (self.count > 0 || !self.chip.frames.is_empty(), self.chip.frames.len() as u32) }
+    /// Whether `event` (else `receive`) would answer empty now: no event waits for the station, or no frame (none goes
+    /// by `receive` while the ring is served).
+    pub fn nothing_for(&self, event: bool) -> bool { if event { self.count == 0 } else { self.waiting().1 == 0 } }
+
+    /// Whether an event or a received frame waits, and how many frames do; frames that go to the ring are not counted.
+    pub fn waiting(&self) -> (bool, u32) {
+        let frames = if self.ring { 0 } else { self.chip.frames.len() as u32 };
+        (self.count > 0 || frames > 0, frames)
+    }
 
     /// A scan of `channels` (none: every channel the radio may use now), started; its end is a ScanDone. Passive where
     /// the limits leave any of them to listen on only (the firmware's escan has one type for all its channels), and
@@ -321,8 +359,46 @@ impl<B: Bus, C: Clock> Radio<B, C> {
         }
     }
 
-    /// The oldest received Ethernet frame into `out`; its length.
-    pub fn receive(&mut self, out: &mut [u8]) -> Result<usize, Refusal> { self.chip.frames.pop(out).ok_or(Refusal::Empty) }
+    /// The oldest received Ethernet frame into `out`; its length. Empty while the ring is served.
+    pub fn receive(&mut self, out: &mut [u8]) -> Result<usize, Refusal> {
+        if self.ring { return Err(Refusal::Empty); }
+        self.chip.frames.pop(out).ok_or(Refusal::Empty)
+    }
+
+    /// Serving a ring starts or ends; a frame held back from the last one is dropped.
+    pub fn serve_ring(&mut self, on: bool) { self.ring = on; self.held = None; }
+
+    /// One pass between the chip and `ring`: the frames the stack queued sent while the firmware takes them (one it
+    /// answers busy held for the next pass, RING_TX attempts at most), then the received frames delivered while the ring has room, the chip polled
+    /// again while more wait there (RING_POLLS at most). Frames taken with no link up, from another source address, or
+    /// of no Ethernet frame's size are dropped, as the station's `send` refuses them.
+    pub fn pump(&mut self, ring: &mut dyn Ring) -> Result<Moved, Error> {
+        let mut moved = Moved::default();
+        let mut frame = [0u8; chip::FRAME_MAX];
+        for _ in 0..RING_TX {
+            let length = match self.held.take() {
+                Some((held, length)) => { frame[..length].copy_from_slice(&held[..length]); length }
+                None => match ring.take(&mut frame) { Some(length) => length, None => break },
+            };
+            let up = matches!(self.link, Link::Up { .. });
+            if !up || !(chip::ETHERNET_MIN..=chip::FRAME_MAX).contains(&length) || frame[6..12] != self.mac { moved.dropped += 1; continue; }
+            match self.chip.send_frame(&frame[..length]) {
+                Ok(()) => moved.sent += 1,
+                Err(Error::NoCredit | Error::Flow(_)) => { self.held = Some((frame, length)); moved.held = true; break; }
+                Err(error) => return Err(error),
+            }
+        }
+        for polls in 0..=RING_POLLS {
+            while let Some(oldest) = self.chip.frames.first() {
+                if !ring.deliver(oldest) { return Ok(moved); }
+                self.chip.frames.skip();
+                moved.delivered += 1;
+            }
+            if polls == RING_POLLS || !self.chip.pending() { break; }
+            self.poll()?;
+        }
+        Ok(moved)
+    }
 
     /// Country `code`'s limits applied: a code to the firmware's `country` (`00`: the firmware's own again, where the
     /// station set another); the radio's info after. Invalid: a code that is not two capital letters nor `00`, a

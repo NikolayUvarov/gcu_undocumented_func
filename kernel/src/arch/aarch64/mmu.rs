@@ -30,7 +30,6 @@ static KERNEL_L1: [AtomicUsize; KERNEL_ENTRIES] = [const { AtomicUsize::new(0) }
 pub const KERNEL_ENTRIES: usize = 2;
 pub const IDENTITY_END: u64 = (KERNEL_ENTRIES as u64) << 39;
 /// RAM above IDENTITY_END is not mapped here: the identity map already covers the first TiB.
-pub const RAM_END: u64 = IDENTITY_END;
 pub fn high_ram(_start: u64, _end: u64) -> Option<(u64, u64)> { None }
 /// Where a task's window starts: L0 entry 255, clear of the identity map.
 pub const USER_IMAGE: usize = 255 << 39;
@@ -65,6 +64,21 @@ pub fn kernel_root() -> usize { KERNEL_ROOT.load(Ordering::Acquire) }
 /// The space's translations changed: forget cached ones (no ASIDs: all of them).
 pub fn flush(_root: usize) {
     unsafe { asm!("dsb ishst", "tlbi vmalle1is", "dsb ish", "isb", options(nostack)); }
+}
+/// Entries made valid where none were: ARMv8 caches no translation that faults, so the walker need only see them (100004-KRN-0327).
+pub fn published(_root: usize) { unsafe { asm!("dsb ishst", "isb", options(nostack)); } }
+/// A table's zeroed page, visible to the walker before an entry points to it.
+pub fn table_ready() { unsafe { asm!("dsb ishst", options(nostack)); } }
+// Pages forgotten one by one up to this many, beyond it all at once.
+const FLUSH_PAGES: usize = 64;
+/// The range's entries removed or changed: its addresses forgotten on every CPU, at every level, not the whole TLB (100004-KRN-0327).
+pub fn flush_range(root: usize, start: usize, size: usize) {
+    if size > FLUSH_PAGES * 4096 { return flush(root); }
+    unsafe {
+        asm!("dsb ishst", options(nostack));
+        for page in (start >> 12)..(start + size).div_ceil(4096) { asm!("tlbi vaae1is, {}", in(reg) page as u64 & ((1 << 44) - 1), options(nostack)); }
+        asm!("dsb ish", "isb", options(nostack));
+    }
 }
 
 pub unsafe fn activate(root: usize) {

@@ -138,6 +138,11 @@ def test_a_pool_takes_the_longest_first():
     assert land.pick(kept, "i9", {"x86"}, times) == ("x86", "short")
     assert land.pick([("x86", "x86: TSC measured again"), ("x86", "short")], "i9", {"x86"}, {"x86: TSC measured again": 60, "short": 10}) == ("x86", "short")
     assert land.pick(queue, "i9", set(), {}, broken={"x86"}) is None
+    # 000-KRN-0331: PCU no longer takes the aarch64 groups that put through the link, which outran their limit there; another lane does.
+    for name in ("aarch64: an update through the link", "aarch64: the cable with no words"):
+        link = [("aarch64", name), ("aarch64", "b")]
+        assert land.pick(link, "pcu", {"aarch64"}, {name: 1800, "b": 1}) == ("aarch64", "b")
+        assert land.pick(link, "x32-2", {"aarch64"}, {name: 1800, "b": 1}) == ("aarch64", name)
     # A machine Effector lists as off gives no lane (round 47).
     endpoints = [{"id": land.MACHINES["rz"]["agent"], "online": True}, {"id": land.MACHINES["acc1"]["agent"], "online": False, "last_seen": "20:07"}]
     assert land.online_lanes(["rz", "rz-2", "acc1", "pcu"], endpoints) == (["rz", "rz-2"], {"acc1": "20:07", "pcu": "never"})
@@ -384,6 +389,49 @@ def test_a_text_conflict_is_resolved_once_and_code_returns():
         assert (tree / "issues/README.md").read_text() == "| base |\n| A |\n\nRequests: from main; from A.\n"
         assert (tree / "A.rs").exists() and "resolved as the integrator recorded it" in git("log", "-1", "--format=%B", cwd=tree)
 
+
+
+def test_a_one_sided_text_conflict_is_named_not_recorded():
+    with tempfile.TemporaryDirectory() as temp:
+        temp = pathlib.Path(temp)
+        origin, repo, work = temp / "origin.git", temp / "repo", temp / "work"
+        git("init", "-q", "--bare", str(origin), cwd=temp)
+        git("init", "-q", "-b", "main", str(repo), cwd=temp)
+        git("remote", "add", "origin", str(origin), cwd=repo)
+        base = commit(repo, "issues/x.md", "# x\n", "base")
+        git("push", "-q", "origin", "main", cwd=repo)
+        git("checkout", "-q", "-b", "claude/A", "main", cwd=repo)
+        commit(repo, "A.rs", "fn a() {}\n", "code")
+        # Moved and rewritten past git's rename detection, as an issue closed with its resolution often is.
+        git("rm", "-q", "issues/x.md", cwd=repo)
+        commit(repo, "issues-done/x.done", "# y — done\n\nStatus: done.\n\n## Resolution\n\nIn main.\n", "x done")
+        sha = git("rev-parse", "HEAD", cwd=repo)
+        git("push", "-q", "origin", "claude/A", cwd=repo)
+        git("checkout", "-q", "main", cwd=repo)
+        commit(repo, "issues/x.md", "# x\n\nA link fixed on main.\n", "text")
+        git("push", "-q", "origin", "main", cwd=repo)
+        git("checkout", "-q", "--orphan", "internal-dev-messages", cwd=repo)
+        git("rm", "-q", "-rf", ".", cwd=repo)
+        commit(repo, "LANDING/2026-12-09T2214Z-APP-ready-x.md", f"**Ready:** `claude/A` {sha}\n", "request")
+        git("push", "-q", "origin", "internal-dev-messages", cwd=repo)
+        git("checkout", "-q", "main", cwd=repo)
+
+        # Modify/delete: rerere would not record it, so the candidate names it and the way out instead of `resolve`.
+        run_land(repo, work, "candidate")
+        state = json.loads((work / "candidate.json").read_text())
+        assert not state["landed"] and len(state["skipped"]) == 1 and "at" not in state["skipped"][0], state
+        why = state["skipped"][0]["why"]
+        assert "issues/x.md: deleted or added on one side only" in why and sha[:12] in why, why
+        assert "waits for no resolution" in run_land(repo, work, "resolve", state["skipped"][0]["request"], ok=False)
+
+        git("checkout", base, "--", "issues/x.md", cwd=repo)
+        git("commit", "-q", "-m", "x back to the branch point", cwd=repo)
+        git("push", "-q", "origin", "main", cwd=repo)
+        run_land(repo, work, "candidate")
+        state = json.loads((work / "candidate.json").read_text())
+        assert [e["branch"] for e in state["landed"]] == ["claude/A"], state
+        tree = work / "candidate"
+        assert (tree / "issues-done/x.done").exists() and not (tree / "issues/x.md").exists() and (tree / "A.rs").exists()
 
 if __name__ == "__main__":
     for name, test in list(globals().items()):

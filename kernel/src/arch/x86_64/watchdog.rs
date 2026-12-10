@@ -17,11 +17,15 @@ static FCH: AtomicU32 = AtomicU32::new(0); // the AMD FCH timer's address while 
 static OC: AtomicU16 = AtomicU16::new(0); // the PCH's over-clocking watchdog's port while it runs
 static RESTARTED: AtomicBool = AtomicBool::new(false);
 static FRESH: AtomicBool = AtomicBool::new(false);
+static HARDWARE_END: AtomicBool = AtomicBool::new(false);
 /// Ticks of 0.6 s to the first expiry; the reset comes at the second: 30 s without the boot CPU's tick.
 pub const TICKS: u16 = 25;
 
 /// Whether this watchdog's reset ended the last run: the second expiry's status outlives the reset.
 pub fn restarted() -> bool { RESTARTED.load(Ordering::Relaxed) }
+
+/// Whether the chipset recorded that the last run ended by a fault or a watchdog (213-KRN-0329).
+pub fn hardware_end() -> bool { HARDWARE_END.load(Ordering::Relaxed) }
 
 /// Whether no run of this kernel armed the timer since the machine was powered on (QEMU keeps its count across resets).
 pub fn fresh() -> bool { FRESH.load(Ordering::Relaxed) }
@@ -115,6 +119,12 @@ unsafe fn uncached(address: usize) -> usize {
 
 // An AMD machine: the FCH's timer counts seconds, so it resets the machine as long after the last feed as TCO's does.
 unsafe fn amd() {
+    // The FCH's record of the last end, said before this run's timer could add one (213-KRN-0329).
+    if let Some(value) = fch::last_end(&mut Fch) {
+        HARDWARE_END.store(value & crate::fch_reset::FAULTS != 0, Ordering::Relaxed);
+        let _ = write!(crate::PanicSerial, "MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS {:#010X}: ", value);
+        let _ = crate::fch_reset::say(value, &mut crate::PanicSerial).and_then(|_| write!(crate::PanicSerial, "\n"));
+    }
     let seconds = TICKS as u32 * 12 / 10;
     match fch::arm(&mut Fch, seconds) {
         Ok(armed) => {

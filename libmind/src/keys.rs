@@ -9,7 +9,7 @@ use crate::abi::*;
 
 /// Which key: a plain character or a special key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Code { Char, Enter, Esc, Backspace, Tab, Up, Down, Left, Right, Home, End, PageUp, PageDown, Insert, Delete, F(u8), Unknown }
+pub enum Code { Char, Enter, Esc, Backspace, Tab, Up, Down, Left, Right, Home, End, PageUp, PageDown, Insert, Delete, F(u8), VolumeUp, VolumeDown, Mute, Unknown }
 
 /// One key press: an input event word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,8 @@ impl Key {
             KEY_HOME => Code::Home, KEY_END => Code::End, KEY_PAGE_UP => Code::PageUp, KEY_PAGE_DOWN => Code::PageDown,
             KEY_INSERT => Code::Insert, KEY_DELETE => Code::Delete,
             code @ KEY_F1..=KEY_F12 => Code::F((code - KEY_F1 + 1) as u8),
+            // A remote's or a keyboard's volume keys (ABI 44, 100004-KRN-0322), named for programs (100004-KRN-0330).
+            KEY_VOLUME_UP => Code::VolumeUp, KEY_VOLUME_DOWN => Code::VolumeDown, KEY_MUTE => Code::Mute,
             _ => Code::Unknown,
         }
     }
@@ -315,6 +317,8 @@ impl Vt {
             b'\t' => emit(key(KEY_TAB, '\t' as u32)),
             0x1A => emit(Event::Attention),
             0x01..=0x19 => emit(Event::Key(event(0, (b'a' + byte - 1) as u32, MOD_CTRL))),
+            // Ctrl+\, ], ^ and _ as a terminal sends them: Ctrl+] is telnet's escape to its prompt (265-APP-0168).
+            0x1C..=0x1F => emit(Event::Key(event(0, b"\\]^_"[(byte - 0x1C) as usize] as u32, MOD_CTRL))),
             0x20..=0x7E => emit(key(0, byte as u32)),
             0xC2..=0xDF => { self.state = VtState::Utf8; self.utf8 = (byte & 0x1F) as u32; self.need = 1; }
             0xE0..=0xEF => { self.state = VtState::Utf8; self.utf8 = (byte & 0x0F) as u32; self.need = 2; }
