@@ -61,3 +61,13 @@ Please agree ownership and a numbered driver task for the Orange Pi 4 Pro's VIPL
 Ubuntu executed three vendor graph jobs (three IRQ completions, roughly 2.9 ms each, no golden output). The public vendor driver has an OS-port header; the installed runtime depends on Linux ioctl/pthread. MMIO is `0x03600000`, DT SPI 65 via wakeupgen, with separate power/clock/reset dependencies. Linux's NPU pool is above 4 GiB. Its DMA isolation and usable graph compiler/runtime licensing remain unverified.
 
 Requested outcome: owner/task mapping, native service and OS-adapter approach, clock/power and command validation boundaries, bounded queues and reset/cancellation, coordinated with KRN grants and NRL's golden graph. No MIND support claim until hardware execution and isolation/resource checks pass. Details and source pin: [audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md).
+
+2026-12-10 follow-up (MOB): own affine graphs now compile and pass CPU golden
+checks on Ubuntu; paired timing is in 178-MOB-0024. ACUITY 6.30.22 / IDE 5.11.0
+emits NBG format 0x00020000 for the A733 target. The public MIT TIM-VX parser
+1.1.2 at 702715d714277376d7ff466b7b72833ff57564c1 (through format 0x00010014)
+refuses these exact three working graphs. TIM-VX's lite wrapper still needs
+external vip_* functions. Please include a documented NBG 2.0 loader/runtime
+(or compatible compiler output for this hardware) in the boundary decision;
+do not infer a portable runtime from the Linux execution or bypass the format
+check. The issue records source links, versions and private evidence paths.
