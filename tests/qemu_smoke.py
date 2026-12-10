@@ -2166,7 +2166,7 @@ def dictate_check(vm):
         vm.send(command + "\n")
         return vm.expect("MIND> ", timeout=timeout, after=command + "\n")
     out = run("dictate --model toy.bin fbank.wav")
-    simd = re.search(r"DICTATE: MODEL 9604 BYTES, READ IN \d+ MS, CHECKED IN \d+ MS; SIMD (AVX2|NONE); WORKERS 0", out)
+    simd = re.search(r"DICTATE: MODEL 9604 BYTES, READ IN \d+ MS, CHECKED IN \d+ MS; SIMD (AVX2|NEON|NONE); WORKERS 0", out)
     assert simd and f"TEXT: {TOY_TEXT}" in out and "331 MS OF SPEECH" in out, out[-2000:]
     require(run("dictate --model toy-damaged.bin fbank.wav"), "dictate: toy-damaged.bin: Format(\"checksum\")")
     print(f"PASS: dictate in the system: the toy transducer's text is the host's (SIMD {simd[1]}); a damaged file is refused", flush=True)
@@ -2180,12 +2180,17 @@ def dictate_check(vm):
         require(vm.command("rm data/memory.conf"), "OK")
         if made:
             require(vm.command("rm data"), "OK")
-    head = re.search(r"BENCH: (\d+) CPUS, (\d+) WORKERS; SIMD (AVX2|NONE)", out)
+    head = re.search(r"BENCH: (\d+) CPUS, (\d+) WORKERS; SIMD (AVX2|NEON|NONE)", out)
     assert head and int(head[1]) == vm.cpus >= 2 and int(head[2]) == vm.cpus - 1, out[-2000:]
-    lines = re.findall(r"BENCH: (F32 256X256X256|I8 256X256X256 IN PANELS|THE MODEL ON 331 MS OF SPEECH), (AVX2|NO SIMD): 1 CPU (\d+) US, (\d+) CPUS (\d+) US, THE SAME (VALUES|TEXT)", out)
-    assert len(lines) == 3 * (2 if head[3] == "AVX2" else 1) and all(int(l[3]) == int(head[1]) for l in lines), out[-3000:]
+    lines = re.findall(r"BENCH: (F32 256X256X256|I8 256X256X256 IN PANELS|THE MODEL ON 331 MS OF SPEECH), (AVX2|NEON|NO SIMD): 1 CPU (\d+) US, (\d+) CPUS (\d+) US, THE SAME (VALUES|TEXT)", out)
+    assert len(lines) == 3 * (2 if head[3] != "NONE" else 1) and all(int(l[3]) == int(head[1]) for l in lines), out[-3000:]
+    # The SIMD products against the plain loops on shapes at every kernel's edges: i8 the same, f32 within 1e-5.
+    against = re.search(r"BENCH: (AVX2|NEON) AGAINST THE PLAIN LOOPS: (\d+) PRODUCTS, I8 THE SAME, F32 WITHIN 1E-5 OF EACH ELEMENT'S SIZE \(WORST ([0-9.E+-]+)\)", out)
+    assert (head[3] == "NONE") == (against is None), out[-3000:]
     assert f"TEXT: {TOY_TEXT}" in out and "DIFFERENT" not in out and "DID NOT ANSWER" not in out, out[-2000:]
-    times = ", ".join(f"{l[0].split(' ')[0]} {l[1]} {int(l[2]) // 1000}/{int(l[4]) // 1000} ms" for l in lines[:2])
+    times = ", ".join(f"{l[0].split(' ')[0]} {l[1]} {int(l[2]) // 1000}/{int(l[4]) // 1000} ms" for l in lines[:4])
+    if against:
+        times += f"; {against[1]} against the plain loops: {against[2]} products, i8 the same, f32 at most {against[3]} of an element's size off"
     print(f"PASS: dictate with {head[2]} workers (named in data/memory.conf): products of 256 cubed and the toy's text the same on "
           f"1 CPU and on {head[1]} ({times}, QEMU's emulation, not a machine's); without the line, one CPU", flush=True)
 

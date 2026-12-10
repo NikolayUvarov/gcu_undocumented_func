@@ -1,6 +1,7 @@
 //! The products under MatMul, MatMulInteger and Conv: C += A B in f32, and C = (A - za)(B - zb) in i32, exactly.
-//! AVX2 with FMA when the processor and the system enable them (CPUID and XCR0, checked once), else plain loops;
-//! the two f32 paths round differently (FMA rounds once), the i32 ones agree to the bit. A product splits into parts
+//! AVX2 with FMA when the processor and the system enable them (CPUID and XCR0, checked once), NEON on aarch64
+//! (inline assembly, as the soft-float target refuses the intrinsics; 178-APP-0166), else plain loops; the SIMD f32
+//! paths round once in each multiply-add and the plain loops twice, the i32 ones all agree to the bit. A product splits into parts
 //! for several workers (`split`, `f32_part`, `i8_part`), each part's sums the whole product's to the bit (178-APP-0166).
 use alloc::vec;
 use alloc::vec::Vec;
@@ -69,8 +70,18 @@ pub fn simd(set: Option<bool>) -> bool {
         if let Some(on) = set { x86::STATE.store(if on { 0 } else { 1 }, Ordering::Relaxed); }
         x86::avx2()
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+    #[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+    {
+        if let Some(on) = set { neon::OFF.store(!on, Ordering::Relaxed); }
+        neon::on()
+    }
+    #[cfg(not(any(all(target_arch = "x86_64", target_feature = "sse2"), all(target_arch = "aarch64", not(target_feature = "neon")))))]
     { let _ = set; false }
+}
+
+/// The SIMD the products use, as programs name it: `AVX2`, `NEON` or `NONE`.
+pub fn simd_name() -> &'static str {
+    if !simd(None) { "NONE" } else if cfg!(target_arch = "aarch64") { "NEON" } else { "AVX2" }
 }
 
 /// c += a b: `a` is m x k, `b` k x n, `c` m x n; offered to the program's workers first.
@@ -95,6 +106,12 @@ fn f32_here(a: &[f32], sa: Shape, b: &[f32], sb: Shape, c: &mut [f32], sc: Shape
     if x86::avx2() {
         // SAFETY: the shapes fit the slices (asserted), and the processor has AVX2 and FMA.
         unsafe { x86::f32(m, k, n, a.as_ptr(), sa.stride, b.as_ptr(), sb.stride, c.as_mut_ptr(), sc.stride) };
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+    if neon::on() {
+        // SAFETY: the shapes fit the slices (asserted); the processor has Advanced SIMD and the kernel lets EL0 use it.
+        unsafe { neon::f32(m, k, n, a.as_ptr(), sa.stride, b.as_ptr(), sb.stride, c.as_mut_ptr(), sc.stride) };
         return;
     }
     for i in 0..m {
@@ -164,6 +181,15 @@ fn i8_into(a: &[u8], sa: Shape, za: u8, b: &[i8], sb: Shape, layout: Layout, zb:
         // SAFETY: a16 is m x k2, b fits k x n in its layout, c m rows of n, ldc apart (asserted); the processor has AVX2.
         unsafe {
             if panels { x86::i8_panels(m, k, n, a16.as_ptr(), b.as_ptr(), zb, c.as_mut_ptr(), ldc) } else { x86::i8(m, k, n, a16.as_ptr(), k2, b.as_ptr(), sb.stride, zb, c.as_mut_ptr(), ldc) }
+        };
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+    if neon::on() {
+        // SAFETY: a16 is m x k2, b fits k x n in its layout, c m rows of n, ldc apart (asserted); the processor has
+        // Advanced SIMD and the kernel lets EL0 use it.
+        unsafe {
+            if panels { neon::i8_panels(m, k, n, a16.as_ptr(), b.as_ptr(), zb, c.as_mut_ptr(), ldc) } else { neon::i8(m, k, n, a16.as_ptr(), k2, b.as_ptr(), sb.stride, zb, c.as_mut_ptr(), ldc) }
         };
         return;
     }
@@ -389,5 +415,304 @@ mod x86 {
             _mm256_storeu_si256(out, _mm256_permute2x128_si256(acc[0], acc[1], 0x20));
             _mm256_storeu_si256(out.add(1), _mm256_permute2x128_si256(acc[0], acc[1], 0x31));
         }
+    }
+}
+
+// Advanced SIMD on aarch64 (178-APP-0166). Programs are built for aarch64-unknown-none-softfloat, where the compiler
+// neither takes the NEON intrinsics nor uses a V register itself: the kernels are inline assembly, each block free to
+// use v0-v7 and v16-v31 (v8-v15 left alone), and the kernel saves them for every task (250-KRN-0056). Loads and stores
+// name their elements (ld1 .4s, .8h, .16b), so that each needs only its element's alignment. Each f32 element is
+// c + a0 b0 + a1 b1 + ... in k's order, one rounding a step as with AVX2's FMA; the i32 sums are exact.
+#[cfg(all(target_arch = "aarch64", not(target_feature = "neon")))]
+mod neon {
+    use core::arch::asm;
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    /// Set while `simd(Some(false))` holds the products to the plain loops.
+    pub(super) static OFF: AtomicBool = AtomicBool::new(false);
+
+    // AArch64's general-purpose profile has Advanced SIMD on every core MIND Core runs on.
+    pub(super) fn on() -> bool { !OFF.load(Ordering::Relaxed) }
+
+    // Depth of a block of k: its 16-column panel of B (16 KiB) stays in the first-level cache for every row.
+    const KC: usize = 256;
+
+    // A's four rows from row i (a missing one reads row i again) and C's at column j (a missing one writes `spare`).
+    unsafe fn rows<T, U>(i: usize, m: usize, a: *const T, lda: usize, c: *mut U, ldc: usize, j: usize, spare: *mut U) -> ([*const T; 4], [*mut U; 4]) {
+        let mut out = ([a.add(i * lda); 4], [spare; 4]);
+        for r in 0..4.min(m - i) { (out.0[r], out.1[r]) = (a.add((i + r) * lda), c.add((i + r) * ldc + j)); }
+        out
+    }
+
+    pub(super) unsafe fn f32(m: usize, k: usize, n: usize, a: *const f32, lda: usize, b: *const f32, ldb: usize, c: *mut f32, ldc: usize) {
+        if k == 0 { return; }
+        let mut panel: alloc::vec::Vec<f32> = alloc::vec![0.0; KC * 16];
+        let mut spare = [0f32; 16];
+        let mut j = 0;
+        // 16 columns at a time, then 4, then the last ones through a panel and a row of 4 padded with zeros.
+        while j < n {
+            let w = if n - j >= 16 { 16 } else { 4 };
+            let mut p = 0;
+            while p < k {
+                let kc = (k - p).min(KC);
+                panel[..kc * w].fill(0.0);
+                for r in 0..kc { core::ptr::copy_nonoverlapping(b.add((p + r) * ldb + j), panel.as_mut_ptr().add(r * w), w.min(n - j)); }
+                let mut i = 0;
+                while i < m {
+                    if n - j >= w {
+                        let (ar, cr) = rows(i, m, a.add(p), lda, c, ldc, j, spare.as_mut_ptr());
+                        if w == 16 { f32_16(kc, ar, panel.as_ptr(), cr) } else { f32_4(kc, ar, panel.as_ptr(), cr) }
+                    } else {
+                        // The last columns: C's rows through a block of 4 x 4, the lanes past n dropped.
+                        let mut block = [0f32; 16];
+                        let rows_here = 4.min(m - i);
+                        for r in 0..rows_here { core::ptr::copy_nonoverlapping(c.add((i + r) * ldc + j), block.as_mut_ptr().add(r * 4), n - j); }
+                        let (ar, _) = rows(i, m, a.add(p), lda, c, ldc, j, spare.as_mut_ptr());
+                        let base = block.as_mut_ptr();
+                        f32_4(kc, ar, panel.as_ptr(), [base, base.add(4), base.add(8), base.add(12)]);
+                        for r in 0..rows_here { core::ptr::copy_nonoverlapping(block.as_ptr().add(r * 4), c.add((i + r) * ldc + j), n - j); }
+                    }
+                    i += 4;
+                }
+                p += kc;
+            }
+            j += w.min(n - j);
+        }
+    }
+
+    // Four rows of C, 16 columns, += A's four rows (k of them from a) times a panel of B 16 floats to a row.
+    #[inline(never)]
+    unsafe fn f32_16(k: usize, a: [*const f32; 4], b: *const f32, c: [*mut f32; 4]) {
+        asm!(
+            ".arch_extension fp",
+            ".arch_extension simd",
+            "ld1 {{v16.4s, v17.4s, v18.4s, v19.4s}}, [{c0}]",
+            "ld1 {{v20.4s, v21.4s, v22.4s, v23.4s}}, [{c1}]",
+            "ld1 {{v24.4s, v25.4s, v26.4s, v27.4s}}, [{c2}]",
+            "ld1 {{v28.4s, v29.4s, v30.4s, v31.4s}}, [{c3}]",
+            "2:",
+            "ld1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{b}], #64",
+            "ld1 {{v4.s}}[0], [{a0}], #4",
+            "ld1 {{v4.s}}[1], [{a1}], #4",
+            "ld1 {{v4.s}}[2], [{a2}], #4",
+            "ld1 {{v4.s}}[3], [{a3}], #4",
+            "fmla v16.4s, v0.4s, v4.s[0]",
+            "fmla v17.4s, v1.4s, v4.s[0]",
+            "fmla v18.4s, v2.4s, v4.s[0]",
+            "fmla v19.4s, v3.4s, v4.s[0]",
+            "fmla v20.4s, v0.4s, v4.s[1]",
+            "fmla v21.4s, v1.4s, v4.s[1]",
+            "fmla v22.4s, v2.4s, v4.s[1]",
+            "fmla v23.4s, v3.4s, v4.s[1]",
+            "fmla v24.4s, v0.4s, v4.s[2]",
+            "fmla v25.4s, v1.4s, v4.s[2]",
+            "fmla v26.4s, v2.4s, v4.s[2]",
+            "fmla v27.4s, v3.4s, v4.s[2]",
+            "fmla v28.4s, v0.4s, v4.s[3]",
+            "fmla v29.4s, v1.4s, v4.s[3]",
+            "fmla v30.4s, v2.4s, v4.s[3]",
+            "fmla v31.4s, v3.4s, v4.s[3]",
+            "subs {k}, {k}, #1",
+            "b.ne 2b",
+            "st1 {{v16.4s, v17.4s, v18.4s, v19.4s}}, [{c0}]",
+            "st1 {{v20.4s, v21.4s, v22.4s, v23.4s}}, [{c1}]",
+            "st1 {{v24.4s, v25.4s, v26.4s, v27.4s}}, [{c2}]",
+            "st1 {{v28.4s, v29.4s, v30.4s, v31.4s}}, [{c3}]",
+            k = inout(reg) k => _, b = inout(reg) b => _,
+            a0 = inout(reg) a[0] => _, a1 = inout(reg) a[1] => _, a2 = inout(reg) a[2] => _, a3 = inout(reg) a[3] => _,
+            c0 = in(reg) c[0], c1 = in(reg) c[1], c2 = in(reg) c[2], c3 = in(reg) c[3],
+            options(nostack),
+        );
+    }
+
+    // Four rows of C, 4 columns, += A's four rows times a panel of B 4 floats to a row.
+    #[inline(never)]
+    unsafe fn f32_4(k: usize, a: [*const f32; 4], b: *const f32, c: [*mut f32; 4]) {
+        asm!(
+            ".arch_extension fp",
+            ".arch_extension simd",
+            "ld1 {{v16.4s}}, [{c0}]",
+            "ld1 {{v20.4s}}, [{c1}]",
+            "ld1 {{v24.4s}}, [{c2}]",
+            "ld1 {{v28.4s}}, [{c3}]",
+            "2:",
+            "ld1 {{v0.4s}}, [{b}], #16",
+            "ld1 {{v4.s}}[0], [{a0}], #4",
+            "ld1 {{v4.s}}[1], [{a1}], #4",
+            "ld1 {{v4.s}}[2], [{a2}], #4",
+            "ld1 {{v4.s}}[3], [{a3}], #4",
+            "fmla v16.4s, v0.4s, v4.s[0]",
+            "fmla v20.4s, v0.4s, v4.s[1]",
+            "fmla v24.4s, v0.4s, v4.s[2]",
+            "fmla v28.4s, v0.4s, v4.s[3]",
+            "subs {k}, {k}, #1",
+            "b.ne 2b",
+            "st1 {{v16.4s}}, [{c0}]",
+            "st1 {{v20.4s}}, [{c1}]",
+            "st1 {{v24.4s}}, [{c2}]",
+            "st1 {{v28.4s}}, [{c3}]",
+            k = inout(reg) k => _, b = inout(reg) b => _,
+            a0 = inout(reg) a[0] => _, a1 = inout(reg) a[1] => _, a2 = inout(reg) a[2] => _, a3 = inout(reg) a[3] => _,
+            c0 = in(reg) c[0], c1 = in(reg) c[1], c2 = in(reg) c[2], c3 = in(reg) c[3],
+            options(nostack),
+        );
+    }
+
+    // a: m x k2 in i16, b: k x n in i8 rows ldb apart, c: m x n, rows ldc apart; 16 columns at a time, the last by hand.
+    pub(super) unsafe fn i8(m: usize, k: usize, n: usize, a: *const i16, k2: usize, b: *const i8, ldb: usize, zb: i8, c: *mut i32, ldc: usize) {
+        let mut spare = [0i32; 16];
+        let mut j = 0;
+        while j + 16 <= n {
+            let mut i = 0;
+            while i < m {
+                let (ar, cr) = rows(i, m, a, k2, c, ldc, j, spare.as_mut_ptr());
+                if k == 0 { for &row in &cr { core::ptr::write_bytes(row, 0, 16) } } else { i8_16(k, ar, b.add(j), ldb, zb, cr) }
+                i += 4;
+            }
+            j += 16;
+        }
+        for i in 0..m {
+            for jj in j..n {
+                let mut s = 0i32;
+                for kk in 0..k { s += *a.add(i * k2 + kk) as i32 * (*b.add(kk * ldb + jj) as i32 - zb as i32); }
+                *c.add(i * ldc + jj) = s;
+            }
+        }
+    }
+
+    // Four rows of C, 16 columns, = A's four rows (k i16 from a) times B's rows (16 i8 each, ldb apart) less zb.
+    #[inline(never)]
+    unsafe fn i8_16(k: usize, a: [*const i16; 4], b: *const i8, ldb: usize, zb: i8, c: [*mut i32; 4]) {
+        asm!(
+            ".arch_extension simd",
+            "dup v5.8h, {zb:w}",
+            "movi v16.16b, #0", "movi v17.16b, #0", "movi v18.16b, #0", "movi v19.16b, #0",
+            "movi v20.16b, #0", "movi v21.16b, #0", "movi v22.16b, #0", "movi v23.16b, #0",
+            "movi v24.16b, #0", "movi v25.16b, #0", "movi v26.16b, #0", "movi v27.16b, #0",
+            "movi v28.16b, #0", "movi v29.16b, #0", "movi v30.16b, #0", "movi v31.16b, #0",
+            "2:",
+            "ld1 {{v0.16b}}, [{b}], {ldb}",
+            "sxtl v1.8h, v0.8b",
+            "sxtl2 v2.8h, v0.16b",
+            "sub v1.8h, v1.8h, v5.8h",
+            "sub v2.8h, v2.8h, v5.8h",
+            "ld1 {{v3.h}}[0], [{a0}], #2",
+            "ld1 {{v3.h}}[1], [{a1}], #2",
+            "ld1 {{v3.h}}[2], [{a2}], #2",
+            "ld1 {{v3.h}}[3], [{a3}], #2",
+            "smlal v16.4s, v1.4h, v3.h[0]",
+            "smlal2 v17.4s, v1.8h, v3.h[0]",
+            "smlal v18.4s, v2.4h, v3.h[0]",
+            "smlal2 v19.4s, v2.8h, v3.h[0]",
+            "smlal v20.4s, v1.4h, v3.h[1]",
+            "smlal2 v21.4s, v1.8h, v3.h[1]",
+            "smlal v22.4s, v2.4h, v3.h[1]",
+            "smlal2 v23.4s, v2.8h, v3.h[1]",
+            "smlal v24.4s, v1.4h, v3.h[2]",
+            "smlal2 v25.4s, v1.8h, v3.h[2]",
+            "smlal v26.4s, v2.4h, v3.h[2]",
+            "smlal2 v27.4s, v2.8h, v3.h[2]",
+            "smlal v28.4s, v1.4h, v3.h[3]",
+            "smlal2 v29.4s, v1.8h, v3.h[3]",
+            "smlal v30.4s, v2.4h, v3.h[3]",
+            "smlal2 v31.4s, v2.8h, v3.h[3]",
+            "subs {k}, {k}, #1",
+            "b.ne 2b",
+            "st1 {{v16.4s, v17.4s, v18.4s, v19.4s}}, [{c0}]",
+            "st1 {{v20.4s, v21.4s, v22.4s, v23.4s}}, [{c1}]",
+            "st1 {{v24.4s, v25.4s, v26.4s, v27.4s}}, [{c2}]",
+            "st1 {{v28.4s, v29.4s, v30.4s, v31.4s}}, [{c3}]",
+            k = inout(reg) k => _, b = inout(reg) b => _, ldb = in(reg) ldb, zb = in(reg) zb as i32,
+            a0 = inout(reg) a[0] => _, a1 = inout(reg) a[1] => _, a2 = inout(reg) a[2] => _, a3 = inout(reg) a[3] => _,
+            c0 = in(reg) c[0], c1 = in(reg) c[1], c2 = in(reg) c[2], c3 = in(reg) c[3],
+            options(nostack),
+        );
+    }
+
+    // a: m x k in i16 (k even), b: k x n in panels (Layout::Panels), c: m x n, rows ldc apart.
+    pub(super) unsafe fn i8_panels(m: usize, k: usize, n: usize, a: *const i16, b: *const i8, zb: i8, c: *mut i32, ldc: usize) {
+        let mut spare = [0i32; 16];
+        for p in 0..n / 16 {
+            let mut i = 0;
+            while i < m {
+                let (ar, cr) = rows(i, m, a, k, c, ldc, p * 16, spare.as_mut_ptr());
+                if k == 0 { for &row in &cr { core::ptr::write_bytes(row, 0, 16) } } else { i8_panel(k / 2, ar, b.add(p * 16 * k), zb, cr) }
+                i += 4;
+            }
+        }
+    }
+
+    // Four rows of C, 16 columns, from their panel: each pair of B's rows (32 bytes, interleaved) parted by ld2,
+    // widened and less zb, times A's pair of each row.
+    #[inline(never)]
+    unsafe fn i8_panel(pairs: usize, a: [*const i16; 4], panel: *const i8, zb: i8, c: [*mut i32; 4]) {
+        asm!(
+            ".arch_extension simd",
+            "dup v5.8h, {zb:w}",
+            "movi v16.16b, #0", "movi v17.16b, #0", "movi v18.16b, #0", "movi v19.16b, #0",
+            "movi v20.16b, #0", "movi v21.16b, #0", "movi v22.16b, #0", "movi v23.16b, #0",
+            "movi v24.16b, #0", "movi v25.16b, #0", "movi v26.16b, #0", "movi v27.16b, #0",
+            "movi v28.16b, #0", "movi v29.16b, #0", "movi v30.16b, #0", "movi v31.16b, #0",
+            "2:",
+            "ld2 {{v0.16b, v1.16b}}, [{b}], #32",
+            "sxtl v2.8h, v0.8b",
+            "sxtl2 v3.8h, v0.16b",
+            "sxtl v6.8h, v1.8b",
+            "sxtl2 v7.8h, v1.16b",
+            "sub v2.8h, v2.8h, v5.8h",
+            "sub v3.8h, v3.8h, v5.8h",
+            "sub v6.8h, v6.8h, v5.8h",
+            "sub v7.8h, v7.8h, v5.8h",
+            "ld1 {{v4.h}}[0], [{a0}], #2",
+            "ld1 {{v4.h}}[1], [{a0}], #2",
+            "ld1 {{v4.h}}[2], [{a1}], #2",
+            "ld1 {{v4.h}}[3], [{a1}], #2",
+            "ld1 {{v4.h}}[4], [{a2}], #2",
+            "ld1 {{v4.h}}[5], [{a2}], #2",
+            "ld1 {{v4.h}}[6], [{a3}], #2",
+            "ld1 {{v4.h}}[7], [{a3}], #2",
+            "smlal v16.4s, v2.4h, v4.h[0]",
+            "smlal2 v17.4s, v2.8h, v4.h[0]",
+            "smlal v18.4s, v3.4h, v4.h[0]",
+            "smlal2 v19.4s, v3.8h, v4.h[0]",
+            "smlal v16.4s, v6.4h, v4.h[1]",
+            "smlal2 v17.4s, v6.8h, v4.h[1]",
+            "smlal v18.4s, v7.4h, v4.h[1]",
+            "smlal2 v19.4s, v7.8h, v4.h[1]",
+            "smlal v20.4s, v2.4h, v4.h[2]",
+            "smlal2 v21.4s, v2.8h, v4.h[2]",
+            "smlal v22.4s, v3.4h, v4.h[2]",
+            "smlal2 v23.4s, v3.8h, v4.h[2]",
+            "smlal v20.4s, v6.4h, v4.h[3]",
+            "smlal2 v21.4s, v6.8h, v4.h[3]",
+            "smlal v22.4s, v7.4h, v4.h[3]",
+            "smlal2 v23.4s, v7.8h, v4.h[3]",
+            "smlal v24.4s, v2.4h, v4.h[4]",
+            "smlal2 v25.4s, v2.8h, v4.h[4]",
+            "smlal v26.4s, v3.4h, v4.h[4]",
+            "smlal2 v27.4s, v3.8h, v4.h[4]",
+            "smlal v24.4s, v6.4h, v4.h[5]",
+            "smlal2 v25.4s, v6.8h, v4.h[5]",
+            "smlal v26.4s, v7.4h, v4.h[5]",
+            "smlal2 v27.4s, v7.8h, v4.h[5]",
+            "smlal v28.4s, v2.4h, v4.h[6]",
+            "smlal2 v29.4s, v2.8h, v4.h[6]",
+            "smlal v30.4s, v3.4h, v4.h[6]",
+            "smlal2 v31.4s, v3.8h, v4.h[6]",
+            "smlal v28.4s, v6.4h, v4.h[7]",
+            "smlal2 v29.4s, v6.8h, v4.h[7]",
+            "smlal v30.4s, v7.4h, v4.h[7]",
+            "smlal2 v31.4s, v7.8h, v4.h[7]",
+            "subs {k}, {k}, #1",
+            "b.ne 2b",
+            "st1 {{v16.4s, v17.4s, v18.4s, v19.4s}}, [{c0}]",
+            "st1 {{v20.4s, v21.4s, v22.4s, v23.4s}}, [{c1}]",
+            "st1 {{v24.4s, v25.4s, v26.4s, v27.4s}}, [{c2}]",
+            "st1 {{v28.4s, v29.4s, v30.4s, v31.4s}}, [{c3}]",
+            k = inout(reg) pairs => _, b = inout(reg) panel => _, zb = in(reg) zb as i32,
+            a0 = inout(reg) a[0] => _, a1 = inout(reg) a[1] => _, a2 = inout(reg) a[2] => _, a3 = inout(reg) a[3] => _,
+            c0 = in(reg) c[0], c1 = in(reg) c[1], c2 = in(reg) c[2], c3 = in(reg) c[3],
+            options(nostack),
+        );
     }
 }

@@ -51,7 +51,7 @@ fn main(info: &'static BootInfo) {
     let parsed = mind::time::monotonic_ns();
     let cpus = info.cpu_count.max(1) as usize;
     let workers = if cpus > 1 { mind::nn_pool::start(cpus - 1, POOL_MIB) } else { Ok(0) };
-    mind::println!("DICTATE: MODEL {} BYTES, READ IN {} MS, CHECKED IN {} MS; SIMD {}; WORKERS {}", bytes, (read - start) / 1_000_000, (parsed - read) / 1_000_000, if nn::gemm::simd(None) { "AVX2" } else { "NONE" }, workers.unwrap_or(0));
+    mind::println!("DICTATE: MODEL {} BYTES, READ IN {} MS, CHECKED IN {} MS; SIMD {}; WORKERS {}", bytes, (read - start) / 1_000_000, (parsed - read) / 1_000_000, nn::gemm::simd_name(), workers.unwrap_or(0));
     if let (Err(mind::Error::Rights), true) = (workers, bench) { mind::println!("BENCH: ONE CPU OF {}: THE OWNER DID NOT NAME DICTATE IN data/memory.conf", cpus); }
     if bench { return benchmark(&dictation, &samples, cpus); }
     let text = dictation.text(&samples);
@@ -71,7 +71,9 @@ fn benchmark(dictation: &Dictation, samples: &[i16], cpus: usize) {
     let workers = mind::nn_pool::workers();
     let all = if workers > 0 { alloc::format!("{} CPUS", workers + 1) } else { alloc::string::String::from("NO WORKERS") };
     let modes: &[bool] = if nn::gemm::simd(None) { &[true, false] } else { &[false] };
-    mind::println!("BENCH: {} CPUS, {} WORKERS; SIMD {}", cpus, workers, if modes[0] { "AVX2" } else { "NONE" });
+    let name = nn::gemm::simd_name();
+    mind::println!("BENCH: {} CPUS, {} WORKERS; SIMD {}", cpus, workers, name);
+    if modes[0] { simd_against_plain(name); }
     let (m, k, n) = (256, 256, 256);
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
@@ -82,7 +84,7 @@ fn benchmark(dictation: &Dictation, samples: &[i16], cpus: usize) {
     let (sa, sb, sc) = (nn::gemm::Shape::dense(m, k), nn::gemm::Shape::dense(k, n), nn::gemm::Shape::dense(m, n));
     for &simd in modes {
         nn::gemm::simd(Some(simd));
-        let label = if simd { "AVX2" } else { "NO SIMD" };
+        let label = if simd { name } else { "NO SIMD" };
         // Each timed three times, the best kept: (microseconds, the values' bits).
         let f32_on = |offer: bool| best(|| { mind::nn_pool::offer(Some(offer)); let mut c = alloc::vec![0f32; m * n]; nn::gemm::f32(&fa, sa, &fb, sb, &mut c, sc); c.iter().map(|x| x.to_bits() as u64).sum::<u64>() });
         let (one, many) = (f32_on(false), f32_on(true));
@@ -97,6 +99,66 @@ fn benchmark(dictation: &Dictation, samples: &[i16], cpus: usize) {
     }
     nn::gemm::simd(Some(true));
     mind::nn_pool::offer(Some(true));
+}
+
+// The SIMD products against the plain loops on this CPU, over shapes that leave every kernel's edges (rows past a
+// multiple of 4 or 6, columns past 16 or 4, strides wider than the rows): i8 the same to the bit; f32 within 1e-5 of
+// each element's size (the sum of |a b| and |c|), as the SIMD paths round once a step and the plain loops twice.
+fn simd_against_plain(name: &str) {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+    mind::nn_pool::offer(Some(false));
+    let (mut count, mut i8_wrong, mut f32_wrong, mut worst) = (0, 0, 0, 0f64);
+    for &m in &[1usize, 3, 4, 5, 7, 9] {
+        for &k in &[1usize, 2, 7, 16, 33, 70] {
+            for &n in &[1usize, 3, 4, 5, 16, 17, 31, 48] {
+                let (sa, sb, sc) = (nn::gemm::Shape { rows: m, cols: k, stride: k + 3 }, nn::gemm::Shape { rows: k, cols: n, stride: n + 5 }, nn::gemm::Shape { rows: m, cols: n, stride: n + 2 });
+                let fa: Vec<f32> = (0..m * sa.stride).map(|_| (next() % 2001) as f32 / 1000.0 - 1.0).collect();
+                let fb: Vec<f32> = (0..k * sb.stride).map(|_| (next() % 2001) as f32 / 1000.0 - 1.0).collect();
+                let c0: Vec<f32> = (0..m * sc.stride).map(|_| (next() % 2001) as f32 / 1000.0 - 1.0).collect();
+                let (mut fast, mut plain) = (c0.clone(), c0.clone());
+                nn::gemm::f32(&fa, sa, &fb, sb, &mut fast, sc);
+                nn::gemm::simd(Some(false));
+                nn::gemm::f32(&fa, sa, &fb, sb, &mut plain, sc);
+                nn::gemm::simd(Some(true));
+                let mut beyond = false;
+                for i in 0..m {
+                    for j in 0..n {
+                        let size = (0..k).map(|kk| (fa[i * sa.stride + kk] as f64 * fb[kk * sb.stride + j] as f64).abs()).sum::<f64>() + (c0[i * sc.stride + j] as f64).abs();
+                        let off = (fast[i * sc.stride + j] as f64 - plain[i * sc.stride + j] as f64).abs() / size.max(1e-30);
+                        worst = worst.max(off);
+                        beyond |= off > 1e-5;
+                    }
+                }
+                let untouched = (0..m).all(|i| (n..sc.stride).all(|j| i * sc.stride + j >= fast.len() || fast[i * sc.stride + j].to_bits() == c0[i * sc.stride + j].to_bits()));
+                f32_wrong += (beyond || !untouched) as usize;
+                let ua: Vec<u8> = (0..m * sa.stride).map(|_| next() as u8).collect();
+                let ib: Vec<i8> = (0..k * sb.stride).map(|_| next() as i8).collect();
+                let (za, zb) = (next() as u8, next() as i8);
+                let products = |layout, sb, b: &[i8]| {
+                    let mut out = [Vec::new(), Vec::new()];
+                    for (simd, out) in [true, false].into_iter().zip(out.iter_mut()) {
+                        nn::gemm::simd(Some(simd));
+                        *out = alloc::vec![0i32; m * n];
+                        nn::gemm::i8(&ua, sa, za, b, sb, layout, zb, out);
+                    }
+                    nn::gemm::simd(Some(true));
+                    out[0] != out[1]
+                };
+                i8_wrong += products(nn::gemm::Layout::Rows, sb, &ib) as usize;
+                count += 2;
+                if k % 2 == 0 && n % 16 == 0 {
+                    let panels: Vec<i8> = (0..k * n).map(|_| next() as i8).collect();
+                    i8_wrong += products(nn::gemm::Layout::Panels, nn::gemm::Shape::dense(k, n), &panels) as usize;
+                    count += 1;
+                }
+            }
+        }
+    }
+    mind::nn_pool::offer(Some(true));
+    let i8_said = if i8_wrong == 0 { alloc::string::String::from("I8 THE SAME") } else { alloc::format!("I8 DIFFERENT IN {}", i8_wrong) };
+    let f32_said = if f32_wrong == 0 { alloc::string::String::from("F32 WITHIN 1E-5 OF EACH ELEMENT'S SIZE") } else { alloc::format!("F32 BEYOND 1E-5 IN {}", f32_wrong) };
+    mind::println!("BENCH: {} AGAINST THE PLAIN LOOPS: {} PRODUCTS, {}, {} (WORST {:.1E})", name, count, i8_said, f32_said, worst);
 }
 
 // The shortest of three runs in microseconds, with the last run's checksum.
