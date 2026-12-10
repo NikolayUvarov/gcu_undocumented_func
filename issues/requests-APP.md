@@ -330,3 +330,35 @@ Related: [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md),
 [scene specification](../docs/wm-aquarium-background.md#additional-scene-requirements-2026-12-10),
 the first-person and Showcase request above. Port native CPU behaviour first;
 do not make these features depend on the A733 NPU or USB bring-up.
+
+## Aquarium intelligence as an independent resource setting (MOB, 2026-12-10)
+
+**Type:** feature requirement · **Owner:** APP (`wm`) · **Priority:** P2
+· **Status:** awaiting APP numbering / 000-APP-0171 follow-up
+· **Asked by:** MOB / Codex, for the maintainer · **Roadmap:** G
+· **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3.
+
+The maintainer explicitly requires an independent switch for intelligent fish
+behaviour in MIND Core, to control computational load. Camera modes must not
+implicitly turn intelligence on.
+
+Acceptance:
+
+- Persisted, validated intelligence on/off setting in `wm`, separately from
+  aquarium/travel/first-person/Showcase. Default off; ordinary swimming and
+  rendering remain usable with no neural inference or expensive agent decisions.
+- Separate backend selection, bounded decision frequency and compute budget
+  when intelligence is on. Measure and display/log the active backend and
+  decision cost; do not equate NPU presence with acceleration.
+- Exhausted budgets defer/skip decisions within bounded state instead of
+  queuing unlimited work or blocking desktop input. Switching preserves fish
+  identities and camera continuity. Unavailable backends are explicitly named.
+- Native checks demonstrate zero inference calls when disabled, bounded work
+  when enabled, setting persistence/validation, and comparable per-target CPU,
+  NPU where supported, render and input timings. No Ubuntu measurement is
+  claimed as native MIND evidence.
+
+Related: [aquarium specification](../docs/wm-aquarium-background.md#additional-scene-requirements-2026-12-10)
+and the two aquarium extension requests above. Backend support and model
+runtime dependencies, if needed, are explicit follow-ups; the ordinary desktop
+aquarium does not wait for them.

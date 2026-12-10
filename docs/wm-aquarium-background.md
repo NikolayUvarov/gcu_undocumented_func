@@ -124,6 +124,22 @@ is a newly requested extension, not an already implemented Ubuntu feature.
 
 ### Additional scene requirements (2026-12-10)
 
+**Independent intelligence setting.** The maintainer requires intelligent fish
+behaviour to be enabled separately from camera/background mode, so its compute
+cost can be controlled. Keep ordinary swimming available with intelligence
+off, without neural inference or expensive agent decision work. First person,
+Showcase, food rendering and the species choices must work in that mode too.
+Enabling intelligence activates the agent behaviour under an explicit bounded
+decision rate and compute budget; CPU/NPU selection is a separate control.
+Expose the active backend and measured decision cost. Do not claim a hard
+resource guarantee from average timings. Defer/skip bounded decisions on an
+exhausted budget while keeping animation/input responsive; do not accumulate
+an unbounded decision queue. Save/validate the setting and preserve fish
+identities and the current camera on switching. Native defaults keep the
+intelligence off until the user enables it. Missing accelerator support must
+be reported; it must not silently start a more expensive backend. APP defines
+the concrete keys and native validation in the request below.
+
 The maintainer also requests visible shrimp-like food and two additional
 fish designs: a unicornfish with a distinct forehead projection and a long,
 undulating moray eel. These must differ in geometry and swimming motion, not
