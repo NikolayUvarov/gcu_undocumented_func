@@ -23,7 +23,15 @@ The cause is how large these images are.
 ## Acceptance criteria
 
 - [x] `tests/boot_slots_test.py` (in `scripts/host_tests.sh`): an image without slots as before; slot A alone, and both slots, leave room for twice slot A.
-- [ ] Round 215's candidate with this change: the `hubupdate` and `updater` suites pass on x86 (here, then in a landing gate).
+- [ ] Round 215's candidate with this change: the `hubupdate` and `updater` suites pass on x86 (here, then in a landing gate). Here: passed, see Progress; the gate is left.
+
+## Progress
+
+2026-12-10, in this session's container (4 CPUs, QEMU 8.2.2), on round 215's candidate 53adb075ebc9 with this branch merged, x86 built by `02_build.sh` and its test programs by `scripts/x86_fixtures.sh`:
+- **`--suites hubupdate`:** passed. Release 6 was fetched from the hub and staged in slot B: 119 files, 19,307,843 bytes fetched.
+- **`--suites updater`** with the gate's arguments: passed, 18 checks.
+- **The same candidate with `main`'s `boot_slots.py`:** `hubupdate` failed as in the gate. The updater fetched up to file 107 of 119, and `VERSION 6 STAGED IN SLOT B` never came.
+- **Round 215's `aarch64: the updater and the modes`** on acc1 stopped at the same step, past its 55 minutes. This change covers it too; aarch64 has not run here.
 
 ## Related
 
