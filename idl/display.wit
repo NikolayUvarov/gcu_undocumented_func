@@ -3,8 +3,9 @@
 /// mark with it (1.1); `link` and the Effector gateway light the marks of who can reach the machine from outside (1.2);
 /// a display driver offers it a second screen, which it mirrors the first screen into (1.3, 213-KRN-0272), kept in shape or
 /// stretched as the shell chooses (1.4, 213-KRN-0273), and a third screen through a second client (1.5, 213-KRN-0285);
-/// a driver that scans the first screen from buffers it flips at vertical blank takes its frames (1.6, 100004-KRN-0323).
-package mind:display@1.6.0;
+/// a driver that scans the first screen from buffers it flips at vertical blank takes its frames (1.6, 100004-KRN-0323);
+/// the screens stand side by side on one desk, which the task in front may draw across all of them (1.7, 177-KRN-0274).
+package mind:display@1.7.0;
 
 interface display {
     /// Why a capture failed: no task has a screen in front yet, or there is no memory for the copy; `denied`: a
@@ -80,4 +81,49 @@ interface display {
     /// releases the buffer the last answer handed over. `no-screen` before `offer-buffers`, `bad-screen` for a buffer
     /// past `count`.
     next-frame: func(shown: u8) -> result<u8, error>;
+
+    /// 1.7 (177-KRN-0274): a screen on the desk: its name, its size in pixels, and its top-left corner on the desk. The
+    /// first screen, the one the firmware lit, is `boot` and comes first in the list; a driver screen is the name its
+    /// driver gave (`name-screen`), else `second` or `third`.
+    record screen { name: string<16>, width: u16, height: u16, x: u16, y: u16, first: bool }
+    /// The desk: the screens on it, the size of the rectangle that holds them all, and a generation that changes whenever
+    /// any of these change: a screen offered, gone or offered at another mode, a name, a place.
+    record desk { screens: list<screen, 4>, width: u16, height: u16, generation: u32 }
+    /// Why a desk call failed: `no-screen`, `no-memory`, `denied` and `bad-screen` as `error`; `stale`, a desk lent for
+    /// a layout that changed since; `bad-name`, a screen's name that is empty, longer than 16, not of letters, digits
+    /// and `-`, or another screen's.
+    enum desk-error { no-screen, no-memory, denied, bad-screen, stale, bad-name }
+    /// The desk now. Any client may ask.
+    screens: func() -> desk;
+    /// Where a screen stands against another: its left edge on the other's right (`right-of`), its right edge on the
+    /// other's left, its top on the other's bottom (`below`) or its bottom on the other's top.
+    enum side { right-of, left-of, below, above }
+    /// The edge the two share beside it: `start` the top (`right-of`, `left-of`) or the left (`below`, `above`), `end` the
+    /// bottom or the right.
+    enum align { start, end }
+    /// The place of the screen `name` against the screen `other`, kept by name for the screens offered now and later,
+    /// until the next place of `name` or the compositor's restart; at most 8 names (`no-memory` past them). The
+    /// compositor lays the desk out from the first screen: a screen with no place, or whose place names a screen not on
+    /// the desk, or would close a loop or overlap a screen laid before it, stands right of the one before it in the
+    /// list, tops aligned, or right of the desk if that overlaps too. Only a client with no badge may place (the
+    /// shell's, from `data/displays.txt`); others get `denied`. `bad-name` for a malformed name or `other` = `name`.
+    place: func(name: string<16>, side: side, other: string<16>, align: align) -> result<_, desk-error>;
+    /// The caller's driver screen (`BADGE_SCREEN` or `BADGE_THIRD_SCREEN`, as `offer-screen`) is named by its connector
+    /// (`HDMI-A-1`, `DP-2`), until its `screen-gone`; called after its offer. `no-screen` before an offer, `denied`
+    /// from any other client.
+    name-screen: func(name: string<16>) -> result<_, desk-error>;
+    /// The task whose screen is in front lends the desk it draws: `pixels` holds at least `width * height` pixels of
+    /// `generation`'s desk, `0x00RRGGBB` as a task's own screen, row after row, the stride its width. A lease, kept
+    /// until `desk-gone`, the caller's end, or a change of the layout, after which it answers `stale` and the screens
+    /// mirror the first again until a desk of the new generation is lent. While the lender is in front, each screen
+    /// shows its own part of the desk 1:1, the first screen included, unscaled, with the marks over it; while another
+    /// task is, every driver screen mirrors the first, as before. `stale` for another generation (read `screens`
+    /// again), `bad-screen` for pixels too few, `denied` from a task not in front.
+    desk-surface: func(generation: u32, pixels: borrow<memory>) -> result<_, desk-error>;
+    /// A frame is drawn into the lent desk: the rectangle that changed. Answered once each screen it covers shows it,
+    /// so the lender draws nothing there meanwhile and no screen shows half a frame. `no-screen` with no desk lent by
+    /// the caller, `stale` after the layout changed.
+    desk-drawn: func(x: u16, y: u16, width: u16, height: u16) -> result<_, desk-error>;
+    /// The lent desk is let go: the screens mirror the first again, and the compositor unmaps it before it answers.
+    desk-gone: func() -> result<_, desk-error>;
 }
