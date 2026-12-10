@@ -943,7 +943,7 @@ fn each_pattern_has_its_own_look_contrast_and_complexity() {
 #[test]
 fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     use aquarium::Motion;
-    use background::Cells;
+    use background::{Cells, CLEAR};
     // Its keys (000-APP-0171), read back as written; a wrong value is named and leaves the default.
     let d = Config::default().aquarium;
     assert_eq!((d.motion, d.speed, d.density, d.brightness, d.fps, d.paused, d.seed), (Motion::Aquarium, 5, 3, 90, 10, false, None));
@@ -975,14 +975,34 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     b.advance(1000);
     assert_eq!(b.scene.as_ref().unwrap().world().steps, 8, "a second late: eight steps at most");
     b.render(&Info { seconds: Some(12 * 3600), ..Info::default() }, &glyph);
-    // Away from the information, a cell is the reef's glyph; under it, the frame's pixels: the reef dimmed, the time over it.
+    // Every cell is the reef's glyph, under the information as bright as without it; over the cells under it go the
+    // information's pixels with their edge round them, CLEAR between: the reef shows through, no box (000-APP-0171).
     let far = b.cell(10, 10).expect("the reef's cell");
     assert_eq!(far, *b.scene.as_ref().unwrap().grid().cell(10, 10).unwrap());
-    let ((x, y, w, h), _, _) = layout(&b.config, b.width, b.height, b.unit, b.zoom).unwrap();
+    assert!(!b.over(10, 10));
+    let ((x, y, w, h), _, small) = layout(&b.config, b.width, b.height, b.unit, b.zoom).unwrap();
     let (col, row) = ((x + w / 2) * b.unit / 8, ((y + h / 2) * b.unit).saturating_sub(16) / 16);
-    assert!(b.cell(col, row).is_none(), "under the information");
-    let under = b.frame[(y + h / 2) * b.width + x + w / 2];
-    assert_ne!(under, 0, "the information's box holds the dimmed reef or the information");
+    assert!(b.over(col, row), "under the information");
+    let bare = Config { time: false, date: false, cpu: false, memory: false, battery: false, net: false, ..config.clone() };
+    let (mut alone, _) = Backdrop::new(bare, (1280, 800), read_nothing);
+    assert!(alone.place(cells).is_none());
+    alone.advance(1000);
+    alone.render(&Info::default(), &glyph);
+    assert!((0..48).all(|r| (0..160).all(|c| alone.cell(c, r) == b.cell(c, r) && !alone.over(c, r))), "the reef under the information as without it");
+    let (text, _, edge) = ink(b.config.info);
+    let at = |px: usize, py: usize| b.frame[py * b.width + px];
+    let near = |px: usize, py: usize| (py - small..=py + small).flat_map(move |yy| (px - small..=px + small).map(move |xx| (xx, yy)));
+    let mut seen = [0usize; 3];
+    for py in y - small..y + h + small {
+        for px in x - small..x + w + small {
+            let p = at(px, py);
+            assert!(p == text || p == edge || p == CLEAR, "{:06X} at {} {}", p, px, py);
+            seen[if p == text { 0 } else if p == edge { 1 } else { 2 }] += 1;
+            if p == text { assert!(near(px, py).all(|(xx, yy)| at(xx, yy) != CLEAR), "the text's edge round {} {}", px, py); }
+            if p == edge { assert!(near(px, py).any(|(xx, yy)| at(xx, yy) == text), "an edge {} {} away from the text", px, py); }
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 500) && seen[2] > seen[0], "text, edge and the reef between: {:?}", seen);
     // The same scale, other cells: the reef on them; paused, it holds; another background frees it.
     assert!(b.place(Cells { cols: 80, rows: 24, size: (16, 32), ..cells }).is_none());
     assert_eq!((b.scene.as_ref().unwrap().grid().cols, b.scene.as_ref().unwrap().grid().rows), (80, 24));
@@ -1019,6 +1039,33 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert!(paused.aquarium.paused);
 }
 
+
+// Over the aquarium the information has an edge instead of a box (000-APP-0171): the shadow's colour, darker than the
+// text at every brightness but 0, where neither is seen.
+#[test]
+fn the_information_over_the_aquarium_has_an_edge() {
+    use background::{outline, CLEAR};
+    let light = |c: u32| (c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF);
+    assert!((5..=100).step_by(5).all(|info| light(ink(info).2) + if info < 30 { 1 } else { 150 } <= light(ink(info).0)), "{:?}", (5..=100).step_by(5).map(ink).collect::<Vec<_>>());
+    assert_eq!(ink(0).0, ink(0).2);
+    // A dot of 2 × 2 on a clear frame of 8 × 8: its edge 1 wide round it, aslant too; a pixel drawn stays, and nothing
+    // outside the rectangle and its edge is looked at.
+    let mut f = vec![CLEAR; 64];
+    for (x, y) in [(3, 3), (4, 3), (3, 4), (4, 4)] { f[y * 8 + x] = 1; }
+    (f[5 * 8 + 5], f[0]) = (2, 2);
+    outline(&mut f, 8, 8, (3, 3, 2, 2), 1, 9);
+    for y in 0..8 {
+        for x in 0..8 {
+            let want = match (x, y) {
+                (3..=4, 3..=4) => 1,
+                (5, 5) | (0, 0) => 2,
+                (2..=5, 2..=5) => 9,
+                _ => CLEAR,
+            };
+            assert_eq!(f[y * 8 + x], want, "{} {}", x, y);
+        }
+    }
+}
 #[test]
 fn the_speed_sets_how_often_and_how_far_the_pattern_moves() {
     let read_nothing = &mut |_: &str| None;

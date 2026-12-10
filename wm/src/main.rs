@@ -22,7 +22,7 @@ use mind::keys::Key;
 use mind::mem::Mapping;
 use mind::tui::{Rect, Terminal, DARK};
 use mind::window::{Kind, Surface, STATE_CLOSE, TITLE};
-use wm::background::{self, Backdrop, Cells, Config, Info, Power};
+use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
 use wm::desk::{Action, Content, Mode, Win, Wm, BACKGROUND};
 use wm::menu::{self, Kind as ProgramKind};
 
@@ -512,10 +512,15 @@ fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: us
     };
     for index in cells {
         painted += 1;
-        // The reef's glyph in its cell (000-APP-0171); the frame's pixels elsewhere.
+        // The reef's glyph in its cell (000-APP-0171), the information's pixels over it where they are drawn; the frame's
+        // pixels elsewhere.
         if let Some(c) = backdrop.cell(index % cols, index / cols) {
             if let Some(done) = run.take() { flush(done); }
-            screen.glyph_cell(origin.0 + index % cols * cell.0, origin.1 + index / cols * cell.1, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
+            let (x, y) = (origin.0 + index % cols * cell.0, origin.1 + index / cols * cell.1);
+            screen.glyph_cell(x, y, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
+            if backdrop.over(index % cols, index / cols) {
+                backdrop.blocks(x, y, cell.0, cell.1, &mut |x, y, w, h, colour| if colour != CLEAR { screen.fill(x, y, w, h, colour) });
+            }
             continue;
         }
         run = match run {
