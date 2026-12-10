@@ -57,7 +57,7 @@ fn ssh_error(error: ssh::Error) -> Error {
     match error {
         ssh::Error::Io | ssh::Error::Closed | ssh::Error::Disconnected => Error::Closed,
         ssh::Error::Again => Error::Timeout,
-        ssh::Error::Protocol | ssh::Error::Algorithms | ssh::Error::Signature | ssh::Error::Mac | ssh::Error::Rekey => Error::Protocol,
+        ssh::Error::Protocol | ssh::Error::Algorithms | ssh::Error::Signature | ssh::Error::Mac => Error::Protocol,
         ssh::Error::HostKey => Error::HostKey,
         ssh::Error::Refused => Error::Refused,
         ssh::Error::Status(2) => Error::NotFound,
@@ -109,7 +109,7 @@ impl Kind {
 }
 
 /// A session's connection: its socket on the lent flow, and the protocol in steps.
-struct Link { flow: Endpoint, socket: u32, opening: bool, gone: bool, client: Client, kind: Kind, public: [u8; 32], user: List<u8, 64>, since: u64 }
+struct Link { flow: Endpoint, socket: u32, opening: bool, gone: bool, client: Client, kind: Kind, public: [u8; 32], user: List<u8, 64>, since: u64, why: Option<ssh::Error> }
 
 impl Drop for Link { fn drop(&mut self) { if !self.gone { let _ = socket::close(self.flow, self.socket); } } }
 
@@ -189,12 +189,14 @@ impl Service {
             }
         };
         let purpose = match ask.terminal { Some(t) => Purpose::Terminal(t), None if ask.kind == Kind::HostKey => Purpose::HostKey, None => Purpose::Sftp };
-        let client = Client::new(purpose, ask.user.as_bytes(), pin, random).map_err(ssh_error)?;
+        let mut client = Client::new(purpose, ask.user.as_bytes(), pin, random).map_err(ssh_error)?;
+        // Its keys exchanged again an hour after the last, as past 1 GiB (265-NET-0112).
+        client.clock(now);
         let endpoint = Endpoint(session.flow);
         let socket = flow(socket::tcp_open(endpoint, ask.address, ask.port))
             .inspect_err(|e| mind::println!("[SSH] SESSION {} OF PID {}: {}.{}.{}.{}:{} NOT REACHED: {:?}", id, pid, a[0], a[1], a[2], a[3], ask.port, e))?;
         let user = List::from_slice(ask.user.as_bytes()).unwrap_or_default();
-        session.link = Some(Link { flow: endpoint, socket, opening: true, gone: false, client, kind: ask.kind, public, user, since: now() });
+        session.link = Some(Link { flow: endpoint, socket, opening: true, gone: false, client, kind: ask.kind, public, user, since: now(), why: None });
         session.peer = (ask.address, ask.port);
         session.deadline = now() + ask.timeout.clamp(100, 60_000) as u64;
         session.lost = None;
@@ -315,7 +317,7 @@ impl Service {
                 Ok(_) => Ok(()),
                 // A terminal's server closed the connection after the channel: its last bytes stay to be taken.
                 Err(ssh::Error::Closed) if link.client.closed() => { let _ = socket::close(link.flow, link.socket); link.gone = true; Ok(()) }
-                Err(error) => Err(ssh_error(error)),
+                Err(error) => { link.why = Some(error); Err(ssh_error(error)) }
             }
         })();
         match result {
@@ -389,7 +391,11 @@ impl Service {
         if let Some(link) = session.link.as_ref() {
             let (got, gave) = link.client.counts();
             if ready {
-                mind::println!("[SSH] SESSION {} OF PID {}: {}.{}.{}.{}:{} {} LOST ({:?}), {} BYTES IN, {} OUT", id, pid, a[0], a[1], a[2], a[3], port, link.kind.name(), error, got, gave);
+                // The protocol's own reason when it has one (a key exchange whose algorithms do not agree: Algorithms).
+                match link.why {
+                    Some(why) => mind::println!("[SSH] SESSION {} OF PID {}: {}.{}.{}.{}:{} {} LOST ({:?}, {:?}), {} BYTES IN, {} OUT", id, pid, a[0], a[1], a[2], a[3], port, link.kind.name(), error, why, got, gave),
+                    None => mind::println!("[SSH] SESSION {} OF PID {}: {}.{}.{}.{}:{} {} LOST ({:?}), {} BYTES IN, {} OUT", id, pid, a[0], a[1], a[2], a[3], port, link.kind.name(), error, got, gave),
+                }
             } else {
                 let why = match error {
                     Error::HostKey => "REFUSED: NOT THE PINNED HOST KEY, NOTHING SIGNED",
