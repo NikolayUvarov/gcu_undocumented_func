@@ -1,0 +1,49 @@
+# 205-KRN-0346 — link's files in `ram:link/` on a live boot
+
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P0 · **Status:** in progress (2026-12-10) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-2.3, MC-3.8, MC-6.3, MC-12.1, MC-12.3
+
+## Problem
+
+MOB asked for this on 2026-12-10 (`requests-KRN.md` on `codex/205-PRT-0021-a733-firstboot`, ecd02bd35), for [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+
+- The Orange Pi 4 Pro boots MIND from the ISO, a live boot: the loader reads the boot volume into memory, and ramdisk#2 serves it read-only (352-KRN-0268).
+- Effector's cable answers there since 2026-12-10 (205-DRV-0136): hello, the log and the shell's commands.
+- init cannot make `data/link/` on that volume, so link gets no files: `[INIT] link: NO FILES IN data/link (NotFound)`.
+- No file can be sent to the board over the cable, and no service replaced from one (800-KRN-0144). Debugging over the cable needs both.
+
+## Plan
+
+1. On a live boot alone, init makes `ram:link/` on vfs_server's RAM volume and gives link its writable scope in `SLOT_VFS` in place of `data/link/`'s.
+   - link's paths stay `data/link/…` in its own code: the scope's root stands for them (`fs::use_scope`).
+   - An installed boot is unchanged.
+2. init's replacing-image reader (`link_image`) reads from the same directory, and its log names it.
+3. init passes link the word `files=<directory>`, `files=ram:link` on a live boot.
+   - It is init's alone: a `files=` word in link.conf is left out.
+   - link's own use of it is LNK's (`requests-LNK.md`): programs started from the same directory, and the storage said to be volatile.
+4. init says it once: `[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT`.
+
+Not done here:
+- No writable boot volume and no persistent write: the files never outlive the boot.
+- No global VFS client, and no fallback on an installed boot.
+- `data/firmware/` stays unavailable on a live boot. init's scope fails on the read-only volume, and link then reports no FIRMWARE.
+
+## Acceptance criteria
+
+1. A live boot in QEMU, from the hybrid ISO as a USB disk with a serial converter (`iso_suite`, `live_link_check`), on x86 and aarch64:
+   - init's line;
+   - vfs_server's writable scope of `ram:/link`;
+   - a file put and got back by `mindlink`, checked by SHA-256;
+   - a name that climbs out refused;
+   - the shell sees the file in `ram:link`;
+   - rtc replaced from `ram:link/replace/rtc.elf` and back;
+   - after a reboot, `ram:link/` is empty.
+2. An installed boot keeps `data/link/`: `link_suite` unchanged and passing.
+3. The board run on the A733 is MOB's, after landing: a checked transfer over effector485 on a live boot.
+
+## Related
+
+- [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md): the cable on the A733.
+- [800-KRN-0128](../issues-done/800-KRN-0128-init-starts-usb-serial-and-link.done): link's files.
+- 800-KRN-0144: replacing a service.
+- [352-KRN-0268](../issues-done/352-KRN-0268-the-live-volume-in-memory.done): the live boot.
+- LNK's request in [requests-LNK.md](requests-LNK.md).
