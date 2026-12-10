@@ -1,9 +1,11 @@
-//! Host tests of the SSH client (351-NET-0026) against OpenSSH's server: sshd is started on 127.0.0.1 for the test,
+//! Host tests of the SSH client (351-NET-0026; in steps, its terminals, 265-NET-0111) against OpenSSH's server: sshd is started on 127.0.0.1 for the test,
 //! with its own host key, configuration and authorized key in a temporary directory, on a port it is seen to serve
 //! (another try on another port if it cannot), and stopped after it; its log goes into failures' messages. Needs
 //! OpenSSH's server (`MIND_SSHD`, default /usr/sbin/sshd) and ssh-keygen.
-use ssh::{Error, Io, Keys};
-use std::io::{Read, Write};
+mod common;
+use common::{random, Driven};
+use ssh::{Answer, Client, Error, Keys, Phase, Purpose, Terminal};
+use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command};
@@ -36,30 +38,8 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(data).into()
 }
 
-fn random(out: &mut [u8]) -> bool { std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(out)).is_ok() }
-
-// The connection, keeping its last I/O error for a failure's message.
-struct Tcp(TcpStream);
-
-std::thread_local! { static IO_ERROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) }; }
-
-fn io_failed(e: std::io::Error) -> Error { IO_ERROR.with(|last| *last.borrow_mut() = e.to_string()); Error::Io }
-
-/// The last I/O error of this test's connections, and sshd's log.
-fn why(s: &Server) -> String { format!("I/O: {}; sshd: {}", IO_ERROR.with(|last| last.borrow().clone()), s.log()) }
-
-impl Io for Tcp {
-    fn send(&mut self, data: &[u8]) -> Result<(), Error> { self.0.write_all(data).map_err(io_failed) }
-    // A read a signal interrupts (another test's sshd or ssh-keygen ending) is read again: `read` does not retry it.
-    fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
-        loop {
-            match self.0.read(buffer) {
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                other => return other.map_err(io_failed),
-            }
-        }
-    }
-}
+/// sshd's log, for a failure's message.
+fn why(s: &Server) -> String { format!("sshd: {}", s.log()) }
 
 struct Key(ed25519_dalek::SigningKey, usize);
 impl Keys for Key {
@@ -148,38 +128,42 @@ fn user() -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-fn tcp(port: u16) -> Tcp {
-    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    Tcp(stream)
+fn sftp(s: &Server, key: &mut dyn Keys) -> Result<Driven, Error> { Driven::connect(Purpose::Sftp, s.port, &user(), s.pin, key) }
+
+fn terminal(s: &Server, key: &mut dyn Keys, term: &str, command: &str) -> Driven {
+    let t = Terminal { term: term.as_bytes().to_vec(), cols: 80, rows: 24, command: command.as_bytes().to_vec() };
+    Driven::connect(Purpose::Terminal(t), s.port, &user(), s.pin, key).unwrap_or_else(|e| panic!("terminal: {:?}; {}", e, why(s)))
 }
+
+fn handle(answer: Result<Answer, Error>) -> ssh::Handle { match answer { Ok(Answer::Handle(h)) => h, _ => panic!("no handle") } }
+
+fn data(answer: Result<Answer, Error>) -> Vec<u8> { match answer { Ok(Answer::Data(d)) => d, other => panic!("no data: {:?}", other.err()) } }
 
 #[test]
 fn reads_a_file_over_sftp() {
     let mut key = Key(ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 0);
     let s = server("read", &key.public());
-    let mut session = ssh::connect(tcp(s.port), &user(), &s.pin, &mut key, random).unwrap_or_else(|e| panic!("login: {:?}; {}", e, why(&s)));
-    assert_eq!(session.host_key(), s.pin);
+    let mut session = sftp(&s, &mut key).unwrap_or_else(|e| panic!("login: {:?}; {}", e, why(&s)));
+    assert_eq!(session.client.host_key(), s.pin);
     assert_eq!(key.1, 1, "one signature for one login");
     let path = s.dir.join("release.bin");
     let expected = std::fs::read(&path).unwrap();
-    let file = session.open(path.to_str().unwrap()).expect("open");
-    assert_eq!(session.size(&file).unwrap(), Some(expected.len() as u64));
+    let file = handle(session.ask(&mut key, |c| c.open(path.to_str().unwrap().as_bytes())));
+    assert!(matches!(session.ask(&mut key, |c| c.size(&file)), Ok(Answer::Size(Some(n))) if n == expected.len() as u64));
     let mut got = Vec::new();
-    let mut buffer = vec![0u8; 32 * 1024];
     loop {
-        let n = session.read(&file, got.len() as u64, &mut buffer).expect("read");
-        if n == 0 { break; }
-        got.extend_from_slice(&buffer[..n]);
+        let at = got.len() as u64;
+        let chunk = data(session.ask(&mut key, |c| c.read(&file, at, 32 * 1024)));
+        if chunk.is_empty() { break; }
+        got.extend_from_slice(&chunk);
     }
     assert_eq!(got, expected);
     // A read from the middle, and one past the end.
-    let n = session.read(&file, 99_990, &mut buffer[..100]).unwrap();
-    assert_eq!(&buffer[..n], &expected[99_990..]);
-    assert_eq!(session.read(&file, expected.len() as u64 + 10, &mut buffer).unwrap(), 0);
-    session.close(file).unwrap();
+    assert_eq!(data(session.ask(&mut key, |c| c.read(&file, 99_990, 100))), &expected[99_990..]);
+    assert!(data(session.ask(&mut key, |c| c.read(&file, expected.len() as u64 + 10, 100))).is_empty());
+    assert!(matches!(session.ask(&mut key, |c| c.close(file)), Ok(Answer::Done)));
     // A missing file: SFTP's "no such file".
-    assert_eq!(session.open(s.dir.join("missing").to_str().unwrap()).err(), Some(Error::Status(2)));
+    assert_eq!(session.ask(&mut key, |c| c.open(s.dir.join("missing").to_str().unwrap().as_bytes())).err(), Some(Error::Status(2)));
 }
 
 #[test]
@@ -188,10 +172,10 @@ fn refuses_another_host_key_and_another_login_key() {
     let s = server("refuse", &key.public());
     let mut wrong = s.pin;
     wrong[0] ^= 1;
-    assert_eq!(ssh::connect(tcp(s.port), &user(), &wrong, &mut key, random).err(), Some(Error::HostKey), "{}", why(&s));
+    assert_eq!(Driven::connect(Purpose::Sftp, s.port, &user(), wrong, &mut key).err(), Some(Error::HostKey), "{}", why(&s));
     assert_eq!(key.1, 0, "nothing signed for a server that is not the pinned one");
     let mut stranger = Key(ed25519_dalek::SigningKey::from_bytes(&[9; 32]), 0);
-    assert_eq!(ssh::connect(tcp(s.port), &user(), &s.pin, &mut stranger, random).err(), Some(Error::Refused), "{}", why(&s));
+    assert_eq!(sftp(&s, &mut stranger).err(), Some(Error::Refused), "{}", why(&s));
 }
 
 struct Silent;
@@ -204,5 +188,96 @@ impl Keys for Silent {
 fn a_signer_that_gives_nothing_ends_the_login() {
     let key = Key(ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 0);
     let s = server("nokey", &key.public());
-    assert_eq!(ssh::connect(tcp(s.port), &user(), &s.pin, &mut Silent, random).err(), Some(Error::NoKey), "{}", why(&s));
+    assert_eq!(sftp(&s, &mut Silent).err(), Some(Error::NoKey), "{}", why(&s));
+}
+
+#[test]
+fn the_host_key_alone_signs_nothing() {
+    let mut key = Key(ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 0);
+    let s = server("hostkey", &key.public());
+    // Any pin: it is not checked when the host key is what is asked.
+    let d = Driven::connect(Purpose::HostKey, s.port, &user(), [0; 32], &mut key).unwrap_or_else(|e| panic!("{:?}; {}", e, why(&s)));
+    assert_eq!(d.client.phase(), Phase::HostKey(s.pin));
+    assert_eq!(key.1, 0, "nothing signed for the host key alone");
+}
+
+#[test]
+fn a_console_with_a_pty() {
+    let mut key = Key(ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 0);
+    let s = server("console", &key.public());
+    let mut d = terminal(&s, &mut key, "xterm", "");
+    d.write(&mut key, b"echo hello-$((6*7))\n").unwrap();
+    let seen = d.read_until(&mut key, "hello-42").unwrap();
+    assert!(seen.contains("hello-42"), "{seen:?}; {}", why(&s));
+    // The size the pty was asked with, then the new one `window-change` gives.
+    d.write(&mut key, b"echo size-$(stty size | tr ' ' x)\n").unwrap();
+    let seen = d.read_until(&mut key, "size-24x80").unwrap();
+    assert!(seen.contains("size-24x80"), "{seen:?}");
+    d.client.resize(100, 40).unwrap();
+    d.write(&mut key, b"echo size-$(stty size | tr ' ' x)\n").unwrap();
+    let seen = d.read_until(&mut key, "size-40x100").unwrap();
+    assert!(seen.contains("size-40x100"), "{seen:?}");
+    d.write(&mut key, b"exit 3\n").unwrap();
+    d.read_until(&mut key, "\u{0}never").unwrap();
+    assert!(d.client.closed());
+    assert_eq!(d.client.exit_status(), Some(3));
+}
+
+#[test]
+fn a_command_and_its_exit_status() {
+    let mut key = Key(ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 0);
+    let s = server("exec", &key.public());
+    let mut d = terminal(&s, &mut key, "", "echo ok; echo err >&2; exit 7");
+    let seen = d.read_until(&mut key, "\u{0}never").unwrap();
+    assert_eq!(seen, "ok\nerr\n");
+    assert!(d.client.closed());
+    assert_eq!(d.client.exit_status(), Some(7));
+    // A signal's end, as a shell tells it.
+    let mut d = terminal(&s, &mut key, "", "kill -TERM $$");
+    d.read_until(&mut key, "\u{0}never").unwrap();
+    assert_eq!(d.client.exit_status(), Some(128 + 15));
+}
+
+#[test]
+fn a_mebibyte_through_the_window() {
+    let mut key = Key(ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 0);
+    let s = server("mebibyte", &key.public());
+    let mut d = terminal(&s, &mut key, "", "head -c 1048576 /dev/zero | tr '\\0' x");
+    let (mut got, mut most) = (0usize, 0usize);
+    let mut chunk = vec![0u8; 1000];
+    d.until(&mut key, |c| {
+        most = most.max(c.available());
+        loop {
+            let n = c.take(&mut chunk).unwrap();
+            assert!(chunk[..n].iter().all(|&b| b == b'x'));
+            got += n;
+            if n == 0 { break; }
+        }
+        c.closed()
+    }).unwrap_or_else(|e| panic!("{:?}; {}", e, why(&s)));
+    assert_eq!(got, 1 << 20);
+    assert!(most <= ssh::client::BUFFER, "{most} bytes held, past the window");
+    assert_eq!(d.client.exit_status(), Some(0));
+    assert_eq!(d.client.counts().0, 1 << 20);
+}
+
+#[test]
+fn a_stalled_server_holds_no_other_connection() {
+    // A server that takes the connection and says nothing: its client waits for nothing, and another goes on.
+    let mut key = Key(ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 0);
+    let s = server("stalled", &key.public());
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stalled_tcp = TcpStream::connect(silent.local_addr().unwrap()).unwrap();
+    let (_held, _) = silent.accept().unwrap();
+    let mut stalled = Client::new(Purpose::Sftp, user().as_bytes(), s.pin, random).unwrap();
+    assert_eq!(stalled.step(&mut key).unwrap(), Phase::Exchange);
+    let mut d = terminal(&s, &mut key, "", "echo still-here");
+    // The stalled one stepped between the other's steps, with nothing from its server: it never blocks.
+    let seen = { let mut seen = String::new(); while !seen.contains("still-here") && !d.client.closed() {
+        assert_eq!(stalled.step(&mut key).unwrap(), Phase::Exchange);
+        seen += &d.read_until(&mut key, "still-here").unwrap();
+    } seen };
+    assert!(seen.contains("still-here"));
+    assert!(!stalled.output().is_empty(), "its version and KEXINIT queued at once");
+    drop(stalled_tcp);
 }

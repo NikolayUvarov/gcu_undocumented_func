@@ -1,6 +1,6 @@
 # 265-NET-0111 — Interactive sessions in the SSH service: the host key asked first, a console or `exec`, several sessions served at once
 
-**Type:** `ssh_service`, `ssh.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** open (2026-12-09) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), for [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md) · **Constitution:** MC-5.1, MC-5.2, MC-7.1, MC-10.2, MC-11.6, MC-11.9, MC-12.4, MC-12.7
+**Type:** `ssh_service`, `ssh.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-10: made on its branch) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), for [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md) · **Constitution:** MC-5.1, MC-5.2, MC-7.1, MC-10.2, MC-11.6, MC-11.9, MC-12.4, MC-12.7
 
 APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the maintainer's word.
 
@@ -25,11 +25,28 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the m
 
 ## Acceptance criteria
 
-- [ ] `ssh.wit` 1.1 (or 2.0 as above) generated and committed; `ssh_service` and its clients build for x86 and aarch64.
-- [ ] Host tests against OpenSSH's server: `host-key` gives the key's SHA-256 with nothing signed; a console; `exec` with its exit status; `window-change` seen by `stty size`; 1 MiB of output through the window.
+- [ ] `ssh.wit` 1.1 (or 2.0 as above) generated and committed; `ssh_service` and its clients build for x86 and aarch64. 1.1: the 1.0 calls keep their meaning.
+- [x] Host tests against OpenSSH's server: `host-key` gives the key's SHA-256 with nothing signed; a console; `exec` with its exit status; `window-change` seen by `stty size`; 1 MiB of output through the window.
 - [ ] Two sessions of two clients: one's server stalled to its deadline while the other's console and an SFTP read progress.
 - [ ] A fifth session of one client and a ninth in all refused as `limit`, and logged.
 - [ ] The QEMU check through `sshc` is [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md)'s.
+
+## Progress
+
+2026-12-10, on `claude/265-NET-0111-ssh-sessions`:
+- **The `ssh` crate's client goes in steps** (`ssh/src/client.rs`, which replaces the blocking `session.rs`). It does no I/O and never waits: the caller gives it the server's bytes, sends what it queued, and steps it. The key exchange is stepped in `transport.rs` (`Kex`), and the server's role is unchanged. Purposes: the host key alone, SFTP, or a terminal (a pty or none, a shell or a command).
+- **`ssh.wit` 1.1:** `host-key`, `terminal`, `send`, `receive`, `resize` and `signal`; the 1.0 calls keep their meaning.
+- **The service defers each request** until its own server answered or its deadline passed. Its loop serves the other sessions and moves every connection's bytes meanwhile. It holds 4 sessions a client and 8 in all.
+- **Host tests here** (`ssh/tests/openssh.rs`, against OpenSSH 9.6's `sshd`), all passing:
+  - SFTP as before;
+  - the host key alone, nothing signed;
+  - a console with a pty, `stty size` 24x80 and then 40x100 after `window-change`, `exit 3`;
+  - a command's output and standard error, exit 7, and `kill -TERM $$` as 143;
+  - 1 MiB through a 64 KiB window, never more held;
+  - a stalled server's client stepped between a console's steps, never blocking.
+
+  Also passing: the server role's tests and its fuzz, with this crate's own client; `tests/ssh_admit_host.rs` (a fifth of one client's sessions and a ninth in all refused); the IDL fuzzer with `Output`.
+- **The `download` suite** checks the service in QEMU: a download held by a silent server to its deadline while another logs in and reads the whole file, and a ninth session refused while eight are held.
 
 ## Related
 
