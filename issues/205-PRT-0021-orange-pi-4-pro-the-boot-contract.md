@@ -72,3 +72,13 @@ is on its own branch and in fast-test; local FDT/watchdog/IR regressions pass,
 with remote builds/tests ongoing. The three-pin debug header is located in
 the manual, but no USB-UART is connected yet. The physical MIND acceptance
 criteria remain open.
+
+## First-boot implementation — 2026-12-10
+
+On `codex/205-PRT-0021-a733-firstboot`, the opt-in wrapper consumes and
+reads back a state file before a watchdog or firmware trial, retaining the
+normal Ubuntu script. A separate EFI probe records the firmware map/GOP,
+protects DT reservations and installs the A733 tree before loading MIND.
+This addresses the candidate's Linux-specific DT installation path without
+changing the OS loader ABI or signed MIND volume. The probe builds; hardware
+recovery, EFI execution and the final kernel handoff are still unverified.
