@@ -76,6 +76,17 @@ pub fn from_pixels(desk: (usize, usize), screens: &[Placed], cell: (usize, usize
     Layout { cols, rows, screens }
 }
 
+/// Where the pointer at pixel (x, y) of the desk goes when no screen of `screens` shows it, as screens of different
+/// sizes leave parts of the desk on none: the nearest pixel of the nearest screen; None when one shows it already, or
+/// none has pixels (177-APP-0094, put there by libmind's `pointer_to`, 177-KRN-0347).
+pub fn put_back(screens: &[Placed], x: usize, y: usize) -> Option<(usize, usize)> {
+    let shown = screens.iter().filter(|s| s.width > 0 && s.height > 0);
+    if shown.clone().any(|s| x >= s.x && x < s.x + s.width && y >= s.y && y < s.y + s.height) { return None; }
+    let nearest = |s: &Placed| (x.clamp(s.x, s.x + s.width - 1), y.clamp(s.y, s.y + s.height - 1));
+    let far = |(nx, ny): (usize, usize)| { let (dx, dy) = (nx.abs_diff(x) as u64, ny.abs_diff(y) as u64); dx * dx + dy * dy };
+    shown.map(nearest).min_by_key(|&p| far(p))
+}
+
 fn holds(r: &Rect, x: usize, y: usize) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
 
 impl Layout {

@@ -3036,6 +3036,28 @@ fn the_desk_from_display_wit_1_7s_screens_in_pixels() {
 }
 
 #[test]
+fn the_pointer_put_back_on_a_screen() {
+    // 177-APP-0094: the Ryzen's three monitors, tops aligned: below the shorter two the desk is on no screen.
+    let placed = [screens::Placed { x: 0, y: 0, width: 2560, height: 1600, first: true },
+                  screens::Placed { x: 2560, y: 0, width: 3440, height: 1440, first: false },
+                  screens::Placed { x: 6000, y: 0, width: 1366, height: 768, first: false }];
+    let back = |x, y| screens::put_back(&placed, x, y);
+    // On a screen, at its edges too: left where it is.
+    assert_eq!([back(0, 0), back(2559, 1599), back(2560, 1439), back(7365, 767), back(6000, 0)], [None; 5]);
+    // Below the middle one: straight up to its last row, not across to the first.
+    assert_eq!(back(4000, 1500), Some((4000, 1439)));
+    // Below the right one, nearer the middle's corner than its own bottom: the nearest pixel of all wins.
+    assert_eq!(back(7300, 1599), Some((7300, 767)));
+    assert_eq!(back(6010, 1500), Some((5999, 1439)));
+    // Just past the middle's corner: its corner pixel.
+    assert_eq!(back(6000, 1440), Some((5999, 1439)));
+    // A screen with no pixels is passed over; with none, nowhere to go.
+    let empty = [screens::Placed { x: 0, y: 0, width: 0, height: 0, first: true }, placed[1]];
+    assert_eq!(screens::put_back(&empty, 10, 10), Some((2560, 10)));
+    assert_eq!(screens::put_back(&[], 10, 10), None);
+}
+
+#[test]
 fn the_bars_dialogs_and_menu_on_their_screen() {
     // 177-APP-0094 on display.wit 1.7: a 1366x768 monitor left of the first screen (1920x1080), in 8x16 cells: 170x48, and
     // 239x67 from column 171 (the cell across the edge is on neither); the first screen's bars and dialogs within its cells.
