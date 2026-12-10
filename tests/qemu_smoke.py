@@ -12839,19 +12839,21 @@ class _SftpServer:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def silent_server():
+class SilentServer:
     """A TCP server that takes connections and says nothing, not even SSH's version line: a server stalled to its
     client's deadline (265-NET-0111). Its connections are held until the test ends."""
-    listener = socket.create_server(("127.0.0.1", 0), backlog=32)
-    listener.held = []
-    def accept():
+    def __init__(self):
+        self.listener = socket.create_server(("127.0.0.1", 0), backlog=32)
+        self.port = self.listener.getsockname()[1]
+        self.held = []
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
         while True:
             try:
-                listener.held.append(listener.accept()[0])
+                self.held.append(self.listener.accept()[0])
             except OSError:
                 return
-    threading.Thread(target=accept, daemon=True).start()
-    return listener
 
 
 def sftp_runs(vm, sftp, silent):
@@ -12879,7 +12881,7 @@ def sftp_runs(vm, sftp, silent):
           "signed the login), the server known by its pinned host key; a wrong pin and a server without the device key refused", flush=True)
     # A server that never answers holds its own download to the 10 s deadline download gives; another download logs in
     # and reads the whole file meanwhile (the service answered requests one at a time before 1.1).
-    stalled = f"sftp://{sftp.user}@10.0.2.2:{silent.getsockname()[1]}/x"
+    stalled = f"sftp://{sftp.user}@10.0.2.2:{silent.port}/x"
     vm.service_logs("ssh")
     started = re.search(r"PID=(\d+) NAME=download BACKGROUND", vm.command(f"run download data/stalled.bin {stalled} --pin {sftp.pin} --tries 1 &"))
     assert started
@@ -12953,8 +12955,8 @@ def download_check(args, disk):
     (disk / "data").mkdir(exist_ok=True)
     (disk / "data" / "chat.json").write_text('{"model":"f","messages":[{"content":"from a file"}]}')  # get's JSON POST from a file
     sftp = _SftpServer.start()  # 351-NET-0027
-    silent = silent_server()  # 265-NET-0111
-    sftp_port = [sftp.port, silent.getsockname()[1]] if sftp else []
+    silent = SilentServer()  # 265-NET-0111
+    sftp_port = [sftp.port, silent.port] if sftp else []
     (disk / "netpolicy.txt").write_text(f"# download may reach the release servers for an hour, up to 64 MiB\n"
                                         + "".join(f"download 10.0.2.2 tcp {p} 3600 {64 << 20}\n" for p in (port, tls_port, rogue_port, held.server_address[1], stall.server_address[1], pause.server_address[1], *sftp_port))
                                         + "".join(f"webcheck 10.0.2.2 tcp {p}\n" for p in (service_port, rogue_port, expired_port, future_port))
