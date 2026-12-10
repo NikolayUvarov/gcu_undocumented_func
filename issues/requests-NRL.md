@@ -9,3 +9,13 @@
 Please agree a compiled-graph boundary with APP/DRV for the A733 VIPLite NPU, following task 178's common accelerator interface. Linux executes the supplied `.nb` graph, but its sample has no golden output; `libVIPhal.so` depends on Linux ioctl/pthread. The vendor describes Pegasus conversion, whose source/licensing and model coverage are unverified.
 
 Requested outcome: a numbered task or existing task mapping for a reproducible compiler/runtime path, graph and target/version metadata, operator/precision rejection, a redistributable golden model, and explicit CPU fallback. Native execution is blocked on the platform and resource grants; feasibility and model selection can proceed now. Do not infer model accuracy or general performance from the three Ubuntu runs. See the [audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md).
+
+2026-12-10 follow-up (MOB): own affine graphs now compile and pass CPU golden
+checks on Ubuntu; paired timing is in 178-MOB-0024. ACUITY 6.30.22 / IDE 5.11.0
+emits NBG format 0x00020000 for the A733 target. The public MIT TIM-VX parser
+1.1.2 at 702715d714277376d7ff466b7b72833ff57564c1 (through format 0x00010014)
+refuses these exact three working graphs. TIM-VX's lite wrapper still needs
+external vip_* functions. Please include a documented NBG 2.0 loader/runtime
+(or compatible compiler output for this hardware) in the boundary decision;
+do not infer a portable runtime from the Linux execution or bypass the format
+check. The issue records source links, versions and private evidence paths.

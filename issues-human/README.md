@@ -343,3 +343,28 @@ The USB stick the Ryzen starts MIND Core from reported a write fault on 2026-11-
 **What it costs:** a visit downloads about 12 MB (the packed volume and the kernel). GitHub's soft limit for Pages is 100 GB a month, about 8,000 visits.
 
 **Another host later** takes the same site: `scripts/build_wasm.sh`, then `scripts/pages_site.sh OUT`, and any static server for `OUT`. A server that sends the volume with `Content-Encoding: gzip` works too.
+
+## 21. Orange Pi 4 Pro: early boot observation
+
+For [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md),
+[205-PRT-0021](../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md)
+and [205-KRN-0340](../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md).
+On 2026-12-10 the native EFI probe and MIND loader ran; the loader persisted
+HANDOVER before ExitBootServices. At 17:32 UTC the maintainer observed `MIND>`
+on HDMI, establishing execution through the kernel and shell; UART logging
+and peripheral qualification remain pending.
+The attempted RAM capture across watchdog reset failed its retention control.
+Ubuntu remains the default; software preparation continues independently.
+
+- [ ] Connect a **3.3 V USB-to-TTL adapter** to the three-pin DEBUG header
+  beside USB 2.0 and the end of the 40-pin header. For receive-only logging,
+  connect board TXD to adapter RX and GND to GND; do not connect a power wire.
+  Identify the pins by the manufacturer's photo, not an assumed left/right order:
+  [board record and manual page](../docs/boards/orangepi4pro-a733-bringup.md#debug-connection).
+- [ ] Give the agent the adapter's serial-device path or Windows COM port.
+  Capture at 115200 baud, 8N1, from reset through the kernel's first line,
+  recording the exact firmware and image IDs with the log.
+- [x] On 2026-12-10 at 17:32 UTC, the maintainer observed `MIND>` on HDMI.
+  While no DEBUG adapter is connected, observe the HDMI screen during an agreed
+  trial and report its last visible line. This can guide diagnosis, but does
+  not replace PRT-0021's UART-trace acceptance criterion.

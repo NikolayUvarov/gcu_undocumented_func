@@ -55,3 +55,35 @@ fn armed_at_half_a_second_before_a_reboot() {
     let mut deaf = Model { deaf: Some(MODE), ..Model::default() };
     assert_eq!(arm_at(&mut deaf, HALF), Err("ITS REGISTERS DO NOT TAKE THE SETTING"));
 }
+
+// V103 accepts CFG/MODE only with its key and does not read the key back.
+#[derive(Default)]
+struct V103Model { ctrl: u32, cfg: u32, mode: u32, deaf: bool, writes: Vec<(usize, u32)> }
+impl Registers for V103Model {
+    fn layout(&self) -> Layout { V103 }
+    fn read(&mut self, offset: usize) -> u32 { match offset { 0x0c => self.ctrl, 0x10 => self.cfg, 0x14 => self.mode, _ => panic!("V103 read {offset:#x}") } }
+    fn write(&mut self, offset: usize, value: u32) {
+        self.writes.push((offset, value));
+        match offset {
+            0x0c => { assert_eq!(value, 0x14af); self.ctrl = value; }
+            0x10 | 0x14 => {
+                assert_eq!(value & 0xffff0000, 0x16aa0000);
+                if !self.deaf { if offset == 0x10 { self.cfg = value & 0xffff; } else { self.mode = value & 0xffff; } }
+            }
+            _ => panic!("V103 write {offset:#x}"),
+        }
+    }
+}
+
+#[test]
+fn v103_uses_its_offsets_and_keys_for_arm_feed_stop_and_reboot() {
+    let mut m = V103Model { cfg: 0x102, ..Default::default() };
+    arm(&mut m).unwrap();
+    assert_eq!(m.writes, [(0x14, 0x16aa00b0), (0x0c, 0x14af), (0x10, 0x16aa0101), (0x14, 0x16aa00b1), (0x0c, 0x14af)]);
+    restart(&mut m); assert_eq!(m.writes.last(), Some(&(0x0c, 0x14af)));
+    disable(&mut m); assert_eq!(m.mode, 0);
+    arm_at(&mut m, HALF).unwrap(); assert_eq!(m.mode, 1);
+    let mut deaf = V103Model { deaf: true, ..Default::default() };
+    assert!(arm(&mut deaf).is_err());
+    assert_eq!(deaf.writes.last(), Some(&(0x14, 0x16aa0000)));
+}

@@ -2,8 +2,9 @@
 
 **Date:** 2026-12-10 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
-This is a bring-up record, not a supported-platform profile or an observed
-UEFI-to-MIND handoff contract. **MIND has not booted on this board.**
+This is a bring-up record, not a supported-platform profile. **The maintainer
+observed `MIND>` on HDMI during the 17:32 UTC trial on 2026-12-10.**
+The full handoff contract, UART trace and native peripherals remain unqualified.
 The bench currently runs vendor Ubuntu 1.0.6, Linux 5.15.147-sun60iw2, from SD.
 
 ## Observed Linux baseline
@@ -21,13 +22,24 @@ CPU startup in MIND or validate an eventual UEFI memory map.
 | GIC | GICv3, distributor 0x03400000, redistributor 0x03460000; no ITS found | Reader finds the records; physical interrupt handling untested |
 | Console | UART0 at 0x02500000, `allwinner,uart-v100`, SPI 2 through wakeupgen; no explicit stdout-path | KRN-0340 adds stride 4 / width 4, explicit forwarding and serial0 fallback; physical output untested |
 | Timer | Virtual timer PPI 11, directly under GIC | Reader finds interrupt ID 27; hardware tick untested |
-| Watchdog | `allwinner,wdt-v103` at 0x02050000 | Distinct register offsets/key in KRN-0340; reset untested |
+| Watchdog | `allwinner,wdt-v103` at 0x02050000 | U-Boot watchdog-only trial consumed its flag and returned to Ubuntu without its failure marker; native kernel feeding remains untested |
 | PCIe / SSD | Linux discovers Realtek 10ec:5765 with the Gen1 overlay and bounded retry | Ubuntu NVMe-root boot tested; no native MIND A733 PCIe claim |
 | NPU | Separate A733 NPU/DMA work | [178-MOB-0024](../../issues/178-MOB-0024-a733-npu-native-path.md), [178-KRN-0341](../../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md); no native MIND execution |
 
 The physical UART settings used by vendor Ubuntu are 115200 8N1. The saved
 vendor tree does not provide `current-speed` for this console; selecting it
 does not establish that MIND has initialized its clocks, pins or baud rate.
+
+A later read-only Linux check on 2026-12-10 found the same SD boot, both
+aquarium services active, the 119.2 GiB NVMe and its three partitions present,
+and the 512-byte trial flag zeroed. The mounted SD root's ext4 error counter
+was zero; no block-I/O or ext4 error line was found. This is not an offline
+filesystem check. The vendor log does contain `wait dma hold bit clear
+timeout` while retuning the SD controller at 150 MHz and the SDIO controller
+at 200 MHz; tuning-window reports follow each group. It also retains the
+boot-time PCIe speed-change timeout before the working Gen1 link. These
+messages are preserved in the private `linux-health-final/` evidence,
+not presented as either a fault-free Linux driver or a diagnosed MIND stop.
 
 ## Debug connection
 
@@ -50,24 +62,262 @@ upstream bitmap logo driver, and passed packaging/CRC/hash checks. The uImage
 is staged on the board under `/home/un/mind-a733-firstboot/artifacts/`, with
 manifest and source licences. Its SHA-256 is
 `55f06cd38a285c7f7a9113c1e3563ce09f2565c39a6240ed63dd025775ae0f7f`.
-It has not been selected by boot.scr or executed. No SPI write was performed.
+It was selected once by the opt-in boot script and ran the separate EFI
+probe from NVMe. No SPI write was performed.
+
+The probe at `056d11d00` completed on the board on 2026-12-10 and reset to
+SD Ubuntu. The private journal is
+`D:/OrangePi4/mind-port-20261209/efi-firstboot-20261210/probe-056d11d00-complete.log`,
+SHA-256 `1f879fb60cbf19a624851d5068684a60aad7fcaf96113d81af546c8862a737b9`.
+Its ELF/EFI execution is separate from MIND's loader and kernel.
+
+| Observed EFI fact | Value |
+| --- | --- |
+| Probe SHA-256 | `231c637ba421bc4c1461a73dfcd2cc327f45ef7073807278a068f648a0c86376` |
+| Entry level | EL1 |
+| Installed private DT | 215204 bytes; SHA-256 `54f0995a558d072bb6c2f34de34e19ced25f4af40448820b8aa7feec7d04416b` |
+| CPU descriptors | Eight, MPIDR 0x000 through 0x700; startup not tested |
+| GOP | 1920x1080, stride 1920, BGR; two handles name the same framebuffer |
+| Framebuffer | 0xfe000000, 8 MiB reserved by the firmware |
+| DT reservations protected by EFI | 0x43000000..0x430a0000; 0x49340000..0x4a000000; 0xbbf10000..0xbc320000; BL31 0x48000000..0x49000000 |
+
+Reserved allocations are rounded outward to the pinned EDK2's AArch64
+64 KiB runtime granularity. Its first probe refused a 4 KiB-aligned base;
+the older AAVMF used by QEMU accepted that base and did not reproduce the
+board's refusal. The fixed probe passed valid-DT, invalid-DT and unmapped-
+reservation QEMU runs (Effector `20261210115103.370772101_006629`) and then
+the actual board trial. This map was captured before loading an OS; it is
+not the final ExitBootServices map.
+
+The register-reading probe at `44964f3ce` also completed on the board, with
+the HDMI-retaining firmware described below. This was **probe mode**, with no
+MIND child loaded. Its EFI SHA-256 is
+`83552c32c61867ee658f37450899fd309b6fe77cfe399ac5df963612d68df1f8`.
+The extracted journal is
+`D:/OrangePi4/mind-port-20261209/efi-firstboot-20261210/probe-44964f3ce-mmu.log`,
+SHA-256 `543e46b51537d557fcaf269cd18376ed5e35f5cbade9a3b16c244cae7426fbc5`.
+
+| Register at probe entry | Observed value |
+| --- | --- |
+| CurrentEL | EL1 |
+| SCTLR_EL1 | `0x30d0180d` (MMU enabled) |
+| TCR_EL1 | `0x280803518` (`T0SZ=24`, `IPS=2`) |
+| TTBR0_EL1 | `0x13ffef000` (above 4 GiB) |
+| MAIR_EL1 | `0xffbb4400` |
+| ID_AA64MMFR0_EL1 | `0x101122` (`PARange=2`) |
+
+These are firmware registers before DT allocation and child loading, not
+the kernel's registers. They do not identify a failing MMU transition. The
+probe again protected all four reservations, installed the DT and recorded
+GOP 1920x1080 BGR. Ubuntu SSH returned after 63.5 s with a new boot ID, its
+root on SD and the trial flag consumed. The aquarium services were restored;
+the stored mode is again `mind`, but the experiment remains disarmed.
+All twelve packaging/input checks and all four QEMU probe cases passed on
+UN-LEGION9 (Ubuntu 24.04 under WSL2, QEMU/AAVMF 8.2.2/2024.02): EL1, EL2,
+invalid DT and unmapped reservation. The QEMU runs check the EFI application,
+not A733 hardware emulation or MIND kernel execution.
 
 The [NVMe audit](../../issues-audit/2026-12-09-orangepi4pro-nvme-boot-prep.md)
 records the actual SD-loader/NVMe-root Ubuntu boot and subsequent return to
 SD. The disk holds a 512 MiB EFI partition, a 59.4 GiB Ubuntu root, and an
-unformatted 59.4 GiB MIND allocation. Boot without a card and a permanent
+59.4 GiB MIND allocation. The first 98,566,144 bytes of the latter now contain
+an experimental Live ISO with confirmed slots; the GPT and Ubuntu partition
+were unchanged. Boot without a card and a permanent
 dual-boot selector are not established by that experiment.
 
 The H5/H618 image layout must not be used: its boot partition overlaps the
 A733 vendor boot package beginning at byte 16793600. A future supported
 catalog entry and writer must describe and check the complete A733 layout.
 
+## MIND loader trial
+
+The exact `cd18692b5` kernel with the existing `watchdog-test` feature was
+packaged as a signed Live ISO, including a RAM-backed volume and confirmed
+slots. This avoids requiring native A733 PCIe during the first kernel trial.
+The nested-partition image passed QEMU through INIT STARTED (Effector
+`20261210120855.756229176_006643`); its saved result records the configuration.
+
+The board then persisted `MIND-REACHED 1 1 HANDOVER` and returned to SD Ubuntu.
+This stage precedes ExitBootServices and does not establish kernel entry.
+Image SHA-256 before the loader wrote its stage record:
+`b0c09fab9ce369362b9aeef7d17e9c78ed47db532cdf1573fa06527c46a12d5b`.
+Private EFI chain log SHA-256:
+`3f368701e372dd1d0b7621d161ba29b2c58886b0823d4756e8921a929695540d`;
+REACHED record SHA-256:
+`7dccad462cffe61e74b3a424f984b35fdd75cc16b5b43d029c933448e71b846a`.
+
+The pinned platform's `SunxiHdmiDxe/HdmiOnExitBootServices` explicitly disables
+the display layer and blender. The MIND candidate builder now retains this
+scanout, whose GOP memory remains reserved; this is a source-level finding,
+not yet a successful hardware display result. The revised candidate built locally
+at `5d260ab9f`; all twelve packaging/input checks passed after its merge into
+fast-test `003819c4e`, and disassembly confirms the HDMI exit callback is a
+single RET. Its uImage SHA-256 is
+`663da685331a3d24498e63926347932a95b84e5156fda9cdc2091ff39224e487`.
+The board persisted a new `MIND-REACHED 1 2 HANDOVER` and returned to Ubuntu;
+that remains loader evidence, not a kernel-entry observation.
+
+Ubuntu's boot log identifies its SWIOTLB pool as 0xf7000000..0xff000000,
+covering the MIND GOP buffer. An all-zero read after Ubuntu's restart is
+therefore not evidence that MIND wrote nothing. A private diagnostic Ubuntu
+DT overlay reserves 0xfe000000..0xfe800000; the next Linux boot allocated
+SWIOTLB at 0xf6000000..0xfe000000 instead. The final overlay retains Linux's
+linear mapping (no `no-map` property), since this vendor kernel refuses
+`/dev/mem` access to its no-map range. It is loaded beside the PCIe Gen1
+overlay, and does not change MIND's supplied DT or the disk layout. Its
+SHA-256 is `8c37da27f63097cf7b66c5891debadf1f593cc655432a2a2b1e3caffd9ac5478`.
+A bounded watchdog-only trial checked this reservation with a read-back-verified
+8 MiB pattern, SHA-256
+`ef99d513dd460624ef017b5dd60062d0858cde7e2d1199c68a4c4a93bc23169f`.
+After reset, its hash was
+`1fd4d01834e3c361a3b86cccf945f390ed75886d9ac838776e3b44652882acaa`;
+no page or byte matched the pattern (alternating FF/00 regions). Thus this
+reset/recovery path does not retain the tested framebuffer even when Linux's
+allocator and SWIOTLB exclude it. The exact clearing stage is not established.
+The temporary overlay was disabled in orangepiEnv after the experiment.
+Recovered RAM is not used as evidence of a kernel message. HDMI observation
+or the pending UART connection is still needed.
+
+## Build and regression evidence
+
+KRN-0340's implementation is `cd18692b5fafd120c868df4fd26d3fcf9e71ae0e`.
+Its expanded regression record is kept privately in
+`D:/OrangePi4/mind-port-20261209/build-checks-20261210/regression-matrix.json`.
+At 17:05 UTC on 2026-12-10, 43 of 47 standard x86/AArch64 CI groups have a
+captured successful exit. Four groups have complete passing suite transcripts
+from operations that timed out later: ARM programs/shell/four CPUs, tools,
+files/block store, and x86 files/block writes. These are explicitly marked
+`RETAINED-COMPLETE`, not successful aggregate operations. No standard group
+remains pending. ARM previous-release update (`006796`) and link-update
+(`006801`) passed on x32; ARM network/TLS/Effector (`006822`) passed on i9
+in 1903 seconds. Platform-specific skips remain visible in the full logs.
+The record retains earlier failures, the unchanged isolated checks, exact
+sources, machines and QEMU versions. It is neither the integrator's gate nor
+native board evidence.
+
+The earlier i9 network operation (`006713`) timed out after its CI shell,
+Python and mcopy processes were observed stopped (state T) in a background
+process group sharing the agent's controlling terminal. No QEMU remained at
+that point. The originating stop signal was not captured. Its fixed deadline
+and late acknowledgement recorded cleanup; later inspection found those PIDs
+gone. Repeating the same group synchronously under `setsid --wait`, with a
+preflight confirming no controlling terminal, passed without changing source,
+assertions or timeout. The original mcopy read also passed twice in a bounded
+separate session without changing its source image. These observations support
+a host execution-context diagnosis, not a native MIND fix. Effector's repository
+has issue 112 for terminal isolation and issue 111 for late-result output
+retention; no Effector production fix is claimed here.
+
+The completed i9, acc2 and x32 logs are archived under `i9-final/`,
+`acc2-final/` and `x32-final/` in the private evidence root; terminal/process
+receipts and the retry command are under `effector-terminal-diagnostic/`.
+
+The firmware branch merged main `50fa6eb96` (round 217) as
+`04f26cdb747676fd5862025fadb313e06aec5aa1`. On x32, Ubuntu 22.04 native,
+QEMU 8.2.2 from qemu.org and AAVMF 2022.02, Effector build `006778` passed
+x86 and ARM builds/fixtures and built the EFI probe. Fast-test `43945e803`
+received this built source before check `006782`, which passed:
+
+- the kernel budget (8790/8790), FDT (14), watchdog (4) and IR (26) host tests;
+- all twelve firmware input/packaging tests and four QEMU EFI-probe cases;
+- the AArch64 boot/fault-containment and U-Boot device-tree groups;
+- a comparison with prior main `f6acb3de5`: vendor UART, console fallback,
+  forwarded SPI and vendor watchdog fail before and pass after the change;
+  PPI refusal and reserved-memory controls pass on both.
+
+The logs and harness are in `build-checks-20261210/integration-main-217/`
+under the same private evidence root. The collected 42-file archive has
+SHA-256 `c9b716d5d1d156cf7d642f3c221aed21f7029e42a71480ab76eb28f04a0f7670`.
+The x32-built EFI probe is `c6c65e0aa6590d616e2124575dddf04a0d9bae327b48abbc6b0ded8ebcf16985`;
+it was not deployed over the native probe identified above. No build or test
+ran on fast-test.
+
+An additional diagnostic used Cortex-A53, four CPUs, 4 GiB, high memory and
+entry at EL1. With ACPI disabled, both the first run (`006783`) and one
+unchanged isolated retry (`006789`) reached MIND and its shell but failed the
+normal suite's clock assertion. The boot log names RTC 0 and the service
+correctly says no clock until it is set. AAVMF's
+[PL031 client](https://github.com/tianocore/edk2/blob/edk2-stable202202/ArmVirtPkg/Library/ArmVirtPL031FdtClientLib/ArmVirtPL031FdtClientLib.c)
+disables its owned RTC node in the supplied tree. The normal suite expects a
+set clock; this extra configuration is not a passing suite or a demonstrated
+MMU failure. The distinct ACPI-enabled configuration (`006794`) passed the
+unchanged normal suite, including applications, four active CPUs, about
+3997 MiB of free memory ranges, stack guards and shutdown. It narrows the
+EL1/high-memory investigation but does not emulate A733 or validate its
+firmware-to-kernel transition.
+
+A private userspace timing diagnostic on the actual A733, pinned to Linux
+CPU 0, ran the production `common/fdt.rs` against the exact 215204-byte
+installed DTB for 32 iterations. The combined `board`, `cpus`, `reserved`
+and `devices` reading took 87.95 ms median, 97.21 ms maximum; it found eight
+CPU descriptors, four reservations and 85 device records. This does not
+support a 16-second delay in that pure parser on this Linux configuration.
+It does not measure firmware loading, kernel startup, MMIO, serial output or
+the kernel's assembly of its node table. The diagnostic was built with
+`rustc`, `aarch64-unknown-none-softfloat`, optimization level 3 and a minimal
+Linux syscall entry; its bytewise C memory helpers differ from the kernel's
+runtime. Inputs, source, binary and raw timings are retained privately in
+`build-checks-20261210/dt-timing-linux/`. No boot setting or firmware was
+changed for this measurement.
+
 ## Next hardware evidence
 
-PRT-0021 still requires a captured reset-to-U-Boot-to-UEFI trace, the actual
-UEFI memory map and installed device tree, entry exception level, then MIND's
-loader and first kernel line with exact firmware/build IDs. KRN-0340 then
+PRT-0021 still requires a captured reset-to-U-Boot-to-UEFI trace and MIND's
+loader and first kernel line with exact firmware/build IDs. The EFI probe
+supplies the intermediate map, installed tree and entry level. KRN-0340 then
 requires all eight CPUs and a peripheral interrupt on this configuration.
 A working Linux desktop, parser tests and QEMU results do not replace those
 checks. Storage, display, network and NPU support remain separately scoped;
 none is inferred from the firmware candidate merely building.
+
+## Observed MIND shell — 2026-12-10 17:32 UTC
+
+The maintainer observed the HDMI prompt `MIND>` during the second attended
+trial, requested at 17:32:34 UTC. This establishes execution through the
+kernel and shell on this board with the HDMI-retaining firmware; it does not
+establish keyboard input, eight-CPU operation, native storage or USB support.
+The first attended trial at 17:24 UTC was missed by the observer, not a
+confirmed black screen or failed kernel boot.
+
+The unchanged kernel is `cd18692b5fafd120c868df4fd26d3fcf9e71ae0e`, built with
+`watchdog-test` in a confirmed-slot Live ISO. That feature intentionally stops
+the CPUs after 20 seconds, so the return to Ubuntu is part of this experiment,
+not a diagnosed crash. The deployed uImage is
+`663da685331a3d24498e63926347932a95b84e5156fda9cdc2091ff39224e487`, EFI probe
+`83552c32c61867ee658f37450899fd309b6fe77cfe399ac5df963612d68df1f8`, and kernel
+`d5a1d58ae34e04f3ab450924595ca17e0067c03f90644728e7859238b3d0c106`.
+The loader persisted `MIND-REACHED 1 4 HANDOVER`; this marker alone still
+precedes kernel entry. The independent HDMI observation supplies the new evidence.
+Ubuntu was reachable again at 17:34:21 UTC with a new boot ID, the trial flag
+zeroed and its SD root unchanged. Both aquarium services were then restored.
+Private receipts are under
+`D:/OrangePi4/mind-port-20261209/observed-boot-20261210T173234/`.
+
+The maintainer then connected the USB RS-485 cable. Ubuntu enumerated CH340
+`1a86:7523` as `/dev/ttyUSB0` on the integrated DWC3/xHCI at `0x06a00000`.
+An eight-second receive-only check at 460800 baud collected 178 bytes, including
+repeated frames naming `effector485`. The workstation daemon uses COM17 and
+reports the slave offline. This shows host-to-board traffic, not a working
+native MIND link or verified bidirectional reliability.
+
+The current native binding finds xHCI through PCI only; its board EHCI list
+contains H3, H616 and A64 compatibles, not A733's vendor nodes. The USB path
+therefore needs explicit A733 platform grants and controller/PHY initialization.
+The requests to [KRN](../../issues/requests-KRN.md#a733-usb-platform-grants)
+and [DRV](../../issues/requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10)
+name the observed port and the qualification needed. A USB serial converter
+plugged into the board is not the DEBUG UART adapter and cannot capture early
+boot before MIND's USB stack starts.
+
+A subsequent bidirectional Linux check used the unmodified `mindlink` from
+this branch, statically cross-built for AArch64 GNU/Linux. The existing
+Windows COM17 daemon recognized `mindlink serve on orangepi4pro`. It sent
+262144 bytes in 7.315 s and fetched them in 7.078 s; byte equality and SHA-256
+`434e3f0ddb7cf71c8c7227e7dcdbf3b3e0a7d643382d610a812dfe08e9821aab`
+matched. This is one successful round trip, not a sustained reliability test.
+The slave exposed only its temporary test directory, without `--run` or a
+shell, and was stopped after the check; the local cable reservation was
+released. Both aquarium services remained active. The first dynamically
+linked helper did not run because Ubuntu lacks GLIBC_2.39; rebuilding that
+same tool statically made the test possible without replacing system libc.
+The private `link-roundtrip.json` receipt records the operations and times.

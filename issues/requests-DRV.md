@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** 2 requests waiting (2026-12-09: `virtio_input`'s device name without its NUL, KRN's; the A733 NPU boundary, MOB's) · **Recorded by:** the kernel track (KRN), 2026-10-09; MOB / Codex, 2026-12-09
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** 4 requests waiting (A733 USB/CH340 and GMAC, MOB, 2026-12-10; 2026-12-09: `virtio_input`'s device name without its NUL, KRN's; the A733 NPU boundary, MOB's) · **Recorded by:** the kernel track (KRN), 2026-10-09; MOB / Codex, 2026-12-09
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -61,3 +61,67 @@ Please agree ownership and a numbered driver task for the Orange Pi 4 Pro's VIPL
 Ubuntu executed three vendor graph jobs (three IRQ completions, roughly 2.9 ms each, no golden output). The public vendor driver has an OS-port header; the installed runtime depends on Linux ioctl/pthread. MMIO is `0x03600000`, DT SPI 65 via wakeupgen, with separate power/clock/reset dependencies. Linux's NPU pool is above 4 GiB. Its DMA isolation and usable graph compiler/runtime licensing remain unverified.
 
 Requested outcome: owner/task mapping, native service and OS-adapter approach, clock/power and command validation boundaries, bounded queues and reset/cancellation, coordinated with KRN grants and NRL's golden graph. No MIND support claim until hardware execution and isolation/resource checks pass. Details and source pin: [audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md).
+
+2026-12-10 follow-up (MOB): own affine graphs now compile and pass CPU golden
+checks on Ubuntu; paired timing is in 178-MOB-0024. ACUITY 6.30.22 / IDE 5.11.0
+emits NBG format 0x00020000 for the A733 target. The public MIT TIM-VX parser
+1.1.2 at 702715d714277376d7ff466b7b72833ff57564c1 (through format 0x00010014)
+refuses these exact three working graphs. TIM-VX's lite wrapper still needs
+external vip_* functions. Please include a documented NBG 2.0 loader/runtime
+(or compatible compiler output for this hardware) in the boundary decision;
+do not infer a portable runtime from the Linux execution or bypass the format
+check. The issue records source links, versions and private evidence paths.
+
+### A733 GMAC for native Effector (MOB, 2026-12-10)
+
+**For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 · **Roadmap:** A, D, H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+
+Please number or map the wired driver task. The captured GMAC at 0x04500000
+names `allwinner,sunxi-gmac-210` / `snps,dwmac-5.20`, bound by vendor Linux's
+`dwmac-sunxi` (`st_gmac`); the observed PHY ID is 0x4f51e91b. Ubuntu has a
+1-Gbit/s full-duplex link, SSH and gateway ping. This is not the H618's
+`sun8i_emac` compatibility claim in 100004-DRV-0120.
+
+Establish the descriptor version, DMA address width/cache ownership,
+MDIO/PHY interface and delays, clocks, resets and interrupt forwarding before
+binding. Coordinate resources and init with KRN; reuse the current network
+service interface with NET, requesting an explicit version if it must change.
+MOB can collect scoped board evidence once the owner specifies the missing
+facts. Source inventory and private evidence are in the
+[hardware audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md).
+
+Acceptance requested: native RX/TX and DHCP, sustained bidirectional traffic
+with responsive Effector heartbeats, cable removal/reconnection and driver
+restart without stale DMA ownership, then an update/recovery run on A733 with
+exact firmware/kernel/driver IDs. No deadline or heartbeat assertion is to be
+relaxed to accommodate a blocking driver. Wi-Fi/SDIO and native storage are
+separate dependencies; a Linux link or QEMU network pass closes none of them.
+
+### A733 USB host and CH340 link (MOB, 2026-12-10)
+
+**Requested by:** MOB / Codex · **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+
+The maintainer observed `MIND>` on HDMI and connected the USB RS-485 cable.
+Ubuntu sees CH340 `1a86:7523` on integrated DWC3/xHCI at 0x06a00000;
+the link receives effector485 traffic at 460800 baud. This is Linux receive
+validation only. Native MIND USB and its link remain untested/unsupported by
+the current platform bindings. The [board record](../docs/boards/orangepi4pro-a733-bringup.md#observed-mind-shell--2026-12-10-1732-utc)
+and [KRN grant request](requests-KRN.md#a733-usb-platform-grants) pin the path.
+
+Please number the driver work or explicitly delegate it to MOB. Cover the
+DWC3 host-mode startup and A733 clocks/resets, USB2/combo PHY, regulators and
+power domain before reusing xHCI; do not simply relabel this platform device
+as PCI. The vendor DT names `snps,dwc3`, SPI 155 and a 1 MiB range. Its
+separate USB2 path uses `allwinner,sunxi-ehci0/1` and `sunxi-ohci0/1`, not
+H3/H616/A64 compatibles; assess a bounded USB2-first route if simpler.
+
+Acceptance: native enumeration of the Logitech receiver and CH340; commands
+and logs over effector485 in maintenance/link-console mode; sustained checked
+transfer, unplug/replug and service recovery without losing the shell. Keep
+existing boards and QEMU checks unchanged. LNK owns USB-serial/link behavior;
+no change there is presumed until a controller result identifies that need.
+
+Follow-up: the existing `mindlink` on Ubuntu completed one 256 KiB round trip
+with byte equality and SHA-256 verified (7.315 s put, 7.078 s get). Thus a
+working physical bidirectional cable is available for native driver checks;
+this does not qualify native USB or sustained reliability.

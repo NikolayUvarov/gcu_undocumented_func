@@ -22,7 +22,11 @@ tolerant write drivers from the candidate. Variables do not survive reset; the
 platform diff is saved beside the artifacts. This avoids the upstream default
 of persistent variables in the board's SPI flash. The upstream bitmap logo
 driver is also excluded: its artwork permission names that project, not MIND.
-The candidate has not been boot-tested.
+The candidate also keeps the HDMI layer and blender active at ExitBootServices: MIND
+continues to draw into the GOP allocation reserved by the firmware. The upstream
+Linux-oriented shutdown callback disables that scanout. The display-handoff revision also ran on the board and reached the loader
+HANDOVER record. A kernel screen or UART trace has not yet been observed; see
+the board record below for the exact firmware and test-image hashes.
 The upstream deployment script, which contains another board's address, is
 never executed.
 
@@ -35,8 +39,9 @@ its source tree. The final empty FDF region explicitly completes the declared
 from later checkpoints that repeat the same UART-address instructions.
 The ARM container tag is required by the vendor U-Boot entry; the instructions inside remain AArch64.
 
-The next milestone is a reviewed one-shot SD/U-Boot chainload with the existing
-Ubuntu fallback and a captured UEFI memory map/DT/console handoff. Do not use
+The opt-in SD/U-Boot chainload and Ubuntu fallback have been exercised; see the
+[board record](../../docs/boards/orangepi4pro-a733-bringup.md) for exact evidence.
+The next milestone is the first kernel line and native CPU/peripheral checks. Do not use
 the existing H5/H618 card layout for A733: its separate vendor boot package
 overlaps that layout. No SPI write is needed for this milestone.
 
@@ -54,3 +59,51 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/a733_firmware/test_package.py
 These check the container, branch and refusal paths; they do not establish that
 firmware or MIND boots. A generated uImage also needs inspection with U-Boot
 `dumpimage` and a board-specific handoff run.
+
+## Opt-in first-boot trial (205-PRT-0021)
+
+`prepare_trial.py` takes the saved normal Ubuntu `boot.scr`, the checked
+firmware uImage and this board's private DTB. It writes a new, unarmed trial
+directory; it does not install anything or write a device. CRC, type, size
+and the firmware destination are checked before producing the wrapper.
+`--uboot-config` must name the captured U-Boot configuration: preparation
+refuses missing required commands. The vendor disables `iminfo`, so the
+wrapper checks the loaded image length and enables `bootm` CRC verification
+instead. It also refuses a DTB that `fdt addr` rejects.
+All assets are files inside the existing filesystem: no partition, boot0,
+vendor boot package or SPI region is written by this preparation tool.
+
+The wrapper reads a 512-byte `state` file in `/boot/mind-a733/`. Initial byte
+`W` requests a watchdog-only experiment; `E` requests the firmware; anything
+else starts the saved `ubuntu.scr`. Before either experiment, the wrapper
+writes zero to that byte through `ext4write` and reads it back. Failure to
+consume the flag refuses the experiment. A watchdog-only trial waits 24 s
+for a 16 s V103 system reset. If it returns, `F` is written to the state file
+and Ubuntu starts. The watchdog and ext4 write behavior require an actual
+board run before this recovery mechanism can be called tested.
+
+`probe/` is a separate, experimental AArch64 EFI application. It expects
+`BOARD.DTB`, a preallocated 64 KiB `TRIAL.LOG`, and `TRIAL.MODE` on its own
+FAT volume. The mode is exactly `probe\n` or `mind\n`. It validates the A733
+compatible and eight CPU IDs, checks and reserves every DT reservation,
+rounding outward to AArch64 EDK2's 64 KiB reserved-memory granularity,
+installs the DT configuration table, and records its entry EL, that EL's
+SCTLR/TCR/TTBR0/MAIR and ID_AA64MMFR0_EL1, DT hash,
+GOP and a **pre-handoff** memory map. This is not the kernel's final map.
+Probe mode then resets to Ubuntu. Mind mode finds exactly one filesystem
+whose `MINDTARGET` file is `MIND-A733-VOLUME 1\n`, and starts its original
+`EFI/BOOT/BOOTAA64.EFI` with a complete device path. The MIND volume and its
+signed manifest remain unmodified. An ambiguous target or failed log flush
+refuses the handoff. No successful kernel entry is inferred from `StartImage`.
+The MMU registers are read without changing them, before child loading; they
+describe the firmware's initial map, not the kernel's eventual configuration.
+`test_probe.py` exercises valid snapshots at EL1 and EL2 and both DT refusal
+cases under AAVMF/QEMU; this is not A733 hardware emulation.
+
+Build on the track branch:
+
+```sh
+cargo build --manifest-path tools/a733_firmware/probe/Cargo.toml \
+  --target aarch64-unknown-uefi --release
+python3 tools/a733_firmware/test_trial.py
+```

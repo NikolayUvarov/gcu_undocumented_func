@@ -5,7 +5,7 @@
 #[path = "../common/fdt.rs"]
 mod fdt;
 
-use fdt::{board, console, cpus, reserved, Conduit, Led, Tree, Uart, UartKind};
+use fdt::{board, console, cpus, reserved, Conduit, Led, Tree, Uart, UartKind, Watchdog, WatchdogKind};
 
 // QEMU 8.2's `virt,acpi=off,gic-version=2,highmem=off` with four Cortex-A53 and 2 GiB, as U-Boot 2025.10 (Ubuntu's
 // u-boot-qemu) hands it to the loader through the UEFI configuration table.
@@ -80,7 +80,7 @@ fn the_pinephones_tree() {
     assert_eq!((gic.version, gic.distributor, gic.cpu_interface, gic.v2m), (2, 0x01C8_1000, 0x01C8_2000, 0));
     assert_eq!(b.timer, Some(27));
     assert_eq!(b.timer_erratum, Some(fdt::Erratum::Sun50iA64), "the A64's counter erratum is named");
-    assert_eq!(b.watchdog, Some(0x01C2_0CA0), "the A64's watchdog, the A31's (100004-PRT-0015)");
+    assert_eq!(b.watchdog, Some(Watchdog { base: 0x01C2_0CA0, kind: WatchdogKind::A31 }), "the A64's watchdog, the A31's (100004-PRT-0015)");
     assert_eq!(b.psci, Some(Conduit::Smc));
     // UART0 through the alias serial0, a DesignWare 16550 with 32-bit registers, SPI 0, 115200 from stdout-path.
     assert_eq!(b.console, Some(Uart { base: 0x01C2_8000, kind: UartKind::Ns16550 { shift: 2, width: 4, designware: true }, spi: Some(0), speed: Some(115_200) }));
@@ -108,7 +108,7 @@ fn the_orange_pi_zero_plus2s_tree() {
     assert_eq!((gic.version, gic.distributor, gic.cpu_interface, gic.v2m, gic.redistributor, gic.its), (2, 0x01C8_1000, 0x01C8_2000, 0, 0, 0));
     assert_eq!(b.timer, Some(27), "the virtual timer, PPI 11");
     assert_eq!(b.timer_erratum, None, "the A64's counter erratum is the A64's alone");
-    assert_eq!(b.watchdog, Some(0x01C2_0CA0), "the H5's watchdog, the A31's alone in its compatible (100004-PRT-0015)");
+    assert_eq!(b.watchdog, Some(Watchdog { base: 0x01C2_0CA0, kind: WatchdogKind::A31 }), "the H5's watchdog, the A31's alone in its compatible (100004-PRT-0015)");
     assert_eq!(b.psci, Some(Conduit::Smc));
     // UART0 through serial0, a DesignWare 16550 with 32-bit registers 4 bytes apart, SPI 0, 115200 from stdout-path.
     assert_eq!(b.console, Some(Uart { base: 0x01C2_8000, kind: UartKind::Ns16550 { shift: 2, width: 4, designware: true }, spi: Some(0), speed: Some(115_200) }));
@@ -135,7 +135,7 @@ fn the_orange_pi_zero3s_tree() {
     assert_eq!(console(&tree), b.console);
     assert_eq!((b.rtc, b.ecam, b.framebuffer), (None, None, None));
     // The H616's watchdog, named after its own compatible as the A31's (100004-PRT-0015).
-    assert_eq!(b.watchdog, Some(0x0300_90A0));
+    assert_eq!(b.watchdog, Some(Watchdog { base: 0x0300_90A0, kind: WatchdogKind::A31 }));
     assert_eq!(mpidrs(&tree), (vec![0, 1, 2, 3], 0));
     assert!(tree.at_path(b"/memory").is_none());
     // UART1 to UART5 share UART0's page, all disabled in this tree.
@@ -305,4 +305,79 @@ fn a_tree_too_deep_ends_the_walk_and_a_second_root_is_not_read() {
     let mut w = Writer::default();
     w.prop("x", &[1]).begin("").end();
     assert!(!Tree::open(&w.finish()).unwrap().walk(|_| true));
+}
+
+// A synthetic vendor-shaped A733 tree; no captured board DTB enters the repository.
+fn a733_tree(stdout: Option<&[u8]>, bridge_kind: &str, bridge_cells: u32, bridge_parent: u32, ppi: bool, uart_status: &str, uart_width: Option<u32>) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.begin("").cells("#address-cells", &[2]).cells("#size-cells", &[2]).cells("interrupt-parent", &[2]);
+    w.begin("aliases").text("serial0", "/serial@2500000").end();
+    w.begin("chosen");
+    if let Some(path) = stdout { w.prop("stdout-path", path); }
+    w.end();
+    w.begin("interrupt-controller@3400000").text("compatible", "arm,gic-v3").prop("interrupt-controller", &[])
+        .cells("phandle", &[1]).cells("#interrupt-cells", &[3]).cells("reg", &[0, 0x0340_0000, 0, 0x1_0000, 0, 0x0346_0000, 0, 0x10_0000]).end();
+    w.begin("wakeupgen").text("compatible", bridge_kind).prop("interrupt-controller", &[]).cells("phandle", &[2])
+        .cells("#interrupt-cells", &[bridge_cells]).cells("interrupt-parent", &[bridge_parent]).end();
+    w.begin("timer").text("compatible", "arm,armv8-timer").cells("interrupt-parent", &[if ppi { 2 } else { 1 }])
+        .cells("interrupts", &[1, 13, 4, 1, 14, 4, 1, 11, 4, 1, 10, 4]).end();
+    w.begin("serial@2500000").text("compatible", "allwinner,uart-v100").text("status", uart_status)
+        .cells("reg", &[0, 0x0250_0000, 0, 0x400]).cells("interrupts", &[u32::from(ppi), 2, 4]).cells("current-speed", &[115200]);
+    if let Some(width) = uart_width { w.cells("reg-io-width", &[width]); }
+    w.end();
+    w.begin("watchdog@2005000").text("compatible", "allwinner,wdt-v103").cells("reg", &[0, 0x0200_5000, 0, 0x20]).end();
+    w.begin("psci").text("compatible", "arm,psci-1.0").text("method", "smc").end();
+    w.begin("cpus").cells("#address-cells", &[1]).cells("#size-cells", &[0]);
+    for cpu in 0..8 { w.begin(&format!("cpu@{:x}", cpu << 8)).text("device_type", "cpu").text("enable-method", "psci").cells("reg", &[cpu << 8]).end(); }
+    w.end();
+    w.begin("memory@40000000").text("device_type", "memory").cells("reg", &[0, 0x4000_0000, 1, 0]).end();
+    w.begin("reserved-memory").cells("#address-cells", &[2]).cells("#size-cells", &[2]).prop("ranges", &[])
+        .begin("bl31@48000000").cells("reg", &[0, 0x4800_0000, 0, 0x0100_0000]).prop("no-map", &[]).end().end();
+    w.end(); w.finish()
+}
+
+#[test]
+fn a733_uart_alias_interrupts_watchdog_cpus_and_reserved_ram() {
+    let blob = a733_tree(None, "allwinner,sunxi-wakeupgen", 3, 1, false, "okay", None);
+    let tree = Tree::open(&blob).unwrap();
+    let b = board(&tree);
+    assert!(tree.stdout_uses_serial0());
+    assert_eq!(b.console, Some(Uart { base: 0x0250_0000, kind: UartKind::Ns16550 { shift: 2, width: 4, designware: true }, spi: Some(2), speed: Some(115200) }));
+    assert_eq!(b.watchdog, Some(Watchdog { base: 0x0200_5000, kind: WatchdogKind::V103 }));
+    assert_eq!(b.timer, Some(27));
+    assert_eq!(mpidrs(&tree), ((0..8).map(|c| c << 8).collect(), 0));
+    let mut ranges = Vec::new(); reserved(&tree, |a, s| ranges.push((a, s)));
+    assert_eq!(ranges, vec![(0x4800_0000, 0x0100_0000)]);
+    assert_eq!(tree.at_path(b"/memory@40000000").unwrap().first_reg(), Some((0x4000_0000, 0x1_0000_0000)));
+    let mut seen = false;
+    fdt::devices(&tree, |d| if d.compatible == b"allwinner,uart-v100" { seen = true; assert!(d.console); assert_eq!(&d.lines[..d.line_count], &[2]); });
+    assert!(seen);
+}
+
+#[test]
+fn wakeupgen_refuses_ppis_unknown_controllers_wrong_cells_and_cycles() {
+    for (kind, cells, parent, ppi) in [("allwinner,sunxi-wakeupgen", 3, 1, true), ("example,other", 3, 1, false),
+        ("allwinner,sunxi-wakeupgen", 2, 1, false), ("allwinner,sunxi-wakeupgen", 3, 2, false), ("allwinner,sunxi-wakeupgen", 3, 99, false)] {
+        let blob = a733_tree(None, kind, cells, parent, ppi, "okay", None);
+        let tree = Tree::open(&blob).unwrap();
+        assert_eq!(console(&tree).unwrap().spi, None);
+        if ppi { assert_eq!(board(&tree).timer, None); }
+        fdt::devices(&tree, |d| if d.compatible == b"allwinner,uart-v100" { assert_eq!(d.line_count, 0); });
+    }
+}
+
+#[test]
+fn a733_explicit_console_is_not_replaced_by_alias_and_bad_uart_is_refused() {
+    for path in [b"missing\0".as_slice(), b"\0", b"serial0", b"/watchdog@2005000\0"] {
+        let blob = a733_tree(Some(path), "allwinner,sunxi-wakeupgen", 3, 1, false, "okay", None);
+        let tree = Tree::open(&blob).unwrap();
+        assert!(!tree.stdout_uses_serial0());
+        assert_eq!(console(&tree), None);
+    }
+    for (status, width) in [("disabled", None), ("okay", Some(1)), ("okay", Some(3))] {
+        let blob = a733_tree(None, "allwinner,sunxi-wakeupgen", 3, 1, false, status, width);
+        assert_eq!(console(&Tree::open(&blob).unwrap()), None);
+    }
+    let blob = a733_tree(Some(b"serial0:57600n8\0"), "allwinner,sunxi-wakeupgen", 3, 1, false, "okay", Some(4));
+    assert_eq!(console(&Tree::open(&blob).unwrap()).unwrap().speed, Some(57600));
 }

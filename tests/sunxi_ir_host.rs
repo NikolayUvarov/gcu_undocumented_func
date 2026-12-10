@@ -694,7 +694,7 @@ fn the_h5_tree_has_its_cir_disabled_in_a_page_with_r_pio() {
     // The kernel drives nothing in that page: the status LED is PA17 (the main PIO), the watchdog the A31's at 0x01C20CA0.
     let led = fdt::status_led(&tree).expect("a status LED");
     assert!(!(0x01F0_2000..0x01F0_3000).contains(&led.port), "{:#x}", led.port);
-    assert_eq!(fdt::board(&tree).watchdog, Some(0x01C2_0CA0));
+    assert_eq!(fdt::board(&tree).watchdog, Some(fdt::Watchdog { base: 0x01C2_0CA0, kind: fdt::WatchdogKind::A31 }));
     // The R_PRCM's page holds the analog codec's control register too.
     let r_ccu = index(&table, cir::H5_R_CCU).expect("the R_PRCM's node");
     assert_eq!(table.get(r_ccu).unwrap().regs[0], [0x01F0_1400, 0x100]);

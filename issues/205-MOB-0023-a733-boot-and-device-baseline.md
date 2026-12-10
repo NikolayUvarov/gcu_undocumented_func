@@ -1,10 +1,10 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-09: firmware implementation started; Ubuntu NVMe recovered; MIND not booted) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: MIND shell observed on HDMI; native peripherals pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](requests-PRT.md#aarch64-elf-instruction-visibility-at-the-firmware-handoff), [native USB](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](requests-PRT.md#a733-native-pcie-host-after-firmware-exit) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
-The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NPU and peripherals. The existing board images target H5/H618. The A733 vendor boot package overlaps their disk layout, its U-Boot disables UEFI loading, and its DT/resource bindings differ. A working Ubuntu installation is available on a validated replacement microSD. A bounded Gen1 link retry now makes the HUADISK NVMe usable after Ubuntu's SD-root boot; native MIND support and NVMe-root boot remain unimplemented.
+The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NPU and peripherals. The existing board images target H5/H618. The A733 vendor boot package overlaps their disk layout, its U-Boot disables UEFI loading, and its DT/resource bindings differ. A working Ubuntu installation is available on a validated replacement microSD. A bounded Gen1 link retry makes the HUADISK NVMe usable. Ubuntu's SD-loader/NVMe-root trial and return to SD are verified; native MIND boot/storage and SD-less boot remain unverified.
 
 ## Plan
 
@@ -47,9 +47,58 @@ read-only transfers; no SSD partitioning or native storage claim follows.
 ## Bench update — 2026-12-10
 
 The [bring-up record](../docs/boards/orangepi4pro-a733-bringup.md) separates
-captured Linux DT/parser evidence, the tested Ubuntu NVMe-root boot and SD
-return, and the staged, unbooted UEFI candidate. KRN-0340's implementation
-is on its own branch and in fast-test; local FDT/watchdog/IR regressions pass,
-with remote builds/tests ongoing. The three-pin debug header is located in
-the manual, but no USB-UART is connected yet. The physical MIND acceptance
-criteria remain open.
+Linux inventory, the tested Ubuntu NVMe-root boot and SD return, the native
+EFI probe, and MIND's persisted loader HANDOVER. The HDMI-retaining firmware
+revision was also tested on the board; neither a kernel screen nor a UART
+trace has been observed. A reserved-RAM screenshot recovery failed its
+sentinel-retention control and is not kernel evidence. Ubuntu is the default,
+with its aquarium services restored; the diagnostic overlay is disabled.
+
+KRN-0340's implementation and firmware changes are on their own branches and
+in fast-test. The build and targeted checks also pass after merging main's
+round 217. At 17:05 UTC, 43 of 47 standard QEMU groups have captured successful
+exits and four have complete passing transcripts from later-timed-out aggregate
+operations; none remains pending. ARM previous-release, link-update and
+network/TLS/Effector checks passed. The last used a synchronously waited session
+without a controlling terminal after a host process-group stop; test source,
+assertions and timeout were unchanged. Initial failures are retained as evidence.
+There is no full green gate or native MIND support claim. The physical observation
+needed next is recorded in [issues-human](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation).
+
+The loader's AArch64 ELF instruction visibility and the EL1 page-table
+transition are now explicit [PRT review requests](requests-PRT.md#aarch64-elf-instruction-visibility-at-the-firmware-handoff).
+Native boot completion also waits for that review; these are source-level
+questions, not diagnosed causes of the board's stop. No change to the generic
+loader or MMU is included in MOB's delegated DT/watchdog implementation.
+
+## Native device work queued — 2026-12-10
+
+[205-MOB-0025](205-MOB-0025-a733-mmc-v5p3x.md) owns A733 SD v5p3x
+qualification; KRN's binding is requested separately. DRV has the concrete
+GMAC request above, and PRT the native PCIe-host request. Their owners number
+their work; no existing H5/H618 or firmware NVMe result is carried over.
+This separates first kernel entry, persistent storage and the Ethernet path
+needed for native Effector. Wi-Fi/SDIO, Bluetooth and the remaining peripherals
+retain the explicit untested limitations in the inventory and are not implied
+by a working wired path.
+
+## Attended trial — 2026-12-10 17:32 UTC
+
+The maintainer observed `MIND>` on HDMI with the existing cd18692b5 kernel and
+HDMI-retaining firmware. Kernel and shell execution are now observed; the
+UART trace, keyboard input, CPU count and native storage/peripherals are not.
+The confirmed-slot `watchdog-test` image intentionally resets after its CPU
+stop, and Ubuntu recovered with the trial disarmed. The [board record](../docs/boards/orangepi4pro-a733-bringup.md#observed-mind-shell--2026-12-10-1732-utc)
+pins the artifacts and private receipts. Earlier unobserved attempts are not
+classified as failed boots. PRT's generic handoff review remains a review,
+not an explanation of a demonstrated A733 failure.
+
+The newly connected CH340 receives effector485 traffic in Ubuntu. Native
+DWC3/xHCI resources, clocks/PHY and USB enumeration are separate dependencies,
+recorded for KRN and DRV; neither that receive-only check nor the shell prompt
+closes the wired-control acceptance criterion.
+
+The follow-up Linux `mindlink serve` check completed a 256 KiB transfer in
+each direction with byte equality and matching SHA-256. The temporary slave
+was stopped and the cable lease released. This establishes one working
+physical bidirectional exchange on Ubuntu, not a native MIND USB result.
