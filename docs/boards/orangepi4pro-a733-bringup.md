@@ -110,8 +110,34 @@ REACHED record SHA-256:
 The pinned platform's `SunxiHdmiDxe/HdmiOnExitBootServices` explicitly disables
 the display layer and blender. The MIND candidate builder now retains this
 scanout, whose GOP memory remains reserved; this is a source-level finding,
-not yet a successful hardware display result. An all-zero read of the old
-framebuffer after Ubuntu restarted does not identify where MIND stopped.
+not yet a successful hardware display result. The revised candidate built locally
+at `5d260ab9f`; all twelve packaging/input checks passed after its merge into
+fast-test `003819c4e`, and disassembly confirms the HDMI exit callback is a
+single RET. Its uImage SHA-256 is
+`663da685331a3d24498e63926347932a95b84e5156fda9cdc2091ff39224e487`.
+The board persisted a new `MIND-REACHED 1 2 HANDOVER` and returned to Ubuntu;
+that remains loader evidence, not a kernel-entry observation.
+
+Ubuntu's boot log identifies its SWIOTLB pool as 0xf7000000..0xff000000,
+covering the MIND GOP buffer. An all-zero read after Ubuntu's restart is
+therefore not evidence that MIND wrote nothing. A private diagnostic Ubuntu
+DT overlay reserves 0xfe000000..0xfe800000; the next Linux boot allocated
+SWIOTLB at 0xf6000000..0xfe000000 instead. The final overlay retains Linux's
+linear mapping (no `no-map` property), since this vendor kernel refuses
+`/dev/mem` access to its no-map range. It is loaded beside the PCIe Gen1
+overlay, and does not change MIND's supplied DT or the disk layout. Its
+SHA-256 is `8c37da27f63097cf7b66c5891debadf1f593cc655432a2a2b1e3caffd9ac5478`.
+A bounded watchdog-only trial checked this reservation with a read-back-verified
+8 MiB pattern, SHA-256
+`ef99d513dd460624ef017b5dd60062d0858cde7e2d1199c68a4c4a93bc23169f`.
+After reset, its hash was
+`1fd4d01834e3c361a3b86cccf945f390ed75886d9ac838776e3b44652882acaa`;
+no page or byte matched the pattern (alternating FF/00 regions). Thus this
+reset/recovery path does not retain the tested framebuffer even when Linux's
+allocator and SWIOTLB exclude it. The exact clearing stage is not established.
+The temporary overlay was disabled in orangepiEnv after the experiment.
+Recovered RAM is not used as evidence of a kernel message. HDMI observation
+or the pending UART connection is still needed.
 
 ## Next hardware evidence
 
