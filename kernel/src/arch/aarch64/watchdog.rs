@@ -19,15 +19,9 @@ static LED: AtomicUsize = AtomicUsize::new(0);
 struct Mapped(usize);
 
 impl Registers for Mapped {
+    fn layout(&self) -> Layout { if super::board::get(&super::board::WATCHDOG_V103) != 0 { V103 } else { A31 } }
     fn read(&mut self, offset: usize) -> u32 { unsafe { core::ptr::read_volatile((self.0 + offset) as *const u32) } }
     fn write(&mut self, offset: usize, value: u32) { unsafe { core::ptr::write_volatile((self.0 + offset) as *mut u32, value) } }
-}
-
-struct Watchdog(usize);
-impl Registers for Watchdog {
-    fn layout(&self) -> Layout { if super::board::get(&super::board::WATCHDOG_V103) != 0 { V103 } else { A31 } }
-    fn read(&mut self, offset: usize) -> u32 { Mapped(self.0).read(offset) }
-    fn write(&mut self, offset: usize, value: u32) { Mapped(self.0).write(offset, value); }
 }
 
 /// Nothing to arm before the page tables here: the A31's timer is MMIO (801-KRN-0258).
@@ -47,7 +41,7 @@ pub fn start() {
     let base = super::board::get(&super::board::WATCHDOG);
     if base == 0 { return crate::serial_print("MIND CORE KERNEL: WATCHDOG: NONE (THE FIRMWARE NAMES NO WATCHDOG THIS KERNEL DRIVES)\n"); }
     let kind = if super::board::get(&super::board::WATCHDOG_V103) != 0 { "V103" } else { "A31" };
-    match arm(&mut Watchdog(base)) {
+    match arm(&mut Mapped(base)) {
         Ok(()) => {
             BASE.store(base, Ordering::Release);
             let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: WATCHDOG: ALLWINNER {} AT {:#x}, A RESET AFTER {} S WITHOUT THE BOOT CPU'S TICK\r", kind, base, SECONDS);
@@ -63,7 +57,7 @@ pub fn hardware_end() -> bool { false }
 /// On the boot CPU's tick, every second.
 pub fn feed() {
     let base = BASE.load(Ordering::Relaxed);
-    if base != 0 { restart(&mut Watchdog(base)); }
+    if base != 0 { restart(&mut Mapped(base)); }
     let port = LED.load(Ordering::Relaxed);
     if port != 0 { let mut pins = Mapped(port); let value = pins.read(0x10) ^ 1 << super::board::get(&super::board::STATUS_PIN); pins.write(0x10, value); }
 }
@@ -71,7 +65,7 @@ pub fn feed() {
 /// Before a halt the kernel chose, a reboot or a power-off.
 pub fn stop() {
     let base = BASE.swap(0, Ordering::AcqRel);
-    if base != 0 { disable(&mut Watchdog(base)); }
+    if base != 0 { disable(&mut Mapped(base)); }
 }
 
 /// Before a reboot (100004-PRT-0020): no longer fed, and armed to reset the system 0.5 s on, before TF-A's own 1 s wait
@@ -79,5 +73,5 @@ pub fn stop() {
 pub fn backstop() {
     BASE.store(0, Ordering::Release);
     let base = super::board::get(&super::board::WATCHDOG);
-    if base != 0 && arm_at(&mut Watchdog(base), HALF).is_ok() { crate::serial_print("MIND CORE KERNEL: WATCHDOG: A RESET IN 0.5 S UNLESS THE FIRMWARE'S COMES FIRST\n"); }
+    if base != 0 && arm_at(&mut Mapped(base), HALF).is_ok() { crate::serial_print("MIND CORE KERNEL: WATCHDOG: A RESET IN 0.5 S UNLESS THE FIRMWARE'S COMES FIRST\n"); }
 }
