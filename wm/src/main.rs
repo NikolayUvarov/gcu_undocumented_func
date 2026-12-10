@@ -615,6 +615,7 @@ impl FrameTimes {
             let world = scene.world();
             mind::println!("[WM] AQUARIUM STEP {}: {} FISH ({} MADE, {} GONE), SEGMENT {}, {} MS DROPPED, {} KIB, {}", world.steps, world.fish.len(), world.made,
                            world.retired, world.origin, scene.dropped_ms, scene.workspace() / 1024, wm::background::memory_line(free));
+            mind::println!("[WM] AQUARIUM FOOD: {} MORSELS HERE, {} EATEN", world.morsels_here(), world.eaten);
         }
         *self = FrameTimes { logged: true, ..FrameTimes::default() };
     }

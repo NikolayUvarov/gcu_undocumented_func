@@ -1,6 +1,6 @@
 # Native ASCII aquarium background and camera modes
 
-**Type:** feature specification · **Owner:** APP, as [000-APP-0171](../issues/000-APP-0171-a-native-ascii-aquarium-in-wm.md), the renderer included · **Priority:** P2 · **Status:** in progress (2026-12-09): both modes implemented in `wm/src/aquarium/`, with host tests, a check in the QEMU wm suite and the QEMU `reef` suite's measurement (30 minutes at 1920 × 1080 on x86, 5 minutes on aarch64); the 30-minute run on a machine running MIND Core itself and the Orange Pi 4 Pro not yet · **Blocked by:** —; Orange Pi 4 Pro validation alone waits for its platform port · **Roadmap:** G, user tools / window manager · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3.
+**Type:** feature specification · **Owner:** APP, as [000-APP-0171](../issues/000-APP-0171-a-native-ascii-aquarium-in-wm.md), the renderer included · **Priority:** P2 · **Status:** in progress (2026-12-10): `aquarium` and `travel` (000-APP-0171), `fish-eye` and `showcase` (000-APP-0172), and the food, the unicornfish, the moray and the light shafts in the world (000-APP-0173) implemented in `wm/src/aquarium/`, with host tests, checks in the QEMU wm suite and the QEMU `reef` suite's measurement (30 minutes at 1920 × 1080 on x86, 5 minutes on aarch64, before the food); the 30-minute run on a machine running MIND Core itself and the Orange Pi 4 Pro, and a visual check of the 2026-12-10 additions on a named target, not yet · **Blocked by:** —; Orange Pi 4 Pro validation alone waits for its platform port · **Roadmap:** G, user tools / window manager · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3.
 
 Requested by the maintainer on 2026-12-09. The binding track request is in
 [requests-APP](../issues/requests-APP.md#native-ascii-aquarium-and-forward-travel-2026-12-09).
@@ -9,9 +9,13 @@ that track or introduce an unallocated task number.
 
 **Scope update, 2026-12-10:** the maintainer also requires **Fish first person**
 and **Showcase** as separate desktop background modes. These two modes are
-requested, not implemented in native MIND. APP's follow-up request is
-[recorded here](../issues/requests-APP.md#fish-first-person-and-showcase-desktop-modes-mob-2026-12-10).
-The implementation status above applies to the original local/travel modes.
+were requested then; APP's follow-up request was
+[recorded here](../issues/requests-APP.md#fish-first-person-and-showcase-desktop-modes-mob-2026-12-10),
+and they are implemented under
+[000-APP-0172](../issues/000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md),
+the food, the two new fish and the shafts in the world under
+[000-APP-0173](../issues/000-APP-0173-food-new-fish-and-world-light-in-the-aquarium.md);
+the status above says what evidence each has and what is still missing.
 
 ## Problem
 
@@ -38,8 +42,8 @@ transport are not runtime prerequisites for this background.
 
 - Select **Aquarium** in the background settings and choose **Aquarium**,
   **Forward travel**, **Fish first person** or **Showcase** for camera motion.
-  Existing backgrounds remain selectable. First person and Showcase are
-  additions requested on 2026-12-10, not present settings yet.
+  Existing backgrounds remain selectable. First person and Showcase,
+  requested on 2026-12-10, are settings since 000-APP-0172.
 - Aquarium mode keeps fish and a reef/anemone in a local scene with gentle
   camera tracking, independent continuous fish motion and several sizes.
 - Forward travel moves the camera through three-dimensional space. Distant

@@ -3,15 +3,18 @@
 //! timing, 10 000 segments crossed and eight hours simulated within every cap, the static fallback when memory is
 //! refused, and what a frame shows: three designs of fish, the anemone, open water and no stale cells. 000-APP-0172:
 //! the view that turns, first person through one fish's turns and the window's moves both ways, and Showcase's cycles,
-//! every handoff continuous with no fish made or lost there.
+//! every handoff continuous with no fish made or lost there. 000-APP-0173: a morsel eaten once by one fish and back
+//! where the seed puts it, food eaten and drawn in every camera mode within its pool, the unicornfish's and the moray's
+//! shapes and swimming apart from the others, and beams that stand in the world as the camera moves and turns.
 #![allow(dead_code)]
 extern crate alloc;
 
 #[path = "../wm/src/aquarium/mod.rs"]
 mod aquarium;
 
-use aquarium::fish::Design;
-use aquarium::draw::{ahead, View};
+use aquarium::fish::{Design, Fish, Role, DESIGNS, HUNGRY};
+use aquarium::food::{Shrimp, PER_SEGMENT, RESPAWN};
+use aquarium::draw::{ahead, shafts, Grid, View, FIN, FISH, FOOD};
 use aquarium::math::{self, atan2, cos, exp_neg, mul, q, sin, sqrt, turn_to, Rng, F, ONE, V3};
 use aquarium::world::{schedule, Eye, World, DWELL_MS, EASE_MS, FLOOR, LEG, SEG, TRAVEL_MS};
 use aquarium::{Aquarium, Cell, Follow, Motion, Phase, Settings, Showtimes, CATCH_UP, STEP_MS};
@@ -116,7 +119,7 @@ fn speed_zero_holds_the_camera_while_fish_swim() {
 fn ten_thousand_segments_within_every_cap() {
     let mut w = World::new(0xF15, Motion::Travel, 5, 10).unwrap();
     let first = w.origin;
-    let (mut most_fish, mut designs) = (0, [false; 3]);
+    let (mut most_fish, mut designs) = (0, [false; 5]);
     let bytes = w.bytes();
     let mut ids = std::collections::HashSet::new();
     while w.origin - first < 10_000 {
@@ -124,7 +127,7 @@ fn ten_thousand_segments_within_every_cap() {
         if w.steps % 20 == 0 { w.check().unwrap_or_else(|e| panic!("step {}: {}", w.steps, e)); }
         most_fish = most_fish.max(w.fish.len());
         for f in &w.fish {
-            designs[match f.design { Design::Clown => 0, Design::Chromis => 1, Design::Tang => 2 }] = true;
+            designs[DESIGNS.iter().position(|&d| d == f.design).unwrap()] = true;
             ids.insert(f.id);
         }
         assert_eq!(w.bytes(), bytes, "memory stays where it began");
@@ -132,7 +135,7 @@ fn ten_thousand_segments_within_every_cap() {
     w.check().unwrap();
     assert!(w.rebased >= 10_000, "rebased {} times", w.rebased);
     assert!(most_fish <= 32 && most_fish >= 12, "{} fish at most", most_fish);
-    assert_eq!(designs, [true; 3], "every design met");
+    assert_eq!(designs, [true; 5], "every design met");
     assert!(ids.len() > 2_000, "{} fish met on the way", ids.len());
     assert!(w.retired > 1_000);
 }
@@ -200,7 +203,7 @@ fn a_frame_shows_the_anemone_fish_and_water() {
 #[test]
 fn travel_meets_every_design_and_passes_fish() {
     let mut a = Aquarium::new(settings(Motion::Travel), 11, 160, 48).unwrap();
-    let mut seen = [false; 3];
+    let mut seen = [false; 5];
     let mut passed = 0;
     let mut near: std::collections::HashMap<u64, F> = Default::default();
     for step in 0..(5 * 60 * 20) {
@@ -209,13 +212,14 @@ fn travel_meets_every_design_and_passes_fish() {
         let cam = w.camera();
         for f in &w.fish {
             let dz = f.pos.z - cam.z;
-            if dz > 0 && dz < q!(12.0) { seen[match f.design { Design::Clown => 0, Design::Chromis => 1, Design::Tang => 2 }] = true; }
+            if dz > 0 && dz < q!(12.0) { seen[DESIGNS.iter().position(|&d| d == f.design).unwrap()] = true; }
             if let Some(&before) = near.get(&f.id) { if before > 0 && dz <= 0 { passed += 1; } }
             near.insert(f.id, dz);
         }
         if step % 600 == 0 { a.render(); }
     }
-    assert_eq!(seen, [true; 3], "three designs within 12 units in five minutes");
+    eprintln!("designs seen in five minutes: {:?}", seen);
+    assert_eq!(seen, [true; 5], "every design within 12 units in five minutes");
     assert!(passed >= 5, "{} fish passed the camera", passed);
     let _ = SEG;
 }
@@ -464,4 +468,219 @@ fn motions_change_within_one_reef_and_a_missing_fish_is_refused() {
     // aquarium and travel start the reef again, as before
     assert!(a.configure(Settings { seed: Some(seed), ..settings(Motion::Aquarium) }));
     assert_eq!(a.digest(), Aquarium::new(Settings { seed: Some(seed), ..settings(Motion::Aquarium) }, seed, 120, 40).unwrap().digest());
+}
+
+// 000-APP-0173 ---------------------------------------------------------------------------------------------------
+
+// The morsels of the window: (segment id, number, the morsel).
+fn morsels(w: &World) -> Vec<(i64, u8, Shrimp)> {
+    w.segs.iter().flat_map(|s| s.food[..s.nfood].iter().enumerate().map(move |(k, m)| (s.id, k as u8, *m))).collect()
+}
+
+#[test]
+fn a_morsel_is_eaten_once_by_one_fish_and_comes_back_where_the_seed_puts_it() {
+    let setup = || {
+        let mut w = World::new(0xF00D, Motion::Aquarium, 3, 5).unwrap();
+        for _ in 0..20 { w.step(); }
+        let (id, k, m) = morsels(&w).into_iter().find(|m| m.2.here()).expect("a morsel in the window");
+        // every other morsel gone a while, every fish full but two, whose mouths are at the morsel and after it
+        for s in w.segs.iter_mut() { for (j, o) in s.food.iter_mut().enumerate() { if (s.id, j as u8) != (id, k) { o.gone = RESPAWN; } } }
+        for f in w.fish.iter_mut() { f.hunger = 0; }
+        let t = w.time() + q!(0.05);
+        let p = m.at(t);
+        for (n, f) in w.fish.iter_mut().take(2).enumerate() {
+            f.yaw = if n == 0 { 0 } else { ONE / 2 };
+            f.pitch = 0;
+            f.pos = p.sub(f.heading().scale(mul(f.length, q!(0.45))));
+            (f.hunger, f.prey, f.timer, f.target) = (ONE, Some((id, k)), q!(5.0), p);
+        }
+        (w, id, k, m)
+    };
+    let (mut w, id, k, m) = setup();
+    let ids: Vec<u64> = w.fish.iter().take(2).map(|f| f.id).collect();
+    w.step();
+    w.check().unwrap();
+    assert_eq!(w.eaten, 1, "one bite");
+    let fed: Vec<&Fish> = w.fish.iter().filter(|f| ids.contains(&f.id) && f.hunger < HUNGRY).collect();
+    assert_eq!(fed.len(), 1, "one fish ate: hungers {:?}", w.fish.iter().take(2).map(|f| f.hunger).collect::<Vec<_>>());
+    assert!(w.fish.iter().filter(|f| ids.contains(&f.id)).all(|f| f.prey.is_none()), "neither goes on after it");
+    let gone = morsels(&w).into_iter().find(|o| (o.0, o.1) == (id, k)).unwrap().2;
+    assert_eq!((gone.gone, gone.gen), (RESPAWN, 1), "gone for its time, eaten once");
+    // Nobody can eat it while it is gone, and it is back after 30 s, where (seed, segment, number, meals) put it.
+    let mut steps = 0;
+    while morsels(&w).into_iter().find(|o| (o.0, o.1) == (id, k)).unwrap().2.gone > 0 {
+        w.step();
+        steps += 1;
+        assert_eq!(w.eaten, 1, "eaten once");
+    }
+    assert_eq!(steps, RESPAWN as u32);
+    let back = morsels(&w).into_iter().find(|o| (o.0, o.1) == (id, k)).unwrap().2;
+    assert_eq!(back.gen, 1);
+    assert_ne!(back.home, m.home, "somewhere else in its segment");
+    let start = (id - w.origin) * SEG as i64;
+    assert!((back.home.z as i64) >= start && (back.home.z as i64) < start + SEG as i64, "within its segment");
+    assert!(back.home.y > FLOOR && back.home.y < FLOOR + q!(1.0), "near the floor");
+    let (mut again, ..) = setup();
+    for _ in 0..=RESPAWN { again.step(); }
+    let twin = morsels(&again).into_iter().find(|o| (o.0, o.1) == (id, k)).unwrap().2;
+    assert_eq!(twin.home, back.home, "the same morsel from the same seed and meals");
+}
+
+#[test]
+fn food_is_eaten_and_drawn_in_every_motion_within_its_pool() {
+    for motion in [Motion::Aquarium, Motion::Travel, Motion::FishEye, Motion::Showcase] {
+        let mut a = Aquarium::new(Settings { density: 4, ..settings(motion) }, 0x5A, 160, 48).unwrap();
+        let bytes = a.workspace();
+        let (mut drawn, mut most, mut hungry) = (0, 0, 0);
+        for step in 0..(5 * 60 * 20) {
+            a.advance(STEP_MS);
+            let w = a.world();
+            if step % 20 == 0 { w.check().unwrap_or_else(|e| panic!("{:?} step {}: {}", motion, step, e)); }
+            most = most.max(morsels(w).len());
+            hungry += w.fish.iter().filter(|f| f.prey.is_some()).count();
+            if step % 50 == 0 {
+                a.render();
+                if a.grid().owner.contains(&FOOD) { drawn += 1; }
+                assert_eq!(a.workspace(), bytes);
+            }
+        }
+        let w = a.world();
+        eprintln!("{:?}: {} eaten, {} frames of 120 with food, {} morsels at most, {} fish-steps hunting", motion, w.eaten, drawn, most, hungry);
+        assert!(most <= PER_SEGMENT * 12, "the pool is bounded");
+        assert!(w.eaten >= 1, "{:?}: fish eat", motion);
+        assert!(drawn >= 6, "{:?}: food drawn in {} frames", motion, drawn);
+    }
+}
+
+// One fish of `design`, `length` long, alone in a grid of 200 × 60, swimming to the right three units ahead of the
+// camera, its tail beating at `phase`: the cells it covers, (left, right, top, bottom), and the cell of its snout.
+fn alone(design: Design, length: F, phase: F) -> (Grid, (i64, i64, i64, i64), (i64, i64)) {
+    let view = View::new(V3::new(0, 0, 0), 200, 60, FLOOR);
+    let mut grid = Grid::new(200, 60).unwrap();
+    grid.clear(&view);
+    let mut f = Fish::new(7, design, length, Role::Wander, V3::new(0, 0, q!(3.0)), 0, Rng::new(1));
+    f.phase = phase;
+    f.draw(&mut grid, &view, 0);
+    let mut b = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
+    for r in 0..60 { for c in 0..200 {
+        if [FISH, FIN].contains(&grid.owner[r * 200 + c]) { b = (b.0.min(c as i64), b.1.max(c as i64), b.2.min(r as i64), b.3.max(r as i64)); }
+    } }
+    let snout = view.project(f.mouth()).unwrap();
+    (grid, b, (snout.col(), snout.row()))
+}
+
+// How many times the body's bend changes sign from the snout to the tail.
+fn crossings(design: Design, phase: F) -> usize {
+    let mut f = Fish::new(7, design, ONE, Role::Wander, V3::default(), 0, Rng::new(1));
+    f.phase = phase;
+    let bends: Vec<F> = (0..=64).map(|i| f.sway(i * ONE / 64)).collect();
+    bends.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count()
+}
+
+#[test]
+fn the_unicornfish_and_the_moray_differ_from_the_others_in_shape_and_swimming() {
+    let aspect = |d: Design| { let (_, b, _) = alone(d, ONE, 0); ((b.1 - b.0 + 1) as F * ONE) / (2 * (b.3 - b.2 + 1)) as F };
+    let shapes: Vec<(Design, F)> = DESIGNS.iter().map(|&d| (d, aspect(d))).collect();
+    eprintln!("length over height, in units: {:?}", shapes.iter().map(|(d, a)| (d, *a as f64 / 65536.0)).collect::<Vec<_>>());
+    let moray = aspect(Design::Moray);
+    assert!(moray > 5 * ONE, "a moray is long and thin: {}", moray as f64 / 65536.0);
+    assert!(shapes.iter().filter(|s| s.0 != Design::Moray).all(|s| s.1 * 2 < moray), "and twice as long for its height as any other");
+    // The horn: cells ahead of the unicornfish's snout and above it, none ahead of the tang's.
+    let (grid, b, snout) = alone(Design::Unicorn, ONE, 0);
+    let ahead: Vec<(i64, i64)> = (0..60).flat_map(|r| (0..200).map(move |c| (c as i64, r as i64)))
+        .filter(|&(c, r)| c > snout.0 + 1 && grid.owner[(r * 200 + c) as usize] == FIN).collect();
+    assert!(ahead.len() >= 3 && ahead.iter().all(|&(_, r)| r <= snout.1), "the horn ahead of the snout and above it: {:?} from {:?}", ahead, snout);
+    assert!(b.1 > snout.0 + 2);
+    let (_, tang, snout) = alone(Design::Tang, ONE, 0);
+    assert!(tang.1 <= snout.0 + 1, "no horn on a tang: {} from {}", tang.1, snout.0);
+    // Swimming: more than a whole wave along a moray's body at every beat, at most one sign change along any other's.
+    let over = |d: Design| (0..32).map(|k| crossings(d, k * ONE / 32)).collect::<Vec<_>>();
+    let m = over(Design::Moray);
+    assert!(m.iter().all(|&n| n >= 2), "a moray's waves: {:?}", m);
+    for d in [Design::Clown, Design::Chromis, Design::Tang, Design::Unicorn] {
+        let n = over(d);
+        assert!(n.iter().filter(|&&c| c <= 1).count() >= 24, "{:?}'s waves: {:?}", d, n);
+    }
+    // The moray swims slower for its length: the same effort carries it fewer body lengths.
+    let run = |d: Design| { let mut f = Fish::new(7, d, ONE, Role::Wander, V3::default(), 0, Rng::new(1)); f.target = V3::new(q!(100.0), 0, 0); f.cruise = ONE; for _ in 0..200 { f.step(); } f.pos.x };
+    assert!(run(Design::Moray) * 2 < run(Design::Clown), "moray {} clown {}", run(Design::Moray), run(Design::Clown));
+}
+
+// The cells a view's beams light, alone: (col, row) of each whose water they brighten by a twentieth or more.
+fn beams(view: &View, t: F, seed: u64, base: i64) -> Vec<(usize, usize)> {
+    let mut g = Grid::new(view.cols, view.rows).unwrap();
+    g.clear(view);
+    let clear = g.cells.clone();
+    shafts(&mut g, view, t, seed, base);
+    let sum = |c: u32| (c >> 16 & 255) + (c >> 8 & 255) + (c & 255);
+    (0..g.cells.len()).filter(|&i| sum(g.cells[i].bg) * 20 >= sum(clear[i].bg) * 21 + 20).map(|i| (i % view.cols, i / view.cols)).collect()
+}
+
+// The shift in columns that lays the most of `a`'s lit cells on `b`'s.
+fn shift(a: &[(usize, usize)], b: &[(usize, usize)]) -> i64 {
+    let b: std::collections::HashSet<(i64, i64)> = b.iter().map(|&(c, r)| (c as i64, r as i64)).collect();
+    (-60..=60).max_by_key(|dx| (a.iter().filter(|&&(c, r)| b.contains(&(c as i64 + dx, r as i64))).count(), -(*dx as i64).abs())).unwrap()
+}
+
+#[test]
+fn beams_stand_in_the_world_as_the_camera_moves_and_turns() {
+    let (seed, base) = (0xBEA, 400 * ONE as i64);
+    let cam = V3::new(0, q!(-0.25), q!(20.0));
+    let a = beams(&View::new(cam, 160, 48, FLOOR), 0, seed, base);
+    assert!(a.len() > 100, "{} cells lit", a.len());
+    // The camera a unit to the right: the beams go left on the screen, and further for the near ones.
+    let b = beams(&View::new(cam.add(V3::new(ONE, 0, 0)), 160, 48, FLOOR), 0, seed, base);
+    assert_ne!(a, b);
+    assert!(shift(&a, &b) < 0, "they move left: {}", shift(&a, &b));
+    // Turned a little to the left: the beams go right; a half turn shows others.
+    let c = beams(&View::turned(cam, ONE / 4 + q!(0.03), 0, 160, 48, FLOOR), 0, seed, base);
+    // 0.03 of a turn is 120 × tan(10.8°), 23 columns
+    assert!((18..=28).contains(&shift(&a, &c)), "they move right: {}", shift(&a, &c));
+    let d = beams(&View::turned(cam, ONE * 3 / 4, 0, 160, 48, FLOOR), 0, seed, base);
+    assert!(!d.is_empty() && d != a);
+    // Whatever is nearer than a beam keeps its colour.
+    let view = View::new(cam, 160, 48, FLOOR);
+    let mut g = Grid::new(160, 48).unwrap();
+    g.clear(&view);
+    for z in g.depth.iter_mut() { *z = q!(1.0); }
+    let before = g.cells.clone();
+    shafts(&mut g, &view, 0, seed, base);
+    assert_eq!(g.cells, before, "nothing in front of a beam is lit");
+    // Walking and turning through the beams, past their feet and under them: never a streak, a row lit across most of
+    // the screen while the rows two above and below it are lit across less than half as much.
+    for k in 0..400 {
+        let at = cam.add(V3::new(mul(q!(3.0), sin(k * ONE / 400)), 0, k * q!(0.05)));
+        let view = View::turned(at, (k * ONE / 160) & 0xFFFF, mul(q!(0.04), sin(k * ONE / 50)), 160, 48, FLOOR);
+        let lit = beams(&view, k * q!(0.05), seed, base);
+        let n: Vec<usize> = (0..48).map(|r| lit.iter().filter(|c| c.1 == r).count()).collect();
+        for r in 0..48usize {
+            let near = [r.checked_sub(2), Some(r + 2).filter(|&x| x < 48)].into_iter().flatten().map(|x| n[x]).max().unwrap();
+            assert!(n[r] < 120 || near * 2 >= n[r], "step {}: row {} lit across {} cells, its neighbours {}", k, r, n[r], near);
+        }
+    }
+}
+
+#[test]
+fn beams_follow_the_camera_through_first_person_and_showcase() {
+    for motion in [Motion::FishEye, Motion::Showcase] {
+        let mut a = Aquarium::new(Settings { show: Showtimes { anemone: 10, travel: 10, fish: 10, blend: 2 }, ..settings(motion) }, 9, 120, 40).unwrap();
+        let (mut turned, mut moved) = (0, 0);
+        let mut last: Option<(Eye, Vec<(usize, usize)>)> = None;
+        for step in 0..3600 {
+            a.advance(STEP_MS);
+            if step % 40 != 0 { continue; }
+            let w = a.world();
+            let lit = beams(&w.view(120, 40), w.time(), w.seed, w.origin * SEG as i64);
+            if let Some((eye, before)) = &last {
+                let turn = turn_to(eye.yaw, w.eye.yaw).abs();
+                if (turn > q!(0.01) || w.eye.at.sub(eye.at).len() > q!(0.3)) && !before.is_empty() {
+                    if turn > q!(0.01) { turned += 1; } else { moved += 1; }
+                    assert_ne!(&lit, before, "{:?} step {}: the camera moved, the beams did not", motion, step);
+                }
+            }
+            last = Some((w.eye, lit));
+        }
+        eprintln!("{:?}: {} turns and {} moves seen", motion, turned, moved);
+        assert!(turned >= 5 && turned + moved >= 20, "{:?}: {} turns, {} moves", motion, turned, moved);
+    }
 }

@@ -18792,7 +18792,7 @@ def wm_suite(vm):
     out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; aquarium-motion = fish-eye; "
                                         "aquarium-follow = 9999", again=.5)
     require(out, "[WM] AQUARIUM SEED 7 (SET): FISH-EYE ON ")
-    eye = re.search(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \((CLOWN|CHROMIS|TANG), (\d+\.\d\d) LONG\)", out)
+    eye = re.search(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \((CLOWN|CHROMIS|TANG|UNICORN|MORAY), (\d+\.\d\d) LONG\)", out)
     assert eye, out[-2000:]
     require(out, f"[WM] AQUARIUM FOLLOW 9999 REFUSED: NO FISH HAS THAT NUMBER; FISH {eye[1]} FOLLOWED")
     eye_moved = sum(colour(px, py) != colour(px, py, 1) for py in range(32, height - 32, 8) for px in range(0, width, 8))
@@ -20341,8 +20341,9 @@ def reef_check(args, disk):
     second on wm's 240 x 67 cells, nothing over it. Each minute wm logs its frame times and the scene's steps, fish,
     segment, dropped time, memory and the free memory; once a minute a key goes from QEMU's monitor to wm and the time
     to its state line is taken. The numbers are this host's and this QEMU's, printed as such (MC-12.1); the checks hold
-    the scene's memory still, the free memory from falling, the fish within 32 and the travel going on. On aarch64 the
-    screen is the firmware's (ramfb sets no other mode)."""
+    the scene's memory still, the free memory from falling, the fish within 32 and the travel going on, and the food
+    (000-APP-0173) within its pool of 24 and eaten. On aarch64 the screen is the firmware's (ramfb sets no other
+    mode)."""
     x86 = args.arch == "x86_64"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"] if x86 else [])
     try:
@@ -20376,8 +20377,11 @@ def reef_check(args, disk):
     frames = [tuple(map(int, m)) for m in re.findall(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE, (\d+) MS AT MOST, (\d+) FRAMES IN (\d+) S", log)]
     # The free memory is read once a second: the first line, at the first frame, may come before it ("MEM - FREE": -1).
     scene = [tuple(int(v or -1) for v in m) for m in re.findall(r"\[WM\] AQUARIUM STEP (\d+): (\d+) FISH \((\d+) MADE, (\d+) GONE\), SEGMENT (-?\d+), (\d+) MS DROPPED, (\d+) KIB, MEM (?:(\d+) MiB|-) FREE", log)]
+    food = [tuple(map(int, m)) for m in re.findall(r"\[WM\] AQUARIUM FOOD: (\d+) MORSELS HERE, (\d+) EATEN", log)]
     minutes = int(args.reef_minutes)
-    assert len(frames) >= minutes and len(scene) >= minutes, log[-3000:]
+    assert len(frames) >= minutes and len(scene) >= minutes and len(food) >= minutes, log[-3000:]
+    assert all(f[0] <= 24 for f in food) and all(b[1] >= a[1] for a, b in zip(food, food[1:])), food
+    assert minutes < 5 or food[-1][1] > 0, food  # in five minutes, fish have eaten
     assert all(s[6] == scene[0][6] for s in scene), [s[6] for s in scene]  # the scene's memory does not grow
     assert all(s[1] <= 32 for s in scene), [s[1] for s in scene]
     assert all(b[0] > a[0] for a, b in zip(scene, scene[1:])), [s[0] for s in scene]  # its clock goes on
@@ -20391,13 +20395,13 @@ def reef_check(args, disk):
     assert drawn >= 50 or rate >= 8, (drawn, rate, frames)
     print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU for {args.arch}, "
           f"{args.cpus} CPUs; {reef[1]}x{reef[2]} cells, {reef[3]} KiB", flush=True)
-    print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB", flush=True)
-    for k, (f, s) in enumerate(zip(frames[1:], scene[1:]), 1):
-        print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}", flush=True)
+    print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB  food  eaten", flush=True)
+    for k, (f, s, e) in enumerate(zip(frames[1:], scene[1:], food[1:]), 1):
+        print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}  {e[0]:4}  {e[1]:5}", flush=True)
     latencies.sort()
     print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}: the scene's memory "
           f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
-          f"{scene[-1][4] - scene[0][4]} segments travelled, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
+          f"{scene[-1][4] - scene[0][4]} segments travelled, {food[-1][1]} morsels eaten, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
           f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of 10, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
           f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 

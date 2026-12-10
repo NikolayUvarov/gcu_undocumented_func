@@ -5,9 +5,11 @@
 //! window's first segment and moved back a whole segment at a time, exactly, so long travel adds no jitter.
 //! `fish-eye` and `showcase` (000-APP-0172) turn the camera: it looks out of a fish's eyes, or goes round an anemone,
 //! a journey along the reef and a fish's first person, blending from one to the next; the window then reaches both
-//! ways, as the fish may turn back.
+//! ways, as the fish may turn back. 000-APP-0173: food in every segment that hungry fish go for and eat, and a
+//! unicornfish and a moray among the fish that pass.
 use super::draw::{ahead, outline, shafts, Grid, View, FOG_FAR, REEF, ROCK};
-use super::fish::{Design, Fish, Role, STEP};
+use super::fish::{Design, Fish, Role, HUNGRY, STARE, STEP};
+use super::food::{Shrimp, BITE, PER_SEGMENT, SEE};
 use super::math::{cos, div, hash, lerp, mul, q, rgb, sin, smooth, sqrt, sqrt64, turn_to, Rng, F, ONE, V3};
 use super::reef::{draw_motes, respawn, sand, step_motes, Anemone, Coral, Mote, Rock, Stand};
 use alloc::vec::Vec;
@@ -95,9 +97,15 @@ const INSIDE: F = q!(0.6);
 // Showcase turns to a fish within this of the camera, the journey going on a little for one to come.
 const NEAR_FISH: F = q!(10.0);
 
-/// A segment of the reef: its number and what stands in it.
+/// A segment of the reef: its number, what stands in it and its food.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Segment { pub id: i64, pub rocks: [Rock; 4], pub nrocks: usize, pub corals: [Stand; 7], pub ncorals: usize }
+pub struct Segment { pub id: i64, pub rocks: [Rock; 4], pub nrocks: usize, pub corals: [Stand; 7], pub ncorals: usize, pub food: [Shrimp; PER_SEGMENT], pub nfood: usize }
+
+/// A resident goes for food only this near its anemone; a fish gives up on food it has not caught in this many seconds.
+const HOME_FOOD: F = q!(2.5);
+const HUNT_S: F = q!(10.0);
+/// What eating takes off a fish's hunger.
+const MEAL: F = q!(0.6);
 
 /// The camera: its schedule's clock (ms), where it is along the reef (absolute, Q16 units) and how fast it goes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -152,6 +160,8 @@ pub struct World {
     /// Showcase: the steps its journey went on past its time, for a fish to come near.
     waited: u32,
     next_tag: u32,
+    /// Morsels eaten (000-APP-0173).
+    pub eaten: u64,
 }
 
 impl World {
@@ -160,7 +170,7 @@ impl World {
         let mut w = World { seed, motion, density: density.clamp(1, 5), speed: speed.min(10), origin: 0, segs: Vec::new(), fish: Vec::new(), anemones: Vec::new(),
                             motes: Vec::new(), corals: Vec::new(), cam: Camera::default(), steps: 0, rng: Rng::new(hash(seed, 0x51A7)), visitors: 0, rebased: 0, retired: 0, made: 0,
                             eye: Eye::default(), blend: None, follow: None, want: Follow::Auto, follows: 0, phase: Phase::Anemone, phase_left: 0, station: 0,
-                            times: SHOWTIMES, waited: 0, next_tag: 1 };
+                            times: SHOWTIMES, waited: 0, next_tag: 1, eaten: 0 };
         w.segs.try_reserve_exact(WINDOW).ok()?;
         w.fish.try_reserve_exact(MAX_FISH).ok()?;
         w.anemones.try_reserve_exact(MAX_ANEMONES).ok()?;
@@ -270,7 +280,6 @@ impl World {
         self.made += 1;
     }
 
-    /// The fish followed: its number, design and length.
     /// The fish followed's number, and every live fish's, in order (000-APP-0172): what the Settings page offers.
     pub fn tags(&self) -> (Option<u32>, Vec<u32>) {
         let mut tags: Vec<u32> = self.fish.iter().map(|f| f.tag).collect();
@@ -278,6 +287,10 @@ impl World {
         (self.followed().map(|f| f.0), tags)
     }
 
+    /// The morsels in the window that fish can eat now (000-APP-0173).
+    pub fn morsels_here(&self) -> usize { self.segs.iter().map(|s| s.food[..s.nfood].iter().filter(|m| m.here()).count()).sum() }
+
+    /// The fish followed: its number, design and length.
     pub fn followed(&self) -> Option<(u32, Design, F)> { self.follow.and_then(|id| self.fish.iter().find(|f| f.id == id)).map(|f| (f.tag, f.design, f.length)) }
 
     /// Another fish to follow (`aquarium-follow`): Err with the number when no live fish has it, the one followed kept.
@@ -376,6 +389,9 @@ impl World {
                                              colour: TONES[rng.below(4) as usize], shape: rng.below(CORAL_SHAPES as u32) as u8, phase: rng.unit() };
             seg.ncorals += 1;
         }
+        // Its food, from its own numbers, so the reef's other draws stay as they were.
+        seg.nfood = [0, 1, 1, 2][(hash(self.seed ^ 0xF00D, id as u64) & 3) as usize];
+        for k in 0..seg.nfood { seg.food[k] = self.morsel_place(id, k, 0); }
         // The fish born in this segment, within the population's quota.
         for g in 0..2u64 {
             if rng.unit() >= mul(q!(0.13), self.density as F * ONE) { continue; }
@@ -386,13 +402,53 @@ impl World {
         seg
     }
 
+    // Morsel `k` of segment `id` after `gen` meals: within the segment, near the path, a little above the floor.
+    fn morsel_place(&self, id: i64, k: usize, gen: u16) -> Shrimp {
+        let mut r = Rng::new(hash(self.seed ^ 0xF00D, (id as u64) << 20 ^ (k as u64) << 16 ^ gen as u64));
+        let abs0 = id * SEG as i64;
+        let z = r.range(q!(0.5), SEG - q!(0.5));
+        let x = path_x(abs0 + z as i64) + r.range(-q!(3.5), q!(3.5));
+        Shrimp { home: V3::new(x, FLOOR + r.range(q!(0.3), q!(0.9)), self.rel(abs0) + z), phase: r.unit(), gen, gone: 0, crumbs: V3::default() }
+    }
+
+    // Where morsel `key` is now, while it is here and its segment in the window.
+    fn morsel(&self, key: (i64, u8), t: F) -> Option<V3> {
+        let s = self.segs.get(usize::try_from(key.0 - self.origin).ok()?)?;
+        (s.id == key.0 && (key.1 as usize) < s.nfood).then(|| &s.food[key.1 as usize]).filter(|m| m.here()).map(|m| m.at(t))
+    }
+
+    // The nearest morsel fish `f` sees: within SEE of its mouth, not behind it, and near its anemone for a resident.
+    fn sight(&self, f: &Fish, t: F) -> Option<((i64, u8), V3)> {
+        let (mouth, fwd) = (f.mouth(), f.heading());
+        let home = match f.role { Role::Resident { home, .. } => Some(home), _ => None };
+        let mut best: Option<((i64, u8), V3, F)> = None;
+        for s in &self.segs {
+            for (k, m) in s.food[..s.nfood].iter().enumerate().filter(|(_, m)| m.here()) {
+                let p = m.at(t);
+                let d = p.sub(mouth);
+                let dist = d.len();
+                if dist > SEE || d.dot(fwd) < -mul(dist, q!(0.3)) || home.is_some_and(|h| p.sub(h).len() > HOME_FOOD) { continue; }
+                if best.is_none_or(|b| dist < b.2) { best = Some(((s.id, k as u8), p, dist)); }
+            }
+        }
+        best.map(|b| (b.0, b.1))
+    }
+
+    // Fish `f` takes morsel `key` when its mouth reaches it; true when it did. Only one mouth can: the morsel is gone.
+    fn bite(&mut self, f: &Fish, key: (i64, u8), t: F) -> bool {
+        let Some(p) = self.morsel(key, t) else { return false };
+        if f.mouth().sub(p).len() > BITE + mul(f.length, q!(0.1)) { return false; }
+        let i = (key.0 - self.origin) as usize;
+        self.segs[i].food[key.1 as usize].eat(p)
+    }
+
     // A wanderer or a school at `at`, with identities from `base`, if the quota allows.
     fn spawn_group(&mut self, base: u64, at: V3, rng: &mut Rng) {
         let room = self.quota().saturating_sub(self.wanderers());
         if room == 0 { return; }
         let pick = rng.unit();
         let yaw = rng.unit();
-        if pick < q!(0.45) && room >= 3 {
+        if pick < q!(0.40) && room >= 3 {
             let n = (3 + rng.below(4) as usize).min(room);
             let leader = base;
             for k in 0..n {
@@ -405,7 +461,12 @@ impl World {
                 self.join(f);
             }
         } else {
-            let (design, length) = if pick < q!(0.75) { (Design::Tang, rng.range(q!(0.45), q!(0.65))) } else { (Design::Clown, rng.range(q!(0.35), q!(0.5))) };
+            // flat reef fish, clownfish, unicornfish and now and then a moray
+            let length = rng.unit();
+            let (design, length) = if pick < q!(0.62) { (Design::Tang, lerp(q!(0.45), q!(0.65), length)) }
+                else if pick < q!(0.78) { (Design::Clown, lerp(q!(0.35), q!(0.5), length)) }
+                else if pick < q!(0.90) { (Design::Unicorn, lerp(q!(0.55), q!(0.8), length)) }
+                else { (Design::Moray, lerp(q!(1.2), q!(1.7), length)) };
             let mut f = Fish::new(base, design, length, Role::Wander, at, yaw, Rng::new(hash(self.seed, base)));
             self.aim(&mut f);
             self.join(f);
@@ -449,6 +510,8 @@ impl World {
                 };
                 f.target.y = f.target.y.clamp(FLOOR + q!(0.35), q!(0.8));
                 f.cruise = if f.design == Design::Chromis { rng.range(q!(0.7), q!(1.1)) } else { rng.range(q!(0.5), q!(1.0)) };
+                // a moray keeps low over the floor, unhurried
+                if f.design == Design::Moray { (f.target.y, f.cruise) = (FLOOR + q!(0.2) + mul(f.target.y - FLOOR - q!(0.35), q!(0.3)), mul(f.cruise, q!(0.7))); }
                 f.timer = rng.range(q!(5.0), q!(12.0));
             }
         }
@@ -630,9 +693,25 @@ impl World {
         let cam = self.camera();
         // Followers aim at their place beside the leader; a school whose leader left wanders on its own.
         let leaders: Vec<(u64, V3, F, F)> = self.fish.iter().filter(|f| f.role == Role::Wander).map(|f| (f.id, f.pos, f.yaw, f.effort)).collect();
+        // the morsels back after their time, somewhere else in their segment
+        for i in 0..self.segs.len() {
+            for k in 0..self.segs[i].nfood {
+                let m = self.segs[i].food[k];
+                if m.gone == 1 { let (id, gen) = (self.segs[i].id, m.gen); self.segs[i].food[k] = self.morsel_place(id, k, gen); }
+                else if m.gone > 1 { self.segs[i].food[k].gone -= 1; }
+            }
+        }
         for i in 0..self.fish.len() {
             let mut f = self.fish[i].clone();
-            match f.role {
+            // A fish after food goes on to it while it is there and the fish has time left; then on with its own aims.
+            let hunting = match f.prey {
+                Some(key) => match self.morsel(key, t) {
+                    Some(p) if f.timer > 0 => { f.target = p; true }
+                    _ => { (f.prey, f.timer) = (None, 0); false }
+                },
+                None => false,
+            };
+            if !hunting { match f.role {
                 Role::Follow { leader, offset } => match leaders.iter().find(|l| l.0 == leader) {
                     Some(&(_, at, yaw, effort)) => {
                         let (c, s) = (cos(yaw), sin(yaw));
@@ -649,8 +728,18 @@ impl World {
                     else if (near && f.rest <= 0) || f.timer <= 0 { self.aim(&mut f); }
                 }
                 Role::Wander => if f.target.sub(f.pos).len() < q!(0.5) || f.timer <= 0 { self.aim(&mut f); },
+            } }
+            // A hungry fish that sees food stares at it a moment, then goes for it; a school's followers keep to it.
+            if !hunting && f.hunger > HUNGRY && f.rest <= 0 && !matches!(f.role, Role::Follow { .. }) {
+                if let Some((key, p)) = self.sight(&f, t) { (f.prey, f.target, f.stare, f.timer, f.cruise) = (Some(key), p, STARE, HUNT_S, q!(1.1)); }
             }
             f.step();
+            if let Some(key) = f.prey {
+                if self.bite(&f, key, t) {
+                    (f.prey, f.timer, f.hunger) = (None, 0, (f.hunger - MEAL).max(0));
+                    self.eaten += 1;
+                }
+            }
             self.fish[i] = f;
         }
         // Fish that left: behind the camera, far to a side or beyond the window. Never one that can be seen, nor the
@@ -711,6 +800,7 @@ impl World {
         for s in self.segs.iter_mut() {
             for r in s.rocks.iter_mut() { r.c.z -= dz; }
             for c in s.corals.iter_mut() { c.base.z -= dz; }
+            for m in s.food.iter_mut() { m.shift(dz); }
         }
         self.eye.at.z -= dz;
         if let Some((Source::Still(e), _, _, _)) = self.blend.as_mut() { e.at.z -= dz; }
@@ -734,6 +824,7 @@ impl World {
             for c in &s.corals[..s.ncorals] { c.draw(&self.corals[c.shape as usize % CORAL_SHAPES], grid, &view, t); }
         }
         for a in &self.anemones { a.draw(grid, &view); }
+        for s in &self.segs { for m in &s.food[..s.nfood] { m.draw(grid, &view, t); } }
         for f in &self.fish {
             // the fish whose eyes the camera is at, or nearly, is not drawn
             if Some(f.id) == self.follow && f.pos.sub(self.eye.at).len() < mul(INSIDE, f.length) { continue; }
@@ -762,6 +853,7 @@ impl World {
         if self.fish.capacity() > MAX_FISH || self.segs.capacity() > WINDOW + 1 || self.anemones.capacity() > MAX_ANEMONES { return Err("a pool grew"); }
         if !self.fish.iter().all(|f| f.sane(BOUND)) { return Err("a fish beyond its bounds"); }
         if !self.anemones.iter().all(|a| a.sane(BOUND)) { return Err("an anemone beyond its bounds"); }
+        if self.segs.iter().any(|s| s.nfood > PER_SEGMENT || !s.food.iter().all(|m| m.sane(BOUND))) { return Err("food beyond its pool or bounds"); }
         let cam = self.camera();
         if cam.z.abs() >= BOUND || cam.x.abs() >= BOUND || self.motes.iter().any(|m| m.p.z.abs() >= BOUND || m.p.x.abs() >= BOUND) { return Err("the camera or a mote beyond its bounds"); }
         let mut ids: Vec<u64> = self.fish.iter().map(|f| f.id).collect();
@@ -776,7 +868,7 @@ impl World {
         use core::hash::{Hash, Hasher};
         let mut h = Fnv(0xCBF2_9CE4_8422_2325);
         (self.origin, &self.segs, &self.fish, &self.anemones, &self.motes, &self.cam, self.steps, &self.rng).hash(&mut h);
-        (self.eye, self.blend, self.follow, self.phase, self.phase_left, self.station, self.waited, self.next_tag).hash(&mut h);
+        (self.eye, self.blend, self.follow, self.phase, self.phase_left, self.station, self.waited, self.next_tag, self.eaten).hash(&mut h);
         h.finish()
     }
 }

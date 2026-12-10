@@ -1,6 +1,6 @@
 # 000-APP-0173 — The aquarium's food, a unicornfish and a moray, and light shafts in the world
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-10) · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): written, with host tests; the native run's timings and a visual check on a named target to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -41,6 +41,34 @@ The maintainer asks for more in [000-APP-0171](000-APP-0171-a-native-ascii-aquar
 - The unicornfish and the moray recognisable by shape and motion, with stable identities and within the existing limits.
 - Light shafts placed in the world and projected through the current camera, with its perspective, clipping and depth; tests that move and turn the camera, through first person and Showcase too. No screen-fixed overlay in their place.
 - Host tests of unique eating, bounded finite geometry, the silhouettes and the camera-dependent beams; native timings and a visual check. Ubuntu evidence alone does not close the task.
+
+## Progress (2026-12-10): written, with host tests
+
+In `wm/src/aquarium/`:
+
+- **Food** (`food.rs`, `world.rs`):
+  - none to two shrimp-like morsels in a segment, at most 24 in the window, each placed from (seed, segment, its number, the times it was eaten) alone, so a segment made again has the same food and the reef's other draws are unchanged;
+  - a morsel drifts in a slow loop about its place near the floor, bobbing; it is drawn as `<)))@~`, its feelers and legs when it is near, a `~` when it is far, through the same view as the reef in every camera mode;
+  - a fish's hunger rises from none to full in a minute (`Fish::hunger`). Above half, a fish that sees a morsel within 4 units of its mouth, not behind it, stares at it for 0.55 s (it glides and whips its head round, ASCII Lab's pause), then swims to it; a resident only near its anemone, a school's followers after their leader;
+  - the first mouth (0.45 of a length ahead of the fish's middle) to come within 0.12 units and a tenth of its length takes it: the morsel is gone, its crumbs fly apart for 0.7 s, the fish's hunger falls by 0.6. A fish whose morsel went, or that has not caught it in 10 s, goes on with its own aims;
+  - 30 s later it is back somewhere else in its segment, from the same numbers and its count of meals;
+  - wm logs `[WM] AQUARIUM FOOD: 13 MORSELS HERE, 2 EATEN` once a minute after the scene's state; the `reef` suite checks the pool within 24 and that fish eat within five minutes.
+- **Two designs** (`fish.rs`): a shape now carries its wave along the body (amplitude and lag), the body lengths a stroke carries it, its pectoral fins, a horn, a raised head, the plane of its wave and whether its fins are one ribbon.
+  - The **unicornfish**: an oval, flat olive-grey body with a steep forehead, blue plates at the tail's root, a lunate tail, and a bony horn from the forehead forward and up past its snout.
+  - The **moray**: 1.2 to 1.7 units long and thin, mottled green over yellow, a low fin along its back and belly that meets at the tail, no pectoral fins, a dark gape; nearly one and a half waves run along its body, in a plane leaning 36° from the level so the side view shows them, and it swims low and slow, its head raised.
+  - Of the fish that pass: schools 40 %, flat reef fish 22 %, clownfish 16 %, unicornfish 12 %, morays 10 %, within the existing caps; the identities and numbers as before. wm's log names them `UNICORN` and `MORAY`.
+- **The shafts in the world** were done under [000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md).
+
+Host tests (`tests/aquarium_host.rs`, 22 passed, with the earlier ones):
+
+- `a_morsel_is_eaten_once_by_one_fish_and_comes_back_where_the_seed_puts_it`: two hungry fish after one morsel, their mouths at it in the same step; one eats, its hunger falls, the other's does not, neither goes on after it; it is gone 600 steps, eaten once, and back within its segment, as a second world of the same seed and steps puts it;
+- `food_is_eaten_and_drawn_in_every_motion_within_its_pool`: five minutes of each of the four motions, density 4, seed 0x5A: 36, 36, 20 and 14 morsels eaten; food drawn in 36, 55, 112 and 88 of 120 frames; at most 14 morsels; every check passing every second, the memory unchanged;
+- `the_unicornfish_and_the_moray_differ_from_the_others_in_shape_and_swimming`: alone in a side view, the moray's length is more than five times its height and twice any other's ratio (clownfish 1.9, chromis 2.0, tang 1.2, unicornfish 1.75); the unicornfish's horn lies ahead of its snout and above it, the tang has nothing ahead; at every phase of the beat the moray's body bends both ways at least twice, the others' at most once at three quarters of the phases or more; the same effort carries a moray less than half as far as a clownfish of the same length;
+- `beams_stand_in_the_world_as_the_camera_moves_and_turns`: a camera a unit to the right moves the beams left, a turn of 0.03 to the left moves them 18 to 28 columns right (120 × tan 10.8° is 23), a half turn shows others, a depth nearer than every beam keeps every colour, and 400 steps walking and turning through the beams show no streak;
+- `beams_follow_the_camera_through_first_person_and_showcase`: whenever the camera turned or moved between two frames, the beams' cells changed (39 turns and 50 moves in first person, 15 and 52 in Showcase);
+- `ten_thousand_segments_within_every_cap` and `travel_meets_every_design_and_passes_fish` now meet all five designs; the eight-hour run checks the food's pool and bounds.
+
+`tests/wm_host.rs`: 60 passed. Not done yet: the QEMU runs (x86 and aarch64 `wm`, the `reef` suite's timings with the food) and the visual check on a named target.
 
 ## Related
 
