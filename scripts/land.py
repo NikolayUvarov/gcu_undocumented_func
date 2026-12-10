@@ -4,8 +4,9 @@
   scripts/land.sh queue                       the landing requests not answered yet, oldest first
   scripts/land.sh candidate [--exclude BRANCH]... [--push]
                                               origin/main merged with each pending request in order; a conflict in code
-                                              returns the request, one in text only waits for `resolve`; --push
-                                              publishes it on the integrator's branch for the machines
+                                              returns the request, one in text only waits for `resolve`, one a side
+                                              deleted is named with its way out; --push publishes it on the
+                                              integrator's branch for the machines
   scripts/land.sh resolve [--done] REQUEST    the request's text conflict opened in $LAND_WORK/resolve; --done records
                                               the integrator's resolution (git rerere) for the next `candidate`
   scripts/land.sh gate [--preset P] [--lanes L,...] [--rerun-lane L] [--dry-run]
@@ -123,16 +124,31 @@ RERERE = ("-c", "rerere.enabled=true", "-c", "rerere.autoUpdate=true")
 MARKER = re.compile(r"^(<<<<<<<|>>>>>>>)( |$)|^=======$", re.M)
 
 
-def conflicts(commit, tree):
+def conflicts(commit, tree, sided=False):
     """The paths a merge of commit into the tree's HEAD leaves conflicted, found by a trial merge in a probe worktree
-    without touching the tree. Not `git merge-tree --write-tree`: Ubuntu 22.04's git 2.34 lacks it (000-KRN-0200)."""
+    without touching the tree. Not `git merge-tree --write-tree`: Ubuntu 22.04's git 2.34 lacks it (000-KRN-0200).
+    With sided, also those of them one side deleted or alone added."""
     probe = worktree("probe", git("rev-parse", "HEAD", cwd=tree))
     run = git("-c", "rerere.enabled=false", "merge", "--no-commit", "--no-ff", "-q", commit, cwd=probe, check=False)
     paths = git("diff", "--name-only", "--diff-filter=U", cwd=probe).split() if run.returncode else []
+    found = one_sided(probe) if run.returncode else []
     git("merge", "--abort", cwd=probe, check=False)
     if run.returncode and not paths:
         raise SystemExit(f"git merge in {probe}: {run.stderr.strip()}")
-    return paths
+    return (paths, found) if sided else paths
+
+
+def one_sided(tree):
+    """Conflicted paths one side deleted or alone added (status DU, UD, AU, UA, DD): rerere records none of them."""
+    status = git("status", "--porcelain=v1", "-z", cwd=tree, check=False).stdout
+    return [entry[3:] for entry in status.split("\0") if entry[:2] in ("DU", "UD", "AU", "UA", "DD")]
+
+
+def one_sided_advice(paths, entry):
+    # rerere keeps both-sided resolutions only, so the next candidate would meet the same conflict again (000-KRN-0342).
+    return (f"{', '.join(paths)}: deleted or added on one side only, which `resolve` cannot record. Make main's side "
+            f"match the request's branch point with a text-only commit on main (`git checkout $(git merge-base origin/main "
+            f"{entry['commit'][:12]}) -- PATH`), or ask its track to merge main; then run `scripts/land.sh candidate` again")
 
 
 def cmd_resolve(args):
@@ -144,10 +160,18 @@ def cmd_resolve(args):
         tree = worktree("resolve", entry["at"])
         git(*RERERE, "merge", "--no-ff", "-q", "-m", "resolve", entry["commit"], cwd=tree, check=False)
         left = git("diff", "--name-only", "--diff-filter=U", cwd=tree).split()
+        sided = one_sided(tree)
+        if sided:
+            git("merge", "--abort", cwd=tree, check=False)
+            raise SystemExit(one_sided_advice(sided, entry))
         print(f"resolve {', '.join(left)} in {tree}, keeping both sides, then run `scripts/land.sh resolve --done {args.request}`")
         return
     tree = WORK / "resolve"
-    paths = conflicts(entry["commit"], tree)
+    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=tree, check=False).returncode != 0:
+        raise SystemExit(f"{tree}: no merge to record; run `scripts/land.sh resolve {args.request}` first")
+    paths, sided = conflicts(entry["commit"], tree, sided=True)
+    if sided:
+        raise SystemExit(one_sided_advice(sided, entry))
     if any(not text_only(path) for path in paths) or any(MARKER.search((tree / path).read_text()) for path in paths):
         raise SystemExit(f"{tree}: code, or conflict markers left, in {', '.join(paths)}")
     # Recorded once (git rerere), the resolution is reused by every candidate that meets the same conflict.
@@ -176,10 +200,13 @@ def cmd_candidate(args):
         message = f"Land {branch} ({commit[:12]}) through the landing queue\n\nRequest: LANDING/{name}"
         # The first request that already holds main is taken as it is: no merge commit, and it is on origin already.
         fast = not landed and git("merge-base", "--is-ancestor", "HEAD", commit, cwd=tree, check=False).returncode == 0
-        paths = [] if fast else conflicts(commit, tree)
+        paths, sided = ([], []) if fast else conflicts(commit, tree, sided=True)
         if any(not text_only(path) for path in paths):
             returned.append({"request": name, "branch": branch, "commit": commit,
                              "why": f"merge conflict with main and the requests before it ({', '.join(paths[:5])})"}); continue
+        if sided:
+            skipped.append({"request": name, "branch": branch, "commit": commit,
+                            "why": one_sided_advice(sided, {"commit": commit})}); continue
         if paths:
             message += f"\n\nThe conflict in {', '.join(paths)} (text only) is resolved as the integrator recorded it."
         message += f"\n\n{TRAILER}" if TRAILER else ""
