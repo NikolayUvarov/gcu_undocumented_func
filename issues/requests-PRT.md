@@ -26,6 +26,13 @@ of the A733 stop**. Neither a QEMU pass nor the probe's register snapshot proves
 that the native kernel reached this boundary or that firmware supplied the
 missing maintenance.
 
+The generated DXE build settings of the deployed HDMI-retaining candidate
+give `PcdDxeNxMemoryProtectionPolicy=0` and `PcdImageProtectionPolicy=2`.
+This is source/build evidence only: the candidate does not request the DXE
+memory-type NX policy, but the kernel allocation's actual leaf attributes
+have not been inspected. Do not label the native stop an NX fault from the
+use of `LOADER_DATA` alone.
+
 Please number a PRT task, or explicitly extend PRT-0021's delegated scope, to:
 
 1. Establish executable memory attributes and instruction visibility for the
