@@ -2188,7 +2188,7 @@ def dictate_check(vm):
     against = re.search(r"BENCH: (AVX2|NEON) AGAINST THE PLAIN LOOPS: (\d+) PRODUCTS, I8 THE SAME, F32 WITHIN 1E-5 OF EACH ELEMENT'S SIZE \(WORST ([0-9.E+-]+)\)", out)
     assert (head[3] == "NONE") == (against is None), out[-3000:]
     assert f"TEXT: {TOY_TEXT}" in out and "DIFFERENT" not in out and "DID NOT ANSWER" not in out, out[-2000:]
-    times = ", ".join(f"{l[0].split(' ')[0]} {l[1]} {int(l[2]) // 1000}/{int(l[4]) // 1000} ms" for l in lines[:4])
+    times = ", ".join(f"{'MODEL' if l[0].startswith('THE') else l[0].split(' ')[0]} {l[1]} {int(l[2]) // 1000}/{int(l[4]) // 1000} ms" for l in lines)
     if against:
         times += f"; {against[1]} against the plain loops: {against[2]} products, i8 the same, f32 at most {against[3]} of an element's size off"
     print(f"PASS: dictate with {head[2]} workers (named in data/memory.conf): products of 256 cubed and the toy's text the same on "
