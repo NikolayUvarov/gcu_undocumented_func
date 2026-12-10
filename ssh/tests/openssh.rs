@@ -1,4 +1,5 @@
-//! Host tests of the SSH client (351-NET-0026; in steps, its terminals, 265-NET-0111) against OpenSSH's server: sshd is started on 127.0.0.1 for the test,
+//! Host tests of the SSH client (351-NET-0026; in steps, its terminals, 265-NET-0111; keys exchanged again,
+//! 265-NET-0112) against OpenSSH's server: sshd is started on 127.0.0.1 for the test,
 //! with its own host key, configuration and authorized key in a temporary directory, on a port it is seen to serve
 //! (another try on another port if it cannot), and stopped after it; its log goes into failures' messages. Needs
 //! OpenSSH's server (`MIND_SSHD`, default /usr/sbin/sshd) and ssh-keygen.
@@ -89,7 +90,10 @@ fn ready(child: &mut Child, port: u16) -> bool {
     false
 }
 
-fn server(name: &str, client: &[u8; 32]) -> Server {
+fn server(name: &str, client: &[u8; 32]) -> Server { server_with(name, client, "") }
+
+/// As `server`, with more lines in sshd's configuration.
+fn server_with(name: &str, client: &[u8; 32], more: &str) -> Server {
     let sshd = PathBuf::from(std::env::var_os("MIND_SSHD").filter(|path| !path.is_empty()).unwrap_or_else(|| "/usr/sbin/sshd".into()));
     assert!(sshd.is_absolute() && sshd.is_file(), "OpenSSH's server is needed: install openssh-server or set MIND_SSHD to its absolute executable path (invalid: {})", sshd.display());
     let dir = std::env::temp_dir().join(format!("mind-ssh-{}-{}", name, std::process::id()));
@@ -111,7 +115,7 @@ fn server(name: &str, client: &[u8; 32]) -> Server {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         std::fs::write(&config, format!(
             "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nPasswordAuthentication no\n\
-             KbdInteractiveAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes no\nSubsystem sftp internal-sftp\nLogLevel ERROR\n",
+             KbdInteractiveAuthentication no\nPubkeyAuthentication yes\nUsePAM no\nStrictModes no\nSubsystem sftp internal-sftp\nLogLevel ERROR\n{more}",
             host.display(), dir.join("sshd.pid").display(), dir.join("authorized_keys").display())).unwrap();
         let mut child = Command::new(&sshd).args(["-D", "-E"]).arg(dir.join("sshd.log")).arg("-f").arg(&config).spawn().expect("sshd");
         if ready(&mut child, port) { return Server { child, dir, port, pin }; }
@@ -273,11 +277,55 @@ fn a_stalled_server_holds_no_other_connection() {
     assert_eq!(stalled.step(&mut key).unwrap(), Phase::Exchange);
     let mut d = terminal(&s, &mut key, "", "echo still-here");
     // The stalled one stepped between the other's steps, with nothing from its server: it never blocks.
-    let seen = { let mut seen = String::new(); while !seen.contains("still-here") && !d.client.closed() {
+    // The command may have ended within the connect: its output is then taken from the buffer.
+    let seen = { let mut seen = String::new(); while !seen.contains("still-here") && !(d.client.closed() && d.client.available() == 0) {
         assert_eq!(stalled.step(&mut key).unwrap(), Phase::Exchange);
         seen += &d.read_until(&mut key, "still-here").unwrap();
     } seen };
-    assert!(seen.contains("still-here"));
+    assert!(seen.contains("still-here"), "{seen:?}, closed {}, exit {:?}", d.client.closed(), d.client.exit_status());
     assert!(!stalled.output().is_empty(), "its version and KEXINIT queued at once");
     drop(stalled_tcp);
+}
+
+// `size` bytes through `cat` and back, written and taken in turn: the SHA-256 of what went and of what came.
+fn echoed(d: &mut Driven, key: &mut dyn Keys, size: usize) -> ([u8; 32], [u8; 32]) {
+    use sha2::Digest;
+    let data: Vec<u8> = (0..size).map(|i| (i * 31 + i / 4093) as u8).collect();
+    let (mut at, mut got, mut back) = (0usize, 0usize, sha2::Sha256::new());
+    let mut chunk = vec![0u8; 16384];
+    d.until(key, |c| {
+        if at < data.len() { at += c.write(&data[at..]).unwrap(); }
+        loop {
+            let n = c.take(&mut chunk).unwrap();
+            if n == 0 { break; }
+            back.update(&chunk[..n]);
+            got += n;
+        }
+        got >= size || c.closed()
+    }).unwrap();
+    assert_eq!(got, size);
+    (sha256(&data), back.finalize().into())
+}
+
+#[test]
+fn keys_exchanged_again_when_the_server_asks() {
+    // sshd starts an exchange past each MiB (265-NET-0112): 16 MiB each way, the client answering each.
+    let mut key = Key(ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 0);
+    let s = server_with("rekey-theirs", &key.public(), "RekeyLimit 1M\n");
+    let mut d = terminal(&s, &mut key, "", "cat");
+    let (went, came) = echoed(&mut d, &mut key, 16 << 20);
+    assert_eq!(went, came, "{}", why(&s));
+    assert!(d.client.exchanges() >= 16, "{} exchanges after the first; {}", d.client.exchanges(), why(&s));
+}
+
+#[test]
+fn keys_exchanged_again_past_this_clients_bound() {
+    // sshd's own bound is OpenSSH's 1 GiB: each exchange is the client's, past its MiB.
+    let mut key = Key(ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 0);
+    let s = server("rekey-ours", &key.public());
+    let mut d = terminal(&s, &mut key, "", "cat");
+    d.client.rekey_limit(1 << 20);
+    let (went, came) = echoed(&mut d, &mut key, 16 << 20);
+    assert_eq!(went, came, "{}", why(&s));
+    assert!(d.client.exchanges() >= 16, "{} exchanges after the first; {}", d.client.exchanges(), why(&s));
 }

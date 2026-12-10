@@ -209,6 +209,8 @@ impl Owner for Session {
     }
     fn prompt(&self) -> &str { "mind$ " }
     fn files(&mut self) -> &mut dyn Files { &mut self.files }
+    // The hour after which the keys are exchanged again (265-NET-0112).
+    fn clock(&self) -> Option<fn() -> u64> { Some(|| mind::time::uptime_ms() as u64) }
     fn event(&mut self, event: Event<'_>) {
         let peer = &self.peer;
         match event {
