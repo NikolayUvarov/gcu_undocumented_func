@@ -18785,8 +18785,12 @@ def wm_suite(vm):
     # The aquarium (000-APP-0171): its reef on wm's cells from the seed set, within its memory; the desktop read off
     # the screen as the font's glyphs; the fish, the arms and the light moving between two screenshots.
     mark = len(seen)
-    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20", again=.5)
+    # The NPU asked for the fish's intelligence is named and refused, not replaced by the CPU (000-APP-0174).
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; "
+                                        "aquarium-intelligence = on; aquarium-brain = npu", again=.5)
     require(out, "[WM] BACKGROUND background = aquarium;")
+    require(out, "[WM] AQUARIUM INTELLIGENCE ON REFUSED: NO NPU BACKEND ON MIND CORE YET; THE FISH STEER BY THEIR RULES")
+    assert "[WM] AQUARIUM BRAIN" not in "".join(seen[mark:]), "".join(seen[mark:])[-2000:]
     reef = re.search(r"\[WM\] AQUARIUM SEED 7 \(SET\): AQUARIUM ON (\d+)X(\d+) CELLS, (\d+) KIB, 20 FRAMES A SECOND", out)
     assert reef and int(reef[3]) <= 16 << 10, out[-2000:]
     glyphs = sum(len(row) - row.count(" ") - row.count("?") for row in screen[2:-2])
@@ -18796,8 +18800,6 @@ def wm_suite(vm):
     assert moved > 50, moved
     swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert swam, "".join(seen[mark:])[-2000:]
-    # The fish's intelligence (000-APP-0174): off by default, the rules steering.
-    require(out, "[WM] AQUARIUM INTELLIGENCE OFF: THE FISH STEER BY THEIR RULES")
     # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
     # name, the scene going on, and the picture moves.
     # On, steering-v1 steers on the CPU, its bounds named (000-APP-0174).
@@ -18811,10 +18813,9 @@ def wm_suite(vm):
     eye_moved = sum(colour(px, py) != colour(px, py, 1) for py in range(32, height - 32, 8) for px in range(0, width, 8))
     assert eye_moved > 50, eye_moved
     # Showcase (000-APP-0172): 10 s at the anemone, 10 on the way, then a fish's first person, each phase logged. The
-    # NPU asked for the fish's intelligence is named and refused, not replaced by the CPU (000-APP-0174).
+    # fish's intelligence is off by default, the rules steering (000-APP-0174).
     require(vm.command("write data/wm.conf background = aquarium; aquarium-seed = 7; aquarium-motion = showcase; "
-                       "aquarium-showcase-anemone = 10; aquarium-showcase-travel = 10; aquarium-showcase-fish = 10; aquarium-showcase-blend = 2; "
-                       "aquarium-intelligence = on; aquarium-brain = npu"), "WROTE")
+                       "aquarium-showcase-anemone = 10; aquarium-showcase-travel = 10; aquarium-showcase-fish = 10; aquarium-showcase-blend = 2"), "WROTE")
     vm.send("wm\n")
     shown = wait("[WM] READY", lines=0)
     require(shown, "[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")
@@ -18827,8 +18828,7 @@ def wm_suite(vm):
     shown = "".join(seen[mark:])
     order = [m for m in re.findall(r"\[WM\] AQUARIUM SHOWCASE: ([A-Z ]+?)(?: \d+)?\n", shown)][-4:]
     assert order == ["ANEMONE", "TRAVEL", "TO A FISH", "FISH"], order
-    require(shown, "[WM] AQUARIUM INTELLIGENCE ON REFUSED: NO NPU BACKEND ON MIND CORE YET; THE FISH STEER BY THEIR RULES")
-    assert "[WM] AQUARIUM BRAIN" not in shown, shown[-2000:]
+    require(shown.split("[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")[-1], "[WM] AQUARIUM INTELLIGENCE OFF: THE FISH STEER BY THEIR RULES")
     show_fish = re.findall(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \(", shown.split("[WM] AQUARIUM SHOWCASE: TRAVEL")[-1])
     assert show_fish, shown[-2000:]
     vm.hmp("sendkey alt-q"); vm.serial(enter=False)
