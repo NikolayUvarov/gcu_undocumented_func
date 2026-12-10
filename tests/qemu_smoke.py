@@ -4502,7 +4502,10 @@ def iso_suite(args):
         machines = {
             # Writes reach the blank image: the install below writes it, and it then boots alone (352-UPD-0048).
             "a CD-ROM": dict(disk=blank.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=cdrom),
-            "a USB disk": dict(disk=iso.relative_to(ROOT).as_posix(), usb=True),
+            # With a serial converter on an xHCI of its own, for link's files in RAM on a live boot, and a reboot that
+            # boots it again (205-KRN-0346).
+            "a USB disk": dict(disk=iso.relative_to(ROOT).as_posix(), usb=True, reboot=True,
+                               extra=("-device", "qemu-xhci,id=linkxhci", "-chardev", "pty,id=link", "-device", "usb-serial,bus=linkxhci.0,chardev=link")),
         }
         for what, options in machines.items():
             vm = VM(args, options.pop("disk"), **options)
@@ -4541,6 +4544,8 @@ def iso_suite(args):
                 require(started, "[INIT] A LIVE BOOT: THE SHELL GETS THE INSTALLER'S CLIENT")
                 if what == "a CD-ROM":
                     install_check(vm, args)
+                else:
+                    live_link_check(vm, args, Path(temp))
             finally:
                 vm.close()
         # 352-UPD-0048: the disk the install wrote boots alone, its ESP's manifest verified, the store on its partition 3. On
@@ -7031,6 +7036,66 @@ def raw_fat_image(temp, replace=None, extra=None):
     return image, start, fs_sectors
 
 
+def mindlink_tool():
+    """The host's mindlink, built for this run."""
+    target = Path(tempfile.gettempdir()) / "mind-mindlink-target"
+    subprocess.run(["cargo", "build", "--release", "--quiet", "--manifest-path", str(ROOT / "tools/mindlink/Cargo.toml"),
+                    "--target-dir", str(target)], check=True)
+    return target / "release/mindlink"
+
+
+def live_link_check(vm, args, temp):
+    """205-KRN-0346: on a live boot, whose boot volume is read-only, link's files are in ram:link/, which init makes and
+    confines link's client to, and says so; init reads a replacing image from there too. A file each way checked, a name
+    that climbs out refused, the shell sees the file in ram:link/, and none of it is there after a reboot. An installed
+    boot keeps data/link/ (link_suite)."""
+    mindlink = mindlink_tool()
+    port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "link")
+
+    def link(*command, ok=True):
+        r = subprocess.run([str(mindlink), "--tries", "10", "--timeout", "2000", "--payload", "256", port, *command],
+                           capture_output=True, text=True, timeout=180)
+        out = r.stdout + r.stderr
+        if ok is not None and (r.returncode == 0) != ok:
+            raise AssertionError((command, r.returncode, out, vm.command("dmesg -s link", raw=True)[-1500:]))
+        return out
+
+    started = vm.command("dmesg -s init", raw=True)
+    require(started, "[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT")
+    assert "NO FILES IN ram:link" not in started, started[-2000:]
+    require(link("hello"), '"MIND Core link"')
+    files = vm.command("dmesg -s vfs_server", raw=True)
+    assert re.search(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR ram:/link \(WRITABLE\)", files, re.I), files[-2000:]
+    sent = temp / "live-sent.bin"
+    sent.write_bytes(os.urandom(48 * 1024))
+    require(link("put", str(sent)), "put ")
+    back = temp / "live-back.bin"
+    require(link("get", "live-sent.bin", str(back)), "got live-sent.bin")
+    assert back.read_bytes() == sent.read_bytes(), "the file came back changed"
+    require(link("ls"), "49152  live-sent.bin")
+    require(link("put", str(sent), "../escape.bin", ok=False), "not allowed")
+    require(vm.command("ls ram:link"), "live-sent.bin")
+    assert "escape.bin" not in vm.command("ls ram:"), "a name that climbs out of ram:link/ was written"
+    # init reads a replacing image from ram:link/: rtc started from a copy of its own, then from its boot image.
+    rtc = ROOT / IMAGE / "rtc.elf"
+    require(link("replace", "rtc", str(rtc)), "started again from replace/rtc.elf")
+    digest = hashlib.sha256(rtc.read_bytes()).hexdigest()
+    replaced = vm.command("dmesg -s init", raw=True)
+    assert re.search(rf"rtc REPLACED FROM ram:link/replace/rtc\.elf: SHA-256 {digest[:16]}", replaced, re.I), replaced[-2000:]
+    require(link("replace", "rtc", "--back"), "from its boot image")
+    # RAM never outlives the boot: after a reboot, still live, ram:link/ is made again, empty.
+    vm.send("reboot\n")
+    vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=180)
+    vm.expect("MIND>", timeout=180)
+    time.sleep(1); vm.collect(); vm.output = ""
+    require(vm.command("dmesg -s init", raw=True), "[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT")
+    require(link("hello"), '"MIND Core link"')
+    listed = link("ls")
+    assert "live-sent.bin" not in listed and "replace" not in listed, listed
+    print("PASS: a live boot: link's files in ram:link/, said by init; a file each way checked by SHA-256, a name that climbs "
+          "out refused, the shell sees it; rtc replaced from ram:link/ and back; after a reboot ram:link/ is empty", flush=True)
+
+
 def link_suite(args):
     """800-LNK-0003, 800-KRN-0128: MIND Core's end of MIND Link through QEMU's emulated FT232 (`-device usb-serial` on a
     pseudo-terminal), with `link.conf` at the root, against the host's `mindlink`: a file each way checked by SHA-256,
@@ -7050,10 +7115,7 @@ def link_suite(args):
     if not raw_tools():
         print("SKIP: link suite needs mkfs.fat and mtools", flush=True)
         return
-    target = Path(tempfile.gettempdir()) / "mind-mindlink-target"
-    subprocess.run(["cargo", "build", "--release", "--quiet", "--manifest-path", str(ROOT / "tools/mindlink/Cargo.toml"),
-                    "--target-dir", str(target)], check=True)
-    mindlink = target / "release/mindlink"
+    mindlink = mindlink_tool()
 
     def link(port, *command, ok=True, timeout=120):
         r = subprocess.run([str(mindlink), "--tries", "10", "--timeout", "2000", "--payload", "256", port, *command],

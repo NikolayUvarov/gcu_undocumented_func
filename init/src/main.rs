@@ -118,6 +118,7 @@ const CALL_LIMIT_MS: u32 = 10_000; // every call init makes to a service ends wi
 const MOUNT_LIMIT_MS: u32 = 60_000; // the mount and the flush before a restart: a slow USB stick takes seconds
 const STOP_NOTICE_MS: usize = 2000; // what a service warned of its stop has to end on its own (750-KRN-0194)
 const LINK_DIR: &str = "data/link"; // the only files the link to another machine reaches (800-KRN-0128)
+const LIVE_LINK_DIR: &str = "ram:link"; // link's files on a live boot, whose boot volume is read-only: gone at the next boot (205-KRN-0346)
 const FIRMWARE_DIR: &str = "data/firmware"; // the drivers' proprietary files; link writes there in developer mode (800-KRN-0173)
 const REPLACE_MAX: usize = 16 << 20; // the largest image a service may be replaced with from data/link/ (800-KRN-0144)
 const MODE_FILE: &str = "data/mode.conf"; // the machine's modes, kept across restarts (750-KRN-0143)
@@ -595,6 +596,8 @@ impl Init {
     }
     // A live boot: the loader read the boot volume into memory from an El Torito entry (352-KRN-0268).
     fn live(&self) -> bool { self.boot_volume.kind == VOLUME_ELTORITO }
+    // The directory link's files are in: data/link/, or ram:link/ on a live boot alone (205-KRN-0346).
+    fn link_dir(&self) -> &'static str { if self.live() { LIVE_LINK_DIR } else { LINK_DIR } }
     // Whether vfs_server serves the boot volume: its root opens through a client of init's own.
     fn boot_volume_mounted(&mut self) -> bool {
         let Ok(keeper) = self.keeper("vfs_server") else { return false };
@@ -1134,7 +1137,7 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
             }
             // The link itself: the converter's client, which it alone holds (MC-2.3), a reader of the log (below) and
-            // link.conf's words; its files, a client confined to data/link/, come with each start (`spawn`).
+            // link.conf's words; its files, a client confined to data/link/ (ram:link/ on a live boot), come with each start (`spawn`).
             // The console UART for the link, with link.conf's `uart` (100000-KRN-0221): its line and interrupt, as the shell's
             // serial line would have them, and its endpoint for link alone.
             "uart_serial" => {
@@ -1153,7 +1156,12 @@ impl Init {
                 let words = self.link.unwrap_or([0; LINK_WORDS_MAX]);
                 let length = words.iter().position(|&b| b == 0).unwrap_or(words.len());
                 let words = core::str::from_utf8(&words[..length]).unwrap_or("");
-                let _ = core::fmt::Write::write_str(&mut args, words);
+                // `files=` names where link's files are, and init alone says it (205-KRN-0346): link.conf's is left out.
+                for word in words.split_ascii_whitespace().filter(|w| !w.starts_with("files=")) {
+                    let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} ", word));
+                }
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("files={}", self.link_dir()));
+                if self.live() { mind::println!("[INIT] A LIVE BOOT: LINK'S FILES IN {}/, GONE AT THE NEXT BOOT", LIVE_LINK_DIR); }
                 // The cable's clients at every start (801-KRN-0247, the maintainer's decision of 2026-11-14: the cable is
                 // physical access, and no word on the disk narrows it): what the shell lends its programs without asking, so
                 // whoever holds the cable may debug and restore the machine as its user. The servers start after link: their
@@ -1928,6 +1936,7 @@ impl Init {
         let (mut scopes, mut taken) = ([0usize; 3], 0);
         for &(child, badge, dir, writable, make) in scopes_of(name) {
             if grants.count >= SPAWN_GRANTS_MAX { break; }
+            let dir = if dir == LINK_DIR { self.link_dir() } else { dir };
             match self.scope(badge, dir, writable, make) {
                 Ok(slot) => { grants.list[grants.count] = grant_moved(child, slot, CLIENT); grants.count += 1; scopes[taken] = slot; taken += 1; }
                 Err(error) => mind::println!("[INIT] {}: NO FILES IN {} ({:?})", name, dir, error),
@@ -2131,7 +2140,7 @@ impl Init {
             Some((_, _, digest)) => {
                 let mut hex = [0u8; 64];
                 for (i, b) in digest.iter().enumerate() { hex[2 * i] = b"0123456789abcdef"[(b >> 4) as usize]; hex[2 * i + 1] = b"0123456789abcdef"[(b & 15) as usize]; }
-                mind::println!("[INIT] {} REPLACED FROM {}/{}: SHA-256 {}, NOT VERIFIED", unit_name(index), LINK_DIR, path, core::str::from_utf8(&hex).unwrap_or("?"));
+                mind::println!("[INIT] {} REPLACED FROM {}/{}: SHA-256 {}, NOT VERIFIED", unit_name(index), self.link_dir(), path, core::str::from_utf8(&hex).unwrap_or("?"));
             }
             None => mind::println!("[INIT] {} BACK TO ITS BOOT IMAGE", unit_name(index)),
         }
@@ -2140,8 +2149,8 @@ impl Init {
         self.start_service(index).map(drop)
     }
 
-    // An ELF read whole from data/link/<path>, a plain relative name, through a client of the user's files that init
-    // drops at once.
+    // An ELF read whole from link's directory (data/link/, ram:link/ on a live boot), at <path>, a plain relative name,
+    // through a client of the user's files that init drops at once.
     fn link_image(&mut self, path: &str) -> core::result::Result<(mind::mem::Pages, usize), idl_init::Error> {
         use idl_init::Error as E;
         if path.starts_with('/') || path.contains(':') || path.split('/').any(|part| part.is_empty() || part == "." || part == "..") { return Err(E::NotFound); }
@@ -2149,8 +2158,9 @@ impl Init {
         let client = ipc::mint_badged(keeper, CLIENT, mind::fs::BADGE_USER).map_err(|_| E::Failed)?;
         let files = Endpoint(client);
         let read = (|| -> core::result::Result<(mind::mem::Pages, usize), E> {
-            let root = vfs::root(files, "").ok().and_then(|r| r.ok()).ok_or(E::NotFound)?;
-            let dir = vfs::open_dir(files, root, LINK_DIR, false);
+            let (volume, dir) = mind::fs::split(self.link_dir());
+            let root = vfs::root(files, volume).ok().and_then(|r| r.ok()).ok_or(E::NotFound)?;
+            let dir = vfs::open_dir(files, root, dir, false);
             let _ = vfs::close(files, root);
             let dir = dir.ok().and_then(|r| r.ok()).ok_or(E::NotFound)?;
             let file = vfs::open(files, dir, path, 0);
