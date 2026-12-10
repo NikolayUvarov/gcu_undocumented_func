@@ -25,7 +25,7 @@ driver is also excluded: its artwork permission names that project, not MIND.
 The candidate also keeps the HDMI layer and blender active at ExitBootServices: MIND
 continues to draw into the GOP allocation reserved by the firmware. The upstream
 Linux-oriented shutdown callback disables that scanout. The display-handoff revision also ran on the board and reached the loader
-HANDOVER record. A kernel screen or UART trace has not yet been observed; see
+HANDOVER record. The maintainer later observed the MIND shell on HDMI; a native UART trace remains unavailable. See
 the board record below for the exact firmware and test-image hashes.
 The upstream deployment script, which contains another board's address, is
 never executed.
@@ -41,7 +41,7 @@ The ARM container tag is required by the vendor U-Boot entry; the instructions i
 
 The opt-in SD/U-Boot chainload and Ubuntu fallback have been exercised; see the
 [board record](../../docs/boards/orangepi4pro-a733-bringup.md) for exact evidence.
-The next milestone is the first kernel line and native CPU/peripheral checks. Do not use
+The next milestone is native CPU/peripheral validation after the observed HDMI shell. Do not use
 the existing H5/H618 card layout for A733: its separate vendor boot package
 overlaps that layout. No SPI write is needed for this milestone.
 
