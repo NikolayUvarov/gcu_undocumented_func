@@ -4,10 +4,9 @@ import argparse
 from pathlib import Path
 import struct
 import subprocess
-import tempfile
 
 
-def tree():
+def tree(extra_base=0x49342000):
     strings = bytearray()
     body = bytearray()
     def word(value): body.extend(struct.pack('>I', value))
@@ -26,7 +25,7 @@ def tree():
         prop('device_type', b'cpu\0'); prop('enable-method', b'psci\0')
         prop('reg', struct.pack('>I', i << 8)); word(2)
     word(2); word(2); word(9)
-    reservations = struct.pack('>4Q', 0x48000000, 0x1000000, 0, 0)
+    reservations = struct.pack('>6Q', 0x48000000, 0x1000000, extra_base, 0xcbd600, 0, 0)
     offset = 40 + len(reservations)
     size = offset + len(body) + len(strings)
     return struct.pack('>10I', 0xd00dfeed, size, offset, offset + len(body), 40, 17, 16, 0, len(strings), len(body)) + reservations + body + strings
@@ -54,7 +53,7 @@ def run_case(work, efi, firmware, label, dtb, expected):
     if expected not in result: raise AssertionError(f'{label}: missing {expected!r}: {result[-2000:]}')
     if label == 'valid' and ('REFUSED' in result or 'protected before MIND=true' not in result):
         raise AssertionError(result[-2000:])
-    if label == 'invalid' and 'FDT INSTALLED' in result: raise AssertionError('Invalid DT installed')
+    if label != 'valid' and 'FDT INSTALLED' in result: raise AssertionError('Refused DT installed')
     print(f'PASS {label}: EFI ran, log persisted, expected result recorded, reset completed', flush=True)
 
 
@@ -67,6 +66,7 @@ def main():
     valid = tree()
     run_case(a.output, a.efi, a.firmware, 'valid', valid, 'FDT INSTALLED; PROBE COMPLETE')
     run_case(a.output, a.efi, a.firmware, 'invalid', b'bad\0' + valid[4:], 'REFUSED: COMPROMISED_DATA')
+    run_case(a.output, a.efi, a.firmware, 'unmapped', tree(0x20000000), 'REFUSED: COMPROMISED_DATA')
 
 
 if __name__ == '__main__': main()

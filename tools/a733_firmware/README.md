@@ -81,6 +81,7 @@ board run before this recovery mechanism can be called tested.
 `BOARD.DTB`, a preallocated 64 KiB `TRIAL.LOG`, and `TRIAL.MODE` on its own
 FAT volume. The mode is exactly `probe\n` or `mind\n`. It validates the A733
 compatible and eight CPU IDs, checks and reserves every DT reservation,
+rounding outward to AArch64 EDK2's 64 KiB reserved-memory granularity,
 installs the DT configuration table, and records its entry EL, DT hash,
 GOP and a **pre-handoff** memory map. This is not the kernel's final map.
 Probe mode then resets to Ubuntu. Mind mode finds exactly one filesystem
