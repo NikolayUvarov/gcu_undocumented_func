@@ -273,11 +273,12 @@ fn a_stalled_server_holds_no_other_connection() {
     assert_eq!(stalled.step(&mut key).unwrap(), Phase::Exchange);
     let mut d = terminal(&s, &mut key, "", "echo still-here");
     // The stalled one stepped between the other's steps, with nothing from its server: it never blocks.
-    let seen = { let mut seen = String::new(); while !seen.contains("still-here") && !d.client.closed() {
+    // The command may have ended within the connect: its output is then taken from the buffer.
+    let seen = { let mut seen = String::new(); while !seen.contains("still-here") && !(d.client.closed() && d.client.available() == 0) {
         assert_eq!(stalled.step(&mut key).unwrap(), Phase::Exchange);
         seen += &d.read_until(&mut key, "still-here").unwrap();
     } seen };
-    assert!(seen.contains("still-here"));
+    assert!(seen.contains("still-here"), "{seen:?}, closed {}, exit {:?}", d.client.closed(), d.client.exit_status());
     assert!(!stalled.output().is_empty(), "its version and KEXINIT queued at once");
     drop(stalled_tcp);
 }
