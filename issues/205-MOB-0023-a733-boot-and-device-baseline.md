@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: MIND shell observed on HDMI; native peripherals pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [native USB](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: HDMI shell, eight CPUs and DWC3 cable console observed; storage/network pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [native USB](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -102,3 +102,17 @@ The follow-up Linux `mindlink serve` check completed a 256 KiB transfer in
 each direction with byte equality and matching SHA-256. The temporary slave
 was stopped and the cable lease released. This establishes one working
 physical bidirectional exchange on Ubuntu, not a native MIND USB result.
+
+
+## Native USB evidence — 2026-12-10
+
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#native-usb-console-and-eight-cpus--2026-12-10-20022013-utc)
+pins the 6095805fe OS image and d4996fea5 firmware. Two watchdog-bounded runs
+enumerated the CH340 and answered hello/log. The second also ran cpus/ps,
+reported all eight CPUs online, and recovered the cable and shell after
+usb_host was replaced with its boot image (PID 5 to 35). The shell stayed
+PID 32. The readonly Live volume blocks checked uploads; the separate EHCI
+receiver and physical unplug/replug remain open. Both trials returned to SD
+Ubuntu. The complete UART trace and firmware halt-failure injection remain
+unobserved. Combined ARM build/boot/USB QEMU checks passed; x86 regressions
+are running. No acceptance criterion with unfinished parts is closed.
