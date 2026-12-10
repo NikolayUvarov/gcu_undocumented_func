@@ -22,7 +22,7 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 2).
 
 - [x] Host tests against OpenSSH's client and server with `-o RekeyLimit=1M`, both roles: 16 MiB each way, equal SHA-256.
 - [x] Host tests: a rekey we start past our own bound (set low for the test) completes with OpenSSH; a rekey whose negotiation fails ends the session with its reason logged.
-- [ ] QEMU (`tls` suite): `scp` of 8 MiB into `data/` and back with `RekeyLimit=1M`, equal SHA-256.
+- [x] QEMU (`tls` suite): `scp` of 8 MiB into `data/` and back with `RekeyLimit=1M`, equal SHA-256 (`sshd_check`, which the `tls` suite runs at its end; run alone as the `sshd` suite on x86 and aarch64, 2026-12-10).
 
 ## Progress
 
@@ -47,7 +47,8 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 2).
   - Run 3 times here.
 - **QEMU** (`sshd_check`, which the `tls` suite runs at its end and the `sshd` suite alone): 8 MiB up and back with `RekeyLimit=1M`, equal SHA-256, at least 5 and 3 exchanges counted, each signed by `keystore`.
   - The check's listening grant now holds 64 MiB: the copies passed the default 16 MiB, and the stack ended `sshd`'s flow midway.
-  - x86 passed on acc1 (b701eeec6).
+  - passed on acc1 at b701eeec6: x86, and aarch64 built there;
+  - the `download` suite (the service's client) passed whole on x86 there as well.
 
 ## Related
 
