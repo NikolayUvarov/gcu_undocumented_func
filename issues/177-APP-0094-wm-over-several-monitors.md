@@ -1,6 +1,6 @@
 # 177-APP-0094 — `wm` over several monitors, and the `displays` tool
 
-**Type:** tools (`wm`, `displays`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** in progress (the desk's layout over two screens written, 2026-11-22; the windows over it, 2026-11-25; the rest on KRN's 177-KRN-0274) · **Blocked by:** `KRN`: [177](177-display-output.md)'s steps 0–1 (every output and its EDID, every screen the firmware lit, in `BootInfo`), and the interface versions its later steps need · **Main task:** [177](177-display-output.md) · **Roadmap:** track G · **Constitution:** MC-12.4
+**Type:** tools (`wm`, `displays`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** in progress (the desk's layout over two screens written, 2026-11-22; the windows over it, 2026-11-25; the desk drawn and lent on 1.7, and `screen place`, 2026-12-10) · **Blocked by:** `KRN`: [177](177-display-output.md)'s steps 0–1 (every output and its EDID, every screen the firmware lit, in `BootInfo`), and the interface versions its later steps need · **Main task:** [177](177-display-output.md) · **Roadmap:** track G · **Constitution:** MC-12.4
 
 **Recorded by:** the kernel track (KRN), 2026-10-12, in `requests-APP.md`, for main task 177, at the maintainer's request (several monitors, their positions, and the GPU for the picture). Numbered by the tools track on 2026-10-20, at the maintainer's word.
 
@@ -45,6 +45,24 @@ With QEMU's two outputs (or two screens in `BootInfo`), `wm` shows a window on e
   - the pointer's area is the desk;
   - the shell's `screen place …` and the Settings page.
 - **The maintainer's run on the Ryzen, 2026-12-02:** three monitors, each showing the first screen; the desk spread over them is this task's and 0274's.
+
+## Progress (2026-12-10): the desk drawn and lent, `screen place`
+
+- **Written** (after 1.7 reached `main`):
+  - `wm` asks the compositor for the screens. With more than one, or with `desk = always` in `data/wm.conf` on one, it takes a memory the size of the desk and lends it with `desk-surface`. It draws every screen there: the background over the whole desk; its information, the bars, the settings and the run line on the first screen; the windows wherever the layout puts them (2db5b0c7c).
+  - Each frame records the pixels it changed, one box per screen (`wm/src/damage.rs`), and sends them with `desk-drawn`.
+  - A new generation of the screens (polled every 2 s), a stale answer, or a changed scale or `desk` key lays the desk out again. A refused desk leaves `wm` on the first screen until the screens change, and the log says why.
+  - The state line after a new scale or desk shows the frames' new places (96d4af095): the scale is applied at the next turn of `wm`'s loop.
+  - The shell's `screen` lists the desk's screens; `screen place NAME right-of|left-of|below|above OTHER [start|end]` sets where one stands and keeps it in `data/displays.txt` (3710edd8c).
+- **Tested** at 96d4af095, x86_64, on i9 through Effector: the QEMU `wm` and `shell` suites, 35 checks, all passed. Among them:
+  - the desk lent with `desk = always` on QEMU's one screen (1280x800, generation 1), the pattern moving through `desk-drawn`, let go at Alt+Q; `desk = auto` with one screen lends nothing;
+  - `screen`: the desk listed; a place for HDMI-A-1 given, kept and set again by a restarted shell; a malformed name and a screen against itself refused.
+- **Not yet:**
+  - two screens in QEMU;
+  - the Settings page for the screens' places;
+  - the pointer across screens;
+  - a run on the Ryzen's three monitors;
+  - the aarch64 suites.
 
 ## Related
 
