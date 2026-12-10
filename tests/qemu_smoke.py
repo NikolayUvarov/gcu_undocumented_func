@@ -17132,7 +17132,8 @@ def sshd_check(args, disk, cpu):
     (directory / "authorized_keys").write_text(f"# the owner's keys\nfiles {' '.join(keys['files'])}\nconsole {' '.join(keys['console'])}\n{' '.join(keys['stranger'][:2])} no rights\n")
     policy = disk / "netpolicy.txt"
     before = policy.read_text() if policy.exists() else None
-    policy.write_text((before or "") + "listen sshd tcp 22 from 10.0.2.0/24\n")
+    # 64 MiB for the hour: the 8 MiB copied up and back with new keys would pass a grant's default 16 MiB.
+    policy.write_text((before or "") + "listen sshd tcp 22 from 10.0.2.0/24 3600 67108864\n")
     port = free_port()
     network = ["-nic", "none", "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:22", "-device", "virtio-net-pci,netdev=n0"]
     upload = work / "upload.bin"
@@ -17202,12 +17203,17 @@ def sshd_check(args, disk, cpu):
             def scp_rekeyed(*paths):
                 return subprocess.run(["scp", "-v", *common, "-s", "-i", str(work / "files"), "-o", "BatchMode=yes", "-o", "RekeyLimit=1M", "-P", str(port), *paths],
                                       capture_output=True, text=True, timeout=900)
+
+            def why(out):
+                # OpenSSH's last lines without its queue's chatter, and what sshd and keystore logged.
+                said = "\n".join(line for line in out.stderr.splitlines() if "rekeying in progress" not in line and "enqueue" not in line)
+                return (out.returncode, said[-2500:], vm.command("dmesg -s sshd", raw=True)[-2500:], vm.command("dmesg -s keystore", raw=True)[-1200:])
             out = scp_rekeyed(str(big), "mind@127.0.0.1:big.bin")
             up = out.stderr.count("SSH2_MSG_NEWKEYS received")
-            assert out.returncode == 0 and up >= 5, (out.returncode, up, out.stderr[-3000:])
+            assert out.returncode == 0 and up >= 5, (up, why(out))
             out = scp_rekeyed("mind@127.0.0.1:big.bin", str(big_back))
             down = out.stderr.count("SSH2_MSG_NEWKEYS received")
-            assert out.returncode == 0 and down >= 3, (out.returncode, down, out.stderr[-3000:])
+            assert out.returncode == 0 and down >= 3, (down, why(out))
             assert hashlib.sha256(big_back.read_bytes()).digest() == hashlib.sha256(big.read_bytes()).digest(), "8 MiB back whole"
             out = sftp("rm big.bin\n")
             assert out.returncode == 0, out

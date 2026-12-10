@@ -140,7 +140,10 @@ The service `ssh` logs in to other machines as the device, for programs (351-NET
   - a terminal holds 64 KiB each way, and the server sends more as they are taken;
   - `receive` waits 1 s at most; an SFTP request waits 15 s.
 - **The log:** each session's server, its kind and how it ended (an exit status, the bytes each way), and each refusal and host key asked. Never a terminal's bytes.
-- **Not provided yet:** rekeying (265-NET-0112): a server that starts a second key exchange ends the session as `protocol`. Also not provided: port forwarding and an agent.
+- **Keys exchanged again** (265-NET-0112): whenever the server asks, and past 1 GiB either way or an hour, as OpenSSH does. The server's host key must stay the one of the first exchange.
+  - Meanwhile a terminal's `send` takes nothing once 64 KiB wait, and `resize` and `signal` answer `timeout` once 64 KiB of other messages wait.
+  - An exchange that fails ends the session; the log names the protocol's reason (`Algorithms`, `HostKey`, `Signature`).
+- **Not provided:** port forwarding and an agent.
 
 ## The SSH server (`sshd`, 112-NET-0072)
 
@@ -160,7 +163,8 @@ The service `ssh` logs in to other machines as the device, for programs (351-NET
 - **The console:** the shell's commands, through the shell's client `init` lends badged `BADGE_SHELL_REMOTE`, on a remote session's rule (112-APP-0136): what the link's developer client runs at once (`ps`, `kill`, `logs`, `date set`, `ping`, …); refused are the policy's changes, `mode`, scripts, the screen's commands, programs, `update`, `passphrase`, `boot`, `tpm` and a line with `>` or `>>` (files are the `files` right's). Nothing it runs asks at the machine. `ssh mind@<machine> ps` lists the processes; the shell logs each line it ran or refused for an SSH session.
 - **Limits:** one session at a time; a login within 30 s; 10 min of silence; 10 connections a minute from one address; 1 GiB written and 8 open files a session.
 - **The log:** each login with its key's fingerprint and comment, each refusal and why, each console command's word, each file written or removed, each session's end. No session's data.
-- **Not provided:** passwords, keyboard-interactive, port forwarding, an agent, X11, the old SCP protocol (`scp -O`), rekeying (a client's rekey ends the session; OpenSSH asks for one after some gigabytes).
+- **Keys exchanged again** (265-NET-0112): whenever the client asks (OpenSSH does past 1 GiB with `chacha20-poly1305`, or at its `RekeyLimit`), and past 1 GiB either way or an hour. `keystore` signs each exchange, within its 60 a minute: a client that asks more often loses its session. The client's packets that come before it answers `sshd`'s own exchange wait, at most 4 MiB.
+- **Not provided:** passwords, keyboard-interactive, port forwarding, an agent, X11, the old SCP protocol (`scp -O`).
 
 ## JSON read by the parser service (`idl/parse.wit` 1.4)
 
