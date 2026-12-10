@@ -22,7 +22,10 @@ tolerant write drivers from the candidate. Variables do not survive reset; the
 platform diff is saved beside the artifacts. This avoids the upstream default
 of persistent variables in the board's SPI flash. The upstream bitmap logo
 driver is also excluded: its artwork permission names that project, not MIND.
-The candidate has not been boot-tested.
+The candidate also keeps the HDMI layer and blender active at ExitBootServices: MIND
+continues to draw into the GOP allocation reserved by the firmware. The upstream
+Linux-oriented shutdown callback disables that scanout. The exact old candidate
+ran the EFI probe; the display-handoff revision still needs its own board run.
 The upstream deployment script, which contains another board's address, is
 never executed.
 
@@ -35,8 +38,9 @@ its source tree. The final empty FDF region explicitly completes the declared
 from later checkpoints that repeat the same UART-address instructions.
 The ARM container tag is required by the vendor U-Boot entry; the instructions inside remain AArch64.
 
-The next milestone is a reviewed one-shot SD/U-Boot chainload with the existing
-Ubuntu fallback and a captured UEFI memory map/DT/console handoff. Do not use
+The opt-in SD/U-Boot chainload and Ubuntu fallback have been exercised; see the
+[board record](../../docs/boards/orangepi4pro-a733-bringup.md) for exact evidence.
+The next milestone is the first kernel line and native CPU/peripheral checks. Do not use
 the existing H5/H618 card layout for A733: its separate vendor boot package
 overlaps that layout. No SPI write is needed for this milestone.
 
