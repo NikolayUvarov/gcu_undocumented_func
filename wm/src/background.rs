@@ -107,9 +107,12 @@ impl Config {
     /// `place = top-left | top-right | center | bottom-left | bottom-right`, `scale = auto | 100 | 150 | … | 600`,
     /// `pointer = auto | 100 | 150 | … | 800`, `pointer-colour = white | black | yellow | …` (wm's, 000-APP-0061),
     /// `frame-ms = auto | 50..60000` (the time between the moving pattern's frames); the aquarium's (000-APP-0171)
-    /// `aquarium-motion = aquarium | travel`, `aquarium-speed = 0..10`, `aquarium-fish = 1..5`, `aquarium-brightness =
-    /// 10..100`, `aquarium-fps = 5..20`, `aquarium-animation = on | paused`, `aquarium-seed = random | 0..4294967295`;
-    /// `desk = auto | always | off` (177-APP-0094).
+    /// `aquarium-motion = aquarium | travel | fish-eye | showcase`, `aquarium-speed = 0..10`, `aquarium-fish = 1..5`,
+    /// `aquarium-brightness = 10..100`, `aquarium-fps = 5..20`, `aquarium-animation = on | paused`, `aquarium-seed =
+    /// random | 0..4294967295`; `aquarium-follow = auto | 1..` and `aquarium-showcase-anemone | -travel | -fish = 10..600`,
+    /// `aquarium-showcase-blend = 2..30` (seconds, 000-APP-0172); `aquarium-intelligence = off | on`, `aquarium-brain =
+    /// cpu | npu`, `aquarium-brain-rate = 1..10` (each fish's decisions a second) and `aquarium-brain-budget = 250..5000`
+    /// (µs a step, 000-APP-0174); `desk = auto | always | off` (177-APP-0094).
     /// What is not said stays the default; each part not understood is named in the second value.
     pub fn parse(text: &str) -> (Self, Vec<String>) {
         let mut config = Self::default();
@@ -193,8 +196,26 @@ impl Config {
                     },
                     "aquarium-motion" => match aquarium::MOTIONS.iter().find(|m| m.0 == value) {
                         Some(&(_, motion)) => config.aquarium.motion = motion,
-                        None => wrong("aquarium-motion is aquarium or travel"),
+                        None => wrong("aquarium-motion is aquarium, travel, fish-eye or showcase"),
                     },
+                    "aquarium-follow" => match value {
+                        "auto" => config.aquarium.follow = aquarium::Follow::Auto,
+                        n => match n.parse::<u32>() {
+                            Ok(n) if n > 0 => config.aquarium.follow = aquarium::Follow::Number(n),
+                            _ => wrong("aquarium-follow is auto or a fish's number, 1 or more"),
+                        },
+                    },
+                    "aquarium-showcase-anemone" | "aquarium-showcase-travel" | "aquarium-showcase-fish" | "aquarium-showcase-blend" => {
+                        let blend = key.ends_with("blend");
+                        let (lo, hi) = if blend { aquarium::BLEND_S } else { aquarium::PHASE_S };
+                        match value.trim_end_matches('s').trim_end().parse::<u16>().ok().filter(|n| (lo..=hi).contains(n)) {
+                            Some(n) => {
+                                let show = &mut config.aquarium.show;
+                                *match &key[18..] { "anemone" => &mut show.anemone, "travel" => &mut show.travel, "fish" => &mut show.fish, _ => &mut show.blend } = n;
+                            }
+                            None => wrong(&format!("{} is {} to {} seconds", key, lo, hi)),
+                        }
+                    }
                     "aquarium-speed" => match number(value, aquarium::SPEED) { Some(n) => config.aquarium.speed = n, None => wrong("aquarium-speed is 0 to 10") },
                     "aquarium-fish" => match number(value, aquarium::DENSITY) { Some(n) => config.aquarium.density = n, None => wrong("aquarium-fish is 1 to 5") },
                     "aquarium-brightness" => match number(value, aquarium::BRIGHTNESS) { Some(n) => config.aquarium.brightness = n, None => wrong("aquarium-brightness is 10 to 100") },
@@ -211,6 +232,26 @@ impl Config {
                             Err(_) => wrong("aquarium-seed is random or 0 to 4294967295"),
                         },
                     },
+                    "aquarium-intelligence" => match value {
+                        "off" => config.aquarium.intelligence = false,
+                        "on" => config.aquarium.intelligence = true,
+                        _ => wrong("aquarium-intelligence is off or on"),
+                    },
+                    "aquarium-brain" => match aquarium::brain::BACKENDS.iter().find(|b| b.0 == value) {
+                        Some(&(_, backend)) => config.aquarium.brain = backend,
+                        None => wrong("aquarium-brain is cpu or npu"),
+                    },
+                    "aquarium-brain-rate" => match number(value, aquarium::brain::RATES) {
+                        Some(n) => config.aquarium.brain_rate = n,
+                        None => wrong("aquarium-brain-rate is 1 to 10 decisions a second for each fish"),
+                    },
+                    "aquarium-brain-budget" => {
+                        let (lo, hi) = aquarium::brain::BUDGETS_US;
+                        match value.trim_end_matches("us").trim_end().parse::<u16>().ok().filter(|n| (lo..=hi).contains(n)) {
+                            Some(n) => config.aquarium.brain_budget = n,
+                            None => wrong("aquarium-brain-budget is 250 to 5000 us a step"),
+                        }
+                    }
                     "desk" => match LENDS.iter().find(|l| l.0 == value) {
                         Some(&(_, lend)) => config.desk = lend,
                         None => wrong("desk is auto, always or off"),
@@ -254,18 +295,26 @@ impl Config {
                  # pointer = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 | 800 | none (percent of 8 x 12; auto: at the scale; none: not drawn)\n\
                  # pointer-colour = white | black | yellow | orange | red | green | cyan | magenta\n\
                  # aquarium-motion = aquarium (the camera stays at the anemone) | travel (it swims on, stopping at each anemone)\n\
+                 #   | fish-eye (through a fish's eyes) | showcase (an anemone, the journey and a fish's eyes in turn)\n\
                  # aquarium-speed = 0..10 (the camera's; 5 the reef's own pace, 0 holds it); aquarium-fish = 1..5\n\
                  # aquarium-brightness = 10..100; aquarium-fps = 5..20; aquarium-animation = on | paused\n\
                  # aquarium-seed = random (a new reef at each start, logged) | 0..4294967295 (the same reef each time)\n\
+                 # aquarium-follow = auto (the nearest fish) | N (the fish wm logged as number N)\n\
+                 # aquarium-showcase-anemone, -travel, -fish = 10..600; aquarium-showcase-blend = 2..30 (seconds)\n\
+                 # aquarium-intelligence = off (the fish steer by their rules) | on (a steering model, at its cost); aquarium-brain = cpu | npu\n\
+                 # aquarium-brain-rate = 1..10 (each fish's decisions a second); aquarium-brain-budget = 250..5000 (us a step for them)\n\
                  # desk = auto (with more than one screen, wm draws them all as one desk) | always (with one too) | off (the others show the first)\n\
                  background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nframe-ms = {}\nscale = {}\n\
                  pointer = {}\npointer-colour = {}\naquarium-motion = {}\naquarium-speed = {}\naquarium-fish = {}\naquarium-brightness = {}\naquarium-fps = {}\n\
-                 aquarium-animation = {}\naquarium-seed = {}\ndesk = {}\n",
+                 aquarium-animation = {}\naquarium-seed = {}\naquarium-follow = {}\naquarium-showcase-anemone = {}\naquarium-showcase-travel = {}\n\
+                 aquarium-showcase-fish = {}\naquarium-showcase-blend = {}\naquarium-intelligence = {}\naquarium-brain = {}\n\
+                 aquarium-brain-rate = {}\naquarium-brain-budget = {}\ndesk = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
                 pointer, colour, motion, a.speed, a.density, a.brightness, a.fps, if a.paused { "paused" } else { "on" },
-                a.seed.map_or(String::from("random"), |s| format!("{}", s)), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0))
+                a.seed.map_or(String::from("random"), |s| format!("{}", s)), match a.follow { aquarium::Follow::Auto => String::from("auto"), aquarium::Follow::Number(n) => format!("{}", n) },
+                a.show.anemone, a.show.travel, a.show.fish, a.show.blend, if a.intelligence { "on" } else { "off" }, a.brain.name(), a.brain_rate, a.brain_budget, LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0))
     }
 }
 
@@ -949,6 +998,8 @@ pub struct Backdrop {
     pub scene: Option<Aquarium>, pub cells: Cells, pub seed: u32, spot: Option<(usize, usize, usize, usize)>, pub started: bool,
     /// Where the information goes, in screen pixels: the first screen of a desk of several (177-APP-0094); None, all of it.
     pub area: Option<(usize, usize, usize, usize)>,
+    /// The clock (µs) the fish's decisions are timed by (000-APP-0174).
+    pub clock: fn() -> u64,
 }
 
 /// wm's cells on the screen: where the first is, a cell's size in pixels, how many across and down.
@@ -962,7 +1013,7 @@ impl Backdrop {
         let unit = if screen.0 * screen.1 * 4 <= 4 << 20 { 1 } else { 2 };
         let (width, height) = (screen.0 / unit, screen.1 / unit);
         let mut backdrop = Self { config: Config { picture: Picture::None, ..config.clone() }, width, height, unit, zoom: 100, frame: Vec::new(), base: None, phase: 0, carry: 0, cpu: Vec::new(),
-                                  traffic: Vec::new(), scene: None, cells: Cells::default(), seed: 0, spot: None, started: false, area: None };
+                                  traffic: Vec::new(), scene: None, cells: Cells::default(), seed: 0, spot: None, started: false, area: None, clock: aquarium::still };
         let problem = backdrop.change(config, image);
         (backdrop, problem)
     }
@@ -1017,6 +1068,7 @@ impl Backdrop {
         if self.cells.cols == 0 || self.cells.rows == 0 { return None; }
         let seed = self.config.aquarium.seed.unwrap_or(self.seed);
         self.scene = Aquarium::new(self.config.aquarium, seed, self.cells.cols, self.cells.rows);
+        if let Some(scene) = self.scene.as_mut() { scene.clock = self.clock; }
         self.started = self.scene.is_some();
         if self.scene.is_some() { None } else { Some(format!("the aquarium needs more memory than wm may give it ({} MiB): a still background instead", aquarium::BUDGET >> 20)) }
     }

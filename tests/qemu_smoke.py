@@ -478,6 +478,10 @@ class VM:
         finally:
             path.unlink(missing_ok=True)
 
+    def keep(self, name, shot):
+        # A frame kept outside the build tree for a look by eye: mind-core-<name>.ppm in the temporary directory.
+        (Path(tempfile.gettempdir()) / f"mind-core-{name}.ppm").write_bytes(shot)
+
     def close(self):
         if self.qmp_file is not None:
             self.qmp_file.close()
@@ -18391,9 +18395,12 @@ def netbench_suite(args, disk):
           "upload, UDP round trips, CPU time of netstack and the drivers, offload off and on", flush=True)
 
 
-# The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171).
+# The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
+# intelligence's last (000-APP-0174).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
-                 "aquarium-animation = on; aquarium-seed = random")
+                 "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
+                 "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
+                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000")
 # The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
 
@@ -18412,6 +18419,13 @@ def wm_suite(vm):
     windows_re = re.compile(r'\[WM\] WINDOW (\d+) PID (\d+) (TEXT|PIXELS) (\d+)X(\d+) "[^"]*" AT (\d+),(\d+) (\d+)X(\d+)')
     seen = []  # everything wm logged, PIDs as the suites number them
     read = [len(vm.log)]  # how far into the log: lines printed while in the QEMU monitor count too
+
+    def windows_of(pid):
+        # The windows wm opened for `pid` since it last started it: the suites count a program's PID from the services'
+        # end (to_ordinal), so it may read as a service's own, fm's 56 as the shell's 28 with 28 services.
+        text = "".join(seen)
+        start = max((m.start() for m in re.finditer(rf"\[WM\] STARTED \S+ PID {pid}\b", text)), default=0)
+        return [int(m[0]) for m in windows_re.findall(text[start:]) if m[1] == str(pid)]
 
     def wait(text=None, lines=1, timeout=12):
         # Until `text` and `lines` state lines (one per key) have come; returns what came.
@@ -18696,8 +18710,8 @@ def wm_suite(vm):
 
     # The desktop background (000-APP-0047, 000-APP-0050): data/wm.conf says none (the ░ cells as before) or an image
     # (BMP, PNG or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
-    # it (checked below). `again` takes a second screenshot that long after the first.
-    def desktop_alone(conf, again=0):
+    # it (checked below). `again` takes a second screenshot that long after the first; `keep` names the last one kept.
+    def desktop_alone(conf, again=0, keep=None):
         require(vm.command(f"write data/wm.conf {conf}"), "WROTE")
         vm.send("wm\n")
         out = wait("[WM] READY", lines=0)
@@ -18707,6 +18721,7 @@ def wm_suite(vm):
         if again:
             time.sleep(again)
             shots.append(vm.screenshot())
+        if keep: vm.keep(keep, shots[-1])
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
         require(wait("RESUMED.", lines=0).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
         _, size, _, _ = shots[0].split(b"\n", 3)
@@ -18753,8 +18768,12 @@ def wm_suite(vm):
     # The aquarium (000-APP-0171): its reef on wm's cells from the seed set, within its memory; the desktop read off
     # the screen as the font's glyphs; the fish, the arms and the light moving between two screenshots.
     mark = len(seen)
-    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20", again=.5)
+    # The NPU asked for the fish's intelligence is named and refused, not replaced by the CPU (000-APP-0174).
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; "
+                                        "aquarium-intelligence = on; aquarium-brain = npu", again=.5, keep="aquarium")
     require(out, "[WM] BACKGROUND background = aquarium;")
+    require(out, "[WM] AQUARIUM INTELLIGENCE ON REFUSED: NO NPU BACKEND ON MIND CORE YET; THE FISH STEER BY THEIR RULES")
+    assert "[WM] AQUARIUM BRAIN" not in "".join(seen[mark:]), "".join(seen[mark:])[-2000:]
     reef = re.search(r"\[WM\] AQUARIUM SEED 7 \(SET\): AQUARIUM ON (\d+)X(\d+) CELLS, (\d+) KIB, 20 FRAMES A SECOND", out)
     assert reef and int(reef[3]) <= 16 << 10, out[-2000:]
     glyphs = sum(len(row) - row.count(" ") - row.count("?") for row in screen[2:-2])
@@ -18764,6 +18783,41 @@ def wm_suite(vm):
     assert moved > 50, moved
     swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert swam, "".join(seen[mark:])[-2000:]
+    # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
+    # name, the scene going on, and the picture moves.
+    # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; aquarium-motion = fish-eye; "
+                                        "aquarium-follow = 9999; aquarium-intelligence = on; aquarium-brain-rate = 2; aquarium-brain-budget = 1000", again=.5,
+                                        keep="fish-eye")
+    require(out, "[WM] AQUARIUM SEED 7 (SET): FISH-EYE ON ")
+    eye = re.search(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \((CLOWN|CHROMIS|TANG|UNICORN|MORAY), (\d+\.\d\d) LONG\)", out)
+    assert eye, out[-2000:]
+    require(out, f"[WM] AQUARIUM FOLLOW 9999 REFUSED: NO FISH HAS THAT NUMBER; FISH {eye[1]} FOLLOWED")
+    require(out, "[WM] AQUARIUM INTELLIGENCE ON: CPU, STEERING-V1, EACH FISH AT MOST 2 TIMES A SECOND, AT MOST 16 DECISIONS A STEP WITHIN 1000 US")
+    eye_moved = sum(colour(px, py) != colour(px, py, 1) for py in range(32, height - 32, 8) for px in range(0, width, 8))
+    assert eye_moved > 50, eye_moved
+    # Showcase (000-APP-0172): 10 s at the anemone, 10 on the way, then a fish's first person, each phase logged. The
+    # fish's intelligence is off by default, the rules steering (000-APP-0174).
+    require(vm.command("write data/wm.conf background = aquarium; aquarium-seed = 7; aquarium-motion = showcase; "
+                       "aquarium-showcase-anemone = 10; aquarium-showcase-travel = 10; aquarium-showcase-fish = 10; aquarium-showcase-blend = 2"), "WROTE")
+    vm.send("wm\n")
+    shown = wait("[WM] READY", lines=0)
+    require(shown, "[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")
+    require(shown, "[WM] AQUARIUM SHOWCASE: ANEMONE 0")
+    started = time.monotonic()
+    for phase in ("TRAVEL", "TO A FISH", "FISH"):
+        if f"[WM] AQUARIUM SHOWCASE: {phase}\n" not in "".join(seen[mark:]):
+            wait(f"[WM] AQUARIUM SHOWCASE: {phase}\n", lines=0, timeout=90)
+    took = time.monotonic() - started
+    shown = "".join(seen[mark:])
+    order = [m for m in re.findall(r"\[WM\] AQUARIUM SHOWCASE: ([A-Z ]+?)(?: \d+)?\n", shown)][-4:]
+    assert order == ["ANEMONE", "TRAVEL", "TO A FISH", "FISH"], order
+    require(shown.split("[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")[-1], "[WM] AQUARIUM INTELLIGENCE OFF: THE FISH STEER BY THEIR RULES")
+    show_fish = re.findall(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \(", shown.split("[WM] AQUARIUM SHOWCASE: TRAVEL")[-1])
+    assert show_fish, shown[-2000:]
+    vm.keep("showcase", vm.screenshot())
+    vm.hmp("sendkey alt-q"); vm.serial(enter=False)
+    require(wait("RESUMED.", lines=0).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
     # The desk lent to the compositor (177-APP-0094, display.wit 1.7): with `desk = always` wm draws even QEMU's one
     # screen into memory it lends, and shows each frame's change through `desk-drawn`; the bars reach the screen, the
     # moving pattern moves on it between two screenshots, and Alt+Q gives the screen back.
@@ -18795,7 +18849,9 @@ def wm_suite(vm):
           f"desktop; the aurora pattern at speed 20 moves fast, its first frame drawn in {frame[1]} ms; combined, the "
           f"picture keeps its colours under the moving light ({kept} of {len(points)} points), its frame in {both[1]} ms; "
           f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
-          f"{moved} points moving, its frame in {swam[1]} ms", flush=True)
+          f"{moved} points moving, its frame in {swam[1]} ms; fish-eye through fish {eye[1]}'s eyes ({eye[2].lower()}, {eye[3]} long), 9999 "
+          f"refused by name, {eye_moved} points moving; showcase from the anemone through the journey to fish {show_fish[0]}'s eyes "
+          f"in {took:.0f} s; the fish's intelligence off by default, on with steering-v1 on the CPU at the rate and time chosen, refused by name on the NPU", flush=True)
     seen.clear()  # the PIDs and windows below are the next wm's
     read[0] = len(vm.log)
 
@@ -18977,9 +19033,9 @@ def wm_suite(vm):
     lent = re.search(r"\[WM\] STARTED console PID (\d+) WITH [^\n]*a window to see[^\n]*\(WINDOW (\d+) TO SEE\)", "".join(seen))
     assert lent and int(lent[2]) == clock, "".join(seen)[-1500:]
     until(f"[WM] RECORDING {clock}")
-    while not any(m[1] == lent[1] for m in windows_re.findall("".join(seen))):
+    while not windows_of(lent[1]):
         wait("[WM] WINDOW", lines=0)
-    console = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == lent[1])
+    console = windows_of(lent[1])[0]
     mode, focus, rects = front(clock)
     screen = screen_text(vm)
     vm.serial(enter=False)
@@ -19005,9 +19061,9 @@ def wm_suite(vm):
     # A program started from wm that asks for more than wm holds runs without it: caps has no authority view.
     keys("alt-r", "c", "a", "p", "s", "ret", text="STARTED caps")
     caps_pid = re.findall(r"\[WM\] STARTED caps PID (\d+) WITH window WITHOUT authority", "".join(seen))[-1]
-    while not any(m[1] == caps_pid for m in windows_re.findall("".join(seen))):
+    while not windows_of(caps_pid):
         wait("[WM] WINDOW", lines=0)
-    caps = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == caps_pid)
+    caps = windows_of(caps_pid)[0]
     time.sleep(1.5)
     screen = screen_text(vm)
     vm.serial(enter=False)
@@ -19414,10 +19470,10 @@ def wm_suite(vm):
                 started.append(name.split(">")[-1])
                 # Its window (console's for a console program) comes: a program that runs unseen is no reaction.
                 deadline = time.monotonic() + 10
-                while time.monotonic() < deadline and not any(m[1] == pid for m in windows_re.findall("".join(seen))):
+                while time.monotonic() < deadline and not windows_of(pid):
                     time.sleep(.1)
                     wait(lines=0)
-                ids = [int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == pid]
+                ids = windows_of(pid)
                 if not ids:
                     unseen.append(name)
                 # The state line that has the window, which may come after its own line: tidy() reads the state.
@@ -19519,10 +19575,10 @@ def wm_suite(vm):
         keys(*["up"] * 6, text="SETTINGS=Network:Wi-Fi")
         keys("ret", text="[WM] STARTED wifi PID")
         pid = re.findall(r"\[WM\] STARTED wifi PID (\d+)", "".join(seen))[-1]
-        while not any(m[1] == pid for m in windows_re.findall("".join(seen))):
+        while not windows_of(pid):
             time.sleep(.1)
             wait(lines=0)
-        wifi = int(next(m[0] for m in windows_re.findall("".join(seen)) if m[1] == pid))
+        wifi = windows_of(pid)[0]
         while wifi not in state()[2]:
             wait()
         for _ in range(30):
@@ -19656,9 +19712,9 @@ def wm_suite(vm):
     run_line("console", "STARTED console")
     console_pid = re.findall(r"\[WM\] STARTED console PID (\d+) WITH ([^\n]*)", "".join(seen))[-1]
     assert "camera" in console_pid[1], console_pid
-    while not any(m[1] == console_pid[0] for m in windows_re.findall("".join(seen))):
+    while not windows_of(console_pid[0]):
         wait("[WM] WINDOW", lines=0)
-    console = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == console_pid[0])
+    console = windows_of(console_pid[0])[0]
     while state()[1] != console:
         wait()
     camera_window(lambda: (vm.send_bytes(b"camera\r"), wait(lines=7)))
@@ -19671,9 +19727,9 @@ def wm_suite(vm):
         run_line("fm ram:fmrun.msh", "STARTED fm")
         started_fm = re.findall(r"\[WM\] STARTED fm PID (\d+) WITH ([^\n]*)", "".join(seen))[-1]
         assert "shell" in started_fm[1].split(" WITHOUT ")[0].split(","), started_fm  # what it lacks follows WITHOUT
-        while not any(m[1] == started_fm[0] for m in windows_re.findall("".join(seen))):
+        while not windows_of(started_fm[0]):
             wait("[WM] WINDOW", lines=0)
-        files = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == started_fm[0])
+        files = windows_of(started_fm[0])[0]
         while state()[1] != files:
             wait()
         time.sleep(1)  # fm drew its panels, the cursor on the script
@@ -20287,8 +20343,11 @@ def reef_check(args, disk):
     second on wm's 240 x 67 cells, nothing over it. Each minute wm logs its frame times and the scene's steps, fish,
     segment, dropped time, memory and the free memory; once a minute a key goes from QEMU's monitor to wm and the time
     to its state line is taken. The numbers are this host's and this QEMU's, printed as such (MC-12.1); the checks hold
-    the scene's memory still, the free memory from falling, the fish within 32 and the travel going on. On aarch64 the
-    screen is the firmware's (ramfb sets no other mode)."""
+    the scene's memory still, the free memory from falling, the fish within 32 and the travel going on, and the food
+    (000-APP-0173) within its pool of 24 and eaten. The fish's intelligence (000-APP-0174), off by default: wm says so
+    and logs no decision; with --reef-intelligence on, steering-v1 steers them on the CPU, and each minute's decisions,
+    those put off and their time a step are logged and printed. On aarch64 the screen is the firmware's (ramfb sets no
+    other mode)."""
     x86 = args.arch == "x86_64"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"] if x86 else [])
     try:
@@ -20315,6 +20374,7 @@ def reef_check(args, disk):
             vm.serial(enter=False)
         time.sleep(61)  # the last minute's lines
         log = clean()
+        vm.keep("reef", vm.screenshot())
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
         vm.logged("RESUMED.", mark)
     finally:
@@ -20322,8 +20382,19 @@ def reef_check(args, disk):
     frames = [tuple(map(int, m)) for m in re.findall(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE, (\d+) MS AT MOST, (\d+) FRAMES IN (\d+) S", log)]
     # The free memory is read once a second: the first line, at the first frame, may come before it ("MEM - FREE": -1).
     scene = [tuple(int(v or -1) for v in m) for m in re.findall(r"\[WM\] AQUARIUM STEP (\d+): (\d+) FISH \((\d+) MADE, (\d+) GONE\), SEGMENT (-?\d+), (\d+) MS DROPPED, (\d+) KIB, MEM (?:(\d+) MiB|-) FREE", log)]
+    food = [tuple(map(int, m)) for m in re.findall(r"\[WM\] AQUARIUM FOOD: (\d+) MORSELS HERE, (\d+) EATEN", log)]
     minutes = int(args.reef_minutes)
-    assert len(frames) >= minutes and len(scene) >= minutes, log[-3000:]
+    assert len(frames) >= minutes and len(scene) >= minutes and len(food) >= minutes, log[-3000:]
+    # Off: told once, and no decision's work logged; on: each minute's decisions, growing, the line within the pool
+    # (000-APP-0174).
+    brain = [tuple(map(int, m)) for m in re.findall(r"\[WM\] AQUARIUM BRAIN CPU: (\d+) DECISIONS, (\d+) PUT OFF, (\d+) WAITING, (\d+) US A STEP ON AVERAGE, (\d+) US AT MOST", log)]
+    if args.reef_intelligence == "off":
+        assert log.count("[WM] AQUARIUM INTELLIGENCE OFF: THE FISH STEER BY THEIR RULES") == 1 and not brain, log[-3000:]
+    else:
+        assert log.count("[WM] AQUARIUM INTELLIGENCE ON: CPU, STEERING-V1, ") == 1 and len(brain) >= minutes, log[-3000:]
+        assert all(b[0] > a[0] for a, b in zip(brain, brain[1:])) and all(b[2] <= 32 for b in brain), brain
+    assert all(f[0] <= 24 for f in food) and all(b[1] >= a[1] for a, b in zip(food, food[1:])), food
+    assert minutes < 5 or food[-1][1] > 0, food  # in five minutes, fish have eaten
     assert all(s[6] == scene[0][6] for s in scene), [s[6] for s in scene]  # the scene's memory does not grow
     assert all(s[1] <= 32 for s in scene), [s[1] for s in scene]
     assert all(b[0] > a[0] for a, b in zip(scene, scene[1:])), [s[0] for s in scene]  # its clock goes on
@@ -20337,13 +20408,15 @@ def reef_check(args, disk):
     assert drawn >= 50 or rate >= 8, (drawn, rate, frames)
     print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU for {args.arch}, "
           f"{args.cpus} CPUs; {reef[1]}x{reef[2]} cells, {reef[3]} KiB", flush=True)
-    print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB", flush=True)
-    for k, (f, s) in enumerate(zip(frames[1:], scene[1:]), 1):
-        print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}", flush=True)
+    print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB  food  eaten"
+          + ("  decisions  put off  us/step  us most" if brain else ""), flush=True)
+    for k, (f, s, e) in enumerate(zip(frames[1:], scene[1:], food[1:]), 1):
+        b = f"  {brain[k][0]:9}  {brain[k][1]:7}  {brain[k][3]:7}  {brain[k][4]:7}" if k < len(brain) else ""
+        print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}  {e[0]:4}  {e[1]:5}{b}", flush=True)
     latencies.sort()
     print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}: the scene's memory "
           f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
-          f"{scene[-1][4] - scene[0][4]} segments travelled, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
+          f"{scene[-1][4] - scene[0][4]} segments travelled, {food[-1][1]} morsels eaten, {f'steering-v1 on the CPU: {brain[-1][0]} decisions, {brain[-1][1]} put off, {brain[-1][3]} us a step on average and {brain[-1][4]} us at most' if brain else 'the intelligence off and no decision made'}, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
           f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of 10, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
           f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 
@@ -22231,6 +22304,7 @@ def main():
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
+    parser.add_argument("--reef-intelligence", choices=("off", "on"), default="off", help="the reef suite's fish steered by their rules or by steering-v1 (000-APP-0174)")
     parser.add_argument("--tap", help="netbench suite over this tap interface (host address 10.0.2.2/24) instead of user networking")
     parser.add_argument("--tts-models-disk", help="a model disk holding tts-ru-vosk-0.7/voice.bin and russian.dic in its MANIFEST.json, for the ttsneural suite (252-APP-0128)")
     parser.add_argument("--asr-model", help="optional Vosk model directory (Russian) to check that tts speech is recognizable")
@@ -22441,10 +22515,10 @@ def main():
             if suite == "bench":
                 (disk / "video").mkdir()  # the video gateway's test pattern stands in for a camera (issue 158)
                 (disk / "video/synthetic").write_bytes(b"the video gateway's test pattern stands in for a camera\n")
-            if suite == "reef":  # the screen and the reef it measures (000-APP-0171)
+            if suite == "reef":  # the screen and the reef it measures (000-APP-0171), the fish's intelligence as asked (000-APP-0174)
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/displays.txt").write_text("mode first 1920x1080\n")
-                (disk / "data/wm.conf").write_text(REEF_CONF)
+                (disk / "data/wm.conf").write_text(REEF_CONF + f"; aquarium-intelligence = {args.reef_intelligence}")
             if suite == "wm":
                 (disk / "docs").mkdir()
                 (disk / "docs/notes.txt").write_text(NOTES, encoding="utf-8")

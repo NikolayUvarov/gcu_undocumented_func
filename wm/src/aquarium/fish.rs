@@ -2,23 +2,35 @@
 //! revolution with fins, bent by a wave that runs from head to tail and drawn as a cloud of points; and a swimmer that
 //! steers, beats its tail harder to go faster and is slowed by the water. After ASCII Lab's clownfish (THIRD_PARTY.md):
 //! its body profile, stripes, sway, fins, eyes and swimmer, in fixed point and with as many points as the fish covers
-//! cells.
+//! cells. 000-APP-0173 adds a unicornfish, its horn ahead of its eyes, and a moray, long and finned along its back,
+//! that swims with more than a whole wave along its body, its head raised; and the hunger that sends a fish to food.
 use super::draw::{line, ramp, Grid, View, FIN, FISH, FOG_FAR};
-use super::math::{atan2, clamp01, cos, div, exp_neg, mix, mul, q, rgb, shade, sin, smooth, spin, turn_to, Rng, F, ONE, V3};
+use super::math::{atan2, clamp01, cos, div, exp_neg, hash, mix, mul, q, rgb, shade, sin, smooth, spin, turn_to, Rng, F, ONE, V3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Design { Clown, Chromis, Tang }
+pub enum Design { Clown, Chromis, Tang, Unicorn, Moray }
+
+/// Every design, in order.
+pub const DESIGNS: [Design; 5] = [Design::Clown, Design::Chromis, Design::Tang, Design::Unicorn, Design::Moray];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Tail { Round, Fork, Lunate }
+enum Tail { Round, Fork, Lunate, None }
 
 // A fin along the back or the belly: where it starts and ends on the body, its height and how far it leans back.
 #[derive(Clone, Copy)]
 struct Sheet { from: F, to: F, tall: F, lean: F }
 
 // A design's shape, in body lengths: the half-height along the body (s 0 at the snout, 1 at the tail's root), the
-// half-width as a share of it at the snout and its fall towards the tail, the fins, the eye.
-struct Shape { profile: &'static [(F, F)], width: (F, F), tail: Tail, tail_len: F, spread: F, dorsal: &'static [Sheet], anal: Sheet, eye: (F, F, F) }
+// half-width as a share of it at the snout and its fall towards the tail, the fins, the eye; the wave along the body
+// (its amplitude a0 + a1 s + a2 s² and the turns it lags by along the body), the body lengths a stroke carries it, the
+// rows it covers as a share of its columns, whether it has pectoral fins, the horn's length, how far the head is
+// raised, how far the wave's plane leans from the level (turns: a moray's shows from the side) and whether its fins
+// are one ribbon along the body (000-APP-0173).
+struct Shape { profile: &'static [(F, F)], width: (F, F), tail: Tail, tail_len: F, spread: F, dorsal: &'static [Sheet], anal: Sheet, eye: (F, F, F),
+               wave: (F, F, F, F), pace: F, girth: F, pectoral: bool, horn: F, lift: F, roll: F, ribbon: bool }
+
+// The fish's swimming: a wave mostly at the tail, half a turn along the body.
+const FISH_WAVE: (F, F, F, F) = (q!(0.014), 0, q!(0.105), q!(0.541));
 
 const CLOWN: Shape = Shape {
     profile: &[(q!(0.0), q!(0.0)), (q!(0.03), q!(0.075)), (q!(0.08), q!(0.125)), (q!(0.16), q!(0.175)), (q!(0.30), q!(0.222)), (q!(0.45), q!(0.238)),
@@ -27,6 +39,7 @@ const CLOWN: Shape = Shape {
     dorsal: &[Sheet { from: q!(0.25), to: q!(0.57), tall: q!(0.15), lean: q!(0.45) }, Sheet { from: q!(0.53), to: q!(0.88), tall: q!(0.125), lean: q!(0.85) }],
     anal: Sheet { from: q!(0.62), to: q!(0.87), tall: q!(0.135), lean: q!(0.7) },
     eye: (q!(0.115), q!(0.05), q!(0.041)),
+    wave: FISH_WAVE, pace: q!(1.6), girth: q!(0.24), pectoral: true, horn: 0, lift: 0, roll: 0, ribbon: false,
 };
 
 const CHROMIS: Shape = Shape {
@@ -36,6 +49,7 @@ const CHROMIS: Shape = Shape {
     dorsal: &[Sheet { from: q!(0.30), to: q!(0.78), tall: q!(0.10), lean: q!(0.6) }],
     anal: Sheet { from: q!(0.60), to: q!(0.86), tall: q!(0.08), lean: q!(0.7) },
     eye: (q!(0.12), q!(0.04), q!(0.052)),
+    wave: FISH_WAVE, pace: q!(1.6), girth: q!(0.24), pectoral: true, horn: 0, lift: 0, roll: 0, ribbon: false,
 };
 
 const TANG: Shape = Shape {
@@ -45,9 +59,36 @@ const TANG: Shape = Shape {
     dorsal: &[Sheet { from: q!(0.16), to: q!(0.90), tall: q!(0.13), lean: q!(0.5) }],
     anal: Sheet { from: q!(0.42), to: q!(0.90), tall: q!(0.12), lean: q!(0.55) },
     eye: (q!(0.14), q!(0.10), q!(0.045)),
+    wave: FISH_WAVE, pace: q!(1.6), girth: q!(0.24), pectoral: true, horn: 0, lift: 0, roll: 0, ribbon: false,
 };
 
-fn shape(design: Design) -> &'static Shape { match design { Design::Clown => &CLOWN, Design::Chromis => &CHROMIS, Design::Tang => &TANG } }
+// A unicornfish: an oval, flat body with a steep forehead, a bony horn ahead of its eyes, long low fins and a lunate
+// tail.
+const UNICORN: Shape = Shape {
+    profile: &[(q!(0.0), q!(0.0)), (q!(0.03), q!(0.06)), (q!(0.08), q!(0.14)), (q!(0.16), q!(0.22)), (q!(0.30), q!(0.28)), (q!(0.45), q!(0.30)),
+               (q!(0.60), q!(0.27)), (q!(0.75), q!(0.19)), (q!(0.88), q!(0.10)), (q!(0.96), q!(0.065)), (q!(1.0), q!(0.06))],
+    width: (q!(0.30), q!(0.12)), tail: Tail::Lunate, tail_len: q!(0.30), spread: q!(0.16),
+    dorsal: &[Sheet { from: q!(0.18), to: q!(0.92), tall: q!(0.10), lean: q!(0.5) }],
+    anal: Sheet { from: q!(0.45), to: q!(0.92), tall: q!(0.09), lean: q!(0.55) },
+    eye: (q!(0.17), q!(0.08), q!(0.042)),
+    wave: FISH_WAVE, pace: q!(1.4), girth: q!(0.30), pectoral: true, horn: q!(0.26), lift: 0, roll: 0, ribbon: false,
+};
+
+// A moray: long, thin and flat towards the tail, one low fin along the back and the belly that meets at the tail, no
+// pectoral fins, and more than a whole wave along the body; it swims with its head raised.
+const MORAY: Shape = Shape {
+    profile: &[(q!(0.0), q!(0.0)), (q!(0.015), q!(0.02)), (q!(0.04), q!(0.032)), (q!(0.10), q!(0.04)), (q!(0.30), q!(0.043)), (q!(0.60), q!(0.04)),
+               (q!(0.80), q!(0.031)), (q!(0.93), q!(0.019)), (q!(1.0), q!(0.007))],
+    width: (q!(0.85), q!(0.55)), tail: Tail::None, tail_len: 0, spread: 0,
+    dorsal: &[Sheet { from: q!(0.13), to: q!(1.0), tall: q!(0.026), lean: q!(0.3) }],
+    anal: Sheet { from: q!(0.48), to: q!(1.0), tall: q!(0.02), lean: q!(0.3) },
+    eye: (q!(0.045), q!(0.02), q!(0.018)),
+    wave: (q!(0.018), q!(0.05), q!(0.025), q!(1.45)), pace: q!(0.5), girth: q!(0.06), pectoral: false, horn: 0, lift: q!(0.05), roll: q!(0.1), ribbon: true,
+};
+
+fn shape(design: Design) -> &'static Shape {
+    match design { Design::Clown => &CLOWN, Design::Chromis => &CHROMIS, Design::Tang => &TANG, Design::Unicorn => &UNICORN, Design::Moray => &MORAY }
+}
 
 impl Shape {
     // The half-height at `s` (0 snout, 1 tail root), interpolated along the profile.
@@ -61,6 +102,8 @@ impl Shape {
         p[p.len() - 1].1
     }
     fn half_width(&self, s: F) -> F { mul(self.half_height(s), self.width.0 - mul(self.width.1, s)) }
+    // How far the body is raised at `s`: the head, over its first 0.3.
+    fn rise(&self, s: F) -> F { if self.lift == 0 { 0 } else { mul(self.lift, smooth(div(q!(0.3) - s, q!(0.3)))) } }
 }
 
 const ORANGE: u32 = rgb(255, 122, 22);
@@ -99,11 +142,27 @@ fn flank(design: Design, s: F, v: F) -> (u32, u8) {
             let base = mix(rgb(255, 226, 70), rgb(228, 168, 16), up);
             if s > q!(0.955) { (WHITE, 1) } else { (base, 0) }
         }
+        Design::Unicorn => {
+            // olive grey, paler below, and the blue plates at the tail's root
+            let up = clamp01((v + ONE) / 2);
+            let base = mix(rgb(178, 194, 184), rgb(92, 112, 116), up);
+            if s > q!(0.86) && s < q!(0.93) && v.abs() < q!(0.5) { (rgb(84, 156, 238), 1) } else { (base, 0) }
+        }
+        Design::Moray => {
+            // green over yellow, mottled with dark blotches
+            let up = clamp01((v + ONE) / 2);
+            let base = mix(rgb(204, 210, 96), rgb(96, 128, 44), up);
+            let spot = mul(sin(mul(s, q!(13.0)) + mul(v, q!(0.9))), sin(mul(s, q!(7.0)) - mul(v, q!(1.3)) + q!(0.2)));
+            if spot > q!(0.3) { (shade(base, q!(0.5)), 0) } else { (base, 0) }
+        }
     }
 }
 
 fn fin_colour(design: Design) -> u32 {
-    match design { Design::Clown => mix(ORANGE, FACE, q!(0.06)), Design::Chromis => rgb(90, 170, 210), Design::Tang => rgb(250, 210, 50) }
+    match design {
+        Design::Clown => mix(ORANGE, FACE, q!(0.06)), Design::Chromis => rgb(90, 170, 210), Design::Tang => rgb(250, 210, 50),
+        Design::Unicorn => rgb(112, 134, 156), Design::Moray => rgb(118, 150, 52),
+    }
 }
 
 /// What a fish does: lives at an anemone, wanders the reef, or swims in a school after another.
@@ -114,9 +173,16 @@ pub enum Role { Resident { home: V3, station: i64 }, Wander, Follow { leader: u6
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Fish {
     pub id: u64, pub design: Design, pub length: F, pub role: Role,
+    /// Its number for people (000-APP-0172): the order the reef made it in, from 1; `aquarium-follow` names it.
+    pub tag: u32,
     pub pos: V3, pub yaw: F, pub pitch: F, pub speed: F, pub effort: F, pub phase: F, pub spin: F,
     /// Where it heads, how hard it wants to swim there, and for how long more it keeps that aim (seconds).
     pub target: V3, pub cruise: F, pub timer: F, pub rest: F,
+    /// How hungry it is (0..ONE, 000-APP-0173), the food it goes for (its segment and number there), and the seconds
+    /// left of the moment it saw it, when it glides and turns its head to it.
+    pub hunger: F, pub prey: Option<(i64, u8)>, pub stare: F,
+    /// The way the steering model last wanted it to swim, in the world (000-APP-0174); None, its rules steer it.
+    pub steer: Option<V3>,
     pub rng: Rng,
 }
 
@@ -125,24 +191,43 @@ pub const STEP: F = q!(0.05);
 const THRUST: F = q!(2.1);
 const DRAG2: F = q!(2.2);
 const DRAG1: F = q!(0.6);
+/// Hunger rises from none to full in a minute; a fish more hungry than half looks for food.
+pub const HUNGER_RISE: F = q!(0.05) / 60;
+pub const HUNGRY: F = q!(0.5);
+/// How long it stares at food it has just seen (ASCII Lab's pause).
+pub const STARE: F = q!(0.55);
 
 impl Fish {
     pub fn new(id: u64, design: Design, length: F, role: Role, pos: V3, yaw: F, rng: Rng) -> Self {
-        Self { id, design, length, role, pos, yaw, pitch: 0, speed: q!(0.2), effort: q!(0.5), phase: 0, spin: 0, target: pos, cruise: q!(0.6), timer: 0, rest: 0, rng }
+        // hungry from none to half at first, from its identity alone
+        let hunger = (hash(id, 0xF00D) & 0x7FFF) as F;
+        Self { id, design, length, role, tag: 0, pos, yaw, pitch: 0, speed: q!(0.2), effort: q!(0.5), phase: 0, spin: 0, target: pos, cruise: q!(0.6), timer: 0, rest: 0,
+               hunger, prey: None, stare: 0, steer: None, rng }
     }
+
+    /// Where its mouth is: at the snout, 0.45 of its length ahead of its middle.
+    pub fn mouth(&self) -> V3 { self.pos.add(self.heading().scale(mul(self.length, q!(0.45)))) }
 
     /// The direction it swims in.
     pub fn heading(&self) -> V3 { let cp = cos(self.pitch); V3::new(mul(cos(self.yaw), cp), sin(self.pitch), mul(sin(self.yaw), cp)) }
 
+    /// How fast it swims, in the world's units a second.
+    pub fn velocity(&self) -> V3 { self.heading().scale(mul(self.speed, mul(self.length, shape(self.design).pace))) }
+
     /// One step of 50 ms: turn towards the target, beat the tail as hard as it wants to go, be slowed by the water.
     pub fn step(&mut self) {
-        let to = self.target.sub(self.pos);
+        // The steering model's way, while it steers, else the way to its target.
+        let to = self.steer.unwrap_or_else(|| self.target.sub(self.pos));
         let dist = to.len().max(q!(0.01));
         let swing = turn_to(self.yaw, atan2(to.z, to.x));
         let resting = self.rest > 0;
         if resting { self.rest -= STEP; }
+        // Staring at food it glides, but whips its head round to it.
+        let staring = self.stare > 0;
+        if staring { self.stare -= STEP; }
+        self.hunger = (self.hunger + HUNGER_RISE).min(ONE);
         // A fish that is not swimming yet cannot turn fast.
-        let eager = if resting { q!(0.35) } else { q!(0.5) + mul(q!(2.4), self.effort) };
+        let eager = if staring { q!(2.2) } else if resting { q!(0.35) } else { q!(0.5) + mul(q!(2.4), self.effort) };
         let turn = mul(swing, eager).clamp(-q!(0.3), q!(0.3)); // turns a second
         self.spin = turn;
         self.yaw = self.yaw.wrapping_add(mul(turn, STEP));
@@ -150,8 +235,9 @@ impl Fish {
         self.pitch += mul(mul(climb, q!(0.11)) - self.pitch, mul(q!(1.5), STEP));
         // It eases off to make a tight turn, and glides to a halt while it rests.
         let c = cos(swing).max(0);
-        let mut want = if resting { 0 } else { mul(self.cruise, q!(0.4) + mul(q!(0.6), mul(c, c))) };
-        if !resting && dist < q!(0.35) { want = mul(want, q!(0.5) + dist); }
+        let mut want = if resting || staring { 0 } else { mul(self.cruise, q!(0.4) + mul(q!(0.6), mul(c, c))) };
+        // Near its target it slows; the model slows it with a weaker wish (its 0.6 the pull of an even swim).
+        if self.steer.is_some() { want = mul(want, div(dist, q!(0.6)).min(ONE)); } else if !resting && dist < q!(0.35) { want = mul(want, q!(0.5) + dist); }
         let rate = if want < self.effort { q!(2.2) } else { q!(1.1) + mul(q!(2.2), (want - q!(1.2)).max(0)) };
         self.effort += mul(mul(want - self.effort, rate), STEP);
         let hz = q!(0.7) + mul(q!(1.05), self.effort);
@@ -161,20 +247,27 @@ impl Fish {
         let v = self.speed;
         self.speed += mul(push - mul(mul(DRAG2, v), v.abs()) - mul(DRAG1, v), STEP);
         self.speed = self.speed.clamp(0, q!(3.0));
-        // In body lengths: a small fish covers less water for the same effort.
-        let scale = mul(self.length, q!(1.6));
+        // In body lengths: a small fish covers less water for the same effort, a moray's long body less for its length.
+        let scale = mul(self.length, shape(self.design).pace);
         self.pos = self.pos.add(self.heading().scale(mul(mul(self.speed, scale), STEP)));
         if self.timer > 0 { self.timer -= STEP; }
     }
 
-    // The body's sideways bend at `s` along it (body lengths): a wave from head to tail, the head swinging a little the
-    // other way, and a turn bending the spine into a C.
-    fn sway(&self, s: F) -> F {
+    /// The body's sideways bend at `s` along it (body lengths): a wave from head to tail, the head swinging a little the
+    /// other way, and a turn bending the spine into a C.
+    pub fn sway(&self, s: F) -> F {
         let effort = (q!(0.5) + mul(q!(1.25), self.effort)).min(2 * ONE);
-        let wave = mul(q!(0.014) + mul(q!(0.105), mul(s, s)), sin(self.phase.wrapping_sub(mul(q!(0.541), s))));
+        let (a0, a1, a2, k) = shape(self.design).wave;
+        let wave = mul(a0 + mul(a1, s) + mul(a2, mul(s, s)), sin(self.phase.wrapping_sub(mul(k, s))));
         let bend = mul(q!(0.69), self.spin).clamp(-q!(0.2), q!(0.2));
         let d = s - q!(0.25);
         mul(effort, wave) + mul(bend, mul(d, d)) * d.signum()
+    }
+
+    // The bend at `s` as an offset up and sideways, `length` long: sideways, or in the plane the design leans it to.
+    fn bent(&self, s: F, length: F) -> (F, F) {
+        let (b, roll) = (mul(self.sway(s), length), shape(self.design).roll);
+        if roll == 0 { (0, b) } else { (mul(b, sin(roll)), mul(b, cos(roll))) }
     }
 
     /// Its points into `grid` as `view` sees them, as many as the cells it covers; `t` (seconds) moves its fins.
@@ -189,10 +282,11 @@ impl Fish {
         if centre.x + margin < 0 || centre.x - margin > (grid.cols as i64) << 16 || centre.y + margin < 0 || centre.y - margin > (grid.rows as i64) << 16 { return; }
         let pose = Pose::new(self);
         let light = V3::new(q!(-0.451), q!(0.752), q!(-0.481));
-        let half = V3::new(q!(-0.263), q!(0.438), q!(-0.860)); // halfway between the light and the camera: the glint
+        // halfway between the light and the way to the camera: the glint
+        let half = if view.level { V3::new(q!(-0.263), q!(0.438), q!(-0.860)) } else { light.sub(view.fwd).unit() };
         // The body: rings along it, as many as it covers columns twice, each of as many points as it covers rows.
         let ns = ((cols >> 15) as usize).clamp(8, 160);
-        let rows = mul(cols, 2 * q!(0.24)) / 2;
+        let rows = mul(cols, 2 * shape.girth) / 2;
         let nt = ((rows >> 14) as usize + 8).clamp(10, 64);
         let mut ring = [(0, 0); 64];
         for (j, r) in ring.iter_mut().enumerate().take(nt) { let th = (j as F * ONE) / nt as F; *r = (sin(th), cos(th)); }
@@ -200,11 +294,12 @@ impl Fish {
             let s = (i as F * ONE) / ns as F;
             let (h, w) = (shape.half_height(s), shape.half_width(s));
             let x = mul(q!(0.45) - s, length);
-            let sw = mul(self.sway(s), length);
+            let (bw, sw) = self.bent(s, length);
+            let up = mul(shape.rise(s), length) + bw;
             for &(v, c) in ring.iter().take(nt) {
-                let local = V3::new(x, mul(mul(h, v), length), mul(mul(w, c), length) + sw);
+                let local = V3::new(x, mul(mul(h, v), length) + up, mul(mul(w, c), length) + sw);
                 let n = pose.turn(V3::new(0, mul(v, w), mul(c, h)).unit());
-                if n.z > q!(0.45) { continue; } // turned away from the camera
+                if n.dot(view.fwd) > q!(0.45) { continue; } // turned away from the camera
                 let (base, kind) = flank(self.design, s, v);
                 let lit = clamp01(n.dot(light));
                 let glint = { let g = clamp01(n.dot(half)); let g2 = mul(g, g); let g4 = mul(g2, g2); let g8 = mul(g4, g4); mul(mul(g8, g4), g2) };
@@ -221,54 +316,70 @@ impl Fish {
         let fin = fin_colour(self.design);
         // Fins: rays from a root on the body, each drawn as a line of the slash that fits it on the screen.
         let rays = |count: F| ((mul(cols, count) >> 16) as usize).clamp(4, 64);
-        let ray = |grid: &mut Grid, root: V3, tip: V3, dark: bool| self.ray(grid, view, &pose, root, tip, fin, dark);
+        let ray = |grid: &mut Grid, root: V3, tip: V3, dark: bool, glyph: Option<u8>| self.ray(grid, view, &pose, root, tip, fin, dark, glyph);
         for (k, sheet) in shape.dorsal.iter().chain(core::iter::once(&shape.anal)).enumerate() {
             let below = k == shape.dorsal.len();
             let n = rays(mul(sheet.to - sheet.from, q!(2.5)));
-            for a in 0..=n {
+            let ends = |a: usize| {
                 let u = (a as F * ONE) / n.max(1) as F;
                 let s = sheet.from + mul(sheet.to - sheet.from, u);
                 let reach = mul(sheet.tall, sin(u / 2).max(0)); // high in the middle
                 let h = mul(mul(shape.half_height(s), q!(0.93)), length);
-                let root = V3::new(mul(q!(0.45) - s, length), if below { -h } else { h }, mul(self.sway(s), length));
+                let (bw, sw) = self.bent(s, length);
+                let root = V3::new(mul(q!(0.45) - s, length), if below { -h } else { h } + mul(shape.rise(s), length) + bw, sw);
                 let flutter = mul(mul(q!(0.05), reach), sin(spin(q!(1.1), t) - mul(q!(1.27), u) - if below { q!(0.16) } else { 0 }));
-                let tip = V3::new(root.x - mul(mul(sheet.lean, reach), length), root.y + mul(if below { -reach } else { reach }, length),
-                                  mul(self.sway(s + mul(sheet.lean, reach)), length) + mul(flutter, length));
-                ray(grid, root, tip, false);
+                let (tw, tz) = self.bent(s + mul(sheet.lean, reach), length);
+                let tip = V3::new(root.x - mul(mul(sheet.lean, reach), length), root.y - bw + tw + mul(if below { -reach } else { reach }, length), tz + mul(flutter, length));
+                (root, tip)
+            };
+            for a in 0..=n {
+                let (root, tip) = ends(a);
+                // a ribbon's rays take the slant of its edge, so the fin reads as one strip
+                let glyph = if shape.ribbon {
+                    let next = ends(if a < n { a + 1 } else { a.saturating_sub(1) }).1;
+                    match (view.project(pose.place(tip)), view.project(pose.place(next))) { (Some(p), Some(q)) => Some(line(q.x - p.x, q.y - p.y)), _ => None }
+                } else { None };
+                ray(grid, root, tip, false, glyph);
             }
         }
-        // The tail: a fan of rays carrying the body's wave further.
-        let n = rays(q!(1.8));
+        // The tail: a fan of rays carrying the body's wave further (a moray's fins meet there instead).
+        let n = if shape.tail == Tail::None { 0 } else { rays(q!(1.8)) };
         let root_x = mul(-q!(0.55), length);
-        for a in 0..=n {
+        for a in 0..n + (shape.tail != Tail::None) as usize {
             let u = ((a as F * 2 * ONE) / n.max(1) as F) - ONE; // −1 .. 1
             let reach = match shape.tail {
                 Tail::Round => mul(shape.tail_len, ONE - mul(q!(0.13), mul(u, u))),
                 Tail::Fork => mul(shape.tail_len, q!(0.45) + mul(q!(0.55), mul(u, u))),
                 Tail::Lunate => mul(shape.tail_len, q!(0.55) + mul(q!(0.45), mul(mul(u, u), mul(u, u)))),
+                Tail::None => 0,
             };
             let phi = mul(shape.spread, u);
             let root = V3::new(root_x, mul(mul(q!(0.07), u), length), mul(self.sway(ONE), length));
             let tip_s = ONE + reach;
             let tip = V3::new(root_x - mul(mul(cos(phi), reach), length), root.y + mul(mul(sin(phi), reach), length),
                               mul(self.sway(tip_s), length) + mul(mul(q!(0.03), sin(spin(q!(0.95), t) - mul(q!(0.4), u.abs()))), length));
-            ray(grid, root, tip, u.abs() > q!(0.9));
+            ray(grid, root, tip, u.abs() > q!(0.9), None);
         }
         // A pectoral fin on the side the camera sees, beating like an oar.
-        let side = if pose.turn(V3::new(0, 0, ONE)).z < 0 { ONE } else { -ONE };
-        let n = rays(q!(0.8));
+        let side = if pose.turn(V3::new(0, 0, ONE)).dot(view.fwd) < 0 { ONE } else { -ONE };
+        let n = if shape.pectoral { rays(q!(0.8)) } else { 0 };
         let beat = sin(spin(q!(1.3), t) + (self.id as F & 0xFFFF));
-        for a in 0..=n {
+        for a in 0..n + shape.pectoral as usize {
             let u = ((a as F * 2 * ONE) / n.max(1) as F) - ONE;
             let root = V3::new(mul(q!(0.075), length), -mul(q!(0.07), length), mul(side, mul(shape.half_width(q!(0.375)), length)));
             let open = q!(0.11) + mul(q!(0.06), beat);
             let r = mul(q!(0.2), length);
             let tip = V3::new(root.x - mul(r, cos(open + mul(q!(0.12), u))), root.y + mul(mul(r, q!(0.7)), sin(mul(q!(0.12), u)) - q!(0.02)), root.z + mul(side, mul(r, sin(open))));
-            ray(grid, root, tip, false);
+            ray(grid, root, tip, false, None);
         }
+        // The unicornfish's horn: from its forehead forward and up, past its snout.
+        if shape.horn > 0 { self.horn(grid, view, &pose, shape); }
+        // The moray's gape, under its eye.
+        if self.design == Design::Moray { self.gape(grid, view, &pose, side); }
         // The eye, on the side the camera sees.
         let (es, ey, er) = shape.eye;
-        let eye = V3::new(mul(q!(0.45) - es, length), mul(ey, length), mul(side, mul(shape.half_width(es) + q!(0.02), length)) + mul(self.sway(es), length));
+        let (bw, sw) = self.bent(es, length);
+        let eye = V3::new(mul(q!(0.45) - es, length), mul(ey + shape.rise(es), length) + bw, mul(side, mul(shape.half_width(es) + q!(0.02), length)) + sw);
         if let Some(p) = view.project(pose.place(eye)) {
             let r = mul(p.s, mul(er, length)); // columns
             let z = p.z - q!(0.01);
@@ -291,14 +402,55 @@ impl Fish {
         }
     }
 
-    // A fin's ray from `root` to `tip` (in the fish's own frame): projected at both ends and drawn between them, its
-    // dark margin and pale rim at the far end.
-    #[allow(clippy::too_many_arguments)]
-    fn ray(&self, grid: &mut Grid, view: &View, pose: &Pose, root: V3, tip: V3, colour: u32, dark: bool) {
+    // The horn: a bony spike from the forehead (0.14 along the body), 0.07 of a turn above the way it swims, thick at
+    // its root and pale at its tip; drawn as fins are, so the outline leaves it whole.
+    fn horn(&self, grid: &mut Grid, view: &View, pose: &Pose, shape: &Shape) {
+        let length = self.length;
+        let s = q!(0.14);
+        let (bw, sw) = self.bent(s, length);
+        let root = V3::new(mul(q!(0.45) - s, length), mul(mul(shape.half_height(s), q!(0.75)), length) + bw, sw);
+        let tip = root.add(V3::new(mul(mul(cos(q!(0.07)), shape.horn), length), mul(mul(sin(q!(0.07)), shape.horn), length), 0));
         let (Some(a), Some(b)) = (view.project(pose.place(root)), view.project(pose.place(tip))) else { return };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let cells = ((dx.abs().max(dy.abs()) >> 16) + 1).min(64);
         let ch = line(dx, dy);
+        for k in 0..=cells {
+            let f = (k << 16) / cells.max(1);
+            let (x, y) = (a.x + ((dx * f) >> 16), a.y + ((dy * f) >> 16));
+            let z = a.z + mul(b.z - a.z, f as F) - q!(0.01);
+            let tone = shade(rgb(214, 222, 206), ONE - mul(q!(0.3), f as F));
+            let glyph = if f < q!(0.45) as i64 { b'=' } else if f > q!(0.85) as i64 { b'-' } else { ch };
+            grid.put(x >> 16, y >> 16, z, glyph, view.fade(tone, z, y >> 16), FIN);
+            // thick at the root: a second line under it
+            if f < q!(0.5) as i64 && cells >= 4 { grid.put(x >> 16, (y >> 16) + 1, z, b'=', view.fade(shade(tone, q!(0.8)), z, y >> 16), FIN); }
+        }
+    }
+
+    // The moray's mouth: a dark line from its snout back under its eye, on the side the camera sees.
+    fn gape(&self, grid: &mut Grid, view: &View, pose: &Pose, side: F) {
+        let length = self.length;
+        let shape = shape(self.design);
+        let at = |s: F, down: F| { let (bw, sw) = self.bent(s, length); V3::new(mul(q!(0.45) - s, length), mul(shape.rise(s) - down, length) + bw, mul(side, mul(shape.half_width(s), length)) + sw) };
+        let (Some(a), Some(b)) = (view.project(pose.place(at(0, q!(0.004)))), view.project(pose.place(at(q!(0.07), q!(0.012))))) else { return };
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let cells = ((dx.abs().max(dy.abs()) >> 16) + 1).min(16);
+        if cells < 2 { return; }
+        let ch = line(dx, dy);
+        for k in 0..=cells {
+            let f = (k << 16) / cells;
+            let z = a.z + mul(b.z - a.z, f as F) - q!(0.01);
+            grid.put((a.x + ((dx * f) >> 16)) >> 16, (a.y + ((dy * f) >> 16)) >> 16, z, ch, view.fade(rgb(40, 44, 20), z, (a.y + ((dy * f) >> 16)) >> 16), FIN);
+        }
+    }
+
+    // A fin's ray from `root` to `tip` (in the fish's own frame): projected at both ends and drawn between them, its
+    // dark margin and pale rim at the far end.
+    #[allow(clippy::too_many_arguments)]
+    fn ray(&self, grid: &mut Grid, view: &View, pose: &Pose, root: V3, tip: V3, colour: u32, dark: bool, glyph: Option<u8>) {
+        let (Some(a), Some(b)) = (view.project(pose.place(root)), view.project(pose.place(tip))) else { return };
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let cells = ((dx.abs().max(dy.abs()) >> 16) + 1).min(64);
+        let ch = glyph.unwrap_or_else(|| line(dx, dy));
         for k in 0..=cells {
             let f = (k << 16) / cells.max(1); // Q16
             let (x, y) = (a.x + ((dx * f) >> 16), a.y + ((dy * f) >> 16));
@@ -311,7 +463,7 @@ impl Fish {
     /// Whether any number in it is beyond the bounds the reef keeps (a sign of an overflow).
     pub fn sane(&self, bound: F) -> bool {
         [self.pos.x, self.pos.y, self.pos.z, self.target.x, self.target.y, self.target.z].iter().all(|v| v.abs() < bound)
-            && (0..=q!(3.0)).contains(&self.speed) && self.effort.abs() < 4 * ONE && self.length > 0
+            && (0..=q!(3.0)).contains(&self.speed) && self.effort.abs() < 4 * ONE && self.length > 0 && (0..=ONE).contains(&self.hunger)
     }
 
     pub fn shift(&mut self, dz: F) {
