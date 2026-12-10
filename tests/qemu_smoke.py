@@ -18396,7 +18396,7 @@ def netbench_suite(args, disk):
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
-                 "aquarium-brain = cpu")
+                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000")
 # The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
 
@@ -18780,14 +18780,14 @@ def wm_suite(vm):
     assert swam, "".join(seen[mark:])[-2000:]
     # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
     # name, the scene going on, and the picture moves.
-    # On, steering-v1 steers on the CPU, its bounds named (000-APP-0174).
+    # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).
     out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; aquarium-motion = fish-eye; "
-                                        "aquarium-follow = 9999; aquarium-intelligence = on", again=.5)
+                                        "aquarium-follow = 9999; aquarium-intelligence = on; aquarium-brain-rate = 2; aquarium-brain-budget = 1000", again=.5)
     require(out, "[WM] AQUARIUM SEED 7 (SET): FISH-EYE ON ")
     eye = re.search(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \((CLOWN|CHROMIS|TANG|UNICORN|MORAY), (\d+\.\d\d) LONG\)", out)
     assert eye, out[-2000:]
     require(out, f"[WM] AQUARIUM FOLLOW 9999 REFUSED: NO FISH HAS THAT NUMBER; FISH {eye[1]} FOLLOWED")
-    require(out, "[WM] AQUARIUM INTELLIGENCE ON: CPU, STEERING-V1, EACH FISH AT MOST 4 TIMES A SECOND, AT MOST 8 DECISIONS A STEP WITHIN 2000 US")
+    require(out, "[WM] AQUARIUM INTELLIGENCE ON: CPU, STEERING-V1, EACH FISH AT MOST 2 TIMES A SECOND, AT MOST 16 DECISIONS A STEP WITHIN 1000 US")
     eye_moved = sum(colour(px, py) != colour(px, py, 1) for py in range(32, height - 32, 8) for px in range(0, width, 8))
     assert eye_moved > 50, eye_moved
     # Showcase (000-APP-0172): 10 s at the anemone, 10 on the way, then a fish's first person, each phase logged. The
@@ -18844,7 +18844,7 @@ def wm_suite(vm):
           f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
           f"{moved} points moving, its frame in {swam[1]} ms; fish-eye through fish {eye[1]}'s eyes ({eye[2].lower()}, {eye[3]} long), 9999 "
           f"refused by name, {eye_moved} points moving; showcase from the anemone through the journey to fish {show_fish[0]}'s eyes "
-          f"in {took:.0f} s; the fish's intelligence off by default, on with steering-v1 on the CPU, refused by name on the NPU", flush=True)
+          f"in {took:.0f} s; the fish's intelligence off by default, on with steering-v1 on the CPU at the rate and time chosen, refused by name on the NPU", flush=True)
     seen.clear()  # the PIDs and windows below are the next wm's
     read[0] = len(vm.log)
 

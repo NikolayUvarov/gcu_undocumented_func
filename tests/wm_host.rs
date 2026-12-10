@@ -963,7 +963,7 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!((c.aquarium, c.picture), (d, Picture::Abstract));
     // First person and Showcase (000-APP-0172): the fish followed by its number, Showcase's times in seconds.
     assert_eq!((d.follow, d.show), (aquarium::Follow::Auto, aquarium::Showtimes { anemone: 30, travel: 45, fish: 40, blend: 5 }));
-    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\ndesk = auto\n"), "{}", Config::default().format());
+    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\ndesk = auto\n"), "{}", Config::default().format());
     let (c, problems) = Config::parse("aquarium-motion = fish-eye; aquarium-follow = 12\naquarium-showcase-anemone = 10; aquarium-showcase-travel = 600 s\n\
                                        aquarium-showcase-fish = 20; aquarium-showcase-blend = 30");
     assert!(problems.is_empty(), "{:?}", problems);
@@ -986,6 +986,17 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     let (c, problems) = Config::parse("aquarium-intelligence = yes\naquarium-brain = gpu");
     assert_eq!(problems.len(), 2, "{:?}", problems);
     assert!(problems[0].contains("aquarium-intelligence is off or on") && problems[1].contains("aquarium-brain is cpu or npu"), "{:?}", problems);
+    assert_eq!(c.aquarium, d);
+    // Its rate and time while on: the user's within their bounds, written back; out of them named, the default kept.
+    assert_eq!((d.brain_rate, d.brain_budget), (4, 2000));
+    let (c, problems) = Config::parse("aquarium-brain-rate = 10; aquarium-brain-budget = 250us");
+    assert!(problems.is_empty(), "{:?}", problems);
+    assert_eq!((c.aquarium.brain_rate, c.aquarium.brain_budget), (10, 250));
+    assert!(c.format().contains("aquarium-brain-rate = 10\naquarium-brain-budget = 250\n"), "{}", c.format());
+    assert_eq!(Config::parse(&c.format()).0, c);
+    let (c, problems) = Config::parse("aquarium-brain-rate = 0\naquarium-brain-rate = 11\naquarium-brain-budget = 249\naquarium-brain-budget = 5001");
+    assert_eq!(problems.len(), 4, "{:?}", problems);
+    assert!(problems[1].contains("aquarium-brain-rate is 1 to 10 decisions a second for each fish") && problems[3].contains("aquarium-brain-budget is 250 to 5000 us a step"), "{:?}", problems);
     assert_eq!(c.aquarium, d);
 
     // Shown: the reef waits for wm's cells, then starts on them; a frame of 100 ms at 10 a second, and it moves.
@@ -1105,6 +1116,61 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     for _ in 0..3 { s.key(key(KEY_DOWN), &travel); }
     let Outcome::Changed(paused) = s.key(key(KEY_ENTER), &travel) else { panic!("animation") };
     assert!(paused.aquarium.paused);
+
+    // The fish's intelligence (000-APP-0174): its rows after the others while the picture is the aquarium, each key of
+    // its own, the page scrolling down to them.
+    use settings::{first_row, row_count, MIND_ROW, MIND_ROWS, ROWS};
+    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + MIND_ROWS.len(), ROWS.len()));
+    let rows = s.rows(&travel);
+    assert_eq!(rows[MIND_ROW..].iter().map(|r| r.0).collect::<Vec<_>>(), MIND_ROWS);
+    assert_eq!(rows[MIND_ROW..].iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
+               ["< off >  the fish steer by their rules", "< cpu >", "< 4 a second >  for each fish, 1 to 10", "< 2000 us a step >  250 to 5000"]);
+    let top = |s: &Settings, config: &Config| {
+        let mut cells = vec![Cell::BLANK; 160 * 50];
+        let mut grid = Grid::new(&mut cells, 160, 50);
+        s.draw(&mut grid, &DARK, config);
+        let inner = s.area().inner();
+        (inner.y..inner.bottom()).map(|y| (inner.x..inner.right()).map(|x| grid.get(x, y).ch).collect::<String>()).collect::<Vec<_>>()
+    };
+    assert!(top(&s, &travel)[0].contains("kept in data/wm.conf:  ↓ more rows"), "{:?}", top(&s, &travel)[0]);
+    for _ in 0..30 { s.key(key(KEY_DOWN), &travel); }
+    assert_eq!((s.row, settings::row_name(&travel, s.row)), (MIND_ROW + 3, "Budget"));
+    let Outcome::Changed(less) = s.key(key(KEY_LEFT), &travel) else { panic!("budget") };
+    assert_eq!(less.aquarium.brain_budget, 1500);
+    let most = Config { aquarium: aquarium::Settings { brain_budget: 5000, ..travel.aquarium }, ..travel.clone() };
+    assert_eq!(s.key(key(KEY_RIGHT), &most), Outcome::Stay);
+    assert_eq!(s.message.as_deref(), Some("Budget is at its highest already: 5000 us a step"));
+    s.key(key(KEY_UP), &travel);
+    let Outcome::Changed(faster) = s.key(key(KEY_RIGHT), &travel) else { panic!("rate") };
+    assert_eq!(faster.aquarium.brain_rate, 5);
+    let slowest = Config { aquarium: aquarium::Settings { brain_rate: 1, ..travel.aquarium }, ..travel.clone() };
+    assert_eq!(s.key(key(KEY_LEFT), &slowest), Outcome::Stay);
+    assert_eq!(s.message.as_deref(), Some("Decisions is at its lowest already: 1 a second"));
+    s.key(key(KEY_UP), &travel);
+    let Outcome::Changed(npu) = s.key(key(KEY_RIGHT), &travel) else { panic!("backend") };
+    assert_eq!(npu.aquarium.brain, aquarium::Backend::Npu);
+    assert_eq!(s.rows(&npu)[MIND_ROW + 1].1, "< npu >  refused: MIND Core has no NPU backend yet");
+    s.key(key(KEY_UP), &travel);
+    let Outcome::Changed(on) = s.key(key(KEY_ENTER), &travel) else { panic!("intelligence") };
+    assert!(on.aquarium.intelligence && (on.aquarium.motion, on.aquarium.brain) == (travel.aquarium.motion, travel.aquarium.brain));
+    assert_eq!(s.rows(&on)[MIND_ROW].1, "< on >  a model steers the fish, at its cost");
+    // Drawn scrolled: the chosen row at the bottom, the title saying more are above; a click chooses the row drawn there.
+    let first = first_row(&on, MIND_ROW);
+    let lines = top(&s, &on);
+    assert!(first == 1 && lines[0].contains("kept in data/wm.conf:  ↑↓ more rows"), "{:?}", lines[0]);
+    for (i, (name, value)) in s.rows(&on).iter().enumerate().skip(first).take(ROWS.len()) {
+        let drawn: String = format!("{:<11} {}", name, value).chars().take(40).collect();
+        assert!(lines[1 + i - first].contains(&drawn), "{:?}", lines[1 + i - first]);
+    }
+    let inner = s.area().inner();
+    let Outcome::Changed(off) = s.click(inner.x + 20, inner.y + ROWS.len(), &on) else { panic!("the click") };
+    assert!(!off.aquarium.intelligence);
+    for _ in 0..3 { s.key(key(KEY_DOWN), &on); }
+    let lines = top(&s, &on);
+    assert!(lines[0].contains("kept in data/wm.conf:  ↑ more rows") && lines[ROWS.len()].contains("Budget"), "{:?}", lines);
+    // Another picture: its rows only, the chosen row back within them.
+    s.key(key(KEY_UP), &Config::default());
+    assert!(!top(&s, &Config::default())[0].contains("more rows") && settings::row_name(&Config::default(), s.row) == "Face", "{}", s.row);
 }
 
 

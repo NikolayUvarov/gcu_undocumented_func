@@ -143,7 +143,11 @@ identities and the current camera on switching. Native defaults keep the
 intelligence off until the user enables it. Missing accelerator support must
 be reported; it must not silently start a more expensive backend. APP defines
 the concrete keys and native validation in the request below; they are
-`aquarium-intelligence = off | on` and `aquarium-brain = cpu | npu`, under
+`aquarium-intelligence = off | on`, `aquarium-brain = cpu | npu`, and the
+user's decision rate and compute budget, `aquarium-brain-rate = 1..10` (each
+fish's decisions a second, default 4) and `aquarium-brain-budget = 250..5000`
+(µs a step, default 2000), validated when read; the implementation's ceiling
+of decisions a step is kept apart from them, under
 [000-APP-0174](../issues/000-APP-0174-aquarium-intelligence-as-its-own-setting.md).
 
 The maintainer also requests visible shrimp-like food and two additional
