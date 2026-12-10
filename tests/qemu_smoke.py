@@ -3024,29 +3024,48 @@ def hostname_check(vm):
 
 def screen_check(vm):
     """213-APP-0158: `screen second` with no second screen (QEMU's display is one) says so; `screen second stretch` is
-    taken for the screens offered later and kept in data/displays.txt; a restarted shell sets it again from the file."""
+    taken for the screens offered later and kept in data/displays.txt; a restarted shell sets it again from the file.
+    177-APP-0094: `screen` lists the desk (display.wit 1.7), QEMU's one screen `boot`; `screen place` gives the compositor
+    a place for a screen not offered yet and keeps it in the file, its own line replaced; a malformed name is refused
+    here, a screen against itself by the compositor; a restarted shell sets the places again."""
     require(vm.command("screen second"), "SCREEN: NO SECOND SCREEN: NO DISPLAY DRIVER OFFERS ONE")
-    require(vm.command("screen second wide"), "SCREEN: SCREEN SECOND SHOWS THE SECOND SCREEN; SCREEN SECOND KEEP|STRETCH")
+    require(vm.command("screen second wide"), "SCREEN: SCREEN SHOWS THE DESK'S SCREENS; SCREEN SECOND SHOWS THE SECOND SCREEN; SCREEN SECOND KEEP|STRETCH")
+    desk = vm.command("screen")
+    shown = re.search(r"SCREEN: THE DESK (\d+)X(\d+), GENERATION (\d+): 1 SCREEN", desk)
+    assert shown, desk
+    require_all(desk, f"SCREEN: boot {shown[1]}X{shown[2]} AT 0,0, THE FIRST", "SCREEN: NO SECOND SCREEN")
     # A line of another (213-DRV-0099's, the layout's) is kept when the fit is (DRV's report of 2026-11-22).
     require(vm.command("write data/displays.txt output second light"), "WROTE")
     out = vm.command("screen second stretch")
     require_all(out, "SCREEN: THE SECOND SCREEN SHOWS THE FIRST FILLING IT (SECOND STRETCH), KEPT IN data/displays.txt", "SCREEN: NO SECOND SCREEN")
     require_all(vm.command("cat data/displays.txt"), "output second light", "second stretch")
+    # Places, kept by name for screens offered later; the desk of one screen unchanged by them.
+    require(vm.command("screen place HDMI-A-1 below boot"), "SCREEN: HDMI-A-1 BELOW boot, START: KEPT IN data/displays.txt")
+    out = vm.command("screen place HDMI-A-1 right-of boot end")
+    require_all(out, "SCREEN: HDMI-A-1 RIGHT-OF boot, END: KEPT IN data/displays.txt", f"SCREEN: boot {shown[1]}X{shown[2]} AT 0,0, THE FIRST")
+    require(vm.command("screen place HDMI_A_1 right-of boot"), "SCREEN: A SCREEN'S NAME IS 1 TO 16 LETTERS, DIGITS AND -")
+    require(vm.command("screen place boot above boot"), "SCREEN: THE COMPOSITOR REFUSED THE PLACE: A SCREEN PLACED AGAINST ITSELF")
+    kept = vm.command("cat data/displays.txt")
+    require_all(kept, "output second light", "second stretch", "place HDMI-A-1 right-of boot end")
+    assert "below" not in kept and "boot above" not in kept, kept
     shell = vm.services()["shell"]
     vm.collect()
     vm.send(f"kill {shell}\n", raw=True)
     vm.expect("MIND> ", timeout=60, after=f"kill {shell}")
     deadline = time.monotonic() + 30
-    while "THE SECOND SCREEN'S FIT FROM data/displays.txt: STRETCH" not in (log := vm.command("dmesg -s shell", raw=True)):
+    while "THE SCREENS' PLACES FROM data/displays.txt: 1 OF 1 SET" not in (log := vm.command("dmesg -s shell", raw=True)):
         assert time.monotonic() < deadline, log[-1500:]
         time.sleep(1)
+    require(log, "THE SECOND SCREEN'S FIT FROM data/displays.txt: STRETCH")
     require(vm.command("screen second keep"), "(SECOND KEEP), KEPT IN data/displays.txt")
     kept = vm.command("cat data/displays.txt")
-    require_all(kept, "output second light", "second keep")
+    require_all(kept, "output second light", "second keep", "place HDMI-A-1 right-of boot end")
     assert "second stretch" not in kept, kept
     require(vm.command("rm data/displays.txt"), "OK")
-    print("PASS: screen (213-APP-0158): no second screen said; stretch taken and kept in data/displays.txt, set again by a "
-          "restarted shell; keep back; another's line of the file kept; a fit it does not know refused", flush=True)
+    print("PASS: screen (213-APP-0158, 177-APP-0094): the desk listed, boot alone; no second screen said; stretch taken "
+          "and kept in data/displays.txt; a place for HDMI-A-1 given and kept, its line replaced; a malformed name and a "
+          "screen against itself refused; the fit and the place set again by a restarted shell; keep back; another's "
+          "line of the file kept; a fit it does not know refused", flush=True)
 
 
 def secret_line_check(vm):
@@ -13247,6 +13266,205 @@ def telnet_window(vm, switch, port):
     return full
 
 
+def sshc_check(args, disk):
+    """265-APP-0169: sshc, the shell's `ssh`, against OpenSSH's servers on the host (as download's SFTP check starts them),
+    over QEMU's network, on a machine of its own. `ssh --key`'s line in both servers' authorized_keys; the first contact
+    asks, its fingerprint ssh-keygen's, and A writes the line; the next does not ask. In its terminal: printf's CSI
+    sequences drawn where they say, `stty size` the screen's, `exit 3` the session's end and status, --dump's file, and
+    ~? and ~. at a line's start. A command's output on the console; a new server asked about on the console (N, then O).
+    OpenSSH's own line, a key listed for two ports: the server holding it logs in, the other is refused with both
+    fingerprints and nothing signed. In wm: its window given the whole screen sends window-change, and `stty size` on the
+    server follows. The log holds the hosts, fingerprints and ends, and nothing typed or shown."""
+    server = _SftpServer.start()
+    if not server:
+        print("SKIP: sshc needs OpenSSH's server on the host (MIND_SSHD or /usr/sbin/sshd) and ssh-keygen", flush=True)
+        return
+    other = _SftpServer.start()  # another host key: refused where the first's is listed for its port
+    policy = disk / "netpolicy.txt"
+    kept = policy.read_text() if policy.exists() else None
+    policy.write_text((kept or "") + "# sshc reaches two OpenSSH servers for 10 minutes, up to 1 MiB each (265-APP-0169)\n"
+                      + "".join(f"sshc 10.0.2.2 tcp {port} 600 {1 << 20}\n" for port in (server.port, other.port)))
+    # The SSH service takes random bytes from RDRAND only, as TLS does.
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        fingerprints = {s.port: subprocess.run(["ssh-keygen", "-lf", str(s.dir / "host_key.pub")], capture_output=True, text=True,
+                                               check=True).stdout.split()[1] for s in (server, other)}
+        sshc_key(vm, server, other)
+        cols, rows = sshc_first(vm, server, fingerprints[server.port])
+        sshc_command(vm, server, other, fingerprints)
+        sshc_escapes(vm, server)
+        sshc_window(vm, server, cols, rows)
+        # MC-10.2, MC-10.3: the sessions' lines in the log (a session in a window logs to the shell's window, its
+        # console), and nothing typed or shown.
+        log = ANSI.sub("", vm.log)
+        peer, stranger = f"{server.user}@10.0.2.2:{server.port}", f"{other.user}@10.0.2.2:{other.port}"
+        require_all(log, f"[SSHC] {peer} HOST KEY {fingerprints[server.port]} NEW: WRITTEN IN data/ssh/known_hosts",
+                    f"[SSHC] {peer} CONNECTED {cols}x{rows}", f"[SSHC] {peer} ENDED, EXIT STATUS 3, ",
+                    f"[SSHC] {peer} HOST KEY {fingerprints[server.port]} KNOWN", f"[SSHC] {peer} CONNECTED, A COMMAND",
+                    f"[SSHC] {peer} ENDED, EXIT STATUS 0, ", f"[SSHC] {peer} CLOSED BY THE USER (~.), ",
+                    f"[SSHC] {stranger} HOST KEY {fingerprints[other.port]} NEW: REFUSED BY THE USER",
+                    f"[SSHC] {stranger} HOST KEY {fingerprints[other.port]} NEW: TRUSTED ONCE",
+                    f"[SSHC] {stranger} HOST KEY CHANGED: LISTED {fingerprints[server.port]}, THE SERVER'S {fingerprints[other.port]}: REFUSED")
+        lines = [row for row in log.splitlines() if "[SSHC]" in row]
+        for typed in ("printf", "AT-5-10", "stty", "echo", "sshc-ok", "intruder", "exit 3"):
+            assert not any(typed in row for row in lines), (typed, lines)
+        print("PASS: sshc's log: each server's fingerprint, new, written, known, trusted once, refused or changed; CONNECTED "
+              "with the size, the ends with their exit status and bytes; nothing typed or shown", flush=True)
+    finally:
+        vm.close()
+        for s in (server, other):
+            s.stop()
+        if kept is None:
+            policy.unlink(missing_ok=True)
+        else:
+            policy.write_text(kept)
+        (Path(tempfile.gettempdir()) / f"mind-core-sshc-{args.cpus}cpu.log").write_text(vm.log)
+
+
+def sshc_key(vm, server, other):
+    """`ssh --key`: the device key's line, keystore's own, listed by both servers; `help ssh` names the command."""
+    require_all(vm.command("help ssh"), "a terminal on another machine (the program sshc)", "ssh --key")
+    key = re.search(r"(ssh-ed25519 [A-Za-z0-9+/]{68}) mind@[a-z0-9-]+", vm.command("ssh --key"))
+    assert key, vm.output
+    logged = re.search(r"\[KEYSTORE\] PUBLIC KEY (ssh-ed25519 [A-Za-z0-9+/]{68})", vm.service_logs("keystore", "PUBLIC KEY"))
+    assert logged and logged[1] == key[1], (logged, key[1])
+    for s in (server, other):
+        s.keys.write_text(key[0] + "\n")
+    print("PASS: ssh --key printed the device's public key as an authorized_keys line, the key keystore logs", flush=True)
+
+
+def sshc_first(vm, server, fingerprint):
+    """The first contact asks, with ssh-keygen's fingerprint; A writes OpenSSH's form of the host and the fingerprint.
+    In the terminal: CSI sequences drawn where they say, `stty size` the emulator's, `exit 3` the end and the status."""
+    peer, since = f"{server.user}@10.0.2.2:{server.port}", len(vm.log)
+    vm.send(f"ssh -p {server.port} --dump ram:first.txt {server.user}@10.0.2.2\n")
+    telnet_screen(vm, f"[10.0.2.2]:{server.port} is not known", f"ED25519 {fingerprint}", "Trust it? O once, A always", tries=120)
+    vm.send_bytes(b"a")
+    vm.logged(f"[SSHC] {peer} CONNECTED ", since, timeout=60)
+    found = re.findall(rf"\[SSHC\] {re.escape(peer)} CONNECTED (\d+)x(\d+)", ANSI.sub("", vm.log[since:]))
+    cols, rows = map(int, found[-1])
+    time.sleep(2)  # the remote shell's prompt
+    vm.send_bytes(b"printf '\\033[2J\\033[H\\033[1;31mRED\\033[m\\033[5;10HAT-5-10\\n'; stty size\r")
+    screen = telnet_screen(vm, "AT-5-10", f"{rows} {cols}")
+    assert screen[0].startswith(canon("RED")), screen[0]
+    assert screen[4][9:16] == canon("AT-5-10"), screen[4]
+    for text in (f"ssh {server.user}@10.0.2.2:{server.port}", "~? escapes"):
+        assert canon(text) in screen[-1], (text, screen[-1])
+    vm.send_bytes(b"exit 3\r")
+    vm.logged(f"[SSHC] {peer} ENDED, EXIT STATUS 3, ", since, timeout=30)
+    vm.logged("[SSHC] SCREEN WRITTEN TO ram:first.txt", since)
+    telnet_screen(vm, f"{peer}: ENDED, EXIT STATUS 3", "Any key closes the window.")
+    telnet_ended(vm)
+    dump = vm.command("cat ram:first.txt").replace("\r", "").split("\n")
+    assert any(line.startswith("RED") for line in dump) and any(line[9:16] == "AT-5-10" for line in dump), dump
+    assert f"{rows} {cols}" in dump, dump
+    require(vm.command("cat data/ssh/known_hosts"), f"[10.0.2.2]:{server.port} {fingerprint}")
+    print(f"PASS: sshc's first contact asked with ssh-keygen's fingerprint ({fingerprint}), A wrote [10.0.2.2]:{server.port} "
+          f"in data/ssh/known_hosts; its terminal ({cols}x{rows}, stty size the same) drew printf's CSI sequences where they "
+          "said, exit 3 ended it with status 3, and --dump wrote its text", flush=True)
+    return cols, rows
+
+
+def sshc_command(vm, server, other, fingerprints):
+    """A command's output on the console, the known server not asked about; a new one asked on the console, N refused
+    and O let through once; OpenSSH's line naming two ports with the first server's key: the first logs in, the other is
+    refused with both fingerprints and nothing signed for it."""
+    peer = f"{server.user}@10.0.2.2:{server.port}"
+    out = vm.command(f"ssh -p {server.port} {server.user}@10.0.2.2 'echo sshc-ok'", timeout=90)
+    require(out, "sshc-ok"); assert "is not known" not in out, out
+    def ask(key, command):
+        since = len(vm.log)
+        vm.send(f"ssh -p {other.port} {other.user}@10.0.2.2 '{command}'\n")
+        vm.logged("Trust it? O once, A always", since, timeout=90)
+        require_all(ANSI.sub("", vm.log[since:]), f"[10.0.2.2]:{other.port} is not known", f"ED25519 {fingerprints[other.port]}")
+        time.sleep(.3)
+        vm.send_bytes(key)
+        return vm.expect("MIND> ", timeout=60)
+    require(ask(b"n", "echo refused"), f"NOT CONNECTED: ITS HOST KEY NOT TRUSTED")
+    require(ask(b"o", "printf once%d 42"), "once42")
+    assert f"[10.0.2.2]:{other.port}" not in vm.command("cat data/ssh/known_hosts"), "once writes nothing"
+    blob = (server.dir / "host_key.pub").read_text().split()[1]
+    vm.command(f"write data/ssh/known_hosts [10.0.2.2]:{other.port},[10.0.2.2]:{server.port} ssh-ed25519 {blob} copied from OpenSSH")
+    require(vm.command(f"ssh -p {server.port} {server.user}@10.0.2.2 'echo sshc-ok again'", timeout=90), "sshc-ok again")
+    signed = vm.service_logs("keystore", "SIGNED SshLogin").count("SIGNED SshLogin")  # `logs` drains: these, then none
+    out = vm.command(f"ssh -p {other.port} {other.user}@10.0.2.2 'echo intruder'", timeout=90)
+    require_all(out, f"THE HOST KEY OF [10.0.2.2]:{other.port} HAS CHANGED", f"Listed in data/ssh/known_hosts: {fingerprints[server.port]}",
+                f"The server's now: {fingerprints[other.port]}", "NOT CONNECTED: HOST KEY CHANGED: REFUSED")
+    assert "intruder\n" not in out.replace("\r", "").replace("'echo intruder'", ""), out
+    assert vm.service_logs("keystore").count("SIGNED SshLogin") == 0, "nothing signed since"
+    require(vm.service_logs("ssh"), "REFUSED: NOT THE PINNED HOST KEY, NOTHING SIGNED")
+    print(f"PASS: ssh with a command: its output on the console, the known server not asked about; a new one asked on the "
+          f"console, N refused and O let through once with nothing written; OpenSSH's own line for two ports: the server "
+          f"holding its key logged in, the other refused with both fingerprints and nothing signed ({signed} logins signed "
+          "before)", flush=True)
+
+
+def sshc_escapes(vm, server):
+    """~? lists the escapes at a line's start; ~. closes the session at once."""
+    peer, since = f"{server.user}@10.0.2.2:{server.port}", len(vm.log)
+    vm.send(f"ssh -p {server.port} {server.user}@10.0.2.2\n")
+    vm.logged(f"[SSHC] {peer} CONNECTED ", since, timeout=60)
+    time.sleep(2)
+    vm.send_bytes(b"\r~?")
+    telnet_screen(vm, "Escapes, typed at the start of a line:", "~.  close the session")
+    vm.send_bytes(b"\r~.")
+    vm.logged(f"[SSHC] {peer} CLOSED BY THE USER (~.), ", since, timeout=30)
+    vm.logged("MIND> ", since, timeout=30)
+    time.sleep(.3)
+    vm.collect()
+    vm.output = ""
+    print("PASS: sshc's escapes at a line's start: ~? listed them, ~. closed the session at once", flush=True)
+
+
+def sshc_window(vm, server, cols, rows):
+    """In wm: ssh started in the shell's window opens a window of its own; given the whole screen (Alt+F), it sends
+    window-change, and `stty size` on the server, written to a file the test reads, follows."""
+    since = len(vm.log)
+    vm.send("wm\n")
+    vm.expect("[WM] READY", timeout=180)
+    vm.hmp("sendkey ctrl-alt-f5")  # the shell's window (211-APP-0045), in front
+    vm.serial(enter=False)
+    vm.logged('"shell"', since, timeout=30)
+    time.sleep(1)
+    since = len(vm.log)
+    small, full = server.dir / "size-small", server.dir / "size-full"
+    vm.send_bytes(f"ssh -p {server.port} {server.user}@10.0.2.2\r".encode())
+    try:
+        vm.logged(f'"ssh {server.user}@10.0.2.2:{server.port}', since, timeout=60)  # its window, the server's title may follow
+    except AssertionError:
+        raise AssertionError(("no window of sshc; the screen:", screen_text(vm)))  # what the shell's window said
+    def size(path, command):
+        deadline = time.monotonic() + 60
+        while not (path.exists() and path.read_text().strip()):
+            assert time.monotonic() < deadline, path
+            vm.send_bytes(command)
+            command = b""
+            time.sleep(.5)
+        return tuple(map(int, path.read_text().split()))
+    first = size(small, f"stty size > {small}\r".encode())
+    vm.hmp("sendkey alt-f")  # the window in front gets the whole screen (211-APP-0014)
+    vm.serial(enter=False)
+    time.sleep(2)
+    second = size(full, f"stty size > {full}\r".encode())
+    assert second[0] > first[0] and second[1] > first[1], (first, second)
+    vm.send_bytes(b"exit\r")
+    time.sleep(2)  # the end in its window
+    vm.send_bytes(b"x")  # its window goes
+    time.sleep(1.5)
+    since = len(vm.log)
+    vm.hmp("sendkey alt-w")  # the shell's window goes
+    time.sleep(.5)
+    vm.hmp("sendkey alt-q")  # and wm
+    vm.serial(enter=False)
+    vm.logged("SHELL RESUMED.", since, timeout=30)
+    time.sleep(.3)
+    vm.collect()
+    vm.output = ""
+    print(f"PASS: sshc in wm: a window of its own, stty size {first[0]} {first[1]} on the server; given the whole screen, "
+          f"window-change made it {second[0]} {second[1]} (the console's was {rows} {cols})", flush=True)
+
+
 def service_runs(vm, port):
     """750-NET-0019: HTTP for services over one TLS session of the TLS service: a JSON POST with its chunked answer,
     100 more requests on the same connection, and a stream the server holds for 55 s before its body."""
@@ -18176,6 +18394,8 @@ def netbench_suite(args, disk):
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random")
+# The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
+LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
 
 
 def wm_suite(vm):
@@ -18544,6 +18764,31 @@ def wm_suite(vm):
     assert moved > 50, moved
     swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert swam, "".join(seen[mark:])[-2000:]
+    # The desk lent to the compositor (177-APP-0094, display.wit 1.7): with `desk = always` wm draws even QEMU's one
+    # screen into memory it lends, and shows each frame's change through `desk-drawn`; the bars reach the screen, the
+    # moving pattern moves on it between two screenshots, and Alt+Q gives the screen back.
+    mark = len(seen)
+    out, screen, colour = desktop_alone("pattern = aurora; speed = 20; contrast = 60; desk = always", again=.5)
+    desk = re.search(r"\[WM\] DESK (\d+)X(\d+), GENERATION (\d+): boot \1X\2 AT 0,0 DRAWN BY WM \(desk = always\)", out)
+    assert desk, out[-3000:]
+    logged = "".join(seen[mark:])
+    wm_pid = re.search(rf"\[PID (\d+)\] \[WM\] DESK LENT: {desk[1]}X{desk[2]}, GENERATION {desk[3]}: boot", logged)
+    assert wm_pid, logged[-3000:]
+    # The compositor's lines go to its service log, not to wm's console.
+    composed = vm.command("dmesg -s compositor", raw=True)
+    require(composed, f"[COMPOSITOR] DESK {desk[1]}X{desk[2]}, GENERATION {desk[3]}, LENT BY PID {wm_pid[1]}: Ok(())")
+    require(composed, f"[COMPOSITOR] DESK OF PID {wm_pid[1]} LET GO")
+    assert "DESK STALE" not in logged and "THE FIRST SCREEN ALONE" not in logged, logged[-3000:]
+    assert screen[0].startswith(" wm "), screen[0]
+    # Moved: points whose colour changed between the two screenshots (a desk not shown would change none).
+    lit = sum(colour(px, py) != colour(px, py, 1) for py in range(48, 400, 8) for px in range(0, 1280, 8))
+    assert lit > 50, lit
+    # wm's own screen without a second (auto): not lent, as before.
+    out, screen, _ = desktop_alone("background = none")
+    require(out, "[WM] DESK: 1 SCREEN, NOT LENT (desk = auto): THE OTHERS SHOW THE FIRST")
+    print(f"PASS: wm's desk lent (177-APP-0094): desk = always on QEMU's one screen, {desk[1]}x{desk[2]} of generation "
+          f"{desk[3]}, taken by the compositor from PID {wm_pid[1]}, the top bar on the screen and the pattern moving through desk-drawn "
+          f"({lit} points of 7040 changed), let go at Alt+Q; desk = auto with one screen lends nothing", flush=True)
     require(vm.command("rm data/wm.conf"), "OK")
     require(vm.command('write ram:fmrun.msh print("FM RAN IT")'), "WROTE")  # for fm's Enter on a script (000-APP-0067)
     print("PASS: wm background: data/wm.conf's none keeps the desktop's ░ cells; a BMP, a PNG and a JPEG cover the "
@@ -18872,9 +19117,9 @@ def wm_suite(vm):
         keys(*["down"] * 5, text="SETTINGS=Screen")
         keys("ret", text="SETTINGS=Screen:Scale")
         screen_has("Scale       < auto (100%) >")
-        keys("right", text=f"; scale = 100; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
+        keys("right", text=f"; scale = 100; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         keys("right", text="[WM] SCALE 150%: CELLS OF 12X24 PIXELS, 106X33 OF THEM")
-        require("".join(seen), f"; scale = 150; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
+        require("".join(seen), f"; scale = 150; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         wait(lines=0)
         after = state()[2]
         for id, (x, y, w, h) in before.items():
@@ -18893,7 +19138,7 @@ def wm_suite(vm):
             raise AssertionError(rows)
         assert len(rows) == 33 and len(rows[0]) == 106, (len(rows), len(rows[0]))
         keys("left", text="[WM] SCALE 100%: CELLS OF 8X16 PIXELS, 160X50 OF THEM")
-        keys("left", text=f"; scale = auto; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
+        keys("left", text=f"; scale = auto; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         screen_has("Scale       < auto (100%) >")
         print("PASS: wm scale: auto gives 100% on 1280 × 800; Settings' screen page set 150% (12 × 24 cells, 106 × 33 of "
               "them, the frames in the same share of the screen, the text read at that cell, kept in data/wm.conf), then "
@@ -18905,7 +19150,7 @@ def wm_suite(vm):
         keys("right", text="; pointer = 150; ")
         keys("right", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("down", text="SETTINGS=Screen:Colour")
-        keys("right", text=f"; pointer-colour = black; {AQUARIUM_KEYS}; SAVED")
+        keys("right", text=f"; pointer-colour = black; {LAST_KEYS}; SAVED")
         keys("right", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, YELLOW")
         screen_has("Pointer     < 200% >")
         screen_has("Colour      < yellow >")
@@ -18954,7 +19199,7 @@ def wm_suite(vm):
         for size in ["250", "300", "400", "500", "600", "800"]:
             keys("right", text=f"; pointer = {size}; ")
         keys("right", text="[WM] POINTER: NONE DRAWN, ITS EVENTS TAKEN (pointer = none)")
-        until(f"; pointer = none; pointer-colour = yellow; {AQUARIUM_KEYS}; SAVED")
+        until(f"; pointer = none; pointer-colour = yellow; {LAST_KEYS}; SAVED")
         screen_has("Pointer     < none >")
         before = re.findall(r"POINTER=(\d+,\d+)", "".join(seen))[-1]
         for move in mouse_moves(200, -60):
@@ -18969,13 +19214,13 @@ def wm_suite(vm):
         for size in ["600", "500", "400", "300", "250", "200"]:
             keys("left", text=f"; pointer = {size}; ")
         keys("down", text="SETTINGS=Screen:Colour")
-        keys("left", text=f"; pointer-colour = black; {AQUARIUM_KEYS}; SAVED")
+        keys("left", text=f"; pointer-colour = black; {LAST_KEYS}; SAVED")
         keys("left", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("up", text="SETTINGS=Screen:Pointer")
         keys("left", text="; pointer = 150; ")
         keys("left", text="; pointer = 100; ")
         keys("left", text="[WM] POINTER SIZE 100% (AUTO): 8X12 PIXELS, WHITE")
-        require("".join(seen), f"; scale = auto; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
+        require("".join(seen), f"; scale = auto; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
               "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
@@ -19490,11 +19735,13 @@ def wm_suite(vm):
           "free /? the shell's, fm --help prints fm's text into console", flush=True)
     # A program that ends at once with a failure leaves its message on view (211-APP-0039): camera at a size the source
     # does not give says so in a window of its own with its status, until a key.
+    mark = len(seen)
     run_line("camera -z 100x100", "STARTED camera")
-    camera_pid = re.findall(r"\[WM\] STARTED camera PID (\d+)", "".join(seen))[-1]
-    while not any(m[1] == camera_pid for m in windows_re.findall("".join(seen))):
+    camera_pid = re.findall(r"\[WM\] STARTED camera PID (\d+)", "".join(seen[mark:]))[-1]
+    # Its window among those since: a PID is used again, and an earlier window of the same PID is long gone.
+    while not any(m[1] == camera_pid for m in windows_re.findall("".join(seen[mark:]))):
         wait("[WM] WINDOW", lines=0)
-    ended = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == camera_pid)
+    ended = next(int(m[0]) for m in windows_re.findall("".join(seen[mark:])) if m[1] == camera_pid)
     for _ in range(20):
         time.sleep(.3)
         screen = screen_text(vm)
@@ -19527,7 +19774,7 @@ def wm_suite(vm):
     keys("right", text="[WM] SETTINGS background = aquarium")  # the reef (000-APP-0171)
     keys("right", text="[WM] SETTINGS background = none")
     require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; frame-ms = auto; scale = auto; pointer = auto; pointer-colour = white; "
-            f"{AQUARIUM_KEYS}; SAVED")
+            f"{LAST_KEYS}; SAVED")
     keys("esc")
     time.sleep(.5)
     screen = screen_text(vm)
@@ -22303,6 +22550,9 @@ def main():
             if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
                 telnet_check(args, disk)
                 continue
+            if suite == "sshc":  # the tools suite's ssh client check alone (265-APP-0169)
+                sshc_check(args, disk)
+                continue
             if suite == "reef":  # wm's aquarium for --reef-minutes at 1920 x 1080 (000-APP-0171)
                 reef_check(args, disk)
                 continue
@@ -22348,6 +22598,7 @@ def main():
             if suite == "tools":  # its own raw disk, booted twice (173-APP-0092); telnet on a machine with a network
                 svc_boot_check(args)
                 telnet_check(args, disk)
+                sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
                 store_copy_disk_check(args, disk)
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)

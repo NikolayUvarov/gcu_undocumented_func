@@ -35,6 +35,8 @@ mod pointer;
 mod waiting;
 #[path = "../wm/src/screens.rs"]
 mod screens;
+#[path = "../wm/src/damage.rs"]
+mod damage;
 #[path = "../common/font16.rs"]
 mod font16;
 #[path = "../wm/src/aquarium/mod.rs"]
@@ -2777,6 +2779,118 @@ fn the_desk_from_display_wit_1_7s_screens_in_pixels() {
     // One screen: the desk is that screen.
     let one = [screens::Placed { x: 0, y: 0, width: 1280, height: 800, first: true }];
     assert_eq!(screens::from_pixels((1280, 800), &one, (8, 16)), screens::layout((160, 50), &[]));
+}
+
+#[test]
+fn the_bars_dialogs_and_menu_on_their_screen() {
+    // 177-APP-0094 on display.wit 1.7: a 1366x768 monitor left of the first screen (1920x1080), in 8x16 cells: 170x48, and
+    // 239x67 from column 171 (the cell across the edge is on neither); the first screen's bars and dialogs within its cells.
+    let placed = [screens::Placed { x: 1366, y: 0, width: 1920, height: 1080, first: true }, screens::Placed { x: 0, y: 0, width: 1366, height: 768, first: false }];
+    let layout = screens::from_pixels((3286, 1080), &placed, (8, 16));
+    assert_eq!(layout.screens, vec![Rect::new(171, 0, 239, 67), Rect::new(0, 0, 170, 48)]);
+    let (cols, rows) = (layout.cols, layout.rows);
+    let mut wm = Wm::new(cols, rows);
+    wm.relayout(layout, 100);
+    assert_eq!((wm.first(), wm.view()), (Rect::new(171, 0, 239, 67), Rect::new(171, 0, 239, 67)));
+    let draw = |wm: &mut Wm| -> Vec<String> {
+        let mut cells = vec![Cell::BLANK; cols * rows];
+        let mut grid = Grid::new(&mut cells, cols, rows);
+        wm.draw(&mut grid, &DARK, &mut |_: u32, _: usize, _: usize| None, None);
+        (0..rows).map(|y| (0..cols).map(|x| grid.get(x, y).ch).collect()).collect()
+    };
+    let lines = draw(&mut wm);
+    let from = |line: &String, x: usize| line.chars().skip(x).collect::<String>();
+    assert!(from(&lines[0], 171).starts_with(" wm "), "the top bar from the first screen's left edge: {:?}", &lines[0]);
+    assert!(lines[0].chars().take(170).all(|c| c != 'w'), "nothing of it on the screen to its left");
+    assert!(from(&lines[66], 171).starts_with("No windows."), "the status line on the first screen's last row");
+    // The top bar's items are where the first screen shows them: help clicked at its place there.
+    let items = desk::bar_layout(239, 0).0;
+    let (at, _, _) = *items.iter().find(|i| i.2 == desk::Bar::Help).unwrap();
+    assert_eq!(wm.pointer(171 + at, 0, 1, 0), Action::Redraw);
+    wm.pointer(171 + at, 0, 0, 0);
+    assert!(wm.status().starts_with("MODE=HELP"), "{}", wm.status());
+    let lines = draw(&mut wm);
+    let row = lines.iter().position(|l| l.contains("wm — keys")).unwrap();
+    let x = lines[row].find("wm — keys").map(|b| lines[row][..b].chars().count()).unwrap();
+    assert!(x > 171 && x < 410, "the help's title on the first screen: column {}", x);
+    // The same cells on the other screen are not the bar: a click there does nothing of it.
+    wm.key(key(KEY_ESC));
+    assert_eq!(wm.pointer(at, 0, 1, 0), Action::Redraw);
+    wm.pointer(at, 0, 0, 0);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    // A right click on the other screen opens the programs there; a click outside it closes them.
+    wm.pointer(20, 30, 2, 0);
+    wm.pointer(20, 30, 0, 0);
+    assert!(wm.status().starts_with("MODE=MENU"), "{}", wm.status());
+    assert_eq!(wm.view(), Rect::new(0, 0, 170, 48));
+    let lines = draw(&mut wm);
+    let framed: Vec<usize> = (0..rows).filter(|&y| lines[y].chars().nth(20) == Some('┌')).collect();
+    assert_eq!(framed, vec![30], "the menu's corner at the click, on that screen");
+    assert!(lines.iter().all(|l| l.chars().skip(170).all(|c| c != '┌')), "none of it on the first screen");
+    wm.pointer(300, 30, 1, 0);
+    wm.pointer(300, 30, 0, 0);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    // Alt+L's list and Alt+R's line on the first screen.
+    wm.key(alt_char('r'));
+    let lines = draw(&mut wm);
+    let row = lines.iter().position(|l| l.contains("Run in a window")).unwrap();
+    let x = lines[row].find("Run in a window").map(|b| lines[row][..b].chars().count()).unwrap();
+    assert!(x > 171, "the run line on the first screen: column {}", x);
+}
+
+#[test]
+fn what_a_frame_changed_one_box_a_screen() {
+    use damage::Damage;
+    // 177-APP-0094, display.wit 1.7's desk-drawn: the Ryzen's DP-2 2560x1600 first, HDMI 3440x1440 right of it, HDMI
+    // 1366x768 right of that.
+    let screens = [(0, 0, 2560, 1600), (2560, 0, 3440, 1440), (6000, 0, 1366, 768)];
+    let mut d = Damage::new(&screens);
+    assert!(d.is_empty() && d.take().is_empty(), "nothing drawn, nothing to show");
+    // Two cells on the first screen and the pointer across the first two screens' edge: a box for each of the two.
+    d.cell(0, 320, (0, 0), (8, 16));
+    d.cell(321, 320, (0, 0), (8, 16));
+    d.add((2550, 100, 16, 24));
+    assert_eq!(d.take(), vec![(0, 0, 2560, 124), (2560, 100, 6, 24)], "each screen's own part, the first's joined with the cells");
+    assert!(d.is_empty(), "taken");
+    // Below the third screen (the desk's corner no screen covers): nothing; a frame from nothing: every screen whole.
+    d.add((6100, 900, 50, 50));
+    assert!(d.is_empty());
+    d.all();
+    assert_eq!(d.take(), screens.to_vec());
+    // A desk not lent: no screens, nothing kept.
+    let mut none = Damage::new(&[]);
+    none.add((0, 0, 10, 10));
+    assert!(none.is_empty());
+}
+
+#[test]
+fn the_backgrounds_information_on_the_first_screen() {
+    use background::{layout, layout_in, Backdrop, Config, Picture};
+    // 177-APP-0094: on a desk of the first screen (1920x1080) with a 1366x768 screen left of it, the time and date go to
+    // the first screen's corner, not the desk's, which no screen covers below 768 on the left.
+    let config = Config { picture: Picture::Abstract, ..Config::default() };
+    let whole = layout(&config, 1920, 1080, 1, 100).unwrap().0;
+    let inside = layout_in(&config, (1366, 0, 1920, 1080), 1, 100).unwrap().0;
+    assert_eq!((inside.0, inside.1, inside.2, inside.3), (whole.0 + 1366, whole.1, whole.2, whole.3));
+    // The frame at half the pixels each way (over 4 MiB): the area too.
+    let (mut b, _) = Backdrop::new(config, (3286, 1080), &mut |_| None);
+    assert_eq!((b.unit, b.width, b.height), (2, 1643, 540));
+    assert_eq!(b.info_area(), (0, 0, 1643, 540), "no area: all of it");
+    b.area = Some((1366, 0, 1920, 1080));
+    assert_eq!(b.info_area(), (683, 0, 960, 540));
+    // At one pixel each (within 4 MiB): the area as it is.
+    let (mut small, _) = Backdrop::new(Config { picture: Picture::Abstract, ..Config::default() }, (1000, 600), &mut |_| None);
+    small.area = Some((400, 0, 600, 600));
+    assert_eq!((small.unit, small.info_area()), (1, (400, 0, 600, 600)));
+    // wm.conf's `desk`: auto by default, read and written back; auto lends a desk of two screens, always of one too.
+    use background::Lend;
+    assert_eq!(Config::default().desk, Lend::Auto);
+    let (read, problems) = Config::parse("desk = always");
+    assert!(problems.is_empty() && read.desk == Lend::Always);
+    assert!(read.format().contains("\ndesk = always\n"));
+    assert_eq!(Config::parse(&read.format()).0, read);
+    assert_eq!(Config::parse("desk = sometimes").1, vec![String::from("line 1: desk is auto, always or off")]);
+    assert_eq!([Lend::Auto, Lend::Always, Lend::Off].map(|l| (l.lends(1), l.lends(2))), [(false, true), (true, true), (false, false)]);
 }
 
 #[test]

@@ -1,0 +1,69 @@
+# 265-APP-0169 — `ssh`: an interactive SSH client (the program `sshc`) — done
+
+**Type:** tools (new program `sshc/`, the shell) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-10) · **Blocked by:** — (was NET's interactive sessions in the SSH service, `ssh.wit` 1.1, [265-NET-0111](../issues/265-NET-0111-interactive-sessions-in-the-ssh-service.md), in `main` since round 217) · **Main task:** [265](../issues/265-remote-terminals.md), stage 1 · **Roadmap:** track G, with track D · **Constitution:** MC-3.1, MC-7.1, MC-10.3, MC-11.4, MC-11.6, MC-11.9, MC-11.11, MC-12.4
+
+## Problem
+
+The SSH service logs in as the device and reads files over SFTP. Nothing gives the user a shell on another machine, though the protocol, the key exchange and the device key's login are all there.
+
+## Plan
+
+- **The program `sshc`.** The boot service already holds the image name `ssh`.
+  - The shell's command `ssh [-p PORT] USER@HOST [COMMAND]` starts it.
+  - `ssh --key` prints the device's public key as an `authorized_keys` line, from `keystore`'s `public-key`, to put on the server.
+- **The connection** goes through the SSH service (MC-11.9, MC-11.11). `sshc` parses no SSH packet and holds no key:
+  - it asks for `REQUEST_NETWORK` and `REQUEST_SSH`, and lends the service a child of its flow (`attach`), as `download` does;
+  - the login is the device key's, signed by `keystore` (`ssh-login`) for the service.
+- **Known hosts:** `data/ssh/known_hosts`, OpenSSH's form (`[host]:port ssh-ed25519 KEY`). `sshd` refuses `data/ssh/` to SFTP, so no remote key reaches it.
+  - **A host not listed:** the service's host-key call (asked of NET) gives the key's SHA-256 before anything is signed. The window shows `SHA256:…` and asks: once, always (the line is written), or no.
+  - **A listed host with another key:** refused, with both fingerprints shown. No flag overrides it: the line is changed by editing the file.
+- **The terminal:**
+  - `pty-req` with `xterm` and the window's size, then `shell`, or `exec` with `COMMAND`;
+  - the emulator in a `wm` text window, or on the console without `wm`;
+  - a resize sends `window-change`;
+  - the remote program's exit status is shown and is `sshc`'s own.
+- **The escape, at the start of a line** (as OpenSSH's): `~.` closes, `~?` lists the escapes, `~~` sends one `~`.
+- **Its end** (MC-7.1): the server's close, a timeout or a lost connection, each told in its own words; the last screen is kept until a key.
+- **The log** (MC-10.3): host, port, user, the host key's fingerprint, the session's end and its bytes; no data.
+- **Images:**
+  - the program in `02_build.sh`'s list for x86 and aarch64;
+  - `docs/tools/README.md` (both languages);
+  - the shell's `help`.
+
+  The bound of [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) is checked as for `telnet`.
+
+## Acceptance criteria
+
+- **Host tests:**
+  - `known_hosts`: parsing, lookup by host and port, a changed key, the written line;
+  - the `~` escapes at a line's start and elsewhere.
+- **QEMU, x86 and aarch64,** against OpenSSH's server on the host, started for the test as `sftp_runs` starts it, with the device key listed:
+  - the first contact asks, and the test answers "always": the line is in `known_hosts`;
+  - the next contact does not ask, and a server with another host key is refused with both fingerprints;
+  - `ssh USER@HOST` gives a shell, and `printf` with CSI sequences draws the expected cells (`--dump FILE`, as `telnet`'s);
+  - a resize changes `stty size` on the server;
+  - `exit 3` ends the session with status 3;
+  - `ssh USER@HOST 'echo ok'` prints `ok`;
+  - the log holds the lines above and nothing typed.
+
+## Resolution
+
+Done on the branch `claude/wizardly-franklin-kec1a9` (2026-12-10).
+
+- **The program,** `sshc/` (`src/main.rs`, `src/hosts.rs`, `src/escape.rs`), built for x86 and aarch64 by `02_build.sh`:
+  - the shell's `ssh [-p PORT] [-t] [--dump FILE] USER@HOST [COMMAND]` starts it, and `ssh --key` prints the device's key as an `authorized_keys` line (`shell/src/sshkey.rs`);
+  - the connection, the login and every signature are the SSH service's and `keystore`'s, through `ssh.wit` 1.1; `sshc` parses no SSH packet and holds no key;
+  - `data/ssh/known_hosts` in OpenSSH's form: a new host asked by its `SHA256:` fingerprint (once, always or no), a changed key refused with both fingerprints;
+  - the screen on `mind::vt` ([265-APP-0167](265-APP-0167-a-vt100-emulator-in-libmind.done)), in a `wm` window or on the console; a resize sends `window-change`; the remote exit status is `sshc`'s;
+  - the escapes `~.`, `~?` and `~~` at a line's start;
+  - the log: host, port, user, the fingerprint and what was decided about it, `CONNECTED` with the size, the end with its exit status and bytes; nothing typed or shown.
+- **Host tests:** `tests/sshc_host.rs` (10): base64, the fingerprint and host name as OpenSSH writes them, `known_hosts` read, written and read back, every key of a host and revoked ones, broken lines left out, the escapes at a line's start and inside it, the shell's key line.
+- **QEMU** (`sshc` suite, against OpenSSH's `sshd` on the host), x86 on acc-2 and aarch64 on acc-1, at a6ccc68bb, 6 checks each: the key line; the first contact asked and written; a command with its output, a known server not asked, a new one refused (N) and let through once (O), a server with another key refused with both fingerprints; CSI sequences drawn where they say (`--dump`), `exit 3` as status 3; the escapes; a window in `wm` whose `stty size` follows `window-change` when it is given the whole screen; the log.
+- **Where it differs from the plan:**
+  - `sshc` needs a 256 KiB stack: `ssh.wit`'s `Output` holds 16 KiB inline, and `run` with its decoding took about 84 KiB against the 64 KiB default, so the first session ended silently on the guard page. `sshc/linker.ld` sets it in `PT_GNU_STACK` (262-KRN-0164's way), and `sshc/build.rs` relinks when the script changes.
+  - The service refuses a session of 0 × 0 even without a terminal (its check of `term`, `cols` and `rows`), so a command without `-t` asks for 80 × 24, which no program sees.
+  - The window's title may already carry the server's own (`ssh un@10.0.2.2:PORT — un@host: ~`) when `wm` opens it; the check reads its start.
+
+## Related
+
+[265](../issues/265-remote-terminals.md), [265-APP-0167](265-APP-0167-a-vt100-emulator-in-libmind.done), [265-APP-0168](265-APP-0168-telnet.done), [351-NET-0027](../issues/351-NET-0027-the-ssh-service.md) (the service, `REQUEST_SSH`), [351-APP-0084](351-APP-0084-the-shell-lends-the-ssh-client.done) (the shell lends the SSH client).
