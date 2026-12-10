@@ -27,7 +27,7 @@
 | A VT100/xterm emulator in `libmind` (`mind::vt`): bytes in, cells and replies out, keys to bytes | [265-APP-0167](../issues-done/265-APP-0167-a-vt100-emulator-in-libmind.done) | `APP` |
 | `telnet`: an RFC 854 client with option negotiation, on the emulator, in a `wm` window or on the console | [265-APP-0168](../issues-done/265-APP-0168-telnet.done) | `APP` |
 | Interactive sessions in the SSH service (`ssh.wit` 1.1): the host key asked first, `pty-req` with `shell` or `exec`, data both ways, `window-change`, the exit status, several sessions served at once | [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md) | `NET` |
-| `ssh`, an interactive client (the program `sshc`): known hosts by the user's answer, the device key's login, the emulator | [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md) | `APP` |
+| `ssh`, an interactive client (the program `sshc`): known hosts by the user's answer, the device key's login, the emulator | [265-APP-0169](../issues-done/265-APP-0169-an-interactive-ssh-client.done) | `APP` |
 
 ### Stage 2: `sshd` and `ssh/` (NET's)
 
@@ -55,7 +55,7 @@
 
 ## Acceptance criteria
 
-- [265-APP-0167](../issues-done/265-APP-0167-a-vt100-emulator-in-libmind.done), [265-APP-0168](../issues-done/265-APP-0168-telnet.done) and [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md) done, each with its own criteria.
+- [265-APP-0167](../issues-done/265-APP-0167-a-vt100-emulator-in-libmind.done), [265-APP-0168](../issues-done/265-APP-0168-telnet.done) and [265-APP-0169](../issues-done/265-APP-0169-an-interactive-ssh-client.done) done, each with its own criteria.
 - NET's requests numbered (265-NET-0111 to 0116, 2026-12-09), and stage 2's done. Stage 3 stays an intention until it is asked.
 - `docs/tools/README.md` (both languages) describes `telnet` and `ssh`, and `docs/network/services.md` (NET) `sshd`'s new console.
 

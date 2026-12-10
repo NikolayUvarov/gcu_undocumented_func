@@ -1,12 +1,12 @@
 # 265-NET-0111 — Interactive sessions in the SSH service: the host key asked first, a console or `exec`, several sessions served at once
 
-**Type:** `ssh_service`, `ssh.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-10: `ssh.wit` 1.1 in `main` since round 217) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), for [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md) · **Constitution:** MC-5.1, MC-5.2, MC-7.1, MC-10.2, MC-11.6, MC-11.9, MC-12.4, MC-12.7
+**Type:** `ssh_service`, `ssh.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-10: `ssh.wit` 1.1 in `main` since round 217) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), for [265-APP-0169](../issues-done/265-APP-0169-an-interactive-ssh-client.done) · **Constitution:** MC-5.1, MC-5.2, MC-7.1, MC-10.2, MC-11.6, MC-11.9, MC-12.4, MC-12.7
 
 APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the maintainer's word.
 
 ## Problem
 
-- The SSH service (`ssh_service/`, `idl/ssh.wit` 1.0, [351-NET-0027](351-NET-0027-the-ssh-service.md)) opens only the `sftp` subsystem. `sshc` ([265-APP-0169](265-APP-0169-an-interactive-ssh-client.md)) needs a console on another machine.
+- The SSH service (`ssh_service/`, `idl/ssh.wit` 1.0, [351-NET-0027](351-NET-0027-the-ssh-service.md)) opens only the `sftp` subsystem. `sshc` ([265-APP-0169](../issues-done/265-APP-0169-an-interactive-ssh-client.done)) needs a console on another machine.
 - A new server's host key cannot be learnt without a pin: `connect` checks the key against the pin the client gives, so a client cannot show a new key to the user before anything is signed for it.
 - The service serves one request at a time, and each call waits on the server inside it. A console waiting on its server would hold `download sftp://` and every other console.
 
@@ -29,7 +29,7 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the m
 - [x] Host tests against OpenSSH's server: `host-key` gives the key's SHA-256 with nothing signed; a console; `exec` with its exit status; `window-change` seen by `stty size`; 1 MiB of output through the window.
 - [ ] Two sessions of two clients: one's server stalled to its deadline while the other's console and an SFTP read progress.
 - [ ] A fifth session of one client and a ninth in all refused as `limit`, and logged.
-- [ ] The QEMU check through `sshc` is [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md)'s.
+- [ ] The QEMU check through `sshc` is [265-APP-0169](../issues-done/265-APP-0169-an-interactive-ssh-client.done)'s.
 
 ## Progress
 
