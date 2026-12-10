@@ -14,12 +14,12 @@ MOB asked for this on 2026-12-10 (`requests-KRN.md` on `codex/205-PRT-0021-a733-
 ## Plan
 
 1. On a live boot alone, init makes `ram:link/` on vfs_server's RAM volume and gives link its writable scope in `SLOT_VFS` in place of `data/link/`'s.
-   - link's paths stay `data/link/…` in its own code: the scope's root stands for them (`fs::use_scope`).
    - An installed boot is unchanged.
+   - link keeps naming its files `data/link/…`. libmind's new `fs::use_scope_at(endpoint, base, at)` asks the client's root of the scope's own volume (`ram:`) for paths below `base`. Without it, libmind asks the boot volume's root, and vfs_server refuses that for a scope on `ram:`: the first QEMU run found every request refused as `DENIED`.
 2. init's replacing-image reader (`link_image`) reads from the same directory, and its log names it.
 3. init passes link the word `files=<directory>`, `files=ram:link` on a live boot.
    - It is init's alone: a `files=` word in link.conf is left out.
-   - link's own use of it is LNK's (`requests-LNK.md`): programs started from the same directory, and the storage said to be volatile.
+   - link's own use of it is LNK's (`requests-LNK.md`): `use_scope_at` with it, programs started from the same directory, and the storage said to be volatile.
 4. init says it once: `[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT`.
 
 Not done here:
