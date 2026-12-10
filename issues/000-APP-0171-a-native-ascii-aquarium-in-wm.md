@@ -61,7 +61,7 @@ The specification's checklist, in short:
 - **In `wm`:**
   - `background = aquarium` and the keys `aquarium-motion`, `-speed`, `-fish`, `-brightness`, `-fps`, `-animation` and `-seed` in `data/wm.conf`, a wrong value named;
   - Settings' background page has rows for them;
-  - the reef is drawn on wm's cells under the windows, the cells under the clock's lines dimmed;
+  - the reef is drawn on wm's cells under the windows, the clock's lines over it (on dimmed cells until 2026-12-10, below);
   - it holds while no cell of the desktop shows, another background frees it, and a refused allocation leaves a still dark desktop with a notice;
   - the seed is the kernel's random number unless set, and the log line `[WM] AQUARIUM SEED …` names it.
 - **Host tests:**
@@ -114,6 +114,31 @@ These are measurements of the named hosts under QEMU with TCG, not of a machine 
   | A key | 29 ms median |
 
 - **Host tests,** on `i9_4e6882212251` at fdee88ad8: `scripts/host_tests.sh` gave 309 results ok up to its SSH lines, which need OpenSSH's server, not installed there. The lines from the aquarium's on were run apart.
+
+## Progress (2026-12-10): the information over the reef with no box
+
+The maintainer saw the aquarium on the MacBook Pro (release 202612100703, `main` da0dd0c3e) and asked, through DRV's message `APP/2026-12-10T0818Z-DRV-the-maintainer-on-the-aquarium-…` on `internal-dev-messages`, for one change. The time, the CPU load and the counters were drawn on an opaque black box: the cells under them were dimmed to 35 % and shown as their background colour alone. They should be on a transparent background, perhaps with a light edge round the characters so that they stay legible.
+
+- **`wm/src/background.rs`:**
+  - Under the information the frame's pixels are now `CLEAR`. The information is drawn on them without its shadow.
+  - `outline` puts an edge round every pixel of the information: its text, its graphs and the analog face. The edge is in the shadow's colour, as wide as one pixel of the lines' glyphs.
+  - `Backdrop::cell` gives the reef's glyph in every cell, and `Backdrop::over` names the cells under the information.
+  - The reef is no longer dimmed there (`Aquarium::dim` is removed).
+- **`wm`'s `paint`** draws, over those cells' glyphs, the pixels that are not `CLEAR`.
+- **The edge is darker than the text, not lighter.** Drawn on the host at 1366 × 768, the frame is at half the screen, so the lines' glyph pixels are 2 screen pixels wide. There a light edge at the default brightness 30 filled the gaps between the small lines' strokes: `53%` read as `58%` and `303` as `808`. The dark edge keeps the glyphs' shapes at every size: 1366 × 768, 1280 × 800 with the frame at the screen's size, and 2880 × 1800 at 200 %; the digital and the analog face. The brightness (`info`) still sets the text's colour.
+- **`tests/wm_host.rs`** checks:
+  - under the information, the reef's cells are those of the same reef drawn without it;
+  - the frame there holds only the text, its edge and `CLEAR`;
+  - every pixel of the text has its edge or more text round it, and every pixel of the edge is near the text;
+  - `outline` on a dot;
+  - the edge is darker than the text at every brightness.
+
+  57 tests pass, and `tests/aquarium_host.rs` 10.
+- **QEMU, at e38443046:**
+  - x86 on the i9:
+    - the `wm` suite passes, the aquarium's check among its tests (3729 glyphs read off the screen, 7403 points moving, its frame in 70 ms);
+    - the reef's 5 minutes at 1920 × 1080 on 4 CPUs: 19–22 ms a frame on average, 10.2 frames a second of 10, 0 ms dropped, 303 MiB free throughout, a key in 39 ms (median of 5).
+  - aarch64 on acc-2: the reef's 5 minutes at 800 × 600, 27–28 ms a frame on average, 10.7 frames a second, 0 ms dropped, a key in 15 ms (median).
 
 **Still to do:**
 - the 30-minute run at 1920 × 1080 on an x86 machine running MIND Core itself, with its input latency;

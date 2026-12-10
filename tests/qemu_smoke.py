@@ -12839,10 +12839,29 @@ class _SftpServer:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def sftp_runs(vm, sftp):
+class SilentServer:
+    """A TCP server that takes connections and says nothing, not even SSH's version line: a server stalled to its
+    client's deadline (265-NET-0111). Its connections are held until the test ends."""
+    def __init__(self):
+        self.listener = socket.create_server(("127.0.0.1", 0), backlog=32)
+        self.port = self.listener.getsockname()[1]
+        self.held = []
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                self.held.append(self.listener.accept()[0])
+            except OSError:
+                return
+
+
+def sftp_runs(vm, sftp, silent):
     """351-NET-0027: download reads a file over SFTP through the SSH service, logged in with the device key, the server
     known by its pinned host key; keystore logs each login it signs. A wrong pin, and a server that does not know the
-    device key, are refused."""
+    device key, are refused. 265-NET-0111: each request waits on its own server alone, so a stalled server holds no
+    other download. The bounds on sessions are tests/ssh_admit_host.rs's: eight downloads take longer to start here than
+    their connections' 10 s deadline holds them."""
     log = vm.service_logs("keystore", "PUBLIC KEY")
     key = re.search(r"\[KEYSTORE\] PUBLIC KEY (ssh-ed25519 [A-Za-z0-9+/]{68})", log)
     assert key, log
@@ -12861,6 +12880,24 @@ def sftp_runs(vm, sftp):
     require(vm.service_logs("keystore", "SIGNED SshLogin"), "[KEYSTORE] SIGNED SshLogin FOR PID")
     print(f"PASS: download over SFTP: {sftp.file.stat().st_size} bytes through the SSH service, logged in with the device key (keystore "
           "signed the login), the server known by its pinned host key; a wrong pin and a server without the device key refused", flush=True)
+    # A server that never answers holds its own download to the 10 s deadline download gives; another download logs in
+    # and reads the whole file meanwhile (the service answered requests one at a time before 1.1).
+    stalled = f"sftp://{sftp.user}@10.0.2.2:{silent.port}/x"
+    vm.service_logs("ssh")
+    started = re.search(r"PID=(\d+) NAME=download BACKGROUND", vm.command(f"run download data/stalled.bin {stalled} --pin {sftp.pin} --tries 1 &"))
+    assert started
+    out = vm.command(f"download data/sftp2.bin {url} --pin {sftp.pin} --sha256 {digest}", timeout=120)
+    require(out, f"DOWNLOAD: SHA256 {digest} MATCHES")
+    log, deadline = vm.service_logs("ssh"), time.monotonic() + 60
+    while "NO ANSWER BEFORE ITS DEADLINE" not in log:
+        assert time.monotonic() < deadline and "LOST" not in log, log
+        time.sleep(0.5)
+        log += vm.service_logs("ssh")
+    stalled_line = re.search(rf"\[SSH\] SESSION \d+ OF PID {started[1]}: .* NO ANSWER BEFORE ITS DEADLINE", log)
+    logged_in = log.find("LOGGED IN AS")
+    assert stalled_line and 0 <= logged_in < stalled_line.start(), log
+    print("PASS: a server stalled to its deadline held no other SFTP download: the other logged in before that deadline and "
+          "read the whole file (265-NET-0111)", flush=True)
 
 
 def download_check(args, disk):
@@ -12901,7 +12938,8 @@ def download_check(args, disk):
     (disk / "data").mkdir(exist_ok=True)
     (disk / "data" / "chat.json").write_text('{"model":"f","messages":[{"content":"from a file"}]}')  # get's JSON POST from a file
     sftp = _SftpServer.start()  # 351-NET-0027
-    sftp_port = [sftp.port] if sftp else []
+    silent = SilentServer()  # 265-NET-0111
+    sftp_port = [sftp.port, silent.port] if sftp else []
     (disk / "netpolicy.txt").write_text(f"# download may reach the release servers for an hour, up to 64 MiB\n"
                                         + "".join(f"download 10.0.2.2 tcp {p} 3600 {64 << 20}\n" for p in (port, tls_port, rogue_port, held.server_address[1], stall.server_address[1], pause.server_address[1], *sftp_port))
                                         + "".join(f"webcheck 10.0.2.2 tcp {p}\n" for p in (service_port, rogue_port, expired_port, future_port))
@@ -12922,7 +12960,7 @@ def download_check(args, disk):
             extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
     try:
         if sftp:
-            sftp_runs(vm, sftp)
+            sftp_runs(vm, sftp, silent)
         else:
             print("SKIP: download over SFTP needs OpenSSH's server on the host (MIND_SSHD or /usr/sbin/sshd) and ssh-keygen", flush=True)
         download_runs(vm, release, port, big, small, cut, 6 + len(sftp_port))

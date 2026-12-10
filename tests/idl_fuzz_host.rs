@@ -427,7 +427,7 @@ types! {
     clipboard: Error Part;
     block: Flushing;
     blockstore: Error Codec Durability Stats Head Collected Kept Pinned Usage Update Named Published PinTaken Committed Domain Scrubbed CopyStats Standing CopyName Walked Rebuilt TermMode Term;
-    display: Error Mode RemoteState PixelFormat Fit Mirror;
+    display: Error Mode RemoteState PixelFormat Fit Mirror Screen Desk DeskError Side Align;
     effector: Error Origin ServiceState Service Status ServiceAction Transfer PackageAction PackageReport UpdateReport RunReport Delivered PolicySummary Load Space Sample UpdateState;
     gpio: Kind Pull Error Controller Pin;
     init: Error Service Boot Mode ModeState Planned Configuration StopReason AgentStep FaultKind Fault Unfinished;
@@ -444,7 +444,7 @@ types! {
     serial: Error Info;
     shell: Error CardCounters KeyboardLayout LayoutSwitch Keymap;
     socket: Error Protocol Rule Interface Usage Config Datagram SocketInfo TcpState CardKind Card Echo QuestionState Question Ruling ListenRule Accepted Named;
-    ssh: Error;
+    ssh: Error Output;
     sysinfo: Error Task Cpu Memory Range Region Capability EndpointInfo Irq Device Holder AuthorityEntry Sample Load Pool;
     tls: Error Peer PinKind Pin Accepted;
     tpm: Error Info;
