@@ -94,3 +94,13 @@ vendor configuration disables `CONFIG_CMD_IMI`. The wrapper now requires
 the captured command configuration, checks the image length and asks
 `bootm` to verify its CRC instead. The refused flag was disarmed; no EFI
 log or successful firmware handoff was inferred from that attempt.
+
+With the corrected wrapper, EDK2 loaded the probe from the NVMe EFI
+partition and persisted a log before resetting to SD Ubuntu. The log records
+EL1, all eight DT CPU IDs, and the expected DT digest. It refused the second
+DT reservation before installing the FDT. The pinned EDK2 `CoreAllocatePages`
+requires reserved allocations at its AArch64 64 KiB runtime granularity;
+the captured DT's 0x49342000 base is only 4 KiB aligned. The probe now rounds
+reservations outward to 64 KiB and reports individual allocation/collision
+errors. QEMU coverage includes that unaligned reservation and an unmapped
+reservation. No MIND kernel entry has been observed yet.

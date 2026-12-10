@@ -9,6 +9,8 @@ use uefi::table::{boot::{AllocateType, BootServices, LoadImageSource, MemoryType
 
 const FDT_GUID: uefi::Guid = uefi::guid!("b1b621d5-f19c-41a5-830b-d9152c69aae0");
 const LOG_BYTES: usize = 65536;
+// AArch64 EDK2 requires reserved allocations to use its 64 KiB runtime granularity.
+const RESERVE_GRANULE: u64 = 65536;
 
 struct Log { file: RegularFile, used: usize }
 impl Write for Log {
@@ -101,11 +103,12 @@ fn run(image: Handle, st: &SystemTable<Boot>) -> Result<(), Status> {
         let mut bl31 = false;
         fdt::reserved(&tree, |base, size| {
             bl31 |= base == 0x48000000 && size == 0x1000000;
-            let Some(end) = base.checked_add(size).and_then(|v| v.checked_add(4095)).map(|v| v & !4095) else { valid = false; return };
-            let base = base & !4095;
+            let Some(end) = base.checked_add(size).and_then(|v| v.checked_add(RESERVE_GRANULE - 1)).map(|v| v & !(RESERVE_GRANULE - 1)) else { valid = false; return };
+            let base = base & !(RESERVE_GRANULE - 1);
             if size == 0 { valid = false; return; }
             let Ok(map) = bs.memory_map(map_buffer) else { valid = false; return };
             let mut covered = 0;
+            let mut protected = true;
             for m in map.entries() {
                 let Some(top) = m.page_count.checked_mul(4096).and_then(|s| m.phys_start.checked_add(s)) else { valid = false; return };
                 let length = top.min(end).saturating_sub(m.phys_start.max(base));
@@ -113,14 +116,21 @@ fn run(image: Handle, st: &SystemTable<Boot>) -> Result<(), Status> {
                     covered += length;
                     if m.ty == MemoryType::CONVENTIONAL {
                         let start = m.phys_start.max(base);
-                        if bs.allocate_pages(AllocateType::Address(start), MemoryType::RESERVED, (length / 4096) as usize).is_err() { valid = false; }
+                        if let Err(error) = bs.allocate_pages(AllocateType::Address(start), MemoryType::RESERVED, (length / 4096) as usize) {
+                            protected = false;
+                            let _ = writeln!(log, "Reserve {:#x}+{:#x} failed: {:?}", start, length, error.status());
+                        }
                     } else {
-                        valid &= matches!(m.ty, MemoryType::RESERVED | MemoryType::UNUSABLE);
+                        if !matches!(m.ty, MemoryType::RESERVED | MemoryType::UNUSABLE) {
+                            protected = false;
+                            let _ = writeln!(log, "Reservation overlaps {:?} at {:#x}", m.ty, m.phys_start);
+                        }
                     }
                 }
             }
-            valid &= covered == end - base;
-            let _ = writeln!(log, "DT reserved {:#x}..{:#x}; protected before MIND={}", base, end, valid);
+            protected &= covered == end - base;
+            valid &= protected;
+            let _ = writeln!(log, "DT reserved {:#x}..{:#x}; covered={:#x}; protected before MIND={}", base, end, covered, protected);
         });
         if !valid || !bl31 { return Err(Status::COMPROMISED_DATA); }
         unsafe { bs.install_configuration_table(&FDT_GUID, address as *const core::ffi::c_void) }.map_err(|e| e.status())?;
