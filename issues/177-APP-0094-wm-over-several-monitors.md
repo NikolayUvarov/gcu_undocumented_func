@@ -81,6 +81,7 @@ With QEMU's two outputs (or two screens in `BootInfo`), `wm` shows a window on e
 
   `tests/shell_host.rs` (45) checks that `screen` and `screen place` are taken at once, and asked with `>`. `wm` and `shell` build for x86_64 and aarch64 with no warnings.
 - **QEMU x86-64** at `bc04565f7` (i9 through Effector, QEMU 8.2.2, 4 CPUs): the `wm` and `shell` suites passed, 29 checks, the Screen page's scale and pointer among them. QEMU has one screen, so the place rows are not shown there.
+- **QEMU x86-64 again** at `c266d7d48`, after the Screen page took its `Mode` row (000-APP-0111) before the place rows: the `wm` and `shell` suites passed, 37 checks.
 - **The pointer across screens** waits for `KRN`: on screens of different sizes it can go where no screen shows, and `wm` cannot put it back without a call in `libmind`'s input (`requests-KRN.md`, 2026-12-10).
 - **Not yet:**
   - two screens in QEMU, which would show the rows on a machine;
