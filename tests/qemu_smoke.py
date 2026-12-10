@@ -18413,10 +18413,12 @@ def netbench_suite(args, disk):
           "upload, UDP round trips, CPU time of netstack and the drivers, offload off and on", flush=True)
 
 
-# The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171).
+# The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
+# intelligence's last (000-APP-0174).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
-                 "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5")
+                 "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
+                 "aquarium-brain = cpu")
 # The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
 
@@ -18787,19 +18789,25 @@ def wm_suite(vm):
     assert moved > 50, moved
     swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert swam, "".join(seen[mark:])[-2000:]
+    # The fish's intelligence (000-APP-0174): off by default, the rules steering.
+    require(out, "[WM] AQUARIUM INTELLIGENCE OFF: THE FISH STEER BY THEIR RULES")
     # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
     # name, the scene going on, and the picture moves.
+    # On, it is refused by name while no steering model is in (000-APP-0174).
     out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; aquarium-motion = fish-eye; "
-                                        "aquarium-follow = 9999", again=.5)
+                                        "aquarium-follow = 9999; aquarium-intelligence = on", again=.5)
     require(out, "[WM] AQUARIUM SEED 7 (SET): FISH-EYE ON ")
     eye = re.search(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \((CLOWN|CHROMIS|TANG|UNICORN|MORAY), (\d+\.\d\d) LONG\)", out)
     assert eye, out[-2000:]
     require(out, f"[WM] AQUARIUM FOLLOW 9999 REFUSED: NO FISH HAS THAT NUMBER; FISH {eye[1]} FOLLOWED")
+    require(out, "[WM] AQUARIUM INTELLIGENCE ON REFUSED: NO STEERING MODEL YET; THE FISH STEER BY THEIR RULES")
     eye_moved = sum(colour(px, py) != colour(px, py, 1) for py in range(32, height - 32, 8) for px in range(0, width, 8))
     assert eye_moved > 50, eye_moved
-    # Showcase (000-APP-0172): 10 s at the anemone, 10 on the way, then a fish's first person, each phase logged.
+    # Showcase (000-APP-0172): 10 s at the anemone, 10 on the way, then a fish's first person, each phase logged. The
+    # NPU asked for the fish's intelligence is named and refused, not replaced by the CPU (000-APP-0174).
     require(vm.command("write data/wm.conf background = aquarium; aquarium-seed = 7; aquarium-motion = showcase; "
-                       "aquarium-showcase-anemone = 10; aquarium-showcase-travel = 10; aquarium-showcase-fish = 10; aquarium-showcase-blend = 2"), "WROTE")
+                       "aquarium-showcase-anemone = 10; aquarium-showcase-travel = 10; aquarium-showcase-fish = 10; aquarium-showcase-blend = 2; "
+                       "aquarium-intelligence = on; aquarium-brain = npu"), "WROTE")
     vm.send("wm\n")
     shown = wait("[WM] READY", lines=0)
     require(shown, "[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")
@@ -18812,6 +18820,8 @@ def wm_suite(vm):
     shown = "".join(seen[mark:])
     order = [m for m in re.findall(r"\[WM\] AQUARIUM SHOWCASE: ([A-Z ]+?)(?: \d+)?\n", shown)][-4:]
     assert order == ["ANEMONE", "TRAVEL", "TO A FISH", "FISH"], order
+    require(shown, "[WM] AQUARIUM INTELLIGENCE ON REFUSED: NO NPU BACKEND ON MIND CORE YET; THE FISH STEER BY THEIR RULES")
+    assert "[WM] AQUARIUM BRAIN" not in shown, shown[-2000:]
     show_fish = re.findall(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \(", shown.split("[WM] AQUARIUM SHOWCASE: TRAVEL")[-1])
     assert show_fish, shown[-2000:]
     vm.hmp("sendkey alt-q"); vm.serial(enter=False)
@@ -18849,7 +18859,7 @@ def wm_suite(vm):
           f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
           f"{moved} points moving, its frame in {swam[1]} ms; fish-eye through fish {eye[1]}'s eyes ({eye[2].lower()}, {eye[3]} long), 9999 "
           f"refused by name, {eye_moved} points moving; showcase from the anemone through the journey to fish {show_fish[0]}'s eyes "
-          f"in {took:.0f} s", flush=True)
+          f"in {took:.0f} s; the fish's intelligence off by default, on refused by name without a model and on the NPU", flush=True)
     seen.clear()  # the PIDs and windows below are the next wm's
     read[0] = len(vm.log)
 
@@ -20342,8 +20352,8 @@ def reef_check(args, disk):
     segment, dropped time, memory and the free memory; once a minute a key goes from QEMU's monitor to wm and the time
     to its state line is taken. The numbers are this host's and this QEMU's, printed as such (MC-12.1); the checks hold
     the scene's memory still, the free memory from falling, the fish within 32 and the travel going on, and the food
-    (000-APP-0173) within its pool of 24 and eaten. On aarch64 the screen is the firmware's (ramfb sets no other
-    mode)."""
+    (000-APP-0173) within its pool of 24 and eaten. The fish's intelligence is off by default (000-APP-0174): wm says
+    so and logs no decision. On aarch64 the screen is the firmware's (ramfb sets no other mode)."""
     x86 = args.arch == "x86_64"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"] if x86 else [])
     try:
@@ -20380,6 +20390,8 @@ def reef_check(args, disk):
     food = [tuple(map(int, m)) for m in re.findall(r"\[WM\] AQUARIUM FOOD: (\d+) MORSELS HERE, (\d+) EATEN", log)]
     minutes = int(args.reef_minutes)
     assert len(frames) >= minutes and len(scene) >= minutes and len(food) >= minutes, log[-3000:]
+    # Off by default: told once, and no decision's work logged (000-APP-0174).
+    assert log.count("[WM] AQUARIUM INTELLIGENCE OFF: THE FISH STEER BY THEIR RULES") == 1 and "[WM] AQUARIUM BRAIN" not in log, log[-3000:]
     assert all(f[0] <= 24 for f in food) and all(b[1] >= a[1] for a, b in zip(food, food[1:])), food
     assert minutes < 5 or food[-1][1] > 0, food  # in five minutes, fish have eaten
     assert all(s[6] == scene[0][6] for s in scene), [s[6] for s in scene]  # the scene's memory does not grow
@@ -20401,7 +20413,7 @@ def reef_check(args, disk):
     latencies.sort()
     print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}: the scene's memory "
           f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
-          f"{scene[-1][4] - scene[0][4]} segments travelled, {food[-1][1]} morsels eaten, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
+          f"{scene[-1][4] - scene[0][4]} segments travelled, {food[-1][1]} morsels eaten, the intelligence off and no decision made, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
           f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of 10, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
           f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 

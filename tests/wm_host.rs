@@ -963,7 +963,7 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!((c.aquarium, c.picture), (d, Picture::Abstract));
     // First person and Showcase (000-APP-0172): the fish followed by its number, Showcase's times in seconds.
     assert_eq!((d.follow, d.show), (aquarium::Follow::Auto, aquarium::Showtimes { anemone: 30, travel: 45, fish: 40, blend: 5 }));
-    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\ndesk = auto\n"), "{}", Config::default().format());
+    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\ndesk = auto\n"), "{}", Config::default().format());
     let (c, problems) = Config::parse("aquarium-motion = fish-eye; aquarium-follow = 12\naquarium-showcase-anemone = 10; aquarium-showcase-travel = 600 s\n\
                                        aquarium-showcase-fish = 20; aquarium-showcase-blend = 30");
     assert!(problems.is_empty(), "{:?}", problems);
@@ -974,6 +974,18 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!(problems.len(), 6, "{:?}", problems);
     assert!(problems[0].contains("aquarium-follow is auto or a fish's number, 1 or more") && problems[2].contains("aquarium-showcase-anemone is 10 to 600 seconds")
             && problems[4].contains("aquarium-showcase-blend is 2 to 30 seconds"), "{:?}", problems);
+    assert_eq!(c.aquarium, d);
+    // The fish's intelligence (000-APP-0174): apart from the camera's motion, off by default; its backend named, `npu` kept
+    // as written (the scene refuses it by name); a wrong value named, the default kept.
+    assert_eq!((d.intelligence, d.brain), (false, aquarium::Backend::Cpu));
+    let (c, problems) = Config::parse("aquarium-intelligence = on\naquarium-brain = npu\naquarium-motion = travel");
+    assert!(problems.is_empty(), "{:?}", problems);
+    assert_eq!((c.aquarium.intelligence, c.aquarium.brain, c.aquarium.motion), (true, aquarium::Backend::Npu, Motion::Travel));
+    assert!(c.format().contains("aquarium-intelligence = on\naquarium-brain = npu\n"), "{}", c.format());
+    assert_eq!(Config::parse(&c.format()).0, c);
+    let (c, problems) = Config::parse("aquarium-intelligence = yes\naquarium-brain = gpu");
+    assert_eq!(problems.len(), 2, "{:?}", problems);
+    assert!(problems[0].contains("aquarium-intelligence is off or on") && problems[1].contains("aquarium-brain is cpu or npu"), "{:?}", problems);
     assert_eq!(c.aquarium, d);
 
     // Shown: the reef waits for wm's cells, then starts on them; a frame of 100 ms at 10 a second, and it moves.

@@ -442,8 +442,13 @@ fn read_file(path: &str, limit: usize) -> Option<Vec<u8>> {
 // The desktop's background as data/wm.conf says (000-APP-0047): the default without the file; what is not understood
 // is logged and left at the default.
 fn backdrop(config: Config, screen: &Screen) -> (Backdrop, Option<String>) {
-    Backdrop::new(config, (screen.width, screen.height), &mut |file| read_file(file, 32 << 20))
+    let (mut backdrop, problem) = Backdrop::new(config, (screen.width, screen.height), &mut |file| read_file(file, 32 << 20));
+    backdrop.clock = clock_us;
+    (backdrop, problem)
 }
+
+// The monotonic clock in µs, which times the fish's decisions (000-APP-0174).
+fn clock_us() -> u64 { mind::time::monotonic_ns() / 1000 }
 
 // data/wm.conf, or the default without it; what is not understood is logged.
 fn read_config() -> Config {
@@ -595,8 +600,23 @@ fn fish_lines(backdrop: &mut Backdrop, manager: &mut Wm) {
         };
         mind::println!("[WM] AQUARIUM SHOWCASE: {}", name);
     }
+    if let Some(mind) = scene.mind_news() { mind::println!("[WM] AQUARIUM INTELLIGENCE {}", mind_line(mind)); }
     manager.fish = scene.world().tags();
     if let Mode::Settings(settings) = &mut manager.mode { settings.fish.clone_from(&manager.fish); }
+}
+
+// The fish's intelligence as the log says it, at the start and when it changed (000-APP-0174): `OFF: THE FISH STEER BY
+// THEIR RULES`, `ON REFUSED: NO STEERING MODEL YET; …`, `ON: CPU, …`.
+fn mind_line(mind: wm::aquarium::Mind) -> String {
+    use wm::aquarium::{brain, Refusal};
+    const RULES: &str = "THE FISH STEER BY THEIR RULES";
+    match mind {
+        None => format!("OFF: {}", RULES),
+        Some(Err(Refusal::Backend(b))) => format!("ON REFUSED: NO {} BACKEND ON MIND CORE YET; {}", b.name().to_uppercase(), RULES),
+        Some(Err(Refusal::NoModel)) => format!("ON REFUSED: NO STEERING MODEL YET; {}", RULES),
+        Some(Ok(b)) => format!("ON: {}, EACH FISH AT MOST {} TIMES A SECOND, AT MOST {} DECISIONS A STEP WITHIN {} US", b.name().to_uppercase(),
+                               1000 / (wm::aquarium::STEP_MS * brain::DECIDE_EVERY), brain::PER_STEP, brain::BUDGET_US),
+    }
 }
 
 // The background's frame time, logged at the first frame and then once a minute (000-APP-0091): what drawing it and
@@ -616,6 +636,11 @@ impl FrameTimes {
             mind::println!("[WM] AQUARIUM STEP {}: {} FISH ({} MADE, {} GONE), SEGMENT {}, {} MS DROPPED, {} KIB, {}", world.steps, world.fish.len(), world.made,
                            world.retired, world.origin, scene.dropped_ms, scene.workspace() / 1024, wm::background::memory_line(free));
             mind::println!("[WM] AQUARIUM FOOD: {} MORSELS HERE, {} EATEN", world.morsels_here(), world.eaten);
+            // The intelligence's work and cost while on (000-APP-0174).
+            if let (Some(Ok(backend)), b) = (scene.mind(), &scene.brain) {
+                mind::println!("[WM] AQUARIUM BRAIN {}: {} DECISIONS, {} PUT OFF, {} WAITING, {} US A STEP ON AVERAGE, {} US AT MOST", backend.name().to_uppercase(), b.made,
+                               b.put_off, b.waiting(), b.spent_us / b.steps.max(1), b.worst_us);
+            }
         }
         *self = FrameTimes { logged: true, ..FrameTimes::default() };
     }
@@ -978,6 +1003,7 @@ fn main(info: &'static BootInfo) {
                     let (seed, cpu, traffic) = (backdrop.seed, core::mem::take(&mut backdrop.cpu), core::mem::take(&mut backdrop.traffic));
                     let (fresh, problem) = Backdrop::new(backdrop.config.clone(), (screen.width, screen.height), &mut |file| read_file(file, 32 << 20));
                     backdrop = fresh;
+                    backdrop.clock = clock_us;
                     (backdrop.seed, backdrop.cpu, backdrop.traffic) = (seed, cpu, traffic);
                     if let Some(problem) = problem { mind::println!("[WM] {}", problem); manager.wm.notice = Some(problem); }
                 }
