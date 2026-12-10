@@ -1,0 +1,52 @@
+# 205-KRN-0343 — A733's USB controllers in init: the DWC3's xHCI from the device tree, for Effector's cable
+
+**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** open (2026-12-10) · **Blocked by:** the wakeupgen interrupt parent ([205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md)); the driver's side is DRV's (`requests-DRV.md`, "A733 USB host and CH340 link") · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+
+## Problem
+
+MOB's request of 2026-12-10, for [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md). The maintainer wants Effector's cable on the Orange Pi 4 Pro (A733) to debug the board natively.
+
+- **Where the cable is.** The board reached `MIND>` on HDMI (2026-12-10 17:32 UTC). Its USB RS-485 cable (CH340 `1a86:7523`) enumerates in Ubuntu on the SoC's DWC3:
+  - xHCI at 0x06a00000, a 1 MiB range;
+  - SPI 155 through the wakeupgen parent;
+  - `snps,dwc3` under `allwinner,sunxi-plat-dwc3`.
+- **What init grants today.** It gives `usb_host` an xHCI found by PCI class only. Its board EHCIs are the H3's, H616's and A64's compatibles, not the A733's `allwinner,sunxi-ehci0/1` (0x04200000 and 0x04101000, their OHCIs 0x400 above).
+
+## Plan
+
+1. **The DWC3's xHCI from the tree.** init finds a `snps,dwc3` node whose parent is on a short list named in the code (`allwinner,sunxi-plat-dwc3`). It gives `usb_host`:
+   - the node's registers, bounded to its own range;
+   - its interrupt (through the wakeupgen parent, KRN-0340);
+   - the xHCI's DMA region, as for a PCI xHCI.
+
+   The slots are those `usb_host` reads for its first xHCI, or the platform slot DRV names for it. The contract is agreed with DRV before it is written. No ABI change is expected; one that turns out needed is a KRN task of its own.
+2. **Clocks, resets, PHY and power.**
+   - First, establish on the board what the firmware leaves enabled.
+   - Where it leaves them off, init lends the driver only the CCU's USB gate and reset words and the PHY's range, never the whole CCU.
+   - Whatever the firmware's DMA left running stops before the region is reused.
+3. **USB2 (EHCI and OHCI), if simpler first.**
+   - The A733's compatibles join the board list once their registers are checked to be the H616's.
+   - This only helps if the cable's port is one of theirs, and the board's port wiring says which.
+4. **Tests:**
+   - a host test with a synthetic tree of the same shape: the node found and its range bounded; another `snps,dwc3` parent refused;
+   - the QEMU suites unchanged;
+   - the board's own tree stays private.
+5. **Who does what.**
+   - MOB / Codex may make steps 1 to 4 on its branch, citing this task; KRN reviews and lands them through the queue.
+   - The DWC3's host-mode start, PHY and clocks in `usb_host` are DRV's to number or delegate.
+
+## Acceptance criteria
+
+- [ ] Host tests: the DWC3 node found and bounded on the A733's shape, refused under another parent; they fail on `main` before the change.
+- [ ] The QEMU suites (x86 and aarch64) pass unchanged.
+- [ ] On the board:
+  - `usb_host` logs the controller and enumerates the CH340 and the Logitech receiver;
+  - the link answers over effector485 in its console mode;
+  - a checked transfer, an unplug and replug, and a restart of `usb_host` keep the shell.
+
+  Recorded with the firmware and build IDs.
+
+## Related
+
+- [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md) (the interrupt parent), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md) (the boot), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+- [100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md) (the board EHCIs), [213-KRN-0099](../issues-done/213-KRN-0099-a-usb-host-for-every-xhci.done) (several xHCIs).
