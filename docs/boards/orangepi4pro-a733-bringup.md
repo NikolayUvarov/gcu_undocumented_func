@@ -3,7 +3,8 @@
 **Date:** 2026-12-10 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 This is a bring-up record, not a supported-platform profile or an observed
-UEFI-to-MIND handoff contract. **MIND has not booted on this board.**
+completed UEFI-to-kernel handoff contract. **The MIND loader reached HANDOVER;
+execution of the kernel has not yet been observed.**
 The bench currently runs vendor Ubuntu 1.0.6, Linux 5.15.147-sun60iw2, from SD.
 
 ## Observed Linux baseline
@@ -80,12 +81,37 @@ not the final ExitBootServices map.
 The [NVMe audit](../../issues-audit/2026-12-09-orangepi4pro-nvme-boot-prep.md)
 records the actual SD-loader/NVMe-root Ubuntu boot and subsequent return to
 SD. The disk holds a 512 MiB EFI partition, a 59.4 GiB Ubuntu root, and an
-unformatted 59.4 GiB MIND allocation. Boot without a card and a permanent
+59.4 GiB MIND allocation. The first 98,566,144 bytes of the latter now contain
+an experimental Live ISO with confirmed slots; the GPT and Ubuntu partition
+were unchanged. Boot without a card and a permanent
 dual-boot selector are not established by that experiment.
 
 The H5/H618 image layout must not be used: its boot partition overlaps the
 A733 vendor boot package beginning at byte 16793600. A future supported
 catalog entry and writer must describe and check the complete A733 layout.
+
+## MIND loader trial
+
+The exact `cd18692b5` kernel with the existing `watchdog-test` feature was
+packaged as a signed Live ISO, including a RAM-backed volume and confirmed
+slots. This avoids requiring native A733 PCIe during the first kernel trial.
+The nested-partition image passed QEMU through INIT STARTED (Effector
+`20261210120855.756229176_006643`); its saved result records the configuration.
+
+The board then persisted `MIND-REACHED 1 1 HANDOVER` and returned to SD Ubuntu.
+This stage precedes ExitBootServices and does not establish kernel entry.
+Image SHA-256 before the loader wrote its stage record:
+`b0c09fab9ce369362b9aeef7d17e9c78ed47db532cdf1573fa06527c46a12d5b`.
+Private EFI chain log SHA-256:
+`3f368701e372dd1d0b7621d161ba29b2c58886b0823d4756e8921a929695540d`;
+REACHED record SHA-256:
+`7dccad462cffe61e74b3a424f984b35fdd75cc16b5b43d029c933448e71b846a`.
+
+The pinned platform's `SunxiHdmiDxe/HdmiOnExitBootServices` explicitly disables
+the display layer and blender. The MIND candidate builder now retains this
+scanout, whose GOP memory remains reserved; this is a source-level finding,
+not yet a successful hardware display result. An all-zero read of the old
+framebuffer after Ubuntu restarted does not identify where MIND stopped.
 
 ## Next hardware evidence
 

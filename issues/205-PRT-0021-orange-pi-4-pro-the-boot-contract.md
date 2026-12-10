@@ -1,6 +1,6 @@
 # 205-PRT-0021 — Orange Pi 4 Pro (A733): the boot contract
 
-**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-09: pinned candidate builder; no hardware boot yet) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-10: EFI and loader HANDOVER observed; kernel unconfirmed) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -113,3 +113,10 @@ all four DT reservations, installed the FDT, recorded GOP 1920x1080 BGR at
 0xfe000000, and reset to SD Ubuntu with the trial flag consumed. Exact hashes
 and the private evidence location are in the
 [bring-up record](../docs/boards/orangepi4pro-a733-bringup.md).
+
+The confirmed-slot Live ISO now occupies the beginning of NVMe partition 3.
+Its loader persisted HANDOVER on the board and the watchdog returned the
+machine to SD Ubuntu; no kernel execution is inferred. The vendor-derived
+EDK2 HDMI callback disables scanout at ExitBootServices. The candidate
+builder retains the reserved GOP scanout for MIND, pending a new build and
+hardware trial. The board record names the image and journal hashes.
