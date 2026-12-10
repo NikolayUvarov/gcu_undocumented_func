@@ -13431,7 +13431,7 @@ def sshc_window(vm, server, cols, rows):
     small, full = server.dir / "size-small", server.dir / "size-full"
     vm.send_bytes(f"ssh -p {server.port} {server.user}@10.0.2.2\r".encode())
     try:
-        vm.logged(f'"ssh {server.user}@10.0.2.2:{server.port}"', since, timeout=60)  # its window
+        vm.logged(f'"ssh {server.user}@10.0.2.2:{server.port}', since, timeout=60)  # its window, the server's title may follow
     except AssertionError:
         raise AssertionError(("no window of sshc; the screen:", screen_text(vm)))  # what the shell's window said
     def size(path, command):
