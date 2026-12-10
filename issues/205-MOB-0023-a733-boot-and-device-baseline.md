@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: native EFI and loader HANDOVER observed; kernel unconfirmed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](requests-PRT.md#aarch64-elf-instruction-visibility-at-the-firmware-handoff) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: native EFI and loader HANDOVER observed; kernel unconfirmed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](requests-PRT.md#aarch64-elf-instruction-visibility-at-the-firmware-handoff), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](requests-PRT.md#a733-native-pcie-host-after-firmware-exit) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -56,10 +56,12 @@ with its aquarium services restored; the diagnostic overlay is disabled.
 
 KRN-0340's implementation and firmware changes are on their own branches and
 in fast-test. The build and targeted checks also pass after merging main's
-round 217. At 16:16 UTC, 41 of 47 expanded QEMU groups have captured successful
-exits, four have complete passing transcripts from later-timed-out aggregate
-operations, and two ARM groups remain. The x86 isolated checks and ARM
-previous-release update passed; initial failures are retained as evidence.
+round 217. At 17:05 UTC, 43 of 47 standard QEMU groups have captured successful
+exits and four have complete passing transcripts from later-timed-out aggregate
+operations; none remains pending. ARM previous-release, link-update and
+network/TLS/Effector checks passed. The last used a synchronously waited session
+without a controlling terminal after a host process-group stop; test source,
+assertions and timeout were unchanged. Initial failures are retained as evidence.
 There is no full green gate or native MIND support claim. The physical observation
 needed next is recorded in [issues-human](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation).
 
@@ -68,3 +70,14 @@ transition are now explicit [PRT review requests](requests-PRT.md#aarch64-elf-in
 Native boot completion also waits for that review; these are source-level
 questions, not diagnosed causes of the board's stop. No change to the generic
 loader or MMU is included in MOB's delegated DT/watchdog implementation.
+
+## Native device work queued — 2026-12-10
+
+[205-MOB-0025](205-MOB-0025-a733-mmc-v5p3x.md) owns A733 SD v5p3x
+qualification; KRN's binding is requested separately. DRV has the concrete
+GMAC request above, and PRT the native PCIe-host request. Their owners number
+their work; no existing H5/H618 or firmware NVMe result is carried over.
+This separates first kernel entry, persistent storage and the Ethernet path
+needed for native Effector. Wi-Fi/SDIO, Bluetooth and the remaining peripherals
+retain the explicit untested limitations in the inventory and are not implied
+by a working wired path.

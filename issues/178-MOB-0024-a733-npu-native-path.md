@@ -1,6 +1,6 @@
 # 178-MOB-0024 — A733 NPU: native execution path and reproducible baseline
 
-**Type:** accelerator feasibility and board integration · **Owner:** MOB / Codex, with DRV, KRN and NRL · **Priority:** P1 · **Status:** in progress (2026-12-10: own graphs compiled and CPU/NPU comparison measured on Ubuntu; native path unimplemented) · **Blocked by:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [DRV boundary](requests-DRV.md#a733-npu-driver-boundary-2026-12-09), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [NRL graphs](requests-NRL.md#a733-compiled-graphs-2026-12-09) · **Roadmap:** A, G, H / [178](178-models-on-every-accelerator.md), steps 0 and 6 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** accelerator feasibility and board integration · **Owner:** MOB / Codex, with DRV, KRN and NRL · **Priority:** P1 · **Status:** in progress (2026-12-10: own graphs compiled and CPU/NPU comparison measured on Ubuntu; native path unimplemented) · **Blocked by:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [DRV boundary](requests-DRV.md#a733-npu-driver-boundary-mobs-2026-12-09), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [NRL graphs](requests-NRL.md#a733-compiled-graphs-2026-12-09) · **Roadmap:** A, G, H / [178](178-models-on-every-accelerator.md), steps 0 and 6 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 

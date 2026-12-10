@@ -63,13 +63,15 @@ The SD layout, actual firmware handoff and UART boot remain unfinished.
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md): MOB's tasks.
 - [100004-PRT-0020](../issues-done/100004-PRT-0020-the-watchdog-backs-a-reboot.done): the watchdog behind a reboot on the H5.
 
-## Bench update — 2026-12-10
+## Initial bench update — 2026-12-10
 
 The [bring-up record](../docs/boards/orangepi4pro-a733-bringup.md) separates
 captured Linux DT/parser evidence, the tested Ubuntu NVMe-root boot and SD
-return, and the staged, unbooted UEFI candidate. KRN-0340's implementation
-is on its own branch and in fast-test; local FDT/watchdog/IR regressions pass,
-with remote builds/tests ongoing. The three-pin debug header is located in
+return. At this initial update the UEFI candidate was staged but unbooted;
+the subsequent native probe and loader trials are recorded below.
+KRN-0340's implementation is on its own branch and in fast-test; local
+FDT/watchdog/IR regressions passed, with remote builds/tests ongoing then.
+The three-pin debug header is located in
 the manual, but no USB-UART is connected yet. The physical MIND acceptance
 criteria remain open.
 
@@ -80,8 +82,10 @@ reads back a state file before a watchdog or firmware trial, retaining the
 normal Ubuntu script. A separate EFI probe records the firmware map/GOP,
 protects DT reservations and installs the A733 tree before loading MIND.
 This addresses the candidate's Linux-specific DT installation path without
-changing the OS loader ABI or signed MIND volume. The probe builds; hardware
-recovery, EFI execution and the final kernel handoff are still unverified.
+changing the OS loader ABI or signed MIND volume. At the initial build,
+hardware recovery, EFI execution and kernel entry were unverified; the
+later results below distinguish the observed stages from native kernel entry,
+which remains unconfirmed.
 
 The probe at `1390748ee` passed the valid-DT and invalid-DT QEMU runs on i9
 (Effector `20261210113550.286138925_006623`); both persisted their expected
