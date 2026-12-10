@@ -135,6 +135,12 @@ in the board record and is not substituted for the physical trace criterion.
 The EFI probe now also reads the current exception level's SCTLR, TCR, TTBR0
 and MAIR, plus ID_AA64MMFR0_EL1, before loading the child. This narrows the
 unobserved EL1 memory-map transition without changing those registers or the
-kernel. The probe builds; the expanded QEMU harness adds an EL2 snapshot beside
-EL1 and the existing invalid/unmapped-DT refusals. These new checks and the
-board snapshot are pending, and no MMU fault is attributed to the board yet.
+kernel. At `44964f3ce`, all twelve packaging/input checks and the four QEMU
+probe cases passed locally on UN-LEGION9: EL1, EL2, invalid DT and unmapped
+reservation. The same EFI completed a probe-only board run and returned to
+SD Ubuntu in 63.5 s. The snapshot records EL1, MMU enabled, TCR `0x280803518`,
+TTBR0 `0x13ffef000`, MAIR `0xffbb4400` and MMFR0 `0x101122`. The board record
+names the exact firmware, EFI and log hashes. No MIND child ran in this
+experiment, no MMU fault is established by these registers, and the native
+kernel trace criterion remains open. The trial is disarmed and the aquarium
+services are restored.

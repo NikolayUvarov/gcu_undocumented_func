@@ -78,6 +78,34 @@ reservation QEMU runs (Effector `20261210115103.370772101_006629`) and then
 the actual board trial. This map was captured before loading an OS; it is
 not the final ExitBootServices map.
 
+The register-reading probe at `44964f3ce` also completed on the board, with
+the HDMI-retaining firmware described below. This was **probe mode**, with no
+MIND child loaded. Its EFI SHA-256 is
+`83552c32c61867ee658f37450899fd309b6fe77cfe399ac5df963612d68df1f8`.
+The extracted journal is
+`D:/OrangePi4/mind-port-20261209/efi-firstboot-20261210/probe-44964f3ce-mmu.log`,
+SHA-256 `543e46b51537d557fcaf269cd18376ed5e35f5cbade9a3b16c244cae7426fbc5`.
+
+| Register at probe entry | Observed value |
+| --- | --- |
+| CurrentEL | EL1 |
+| SCTLR_EL1 | `0x30d0180d` (MMU enabled) |
+| TCR_EL1 | `0x280803518` (`T0SZ=24`, `IPS=2`) |
+| TTBR0_EL1 | `0x13ffef000` (above 4 GiB) |
+| MAIR_EL1 | `0xffbb4400` |
+| ID_AA64MMFR0_EL1 | `0x101122` (`PARange=2`) |
+
+These are firmware registers before DT allocation and child loading, not
+the kernel's registers. They do not identify a failing MMU transition. The
+probe again protected all four reservations, installed the DT and recorded
+GOP 1920x1080 BGR. Ubuntu SSH returned after 63.5 s with a new boot ID, its
+root on SD and the trial flag consumed. The aquarium services were restored;
+the stored mode is again `mind`, but the experiment remains disarmed.
+All twelve packaging/input checks and all four QEMU probe cases passed on
+UN-LEGION9 (Ubuntu 24.04 under WSL2, QEMU/AAVMF 8.2.2/2024.02): EL1, EL2,
+invalid DT and unmapped reservation. The QEMU runs check the EFI application,
+not A733 hardware emulation or MIND kernel execution.
+
 The [NVMe audit](../../issues-audit/2026-12-09-orangepi4pro-nvme-boot-prep.md)
 records the actual SD-loader/NVMe-root Ubuntu boot and subsequent return to
 SD. The disk holds a 512 MiB EFI partition, a 59.4 GiB Ubuntu root, and an
