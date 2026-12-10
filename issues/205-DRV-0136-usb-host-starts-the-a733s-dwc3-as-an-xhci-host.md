@@ -1,6 +1,6 @@
 # 205-DRV-0136 — `usb_host` starts the A733's DWC3 as an xHCI host, for Effector's cable
 
-**Type:** driver (`usb_host`) · **Owner:** `DRV`: the code is this Claude session's, on `claude/205-DRV-0136-a733-dwc3-host`; the board run is MOB / Codex's, with 205-KRN-0343 (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** open (2026-12-10) · **Blocked by:** [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) (init's grants from the tree) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-6.1, MC-12.1
+**Type:** driver (`usb_host`) · **Owner:** `DRV`: the code is this Claude session's, on `claude/205-DRV-0136-a733-dwc3-host`; the board run is MOB / Codex's, with 205-KRN-0343 (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** open (2026-12-10); the code on its branch, the board run waiting (2026-12-10) · **Blocked by:** [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) (init's grants from the tree) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-6.1, MC-12.1
 
 ## Problem
 
@@ -24,9 +24,39 @@ The first xHCI's slots, as on PCI, so the rest of `usb_host` is unchanged:
 
 ## Acceptance criteria
 
-- [ ] Host tests as in step 3; each fails when its line of the change is undone.
+- [x] Host tests as in step 3; each fails when its line of the change is undone.
 - [ ] The x86 usb suites pass unchanged.
 - [ ] On the Orange Pi 4 Pro (MC-12.1): the DWC3 in host mode, its ports listed, and the CH340 enumerated. Then Effector's cable answers `hello` through it.
+
+## Progress (2026-12-10): the code, on `claude/205-DRV-0136-a733-dwc3-host`
+
+**What it does.** `usb_host/src/dwc3.rs`, free of `mind` over a small `Registers` trait, runs before `Xhci::init` only for the first xHCI, only when the arguments hold the word `snps,dwc3` and the slot has no PCI configuration. Otherwise nothing in the window is read or written and the PCI path is as before. The steps are those of Linux v7.0's `drivers/usb/dwc3/core.c` at a host's probe, in its order:
+1. **What the firmware left**, read before any write and said in one line: GSNPSID, VER_NUMBER (DWC_usb31 and later), GCTL with its direction, GSTS, GUSB2PHYCFG(0), GUSB3PIPECTL(0), GHWPARAMS0, 1 and 3. A window without the globals, a GSNPSID with no DWC3 ID (a clock, reset or power still off) or a device-only core: a line, nothing written, the xHCI not started.
+2. **The PHY words** (`dwc3_ss_phy_setup`, `dwc3_hs_phy_setup`): GUSB3PIPECTL's UX_EXIT_PX and suspend enable, and GUSB2PHYCFG's suspend enable, cleared. Every other bit stays as the firmware left it: Linux changes those only for the board tree's quirks. Port 0 of each on a dual-role core; on a host-only core, each port the xHCI's Supported Protocol capabilities list (`dwc3_get_num_ports`).
+3. **A core soft reset** (`dwc3_core_soft_reset`) when the firmware did not leave a host: DCTL.CSFTRST with run/stop and the link state request off, waited for at most 250 ms, then 50 ms more on DWC_usb31 1.80a and earlier. A reset that does not end: a line, nothing more written, the xHCI not started.
+4. **GCTL** (`dwc3_core_setup_global_control`): scale-down and scrambling off, clock gating by the IP's revision as Linux sets it, U2RSTECN before DWC_usb3 1.90a. Then **host mode**: PRTCAPDIR = 1 (`dwc3_set_prtcap`). On DWC_usb31 1.70a to 1.80a, GUCTL3's USB 2.0 internal retry off, so a NAKing bulk endpoint (the CH340's) does not block the others.
+5. **GSTS's current mode** waited for at most 50 ms and said. Linux does not wait for it, so the xHCI starts all the same.
+6. **The xHCI** as before, except ERSTBA's high half written before its low one. Linux sets XHCI_WRITE_64_HI_LO for every DWC3 (`host.c`), because the controller fetches the segment table when the low half is written. A PCI xHCI's writes are unchanged.
+
+Left out, as not needed to start the host: Linux's GUID write, GBLHIBERNATIONEN, the power-down scale, frame length and reference clock period, which need the board tree's clocks, the event buffers and GUCTL1/GUCTL2 bits, which are device mode's, and the suspend enables set again after the start (`dwc3_xhci_plat_start`): the PHYs stay awake. The clocks, resets, PHYs and VBUS outside the range are init's (205-KRN-0343).
+
+**Tests.** `tests/usb_dwc3_host.rs`, on a model of the globals (MC-12.2: a model, not a proof). Each was checked to fail when its line is undone:
+- no read or write without the word (`named` and `before_xhci`);
+- host mode set before the xHCI starts;
+- a core left in device or OTG mode soft-reset first, one left a host not;
+- a reset that never ends gives up in 250 ms with a line;
+- the PHY words and GCTL as Linux sets them, by revision;
+- a host-only core's ports;
+- the refusals write nothing.
+
+**What the board run must show** (MOB / Codex, with 205-KRN-0343's grants and the arguments `snps,dwc3 allwinner,sunxi-plat-dwc3`):
+1. `[USB] DWC3: AS THE FIRMWARE LEFT IT: GSNPSID …`, with a DWC3 ID;
+2. `[USB] DWC3: HOST MODE: GCTL …` ending in `GSTS SHOWS HOST AFTER … US`;
+3. `[USB] XHCI: n PORTS, m SLOTS` and each port's PORTSC;
+4. on plugging the cable, `[USB] 1A86:7523 ON PORT …`;
+5. then the cable's `hello` through `usb_serial` and `link`.
+
+If the first line shows GSNPSID without a DWC3 ID, the core's clock, reset or power is still off: that is init's side.
 
 ## Related
 
