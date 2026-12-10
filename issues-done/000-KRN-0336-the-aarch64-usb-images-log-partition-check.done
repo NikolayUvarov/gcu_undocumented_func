@@ -79,7 +79,7 @@ Run on x32-128 through Effector: each commit built for aarch64 with `--fixtures`
 In `main` since round 214 (9208baf40fb4); the log fix since round 213 (d1ecf755309e).
 - **The cause.** `virtio_input` kept QEMU's NUL in its device's name, and it reached the saved log, so `grep` took the file for binary.
 - **The fix.** `logd` keeps each record to one line of text: a NUL is dropped and any other control character becomes a space. The driver's own fix is DRV's 000-DRV-0135, in `main` since round 213.
-- **The check.** `aarch64: USB image` is a gate group. It lists its four programs by a mask, past the shell's 64-name `list` (APP's [000-APP-0170](../issues/000-APP-0170-the-shells-list-holds-every-program.md)). The loader's own bound of 128 is [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md).
+- **The check.** `aarch64: USB image` is a gate group. It lists its four programs by a mask, past the shell's 64-name `list` (APP's [000-APP-0170](000-APP-0170-the-shells-list-holds-every-program.done)). The loader's own bound of 128 is [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md).
 - **The gates.** Round 213's run of it failed once, at `list`, and passed alone on x32. Round 214's passed on x32-2.
 
 ## Related

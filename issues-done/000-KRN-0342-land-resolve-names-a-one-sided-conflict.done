@@ -1,6 +1,6 @@
-# 000-KRN-0342 — The landing tool names a conflict one side deleted, instead of failing in `resolve --done`
+# 000-KRN-0342 — The landing tool names a conflict one side deleted, instead of failing in `resolve --done` — done
 
-**Type:** CI (`scripts/land.py`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-09: made on its branch) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1
+**Type:** CI (`scripts/land.py`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-10) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -21,11 +21,15 @@ The way out was a text-only commit putting `main`'s side of the file back to APP
 ## Acceptance criteria
 
 - [x] `tests/land_test.py`: a request that moves and rewrites a file `main` changed is skipped with the path named and no `resolve` offered. After `main`'s side is put back to the branch point, the next `candidate` merges it. The test fails on the old `land.py`.
-- [ ] Landed through the queue, and the landing tests pass in the gate (`host tests`).
+- [x] Landed through the queue, and the landing tests pass in the gate (`host tests`).
 
 ## Progress
 
 2026-12-09, on `claude/000-KRN-0342-land-resolve-one-sided`: `tests/land_test.py` passes whole here; with `main`'s `land.py`, the new test fails (the request skipped as "a conflict in text only").
+
+## Resolution
+
+In `main` since round 216 (c2bf9a650ebb). `conflicts(…, sided=True)`, `one_sided` and `one_sided_advice` in `scripts/land.py`: `candidate` skips a request whose conflict one side deleted or alone added, with the paths and the way out, and `resolve` refuses it; `resolve --done` refuses when no merge is open. `test_a_one_sided_text_conflict_is_named_not_recorded` in `tests/land_test.py` passed in round 216's gate (`host tests`, x32).
 
 ## Related
 
