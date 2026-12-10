@@ -127,6 +127,7 @@ link wire/UI wording with LNK. Tests should cover scope confinement, refusal
 of traversal, transfer hashes, replacement from the same root, reboot loss,
 and unchanged installed-boot behavior. This request lies outside the USB
 controller-grants delegation; KRN decides the design and task number.
+The [LNK companion request](requests-LNK.md#links-transfer-root-on-a-live-ram-boot-mob-2026-12-10) records that link's hardcoded filesystem root must agree with the scope volume; a RAM scope alone is insufficient.
 
 Native build `6095805fe`, firmware builder `d4996fea5`; evidence and exact
 artifact hashes will be recorded in the A733 bring-up record. The cable's
