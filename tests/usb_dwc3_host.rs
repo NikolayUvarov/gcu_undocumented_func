@@ -1,7 +1,7 @@
 //! usb_host's start of a board's DWC3 as an xHCI host (usb_host/src/dwc3.rs; 205-DRV-0136) against a model of the
 //! core's global registers written from their descriptions in Linux v7.0's drivers/usb/dwc3/core.h: GCTL's direction
-//! and GSTS's current mode, DCTL's core soft reset that clears itself after a while, the PHY words, and the xHCI's
-//! capabilities at 0 for a host-only core's ports. The model notes the rules the driver breaks (a soft reset or a mode
+//! and GSTS's current mode, DCTL's core soft reset that clears itself after a while, the PHY words, GUCTL1, and the
+//! xHCI's capabilities at 0 for a host-only core's ports. The model notes the rules the driver breaks (a soft reset or a mode
 //! change with a PHY's suspend enabled, run/stop left on in the reset, a write to the xHCI's registers or to a read-only
 //! word) and the tests require none. The model is ours, not a DWC3: the Orange Pi 4 Pro's run is the evidence (MC-12.1).
 #![allow(dead_code)]
@@ -58,7 +58,8 @@ impl Model {
     fn broke(&self, rule: &str) { self.broken.borrow_mut().push(rule.to_string()); }
     // The xHCI's start as start_xhci makes it: noted, with the core's direction then.
     fn start_xhci(&self) -> Option<u32> { self.events.borrow_mut().push(Event::XhciStarted); Some(self.prtcap()) }
-    fn run(&self, dwc3: bool) -> Option<u32> { before_xhci(dwc3, self, |m| m.start_xhci()) }
+    fn run(&self, dwc3: bool) -> Option<u32> { self.run_as(dwc3.then_some(Node { dwc3: true, usb2_only: false })) }
+    fn run_as(&self, node: Option<Node>) -> Option<u32> { before_xhci(node, self, |m| m.start_xhci()) }
 }
 
 impl Registers for &Model {
@@ -106,9 +107,11 @@ fn no_rule_broken(m: &Model) { assert!(m.broken.borrow().is_empty(), "rules brok
 #[test]
 fn nothing_without_the_word() {
     // Only init's word for the node itself: the parent's compatible, or a longer word, is not it.
-    assert!(named("snps,dwc3 allwinner,sunxi-plat-dwc3"));
-    assert!(named(" allwinner,sunxi-plat-dwc3\tsnps,dwc3\n"));
-    for args in ["", "allwinner,sunxi-plat-dwc3", "snps,dwc31", "xsnps,dwc3", "snps,dwc3-foo", "snps,dwc3,"] { assert!(!named(args), "{:?}", args); }
+    assert_eq!(node("snps,dwc3 allwinner,sunxi-plat-dwc3"), Node { dwc3: true, usb2_only: false });
+    assert_eq!(node(" allwinner,sunxi-plat-dwc3\tsnps,dwc3\n maximum-speed=high-speed"), Node { dwc3: true, usb2_only: true });
+    assert!(node("snps,dwc3 maximum-speed=full-speed").usb2_only);
+    for args in ["snps,dwc3 maximum-speed=super-speed", "snps,dwc3 maximum-speed=high", "snps,dwc3 xmaximum-speed=high-speed"] { assert!(!node(args).usb2_only, "{:?}", args); }
+    for args in ["", "allwinner,sunxi-plat-dwc3", "snps,dwc31", "xsnps,dwc3", "snps,dwc3-foo", "snps,dwc3,", "maximum-speed=high-speed"] { assert!(!node(args).dwc3, "{:?}", args); }
     // A PCI xHCI (no word): the xHCI started as before, nothing in the window read or written first.
     for prtcap in [PRTCAP_HOST, PRTCAP_DEVICE] {
         let m = Model::left(prtcap);
@@ -245,4 +248,31 @@ fn a_host_only_core_sets_each_port_the_xhci_lists() {
     assert_eq!((m.word(gusb2phycfg(0)), m.word(gusb2phycfg(1))), (0x2500, 0x2500));
     assert_eq!((m.word(gusb3pipectl(0)), m.word(gusb3pipectl(1))), (0x010C_0002, 0x090E_0002));
     assert!(m.said("2 USB 2 AND 1 USB 3 PHY WORDS SET"));
+}
+
+#[test]
+fn a_node_held_to_usb_2_runs_the_usb_3_logic_on_the_usb_2_clock() {
+    // DWC_usb3 2.90a on: GUCTL1's stand-in set before host mode with the word, cleared without it, as Linux's core_init.
+    for (usb2_only, left, wanted) in [(true, 0, FORCE_20_CLK_FOR_30_CLK), (false, FORCE_20_CLK_FOR_30_CLK, 0)] {
+        for prtcap in [PRTCAP_DEVICE, PRTCAP_HOST] {
+            let m = Model::left(prtcap);
+            m.set(GUCTL1, 0x0004_8000 | left);
+            assert!(m.run_as(Some(Node { dwc3: true, usb2_only })).is_some());
+            no_rule_broken(&m);
+            assert_eq!(m.word(GUCTL1), 0x0004_8000 | wanted);
+            let stand_in = m.position(|e| matches!(e, Event::Write(GUCTL1, _))).unwrap();
+            // dwc3_set_prtcap's write is GCTL's last.
+            let host = m.events().iter().rposition(|e| matches!(e, Event::Write(GCTL, _))).unwrap();
+            assert!(stand_in < host);
+            assert!(m.said(if usb2_only { "HELD TO USB 2.0 BY ITS NODE" } else { "AT ITS FULL SPEED" }));
+        }
+    }
+    // Before 2.90a, and on DWC_usb31, Linux leaves GUCTL1's bit alone.
+    for (id, version) in [(0x5533_280A, 0), (0x3331_0000, 0x3139_302A)] {
+        let m = Model::left(PRTCAP_DEVICE);
+        m.set(GSNPSID, id);
+        m.set(VER_NUMBER, version);
+        assert!(m.run_as(Some(Node { dwc3: true, usb2_only: true })).is_some());
+        assert!(m.writes().iter().all(|w| w.0 != GUCTL1));
+    }
 }

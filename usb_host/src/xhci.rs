@@ -158,8 +158,8 @@ pub struct Xhci {
     // The microframes a TD's frame must be ahead of the controller's at least (its Isochronous Scheduling Threshold and
     // one microframe, in whole frames), and how far ahead a stream's first TD goes: a frame more (000-DRV-0094 step 3).
     soonest: u32, ahead: u32,
-    // A DWC3's xHC: ERSTBA's high half written before its low one (205-DRV-0136).
-    erst_high_first: bool,
+    // A DWC3's xHC (205-DRV-0136): ERSTBA's high half written first, and a start step that gives up named.
+    dwc3: bool,
 }
 
 /// A log line's controller: nothing for the first, so its lines read as before; `XHCI n: ` for a further one.
@@ -192,7 +192,7 @@ pub(crate) fn wait_for(attempts: usize, mut done: impl FnMut() -> bool) -> bool 
 const SPIN_NS: u64 = 20_000_000;
 
 impl Xhci {
-    pub fn init(mmio: Mmio, mut dma: Dma, number: u8, erst_high_first: bool) -> Option<Self> {
+    pub fn init(mmio: Mmio, mut dma: Dma, number: u8, dwc3: bool) -> Option<Self> {
         if dma.len() < DMA_BYTES { mind::println!("[USB] {}DMA REGION TOO SMALL", Tag(number)); return None; }
         let caplength = mmio.read8(0) as usize; let hcs1 = mmio.read32(0x04); let hcs2 = mmio.read32(0x08); let hcc1 = mmio.read32(0x10);
         let (doorbells, runtime) = ((mmio.read32(0x14) & !3) as usize, (mmio.read32(0x18) & !0x1F) as usize);
@@ -216,7 +216,10 @@ impl Xhci {
         // it back. The specification gives a halt 16 ms.
         if !wait_for(1_500, || mmio.read32(op + 4) & 1 != 0) { mind::println!("[USB] {}THE CONTROLLER DID NOT HALT (USBSTS {:08X}): RESET ALL THE SAME", Tag(number), mmio.read32(op + 4)); }
         mmio.write32(op, 2);
-        if !wait(|| mmio.read32(op) & 2 == 0 && mmio.read32(op + 4) & 1 << 11 == 0) { return None; }
+        if !wait(|| mmio.read32(op) & 2 == 0 && mmio.read32(op + 4) & 1 << 11 == 0) {
+            if dwc3 { mind::println!("[USB] {}DWC3'S XHCI: ITS RESET DID NOT END IN 30 S (USBCMD {:08X}, USBSTS {:08X}): A PHY'S CLOCK MAY BE OFF", Tag(number), mmio.read32(op), mmio.read32(op + 4)); }
+            return None;
+        }
         let scratch = ((hcs2 >> 21 & 0x1F) << 5 | hcs2 >> 27) as usize;
         if scratch > MAX_SCRATCH + POOL_SCRATCH { mind::println!("[USB] {}{} SCRATCHPAD PAGES NEEDED, {} AVAILABLE", Tag(number), scratch, MAX_SCRATCH + POOL_SCRATCH); return None; }
         dma.zero(0, POOL);
@@ -233,7 +236,7 @@ impl Xhci {
         mmio.write64(op + 0x30, dma.physical(DCBAA));
         let mut xhci = Self { mmio, dma, op, runtime, doorbells, context, ports: (hcs1 >> 24) as usize, slots,
             command: Ring { page: COMMAND_RING, trbs: RING_TRBS, index: 0, cycle: 1 }, event: Ring { page: EVENT_RING, trbs: RING_TRBS, index: 0, cycle: 1 },
-            free: u64::MAX << pooled, completion: None, done: [None; MAX_DONE], interrupts: [const { None }; MAX_INTERRUPTS], streams: [const { None }; MAX_STREAMS], last: 0, stuck: false, number, wait: None, waited: None, spilled_ns: 0, soonest, ahead, erst_high_first };
+            free: u64::MAX << pooled, completion: None, done: [None; MAX_DONE], interrupts: [const { None }; MAX_INTERRUPTS], streams: [const { None }; MAX_STREAMS], last: 0, stuck: false, number, wait: None, waited: None, spilled_ns: 0, soonest, ahead, dwc3 };
         xhci.link(xhci.command);
         xhci.mmio.write64(op + 0x18, xhci.dma.physical(COMMAND_RING) | 1);
         let event = xhci.dma.physical(EVENT_RING); xhci.dma.write64(ERST, event); xhci.dma.write32(ERST + 8, RING_TRBS as u32);
@@ -242,10 +245,13 @@ impl Xhci {
         xhci.mmio.write64(interrupter + 0x18, event);
         // A DWC3's xHC reads the segment table when ERSTBA's low half is written: the high half first, as Linux's XHCI_WRITE_64_HI_LO.
         let table = xhci.dma.physical(ERST);
-        if erst_high_first { xhci.mmio.write32(interrupter + 0x14, (table >> 32) as u32); xhci.mmio.write32(interrupter + 0x10, table as u32); }
+        if dwc3 { xhci.mmio.write32(interrupter + 0x14, (table >> 32) as u32); xhci.mmio.write32(interrupter + 0x10, table as u32); }
         else { xhci.mmio.write64(interrupter + 0x10, table); }
         xhci.mmio.write32(op, 1); // RS; events are polled
-        if !wait(|| xhci.mmio.read32(op + 4) & 1 == 0) { return None; }
+        if !wait(|| xhci.mmio.read32(op + 4) & 1 == 0) {
+            if dwc3 { mind::println!("[USB] {}DWC3'S XHCI: IT DID NOT RUN IN 30 S (USBCMD {:08X}, USBSTS {:08X})", Tag(number), xhci.mmio.read32(op), xhci.mmio.read32(op + 4)); }
+            return None;
+        }
         Some(xhci)
     }
 
@@ -257,7 +263,7 @@ impl Xhci {
     /// second xHCI did, on its first isochronous TDs).
     pub fn failed(&self) -> bool { let s = self.status(); s & 1 != 0 && s & (1 << 2 | 1 << 12) != 0 }
     /// The controller set up anew on its registers and DMA region, after it failed: every device on it is gone.
-    pub fn start_again(self) -> Option<Self> { let Xhci { mmio, dma, number, erst_high_first, .. } = self; Self::init(mmio, dma, number, erst_high_first) }
+    pub fn start_again(self) -> Option<Self> { let Xhci { mmio, dma, number, dwc3, .. } = self; Self::init(mmio, dma, number, dwc3) }
 
     // DMA pages for device contexts and transfer rings.
     pub fn alloc(&mut self) -> Option<usize> {

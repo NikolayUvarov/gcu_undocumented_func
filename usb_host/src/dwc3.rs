@@ -1,13 +1,10 @@
-// A board's Synopsys DWC3 put in host mode before its xHCI is started (205-DRV-0136: the A733's, for Effector's cable).
-// The steps are those Linux v7.0's drivers/usb/dwc3/core.c takes at probe for a host, written from its register
-// descriptions; its clocks, resets, PHYs and power are init's. No kernel here: tests/usb_dwc3_host.rs.
+// A board's DWC3 put in host mode before its xHCI starts, as Linux v7.0's dwc3 core does (205-DRV-0136); tests/usb_dwc3_host.rs.
 
-/// The core's window, a clock and the log: the DWC3 node's range, the xHCI's registers at 0 and the globals at 0xC100.
+/// The DWC3 node's range (the xHCI at 0, the globals at 0xC100), a monotonic clock and the log.
 pub trait Registers {
     fn len(&self) -> usize;
     fn read32(&self, offset: usize) -> u32;
     fn write32(&self, offset: usize, value: u32);
-    /// Microseconds on a monotonic clock.
     fn now_us(&self) -> u64;
     /// Waits about `us` microseconds.
     fn pause_us(&self, us: u64);
@@ -17,6 +14,7 @@ pub trait Registers {
 // Global registers (core.h).
 pub const GCTL: usize = 0xC110;
 pub const GSTS: usize = 0xC118;
+pub const GUCTL1: usize = 0xC11C;
 pub const GSNPSID: usize = 0xC120;
 pub const GHWPARAMS0: usize = 0xC140;
 pub const GHWPARAMS1: usize = 0xC144;
@@ -39,8 +37,7 @@ pub const SOFITPSYNC: u32 = 1 << 10;
 pub const SCALEDOWN_MASK: u32 = 3 << 4;
 pub const DISSCRAMBLE: u32 = 1 << 3;
 pub const DSBLCLKGTNG: u32 = 1 << 0;
-// GSTS's current mode (0 device, 1 host); GHWPARAMS0's mode (0 device only, 1 host only, 2 dual-role); GHWPARAMS1's
-// power options (1 clock gating).
+// GSTS's current mode, GHWPARAMS0's mode (0 device only, 1 host only, 2 dual-role), GHWPARAMS1's power options.
 pub const CURMOD_HOST: u32 = 1;
 pub const MODE_GADGET: u32 = 0;
 pub const MODE_HOST: u32 = 1;
@@ -50,6 +47,8 @@ const PWROPT_CLK: u32 = 1;
 pub const U2_SUSPHY: u32 = 1 << 6;
 pub const U3_SUSPHY: u32 = 1 << 17;
 pub const UX_EXIT_PX: u32 = 1 << 27;
+// GUCTL1: the USB 2.0 clock run in place of the PIPE clock, for a core held to USB 2.0 (DWC_usb3 2.90a on).
+pub const FORCE_20_CLK_FOR_30_CLK: u32 = 1 << 26;
 // GUCTL3's USB 2.0 internal retry disable; DCTL's core soft reset, run/stop and link state change request.
 pub const USB20_RETRY_DISABLE: u32 = 1 << 16;
 pub const CSFTRST: u32 = 1 << 30;
@@ -68,13 +67,25 @@ pub const MODE_LIMIT_US: u64 = 50_000;
 const USB2_PORTS_MAX: usize = 15;
 const USB3_PORTS_MAX: usize = 16;
 
-/// Whether init's arguments name a DWC3 node: its compatible word, `snps,dwc3`.
-pub fn named(args: &str) -> bool { args.split_ascii_whitespace().any(|word| word == "snps,dwc3") }
+/// What init's arguments say of the node: `snps,dwc3`, and its `maximum-speed` as `maximum-speed=high-speed` (or full).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Node { pub dwc3: bool, pub usb2_only: bool }
 
-/// The xHCI started by `start`, on a DWC3 in host mode first when `dwc3`: without it, nothing in the window is touched.
-/// A core that is not put in host mode leaves the xHCI unstarted (None).
-pub fn before_xhci<R: Registers, T>(dwc3: bool, registers: R, start: impl FnOnce(R) -> Option<T>) -> Option<T> {
-    if dwc3 && host_mode(&registers).is_err() { return None; }
+pub fn node(args: &str) -> Node {
+    let mut node = Node::default();
+    for word in args.split_ascii_whitespace() {
+        match word {
+            "snps,dwc3" => node.dwc3 = true,
+            "maximum-speed=high-speed" | "maximum-speed=full-speed" => node.usb2_only = true,
+            _ => {}
+        }
+    }
+    node
+}
+
+/// The xHCI started by `start`, after host mode on a DWC3 `node` (None: nothing touched first); None if host mode failed.
+pub fn before_xhci<R: Registers, T>(node: Option<Node>, registers: R, start: impl FnOnce(R) -> Option<T>) -> Option<T> {
+    if let Some(node) = node { if host_mode(&registers, node).is_err() { return None; } }
     start(registers)
 }
 
@@ -90,22 +101,21 @@ impl Ip {
 
 fn mode_name(prtcap: u32) -> &'static str { match prtcap { PRTCAP_HOST => "HOST", PRTCAP_DEVICE => "DEVICE", PRTCAP_OTG => "OTG", _ => "NO" } }
 
-/// Puts the core in host mode: Linux's dwc3_phy_setup, dwc3_core_soft_reset, dwc3_core_setup_global_control and
-/// dwc3_set_prtcap, in that order. Each step's outcome is said; a refusal writes nothing after it.
-pub fn host_mode<R: Registers>(r: &R) -> Result<(), Refusal> {
+/// Host mode by Linux's phy_setup, core_soft_reset, the rest of core_init and set_prtcap, in that order; each wait bounded.
+pub fn host_mode<R: Registers>(r: &R, node: Node) -> Result<(), Refusal> {
     if r.len() < WINDOW_LEAST {
         r.say(format_args!("[USB] DWC3: THE WINDOW IS {:#X} BYTES, ITS GLOBALS NEED {:#X}: NOTHING READ OR WRITTEN, THE XHCI NOT STARTED", r.len(), WINDOW_LEAST));
         return Err(Refusal::Window);
     }
     // What the firmware left, read before any write.
-    let (id, gctl, gsts) = (r.read32(GSNPSID), r.read32(GCTL), r.read32(GSTS));
+    let (id, gctl, gsts, guctl1) = (r.read32(GSNPSID), r.read32(GCTL), r.read32(GSTS), r.read32(GUCTL1));
     let (u2, u3) = (r.read32(gusb2phycfg(0)), r.read32(gusb3pipectl(0)));
     let (hw0, hw1, hw3) = (r.read32(GHWPARAMS0), r.read32(GHWPARAMS1), r.read32(GHWPARAMS3));
     let ip = match id >> 16 { DWC3_IP => Some(DWC3_IP), DWC31_IP => Some(DWC31_IP), DWC32_IP | DWC4_IP => Some(DWC32_IP), _ => None };
     let revision = match ip { Some(DWC3_IP) => id, Some(_) => r.read32(VER_NUMBER), None => 0 };
     let prtcap = (gctl & PRTCAP_MASK) >> 12;
-    r.say(format_args!("[USB] DWC3: AS THE FIRMWARE LEFT IT: GSNPSID {:08X}, VERSION {:08X}, GCTL {:08X} ({} MODE), GSTS {:08X}, GUSB2PHYCFG(0) {:08X}, GUSB3PIPECTL(0) {:08X}, GHWPARAMS0 {:08X}, GHWPARAMS1 {:08X}, GHWPARAMS3 {:08X}",
-        id, revision, gctl, mode_name(prtcap), gsts, u2, u3, hw0, hw1, hw3));
+    r.say(format_args!("[USB] DWC3: AS THE FIRMWARE LEFT IT: GSNPSID {:08X}, VERSION {:08X}, GCTL {:08X} ({} MODE), GSTS {:08X}, GUCTL1 {:08X}, GUSB2PHYCFG(0) {:08X}, GUSB3PIPECTL(0) {:08X}, GHWPARAMS0 {:08X}, GHWPARAMS1 {:08X}, GHWPARAMS3 {:08X}; {}",
+        id, revision, gctl, mode_name(prtcap), gsts, guctl1, u2, u3, hw0, hw1, hw3, if node.usb2_only { "HELD TO USB 2.0 BY ITS NODE" } else { "AT ITS FULL SPEED" }));
     // dwc3_core_is_valid: a core whose clock or reset is off reads no ID.
     let Some(ip) = ip else {
         r.say(format_args!("[USB] DWC3: NO DWC3 ID IN GSNPSID: ITS CLOCK, RESET OR POWER MAY BE OFF; NOTHING WRITTEN, THE XHCI NOT STARTED"));
@@ -118,8 +128,7 @@ pub fn host_mode<R: Registers>(r: &R) -> Result<(), Refusal> {
         return Err(Refusal::DeviceOnly);
     }
     let (usb2, usb3) = if hw_mode == MODE_HOST { ports(r) } else { (1, 1) };
-    // dwc3_ss_phy_setup and dwc3_hs_phy_setup: UX_EXIT_PX and the suspend enables cleared; the rest as the firmware left
-    // it (Linux changes it only for the board tree's quirks).
+    // dwc3_ss_phy_setup, dwc3_hs_phy_setup: UX_EXIT_PX and suspend off; other bits change in Linux only by tree quirks.
     for port in 0..usb3 { let at = gusb3pipectl(port); r.write32(at, r.read32(at) & !(UX_EXIT_PX | U3_SUSPHY)); }
     for port in 0..usb2 { let at = gusb2phycfg(port); r.write32(at, r.read32(at) & !U2_SUSPHY); }
     // dwc3_core_soft_reset: a core the firmware did not leave a host is reset first; the xHCI's own reset does the rest.
@@ -134,16 +143,21 @@ pub fn host_mode<R: Registers>(r: &R) -> Result<(), Refusal> {
     value &= !DISSCRAMBLE;
     if ip.is(DWC3_IP) && ip.revision < 0x5533_190A { value |= U2RSTECN; }
     r.write32(GCTL, value);
-    // dwc3_set_prtcap: host.
-    r.write32(GCTL, r.read32(GCTL) & !PRTCAP_MASK | PRTCAP_HOST << 12);
+    // dwc3_core_init: from DWC_usb3 2.90a, the USB 2.0 clock stands in for the PIPE clock exactly when the node holds it to USB 2.0.
+    if ip.within(DWC3_IP, 0x5533_290A, u32::MAX) {
+        let guctl1 = r.read32(GUCTL1);
+        r.write32(GUCTL1, if node.usb2_only { guctl1 | FORCE_20_CLK_FOR_30_CLK } else { guctl1 & !FORCE_20_CLK_FOR_30_CLK });
+    }
     // dwc3_core_init: DWC_usb31 1.70a to 1.80a keep retrying a NAKing endpoint unless the USB 2.0 internal retry is off.
     if ip.within(DWC31_IP, 0x3137_302A, 0x3138_302A) { r.write32(GUCTL3, r.read32(GUCTL3) | USB20_RETRY_DISABLE); }
-    // GSTS's current mode follows; Linux does not wait for it, so a core that does not show it still gets its xHCI started.
+    // dwc3_core_init_mode: dwc3_set_prtcap, host.
+    r.write32(GCTL, r.read32(GCTL) & !PRTCAP_MASK | PRTCAP_HOST << 12);
+    // GSTS's mode follows; Linux does not wait for it, so the xHCI starts even if it does not show.
     let since = r.now_us();
     let shown = wait(r, MODE_LIMIT_US, || r.read32(GSTS) & 3 == CURMOD_HOST);
     let waited = r.now_us().saturating_sub(since);
-    r.say(format_args!("[USB] DWC3: HOST MODE: GCTL {:08X}, GSTS {:08X}, GUSB2PHYCFG(0) {:08X}, GUSB3PIPECTL(0) {:08X}, {} USB 2 AND {} USB 3 PHY WORDS SET; {}; {}",
-        r.read32(GCTL), r.read32(GSTS), r.read32(gusb2phycfg(0)), r.read32(gusb3pipectl(0)), usb2, usb3, FmtReset(reset), FmtMode(shown, waited)));
+    r.say(format_args!("[USB] DWC3: HOST MODE: GCTL {:08X}, GSTS {:08X}, GUCTL1 {:08X}, GUSB2PHYCFG(0) {:08X}, GUSB3PIPECTL(0) {:08X}, {} USB 2 AND {} USB 3 PHY WORDS SET; {}; {}",
+        r.read32(GCTL), r.read32(GSTS), r.read32(GUCTL1), r.read32(gusb2phycfg(0)), r.read32(gusb3pipectl(0)), usb2, usb3, FmtReset(reset), FmtMode(shown, waited)));
     Ok(())
 }
 
@@ -167,7 +181,7 @@ fn soft_reset<R: Registers>(r: &R, ip: Ip) -> Result<u64, Refusal> {
     let since = r.now_us();
     r.write32(DCTL, (r.read32(DCTL) | CSFTRST) & !RUN_STOP & !ULSTCHNGREQ_MASK);
     if !wait(r, RESET_LIMIT_US, || r.read32(DCTL) & CSFTRST == 0) {
-        r.say(format_args!("[USB] DWC3: THE CORE SOFT RESET DID NOT END IN {} MS (DCTL {:08X}, GSTS {:08X}): NOTHING MORE WRITTEN, THE XHCI NOT STARTED",
+        r.say(format_args!("[USB] DWC3: THE CORE SOFT RESET DID NOT END IN {} MS (DCTL {:08X}, GSTS {:08X}): A PHY'S CLOCK MAY BE OFF; NOTHING MORE WRITTEN, THE XHCI NOT STARTED",
             RESET_LIMIT_US / 1_000, r.read32(DCTL), r.read32(GSTS)));
         return Err(Refusal::ResetNeverEnded);
     }
