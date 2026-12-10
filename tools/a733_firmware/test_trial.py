@@ -2,7 +2,7 @@
 import struct
 import unittest
 import zlib
-from prepare_trial import checked_image, compact_dtb, wrap_script
+from prepare_trial import checked_config, checked_image, compact_dtb, wrap_script
 
 
 def image(payload, kind=2, address=0x41000000):
@@ -12,6 +12,15 @@ def image(payload, kind=2, address=0x41000000):
 
 
 class TrialInputs(unittest.TestCase):
+    def test_vendor_command_subset_without_iminfo(self):
+        config = '\n'.join('CONFIG_' + name + '=y' for name in
+                           ('HUSH_PARSER', 'CMD_BOOTM', 'CMD_FDT', 'CMD_MEMORY', 'CMD_ITEST',
+                            'CMD_SOURCE', 'CMD_MISC', 'CMD_EXT4', 'CMD_EXT4_WRITE', 'CMD_FS_GENERIC'))
+        checked_config(config + '\n# CONFIG_CMD_IMI is not set\n')
+        for name in ('HUSH_PARSER', 'CMD_BOOTM', 'CMD_EXT4_WRITE', 'CMD_FS_GENERIC', 'CMD_MISC'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                checked_config(config.replace('CONFIG_' + name + '=y', '# CONFIG_' + name + ' is not set'))
+
     def test_correct_firmware_and_script(self):
         checked_image(image(bytes(4 * 1024 * 1024)), 2)
         checked_image(image(b'script bytes', kind=6), 6)
