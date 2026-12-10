@@ -1,6 +1,6 @@
 # Requests for the tools track (APP), not numbered yet
 
-**Owner:** tools track · **Status:** open (no request waiting; numbered on 2026-12-09: KRN's, the shell's `list` holding 64 programs, became [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done), and MOB's for the maintainer, a native ASCII aquarium with forward travel, became [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); numbered before them: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
+**Owner:** tools track · **Status:** open (MOB's first-person and Showcase aquarium request of 2026-12-10 awaits numbering; numbered on 2026-12-09: KRN's, the shell's `list` holding 64 programs, became [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done), and MOB's for the maintainer, a native ASCII aquarium with forward travel, became [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); numbered before them: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
 
 The tools track numbers its own tasks (`NNN-APP-MMMM`), so requests from other tracks wait here. The tools track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
@@ -246,3 +246,53 @@ Numbered on 2026-12-09 as [000-APP-0170](../issues-done/000-APP-0170-the-shells-
 ## Native ASCII aquarium and forward travel (2026-12-09)
 
 Numbered on 2026-12-09 as [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); the tools track implements the renderer. Kept as a heading because [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md) links to it.
+
+## Fish first-person and Showcase desktop modes (MOB, 2026-12-10)
+
+**Type:** feature request · **Owner:** APP (`wm`) · **Priority:** P2 · **Status:**
+awaiting APP numbering or extension of [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md)
+· **Blocked by:** APP implementation; Orange Pi 4 Pro validation alone waits for
+its platform bring-up · **Asked by:** MOB / Codex, for the maintainer
+· **Roadmap:** G, user tools / window manager
+· **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3.
+
+### Problem
+
+The maintainer explicitly requires the fish's first-person view in the MIND
+desktop as its own mode, and a separate automatic Showcase mode alternating
+observation near an anemone, forward swimming/travel, third person and first
+person. Native `Motion` currently has `Aquarium` and `Travel` only. The Ubuntu
+first-person prototype is running and the maintainer found its movement
+natural; neither new desktop mode is claimed as implemented in MIND.
+
+### Requested work and acceptance
+
+Implement the [additional camera modes specification](../docs/wm-aquarium-background.md#fish-first-person-and-showcase-requested-2026-12-10):
+
+- Independently selectable First person and Showcase in background settings,
+  with documented, validated and persisted configuration.
+- First person follows an actual selected fish and its heading; hides only
+  its body, preserves identity, handles selection/removal safely, and projects
+  scenery in every viewing direction. Invalid settings preserve the live scene.
+- Showcase repeats anemone/third person → forward travel/third person → fish
+  first person → third person/anemone, in one continuing simulation. Camera
+  handoffs are smooth; visible fish do not reset or fade away at transitions.
+- Bounded configurable phase/transition durations, simulation-time scheduling,
+  pause/resume and fully covered background behavior, and existing resource
+  caps. The user can leave Showcase for another explicit mode.
+- Host, settings and native `wm` checks, including reversing the view, yaw
+  wrapping, clipping, mode transitions and frame-rate independence. Start on
+  supported x86-64; record native target, build, timings and a visual check.
+
+APP owns the implementation and task numbering. Extend 000-APP-0171 or assign
+linked follow-ups; do not silently treat the existing two modes as satisfying
+these additions. This camera request does not depend on NPU or USB work.
+
+### Related
+
+[000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md),
+[background specification](../docs/wm-aquarium-background.md).
+The sibling `ascii-aquarium/src/journey_path.py` (`FishView`),
+`src/forward_scene.py`, `src/live-scene.py` and `tests/test_fish_brain.py`
+are the first-person reference; the maintainer's visual observation and
+CPU/NPU results are in `ascii-aquarium/evidence/intelligence-20261210/`.
