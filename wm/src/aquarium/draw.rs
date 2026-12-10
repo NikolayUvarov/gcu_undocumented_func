@@ -14,6 +14,8 @@ pub const FIN: u8 = 2;
 pub const REEF: u8 = 3;
 pub const SAND: u8 = 4;
 pub const MOTE: u8 = 5;
+/// The reef's food (000-APP-0173).
+pub const FOOD: u8 = 6;
 
 /// The largest grid: a 4K screen at 100% in 8 × 16 cells is 480 × 135.
 pub const MAX_COLS: usize = 512;

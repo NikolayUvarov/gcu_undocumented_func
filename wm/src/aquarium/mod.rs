@@ -7,6 +7,7 @@
 //! tests/aquarium_host.rs.
 pub mod draw;
 pub mod fish;
+pub mod food;
 pub mod math;
 pub mod reef;
 pub mod world;
