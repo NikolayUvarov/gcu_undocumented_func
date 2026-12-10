@@ -1096,6 +1096,7 @@ impl Init {
                     grants.add(SLOT_DEV0, bar, 0);
                     grants.copy(SLOT_MEM, dma, 0);
                     let _ = core::fmt::Write::write_str(&mut args, dwc3_platform::ARGUMENTS);
+                    if let Some(speed) = host.maximum_speed { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" maximum-speed={}", speed)); }
                     mind::println!("[INIT] PLATFORM XHCI NODE {} AT {:X}, {} BYTES; FIRMWARE PHY/CLOCKS, POLLED", host.index, host.base, host.bytes);
                 }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);

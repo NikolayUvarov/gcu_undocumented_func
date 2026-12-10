@@ -40,12 +40,17 @@ impl Writer {
 
 
 fn tree(parent: &str, parent_status: &str, status: &str, mode: &str, base: u64, bytes: u64) -> Vec<u8> {
+    tree_with_speed(parent, parent_status, status, mode, base, bytes, None)
+}
+fn tree_with_speed(parent: &str, parent_status: &str, status: &str, mode: &str, base: u64, bytes: u64, speed: Option<&str>) -> Vec<u8> {
     let mut w = Writer::default();
     w.begin("").cells("#address-cells", &[2]).cells("#size-cells", &[2]);
     w.begin("usb-wrapper").text("compatible", parent).text("status", parent_status)
         .cells("#address-cells", &[2]).cells("#size-cells", &[2]).prop("ranges", &[]);
     w.begin("usb@6a00000").text("compatible", "snps,dwc3").text("status", status).text("dr_mode", mode)
-        .cells("reg", &[(base >> 32) as u32, base as u32, (bytes >> 32) as u32, bytes as u32]).end();
+        .cells("reg", &[(base >> 32) as u32, base as u32, (bytes >> 32) as u32, bytes as u32]);
+    if let Some(speed) = speed { w.text("maximum-speed", speed); }
+    w.end();
     w.end().end(); w.finish()
 }
 fn table(blob: &[u8]) -> nodes::Nodes {
@@ -57,7 +62,7 @@ fn discover(blob: &[u8]) -> Option<usb::Host> { usb::find(&fdt::Tree::open(blob)
 #[test]
 fn binds_only_the_named_enabled_host_wrapper_and_full_range() {
     let good = tree("allwinner,sunxi-plat-dwc3", "okay", "okay", "host", 0x06a00000, 0x100000);
-    assert_eq!(discover(&good), Some(usb::Host { index: 0, base: 0x06a00000, bytes: 0x100000 }));
+    assert_eq!(discover(&good), Some(usb::Host { index: 0, base: 0x06a00000, bytes: 0x100000, maximum_speed: None }));
     for (parent, ps, status, mode) in [
         ("other,dwc3", "okay", "okay", "host"),
         ("allwinner,sunxi-plat-dwc3", "disabled", "okay", "host"),
@@ -68,6 +73,14 @@ fn binds_only_the_named_enabled_host_wrapper_and_full_range() {
     let mut changed = nodes::Nodes::new();
     changed.add(b"snps,dwc3", 0, &[(0x06a00000, 0x20000)], &[]);
     assert_eq!(usb::find(&fdt::Tree::open(&good).unwrap(), changed.as_bytes()), None);
+}
+#[test]
+fn carries_the_nodes_speed_without_inventing_a_usb2_limit() {
+    for speed in [None, Some("full-speed"), Some("high-speed"), Some("super-speed"), Some("super-speed-plus"), Some("unknown")] {
+        let blob = tree_with_speed("allwinner,sunxi-plat-dwc3", "okay", "okay", "host", 0x06a00000, 0x100000, speed);
+        let expected = speed.filter(|s| *s != "unknown");
+        assert_eq!(discover(&blob).unwrap().maximum_speed, expected);
+    }
 }
 #[test]
 fn refuses_short_unaligned_overflowed_and_excessive_ranges() {
