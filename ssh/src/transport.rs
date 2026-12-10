@@ -140,14 +140,37 @@ impl<I: Io> Transport<I> {
         }
     }
 
-    /// The version exchange and the key exchange, the server known by `pin` (the SHA-256 of its host key blob).
-    pub fn connect(mut io: I, pin: &[u8; 32], random: &mut dyn FnMut(&mut [u8]) -> bool) -> Result<Self, Error> {
+    /// A connection's transport before its key exchange: nothing sent yet.
+    pub fn new(io: I) -> Self { Transport { io, input: Vec::new(), seq_out: 0, seq_in: 0, sealing: None, opening: None, session_id: [0; 32], host_key: [0; 32] } }
+
+    /// The connection's bytes (the stepped client's pipe, 265-NET-0111).
+    pub fn io(&mut self) -> &mut I { &mut self.io }
+
+    /// Received bytes held for the next packet.
+    pub fn held(&self) -> usize { self.input.len() }
+}
+
+/// The client's key exchange in steps, as the server's packets come (265-NET-0111): curve25519-sha256 with an
+/// ssh-ed25519 host key, strict when the server offers it.
+pub struct Kex { phase: u8, theirs: Vec<u8>, i_c: Vec<u8>, i_s: Vec<u8>, strict: bool, secret: Option<x25519_dalek::StaticSecret>, q_c: [u8; 32], opening: Option<ChaChaPoly> }
+
+/// Where a key exchange stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kexed {
+    /// It waits for the server's bytes.
+    Pending,
+    /// The server's host key (the SHA-256 of its blob), its signature of the exchange verified; nothing more is done.
+    HostKey([u8; 32]),
+    /// The keys are in use both ways.
+    Done,
+}
+
+impl<I: Io> Transport<I> {
+    /// Sends the version line and KEXINIT at once, as RFC 4253 section 7.1 lets a side do.
+    pub fn start(&mut self, random: &mut dyn FnMut(&mut [u8]) -> bool) -> Result<Kex, Error> {
         let mut ours = Vec::from(VERSION);
         ours.extend_from_slice(b"\r\n");
-        io.send(&ours)?;
-        let mut t = Transport { io, input: Vec::new(), seq_out: 0, seq_in: 0, sealing: None, opening: None, session_id: [0; 32], host_key: [0; 32] };
-        let theirs = t.version()?;
-
+        self.io.send(&ours)?;
         let mut cookie = [0u8; 16];
         if !random(&mut cookie) { return Err(Error::Random); }
         let mut kexinit = Writer::new(KEXINIT);
@@ -160,71 +183,104 @@ impl<I: Io> Transport<I> {
         for list in [&kex[..], HOST_KEY, CIPHER, CIPHER, MAC, MAC, NONE, NONE, b"", b""] { kexinit.string(list); }
         kexinit.bool(false).u32(0);
         let i_c = kexinit.data;
-        t.send(&i_c, random)?;
+        self.send(&i_c, random)?;
+        Ok(Kex { phase: 0, theirs: Vec::new(), i_c, i_s: Vec::new(), strict: false, secret: None, q_c: [0; 32], opening: None })
+    }
 
-        // The server's KEXINIT must be its first packet when the exchange is strict, so it is taken as the first here.
-        let i_s = t.receive()?;
+    /// Takes the exchange as far as the received bytes allow (`Again` from the I/O: wait for more). With `pin`, a host
+    /// key that is not the pinned one ends it before anything is signed or sent; without, it ends at the host key.
+    pub fn exchange(&mut self, kex: &mut Kex, pin: Option<&[u8; 32]>, random: &mut dyn FnMut(&mut [u8]) -> bool) -> Result<Kexed, Error> {
+        loop {
+            let step = match kex.phase {
+                0 => self.version().map(|theirs| { kex.theirs = theirs; }),
+                1 => self.receive().and_then(|i_s| self.server_kexinit(kex, i_s, random)),
+                2 => match self.receive() {
+                    Ok(p) if matches!(p.first(), Some(&IGNORE) | Some(&DEBUG)) && !kex.strict => continue,
+                    Ok(p) if p.first() == Some(&KEX_ECDH_REPLY) => match self.reply(kex, &p, pin, random)? { Some(key) => return Ok(Kexed::HostKey(key)), None => Ok(()) },
+                    Ok(_) => Err(Error::Protocol),
+                    Err(e) => Err(e),
+                },
+                3 => match self.receive() {
+                    Ok(p) if p.first() == Some(&NEWKEYS) => {
+                        self.opening = kex.opening.take();
+                        if kex.strict { self.seq_in = 0; }
+                        kex.phase = 4;
+                        return Ok(Kexed::Done);
+                    }
+                    Ok(_) => Err(Error::Protocol),
+                    Err(e) => Err(e),
+                },
+                _ => return Ok(Kexed::Done),
+            };
+            match step {
+                Ok(()) => kex.phase += 1,
+                Err(Error::Again) => return Ok(Kexed::Pending),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    // The server's KEXINIT, its first packet when the exchange is strict; then our ECDH_INIT.
+    fn server_kexinit(&mut self, kex: &mut Kex, i_s: Vec<u8>, random: &mut dyn FnMut(&mut [u8]) -> bool) -> Result<(), Error> {
         if i_s.first() != Some(&KEXINIT) || i_s.len() < 17 { return Err(Error::Protocol); }
         let mut r = Reader::new(&i_s[17..]);
         let lists: [&[u8]; 8] = [r.string()?, r.string()?, r.string()?, r.string()?, r.string()?, r.string()?, r.string()?, r.string()?];
-        let strict = has(lists[0], STRICT_S);
+        kex.strict = has(lists[0], STRICT_S);
         if !(has(lists[0], KEX) || has(lists[0], KEX_LIBSSH)) || !has(lists[1], HOST_KEY) || !has(lists[2], CIPHER) || !has(lists[3], CIPHER)
             || !has(lists[4], MAC) || !has(lists[5], MAC) || !has(lists[6], NONE) || !has(lists[7], NONE) { return Err(Error::Algorithms); }
         let _ = (r.string()?, r.string()?);
         if r.bool()? { return Err(Error::Algorithms); } // a guessed first packet, which this client never wants
-
         let mut seed = [0u8; 32];
         if !random(&mut seed) { return Err(Error::Random); }
         let secret = x25519_dalek::StaticSecret::from(seed);
         seed.fill(0);
-        let q_c = x25519_dalek::PublicKey::from(&secret);
+        kex.q_c = *x25519_dalek::PublicKey::from(&secret).as_bytes();
         let mut init = Writer::new(KEX_ECDH_INIT);
-        init.string(q_c.as_bytes());
-        t.send(&init.data, random)?;
+        init.string(&kex.q_c);
+        self.send(&init.data, random)?;
+        kex.secret = Some(secret);
+        kex.i_s = i_s;
+        Ok(())
+    }
 
-        let reply = loop {
-            let p = t.receive()?;
-            match p.first() {
-                Some(&KEX_ECDH_REPLY) => break p,
-                Some(&IGNORE) | Some(&DEBUG) if !strict => continue,
-                _ => return Err(Error::Protocol),
-            }
-        };
+    // The server's ECDH_REPLY: its host key against the pin, its signature of the exchange hash, then NEWKEYS sent.
+    // Some(key) without a pin: the host key alone was asked.
+    fn reply(&mut self, kex: &mut Kex, reply: &[u8], pin: Option<&[u8; 32]>, random: &mut dyn FnMut(&mut [u8]) -> bool) -> Result<Option<[u8; 32]>, Error> {
         let mut r = Reader::new(&reply[1..]);
         let k_s = r.string()?;
         let q_s = r.string()?;
         let signature = r.string()?;
         let host_key: [u8; 32] = Sha256::digest(k_s).into();
-        t.host_key = host_key;
-        if host_key != *pin { return Err(Error::HostKey); }
+        self.host_key = host_key;
+        if pin.is_some_and(|pin| host_key != *pin) { return Err(Error::HostKey); }
         let mut key = Reader::new(k_s);
         if key.string()? != HOST_KEY { return Err(Error::HostKey); }
         let public: [u8; 32] = key.string()?.try_into().map_err(|_| Error::HostKey)?;
         let q_s: [u8; 32] = q_s.try_into().map_err(|_| Error::Protocol)?;
+        let secret = kex.secret.take().ok_or(Error::Protocol)?;
         let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(q_s));
         if !shared.was_contributory() { return Err(Error::Protocol); }
         let mut k = Writer::default();
         k.mpint(shared.as_bytes());
 
         let mut h = Writer::default();
-        h.string(VERSION).string(&theirs).string(&i_c).string(&i_s).string(k_s).string(q_c.as_bytes()).string(&q_s).raw(&k.data);
+        h.string(VERSION).string(&kex.theirs).string(&kex.i_c).string(&kex.i_s).string(k_s).string(&kex.q_c).string(&q_s).raw(&k.data);
         let h: [u8; 32] = Sha256::digest(&h.data).into();
         let mut sig = Reader::new(signature);
         if sig.string()? != HOST_KEY { return Err(Error::Signature); }
         let sig: [u8; 64] = sig.string()?.try_into().map_err(|_| Error::Signature)?;
         let verifying = ed25519_dalek::VerifyingKey::from_bytes(&public).map_err(|_| Error::Signature)?;
         verifying.verify_strict(&h, &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| Error::Signature)?;
-        t.session_id = h;
+        if pin.is_none() { k.data.fill(0); return Ok(Some(host_key)); }
+        self.session_id = h;
 
-        t.send(&[NEWKEYS], random)?;
-        t.sealing = Some(ChaChaPoly::new(&derive(&k.data, &h, b'C')));
-        if strict { t.seq_out = 0; }
-        let newkeys = t.receive()?;
-        if newkeys.first() != Some(&NEWKEYS) { return Err(Error::Protocol); }
-        t.opening = Some(ChaChaPoly::new(&derive(&k.data, &h, b'D')));
-        if strict { t.seq_in = 0; }
+        self.send(&[NEWKEYS], random)?;
+        self.sealing = Some(ChaChaPoly::new(&derive(&k.data, &h, b'C')));
+        if kex.strict { self.seq_out = 0; }
+        // The server's keys, taken with its NEWKEYS.
+        kex.opening = Some(ChaChaPoly::new(&derive(&k.data, &h, b'D')));
         k.data.fill(0);
-        Ok(t)
+        Ok(None)
     }
 }
 

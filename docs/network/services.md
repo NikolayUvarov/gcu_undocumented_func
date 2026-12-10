@@ -125,6 +125,23 @@ Since 801-NET-0110, no call into `tls` waits for a peer. Under 1.x a client's `c
   - The Effector agent can ask `connected` itself, between its heartbeats (801-EFF-0039).
 - **A 1.x client is refused**, as a client of another major version is.
 
+## The SSH client service (`ssh`, `idl/ssh.wit` 1.1)
+
+The service `ssh` logs in to other machines as the device, for programs (351-NET-0027; terminals 265-NET-0111). A program lends it a child of its flow (`attach`), so its own network policy applies to each connection. The server is known by the SHA-256 of its ssh-ed25519 host key blob, the client's pin, and nothing is signed for another. Each login's signature is `keystore`'s (`ssh-login`): the device key never enters the service.
+
+- **What a session is for:**
+  - `connect`: SFTP version 3, then `open`, `size`, `read` and `close-file` (1.0).
+  - `host-key`: the key exchange alone. The server's key and its signature of the exchange are checked; no login is made and nothing is signed. A client shows a new server's key this way before the user pins it.
+  - `terminal`: a pty of the given type and size, or none, and the user's shell or a command. Then `send`, `receive`, `resize` (`window-change`) and `signal`.
+- **No request waits on another's server.** The service answers each request once its own server answered, or at its deadline, and serves the other sessions meanwhile. A connection, its key exchange and its login are taken in steps, as far as each server's bytes allow.
+- **Bounds:**
+  - a client holds 4 sessions and the service 8 (`limit`, logged);
+  - a session takes one request at a time;
+  - a terminal holds 64 KiB each way, and the server sends more as they are taken;
+  - `receive` waits 1 s at most; an SFTP request waits 15 s.
+- **The log:** each session's server, its kind and how it ended (an exit status, the bytes each way), and each refusal and host key asked. Never a terminal's bytes.
+- **Not provided yet:** rekeying (265-NET-0112): a server that starts a second key exchange ends the session as `protocol`. Also not provided: port forwarding and an agent.
+
 ## The SSH server (`sshd`, 112-NET-0072)
 
 `sshd` takes SSH logins and file copies (OpenSSH's `scp` since 9.0, and `sftp`). The protocol is the `ssh` crate's server role (112-NET-0071): curve25519-sha256 with strict key exchange, chacha20-poly1305@openssh.com, an ssh-ed25519 host key, public keys only.

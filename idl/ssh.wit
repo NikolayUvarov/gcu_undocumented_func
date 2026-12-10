@@ -1,12 +1,14 @@
-/// SSH service (`ssh`, 351-NET-0027, Appendix B.6): files read over SFTP for programs, through the client's own network
-/// flow, logged in as the device. A client lends its network stack capability (`attach`), so the network policy that
+/// SSH service (`ssh`, 351-NET-0027, Appendix B.6): files read over SFTP, and terminals on other machines (1.1,
+/// 265-NET-0111), for programs, through the client's own network flow, logged in as the device. A client lends its network stack capability (`attach`), so the network policy that
 /// applies to the client applies to its SSH connections; the service holds no network access of its own. The server is
 /// known by its host key alone: the SHA-256 of its ssh-ed25519 host key blob is the client's `pin`, and nothing is
 /// signed for a server that does not match. The login is the device key's: the key service signs each one
 /// (`ssh-login`, idl/keystore.wit 1.2), and the SSH service never sees the private key. Every session, refusal and pin
-/// mismatch goes to the system log. A session belongs to the process that attached it, and ends with it; the service
-/// serves one request at a time.
-package mind:ssh@1.0.0;
+/// mismatch goes to the system log, never a terminal's bytes. A session belongs to the process that attached it, and
+/// ends with it. Each request waits on its own server alone (1.1): the service answers it once that server answered,
+/// and serves the other sessions meanwhile. A session takes one request at a time (`invalid` for a second); a client
+/// holds 4 sessions and the service 8 (`limit`).
+package mind:ssh@1.1.0;
 
 interface ssh {
     /// Why a request failed. `refused`: the server refused the connection, the login, the channel or SFTP;
@@ -30,4 +32,24 @@ interface ssh {
     close-file: func(session: u32, file: u32) -> result<_, error>;
     /// Ends the session: the connection closed and the lent flow freed.
     close: func(session: u32) -> result<_, error>;
+
+    /// The key exchange alone with `address`:`port` (1.1): the SHA-256 of the server's ssh-ed25519 host key blob, its
+    /// signature of the exchange checked. No login, nothing signed, and the connection closed after: a client shows a
+    /// new server's key this way before it pins it.
+    host-key: func(session: u32, address: u32, port: u16, timeout-ms: u32) -> result<bytes<32>, error>;
+    /// A terminal (1.1): the login as `connect`'s, then a session channel with a pty of type `term` (none when empty)
+    /// of `cols` by `rows` characters, and the user's shell, or `command` when it is not empty.
+    terminal: func(session: u32, address: u32, port: u16, user: string<64>, pin: bytes<32>, term: string<32>, cols: u16, rows: u16, command: string<1024>, timeout-ms: u32) -> result<_, error>;
+    /// Bytes for the terminal: how many were taken. 64 KiB wait at most for the server's window; then none is.
+    send: func(session: u32, data: bytes<4096>) -> result<u32, error>;
+    /// What came from a terminal: its bytes; `closed` once the server closed the channel and every byte was taken; and
+    /// with `ended`, how the remote program ended: its exit status, or 128 and its signal's number.
+    record output { data: list<u8, 16384>, closed: bool, ended: bool, exit-status: u32 }
+    /// The terminal's bytes as they came, or none once `wait-ms` (at most 1000) passed. 64 KiB wait at most each way;
+    /// the server sends more as they are taken.
+    receive: func(session: u32, wait-ms: u32) -> result<output, error>;
+    /// The terminal's new size (`window-change`).
+    resize: func(session: u32, cols: u16, rows: u16) -> result<_, error>;
+    /// A signal for the remote program, by its name without `SIG`, as RFC 4254 section 6.10 names them (`INT`, `TERM`).
+    signal: func(session: u32, name: string<8>) -> result<_, error>;
 }

@@ -1,8 +1,9 @@
-//! An SSH 2 client that reads files over SFTP (351-NET-0026, for 351-NET-0004): curve25519-sha256 with OpenSSH's strict
+//! An SSH 2 client (351-NET-0026, for 351-NET-0004; terminals 265-NET-0111): curve25519-sha256 with OpenSSH's strict
 //! key exchange, an ssh-ed25519 host key that must match a pin, chacha20-poly1305@openssh.com, public-key login with an
-//! ssh-ed25519 key whose signatures come from the caller (the key service, MC-11.9), one session channel and the SFTP
-//! subsystem (version 3) to open, size, read and close files. It does no I/O of its own: the caller's `Io` moves the
-//! bytes. No libmind, so `cargo test` runs it on the host against OpenSSH's server. Without its `client` feature it is
+//! ssh-ed25519 key whose signatures come from the caller (the key service, MC-11.9), and one session channel: the SFTP
+//! subsystem (version 3) to open, size, read and close files, or a terminal (a pty, a shell or a command). Or the
+//! server's host key alone, nothing signed. It does no I/O and never waits: the caller gives it the server's bytes and
+//! takes what it sends (`client::Client`). No libmind, so `cargo test` runs it on the host against OpenSSH's server. Without its `client` feature it is
 //! `login` and `wire` alone: what a login signs, for the key service's check (351-NET-0027). Its `server` feature adds the
 //! server's role (112-NET-0071): `server::serve`, and the owner's list of login keys
 //! (112-NET-0072): `keys`.
@@ -15,7 +16,7 @@ extern crate alloc;
 pub mod cipher;
 pub mod login;
 #[cfg(feature = "client")]
-pub mod session;
+pub mod client;
 #[cfg(feature = "server")]
 pub mod keys;
 #[cfg(feature = "server")]
@@ -25,7 +26,7 @@ pub mod transport;
 pub mod wire;
 
 #[cfg(feature = "client")]
-pub use session::{connect, Handle, Session};
+pub use client::{Answer, Client, Handle, Phase, Purpose, Terminal};
 
 /// Why a session failed or a request was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,10 +57,13 @@ pub enum Error {
     NoKey,
     /// No random bytes.
     Random,
+    /// Not yet: the stepped client waits for more of the server's bytes (265-NET-0111).
+    Again,
 }
 
 /// The connection's bytes, moved by the caller: `send` takes them all or fails; `receive` gives at least one byte, or
-/// 0 once the connection is closed. A read a signal interrupts is the caller's to retry.
+/// 0 once the connection is closed, or `Again` while none came (the stepped client's own pipe). A read a signal
+/// interrupts is the caller's to retry.
 pub trait Io {
     fn send(&mut self, data: &[u8]) -> Result<(), Error>;
     fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, Error>;
