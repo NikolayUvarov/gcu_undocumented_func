@@ -1,6 +1,6 @@
 # 265-NET-0111 — Interactive sessions in the SSH service: the host key asked first, a console or `exec`, several sessions served at once
 
-**Type:** `ssh_service`, `ssh.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-10: made on its branch) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), for [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md) · **Constitution:** MC-5.1, MC-5.2, MC-7.1, MC-10.2, MC-11.6, MC-11.9, MC-12.4, MC-12.7
+**Type:** `ssh_service`, `ssh.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-10: `ssh.wit` 1.1 in `main` since round 217) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), for [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md) · **Constitution:** MC-5.1, MC-5.2, MC-7.1, MC-10.2, MC-11.6, MC-11.9, MC-12.4, MC-12.7
 
 APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the maintainer's word.
 
@@ -51,6 +51,16 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the m
 - **Run on the maintainer's machines** (87539c1ba):
   - the `download` suite passed whole on acc1 (x86) and on acc2 (aarch64), each built there;
   - the host tests on x32, as a user that is not root, built there: 323 test binaries passed, among them the SSH crate's (client and server), `ssh_admit` and `idl_fuzz`. The run ended at Effector's hour in `tests/gate_test.py`, after them; the gate runs the whole group.
+
+**In `main` since round 217** (26aaf9a19210, 2026-12-10): its gate passed all 54 groups, the host tests and `download` among them. `sshc` (265-APP-0169) can take `ssh.wit` 1.1 from `main`.
+- **Criteria 3 and 4, where they stand:**
+  - The stall is checked in QEMU between two `download` programs, so two clients: one held by a silent server to its deadline while the other logs in first and reads its file. A console beside a stalled session is checked by the host test of the client alone. In the service it waits for `sshc`'s QEMU check.
+  - The limits are host-tested as a rule (`tests/ssh_admit_host.rs`). Their refusal reaching the log is not tested.
+- **Two races in the host tests, not in the client**, found while 265-NET-0112 ran them in a loop. On the branch, 762d410df; they come to `main` with the next request.
+  - The driver sent a step's bytes before the test's check. A window given back as the check took a terminal's bytes then waited while the driver read, and the server waited for that window: `a_mebibyte_through_the_window` failed about one run in four here, Io after 30 s.
+  - `a_stalled_server_holds_no_other_connection` took a command that ended within the connect as no output.
+
+  The service sends what is queued on each pass of its loop, so it has neither. With the fix, 40 runs passed.
 
 ## Related
 
