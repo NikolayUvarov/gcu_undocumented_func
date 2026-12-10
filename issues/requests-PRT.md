@@ -1,7 +1,45 @@
 # Requests for the porting track (PRT), not numbered yet
 
-**Owner:** PRT · **Status:** open (none waiting to be numbered) · **Recorded by:** MOB / Codex, 2026-12-09
+**Owner:** PRT · **Status:** open (AArch64 ELF instruction visibility waiting for review/numbering) · **Recorded by:** MOB / Codex, 2026-12-10
 
 The owner numbers its tasks; this file records dependencies without assigning another track's counter.
 
 MOB's A733 boot contract (2026-12-09) became [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md) (2026-12-09).
+
+## AArch64 ELF instruction visibility at the firmware handoff
+
+**Requested by:** MOB / Codex, 2026-12-10 · **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md) · **Constitution:** MC-12.1, MC-12.3
+
+At `d88c8058a` (loader code unchanged from kernel test source `cd18692b5`),
+`bootloader/src/main.rs::load_elf` allocates `LOADER_DATA`, copies and relocates
+the kernel, then returns its entry. The AArch64 handoff branches there after
+ExitBootServices. No explicit data/instruction cache synchronization is present
+in this loader path. The A733 EFI probe observed both caches and the MMU on at
+EL1 (`SCTLR=0x30d0180d`), but the board's last persistent MIND marker precedes
+ExitBootServices: kernel entry is still unobserved.
+
+Arm's [instruction-cache synchronization guidance](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/caches-self-modifying-code-implementing-clear-cache)
+and [ordering guide, section 9](https://documentation-service.arm.com/static/62a304f231ea212bb662321d#page=18)
+describe the required visibility between data writes and instruction fetches.
+This source-level omission is a handoff review item, **not an established cause
+of the A733 stop**. Neither a QEMU pass nor the probe's register snapshot proves
+that the native kernel reached this boundary or that firmware supplied the
+missing maintenance.
+
+Please number a PRT task, or explicitly extend PRT-0021's delegated scope, to:
+
+1. Establish executable memory attributes and instruction visibility for the
+   copied/relocated ELF on entry from both EL1 and EL2; do not depend on an
+   undocumented ExitBootServices cache flush.
+2. If maintenance is missing, implement it after the last code relocation with
+   architecture-derived cache line sizes, required barriers and a bounded
+   range. State the firmware memory-attribute contract separately.
+3. Test ELF loading and both entry levels without weakening existing checks;
+   record a native first instruction/console observation before attributing
+   the A733 failure or declaring its boot fixed.
+
+The native MMU snapshot also exposes a distinct review question:
+`kernel/src/arch/aarch64/mmu.rs::init` writes the new MAIR/TCR before replacing
+the firmware's TTBR0. The observed firmware MAIR is `0xffbb4400`, versus
+MIND's `0x44ff00`. Review that transition under KRN ownership if needed; no
+MMU fault has been demonstrated and no generic MMU change was made by MOB.
