@@ -16,8 +16,8 @@ The replacement card passed one F3 capacity probe, offline ext4 checks, original
 
 | Finding | Assessment and priority | Work record |
 |---|---|---|
-| A1. No A733 firmware/image contract | Confirmed, P1. The catalog contains H5 and H618 only; installed vendor U-Boot disables the EFI loader required by MIND's board firmware build. | [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [PRT request](../issues/requests-PRT.md#a733-boot-contract-2026-12-09) |
-| A2. Vendor DT cannot be consumed unchanged | Confirmed, P1. UART, interrupt-parent, clocks/pins and watchdog bindings differ; the captured DT also has no `/chosen/stdout-path`. | [PRT request](../issues/requests-PRT.md#a733-boot-contract-2026-12-09), [KRN request](../issues/requests-KRN.md#a733-platform-resources-2026-12-09) |
+| A1. No A733 firmware/image contract | Confirmed, P1. The catalog contains H5 and H618 only; installed vendor U-Boot disables the EFI loader required by MIND's board firmware build. | [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [PRT request](../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md) |
+| A2. Vendor DT cannot be consumed unchanged | Confirmed, P1. UART, interrupt-parent, clocks/pins and watchdog bindings differ; the captured DT also has no `/chosen/stdout-path`. | [PRT request](../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [KRN request](../issues/requests-KRN.md#a733-platform-resources-2026-12-09) |
 | A3. Storage, networking and display require board-specific integration | Confirmed support gap, P1 for SD/Ethernet, later phases for peripherals. Existing H5/H618 success is not A733 evidence. | [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md) |
 | A4. NPU executes under Ubuntu but has no MIND runtime/driver | Confirmed, P1 for feasibility work. Native DMA, queue, interrupt, compiler and graph contracts are unresolved. | [178-MOB-0024](../issues/178-MOB-0024-a733-npu-native-path.md), [DRV request](../issues/requests-DRV.md#a733-npu-driver-boundary-2026-12-09), [NRL request](../issues/requests-NRL.md#a733-compiled-graphs-2026-12-09) |
 | A5. HUADISK NVMe is not enumerated | Confirmed observation; cause unestablished. PCIe root port exists but no endpoint. The maintainer deferred SSD work until microSD is stable. | Deferred phase of [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md) |
@@ -216,3 +216,15 @@ maintainer then confirmed that the live motion and fish shape look normal on
 the attached monitor. This is Ubuntu monitor-demo evidence; no MIND display
 claim changes. Sources, build and
 control instructions remain in `/home/un/ascii-monitor/README-monitor.txt`.
+
+
+## Native USB follow-up — 2026-12-10
+
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#native-usb-console-and-eight-cpus--2026-12-10-20022013-utc)
+now records native CH340 enumeration, Effector hello/log and shell commands,
+eight online CPUs and recovery after a usb_host restart. The first Live
+boot still cannot supply writable data/link. This blocks checked transfers
+and is tracked in [the KRN request](../issues/205-KRN-0346-links-files-in-ram-on-a-live-boot.md).
+Native SD/PCIe, Ethernet, the separate EHCI keyboard receiver and early UART
+capture remain separate unfinished items; Ubuntu's NVMe evidence does not
+establish MIND storage support.

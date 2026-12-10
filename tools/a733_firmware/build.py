@@ -17,7 +17,7 @@ SIZE = 4 * 1024 * 1024
 
 
 def prepare_platform(platform):
-    """Prepare RAM variables, distributable artwork and the OS framebuffer handoff."""
+    """Prepare RAM variables and MIND's framebuffer and halted USB handoff."""
     package_dir = platform / 'Platform/OrangePi/OrangePi4ProPkg'
     dsc = package_dir / 'OrangePi4Pro.dsc'
     fdf = package_dir / 'OrangePi4Pro.fdf'
@@ -58,6 +58,34 @@ def prepare_platform(platform):
     dsc.write_text(text)
     fdf.write_text(volume)
     hdmi.write_text(display)
+    usb = package_dir / 'Drivers/SunxiUsbDxe/SunxiUsbDxe.c'
+    source = usb.read_text()
+    source = replace_once(source, '#include <Library/UefiBootServicesTableLib.h>',
+                          '#include <Library/UefiBootServicesTableLib.h>\n'
+                          '#include <Library/UefiRuntimeServicesTableLib.h>\n#include <Library/BaseLib.h>')
+    source = replace_once(source, 'STATIC EFI_EVENT  mUsbExitBsEvent;',
+                          Path(__file__).with_name('usb_handoff.h').read_text() + '\nSTATIC EFI_EVENT  mUsbExitBsEvent;')
+    marker = '  // combo-phy0 (USB 3): hold PHY/PIPE/DP links in reset, stop the PLL clock,\n'
+    source = replace_once(source, marker,
+                          '  // Keep only DWC3 powered after its DMA has halted; the other USB hosts stay reset.\n'
+                          '  if (MindDwc3Handoff ()) {\n'
+                          '    MmioWrite32 (A733_CCU_BASE + CCU_USB1_GATE_RST_REG, 0);\n'
+                          '    MmioWrite32 (A733_CCU_BASE + CCU_USB1_CLK_REG, 0);\n'
+                          '    MmioWrite32 (A733_CCU_BASE + CCU_USB0_GATE_RST_REG, 0);\n'
+                          '    MmioWrite32 (A733_CCU_BASE + CCU_USB_CLK_REG, 0);\n'
+                          '    return;\n'
+                          '  }\n' + marker)
+    source = replace_once(source,
+                          '  MmioWrite32 (A733_CCU_BASE + CCU_USB_CLK_REG,        0x00000000);\n}\n',
+                          '  MmioWrite32 (A733_CCU_BASE + CCU_USB_CLK_REG,        0x00000000);\n'
+                          '  // A failed halt must not hand MIND a gated controller or live firmware DMA.\n'
+                          '  DEBUG ((DEBUG_ERROR, "MIND: USB HANDOFF REFUSED; RESET TO THE CONSUMED TRIAL FALLBACK\\n"));\n'
+                          '  gRT->ResetSystem (EfiResetCold, EFI_DEVICE_ERROR, 0, NULL);\n'
+                          '  CpuDeadLoop ();\n}\n')
+    usb.write_text(source)
+    usb_inf = usb.with_suffix('.inf')
+    usb_inf.write_text(replace_once(usb_inf.read_text(), '  UefiBootServicesTableLib\n',
+                                   '  UefiBootServicesTableLib\n  UefiRuntimeServicesTableLib\n  BaseLib\n'))
 
 
 def package(fd, timestamp):
@@ -152,6 +180,7 @@ def main():
                         variable_storage='RAM only; no SPI FVB/FTW driver',
                         artwork='Upstream bitmap logo driver omitted',
                         display_handoff='Reserved GOP scanout retained after ExitBootServices',
+                        usb_handoff='DWC3 clocks and PHY retained only after bounded halt; failure resets before MIND; other USB hosts reset',
                         builder_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                         source_date_epoch=epoch, host=dict(zip(('system', 'node', 'release', 'version', 'machine'), os.uname())),
                         compiler=subprocess.check_output(['aarch64-linux-gnu-gcc', '--version'], text=True).splitlines()[0],

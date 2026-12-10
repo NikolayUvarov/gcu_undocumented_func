@@ -125,3 +125,16 @@ Follow-up: the existing `mindlink` on Ubuntu completed one 256 KiB round trip
 with byte equality and SHA-256 verified (7.315 s put, 7.078 s get). Thus a
 working physical bidirectional cable is available for native driver checks;
 this does not qualify native USB or sustained reliability.
+
+
+### A733 USB follow-up — 2026-12-10
+
+The driver side is numbered [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md),
+with init and board work in [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md).
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#normal-kernel-and-physical-usb-reconnect--2026-12-10-2023-utc)
+now supplies native CH340 hello/log/console, physical unplug/replug and
+usb_host replacement evidence on the combined tree. A 60-request check
+passed. This supersedes the earlier Linux-only status, while checked uploads
+wait for Live RAM scoping and the separate EHCI Logitech receiver remains
+unfinished. DWC3's long register messages are truncated at logd's 200-byte
+record; DRV has been asked to split them without changing behavior.

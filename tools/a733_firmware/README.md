@@ -25,7 +25,7 @@ driver is also excluded: its artwork permission names that project, not MIND.
 The candidate also keeps the HDMI layer and blender active at ExitBootServices: MIND
 continues to draw into the GOP allocation reserved by the firmware. The upstream
 Linux-oriented shutdown callback disables that scanout. The display-handoff revision also ran on the board and reached the loader
-HANDOVER record. A kernel screen or UART trace has not yet been observed; see
+HANDOVER record. The maintainer later observed the MIND shell on HDMI; a native UART trace remains unavailable. See
 the board record below for the exact firmware and test-image hashes.
 The upstream deployment script, which contains another board's address, is
 never executed.
@@ -41,7 +41,7 @@ The ARM container tag is required by the vendor U-Boot entry; the instructions i
 
 The opt-in SD/U-Boot chainload and Ubuntu fallback have been exercised; see the
 [board record](../../docs/boards/orangepi4pro-a733-bringup.md) for exact evidence.
-The next milestone is the first kernel line and native CPU/peripheral checks. Do not use
+The next milestone is native CPU/peripheral validation after the observed HDMI shell. Do not use
 the existing H5/H618 card layout for A733: its separate vendor boot package
 overlaps that layout. No SPI write is needed for this milestone.
 
@@ -107,3 +107,22 @@ cargo build --manifest-path tools/a733_firmware/probe/Cargo.toml \
   --target aarch64-unknown-uefi --release
 python3 tools/a733_firmware/test_trial.py
 ```
+
+## USB handoff for the native link (205-KRN-0343, 205-DRV-0136)
+
+The MIND variant checks the DWC3 identity and host role, clears Run/Stop and
+interrupt enables, and waits at most 20 ms for Halted with Controller Not Ready
+clear. Only after that does it preserve DWC3 clocks and the trained PHY; the
+other USB hosts remain reset. If the check fails, the original USB reset/power
+down sequence runs and firmware requests a cold reset before handing over to
+MIND. The consumed one-shot flag selects Ubuntu; the already armed trial
+watchdog remains the fallback if the reset call returns. It never returns to
+init with a gated controller, whose first MMIO read could fault or stall.
+`usb_handoff.h` contains the bounded check;
+`test_usb_handoff.py` executes it against register models.
+
+This is a firmware-dependent first native USB path, not native PHY training.
+The upstream Linux-specific power-down must not be silently restored in the
+MIND candidate. A failed inherited-controller check makes init refuse its USB
+service, and a failed stop on service restart leaves its DMA region retained.
+Hardware enumeration and link recovery still require evidence on the board.

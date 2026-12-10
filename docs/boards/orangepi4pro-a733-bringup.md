@@ -2,9 +2,10 @@
 
 **Date:** 2026-12-10 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
-This is a bring-up record, not a supported-platform profile. **The maintainer
-observed `MIND>` on HDMI during the 17:32 UTC trial on 2026-12-10.**
-The full handoff contract, UART trace and native peripherals remain unqualified.
+This is a bring-up record, not a supported-platform profile. **MIND reached
+the HDMI shell, reported all eight CPUs online through Effector's USB cable,
+and kept that console after a usb_host restart on 2026-12-10.**
+The full handoff contract, UART trace and remaining native peripherals are unqualified.
 The bench currently runs vendor Ubuntu 1.0.6, Linux 5.15.147-sun60iw2, from SD.
 
 ## Observed Linux baseline
@@ -21,8 +22,8 @@ CPU startup in MIND or validate an eventual UEFI memory map.
 | --- | --- | --- |
 | GIC | GICv3, distributor 0x03400000, redistributor 0x03460000; no ITS found | Reader finds the records; physical interrupt handling untested |
 | Console | UART0 at 0x02500000, `allwinner,uart-v100`, SPI 2 through wakeupgen; no explicit stdout-path | KRN-0340 adds stride 4 / width 4, explicit forwarding and serial0 fallback; physical output untested |
-| Timer | Virtual timer PPI 11, directly under GIC | Reader finds interrupt ID 27; hardware tick untested |
-| Watchdog | `allwinner,wdt-v103` at 0x02050000 | U-Boot watchdog-only trial consumed its flag and returned to Ubuntu without its failure marker; native kernel feeding remains untested |
+| Timer | Virtual timer PPI 11, directly under GIC | Reader finds interrupt ID 27; short native cpus samples below show advancing tick counters; no calibrated timer test |
+| Watchdog | `allwinner,wdt-v103` at 0x02050000 | U-Boot watchdog-only trial consumed its flag and returned to Ubuntu without its failure marker; native watchdog-test trials below also returned to Ubuntu after their deliberate CPU stop |
 | PCIe / SSD | Linux discovers Realtek 10ec:5765 with the Gen1 overlay and bounded retry | Ubuntu NVMe-root boot tested; no native MIND A733 PCIe claim |
 | NPU | Separate A733 NPU/DMA work | [178-MOB-0024](../../issues/178-MOB-0024-a733-npu-native-path.md), [178-KRN-0341](../../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md); no native MIND execution |
 
@@ -265,7 +266,9 @@ changed for this measurement.
 PRT-0021 still requires a captured reset-to-U-Boot-to-UEFI trace and MIND's
 loader and first kernel line with exact firmware/build IDs. The EFI probe
 supplies the intermediate map, installed tree and entry level. KRN-0340 then
-requires all eight CPUs and a peripheral interrupt on this configuration.
+requires a peripheral interrupt on this configuration; the native USB trial
+below now records all eight CPUs online. The USB driver polls and does not
+supply evidence for that interrupt criterion.
 A working Linux desktop, parser tests and QEMU results do not replace those
 checks. Storage, display, network and NPU support remain separately scoped;
 none is inferred from the firmware candidate merely building.
@@ -300,7 +303,7 @@ repeated frames naming `effector485`. The workstation daemon uses COM17 and
 reports the slave offline. This shows host-to-board traffic, not a working
 native MIND link or verified bidirectional reliability.
 
-The current native binding finds xHCI through PCI only; its board EHCI list
+At the 17:32 trial the native binding found xHCI through PCI only; its board EHCI list
 contains H3, H616 and A64 compatibles, not A733's vendor nodes. The USB path
 therefore needs explicit A733 platform grants and controller/PHY initialization.
 The requests to [KRN](../../issues/205-KRN-0343-a733s-usb-controllers-in-init.md)
@@ -321,3 +324,161 @@ released. Both aquarium services remained active. The first dynamically
 linked helper did not run because Ubuntu lacks GLIBC_2.39; rebuilding that
 same tool statically made the test possible without replacing system libc.
 The private `link-roundtrip.json` receipt records the operations and times.
+
+## Native USB implementation — 2026-12-10
+
+205-KRN-0343 adds init's first platform xHCI binding: a host-mode `snps,dwc3`
+node under the enabled `allwinner,sunxi-plat-dwc3` wrapper, with the exact
+single page-aligned register range from the tree and the kernel's node table.
+It grants that range in SLOT_DEV0 and the retained DMA allocation in SLOT_MEM;
+205-DRV-0136's driver polls, so no IRQ capability is lent. PCI xHCI keeps its
+existing path. Init checks the controller's address width and halts this
+platform controller before clearing its retained DMA on a service restart.
+A stop timeout quarantines the service and leaves the allocation untouched.
+
+The unmodified pinned firmware's ExitBootServices callback resets USB clocks
+and PHY. The first native path needs the PRT-0021 firmware variant that keeps
+DWC3 powered only after a checked halt. That dependency is explicit: no native
+PHY initialization, working keyboard, cable or recovery result is inferred
+from this binding. DRV owns usb_host, MOB owns init and the physical tests.
+
+
+## Native USB, console and eight CPUs — 2026-12-10 20:02–20:13 UTC
+
+Two short native runs used the same confirmed-slot Live image, with the
+watchdog-test kernel intentionally stopping the CPUs after 20 seconds.
+Init selected DT node 49, DWC3 at 0x06a00000, 1 MiB, and passed the tree's
+`maximum-speed=super-speed-plus`. The driver polled; no USB IRQ was granted.
+The firmware retained DWC3 power/PHY after its bounded halt. Other USB2
+controllers remained reset. This is firmware-dependent host initialization.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| OS build | `6095805fef8289cb93ecb956385326db313846d9`, including DRV `1ccbecd21` |
+| Firmware builder | `d4996fea5`, pinned platform `408c9cb091d0aa991b78a20cc8162b4ace385a4d`, EDK2 `b03a21a63e3bd001f52c527e5a57feddb53a690b` |
+| Firmware uImage | `7db98d4e27a2a8d9a6d63667cf7e9803122331f7613656ce1cce7d28a0b038c1` |
+| ISO, 99,614,720 bytes | `2e1881a05aa1ff3ab482f9117d23f5507526a0b8f2ee3b82815e91b24726914b` |
+| kernel.elf, watchdog-test | `d5a1d58ae34e04f3ab450924595ca17e0067c03f90644728e7859238b3d0c106` |
+| init.elf | `2c7f0ff966da1b25865662eba27e616adc0da63b576f60e2ad5b7d28cb8f862c` |
+| usb_host.elf | `9552c990efc1d09a4700d15c4778a84b8c4c5903ceb46ae93d3c8d64af7ffde4` |
+| EFI probe | `83552c32c61867ee658f37450899fd309b6fe77cfe399ac5df963612d68df1f8` |
+
+The first run enumerated CH340 `1a86:7523` on port 1 at full speed and
+answered Effector hello and a log read. A shell request for `uptime` returned
+exit 1: it names a program, whereas this interface takes supported shell
+commands. The API's completed state alone was not command-success evidence.
+
+The second run answered `cpus` and `ps` with exit 0. CPUs 0–7 were all
+`ONLINE=true`, identifiers 0x000 through 0x700, each `FPU=FP/SIMD`. Tasks
+were running on different CPUs. The early loader line `1 CPUS` precedes
+kernel SMP startup; it is not the final online count. This short sample is
+not an SMP stress test or proof of the heterogeneous cores' power management.
+
+The same run replaced usb_host with its boot image. The log records:
+
+```text
+6.867 init: [INIT] STOPPED usb_host PID=5
+6.868 init: [INIT] usb_host BACK TO ITS BOOT IMAGE
+6.873 init: [INIT] STARTED usb_host PID=35
+7.106 usb_host: [USB] 1A86:7523 ON PORT 1 (FULL SPEED)
+7.856 usb_host: [USB] SLOT 1 ENDPOINT 5: POLLED (PACKET 32, INTERVAL 0)
+8.298 shell: [SHELL] FOR THE LINK'S CONSOLE THE SHELL RAN CPUS
+```
+
+Hello and the second `cpus` request succeeded after that restart; the shell
+remained PID 32. This exercises init's platform halt/retained-DMA path, driver
+reinitialization and serial reconnection once on this configuration.
+
+Both watchdog trials returned to SD Ubuntu, consumed the one-shot state,
+and kept the fallback boot script. Aquarium services were restored after
+Ubuntu finished starting. No SPI write or native NVMe write was involved.
+The firmware's halt-failure cold-reset path passed the register-model checks
+but was not fault-injected on the board.
+
+Private receipts, operations and complete logs are in
+`D:/OrangePi4/mind-port-20261209/native-usb-20261210/`, trial-1 and trial-2.
+The log hashes respectively are
+`8120a7feb653d9e519dce002ebd46e05b340584b170fcb9c83c0ca175fef0a9b`
+and `8fb73797b22be7799405b4c07235e8e001ae442a9d0c2604b84f4bd73aa9940d`.
+Long register dumps exceed logd's 200-byte record and are truncated; DRV was
+notified. The complete early UART trace remains unavailable.
+
+The combined build passed aarch64 build, boot/fault containment (352 s) and
+USB image (301 s) on i9 through Effector operation
+`20261210195514.741354676_006952`, Ubuntu 24.04/WSL2, QEMU 8.2.2 TCG.
+Tests were unchanged. These are regression results, not native USB evidence.
+
+At the end of the two short trials, the remaining USB acceptance was:
+- A checked upload is blocked by the read-only Live volume: init cannot
+  create or scope `data/link`. The [KRN request](../../issues/205-KRN-0346-links-files-in-ram-on-a-live-boot.md)
+  proposes a confined volatile RAM directory, shared with init's replacement
+  reader; no writable persistent-storage behavior is claimed.
+- The Logitech receiver remains on the separate EHCI hub. It has not been
+  enumerated by MIND on this board.
+- Physical unplug/replug, sustained transfers and restart under transfer
+  load remain untested. x86 USB regressions are running separately.
+
+
+## Normal kernel and physical USB reconnect — 2026-12-10 20:23 UTC
+
+The same 6095805fe services, signed for the normal kernel, passed a local
+QEMU nested-partition startup check and were written only to the reserved
+MIND partition. Its previous bytes, partition GUID/bounds and resulting hash
+were checked. The Ubuntu partition and GPT were unchanged; the one-shot
+flag retained Ubuntu as the next ordinary boot.
+
+- Normal kernel SHA-256: `9a4a81390d5235a7afd78c404f3903378d8e910f569000e30b870614dc658cf0`.
+- ISO SHA-256: `c243a5e0970e1367316169efdf664eb8bf4aa570259d2a8109cfd44933dc4634`.
+- Firmware, init and USB service hashes are those of the preceding table.
+
+The maintainer observed the persistent MIND> prompt and no visible errors,
+and unplugged/replugged the cable at the board. The native log records:
+
+```text
+109.284 usb_serial: [SERIAL] THE CONVERTER IS GONE (NotFound)
+109.538 usb_host: [USB] PORT 1: DISCONNECTED (PORTSC 000002A0)
+112.081 usb_host: [USB] PORT 1: CONNECTED (PORTSC 000006E1)
+112.261 usb_host: [USB] 1A86:7523 ON PORT 1 (FULL SPEED)
+112.290 usb_serial: [SERIAL] CH340 1A86:7523 (VERSION 0x31) AT 460800 BIT/S (MAKES 461538), 8N1, NO FLOW CONTROL
+```
+
+Hello and shell time then succeeded. The daemon's endpoint poll never marked
+this short interruption offline; the USB log, not that status flag, records
+the physical event. The retained log's SHA-256 is
+`6d38976d03a50b4cff45341ac96bbdf9c7036442e5a73557a7161c272ea0d015`.
+
+An alternating console/log check then completed 60/60 requests in 94.37 s:
+30 shell time commands with exit 0, 30 nonempty log reads, 853858 stdout bytes
+in total. Shell median/max end-to-end times were 0.196/0.273 s, log
+0.875/2.210 s. These include HTTP/polling overhead and are not a USB line-rate
+measurement or a checked-file-transfer test. The normal kernel subsequently
+survived another usb_host replacement (PID 5 to 48); cpus and ps succeeded,
+all eight CPUs remained online and shell remained PID 32. A built-in program
+also ran through the proper API: `run uptime`, exit 0, reported 7:23 uptime.
+
+The board remains in MIND for attended testing. No timed watchdog-test stop
+is enabled; the ordinary kernel still feeds its hardware watchdog. Evidence
+is in `D:/OrangePi4/mind-port-20261209/native-usb-20261210/trial-3/`, including
+operation results, timing samples, image manifest and QEMU startup log.
+
+Checked uploads/replacement from an uploaded file still wait for the scoped
+Live RAM directory. The separate EHCI receiver remains untested. Physical
+replug and boot-image driver restart are now observed, but these short runs
+do not establish long-term reliability or operation under storage/network
+load. Native SD/PCIe, networking and the early UART trace remain separate.
+
+
+### USB regression completion — 2026-12-10
+
+The combined runtime tree 6095805fe passed the x86 build (689 s), fixture
+build (342 s) and x86 USB image group (256 s) in Effector operation
+`20261210201217.924383008_006967`. Its following standalone suite stopped
+before guest startup because the invocation used a missing
+`/usr/share/OVMF/OVMF_CODE.fd`. This was a launcher mistake, not a MIND result.
+
+Operation `20261210203529.623878166_007004` used the CI group's existing
+`/usr/share/ovmf/OVMF.fd`, then passed the unchanged usb, ehci and ohci suites
+on x86 and aarch64. Both ran with four CPUs, on i9, Ubuntu 24.04 under WSL2,
+QEMU 8.2.2 TCG. The tests and their waits were unchanged. This completes the
+targeted USB regression set along with the ARM build/boot/USB-image checks
+above; a full landing gate is still the integrator's work.

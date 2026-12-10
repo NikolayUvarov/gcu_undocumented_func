@@ -1,6 +1,6 @@
 # 205-PRT-0021 — Orange Pi 4 Pro (A733): the boot contract
 
-**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-10: EFI and loader HANDOVER observed; kernel unconfirmed) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-10: native shell, eight CPUs and firmware-assisted DWC3 observed; full UART trace pending) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -157,3 +157,44 @@ pins the run, firmware and kernel. This supersedes the earlier absence of a
 kernel observation; the UART-trace criterion stays open. The automatic return
 to Ubuntu is consistent with the deliberately enabled watchdog test. No
 loader or MMU correction was needed to obtain this observation.
+
+## USB firmware handoff — 2026-12-10
+
+For 205-KRN-0343 / 205-DRV-0136, the MIND firmware variant now identifies and
+halts the DWC3 within a bounded wait before retaining its clocks and PHY.
+It leaves the EHCI/OHCI blocks reset; if the DWC3 halt cannot be established,
+the original USB power-down path remains. The callback allocates nothing.
+This keeps platform power/PHY authority out of usb_host and does not claim a
+native PHY driver. Init separately refuses an unusable inherited controller.
+
+The pinned-source local build completed for both the firmware and its checked
+uImage packaging. uImage SHA-256 is
+`496aa034485fe004e03c9f5e48bb6196fbd41c7f55f54b56d3971d1996c7a51d`.
+`tools/a733_firmware/test_usb_handoff.py` exercises the actual C halt helper;
+the physical USB enumeration and recovery checks remain pending.
+
+### Refused USB handoff — 2026-12-10
+
+If the bounded firmware halt fails, the MIND firmware candidate now performs
+the original USB reset/power-down and requests an EFI cold reset, without
+returning to the loader. The consumed trial flag selects Ubuntu. If EFI reset
+returns unexpectedly, the firmware stays stopped for the already armed trial
+watchdog. Returning to MIND after gating the bus was unsafe: init's first MMIO
+read could fault or stall before it could report a refusal. This recovery
+branch builds against the pinned EDK2 platform; it has not been fault-injected
+on the physical board. The successful handoff still retains both PHYs and
+clocks and is unchanged.
+
+
+## Native USB evidence — 2026-12-10
+
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#native-usb-console-and-eight-cpus--2026-12-10-20022013-utc)
+pins the 6095805fe OS image and d4996fea5 firmware. Two watchdog-bounded runs
+enumerated the CH340 and answered hello/log. The second also ran cpus/ps,
+reported all eight CPUs online, and recovered the cable and shell after
+usb_host was replaced with its boot image (PID 5 to 35). The shell stayed
+PID 32. The readonly Live volume blocks checked uploads; the separate EHCI
+receiver and physical unplug/replug remain open. Both trials returned to SD
+Ubuntu. The complete UART trace and firmware halt-failure injection remain
+unobserved. Combined ARM build/boot/USB QEMU checks passed; x86 regressions
+are running. No acceptance criterion with unfinished parts is closed.

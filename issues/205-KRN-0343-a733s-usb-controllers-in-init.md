@@ -1,6 +1,6 @@
 # 205-KRN-0343 — A733's USB controllers in init: the DWC3's xHCI from the device tree, for Effector's cable
 
-**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-10: MOB / Codex makes it on `codex/205-PRT-0021-a733-firstboot`) · **Blocked by:** — (the driver's side is [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md), DRV's, made in parallel) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-10: native DWC3/CH340, console and usb_host restart observed; transfer and EHCI pending) · **Blocked by:** checked transfer: [205-KRN-0346 Live RAM scope](205-KRN-0346-links-files-in-ram-on-a-live-boot.md) (the driver's side is [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md), DRV's, made in parallel) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -48,7 +48,7 @@ MOB's request of 2026-12-10, for [205-MOB-0023](205-MOB-0023-a733-boot-and-devic
 
 ## Acceptance criteria
 
-- [ ] Host tests: the DWC3 node found and bounded on the A733's shape, refused under another parent; they fail on `main` before the change.
+- [x] Host tests: the DWC3 node found and bounded on the A733's shape, refused under another parent; they fail on `main` before the change.
 - [ ] The QEMU suites (x86 and aarch64) pass unchanged.
 - [ ] On the board:
   - `usb_host` logs the controller and enumerates the CH340 and the Logitech receiver;
@@ -57,7 +57,68 @@ MOB's request of 2026-12-10, for [205-MOB-0023](205-MOB-0023-a733-boot-and-devic
 
   Recorded with the firmware and build IDs.
 
+## Progress — 2026-12-10
+
+The agreed 205-DRV-0136 contract uses SLOT_DEV0 for the whole DWC3 range,
+SLOT_MEM for retained DMA, and no interrupt slot because usb_host polls.
+MOB implements init and the board run; DRV implements usb_host on its branch.
+The device tree copy allows validation of the enabled host node, its wrapper
+and exact range without changing the node-table ABI. Init must halt this
+platform controller before clearing retained DMA on service restart; the
+existing PCI quiesce loop cannot do that for a non-PCI device.
+
+The pinned firmware gates USB clocks and resets the PHY at ExitBootServices.
+A MIND firmware variant under PRT-0021 retains DWC3 power only after a bounded
+halt, leaving the other USB controllers reset. This first path depends on
+firmware PHY/clock initialization; independent native setup is not claimed.
+The native cable transfer and recovery checks remain pending.
+
 ## Related
 
 - [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md) (the interrupt parent), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md) (the boot), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
 - [100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md) (the board EHCIs), [213-KRN-0099](../issues-done/213-KRN-0099-a-usb-host-for-every-xhci.done) (several xHCIs).
+
+### Driver clarification — 2026-12-10 19:44 UTC
+
+DRV's `1ccbecd21` adds the optional `maximum-speed=...` word. Init now
+carries the recognized value from the selected node without inventing a
+USB2-only limit. The private A733 tree says `super-speed-plus`; the MIND
+firmware candidate retains the trained USB3 combo PHY and PIPE clock as
+well as USB2. A synthetic fixture covers absent, full/high/super speeds and
+an unrecognized value. The board run uses the combined driver/init tree.
+
+
+## Native USB evidence — 2026-12-10
+
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#native-usb-console-and-eight-cpus--2026-12-10-20022013-utc)
+pins the 6095805fe OS image and d4996fea5 firmware. Two watchdog-bounded runs
+enumerated the CH340 and answered hello/log. The second also ran cpus/ps,
+reported all eight CPUs online, and recovered the cable and shell after
+usb_host was replaced with its boot image (PID 5 to 35). The shell stayed
+PID 32. The readonly Live volume blocks checked uploads; the separate EHCI
+receiver and physical unplug/replug remain open. Both trials returned to SD
+Ubuntu. The complete UART trace and firmware halt-failure injection remain
+unobserved. Combined ARM build/boot/USB QEMU checks passed; x86 regressions
+are running. No acceptance criterion with unfinished parts is closed.
+
+
+### Normal-kernel cable checks
+
+The board record's [normal-kernel run](../docs/boards/orangepi4pro-a733-bringup.md#normal-kernel-and-physical-usb-reconnect--2026-12-10-2023-utc)
+now records operator-confirmed physical disconnect/re-enumeration, successful
+commands afterwards and 60/60 alternating console/log requests over 94.37 s.
+Another boot-image usb_host replacement succeeded without replacing the shell.
+The uploaded-file replacement and checked transfer still wait for the KRN
+Live RAM scope request. The EHCI receiver remains open; the issue stays open.
+
+
+### Regression completion
+
+The combined 6095805fe runtime tree passed x86 build/fixtures/USB image,
+ARM build/boot/USB image, and usb/ehci/ohci on both architectures with four
+CPUs through Effector on i9. Operations 006952, 006967 and 007004 are pinned
+in the board record. The initial standalone x86 invocation had an incorrect
+firmware path and did not boot a guest; it was corrected to ci_local.sh's
+path without changing tests. A full integration gate remains the landing
+queue's; the issue remains open for the scope-dependent transfer and EHCI
+receiver hardware criteria.

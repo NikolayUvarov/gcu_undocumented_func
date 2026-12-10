@@ -258,3 +258,20 @@ Numbered on 2026-12-10 as [000-APP-0173](000-APP-0173-food-new-fish-and-world-li
 ## Aquarium intelligence as an independent resource setting (MOB, 2026-12-10)
 
 Numbered on 2026-12-10 as [000-APP-0174](000-APP-0174-aquarium-intelligence-as-its-own-setting.md). Kept as a heading because [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md) links to it.
+
+The maintainer's clarification also requires independent saved controls for
+decision frequency and computing budget, beside off/on and CPU/NPU. The
+fixed 4 Hz and 2 ms defaults at e307e7ebf do not by themselves implement
+these adjustable controls. Values need validation and separate hard ceilings;
+changing them must not change the camera mode or silently enable inference.
+The APP task owns these controls and their Settings UI; MOB passed the
+clarification in APP/2026-12-10T2023Z-MOB-… on internal-dev-messages.
+
+
+### 0174 clarification implemented — 2026-12-10 20:37 UTC
+
+APP reports ce20b4d83 on its own branch and in fast-test: separate saved
+on/off, CPU/NPU, 1–10 decisions per fish per second, and 250–5000 microseconds
+per step settings, with bounds and Settings UI. Host checks pass; QEMU and
+native evidence remain APP's. This resolves the clarification above at the
+implementation level; it does not close 0174's remaining hardware criteria.
