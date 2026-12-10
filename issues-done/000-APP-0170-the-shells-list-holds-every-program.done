@@ -1,0 +1,38 @@
+# 000-APP-0170 — The shell's `list` holds every program the loader gives — done
+
+**Type:** tools (`shell/src/programs.rs`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-09) · **Blocked by:** — · **Asked by:** KRN, for [000-KRN-0336](../issues/000-KRN-0336-the-aarch64-usb-images-log-partition-check.md) and [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) · **Roadmap:** track G · **Constitution:** MC-12.3
+
+## Problem
+
+`shell/src/programs.rs`'s `list` keeps the first 64 programs the loader gives (`names: [...; 64]`), while `loader.wit` 1.4 gives up to 128. aarch64's disk built with the fixtures has 73 programs, so `list` drops 9 and says `PROGRAMS ON DISK (64)`. Which 9 depends on the order the slot's directory was written, so it changes between images: round 213's gate failed the aarch64 USB image check once because `app2` was among them.
+
+## Plan
+
+- `list` keeps as many programs as `loader.wit`'s `list` returns (its bound, 128), in the shell's static memory, as now.
+- If the loader ever gives more than the shell holds, `list` says how many it left out, so a count is never shown as the whole (MC-12.3).
+- When [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) adds a paged list to `loader.wit`, the shell reads its pages: a task of its own then.
+
+## Acceptance criteria
+
+- A suite on aarch64 with the fixtures: `list`'s count equals the programs on the disk, and a program that sorted past the 64th before is listed.
+- The same check on x86.
+- The host tests and builds for both targets pass.
+
+## Related
+
+[requests-APP.md](../issues/requests-APP.md#the-shells-list-holds-64-programs-aarch64s-disk-has-73-krn-2026-12-09), [000-KRN-0336](../issues/000-KRN-0336-the-aarch64-usb-images-log-partition-check.md), [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md), `idl/loader.wit`.
+
+## Resolution
+
+Done on the branch `claude/wizardly-franklin-kec1a9` (2026-12-09).
+
+- **The shell:** `shell/src/programs.rs`'s `list` sorts the indices of the loader's own list (128 bytes) instead of copying the first 64 names, so it shows every program `loader.wit` gives, up to its bound of 128.
+- **At the bound:** when the loader's list is full, `list` says `THE LOADER LISTS 128 PROGRAMS AT MOST: THE DISK MAY HOLD MORE.`, so the count is not taken as the whole (MC-12.3).
+- **The check:** `every_program_listed` in the `normal` suite.
+  - `list`'s count, the names it shows and the disk's applications are compared.
+  - The names are compared as `loader.wit` gives them, 16 bytes at most.
+  - The bound's line must appear exactly when the disk holds 128 or more.
+- **Tested** at `d576547b0` with `tests/qemu_smoke.py`:
+  - aarch64 on un-rizen, with the fixtures: `list names all 74 applications on the disk`;
+  - x86 on i9: all 60.
+- **Not done here:** the paged list of [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) is a task of its own once `loader.wit` has one.

@@ -1,0 +1,11 @@
+# A session of tests/telnet_host.rs's client with inetutils' telnetd 2.5 (Ubuntu 24.04), recorded by
+# record_inetutils_telnetd: C what the client sent, S what the server sent next, in hex.
+C ff fb 00 ff fb 03 ff fb 1f ff fb 18 ff fd 00 ff fd 03
+S ff fb 25 ff fb 26 ff fd 18 ff fd 20 ff fd 23 ff fd 27 ff fd 24 ff fd 00 ff fd 03 ff fd 1f ff fb 00 ff fb 03
+C ff fe 25 ff fe 26 ff fc 20 ff fc 23 ff fc 27 ff fc 24 ff fa 1f 00 50 00 18 ff f0
+S ff fa 18 01 ff f0
+C ff fa 18 00 58 54 45 52 4d ff f0
+S ff fd 01 ff fd 22 ff fb 05 ff fd 21
+C ff fc 01 ff fc 22 ff fe 05 ff fc 21
+S ff fb 01 ff fd 06 ff fc 00 76 74 20 6c 6f 67 69 6e 3a 20
+C ff fd 01 ff fc 06 ff fe 00

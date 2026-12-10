@@ -5,6 +5,7 @@
 //! shows or sets each part of the network: `wifi`, and the shell's commands in `console` (550-APP-0033). The other
 //! system pages are to read and say where each setting is made. Every row and page answers Enter and a click: it changes, or a line
 //! says why not (000-APP-0056). Host-tested in tests/wm_host.rs.
+use crate::aquarium;
 use crate::background::{Config, Face, Picture, Place, COMPLEXITY, FACES, PATTERNS, TEXT_SIZES, TIME_SIZES};
 use crate::keys::{Code, Key};
 use crate::tui::widgets::{dialog, Edit, InputLine};
@@ -21,6 +22,15 @@ const STEPPED: [usize; 11] = [0, 2, 3, 4, 5, 6, 9, 15, 16, 17, FRAMES_ROW];
 const FRAMES_ROW: usize = 18;
 const FRAMES: [Option<u32>; 10] = [None, Some(100), Some(250), Some(500), Some(1000), Some(2000), Some(5000), Some(10_000), Some(30_000), Some(60_000)];
 const FILE: usize = 1;
+/// The background page's rows 1 to 5 while the picture is the aquarium (000-APP-0171), its Frames row the frames a
+/// second: what the pattern and the image do not need there.
+pub const SCENE_ROWS: [&str; 5] = ["Motion", "Camera", "Fish", "Scene light", "Animation"];
+// Whether row `row` is one of the aquarium's on its page.
+fn scene_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW) }
+/// The background page's row `row` by its name as the page shows it.
+pub fn row_name(config: &Config, row: usize) -> &'static str {
+    match row { 1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1], FRAMES_ROW if config.picture == Picture::Aquarium => "Frames", _ => ROWS[row] }
+}
 const PLACES: [Place; 5] = [Place::TopLeft, Place::TopRight, Place::Center, Place::BottomLeft, Place::BottomRight];
 // The speeds offered; the percentages go in fives.
 const SPEEDS: [u8; 10] = [1, 2, 3, 5, 8, 10, 15, 20, 30, 50];
@@ -352,11 +362,24 @@ impl Settings {
         let cycle = |at: usize, len: usize| (at + if step < 0 { len - 1 } else { 1 }) % len;
         let fives: Vec<u8> = (0..=100).step_by(5).collect();
         let complexities: Vec<u8> = (COMPLEXITY.0..=COMPLEXITY.1).collect();
+        if scene_row(config, row) {
+            let a = &mut c.aquarium;
+            let range = |(lo, hi): (u8, u8)| (lo..=hi).collect::<Vec<u8>>();
+            match row {
+                1 => a.motion = aquarium::MOTIONS[cycle(aquarium::MOTIONS.iter().position(|m| m.1 == a.motion).unwrap_or(0), aquarium::MOTIONS.len())].1,
+                2 => a.speed = next(&range(aquarium::SPEED), a.speed, step),
+                3 => a.density = next(&range(aquarium::DENSITY), a.density, step),
+                4 => a.brightness = next(&(aquarium::BRIGHTNESS.0..=aquarium::BRIGHTNESS.1).step_by(10).collect::<Vec<u8>>(), a.brightness, step),
+                5 => a.paused = !a.paused,
+                _ => a.fps = next(&range(aquarium::FPS), a.fps, step),
+            }
+            return (c != *config).then_some(c);
+        }
         match row {
             0 => {
                 let file = if file.is_empty() { String::from("data/background.bmp") } else { file };
-                let kinds = [Picture::None, Picture::Abstract, Picture::Image(file.clone()), Picture::Combined(file)];
-                let at = match c.picture { Picture::None => 0, Picture::Abstract => 1, Picture::Image(_) => 2, Picture::Combined(_) => 3 };
+                let kinds = [Picture::None, Picture::Abstract, Picture::Image(file.clone()), Picture::Combined(file), Picture::Aquarium];
+                let at = match c.picture { Picture::None => 0, Picture::Abstract => 1, Picture::Image(_) => 2, Picture::Combined(_) => 3, Picture::Aquarium => 4 };
                 c.picture = kinds[cycle(at, kinds.len())].clone();
             }
             FILE => { if file.is_empty() { return None; } c.picture = c.picture.with_file(file); }
@@ -459,13 +482,13 @@ impl Settings {
         match key.code() {
             Code::Up => { (self.row, self.message) = (self.row.saturating_sub(1), None); Outcome::Stay }
             Code::Down => { (self.row, self.message) = ((self.row + 1).min(ROWS.len() - 1), None); Outcome::Stay }
-            Code::F(3) if self.row == FILE => { self.browse(); Outcome::Stay }
-            _ if self.row == FILE => match self.file.key(key) {
+            Code::F(3) if self.row == FILE && !scene_row(config, FILE) => { self.browse(); Outcome::Stay }
+            _ if self.row == FILE && !scene_row(config, FILE) => match self.file.key(key) {
                 Edit::Submit if self.file.as_str().trim().is_empty() => { self.browse(); Outcome::Stay }
                 Edit::Submit => self.take_file(config),
                 _ => Outcome::Stay,
             },
-            Code::Left if STEPPED.contains(&self.row) => self.changed(config, self.row, -1),
+            Code::Left if STEPPED.contains(&self.row) || scene_row(config, self.row) => self.changed(config, self.row, -1),
             Code::Left => { self.on_pages = true; Outcome::Stay }
             Code::Right => self.changed(config, self.row, 1),
             Code::Enter => self.changed(config, self.row, 0),
@@ -618,6 +641,11 @@ impl Settings {
 
     // Why row `row` did not change.
     fn why(&self, config: &Config, row: usize, step: i32) -> String {
+        if scene_row(config, row) {
+            let a = &config.aquarium;
+            let value = match row { 2 => format!("{}", a.speed), 3 => format!("{}", a.density), 4 => format!("{}%", a.brightness), FRAMES_ROW => format!("{} a second", a.fps), _ => String::new() };
+            return format!("{} is at its {} already: {}", row_name(config, row), if step < 0 { "lowest" } else { "highest" }, value);
+        }
         let file = self.file.as_str().trim();
         let value = match row {
             3 => format!("{}", config.speed),
@@ -706,10 +734,10 @@ impl Settings {
     pub fn rows(&self, config: &Config) -> Vec<(&'static str, String)> {
         let check = |on: bool| String::from(if on { "[x]" } else { "[ ]" });
         let picture = match config.picture { Picture::None => "none (the ░ desktop)", Picture::Abstract => "abstract (a moving pattern)", Picture::Image(_) => "image (BMP, PNG or JPEG)",
-                                             Picture::Combined(_) => "combined (the image, lit by the pattern)" };
+                                             Picture::Combined(_) => "combined (the image, lit by the pattern)", Picture::Aquarium => "aquarium (fish on a reef, in letters)" };
         let pattern = PATTERNS.iter().find(|p| p.1 == config.pattern).map_or("waves", |p| p.0);
         let place = match config.place { Place::TopLeft => "top left", Place::TopRight => "top right", Place::Center => "centre", Place::BottomLeft => "bottom left", Place::BottomRight => "bottom right" };
-        Vec::from([(ROWS[0], format!("< {} >", picture)), (ROWS[1], if self.file.as_str().is_empty() { String::from("(type it, or Enter or F3: browse)") } else { String::from(self.file.as_str()) }), (ROWS[2], format!("< {} >", pattern)),
+        let mut rows = Vec::from([(ROWS[0], format!("< {} >", picture)), (ROWS[1], if self.file.as_str().is_empty() { String::from("(type it, or Enter or F3: browse)") } else { String::from(self.file.as_str()) }), (ROWS[2], format!("< {} >", pattern)),
                    (ROWS[3], format!("< {} >  1 slow (for work) to 50 fast (for a show)", config.speed)), (ROWS[4], format!("< {}% >{}", config.contrast, if matches!(config.picture, Picture::Combined(_)) { "  the image's brightness, up and down" } else { "" })),
                    (ROWS[5], format!("< {} >  1 to 5: more waves, rings, curtains, blobs", config.complexity)),
                    (ROWS[6], format!("< {}% >  of what is shown over the picture", config.info)),
@@ -719,7 +747,17 @@ impl Settings {
                    (ROWS[14], format!("{}  every card's frames a second, in and out", check(config.net))),
                    (ROWS[15], format!("< {}% >  the lines under the time", config.text_size)), (ROWS[16], format!("< {} >", place)),
                    (ROWS[17], String::from(if config.face == Face::Analog { "< analog >  a dial, and gauges of CPU, memory, battery" } else { "< digital >  digits, and a graph of the CPU" })),
-                   (ROWS[FRAMES_ROW], format!("< {} >  fewer frames, less tearing", frames(config)))])
+                   (ROWS[FRAMES_ROW], format!("< {} >  fewer frames, less tearing", frames(config)))]);
+        if config.picture != Picture::Aquarium { return rows; }
+        // The aquarium's rows in place of the image's and the pattern's (000-APP-0171).
+        let a = &config.aquarium;
+        let seed = a.seed.map_or_else(|| String::from("a new reef at each start"), |s| format!("reef {} (data/wm.conf)", s));
+        let scene = [String::from(if a.motion == aquarium::Motion::Travel { "< travel >  the camera swims on, stopping at each anemone" } else { "< aquarium >  the camera stays at the anemone" }),
+                     format!("< {} >  0 holds the camera, 5 the reef's pace, 10 fast", a.speed), format!("< {} >  1 few to 5 many", a.density),
+                     format!("< {}% >", a.brightness), format!("< {} >  {}", if a.paused { "paused" } else { "on" }, seed)];
+        for (i, value) in scene.into_iter().enumerate() { rows[i + 1] = (SCENE_ROWS[i], value); }
+        rows[FRAMES_ROW] = ("Frames", format!("< {} a second >  5 to 20", a.fps));
+        rows
     }
 
     /// Draws the window; returns where the text cursor is (on the image file's row while it is chosen).
@@ -755,7 +793,7 @@ impl Settings {
                 let chosen = !self.on_pages && self.row == i;
                 let line = format!("{:<11} {}", name, value);
                 grid.text_padded(x, inner.y + 1 + i, &line, w, if chosen { theme.selected } else { theme.dialog });
-                if chosen && i == FILE { cursor = Some((x + 12 + self.file.cursor_chars(), inner.y + 1 + i)); }
+                if chosen && i == FILE && !scene_row(config, FILE) { cursor = Some((x + 12 + self.file.cursor_chars(), inner.y + 1 + i)); }
             }
             if let Some(message) = &self.message { grid.text_max(x, inner.y + 1 + ROWS.len(), message, w, theme.accent); }
         } else if self.page == SOUND {
@@ -852,7 +890,7 @@ impl Settings {
             else if !self.on_pages && self.page == NETWORK { "↑↓: rows · Enter: open it in a window · Tab: pages · Esc: close" }
             else if !self.on_pages && self.page == SCREEN { "↑↓: rows · ← → Enter Space: change, used at once · Tab: pages · Esc: close" }
             else if self.on_pages { "↑↓: page · Enter or →: its settings · Esc: close" } else if self.page == DATE { "↑↓: rows · ← → or digits: change · Enter: set the clock · Tab: pages · Esc: close" }
-            else if self.row == FILE { "type the file · Enter: use it (nothing typed: browse) · F3: browse · ↑↓: rows · Esc: close" } else { "↑↓: rows · ← → Space: change · Tab: pages · Esc: close" };
+            else if self.row == FILE && !scene_row(config, FILE) { "type the file · Enter: use it (nothing typed: browse) · F3: browse · ↑↓: rows · Esc: close" } else { "↑↓: rows · ← → Space: change · Tab: pages · Esc: close" };
         grid.text_max(inner.x + 1, inner.bottom() - 1, help, inner.w - 2, theme.dialog);
         cursor
     }
