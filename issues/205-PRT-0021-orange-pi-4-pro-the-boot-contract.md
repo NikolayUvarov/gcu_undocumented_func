@@ -131,3 +131,10 @@ reservation moved that pool away, but a read-back-verified 8 MiB sentinel still
 did not survive the watchdog reset. The diagnostic overlay was disabled and
 Ubuntu's aquarium services restored. This failed capture method is documented
 in the board record and is not substituted for the physical trace criterion.
+
+The EFI probe now also reads the current exception level's SCTLR, TCR, TTBR0
+and MAIR, plus ID_AA64MMFR0_EL1, before loading the child. This narrows the
+unobserved EL1 memory-map transition without changing those registers or the
+kernel. The probe builds; the expanded QEMU harness adds an EL2 snapshot beside
+EL1 and the existing invalid/unmapped-DT refusals. These new checks and the
+board snapshot are pending, and no MMU fault is attributed to the board yet.

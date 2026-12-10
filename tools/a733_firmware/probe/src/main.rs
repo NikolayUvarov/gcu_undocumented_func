@@ -54,6 +54,21 @@ fn log_map(bs: &BootServices, log: &mut Log, buffer: &mut [u8]) -> Result<(), St
     Ok(())
 }
 
+fn log_registers(log: &mut Log, el: u64) -> Result<(), Status> {
+    let (sctlr, tcr, ttbr0, mair, mmfr0): (u64, u64, u64, u64, u64);
+    unsafe {
+        match el {
+            1 => core::arch::asm!("mrs {}, sctlr_el1", "mrs {}, tcr_el1", "mrs {}, ttbr0_el1", "mrs {}, mair_el1", "mrs {}, id_aa64mmfr0_el1",
+                out(reg) sctlr, out(reg) tcr, out(reg) ttbr0, out(reg) mair, out(reg) mmfr0, options(nomem, nostack, preserves_flags)),
+            2 => core::arch::asm!("mrs {}, sctlr_el2", "mrs {}, tcr_el2", "mrs {}, ttbr0_el2", "mrs {}, mair_el2", "mrs {}, id_aa64mmfr0_el1",
+                out(reg) sctlr, out(reg) tcr, out(reg) ttbr0, out(reg) mair, out(reg) mmfr0, options(nomem, nostack, preserves_flags)),
+            _ => return Err(Status::UNSUPPORTED),
+        }
+    }
+    writeln!(log, "MMU: EL{} SCTLR={:#x} TCR={:#x} TTBR0={:#x} MAIR={:#x} MMFR0={:#x}", el, sctlr, tcr, ttbr0, mair, mmfr0).map_err(|_| Status::DEVICE_ERROR)?;
+    log.sync()
+}
+
 fn target(bs: &BootServices, image: Handle) -> Result<Handle, Status> {
     let handles = bs.locate_handle_buffer(SearchType::ByProtocol(&SimpleFileSystem::GUID)).map_err(|e| e.status())?;
     let mut found = None;
@@ -86,6 +101,7 @@ fn run(image: Handle, st: &SystemTable<Boot>) -> Result<(), Status> {
         let current_el: u64;
         unsafe { core::arch::asm!("mrs {}, CurrentEL", out(reg) current_el, options(nomem, nostack)); }
         writeln!(log, "Entry EL{}; chain={}", current_el >> 2, chain).map_err(|_| Status::DEVICE_ERROR)?;
+        log_registers(&mut log, current_el >> 2)?;
         let address = bs.allocate_pages(AllocateType::MaxAddress(0xffff_ffff), MemoryType::ACPI_RECLAIM, 256).map_err(|e| e.status())?;
         let data = unsafe { core::slice::from_raw_parts_mut(address as *mut u8, 1024 * 1024) };
         let n = read(&mut root, cstr16!("BOARD.DTB"), data)?;
