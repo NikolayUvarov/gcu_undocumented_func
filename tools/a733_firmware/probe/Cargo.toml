@@ -1,0 +1,15 @@
+[package]
+name = "a733-probe"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+uefi = "=0.27.0"
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
+
+[profile.release]
+panic = "abort"
+lto = true
+opt-level = "s"
+

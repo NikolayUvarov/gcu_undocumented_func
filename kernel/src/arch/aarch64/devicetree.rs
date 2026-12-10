@@ -53,7 +53,7 @@ pub unsafe fn init(address: u64) -> bool {
     if let Some(conduit) = b.psci { acpi::set_conduit(conduit == fdt::Conduit::Smc); }
     if let Some((base, spi)) = b.rtc { board::set(&board::RTC, mapped(base)); if let Some(spi) = spi { board::set(&board::RTC_LINE, spi as usize); } }
     if let Some((base, first, last)) = b.ecam { crate::pcicfg::configure(base, first, last); }
-    if let Some(base) = b.watchdog { board::set(&board::WATCHDOG, mapped(base)); }
+    if let Some(w) = b.watchdog { board::set(&board::WATCHDOG, mapped(w.base)); board::set(&board::WATCHDOG_V103, usize::from(w.kind == fdt::WatchdogKind::V103)); }
     if !b.dma_coherent {
         board::DMA_COHERENT.store(false, Ordering::Relaxed);
         crate::serial_print("MIND CORE KERNEL: DMA: NOT COHERENT (NO dma-coherent IN THE TREE): DMA REGIONS MAPPED UNCACHED\n");
@@ -94,7 +94,8 @@ pub unsafe fn init(address: u64) -> bool {
     if display > 0 { let _ = writeln!(out, "MIND CORE KERNEL: THE H616'S {} DISPLAY BLOCKS ADDED AS NODES: THE TREE NAMES NONE\r", display); }
     let _ = writeln!(out, "MIND CORE KERNEL: DEVICE TREE: {} DEVICE NODES TO LEND{}, {} OF THEM SHARING A PAGE WITH ANOTHER: THOSE PAGES ARE LENT TO NONE\r",
         nodes.count(), if nodes.left_out() > 0 { " (MORE LEFT OUT)" } else { "" }, shared);
-    if b.console.is_none() { crate::serial_print("MIND CORE KERNEL: DEVICE TREE: NO CONSOLE THIS KERNEL DRIVES IN stdout-path\n"); }
+    if b.console.is_some() && tree.stdout_uses_serial0() { crate::serial_print("MIND CORE KERNEL: DEVICE TREE: CONSOLE FROM serial0 (NO stdout-path)\n"); }
+    if b.console.is_none() { crate::serial_print("MIND CORE KERNEL: DEVICE TREE: NO CONSOLE THIS KERNEL DRIVES\n"); }
     if b.gic.is_none() { crate::serial_print("MIND CORE KERNEL: DEVICE TREE: NO GIC OF A KNOWN KIND\n"); }
     if left > 0 { let _ = writeln!(out, "MIND CORE KERNEL: DEVICE TREE: {} CPUS LEFT OUT (NOT STARTED THROUGH PSCI)\r", left); }
     if b.psci.is_none() { crate::serial_print("MIND CORE KERNEL: DEVICE TREE: NO PSCI 0.2: ONE CPU, NO RESTART\n"); }
