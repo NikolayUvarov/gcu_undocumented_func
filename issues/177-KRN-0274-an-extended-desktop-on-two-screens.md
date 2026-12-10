@@ -42,7 +42,7 @@ The maintainer asked for this twice.
 
 ## Acceptance criteria
 
-- [ ] `display.wit` 1.7 agreed with APP (one desk, 2026-12-02; `place` relative, 2026-12-03; `desk-drawn` and `desk-error` asked 2026-12-03), versioned, the fuzzer with it. Versioned and fuzzed on the branch; APP's word on `desk-drawn` waits.
+- [x] `display.wit` 1.7 agreed with APP (one desk, 2026-12-02; `place` relative, 2026-12-03; `desk-drawn` and `desk-error` asked 2026-12-03, taken 2026-12-09, `KRN/2026-12-09T0503Z-APP-…`), versioned, the fuzzer with it.
 - [ ] Host tests:
   - [x] each screen's part of the desk, for 1, 2 and 3 screens of different sizes and places (`tests/compositor_desk_host.rs`);
   - [x] the copy within each screen's bounds and the surface's;
@@ -75,6 +75,16 @@ The maintainer asked for this twice.
   - the mirror's return is not host-tested;
   - no QEMU run;
   - no run on the Ryzen.
+
+**2026-12-10:** APP took 1.7 and `desk-drawn` (2026-12-09) and asked for it in `main`, which `wm`'s desk (177-APP-0094) waits for.
+- **`main` merged in** (d7f5e5903). The one conflict, in `compositor/src/main.rs` with 100004-KRN-0334's minute of copies, kept both sides.
+- **Tested on that tree:**
+  - host tests `compositor_desk` (6), `compositor_flip`, `compositor_mirror`, `compositor_second` and `idl_fuzz`;
+  - on acc1 (x86, QEMU with no driver screen), the `boot`, `display`, `normal` and `wm` suites: 62 checks passed;
+  - here (aarch64), the build and `tests/aarch64_smoke.py`.
+
+  The first x86 run here stopped in `boot`'s `bar_move_check`: the edu device's MSI storm was not seen within 120 s while this container ran builds beside it. The same check passed on acc1. The gate runs every group.
+- **Still not done:** the mirror's return host-tested, and the run on the Ryzen.
 
 ## Related
 
