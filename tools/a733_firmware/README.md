@@ -54,3 +54,41 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/a733_firmware/test_package.py
 These check the container, branch and refusal paths; they do not establish that
 firmware or MIND boots. A generated uImage also needs inspection with U-Boot
 `dumpimage` and a board-specific handoff run.
+
+## Opt-in first-boot trial (205-PRT-0021)
+
+`prepare_trial.py` takes the saved normal Ubuntu `boot.scr`, the checked
+firmware uImage and this board's private DTB. It writes a new, unarmed trial
+directory; it does not install anything or write a device. CRC, type, size
+and the firmware destination are checked before producing the wrapper.
+All assets are files inside the existing filesystem: no partition, boot0,
+vendor boot package or SPI region is written by this preparation tool.
+
+The wrapper reads a 512-byte `state` file in `/boot/mind-a733/`. Initial byte
+`W` requests a watchdog-only experiment; `E` requests the firmware; anything
+else starts the saved `ubuntu.scr`. Before either experiment, the wrapper
+writes zero to that byte through `ext4write` and reads it back. Failure to
+consume the flag refuses the experiment. A watchdog-only trial waits 24 s
+for a 16 s V103 system reset. If it returns, `F` is written to the state file
+and Ubuntu starts. The watchdog and ext4 write behavior require an actual
+board run before this recovery mechanism can be called tested.
+
+`probe/` is a separate, experimental AArch64 EFI application. It expects
+`BOARD.DTB`, a preallocated 64 KiB `TRIAL.LOG`, and `TRIAL.MODE` on its own
+FAT volume. The mode is exactly `probe\n` or `mind\n`. It validates the A733
+compatible and eight CPU IDs, checks and reserves every DT reservation,
+installs the DT configuration table, and records its entry EL, DT hash,
+GOP and a **pre-handoff** memory map. This is not the kernel's final map.
+Probe mode then resets to Ubuntu. Mind mode finds exactly one filesystem
+whose `MINDTARGET` file is `MIND-A733-VOLUME 1\n`, and starts its original
+`EFI/BOOT/BOOTAA64.EFI` with a complete device path. The MIND volume and its
+signed manifest remain unmodified. An ambiguous target or failed log flush
+refuses the handoff. No successful kernel entry is inferred from `StartImage`.
+
+Build on the track branch:
+
+```sh
+cargo build --manifest-path tools/a733_firmware/probe/Cargo.toml \
+  --target aarch64-unknown-uefi --release
+python3 tools/a733_firmware/test_trial.py
+```
