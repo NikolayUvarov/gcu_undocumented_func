@@ -85,6 +85,21 @@
   Two earlier runs on `x32` (92d1d78cf) passed the same check (x86 526 → 140 ms) but failed later: the `data/` the check made came before `docs/` in `fm`'s root (fixed in 1cb60c9c5), then the machine's disk was full.
 - **Not yet:** the `tts` service. `init` starts it and reads its line for the quota alone, so it has no `SPAWN_WORKERS`: asked of KRN in [requests-KRN.md](requests-KRN.md) (2026-12-09); the model file shared with the workers instead of B copied each product (262-KRN-0162's object), which would let a decoder's one-row products gain too.
 
+## Progress (2026-12-10): NEON through inline assembly (plan, step 1)
+
+KRN has not answered the question of 2026-12-09 (`KRN/2026-12-09T0507Z-APP-…` on `internal-dev-messages`). The first way, inline assembly, needs nothing of KRN's and serves `mind::nn` at once, so it is taken now; a hard-float target for the engines stays open as the question asked.
+
+- **`libmind/src/nn/gemm.rs`, `mod neon`** (aarch64, where the target has no `neon` feature):
+  - f32: blocks of 4 rows × 16 columns and 4 × 4, `fmla` by element into 16 accumulators, B copied into a panel 256 rows deep as on x86; the last columns (fewer than 4) through a panel and a block padded with zeros, so that every element is `c + a0 b0 + a1 b1 + …` in k's order with one rounding a step, wherever its column falls. A worker's part therefore gives the whole product's bits.
+  - int8, both layouts: B's rows widened (`sxtl`) and less zb, `smlal`/`smlal2` by element into i32; panels parted by `ld2`. Exact. In rows, the last columns (fewer than 16) by plain integer loops.
+  - Rows past a multiple of 4 read row i's A again and write a spare block. Loads and stores name their elements (`ld1 .4s`, `.8h`, `.16b`), so each needs only its element's alignment.
+  - The blocks use v0–v7 and v16–v31 only. The compiler, on this soft-float target, uses no V register: the built `dictate`'s disassembly shows V registers in these four functions alone.
+  - `simd(Some(false))` turns NEON off as it does AVX2; `simd_name()` gives `AVX2`, `NEON` or `NONE`, which `dictate` and `speak` print.
+- **`dictate --bench`** first checks the SIMD products against the plain loops on this CPU: m of 1, 3, 4, 5, 7 and 9, k of 1, 2, 7, 16, 33 and 70, n of 1, 3, 4, 5, 16, 17, 31 and 48, strides wider than the rows; i8 in rows and in panels to the bit, f32 within 1e-5 of each element's size (the sum of |a b| and |c|), and the columns past n untouched. Its line: `BENCH: NEON AGAINST THE PLAIN LOOPS: N PRODUCTS, I8 THE SAME, F32 WITHIN 1E-5 OF EACH ELEMENT'S SIZE (WORST …)`.
+- **The QEMU check** (`dictate_check`, the `tools` suite) takes `NEON` beside `AVX2` and needs that line wherever SIMD is on.
+- **Host:** `tests/nn_host.rs` passes (17), its x86 paths unchanged, `simd_name` checked. The NEON code cannot run on this x86 host; its evidence is the `tools` suite on aarch64, recorded below once run.
+- **Docs:** `docs/voice/README.md` and `README_RU.md`, section 7.
+
 ## Related
 
 [178](178-models-on-every-accelerator.md); [262](262-model-runtime-on-the-machines-full-hardware.md) (`nnd`); 262-KRN-0178 (`nnd` as a boot service); DRV's 178-DRV-0128 (the Ryzen's GPU, step 3).

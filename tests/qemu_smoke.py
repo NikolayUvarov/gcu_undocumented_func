@@ -2166,7 +2166,7 @@ def dictate_check(vm):
         vm.send(command + "\n")
         return vm.expect("MIND> ", timeout=timeout, after=command + "\n")
     out = run("dictate --model toy.bin fbank.wav")
-    simd = re.search(r"DICTATE: MODEL 9604 BYTES, READ IN \d+ MS, CHECKED IN \d+ MS; SIMD (AVX2|NONE); WORKERS 0", out)
+    simd = re.search(r"DICTATE: MODEL 9604 BYTES, READ IN \d+ MS, CHECKED IN \d+ MS; SIMD (AVX2|NEON|NONE); WORKERS 0", out)
     assert simd and f"TEXT: {TOY_TEXT}" in out and "331 MS OF SPEECH" in out, out[-2000:]
     require(run("dictate --model toy-damaged.bin fbank.wav"), "dictate: toy-damaged.bin: Format(\"checksum\")")
     print(f"PASS: dictate in the system: the toy transducer's text is the host's (SIMD {simd[1]}); a damaged file is refused", flush=True)
@@ -2180,12 +2180,17 @@ def dictate_check(vm):
         require(vm.command("rm data/memory.conf"), "OK")
         if made:
             require(vm.command("rm data"), "OK")
-    head = re.search(r"BENCH: (\d+) CPUS, (\d+) WORKERS; SIMD (AVX2|NONE)", out)
+    head = re.search(r"BENCH: (\d+) CPUS, (\d+) WORKERS; SIMD (AVX2|NEON|NONE)", out)
     assert head and int(head[1]) == vm.cpus >= 2 and int(head[2]) == vm.cpus - 1, out[-2000:]
-    lines = re.findall(r"BENCH: (F32 256X256X256|I8 256X256X256 IN PANELS|THE MODEL ON 331 MS OF SPEECH), (AVX2|NO SIMD): 1 CPU (\d+) US, (\d+) CPUS (\d+) US, THE SAME (VALUES|TEXT)", out)
-    assert len(lines) == 3 * (2 if head[3] == "AVX2" else 1) and all(int(l[3]) == int(head[1]) for l in lines), out[-3000:]
+    lines = re.findall(r"BENCH: (F32 256X256X256|I8 256X256X256 IN PANELS|THE MODEL ON 331 MS OF SPEECH), (AVX2|NEON|NO SIMD): 1 CPU (\d+) US, (\d+) CPUS (\d+) US, THE SAME (VALUES|TEXT)", out)
+    assert len(lines) == 3 * (2 if head[3] != "NONE" else 1) and all(int(l[3]) == int(head[1]) for l in lines), out[-3000:]
+    # The SIMD products against the plain loops on shapes at every kernel's edges: i8 the same, f32 within 1e-5.
+    against = re.search(r"BENCH: (AVX2|NEON) AGAINST THE PLAIN LOOPS: (\d+) PRODUCTS, I8 THE SAME, F32 WITHIN 1E-5 OF EACH ELEMENT'S SIZE \(WORST ([0-9.E+-]+)\)", out)
+    assert (head[3] == "NONE") == (against is None), out[-3000:]
     assert f"TEXT: {TOY_TEXT}" in out and "DIFFERENT" not in out and "DID NOT ANSWER" not in out, out[-2000:]
-    times = ", ".join(f"{l[0].split(' ')[0]} {l[1]} {int(l[2]) // 1000}/{int(l[4]) // 1000} ms" for l in lines[:2])
+    times = ", ".join(f"{l[0].split(' ')[0]} {l[1]} {int(l[2]) // 1000}/{int(l[4]) // 1000} ms" for l in lines[:4])
+    if against:
+        times += f"; {against[1]} against the plain loops: {against[2]} products, i8 the same, f32 at most {against[3]} of an element's size off"
     print(f"PASS: dictate with {head[2]} workers (named in data/memory.conf): products of 256 cubed and the toy's text the same on "
           f"1 CPU and on {head[1]} ({times}, QEMU's emulation, not a machine's); without the line, one CPU", flush=True)
 
@@ -20495,6 +20500,8 @@ def screen_mode_check(args):
 
 REEF_CONF = ("background = aquarium; aquarium-motion = travel; aquarium-seed = 2026; aquarium-fps = 10; scale = 100; "
              "show = time, seconds, date, cpu, memory")
+# Showcase's phases short enough that a few minutes go round them (000-APP-0172).
+REEF_SHOWCASE = "; aquarium-showcase-anemone = 20; aquarium-showcase-travel = 20; aquarium-showcase-fish = 20; aquarium-showcase-blend = 2"
 
 
 def reef_check(args, disk):
@@ -20505,8 +20512,9 @@ def reef_check(args, disk):
     the scene's memory still, the free memory from falling, the fish within 32 and the travel going on, and the food
     (000-APP-0173) within its pool of 24 and eaten. The fish's intelligence (000-APP-0174), off by default: wm says so
     and logs no decision; with --reef-intelligence on, steering-v1 steers them on the CPU, and each minute's decisions,
-    those put off and their time a step are logged and printed. On aarch64 the screen is the firmware's (ramfb sets no
-    other mode)."""
+    those put off and their time a step are logged and printed. With --reef-motion fish-eye or showcase (000-APP-0172)
+    the camera is a fish's first person, the fish named, or Showcase, its phases each logged in order, in place of the
+    travel. On aarch64 the screen is the firmware's (ramfb sets no other mode)."""
     x86 = args.arch == "x86_64"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"] if x86 else [])
     try:
@@ -20516,7 +20524,7 @@ def reef_check(args, disk):
         vm.send("wm\n")
         vm.logged("[WM] READY", mark)
         clean = lambda: to_ordinal(ANSI.sub("", vm.log[mark:]).replace("\r", ""))
-        reef = re.search(r"\[WM\] AQUARIUM SEED 2026 \(SET\): TRAVEL ON (\d+)X(\d+) CELLS, (\d+) KIB, 10 FRAMES A SECOND", clean())
+        reef = re.search(rf"\[WM\] AQUARIUM SEED 2026 \(SET\): {args.reef_motion.upper()} ON (\d+)X(\d+) CELLS, (\d+) KIB, 10 FRAMES A SECOND", clean())
         assert reef, clean()[-3000:]
         begun, latencies = time.monotonic(), []
         while (left := args.reef_minutes * 60 - (time.monotonic() - begun)) > 0:
@@ -20557,7 +20565,12 @@ def reef_check(args, disk):
     assert all(s[6] == scene[0][6] for s in scene), [s[6] for s in scene]  # the scene's memory does not grow
     assert all(s[1] <= 32 for s in scene), [s[1] for s in scene]
     assert all(b[0] > a[0] for a, b in zip(scene, scene[1:])), [s[0] for s in scene]  # its clock goes on
-    assert scene[-1][4] > scene[0][4], [s[4] for s in scene]  # and the camera on through the reef
+    if args.reef_motion == "travel":
+        assert scene[-1][4] > scene[0][4], [s[4] for s in scene]  # and the camera on through the reef
+    else:  # a fish's eyes, named; Showcase's phases in their order
+        assert re.search(r"\[WM\] AQUARIUM FOLLOWS FISH \d+ \((CLOWN|CHROMIS|TANG|UNICORN|MORAY), \d+\.\d\d LONG\)", log), log[-3000:]
+    phases = re.findall(r"\[WM\] AQUARIUM SHOWCASE: ([A-Z ]+?)(?: \d+)?\n", log)
+    assert args.reef_motion != "showcase" or phases[:4] == ["ANEMONE", "TRAVEL", "TO A FISH", "FISH"], phases
     assert scene[1][7] > 0 and scene[-1][7] + 2 >= scene[1][7], [s[7] for s in scene]  # the free memory, after the first minute, does not fall
     assert all(f[2] > 0 for f in frames[1:]), frames
     # Frames drawn in less than half their interval leave room for the 10 a second asked: at least 8 come (a run at
@@ -20573,9 +20586,9 @@ def reef_check(args, disk):
         b = f"  {brain[k][0]:9}  {brain[k][1]:7}  {brain[k][3]:7}  {brain[k][4]:7}" if k < len(brain) else ""
         print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}  {e[0]:4}  {e[1]:5}{b}", flush=True)
     latencies.sort()
-    print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}: the scene's memory "
+    print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}, {args.reef_motion}: the scene's memory "
           f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
-          f"{scene[-1][4] - scene[0][4]} segments travelled, {food[-1][1]} morsels eaten, {f'steering-v1 on the CPU: {brain[-1][0]} decisions, {brain[-1][1]} put off, {brain[-1][3]} us a step on average and {brain[-1][4]} us at most' if brain else 'the intelligence off and no decision made'}, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
+          f"{f'{scene[-1][4] - scene[0][4]} segments travelled' if args.reef_motion == 'travel' else f'{len(phases)} Showcase phases' if phases else 'a fish followed'}, {food[-1][1]} morsels eaten, {f'steering-v1 on the CPU: {brain[-1][0]} decisions, {brain[-1][1]} put off, {brain[-1][3]} us a step on average and {brain[-1][4]} us at most' if brain else 'the intelligence off and no decision made'}, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
           f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of 10, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
           f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 
@@ -22464,6 +22477,7 @@ def main():
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
     parser.add_argument("--reef-intelligence", choices=("off", "on"), default="off", help="the reef suite's fish steered by their rules or by steering-v1 (000-APP-0174)")
+    parser.add_argument("--reef-motion", choices=("travel", "fish-eye", "showcase"), default="travel", help="the reef suite's camera: travelling, a fish's first person or Showcase (000-APP-0172)")
     parser.add_argument("--tap", help="netbench suite over this tap interface (host address 10.0.2.2/24) instead of user networking")
     parser.add_argument("--tts-models-disk", help="a model disk holding tts-ru-vosk-0.7/voice.bin and russian.dic in its MANIFEST.json, for the ttsneural suite (252-APP-0128)")
     parser.add_argument("--asr-model", help="optional Vosk model directory (Russian) to check that tts speech is recognizable")
@@ -22677,7 +22691,8 @@ def main():
             if suite == "reef":  # the screen and the reef it measures (000-APP-0171), the fish's intelligence as asked (000-APP-0174)
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/displays.txt").write_text("mode first 1920x1080\n")
-                (disk / "data/wm.conf").write_text(REEF_CONF + f"; aquarium-intelligence = {args.reef_intelligence}")
+                (disk / "data/wm.conf").write_text(REEF_CONF.replace("aquarium-motion = travel", f"aquarium-motion = {args.reef_motion}") + REEF_SHOWCASE * (args.reef_motion == "showcase")
+                                                   + f"; aquarium-intelligence = {args.reef_intelligence}")
             if suite == "wm":
                 (disk / "docs").mkdir()
                 (disk / "docs/notes.txt").write_text(NOTES, encoding="utf-8")
