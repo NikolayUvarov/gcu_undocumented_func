@@ -8,6 +8,15 @@ import struct
 import zlib
 
 
+def checked_config(text):
+    required = ('HUSH_PARSER', 'CMD_BOOTM', 'CMD_FDT', 'CMD_MEMORY', 'CMD_ITEST',
+                'CMD_SOURCE', 'CMD_MISC', 'CMD_EXT4', 'CMD_EXT4_WRITE', 'CMD_FS_GENERIC')
+    enabled = set(text.splitlines())
+    missing = [name for name in required if 'CONFIG_' + name + '=y' not in enabled]
+    if missing:
+        raise ValueError('U-Boot lacks required commands: ' + ', '.join(missing))
+
+
 def checked_image(data, kind):
     if len(data) < 64:
         raise ValueError('Truncated uImage')
@@ -54,9 +63,13 @@ if load ${devtype} ${devnum}:1 0x45000000 /boot/mind-a733/state; then
 fi
 if test "${mind_mode}" = "firmware"; then
   if load ${devtype} ${devnum}:1 0x42000000 /boot/mind-a733/uefi.uimg; then
-    if iminfo 0x42000000; then
+    if test "${filesize}" = "400040"; then
       if load ${devtype} ${devnum}:1 0x44000000 /boot/mind-a733/board.dtb; then
-        fdt addr 0x44000000
+        if fdt addr 0x44000000; then
+          setenv verify yes
+        else
+          setenv mind_mode none
+        fi
       else
         setenv mind_mode none
       fi
@@ -115,8 +128,10 @@ def main():
     p.add_argument('--ubuntu-script', type=Path, required=True)
     p.add_argument('--firmware', type=Path, required=True)
     p.add_argument('--dtb', type=Path, required=True)
+    p.add_argument('--uboot-config', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     a = p.parse_args()
+    checked_config(a.uboot_config.read_text())
     ubuntu, firmware, captured = a.ubuntu_script.read_bytes(), a.firmware.read_bytes(), a.dtb.read_bytes()
     checked_image(ubuntu, 6)
     checked_image(firmware, 2)
@@ -129,7 +144,7 @@ def main():
     (a.output / 'trial.cmd').write_text(script())
     (a.output / 'trial.scr').write_bytes(wrap_script(script()))
     checked_image((a.output / 'trial.scr').read_bytes(), 6)
-    manifest = {'format': 1, 'status': 'unarmed; not installed', 'captured_dtb_sha256': hashlib.sha256(captured).hexdigest(),
+    manifest = {'format': 1, 'status': 'unarmed; not installed', 'uboot_config_sha256': hashlib.sha256(a.uboot_config.read_bytes()).hexdigest(), 'captured_dtb_sha256': hashlib.sha256(captured).hexdigest(),
                 'files': {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in a.output.iterdir()}}
     (a.output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 

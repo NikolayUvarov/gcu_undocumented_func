@@ -61,6 +61,10 @@ firmware or MIND boots. A generated uImage also needs inspection with U-Boot
 firmware uImage and this board's private DTB. It writes a new, unarmed trial
 directory; it does not install anything or write a device. CRC, type, size
 and the firmware destination are checked before producing the wrapper.
+`--uboot-config` must name the captured U-Boot configuration: preparation
+refuses missing required commands. The vendor disables `iminfo`, so the
+wrapper checks the loaded image length and enables `bootm` CRC verification
+instead. It also refuses a DTB that `fdt addr` rejects.
 All assets are files inside the existing filesystem: no partition, boot0,
 vendor boot package or SPI region is written by this preparation tool.
 

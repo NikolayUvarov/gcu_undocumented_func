@@ -82,3 +82,15 @@ protects DT reservations and installs the A733 tree before loading MIND.
 This addresses the candidate's Linux-specific DT installation path without
 changing the OS loader ABI or signed MIND volume. The probe builds; hardware
 recovery, EFI execution and the final kernel handoff are still unverified.
+
+The probe at `1390748ee` passed the valid-DT and invalid-DT QEMU runs on i9
+(Effector `20261210113550.286138925_006623`); both persisted their expected
+log and reset. Eleven packaging/input tests also passed. The tested EFI
+SHA-256 is `337e68dd9f5804641492b1ab642914539fa8ee30f834d33f51eccfc8582f160e`.
+On the board, the watchdog-only trial consumed its flag and returned to SD
+Ubuntu with a new boot ID, no failed-watchdog marker and the watchdog enabled
+at kernel entry. The first firmware trial was refused before entry: the
+vendor configuration disables `CONFIG_CMD_IMI`. The wrapper now requires
+the captured command configuration, checks the image length and asks
+`bootm` to verify its CRC instead. The refused flag was disarmed; no EFI
+log or successful firmware handoff was inferred from that attempt.
