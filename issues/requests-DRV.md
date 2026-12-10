@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** 2 requests waiting (2026-12-09: `virtio_input`'s device name without its NUL, KRN's; the A733 NPU boundary, MOB's) · **Recorded by:** the kernel track (KRN), 2026-10-09; MOB / Codex, 2026-12-09
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** 3 requests waiting (A733 GMAC, MOB, 2026-12-10; 2026-12-09: `virtio_input`'s device name without its NUL, KRN's; the A733 NPU boundary, MOB's) · **Recorded by:** the kernel track (KRN), 2026-10-09; MOB / Codex, 2026-12-09
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -71,3 +71,28 @@ external vip_* functions. Please include a documented NBG 2.0 loader/runtime
 (or compatible compiler output for this hardware) in the boundary decision;
 do not infer a portable runtime from the Linux execution or bypass the format
 check. The issue records source links, versions and private evidence paths.
+
+### A733 GMAC for native Effector (MOB, 2026-12-10)
+
+**For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 · **Roadmap:** A, D, H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+
+Please number or map the wired driver task. The captured GMAC at 0x04500000
+names `allwinner,sunxi-gmac-210` / `snps,dwmac-5.20`, bound by vendor Linux's
+`dwmac-sunxi` (`st_gmac`); the observed PHY ID is 0x4f51e91b. Ubuntu has a
+1-Gbit/s full-duplex link, SSH and gateway ping. This is not the H618's
+`sun8i_emac` compatibility claim in 100004-DRV-0120.
+
+Establish the descriptor version, DMA address width/cache ownership,
+MDIO/PHY interface and delays, clocks, resets and interrupt forwarding before
+binding. Coordinate resources and init with KRN; reuse the current network
+service interface with NET, requesting an explicit version if it must change.
+MOB can collect scoped board evidence once the owner specifies the missing
+facts. Source inventory and private evidence are in the
+[hardware audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md).
+
+Acceptance requested: native RX/TX and DHCP, sustained bidirectional traffic
+with responsive Effector heartbeats, cable removal/reconnection and driver
+restart without stale DMA ownership, then an update/recovery run on A733 with
+exact firmware/kernel/driver IDs. No deadline or heartbeat assertion is to be
+relaxed to accommodate a blocking driver. Wi-Fi/SDIO and native storage are
+separate dependencies; a Linux link or QEMU network pass closes none of them.

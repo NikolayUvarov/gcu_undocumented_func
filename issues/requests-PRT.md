@@ -1,6 +1,6 @@
 # Requests for the porting track (PRT), not numbered yet
 
-**Owner:** PRT · **Status:** open (AArch64 ELF instruction visibility waiting for review/numbering) · **Recorded by:** MOB / Codex, 2026-12-10
+**Owner:** PRT · **Status:** open (AArch64 ELF instruction visibility and the A733 native PCIe host waiting for review/numbering) · **Recorded by:** MOB / Codex, 2026-12-10
 
 The owner numbers its tasks; this file records dependencies without assigning another track's counter.
 
@@ -50,3 +50,27 @@ The native MMU snapshot also exposes a distinct review question:
 the firmware's TTBR0. The observed firmware MAIR is `0xffbb4400`, versus
 MIND's `0x44ff00`. Review that transition under KRN ownership if needed; no
 MMU fault has been demonstrated and no generic MMU change was made by MOB.
+
+## A733 native PCIe host after firmware exit
+
+**Requested by:** MOB / Codex, 2026-12-10 · **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 after observed kernel entry · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+
+Please number or map the native PCIe-host task. Vendor Linux names
+`sunxi-pcie-v300-rc` at 0x06000000; the bounded Gen1 retry now exposes the
+Realtek 10ec:5765 NVMe endpoint. Ubuntu NVMe-root boot and the EFI probe's
+NVMe reads/writes were tested, while MIND has only reached its persisted
+pre-ExitBootServices HANDOVER marker. Neither observation establishes native
+MIND PCI configuration access after the firmware exits.
+
+Review the host's config/iATU windows and bus ranges, reset/power/PHY and Gen1
+sequence, interrupt/MSI mapping, DMA width and cache ownership. Do not label
+a vendor configuration aperture generic ECAM without establishing its
+semantics. Coordinate with DRV's existing NVMe service; no disk-protocol ABI
+change is presumed. The audit and board record pin the current working Linux
+route and the three-partition disk layout.
+
+Acceptance requested: native enumeration and namespace identity/capacity,
+read verification first, then write/flush/restart in a bounded MIND test region
+only, preserving Ubuntu and the partition table. Record exact firmware and
+kernel IDs and exercise update recovery. This is separate from MOB-0025's SD
+controller and from any eventual SD-less boot or SPI installation.
