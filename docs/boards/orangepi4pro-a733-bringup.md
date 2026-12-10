@@ -303,7 +303,7 @@ native MIND link or verified bidirectional reliability.
 The current native binding finds xHCI through PCI only; its board EHCI list
 contains H3, H616 and A64 compatibles, not A733's vendor nodes. The USB path
 therefore needs explicit A733 platform grants and controller/PHY initialization.
-The requests to [KRN](../../issues/requests-KRN.md#a733-usb-platform-grants)
+The requests to [KRN](../../issues/205-KRN-0343-a733s-usb-controllers-in-init.md)
 and [DRV](../../issues/requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10)
 name the observed port and the qualification needed. A USB serial converter
 plugged into the board is not the DEBUG UART adapter and cannot capture early

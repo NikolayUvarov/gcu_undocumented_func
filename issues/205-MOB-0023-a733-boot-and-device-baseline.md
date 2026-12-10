@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: MIND shell observed on HDMI; native peripherals pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](requests-PRT.md#aarch64-elf-instruction-visibility-at-the-firmware-handoff), [native USB](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](requests-PRT.md#a733-native-pcie-host-after-firmware-exit) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: MIND shell observed on HDMI; native peripherals pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [native USB](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -66,7 +66,7 @@ There is no full green gate or native MIND support claim. The physical observati
 needed next is recorded in [issues-human](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation).
 
 The loader's AArch64 ELF instruction visibility and the EL1 page-table
-transition are now explicit [PRT review requests](requests-PRT.md#aarch64-elf-instruction-visibility-at-the-firmware-handoff).
+transition are now explicit [PRT review requests](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md).
 Native boot completion also waits for that review; these are source-level
 questions, not diagnosed causes of the board's stop. No change to the generic
 loader or MMU is included in MOB's delegated DT/watchdog implementation.
