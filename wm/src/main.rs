@@ -959,6 +959,8 @@ fn main(info: &'static BootInfo) {
                 (next_pattern, next_info) = (0, 0);
                 damage = Damage::new(lent.as_ref().map_or(&[][..], |l| &l.screens[..]));
                 (last_cells, last_cursor) = (Vec::new(), None);
+                // The frames' new places, logged before the scale's line, which a reader of the log waits for.
+                mind::println!("[WM] {}", manager.wm.status());
                 if changed_scale {
                     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS, {}X{} OF THEM", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, term.cols(), term.rows());
                 }
