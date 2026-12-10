@@ -410,7 +410,7 @@ Tests were unchanged. These are regression results, not native USB evidence.
 
 At the end of the two short trials, the remaining USB acceptance was:
 - A checked upload is blocked by the read-only Live volume: init cannot
-  create or scope `data/link`. The [KRN request](../../issues/requests-KRN.md#a-scoped-ram-transfer-directory-for-a-live-boot)
+  create or scope `data/link`. The [KRN request](../../issues/205-KRN-0346-links-files-in-ram-on-a-live-boot.md)
   proposes a confined volatile RAM directory, shared with init's replacement
   reader; no writable persistent-storage behavior is claimed.
 - The Logitech receiver remains on the separate EHCI hub. It has not been

@@ -99,30 +99,3 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 **Problem.** `capture` copies the front task's own screen. Since 177-APP-0094's second part, `wm` with a lent desk (`desk = auto` on two screens or more, `desk = always` on one) draws into the desk alone. So the shell's `screenshot` and PrintScreen show `wm`'s own screen as it was when the desk was lent, not what the screens show. Seen in the code (`compositor/src/main.rs`, `serve`'s `Capture`), not yet on a machine.
 
 **Asked:** while the task in front lends a desk, `capture` gives what the first screen shows: the first screen's rectangle of the lent desk, at the first screen's mode, as today's answer is. The whole desk in one picture would need its size in the answer, so a new call and a minor version. The kernel track chooses; APP's `screenshot` follows either.
-
-
-## A scoped RAM transfer directory for a Live boot
-
-**Asked by:** MOB / Codex, 2026-12-10 · **For:** [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Constitution:** MC-3.8, MC-6.3, MC-12.1, MC-12.3
-
-The first native A733 DWC3 run answers Effector hello and log, but the Live
-El Torito volume is read-only in RAM. Init cannot create or grant data/link:
-`[INIT] link: NO FILES IN data/link (NotFound)`. Thus the checked-transfer
-acceptance criterion cannot be tested on this boot path. Persistent native
-SD/PCIe support is separate work; the board still uses the EFI-preloaded ISO.
-
-Please number and implement, or explicitly delegate, an ephemeral transfer
-root such as `ram:link` for Live boots, confined with the existing VFS scope.
-Init's replacement-image reader must resolve the same root. No global VFS
-client, writable boot volume, persistent-write claim, or silent fallback on
-an ordinary installed boot. Link must state that the storage is volatile;
-its firmware directory must not appear usable when absent. Coordinate any
-link wire/UI wording with LNK. Tests should cover scope confinement, refusal
-of traversal, transfer hashes, replacement from the same root, reboot loss,
-and unchanged installed-boot behavior. This request lies outside the USB
-controller-grants delegation; KRN decides the design and task number.
-The [LNK companion request](requests-LNK.md#links-transfer-root-on-a-live-ram-boot-mob-2026-12-10) records that link's hardcoded filesystem root must agree with the scope volume; a RAM scope alone is insufficient.
-
-Native build `6095805fe`, firmware builder `d4996fea5`; evidence and exact
-artifact hashes will be recorded in the A733 bring-up record. The cable's
-restart and console checks can proceed independently.

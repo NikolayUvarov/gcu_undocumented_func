@@ -224,7 +224,7 @@ The [board record](../docs/boards/orangepi4pro-a733-bringup.md#native-usb-consol
 now records native CH340 enumeration, Effector hello/log and shell commands,
 eight online CPUs and recovery after a usb_host restart. The first Live
 boot still cannot supply writable data/link. This blocks checked transfers
-and is tracked in [the KRN request](../issues/requests-KRN.md#a-scoped-ram-transfer-directory-for-a-live-boot).
+and is tracked in [the KRN request](../issues/205-KRN-0346-links-files-in-ram-on-a-live-boot.md).
 Native SD/PCIe, Ethernet, the separate EHCI keyboard receiver and early UART
 capture remain separate unfinished items; Ubuntu's NVMe evidence does not
 establish MIND storage support.
