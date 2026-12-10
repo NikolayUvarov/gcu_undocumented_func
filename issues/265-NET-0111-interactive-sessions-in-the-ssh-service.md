@@ -56,7 +56,7 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the m
 - **Criteria 3 and 4, where they stand:**
   - The stall is checked in QEMU between two `download` programs, so two clients: one held by a silent server to its deadline while the other logs in first and reads its file. A console beside a stalled session is checked by the host test of the client alone. In the service it waits for `sshc`'s QEMU check.
   - The limits are host-tested as a rule (`tests/ssh_admit_host.rs`). Their refusal reaching the log is not tested.
-- **Two races in the host tests, not in the client**, found while 265-NET-0112 ran them in a loop. On the branch, 762d410df; they come to `main` with the next request.
+- **Two races in the host tests, not in the client**, found while 265-NET-0112 ran them in a loop. Fixed in 762d410df, in `main` since round 218 with 265-NET-0112.
   - The driver sent a step's bytes before the test's check. A window given back as the check took a terminal's bytes then waited while the driver read, and the server waited for that window: `a_mebibyte_through_the_window` failed about one run in four here, Io after 30 s.
   - `a_stalled_server_holds_no_other_connection` took a command that ended within the connect as no output.
 
