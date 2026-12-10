@@ -185,6 +185,15 @@ impl Client {
     /// The channel's bytes received and sent, for the log.
     pub fn counts(&self) -> (u64, u64) { self.counts }
 
+    /// Milliseconds from any fixed point: the keys are exchanged again an hour after the last (265-NET-0112).
+    pub fn clock(&mut self, now: fn() -> u64) { self.t.clock(now); }
+
+    /// The bytes either way after which the keys are exchanged again (1 GiB; lower for a test).
+    pub fn rekey_limit(&mut self, bytes: u64) { self.t.rekey_limit(bytes); }
+
+    /// Key exchanges done after the first.
+    pub fn exchanges(&self) -> u32 { self.t.exchanges }
+
     /// Takes the connection as far as the bytes given allow, signing the login with `keys` when it comes to it.
     pub fn step(&mut self, keys: &mut dyn Keys) -> Result<Phase, Error> {
         let random = self.random;
@@ -214,7 +223,11 @@ impl Client {
         Ok(self.phase)
     }
 
-    fn send(&mut self, payload: &[u8]) -> Result<(), Error> { let random = self.random; self.t.send(payload, &mut |b| random(b)) }
+    // What the server's messages ask sent: past what a key exchange holds, the server is at fault.
+    fn send(&mut self, payload: &[u8]) -> Result<(), Error> {
+        let random = self.random;
+        self.t.send(payload, &mut |b| random(b)).map_err(|e| if e == Error::Again { Error::Protocol } else { e })
+    }
 
     fn packet(&mut self, p: &[u8], keys: &mut dyn Keys) -> Result<(), Error> {
         match self.phase {
@@ -360,9 +373,10 @@ impl Client {
         Ok(())
     }
 
-    // Queued channel data sent within the server's window and packet size, while the bytes to send are few.
+    // Queued channel data sent within the server's window and packet size, while the bytes to send are few and no key
+    // exchange of ours holds them.
     fn flush(&mut self) -> Result<(), Error> {
-        if !matches!(self.phase, Phase::Version | Phase::Ready) || self.close_sent { return Ok(()); }
+        if !matches!(self.phase, Phase::Version | Phase::Ready) || self.close_sent || self.t.paused() { return Ok(()); }
         while !self.queued.is_empty() && self.remote_window > 0 && self.t.io().outgoing.len() < OUTPUT_MAX {
             let n = self.queued.len().min(self.remote_window.min(u32::MAX as u64) as usize).min(self.remote_packet as usize);
             let mut msg = Writer::new(CHANNEL_DATA);
@@ -399,23 +413,26 @@ impl Client {
         Ok(n)
     }
 
-    /// The terminal's new size in characters (`window-change`).
+    /// The terminal's new size in characters (`window-change`); `Again` while a key exchange holds too much.
     pub fn resize(&mut self, cols: u32, rows: u32) -> Result<(), Error> {
         if !matches!(self.purpose, Purpose::Terminal(_)) || self.phase != Phase::Ready { return Err(Error::Protocol); }
         if self.closed { return Err(Error::Closed); }
         let mut w = Writer::new(CHANNEL_REQUEST);
         w.u32(self.remote).string(b"window-change").bool(false).u32(cols).u32(rows).u32(0).u32(0);
-        self.send(&w.data)
+        self.request(&w.data)
     }
 
-    /// A signal for the remote program, by its name without `SIG` (`INT`, `TERM`).
+    /// A signal for the remote program, by its name without `SIG` (`INT`, `TERM`); `Again` as `resize`.
     pub fn signal(&mut self, name: &[u8]) -> Result<(), Error> {
         if !matches!(self.purpose, Purpose::Terminal(_)) || self.phase != Phase::Ready { return Err(Error::Protocol); }
         if self.closed { return Err(Error::Closed); }
         let mut w = Writer::new(CHANNEL_REQUEST);
         w.u32(self.remote).string(b"signal").bool(false).string(name);
-        self.send(&w.data)
+        self.request(&w.data)
     }
+
+    // The caller's request: `Again` while a key exchange holds too much already.
+    fn request(&mut self, payload: &[u8]) -> Result<(), Error> { let random = self.random; self.t.send(payload, &mut |b| random(b)) }
 
     /// Whether the server closed the channel.
     pub fn closed(&self) -> bool { self.closed }

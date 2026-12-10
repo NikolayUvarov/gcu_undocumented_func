@@ -7,6 +7,7 @@ use crate::login::{self, USERAUTH_REQUEST};
 use crate::transport::{Transport, DISCONNECT};
 use crate::wire::{Reader, Writer};
 use crate::{Error, Io, Keys};
+use alloc::collections::VecDeque;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -94,6 +95,8 @@ pub trait Owner {
     fn prompt(&self) -> &str;
     fn files(&mut self) -> &mut dyn Files;
     fn event(&mut self, event: Event<'_>);
+    /// Milliseconds from any fixed point, for the hour after which keys are exchanged again (265-NET-0112).
+    fn clock(&self) -> Option<fn() -> u64> { None }
 }
 
 /// `path` below the root, from `/` or relative to it: `.` dropped, `..` taken back; None when it would leave the root
@@ -117,28 +120,47 @@ enum Mode { Idle, Console, Sftp }
 struct Server<'o, I: Io> {
     t: Transport<I>,
     random: fn(&mut [u8]) -> bool,
+    host: &'o mut dyn Keys,
     owner: &'o mut dyn Owner,
     rights: Rights,
     channel: Option<Channel>,
     // SFTP: the open directories' listings, by handle (a handle with the top bit set).
     dirs: Vec<Option<Vec<(String, Attrs)>>>,
+    // SFTP's requests that came while an answer waited for the client's window, taken after it: within the window the
+    // server gave.
+    later: VecDeque<Vec<u8>>,
+    later_bytes: usize,
 }
 
 /// Serves one connection: the key exchange with `host`, a login, then its channels, until the client closes. Its
 /// end, and why, goes to the owner's log.
-pub fn serve<I: Io>(io: I, host: &mut dyn Keys, owner: &mut dyn Owner, random: fn(&mut [u8]) -> bool) -> Result<(), Error> {
+pub fn serve<'o, I: Io>(io: I, host: &'o mut dyn Keys, owner: &'o mut dyn Owner, random: fn(&mut [u8]) -> bool) -> Result<(), Error> {
+    serve_with(io, host, owner, random, |_| {})
+}
+
+/// As `serve`, `setup` given the transport once its first key exchange is done (a test lowers its rekey limit).
+pub fn serve_with<'o, I: Io>(io: I, host: &'o mut dyn Keys, owner: &'o mut dyn Owner, random: fn(&mut [u8]) -> bool, setup: impl FnOnce(&mut Transport<I>)) -> Result<(), Error> {
     let mut rnd = |b: &mut [u8]| random(b);
-    let t = Transport::accept(io, host, &mut rnd)?;
-    let mut s = Server { t, random, owner, rights: Rights { console: false, files: false }, channel: None, dirs: Vec::new() };
+    let mut t = Transport::accept(io, host, &mut rnd)?;
+    if let Some(now) = owner.clock() { t.clock(now); }
+    setup(&mut t);
+    let mut s = Server { t, random, host, owner, rights: Rights { console: false, files: false }, channel: None, dirs: Vec::new(), later: VecDeque::new(), later_bytes: 0 };
     let result = s.login().and_then(|()| s.connection());
-    let why = match result { Ok(()) | Err(Error::Closed) | Err(Error::Disconnected) => "closed", Err(Error::Refused) => "refused", Err(Error::Mac) => "bad packet", _ => "protocol" };
+    let why = match result {
+        Ok(()) | Err(Error::Closed) | Err(Error::Disconnected) => "closed",
+        Err(Error::Refused) => "refused",
+        Err(Error::Mac) => "bad packet",
+        Err(Error::Algorithms) => "no common algorithm",
+        Err(Error::HostKey) | Err(Error::NoKey) => "host key",
+        _ => "protocol",
+    };
     s.owner.event(Event::End { why });
     match result { Err(Error::Closed) | Err(Error::Disconnected) => Ok(()), other => other }
 }
 
 impl<I: Io> Server<'_, I> {
     fn send(&mut self, payload: &[u8]) -> Result<(), Error> { let random = self.random; self.t.send(payload, &mut |b| random(b)) }
-    fn next(&mut self) -> Result<Vec<u8>, Error> { let random = self.random; self.t.next(&mut |b| random(b)) }
+    fn next(&mut self) -> Result<Vec<u8>, Error> { let random = self.random; self.t.next_serving(&mut |b| random(b), &mut *self.host) }
 
     fn disconnect(&mut self, reason: u32, why: &str) -> Error {
         let mut w = Writer::new(DISCONNECT);
@@ -204,7 +226,7 @@ impl<I: Io> Server<'_, I> {
     // The connection: one session channel at a time, until the client disconnects.
     fn connection(&mut self) -> Result<(), Error> {
         loop {
-            let p = self.next()?;
+            let p = match self.later.pop_front() { Some(p) => { self.later_bytes -= p.len(); p } None => self.next()? };
             let mut r = Reader::new(p.get(1..).ok_or(Error::Protocol)?);
             match p[0] {
                 CHANNEL_OPEN => {
@@ -382,12 +404,19 @@ impl<I: Io> Server<'_, I> {
         while !data.is_empty() {
             let Some(c) = self.channel.as_ref() else { return Ok(()) };
             if c.window == 0 {
+                let sftp = c.mode == Mode::Sftp;
                 let p = self.next()?;
                 let mut r = Reader::new(p.get(1..).ok_or(Error::Protocol)?);
                 match p[0] {
                     CHANNEL_WINDOW_ADJUST => { if r.u32()? != 0 { return Err(Error::Protocol); } let n = r.u32()? as u64; if let Some(c) = self.channel.as_mut() { c.window += n; } }
                     CHANNEL_CLOSE | CHANNEL_EOF => { self.channel = None; return Ok(()); }
-                    _ => {} // the client's data while it does not read: dropped, as the window was its to keep
+                    // SFTP's next requests, after a key exchange that held the client's window back: taken in turn.
+                    CHANNEL_DATA if sftp => {
+                        self.later_bytes += p.len();
+                        if self.later_bytes > WINDOW as usize + 64 * 1024 { return Err(Error::Protocol); }
+                        self.later.push_back(p);
+                    }
+                    _ => {} // a console's input while it does not read: dropped, as the window was its to keep
                 }
                 continue;
             }
