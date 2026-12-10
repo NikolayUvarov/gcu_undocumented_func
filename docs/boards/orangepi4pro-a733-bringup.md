@@ -95,8 +95,8 @@ catalog entry and writer must describe and check the complete A733 layout.
 The exact `cd18692b5` kernel with the existing `watchdog-test` feature was
 packaged as a signed Live ISO, including a RAM-backed volume and confirmed
 slots. This avoids requiring native A733 PCIe during the first kernel trial.
-The nested-partition image passed QEMU through INIT STARTED; the private
-operation result ending in `_006643` records its exact configuration.
+The nested-partition image passed QEMU through INIT STARTED (Effector
+`20261210120855.756229176_006643`); its saved result records the configuration.
 
 The board then persisted `MIND-REACHED 1 1 HANDOVER` and returned to SD Ubuntu.
 This stage precedes ExitBootServices and does not establish kernel entry.
