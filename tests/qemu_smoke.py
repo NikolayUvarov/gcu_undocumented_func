@@ -478,6 +478,10 @@ class VM:
         finally:
             path.unlink(missing_ok=True)
 
+    def keep(self, name, shot):
+        # A frame kept outside the build tree for a look by eye: mind-core-<name>.ppm in the temporary directory.
+        (Path(tempfile.gettempdir()) / f"mind-core-{name}.ppm").write_bytes(shot)
+
     def close(self):
         if self.qmp_file is not None:
             self.qmp_file.close()
@@ -18728,8 +18732,8 @@ def wm_suite(vm):
 
     # The desktop background (000-APP-0047, 000-APP-0050): data/wm.conf says none (the ░ cells as before) or an image
     # (BMP, PNG or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
-    # it (checked below). `again` takes a second screenshot that long after the first.
-    def desktop_alone(conf, again=0):
+    # it (checked below). `again` takes a second screenshot that long after the first; `keep` names the last one kept.
+    def desktop_alone(conf, again=0, keep=None):
         require(vm.command(f"write data/wm.conf {conf}"), "WROTE")
         vm.send("wm\n")
         out = wait("[WM] READY", lines=0)
@@ -18739,6 +18743,7 @@ def wm_suite(vm):
         if again:
             time.sleep(again)
             shots.append(vm.screenshot())
+        if keep: vm.keep(keep, shots[-1])
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
         require(wait("RESUMED.", lines=0).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
         _, size, _, _ = shots[0].split(b"\n", 3)
@@ -18787,7 +18792,7 @@ def wm_suite(vm):
     mark = len(seen)
     # The NPU asked for the fish's intelligence is named and refused, not replaced by the CPU (000-APP-0174).
     out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; "
-                                        "aquarium-intelligence = on; aquarium-brain = npu", again=.5)
+                                        "aquarium-intelligence = on; aquarium-brain = npu", again=.5, keep="aquarium")
     require(out, "[WM] BACKGROUND background = aquarium;")
     require(out, "[WM] AQUARIUM INTELLIGENCE ON REFUSED: NO NPU BACKEND ON MIND CORE YET; THE FISH STEER BY THEIR RULES")
     assert "[WM] AQUARIUM BRAIN" not in "".join(seen[mark:]), "".join(seen[mark:])[-2000:]
@@ -18804,7 +18809,8 @@ def wm_suite(vm):
     # name, the scene going on, and the picture moves.
     # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).
     out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; aquarium-motion = fish-eye; "
-                                        "aquarium-follow = 9999; aquarium-intelligence = on; aquarium-brain-rate = 2; aquarium-brain-budget = 1000", again=.5)
+                                        "aquarium-follow = 9999; aquarium-intelligence = on; aquarium-brain-rate = 2; aquarium-brain-budget = 1000", again=.5,
+                                        keep="fish-eye")
     require(out, "[WM] AQUARIUM SEED 7 (SET): FISH-EYE ON ")
     eye = re.search(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \((CLOWN|CHROMIS|TANG|UNICORN|MORAY), (\d+\.\d\d) LONG\)", out)
     assert eye, out[-2000:]
@@ -18831,6 +18837,7 @@ def wm_suite(vm):
     require(shown.split("[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")[-1], "[WM] AQUARIUM INTELLIGENCE OFF: THE FISH STEER BY THEIR RULES")
     show_fish = re.findall(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \(", shown.split("[WM] AQUARIUM SHOWCASE: TRAVEL")[-1])
     assert show_fish, shown[-2000:]
+    vm.keep("showcase", vm.screenshot())
     vm.hmp("sendkey alt-q"); vm.serial(enter=False)
     require(wait("RESUMED.", lines=0).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
     # The desk lent to the compositor (177-APP-0094, display.wit 1.7): with `desk = always` wm draws even QEMU's one
@@ -20389,6 +20396,7 @@ def reef_check(args, disk):
             vm.serial(enter=False)
         time.sleep(61)  # the last minute's lines
         log = clean()
+        vm.keep("reef", vm.screenshot())
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
         vm.logged("RESUMED.", mark)
     finally:
