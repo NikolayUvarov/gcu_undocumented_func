@@ -17,7 +17,7 @@ SIZE = 4 * 1024 * 1024
 
 
 def prepare_platform(platform):
-    """Remove SPI writes and project-specific artwork from the development image."""
+    """Prepare RAM variables, distributable artwork and the OS framebuffer handoff."""
     package_dir = platform / 'Platform/OrangePi/OrangePi4ProPkg'
     dsc = package_dir / 'OrangePi4Pro.dsc'
     fdf = package_dir / 'OrangePi4Pro.fdf'
@@ -49,8 +49,15 @@ def prepare_platform(platform):
                    'Platform/OrangePi/OrangePi4ProPkg/Drivers/OrangePiLogoDxe/OrangePiLogoDxe.inf'):
         text = replace_once(text, '  ' + module + '\n', '')
         volume = replace_once(volume, '  INF  ' + module + '\n', '')
+    hdmi = package_dir / 'Drivers/SunxiHdmiDxe/SunxiHdmiDxe.c'
+    display = replace_once(hdmi.read_text(),
+                           '  MmioAnd32 (DE_VCH0 + 0x00, ~(UINT32)BIT0);       // layer off: no more framebuffer reads\n'
+                           '  MmioWrite32 (DE_BLD + 0x00, 0x00000000);          // blender pipes off\n',
+                           '  // MIND uses the reserved GOP framebuffer after ExitBootServices.\n'
+                           '  (VOID)Event;\n  (VOID)Context;\n')
     dsc.write_text(text)
     fdf.write_text(volume)
+    hdmi.write_text(display)
 
 
 def package(fd, timestamp):
@@ -144,6 +151,7 @@ def main():
                         platform=PLATFORM, entry_offset=entry, load_address=BASE,
                         variable_storage='RAM only; no SPI FVB/FTW driver',
                         artwork='Upstream bitmap logo driver omitted',
+                        display_handoff='Reserved GOP scanout retained after ExitBootServices',
                         builder_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                         source_date_epoch=epoch, host=dict(zip(('system', 'node', 'release', 'version', 'machine'), os.uname())),
                         compiler=subprocess.check_output(['aarch64-linux-gnu-gcc', '--version'], text=True).splitlines()[0],

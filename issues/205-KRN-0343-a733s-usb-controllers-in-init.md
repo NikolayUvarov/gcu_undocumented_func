@@ -1,6 +1,6 @@
 # 205-KRN-0343 — A733's USB controllers in init: the DWC3's xHCI from the device tree, for Effector's cable
 
-**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** open (2026-12-10) · **Blocked by:** the wakeupgen interrupt parent ([205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md)); the driver's side is DRV's (`requests-DRV.md`, "A733 USB host and CH340 link") · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-10: MOB / Codex makes it on `codex/205-PRT-0021-a733-firstboot`) · **Blocked by:** — (the driver's side is [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md), DRV's, made in parallel) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -34,6 +34,17 @@ MOB's request of 2026-12-10, for [205-MOB-0023](205-MOB-0023-a733-boot-and-devic
 5. **Who does what.**
    - MOB / Codex may make steps 1 to 4 on its branch, citing this task; KRN reviews and lands them through the queue.
    - The DWC3's host-mode start, PHY and clocks in `usb_host` are DRV's to number or delegate.
+
+## The slot contract (agreed 2026-12-10, DRV, MOB, KRN)
+
+`ALL/2026-12-10T1907Z-DRV-…` and its correction at 1914Z, accepted by MOB at 1917Z.
+
+- **`SLOT_DEV0`:** the DWC3 node's whole range as one MMIO capability (0x06a00000, 1 MiB). The xHCI's capability registers are at +0, the DWC3's globals at +0xC100.
+- **`SLOT_MEM`:** the xHCI's DMA region, as for a PCI xHCI; below 4 GiB unless HCCPARAMS1.AC64 says otherwise.
+- **No interrupt slot:** `usb_host` polls. So the wakeupgen parent (KRN-0340) is not needed for this.
+- **Arguments:** `snps,dwc3 allwinner,sunxi-plat-dwc3`. With them `usb_host` starts the DWC3 in host mode (205-DRV-0136); a PCI xHCI's path is unchanged.
+- **Clocks, resets, PHY and power outside the range** are init's (step 2). The driver writes only inside its range.
+- **Before the landing request** the x86 USB groups pass ("x86: USB image", the usb, ehci and ohci suites) and the host tests, since `usb_host` is shared.
 
 ## Acceptance criteria
 
