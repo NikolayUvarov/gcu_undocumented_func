@@ -959,8 +959,22 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert!(Config::default().format().contains("aquarium-motion = aquarium\naquarium-speed = 5\naquarium-fish = 3\naquarium-brightness = 90\naquarium-fps = 10\naquarium-animation = on\naquarium-seed = random\n"));
     let (c, problems) = Config::parse("aquarium-motion = swim\naquarium-speed = 11\naquarium-fish = 0\naquarium-brightness = 5\naquarium-fps = 30\naquarium-animation = off\naquarium-seed = -1\nbackground = aquarium now");
     assert_eq!(problems.len(), 8, "{:?}", problems);
-    assert!(problems[0].contains("aquarium-motion is aquarium or travel") && problems[7].contains("or aquarium"), "{:?}", problems);
+    assert!(problems[0].contains("aquarium-motion is aquarium, travel, fish-eye or showcase") && problems[7].contains("or aquarium"), "{:?}", problems);
     assert_eq!((c.aquarium, c.picture), (d, Picture::Abstract));
+    // First person and Showcase (000-APP-0172): the fish followed by its number, Showcase's times in seconds.
+    assert_eq!((d.follow, d.show), (aquarium::Follow::Auto, aquarium::Showtimes { anemone: 30, travel: 45, fish: 40, blend: 5 }));
+    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\ndesk = auto\n"), "{}", Config::default().format());
+    let (c, problems) = Config::parse("aquarium-motion = fish-eye; aquarium-follow = 12\naquarium-showcase-anemone = 10; aquarium-showcase-travel = 600 s\n\
+                                       aquarium-showcase-fish = 20; aquarium-showcase-blend = 30");
+    assert!(problems.is_empty(), "{:?}", problems);
+    assert_eq!((c.aquarium.motion, c.aquarium.follow, c.aquarium.show), (Motion::FishEye, aquarium::Follow::Number(12), aquarium::Showtimes { anemone: 10, travel: 600, fish: 20, blend: 30 }));
+    assert_eq!(Config::parse(&c.format()).0, c);
+    assert_eq!(Config::parse("aquarium-motion = showcase").0.aquarium.motion, Motion::Showcase);
+    let (c, problems) = Config::parse("aquarium-follow = 0\naquarium-follow = fish\naquarium-showcase-anemone = 9\naquarium-showcase-fish = 601\naquarium-showcase-blend = 1\naquarium-showcase-travel = soon");
+    assert_eq!(problems.len(), 6, "{:?}", problems);
+    assert!(problems[0].contains("aquarium-follow is auto or a fish's number, 1 or more") && problems[2].contains("aquarium-showcase-anemone is 10 to 600 seconds")
+            && problems[4].contains("aquarium-showcase-blend is 2 to 30 seconds"), "{:?}", problems);
+    assert_eq!(c.aquarium, d);
 
     // Shown: the reef waits for wm's cells, then starts on them; a frame of 100 ms at 10 a second, and it moves.
     let read_nothing = &mut |_: &str| None;
@@ -1013,8 +1027,21 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert!(b.change(paused.clone(), read_nothing).is_none() && b.scene.is_some() && !b.moving());
     b.started = false;
     paused.aquarium.motion = Motion::Travel;
-    assert!(b.change(paused, read_nothing).is_none() && b.started, "another motion: the reef starts again");
+    assert!(b.change(paused.clone(), read_nothing).is_none() && b.started, "another motion: the reef starts again");
     assert_eq!(b.scene.as_ref().unwrap().settings.motion, Motion::Travel);
+    // fish-eye and showcase keep the reef and its fish, the camera turning there (000-APP-0172)
+    paused.aquarium.paused = false;
+    assert!(b.change(paused.clone(), read_nothing).is_none());
+    b.advance(1000);
+    let (steps, fish) = (b.scene.as_ref().unwrap().world().steps, b.scene.as_ref().unwrap().world().made);
+    assert!(steps > 0);
+    for motion in [Motion::FishEye, Motion::Showcase] {
+        b.started = false;
+        paused.aquarium.motion = motion;
+        assert!(b.change(paused.clone(), read_nothing).is_none() && b.started, "{:?} said in the log", motion);
+        let w = b.scene.as_ref().unwrap().world();
+        assert_eq!((w.motion, w.steps, w.made), (motion, steps, fish), "the same reef");
+    }
     assert!(b.change(Config::default(), read_nothing).is_none() && b.scene.is_none() && b.cell(10, 10).is_none(), "the pattern: the reef freed");
     assert!(b.change(config, read_nothing).is_none() && b.scene.is_some(), "the cells known: it starts at once");
 
@@ -1029,8 +1056,35 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!(rows[1..6].iter().map(|r| r.0).collect::<Vec<_>>(), SCENE_ROWS);
     assert!(rows[1].1.contains("< aquarium >") && rows[5].1.contains("< on >  a new reef at each start") && rows[18].1.contains("< 10 a second >"), "{:?}", rows);
     s.key(key(KEY_DOWN), &chosen);
-    let Outcome::Changed(travel) = s.key(key(KEY_LEFT), &chosen) else { panic!("motion") };
+    let Outcome::Changed(travel) = s.key(key(KEY_RIGHT), &chosen) else { panic!("motion") };
     assert_eq!(travel.aquarium.motion, Motion::Travel);
+    // On to fish-eye and showcase, and back round to the aquarium (000-APP-0172).
+    let Outcome::Changed(eye) = s.key(key(KEY_RIGHT), &travel) else { panic!("motion") };
+    let Outcome::Changed(show) = s.key(key(KEY_RIGHT), &eye) else { panic!("motion") };
+    assert_eq!((eye.aquarium.motion, show.aquarium.motion), (Motion::FishEye, Motion::Showcase));
+    let Outcome::Changed(round) = s.key(key(KEY_RIGHT), &show) else { panic!("motion") };
+    assert_eq!(round.aquarium.motion, Motion::Aquarium);
+    assert!(s.rows(&show)[1].1.contains("< showcase >  anemone 30 s, travel 45 s, a fish 40 s"), "{:?}", s.rows(&show)[1]);
+    // fish-eye's Camera row chooses the fish: auto, then the live fish's numbers in order, and round again.
+    assert!(s.rows(&eye)[1].1.contains("< fish-eye >") && s.rows(&eye)[2].0 == "Follow" && settings::row_name(&eye, 2) == "Follow");
+    s.key(key(KEY_DOWN), &eye);
+    assert_eq!(s.key(key(KEY_RIGHT), &eye), Outcome::Stay, "no fish known yet");
+    assert_eq!(s.message.as_deref(), Some("No fish here to follow yet: auto takes the nearest that comes"));
+    s.fish = (Some(3), vec![1, 3, 5]);
+    assert_eq!(s.rows(&eye)[2].1, "< auto >  the nearest fish: fish 3 of 3");
+    let Outcome::Changed(one) = s.key(key(KEY_RIGHT), &eye) else { panic!("follow") };
+    let Outcome::Changed(three) = s.key(key(KEY_RIGHT), &one) else { panic!("follow") };
+    assert_eq!((one.aquarium.follow, three.aquarium.follow), (aquarium::Follow::Number(1), aquarium::Follow::Number(3)));
+    assert_eq!(s.rows(&three)[2].1, "< fish 3 >  of 3 fish here");
+    assert_eq!(s.rows(&one)[2].1, "< fish 1 >  not here: fish 3 instead");
+    let Outcome::Changed(five) = s.key(key(KEY_LEFT), &eye) else { panic!("follow") };
+    assert_eq!(five.aquarium.follow, aquarium::Follow::Number(5));
+    let Outcome::Changed(auto) = s.key(key(KEY_RIGHT), &five) else { panic!("follow") };
+    assert_eq!(auto.aquarium.follow, aquarium::Follow::Auto);
+    let gone = Config { aquarium: aquarium::Settings { follow: aquarium::Follow::Number(4), ..eye.aquarium }, ..eye.clone() };
+    let Outcome::Changed(next) = s.key(key(KEY_RIGHT), &gone) else { panic!("follow") };
+    assert_eq!(next.aquarium.follow, aquarium::Follow::Number(5), "a number no fish has: the next that is here");
+    s.key(key(KEY_UP), &eye);
     s.key(key(KEY_DOWN), &travel);
     let mut held = travel.clone();
     held.aquarium.speed = 0;

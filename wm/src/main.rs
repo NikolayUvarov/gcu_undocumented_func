@@ -558,15 +558,45 @@ fn place_reef(backdrop: &mut Backdrop, term: &Terminal, cell: (usize, usize)) ->
     problem
 }
 
-// `[WM] AQUARIUM SEED 3 (RANDOM): TRAVEL ON 160X50 CELLS, 181 KIB, 10 FRAMES A SECOND` when a reef started: the seed
-// gives the same reef again (`aquarium-seed`).
+// `[WM] AQUARIUM SEED 3 (RANDOM): TRAVEL ON 160X50 CELLS, 181 KIB, 10 FRAMES A SECOND` when a reef started or its
+// motion changed: the seed gives the same reef again (`aquarium-seed`).
 fn reef_line(backdrop: &mut Backdrop) {
     if !core::mem::take(&mut backdrop.started) { return; }
     let Some(scene) = backdrop.scene.as_ref() else { return };
-    let motion = if scene.settings.motion == wm::aquarium::Motion::Travel { "TRAVEL" } else { "AQUARIUM" };
+    let motion = wm::aquarium::MOTIONS.iter().find(|m| m.1 == scene.settings.motion).map_or("aquarium", |m| m.0).to_uppercase();
     let grid = scene.grid();
     mind::println!("[WM] AQUARIUM SEED {} ({}): {} ON {}X{} CELLS, {} KIB, {} FRAMES A SECOND", scene.seed, if scene.settings.seed.is_some() { "SET" } else { "RANDOM" }, motion,
                    grid.cols, grid.rows, scene.workspace() / 1024, scene.settings.fps);
+}
+
+// The fish the aquarium follows and Showcase's phase, each when it changed, and a fish number no fish has (000-APP-0172):
+// `[WM] AQUARIUM FOLLOWS FISH 7 (CLOWN, 0.94 LONG)`, `[WM] AQUARIUM SHOWCASE: FISH`. The Settings page learns the live
+// fish's numbers from it.
+fn fish_lines(backdrop: &mut Backdrop, manager: &mut Wm) {
+    let Some(scene) = backdrop.scene.as_mut() else { return };
+    if let Some(n) = scene.refused.take() {
+        let kept = scene.world().followed().map_or(String::from("the camera goes on"), |f| format!("fish {} followed", f.0));
+        mind::println!("[WM] AQUARIUM FOLLOW {} REFUSED: NO FISH HAS THAT NUMBER; {}", n, kept.to_uppercase());
+    }
+    let (follow, phase) = scene.news();
+    match follow {
+        Some(Some((tag, design, length))) => mind::println!("[WM] AQUARIUM FOLLOWS FISH {} ({}, {}.{:02} LONG)", tag, format!("{:?}", design).to_uppercase(), length >> 16, ((length & 0xFFFF) * 100) >> 16),
+        Some(None) => mind::println!("[WM] AQUARIUM FOLLOWS NO FISH: THE CAMERA TRAVELS"),
+        None => {}
+    }
+    if let Some((phase, station)) = phase {
+        let name = match phase {
+            wm::aquarium::Phase::Anemone => format!("ANEMONE {}", station),
+            wm::aquarium::Phase::Travel => String::from("TRAVEL"),
+            wm::aquarium::Phase::ToFish => String::from("TO A FISH"),
+            wm::aquarium::Phase::Fish => String::from("FISH"),
+            wm::aquarium::Phase::FromFish => String::from("FROM THE FISH"),
+            wm::aquarium::Phase::Return => format!("TO ANEMONE {}", station),
+        };
+        mind::println!("[WM] AQUARIUM SHOWCASE: {}", name);
+    }
+    manager.fish = scene.world().tags();
+    if let Mode::Settings(settings) = &mut manager.mode { settings.fish.clone_from(&manager.fish); }
 }
 
 // The background's frame time, logged at the first frame and then once a minute (000-APP-0091): what drawing it and
@@ -817,6 +847,7 @@ fn main(info: &'static BootInfo) {
     backdrop.seed = mind::random::u64().unwrap_or_else(|| mind::time::uptime_ms() as u64) as u32;
     let problem = place_reef(&mut backdrop, &term, cell).or(problem);
     let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new() };
+    fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
     (manager.wm.pixels, manager.wm.scale, backdrop.zoom) = (pixels, scale, scale as usize);
     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS ON {}X{}", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, pixels.0, pixels.1);
@@ -1168,6 +1199,7 @@ fn main(info: &'static BootInfo) {
                     let (pointer_before, desk_before) = ((backdrop.config.pointer, backdrop.config.pointer_colour), backdrop.config.desk);
                     let problem = backdrop.change(config, &mut |file| read_file(file, 32 << 20));
                     reef_line(&mut backdrop);
+                    fish_lines(&mut backdrop, &mut manager.wm);
                     manager.wm.background = backdrop.config.clone();
                     manager.wm.desk.background = backdrop.shown();
                     (next_pattern, next_info) = (0, 0);
@@ -1318,6 +1350,7 @@ fn main(info: &'static BootInfo) {
         if backdrop.shown() && (pattern_due || now >= next_info) {
             if pattern_due {
                 backdrop.advance(now - last_pattern);
+                fish_lines(&mut backdrop, &mut manager.wm);
                 // The aquarium keeps its frames a second: the next frame is due an interval after this one was, not after
                 // it began late, unless it is a whole interval late (000-APP-0171).
                 let interval = backdrop.interval();

@@ -637,6 +637,8 @@ pub struct Wm {
     pub lister: crate::settings::Lister,
     /// The battery as last read (211-APP-0070), None without one; its item shows the minutes in place of the charge.
     pub battery: Option<Power>,
+    /// The aquarium's fish followed and every live fish's number (000-APP-0172), for the Settings page.
+    pub fish: (Option<u32>, Vec<u32>),
     pub battery_minutes: bool,
     /// MIND Hub's requests that wait for the user, as `improve` last saw them (100003-APP-0153): a mark left of the battery.
     pub hub: Vec<u64>,
@@ -690,7 +692,7 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, title_press: None, menu_screen: 0 } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, title_press: None, menu_screen: 0 } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
@@ -1139,7 +1141,7 @@ impl Wm {
         let first = self.first();
         let mut settings = Settings::new(&self.background, (first.w, first.h));
         (settings.shell, settings.lister) = (self.shell, self.lister);
-        (settings.pixels, settings.scale) = (self.pixels, self.scale);
+        (settings.pixels, settings.scale, settings.fish) = (self.pixels, self.scale, self.fish.clone());
         self.mode = Mode::Settings(settings);
     }
 
