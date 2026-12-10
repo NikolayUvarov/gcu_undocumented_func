@@ -205,7 +205,9 @@ fn words(error: ssh::Error) -> &'static str {
         ssh::Error::NoKey => "NO SIGNATURE FROM THE KEY SERVICE (NO DEVICE KEY, OR ITS LOGINS USED)",
         ssh::Error::Protocol => "THE SERVER BROKE THE PROTOCOL",
         ssh::Error::NoEntropy => "NO RANDOM SOURCE: THE SSH SERVICE CONNECTS NOWHERE",
-        _ => "THE SSH SERVICE FAILED",
+        ssh::Error::Invalid => "THE SSH SERVICE CALLED THE REQUEST INVALID",
+        ssh::Error::NotFound | ssh::Error::Permission => "THE SSH SERVICE HOLDS NO SUCH SESSION FOR SSHC",
+        ssh::Error::Failed => "THE SSH SERVICE FAILED",
     }
 }
 
@@ -395,7 +397,8 @@ fn main(info: &'static BootInfo) {
         ui.screen = Some(Screen { term, vt: Vt::new(cols, rows), title, shown_title: String::new(), back: 0, note: Vec::new() });
     }
     ui.say(&format!("Connecting to {}…", peer));
-    let size = ui.screen.as_ref().map(|s| (s.vt.cols().min(u16::MAX as usize) as u16, s.vt.rows().min(u16::MAX as usize) as u16)).unwrap_or((0, 0));
+    // With no pty the size is unused, but the service refuses a zero one: 80 × 24 then.
+    let size = ui.screen.as_ref().map(|s| (s.vt.cols().min(u16::MAX as usize) as u16, s.vt.rows().min(u16::MAX as usize) as u16)).unwrap_or((80, 24));
     let address = match resolve(&args.host) {
         Ok(address) => address,
         Err(Some(why)) => failed(&mut ui, &args, &peer, &why),

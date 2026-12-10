@@ -190,7 +190,7 @@
 
 ### F11. `mind::vt` — эмулятор терминала (265-APP-0167)
 
-- **Что это.** `libmind/src/vt.rs` за признаком `alloc`: эмулятор VT100/xterm для программ, которые показывают экран удалённой программы: `telnet` ([265-APP-0168](../../issues-done/265-APP-0168-telnet.done)) и `sshc` ([265-APP-0169](../../issues/265-APP-0169-an-interactive-ssh-client.md)). Тип терминала, за который он отвечает, — `xterm`.
+- **Что это.** `libmind/src/vt.rs` за признаком `alloc`: эмулятор VT100/xterm для программ, которые показывают экран удалённой программы: `telnet` ([265-APP-0168](../../issues-done/265-APP-0168-telnet.done)) и `sshc` ([265-APP-0169](../../issues-done/265-APP-0169-an-interactive-ssh-client.done)). Тип терминала, за который он отвечает, — `xterm`.
 - **Его API.**
   - `Vt::new(cols, rows)` и `feed(&[u8])` для байтов удалённой стороны;
   - `cell(x, y)`, `row(back, y)`, `text(y)`, `cursor()`, `title()`, `alternate()`, `history_len()`;

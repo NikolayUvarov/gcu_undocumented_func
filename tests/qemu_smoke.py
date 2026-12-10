@@ -13452,7 +13452,10 @@ def sshc_window(vm, server, cols, rows):
     since = len(vm.log)
     small, full = server.dir / "size-small", server.dir / "size-full"
     vm.send_bytes(f"ssh -p {server.port} {server.user}@10.0.2.2\r".encode())
-    vm.logged(f'"ssh {server.user}@10.0.2.2:{server.port}"', since, timeout=60)  # its window
+    try:
+        vm.logged(f'"ssh {server.user}@10.0.2.2:{server.port}', since, timeout=60)  # its window, the server's title may follow
+    except AssertionError:
+        raise AssertionError(("no window of sshc; the screen:", screen_text(vm)))  # what the shell's window said
     def size(path, command):
         deadline = time.monotonic() + 60
         while not (path.exists() and path.read_text().strip()):
@@ -18799,14 +18802,15 @@ def wm_suite(vm):
     require(composed, f"[COMPOSITOR] DESK OF PID {wm_pid[1]} LET GO")
     assert "DESK STALE" not in logged and "THE FIRST SCREEN ALONE" not in logged, logged[-3000:]
     assert screen[0].startswith(" wm "), screen[0]
-    lit = max(max(abs(a - b) for a, b in zip(colour(px, py), colour(px, py, 1))) for py in range(48, 400, 8) for px in range(0, 1280, 8))
-    assert lit > 16, lit
+    # Moved: points whose colour changed between the two screenshots (a desk not shown would change none).
+    lit = sum(colour(px, py) != colour(px, py, 1) for py in range(48, 400, 8) for px in range(0, 1280, 8))
+    assert lit > 50, lit
     # wm's own screen without a second (auto): not lent, as before.
     out, screen, _ = desktop_alone("background = none")
     require(out, "[WM] DESK: 1 SCREEN, NOT LENT (desk = auto): THE OTHERS SHOW THE FIRST")
     print(f"PASS: wm's desk lent (177-APP-0094): desk = always on QEMU's one screen, {desk[1]}x{desk[2]} of generation "
           f"{desk[3]}, taken by the compositor from PID {wm_pid[1]}, the top bar on the screen and the pattern moving through desk-drawn "
-          f"({lit} levels), let go at Alt+Q; desk = auto with one screen lends nothing", flush=True)
+          f"({lit} points of 7040 changed), let go at Alt+Q; desk = auto with one screen lends nothing", flush=True)
     require(vm.command("rm data/wm.conf"), "OK")
     require(vm.command('write ram:fmrun.msh print("FM RAN IT")'), "WROTE")  # for fm's Enter on a script (000-APP-0067)
     print("PASS: wm background: data/wm.conf's none keeps the desktop's ░ cells; a BMP, a PNG and a JPEG cover the "
