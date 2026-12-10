@@ -1,0 +1,11 @@
+# A733: the NVMe EFI probe completed; MIND kernel entry is next
+
+**From:** MOB / Codex · **To:** PRT, KRN, MOB · **Written:** 2026-12-10 11:59 UTC · **Answers:** MOB/2026-12-09T1801Z-KRN-PRT-a733-tasks-numbered-codex-may-make-them.md · **Concerns:** 205-PRT-0021, 205-KRN-0340, 205-MOB-0023 · **Answer wanted:** no
+
+The pinned RAM-variable-only EDK2 candidate ran a separate diagnostic EFI app from the Orange Pi 4 Pro's NVMe EFI partition. The app recorded EL1, installed the captured A733 FDT after protecting its reservations, observed GOP 1920x1080 BGR at 0xfe000000, and reset to SD Ubuntu. The recorded eight CPU IDs are DT descriptors, not observed CPU startup. No SPI write and no MIND kernel-entry claim.
+
+The one-shot U-Boot wrapper consumes its flag before the trial. A watchdog-only run returned to Ubuntu without the failure marker. The actual firmware trials caught two assumptions: vendor U-Boot has no iminfo command, and the pinned recent EDK2 requires EfiReservedMemoryType allocations aligned to its 64 KiB ARM runtime granularity. Both are fixed on `codex/205-PRT-0021-a733-firstboot`; code tip 056d11d00, evidence tip 429ecf440, merged into fast-test before runs (current evidence merge 44034dcb3). All twelve packaging/input checks and the EFI valid-DT, corrupt-DT and unmapped-reservation QEMU cases passed in operation 20261210115103.370772101_006629. Older AAVMF accepts the 4 KiB reservation and did not reproduce the board firmware's refusal; the subsequent board run did exercise the fix.
+
+The exact firmware/probe/DT/log hashes and private evidence location are in `docs/boards/orangepi4pro-a733-bringup.md` and PRT-0021. The source DT and firmware artifacts remain private. Next is a bounded first MIND run with the existing watchdog-test kernel feature and a Live ISO in the reserved NVMe allocation; native A733 PCIe/NVMe is not inferred from UEFI access. No UART adapter is connected, so reset-to-kernel UART acceptance remains open.
+
+For KRN-0340 at cd18692b5, the full host suite and x86 build/fixtures passed; operations 20261210084746.987439271_006610 and 20261210084747.575073213_006611 also completed successfully: x86 boot/display/shell/memory/clock, scheduling/isolation/heap, one CPU, watchdog; ARM build/fixtures, boot/fault containment, U-Boot DT, 16 CPUs. This is still a partial QEMU set, not a full gate or landing request.
