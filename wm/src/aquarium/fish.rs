@@ -114,6 +114,8 @@ pub enum Role { Resident { home: V3, station: i64 }, Wander, Follow { leader: u6
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Fish {
     pub id: u64, pub design: Design, pub length: F, pub role: Role,
+    /// Its number for people (000-APP-0172): the order the reef made it in, from 1; `aquarium-follow` names it.
+    pub tag: u32,
     pub pos: V3, pub yaw: F, pub pitch: F, pub speed: F, pub effort: F, pub phase: F, pub spin: F,
     /// Where it heads, how hard it wants to swim there, and for how long more it keeps that aim (seconds).
     pub target: V3, pub cruise: F, pub timer: F, pub rest: F,
@@ -128,7 +130,7 @@ const DRAG1: F = q!(0.6);
 
 impl Fish {
     pub fn new(id: u64, design: Design, length: F, role: Role, pos: V3, yaw: F, rng: Rng) -> Self {
-        Self { id, design, length, role, pos, yaw, pitch: 0, speed: q!(0.2), effort: q!(0.5), phase: 0, spin: 0, target: pos, cruise: q!(0.6), timer: 0, rest: 0, rng }
+        Self { id, design, length, role, tag: 0, pos, yaw, pitch: 0, speed: q!(0.2), effort: q!(0.5), phase: 0, spin: 0, target: pos, cruise: q!(0.6), timer: 0, rest: 0, rng }
     }
 
     /// The direction it swims in.
@@ -189,7 +191,8 @@ impl Fish {
         if centre.x + margin < 0 || centre.x - margin > (grid.cols as i64) << 16 || centre.y + margin < 0 || centre.y - margin > (grid.rows as i64) << 16 { return; }
         let pose = Pose::new(self);
         let light = V3::new(q!(-0.451), q!(0.752), q!(-0.481));
-        let half = V3::new(q!(-0.263), q!(0.438), q!(-0.860)); // halfway between the light and the camera: the glint
+        // halfway between the light and the way to the camera: the glint
+        let half = if view.level { V3::new(q!(-0.263), q!(0.438), q!(-0.860)) } else { light.sub(view.fwd).unit() };
         // The body: rings along it, as many as it covers columns twice, each of as many points as it covers rows.
         let ns = ((cols >> 15) as usize).clamp(8, 160);
         let rows = mul(cols, 2 * q!(0.24)) / 2;
@@ -204,7 +207,7 @@ impl Fish {
             for &(v, c) in ring.iter().take(nt) {
                 let local = V3::new(x, mul(mul(h, v), length), mul(mul(w, c), length) + sw);
                 let n = pose.turn(V3::new(0, mul(v, w), mul(c, h)).unit());
-                if n.z > q!(0.45) { continue; } // turned away from the camera
+                if n.dot(view.fwd) > q!(0.45) { continue; } // turned away from the camera
                 let (base, kind) = flank(self.design, s, v);
                 let lit = clamp01(n.dot(light));
                 let glint = { let g = clamp01(n.dot(half)); let g2 = mul(g, g); let g4 = mul(g2, g2); let g8 = mul(g4, g4); mul(mul(g8, g4), g2) };
@@ -255,7 +258,7 @@ impl Fish {
             ray(grid, root, tip, u.abs() > q!(0.9));
         }
         // A pectoral fin on the side the camera sees, beating like an oar.
-        let side = if pose.turn(V3::new(0, 0, ONE)).z < 0 { ONE } else { -ONE };
+        let side = if pose.turn(V3::new(0, 0, ONE)).dot(view.fwd) < 0 { ONE } else { -ONE };
         let n = rays(q!(0.8));
         let beat = sin(spin(q!(1.3), t) + (self.id as F & 0xFFFF));
         for a in 0..=n {

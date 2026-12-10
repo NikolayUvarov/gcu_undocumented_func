@@ -18393,7 +18393,8 @@ def netbench_suite(args, disk):
 
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
-                 "aquarium-animation = on; aquarium-seed = random")
+                 "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
+                 "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5")
 # The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
 
@@ -18764,6 +18765,35 @@ def wm_suite(vm):
     assert moved > 50, moved
     swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert swam, "".join(seen[mark:])[-2000:]
+    # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
+    # name, the scene going on, and the picture moves.
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; aquarium-motion = fish-eye; "
+                                        "aquarium-follow = 9999", again=.5)
+    require(out, "[WM] AQUARIUM SEED 7 (SET): FISH-EYE ON ")
+    eye = re.search(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \((CLOWN|CHROMIS|TANG), (\d+\.\d\d) LONG\)", out)
+    assert eye, out[-2000:]
+    require(out, f"[WM] AQUARIUM FOLLOW 9999 REFUSED: NO FISH HAS THAT NUMBER; FISH {eye[1]} FOLLOWED")
+    eye_moved = sum(colour(px, py) != colour(px, py, 1) for py in range(32, height - 32, 8) for px in range(0, width, 8))
+    assert eye_moved > 50, eye_moved
+    # Showcase (000-APP-0172): 10 s at the anemone, 10 on the way, then a fish's first person, each phase logged.
+    require(vm.command("write data/wm.conf background = aquarium; aquarium-seed = 7; aquarium-motion = showcase; "
+                       "aquarium-showcase-anemone = 10; aquarium-showcase-travel = 10; aquarium-showcase-fish = 10; aquarium-showcase-blend = 2"), "WROTE")
+    vm.send("wm\n")
+    shown = wait("[WM] READY", lines=0)
+    require(shown, "[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")
+    require(shown, "[WM] AQUARIUM SHOWCASE: ANEMONE 0")
+    started = time.monotonic()
+    for phase in ("TRAVEL", "TO A FISH", "FISH"):
+        if f"[WM] AQUARIUM SHOWCASE: {phase}\n" not in "".join(seen[mark:]):
+            wait(f"[WM] AQUARIUM SHOWCASE: {phase}\n", lines=0, timeout=90)
+    took = time.monotonic() - started
+    shown = "".join(seen[mark:])
+    order = [m for m in re.findall(r"\[WM\] AQUARIUM SHOWCASE: ([A-Z ]+?)(?: \d+)?\n", shown)][-4:]
+    assert order == ["ANEMONE", "TRAVEL", "TO A FISH", "FISH"], order
+    show_fish = re.findall(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \(", shown.split("[WM] AQUARIUM SHOWCASE: TRAVEL")[-1])
+    assert show_fish, shown[-2000:]
+    vm.hmp("sendkey alt-q"); vm.serial(enter=False)
+    require(wait("RESUMED.", lines=0).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
     # The desk lent to the compositor (177-APP-0094, display.wit 1.7): with `desk = always` wm draws even QEMU's one
     # screen into memory it lends, and shows each frame's change through `desk-drawn`; the bars reach the screen, the
     # moving pattern moves on it between two screenshots, and Alt+Q gives the screen back.
@@ -18795,7 +18825,9 @@ def wm_suite(vm):
           f"desktop; the aurora pattern at speed 20 moves fast, its first frame drawn in {frame[1]} ms; combined, the "
           f"picture keeps its colours under the moving light ({kept} of {len(points)} points), its frame in {both[1]} ms; "
           f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
-          f"{moved} points moving, its frame in {swam[1]} ms", flush=True)
+          f"{moved} points moving, its frame in {swam[1]} ms; fish-eye through fish {eye[1]}'s eyes ({eye[2].lower()}, {eye[3]} long), 9999 "
+          f"refused by name, {eye_moved} points moving; showcase from the anemone through the journey to fish {show_fish[0]}'s eyes "
+          f"in {took:.0f} s", flush=True)
     seen.clear()  # the PIDs and windows below are the next wm's
     read[0] = len(vm.log)
 

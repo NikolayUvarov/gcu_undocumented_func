@@ -40,11 +40,13 @@ impl Rock {
                        V3::new(self.c.x - self.r.x, self.c.y, self.c.z - self.r.z), V3::new(self.c.x + self.r.x, self.c.y, self.c.z - self.r.z),
                        V3::new(self.c.x - self.r.x, self.c.y + self.r.y, self.c.z + self.r.z), V3::new(self.c.x + self.r.x, self.c.y + self.r.y, self.c.z + self.r.z),
                        V3::new(self.c.x - self.r.x, self.c.y, self.c.z + self.r.z), V3::new(self.c.x + self.r.x, self.c.y, self.c.z + self.r.z)];
+        // The box's corners in the camera's coordinates, those behind it brought to its near plane; none ahead, none drawn.
+        let local = corners.map(|c| view.local(c));
+        if local.iter().all(|l| l.z < NEAR) { return; }
         let (mut c0, mut c1, mut r0, mut r1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
-        for corner in corners {
-            let mut corner = corner;
-            corner.z = corner.z.max(view.cam.z + NEAR);
-            let Some(p) = view.project(corner) else { continue };
+        for mut l in local {
+            l.z = l.z.max(NEAR);
+            let Some(p) = view.screen(l) else { continue };
             (c0, c1, r0, r1) = (c0.min(p.col()), c1.max(p.col()), r0.min(p.row()), r1.max(p.row()));
         }
         if c0 > c1 { return; }
@@ -62,6 +64,7 @@ impl Rock {
 }
 
 /// A branching coral grown once from a seed: every branch forks into two shorter ones, in units of the first.
+#[derive(Clone)]
 pub struct Coral { pub twigs: [(F, F, F, F, u8); 96], pub count: usize, pub buds: [(F, F, bool); 64], pub bud_count: usize }
 
 impl Coral {
@@ -135,6 +138,7 @@ pub fn sand(grid: &mut Grid, view: &View, seed: u64, base: i64, t: F) {
     if height <= 0 { return; }
     // The nearest floor the grid shows: on its last row.
     let below = (grid.rows as i64) * ONE as i64 - view.cy as i64;
+    if !view.level { return sand_turned(grid, view, seed, base, t, below); }
     let nearest = if below > 0 { ((height as i64 * view.focal as i64) / (2 * below)) as F } else { FOG_FAR };
     let first = ((view.cam.z + nearest.max(NEAR)) >> 12) as i64; // fine rows, 1/16 apart
     let last = ((view.cam.z + FOG_FAR) >> 12) as i64;
@@ -142,32 +146,89 @@ pub fn sand(grid: &mut Grid, view: &View, seed: u64, base: i64, t: F) {
         let z = (iz as F) << 12;
         let dz = z - view.cam.z;
         // every 2^level-th fine point: about three columns apart at this depth
-        let level = if dz < q!(5.0) { 0 } else if dz < q!(10.0) { 1 } else if dz < q!(20.0) { 2 } else { 3 };
-        let every = 1i64 << level;
+        let every = 1i64 << detail(dz);
         let abs_z = base + iz;
         if abs_z & (every - 1) != 0 { continue; }
         let half = mul(div(view.cx, view.focal), dz) + ONE; // units either side of the camera at this depth
         let (x0, x1) = ((((view.cam.x - half) >> 12) as i64) & !(every - 1), ((view.cam.x + half) >> 12) as i64);
         let mut ix = x0;
         while ix <= x1 {
-            let key = (ix as u64).wrapping_mul(0x9E37_79B9) ^ seed;
-            let h = hash01(key, abs_z as u64);
-            let x = ((ix as F) << 12) + mul(q!(0.03), hash01(abs_z as u64, key));
-            // ripples: a wave across the floor, bent along it
-            let wave = sin(mul(x, q!(0.668)).wrapping_add(mul(q!(0.255), sin((abs_z as F).wrapping_mul(q!(0.0052))))));
-            let ripple = wave > q!(0.78) && h > q!(0.45);
-            if h <= q!(0.62) && !ripple { ix += every; continue; }
-            let p = V3::new(x, view.floor, z + mul(q!(0.03), h));
-            if let Some(pr) = view.project(p) {
-                let zz = (abs_z as F).wrapping_mul(q!(0.0625));
-                let net = mul(sin(mul(p.x, q!(0.8)).wrapping_add(mul(q!(0.2), sin(mul(zz, q!(0.48))))).wrapping_add(spin(q!(0.364), t))),
-                              sin(mul(zz, q!(0.64)).wrapping_sub(spin(q!(0.182), t)).wrapping_add(mul(p.x, q!(0.16)))));
-                let shine = ONE + mul(q!(1.3), mul(clamp01(net), clamp01(net)));
-                let tone = shade(rgb(196, 168, 120), mul(if ripple { q!(0.62) } else { q!(0.42) }, shine));
-                grid.put(pr.col(), pr.row(), pr.z, if ripple { b'~' } else if h > q!(0.93) { b':' } else { b'.' }, view.fade(tone, pr.z, pr.row()), SAND);
-            }
+            speck(grid, view, seed, ix, iz, abs_z, t);
             ix += every;
         }
+    }
+}
+
+// The lattice's level of detail at depth `dz`: every 2^level-th fine point is drawn, about three columns apart.
+fn detail(dz: F) -> u32 { if dz < q!(5.0) { 0 } else if dz < q!(10.0) { 1 } else if dz < q!(20.0) { 2 } else { 3 } }
+
+// The sand a turned view sees (000-APP-0172): for each level of detail, the floor between its two depths and within
+// the view's sides, a four-sided area found by turning those planes back onto the floor, scanned a fine row at a time;
+// every point's own depth decides its level, so the lattice is the one the view along +z draws.
+fn sand_turned(grid: &mut Grid, view: &View, seed: u64, base: i64, t: F, below: i64) {
+    let (r, f) = (view.right, view.fwd);
+    if f.x == 0 && f.z == 0 { return; }
+    // The bottom edge's ray: no floor on it, none above it either.
+    let edge = view.up.scale((-(below << 17) / view.focal as i64) as F).add(f);
+    if edge.y >= 0 { return; }
+    let nearest = div(view.cam.y - view.floor, -edge.y);
+    let lift = mul(view.floor - view.cam.y, f.y); // the depth the floor's height adds
+    let spread = div(view.cx, view.focal);
+    let flat = mul(r.x, f.z) - mul(r.z, f.x); // the turn's determinant on the floor, cos pitch
+    if flat <= q!(0.05) { return; }
+    // (across, depth) on the floor back into the reef's (x, z)
+    let back = |lx: F, lz: F| -> (i64, i64) {
+        let lz = lz - lift;
+        (view.cam.x as i64 + div(mul(f.z, lx) - mul(r.z, lz), flat) as i64, view.cam.z as i64 + div(mul(r.x, lz) - mul(f.x, lx), flat) as i64)
+    };
+    for (level, lo, hi) in [(0u32, 0, q!(5.0)), (1, q!(5.0), q!(10.0)), (2, q!(10.0), q!(20.0)), (3, q!(20.0), FOG_FAR + ONE / 16)] {
+        let lo = lo.max(nearest).max(NEAR);
+        if lo >= hi { continue; }
+        let every = 1i64 << level;
+        let (wl, wh) = (mul(spread, lo) + ONE, mul(spread, hi) + ONE);
+        let quad = [back(-wl, lo), back(wl, lo), back(wh, hi), back(-wh, hi)];
+        let (zmin, zmax) = (quad.iter().map(|q| q.1).min().unwrap_or(0), quad.iter().map(|q| q.1).max().unwrap_or(0));
+        for iz in (zmin + 4095) >> 12..=zmax >> 12 {
+            let abs_z = base + iz;
+            if abs_z & (every - 1) != 0 { continue; }
+            let z = iz << 12;
+            // where the row crosses the area's sides
+            let (mut xl, mut xr) = (i64::MAX, i64::MIN);
+            for e in 0..4 {
+                let (p, q) = (quad[e], quad[(e + 1) % 4]);
+                if p.1 == q.1 || z < p.1.min(q.1) || z > p.1.max(q.1) { continue; }
+                let x = p.0 + (z - p.1) * (q.0 - p.0) / (q.1 - p.1);
+                (xl, xr) = (xl.min(x), xr.max(x));
+            }
+            if xl > xr { continue; }
+            let mut ix = (((xl + 4095) >> 12) + every - 1) & !(every - 1);
+            while ix <= xr >> 12 {
+                let at = V3::new(((ix << 12) as F).wrapping_sub(view.cam.x), view.floor - view.cam.y, (z as F).wrapping_sub(view.cam.z));
+                let lz = at.dot(f);
+                if lz >= lo && lz < hi && detail(lz) == level { speck(grid, view, seed, ix, iz, abs_z, t); }
+                ix += every;
+            }
+        }
+    }
+}
+
+// The speck or ripple of fine point (ix, iz), the row `abs_z` absolutely: drawn when its hash says there is one.
+fn speck(grid: &mut Grid, view: &View, seed: u64, ix: i64, iz: i64, abs_z: i64, t: F) {
+    let key = (ix as u64).wrapping_mul(0x9E37_79B9) ^ seed;
+    let h = hash01(key, abs_z as u64);
+    let x = ((ix as F) << 12) + mul(q!(0.03), hash01(abs_z as u64, key));
+    // ripples: a wave across the floor, bent along it
+    let wave = sin(mul(x, q!(0.668)).wrapping_add(mul(q!(0.255), sin((abs_z as F).wrapping_mul(q!(0.0052))))));
+    let ripple = wave > q!(0.78) && h > q!(0.45);
+    if h <= q!(0.62) && !ripple { return; }
+    let p = V3::new(x, view.floor, ((iz as F) << 12) + mul(q!(0.03), h));
+    if let Some(pr) = view.project(p) {
+        let zz = (abs_z as F).wrapping_mul(q!(0.0625));
+        let net = mul(sin(mul(p.x, q!(0.8)).wrapping_add(mul(q!(0.2), sin(mul(zz, q!(0.48))))).wrapping_add(spin(q!(0.364), t))),
+                      sin(mul(zz, q!(0.64)).wrapping_sub(spin(q!(0.182), t)).wrapping_add(mul(p.x, q!(0.16)))));
+        let shine = ONE + mul(q!(1.3), mul(clamp01(net), clamp01(net)));
+        let tone = shade(rgb(196, 168, 120), mul(if ripple { q!(0.62) } else { q!(0.42) }, shine));
+        grid.put(pr.col(), pr.row(), pr.z, if ripple { b'~' } else if h > q!(0.93) { b':' } else { b'.' }, view.fade(tone, pr.z, pr.row()), SAND);
     }
 }
 
@@ -330,17 +391,25 @@ const MOTE_FAR: F = q!(16.0);
 const MOTE_SIDE: F = q!(7.0);
 
 /// Where a mote that left the box comes back: ahead at the far end when the camera moves, anywhere when it rests.
-pub fn respawn(m: &mut Mote, cam: V3, moving: bool, rng: &mut Rng) {
-    let z = if moving { cam.z + MOTE_FAR - mul(q!(1.5), rng.unit()) } else { cam.z + rng.range(MOTE_NEAR, MOTE_FAR) };
-    m.p = V3::new(cam.x + rng.range(-MOTE_SIDE, MOTE_SIDE), cam.y + rng.range(-q!(1.6), q!(1.4)), z);
+/// `ahead` is the camera's heading across the floor (length one), the box's depth along it.
+pub fn respawn(m: &mut Mote, cam: V3, ahead: V3, moving: bool, rng: &mut Rng) {
+    let along = if moving { MOTE_FAR - mul(q!(1.5), rng.unit()) } else { rng.range(MOTE_NEAR, MOTE_FAR) };
+    let across = rng.range(-MOTE_SIDE, MOTE_SIDE);
+    let up = rng.range(-q!(1.6), q!(1.4));
+    m.p = cam.add(ahead.scale(along)).add(side(ahead).scale(across)).add(V3::new(0, up, 0));
     m.phase = rng.unit();
 }
 
-pub fn step_motes(motes: &mut [Mote], cam: V3, moving: bool, t: F, rng: &mut Rng) {
+// The right of a heading across the floor.
+fn side(ahead: V3) -> V3 { V3::new(ahead.z, 0, -ahead.x) }
+
+pub fn step_motes(motes: &mut [Mote], cam: V3, ahead: V3, moving: bool, t: F, rng: &mut Rng) {
+    let right = side(ahead);
     for (i, m) in motes.iter_mut().enumerate() {
         m.p.y += mul(mul(q!(0.04), sin(spin(q!(0.11), t) + (i as F) * 2731)), super::fish::STEP);
-        let dz = m.p.z - cam.z;
-        if dz < MOTE_NEAR || dz > MOTE_FAR + ONE || (m.p.x - cam.x).abs() > MOTE_SIDE + ONE { respawn(m, cam, moving, rng); }
+        let rel = m.p.sub(cam);
+        let (along, across) = (rel.dot(ahead), rel.dot(right));
+        if along < MOTE_NEAR || along > MOTE_FAR + ONE || across.abs() > MOTE_SIDE + ONE { respawn(m, cam, ahead, moving, rng); }
     }
 }
 

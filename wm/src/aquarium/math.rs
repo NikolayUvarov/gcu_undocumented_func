@@ -141,6 +141,7 @@ impl V3 {
     pub fn add(self, o: V3) -> V3 { V3::new(self.x + o.x, self.y + o.y, self.z + o.z) }
     pub fn sub(self, o: V3) -> V3 { V3::new(self.x - o.x, self.y - o.y, self.z - o.z) }
     pub fn scale(self, k: F) -> V3 { V3::new(mul(self.x, k), mul(self.y, k), mul(self.z, k)) }
+    pub fn with_y(self, y: F) -> V3 { V3::new(self.x, y, self.z) }
     pub fn dot(self, o: V3) -> F { ((self.x as i64 * o.x as i64 + self.y as i64 * o.y as i64 + self.z as i64 * o.z as i64) >> 16) as F }
     pub fn len(self) -> F { sqrt64(self.x as i64 * self.x as i64 + self.y as i64 * self.y as i64 + self.z as i64 * self.z as i64) }
     /// The direction of the vector, length one (zero for zero).

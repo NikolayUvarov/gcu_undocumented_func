@@ -27,9 +27,25 @@ const FILE: usize = 1;
 pub const SCENE_ROWS: [&str; 5] = ["Motion", "Camera", "Fish", "Scene light", "Animation"];
 // Whether row `row` is one of the aquarium's on its page.
 fn scene_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW) }
+// Whether the aquarium's Camera row chooses the fish the camera looks out of (`fish-eye`, 000-APP-0172).
+fn follow_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && row == 2 && config.aquarium.motion == aquarium::Motion::FishEye }
 /// The background page's row `row` by its name as the page shows it.
 pub fn row_name(config: &Config, row: usize) -> &'static str {
+    if follow_row(config, row) { return "Follow"; }
     match row { 1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1], FRAMES_ROW if config.picture == Picture::Aquarium => "Frames", _ => ROWS[row] }
+}
+
+// The fish followed after `follow` a step on: `auto` before the live fish's numbers, in order, and after them again;
+// a number no fish has between those it falls between (000-APP-0172).
+fn next_follow(follow: aquarium::Follow, tags: &[u32], step: i32) -> aquarium::Follow {
+    use aquarium::Follow::{Auto, Number};
+    let found = match (follow, step < 0) {
+        (Auto, false) => tags.first().copied(),
+        (Auto, true) => tags.last().copied(),
+        (Number(n), false) => tags.iter().copied().find(|&t| t > n),
+        (Number(n), true) => tags.iter().copied().rev().find(|&t| t < n),
+    };
+    found.map_or(Auto, Number)
 }
 const PLACES: [Place; 5] = [Place::TopLeft, Place::TopRight, Place::Center, Place::BottomLeft, Place::BottomRight];
 // The speeds offered; the percentages go in fives.
@@ -118,6 +134,8 @@ pub struct Settings {
     pub page: usize, pub row: usize, pub on_pages: bool, pub file: InputLine, screen: (usize, usize),
     pub now: Option<((u32, u32, u32), u32)>, pub fields: [u32; 6], pub edited: bool, typed: Option<(u32, u32)>, pub clock_row: usize, pub zone: i32,
     pub message: Option<String>, pub shell: bool, pub screen_row: usize, pub pixels: (usize, usize), pub scale: u16, pub net_row: usize,
+    /// The aquarium's fish followed and every live fish's number, as wm last logged them (000-APP-0172).
+    pub fish: (Option<u32>, Vec<u32>),
     /// On the keyboard page: the layout and switch as the shell last answered (indices in `LAYOUTS` and `SWITCHES`;
     /// None: not read), and its row.
     pub keymap: Option<(usize, usize)>, pub key_row: usize,
@@ -238,7 +256,7 @@ impl Settings {
         let mut file = InputLine::new();
         if let Some(name) = config.picture.file() { for ch in name.chars() { file.insert(ch); } }
         Self { page: 0, row: 0, on_pages: true, file, screen, now: None, fields: [2026, 1, 1, 0, 0, 0], edited: false, typed: None, clock_row: 0, zone: 0, message: None, shell: false,
-               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, machine: None, hostname: InputLine::new() }
+               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()) }
     }
 
     /// The grid became `screen` cells at `scale` (000-APP-0061): the window is centred on it anew.
@@ -367,6 +385,7 @@ impl Settings {
             let range = |(lo, hi): (u8, u8)| (lo..=hi).collect::<Vec<u8>>();
             match row {
                 1 => a.motion = aquarium::MOTIONS[cycle(aquarium::MOTIONS.iter().position(|m| m.1 == a.motion).unwrap_or(0), aquarium::MOTIONS.len())].1,
+                2 if follow_row(config, row) => a.follow = next_follow(a.follow, &self.fish.1, step),
                 2 => a.speed = next(&range(aquarium::SPEED), a.speed, step),
                 3 => a.density = next(&range(aquarium::DENSITY), a.density, step),
                 4 => a.brightness = next(&(aquarium::BRIGHTNESS.0..=aquarium::BRIGHTNESS.1).step_by(10).collect::<Vec<u8>>(), a.brightness, step),
@@ -641,6 +660,7 @@ impl Settings {
 
     // Why row `row` did not change.
     fn why(&self, config: &Config, row: usize, step: i32) -> String {
+        if follow_row(config, row) { return String::from("No fish here to follow yet: auto takes the nearest that comes"); }
         if scene_row(config, row) {
             let a = &config.aquarium;
             let value = match row { 2 => format!("{}", a.speed), 3 => format!("{}", a.density), 4 => format!("{}%", a.brightness), FRAMES_ROW => format!("{} a second", a.fps), _ => String::new() };
@@ -752,10 +772,22 @@ impl Settings {
         // The aquarium's rows in place of the image's and the pattern's (000-APP-0171).
         let a = &config.aquarium;
         let seed = a.seed.map_or_else(|| String::from("a new reef at each start"), |s| format!("reef {} (data/wm.conf)", s));
-        let scene = [String::from(if a.motion == aquarium::Motion::Travel { "< travel >  the camera swims on, stopping at each anemone" } else { "< aquarium >  the camera stays at the anemone" }),
-                     format!("< {} >  0 holds the camera, 5 the reef's pace, 10 fast", a.speed), format!("< {} >  1 few to 5 many", a.density),
+        let motion = match a.motion {
+            aquarium::Motion::Aquarium => String::from("< aquarium >  the camera stays at the anemone"),
+            aquarium::Motion::Travel => String::from("< travel >  the camera swims on, stopping at each anemone"),
+            aquarium::Motion::FishEye => String::from("< fish-eye >  through a fish's eyes"),
+            aquarium::Motion::Showcase => format!("< showcase >  anemone {} s, travel {} s, a fish {} s", a.show.anemone, a.show.travel, a.show.fish),
+        };
+        let (followed, here) = (self.fish.0, self.fish.1.len());
+        let camera = match (a.motion, a.follow) {
+            (aquarium::Motion::FishEye, aquarium::Follow::Auto) => format!("< auto >  the nearest fish{}", followed.map_or(String::new(), |t| format!(": fish {} of {}", t, here))),
+            (aquarium::Motion::FishEye, aquarium::Follow::Number(n)) if followed == Some(n) => format!("< fish {} >  of {} fish here", n, here),
+            (aquarium::Motion::FishEye, aquarium::Follow::Number(n)) => format!("< fish {} >  not here: {}", n, followed.map_or(String::from("none followed"), |t| format!("fish {} instead", t))),
+            _ => format!("< {} >  0 holds the camera, 5 the reef's pace, 10 fast", a.speed),
+        };
+        let scene = [motion, camera, format!("< {} >  1 few to 5 many", a.density),
                      format!("< {}% >", a.brightness), format!("< {} >  {}", if a.paused { "paused" } else { "on" }, seed)];
-        for (i, value) in scene.into_iter().enumerate() { rows[i + 1] = (SCENE_ROWS[i], value); }
+        for (i, value) in scene.into_iter().enumerate() { rows[i + 1] = (row_name(config, i + 1), value); }
         rows[FRAMES_ROW] = ("Frames", format!("< {} a second >  5 to 20", a.fps));
         rows
     }
