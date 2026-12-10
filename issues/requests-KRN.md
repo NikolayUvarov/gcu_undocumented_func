@@ -128,3 +128,11 @@ A733's USB2 EHCI/OHCI at 0x04200000/0x04200400 and
 clock layout is assumed. No ABI expansion is presumed: decide under KRN.
 Acceptance is a native device log and bounded capabilities on this exact
 board, followed by HID and CH340 traffic, reconnect and service-restart tests.
+
+## The screenshot while a desk is lent (for 177-APP-0094)
+
+**Asked by:** the tools track (APP), 2026-12-10 · **For:** [177-APP-0094](177-APP-0094-wm-over-several-monitors.md), on [177-KRN-0274](177-KRN-0274-an-extended-desktop-on-two-screens.md)'s `display.wit` 1.7 · **Constitution:** MC-7.1, MC-12.4
+
+**Problem.** `capture` copies the front task's own screen. Since 177-APP-0094's second part, `wm` with a lent desk (`desk = auto` on two screens or more, `desk = always` on one) draws into the desk alone. So the shell's `screenshot` and PrintScreen show `wm`'s own screen as it was when the desk was lent, not what the screens show. Seen in the code (`compositor/src/main.rs`, `serve`'s `Capture`), not yet on a machine.
+
+**Asked:** while the task in front lends a desk, `capture` gives what the first screen shows: the first screen's rectangle of the lent desk, at the first screen's mode, as today's answer is. The whole desk in one picture would need its size in the answer, so a new call and a minor version. The kernel track chooses; APP's `screenshot` follows either.
