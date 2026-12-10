@@ -1,4 +1,4 @@
-# Native ASCII aquarium background with forward travel
+# Native ASCII aquarium background and camera modes
 
 **Type:** feature specification · **Owner:** APP, as [000-APP-0171](../issues/000-APP-0171-a-native-ascii-aquarium-in-wm.md), the renderer included · **Priority:** P2 · **Status:** in progress (2026-12-09): both modes implemented in `wm/src/aquarium/`, with host tests, a check in the QEMU wm suite and the QEMU `reef` suite's measurement (30 minutes at 1920 × 1080 on x86, 5 minutes on aarch64); the 30-minute run on a machine running MIND Core itself and the Orange Pi 4 Pro not yet · **Blocked by:** —; Orange Pi 4 Pro validation alone waits for its platform port · **Roadmap:** G, user tools / window manager · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3.
 
@@ -7,12 +7,20 @@ Requested by the maintainer on 2026-12-09. The binding track request is in
 APP owns `wm` and assigns its issue number; this specification does not claim
 that track or introduce an unallocated task number.
 
+**Scope update, 2026-12-10:** the maintainer also requires **Fish first person**
+and **Showcase** as separate desktop background modes. These two modes are
+requested, not implemented in native MIND. APP's follow-up request is
+[recorded here](../issues/requests-APP.md#fish-first-person-and-showcase-desktop-modes-mob-2026-12-10).
+The implementation status above applies to the original local/travel modes.
+
 ## Problem
 
 The maintainer's Orange Pi Ubuntu demo renders procedural fish and an anemone
 as a grid of ASCII glyphs with individual colors. Fish steering and swimming
-continue without replaying a fixed recording. The current camera follows the
-main fish in a small scene; it does not travel through a generated world.
+continue without replaying a fixed recording. The extended Ubuntu reference
+now includes local, forward/hybrid and first-person views. Its first-person
+motion was visually checked by the maintainer on 2026-12-10; that observation
+does not establish a native MIND implementation or performance result.
 
 The requested MIND feature is a selectable animated background of the text
 window manager, with both the familiar aquarium and a mode where the camera
@@ -28,8 +36,10 @@ transport are not runtime prerequisites for this background.
 
 ## User-visible behavior
 
-- Select **Aquarium** in the background settings and choose **Aquarium** or
-  **Forward travel** for camera motion. Existing backgrounds remain selectable.
+- Select **Aquarium** in the background settings and choose **Aquarium**,
+  **Forward travel**, **Fish first person** or **Showcase** for camera motion.
+  Existing backgrounds remain selectable. First person and Showcase are
+  additions requested on 2026-12-10, not present settings yet.
 - Aquarium mode keeps fish and a reef/anemone in a local scene with gentle
   camera tracking, independent continuous fish motion and several sizes.
 - Forward travel moves the camera through three-dimensional space. Distant
@@ -44,13 +54,110 @@ transport are not runtime prerequisites for this background.
 - Controls: motion mode, camera speed, population density, brightness/contrast,
   frame-rate cap, animation pause and a seed for repeatable diagnostics.
   Normal starts may choose a new seed and report it in diagnostic output.
+- First person additionally selects the viewed fish. Showcase controls its
+  automatic camera cycle as described below; these settings are saved with
+  the background configuration.
 - Preserve aspect ratio when the screen, font size or `wm` scale changes. The
   prototype uses 12×18 glyph cells; MIND's font is 8×16, so projection and glyph
   placement must account for the different cell geometry.
 - Keep the configured clock/gauge area readable by locally dimming the scene
   and painting the existing information overlay above it.
 
+## Fish first person and Showcase (requested 2026-12-10)
+
+These are separate modes of MIND's desktop aquarium, available from `wm`'s
+background settings and its persisted configuration. They are not limited to
+the Ubuntu viewer or an external full-screen application. APP names and
+documents the configuration keys; suggested motion values are `fish-eye`
+and `showcase`, in addition to the existing `aquarium` and `travel`.
+
+**Fish first person:**
+
+- Attach the camera near a selected live fish's eyes and align it with that
+  fish's actual heading and pitch. Follow the simulated entity, not a separate
+  scripted camera route. Hide only its own body from that view; all other
+  fish, the anemone, corals and light effects remain in the same world.
+- Select the viewed fish by a stable identity; retain it across pool changes,
+  segment boundaries and origin rebasing. Refuse invalid selections without
+  stopping the existing scene. Define a deterministic, documented replacement
+  if that fish is actually removed; a zero-fish scene cannot enter this mode.
+- Preserve continuous camera position and orientation, including yaw wrapping
+  and reversals. Cull, clip and apply distance fog in the current view's
+  coordinates, so scenery behind the old camera appears after turning around.
+- Keep windows, pointer, menus and the clock/gauges usable over the background.
+  This is a perspective view from a fish, not a claim of biological fish vision.
+
+**Showcase:**
+
+- A single user-selectable mode automatically repeats a live presentation:
+  third-person observation of fish near an anemone → third-person forward
+  travel through the reef → a selected fish's first-person view → return to
+  third person and an anemone stop. Explicitly show both perspectives and both
+  local and travelling scenes; a fixed recorded loop is not the feature.
+- Use the same world and simulated fish throughout. Switching the camera must
+  not reseed the world, reset fish poses or tail phases, respawn visible fish,
+  or dissolve a nearby fish to conceal a transition. The viewer sees camera
+  motion, not a cut to an independently restarted simulation.
+- Interpolate camera position and orientation smoothly at the transitions,
+  including entry into and exit from a moving fish's view. Keep near-plane
+  clipping and the selected fish's self-visibility correct through the handoff.
+- Provide documented, bounded phase and transition durations with calm
+  defaults. Their clock advances with simulation time, independently of frame
+  delivery. Pause freezes the scene and cycle; resume and returning from a
+  fully covered/inactive desktop must not race through missed phases.
+- Let the user leave Showcase for any explicit camera mode. Save and restore
+  its selection and timing settings. Reject invalid durations by name; retain
+  the existing limits on fish, world segments, memory and queued frames.
+
+The camera feature runs with the native CPU simulation. It does not wait for
+an NPU backend, networking, USB or the Orange Pi 4 Pro port. Bring-up evidence
+starts with supported x86-64 MIND; check this board after its own prerequisites.
+
+Ubuntu reference files in the sibling `ascii-aquarium/`: `src/journey_path.py`
+(`FishView` and varied routes), `src/forward_scene.py`, `src/live-scene.py`,
+`src/fish_brain.py`, and `tests/test_fish_brain.py`. The first-person visual
+check and CPU/NPU measurements are recorded in
+`evidence/intelligence-20261210/`; they are reference evidence only. Showcase
+is a newly requested extension, not an already implemented Ubuntu feature.
+
 ## Plan
+
+### Additional scene requirements (2026-12-10)
+
+**Independent intelligence setting.** The maintainer requires intelligent fish
+behaviour to be enabled separately from camera/background mode, so its compute
+cost can be controlled. Keep ordinary swimming available with intelligence
+off, without neural inference or expensive agent decision work. First person,
+Showcase, food rendering and the species choices must work in that mode too.
+Enabling intelligence activates the agent behaviour under an explicit bounded
+decision rate and compute budget; CPU/NPU selection is a separate control.
+Expose the active backend and measured decision cost. Do not claim a hard
+resource guarantee from average timings. Defer/skip bounded decisions on an
+exhausted budget while keeping animation/input responsive; do not accumulate
+an unbounded decision queue. Save/validate the setting and preserve fish
+identities and the current camera on switching. Native defaults keep the
+intelligence off until the user enables it. Missing accelerator support must
+be reported; it must not silently start a more expensive backend. APP defines
+the concrete keys and native validation in the request below.
+
+The maintainer also requests visible shrimp-like food and two additional
+fish designs: a unicornfish with a distinct forehead projection and a long,
+undulating moray eel. These must differ in geometry and swimming motion, not
+only colour. The food is part of the simulation: a hungry fish perceives and
+approaches it, consumes it at mouth contact, and changes its hunger/energy;
+one item can be consumed only once. Keep food and respawn state bounded and
+visible across camera modes. These are stylised game animals, not a biological
+feeding or species-accuracy claim.
+
+A visual defect reported in the Ubuntu first-person reference must not be
+carried into MIND: light shafts drawn in screen coordinates do not move when
+the viewer turns. Anchor the shafts in the three-dimensional world, project
+them through the same camera as the reef and fish, and account for depth and
+occlusion. Camera motion and orientation must change their screen position
+and visible direction; near-plane crossings must not produce streaks or NaNs.
+These additions are tracked in the [APP request](../issues/requests-APP.md#visible-food-additional-fish-and-world-space-light-shafts-mob-2026-12-10).
+
+### Implementation sequence
 
 1. **Separate a native simulation from presentation.** Implement a Rust module
    with explicit state and a `step`/`render` boundary. It produces bounded grids
@@ -112,8 +219,20 @@ transport are not runtime prerequisites for this background.
 
 ## Acceptance criteria
 
-- [ ] Both camera modes run natively in MIND, with settings saved/restored and
+- [ ] All requested camera modes run natively in MIND, with settings saved/restored and
   invalid values reported. Switching to another background frees the scene.
+- [ ] First person follows the selected fish's real pose, hides only that fish,
+  survives yaw wrapping, reversing, fish selection/count changes and origin
+  rebasing, and renders corals/fish correctly in front of the new view even
+  when they were behind the old one. Invalid input leaves the running scene intact.
+- [ ] Showcase completes repeated local → travel → first person → third-person
+  cycles in one live world. Tests cover every transition, frame-rate variation,
+  pause/resume and background suspension, checking continuous camera pose,
+  stable fish identities and no visible spawn/disappearance at a camera handoff.
+- [ ] Host/configuration tests and a native `wm` run cover first-person and
+  Showcase selection, persistence, invalid settings and a bounded allocation
+  footprint. A named-target visual check covers natural camera movement and
+  readable desktop windows/overlays. Ubuntu results are not substituted for it.
 - [ ] Forward travel shows changing scenery and at least three fish designs
   approaching/passing the camera, with continuous segment boundaries and no
   visible teleportation at spawn, retirement, clipping or origin rebasing.
@@ -142,6 +261,8 @@ transport are not runtime prerequisites for this background.
   updated. Any changed profile statement is supported by named-target
   evidence. The task cannot close with only the local aquarium mode done;
   forward travel is required, or explicitly split into a linked open task.
+  APP may extend 000-APP-0171 or number linked follow-ups for the two new modes;
+  the first-person and Showcase request stays open until its own criteria are met.
 
 ## Related and source material
 
