@@ -114,8 +114,11 @@ pub fn host_mode<R: Registers>(r: &R, node: Node) -> Result<(), Refusal> {
     let ip = match id >> 16 { DWC3_IP => Some(DWC3_IP), DWC31_IP => Some(DWC31_IP), DWC32_IP | DWC4_IP => Some(DWC32_IP), _ => None };
     let revision = match ip { Some(DWC3_IP) => id, Some(_) => r.read32(VER_NUMBER), None => 0 };
     let prtcap = (gctl & PRTCAP_MASK) >> 12;
-    r.say(format_args!("[USB] DWC3: AS THE FIRMWARE LEFT IT: GSNPSID {:08X}, VERSION {:08X}, GCTL {:08X} ({} MODE), GSTS {:08X}, GUCTL1 {:08X}, GUSB2PHYCFG(0) {:08X}, GUSB3PIPECTL(0) {:08X}, GHWPARAMS0 {:08X}, GHWPARAMS1 {:08X}, GHWPARAMS3 {:08X}; {}",
-        id, revision, gctl, mode_name(prtcap), gsts, guctl1, u2, u3, hw0, hw1, hw3, if node.usb2_only { "HELD TO USB 2.0 BY ITS NODE" } else { "AT ITS FULL SPEED" }));
+    // Two lines, each within logd's 200-byte record.
+    r.say(format_args!("[USB] DWC3: AS THE FIRMWARE LEFT IT: GSNPSID {:08X}, VERSION {:08X}, GCTL {:08X} ({} MODE), GSTS {:08X}, GUCTL1 {:08X}",
+        id, revision, gctl, mode_name(prtcap), gsts, guctl1));
+    r.say(format_args!("[USB] DWC3: GUSB2PHYCFG(0) {:08X}, GUSB3PIPECTL(0) {:08X}, GHWPARAMS0 {:08X}, 1 {:08X}, 3 {:08X}; {}",
+        u2, u3, hw0, hw1, hw3, if node.usb2_only { "HELD TO USB 2.0 BY ITS NODE" } else { "AT ITS FULL SPEED" }));
     // dwc3_core_is_valid: a core whose clock or reset is off reads no ID.
     let Some(ip) = ip else {
         r.say(format_args!("[USB] DWC3: NO DWC3 ID IN GSNPSID: ITS CLOCK, RESET OR POWER MAY BE OFF; NOTHING WRITTEN, THE XHCI NOT STARTED"));
@@ -156,8 +159,9 @@ pub fn host_mode<R: Registers>(r: &R, node: Node) -> Result<(), Refusal> {
     let since = r.now_us();
     let shown = wait(r, MODE_LIMIT_US, || r.read32(GSTS) & 3 == CURMOD_HOST);
     let waited = r.now_us().saturating_sub(since);
-    r.say(format_args!("[USB] DWC3: HOST MODE: GCTL {:08X}, GSTS {:08X}, GUCTL1 {:08X}, GUSB2PHYCFG(0) {:08X}, GUSB3PIPECTL(0) {:08X}, {} USB 2 AND {} USB 3 PHY WORDS SET; {}; {}",
-        r.read32(GCTL), r.read32(GSTS), r.read32(GUCTL1), r.read32(gusb2phycfg(0)), r.read32(gusb3pipectl(0)), usb2, usb3, FmtReset(reset), FmtMode(shown, waited)));
+    r.say(format_args!("[USB] DWC3: HOST MODE: GCTL {:08X}, GSTS {:08X}, GUCTL1 {:08X}, GUSB2PHYCFG(0) {:08X}, GUSB3PIPECTL(0) {:08X}",
+        r.read32(GCTL), r.read32(GSTS), r.read32(GUCTL1), r.read32(gusb2phycfg(0)), r.read32(gusb3pipectl(0))));
+    r.say(format_args!("[USB] DWC3: {} USB 2 AND {} USB 3 PHY WORDS SET; {}; {}", usb2, usb3, FmtReset(reset), FmtMode(shown, waited)));
     Ok(())
 }
 
