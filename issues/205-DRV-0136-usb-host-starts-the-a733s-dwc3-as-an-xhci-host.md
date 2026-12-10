@@ -25,7 +25,7 @@ The first xHCI's slots, as on PCI, so the rest of `usb_host` is unchanged:
 ## Acceptance criteria
 
 - [x] Host tests as in step 3; each fails when its line of the change is undone.
-- [ ] The x86 usb suites pass unchanged.
+- [x] The x86 usb suites pass unchanged.
 - [ ] On the Orange Pi 4 Pro (MC-12.1): the DWC3 in host mode, its ports listed, and the CH340 enumerated. Then Effector's cable answers `hello` through it.
 
 ## Progress (2026-12-10): the code, on `claude/205-DRV-0136-a733-dwc3-host`
@@ -59,6 +59,22 @@ Left out, as not needed to start the host: Linux's GUID write, GBLHIBERNATIONEN,
 - the PHY words and GCTL as Linux sets them, by revision;
 - a host-only core's ports;
 - the refusals write nothing.
+
+**Run on LEG9 at `d0dc3bdb1`** (`scripts/ci_local.sh`, logs in `~/.local/share/mind-bench/logs-2026-12-10/205-DRV-0136-d0dc3bdb1`). Evidence for those configurations only (MC-12.1).
+- **PASS:**
+  - build (x86);
+  - build (x86 test programs);
+  - x86: services, storage, audio (usbaudio, usbload);
+  - x86: keys, shell, tools (usb, ehci, ohci);
+  - x86: USB image;
+  - build (aarch64);
+  - aarch64: USB image;
+  - aarch64: programs, shell and four CPUs (usb, ehci, ohci).
+- **Host tests:** every step of `scripts/host_tests.sh` passed except the OpenSSH client's `ssh/tests/openssh.rs`.
+  - Its four failures are this machine's: its `~/.bashrc` prints `running .bashrc` into every command OpenSSH's server runs, and the tests read that text as the command's output.
+  - The `ssh` crate is not touched here.
+  - The steps after it, which `set -e` had stopped, were run by hand and passed.
+- **The x86 usb suites pass unchanged;** the Orange Pi 4 Pro's run is MOB's.
 
 **What the firmware must leave running for it:**
 - the core's bus clock and reset, so that GSNPSID reads. A read with them off may fault, which no deadline bounds;
