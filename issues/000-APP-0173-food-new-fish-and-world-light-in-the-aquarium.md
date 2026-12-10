@@ -81,9 +81,12 @@ Host tests (`tests/aquarium_host.rs`, 22 passed, with the earlier ones):
 
   Both had at most 22 fish and 303 MiB free. At `24b625140`, another suite of MOB's loaded the machine: the reef passed, 25 eaten, but at 5.4 frames a second with 26,400 ms dropped.
 - **The wm suite** passed at `ce20b4d83`, its 20 checks: the reef of seed 7 on 160 × 50 cells in 184 KiB, 3,713 glyphs read off the screen and 5,021 points moving; fish-eye and Showcase through the beams in the world (000-APP-0172).
+- **A look by eye on x86-64 QEMU** (`a845edad0`). Frames of the reef suite (1920 × 1080, `travel`), the aquarium of seed 7 (1280 × 800), fish-eye and Showcase were looked at:
+  - the beams stand in the world as lighter columns of water. They lean and thin towards the surface, and the camera moves and turns through them;
+  - at these distances the food and the two new designs cannot be told apart from the other fish.
 - **Not done yet:**
   - aarch64;
-  - the visual check of the food, the two designs and the beams on a named target.
+  - a closer look at the food, the unicornfish and the moray on a named target.
 
 ## Related
 

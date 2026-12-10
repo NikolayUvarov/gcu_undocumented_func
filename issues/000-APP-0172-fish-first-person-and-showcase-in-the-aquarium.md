@@ -1,6 +1,6 @@
 # 000-APP-0172 — The aquarium's fish first person and Showcase, two camera modes of `wm`'s background
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): both modes written, with host tests and the QEMU wm suite's checks passed on x86-64; aarch64 and a visual check on a named target to come · **Blocked by:** — (the Orange Pi 4 Pro check alone waits for that board's bring-up, as [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md)'s does) · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10; `APP/2026-12-10T1837Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): both modes written, with host tests, the QEMU wm suite's checks passed on x86-64 and its frames looked at; aarch64 and a look on a machine running MIND Core itself to come · **Blocked by:** — (the Orange Pi 4 Pro check alone waits for that board's bring-up, as [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md)'s does) · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10; `APP/2026-12-10T1837Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -75,9 +75,14 @@ The specification's criteria for these modes:
     - fish-eye through fish 20's eyes (a clownfish 0.72 long), 9999 refused by name, 11,298 of the points sampled moving;
     - Showcase from the anemone through the journey to fish 15's eyes in 44 s;
   - at `a6697bdd5` the same checks had passed (fish 20; Showcase in 43 s) before a later check of the suite timed out: its windows were found by a PID that a service's number could share, fixed in `24b625140`.
+- **A look by eye on x86-64 QEMU** (`a845edad0`, the wm suite again passing with its 20 checks):
+  - the wm suite keeps its last frame of each mode (`mind-core-<name>.ppm` in the temporary directory);
+  - fish-eye, through fish 20's eyes, looks up into open water. The beams stand as columns that thin towards the surface, with plankton about the eye and the reef low in the frame; the fish followed is not drawn;
+  - Showcase's first person, in its FISH phase, looks down over the sand at the reef ahead. The horizon is high in the frame, as the fish's pitch puts it;
+  - the frames are in the session's evidence, not in the repository.
 - **Not done yet:**
   - aarch64;
-  - the visual check on a named target.
+  - a look on a machine running MIND Core itself.
 
 ## Related
 
