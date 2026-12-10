@@ -104,3 +104,12 @@ the captured DT's 0x49342000 base is only 4 KiB aligned. The probe now rounds
 reservations outward to 64 KiB and reports individual allocation/collision
 errors. QEMU coverage includes that unaligned reservation and an unmapped
 reservation. No MIND kernel entry has been observed yet.
+
+The fixed probe at `056d11d00` passed all three QEMU cases and all twelve
+packaging/input checks in Effector `20261210115103.370772101_006629`. The
+older AAVMF accepts 4 KiB reserved allocations, so it did not reproduce the
+new board firmware's refusal. On the actual board, the fixed probe protected
+all four DT reservations, installed the FDT, recorded GOP 1920x1080 BGR at
+0xfe000000, and reset to SD Ubuntu with the trial flag consumed. Exact hashes
+and the private evidence location are in the
+[bring-up record](../docs/boards/orangepi4pro-a733-bringup.md).
