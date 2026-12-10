@@ -1,6 +1,6 @@
 # 205-DRV-0136 — `usb_host` starts the A733's DWC3 as an xHCI host, for Effector's cable
 
-**Type:** driver (`usb_host`) · **Owner:** `DRV`, delegated to MOB / Codex on its own branch (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** open (2026-12-10) · **Blocked by:** [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) (init's grants from the tree) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-6.1, MC-12.1
+**Type:** driver (`usb_host`) · **Owner:** `DRV`: the code is this Claude session's, on `claude/205-DRV-0136-a733-dwc3-host`; the board run is MOB / Codex's, with 205-KRN-0343 (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** open (2026-12-10) · **Blocked by:** [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) (init's grants from the tree) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-6.1, MC-12.1
 
 ## Problem
 
