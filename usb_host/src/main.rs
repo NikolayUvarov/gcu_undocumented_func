@@ -1302,8 +1302,8 @@ fn start_xhci(nth: usize, bar_slot: usize, dma_slot: usize, slot: &mut Option<Co
     if nth > 0 && mind::dev::cap_info(bar_slot).0 != mind::abi::CAP_KIND_MMIO { return; }
     let (Ok(mmio), Ok(dma)) = (Mmio::map(bar_slot), Dma::map(dma_slot)) else { mind::println!("[USB] {}NO CONTROLLER OR DMA REGION", tag); return };
     // A board's DWC3 (205-DRV-0136): init names `snps,dwc3` in the arguments, and its node has no PCI configuration.
-    let board_dwc3 = nth == 0 && dwc3::named(mind::process::args_str()) && mind::dev::device_config(bar_slot, 0).is_err();
-    let Some(xhci) = dwc3::before_xhci(board_dwc3, Core(mmio), |window| Xhci::init(window.0, dma, nth as u8, board_dwc3)) else { mind::println!("[USB] {}CONTROLLER DID NOT START", tag); return };
+    let node = Some(dwc3::node(mind::process::args_str())).filter(|n| nth == 0 && n.dwc3 && mind::dev::device_config(bar_slot, 0).is_err());
+    let Some(xhci) = dwc3::before_xhci(node, Core(mmio), |window| Xhci::init(window.0, dma, nth as u8, node.is_some())) else { mind::println!("[USB] {}CONTROLLER DID NOT START", tag); return };
     let config = |offset| mind::dev::device_config(bar_slot, offset).unwrap_or(0);
     if nth == 0 { mind::println!("[USB] XHCI: {} PORTS, {} SLOTS", xhci.ports(), xhci.slots); }
     else { mind::println!("[USB] XHCI {}: {:04X}:{:04X}, {} PORTS, {} SLOTS", nth, config(0) & 0xFFFF, config(0) >> 16, xhci.ports(), xhci.slots); }
