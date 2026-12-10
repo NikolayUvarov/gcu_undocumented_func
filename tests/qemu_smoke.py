@@ -19710,11 +19710,13 @@ def wm_suite(vm):
           "free /? the shell's, fm --help prints fm's text into console", flush=True)
     # A program that ends at once with a failure leaves its message on view (211-APP-0039): camera at a size the source
     # does not give says so in a window of its own with its status, until a key.
+    mark = len(seen)
     run_line("camera -z 100x100", "STARTED camera")
-    camera_pid = re.findall(r"\[WM\] STARTED camera PID (\d+)", "".join(seen))[-1]
-    while not any(m[1] == camera_pid for m in windows_re.findall("".join(seen))):
+    camera_pid = re.findall(r"\[WM\] STARTED camera PID (\d+)", "".join(seen[mark:]))[-1]
+    # Its window among those since: a PID is used again, and an earlier window of the same PID is long gone.
+    while not any(m[1] == camera_pid for m in windows_re.findall("".join(seen[mark:]))):
         wait("[WM] WINDOW", lines=0)
-    ended = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == camera_pid)
+    ended = next(int(m[0]) for m in windows_re.findall("".join(seen[mark:])) if m[1] == camera_pid)
     for _ in range(20):
         time.sleep(.3)
         screen = screen_text(vm)
