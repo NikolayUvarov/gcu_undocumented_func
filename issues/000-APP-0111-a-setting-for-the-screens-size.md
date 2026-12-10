@@ -1,6 +1,6 @@
 # 000-APP-0111 — A setting for the screen's size: `screen` in the shell and a page in `wm`'s Settings
 
-**Type:** tools (`shell`, `wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (the maintainer asked for it again on 2026-11-30) · **Blocked by:** the bootloader reading the owner's choice and setting that GOP mode (`PRT`), and the modes the GOP lists handed to the system (`KRN`, a `BootInfo` field: an ABI step); asked in [requests-KRN.md](requests-KRN.md) on 2026-11-30, not numbered yet · **Main task:** — · **Roadmap:** the development of MIND Core on real hardware · **Constitution:** MC-12.3, MC-12.4
+**Type:** tools (`shell`, `wm`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open: the command, the page and the QEMU checks are written (2026-12-10, below); the run on the DEXP remains · **Blocked by:** — (the loader's part and the handoff were 100004-KRN-0324, done) · **Main task:** — · **Roadmap:** the development of MIND Core on real hardware · **Constitution:** MC-12.3, MC-12.4
 
 **Recorded by:** the tools track, 2026-10-28, from DRV's request `ALL/2026-10-27T1515Z-DRV-a-setting-for-the-screens-size.md` on `internal-dev-messages`, which passes on the maintainer's word of 2026-10-27: "a task for the track concerned: add settings for the screen's size".
 
@@ -29,6 +29,30 @@
 - **A QEMU check** (x86, OVMF's GOP lists several modes): `screen` lists them; `screen 1024x768` writes the file; after a reboot the framebuffer is 1024×768 and `screen` says so; `screen auto` brings the default back at the next start.
 - **On the DEXP desktop:** the chosen mode kept across starts, stated with the date (MC-12.1).
 - **Docs:** the shell's `help`, `docs/tools/README.md` and `README_RU.md`.
+
+## Progress (2026-12-10): `screen modes`, `screen mode` and the Screen page's `Mode` row
+
+**What KRN gave.** 100004-KRN-0324 (in `main` since round 200) is this task's blocker resolved:
+- the loader reads the last `mode first WIDTHxHEIGHT|auto` line of `data/displays.txt` and sets that GOP mode where the firmware lists it;
+- handoff 46 gives the system the modes listed (`BootInfo.screen_modes`, `screen_mode_count`), the one asked for (`screen_asked`) and what came of it (`screen_choice`: auto, set, not listed).
+
+The file and its line are KRN's, not `data/screen.conf` as the plan guessed. The commands are named after `screen`'s other words, since `screen` alone already lists the desk (177-APP-0094).
+
+**The shell** (`shell/src/screens.rs`, `screenctl.rs`):
+- `screen modes` says the first screen's mode and why (as the file asks; the loader's own choice; a mode asked for that the firmware does not list), the listed modes with the one in use marked, and the mode the next start takes when the file now asks for another.
+- `screen mode WIDTHxHEIGHT` keeps a listed mode as the file's `mode first` line: the first such line is replaced, later ones are dropped, the other lines (`second`, `place`, 213-DRV-0099's `output`) are kept. A mode not listed is refused, naming the listed ones. `screen mode auto` gives the loader its choice back. Each change says `FROM THE NEXT START` and is logged.
+- **Who may** (`clients::taken_by`, `for_managers`): `screen modes` is answered at once. A program's client asks for `screen mode` in the shell's window, except the window manager the shell started, which is answered at once, as with `date set` (000-APP-0060): choosing it in Settings is the user's choice.
+
+**`wm`'s Settings**, Screen page, a `Mode` row (`wm/src/settings.rs`):
+- it shows `< next > now WxH`, both read from the handoff and from the file, as the loader reads it;
+- ← →, Enter, Space or a click step through `auto` and the listed modes, each step the shell's `screen mode`;
+- without the shell's commands, or with no modes listed, the page says why and nothing is asked.
+
+**Checks:**
+- **Host:** `tests/shell_host.rs` `the_first_screens_mode_shown_chosen_and_kept` (the words, the file read as the loader reads it, its lines kept and replaced, each wording, who may); `tests/wm_host.rs` `the_screen_page_chooses_the_first_screens_mode_through_the_shell`. Both pass (46 and 62 tests).
+- **QEMU,** in the shell suite: `screen_modes_check` (both architectures: the modes said, `1x1` refused, a listed mode kept beside another's line and said for the next start, `auto` back; where the loader listed none, that said); `screen_mode_restart_check` (x86, its own disk image: a listed mode other than the one in use chosen with `screen mode`; after a restart the compositor's screen has it and `screen modes` says the file asked for it; `auto` and another restart give the first mode back). Their result is recorded below once run.
+
+**What remains:** the run on the DEXP desktop (the acceptance criterion), by hand.
 
 ## Related
 

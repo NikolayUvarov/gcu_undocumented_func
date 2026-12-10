@@ -78,10 +78,11 @@ pub const LAYOUTS: [&str; 2] = ["US (QWERTY)", "Russian (ЙЦУКЕН)"];
 pub const SWITCHES: [&str; 5] = ["Ctrl+Shift or Alt+Shift", "Ctrl+Shift", "Alt+Shift", "Caps Lock", "none"];
 /// The date and time page, and its rows: the fields, then the button.
 pub const DATE: usize = 2;
-/// The screen page and its rows: wm's scale, the pointer's size and its colour (000-APP-0061); below them, on a desk
-/// of several screens, a row for where each after the first stands (177-APP-0094), `PLACE_ROWS` named by its order.
+/// The screen page and its rows: wm's scale, the pointer's size and its colour (000-APP-0061), the first screen's mode
+/// from the next start (000-APP-0111); below them, on a desk of several screens, a row for where each after the first
+/// stands (177-APP-0094), `PLACE_ROWS` named by its order.
 pub const SCREEN: usize = 5;
-pub const SCREEN_ROWS: [&str; 3] = ["Scale", "Pointer", "Colour"];
+pub const SCREEN_ROWS: [&str; 4] = ["Scale", "Pointer", "Colour", "Mode"];
 pub const PLACE_ROWS: [&str; 7] = ["Screen 2", "Screen 3", "Screen 4", "Screen 5", "Screen 6", "Screen 7", "Screen 8"];
 /// The sides and edges of the shell's `screen place NAME SIDE OTHER start|end` (display.wit 1.7's `place`).
 pub const SIDES: [&str; 4] = ["right-of", "left-of", "below", "above"];
@@ -91,6 +92,37 @@ pub const ALIGNS: [&str; 2] = ["start", "end"];
 /// on the desk; the first screen first, as wm lays the desk out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeskScreen { pub name: String, pub x: usize, pub y: usize, pub width: usize, pub height: usize }
+
+/// The first screen's modes as the loader handed them over (handoff 46, 000-APP-0111): those the firmware lists, the
+/// one in use, and the one the loader takes at the next start as data/displays.txt asks (None: its own choice, auto).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScreenModes { pub listed: Vec<(u16, u16)>, pub now: (u16, u16), pub next: Option<(u16, u16)> }
+
+impl ScreenModes {
+    /// From the handoff's words (`width << 16 | height`), the framebuffer's size and data/displays.txt: its last
+    /// `mode first WIDTHxHEIGHT|auto` line, as the loader reads it; a mode not listed leaves the loader its own choice.
+    pub fn new(words: &[u32], now: (usize, usize), file: &str) -> Self {
+        let listed: Vec<(u16, u16)> = words.iter().map(|&w| ((w >> 16) as u16, w as u16)).collect();
+        let mut next = None;
+        for line in file.lines() {
+            let words: Vec<&str> = line.split_ascii_whitespace().collect();
+            let [mode, first, size] = words.as_slice() else { continue };
+            if !mode.eq_ignore_ascii_case("mode") || !first.eq_ignore_ascii_case("first") { continue; }
+            if size.eq_ignore_ascii_case("auto") { next = None; } else if let Some(wh) = mode_size(size) { next = Some(wh); }
+        }
+        Self { next: next.filter(|m| listed.contains(m)), listed, now: (now.0.min(65535) as u16, now.1.min(65535) as u16) }
+    }
+}
+
+// `1024x768` in any case: both sides 1 to 65535.
+fn mode_size(word: &str) -> Option<(u16, u16)> {
+    let (w, h) = word.split_once(['x', 'X'])?;
+    let (w, h) = (w.parse::<u16>().ok()?, h.parse::<u16>().ok()?);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// A mode as the shell's `screen mode` takes it, or `auto`.
+pub fn mode_text(mode: Option<(u16, u16)>) -> String { mode.map_or(String::from("auto"), |(w, h)| format!("{}x{}", w, h)) }
 
 /// Where screen `i` of `screens` stands, read from the rectangles: (side, the earlier screen it stands against, edge),
 /// indices in `SIDES`, `screens` and `ALIGNS`; the screen before it is tried first. None when it shares no earlier
@@ -204,7 +236,7 @@ pub struct Settings {
     pub machine: Option<String>, pub hostname: InputLine,
     /// On the screen page: the desk's screens as wm last laid them out (177-APP-0094; one or none: no place rows), and
     /// the place asked for each since, as an index of its choices, until the screens are read again.
-    pub desk: Vec<DeskScreen>, pub asked: Vec<Option<usize>>,
+    pub desk: Vec<DeskScreen>, pub asked: Vec<Option<usize>>, pub modes: ScreenModes,
 }
 
 /// Where the station's country came from (wifi.wit 1.2): not known yet; the user's choice; announced by `announced` of
@@ -284,7 +316,7 @@ impl Browser {
 
 /// What a key or a click did.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Outcome { Stay, Close, Changed(Config), SetClock { date: u32, seconds: u32 }, SetZone { west: bool, minutes: u32 }, SetKeymap { layout: usize, switch: usize }, Run(String), SetHostname(String), Level(String), Place(String) }
+pub enum Outcome { Stay, Close, Changed(Config), SetClock { date: u32, seconds: u32 }, SetZone { west: bool, minutes: u32 }, SetKeymap { layout: usize, switch: usize }, Run(String), SetHostname(String), Level(String), Screen(String) }
 
 /// A zone's name: `UTC`, `UTC+03:00`, `UTC-05:30`.
 pub fn zone_name(minutes: i32) -> String {
@@ -310,7 +342,7 @@ impl Settings {
         let mut file = InputLine::new();
         if let Some(name) = config.picture.file() { for ch in name.chars() { file.insert(ch); } }
         Self { page: 0, row: 0, on_pages: true, file, screen, now: None, fields: [2026, 1, 1, 0, 0, 0], edited: false, typed: None, clock_row: 0, zone: 0, message: None, shell: false,
-               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), desk: Vec::new(), asked: Vec::new() }
+               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default() }
     }
 
     /// The grid became `screen` cells at `scale` (000-APP-0061): the window is centred on it anew.
@@ -344,7 +376,19 @@ impl Settings {
         let (other, side, align) = (next / 8, next % 8 / 2, next % 2);
         if let Some(asked) = self.asked.get_mut(i) { *asked = Some(next); }
         self.message = None;
-        Outcome::Place(format!("screen place {} {} {} {}", self.desk[i].name, SIDES[side], self.desk[other].name, ALIGNS[align]))
+        Outcome::Screen(format!("screen place {} {} {} {}", self.desk[i].name, SIDES[side], self.desk[other].name, ALIGNS[align]))
+    }
+
+    // The first screen's mode at the next start stepped by `step` through auto and the modes listed (round): the shell's
+    // line that keeps it in data/displays.txt for the loader.
+    fn mode_step(&mut self, step: i32) -> Outcome {
+        if !self.shell { self.message = Some(String::from("Choosing the mode needs the shell's commands, which wm does not hold")); return Outcome::Stay; }
+        if self.modes.listed.is_empty() { self.message = Some(String::from("The loader listed no modes: none can be chosen here")); return Outcome::Stay; }
+        let choices: Vec<Option<(u16, u16)>> = core::iter::once(None).chain(self.modes.listed.iter().copied().map(Some)).collect();
+        let at = choices.iter().position(|&c| c == self.modes.next).unwrap_or(0);
+        let next = choices[if step < 0 { (at + choices.len() - 1) % choices.len() } else { (at + 1) % choices.len() }];
+        (self.modes.next, self.message) = (next, None);
+        Outcome::Screen(format!("screen mode {}", mode_text(next)))
     }
 
     /// The scale's choices on this screen: auto, then each scale offered (`crate::scale::offered`).
@@ -367,6 +411,7 @@ impl Settings {
     // saying why it stays.
     fn screen_step(&mut self, config: &Config, row: usize, step: i32) -> Outcome {
         if row >= SCREEN_ROWS.len() { return self.place_step(row - SCREEN_ROWS.len() + 1, step); }
+        if row == 3 { return self.mode_step(step); }
         let round = |at: usize, len: usize| if step < 0 { (at + len - 1) % len } else { (at + 1) % len };
         let changed = match row {
             0 => self.rescaled(config, step),
@@ -388,7 +433,7 @@ impl Settings {
         let pointer = match config.pointer { None => format!("auto ({}%)", self.scale), Some(crate::pointer::NONE) => String::from("none"), Some(s) => format!("{}%", s) };
         let colour = crate::pointer::COLOURS.get(config.pointer_colour).map_or("white", |c| c.0);
         let mut rows = Vec::from([(SCREEN_ROWS[0], format!("< {} >", self.scale_text(config.scale))), (SCREEN_ROWS[1], format!("< {} >", pointer)),
-                   (SCREEN_ROWS[2], format!("< {} >", colour))]);
+                   (SCREEN_ROWS[2], format!("< {} >", colour)), (SCREEN_ROWS[3], format!("< {} > now {}", mode_text(self.modes.next), mode_text(Some(self.modes.now))))]);
         for (i, name) in (1..self.desk.len()).zip(PLACE_ROWS) {
             let at = self.place_now(i).map(|at| (at % 8 / 2, at / 8, at % 2));
             rows.push((name, format!("{} < {} >", self.desk[i].name, at.map_or(String::from("where the desk put it"), |p| place_text(&self.desk, p)))));
@@ -973,6 +1018,7 @@ impl Settings {
                 let chosen = !self.on_pages && self.screen_row == i;
                 grid.text_padded(x, inner.y + 1 + i, &format!("{:<11} {}", name, value), w, if chosen { theme.selected } else { theme.dialog });
             }
+            let mode = String::from("Mode: the first screen's from the next start, by the shell.");
             let places = (self.desk.len() > 1).then(|| format!("{} screens: a place is set by the shell, in data/displays.txt.", self.desk.len()));
             let lines = [format!("The screen: {} × {} pixels.", self.pixels.0, self.pixels.1),
                          format!("At {}%: cells of {} × {} pixels, {} × {} of them.", self.scale, cw, ch, cols, rows),
@@ -984,7 +1030,7 @@ impl Settings {
             // On several screens the places come first; the scale's lines follow while they fit, the message last.
             let below = inner.y + 2 + self.screen_count();
             let room = (inner.y + inner.h).saturating_sub(below + 1);
-            let shown: Vec<&String> = places.iter().chain(lines.iter()).take(room).collect();
+            let shown: Vec<&String> = core::iter::once(&mode).chain(places.iter()).chain(lines.iter()).take(room).collect();
             for (i, line) in shown.iter().enumerate() { grid.text_max(x, below + i, line, w, theme.dialog); }
             if let Some(message) = &self.message { grid.text_max(x, below + shown.len(), message, w, theme.accent); }
         } else if self.page == KEYBOARD {
