@@ -1,6 +1,6 @@
 # 000-APP-0173 — The aquarium's food, a unicornfish and a moray, and light shafts in the world
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): written, with host tests; the native run's timings and a visual check on a named target to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): written, with host tests; the QEMU wm suite and the reef suite's timings with the food passed on x86-64; aarch64 and a visual check on a named target to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -68,7 +68,22 @@ Host tests (`tests/aquarium_host.rs`, 22 passed, with the earlier ones):
 - `beams_follow_the_camera_through_first_person_and_showcase`: whenever the camera turned or moved between two frames, the beams' cells changed (39 turns and 50 moves in first person, 15 and 52 in Showcase);
 - `ten_thousand_segments_within_every_cap` and `travel_meets_every_design_and_passes_fish` now meet all five designs; the eight-hour run checks the food's pool and bounds.
 
-`tests/wm_host.rs`: 60 passed. Not done yet: the QEMU runs (x86 and aarch64 `wm`, the `reef` suite's timings with the food) and the visual check on a named target.
+`tests/wm_host.rs`: 60 passed.
+
+**QEMU x86-64** (on i9 through Effector: QEMU 8.2.2, 4 CPUs):
+
+- **The reef suite**, 5 minutes at 1920 × 1080, `travel`, seed 2026, the pool within 24 checked each minute. It passed twice:
+
+  | Commit | The model | Eaten | Frames a second | Frame, avg | Key to the state line (median / most) | Memory | Dropped |
+  |---|---|---|---|---|---|---|---|
+  | `a6697bdd5` | off | 26 | 9.8 | 26 ms | 19 / 71 ms | 318 KiB | 0 ms |
+  | `ce20b4d83` | on | 18 | 10.0 | 26 ms | 31 / 58 ms | 340 KiB | 0 ms |
+
+  Both had at most 22 fish and 303 MiB free. At `24b625140`, another suite of MOB's loaded the machine: the reef passed, 25 eaten, but at 5.4 frames a second with 26,400 ms dropped.
+- **The wm suite** passed at `ce20b4d83`, its 20 checks: the reef of seed 7 on 160 × 50 cells in 184 KiB, 3,713 glyphs read off the screen and 5,021 points moving; fish-eye and Showcase through the beams in the world (000-APP-0172).
+- **Not done yet:**
+  - aarch64;
+  - the visual check of the food, the two designs and the beams on a named target.
 
 ## Related
 
