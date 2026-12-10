@@ -2,9 +2,9 @@
 
 **Date:** 2026-12-10 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
-This is a bring-up record, not a supported-platform profile or an observed
-completed UEFI-to-kernel handoff contract. **The MIND loader reached HANDOVER;
-execution of the kernel has not yet been observed.**
+This is a bring-up record, not a supported-platform profile. **The maintainer
+observed `MIND>` on HDMI during the 17:32 UTC trial on 2026-12-10.**
+The full handoff contract, UART trace and native peripherals remain unqualified.
 The bench currently runs vendor Ubuntu 1.0.6, Linux 5.15.147-sun60iw2, from SD.
 
 ## Observed Linux baseline
@@ -269,3 +269,55 @@ requires all eight CPUs and a peripheral interrupt on this configuration.
 A working Linux desktop, parser tests and QEMU results do not replace those
 checks. Storage, display, network and NPU support remain separately scoped;
 none is inferred from the firmware candidate merely building.
+
+## Observed MIND shell — 2026-12-10 17:32 UTC
+
+The maintainer observed the HDMI prompt `MIND>` during the second attended
+trial, requested at 17:32:34 UTC. This establishes execution through the
+kernel and shell on this board with the HDMI-retaining firmware; it does not
+establish keyboard input, eight-CPU operation, native storage or USB support.
+The first attended trial at 17:24 UTC was missed by the observer, not a
+confirmed black screen or failed kernel boot.
+
+The unchanged kernel is `cd18692b5fafd120c868df4fd26d3fcf9e71ae0e`, built with
+`watchdog-test` in a confirmed-slot Live ISO. That feature intentionally stops
+the CPUs after 20 seconds, so the return to Ubuntu is part of this experiment,
+not a diagnosed crash. The deployed uImage is
+`663da685331a3d24498e63926347932a95b84e5156fda9cdc2091ff39224e487`, EFI probe
+`83552c32c61867ee658f37450899fd309b6fe77cfe399ac5df963612d68df1f8`, and kernel
+`d5a1d58ae34e04f3ab450924595ca17e0067c03f90644728e7859238b3d0c106`.
+The loader persisted `MIND-REACHED 1 4 HANDOVER`; this marker alone still
+precedes kernel entry. The independent HDMI observation supplies the new evidence.
+Ubuntu was reachable again at 17:34:21 UTC with a new boot ID, the trial flag
+zeroed and its SD root unchanged. Both aquarium services were then restored.
+Private receipts are under
+`D:/OrangePi4/mind-port-20261209/observed-boot-20261210T173234/`.
+
+The maintainer then connected the USB RS-485 cable. Ubuntu enumerated CH340
+`1a86:7523` as `/dev/ttyUSB0` on the integrated DWC3/xHCI at `0x06a00000`.
+An eight-second receive-only check at 460800 baud collected 178 bytes, including
+repeated frames naming `effector485`. The workstation daemon uses COM17 and
+reports the slave offline. This shows host-to-board traffic, not a working
+native MIND link or verified bidirectional reliability.
+
+The current native binding finds xHCI through PCI only; its board EHCI list
+contains H3, H616 and A64 compatibles, not A733's vendor nodes. The USB path
+therefore needs explicit A733 platform grants and controller/PHY initialization.
+The requests to [KRN](../../issues/requests-KRN.md#a733-usb-platform-grants)
+and [DRV](../../issues/requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10)
+name the observed port and the qualification needed. A USB serial converter
+plugged into the board is not the DEBUG UART adapter and cannot capture early
+boot before MIND's USB stack starts.
+
+A subsequent bidirectional Linux check used the unmodified `mindlink` from
+this branch, statically cross-built for AArch64 GNU/Linux. The existing
+Windows COM17 daemon recognized `mindlink serve on orangepi4pro`. It sent
+262144 bytes in 7.315 s and fetched them in 7.078 s; byte equality and SHA-256
+`434e3f0ddb7cf71c8c7227e7dcdbf3b3e0a7d643382d610a812dfe08e9821aab`
+matched. This is one successful round trip, not a sustained reliability test.
+The slave exposed only its temporary test directory, without `--run` or a
+shell, and was stopped after the check; the local cable reservation was
+released. Both aquarium services remained active. The first dynamically
+linked helper did not run because Ubuntu lacks GLIBC_2.39; rebuilding that
+same tool statically made the test possible without replacing system libc.
+The private `link-roundtrip.json` receipt records the operations and times.

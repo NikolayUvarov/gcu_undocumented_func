@@ -350,7 +350,9 @@ For [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md),
 [205-PRT-0021](../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md)
 and [205-KRN-0340](../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md).
 On 2026-12-10 the native EFI probe and MIND loader ran; the loader persisted
-HANDOVER before ExitBootServices. Kernel execution has not been observed.
+HANDOVER before ExitBootServices. At 17:32 UTC the maintainer observed `MIND>`
+on HDMI, establishing execution through the kernel and shell; UART logging
+and peripheral qualification remain pending.
 The attempted RAM capture across watchdog reset failed its retention control.
 Ubuntu remains the default; software preparation continues independently.
 
@@ -362,6 +364,7 @@ Ubuntu remains the default; software preparation continues independently.
 - [ ] Give the agent the adapter's serial-device path or Windows COM port.
   Capture at 115200 baud, 8N1, from reset through the kernel's first line,
   recording the exact firmware and image IDs with the log.
-- [ ] While no adapter is connected, observe the HDMI screen during an agreed
+- [x] On 2026-12-10 at 17:32 UTC, the maintainer observed `MIND>` on HDMI.
+  While no DEBUG adapter is connected, observe the HDMI screen during an agreed
   trial and report its last visible line. This can guide diagnosis, but does
   not replace PRT-0021's UART-trace acceptance criterion.

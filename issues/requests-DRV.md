@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** 3 requests waiting (A733 GMAC, MOB, 2026-12-10; 2026-12-09: `virtio_input`'s device name without its NUL, KRN's; the A733 NPU boundary, MOB's) · **Recorded by:** the kernel track (KRN), 2026-10-09; MOB / Codex, 2026-12-09
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** 4 requests waiting (A733 USB/CH340 and GMAC, MOB, 2026-12-10; 2026-12-09: `virtio_input`'s device name without its NUL, KRN's; the A733 NPU boundary, MOB's) · **Recorded by:** the kernel track (KRN), 2026-10-09; MOB / Codex, 2026-12-09
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -96,3 +96,32 @@ restart without stale DMA ownership, then an update/recovery run on A733 with
 exact firmware/kernel/driver IDs. No deadline or heartbeat assertion is to be
 relaxed to accommodate a blocking driver. Wi-Fi/SDIO and native storage are
 separate dependencies; a Linux link or QEMU network pass closes none of them.
+
+### A733 USB host and CH340 link (MOB, 2026-12-10)
+
+**Requested by:** MOB / Codex · **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+
+The maintainer observed `MIND>` on HDMI and connected the USB RS-485 cable.
+Ubuntu sees CH340 `1a86:7523` on integrated DWC3/xHCI at 0x06a00000;
+the link receives effector485 traffic at 460800 baud. This is Linux receive
+validation only. Native MIND USB and its link remain untested/unsupported by
+the current platform bindings. The [board record](../docs/boards/orangepi4pro-a733-bringup.md#observed-mind-shell--2026-12-10-1732-utc)
+and [KRN grant request](requests-KRN.md#a733-usb-platform-grants) pin the path.
+
+Please number the driver work or explicitly delegate it to MOB. Cover the
+DWC3 host-mode startup and A733 clocks/resets, USB2/combo PHY, regulators and
+power domain before reusing xHCI; do not simply relabel this platform device
+as PCI. The vendor DT names `snps,dwc3`, SPI 155 and a 1 MiB range. Its
+separate USB2 path uses `allwinner,sunxi-ehci0/1` and `sunxi-ohci0/1`, not
+H3/H616/A64 compatibles; assess a bounded USB2-first route if simpler.
+
+Acceptance: native enumeration of the Logitech receiver and CH340; commands
+and logs over effector485 in maintenance/link-console mode; sustained checked
+transfer, unplug/replug and service recovery without losing the shell. Keep
+existing boards and QEMU checks unchanged. LNK owns USB-serial/link behavior;
+no change there is presumed until a controller result identifies that need.
+
+Follow-up: the existing `mindlink` on Ubuntu completed one 256 KiB round trip
+with byte equality and SHA-256 verified (7.315 s put, 7.078 s get). Thus a
+working physical bidirectional cable is available for native driver checks;
+this does not qualify native USB or sustained reliability.

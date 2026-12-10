@@ -74,3 +74,12 @@ read verification first, then write/flush/restart in a bounded MIND test region
 only, preserving Ubuntu and the partition table. Record exact firmware and
 kernel IDs and exercise update recovery. This is separate from MOB-0025's SD
 controller and from any eventual SD-less boot or SPI installation.
+
+## Handoff review observation update — 2026-12-10 17:32 UTC
+
+With the same loader/kernel and HDMI-retaining firmware, the maintainer has
+now observed `MIND>` on the A733. The [board record](../docs/boards/orangepi4pro-a733-bringup.md#observed-mind-shell--2026-12-10-1732-utc)
+pins the exact artifacts. The cache/MAIR questions above remain source-level
+review items; they are not a cause established by the preceding unobserved
+attempts. Native PCIe enumeration remains untested, separately from reaching
+the shell through the firmware-loaded RAM volume.
