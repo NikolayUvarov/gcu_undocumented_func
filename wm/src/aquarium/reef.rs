@@ -1,0 +1,362 @@
+//! What stays on the sea floor (000-APP-0171): rocks, branching corals, the sand's specks and ripples, the anemone
+//! whose arms sway in the surge and light up where a fish touches them, and the plankton in the water. After ASCII
+//! Lab's clownfish (THIRD_PARTY.md); rocks and mounds are cast cell by cell, the rest projected point by point.
+use super::draw::{line, pick, Grid, View, FILL, FOG_FAR, MOTE, NEAR, REEF, ROCK, SAND, WATER};
+use super::math::{clamp01, div, exp_neg, hash, hash01, mix, mul, q, rgb, shade, sin, spin, sqrt64, Rng, F, ONE, V3};
+
+/// The light comes from above, the left and the camera's side.
+const LIGHT: V3 = V3::new(q!(-0.451), q!(0.752), q!(-0.481));
+
+/// A rock: half an ellipsoid sitting on the floor, `r` its radii.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Rock { pub c: V3, pub r: V3, pub tone: u32 }
+
+/// Where a ray from `o` along `d` (z one) first meets the ellipsoid (c, r), above `floor`: its depth and normal.
+fn cast(o: V3, d: V3, c: V3, r: V3, floor: F) -> Option<(F, V3)> {
+    // In the ellipsoid's own units it is the unit sphere: |o' + t d'|² = 1.
+    let k = |v: F, r: F| ((v as i64) << 16) / r.max(1) as i64;
+    let (ox, oy, oz) = (k(o.x - c.x, r.x), k(o.y - c.y, r.y), k(o.z - c.z, r.z));
+    let (dx, dy, dz) = (k(d.x, r.x), k(d.y, r.y), k(d.z, r.z));
+    let a = (dx * dx + dy * dy + dz * dz) >> 16;
+    let b = (ox * dx + oy * dy + oz * dz) >> 16; // half of b
+    let cc = ((ox * ox + oy * oy + oz * oz) >> 16) - ONE as i64;
+    if a <= 0 { return None; }
+    let disc = (b as i128 * b as i128 - a as i128 * cc as i128) >> 16;
+    if disc < 0 { return None; }
+    let root = sqrt64((disc as i64).min(i64::MAX >> 17) << 16) as i64; // Q16
+    let t = ((-b - root) << 16) / a;
+    if t < NEAR as i64 || t > FOG_FAR as i64 { return None; }
+    let t = t as F;
+    let p = o.add(d.scale(t));
+    if p.y < floor { return None; }
+    let n = V3::new(div(p.x - c.x, mul(r.x, r.x).max(1)), div(p.y - c.y, mul(r.y, r.y).max(1)), div(p.z - c.z, mul(r.z, r.z).max(1)));
+    Some((t, n.unit()))
+}
+
+impl Rock {
+    /// Cell by cell over the cells it may cover: quiet dots, lighter on top.
+    pub fn draw(&self, grid: &mut Grid, view: &View, glyphs: &[u8], owner: u8) {
+        let corners = [V3::new(self.c.x - self.r.x, self.c.y + self.r.y, self.c.z - self.r.z), V3::new(self.c.x + self.r.x, self.c.y + self.r.y, self.c.z - self.r.z),
+                       V3::new(self.c.x - self.r.x, self.c.y, self.c.z - self.r.z), V3::new(self.c.x + self.r.x, self.c.y, self.c.z - self.r.z),
+                       V3::new(self.c.x - self.r.x, self.c.y + self.r.y, self.c.z + self.r.z), V3::new(self.c.x + self.r.x, self.c.y + self.r.y, self.c.z + self.r.z),
+                       V3::new(self.c.x - self.r.x, self.c.y, self.c.z + self.r.z), V3::new(self.c.x + self.r.x, self.c.y, self.c.z + self.r.z)];
+        let (mut c0, mut c1, mut r0, mut r1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
+        for corner in corners {
+            let mut corner = corner;
+            corner.z = corner.z.max(view.cam.z + NEAR);
+            let Some(p) = view.project(corner) else { continue };
+            (c0, c1, r0, r1) = (c0.min(p.col()), c1.max(p.col()), r0.min(p.row()), r1.max(p.row()));
+        }
+        if c0 > c1 { return; }
+        let (c0, c1, r0, r1) = (c0.max(0), c1.min(grid.cols as i64 - 1), r0.max(0), r1.min(grid.rows as i64 - 1));
+        for row in r0..=r1 {
+            for col in c0..=c1 {
+                let Some((t, n)) = cast(view.cam, view.ray(col, row), self.c, self.r, view.floor) else { continue };
+                let lit = clamp01(n.dot(LIGHT));
+                let lum = q!(0.05) + mul(q!(0.75), mul(lit, super::math::sqrt(lit)));
+                let tone = shade(self.tone, q!(0.28) + mul(q!(0.62), lit));
+                grid.put(col, row, t, pick(glyphs, lum), view.fade(tone, t, row), owner);
+            }
+        }
+    }
+}
+
+/// A branching coral grown once from a seed: every branch forks into two shorter ones, in units of the first.
+pub struct Coral { pub twigs: [(F, F, F, F, u8); 96], pub count: usize, pub buds: [(F, F, bool); 64], pub bud_count: usize }
+
+impl Coral {
+    pub fn grow(seed: u64) -> Self {
+        let mut coral = Coral { twigs: [(0, 0, 0, 0, 0); 96], count: 0, buds: [(0, 0, false); 64], bud_count: 0 };
+        let mut rng = Rng::new(seed);
+        // (x, y, angle in turns, length, level) still to grow
+        let mut stack = [(0, 0, 0, ONE, 5u8); 64];
+        let mut top = 1;
+        while top > 0 {
+            top -= 1;
+            let (x, y, a, len, level) = stack[top];
+            if level == 0 {
+                if coral.bud_count < coral.buds.len() { coral.buds[coral.bud_count] = (x, y, rng.unit() < q!(0.6)); coral.bud_count += 1; }
+                continue;
+            }
+            let (x1, y1) = (x + mul(len, sin(a)), y + mul(len, super::math::cos(a)));
+            if coral.count < coral.twigs.len() { coral.twigs[coral.count] = (x, y, x1, y1, level); coral.count += 1; }
+            let spread = q!(0.056) + mul(q!(0.048), rng.unit());
+            let shorter = |rng: &mut Rng| mul(len, q!(0.62) + mul(q!(0.2), rng.unit()));
+            let (l1, l2) = (shorter(&mut rng), shorter(&mut rng));
+            let wide = mul(spread, q!(0.7) + mul(q!(0.5), rng.unit()));
+            for (angle, length) in [(a - spread, l1), (a + wide, l2)] {
+                if top < stack.len() { stack[top] = (x1, y1, angle, length, level - 1); top += 1; }
+            }
+            if rng.unit() < q!(0.3) && top < stack.len() { stack[top] = (x1, y1, a + mul(q!(0.016), rng.range(-ONE, ONE)), mul(len, q!(0.6)), level - 1); top += 1; }
+        }
+        coral
+    }
+}
+
+/// A coral standing in a segment: which grown shape, where, how big, its colour and when it leans in the surge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Stand { pub base: V3, pub size: F, pub colour: u32, pub shape: u8, pub phase: F }
+
+impl Stand {
+    pub fn draw(&self, coral: &Coral, grid: &mut Grid, view: &View, t: F) {
+        let Some(p) = view.project(self.base) else { return };
+        if p.z > FOG_FAR { return; }
+        let scale = mul(p.s, self.size); // columns per coral unit
+        if scale < q!(0.8) { return; }
+        let span = scale as i64 * 2;
+        if p.x + span < 0 || p.x - span > (grid.cols as i64) << 16 || p.y - 2 * span > (grid.rows as i64) << 16 || p.y < 0 { return; }
+        let surge = mul(q!(0.06), sin(spin(q!(0.136), t) + self.phase));
+        let lean = |y: F| mul(surge, mul(y, y.max(0)));
+        let tone = shade(self.colour, clamp01(q!(0.75) - mul(q!(0.012), p.z)).max(q!(0.3)));
+        let at = |x: F, y: F| (p.x + ((scale as i64 * (x + lean(y)) as i64) >> 16), p.y - ((scale as i64 * y as i64) >> 17));
+        for &(x0, y0, x1, y1, level) in &coral.twigs[..coral.count] {
+            let ((ax, ay), (bx, by)) = (at(x0, y0), at(x1, y1));
+            let (dx, dy) = (bx - ax, by - ay);
+            let steps = ((dx.abs().max(dy.abs()) >> 16) * 3 / 2 + 2).min(48);
+            let ch = line(dx, dy);
+            let colour = view.fade(shade(tone, q!(0.55) + mul(q!(0.1), (5 - level as F) * ONE)), p.z, p.row());
+            for k in 0..=steps {
+                let (x, y) = (ax + dx * k / steps, ay + dy * k / steps);
+                grid.put(x >> 16, y >> 16, p.z, ch, colour, REEF);
+            }
+        }
+        for &(bx, by, round) in &coral.buds[..coral.bud_count] {
+            let (x, y) = at(bx, by);
+            grid.put(x >> 16, y >> 16, p.z - q!(0.01), if round { b'o' } else { b'*' }, view.fade(shade(tone, q!(1.5)), p.z, p.row()), REEF);
+        }
+    }
+}
+
+/// The sand: specks and ripples fixed to the floor, so they stream past as the camera moves, on a lattice a sixteenth
+/// of a unit apart near the camera and coarser further on, each coarser lattice a part of the finer one, so that a
+/// speck keeps its place at every distance. `base` is the absolute fine row at z = 0 (the origin's).
+pub fn sand(grid: &mut Grid, view: &View, seed: u64, base: i64, t: F) {
+    let height = view.cam.y - view.floor;
+    if height <= 0 { return; }
+    // The nearest floor the grid shows: on its last row.
+    let below = (grid.rows as i64) * ONE as i64 - view.cy as i64;
+    let nearest = if below > 0 { ((height as i64 * view.focal as i64) / (2 * below)) as F } else { FOG_FAR };
+    let first = ((view.cam.z + nearest.max(NEAR)) >> 12) as i64; // fine rows, 1/16 apart
+    let last = ((view.cam.z + FOG_FAR) >> 12) as i64;
+    for iz in first..=last {
+        let z = (iz as F) << 12;
+        let dz = z - view.cam.z;
+        // every 2^level-th fine point: about three columns apart at this depth
+        let level = if dz < q!(5.0) { 0 } else if dz < q!(10.0) { 1 } else if dz < q!(20.0) { 2 } else { 3 };
+        let every = 1i64 << level;
+        let abs_z = base + iz;
+        if abs_z & (every - 1) != 0 { continue; }
+        let half = mul(div(view.cx, view.focal), dz) + ONE; // units either side of the camera at this depth
+        let (x0, x1) = ((((view.cam.x - half) >> 12) as i64) & !(every - 1), ((view.cam.x + half) >> 12) as i64);
+        let mut ix = x0;
+        while ix <= x1 {
+            let key = (ix as u64).wrapping_mul(0x9E37_79B9) ^ seed;
+            let h = hash01(key, abs_z as u64);
+            let x = ((ix as F) << 12) + mul(q!(0.03), hash01(abs_z as u64, key));
+            // ripples: a wave across the floor, bent along it
+            let wave = sin(mul(x, q!(0.668)).wrapping_add(mul(q!(0.255), sin((abs_z as F).wrapping_mul(q!(0.0052))))));
+            let ripple = wave > q!(0.78) && h > q!(0.45);
+            if h <= q!(0.62) && !ripple { ix += every; continue; }
+            let p = V3::new(x, view.floor, z + mul(q!(0.03), h));
+            if let Some(pr) = view.project(p) {
+                let zz = (abs_z as F).wrapping_mul(q!(0.0625));
+                let net = mul(sin(mul(p.x, q!(0.8)).wrapping_add(mul(q!(0.2), sin(mul(zz, q!(0.48))))).wrapping_add(spin(q!(0.364), t))),
+                              sin(mul(zz, q!(0.64)).wrapping_sub(spin(q!(0.182), t)).wrapping_add(mul(p.x, q!(0.16)))));
+                let shine = ONE + mul(q!(1.3), mul(clamp01(net), clamp01(net)));
+                let tone = shade(rgb(196, 168, 120), mul(if ripple { q!(0.62) } else { q!(0.42) }, shine));
+                grid.put(pr.col(), pr.row(), pr.z, if ripple { b'~' } else if h > q!(0.93) { b':' } else { b'.' }, view.fade(tone, pr.z, pr.row()), SAND);
+            }
+            ix += every;
+        }
+    }
+}
+
+/// The anemone's arms and their points.
+pub const ARMS: usize = 50;
+pub const NODES: usize = 9;
+const TIP: u32 = rgb(186, 228, 236);
+const STEM: u32 = rgb(112, 94, 160);
+const GLOW: u32 = rgb(204, 255, 247);
+
+/// An anemone on its mound: arms of `NODES` points, each held to its rest shape, swayed by the surge and by its own
+/// slow wave, pushed aside by a fish that swims into it and lit where it was touched, the light running to the tip.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Anemone {
+    pub centre: V3, pub segment: i64,
+    rest: [[V3; NODES]; ARMS], bend: [[V3; NODES]; ARMS], glow: [[F; NODES]; ARMS],
+    side: [V3; ARMS], fore: [V3; ARMS], beat: [(F, F, F, F); ARMS], back: [F; ARMS],
+}
+
+/// The mound's radii and the arms' thickness.
+pub const MOUND: V3 = V3::new(q!(0.88), q!(0.29), q!(0.64));
+const ARM_R: F = q!(0.03);
+
+impl Anemone {
+    pub fn new(centre: V3, segment: i64, seed: u64) -> Self {
+        let mut rng = Rng::new(hash(seed, segment as u64 ^ 0xA5E3));
+        let mut a = Anemone { centre, segment, rest: [[V3::default(); NODES]; ARMS], bend: [[V3::default(); NODES]; ARMS], glow: [[0; NODES]; ARMS],
+                              side: [V3::default(); ARMS], fore: [V3::default(); ARMS], beat: [(0, 0, 0, 0); ARMS], back: [0; ARMS] };
+        for arm in 0..ARMS {
+            let lon = rng.unit();
+            let lat = q!(0.0095) + mul(q!(0.178), rng.unit()); // turns from the top of the mound
+            let length = q!(0.55) + mul(q!(0.40), rng.unit());
+            let (curl0, curl1) = (rng.range(-q!(0.5), q!(0.5)), rng.range(-q!(0.5), q!(0.5)));
+            let normal = V3::new(mul(sin(lat), super::math::cos(lon)), super::math::cos(lat), mul(sin(lat), sin(lon)));
+            let root = centre.add(V3::new(mul(normal.x, MOUND.x), mul(normal.y, MOUND.y), mul(normal.z, MOUND.z)));
+            let mut aim = V3::new(mul(normal.x, q!(1.05)), mul(normal.y, q!(0.7)) + q!(0.42), normal.z);
+            aim.y = aim.y.max(q!(0.30));
+            let aim = aim.unit();
+            let side = V3::new(aim.y, -aim.x, 0).unit(); // aim × z
+            let fore = V3::new(mul(aim.y, side.z) - mul(aim.z, side.y), mul(aim.z, side.x) - mul(aim.x, side.z), mul(aim.x, side.y) - mul(aim.y, side.x));
+            for n in 0..NODES {
+                let u = (n as F * ONE) / (NODES as F - 1);
+                let s = mul(q!(2.2), mul(u, u) - mul(q!(0.55), mul(mul(u, u), u)));
+                let bend = side.scale(mul(curl0, s)).add(fore.scale(mul(curl1, s)));
+                let mut p = root.add(aim.scale(mul(length, u))).add(bend.scale(length));
+                p.y += mul(mul(q!(0.2), length), mul(u, u));
+                a.rest[arm][n] = p;
+            }
+            a.side[arm] = side;
+            a.fore[arm] = fore;
+            a.beat[arm] = (q!(0.18) + mul(q!(0.2), rng.unit()), q!(0.18) + mul(q!(0.2), rng.unit()), rng.unit(), rng.unit());
+            a.back[arm] = clamp01(div(root.z - centre.z + MOUND.z, 2 * MOUND.z));
+        }
+        a
+    }
+
+    /// One step: each point eases towards where the surge, its own wave and any fish put it; touched points light up.
+    pub fn step(&mut self, t: F, fish: &[(V3, F)]) {
+        const DT: F = super::fish::STEP;
+        let push = |x: F| mul(q!(0.62), sin(spin(q!(0.136), t) - mul(q!(0.207), x))) + mul(q!(0.16), sin(spin(q!(0.364), t) + mul(q!(0.318), x)));
+        for arm in 0..ARMS {
+            let (f1, f2, p1, p2) = self.beat[arm];
+            for n in 1..NODES {
+                let u = (n as F * ONE) / (NODES as F - 1);
+                let rest = self.rest[arm][n];
+                let reach = mul(u, super::math::sqrt(u)); // the tip moves most
+                let own = self.side[arm].scale(sin(spin(f1, t) - mul(q!(0.8), u) + p1)).add(self.fore[arm].scale(mul(q!(0.7), sin(spin(f2, t) - mul(q!(0.8), u) + p2))));
+                let mut want = V3::new(mul(q!(0.3), mul(reach, push(rest.x - self.centre.x))), mul(q!(0.04), reach), mul(q!(0.08), mul(reach, push(rest.z))))
+                    .add(own.scale(mul(q!(0.11), reach)));
+                let here = rest.add(self.bend[arm][n]);
+                for &(at, size) in fish {
+                    let gap = here.sub(at);
+                    let room = mul(size, q!(0.45)) + ARM_R;
+                    if gap.x.abs() > room || gap.y.abs() > room || gap.z.abs() > room { continue; }
+                    let d = gap.len();
+                    if d < room && d > 0 {
+                        want = want.add(gap.unit().scale(mul(room - d, q!(1.6))));
+                        self.glow[arm][n] = ONE;
+                    }
+                }
+                let rate = mul(q!(3.0) - mul(q!(1.8), u), DT);
+                let b = &mut self.bend[arm][n];
+                *b = b.add(want.sub(*b).scale(rate));
+            }
+            // the light fades, and runs out towards the tip
+            for n in (1..NODES).rev() {
+                let g = mul(self.glow[arm][n], ONE - mul(DT, q!(1.4)));
+                self.glow[arm][n] = (g + mul(mul(q!(13.0), DT), self.glow[arm][n - 1] - g)).max(0);
+            }
+            self.glow[arm][0] = mul(self.glow[arm][0], ONE - mul(DT, q!(1.4)));
+        }
+    }
+
+    pub fn shift(&mut self, dz: F) {
+        self.centre.z -= dz;
+        for arm in self.rest.iter_mut() { for p in arm.iter_mut() { p.z -= dz; } }
+    }
+
+    /// The mound, then every arm as a soft tube: a broken bright rim, a quiet fill lighter on the lit side, a pale tip.
+    pub fn draw(&self, grid: &mut Grid, view: &View) {
+        // the fleshy foot the arms grow from: quiet, like stone
+        let foot = Rock { c: self.centre.sub(V3::new(0, q!(0.06), 0)), r: MOUND, tone: shade(STEM, q!(0.75)) };
+        foot.draw(grid, view, ROCK, REEF);
+        let Some(c) = view.project(self.centre) else { return };
+        if c.z > FOG_FAR { return; }
+        for arm in 0..ARMS {
+            let depth = clamp01(q!(1.1) - mul(q!(0.7), self.back[arm])).max(q!(0.3));
+            let points: [V3; NODES] = core::array::from_fn(|n| self.rest[arm][n].add(self.bend[arm][n]));
+            const FINE: usize = 3;
+            for k in 0..(NODES - 1) * FINE + 1 {
+                let (n, f) = (k / FINE, ((k % FINE) as F * ONE) / FINE as F);
+                let (a, b) = (points[n.min(NODES - 1)], points[(n + 1).min(NODES - 1)]);
+                let p = a.add(b.sub(a).scale(f));
+                let u = (k as F * ONE) / ((NODES - 1) * FINE) as F;
+                let glow = self.glow[arm][n.min(NODES - 1)];
+                let Some(pr) = view.project(p) else { continue };
+                let thick = if u > q!(0.9) { mul(ARM_R + q!(0.006), super::math::sqrt(clamp01(ONE - mul(div(u - q!(0.9), q!(0.1)), div(u - q!(0.9), q!(0.1)))))) + q!(0.004) }
+                            else { ARM_R + q!(0.008) - mul(q!(0.014), u) };
+                let r = mul(pr.s, thick).max(q!(0.5)); // columns
+                let tipness = super::math::smooth(div(u - q!(0.30), q!(0.62)));
+                let tone = shade(mix(STEM, TIP, tipness), depth);
+                let shine = mul(mul(glow, q!(0.55) + mul(q!(0.45), depth)), q!(0.25) + mul(q!(0.75), tipness));
+                let (rc, rr) = ((r >> 16) as i64 + 1, (r >> 17) as i64 + 1);
+                for dr in -rr..=rr {
+                    for dc in -rc..=rc {
+                        let (col, row) = (pr.col() + dc, pr.row() + dr);
+                        let (ox, oy) = (((col << 16) + (ONE as i64 / 2)) - pr.x, (((row << 16) + (ONE as i64 / 2)) - pr.y) * 2);
+                        let d = ((((ox * ox + oy * oy) as u64).isqrt() as i64) << 16) / r as i64;
+                        if d >= ONE as i64 { continue; }
+                        // the lamp is up and to the left
+                        let lit = clamp01(q!(0.5) - ((((ox * 8 + oy * 6) / 10) << 15) / r as i64).clamp(-(ONE as i64), ONE as i64) as F);
+                        let rim = d > q!(0.70) as i64;
+                        let value = q!(0.14) + mul(q!(0.24), lit) + mul(q!(0.42), mul(tipness, tipness)) + mul(q!(0.25), shine);
+                        let (ch, colour) = if rim {
+                            let broken = (hash(arm as u64, k as u64) & 7) != 0;
+                            (line(-oy, ox / 2), shade(tone, mul(q!(0.70) + mul(q!(0.45), lit) + mul(q!(0.3), tipness), if broken { ONE } else { q!(0.5) })))
+                        } else {
+                            (pick(FILL, mul(value, q!(1.25))), shade(tone, q!(0.30) + mul(q!(0.34), lit) + mul(q!(0.6), mul(tipness, tipness))))
+                        };
+                        let colour = super::math::add(colour, shade(GLOW, mul(shine, if rim { q!(0.62) } else { q!(0.34) })));
+                        grid.put(col, row, pr.z, ch, view.fade(colour, pr.z, row), REEF);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn sane(&self, bound: F) -> bool {
+        self.rest.iter().zip(self.bend.iter()).all(|(r, b)| r.iter().zip(b.iter()).all(|(p, d)| p.z.abs() < bound && p.x.abs() < bound && d.len() < q!(2.0)))
+    }
+}
+
+/// A speck of plankton hanging in the water.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Mote { pub p: V3, pub phase: F }
+
+/// The motes' box around the camera, ahead of it.
+const MOTE_NEAR: F = q!(0.5);
+const MOTE_FAR: F = q!(16.0);
+const MOTE_SIDE: F = q!(7.0);
+
+/// Where a mote that left the box comes back: ahead at the far end when the camera moves, anywhere when it rests.
+pub fn respawn(m: &mut Mote, cam: V3, moving: bool, rng: &mut Rng) {
+    let z = if moving { cam.z + MOTE_FAR - mul(q!(1.5), rng.unit()) } else { cam.z + rng.range(MOTE_NEAR, MOTE_FAR) };
+    m.p = V3::new(cam.x + rng.range(-MOTE_SIDE, MOTE_SIDE), cam.y + rng.range(-q!(1.6), q!(1.4)), z);
+    m.phase = rng.unit();
+}
+
+pub fn step_motes(motes: &mut [Mote], cam: V3, moving: bool, t: F, rng: &mut Rng) {
+    for (i, m) in motes.iter_mut().enumerate() {
+        m.p.y += mul(mul(q!(0.04), sin(spin(q!(0.11), t) + (i as F) * 2731)), super::fish::STEP);
+        let dz = m.p.z - cam.z;
+        if dz < MOTE_NEAR || dz > MOTE_FAR + ONE || (m.p.x - cam.x).abs() > MOTE_SIDE + ONE { respawn(m, cam, moving, rng); }
+    }
+}
+
+/// The motes in open water only: a dim speck, brighter as it twinkles.
+pub fn draw_motes(motes: &[Mote], grid: &mut Grid, view: &View, t: F) {
+    for m in motes {
+        let Some(p) = view.project(m.p) else { continue };
+        let (col, row) = (p.col(), p.row());
+        if col < 0 || row < 0 || col >= grid.cols as i64 || row >= grid.rows as i64 { continue; }
+        let i = row as usize * grid.cols + col as usize;
+        if grid.owner[i] != WATER && grid.owner[i] != SAND { continue; }
+        if p.z >= grid.depth[i] && grid.owner[i] != WATER { continue; }
+        let tw = sin(spin(q!(0.3), t) + m.phase);
+        let lit = clamp01(mul(tw + q!(0.4), q!(0.7)));
+        let ch = if tw > q!(0.8) { b'*' } else if tw > q!(0.2) { b'+' } else { b'.' };
+        let ink = shade(rgb(128, 235, 255), q!(0.16) + mul(q!(0.84), mul(lit, exp_neg(div(p.z, q!(14.0))))));
+        grid.put(col, row, p.z, ch, view.fade(ink, p.z, row), MOTE);
+    }
+}

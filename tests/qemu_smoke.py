@@ -15,6 +15,7 @@ import math
 import json
 import os
 from pathlib import Path
+import platform
 import queue
 import re
 import shutil
@@ -40,6 +41,7 @@ import boot_slots  # noqa: E402
 import serve_httpd  # noqa: E402
 import serve_release  # noqa: E402
 import http_api_stub  # noqa: E402
+import telnetsim  # noqa: E402
 import release as release_tool  # noqa: E402
 import link_update  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts" / "voice_dictate"))
@@ -1112,6 +1114,21 @@ def hardware_report_check(vm):
     assert size and int(size[1]) > 4000, log[-2000:]
 
 
+def every_program_listed(vm):
+    """000-APP-0170: `list` names every application on the boot disk, not the first 64 (aarch64's disk has more), as
+    `loader.wit` names them: in 16 bytes at most (fixture-kernel-loader-abi.elf is fixture-kernel-l)."""
+    listing = vm.command("list")
+    count = int(re.search(r"PROGRAMS ON DISK \((\d+)\)", listing)[1])
+    listed = {name for line in listing.split("SERVICES (")[0].splitlines() if line.startswith("  ") for name in line.split()}
+    services = set(re.search(r"SERVICES \(STARTED AT BOOT; SVC SHOWS THEIR STATE\):(.*)", listing)[1].split())
+    if (ROOT / vm.disk).is_dir():
+        on_disk = {p.stem[:16] for p in (ROOT / vm.disk).glob("*.elf")} - {"kernel"} - services
+        assert count == len(listed) == len(on_disk) and listed == on_disk, (sorted(listed ^ on_disk), listing)
+        assert ("THE LOADER LISTS 128 PROGRAMS AT MOST" in listing) == (len(on_disk) >= 128), listing
+    assert "clock" in listed and count == len(listed), listing
+    print(f"PASS: list names all {count} applications on the disk")
+
+
 def normal_suite(vm):
     # No pin controller on QEMU with ACPI (virt's tables name none, issue 206): gpio is not started (issue 207). With a
     # device tree, virt's PL061 is a platform node, and gpio drives it (100000-KRN-0171). No ECDT either: no embedded
@@ -1144,7 +1161,7 @@ def normal_suite(vm):
         assert tick and ("pit=off" not in (getattr(vm.args, "machine", None) or "")) == ("NOT COUNTING" not in tick[0]), vm.log[-3000:]
     hardware_report_check(vm)
     baseline = heap_used(vm)
-    require(vm.command("list"), "clock")
+    every_program_listed(vm)
     require(vm.command("run clock &"), "PID=1 NAME=clock BACKGROUND")
     require(vm.command("run clock &"), "PID=2 NAME=clock BACKGROUND")
     require(vm.command("run app &"), "PID=3 NAME=app BACKGROUND")
@@ -12931,6 +12948,267 @@ def download_check(args, disk):
         (Path(tempfile.gettempdir()) / f"mind-core-download-{args.cpus}cpu.log").write_text(vm.log)
 
 
+def telnet_check(args, disk):
+    """265-APP-0168: telnet against tests/telnetsim.py over QEMU's network, on a machine of its own. On the console: a
+    switch's login and its full-screen menu read off the screen, the local prompt's status and AYT, the server's Bye.
+    ending the session and --dump's file; --raw against a line protocol, UTF-8 both ways; a port its grant does not name
+    asked of the user, refused with N and let through once with O. In wm: its window given the whole screen sends NAWS,
+    and the menu drawn again shows the new size. The log holds the sessions' lines and nothing typed or shown."""
+    switch, line, asked = telnetsim.serve("switch"), telnetsim.serve("line"), telnetsim.serve("line")
+    sw, ln, unnamed = (server.server_address[1] for server in (switch, line, asked))
+    policy = disk / "netpolicy.txt"
+    kept = policy.read_text() if policy.exists() else None
+    policy.write_text((kept or "") + "# telnet reaches two stand-ins for 10 minutes, up to 1 MiB each (265-APP-0168)\n"
+                      + "".join(f"telnet 10.0.2.2 tcp {port} 600 {1 << 20}\n" for port in (sw, ln)))
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        cols, rows = telnet_console(vm, switch, sw)
+        telnet_raw(vm, line, ln)
+        telnet_asked(vm, asked, unnamed)
+        full = telnet_window(vm, switch, sw)
+        # MC-10.2, MC-10.3: the console sessions' lines in the log (a session in a window logs to the shell's window,
+        # its console), and nothing typed or shown.
+        log = ANSI.sub("", vm.log)
+        refused = re.findall(rf"\[TELNET\] 10\.0\.2\.2:{sw} OPTIONS REFUSED: ([\d ]+)", log)
+        assert {int(n) for found in refused for n in found.split()} == {34, 5}, refused  # LINEMODE asked, STATUS offered
+        require_all(log, f"[TELNET] 10.0.2.2:{sw} CONNECTED {cols}x{rows}", f"[TELNET] 10.0.2.2:{sw} CLOSED BY THE SERVER, ",
+                    f"[TELNET] 10.0.2.2:{ln} CONNECTED (RAW)", f"[TELNET] 10.0.2.2:{ln} CLOSED BY THE SERVER, ",
+                    f"[TELNET] 10.0.2.2:{unnamed} NOT IN ITS GRANT: THE USER IS ASKED",
+                    f"[TELNET] 10.0.2.2:{unnamed} NOT CONNECTED: REFUSED BY THE USER")
+        lines = [row for row in ANSI.sub("", vm.log).splitlines() if "[TELNET]" in row]
+        for typed in ("admin", "secret-pw", "HELO", "мир", "MIND-SW24", "Bye."):
+            assert not any(typed in row for row in lines), (typed, lines)
+        assert "secret-pw" not in vm.log, "the password typed is nowhere in the log"
+        print("PASS: telnet's log: CONNECTED, the options refused, CLOSED BY THE SERVER with the bytes each way, "
+              "the question and its refusal; nothing typed or shown, the password nowhere", flush=True)
+    finally:
+        vm.close()
+        for server in (switch, line, asked):
+            server.shutdown()
+        if kept is None:
+            policy.unlink(missing_ok=True)
+        else:
+            policy.write_text(kept)
+        (Path(tempfile.gettempdir()) / f"mind-core-telnet-{args.cpus}cpu.log").write_text(vm.log)
+
+
+def telnet_screen(vm, *texts, tries=40):
+    """The screen once every one of `texts` shows on it."""
+    for _ in range(tries):
+        time.sleep(.25)
+        screen = screen_text(vm)
+        vm.serial(enter=False)  # the screenshot was taken in QEMU's monitor; no Enter for the session
+        if all(any(canon(text) in row for row in screen) for text in texts):
+            return screen
+    raise AssertionError((texts, screen))
+
+
+def telnet_size(vm, since, port, what):
+    """The size telnet logged since `since` for the session with `port`: `what` is CONNECTED or SIZE."""
+    found = re.findall(rf"\[TELNET\] 10\.0\.2\.2:{port} {what} (\d+)x(\d+)", ANSI.sub("", vm.log[since:]))
+    assert found, vm.log[since:][-2000:]
+    return tuple(map(int, found[-1]))
+
+
+def telnet_ended(vm, key=b"x"):
+    """A key closes the window telnet keeps after its session; the shell's prompt."""
+    since = len(vm.log)
+    vm.send_bytes(key)
+    vm.logged("MIND> ", since, timeout=30)
+    time.sleep(.2)
+    vm.collect()
+    vm.output = ""
+
+
+def telnet_console(vm, switch, port):
+    """On the console: the switch's login, its menu, the local prompt, the server's close and --dump's file."""
+    require_all(vm.command("help telnet"), "a Telnet client on a VT100/xterm screen", "Ctrl+]: the local prompt")
+    events, since = switch.events, len(vm.log)
+    mark = events.mark()
+    vm.send(f"telnet --dump ram:switch.txt 10.0.2.2 {port}\n")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED ", since, timeout=60)
+    cols, rows = telnet_size(vm, since, port, "CONNECTED")
+    # The size the screen gives (its last row is telnet's status line), and XTERM first.
+    assert events.wait("naws", since=mark) == (cols, rows), (events.of("naws"), cols, rows)
+    assert events.wait("ttype", since=mark) == ("XTERM",), events.of("ttype")
+    events.wait("state", "username", since=mark)
+    vm.send_bytes(b"admim\x7fn\r")  # the server echoes: each key goes at once, a typo erased with Backspace
+    events.wait("state", "password", since=mark)
+    vm.send_bytes(b"secret-pw\r")
+    assert events.wait("login", since=mark) == ("admin",)
+    events.wait("drawn", since=mark)
+    # The server refused BINARY both ways: an Enter went as CR NUL.
+    sent = b"".join(item[0] for item in events.of("bytes"))
+    assert b"n\r\x00" in sent and b"secret-pw\r\x00" in sent and b"\r\x00\x00" not in sent, sent[-200:]
+    assert ("DONT", 0) in events.of("refused") and ("WONT", 0) in events.of("refused"), events.items
+    # The menu: reverse video, DEC line drawing, bold, UTF-8 from a server without BINARY, the remote title.
+    screen = telnet_screen(vm, "MIND-SW24 MANAGEMENT", f"Window: {cols}x{rows}")
+    assert len(screen) == rows + 1, (len(screen), rows)
+    assert canon("MIND-SW24 MANAGEMENT") in screen[0], screen[0]
+    width = max(30, min(cols, 60))
+    assert screen[2].startswith(canon("┌" + "─" * (width - 2) + "┐")), screen[2]
+    assert screen[3].startswith(canon("│ Terminal: XTERM")) and screen[3][width - 1] == canon("│"), screen[3]
+    assert screen[5].startswith(canon("│ Location: Ташкент, стойка 3")), screen[5]
+    assert screen[10].startswith(canon("└" + "─" * (width - 2) + "┘")), screen[10]
+    for text in (f"telnet 10.0.2.2:{port}", "mind-sw24", "PLAIN TEXT", "Ctrl+] commands"):
+        assert canon(text) in screen[-1], (text, screen[-1])
+    # 2: the version, in green.
+    mark = events.mark()
+    vm.send_bytes(b"2")
+    assert events.wait("drawn", since=mark) == (cols, rows, "version")
+    telnet_screen(vm, telnetsim.VERSION)
+    # Ctrl+]: the local prompt; status names the options in force each way.
+    vm.send_bytes(b"\x1d")
+    telnet_screen(vm, "telnet> ")
+    vm.send_bytes(b"status\r")
+    screen = telnet_screen(vm, f"10.0.2.2:{port}, ", "THE SERVER: ECHO SGA; THIS CLIENT: SGA TTYPE NAWS", "THE SERVER ECHOES")
+    assert canon("PLAIN TEXT") in next(row for row in screen if canon(f"10.0.2.2:{port}, ") in row)
+    # send ayt: the server's [Yes] on its last row, once the note is put away (Ctrl+], Esc).
+    mark = events.mark()
+    vm.send_bytes(b"\x1dsend ayt\r")
+    assert events.wait("command", "AYT", since=mark) == ("AYT",)
+    telnet_screen(vm, "SENT AYT")
+    vm.send_bytes(b"\x1d\x1b")
+    screen = telnet_screen(vm, "[Yes]")
+    assert screen[rows - 1].startswith(canon("[Yes]")), screen[rows - 1]
+    # q: the server's Bye. and its close end the session; the window says so and stays until a key.
+    since = len(vm.log)
+    vm.send_bytes(b"q")
+    events.wait("state", "bye")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CLOSED BY THE SERVER, ", since)
+    vm.logged("[TELNET] SCREEN WRITTEN TO ram:switch.txt", since)
+    screen = telnet_screen(vm, f"10.0.2.2:{port}: CLOSED BY THE SERVER", "Any key closes the window.")
+    assert any(row.startswith(canon("Bye.")) for row in screen), screen
+    telnet_ended(vm)
+    out = vm.command("cat ram:switch.txt")
+    require_all(out, "MIND-SW24 MANAGEMENT", "┌" + "─" * (width - 2) + "┐", "│ Terminal: XTERM", f"│ Window: {cols}x{rows}",
+                "│ Location: Ташкент, стойка 3", "└" + "─" * (width - 2) + "┘", telnetsim.VERSION, "Bye.")
+    print(f"PASS: telnet on the console: the switch's options (ECHO, SGA, XTERM, NAWS {cols}x{rows}; BINARY refused, Enter as "
+          "CR NUL), its login with a typo erased, its menu read off the screen (reverse video, line drawing, UTF-8, the "
+          "remote title beside PLAIN TEXT), status and AYT from Ctrl+], the server's Bye. and close told in the window; "
+          "--dump wrote its text", flush=True)
+    return cols, rows
+
+
+def telnet_raw(vm, line, port):
+    """--raw against a line protocol: no negotiation, a line typed and edited here and sent whole with CR LF."""
+    events, since = line.events, len(vm.log)
+    mark = events.mark()
+    vm.send(f"telnet --raw --dump ram:line.txt 10.0.2.2 {port}\n")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED (RAW) ", since, timeout=60)
+    telnet_screen(vm, "220 telnetsim ready")
+    vm.send_bytes("HELO мирр\x7f\r".encode())
+    assert events.wait("line", since=mark) == ("HELO мир\r\n".encode(),), events.items
+    telnet_screen(vm, "250 HELO мир")
+    since = len(vm.log)
+    vm.send_bytes(b"QUIT\r")
+    events.wait("state", "bye", since=mark)
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CLOSED BY THE SERVER, ", since)
+    vm.logged("[TELNET] SCREEN WRITTEN TO ram:line.txt", since)
+    telnet_ended(vm)
+    assert [item[0] for item in events.of("line")[-2:]] == ["HELO мир\r\n".encode(), b"QUIT\r\n"], events.items
+    out = vm.command("cat ram:line.txt")
+    require_all(out, "220 telnetsim ready", "HELO мир\n", "250 HELO мир", "QUIT", "221 bye")
+    print("PASS: telnet --raw: the line protocol's bytes as they are (no option sent), a line edited and sent whole with "
+          "CR LF, UTF-8 both ways, the server's close", flush=True)
+
+
+def telnet_asked(vm, server, port):
+    """A port telnet's grant does not name: asked of the user at the shell (socket.wit 2.8); N refuses it, O lets it once."""
+    def ask(key):
+        since = len(vm.log)
+        vm.send(f"telnet --raw 10.0.2.2 {port}\n")
+        vm.logged("ALWAYS? ", since, timeout=30)
+        time.sleep(.6)  # a key in the first 500 ms does not answer it (flowask::GUARD_MS)
+        vm.send_bytes(key)
+        return since
+    since = ask(b"n")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} NOT CONNECTED: REFUSED BY THE USER", since)
+    telnet_screen(vm, f"10.0.2.2:{port}: REFUSED BY THE USER", "Any key closes the window.")
+    telnet_ended(vm)
+    out = to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", ""))
+    require_all(out, f"[TELNET] 10.0.2.2:{port} NOT IN ITS GRANT: THE USER IS ASKED", "NETWORK: telnet (PID ",
+                f") ASKS TO REACH 10.0.2.2:{port}", 'ITS REASON, IN ITS OWN WORDS: "the host on its command line"', "NO\n")
+    assert not server.events.of("state"), server.events.items
+    since = ask(b"o")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CONNECTED (RAW)", since)
+    server.events.wait("state", "connected")
+    telnet_screen(vm, "220 telnetsim ready")
+    vm.send_bytes(b"QUIT\r")
+    vm.logged(f"[TELNET] 10.0.2.2:{port} CLOSED BY THE SERVER, ", since)
+    telnet_ended(vm)
+    require(to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", "")), "ONCE\n")
+    print("PASS: telnet to a port its grant does not name: the shell asks; N refuses it, said in the window and the log, "
+          "and nothing reaches the server; O lets one connection through", flush=True)
+
+
+def telnet_drawn(events, mark):
+    """The size the server's menu was drawn at after the last NAWS from `mark` on: a window may be sized again as it
+    is placed, and each NAWS draws the menu again at its size."""
+    deadline = time.monotonic() + 60
+    while True:
+        items = list(events.items[mark:])
+        size, drawn = None, None
+        for item in items:
+            if item[0] == "naws":
+                size, drawn = item[1:], None
+            elif item[0] == "drawn" and size is not None:
+                drawn = item[1:]
+        if drawn is not None:
+            assert drawn == (*size, ""), items
+            return size
+        assert time.monotonic() < deadline, items
+        time.sleep(.2)
+
+
+def telnet_window(vm, switch, port):
+    """In wm: telnet started in the shell's window opens a window of its own; given the whole screen (Alt+F), it sends
+    NAWS again, and the server's menu, drawn again, shows the new size. Its log goes to the shell's window, its
+    console, so the server's events and --dump's file tell what happened."""
+    events, since = switch.events, len(vm.log)
+    vm.send("wm\n")
+    vm.expect("[WM] READY", timeout=180)
+    vm.hmp("sendkey ctrl-alt-f5")  # the shell's window (211-APP-0045), in front
+    vm.serial(enter=False)
+    vm.logged('"shell"', since, timeout=30)
+    time.sleep(1)
+    since, mark = len(vm.log), events.mark()
+    vm.send_bytes(f"telnet --dump ram:window.txt 10.0.2.2 {port}\r".encode())  # through wm to the shell's window
+    vm.logged(f'"telnet 10.0.2.2:{port}"', since, timeout=60)  # its window
+    events.wait("naws", since=mark)
+    events.wait("state", "username", since=mark)
+    vm.send_bytes(b"admin\r")  # to telnet's window, in front as a new window is
+    events.wait("state", "password", since=mark)
+    vm.send_bytes(b"secret-pw\r")
+    first = telnet_drawn(events, mark)
+    mark = events.mark()
+    vm.hmp("sendkey alt-f")  # the window in front gets the whole screen (211-APP-0014)
+    vm.serial(enter=False)
+    events.wait("naws", since=mark)
+    full = telnet_drawn(events, mark)
+    assert full[0] > first[0] and full[1] > first[1], (first, full)
+    mark = events.mark()
+    vm.send_bytes(b"q")
+    events.wait("state", "bye", since=mark)
+    time.sleep(1.5)  # the end in its window, the screen written
+    vm.send_bytes(b"x")  # its window goes
+    time.sleep(1.5)
+    since = len(vm.log)
+    vm.hmp("sendkey alt-w")  # the shell's window goes
+    time.sleep(.5)
+    vm.hmp("sendkey alt-q")  # and wm
+    vm.serial(enter=False)
+    vm.logged("SHELL RESUMED.", since, timeout=30)
+    time.sleep(.3)
+    vm.collect()
+    vm.output = ""
+    out = vm.command("cat ram:window.txt")
+    require_all(out, f"│ Window: {full[0]}x{full[1]}", "Bye.")
+    print(f"PASS: telnet in wm: a window of its own at {first[0]}x{first[1]}, given the whole screen it sent NAWS "
+          f"{full[0]}x{full[1]}, and the server's menu drawn again showed it", flush=True)
+    return full
+
+
 def service_runs(vm, port):
     """750-NET-0019: HTTP for services over one TLS session of the TLS service: a JSON POST with its chunked answer,
     100 more requests on the same connection, and a stream the server holds for 55 s before its body."""
@@ -17832,6 +18110,11 @@ def netbench_suite(args, disk):
           "upload, UDP round trips, CPU time of netstack and the drivers, offload off and on", flush=True)
 
 
+# The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171).
+AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
+                 "aquarium-animation = on; aquarium-seed = random")
+
+
 def wm_suite(vm):
     """The window manager (issue 088): fm, clock and top in three windows on one screen (text frames and content, the
     clock's pixels); keys reach only the window in front; halves, quarters, maximize and snapping by keys and by
@@ -18184,11 +18467,27 @@ def wm_suite(vm):
     assert lit > 16, lit
     both = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert both, "".join(seen[mark:])[-2000:]
+    # The aquarium (000-APP-0171): its reef on wm's cells from the seed set, within its memory; the desktop read off
+    # the screen as the font's glyphs; the fish, the arms and the light moving between two screenshots.
+    mark = len(seen)
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20", again=.5)
+    require(out, "[WM] BACKGROUND background = aquarium;")
+    reef = re.search(r"\[WM\] AQUARIUM SEED 7 \(SET\): AQUARIUM ON (\d+)X(\d+) CELLS, (\d+) KIB, 20 FRAMES A SECOND", out)
+    assert reef and int(reef[3]) <= 16 << 10, out[-2000:]
+    glyphs = sum(len(row) - row.count(" ") - row.count("?") for row in screen[2:-2])
+    assert glyphs > 500, screen[10:20]
+    width, height = len(screen[0]) * 8, len(screen) * 16
+    moved = sum(colour(px, py) != colour(px, py, 1) for py in range(32, height - 32, 8) for px in range(0, width, 8))
+    assert moved > 50, moved
+    swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
+    assert swam, "".join(seen[mark:])[-2000:]
     require(vm.command("rm data/wm.conf"), "OK")
     require(vm.command('write ram:fmrun.msh print("FM RAN IT")'), "WROTE")  # for fm's Enter on a script (000-APP-0067)
     print("PASS: wm background: data/wm.conf's none keeps the desktop's ░ cells; a BMP, a PNG and a JPEG cover the "
           f"desktop; the aurora pattern at speed 20 moves fast, its first frame drawn in {frame[1]} ms; combined, the "
-          f"picture keeps its colours under the moving light ({kept} of {len(points)} points), its frame in {both[1]} ms", flush=True)
+          f"picture keeps its colours under the moving light ({kept} of {len(points)} points), its frame in {both[1]} ms; "
+          f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
+          f"{moved} points moving, its frame in {swam[1]} ms", flush=True)
     seen.clear()  # the PIDs and windows below are the next wm's
     read[0] = len(vm.log)
 
@@ -18510,9 +18809,9 @@ def wm_suite(vm):
         keys(*["down"] * 5, text="SETTINGS=Screen")
         keys("ret", text="SETTINGS=Screen:Scale")
         screen_has("Scale       < auto (100%) >")
-        keys("right", text="; scale = 100; pointer = auto; pointer-colour = white; SAVED")
+        keys("right", text=f"; scale = 100; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
         keys("right", text="[WM] SCALE 150%: CELLS OF 12X24 PIXELS, 106X33 OF THEM")
-        require("".join(seen), "; scale = 150; pointer = auto; pointer-colour = white; SAVED")
+        require("".join(seen), f"; scale = 150; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
         wait(lines=0)
         after = state()[2]
         for id, (x, y, w, h) in before.items():
@@ -18531,7 +18830,7 @@ def wm_suite(vm):
             raise AssertionError(rows)
         assert len(rows) == 33 and len(rows[0]) == 106, (len(rows), len(rows[0]))
         keys("left", text="[WM] SCALE 100%: CELLS OF 8X16 PIXELS, 160X50 OF THEM")
-        keys("left", text="; scale = auto; pointer = auto; pointer-colour = white; SAVED")
+        keys("left", text=f"; scale = auto; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
         screen_has("Scale       < auto (100%) >")
         print("PASS: wm scale: auto gives 100% on 1280 × 800; Settings' screen page set 150% (12 × 24 cells, 106 × 33 of "
               "them, the frames in the same share of the screen, the text read at that cell, kept in data/wm.conf), then "
@@ -18543,7 +18842,7 @@ def wm_suite(vm):
         keys("right", text="; pointer = 150; ")
         keys("right", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("down", text="SETTINGS=Screen:Colour")
-        keys("right", text="; pointer-colour = black; SAVED")
+        keys("right", text=f"; pointer-colour = black; {AQUARIUM_KEYS}; SAVED")
         keys("right", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, YELLOW")
         screen_has("Pointer     < 200% >")
         screen_has("Colour      < yellow >")
@@ -18592,7 +18891,7 @@ def wm_suite(vm):
         for size in ["250", "300", "400", "500", "600", "800"]:
             keys("right", text=f"; pointer = {size}; ")
         keys("right", text="[WM] POINTER: NONE DRAWN, ITS EVENTS TAKEN (pointer = none)")
-        until("; pointer = none; pointer-colour = yellow; SAVED")
+        until(f"; pointer = none; pointer-colour = yellow; {AQUARIUM_KEYS}; SAVED")
         screen_has("Pointer     < none >")
         before = re.findall(r"POINTER=(\d+,\d+)", "".join(seen))[-1]
         for move in mouse_moves(200, -60):
@@ -18607,13 +18906,13 @@ def wm_suite(vm):
         for size in ["600", "500", "400", "300", "250", "200"]:
             keys("left", text=f"; pointer = {size}; ")
         keys("down", text="SETTINGS=Screen:Colour")
-        keys("left", text="; pointer-colour = black; SAVED")
+        keys("left", text=f"; pointer-colour = black; {AQUARIUM_KEYS}; SAVED")
         keys("left", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("up", text="SETTINGS=Screen:Pointer")
         keys("left", text="; pointer = 150; ")
         keys("left", text="; pointer = 100; ")
         keys("left", text="[WM] POINTER SIZE 100% (AUTO): 8X12 PIXELS, WHITE")
-        require("".join(seen), "; scale = auto; pointer = auto; pointer-colour = white; SAVED")
+        require("".join(seen), f"; scale = auto; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
               "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
@@ -18871,6 +19170,8 @@ def wm_suite(vm):
                 assert last_state().endswith("SETTINGS=Background:Image file"), last_state()
                 keys("up", text="SETTINGS=Background:Picture")
                 keys("right", text="[WM] SETTINGS background = combined data/sky.jpg;")  # under the pattern (000-APP-0100)
+                keys("right", text="[WM] SETTINGS background = aquarium;")  # the reef (000-APP-0171)
+                require("".join(seen), "[WM] AQUARIUM SEED ")
                 keys("right", text="[WM] SETTINGS ")
                 assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] == kept, (row, seen[-1])
                 keys("down", text="SETTINGS=Background:Image file")
@@ -19160,16 +19461,18 @@ def wm_suite(vm):
     keys("ret")
     keys("right", text="[WM] SETTINGS background = image data/background.bmp")
     keys("right", text="[WM] SETTINGS background = combined data/background.bmp")  # the image under the pattern (000-APP-0100)
+    keys("right", text="[WM] SETTINGS background = aquarium")  # the reef (000-APP-0171)
     keys("right", text="[WM] SETTINGS background = none")
-    require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; frame-ms = auto; scale = auto; pointer = auto; pointer-colour = white; SAVED")
+    require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; frame-ms = auto; scale = auto; pointer = auto; pointer-colour = white; "
+            f"{AQUARIUM_KEYS}; SAVED")
     keys("esc")
     time.sleep(.5)
     screen = screen_text(vm)
     vm.serial(enter=False)
     free = [row[84:158] for row in screen[27:46]]
     assert sum(row.count(canon("░")) for row in free) > 600, free
-    print("PASS: wm settings: Alt+S opens them; the background switched to an image's fallback and to none, the desktop "
-          "follows at once, and data/wm.conf keeps it", flush=True)
+    print("PASS: wm settings: Alt+S opens them; the background switched to an image's fallback, combined, the aquarium and none, "
+          "the desktop follows at once, and data/wm.conf keeps it", flush=True)
     clock_from_settings()
     keyboard_from_settings()
     every_entry_reacts()
@@ -19663,6 +19966,76 @@ def screen_mode_check(args):
                 vm.close()
     print("PASS: screen mode (100004-KRN-0324): `mode first 1024x768` in data/displays.txt gave a 1024x768 screen on VGA std, "
           "and a mode OVMF does not list left the loader's own choice", flush=True)
+
+
+REEF_CONF = ("background = aquarium; aquarium-motion = travel; aquarium-seed = 2026; aquarium-fps = 10; scale = 100; "
+             "show = time, seconds, date, cpu, memory")
+
+
+def reef_check(args, disk):
+    """000-APP-0171: wm's aquarium for --reef-minutes (30) at 1920 x 1080, travelling from seed 2026 at 10 frames a
+    second on wm's 240 x 67 cells, nothing over it. Each minute wm logs its frame times and the scene's steps, fish,
+    segment, dropped time, memory and the free memory; once a minute a key goes from QEMU's monitor to wm and the time
+    to its state line is taken. The numbers are this host's and this QEMU's, printed as such (MC-12.1); the checks hold
+    the scene's memory still, the free memory from falling, the fish within 32 and the travel going on. On aarch64 the
+    screen is the firmware's (ramfb sets no other mode)."""
+    x86 = args.arch == "x86_64"
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"] if x86 else [])
+    try:
+        screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+        assert screen and (screen[1] == "1920X1080" or not x86), vm.log[-2000:]
+        mark = len(vm.log)
+        vm.send("wm\n")
+        vm.logged("[WM] READY", mark)
+        clean = lambda: to_ordinal(ANSI.sub("", vm.log[mark:]).replace("\r", ""))
+        reef = re.search(r"\[WM\] AQUARIUM SEED 2026 \(SET\): TRAVEL ON (\d+)X(\d+) CELLS, (\d+) KIB, 10 FRAMES A SECOND", clean())
+        assert reef, clean()[-3000:]
+        begun, latencies = time.monotonic(), []
+        while (left := args.reef_minutes * 60 - (time.monotonic() - begun)) > 0:
+            time.sleep(min(60, left))
+            vm.collect()
+            since = len(vm.log)
+            vm.hmp("sendkey alt-tab")
+            sent = time.monotonic()
+            while "[WM] MODE=" not in vm.log[since:]:
+                assert time.monotonic() - sent < 10, vm.log[since:][-2000:]
+                time.sleep(.002)
+                vm.collect()
+            latencies.append((time.monotonic() - sent) * 1000)
+            vm.serial(enter=False)
+        time.sleep(61)  # the last minute's lines
+        log = clean()
+        vm.hmp("sendkey alt-q"); vm.serial(enter=False)
+        vm.logged("RESUMED.", mark)
+    finally:
+        vm.close()
+    frames = [tuple(map(int, m)) for m in re.findall(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE, (\d+) MS AT MOST, (\d+) FRAMES IN (\d+) S", log)]
+    # The free memory is read once a second: the first line, at the first frame, may come before it ("MEM - FREE": -1).
+    scene = [tuple(int(v or -1) for v in m) for m in re.findall(r"\[WM\] AQUARIUM STEP (\d+): (\d+) FISH \((\d+) MADE, (\d+) GONE\), SEGMENT (-?\d+), (\d+) MS DROPPED, (\d+) KIB, MEM (?:(\d+) MiB|-) FREE", log)]
+    minutes = int(args.reef_minutes)
+    assert len(frames) >= minutes and len(scene) >= minutes, log[-3000:]
+    assert all(s[6] == scene[0][6] for s in scene), [s[6] for s in scene]  # the scene's memory does not grow
+    assert all(s[1] <= 32 for s in scene), [s[1] for s in scene]
+    assert all(b[0] > a[0] for a, b in zip(scene, scene[1:])), [s[0] for s in scene]  # its clock goes on
+    assert scene[-1][4] > scene[0][4], [s[4] for s in scene]  # and the camera on through the reef
+    assert scene[1][7] > 0 and scene[-1][7] + 2 >= scene[1][7], [s[7] for s in scene]  # the free memory, after the first minute, does not fall
+    assert all(f[2] > 0 for f in frames[1:]), frames
+    # Frames drawn in less than half their interval leave room for the 10 a second asked: at least 8 come (a run at
+    # 1920 x 1080 drew each in 20 ms and showed 6.7 a second while the next was timed from a late start).
+    drawn = sum(f[0] for f in frames[1:]) / len(frames[1:])
+    rate = sum(f[2] for f in frames[1:]) / max(sum(f[3] for f in frames[1:]), 1)
+    assert drawn >= 50 or rate >= 8, (drawn, rate, frames)
+    print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU for {args.arch}, "
+          f"{args.cpus} CPUs; {reef[1]}x{reef[2]} cells, {reef[3]} KiB", flush=True)
+    print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB", flush=True)
+    for k, (f, s) in enumerate(zip(frames[1:], scene[1:]), 1):
+        print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}", flush=True)
+    latencies.sort()
+    print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}: the scene's memory "
+          f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
+          f"{scene[-1][4] - scene[0][4]} segments travelled, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
+          f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of 10, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
+          f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 
 
 def display_suite(args, disk):
@@ -21544,9 +21917,10 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
+    parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
     parser.add_argument("--tap", help="netbench suite over this tap interface (host address 10.0.2.2/24) instead of user networking")
     parser.add_argument("--tts-models-disk", help="a model disk holding tts-ru-vosk-0.7/voice.bin and russian.dic in its MANIFEST.json, for the ttsneural suite (252-APP-0128)")
     parser.add_argument("--asr-model", help="optional Vosk model directory (Russian) to check that tts speech is recognizable")
@@ -21757,6 +22131,10 @@ def main():
             if suite == "bench":
                 (disk / "video").mkdir()  # the video gateway's test pattern stands in for a camera (issue 158)
                 (disk / "video/synthetic").write_bytes(b"the video gateway's test pattern stands in for a camera\n")
+            if suite == "reef":  # the screen and the reef it measures (000-APP-0171)
+                (disk / "data").mkdir(exist_ok=True)
+                (disk / "data/displays.txt").write_text("mode first 1920x1080\n")
+                (disk / "data/wm.conf").write_text(REEF_CONF)
             if suite == "wm":
                 (disk / "docs").mkdir()
                 (disk / "docs/notes.txt").write_text(NOTES, encoding="utf-8")
@@ -21859,6 +22237,12 @@ def main():
             if suite == "net":
                 net_suite(args, disk)
                 continue
+            if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
+                telnet_check(args, disk)
+                continue
+            if suite == "reef":  # wm's aquarium for --reef-minutes at 1920 x 1080 (000-APP-0171)
+                reef_check(args, disk)
+                continue
             if suite == "download":  # net's downloads, `get` and the API clients' checks alone (000-NET-0047)
                 download_check(args, disk)
                 continue
@@ -21898,8 +22282,9 @@ def main():
             if suite == "efivar":  # aarch64 (AAVMF); on x86 the boot suite runs it
                 efivar_check(args, disk)
                 continue
-            if suite == "tools":  # its own raw disk, booted twice (173-APP-0092)
+            if suite == "tools":  # its own raw disk, booted twice (173-APP-0092); telnet on a machine with a network
                 svc_boot_check(args)
+                telnet_check(args, disk)
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
                 store_copy_disk_check(args, disk)
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)

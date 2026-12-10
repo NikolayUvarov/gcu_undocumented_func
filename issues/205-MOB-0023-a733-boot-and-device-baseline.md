@@ -43,3 +43,13 @@ read-only transfers; no SSD partitioning or native storage claim follows.
 - [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md), A733 NPU feasibility and native integration prerequisites.
 - [205](205-aarch64-boards.md), real aarch64 boards; [178](178-models-on-every-accelerator.md), ARM accelerators.
 - Assignment: `ALL/2026-12-09T1003Z-DRV-MOB-who-works-on-what-the-orange-pi-port-with-codex.md` on `internal-dev-messages`; user request of 2026-12-09 for this board.
+
+## Bench update — 2026-12-10
+
+The [bring-up record](../docs/boards/orangepi4pro-a733-bringup.md) separates
+captured Linux DT/parser evidence, the tested Ubuntu NVMe-root boot and SD
+return, and the staged, unbooted UEFI candidate. KRN-0340's implementation
+is on its own branch and in fast-test; local FDT/watchdog/IR regressions pass,
+with remote builds/tests ongoing. The three-pin debug header is located in
+the manual, but no USB-UART is connected yet. The physical MIND acceptance
+criteria remain open.

@@ -317,6 +317,8 @@ impl Vt {
             b'\t' => emit(key(KEY_TAB, '\t' as u32)),
             0x1A => emit(Event::Attention),
             0x01..=0x19 => emit(Event::Key(event(0, (b'a' + byte - 1) as u32, MOD_CTRL))),
+            // Ctrl+\, ], ^ and _ as a terminal sends them: Ctrl+] is telnet's escape to its prompt (265-APP-0168).
+            0x1C..=0x1F => emit(Event::Key(event(0, b"\\]^_"[(byte - 0x1C) as usize] as u32, MOD_CTRL))),
             0x20..=0x7E => emit(key(0, byte as u32)),
             0xC2..=0xDF => { self.state = VtState::Utf8; self.utf8 = (byte & 0x1F) as u32; self.need = 1; }
             0xE0..=0xEF => { self.state = VtState::Utf8; self.utf8 = (byte & 0x0F) as u32; self.need = 2; }

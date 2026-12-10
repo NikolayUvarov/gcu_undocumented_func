@@ -1,6 +1,6 @@
-# 265-APP-0167 — A VT100/xterm emulator in `libmind` (`mind::vt`)
+# 265-APP-0167 — A VT100/xterm emulator in `libmind` (`mind::vt`) — done
 
-**Type:** tools (`libmind/src/vt/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md), stage 1 · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-11.11, MC-12.3
+**Type:** tools (`libmind/src/vt.rs`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-09) · **Blocked by:** — · **Main task:** [265](../issues/265-remote-terminals.md), stage 1 · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-11.11, MC-12.3
 
 ## Problem
 
@@ -51,8 +51,26 @@
   - keys in both DECCKM modes, and bracketed paste;
   - recorded screens of `top`, `htop`, `vi` and `mc`, made with `script` on a Linux host and kept as files under `tests/data/vt/`, each drawn to the screen `tmux capture-pane` gave for it.
 - **A fuzz target** (ASR's harness): any bytes in any pieces. No panic, and memory stays within the bounds.
-- **On x86 and aarch64,** `libmind` builds with `vt` for both targets. The QEMU checks are in [265-APP-0168](265-APP-0168-telnet.md) and [265-APP-0169](265-APP-0169-an-interactive-ssh-client.md).
+- **On x86 and aarch64,** `libmind` builds with `vt` for both targets. The QEMU checks are in [265-APP-0168](265-APP-0168-telnet.done) and [265-APP-0169](../issues/265-APP-0169-an-interactive-ssh-client.md).
 
 ## Related
 
-[265](265-remote-terminals.md), [054](../issues-done/054-tui-library.done) (`mind::tui`), [088](../issues-done/088-text-window-manager.done) (`wm`'s text windows), [000-APP-0061](../issues-done/000-APP-0061-wms-scale.done) (cells at any scale).
+[265](../issues/265-remote-terminals.md), [054](054-tui-library.done) (`mind::tui`), [088](088-text-window-manager.done) (`wm`'s text windows), [000-APP-0061](000-APP-0061-wms-scale.done) (cells at any scale).
+
+## Resolution
+
+Done on the branch `claude/wizardly-franklin-kec1a9` (2026-12-09).
+
+- **The emulator** is one file, `libmind/src/vt.rs`, not a directory: `pub mod vt;` behind `alloc` in `libmind/src/lib.rs`. It reads everything the plan lists, plus CBT, DECALN, DECSTR, the ANSI modes 4 (insert) and 20 (newline), mode 1048, the UK charset, SGR's colon forms (`38:2::r:g:b`), dim and conceal. Wide characters take two cells and are never left cut in half.
+- **Its API, as built:**
+  - `cell(x, y)`, `row(back, y)` and `text(y)` in place of `cells()`; `draw(&mut Grid, back)` copies the screen or the scrollback into a `mind::tui` grid;
+  - `key(Key)` returns a small `Bytes` (`as_slice()`) rather than a borrowed slice, so the terminal is not borrowed while the bytes are sent;
+  - `take_replies()` and `take_bells()` empty their queues; `paste(&str)` adds the markers of mode 2004; `with_colors` sets the default colours and the palette of 16.
+- **What it does not draw** is listed in the module's comment and in [docs/tools/README.md](../docs/tools/README.md) F11 (MC-12.3).
+- **Host tests:**
+  - `tests/vt_host.rs` (25 tests): the sequences, cursor and replies; the wrap in the last column, autowrap off, scroll regions, scrollback, the alternate screen and back, tab stops, line drawing; UTF-8 cut anywhere and bad bytes as U+FFFD; wide characters; keys in both DECCKM modes; bracketed paste; resizing; drawing into a grid;
+  - the same file: the screens of `top`, `htop`, `vi` and `mc`, recorded at 80 × 24 on Ubuntu 24.04 by the new `tests/vt_record.sh` (`script` and tmux 3.4, each program in pid and uts namespaces of its own). Each recording in `tests/data/vt/` gives the screen and cursor tmux drew, in one call and in pieces of 7 bytes;
+  - `tests/vt_fuzz_host.rs`, a fuzz target as ASR's are: any bytes in any pieces give the cells one call gives, any bytes between any resizes keep the cursor on the screen, and a counting allocator holds the heap a terminal takes to the bound its limits give (about 4.97 MB; the worst stream measured 4.7 MB).
+  - `scripts/host_tests.sh` runs both files with every other `*_host.rs`.
+- **Builds:** `libmind` with `alloc`, and so with `vt`, builds for `x86_64-unknown-none` and `aarch64-unknown-none-softfloat` (through `edit`, which uses it).
+- **What this is evidence for:** the emulator on the host (MC-12.1, MC-12.2). On MIND Core it is checked by `telnet`'s suite ([265-APP-0168](265-APP-0168-telnet.done)) and `sshc`'s ([265-APP-0169](../issues/265-APP-0169-an-interactive-ssh-client.md)).

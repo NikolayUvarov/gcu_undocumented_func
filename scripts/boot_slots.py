@@ -113,10 +113,11 @@ def layout(volume, out, both=False, with_applications=True, with_loader=True, fl
 
 
 def needed_megabytes(source):
-    """MiB an image needs for the files under `source`: each file in whole 4 KiB clusters, a quarter more for FAT16's
-    tables and directories, and 4 MiB besides; rounded up to 64 MiB."""
-    files = [p for p in Path(source).rglob("*") if p.is_file()]
-    data = sum(-(-p.stat().st_size // 4096) * 4096 for p in files)
+    """MiB an image needs for the files under `source`: each file in whole 4 KiB clusters, and, with slots, room for the
+    updater to stage one more release (slot A's files again, in the other slot and in its blob store, 000-UPD-0057);
+    a quarter more for FAT16's tables and directories, and 4 MiB besides; rounded up to 64 MiB."""
+    clusters = lambda root: sum(-(-p.stat().st_size // 4096) * 4096 for p in Path(root).rglob("*") if p.is_file())
+    data = clusters(source) + 2 * clusters(Path(source) / "MIND" / "A")
     need = (data * 5 // 4 + (4 << 20)) >> 20
     return -(-need // 64) * 64
 
