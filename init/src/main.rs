@@ -16,12 +16,15 @@ mod display_ccu;
 #[path = "../../common/fdt.rs"]
 #[allow(dead_code)]
 mod fdt;
+#[path = "../../common/dwc3_platform.rs"]
+mod dwc3_platform;
 mod hardware;
 mod legacy;
 mod safe;
 mod services;
 
 use mind::abi::*;
+use mind::{abi, nodes};
 use mind::dev::cap_info;
 use mind::idl::{init as idl_init, netpolicy, vfs, wire};
 use mind::ipc::{self, Endpoint};
@@ -653,6 +656,14 @@ impl Init {
             }
             mind::println!("[INIT] {} DEVICE QUIESCED", unit_name(index));
         }
+        if unit_name(index) == "usb_host" && self.devices[index].is_none() && self.nodes.dwc3.is_some() {
+            let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
+            if !bar.is_some_and(hardware::halt_dwc3) {
+                self.quarantined[index] = true;
+                mind::println!("[INIT] PLATFORM XHCI NOT HALTED: DMA RETAINED, NO RESTART");
+                return Err(Error::Other(ERR_BUSY));
+            }
+        }
         if let Some(slot) = self.dma[index] {
             match mind::mem::Mapping::new(slot) {
                 Ok(mut region) => region.as_mut_slice().fill(0),
@@ -1069,11 +1080,23 @@ impl Init {
                 // alone, a PCI one or a board's node (100004-KRN-0302): SLOT_DEV0 and SLOT_MEM stay empty then.
                 let xhci = platform::find_device(0x0C_03_30, 0xFF_FF_FF, 0).ok();
                 let ohci = platform::find_device(0x0C_03_10, 0xFF_FF_FF, 0).ok();
-                if xhci.is_none() && ohci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() { return Err(Error::NotFound); }
+                if xhci.is_none() && self.nodes.dwc3.is_none() && ohci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() { return Err(Error::NotFound); }
                 if let Some(device) = xhci {
                     self.devices[index] = Some(device);
                     grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
                     grants.copy(SLOT_MEM, self.dma(index, XHCI_DMA_BYTES)?, 0);
+                } else if let Some(host) = self.nodes.dwc3 {
+                    let bar = minted.mint(PLATFORM_MMIO, host.index, 0)?;
+                    if !hardware::halt_dwc3(bar) {
+                        mind::println!("[INIT] PLATFORM XHCI NOT HALTED: FIRMWARE USB HANDOFF NOT READY");
+                        return Err(Error::Other(ERR_BUSY));
+                    }
+                    let dma = self.dma(index, XHCI_DMA_BYTES)?;
+                    if !hardware::dwc3_dma_fits(bar, dma, XHCI_DMA_BYTES) { return Err(Error::Invalid); }
+                    grants.add(SLOT_DEV0, bar, 0);
+                    grants.copy(SLOT_MEM, dma, 0);
+                    let _ = core::fmt::Write::write_str(&mut args, dwc3_platform::ARGUMENTS);
+                    mind::println!("[INIT] PLATFORM XHCI NODE {} AT {:X}, {} BYTES; FIRMWARE PHY/CLOCKS, POLLED", host.index, host.base, host.bytes);
                 }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 // Further xHCI controllers in PCI order (213-KRN-0099, driven by 213-DRV-0048): each its BAR0 and its own

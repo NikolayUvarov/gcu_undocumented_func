@@ -1,6 +1,6 @@
 # 205-KRN-0343 — A733's USB controllers in init: the DWC3's xHCI from the device tree, for Effector's cable
 
-**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** open (2026-12-10) · **Blocked by:** the wakeupgen interrupt parent ([205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md)); the driver's side is DRV's (`requests-DRV.md`, "A733 USB host and CH340 link") · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-10; init implementation builds; native checks pending) · **Blocked by:** the wakeupgen interrupt parent ([205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md)); the driver's side is DRV's (`requests-DRV.md`, "A733 USB host and CH340 link") · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -45,6 +45,22 @@ MOB's request of 2026-12-10, for [205-MOB-0023](205-MOB-0023-a733-boot-and-devic
   - a checked transfer, an unplug and replug, and a restart of `usb_host` keep the shell.
 
   Recorded with the firmware and build IDs.
+
+## Progress — 2026-12-10
+
+The agreed 205-DRV-0136 contract uses SLOT_DEV0 for the whole DWC3 range,
+SLOT_MEM for retained DMA, and no interrupt slot because usb_host polls.
+MOB implements init and the board run; DRV implements usb_host on its branch.
+The device tree copy allows validation of the enabled host node, its wrapper
+and exact range without changing the node-table ABI. Init must halt this
+platform controller before clearing retained DMA on service restart; the
+existing PCI quiesce loop cannot do that for a non-PCI device.
+
+The pinned firmware gates USB clocks and resets the PHY at ExitBootServices.
+A MIND firmware variant under PRT-0021 retains DWC3 power only after a bounded
+halt, leaving the other USB controllers reset. This first path depends on
+firmware PHY/clock initialization; independent native setup is not claimed.
+The native cable transfer and recovery checks remain pending.
 
 ## Related
 
