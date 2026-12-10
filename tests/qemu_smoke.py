@@ -18723,10 +18723,12 @@ def wm_suite(vm):
     desk = re.search(r"\[WM\] DESK (\d+)X(\d+), GENERATION (\d+): boot \1X\2 AT 0,0 DRAWN BY WM \(desk = always\)", out)
     assert desk, out[-3000:]
     logged = "".join(seen[mark:])
-    require(logged, f"[WM] DESK LENT: {desk[1]}X{desk[2]}, GENERATION {desk[3]}: boot")
-    lender = re.search(rf"\[COMPOSITOR\] DESK {desk[1]}X{desk[2]}, GENERATION {desk[3]}, LENT BY PID (\d+): Ok\(\(\)\)", logged)
-    assert lender, logged[-3000:]
-    require(logged, f"[COMPOSITOR] DESK OF PID {lender[1]} LET GO")
+    wm_pid = re.search(rf"\[PID (\d+)\] \[WM\] DESK LENT: {desk[1]}X{desk[2]}, GENERATION {desk[3]}: boot", logged)
+    assert wm_pid, logged[-3000:]
+    # The compositor's lines go to its service log, not to wm's console.
+    composed = vm.command("dmesg -s compositor", raw=True)
+    require(composed, f"[COMPOSITOR] DESK {desk[1]}X{desk[2]}, GENERATION {desk[3]}, LENT BY PID {wm_pid[1]}: Ok(())")
+    require(composed, f"[COMPOSITOR] DESK OF PID {wm_pid[1]} LET GO")
     assert "DESK STALE" not in logged and "THE FIRST SCREEN ALONE" not in logged, logged[-3000:]
     assert screen[0].startswith(" wm "), screen[0]
     lit = max(max(abs(a - b) for a, b in zip(colour(px, py), colour(px, py, 1))) for py in range(48, 400, 8) for px in range(0, 1280, 8))
@@ -18735,7 +18737,7 @@ def wm_suite(vm):
     out, screen, _ = desktop_alone("background = none")
     require(out, "[WM] DESK: 1 SCREEN, NOT LENT (desk = auto): THE OTHERS SHOW THE FIRST")
     print(f"PASS: wm's desk lent (177-APP-0094): desk = always on QEMU's one screen, {desk[1]}x{desk[2]} of generation "
-          f"{desk[3]}, taken by the compositor, the top bar on the screen and the pattern moving through desk-drawn "
+          f"{desk[3]}, taken by the compositor from PID {wm_pid[1]}, the top bar on the screen and the pattern moving through desk-drawn "
           f"({lit} levels), let go at Alt+Q; desk = auto with one screen lends nothing", flush=True)
     require(vm.command("rm data/wm.conf"), "OK")
     require(vm.command('write ram:fmrun.msh print("FM RAN IT")'), "WROTE")  # for fm's Enter on a script (000-APP-0067)
