@@ -23,7 +23,7 @@ use aquarium::food::{Shrimp, PER_SEGMENT, RESPAWN};
 use aquarium::draw::{ahead, shafts, Grid, View, FIN, FISH, FOOD};
 use aquarium::math::{self, atan2, cos, exp_neg, mul, q, sin, sqrt, turn_to, Rng, F, ONE, V3};
 use aquarium::world::{schedule, Eye, World, DWELL_MS, EASE_MS, FLOOR, LEG, SEG, TRAVEL_MS};
-use aquarium::brain::{Brain, Steer, BUDGET_US, DECIDE_EVERY, PER_STEP};
+use aquarium::brain::{Brain, Steer, BUDGETS_US, BUDGET_US, PER_STEP, RATE, RATES, STEPS_A_SECOND};
 use aquarium::steering;
 use aquarium::world::MAX_FISH;
 use aquarium::{Aquarium, Backend, Cell, Follow, Motion, Phase, Refusal, Settings, Showtimes, CATCH_UP, STEP_MS};
@@ -728,12 +728,12 @@ fn off_by_default_no_decision_is_asked_and_the_rules_steer_alone() {
     assert_eq!((*calls.borrow(), a.brain.made, a.brain.steps, a.brain.waiting()), (0, 0, 0, 0), "off: no model called, no line kept");
     assert_eq!(a.digest(), rules.digest(), "off, a model in changes nothing");
     assert!(a.world().fish.iter().all(|f| f.steer.is_none()));
-    // On, it is asked: each fish at most once in DECIDE_EVERY steps.
+    // On, it is asked: each fish at most RATE times a second.
     assert!(a.configure(Settings { intelligence: true, ..settings(Motion::Travel) }));
     assert_eq!(a.mind(), Some(Ok(Backend::Cpu)));
     for _ in 0..100 { a.advance(STEP_MS); }
     let fish = a.world().fish.len() as u64;
-    assert!(*calls.borrow() > 0 && *calls.borrow() <= 100 * fish / DECIDE_EVERY + fish, "{} calls for {} fish", calls.borrow(), fish);
+    assert!(*calls.borrow() > 0 && *calls.borrow() <= 100 * fish * RATE as u64 / STEPS_A_SECOND + fish, "{} calls for {} fish", calls.borrow(), fish);
     assert_eq!(*calls.borrow(), a.brain.made);
     // Off again: no more calls, the line forgotten.
     assert!(a.configure(settings(Motion::Travel)));
@@ -780,8 +780,10 @@ fn on_is_refused_by_name_on_an_absent_backend_or_without_the_models_memory() {
 fn decisions_are_bounded_a_step_and_put_off_within_the_pool() {
     let mut w = World::new(0x174, Motion::Travel, 5, 5).unwrap();
     let mut model = Towards { way: V3::new(0, 0, ONE), calls: 0, asked: Vec::new() };
-    // A clock with time to spare: PER_STEP decisions a step at most, the rest put off to the next, and the line drains.
+    // A clock with time to spare at the highest rate: PER_STEP decisions a step at most, the rest put off to the next,
+    // and the line drains.
     let (mut brain, mut most, mut left) = (Brain::default(), 0, 0);
+    brain.bound(RATES.1, BUDGET_US);
     for _ in 0..1_200 {
         brain.due(&w);
         let due = brain.waiting();
@@ -793,7 +795,7 @@ fn decisions_are_bounded_a_step_and_put_off_within_the_pool() {
     }
     eprintln!("{} fish: {} due in a step at most, {} left; {} made, {} put off", w.fish.len(), most, left, brain.made, brain.put_off);
     assert!(brain.made > 0 && brain.made == model.calls, "{} made", brain.made);
-    assert!(left < PER_STEP && brain.put_off * 10 < brain.made, "{} left at most, {} put off", left, brain.put_off);
+    assert!(most > PER_STEP && left < PER_STEP && brain.put_off > 0 && brain.put_off * 4 < brain.made, "{} left at most, {} put off", left, brain.put_off);
     // A decision just made holds: the fish swims the model's way.
     brain.due(&w);
     let first = brain.line()[0];
@@ -816,9 +818,63 @@ fn decisions_are_bounded_a_step_and_put_off_within_the_pool() {
         asked.extend_from_slice(&model.asked[before..]);
         w.step();
     }
-    assert!(slow.put_off > 0 && slow.worst_us >= BUDGET_US && slow.worst_us < BUDGET_US + 3 * 700, "{} put off, {} µs at most", slow.put_off, slow.worst_us);
+    let budget = BUDGET_US as u64;
+    assert!(slow.put_off > 0 && slow.worst_us >= budget && slow.worst_us < budget + 3 * 700, "{} put off, {} µs at most", slow.put_off, slow.worst_us);
     let fish: Vec<u64> = w.fish.iter().map(|f| f.id).collect();
     assert!(fish.iter().filter(|id| asked.contains(id)).count() * 4 >= fish.len() * 3, "the line moves: most fish decided");
+}
+
+#[test]
+fn the_rate_and_the_time_are_the_users_within_their_bounds() {
+    // Each fish decided `rate` times a second, no more, spread over the second; the ceiling a step apart from it.
+    assert_eq!((RATE, BUDGET_US, RATES, BUDGETS_US, PER_STEP, STEPS_A_SECOND), (4, 2_000, (1, 10), (250, 5_000), 16, 20));
+    for rate in RATES.0..=RATES.1 {
+        let mut w = World::new(0x175, Motion::Aquarium, 5, 5).unwrap();
+        let mut model = Towards { way: V3::new(0, 0, ONE), calls: 0, asked: Vec::new() };
+        let mut brain = Brain::default();
+        brain.bound(rate, BUDGETS_US.1);
+        let first: Vec<u64> = w.fish.iter().map(|f| f.id).collect();
+        let (mut most, mut done_most) = (0, 0);
+        for _ in 0..STEPS_A_SECOND * 30 {
+            brain.due(&w);
+            most = most.max(brain.waiting());
+            done_most = done_most.max(brain.think(&mut w, &mut model, &mut || 0));
+            assert!(brain.waiting() <= MAX_FISH);
+            w.step();
+        }
+        let stayed: Vec<u64> = first.into_iter().filter(|id| w.fish.iter().any(|f| f.id == *id)).collect();
+        assert!(stayed.len() > 10, "{} fish stayed", stayed.len());
+        for id in &stayed {
+            let n = model.asked.iter().filter(|a| *a == id).count() as u64;
+            assert!(n <= rate as u64 * 30 + 1, "rate {}: fish {} decided {} times in 30 s", rate, id, n);
+            if brain.put_off == 0 { assert!(n + 1 >= rate as u64 * 30, "rate {}: fish {} decided {} times in 30 s", rate, id, n); }
+        }
+        assert!(done_most <= PER_STEP);
+        eprintln!("rate {}: {} fish, {} due a step at most, {} made, {} put off", rate, w.fish.len(), most, brain.made, brain.put_off);
+    }
+    // Asked beyond the bounds, the brain holds them; the scene's settings pass them on and wm is told again.
+    let mut b = Brain::default();
+    b.bound(0, 10);
+    assert_eq!((b.rate(), b.budget_us()), (RATES.0, BUDGETS_US.0));
+    b.bound(200, 60_000);
+    assert_eq!((b.rate(), b.budget_us()), (RATES.1, BUDGETS_US.1));
+    let on = Settings { intelligence: true, ..settings(Motion::Aquarium) };
+    let mut a = Aquarium::new(on, 3, 120, 40).unwrap();
+    assert_eq!((a.brain.rate(), a.brain.budget_us()), (RATE, BUDGET_US));
+    assert_eq!(a.mind_news(), Some(Some(Ok(Backend::Cpu))));
+    let fish = a.world().fish.len() as u64;
+    assert!(a.configure(Settings { brain_rate: 1, brain_budget: 500, ..on }));
+    assert_eq!((a.brain.rate(), a.brain.budget_us()), (1, 500));
+    assert_eq!(a.mind_news(), Some(Some(Ok(Backend::Cpu))), "told again with the new rate and time");
+    assert_eq!(a.mind_news(), None);
+    let before = a.brain.made;
+    for _ in 0..STEPS_A_SECOND * 10 { a.advance(STEP_MS); }
+    assert!(a.brain.made - before <= fish * 10 + fish, "{} decisions in 10 s for {} fish at one a second", a.brain.made - before, fish);
+    // Off, another rate is nothing to tell.
+    assert!(a.configure(Settings { brain_rate: 1, brain_budget: 500, ..settings(Motion::Aquarium) }));
+    assert_eq!(a.mind_news(), Some(None));
+    assert!(a.configure(Settings { brain_rate: 9, ..settings(Motion::Aquarium) }));
+    assert_eq!(a.mind_news(), None);
 }
 
 #[test]

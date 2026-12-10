@@ -600,14 +600,14 @@ fn fish_lines(backdrop: &mut Backdrop, manager: &mut Wm) {
         };
         mind::println!("[WM] AQUARIUM SHOWCASE: {}", name);
     }
-    if let Some(mind) = scene.mind_news() { mind::println!("[WM] AQUARIUM INTELLIGENCE {}", mind_line(mind)); }
+    if let Some(mind) = scene.mind_news() { mind::println!("[WM] AQUARIUM INTELLIGENCE {}", mind_line(mind, &scene.brain)); }
     manager.fish = scene.world().tags();
     if let Mode::Settings(settings) = &mut manager.mode { settings.fish.clone_from(&manager.fish); }
 }
 
 // The fish's intelligence as the log says it, at the start and when it changed (000-APP-0174): `OFF: THE FISH STEER BY
 // THEIR RULES`, `ON REFUSED: NO NPU BACKEND ON MIND CORE YET; …`, `ON: CPU, STEERING-V1, …`.
-fn mind_line(mind: wm::aquarium::Mind) -> String {
+fn mind_line(mind: wm::aquarium::Mind, chosen: &wm::aquarium::brain::Brain) -> String {
     use wm::aquarium::{brain, Refusal};
     const RULES: &str = "THE FISH STEER BY THEIR RULES";
     match mind {
@@ -615,7 +615,7 @@ fn mind_line(mind: wm::aquarium::Mind) -> String {
         Some(Err(Refusal::Backend(b))) => format!("ON REFUSED: NO {} BACKEND ON MIND CORE YET; {}", b.name().to_uppercase(), RULES),
         Some(Err(Refusal::Memory)) => format!("ON REFUSED: NO MEMORY FOR THE STEERING MODEL; {}", RULES),
         Some(Ok(b)) => format!("ON: {}, STEERING-V1, EACH FISH AT MOST {} TIMES A SECOND, AT MOST {} DECISIONS A STEP WITHIN {} US", b.name().to_uppercase(),
-                               1000 / (wm::aquarium::STEP_MS * brain::DECIDE_EVERY), brain::PER_STEP, brain::BUDGET_US),
+                               chosen.rate(), brain::PER_STEP, chosen.budget_us()),
     }
 }
 

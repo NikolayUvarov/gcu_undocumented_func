@@ -33,13 +33,15 @@ pub const FPS: (u8, u8) = (5, 20);
 
 /// The aquarium's settings, as `data/wm.conf` keeps them. `seed` None: a new one at each start, logged. `follow` is
 /// the fish `fish-eye` looks out of, `show` Showcase's times (000-APP-0172). `intelligence` the fish's steering model
-/// on, apart from the camera's motion, and `brain` where it runs (000-APP-0174).
+/// on, apart from the camera's motion, `brain` where it runs, and while on each fish's decisions a second and the time
+/// a step may give them, µs (000-APP-0174).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings { pub motion: Motion, pub speed: u8, pub density: u8, pub brightness: u8, pub fps: u8, pub paused: bool, pub seed: Option<u32>, pub follow: Follow, pub show: Showtimes,
-                      pub intelligence: bool, pub brain: Backend }
+                      pub intelligence: bool, pub brain: Backend, pub brain_rate: u8, pub brain_budget: u16 }
 
 impl Default for Settings {
-    fn default() -> Self { Self { motion: Motion::Aquarium, speed: 5, density: 3, brightness: 90, fps: 10, paused: false, seed: None, follow: Follow::Auto, show: SHOWTIMES, intelligence: false, brain: Backend::Cpu } }
+    fn default() -> Self { Self { motion: Motion::Aquarium, speed: 5, density: 3, brightness: 90, fps: 10, paused: false, seed: None, follow: Follow::Auto, show: SHOWTIMES, intelligence: false, brain: Backend::Cpu,
+                                brain_rate: brain::RATE, brain_budget: brain::BUDGET_US } }
 }
 
 /// Showcase's times within their bounds.
@@ -59,7 +61,7 @@ pub const BUDGET: usize = 16 << 20;
 /// the fish followed, of Showcase's phase and of the intelligence wm has logged. The fish's brain, its steering model
 /// if one is in, and the clock that times its decisions (µs; `still`, none: only their count bounds a step).
 pub struct Aquarium { pub settings: Settings, pub seed: u32, world: World, grid: Grid, carry: u64, pub dropped_ms: u64, pub frames: u64, pub refused: Option<u32>, told: (u64, Option<(Phase, i64)>),
-                      pub brain: Brain, model: Option<Box<dyn Steer>>, pub clock: fn() -> u64, told_mind: Option<Mind>, budget: usize }
+                      pub brain: Brain, model: Option<Box<dyn Steer>>, pub clock: fn() -> u64, told_mind: Option<(Mind, u8, u16)>, budget: usize }
 
 /// The intelligence as wm logs it: off, refused (why), or on with its backend.
 pub type Mind = Option<Result<Backend, Refusal>>;
@@ -85,9 +87,10 @@ impl Aquarium {
         Some(a)
     }
 
-    // The model in when the intelligence is on and its memory fits the budget (000-APP-0174); off, the fish's ways
-    // forgotten and the rules steering them.
+    // The model in when the intelligence is on and its memory fits the budget, with the rate and time chosen
+    // (000-APP-0174); off, the fish's ways forgotten and the rules steering them.
     fn think_or_not(&mut self) {
+        self.brain.bound(self.settings.brain_rate, self.settings.brain_budget);
         if self.settings.intelligence && self.settings.brain.available() && self.model.is_none() {
             self.model = steering::Mlp::v1().filter(|m| self.workspace() + m.bytes() <= self.budget).map(|m| Box::new(m) as Box<dyn Steer>);
         }
@@ -138,10 +141,11 @@ impl Aquarium {
         Some(if !brain.available() { Err(Refusal::Backend(brain)) } else if self.model.is_none() { Err(Refusal::Memory) } else { Ok(brain) })
     }
 
-    /// What wm logs once: the intelligence when it changed (at the start too).
+    /// What wm logs once: the intelligence when it changed (at the start too), on with another rate or time as well.
     pub fn mind_news(&mut self) -> Option<Mind> {
-        let now = self.mind();
-        (self.told_mind != Some(now)).then(|| { self.told_mind = Some(now); now })
+        let mind = self.mind();
+        let now = if matches!(mind, Some(Ok(_))) { (mind, self.brain.rate(), self.brain.budget_us()) } else { (mind, 0, 0) };
+        (self.told_mind != Some(now)).then(|| { self.told_mind = Some(now); mind })
     }
 
     /// What wm logs once: the fish now followed (its number, design and length; None: none, the camera travels) when

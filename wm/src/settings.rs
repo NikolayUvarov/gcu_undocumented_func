@@ -25,14 +25,34 @@ const FILE: usize = 1;
 /// The background page's rows 1 to 5 while the picture is the aquarium (000-APP-0171), its Frames row the frames a
 /// second: what the pattern and the image do not need there.
 pub const SCENE_ROWS: [&str; 5] = ["Motion", "Camera", "Fish", "Scene light", "Animation"];
+/// The aquarium's intelligence (000-APP-0174): its rows after the others while the picture is the aquarium, the page
+/// scrolling down to them: on or off, where it runs, each fish's decisions a second and a step's time for them (µs).
+pub const MIND_ROWS: [&str; 4] = ["Fish brain", "Runs on", "Decisions", "Budget"];
+pub const MIND_ROW: usize = ROWS.len();
+const BRAIN_ROW: usize = MIND_ROW + 1;
+const RATE_ROW: usize = MIND_ROW + 2;
+const BUDGET_ROW: usize = MIND_ROW + 3;
+// The decisions' budgets offered, µs a step.
+const BUDGETS: [u16; 8] = [250, 500, 1000, 1500, 2000, 3000, 4000, 5000];
+/// The background page's rows: the aquarium's intelligence after the others.
+pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { MIND_ROWS.len() } else { 0 } }
+/// The first row the background page shows with row `row` chosen: it holds `ROWS.len()` rows, scrolling down to it.
+pub fn first_row(config: &Config, row: usize) -> usize { row.min(row_count(config) - 1).saturating_sub(ROWS.len() - 1) }
 // Whether row `row` is one of the aquarium's on its page.
-fn scene_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW) }
+fn scene_row(config: &Config, row: usize) -> bool {
+    config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (MIND_ROW..MIND_ROW + MIND_ROWS.len()).contains(&row))
+}
 // Whether the aquarium's Camera row chooses the fish the camera looks out of (`fish-eye`, 000-APP-0172).
 fn follow_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && row == 2 && config.aquarium.motion == aquarium::Motion::FishEye }
 /// The background page's row `row` by its name as the page shows it.
 pub fn row_name(config: &Config, row: usize) -> &'static str {
     if follow_row(config, row) { return "Follow"; }
-    match row { 1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1], FRAMES_ROW if config.picture == Picture::Aquarium => "Frames", _ => ROWS[row] }
+    match row {
+        1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1],
+        FRAMES_ROW if config.picture == Picture::Aquarium => "Frames",
+        MIND_ROW.. if config.picture == Picture::Aquarium => MIND_ROWS.get(row - MIND_ROW).copied().unwrap_or(""),
+        _ => ROWS.get(row).copied().unwrap_or(""),
+    }
 }
 
 // The fish followed after `follow` a step on: `auto` before the live fish's numbers, in order, and after them again;
@@ -390,6 +410,13 @@ impl Settings {
                 3 => a.density = next(&range(aquarium::DENSITY), a.density, step),
                 4 => a.brightness = next(&(aquarium::BRIGHTNESS.0..=aquarium::BRIGHTNESS.1).step_by(10).collect::<Vec<u8>>(), a.brightness, step),
                 5 => a.paused = !a.paused,
+                MIND_ROW => a.intelligence = !a.intelligence,
+                BRAIN_ROW => {
+                    let backends = aquarium::brain::BACKENDS;
+                    a.brain = backends[cycle(backends.iter().position(|b| b.1 == a.brain).unwrap_or(0), backends.len())].1;
+                }
+                RATE_ROW => a.brain_rate = next(&range(aquarium::brain::RATES), a.brain_rate, step),
+                BUDGET_ROW => a.brain_budget = next(&BUDGETS, a.brain_budget, step),
                 _ => a.fps = next(&range(aquarium::FPS), a.fps, step),
             }
             return (c != *config).then_some(c);
@@ -498,9 +525,11 @@ impl Settings {
             };
             return self.screen_step(config, self.screen_row, step);
         }
+        // The aquarium's last rows go with it when another picture came meanwhile.
+        self.row = self.row.min(row_count(config) - 1);
         match key.code() {
             Code::Up => { (self.row, self.message) = (self.row.saturating_sub(1), None); Outcome::Stay }
-            Code::Down => { (self.row, self.message) = ((self.row + 1).min(ROWS.len() - 1), None); Outcome::Stay }
+            Code::Down => { (self.row, self.message) = ((self.row + 1).min(row_count(config) - 1), None); Outcome::Stay }
             Code::F(3) if self.row == FILE && !scene_row(config, FILE) => { self.browse(); Outcome::Stay }
             _ if self.row == FILE && !scene_row(config, FILE) => match self.file.key(key) {
                 Edit::Submit if self.file.as_str().trim().is_empty() => { self.browse(); Outcome::Stay }
@@ -663,7 +692,15 @@ impl Settings {
         if follow_row(config, row) { return String::from("No fish here to follow yet: auto takes the nearest that comes"); }
         if scene_row(config, row) {
             let a = &config.aquarium;
-            let value = match row { 2 => format!("{}", a.speed), 3 => format!("{}", a.density), 4 => format!("{}%", a.brightness), FRAMES_ROW => format!("{} a second", a.fps), _ => String::new() };
+            let value = match row {
+                2 => format!("{}", a.speed),
+                3 => format!("{}", a.density),
+                4 => format!("{}%", a.brightness),
+                FRAMES_ROW => format!("{} a second", a.fps),
+                RATE_ROW => format!("{} a second", a.brain_rate),
+                BUDGET_ROW => format!("{} us a step", a.brain_budget),
+                _ => String::new(),
+            };
             return format!("{} is at its {} already: {}", row_name(config, row), if step < 0 { "lowest" } else { "highest" }, value);
         }
         let file = self.file.as_str().trim();
@@ -709,8 +746,8 @@ impl Settings {
             if cy < PAGES.len() { self.open(cy); self.on_pages = true; }
             return Outcome::Stay;
         }
-        if self.page == 0 && (1..=ROWS.len()).contains(&cy) {
-            (self.row, self.on_pages, self.message) = (cy - 1, false, None);
+        if self.page == 0 && (1..=ROWS.len()).contains(&cy) && first_row(config, self.row) + cy - 1 < row_count(config) {
+            (self.row, self.on_pages, self.message) = (first_row(config, self.row) + cy - 1, false, None);
             if self.row != FILE { return self.changed(config, self.row, 0); }
             if self.file.as_str().trim().is_empty() { self.browse(); return Outcome::Stay; }
             // The picture's own file clicked: the choice of another (a file typed but not taken waits for Enter).
@@ -789,6 +826,12 @@ impl Settings {
                      format!("< {}% >", a.brightness), format!("< {} >  {}", if a.paused { "paused" } else { "on" }, seed)];
         for (i, value) in scene.into_iter().enumerate() { rows[i + 1] = (row_name(config, i + 1), value); }
         rows[FRAMES_ROW] = ("Frames", format!("< {} a second >  5 to 20", a.fps));
+        // The fish's intelligence, apart from the camera's motion (000-APP-0174).
+        let name = a.brain.name();
+        rows.extend([(MIND_ROWS[0], String::from(if a.intelligence { "< on >  a model steers the fish, at its cost" } else { "< off >  the fish steer by their rules" })),
+                     (MIND_ROWS[1], if a.brain.available() { format!("< {} >", name) } else { format!("< {} >  refused: MIND Core has no {} backend yet", name, name.to_uppercase()) }),
+                     (MIND_ROWS[2], format!("< {} a second >  for each fish, 1 to 10", a.brain_rate)),
+                     (MIND_ROWS[3], format!("< {} us a step >  250 to 5000", a.brain_budget))]);
         rows
     }
 
@@ -820,12 +863,15 @@ impl Settings {
             if let Some(why) = &b.why { grid.text_max(x, inner.bottom().saturating_sub(3), why, w, theme.accent); }
             grid.text_max(x, inner.bottom().saturating_sub(2), &note, w, theme.accent);
         } else if self.page == 0 {
-            grid.text(x, inner.y, "The desktop background, kept in data/wm.conf:", theme.dialog);
-            for (i, (name, value)) in self.rows(config).iter().enumerate() {
+            // The rows that fit, scrolled down to the chosen one; the title says which way more are.
+            let (rows, first) = (self.rows(config), first_row(config, self.row));
+            let more = match (first > 0, rows.len() > first + ROWS.len()) { (true, true) => "  ↑↓ more rows", (true, false) => "  ↑ more rows", (false, true) => "  ↓ more rows", _ => "" };
+            grid.text_max(x, inner.y, &format!("The desktop background, kept in data/wm.conf:{}", more), w, theme.dialog);
+            for (i, (name, value)) in rows.iter().enumerate().skip(first).take(ROWS.len()) {
                 let chosen = !self.on_pages && self.row == i;
                 let line = format!("{:<11} {}", name, value);
-                grid.text_padded(x, inner.y + 1 + i, &line, w, if chosen { theme.selected } else { theme.dialog });
-                if chosen && i == FILE && !scene_row(config, FILE) { cursor = Some((x + 12 + self.file.cursor_chars(), inner.y + 1 + i)); }
+                grid.text_padded(x, inner.y + 1 + i - first, &line, w, if chosen { theme.selected } else { theme.dialog });
+                if chosen && i == FILE && !scene_row(config, FILE) { cursor = Some((x + 12 + self.file.cursor_chars(), inner.y + 1 + i - first)); }
             }
             if let Some(message) = &self.message { grid.text_max(x, inner.y + 1 + ROWS.len(), message, w, theme.accent); }
         } else if self.page == SOUND {
