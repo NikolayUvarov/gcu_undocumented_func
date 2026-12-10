@@ -1,6 +1,6 @@
 # 205-KRN-0343 — A733's USB controllers in init: the DWC3's xHCI from the device tree, for Effector's cable
 
-**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-10: init builds on `codex/205-PRT-0021-a733-firstboot`; native integration pending) · **Blocked by:** — (the driver's side is [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md), DRV's, made in parallel) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-10: init builds on `codex/205-PRT-0021-a733-firstboot`; native integration pending) · **Blocked by:** checked transfer: [Live RAM scope request](requests-KRN.md#a-scoped-ram-transfer-directory-for-a-live-boot) (the driver's side is [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md), DRV's, made in parallel) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
