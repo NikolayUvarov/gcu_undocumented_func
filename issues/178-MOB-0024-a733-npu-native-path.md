@@ -61,3 +61,34 @@ is separate. Source, commands and raw evidence are in the sibling
 `ascii-aquarium/tests/README-affine.md` and `ascii-aquarium/evidence/`;
 private graph/input copies are in `D:/MindCoreItems/aquarium-npu-20261210/`.
 The native acceptance criteria above remain open.
+
+The downloaded ACUITY package's `LICENSE` identifies a binary-only package
+and a Vivante EULA granting use subject to its terms; it is not an open-source
+compiler licence. `cmdtools/LICENSE.txt` contains Apache-2.0 and several
+component notices, which do not by themselves establish rights for every
+runtime binary or generated artifact. A hashed inventory is saved with the
+private benchmark evidence. Native runtime source/redistribution remains an
+explicit dependency; the successful private Ubuntu run does not resolve it.
+
+### Concrete native-runtime format gap
+
+VeriSilicon's public TIM-VX at
+`702715d714277376d7ff466b7b72833ff57564c1` publishes MIT-licensed
+[NBG format declarations and parser](https://github.com/VeriSilicon/TIM-VX/tree/702715d714277376d7ff466b7b72833ff57564c1/include/tim/utils/nbg_parser).
+Its parser 1.1.2 accepts format through `0x00010014`. A temporary host build
+of that unmodified parser refused all three of our hardware-tested graphs:
+these declare format `0x00020000`, and init returned -1 with the format-update
+diagnostic. No version byte was patched and no vendor binary was reverse
+engineered. Private result: `public-nbg-parser-result.json` beside the graphs.
+
+The public TIM-VX `src/tim/lite/{execution,handle}.cc` still calls external
+`vip_*` functions, so its wrapper alone does not replace VIPLite. The vendor
+kernel's `vip2/` OS-port and hardware sources are publicly listed; the installed
+module declares Dual MIT/GPL, module version 1.13.0, and kernel log version
+2.0.3.0-AW-2024-05-29. The tested userspace runtime identifies itself as
+2.0.3.2-AW-2024-08-30. These are distinct version records.
+
+Before native execution, DRV/NRL need a documented NBG 2.0 loader/runtime path
+or a compiler output format the available open runtime can consume for the
+same A733 target. An old parser's version check must not be bypassed. This is
+a concrete dependency, separate from MIND boot and DMA/interrupt support.

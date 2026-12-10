@@ -120,3 +120,14 @@ machine to SD Ubuntu; no kernel execution is inferred. The vendor-derived
 EDK2 HDMI callback disables scanout at ExitBootServices. The candidate
 builder retains the reserved GOP scanout for MIND, pending a new build and
 hardware trial. The board record names the image and journal hashes.
+
+The display-handoff candidate at `5d260ab9f` built locally, was merged into
+fast-test `003819c4e`, and passed all twelve packaging/input tests. Artifact
+hashes matched its manifest and the compiled HDMI callback is a single RET.
+The board trial recorded `MIND-REACHED 1 2 HANDOVER` and returned to SD Ubuntu.
+No user HDMI observation or UART trace has arrived, so kernel entry remains
+unconfirmed. Ubuntu's SWIOTLB covered the old framebuffer; a temporary Linux
+reservation moved that pool away, but a read-back-verified 8 MiB sentinel still
+did not survive the watchdog reset. The diagnostic overlay was disabled and
+Ubuntu's aquarium services restored. This failed capture method is documented
+in the board record and is not substituted for the physical trace criterion.
