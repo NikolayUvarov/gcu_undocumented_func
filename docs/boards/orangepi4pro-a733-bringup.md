@@ -408,7 +408,7 @@ USB image (301 s) on i9 through Effector operation
 `20261210195514.741354676_006952`, Ubuntu 24.04/WSL2, QEMU 8.2.2 TCG.
 Tests were unchanged. These are regression results, not native USB evidence.
 
-Remaining USB acceptance:
+At the end of the two short trials, the remaining USB acceptance was:
 - A checked upload is blocked by the read-only Live volume: init cannot
   create or scope `data/link`. The [KRN request](../../issues/requests-KRN.md#a-scoped-ram-transfer-directory-for-a-live-boot)
   proposes a confined volatile RAM directory, shared with init's replacement
@@ -417,3 +417,52 @@ Remaining USB acceptance:
   enumerated by MIND on this board.
 - Physical unplug/replug, sustained transfers and restart under transfer
   load remain untested. x86 USB regressions are running separately.
+
+
+## Normal kernel and physical USB reconnect — 2026-12-10 20:23 UTC
+
+The same 6095805fe services, signed for the normal kernel, passed a local
+QEMU nested-partition startup check and were written only to the reserved
+MIND partition. Its previous bytes, partition GUID/bounds and resulting hash
+were checked. The Ubuntu partition and GPT were unchanged; the one-shot
+flag retained Ubuntu as the next ordinary boot.
+
+- Normal kernel SHA-256: `9a4a81390d5235a7afd78c404f3903378d8e910f569000e30b870614dc658cf0`.
+- ISO SHA-256: `c243a5e0970e1367316169efdf664eb8bf4aa570259d2a8109cfd44933dc4634`.
+- Firmware, init and USB service hashes are those of the preceding table.
+
+The maintainer observed the persistent MIND> prompt and no visible errors,
+and unplugged/replugged the cable at the board. The native log records:
+
+```text
+109.284 usb_serial: [SERIAL] THE CONVERTER IS GONE (NotFound)
+109.538 usb_host: [USB] PORT 1: DISCONNECTED (PORTSC 000002A0)
+112.081 usb_host: [USB] PORT 1: CONNECTED (PORTSC 000006E1)
+112.261 usb_host: [USB] 1A86:7523 ON PORT 1 (FULL SPEED)
+112.290 usb_serial: [SERIAL] CH340 1A86:7523 (VERSION 0x31) AT 460800 BIT/S (MAKES 461538), 8N1, NO FLOW CONTROL
+```
+
+Hello and shell time then succeeded. The daemon's endpoint poll never marked
+this short interruption offline; the USB log, not that status flag, records
+the physical event. The retained log's SHA-256 is
+`6d38976d03a50b4cff45341ac96bbdf9c7036442e5a73557a7161c272ea0d015`.
+
+An alternating console/log check then completed 60/60 requests in 94.37 s:
+30 shell time commands with exit 0, 30 nonempty log reads, 853858 stdout bytes
+in total. Shell median/max end-to-end times were 0.196/0.273 s, log
+0.875/2.210 s. These include HTTP/polling overhead and are not a USB line-rate
+measurement or a checked-file-transfer test. The normal kernel subsequently
+survived another usb_host replacement (PID 5 to 48); cpus and ps succeeded,
+all eight CPUs remained online and shell remained PID 32. A built-in program
+also ran through the proper API: `run uptime`, exit 0, reported 7:23 uptime.
+
+The board remains in MIND for attended testing. No timed watchdog-test stop
+is enabled; the ordinary kernel still feeds its hardware watchdog. Evidence
+is in `D:/OrangePi4/mind-port-20261209/native-usb-20261210/trial-3/`, including
+operation results, timing samples, image manifest and QEMU startup log.
+
+Checked uploads/replacement from an uploaded file still wait for the scoped
+Live RAM directory. The separate EHCI receiver remains untested. Physical
+replug and boot-image driver restart are now observed, but these short runs
+do not establish long-term reliability or operation under storage/network
+load. Native SD/PCIe, networking and the early UART trace remain separate.

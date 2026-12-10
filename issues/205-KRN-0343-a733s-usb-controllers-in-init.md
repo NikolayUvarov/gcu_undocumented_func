@@ -100,3 +100,13 @@ receiver and physical unplug/replug remain open. Both trials returned to SD
 Ubuntu. The complete UART trace and firmware halt-failure injection remain
 unobserved. Combined ARM build/boot/USB QEMU checks passed; x86 regressions
 are running. No acceptance criterion with unfinished parts is closed.
+
+
+### Normal-kernel cable checks
+
+The board record's [normal-kernel run](../docs/boards/orangepi4pro-a733-bringup.md#normal-kernel-and-physical-usb-reconnect--2026-12-10-2023-utc)
+now records operator-confirmed physical disconnect/re-enumeration, successful
+commands afterwards and 60/60 alternating console/log requests over 94.37 s.
+Another boot-image usb_host replacement succeeded without replacing the shell.
+The uploaded-file replacement and checked transfer still wait for the KRN
+Live RAM scope request. The EHCI receiver remains open; the issue stays open.
