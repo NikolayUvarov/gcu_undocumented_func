@@ -18416,6 +18416,13 @@ def wm_suite(vm):
     seen = []  # everything wm logged, PIDs as the suites number them
     read = [len(vm.log)]  # how far into the log: lines printed while in the QEMU monitor count too
 
+    def windows_of(pid):
+        # The windows wm opened for `pid` since it last started it: the suites count a program's PID from the services'
+        # end (to_ordinal), so it may read as a service's own, fm's 56 as the shell's 28 with 28 services.
+        text = "".join(seen)
+        start = max((m.start() for m in re.finditer(rf"\[WM\] STARTED \S+ PID {pid}\b", text)), default=0)
+        return [int(m[0]) for m in windows_re.findall(text[start:]) if m[1] == str(pid)]
+
     def wait(text=None, lines=1, timeout=12):
         # Until `text` and `lines` state lines (one per key) have come; returns what came.
         deadline = time.monotonic() + timeout
@@ -19019,9 +19026,9 @@ def wm_suite(vm):
     lent = re.search(r"\[WM\] STARTED console PID (\d+) WITH [^\n]*a window to see[^\n]*\(WINDOW (\d+) TO SEE\)", "".join(seen))
     assert lent and int(lent[2]) == clock, "".join(seen)[-1500:]
     until(f"[WM] RECORDING {clock}")
-    while not any(m[1] == lent[1] for m in windows_re.findall("".join(seen))):
+    while not windows_of(lent[1]):
         wait("[WM] WINDOW", lines=0)
-    console = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == lent[1])
+    console = windows_of(lent[1])[0]
     mode, focus, rects = front(clock)
     screen = screen_text(vm)
     vm.serial(enter=False)
@@ -19047,9 +19054,9 @@ def wm_suite(vm):
     # A program started from wm that asks for more than wm holds runs without it: caps has no authority view.
     keys("alt-r", "c", "a", "p", "s", "ret", text="STARTED caps")
     caps_pid = re.findall(r"\[WM\] STARTED caps PID (\d+) WITH window WITHOUT authority", "".join(seen))[-1]
-    while not any(m[1] == caps_pid for m in windows_re.findall("".join(seen))):
+    while not windows_of(caps_pid):
         wait("[WM] WINDOW", lines=0)
-    caps = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == caps_pid)
+    caps = windows_of(caps_pid)[0]
     time.sleep(1.5)
     screen = screen_text(vm)
     vm.serial(enter=False)
@@ -19456,10 +19463,10 @@ def wm_suite(vm):
                 started.append(name.split(">")[-1])
                 # Its window (console's for a console program) comes: a program that runs unseen is no reaction.
                 deadline = time.monotonic() + 10
-                while time.monotonic() < deadline and not any(m[1] == pid for m in windows_re.findall("".join(seen))):
+                while time.monotonic() < deadline and not windows_of(pid):
                     time.sleep(.1)
                     wait(lines=0)
-                ids = [int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == pid]
+                ids = windows_of(pid)
                 if not ids:
                     unseen.append(name)
                 # The state line that has the window, which may come after its own line: tidy() reads the state.
@@ -19561,10 +19568,10 @@ def wm_suite(vm):
         keys(*["up"] * 6, text="SETTINGS=Network:Wi-Fi")
         keys("ret", text="[WM] STARTED wifi PID")
         pid = re.findall(r"\[WM\] STARTED wifi PID (\d+)", "".join(seen))[-1]
-        while not any(m[1] == pid for m in windows_re.findall("".join(seen))):
+        while not windows_of(pid):
             time.sleep(.1)
             wait(lines=0)
-        wifi = int(next(m[0] for m in windows_re.findall("".join(seen)) if m[1] == pid))
+        wifi = windows_of(pid)[0]
         while wifi not in state()[2]:
             wait()
         for _ in range(30):
@@ -19698,9 +19705,9 @@ def wm_suite(vm):
     run_line("console", "STARTED console")
     console_pid = re.findall(r"\[WM\] STARTED console PID (\d+) WITH ([^\n]*)", "".join(seen))[-1]
     assert "camera" in console_pid[1], console_pid
-    while not any(m[1] == console_pid[0] for m in windows_re.findall("".join(seen))):
+    while not windows_of(console_pid[0]):
         wait("[WM] WINDOW", lines=0)
-    console = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == console_pid[0])
+    console = windows_of(console_pid[0])[0]
     while state()[1] != console:
         wait()
     camera_window(lambda: (vm.send_bytes(b"camera\r"), wait(lines=7)))
@@ -19713,9 +19720,9 @@ def wm_suite(vm):
         run_line("fm ram:fmrun.msh", "STARTED fm")
         started_fm = re.findall(r"\[WM\] STARTED fm PID (\d+) WITH ([^\n]*)", "".join(seen))[-1]
         assert "shell" in started_fm[1].split(" WITHOUT ")[0].split(","), started_fm  # what it lacks follows WITHOUT
-        while not any(m[1] == started_fm[0] for m in windows_re.findall("".join(seen))):
+        while not windows_of(started_fm[0]):
             wait("[WM] WINDOW", lines=0)
-        files = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == started_fm[0])
+        files = windows_of(started_fm[0])[0]
         while state()[1] != files:
             wait()
         time.sleep(1)  # fm drew its panels, the cursor on the script
