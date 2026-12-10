@@ -4,7 +4,8 @@
 //! anemone on its way (`travel`); it looks out of a fish's eyes (`fish-eye`) or shows the anemone, the journey and a
 //! fish's first person in turn (`showcase`, 000-APP-0172). After ASCII Lab's clownfish (THIRD_PARTY.md). Fixed point and fixed steps of 50 ms:
 //! the same seed and the same steps give the same scene, whenever the frames come. No system calls:
-//! tests/aquarium_host.rs.
+//! tests/aquarium_host.rs. The fish's intelligence is a setting of its own, off by default (brain.rs, 000-APP-0174).
+pub mod brain;
 pub mod draw;
 pub mod fish;
 pub mod food;
@@ -12,9 +13,12 @@ pub mod math;
 pub mod reef;
 pub mod world;
 
+pub use brain::{Backend, Refusal};
 pub use draw::{Cell, Grid};
 pub use world::{Follow, Motion, Phase, Showtimes, BLEND_S, PHASE_S, SHOWTIMES};
 
+use alloc::boxed::Box;
+use brain::{Brain, Steer};
 use math::F;
 use world::World;
 
@@ -27,12 +31,14 @@ pub const BRIGHTNESS: (u8, u8) = (10, 100);
 pub const FPS: (u8, u8) = (5, 20);
 
 /// The aquarium's settings, as `data/wm.conf` keeps them. `seed` None: a new one at each start, logged. `follow` is
-/// the fish `fish-eye` looks out of, `show` Showcase's times (000-APP-0172).
+/// the fish `fish-eye` looks out of, `show` Showcase's times (000-APP-0172). `intelligence` the fish's steering model
+/// on, apart from the camera's motion, and `brain` where it runs (000-APP-0174).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Settings { pub motion: Motion, pub speed: u8, pub density: u8, pub brightness: u8, pub fps: u8, pub paused: bool, pub seed: Option<u32>, pub follow: Follow, pub show: Showtimes }
+pub struct Settings { pub motion: Motion, pub speed: u8, pub density: u8, pub brightness: u8, pub fps: u8, pub paused: bool, pub seed: Option<u32>, pub follow: Follow, pub show: Showtimes,
+                      pub intelligence: bool, pub brain: Backend }
 
 impl Default for Settings {
-    fn default() -> Self { Self { motion: Motion::Aquarium, speed: 5, density: 3, brightness: 90, fps: 10, paused: false, seed: None, follow: Follow::Auto, show: SHOWTIMES } }
+    fn default() -> Self { Self { motion: Motion::Aquarium, speed: 5, density: 3, brightness: 90, fps: 10, paused: false, seed: None, follow: Follow::Auto, show: SHOWTIMES, intelligence: false, brain: Backend::Cpu } }
 }
 
 /// Showcase's times within their bounds.
@@ -49,8 +55,16 @@ pub const CATCH_UP: u64 = 8;
 pub const BUDGET: usize = 16 << 20;
 
 /// The scene, its grid and its clock; the fish number `aquarium-follow` asked for that no fish has, and the changes of
-/// the fish followed and of Showcase's phase wm has logged.
-pub struct Aquarium { pub settings: Settings, pub seed: u32, world: World, grid: Grid, carry: u64, pub dropped_ms: u64, pub frames: u64, pub refused: Option<u32>, told: (u64, Option<(Phase, i64)>) }
+/// the fish followed, of Showcase's phase and of the intelligence wm has logged. The fish's brain, its steering model
+/// if one is in, and the clock that times its decisions (µs; `still`, none: only their count bounds a step).
+pub struct Aquarium { pub settings: Settings, pub seed: u32, world: World, grid: Grid, carry: u64, pub dropped_ms: u64, pub frames: u64, pub refused: Option<u32>, told: (u64, Option<(Phase, i64)>),
+                      pub brain: Brain, model: Option<Box<dyn Steer>>, pub clock: fn() -> u64, told_mind: Option<Mind> }
+
+/// The intelligence as wm logs it: off, refused (why), or on with its backend.
+pub type Mind = Option<Result<Backend, Refusal>>;
+
+/// No clock: decisions are bounded by their count alone.
+pub fn still() -> u64 { 0 }
 
 impl Aquarium {
     /// The scene for `seed` on a grid of `cols` × `rows`; None when its memory is refused or beyond `BUDGET`.
@@ -61,7 +75,7 @@ impl Aquarium {
         let world = World::new(seed as u64, settings.motion, settings.density, settings.speed)?;
         if world.bytes() > budget { return None; }
         let grid = Grid::new(cols, rows)?;
-        let mut a = Aquarium { settings, seed, world, grid, carry: 0, dropped_ms: 0, frames: 0, refused: None, told: (0, None) };
+        let mut a = Aquarium { settings, seed, world, grid, carry: 0, dropped_ms: 0, frames: 0, refused: None, told: (0, None), brain: Brain::default(), model: None, clock: still, told_mind: None };
         a.world.times = bounded(settings.show);
         a.refused = a.world.set_follow(settings.follow).err();
         (a.workspace() <= budget).then_some(a)
@@ -83,6 +97,7 @@ impl Aquarium {
             let seed = settings.seed.unwrap_or(self.seed);
             let Some(world) = World::new(seed as u64, settings.motion, settings.density, settings.speed) else { return false };
             (self.world, self.seed, self.told) = (world, seed, (0, None));
+            self.brain.forget();
             self.world.times = bounded(settings.show);
             self.refused = self.world.set_follow(settings.follow).err();
         } else {
@@ -92,7 +107,25 @@ impl Aquarium {
         }
         (self.world.speed, self.world.density) = (settings.speed.min(SPEED.1), settings.density.clamp(DENSITY.0, DENSITY.1));
         self.settings = settings;
+        if self.mind() != Some(Ok(settings.brain)) { self.brain.forget(); }
         true
+    }
+
+    /// A steering model in, for the backend it runs on (000-APP-0174): until one is, `on` is refused.
+    pub fn load(&mut self, model: Box<dyn Steer>) { self.model = Some(model); }
+
+    /// The intelligence: None off; refused, the rules steering, when its backend is not available or no model is in;
+    /// else on, with its backend.
+    pub fn mind(&self) -> Mind {
+        if !self.settings.intelligence { return None; }
+        let brain = self.settings.brain;
+        Some(if !brain.available() { Err(Refusal::Backend(brain)) } else if self.model.is_none() { Err(Refusal::NoModel) } else { Ok(brain) })
+    }
+
+    /// What wm logs once: the intelligence when it changed (at the start too).
+    pub fn mind_news(&mut self) -> Option<Mind> {
+        let now = self.mind();
+        (self.told_mind != Some(now)).then(|| { self.told_mind = Some(now); now })
     }
 
     /// What wm logs once: the fish now followed (its number, design and length; None: none, the camera travels) when
@@ -112,7 +145,15 @@ impl Aquarium {
         let mut n = total / STEP_MS;
         self.carry = total % STEP_MS;
         if n > CATCH_UP { self.dropped_ms += (n - CATCH_UP) * STEP_MS; n = CATCH_UP; }
-        for _ in 0..n { self.world.step(); }
+        let thinking = matches!(self.mind(), Some(Ok(_)));
+        for _ in 0..n {
+            if let (true, Some(model)) = (thinking, self.model.as_deref_mut()) {
+                let clock = self.clock;
+                self.brain.due(&self.world);
+                self.brain.think(&mut self.world, model, &mut || clock());
+            }
+            self.world.step();
+        }
         n
     }
 
