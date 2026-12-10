@@ -167,6 +167,54 @@ The temporary overlay was disabled in orangepiEnv after the experiment.
 Recovered RAM is not used as evidence of a kernel message. HDMI observation
 or the pending UART connection is still needed.
 
+## Build and regression evidence
+
+KRN-0340's implementation is `cd18692b5fafd120c868df4fd26d3fcf9e71ae0e`.
+Its expanded regression record is kept privately in
+`D:/OrangePi4/mind-port-20261209/build-checks-20261210/regression-matrix.json`.
+At 16:16 UTC on 2026-12-10, 41 of 47 standard x86/AArch64 CI groups have a
+captured successful exit. Four groups have complete passing suite transcripts
+from operations that timed out later: ARM programs/shell/four CPUs, tools,
+files/block store, and x86 files/block writes. These are explicitly marked
+`RETAINED-COMPLETE`, not successful aggregate operations. ARM network/TLS/
+Effector and link-update checks remain. The record retains earlier failures,
+the unchanged isolated checks, exact sources, machines and QEMU versions.
+It is neither the integrator's gate nor native board evidence.
+
+The firmware branch merged main `50fa6eb96` (round 217) as
+`04f26cdb747676fd5862025fadb313e06aec5aa1`. On x32, Ubuntu 22.04 native,
+QEMU 8.2.2 from qemu.org and AAVMF 2022.02, Effector build `006778` passed
+x86 and ARM builds/fixtures and built the EFI probe. Fast-test `43945e803`
+received this built source before check `006782`, which passed:
+
+- the kernel budget (8790/8790), FDT (14), watchdog (4) and IR (26) host tests;
+- all twelve firmware input/packaging tests and four QEMU EFI-probe cases;
+- the AArch64 boot/fault-containment and U-Boot device-tree groups;
+- a comparison with prior main `f6acb3de5`: vendor UART, console fallback,
+  forwarded SPI and vendor watchdog fail before and pass after the change;
+  PPI refusal and reserved-memory controls pass on both.
+
+The logs and harness are in `build-checks-20261210/integration-main-217/`
+under the same private evidence root. The collected 42-file archive has
+SHA-256 `c9b716d5d1d156cf7d642f3c221aed21f7029e42a71480ab76eb28f04a0f7670`.
+The x32-built EFI probe is `c6c65e0aa6590d616e2124575dddf04a0d9bae327b48abbc6b0ded8ebcf16985`;
+it was not deployed over the native probe identified above. No build or test
+ran on fast-test.
+
+An additional diagnostic used Cortex-A53, four CPUs, 4 GiB, high memory and
+entry at EL1. With ACPI disabled, both the first run (`006783`) and one
+unchanged isolated retry (`006789`) reached MIND and its shell but failed the
+normal suite's clock assertion. The boot log names RTC 0 and the service
+correctly says no clock until it is set. AAVMF's
+[PL031 client](https://github.com/tianocore/edk2/blob/edk2-stable202202/ArmVirtPkg/Library/ArmVirtPL031FdtClientLib/ArmVirtPL031FdtClientLib.c)
+disables its owned RTC node in the supplied tree. The normal suite expects a
+set clock; this extra configuration is not a passing suite or a demonstrated
+MMU failure. The distinct ACPI-enabled configuration (`006794`) passed the
+unchanged normal suite, including applications, four active CPUs, about
+3997 MiB of free memory ranges, stack guards and shutdown. It narrows the
+EL1/high-memory investigation but does not emulate A733 or validate its
+firmware-to-kernel transition.
+
 ## Next hardware evidence
 
 PRT-0021 still requires a captured reset-to-U-Boot-to-UEFI trace and MIND's

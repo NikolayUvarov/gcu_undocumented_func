@@ -55,9 +55,12 @@ sentinel-retention control and is not kernel evidence. Ubuntu is the default,
 with its aquarium services restored; the diagnostic overlay is disabled.
 
 KRN-0340's implementation and firmware changes are on their own branches and
-in fast-test. Host checks and initial QEMU groups pass; expanded regressions
-are ongoing and have initial x86 failures awaiting isolated checks. There is
-no full green gate or native MIND support claim. The physical observation
+in fast-test. The build and targeted checks also pass after merging main's
+round 217. At 16:16 UTC, 41 of 47 expanded QEMU groups have captured successful
+exits, four have complete passing transcripts from later-timed-out aggregate
+operations, and two ARM groups remain. The x86 isolated checks and ARM
+previous-release update passed; initial failures are retained as evidence.
+There is no full green gate or native MIND support claim. The physical observation
 needed next is recorded in [issues-human](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation).
 
 The loader's AArch64 ELF instruction visibility and the EL1 page-table

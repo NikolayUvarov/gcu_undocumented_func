@@ -64,6 +64,32 @@ No vendor implementation or board DTB is copied into this change.
 
 At `b4ed5d24c`, the AArch64 kernel and UEFI loader compile locally; `fdt_host` (14 tests), `sunxi_watchdog_host` (4) and `sunxi_ir_host` (26) pass. Effector operation `20261209221027.003295407_006416` on un-rizen-service (Ubuntu 24.04 native, QEMU 8.2.2 Ubuntu, TCG) passed the AArch64 build, boot/fault-containment group and U-Boot device-tree group. Operation `20261209221258.340873400_006422` on i9 (Ubuntu 24.04 under WSL2) passed the x86 build and test-program build. These are partial checks, not the full QEMU or host-test set.
 
-KRN's early review found the kernel 18 lines over its size budget. After merging `main` `da0dd0c3e`, the redundant watchdog wrapper is removed: `Mapped` selects the board's immutable layout directly, while its GPIO callers use only read/write. The watchdog's device-tree assignment follows the surrounding one-line style. The remainder is 10 lines (8790 in total); KRN authorized an exact, separately justified budget increase. The simplified AArch64 kernel builds locally; the full host and QEMU checks of this revised tree remain pending.
+KRN's early review found the kernel 18 lines over its size budget. After merging `main` `da0dd0c3e`, the redundant watchdog wrapper is removed: `Mapped` selects the board's immutable layout directly, while its GPIO callers use only read/write. The watchdog's device-tree assignment follows the surrounding one-line style. The remainder is 10 lines (8790 in total); KRN authorized an exact, separately justified budget increase. That implementation is `cd18692b5`; the exact budget check passes.
+
+The firmware branch merged main `50fa6eb96` (landing round 217) as
+`04f26cdb7`. Effector operations `20261210153858.430645468_006778` and
+`20261210154925.861783519_006782` on x32 (Ubuntu 22.04 native, QEMU 8.2.2,
+AAVMF 2022.02, TCG) passed x86 and AArch64 builds/fixtures, the 44 FDT,
+watchdog and IR host checks, 12 firmware input/packaging checks, four EFI
+probe cases, and the AArch64 boot/fault and U-Boot device-tree groups.
+These ran on the own branch; its built commit entered fast-test before the
+checks. Nothing was built or tested on fast-test.
+
+A common synthetic-tree harness compared the production reader at prior
+main `f6acb3de54d764aa1d3a39f86a0cee072bdc3495` with this implementation.
+Four positive cases fail before and pass
+after: the vendor UART, the absent-stdout serial0 fallback, the forwarded SPI,
+and the vendor watchdog. Two preservation controls, refusal of a forwarded
+PPI and exclusion of reserved RAM, pass on both versions. Thus this does not
+claim that every test fails before the change; the first acceptance checkbox
+remains open for KRN's review of its wording and the recorded evidence.
+
+Expanded unchanged x86/AArch64 regressions at `cd18692b5` are recorded in
+the [board record](../docs/boards/orangepi4pro-a733-bringup.md#build-and-regression-evidence).
+At 16:16 UTC, 41 of the 47 CI groups have a successful captured exit, four
+have complete passing suite transcripts retained after a later aggregate
+timeout, and two ARM groups are still running or queued. Initial failures
+and the distinct configurations of their isolated checks remain recorded;
+this is not a full green gate.
 
 The user currently has HDMI only, no USB-UART adapter connected; physical early-boot observation must be arranged before claiming the board criteria. The prepared Linux trial booted Ubuntu from NVMe and returned to SD on its next restart; this is not a MIND boot or native MIND PCIe evidence.
