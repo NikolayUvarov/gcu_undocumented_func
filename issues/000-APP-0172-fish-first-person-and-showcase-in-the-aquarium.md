@@ -1,6 +1,6 @@
 # 000-APP-0172 — The aquarium's fish first person and Showcase, two camera modes of `wm`'s background
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): both modes written, with host tests, the QEMU wm suite's checks passed on x86-64 and its frames looked at; aarch64 and a look on a machine running MIND Core itself to come · **Blocked by:** — (the Orange Pi 4 Pro check alone waits for that board's bring-up, as [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md)'s does) · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10; `APP/2026-12-10T1837Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): both modes written, with host tests, the QEMU wm suite's checks passed on x86-64 and its frames looked at; on aarch64 QEMU the reef suite's fish-eye and Showcase passed; a look on a machine running MIND Core itself to come · **Blocked by:** — (the Orange Pi 4 Pro check alone waits for that board's bring-up, as [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md)'s does) · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10; `APP/2026-12-10T1837Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -80,9 +80,20 @@ The specification's criteria for these modes:
   - fish-eye, through fish 20's eyes, looks up into open water. The beams stand as columns that thin towards the surface, with plankton about the eye and the reef low in the frame; the fish followed is not drawn;
   - Showcase's first person, in its FISH phase, looks down over the sand at the reef ahead. The horizon is high in the frame, as the fish's pitch puts it;
   - the frames are in the session's evidence, not in the repository.
-- **Not done yet:**
-  - aarch64;
-  - a look on a machine running MIND Core itself.
+- **QEMU aarch64** (on i9 through Effector: QEMU 8.2.2 for aarch64, TCG on x86-64, 4 CPUs; AAVMF's ramfb at 800 × 600, 100 × 37 cells). The wm suite's checks assume x86's 1280 × 800, so on aarch64 the reef suite carries the aquarium, with `--reef-motion` (`4cbfc5ced`) for the modes beside travel. Each ran 3 minutes from seed 2026 at 10 frames a second and passed:
+
+  | Run | Commit | Model | Frame avg / most, ms | Frames a second | Fish at most | Eaten | Decisions | µs a step avg / most | Scene | Key to wm's line |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | travel | `3689cb08a` | on | 21 / 49 | 10.6 | 22 | 8 | 10,018 (15 put off) | 257 / 6,385 | 134 KiB | — |
+  | fish-eye | `4cbfc5ced` | on | 20 / 47 | 10.6 | 12 | 6 | 5,962 (4 put off) | 160 / 4,926 | 134 KiB | 17 ms |
+  | Showcase | `4cbfc5ced` | off | 20 / 48 | 10.6 | 17 | 4 | — | — | 113 KiB | 17 ms |
+  | travel | `4cbfc5ced` | off | 20 / 64 | 10.6 | 22 | 12 | — | — | 113 KiB | 13 ms |
+
+  Every run: 0 ms dropped, the scene's memory the same throughout, 367 MiB free from the first minute to the end. The key's time is the median of 3. The times are QEMU's emulation of an ARM CPU on an x86-64 host, not an ARM machine's (MC-12.1).
+  - fish-eye: a fish followed and named; the fish about its eye come and go as it swims (57 made and 45 gone in the first minute);
+  - Showcase, its phases at 20 s each: 12 phases logged in 3 minutes, the first four in order (anemone, travel, to a fish, fish);
+  - the last frames looked at: fish-eye at the reef's height among the corals, the sand below and the beams above; Showcase in its fish's first person, close among the coral; travel over the reef. The frames are in the session's evidence, not in the repository.
+- **Not done yet:** a look on a machine running MIND Core itself. The Effector agent there runs only `health` and screenshots, so `wm` is started there by hand.
 
 ## Related
 

@@ -51,6 +51,10 @@ The file and its line are KRN's, not `data/screen.conf` as the plan guessed. The
 **Checks:**
 - **Host:** `tests/shell_host.rs` `the_first_screens_mode_shown_chosen_and_kept` (the words, the file read as the loader reads it, its lines kept and replaced, each wording, who may); `tests/wm_host.rs` `the_screen_page_chooses_the_first_screens_mode_through_the_shell`. Both pass (46 and 62 tests).
 - **QEMU,** in the shell suite: `screen_modes_check` (both architectures: the modes said, `1x1` refused, a listed mode kept beside another's line and said for the next start, `auto` back; where the loader listed none, that said); `screen_mode_restart_check` (x86, its own disk image: a listed mode other than the one in use chosen with `screen mode`; after a restart the compositor's screen has it and `screen modes` says the file asked for it; `auto` and another restart give the first mode back). Their result is recorded below once run.
+- **QEMU** at `792862afa` (i9 through Effector, QEMU 8.2.2, 4 CPUs):
+  - `screen_modes_check` passed on x86-64: the first screen 1280X800, the loader's own choice, among 30 modes OVMF lists; `1x1` refused; 640X480 kept beside another's line and said for the next start; auto back;
+  - `screen_modes_check` passed on aarch64 too: 800X600, the loader's own choice, among 3 modes AAVMF's ramfb lists; the same steps; the shell suite passed whole;
+  - `screen_mode_restart_check` failed: the raw image has no `data/`, so the shell said `NOT KEPT: data/displays.txt: NOT FOUND`. The image now holds the file with another's line (`c266d7d48`), kept through both restarts; the run again is recorded below.
 
 **What remains:** the run on the DEXP desktop (the acceptance criterion), by hand.
 
