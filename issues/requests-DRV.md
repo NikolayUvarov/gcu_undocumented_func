@@ -106,7 +106,7 @@ Ubuntu sees CH340 `1a86:7523` on integrated DWC3/xHCI at 0x06a00000;
 the link receives effector485 traffic at 460800 baud. This is Linux receive
 validation only. Native MIND USB and its link remain untested/unsupported by
 the current platform bindings. The [board record](../docs/boards/orangepi4pro-a733-bringup.md#observed-mind-shell--2026-12-10-1732-utc)
-and [KRN grant request](requests-KRN.md#a733-usb-platform-grants) pin the path.
+and [KRN grant request](205-KRN-0343-a733s-usb-controllers-in-init.md) pin the path.
 
 Please number the driver work or explicitly delegate it to MOB. Cover the
 DWC3 host-mode startup and A733 clocks/resets, USB2/combo PHY, regulators and
