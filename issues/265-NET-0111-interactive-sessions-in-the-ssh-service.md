@@ -25,7 +25,7 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the m
 
 ## Acceptance criteria
 
-- [ ] `ssh.wit` 1.1 (or 2.0 as above) generated and committed; `ssh_service` and its clients build for x86 and aarch64. 1.1: the 1.0 calls keep their meaning.
+- [x] `ssh.wit` 1.1 (or 2.0 as above) generated and committed; `ssh_service` and its clients build for x86 and aarch64. 1.1: the 1.0 calls keep their meaning.
 - [x] Host tests against OpenSSH's server: `host-key` gives the key's SHA-256 with nothing signed; a console; `exec` with its exit status; `window-change` seen by `stty size`; 1 MiB of output through the window.
 - [ ] Two sessions of two clients: one's server stalled to its deadline while the other's console and an SFTP read progress.
 - [ ] A fifth session of one client and a ninth in all refused as `limit`, and logged.
@@ -48,6 +48,9 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the m
   Also passing: the server role's tests and its fuzz, with this crate's own client; `tests/ssh_admit_host.rs` (a fifth of one client's sessions and a ninth in all refused); the IDL fuzzer with `Output`.
 - **The `download` suite** checks the service in QEMU: a download held by a silent server to its deadline while another logs in before it and reads the whole file.
   - A ninth session held there was tried and dropped. Eight downloads took 12 s to start on acc1 and acc2, past the 10 s their connections are held. The bounds are the host test's.
+- **Run on the maintainer's machines** (87539c1ba):
+  - the `download` suite passed whole on acc1 (x86) and on acc2 (aarch64), each built there;
+  - the host tests on x32, as a user that is not root, built there: 323 test binaries passed, among them the SSH crate's (client and server), `ssh_admit` and `idl_fuzz`. The run ended at Effector's hour in `tests/gate_test.py`, after them; the gate runs the whole group.
 
 ## Related
 
