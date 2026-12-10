@@ -466,3 +466,19 @@ Live RAM directory. The separate EHCI receiver remains untested. Physical
 replug and boot-image driver restart are now observed, but these short runs
 do not establish long-term reliability or operation under storage/network
 load. Native SD/PCIe, networking and the early UART trace remain separate.
+
+
+### USB regression completion — 2026-12-10
+
+The combined runtime tree 6095805fe passed the x86 build (689 s), fixture
+build (342 s) and x86 USB image group (256 s) in Effector operation
+`20261210201217.924383008_006967`. Its following standalone suite stopped
+before guest startup because the invocation used a missing
+`/usr/share/OVMF/OVMF_CODE.fd`. This was a launcher mistake, not a MIND result.
+
+Operation `20261210203529.623878166_007004` used the CI group's existing
+`/usr/share/ovmf/OVMF.fd`, then passed the unchanged usb, ehci and ohci suites
+on x86 and aarch64. Both ran with four CPUs, on i9, Ubuntu 24.04 under WSL2,
+QEMU 8.2.2 TCG. The tests and their waits were unchanged. This completes the
+targeted USB regression set along with the ARM build/boot/USB-image checks
+above; a full landing gate is still the integrator's work.
