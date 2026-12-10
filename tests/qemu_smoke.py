@@ -3117,9 +3117,10 @@ def screen_modes_check(vm):
 def screen_mode_restart_check(args):
     """000-APP-0111: the mode chosen with `screen mode` is the screen's from the next start, through the loader (KRN-0324):
     a machine on its own disk image chooses a listed mode other than the one in use, restarts, and has it, `screen modes`
-    saying data/displays.txt asked for it; `screen mode auto` and another restart give the loader's choice back."""
+    saying data/displays.txt asked for it; `screen mode auto` and another restart give the loader's choice back. The
+    file holds another's line from the start (the second screen's fit), kept throughout."""
     with tempfile.TemporaryDirectory(prefix="smoke-screen-choice-", dir=ROOT / IMAGE) as temp:
-        image, _, _ = raw_fat_image(Path(temp))
+        image, _, _ = raw_fat_image(Path(temp), extra={"data/displays.txt": b"second keep\n"})
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, reboot=True, extra=["-vga", "std"])
         try:
             def screen():
@@ -3145,6 +3146,7 @@ def screen_mode_restart_check(args):
             restart()
             assert screen() == first, (first, vm.log[-2000:])
             require(joined(vm.command("screen modes")), f"SCREEN: THE FIRST SCREEN {first}, THE LOADER'S OWN CHOICE (AUTO")
+            require_all(vm.command("cat data/displays.txt"), "second keep", "mode first auto")
             assert "PANIC" not in vm.log, vm.log[-2000:]
         finally:
             vm.close()
