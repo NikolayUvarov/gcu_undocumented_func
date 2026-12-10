@@ -24,8 +24,9 @@ of persistent variables in the board's SPI flash. The upstream bitmap logo
 driver is also excluded: its artwork permission names that project, not MIND.
 The candidate also keeps the HDMI layer and blender active at ExitBootServices: MIND
 continues to draw into the GOP allocation reserved by the firmware. The upstream
-Linux-oriented shutdown callback disables that scanout. The exact old candidate
-ran the EFI probe; the display-handoff revision still needs its own board run.
+Linux-oriented shutdown callback disables that scanout. The display-handoff revision also ran on the board and reached the loader
+HANDOVER record. A kernel screen or UART trace has not yet been observed; see
+the board record below for the exact firmware and test-image hashes.
 The upstream deployment script, which contains another board's address, is
 never executed.
 

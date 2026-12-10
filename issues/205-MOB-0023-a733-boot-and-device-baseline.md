@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-09: firmware implementation started; Ubuntu NVMe recovered; MIND not booted) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: native EFI and loader HANDOVER observed; kernel unconfirmed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -47,9 +47,15 @@ read-only transfers; no SSD partitioning or native storage claim follows.
 ## Bench update — 2026-12-10
 
 The [bring-up record](../docs/boards/orangepi4pro-a733-bringup.md) separates
-captured Linux DT/parser evidence, the tested Ubuntu NVMe-root boot and SD
-return, and the staged, unbooted UEFI candidate. KRN-0340's implementation
-is on its own branch and in fast-test; local FDT/watchdog/IR regressions pass,
-with remote builds/tests ongoing. The three-pin debug header is located in
-the manual, but no USB-UART is connected yet. The physical MIND acceptance
-criteria remain open.
+Linux inventory, the tested Ubuntu NVMe-root boot and SD return, the native
+EFI probe, and MIND's persisted loader HANDOVER. The HDMI-retaining firmware
+revision was also tested on the board; neither a kernel screen nor a UART
+trace has been observed. A reserved-RAM screenshot recovery failed its
+sentinel-retention control and is not kernel evidence. Ubuntu is the default,
+with its aquarium services restored; the diagnostic overlay is disabled.
+
+KRN-0340's implementation and firmware changes are on their own branches and
+in fast-test. Host checks and initial QEMU groups pass; expanded regressions
+are ongoing and have initial x86 failures awaiting isolated checks. There is
+no full green gate or native MIND support claim. The physical observation
+needed next is recorded in [issues-human](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation).
