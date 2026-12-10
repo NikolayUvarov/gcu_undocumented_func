@@ -21,7 +21,7 @@ CPU startup in MIND or validate an eventual UEFI memory map.
 | GIC | GICv3, distributor 0x03400000, redistributor 0x03460000; no ITS found | Reader finds the records; physical interrupt handling untested |
 | Console | UART0 at 0x02500000, `allwinner,uart-v100`, SPI 2 through wakeupgen; no explicit stdout-path | KRN-0340 adds stride 4 / width 4, explicit forwarding and serial0 fallback; physical output untested |
 | Timer | Virtual timer PPI 11, directly under GIC | Reader finds interrupt ID 27; hardware tick untested |
-| Watchdog | `allwinner,wdt-v103` at 0x02050000 | Distinct register offsets/key in KRN-0340; reset untested |
+| Watchdog | `allwinner,wdt-v103` at 0x02050000 | U-Boot watchdog-only trial consumed its flag and returned to Ubuntu without its failure marker; native kernel feeding remains untested |
 | PCIe / SSD | Linux discovers Realtek 10ec:5765 with the Gen1 overlay and bounded retry | Ubuntu NVMe-root boot tested; no native MIND A733 PCIe claim |
 | NPU | Separate A733 NPU/DMA work | [178-MOB-0024](../../issues/178-MOB-0024-a733-npu-native-path.md), [178-KRN-0341](../../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md); no native MIND execution |
 
@@ -50,7 +50,32 @@ upstream bitmap logo driver, and passed packaging/CRC/hash checks. The uImage
 is staged on the board under `/home/un/mind-a733-firstboot/artifacts/`, with
 manifest and source licences. Its SHA-256 is
 `55f06cd38a285c7f7a9113c1e3563ce09f2565c39a6240ed63dd025775ae0f7f`.
-It has not been selected by boot.scr or executed. No SPI write was performed.
+It was selected once by the opt-in boot script and ran the separate EFI
+probe from NVMe. No SPI write was performed.
+
+The probe at `056d11d00` completed on the board on 2026-12-10 and reset to
+SD Ubuntu. The private journal is
+`D:/OrangePi4/mind-port-20261209/efi-firstboot-20261210/probe-056d11d00-complete.log`,
+SHA-256 `1f879fb60cbf19a624851d5068684a60aad7fcaf96113d81af546c8862a737b9`.
+Its ELF/EFI execution is separate from MIND's loader and kernel.
+
+| Observed EFI fact | Value |
+| --- | --- |
+| Probe SHA-256 | `231c637ba421bc4c1461a73dfcd2cc327f45ef7073807278a068f648a0c86376` |
+| Entry level | EL1 |
+| Installed private DT | 215204 bytes; SHA-256 `54f0995a558d072bb6c2f34de34e19ced25f4af40448820b8aa7feec7d04416b` |
+| CPU descriptors | Eight, MPIDR 0x000 through 0x700; startup not tested |
+| GOP | 1920x1080, stride 1920, BGR; two handles name the same framebuffer |
+| Framebuffer | 0xfe000000, 8 MiB reserved by the firmware |
+| DT reservations protected by EFI | 0x43000000..0x430a0000; 0x49340000..0x4a000000; 0xbbf10000..0xbc320000; BL31 0x48000000..0x49000000 |
+
+Reserved allocations are rounded outward to the pinned EDK2's AArch64
+64 KiB runtime granularity. Its first probe refused a 4 KiB-aligned base;
+the older AAVMF used by QEMU accepted that base and did not reproduce the
+board's refusal. The fixed probe passed valid-DT, invalid-DT and unmapped-
+reservation QEMU runs (Effector `20261210115103.370772101_006629`) and then
+the actual board trial. This map was captured before loading an OS; it is
+not the final ExitBootServices map.
 
 The [NVMe audit](../../issues-audit/2026-12-09-orangepi4pro-nvme-boot-prep.md)
 records the actual SD-loader/NVMe-root Ubuntu boot and subsequent return to
@@ -64,9 +89,9 @@ catalog entry and writer must describe and check the complete A733 layout.
 
 ## Next hardware evidence
 
-PRT-0021 still requires a captured reset-to-U-Boot-to-UEFI trace, the actual
-UEFI memory map and installed device tree, entry exception level, then MIND's
-loader and first kernel line with exact firmware/build IDs. KRN-0340 then
+PRT-0021 still requires a captured reset-to-U-Boot-to-UEFI trace and MIND's
+loader and first kernel line with exact firmware/build IDs. The EFI probe
+supplies the intermediate map, installed tree and entry level. KRN-0340 then
 requires all eight CPUs and a peripheral interrupt on this configuration.
 A working Linux desktop, parser tests and QEMU results do not replace those
 checks. Storage, display, network and NPU support remain separately scoped;
