@@ -321,3 +321,20 @@ released. Both aquarium services remained active. The first dynamically
 linked helper did not run because Ubuntu lacks GLIBC_2.39; rebuilding that
 same tool statically made the test possible without replacing system libc.
 The private `link-roundtrip.json` receipt records the operations and times.
+
+## Native USB implementation — 2026-12-10
+
+205-KRN-0343 adds init's first platform xHCI binding: a host-mode `snps,dwc3`
+node under the enabled `allwinner,sunxi-plat-dwc3` wrapper, with the exact
+single page-aligned register range from the tree and the kernel's node table.
+It grants that range in SLOT_DEV0 and the retained DMA allocation in SLOT_MEM;
+205-DRV-0136's driver polls, so no IRQ capability is lent. PCI xHCI keeps its
+existing path. Init checks the controller's address width and halts this
+platform controller before clearing its retained DMA on a service restart.
+A stop timeout quarantines the service and leaves the allocation untouched.
+
+The pinned firmware's ExitBootServices callback currently resets USB clocks
+and PHY. The first native path needs the PRT-0021 firmware variant that keeps
+DWC3 powered only after a checked halt. That dependency is explicit: no native
+PHY initialization, working keyboard, cable or recovery result is inferred
+from this binding. DRV owns usb_host, MOB owns init and the physical tests.
