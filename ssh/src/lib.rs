@@ -1,5 +1,5 @@
 //! An SSH 2 client (351-NET-0026, for 351-NET-0004; terminals 265-NET-0111): curve25519-sha256 with OpenSSH's strict
-//! key exchange, an ssh-ed25519 host key that must match a pin, chacha20-poly1305@openssh.com, public-key login with an
+//! key exchange, again whenever either side asks and past 1 GiB or an hour (265-NET-0112), an ssh-ed25519 host key that must match a pin, chacha20-poly1305@openssh.com, public-key login with an
 //! ssh-ed25519 key whose signatures come from the caller (the key service, MC-11.9), and one session channel: the SFTP
 //! subsystem (version 3) to open, size, read and close files, or a terminal (a pty, a shell or a command). Or the
 //! server's host key alone, nothing signed. It does no I/O and never waits: the caller gives it the server's bytes and
@@ -49,8 +49,6 @@ pub enum Error {
     Refused,
     /// The server disconnected.
     Disconnected,
-    /// The server started a second key exchange, which this client does not do.
-    Rekey,
     /// An SFTP status other than OK, with its code (2: no such file, 3: permission denied).
     Status(u32),
     /// The signer gave no signature.

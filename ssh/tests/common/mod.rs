@@ -25,12 +25,14 @@ impl Driven {
         let mut buffer = vec![0u8; 4096];
         loop {
             let phase = self.client.step(keys)?;
+            let finished = done(&mut self.client);
+            // What the step and `done` queued (a window given back as bytes are taken) goes before the next read.
             let out = self.client.output().to_vec();
             if !out.is_empty() {
                 self.tcp.write_all(&out).map_err(|e| { self.io = e.to_string(); Error::Io })?;
                 self.client.sent(out.len());
             }
-            if done(&mut self.client) { return Ok(phase); }
+            if finished { return Ok(phase); }
             let room = self.client.room().min(buffer.len());
             assert!(room > 0, "the client's input is full after a step");
             let n = loop {

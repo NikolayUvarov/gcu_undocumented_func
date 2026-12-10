@@ -3,7 +3,9 @@
 //! `ssh`, `scp` and `sftp` talk to it with keys ssh-keygen makes. Checked: the host key as known_hosts names it; a
 //! command run; a console with a terminal; an unlisted key, a password and a key without the console's right refused;
 //! a file copied up and down whole with scp (SFTP), sftp's directory work, a path outside the root refused; each login,
-//! refusal and write in the owner's log. Needs OpenSSH's client from 8.7 (`MIND_SSH`, default ssh; `scp -s`) and ssh-keygen.
+//! refusal and write in the owner's log. Keys exchanged again (265-NET-0112): at OpenSSH's client's bound and at the
+//! server's own, and an exchange whose algorithms do not agree ending the session with its reason, in both roles.
+//! Needs OpenSSH's client from 8.7 (`MIND_SSH`, default ssh; `scp -s`) and ssh-keygen.
 #![cfg(feature = "server")]
 use ssh::server::{self, Attrs, Event, Files, Owner, Rights, NO_SUCH_FILE, PERMISSION_DENIED, FAILURE};
 mod common;
@@ -160,7 +162,10 @@ fn keygen(path: &Path) -> [u8; 32] {
 }
 
 // A server with two listed keys (the console and files, the files alone) and one key that is not listed.
-fn start(tag: &str) -> Fixture {
+fn start(tag: &str) -> Fixture { start_with(tag, None) }
+
+// As `start`, the server exchanging keys again past `limit` bytes either way when given.
+fn start_with(tag: &str, limit: Option<u64>) -> Fixture {
     let dir = std::env::temp_dir().join(format!("mind-sshd-test-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let files = dir.join("files");
@@ -180,7 +185,9 @@ fn start(tag: &str) -> Fixture {
             let ours = ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT).verifying_key().to_bytes();
             let mut owner = TestOwner { keys: vec![(both, Rights { console: true, files: true }), (only_files, Rights { console: false, files: true }), (ours, Rights { console: false, files: true })],
                                         files: Dir { root: root.clone(), open: HashMap::new(), next: 0 }, log: thread_log.clone() };
-            let _ = server::serve(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&seed)), &mut owner, random);
+            let _ = server::serve_with(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&seed)), &mut owner, random, |t| {
+                if let Some(limit) = limit { t.rekey_limit(limit); }
+            });
         }
     });
     // known_hosts names the host key as the server's own: StrictHostKeyChecking=yes then proves its signature.
@@ -207,6 +214,45 @@ impl Fixture {
         Command::new("scp").args(self.options(key)).args(["-s", "-P", &self.port.to_string(), from, to]).output().expect("scp")
     }
     fn log(&self) -> String { self.log.lock().unwrap().join("\n") }
+    // scp with OpenSSH's debug log and more options: how many key exchanges it finished, from its log.
+    fn scp_counted(&self, key: &str, more: &[&str], from: &str, to: &str) -> (Output, usize) {
+        let mut options = self.options(key);
+        let at = options.iter().position(|o| o == "LogLevel=ERROR").unwrap();
+        options.drain(at - 1..=at);
+        let o = Command::new("scp").args(&options).args(["-o", "LogLevel=DEBUG1"]).args(more).args(["-s", "-P", &self.port.to_string(), from, to]).output().expect("scp");
+        let exchanges = String::from_utf8_lossy(&o.stderr).matches("SSH2_MSG_NEWKEYS received").count();
+        (o, exchanges)
+    }
+    // The owner's log, once it holds `line` (the server's thread may still be ending).
+    fn logged(&self, line: &str) -> String {
+        for _ in 0..200 { if self.log().contains(line) { break; } std::thread::sleep(std::time::Duration::from_millis(25)); }
+        self.log()
+    }
+}
+
+// 16 MiB up with scp and back, `more` given to it: the exchanges OpenSSH finished each way.
+fn sixteen_mib(f: &Fixture, more: &[&str]) -> (usize, usize) {
+    let data: Vec<u8> = (0..16u32 << 20).map(|i| (i * 31 + i / 4093) as u8).collect();
+    let (local, back) = (f.dir.join("sixteen.bin"), f.dir.join("sixteen-back.bin"));
+    std::fs::write(&local, &data).unwrap();
+    let (o, up) = f.scp_counted("files-only", more, local.to_str().unwrap(), "mind@127.0.0.1:/sixteen.bin");
+    assert!(o.status.success(), "{}\n{}", text(&o), f.log());
+    let (o, down) = f.scp_counted("files-only", more, "mind@127.0.0.1:/sixteen.bin", back.to_str().unwrap());
+    assert!(o.status.success(), "{}\n{}", text(&o), f.log());
+    use sha2::Digest;
+    let sum = |d: &[u8]| -> [u8; 32] { sha2::Sha256::digest(d).into() };
+    assert_eq!(sum(&std::fs::read(f.files.join("sixteen.bin")).unwrap()), sum(&data), "written whole");
+    assert_eq!(sum(&std::fs::read(&back).unwrap()), sum(&data), "read back whole");
+    (up, down)
+}
+
+// A KEXINIT whose ciphers this crate does not have.
+fn kexinit_without_our_cipher() -> Vec<u8> {
+    let mut w = ssh::wire::Writer::new(20);
+    w.raw(&[1; 16]);
+    for list in [&b"curve25519-sha256"[..], b"ssh-ed25519", b"aes128-ctr", b"aes128-ctr", b"hmac-sha2-256", b"hmac-sha2-256", b"none", b"none", b"", b""] { w.string(list); }
+    w.bool(false).u32(0);
+    w.data
 }
 
 fn text(o: &Output) -> String { format!("status {:?}\nout: {}\nerr: {}", o.status.code(), String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)) }
@@ -311,4 +357,74 @@ fn paths_stay_below_the_root() {
     assert_eq!(server::normal(".").as_deref(), Some("/"));
     assert_eq!(server::normal("/a/../.."), None);
     assert_eq!(server::normal("/a\u{1}"), None);
+}
+
+#[test]
+fn keys_exchanged_again_at_the_clients_bound() {
+    // OpenSSH's client starts an exchange past each MiB (265-NET-0112); the server answers each.
+    let f = start("rekey-theirs");
+    let (up, down) = sixteen_mib(&f, &["-o", "RekeyLimit=1M"]);
+    // Down, the client's KEXINIT waits behind the reads it asked before it (up to 2 MiB): fewer exchanges.
+    assert!(up >= 8 && down >= 4, "OpenSSH finished {up} and {down} exchanges");
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn keys_exchanged_again_at_the_servers_bound() {
+    // OpenSSH's own bound is 1 GiB: the exchanges past each MiB are the server's.
+    let f = start_with("rekey-ours", Some(1 << 20));
+    let (up, down) = sixteen_mib(&f, &[]);
+    assert!(up >= 8 && down >= 8, "OpenSSH finished {up} and {down} exchanges");
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn keys_exchanged_again_between_this_crates_two_roles() {
+    // Both sides past a low bound, so both may start one at once: each takes the other's KEXINIT as its answer.
+    let f = start_with("rekey-both", Some(48 << 10));
+    let data: Vec<u8> = (0..1u32 << 20).map(|i| (i * 7 % 241) as u8).collect();
+    std::fs::write(f.files.join("both.bin"), &data).unwrap();
+    let pin: [u8; 32] = { use sha2::Digest; sha2::Sha256::digest(ssh::login::key_blob(&f.host)).into() };
+    let mut key = ClientKey(ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT));
+    let mut session = Driven::connect(Purpose::Sftp, f.port, "mind", pin, &mut key).expect("logged in");
+    session.client.rekey_limit(40 << 10);
+    let Ok(Answer::Handle(file)) = session.ask(&mut key, |c| c.open(b"/both.bin")) else { panic!("open") };
+    let mut got = Vec::new();
+    loop {
+        let at = got.len() as u64;
+        let Ok(Answer::Data(chunk)) = session.ask(&mut key, |c| c.read(&file, at, ssh::client::READ_MAX as u32)) else { panic!("read at {at}; {}", f.log()) };
+        if chunk.is_empty() { break; }
+        got.extend_from_slice(&chunk);
+    }
+    assert!(got == data, "read whole");
+    assert!(session.client.exchanges() >= 16, "{} exchanges", session.client.exchanges());
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn an_exchange_that_does_not_agree_ends_the_session() {
+    use ssh::transport::{Kexed, Transport};
+    let f = start("rekey-refused");
+    let mut rnd = |b: &mut [u8]| random(b);
+    // The server's role: a client's later KEXINIT without a cipher it has ends the session, the reason logged.
+    let mut t = Transport::new(Tcp(TcpStream::connect(("127.0.0.1", f.port)).unwrap()));
+    let mut kex = t.start(&mut rnd).unwrap();
+    let pin: [u8; 32] = { use sha2::Digest; sha2::Sha256::digest(ssh::login::key_blob(&f.host)).into() };
+    assert_eq!(t.exchange(&mut kex, Some(&pin), &mut rnd), Ok(Kexed::Done));
+    t.send(&kexinit_without_our_cipher(), &mut rnd).unwrap();
+    assert!(f.logged("END no common algorithm").contains("END no common algorithm"), "{}", f.log());
+    // The client's role: the same from its server.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut rnd = |b: &mut [u8]| random(b);
+        let mut t = Transport::accept(Tcp(stream), &mut HostKey(ed25519_dalek::SigningKey::from_bytes(&[7; 32])), &mut rnd).unwrap();
+        t.send(&kexinit_without_our_cipher(), &mut rnd).unwrap();
+        let _ = t.next(&mut rnd);
+    });
+    let mut key = ClientKey(ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT));
+    assert!(matches!(Driven::connect(Purpose::Sftp, port, "mind", pin, &mut key), Err(Error::Algorithms)));
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&f.dir);
 }

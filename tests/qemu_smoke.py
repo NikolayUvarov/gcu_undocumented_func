@@ -17094,7 +17094,8 @@ def sshd_check(args, disk, cpu):
     and down whole and sftp makes, lists, renames and removes; data/ssh/ and paths above the root are refused. An
     unlisted key and a password are refused; the console key runs `ps` through the shell (112-APP-0136's rule) and is
     refused `update`, and the files' key gets no console. Each login, refusal and write
-    is one log line, with the key's fingerprint as ssh-keygen prints it."""
+    is one log line, with the key's fingerprint as ssh-keygen prints it. 265-NET-0112: 8 MiB up and back whole with
+    OpenSSH's RekeyLimit=1M, the keys exchanged again on the way."""
     if not (shutil.which("ssh") and shutil.which("scp") and shutil.which("sftp") and shutil.which("ssh-keygen")):
         print("SKIP: sshd needs OpenSSH's client on the host (ssh, scp, sftp, ssh-keygen)", flush=True)
         return
@@ -17109,7 +17110,8 @@ def sshd_check(args, disk, cpu):
     (directory / "authorized_keys").write_text(f"# the owner's keys\nfiles {' '.join(keys['files'])}\nconsole {' '.join(keys['console'])}\n{' '.join(keys['stranger'][:2])} no rights\n")
     policy = disk / "netpolicy.txt"
     before = policy.read_text() if policy.exists() else None
-    policy.write_text((before or "") + "listen sshd tcp 22 from 10.0.2.0/24\n")
+    # 64 MiB for the hour: the 8 MiB copied up and back with new keys would pass a grant's default 16 MiB.
+    policy.write_text((before or "") + "listen sshd tcp 22 from 10.0.2.0/24 3600 67108864\n")
     port = free_port()
     network = ["-nic", "none", "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:22", "-device", "virtio-net-pci,netdev=n0"]
     upload = work / "upload.bin"
@@ -17171,9 +17173,31 @@ def sshd_check(args, disk, cpu):
             assert out.returncode == 0 and "PID" in out.stdout and "sshd" in out.stdout, out
             out = ssh("console", "update")
             assert "PID" not in out.stdout and ("Refused" in out.stdout or out.returncode != 0), out
+            # Keys exchanged again (265-NET-0112): 8 MiB up and back, the client asking for new keys past each MiB, each
+            # exchange signed by keystore; OpenSSH's debug log counts the exchanges it finished.
+            big, big_back = work / "big.bin", work / "big-back.bin"
+            big.write_bytes(bytes((i * 31 + i // 4093) & 0xFF for i in range(8 << 20)))
+
+            def scp_rekeyed(*paths):
+                return subprocess.run(["scp", "-v", *common, "-s", "-i", str(work / "files"), "-o", "BatchMode=yes", "-o", "RekeyLimit=1M", "-P", str(port), *paths],
+                                      capture_output=True, text=True, timeout=900)
+
+            def why(out):
+                # OpenSSH's last lines without its queue's chatter, and what sshd and keystore logged.
+                said = "\n".join(line for line in out.stderr.splitlines() if "rekeying in progress" not in line and "enqueue" not in line)
+                return (out.returncode, said[-2500:], vm.command("dmesg -s sshd", raw=True)[-2500:], vm.command("dmesg -s keystore", raw=True)[-1200:])
+            out = scp_rekeyed(str(big), "mind@127.0.0.1:big.bin")
+            up = out.stderr.count("SSH2_MSG_NEWKEYS received")
+            assert out.returncode == 0 and up >= 5, (up, why(out))
+            out = scp_rekeyed("mind@127.0.0.1:big.bin", str(big_back))
+            down = out.stderr.count("SSH2_MSG_NEWKEYS received")
+            assert out.returncode == 0 and down >= 3, (down, why(out))
+            assert hashlib.sha256(big_back.read_bytes()).digest() == hashlib.sha256(big.read_bytes()).digest(), "8 MiB back whole"
+            out = sftp("rm big.bin\n")
+            assert out.returncode == 0, out
             log = vm.service_logs("sshd", "REFUSED")
             for line in (f"[SSHD] LOGIN AS mind FROM 10.0.2.2:", f"WITH {fingerprint} (files@host): THE FILES", "[SSHD] 10.0.2.2:", " WROTE data/upload.bin",
-                         " REMOVED data/d/moved.bin", "REFUSED: a key not listed", "(console@host): THE CONSOLE", "CONSOLE FROM 10.0.2.2:", ": PS",
+                         " REMOVED data/d/moved.bin", " WROTE data/big.bin", " REMOVED data/big.bin", "REFUSED: a key not listed", "(console@host): THE CONSOLE", "CONSOLE FROM 10.0.2.2:", ": PS",
                          ": UPDATE", " BYTES WRITTEN"):
                 require(log, line)
             shell_log = vm.command("dmesg -s shell", raw=True)
@@ -17193,7 +17217,8 @@ def sshd_check(args, disk, cpu):
     print("PASS: sshd (112-NET-0072): OpenSSH's ssh, scp and sftp against the device key as the host key, each exchange signed by "
           "keystore; scp up and down whole, sftp's directory work; data/ssh/ and paths above the root refused; an unlisted key, "
           "a password and the files' key's console refused; the console key's `ps` run by the shell and `update` refused; "
-          "each login with the key's fingerprint, each command, refusal and write logged", flush=True)
+          "each login with the key's fingerprint, each command, refusal and write logged; 8 MiB up and back whole with the "
+          "keys exchanged again past each MiB (265-NET-0112)", flush=True)
 
 
 def passphrase_wait_check(args, cpu):
