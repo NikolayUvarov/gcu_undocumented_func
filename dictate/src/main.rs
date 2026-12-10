@@ -92,7 +92,13 @@ fn benchmark(dictation: &Dictation, samples: &[i16], cpus: usize) {
         let i8_on = |offer: bool| best(|| { mind::nn_pool::offer(Some(offer)); let mut c = alloc::vec![0i32; m * n]; nn::gemm::i8(&ua, sa, 7, &ib, sb, nn::gemm::Layout::Panels, -3, &mut c); c.iter().map(|&x| x as u32 as u64).sum::<u64>() });
         let (one, many) = (i8_on(false), i8_on(true));
         report(&alloc::format!("I8 {}X{}X{} IN PANELS, {}", m, k, n, label), one, many, &all, "VALUES");
-        let text_on = |offer: bool| { mind::nn_pool::offer(Some(offer)); let t = mind::time::monotonic_ns(); let text = dictation.text(samples).ok(); ((mind::time::monotonic_ns() - t) / 1000, text) };
+        // The model timed three times as well, the best kept, and the last text compared.
+        let text_on = |offer: bool| {
+            mind::nn_pool::offer(Some(offer));
+            let mut out = (u64::MAX, None);
+            for _ in 0..3 { let t = mind::time::monotonic_ns(); let text = dictation.text(samples).ok(); out = (out.0.min((mind::time::monotonic_ns() - t) / 1000), text); }
+            out
+        };
         let ((one, a), (many, b)) = (text_on(false), text_on(true));
         report(&alloc::format!("THE MODEL ON {} MS OF SPEECH, {}", samples.len() as u64 * 1000 / 16_000, label), (one, a.is_some() as u64), (many, (a == b) as u64 * a.is_some() as u64), &all, "TEXT");
         if simd == modes[0] { if let Some(text) = &b { mind::println!("TEXT: {}", text); } }

@@ -100,7 +100,7 @@ KRN has not answered the question of 2026-12-09 (`KRN/2026-12-09T0507Z-APP-…` 
 - **Host:** `tests/nn_host.rs` passes (17), its x86 paths unchanged, `simd_name` checked. The NEON code cannot run on this x86 host; its evidence is the `tools` suite on aarch64, recorded below once run.
 - **The `tools` suite passed on aarch64** at `8d3e848c5` (i9 through Effector: QEMU 8.2.2 for aarch64, TCG on x86-64, 4 CPUs). `dictate` says `SIMD NEON`, and the toy's text is the host's.
   - **Against the plain loops:** 612 products, i8 the same to the bit, f32 at most 1.9e-7 of an element's size off.
-  - **On one CPU and on four** every line gave the same values or text. The times are the best of three, in ms:
+  - **On one CPU and on four** every line gave the same values or text. The products' times are the best of three, in ms; the model's are one run each, as `dictate --bench` timed it once until the fix below:
 
     | | f32 256³ | i8 256³ in panels | the model on 331 ms of speech |
     |---|---|---|---|
@@ -108,6 +108,7 @@ KRN has not answered the question of 2026-12-09 (`KRN/2026-12-09T0507Z-APP-…` 
     | no SIMD | 1,765 → 502 | 30 → 10 | 74 → 69 |
 
   - **What these say.** On this target the plain f32 loops go through soft-float routines, and NEON's multiply-adds take f32 products ten times faster in QEMU. QEMU emulates each NEON instruction through helpers, while it translates integer loops well, so i8 shows no gain here; the toy model's products are too small for either. A processor's own figures come from a board (MC-12.1).
+- **The model timed once, found on x86** (the `tools` suite at `3aae78f9f`, i9, QEMU 8.2.2, 4 CPUs, no AVX2 in QEMU's CPU, so no SIMD; 17 checks passed): it gave 93 ms on one CPU and 7 ms on four, as the first run paid alone for what the model sets up once. `dictate --bench` now times the model three times like the products and keeps the best, as this issue's plan said; the suite's line names it `MODEL`.
 - **Still to do:** `dictate --bench` on a board running MIND Core and on the Ryzen (the acceptance criterion), by hand, as the Effector agent there runs only `health`; the hard-float target, if KRN chooses it, for the compiler's own vectorizing.
 - **Docs:** `docs/voice/README.md` and `README_RU.md`, section 7.
 
