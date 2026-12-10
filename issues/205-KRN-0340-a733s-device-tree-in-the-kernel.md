@@ -86,10 +86,12 @@ remains open for KRN's review of its wording and the recorded evidence.
 
 Expanded unchanged x86/AArch64 regressions at `cd18692b5` are recorded in
 the [board record](../docs/boards/orangepi4pro-a733-bringup.md#build-and-regression-evidence).
-At 16:16 UTC, 41 of the 47 CI groups have a successful captured exit, four
-have complete passing suite transcripts retained after a later aggregate
-timeout, and two ARM groups are still running or queued. Initial failures
-and the distinct configurations of their isolated checks remain recorded;
-this is not a full green gate.
+At 17:05 UTC, 43 of the 47 standard CI groups have a successful captured
+exit and four have complete passing suite transcripts retained after a later
+aggregate timeout; none remains pending. ARM network/TLS/Effector passed in
+1903 s in operation 006822 after the previous run's host process group was
+observed stopped. The unchanged retry had no controlling terminal. Initial
+failures, platform-specific skips and the distinct configurations of isolated
+checks remain recorded; this is not the integrator's full green gate.
 
 The user currently has HDMI only, no USB-UART adapter connected; physical early-boot observation must be arranged before claiming the board criteria. The prepared Linux trial booted Ubuntu from NVMe and returned to SD on its next restart; this is not a MIND boot or native MIND PCIe evidence.

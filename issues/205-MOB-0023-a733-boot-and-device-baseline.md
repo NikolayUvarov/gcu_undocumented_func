@@ -56,10 +56,12 @@ with its aquarium services restored; the diagnostic overlay is disabled.
 
 KRN-0340's implementation and firmware changes are on their own branches and
 in fast-test. The build and targeted checks also pass after merging main's
-round 217. At 16:16 UTC, 41 of 47 expanded QEMU groups have captured successful
-exits, four have complete passing transcripts from later-timed-out aggregate
-operations, and two ARM groups remain. The x86 isolated checks and ARM
-previous-release update passed; initial failures are retained as evidence.
+round 217. At 17:05 UTC, 43 of 47 standard QEMU groups have captured successful
+exits and four have complete passing transcripts from later-timed-out aggregate
+operations; none remains pending. ARM previous-release, link-update and
+network/TLS/Effector checks passed. The last used a synchronously waited session
+without a controlling terminal after a host process-group stop; test source,
+assertions and timeout were unchanged. Initial failures are retained as evidence.
 There is no full green gate or native MIND support claim. The physical observation
 needed next is recorded in [issues-human](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation).
 

@@ -30,6 +30,17 @@ The physical UART settings used by vendor Ubuntu are 115200 8N1. The saved
 vendor tree does not provide `current-speed` for this console; selecting it
 does not establish that MIND has initialized its clocks, pins or baud rate.
 
+A later read-only Linux check on 2026-12-10 found the same SD boot, both
+aquarium services active, the 119.2 GiB NVMe and its three partitions present,
+and the 512-byte trial flag zeroed. The mounted SD root's ext4 error counter
+was zero; no block-I/O or ext4 error line was found. This is not an offline
+filesystem check. The vendor log does contain `wait dma hold bit clear
+timeout` while retuning the SD controller at 150 MHz and the SDIO controller
+at 200 MHz; tuning-window reports follow each group. It also retains the
+boot-time PCIe speed-change timeout before the working Gen1 link. These
+messages are preserved in the private `linux-health-final/` evidence,
+not presented as either a fault-free Linux driver or a diagnosed MIND stop.
+
 ## Debug connection
 
 The manufacturer's manual, section 2.10.1 (printed page 35, PDF page 42),
@@ -172,14 +183,34 @@ or the pending UART connection is still needed.
 KRN-0340's implementation is `cd18692b5fafd120c868df4fd26d3fcf9e71ae0e`.
 Its expanded regression record is kept privately in
 `D:/OrangePi4/mind-port-20261209/build-checks-20261210/regression-matrix.json`.
-At 16:16 UTC on 2026-12-10, 41 of 47 standard x86/AArch64 CI groups have a
+At 17:05 UTC on 2026-12-10, 43 of 47 standard x86/AArch64 CI groups have a
 captured successful exit. Four groups have complete passing suite transcripts
 from operations that timed out later: ARM programs/shell/four CPUs, tools,
 files/block store, and x86 files/block writes. These are explicitly marked
-`RETAINED-COMPLETE`, not successful aggregate operations. ARM network/TLS/
-Effector and link-update checks remain. The record retains earlier failures,
-the unchanged isolated checks, exact sources, machines and QEMU versions.
-It is neither the integrator's gate nor native board evidence.
+`RETAINED-COMPLETE`, not successful aggregate operations. No standard group
+remains pending. ARM previous-release update (`006796`) and link-update
+(`006801`) passed on x32; ARM network/TLS/Effector (`006822`) passed on i9
+in 1903 seconds. Platform-specific skips remain visible in the full logs.
+The record retains earlier failures, the unchanged isolated checks, exact
+sources, machines and QEMU versions. It is neither the integrator's gate nor
+native board evidence.
+
+The earlier i9 network operation (`006713`) timed out after its CI shell,
+Python and mcopy processes were observed stopped (state T) in a background
+process group sharing the agent's controlling terminal. No QEMU remained at
+that point. The originating stop signal was not captured. Its fixed deadline
+and late acknowledgement recorded cleanup; later inspection found those PIDs
+gone. Repeating the same group synchronously under `setsid --wait`, with a
+preflight confirming no controlling terminal, passed without changing source,
+assertions or timeout. The original mcopy read also passed twice in a bounded
+separate session without changing its source image. These observations support
+a host execution-context diagnosis, not a native MIND fix. Effector's repository
+has issue 112 for terminal isolation and issue 111 for late-result output
+retention; no Effector production fix is claimed here.
+
+The completed i9, acc2 and x32 logs are archived under `i9-final/`,
+`acc2-final/` and `x32-final/` in the private evidence root; terminal/process
+receipts and the retry command are under `effector-terminal-diagnostic/`.
 
 The firmware branch merged main `50fa6eb96` (round 217) as
 `04f26cdb747676fd5862025fadb313e06aec5aa1`. On x32, Ubuntu 22.04 native,
@@ -214,6 +245,20 @@ unchanged normal suite, including applications, four active CPUs, about
 3997 MiB of free memory ranges, stack guards and shutdown. It narrows the
 EL1/high-memory investigation but does not emulate A733 or validate its
 firmware-to-kernel transition.
+
+A private userspace timing diagnostic on the actual A733, pinned to Linux
+CPU 0, ran the production `common/fdt.rs` against the exact 215204-byte
+installed DTB for 32 iterations. The combined `board`, `cpus`, `reserved`
+and `devices` reading took 87.95 ms median, 97.21 ms maximum; it found eight
+CPU descriptors, four reservations and 85 device records. This does not
+support a 16-second delay in that pure parser on this Linux configuration.
+It does not measure firmware loading, kernel startup, MMIO, serial output or
+the kernel's assembly of its node table. The diagnostic was built with
+`rustc`, `aarch64-unknown-none-softfloat`, optimization level 3 and a minimal
+Linux syscall entry; its bytewise C memory helpers differ from the kernel's
+runtime. Inputs, source, binary and raw timings are retained privately in
+`build-checks-20261210/dt-timing-linux/`. No boot setting or firmware was
+changed for this measurement.
 
 ## Next hardware evidence
 
