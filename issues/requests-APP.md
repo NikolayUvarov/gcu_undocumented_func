@@ -296,3 +296,37 @@ The sibling `ascii-aquarium/src/journey_path.py` (`FishView`),
 `src/forward_scene.py`, `src/live-scene.py` and `tests/test_fish_brain.py`
 are the first-person reference; the maintainer's visual observation and
 CPU/NPU results are in `ascii-aquarium/evidence/intelligence-20261210/`.
+
+## Visible food, additional fish and world-space light shafts (MOB, 2026-12-10)
+
+**Type:** aquarium feature and visual defect request · **Owner:** APP (`wm`)
+· **Priority:** P2 · **Status:** awaiting APP numbering / 000-APP-0171 follow-up
+· **Blocked by:** APP implementation · **Asked by:** MOB / Codex, for the maintainer
+· **Roadmap:** G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3.
+
+The maintainer requests shrimp-like visible food, as in the original ASCII Lab
+demo, plus a unicornfish and a long moray eel. He also reports that the Ubuntu
+prototype's light shafts stay fixed on screen when the viewing fish moves.
+MOB is updating that prototype; native MIND changes remain APP's responsibility.
+
+Acceptance:
+
+- A bounded food pool, perceived and approached by hungry fish. Consumption
+  happens at mouth contact, removes one item once and updates hunger/energy;
+  deterministic respawn and food state are shared across camera modes.
+- Recognisable distinct silhouettes: the unicornfish's forehead projection,
+  and the moray's elongated body with a travelling bending wave. Preserve
+  stable identities, camera selection and existing population/resource limits.
+- Light shafts have positions/directions in the world and use the current
+  camera's transform, perspective, clipping and depth ordering. Translate and
+  rotate the camera in tests: shaft projections must change coherently with
+  the reef, including first-person and Showcase transitions. No screen-fixed
+  light overlay is accepted as a substitute for this effect.
+- Native host/render tests cover unique consumption, finite bounded geometry,
+  silhouette differences and camera-dependent rays. Record native target
+  timings and a visual check; Ubuntu evidence alone does not close the task.
+
+Related: [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md),
+[scene specification](../docs/wm-aquarium-background.md#additional-scene-requirements-2026-12-10),
+the first-person and Showcase request above. Port native CPU behaviour first;
+do not make these features depend on the A733 NPU or USB bring-up.

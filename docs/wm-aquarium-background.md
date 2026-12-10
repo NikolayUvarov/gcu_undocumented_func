@@ -122,6 +122,27 @@ is a newly requested extension, not an already implemented Ubuntu feature.
 
 ## Plan
 
+### Additional scene requirements (2026-12-10)
+
+The maintainer also requests visible shrimp-like food and two additional
+fish designs: a unicornfish with a distinct forehead projection and a long,
+undulating moray eel. These must differ in geometry and swimming motion, not
+only colour. The food is part of the simulation: a hungry fish perceives and
+approaches it, consumes it at mouth contact, and changes its hunger/energy;
+one item can be consumed only once. Keep food and respawn state bounded and
+visible across camera modes. These are stylised game animals, not a biological
+feeding or species-accuracy claim.
+
+A visual defect reported in the Ubuntu first-person reference must not be
+carried into MIND: light shafts drawn in screen coordinates do not move when
+the viewer turns. Anchor the shafts in the three-dimensional world, project
+them through the same camera as the reef and fish, and account for depth and
+occlusion. Camera motion and orientation must change their screen position
+and visible direction; near-plane crossings must not produce streaks or NaNs.
+These additions are tracked in the [APP request](../issues/requests-APP.md#visible-food-additional-fish-and-world-space-light-shafts-mob-2026-12-10).
+
+### Implementation sequence
+
 1. **Separate a native simulation from presentation.** Implement a Rust module
    with explicit state and a `step`/`render` boundary. It produces bounded grids
    of glyphs and RGB colors. Adapt the procedural geometry, swimming, light
