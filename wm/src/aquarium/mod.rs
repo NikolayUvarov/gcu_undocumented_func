@@ -13,7 +13,7 @@ pub mod world;
 pub use draw::{Cell, Grid};
 pub use world::Motion;
 
-use math::{q, F};
+use math::F;
 use world::World;
 
 pub const MOTIONS: [(&str, Motion); 2] = [("aquarium", Motion::Aquarium), ("travel", Motion::Travel)];
@@ -95,9 +95,6 @@ impl Aquarium {
     }
 
     pub fn grid(&self) -> &Grid { &self.grid }
-
-    /// The cells `cols` × `rows` dimmed, where the clock and the gauges are drawn over them.
-    pub fn dim(&mut self, cols: core::ops::Range<usize>, rows: core::ops::Range<usize>) { self.grid.dim(cols, rows, q!(0.35)); }
 
     /// The bytes the scene holds, its grid included.
     pub fn workspace(&self) -> usize { core::mem::size_of::<Self>() + self.world.bytes() + self.grid.bytes() }

@@ -4,7 +4,7 @@
 //! date and the CPU load drawn over it, pale. The pattern's speed, contrast and
 //! complexity and the information's brightness are set too. It is drawn into a frame of pixels that `wm` copies to the
 //! desktop's cells nothing covers. Host-tested in tests/wm_host.rs. `aquarium` (000-APP-0171) is a reef of fish drawn
-//! in glyphs, one a cell, under the windows; the information is drawn over its cells dimmed.
+//! in glyphs, one a cell, under the windows; the information is drawn over its glyphs, outlined, with no box.
 use crate::aquarium::{self, Aquarium};
 use crate::{jpegdec, png};
 use alloc::{format, string::String, vec, vec::Vec};
@@ -258,6 +258,9 @@ const REACH: [i32; 3] = [50, 75, 100];
 // The information's colour at brightness 100, and its shadow's.
 const BRIGHT: u32 = 0xC8_D8_E8;
 const SHADE: u32 = 0x08_0E_14;
+/// A frame pixel the aquarium shows through, around the information drawn over it (000-APP-0171): no colour has the top
+/// byte set.
+pub const CLEAR: u32 = 0xFF00_0000;
 /// One sine period of the table.
 const PERIOD: usize = 1024;
 
@@ -298,6 +301,28 @@ pub fn ink(info: u8) -> (u32, u32, u32) {
     let k = info.min(INFO.1) as u32 * 255 / 100;
     let text = mix(MID, BRIGHT, k);
     (text, mix(MID, text, 160), mix(MID, SHADE, (k * 2).min(255)))
+}
+
+/// The information's edge, `thick` pixels wide, round its pixels in the rectangle (x, y, w, h) of `frame`: each CLEAR
+/// pixel that far from one of them, across, down or aslant, takes `colour` (000-APP-0171).
+pub fn outline(frame: &mut [u32], width: usize, height: usize, (x, y, w, h): (usize, usize, usize, usize), thick: usize, colour: u32) {
+    let (x0, y0) = (x.saturating_sub(thick).min(width), y.saturating_sub(thick).min(height));
+    let (x1, y1) = ((x + w + thick).min(width), (y + h + thick).min(height));
+    let (cols, rows) = (x1 - x0, y1 - y0);
+    if cols == 0 || rows == 0 { return; }
+    let inked = |p: u32| p != CLEAR;
+    // Across first: whether a row holds the information within `thick` of each pixel; then down those.
+    let mut near = vec![false; cols * rows];
+    for r in 0..rows {
+        let row = &frame[(y0 + r) * width + x0..(y0 + r) * width + x1];
+        for c in 0..cols { near[r * cols + c] = row[c.saturating_sub(thick)..(c + thick + 1).min(cols)].iter().any(|&p| inked(p)); }
+    }
+    for r in 0..rows {
+        for c in 0..cols {
+            let at = (y0 + r) * width + x0 + c;
+            if frame[at] == CLEAR && (r.saturating_sub(thick)..(r + thick + 1).min(rows)).any(|rr| near[rr * cols + c]) { frame[at] = colour; }
+        }
+    }
 }
 
 // How a block is painted from the pattern's level there (0 to 255): the palette's colour, or the picture's pixels with
@@ -569,10 +594,10 @@ pub type Glyph<'a> = &'a dyn Fn(char) -> [u8; 16];
 /// The samples the CPU and NET graphs show: one a second, a minute.
 pub const CPU_SAMPLES: usize = 60;
 
-// `text` at (x, y) in the 8 × 16 font, each pixel `scale` × `scale`, over its shadow.
+// `text` at (x, y) in the 8 × 16 font, each pixel `scale` × `scale`, over its shadow when it has one.
 #[allow(clippy::too_many_arguments)]
-fn text(frame: &mut [u32], width: usize, height: usize, x: usize, y: usize, text: &str, scale: usize, (colour, shadow): (u32, u32), glyph: Glyph) {
-    for (shift, colour) in [(scale.div_ceil(2), shadow), (0, colour)] {
+fn text(frame: &mut [u32], width: usize, height: usize, x: usize, y: usize, text: &str, scale: usize, (colour, shadow): (u32, Option<u32>), glyph: Glyph) {
+    for (shift, colour) in [shadow.map(|s| (scale.div_ceil(2), s)), Some((0, colour))].into_iter().flatten() {
         for (index, ch) in text.chars().enumerate() {
             let rows = glyph(ch);
             for (row, bits) in rows.iter().enumerate() {
@@ -680,7 +705,7 @@ fn analog(frame: &mut [u32], width: usize, height: usize, (x, mut y): (usize, us
     let (colour, dim, shadow) = ink(config.info);
     // The rim and the gauges' tracks, darker than what is lit on them.
     let track = mix(MID, colour, 80);
-    let ink = (colour, shadow);
+    let ink = (colour, shadowed(config, shadow));
     let stroke = |r: usize| (r / 24).max(1);
     if config.time {
         let centre = ((x + radius) as isize, (y + radius) as isize);
@@ -787,19 +812,33 @@ impl NetMoves {
     }
 }
 
+// The text's shadow: none over the aquarium, which shows through round the information's edge (000-APP-0171).
+fn shadowed(config: &Config, shadow: u32) -> Option<u32> { (config.picture != Picture::Aquarium).then_some(shadow) }
+
 /// Draws the information `config` asks for over `frame`, at its place: one column, each line from the block's left edge
-/// (000-APP-0064).
+/// (000-APP-0064). Over the aquarium, on CLEAR pixels, the shadow's colour is an edge round it instead, as wide as one of
+/// the lines' glyph pixels: darker than the text, it keeps the glyphs' shapes, where a lighter one, filling the gaps
+/// between their strokes, read 53 as 58 (000-APP-0171).
 #[allow(clippy::too_many_arguments)]
 pub fn overlay(frame: &mut [u32], width: usize, height: usize, unit: usize, zoom: usize, config: &Config, info: &Info, glyph: Glyph) {
-    let Some(((x, mut y, _, _), big, small)) = layout(config, width, height, unit, zoom) else { return };
+    let Some(((x, y, w, h), big, small)) = layout(config, width, height, unit, zoom) else { return };
     let z = |pixels: usize| pixels * zoom.max(100) / 100 / unit.max(1);
     let gap = z(8);
     if config.face == Face::Analog {
         let gauge = sized(GAUGE, config.text_size, zoom, unit);
-        return analog(frame, width, height, (x, y), (big, gauge, small, gap), config, info, glyph);
+        analog(frame, width, height, (x, y), (big, gauge, small, gap), config, info, glyph);
+    } else {
+        digital(frame, width, height, (x, y), (big, small, gap), config, info, glyph);
     }
+    if config.picture == Picture::Aquarium { outline(frame, width, height, (x, y, w, h), small, ink(config.info).2); }
+}
+
+// The digital face: the time in large digits, then the date, the CPU load and its graph, the memory, the battery and
+// the network with its graph, in one column from (x, y).
+#[allow(clippy::too_many_arguments)]
+fn digital(frame: &mut [u32], width: usize, height: usize, (x, mut y): (usize, usize), (big, small, gap): (usize, usize, usize), config: &Config, info: &Info, glyph: Glyph) {
     let (colour, graph, shadow) = ink(config.info);
-    let ink = (colour, shadow);
+    let ink = (colour, shadowed(config, shadow));
     if config.time {
         let line = match (info.seconds, config.seconds) {
             (Some(s), true) => format!("{:02}:{:02}:{:02}", s / 3600 % 24, s / 60 % 60, s % 60),
@@ -949,13 +988,12 @@ impl Backdrop {
         if self.scene.is_some() { None } else { Some(format!("the aquarium needs more memory than wm may give it ({} MiB): a still background instead", aquarium::BUDGET >> 20)) }
     }
 
-    /// The scene's cell (col, row) of wm's grid, drawn as a glyph; None: the frame's pixels there (the information over
-    /// the dimmed reef, or no reef).
-    pub fn cell(&self, col: usize, row: usize) -> Option<aquarium::Cell> {
-        let scene = self.scene.as_ref()?;
-        if let Some((c0, r0, c1, r1)) = self.spot { if (c0..c1).contains(&col) && (r0..r1).contains(&row) { return None; } }
-        scene.grid().cell(col, row).copied()
-    }
+    /// The scene's cell (col, row) of wm's grid, drawn as a glyph; None: the frame's pixels there (no reef).
+    pub fn cell(&self, col: usize, row: usize) -> Option<aquarium::Cell> { self.scene.as_ref()?.grid().cell(col, row).copied() }
+
+    /// The information is drawn over the reef's cell (col, row): over its glyph go the pixels `blocks` gives there that are
+    /// not CLEAR (000-APP-0171).
+    pub fn over(&self, col: usize, row: usize) -> bool { self.spot.is_some_and(|(c0, r0, c1, r1)| (c0..c1).contains(&col) && (r0..r1).contains(&row)) }
 
     /// The desktop shows the background, not the `░` cells.
     pub fn shown(&self) -> bool { self.config.picture != Picture::None }
@@ -1000,29 +1038,22 @@ impl Backdrop {
         overlay(&mut self.frame, self.width, self.height, self.unit, self.zoom, &self.config, &info, glyph);
     }
 
-    // The reef drawn again; under the information, its cells dimmed and put into the frame, a colour a cell, for the
-    // information to be drawn over them. Without a reef, the frame dark and still.
+    // The reef drawn again, and the frame's pixels over the cells the information and its edge touch made CLEAR, for
+    // the information to be drawn on them: the reef shows through around it. Without a reef, the frame dark and still.
     fn reef(&mut self) {
         self.spot = None;
         let Some(scene) = self.scene.as_mut() else { self.frame.fill(DARK); return };
         scene.render();
-        let Some(((x, y, w, h), _, _)) = layout(&self.config, self.width, self.height, self.unit, self.zoom) else { return };
+        let Some(((x, y, w, h), _, edge)) = layout(&self.config, self.width, self.height, self.unit, self.zoom) else { return };
         let Cells { origin, size: (cw, ch), cols, rows } = self.cells;
         if cw == 0 || ch == 0 { return; }
-        // The cells the information's box touches, one more around it for its shadow.
-        let (left, top) = ((x * self.unit).saturating_sub(origin.0) / cw, (y * self.unit).saturating_sub(origin.1) / ch);
-        let (right, bottom) = (((x + w) * self.unit).saturating_sub(origin.0).div_ceil(cw), ((y + h) * self.unit).saturating_sub(origin.1).div_ceil(ch));
-        let spot = (left.saturating_sub(1), top.saturating_sub(1), (right + 1).min(cols), (bottom + 1).min(rows));
-        scene.dim(spot.0..spot.2, spot.1..spot.3);
         let unit = self.unit.max(1);
-        for row in spot.1..spot.3 {
-            for col in spot.0..spot.2 {
-                let Some(cell) = scene.grid().cell(col, row) else { continue };
-                let (sx, sy) = (origin.0 + col * cw, origin.1 + row * ch);
-                for fy in sy / unit..((sy + ch) / unit).min(self.height) {
-                    for fx in sx / unit..((sx + cw) / unit).min(self.width) { self.frame[fy * self.width + fx] = cell.bg; }
-                }
-            }
+        let (x, y, right, bottom) = (x.saturating_sub(edge) * unit, y.saturating_sub(edge) * unit, (x + w + edge) * unit, (y + h + edge) * unit);
+        let spot = (x.saturating_sub(origin.0) / cw, y.saturating_sub(origin.1) / ch,
+                    right.saturating_sub(origin.0).div_ceil(cw).min(cols), bottom.saturating_sub(origin.1).div_ceil(ch).min(rows));
+        let (x0, x1) = ((origin.0 + spot.0 * cw) / unit, (origin.0 + spot.2 * cw).div_ceil(unit).min(self.width));
+        for fy in (origin.1 + spot.1 * ch) / unit..(origin.1 + spot.3 * ch).div_ceil(unit).min(self.height) {
+            if x0 < x1 { self.frame[fy * self.width + x0..fy * self.width + x1].fill(CLEAR); }
         }
         self.spot = Some(spot);
     }

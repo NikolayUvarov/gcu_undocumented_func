@@ -12,16 +12,20 @@
 // through its second client, each at its own size (1.5, 213-KRN-0285).
 // A driver that scans the first screen from buffers it flips at vertical blank takes its frames instead of the framebuffer
 // (1.6, 100004-KRN-0323, the H5's sunxi_display): each drawn into a buffer it neither scans nor holds (flip.rs).
+// The screens stand side by side on one desk, laid by the places the shell gives; the task in front may lend a desk,
+// whose part each screen then shows 1:1, the first included, between that task's frames (1.7, 177-KRN-0274, desk.rs).
 use mind::abi::{pixel_to_device, BootInfo, CAP_KIND_DMA, ERR_TIMEOUT, PIXEL_BGR, PIXEL_BITMASK, PIXEL_RGB, SLOT_MEM};
 use mind::dev::{compositor_pull, compositor_pull_frame, compositor_release, Frame};
 use mind::display::{placed, remote_center, remote_of, remote_pixel, sampled, screen_name, screen_of, shown, taps_of, Remote, BADGE_FLIP, DRIVER_SCREENS, SLOT_FLIP};
-use mind::idl::display::{self, Error, Fit, Mirror, Mode, PixelFormat, RemoteState, Request};
+use mind::idl::display::{self, Align, DeskError, Error, Fit, Mirror, Mode, PixelFormat, RemoteState, Request, Side};
 use mind::idl::wire;
 use mind::ipc::Endpoint;
 use mind::mem::{Mapping, Pages};
 
+mod desk;
 mod flip;
 mod second;
+use desk::{Desk, Laid, Name, Offered, SCREENS};
 use second::{Budget, Shape};
 
 const RECEIVED_CAP: usize = 10;
@@ -136,9 +140,11 @@ impl Second {
     fn pixel(&self, info: &BootInfo, shadow: *const u32, c: usize, row: u32) -> u32 {
         sampled(self.col(c), row, |x, y| unsafe { core::ptr::read(shadow.add(y * info.stride + x)) })
     }
-    fn put(&self, x: usize, y: usize, pixel: u32) {
+    fn put(&self, x: usize, y: usize, pixel: u32) { self.put_at(self.shape.at.0 + x, self.shape.at.1 + y, pixel) }
+    // A pixel at a column and row of the whole screen (a desk's part, 1.7).
+    fn put_at(&self, x: usize, y: usize, pixel: u32) {
         let device = if self.format == PIXEL_BGR { pixel & 0x00FF_FFFF } else { pixel_to_device(pixel, self.format, [0; 3]) };
-        unsafe { core::ptr::write_volatile(self.map.as_ptr::<u32>().add((self.shape.at.1 + y) * self.pitch + self.shape.at.0 + x), device); }
+        unsafe { core::ptr::write_volatile(self.map.as_ptr::<u32>().add(y * self.pitch + x), device); }
     }
     // Everything: black around the picture, the picture from the shadow when it holds a frame (each pixel written once).
     #[inline(never)]
@@ -187,12 +193,13 @@ impl Second {
 
 // A driver's offer or its screen gone, answered after that screen changed (213-KRN-0272): the caller's badge names which
 // (213-KRN-0285).
-fn second_screen(info: &BootInfo, request: Request, call: wire::Call, badge: u16, sender: u64, screens: &mut [Option<Second>; DRIVER_SCREENS], fit: Fit, shadow: *const u32, valid: bool, lines: &mut Budget) {
+// Returns whether the desk's layout changed (1.7): any offer, and a screen that was there gone, its name with it.
+fn second_screen(info: &BootInfo, request: Request, call: wire::Call, badge: u16, sender: u64, screens: &mut [Option<Second>; DRIVER_SCREENS], names: &mut [Option<Name>; DRIVER_SCREENS], fit: Fit, shadow: *const u32, valid: bool, lines: &mut Budget) -> bool {
     let Some(which) = screen_of(badge) else {
         tell(lines, format_args!("[COMPOSITOR] DRIVER SCREEN REFUSED: PID {} (BADGE {}) IS NO DISPLAY DRIVER (MC-3.11)", sender, badge));
         if let Request::OfferScreen { pixels, .. } = request { let _ = mind::ipc::drop_cap(pixels); }
         let _ = if matches!(request, Request::ScreenGone) { display::reply_screen_gone(call, Err(Error::Denied)) } else { display::reply_offer_screen(call, Err(Error::Denied)) };
-        return;
+        return false;
     };
     let (second, name) = (&mut screens[which], screen_name(which));
     match request {
@@ -216,7 +223,9 @@ fn second_screen(info: &BootInfo, request: Request, call: wire::Call, badge: u16
             }
             let answer = made.as_ref().map(|_| ()).map_err(|e| *e);
             *second = made.ok();
+            if second.is_none() { names[which] = None; }
             let _ = display::reply_offer_screen(call, answer);
+            true
         }
         _ => {
             let start = mind::time::monotonic_ns();
@@ -224,7 +233,9 @@ fn second_screen(info: &BootInfo, request: Request, call: wire::Call, badge: u16
             let gone = (mind::time::monotonic_ns() - start) / 1000;
             if was { tell(lines, format_args!("[COMPOSITOR] {} SCREEN GONE (PID {}): LET GO IN {} US", name, sender, gone)); }
             else { tell(lines, format_args!("[COMPOSITOR] {} SCREEN GONE (PID {}): THERE WAS NONE", name, sender)); }
+            names[which] = None;
             let _ = display::reply_screen_gone(call, Ok(()));
+            was
         }
     }
 }
@@ -266,6 +277,7 @@ fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire
         Request::Remote { state } => remote_of(badge).map(|mark| Lit::Remote(mark, state)),
         Request::OfferScreen { .. } | Request::ScreenGone | Request::MirrorFit { .. } | Request::Mirror => None, // second_screen's and mirror's
         Request::OfferBuffers { .. } | Request::NextFrame { .. } => None, // flip_request's
+        Request::Screens | Request::Place { .. } | Request::NameScreen { .. } | Request::DeskSurface { .. } | Request::DeskDrawn { .. } | Request::DeskGone => None, // desk_request's
     };
     let _ = match request {
         Request::Camera => display::reply_camera(call),
@@ -285,6 +297,7 @@ fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire
         }
         Request::OfferScreen { .. } | Request::ScreenGone | Request::MirrorFit { .. } | Request::Mirror => Ok(()),
         Request::OfferBuffers { .. } | Request::NextFrame { .. } => Ok(()),
+        Request::Screens | Request::Place { .. } | Request::NameScreen { .. } | Request::DeskSurface { .. } | Request::DeskDrawn { .. } | Request::DeskGone => Ok(()),
     };
     lit
 }
@@ -398,6 +411,176 @@ fn flip_request(info: &BootInfo, request: Request, mut call: wire::Call, badge: 
     }
 }
 
+// A desk the task in front lent (1.7): its mapping, None once the layout changed (stale); its lender; the generation and
+// the screens it was laid for; its size.
+struct Lent { map: Option<Mapping>, pid: u64, generation: u32, laid: [Laid; SCREENS], count: usize, width: usize, height: usize }
+impl Lent {
+    fn shows(&self, front: u64) -> bool { self.map.is_some() && self.pid == front }
+    fn pixels(&self) -> &[u32] {
+        self.map.as_ref().map_or(&[], |m| unsafe { core::slice::from_raw_parts(m.as_ptr::<u32>(), self.width * self.height) })
+    }
+    fn part(&self, id: usize) -> Option<&Laid> { self.laid[..self.count].iter().find(|l| l.id == id) }
+}
+
+// The screens on the desk now: the first (`boot`), then each driver screen offered, by its name or `second`, `third`.
+fn offered(info: &BootInfo, screens: &[Option<Second>; DRIVER_SCREENS], names: &[Option<Name>; DRIVER_SCREENS]) -> ([Offered; SCREENS], usize) {
+    let named = |text| Name::new(text).unwrap_or_default();
+    let mut list = [Offered { id: 0, name: named("boot"), width: info.width, height: info.height }; SCREENS];
+    let mut n = 1;
+    for (which, s) in screens.iter().enumerate() {
+        let Some(s) = s else { continue };
+        let name = names[which].unwrap_or_else(|| named(if which == 0 { "second" } else { "third" }));
+        list[n] = Offered { id: which + 1, name, width: s.shape.width, height: s.shape.height };
+        n += 1;
+    }
+    (list, n)
+}
+
+// What a desk call asks of the main loop: nothing more, the layout changed, a rectangle shown (with the drawn call
+// answered after it), or the screens back to the mirror.
+enum Desked { Done, Relaid, Show((usize, usize, usize, usize), Option<wire::Call>), Unshow }
+
+// The desk's calls (1.7, 177-KRN-0274): the layout to anyone, places from a client with no badge, names from a driver
+// for its own screen, and the lease of a desk from the task in front alone (MC-3.11).
+#[allow(clippy::too_many_arguments)]
+fn desk_request(info: &BootInfo, request: Request, call: wire::Call, badge: u16, sender: u64, front: u64, layout: &mut Desk, names: &mut [Option<Name>; DRIVER_SCREENS],
+                screens: &[Option<Second>; DRIVER_SCREENS], lent: &mut Option<Lent>, lines: &mut Budget) -> Desked {
+    let (list, n) = offered(info, screens, names);
+    let mut laid = [Laid::default(); SCREENS];
+    let (count, width, height) = layout.lay(&list[..n], &mut laid);
+    match request {
+        Request::Screens => {
+            let mut answer = display::Desk { width: width.min(u16::MAX as usize) as u16, height: height.min(u16::MAX as usize) as u16, generation: layout.generation, ..Default::default() };
+            for l in &laid[..count] {
+                let text = mind::idl::codec::Text::new(l.name.as_str()).unwrap_or_default();
+                answer.screens.push(display::Screen { name: text, width: l.width as u16, height: l.height as u16, x: l.x as u16, y: l.y as u16, first: l.id == 0 });
+            }
+            let _ = display::reply_screens(call, &answer);
+            Desked::Done
+        }
+        Request::Place { name, side, other, align } => {
+            let side = match side { Side::RightOf => desk::Side::RightOf, Side::LeftOf => desk::Side::LeftOf, Side::Below => desk::Side::Below, Side::Above => desk::Side::Above };
+            let align = if align == Align::End { desk::Align::End } else { desk::Align::Start };
+            let answer = match (Name::new(name.as_str()), Name::new(other.as_str())) {
+                _ if badge != 0 => Err(DeskError::Denied),
+                (Some(a), Some(b)) if a != b => { let was = layout.generation; if layout.place(a, side, b, align) { Ok(was != layout.generation) } else { Err(DeskError::NoMemory) } }
+                _ => Err(DeskError::BadName),
+            };
+            tell(lines, format_args!("[COMPOSITOR] PLACE {} {:?} {} {:?} (PID {}): {:?}", name.as_str(), side, other.as_str(), align, sender, answer));
+            let _ = display::reply_place(call, answer.map(|_| ()));
+            if answer == Ok(true) { Desked::Relaid } else { Desked::Done }
+        }
+        Request::NameScreen { name } => {
+            let answer = match (screen_of(badge), Name::new(name.as_str())) {
+                (None, _) => Err(DeskError::Denied),
+                (Some(which), _) if screens[which].is_none() => Err(DeskError::NoScreen),
+                (Some(which), Some(named)) if !laid[..count].iter().any(|l| l.name == named && l.id != which + 1) => Ok((which, named)),
+                _ => Err(DeskError::BadName),
+            };
+            tell(lines, format_args!("[COMPOSITOR] SCREEN NAMED {} (PID {}, BADGE {}): {:?}", name.as_str(), sender, badge, answer.map(|_| ())));
+            let _ = display::reply_name_screen(call, answer.map(|_| ()));
+            match answer { Ok((which, named)) if names[which] != Some(named) => { names[which] = Some(named); layout.changed(); Desked::Relaid } _ => Desked::Done }
+        }
+        Request::DeskSurface { generation, pixels } => {
+            let answer = if sender != front { Err(DeskError::Denied) } else if generation != layout.generation { Err(DeskError::Stale) } else {
+                match Mapping::new(pixels) {
+                    Err(_) => Err(DeskError::NoMemory),
+                    Ok(map) if map.len() / 4 < width * height => Err(DeskError::BadScreen),
+                    Ok(map) => Ok(map),
+                }
+            };
+            let _ = mind::ipc::drop_cap(pixels); // the mapping keeps the memory
+            tell(lines, format_args!("[COMPOSITOR] DESK {}X{}, GENERATION {}, LENT BY PID {}: {:?}", width, height, generation, sender, answer.as_ref().map(|_| ())));
+            match answer {
+                Ok(map) => {
+                    *lent = Some(Lent { map: Some(map), pid: sender, generation, laid, count, width, height });
+                    let _ = display::reply_desk_surface(call, Ok(()));
+                    Desked::Show((0, 0, width, height), None)
+                }
+                Err(error) => { let _ = display::reply_desk_surface(call, Err(error)); Desked::Done }
+            }
+        }
+        Request::DeskDrawn { x, y, width: w, height: h } => match lent.as_ref().filter(|l| l.pid == sender) {
+            None => { let _ = display::reply_desk_drawn(call, Err(DeskError::NoScreen)); Desked::Done }
+            Some(l) if l.map.is_none() => { let _ = display::reply_desk_drawn(call, Err(DeskError::Stale)); Desked::Done }
+            Some(l) if !l.shows(front) => { let _ = display::reply_desk_drawn(call, Ok(())); Desked::Done }
+            Some(_) => Desked::Show((x as usize, y as usize, w as usize, h as usize), Some(call)),
+        },
+        Request::DeskGone => {
+            let mine = lent.as_ref().is_some_and(|l| l.pid == sender);
+            let shown = mine && lent.as_ref().is_some_and(|l| l.shows(front));
+            if mine { drop(lent.take()); tell(lines, format_args!("[COMPOSITOR] DESK OF PID {} LET GO", sender)); }
+            let _ = display::reply_desk_gone(call, Ok(()));
+            if shown { Desked::Unshow } else { Desked::Done }
+        }
+        _ => Desked::Done,
+    }
+}
+
+// The rows that changed on the first screen, `spans`, from the shadow to the framebuffer, or to every flipped buffer's
+// damage while a driver flips (1.6). Returns the pixels written.
+fn first_out(info: &BootInfo, flip: &mut Option<Flip>, gop: *mut u32, shadow: *const u32, spans: *const [u32; 2]) -> usize {
+    if let Some(f) = flip.as_mut() { let table = f.table(); f.book.add(table, |y| unsafe { core::ptr::read(spans.add(y)) }); return 0; }
+    let (native, mut written) = (info.pixel_format == PIXEL_BGR, 0);
+    for y in 0..info.height {
+        let ([first, last], row) = (unsafe { core::ptr::read(spans.add(y)) }, y * info.stride);
+        for i in row + first as usize..row + last as usize + 1 {
+            let pixel = unsafe { core::ptr::read(shadow.add(i)) };
+            let device = if native { pixel } else { pixel_to_device(pixel, info.pixel_format, info.pixel_masks) };
+            unsafe { core::ptr::write_volatile(gop.add(i), device); }
+            written += 1;
+        }
+    }
+    written
+}
+
+// A rectangle of the lent desk on each screen it covers, 1:1 (1.7): the first screen's part through the shadow, as a
+// task's frame is, the driver screens' straight to their pixels.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn show_desk(info: &BootInfo, l: &Lent, rect: (usize, usize, usize, usize), screens: &[Option<Second>; DRIVER_SCREENS], flip: &mut Option<Flip>, gop: *mut u32, shadow: *mut u32, spans: *mut [u32; 2], valid: bool) {
+    let pixels = l.pixels();
+    for laid in &l.laid[..l.count] {
+        if laid.id == 0 {
+            for y in 0..info.height { unsafe { core::ptr::write(spans.add(y), [info.width as u32, 0]); } }
+            desk::show(pixels, l.width, laid, rect, |c, r, p| {
+                let at = r * info.stride + c;
+                if !valid || unsafe { core::ptr::read(shadow.add(at)) } != p {
+                    unsafe { core::ptr::write(shadow.add(at), p); let s = &mut *spans.add(r); *s = [s[0].min(c as u32), s[1].max(c as u32)]; }
+                }
+            });
+            first_out(info, flip, gop, shadow, spans);
+        } else if let Some(s) = screens[laid.id - 1].as_ref() {
+            desk::show(pixels, l.width, laid, rect, |c, r, p| s.put_at(c, r, p));
+        }
+    }
+}
+
+// A mark on each driver screen: over its part of a desk shown, the desk's pixels under it when unlit; else over the
+// first screen's picture on it, as before.
+fn mark_seconds<I: Iterator<Item = (usize, usize, u32)>>(info: &BootInfo, screens: &[Option<Second>; DRIVER_SCREENS], shown: Option<&Lent>, shadow: *const u32, valid: bool, lit: bool, shape: impl Fn(usize, usize) -> I) {
+    for (which, s) in screens.iter().enumerate().filter_map(|(w, s)| s.as_ref().map(|s| (w, s))) {
+        match shown.and_then(|l| l.part(which + 1).map(|p| (l, p))) {
+            Some((l, p)) => {
+                let pixels = l.pixels();
+                for (x, y, color) in shape(p.width, p.height) { s.put_at(x, y, if lit { color } else { pixels[(p.y + y) * l.width + p.x + x] }); }
+            }
+            None => s.mark(info, shadow, valid, lit, shape(s.shape.size.0, s.shape.size.1)),
+        }
+    }
+}
+
+// The layout's generation moved (an offer, a screen gone, a name, a place): a desk lent for the old one is stale, unmapped, and the
+// screens mirror the first again until its lender lends one of the new generation.
+#[allow(clippy::too_many_arguments)]
+fn relaid(info: &BootInfo, layout: &Desk, lent: &mut Option<Lent>, front: u64, screens: &[Option<Second>; DRIVER_SCREENS], shadow: *const u32, valid: bool, refresh: &mut bool, lines: &mut Budget) {
+    let Some(l) = lent.as_mut().filter(|l| l.map.is_some() && l.generation != layout.generation) else { return };
+    let shown = l.shows(front);
+    drop(l.map.take());
+    tell(lines, format_args!("[COMPOSITOR] DESK OF PID {} STALE: GENERATION {} NOW {}", l.pid, l.generation, layout.generation));
+    if shown { for s2 in screens.iter().flatten() { s2.redraw(info, shadow, valid); } *refresh = true; }
+}
+
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
     let pixels = info.stride * info.height;
@@ -409,7 +592,6 @@ fn main(info: &'static BootInfo) {
     let spans = spans.as_mut_slice().as_mut_ptr() as *mut [u32; 2]; // each row's changed columns, first and last
     let mut source: Option<Mapping> = None;
     let mut valid = false;
-    let native = info.pixel_format == PIXEL_BGR; // screens already hold the framebuffer's layout
     let mut captured = None::<usize>; // when the last capture was, while the dot is shown
     let mut filmed = None::<usize>; // when the video gateway last said a stream is open, while the mark is shown
     let mut remotes = [None::<(usize, RemoteState)>; 2]; // the link's and the Effector's: the last call and its state
@@ -421,6 +603,9 @@ fn main(info: &'static BootInfo) {
     let mut screens: [Option<Second>; DRIVER_SCREENS] = [None, None]; // the second and third screens a driver lent (213-KRN-0272, 0285)
     let mut second_lines = Budget::new();
     let mut fit = Fit::Keep; // how the first screen is shown on the second (213-KRN-0273), until the shell chooses
+    // The desk (1.7, 177-KRN-0274): the places, the driver screens' names, a desk lent, and the first screen to be copied
+    // again from the task in front once a desk stops showing.
+    let (mut layout, mut names, mut lent, mut desk_lines, mut refresh) = (Desk::default(), [None::<Name>; DRIVER_SCREENS], None::<Lent>, Budget::new(), false);
     // The region init lends for a flipping driver's buffers (1.6, 100004-KRN-0323), and the flip once it offers them.
     let region = if mind::dev::cap_info(SLOT_FLIP).0 == CAP_KIND_DMA { Mapping::new(SLOT_FLIP).ok() } else { None };
     let mut flip: Option<Flip> = None;
@@ -441,9 +626,16 @@ fn main(info: &'static BootInfo) {
             busy = None;
         }
         if owner != front {
+            let showed = lent.as_ref().is_some_and(|l| l.shows(front));
             front = owner; minute.fronts += 1;
             if front == 0 { say(&mut front_lines, format_args!("[COMPOSITOR] NO SCREEN IN FRONT")); }
             else { say(&mut front_lines, format_args!("[COMPOSITOR] SCREEN OF PID {} IN FRONT", front)); }
+            // The lender of a desk in front again: every screen its part; gone from front: the mirror, the first copied again.
+            match (showed, lent.as_ref().filter(|l| l.shows(front))) {
+                (false, Some(l)) => { show_desk(info, l, (0, 0, l.width, l.height), &screens, &mut flip, gop, shadow, spans, valid); valid = true; }
+                (true, None) => { for s2 in screens.iter().flatten() { s2.redraw(info, shadow, valid); } refresh = true; }
+                _ => {}
+            }
         }
         // Released after any dirty copy: a task that waited after a busy answer is held even when FORCE_MS's pull finds it.
         let mut held = frame == Frame::Dirty;
@@ -452,7 +644,9 @@ fn main(info: &'static BootInfo) {
             source = Mapping::new(SOURCE_SLOT).ok();
             let _ = mind::ipc::drop_cap(SOURCE_SLOT); // the capability is no longer needed: the mapping keeps the memory
         }
-        if let (Some(screen), Frame::Dirty | Frame::NewSource) = (source.as_ref(), frame) {
+        // While a lent desk shows, the first screen is its part: the task's own screen is not copied (1.7).
+        let copy = !lent.as_ref().is_some_and(|l| l.shows(front)) && (matches!(frame, Frame::Dirty | Frame::NewSource) || core::mem::take(&mut refresh));
+        if let (Some(screen), true) = (source.as_ref(), copy) {
             let screen = screen.as_ptr::<u32>();
             let (start, mut written) = (mind::time::monotonic_ns(), 0usize);
             // The visible width of each row only: the stride may be far wider (4096 for 2880 on the MacBook Pro). Pixels
@@ -474,16 +668,7 @@ fn main(info: &'static BootInfo) {
             let held_ms = if held { (mind::time::monotonic_ns() - start) / 1_000_000 } else { 0 };
             if core::mem::take(&mut held) { let _ = compositor_release(SOURCE_SLOT); }
             // Flipping: what changed goes to every buffer's damage, drawn when the driver asks for a frame (1.6).
-            if let Some(f) = flip.as_mut() { let table = f.table(); f.book.add(table, |y| unsafe { core::ptr::read(spans.add(y)) }); }
-            else { for y in 0..info.height {
-                let ([first, last], row) = (unsafe { core::ptr::read(spans.add(y)) }, y * info.stride);
-                for i in row + first as usize..row + last as usize + 1 {
-                    let pixel = unsafe { core::ptr::read(shadow.add(i)) };
-                    let device = if native { pixel } else { pixel_to_device(pixel, info.pixel_format, info.pixel_masks) };
-                    unsafe { core::ptr::write_volatile(gop.add(i), device); }
-                    written += 1;
-                }
-            } }
+            written += first_out(info, &mut flip, gop, shadow, spans);
             for screen2 in screens.iter().flatten() { if valid { screen2.update(info, shadow, spans); } else { screen2.redraw(info, shadow, true); } }
             valid = true;
             let (now, took) = (mind::time::uptime_ms(), (mind::time::monotonic_ns() - start) / 1_000_000);
@@ -519,20 +704,20 @@ fn main(info: &'static BootInfo) {
         if let Some(at) = captured {
             let capturing = mind::time::uptime_ms() - at < DOT_MS;
             if flip.is_none() { mark(info, gop, shadow, valid, capturing, dot(info.width, info.height)); }
-            for s2 in screens.iter().flatten() { s2.mark(info, shadow, valid, capturing, dot(s2.shape.size.0, s2.shape.size.1)); }
+            mark_seconds(info, &screens, lent.as_ref().filter(|l| l.shows(front)), shadow, valid, capturing, dot);
             if !capturing { captured = None; }
         }
         if let Some(at) = filmed {
             let streaming = mind::time::uptime_ms() - at < DOT_MS;
             if flip.is_none() { mark(info, gop, shadow, valid, streaming, camera(info.width, info.height)); }
-            for s2 in screens.iter().flatten() { s2.mark(info, shadow, valid, streaming, camera(s2.shape.size.0, s2.shape.size.1)); }
+            mark_seconds(info, &screens, lent.as_ref().filter(|l| l.shows(front)), shadow, valid, streaming, camera);
             if !streaming { filmed = None; }
         }
         for (slot, which) in [Remote::Link, Remote::Effector].into_iter().enumerate() {
             if let Some((at, state)) = remotes[slot] {
                 let shown = mind::time::uptime_ms() - at < REMOTE_MS;
                 if flip.is_none() { mark(info, gop, shadow, valid, shown, remote(which, state, info.width, info.height)); }
-                for s2 in screens.iter().flatten() { s2.mark(info, shadow, valid, shown, remote(which, state, s2.shape.size.0, s2.shape.size.1)); }
+                mark_seconds(info, &screens, lent.as_ref().filter(|l| l.shows(front)), shadow, valid, shown, |w, h| remote(which, state, w, h));
                 if !shown { remotes[slot] = None; tell(&mut remote_lines, format_args!("[COMPOSITOR] REMOTE MARK {:?}: OFF", which)); }
             }
         }
@@ -542,6 +727,11 @@ fn main(info: &'static BootInfo) {
         if let Some(f) = flip.as_mut() { if marks_on || marks_were { let table = f.table(); f.book.add_box(table, marks_box); } }
         marks_were = marks_on;
         if flip.as_ref().is_some_and(|f| !mind::process::alive(f.pid)) { unflip(info, &mut flip, gop, shadow, valid, lits, "THE DRIVER ENDED", &mut flip_lines); }
+        if lent.as_ref().is_some_and(|l| !mind::process::alive(l.pid)) {
+            let l = lent.take().unwrap_or_else(|| unreachable!());
+            tell(&mut desk_lines, format_args!("[COMPOSITOR] DESK OF PID {} LET GO: THE LENDER ENDED", l.pid));
+            if l.shows(front) { drop(l); for s2 in screens.iter().flatten() { s2.redraw(info, shadow, valid); } refresh = true; }
+        }
         let region_at = region.as_ref().map_or(core::ptr::null_mut(), |r| r.as_ptr::<u32>());
         if let Some(f) = flip.as_mut() { present(info, f, gop, region_at, shadow, valid, lits); }
         // Wait for the next frame, answering requests meanwhile (without a service endpoint: just wait).
@@ -553,8 +743,22 @@ fn main(info: &'static BootInfo) {
                     unflip(info, &mut flip, gop, shadow, valid, lits, "SCREEN GONE", &mut flip_lines);
                     let _ = display::reply_screen_gone(call, Ok(()));
                 }
-                Ok((decoded @ (Request::OfferScreen { .. } | Request::ScreenGone), call)) =>
-                    second_screen(info, decoded, call, request.badge, request.sender, &mut screens, fit, shadow, valid, &mut second_lines),
+                Ok((decoded @ (Request::OfferScreen { .. } | Request::ScreenGone), call)) => {
+                    if second_screen(info, decoded, call, request.badge, request.sender, &mut screens, &mut names, fit, shadow, valid, &mut second_lines) {
+                        layout.changed();
+                        relaid(info, &layout, &mut lent, front, &screens, shadow, valid, &mut refresh, &mut desk_lines);
+                    }
+                }
+                Ok((decoded @ (Request::Screens | Request::Place { .. } | Request::NameScreen { .. } | Request::DeskSurface { .. } | Request::DeskDrawn { .. } | Request::DeskGone), call)) =>
+                    match desk_request(info, decoded, call, request.badge, request.sender, front, &mut layout, &mut names, &screens, &mut lent, &mut desk_lines) {
+                        Desked::Done => {}
+                        Desked::Relaid => relaid(info, &layout, &mut lent, front, &screens, shadow, valid, &mut refresh, &mut desk_lines),
+                        Desked::Show(rect, drawn) => {
+                            if let Some(l) = lent.as_ref() { show_desk(info, l, rect, &screens, &mut flip, gop, shadow, spans, valid); valid = true; }
+                            if let Some(call) = drawn { let _ = display::reply_desk_drawn(call, Ok(())); }
+                        }
+                        Desked::Unshow => { for s2 in screens.iter().flatten() { s2.redraw(info, shadow, valid); } refresh = true; }
+                    },
                 Ok((decoded @ (Request::MirrorFit { .. } | Request::Mirror), call)) =>
                     mirror(info, decoded, call, request.badge, request.sender, &mut screens, &mut fit, shadow, valid, &mut second_lines),
                 Ok((decoded, call)) => match serve(info, source.as_ref(), decoded, call, request.badge, request.sender, &mut remote_lines) {
