@@ -114,7 +114,11 @@ The MIND variant checks the DWC3 identity and host role, clears Run/Stop and
 interrupt enables, and waits at most 20 ms for Halted with Controller Not Ready
 clear. Only after that does it preserve DWC3 clocks and the trained PHY; the
 other USB hosts remain reset. If the check fails, the original USB reset/power
-down sequence remains in effect. `usb_handoff.h` contains the bounded check;
+down sequence runs and firmware requests a cold reset before handing over to
+MIND. The consumed one-shot flag selects Ubuntu; the already armed trial
+watchdog remains the fallback if the reset call returns. It never returns to
+init with a gated controller, whose first MMIO read could fault or stall.
+`usb_handoff.h` contains the bounded check;
 `test_usb_handoff.py` executes it against register models.
 
 This is a firmware-dependent first native USB path, not native PHY training.
