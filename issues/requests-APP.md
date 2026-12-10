@@ -249,116 +249,12 @@ Numbered on 2026-12-09 as [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in
 
 ## Fish first-person and Showcase desktop modes (MOB, 2026-12-10)
 
-**Type:** feature request · **Owner:** APP (`wm`) · **Priority:** P2 · **Status:**
-awaiting APP numbering or extension of [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md)
-· **Blocked by:** APP implementation; Orange Pi 4 Pro validation alone waits for
-its platform bring-up · **Asked by:** MOB / Codex, for the maintainer
-· **Roadmap:** G, user tools / window manager
-· **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3.
-
-### Problem
-
-The maintainer explicitly requires the fish's first-person view in the MIND
-desktop as its own mode, and a separate automatic Showcase mode alternating
-observation near an anemone, forward swimming/travel, third person and first
-person. Native `Motion` currently has `Aquarium` and `Travel` only. The Ubuntu
-first-person prototype is running and the maintainer found its movement
-natural; neither new desktop mode is claimed as implemented in MIND.
-
-### Requested work and acceptance
-
-Implement the [additional camera modes specification](../docs/wm-aquarium-background.md#fish-first-person-and-showcase-requested-2026-12-10):
-
-- Independently selectable First person and Showcase in background settings,
-  with documented, validated and persisted configuration.
-- First person follows an actual selected fish and its heading; hides only
-  its body, preserves identity, handles selection/removal safely, and projects
-  scenery in every viewing direction. Invalid settings preserve the live scene.
-- Showcase repeats anemone/third person → forward travel/third person → fish
-  first person → third person/anemone, in one continuing simulation. Camera
-  handoffs are smooth; visible fish do not reset or fade away at transitions.
-- Bounded configurable phase/transition durations, simulation-time scheduling,
-  pause/resume and fully covered background behavior, and existing resource
-  caps. The user can leave Showcase for another explicit mode.
-- Host, settings and native `wm` checks, including reversing the view, yaw
-  wrapping, clipping, mode transitions and frame-rate independence. Start on
-  supported x86-64; record native target, build, timings and a visual check.
-
-APP owns the implementation and task numbering. Extend 000-APP-0171 or assign
-linked follow-ups; do not silently treat the existing two modes as satisfying
-these additions. This camera request does not depend on NPU or USB work.
-
-### Related
-
-[000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md),
-[background specification](../docs/wm-aquarium-background.md).
-The sibling `ascii-aquarium/src/journey_path.py` (`FishView`),
-`src/forward_scene.py`, `src/live-scene.py` and `tests/test_fish_brain.py`
-are the first-person reference; the maintainer's visual observation and
-CPU/NPU results are in `ascii-aquarium/evidence/intelligence-20261210/`.
+Numbered on 2026-12-10 as [000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md). Kept as a heading because [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md) links to these requests.
 
 ## Visible food, additional fish and world-space light shafts (MOB, 2026-12-10)
 
-**Type:** aquarium feature and visual defect request · **Owner:** APP (`wm`)
-· **Priority:** P2 · **Status:** awaiting APP numbering / 000-APP-0171 follow-up
-· **Blocked by:** APP implementation · **Asked by:** MOB / Codex, for the maintainer
-· **Roadmap:** G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3.
-
-The maintainer requests shrimp-like visible food, as in the original ASCII Lab
-demo, plus a unicornfish and a long moray eel. He also reports that the Ubuntu
-prototype's light shafts stay fixed on screen when the viewing fish moves.
-MOB is updating that prototype; native MIND changes remain APP's responsibility.
-
-Acceptance:
-
-- A bounded food pool, perceived and approached by hungry fish. Consumption
-  happens at mouth contact, removes one item once and updates hunger/energy;
-  deterministic respawn and food state are shared across camera modes.
-- Recognisable distinct silhouettes: the unicornfish's forehead projection,
-  and the moray's elongated body with a travelling bending wave. Preserve
-  stable identities, camera selection and existing population/resource limits.
-- Light shafts have positions/directions in the world and use the current
-  camera's transform, perspective, clipping and depth ordering. Translate and
-  rotate the camera in tests: shaft projections must change coherently with
-  the reef, including first-person and Showcase transitions. No screen-fixed
-  light overlay is accepted as a substitute for this effect.
-- Native host/render tests cover unique consumption, finite bounded geometry,
-  silhouette differences and camera-dependent rays. Record native target
-  timings and a visual check; Ubuntu evidence alone does not close the task.
-
-Related: [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md),
-[scene specification](../docs/wm-aquarium-background.md#additional-scene-requirements-2026-12-10),
-the first-person and Showcase request above. Port native CPU behaviour first;
-do not make these features depend on the A733 NPU or USB bring-up.
+Numbered on 2026-12-10 as [000-APP-0173](000-APP-0173-food-new-fish-and-world-light-in-the-aquarium.md); its light shafts are done first, under 000-APP-0172. Kept as a heading because [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md) links to it.
 
 ## Aquarium intelligence as an independent resource setting (MOB, 2026-12-10)
 
-**Type:** feature requirement · **Owner:** APP (`wm`) · **Priority:** P2
-· **Status:** awaiting APP numbering / 000-APP-0171 follow-up
-· **Asked by:** MOB / Codex, for the maintainer · **Roadmap:** G
-· **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3.
-
-The maintainer explicitly requires an independent switch for intelligent fish
-behaviour in MIND Core, to control computational load. Camera modes must not
-implicitly turn intelligence on.
-
-Acceptance:
-
-- Persisted, validated intelligence on/off setting in `wm`, separately from
-  aquarium/travel/first-person/Showcase. Default off; ordinary swimming and
-  rendering remain usable with no neural inference or expensive agent decisions.
-- Separate backend selection, bounded decision frequency and compute budget
-  when intelligence is on. Measure and display/log the active backend and
-  decision cost; do not equate NPU presence with acceleration.
-- Exhausted budgets defer/skip decisions within bounded state instead of
-  queuing unlimited work or blocking desktop input. Switching preserves fish
-  identities and camera continuity. Unavailable backends are explicitly named.
-- Native checks demonstrate zero inference calls when disabled, bounded work
-  when enabled, setting persistence/validation, and comparable per-target CPU,
-  NPU where supported, render and input timings. No Ubuntu measurement is
-  claimed as native MIND evidence.
-
-Related: [aquarium specification](../docs/wm-aquarium-background.md#additional-scene-requirements-2026-12-10)
-and the two aquarium extension requests above. Backend support and model
-runtime dependencies, if needed, are explicit follow-ups; the ordinary desktop
-aquarium does not wait for them.
+Numbered on 2026-12-10 as [000-APP-0174](000-APP-0174-aquarium-intelligence-as-its-own-setting.md). Kept as a heading because [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md) links to it.
