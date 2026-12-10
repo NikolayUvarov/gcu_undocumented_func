@@ -204,3 +204,14 @@ NRL's complete-model QSL fixture (`nrl/tests/fixtures/qsl-model-v0`) derives fou
 - Licence: **CDLA-Sharing-1.0**, as declared in the pinned dataset card. Data and modified selection in `nrl/tests/fixtures/expanded-v0/corpus.json` carry that agreement, rather than the repository's code licence. Full text: `nrl/tests/fixtures/expanded-v0/LICENSE-CDLA-Sharing-1.0.txt`; source card and hashes accompany it.
 - Modifications: deterministic selection of 48 distinct story prefixes, cropping to 384 UTF-8 bytes at character boundaries, source-story groups and 24/12/12 experiment splits. Prominent change/source notices are inside the corpus. The complete source file is not committed.
 - Reproduction: `nrl/tools/prepare_expanded_corpus.py`; optional explicit download into a new local path verifies exact bytes/hash. `nrl/tools/run_expanded_study.py` uses the ordinary Rust CLI; no third-party training code is imported. Dataset similarity/pretraining overlap beyond exact-prefix/story checks is unknown.
+
+## Aquarium steering reference (000-APP-0174, transfer branch only)
+
+`tools/aquarium_reference/steering-v1/` is a verbatim source/model snapshot
+from the maintainer's sibling `ascii-aquarium` workspace, requested by APP on
+2026-12-10. It is under MIT; the supplied [LICENSE](tools/aquarium_reference/steering-v1/LICENSE)
+and [source notice](tools/aquarium_reference/steering-v1/THIRD_PARTY-source.md)
+travel with it. The owned steering teacher and weights use no outside dataset.
+`SOURCE.json` pins each copied file and the six decoded little-endian float32
+arrays. This branch supplies reference material for the native port; none is
+added to a MIND image. No vendor SDK or compiled NPU graph is included.

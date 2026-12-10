@@ -1,0 +1,94 @@
+{
+  "source": "Maintainer-owned ascii-aquarium sibling workspace, snapshot 2026-12-10",
+  "licence": "MIT; original LICENSE retained",
+  "files": {
+    "models/steering-v1.npz": {
+      "bytes": 23210,
+      "sha256": "6fd9797eee82ea15bc1543646e3a54359715c52b180aec2406459e25e9389f69"
+    },
+    "models/steering-v1.json": {
+      "bytes": 492,
+      "sha256": "26ae92c69bbe5e0247e88e305c40bce224cc54ae2b77a5b2bafb94ddb91e7f40"
+    },
+    "src/fish_brain.py": {
+      "bytes": 9020,
+      "sha256": "15ff87abac084e5abc592b19b3226242fcc927a6f42af3d6df6da82d660e8a91"
+    },
+    "src/fish_policy.py": {
+      "bytes": 4742,
+      "sha256": "c4473fd090b620142b3c417aaef6a0e67e4291093e08add7243a45d35e7e661f"
+    },
+    "tests/train_policy.py": {
+      "bytes": 2612,
+      "sha256": "503b0f1ce1759e4ae0a5e77c75b401ffd20df8b24b261ec881f26c9836e75d3a"
+    },
+    "tests/README-policy.md": {
+      "bytes": 7803,
+      "sha256": "ffbfc71e81392483d7798b80f796ddb0705283d51aeb810deb3eac94eb49d02b"
+    },
+    "LICENSE": {
+      "bytes": 1076,
+      "sha256": "66d761aba7d06bb82a832fa341141f3cea4376568c08912eaa7a9d1b91746e6a"
+    }
+  },
+  "arrays": {
+    "w0": {
+      "file": "models/arrays/w0.f32le",
+      "shape": [
+        16,
+        64
+      ],
+      "dtype": "little-endian float32",
+      "order": "C row-major",
+      "sha256": "2a71d4b1f70072aa4eb997166a84682408fab6a422aff9c196d472612f0ad3cb"
+    },
+    "b0": {
+      "file": "models/arrays/b0.f32le",
+      "shape": [
+        64
+      ],
+      "dtype": "little-endian float32",
+      "order": "C row-major",
+      "sha256": "274261e37fcf26f000b61575f19b34cac947cf960f047434699d915931dcd5f4"
+    },
+    "w1": {
+      "file": "models/arrays/w1.f32le",
+      "shape": [
+        64,
+        64
+      ],
+      "dtype": "little-endian float32",
+      "order": "C row-major",
+      "sha256": "8e06a53ade554d532cad28b9233e650cf0da7ca7881220ac149320a59fb7bcbe"
+    },
+    "b1": {
+      "file": "models/arrays/b1.f32le",
+      "shape": [
+        64
+      ],
+      "dtype": "little-endian float32",
+      "order": "C row-major",
+      "sha256": "ec630008de3b81055d81c05f3f7ec94b7b4db8916947e259f37a0f6db3a8b744"
+    },
+    "w2": {
+      "file": "models/arrays/w2.f32le",
+      "shape": [
+        64,
+        3
+      ],
+      "dtype": "little-endian float32",
+      "order": "C row-major",
+      "sha256": "c0291a4d1b407f2588a0a8d6278a2743998790d68f5176a5523f46fb7b0bddd3"
+    },
+    "b2": {
+      "file": "models/arrays/b2.f32le",
+      "shape": [
+        3
+      ],
+      "dtype": "little-endian float32",
+      "order": "C row-major",
+      "sha256": "0fbbca9624a5def5e3a253c11383f194e399d72b8b8094f6da7855f79c9e9457"
+    }
+  },
+  "scope": "Reference handoff for 000-APP-0174; no vendor SDK, headers, runtime libraries or compiled NPU graph"
+}

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "training": "imitation of owned steering rules; no external dataset",
+  "seed": 7332026,
+  "validation_seed": 7332027,
+  "training_samples": 32768,
+  "validation_samples": 8192,
+  "epochs": 32,
+  "features": 16,
+  "layers": [
+    64,
+    64,
+    3
+  ],
+  "validation_mse": 0.0016624802956357598,
+  "validation_p99_abs": 0.11419659852981567,
+  "validation_max_abs": 0.2094426155090332,
+  "model_sha256": "6fd9797eee82ea15bc1543646e3a54359715c52b180aec2406459e25e9389f69"
+}
