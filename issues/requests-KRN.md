@@ -107,3 +107,24 @@ resets and pins the selected firmware leaves usable and the narrow resources
 needed when it does not. Native boot and interrupt evidence still depend on
 PRT-0021/KRN-0340; this request is not permission to widen shared MMIO grants
 or claim H5/H618 evidence on A733.
+
+## A733 USB platform grants
+
+**Requested by:** MOB / Codex, 2026-12-10 · **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+
+Please number the A733 USB-resource work with DRV, or explicitly delegate its
+bounded implementation. The maintainer observed `MIND>` and connected the
+USB RS-485 link. In Ubuntu the CH340 is on DWC3/xHCI at 0x06a00000, DT
+`snps,dwc3` under `allwinner,sunxi-plat-dwc3`; its range is 1 MiB and SPI 155
+maps to GIC interrupt 187 through wakeupgen. This is not a PCI xHCI device.
+`init/src/main.rs` currently grants xHCI by PCI class, while board EHCI grants
+in `init/src/hardware.rs` recognize H3/H616/A64, not these vendor compatibles.
+
+Review bounded MMIO/DMA, IRQs, clock/reset/PHY and power-domain ownership,
+including firmware DMA quiescence before reclaiming boot-service memory.
+Coordinate the driver contract with [DRV](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10).
+A733's USB2 EHCI/OHCI at 0x04200000/0x04200400 and
+0x04101000/0x04101400 also need explicit bindings; no H5/H618 resource or
+clock layout is assumed. No ABI expansion is presumed: decide under KRN.
+Acceptance is a native device log and bounded capabilities on this exact
+board, followed by HID and CH340 traffic, reconnect and service-restart tests.

@@ -148,3 +148,12 @@ names the exact firmware, EFI and log hashes. No MIND child ran in this
 experiment, no MMU fault is established by these registers, and the native
 kernel trace criterion remains open. The trial is disarmed and the aquarium
 services are restored.
+
+## Attended HDMI result — 2026-12-10 17:32 UTC
+
+The maintainer observed `MIND>` with the already deployed HDMI-retaining
+firmware and cd18692b5 watchdog-test kernel. The [board record](../docs/boards/orangepi4pro-a733-bringup.md#observed-mind-shell--2026-12-10-1732-utc)
+pins the run, firmware and kernel. This supersedes the earlier absence of a
+kernel observation; the UART-trace criterion stays open. The automatic return
+to Ubuntu is consistent with the deliberately enabled watchdog test. No
+loader or MMU correction was needed to obtain this observation.

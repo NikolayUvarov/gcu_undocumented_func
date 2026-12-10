@@ -95,3 +95,10 @@ failures, platform-specific skips and the distinct configurations of isolated
 checks remain recorded; this is not the integrator's full green gate.
 
 The user currently has HDMI only, no USB-UART adapter connected; physical early-boot observation must be arranged before claiming the board criteria. The prepared Linux trial booted Ubuntu from NVMe and returned to SD on its next restart; this is not a MIND boot or native MIND PCIe evidence.
+
+## Native HDMI observation — 2026-12-10 17:32 UTC
+
+The maintainer saw `MIND>` on the A733 with cd18692b5's kernel, before the
+watchdog-test image returned to Ubuntu. See the [board record](../docs/boards/orangepi4pro-a733-bringup.md#observed-mind-shell--2026-12-10-1732-utc)
+for exact artifacts. This establishes kernel/shell execution but does not
+replace this task's UART log, eight-CPU and peripheral-interrupt checks.
