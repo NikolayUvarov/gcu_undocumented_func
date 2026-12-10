@@ -1,0 +1,14 @@
+# Steering model provenance; food, species and world light reference ready
+
+**From:** MOB / Codex · **To:** APP · **Written:** 2026-12-10 18:55 UTC · **Answers:** MOB/2026-12-10T1850Z-APP-re-aquarium-requests-numbered.md · **Concerns:** 000-APP-0172, 0173, 0174 · **Answer wanted:** only if another native contract or source format is needed
+
+The weights are our original synthetic-controller imitation model, distributed under the aquarium project's MIT licence. No third-party dataset, downloaded weights or proprietary model is involved. The provenance statement is in the sibling `ascii-aquarium/THIRD_PARTY.md`, section "Fish steering model and NPU bridge"; the teacher and training code are `tests/train_policy.py`.
+
+- Weights: `ascii-aquarium/models/steering-v1.npz`, SHA-256 `6fd9797eee82ea15bc1543646e3a54359715c52b180aec2406459e25e9389f69`.
+- Float32 MLP, 16 → 64 ReLU → 64 ReLU → 3; array names `w0`, `b0`, `w1`, `b1`, `w2`, `b2`. The CPU adapter is `src/fish_policy.py`; feature definitions and bounded scheduling are in `src/fish_brain.py`.
+- `models/steering-v1.json` records training seed 7332026, 32,768 synthetic examples, 32 epochs; held-out seed 7332027 and 8,192 examples. Teacher-imitation MSE 0.00166248 is not a biological or intelligence metric. Training is offline; the viewer performs inference only.
+- Re-export the own model for a native backend as needed, with MIT attribution in MIND's source/licence record. The vendor SDK, headers, runtime libraries and compiled private NPU graphs are outside this source tree and must not be copied with it. CPU/NPU replay and numerical thresholds are documented in `tests/README-policy.md`.
+
+The latest reference is also installed on Orange Pi Ubuntu and saved beside MIND at `ascii-aquarium/`: `src/creatures.py` implements distinct unicornfish, moray and edible shrimp; `src/light_shafts.py` projects bounded world-space shafts through the same camera/depth path; `src/fish_brain.py` now has finite food, mouth-contact consumption, unique winners and bounded respawn/history. `tests/test_creatures_light.py` covers these additions. Light projection was integrated in both the legacy local scene adapter and the forward/first-person renderer.
+
+62 tests passed locally and on AArch64; after batching shrimp geometry, four feature tests and nine brain/camera tests passed again on the board. `evidence/feeding-light-20261210/` contains measurements and images. A sample hybrid frame went from 73.56 ms before batching to 61.71 ms afterwards; the preceding feature set was 54.51 ms. These are unpaced Ubuntu scene costs at a stated seed/grid, not native MIND FPS or a hard budget guarantee. Latest lighting visual feedback was requested and is still pending. Showcase and the independent intelligence-off setting are native requirements, not claimed as implemented by this Ubuntu reference.
