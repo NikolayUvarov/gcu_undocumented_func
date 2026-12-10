@@ -110,3 +110,15 @@ commands afterwards and 60/60 alternating console/log requests over 94.37 s.
 Another boot-image usb_host replacement succeeded without replacing the shell.
 The uploaded-file replacement and checked transfer still wait for the KRN
 Live RAM scope request. The EHCI receiver remains open; the issue stays open.
+
+
+### Regression completion
+
+The combined 6095805fe runtime tree passed x86 build/fixtures/USB image,
+ARM build/boot/USB image, and usb/ehci/ohci on both architectures with four
+CPUs through Effector on i9. Operations 006952, 006967 and 007004 are pinned
+in the board record. The initial standalone x86 invocation had an incorrect
+firmware path and did not boot a guest; it was corrected to ci_local.sh's
+path without changing tests. A full integration gate remains the landing
+queue's; the issue remains open for the scope-dependent transfer and EHCI
+receiver hardware criteria.
