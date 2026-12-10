@@ -612,6 +612,37 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
     - a port not in the grant asked of the user, refused with N and let through with O;
     - in `wm`, the window given the whole screen sends NAWS again.
 
+### 4.16 `ssh` — an SSH client, the program `sshc` (265-APP-0169)
+
+- **What it does.** `ssh [-p PORT] [-t] [--dump FILE] USER@HOST [COMMAND]` (port 22 by default) starts `sshc`.
+  - Without `COMMAND`: the user's shell on the server, in a terminal (`xterm`) on `mind::vt` (F11), in a `wm` window or on a screen of its own without `wm`.
+  - With `COMMAND`: its output on the console as it comes, and its exit status as `ssh`'s own; Ctrl+C sends it SIGINT. `-t` gives it a terminal too. A command quoted whole (`'echo ok'`) loses its quotes; any other is sent as typed, for the remote shell to read.
+  - `ssh --key`, in the shell, prints the device's Ed25519 public key as a line of the server's `authorized_keys`: `ssh-ed25519 KEY mind@NAME`, the key `keystore` holds.
+- **The connection goes through the SSH service** (`ssh.wit` 1.1, 265-NET-0111; MC-11.9, MC-11.11). `sshc` parses no SSH packet and holds no key:
+  - it asks for `REQUEST_NETWORK`, `REQUEST_SSH` and `REQUEST_FILES`, and lends the service its own flow (`attach`);
+  - the service logs in with the device key, which `keystore` signs (`ssh-login`). A server without that key in its `authorized_keys` refuses, and the window says `ssh --key` prints it.
+- **The network.** Its flow grant decides what it reaches (MC-11.6, [docs/network/policy.md](../network/policy.md)): a host the policy names, `sshc 192.168.1.10 tcp 22` (a name also needs `sshc dns`); for another, the shell asks the user (N, O, S or A), as for `telnet`.
+- **Known hosts:** `data/ssh/known_hosts`. `sshd` refuses `data/ssh/` to SFTP, so no remote key reaches it.
+  - It reads OpenSSH's lines, `HOSTS ssh-ed25519 KEY [comment]`, with `host` for port 22 and `[host]:port` for another, and `@revoked`. Hashed names, wildcards and certificate authorities are not read.
+  - **A host not listed:** the service gives the server's key as its SHA-256 before anything is signed (`host-key`). The window shows `ED25519 SHA256:…`, as `ssh-keygen -l` prints it, and asks: O once, A always, N no. A writes `HOSTS SHA256:FINGERPRINT`, a line OpenSSH skips.
+  - **A listed host with another key:** refused, with both fingerprints shown, and nothing signed. No flag overrides it: the line is changed by editing the file.
+- **The terminal.** `pty-req` with `xterm` and the window's size, then `shell`, or `exec` with `COMMAND`; a resize sends `window-change`. The emulator's cells over all rows but the last; the last is the status line: `ssh USER@HOST` (with `:PORT` when it is not 22), the remote program's title (OSC 0 or 2) and `~? escapes`. The window's title follows the remote one. Shift+PgUp and Shift+PgDn move through the scrollback.
+- **The escapes, at the start of a line** (as OpenSSH's): `~.` closes, `~?` lists the escapes, `~~` sends one `~`. A `~` before anything else is sent with it.
+- **Its end** (MC-7.1): the remote program's exit status, the server's close, a timeout, a lost connection, a refused login or `~.`, each told below the last screen in its own words. The window stays until a key. `ssh`'s exit status is the remote program's, or 255 when there is none, as OpenSSH's. `--dump FILE` writes the emulator's text to `FILE`, in the user's files, when the session ends.
+- **Limits** (MC-5.1): the grant's term and volume; the service's sessions; the emulator's bounds (F11); 4 KiB a `send`; a user's name up to 64 bytes and a command up to 1024; `known_hosts` read up to 256 KiB.
+- **The log** (MC-10.3): `[SSHC] USER@HOST:PORT HOST KEY SHA256:… KNOWN`, `… NEW: WRITTEN IN data/ssh/known_hosts` (or `TRUSTED ONCE`, `REFUSED BY THE USER`), `HOST KEY CHANGED: LISTED …, THE SERVER'S …: REFUSED`, `CONNECTED COLSxROWS`, `SIZE COLSxROWS`, `ENDED, EXIT STATUS n, i BYTES IN, o OUT`, `NOT CONNECTED: …`. Nothing typed or shown (MC-10.2).
+- **Checks.**
+  - The host tests: `tests/sshc_host.rs`. They cover `known_hosts`' lines, lookup by host and port, `@revoked`, the written line read back, and the fingerprint as OpenSSH shows it; the escapes at a line's start and elsewhere; `ssh --key`'s line.
+  - The `sshc` suite (also run by `tools`), on x86 and aarch64, against two OpenSSH servers on the host, started as the SFTP check starts them, with `ssh --key`'s line in their `authorized_keys`:
+    - the first contact asks with `ssh-keygen`'s fingerprint, and A writes the line; the next does not ask;
+    - `printf` with CSI sequences draws the cells it names; `stty size` is the screen's; `exit 3` ends the session with status 3; `--dump`'s file;
+    - `~?` and `~.` at a line's start;
+    - a command's output on the console; a new server asked about on the console, refused with N and let through once with O, which writes nothing;
+    - a key listed for the other server's port: refused with both fingerprints, and nothing signed;
+    - in `wm`, the window given the whole screen sends `window-change`, and `stty size` on the server follows;
+    - the log holds the lines above and nothing typed.
+  - The suite needs `/usr/sbin/sshd` (or `MIND_SSHD`) and `ssh-keygen` on the host, and says SKIP without them.
+
 ## 5. Phases
 
 ```mermaid
