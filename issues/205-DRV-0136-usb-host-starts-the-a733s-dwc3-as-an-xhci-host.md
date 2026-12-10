@@ -1,6 +1,6 @@
 # 205-DRV-0136 — `usb_host` starts the A733's DWC3 as an xHCI host, for Effector's cable
 
-**Type:** driver (`usb_host`) · **Owner:** `DRV`: the code is this Claude session's, on `claude/205-DRV-0136-a733-dwc3-host`; the board run is MOB / Codex's, with 205-KRN-0343 (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** open (2026-12-10); the code on its branch, the board run waiting (2026-12-10) · **Blocked by:** [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) (init's grants from the tree) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-6.1, MC-12.1
+**Type:** driver (`usb_host`) · **Owner:** `DRV`: the code is this Claude session's, on `claude/205-DRV-0136-a733-dwc3-host`; the board run is MOB / Codex's, with 205-KRN-0343 (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** open (2026-12-10); every criterion met (2026-12-10), closed once its branch is in `main` · **Blocked by:** [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) (init's grants from the tree) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-6.1, MC-12.1
 
 ## Problem
 
@@ -25,8 +25,8 @@ The first xHCI's slots, as on PCI, so the rest of `usb_host` is unchanged:
 ## Acceptance criteria
 
 - [x] Host tests as in step 3; each fails when its line of the change is undone.
-- [ ] The x86 usb suites pass unchanged.
-- [ ] On the Orange Pi 4 Pro (MC-12.1): the DWC3 in host mode, its ports listed, and the CH340 enumerated. Then Effector's cable answers `hello` through it.
+- [x] The x86 usb suites pass unchanged.
+- [x] On the Orange Pi 4 Pro (MC-12.1): the DWC3 in host mode, its ports listed, and the CH340 enumerated. Then Effector's cable answers `hello` through it. Met in MOB's run on image 6095805fe with this branch's 1ccbecd21 (see Progress).
 
 ## Progress (2026-12-10): the code, on `claude/205-DRV-0136-a733-dwc3-host`
 
@@ -60,6 +60,22 @@ Left out, as not needed to start the host: Linux's GUID write, GBLHIBERNATIONEN,
 - a host-only core's ports;
 - the refusals write nothing.
 
+**Run on LEG9 at `d0dc3bdb1`** (`scripts/ci_local.sh`, logs in `~/.local/share/mind-bench/logs-2026-12-10/205-DRV-0136-d0dc3bdb1`). Evidence for those configurations only (MC-12.1).
+- **PASS:**
+  - build (x86);
+  - build (x86 test programs);
+  - x86: services, storage, audio (usbaudio, usbload);
+  - x86: keys, shell, tools (usb, ehci, ohci);
+  - x86: USB image;
+  - build (aarch64);
+  - aarch64: USB image;
+  - aarch64: programs, shell and four CPUs (usb, ehci, ohci).
+- **Host tests:** every step of `scripts/host_tests.sh` passed except the OpenSSH client's `ssh/tests/openssh.rs`.
+  - Its four failures are this machine's: its `~/.bashrc` prints `running .bashrc` into every command OpenSSH's server runs, and the tests read that text as the command's output.
+  - The `ssh` crate is not touched here.
+  - The steps after it, which `set -e` had stopped, were run by hand and passed.
+- **The x86 usb suites pass unchanged;** the Orange Pi 4 Pro's run is MOB's.
+
 **What the firmware must leave running for it:**
 - the core's bus clock and reset, so that GSNPSID reads. A read with them off may fault, which no deadline bounds;
 - the USB 2.0 PHY, powered, clocked and out of reset;
@@ -76,6 +92,23 @@ The core is best left in host mode: then no soft reset is needed, and that reset
 5. then the cable's `hello` through `usb_serial` and `link`.
 
 If the first line shows GSNPSID without a DWC3 ID, the core's clock, reset or power is still off: that is init's side.
+
+## Progress (2026-12-10): the board run (MOB / Codex)
+
+**The run.** MOB's record is `ALL/2026-12-10T2030Z-MOB-a733-physical-usb-reconnect-and-console-stability.md` on `internal-dev-messages`, with its logs in `/tmp/mind-a733-native-usb-observation-1` to `-3` on the maintainer's host. Its configuration (MC-12.1):
+- image 6095805fe, which holds this branch's 1ccbecd21 and init's `maximum-speed` word (205-KRN-0343);
+- kernel SHA-256 9a4a8139…;
+- firmware 7db98d4e…, MOB's variant, which keeps the DWC3's clocks and PHY.
+
+**What the board's log shows:**
+- `GSNPSID 33313130, VERSION 3230302A`: a DWC_usb31 2.00a, left in host mode (`GCTL 30C11004`), so there was no soft reset;
+- `HOST MODE: GCTL 30C11005`: DSBLCLKGTNG set by the 2.00a workaround, as Linux's `dwc3_core_setup_global_control` sets it;
+- GUCTL1 `81001988`, untouched (DWC_usb31);
+- `[USB] XHCI: 2 PORTS, 16 SLOTS`;
+- `[USB] 1A86:7523 ON PORT 1 (FULL SPEED)`;
+- then `hello`, the shell, a `usb_host` replacement and a physical replug, and 60 of 60 requests over 94 s.
+
+**What changed after the run.** The board's log keeps 200 bytes of a line, which cut the first and the host-mode lines: GHWPARAMS1 and 3, the node's speed and GSTS's outcome were lost. d9cc94958 splits each into two lines under 200 bytes, and the host tests now require that. It changes only those lines, and the board has not run it.
 
 ## Related
 

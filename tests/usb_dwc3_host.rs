@@ -102,7 +102,11 @@ impl Registers for &Model {
     fn say(&self, line: std::fmt::Arguments) { let line = line.to_string(); println!("{}", line); self.events.borrow_mut().push(Event::Said(line)); }
 }
 
-fn no_rule_broken(m: &Model) { assert!(m.broken.borrow().is_empty(), "rules broken: {:?}", m.broken.borrow()); }
+// No rule broken, and every line within logd's 200-byte record, so a board's log keeps it whole.
+fn no_rule_broken(m: &Model) {
+    assert!(m.broken.borrow().is_empty(), "rules broken: {:?}", m.broken.borrow());
+    for line in m.lines() { assert!(line.len() < 200, "{} bytes: {}", line.len(), line); }
+}
 
 #[test]
 fn nothing_without_the_word() {
@@ -132,7 +136,7 @@ fn host_mode_before_the_xhci() {
         let left = m.position(|e| matches!(e, Event::Said(l) if l.starts_with("[USB] DWC3: AS THE FIRMWARE LEFT IT: GSNPSID 5533330A"))).expect("no line of what the firmware left");
         assert!(left < m.position(|e| matches!(e, Event::Write(..))).unwrap());
         assert!(m.said(&format!("GCTL {:08X} ({} MODE)", 0x30C0_0004 | prtcap << 12, ["NO", "HOST", "DEVICE", "OTG"][prtcap as usize])));
-        assert!(m.said("GUSB2PHYCFG(0) 00002540, GUSB3PIPECTL(0) 090E0002"));
+        assert!(m.said("[USB] DWC3: GUSB2PHYCFG(0) 00002540, GUSB3PIPECTL(0) 090E0002, GHWPARAMS0 2020400A, 1 0160C93B, 3 10420085; AT ITS FULL SPEED"));
         let host = m.position(|e| matches!(e, Event::Said(l) if l.starts_with("[USB] DWC3: HOST MODE: GCTL 30C01004"))).expect("no host mode line");
         assert!(host < m.position(|e| *e == Event::XhciStarted).unwrap());
         assert!(m.said("GSTS SHOWS HOST"));
@@ -167,6 +171,7 @@ fn a_wait_that_never_ends_gives_up_with_a_line() {
     assert_eq!(m.run(true), None);
     assert!(!m.events().contains(&Event::XhciStarted));
     assert!(m.said(&format!("[USB] DWC3: THE CORE SOFT RESET DID NOT END IN {} MS", RESET_LIMIT_US / 1_000)));
+    no_rule_broken(&m);
     let reset = m.position(|e| matches!(e, Event::Write(DCTL, _))).unwrap();
     assert!(m.events()[reset + 1..].iter().all(|e| !matches!(e, Event::Write(..))));
     assert!(m.now.get() >= RESET_LIMIT_US && m.now.get() < RESET_LIMIT_US + 2_000, "waited {} us", m.now.get());
@@ -174,6 +179,7 @@ fn a_wait_that_never_ends_gives_up_with_a_line() {
     let m = Model { shows_mode: false, ..Model::left(PRTCAP_DEVICE) };
     assert_eq!(m.run(true), Some(PRTCAP_HOST));
     assert!(m.said(&format!("GSTS DOES NOT SHOW HOST AFTER {} US", MODE_LIMIT_US)));
+    no_rule_broken(&m);
     assert!(m.now.get() < 300 + MODE_LIMIT_US + 2_000);
 }
 
@@ -189,6 +195,7 @@ fn cores_it_cannot_start_are_not_written() {
         assert_eq!(m.run(true), None);
         assert!(m.writes().is_empty() && !m.events().contains(&Event::XhciStarted));
         assert!(m.said(line), "{:?}", m.lines());
+        no_rule_broken(m);
     }
     assert!(small.events().iter().all(|e| matches!(e, Event::Said(_))));
 }
@@ -248,6 +255,7 @@ fn a_host_only_core_sets_each_port_the_xhci_lists() {
     assert_eq!((m.word(gusb2phycfg(0)), m.word(gusb2phycfg(1))), (0x2500, 0x2500));
     assert_eq!((m.word(gusb3pipectl(0)), m.word(gusb3pipectl(1))), (0x010C_0002, 0x090E_0002));
     assert!(m.said("2 USB 2 AND 1 USB 3 PHY WORDS SET"));
+    no_rule_broken(&m);
 }
 
 #[test]
