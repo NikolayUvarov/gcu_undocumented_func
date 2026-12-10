@@ -216,3 +216,15 @@ maintainer then confirmed that the live motion and fish shape look normal on
 the attached monitor. This is Ubuntu monitor-demo evidence; no MIND display
 claim changes. Sources, build and
 control instructions remain in `/home/un/ascii-monitor/README-monitor.txt`.
+
+
+## Native USB follow-up — 2026-12-10
+
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#native-usb-console-and-eight-cpus--2026-12-10-20022013-utc)
+now records native CH340 enumeration, Effector hello/log and shell commands,
+eight online CPUs and recovery after a usb_host restart. The first Live
+boot still cannot supply writable data/link. This blocks checked transfers
+and is tracked in [the KRN request](../issues/requests-KRN.md#a-scoped-ram-transfer-directory-for-a-live-boot).
+Native SD/PCIe, Ethernet, the separate EHCI keyboard receiver and early UART
+capture remain separate unfinished items; Ubuntu's NVMe evidence does not
+establish MIND storage support.

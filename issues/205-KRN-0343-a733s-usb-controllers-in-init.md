@@ -1,6 +1,6 @@
 # 205-KRN-0343 — A733's USB controllers in init: the DWC3's xHCI from the device tree, for Effector's cable
 
-**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-10: init builds on `codex/205-PRT-0021-a733-firstboot`; native integration pending) · **Blocked by:** — (the driver's side is [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md), DRV's, made in parallel) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-10: native DWC3/CH340, console and usb_host restart observed; transfer and EHCI pending) · **Blocked by:** checked transfer: [Live RAM scope request](requests-KRN.md#a-scoped-ram-transfer-directory-for-a-live-boot) (the driver's side is [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md), DRV's, made in parallel) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -48,7 +48,7 @@ MOB's request of 2026-12-10, for [205-MOB-0023](205-MOB-0023-a733-boot-and-devic
 
 ## Acceptance criteria
 
-- [ ] Host tests: the DWC3 node found and bounded on the A733's shape, refused under another parent; they fail on `main` before the change.
+- [x] Host tests: the DWC3 node found and bounded on the A733's shape, refused under another parent; they fail on `main` before the change.
 - [ ] The QEMU suites (x86 and aarch64) pass unchanged.
 - [ ] On the board:
   - `usb_host` logs the controller and enumerates the CH340 and the Logitech receiver;
@@ -86,3 +86,17 @@ USB2-only limit. The private A733 tree says `super-speed-plus`; the MIND
 firmware candidate retains the trained USB3 combo PHY and PIPE clock as
 well as USB2. A synthetic fixture covers absent, full/high/super speeds and
 an unrecognized value. The board run uses the combined driver/init tree.
+
+
+## Native USB evidence — 2026-12-10
+
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#native-usb-console-and-eight-cpus--2026-12-10-20022013-utc)
+pins the 6095805fe OS image and d4996fea5 firmware. Two watchdog-bounded runs
+enumerated the CH340 and answered hello/log. The second also ran cpus/ps,
+reported all eight CPUs online, and recovered the cable and shell after
+usb_host was replaced with its boot image (PID 5 to 35). The shell stayed
+PID 32. The readonly Live volume blocks checked uploads; the separate EHCI
+receiver and physical unplug/replug remain open. Both trials returned to SD
+Ubuntu. The complete UART trace and firmware halt-failure injection remain
+unobserved. Combined ARM build/boot/USB QEMU checks passed; x86 regressions
+are running. No acceptance criterion with unfinished parts is closed.

@@ -1,6 +1,6 @@
 # 205-PRT-0021 — Orange Pi 4 Pro (A733): the boot contract
 
-**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-10: EFI and loader HANDOVER observed; kernel unconfirmed) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-10: native shell, eight CPUs and firmware-assisted DWC3 observed; full UART trace pending) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -184,3 +184,17 @@ read could fault or stall before it could report a refusal. This recovery
 branch builds against the pinned EDK2 platform; it has not been fault-injected
 on the physical board. The successful handoff still retains both PHYs and
 clocks and is unchanged.
+
+
+## Native USB evidence — 2026-12-10
+
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#native-usb-console-and-eight-cpus--2026-12-10-20022013-utc)
+pins the 6095805fe OS image and d4996fea5 firmware. Two watchdog-bounded runs
+enumerated the CH340 and answered hello/log. The second also ran cpus/ps,
+reported all eight CPUs online, and recovered the cable and shell after
+usb_host was replaced with its boot image (PID 5 to 35). The shell stayed
+PID 32. The readonly Live volume blocks checked uploads; the separate EHCI
+receiver and physical unplug/replug remain open. Both trials returned to SD
+Ubuntu. The complete UART trace and firmware halt-failure injection remain
+unobserved. Combined ARM build/boot/USB QEMU checks passed; x86 regressions
+are running. No acceptance criterion with unfinished parts is closed.
