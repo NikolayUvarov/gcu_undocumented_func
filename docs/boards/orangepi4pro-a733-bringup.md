@@ -306,7 +306,7 @@ native MIND link or verified bidirectional reliability.
 At the 17:32 trial the native binding found xHCI through PCI only; its board EHCI list
 contains H3, H616 and A64 compatibles, not A733's vendor nodes. The USB path
 therefore needs explicit A733 platform grants and controller/PHY initialization.
-The requests to [KRN](../../issues/requests-KRN.md#a733-usb-platform-grants)
+The requests to [KRN](../../issues/205-KRN-0343-a733s-usb-controllers-in-init.md)
 and [DRV](../../issues/requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10)
 name the observed port and the qualification needed. A USB serial converter
 plugged into the board is not the DEBUG UART adapter and cannot capture early
@@ -410,7 +410,7 @@ Tests were unchanged. These are regression results, not native USB evidence.
 
 At the end of the two short trials, the remaining USB acceptance was:
 - A checked upload is blocked by the read-only Live volume: init cannot
-  create or scope `data/link`. The [KRN request](../../issues/requests-KRN.md#a-scoped-ram-transfer-directory-for-a-live-boot)
+  create or scope `data/link`. The [KRN request](../../issues/205-KRN-0346-links-files-in-ram-on-a-live-boot.md)
   proposes a confined volatile RAM directory, shared with init's replacement
   reader; no writable persistent-storage behavior is claimed.
 - The Logitech receiver remains on the separate EHCI hub. It has not been

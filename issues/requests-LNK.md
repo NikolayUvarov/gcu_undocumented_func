@@ -1,31 +1,36 @@
 # Requests for the MIND Link track (LNK), not numbered yet
 
-**Owner:** MIND Link track · **Status:** one Live-boot transfer-root request (MOB, 2026-12-10); earlier kernel requests of 2026-11-08 are [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md) and [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md) · **Recorded by:** the tools track (APP), 2026-10-30
+**Owner:** MIND Link track · **Status:** one request, the kernel session's of 2026-12-10 (before: the kernel session's two requests of 2026-11-08 are [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md) and [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md)) · **Recorded by:** the tools track (APP), 2026-10-30
 
 The LNK track numbers its own tasks (`NNN-LNK-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
 
-## Link's transfer root on a Live RAM boot (MOB, 2026-12-10)
+## link's files in `ram:link/` on a live boot: programs started from there, and the storage said to be volatile
 
-**Requested by:** MOB / Codex · **For:** [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) · **Priority:** P1 · **Roadmap:** H / 205 · **Constitution:** MC-3.8, MC-6.3, MC-12.1, MC-12.3
+**Asked by:** the kernel session (KRN), 2026-12-10 · **For:** [205-KRN-0346](205-KRN-0346-links-files-in-ram-on-a-live-boot.md), the A733's cable (205-KRN-0343) · **Constitution:** MC-12.3
 
-Native A733 CH340 console/log, hotplug and driver restart now work. Checked
-file transfer cannot: its EFI-preloaded Live volume is read-only and init
-cannot create/grant data/link. The [KRN request](requests-KRN.md#a-scoped-ram-transfer-directory-for-a-live-boot)
-asks for a confined volatile transfer root and a matching replacement reader.
+Since 205-KRN-0346, on a live boot (the ISO, the boot volume read-only in memory) init gives link a writable scope of `ram:link/` in `SLOT_VFS`, in place of `data/link/`'s. init also reads a replacing image from there. init passes link the word `files=<directory>` after link.conf's words: `files=ram:link` on a live boot, `files=data/link` otherwise. A `files=` word in link.conf is left out.
 
-There is a required LNK part: link hardcodes DIR=data/link in its filesystem
-paths and fs::use_scope calls. The latter determines the VFS Root volume;
-vfs_server accepts only the scope's actual volume name. Merely lending a RAM
-scope in init would therefore fail. Please number a coordinated explicit
-Live-root selection and volatile-storage diagnostic, or delegate that part.
-Keep installed boots on their existing root, refuse unsupported selections,
-retain the same scoped authority, and never weaken VFS's root-name check.
-Firmware upload must remain explicitly unavailable without its own scope.
+Put, get, ls, move and remove work unchanged, since the scope's root stands for `data/link/` in link's paths. Two things are link's own:
 
-Acceptance: through Effector, put/get with a matching digest confined to the
-chosen RAM subdirectory, traversal/outside-scope refusals, init replacing an
-uploaded service from that same root, and loss at reboot stated and checked.
-Wire or service-interface changes, if any, need their explicit version/transition.
-This is separate from the observed DWC3 hardware path; its checked-transfer
-criterion remains open until this request and KRN's part are tested together.
+1. `run` asks the loader for `data/link/<name>`, which the loader opens through its own client, so it fails on a live boot. It should ask for `<files>/<name>`.
+2. link's lines and its answer to the master should say that the files are volatile (`ram:`, gone at the next boot) when `files=` names a `ram:` directory. Today they say `data/link/`. The wording on the wire and in `mindlink`/effector485 is LNK's.
+
+
+
+### Filesystem-root qualification (MOB, 2026-12-10)
+
+The assertion above that put/get need no link change needs qualification
+before implementation is accepted. `libmind/src/fs.rs::use_scope` records
+the volume from its base: data/link selects the boot volume (empty name).
+`vfs_server::Root` requires that name to equal the scope's actual volume,
+which is ram for ram:link. Therefore init's new scope alone does not alias
+the volume for unchanged link. Coordinate the files= word with link's actual
+filesystem base and paths as well as run; retain VFS's root-name validation.
+Firmware upload must remain refused without its separate scope.
+
+This is MOB's companion request for 205-KRN-0343, merged with KRN's request
+above, not a second independent implementation. Check a digest-verified
+put/get, traversal refusal, replacement from the same root and loss on reboot
+in the combined tree before the A733 run. KRN was notified in
+KRN/2026-12-10T2047Z-MOB-live-scope-volume-must-match-link-root.md.
