@@ -1,0 +1,31 @@
+# 205-PRT-0023 — A733's PCIe host after the firmware: MIND's own configuration access to the NVMe
+
+**Type:** board, PCIe host · **Owner:** `PRT`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** open (2026-12-10) · **Blocked by:** — (DRV's NVMe service is used as it is) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+
+## Problem
+
+MOB's request of 2026-12-10 ("A733 native PCIe host after firmware exit"), for [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+
+- Vendor Linux drives `sunxi-pcie-v300-rc` at 0x06000000. A bounded Gen1 retry exposes the Realtek 10ec:5765 NVMe.
+- Linux's NVMe root and the EFI probe's reads and writes work. MIND's own configuration access after the firmware exits is untested.
+
+## Plan
+
+1. **The host's windows and setup:** config/iATU windows and bus ranges, reset/power/PHY and the Gen1 sequence, interrupts or MSI, DMA width and cache ownership.
+   - The vendor's configuration aperture is not called ECAM until its semantics are shown.
+2. **Enumeration** through the kernel's PCI path. A grant for the host is a KRN task if one is needed.
+3. **The NVMe:**
+   - read first, verified;
+   - then write, flush and restart in a bounded MIND test region only;
+   - Ubuntu and the partition table preserved.
+4. MOB / Codex may make it on its branch citing this task; PRT reviews and lands it.
+
+## Acceptance criteria
+
+- [ ] On the board: the NVMe enumerated by MIND, its identity and capacity logged.
+- [ ] A verified read, then a bounded write, flush and restart. Recorded with the firmware and build IDs.
+- [ ] QEMU suites unchanged.
+
+## Related
+
+- [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md).
