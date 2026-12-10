@@ -134,6 +134,11 @@ The maintainer saw the aquarium on the MacBook Pro (release 202612100703, `main`
   - the edge is darker than the text at every brightness.
 
   57 tests pass, and `tests/aquarium_host.rs` 10.
+- **QEMU, at e38443046:**
+  - x86 on the i9:
+    - the `wm` suite passes, the aquarium's check among its tests (3729 glyphs read off the screen, 7403 points moving, its frame in 70 ms);
+    - the reef's 5 minutes at 1920 × 1080 on 4 CPUs: 19–22 ms a frame on average, 10.2 frames a second of 10, 0 ms dropped, 303 MiB free throughout, a key in 39 ms (median of 5).
+  - aarch64 on acc-2: the reef's 5 minutes at 800 × 600, 27–28 ms a frame on average, 10.7 frames a second, 0 ms dropped, a key in 15 ms (median).
 
 **Still to do:**
 - the 30-minute run at 1920 × 1080 on an x86 machine running MIND Core itself, with its input latency;
