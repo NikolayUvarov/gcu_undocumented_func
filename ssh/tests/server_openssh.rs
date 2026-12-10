@@ -6,7 +6,9 @@
 //! refusal and write in the owner's log. Needs OpenSSH's client from 8.7 (`MIND_SSH`, default ssh; `scp -s`) and ssh-keygen.
 #![cfg(feature = "server")]
 use ssh::server::{self, Attrs, Event, Files, Owner, Rights, NO_SUCH_FILE, PERMISSION_DENIED, FAILURE};
-use ssh::{Error, Io, Keys};
+mod common;
+use common::Driven;
+use ssh::{Answer, Error, Io, Keys, Purpose};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -285,21 +287,20 @@ fn this_crates_own_client() {
     let data: Vec<u8> = (0..70_000u32).map(|i| (i % 253) as u8).collect();
     std::fs::write(f.files.join("own.bin"), &data).unwrap();
     let pin: [u8; 32] = { use sha2::Digest; sha2::Sha256::digest(ssh::login::key_blob(&f.host)).into() };
-    let stream = TcpStream::connect(("127.0.0.1", f.port)).unwrap();
     let mut key = ClientKey(ed25519_dalek::SigningKey::from_bytes(&OUR_CLIENT));
-    let mut session = ssh::connect(Tcp(stream), "mind", &pin, &mut key, random).expect("logged in");
-    let file = session.open("/own.bin").unwrap();
-    assert_eq!(session.size(&file).unwrap(), Some(data.len() as u64));
+    let mut session = Driven::connect(Purpose::Sftp, f.port, "mind", pin, &mut key).expect("logged in");
+    let Ok(Answer::Handle(file)) = session.ask(&mut key, |c| c.open(b"/own.bin")) else { panic!("open") };
+    assert!(matches!(session.ask(&mut key, |c| c.size(&file)), Ok(Answer::Size(Some(n))) if n == data.len() as u64));
     let mut got = Vec::new();
-    let mut buffer = vec![0u8; ssh::session::READ_MAX];
     loop {
-        let n = session.read(&file, got.len() as u64, &mut buffer).unwrap();
-        if n == 0 { break; }
-        got.extend_from_slice(&buffer[..n]);
+        let at = got.len() as u64;
+        let Ok(Answer::Data(chunk)) = session.ask(&mut key, |c| c.read(&file, at, ssh::client::READ_MAX as u32)) else { panic!("read") };
+        if chunk.is_empty() { break; }
+        got.extend_from_slice(&chunk);
     }
     assert_eq!(got, data);
-    session.close(file).unwrap();
-    assert!(matches!(session.open("/missing.bin"), Err(Error::Status(2))));
+    assert!(matches!(session.ask(&mut key, |c| c.close(file)), Ok(Answer::Done)));
+    assert!(matches!(session.ask(&mut key, |c| c.open(b"/missing.bin")), Err(Error::Status(2))));
     let _ = std::fs::remove_dir_all(&f.dir);
 }
 

@@ -7,7 +7,7 @@
 #![cfg(feature = "server")]
 use sha2::Digest;
 use ssh::server::{self, Attrs, Event, Files, Owner, Rights, FAILURE, NO_SUCH_FILE};
-use ssh::transport::Transport;
+use ssh::transport::{Kexed, Transport};
 use ssh::{Error, Io, Keys};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -353,7 +353,10 @@ fn the_payloads_after_the_key_exchange() {
     for i in 0..iterations {
         let (client, server) = pipe();
         let server = spawn(server, rights.clone(), counts.clone(), signed.clone());
-        let mut t = Transport::connect(client, &pin, &mut client_random).expect("the key exchange with this crate's client");
+        // The pipe blocks for the server's bytes, so the stepped exchange goes to its end at once.
+        let mut t = Transport::new(client);
+        let mut kex = t.start(&mut client_random).expect("KEXINIT");
+        assert_eq!(t.exchange(&mut kex, Some(&pin), &mut client_random).expect("the key exchange with this crate's client"), Kexed::Done);
         let key = &keys[rng.below(keys.len())];
         let mut payloads = script(&t.session_id, key, rng.below(4));
         // Each payload kept, mutated, dropped or followed by a random one; some runs keep the whole script.
