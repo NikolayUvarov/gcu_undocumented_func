@@ -1,10 +1,10 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: native EFI and loader HANDOVER observed; kernel unconfirmed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: native EFI and loader HANDOVER observed; kernel unconfirmed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](requests-PRT.md#aarch64-elf-instruction-visibility-at-the-firmware-handoff) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
-The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NPU and peripherals. The existing board images target H5/H618. The A733 vendor boot package overlaps their disk layout, its U-Boot disables UEFI loading, and its DT/resource bindings differ. A working Ubuntu installation is available on a validated replacement microSD. A bounded Gen1 link retry now makes the HUADISK NVMe usable after Ubuntu's SD-root boot; native MIND support and NVMe-root boot remain unimplemented.
+The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NPU and peripherals. The existing board images target H5/H618. The A733 vendor boot package overlaps their disk layout, its U-Boot disables UEFI loading, and its DT/resource bindings differ. A working Ubuntu installation is available on a validated replacement microSD. A bounded Gen1 link retry makes the HUADISK NVMe usable. Ubuntu's SD-loader/NVMe-root trial and return to SD are verified; native MIND boot/storage and SD-less boot remain unverified.
 
 ## Plan
 
@@ -59,3 +59,9 @@ in fast-test. Host checks and initial QEMU groups pass; expanded regressions
 are ongoing and have initial x86 failures awaiting isolated checks. There is
 no full green gate or native MIND support claim. The physical observation
 needed next is recorded in [issues-human](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation).
+
+The loader's AArch64 ELF instruction visibility and the EL1 page-table
+transition are now explicit [PRT review requests](requests-PRT.md#aarch64-elf-instruction-visibility-at-the-firmware-handoff).
+Native boot completion also waits for that review; these are source-level
+questions, not diagnosed causes of the board's stop. No change to the generic
+loader or MMU is included in MOB's delegated DT/watchdog implementation.
