@@ -87,13 +87,18 @@ board run before this recovery mechanism can be called tested.
 FAT volume. The mode is exactly `probe\n` or `mind\n`. It validates the A733
 compatible and eight CPU IDs, checks and reserves every DT reservation,
 rounding outward to AArch64 EDK2's 64 KiB reserved-memory granularity,
-installs the DT configuration table, and records its entry EL, DT hash,
+installs the DT configuration table, and records its entry EL, that EL's
+SCTLR/TCR/TTBR0/MAIR and ID_AA64MMFR0_EL1, DT hash,
 GOP and a **pre-handoff** memory map. This is not the kernel's final map.
 Probe mode then resets to Ubuntu. Mind mode finds exactly one filesystem
 whose `MINDTARGET` file is `MIND-A733-VOLUME 1\n`, and starts its original
 `EFI/BOOT/BOOTAA64.EFI` with a complete device path. The MIND volume and its
 signed manifest remain unmodified. An ambiguous target or failed log flush
 refuses the handoff. No successful kernel entry is inferred from `StartImage`.
+The MMU registers are read without changing them, before child loading; they
+describe the firmware's initial map, not the kernel's eventual configuration.
+`test_probe.py` exercises valid snapshots at EL1 and EL2 and both DT refusal
+cases under AAVMF/QEMU; this is not A733 hardware emulation.
 
 Build on the track branch:
 
