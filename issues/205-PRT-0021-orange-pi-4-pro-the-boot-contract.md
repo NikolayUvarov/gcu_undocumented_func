@@ -172,3 +172,15 @@ uImage packaging. uImage SHA-256 is
 `496aa034485fe004e03c9f5e48bb6196fbd41c7f55f54b56d3971d1996c7a51d`.
 `tools/a733_firmware/test_usb_handoff.py` exercises the actual C halt helper;
 the physical USB enumeration and recovery checks remain pending.
+
+### Refused USB handoff — 2026-12-10
+
+If the bounded firmware halt fails, the MIND firmware candidate now performs
+the original USB reset/power-down and requests an EFI cold reset, without
+returning to the loader. The consumed trial flag selects Ubuntu. If EFI reset
+returns unexpectedly, the firmware stays stopped for the already armed trial
+watchdog. Returning to MIND after gating the bus was unsafe: init's first MMIO
+read could fault or stall before it could report a refusal. This recovery
+branch builds against the pinned EDK2 platform; it has not been fault-injected
+on the physical board. The successful handoff still retains both PHYs and
+clocks and is unchanged.
