@@ -13430,7 +13430,10 @@ def sshc_window(vm, server, cols, rows):
     since = len(vm.log)
     small, full = server.dir / "size-small", server.dir / "size-full"
     vm.send_bytes(f"ssh -p {server.port} {server.user}@10.0.2.2\r".encode())
-    vm.logged(f'"ssh {server.user}@10.0.2.2:{server.port}"', since, timeout=60)  # its window
+    try:
+        vm.logged(f'"ssh {server.user}@10.0.2.2:{server.port}"', since, timeout=60)  # its window
+    except AssertionError:
+        raise AssertionError(("no window of sshc; the screen:", screen_text(vm)))  # what the shell's window said
     def size(path, command):
         deadline = time.monotonic() + 60
         while not (path.exists() and path.read_text().strip()):
