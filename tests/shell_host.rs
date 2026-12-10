@@ -146,6 +146,9 @@ fn a_client_gets_the_observing_commands_at_once_and_asks_for_the_others() {
     let taken = |line: &str| taken_by(line, Client::Program);
     // At once: what system information gives any program that asks for it.
     for line in ["ps", " QUOTAS ", "free", "ip", "netgrants", "date", "netpolicy", "sync", "endpoints"] { assert_eq!(taken(line), Taken::Now, "{}", line); }
+    // The levels and the screens' places, which wm's Settings set (000-APP-0076, 177-APP-0094): they change no authority.
+    for line in ["volume 40", "mic boost on", "screen", "screen place HDMI-A-1 left-of DP-2 end"] { assert_eq!(taken(line), Taken::Now, "{}", line); }
+    assert_eq!(taken("screen place HDMI-A-1 left-of DP-2 > data/x.txt"), Taken::Asked, "a file written in the shell's name is asked");
     // What a command or program does (000-APP-0054): text only.
     for line in ["help kill", "help", "HELP fm"] { assert_eq!(taken(line), Taken::Now, "{}", line); }
     // In the shell's window once the user agrees there: what changes the machine or reaches beyond it, and a script by its
