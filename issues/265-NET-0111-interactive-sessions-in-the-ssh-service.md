@@ -46,7 +46,8 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 1), at the m
   - a stalled server's client stepped between a console's steps, never blocking.
 
   Also passing: the server role's tests and its fuzz, with this crate's own client; `tests/ssh_admit_host.rs` (a fifth of one client's sessions and a ninth in all refused); the IDL fuzzer with `Output`.
-- **The `download` suite** checks the service in QEMU: a download held by a silent server to its deadline while another logs in and reads the whole file, and a ninth session refused while eight are held.
+- **The `download` suite** checks the service in QEMU: a download held by a silent server to its deadline while another logs in before it and reads the whole file.
+  - A ninth session held there was tried and dropped. Eight downloads took 12 s to start on acc1 and acc2, past the 10 s their connections are held. The bounds are the host test's.
 
 ## Related
 

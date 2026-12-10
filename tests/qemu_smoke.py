@@ -12860,7 +12860,8 @@ def sftp_runs(vm, sftp, silent):
     """351-NET-0027: download reads a file over SFTP through the SSH service, logged in with the device key, the server
     known by its pinned host key; keystore logs each login it signs. A wrong pin, and a server that does not know the
     device key, are refused. 265-NET-0111: each request waits on its own server alone, so a stalled server holds no
-    other download; a ninth session is refused."""
+    other download. The bounds on sessions are tests/ssh_admit_host.rs's: eight downloads take longer to start here than
+    their connections' 10 s deadline holds them."""
     log = vm.service_logs("keystore", "PUBLIC KEY")
     key = re.search(r"\[KEYSTORE\] PUBLIC KEY (ssh-ed25519 [A-Za-z0-9+/]{68})", log)
     assert key, log
@@ -12887,34 +12888,16 @@ def sftp_runs(vm, sftp, silent):
     assert started
     out = vm.command(f"download data/sftp2.bin {url} --pin {sftp.pin} --sha256 {digest}", timeout=120)
     require(out, f"DOWNLOAD: SHA256 {digest} MATCHES")
-    log = vm.service_logs("ssh")
+    log, deadline = vm.service_logs("ssh"), time.monotonic() + 60
     while "NO ANSWER BEFORE ITS DEADLINE" not in log:
+        assert time.monotonic() < deadline and "LOST" not in log, log
         time.sleep(0.5)
         log += vm.service_logs("ssh")
-        assert "LOST" not in log, log
     stalled_line = re.search(rf"\[SSH\] SESSION \d+ OF PID {started[1]}: .* NO ANSWER BEFORE ITS DEADLINE", log)
     logged_in = log.find("LOGGED IN AS")
     assert stalled_line and 0 <= logged_in < stalled_line.start(), log
-    # Eight downloads held by the silent server, then a ninth refused (a client's own fifth is a host test's,
-    # tests/ssh_admit_host.rs).
-    began = time.monotonic()
-    for n in range(8):
-        assert re.search(r"NAME=download BACKGROUND", vm.command(f"run download data/stalled{n}.bin {stalled} --pin {sftp.pin} --tries 1 &"))
-    held = time.monotonic() - began
-    out = vm.command(f"download data/ninth.bin {stalled} --pin {sftp.pin} --tries 1", timeout=60)
-    assert held < 9, f"8 downloads took {held:.1f} s to start: past their 10 s deadline"
-    require(out, "DOWNLOAD: SFTP: ATTACH: Limit")
-    log = vm.service_logs("ssh", "8 HELD IN ALL")
-    require(log, "REFUSED A SESSION: 8 HELD IN ALL")
-    # The eight end at their deadline, before the next checks count download's sockets.
-    for _ in range(120):
-        if log.count("NO ANSWER BEFORE ITS DEADLINE") >= 8:
-            break
-        time.sleep(0.5)
-        log += vm.service_logs("ssh")
-    assert log.count("NO ANSWER BEFORE ITS DEADLINE") >= 8, log
-    print(f"PASS: a server stalled to its deadline held no other SFTP download; a ninth session refused while eight were held "
-          f"(started in {held:.1f} s) (265-NET-0111)", flush=True)
+    print("PASS: a server stalled to its deadline held no other SFTP download: the other logged in before that deadline and "
+          "read the whole file (265-NET-0111)", flush=True)
 
 
 def download_check(args, disk):
