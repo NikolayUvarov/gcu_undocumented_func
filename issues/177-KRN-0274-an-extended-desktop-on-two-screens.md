@@ -1,6 +1,6 @@
 # 177-KRN-0274 — The desk over all the screens: one desktop shown across every monitor, the compositor's part of 177's step 2
 
-**Type:** `compositor`, IDL (`display.wit`), design with APP · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-12-03: `display.wit` 1.7 and the compositor's side on `claude/177-KRN-0274-one-desk`; APP answered one desk, `KRN/2026-12-02T1245Z-APP-…`; `place` is relative, KRN's answer `APP/…-KRN-re-one-desk-…`) · **Blocked by:** — · **Main task:** [177](177-display-output.md) (step 2), for [213](213-amd-ryzen-pc.md)'s three monitors · **Constitution:** MC-3.11, MC-6.1, MC-12.3, MC-12.4
+**Type:** `compositor`, IDL (`display.wit`), design with APP · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-12-10: `display.wit` 1.7 in `main` since round 217; the mirror's return host-tested and the run on the Ryzen remain) · **Blocked by:** — · **Main task:** [177](177-display-output.md) (step 2), for [213](213-amd-ryzen-pc.md)'s three monitors · **Constitution:** MC-3.11, MC-6.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -48,7 +48,7 @@ The maintainer asked for this twice.
   - [x] the copy within each screen's bounds and the surface's;
   - the mirror back when the task in front changes or the surface goes.
 - [x] **No screen's part of the desk is scaled** (DRV's ask, 2026-11-27): text drawn on the desk is copied 1:1 to each screen. A host test shows each screen's part copied pixel for pixel, and no scaled copy can pass for it. The mirror, while another task is in front, blends what it shrinks ([213-KRN-0290](../issues-done/213-KRN-0290-the-mirror-averages-what-it-shrinks.done)).
-- [ ] QEMU: every gate group passes with no driver screen.
+- [x] QEMU: every gate group passes with no driver screen (round 217's gate on 26aaf9a19210, 2026-12-10).
 - [ ] **On the Ryzen with its three monitors** (MC-12.1): one desk across them; the pointer and a window cross each edge; the marks show on all three.
 
 ## Progress
@@ -85,6 +85,8 @@ The maintainer asked for this twice.
 
   The first x86 run here stopped in `boot`'s `bar_move_check`: the edu device's MSI storm was not seen within 120 s while this container ran builds beside it. The same check passed on acc1. The gate runs every group.
 - **Still not done:** the mirror's return host-tested, and the run on the Ryzen.
+
+**In `main` since round 217** (26aaf9a19210, 2026-12-10), with APP's 000-APP-0171 and 265-NET-0111. Its gate passed all 54 groups on acc1, acc2 and x32, QEMU with no driver screen; this machine's x86 `bar_move_check` stop did not recur there. `wm`'s desk (177-APP-0094, part 2) can take 1.7 from `main`.
 
 ## Related
 
