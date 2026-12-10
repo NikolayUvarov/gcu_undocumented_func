@@ -109,6 +109,11 @@ KRN has not answered the question of 2026-12-09 (`KRN/2026-12-09T0507Z-APP-…` 
 
   - **What these say.** On this target the plain f32 loops go through soft-float routines, and NEON's multiply-adds take f32 products ten times faster in QEMU. QEMU emulates each NEON instruction through helpers, while it translates integer loops well, so i8 shows no gain here; the toy model's products are too small for either. A processor's own figures come from a board (MC-12.1).
 - **The model timed once, found on x86** (the `tools` suite at `3aae78f9f`, i9, QEMU 8.2.2, 4 CPUs, no AVX2 in QEMU's CPU, so no SIMD; 17 checks passed): it gave 93 ms on one CPU and 7 ms on four, as the first run paid alone for what the model sets up once. `dictate --bench` now times the model three times like the products and keeps the best, as this issue's plan said; the suite's line names it `MODEL`.
+- **Again at `e2bfe9305`** (i9, QEMU 8.2.2, 4 CPUs): the `tools` suite passed on x86-64 and on aarch64, 17 checks each. The model's times, now the best of three, on one CPU and on four:
+  - x86-64, no SIMD: 7.9 and 7.7 ms;
+  - aarch64, NEON: 69.9 and 69.0 ms; no SIMD: 67.5 and 66.7 ms. This model's products are too small for the workers or for NEON to help.
+
+  The products' times and the check against the plain loops were as at `8d3e848c5`: NEON f32 174 → 48 ms against 1,870 → 518 ms; 612 products, f32 at most 1.9e-7 off.
 - **Still to do:** `dictate --bench` on a board running MIND Core and on the Ryzen (the acceptance criterion), by hand, as the Effector agent there runs only `health`; the hard-float target, if KRN chooses it, for the compiler's own vectorizing.
 - **Docs:** `docs/voice/README.md` and `README_RU.md`, section 7.
 
