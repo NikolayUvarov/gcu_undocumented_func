@@ -157,3 +157,18 @@ pins the run, firmware and kernel. This supersedes the earlier absence of a
 kernel observation; the UART-trace criterion stays open. The automatic return
 to Ubuntu is consistent with the deliberately enabled watchdog test. No
 loader or MMU correction was needed to obtain this observation.
+
+## USB firmware handoff — 2026-12-10
+
+For 205-KRN-0343 / 205-DRV-0136, the MIND firmware variant now identifies and
+halts the DWC3 within a bounded wait before retaining its clocks and PHY.
+It leaves the EHCI/OHCI blocks reset; if the DWC3 halt cannot be established,
+the original USB power-down path remains. The callback allocates nothing.
+This keeps platform power/PHY authority out of usb_host and does not claim a
+native PHY driver. Init separately refuses an unusable inherited controller.
+
+The pinned-source local build completed for both the firmware and its checked
+uImage packaging. uImage SHA-256 is
+`496aa034485fe004e03c9f5e48bb6196fbd41c7f55f54b56d3971d1996c7a51d`.
+`tools/a733_firmware/test_usb_handoff.py` exercises the actual C halt helper;
+the physical USB enumeration and recovery checks remain pending.
