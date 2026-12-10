@@ -6,8 +6,9 @@
 //! every handoff continuous with no fish made or lost there. 000-APP-0173: a morsel eaten once by one fish and back
 //! where the seed puts it, food eaten and drawn in every camera mode within its pool, the unicornfish's and the moray's
 //! shapes and swimming apart from the others, and beams that stand in the world as the camera moves and turns.
-//! 000-APP-0174: the intelligence off by default, no decision asked while off, `on` refused by name without a model
-//! or a backend, decisions bounded a step and put off within the pool, the fish and the camera kept across a switch.
+//! 000-APP-0174: the intelligence off by default, no decision asked while off, `on` refused by name on an absent backend
+//! or without the model's memory, decisions bounded a step and put off within the pool, the fish and the camera kept
+//! across a switch, steering-v1 in Q16.16 within 1e-3 of the float network, and the fish it steers eating and in the water.
 #![allow(dead_code)]
 extern crate alloc;
 
@@ -23,6 +24,7 @@ use aquarium::draw::{ahead, shafts, Grid, View, FIN, FISH, FOOD};
 use aquarium::math::{self, atan2, cos, exp_neg, mul, q, sin, sqrt, turn_to, Rng, F, ONE, V3};
 use aquarium::world::{schedule, Eye, World, DWELL_MS, EASE_MS, FLOOR, LEG, SEG, TRAVEL_MS};
 use aquarium::brain::{Brain, Steer, BUDGET_US, DECIDE_EVERY, PER_STEP};
+use aquarium::steering;
 use aquarium::world::MAX_FISH;
 use aquarium::{Aquarium, Backend, Cell, Follow, Motion, Phase, Refusal, Settings, Showtimes, CATCH_UP, STEP_MS};
 
@@ -694,20 +696,20 @@ fn beams_follow_the_camera_through_first_person_and_showcase() {
 
 // 000-APP-0174 ---------------------------------------------------------------------------------------------------
 
-// A steering model for the tests: every fish it is asked about swims to one place, and it counts the calls.
-struct Towards { at: V3, calls: u64, asked: Vec<u64> }
+// A steering model for the tests: every fish it is asked about swims one way, and it counts the calls.
+struct Towards { way: V3, calls: u64, asked: Vec<u64> }
 impl Steer for Towards {
-    fn decide(&mut self, world: &World, i: usize) -> Option<(V3, F)> {
+    fn decide(&mut self, world: &World, i: usize) -> Option<V3> {
         self.calls += 1;
         self.asked.push(world.fish[i].id);
-        Some((self.at, q!(0.9)))
+        Some(self.way)
     }
 }
 
 // A model that shares its count with the test once it is in the scene.
 struct Shared(Rc<RefCell<u64>>);
 impl Steer for Shared {
-    fn decide(&mut self, _: &World, _: usize) -> Option<(V3, F)> { *self.0.borrow_mut() += 1; None }
+    fn decide(&mut self, _: &World, _: usize) -> Option<V3> { *self.0.borrow_mut() += 1; None }
 }
 
 fn ids(a: &Aquarium) -> Vec<u64> { let mut v: Vec<u64> = a.world().fish.iter().map(|f| f.id).collect(); v.sort_unstable(); v }
@@ -719,11 +721,13 @@ fn off_by_default_no_decision_is_asked_and_the_rules_steer_alone() {
     let calls = Rc::new(RefCell::new(0));
     let mut a = Aquarium::new(settings(Motion::Travel), 11, 120, 40).unwrap();
     let mut rules = Aquarium::new(settings(Motion::Travel), 11, 120, 40).unwrap();
+    assert_eq!(a.workspace(), rules.workspace(), "off, no model is held");
     a.load(Box::new(Shared(calls.clone())));
     assert_eq!(a.mind(), None);
     for _ in 0..2_000 { a.advance(STEP_MS); rules.advance(STEP_MS); }
     assert_eq!((*calls.borrow(), a.brain.made, a.brain.steps, a.brain.waiting()), (0, 0, 0, 0), "off: no model called, no line kept");
     assert_eq!(a.digest(), rules.digest(), "off, a model in changes nothing");
+    assert!(a.world().fish.iter().all(|f| f.steer.is_none()));
     // On, it is asked: each fish at most once in DECIDE_EVERY steps.
     assert!(a.configure(Settings { intelligence: true, ..settings(Motion::Travel) }));
     assert_eq!(a.mind(), Some(Ok(Backend::Cpu)));
@@ -739,15 +743,21 @@ fn off_by_default_no_decision_is_asked_and_the_rules_steer_alone() {
 }
 
 #[test]
-fn on_is_refused_by_name_without_a_model_or_on_an_absent_backend() {
+fn on_is_refused_by_name_on_an_absent_backend_or_without_the_models_memory() {
     let on = Settings { intelligence: true, ..settings(Motion::Aquarium) };
+    let bare = Aquarium::new(settings(Motion::Aquarium), 3, 120, 40).unwrap().workspace();
+    // On, steering-v1 is in, within the scene's memory.
     let mut a = Aquarium::new(on, 3, 120, 40).unwrap();
-    let mut rules = Aquarium::new(settings(Motion::Aquarium), 3, 120, 40).unwrap();
-    assert_eq!(a.mind(), Some(Err(Refusal::NoModel)));
-    assert_eq!(a.mind_news(), Some(Some(Err(Refusal::NoModel))), "told at the start");
+    assert_eq!(a.mind(), Some(Ok(Backend::Cpu)));
+    assert_eq!(a.workspace(), bare + steering::WEIGHTS * 4, "the model's weights counted");
+    assert_eq!(a.mind_news(), Some(Some(Ok(Backend::Cpu))), "told at the start");
     assert_eq!(a.mind_news(), None, "and once");
-    for _ in 0..1_000 { a.advance(STEP_MS); rules.advance(STEP_MS); }
-    assert_eq!((a.digest(), a.brain.steps), (rules.digest(), 0), "refused: the rules steer, nothing faked");
+    // A budget without room for it: refused by name, the rules steering, nothing faked.
+    let mut tight = Aquarium::within(on, 3, 120, 40, bare + 1024).unwrap();
+    let mut rules = Aquarium::new(settings(Motion::Aquarium), 3, 120, 40).unwrap();
+    assert_eq!(tight.mind(), Some(Err(Refusal::Memory)));
+    for _ in 0..1_000 { tight.advance(STEP_MS); rules.advance(STEP_MS); }
+    assert_eq!((tight.digest(), tight.brain.steps), (rules.digest(), 0));
     // The NPU is named and refused, never replaced by the CPU in silence.
     let calls = Rc::new(RefCell::new(0));
     a.load(Box::new(Shared(calls.clone())));
@@ -756,6 +766,7 @@ fn on_is_refused_by_name_without_a_model_or_on_an_absent_backend() {
     assert_eq!(a.mind_news(), Some(Some(Err(Refusal::Backend(Backend::Npu)))));
     for _ in 0..200 { a.advance(STEP_MS); }
     assert_eq!(*calls.borrow(), 0);
+    assert!(a.world().fish.iter().all(|f| f.steer.is_none()), "the rules steer again");
     assert!(a.configure(on));
     assert_eq!(a.mind_news(), Some(Some(Ok(Backend::Cpu))));
     a.advance(STEP_MS * 5);
@@ -768,7 +779,7 @@ fn on_is_refused_by_name_without_a_model_or_on_an_absent_backend() {
 #[test]
 fn decisions_are_bounded_a_step_and_put_off_within_the_pool() {
     let mut w = World::new(0x174, Motion::Travel, 5, 5).unwrap();
-    let mut model = Towards { at: V3::new(0, 0, q!(20.0)), calls: 0, asked: Vec::new() };
+    let mut model = Towards { way: V3::new(0, 0, ONE), calls: 0, asked: Vec::new() };
     // A clock with time to spare: PER_STEP decisions a step at most, the rest put off to the next, and the line drains.
     let (mut brain, mut most, mut left) = (Brain::default(), 0, 0);
     for _ in 0..1_200 {
@@ -783,12 +794,11 @@ fn decisions_are_bounded_a_step_and_put_off_within_the_pool() {
     eprintln!("{} fish: {} due in a step at most, {} left; {} made, {} put off", w.fish.len(), most, left, brain.made, brain.put_off);
     assert!(brain.made > 0 && brain.made == model.calls, "{} made", brain.made);
     assert!(left < PER_STEP && brain.put_off * 10 < brain.made, "{} left at most, {} put off", left, brain.put_off);
-    // A decision just made holds: the fish swims for the model's place at its pace.
+    // A decision just made holds: the fish swims the model's way.
     brain.due(&w);
     let first = brain.line()[0];
     brain.think(&mut w, &mut model, &mut || 0);
-    let f = w.fish.iter().find(|f| f.id == first).unwrap();
-    assert_eq!((f.target, f.cruise), (model.at, q!(0.9)));
+    assert_eq!(w.fish.iter().find(|f| f.id == first).unwrap().steer, Some(model.way));
     // A slow clock: 700 µs a reading, so the budget takes two a step; the rest are put off, each fish once in the line,
     // and the line never longer than the pool or the reef's fish.
     let (mut slow, mut tick) = (Brain::default(), 0u64);
@@ -815,7 +825,6 @@ fn decisions_are_bounded_a_step_and_put_off_within_the_pool() {
 fn switching_the_intelligence_keeps_the_fish_and_the_camera() {
     for motion in [Motion::Travel, Motion::FishEye] {
         let mut a = Aquarium::new(settings(motion), 21, 120, 40).unwrap();
-        a.load(Box::new(Towards { at: V3::new(0, 0, q!(10.0)), calls: 0, asked: Vec::new() }));
         let mut worst = 0;
         for step in 0..1_200 {
             if step % 300 == 150 {
@@ -823,6 +832,7 @@ fn switching_the_intelligence_keeps_the_fish_and_the_camera() {
                 let (fish, eye, seed) = (ids(&a), a.world().eye, a.seed);
                 assert!(a.configure(Settings { intelligence: on, ..settings(motion) }));
                 assert_eq!((ids(&a), a.world().eye, a.seed), (fish, eye, seed), "{:?}: the switch keeps the fish and the camera", motion);
+                assert_eq!(a.mind(), if on { Some(Ok(Backend::Cpu)) } else { None });
             }
             let before = (a.world().eye, absolute(a.world(), a.world().eye.at).1);
             a.advance(STEP_MS);
@@ -832,4 +842,86 @@ fn switching_the_intelligence_keeps_the_fish_and_the_camera() {
         assert!(worst < q!(0.5) as i64, "{:?}: the camera moved {} in one step", motion, worst);
         assert!(a.brain.made > 0);
     }
+}
+
+// steering-v1 in float64, from the same float32 arrays: the reference's own sums.
+fn float_run(x: &[f64; 16]) -> [f64; 3] {
+    let arrays: Vec<Vec<f64>> = steering::ARRAYS.iter().map(|b| b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64).collect()).collect();
+    let dense = |input: &[f64], w: &[f64], b: &[f64], relu: bool| -> Vec<f64> {
+        (0..b.len()).map(|j| { let v = b[j] + input.iter().enumerate().map(|(i, x)| x * w[i * b.len() + j]).sum::<f64>(); if relu { v.max(0.0) } else { v } }).collect()
+    };
+    let h0 = dense(x, &arrays[0], &arrays[1], true);
+    let h1 = dense(&h0, &arrays[2], &arrays[3], true);
+    let y = dense(&h1, &arrays[4], &arrays[5], false);
+    [y[0], y[1], y[2]]
+}
+
+#[test]
+fn steering_v1_in_fixed_point_keeps_to_the_float_network() {
+    // The weights: each float32 the nearest Q16.16.
+    for bytes in steering::ARRAYS {
+        for c in bytes.chunks_exact(4) {
+            let w = f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64;
+            let fixed = steering::fixed(u32::from_le_bytes([c[0], c[1], c[2], c[3]])).unwrap();
+            assert!((fixed as f64 - w * 65536.0).abs() <= 0.5 + 1e-9, "{} as {}", w, fixed);
+        }
+    }
+    assert_eq!((steering::fixed(0x7F80_0000), steering::fixed(0x7FC0_0000), steering::fixed(0x4780_0000)), (None, None, None), "infinity, NaN, 65536");
+    assert_eq!((steering::fixed(0x3F80_0000), steering::fixed(0xBF00_0000), steering::fixed(0)), (Some(ONE), Some(-ONE / 2), Some(0)));
+    // The outputs within 1e-3 of float64's, declared before the run, on the training's ranges and on the reef's own.
+    let mlp = steering::Mlp::v1().unwrap();
+    let mut rng = Rng::new(0x5EED);
+    let mut inputs: Vec<[F; 16]> = (0..4_000).map(|_| {
+        let mut x = [0; 16];
+        for (k, v) in x.iter_mut().enumerate() { *v = if k == 12 || k == 13 { rng.unit() } else { rng.range(-ONE, ONE) }; }
+        x
+    }).collect();
+    let mut a = Aquarium::new(Settings { intelligence: true, density: 5, ..settings(Motion::Travel) }, 9, 120, 40).unwrap();
+    for _ in 0..200 {
+        for _ in 0..20 { a.advance(STEP_MS); }
+        inputs.extend((0..a.world().fish.len()).map(|i| steering::features(a.world(), i)));
+    }
+    let mut worst: f64 = 0.0;
+    for x in &inputs {
+        let float = float_run(&x.map(|v| v as f64 / 65536.0));
+        let fixed = mlp.run(x);
+        for k in 0..3 { worst = worst.max((fixed[k] as f64 / 65536.0 - float[k]).abs()); }
+    }
+    eprintln!("steering-v1 in Q16.16: {} inputs, {:.2e} at most from float64", inputs.len(), worst);
+    assert!(worst < 1e-3, "{}", worst);
+}
+
+#[test]
+fn the_model_steers_the_fish_to_their_aims_and_keeps_them_in_the_water() {
+    let on = Settings { intelligence: true, density: 4, ..settings(Motion::Travel) };
+    // The same seed and steps, the clock still: the same scene; apart from the rules' own.
+    let run = |s: Settings| { let mut a = Aquarium::new(s, 0x5A, 160, 48).unwrap(); for _ in 0..1_200 { a.advance(STEP_MS); } a.digest() };
+    assert_eq!(run(on), run(on));
+    assert_ne!(run(on), run(settings(Motion::Travel)));
+    // Five minutes with steering-v1 in every camera motion: the scene sane, fish still eat and none leaves the water.
+    for motion in [Motion::Aquarium, Motion::Travel, Motion::FishEye, Motion::Showcase] {
+        let mut a = Aquarium::new(Settings { motion, ..on }, 0x5A, 160, 48).unwrap();
+        let (mut steered, mut low, mut high) = (0, ONE, -ONE);
+        for _ in 0..6_000 {
+            a.advance(STEP_MS);
+            assert!(a.check().is_ok());
+            for f in &a.world().fish { (low, high) = (low.min(f.pos.y), high.max(f.pos.y)); steered += f.steer.is_some() as u64; }
+        }
+        let w = a.world();
+        eprintln!("{:?}: {} decisions, {} put off, {} eaten, y from {:.2} to {:.2}", motion, a.brain.made, a.brain.put_off, w.eaten, low as f64 / 65536.0, high as f64 / 65536.0);
+        assert!(a.brain.made > 1_000 && steered > 0 && w.eaten > 0, "{:?}: {} decisions, {} eaten", motion, a.brain.made, w.eaten);
+        assert!(low > FLOOR && high < q!(1.2), "{:?}: y from {} to {}", motion, low, high);
+    }
+    // At the water's top, level with its aim, a fish is sent down; over the sand, up.
+    let mut a = Aquarium::new(Settings { motion: Motion::Aquarium, ..on }, 0x5A, 160, 48).unwrap();
+    let mlp = steering::Mlp::v1().unwrap();
+    let w = a.world().clone();
+    for (y, down) in [(q!(0.85), true), (FLOOR + q!(0.25), false)] {
+        let mut w = w.clone();
+        let f = &mut w.fish[0];
+        (f.pos.y, f.target) = (y, f.pos.with_y(y).add(V3::new(q!(2.0), 0, 0)));
+        let way = mlp.run(&steering::features(&w, 0));
+        assert!(if down { way[1] < 0 } else { way[1] > 0 }, "at {}: {:?}", y, way);
+    }
+    a.advance(STEP_MS);
 }
