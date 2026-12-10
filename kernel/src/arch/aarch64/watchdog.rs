@@ -7,7 +7,7 @@
 // With it, the board's status LED the device tree names (100004-PRT-0019): its pin made an output, then flipped on the
 // same tick, so an LED that stays lit or dark means the tick stopped, as the watchdog sees it. The kernel keeps that
 // port's registers (platform.rs): no service drives an Allwinner pin controller yet.
-use super::sunxi_wdt::{arm, arm_at, disable, restart, Registers, HALF, SECONDS};
+use super::sunxi_wdt::{arm, arm_at, disable, restart, Layout, Registers, A31, V103, HALF, SECONDS};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -19,6 +19,7 @@ static LED: AtomicUsize = AtomicUsize::new(0);
 struct Mapped(usize);
 
 impl Registers for Mapped {
+    fn layout(&self) -> Layout { if super::board::get(&super::board::WATCHDOG_V103) != 0 { V103 } else { A31 } }
     fn read(&mut self, offset: usize) -> u32 { unsafe { core::ptr::read_volatile((self.0 + offset) as *const u32) } }
     fn write(&mut self, offset: usize, value: u32) { unsafe { core::ptr::write_volatile((self.0 + offset) as *mut u32, value) } }
 }
@@ -39,12 +40,13 @@ pub fn start() {
     }
     let base = super::board::get(&super::board::WATCHDOG);
     if base == 0 { return crate::serial_print("MIND CORE KERNEL: WATCHDOG: NONE (THE FIRMWARE NAMES NO WATCHDOG THIS KERNEL DRIVES)\n"); }
+    let kind = if super::board::get(&super::board::WATCHDOG_V103) != 0 { "V103" } else { "A31" };
     match arm(&mut Mapped(base)) {
         Ok(()) => {
             BASE.store(base, Ordering::Release);
-            let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: WATCHDOG: ALLWINNER A31'S AT {:#x}, A RESET AFTER {} S WITHOUT THE BOOT CPU'S TICK\r", base, SECONDS);
+            let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: WATCHDOG: ALLWINNER {} AT {:#x}, A RESET AFTER {} S WITHOUT THE BOOT CPU'S TICK\r", kind, base, SECONDS);
         }
-        Err(why) => { let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: WATCHDOG: NONE (ALLWINNER A31'S AT {:#x}: {})\r", base, why); }
+        Err(why) => { let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: WATCHDOG: NONE (ALLWINNER {} AT {:#x}: {})\r", kind, base, why); }
     }
 }
 

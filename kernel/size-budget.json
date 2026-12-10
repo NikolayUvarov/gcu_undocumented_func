@@ -1,5 +1,5 @@
 {
-  "budget": 8780,
+  "budget": 8790,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -95,6 +95,11 @@
       "date": "2026-12-03",
       "to": 8780,
       "why": "213-KRN-0329 (19 lines: arch/x86_64/fch.rs's last_end, 6; arch/x86_64/watchdog.rs's read and line, the HARDWARE_END mark and its accessor, 7; the aarch64 and wasm accessors, 1 each; main.rs's module of common/fch_reset.rs, 3; scheduler.rs's BOOT_LAST_END_HARDWARE, 1): at each boot on an AMD FCH the kernel reads FCH::PM::S5_RESET_STATUS, says in its log why the machine last reset or powered off, clears the record, and tells init in ABI 45's boot flag when a fault or a watchdog ended the run, so the safe start takes it as a freeze. The FCH's PM block is already the kernel's for its watchdog, the record must be read and cleared once, before any task runs, and BootInfo is the kernel's (MC-1.2, MC-3.1): no service could read it first. 8768 lines after it, 0539ebbec's two fewer counted; about 12 of room."
+    },
+    {
+      "date": "2026-12-10",
+      "to": 8790,
+      "why": "205-KRN-0340: the 10 lines remaining after removing the redundant MMIO wrapper select the A733 V103 watchdog's register layout and CFG/MODE write key and record its device-tree kind. The watchdog is armed and fed from the boot CPU's tick, stopped on the kernel's halt, and used to back its reboot, as for A31 in 100004-PRT-0015; a user-space feeder cannot detect that tick stopping and must not own registers that could disable recovery (MC-1.2). KRN authorized this exact remainder in its 2026-12-09 review. 8790 lines after compaction, no spare room added."
     }
   ]
 }

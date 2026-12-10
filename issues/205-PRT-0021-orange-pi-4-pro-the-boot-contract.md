@@ -1,6 +1,6 @@
 # 205-PRT-0021 — Orange Pi 4 Pro (A733): the boot contract
 
-**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-09: pinned candidate builder; no hardware boot yet) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-10: EFI and loader HANDOVER observed; kernel unconfirmed) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -63,12 +63,97 @@ The SD layout, actual firmware handoff and UART boot remain unfinished.
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md): MOB's tasks.
 - [100004-PRT-0020](../issues-done/100004-PRT-0020-the-watchdog-backs-a-reboot.done): the watchdog behind a reboot on the H5.
 
-## Bench update — 2026-12-10
+## Initial bench update — 2026-12-10
 
 The [bring-up record](../docs/boards/orangepi4pro-a733-bringup.md) separates
 captured Linux DT/parser evidence, the tested Ubuntu NVMe-root boot and SD
-return, and the staged, unbooted UEFI candidate. KRN-0340's implementation
-is on its own branch and in fast-test; local FDT/watchdog/IR regressions pass,
-with remote builds/tests ongoing. The three-pin debug header is located in
+return. At this initial update the UEFI candidate was staged but unbooted;
+the subsequent native probe and loader trials are recorded below.
+KRN-0340's implementation is on its own branch and in fast-test; local
+FDT/watchdog/IR regressions passed, with remote builds/tests ongoing then.
+The three-pin debug header is located in
 the manual, but no USB-UART is connected yet. The physical MIND acceptance
 criteria remain open.
+
+## First-boot implementation — 2026-12-10
+
+On `codex/205-PRT-0021-a733-firstboot`, the opt-in wrapper consumes and
+reads back a state file before a watchdog or firmware trial, retaining the
+normal Ubuntu script. A separate EFI probe records the firmware map/GOP,
+protects DT reservations and installs the A733 tree before loading MIND.
+This addresses the candidate's Linux-specific DT installation path without
+changing the OS loader ABI or signed MIND volume. At the initial build,
+hardware recovery, EFI execution and kernel entry were unverified; the
+later results below distinguish the observed stages from native kernel entry,
+which remains unconfirmed.
+
+The probe at `1390748ee` passed the valid-DT and invalid-DT QEMU runs on i9
+(Effector `20261210113550.286138925_006623`); both persisted their expected
+log and reset. Eleven packaging/input tests also passed. The tested EFI
+SHA-256 is `337e68dd9f5804641492b1ab642914539fa8ee30f834d33f51eccfc8582f160e`.
+On the board, the watchdog-only trial consumed its flag and returned to SD
+Ubuntu with a new boot ID, no failed-watchdog marker and the watchdog enabled
+at kernel entry. The first firmware trial was refused before entry: the
+vendor configuration disables `CONFIG_CMD_IMI`. The wrapper now requires
+the captured command configuration, checks the image length and asks
+`bootm` to verify its CRC instead. The refused flag was disarmed; no EFI
+log or successful firmware handoff was inferred from that attempt.
+
+With the corrected wrapper, EDK2 loaded the probe from the NVMe EFI
+partition and persisted a log before resetting to SD Ubuntu. The log records
+EL1, all eight DT CPU IDs, and the expected DT digest. It refused the second
+DT reservation before installing the FDT. The pinned EDK2 `CoreAllocatePages`
+requires reserved allocations at its AArch64 64 KiB runtime granularity;
+the captured DT's 0x49342000 base is only 4 KiB aligned. The probe now rounds
+reservations outward to 64 KiB and reports individual allocation/collision
+errors. QEMU coverage includes that unaligned reservation and an unmapped
+reservation. No MIND kernel entry has been observed yet.
+
+The fixed probe at `056d11d00` passed all three QEMU cases and all twelve
+packaging/input checks in Effector `20261210115103.370772101_006629`. The
+older AAVMF accepts 4 KiB reserved allocations, so it did not reproduce the
+new board firmware's refusal. On the actual board, the fixed probe protected
+all four DT reservations, installed the FDT, recorded GOP 1920x1080 BGR at
+0xfe000000, and reset to SD Ubuntu with the trial flag consumed. Exact hashes
+and the private evidence location are in the
+[bring-up record](../docs/boards/orangepi4pro-a733-bringup.md).
+
+The confirmed-slot Live ISO now occupies the beginning of NVMe partition 3.
+Its loader persisted HANDOVER on the board and the watchdog returned the
+machine to SD Ubuntu; no kernel execution is inferred. The vendor-derived
+EDK2 HDMI callback disables scanout at ExitBootServices. The candidate
+builder retains the reserved GOP scanout for MIND, pending a new build and
+hardware trial. The board record names the image and journal hashes.
+
+The display-handoff candidate at `5d260ab9f` built locally, was merged into
+fast-test `003819c4e`, and passed all twelve packaging/input tests. Artifact
+hashes matched its manifest and the compiled HDMI callback is a single RET.
+The board trial recorded `MIND-REACHED 1 2 HANDOVER` and returned to SD Ubuntu.
+No user HDMI observation or UART trace has arrived, so kernel entry remains
+unconfirmed. Ubuntu's SWIOTLB covered the old framebuffer; a temporary Linux
+reservation moved that pool away, but a read-back-verified 8 MiB sentinel still
+did not survive the watchdog reset. The diagnostic overlay was disabled and
+Ubuntu's aquarium services restored. This failed capture method is documented
+in the board record and is not substituted for the physical trace criterion.
+
+The EFI probe now also reads the current exception level's SCTLR, TCR, TTBR0
+and MAIR, plus ID_AA64MMFR0_EL1, before loading the child. This narrows the
+unobserved EL1 memory-map transition without changing those registers or the
+kernel. At `44964f3ce`, all twelve packaging/input checks and the four QEMU
+probe cases passed locally on UN-LEGION9: EL1, EL2, invalid DT and unmapped
+reservation. The same EFI completed a probe-only board run and returned to
+SD Ubuntu in 63.5 s. The snapshot records EL1, MMU enabled, TCR `0x280803518`,
+TTBR0 `0x13ffef000`, MAIR `0xffbb4400` and MMFR0 `0x101122`. The board record
+names the exact firmware, EFI and log hashes. No MIND child ran in this
+experiment, no MMU fault is established by these registers, and the native
+kernel trace criterion remains open. The trial is disarmed and the aquarium
+services are restored.
+
+## Attended HDMI result — 2026-12-10 17:32 UTC
+
+The maintainer observed `MIND>` with the already deployed HDMI-retaining
+firmware and cd18692b5 watchdog-test kernel. The [board record](../docs/boards/orangepi4pro-a733-bringup.md#observed-mind-shell--2026-12-10-1732-utc)
+pins the run, firmware and kernel. This supersedes the earlier absence of a
+kernel observation; the UART-trace criterion stays open. The automatic return
+to Ubuntu is consistent with the deliberately enabled watchdog test. No
+loader or MMU correction was needed to obtain this observation.

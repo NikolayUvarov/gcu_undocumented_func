@@ -175,7 +175,8 @@ The SBC test vectors (`bt_host/tests/data/sbc_*.hex`) are this encoder's output.
   retain their individual notices. Sources remain in the external build
   directory; neither sources nor candidate firmware binaries are vendored here.
   The output includes both top-level license notices, the local platform diff
-  selecting RAM-only variables (SPI FVB/FTW removed), and a source/hash manifest.
+  selecting RAM-only variables (SPI FVB/FTW removed) and retaining reserved GOP
+  scanout at ExitBootServices, and a source/hash manifest.
   The upstream bitmap artwork has a separate project-specific permission;
   its logo driver is excluded from this candidate.
   This is a bring-up candidate, not firmware distributed in a MIND disk image.
