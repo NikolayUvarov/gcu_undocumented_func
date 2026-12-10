@@ -82,6 +82,13 @@ With QEMU's two outputs (or two screens in `BootInfo`), `wm` shows a window on e
   `tests/shell_host.rs` (45) checks that `screen` and `screen place` are taken at once, and asked with `>`. `wm` and `shell` build for x86_64 and aarch64 with no warnings.
 - **QEMU x86-64** at `bc04565f7` (i9 through Effector, QEMU 8.2.2, 4 CPUs): the `wm` and `shell` suites passed, 29 checks, the Screen page's scale and pointer among them. QEMU has one screen, so the place rows are not shown there.
 - **QEMU x86-64 again** at `c266d7d48`, after the Screen page took its `Mode` row (000-APP-0111) before the place rows: the `wm` and `shell` suites passed, 37 checks.
+
+## Progress (2026-12-10, late): the pointer put back on a screen
+
+- **KRN's call** is 177-KRN-0347, `mind::input::pointer_to(x, y)`, waiting for the round after 221.
+- **Written, with no system calls:** `screens::put_back`. For a pointer where no screen shows it, it gives the nearest pixel of the nearest screen; it gives none when a screen shows it, or none has pixels.
+- **Tested:** `tests/wm_host.rs`'s `the_pointer_put_back_on_a_screen`, on the Ryzen's three monitors with their tops aligned: below the middle one straight up, past its corner to its corner, and below the right one to whichever pixel is nearest. 63 tests in all.
+- **Next,** once 177-KRN-0347 is in `main`: `wm` calls it after each move on a lent desk of several screens (criterion 3 of 177-KRN-0347).
 - **The pointer across screens** waits for `KRN`: on screens of different sizes it can go where no screen shows, and `wm` cannot put it back without a call in `libmind`'s input (`requests-KRN.md`, 2026-12-10).
 - **Not yet:**
   - two screens in QEMU, which would show the rows on a machine;
