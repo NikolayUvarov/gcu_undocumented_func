@@ -35,6 +35,22 @@ crash, or one of the three fixes. The release before it (0127 alone, 20261202132
   end, each naming that end in `MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…`. A boot after Linux ran
   cannot show it, since Linux clears the record at its own boot.
 
+## Progress (2026-12-10)
+
+**The line on the Ryzen, first seen.** Release 202612100658 (`main` da0dd0c3e, with 213-KRN-0329) was confirmed in slot A on 2026-12-10 at 07:03 UTC. Its boot came after Linux's own reboot into MIND Core (`boot_switch.py once --reboot`), and printed:
+```
+MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x00080800: BIT 11; SOFTWARE WROTE 0X6 TO 0XCF9
+```
+So the record is read and named on this machine, and a software reset through `0xCF9` is told apart. Bit 11 is set in every record seen here and has no name in Linux's list either. This is not yet the power-button end or the watchdog end the open criterion asks for.
+
+**Boot 142's end settled from Linux's journal.** Linux 7.0 prints the same register at its boot. Its boot that followed boot 142's end, 2026-12-02 20:26 at UTC+5, said:
+```
+x86/amd: Previous system reset reason [0x00200800]: ACPI power state transition occurred
+```
+So after the power button MIND Core turned the machine off through ACPI (S5), and it was switched on again. It was a power-off, not a restart. Boot 143's end on 2026-12-03, also by the power button, shows the same in Linux's next boot.
+
+**Also seen.** Linux's boot of 2026-12-09 at 17:21 UTC printed no reason. It came after a MIND boot that stopped before MIND Core wrote its log (no `boot0144.log`), from about 10:07 UTC until the machine was switched off by hand. A record with no bit Linux names is not printed, and a loss of all power may clear the register. Neither is checked.
+
 ## Progress (2026-12-09)
 
 - **213-KRN-0329 is in `main` since round 206** (a02b58166e1d, recorded in 07f7d23cc; `KRN`'s notice
