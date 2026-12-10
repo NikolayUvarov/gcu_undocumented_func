@@ -11,8 +11,13 @@ The LNK track numbers its own tasks (`NNN-LNK-MMMM`), so requests from other tra
 
 Since 205-KRN-0346, on a live boot (the ISO, the boot volume read-only in memory) init gives link a writable scope of `ram:link/` in `SLOT_VFS`, in place of `data/link/`'s. init also reads a replacing image from there. init passes link the word `files=<directory>` after link.conf's words: `files=ram:link` on a live boot, `files=data/link` otherwise. A `files=` word in link.conf is left out.
 
-Put, get, ls, move and remove work unchanged, since the scope's root stands for `data/link/` in link's paths. Two things are link's own:
+link's own part, three changes, tried in QEMU on 2026-12-10 with the first applied: a file each way and `replace` worked through `ram:link/`.
 
-1. `run` asks the loader for `data/link/<name>`, which the loader opens through its own client, so it fails on a live boot. It should ask for `<files>/<name>`.
-2. link's lines and its answer to the master should say that the files are volatile (`ram:`, gone at the next boot) when `files=` names a `ram:` directory. Today they say `data/link/`. The wording on the wire and in `mindlink`/effector485 is LNK's.
+1. Both `fs::use_scope(Endpoint(SLOT_VFS), DIR)` calls (`main`, `Store::scope`) become `fs::use_scope_at(Endpoint(SLOT_VFS), DIR, files)`.
+   - `files` is the `files=` word's value, or DIR without one.
+   - `use_scope_at` is libmind's, from 205-KRN-0346. link keeps naming its files `data/link/…`, and the client's root is asked of the scope's own volume.
+   - Without this change, on a live boot every request on link's files is refused as `DENIED`: libmind asks the boot volume's root, which vfs_server refuses for a scope on `ram:`.
+2. `run` should ask the loader for `<files>/<name>`. Today it asks for `data/link/<name>`, which the loader cannot open on a live boot.
+3. link should say that the files are volatile (gone at the next boot) when `files=` names a `ram:` directory. Its log says `data/link/` today. The wording on the wire and in mindlink/effector485 is LNK's.
 
+Points 1 and 2 need 205-KRN-0346's libmind. To make them on `claude/205-KRN-0346-live-link-files`, or on a branch from it, lets both land in one round. KRN's QEMU check (`iso_suite`'s `live_link_check`) passes only with point 1.
