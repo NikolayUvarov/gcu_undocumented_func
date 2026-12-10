@@ -439,6 +439,14 @@ fn read_file(path: &str, limit: usize) -> Option<Vec<u8>> {
     (file.read_at(0, &mut data).ok()? == data.len()).then_some(data)
 }
 
+// The first screen's modes as the loader handed them over (handoff 46), and the one data/displays.txt asks for at the
+// next start (000-APP-0111).
+fn screen_modes(info: &BootInfo) -> wm::settings::ScreenModes {
+    let count = (info.screen_mode_count as usize).min(info.screen_modes.len());
+    let file = read_file("data/displays.txt", 64 << 10).unwrap_or_default();
+    wm::settings::ScreenModes::new(&info.screen_modes[..count], (info.width, info.height), core::str::from_utf8(&file).unwrap_or(""))
+}
+
 // The desktop's background as data/wm.conf says (000-APP-0047): the default without the file; what is not understood
 // is logged and left at the default.
 fn backdrop(config: Config, screen: &Screen) -> (Backdrop, Option<String>) {
@@ -878,6 +886,7 @@ fn main(info: &'static BootInfo) {
     let problem = place_reef(&mut backdrop, &term, cell).or(problem);
     let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new() };
     fish_lines(&mut backdrop, &mut manager.wm);
+    manager.wm.modes = screen_modes(info);
     manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
     (manager.wm.pixels, manager.wm.scale, backdrop.zoom) = (pixels, scale, scale as usize);
     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS ON {}X{}", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, pixels.0, pixels.1);
@@ -1185,14 +1194,17 @@ fn main(info: &'static BootInfo) {
                     }
                     manager.wm.notice = Some(text);
                 }
-                Action::Place(line) => {
-                    // A screen's place from the screen page (177-APP-0094): the shell's `screen place`, taken at once as it
-                    // changes no authority, gives it to the compositor and keeps it in data/displays.txt; the screens are
-                    // read again at once, the desk laid out anew from them.
-                    let text = if !holds(SLOT_SHELL) { String::from("Placing a screen needs the shell's commands, which wm does not hold") }
+                Action::Screen(line) => {
+                    // A line of the screen page for the shell. A screen's place (177-APP-0094): `screen place`, taken at
+                    // once as it changes no authority, gives it to the compositor and keeps it in data/displays.txt; the
+                    // screens are read again at once, the desk laid out anew from them. The first screen's mode
+                    // (000-APP-0111): `screen mode`, taken at once from the window manager the shell started, keeps it
+                    // there for the loader at the next start; the page shows what the file asks for now.
+                    let text = if !holds(SLOT_SHELL) { String::from("The screen page needs the shell's commands, which wm does not hold") }
                         else { shell_line(&line).unwrap_or_else(|why| why) };
                     mind::println!("[WM] SCREEN PAGE {}: {}", line, text);
-                    if let Mode::Settings(settings) = &mut manager.wm.mode { settings.message = Some(text.clone()); }
+                    manager.wm.modes = screen_modes(info);
+                    if let Mode::Settings(settings) = &mut manager.wm.mode { (settings.message, settings.modes) = (Some(text.clone()), manager.wm.modes.clone()); }
                     manager.wm.notice = Some(text);
                     next_screens = 0;
                 }

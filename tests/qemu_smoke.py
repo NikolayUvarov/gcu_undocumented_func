@@ -1813,6 +1813,7 @@ def shell_suite(vm):
           "error line kept on the screen, a script writes one only with requires: files", flush=True)
     hostname_check(vm)
     screen_check(vm)
+    screen_modes_check(vm)
     secret_line_check(vm)
     storefs_check(vm)
     vfs_restart_check(vm)
@@ -1827,6 +1828,8 @@ def shell_suite(vm):
     assert "POWERING OFF..." in output and "STOPPED" not in output, output
     vm.process.wait(timeout=30)
     print("PASS: poweroff and shutdown: help names them, another word gets the usage, poweroff -f turns the machine off", flush=True)
+    if vm.arch == "x86_64":
+        screen_mode_restart_check(vm.args)
 
 
 def serial_load_suite(vm, lines=50, loops=4):
@@ -3070,6 +3073,78 @@ def screen_check(vm):
           "and kept in data/displays.txt; a place for HDMI-A-1 given and kept, its line replaced; a malformed name and a "
           "screen against itself refused; the fit and the place set again by a restarted shell; keep back; another's "
           "line of the file kept; a fit it does not know refused", flush=True)
+
+
+def screen_modes_check(vm):
+    """000-APP-0111: `screen modes` says the first screen's mode and why, and the modes the loader handed over (handoff
+    46); a mode not listed is refused; a listed one is kept in data/displays.txt as the loader reads it, another's line
+    beside it kept, and `screen modes` says what the next start takes; `screen mode auto` gives the loader its choice
+    back. Where the loader listed none (as AAVMF's ramfb may), the page says so and nothing is chosen."""
+    out = joined(vm.command("screen modes"))
+    now = re.search(r"SCREEN: THE FIRST SCREEN (\d+X\d+), THE LOADER'S OWN CHOICE \(AUTO", out)
+    assert now, out
+    if "SCREEN: THE LOADER LISTED NO MODES: NONE CAN BE CHOSEN HERE" in out:
+        require(vm.command("screen mode 800x600"), "SCREEN: 800X600 CANNOT BE CHOSEN: THE LOADER LISTED NO MODES")
+        print(f"PASS: screen modes (000-APP-0111): the first screen {now[1]}, the loader's own choice; it listed no modes, "
+              "and none is chosen", flush=True)
+        return
+    listed = re.search(r"SCREEN: THE MODES THE FIRMWARE LISTS: ((?:\d+X\d+(?: \(IN USE\))?(?:, )?)+)", out)
+    assert listed and f"{now[1]} (IN USE)" in listed[1], out
+    modes = re.findall(r"\d+X\d+", listed[1])
+    other = next(m for m in modes if m != now[1])
+    require(vm.command("screen mode 1x1"), "SCREEN: 1X1 IS NOT A MODE THE FIRMWARE LISTS: " + modes[0])
+    require(vm.command("screen mode 1024"), "SCREEN: SCREEN SHOWS THE DESK'S SCREENS;")
+    require(vm.command("write data/displays.txt second keep"), "WROTE")
+    require(vm.command(f"screen mode {other.lower()}"), f"SCREEN: THE FIRST SCREEN AT {other} FROM THE NEXT START: KEPT IN data/displays.txt")
+    require_all(vm.command("cat data/displays.txt"), "second keep", f"mode first {other.lower()}")
+    require(joined(vm.command("screen modes")), f"SCREEN: AT THE NEXT START: {other}, AS data/displays.txt NOW ASKS")
+    require(vm.command("screen mode AUTO"), "SCREEN: THE FIRST SCREEN AT THE LOADER'S OWN CHOICE (AUTO) FROM THE NEXT START: KEPT IN data/displays.txt")
+    kept = vm.command("cat data/displays.txt")
+    require_all(kept, "second keep", "mode first auto")
+    assert f"mode first {other.lower()}" not in kept, kept
+    assert "AT THE NEXT START" not in joined(vm.command("screen modes")), vm.output
+    require(vm.command("rm data/displays.txt"), "OK")
+    print(f"PASS: screen modes (000-APP-0111): the first screen {now[1]}, the loader's own choice, among {len(modes)} modes "
+          f"listed; 1x1 refused; {other} kept in data/displays.txt beside another's line and said for the next start; auto "
+          "back", flush=True)
+
+
+def screen_mode_restart_check(args):
+    """000-APP-0111: the mode chosen with `screen mode` is the screen's from the next start, through the loader (KRN-0324):
+    a machine on its own disk image chooses a listed mode other than the one in use, restarts, and has it, `screen modes`
+    saying data/displays.txt asked for it; `screen mode auto` and another restart give the loader's choice back."""
+    with tempfile.TemporaryDirectory(prefix="smoke-screen-choice-", dir=ROOT / IMAGE) as temp:
+        image, _, _ = raw_fat_image(Path(temp))
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, reboot=True, extra=["-vga", "std"])
+        try:
+            def screen():
+                shown = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+                assert shown, vm.log[-2000:]
+                return shown[1]
+            def restart():
+                vm.send("reboot\n")
+                vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=180)
+                vm.expect("MIND> ", timeout=120)
+                time.sleep(1); vm.collect(); vm.output = ""
+            first = screen()
+            out = joined(vm.command("screen modes"))
+            listed = re.search(r"SCREEN: THE MODES THE FIRMWARE LISTS: ((?:\d+X\d+(?: \(IN USE\))?(?:, )?)+)", out)
+            assert listed and f"{first} (IN USE)" in listed[1], out
+            modes = re.findall(r"\d+X\d+", listed[1])
+            other = "1024X768" if "1024X768" in modes and first != "1024X768" else next(m for m in modes if m != first)
+            require(vm.command(f"screen mode {other.lower()}"), f"SCREEN: THE FIRST SCREEN AT {other} FROM THE NEXT START: KEPT IN data/displays.txt")
+            restart()
+            assert screen() == other, (other, vm.log[-2000:])
+            require(joined(vm.command("screen modes")), f"SCREEN: THE FIRST SCREEN {other}, AS data/displays.txt ASKS")
+            require(vm.command("screen mode auto"), "SCREEN: THE FIRST SCREEN AT THE LOADER'S OWN CHOICE (AUTO) FROM THE NEXT START")
+            restart()
+            assert screen() == first, (first, vm.log[-2000:])
+            require(joined(vm.command("screen modes")), f"SCREEN: THE FIRST SCREEN {first}, THE LOADER'S OWN CHOICE (AUTO")
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+    print(f"PASS: screen mode chosen (000-APP-0111): {other} set with `screen mode`, the screen's after a restart; auto "
+          f"gave {first} back after another", flush=True)
 
 
 def secret_line_check(vm):

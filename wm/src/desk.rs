@@ -508,8 +508,9 @@ pub enum Action {
     SetHostname(String),
     /// A level of the sound page, through the shell's `volume` or `mic` (000-APP-0076, 000-APP-0077).
     Level(String),
-    /// A screen's place from the screen page, through the shell's `screen place` (177-APP-0094).
-    Place(String),
+    /// A line of the screen page for the shell: a screen's place, `screen place` (177-APP-0094), or the first screen's
+    /// mode at the next start, `screen mode` (000-APP-0111).
+    Screen(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -655,6 +656,8 @@ pub struct Wm {
     pub scale: u16,
     /// The desk's screens by name and place in pixels, as last laid out (177-APP-0094), for the screen page's places.
     pub screens: Vec<crate::settings::DeskScreen>,
+    /// The first screen's modes and the one at the next start (000-APP-0111), for Settings' screen page.
+    pub modes: crate::settings::ScreenModes,
     // The last press on a title: the window, the cell and when.
     title_press: Option<(u32, usize, usize, usize)>,
     // The screen the desktop menu was opened on (177-APP-0094).
@@ -696,7 +699,7 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), title_press: None, menu_screen: 0 } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0 } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
@@ -804,7 +807,7 @@ impl Wm {
                     Outcome::SetKeymap { layout, switch } => Action::SetKeymap { layout, switch },
                     Outcome::SetHostname(name) => Action::SetHostname(name),
                     Outcome::Level(line) => Action::Level(line),
-                    Outcome::Place(line) => Action::Place(line),
+                    Outcome::Screen(line) => Action::Screen(line),
                     // The network page's row (550-APP-0033): its program in a window, in front of the closed Settings.
                     Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
                 };
@@ -951,7 +954,7 @@ impl Wm {
                 Outcome::SetKeymap { layout, switch } => Action::SetKeymap { layout, switch },
                 Outcome::SetHostname(name) => Action::SetHostname(name),
                 Outcome::Level(line) => Action::Level(line),
-                    Outcome::Place(line) => Action::Place(line),
+                    Outcome::Screen(line) => Action::Screen(line),
                 Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
             };
         }
@@ -1156,6 +1159,7 @@ impl Wm {
         (settings.shell, settings.lister) = (self.shell, self.lister);
         (settings.pixels, settings.scale, settings.fish) = (self.pixels, self.scale, self.fish.clone());
         settings.set_desk(self.screens.clone());
+        settings.modes = self.modes.clone();
         self.mode = Mode::Settings(settings);
     }
 
