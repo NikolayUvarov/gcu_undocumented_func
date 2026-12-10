@@ -53,10 +53,7 @@ pub unsafe fn init(address: u64) -> bool {
     if let Some(conduit) = b.psci { acpi::set_conduit(conduit == fdt::Conduit::Smc); }
     if let Some((base, spi)) = b.rtc { board::set(&board::RTC, mapped(base)); if let Some(spi) = spi { board::set(&board::RTC_LINE, spi as usize); } }
     if let Some((base, first, last)) = b.ecam { crate::pcicfg::configure(base, first, last); }
-    if let Some(w) = b.watchdog {
-        board::set(&board::WATCHDOG, mapped(w.base));
-        board::set(&board::WATCHDOG_V103, usize::from(w.kind == fdt::WatchdogKind::V103));
-    }
+    if let Some(w) = b.watchdog { board::set(&board::WATCHDOG, mapped(w.base)); board::set(&board::WATCHDOG_V103, usize::from(w.kind == fdt::WatchdogKind::V103)); }
     if !b.dma_coherent {
         board::DMA_COHERENT.store(false, Ordering::Relaxed);
         crate::serial_print("MIND CORE KERNEL: DMA: NOT COHERENT (NO dma-coherent IN THE TREE): DMA REGIONS MAPPED UNCACHED\n");

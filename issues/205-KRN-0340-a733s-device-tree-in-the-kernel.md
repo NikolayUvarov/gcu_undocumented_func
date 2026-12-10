@@ -62,9 +62,8 @@ Register evidence: Orange Pi vendor Linux commit
 (TX 0x00, USR 0x7c, register width/stride in its driver).
 No vendor implementation or board DTB is copied into this change.
 
-The AArch64 kernel and UEFI loader compile locally. Tests and hardware
-acceptance remain pending in this progress record. The user currently has
-HDMI only, no USB-UART adapter connected; physical early-boot observation
-must be arranged before claiming the board criteria. The prepared Linux
-trial booted Ubuntu from NVMe and returned to SD on its next restart; this
-is not a MIND boot or native MIND PCIe evidence.
+At `b4ed5d24c`, the AArch64 kernel and UEFI loader compile locally; `fdt_host` (14 tests), `sunxi_watchdog_host` (4) and `sunxi_ir_host` (26) pass. Effector operation `20261209221027.003295407_006416` on un-rizen-service (Ubuntu 24.04 native, QEMU 8.2.2 Ubuntu, TCG) passed the AArch64 build, boot/fault-containment group and U-Boot device-tree group. Operation `20261209221258.340873400_006422` on i9 (Ubuntu 24.04 under WSL2) passed the x86 build and test-program build. These are partial checks, not the full QEMU or host-test set.
+
+KRN's early review found the kernel 18 lines over its size budget. After merging `main` `da0dd0c3e`, the redundant watchdog wrapper is removed: `Mapped` selects the board's immutable layout directly, while its GPIO callers use only read/write. The watchdog's device-tree assignment follows the surrounding one-line style. The remainder is 10 lines (8790 in total); KRN authorized an exact, separately justified budget increase. The simplified AArch64 kernel builds locally; the full host and QEMU checks of this revised tree remain pending.
+
+The user currently has HDMI only, no USB-UART adapter connected; physical early-boot observation must be arranged before claiming the board criteria. The prepared Linux trial booted Ubuntu from NVMe and returned to SD on its next restart; this is not a MIND boot or native MIND PCIe evidence.
