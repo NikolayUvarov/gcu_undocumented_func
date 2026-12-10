@@ -1,5 +1,6 @@
 //! What the shell takes from a client of its commands (`idl/shell.wit`, 211-APP-0044). At once only what system
-//! information gives any program that asks for it, the files' flush and `help`. In its own window, after the user agrees
+//! information gives any program that asks for it, the files' flush and `help`; the sound's levels and the screens'
+//! places, which wm's Settings set and which change no authority. In its own window, after the user agrees
 //! there, what changes the machine or reaches beyond it: process control, the network on the shell's badge, a task's
 //! logs, address space and capabilities, a line in the system log in the shell's name; a script by its file (`fm`'s
 //! Enter, 000-APP-0067), which runs there; a command whose output goes into a file (`>`, 000-APP-0074). Nothing that acts on the shell's own screen, no code typed for `msh -c`, no
@@ -13,8 +14,9 @@
 //! Host-tested in tests/shell_host.rs.
 
 /// Taken at once.
-pub const NOW: [&str; 18] = ["ps", "cpus", "free", "faults", "quotas", "heap", "devices", "irqs", "endpoints", "physmap", "time", "ip", "net", "netgrants", "sync", "battery",
-    "volume", "mic"]; // the levels change no authority, as wm's Sound page sets them (000-APP-0076, 000-APP-0077)
+pub const NOW: [&str; 19] = ["ps", "cpus", "free", "faults", "quotas", "heap", "devices", "irqs", "endpoints", "physmap", "time", "ip", "net", "netgrants", "sync", "battery",
+    "volume", "mic", // the levels change no authority, as wm's Sound page sets them (000-APP-0076, 000-APP-0077)
+    "screen"]; // nor the screens' places, which wm's Screen page sets (177-APP-0094)
 /// Taken after the user agrees in the shell's window (`date` with `set`, `netpolicy` with a change, `caps` with a PID,
 /// `hostname` with a name).
 pub const ASKED: [&str; 21] = ["kill", "stop", "reboot", "poweroff", "shutdown", "budget", "netrevoke", "netpolicy", "date", "logs", "stat", "pmap", "caps", "logger",

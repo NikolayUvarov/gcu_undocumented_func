@@ -706,6 +706,10 @@ fn draw_pointer(screen: &Screen, x: usize, y: usize, size: (usize, usize), colou
 struct Lent { pages: Pages, generation: u32, size: (usize, usize), screens: Vec<Px>, names: Vec<String>, taken: bool, retry: usize }
 
 impl Lent {
+    // Its screens by name and place in pixels, the first first, for Settings' screen page (177-APP-0094).
+    fn named(&self) -> Vec<wm::settings::DeskScreen> {
+        self.names.iter().zip(&self.screens).map(|(name, &(x, y, width, height))| wm::settings::DeskScreen { name: name.clone(), x, y, width, height }).collect()
+    }
     // A desk of `desk`'s size, or None with no screen or without the memory.
     fn new(desk: &display::Desk) -> Option<Self> {
         let (w, h) = (desk.width as usize, desk.height as usize);
@@ -997,6 +1001,7 @@ fn main(info: &'static BootInfo) {
                 (scale, cell, term) = (wanted, wm::scale::cell(wanted), grid);
                 if let Some((_, gx, gy)) = term.screen() { (x0, y0) = (gx, gy); }
                 manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
+                manager.wm.set_screens(lent.as_ref().map_or_else(Vec::new, Lent::named));
                 manager.wm.pixels = pixels;
                 // The background over the new desk, or at the new scale.
                 if (screen.width, screen.height) != size {
@@ -1179,6 +1184,17 @@ fn main(info: &'static BootInfo) {
                         settings.message = Some(text.clone());
                     }
                     manager.wm.notice = Some(text);
+                }
+                Action::Place(line) => {
+                    // A screen's place from the screen page (177-APP-0094): the shell's `screen place`, taken at once as it
+                    // changes no authority, gives it to the compositor and keeps it in data/displays.txt; the screens are
+                    // read again at once, the desk laid out anew from them.
+                    let text = if !holds(SLOT_SHELL) { String::from("Placing a screen needs the shell's commands, which wm does not hold") }
+                        else { shell_line(&line).unwrap_or_else(|why| why) };
+                    mind::println!("[WM] SCREEN PAGE {}: {}", line, text);
+                    if let Mode::Settings(settings) = &mut manager.wm.mode { settings.message = Some(text.clone()); }
+                    manager.wm.notice = Some(text);
+                    next_screens = 0;
                 }
                 Action::SetHostname(name) => {
                     // The machine's name through the shell, at once as the clock (shell.wit 1.11, 000-APP-0123); the shell
