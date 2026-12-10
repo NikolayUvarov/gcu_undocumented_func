@@ -1,6 +1,6 @@
 # 000-APP-0174 — The aquarium's intelligence, a setting of its own with a bounded cost
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): the setting, the backend's choice, the decision rate and time budget the user sets within their bounds, the bounded decisions, the Settings page's rows and the reference's steering-v1 in fixed point written, with host tests and checks in the QEMU wm and reef suites; the native timings with the model on per target to come · **Blocked by:** — (an accelerator's backend, where one is wanted, is its own follow-up) · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10; `APP/2026-12-10T1844Z-MOB-…` and, for the rate and budget as settings, `APP/2026-12-10T2023Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): the setting, the backend's choice, the decision rate and time budget the user sets within their bounds, the bounded decisions, the Settings page's rows and the reference's steering-v1 in fixed point written, with host tests; the QEMU wm suite and the reef suite's timings with the model on passed on x86-64; aarch64's and those on machines running MIND Core to come · **Blocked by:** — (an accelerator's backend, where one is wanted, is its own follow-up) · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10; `APP/2026-12-10T1844Z-MOB-…` and, for the rate and budget as settings, `APP/2026-12-10T2023Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -43,7 +43,21 @@ The maintainer wants the fish's intelligent behaviour behind a switch of its own
 - **The Settings page** (`wm/src/settings.rs`): while the picture is the aquarium, four rows after the others, `Fish brain` (`< off >` / `< on >`), `Runs on` (`< cpu >`, or `< npu >  refused: MIND Core has no NPU backend yet`), `Decisions` (`< 4 a second >`, 1 to 10) and `Budget` (`< 2000 us a step >`, 250 to 5000 offered in eight steps), each saved at once as its key; at an end, `Budget is at its highest already: 5000 us a step`. The page holds 19 rows: it scrolls down to the chosen one, its title saying where more are (`↓ more rows`, `↑ more rows`), and a click chooses the row drawn there.
 - **`tests/wm_host.rs`** (60 pass): the keys read and written back, wrong values and values out of bounds named; the four rows, their steps, ends, scrolling and a click.
 - **QEMU checks** (`tests/qemu_smoke.py`): the wm suite needs the NPU's refusal with no BRAIN line under `aquarium`, steering-v1 on the CPU at the rate and time written (`aquarium-brain-rate = 2; aquarium-brain-budget = 1000`) under `fish-eye`, and the OFF line with the defaults under `showcase` (the shell's line holds about 250 characters: each check rides a run whose line fits); `data/wm.conf`'s saved line ends with `aquarium-intelligence = off; aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000`. The reef suite needs the OFF line once and no decision logged by default; with `--reef-intelligence on`, the ON line, decisions growing each minute and the line within 32, their counts and time a step printed with the frame times.
-- **Still to do:** the native timings with the model on per target (`--suites reef --reef-intelligence on`), render and input included.
+- **QEMU x86-64** (`ce20b4d83`, on i9 through Effector: QEMU 8.2.2, 4 CPUs, MOB's USB suite running beside it on the same machine):
+  - the wm suite's 20 checks passed: among them the NPU refused with no BRAIN line, steering-v1 at 2 a second within 1000 µs under `fish-eye`, and off by default under `showcase`;
+  - the reef suite, 5 minutes at 1920 × 1080 with the model on (`--reef-intelligence on`: 4 a second, 2000 µs a step), passed:
+
+    | Minute | Frame, ms (avg / most) | Frames a second | Fish | Decisions | Put off | µs a step (avg / most) |
+    |---|---|---|---|---|---|---|
+    | 1 | 27 / 95 | 9.4 | 22 | 5,166 | 4 | 195 / 4,670 |
+    | 2 | 25 / 122 | 9.6 | 22 | 10,044 | 14 | 176 / 4,670 |
+    | 3 | 25 / 77 | 10.5 | 22 | 15,144 | 24 | 179 / 5,722 |
+    | 4 | 28 / 81 | 10.6 | 22 | 20,160 | 47 | 194 / 5,722 |
+
+    Over the run: 10.0 frames a second of 10, 26 ms a frame on average; a key to wm's state line in 31 ms (median of 5), 58 ms at most; 340 KiB; 0 ms dropped; 303 MiB free. The decisions are the fish's due ones less those put off: 22 fish at 4 a second is 5,280 a minute.
+  - With the model off, at `a6697bdd5`, the same suite gave 9.8 frames a second, 26 ms a frame, 19 ms and 71 ms for the key. The machine's load differed, so the two say only that the model's cost here is within the frame's.
+  - The worst step passed the 2000 µs budget. The budget stops further decisions, but one already begun runs to its end, and wm's monotonic clock also counts what the host took from the guest meanwhile. The budget bounds the decisions begun, not a step's time, and no hard bound is claimed from these timings.
+- **Still to do:** the timings with the model on for aarch64 and on machines running MIND Core (`--suites reef --reef-intelligence on`), render and input included.
 
 ## Related
 
