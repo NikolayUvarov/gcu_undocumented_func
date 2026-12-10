@@ -1079,10 +1079,48 @@ fn install_lists_shows_and_names_what_failed() {
 }
 
 #[test]
+fn the_desks_screens_and_their_places() {
+    use screens::*;
+    // 177-APP-0094: `screen place NAME SIDE OTHER [start|end]`, the names in the case typed, the words in any.
+    let place = |name: &str, side, other: &str, align| Place { name: String::from(name), side, other: String::from(other), align };
+    assert_eq!(parse("place HDMI-A-1 right-of boot"), Ok(Asked::Place(place("HDMI-A-1", Side::RightOf, "boot", Align::Start))));
+    assert_eq!(parse("PLACE DP-2 Below HDMI-A-1 END"), Ok(Asked::Place(place("DP-2", Side::Below, "HDMI-A-1", Align::End))));
+    assert_eq!(parse("place second above boot start"), Ok(Asked::Place(place("second", Side::Above, "boot", Align::Start))));
+    assert_eq!((parse("place DP-2 beside boot"), parse("place DP-2 left-of boot middle"), parse("place DP-2 left-of"), parse("place DP-2 left-of boot end now")), (Err(USAGE), Err(USAGE), Err(USAGE), Err(USAGE)));
+    assert_eq!((parse("place HDMI_A_1 left-of boot"), parse("place DP-2 left-of seventeen-letters"), parse("place DP-2 left-of дисплей")), (Err(NAME_RULE), Err(NAME_RULE), Err(NAME_RULE)));
+    assert!(good_name("sixteen-letters1") && !good_name("") && !good_name("a b"));
+    // The file: a screen's earlier line replaced where it stood, later ones dropped; every other line kept.
+    let dp = place("DP-2", Side::RightOf, "boot", Align::Start);
+    let hdmi = place("HDMI-A-1", Side::LeftOf, "DP-2", Align::End);
+    let kept = "# the screens\nmode first 1920x1080\nsecond keep\nplace DP-2 below boot start\noutput second light\nplace DP-2 above boot\n";
+    assert_eq!(with_place(kept, &dp), "# the screens\nmode first 1920x1080\nsecond keep\nplace DP-2 right-of boot start\noutput second light\n");
+    assert_eq!(with_place("second stretch\n", &hdmi), "second stretch\nplace HDMI-A-1 left-of DP-2 end\n", "added when none was there");
+    assert_eq!(with_place("", &dp), "# The screens (177): where each stands on the desk; screen place sets it\nplace DP-2 right-of boot start\n");
+    assert_eq!(with_place("place dp-2 below boot\n", &dp), "place dp-2 below boot\nplace DP-2 right-of boot start\n", "names apart by case, as the compositor's");
+    // Read back in the file's order, a broken line left out; the fit's reading unchanged by them.
+    let both = with_place(&with_place(kept, &dp), &hdmi);
+    assert_eq!(places(&both), vec![dp.clone(), hdmi.clone()]);
+    assert_eq!(places("place DP-2 beside boot\nplace DP_2 below boot\nplace HDMI-A-1 above boot # mine\nplaces x\n"), vec![place("HDMI-A-1", Side::Above, "boot", Align::Start)]);
+    assert_eq!(read(&both), Some(Fit::Keep));
+    assert_eq!(read(&updated(&both, Fit::Stretch)), Some(Fit::Stretch));
+    assert_eq!(places(&updated(&both, Fit::Stretch)), vec![dp.clone(), hdmi.clone()], "a fit keeps the places");
+    // Its words.
+    let shown = [Shown { name: "boot", width: 1920, height: 1080, x: 0, y: 0, first: true }, Shown { name: "HDMI-A-1", width: 1366, height: 768, x: 1920, y: 0, first: false }];
+    assert_eq!(desk(&shown, 3286, 1080, 4), vec!["SCREEN: THE DESK 3286X1080, GENERATION 4: 2 SCREENS", "SCREEN: boot 1920X1080 AT 0,0, THE FIRST", "SCREEN: HDMI-A-1 1366X768 AT 1920,0"]);
+    assert_eq!(desk(&shown[..1], 1920, 1080, 1)[0], "SCREEN: THE DESK 1920X1080, GENERATION 1: 1 SCREEN");
+    assert_eq!(placed(&hdmi, Ok(())), "SCREEN: HDMI-A-1 LEFT-OF DP-2, END: KEPT IN data/displays.txt");
+    assert_eq!(placed(&dp, Err("READ-ONLY DEVICE")), "SCREEN: DP-2 RIGHT-OF boot, START: NOT KEPT: data/displays.txt: READ-ONLY DEVICE");
+    assert_eq!(place_line(&hdmi), "place HDMI-A-1 left-of DP-2 end");
+    assert_eq!(refused("BadName"), "SCREEN: THE COMPOSITOR REFUSED THE PLACE: A SCREEN PLACED AGAINST ITSELF, OR A NAME NOT OF 1 TO 16 LETTERS, DIGITS AND -");
+    assert_eq!(refused("NoMemory"), "SCREEN: THE COMPOSITOR REFUSED THE PLACE: IT KEEPS THE PLACES OF 8 SCREENS AT MOST");
+    assert_eq!(refused("Stale"), "SCREEN: THE COMPOSITOR REFUSED THE PLACE: STALE");
+}
+
+#[test]
 fn the_second_screens_fit_shown_set_and_kept() {
     use screens::*;
-    // 213-APP-0158: `screen` and `screen second` show it; `screen second keep|stretch` sets it, in either case.
-    assert_eq!((parse(""), parse("second"), parse("second stretch"), parse("SECOND Keep")), (Ok(Asked::Show), Ok(Asked::Show), Ok(Asked::Fit(Fit::Stretch)), Ok(Asked::Fit(Fit::Keep))));
+    // 213-APP-0158: `screen second` shows it (`screen` the desk too); `screen second keep|stretch` sets it, in either case.
+    assert_eq!((parse(""), parse("second"), parse("second stretch"), parse("SECOND Keep")), (Ok(Asked::Desk), Ok(Asked::Show), Ok(Asked::Fit(Fit::Stretch)), Ok(Asked::Fit(Fit::Keep))));
     assert_eq!((parse("second wide"), parse("first keep"), parse("second keep now")), (Err(USAGE), Err(USAGE), Err(USAGE)));
     // The file: read back as written; the last `second` line counts; a line it does not know is left alone.
     assert_eq!((read(&text(Fit::Stretch)), read(&text(Fit::Keep))), (Some(Fit::Stretch), Some(Fit::Keep)));

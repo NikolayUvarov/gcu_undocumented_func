@@ -1,8 +1,9 @@
-//! The shell's `screen` (213-APP-0158, for 213-KRN-0273): the second screen as the compositor shows it (`display.wit`
-//! 1.4 `mirror`), and its fit (`mirror-fit`), through the shell's own client in SLOT_DISPLAY, which has no badge; kept
-//! in data/displays.txt and set again at the shell's start.
+//! The shell's `screen` (213-APP-0158, for 213-KRN-0273; 177-APP-0094): the desk's screens (`display.wit` 1.7
+//! `screens`), where each stands (`place`), the second screen as the compositor shows it (1.4 `mirror`) and its fit
+//! (`mirror-fit`), through the shell's own client in SLOT_DISPLAY, which has no badge; the fit and the places kept in
+//! data/displays.txt and set again at the shell's start.
 use crate::clockzone::Load;
-use crate::screens::{self, Asked, Fit};
+use crate::screens::{self, Align, Asked, Fit, Side};
 use crate::Shell;
 use core::fmt::Write;
 use mind::abi::SLOT_DISPLAY;
@@ -13,6 +14,35 @@ const DISPLAY: Endpoint = Endpoint(SLOT_DISPLAY);
 
 fn ours(fit: Fit) -> idl::Fit { match fit { Fit::Keep => idl::Fit::Keep, Fit::Stretch => idl::Fit::Stretch } }
 fn theirs(fit: idl::Fit) -> Fit { match fit { idl::Fit::Keep => Fit::Keep, idl::Fit::Stretch => Fit::Stretch } }
+
+// A place as display.wit 1.7 takes it.
+fn put(place: &screens::Place) -> mind::sys::Result<Result<(), idl::DeskError>> {
+    let side = match place.side { Side::RightOf => idl::Side::RightOf, Side::LeftOf => idl::Side::LeftOf, Side::Below => idl::Side::Below, Side::Above => idl::Side::Above };
+    let align = match place.align { Align::Start => idl::Align::Start, Align::End => idl::Align::End };
+    idl::place(DISPLAY, &place.name, side, &place.other, align)
+}
+
+// The desk's screens in words, or why the compositor gives none.
+fn desk() -> alloc::vec::Vec<alloc::string::String> {
+    match idl::screens(DISPLAY) {
+        Ok(d) => {
+            let shown: alloc::vec::Vec<screens::Shown> = d.screens.as_slice().iter()
+                .map(|s| screens::Shown { name: s.name.as_str(), width: s.width, height: s.height, x: s.x, y: s.y, first: s.first }).collect();
+            screens::desk(&shown, d.width, d.height, d.generation)
+        }
+        Err(mind::sys::Error::Invalid) => alloc::vec![alloc::string::String::from("SCREEN: THE COMPOSITOR DOES NOT KNOW SCREENS: IT IS OLDER THAN DISPLAY.WIT 1.7")],
+        Err(_) => alloc::vec![alloc::string::String::from("SCREEN: THE COMPOSITOR DOES NOT ANSWER")],
+    }
+}
+
+// The file changed by `change`, or made as `fresh` where it is missing; every line it does not set kept.
+fn keep(change: impl Fn(&str) -> alloc::string::String, fresh: impl Fn() -> alloc::string::String) -> Result<(), &'static str> {
+    match read() {
+        Ok(old) => Ok(change(&old)),
+        Err("NOT FOUND") => Ok(fresh()),
+        Err(why) => Err(why),
+    }.and_then(|text| mind::fs::File::create(screens::FILE).and_then(|mut f| f.write_at(0, text.as_bytes())).map(drop).map_err(crate::files::text))
+}
 
 // The second screen in words, or why the compositor gives none.
 fn second() -> alloc::string::String {
@@ -25,18 +55,23 @@ fn second() -> alloc::string::String {
     }
 }
 
-/// `screen [second [keep|stretch]]`.
+/// `screen [second [keep|stretch]]`, `screen place NAME SIDE OTHER [start|end]`.
 pub fn command(shell: &mut Shell, args: &[u8]) {
     let asked = match screens::parse(core::str::from_utf8(args).unwrap_or("")) { Ok(asked) => asked, Err(usage) => { let _ = writeln!(shell.term, "{}", usage); return } };
-    let fit = match asked { Asked::Show => { let _ = writeln!(shell.term, "{}", second()); return } Asked::Fit(fit) => fit };
+    let fit = match asked {
+        Asked::Desk => {
+            for line in desk() { let _ = writeln!(shell.term, "{}", line); }
+            let _ = writeln!(shell.term, "{}", second());
+            return;
+        }
+        Asked::Show => { let _ = writeln!(shell.term, "{}", second()); return }
+        Asked::Place(place) => return place_command(shell, &place),
+        Asked::Fit(fit) => fit,
+    };
     match idl::mirror_fit(DISPLAY, ours(fit)) {
         Ok(Ok(())) => {
-            // Its own line replaced, every other line of the file kept (the layout's, 213-DRV-0099's).
-            let kept = match read() {
-                Ok(old) => Ok(screens::updated(&old, fit)),
-                Err("NOT FOUND") => Ok(screens::text(fit)),
-                Err(why) => Err(why),
-            }.and_then(|text| mind::fs::File::create(screens::FILE).and_then(|mut f| f.write_at(0, text.as_bytes())).map(drop).map_err(crate::files::text));
+            // Its own line replaced, every other line of the file kept (the places, 213-DRV-0099's).
+            let kept = keep(|old| screens::updated(old, fit), || screens::text(fit));
             let line = screens::chosen(fit, kept);
             let _ = writeln!(shell.term, "{}", line);
             mind::println!("[SHELL] {}", line);
@@ -48,8 +83,24 @@ pub fn command(shell: &mut Shell, args: &[u8]) {
     }
 }
 
-/// At start: the fit data/displays.txt keeps given to the compositor. `Later` while the volume does not answer, unless
-/// `last`.
+// `screen place …`: given to the compositor, then kept in the file, its line replacing the screen's earlier one.
+fn place_command(shell: &mut Shell, place: &screens::Place) {
+    match put(place) {
+        Ok(Ok(())) => {
+            let kept = keep(|old| screens::with_place(old, place), || screens::with_place("", place));
+            let line = screens::placed(place, kept);
+            let _ = writeln!(shell.term, "{}", line);
+            mind::println!("[SHELL] {}", line);
+            for line in desk() { let _ = writeln!(shell.term, "{}", line); }
+        }
+        Ok(Err(error)) => { let _ = writeln!(shell.term, "{}", screens::refused(&alloc::format!("{:?}", error))); }
+        Err(mind::sys::Error::Invalid) => { let _ = writeln!(shell.term, "SCREEN: THE COMPOSITOR DOES NOT KNOW PLACE: IT IS OLDER THAN DISPLAY.WIT 1.7"); }
+        Err(_) => { let _ = writeln!(shell.term, "SCREEN: THE COMPOSITOR DOES NOT ANSWER"); }
+    }
+}
+
+/// At start: the fit and the places data/displays.txt keeps given to the compositor. `Later` while the volume does not
+/// answer, unless `last`.
 pub fn load(last: bool) -> Load {
     let text = match mind::idl::wire::with_timeout(200, read) {
         Ok(text) => text,
@@ -57,11 +108,19 @@ pub fn load(last: bool) -> Load {
         Err("VFS NOT AVAILABLE") if !last => return Load::Later,
         Err(why) => { mind::println!("[SHELL] THE SCREENS NOT READ FROM {}: {}", screens::FILE, why); return Load::Done; }
     };
-    let Some(fit) = screens::read(&text) else { return Load::Done };
-    match idl::mirror_fit(DISPLAY, ours(fit)) {
-        Ok(Ok(())) => mind::println!("[SHELL] THE SECOND SCREEN'S FIT FROM {}: {}", screens::FILE, fit.name().to_ascii_uppercase()),
-        other => mind::println!("[SHELL] THE SECOND SCREEN'S FIT FROM {} NOT SET: {:?}", screens::FILE, other),
+    if let Some(fit) = screens::read(&text) {
+        match idl::mirror_fit(DISPLAY, ours(fit)) {
+            Ok(Ok(())) => mind::println!("[SHELL] THE SECOND SCREEN'S FIT FROM {}: {}", screens::FILE, fit.name().to_ascii_uppercase()),
+            other => mind::println!("[SHELL] THE SECOND SCREEN'S FIT FROM {} NOT SET: {:?}", screens::FILE, other),
+        }
     }
+    // In the file's order, so the compositor ends with the last line for each screen, as the file reads.
+    let places = screens::places(&text);
+    let set = places.iter().filter(|place| match put(place) {
+        Ok(Ok(())) => true,
+        other => { mind::println!("[SHELL] THE PLACE {} FROM {} NOT SET: {:?}", screens::place_line(place), screens::FILE, other); false }
+    }).count();
+    if !places.is_empty() { mind::println!("[SHELL] THE SCREENS' PLACES FROM {}: {} OF {} SET", screens::FILE, set, places.len()); }
     Load::Done
 }
 
