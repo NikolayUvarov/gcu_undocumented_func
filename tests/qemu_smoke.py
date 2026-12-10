@@ -3024,29 +3024,48 @@ def hostname_check(vm):
 
 def screen_check(vm):
     """213-APP-0158: `screen second` with no second screen (QEMU's display is one) says so; `screen second stretch` is
-    taken for the screens offered later and kept in data/displays.txt; a restarted shell sets it again from the file."""
+    taken for the screens offered later and kept in data/displays.txt; a restarted shell sets it again from the file.
+    177-APP-0094: `screen` lists the desk (display.wit 1.7), QEMU's one screen `boot`; `screen place` gives the compositor
+    a place for a screen not offered yet and keeps it in the file, its own line replaced; a malformed name is refused
+    here, a screen against itself by the compositor; a restarted shell sets the places again."""
     require(vm.command("screen second"), "SCREEN: NO SECOND SCREEN: NO DISPLAY DRIVER OFFERS ONE")
-    require(vm.command("screen second wide"), "SCREEN: SCREEN SECOND SHOWS THE SECOND SCREEN; SCREEN SECOND KEEP|STRETCH")
+    require(vm.command("screen second wide"), "SCREEN: SCREEN SHOWS THE DESK'S SCREENS; SCREEN SECOND SHOWS THE SECOND SCREEN; SCREEN SECOND KEEP|STRETCH")
+    desk = vm.command("screen")
+    shown = re.search(r"SCREEN: THE DESK (\d+)X(\d+), GENERATION (\d+): 1 SCREEN", desk)
+    assert shown, desk
+    require_all(desk, f"SCREEN: boot {shown[1]}X{shown[2]} AT 0,0, THE FIRST", "SCREEN: NO SECOND SCREEN")
     # A line of another (213-DRV-0099's, the layout's) is kept when the fit is (DRV's report of 2026-11-22).
     require(vm.command("write data/displays.txt output second light"), "WROTE")
     out = vm.command("screen second stretch")
     require_all(out, "SCREEN: THE SECOND SCREEN SHOWS THE FIRST FILLING IT (SECOND STRETCH), KEPT IN data/displays.txt", "SCREEN: NO SECOND SCREEN")
     require_all(vm.command("cat data/displays.txt"), "output second light", "second stretch")
+    # Places, kept by name for screens offered later; the desk of one screen unchanged by them.
+    require(vm.command("screen place HDMI-A-1 below boot"), "SCREEN: HDMI-A-1 BELOW boot, START: KEPT IN data/displays.txt")
+    out = vm.command("screen place HDMI-A-1 right-of boot end")
+    require_all(out, "SCREEN: HDMI-A-1 RIGHT-OF boot, END: KEPT IN data/displays.txt", f"SCREEN: boot {shown[1]}X{shown[2]} AT 0,0, THE FIRST")
+    require(vm.command("screen place HDMI_A_1 right-of boot"), "SCREEN: A SCREEN'S NAME IS 1 TO 16 LETTERS, DIGITS AND -")
+    require(vm.command("screen place boot above boot"), "SCREEN: THE COMPOSITOR REFUSED THE PLACE: A SCREEN PLACED AGAINST ITSELF")
+    kept = vm.command("cat data/displays.txt")
+    require_all(kept, "output second light", "second stretch", "place HDMI-A-1 right-of boot end")
+    assert "below" not in kept and "boot above" not in kept, kept
     shell = vm.services()["shell"]
     vm.collect()
     vm.send(f"kill {shell}\n", raw=True)
     vm.expect("MIND> ", timeout=60, after=f"kill {shell}")
     deadline = time.monotonic() + 30
-    while "THE SECOND SCREEN'S FIT FROM data/displays.txt: STRETCH" not in (log := vm.command("dmesg -s shell", raw=True)):
+    while "THE SCREENS' PLACES FROM data/displays.txt: 1 OF 1 SET" not in (log := vm.command("dmesg -s shell", raw=True)):
         assert time.monotonic() < deadline, log[-1500:]
         time.sleep(1)
+    require(log, "THE SECOND SCREEN'S FIT FROM data/displays.txt: STRETCH")
     require(vm.command("screen second keep"), "(SECOND KEEP), KEPT IN data/displays.txt")
     kept = vm.command("cat data/displays.txt")
-    require_all(kept, "output second light", "second keep")
+    require_all(kept, "output second light", "second keep", "place HDMI-A-1 right-of boot end")
     assert "second stretch" not in kept, kept
     require(vm.command("rm data/displays.txt"), "OK")
-    print("PASS: screen (213-APP-0158): no second screen said; stretch taken and kept in data/displays.txt, set again by a "
-          "restarted shell; keep back; another's line of the file kept; a fit it does not know refused", flush=True)
+    print("PASS: screen (213-APP-0158, 177-APP-0094): the desk listed, boot alone; no second screen said; stretch taken "
+          "and kept in data/displays.txt; a place for HDMI-A-1 given and kept, its line replaced; a malformed name and a "
+          "screen against itself refused; the fit and the place set again by a restarted shell; keep back; another's "
+          "line of the file kept; a fit it does not know refused", flush=True)
 
 
 def secret_line_check(vm):
