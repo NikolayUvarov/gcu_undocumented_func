@@ -107,3 +107,18 @@ cargo build --manifest-path tools/a733_firmware/probe/Cargo.toml \
   --target aarch64-unknown-uefi --release
 python3 tools/a733_firmware/test_trial.py
 ```
+
+## USB handoff for the native link (205-KRN-0343, 205-DRV-0136)
+
+The MIND variant checks the DWC3 identity and host role, clears Run/Stop and
+interrupt enables, and waits at most 20 ms for Halted with Controller Not Ready
+clear. Only after that does it preserve DWC3 clocks and the trained PHY; the
+other USB hosts remain reset. If the check fails, the original USB reset/power
+down sequence remains in effect. `usb_handoff.h` contains the bounded check;
+`test_usb_handoff.py` executes it against register models.
+
+This is a firmware-dependent first native USB path, not native PHY training.
+The upstream Linux-specific power-down must not be silently restored in the
+MIND candidate. A failed inherited-controller check makes init refuse its USB
+service, and a failed stop on service restart leaves its DMA region retained.
+Hardware enumeration and link recovery still require evidence on the board.
