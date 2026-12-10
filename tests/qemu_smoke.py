@@ -17180,12 +17180,17 @@ def sshd_check(args, disk, cpu):
             def scp_rekeyed(*paths):
                 return subprocess.run(["scp", "-v", *common, "-s", "-i", str(work / "files"), "-o", "BatchMode=yes", "-o", "RekeyLimit=1M", "-P", str(port), *paths],
                                       capture_output=True, text=True, timeout=900)
+
+            def why(out):
+                # OpenSSH's last lines without its queue's chatter, and what sshd and keystore logged.
+                said = "\n".join(line for line in out.stderr.splitlines() if "rekeying in progress" not in line and "enqueue" not in line)
+                return (out.returncode, said[-2500:], vm.command("dmesg -s sshd", raw=True)[-2500:], vm.command("dmesg -s keystore", raw=True)[-1200:])
             out = scp_rekeyed(str(big), "mind@127.0.0.1:big.bin")
             up = out.stderr.count("SSH2_MSG_NEWKEYS received")
-            assert out.returncode == 0 and up >= 5, (out.returncode, up, out.stderr[-3000:])
+            assert out.returncode == 0 and up >= 5, (up, why(out))
             out = scp_rekeyed("mind@127.0.0.1:big.bin", str(big_back))
             down = out.stderr.count("SSH2_MSG_NEWKEYS received")
-            assert out.returncode == 0 and down >= 3, (out.returncode, down, out.stderr[-3000:])
+            assert out.returncode == 0 and down >= 3, (down, why(out))
             assert hashlib.sha256(big_back.read_bytes()).digest() == hashlib.sha256(big.read_bytes()).digest(), "8 MiB back whole"
             out = sftp("rm big.bin\n")
             assert out.returncode == 0, out
