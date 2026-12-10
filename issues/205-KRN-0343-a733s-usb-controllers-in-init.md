@@ -77,3 +77,12 @@ The native cable transfer and recovery checks remain pending.
 
 - [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md) (the interrupt parent), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md) (the boot), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
 - [100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md) (the board EHCIs), [213-KRN-0099](../issues-done/213-KRN-0099-a-usb-host-for-every-xhci.done) (several xHCIs).
+
+### Driver clarification — 2026-12-10 19:44 UTC
+
+DRV's `1ccbecd21` adds the optional `maximum-speed=...` word. Init now
+carries the recognized value from the selected node without inventing a
+USB2-only limit. The private A733 tree says `super-speed-plus`; the MIND
+firmware candidate retains the trained USB3 combo PHY and PIPE clock as
+well as USB2. A synthetic fixture covers absent, full/high/super speeds and
+an unrecognized value. The board run uses the combined driver/init tree.

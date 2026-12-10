@@ -7,7 +7,7 @@ pub const GSNPSID: usize = 0xC120;
 const LIMIT: u64 = 0x10_0000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Host { pub index: usize, pub base: u64, pub bytes: u64 }
+pub struct Host { pub index: usize, pub base: u64, pub bytes: u64, pub maximum_speed: Option<&'static str> }
 
 /// The full node range must match the tree, an enabled host-only child of the named wrapper.
 pub fn find(tree: &fdt::Tree, table: &[u8]) -> Option<Host> {
@@ -22,7 +22,17 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Option<Host> {
                 && (1..=n.depth()).all(|d| n.ancestor(d).is_some_and(|p| p.enabled()))
                 && n.reg().is_some_and(|mut r| r.next() == Some((base, bytes)) && r.next().is_none())
         });
-        if valid.is_some() { return Some(Host { index, base, bytes }); }
+        if let Some(node) = valid {
+            let maximum_speed = match node.string("maximum-speed") {
+                Some(b"low-speed") => Some("low-speed"),
+                Some(b"full-speed") => Some("full-speed"),
+                Some(b"high-speed") => Some("high-speed"),
+                Some(b"super-speed") => Some("super-speed"),
+                Some(b"super-speed-plus") => Some("super-speed-plus"),
+                _ => None,
+            };
+            return Some(Host { index, base, bytes, maximum_speed });
+        }
     }
     None
 }
