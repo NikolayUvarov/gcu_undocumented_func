@@ -7,6 +7,7 @@ pub use mind::{jpegdec, keys, png, tui};
 
 pub mod aquarium;
 pub mod background;
+pub mod damage;
 pub mod desk;
 pub mod menu;
 pub mod pointer;
