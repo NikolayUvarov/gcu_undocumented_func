@@ -1,12 +1,12 @@
-# 265-NET-0112 — Rekeying in both roles of `ssh/`: a peer's KEXINIT answered, and one started past 1 GiB or an hour
+# 265-NET-0112 — Rekeying in both roles of `ssh/`: a peer's KEXINIT answered, and one started past 1 GiB or an hour — done
 
-**Type:** `ssh/` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-10: made on its branch) · **Blocked by:** — · **Main task:** [265](265-remote-terminals.md) · **Constitution:** MC-5.1, MC-7.1, MC-11.4
+**Type:** `ssh/` · **Owner:** `NET` · **Priority:** P1 · **Status:** done (2026-12-10) · **Blocked by:** — · **Main task:** [265](../issues/265-remote-terminals.md) · **Constitution:** MC-5.1, MC-7.1, MC-11.4
 
 APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 2).
 
 ## Problem
 
-- A peer's KEXINIT after the first key exchange ends the session, in the client role ([351-NET-0026](../issues-done/351-NET-0026-the-ssh-protocol.done)) and the server role ([112-NET-0071](../issues-done/112-NET-0071-the-ssh-servers-role-in-ssh.done)).
+- A peer's KEXINIT after the first key exchange ends the session, in the client role ([351-NET-0026](351-NET-0026-the-ssh-protocol.done)) and the server role ([112-NET-0071](112-NET-0071-the-ssh-servers-role-in-ssh.done)).
 - OpenSSH asks for a rekey after about 1 GiB with `chacha20-poly1305`. So an `scp` of a larger file to or from `sshd` ends midway, and so does a long `download sftp://`.
 - We never start one ourselves, so a long session keeps one key for all its data.
 
@@ -50,6 +50,17 @@ APP's request of 2026-12-09 (`requests-NET.md`, "Remote terminals", 2).
   - passed on acc1 at b701eeec6: x86, and aarch64 built there;
   - the `download` suite (the service's client) passed whole on x86 there as well.
 
+## Resolution
+
+In `main` since round 218 (ed1e59647840, 2026-12-10). Its gate passed all 54 groups; one aarch64 timing check failed once on a loaded lane and passed alone.
+- **Both roles of `ssh/`** answer a peer's later KEXINIT. Each starts its own exchange past 1 GiB either way, or after an hour by its owner's clock (`ssh/src/transport.rs`).
+- **The stepped client** holds its data while its exchange runs, and so does the blocking server. `sshd` and the `ssh` service give the clock and log the reason a session ends.
+- **`sshd`** takes SFTP requests that come while it waits for the client's window, instead of dropping them.
+- **Tests:**
+  - host tests against OpenSSH in both roles (`ssh/tests/openssh.rs`, `ssh/tests/server_openssh.rs`);
+  - QEMU `sshd_check`: 8 MiB up and back with `RekeyLimit=1M`, on x86 and aarch64.
+- **Docs:** `docs/network/services.md`.
+
 ## Related
 
-- [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md), [265-NET-0115](265-NET-0115-the-old-scp-protocol-in-sshd.md): the sessions that grow long.
+- [265-NET-0111](../issues/265-NET-0111-interactive-sessions-in-the-ssh-service.md), [265-NET-0115](../issues/265-NET-0115-the-old-scp-protocol-in-sshd.md): the sessions that grow long.
