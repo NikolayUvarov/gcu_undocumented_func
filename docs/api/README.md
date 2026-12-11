@@ -213,7 +213,7 @@ takes that version alone (000-KRN-0175). A change of system calls alone needs no
 Handoff 25 adds two images, `bt_hci` after `rtw88_wifi` (700-KRN-0176) and `nnd` after `sysmon` (262-KRN-0178): they renumber
 the images after them and move every field after `extra_programs`, so a loader of handoff 24 or older is refused, as no compatibility with older versions is kept before the first release.
 Handoff 38 adds `display`, the Radeon's display engine, after `clipboard` and last before the shell (213-KRN-0270): 53 images, `BootInfo` 1224 bytes.
-Handoff 41 adds `sunxi_mmc`, the Allwinner SD slot's driver, after `display` and last before the shell; `init` starts it right after `nvme`, before `vfs_server` (100004-KRN-0299): 54 images, `BootInfo` 1240 bytes. `block.kind` answers `BLOCK_KIND_MMC` (7) for its card.
+Handoff 41 adds `sunxi_mmc`, the Allwinner SD slot's driver, after `display` and last before the shell; `init` starts it right after `nvme`, before `vfs_server` (100004-KRN-0299): 54 images, `BootInfo` 1240 bytes. `block.kind` answers `BLOCK_KIND_MMC` (7) for its card. The experimental A733 path (205-KRN-0344) selects only the qualified enabled SD/CCU/pinctrl tuple and passes the private `a733-sd-24m` profile argument after checking retained state; the block ABI is unchanged. The [board qualification note](../boards/orangepi4pro-a733-mmc.md) names its narrow grants and current native limits.
 
 Handoff 42 adds `bcm_fmac`, the H5's Wi-Fi on mmc1's SDIO, after `sunxi_mmc` and last before the shell; `init` starts it after `vfs_server` (100004-KRN-0306): 55 images, `BootInfo` 1256 bytes.
 
