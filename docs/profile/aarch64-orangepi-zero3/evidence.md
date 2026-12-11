@@ -2,7 +2,7 @@
 
 A statement of this profile becomes tested only by a run on this board, recorded here with its configuration: the board's revision, the card's SHA-256, U-Boot's and TF-A's versions from the banner, the adapter's chip, the host and its port (MC-12.1). Tests are not proofs (MC-12.2).
 
-## Stage 1 on the board (100004-MOB-0003)
+## Historical stage-1 checklist (100004-MOB-0003)
 
 Checked from the console by `scripts/board_stage1.py` ([docs/boards/allwinner-first-boot.md](../../boards/allwinner-first-boot.md)).
 
@@ -15,7 +15,7 @@ Checked from the console by `scripts/board_stage1.py` ([docs/boards/allwinner-fi
 | The memory map, 2 GiB less the firmware's | — | not tested |
 | The shell's prompt on UART0 | — | not tested |
 | A reboot through PSCI | — | not tested |
-| The RTC: no time after a power-on, then set and read, kept across a restart (100004-MOB-0016) | — | not tested: `init` does not start `rtc` for its node yet |
+| The RTC: no time after a power-on, then set and read, kept across a restart (100004-MOB-0016) | — | complete sequence not recorded in this checklist; RTC integration and later observations are described in the current profile |
 | The bench's components | — | to be named |
 
 ## USB on the board (100004-DRV-0067)
@@ -33,6 +33,7 @@ Checked from the console by `scripts/board_stage1.py` ([docs/boards/allwinner-fi
 | The kernel's reader takes the GIC, the timer, PSCI, four CPUs and the 16550 console from Linux v6.12's tree of this board | `tests/fdt_host.rs` (`the_orange_pi_zero3s_tree`), `tests/nodes_host.rs` | Linux's tree, not U-Boot's copy, on the host |
 | The card's layout: U-Boot at 8 KiB, the partitions from 4 MiB, the volumes read whole | `tests/board_image_test.py` | the card's bytes, made on the host |
 | MIND Core boots to the shell under U-Boot's UEFI at EL2 on four Cortex-A53 | the CI group `aarch64: the board from a device tree, under U-Boot` | QEMU `virt` only (MC-12.1) |
+
 
 ## 2026-12-07: the first screen from main
 
@@ -59,3 +60,4 @@ Same bench board, card, firmware and monitor as the named December 7 run; their 
 Effector operation `20261208052518.945396530_005878` ran from 05:25:26.656 to 05:29:39.760 UTC and completed with **slot B confirmed**; slot A keeps 202612071701. The new EFF-0038 agent read 19 saved results with its trial journal held read-only, connected using the existing explicit `token none`, then compacted only after init confirmation and returned the kept update result. Init accepted the heartbeat 16 s after READY. Native x86/aarch64 update/rollback evidence is separate in [the EFF validation](../../validation/2026-12-08-effector-trial-journal.md); no physical forced fallback was performed here.
 
 `sunxi_display` again reads the P24h-10 EDID and reports 1920x1080 at 60 Hz, pixel clock 148.5 MHz, pitch 7680; the PHY locks in 204 us and the compositor draws the first screen. Screenshot operation `20261208053049.670417078_005880` returns a readable console, including trial confirmation and the final ACK. The gateway's PNG is scaled to 1280x720; this does not change the logged hardware mode. The maintainer's physical clarity confirmation remains the December 7 observation, not a new visual assertion. HDMI reconnect is still pending.
+This dated record was restored from `69483fad8` during the 2026-12-11 status audit; the source branch itself is not claimed landed.

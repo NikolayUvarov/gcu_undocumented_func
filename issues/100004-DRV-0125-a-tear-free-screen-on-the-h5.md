@@ -1,6 +1,20 @@
 # 100004-DRV-0125 — A tear-free screen on the Orange Pi Zero Plus2 (Allwinner H5): a page flip at vertical blank on U-Boot's mode
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-08: sleeping polls deployed in release 202612080419, CPU overhead reduced; physical tearing remains unverified after the change) · **Blocked by:** diagnosis and correction of visible tearing; [KRN snapshot diagnostics request](requests-KRN.md#h5-compositor-snapshot-diagnostics-after-the-physical-tearing-check-failed); the six test flips · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-11: phase 1 and KRN prerequisites in `main`; later flip-loop branch not landed; physical tearing remains) · **Blocked by:** physical tearing diagnosis, six test flips and complete-slot/restart verification on the later driver · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
+
+## Status reconciliation — 2026-12-11
+
+Phase 1 landed in `f8fd34283` (2026-12-02); KRN-0319/0323/0325 and
+the later KRN-0332/0334 are also in main. The driver loop `409e9307a`
+and sleeping-poll fix `f4eb2ac8e` are NOT ancestors of main at this audit.
+Their combined H5 releases produced flips, but the maintainer reported
+physical tearing. [The restart audit](../issues-audit/2026-12-08-h5-display-restart-audit.md)
+also records the refused replacement. KRN-0332's fix is in main at
+`5ef133073`; its hardware rerun and the six `display-test` flips remain.
+Counters with zero misses do not establish tear-free output.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 
@@ -222,7 +236,7 @@ The first attempt to hot-replace the driver refused to adopt the running back bu
 - [x] **Phase 1:** the design, the registers with their sources, the `display.wit` 1.6 proposal and `KRN`'s part (this issue).
 - [x] **The driver's H5 mode** builds for aarch64 and x86-64 without warnings.
 - [x] **The host test against a model passes,** and each check fails without its code (Progress).
-- [x] **`KRN`'s part** (grants, region, boot image) and `display.wit` 1.6 with the compositor's side are in `main` (round 200: 100004-KRN-0319, 0323).
+- [x] **`KRN`'s part** (grants, region, boot image) and `display.wit` 1.6 with the compositor's side are in `main` (KRN-0315/0319/0323).
 - [x] **Phase 2's loop** over `display.wit` 1.6 builds for aarch64 and x86-64 without warnings, and its host tests against the register model and a model of the compositor's book pass (Progress, phase 2).
 - [ ] **On the H5:**
   - the `test` flips logged with their frames and times;

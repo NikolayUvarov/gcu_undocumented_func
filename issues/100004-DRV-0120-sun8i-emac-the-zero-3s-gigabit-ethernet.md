@@ -1,6 +1,18 @@
 # 100004-DRV-0120 — `sun8i_emac`: the Orange Pi Zero 3's Gigabit Ethernet (the Allwinner sun8i EMAC and its RGMII PHY)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-11-29; phase 1 done on `claude/100004-DRV-0120-zero3-emac`) · **Blocked by:** for the board, `KRN`'s part below (to be sent on `internal-dev-messages`) and [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-11: driver in `main` since 998f2c195; Ethernet link, DHCP and Effector observed; complete named LAN-ping acceptance remains) · **Blocked by:** remaining board evidence, not a pending KRN landing · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+
+## Status reconciliation — 2026-12-11
+
+The driver landed in `998f2c195` on 2026-11-30. KRN-0305 records the actual
+`sun8i_emac` start, 1000 Mbit/s link and DHCP on `fast-test` afb3a8e54;
+the December 7 handoff records the Zero 3 online over Ethernet, and its exact
+main release 202612071701 subsequently completed an Effector slot update.
+These are named observations, not the full switch/cable/LAN-ping criterion.
+KRN's init and uncached DMA support are no longer landing blockers.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 
@@ -167,7 +179,7 @@ No code is taken.
 
 - [x] Phase 1: the crate builds for x86-64 and aarch64; `tests/sun8i_emac_host.rs` passes (22 tests), and the faults put in by hand are caught but the one named above (this container, 2026-11-29).
 - [x] QEMU: no path, said above.
-- [ ] `KRN`'s part (above) is in, and `init` starts the driver on the Zero 3 with its node.
+- [x] `KRN`'s part is in main, and KRN-0305 records the driver's actual board start (named fast-test configuration).
 - [ ] **On the Zero 3,** with a cable to a switch:
   - the driver's start line;
   - `LINK UP` at the switch's speed;

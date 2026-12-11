@@ -1,6 +1,17 @@
 # 100004-MOB-0017 — The H5's U-Boot powers the Wi-Fi module: WL_REG_ON (PA9) high at preboot
 
-**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-11-30: built, two builds the same bytes, host-tested; not seen on the board) · **Blocked by:** for the run on the board, a card written again (the maintainer's act) with `bcm_fmac` started by `init` (100004-MOB-0015, 100004-KRN-0306) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-12-11: firmware change in `main` since ce6751a4d; radio answers observed; exact PA9 preboot-line record remains) · **Blocked by:** capture the named PA9 preboot line with its card/firmware identity · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+
+## Status reconciliation — 2026-12-11
+
+The firmware change landed in `ce6751a4d`. MOB-0015 already records
+the responding SDIO module, and KRN's startup is in main. This removes
+the claimed software prerequisite. The acceptance criterion also asks
+for U-Boot's PA9 line on an identified card; a successful later Wi-Fi
+session does not replace that pin/firmware record.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 

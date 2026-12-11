@@ -1,6 +1,19 @@
 # 100004-DRV-0124 — `sunxi_ir`: the IR receiver on the Orange Pi Zero Plus 2's expansion board (the H5's CIR receiver)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-07: 14 physical LED-strip remote codes decoded on H5 release 202612071704; key mapping pending) · **Blocked by:** remote button-to-action mapping and delivery/volume checks · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-3.1, MC-3.7, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-11: receiver phase 1 in `main`; physical NECX reception observed on a combined branch; mapped-key acceptance remains) · **Blocked by:** remote button mapping and application delivery; later volume-key branch is not in main · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-3.1, MC-3.7, MC-12.1, MC-12.3
+
+## Status reconciliation — 2026-12-11
+
+Phase 1 landed in `07154d217` on 2026-12-02; the tree and KRN-0317
+startup are no longer blockers. On combined release 202612071704
+(`541283cda`), the LED-strip remote produced fourteen NECX codes at address
+0x00ef. [The profile record](../docs/profile/aarch64-orangepi-zero-plus2/evidence.md#2026-12-07-slot-update-display-and-ir)
+separates reception from mapped-key delivery. The later volume-key branch
+`54f690f8d` is NOT an ancestor of main at this audit. Its bench evidence
+does not make that code landed. Button labels, mapping and delivery remain.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 
@@ -187,7 +200,7 @@ Until then they are logged and not sent.
 - [x] Phase 1: the crate builds for x86-64 and aarch64; `tests/sunxi_ir_host.rs` passes (26 tests), and the faults put in by hand are caught but the one named above (this container, 2026-11-30).
 - [x] QEMU: no path, said above.
 - [x] Phase 2: volume up, volume down and mute sent as ABI 44's key codes; a code with no key logged with its address and command; `tests/sunxi_ir_host.rs` passes (29 tests) and the faults put in by hand are caught (Progress, phase 2).
-- [x] The card's tree enables the CIR, `KRN`'s part (above) is in, and `init` starts the driver on the Zero Plus 2 with its node (release 202612071704, 2026-12-07; Progress).
+- [x] The enabled CIR tree and KRN-0317 are in main; release 202612071704 records init starting the receiver with its node.
 - [ ] **On the Zero Plus 2,** with the expansion board on the 13-pin header and a remote:
   - the kernel's `NODE_UPDATE` lines for the R_PRCM and R_PIO;
   - the driver's start line;

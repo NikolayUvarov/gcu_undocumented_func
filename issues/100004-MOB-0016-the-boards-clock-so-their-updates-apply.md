@@ -1,6 +1,19 @@
 # 100004-MOB-0016 — The boards' clock, so that a release over the cable or the network applies
 
-**Type:** integration (a board, the updater's clock) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-30: steps 1 and 1b on `claude/100004-MOB-0016-allwinner-rtc`, host-tested; step 2 asked of `KRN`; step 3's lines stated) · **Blocked by:** the network on the boards (the H5's Wi-Fi and the Zero 3's Ethernet, both in work on their branches); `KRN` for `init`'s part (step 2, asked below); `NET` for `timed` on a clock that reads none (asked below) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-9.5, MC-12.1
+**Type:** integration (a board, the updater's clock) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-11: RTC, init and first-set support in `main`; Zero 3 first-set/TLS observed; paired board acceptance still to consolidate) · **Blocked by:** paired H5/Zero 3 time-and-update evidence; no pending RTC/init/NET landing · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-9.5, MC-12.1
+
+## Status reconciliation — 2026-12-11
+
+RTC support landed in `ac888fa68`; KRN-0312 and NET-0104 are in main
+(`0dd94cb86`, round 197). Networking is no longer absent on either board.
+[LNK-0056's resolution](../issues-done/100004-LNK-0056-the-time-servers-on-a-boards-card.done)
+records the Zero 3's empty RTC, agreement of two plain servers, the first
+clock set and the pinned TLS connection on 2026-11-30. This does not by
+itself supply the task's paired H5/Zero 3 time and cable-update record.
+The RTC source/retention and first-time trust limits remain unchanged.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 
