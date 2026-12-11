@@ -1,6 +1,6 @@
 # 177-APP-0094 — `wm` over several monitors, and the `displays` tool
 
-**Type:** tools (`wm`, `displays`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** in progress (the desk's layout over two screens written, 2026-11-22; the windows over it, 2026-11-25; the desk drawn and lent on 1.7, and `screen place`, 2026-12-10) · **Blocked by:** `KRN`: [177](177-display-output.md)'s steps 0–1 (every output and its EDID, every screen the firmware lit, in `BootInfo`), and the interface versions its later steps need · **Main task:** [177](177-display-output.md) · **Roadmap:** track G · **Constitution:** MC-12.4
+**Type:** tools (`wm`, `displays`) · **Owner:** tools track (`APP`) · **Priority:** P3 · **Status:** in progress (the desk's layout over two screens written, 2026-11-22; the windows over it, 2026-11-25; the desk drawn and lent on 1.7, `screen place`, and the places on Settings' Screen page, 2026-12-10) · **Blocked by:** `KRN`: the pointer put back on a screen ([requests-KRN.md](requests-KRN.md), 2026-12-10); [177](177-display-output.md)'s steps 0–1 (every output and its EDID, every screen the firmware lit, in `BootInfo`), and the interface versions its later steps need · **Main task:** [177](177-display-output.md) · **Roadmap:** track G · **Constitution:** MC-12.4
 
 **Recorded by:** the kernel track (KRN), 2026-10-12, in `requests-APP.md`, for main task 177, at the maintainer's request (several monitors, their positions, and the GPU for the picture). Numbered by the tools track on 2026-10-20, at the maintainer's word.
 
@@ -59,10 +59,41 @@ With QEMU's two outputs (or two screens in `BootInfo`), `wm` shows a window on e
   - `screen`: the desk listed; a place for HDMI-A-1 given, kept and set again by a restarted shell; a malformed name and a screen against itself refused.
 - **Not yet:**
   - two screens in QEMU;
-  - the Settings page for the screens' places;
+  - the Settings page for the screens' places (done below);
   - the pointer across screens;
   - a run on the Ryzen's three monitors;
   - the aarch64 suites.
+
+## Progress (2026-12-10, later): the places on Settings' Screen page
+
+- **Written:**
+  - Settings' Screen page has a row for each screen after the first, `Screen 2` to `Screen 8`. It shows the screen's name and where it stands, read from the desk's rectangles, the screen before it tried first (`HDMI-A-1 < right-of DP-2 at its top >`; `settings::place_of`).
+  - ← → step the place through each earlier screen, each side and each edge, round, and a click steps it on. The page shows the place asked for until the screens are read again.
+  - Each step sends the shell's `screen place NAME SIDE OTHER start|end`. The shell gives it to the compositor and keeps it in `data/displays.txt`, and `wm` reads the screens again at once. The shell takes `screen` from a program at once, as it takes `volume` and `mic`: it changes no authority (`shell/src/clients.rs`).
+  - Without the shell's commands the page says so and asks nothing. On one screen there are no place rows.
+- **Tested** in this container: `tests/wm_host.rs`'s `the_screen_page_places_each_screen_through_the_shell`, 61 tests in all, covers:
+  - the Ryzen's three monitors read back;
+  - each side and edge read from rectangles, and screens apart;
+  - the steps both ways and round;
+  - the rows drawn;
+  - no shell, and one screen;
+  - the status naming the row.
+
+  `tests/shell_host.rs` (45) checks that `screen` and `screen place` are taken at once, and asked with `>`. `wm` and `shell` build for x86_64 and aarch64 with no warnings.
+- **QEMU x86-64** at `bc04565f7` (i9 through Effector, QEMU 8.2.2, 4 CPUs): the `wm` and `shell` suites passed, 29 checks, the Screen page's scale and pointer among them. QEMU has one screen, so the place rows are not shown there.
+- **QEMU x86-64 again** at `c266d7d48`, after the Screen page took its `Mode` row (000-APP-0111) before the place rows: the `wm` and `shell` suites passed, 37 checks.
+
+## Progress (2026-12-10, late): the pointer put back on a screen
+
+- **KRN's call** is 177-KRN-0347, `mind::input::pointer_to(x, y)`, waiting for the round after 221.
+- **Written, with no system calls:** `screens::put_back`. For a pointer where no screen shows it, it gives the nearest pixel of the nearest screen; it gives none when a screen shows it, or none has pixels.
+- **Tested:** `tests/wm_host.rs`'s `the_pointer_put_back_on_a_screen`, on the Ryzen's three monitors with their tops aligned: below the middle one straight up, past its corner to its corner, and below the right one to whichever pixel is nearest. 63 tests in all.
+- **Next,** once 177-KRN-0347 is in `main`: `wm` calls it after each move on a lent desk of several screens (criterion 3 of 177-KRN-0347).
+- **The pointer across screens** waits for `KRN`: on screens of different sizes it can go where no screen shows, and `wm` cannot put it back without a call in `libmind`'s input (`requests-KRN.md`, 2026-12-10).
+- **Not yet:**
+  - two screens in QEMU, which would show the rows on a machine;
+  - the pointer (above);
+  - a run on the Ryzen's three monitors.
 
 ## Related
 

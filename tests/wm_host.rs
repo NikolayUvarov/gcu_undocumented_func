@@ -2892,6 +2892,128 @@ fn the_windows_on_two_screens() {
     assert_eq!((wm.desk.cols, rect(&wm.desk, 5)), (320, (9, 8, 53, 13)));
 }
 
+// 000-APP-0111: the first screen's mode from the next start on Settings' screen page: auto and the modes the loader
+// listed, each step the shell's `screen mode`; the mode in use beside it; why nothing is asked without either.
+#[test]
+fn the_screen_page_chooses_the_first_screens_mode_through_the_shell() {
+    use settings::{mode_text, Outcome, ScreenModes, Settings, SCREEN, SCREEN_ROWS};
+    // OVMF's modes on VGA std as the handoff words them; the file read as the loader reads it, a mode not listed left out.
+    let words: Vec<u32> = [(640u32, 480u32), (800, 600), (1024, 768), (1280, 800)].iter().map(|&(w, h)| w << 16 | h).collect();
+    let modes = |file: &str| ScreenModes::new(&words, (1280, 800), file);
+    assert_eq!(modes("").next, None);
+    assert_eq!(modes("# x\nMODE First 1024X768\nplace B right-of A start\n").next, Some((1024, 768)));
+    assert_eq!(modes("mode first 1024x768\nmode first auto\n").next, None, "the last line wins");
+    assert_eq!(modes("mode first 1234x567\n").next, None, "not listed: the loader's own choice");
+    assert_eq!(modes("mode first 800x600 now\nmode second 640x480\n").next, None);
+    assert_eq!((mode_text(None), mode_text(Some((800, 600)))), (String::from("auto"), String::from("800x600")));
+    let config = background::Config::default();
+    let mut s = Settings::new(&config, (160, 50));
+    (s.pixels, s.shell, s.modes) = ((1280, 800), true, modes("mode first 1024x768\n"));
+    assert_eq!(s.screen_rows(&config)[3], (SCREEN_ROWS[3], String::from("< 1024x768 > now 1280x800")));
+    for _ in 0..SCREEN { s.key(key(KEY_DOWN), &config); }
+    s.key(key(KEY_ENTER), &config);
+    for _ in 0..3 { s.key(key(KEY_DOWN), &config); }
+    assert_eq!(s.screen_row_name(), "Mode");
+    // → the next listed mode, then round through auto; ← back.
+    assert_eq!(s.key(key(KEY_RIGHT), &config), Outcome::Screen(String::from("screen mode 1280x800")));
+    assert_eq!(s.key(key(KEY_RIGHT), &config), Outcome::Screen(String::from("screen mode auto")));
+    assert_eq!(s.screen_rows(&config)[3].1, "< auto > now 1280x800");
+    assert_eq!(s.key(key(KEY_RIGHT), &config), Outcome::Screen(String::from("screen mode 640x480")));
+    assert_eq!(s.key(key(KEY_LEFT), &config), Outcome::Screen(String::from("screen mode auto")));
+    // A click on the row chooses it and steps it on.
+    let inner = s.area().inner();
+    s.screen_row = 0;
+    assert_eq!(s.click(inner.x + 20, inner.y + 1 + 3, &config), Outcome::Screen(String::from("screen mode 640x480")));
+    assert_eq!(s.screen_row, 3);
+    // Drawn: the row, and where the mode is kept.
+    let mut cells = vec![Cell::BLANK; 160 * 50];
+    let mut grid = Grid::new(&mut cells, 160, 50);
+    s.draw(&mut grid, &DARK, &config);
+    let text: String = (0..50).map(|y| (0..160).map(|x| grid.get(x, y).ch).collect::<String>()).collect();
+    assert!(text.contains("Mode        < 640x480 > now 1280x800") && text.contains("Mode: the first screen's from the next start, by the shell."), "{}", text);
+    // No modes listed, or no shell: nothing is asked, and the page says why.
+    s.modes = ScreenModes::new(&[], (800, 600), "");
+    assert_eq!(s.key(key(KEY_RIGHT), &config), Outcome::Stay);
+    assert_eq!(s.message.as_deref(), Some("The loader listed no modes: none can be chosen here"));
+    assert_eq!(s.screen_rows(&config)[3].1, "< auto > now 800x600");
+    (s.shell, s.modes) = (false, modes(""));
+    assert_eq!(s.key(key(KEY_RIGHT), &config), Outcome::Stay);
+    assert_eq!(s.message.as_deref(), Some("Choosing the mode needs the shell's commands, which wm does not hold"));
+    // wm gives the page the modes it read.
+    let mut wm = Wm::new(160, 50);
+    wm.modes = modes("mode first 800x600\n");
+    wm.key(alt_char('s'));
+    for _ in 0..SCREEN { wm.key(key(KEY_DOWN)); }
+    wm.key(key(KEY_ENTER));
+    for _ in 0..3 { wm.key(key(KEY_DOWN)); }
+    assert!(wm.status().contains("SETTINGS=Screen:Mode"), "{}", wm.status());
+}
+
+// 177-APP-0094: Settings' screen page places each screen after the first against an earlier one, through the shell's
+// `screen place`, which keeps it in data/displays.txt; the rows read where each stands from the desk's rectangles.
+#[test]
+fn the_screen_page_places_each_screen_through_the_shell() {
+    use settings::{place_of, DeskScreen, Outcome, Settings, PLACE_ROWS, SCREEN, SCREEN_ROWS};
+    let at = |name: &str, x: usize, y: usize, width: usize, height: usize| DeskScreen { name: String::from(name), x, y, width, height };
+    // The Ryzen's three monitors, each right of the one before, tops aligned.
+    let ryzen = vec![at("DP-2", 0, 0, 2560, 1600), at("HDMI-A-1", 2560, 0, 3440, 1440), at("HDMI-A-2", 6000, 0, 1366, 768)];
+    assert_eq!((place_of(&ryzen, 0), place_of(&ryzen, 1), place_of(&ryzen, 2)), (None, Some((0, 0, 0)), Some((0, 1, 0))));
+    // Each side and edge read back: below at its right, left of at its bottom, above at its left; apart: none.
+    assert_eq!(place_of(&[at("DP-2", 0, 0, 2560, 1600), at("B", 1194, 1600, 1366, 768)], 1), Some((2, 0, 1)));
+    assert_eq!(place_of(&[at("DP-2", 1366, 0, 2560, 1600), at("B", 0, 832, 1366, 768)], 1), Some((1, 0, 1)));
+    assert_eq!(place_of(&[at("DP-2", 0, 768, 2560, 1600), at("B", 0, 0, 1366, 768)], 1), Some((3, 0, 0)));
+    assert_eq!(place_of(&[at("DP-2", 0, 0, 2560, 1600), at("B", 3000, 0, 1366, 768)], 1), None);
+    // The page: three rows of its own, then one for each screen after the first.
+    let config = background::Config::default();
+    let mut s = Settings::new(&config, (160, 50));
+    (s.pixels, s.scale, s.shell) = ((2560, 1600), 200, true);
+    s.set_desk(ryzen.clone());
+    let rows = s.screen_rows(&config);
+    assert_eq!(rows[SCREEN_ROWS.len()..], [(PLACE_ROWS[0], String::from("HDMI-A-1 < right-of DP-2 at its top >")), (PLACE_ROWS[1], String::from("HDMI-A-2 < right-of HDMI-A-1 at its top >"))]);
+    for _ in 0..SCREEN { s.key(key(KEY_DOWN), &config); }
+    s.key(key(KEY_ENTER), &config);
+    for _ in 0..4 { s.key(key(KEY_DOWN), &config); }
+    assert_eq!(s.screen_row_name(), "Screen 2");
+    // → steps the place through the edges, the sides and the earlier screens, at once; ← back.
+    assert_eq!(s.key(key(KEY_RIGHT), &config), Outcome::Screen(String::from("screen place HDMI-A-1 right-of DP-2 end")));
+    assert_eq!(s.key(key(KEY_RIGHT), &config), Outcome::Screen(String::from("screen place HDMI-A-1 left-of DP-2 start")));
+    assert_eq!(s.screen_rows(&config)[4].1, "HDMI-A-1 < left-of DP-2 at its top >", "the place asked for until the screens are read again");
+    assert_eq!(s.key(key(KEY_LEFT), &config), Outcome::Screen(String::from("screen place HDMI-A-1 right-of DP-2 end")));
+    // The third screen goes round from right of the second to above the first, at its right.
+    s.key(key(KEY_DOWN), &config);
+    s.key(key(KEY_DOWN), &config);
+    assert_eq!(s.screen_row, 5, "the last row stays");
+    assert_eq!(s.key(key(KEY_LEFT), &config), Outcome::Screen(String::from("screen place HDMI-A-2 above DP-2 end")));
+    // The screens read again: the rectangles say where each stands.
+    s.set_desk(ryzen.clone());
+    assert_eq!(s.screen_rows(&config)[4].1, "HDMI-A-1 < right-of DP-2 at its top >");
+    // A click on a place's row chooses it and steps it on.
+    let inner = s.area().inner();
+    assert_eq!(s.click(inner.x + 20, inner.y + 1 + 4, &config), Outcome::Screen(String::from("screen place HDMI-A-1 right-of DP-2 end")));
+    assert_eq!(s.screen_row, 4);
+    // Drawn: the rows, and where a place is kept.
+    let mut cells = vec![Cell::BLANK; 160 * 50];
+    let mut grid = Grid::new(&mut cells, 160, 50);
+    s.draw(&mut grid, &DARK, &config);
+    let text: String = (0..50).map(|y| (0..160).map(|x| grid.get(x, y).ch).collect::<String>()).collect();
+    assert!(text.contains("Screen 3    HDMI-A-2 < right-of HDMI-A-1 at its top >") && text.contains("3 screens: a place is set by the shell, in data/displays.txt."), "{}", text);
+    // Without the shell's commands nothing is asked, and the page says why.
+    s.shell = false;
+    assert_eq!(s.key(key(KEY_RIGHT), &config), Outcome::Stay);
+    assert_eq!(s.message.as_deref(), Some("Placing a screen needs the shell's commands, which wm does not hold"));
+    // One screen: no place rows, and a row chosen below them comes back up.
+    s.set_desk(vec![at("boot", 0, 0, 1280, 800)]);
+    assert_eq!((s.screen_count(), s.screen_rows(&config).len(), s.screen_row), (SCREEN_ROWS.len(), SCREEN_ROWS.len(), SCREEN_ROWS.len() - 1));
+    // wm gives an open page the desk's screens, and its status names the row.
+    let mut wm = Wm::new(160, 50);
+    wm.set_screens(ryzen);
+    wm.key(alt_char('s'));
+    for _ in 0..SCREEN { wm.key(key(KEY_DOWN)); }
+    wm.key(key(KEY_ENTER));
+    for _ in 0..5 { wm.key(key(KEY_DOWN)); }
+    assert!(wm.status().contains("SETTINGS=Screen:Screen 3"), "{}", wm.status());
+}
+
 #[test]
 fn the_desk_from_display_wit_1_7s_screens_in_pixels() {
     // The Ryzen's three monitors as 177-KRN-0274's `screens` would place them, each right of the one before, tops aligned,
@@ -2911,6 +3033,28 @@ fn the_desk_from_display_wit_1_7s_screens_in_pixels() {
     // One screen: the desk is that screen.
     let one = [screens::Placed { x: 0, y: 0, width: 1280, height: 800, first: true }];
     assert_eq!(screens::from_pixels((1280, 800), &one, (8, 16)), screens::layout((160, 50), &[]));
+}
+
+#[test]
+fn the_pointer_put_back_on_a_screen() {
+    // 177-APP-0094: the Ryzen's three monitors, tops aligned: below the shorter two the desk is on no screen.
+    let placed = [screens::Placed { x: 0, y: 0, width: 2560, height: 1600, first: true },
+                  screens::Placed { x: 2560, y: 0, width: 3440, height: 1440, first: false },
+                  screens::Placed { x: 6000, y: 0, width: 1366, height: 768, first: false }];
+    let back = |x, y| screens::put_back(&placed, x, y);
+    // On a screen, at its edges too: left where it is.
+    assert_eq!([back(0, 0), back(2559, 1599), back(2560, 1439), back(7365, 767), back(6000, 0)], [None; 5]);
+    // Below the middle one: straight up to its last row, not across to the first.
+    assert_eq!(back(4000, 1500), Some((4000, 1439)));
+    // Below the right one, nearer the middle's corner than its own bottom: the nearest pixel of all wins.
+    assert_eq!(back(7300, 1599), Some((7300, 767)));
+    assert_eq!(back(6010, 1500), Some((5999, 1439)));
+    // Just past the middle's corner: its corner pixel.
+    assert_eq!(back(6000, 1440), Some((5999, 1439)));
+    // A screen with no pixels is passed over; with none, nowhere to go.
+    let empty = [screens::Placed { x: 0, y: 0, width: 0, height: 0, first: true }, placed[1]];
+    assert_eq!(screens::put_back(&empty, 10, 10), Some((2560, 10)));
+    assert_eq!(screens::put_back(&[], 10, 10), None);
 }
 
 #[test]

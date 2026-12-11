@@ -42,10 +42,11 @@ impl Align {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place { pub name: String, pub side: Side, pub other: String, pub align: Align }
 
+/// `Mode(None)`: `screen mode auto`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Asked { Desk, Show, Fit(Fit), Place(Place) }
+pub enum Asked { Desk, Show, Fit(Fit), Place(Place), Modes, Mode(Option<(u16, u16)>) }
 
-pub const USAGE: &str = "SCREEN: SCREEN SHOWS THE DESK'S SCREENS; SCREEN SECOND SHOWS THE SECOND SCREEN; SCREEN SECOND KEEP|STRETCH: THE FIRST SHOWN ON IT IN ITS OWN SHAPE OR FILLING IT; SCREEN PLACE NAME RIGHT-OF|LEFT-OF|BELOW|ABOVE OTHER [START|END]: WHERE A SCREEN STANDS ON THE DESK; BOTH KEPT IN data/displays.txt";
+pub const USAGE: &str = "SCREEN: SCREEN SHOWS THE DESK'S SCREENS; SCREEN SECOND SHOWS THE SECOND SCREEN; SCREEN SECOND KEEP|STRETCH: THE FIRST SHOWN ON IT IN ITS OWN SHAPE OR FILLING IT; SCREEN PLACE NAME RIGHT-OF|LEFT-OF|BELOW|ABOVE OTHER [START|END]: WHERE A SCREEN STANDS ON THE DESK; SCREEN MODES: THE FIRST SCREEN'S MODES; SCREEN MODE WIDTHXHEIGHT|AUTO: THE ONE IT STARTS IN, FROM THE NEXT START; ALL KEPT IN data/displays.txt";
 pub const NAME_RULE: &str = "SCREEN: A SCREEN'S NAME IS 1 TO 16 LETTERS, DIGITS AND - (SCREEN SHOWS THEM: boot, HDMI-A-1)";
 
 /// A name `display.wit` 1.7 takes: 1 to 16 letters, digits and `-`.
@@ -60,6 +61,9 @@ pub fn parse(args: &str) -> Result<Asked, &'static str> {
         [] => Ok(Asked::Desk),
         ["second"] => Ok(Asked::Show),
         ["second", fit] => Fit::from_name(fit).map(Asked::Fit).ok_or(USAGE),
+        ["modes"] => Ok(Asked::Modes),
+        ["mode", "auto"] => Ok(Asked::Mode(None)),
+        ["mode", size] => size_of(size).map(|wh| Asked::Mode(Some(wh))).ok_or(USAGE),
         ["place", _, side, _] | ["place", _, side, _, _] => {
             let side = Side::from_name(side).ok_or(USAGE)?;
             let align = match lower.get(4) { None => Align::Start, Some(word) => Align::from_name(word).ok_or(USAGE)? };
@@ -191,5 +195,102 @@ pub fn chosen(fit: Fit, kept: Result<(), &str>) -> String {
     match kept {
         Ok(()) => format!("SCREEN: THE SECOND SCREEN SHOWS THE FIRST {how} (SECOND {}), KEPT IN {FILE}", fit.name().to_ascii_uppercase()),
         Err(why) => format!("SCREEN: THE SECOND SCREEN SHOWS THE FIRST {how} (SECOND {}), NOT KEPT: {FILE}: {why}", fit.name().to_ascii_uppercase()),
+    }
+}
+
+/// `WIDTHxHEIGHT` in any case, each 1 to 65535.
+pub fn size_of(word: &str) -> Option<(u16, u16)> {
+    let (w, h) = word.split_once(['x', 'X'])?;
+    let (w, h) = (w.parse::<u16>().ok()?, h.parse::<u16>().ok()?);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// What the loader did with the mode the file asked for at this start (handoff 46's `screen_choice`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice { Auto, Set, NotListed }
+
+/// The first screen's modes as the loader handed them over (handoff 46, 100004-KRN-0324): the drawable ones the
+/// firmware lists, in its order; the one in use; the one the file asked for at this start, and what came of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Modes { pub listed: Vec<(u16, u16)>, pub now: (u16, u16), pub asked: Option<(u16, u16)>, pub choice: Choice }
+
+impl Modes {
+    /// From the handoff's words (`width << 16 | height`), the framebuffer's size, the word asked (0: none) and the choice.
+    pub fn from_words(words: &[u32], now: (usize, usize), asked: u32, choice: Choice) -> Self {
+        let size = |w: u32| ((w >> 16) as u16, w as u16);
+        Self { listed: words.iter().map(|&w| size(w)).collect(), now: (now.0.min(65535) as u16, now.1.min(65535) as u16), asked: (asked != 0).then(|| size(asked)), choice }
+    }
+}
+
+fn wxh((w, h): (u16, u16)) -> String { format!("{w}X{h}") }
+
+/// The mode the file asks for, as the loader reads it: the last `mode first WIDTHxHEIGHT|auto` line, its words in any
+/// case. `Some(None)`: auto; None: no such line (auto too).
+pub fn file_mode(text: &str) -> Option<Option<(u16, u16)>> {
+    let mut asked = None;
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_ascii_whitespace().collect();
+        let [mode, first, size] = words.as_slice() else { continue };
+        if !mode.eq_ignore_ascii_case("mode") || !first.eq_ignore_ascii_case("first") { continue; }
+        if size.eq_ignore_ascii_case("auto") { asked = Some(None); } else if let Some(wh) = size_of(size) { asked = Some(Some(wh)); }
+    }
+    asked
+}
+
+/// `screen modes` in words: the mode in use and why, the modes listed, and the one the file asks for at the next start
+/// when it differs from this start's.
+pub fn modes(m: &Modes, file: Option<Option<(u16, u16)>>) -> Vec<String> {
+    let why = match (m.choice, m.asked) {
+        (Choice::Set, Some(_)) => format!("AS {FILE} ASKS"),
+        (Choice::NotListed, Some(asked)) => format!("THE LOADER'S OWN CHOICE: {FILE} ASKS FOR {}, WHICH THE FIRMWARE DOES NOT LIST", wxh(asked)),
+        _ => String::from("THE LOADER'S OWN CHOICE (AUTO: THE MONITOR'S PREFERRED MODE, ELSE THE FIRMWARE'S)"),
+    };
+    let mut lines = alloc::vec![format!("SCREEN: THE FIRST SCREEN {}, {}", wxh(m.now), why)];
+    lines.push(if m.listed.is_empty() { String::from("SCREEN: THE LOADER LISTED NO MODES: NONE CAN BE CHOSEN HERE") } else {
+        let each: Vec<String> = m.listed.iter().map(|&wh| if wh == m.now { format!("{} (IN USE)", wxh(wh)) } else { wxh(wh) }).collect();
+        format!("SCREEN: THE MODES THE FIRMWARE LISTS: {}", each.join(", "))
+    });
+    let next = file.flatten();
+    if next != m.asked { lines.push(format!("SCREEN: AT THE NEXT START: {}, AS {FILE} NOW ASKS", next.map_or(String::from("THE LOADER'S OWN CHOICE"), wxh))); }
+    lines
+}
+
+/// Why `mode` cannot be chosen here: one the firmware did not list (auto always can).
+pub fn mode_refused(m: &Modes, mode: Option<(u16, u16)>) -> Option<String> {
+    let wh = mode?;
+    if m.listed.contains(&wh) { return None; }
+    Some(if m.listed.is_empty() { format!("SCREEN: {} CANNOT BE CHOSEN: THE LOADER LISTED NO MODES", wxh(wh)) } else {
+        format!("SCREEN: {} IS NOT A MODE THE FIRMWARE LISTS: {}", wxh(wh), m.listed.iter().map(|&l| wxh(l)).collect::<Vec<_>>().join(", "))
+    })
+}
+
+/// The file's line for `mode`.
+pub fn mode_line(mode: Option<(u16, u16)>) -> String {
+    match mode { Some((w, h)) => format!("mode first {w}x{h}"), None => String::from("mode first auto") }
+}
+
+/// The file's text with the mode set: the first `mode first` line made this one, later ones dropped, or the line added;
+/// every other line kept as it was. An empty file gets a heading.
+pub fn with_mode(old: &str, mode: Option<(u16, u16)>) -> String {
+    let is_mode = |line: &str| { let w: Vec<&str> = line.split_ascii_whitespace().collect(); w.len() == 3 && w[0].eq_ignore_ascii_case("mode") && w[1].eq_ignore_ascii_case("first") };
+    let mut out = if old.trim().is_empty() { String::from("# The screens (177): the first screen's mode from the next start; screen mode sets it\n") } else { String::new() };
+    let mut set = false;
+    for line in old.lines() {
+        if is_mode(line) {
+            if !set { out.push_str(&mode_line(mode)); out.push('\n'); set = true; }
+            continue;
+        }
+        if !old.trim().is_empty() { out.push_str(line); out.push('\n'); }
+    }
+    if !set { out.push_str(&mode_line(mode)); out.push('\n'); }
+    out
+}
+
+/// The line after a mode chosen: what the next start shows, and whether the file keeps it.
+pub fn mode_chosen(mode: Option<(u16, u16)>, kept: Result<(), &str>) -> String {
+    let what = format!("SCREEN: THE FIRST SCREEN AT {} FROM THE NEXT START", mode.map_or(String::from("THE LOADER'S OWN CHOICE (AUTO)"), wxh));
+    match kept {
+        Ok(()) => format!("{what}: KEPT IN {FILE}"),
+        Err(why) => format!("{what}: NOT KEPT: {FILE}: {why}"),
     }
 }

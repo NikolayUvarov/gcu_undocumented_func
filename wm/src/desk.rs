@@ -508,6 +508,9 @@ pub enum Action {
     SetHostname(String),
     /// A level of the sound page, through the shell's `volume` or `mic` (000-APP-0076, 000-APP-0077).
     Level(String),
+    /// A line of the screen page for the shell: a screen's place, `screen place` (177-APP-0094), or the first screen's
+    /// mode at the next start, `screen mode` (000-APP-0111).
+    Screen(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -651,6 +654,10 @@ pub struct Wm {
     /// The screen in pixels and wm's scale in percent, which Settings' screen page shows and changes (000-APP-0061).
     pub pixels: (usize, usize),
     pub scale: u16,
+    /// The desk's screens by name and place in pixels, as last laid out (177-APP-0094), for the screen page's places.
+    pub screens: Vec<crate::settings::DeskScreen>,
+    /// The first screen's modes and the one at the next start (000-APP-0111), for Settings' screen page.
+    pub modes: crate::settings::ScreenModes,
     // The last press on a title: the window, the cell and when.
     title_press: Option<(u32, usize, usize, usize)>,
     // The screen the desktop menu was opened on (177-APP-0094).
@@ -692,7 +699,7 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, title_press: None, menu_screen: 0 } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0 } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
@@ -706,6 +713,13 @@ impl Wm {
         (self.pointer, self.drag) = (None, None);
         let first = self.first();
         if let Mode::Settings(settings) = &mut self.mode { settings.resize((first.w, first.h), scale); }
+    }
+
+    /// The desk's screens by name and place, the first first (177-APP-0094): an open screen page shows them.
+    pub fn set_screens(&mut self, screens: Vec<crate::settings::DeskScreen>) {
+        if screens == self.screens { return; }
+        self.screens = screens;
+        if let Mode::Settings(settings) = &mut self.mode { settings.set_desk(self.screens.clone()); }
     }
 
     /// Where the bars are, and the dialogs: the first screen (177-APP-0094); with one screen, the whole grid.
@@ -793,6 +807,7 @@ impl Wm {
                     Outcome::SetKeymap { layout, switch } => Action::SetKeymap { layout, switch },
                     Outcome::SetHostname(name) => Action::SetHostname(name),
                     Outcome::Level(line) => Action::Level(line),
+                    Outcome::Screen(line) => Action::Screen(line),
                     // The network page's row (550-APP-0033): its program in a window, in front of the closed Settings.
                     Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
                 };
@@ -939,6 +954,7 @@ impl Wm {
                 Outcome::SetKeymap { layout, switch } => Action::SetKeymap { layout, switch },
                 Outcome::SetHostname(name) => Action::SetHostname(name),
                 Outcome::Level(line) => Action::Level(line),
+                    Outcome::Screen(line) => Action::Screen(line),
                 Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
             };
         }
@@ -1142,6 +1158,8 @@ impl Wm {
         let mut settings = Settings::new(&self.background, (first.w, first.h));
         (settings.shell, settings.lister) = (self.shell, self.lister);
         (settings.pixels, settings.scale, settings.fish) = (self.pixels, self.scale, self.fish.clone());
+        settings.set_desk(self.screens.clone());
+        settings.modes = self.modes.clone();
         self.mode = Mode::Settings(settings);
     }
 
@@ -1289,7 +1307,7 @@ impl Wm {
             Mode::List { .. } => format!(" LIST={}", self.list_selected().map_or(String::from("-"), |(_, id)| format!("{}", id))),
             Mode::More { items, row, .. } => format!(" MORE={}", items.get(*row).map_or("-", |&i| bar_label(i))),
             Mode::Settings(s) if s.browser.is_some() => { let b = s.browser.as_ref().unwrap(); format!(" SETTINGS=Background:Image file BROWSE={}:{}", b.dir, b.entries.get(b.selected).map_or("-", |e| e.0.as_str())) }
-            Mode::Settings(s) => format!(" SETTINGS={}{}", crate::settings::PAGES[s.page], if s.on_pages { String::new() } else if s.page == crate::settings::DATE { format!(":{}", crate::settings::CLOCK_ROWS[s.clock_row]) } else if s.page == crate::settings::SCREEN { format!(":{}", crate::settings::SCREEN_ROWS[s.screen_row]) } else if s.page == crate::settings::NETWORK { format!(":{}", crate::settings::NETWORK_ROWS.get(s.net_row).map_or("Name", |r| r.0)) } else if s.page == crate::settings::KEYBOARD { format!(":{}", crate::settings::KEYBOARD_ROWS[s.key_row]) } else if s.page == crate::settings::SOUND { format!(":{}", crate::settings::SOUND_ROWS[s.sound_row]) } else { format!(":{}", crate::settings::row_name(&self.background, s.row)) }),
+            Mode::Settings(s) => format!(" SETTINGS={}{}", crate::settings::PAGES[s.page], if s.on_pages { String::new() } else if s.page == crate::settings::DATE { format!(":{}", crate::settings::CLOCK_ROWS[s.clock_row]) } else if s.page == crate::settings::SCREEN { format!(":{}", s.screen_row_name()) } else if s.page == crate::settings::NETWORK { format!(":{}", crate::settings::NETWORK_ROWS.get(s.net_row).map_or("Name", |r| r.0)) } else if s.page == crate::settings::KEYBOARD { format!(":{}", crate::settings::KEYBOARD_ROWS[s.key_row]) } else if s.page == crate::settings::SOUND { format!(":{}", crate::settings::SOUND_ROWS[s.sound_row]) } else { format!(":{}", crate::settings::row_name(&self.background, s.row)) }),
             _ => String::new(),
         };
         let battery = self.chip().map_or(String::new(), |c| format!(" BATTERY={}", c.trim()));

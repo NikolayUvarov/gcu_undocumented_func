@@ -1,7 +1,8 @@
 //! The shell's `screen` (213-APP-0158, for 213-KRN-0273; 177-APP-0094): the desk's screens (`display.wit` 1.7
 //! `screens`), where each stands (`place`), the second screen as the compositor shows it (1.4 `mirror`) and its fit
 //! (`mirror-fit`), through the shell's own client in SLOT_DISPLAY, which has no badge; the fit and the places kept in
-//! data/displays.txt and set again at the shell's start.
+//! data/displays.txt and set again at the shell's start. The first screen's modes as the loader listed them (handoff
+//! 46), and the one it starts in, kept in the same file for the loader (000-APP-0111, 177-APP-0127).
 use crate::clockzone::Load;
 use crate::screens::{self, Align, Asked, Fit, Side};
 use crate::Shell;
@@ -55,7 +56,8 @@ fn second() -> alloc::string::String {
     }
 }
 
-/// `screen [second [keep|stretch]]`, `screen place NAME SIDE OTHER [start|end]`.
+/// `screen [second [keep|stretch]]`, `screen place NAME SIDE OTHER [start|end]`, `screen modes`, `screen mode
+/// WIDTHxHEIGHT|auto` (000-APP-0111, 177-APP-0127).
 pub fn command(shell: &mut Shell, args: &[u8]) {
     let asked = match screens::parse(core::str::from_utf8(args).unwrap_or("")) { Ok(asked) => asked, Err(usage) => { let _ = writeln!(shell.term, "{}", usage); return } };
     let fit = match asked {
@@ -66,6 +68,11 @@ pub fn command(shell: &mut Shell, args: &[u8]) {
         }
         Asked::Show => { let _ = writeln!(shell.term, "{}", second()); return }
         Asked::Place(place) => return place_command(shell, &place),
+        Asked::Modes => {
+            for line in screens::modes(&modes(), read().ok().and_then(|text| screens::file_mode(&text))) { let _ = writeln!(shell.term, "{}", line); }
+            return;
+        }
+        Asked::Mode(mode) => return mode_command(shell, mode),
         Asked::Fit(fit) => fit,
     };
     match idl::mirror_fit(DISPLAY, ours(fit)) {
@@ -81,6 +88,25 @@ pub fn command(shell: &mut Shell, args: &[u8]) {
         Err(mind::sys::Error::Invalid) => { let _ = writeln!(shell.term, "SCREEN: THE COMPOSITOR DOES NOT KNOW MIRROR-FIT: IT IS OLDER THAN DISPLAY.WIT 1.4"); }
         Err(_) => { let _ = writeln!(shell.term, "SCREEN: THE COMPOSITOR DOES NOT ANSWER"); }
     }
+}
+
+// The first screen's modes as the loader handed them over (handoff 46, 100004-KRN-0324), from the info page.
+fn modes() -> screens::Modes {
+    let info = mind::sys::info_address() as *const mind::abi::BootInfo;
+    // SAFETY: the kernel maps the handoff read-only at the info page of every task, whose ABI mind::entry checked.
+    let info = unsafe { &*info };
+    let count = (info.screen_mode_count as usize).min(info.screen_modes.len());
+    let choice = match info.screen_choice { mind::abi::SCREEN_SET => screens::Choice::Set, mind::abi::SCREEN_NOT_LISTED => screens::Choice::NotListed, _ => screens::Choice::Auto };
+    screens::Modes::from_words(&info.screen_modes[..count], (info.width, info.height), info.screen_asked, choice)
+}
+
+// `screen mode WIDTHxHEIGHT|auto`: a listed mode, or auto, kept in the file for the loader at the next start.
+fn mode_command(shell: &mut Shell, mode: Option<(u16, u16)>) {
+    if let Some(why) = screens::mode_refused(&modes(), mode) { let _ = writeln!(shell.term, "{}", why); return; }
+    let kept = keep(|old| screens::with_mode(old, mode), || screens::with_mode("", mode));
+    let line = screens::mode_chosen(mode, kept);
+    let _ = writeln!(shell.term, "{}", line);
+    mind::println!("[SHELL] {}", line);
 }
 
 // `screen place …`: given to the compositor, then kept in the file, its line replacing the screen's earlier one.

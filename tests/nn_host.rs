@@ -270,7 +270,12 @@ fn simd_products_equal_plain_loops() {
         assert_eq!(out[0].data, Data::I32(want.clone()));
         assert!(nn::ops::run("Transpose", &none, &[Some(weight)]).is_err());
     }
-    println!("SIMD: {}", nn::gemm::simd(None));
+    // The name programs print: AVX2 on an x86 host that has it, NONE when it is off or missing.
+    assert_eq!(nn::gemm::simd_name(), if nn::gemm::simd(None) { "AVX2" } else { "NONE" });
+    nn::gemm::simd(Some(false));
+    assert_eq!(nn::gemm::simd_name(), "NONE");
+    nn::gemm::simd(Some(true));
+    println!("SIMD: {}", nn::gemm::simd_name());
 }
 
 #[test]

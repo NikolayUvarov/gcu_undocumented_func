@@ -1,6 +1,6 @@
 # 000-APP-0174 — The aquarium's intelligence, a setting of its own with a bounded cost
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): the setting, the backend's choice, the decision rate and time budget the user sets within their bounds, the bounded decisions, the Settings page's rows and the reference's steering-v1 in fixed point written, with host tests; the QEMU wm suite and the reef suite's timings with the model on passed on x86-64; aarch64's and those on machines running MIND Core to come · **Blocked by:** — (an accelerator's backend, where one is wanted, is its own follow-up) · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10; `APP/2026-12-10T1844Z-MOB-…` and, for the rate and budget as settings, `APP/2026-12-10T2023Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): the setting, the backend's choice, the decision rate and time budget the user sets within their bounds, the bounded decisions, the Settings page's rows and the reference's steering-v1 in fixed point written, with host tests; the QEMU wm suite and the reef suite's timings with the model on passed on x86-64, and the reef suite's on aarch64 QEMU; those on machines running MIND Core to come · **Blocked by:** — (an accelerator's backend, where one is wanted, is its own follow-up) · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10; `APP/2026-12-10T1844Z-MOB-…` and, for the rate and budget as settings, `APP/2026-12-10T2023Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -57,7 +57,18 @@ The maintainer wants the fish's intelligent behaviour behind a switch of its own
     Over the run: 10.0 frames a second of 10, 26 ms a frame on average; a key to wm's state line in 31 ms (median of 5), 58 ms at most; 340 KiB; 0 ms dropped; 303 MiB free. The decisions are the fish's due ones less those put off: 22 fish at 4 a second is 5,280 a minute.
   - With the model off, at `a6697bdd5`, the same suite gave 9.8 frames a second, 26 ms a frame, 19 ms and 71 ms for the key. The machine's load differed, so the two say only that the model's cost here is within the frame's.
   - The worst step passed the 2000 µs budget. The budget stops further decisions, but one already begun runs to its end, and wm's monotonic clock also counts what the host took from the guest meanwhile. The budget bounds the decisions begun, not a step's time, and no hard bound is claimed from these timings.
-- **Still to do:** the timings with the model on for aarch64 and on machines running MIND Core (`--suites reef --reef-intelligence on`), render and input included.
+- **QEMU aarch64** (on i9 through Effector: QEMU 8.2.2 for aarch64, TCG on x86-64, 4 CPUs; AAVMF's ramfb at 800 × 600, 100 × 37 cells). The wm suite's checks assume x86's 1280 × 800, so on aarch64 the reef suite carries the aquarium, with `--reef-motion` (`4cbfc5ced`) for the modes beside travel. Each ran 3 minutes from seed 2026 at 10 frames a second and passed:
+
+  | Run | Commit | Model | Frame avg / most, ms | Frames a second | Fish at most | Eaten | Decisions | µs a step avg / most | Scene | Key to wm's line |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | travel | `3689cb08a` | on | 21 / 49 | 10.6 | 22 | 8 | 10,018 (15 put off) | 257 / 6,385 | 134 KiB | — |
+  | fish-eye | `4cbfc5ced` | on | 20 / 47 | 10.6 | 12 | 6 | 5,962 (4 put off) | 160 / 4,926 | 134 KiB | 17 ms |
+  | Showcase | `4cbfc5ced` | off | 20 / 48 | 10.6 | 17 | 4 | — | — | 113 KiB | 17 ms |
+  | travel | `4cbfc5ced` | off | 20 / 64 | 10.6 | 22 | 12 | — | — | 113 KiB | 13 ms |
+
+  Every run: 0 ms dropped, the scene's memory the same throughout, 367 MiB free from the first minute to the end. The key's time is the median of 3. The times are QEMU's emulation of an ARM CPU on an x86-64 host, not an ARM machine's (MC-12.1).
+  - with the model on, the decisions grew each minute and the line stayed within 32; the worst step (6,385 µs) passed the 2000 µs budget, as on x86: the budget bounds the decisions begun, and the emulated clock counts what the host takes.
+- **Still to do:** the timings with the model on machines running MIND Core (`--suites reef --reef-intelligence on`), render and input included.
 
 ## Related
 

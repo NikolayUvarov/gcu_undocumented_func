@@ -1,5 +1,6 @@
 //! What the shell takes from a client of its commands (`idl/shell.wit`, 211-APP-0044). At once only what system
-//! information gives any program that asks for it, the files' flush and `help`. In its own window, after the user agrees
+//! information gives any program that asks for it, the files' flush and `help`; the sound's levels and the screens'
+//! places, which wm's Settings set and which change no authority. In its own window, after the user agrees
 //! there, what changes the machine or reaches beyond it: process control, the network on the shell's badge, a task's
 //! logs, address space and capabilities, a line in the system log in the shell's name; a script by its file (`fm`'s
 //! Enter, 000-APP-0067), which runs there; a command whose output goes into a file (`>`, 000-APP-0074). Nothing that acts on the shell's own screen, no code typed for `msh -c`, no
@@ -13,8 +14,9 @@
 //! Host-tested in tests/shell_host.rs.
 
 /// Taken at once.
-pub const NOW: [&str; 18] = ["ps", "cpus", "free", "faults", "quotas", "heap", "devices", "irqs", "endpoints", "physmap", "time", "ip", "net", "netgrants", "sync", "battery",
-    "volume", "mic"]; // the levels change no authority, as wm's Sound page sets them (000-APP-0076, 000-APP-0077)
+pub const NOW: [&str; 19] = ["ps", "cpus", "free", "faults", "quotas", "heap", "devices", "irqs", "endpoints", "physmap", "time", "ip", "net", "netgrants", "sync", "battery",
+    "volume", "mic", // the levels change no authority, as wm's Sound page sets them (000-APP-0076, 000-APP-0077)
+    "screen"]; // nor the screens' places, which wm's Screen page sets (177-APP-0094)
 /// Taken after the user agrees in the shell's window (`date` with `set`, `netpolicy` with a change, `caps` with a PID,
 /// `hostname` with a name).
 pub const ASKED: [&str; 21] = ["kill", "stop", "reboot", "poweroff", "shutdown", "budget", "netrevoke", "netpolicy", "date", "logs", "stat", "pmap", "caps", "logger",
@@ -29,6 +31,16 @@ pub const NOT_REMOTE: [&str; 1] = ["tpm"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken { Refused, Now, Asked }
+
+// `screen mode …`: the first screen's mode chosen for the next start.
+fn mode_change(args: &str) -> bool { args.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("mode")) }
+
+/// What a window manager the shell started may run at once though a program is asked: the first screen's mode, which
+/// its Settings choose for the user before it (`screen mode`, 000-APP-0111), as they set the clock; nothing into a file.
+pub fn for_managers(line: &str) -> bool {
+    let line = line.trim();
+    !line.contains(['>', '<', '|']) && line.split_once(char::is_whitespace).is_some_and(|(w, args)| w.eq_ignore_ascii_case("screen") && mode_change(args))
+}
 
 // `remote-update on|off [reason]`, the one `mode` the link's console may send.
 fn remote_update_switch(args: &str) -> bool {
@@ -60,6 +72,8 @@ pub fn taken_by(line: &str, client: Client) -> Taken {
         "date" | "netpolicy" | "hostname" if args.is_empty() => Taken::Now, // `hostname <name>` sets the machine's name (000-APP-0123)
         "help" => Taken::Now, // what a command or program does: the shell's lines and the program's file, read only
         "date" if !args.starts_with("set") => Taken::Refused,
+        // The mode the first screen starts in (000-APP-0111) lasts past this start: asked; the rest of `screen` at once.
+        "screen" if mode_change(args) => asked,
         "caps" if args.is_empty() => Taken::Refused, // the caps tool, a program
         // A script by its file, in the shell's window once the user agrees (000-APP-0067), at once for the link's console;
         // not `-c` code or options.

@@ -1,6 +1,6 @@
 # 000-APP-0173 — The aquarium's food, a unicornfish and a moray, and light shafts in the world
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): written, with host tests; the QEMU wm suite and the reef suite's timings with the food passed on x86-64; aarch64 and a visual check on a named target to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-10): written, with host tests; the QEMU wm suite and the reef suite's timings with the food passed on x86-64; passed on aarch64 QEMU too; a visual check on a named target to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, 2026-12-10) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -84,9 +84,19 @@ Host tests (`tests/aquarium_host.rs`, 22 passed, with the earlier ones):
 - **A look by eye on x86-64 QEMU** (`a845edad0`). Frames of the reef suite (1920 × 1080, `travel`), the aquarium of seed 7 (1280 × 800), fish-eye and Showcase were looked at:
   - the beams stand in the world as lighter columns of water. They lean and thin towards the surface, and the camera moves and turns through them;
   - at these distances the food and the two new designs cannot be told apart from the other fish.
-- **Not done yet:**
-  - aarch64;
-  - a closer look at the food, the unicornfish and the moray on a named target.
+- **QEMU aarch64** (on i9 through Effector: QEMU 8.2.2 for aarch64, TCG on x86-64, 4 CPUs; AAVMF's ramfb at 800 × 600, 100 × 37 cells). The wm suite's checks assume x86's 1280 × 800, so on aarch64 the reef suite carries the aquarium, with `--reef-motion` (`4cbfc5ced`) for the modes beside travel. Each ran 3 minutes from seed 2026 at 10 frames a second and passed:
+
+  | Run | Commit | Model | Frame avg / most, ms | Frames a second | Fish at most | Eaten | Decisions | µs a step avg / most | Scene | Key to wm's line |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | travel | `3689cb08a` | on | 21 / 49 | 10.6 | 22 | 8 | 10,018 (15 put off) | 257 / 6,385 | 134 KiB | — |
+  | fish-eye | `4cbfc5ced` | on | 20 / 47 | 10.6 | 12 | 6 | 5,962 (4 put off) | 160 / 4,926 | 134 KiB | 17 ms |
+  | Showcase | `4cbfc5ced` | off | 20 / 48 | 10.6 | 17 | 4 | — | — | 113 KiB | 17 ms |
+  | travel | `4cbfc5ced` | off | 20 / 64 | 10.6 | 22 | 12 | — | — | 113 KiB | 13 ms |
+
+  Every run: 0 ms dropped, the scene's memory the same throughout, 367 MiB free from the first minute to the end. The key's time is the median of 3. The times are QEMU's emulation of an ARM CPU on an x86-64 host, not an ARM machine's (MC-12.1).
+  - the food stayed within its pool of 24 (8 to 13 morsels here) and was eaten in every motion: 12 morsels in travel, 6 in fish-eye, 4 in Showcase.
+- **A closer look in this container** (2026-12-10): a host program printed each fish design and a morsel as the renderer draws them. Up close the unicornfish shows its horn ahead of the forehead, the moray is long with its wave, and the morsel shows its antennae. At 800 × 600 or 1280 × 800 and the reef's distances they stay a few cells wide.
+- **Not done yet:** a closer look on a named target, on a machine running MIND Core (`wm` started there by hand).
 
 ## Related
 
