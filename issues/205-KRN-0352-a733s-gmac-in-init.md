@@ -1,0 +1,66 @@
+# 205-KRN-0352 — The A733's GMAC210 in init: `a733_gmac`'s binding and its narrow grants
+
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** MOB's qualification of the clock, pin, reset and syscfg values (205-DRV-0140, `hwdocs/a733-gmac.md` on MOB's branch) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+
+## Problem
+
+MOB's request of 2026-12-11 22:20 and 22:48 UTC ("A733 GMAC210 resources"), for 205-DRV-0140 and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md). The maintainer has made native Ethernet on the A733 a priority.
+
+- **Today:** the native boot says `NET: NO NETWORK CARD`.
+- **The driver** is MOB's: `a733_gmac` on `codex/205-DRV-0140-a733-gmac`. It serves netstack's existing frame ring (`net.wit`) and is polled.
+- **What init lacks:** a binding that starts the driver and grants it exactly its resources.
+- **The board's tree, as captured by MOB:**
+  - root `arm,sun60iw2p1`;
+  - `ethernet@4500000`, compatible `allwinner,sunxi-gmac-210` and `snps,dwmac-5.20`;
+  - the MAC at 0x04500000 + 0x8000, its syscfg at 0x04508000 + 0x1000;
+  - SPIs 172, 178, 173 and 174, level high;
+  - clocks `stmmaceth`, `pclk`, `phy` and `ptp_ref`; resets `stmmaceth` and `ahb`;
+  - MDIO PHY address 1, RGMII, vendor delays tx 12 and rx 10.
+- **What the hardware reports:** MAC version 0x00002053 and feature1 0x01024146, although the tree says dwmac-5.20.
+- **No system-call ABI change is asked.** A new boot image does change the loader's handoff (below), which is `common/abi.rs` and so a `KRN` task's.
+
+## Plan
+
+The H616 EMAC's binding is the model: `sun8i_emac` in `init/src/main.rs`, with the list of writes in `common/emac_setup.rs` (100004-KRN-0305).
+
+1. **The image.**
+   - `a733_gmac` becomes a boot image after `sun8i_emac`, with the loader's handoff one higher in `common/abi.rs` (as handoff 44 added `sun8i_emac`).
+   - It is configurable and placed before `netstack` in `init/src/services.rs`, as `sun8i_emac` is.
+2. **The binding.** init starts it only on the complete tuple: the root's compatible, the node's two compatibles, and both ranges exactly as above.
+   - Any other tuple is refused, with one line saying which part differs, before any register is written.
+   - It is not inferred from the MAC's address or from the H5's or H616's layouts.
+3. **The grants**, no wider than `sun8i_emac`'s:
+   - `SLOT_DEV0`: the MAC's registers, bounded to the node's range (`PLATFORM_MMIO`);
+   - `SLOT_MEM`: 266240 bytes of DMA below 4 GiB, uncached where the tree has no `dma-coherent`. The driver checks the DMA width and the region's bounds before it uses them;
+   - `SLOT_SERVICE`: its endpoint for netstack, with the badge right, as `sun8i_emac`'s;
+   - no interrupt while the driver polls. An interrupt grant is a later step of this task, once the line is qualified.
+4. **Clocks, pins, resets and syscfg.**
+   - These are set by the kernel's masked writes (`NODE_UPDATE`), from a fixed list in `common/`, as `emac_setup.rs` does.
+   - The list holds only values qualified from the pinned vendor source and the live capture. This task does not authorize guessing any.
+   - Neither the CCU nor the pin controller is lent to the driver.
+5. **The argument:** `a733-gmac210`, then the PHY, the mode and the delays from the tree, and the MAC address if the tree gives one.
+   - No board's address is built in.
+   - Where a unique address comes from on a cold start (for example the SoC's SID) is an open question of this task, answered before it is closed.
+6. **Restart.** As `sun8i_emac`'s restart (`emac_open(.., true)`), init applies a stop list before the start list. The driver stops its DMA before its memory is given back, and on a failed start too.
+7. **A host test** with a synthetic tree:
+   - the exact tuple is bound;
+   - a different range, compatible or root is refused before any write;
+   - the write list matches MOB's capture.
+
+## Acceptance criteria
+
+- [ ] The host test as above, failing on `main` before the change.
+- [ ] The QEMU suites unchanged. The new image is in both architectures' image lists, and the handoff's version is refused when it differs (MC-12.4).
+- [ ] On the A733, recorded with the firmware and build IDs:
+  - netstack takes the card, with a DHCP lease;
+  - a loaded transfer both ways passes;
+  - a restart of `a733_gmac` stops its DMA and brings the link back.
+
+  These board runs are the evidence. A compile, or Ubuntu's link, is not (MC-12.1).
+
+## Related
+
+- 205-DRV-0140 and 205-MOB-0023: the driver and the board's baseline (MOB).
+- [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md): the same kind of delegation.
+  - MOB's note on the pin controller's node summary (ten interrupts, so `NODE_MORE` while its one MMIO range is complete) belongs to 205-KRN-0344's actual-tree fixture.
+- 100004-KRN-0305: the H616 EMAC's binding.
