@@ -6,7 +6,7 @@ use crate::bus::{Bus, BusLine};
 use crate::console::{HUSH, QUIET};
 use crate::json::{s, Value};
 use crate::ops::{now, State, RUN_TIMEOUT};
-use linkproto::app::{Client, EXIT_UNKNOWN, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
+use linkproto::app::{hello_note, Client, EXIT_UNKNOWN, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
 use linkproto::endpoint::code;
 use linkproto::frame::{MAX_PAYLOAD, MAX_WIRE};
 use linkproto::Error;
@@ -110,8 +110,17 @@ fn connect(c: &mut Client<BusLine>, bus: &Bus) -> Result<String, String> {
     let r = c.hello("effector485", &mut theirs);
     c.master.tries = all;
     match r {
-        Ok((hello, n)) => Ok(format!("{}, protocol {}", String::from_utf8_lossy(&theirs[..n]), hello.version)),
+        Ok((hello, n)) => Ok(said(&theirs[..n], &format!("protocol {}", hello.version))),
         Err(e) => Err(why(c, bus, e)),
+    }
+}
+
+/// A hello's name, what follows it, and the note the other end gives after its name (205-LNK-0058): files gone at its next boot.
+fn said(theirs: &[u8], then: &str) -> String {
+    let theirs = String::from_utf8_lossy(theirs);
+    match hello_note(&theirs) {
+        (name, Some(note)) => format!("{name}, {then}; {note}"),
+        (name, None) => format!("{name}, {then}"),
     }
 }
 
@@ -353,7 +362,7 @@ fn execute(c: &mut Client<BusLine>, state: &Shared, id: &str, kind: &str, p: &Va
     let note = |text: String| with(state, id, |op| op.print(text.as_bytes()));
     let set = |key: &str, v: Value| with(state, id, |op| op.result.set(key, v));
     match kind {
-        "hello" => { let mut theirs = [0u8; 64]; let (h, n) = c.hello("effector485", &mut theirs)?; note(format!("{}, protocol {}, payload up to {}\n", String::from_utf8_lossy(&theirs[..n]), h.version, h.max_payload)); }
+        "hello" => { let mut theirs = [0u8; 64]; let (h, n) = c.hello("effector485", &mut theirs)?; note(said(&theirs[..n], &format!("protocol {}, payload up to {}", h.version, h.max_payload)) + "\n"); }
         "put" | "install" => {
             let file = file.unwrap();
             let base = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();

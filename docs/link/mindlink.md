@@ -51,7 +51,7 @@ A driver's proprietary file thus goes to a running machine with no disk written 
 
 | Command | Does |
 |---|---|
-| `hello` | the other end's name, protocol version and payload size; on an FTDI port, warns when the latency timer slows answers |
+| `hello` | the other end's name, protocol version and payload size, and the note it gives after its name on a line of its own: `note: files in memory, gone at the next boot` from MIND Core's `link` on a live boot (the protocol's additions of 2026-12-11, 205-LNK-0058). `put` and `ls` say the note too, on stderr. On an FTDI port, warns when the latency timer slows answers |
 | `put <file> [<name>] [--force]` | sends a file. Skipped when the other end has the same bytes (its SHA-256), unless `--force`. An interrupted put of the same name and size resumes |
 | `get <name> [<file>]` | fetches a file into `<file>.part`, renamed once its SHA-256 matches |
 | `ls [<dir>]` | a directory's files with their sizes, and its directories, ending in `/`; the top without `<dir>` |
@@ -74,7 +74,7 @@ A driver's proprietary file thus goes to a running machine with no disk written 
 | `type <text> [--pace <ms>]` | types the text there as the US keys give it, a character every `--pace` ms; a character no US key gives goes as itself. `--pace 0` sends as many as a frame holds at once |
 | `sniff [<seconds>]` | the line's raw bytes in hex as they come (default 10 s): on an RS-485 pair, listen on one converter while the other sends, to check the wiring and the rate |
 | `board <line>` | one line to a [multi-device](multi-device.md) board's control port (`type …`, `key …`, `move …`, `status`), and its answer |
-| `serve <dir> [--log <file>] [--console <command>] [--run] [--banner <text>]` | the slave: files in `<dir>` and its directories, the log read from `<file>`, a console running `<command>` through `/bin/sh -c`. Without `--console` there is no console. `--run` lets the master start programs in `<dir>`, as the user who serves: as good as a shell for whoever holds the cable. A program put over the link gets its owner's execute bit when it is run. `--banner` writes `<text>` (`\n` a line's end) to the line once, before the first answer, outside frames, as a board's boot lines come before its `link` answers (800-LNK-0039's tests; since 100004-LNK-0052 effector485 takes text after an answer as the machine's restart). POLL is answered with this host's uptime, the protocol's additions of 2026-11-29 |
+| `serve <dir> [--log <file>] [--console <command>] [--run] [--banner <text>] [--note <text>]` | the slave: files in `<dir>` and its directories, the log read from `<file>`, a console running `<command>` through `/bin/sh -c`. Without `--console` there is no console. `--run` lets the master start programs in `<dir>`, as the user who serves: as good as a shell for whoever holds the cable. A program put over the link gets its owner's execute bit when it is run. `--banner` writes `<text>` (`\n` a line's end) to the line once, before the first answer, outside frames, as a board's boot lines come before its `link` answers (800-LNK-0039's tests; since 100004-LNK-0052 effector485 takes text after an answer as the machine's restart). POLL is answered with this host's uptime, the protocol's additions of 2026-11-29. `--note` gives `<text>` after this end's name in its hello, as `link` gives on a live boot (the additions of 2026-12-11); the name and the note must fit in 64 bytes |
 
 **Options:**
 
@@ -105,7 +105,7 @@ The cable is physical access to the machine (801-LNK-0044, the maintainer's deci
 
   The words `run` and `dev` mean nothing to `link` any more.
 - **What it does is what `init` grants it** (MC-2.3):
-  - always files in `data/link/`, the log, and programs, from `data/link/` and built-in ones by name;
+  - always files in `data/link/`, the log, and programs, from `data/link/` and built-in ones by name. On a live boot, whose boot volume is read-only, `init` places that directory in `ram:link/` and says so with the word `files=ram:link` (205-KRN-0346). `link` then serves and starts programs from there, and says the files are gone at the next boot: in its log, `[LINK] SERVING ram:link/ (IN MEMORY: GONE AT THE NEXT BOOT) …`, and in its hello's note (205-LNK-0058);
   - the shell's lines with the shell's client;
   - `reboot` and `replace` with the lifecycle client;
   - keys with the input capability;

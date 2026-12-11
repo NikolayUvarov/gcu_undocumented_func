@@ -17,8 +17,11 @@ pub fn firmware(name: &str) -> bool {
 }
 
 /// The path of `name` in its place: `data/link/<name>`, or `data/firmware` and what follows `firmware`.
-pub fn path<'a>(name: &str, out: &'a mut [u8; PATH_MAX]) -> &'a str {
-    let parts = if firmware(name) { [FIRMWARE, "", &name[FIRMWARE_NAME.len()..]] } else { [DIR, "/", name] };
+pub fn path<'a>(name: &str, out: &'a mut [u8; PATH_MAX]) -> &'a str { path_at(DIR, name, out) }
+
+/// As `path`, with link's directory at `dir`: init's `files=`, where the loader finds it (205-KRN-0346).
+pub fn path_at<'a>(dir: &str, name: &str, out: &'a mut [u8; PATH_MAX]) -> &'a str {
+    let parts = if firmware(name) { [FIRMWARE, "", &name[FIRMWARE_NAME.len()..]] } else { [dir, "/", name] };
     let mut n = 0;
     for part in parts {
         let take = part.len().min(PATH_MAX - n);

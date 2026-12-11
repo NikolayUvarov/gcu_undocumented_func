@@ -1,0 +1,44 @@
+# 205-LNK-0058 — link on a live boot: its files and programs in `ram:link/`, and the hello says they are gone at the next boot
+
+**Type:** `link`, `linkproto`, `mindlink`, `effector485` · **Owner:** `LNK` · **Priority:** P0 · **Status:** in progress (2026-12-11) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3, MC-12.4
+
+## Problem
+
+The Orange Pi 4 Pro (A733) boots MIND from the ISO, a live boot, whose boot volume is read-only. Since [205-KRN-0346](205-KRN-0346-links-files-in-ram-on-a-live-boot.md), `init` gives `link` a writable scope of `ram:link/` there in place of `data/link/`'s, and the word `files=ram:link` (`files=data/link` otherwise). KRN asked for link's own part in `requests-LNK.md` on 2026-12-10, and MOB asked again on 2026-12-11 for the A733's cable.
+
+1. `link` asked libmind for its `data/link/…` names on the boot volume's root, which vfs_server refuses for a scope on `ram:`: every file request was `DENIED`.
+2. `run` asked the loader for `data/link/<name>`, which it cannot open on a live boot.
+3. Nothing told the master that files sent there are gone at the next boot (MC-12.3: a file put there is not installed).
+
+## Plan
+
+1. **Points 1 and 2, and the log** were made by the kernel session in LNK's directory at the maintainer's word on 2026-12-11 (965467b7f on `claude/205-KRN-0346-live-link-files`):
+   - `conf::files` reads `files=`, `data/link` without it, and both `fs::use_scope` calls became `fs::use_scope_at(…, DIR, files)`;
+   - `run` asks for `<files>/<name>` (`names::path_at`);
+   - the log says `[LINK] SERVING ram:link/ (IN MEMORY: GONE AT THE NEXT BOOT) …` and `[LINK] PROGRAMS IN ram:link/ …`.
+
+   LNK takes them as they are, on this branch from KRN's.
+2. **The wire, an addition of 2026-12-11 within versions 1 and 2** (`docs/link/protocol.md`): HELLO's answer may carry a note after the slave's name, `; ` and then the note. `link` gives `files in memory, gone at the next boot` when `files=` names a `ram:` directory.
+   - `linkproto`: `NOTE`, `NOTE_VOLATILE`, `hello_note` to split it, `FileService::set_note`, which adds a note whole or not at all, within the 64 bytes masters read.
+   - The frame, its version and the other requests are unchanged. A master from before shows the note as part of the name.
+3. **The masters show it:**
+   - `mindlink hello` prints the name in quotes as before, and `note: <note>` on the next line. `put` and `ls` say it on stderr.
+   - `effector485`'s `hello` and its endpoints' `name` put it after the protocol: `MIND Core link, protocol 1; files in memory, gone at the next boot`.
+   - `mindlink serve --note <text>` gives a note, for the tests.
+
+Not done here: anything that would make the files outlive the boot, and `data/firmware/` on a live boot (205-KRN-0346).
+
+## Acceptance criteria
+
+1. Host tests: `conf::files`, `conf::volatile`, `names::path_at` (KRN's); the note on the wire, whole or not at all (`linkproto`); `mindlink` and `effector485` showing it against `mindlink serve --note`.
+2. x86's `iso_suite`, a live boot in QEMU: the hello's note, before and after a reboot; a put that says it; a file each way checked by SHA-256; a name that climbs out refused; a program put into `ram:link/` and run; `replace` from `ram:link/`; `ram:link/` empty after a reboot.
+3. An installed boot unchanged: `link_suite` passes, with no note in the hello.
+4. The CI groups that build and run these, and `build (aarch64)`.
+5. The A733 run over effector485 is MOB's, after this lands.
+
+## Related
+
+- [205-KRN-0346](205-KRN-0346-links-files-in-ram-on-a-live-boot.md): init's scope, the word `files=`, libmind's `use_scope_at`.
+- 205-KRN-0343: the A733's cable.
+- [100004-LNK-0053](100004-LNK-0053-a-missing-name-answers-not-found.md): a read-only volume said as READ_ONLY.
+- [800-LNK-0009](../issues-done/800-LNK-0009-programs-started-for-the-master.done): programs over the link.

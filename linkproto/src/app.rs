@@ -39,6 +39,15 @@ pub struct RunOutput { pub state: u8, pub exit: u32, pub from: u64, pub len: usi
 pub struct Hello { pub version: u8, pub role: u8, pub max_payload: u16 }
 pub const ROLE_MASTER: u8 = 0;
 pub const ROLE_SLAVE: u8 = 1;
+/// What comes between the slave's name in its hello and a note for the master to show (the additions of 2026-12-11, 205-LNK-0058).
+pub const NOTE: &str = "; ";
+/// The note of a slave whose files are in memory: MIND Core's link on a live boot (205-KRN-0346).
+pub const NOTE_VOLATILE: &str = "files in memory, gone at the next boot";
+
+/// A hello's name and the note after it, where the slave gives one.
+pub fn hello_note(theirs: &str) -> (&str, Option<&str>) {
+    match theirs.split_once(NOTE) { Some((name, note)) => (name, Some(note)), None => (theirs, None) }
+}
 
 fn u64_at(p: &[u8], at: usize) -> Option<u64> { Some(u64::from_le_bytes(p.get(at..at + 8)?.try_into().ok()?)) }
 fn u32_at(p: &[u8], at: usize) -> Option<u32> { Some(u32::from_le_bytes(p.get(at..at + 4)?.try_into().ok()?)) }
@@ -402,6 +411,17 @@ impl<F: Files> FileService<F> {
     pub fn set_name(&mut self, name: &str) {
         self.name_len = name.len().min(self.name.len());
         self.name[..self.name_len].copy_from_slice(&name.as_bytes()[..self.name_len]);
+    }
+
+    /// Adds a note after the name for the master to show, whole or not at all: false when it does not fit.
+    pub fn set_note(&mut self, note: &str) -> bool {
+        let at = self.name_len;
+        let end = at + NOTE.len() + note.len();
+        if end > self.name.len() { return false; }
+        self.name[at..at + NOTE.len()].copy_from_slice(NOTE.as_bytes());
+        self.name[at + NOTE.len()..end].copy_from_slice(note.as_bytes());
+        self.name_len = end;
+        true
     }
 }
 
