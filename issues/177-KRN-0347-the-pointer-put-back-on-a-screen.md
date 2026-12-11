@@ -1,6 +1,6 @@
 # 177-KRN-0347 — The pointer put back on a screen: `libmind`'s `pointer_to`
 
-**Type:** `libmind` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-10) · **Blocked by:** — · **Roadmap:** track G / [177](177-display-output.md) (step 2) · **Constitution:** MC-5.1
+**Type:** `libmind` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-11: in `main` since round 222; waits for APP's `wm` to call it) · **Blocked by:** — · **Roadmap:** track G / [177](177-display-output.md) (step 2) · **Constitution:** MC-5.1
 
 ## Problem
 
@@ -29,6 +29,8 @@ No ABI or IDL change.
 ## Progress
 
 - **2026-12-10:** `pointer_to` made on `claude/177-KRN-0347-pointer-to`; `wm` builds with it for x86 and for aarch64 without warnings. No host test reaches `input.rs` (it calls the kernel), so its behaviour is checked by APP's `wm` (criterion 3).
+
+- **2026-12-11:** in `main` since landing round 222 (b11537e94), its gate green (63 groups; two passed when run again alone). Criteria 1 and 2 met; criterion 3 is APP's `wm`.
 
 ## Related
 
