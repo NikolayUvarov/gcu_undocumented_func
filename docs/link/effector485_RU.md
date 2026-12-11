@@ -80,7 +80,7 @@ effector485 --agent link-2 submit log --key LNK-log-2 --reason "LNK: журна�
 
 | Вид | Поля | Что делает |
 |---|---|---|
-| `hello` | — | имя другого конца и протокол |
+| `hello` | — | имя другого конца и протокол, затем примечание, которое он даёт после имени (`; files in memory, gone at the next boot` от `link` MIND Core при живой загрузке, 205-LNK-0058) |
 | `put` | `file` (путь на этой машине), `name`, `force` | посылает файл. `name` — имя на другом конце (по умолчанию имя самого файла), недостающие каталоги создаются; пропускается, если у другого конца те же байты, кроме `force` |
 | `get` | `name`, `file` | забирает файл, проверяя SHA-256 |
 | `list` | `name` | список каталога; без `name` — верхний уровень |
@@ -116,7 +116,7 @@ JSON по HTTP, как у Effector:
 | `GET /api/v1/operations`, `?status=active`, `&agent_id=<машина>` | все, незавершённые или одной машины, без вывода |
 | `GET /api/v1/operations/output?id=<id>&from=<n>` | вывод с байта `n`: `text`, `from`, `next`, `status` |
 | `POST /api/v1/operations/cancel` с `operation_id`, `idempotency_key`, `reason` | операция. Операция в очереди отменяется сразу, выполняемая — когда демон до неё дойдёт |
-| `GET /api/v1/endpoints` | каждая машина на кабеле: `agent_id`, `address`, `online`, `name`, `last_seen`, `error`, `queued`, `running`; режим линии `mode`, `link` или `console` (ниже); для машины, которая не отвечает, `hello_held`: почему ей сейчас не идёт hello, `typed`, `printing` или `null` (ниже); байты кабеля с запуска демона, `sent_bytes` и `received_bytes`; её аренда, `reservation` (`null`, когда её нет) |
+| `GET /api/v1/endpoints` | каждая машина на кабеле: `agent_id`, `address`, `online`, `name` (имя и протокол из её hello и примечание после имени, если она его даёт: `MIND Core link, protocol 1; files in memory, gone at the next boot`), `last_seen`, `error`, `queued`, `running`; режим линии `mode`, `link` или `console` (ниже); для машины, которая не отвечает, `hello_held`: почему ей сейчас не идёт hello, `typed`, `printing` или `null` (ниже); байты кабеля с запуска демона, `sent_bytes` и `received_bytes`; её аренда, `reservation` (`null`, когда её нет) |
 | `GET`, `POST`, `PATCH`, `DELETE /api/v1/terminal-reservations` | аренда машины (ниже) |
 | `GET /api/v1/api-key` | `valid`: ключ верен |
 | `GET /api/v1/version` | `api_version`, `program`; `kinds`, у каждого его обязательные поля `required` и признак `reads`, только ли он читает; `changes`, что принесла каждая версия |

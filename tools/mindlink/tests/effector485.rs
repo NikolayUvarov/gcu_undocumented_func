@@ -48,11 +48,16 @@ fn a_batch_idempotency_cancel_and_a_restart() {
     std::fs::write(d.join("srv.log"), "booted\nready\n").unwrap();
     std::fs::write(d.join("cli/hello.sh"), b"#!/bin/sh\necho ran >> runs.txt\necho hello \"$@\"\nexit 3\n").unwrap();
     std::fs::write(d.join("cli/slow.sh"), b"#!/bin/sh\nwhile true; do echo tick; sleep 0.2; done\n").unwrap();
-    let (_serve, line) = start(MINDLINK, &["pty", "serve", d.join("srv").to_str().unwrap(), "--log", d.join("srv.log").to_str().unwrap(), "--run"]);
+    // The other end's note after its name, as MIND Core's link gives on a live boot (205-LNK-0058); short, for the host's name.
+    let (_serve, line) = start(MINDLINK, &["pty", "serve", d.join("srv").to_str().unwrap(), "--log", d.join("srv.log").to_str().unwrap(), "--run",
+                                           "--note", "in memory"]);
     let pty = line.split_whitespace().nth(1).unwrap().to_string();
     let (daemon1, at) = daemon(&pty, &d.join("state"));
     let file = |name: &str| format!("file={}", d.join("cli").join(name).display());
     let ok = |args: &[&str]| { let (code, out) = e485(&at, args); assert_eq!(code, 0, "{args:?}: {out}"); out };
+
+    let said = ok(&["submit", "hello", "--key", "T-hello", "--reason", "test: hello", "--wait"]);
+    assert!(said.contains(", protocol 1, payload up to 1024; in memory\n"), "{said}");
 
     ok(&["submit", "put", &file("hello.sh"), "--key", "T-put", "--reason", "test: put", "--wait"]);
     assert!(d.join("srv/hello.sh").exists());
@@ -84,7 +89,8 @@ fn a_batch_idempotency_cancel_and_a_restart() {
     let (code, out) = e485(&at, &["wait", &id]);
     assert!(code == 1 && out.contains("tick") && out.contains(": cancelled"), "{code}: {out}");
     assert_eq!(ok(&["list", "--active"]), "");
-    assert!(ok(&["endpoints"]).contains("\"online\":true"));
+    let endpoints = ok(&["endpoints"]);
+    assert!(endpoints.contains("\"online\":true") && endpoints.contains(", protocol 1; in memory\""), "{endpoints}");
 
     // A restarted daemon keeps the results and the keys.
     drop(daemon1);
@@ -96,7 +102,7 @@ fn a_batch_idempotency_cancel_and_a_restart() {
     let (code, out) = e485(&at2, &["submit", "shell", "line=echo shell $((6*7))", "--key", "T-shell", "--reason", "test: shell", "--wait"]);
     assert!(code == 0 && out.contains(": completed, exit code 0") && out.contains("shell 42"), "{out}");
     let listed = e485(&at2, &["list"]).1;
-    assert_eq!(listed.lines().count(), 10, "{listed}");
+    assert_eq!(listed.lines().count(), 11, "{listed}");
     // 800-LNK-0032: keys, which `mindlink serve` does not take; a name that is no key fails before the line.
     let (code, out) = e485(&at2, &["submit", "key", "names=ctrl-alt-f6 alt-0", "pace_ms=0", "--key", "T-key", "--reason", "test: key", "--wait"]);
     assert!(code == 1 && out.contains(": failed") && out.contains("does not serve this"), "{code}: {out}");

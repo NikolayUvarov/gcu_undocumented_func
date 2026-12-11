@@ -1,6 +1,7 @@
 // What link.conf's words, which init passes as link's arguments, still set (801-LNK-0044): the line's rate and this
 // machine's address on a shared line. No word limits what the cable may do: init's grants decide that, and with no
-// link.conf at all link serves at DEFAULT_BAUD with no address. Host-tested in tests/link_conf_host.rs.
+// link.conf at all link serves at DEFAULT_BAUD with no address. init adds `files=`, where link's files are (205-KRN-0346).
+// Host-tested in tests/link_conf_host.rs.
 
 /// The rate with no `baud=` word: the bench's, as scripts/build_and_write.sh --link writes it and effector485 runs.
 pub const DEFAULT_BAUD: u32 = 460_800;
@@ -30,3 +31,11 @@ pub fn address(words: &str) -> Result<u8, &str> {
         _ => Err(word),
     }
 }
+
+/// Where link's files are: init's `files=<directory>` (`ram:link` on a live boot, 205-KRN-0346), else `default`.
+pub fn files<'a>(words: &'a str, default: &'a str) -> &'a str {
+    words.split_ascii_whitespace().find_map(|w| w.strip_prefix("files=")).filter(|d| !d.is_empty()).unwrap_or(default)
+}
+
+/// Whether `dir` is on the RAM volume, whose files are gone at the next boot.
+pub fn volatile(dir: &str) -> bool { dir.get(..4).is_some_and(|v| v.eq_ignore_ascii_case("ram:")) }

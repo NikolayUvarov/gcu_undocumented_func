@@ -4611,7 +4611,10 @@ def iso_suite(args):
         machines = {
             # Writes reach the blank image: the install below writes it, and it then boots alone (352-UPD-0048).
             "a CD-ROM": dict(disk=blank.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=cdrom),
-            "a USB disk": dict(disk=iso.relative_to(ROOT).as_posix(), usb=True),
+            # With a serial converter on an xHCI of its own, for link's files in RAM on a live boot, and a reboot that
+            # boots it again (205-KRN-0346).
+            "a USB disk": dict(disk=iso.relative_to(ROOT).as_posix(), usb=True, reboot=True,
+                               extra=("-device", "qemu-xhci,id=linkxhci", "-chardev", "pty,id=link", "-device", "usb-serial,bus=linkxhci.0,chardev=link")),
         }
         for what, options in machines.items():
             vm = VM(args, options.pop("disk"), **options)
@@ -4650,6 +4653,8 @@ def iso_suite(args):
                 require(started, "[INIT] A LIVE BOOT: THE SHELL GETS THE INSTALLER'S CLIENT")
                 if what == "a CD-ROM":
                     install_check(vm, args)
+                else:
+                    live_link_check(vm, args, Path(temp))
             finally:
                 vm.close()
         # 352-UPD-0048: the disk the install wrote boots alone, its ESP's manifest verified, the store on its partition 3. On
@@ -7140,6 +7145,82 @@ def raw_fat_image(temp, replace=None, extra=None):
     return image, start, fs_sectors
 
 
+def mindlink_tool():
+    """The host's mindlink, built for this run."""
+    target = Path(tempfile.gettempdir()) / "mind-mindlink-target"
+    subprocess.run(["cargo", "build", "--release", "--quiet", "--manifest-path", str(ROOT / "tools/mindlink/Cargo.toml"),
+                    "--target-dir", str(target)], check=True)
+    return target / "release/mindlink"
+
+
+def live_link_check(vm, args, temp):
+    """205-KRN-0346: on a live boot, whose boot volume is read-only, link's files are in ram:link/, which init makes and
+    confines link's client to, and says so; init reads a replacing image from there too, and link starts programs from
+    there and says the files are gone at the next boot. A file each way checked, a name that climbs out refused, the shell
+    sees the file in ram:link/, and none of it is there after a reboot. An installed boot keeps data/link/ (link_suite)."""
+    mindlink = mindlink_tool()
+    port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "link")
+
+    def link(*command, ok=True):
+        r = subprocess.run([str(mindlink), "--tries", "10", "--timeout", "2000", "--payload", "256", port, *command],
+                           capture_output=True, text=True, timeout=180)
+        out = r.stdout + r.stderr
+        if ok is not None and (r.returncode == 0) != ok:
+            raise AssertionError((command, r.returncode, out, vm.command("dmesg -s link", raw=True)[-1500:]))
+        return out
+
+    started = vm.command("dmesg -s init", raw=True)
+    require(started, "[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT")
+    assert "NO FILES IN ram:link" not in started, started[-2000:]
+    # 205-LNK-0058: the hello's note after link's name says the files are gone at the next boot; a put says it too.
+    said = link("hello")
+    require(said, '"MIND Core link", protocol 1')
+    require(said, "note: files in memory, gone at the next boot")
+    files = vm.command("dmesg -s vfs_server", raw=True)
+    assert re.search(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR ram:/link \(WRITABLE\)", files, re.I), files[-2000:]
+    sent = temp / "live-sent.bin"
+    sent.write_bytes(os.urandom(48 * 1024))
+    put = link("put", str(sent))
+    require(put, "put ")
+    require(put, f"note: {port}: files in memory, gone at the next boot")
+    back = temp / "live-back.bin"
+    require(link("get", "live-sent.bin", str(back)), "got live-sent.bin")
+    assert back.read_bytes() == sent.read_bytes(), "the file came back changed"
+    require(link("ls"), "49152  live-sent.bin")
+    require(link("put", str(sent), "../escape.bin", ok=False), "not allowed")
+    require(vm.command("ls ram:link"), "live-sent.bin")
+    assert "escape.bin" not in vm.command("ls ram:"), "a name that climbs out of ram:link/ was written"
+    # init reads a replacing image from ram:link/: rtc started from a copy of its own, then from its boot image.
+    rtc = ROOT / IMAGE / "rtc.elf"
+    require(link("replace", "rtc", str(rtc)), "started again from replace/rtc.elf")
+    digest = hashlib.sha256(rtc.read_bytes()).hexdigest()
+    replaced = vm.command("dmesg -s init", raw=True)
+    assert re.search(rf"rtc REPLACED FROM ram:link/replace/rtc\.elf: SHA-256 {digest[:16]}", replaced, re.I), replaced[-2000:]
+    require(link("replace", "rtc", "--back"), "from its boot image")
+    # link's own part: its log names ram:link/ and says it is gone at the next boot; a program put there runs.
+    logged = vm.command("dmesg -s link", raw=True)
+    require(logged, "[LINK] SERVING ram:link/ (IN MEMORY: GONE AT THE NEXT BOOT) AND THE LOG AT")
+    require(logged, "[LINK] PROGRAMS IN ram:link/ AND BUILT-IN ONES BY NAME MAY BE STARTED")
+    program = temp / "mt.elf"
+    shutil.copyfile(ROOT / IMAGE / "memtest.elf", program)
+    require(link("put", str(program), "mt.elf"), "put ")
+    require(link("run", "mt.elf", "--help"), "memtest — test program of task memory")
+    require(link("runs"), "ram:link/mt.elf")
+    # RAM never outlives the boot: after a reboot, still live, ram:link/ is made again, empty.
+    vm.send("reboot\n")
+    vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=180)
+    vm.expect("MIND>", timeout=180)
+    time.sleep(1); vm.collect(); vm.output = ""
+    require(vm.command("dmesg -s init", raw=True), "[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT")
+    require(link("hello"), "note: files in memory, gone at the next boot")
+    listed = link("ls")
+    require(listed, "files in memory, gone at the next boot")
+    assert "live-sent.bin" not in listed and "replace" not in listed and "mt.elf" not in listed, listed
+    print("PASS: a live boot: link's files in ram:link/, said by init, and by link's log and hello as gone at the next boot; a file each way "
+          "checked by SHA-256, a name that climbs out refused, the shell sees it; a program run from there; rtc replaced from "
+          "ram:link/ and back; after a reboot ram:link/ is empty", flush=True)
+
+
 def link_suite(args):
     """800-LNK-0003, 800-KRN-0128: MIND Core's end of MIND Link through QEMU's emulated FT232 (`-device usb-serial` on a
     pseudo-terminal), with `link.conf` at the root, against the host's `mindlink`: a file each way checked by SHA-256,
@@ -7159,10 +7240,7 @@ def link_suite(args):
     if not raw_tools():
         print("SKIP: link suite needs mkfs.fat and mtools", flush=True)
         return
-    target = Path(tempfile.gettempdir()) / "mind-mindlink-target"
-    subprocess.run(["cargo", "build", "--release", "--quiet", "--manifest-path", str(ROOT / "tools/mindlink/Cargo.toml"),
-                    "--target-dir", str(target)], check=True)
-    mindlink = target / "release/mindlink"
+    mindlink = mindlink_tool()
 
     def link(port, *command, ok=True, timeout=120):
         r = subprocess.run([str(mindlink), "--tries", "10", "--timeout", "2000", "--payload", "256", port, *command],
@@ -7181,7 +7259,10 @@ def link_suite(args):
         try:
             port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "link")
             # The emulated chip comes when its pseudo-terminal is opened: the first hello waits for it to be set up.
-            require(link(port, "hello"), '"MIND Core link"')
+            said = link(port, "hello")
+            require(said, '"MIND Core link"')
+            # An installed boot's files outlive it: no note after the name (205-LNK-0058).
+            assert "note: files" not in said, said
             # 000-KRN-0287: link's scopes are its own from its start. A minute on, before any storage request, a new scope
             # elsewhere (the loader's for `check`'s own directory, as on the Ryzen's boot 104 bt_hci's) ends neither, and
             # the put below works.
@@ -18482,11 +18563,11 @@ def netbench_suite(args, disk):
 
 
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
-# intelligence's last (000-APP-0174).
+# intelligence's (000-APP-0174), then its colours' (000-APP-0175).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
-                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000")
+                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on")
 # The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
 
@@ -18869,6 +18950,15 @@ def wm_suite(vm):
     assert moved > 50, moved
     swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert swam, "".join(seen[mark:])[-2000:]
+    # The water's and the sand's colours off (000-APP-0175): open water black, where the reef, the fish and the light
+    # are not; with them on, none.
+    samples = [(px, py) for py in range(32, height - 32, 8) for px in range(0, width, 8)]
+    black_on = sum(not any(colour(px, py)) for px, py in samples)
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-water = off; aquarium-sand = off", again=.5, keep="aquarium-black")
+    require(out, "aquarium-water = off; aquarium-sand = off;")
+    black_off = sum(not any(colour(px, py)) for px, py in samples)
+    lit_off = sum(any(colour(px, py)) for px, py in samples)
+    assert black_on * 100 < len(samples) and black_off * 10 > len(samples) and lit_off * 10 > len(samples), (black_on, black_off, lit_off, len(samples))
     # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
     # name, the scene going on, and the picture moves.
     # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).
@@ -20550,19 +20640,36 @@ def display_suite(args, disk):
 
 def autorun_check(args, disk):
     """000-APP-0079: `autorun.msh` at the boot volume's root runs once at the shell's start, after its first frame, under
-    its own `requires:` line; the system log has its SHA-256 and its end. The shell's file client cannot write there."""
+    its own `requires:` line; the system log has its SHA-256 and its end. The shell's file client cannot write there.
+    000-APP-0178: with `desktop = on` in data/wm.conf the shell then starts wm at its first console, after a script that
+    failed too; off, none; a shell that init started again starts no second one."""
     scripts = {
         "ran": ("#!msh\nrequires: files\nwrite ram:autorun.txt \"autorun wrote this\"\nprint(\"autorun ran\")\n", "autorun ran", "OK"),
         "limited": ("#!msh\nls data > ram:autorun.txt\nprint(\"not reached\")\n", "SCRIPT FAILED", "FAILED: > needs `requires: files` in the script (LINE 2)"),
     }
+    conf = disk / "data/wm.conf"
+    kept = conf.read_text() if conf.exists() else None
+
+    def wms(vm):
+        return [row for row in re.findall(r"^\d+ (\S+) (\S+)", vm.command("ps", raw=True), re.M) if row[0] == "wm" and row[1] != "EXITED"]
+
     try:
         for name, (script, shown, ended) in scripts.items():
             (disk / "autorun.msh").write_text(script)
+            conf.parent.mkdir(exist_ok=True)
+            conf.write_text(f"background = none\ndesktop = {'off' if name == 'ran' else 'on'}\n")
             sign_manifest.sign_volume(disk)
             # No `ps` at the first prompt, as VM() types: keys typed while a script runs go to its Esc check.
             vm = VM(args, disk.relative_to(ROOT).as_posix(), prompt=False)
             try:
-                vm.expect("MIND> ", timeout=90, after=shown)  # one wait: a match drops what came with it
+                if name == "ran":
+                    vm.expect("MIND> ", timeout=90, after=shown)  # one wait: a match drops what came with it
+                else:
+                    # The failed script's end, then wm as if typed at the prompt; Ctrl+Z gives the serial line back.
+                    out = vm.expect("[WM] READY", timeout=90, after=shown)
+                    assert "MIND> wm" in out, out[-3000:]
+                    pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+                    vm.background(pid)
                 log = vm.command("dmesg -s shell", raw=True)
                 digest = hashlib.sha256(script.encode()).hexdigest()
                 require(log, f"[SHELL] AUTORUN /autorun.msh SHA256 {digest}")
@@ -20571,13 +20678,31 @@ def autorun_check(args, disk):
                 if name == "ran":
                     require(vm.command("cat ram:autorun.txt"), "autorun wrote this")
                     require(vm.command("write /autorun.msh print(1)"), "ERROR")
+                    assert "DESKTOP = ON" not in log and not wms(vm), (log, vm.output)
+                    continue
+                said = log.index("[SHELL] data/wm.conf SAYS DESKTOP = ON: WM STARTS AT THE FIRST CONSOLE, AS TYPED THERE")
+                assert log.index("AUTORUN ENDED") < said < log.index("STARTED AT BOOT"), log
+                assert re.search(r"\[SHELL\] WM \(PID \d+\) STARTED AT BOOT", log) and len(wms(vm)) == 1, (log, vm.output)
+                # init starts the shell again: it gives wm the screen back and starts no second one.
+                vm.send(f"kill {vm.services()['shell']}\n", raw=True)
+                vm.expect("THE SCREEN IS ITS AGAIN", timeout=60, after="MIND CORE v1.6")
+                vm.background(pid)
+                log = vm.command("dmesg -s shell", raw=True)
+                require(log, "START 2 OF THIS BOOT: AUTORUN.MSH RAN AT THE FIRST, NOT AGAIN")
+                assert log.count("STARTED AT BOOT") == 1 and len(wms(vm)) == 1, (log, vm.output)
             finally:
                 vm.close()
     finally:
         (disk / "autorun.msh").unlink(missing_ok=True)
+        if kept is None:
+            conf.unlink(missing_ok=True)
+        else:
+            conf.write_text(kept)
         sign_manifest.sign_volume(disk)
     print("PASS: autorun.msh at the boot volume's root runs once after the shell's first frame, its hash and end in the "
-          "log; a word its requires: lacks fails it; the shell cannot write the root", flush=True)
+          "log; a word its requires: lacks fails it; the shell cannot write the root; with desktop = on in data/wm.conf "
+          "wm starts after the script, at the first console, and not again when init restarts the shell; off, none "
+          "(000-APP-0178)", flush=True)
 
 
 def clock_suite(args, disk):

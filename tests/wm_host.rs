@@ -3,6 +3,8 @@
 //! the ones it passes on, and what each cell of the screen shows (text content, frames, pixel windows below others).
 #![allow(dead_code)]
 extern crate alloc;
+#[path = "../shell/src/desktop.rs"]
+mod shell_desktop;
 #[path = "../common/abi.rs"]
 mod abi;
 #[path = "../libmind/src/keys.rs"]
@@ -963,7 +965,7 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!((c.aquarium, c.picture), (d, Picture::Abstract));
     // First person and Showcase (000-APP-0172): the fish followed by its number, Showcase's times in seconds.
     assert_eq!((d.follow, d.show), (aquarium::Follow::Auto, aquarium::Showtimes { anemone: 30, travel: 45, fish: 40, blend: 5 }));
-    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\ndesk = auto\n"), "{}", Config::default().format());
+    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\naquarium-water = on\naquarium-sand = on\ndesk = auto\ndesktop = off\n"), "{}", Config::default().format());
     let (c, problems) = Config::parse("aquarium-motion = fish-eye; aquarium-follow = 12\naquarium-showcase-anemone = 10; aquarium-showcase-travel = 600 s\n\
                                        aquarium-showcase-fish = 20; aquarium-showcase-blend = 30");
     assert!(problems.is_empty(), "{:?}", problems);
@@ -998,6 +1000,34 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!(problems.len(), 4, "{:?}", problems);
     assert!(problems[1].contains("aquarium-brain-rate is 1 to 10 decisions a second for each fish") && problems[3].contains("aquarium-brain-budget is 250 to 5000 us a step"), "{:?}", problems);
     assert_eq!(c.aquarium, d);
+    // The water's and the sand's colours (000-APP-0175): on by default, each off on its own, written back; a wrong
+    // value named, the default kept.
+    assert_eq!((d.water, d.sand), (true, true));
+    for (water, sand) in [(false, true), (true, false), (false, false), (true, true)] {
+        let on = |b: bool| if b { "on" } else { "off" };
+        let (c, problems) = Config::parse(&format!("aquarium-water = {}\naquarium-sand = {}", on(water), on(sand)));
+        assert!(problems.is_empty(), "{:?}", problems);
+        assert_eq!((c.aquarium.water, c.aquarium.sand), (water, sand));
+        assert!(c.format().contains(&format!("aquarium-water = {}\naquarium-sand = {}\n", on(water), on(sand))), "{}", c.format());
+        assert_eq!(Config::parse(&c.format()).0, c);
+    }
+    let (c, problems) = Config::parse("aquarium-water = black\naquarium-sand = no");
+    assert_eq!(problems.len(), 2, "{:?}", problems);
+    assert!(problems[0].contains("aquarium-water is on or off") && problems[1].contains("aquarium-sand is on or off"), "{:?}", problems);
+    assert_eq!(c.aquarium, d);
+    // wm at each boot (000-APP-0178): off by default, on and off read and written back; a wrong value named, off kept.
+    assert!(!Config::default().desktop);
+    for on in [true, false] {
+        let (c, problems) = Config::parse(&format!("desktop = {}", if on { "on" } else { "off" }));
+        assert!(problems.is_empty(), "{:?}", problems);
+        assert_eq!(c, Config { desktop: on, ..Config::default() });
+        assert!(c.format().contains(&format!("\ndesktop = {}\n", if on { "on" } else { "off" })), "{}", c.format());
+        assert_eq!(Config::parse(&c.format()), (c.clone(), Vec::new()));
+        // The shell reads what wm writes, its comment lines naming the key too.
+        assert_eq!(shell_desktop::read(&c.format()), (on, None));
+    }
+    let (c, problems) = Config::parse("desktop = yes");
+    assert!(!c.desktop && problems.len() == 1 && problems[0].contains("desktop is on or off"), "{:?}", problems);
 
     // Shown: the reef waits for wm's cells, then starts on them; a frame of 100 ms at 10 a second, and it moves.
     let read_nothing = &mut |_: &str| None;
@@ -1119,10 +1149,13 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
 
     // The fish's intelligence (000-APP-0174): its rows after the others while the picture is the aquarium, each key of
     // its own, the page scrolling down to them.
-    use settings::{first_row, row_count, MIND_ROW, MIND_ROWS, ROWS};
-    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + MIND_ROWS.len(), ROWS.len()));
+    use settings::{first_row, row_count, COLOUR_ROWS, MIND_ROW, MIND_ROWS, ROWS, WATER_ROW};
+    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len(), ROWS.len()));
     let rows = s.rows(&travel);
     assert_eq!(rows[MIND_ROW..].iter().map(|r| r.0).collect::<Vec<_>>(), MIND_ROWS);
+    // Before them the water's and the sand's colours (000-APP-0175), each a box of its own.
+    assert_eq!(rows[WATER_ROW..MIND_ROW].iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(),
+               [("Water", "[x]  the water's blues"), ("Sand", "[x]  the sea floor's sand colour")]);
     assert_eq!(rows[MIND_ROW..].iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
                ["< off >  the fish steer by their rules", "< cpu >", "< 4 a second >  for each fish, 1 to 10", "< 2000 us a step >  250 to 5000"]);
     let top = |s: &Settings, config: &Config| {
@@ -1154,10 +1187,20 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     let Outcome::Changed(on) = s.key(key(KEY_ENTER), &travel) else { panic!("intelligence") };
     assert!(on.aquarium.intelligence && (on.aquarium.motion, on.aquarium.brain) == (travel.aquarium.motion, travel.aquarium.brain));
     assert_eq!(s.rows(&on)[MIND_ROW].1, "< on >  a model steers the fish, at its cost");
+    s.key(key(KEY_UP), &travel);
+    let Outcome::Changed(sandless) = s.key(key(KEY_ENTER), &travel) else { panic!("sand") };
+    assert!(!sandless.aquarium.sand && sandless.aquarium.water && sandless.aquarium.motion == travel.aquarium.motion);
+    assert_eq!(s.rows(&sandless)[WATER_ROW + 1].1, "[ ]  the water's colour over the sea floor");
+    s.key(key(KEY_UP), &travel);
+    let Outcome::Changed(black) = s.key(key(KEY_RIGHT), &travel) else { panic!("water") };
+    assert!(!black.aquarium.water && black.aquarium.sand);
+    assert_eq!((settings::row_name(&black, s.row), s.rows(&black)[WATER_ROW].1.as_str()), ("Water", "[ ]  black water"));
+    s.key(key(KEY_DOWN), &travel);
+    s.key(key(KEY_DOWN), &travel);
     // Drawn scrolled: the chosen row at the bottom, the title saying more are above; a click chooses the row drawn there.
     let first = first_row(&on, MIND_ROW);
     let lines = top(&s, &on);
-    assert!(first == 1 && lines[0].contains("kept in data/wm.conf:  ↑↓ more rows"), "{:?}", lines[0]);
+    assert!(first == 3 && lines[0].contains("kept in data/wm.conf:  ↑↓ more rows"), "{:?}", lines[0]);
     for (i, (name, value)) in s.rows(&on).iter().enumerate().skip(first).take(ROWS.len()) {
         let drawn: String = format!("{:<11} {}", name, value).chars().take(40).collect();
         assert!(lines[1 + i - first].contains(&drawn), "{:?}", lines[1 + i - first]);
@@ -2949,6 +2992,35 @@ fn the_screen_page_chooses_the_first_screens_mode_through_the_shell() {
     assert!(wm.status().contains("SETTINGS=Screen:Mode"), "{}", wm.status());
 }
 
+// 000-APP-0178: the screen page's At boot row turns `desktop` in data/wm.conf on and off, with Enter, → and ← and a click.
+#[test]
+fn the_screen_page_says_whether_the_shell_starts_wm_at_each_boot() {
+    use settings::{Outcome, Settings, DESKTOP_ROW, SCREEN, SCREEN_ROWS};
+    let off = background::Config::default();
+    let on = background::Config { desktop: true, ..off.clone() };
+    let mut s = Settings::new(&off, (160, 50));
+    assert_eq!(s.screen_rows(&off)[DESKTOP_ROW], (SCREEN_ROWS[DESKTOP_ROW], String::from("[ ]  the shell's prompt; wm when typed")));
+    assert_eq!(s.screen_rows(&on)[DESKTOP_ROW], ("At boot", String::from("[x]  wm, started by the shell after autorun.msh")));
+    for _ in 0..SCREEN { s.key(key(KEY_DOWN), &off); }
+    s.key(key(KEY_ENTER), &off);
+    for _ in 0..DESKTOP_ROW { s.key(key(KEY_DOWN), &off); }
+    assert_eq!(s.screen_row_name(), "At boot");
+    assert_eq!(s.key(key(KEY_ENTER), &off), Outcome::Changed(on.clone()));
+    assert_eq!(s.key(key(KEY_RIGHT), &on), Outcome::Changed(off.clone()));
+    assert_eq!(s.key(key(KEY_LEFT), &off), Outcome::Changed(on.clone()));
+    // Without the shell's commands too: wm keeps the setting itself, and the shell reads it.
+    s.shell = false;
+    let inner = s.area().inner();
+    s.screen_row = 0;
+    assert_eq!(s.click(inner.x + 20, inner.y + 1 + DESKTOP_ROW, &on), Outcome::Changed(off.clone()));
+    assert_eq!(s.screen_row, DESKTOP_ROW);
+    let mut cells = vec![Cell::BLANK; 160 * 50];
+    let mut grid = Grid::new(&mut cells, 160, 50);
+    s.draw(&mut grid, &DARK, &on);
+    let text: String = (0..50).map(|y| (0..160).map(|x| grid.get(x, y).ch).collect::<String>()).collect();
+    assert!(text.contains("At boot     [x]  wm, started by the shell after autorun.msh") && text.contains("At boot: started by the shell once autorun.msh has ended."), "{}", text);
+}
+
 // 177-APP-0094: Settings' screen page places each screen after the first against an earlier one, through the shell's
 // `screen place`, which keeps it in data/displays.txt; the rows read where each stands from the desk's rectangles.
 #[test]
@@ -2963,7 +3035,7 @@ fn the_screen_page_places_each_screen_through_the_shell() {
     assert_eq!(place_of(&[at("DP-2", 1366, 0, 2560, 1600), at("B", 0, 832, 1366, 768)], 1), Some((1, 0, 1)));
     assert_eq!(place_of(&[at("DP-2", 0, 768, 2560, 1600), at("B", 0, 0, 1366, 768)], 1), Some((3, 0, 0)));
     assert_eq!(place_of(&[at("DP-2", 0, 0, 2560, 1600), at("B", 3000, 0, 1366, 768)], 1), None);
-    // The page: three rows of its own, then one for each screen after the first.
+    // The page: its own rows, then one for each screen after the first.
     let config = background::Config::default();
     let mut s = Settings::new(&config, (160, 50));
     (s.pixels, s.scale, s.shell) = ((2560, 1600), 200, true);
@@ -2972,25 +3044,25 @@ fn the_screen_page_places_each_screen_through_the_shell() {
     assert_eq!(rows[SCREEN_ROWS.len()..], [(PLACE_ROWS[0], String::from("HDMI-A-1 < right-of DP-2 at its top >")), (PLACE_ROWS[1], String::from("HDMI-A-2 < right-of HDMI-A-1 at its top >"))]);
     for _ in 0..SCREEN { s.key(key(KEY_DOWN), &config); }
     s.key(key(KEY_ENTER), &config);
-    for _ in 0..4 { s.key(key(KEY_DOWN), &config); }
+    for _ in 0..SCREEN_ROWS.len() { s.key(key(KEY_DOWN), &config); }
     assert_eq!(s.screen_row_name(), "Screen 2");
     // → steps the place through the edges, the sides and the earlier screens, at once; ← back.
     assert_eq!(s.key(key(KEY_RIGHT), &config), Outcome::Screen(String::from("screen place HDMI-A-1 right-of DP-2 end")));
     assert_eq!(s.key(key(KEY_RIGHT), &config), Outcome::Screen(String::from("screen place HDMI-A-1 left-of DP-2 start")));
-    assert_eq!(s.screen_rows(&config)[4].1, "HDMI-A-1 < left-of DP-2 at its top >", "the place asked for until the screens are read again");
+    assert_eq!(s.screen_rows(&config)[SCREEN_ROWS.len()].1, "HDMI-A-1 < left-of DP-2 at its top >", "the place asked for until the screens are read again");
     assert_eq!(s.key(key(KEY_LEFT), &config), Outcome::Screen(String::from("screen place HDMI-A-1 right-of DP-2 end")));
     // The third screen goes round from right of the second to above the first, at its right.
     s.key(key(KEY_DOWN), &config);
     s.key(key(KEY_DOWN), &config);
-    assert_eq!(s.screen_row, 5, "the last row stays");
+    assert_eq!(s.screen_row, SCREEN_ROWS.len() + 1, "the last row stays");
     assert_eq!(s.key(key(KEY_LEFT), &config), Outcome::Screen(String::from("screen place HDMI-A-2 above DP-2 end")));
     // The screens read again: the rectangles say where each stands.
     s.set_desk(ryzen.clone());
-    assert_eq!(s.screen_rows(&config)[4].1, "HDMI-A-1 < right-of DP-2 at its top >");
+    assert_eq!(s.screen_rows(&config)[SCREEN_ROWS.len()].1, "HDMI-A-1 < right-of DP-2 at its top >");
     // A click on a place's row chooses it and steps it on.
     let inner = s.area().inner();
-    assert_eq!(s.click(inner.x + 20, inner.y + 1 + 4, &config), Outcome::Screen(String::from("screen place HDMI-A-1 right-of DP-2 end")));
-    assert_eq!(s.screen_row, 4);
+    assert_eq!(s.click(inner.x + 20, inner.y + 1 + SCREEN_ROWS.len(), &config), Outcome::Screen(String::from("screen place HDMI-A-1 right-of DP-2 end")));
+    assert_eq!(s.screen_row, SCREEN_ROWS.len());
     // Drawn: the rows, and where a place is kept.
     let mut cells = vec![Cell::BLANK; 160 * 50];
     let mut grid = Grid::new(&mut cells, 160, 50);
@@ -3010,7 +3082,7 @@ fn the_screen_page_places_each_screen_through_the_shell() {
     wm.key(alt_char('s'));
     for _ in 0..SCREEN { wm.key(key(KEY_DOWN)); }
     wm.key(key(KEY_ENTER));
-    for _ in 0..5 { wm.key(key(KEY_DOWN)); }
+    for _ in 0..SCREEN_ROWS.len() + 1 { wm.key(key(KEY_DOWN)); }
     assert!(wm.status().contains("SETTINGS=Screen:Screen 3"), "{}", wm.status());
 }
 
