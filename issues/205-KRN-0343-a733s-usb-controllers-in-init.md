@@ -148,3 +148,13 @@ cable endpoint appeared and the consumed one-shot trial returned to Ubuntu.
 It is not a successful EHCI/HID run. Firmware ebs halt diagnostics and a
 read-only pre-exit USB register snapshot are being added under PRT-0021;
 the fallback remains disarmed after a failed attempt.
+
+The second trial saved live pre-EBS USB registers: both caps are 0x01000010,
+OHCI revisions 0x10 with Control/CommandStatus zero; EHCI schedules were
+running (USBCMD 0x00080b31, USBSTS 0x0000c008 / 0x0000e008). It returned to
+Ubuntu too. This does not identify a specific failed stage without the HDMI
+message. The stop sequence is corrected to quiesce schedules before clearing
+RS, then wait for HCHalted; schedule-status bits need not be used as a second
+stop acknowledgement once HCHalted is set. The pinned EDK2 EhciReg.c's
+EhcHaltHC also waits on HCHalted. Models cover a halted controller with
+latched schedule status and still refuse a running controller's timeout.

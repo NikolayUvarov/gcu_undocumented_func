@@ -37,11 +37,21 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> [Option<usize>; 2] {
 pub fn halt(io: &mut impl Registers) -> bool {
     if io.read(0) != Some(0x01000010) || io.read(0x400) != Some(0x10) { return false; }
     let Some(command) = io.read(0x10).filter(|&v| v != u32::MAX) else { return false };
-    if !io.write(0x18, 0) || !io.write(0x10, command & !0x71) { return false; }
+    // Quiesce schedules while RS still runs; a halted controller need not advance their status.
+    if !io.write(0x18, 0) || !io.write(0x10, command & !0x70) { return false; }
+    let mut idle = false;
+    for _ in 0..20 {
+        match io.read(0x14) {
+            Some(v) if v != u32::MAX && (v & 0x1000 != 0 || v & 0xC000 == 0) => { idle = true; break; }
+            None | Some(u32::MAX) => return false,
+            _ => io.wait(),
+        }
+    }
+    if !idle || !io.write(0x10, command & !0x71) { return false; }
     let mut stopped = false;
     for _ in 0..20 {
         match io.read(0x14) {
-            Some(v) if v != u32::MAX && v & 0xD000 == 0x1000 => { stopped = true; break; }
+            Some(v) if v != u32::MAX && v & 0x1000 != 0 => { stopped = true; break; }
             None | Some(u32::MAX) => return false,
             _ => io.wait(),
         }

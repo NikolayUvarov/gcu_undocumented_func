@@ -59,13 +59,14 @@ MindEhciHandoff (UINTN Base)
   }
   mMindUsbStage = 4;
   MmioWrite32 (Op + 8, 0);
-  MmioWrite32 (Op, Command & ~0x71U);
+  // Stop schedules before RS; HCHalted is the final DMA-stop acknowledgement.
+  MmioWrite32 (Op, Command & ~0x70U);
   for (Attempt = 0; Attempt < 200; Attempt++) {
     Status = MmioRead32 (Op + 4);
     if (Status == 0xFFFFFFFFU) {
       return FALSE;
     }
-    if ((Status & 0xD000U) == 0x1000U) {
+    if (((Status & 0x1000U) != 0) || ((Status & 0xC000U) == 0)) {
       break;
     }
     MicroSecondDelay (100);
@@ -74,6 +75,21 @@ MindEhciHandoff (UINTN Base)
     return FALSE;
   }
   mMindUsbStage = 5;
+  MmioWrite32 (Op, Command & ~0x71U);
+  for (Attempt = 0; Attempt < 200; Attempt++) {
+    Status = MmioRead32 (Op + 4);
+    if (Status == 0xFFFFFFFFU) {
+      return FALSE;
+    }
+    if ((Status & 0x1000U) != 0) {
+      break;
+    }
+    MicroSecondDelay (100);
+  }
+  if (Attempt == 200) {
+    return FALSE;
+  }
+  mMindUsbStage = 6;
   // OHCI USBReset stops all lists; HCR completes before the firmware's DMA can be reused.
   MmioWrite32 (Base + 0x414, 0xFFFFFFFFU);
   MmioWrite32 (Base + 0x404, 0);

@@ -33,7 +33,7 @@ static UINT32 MmioRead32(UINTN at) {
         switch (at-EHCI_BASE) {
         case 0: return ecap;
         case 0x10: return ecmd;
-        case 0x14: return waits >= ewait ? 0x1000 : estatus;
+        case 0x14: return waits >= ewait ? (ecmd & 1 ? 0 : 0x1000) : estatus;
         case 0x400: return orev;
         case 0x404: return octrl;
         case 0x408: return waits >= owait+oready ? 0 : ocmd;
@@ -82,10 +82,12 @@ int main(void) {
     setup(); id=0; assert(!MindDwc3Handoff()); assert(writes==0);
     setup(); cap=0; assert(!MindDwc3Handoff()); assert(writes==0);
     setup(); cmd=0xffffffff; assert(!MindDwc3Handoff()); assert(writes==0);
-    setup(); assert(MindEhciHandoff(EHCI_BASE)); assert(ecmd==0x10000 && octrl==0 && writes==5 && waits==5);
+    setup(); assert(MindEhciHandoff(EHCI_BASE)); assert(ecmd==0x10000 && octrl==0 && writes==6 && waits==5);
     setup(); ewait=1000; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==200 && writes==2);
+    setup(); ewait=1000; estatus=0; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==200 && writes==3);
     setup(); oready=1000; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==202);
     setup(); ewait=1000; estatus=0xffffffff; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==0);
+    setup(); ewait=1000; estatus=0xd000; ecmd=0x10000; assert(MindEhciHandoff(EHCI_BASE));
     setup(); ecap=0; assert(!MindEhciHandoff(EHCI_BASE)); assert(writes==0);
     setup(); orev=0; assert(!MindEhciHandoff(EHCI_BASE)); assert(writes==0);
     setup(); ecmd=0xffffffff; assert(!MindEhciHandoff(EHCI_BASE)); assert(writes==0);

@@ -75,7 +75,7 @@ struct Model { words: std::collections::BTreeMap<usize,u32>, writes:Vec<(usize,u
 impl Model {fn new()->Self {Self {words:[(0,0x01000010),(0x10,0x10071),(0x14,0xC000),(0x400,0x10),(0x404,0xBC),(0x408,1)].into(),writes:Vec::new(),waits:0,ehci:true,ohci:true}}}
 impl dwc3_platform::Registers for Model {
     fn read(&mut self, at:usize)->Option<u32> {
-        if at==0x14 && self.ehci && self.waits>=2 {return Some(0x1000);}
+        if at==0x14 && self.ehci && self.waits>=2 {return Some(if self.words[&0x10] & 1 != 0 { 0 } else { 0x1000 });}
         if at==0x408 && self.ohci && self.waits>=4 {return Some(0);}
         self.words.get(&at).copied()
     }
@@ -85,13 +85,21 @@ impl dwc3_platform::Registers for Model {
 #[test]
 fn halts_ehci_schedules_and_resets_ohci_before_dma_reuse() {
     let mut m=Model::new();assert!(usb::halt(&mut m));
-    assert_eq!(m.writes,[(0x18,0),(0x10,0x10000),(0x414,u32::MAX),(0x404,0),(0x408,1)]);
+    assert_eq!(m.writes,[(0x18,0),(0x10,0x10001),(0x10,0x10000),(0x414,u32::MAX),(0x404,0),(0x408,1)]);
     assert_eq!(m.waits,4);
 }
 #[test]
 fn either_dma_timeout_or_unreadable_register_refuses_reuse() {
     let mut m=Model::new();m.ehci=false;assert!(!usb::halt(&mut m));assert_eq!(m.waits,20);assert_eq!(m.writes.len(),2);
+    let mut m=Model::new();m.ehci=false;m.words.insert(0x14,0);assert!(!usb::halt(&mut m));assert_eq!(m.waits,20);assert_eq!(m.writes.len(),3);
     let mut m=Model::new();m.ohci=false;assert!(!usb::halt(&mut m));assert_eq!(m.waits,22);
     for at in [0,0x10,0x400] {let mut m=Model::new();m.words.insert(at,u32::MAX);assert!(!usb::halt(&mut m));assert!(m.writes.is_empty());}
     let mut m=Model::new();m.ehci=false;m.words.insert(0x14,u32::MAX);assert!(!usb::halt(&mut m));assert_eq!(m.waits,0);
+}
+
+#[test]
+fn a_halted_controller_with_latched_schedule_status_is_stopped() {
+    let mut m=Model::new();m.ehci=false;m.words.insert(0x10,0x10000);m.words.insert(0x14,0xD000);
+    assert!(usb::halt(&mut m));
+    assert!(!m.writes.iter().any(|&(at,v)| at==0x10 && v & 1 != 0));
 }
