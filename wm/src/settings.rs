@@ -25,22 +25,26 @@ const FILE: usize = 1;
 /// The background page's rows 1 to 5 while the picture is the aquarium (000-APP-0171), its Frames row the frames a
 /// second: what the pattern and the image do not need there.
 pub const SCENE_ROWS: [&str; 5] = ["Motion", "Camera", "Fish", "Scene light", "Animation"];
-/// The aquarium's intelligence (000-APP-0174): its rows after the others while the picture is the aquarium, the page
-/// scrolling down to them: on or off, where it runs, each fish's decisions a second and a step's time for them (µs).
+/// The aquarium's water and sand colours (000-APP-0175), then its intelligence (000-APP-0174): their rows after the
+/// others while the picture is the aquarium, the page scrolling down to them: the two colours on or off; the
+/// intelligence on or off, where it runs, each fish's decisions a second and a step's time for them (µs).
+pub const COLOUR_ROWS: [&str; 2] = ["Water", "Sand"];
+pub const WATER_ROW: usize = ROWS.len();
+const SAND_ROW: usize = WATER_ROW + 1;
 pub const MIND_ROWS: [&str; 4] = ["Fish brain", "Runs on", "Decisions", "Budget"];
-pub const MIND_ROW: usize = ROWS.len();
+pub const MIND_ROW: usize = ROWS.len() + COLOUR_ROWS.len();
 const BRAIN_ROW: usize = MIND_ROW + 1;
 const RATE_ROW: usize = MIND_ROW + 2;
 const BUDGET_ROW: usize = MIND_ROW + 3;
 // The decisions' budgets offered, µs a step.
 const BUDGETS: [u16; 8] = [250, 500, 1000, 1500, 2000, 3000, 4000, 5000];
-/// The background page's rows: the aquarium's intelligence after the others.
-pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { MIND_ROWS.len() } else { 0 } }
+/// The background page's rows: the aquarium's colours and intelligence after the others.
+pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { COLOUR_ROWS.len() + MIND_ROWS.len() } else { 0 } }
 /// The first row the background page shows with row `row` chosen: it holds `ROWS.len()` rows, scrolling down to it.
 pub fn first_row(config: &Config, row: usize) -> usize { row.min(row_count(config) - 1).saturating_sub(ROWS.len() - 1) }
 // Whether row `row` is one of the aquarium's on its page.
 fn scene_row(config: &Config, row: usize) -> bool {
-    config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (MIND_ROW..MIND_ROW + MIND_ROWS.len()).contains(&row))
+    config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (WATER_ROW..MIND_ROW + MIND_ROWS.len()).contains(&row))
 }
 // Whether the aquarium's Camera row chooses the fish the camera looks out of (`fish-eye`, 000-APP-0172).
 fn follow_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && row == 2 && config.aquarium.motion == aquarium::Motion::FishEye }
@@ -50,6 +54,7 @@ pub fn row_name(config: &Config, row: usize) -> &'static str {
     match row {
         1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1],
         FRAMES_ROW if config.picture == Picture::Aquarium => "Frames",
+        WATER_ROW | SAND_ROW if config.picture == Picture::Aquarium => COLOUR_ROWS[row - WATER_ROW],
         MIND_ROW.. if config.picture == Picture::Aquarium => MIND_ROWS.get(row - MIND_ROW).copied().unwrap_or(""),
         _ => ROWS.get(row).copied().unwrap_or(""),
     }
@@ -526,6 +531,8 @@ impl Settings {
                 3 => a.density = next(&range(aquarium::DENSITY), a.density, step),
                 4 => a.brightness = next(&(aquarium::BRIGHTNESS.0..=aquarium::BRIGHTNESS.1).step_by(10).collect::<Vec<u8>>(), a.brightness, step),
                 5 => a.paused = !a.paused,
+                WATER_ROW => a.water = !a.water,
+                SAND_ROW => a.sand = !a.sand,
                 MIND_ROW => a.intelligence = !a.intelligence,
                 BRAIN_ROW => {
                     let backends = aquarium::brain::BACKENDS;
@@ -942,9 +949,12 @@ impl Settings {
                      format!("< {}% >", a.brightness), format!("< {} >  {}", if a.paused { "paused" } else { "on" }, seed)];
         for (i, value) in scene.into_iter().enumerate() { rows[i + 1] = (row_name(config, i + 1), value); }
         rows[FRAMES_ROW] = ("Frames", format!("< {} a second >  5 to 20", a.fps));
-        // The fish's intelligence, apart from the camera's motion (000-APP-0174).
+        // The water's and the sand's colours (000-APP-0175), and the fish's intelligence, apart from the camera's
+        // motion (000-APP-0174).
         let name = a.brain.name();
-        rows.extend([(MIND_ROWS[0], String::from(if a.intelligence { "< on >  a model steers the fish, at its cost" } else { "< off >  the fish steer by their rules" })),
+        rows.extend([(COLOUR_ROWS[0], format!("{}  {}", check(a.water), if a.water { "the water's blues" } else { "black water" })),
+                     (COLOUR_ROWS[1], format!("{}  {}", check(a.sand), if a.sand { "the sea floor's sand colour" } else { "the water's colour over the sea floor" })),
+                     (MIND_ROWS[0], String::from(if a.intelligence { "< on >  a model steers the fish, at its cost" } else { "< off >  the fish steer by their rules" })),
                      (MIND_ROWS[1], if a.brain.available() { format!("< {} >", name) } else { format!("< {} >  refused: MIND Core has no {} backend yet", name, name.to_uppercase()) }),
                      (MIND_ROWS[2], format!("< {} a second >  for each fish, 1 to 10", a.brain_rate)),
                      (MIND_ROWS[3], format!("< {} us a step >  250 to 5000", a.brain_budget))]);
