@@ -1,6 +1,6 @@
 # 213-DRV-0127 — `display`: a monitor on the Ryzen's USB-C (DisplayPort alternate mode) lit by MIND Core, also when plugged in after boot
 
-**Type:** driver (`display`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-09: phase 1 in `main` since round 201, its run with USB-C at power-on shown; left: phase 1's plug after boot on the Ryzen, then phase 2) · **Blocked by:** the Ryzen back on MIND Core (it has run Linux since 2026-12-03) and the maintainer's hands for a plug after boot; phase 2 also his word on training the firmware's link again after a replug and, with three monitors, KRN's screen (below) · **Main task:** [213](213-amd-ryzen-pc.md) · **Roadmap:** the drivers track · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** driver (`display`) · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-12: phase 2 on branch `claude/213-DRV-0127-usb-c-hot-plug`, shown on the host model; left: its run on the Ryzen with the maintainer's hands) · **Blocked by:** the maintainer's hands for the plug, unplug and replug on the Ryzen; for a USB-C monitor beside three others, KRN's screen (below) · **Main task:** [213](213-amd-ryzen-pc.md) · **Roadmap:** the drivers track · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -125,7 +125,16 @@ Phase 1, on the Ryzen (MC-12.1):
   monitors lit as before. Release 202612021324, above.
 - [ ] A USB-C monitor plugged in after boot: the alternate mode, its DPCD and EDID read over AUX (the maintainer's hands).
 
-Phase 2:
+Phase 2, on models (host cases, not proofs: MC-12.2):
+- [x] A sink plugged after boot lit in 16 stages, its link trained in Display Core's order, its picture offered; the
+  fallback to a slower rate and to fewer lanes; a link no fallback carries refused and undone whole.
+- [x] Its unplug: the screen let go first, the stream stopped before the PHY goes off, every register put back, the PHY
+  given back; a replug lit again.
+- [x] The firmware's own USB-C link trained again after a replug, only its DP blocks and its PHY written; a failure puts
+  all back.
+- [x] The Ryzen's own tables 12 and 76 through all of it (`MIND_AMD_VBIOS`).
+
+Phase 2, on the Ryzen (MC-12.1):
 - [ ] A USB-C monitor plugged after boot lit and offered as a screen; dark and let go on unplug; lit again on replug.
 - [ ] The maintainer's look.
 
@@ -247,6 +256,74 @@ on 213-DRV-0131's branch, on the same `main`, between the failure and the rerun.
     issue recommends yes);
   - whether to ask `KRN` for a fourth screen, or for slot 5 past the GOP's actual frame buffer. The request above is
     written here and has not been sent to `KRN`.
+
+## Phase 2: the lighting (2026-12-12, branch `claude/213-DRV-0127-usb-c-hot-plug`)
+
+**The maintainer's word on the firmware's link** (his long-standing wish, "Ожидается, что type-c так же будет работать",
+relayed by the coordinator 2026-12-12): when the firmware lit USB-C at power-on and the monitor is then plugged in again,
+`display` trains that link again rather than leave it dark. This changes the "never touch the firmware's pipe" rule for
+that one case only, and only as far as below: its DP blocks and its PHY's drive, never its OTG, OPP, HUBP, DPP, MPC or DIG
+blocks.
+
+**What the release does** (`USB_C` `Light`, the release's level; `Dpcd` is phase 1's):
+- *A sink no one drives* (plugged in after boot, or in at start with the firmware on an HDMI socket): its DP run on the
+  lowest free pipe, front end and back end of its own letter (E for DP-2), beside every run `display` has lit
+  (`light::assess_dp`, `prepare_dp`; step 1 read again first). Its mode is the EDID's preferred timing when the first link
+  carries it, else 1080p60 (`dp::mode_for`).
+  - Stages 1 to 7 are `dp::light_plan`'s: the OTG's DP DTO by table 12, the timing, the OPP's pattern, the front end and
+    MSA, the back end in DP mode.
+  - Stage 8 takes the PHY from the platform and enables it by table 76 in DP mode, then trains the link over AUX
+    (`Step::Train`): the sink in D0, TPS1 with the drive raised as the sink asks, then TPS4, TPS3 or TPS2 (table 76's
+    `SETUP_VSEMPH` for the drive), each register journaled once. The first link is the fastest the sink, the board and the
+    alternate mode allow, at most HBR (`dp::RATE_WITHOUT_SMU`: no faster link before KRN's word on the SMU message). After
+    a failed training, Display Core's fallback (`decide_fallback_link_setting`): a slower rate after clock recovery, fewer
+    lanes after equalization, the PHY off and on again at it, while a link carries the mode, at most 8 links. Then the
+    source in video and the stream unblanked at the link trained.
+  - Stages 9 to 16 are an HDMI run's: the picture drawn and offered as the first screen no lit run holds (second, then
+    third). With none left, the sink stays dark, said ("NO SCREEN LEFT"), and nothing is written.
+  - Its unplug: the screen let go first (screen_gone), every stage undone last first; stage 8's undo stops the stream when
+    it is on (bounded), turns the PHY off by table 76's DISABLE in DP mode, puts every register back, and gives the PHY to
+    the platform by its two bits (`DPALT_DISABLE_ACK` 1, reference clock off), never by an old value of the register whose
+    alternate-mode bits the platform writes. Its mark cleared: a replug lights it again.
+  - A failure at any stage undoes what was written, as for HDMI, logs the stage, clears the mark (its next plug tries
+    again) and leaves the other runs as they are. The standing check follows its picture as an HDMI run's.
+- *The firmware's own USB-C screen* plugged in again: its link trained again at the link the sink had set at start
+  (`light::relink`, `Guard::relink`): the stream stopped, the training, the source in video, the stream on. A failure puts
+  every register written back and leaves it dark, said. With no link read at start, or no VBIOS image, nothing is written.
+- **Found on the Ryzen's own tables** (host case with `MIND_AMD_VBIOS`): table 76 in DP mode on PHY E writes PHY A's
+  `RDPCSTX_PHY_FUSE0`, as table 12 does (0112). On a DP run that write is left unmade where PHY A holds the value already
+  (the GOP's table 12 sets it at boot) and refused otherwise, as 0126 does for table 12; HDMI runs as before.
+
+**Not done, and limits:**
+- No link faster than HBR: KRN's word on `VBIOSSMC_MSG_SetPhyclkVoltageByFreq` (above) is still not asked.
+- With the GOP on HDMI-A-1 at 3440x1440 and HDMI-A-2 lit on the third screen, a USB-C monitor has no screen: KRN's fourth
+  screen (above) is still not asked. It stays dark, said.
+- While a DP run is lit, an HDMI monitor plugged in is refused (step 3 finds two OTGs running), said; the HDMI paths do not
+  yet know a DP run beside them.
+- The firmware's link is trained again on its PHY as found; if the platform reset the PHY when the alternate mode was left,
+  clock recovery fails and the screen stays dark (said). Turning the PHY off and on again there is not done.
+- DP-1 (the other USB-C socket) follows the same code; no monitor has been on it.
+
+**On the model** (host cases, not proofs: MC-12.2): `tests/display_usbc_host.rs`, 12 cases, on one model of DCN 2.1's
+blocks, the AUX engine, the alternate mode and a sink that trains as its settings say:
+- the first link, the fallbacks and the mode by Display Core's rules;
+- a monitor plugged after boot lit in 16 stages: the DPCD writes in Display Core's order, trained at HBR x 4 after the
+  sink asked for swing 1, M/N, the offer of 2560x1600, nothing off the route, the drive's registers journaled once;
+- clock recovery failing at HBR falls back to RBR x 4 (1080p60); equalization failing on four lanes to HBR x 2 (720p60);
+- a link no fallback carries fails stage 8 and is undone whole, the PHY given back;
+- the unplug: screen_gone first, the stream stopped before the PHY goes off, no AUX transfer, the platform's bits of the
+  PHY never written back stale, every register as before; a replug lights it again with the same offer;
+- a platform that never gives DisplayPort the lanes: stage 8 fails by its 200 ms limit and is undone;
+- the pipe beside lit runs (OTG2 beside HDMI-A-1 on OTG1), refusals (another OTG running, front end E busy, the firmware's
+  own USB-C screen), the guard refusing the lit run's blocks;
+- the follower's events (a plug with its EDID, its unplug, a sink in at start; none under `Dpcd`);
+- the firmware's link trained again touching only its DP blocks and PHY E's; a sink that never locks: all put back;
+  no link from start or no VBIOS: nothing written;
+- with `MIND_AMD_VBIOS` (the vendor's image, not in the repository): the Ryzen's tables 12 and 76 through all 16 stages
+  and the take-back on PHY E's and OTG 1's path only; its table 76 training the firmware's link again.
+- Each new check seen to fail with its line undone: 18 lines of the code undone one at a time, each failing a case.
+- The display suites: light 107, aux 19, dp 14, batches 19, ddc 10, hpd 9, display 16, atom 11, picture 6, screen 4,
+  taps 5: all passed; phase 1's aux cases now on the `Dpcd` level they describe.
 
 ## Related
 
