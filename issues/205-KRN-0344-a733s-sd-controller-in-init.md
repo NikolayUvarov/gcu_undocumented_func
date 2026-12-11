@@ -68,3 +68,16 @@ existing boot are pending; the absent cable cannot diagnose driver failure
 or success. No native acceptance item
 is closed. Only PIO/MMIO grants are implemented; no DMA, IRQ or broad
 clock/pin capability was added and no syscall ABI changed.
+
+### Native binding diagnosis — 2026-12-12
+
+The recovered boot log explicitly says MMC -1 and sunxi_mmc NO DEVICE.
+Replaying the captured DT through the actual parser reproduces it: the
+pinctrl has one complete MMIO range and ten SPIs; the eight-line summary
+sets NODE_MORE. The blanket rejection hid the required pinctrl.
+
+The binding now admits only that exact ten-SPI pinctrl overflow, verifies
+the complete single raw reg tuple and rejects duplicate matching nodes.
+No interrupt or extra MMIO is granted. The fixture now includes the real
+GIC/ten-SPI topology and an unknown discarded IRQ refusal. Other NODE_MORE
+resources remain refused. Native SD reads are still pending.

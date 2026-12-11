@@ -15,13 +15,25 @@ pub struct Binding { pub sd: usize, pub ccu: usize, pub pins: usize }
 fn node(tree: &fdt::Tree, table: &[u8], name: &str, base: u64, size: u64) -> Option<usize> {
     let (_, records) = nodes::read(table)?;
     let mut found = records.enumerate().filter(|(_, r)| r.compatible() == name.as_bytes()
-        && r.flags & NODE_MORE == 0 && r.reg_count == 1 && r.regs[0] == [base, size]);
-    let (index, _) = found.next()?;
+        && r.reg_count == 1 && r.regs[0] == [base, size]);
+    let (index, record) = found.next()?;
     if found.next().is_some() { return None; }
-    tree.find(|n| n.compatible(&[name])
-        && (0..=n.depth()).all(|d| n.ancestor(d).is_some_and(|p| p.enabled()))
-        && n.reg().is_some_and(|mut r| r.next() == Some((base, size)) && r.next().is_none()))?;
-    Some(index)
+    let mut matches = 0;
+    let mut valid = false;
+    tree.walk(|n| {
+        if !n.compatible(&[name]) || !(0..=n.depth()).all(|d| n.ancestor(d).is_some_and(|p| p.enabled()))
+            || n.first_reg() != Some((base, size)) { return true; }
+        matches += 1;
+        let complete_range = n.parent().is_some_and(|p| p.cells() == (2, 2)) && n.prop("reg").is_some_and(|r| r.len() == 16);
+        // This pinctrl's ten SPIs overflow the summary; none is lent for the SD pin reads.
+        let pin_irqs = name == "allwinner,sun60iw2-pinctrl" && record.line_count == 8
+            && record.lines[..8] == [69, 71, 73, 75, 77, 79, 81, 83]
+            && n.prop("interrupts").is_some_and(|bytes| bytes.len() == 120 && bytes.chunks_exact(12).enumerate().all(|(i, irq)|
+                irq[..4] == 0u32.to_be_bytes() && irq[4..8] == (69 + 2 * i as u32).to_be_bytes() && irq[8..] == 4u32.to_be_bytes()));
+        valid = complete_range && (record.flags & NODE_MORE == 0 || pin_irqs);
+        true
+    });
+    (matches == 1 && valid).then_some(index)
 }
 
 /// The generic v5p3x string also names the radio: only this board's SD tuple qualifies.
