@@ -45,6 +45,23 @@ programming, and keep the known scanout as a bounded fallback. Changing
 only framebuffer dimensions would not change HDMI timing and is not a
 valid fix. No additional firmware write or reboot was made for this report.
 
+## Implementation progress — 2026-12-12
+
+The current Ubuntu boot and EDID were captured after the native log was
+recovered. The attached KQ34C144C monitor's preferred dimensions are
+3440x1440. DRM timing is 324 MHz / 60 Hz nominal, but its actual PHY PLL
+register is `e807b602`, 297.375 MHz / about 55.07 Hz. The distinction is
+recorded instead of carrying the nominal rate into a hardware claim.
+
+`tools/a733_firmware/display.py` and `display_mode.h` add bounded DDC,
+strict matching of that captured DTD, the corresponding timing/PHY/DE
+profile, 32 MiB reserved framebuffer and consistent GOP geometry/EDID.
+A different or invalid EDID keeps the original 1080p fallback. This is a
+boot-mode correction; the native display interface, hot-plug and vblank
+flip acceptance criteria remain open. The firmware build succeeds; host
+fault models and a one-shot board run follow on this exact candidate.
+Evidence: `/mnt/d/OrangePi4/mind-port-20261209/native-network-display-20261212/`.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.

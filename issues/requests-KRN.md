@@ -115,31 +115,6 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 
 Whether the bit needs a new ABI version is yours to say. STO's side follows once it is in `common/abi.rs`.
 
-## ELF `PT_TLS`, shared-address-space threads with `futex`, expanded VM mappings (`262-KRN-0292` step 2), and package-scoped helper spawning (from `DEV`, 2026-12-11, for `650-DEV-0002`, `650-DEV-0003` and `264`)
-
-**Asked by:** the on-target development track (`DEV`, `agy/DEV-target`), 2026-12-11 · **For:** [650](650-building-on-the-target.md) stages 2–3 (`650-DEV-0002`, `650-DEV-0003`, in `LANDING/`) and [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-3.3, MC-3.4, MC-3.11, MC-3.13, MC-5.1, MC-11.1, MC-12.4
-
-**What is already in `main` (ABI 46) and used by `650-DEV-0002` Phase A:**
-- `IMAGE_MAX = 512 MiB` ([262-KRN-0292](262-KRN-0292-programs-larger-than-8-mib.md) step 1, ABI 40);
-- `STACK_MAX_BYTES = 8 MiB` via ELF `PT_GNU_STACK` ([262-KRN-0164](../issues-done/262-KRN-0164-stacks-larger-than-64-kib.done));
-- per-program memory quotas up to `1024 MiB` (`.mind_request` / `data/memory.conf`, [262-KRN-0160](../issues-done/262-KRN-0160-large-private-memory-for-a-named-program.done));
-- `loader` verification of signed packages under `data/apps/<name>/current` ([750-KRN-0169](../issues-done/750-KRN-0169-the-loader-checks-an-installed-application.done)).
-
-**Problem & what `650-DEV-0002` Phase B and `264` need from `KRN`:**
-1. **ELF `PT_TLS` and per-thread TLS pointer registers:**
-   - `kernel/src/elf.rs` currently refuses any ELF with `PT_TLS` (`ELF INTERPRETER/TLS NOT SUPPORTED`).
-   - Ladybird uses `thread_local` 116 times (`WebContent` has a 15 KB `PT_TLS` template), and C++23 `libc++`, `libunwind` and Rust `std` require TLS.
-   - **Asked:** accept `PT_TLS` in `kernel/src/elf.rs`, expose the TLS template bounds (`vaddr`, `filesz`, `memsz`, `align`) to user space (e.g. in the task's info page or `BootInfo`), and context-switch / allow setting the user TLS base register (`FS.base` on `x86_64`, `TPIDR_EL0` on `aarch64`).
-2. **Threads in one shared virtual address space + `futex` wait/wake:**
-   - `WORKER_START` ([262-KRN-0163](../issues-done/262-KRN-0163-workers-on-several-cpus.done)) starts separate tasks that do not share subsequent `ALLOC`/`FREE`/`MEM_MAP` changes in one evolving address space, and [262-KRN-0179](262-KRN-0179-a-wait-on-a-shared-word.md) covers shared memory objects.
-   - **Asked:** threads sharing one address space (each with its own stack, CPU context and TLS base, charged against the task's memory and quota budgets, MC-3.13) and wait/wake on a 32-bit user memory word with an optional timeout (`futex` wait-if-equal and wake-N) for `pthread_mutex_*`, `pthread_cond_*` and Rust `std::sync`.
-3. **Expanded VM mappings and `262-KRN-0292` step 2:**
-   - Today `common/abi.rs` sets `HEAP_MAX_BLOCKS = 64` and `DETACHED_MAX_BYTES = SHARED_MAX_BYTES = 256 MiB`, `262-KRN-0292` step 1 loads each image into two contiguous unshared runs (so per-site `WebContent` instances duplicate 94 MB each) and `loader` / `libmind::process::section` scans at most 64 ELF section headers for `.mind_request` (large C++/LLVM ELFs often exceed 64 sections unless `.mind_request` is also read via a program header or higher section bound).
-   - **Asked:** `262-KRN-0292` step 2 (non-contiguous frame backing, shared read-only ELF segments across instances of one file, reliable `.mind_request` discovery on many-section ELFs), a higher per-task mapping count than `HEAP_MAX_BLOCKS = 64` for `mmap`-heavy allocators (LibJS/Skia), private copy-on-write (`MAP_PRIVATE`) file mappings, and page-protection changes (`PROT_NONE` guard pages / `PROT_READ` / `PROT_WRITE`, strictly preserving W^X).
-4. **Package-scoped helper spawning and exit-status waiting:**
-   - Only `init` and `loader` hold `CAP_KIND_SPAWN`, and `loader::run` transfers no endpoints to the child. Multi-process applications (`264`'s `Hub` starting `WebContent`, `RequestServer` and `ImageDecoder` over capability-passing IPC transports; `650` stage 3–4 build drivers) need to spawn helpers with attenuated capabilities.
-   - **Asked:** let a signed package in `data/apps/<name>/` name the helper binaries in its own package that it may start, spawning them with subsets of the caller's own capabilities and quotas (MC-3.1, MC-3.4, MC-3.13) and receiving child exit notices/codes (`TASK_WATCH`) without holding global `SLOT_CONTROL`.
-
 
 ## A733 GMAC210 resources for 205-DRV-0140 (MOB, 2026-12-12)
 
@@ -170,3 +145,43 @@ The board driver and hardware tests remain MOB's work; please advise the
 existing service/badge slots and narrow init delegation so this need not wait
 on unrelated kernel work. Native Ethernet/DHCP and loaded bidirectional tests
 are acceptance evidence, not a compile or the existing Ubuntu link.
+
+The initial service builds at `codex/205-DRV-0140-a733-gmac` 0f8741b48;
+its eight host models pass after fast-test merge 8b67a8252. Proposed name
+`a733_gmac`, private argument `a733-gmac210`, SLOT_DEV0 MAC MMIO,
+SLOT_MEM 266240 bytes of uncached/coherent contiguous DMA below 4 GiB,
+polled (no IRQ grant initially). Existing net.wit frame ring is implemented.
+`hwdocs/a733-gmac.md` records the live CCU/PH/syscfg values. Native MAC
+version is 00002053, feature1=01024146, although DT says dwmac-5.20.
+
+Also discovered while reviewing SD binding: the shared pinctrl has ten IRQs,
+so its summarized node may carry NODE_MORE even though its single MMIO range
+is complete. A blanket rejection of NODE_MORE for an MMIO-only pin operation
+can hide this exact node. The full DT must qualify which resources were
+truncated; do not simply remove bounds checks. This may explain absent
+sunxi_mmc in the first native SD run and needs an actual-tree fixture.
+
+## ELF `PT_TLS`, shared-address-space threads with `futex`, expanded VM mappings (`262-KRN-0292` step 2), and package-scoped helper spawning (from `DEV`, 2026-12-11, for `650-DEV-0002`, `650-DEV-0003` and `264`)
+
+**Asked by:** the on-target development track (`DEV`, `agy/DEV-target`), 2026-12-11 · **For:** [650](650-building-on-the-target.md) stages 2–3 (`650-DEV-0002`, `650-DEV-0003`, in `LANDING/`) and [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-3.3, MC-3.4, MC-3.11, MC-3.13, MC-5.1, MC-11.1, MC-12.4
+
+**What is already in `main` (ABI 46) and used by `650-DEV-0002` Phase A:**
+- `IMAGE_MAX = 512 MiB` ([262-KRN-0292](262-KRN-0292-programs-larger-than-8-mib.md) step 1, ABI 40);
+- `STACK_MAX_BYTES = 8 MiB` via ELF `PT_GNU_STACK` ([262-KRN-0164](../issues-done/262-KRN-0164-stacks-larger-than-64-kib.done));
+- per-program memory quotas up to `1024 MiB` (`.mind_request` / `data/memory.conf`, [262-KRN-0160](../issues-done/262-KRN-0160-large-private-memory-for-a-named-program.done));
+- `loader` verification of signed packages under `data/apps/<name>/current` ([750-KRN-0169](../issues-done/750-KRN-0169-the-loader-checks-an-installed-application.done)).
+
+**Problem & what `650-DEV-0002` Phase B and `264` need from `KRN`:**
+1. **ELF `PT_TLS` and per-thread TLS pointer registers:**
+   - `kernel/src/elf.rs` currently refuses any ELF with `PT_TLS` (`ELF INTERPRETER/TLS NOT SUPPORTED`).
+   - Ladybird uses `thread_local` 116 times (`WebContent` has a 15 KB `PT_TLS` template), and C++23 `libc++`, `libunwind` and Rust `std` require TLS.
+   - **Asked:** accept `PT_TLS` in `kernel/src/elf.rs`, expose the TLS template bounds (`vaddr`, `filesz`, `memsz`, `align`) to user space (e.g. in the task's info page or `BootInfo`), and context-switch / allow setting the user TLS base register (`FS.base` on `x86_64`, `TPIDR_EL0` on `aarch64`).
+2. **Threads in one shared virtual address space + `futex` wait/wake:**
+   - `WORKER_START` ([262-KRN-0163](../issues-done/262-KRN-0163-workers-on-several-cpus.done)) starts separate tasks that do not share subsequent `ALLOC`/`FREE`/`MEM_MAP` changes in one evolving address space, and [262-KRN-0179](262-KRN-0179-a-wait-on-a-shared-word.md) covers shared memory objects.
+   - **Asked:** threads sharing one address space (each with its own stack, CPU context and TLS base, charged against the task's memory and quota budgets, MC-3.13) and wait/wake on a 32-bit user memory word with an optional timeout (`futex` wait-if-equal and wake-N) for `pthread_mutex_*`, `pthread_cond_*` and Rust `std::sync`.
+3. **Expanded VM mappings and `262-KRN-0292` step 2:**
+   - Today `common/abi.rs` sets `HEAP_MAX_BLOCKS = 64` and `DETACHED_MAX_BYTES = SHARED_MAX_BYTES = 256 MiB`, `262-KRN-0292` step 1 loads each image into two contiguous unshared runs (so per-site `WebContent` instances duplicate 94 MB each) and `loader` / `libmind::process::section` scans at most 64 ELF section headers for `.mind_request` (large C++/LLVM ELFs often exceed 64 sections unless `.mind_request` is also read via a program header or higher section bound).
+   - **Asked:** `262-KRN-0292` step 2 (non-contiguous frame backing, shared read-only ELF segments across instances of one file, reliable `.mind_request` discovery on many-section ELFs), a higher per-task mapping count than `HEAP_MAX_BLOCKS = 64` for `mmap`-heavy allocators (LibJS/Skia), private copy-on-write (`MAP_PRIVATE`) file mappings, and page-protection changes (`PROT_NONE` guard pages / `PROT_READ` / `PROT_WRITE`, strictly preserving W^X).
+4. **Package-scoped helper spawning and exit-status waiting:**
+   - Only `init` and `loader` hold `CAP_KIND_SPAWN`, and `loader::run` transfers no endpoints to the child. Multi-process applications (`264`'s `Hub` starting `WebContent`, `RequestServer` and `ImageDecoder` over capability-passing IPC transports; `650` stage 3–4 build drivers) need to spawn helpers with attenuated capabilities.
+   - **Asked:** let a signed package in `data/apps/<name>/` name the helper binaries in its own package that it may start, spawning them with subsets of the caller's own capabilities and quotas (MC-3.1, MC-3.4, MC-3.13) and receiving child exit notices/codes (`TASK_WATCH`) without holding global `SLOT_CONTROL`.
