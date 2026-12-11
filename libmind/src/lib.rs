@@ -104,6 +104,8 @@ pub mod nts;
 #[cfg(feature = "alloc")]
 pub mod sse;
 #[cfg(feature = "alloc")]
+pub mod llm; // language-model provider interface and streaming SSE wire adapters (260-AGT-0001)
+#[cfg(feature = "alloc")]
 pub mod zip;
 #[cfg(feature = "alloc")]
 pub mod png;
