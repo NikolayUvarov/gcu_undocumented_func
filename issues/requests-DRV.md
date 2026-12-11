@@ -171,3 +171,31 @@ tests fail. Linux inventory names HYM8563. Agree the I2C/clock/pin binding
 with MOB/KRN rather than adding an incompatible MMIO RTC alias. Test a date
 read, progression and persistence across a controlled boot with exact IDs;
 the inherited in-memory clock is not persistence evidence.
+
+
+## CH340 on EHCI: pipes and polled bulk IN are missing (MOB, 2026-12-12)
+
+**For:** 205-MOB-0023 / 205-DRV-0138 · **Priority:** P1 · **Roadmap:** H / 205 · **Constitution:** MC-12.1, MC-12.3
+
+Please number and fix the shared EHCI path, or explicitly delegate its change
+to MOB. Native A733 image 8ef79d633 with usb_host SHA-256
+83b3c8bd60cb52c37a633ecbce1a77dfd655927dc404f8dc413f451a02ac1759
+finds CH340 1A86:7523 behind the EHCI1 hub, configures it at 460800,
+then reports `THE CONVERTER IS GONE (Invalid)` every second. Moving the
+same cable to xHCI restores hello, log and shell immediately. Keyboard
+046D:C534 still works through EHCI1. This is not evidence of a broken cable.
+
+Two source gaps at this candidate: `usb_host/src/ehci.rs` enumerate creates
+pipes only for SERVED interface classes, excluding vendor serial matched by
+`mind::usb::claims(BADGE_SERIAL, info)`; `main.rs::ehci_reports` accepts only
+interrupt IN, whereas CH340 needs polled bulk IN. OHCI/xHCI have these paths.
+Please check asynchronous QH ownership, transfer bounds and teardown as well
+as admission; allowing a descriptor alone is insufficient. Keep the current
+USB IDL unless an interface change is actually needed.
+
+Acceptance: model tests for recognized serial vendor interfaces, bounded
+bulk IN and OUT, NAK without false disconnect, unplug/reclaim including a
+translator hub; native A733 hello/log/shell and keyboard coexistence on
+EHCI/OHCI/xHCI ports. MOB owns the board tests. Raw private evidence:
+`/tmp/mind-a733-native-sd-direct3-20261212/e485-6b1c7536-12246.json`
+and logs 12240/12244/12255 (no keys or lease files in the repository).

@@ -1,0 +1,210 @@
+#![no_std]
+#![no_main]
+// A733's raw frame service; failed starts retain their DMA mapping until init quiesces the device.
+use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_MMIO, SLOT_DEV0, SLOT_MEM};
+use mind::dev::{cap_info, Dma, Mmio};
+use mind::idl::{net, wire};
+use mind::ipc::Endpoint;
+use mind::mem::{Mapping, Pages};
+use mind::network::BADGE_COUNTERS;
+use mind::netring::{self, Ring};
+mod rings;
+mod controller;
+mod pump;
+mod shared;
+use controller::{Bus, Controller};
+use rings::{Rings, Receive, MAX_FRAME, DMA_BYTES};
+use pump::{Held, HELD};
+const POLL_MS: u32 = 5;
+const RING_IDLE_MS: u64 = 1000;
+const WAITERS: usize = 4;
+const RECEIVED_CAP: usize = 9;
+fn now() -> u64 { mind::time::monotonic_ns() / 1_000_000 }
+struct Hardware(Mmio);
+impl Bus for Hardware {
+    fn read(&mut self, offset: usize) -> u32 { self.0.read32(offset) }
+    fn write(&mut self, offset: usize, value: u32) { self.0.write32(offset, value); }
+    fn now(&self) -> u64 { now() }
+    fn sleep(&mut self) { mind::time::sleep(1); }
+}
+struct Device { controller: Controller<Hardware>, rings: Rings, pending: Pages, held: Held,
+    counters: net::Counters, checked: u64, progress: u64 }
+impl Device {
+    fn probe(retained: &mut Option<Dma>) -> Result<Self, &'static str> {
+        if mind::process::args_str() != "a733-gmac210" { return Err("UNQUALIFIED BOARD PROFILE"); }
+        if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO || cap_info(SLOT_MEM).0 != CAP_KIND_DMA { return Err("MISSING MMIO OR DMA GRANT"); }
+        let regs = Mmio::map(SLOT_DEV0).map_err(|_| "MMIO MAP")?;
+        if regs.len() < controller::SPAN { return Err("MMIO SPAN"); }
+        let mut controller = Controller::new(Hardware(regs)).map_err(|e| { mind::println!("[A733_GMAC] {:?}", e); "IDENTITY" })?;
+        *retained = Some(Dma::map(SLOT_MEM).map_err(|_| "DMA MAP")?);
+        let dma = retained.as_mut().unwrap();
+        let pending = Pages::new(HELD * MAX_FRAME).ok_or("HELD FRAMES")?;
+        controller.reset().map_err(|e| { mind::println!("[A733_GMAC] {:?}", e); "DMA RESET" })?;
+        if dma.len() < DMA_BYTES { return Err("DMA SIZE"); }
+        let physical = dma.physical(0); let len = dma.len();
+        let rings = unsafe { Rings::new(dma.bytes(0, DMA_BYTES).as_mut_ptr(), len, physical) }.map_err(|_| "DMA REGION")?;
+        controller.start(&rings).map_err(|e| { let _ = controller.reset(); mind::println!("[A733_GMAC] {:?}", e); "START" })?;
+        mind::println!("[A733_GMAC] GMAC210 VERSION={:08X} PHY={:08X} MAC={:012X} DMA={:#X} BYTES={} RINGS=64 POLLED; AUTONEGOTIATING", controller::VERSION, controller::PHY_ID, controller.mac, physical, DMA_BYTES);
+        Ok(Self { controller, rings, pending, held: Held::new(), counters: net::Counters::default(), checked: 0, progress: now() })
+    }
+    fn running(&self) -> bool { self.controller.running }
+    fn fail(&mut self, reason: &str) {
+        let stopped = self.controller.reset();
+        mind::println!("[A733_GMAC] {}: RESET={:?}; DMA RETAINED", reason, stopped);
+    }
+    fn service(&mut self) {
+        if !self.running() { return; }
+        if now().saturating_sub(self.checked) >= 500 {
+            self.checked = now(); let old = self.controller.speed;
+            match self.controller.link() {
+                Ok(speed) if speed != old => { self.progress = now(); mind::println!("[A733_GMAC] LINK {} MBIT/S FULL DUPLEX (0=DOWN)", speed); }
+                Ok(_) => (), Err(_) => { self.fail("PHY READ TIMEOUT"); return; }
+            }
+        }
+        let status = self.controller.bus.read(0x1160);
+        if status & (1 << 12) != 0 { self.fail("FATAL DMA BUS ERROR"); return; }
+        self.controller.bus.write(0x1160, status & 0xffff);
+        for _ in 0..rings::SLOTS {
+            let Some(ok) = self.rings.reclaim() else { break; };
+            self.progress = now();
+            if ok { self.counters.sent = self.counters.sent.saturating_add(1); }
+            else { self.counters.dropped = self.counters.dropped.saturating_add(1); }
+        }
+        let mut frame = [0; MAX_FRAME]; let mut returned = false;
+        for _ in 0..rings::SLOTS {
+            match self.rings.receive(&mut frame) {
+                Receive::Empty => break,
+                Receive::Frame(n) if self.held.push(self.pending.as_mut_slice(), &frame[..n]) => self.counters.received = self.counters.received.saturating_add(1),
+                _ => self.counters.dropped = self.counters.dropped.saturating_add(1),
+            }
+            returned = true;
+        }
+        if returned { self.controller.rx(&self.rings); }
+        if self.controller.speed != 0 && self.rings.pending() != 0 && now().saturating_sub(self.progress) >= 5000 { self.fail("TX COMPLETION TIMEOUT"); }
+    }
+    fn send(&mut self, frame: &[u8]) -> Result<(), net::Error> {
+        Transmit { controller: &mut self.controller, rings: &mut self.rings, progress: &mut self.progress }.send(frame)
+    }
+    fn receive(&mut self, frame: &mut [u8; MAX_FRAME]) -> Result<usize, net::Error> {
+        if !self.running() { return Err(net::Error::NoDevice); }
+        let held = self.held.front(self.pending.as_slice()).ok_or(net::Error::Empty)?;
+        let len = held.len(); frame[..len].copy_from_slice(held); self.held.pop(); Ok(len)
+    }
+    fn pump(&mut self, ring: &Ring) {
+        if !self.running() { return; }
+        let mut tx = Transmit { controller: &mut self.controller, rings: &mut self.rings, progress: &mut self.progress };
+        let moved = pump::pump(&mut self.held, self.pending.as_slice(), ring, &mut tx);
+        self.counters.dropped = self.counters.dropped.saturating_add(moved.dropped as u64);
+    }
+    fn info(&mut self) -> Result<net::Info, net::Error> {
+        if !self.running() { return Err(net::Error::NoDevice); }
+        Ok(net::Info { mac: self.controller.mac, mtu: 1500, link: self.controller.speed != 0 })
+    }
+}
+struct Transmit<'a> { controller: &'a mut Controller<Hardware>, rings: &'a mut Rings, progress: &'a mut u64 }
+impl Transmit<'_> {
+    fn send(&mut self, frame: &[u8]) -> Result<(), net::Error> {
+        if !self.controller.running { return Err(net::Error::NoDevice); }
+        if self.controller.speed == 0 { return Err(net::Error::Busy); }
+        let empty = self.rings.pending() == 0;
+        self.rings.send(frame).map_err(|e| if e == rings::Error::Length { net::Error::Invalid } else { net::Error::Busy })?;
+        if empty { *self.progress = now(); }
+        self.controller.tx(self.rings); Ok(())
+    }
+}
+impl pump::Card for Transmit<'_> {
+    fn ready(&mut self) -> bool { self.controller.running && self.controller.speed != 0 && self.rings.ready() }
+    fn queue(&mut self, frame: &[u8]) -> bool { self.send(frame).is_ok() }
+}
+
+mind::entry!(main);
+fn main(_info: &'static BootInfo) {
+    mind::about!("a733_gmac — Orange Pi 4 Pro GMAC210 Ethernet, polled, no offloads.\nUsage: started by init with a733-gmac210.");
+    let mut retained = None;
+    let mut device = match Device::probe(&mut retained) {
+        Ok(d) => Some(d),
+        Err(e) => { mind::println!("[A733_GMAC] INITIALIZATION REFUSED: {}; DMA MAPPING RETAINED", e); None }
+    };
+    let mut waiters: [Option<wire::Call>; WAITERS] = [const { None }; WAITERS];
+    let mut scratch = [0u8; net::REQUEST_MAX];
+    let mut frame = [0u8; MAX_FRAME];
+    // The stack's frame ring (net.wit 1.2), the PID that lent it and when it last kicked (213-DRV-0130).
+    let mut ring: Option<(Mapping, Ring)> = None;
+    let (mut owner, mut kicked) = (0u64, 0u64);
+    loop {
+        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, POLL_MS);
+        if let Some(d) = device.as_mut() {
+            d.service();
+            // A ring whose lender ended is dropped: received frames go to `receive` again.
+            if ring.is_some() && !mind::process::alive(owner) { ring = None; mind::println!("[A733_GMAC] FRAME RING DROPPED: ITS CLIENT ENDED"); }
+            if let Some((_, r)) = ring.as_ref().filter(|_| now().saturating_sub(kicked) < RING_IDLE_MS) { d.pump(r); }
+            let held = d.held.count();
+            if held != 0 || !d.running() {
+                for waiter in &mut waiters { if let Some(call) = waiter.take() { let _ = net::reply_wait(call, if d.running() { held as u32 } else { 0 }); } }
+            }
+        }
+        let Ok(request) = received else { continue; };
+        if request.irq.is_some() { continue; }
+        let (sender, reader) = (request.sender, request.badge & BADGE_COUNTERS != 0);
+        let (request, call) = match net::decode(&request, RECEIVED_CAP, &mut scratch) {
+            Ok(decoded) => decoded,
+            Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; }
+        };
+        if reader && !matches!(request, net::Request::Info | net::Request::Counters | net::Request::Offloads) {
+            let _ = match request {
+                net::Request::Send { .. } => net::reply_send(call, Err(net::Error::Denied)),
+                net::Request::SendPartial { .. } => net::reply_send_partial(call, Err(net::Error::Denied)),
+                net::Request::Receive => net::reply_receive(call, Err(net::Error::Denied)),
+                net::Request::Attach { ring } => { let _ = mind::ipc::drop_cap(ring); net::reply_attach(call, Err(net::Error::Denied)) }
+                net::Request::Kick => net::reply_kick(call, Err(net::Error::Denied)),
+                _ => wire::reject(wire::Reject::Invalid),
+            };
+            continue;
+        }
+        let _ = match request {
+            net::Request::Info => net::reply_info(call, device.as_mut().ok_or(net::Error::NoDevice).and_then(Device::info).as_ref().map_err(|&e| e)),
+            net::Request::Counters => net::reply_counters(call, &device.as_ref().map_or(net::Counters::default(), |d| d.counters)),
+            net::Request::Offloads => net::reply_offloads(call, 0), // no checksum is completed: a ring's slot that asks for one is dropped
+            net::Request::Send { frame } => net::reply_send(call, device.as_mut().ok_or(net::Error::NoDevice).and_then(|d| d.send(frame))),
+            net::Request::SendPartial { .. } => net::reply_send_partial(call, Err(net::Error::Invalid)),
+            net::Request::Receive => {
+                let got = device.as_mut().ok_or(net::Error::NoDevice).and_then(|d| d.receive(&mut frame));
+                net::reply_receive(call, got.map(|length| &frame[..length]))
+            }
+            net::Request::Attach { ring: lent } => match device.as_mut() {
+                // The new ring replaces the old one, whose mapping goes with it.
+                Some(d) => {
+                    let result = match Mapping::new(lent) {
+                        Ok(mapping) if mapping.len() >= netring::BYTES && mapping.address() % 64 == 0 => {
+                            let shared = unsafe { Ring::new(mapping.as_ptr::<u8>()) };
+                            ring = Some((mapping, shared)); (owner, kicked) = (sender, now());
+                            mind::println!("[A733_GMAC] FRAME RING ATTACHED: {} SLOTS EACH WAY", netring::SLOTS);
+                            Ok(netring::SLOTS as u32)
+                        }
+                        _ => Err(net::Error::Invalid),
+                    };
+                    if let Some((_, r)) = ring.as_ref() { d.pump(r); }
+                    net::reply_attach(call, result)
+                }
+                None => { let _ = mind::ipc::drop_cap(lent); net::reply_attach(call, Err(net::Error::NoDevice)) }
+            },
+            net::Request::Kick => match (device.as_mut(), ring.as_ref()) {
+                (Some(_), Some(_)) if sender != owner => net::reply_kick(call, Err(net::Error::Denied)),
+                (Some(d), Some((_, r))) => { kicked = now(); d.service(); d.pump(r); net::reply_kick(call, Ok(())) }
+                (None, _) => net::reply_kick(call, Err(net::Error::NoDevice)),
+                (Some(_), None) => net::reply_kick(call, Err(net::Error::Invalid)),
+            },
+            net::Request::Wait => {
+                let ready = device.as_ref().filter(|d| d.running());
+                if ready.is_none() || ready.is_some_and(|d| d.held.count() != 0) { net::reply_wait(call, ready.map_or(0, |d| d.held.count() as u32)) }
+                else {
+                    let mut call = call;
+                    match (waiters.iter().position(Option::is_none), call.defer()) {
+                        (Some(index), Ok(())) => { waiters[index] = Some(call); Ok(()) }
+                        _ => net::reply_wait(call, 0),
+                    }
+                }
+            }
+        };
+    }
+}

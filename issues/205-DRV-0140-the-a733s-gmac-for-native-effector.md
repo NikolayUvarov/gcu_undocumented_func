@@ -1,6 +1,6 @@
 # 205-DRV-0140 — the A733's GMAC (dwmac 5.20), for native Effector over Ethernet
 
-**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** open (2026-12-11) · **Blocked by:** 205-KRN grants for its node (to be asked by MOB) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: board driver and resource qualification) · **Blocked by:** [A733 GMAC210 resource request](requests-KRN.md#a733-gmac210-resources-for-205-drv-0140-mob-2026-12-12) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -21,7 +21,18 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 - [ ] Cable removal and reconnection, and a driver restart with no stale DMA ownership.
 - [ ] Then an update and recovery run on the A733 with exact firmware, kernel and driver IDs. No deadline or heartbeat check is relaxed.
 
-## Related
+## Progress — 2026-12-12
+
+The first `a733_gmac` service builds for AArch64. Its independent normal
+descriptor rings, bounded reset/MDIO lifecycle and `net.wit` frame ring
+are staged on `codex/205-DRV-0140-a733-gmac`; init integration and native
+validation are pending. The actual MAC version is 00002053 despite the
+DT's dwmac-5.20 string. [Hardware facts](../hwdocs/a733-gmac.md) record the
+live registers and pinned primary references. Host fault models are in
+`tests/a733_gmac_host.rs`; their execution is recorded after the fast-test
+merge. No native RX, TX or DHCP acceptance criterion is checked yet.
+
+## Related tasks
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
 - [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md): the inventory.

@@ -167,6 +167,12 @@ The SBC test vectors (`bt_host/tests/data/sbc_*.hex`) are this encoder's output.
 
 ## Tools used at build or test time (not distributed)
 
+`a733_gmac/` uses hardware facts from the Orange Pi vendor Linux commit
+`3de7a14a69f9e1fcbfec914c972a5398f0abd6d9` (GMAC210 wrapper, DWMAC normal
+descriptors and CCU/pin register definitions). [The driver notes](hwdocs/a733-gmac.md)
+list the primary source paths. No GPL implementation or firmware payload is
+copied; the frame-ring pump comes from MIND's own `rtl8168` service.
+
 - The experimental [`tools/a733_firmware/build.py`](tools/a733_firmware/build.py)
   builds [TianoCore EDK2](https://github.com/tianocore/edk2) commit
   `b03a21a63e3bd001f52c527e5a57feddb53a690b` with the
