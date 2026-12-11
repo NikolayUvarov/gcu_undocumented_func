@@ -29,8 +29,8 @@ are staged on `codex/205-DRV-0140-a733-gmac`; init integration and native
 validation are pending. The actual MAC version is 00002053 despite the
 DT's dwmac-5.20 string. [Hardware facts](../hwdocs/a733-gmac.md) record the
 live registers and pinned primary references. Host fault models are in
-`tests/a733_gmac_host.rs`; their execution is recorded after the fast-test
-merge. No native RX, TX or DHCP acceptance criterion is checked yet.
+`tests/a733_gmac_host.rs`: all eight passed after fast-test merge 8b67a8252
+of driver 0f8741b48. No native RX, TX or DHCP acceptance criterion is checked yet.
 
 ## Related tasks
 

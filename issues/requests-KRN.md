@@ -145,3 +145,18 @@ The board driver and hardware tests remain MOB's work; please advise the
 existing service/badge slots and narrow init delegation so this need not wait
 on unrelated kernel work. Native Ethernet/DHCP and loaded bidirectional tests
 are acceptance evidence, not a compile or the existing Ubuntu link.
+
+The initial service builds at `codex/205-DRV-0140-a733-gmac` 0f8741b48;
+its eight host models pass after fast-test merge 8b67a8252. Proposed name
+`a733_gmac`, private argument `a733-gmac210`, SLOT_DEV0 MAC MMIO,
+SLOT_MEM 266240 bytes of uncached/coherent contiguous DMA below 4 GiB,
+polled (no IRQ grant initially). Existing net.wit frame ring is implemented.
+`hwdocs/a733-gmac.md` records the live CCU/PH/syscfg values. Native MAC
+version is 00002053, feature1=01024146, although DT says dwmac-5.20.
+
+Also discovered while reviewing SD binding: the shared pinctrl has ten IRQs,
+so its summarized node may carry NODE_MORE even though its single MMIO range
+is complete. A blanket rejection of NODE_MORE for an MMIO-only pin operation
+can hide this exact node. The full DT must qualify which resources were
+truncated; do not simply remove bounds checks. This may explain absent
+sunxi_mmc in the first native SD run and needs an actual-tree fixture.
