@@ -13930,15 +13930,11 @@ def mgit_check(args, disk):
 
 
 def posix_check(args, disk):
-    """650-DEV-0002 & 650-DEV-0003 Phase A: freestanding C11 (`posix_smoke.c`) and C++23 (`cxx23_smoke.cpp`) programs
-    cross-compiled outside `02_build.sh` via `ports/toolchain/mind-cc` and `ports/toolchain/mind-cxx` against
-    `ports/posix/` (`libmind_posix.a`), signed into the volume manifest, and run end-to-end on MIND Core:
-    80x `mmap(MAP_ANONYMOUS)` sub-allocated from 4 MiB arenas, VFS `mkdir`/`chdir`/`getcwd`/`open`/`writev`/`pread`/
-    `fstat`/`opendir`/`readdir`/`rename`/`unlink`/`rmdir`, hardware `PROT_READ` file `mmap`, `<stdio.h>`, `<math.h>`,
-    `pipe2` + `poll` + `select`, `clock_gettime` + `nanosleep`, `getrandom`, `pthread_once` + recursive `pthread_mutex` +
-    `pthread_key_create` destructor + honest `ENOSYS` on `pthread_create`/`fork`, C++23 `.init_array`/`__cxa_atexit`
-    global RAII + virtual methods + over-aligned `new`/`delete`, and `getaddrinfo` + TCP `socket`/`connect`/`poll`/
-    `send`/`recv` over `SLOT_NETWORK`."""
+    """650-DEV-0002, 650-DEV-0003 & 650-DEV-0004 Phase A: freestanding C11 (`posix_smoke.c`), C++23 (`cxx23_smoke.cpp`),
+    mixed C++23 STL + Rust `mind_std` `staticlib` FFI (`mixed_ffi_smoke.cpp` + `rust_ffi_guest`), and standalone Rust
+    `mind_std` (`rust_std_smoke`) programs cross-compiled outside `02_build.sh` via `ports/toolchain/{mind-cc,mind-cxx,
+    mind-cargo}` against `ports/posix/` (`libmind_posix.a`), signed into the volume manifest, and run end-to-end on
+    MIND Core."""
     subprocess.run(
         [str(ROOT / "ports/toolchain/mind-cc"), "--arch", args.arch, "-O2",
          str(ROOT / "ports/posix/tests/posix_smoke.c"), "-o", str(disk / "psmoke.elf")],
@@ -13947,6 +13943,26 @@ def posix_check(args, disk):
     subprocess.run(
         [str(ROOT / "ports/toolchain/mind-cxx"), "--arch", args.arch, "-O2",
          str(ROOT / "ports/posix/tests/cxx23_smoke.cpp"), "-o", str(disk / "cxx23.elf")],
+        check=True,
+    )
+    with tempfile.TemporaryDirectory(prefix="mind-posix-guest-") as guest_tmp:
+        guest_a = Path(guest_tmp) / f"librust_ffi_guest_{args.arch}.a"
+        subprocess.run(
+            [str(ROOT / "ports/toolchain/mind-cargo"), "staticlib", "--arch", args.arch,
+             "--manifest-path", str(ROOT / "ports/posix/tests/rust_ffi_guest/Cargo.toml"),
+             "-o", str(guest_a)],
+            check=True,
+        )
+        subprocess.run(
+            [str(ROOT / "ports/toolchain/mind-cxx"), "--arch", args.arch, "-O2",
+             str(ROOT / "ports/posix/tests/mixed_ffi_smoke.cpp"), str(guest_a),
+             "-o", str(disk / "mixffi.elf")],
+            check=True,
+        )
+    subprocess.run(
+        [str(ROOT / "ports/toolchain/mind-cargo"), "elf", "--arch", args.arch,
+         "--manifest-path", str(ROOT / "ports/posix/tests/rust_std_smoke/Cargo.toml"),
+         "-o", str(disk / "rstd.elf")],
         check=True,
     )
     sign_manifest.sign_volume(disk)
@@ -13971,9 +13987,11 @@ def posix_check(args, disk):
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     (disk / "netpolicy.txt").write_text(
-        f"# posix C11/C++23 smoke programs reach the host TCP stub (650-DEV-0002, 650-DEV-0003)\n"
+        f"# posix C11/C++23/mixed-FFI/Rust-std programs reach the host TCP stub (650-DEV-0002..0004)\n"
         f"psmoke 10.0.2.2 tcp {port} 600 {4 << 20}\n"
         f"cxx23 10.0.2.2 tcp {port} 600 {4 << 20}\n"
+        f"mixffi 10.0.2.2 tcp {port} 600 {4 << 20}\n"
+        f"rstd 10.0.2.2 tcp {port} 600 {4 << 20}\n"
     )
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
     vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
@@ -13982,6 +14000,8 @@ def posix_check(args, disk):
         baseline = heap_used(vm)
         require(vm.command("help psmoke"), "C11/POSIX end-to-end test over libmind_posix")
         require(vm.command("help cxx23"), "C++23 runtime & POSIX check over libmind_posix")
+        require(vm.command("help mixffi"), "C++23 STL + Rust mind_std staticlib mixed FFI test")
+        require(vm.command("help rstd"), "standalone Rust mind_std POSIX verification program")
 
         c_out = vm.command(f"psmoke --tcp 10.0.2.2 {port}", timeout=90)
         require_all(
@@ -14000,14 +14020,29 @@ def posix_check(args, disk):
             "CXX23_GLOBAL_DTOR magic=c0de2023 PASS",
         )
 
-        assert seen_pings == ["posix_c11", "cxx23"], seen_pings
+        mix_out = vm.command(f"mixffi --tcp 10.0.2.2 {port}", timeout=90)
+        require_all(
+            mix_out,
+            "MIXED_FFI_TCP PASS",
+            "MIXED_FFI_SMOKE PASS",
+        )
+
+        rstd_out = vm.command(f"rstd --tcp 10.0.2.2 {port}", timeout=90)
+        require_all(
+            rstd_out,
+            "RUST_STD_TCP PASS",
+            "RUST_STD_SMOKE PASS",
+        )
+
+        assert seen_pings == ["posix_c11", "cxx23", "mix_ffi", "rust_std"], seen_pings
         assert "FAULT PID=" not in vm.command("faults")
         assert heap_used(vm) == baseline
-        print("PASS: posix (650-DEV-0002, 650-DEV-0003): C11 (`psmoke`) and C++23 (`cxx23`) cross-compiled via "
-              "`ports/toolchain/` against `libmind_posix.a`, 80x arena `mmap`/`munmap`, VFS directory/file ops and "
-              "hardware `PROT_READ` file `mmap`, `stdio` + `math`, `pipe2` + `poll`/`select`, monotonic/wall clocks + "
-              "`getrandom`, `pthread_key` + `atexit` + `.init_array`/`__cxa_atexit` RAII destructors, honest `ENOSYS` "
-              "on `pthread_create`/`fork`, and `SLOT_NETWORK` TCP sockets", flush=True)
+        print("PASS: posix (650-DEV-0002..0004): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust `mind_std` "
+              "`staticlib` FFI (`mixffi`), and standalone Rust `mind_std` (`rstd`) cross-compiled via `ports/toolchain/` "
+              "against `libmind_posix.a`, arena & hardware `PROT_READ` file `mmap`, VFS, `stdio`/`math`/`locale`, "
+              "`pipe2` + `poll`/`select`, clocks + `getrandom`, C++23 STL containers/monadic `optional`/`variant`, "
+              "shared-heap FFI, honest `ENOSYS`/`Unsupported` on `pthread_create`/`fork`/`thread::spawn`, and "
+              "`SLOT_NETWORK` TCP sockets", flush=True)
     finally:
         vm.close()
         server.shutdown()

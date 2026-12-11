@@ -1,0 +1,9 @@
+#ifndef _MIND_POSIX_CXX_CLOCALE
+#define _MIND_POSIX_CXX_CLOCALE
+#include <locale.h>
+namespace std {
+using ::lconv;
+using ::localeconv;
+using ::setlocale;
+}
+#endif

@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Cross-compile ported Rust `staticlib` crates (for mixed C++23 + Rust linking) or standalone `mind_std` Rust
+# static-PIE ELFs for `x86_64-unknown-mind` and `aarch64-unknown-mind` over `libmind_posix.a` (650-DEV-0004).
+# Kept strictly outside `02_build.sh` per issue 264.
+#
+# Usage:
+#   mind-cargo staticlib [--arch x86_64|aarch64] --manifest-path path/to/Cargo.toml -o out/libfoo.a
+#   mind-cargo elf       [--arch x86_64|aarch64] --manifest-path path/to/Cargo.toml -o out/prog.elf
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PORTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+POSIX_DIR="${PORTS_DIR}/posix"
+LINKER_SCRIPT="${SCRIPT_DIR}/linker.ld"
+
+if [[ $# -lt 1 ]]; then
+    echo "usage: $0 <staticlib|elf> [--arch x86_64|aarch64] --manifest-path <Cargo.toml> -o <output>" >&2
+    exit 2
+fi
+
+MODE="$1"
+shift
+
+case "${MODE}" in
+    staticlib|elf) ;;
+    *)
+        echo "mind-cargo: unknown mode '${MODE}' (expected 'staticlib' or 'elf')" >&2
+        exit 2
+        ;;
+esac
+
+ARCH="x86_64"
+MANIFEST_PATH=""
+OUT_FILE=""
+TARGET_DIR_ARG=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --arch)
+            ARCH="$2"
+            shift 2
+            ;;
+        --arch=*)
+            ARCH="${1#--arch=}"
+            shift
+            ;;
+        --manifest-path)
+            MANIFEST_PATH="$2"
+            shift 2
+            ;;
+        --target-dir)
+            TARGET_DIR_ARG="$2"
+            shift 2
+            ;;
+        -o)
+            OUT_FILE="$2"
+            shift 2
+            ;;
+        *)
+            echo "mind-cargo: unrecognized option '$1'" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -z "${MANIFEST_PATH}" || -z "${OUT_FILE}" ]]; then
+    echo "mind-cargo: --manifest-path and -o are required" >&2
+    exit 2
+fi
+
+case "${ARCH}" in
+    x86_64|aarch64) ;;
+    *)
+        echo "mind-cargo: unsupported arch '${ARCH}' (expected x86_64 or aarch64)" >&2
+        exit 2
+        ;;
+esac
+
+SPEC="${SCRIPT_DIR}/targets/${ARCH}-unknown-mind.json"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-${MIND_BUILD_JOBS:-6}}"
+
+CRATE_DIR="$(cd "$(dirname "${MANIFEST_PATH}")" && pwd)"
+if [[ -n "${TARGET_DIR_ARG}" ]]; then
+    BUILD_TARGET_DIR="${TARGET_DIR_ARG}"
+elif [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
+    BUILD_TARGET_DIR="${CARGO_TARGET_DIR}"
+else
+    BUILD_TARGET_DIR="${CRATE_DIR}/target"
+fi
+
+LOCK_FLAG=()
+if [[ -f "${CRATE_DIR}/Cargo.lock" ]]; then
+    LOCK_FLAG=("--locked")
+fi
+
+RUSTFLAGS="-C relocation-model=pic" \
+cargo build --release "${LOCK_FLAG[@]}" \
+    --manifest-path "${MANIFEST_PATH}" \
+    --target-dir "${BUILD_TARGET_DIR}" \
+    -Z build-std=core,alloc,compiler_builtins \
+    -Z build-std-features=compiler-builtins-mem \
+    -Z json-target-spec \
+    --target "${SPEC}"
+
+# Determine [lib] name (or package name with '-' -> '_').
+LIB_NAME="$(python3 -B -c '
+import pathlib, re, sys
+txt = pathlib.Path(sys.argv[1]).read_text()
+m_lib = re.search(r"\[lib\][^\[]*?name\s*=\s*\"([^\"]+)\"", txt, re.S)
+if m_lib:
+    print(m_lib.group(1).replace("-", "_"))
+else:
+    m_pkg = re.search(r"\[package\][^\[]*?name\s*=\s*\"([^\"]+)\"", txt, re.S)
+    print(m_pkg.group(1).replace("-", "_"))
+' "${MANIFEST_PATH}")"
+
+BUILT_ARCHIVE="${BUILD_TARGET_DIR}/${ARCH}-unknown-mind/release/lib${LIB_NAME}.a"
+if [[ ! -f "${BUILT_ARCHIVE}" ]]; then
+    echo "mind-cargo: expected staticlib archive not found at ${BUILT_ARCHIVE}" >&2
+    exit 1
+fi
+
+RUSTC_SYSROOT="$(rustc --print sysroot)"
+HOST_TRIPLE="$(rustc -vV | awk '/^host:/ { print $2 }')"
+RUST_OBJCOPY="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/rust-objcopy"
+RUST_LLD="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/rust-lld"
+
+if [[ ! -x "${RUST_OBJCOPY}" ]]; then
+    RUST_OBJCOPY="$(command -v llvm-objcopy || command -v objcopy)"
+fi
+
+WEAKEN_SYMS=(
+    "__rust_alloc"
+    "__rust_dealloc"
+    "__rust_realloc"
+    "__rust_alloc_zeroed"
+    "__rust_no_alloc_shim_is_unstable"
+    "__rust_no_alloc_shim_is_unstable_v2"
+    "__rust_alloc_error_handler"
+    "__rust_alloc_error_handler_should_panic"
+    "__rust_alloc_error_handler_should_panic_v2"
+    "rust_begin_unwind"
+    "rust_eh_personality"
+    "memcpy"
+    "memmove"
+    "memset"
+    "memcmp"
+    "bcmp"
+    "strlen"
+)
+WEAKEN_ARGS=("--wildcard" "--weaken-symbol=_RNvCs*_7___rustc*")
+for sym in "${WEAKEN_SYMS[@]}"; do
+    WEAKEN_ARGS+=("--weaken-symbol=${sym}")
+done
+
+mkdir -p "$(dirname "${OUT_FILE}")"
+
+if [[ "${MODE}" == "staticlib" ]]; then
+    cp "${BUILT_ARCHIVE}" "${OUT_FILE}"
+    LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" "${RUST_OBJCOPY}" "${WEAKEN_ARGS[@]}" "${OUT_FILE}"
+    exit 0
+fi
+
+# MODE == "elf": link standalone mind_std staticlib against libmind_posix.a -> static-PIE MIND Core ELF!
+POSIX_TARGET_ROOT="${POSIX_DIR}/target"
+POSIX_STATICLIB="${POSIX_TARGET_ROOT}/${ARCH}-unknown-mind/release/libmind_posix.a"
+if [[ ! -f "${POSIX_STATICLIB}" ]]; then
+    "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}"
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+WEAK_ARCHIVE="${TMP_DIR}/lib${LIB_NAME}_weak.a"
+cp "${BUILT_ARCHIVE}" "${WEAK_ARCHIVE}"
+LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" "${RUST_OBJCOPY}" "${WEAKEN_ARGS[@]}" "${WEAK_ARCHIVE}"
+
+"${RUST_LLD}" -flavor gnu \
+    -pie \
+    --no-dynamic-linker \
+    -Bsymbolic \
+    --pack-dyn-relocs=none \
+    --gc-sections \
+    -z max-page-size=4096 \
+    -z notext \
+    -u _start \
+    -u main \
+    -u __MIND_REQUEST_NOTE \
+    -u __MIND_ABOUT_NOTE \
+    -T "${LINKER_SCRIPT}" \
+    "${WEAK_ARCHIVE}" \
+    "${POSIX_STATICLIB}" \
+    -o "${OUT_FILE}"
+
+python3 -B "${SCRIPT_DIR}/check_elf.py" --quiet --arch "${ARCH}" "${OUT_FILE}"

@@ -16,6 +16,7 @@ pub mod cxx_rt;
 pub mod errno_c;
 pub mod fd;
 pub mod format_c;
+pub mod locale_c;
 pub mod math_c;
 pub mod mem_c;
 pub mod net_c;

@@ -1,0 +1,38 @@
+#ifndef _MIND_POSIX_CXX_INITIALIZER_LIST
+#define _MIND_POSIX_CXX_INITIALIZER_LIST
+
+#include <cstddef>
+
+namespace std {
+
+template <class _E>
+class initializer_list {
+public:
+    using value_type      = _E;
+    using reference       = const _E &;
+    using const_reference = const _E &;
+    using size_type       = size_t;
+    using iterator        = const _E *;
+    using const_iterator  = const _E *;
+
+private:
+    iterator _M_array;
+    size_type _M_len;
+    constexpr initializer_list(const_iterator __a, size_type __l) noexcept : _M_array(__a), _M_len(__l) {}
+
+public:
+    constexpr initializer_list() noexcept : _M_array(nullptr), _M_len(0) {}
+    constexpr size_type size() const noexcept { return _M_len; }
+    constexpr const_iterator begin() const noexcept { return _M_array; }
+    constexpr const_iterator end() const noexcept { return begin() + size(); }
+};
+
+template <class _E>
+constexpr const _E *begin(initializer_list<_E> __il) noexcept { return __il.begin(); }
+
+template <class _E>
+constexpr const _E *end(initializer_list<_E> __il) noexcept { return __il.end(); }
+
+} // namespace std
+
+#endif

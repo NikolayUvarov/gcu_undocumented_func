@@ -56,17 +56,24 @@ fn scan_dir(root: &Path, dir: &Path, violations: &mut Vec<String>) {
             }
             scan_dir(root, &path, violations);
         } else if ft.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            // Issue 264: nothing of Ladybird enters `ports/` or `docs/` until all prerequisite rows are in `main`.
+            if (rel.starts_with("ports/") || rel.starts_with("docs/"))
+                && rel.to_ascii_lowercase().contains("ladybird")
+            {
+                violations.push(format!("forbidden premature ladybird path (issue 264): {rel}"));
+                continue;
+            }
             let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
                 continue;
             };
             if !C_EXTENSIONS.contains(&ext) {
                 continue;
             }
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
             if !ALLOWED_PREFIXES.iter().any(|prefix| rel.starts_with(prefix)) {
                 violations.push(rel);
             }

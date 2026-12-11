@@ -1,0 +1,9 @@
+#ifndef _MIND_POSIX_CXX_CINTTYPES
+#define _MIND_POSIX_CXX_CINTTYPES
+#include <cstdint>
+#include <inttypes.h>
+namespace std {
+using ::strtoimax;
+using ::strtoumax;
+}
+#endif

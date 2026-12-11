@@ -1,0 +1,330 @@
+#ifndef _MIND_POSIX_CXX_VARIANT
+#define _MIND_POSIX_CXX_VARIANT
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <new>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+struct monostate {};
+constexpr bool operator==(monostate, monostate) noexcept { return true; }
+constexpr bool operator!=(monostate, monostate) noexcept { return false; }
+constexpr bool operator<(monostate, monostate) noexcept { return false; }
+
+inline constexpr size_t variant_npos = static_cast<size_t>(-1);
+
+template <class... Types>
+class variant;
+
+template <class T> struct variant_size;
+template <class... Types>
+struct variant_size<variant<Types...>> : integral_constant<size_t, sizeof...(Types)> {};
+template <class T>
+struct variant_size<const T> : variant_size<T> {};
+template <class T>
+inline constexpr size_t variant_size_v = variant_size<T>::value;
+
+namespace __var_detail {
+template <size_t I, class... Types>
+struct __nth_type;
+template <class Head, class... Tail>
+struct __nth_type<0, Head, Tail...> { using type = Head; };
+template <size_t I, class Head, class... Tail>
+struct __nth_type<I, Head, Tail...> : __nth_type<I - 1, Tail...> {};
+
+template <class Target, size_t I, class... Types>
+struct __index_of;
+template <class Target, size_t I>
+struct __index_of<Target, I> : integral_constant<size_t, variant_npos> {};
+template <class Target, size_t I, class Head, class... Tail>
+struct __index_of<Target, I, Head, Tail...>
+    : conditional_t<is_same_v<Target, Head>, integral_constant<size_t, I>, __index_of<Target, I + 1, Tail...>> {};
+
+template <class U, size_t I, class... Types>
+struct __best_match;
+template <class U, size_t I>
+struct __best_match<U, I> : integral_constant<size_t, variant_npos> {};
+template <class U, size_t I, class Head, class... Tail>
+struct __best_match<U, I, Head, Tail...>
+    : conditional_t<
+        is_same_v<remove_cvref_t<U>, Head>,
+        integral_constant<size_t, I>,
+        __best_match<U, I + 1, Tail...>> {};
+
+template <class U, size_t I, class... Types>
+struct __conv_match;
+template <class U, size_t I>
+struct __conv_match<U, I> : integral_constant<size_t, variant_npos> {};
+template <class U, size_t I, class Head, class... Tail>
+struct __conv_match<U, I, Head, Tail...>
+    : conditional_t<
+        is_constructible_v<Head, U> && is_convertible_v<U, Head>,
+        integral_constant<size_t, I>,
+        __conv_match<U, I + 1, Tail...>> {};
+
+template <class U, class... Types>
+constexpr size_t __pick_index() {
+    constexpr size_t exact = __best_match<U, 0, Types...>::value;
+    if constexpr (exact != variant_npos) return exact;
+    else return __conv_match<U, 0, Types...>::value;
+}
+} // namespace __var_detail
+
+template <size_t I, class T> struct variant_alternative;
+template <size_t I, class... Types>
+struct variant_alternative<I, variant<Types...>> : __var_detail::__nth_type<I, Types...> {};
+template <size_t I, class T>
+struct variant_alternative<I, const T> { using type = const typename variant_alternative<I, T>::type; };
+template <size_t I, class T>
+using variant_alternative_t = typename variant_alternative<I, T>::type;
+
+template <class... Types>
+class variant {
+    static_assert(sizeof...(Types) > 0, "variant must have at least one alternative");
+    static constexpr size_t _MAX_SIZE = std::max({ sizeof(Types)... });
+    static constexpr size_t _MAX_ALIGN = std::max({ alignof(Types)... });
+
+    alignas(_MAX_ALIGN) unsigned char _buf[_MAX_SIZE]{};
+    size_t _index = variant_npos;
+
+    template <size_t I>
+    using _Alt = typename __var_detail::__nth_type<I, Types...>::type;
+
+    template <size_t... Is>
+    void _destroy_impl(index_sequence<Is...>) noexcept {
+        ((_index == Is ? (std::destroy_at(reinterpret_cast<_Alt<Is> *>(_buf)), 0) : 0), ...);
+        _index = variant_npos;
+    }
+
+    template <size_t... Is>
+    void _copy_from(const variant &other, index_sequence<Is...>) {
+        ((other._index == Is
+            ? (std::construct_at(reinterpret_cast<_Alt<Is> *>(_buf), *reinterpret_cast<const _Alt<Is> *>(other._buf)),
+               _index = Is, 0)
+            : 0), ...);
+    }
+
+    template <size_t... Is>
+    void _move_from(variant &&other, index_sequence<Is...>) noexcept {
+        ((other._index == Is
+            ? (std::construct_at(reinterpret_cast<_Alt<Is> *>(_buf), std::move(*reinterpret_cast<_Alt<Is> *>(other._buf))),
+               _index = Is, 0)
+            : 0), ...);
+    }
+
+    template <size_t... Is>
+    bool _eq_impl(const variant &other, index_sequence<Is...>) const {
+        bool res = false;
+        ((_index == Is
+            ? (res = (*reinterpret_cast<const _Alt<Is> *>(_buf) == *reinterpret_cast<const _Alt<Is> *>(other._buf)), 0)
+            : 0), ...);
+        return res;
+    }
+public:
+    variant() {
+        using First = _Alt<0>;
+        std::construct_at(reinterpret_cast<First *>(_buf));
+        _index = 0;
+    }
+
+    variant(const variant &other) {
+        if (other._index != variant_npos) {
+            _copy_from(other, index_sequence_for<Types...>{});
+        }
+    }
+
+    variant(variant &&other) noexcept {
+        if (other._index != variant_npos) {
+            _move_from(std::move(other), index_sequence_for<Types...>{});
+        }
+    }
+
+    template <size_t I, class... Args, enable_if_t<(I < sizeof...(Types)), int> = 0>
+    explicit variant(in_place_index_t<I>, Args &&...args) {
+        std::construct_at(reinterpret_cast<_Alt<I> *>(_buf), std::forward<Args>(args)...);
+        _index = I;
+    }
+
+    template <class T, class... Args, size_t I = __var_detail::__index_of<T, 0, Types...>::value,
+              enable_if_t<(I != variant_npos), int> = 0>
+    explicit variant(in_place_type_t<T>, Args &&...args) {
+        std::construct_at(reinterpret_cast<T *>(_buf), std::forward<Args>(args)...);
+        _index = I;
+    }
+
+    template <class U,
+              enable_if_t<!is_same_v<remove_cvref_t<U>, variant>, int> = 0,
+              size_t I = __var_detail::__pick_index<U, Types...>(),
+              enable_if_t<(I != variant_npos), int> = 0>
+    variant(U &&u) {
+        std::construct_at(reinterpret_cast<_Alt<I> *>(_buf), std::forward<U>(u));
+        _index = I;
+    }
+
+    variant &operator=(const variant &other) {
+        if (this != &other) {
+            _destroy_impl(index_sequence_for<Types...>{});
+            if (other._index != variant_npos) {
+                _copy_from(other, index_sequence_for<Types...>{});
+            }
+        }
+        return *this;
+    }
+
+    variant &operator=(variant &&other) noexcept {
+        if (this != &other) {
+            _destroy_impl(index_sequence_for<Types...>{});
+            if (other._index != variant_npos) {
+                _move_from(std::move(other), index_sequence_for<Types...>{});
+            }
+        }
+        return *this;
+    }
+
+    template <class U,
+              enable_if_t<!is_same_v<remove_cvref_t<U>, variant>, int> = 0,
+              size_t I = __var_detail::__pick_index<U, Types...>(),
+              enable_if_t<(I != variant_npos), int> = 0>
+    variant &operator=(U &&u) {
+        emplace<I>(std::forward<U>(u));
+        return *this;
+    }
+
+    ~variant() {
+        _destroy_impl(index_sequence_for<Types...>{});
+    }
+
+    constexpr size_t index() const noexcept { return _index; }
+    constexpr bool valueless_by_exception() const noexcept { return _index == variant_npos; }
+
+    template <size_t I, class... Args>
+    _Alt<I> &emplace(Args &&...args) {
+        static_assert(I < sizeof...(Types));
+        _destroy_impl(index_sequence_for<Types...>{});
+        auto *p = std::construct_at(reinterpret_cast<_Alt<I> *>(_buf), std::forward<Args>(args)...);
+        _index = I;
+        return *p;
+    }
+
+    template <class T, class... Args>
+    T &emplace(Args &&...args) {
+        constexpr size_t I = __var_detail::__index_of<T, 0, Types...>::value;
+        static_assert(I != variant_npos);
+        return emplace<I>(std::forward<Args>(args)...);
+    }
+
+    void *_raw_storage() noexcept { return _buf; }
+    const void *_raw_storage() const noexcept { return _buf; }
+
+    friend bool operator==(const variant &a, const variant &b) {
+        if (a._index != b._index) return false;
+        if (a._index == variant_npos) return true;
+        return a._eq_impl(b, index_sequence_for<Types...>{});
+    }
+    friend bool operator!=(const variant &a, const variant &b) { return !(a == b); }
+};
+
+template <class T, class... Types>
+constexpr bool holds_alternative(const variant<Types...> &v) noexcept {
+    constexpr size_t I = __var_detail::__index_of<T, 0, Types...>::value;
+    static_assert(I != variant_npos);
+    return v.index() == I;
+}
+
+template <size_t I, class... Types>
+variant_alternative_t<I, variant<Types...>> *get_if(variant<Types...> *pv) noexcept {
+    if (!pv || pv->index() != I) return nullptr;
+    return reinterpret_cast<variant_alternative_t<I, variant<Types...>> *>(pv->_raw_storage());
+}
+
+template <size_t I, class... Types>
+const variant_alternative_t<I, variant<Types...>> *get_if(const variant<Types...> *pv) noexcept {
+    if (!pv || pv->index() != I) return nullptr;
+    return reinterpret_cast<const variant_alternative_t<I, variant<Types...>> *>(pv->_raw_storage());
+}
+
+template <class T, class... Types>
+T *get_if(variant<Types...> *pv) noexcept {
+    constexpr size_t I = __var_detail::__index_of<T, 0, Types...>::value;
+    static_assert(I != variant_npos);
+    return get_if<I>(pv);
+}
+
+template <class T, class... Types>
+const T *get_if(const variant<Types...> *pv) noexcept {
+    constexpr size_t I = __var_detail::__index_of<T, 0, Types...>::value;
+    static_assert(I != variant_npos);
+    return get_if<I>(pv);
+}
+
+template <size_t I, class... Types>
+variant_alternative_t<I, variant<Types...>> &get(variant<Types...> &v) {
+    auto *p = get_if<I>(&v);
+    if (!p) ::abort();
+    return *p;
+}
+
+template <size_t I, class... Types>
+const variant_alternative_t<I, variant<Types...>> &get(const variant<Types...> &v) {
+    auto *p = get_if<I>(&v);
+    if (!p) ::abort();
+    return *p;
+}
+
+template <size_t I, class... Types>
+variant_alternative_t<I, variant<Types...>> &&get(variant<Types...> &&v) {
+    auto *p = get_if<I>(&v);
+    if (!p) ::abort();
+    return std::move(*p);
+}
+
+template <class T, class... Types>
+T &get(variant<Types...> &v) {
+    constexpr size_t I = __var_detail::__index_of<T, 0, Types...>::value;
+    static_assert(I != variant_npos);
+    return get<I>(v);
+}
+
+template <class T, class... Types>
+const T &get(const variant<Types...> &v) {
+    constexpr size_t I = __var_detail::__index_of<T, 0, Types...>::value;
+    static_assert(I != variant_npos);
+    return get<I>(v);
+}
+
+template <class T, class... Types>
+T &&get(variant<Types...> &&v) {
+    constexpr size_t I = __var_detail::__index_of<T, 0, Types...>::value;
+    static_assert(I != variant_npos);
+    return std::move(get<I>(v));
+}
+
+namespace __visit_detail {
+template <size_t I, class Visitor, class Variant>
+decltype(auto) __dispatch_one(Visitor &&vis, Variant &&var) {
+    if constexpr (I + 1 == variant_size_v<remove_cvref_t<Variant>>) {
+        if (var.index() != I) ::abort();
+        return std::invoke(std::forward<Visitor>(vis), std::get<I>(std::forward<Variant>(var)));
+    } else {
+        if (var.index() == I) {
+            return std::invoke(std::forward<Visitor>(vis), std::get<I>(std::forward<Variant>(var)));
+        }
+        return __dispatch_one<I + 1>(std::forward<Visitor>(vis), std::forward<Variant>(var));
+    }
+}
+} // namespace __visit_detail
+
+template <class Visitor, class Variant>
+decltype(auto) visit(Visitor &&vis, Variant &&var) {
+    return __visit_detail::__dispatch_one<0>(std::forward<Visitor>(vis), std::forward<Variant>(var));
+}
+
+} // namespace std
+
+#endif

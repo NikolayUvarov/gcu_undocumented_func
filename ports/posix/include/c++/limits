@@ -1,0 +1,77 @@
+#ifndef _MIND_POSIX_CXX_LIMITS
+#define _MIND_POSIX_CXX_LIMITS
+
+#include <climits>
+#include <cstdint>
+
+namespace std {
+
+template <class T>
+struct numeric_limits {
+    static constexpr bool is_specialized = false;
+};
+
+template <> struct numeric_limits<bool> {
+    static constexpr bool is_specialized = true;
+    static constexpr bool is_signed = false;
+    static constexpr bool is_integer = true;
+    static constexpr int digits = 1;
+    static constexpr bool min() noexcept { return false; }
+    static constexpr bool max() noexcept { return true; }
+    static constexpr bool lowest() noexcept { return false; }
+};
+
+#define __MIND_INT_LIMITS(T, IS_SIG, DIGS, MINV, MAXV) \
+    template <> struct numeric_limits<T> { \
+        static constexpr bool is_specialized = true; \
+        static constexpr bool is_signed = (IS_SIG); \
+        static constexpr bool is_integer = true; \
+        static constexpr int digits = (DIGS); \
+        static constexpr T min() noexcept { return (MINV); } \
+        static constexpr T max() noexcept { return (MAXV); } \
+        static constexpr T lowest() noexcept { return (MINV); } \
+    }
+
+__MIND_INT_LIMITS(char, CHAR_MIN < 0, (CHAR_MIN < 0 ? 7 : 8), CHAR_MIN, CHAR_MAX);
+__MIND_INT_LIMITS(signed char, true, 7, SCHAR_MIN, SCHAR_MAX);
+__MIND_INT_LIMITS(unsigned char, false, 8, 0, UCHAR_MAX);
+__MIND_INT_LIMITS(short, true, 15, SHRT_MIN, SHRT_MAX);
+__MIND_INT_LIMITS(unsigned short, false, 16, 0, USHRT_MAX);
+__MIND_INT_LIMITS(int, true, 31, INT_MIN, INT_MAX);
+__MIND_INT_LIMITS(unsigned int, false, 32, 0U, UINT_MAX);
+__MIND_INT_LIMITS(long, true, 63, LONG_MIN, LONG_MAX);
+__MIND_INT_LIMITS(unsigned long, false, 64, 0UL, ULONG_MAX);
+__MIND_INT_LIMITS(long long, true, 63, LLONG_MIN, LLONG_MAX);
+__MIND_INT_LIMITS(unsigned long long, false, 64, 0ULL, ULLONG_MAX);
+
+#undef __MIND_INT_LIMITS
+
+template <> struct numeric_limits<float> {
+    static constexpr bool is_specialized = true;
+    static constexpr bool is_signed = true;
+    static constexpr bool is_integer = false;
+    static constexpr int digits = __FLT_MANT_DIG__;
+    static constexpr float min() noexcept { return __FLT_MIN__; }
+    static constexpr float max() noexcept { return __FLT_MAX__; }
+    static constexpr float lowest() noexcept { return -__FLT_MAX__; }
+    static constexpr float epsilon() noexcept { return __FLT_EPSILON__; }
+    static constexpr float infinity() noexcept { return __builtin_huge_valf(); }
+    static constexpr float quiet_NaN() noexcept { return __builtin_nanf(""); }
+};
+
+template <> struct numeric_limits<double> {
+    static constexpr bool is_specialized = true;
+    static constexpr bool is_signed = true;
+    static constexpr bool is_integer = false;
+    static constexpr int digits = __DBL_MANT_DIG__;
+    static constexpr double min() noexcept { return __DBL_MIN__; }
+    static constexpr double max() noexcept { return __DBL_MAX__; }
+    static constexpr double lowest() noexcept { return -__DBL_MAX__; }
+    static constexpr double epsilon() noexcept { return __DBL_EPSILON__; }
+    static constexpr double infinity() noexcept { return __builtin_huge_val(); }
+    static constexpr double quiet_NaN() noexcept { return __builtin_nan(""); }
+};
+
+} // namespace std
+
+#endif

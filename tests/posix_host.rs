@@ -254,9 +254,13 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
 
     let mind_cc = root.join("ports/toolchain/mind-cc");
     let mind_cxx = root.join("ports/toolchain/mind-cxx");
+    let mind_cargo = root.join("ports/toolchain/mind-cargo");
     let check_elf = root.join("ports/toolchain/check_elf.py");
     let c_src = root.join("ports/posix/tests/posix_smoke.c");
     let cxx_src = root.join("ports/posix/tests/cxx23_smoke.cpp");
+    let mix_cxx_src = root.join("ports/posix/tests/mixed_ffi_smoke.cpp");
+    let guest_manifest = root.join("ports/posix/tests/rust_ffi_guest/Cargo.toml");
+    let rstd_manifest = root.join("ports/posix/tests/rust_std_smoke/Cargo.toml");
 
     for arch in ["x86_64", "aarch64"] {
         let c_out = base_out.join(format!("posix_smoke_{arch}.elf"));
@@ -303,8 +307,72 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
             .expect("invoke check_elf.py on cxx23");
         assert!(cxx_check.success(), "check_elf.py failed on C++23 ELF for {arch}");
 
+        // Build Rust staticlib guest (`mind_std`) and link it into C++23 STL `mixed_ffi_smoke.cpp`.
+        let guest_a = base_out.join(format!("librust_ffi_guest_{arch}.a"));
+        let guest_status = Command::new(&mind_cargo)
+            .arg("staticlib")
+            .arg("--arch")
+            .arg(arch)
+            .arg("--manifest-path")
+            .arg(&guest_manifest)
+            .arg("-o")
+            .arg(&guest_a)
+            .status()
+            .expect("invoke mind-cargo staticlib");
+        assert!(guest_status.success(), "mind-cargo staticlib failed for {arch}");
+
+        let mix_out = base_out.join(format!("mixed_ffi_smoke_{arch}.elf"));
+        let mix_status = Command::new(&mind_cxx)
+            .arg("--arch")
+            .arg(arch)
+            .arg("-O2")
+            .arg(&mix_cxx_src)
+            .arg(&guest_a)
+            .arg("-o")
+            .arg(&mix_out)
+            .status()
+            .expect("invoke mind-cxx mixed C++23 + Rust staticlib");
+        assert!(mix_status.success(), "mind-cxx mixed C++23 + Rust staticlib failed for {arch}");
+
+        let mix_check = Command::new("python3")
+            .arg("-B")
+            .arg(&check_elf)
+            .arg("--arch")
+            .arg(arch)
+            .arg(&mix_out)
+            .status()
+            .expect("invoke check_elf.py on mixed_ffi");
+        assert!(mix_check.success(), "check_elf.py failed on mixed C++23+Rust ELF for {arch}");
+
+        // Build standalone `mind_std` Rust ELF (`rust_std_smoke`).
+        let rstd_out = base_out.join(format!("rust_std_smoke_{arch}.elf"));
+        let rstd_status = Command::new(&mind_cargo)
+            .arg("elf")
+            .arg("--arch")
+            .arg(arch)
+            .arg("--manifest-path")
+            .arg(&rstd_manifest)
+            .arg("-o")
+            .arg(&rstd_out)
+            .status()
+            .expect("invoke mind-cargo elf");
+        assert!(rstd_status.success(), "mind-cargo elf failed for {arch}");
+
+        let rstd_check = Command::new("python3")
+            .arg("-B")
+            .arg(&check_elf)
+            .arg("--arch")
+            .arg(arch)
+            .arg(&rstd_out)
+            .status()
+            .expect("invoke check_elf.py on rust_std_smoke");
+        assert!(rstd_check.success(), "check_elf.py failed on standalone mind_std ELF for {arch}");
+
         let _ = fs::remove_file(&c_out);
         let _ = fs::remove_file(&cxx_out);
+        let _ = fs::remove_file(&guest_a);
+        let _ = fs::remove_file(&mix_out);
+        let _ = fs::remove_file(&rstd_out);
     }
 }
 

@@ -1,0 +1,211 @@
+#ifndef _MIND_POSIX_CXX_FUNCTIONAL
+#define _MIND_POSIX_CXX_FUNCTIONAL
+
+#include <cstdlib>
+#include <memory>
+#include <new>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+template <class F, class... Args>
+constexpr decltype(auto) invoke(F &&f, Args &&...args) {
+    return forward<F>(f)(forward<Args>(args)...);
+}
+
+template <class T = void>
+struct less {
+    constexpr bool operator()(const T &a, const T &b) const { return a < b; }
+};
+template <>
+struct less<void> {
+    using is_transparent = void;
+    template <class T, class U>
+    constexpr auto operator()(T &&a, U &&b) const -> decltype(forward<T>(a) < forward<U>(b)) {
+        return forward<T>(a) < forward<U>(b);
+    }
+};
+
+template <class T = void>
+struct greater {
+    constexpr bool operator()(const T &a, const T &b) const { return b < a; }
+};
+template <>
+struct greater<void> {
+    using is_transparent = void;
+    template <class T, class U>
+    constexpr auto operator()(T &&a, U &&b) const -> decltype(forward<U>(b) < forward<T>(a)) {
+        return forward<U>(b) < forward<T>(a);
+    }
+};
+
+template <class T = void>
+struct equal_to {
+    constexpr bool operator()(const T &a, const T &b) const { return a == b; }
+};
+template <>
+struct equal_to<void> {
+    using is_transparent = void;
+    template <class T, class U>
+    constexpr auto operator()(T &&a, U &&b) const -> decltype(forward<T>(a) == forward<U>(b)) {
+        return forward<T>(a) == forward<U>(b);
+    }
+};
+
+template <class T = void>
+struct plus {
+    constexpr T operator()(const T &a, const T &b) const { return a + b; }
+};
+template <>
+struct plus<void> {
+    using is_transparent = void;
+    template <class T, class U>
+    constexpr auto operator()(T &&a, U &&b) const -> decltype(forward<T>(a) + forward<U>(b)) {
+        return forward<T>(a) + forward<U>(b);
+    }
+};
+
+template <class T>
+class reference_wrapper {
+    T *_ptr;
+public:
+    using type = T;
+    constexpr reference_wrapper(T &r) noexcept : _ptr(addressof(r)) {}
+    reference_wrapper(T &&) = delete;
+    constexpr operator T &() const noexcept { return *_ptr; }
+    constexpr T &get() const noexcept { return *_ptr; }
+    template <class... Args>
+    constexpr decltype(auto) operator()(Args &&...args) const {
+        return invoke(*_ptr, forward<Args>(args)...);
+    }
+};
+
+template <class T>
+constexpr reference_wrapper<T> ref(T &t) noexcept { return reference_wrapper<T>(t); }
+template <class T>
+constexpr reference_wrapper<const T> cref(const T &t) noexcept { return reference_wrapper<const T>(t); }
+
+template <class>
+class function;
+
+template <class R, class... Args>
+class function<R(Args...)> {
+    struct _Concept {
+        virtual ~_Concept() = default;
+        virtual R call(Args... args) = 0;
+        virtual _Concept *clone(void *sbo, size_t sbo_size) const = 0;
+        virtual bool in_sbo(const void *sbo) const noexcept = 0;
+    };
+
+    template <class F>
+    struct _Model final : _Concept {
+        F fn;
+        template <class G>
+        explicit _Model(G &&g) : fn(forward<G>(g)) {}
+        R call(Args... args) override {
+            if constexpr (is_void_v<R>) {
+                fn(forward<Args>(args)...);
+            } else {
+                return fn(forward<Args>(args)...);
+            }
+        }
+        _Concept *clone(void *sbo, size_t sbo_size) const override {
+            if constexpr (sizeof(_Model) <= 24 && alignof(_Model) <= alignof(max_align_t)) {
+                (void)sbo_size;
+                return ::new (sbo) _Model(fn);
+            } else {
+                (void)sbo;
+                (void)sbo_size;
+                return new _Model(fn);
+            }
+        }
+        bool in_sbo(const void *sbo) const noexcept override {
+            return static_cast<const void *>(this) == sbo;
+        }
+    };
+
+    alignas(max_align_t) unsigned char _sbo[24]{};
+    _Concept *_impl = nullptr;
+
+    void _reset() noexcept {
+        if (_impl) {
+            if (_impl->in_sbo(_sbo)) {
+                _impl->~_Concept();
+            } else {
+                delete _impl;
+            }
+            _impl = nullptr;
+        }
+    }
+public:
+    function() noexcept = default;
+    function(nullptr_t) noexcept {}
+
+    function(const function &other) {
+        if (other._impl) {
+            _impl = other._impl->clone(_sbo, sizeof(_sbo));
+        }
+    }
+
+    function(function &&other) noexcept {
+        if (other._impl) {
+            if (other._impl->in_sbo(other._sbo)) {
+                _impl = other._impl->clone(_sbo, sizeof(_sbo));
+                other._reset();
+            } else {
+                _impl = exchange(other._impl, nullptr);
+            }
+        }
+    }
+
+    template <class F, enable_if_t<
+        !is_same_v<remove_cvref_t<F>, function> &&
+        is_invocable_r_v<R, decay_t<F> &, Args...>, int> = 0>
+    function(F &&f) {
+        using M = _Model<decay_t<F>>;
+        if constexpr (sizeof(M) <= sizeof(_sbo) && alignof(M) <= alignof(max_align_t)) {
+            _impl = ::new (static_cast<void *>(_sbo)) M(forward<F>(f));
+        } else {
+            _impl = new M(forward<F>(f));
+        }
+    }
+
+    function &operator=(const function &other) {
+        if (this != &other) {
+            _reset();
+            if (other._impl) _impl = other._impl->clone(_sbo, sizeof(_sbo));
+        }
+        return *this;
+    }
+
+    function &operator=(function &&other) noexcept {
+        if (this != &other) {
+            _reset();
+            if (other._impl) {
+                if (other._impl->in_sbo(other._sbo)) {
+                    _impl = other._impl->clone(_sbo, sizeof(_sbo));
+                    other._reset();
+                } else {
+                    _impl = exchange(other._impl, nullptr);
+                }
+            }
+        }
+        return *this;
+    }
+
+    function &operator=(nullptr_t) noexcept { _reset(); return *this; }
+
+    ~function() { _reset(); }
+
+    explicit operator bool() const noexcept { return _impl != nullptr; }
+
+    R operator()(Args... args) const {
+        if (!_impl) ::abort();
+        return _impl->call(forward<Args>(args)...);
+    }
+};
+
+} // namespace std
+
+#endif

@@ -1,0 +1,312 @@
+#ifndef _MIND_POSIX_CXX_VECTOR
+#define _MIND_POSIX_CXX_VECTOR
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdlib>
+#include <initializer_list>
+#include <iterator>
+#include <memory>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+template <class T, class Allocator = allocator<T>>
+class vector {
+    T *_data = nullptr;
+    size_t _size = 0;
+    size_t _cap = 0;
+    [[no_unique_address]] Allocator _alloc{};
+
+    void _reallocate(size_t new_cap) {
+        T *fresh = _alloc.allocate(new_cap);
+        for (size_t i = 0; i < _size; ++i) {
+            std::construct_at(fresh + i, std::move(_data[i]));
+            std::destroy_at(_data + i);
+        }
+        if (_data) _alloc.deallocate(_data, _cap);
+        _data = fresh;
+        _cap = new_cap;
+    }
+
+    void _ensure_extra(size_t extra) {
+        if (_size + extra <= _cap) return;
+        size_t next_cap = std::max(_size + extra, _cap == 0 ? size_t(4) : _cap * 2);
+        _reallocate(next_cap);
+    }
+public:
+    using value_type             = T;
+    using allocator_type         = Allocator;
+    using size_type              = size_t;
+    using difference_type        = ptrdiff_t;
+    using reference              = T &;
+    using const_reference        = const T &;
+    using pointer                = T *;
+    using const_pointer          = const T *;
+    using iterator               = T *;
+    using const_iterator         = const T *;
+    using reverse_iterator       = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    constexpr vector() noexcept = default;
+
+    explicit vector(size_type count) {
+        if (count > 0) {
+            _data = _alloc.allocate(count);
+            _cap = count;
+            for (size_type i = 0; i < count; ++i) {
+                std::construct_at(_data + i);
+            }
+            _size = count;
+        }
+    }
+
+    vector(size_type count, const T &value) {
+        if (count > 0) {
+            _data = _alloc.allocate(count);
+            _cap = count;
+            for (size_type i = 0; i < count; ++i) {
+                std::construct_at(_data + i, value);
+            }
+            _size = count;
+        }
+    }
+
+    template <class InputIt, enable_if_t<!is_integral_v<InputIt>, int> = 0>
+    vector(InputIt first, InputIt last) {
+        for (; first != last; ++first) push_back(*first);
+    }
+
+    vector(initializer_list<T> init) {
+        reserve(init.size());
+        for (const auto &v : init) push_back(v);
+    }
+
+    vector(const vector &other) {
+        reserve(other._size);
+        for (size_type i = 0; i < other._size; ++i) {
+            std::construct_at(_data + i, other._data[i]);
+        }
+        _size = other._size;
+    }
+
+    vector(vector &&other) noexcept
+        : _data(exchange(other._data, nullptr)),
+          _size(exchange(other._size, 0)),
+          _cap(exchange(other._cap, 0)),
+          _alloc(std::move(other._alloc)) {}
+
+    vector &operator=(const vector &other) {
+        if (this != &other) {
+            clear();
+            reserve(other._size);
+            for (size_type i = 0; i < other._size; ++i) {
+                std::construct_at(_data + i, other._data[i]);
+            }
+            _size = other._size;
+        }
+        return *this;
+    }
+
+    vector &operator=(vector &&other) noexcept {
+        if (this != &other) {
+            clear();
+            if (_data) _alloc.deallocate(_data, _cap);
+            _data = exchange(other._data, nullptr);
+            _size = exchange(other._size, 0);
+            _cap = exchange(other._cap, 0);
+            _alloc = std::move(other._alloc);
+        }
+        return *this;
+    }
+
+    vector &operator=(initializer_list<T> ilist) {
+        clear();
+        reserve(ilist.size());
+        for (const auto &v : ilist) push_back(v);
+        return *this;
+    }
+
+    ~vector() {
+        clear();
+        if (_data) _alloc.deallocate(_data, _cap);
+    }
+
+    iterator begin() noexcept { return _data; }
+    const_iterator begin() const noexcept { return _data; }
+    const_iterator cbegin() const noexcept { return _data; }
+    iterator end() noexcept { return _data + _size; }
+    const_iterator end() const noexcept { return _data + _size; }
+    const_iterator cend() const noexcept { return _data + _size; }
+
+    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+
+    [[nodiscard]] bool empty() const noexcept { return _size == 0; }
+    size_type size() const noexcept { return _size; }
+    size_type capacity() const noexcept { return _cap; }
+
+    void reserve(size_type new_cap) {
+        if (new_cap > _cap) _reallocate(new_cap);
+    }
+
+    void shrink_to_fit() {
+        if (_size == 0) {
+            if (_data) {
+                _alloc.deallocate(_data, _cap);
+                _data = nullptr;
+                _cap = 0;
+            }
+        } else if (_cap > _size) {
+            _reallocate(_size);
+        }
+    }
+
+    reference operator[](size_type pos) noexcept { return _data[pos]; }
+    const_reference operator[](size_type pos) const noexcept { return _data[pos]; }
+    reference at(size_type pos) {
+        if (pos >= _size) ::abort();
+        return _data[pos];
+    }
+    const_reference at(size_type pos) const {
+        if (pos >= _size) ::abort();
+        return _data[pos];
+    }
+
+    reference front() noexcept { return _data[0]; }
+    const_reference front() const noexcept { return _data[0]; }
+    reference back() noexcept { return _data[_size - 1]; }
+    const_reference back() const noexcept { return _data[_size - 1]; }
+    T *data() noexcept { return _data; }
+    const T *data() const noexcept { return _data; }
+
+    void clear() noexcept {
+        std::destroy(_data, _data + _size);
+        _size = 0;
+    }
+
+    template <class... Args>
+    reference emplace_back(Args &&...args) {
+        _ensure_extra(1);
+        std::construct_at(_data + _size, std::forward<Args>(args)...);
+        return _data[_size++];
+    }
+
+    void push_back(const T &value) {
+        /* Copy first if value aliases inside this vector. */
+        if (_data && &value >= _data && &value < _data + _size) {
+            T copy(value);
+            emplace_back(std::move(copy));
+        } else {
+            emplace_back(value);
+        }
+    }
+
+    void push_back(T &&value) {
+        emplace_back(std::move(value));
+    }
+
+    void pop_back() noexcept {
+        if (_size > 0) {
+            --_size;
+            std::destroy_at(_data + _size);
+        }
+    }
+
+    void resize(size_type count) {
+        if (count < _size) {
+            std::destroy(_data + count, _data + _size);
+            _size = count;
+        } else if (count > _size) {
+            reserve(count);
+            for (size_type i = _size; i < count; ++i) std::construct_at(_data + i);
+            _size = count;
+        }
+    }
+
+    void resize(size_type count, const value_type &value) {
+        if (count < _size) {
+            std::destroy(_data + count, _data + _size);
+            _size = count;
+        } else if (count > _size) {
+            reserve(count);
+            for (size_type i = _size; i < count; ++i) std::construct_at(_data + i, value);
+            _size = count;
+        }
+    }
+
+    iterator insert(const_iterator pos, const T &value) {
+        size_type idx = static_cast<size_type>(pos - _data);
+        T copy(value);
+        _ensure_extra(1);
+        if (idx < _size) {
+            std::construct_at(_data + _size, std::move(_data[_size - 1]));
+            for (size_type i = _size - 1; i > idx; --i) {
+                _data[i] = std::move(_data[i - 1]);
+            }
+            _data[idx] = std::move(copy);
+        } else {
+            std::construct_at(_data + _size, std::move(copy));
+        }
+        ++_size;
+        return _data + idx;
+    }
+
+    iterator erase(const_iterator pos) {
+        return erase(pos, pos + 1);
+    }
+
+    iterator erase(const_iterator first, const_iterator last) {
+        size_type i_first = static_cast<size_type>(first - _data);
+        size_type i_last = static_cast<size_type>(last - _data);
+        size_type count = i_last - i_first;
+        if (count == 0) return _data + i_first;
+        for (size_type i = i_first; i + count < _size; ++i) {
+            _data[i] = std::move(_data[i + count]);
+        }
+        std::destroy(_data + (_size - count), _data + _size);
+        _size -= count;
+        return _data + i_first;
+    }
+
+    void swap(vector &other) noexcept {
+        std::swap(_data, other._data);
+        std::swap(_size, other._size);
+        std::swap(_cap, other._cap);
+    }
+
+    friend bool operator==(const vector &a, const vector &b) {
+        if (a._size != b._size) return false;
+        for (size_type i = 0; i < a._size; ++i) {
+            if (!(a._data[i] == b._data[i])) return false;
+        }
+        return true;
+    }
+    friend bool operator!=(const vector &a, const vector &b) { return !(a == b); }
+    friend bool operator<(const vector &a, const vector &b) {
+        return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+    }
+};
+
+template <class T, class Alloc, class U>
+typename vector<T, Alloc>::size_type erase(vector<T, Alloc> &c, const U &value) {
+    auto it = std::remove(c.begin(), c.end(), value);
+    auto r = static_cast<typename vector<T, Alloc>::size_type>(c.end() - it);
+    c.erase(it, c.end());
+    return r;
+}
+
+template <class T, class Alloc, class Pred>
+typename vector<T, Alloc>::size_type erase_if(vector<T, Alloc> &c, Pred pred) {
+    auto it = std::remove_if(c.begin(), c.end(), pred);
+    auto r = static_cast<typename vector<T, Alloc>::size_type>(c.end() - it);
+    c.erase(it, c.end());
+    return r;
+}
+
+} // namespace std
+
+#endif

@@ -1,0 +1,422 @@
+#ifndef _MIND_POSIX_CXX_STRING
+#define _MIND_POSIX_CXX_STRING
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <iterator>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+class string {
+    static constexpr size_t _SSO_CAP = 22;
+    char *_ptr = nullptr;
+    size_t _len = 0;
+    size_t _cap = _SSO_CAP;
+    char _sso[_SSO_CAP + 1]{};
+
+    bool _is_sso() const noexcept { return _ptr == nullptr; }
+    char *_buf() noexcept { return _is_sso() ? _sso : _ptr; }
+    const char *_buf() const noexcept { return _is_sso() ? _sso : _ptr; }
+
+    void _grow_to(size_t needed) {
+        if (needed <= _cap) return;
+        size_t new_cap = std::max(needed, _cap * 2);
+        char *fresh = static_cast<char *>(::operator new(new_cap + 1));
+        if (_len > 0) std::memcpy(fresh, _buf(), _len);
+        fresh[_len] = '\0';
+        if (!_is_sso()) ::operator delete(_ptr, _cap + 1);
+        _ptr = fresh;
+        _cap = new_cap;
+    }
+
+    void _free_heap() noexcept {
+        if (!_is_sso()) {
+            ::operator delete(_ptr, _cap + 1);
+            _ptr = nullptr;
+            _cap = _SSO_CAP;
+        }
+    }
+public:
+    using value_type             = char;
+    using size_type              = size_t;
+    using difference_type        = ptrdiff_t;
+    using reference              = char &;
+    using const_reference        = const char &;
+    using pointer                = char *;
+    using const_pointer          = const char *;
+    using iterator               = char *;
+    using const_iterator         = const char *;
+    using reverse_iterator       = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    static constexpr size_type npos = string_view::npos;
+
+    string() noexcept { _sso[0] = '\0'; }
+
+    string(const char *s, size_type count) : string() {
+        append(s, count);
+    }
+
+    string(const char *s) : string() {
+        if (s) append(s, std::strlen(s));
+    }
+
+    string(size_type count, char ch) : string() {
+        resize(count, ch);
+    }
+
+    template <class SVLike, enable_if_t<
+        is_convertible_v<const SVLike &, string_view> &&
+        !is_convertible_v<const SVLike &, const char *>, int> = 0>
+    explicit string(const SVLike &sv_like) : string() {
+        string_view sv(sv_like);
+        append(sv.data(), sv.size());
+    }
+
+    string(initializer_list<char> ilist) : string(ilist.begin(), ilist.size()) {}
+
+    template <class InputIt, enable_if_t<!is_integral_v<InputIt>, int> = 0>
+    string(InputIt first, InputIt last) : string() {
+        for (; first != last; ++first) push_back(*first);
+    }
+
+    string(const string &other) : string() {
+        append(other.data(), other.size());
+    }
+
+    string(string &&other) noexcept : string() {
+        if (other._is_sso()) {
+            _len = other._len;
+            std::memcpy(_sso, other._sso, _len + 1);
+        } else {
+            _ptr = other._ptr;
+            _len = other._len;
+            _cap = other._cap;
+            other._ptr = nullptr;
+            other._cap = _SSO_CAP;
+        }
+        other._len = 0;
+        other._sso[0] = '\0';
+    }
+
+    string &operator=(const string &other) {
+        if (this != &other) {
+            clear();
+            append(other.data(), other.size());
+        }
+        return *this;
+    }
+
+    string &operator=(string &&other) noexcept {
+        if (this != &other) {
+            _free_heap();
+            if (other._is_sso()) {
+                _len = other._len;
+                std::memcpy(_sso, other._sso, _len + 1);
+            } else {
+                _ptr = other._ptr;
+                _len = other._len;
+                _cap = other._cap;
+                other._ptr = nullptr;
+                other._cap = _SSO_CAP;
+            }
+            other._len = 0;
+            other._sso[0] = '\0';
+        }
+        return *this;
+    }
+
+    string &operator=(const char *s) {
+        clear();
+        if (s) append(s, std::strlen(s));
+        return *this;
+    }
+
+    string &operator=(string_view sv) {
+        clear();
+        append(sv.data(), sv.size());
+        return *this;
+    }
+
+    string &operator=(char ch) {
+        clear();
+        push_back(ch);
+        return *this;
+    }
+
+    ~string() { _free_heap(); }
+
+    operator string_view() const noexcept { return string_view(_buf(), _len); }
+
+    iterator begin() noexcept { return _buf(); }
+    const_iterator begin() const noexcept { return _buf(); }
+    const_iterator cbegin() const noexcept { return _buf(); }
+    iterator end() noexcept { return _buf() + _len; }
+    const_iterator end() const noexcept { return _buf() + _len; }
+    const_iterator cend() const noexcept { return _buf() + _len; }
+
+    reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+
+    size_type size() const noexcept { return _len; }
+    size_type length() const noexcept { return _len; }
+    size_type capacity() const noexcept { return _cap; }
+    [[nodiscard]] bool empty() const noexcept { return _len == 0; }
+
+    void reserve(size_type new_cap) { _grow_to(new_cap); }
+
+    void clear() noexcept {
+        _len = 0;
+        _buf()[0] = '\0';
+    }
+
+    void resize(size_type count, char ch = '\0') {
+        if (count > _len) {
+            _grow_to(count);
+            std::memset(_buf() + _len, static_cast<unsigned char>(ch), count - _len);
+        }
+        _len = count;
+        _buf()[_len] = '\0';
+    }
+
+    reference operator[](size_type pos) noexcept { return _buf()[pos]; }
+    const_reference operator[](size_type pos) const noexcept { return _buf()[pos]; }
+    reference at(size_type pos) {
+        if (pos >= _len) ::abort();
+        return _buf()[pos];
+    }
+    const_reference at(size_type pos) const {
+        if (pos >= _len) ::abort();
+        return _buf()[pos];
+    }
+
+    reference front() noexcept { return _buf()[0]; }
+    const_reference front() const noexcept { return _buf()[0]; }
+    reference back() noexcept { return _buf()[_len - 1]; }
+    const_reference back() const noexcept { return _buf()[_len - 1]; }
+
+    const char *c_str() const noexcept { return _buf(); }
+    char *data() noexcept { return _buf(); }
+    const char *data() const noexcept { return _buf(); }
+
+    void push_back(char ch) {
+        _grow_to(_len + 1);
+        char *b = _buf();
+        b[_len++] = ch;
+        b[_len] = '\0';
+    }
+
+    void pop_back() noexcept {
+        if (_len > 0) {
+            --_len;
+            _buf()[_len] = '\0';
+        }
+    }
+
+    string &append(const char *s, size_type count) {
+        if (count == 0) return *this;
+        /* Handle self-append safely by copying if s aliases _buf(). */
+        const char *cur = _buf();
+        if (s >= cur && s < cur + _len) {
+            string copy(s, count);
+            return append(copy.data(), copy.size());
+        }
+        _grow_to(_len + count);
+        char *b = _buf();
+        std::memcpy(b + _len, s, count);
+        _len += count;
+        b[_len] = '\0';
+        return *this;
+    }
+
+    string &append(const char *s) {
+        return s ? append(s, std::strlen(s)) : *this;
+    }
+
+    string &append(const string &str) {
+        return append(str.data(), str.size());
+    }
+
+    string &append(string_view sv) {
+        return append(sv.data(), sv.size());
+    }
+
+    string &append(size_type count, char ch) {
+        if (count > 0) {
+            _grow_to(_len + count);
+            char *b = _buf();
+            std::memset(b + _len, static_cast<unsigned char>(ch), count);
+            _len += count;
+            b[_len] = '\0';
+        }
+        return *this;
+    }
+
+    string &operator+=(const string &str) { return append(str); }
+    string &operator+=(string_view sv) { return append(sv); }
+    string &operator+=(const char *s) { return append(s); }
+    string &operator+=(char ch) { push_back(ch); return *this; }
+
+    string substr(size_type pos = 0, size_type count = npos) const {
+        string_view sub = string_view(*this).substr(pos, count);
+        return string(sub.data(), sub.size());
+    }
+
+    string &erase(size_type index = 0, size_type count = npos) {
+        if (index > _len) ::abort();
+        size_type rem = std::min(count, _len - index);
+        char *b = _buf();
+        std::memmove(b + index, b + index + rem, _len - (index + rem) + 1);
+        _len -= rem;
+        return *this;
+    }
+
+    string &replace(size_type pos, size_type count, string_view sv) {
+        if (pos > _len) ::abort();
+        size_type old_len = std::min(count, _len - pos);
+        size_type tail = _len - (pos + old_len);
+        size_type new_len = _len - old_len + sv.size();
+        _grow_to(new_len);
+        char *b = _buf();
+        std::memmove(b + pos + sv.size(), b + pos + old_len, tail);
+        if (sv.size() > 0) std::memcpy(b + pos, sv.data(), sv.size());
+        _len = new_len;
+        b[_len] = '\0';
+        return *this;
+    }
+
+    int compare(string_view sv) const noexcept { return string_view(*this).compare(sv); }
+    bool starts_with(string_view sv) const noexcept { return string_view(*this).starts_with(sv); }
+    bool starts_with(char c) const noexcept { return string_view(*this).starts_with(c); }
+    bool ends_with(string_view sv) const noexcept { return string_view(*this).ends_with(sv); }
+    bool ends_with(char c) const noexcept { return string_view(*this).ends_with(c); }
+    bool contains(string_view sv) const noexcept { return string_view(*this).contains(sv); }
+    bool contains(char c) const noexcept { return string_view(*this).contains(c); }
+    bool contains(const char *s) const noexcept { return string_view(*this).contains(s); }
+
+    size_type find(string_view sv, size_type pos = 0) const noexcept { return string_view(*this).find(sv, pos); }
+    size_type find(char c, size_type pos = 0) const noexcept { return string_view(*this).find(c, pos); }
+    size_type find(const char *s, size_type pos = 0) const noexcept { return string_view(*this).find(s, pos); }
+    size_type rfind(string_view sv, size_type pos = npos) const noexcept { return string_view(*this).rfind(sv, pos); }
+    size_type rfind(char c, size_type pos = npos) const noexcept { return string_view(*this).rfind(c, pos); }
+
+    friend string operator+(const string &lhs, const string &rhs) {
+        string out;
+        out.reserve(lhs.size() + rhs.size());
+        out.append(lhs);
+        out.append(rhs);
+        return out;
+    }
+    friend string operator+(const string &lhs, const char *rhs) {
+        string out;
+        size_t rlen = rhs ? std::strlen(rhs) : 0;
+        out.reserve(lhs.size() + rlen);
+        out.append(lhs);
+        if (rhs) out.append(rhs, rlen);
+        return out;
+    }
+    friend string operator+(const char *lhs, const string &rhs) {
+        string out;
+        size_t llen = lhs ? std::strlen(lhs) : 0;
+        out.reserve(llen + rhs.size());
+        if (lhs) out.append(lhs, llen);
+        out.append(rhs);
+        return out;
+    }
+    friend string operator+(const string &lhs, char rhs) {
+        string out;
+        out.reserve(lhs.size() + 1);
+        out.append(lhs);
+        out.push_back(rhs);
+        return out;
+    }
+
+    friend bool operator==(const string &a, const string &b) noexcept { return string_view(a) == string_view(b); }
+    friend bool operator==(const string &a, const char *b) noexcept { return string_view(a) == string_view(b); }
+    friend bool operator==(const char *a, const string &b) noexcept { return string_view(a) == string_view(b); }
+    friend bool operator==(const string &a, string_view b) noexcept { return string_view(a) == b; }
+    friend bool operator==(string_view a, const string &b) noexcept { return a == string_view(b); }
+    friend bool operator!=(const string &a, const string &b) noexcept { return !(a == b); }
+    friend bool operator!=(const string &a, const char *b) noexcept { return !(a == b); }
+    friend bool operator<(const string &a, const string &b) noexcept { return string_view(a) < string_view(b); }
+};
+
+inline string to_string(int v) {
+    char buf[32];
+    int n = std::snprintf(buf, sizeof(buf), "%d", v);
+    return string(buf, n > 0 ? static_cast<size_t>(n) : 0);
+}
+inline string to_string(long v) {
+    char buf[32];
+    int n = std::snprintf(buf, sizeof(buf), "%ld", v);
+    return string(buf, n > 0 ? static_cast<size_t>(n) : 0);
+}
+inline string to_string(long long v) {
+    char buf[32];
+    int n = std::snprintf(buf, sizeof(buf), "%lld", v);
+    return string(buf, n > 0 ? static_cast<size_t>(n) : 0);
+}
+inline string to_string(unsigned v) {
+    char buf[32];
+    int n = std::snprintf(buf, sizeof(buf), "%u", v);
+    return string(buf, n > 0 ? static_cast<size_t>(n) : 0);
+}
+inline string to_string(unsigned long v) {
+    char buf[32];
+    int n = std::snprintf(buf, sizeof(buf), "%lu", v);
+    return string(buf, n > 0 ? static_cast<size_t>(n) : 0);
+}
+inline string to_string(unsigned long long v) {
+    char buf[32];
+    int n = std::snprintf(buf, sizeof(buf), "%llu", v);
+    return string(buf, n > 0 ? static_cast<size_t>(n) : 0);
+}
+inline string to_string(double v) {
+    char buf[64];
+    int n = std::snprintf(buf, sizeof(buf), "%f", v);
+    return string(buf, n > 0 ? static_cast<size_t>(n) : 0);
+}
+
+inline int stoi(const string &s, size_t *pos = nullptr, int base = 10) {
+    char *end = nullptr;
+    long v = std::strtol(s.c_str(), &end, base);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return static_cast<int>(v);
+}
+inline long stol(const string &s, size_t *pos = nullptr, int base = 10) {
+    char *end = nullptr;
+    long v = std::strtol(s.c_str(), &end, base);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return v;
+}
+inline long long stoll(const string &s, size_t *pos = nullptr, int base = 10) {
+    char *end = nullptr;
+    long long v = std::strtoll(s.c_str(), &end, base);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return v;
+}
+inline unsigned long stoul(const string &s, size_t *pos = nullptr, int base = 10) {
+    char *end = nullptr;
+    unsigned long v = std::strtoul(s.c_str(), &end, base);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return v;
+}
+inline double stod(const string &s, size_t *pos = nullptr) {
+    char *end = nullptr;
+    double v = std::strtod(s.c_str(), &end);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return v;
+}
+
+} // namespace std
+
+#endif

@@ -1,0 +1,203 @@
+#ifndef _MIND_POSIX_CXX_STRING_VIEW
+#define _MIND_POSIX_CXX_STRING_VIEW
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
+
+namespace std {
+
+class string_view {
+    const char *_data = "";
+    size_t _size = 0;
+
+    static constexpr size_t _cstr_len(const char *s) noexcept {
+        if (!s) return 0;
+        size_t n = 0;
+        while (s[n] != '\0') ++n;
+        return n;
+    }
+
+    static constexpr int _cmp_bytes(const char *a, const char *b, size_t n) noexcept {
+        for (size_t i = 0; i < n; ++i) {
+            unsigned char ca = static_cast<unsigned char>(a[i]);
+            unsigned char cb = static_cast<unsigned char>(b[i]);
+            if (ca != cb) return (ca < cb) ? -1 : 1;
+        }
+        return 0;
+    }
+public:
+    using value_type             = char;
+    using pointer                = const char *;
+    using const_pointer          = const char *;
+    using reference              = const char &;
+    using const_reference        = const char &;
+    using const_iterator         = const char *;
+    using iterator               = const_iterator;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    using reverse_iterator       = const_reverse_iterator;
+    using size_type              = size_t;
+    using difference_type        = ptrdiff_t;
+
+    static constexpr size_type npos = static_cast<size_type>(-1);
+
+    constexpr string_view() noexcept = default;
+    constexpr string_view(const string_view &) noexcept = default;
+    constexpr string_view &operator=(const string_view &) noexcept = default;
+    constexpr string_view(const char *s, size_type count) noexcept : _data(s ? s : ""), _size(count) {}
+    constexpr string_view(const char *s) noexcept : _data(s ? s : ""), _size(_cstr_len(s)) {}
+    string_view(nullptr_t) = delete;
+
+    constexpr const_iterator begin() const noexcept { return _data; }
+    constexpr const_iterator cbegin() const noexcept { return _data; }
+    constexpr const_iterator end() const noexcept { return _data + _size; }
+    constexpr const_iterator cend() const noexcept { return _data + _size; }
+    constexpr const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    constexpr const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+
+    constexpr const_reference operator[](size_type pos) const noexcept { return _data[pos]; }
+    constexpr const_reference at(size_type pos) const {
+        if (pos >= _size) ::abort();
+        return _data[pos];
+    }
+    constexpr const_reference front() const noexcept { return _data[0]; }
+    constexpr const_reference back() const noexcept { return _data[_size - 1]; }
+    constexpr const_pointer data() const noexcept { return _data; }
+
+    constexpr size_type size() const noexcept { return _size; }
+    constexpr size_type length() const noexcept { return _size; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return _size == 0; }
+
+    constexpr void remove_prefix(size_type n) noexcept {
+        _data += n;
+        _size -= n;
+    }
+    constexpr void remove_suffix(size_type n) noexcept {
+        _size -= n;
+    }
+    constexpr void swap(string_view &v) noexcept {
+        std::swap(_data, v._data);
+        std::swap(_size, v._size);
+    }
+
+    constexpr string_view substr(size_type pos = 0, size_type count = npos) const {
+        if (pos > _size) ::abort();
+        size_type rlen = std::min(count, _size - pos);
+        return string_view(_data + pos, rlen);
+    }
+
+    constexpr int compare(string_view v) const noexcept {
+        size_type rlen = std::min(_size, v._size);
+        int c = _cmp_bytes(_data, v._data, rlen);
+        if (c != 0) return c;
+        if (_size < v._size) return -1;
+        if (_size > v._size) return 1;
+        return 0;
+    }
+
+    constexpr bool starts_with(string_view sv) const noexcept {
+        return _size >= sv._size && _cmp_bytes(_data, sv._data, sv._size) == 0;
+    }
+    constexpr bool starts_with(char c) const noexcept {
+        return !_size ? false : (_data[0] == c);
+    }
+    constexpr bool starts_with(const char *s) const noexcept {
+        return starts_with(string_view(s));
+    }
+
+    constexpr bool ends_with(string_view sv) const noexcept {
+        return _size >= sv._size && _cmp_bytes(_data + (_size - sv._size), sv._data, sv._size) == 0;
+    }
+    constexpr bool ends_with(char c) const noexcept {
+        return !_size ? false : (_data[_size - 1] == c);
+    }
+    constexpr bool ends_with(const char *s) const noexcept {
+        return ends_with(string_view(s));
+    }
+
+    constexpr size_type find(string_view v, size_type pos = 0) const noexcept {
+        if (pos > _size) return npos;
+        if (v._size == 0) return pos;
+        if (v._size > _size - pos) return npos;
+        size_type limit = _size - v._size;
+        for (size_type i = pos; i <= limit; ++i) {
+            if (_data[i] == v._data[0] && _cmp_bytes(_data + i, v._data, v._size) == 0) {
+                return i;
+            }
+        }
+        return npos;
+    }
+    constexpr size_type find(char c, size_type pos = 0) const noexcept {
+        for (size_type i = pos; i < _size; ++i) {
+            if (_data[i] == c) return i;
+        }
+        return npos;
+    }
+    constexpr size_type find(const char *s, size_type pos = 0) const noexcept {
+        return find(string_view(s), pos);
+    }
+
+    constexpr size_type rfind(string_view v, size_type pos = npos) const noexcept {
+        if (v._size > _size) return npos;
+        size_type start = std::min(pos, _size - v._size);
+        if (v._size == 0) return start;
+        for (size_type i = start + 1; i > 0; --i) {
+            size_type idx = i - 1;
+            if (_cmp_bytes(_data + idx, v._data, v._size) == 0) return idx;
+        }
+        return npos;
+    }
+    constexpr size_type rfind(char c, size_type pos = npos) const noexcept {
+        if (_size == 0) return npos;
+        size_type start = std::min(pos, _size - 1);
+        for (size_type i = start + 1; i > 0; --i) {
+            if (_data[i - 1] == c) return i - 1;
+        }
+        return npos;
+    }
+
+    constexpr size_type find_first_of(string_view chars, size_type pos = 0) const noexcept {
+        for (size_type i = pos; i < _size; ++i) {
+            if (chars.find(_data[i]) != npos) return i;
+        }
+        return npos;
+    }
+
+    constexpr size_type find_first_not_of(string_view chars, size_type pos = 0) const noexcept {
+        for (size_type i = pos; i < _size; ++i) {
+            if (chars.find(_data[i]) == npos) return i;
+        }
+        return npos;
+    }
+
+    /* C++23 contains() */
+    constexpr bool contains(string_view sv) const noexcept { return find(sv) != npos; }
+    constexpr bool contains(char c) const noexcept { return find(c) != npos; }
+    constexpr bool contains(const char *s) const noexcept { return find(s) != npos; }
+
+    friend constexpr bool operator==(string_view a, string_view b) noexcept {
+        return a._size == b._size && _cmp_bytes(a._data, b._data, a._size) == 0;
+    }
+    friend constexpr bool operator!=(string_view a, string_view b) noexcept { return !(a == b); }
+    friend constexpr bool operator<(string_view a, string_view b) noexcept { return a.compare(b) < 0; }
+    friend constexpr bool operator<=(string_view a, string_view b) noexcept { return a.compare(b) <= 0; }
+    friend constexpr bool operator>(string_view a, string_view b) noexcept { return a.compare(b) > 0; }
+    friend constexpr bool operator>=(string_view a, string_view b) noexcept { return a.compare(b) >= 0; }
+};
+
+inline namespace literals {
+inline namespace string_view_literals {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wliteral-suffix"
+constexpr string_view operator""sv(const char *str, size_t len) noexcept {
+    return string_view(str, len);
+}
+#pragma GCC diagnostic pop
+} // namespace string_view_literals
+} // namespace literals
+
+} // namespace std
+
+#endif

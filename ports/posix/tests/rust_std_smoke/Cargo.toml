@@ -1,0 +1,16 @@
+[package]
+name = "rust_std_smoke"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "rust_std_smoke"
+crate-type = ["staticlib"]
+
+[dependencies]
+mind_std = { path = "../../../rust-std" }
+
+[profile.release]
+panic = "abort"
+opt-level = 3

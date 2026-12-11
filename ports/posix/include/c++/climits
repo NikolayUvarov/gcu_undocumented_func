@@ -1,0 +1,4 @@
+#ifndef _MIND_POSIX_CXX_CLIMITS
+#define _MIND_POSIX_CXX_CLIMITS
+#include <limits.h>
+#endif

@@ -1,0 +1,314 @@
+#ifndef _MIND_POSIX_CXX_MEMORY
+#define _MIND_POSIX_CXX_MEMORY
+
+#include <cstddef>
+#include <cstdlib>
+#include <new>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+template <class T>
+constexpr T *addressof(T &arg) noexcept {
+    return __builtin_addressof(arg);
+}
+
+template <class T, class... Args>
+constexpr T *construct_at(T *p, Args &&...args) {
+    return ::new (static_cast<void *>(p)) T(forward<Args>(args)...);
+}
+
+template <class T>
+constexpr void destroy_at(T *p) {
+    if constexpr (!is_trivially_destructible_v<T>) {
+        p->~T();
+    }
+}
+
+template <class ForwardIt>
+constexpr void destroy(ForwardIt first, ForwardIt last) {
+    for (; first != last; ++first) {
+        destroy_at(addressof(*first));
+    }
+}
+
+template <class T>
+struct allocator {
+    using value_type      = T;
+    using size_type       = size_t;
+    using difference_type = ptrdiff_t;
+
+    constexpr allocator() noexcept = default;
+    template <class U>
+    constexpr allocator(const allocator<U> &) noexcept {}
+
+    [[nodiscard]] T *allocate(size_t n) {
+        if (n == 0) return nullptr;
+        if (n > static_cast<size_t>(-1) / sizeof(T)) ::abort();
+        if constexpr (alignof(T) > alignof(max_align_t)) {
+            return static_cast<T *>(::operator new(n * sizeof(T), align_val_t(alignof(T))));
+        } else {
+            return static_cast<T *>(::operator new(n * sizeof(T)));
+        }
+    }
+
+    void deallocate(T *p, size_t n) noexcept {
+        if (!p) return;
+        if constexpr (alignof(T) > alignof(max_align_t)) {
+            ::operator delete(static_cast<void *>(p), n * sizeof(T), align_val_t(alignof(T)));
+        } else {
+            ::operator delete(static_cast<void *>(p), n * sizeof(T));
+        }
+    }
+
+    template <class U>
+    friend constexpr bool operator==(const allocator &, const allocator<U> &) noexcept { return true; }
+};
+
+template <class T>
+struct default_delete {
+    constexpr default_delete() noexcept = default;
+    template <class U, enable_if_t<is_convertible_v<U *, T *>, int> = 0>
+    constexpr default_delete(const default_delete<U> &) noexcept {}
+    void operator()(T *ptr) const noexcept { delete ptr; }
+};
+
+template <class T>
+struct default_delete<T[]> {
+    constexpr default_delete() noexcept = default;
+    void operator()(T *ptr) const noexcept { delete[] ptr; }
+};
+
+template <class T, class Deleter = default_delete<T>>
+class unique_ptr {
+    T *_ptr = nullptr;
+    [[no_unique_address]] Deleter _del{};
+public:
+    using pointer      = T *;
+    using element_type = T;
+    using deleter_type = Deleter;
+
+    constexpr unique_ptr() noexcept = default;
+    constexpr unique_ptr(nullptr_t) noexcept : _ptr(nullptr) {}
+    explicit unique_ptr(T *p) noexcept : _ptr(p) {}
+    unique_ptr(T *p, Deleter d) noexcept : _ptr(p), _del(move(d)) {}
+
+    unique_ptr(const unique_ptr &) = delete;
+    unique_ptr &operator=(const unique_ptr &) = delete;
+
+    unique_ptr(unique_ptr &&other) noexcept : _ptr(other.release()), _del(move(other._del)) {}
+    template <class U, class E, enable_if_t<is_convertible_v<U *, T *> && is_convertible_v<E, Deleter>, int> = 0>
+    unique_ptr(unique_ptr<U, E> &&other) noexcept : _ptr(other.release()), _del(move(other.get_deleter())) {}
+
+    unique_ptr &operator=(unique_ptr &&other) noexcept {
+        if (this != &other) {
+            reset(other.release());
+            _del = move(other._del);
+        }
+        return *this;
+    }
+
+    template <class U, class E, enable_if_t<is_convertible_v<U *, T *> && is_convertible_v<E, Deleter>, int> = 0>
+    unique_ptr &operator=(unique_ptr<U, E> &&other) noexcept {
+        reset(other.release());
+        _del = move(other.get_deleter());
+        return *this;
+    }
+
+    unique_ptr &operator=(nullptr_t) noexcept { reset(); return *this; }
+
+    ~unique_ptr() { reset(); }
+
+    T *release() noexcept { return exchange(_ptr, nullptr); }
+    void reset(T *p = nullptr) noexcept {
+        T *old = exchange(_ptr, p);
+        if (old) _del(old);
+    }
+    void swap(unique_ptr &other) noexcept {
+        std::swap(_ptr, other._ptr);
+        std::swap(_del, other._del);
+    }
+
+    T *get() const noexcept { return _ptr; }
+    Deleter &get_deleter() noexcept { return _del; }
+    const Deleter &get_deleter() const noexcept { return _del; }
+    explicit operator bool() const noexcept { return _ptr != nullptr; }
+
+    add_lvalue_reference_t<T> operator*() const noexcept { return *_ptr; }
+    T *operator->() const noexcept { return _ptr; }
+
+    friend bool operator==(const unique_ptr &a, const unique_ptr &b) noexcept { return a._ptr == b._ptr; }
+    friend bool operator==(const unique_ptr &a, nullptr_t) noexcept { return a._ptr == nullptr; }
+    friend bool operator==(nullptr_t, const unique_ptr &a) noexcept { return a._ptr == nullptr; }
+    friend bool operator!=(const unique_ptr &a, const unique_ptr &b) noexcept { return a._ptr != b._ptr; }
+    friend bool operator!=(const unique_ptr &a, nullptr_t) noexcept { return a._ptr != nullptr; }
+    friend bool operator!=(nullptr_t, const unique_ptr &a) noexcept { return a._ptr != nullptr; }
+};
+
+template <class T, class Deleter>
+class unique_ptr<T[], Deleter> {
+    T *_ptr = nullptr;
+    [[no_unique_address]] Deleter _del{};
+public:
+    using pointer      = T *;
+    using element_type = T;
+    using deleter_type = Deleter;
+
+    constexpr unique_ptr() noexcept = default;
+    constexpr unique_ptr(nullptr_t) noexcept : _ptr(nullptr) {}
+    explicit unique_ptr(T *p) noexcept : _ptr(p) {}
+
+    unique_ptr(const unique_ptr &) = delete;
+    unique_ptr &operator=(const unique_ptr &) = delete;
+
+    unique_ptr(unique_ptr &&other) noexcept : _ptr(other.release()), _del(move(other._del)) {}
+    unique_ptr &operator=(unique_ptr &&other) noexcept {
+        if (this != &other) {
+            reset(other.release());
+            _del = move(other._del);
+        }
+        return *this;
+    }
+    ~unique_ptr() { reset(); }
+
+    T *release() noexcept { return exchange(_ptr, nullptr); }
+    void reset(T *p = nullptr) noexcept {
+        T *old = exchange(_ptr, p);
+        if (old) _del(old);
+    }
+
+    T *get() const noexcept { return _ptr; }
+    explicit operator bool() const noexcept { return _ptr != nullptr; }
+    T &operator[](size_t i) const noexcept { return _ptr[i]; }
+};
+
+template <class T, class... Args, enable_if_t<!is_array_v<T>, int> = 0>
+unique_ptr<T> make_unique(Args &&...args) {
+    return unique_ptr<T>(new T(forward<Args>(args)...));
+}
+
+template <class T, enable_if_t<is_array_v<T>, int> = 0>
+unique_ptr<T> make_unique(size_t n) {
+    using Elem = remove_extent_t<T>;
+    return unique_ptr<T>(new Elem[n]());
+}
+
+namespace __sp_detail {
+struct __ctrl_base {
+    size_t refs = 1;
+    virtual ~__ctrl_base() = default;
+    virtual void destroy_obj() noexcept = 0;
+};
+
+template <class T>
+struct __ctrl_ptr final : __ctrl_base {
+    T *ptr;
+    explicit __ctrl_ptr(T *p) noexcept : ptr(p) {}
+    void destroy_obj() noexcept override { delete ptr; }
+};
+
+template <class T>
+struct __ctrl_inplace final : __ctrl_base {
+    alignas(T) unsigned char storage[sizeof(T)];
+    template <class... Args>
+    explicit __ctrl_inplace(Args &&...args) {
+        ::new (static_cast<void *>(storage)) T(forward<Args>(args)...);
+    }
+    T *get() noexcept { return reinterpret_cast<T *>(storage); }
+    void destroy_obj() noexcept override { get()->~T(); }
+};
+} // namespace __sp_detail
+
+template <class T>
+class shared_ptr {
+    T *_ptr = nullptr;
+    __sp_detail::__ctrl_base *_ctrl = nullptr;
+
+    template <class U> friend class shared_ptr;
+    template <class U, class... Args> friend shared_ptr<U> make_shared(Args &&...args);
+
+    shared_ptr(T *p, __sp_detail::__ctrl_base *c) noexcept : _ptr(p), _ctrl(c) {}
+
+    void _dec() noexcept {
+        if (_ctrl) {
+            if (--_ctrl->refs == 0) {
+                _ctrl->destroy_obj();
+                delete _ctrl;
+            }
+            _ctrl = nullptr;
+            _ptr = nullptr;
+        }
+    }
+public:
+    using element_type = T;
+
+    constexpr shared_ptr() noexcept = default;
+    constexpr shared_ptr(nullptr_t) noexcept {}
+    template <class U, enable_if_t<is_convertible_v<U *, T *>, int> = 0>
+    explicit shared_ptr(U *p) : _ptr(p), _ctrl(p ? new __sp_detail::__ctrl_ptr<U>(p) : nullptr) {}
+
+    shared_ptr(const shared_ptr &other) noexcept : _ptr(other._ptr), _ctrl(other._ctrl) {
+        if (_ctrl) ++_ctrl->refs;
+    }
+    template <class U, enable_if_t<is_convertible_v<U *, T *>, int> = 0>
+    shared_ptr(const shared_ptr<U> &other) noexcept : _ptr(other._ptr), _ctrl(other._ctrl) {
+        if (_ctrl) ++_ctrl->refs;
+    }
+
+    shared_ptr(shared_ptr &&other) noexcept : _ptr(exchange(other._ptr, nullptr)), _ctrl(exchange(other._ctrl, nullptr)) {}
+    template <class U, enable_if_t<is_convertible_v<U *, T *>, int> = 0>
+    shared_ptr(shared_ptr<U> &&other) noexcept : _ptr(exchange(other._ptr, nullptr)), _ctrl(exchange(other._ctrl, nullptr)) {}
+
+    shared_ptr &operator=(const shared_ptr &other) noexcept {
+        if (this != &other) {
+            _dec();
+            _ptr = other._ptr;
+            _ctrl = other._ctrl;
+            if (_ctrl) ++_ctrl->refs;
+        }
+        return *this;
+    }
+
+    shared_ptr &operator=(shared_ptr &&other) noexcept {
+        if (this != &other) {
+            _dec();
+            _ptr = exchange(other._ptr, nullptr);
+            _ctrl = exchange(other._ctrl, nullptr);
+        }
+        return *this;
+    }
+
+    ~shared_ptr() { _dec(); }
+
+    void reset() noexcept { _dec(); }
+    template <class U>
+    void reset(U *p) {
+        _dec();
+        if (p) {
+            _ptr = p;
+            _ctrl = new __sp_detail::__ctrl_ptr<U>(p);
+        }
+    }
+
+    T *get() const noexcept { return _ptr; }
+    add_lvalue_reference_t<T> operator*() const noexcept { return *_ptr; }
+    T *operator->() const noexcept { return _ptr; }
+    size_t use_count() const noexcept { return _ctrl ? _ctrl->refs : 0; }
+    explicit operator bool() const noexcept { return _ptr != nullptr; }
+
+    friend bool operator==(const shared_ptr &a, const shared_ptr &b) noexcept { return a._ptr == b._ptr; }
+    friend bool operator==(const shared_ptr &a, nullptr_t) noexcept { return a._ptr == nullptr; }
+    friend bool operator!=(const shared_ptr &a, const shared_ptr &b) noexcept { return a._ptr != b._ptr; }
+    friend bool operator!=(const shared_ptr &a, nullptr_t) noexcept { return a._ptr != nullptr; }
+};
+
+template <class T, class... Args>
+shared_ptr<T> make_shared(Args &&...args) {
+    auto *c = new __sp_detail::__ctrl_inplace<T>(forward<Args>(args)...);
+    return shared_ptr<T>(c->get(), c);
+}
+
+} // namespace std
+
+#endif
