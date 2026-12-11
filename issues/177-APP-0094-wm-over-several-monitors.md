@@ -93,6 +93,7 @@ With QEMU's two outputs (or two screens in `BootInfo`), `wm` shows a window on e
   - the event then carries that pixel's cell, so a click or a drag there acts where the pointer is drawn.
   - `wm` builds for x86_64 and aarch64 with no warnings, and the host tests pass (63).
   - QEMU has one screen, where the call is never made; a machine with screens of different sizes (the Ryzen's) is its check.
+  - The QEMU `wm` suite passed on x86-64 at `767703cf5` (i9 through Effector, QEMU 8.2.2, 4 CPUs), 18 checks, the desk lent and the pointer's among them.
 - **The pointer across screens** waits for `KRN`: on screens of different sizes it can go where no screen shows, and `wm` cannot put it back without a call in `libmind`'s input (`requests-KRN.md`, 2026-12-10).
 - **Not yet:**
   - two screens in QEMU, which would show the rows on a machine;
