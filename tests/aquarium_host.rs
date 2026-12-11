@@ -18,7 +18,7 @@ use std::rc::Rc;
 #[path = "../wm/src/aquarium/mod.rs"]
 mod aquarium;
 
-use aquarium::fish::{Design, Fish, Role, DESIGNS, HUNGRY};
+use aquarium::fish::{Design, Fish, Role, Spine, DESIGNS, HUNGRY, JOINTS};
 use aquarium::food::{Shrimp, PER_SEGMENT, RESPAWN};
 use aquarium::draw::{ahead, beam_at, shafts, Grid, Tint, View, FIN, FISH, FOG_FAR, FOG_NEAR, FOOD, WATER};
 use aquarium::math::{self, atan2, cos, exp_neg, mul, q, sin, sqrt, turn_to, Rng, F, ONE, V3};
@@ -692,6 +692,58 @@ fn beams_follow_the_camera_through_first_person_and_showcase() {
         eprintln!("{:?}: {} turns and {} moves seen", motion, turned, moved);
         assert!(turned >= 5 && turned + moved >= 20, "{:?}: {} turns, {} moves", motion, turned, moved);
     }
+}
+
+// 000-APP-0177 ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_moray_turns_along_its_body_from_head_to_tail() {
+    // A moray swimming straight on: its spine stays straight.
+    let mut f = Fish::new(7, Design::Moray, q!(1.4), Role::Wander, V3::default(), 0, Rng::new(1));
+    (f.target, f.cruise) = (V3::new(q!(500.0), 0, 0), ONE);
+    for _ in 0..200 { f.step(); }
+    assert_eq!(f.spine, Spine::default(), "straight on, straight");
+    // Its aim swung to one side: the head turns first, the joints after it one by one as it swims, the tail last.
+    f.target = f.pos.add(V3::new(0, 0, q!(40.0)));
+    let (mut most, mut when) = ([0; JOINTS], [0usize; JOINTS]);
+    let mut bent_most = 0;
+    for step in 0..400 {
+        f.step();
+        for k in 0..JOINTS {
+            if f.spine.yaw[k].abs() > most[k] { (most[k], when[k]) = (f.spine.yaw[k].abs(), step); }
+            // each joint within its bounds of the one before it and of the head
+            let before = if k == 0 { 0 } else { f.spine.yaw[k - 1] };
+            assert!((f.spine.yaw[k] - before).abs() <= q!(0.04) + 1 && f.spine.yaw[k].abs() <= q!(0.2), "step {} joint {}: {:?}", step, k, f.spine.yaw);
+        }
+        bent_most = bent_most.max(f.bent(ONE, f.length).2.abs());
+    }
+    eprintln!("the joints' most: {:?} at steps {:?}", most.iter().map(|&m| m as f64 / 65536.0).collect::<Vec<_>>(), when);
+    assert!(when.windows(2).all(|w| w[0] <= w[1]) && when[JOINTS - 1] > when[0] + 10, "the turn travels to the tail: {:?}", when);
+    assert!(most[JOINTS - 1] > q!(0.05) && most[JOINTS - 1] >= most[0], "the tail lags the head: {:?}", most);
+    // the body is bent meanwhile, its tail a fifth of its length and more off the line of its head
+    assert!(bent_most > f.length / 5, "the tail off the line by {}", bent_most as f64 / 65536.0);
+    // and straight again once the fish swims on along its new way
+    (f.target, f.cruise) = (f.pos.add(f.heading().scale(q!(500.0))), ONE);
+    for _ in 0..400 { f.step(); }
+    assert!(f.spine.yaw.iter().chain(&f.spine.pitch).all(|o| o.abs() < q!(0.01)), "straight again: {:?}", f.spine);
+    // The others keep no spine; the same steps give the same spine.
+    let mut g = Fish::new(8, Design::Tang, ONE, Role::Wander, V3::default(), 0, Rng::new(1));
+    g.target = V3::new(0, 0, q!(40.0));
+    for _ in 0..200 { g.step(); }
+    assert_eq!((g.spine, g.bent(ONE, ONE).0), (Spine::default(), 0));
+    let twin = |n: usize| { let mut m = Fish::new(9, Design::Moray, q!(1.4), Role::Wander, V3::default(), 0, Rng::new(3)); m.target = V3::new(q!(3.0), q!(1.0), q!(9.0)); for _ in 0..n { m.step(); } m.spine };
+    assert_eq!(twin(300), twin(300));
+    // A moray's spine within its bounds through half an hour of a reef's life, whatever it swims after.
+    let mut a = Aquarium::new(settings(Motion::Travel), 11, 120, 40).unwrap();
+    let mut seen = 0;
+    for _ in 0..36_000 / 4 {
+        a.advance(4 * STEP_MS);
+        for m in a.world().fish.iter().filter(|m| m.design == Design::Moray) {
+            seen += 1;
+            assert!(m.spine.yaw.iter().chain(&m.spine.pitch).all(|o| o.abs() <= q!(0.2)), "{:?}", m.spine);
+        }
+    }
+    assert!(seen > 0, "no moray met");
 }
 
 // 000-APP-0175 ---------------------------------------------------------------------------------------------------
