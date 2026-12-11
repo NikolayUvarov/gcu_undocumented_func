@@ -1,0 +1,26 @@
+#ifndef _MIND_POSIX_CXX_CSTDLIB
+#define _MIND_POSIX_CXX_CSTDLIB
+
+#include <stdlib.h>
+
+namespace std {
+using ::malloc;
+using ::calloc;
+using ::realloc;
+using ::free;
+using ::abort;
+using ::exit;
+using ::atexit;
+using ::getenv;
+using ::setenv;
+using ::unsetenv;
+using ::strtol;
+using ::strtoll;
+using ::strtoul;
+using ::strtoull;
+using ::strtod;
+using ::qsort;
+using ::bsearch;
+}
+
+#endif

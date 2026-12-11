@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# Cross C++23 compiler/linker wrapper targeting MIND Core user space (`x86_64-unknown-mind` / `aarch64-unknown-mind`)
+# over `ports/posix/` (`libmind_posix.a`) and `rust-lld` (650-DEV-0003 Phase A).
+# Kept strictly outside `02_build.sh` per issue 264.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PORTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+POSIX_DIR="${PORTS_DIR}/posix"
+INCLUDE_DIR="${POSIX_DIR}/include"
+CXX_INCLUDE_DIR="${INCLUDE_DIR}/c++"
+LINKER_SCRIPT="${SCRIPT_DIR}/linker.ld"
+
+ARCH="x86_64"
+COMPILE_ONLY=0
+OUT_FILE=""
+USER_ARGS=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --arch)
+            ARCH="$2"
+            shift 2
+            ;;
+        --arch=*)
+            ARCH="${1#--arch=}"
+            shift
+            ;;
+        --target=x86_64-unknown-mind|--target=x86_64*)
+            ARCH="x86_64"
+            shift
+            ;;
+        --target=aarch64-unknown-mind|--target=aarch64*)
+            ARCH="aarch64"
+            shift
+            ;;
+        -c|-S|-E)
+            COMPILE_ONLY=1
+            USER_ARGS+=("$1")
+            shift
+            ;;
+        -o)
+            OUT_FILE="$2"
+            shift 2
+            ;;
+        *)
+            USER_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+case "${ARCH}" in
+    x86_64)
+        CLANG_TRIPLE="x86_64-unknown-none-elf"
+        GXX_FALLBACK="g++"
+        ARCH_CXXFLAGS=("-m64" "-mno-red-zone")
+        ;;
+    aarch64)
+        CLANG_TRIPLE="aarch64-unknown-none-elf"
+        GXX_FALLBACK="aarch64-linux-gnu-g++"
+        ARCH_CXXFLAGS=()
+        ;;
+    *)
+        echo "mind-cxx: unsupported architecture '${ARCH}' (expected x86_64 or aarch64)" >&2
+        exit 2
+        ;;
+esac
+
+if [[ -n "${MIND_CXX:-}" ]]; then
+    CXX_CMD=("${MIND_CXX}")
+    if "${MIND_CXX}" --version 2>/dev/null | grep -qi clang; then
+        CXX_CMD+=("--target=${CLANG_TRIPLE}")
+    fi
+elif command -v clang++ >/dev/null 2>&1; then
+    CXX_CMD=("clang++" "--target=${CLANG_TRIPLE}")
+elif command -v "${GXX_FALLBACK}" >/dev/null 2>&1; then
+    CXX_CMD=("${GXX_FALLBACK}")
+else
+    echo "mind-cxx: neither clang++ nor ${GXX_FALLBACK} is installed on host" >&2
+    exit 1
+fi
+
+COMMON_CXXFLAGS=(
+    "-std=gnu++23"
+    "-ffreestanding"
+    "-nostdinc"
+    "-nostdinc++"
+    "-isystem" "${CXX_INCLUDE_DIR}"
+    "-isystem" "${INCLUDE_DIR}"
+    "-fPIE"
+    "-fno-plt"
+    "-fvisibility=hidden"
+    "-fno-exceptions"
+    "-fno-rtti"
+    "-fno-stack-protector"
+    "-fno-unwind-tables"
+    "-fno-asynchronous-unwind-tables"
+    "-ffunction-sections"
+    "-fdata-sections"
+    "-D__MIND__=1"
+    "${ARCH_CXXFLAGS[@]}"
+)
+
+if [[ ${COMPILE_ONLY} -eq 1 ]]; then
+    OUT_ARGS=()
+    if [[ -n "${OUT_FILE}" ]]; then
+        OUT_ARGS=("-o" "${OUT_FILE}")
+    fi
+    exec "${CXX_CMD[@]}" "${COMMON_CXXFLAGS[@]}" "${USER_ARGS[@]}" "${OUT_ARGS[@]}"
+fi
+
+if [[ -z "${OUT_FILE}" ]]; then
+    OUT_FILE="a.elf"
+fi
+
+TARGET_ROOT="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
+STATICLIB="${TARGET_ROOT}/${ARCH}-unknown-mind/release/libmind_posix.a"
+if [[ ! -f "${STATICLIB}" ]]; then
+    "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}"
+fi
+
+RUSTC_SYSROOT="$(rustc --print sysroot)"
+HOST_TRIPLE="$(rustc -vV | awk '/^host:/ { print $2 }')"
+RUST_LLD="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/rust-lld"
+if [[ ! -x "${RUST_LLD}" ]]; then
+    if command -v ld.lld >/dev/null 2>&1; then
+        RUST_LLD="$(command -v ld.lld)"
+    else
+        echo "mind-cxx: rust-lld not found at ${RUST_LLD}" >&2
+        exit 1
+    fi
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+
+OBJ_FILES=()
+COMPILE_FLAGS=()
+LINK_EXTRAS=()
+idx=0
+
+for arg in "${USER_ARGS[@]}"; do
+    case "${arg}" in
+        *.cc|*.cpp|*.cxx|*.C)
+            obj="${TMP_DIR}/obj_${idx}.o"
+            idx=$((idx + 1))
+            "${CXX_CMD[@]}" "${COMMON_CXXFLAGS[@]}" "${COMPILE_FLAGS[@]}" -c "${arg}" -o "${obj}"
+            OBJ_FILES+=("${obj}")
+            ;;
+        *.c)
+            obj="${TMP_DIR}/obj_${idx}.o"
+            idx=$((idx + 1))
+            "${SCRIPT_DIR}/mind-cc" --arch "${ARCH}" "${COMPILE_FLAGS[@]}" -c "${arg}" -o "${obj}"
+            OBJ_FILES+=("${obj}")
+            ;;
+        *.o|*.a)
+            OBJ_FILES+=("${arg}")
+            ;;
+        -Wl,*)
+            IFS=',' read -r -a wl_parts <<< "${arg#-Wl,}"
+            LINK_EXTRAS+=("${wl_parts[@]}")
+            ;;
+        -lm|-lpthread|-lc|-ldl|-lrt|-lstdc++|-lc++)
+            ;;
+        *)
+            COMPILE_FLAGS+=("${arg}")
+            ;;
+    esac
+done
+
+if [[ ${#OBJ_FILES[@]} -eq 0 ]]; then
+    echo "mind-cxx: no input source or object files" >&2
+    exit 2
+fi
+
+"${RUST_LLD}" -flavor gnu \
+    -pie \
+    --no-dynamic-linker \
+    -Bsymbolic \
+    --pack-dyn-relocs=none \
+    --gc-sections \
+    -z max-page-size=4096 \
+    -z notext \
+    -u _start \
+    -T "${LINKER_SCRIPT}" \
+    "${OBJ_FILES[@]}" \
+    "${STATICLIB}" \
+    "${LINK_EXTRAS[@]}" \
+    -o "${OUT_FILE}"
+
+python3 -B "${SCRIPT_DIR}/check_elf.py" --quiet --arch "${ARCH}" "${OUT_FILE}"

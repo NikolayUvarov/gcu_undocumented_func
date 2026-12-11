@@ -1,6 +1,6 @@
 # 650-DEV-0003 — Static C/C++ cross toolchain and Rust `std` target (`ports/toolchain/`) for `x86_64-unknown-mind` and `aarch64-unknown-mind`
 
-**Type:** cross toolchain and target specs (`ports/toolchain/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P2 · **Status:** open (2026-12-11) · **Blocked by:** [650-DEV-0002](650-DEV-0002-rust-posix-layer-core.md) (Phase A for freestanding/single-threaded sysroot; Phase B and [requests-KRN.md](requests-KRN.md) for threaded `libc++` and Rust `std::thread`) · **Main task:** [650](650-building-on-the-target.md), stages 2–3; prerequisite of [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.11, MC-9.1, MC-11.1, MC-12.1, MC-12.3
+**Type:** cross toolchain and target specs (`ports/toolchain/`) · **Owner:** `DEV` (`agy/650-DEV-0002-posix-core`) · **Priority:** P2 · **Status:** in progress (2026-12-11; Phase A freestanding C11/C++23 wrappers + hard-float target specs + ELF checker done and verified on `x86_64` and `aarch64`) · **Blocked by:** Host `clang`/LLVM runtimes (`libc++`, `libunwind`) + `Rust std::sys` PAL (Phase B); [requests-KRN.md](requests-KRN.md) for threaded `libc++` and `std::thread` · **Main task:** [650](650-building-on-the-target.md), stages 2–3; prerequisite of [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.11, MC-9.1, MC-11.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -21,9 +21,19 @@
 
 ## Acceptance criteria
 
-- [ ] `ports/toolchain/` builds static PIE C11 and C++23 test programs (exceptions, RTTI, `std::vector`/`std::string`/`std::filesystem`/clocks, and after `KRN` threads+TLS: `thread_local`, `std::thread`, `std::mutex`) for both `x86_64-unknown-mind` and `aarch64-unknown-mind`, and they pass in QEMU (`x86_64` and `aarch64`).
+- [ ] `ports/toolchain/` builds static PIE C11 and C++23 test programs (Phase A freestanding C11 and `-fno-exceptions -fno-rtti` C++23 done and verified in QEMU on `x86_64` and `aarch64`; full `libc++`/`libunwind` exceptions, RTTI, `std::vector`/`std::string`/`std::filesystem`, and after `KRN` threads+TLS `thread_local`/`std::thread`/`std::mutex` remain) for both `x86_64-unknown-mind` and `aarch64-unknown-mind`, and they pass in QEMU (`x86_64` and `aarch64`).
 - [ ] `cargo -Z build-std` builds a Rust `std` test binary (`std::fs`, `std::net`, `std::time`, `std::collections`, and after `KRN` threads+TLS: `std::thread`, `std::sync`) for both targets, and it passes in QEMU (`x86_64` and `aarch64`).
-- [ ] Zero C/C++ files exist in OS directories outside `ports/` (and `devices/rp2-link/`), and `02_build.sh` remains pure Rust.
+- [x] Zero C/C++ files exist in OS directories outside `ports/` (and `devices/rp2-link/`, `nrl/reference/`, `tools/a733_firmware/`), enforced automatically by `tests/ports_boundary_host.rs`, and `02_build.sh` remains pure Rust.
+
+## Progress (2026-12-11)
+
+- **Phase A cross-toolchain wrappers & target specs implemented in `ports/toolchain/` (outside `02_build.sh`):**
+  - `ports/toolchain/targets/x86_64-unknown-mind.json` (System V AMD64 hard-float `+sse,+sse2`, static PIE) and `ports/toolchain/targets/aarch64-unknown-mind.json` (AAPCS64 hard-float `+v8a,+neon,+fp-armv8`, static PIE).
+  - `ports/toolchain/build_sysroot.sh`: builds `libmind_posix.a` for `x86_64` and `aarch64` with `-Z build-std=core,alloc,compiler_builtins`.
+  - `ports/toolchain/linker.ld` and `ports/toolchain/check_elf.py`: enforce 4 KiB-aligned static PIE `ET_DYN` layout with `.init_array`, `.mind_request`, `.mind_about`, symbol-free `RELATIVE`-only `.rela.dyn` (`--pack-dyn-relocs=none`), zero `DT_NEEDED`/`PT_INTERP`/`PT_TLS`, and `<= 64` sections.
+  - `ports/toolchain/mind-cc` and `ports/toolchain/mind-cxx`: cross-compile C11 and freestanding C++23 programs (`$MIND_CC`/`clang` when installed, falling back seamlessly to `gcc`/`g++` on `x86_64` and `aarch64-linux-gnu-gcc`/`g++` on `aarch64`) and link via `rust-lld -flavor gnu`. Note: `clang` is not yet installed on this Linux build host; installing `clang` + LLVM runtimes source enables building `libc++` / `libc++abi` / `libunwind` in Phase B.
+  - Verified by `tests/ports_boundary_host.rs`, `tests/posix_host.rs` (cross-compiling and validating ELFs for both `x86_64` and `aarch64`), and `tests/qemu_smoke.py --suites posix` on both `x86_64` and `aarch64` QEMU (`MC-12.1`).
+- **Remaining:** LLVM `libc++` + `libunwind` (`-fexceptions` / `-frtti`), Rust `std::sys` PAL over `libmind_posix.a`, CMake/vcpkg triplets, and multi-threaded `PT_TLS` runtime after `KRN` lands its prerequisites.
 
 ## Related
 

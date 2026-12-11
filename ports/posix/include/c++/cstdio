@@ -1,0 +1,26 @@
+#ifndef _MIND_POSIX_CXX_CSTDIO
+#define _MIND_POSIX_CXX_CSTDIO
+
+#include <stdio.h>
+
+namespace std {
+using ::FILE;
+using ::fopen;
+using ::fclose;
+using ::fflush;
+using ::fread;
+using ::fwrite;
+using ::fgets;
+using ::fputs;
+using ::puts;
+using ::fseek;
+using ::ftell;
+using ::printf;
+using ::fprintf;
+using ::snprintf;
+using ::sscanf;
+using ::remove;
+using ::rename;
+}
+
+#endif

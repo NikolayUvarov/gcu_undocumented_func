@@ -1,0 +1,28 @@
+#![no_std]
+//! `mind_posix` (`ports/posix/`, 650-DEV-0002 Phase A): thin `#![no_std]` + `alloc` Rust C11/POSIX compatibility
+//! library over `libmind` for ports kept strictly outside MIND Core's OS tree (issue 264).
+//!
+//! Exports `libmind_posix.a` (`staticlib`) for `x86_64-unknown-mind` and `aarch64-unknown-mind`.
+//! Capabilities are never ambient: file descriptors act strictly within the VFS endpoint/scope granted to the task,
+//! sockets act strictly over the `SLOT_NETWORK` flow grant, and operations awaiting `KRN` support (`pthread_create`,
+//! `fork`/`execve`, `MAP_SHARED` writable `mmap`) fail explicitly with `ENOSYS` / `ENOTSUP` (MC-3.1, MC-12.3).
+
+extern crate alloc;
+
+pub mod arena;
+pub mod crt;
+pub mod ctype_c;
+pub mod cxx_rt;
+pub mod errno_c;
+pub mod fd;
+pub mod format_c;
+pub mod math_c;
+pub mod mem_c;
+pub mod net_c;
+pub mod path_util;
+pub mod pipe_buf;
+pub mod pthread_c;
+pub mod stdio_c;
+pub mod stdlib_c;
+pub mod string_c;
+pub mod time_c;

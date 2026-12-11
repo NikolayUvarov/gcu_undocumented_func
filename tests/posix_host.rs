@@ -1,0 +1,320 @@
+//! Host unit & cross-ELF verification suite for `ports/posix/` (`650-DEV-0002` Phase A) and `ports/toolchain/`
+//! (`650-DEV-0003` Phase A).
+
+extern crate alloc;
+
+use core::ffi::c_void;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[path = "../ports/posix/src/arena.rs"]
+#[allow(dead_code)]
+mod arena;
+#[path = "../ports/posix/src/errno_c.rs"]
+#[allow(dead_code)]
+mod errno_c;
+#[path = "../ports/posix/src/format_c.rs"]
+#[allow(dead_code)]
+mod format_c;
+#[path = "../ports/posix/src/math_c.rs"]
+#[allow(dead_code)]
+mod math_c;
+#[path = "../ports/posix/src/path_util.rs"]
+#[allow(dead_code)]
+mod path_util;
+#[path = "../ports/posix/src/pipe_buf.rs"]
+#[allow(dead_code)]
+mod pipe_buf;
+#[path = "../ports/posix/src/pthread_c.rs"]
+#[allow(dead_code)]
+mod pthread_c;
+
+use arena::{ArenaManager, SlabSource, ARENA_BYTES, PAGE_SIZE};
+use format_c::{format_args_slice, PrintfArg};
+use path_util::{resolve_path, to_posix_display};
+use pipe_buf::{PipeBuffer, PipeOutcome, PIPE_CAPACITY};
+use pthread_c::KeyTable;
+
+struct HostSlabSource {
+    blocks: Vec<(usize, usize, Vec<u8>)>,
+    active_slabs: usize,
+    peak_slabs: usize,
+}
+
+impl HostSlabSource {
+    fn new() -> Self {
+        Self { blocks: Vec::new(), active_slabs: 0, peak_slabs: 0 }
+    }
+}
+
+impl SlabSource for HostSlabSource {
+    fn alloc_slab(&mut self, bytes: usize) -> Option<usize> {
+        let mut backing = vec![0u8; bytes + PAGE_SIZE];
+        let raw = backing.as_mut_ptr() as usize;
+        let aligned = (raw + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        self.blocks.push((aligned, bytes, backing));
+        self.active_slabs += 1;
+        self.peak_slabs = self.peak_slabs.max(self.active_slabs);
+        Some(aligned)
+    }
+
+    fn free_slab(&mut self, base: usize, bytes: usize) {
+        let pos = self
+            .blocks
+            .iter()
+            .position(|&(b, len, _)| b == base && len == bytes)
+            .expect("free_slab must match a live slab");
+        self.blocks.swap_remove(pos);
+        self.active_slabs -= 1;
+    }
+
+    fn zero_pages(&mut self, addr: usize, bytes: usize) {
+        unsafe {
+            core::ptr::write_bytes(addr as *mut u8, 0, bytes);
+        }
+    }
+}
+
+fn test_arena_suballocator() {
+    let mut mgr = ArenaManager::new(HostSlabSource::new());
+    // 120 distinct 8 KiB allocations = 960 KiB -> fits inside ONE 4 MiB kernel slab (staying well under HEAP_MAX_BLOCKS=64).
+    let mut addrs = Vec::new();
+    for i in 0..120usize {
+        let addr = mgr.mmap_anonymous(8192).expect("mmap_anonymous 8 KiB");
+        assert_eq!(addr % PAGE_SIZE, 0);
+        unsafe {
+            *(addr as *mut usize) = i ^ 0xDEAD_BEEF;
+        }
+        addrs.push(addr);
+    }
+    assert_eq!(mgr.active_slabs(), 1, "120 x 8 KiB must share a single 4 MiB slab");
+    assert_eq!(mgr.active_direct(), 0);
+
+    // Partial unmap + reuse (checks zero-fill on reuse and bitmap coalescing).
+    for &addr in &addrs[10..50] {
+        assert!(mgr.munmap(addr, 8192));
+    }
+    let reused = mgr.mmap_anonymous(16 * PAGE_SIZE).expect("coalesced 16-page hole");
+    unsafe {
+        for off in 0..(16 * PAGE_SIZE) {
+            assert_eq!(*((reused + off) as *const u8), 0, "reused pages must be zeroed");
+        }
+    }
+    assert_eq!(mgr.check_protection(reused, 16 * PAGE_SIZE), Some(true));
+    assert!(mgr.munmap(reused, 16 * PAGE_SIZE));
+
+    // Oversized allocation (> 1 MiB threshold) gets a direct block and releases it cleanly on munmap.
+    let big = mgr
+        .mmap_anonymous(ARENA_BYTES + 2 * PAGE_SIZE)
+        .expect("oversized mmap");
+    assert_eq!(mgr.active_direct(), 1);
+    assert!(mgr.munmap(big, ARENA_BYTES + 2 * PAGE_SIZE));
+    assert_eq!(mgr.active_direct(), 0);
+
+    // Unmap remaining allocations -> active_slabs returns to 0!
+    for (idx, &addr) in addrs.iter().enumerate() {
+        if !(10..50).contains(&idx) {
+            unsafe {
+                assert_eq!(*(addr as *const usize), idx ^ 0xDEAD_BEEF);
+            }
+            assert!(mgr.munmap(addr, 8192));
+        }
+    }
+    assert_eq!(mgr.active_slabs(), 0);
+    assert_eq!(mgr.source.active_slabs, 0);
+}
+
+fn test_pipe_ring() {
+    let mut pipe = PipeBuffer::new();
+    assert_eq!(pipe.read(&mut [0u8; 4]), PipeOutcome::WouldBlock);
+    assert_eq!(pipe.write(b"0123456789"), PipeOutcome::Bytes(10));
+    let mut out = [0u8; 6];
+    assert_eq!(pipe.read(&mut out), PipeOutcome::Bytes(6));
+    assert_eq!(&out, b"012345");
+
+    // Fill to full capacity and verify WouldBlock when full.
+    let filler = vec![b'X'; PIPE_CAPACITY];
+    assert_eq!(pipe.write(&filler), PipeOutcome::Bytes(PIPE_CAPACITY - 4));
+    assert_eq!(pipe.write(b"Z"), PipeOutcome::WouldBlock);
+
+    let mut drain = vec![0u8; PIPE_CAPACITY];
+    assert_eq!(pipe.read(&mut drain), PipeOutcome::Bytes(PIPE_CAPACITY));
+    assert_eq!(&drain[..4], b"6789");
+    assert!(drain[4..].iter().all(|&b| b == b'X'));
+
+    pipe.writers = 0;
+    assert_eq!(pipe.read(&mut out), PipeOutcome::Eof);
+
+    let mut broken = PipeBuffer::new();
+    broken.readers = 0;
+    assert_eq!(broken.write(b"hi"), PipeOutcome::BrokenPipe);
+}
+
+fn test_path_resolution() {
+    assert_eq!(resolve_path("ram:", "/ram/a/b/../c/./file.txt").as_deref(), Ok("ram:a/c/file.txt"));
+    assert_eq!(resolve_path("ram:", "/../../ram//test/").as_deref(), Ok("ram:test"));
+    assert_eq!(resolve_path("ram:work", "sub/notes.md").as_deref(), Ok("ram:work/sub/notes.md"));
+    assert_eq!(resolve_path("ram:work/sub", "../top.txt").as_deref(), Ok("ram:work/top.txt"));
+    assert_eq!(resolve_path("ram:work", "/data/cfg.json").as_deref(), Ok("data/cfg.json"));
+    assert_eq!(resolve_path("ram:work", "/ram").as_deref(), Ok("ram:"));
+    assert_eq!(to_posix_display("ram:pdir"), "/ram/pdir");
+    assert_eq!(to_posix_display("ram:"), "/ram");
+    assert_eq!(to_posix_display("data/sub"), "/data/sub");
+}
+
+fn test_printf_formatting() {
+    let s = format_args_slice(
+        b"int=%05d hex=%#x str=%.4s width=%*s float=%.3f pct=%%",
+        &[
+            PrintfArg::Signed(-42),
+            PrintfArg::Unsigned(0x2a),
+            PrintfArg::Str(Some(b"ladybird")),
+            PrintfArg::Signed(6),
+            PrintfArg::Str(Some(b"hi")),
+            PrintfArg::Float(3.14159),
+        ],
+    );
+    assert_eq!(
+        core::str::from_utf8(&s).unwrap(),
+        "int=-0042 hex=0x2a str=lady width=    hi float=3.142 pct=%"
+    );
+}
+
+fn test_math_accuracy() {
+    let eps = 1e-9;
+    assert!((math_c::sqrt(2.0) - std::f64::consts::SQRT_2).abs() < eps);
+    assert!((math_c::hypot(3.0, 4.0) - 5.0).abs() < eps);
+    assert!((math_c::exp(1.0) - std::f64::consts::E).abs() < 1e-8);
+    assert!((math_c::log(std::f64::consts::E) - 1.0).abs() < 1e-8);
+    assert!((math_c::log2(1024.0) - 10.0).abs() < 1e-8);
+    assert!((math_c::log10(1000.0) - 3.0).abs() < 1e-8);
+    assert!((math_c::pow(2.5, 3.0) - 15.625).abs() < 1e-7);
+    for &angle in &[0.0, 0.3, -1.2, 3.7, -10.5] {
+        assert!((math_c::sin(angle) - angle.sin()).abs() < 1e-8);
+        assert!((math_c::cos(angle) - angle.cos()).abs() < 1e-8);
+    }
+    assert!((math_c::atan2(1.0, 1.0) - std::f64::consts::FRAC_PI_4).abs() < 1e-8);
+}
+
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+static DTOR_ROUNDS: AtomicUsize = AtomicUsize::new(0);
+static REINSERT_KEY: AtomicU32 = AtomicU32::new(0);
+static TABLE_ADDR: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn chaining_dtor(val: *mut c_void) {
+    let step = val as usize;
+    DTOR_ROUNDS.fetch_add(1, Ordering::SeqCst);
+    if step < 3 {
+        let ptr = TABLE_ADDR.load(Ordering::SeqCst) as *mut KeyTable;
+        let _ = (*ptr).set(REINSERT_KEY.load(Ordering::SeqCst), (step + 1) as *mut c_void);
+    }
+}
+
+fn test_pthread_key_destructors_and_errno() {
+    let mut table = KeyTable::new();
+    unsafe {
+        DTOR_ROUNDS.store(0, Ordering::SeqCst);
+        let k = table.create(Some(chaining_dtor)).expect("create key");
+        REINSERT_KEY.store(k, Ordering::SeqCst);
+        TABLE_ADDR.store((&mut table as *mut KeyTable) as usize, Ordering::SeqCst);
+        assert_eq!(table.set(k, 1usize as *mut c_void), 0);
+        table.run_destructors();
+        assert_eq!(DTOR_ROUNDS.load(Ordering::SeqCst), 3, "multi-pass POSIX key destructor chaining");
+        assert!(table.get(k).is_null());
+        TABLE_ADDR.store(0, Ordering::SeqCst);
+    }
+
+    errno_c::set_errno(errno_c::ENOENT);
+    assert_eq!(errno_c::get_errno(), errno_c::ENOENT);
+    assert_eq!(errno_c::error_message(errno_c::ENOSYS), b"Function not implemented\0");
+}
+
+fn repo_root() -> PathBuf {
+    let p = Path::new(file!())
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or_else(|| Path::new("."));
+    if p.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        p.to_path_buf()
+    }
+}
+
+fn test_cross_toolchain_c11_and_cxx23_elfs() {
+    let root = repo_root();
+    let base_out = env::var_os("MIND_TEST_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(env::temp_dir)
+        .join("posix_host_elfs");
+    fs::create_dir_all(&base_out).expect("create posix_host_elfs out dir");
+
+    let mind_cc = root.join("ports/toolchain/mind-cc");
+    let mind_cxx = root.join("ports/toolchain/mind-cxx");
+    let check_elf = root.join("ports/toolchain/check_elf.py");
+    let c_src = root.join("ports/posix/tests/posix_smoke.c");
+    let cxx_src = root.join("ports/posix/tests/cxx23_smoke.cpp");
+
+    for arch in ["x86_64", "aarch64"] {
+        let c_out = base_out.join(format!("posix_smoke_{arch}.elf"));
+        let status = Command::new(&mind_cc)
+            .arg("--arch")
+            .arg(arch)
+            .arg("-O2")
+            .arg(&c_src)
+            .arg("-o")
+            .arg(&c_out)
+            .status()
+            .expect("invoke mind-cc");
+        assert!(status.success(), "mind-cc failed for {arch}");
+
+        let check = Command::new("python3")
+            .arg("-B")
+            .arg(&check_elf)
+            .arg("--arch")
+            .arg(arch)
+            .arg(&c_out)
+            .status()
+            .expect("invoke check_elf.py");
+        assert!(check.success(), "check_elf.py failed on C11 ELF for {arch}");
+
+        let cxx_out = base_out.join(format!("cxx23_smoke_{arch}.elf"));
+        let cxx_status = Command::new(&mind_cxx)
+            .arg("--arch")
+            .arg(arch)
+            .arg("-O2")
+            .arg(&cxx_src)
+            .arg("-o")
+            .arg(&cxx_out)
+            .status()
+            .expect("invoke mind-cxx");
+        assert!(cxx_status.success(), "mind-cxx failed for {arch}");
+
+        let cxx_check = Command::new("python3")
+            .arg("-B")
+            .arg(&check_elf)
+            .arg("--arch")
+            .arg(arch)
+            .arg(&cxx_out)
+            .status()
+            .expect("invoke check_elf.py on cxx23");
+        assert!(cxx_check.success(), "check_elf.py failed on C++23 ELF for {arch}");
+
+        let _ = fs::remove_file(&c_out);
+        let _ = fs::remove_file(&cxx_out);
+    }
+}
+
+fn main() {
+    test_arena_suballocator();
+    test_pipe_ring();
+    test_path_resolution();
+    test_printf_formatting();
+    test_math_accuracy();
+    test_pthread_key_destructors_and_errno();
+    test_cross_toolchain_c11_and_cxx23_elfs();
+    println!("posix_host: PASS");
+}

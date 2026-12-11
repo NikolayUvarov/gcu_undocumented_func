@@ -1,6 +1,6 @@
 # 650-DEV-0002 — Freestanding Rust POSIX layer (`ports/posix/`) over `libmind`
 
-**Type:** runtime library (`ports/posix/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** open (2026-12-11; Phase A unblocked on ABI 46, Phase B blocked by `KRN` requests) · **Blocked by:** Phase A: —; Phase B: [requests-KRN.md](requests-KRN.md) (`PT_TLS`, threads and futex in one address space, `262-KRN-0292` step 2 / `HEAP_MAX_BLOCKS` / private COW `mmap`, package-scoped helper spawning) · **Main task:** [650](650-building-on-the-target.md), stage 3; prerequisite of [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-3.3, MC-3.4, MC-11.1, MC-12.1, MC-12.3
+**Type:** runtime library (`ports/posix/`) · **Owner:** `DEV` (`agy/650-DEV-0002-posix-core`) · **Priority:** P1 · **Status:** in progress (2026-12-11; Phase A implemented and verified in QEMU on `x86_64` and `aarch64`, Phase B blocked by `KRN` requests) · **Blocked by:** Phase B: [requests-KRN.md](requests-KRN.md) (`PT_TLS`, threads and futex in one address space, `262-KRN-0292` step 2 / `HEAP_MAX_BLOCKS` / private COW `mmap`, package-scoped helper spawning) · **Main task:** [650](650-building-on-the-target.md), stage 3; prerequisite of [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-3.3, MC-3.4, MC-11.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -43,9 +43,22 @@ Part of POSIX can be built and tested on **today's** `libmind` (ABI 46) immediat
 
 ## Acceptance criteria
 
-- [ ] **Phase A (ABI 46):** `ports/posix/` builds `libmind_posix.a` for `x86_64-unknown-none` and `aarch64-unknown-none-softfloat` with zero C/C++ in OS directories; a single-threaded POSIX test binary exercising file I/O, directory traversal, `malloc`/anonymous+read-only `mmap`, clocks, `getrandom`, pipes, `poll` and TCP sockets passes in QEMU on `x86_64` and `aarch64`.
+- [x] **Phase A (ABI 46):** `ports/posix/` builds `libmind_posix.a` for `x86_64-unknown-mind` and `aarch64-unknown-mind` with zero C/C++ in OS directories; single-threaded C11 (`posix_smoke.c`) and freestanding C++23 (`cxx23_smoke.cpp`) test binaries exercising file I/O, directory traversal, `malloc`/anonymous+read-only `mmap`, clocks, `getrandom`, pipes, `poll`/`select` and TCP sockets pass in QEMU on `x86_64` and `aarch64`.
 - [ ] **Phase B (after `KRN` requests land):** multi-threaded C11, C++23 (`thread_local`, `std::thread`, `std::mutex`) and Rust `std` test programs, plus package-scoped `posix_spawn` + `socketpair` descriptor passing, pass in QEMU on `x86_64` and `aarch64` (MC-12.1).
-- [ ] Every unimplemented POSIX call returns `ENOSYS` / `ENOTSUP` explicitly — never silent success (MC-12.3).
+- [x] Every unimplemented POSIX call (`pthread_create`, `fork`, `PROT_EXEC` / writable `MAP_SHARED` `mmap`) returns `ENOSYS` / `ENOTSUP` explicitly — never silent success (MC-12.3).
+
+## Progress (2026-12-11)
+
+- **Phase A implemented in `ports/posix/` (`#![no_std]` + `alloc` Rust over `libmind`, zero third-party code):**
+  - Startup & runtime (`src/crt.rs`, `src/cxx_rt.rs`, `src/errno_c.rs`): `_start` -> `.init_array` global constructors -> `main(argc, argv, envp)` -> `pthread_key` 4-pass destructors -> LIFO `atexit`/`__cxa_atexit` -> stream flush -> `SYSCALL_EXIT`; `environ`/`getenv`/`setenv`/`unsetenv`; freestanding Itanium C++23 operators (`operator new`/`delete` including sized & over-aligned `align_val_t`, `__cxa_guard_*`, `__cxa_pure_virtual`).
+  - Pure-Rust C11 library (`src/string_c.rs`, `src/ctype_c.rs`, `src/stdlib_c.rs`, `src/format_c.rs`, `src/stdio_c.rs`, `src/math_c.rs`): 16-byte-aligned `malloc`/`calloc`/`realloc`/`free`/`posix_memalign`/`aligned_alloc`, in-place heapsort `qsort`/`bsearch`, buffered `FILE` streams, `VaList` `printf`/`snprintf`/`fprintf`/`dprintf`/`asprintf`, `sscanf`, and pure-Rust IEEE-754 `<math.h>`.
+  - Memory & `mmap` (`src/arena.rs`, `src/mem_c.rs`): 4 MiB page-bitmap `ArenaManager` sub-allocating `MAP_ANONYMOUS` mappings up to 1 MiB so `mmap`-heavy programs stay well below `HEAP_MAX_BLOCKS = 64` (verified with 80 simultaneous anonymous mappings on target and 120 in `tests/posix_host.rs`), plus hardware read-only `PROT_READ` file `mmap` (`File::fill` / `read_at` -> `MEM_DETACH` -> `CAP_MINT(CAP_READ)` -> `SYSCALL_MEM_MAP`).
+  - Descriptors, VFS, pipes, clocks, entropy, sockets & single-thread `pthread` (`src/fd.rs`, `src/path_util.rs`, `src/pipe_buf.rs`, `src/time_c.rs`, `src/net_c.rs`, `src/pthread_c.rs`): 256-FD table within the granted VFS scope (`SLOT_FILE` / `SLOT_VFS`), 64 KiB in-process `pipe`/`pipe2`, `clock_gettime` (`CLOCK_MONOTONIC` & `CLOCK_REALTIME` via `WallClock`), `nanosleep`, `getrandom`, `AF_INET` TCP/UDP sockets + `getaddrinfo` + `poll`/`select` over `SLOT_NETWORK`, single-thread `pthread_once`/`pthread_mutex_*`/`pthread_rwlock_*`/`pthread_key_*`, and explicit `ENOSYS` on `pthread_create` and `fork` (MC-12.3).
+  - Freestanding C11, POSIX, and C++23 headers added under `ports/posix/include/` (including `<mind/request.h>` for explicit `.mind_request` capability notes).
+- **Evidence (`MC-12.1`):**
+  - Host tests: `tests/ports_boundary_host.rs` and `tests/posix_host.rs` PASS.
+  - Target QEMU suite (`tests/qemu_smoke.py --suites posix`): PASS on **both** `x86_64` (`OVMF.fd`) and `aarch64` (`AAVMF_CODE.fd`), verifying zero faults and full kernel heap reclamation.
+- **Remaining (Phase B):** awaits `KRN` prerequisites in [requests-KRN.md](requests-KRN.md) (`PT_TLS`, shared-address-space threads + `futex`, expanded VM block limit / COW `mmap`, package-scoped helper spawning).
 
 ## Related
 

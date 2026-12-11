@@ -1,0 +1,33 @@
+#ifndef _MIND_POSIX_CXX_UTILITY
+#define _MIND_POSIX_CXX_UTILITY
+
+namespace std {
+template <class T> struct remove_reference      { using type = T; };
+template <class T> struct remove_reference<T &>  { using type = T; };
+template <class T> struct remove_reference<T &&> { using type = T; };
+template <class T> using remove_reference_t = typename remove_reference<T>::type;
+
+template <class T>
+constexpr remove_reference_t<T> &&move(T &&t) noexcept {
+    return static_cast<remove_reference_t<T> &&>(t);
+}
+
+template <class T>
+constexpr T &&forward(remove_reference_t<T> &t) noexcept {
+    return static_cast<T &&>(t);
+}
+
+template <class T>
+constexpr T &&forward(remove_reference_t<T> &&t) noexcept {
+    return static_cast<T &&>(t);
+}
+
+template <class T>
+constexpr void swap(T &a, T &b) noexcept {
+    T tmp = move(a);
+    a = move(b);
+    b = move(tmp);
+}
+}
+
+#endif

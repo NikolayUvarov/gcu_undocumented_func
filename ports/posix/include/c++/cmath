@@ -1,0 +1,27 @@
+#ifndef _MIND_POSIX_CXX_CMATH
+#define _MIND_POSIX_CXX_CMATH
+
+#include <math.h>
+
+namespace std {
+using ::fabs;
+using ::sqrt;
+using ::hypot;
+using ::floor;
+using ::ceil;
+using ::round;
+using ::trunc;
+using ::fmod;
+using ::exp;
+using ::log;
+using ::log2;
+using ::log10;
+using ::pow;
+using ::sin;
+using ::cos;
+using ::tan;
+using ::atan;
+using ::atan2;
+}
+
+#endif

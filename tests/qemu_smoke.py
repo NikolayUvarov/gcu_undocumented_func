@@ -13929,6 +13929,92 @@ def mgit_check(args, disk):
         (Path(tempfile.gettempdir()) / f"mind-core-mgit-{args.cpus}cpu.log").write_text(vm.log)
 
 
+def posix_check(args, disk):
+    """650-DEV-0002 & 650-DEV-0003 Phase A: freestanding C11 (`posix_smoke.c`) and C++23 (`cxx23_smoke.cpp`) programs
+    cross-compiled outside `02_build.sh` via `ports/toolchain/mind-cc` and `ports/toolchain/mind-cxx` against
+    `ports/posix/` (`libmind_posix.a`), signed into the volume manifest, and run end-to-end on MIND Core:
+    80x `mmap(MAP_ANONYMOUS)` sub-allocated from 4 MiB arenas, VFS `mkdir`/`chdir`/`getcwd`/`open`/`writev`/`pread`/
+    `fstat`/`opendir`/`readdir`/`rename`/`unlink`/`rmdir`, hardware `PROT_READ` file `mmap`, `<stdio.h>`, `<math.h>`,
+    `pipe2` + `poll` + `select`, `clock_gettime` + `nanosleep`, `getrandom`, `pthread_once` + recursive `pthread_mutex` +
+    `pthread_key_create` destructor + honest `ENOSYS` on `pthread_create`/`fork`, C++23 `.init_array`/`__cxa_atexit`
+    global RAII + virtual methods + over-aligned `new`/`delete`, and `getaddrinfo` + TCP `socket`/`connect`/`poll`/
+    `send`/`recv` over `SLOT_NETWORK`."""
+    subprocess.run(
+        [str(ROOT / "ports/toolchain/mind-cc"), "--arch", args.arch, "-O2",
+         str(ROOT / "ports/posix/tests/posix_smoke.c"), "-o", str(disk / "psmoke.elf")],
+        check=True,
+    )
+    subprocess.run(
+        [str(ROOT / "ports/toolchain/mind-cxx"), "--arch", args.arch, "-O2",
+         str(ROOT / "ports/posix/tests/cxx23_smoke.cpp"), "-o", str(disk / "cxx23.elf")],
+        check=True,
+    )
+    sign_manifest.sign_volume(disk)
+
+    seen_pings = []
+
+    class _EchoHandler(socketserver.StreamRequestHandler):
+        def handle(self):
+            line = self.rfile.readline(256)
+            if line.startswith(b"PING "):
+                tag = line[5:].strip().decode("ascii", errors="replace")
+                seen_pings.append(tag)
+                self.wfile.write(f"PONG {tag}\n".encode("ascii"))
+                self.wfile.flush()
+
+    class _ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    server = _ReusableTCPServer(("127.0.0.1", 0), _EchoHandler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    (disk / "netpolicy.txt").write_text(
+        f"# posix C11/C++23 smoke programs reach the host TCP stub (650-DEV-0002, 650-DEV-0003)\n"
+        f"psmoke 10.0.2.2 tcp {port} 600 {4 << 20}\n"
+        f"cxx23 10.0.2.2 tcp {port} 600 {4 << 20}\n"
+    )
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        baseline = heap_used(vm)
+        require(vm.command("help psmoke"), "C11/POSIX end-to-end test over libmind_posix")
+        require(vm.command("help cxx23"), "C++23 runtime & POSIX check over libmind_posix")
+
+        c_out = vm.command(f"psmoke --tcp 10.0.2.2 {port}", timeout=90)
+        require_all(
+            c_out,
+            "POSIX_TCP PASS",
+            "POSIX_SMOKE PASS",
+            "POSIX_KEY_DTOR tag=777 PASS",
+            "POSIX_ATEXIT PASS",
+        )
+
+        cxx_out = vm.command(f"cxx23 --tcp 10.0.2.2 {port}", timeout=90)
+        require_all(
+            cxx_out,
+            "CXX23_TCP PASS",
+            "CXX23_SMOKE PASS",
+            "CXX23_GLOBAL_DTOR magic=c0de2023 PASS",
+        )
+
+        assert seen_pings == ["posix_c11", "cxx23"], seen_pings
+        assert "FAULT PID=" not in vm.command("faults")
+        assert heap_used(vm) == baseline
+        print("PASS: posix (650-DEV-0002, 650-DEV-0003): C11 (`psmoke`) and C++23 (`cxx23`) cross-compiled via "
+              "`ports/toolchain/` against `libmind_posix.a`, 80x arena `mmap`/`munmap`, VFS directory/file ops and "
+              "hardware `PROT_READ` file `mmap`, `stdio` + `math`, `pipe2` + `poll`/`select`, monotonic/wall clocks + "
+              "`getrandom`, `pthread_key` + `atexit` + `.init_array`/`__cxa_atexit` RAII destructors, honest `ENOSYS` "
+              "on `pthread_create`/`fork`, and `SLOT_NETWORK` TCP sockets", flush=True)
+    finally:
+        vm.close()
+        server.shutdown()
+        server.server_close()
+        (Path(tempfile.gettempdir()) / f"mind-core-posix-{args.cpus}cpu.log").write_text(vm.log)
+
+
 def download_runs(vm, release, port, big, small, cut, rules):
     url = f"http://10.0.2.2:{port}"
     size = len(big)
@@ -22852,6 +22938,9 @@ def main():
                 continue
             if suite == "mgit":  # 650-DEV-0001: Smart HTTPS git clone, incremental fetch, blob SHA-1 check and tamper refusals
                 mgit_check(args, disk)
+                continue
+            if suite == "posix":  # 650-DEV-0002 & 650-DEV-0003: C11 and C++23 over ports/posix/ libmind_posix.a
+                posix_check(args, disk)
                 continue
             if suite == "netbench":
                 netbench_suite(args, disk)
