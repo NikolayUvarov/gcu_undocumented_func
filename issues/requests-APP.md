@@ -334,5 +334,9 @@ MOB found that the prototype retained only a 0.06-unit lateral sine, often
 smaller than a character cell, and is replacing it with bounded wave-driven
 motion. The native renderer must be checked independently. Acceptance must
 include a fixed camera, travel, fish-eye, Showcase transitions, near/far
-fading and occlusion. Final Ubuntu brightness and moray acceptance remains
-pending; this report alone does not establish native parity.
+fading and occlusion. The maintainer subsequently confirmed the installed
+Ubuntu wave-motion/brightness update: it looks natural and much better.
+Fourteen targeted checks pass locally and on Orange Pi; the fixed-camera
+motion regression fails on the previous source. Evidence is saved in sibling
+`ascii-aquarium/evidence/wave-light-20261211/`. Moray-specific visual acceptance
+is still pending; this report does not establish native parity.
