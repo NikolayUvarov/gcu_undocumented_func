@@ -24,7 +24,7 @@ Ubuntu card and boot package must remain unchanged during first reads.
 | Item | Qualified source fact | Consequence for MIND |
 | --- | --- | --- |
 | Command/data registers | GCTRL 0x00, CLKCR 0x04, CMD 0x18, RINT 0x38, STATUS 0x3c, FIFO 0x200 | Existing bounded PIO logic is a candidate for reuse; equal offsets alone do not qualify the controller. |
-| Revision | Version register 0x300; the vendor tests low 24 bits **at least** 0x050300 for the v5p3 delay path | This is a threshold, not the measured A733 revision; the observed value is 0x02050530. Check the qualified revision before commands; the current minimum MMIO span ends at the FIFO. |
+| Revision | Version register 0x300; the vendor tests low 24 bits **at least** 0x050300 for the v5p3 descriptor-address shift | This is a threshold, not the measured A733 revision; the observed value is 0x02050530. Check the qualified revision before commands; the current minimum MMIO span ends at the FIFO. |
 | Timing | NTSR bit 31 selects the two-times SDR mode | Divider zero has a factor of two in this mode. Do not describe it as an undivided card clock. |
 | Delays | DRV_DL 0x140, SAMP_DL 0x144 and NTSR are saved/restored by the vendor | MIND currently preserves NTSR/SAMP_DL but not DRV_DL; qualify preservation across resets. |
 | FIFO | 1024 bytes; STATUS count starts at bit 17 | Existing 512-byte PIO blocks fit. This does not establish throughput or recovery. |
