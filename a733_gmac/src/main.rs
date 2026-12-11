@@ -98,7 +98,7 @@ impl Device {
     }
     fn info(&mut self) -> Result<net::Info, net::Error> {
         if !self.running() { return Err(net::Error::NoDevice); }
-        Ok(net::Info { mac: self.controller.mac, mtu: 1500, link: self.controller.speed != 0 })
+        Ok(net::Info { mac: self.controller.network_mac(), mtu: 1500, link: self.controller.speed != 0 })
     }
 }
 struct Transmit<'a> { controller: &'a mut Controller<Hardware>, rings: &'a mut Rings, progress: &'a mut u64 }

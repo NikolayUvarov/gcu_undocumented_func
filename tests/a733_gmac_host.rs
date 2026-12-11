@@ -123,5 +123,9 @@ fn explicit_profile_and_board_address_do_not_use_another_boards_mac(){
     for mac in ["00:00:00:00:00:00","ff:ff:ff:ff:ff:ff","01:02:03:04:05:06","02:03:04:05:06:gg","2:03:04:05:06:07","02:03:04:05:06:07 extra"]{
         assert!(controller::profile(&format!("{profile} mac={mac}")).is_err());
     }
-    let c=Controller::new(Model::new(),Some(0x030405060702)).unwrap();assert_eq!(c.mac,0x030405060702);
+    let mut c=Controller::new(Model::new(),Some(0x030405060702)).unwrap();assert_eq!(c.mac,0x030405060702);
+    assert_eq!(&c.network_mac().to_be_bytes()[2..],&[2,7,6,5,4,3]);
+    let mut m=memory();let r=unsafe{Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
+    c.reset().unwrap();c.start(&r).unwrap();
+    assert_eq!(c.bus.read(0x304),0x05060702);assert_eq!(c.bus.read(0x300),0x80000304);
 }

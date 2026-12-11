@@ -40,6 +40,8 @@ pub fn profile(args: &str) -> Result<Option<u64>, Error> {
 }
 pub struct Controller<B> { pub bus: B, pub mac: u64, pub running: bool, pub speed: u16 }
 impl<B: Bus> Controller<B> {
+    // MAC registers put the first octet in the low byte; net.wit uses network byte order.
+    pub fn network_mac(&self) -> u64 { self.mac.swap_bytes() >> 16 }
     pub fn new(mut bus: B, address: Option<u64>) -> Result<Self, Error> {
         let version = bus.read(0x110);
         if version != VERSION { return Err(Error::Version(version)); }
