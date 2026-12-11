@@ -18590,8 +18590,8 @@ AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish 
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
                  "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on")
-# The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
-LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
+# The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), then wm at each boot (000-APP-0178).
+LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off"
 
 
 def wm_suite(vm):
@@ -19475,7 +19475,15 @@ def wm_suite(vm):
         keys("left", text="; pointer = 100; ")
         keys("left", text="[WM] POINTER SIZE 100% (AUTO): 8X12 PIXELS, WHITE")
         require("".join(seen), f"; scale = auto; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
+        # 000-APP-0178: At boot, below Mode, turns `desktop` on in data/wm.conf, and off again.
+        keys("down", text="SETTINGS=Screen:Colour")
+        keys("down", text="SETTINGS=Screen:Mode")
+        keys("down", text="SETTINGS=Screen:At boot")
+        keys("ret", text="; desk = auto; desktop = on; SAVED")
+        screen_has("At boot     [x]  wm, started by the shell after autorun.msh")
+        keys("ret", text=f"; {LAST_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
+        print("PASS: wm settings: the screen page's At boot row turned desktop on in data/wm.conf and off again (000-APP-0178)", flush=True)
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
               "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
               "800% (no arrow drawn, the mouse's moves taken), "
