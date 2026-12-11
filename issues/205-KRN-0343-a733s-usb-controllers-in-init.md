@@ -122,3 +122,21 @@ firmware path and did not boot a guest; it was corrected to ci_local.sh's
 path without changing tests. A full integration gate remains the landing
 queue's; the issue remains open for the scope-dependent transfer and EHCI
 receiver hardware criteria.
+
+
+### USB keyboard follow-up — 2026-12-11
+
+The maintainer reports that the receiver remains unusable while the cable
+works. Ubuntu boot b91bf90f-3200-404f-8ea2-993022367d66 confirms Logitech
+046d:c534 behind Terminus 1a40:0101 on EHCI1, 0x04200000. The old init never
+bound this node and the old firmware deliberately reset USB0/USB1.
+
+The delegated implementation now qualifies the vendor's exact A733 EHCI/OHCI
+node pairs and their shared page before granting it, keeping all extra vendor
+ranges out of the grant. Firmware retains both USB2 hosts only after bounded
+EHCI halt and OHCI reset. Init repeats the stop before DMA allocation and
+service replacement; a failure retains DMA and refuses restart. The observed
+controllers are 32-bit DMA only; the whole allocation must fit below 4 GiB.
+Host refusal/timeout cases are included; compilation passed. Native keyboard,
+mouse and replacement results remain pending. DRV was notified through Git;
+shared usb_host code is unchanged by this follow-up.

@@ -32,3 +32,51 @@ MindDwc3Handoff (VOID)
   }
   return FALSE;
 }
+
+// Stop both controllers sharing the A733 USB2 page before retaining clocks (205-PRT-0021).
+STATIC BOOLEAN
+MindEhciHandoff (UINTN Base)
+{
+  UINT32 Cap, Command, Status;
+  UINTN Op, Attempt;
+
+  Cap = MmioRead32 (Base);
+  if ((Cap != 0x01000010U) || (MmioRead32 (Base + 0x400) != 0x10)) {
+    return FALSE;
+  }
+  Op = Base + 0x10;
+  Command = MmioRead32 (Op);
+  if (Command == 0xFFFFFFFFU) {
+    return FALSE;
+  }
+  MmioWrite32 (Op + 8, 0);
+  MmioWrite32 (Op, Command & ~0x71U);
+  for (Attempt = 0; Attempt < 200; Attempt++) {
+    Status = MmioRead32 (Op + 4);
+    if (Status == 0xFFFFFFFFU) {
+      return FALSE;
+    }
+    if ((Status & 0xD000U) == 0x1000U) {
+      break;
+    }
+    MicroSecondDelay (100);
+  }
+  if (Attempt == 200) {
+    return FALSE;
+  }
+  // OHCI USBReset stops all lists; HCR completes before the firmware's DMA can be reused.
+  MmioWrite32 (Base + 0x414, 0xFFFFFFFFU);
+  MmioWrite32 (Base + 0x404, 0);
+  MmioWrite32 (Base + 0x408, 1);
+  for (Attempt = 0; Attempt < 200; Attempt++) {
+    Status = MmioRead32 (Base + 0x408);
+    if (Status == 0xFFFFFFFFU) {
+      return FALSE;
+    }
+    if ((Status & 1) == 0) {
+      return (MmioRead32 (Base + 0x404) & 0xFC) == 0;
+    }
+    MicroSecondDelay (100);
+  }
+  return FALSE;
+}

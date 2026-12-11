@@ -482,3 +482,23 @@ on x86 and aarch64. Both ran with four CPUs, on i9, Ubuntu 24.04 under WSL2,
 QEMU 8.2.2 TCG. The tests and their waits were unchanged. This completes the
 targeted USB regression set along with the ARM build/boot/USB-image checks
 above; a full landing gate is still the integrator's work.
+
+
+## EHCI keyboard preparation — 2026-12-11
+
+The previous normal image remained responsive over Effector485 for more
+than eleven hours. A fresh `cpus` read reported all eight CPUs online and
+`ps` showed the same shell PID 32 and usb_host PID 48. This was idle uptime,
+not a sustained SMP/memory qualification. The cable's reboot operation
+returned to SD Ubuntu (boot ID b91bf90f-3200-404f-8ea2-993022367d66), with the
+same root UUID. No physical power action was required.
+
+The keyboard/mouse receiver is Logitech 046d:c534, full-speed, two HID
+interfaces (boot keyboard and mouse), behind Terminus 1a40:0101 on EHCI1
+0x04200000. The camera shares that hub; CH340 remains directly on DWC3.
+Ubuntu read-only MMIO snapshots show both EHCIs HCCAPBASE=01000010,
+HCSPARAMS=00001101, HCCPARAMS=0000a026 (no 64-bit DMA); each OHCI at +0x400
+has HCREVISION=00000010. The USB2 binding and firmware handoff are extended
+under KRN-0343 / PRT-0021; the initial image deliberately left those blocks
+reset. The new firmware retains clocks/PHY only after all hosts stop DMA.
+The board trial, HID input and replacement are still pending.

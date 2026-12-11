@@ -112,8 +112,11 @@ python3 tools/a733_firmware/test_trial.py
 
 The MIND variant checks the DWC3 identity and host role, clears Run/Stop and
 interrupt enables, and waits at most 20 ms for Halted with Controller Not Ready
-clear. Only after that does it preserve DWC3 clocks and the trained PHY; the
-other USB hosts remain reset. If the check fails, the original USB reset/power
+clear. It also halts both A733 EHCIs and resets their OHCI companions with
+bounded waits before preserving USB0/USB1 clocks and PHYs. The exact A733
+EHCI capability value and OHCI revision must match; an inaccessible or
+unrecognized block is refused. The companion can write its HCCA even with
+no attached device, so stopping EHCI alone is insufficient. If the check fails, the original USB reset/power
 down sequence runs and firmware requests a cold reset before handing over to
 MIND. The consumed one-shot flag selects Ubuntu; the already armed trial
 watchdog remains the fallback if the reset call returns. It never returns to
