@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** 4 requests waiting (A733 USB/CH340 and GMAC, MOB, 2026-12-10; 2026-12-09: `virtio_input`'s device name without its NUL, KRN's; the A733 NPU boundary, MOB's) · **Recorded by:** the kernel track (KRN), 2026-10-09; MOB / Codex, 2026-12-09
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-11) waiting: the A733's primary NVMe read-only (being numbered as 205-DRV-0137) and its EHCI keyboard (205-DRV-0138); numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -38,21 +38,9 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
 
 ## Requests
 
-### `virtio_input` names its device without the config field's NUL (KRN's, 2026-12-09, for 000-KRN-0336)
-
-**Asked by:** the kernel track (KRN), for [000-KRN-0336](../issues-done/000-KRN-0336-the-aarch64-usb-images-log-partition-check.done).
-
-**Problem.**
-- `virtio_input` reads `VIRTIO_INPUT_CFG_ID_NAME` for the length the device gives (`Device::probe`, `virtio_input/src/main.rs`), and QEMU counts the terminating NUL in it.
-- So its line carries a NUL: `[VIRTIO_INPUT] QEMU Virtio Keyboard\0 KEYBOARD QUEUE=64 MSI-X`, and the same for the tablet.
-- On aarch64's `virt`, which has these devices, the NUL reached the system log saved on `log:`, in its first 4 KiB. `grep` takes such a file for binary and prints no line of it.
-- The USB image's log check failed there for that reason: at every commit tried back to 2026-12-02, and in GitHub CI on 2026-12-09.
-
-**Asked.** The name cut at its first NUL, and trailing spaces dropped if any, before it is kept or printed.
-
-**Already done on KRN's side, on `claude/000-KRN-0336-the-aarch64-usb-images-log`:** `logd` keeps a record to one line of text. A NUL is dropped and any other control character becomes a space, so no driver's stray byte makes the saved log binary again. The driver's own fix is still worth making: its name is used beyond the log.
-
 ### A733 NPU driver boundary (MOB's, 2026-12-09)
+
+**Numbered:** [178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), delegated to MOB / Codex (2026-12-11). Kept here until it lands, then removed.
 
 **For:** [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md) · **Priority:** P1 feasibility · **Roadmap:** A, G, H / 178 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
@@ -73,6 +61,8 @@ do not infer a portable runtime from the Linux execution or bypass the format
 check. The issue records source links, versions and private evidence paths.
 
 ### A733 GMAC for native Effector (MOB, 2026-12-10)
+
+**Numbered:** [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), delegated to MOB / Codex (2026-12-11). Kept here until it lands, then removed.
 
 **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 · **Roadmap:** A, D, H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
 
@@ -129,7 +119,7 @@ this does not qualify native USB or sustained reliability.
 
 ### A733 USB follow-up — 2026-12-10
 
-The driver side is numbered [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md),
+The driver side is numbered [205-DRV-0136](../issues-done/205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.done),
 with init and board work in [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md).
 The [board record](../docs/boards/orangepi4pro-a733-bringup.md#normal-kernel-and-physical-usb-reconnect--2026-12-10-2023-utc)
 now supplies native CH340 hello/log/console, physical unplug/replug and
@@ -141,6 +131,8 @@ record; DRV has been asked to split them without changing behavior.
 
 
 ### A733 radio and native display ownership (MOB, 2026-12-11)
+
+**Numbered:** [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) (Wi-Fi) and [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) (display), delegated to MOB / Codex (2026-12-11). Kept here until they land, then removed.
 
 **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P2 after USB/Ethernet · **Roadmap:** H / 205, G / 177 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
@@ -187,6 +179,8 @@ DMA-stop qualification while this shared-driver change awaits its owner.
 
 
 ### A733 RTC after the first native baseline (MOB, 2026-12-11)
+
+**Numbered:** [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), delegated to MOB / Codex (2026-12-11). Kept here until it lands, then removed.
 
 **For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Roadmap:** H / 205 · **Constitution:** MC-12.1, MC-12.3
 

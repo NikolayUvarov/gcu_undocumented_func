@@ -1,0 +1,25 @@
+# 205-DRV-0143 — the A733's HYM8563 RTC over I2C
+
+**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** open (2026-12-11) · **Blocked by:** an I2C binding agreed with MOB / KRN · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
+
+## Problem
+
+MOB's request "A733 RTC after the first native baseline" (2026-12-11). Native b94bbd46b has no RTC node, and the `rtc` service reports no clock device. Linux's inventory names an HYM8563 on I2C. An MMIO RTC alias would be wrong.
+
+It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+
+## Plan
+
+- The I2C controller, clock and pin binding agreed with MOB and KRN. The I2C transport may be shared with 100004-MOB-0006.
+- An HYM8563 back end in `rtc` beside the CMOS, PL031, sunxi and memory clocks, so that `timed` sets it and the updater's expiry checks read it.
+
+## Acceptance criteria
+
+- [ ] On the board (MC-12.1): a date read, its progression, and its persistence across a controlled boot, with exact IDs.
+- [ ] The in-memory clock is not evidence of persistence.
+
+## Related
+
+- [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
+- [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md): the inventory.
+- `issues/requests-DRV.md`: MOB's request, now numbered here.
