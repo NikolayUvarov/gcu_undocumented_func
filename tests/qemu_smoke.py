@@ -4927,8 +4927,10 @@ def sha_instructions_check(args):
         return
     vm = VM(args, IMAGE, extra=["-cpu", "max"])
     try:
-        require(vm.service_logs("blockstore", "SHA-256 BY"), "[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS")
-        require(vm.service_logs("blockstore", "[BLOCKSTORE] READY"), "[BLOCKSTORE] READY BLOCKS=0 ")
+        # `logs` drains the log: one read until the ready line holds both lines.
+        logs = vm.service_logs("blockstore", "[BLOCKSTORE] READY")
+        require(logs, "[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS")
+        require(logs, "[BLOCKSTORE] READY BLOCKS=0 ")
         root = "bafyreiczboab4oohlzcsoyt6wuxoz3r5m2z5blyi5pj46ah6q2pyc3d5ai"
         for command, expected in ((f"blocks pattern 4194305", f"PUT {root} SIZE 4194305"), (f"blocks check {root} pattern", "CHECKED 4194305 BYTES = PATTERN")):
             started = time.monotonic()
