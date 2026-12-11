@@ -144,3 +144,33 @@ MIND's loader is the UEFI application `BOOTAA64.EFI`. It draws through a GOP and
 
 - [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md): the main task.
 - [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md): a board's boot contract through a third-party UEFI, the model for phase 2.
+
+## Progress (2026-12-12): the probe's screen, read by the maintainer
+
+`probe-a32to64.img` on the tablet, as photographed by the maintainer (the photo is kept privately, `~/.local/share/mind-bench/tablet/probe-a32to64-screen-20261212.jpg`):
+```
+MIND CORE MT6737 PROBE 100005-MOB-0026
+AARCH64 (GREEN), ENTERED BY OUR A32 STUB
+CPU: EL2 SCTLR=30C50830
+MIDR=410FD034
+DTB=4E000000 ARG=4D494E44
+DTB SIZE=00013BD2 BOOTARGS
+VIDEOLFB FB=00BF210000
+VRAM=00DB0000 FPS=5628 FOUND=1
+LCM=JD9365D_HD_DSI_VDO_BOE_LHYJ_H3
+BOOTARGS LCM=1-JD9365D_HD_DSI_VDO_BOE_LHYJ_…
+MEMORY 080000000 +03F210000
+FB USED=0BF210000 PAGES=3
+BY VIDEOLFB, PITCH 3200
+BARS: 1=FFFF0000 2=FF00FF00 3=FF0000FF
+KEYS KP_MEM1-5: FFFF FFFF FFFF FFFF 00FF
+ALIVE 192530
+```
+What it says, for this tablet and this LK only (MC-12.1):
+- **Our AArch64 code runs at EL2.** The stock ATF drops to EL2, not EL1, which leaves MIND's kernel the hypervisor level as on the boards.
+- **The CPU** is a Cortex-A53 r0p4 (MIDR 410FD034).
+- **The framebuffer** is at 0xBF210000, in a VRAM reserve of 0xDB0000 bytes (13.7 MiB), three pages, pitch 3200 (800 × 4 bytes). The refresh is 56.28 Hz.
+- **The panel** is a BOE panel on a Jadard JD9365D DSI controller, video mode (`JD9365D_HD_DSI_VDO_BOE_LHYJ_H3`).
+- **Pixel words** read in the order drawn: red, green, blue.
+- **The keypad's registers** read FFFF FFFF FFFF FFFF 00FF with no key held. Whether a held volume key changes them is not reported yet.
+- **The DTB's memory node** reads 0x80000000 + 0x3F210000. Next to the 2 GB of RAM Android reported, this needs reading again from the DTB's full memory list.
