@@ -120,6 +120,7 @@ USER_CRATES=(
     "effector_gw:effector_gw:effector_gw.elf"
     "download:download:download.elf"
     "get:get:get.elf"
+    "mgit:mgit:mgit.elf"
     "telnet:telnet:telnet.elf"
     "sshc:sshc:sshc.elf"
     "windows:windows:windows.elf"
