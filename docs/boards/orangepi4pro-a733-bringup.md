@@ -578,3 +578,34 @@ unqualified. The compositor also reports late wakeups and busy copies under
 wm; these are recorded for measurement, not dismissed by the USB successes.
 The RTC and entropy gaps are requests to their owners. Evidence lives under
 `D:/OrangePi4/mind-port-20261209/native-usb-20261211/trial-4/`.
+
+
+### Operator confirmation, aquarium and temporary time — 2026-12-11
+
+The maintainer confirms physical keyboard typing, mouse control/window
+movement and the native aquarium moving on HDMI, after the USB replacement.
+The b94bbd46b image omitted wm.conf from its final payload despite the file
+existing in the staging directory. Thus the first wm was the default abstract
+background; the maintainer selected the aquarium in Settings. This omission
+is fixed by PRT-0021's checked native packager, not by changing wm.
+
+With aquarium motion `aquarium`, intelligence off, density setting 3 and a
+10 FPS target, wm PID 75 records 22 fish and 171 KiB of scene state. Two
+60-second windows report 623/602 frames, mean raster times 30/36 ms and
+maxima 44/41 ms; the scene reports zero dropped simulation milliseconds.
+Food counts advance (4 then 14 eaten). This is the stationary camera only;
+fish-eye, travel, showcase, intelligence and NPU remain distinct tests.
+Process-log receipts are e485-6b1bb9c1-12197 and e485-6b1bb946-12195.
+
+While the aquarium ran, kbench's syscall/IPC/capability/memory/timer/process
+quick groups reported 21 measurements, zero failed in 1.60 s (12201).
+Representative medians: empty syscall 684 ns, IPC roundtrip 24.5 us, a
+lent-page roundtrip 62.4 us, 1 MiB touch/free 3.28 ms, loader start 15.6 ms.
+The log records quota reclamation and the measured spread; these short
+measurements are not a scheduling bound or an eight-worker load test.
+
+The desktop originally had no wall time because rtc had no device or initial
+date. `date set` set the current UTC in the existing memory clock at 08:52:43;
+`time` advanced and the maintainer confirms the desktop clock appeared.
+This time disappears on reboot. The hardware RTC request remains open; a
+working memory clock does not close its persistence criterion.
