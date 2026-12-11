@@ -327,7 +327,7 @@ fn domain_made(made: Result<u16, Error>, owner: u16, pid: u64, kib: u32) {
     match made {
         Ok(id) if kib > 0 => mind::println!("[BLOCKSTORE] DOMAIN {} MADE FOR BADGE {} BY PID {}, RETAINING AT MOST {} KIB", id, owner, pid, kib),
         Ok(id) => mind::println!("[BLOCKSTORE] DOMAIN {} MADE FOR BADGE {} BY PID {}", id, owner, pid),
-        Err(Error::NoRandom) => mind::println!("[BLOCKSTORE] NO DOMAIN FOR PID {}: NO {}, AND A KEY DERIVED FROM ANYTHING KEPT COULD NOT BE DESTROYED", pid, mind::random::SOURCE),
+        Err(Error::NoRandom) => mind::println!("[BLOCKSTORE] NO DOMAIN FOR PID {}: NO {}, AND A KEY DERIVED FROM ANYTHING KEPT COULD NOT BE DESTROYED", pid, mind::random::source()),
         Err(_) => {}
     }
 }
@@ -471,7 +471,7 @@ fn mount_copy(main: Option<&mut Store<'static, Medium>>, ram: bool, secrets: &mu
             copy.renew(mind::time::monotonic_ns());
             let kept = copy.key_source() == KEY_KEPT;
             match copy.made() {
-                Some(random) => mind::println!("[BLOCKSTORE] THE COPY'S VOLUME KEY MADE {}{}, {}", if random { "FROM " } else { "WITHOUT " }, mind::random::SOURCE,
+                Some(random) => mind::println!("[BLOCKSTORE] THE COPY'S VOLUME KEY MADE {}{}, {}", if random { "FROM " } else { "WITHOUT " }, mind::random::source(),
                     if kept { "KEPT BY KEYSTORE, NOT ON THE MEDIUM" } else { "IN ITS SUPERBLOCK" }),
                 None => {}
             }
@@ -539,8 +539,8 @@ fn ready(mounted: Result<Store<'static, Medium>, store::Error>, ram: bool, lent:
                 _ => "IN THE SUPERBLOCK: KEYSTORE DID NOT KEEP IT",
             };
             match store.made() {
-                Some(true) => mind::println!("[BLOCKSTORE] VOLUME KEY MADE FROM {}, {}", mind::random::SOURCE, place),
-                Some(false) => mind::println!("[BLOCKSTORE] VOLUME KEY MADE WITHOUT {}: DERIVED FROM THE MEDIUM AND THE TIME, {}", mind::random::SOURCE, place),
+                Some(true) => mind::println!("[BLOCKSTORE] VOLUME KEY MADE FROM {}, {}", mind::random::source(), place),
+                Some(false) => mind::println!("[BLOCKSTORE] VOLUME KEY MADE WITHOUT {}: DERIVED FROM THE MEDIUM AND THE TIME, {}", mind::random::source(), place),
                 None => {}
             }
             // A key in the superblock opens the records for whoever reads the medium; a kept one needs keystore too.

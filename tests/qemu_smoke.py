@@ -17702,7 +17702,7 @@ def seed_check(args):
             subprocess.run(["mcopy", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
             return out.read_bytes()
 
-        def boot(renewed):
+        def boot(renewed, first=False):
             vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, rtc="utc", extra=["-cpu", cpu])
             try:
                 log = vm.service_logs("keystore", "DEVICE KEY")
@@ -17712,13 +17712,16 @@ def seed_check(args):
                     require(vm.log, f"MIND CORE KERNEL: RANDOM: SEEDED FROM {line[1]}")
                     require(log, "[KEYSTORE] DEVICE KEY READY: MIND ")
                     require(vm.service_logs("tls", "[TLS] READY"), "RANDOM FROM SEED")
+                    # 000-STO-0057: the store's volume key, made at the first boot, names the generator it came from.
+                    if first:
+                        require(vm.service_logs("blockstore", "VOLUME KEY MADE"), "[BLOCKSTORE] VOLUME KEY MADE FROM SEED, ")
                     return line[1]
                 require(vm.log, "BOOT: THE SEED FILE NOT RENEWED: NOT USED (")
                 return vm.log, log
             finally:
                 vm.close()
 
-        sources = boot(True)
+        sources = boot(True, first=True)
         first = held()
         assert len(first) == 32 and first != seed, (first, seed)
         boot(True)
@@ -17732,7 +17735,7 @@ def seed_check(args):
             require(serial, "MIND CORE KERNEL: RANDOM: NO SEED FROM THE LOADER: SYSCALL_RANDOM REFUSES")
             require(keys, f"[KEYSTORE] NO {'RNDR' if args.arch == 'aarch64' else 'RDRAND'}: NO DEVICE KEY")
     print(f"PASS: the loader's seed file on {cpu} (no {'RNDR' if args.arch == 'aarch64' else 'RDRAND'}): renewed before each use "
-          f"and read back, the kernel's generator seeded from {sources}, the device key made and tls ready from SEED; "
+          f"and read back, the kernel's generator seeded from {sources}, the device key made, tls ready and the store's volume key made from SEED; "
           "read-only, it is not used", flush=True)
 
 
