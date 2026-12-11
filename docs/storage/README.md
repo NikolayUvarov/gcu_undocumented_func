@@ -299,7 +299,8 @@ A store of layout 1 to 3 is refused and left as it is (MC-4.13), with `device` o
   - **SHA-256 by the processor's instructions** (310-STO-0058).
     - On x86 where CPUID lists the SHA extensions, SSSE3 and SSE4.1, every block is hashed by them, two rounds an instruction; elsewhere by portable rounds.
     - The store logs which: `[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS` or `… BY THE PORTABLE ROUNDS`.
-    - aarch64's SHA2 waits for a bit of `cpu_features` from KRN, since a program cannot read the processor's ID registers.
+    - aarch64's SHA2 (310-STO-0059) waits for a bit of `cpu_features` from KRN, since a program cannot read the processor's ID registers.
+    - Under QEMU's TCG the instructions save no time the suites can see (the 4 MiB object put in 1 s and checked in 2 s either way); natively on the container's Xeon, 32 MiB hash in 33 ms by them and 141 ms by the portable rounds (a one-off measurement, its program not kept). No real machine running the system is measured (MC-12.1).
   - **What the mount after a kept release costs** (310-STO-0056).
     - The case is release 6's trial boot in "an update from the previous release": a store of 128 MiB (262144 sectors) holding release 5.
     - These are times of QEMU under TCG in one container with 4 CPUs, not of a machine (MC-12.1). x86 has the medium on AHCI, aarch64 on VirtIO.
@@ -965,7 +966,7 @@ On the platform, in QEMU on x86 and aarch64:
 
 A memory domain is a set of names, pins and blocks with a key of its own, so that it can be forgotten for sure by destroying that key (MC-4.8). Domain 0 is the volume's own; every client works there unless it comes through a domain's client.
 
-- **A domain's key** is 32 random bytes from the processor (RDRAND, RNDR). Without a random source no domain is made (`no-random`): a key derived from anything kept could not be destroyed. It is kept in a key record sealed under the volume key: `MIND-KEY`, layout, the domain, its state (1 live, 2 forgotten), its owner, zero, the key, a SHA-256. Its frame's domain is 0xFFFF.
+- **A domain's key** is 32 random bytes from the processor (RDRAND, RNDR) or from the kernel's generator the loader's seed started (100000-KRN-0279). Without either no domain is made (`no-random`), and the log names the source missing (000-STO-0057): a key derived from anything kept could not be destroyed. It is kept in a key record sealed under the volume key: `MIND-KEY`, layout, the domain, its state (1 live, 2 forgotten), its owner, zero, the key, a SHA-256. Its frame's domain is 0xFFFF.
 - **Its records** are sealed under keys derived from the domain's key; their frames name the domain. A mount scans the medium once: records of a domain whose key record it has not met yet wait (up to 64) and are opened once the scan is done; past 64, it scans once more, every key known. A tombstone met after a domain's records takes them out of the tables again.
 - **Its own blocks.** The index is keyed by CID and domain: the same bytes in two domains are two blocks, so one domain's forgetting cannot leave its blocks readable through another. Names and pins are a domain's too. An owner's quota counts its roots in every domain.
 - **A limit of its own** (312-STO-0046, MC-4.11, `blockstore.wit` 2.7):
