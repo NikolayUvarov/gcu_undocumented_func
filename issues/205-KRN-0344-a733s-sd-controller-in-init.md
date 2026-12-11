@@ -1,6 +1,6 @@
 # 205-KRN-0344 — A733's SD controller in init: the block service's binding and its narrow grants
 
-**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-11: binding/model/QEMU checks; native observation pending) · **Blocked by:** 205-MOB-0025 native console/recovery and bounded write-test region; polling profile uses no interrupt · **Roadmap:** A, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-11: binding/model/QEMU checks; native observation pending) · **Blocked by:** 205-MOB-0025 cable reconnection/log capture and bounded write-test region; polling profile uses no interrupt · **Roadmap:** A, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -62,7 +62,9 @@ suite on ARM. This is not a claim that all QEMU groups passed.
 
 The first native trial received no new cable bytes/HELLO within 150 seconds.
 The image and GPT readback passed before reboot, but no MIND SD log exists
-yet. HDMI observation/recovery is pending; do not infer a driver failure
-or success from the missing transport alone. No native acceptance item
+yet. The maintainer clarified that HDMI shows a boot log and the cable was
+disconnected to attach three cameras. Reconnection and a log capture of the
+existing boot are pending; the absent cable cannot diagnose driver failure
+or success. No native acceptance item
 is closed. Only PIO/MMIO grants are implemented; no DMA, IRQ or broad
 clock/pin capability was added and no syscall ABI changed.
