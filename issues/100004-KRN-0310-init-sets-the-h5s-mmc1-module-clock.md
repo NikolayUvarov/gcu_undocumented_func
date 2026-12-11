@@ -1,6 +1,6 @@
 # 100004-KRN-0310 — `init` sets the H5's SDMMC1 module clock before it starts `bcm_fmac`
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-02: in `main` since round 200, 2ffcee581; the board run is MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's [100004-MOB-0015](100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.md) · **Constitution:** MC-3.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-02: in `main` since round 200, 2ffcee581; the board run is MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's [100004-MOB-0015](../issues-done/100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.done) · **Constitution:** MC-3.1, MC-12.3
 
 ## Problem
 

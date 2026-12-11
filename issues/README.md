@@ -20,7 +20,6 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 
 | № | Task | Type / owner | Priority | Blocked by | Roadmap |
 |---|---|---|---|---|---|
-| [100004-MOB-0015](100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.md) | H5 AP6212 FullMAC bring-up criteria recorded: scan, WPA2 join, DHCP, ping and Effector; code in main | `MOB` | P1 | archival move with built THIRD_PARTY.md reference through landing queue; reliability is MOB-0022 | H / 100004 |
 | [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) | Orange Pi 4 Pro A733: MIND shell observed on HDMI; native USB/storage/network pending; Ubuntu NVMe trial passed | `MOB` / Codex | P1 | PRT-0021; KRN-0340; MOB-0025; USB/GMAC/PCIe requests | H / 205 |
 | [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md) | A733 NPU: native execution path, compiler/runtime feasibility and golden-model baseline; Ubuntu hardware execution observed | `MOB` with `DRV`, `KRN`, `NRL` | P1 | MOB-0023; KRN-0341; DRV/NRL requests | A, G, H / 178 |
 | [205-MOB-0025](205-MOB-0025-a733-mmc-v5p3x.md) | A733 microSD v5p3x: register/timing qualification, bounded PIO, native storage and recovery | `MOB` / Codex | P1 | native boot; KRN binding request | H / 205 |
@@ -520,6 +519,7 @@ Requests that wait for a track to number them: [requests-EFF.md](requests-EFF.md
 
 | № | Task | Result |
 |---|---|---|
+| [100004-MOB-0015](../issues-done/100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.done) | H5 AP6212 bring-up and FullMAC Wi-Fi under wlan | Code landed 2026-12-03; scan, WPA2 join, DHCP, ping and Effector recorded on named H5 builds. Closed 2026-12-11; long-load and weak-link work remains MOB-0022 |
 | [177-KRN-0347](../issues-done/177-KRN-0347-the-pointer-put-back-on-a-screen.done) | The pointer put back on a screen: `libmind`'s `pointer_to`, for `wm` on screens of different sizes (APP's request, for 177-APP-0094) | `pointer_to` in `libmind/src/input.rs`, in `main` since round 222 (b11537e94); `wm` calls it since round 224 (845cac240); not yet seen on a machine with screens of different sizes |
 | [262-KRN-0348](../issues-done/262-KRN-0348-tasks-leave-a-cpu-that-zeroes.done) | The tasks of a CPU that zeroes a large block run on an idle CPU meanwhile: round 220's `vfs_server` waited behind `memtest`'s GiB blocks on CPU 0 (262-KRN-0165's remainder) | In `main` since round 223 (e73201840); `ZEROING` and `move_waiting` in `kernel/src/scheduler.rs`; the shell's answer while CPU 0 zeroes 3 GiB, 0.3 s on x86 and 0.1 s on aarch64 instead of 2.2 and 6.5 s (QEMU), bounded in `big_memory_check`; tasks still wait with no idle CPU |
 | [265-APP-0169](../issues-done/265-APP-0169-an-interactive-ssh-client.done) | `ssh`, an interactive SSH client (the program `sshc`) on `ssh.wit` 1.1: known hosts by the user's answer, the device key's login through the SSH service, `mind::vt` in a `wm` window or on the console | `sshc/` (a 256 KiB stack); `tests/sshc_host.rs`; the `sshc` suite against OpenSSH on x86 and aarch64; [docs/tools/README.md](../docs/tools/README.md) 4.16 |

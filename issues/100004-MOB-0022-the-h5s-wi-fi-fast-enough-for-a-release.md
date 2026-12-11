@@ -197,6 +197,6 @@ The same driver was then deployed in combined source `51ea90c03`, confirmed H5 r
 
 ## Related
 
-[100004-MOB-0015](100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.md) (`bcm_fmac`, `wlanfm.wit`),
+[100004-MOB-0015](../issues-done/100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.done) (`bcm_fmac`, `wlanfm.wit`),
 [100004-NET-0103](100004-NET-0103-a-fullmac-radio-that-wlan-drives.md) (`wlan`'s FullMAC side),
 [100004](100004-two-allwinner-boards-before-the-phone.md).
