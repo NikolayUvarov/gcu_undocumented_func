@@ -34,6 +34,8 @@ pub fn load(shell: &mut Shell, last: bool) -> Load {
                 Some(pid) => mind::println!("[SHELL] WM (PID {}) STARTED AT BOOT", pid),
                 None => mind::println!("[SHELL] WM DID NOT START AT BOOT: THE FIRST CONSOLE SAYS WHY"),
             }
+            // As after a line typed: the prompt again when nothing took the console.
+            if shell.focused.is_none() && shell.console.is_none() { shell.prompt(); }
             Load::Done
         }
     }
