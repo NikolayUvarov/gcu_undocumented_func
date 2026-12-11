@@ -1,6 +1,6 @@
 # 205-KRN-0344 — A733's SD controller in init: the block service's binding and its narrow grants
 
-**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** open (2026-12-10) · **Blocked by:** 205-MOB-0025 (MOB's qualification of the controller, on its branch), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md) (its interrupt) · **Roadmap:** A, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-11: qualified binding builds; model/native validation pending) · **Blocked by:** 205-MOB-0025 (MOB's qualification of the controller, on its branch), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md) (its interrupt) · **Roadmap:** A, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -33,3 +33,21 @@ init's MMC binding knows neither.
 ## Related
 
 - 205-MOB-0025 (on MOB's branch), [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md), [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md).
+
+
+## Progress — 2026-12-11
+
+The delegated implementation on `codex/205-MOB-0025-a733-sd` binds only the
+enabled A733 SD/CCU/pinctrl tuple. Five unchanged RW register words qualify
+clock, reset, PF mux/pulls and the 3.3 V selection before the SD page is
+lent. The driver receives no CCU/pinctrl capability, DMA or interrupt:
+this first profile uses bounded polling PIO. The existing read-only default
+is kept. This narrows the plan's possible grants to the resources actually
+used; no syscall ABI changes are needed.
+
+A synthetic-tree test includes the radio before the SD slot, disabled
+ancestors and wrong board/ranges. It and QEMU/native checks are pending;
+both init and the driver release builds pass for AArch64. See the
+[qualification record](../docs/boards/orangepi4pro-a733-mmc.md) for source
+pins, the mask-zero register API's semantics and the unmeasured supply.
+The task stays open until its native acceptance criteria are met.

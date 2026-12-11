@@ -192,6 +192,7 @@ pub struct Nodes {
     /// The first Allwinner SD/MMC controller, mmc0, the SD slot, with its compatible string (100004-KRN-0299). Only the
     /// first: on the H5 the second `-h5-mmc` is the Wi-Fi's SDIO.
     pub mmc: Option<(usize, &'static str)>,
+    pub a733_mmc: Option<crate::a733_mmc::Binding>,
     /// The H5's second `-h5-mmc`, mmc1, the Wi-Fi module's SDIO (100004-KRN-0306): its child, `brcm,bcm4329-fmac`, is on
     /// no bus the CPU reaches, so the table does not list it; the second node is the rule MOB's 100004-MOB-0015 gives.
     pub sdio: Option<usize>,
@@ -297,6 +298,8 @@ pub fn platform_nodes() -> Nodes {
         if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
             found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
             found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
+            found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
+            if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
             for node in found.a733_ehci.into_iter().flatten() {
                 if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }
             }
