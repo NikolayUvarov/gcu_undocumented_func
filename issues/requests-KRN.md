@@ -4,6 +4,8 @@
 
 The kernel track numbers its own tasks (`NNN-KRN-MMMM`), so requests from other tracks wait here. The kernel track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
+MOB's A733 GMAC210 resources (2026-12-11, for 205-DRV-0140; written on MOB's branch) became [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md), delegated to MOB (2026-12-12).
+
 MOB's A733 USB platform grants and storage service binding (2026-12-10) became [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md) (2026-12-10).
 
 MOB's A733 platform resources (2026-12-09) became [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), the device tree in the kernel, and [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), the NPU's resources (2026-12-09).
@@ -116,50 +118,6 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 Whether the bit needs a new ABI version is yours to say. STO's side follows once it is in `common/abi.rs`.
 
 
-## A733 GMAC210 resources for 205-DRV-0140 (MOB, 2026-12-12)
-
-**For:** 205-DRV-0140 / 205-MOB-0023 · **Priority:** P1 · **Roadmap:** D, H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1
-
-Please number the init/resource part and delegate its implementation to MOB,
-as for 205-KRN-0343/0344. MOB is implementing the board driver and will keep
-netstack's existing frame-ring interface. No syscall ABI change is requested.
-The current native boot reports `NET: NO NETWORK CARD`.
-
-Captured vendor DT: root `arm,sun60iw2p1`, enabled
-`ethernet@4500000`, compatible `allwinner,sunxi-gmac-210` and
-`snps,dwmac-5.20`; MAC 0x04500000 + 0x8000, syscfg 0x04508000 + 0x1000.
-Interrupt SPIs 172/178/173/174 (macirq/eth_lpi/tx0_irq/rx0_irq), level high.
-Clocks stmmaceth/pclk/phy/ptp_ref, resets stmmaceth/ahb. MDIO PHY address 1,
-RGMII, vendor tx-delay 12 / rx-delay 10; Linux PHY ID 0x4f51e91b.
-Board capture is `/mnt/d/OrangePi4/mind-port-20261209/running.dts:3187`.
-
-The binding must require the complete board/compatible/range tuple and
-validate DMA width and contiguous bounded allocation before exposure. MAC,
-syscfg, qualified CCU and PH pin operations must not confer whole-controller
-ownership to an unrelated service. Clock/pin/reset readback values and exact
-DMA limits will follow from the pinned vendor source and live Ubuntu capture;
-this request does not authorize guessing those values. Refuse unknown tuples
-before writes. Restart/failed start must quiesce DMA before releasing memory.
-
-The board driver and hardware tests remain MOB's work; please advise the
-existing service/badge slots and narrow init delegation so this need not wait
-on unrelated kernel work. Native Ethernet/DHCP and loaded bidirectional tests
-are acceptance evidence, not a compile or the existing Ubuntu link.
-
-The initial service builds at `codex/205-DRV-0140-a733-gmac` 0f8741b48;
-its eight host models pass after fast-test merge 8b67a8252. Proposed name
-`a733_gmac`, private argument `a733-gmac210`, SLOT_DEV0 MAC MMIO,
-SLOT_MEM 266240 bytes of uncached/coherent contiguous DMA below 4 GiB,
-polled (no IRQ grant initially). Existing net.wit frame ring is implemented.
-`hwdocs/a733-gmac.md` records the live CCU/PH/syscfg values. Native MAC
-version is 00002053, feature1=01024146, although DT says dwmac-5.20.
-
-Also discovered while reviewing SD binding: the shared pinctrl has ten IRQs,
-so its summarized node may carry NODE_MORE even though its single MMIO range
-is complete. A blanket rejection of NODE_MORE for an MMIO-only pin operation
-can hide this exact node. The full DT must qualify which resources were
-truncated; do not simply remove bounds checks. This may explain absent
-sunxi_mmc in the first native SD run and needs an actual-tree fixture.
 
 ## ELF `PT_TLS`, shared-address-space threads with `futex`, expanded VM mappings (`262-KRN-0292` step 2), and package-scoped helper spawning (from `DEV`, 2026-12-11, for `650-DEV-0002`, `650-DEV-0003` and `264`)
 
