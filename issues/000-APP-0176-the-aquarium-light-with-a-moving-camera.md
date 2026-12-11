@@ -1,6 +1,6 @@
 # 000-APP-0176 — The aquarium's light with a moving camera: continuous, brighter, and moving by itself
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-11) · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Aquarium water/sand switches and travelling-camera light correction" and its two follow-ups, 2026-12-11; `APP/2026-12-11T0923Z`, `0933Z` and `0956Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress (2026-12-11): the cause found and corrected, the light brighter and moving by itself, with host tests that fail on the code before; the QEMU suites and the board check to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Aquarium water/sand switches and travelling-camera light correction" and its two follow-ups, 2026-12-11; `APP/2026-12-11T0923Z`, `0933Z` and `0956Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -23,6 +23,26 @@ On the Orange Pi 4 Pro's HDMI the maintainer finds the light shafts natural in f
   - the existing tests of the beams in the world, their occlusion and the near plane still pass.
 - The QEMU wm and reef suites pass on x86-64, and the reef suite in its three motions on aarch64.
 - MOB's check on the A733 with a fixed camera, `travel`, fish-eye and Showcase.
+
+## Progress (2026-12-11)
+
+**The cause.** A probe drew the light alone on a grey screen, the same world and time, and measured each cell's change from one 50 ms step to the next. Three defects showed with the travelling camera, none of them in the camera's turns, the near plane or the window's moves:
+
+1. **The far end.** A beam beyond the fog's far end (28 units) was not drawn, and one just inside it kept two fifths of its strength, since the fog takes only 0.6 of the light. So a beam came in at once there. The journey moves steadily towards new beams, so this happened all the time; in fish-eye the camera is slower and turns, and beams come in from the sides.
+2. **The ends of a beam.** A row where a beam ends was drawn only while the row's middle was on the beam, at full strength. As the camera came nearer, the projected end crossed a row's middle and the whole row lit or went out at once.
+3. **The dust.** Which cells showed dust was chosen by the screen's row, so the beams slid through a pattern fixed on the screen.
+
+Before: a camera gliding along z changed a cell by 20 levels of 255 in a step, the brightest light being 70; the real journey by 23, the brightest 105, with cells lit or put out at once. After: 8 and 13 of 105, none at once. The beams' places come from their lattice in the world's absolute coordinates, and a window's move changes none of them; the test crosses ten windows.
+
+**What changed** (`wm/src/aquarium/draw.rs`):
+- a beam fades out over the last 8 units before the fog's far end;
+- a row where a beam ends takes the share of the row the beam covers;
+- the dust is points fixed on the beam in the world: three places a unit up and eight half widths across, one in seven of them showing, drawn where the beam is bright;
+- `beam_at` gives each beam at a time: its source drifts on the surface's waves (0.55 and 0.2 units across, on waves of 14 s and 9 s, and 0.3 along, on 11 s), more than its foot (0.18), so it leans this way and that; its width is 0.45 ± 0.13 and its strength 0.8 ± 0.19, each on waves of their own. Each beam takes its phases from its place in the lattice, with a wave passing across it, so beams are out of step and a window's move resets none. The earlier strength pulse (0.65 ± 0.35, every 2.7 s) is gone;
+- brighter: the glyphs behind a beam 0.57 brighter (from 0.42), the water 0.38 (from 0.3) and the sunlight rgb(18, 34, 44) added, so a beam shows on dark water and on none;
+- the water behind a mote in front of a beam is lit, the mote not: a bright beam no longer showed dark squares around the motes.
+
+**Host tests** (`tests/aquarium_host.rs`, 32 pass): `the_light_changes_by_degrees_as_the_camera_travels_and_the_window_moves`, `the_light_moves_by_itself_slowly_and_out_of_step_whatever_the_window` and `the_light_and_its_dust_move_with_the_picture_not_the_screen_and_are_brighter`. The first and the third fail on the code before (cells lit at once; dust on fixed rows; the brightest light 49 levels against more than 50); the second needs `beam_at`, which is new. In fish-eye and Showcase the camera turns up to 0.015 of a turn a step, moving everything on the screen by about 11 columns; there the step-by-step measure says nothing of the light, and the turning views are covered by the existing tests of the beams in the world.
 
 ## Related
 

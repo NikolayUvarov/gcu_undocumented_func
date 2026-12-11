@@ -18563,11 +18563,11 @@ def netbench_suite(args, disk):
 
 
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
-# intelligence's last (000-APP-0174).
+# intelligence's (000-APP-0174), then its colours' (000-APP-0175).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
-                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000")
+                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on")
 # The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
 
@@ -18950,6 +18950,15 @@ def wm_suite(vm):
     assert moved > 50, moved
     swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert swam, "".join(seen[mark:])[-2000:]
+    # The water's and the sand's colours off (000-APP-0175): open water black, where the reef, the fish and the light
+    # are not; with them on, none.
+    samples = [(px, py) for py in range(32, height - 32, 8) for px in range(0, width, 8)]
+    black_on = sum(not any(colour(px, py)) for px, py in samples)
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-water = off; aquarium-sand = off", again=.5, keep="aquarium-black")
+    require(out, "aquarium-water = off; aquarium-sand = off;")
+    black_off = sum(not any(colour(px, py)) for px, py in samples)
+    lit_off = sum(any(colour(px, py)) for px, py in samples)
+    assert black_on * 100 < len(samples) and black_off * 10 > len(samples) and lit_off * 10 > len(samples), (black_on, black_off, lit_off, len(samples))
     # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
     # name, the scene going on, and the picture moves.
     # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).
@@ -20631,19 +20640,36 @@ def display_suite(args, disk):
 
 def autorun_check(args, disk):
     """000-APP-0079: `autorun.msh` at the boot volume's root runs once at the shell's start, after its first frame, under
-    its own `requires:` line; the system log has its SHA-256 and its end. The shell's file client cannot write there."""
+    its own `requires:` line; the system log has its SHA-256 and its end. The shell's file client cannot write there.
+    000-APP-0178: with `desktop = on` in data/wm.conf the shell then starts wm at its first console, after a script that
+    failed too; off, none; a shell that init started again starts no second one."""
     scripts = {
         "ran": ("#!msh\nrequires: files\nwrite ram:autorun.txt \"autorun wrote this\"\nprint(\"autorun ran\")\n", "autorun ran", "OK"),
         "limited": ("#!msh\nls data > ram:autorun.txt\nprint(\"not reached\")\n", "SCRIPT FAILED", "FAILED: > needs `requires: files` in the script (LINE 2)"),
     }
+    conf = disk / "data/wm.conf"
+    kept = conf.read_text() if conf.exists() else None
+
+    def wms(vm):
+        return [row for row in re.findall(r"^\d+ (\S+) (\S+)", vm.command("ps", raw=True), re.M) if row[0] == "wm" and row[1] != "EXITED"]
+
     try:
         for name, (script, shown, ended) in scripts.items():
             (disk / "autorun.msh").write_text(script)
+            conf.parent.mkdir(exist_ok=True)
+            conf.write_text(f"background = none\ndesktop = {'off' if name == 'ran' else 'on'}\n")
             sign_manifest.sign_volume(disk)
             # No `ps` at the first prompt, as VM() types: keys typed while a script runs go to its Esc check.
             vm = VM(args, disk.relative_to(ROOT).as_posix(), prompt=False)
             try:
-                vm.expect("MIND> ", timeout=90, after=shown)  # one wait: a match drops what came with it
+                if name == "ran":
+                    vm.expect("MIND> ", timeout=90, after=shown)  # one wait: a match drops what came with it
+                else:
+                    # The failed script's end, then wm as if typed at the prompt; Ctrl+Z gives the serial line back.
+                    out = vm.expect("[WM] READY", timeout=90, after=shown)
+                    assert "MIND> wm" in out, out[-3000:]
+                    pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+                    vm.background(pid)
                 log = vm.command("dmesg -s shell", raw=True)
                 digest = hashlib.sha256(script.encode()).hexdigest()
                 require(log, f"[SHELL] AUTORUN /autorun.msh SHA256 {digest}")
@@ -20652,13 +20678,31 @@ def autorun_check(args, disk):
                 if name == "ran":
                     require(vm.command("cat ram:autorun.txt"), "autorun wrote this")
                     require(vm.command("write /autorun.msh print(1)"), "ERROR")
+                    assert "DESKTOP = ON" not in log and not wms(vm), (log, vm.output)
+                    continue
+                said = log.index("[SHELL] data/wm.conf SAYS DESKTOP = ON: WM STARTS AT THE FIRST CONSOLE, AS TYPED THERE")
+                assert log.index("AUTORUN ENDED") < said < log.index("STARTED AT BOOT"), log
+                assert re.search(r"\[SHELL\] WM \(PID \d+\) STARTED AT BOOT", log) and len(wms(vm)) == 1, (log, vm.output)
+                # init starts the shell again: it gives wm the screen back and starts no second one.
+                vm.send(f"kill {vm.services()['shell']}\n", raw=True)
+                vm.expect("THE SCREEN IS ITS AGAIN", timeout=60, after="MIND CORE v1.6")
+                vm.background(pid)
+                log = vm.command("dmesg -s shell", raw=True)
+                require(log, "START 2 OF THIS BOOT: AUTORUN.MSH RAN AT THE FIRST, NOT AGAIN")
+                assert log.count("STARTED AT BOOT") == 1 and len(wms(vm)) == 1, (log, vm.output)
             finally:
                 vm.close()
     finally:
         (disk / "autorun.msh").unlink(missing_ok=True)
+        if kept is None:
+            conf.unlink(missing_ok=True)
+        else:
+            conf.write_text(kept)
         sign_manifest.sign_volume(disk)
     print("PASS: autorun.msh at the boot volume's root runs once after the shell's first frame, its hash and end in the "
-          "log; a word its requires: lacks fails it; the shell cannot write the root", flush=True)
+          "log; a word its requires: lacks fails it; the shell cannot write the root; with desktop = on in data/wm.conf "
+          "wm starts after the script, at the first console, and not again when init restarts the shell; off, none "
+          "(000-APP-0178)", flush=True)
 
 
 def clock_suite(args, disk):
