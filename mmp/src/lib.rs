@@ -1,0 +1,291 @@
+//! MIND Core's micro-messenger protocol, `mmp/1` (950-COM-0001; issues/950-our-own-micro-messenger.md).
+//! Shared by `msg` on MIND Core (`no_std` + `alloc`), `tools/msgd` on Linux, host tests and decoder fuzzers.
+//! On MIND Core, untrusted JSON from the network is tokenized by the isolated `parse` service (MC-11.11) and turned into
+//! `json::Value` through `json::tree`, then validated by `wire`.
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub mod json;
+pub mod sign;
+pub mod wire;
+
+use alloc::format;
+use alloc::string::String;
+use core::fmt;
+
+/// The protocol name and version, carried in paths (`/mmp/1/...`) and every JSON payload (`"version":"mmp/1"`).
+pub const VERSION: &str = "mmp/1";
+/// The URL path prefix for `mmp/1`.
+pub const PREFIX: &str = "/mmp/1/";
+/// Longest account or room name in bytes.
+pub const NAME_MAX: usize = 32;
+/// Shortest and longest invitation token in bytes.
+pub const INVITE_MIN: usize = 16;
+pub const INVITE_MAX: usize = 128;
+/// Longest client message identifier for idempotent sends (MC-6.6).
+pub const CLIENT_ID_MAX: usize = 64;
+/// Longest UTF-8 message body in bytes.
+pub const TEXT_MAX: usize = 4096;
+/// Maximum number of members in a room.
+pub const ROOM_MEMBERS_MAX: usize = 32;
+/// Maximum contacts returned or held per account.
+pub const CONTACTS_MAX: usize = 256;
+/// Maximum messages returned in one history page.
+pub const HISTORY_PAGE_MAX: usize = 100;
+/// Maximum events returned in one long-poll batch.
+pub const EVENTS_BATCH_MAX: usize = 100;
+/// Bound on one Server-Sent Event line or data payload.
+pub const SSE_EVENT_MAX: usize = 16 * 1024;
+/// Explicit Stage 1 transport-only statement required wherever the messenger describes itself (MC-12.3).
+pub const STAGE1_DISCLAIMER: &str =
+    "Stage 1 uses TLS 1.3 transport without end-to-end encryption; the server operator can read messages (MC-12.3).";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Any version other than `mmp/1`, refused explicitly by name (MC-12.4).
+    UnsupportedVersion(String),
+    NotMmpPath,
+    InvalidAccountName,
+    InvalidRoomName,
+    InvalidTarget,
+    InvalidInviteToken,
+    InvalidClientId,
+    EmptyText,
+    TextTooLong(usize),
+    TextControlChar,
+    EmptyRoomMembers,
+    TooManyRoomMembers(usize),
+    DuplicateRoomMember,
+    InvalidHex(&'static str),
+    InvalidSignature,
+    MissingField(&'static str),
+    InvalidField(&'static str),
+    InvalidSse,
+    Json(json::Error),
+}
+
+impl From<json::Error> for Error {
+    fn from(e: json::Error) -> Self { Error::Json(e) }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::UnsupportedVersion(v) => write!(f, "unsupported protocol version {}: only {} is supported (MC-12.4)", v, VERSION),
+            Error::NotMmpPath => write!(f, "path is outside /mmp/"),
+            Error::InvalidAccountName => write!(f, "account name must be 1..={} lower-case ASCII letters, digits, '_' or '-', starting with a letter", NAME_MAX),
+            Error::InvalidRoomName => write!(f, "room name must be 1..={} lower-case ASCII letters, digits, '_' or '-', starting with a letter", NAME_MAX),
+            Error::InvalidTarget => write!(f, "target must be an account name or #<room>"),
+            Error::InvalidInviteToken => write!(f, "invitation token must be {}..={} printable ASCII bytes without spaces", INVITE_MIN, INVITE_MAX),
+            Error::InvalidClientId => write!(f, "client_id must be 1..={} ASCII letters, digits, '_', '-' or '.'", CLIENT_ID_MAX),
+            Error::EmptyText => write!(f, "message text must not be empty"),
+            Error::TextTooLong(n) => write!(f, "message text is {} bytes, over the {}-byte limit", n, TEXT_MAX),
+            Error::TextControlChar => write!(f, "message text contains a forbidden control character (MC-11.5)"),
+            Error::EmptyRoomMembers => write!(f, "room must have at least 1 member"),
+            Error::TooManyRoomMembers(n) => write!(f, "room lists {} members, over the {}-member limit", n, ROOM_MEMBERS_MAX),
+            Error::DuplicateRoomMember => write!(f, "room member listed more than once"),
+            Error::InvalidHex(field) => write!(f, "{} is not canonical lower-case hex of the required length", field),
+            Error::InvalidSignature => write!(f, "Ed25519 challenge signature verification failed"),
+            Error::MissingField(field) => write!(f, "missing required field '{}'", field),
+            Error::InvalidField(field) => write!(f, "invalid value for field '{}'", field),
+            Error::InvalidSse => write!(f, "malformed Server-Sent Event frame"),
+            Error::Json(e) => write!(f, "invalid JSON ({:?})", e),
+        }
+    }
+}
+
+/// Checks a request URL path against `mmp/1` and returns the route after `/mmp/1/` (without any query string).
+/// Any other `/mmp/<version>/...` path is refused with `Error::UnsupportedVersion` naming that version (MC-12.4).
+pub fn check_path(path_or_target: &str) -> Result<&str, Error> {
+    let path = path_or_target.split('?').next().unwrap_or(path_or_target);
+    let Some(rest) = path.strip_prefix("/mmp/") else { return Err(Error::NotMmpPath) };
+    let (seg, tail) = match rest.split_once('/') {
+        Some((s, t)) => (s, Some(t)),
+        None => (rest, None),
+    };
+    if seg.is_empty() {
+        return Err(Error::UnsupportedVersion(String::from("mmp/")));
+    }
+    if seg != "1" {
+        let mut named = String::from("mmp/");
+        for ch in seg.chars().take(32) {
+            if ch.is_ascii_graphic() { named.push(ch); }
+        }
+        return Err(Error::UnsupportedVersion(named));
+    }
+    match tail {
+        Some(route) if !route.is_empty() => Ok(route),
+        _ => Err(Error::InvalidField("route")),
+    }
+}
+
+/// Refuses any protocol version string other than `"mmp/1"` by name (MC-12.4).
+pub fn check_version(version: &str) -> Result<(), Error> {
+    if version == VERSION {
+        return Ok(());
+    }
+    let clean: String = version.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(48).collect();
+    Err(Error::UnsupportedVersion(if clean.is_empty() { String::from("<empty>") } else { clean }))
+}
+
+fn valid_ident(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= NAME_MAX
+        && b[0].is_ascii_lowercase()
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
+}
+
+/// Checks an account name: `1..=32` bytes, `[a-z][a-z0-9_-]*`.
+pub fn validate_account_name(name: &str) -> Result<(), Error> {
+    if valid_ident(name) { Ok(()) } else { Err(Error::InvalidAccountName) }
+}
+
+/// Checks a room name (without leading `#`): `1..=32` bytes, `[a-z][a-z0-9_-]*`.
+pub fn validate_room_name(name: &str) -> Result<(), Error> {
+    if valid_ident(name) { Ok(()) } else { Err(Error::InvalidRoomName) }
+}
+
+/// Checks an invitation token: `16..=128` printable ASCII bytes (`0x21..=0x7e`).
+pub fn validate_invite_token(token: &str) -> Result<(), Error> {
+    let b = token.as_bytes();
+    if (INVITE_MIN..=INVITE_MAX).contains(&b.len()) && b.iter().all(|c| (0x21..=0x7e).contains(c)) {
+        Ok(())
+    } else {
+        Err(Error::InvalidInviteToken)
+    }
+}
+
+/// Checks a client message identifier (`MC-6.6`): `1..=64` ASCII `[A-Za-z0-9_.-]`.
+pub fn validate_client_id(id: &str) -> Result<(), Error> {
+    let b = id.as_bytes();
+    if !b.is_empty()
+        && b.len() <= CLIENT_ID_MAX
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'-' | b'.'))
+    {
+        Ok(())
+    } else {
+        Err(Error::InvalidClientId)
+    }
+}
+
+/// Checks a UTF-8 message body: `1..=4096` bytes, no C0/DEL/C1 control characters other than `\n` and `\t` (MC-11.5).
+pub fn validate_text(text: &str) -> Result<(), Error> {
+    if text.is_empty() {
+        return Err(Error::EmptyText);
+    }
+    if text.len() > TEXT_MAX {
+        return Err(Error::TextTooLong(text.len()));
+    }
+    for ch in text.chars() {
+        let code = ch as u32;
+        if (code < 0x20 && ch != '\n' && ch != '\t') || (0x7f..=0x9f).contains(&code) {
+            return Err(Error::TextControlChar);
+        }
+    }
+    Ok(())
+}
+
+/// An addressee or conversation peer: a direct account (`"bob"`) or a room (`"#ops"`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Target {
+    Account(String),
+    Room(String),
+}
+
+impl Target {
+    pub fn parse(wire: &str) -> Result<Self, Error> {
+        if let Some(room) = wire.strip_prefix('#') {
+            validate_room_name(room)?;
+            Ok(Target::Room(String::from(room)))
+        } else {
+            validate_account_name(wire).map_err(|_| Error::InvalidTarget)?;
+            Ok(Target::Account(String::from(wire)))
+        }
+    }
+
+    pub fn to_wire(&self) -> String {
+        match self {
+            Target::Account(a) => a.clone(),
+            Target::Room(r) => format!("#{}", r),
+        }
+    }
+}
+
+/// Canonical server conversation identifier for `me` talking with `target`:
+/// `"dm:<a>:<b>"` (with `a <= b`) for two accounts, or `"#<room>"` for a room.
+pub fn conversation_id(me: &str, target: &Target) -> Result<String, Error> {
+    validate_account_name(me)?;
+    match target {
+        Target::Account(peer) => {
+            validate_account_name(peer)?;
+            if me <= peer.as_str() {
+                Ok(format!("dm:{}:{}", me, peer))
+            } else {
+                Ok(format!("dm:{}:{}", peer, me))
+            }
+        }
+        Target::Room(room) => {
+            validate_room_name(room)?;
+            Ok(format!("#{}", room))
+        }
+    }
+}
+
+/// Validates a canonical conversation ID (`"dm:<a>:<b>"` with `a <= b`, or `"#<room>"`).
+pub fn validate_conversation_id(conv: &str) -> Result<(), Error> {
+    if let Some(room) = conv.strip_prefix('#') {
+        return validate_room_name(room);
+    }
+    let Some(rest) = conv.strip_prefix("dm:") else { return Err(Error::InvalidField("conversation")) };
+    let Some((a, b)) = rest.split_once(':') else { return Err(Error::InvalidField("conversation")) };
+    validate_account_name(a).map_err(|_| Error::InvalidField("conversation"))?;
+    validate_account_name(b).map_err(|_| Error::InvalidField("conversation"))?;
+    if a <= b { Ok(()) } else { Err(Error::InvalidField("conversation")) }
+}
+
+/// Lower-case hex encoding.
+pub fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(DIGITS[(b >> 4) as usize] as char);
+        out.push(DIGITS[(b & 15) as usize] as char);
+    }
+    out
+}
+
+/// Strict lower-case hex decoding into fixed-size buffer `out`.
+pub fn parse_hex(text: &str, out: &mut [u8]) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != out.len() * 2 {
+        return false;
+    }
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    for (i, pair) in bytes.chunks_exact(2).enumerate() {
+        let (Some(h), Some(l)) = (digit(pair[0]), digit(pair[1])) else { return false };
+        out[i] = (h << 4) | l;
+    }
+    true
+}
+
+pub fn parse_hex16(text: &str) -> Option<[u8; 16]> {
+    let mut out = [0u8; 16];
+    parse_hex(text, &mut out).then_some(out)
+}
+
+pub fn parse_hex32(text: &str) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    parse_hex(text, &mut out).then_some(out)
+}
+
+pub fn parse_hex64(text: &str) -> Option<[u8; 64]> {
+    let mut out = [0u8; 64];
+    parse_hex(text, &mut out).then_some(out)
+}
