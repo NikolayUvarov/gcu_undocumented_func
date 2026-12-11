@@ -59,11 +59,11 @@ In `main` since round 223 (e73201840, 2026-12-11).
 - **The gate:** round 223 ran all 63 groups on candidate d14124b47d5e on acc1, acc2, x32 and x32-2 (QEMU), and every one passed the first time, `RAM above 4 GiB` and `RAM, ACPI and PCI above 4 GiB` among them.
 - **The profile:** `docs/profile/clocks.md` says the tasks still wait when no other CPU is idle, or on one CPU, and that a machine's figures are not measured.
 
-Round 218's slow sleep on CPU 1 stays unexplained; rounds 221 and 222's slow program starts are [000-KRN-0349](../issues/000-KRN-0349-a-programs-start-beside-another-gate-lane.md).
+Round 218's slow sleep on CPU 1 stays unexplained; rounds 221 and 222's slow program starts are [000-KRN-0349](000-KRN-0349-a-programs-start-beside-another-gate-lane.done).
 
 ## Related
 
 - [262-KRN-0160](262-KRN-0160-large-private-memory-for-a-named-program.done): large private memory, zeroed outside the lock.
 - [262-KRN-0165](262-KRN-0165-the-boot-cpu-keeps-its-tick-while-it-zeroes.done): the boot CPU keeps its tick while it zeroes.
 - 000-KRN-0231: an application runs on an idle CPU while its own runs a system-band task.
-- [000-KRN-0349](../issues/000-KRN-0349-a-programs-start-beside-another-gate-lane.md): rounds 221 and 222's x86 stalls, which had another cause.
+- [000-KRN-0349](000-KRN-0349-a-programs-start-beside-another-gate-lane.done): rounds 221 and 222's x86 stalls, which had another cause.

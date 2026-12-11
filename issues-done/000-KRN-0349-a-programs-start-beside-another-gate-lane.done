@@ -1,6 +1,6 @@
-# 000-KRN-0349 — A program's start from the x86 suites' IDE disk took more than 8 s beside another gate lane
+# 000-KRN-0349 — A program's start from the x86 suites' IDE disk took more than 8 s beside another gate lane — done
 
-**Type:** tests, the landing gate (`tests/qemu_smoke.py`, `scripts/land.py`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-11) · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-12.1, MC-12.2
+**Type:** tests, the landing gate (`tests/qemu_smoke.py`, `scripts/land.py`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-11) · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-12.1, MC-12.2
 
 ## Problem
 
@@ -58,7 +58,15 @@ The 8 s wait is not raised: a program's start is the step being checked.
 - **Not changed:** "host tests" (`cargo test`). No stall was seen beside it, and nicing the whole group would also slow its timed cases. The 8 s wait is not raised.
 - These are QEMU's figures on x32 (MC-12.1). They show what the build does to the other lane, not a property of the kernel.
 
+## Resolution
+
+- **The cause, measured on x32:** a build at full priority in the other lane of the same machine. Beside "x86: reproducible build" as the gate ran it, a `memtest` start took up to 6.1 s and one start 11.2 s, and "x86: x2APIC" failed; alone, the starts took 0.25–0.32 s (the table above).
+- **The change** is in `main` since round 225 (d512b7ee9, from eac3be191). `scripts/reproducible.sh` and `scripts/previous_release.sh` run `02_build.sh` at `nice -n 10`, as `land.py` does for the `build (…)` groups. Beside it, the starts took 0.33–0.61 s. The build's own time rose by about 5 s of 290.
+- **Round 225's gate** of that tree: all 63 groups passed on acc1, acc2, x32 and x32-2, with no rerun. "x86: x2APIC" passed in 229 s on x32-2.
+- **Not changed:** "host tests" and the 8 s wait (above). A stall beside another heavy job on a gate machine would come back the same way; this fix covers the two builds that were seen.
+- These are QEMU's figures on x32 (MC-12.1, 12.2). They say what the builds did to the other lane, not anything of the kernel.
+
 ## Related
 
-- [262-KRN-0348](../issues-done/262-KRN-0348-tasks-leave-a-cpu-that-zeroes.done): round 220's stall, which had another cause (a CPU zeroing a large block).
+- [262-KRN-0348](262-KRN-0348-tasks-leave-a-cpu-that-zeroes.done): round 220's stall, which had another cause (a CPU zeroing a large block).
 - 000-KRN-0234: the stuck record's two readings of the tasks.
