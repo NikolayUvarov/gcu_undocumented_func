@@ -650,3 +650,38 @@ The cable's normal reboot returned to Ubuntu boot ID
 GPT unchanged. The [SD handoff](orangepi4pro-a733-mmc.md#observed-firmware-handoff--2026-12-11)
 was read from the EFI log. Receipts, manifest and checksums are retained in
 `D:/OrangePi4/mind-port-20261209/native-usb-20261211/trial-5/`.
+
+### Seven workers, fault containment and USB under load — 2026-12-11
+
+Trial 6 reuses runtime `3d1b323c4c07` and the preceding ELF hashes, with
+`memtest 160` added to memory.conf. The checked package has ISO SHA-256
+`e1bdbb2d13e75b3c0dba22dc39b0a4a64d0bef1b2c715094a9d0a7f98f5556e8`
+and memory.conf SHA-256
+`c9f55453102c19b54efda44fb57eed332cd3b4021fe2bfb0e4c646addbd5dc43`.
+It was written/read back on the same MIND p3; GPT was unchanged.
+
+`memtest workers 7` starts seven workers and all count 200,000 increments
+on their shared page, each ending Code(0), operation 12223. The three-worker
+fault variant ends one with Fault(36); the other two count 200,000 and end
+Code(0), operation 12224. This is a deliberate access fault, not a board crash.
+
+The shell then starts `run memtest workers 7 hold &`. Parent PID 47 is on
+CPU 0, workers 48–54 on CPUs 1–7 respectively. Under this roughly one-minute
+load, all CPUs report online with advancing busy/timer/IRQ counters. The
+parent sleeps; this is seven busy workers and their parent across eight
+CPUs, not eight simultaneously busy compute loops or a sustained soak.
+
+While those workers run, replacing usb_host returns in 2.29 s (operation
+12229); PID 5 becomes 57. The next process snapshot still contains all the
+workers and original shell PID 32. Driver logs show CH340 1a86:7523 and
+Logitech 046d:c534 behind the Terminus hub re-enumerated, with both HID
+endpoints polled. This is controller/service recovery under load; physical
+typing after this particular replacement was not asked of the maintainer.
+
+`kill 47` succeeds. The next snapshot has neither parent 47 nor any worker
+48–54 (42 tasks before, 34 after); shell, link and the replacement usb_host
+remain available. Native receipts 12223–12235 and the image manifest are in
+`D:/OrangePi4/mind-port-20261209/native-usb-20261211/trial-6/`. The ordinary
+reboot returned to Ubuntu boot ID `034e04ab-563c-49d7-a83c-30083a3bb2d6`.
+The trial is disarmed, GPT and the checked SD sectors match trial 5, and
+the Ubuntu aquarium and viewing services were restarted for the maintainer.

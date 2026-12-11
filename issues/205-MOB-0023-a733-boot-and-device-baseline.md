@@ -163,3 +163,17 @@ The aquarium milestone is additionally **blocked by** APP's [water/sand
 switches and travelling-camera light correction](requests-APP.md#aquarium-watersand-switches-and-travelling-camera-light-correction-mob-2026-12-11).
 The maintainer reports unnatural light with the moving third-person camera,
 while fish-eye lighting looks natural. MOB checks the Ubuntu prototype too.
+
+
+### Native worker and recovery checks — 2026-12-11
+
+Trial 6 with the same runtime and an explicit memtest memory allowance
+completed seven counters, each 200,000 increments. A deliberate fault in
+one of three workers left the other two running to completion. A held
+parent and seven workers were placed on CPUs 0–7; under roughly one minute
+of seven-worker load, USB was replaced and CH340/Logitech re-enumerated
+while the workers and original shell survived. Killing the parent removed
+all seven workers. Ubuntu returned with its root, GPT and checked SD
+sectors unchanged. The [board record](../docs/boards/orangepi4pro-a733-bringup.md#seven-workers-fault-containment-and-usb-under-load--2026-12-11)
+pins the configuration and evidence. This is not yet a long soak, native
+persistent storage, networking or NPU execution.
