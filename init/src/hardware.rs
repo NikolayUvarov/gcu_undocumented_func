@@ -204,6 +204,7 @@ pub struct Nodes {
     /// The boards' EHCI nodes, in table order, and whether every node sharing each one's page is the same USB block's,
     /// so it may be lent whole (100004-KRN-0302, 0303).
     pub ehci: [Option<(usize, bool)>; mind::usb::EHCI.len()],
+    pub a733_ehci: [Option<usize>; 2],
     pub dwc3: Option<crate::dwc3_platform::Host>,
     /// The H5's codec, its analog part and the DMA engine, for audio_gw (100004-KRN-0316, for DRV's 100004-DRV-0123).
     pub codec: Option<(usize, u64)>,
@@ -293,7 +294,13 @@ pub fn platform_nodes() -> Nodes {
             .all(|(_, n)| mind::nodes::rtc_sharer(n.compatible()))));
     }
     if let Some(tree) = object(PLATFORM_DEVICE_TREE, 0) {
-        found.dwc3 = crate::fdt::Tree::open(tree.1.as_slice()).and_then(|t| crate::dwc3_platform::find(&t, table.1.as_slice()));
+        if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
+            found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
+            found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
+            for node in found.a733_ehci.into_iter().flatten() {
+                if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }
+            }
+        }
         done(tree);
     }
     done(table);
@@ -321,6 +328,14 @@ impl crate::dwc3_platform::Registers for UsbRegisters {
 
 pub fn halt_dwc3(slot: usize) -> bool {
     Mapping::new(slot).is_ok_and(|map| crate::dwc3_platform::halt(&mut UsbRegisters(map)))
+}
+
+pub fn halt_a733_usb(slot: usize) -> bool {
+    Mapping::new(slot).is_ok_and(|map| crate::a733_usb::halt(&mut UsbRegisters(map)))
+}
+
+pub fn a733_usb_dma_fits(dma: usize, bytes: usize) -> bool {
+    mind::mem::dma_physical(dma).is_ok_and(|base| crate::dwc3_platform::dma_fits(base, bytes, false))
 }
 
 pub fn dwc3_dma_fits(bar: usize, dma: usize, bytes: usize) -> bool {

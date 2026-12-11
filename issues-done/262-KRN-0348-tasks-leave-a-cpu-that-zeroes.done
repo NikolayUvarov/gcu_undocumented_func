@@ -1,10 +1,10 @@
-# 262-KRN-0348 — The tasks of a CPU that zeroes a large block run on an idle CPU meanwhile
+# 262-KRN-0348 — The tasks of a CPU that zeroes a large block run on an idle CPU meanwhile — done
 
-**Type:** kernel (`scheduler.rs`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-11) · **Blocked by:** — · **Main task:** [262](262-model-runtime-on-the-machines-full-hardware.md) · **Constitution:** MC-2.13, MC-5.6, MC-12.1
+**Type:** kernel (`scheduler.rs`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-11) · **Blocked by:** — · **Main task:** [262](../issues/262-model-runtime-on-the-machines-full-hardware.md) · **Constitution:** MC-2.13, MC-5.6, MC-12.1
 
 ## Problem
 
-[262-KRN-0165](../issues-done/262-KRN-0165-the-boot-cpu-keeps-its-tick-while-it-zeroes.done) left this open: the tasks of the CPU that zeroes a large block still wait for the block. `docs/profile/clocks.md` lists it as not provided.
+[262-KRN-0165](262-KRN-0165-the-boot-cpu-keeps-its-tick-while-it-zeroes.done) left this open: the tasks of the CPU that zeroes a large block still wait for the block. `docs/profile/clocks.md` lists it as not provided.
 
 - A program's large block (more than 64 MiB) is zeroed in 2 MiB pieces, with the lock let go and interrupts taken between them. The program stays the CPU's running task until the block is done: no task switch interrupts a system call.
 - Every other task of that CPU waits meanwhile, system services included. Under QEMU a GiB takes seconds, more beside another gate lane.
@@ -50,9 +50,20 @@ With no idle CPU, or on one CPU, the tasks still wait as before. The profile say
 
   These are QEMU's figures; a machine's are not measured (MC-12.1). Criteria 1, 2 and 4 are met; 3 waits for the gate.
 
+## Resolution
+
+In `main` since round 223 (e73201840, 2026-12-11).
+
+- **The change:** `ZEROING` in `kernel/src/scheduler.rs` marks a CPU that zeroes a large block or revokes in steps, and `move_waiting` moves that CPU's ready tasks of either band to an idle CPU while it is marked. The kernel stays at 8790 lines of its budget.
+- **The check:** `big_memory_check` in `tests/qemu_smoke.py` bounds the shell's answer while CPU 0 zeroes 3 GiB, on more than two CPUs. The bound fails with the earlier kernel and passes with this one, on x86 and aarch64 under QEMU (the table above).
+- **The gate:** round 223 ran all 63 groups on candidate d14124b47d5e on acc1, acc2, x32 and x32-2 (QEMU), and every one passed the first time, `RAM above 4 GiB` and `RAM, ACPI and PCI above 4 GiB` among them.
+- **The profile:** `docs/profile/clocks.md` says the tasks still wait when no other CPU is idle, or on one CPU, and that a machine's figures are not measured.
+
+Round 218's slow sleep on CPU 1 stays unexplained; rounds 221 and 222's slow program starts are [000-KRN-0349](../issues/000-KRN-0349-a-programs-start-beside-another-gate-lane.md).
+
 ## Related
 
-- [262-KRN-0160](../issues-done/262-KRN-0160-large-private-memory-for-a-named-program.done): large private memory, zeroed outside the lock.
-- [262-KRN-0165](../issues-done/262-KRN-0165-the-boot-cpu-keeps-its-tick-while-it-zeroes.done): the boot CPU keeps its tick while it zeroes.
+- [262-KRN-0160](262-KRN-0160-large-private-memory-for-a-named-program.done): large private memory, zeroed outside the lock.
+- [262-KRN-0165](262-KRN-0165-the-boot-cpu-keeps-its-tick-while-it-zeroes.done): the boot CPU keeps its tick while it zeroes.
 - 000-KRN-0231: an application runs on an idle CPU while its own runs a system-band task.
-- [000-KRN-0349](000-KRN-0349-a-programs-start-beside-another-gate-lane.md): rounds 221 and 222's x86 stalls, which had another cause.
+- [000-KRN-0349](../issues/000-KRN-0349-a-programs-start-beside-another-gate-lane.md): rounds 221 and 222's x86 stalls, which had another cause.
