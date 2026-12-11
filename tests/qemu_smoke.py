@@ -21644,9 +21644,10 @@ NVME_TRACE = ("pci_nvme_admin_cmd", "pci_nvme_io_cmd", "pci_nvme_write", "pci_nv
 
 def read_only_word_nvme_check(args):
     """205-DRV-0137: nvme's first instance told init's word `read-only`, as init tells it on the A733 (205-KRN-0350),
-    its disk another system's (GPT, as the A733's with Ubuntu). x86 boots from a disk no driver here serves, with nvme's
-    test build read-only-word (the word in place of init's empty argument) and write-probe, and the test's vfs_server
-    (tests/block_app.rs), which init gives the disk write-badged. nvme says the word at start, keeps its tag [NVME],
+    its disk another system's: an MBR with a FAT32 partition of random bytes, so that init gives the test's vfs_server
+    (tests/block_app.rs) a window of it, write-badged (a GPT disk gets none: 307-KRN-0229). x86 boots from a disk no
+    driver here serves, with nvme's test build read-only-word (the word in place of init's empty argument) and
+    write-probe. nvme says the word at start, keeps its tag [NVME],
     identifies the disk and reads it (its first MiB's SHA-256 the image's); its own Driver write and flush and 12
     medium- or state-changing commands are refused naming the word, none sent; the test's vfs_server finds the disk
     read-only and is refused its write and flush at the service, which nvme says with the client's badge. QEMU's trace
@@ -21661,7 +21662,7 @@ def read_only_word_nvme_check(args):
     with tempfile.TemporaryDirectory(prefix="mind-nvme-word-") as temp:
         temp = Path(temp)
         other = temp / "other.img"
-        written = partitioned_image(other, sectors, "gpt", [(GPT_ESP, 40, 2008), (GPT_LINUX_DATA, 2048, sectors - 34 - 2048)], seed="nvme's word, another system")
+        written = partitioned_image(other, sectors, "mbr", [(0x0C, 2048, 30720), (0x83, 32768, sectors - 32768)], seed="nvme's word, another system")
         before, first_mib = hashlib.sha256(written).hexdigest(), hashlib.sha256(written[:2048 * 512]).hexdigest()
         (temp / "boot").mkdir()
         image, _, _ = raw_fat_image(temp / "boot", {"nvme.elf": args.nvme_word_elf, "vfs_server.elf": args.block_elf})
@@ -21672,22 +21673,23 @@ def read_only_word_nvme_check(args):
                  "-drive", f"format=raw,file={other},if=none,id=other,snapshot=off", "-device", "nvme,serial=other,drive=other"]
         vm = VM(one, str(image), raw=True, drive=",if=none,id=fboot", extra=extra, trace=(trace, NVME_TRACE))
 
+        seen = {}
+
         def until(service, line, seconds=60):
-            # The service's lines in the system log once `line` is among them.
+            # The service's log gathered over `logs` (no `dmesg` without the real vfs_server; `logs` drains), once `line` is in it.
             deadline = time.monotonic() + seconds
-            while True:
-                log = vm.command(f"dmesg -s {service}", raw=True).replace("\r", "")
-                if line in log:
-                    return log
+            while line not in seen.setdefault(service, ""):
                 if time.monotonic() > deadline:
-                    raise AssertionError((service, line, log[-3000:]))
-                time.sleep(.5)
+                    raise AssertionError((service, line, seen[service][-3000:]))
+                seen[service] += vm.command(f"logs {vm.services()[service]}", raw=True).replace("\r", "")
+                time.sleep(.25)
+            return seen[service]
         try:
             until("nvme", f"[NVME] {word}: read-only (205-DRV-0137): ONLY IDENTIFY, THE I/O QUEUES' BRING-UP AND READS REACH ITS CONTROLLER; NO WRITE OR FLUSH")
             until("nvme", "[NVME] CONTROLLER: VENDOR 1B36, MODEL QEMU NVMe Ctrl")
             until("nvme", f"[NVME] NAMESPACE 1: {sectors} SECTORS")
             until("nvme", ", READ-ONLY\n")
-            until("nvme", f"[NVME] SECTORS 0 TO 2047 READ: SHA-256 {first_mib}; SECTOR 0 ENDS 55AA, SECTOR 1 A GPT HEADER")
+            until("nvme", f"[NVME] SECTORS 0 TO 2047 READ: SHA-256 {first_mib}; SECTOR 0 ENDS 55AA, SECTOR 1 NO GPT HEADER")
             until("nvme", f"[NVME] A WRITE OF 1 SECTORS AT 0 INSIDE THE DRIVER REFUSED: {word}; REFUSAL 1\n")
             until("nvme", f"[NVME] A FLUSH INSIDE THE DRIVER REFUSED: {word}; REFUSAL 2\n")
             for n, (queue, opcode, name) in enumerate([("I/O", 0x01, "WRITE"), ("I/O", 0x08, "WRITE ZEROES"), ("I/O", 0x04, "WRITE UNCORRECTABLE"),
