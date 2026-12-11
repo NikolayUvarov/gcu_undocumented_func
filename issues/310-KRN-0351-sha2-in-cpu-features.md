@@ -37,6 +37,25 @@ STO's request of 2026-12-11, for 310-STO-0058:
 3. The kernel stays within its budget, and `ABI_VERSION` stays 46.
 4. STO's `libmind` change (310-STO-0058) reads `FEATURE_SHA2`. That is STO's part, not this task's.
 
+## Progress (2026-12-11)
+
+Built and run on the session's machine, QEMU 8.2 TCG, before the landing gate:
+
+- **aarch64**, `-cpu max`, branch at 644ac82e8:
+  - `ARCH=aarch64 ./02_build.sh --fixtures` passed;
+  - the `bench` suite passed: `check` 68 passed, 0 failed, 43 skipped;
+  - the suite's own check of the row, "SHA-256 instructions ✓ SHA256H is there", passed.
+
+  Criterion 1 is met in QEMU.
+- **x86**, the default `qemu64` processor, branch at 4cbd1bee4 (`main` fa8eeb1c3 merged):
+  - `./02_build.sh` passed;
+  - the `bench` suite passed: `check` 62 passed, 0 failed, 50 skipped;
+  - the row read "○ SHA-256 instructions: no SHA256RNDS2 on this processor".
+
+  Criterion 2 is met.
+- **The kernel:** 8790 lines of 8790, and `ABI_VERSION` 46. Criterion 3 is met.
+- **Not yet seen:** the bit on the H5's A53s or the A733's A55s. QEMU's processor is not theirs (MC-12.1).
+
 ## Related
 
 - STO's request in [requests-KRN.md](requests-KRN.md), now taken from it.
