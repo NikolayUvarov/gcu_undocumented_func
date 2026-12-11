@@ -2321,6 +2321,9 @@ def check_tool_check(vm):
         assert rows.get(name, ("?",))[0] == "✓", (name, rows.get(name), output[-4000:])
     failed = [name for name, (mark, _) in rows.items() if mark == "✗"]
     assert not failed, (failed, output[-4000:])
+    # 310-KRN-0351: QEMU's aarch64 processors have SHA2, which EL0 cannot read: the kernel says so in cpu_features.
+    if vm.args.arch == "aarch64":
+        assert rows.get("SHA-256 instructions") == ("✓", "SHA256H is there"), (rows.get("SHA-256 instructions"), output[-4000:])
     assert all(detail for mark, detail in rows.values() if mark == "○"), rows
     summary = re.search(r"check: (\d+) passed, (\d+) failed, (\d+) skipped \((\d+) checks\)", output)
     assert summary and int(summary[4]) == len(rows) and int(summary[2]) == len(failed), (summary and summary[0], len(rows), failed)
