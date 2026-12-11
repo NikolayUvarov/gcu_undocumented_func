@@ -164,3 +164,23 @@ not A733 evidence. GPU acceleration, ES8389/I2S audio and header peripherals
 need separately numbered steps after this baseline; they are not implicit in
 GOP or the firmware's initialized state. The board inventory is in the A733
 audit; no proprietary firmware or private DT is committed.
+
+### Primary NVMe read-only bring-up (MOB, 2026-12-11)
+
+**For:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 storage prerequisite · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-12.1
+
+Please provide or explicitly delegate a numbered task for an explicit
+read-only policy for instance zero in `nvme`. The current `guard::writes`
+permits every driver command for instance 0; only another instance or invalid
+argument is read-only. A733 has one NVMe containing the Ubuntu fallback and
+the reserved MIND partition. The first native enumeration must identify and
+read it without enabling disk-changing commands. We must not pretend it is
+instance 1 or intentionally give it an invalid argument to get this policy.
+
+The mode must reuse the existing command allow-list, refuse writes/flushes
+at both service and command boundaries, keep actual instance identity, and
+have host cases plus the existing NVMe QEMU checks. Coordinate its init
+selection with KRN for this board's initial qualification. A later bounded
+MIND-only writer is separate; the GPT and Ubuntu partitions remain excluded.
+MOB continues the delegated PCIe host-window work under PRT-0023 and firmware
+DMA-stop qualification while this shared-driver change awaits its owner.

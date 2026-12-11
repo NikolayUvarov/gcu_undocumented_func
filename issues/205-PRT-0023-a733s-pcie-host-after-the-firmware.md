@@ -1,6 +1,6 @@
 # 205-PRT-0023 — A733's PCIe host after the firmware: MIND's own configuration access to the NVMe
 
-**Type:** board, PCIe host · **Owner:** `PRT`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** open (2026-12-10) · **Blocked by:** — (DRV's NVMe service is used as it is) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+**Type:** board, PCIe host · **Owner:** `PRT`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** open (2026-12-10) · **Blocked by:** native read trial: [explicit primary NVMe read-only policy](requests-DRV.md#primary-nvme-read-only-bring-up-mob-2026-12-11) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
 
 ## Problem
 
