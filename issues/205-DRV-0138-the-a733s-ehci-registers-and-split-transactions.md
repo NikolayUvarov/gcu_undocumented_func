@@ -51,9 +51,9 @@ Line numbers at `main` f9862bf9f, before this task.
 
 No QEMU case can show split transactions, on x86 or aarch64:
 - QEMU 8.2.2's `usb-hub` is a full-speed (USB 1.1) hub;
-- its `usb-ehci` enables a root port only for a high-speed device, and has no transaction translator.
+- its `usb-ehci` has no transaction translator, and enables a root port only for a high-speed device.
 
-So a `usb-hub` on `usb-ehci` is a full-speed device in a root port. Without a companion it is left there (`A FULL-SPEED DEVICE, NO COMPANION CONTROLLER`); on `ich9-usb-ehci1` it goes to a UHCI companion. The ehci suite's companion case stays QEMU's evidence of the hand-over.
+Tried on LEG9 (2026-12-11): `qemu-system-x86_64 -device usb-ehci,id=ehci -device usb-hub,bus=ehci.0,port=1` does not start. It says `speed mismatch trying to attach usb device "QEMU USB Hub" (full speed) to bus "ehci.0", port "1" (high speed)` and exits 1, with or without a `usb-kbd` at port 1.1. On `ich9-usb-ehci1` such a hub would go to a UHCI companion, not through a translator. The ehci suite's companion case stays QEMU's evidence of the hand-over.
 
 ## What was done
 
