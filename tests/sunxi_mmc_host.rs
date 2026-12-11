@@ -15,6 +15,8 @@ mod fdt;
 mod host;
 #[path = "../common/nodes.rs"]
 mod nodes;
+#[path = "../sunxi_mmc/src/read_check.rs"]
+mod read_check;
 
 use host::*;
 use std::collections::VecDeque;
@@ -736,4 +738,21 @@ fn a733_rejects_unknown_revisions_timing_dma_and_bus_width() {
     }
     assert_eq!(controller("allwinner,sunxi-mmc-v5p3x"),Some(Controller::V5p3x));
     assert_eq!(controller("allwinner,sunxi-mmc-v4p6x"),None);
+}
+
+#[test]
+fn native_read_check_is_bounded_read_only_and_stops_on_a_fault() {
+    let mut host = Host::v5p3x(a733_model(), TestClock::default()).unwrap();
+    let card = card::init(&mut host).unwrap();
+    host.bus.seen.clear();
+    let mut reports = Vec::new();
+    assert_eq!(read_check::run(&mut host, &card, |lba, data| { reports.push((lba, data.len())); }), Ok(()));
+    assert_eq!(reports, read_check::SECTORS.map(|lba| (lba, 512)));
+    assert_eq!(host.bus.seen.len(), 12);
+    assert!(host.bus.seen.iter().all(|c| c.index == 17));
+    host.bus.faults.crc_at = Some(32);
+    reports.clear();
+    assert!(matches!(read_check::run(&mut host, &card, |lba, data| { reports.push((lba, data.len())); }), Err(read_check::Error::Read(32, _))));
+    assert_eq!(reports, [(16, 512)]);
+    assert!(!host.bus.seen.iter().any(|c| matches!(c.index, 24 | 25)));
 }

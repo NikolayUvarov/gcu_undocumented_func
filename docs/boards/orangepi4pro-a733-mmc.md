@@ -126,3 +126,13 @@ selector at +0x70. These files were inspected for register facts only;
 no vendor implementation was copied. Driver and init release builds for
 `aarch64-unknown-none-softfloat` pass. Model and native results are pending;
 this implementation is not evidence that MIND has read the real card.
+
+
+The opt-in `sunxi_mmc` Cargo feature `read-check` records the CID/CSD and
+SHA-256 of sectors 16/32/64/128/256/512 before serving. Each sector is read
+twice and compared; a fault or changed data stops qualification. It runs
+only for the qualified A733 profile with read-only policy, never writes,
+and is absent from default builds. Native trial manifests must identify
+this feature and the resulting `sunxi_mmc.elf` hash. Host checks of the
+binding (2), MMC model (26), SDIO model (20), A733 USB binding (5) and DWC3
+binding (6) passed on `b26ea6360a38`; the added read-check case is pending.
