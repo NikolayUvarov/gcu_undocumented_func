@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: HDMI shell, eight CPUs and DWC3 cable console observed; storage/network pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [native USB](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-11: EHCI/HID enumeration, wm launch and USB recovery observed; RTC, storage/network and NPU pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [native USB](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -138,3 +138,14 @@ AIC UART transport; KRN-0341 for NPU DMA/IRQ resources; APP's existing
 0171–0174 for wm's aquarium and independent intelligence/backend/rate/budget
 settings. These requests were explicitly renewed through Git. NPU execution
 on Ubuntu is not evidence of a native MIND driver, DMA isolation or runtime.
+
+
+### Baseline after the EHCI fix — 2026-12-11
+
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#ehci-receiver-and-normal-kernel-baseline--2026-12-11)
+records 22 passing native checks, two missing-RTC failures, two skips, and
+the unmeasured workers group. All eight CPUs are online. wm starts and
+survives usb_host replacement; actual HDMI/input confirmation is pending.
+No boot RNG seed is available. The existing entropy task KRN-0279 and the
+RTC driver request must be completed before their functionality is claimed.
+Native persistent storage/network/NPU are still separate unfinished steps.

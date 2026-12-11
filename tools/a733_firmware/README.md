@@ -100,6 +100,14 @@ describe the firmware's initial map, not the kernel's eventual configuration.
 `test_probe.py` exercises valid snapshots at EL1 and EL2 and both DT refusal
 cases under AAVMF/QEMU; this is not A733 hardware emulation.
 
+On the exact A733 SD/CCU/pinctrl nodes, the probe also records the SD clock,
+gate/reset, PF0–PF6 configuration, voltage-selection word, controller
+revision and retained timing/delay registers (205-MOB-0025). It reads no FIFO
+and sends no card command. Controller registers are skipped when the clock
+or reset is disabled. These are pre-EBS observations, not post-handoff
+storage support or an electrical voltage measurement. SDIO and eMMC are
+not probed.
+
 Build on the track branch:
 
 ```sh
