@@ -14,15 +14,38 @@ pub trait Bus {
     fn sleep(&mut self);
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error { Version(u32), Features(u32), Timeout(usize), Phy(u32), Negotiation, Mac, Stopped }
+pub enum Error { Version(u32), Features(u32), Timeout(usize), Phy(u32), Negotiation, Mac, Profile, Stopped }
+pub fn profile(args: &str) -> Result<Option<u64>, Error> {
+    let mut words = args.split_ascii_whitespace();
+    for want in ["a733-gmac210", "phy=1", "mode=rgmii", "tx=12", "rx=10"] {
+        if words.next() != Some(want) { return Err(Error::Profile); }
+    }
+    let address = match words.next() {
+        None => None,
+        Some(word) => {
+            let text = word.strip_prefix("mac=").ok_or(Error::Profile)?;
+            if text.len() != 17 { return Err(Error::Mac); }
+            let mut value = 0u64;
+            let mut octets = text.split(':');
+            for i in 0..6 {
+                let octet = octets.next().filter(|v| v.len() == 2).ok_or(Error::Mac)?;
+                value |= (u8::from_str_radix(octet, 16).map_err(|_| Error::Mac)? as u64) << (8 * i);
+            }
+            if octets.next().is_some() || value == 0 || value & 1 != 0 { return Err(Error::Mac); }
+            Some(value)
+        }
+    };
+    if words.next().is_some() { return Err(Error::Profile); }
+    Ok(address)
+}
 pub struct Controller<B> { pub bus: B, pub mac: u64, pub running: bool, pub speed: u16 }
 impl<B: Bus> Controller<B> {
-    pub fn new(mut bus: B) -> Result<Self, Error> {
+    pub fn new(mut bus: B, address: Option<u64>) -> Result<Self, Error> {
         let version = bus.read(0x110);
         if version != VERSION { return Err(Error::Version(version)); }
         let features = bus.read(0x120);
         if features != 0x01024146 { return Err(Error::Features(features)); }
-        let mac = bus.read(0x304) as u64 | ((bus.read(0x300) & 0xffff) as u64) << 32;
+        let mac = address.unwrap_or_else(|| bus.read(0x304) as u64 | ((bus.read(0x300) & 0xffff) as u64) << 32);
         if mac == 0 || mac == 0xffffffffffff || mac & 1 != 0 { return Err(Error::Mac); }
         Ok(Self { bus, mac, running: false, speed: 0 })
     }

@@ -1,6 +1,6 @@
 # 205-DRV-0140 — the A733's GMAC (dwmac 5.20), for native Effector over Ethernet
 
-**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: board driver and resource qualification) · **Blocked by:** [A733 GMAC210 resource request](requests-KRN.md#a733-gmac210-resources-for-205-drv-0140-mob-2026-12-12) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: board driver and resource qualification) · **Blocked by:** [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -37,3 +37,5 @@ of driver 0f8741b48. No native RX, TX or DHCP acceptance criterion is checked ye
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
 - [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md): the inventory.
 - `issues/requests-DRV.md`: MOB's request, now numbered here.
+
+The init integration is now delegated as 205-KRN-0352. Its exact tree binding, boot-image registration and isolated grants are implemented on this branch; native DHCP/traffic validation is still pending. A per-board `local-mac-address` in the private DT is accepted, without an address compiled into the driver.

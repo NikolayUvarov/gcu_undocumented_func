@@ -12,7 +12,7 @@ pub const PF_POWER: usize = 0x70;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding { pub sd: usize, pub ccu: usize, pub pins: usize }
 
-fn node(tree: &fdt::Tree, table: &[u8], name: &str, base: u64, size: u64) -> Option<usize> {
+pub(crate) fn node(tree: &fdt::Tree, table: &[u8], name: &str, base: u64, size: u64) -> Option<usize> {
     let (_, records) = nodes::read(table)?;
     let mut found = records.enumerate().filter(|(_, r)| r.compatible() == name.as_bytes()
         && r.reg_count == 1 && r.regs[0] == [base, size]);
