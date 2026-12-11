@@ -9,7 +9,7 @@ mod sha256;
 mod cid;
 
 use cid::{Algorithm, Cid, Codec, Error, BYTES, TEXT};
-use sha256::{digest, Sha256};
+use sha256::{digest, portable_digest, Sha256};
 
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
 fn unhex(text: &str) -> Vec<u8> { (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect() }
@@ -61,6 +61,27 @@ fn sha256_in_pieces_equals_one_call() {
     let mut hash = Sha256::new();
     for byte in &data { hash.update(core::slice::from_ref(byte)); }
     assert_eq!(hash.finish(), whole);
+}
+
+#[test]
+fn sha256_by_the_instructions_equals_the_portable_rounds() {
+    // 310-STO-0058: x86's SHA extensions, where this host has them, against the portable rounds: every length to four
+    // blocks and some longer, in one call and in pieces, and a state carried across thousands of blocks.
+    let cpu = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    assert_eq!(sha256::instructions(), cfg!(target_arch = "x86_64") && [" sha_ni", " ssse3", " sse4_1"].iter().all(|f| cpu.contains(f)));
+    println!("SHA-256 by the processor's instructions: {}", sha256::instructions());
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 };
+    let data: Vec<u8> = (0..300_000).map(|_| next()).collect();
+    for len in (0..=4 * 64 + 1).chain([1000, 4095, 4096, 65_537, 300_000]) {
+        assert_eq!(digest(&data[..len]), portable_digest(&data[..len]), "length {len}");
+    }
+    for split in [1, 63, 64, 65, 127, 4096] {
+        let mut hash = Sha256::new();
+        hash.update(&data[..split]);
+        hash.update(&data[split..200_000]);
+        assert_eq!(hash.finish(), portable_digest(&data[..200_000]), "split at {split}");
+    }
 }
 
 // (content, text form, binary form in hex) from multiformats: CID("base32", 1, "raw", multihash.digest(data, "sha2-256")).

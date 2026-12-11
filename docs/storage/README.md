@@ -296,6 +296,10 @@ A store of layout 1 to 3 is refused and left as it is (MC-4.13), with `device` o
     - A blank sector is checked by its eight-byte words, with no early exit, in a pass, a scrub step and the check before a format.
     - Host-tested through a device that counts its calls: a mount of 16384 sectors holding 300 blocks makes 129 calls, the superblock's read and one per 128 sectors. With a published tree of 20 files, each node that sizes it is read alone.
   - **The mount's cost is logged** (310-STO-0056): `[BLOCKSTORE] THE MOUNT READ <n> SECTORS IN <k> CALLS TO THE DRIVER: <ms> MS`.
+  - **SHA-256 by the processor's instructions** (310-STO-0058).
+    - On x86 where CPUID lists the SHA extensions, SSSE3 and SSE4.1, every block is hashed by them, two rounds an instruction; elsewhere by portable rounds.
+    - The store logs which: `[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS` or `… BY THE PORTABLE ROUNDS`.
+    - aarch64's SHA2 waits for a bit of `cpu_features` from KRN, since a program cannot read the processor's ID registers.
   - **What the mount after a kept release costs** (310-STO-0056).
     - The case is release 6's trial boot in "an update from the previous release": a store of 128 MiB (262144 sectors) holding release 5.
     - These are times of QEMU under TCG in one container with 4 CPUs, not of a machine (MC-12.1). x86 has the medium on AHCI, aarch64 on VirtIO.
@@ -832,7 +836,7 @@ Then the record and zeros up to the end of its last sector, encrypted. So the fr
 - **The associated data** is the frame's first 16 bytes and the record's first sector number. A record copied to another place does not open there.
 - **The nonce** is the first 12 bytes of an HMAC-SHA-256 of the associated data and the sealed bytes, under a key derived from the volume key. A write needs no random source, which a qemu64 CPU and the i7-930 lack. The same nonce comes back only for the same record at the same place, which seals to the same bytes.
 - **Keys.** Two keys are derived from the volume key by HMAC-SHA-256: one seals, one makes nonces.
-- **The volume key** is made at the first mount of a blank medium, or of a partition `make_usb_image.py` formatted with no key yet. It is random where the processor gives random numbers (RDRAND, RNDR). Elsewhere it comes from the medium's size and the time, and the log says so (`VOLUME KEY MADE WITHOUT RDRAND`).
+- **The volume key** is made at the first mount of a blank medium, or of a partition `make_usb_image.py` formatted with no key yet. It is random where the processor gives random numbers (RDRAND, RNDR) or the kernel's generator has the loader's seed (100000-KRN-0279). The log names which: `VOLUME KEY MADE FROM RNDR`, or `FROM SEED` (000-STO-0057). Elsewhere it comes from the medium's size and the time, and the log says so (`VOLUME KEY MADE WITHOUT RDRAND`).
 - **A key kept in the superblock is in the clear.** That is **no confidentiality:** whoever reads the medium reads the key and opens every record. A RAM disk's key is kept there, and so is any key `keystore` does not keep; the service's ready line then says `SEALED, KEY IN THE CLEAR`. Any other medium's key is kept by `keystore` (next section).
 - **A wrong key.** The superblock holds a check, 32 zero bytes sealed under the key. A key that does not open it is refused at mount with `key` (`blockstore.wit` 2.1), and nothing is read or written. A store of damaged records is not mistaken for one of another key.
 - **Corrupt and damaged.** A record whose frame is whole but whose seal does not open is corrupt. Sectors outside any frame are damaged. A block found corrupt at a read is named by its CID from the index; one found at a mount, only counted.
