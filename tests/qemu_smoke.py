@@ -6869,7 +6869,7 @@ def services_suite(vm):
     matching = int(re.search(r"PROGRAMS ON DISK MATCHING a\* \((\d+)\):", output)[1])
     names = [name for row in output.splitlines() if row.startswith("  ") for name in row.split()]
     assert len(names) == matching and {"app", "app2"} <= set(names) and all(n.startswith("a") for n in names), output
-    require(output, "SERVICES (STARTED AT BOOT; SVC SHOWS THEIR STATE): ata ahci audio_gw\n")
+    require(output, "SERVICES (STARTED AT BOOT; SVC SHOWS THEIR STATE): ata ahci audio_gw a733_gmac\n")
     output = vm.command("list -l f*")
     assert re.search(r"^  fm +\d+ KB  file manager", output, re.M) and not re.search(r"^  [^f]", output, re.M), output
     assert "SERVICES" not in output, output
