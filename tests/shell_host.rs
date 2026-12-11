@@ -8,7 +8,7 @@
 //! 000-APP-0120); a console program's secret line (shell/src/secret.rs, 000-APP-0126); `nn run`'s rows (shell/src/nnrows.rs, 262-APP-0112); `volume`, `mic` and data/sound.conf (shell/src/sound.rs,
 //! 000-APP-0076, 000-APP-0077); keystore's passphrase typed at the console (shell/src/passphrase.rs, 308-APP-0130);
 //! `install`'s words (shell/src/installer.rs, 352-APP-0157); `screen second` and data/displays.txt (shell/src/screens.rs,
-//! 213-APP-0158).
+//! 213-APP-0158); wm at each boot from data/wm.conf (shell/src/desktop.rs, 000-APP-0178).
 #![allow(dead_code)]
 extern crate alloc;
 #[path = "../shell/src/ring.rs"]
@@ -65,6 +65,8 @@ mod sound;
 mod installer;
 #[path = "../shell/src/screens.rs"]
 mod screens;
+#[path = "../shell/src/desktop.rs"]
+mod desktop;
 use ring::{Position, Ring, LINES};
 
 fn ring(stride: usize, cols: usize, rows: usize) -> Ring<Vec<u32>> { Ring::new(vec![0; LINES * stride], stride, cols, rows) }
@@ -331,6 +333,31 @@ fn the_first_frame_and_a_slow_step_before_it_are_logged_once() {
     start.stop();
     assert_eq!(start.step("THE SERIAL LINE", 60_000), None, "nothing is timed without a screen");
     assert_eq!(start.frame(640, 480, 60_000), None);
+}
+
+#[test]
+fn wm_starts_at_boot_where_data_wm_conf_says_desktop_on() {
+    use desktop::{read, step, Seen, Step};
+    // `desktop` in wm's syntax: off without it, the last one counts, a comment and other keys left alone.
+    assert_eq!(read(""), (false, None));
+    assert_eq!(read("background = aquarium\ndesk = auto\n"), (false, None), "desk is not desktop");
+    assert_eq!(read("# desktop = on\ndesktop = on\n"), (true, None));
+    assert_eq!(read("scale = auto; desktop = on # at each boot"), (true, None));
+    assert_eq!(read("desktop = on\ndesktop = off\n"), (false, None));
+    assert_eq!(read("  desktop=on  "), (true, None));
+    assert_eq!(read("desktop = on\ndesktop = yes\n"), (true, Some(String::from("line 2: desktop is on or off"))), "the one before kept");
+    assert_eq!(read("desktop = ON"), (false, Some(String::from("line 1: desktop is on or off"))));
+    // When: at once at a free first console; a second later while it is busy, not at all after the minute; never in a
+    // safe start, without a screen, or beside a wm running.
+    let seen = |safe, screen, running, free, last| Seen { safe, screen, running, free, last };
+    assert_eq!(step(&seen(false, true, None, true, false)), Step::Start);
+    assert_eq!(step(&seen(false, true, None, true, true)), Step::Start);
+    assert_eq!(step(&seen(false, true, None, false, false)), Step::Later);
+    let not = |s: Step, what: &str| matches!(&s, Step::Not(why) if why.contains(what)) || panic!("{:?}", s);
+    not(step(&seen(false, true, None, false, true)), "THE FIRST CONSOLE WAS BUSY FOR A MINUTE");
+    not(step(&seen(true, true, None, true, false)), "A SAFE START");
+    not(step(&seen(false, false, None, true, false)), "NO SCREEN");
+    not(step(&seen(false, true, Some(7), true, false)), "WM (PID 7) RUNS ALREADY");
 }
 
 #[test]

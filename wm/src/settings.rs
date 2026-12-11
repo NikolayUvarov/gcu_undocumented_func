@@ -84,10 +84,12 @@ pub const SWITCHES: [&str; 5] = ["Ctrl+Shift or Alt+Shift", "Ctrl+Shift", "Alt+S
 /// The date and time page, and its rows: the fields, then the button.
 pub const DATE: usize = 2;
 /// The screen page and its rows: wm's scale, the pointer's size and its colour (000-APP-0061), the first screen's mode
-/// from the next start (000-APP-0111); below them, on a desk of several screens, a row for where each after the first
-/// stands (177-APP-0094), `PLACE_ROWS` named by its order.
+/// from the next start (000-APP-0111), whether the shell starts wm at each boot (000-APP-0178); below them, on a desk
+/// of several screens, a row for where each after the first stands (177-APP-0094), `PLACE_ROWS` named by its order.
 pub const SCREEN: usize = 5;
-pub const SCREEN_ROWS: [&str; 4] = ["Scale", "Pointer", "Colour", "Mode"];
+pub const SCREEN_ROWS: [&str; 5] = ["Scale", "Pointer", "Colour", "Mode", "At boot"];
+/// The screen page's row of `desktop` in data/wm.conf (000-APP-0178).
+pub const DESKTOP_ROW: usize = 4;
 pub const PLACE_ROWS: [&str; 7] = ["Screen 2", "Screen 3", "Screen 4", "Screen 5", "Screen 6", "Screen 7", "Screen 8"];
 /// The sides and edges of the shell's `screen place NAME SIDE OTHER start|end` (display.wit 1.7's `place`).
 pub const SIDES: [&str; 4] = ["right-of", "left-of", "below", "above"];
@@ -364,7 +366,7 @@ impl Settings {
     /// The screen page's row chosen, by name (`Scale`, `Screen 2`).
     pub fn screen_row_name(&self) -> &'static str { SCREEN_ROWS.get(self.screen_row).or_else(|| PLACE_ROWS.get(self.screen_row - SCREEN_ROWS.len())).copied().unwrap_or("") }
 
-    /// The screen page's rows: its three, and a place for each screen after the first (at most `PLACE_ROWS`).
+    /// The screen page's rows: its own, and a place for each screen after the first (at most `PLACE_ROWS`).
     pub fn screen_count(&self) -> usize { SCREEN_ROWS.len() + self.desk.len().saturating_sub(1).min(PLACE_ROWS.len()) }
 
     // Screen `i`'s place as the page shows it: the one asked for since the screens were read, else the rectangles'.
@@ -425,6 +427,7 @@ impl Settings {
                 let at = sizes.iter().position(|&s| s == config.pointer).unwrap_or(0);
                 Some(Config { pointer: sizes[round(at, sizes.len())], ..config.clone() })
             }
+            DESKTOP_ROW => Some(Config { desktop: !config.desktop, ..config.clone() }),
             _ => Some(Config { pointer_colour: round(config.pointer_colour, crate::pointer::COLOURS.len()), ..config.clone() }),
         };
         match changed {
@@ -438,7 +441,8 @@ impl Settings {
         let pointer = match config.pointer { None => format!("auto ({}%)", self.scale), Some(crate::pointer::NONE) => String::from("none"), Some(s) => format!("{}%", s) };
         let colour = crate::pointer::COLOURS.get(config.pointer_colour).map_or("white", |c| c.0);
         let mut rows = Vec::from([(SCREEN_ROWS[0], format!("< {} >", self.scale_text(config.scale))), (SCREEN_ROWS[1], format!("< {} >", pointer)),
-                   (SCREEN_ROWS[2], format!("< {} >", colour)), (SCREEN_ROWS[3], format!("< {} > now {}", mode_text(self.modes.next), mode_text(Some(self.modes.now))))]);
+                   (SCREEN_ROWS[2], format!("< {} >", colour)), (SCREEN_ROWS[3], format!("< {} > now {}", mode_text(self.modes.next), mode_text(Some(self.modes.now)))),
+                   (SCREEN_ROWS[DESKTOP_ROW], String::from(if config.desktop { "[x]  wm, started by the shell after autorun.msh" } else { "[ ]  the shell's prompt; wm when typed" }))]);
         for (i, name) in (1..self.desk.len()).zip(PLACE_ROWS) {
             let at = self.place_now(i).map(|at| (at % 8 / 2, at / 8, at % 2));
             rows.push((name, format!("{} < {} >", self.desk[i].name, at.map_or(String::from("where the desk put it"), |p| place_text(&self.desk, p)))));
@@ -1023,12 +1027,13 @@ impl Settings {
             let (cols, rows) = crate::scale::cells(self.scale, self.pixels);
             let offered: Vec<String> = self.scales().iter().map(|&c| self.scale_text(c)).collect();
             let (pw, ph) = crate::pointer::size(crate::pointer::percent(config.pointer, self.scale));
-            grid.text_max(x, inner.y, "wm's scale and pointer, kept in data/wm.conf:", w, theme.dialog);
+            grid.text_max(x, inner.y, "wm's scale, pointer and start, kept in data/wm.conf:", w, theme.dialog);
             for (i, (name, value)) in self.screen_rows(config).iter().enumerate() {
                 let chosen = !self.on_pages && self.screen_row == i;
                 grid.text_padded(x, inner.y + 1 + i, &format!("{:<11} {}", name, value), w, if chosen { theme.selected } else { theme.dialog });
             }
             let mode = String::from("Mode: the first screen's from the next start, by the shell.");
+            let boot = String::from("At boot: started by the shell once autorun.msh has ended.");
             let places = (self.desk.len() > 1).then(|| format!("{} screens: a place is set by the shell, in data/displays.txt.", self.desk.len()));
             let lines = [format!("The screen: {} × {} pixels.", self.pixels.0, self.pixels.1),
                          format!("At {}%: cells of {} × {} pixels, {} × {} of them.", self.scale, cw, ch, cols, rows),
@@ -1040,7 +1045,7 @@ impl Settings {
             // On several screens the places come first; the scale's lines follow while they fit, the message last.
             let below = inner.y + 2 + self.screen_count();
             let room = (inner.y + inner.h).saturating_sub(below + 1);
-            let shown: Vec<&String> = core::iter::once(&mode).chain(places.iter()).chain(lines.iter()).take(room).collect();
+            let shown: Vec<&String> = [&mode, &boot].into_iter().chain(places.iter()).chain(lines.iter()).take(room).collect();
             for (i, line) in shown.iter().enumerate() { grid.text_max(x, below + i, line, w, theme.dialog); }
             if let Some(message) = &self.message { grid.text_max(x, below + shown.len(), message, w, theme.accent); }
         } else if self.page == KEYBOARD {
