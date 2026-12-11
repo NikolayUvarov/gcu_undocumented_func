@@ -158,3 +158,11 @@ RS, then wait for HCHalted; schedule-status bits need not be used as a second
 stop acknowledgement once HCHalted is set. The pinned EDK2 EhciReg.c's
 EhcHaltHC also waits on HCHalted. Models cover a halted controller with
 latched schedule status and still refuse a running controller's timeout.
+
+The follow-up source review found an independent, deterministic OHCI error:
+the post-HCR check expected USBReset, whereas OpenHCI 1.0a section 6.2.3
+defines USBSUSPEND following a software reset. The model had incorrectly
+kept Control zero. Both firmware and init now require Suspend with all lists
+disabled and no interrupt-routing ownership; the model implements that
+transition. Native confirmation is still required. Specification: [OpenHCI
+1.0a](https://www.cs.usfca.edu/~cruse/cs698f11/hcir1_0a.pdf), section 6.2.3.
