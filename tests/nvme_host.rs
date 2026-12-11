@@ -2,11 +2,13 @@
 //! sends its controller only Identify, the I/O queues' bring-up (Set Features for their number alone, unsaved; their
 //! creation) and Read; every other opcode of either queue is refused, the medium-changing ones named among them. Refusals
 //! are said one line each up to a bound, then counted. A flush finds no cache to empty without VWC, or with Get Features
-//! saying it is off (307-DRV-0055).
+//! saying it is off (307-DRV-0055). init's word `read-only` keeps any instance, the first too, to that same allow-list and
+//! names itself in each refusal, its instance and tag kept; without it the first instance sends what it always sent
+//! (205-DRV-0137).
 #[path = "../nvme/src/guard.rs"]
 mod guard;
 
-use guard::{Queue, Refusals, Tag};
+use guard::{Mode, Queue, Refusals, Tag};
 
 #[test]
 fn the_argument_names_the_instance() {
@@ -21,11 +23,77 @@ fn the_argument_names_the_instance() {
 
 #[test]
 fn only_the_first_instance_writes() {
-    assert!(guard::writes(Some(0)));
-    assert!(!guard::writes(Some(1)));
-    assert!(!guard::writes(Some(7)));
-    assert!(!guard::writes(None), "an argument that names no instance is read-only");
-    assert!(!guard::writes(guard::instance("nvme#1")));
+    assert_eq!(guard::mode(""), Mode::Writes);
+    assert_eq!(guard::mode("0"), Mode::Writes);
+    assert_eq!(guard::mode("1"), Mode::Testing);
+    assert_eq!(guard::mode("7"), Mode::Testing);
+    assert_eq!(guard::mode("x"), Mode::Testing, "an argument that names no instance is read-only");
+    assert_eq!(guard::mode("nvme#1"), Mode::Testing);
+    assert!(Mode::Writes.writes() && !Mode::Testing.writes() && !Mode::Word.writes());
+}
+
+#[test]
+fn inits_word_makes_the_first_instance_read_only_and_keeps_it_the_first() {
+    assert_eq!(guard::READ_ONLY, "read-only", "the word KRN's 205-KRN-0350 gives on the A733");
+    for args in ["read-only", "0 read-only", " read-only\n", "read-only 0"] {
+        assert_eq!(guard::mode(args), Mode::Word, "{args:?}");
+        assert_eq!(guard::instance(args), Some(0), "{args:?}: still the first instance");
+        assert_eq!(Tag(guard::instance(args)).to_string(), "[NVME]", "{args:?}: its lines keep the first's tag");
+    }
+    assert_eq!((guard::mode("1 read-only"), guard::instance("1 read-only")), (Mode::Word, Some(1)), "another instance told the word");
+    // Not the word: another spelling names no instance, which is read-only too, never the first writing.
+    for args in ["ro", "READ-ONLY", "readonly", "read-only=1", "0 ro"] {
+        assert_eq!(guard::mode(args), Mode::Testing, "{args:?}");
+        assert_eq!(guard::instance(args), None, "{args:?}");
+    }
+    assert_eq!(guard::instance("0 read-only 1"), None, "two instances named");
+    assert!(!guard::mode("0 read-only 1").writes());
+}
+
+#[test]
+fn a_refusal_names_the_mode() {
+    assert_eq!(Mode::Word.why(), "READ-ONLY BY init's WORD");
+    assert_eq!(Mode::Testing.why(), "THE DISK IS READ-ONLY AT THE TESTING STAGE", "nvme#1's lines as the nvme2 suite reads them");
+}
+
+#[test]
+fn inits_word_lets_through_what_nvme_1_sends_alone() {
+    let word = guard::mode("read-only").writes();
+    for cdw10 in [0, 0x01, 0x06, 0x08, 0x0C, 0x8000_0007, 0x0107, guard::QUEUES_FEATURE] {
+        let admin: Vec<u8> = (0..=u8::MAX).filter(|&op| guard::allowed(word, Queue::Admin, op, cdw10)).collect();
+        let io: Vec<u8> = (0..=u8::MAX).filter(|&op| guard::allowed(word, Queue::Io, op, cdw10)).collect();
+        let queues = if cdw10 == guard::QUEUES_FEATURE { &[guard::OP_CREATE_SQ, guard::OP_CREATE_CQ, guard::OP_IDENTIFY, guard::OP_SET_FEATURES][..] } else { &[guard::OP_CREATE_SQ, guard::OP_CREATE_CQ, guard::OP_IDENTIFY] };
+        assert_eq!(admin, queues, "dword 10 {cdw10:#x}: nvme#1's allow-list, Set Features for the number of queues alone, unsaved");
+        assert_eq!(io, [guard::OP_READ], "dword 10 {cdw10:#x}");
+    }
+    // Every command that writes the medium or changes what the controller keeps, refused under the word.
+    for (queue, opcode, cdw10, name) in [
+        (Queue::Io, 0x01, 0, "WRITE"), (Queue::Io, 0x08, 0, "WRITE ZEROES"), (Queue::Io, 0x09, 4, "DATASET MANAGEMENT"), (Queue::Io, 0x00, 0, "FLUSH"),
+        (Queue::Io, 0x04, 0, "WRITE UNCORRECTABLE"), (Queue::Io, 0x19, 0, "COPY"), (Queue::Io, 0x79, 0, "ZONE MANAGEMENT SEND"), (Queue::Io, 0x7D, 0, "ZONE APPEND"),
+        (Queue::Admin, 0x80, 0, "FORMAT NVM"), (Queue::Admin, 0x84, 2, "SANITIZE"), (Queue::Admin, 0x0D, 1, "NAMESPACE MANAGEMENT"),
+        (Queue::Admin, 0x15, 0, "NAMESPACE ATTACHMENT"), (Queue::Admin, 0x09, 0x06, "SET FEATURES"), (Queue::Admin, 0x09, 0x8000_0007, "SET FEATURES"),
+        (Queue::Admin, 0x10, 0x08, "FIRMWARE COMMIT"), (Queue::Admin, 0x11, 0, "FIRMWARE IMAGE DOWNLOAD"), (Queue::Admin, 0x81, 0, "SECURITY SEND"),
+    ] {
+        assert!(!guard::allowed(word, queue, opcode, cdw10), "{name} sent under init's word");
+        assert_eq!(guard::name(queue, opcode), name);
+    }
+    // Reads, Identify and the queues' bring-up go as for nvme#1; Get Features of the write cache is not asked.
+    for (queue, opcode, cdw10) in [(Queue::Io, guard::OP_READ, 0), (Queue::Admin, guard::OP_IDENTIFY, 1), (Queue::Admin, guard::OP_CREATE_CQ, 0),
+                                   (Queue::Admin, guard::OP_CREATE_SQ, 0), (Queue::Admin, guard::OP_SET_FEATURES, guard::QUEUES_FEATURE)] {
+        assert!(guard::allowed(word, queue, opcode, cdw10), "{opcode:#x} refused under init's word");
+    }
+    assert!(!guard::allowed(word, Queue::Admin, guard::OP_GET_FEATURES, guard::VWC_FEATURE));
+}
+
+#[test]
+fn without_the_word_the_first_instance_reads_and_writes_as_before() {
+    let first = guard::mode("").writes();
+    for opcode in 0..=u8::MAX {
+        for cdw10 in [0, guard::QUEUES_FEATURE, guard::VWC_FEATURE, 0x8000_0007] {
+            assert!(guard::allowed(first, Queue::Admin, opcode, cdw10) && guard::allowed(first, Queue::Io, opcode, cdw10));
+        }
+    }
+    assert_eq!(guard::mode("0"), Mode::Writes);
 }
 
 #[test]

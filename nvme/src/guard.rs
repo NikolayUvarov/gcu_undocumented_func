@@ -1,7 +1,7 @@
 // What an nvme instance sends its controller (213-DRV-0060): the first instance (init's argument empty or 0) every
-// command the driver uses; any other instance, or an argument that names none, only Identify, the I/O queues' bring-up
-// (their number, then their creation) and Read, so its disk is never written while it is tested. And what a flush finds
-// to empty (307-DRV-0055). Built on the host for tests (tests/nvme_host.rs).
+// command the driver uses; any other instance, an argument that names none, or any instance told init's word `read-only`
+// (205-DRV-0137), only Identify, the I/O queues' bring-up (their number, then their creation) and Read, so its disk is
+// never written. And what a flush finds to empty (307-DRV-0055). Built on the host for tests (tests/nvme_host.rs).
 use core::fmt;
 
 // Admin commands (NVMe 1.4, figure 139) and I/O commands (figure 346) the driver sends.
@@ -16,16 +16,30 @@ pub const OP_FLUSH: u8 = 0x00; pub const OP_WRITE: u8 = 0x01; pub const OP_READ:
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Queue { Admin, Io }
 
-// The instance init's argument names: none (init starts the first without one) or a decimal number; None for other text.
+// init's word that keeps an instance from writing (205-DRV-0137), the first too, which stays the first: "read-only" or "0 read-only".
+pub const READ_ONLY: &str = "read-only";
+
+// The instance init's argument names, its word `read-only` aside: none (the first) or a decimal number; None for other text.
 pub fn instance(args: &str) -> Option<u32> {
-    let word = args.trim();
-    if word.is_empty() { return Some(0); }
+    let mut words = args.split_ascii_whitespace().filter(|&word| word != READ_ONLY);
+    let word = match (words.next(), words.next()) { (None, _) => return Some(0), (Some(word), None) => word, _ => return None };
     if !word.bytes().all(|b| b.is_ascii_digit()) { return None; }
     word.parse().ok()
 }
 
-// Whether the instance writes its disk: the first alone; another made writable is a task of its own (213-DRV-0105).
-pub fn writes(instance: Option<u32>) -> bool { instance == Some(0) }
+// Whether an instance writes: the first; not under init's word (205-DRV-0137); not another, at the testing stage (213-DRV-0060).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode { Writes, Word, Testing }
+
+pub fn mode(args: &str) -> Mode {
+    if args.split_ascii_whitespace().any(|word| word == READ_ONLY) { Mode::Word } else if instance(args) == Some(0) { Mode::Writes } else { Mode::Testing }
+}
+
+impl Mode {
+    pub fn writes(self) -> bool { self == Mode::Writes }
+    // What a refusal says of the mode: init's word, or the testing stage.
+    pub fn why(self) -> &'static str { if self == Mode::Word { "READ-ONLY BY init's WORD" } else { "THE DISK IS READ-ONLY AT THE TESTING STAGE" } }
+}
 
 // Whether `opcode` with command dword 10 `cdw10` on `queue` reaches the controller: an allow-list for an instance that
 // does not write; of Set Features only the number of queues, unsaved, which the queues' bring-up needs.
@@ -49,6 +63,7 @@ pub fn name(queue: Queue, opcode: u8) -> &'static str {
         (Queue::Io, 0x00) => "FLUSH", (Queue::Io, 0x01) => "WRITE", (Queue::Io, 0x02) => "READ", (Queue::Io, 0x04) => "WRITE UNCORRECTABLE",
         (Queue::Io, 0x05) => "COMPARE", (Queue::Io, 0x08) => "WRITE ZEROES", (Queue::Io, 0x09) => "DATASET MANAGEMENT",
         (Queue::Io, 0x0D) => "RESERVATION REGISTER", (Queue::Io, 0x11) => "RESERVATION ACQUIRE", (Queue::Io, 0x15) => "RESERVATION RELEASE",
+        (Queue::Io, 0x19) => "COPY", (Queue::Io, 0x79) => "ZONE MANAGEMENT SEND", (Queue::Io, 0x7D) => "ZONE APPEND",
         _ => "ANOTHER COMMAND",
     }
 }
