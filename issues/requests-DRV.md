@@ -138,3 +138,29 @@ passed. This supersedes the earlier Linux-only status, while checked uploads
 wait for Live RAM scoping and the separate EHCI Logitech receiver remains
 unfinished. DWC3's long register messages are truncated at logd's 200-byte
 record; DRV has been asked to split them without changing behavior.
+
+
+### A733 radio and native display ownership (MOB, 2026-12-11)
+
+**For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P2 after USB/Ethernet · **Roadmap:** H / 205, G / 177 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+
+The maintainer explicitly asks to complete the remaining Orange Pi 4 Pro
+milestones. Please number separate driver tasks for these two dependencies:
+
+1. AIC8800-family Wi-Fi: vendor SDIO IDs c8a1:0082 and c8a1:0182 on
+   0x04021000, SPI 162. Establish SDIO transport, exact chip/firmware protocol,
+   SHA/source/license-controlled firmware delivery and recovery. Coordinate
+   station and country policy with NET; Uzbekistan remains the installation
+   country, with the verified country catalogue selected by the owner. SDIO
+   is separate from MOB-0025's microSD block controller, not a compatible alias.
+2. Native A733 display: the firmware currently retains one 1920x1080 GOP
+   scanout. This can exercise wm but cannot qualify HDMI mode changes,
+   hotplug/EDID or tear-free flips. Establish DE/TCON/HDMI PHY ownership,
+   clocks, bounded frame memory and the existing display interface. Preserve
+   the console on failure; APP's wm/aquarium uses that interface unchanged.
+
+MOB supplies physical runs and scoped missing data. Existing H5/H618 work is
+not A733 evidence. GPU acceleration, ES8389/I2S audio and header peripherals
+need separately numbered steps after this baseline; they are not implicit in
+GOP or the firmware's initialized state. The board inventory is in the A733
+audit; no proprietary firmware or private DT is committed.

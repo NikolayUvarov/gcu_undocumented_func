@@ -116,3 +116,25 @@ receiver and physical unplug/replug remain open. Both trials returned to SD
 Ubuntu. The complete UART trace and firmware halt-failure injection remain
 unobserved. Combined ARM build/boot/USB QEMU checks passed; x86 regressions
 are running. No acceptance criterion with unfinished parts is closed.
+
+
+## Maintainer's six native milestones — 2026-12-11
+
+The next run starts with KRN-0343's EHCI keyboard fix, then `check`
+(kernel/security/clock/services), `kbench` (memory/timer/workers), and wm's
+native aquarium. CPU-online and idle uptime remain separate from load and
+fault-containment evidence. UART capture still requires the physical debug
+connection; USB cable logs are not early UART logs.
+
+MOB continues microSD qualification (MOB-0025 / KRN-0344) and native PCIe
+(PRT-0023). Only a bounded disposable MIND range may be written; Ubuntu and
+its boot package stay outside storage tests. Persistent dual boot, slots and
+rollback require native storage verification first. LNK's RAM transfer and
+KRN-0346 only unblock temporary uploads and do not satisfy persistence.
+
+Owned-track dependencies: [DRV](requests-DRV.md) for GMAC, AIC SDIO Wi-Fi,
+native HDMI and the NPU driver/runtime boundary; [BLT](requests-BLT.md) for
+AIC UART transport; KRN-0341 for NPU DMA/IRQ resources; APP's existing
+0171–0174 for wm's aquarium and independent intelligence/backend/rate/budget
+settings. These requests were explicitly renewed through Git. NPU execution
+on Ubuntu is not evidence of a native MIND driver, DMA isolation or runtime.
