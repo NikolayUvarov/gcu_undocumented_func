@@ -198,3 +198,17 @@ receiver and physical unplug/replug remain open. Both trials returned to SD
 Ubuntu. The complete UART trace and firmware halt-failure injection remain
 unobserved. Combined ARM build/boot/USB QEMU checks passed; x86 regressions
 are running. No acceptance criterion with unfinished parts is closed.
+
+
+### Native trial packaging — 2026-12-11
+
+The first EHCI image's temporary packager put wm.conf into its source stage,
+but the executable payload selector omitted it from the final volume. wm
+therefore used its default background; the maintainer enabled the aquarium
+interactively and confirmed its movement plus physical keyboard/mouse input.
+This is a packaging omission, not an identified wm filesystem failure.
+
+`tools/a733_firmware/package_native.py` replaces that temporary assembly. It
+adds the supplied desktop and optional memory policy explicitly at the shared
+root, reads them back from the completed ISO and records their hashes beside
+the binaries. It does not write devices or claim persistent native storage.

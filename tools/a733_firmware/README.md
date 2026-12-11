@@ -118,6 +118,17 @@ python3 tools/a733_firmware/test_trial.py
 
 ## USB handoff for the native link (205-KRN-0343, 205-DRV-0136)
 
+`package_native.py` packages an already-built `aarch64_root` into a new
+experimental Live ISO directory. Pass `--source`, `--output`, `--wm-config`
+and optionally `--memory-config`. It explicitly includes these owner files
+at the shared volume root and reads them back from the completed ISO; the
+generic executable payload list does not include arbitrary `data/` files.
+It records binary/configuration hashes and keeps confirmed slot A. The
+image grants the development cable its existing maintainer modes. This
+tool neither builds nor writes a device; its output is not native storage
+or update/rollback evidence. A new board deployment remains a bounded
+one-shot trial through the already qualified firmware wrapper.
+
 The MIND variant checks the DWC3 identity and host role, clears Run/Stop and
 interrupt enables, and waits at most 20 ms for Halted with Controller Not Ready
 clear. It also halts both A733 EHCIs and resets their OHCI companions with
