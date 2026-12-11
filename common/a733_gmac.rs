@@ -67,3 +67,22 @@ pub const START: [Write; 9] = [
     write(Block::Ccu, 0x141c, 0x30001, 0x30001),
 ];
 pub const SYSCFG: [(usize, u32, u32); 2] = [(0, 0x3ffff, 0x11145), (0x80, 0xf8, 0)];
+
+// After bootstrap init no longer holds Platform; only the retained MAC grant may stop its DMA.
+pub fn halt(regs: &mut impl crate::dwc3_platform::Registers) -> bool {
+    if regs.read(0x110) != Some(0x2053) || regs.read(0x120) != Some(0x01024146) { return false; }
+    for (offset, value) in [(0x1134, 0), (0xb4, 0), (0x1104, 0), (0x1108, 0), (0, 0), (0x1000, 1)] {
+        if !regs.write(offset, value) { return false; }
+    }
+    for _ in 0..100 {
+        if regs.read(0x1000).is_some_and(|v| v & 1 == 0) {
+            #[cfg(target_arch = "aarch64")]
+            unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)); }
+            #[cfg(not(target_arch = "aarch64"))]
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            return true;
+        }
+        regs.wait();
+    }
+    false
+}

@@ -64,3 +64,17 @@ hardware facts; no vendor implementation or binary firmware is copied.
 The frame-ring pump is reused from this project's `rtl8168` driver, without
 its controller code. Raw captures and source SHA-256 inventory are in the
 maintainer's `D:\OrangePi4\mind-port-20261209` evidence directory.
+
+## First native checkpoint (2026-12-12)
+
+Candidate 2bbef5eab with firmware 856589050d262da0b7dbb55dcaa329f0d0a595f62073fb5e84e45c5551689eb7
+reached PHY 4f51e91b, a 1000 Mbit/s full-duplex link, and 6 TX / 122 RX frames
+without descriptor drops. DHCP was still pending because the net.wit address
+had the registers' byte order; b6a1f011d corrects that boundary. This is a partial
+checkpoint, not sustained traffic or reconnection acceptance.
+
+After bootstrap, init stops DMA through its retained MAC grant and a bounded
+software reset, because Platform has been dropped and NODE_UPDATE is no longer
+available. Failed reset retains/quarantines DMA. Initial CCU/pin setup still
+uses the kernel's masked writes. Syscfg range 1 stays privately mapped by init;
+the network service gets MAC range 0 only.

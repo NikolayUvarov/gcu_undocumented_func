@@ -5,6 +5,7 @@
 #[path = "../common/nodes.rs"] mod nodes;
 #[path = "../common/a733_mmc.rs"] mod a733_mmc;
 #[path = "../common/a733_gmac.rs"] mod gmac;
+#[path = "../common/dwc3_platform.rs"] mod dwc3_platform;
 #[derive(Default)]
 struct Writer { structure: Vec<u8>, strings: Vec<u8>, reservations: Vec<(u64, u64)> }
 impl Writer {
@@ -92,4 +93,19 @@ fn start_preserves_other_gates_and_stop_asserts_both_resets(){
     assert_eq!(pin_writes,[(0x400,!0,0x55555555),(0x404,!0,0x55555555),(0x420,0x33333333,0x11111111),(0x424,0x33333333,0x11111111),(0x430,!0,0x55555555)]);
     assert_eq!(gmac::START.last().map(|w|(w.offset,w.mask,w.value)),Some((0x141c,0x30001,0x30001)));
     assert_eq!(gmac::SYSCFG,[(0,0x3ffff,0x11145),(0x80,0xf8,0)]);
+}
+
+#[test]
+fn restart_uses_only_the_retained_mac_and_bounds_a_stuck_reset(){
+    struct Registers{version:u32,reset:u32,stuck:bool,waits:usize,writes:Vec<(usize,u32)>}
+    impl dwc3_platform::Registers for Registers{
+        fn read(&mut self,at:usize)->Option<u32>{match at{0x110=>Some(self.version),0x120=>Some(0x01024146),0x1000=>Some(self.reset),_=>None}}
+        fn write(&mut self,at:usize,value:u32)->bool{self.writes.push((at,value));if at==0x1000{self.reset=if self.stuck{1}else{0};}true}
+        fn wait(&mut self){self.waits+=1;}
+    }
+    let mut r=Registers{version:0x2053,reset:0,stuck:false,waits:0,writes:vec![]};
+    assert!(gmac::halt(&mut r));assert_eq!(r.waits,0);
+    assert_eq!(r.writes,[(0x1134,0),(0xb4,0),(0x1104,0),(0x1108,0),(0,0),(0x1000,1)]);
+    r.stuck=true;r.writes.clear();assert!(!gmac::halt(&mut r));assert_eq!(r.waits,100);
+    r.version=0xffffffff;r.writes.clear();assert!(!gmac::halt(&mut r));assert!(r.writes.is_empty());
 }

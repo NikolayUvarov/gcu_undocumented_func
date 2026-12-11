@@ -81,3 +81,19 @@ The board address can be provisioned from the owner's Linux inventory into the
 private DT's `local-mac-address`; no board address is in the source. Qualification
 of the PHY from a cold start remains open. The PLL-PERI0 setting is currently
 checked against the captured value before changing any Ethernet gates.
+
+### Native checkpoint and restart correction
+
+The 2bbef5eab candidate, firmware 856589050d262da0b7dbb55dcaa329f0d0a595f62073fb5e84e45c5551689eb7,
+started GMAC with PHY 4f51e91b and a 1000 Mbit/s full-duplex link. Operation
+12269 observed 6 transmitted and 122 received frames, no drops. DHCP remained
+pending: 205-DRV-0140 corrected the driver's net.wit MAC byte order separately.
+
+A replacement attempt (12271) found that NODE_UPDATE is unavailable after init
+drops Platform at bootstrap end. It refused the stop, quarantined the service
+and retained DMA. The restart plan is amended: use the retained MAC capability
+for a bounded DMA software reset, verify completion, then clear/reuse the DMA.
+The new driver applies its MAC start list over the unchanged qualified clocks.
+CCU/pin writes remain bootstrap-only; broad Platform privilege is not retained.
+A host model covers completed/stuck reset and unknown hardware. Native
+replacement with this correction is pending. KRN was notified at 23:36 UTC.

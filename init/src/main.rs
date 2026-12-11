@@ -688,11 +688,13 @@ impl Init {
             }
         }
         if unit_name(index) == "a733_gmac" {
-            if let Err(error) = self.gmac_stop() {
+            let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
+            if !bar.is_some_and(hardware::halt_a733_gmac) {
                 self.quarantined[index] = true;
-                mind::println!("[INIT] A733 GMAC STOP FAILED: {:?}; DMA RETAINED, NO RESTART", error);
-                return Err(error);
+                mind::println!("[INIT] A733 GMAC RESET DID NOT COMPLETE; DMA RETAINED, NO RESTART");
+                return Err(Error::Other(ERR_BUSY));
             }
+            mind::println!("[INIT] A733 GMAC DMA STOPPED THROUGH ITS RETAINED MAC GRANT");
         }
         if let Some(slot) = self.dma[index] {
             match mind::mem::Mapping::new(slot) {
@@ -886,7 +888,6 @@ impl Init {
             if let Some(device) = self.others[index] { platform::resume(device)?; }
             // A node has no PCI quiesce: the EMAC's reset is asserted, then it is opened again (100004-KRN-0305).
             if services::base(name) == "sun8i_emac" { let emac = self.emac_tree()?; self.emac_open(&emac, true)?; }
-            if services::base(name) == "a733_gmac" { self.gmac_open()?; }
             // The H5 codec's DMA engine runs in a circle until reset: reset, then opened again (100004-KRN-0316).
             if services::base(name) == "audio_gw" && self.nodes.codec.is_some() { self.codec_open(true)?; }
             // The H616's DE reads the region until its reset: reset, then opened again (100004-KRN-0320).

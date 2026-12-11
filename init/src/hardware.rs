@@ -342,6 +342,10 @@ pub fn halt_a733_usb(slot: usize) -> bool {
     Mapping::new(slot).is_ok_and(|map| crate::a733_usb::halt(&mut UsbRegisters(map)))
 }
 
+pub fn halt_a733_gmac(slot: usize) -> bool {
+    Mapping::new(slot).is_ok_and(|map| crate::a733_gmac::halt(&mut UsbRegisters(map)))
+}
+
 pub fn a733_usb_dma_fits(dma: usize, bytes: usize) -> bool {
     mind::mem::dma_physical(dma).is_ok_and(|base| crate::dwc3_platform::dma_fits(base, bytes, false))
 }
