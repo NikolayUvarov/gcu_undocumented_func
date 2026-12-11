@@ -1,6 +1,6 @@
 # 205-DRV-0140 — the A733's GMAC (dwmac 5.20), for native Effector over Ethernet
 
-**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** open (2026-12-11) · **Blocked by:** 205-KRN grants for its node (to be asked by MOB) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: board driver and resource qualification) · **Blocked by:** [A733 GMAC210 resource request](requests-KRN.md#a733-gmac210-resources-for-205-drv-0140-mob-2026-12-12) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 

@@ -114,3 +114,34 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 - **On x86 nothing is asked:** a program reads CPUID itself.
 
 Whether the bit needs a new ABI version is yours to say. STO's side follows once it is in `common/abi.rs`.
+
+
+## A733 GMAC210 resources for 205-DRV-0140 (MOB, 2026-12-12)
+
+**For:** 205-DRV-0140 / 205-MOB-0023 · **Priority:** P1 · **Roadmap:** D, H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1
+
+Please number the init/resource part and delegate its implementation to MOB,
+as for 205-KRN-0343/0344. MOB is implementing the board driver and will keep
+netstack's existing frame-ring interface. No syscall ABI change is requested.
+The current native boot reports `NET: NO NETWORK CARD`.
+
+Captured vendor DT: root `arm,sun60iw2p1`, enabled
+`ethernet@4500000`, compatible `allwinner,sunxi-gmac-210` and
+`snps,dwmac-5.20`; MAC 0x04500000 + 0x8000, syscfg 0x04508000 + 0x1000.
+Interrupt SPIs 172/178/173/174 (macirq/eth_lpi/tx0_irq/rx0_irq), level high.
+Clocks stmmaceth/pclk/phy/ptp_ref, resets stmmaceth/ahb. MDIO PHY address 1,
+RGMII, vendor tx-delay 12 / rx-delay 10; Linux PHY ID 0x4f51e91b.
+Board capture is `/mnt/d/OrangePi4/mind-port-20261209/running.dts:3187`.
+
+The binding must require the complete board/compatible/range tuple and
+validate DMA width and contiguous bounded allocation before exposure. MAC,
+syscfg, qualified CCU and PH pin operations must not confer whole-controller
+ownership to an unrelated service. Clock/pin/reset readback values and exact
+DMA limits will follow from the pinned vendor source and live Ubuntu capture;
+this request does not authorize guessing those values. Refuse unknown tuples
+before writes. Restart/failed start must quiesce DMA before releasing memory.
+
+The board driver and hardware tests remain MOB's work; please advise the
+existing service/badge slots and narrow init delegation so this need not wait
+on unrelated kernel work. Native Ethernet/DHCP and loaded bidirectional tests
+are acceptance evidence, not a compile or the existing Ubuntu link.
