@@ -1,6 +1,6 @@
 # 000-APP-0178 — `wm` starts by itself after a restart, when its owner says so
 
-**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-11): written, with host tests; the QEMU suites and DRV's check on the MacBook or the Ryzen to come · **Blocked by:** — · **Asked by:** the maintainer, through DRV (`APP/2026-12-11T2026Z-DRV-the-maintainer-asks-wm-to-start-by-itself-after-a-restart.md` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-11): written, with host tests; the QEMU display and wm suites pass on x86-64; DRV's check on the MacBook or the Ryzen to come · **Blocked by:** — · **Asked by:** the maintainer, through DRV (`APP/2026-12-11T2026Z-DRV-the-maintainer-asks-wm-to-start-by-itself-after-a-restart.md` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -39,6 +39,15 @@ The maintainer asks what is needed so that `wm` starts by itself after a restart
   - `desktop = on` after the script that failed: `wm` starts after `AUTORUN ENDED`, as typed;
   - `init` restarting the shell gives it the screen back and starts no second one.
 - **Docs:** `docs/msh.md` (English and Russian), the tools README (English and Russian), the shell's `help`.
+
+**QEMU, on i9 (2026-12-11):**
+- the display suite on x86-64 passed at 0794e34bd, its `autorun_check` among it:
+  - `desktop = off` gave no `wm`;
+  - `desktop = on` started `wm` after the failed script, as typed at console 1;
+  - `init` restarting the shell gave it the screen back and started no second one.
+- the wm suite on x86-64 passed at 2bfca711c. It now expects `desktop = off` in the line `wm` logs, which made it fail at 0794e34bd, and checks the `At boot` row: on, the file says `desktop = on` and the row is ticked on the screen; then off.
+
+What remains is DRV's check on the MacBook or the Ryzen, asked on `internal-dev-messages` (`DRV/2026-12-11T2054Z-APP-wm-at-each-boot-is-000-app-0178.md`).
 
 ## Related
 

@@ -1,6 +1,6 @@
 # 000-APP-0176 — The aquarium's light with a moving camera: continuous, brighter, and moving by itself
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress (2026-12-11): the cause found and corrected, the light brighter and moving by itself, with host tests that fail on the code before; the QEMU suites and the board check to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Aquarium water/sand switches and travelling-camera light correction" and its two follow-ups, 2026-12-11; `APP/2026-12-11T0923Z`, `0933Z` and `0956Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress (2026-12-11): written, with host tests that fail on the code before; the QEMU wm and reef suites pass on x86-64 and the reef in three motions on aarch64; MOB's check on the A733 to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Aquarium water/sand switches and travelling-camera light correction" and its two follow-ups, 2026-12-11; `APP/2026-12-11T0923Z`, `0933Z` and `0956Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -43,6 +43,13 @@ Before: a camera gliding along z changed a cell by 20 levels of 255 in a step, t
 - the water behind a mote in front of a beam is lit, the mote not: a bright beam no longer showed dark squares around the motes.
 
 **Host tests** (`tests/aquarium_host.rs`, 32 pass): `the_light_changes_by_degrees_as_the_camera_travels_and_the_window_moves`, `the_light_moves_by_itself_slowly_and_out_of_step_whatever_the_window` and `the_light_and_its_dust_move_with_the_picture_not_the_screen_and_are_brighter`. The first and the third fail on the code before (cells lit at once; dust on fixed rows; the brightest light 49 levels against more than 50); the second needs `beam_at`, which is new. In fish-eye and Showcase the camera turns up to 0.015 of a turn a step, moving everything on the screen by about 11 columns; there the step-by-step measure says nothing of the light, and the turning views are covered by the existing tests of the beams in the world.
+
+**QEMU, on i9 (2026-12-11):**
+- the wm suite on x86-64 passed at 7c0222a24 and 2bfca711c;
+- the travelling reef on x86-64, 3 minutes at 1920×1080, passed at 7c0222a24 and 2bfca711c: 10 frames a second, 25 ms each, none dropped;
+- the reef on aarch64 at 95c56542f, 3 minutes at 800×600 in each motion, passed: fish-eye with the model on, Showcase and travel, 10.6 frames a second, 21 ms each, none dropped.
+
+What remains is MOB's check on the A733 (asked on `internal-dev-messages`, `MOB/2026-12-11T…-APP-aquarium-requests-are-0175-to-0177-in-fast-test.md`).
 
 ## Related
 
