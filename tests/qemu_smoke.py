@@ -940,6 +940,10 @@ def big_memory_check(vm):
     log = vm.program_logs(pid, "BIG HELD", tries=2400)
     held = time.monotonic() - began
     require(log, "[MEMTEST] BIG HELD 3072 MiB IN 3 BLOCKS ZEROED=true INTACT=true GIB ALIGNED=true")
+    # 262-KRN-0348: starting `uptime` goes through services on CPU 0, which run on an idle CPU while CPU 0 zeroes; they
+    # waited for the block before (here 2.2 s on x86, 6.5 s on aarch64, of 3 and 7 s; 0.3 and 0.1 s since).
+    if vm.cpus > 2:
+        assert max(answers) < max(held / 2, 1.0), f"the shell answered in {max(answers):.1f} s while 3 GiB took {held:.1f} s"
     assert f"FAULT PID={pid} " not in vm.command("faults"), vm.command("faults")
     nap = None
     if sleeper:

@@ -14,7 +14,7 @@
   - the shell waiting for `vfs_server`'s reply. Its `logs` command did not answer in the suite's 8 s, and the group failed.
 
   It passed when run again alone.
-- Round 218's failure in the same group (a 10 ms sleep on CPU 1 that took 1853 ms while CPU 0 zeroed) is a sleep of another CPU, which 262-KRN-0165 covers. It is not explained by this, and stays open below.
+- Round 218's failure in the same group (a 10 ms sleep on CPU 1 that took 1853 ms while CPU 0 zeroed, on x32-2) is a sleep of another CPU, which 262-KRN-0165 covers. It is not explained by this change and is not claimed fixed; locally the same check gives 14–25 ms.
 
 ## Plan
 
@@ -34,8 +34,25 @@ With no idle CPU, or on one CPU, the tasks still wait as before. The profile say
 3. The gate is green with it.
 4. `docs/profile/clocks.md` states what is left: tasks wait only when no other CPU is idle.
 
+## Progress
+
+- **2026-12-11:** made on `claude/262-KRN-0348-tasks-leave-a-zeroing-cpu`. Checked here, under QEMU TCG with 4 CPUs and nothing else running, on `main` 293249a6e:
+  - **Build and size:** the kernel builds for x86 and aarch64 without warnings, at 8790 lines of its 8790.
+  - **Before and after:** the normal suite with 6 GiB, the shell's longest answer while CPU 0 zeroed 3 GiB:
+
+    | | main's kernel | this change |
+    |---|---|---|
+    | x86 | 2.2 s and 3.2 s, of 3 and 4.2 s | 0.3 s and 0.2 s |
+    | aarch64 | 6.5 s and 4.3 s, of 7 and 4.9 s | 0.1 s, twice |
+
+  - **The new bound** (half the time the blocks took, at least 1 s): it fails with main's kernel on both architectures ("the shell answered in 3.2 s while 3 GiB took 4.2 s"; 4.3 s of 4.9 s). It passes with this change, and so does the whole suite.
+  - **The sleep on CPU 1 meanwhile:** 14–25 ms before and after.
+
+  These are QEMU's figures; a machine's are not measured (MC-12.1). Criteria 1, 2 and 4 are met; 3 waits for the gate.
+
 ## Related
 
 - [262-KRN-0160](../issues-done/262-KRN-0160-large-private-memory-for-a-named-program.done): large private memory, zeroed outside the lock.
 - [262-KRN-0165](../issues-done/262-KRN-0165-the-boot-cpu-keeps-its-tick-while-it-zeroes.done): the boot CPU keeps its tick while it zeroes.
 - 000-KRN-0231: an application runs on an idle CPU while its own runs a system-band task.
+- [000-KRN-0349](000-KRN-0349-a-programs-start-beside-another-gate-lane.md): rounds 221 and 222's x86 stalls, which had another cause.
