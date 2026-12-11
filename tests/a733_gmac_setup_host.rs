@@ -74,9 +74,10 @@ fn complete_tuple_and_unique_unicast_address_are_required(){
         blob(ROOT,COMPAT,0x04509000,"rgmii",None),blob(ROOT,COMPAT,0x04508000,"rmii",None),
         blob(ROOT,COMPAT,0x04508000,"rgmii",Some(&[0;6])),blob(ROOT,COMPAT,0x04508000,"rgmii",Some(&[3;6])),
         blob(ROOT,COMPAT,0x04508000,"rgmii",Some(&[2;5]))] {assert!(find(&bytes).is_err());}
-    for (from,to) in [(0x02002000u32,0x02003000u32),(0x02000000,0x02001000),(0x04500000,0x04510000)]{
-        let mut bytes=good.clone();let at=bytes.windows(4).position(|v|v==from.to_be_bytes()).unwrap();
-        bytes[at..at+4].copy_from_slice(&to.to_be_bytes());assert!(find(&bytes).is_err());
+    for (from,to,size) in [(0x02002000u32,0x02003000u32,0x2000u32),(0x02000000,0x02001000,0x600),(0x04500000,0x04510000,0x8000)]{
+        let mut bytes=good.clone();let reg:Vec<u8>=[0,from,0,size].into_iter().flat_map(u32::to_be_bytes).collect();
+        let at=bytes.windows(reg.len()).position(|v|v==reg).unwrap()+4;
+        bytes[at..at+4].copy_from_slice(&to.to_be_bytes());assert!(find(&bytes).is_err(),"changed range {from:x}");
     }
 }
 #[test]
