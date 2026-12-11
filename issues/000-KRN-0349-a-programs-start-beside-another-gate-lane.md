@@ -1,6 +1,6 @@
 # 000-KRN-0349 — A program's start from the x86 suites' IDE disk took more than 8 s beside another gate lane
 
-**Type:** tests, the landing gate (`tests/qemu_smoke.py`, `scripts/land.py`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-11) · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-12.1, MC-12.2
+**Type:** tests, the landing gate (`tests/qemu_smoke.py`, `scripts/land.py`) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-11) · **Blocked by:** — · **Roadmap:** — · **Constitution:** MC-12.1, MC-12.2
 
 ## Problem
 
@@ -39,7 +39,26 @@ The 8 s wait is not raised: a program's start is the step being checked.
 1. The measurement on x32, with and without a build beside it, recorded here.
 2. The change its result calls for, or the reason none is made.
 
+## Progress
+
+- **2026-12-11, measured on x32** (32 threads, QEMU 8.2, no candidate gated, tree 31777413d). Lane x32 ran "x86: x2APIC" with each `run` command timed by a wrapper around `tests/qemu_smoke.py`; the tree was not changed. Lane x32-2 ran the build beside it, started 45 s before.
+
+  | Beside it on x32-2 | Load (1 min) | The 40 `memtest` starts | The group |
+  |---|---|---|---|
+  | nothing | 0.1–1.1 | 0.25–0.32 s | PASS, 226 s |
+  | "x86: reproducible build", as the gate runs it | 53–85 | 0.26–**6.1 s**; a `run memtest endpoints &` took **11.2 s** | **FAIL**, 119 s |
+  | the same build under `nice -n 10` | 48–75 | 0.33–0.61 s | PASS, 271 s |
+  | this branch's `reproducible.sh` (its compile at nice 10) | 44–68 | 0.35–0.52 s | PASS, 270 s |
+  | this branch's "x86: an update from the previous release" (it built the previous release) | 7–70 | 0.35–0.56 s | PASS, 250 s |
+
+  - **The cause:** the build at full priority. Its compile jobs outnumber x32's threads, and the other lane's QEMU waits for a CPU.
+  - **The build's own cost at nice 10:** 292 s and 293 s instead of 287 s. Both of the branch's builds gave the same 145 files.
+  - **The update group with the branch's script:** PASS in 223 s.
+- **The change**, plan item 2. `scripts/reproducible.sh` and `scripts/previous_release.sh` run `02_build.sh` at `nice -n 10`, as `land.py` already does for the `build (…)` groups. Only the compile is lowered: the update group's own QEMU keeps its priority.
+- **Not changed:** "host tests" (`cargo test`). No stall was seen beside it, and nicing the whole group would also slow its timed cases. The 8 s wait is not raised.
+- These are QEMU's figures on x32 (MC-12.1). They show what the build does to the other lane, not a property of the kernel.
+
 ## Related
 
-- [262-KRN-0348](262-KRN-0348-tasks-leave-a-cpu-that-zeroes.md): round 220's stall, which had another cause (a CPU zeroing a large block).
+- [262-KRN-0348](../issues-done/262-KRN-0348-tasks-leave-a-cpu-that-zeroes.done): round 220's stall, which had another cause (a CPU zeroing a large block).
 - 000-KRN-0234: the stuck record's two readings of the tasks.
