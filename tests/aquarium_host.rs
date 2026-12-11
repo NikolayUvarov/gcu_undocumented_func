@@ -20,7 +20,7 @@ mod aquarium;
 
 use aquarium::fish::{Design, Fish, Role, DESIGNS, HUNGRY};
 use aquarium::food::{Shrimp, PER_SEGMENT, RESPAWN};
-use aquarium::draw::{ahead, shafts, Grid, View, FIN, FISH, FOOD};
+use aquarium::draw::{ahead, beam_at, shafts, Grid, View, FIN, FISH, FOOD};
 use aquarium::math::{self, atan2, cos, exp_neg, mul, q, sin, sqrt, turn_to, Rng, F, ONE, V3};
 use aquarium::world::{schedule, Eye, World, DWELL_MS, EASE_MS, FLOOR, LEG, SEG, TRAVEL_MS};
 use aquarium::brain::{Brain, Steer, BUDGETS_US, BUDGET_US, PER_STEP, RATE, RATES, STEPS_A_SECOND};
@@ -692,6 +692,138 @@ fn beams_follow_the_camera_through_first_person_and_showcase() {
         eprintln!("{:?}: {} turns and {} moves seen", motion, turned, moved);
         assert!(turned >= 5 && turned + moved >= 20, "{:?}: {} turns, {} moves", motion, turned, moved);
     }
+}
+
+// 000-APP-0176 ---------------------------------------------------------------------------------------------------
+
+// The light alone on a grey screen: how much it raises each cell's water (levels of 255), and what it draws there.
+fn light(view: &View, t: F, seed: u64, base: i64) -> (Vec<i32>, Vec<u8>) {
+    let mut g = Grid::new(view.cols, view.rows).unwrap();
+    for c in g.cells.iter_mut() { *c = Cell { ch: b' ', fg: 0x969696, bg: 0x969696 }; }
+    shafts(&mut g, view, t, seed, base);
+    (g.cells.iter().map(|c| (c.bg >> 16 & 255) as i32 - 150).collect(), g.cells.iter().map(|c| c.ch).collect())
+}
+
+// The most any cell's light changes from one picture to the next, and how many cells go from dark to lit or back at once.
+fn jumps(a: &[i32], b: &[i32]) -> (i32, usize) {
+    (a.iter().zip(b).map(|(x, y)| (x - y).abs()).max().unwrap(), a.iter().zip(b).filter(|&(&x, &y)| x.min(y) < 2 && x.max(y) >= 10).count())
+}
+
+#[test]
+fn the_light_changes_by_degrees_as_the_camera_travels_and_the_window_moves() {
+    // A camera gliding along z at a step's pace, the light held still: before 000-APP-0176 a beam at the fog's far end
+    // came in at two fifths of its strength at once, and a beam's end rows lit whole as its end crossed a row's middle,
+    // a step changing a cell by a third of the brightest light.
+    let (seed, base) = (0xBEA, 400 * ONE as i64);
+    let mut last: Option<Vec<i32>> = None;
+    let (mut worst, mut top, mut lit) = (0, 0, 0);
+    for k in 0..600 {
+        let (l, _) = light(&View::new(V3::new(0, q!(-0.25), q!(20.0) + k * q!(0.02)), 160, 48, FLOOR), 0, seed, base);
+        if let Some(p) = &last {
+            let (most, pops) = jumps(p, &l);
+            assert!(pops == 0, "step {}: {} cells lit or put out at once", k, pops);
+            worst = worst.max(most);
+        }
+        (top, lit) = (top.max(*l.iter().max().unwrap()), lit.max(l.iter().filter(|&&x| x >= 10).count()));
+        last = Some(l);
+    }
+    eprintln!("gliding: {} levels a step at most, the brightest {}", worst, top);
+    assert!(worst * 10 <= top && lit > 100, "a step changes the light by {} levels at most, the brightest {}, {} cells lit", worst, top, lit);
+    // The real travel, its light moving too, across the window's moves: what a cell's light does in a step is the
+    // camera's parallax and the light's own drift, never a jump.
+    let mut a = Aquarium::new(settings(Motion::Travel), 9, 160, 48).unwrap();
+    let (mut last, mut worst, mut top, mut origins): (Option<Vec<i32>>, i32, i32, _) = (None, 0, 0, std::collections::HashSet::new());
+    for _ in 0..2400 {
+        a.advance(STEP_MS);
+        let w = a.world();
+        origins.insert(w.origin);
+        let (l, _) = light(&w.view(160, 48), w.time(), w.seed, w.origin * SEG as i64);
+        if let Some(p) = &last {
+            let (most, pops) = jumps(p, &l);
+            assert!(pops == 0, "{} cells lit or put out at once", pops);
+            worst = worst.max(most);
+        }
+        top = top.max(*l.iter().max().unwrap());
+        last = Some(l);
+    }
+    eprintln!("travel: {} levels a step at most, the brightest {}", worst, top);
+    assert!(worst * 6 <= top && origins.len() >= 5, "travel: {} levels at most, the brightest {}, {} windows", worst, top, origins.len());
+}
+
+#[test]
+fn the_light_moves_by_itself_slowly_and_out_of_step_whatever_the_window() {
+    let (seed, base) = (0xBEA, 400 * ONE as i64);
+    let found: Vec<(F, i64)> = (-6..6).flat_map(|i| (90..110).map(move |j| (i, j))).filter(|&(i, j)| beam_at(seed, i, j, 0, base, FLOOR).is_some()).collect();
+    assert!(found.len() > 100, "{} beams", found.len());
+    let mut peaks = std::collections::BTreeSet::new();
+    for &(i, j) in found.iter().take(12) {
+        let at = |t: F| beam_at(seed, i, j, t, base, FLOOR).unwrap();
+        let (mut lean, mut wide, mut power) = ((F::MAX, F::MIN, F::MAX, F::MIN), (F::MAX, F::MIN), (F::MAX, F::MIN));
+        let mut brightest = (F::MIN, 0);
+        let mut last = at(0);
+        // two minutes in steps of 50 ms
+        for k in 1..2400 {
+            let b = at(k * q!(0.05));
+            let tilt = b.top.sub(b.foot);
+            (lean.0, lean.1, lean.2, lean.3) = (lean.0.min(tilt.x), lean.1.max(tilt.x), lean.2.min(tilt.z), lean.3.max(tilt.z));
+            (wide.0, wide.1, power.0, power.1) = (wide.0.min(b.wide), wide.1.max(b.wide), power.0.min(b.power), power.1.max(b.power));
+            if b.power > brightest.0 { brightest = (b.power, k); }
+            // no strobing: a step moves the top a few hundredths of a unit at most (a third of a column ten units off),
+            // the foot less, the width and strength by about a hundredth
+            assert!(b.top.sub(last.top).len() < q!(0.04) && b.foot.sub(last.foot).len() < q!(0.012), "({}, {}) step {}: the beam jumps", i, j, k);
+            assert!((b.wide - last.wide).abs() < q!(0.012) && (b.power - last.power).abs() < q!(0.012), "({}, {}) step {}: it flickers", i, j, k);
+            last = b;
+        }
+        // its source drifts on the surface's waves, so it leans this way and that, widens and brightens, gently
+        assert!(lean.1 - lean.0 > q!(0.8) && lean.3 - lean.2 > q!(0.4), "({}, {}): it leans {:?}", i, j, lean);
+        assert!(wide.1 - wide.0 > q!(0.1) && wide.0 > q!(0.3) && wide.1 < q!(0.6), "({}, {}): width {:?}", i, j, wide);
+        assert!(power.1 - power.0 > q!(0.15) && power.0 > q!(0.55) && power.1 < q!(1.0), "({}, {}): strength {:?}", i, j, power);
+        peaks.insert(brightest.1 / 20);
+        // its place in the world, its lean and its phase are the same whatever the window's origin is
+        for moved in [-3 * SEG as i64, 17 * SEG as i64] {
+            let (b, c) = (at(q!(31.4)), beam_at(seed, i, j, q!(31.4), base + moved, FLOOR).unwrap());
+            assert_eq!((b.foot.x, b.foot.z as i64 + base, b.top.sub(b.foot), b.wide, b.power), (c.foot.x, c.foot.z as i64 + base + moved, c.top.sub(c.foot), c.wide, c.power));
+        }
+    }
+    // out of step: the beams are brightest at different times
+    assert!(peaks.len() >= 8, "the brightest seconds of twelve beams: {:?}", peaks);
+    // A camera that stands still sees the light move: by a few levels a step, by a lot over half a minute.
+    let view = View::new(V3::new(0, q!(-0.25), q!(20.0)), 160, 48, FLOOR);
+    let start = light(&view, 0, seed, base).0;
+    let (mut last, mut worst, mut changed) = (start.clone(), 0, 0);
+    for k in 1..600 {
+        let l = light(&view, k * q!(0.05), seed, base).0;
+        let (most, pops) = jumps(&last, &l);
+        assert!(pops == 0, "step {}: {} cells lit or put out at once", k, pops);
+        worst = worst.max(most);
+        changed = changed.max(l.iter().zip(&start).filter(|&(&x, &y)| (x - y).abs() >= 10).count());
+        last = l;
+    }
+    assert!(worst <= 6 && changed > 100, "a still camera: {} levels a step at most, {} cells changed by ten levels or more", worst, changed);
+}
+
+#[test]
+fn the_light_and_its_dust_move_with_the_picture_not_the_screen_and_are_brighter() {
+    // The same view drawn five rows lower (its centre moved): every cell the light draws, its dust too, moves the five
+    // rows with it. Before 000-APP-0176 the dust stood on fixed rows of the screen, the beams sliding through it.
+    let (seed, base) = (0xBEA, 400 * ONE as i64);
+    for (cam, yaw, pitch) in [(V3::new(0, q!(-0.25), q!(20.0)), ONE / 4, 0), (V3::new(q!(2.0), q!(-0.6), q!(31.0)), q!(0.27), q!(0.02))] {
+        let view = View::turned(cam, yaw, pitch, 160, 48, FLOOR);
+        let mut lower = view.clone();
+        lower.cy += 5 << 16;
+        let ((la, da), (lb, db)) = (light(&view, q!(7.0), seed, base), light(&lower, q!(7.0), seed, base));
+        let dust = da.iter().filter(|&&c| c != b' ').count();
+        assert!(dust >= 5, "{} motes", dust);
+        for r in 1..42 {
+            for c in 0..160 {
+                let (a, b) = (r * 160 + c, (r + 5) * 160 + c);
+                assert_eq!((la[a], da[a]), (lb[b], db[b]), "cell ({}, {}) of {:?}", c, r, cam);
+            }
+        }
+    }
+    // Brighter than before: the brightest of the beams lifts the water by more than a third.
+    let (l, _) = light(&View::new(V3::new(0, q!(-0.25), q!(20.0)), 160, 48, FLOOR), 0, seed, base);
+    assert!(*l.iter().max().unwrap() * 3 > 150, "at most {} levels", l.iter().max().unwrap());
 }
 
 // 000-APP-0174 ---------------------------------------------------------------------------------------------------
