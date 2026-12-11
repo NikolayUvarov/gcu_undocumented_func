@@ -319,3 +319,20 @@ native moray too; retain seeded behaviour, bounded memory and frame-rate
 independence. Brighter rays must still fade before near clipping and far
 segment replacement. This is additional scope for the APP request above;
 it is not yet native MIND acceptance.
+
+### Operator follow-up: autonomous light movement (2026-12-11)
+
+The maintainer confirms that camera-relative light movement in Ubuntu looks
+more natural, but still asks for brighter rays and visible movement of the
+light itself, including when the viewer is at rest. Preserve the world-space
+camera correction. Add smooth surface-wave source drift and changing beam
+angle/width, with gentle non-synchronous intensity variation. Avoid strobing,
+per-frame randomness and resetting phase when a world segment is rebased.
+Use simulation time so the effect does not depend on frame rate.
+
+MOB found that the prototype retained only a 0.06-unit lateral sine, often
+smaller than a character cell, and is replacing it with bounded wave-driven
+motion. The native renderer must be checked independently. Acceptance must
+include a fixed camera, travel, fish-eye, Showcase transitions, near/far
+fading and occlusion. Final Ubuntu brightness and moray acceptance remains
+pending; this report alone does not establish native parity.
