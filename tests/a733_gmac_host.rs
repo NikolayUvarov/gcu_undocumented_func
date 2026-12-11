@@ -1,0 +1,115 @@
+//! Descriptor and controller fault models for GMAC210; not native hardware evidence.
+#![allow(dead_code)]
+#[path = "../a733_gmac/src/rings.rs"] mod rings;
+#[path = "../a733_gmac/src/controller.rs"] mod controller;
+use rings::*;
+use controller::{Bus, Controller};
+use std::collections::BTreeMap;
+
+#[repr(C, align(64))]
+struct Memory([u8; DMA_BYTES]);
+fn memory() -> Box<Memory> { Box::new(Memory([0; DMA_BYTES])) }
+fn write(m: &mut Memory, at: usize, word: u32) { m.0[at..at+4].copy_from_slice(&word.to_le_bytes()); }
+fn read(m: &Memory, at: usize) -> u32 { u32::from_le_bytes(m.0[at..at+4].try_into().unwrap()) }
+
+#[test]
+fn dma_region_rejects_overflow_alignment_and_short_maps() {
+    let mut m=memory(); let p=m.0.as_mut_ptr();
+    for (base,len,phys) in [(std::ptr::null_mut(),DMA_BYTES,0x40000000),
+        (unsafe {p.add(1)},DMA_BYTES,0x40000000),(p,DMA_BYTES-1,0x40000000),
+        (p,DMA_BYTES,0xffff0000),(p,DMA_BYTES,u64::MAX-63),(p,DMA_BYTES,0x40000001)] {
+        assert!(matches!(unsafe {Rings::new(base,len,phys)},Err(Error::Region)));
+    }
+}
+#[test]
+fn tx_is_not_reused_until_device_completes_and_wraps_many_times() {
+    let mut m=memory(); let mut r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
+    for round in 0..4 {
+        for i in 0..SLOTS-1 {
+            let slot=(round*(SLOTS-1)+i)%SLOTS;
+            r.send(&[0x5a;14]).unwrap();
+            assert_eq!(read(&m,slot*16),0x40000000+(TX_DATA+slot*BUFFER) as u32);
+            assert_eq!(read(&m,slot*16+12),OWN|FIRST|LAST|60);
+            assert_eq!(&m.0[TX_DATA+slot*BUFFER..TX_DATA+slot*BUFFER+14],&[0x5a;14]);
+            assert_eq!(&m.0[TX_DATA+slot*BUFFER+14..TX_DATA+slot*BUFFER+60],&[0;46]);
+        }
+        assert_eq!(r.send(&[0;64]),Err(Error::Full)); assert_eq!(r.reclaim(),None);
+        for i in 0..SLOTS-1 {
+            let slot=(round*(SLOTS-1)+i)%SLOTS;
+            write(&mut m,slot*16+12,if i==0 {ERROR} else {0});
+            assert_eq!(r.reclaim(),Some(i!=0));
+        }
+        assert_eq!(r.pending(),0);
+    }
+}
+#[test]
+fn rx_strips_fcs_rejects_fragments_context_errors_and_bad_lengths() {
+    let mut m=memory(); let mut r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
+    let mut out=[0xee;MAX_FRAME]; assert_eq!(r.receive(&mut out),Receive::Empty);
+    m.0[RX_DATA..RX_DATA+60].fill(0xab);m.0[RX_DATA+60..RX_DATA+64].fill(0xcc);
+    write(&mut m,RX_DESC+12,FIRST|LAST|64);
+    assert_eq!(r.receive(&mut out),Receive::Frame(60));assert_eq!(&out[..60],&[0xab;60]);assert_eq!(out[60],0xee);
+    assert_eq!(read(&m,RX_DESC+12),OWN|(1<<24));
+    for (i,status) in [FIRST|64,LAST|64,FIRST|LAST|17,FIRST|LAST|2047,FIRST|LAST|64|ERROR,FIRST|LAST|64|(1<<30)].into_iter().enumerate() {
+        let at=RX_DESC+(i+1)*STRIDE;write(&mut m,at+12,status);assert_eq!(r.receive(&mut out),Receive::Dropped);
+        assert_eq!(read(&m,at),0x40000000+(RX_DATA+(i+1)*BUFFER) as u32);assert_eq!(read(&m,at+12),OWN|(1<<24));
+    }
+}
+#[test]
+fn invalid_transmit_does_not_mutate_descriptors() {
+    let mut m=memory();let mut r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
+    for n in [0,13,MAX_FRAME+1,BUFFER+1] {assert_eq!(r.send(&vec![0;n]),Err(Error::Length));}
+    assert_eq!(r.pending(),0);assert_eq!(read(&m,12),0);
+}
+
+struct Model { words:BTreeMap<usize,u32>, writes:Vec<(usize,u32)>, time:u64, reset_stuck:bool, mdio_stuck:bool, phy:[u16;32] }
+impl Model {
+    fn new() -> Self {
+        let mut phy=[0;32];phy[2]=0x4f51;phy[3]=0xe91b;phy[1]=0x796d;phy[0]=0x1140;phy[10]=0x800;
+        Self {words:[(0x110,0x2053),(0x120,0x01024146),(0x304,0x04030202),(0x300,0x0605)].into(),writes:vec![],time:0,reset_stuck:false,mdio_stuck:false,phy}
+    }
+}
+impl Bus for Model {
+    fn now(&self)->u64 {self.time}
+    fn sleep(&mut self) {self.time+=1;}
+    fn read(&mut self,at:usize)->u32 {*self.words.get(&at).unwrap_or(&0)}
+    fn write(&mut self,at:usize,value:u32) {
+        self.writes.push((at,value));self.words.insert(at,value);
+        if at==0x1000 && !self.reset_stuck {self.words.insert(at,0);}
+        if at==0x200 && !self.mdio_stuck {
+            assert_eq!((value>>21)&31,1);assert_eq!((value>>8)&15,2);assert_eq!(value&2,0);
+            let reg=((value>>16)&31) as usize;
+            match (value>>2)&3 {3=>{self.words.insert(0x204,self.phy[reg] as u32);},1=>self.phy[reg]=self.read(0x204) as u16,_=>panic!("MDIO operation")}
+            self.words.insert(at,value&!1);
+        }
+    }
+}
+#[test]
+fn unknown_core_is_refused_before_any_write() {
+    let mut m=Model::new();m.words.insert(0x110,0xffffffff);
+    assert!(matches!(Controller::new(m),Err(controller::Error::Version(0xffffffff))));
+}
+#[test]
+fn stuck_reset_is_bounded_and_never_starts_dma() {
+    let mut m=Model::new();m.reset_stuck=true;let mut c=Controller::new(m).unwrap();
+    assert_eq!(c.reset(),Err(controller::Error::Timeout(0x1000)));assert_eq!(c.bus.time,100);
+    assert!(!c.running);assert!(!c.bus.writes.iter().any(|&(at,v)|matches!(at,0x1104|0x1108)&&v&1!=0));
+}
+#[test]
+fn start_programs_only_our_ring_and_full_duplex_modes() {
+    let mut m=memory();let r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
+    let mut c=Controller::new(Model::new()).unwrap();c.reset().unwrap();c.start(&r).unwrap();
+    assert_eq!(c.bus.phy[4],0x141);assert_eq!(c.bus.read(0x1114),0x40000000);
+    assert_eq!(c.bus.read(0x111c),0x40000000+RX_DESC as u32);assert_eq!(c.bus.read(0x1128),r.initial_rx_tail());
+    assert_eq!(c.bus.read(0x1134),0);assert_eq!(c.link(),Ok(1000));assert_eq!(c.bus.read(0)&0xc000,0);
+    c.bus.phy[1]&=!4;assert_eq!(c.link(),Ok(0));assert_eq!(c.bus.read(0),0);
+    c.bus.phy[1]|=4;c.bus.phy[10]=0;c.bus.phy[5]=0x100;assert_eq!(c.link(),Ok(100));assert_eq!(c.bus.read(0)&0xc000,0xc000);
+}
+#[test]
+fn wrong_phy_and_mdio_timeout_never_start_dma() {
+    let mut m=memory();let r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
+    let mut c=Controller::new(Model::new()).unwrap();c.bus.phy[2]=0xffff;c.bus.phy[3]=0xffff;c.reset().unwrap();
+    assert_eq!(c.start(&r),Err(controller::Error::Phy(u32::MAX)));assert!(!c.running);
+    let mut c=Controller::new(Model::new()).unwrap();c.bus.mdio_stuck=true;c.reset().unwrap();
+    assert_eq!(c.start(&r),Err(controller::Error::Timeout(0x200)));assert_eq!(c.bus.time,20);assert!(!c.running);
+}

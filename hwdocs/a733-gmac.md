@@ -1,0 +1,65 @@
+# Orange Pi 4 Pro GMAC210 — 205-DRV-0140
+
+This driver is under development. It has not passed a native MIND Ethernet
+test. Ubuntu's working link is a hardware reference, not MIND evidence.
+
+## Qualified hardware facts
+
+The 2026-12-12 capture on the maintainer's Orange Pi 4 Pro, vendor Linux
+5.15.147-sun60iw2, has PHY address 1, ID `4f51e91b`, RGMII at 1000 Mbit/s
+full duplex. DT names `allwinner,sunxi-gmac-210`, `snps,dwmac-5.20`.
+The actual MAC version register is **00002053**, not a value inferred from
+the compatible string. Feature registers 0..3 are `1a7d71f7`, `01024146`,
+`00c30000`, `00000023`. Feature 1 specifies 40-bit DMA addressing, 4 KiB TX
+and 8 KiB RX FIFOs. This initial driver deliberately uses DMA below 4 GiB.
+
+| Block | Address / span | Current working Linux state |
+|---|---|---|
+| MAC | 04500000 / 8000 | Channel 0, normal descriptors |
+| GMAC syscfg | 04508000 / 1000 | +00=00011145, +80=00000000 |
+| CCU | 02002000 / 2000 | +1410=80000005 (25 MHz PHY), +141c=00030001 (bus gate, AHB/AXI resets released), +1400=80000000 (24 MHz PTP) |
+| CCU MBUS gate | +05e4 | read=00000805; writes require the source-defined key, not an unqualified RMW |
+| PH0..15 | pinctrl 02000000 | +400/+404=55555555, +420/+424=11111111, +430=55555555 |
+
+The syscfg value encodes TX delay 12, RX delay 10, external RGMII TX clock.
+Clocks, pin drive, pull, resets and supply ownership belong to init's
+qualified board binding. The driver cannot map an entire CCU. Do not reuse
+the H618 EMAC register layout. The board-specific MAC address is inherited
+from hardware or must be supplied by init; do not bake one board's address
+into a generic binary. PHY vendor configuration still needs cold-boot
+qualification: Linux's functioning PHY state is not a reset-state guarantee.
+
+## Driver boundary
+
+`a733_gmac` requires the private argument `a733-gmac210`, a MAC MMIO grant,
+and at least 266240 bytes of contiguous uncached/coherent DMA below 4 GiB.
+Only version 2053 and the measured feature-1 value are currently admitted.
+It uses 64 TX / 64 RX descriptors, one 2 KiB buffer each, 1514-byte frames,
+no VLAN/checksum/segmentation offloads, and no half-duplex advertisement.
+RX lengths include the FCS, which is excluded from delivered frames.
+Both ownership transitions use outer-shareable barriers on AArch64.
+
+The service implements the existing `net.wit` frame-ring calls. Host-side
+models check descriptor ownership, bounds, wrapping and bounded failure.
+These models do not establish native bus coherency, PHY timing or throughput.
+Init must reset/quiesce MAC DMA before reclaiming a failed process's DMA.
+The process retains its mapping on a failed start or runtime fault.
+
+## Source provenance
+
+Hardware fields were checked against the pinned primary
+[Orange Pi Linux source](https://github.com/orangepi-xunlong/linux-orangepi/tree/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9):
+
+- `bsp/drivers/stmmac/dwmac-sunxi.{c,h}`: GMAC210 wrapper, RGMII delay fields.
+- `drivers/net/ethernet/stmicro/stmmac/dwmac4{,_dma,_descs}.{h,c}`:
+  normal descriptor fields, MAC/DMA/MTL offsets and FIFO capability fields.
+- `bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c` and `ccu_gate.c`:
+  clock/reset offsets and keyed MBUS gate.
+- `bsp/drivers/pinctrl/pinctrl-sun60iw2.c` and `pinctrl-sunxi.c`:
+  PH function and pin register layout.
+
+Those GPL sources remain outside this repository and are references for
+hardware facts; no vendor implementation or binary firmware is copied.
+The frame-ring pump is reused from this project's `rtl8168` driver, without
+its controller code. Raw captures and source SHA-256 inventory are in the
+maintainer's `D:\OrangePi4\mind-port-20261209` evidence directory.

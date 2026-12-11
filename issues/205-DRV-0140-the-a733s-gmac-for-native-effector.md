@@ -21,7 +21,18 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 - [ ] Cable removal and reconnection, and a driver restart with no stale DMA ownership.
 - [ ] Then an update and recovery run on the A733 with exact firmware, kernel and driver IDs. No deadline or heartbeat check is relaxed.
 
-## Related
+## Progress — 2026-12-12
+
+The first `a733_gmac` service builds for AArch64. Its independent normal
+descriptor rings, bounded reset/MDIO lifecycle and `net.wit` frame ring
+are staged on `codex/205-DRV-0140-a733-gmac`; init integration and native
+validation are pending. The actual MAC version is 00002053 despite the
+DT's dwmac-5.20 string. [Hardware facts](../hwdocs/a733-gmac.md) record the
+live registers and pinned primary references. Host fault models are in
+`tests/a733_gmac_host.rs`; their execution is recorded after the fast-test
+merge. No native RX, TX or DHCP acceptance criterion is checked yet.
+
+## Related tasks
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
 - [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md): the inventory.
