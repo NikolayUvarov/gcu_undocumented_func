@@ -40,7 +40,7 @@ static void Wr8(UINTN at, UINT8 value) {
     regs[at]=value;
     if(at==0x105) status &= ~value;
     if(at==0x7e01) current=value;
-    if(at==0x7e04) {assert(value==1);operations++;status=failure==1?0:failure==2?1:2;}
+    if(at==0x7e04) {assert(value==1);operations++;status=failure==1?0:failure==2?(regs[0x7e06]&0x44?0:1):(regs[0x7e05]&4?0:2);}
 }
 '''
         source += Path(__file__).with_name('display_mode.h').read_text()
@@ -50,7 +50,7 @@ static void reset(void) {memcpy(edid,good,256); waits=operations=current=status=
 int main(void) {
     reset();assert(MindDdcRead());assert(mMindEdidSize==256);assert(operations==256);
     assert(MindWideTiming(mMindEdid,mMindEdidSize));
-    assert(regs[0x7e0c]==221 && regs[0x7e0e]==245);
+    assert(regs[0x7e0c]==221 && regs[0x7e0e]==245 && regs[0x185]==3);
     MindWideComposer();assert(regs[0x1001]==0x70 && regs[0x1002]==13 && regs[0x1000]==0x38 && regs[0x101c]==0);
     for(unsigned i=0;i<256;i++) {
         reset();edid[i]^=1;assert(!MindDdcRead());assert(mMindEdidSize==0);
