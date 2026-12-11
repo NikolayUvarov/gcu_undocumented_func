@@ -15,7 +15,7 @@ mod conf;
 mod names;
 mod refusal;
 
-use linkproto::app::{FileService, Files, RunOutput, COMMAND_MAX, EXIT_UNKNOWN, RUN_ENDED, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
+use linkproto::app::{FileService, Files, RunOutput, COMMAND_MAX, EXIT_UNKNOWN, NOTE_VOLATILE, RUN_ENDED, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
 use linkproto::endpoint::{channel, code, kind};
 use linkproto::{Line, Service, Slave};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_READ, CAP_WRITE, SLOT_CONSOLE, SLOT_DEV0, SLOT_DISPLAY, SLOT_FILE, SLOT_INPUT, SLOT_LIFECYCLE, SLOT_NETPOLICY, SLOT_NETWORK, SLOT_SHELL, SLOT_SYSINFO, SLOT_VFS, SLOT_WIFI};
@@ -846,6 +846,8 @@ fn main(_info: &'static BootInfo) {
     let store: &'static mut Store = unsafe { &mut *core::ptr::addr_of_mut!(STORE) };
     let mut service = Logged(FileService::new(store));
     service.0.set_name("MIND Core link");
+    // Files in memory: the hello says so after the name, for mindlink and effector485 to show (205-LNK-0058).
+    if conf::volatile(files()) { service.0.set_note(NOTE_VOLATILE); }
     let mut slave = Slave::new(Port { endpoint, pending: [0; 4096], at: 0, len: 0 });
     slave.address = address();
     if slave.address != 0 { mind::println!("[LINK] ADDRESS {} ON A SHARED LINE: ONLY FRAMES TO IT ARE ANSWERED", slave.address); }

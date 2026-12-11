@@ -155,6 +155,33 @@ fn directories_and_programs() {
     std::fs::remove_dir_all(&d).ok();
 }
 
+/// 205-LNK-0058: the other end's note after its name in the hello, as MIND Core's link gives on a live boot: `hello`
+/// shows the name alone in quotes and the note after it; a put and a listing say it too, apart from their output.
+#[test]
+fn the_other_ends_note() {
+    let d = scratch("note");
+    std::fs::write(d.join("cli/f.txt"), b"kept until the next boot\n").unwrap();
+    std::fs::write(d.join("srv.log"), "").unwrap();
+    // Short, to go with this host's name in the 64 bytes a hello's name has; link's own fits beside "MIND Core link".
+    let s = serve_with("pty", &d.join("srv"), &d.join("srv.log"), &["--note", "in memory"]);
+    let (ok, out) = run(&s.port, &["hello"], b"");
+    assert!(ok && out.contains("\", protocol 1") && out.contains("\nnote: in memory\n"), "{out}");
+    assert!(!out.contains("; in memory"), "the note is not shown as part of the name: {out}");
+    let (ok, out) = run(&s.port, &["put", d.join("cli/f.txt").to_str().unwrap()], b"");
+    assert!(ok && out.contains(&format!("note: {}: in memory\n", s.port)) && out.contains("25 bytes"), "{out}");
+    let (ok, out) = run(&s.port, &["ls"], b"");
+    assert!(ok && out.contains(": in memory\n") && out.contains("f.txt"), "{out}");
+    let (ok, out) = run(&s.port, &["stat", "f.txt"], b"");
+    assert!(ok && !out.contains("note:"), "said with hello, put and ls only: {out}");
+    drop(s);
+    // Without --note, nothing more than before.
+    let s = serve("pty", &d.join("srv"), &d.join("srv.log"));
+    let (ok, out) = run(&s.port, &["hello"], b"");
+    assert!(ok && out.contains("mindlink serve on") && !out.contains("in memory"), "{out}");
+    drop(s);
+    std::fs::remove_dir_all(&d).ok();
+}
+
 /// TCP serves one connection, so this one runs its commands against a fresh server each time it is needed.
 #[test]
 fn over_tcp() {
