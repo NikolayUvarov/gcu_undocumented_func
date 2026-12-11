@@ -4918,6 +4918,29 @@ def guest_seconds(vm):
     return int(hours) * 3600 + int(minutes) * 60 + int(seconds)
 
 
+def sha_instructions_check(args):
+    """310-STO-0058: on x86 with the SHA extensions (QEMU's -cpu max under TCG), libmind's SHA-256 takes the processor's
+    instructions, and the store's 4 MiB object gets the reference root the store suite checks on qemu64 without them; it
+    reads back whole. Its times are printed beside the store suite's. aarch64 waits for KRN's bit of cpu_features."""
+    if args.arch != "x86_64":
+        print("SKIP: the SHA instructions check is x86's: aarch64's SHA2 needs a bit of cpu_features from KRN", flush=True)
+        return
+    vm = VM(args, IMAGE, extra=["-cpu", "max"])
+    try:
+        require(vm.service_logs("blockstore", "SHA-256 BY"), "[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS")
+        require(vm.service_logs("blockstore", "[BLOCKSTORE] READY"), "[BLOCKSTORE] READY BLOCKS=0 ")
+        root = "bafyreiczboab4oohlzcsoyt6wuxoz3r5m2z5blyi5pj46ah6q2pyc3d5ai"
+        for command, expected in ((f"blocks pattern 4194305", f"PUT {root} SIZE 4194305"), (f"blocks check {root} pattern", "CHECKED 4194305 BYTES = PATTERN")):
+            started = time.monotonic()
+            vm.send(command + "\n")
+            require(vm.expect("MIND> ", timeout=900, after=command + "\n"), expected)
+            print(f"TIME: {command.split()[1]} of the 4 MiB object by the SHA instructions took {time.monotonic() - started:.0f} s by the host's clock", flush=True)
+    finally:
+        vm.close()
+    print("PASS: the store's blocks hashed by x86's SHA instructions (-cpu max): the 4 MiB object gets the reference root "
+          "and reads back whole (310-STO-0058)", flush=True)
+
+
 def mount_cost(logs, ready):
     """310-STO-0056: the sectors, calls and milliseconds of the store's mount logged last before the line `ready`."""
     costs = list(re.finditer(r"\[BLOCKSTORE\] THE MOUNT READ (\d+) SECTORS IN (\d+) CALLS TO THE DRIVER: (\d+) MS", logs[:logs.rindex(ready)]))
@@ -4944,6 +4967,8 @@ def store_suite(vm):
     ready = "[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS=1/16384 CORRUPT=0 DAMAGED=0"
     logs = vm.service_logs("blockstore", ready)
     require(logs, ready)
+    # 310-STO-0058: x86's qemu64 and aarch64's processors have no SHA instructions the store may use.
+    require(logs, "[BLOCKSTORE] SHA-256 BY THE PORTABLE ROUNDS")
     # 310-STO-0056: the mount's cost logged; the blank check and the pass ask the driver once per 128 sectors each.
     mounted = mount_cost(logs, ready)
     assert mounted[:2] == (16384 + 16383, 256), mounted
@@ -22778,6 +22803,7 @@ def main():
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
                 store_refused_flush_check(args, disk)  # a drive that refuses every flush (307-STO-0055)
+                sha_instructions_check(args)  # x86's SHA extensions hashing the store's blocks (310-STO-0058)
             wav = Path(tempfile.gettempdir()) / f"mind-core-{suite}.wav" if suite in ("audio", "tts", "tablet") else "none" if suite == "listen" else None
             # The tts suite's model disk (252-KRN-0230): its manifest alone, read-only, as models: holds it.
             models = model_disk(Path(tempfile.mkdtemp(prefix="mind-tts-models-"))) if suite == "tts" else None

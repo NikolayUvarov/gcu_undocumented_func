@@ -600,6 +600,8 @@ fn main(_info: &'static BootInfo) {
     let lent = mind::dev::cap_info(SECRETS).0 == CAP_KIND_ENDPOINT;
     let mut secrets = Secrets(Endpoint(SECRETS), false);
     let mut index = None;
+    // What hashes each block against its CID (310-STO-0058).
+    mind::println!("[BLOCKSTORE] SHA-256 BY {}", if mind::sha256::instructions() { "THE PROCESSOR'S SHA INSTRUCTIONS" } else { "THE PORTABLE ROUNDS" });
     let (mounted, ram) = mount(&mut index, &mut secrets, lent);
     // How far a write reaches is the medium's (`reached`): nothing outlives a reset on a RAM disk; elsewhere the driver
     // acknowledged a flush after it, what that reaches being the driver's to state (307-STO-0019), or, on a drive that
