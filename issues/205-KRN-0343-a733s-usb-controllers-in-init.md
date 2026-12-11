@@ -1,6 +1,6 @@
 # 205-KRN-0343 — A733's USB controllers in init: the DWC3's xHCI from the device tree, for Effector's cable
 
-**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-10: native DWC3/CH340, console and usb_host restart observed; transfer and EHCI pending) · **Blocked by:** checked transfer: [205-KRN-0346 Live RAM scope](205-KRN-0346-links-files-in-ram-on-a-live-boot.md) (the driver's side is [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md), DRV's, made in parallel) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-11: DWC3/CH340 and EHCI/HID enumerate; replacement preserves wm/shell; physical input and checked transfer pending) · **Blocked by:** checked transfer: [205-KRN-0346 Live RAM scope](205-KRN-0346-links-files-in-ram-on-a-live-boot.md) (the driver's side is [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md), DRV's, made in parallel) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -166,3 +166,14 @@ kept Control zero. Both firmware and init now require Suspend with all lists
 disabled and no interrupt-routing ownership; the model implements that
 transition. Native confirmation is still required. Specification: [OpenHCI
 1.0a](https://www.cs.usfca.edu/~cruse/cs698f11/hcir1_0a.pdf), section 6.2.3.
+
+
+### EHCI and recovery observed — 2026-12-11
+
+The [normal-kernel board record](../docs/boards/orangepi4pro-a733-bringup.md#ehci-receiver-and-normal-kernel-baseline--2026-12-11)
+pins b94bbd46b and its firmware. Logitech keyboard/mouse interfaces now
+enumerate behind EHCI1, alongside the DWC3 cable. A boot-image usb_host
+replacement re-enumerates both paths while shell PID 32 and wm PID 75 stay
+alive. ARM/x86 usb, ehci and ohci regressions pass on that runtime tree.
+Human keyboard/mouse input, checked transfer/uploaded replacement and the
+complete acceptance set remain open; no whole-task closure is claimed.

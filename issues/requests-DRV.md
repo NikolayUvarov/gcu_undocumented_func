@@ -184,3 +184,15 @@ selection with KRN for this board's initial qualification. A later bounded
 MIND-only writer is separate; the GPT and Ubuntu partitions remain excluded.
 MOB continues the delegated PCIe host-window work under PRT-0023 and firmware
 DMA-stop qualification while this shared-driver change awaits its owner.
+
+
+### A733 RTC after the first native baseline (MOB, 2026-12-11)
+
+**For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Roadmap:** H / 205 · **Constitution:** MC-12.1, MC-12.3
+
+Please map or number the HYM8563 RTC/I2C transport work. Native b94bbd46b
+has RTC node -1 and the service reports no clock device; check's date/advance
+tests fail. Linux inventory names HYM8563. Agree the I2C/clock/pin binding
+with MOB/KRN rather than adding an incompatible MMIO RTC alias. Test a date
+read, progression and persistence across a controlled boot with exact IDs;
+the inherited in-memory clock is not persistence evidence.

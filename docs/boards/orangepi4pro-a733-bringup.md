@@ -502,3 +502,79 @@ has HCREVISION=00000010. The USB2 binding and firmware handoff are extended
 under KRN-0343 / PRT-0021; the initial image deliberately left those blocks
 reset. The new firmware retains clocks/PHY only after all hosts stop DMA.
 The board trial, HID input and replacement are still pending.
+
+
+## EHCI receiver and normal-kernel baseline — 2026-12-11
+
+The normal runtime `b94bbd46bbd9f08a32112a3971de8d4cb8c03796` boots with
+both A733 EHCI/OHCI pairs and the DWC3. The previous failed trial exposed a
+wrong handoff check: OHCI software reset completes in USB Suspend (HCFS 3),
+not USB Reset (HCFS 0). The firmware and init now require reset completion,
+disabled lists and USB Suspend, with bounded waits. EHCI schedules are
+disabled before clearing Run/Stop, and halt completion is required before
+DMA reuse. The earlier failure remains a failed trial, not a USB pass.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| MIND ISO, before loader markers | `ea0185c51d7e2b6f772b8375dcee726ad1008c5ffb2a1ffa66c5a7932f61d5b6` |
+| Firmware uImage | `308518249ac80790d1ca9648316834aa06e9d7d4cda588a4b5aff50a90f13af2` |
+| Kernel | `5bf4dd34b881fba2bb8742b44933d086643fbb76470aff4bea55af65e4071429` |
+| init | `de005594d86fded379f4ce622ca8c30e1fba7d23448d17e439e8376f9f370fdc` |
+| usb_host | `d8769695c7d9194c3a06e298b243bbfc8ef2bcfb135fd18375de8fa4dea1243d` |
+
+Firmware sources remain pinned to EDK2 b03a21a63e3bd001f52c527e5a57feddb53a690b
+and platform 408c9cb091d0aa991b78a20cc8162b4ace385a4d. Variables remain
+RAM-only. Only the assigned MIND SSD partition was rewritten; Ubuntu remains
+the next ordinary boot. MIND still uses a read-only boot volume in RAM.
+
+Native observations, with Effector485 operation IDs retained privately:
+
+- `e485-6b1bb440-12174`: EHCI1 enumerates Terminus 1a40:0101, Logitech
+  046d:c534 and camera 046d:082c. usb_hid recognizes the keyboard interface
+  (endpoint 81, eight-byte reports) and mouse interface (endpoint 82,
+  report ID 2, signed 12-bit X/Y); both are polled and lock LEDs configured.
+  This establishes enumeration, not yet human-confirmed keystrokes/motion.
+- `e485-6b1bb463-12175`: eight CPUs online with tick/interrupt/switch counts.
+  `check kernel security clock services` through link RUN (`12177`) reports
+  22 passed, 2 failed, 2 skipped. Memory write/read/free, quota refusal,
+  capability rights/revocation, IPC/lent pages, process lifecycle and fault
+  containment pass. Both failures are the missing RTC device. RNDR and the
+  boot-service test are skipped: CPU RNDR is absent and link RUN does not
+  lend the lifecycle client. There is no boot RNG seed; random bytes remain
+  refused, not silently substituted with an unqualified source.
+- `kbench memory timer process workers --quick` (`12179`) exits 0. The
+  generic timer reports 24 MHz and 41 ns resolution; 1 ms/10 ms sleeps have
+  medians 1.00/10.0 ms. Allocation/free median is 70.4 us; touching/freeing
+  1 MiB is 3.35 ms. Worker scaling is **not measured**: the image has no
+  kbench worker allowance in memory.conf. These short samples are not
+  latency guarantees or sustained SMP qualification.
+- The shell launched wm through cable keyboard INPUT. `12189` shows wm
+  PID 75 in the foreground, shell PID 32 alive, HDMI 1920x1080 inherited
+  from GOP. Physical picture, mouse and keyboard confirmation is pending.
+- `12190` replaces usb_host with its boot image, PID 5 to 77. Log `12191`
+  records lost interfaces, bounded controller stop, DWC3/CH340 and both
+  EHCI HIDs re-enumerating. The cable answers again; `12192` confirms the
+  original shell and wm survive. No uploaded-file replacement is claimed.
+
+The host's old effector485 lacked the console API. The existing host source
+was built (17 unit tests passed) and deployed to the same reserved COM17
+service, API 1.2, executable SHA-256
+`45108a5dbff942df2d45f470cdb0c22acd02780ed81299c9a71a17c19207a040`.
+Native link has no channel-1 terminal (`offered:false`); SHELL/RUN/INPUT/log
+remain its supported operations. INPUT is the explicitly granted cable
+keyboard capability. Foreground check output not captured from HDMI is not
+counted as a passing test. Checked file exchange and retrieving screenshots
+still wait for the KRN-0346/LNK Live RAM scope changes.
+
+Effector operation `20261211082639.350570816_007392` passes unchanged usb,
+ehci and ohci suites on aarch64 and x86, plus the x86 build, fixtures and USB
+image group, on the b94bbd46b tree. ARM build/package operation 007386 and
+the local QEMU normal-image startup pass too. Host reset/DT tests and firmware
+packaging/probe checks pass. Remote configuration: i9, Ubuntu 24.04 under
+WSL2, QEMU 8.2.2 Ubuntu, TCG, four guest CPUs. A full landing gate is separate.
+
+Native storage, Ethernet/Wi-Fi, HDMI mode changes/hotplug and NPU remain
+unqualified. The compositor also reports late wakeups and busy copies under
+wm; these are recorded for measurement, not dismissed by the USB successes.
+The RTC and entropy gaps are requests to their owners. Evidence lives under
+`D:/OrangePi4/mind-port-20261209/native-usb-20261211/trial-4/`.
