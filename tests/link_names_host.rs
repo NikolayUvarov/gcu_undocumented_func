@@ -38,3 +38,11 @@ fn listings_leave_out_the_part_files_and_a_shadowed_directory() {
     assert!(hidden("firmware", true, true), "data/link/firmware/ is not listed where firmware/ is data/firmware/");
     assert!(!hidden("firmware", true, false));
 }
+
+#[test]
+fn programs_are_found_in_links_own_directory() {
+    let mut out = [0u8; PATH_MAX];
+    assert_eq!(path_at("ram:link", "tools/x.elf", &mut out), "ram:link/tools/x.elf", "a live boot (205-KRN-0346)");
+    assert_eq!(path_at("data/link", "x.elf", &mut out), "data/link/x.elf");
+    assert_eq!(path_at("ram:link", "firmware/a.bin", &mut out), "data/firmware/a.bin", "firmware/ stays data/firmware/");
+}
