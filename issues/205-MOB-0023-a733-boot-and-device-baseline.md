@@ -149,3 +149,17 @@ survives usb_host replacement; actual HDMI/input confirmation is pending.
 No boot RNG seed is available. The existing entropy task KRN-0279 and the
 RTC driver request must be completed before their functionality is claimed.
 Native persistent storage/network/NPU are still separate unfinished steps.
+
+### Showcase on the native board — 2026-12-11
+
+The maintainer confirms transitions on HDMI with runtime `3d1b323c4c07`:
+anemone, travel and fish-eye. Two 60-second samples show 1180/1184 frames
+at target 20 FPS, mean background draw 28 ms and zero simulation time
+dropped. A 128 MiB memtest allocation kept its contents, refused an allocation
+beyond its quota and freed the allocation; kbench workers reports two
+measurements, zero failures. This is not yet an eight-way load test.
+
+The aquarium milestone is additionally **blocked by** APP's [water/sand
+switches and travelling-camera light correction](requests-APP.md#aquarium-watersand-switches-and-travelling-camera-light-correction-mob-2026-12-11).
+The maintainer reports unnatural light with the moving third-person camera,
+while fish-eye lighting looks natural. MOB checks the Ubuntu prototype too.
