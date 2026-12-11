@@ -7177,9 +7177,9 @@ def mindlink_tool():
 
 def live_link_check(vm, args, temp):
     """205-KRN-0346: on a live boot, whose boot volume is read-only, link's files are in ram:link/, which init makes and
-    confines link's client to, and says so; init reads a replacing image from there too. A file each way checked, a name
-    that climbs out refused, the shell sees the file in ram:link/, and none of it is there after a reboot. An installed
-    boot keeps data/link/ (link_suite)."""
+    confines link's client to, and says so; init reads a replacing image from there too, and link starts programs from
+    there and says the files are gone at the next boot. A file each way checked, a name that climbs out refused, the shell
+    sees the file in ram:link/, and none of it is there after a reboot. An installed boot keeps data/link/ (link_suite)."""
     mindlink = mindlink_tool()
     port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "link")
 
@@ -7214,6 +7214,15 @@ def live_link_check(vm, args, temp):
     replaced = vm.command("dmesg -s init", raw=True)
     assert re.search(rf"rtc REPLACED FROM ram:link/replace/rtc\.elf: SHA-256 {digest[:16]}", replaced, re.I), replaced[-2000:]
     require(link("replace", "rtc", "--back"), "from its boot image")
+    # link's own part: its log names ram:link/ and says it is gone at the next boot; a program put there runs.
+    logged = vm.command("dmesg -s link", raw=True)
+    require(logged, "[LINK] SERVING ram:link/ (IN MEMORY: GONE AT THE NEXT BOOT) AND THE LOG AT")
+    require(logged, "[LINK] PROGRAMS IN ram:link/ AND BUILT-IN ONES BY NAME MAY BE STARTED")
+    program = temp / "mt.elf"
+    shutil.copyfile(ROOT / IMAGE / "memtest.elf", program)
+    require(link("put", str(program), "mt.elf"), "put ")
+    require(link("run", "mt.elf", "--help"), "memtest — test program of task memory")
+    require(link("runs"), "ram:link/mt.elf")
     # RAM never outlives the boot: after a reboot, still live, ram:link/ is made again, empty.
     vm.send("reboot\n")
     vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=180)
@@ -7222,9 +7231,10 @@ def live_link_check(vm, args, temp):
     require(vm.command("dmesg -s init", raw=True), "[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT")
     require(link("hello"), '"MIND Core link"')
     listed = link("ls")
-    assert "live-sent.bin" not in listed and "replace" not in listed, listed
-    print("PASS: a live boot: link's files in ram:link/, said by init; a file each way checked by SHA-256, a name that climbs "
-          "out refused, the shell sees it; rtc replaced from ram:link/ and back; after a reboot ram:link/ is empty", flush=True)
+    assert "live-sent.bin" not in listed and "replace" not in listed and "mt.elf" not in listed, listed
+    print("PASS: a live boot: link's files in ram:link/, said by init and by link as gone at the next boot; a file each way "
+          "checked by SHA-256, a name that climbs out refused, the shell sees it; a program run from there; rtc replaced from "
+          "ram:link/ and back; after a reboot ram:link/ is empty", flush=True)
 
 
 def link_suite(args):
