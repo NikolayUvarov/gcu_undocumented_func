@@ -88,7 +88,12 @@ With QEMU's two outputs (or two screens in `BootInfo`), `wm` shows a window on e
 - **KRN's call** is 177-KRN-0347, `mind::input::pointer_to(x, y)`, waiting for the round after 221.
 - **Written, with no system calls:** `screens::put_back`. For a pointer where no screen shows it, it gives the nearest pixel of the nearest screen; it gives none when a screen shows it, or none has pixels.
 - **Tested:** `tests/wm_host.rs`'s `the_pointer_put_back_on_a_screen`, on the Ryzen's three monitors with their tops aligned: below the middle one straight up, past its corner to its corner, and below the right one to whichever pixel is nearest. 63 tests in all.
-- **Next,** once 177-KRN-0347 is in `main`: `wm` calls it after each move on a lent desk of several screens (criterion 3 of 177-KRN-0347).
+- **`wm` uses it** (2026-12-11, after round 222 landed 177-KRN-0347; criterion 3 of that issue):
+  - on a lent desk of several screens, each pointer event whose pixel no screen shows is put back on `put_back`'s pixel with `pointer_to`;
+  - the event then carries that pixel's cell, so a click or a drag there acts where the pointer is drawn.
+  - `wm` builds for x86_64 and aarch64 with no warnings, and the host tests pass (63).
+  - QEMU has one screen, where the call is never made; a machine with screens of different sizes (the Ryzen's) is its check.
+  - The QEMU `wm` suite passed on x86-64 at `767703cf5` (i9 through Effector, QEMU 8.2.2, 4 CPUs), 18 checks, the desk lent and the pointer's among them.
 - **The pointer across screens** waits for `KRN`: on screens of different sizes it can go where no screen shows, and `wm` cannot put it back without a call in `libmind`'s input (`requests-KRN.md`, 2026-12-10).
 - **Not yet:**
   - two screens in QEMU, which would show the rows on a machine;

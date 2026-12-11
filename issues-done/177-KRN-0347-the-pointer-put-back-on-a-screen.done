@@ -1,10 +1,10 @@
-# 177-KRN-0347 — The pointer put back on a screen: `libmind`'s `pointer_to`
+# 177-KRN-0347 — The pointer put back on a screen: `libmind`'s `pointer_to` — done
 
-**Type:** `libmind` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-11: in `main` since round 222; waits for APP's `wm` to call it) · **Blocked by:** — · **Roadmap:** track G / [177](177-display-output.md) (step 2) · **Constitution:** MC-5.1
+**Type:** `libmind` · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-11) · **Blocked by:** — · **Roadmap:** track G / [177](../issues/177-display-output.md) (step 2) · **Constitution:** MC-5.1
 
 ## Problem
 
-APP asked for this on 2026-12-10 (`requests-KRN.md`, 006eb88a6), for [177-APP-0094](177-APP-0094-wm-over-several-monitors.md) on [177-KRN-0274](177-KRN-0274-an-extended-desktop-on-two-screens.md)'s `display.wit` 1.7.
+APP asked for this on 2026-12-10 (`requests-KRN.md`, 006eb88a6), for [177-APP-0094](../issues/177-APP-0094-wm-over-several-monitors.md) on [177-KRN-0274](../issues/177-KRN-0274-an-extended-desktop-on-two-screens.md)'s `display.wit` 1.7.
 
 - On a lent desk `wm`'s grid covers the whole desk, so `libmind`'s pointer moves over all of it (`input.rs`, `pointer_area_cells`).
 - Screens of different sizes leave parts of the desk that no screen shows. The Ryzen's DP-2 at 2560 × 1600 beside a 1366 × 768 monitor, tops aligned, leaves 1366 × 832 pixels below the small one. The pointer goes there and is not seen.
@@ -32,7 +32,14 @@ No ABI or IDL change.
 
 - **2026-12-11:** in `main` since landing round 222 (b11537e94), its gate green (63 groups; two passed when run again alone). Criteria 1 and 2 met; criterion 3 is APP's `wm`.
 
-## Related
+## Resolution
 
-- [177-APP-0094](177-APP-0094-wm-over-several-monitors.md): `wm` over several monitors, which calls it.
-- [177-KRN-0274](177-KRN-0274-an-extended-desktop-on-two-screens.md): the desk over all the screens.
+- **`pointer_to`:** in `main` since landing round 222 (b11537e94), `libmind/src/input.rs`.
+- **APP's `wm` uses it:** since round 224 (845cac240, all 63 groups green the first time). On a lent desk, a pointer event whose pixel no screen shows puts the pointer on the nearest pixel of the nearest screen (`screens::put_back`). APP's host case `the_pointer_put_back_on_a_screen` checks the placing. So criterion 3 is met.
+- **What is not shown:**
+  - QEMU has one screen, so no gate run makes the call.
+  - The pointer kept on screens of different sizes is not yet seen on a machine. That is APP's check on the Ryzen, in 177-APP-0094.
+
+
+- [177-APP-0094](../issues/177-APP-0094-wm-over-several-monitors.md): `wm` over several monitors, which calls it.
+- [177-KRN-0274](../issues/177-KRN-0274-an-extended-desktop-on-two-screens.md): the desk over all the screens.
