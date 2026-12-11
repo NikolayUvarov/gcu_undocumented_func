@@ -23,7 +23,8 @@ done
 git worktree prune
 [[ -e $out/.git ]] || git worktree add -q --detach "$out" "$base"
 echo "THE PREVIOUS RELEASE ($arch): $(git log -1 --format='%h %s' "$base")"
-if ! (cd "$out" && ARCH=$arch ./02_build.sh) > "$tmp/mind-previous-$arch-build.log" 2>&1; then
+# The build below the suites' priority: beside another gate lane at full priority it starved that lane's QEMU (000-KRN-0349).
+if ! (cd "$out" && ARCH=$arch nice -n 10 ./02_build.sh) > "$tmp/mind-previous-$arch-build.log" 2>&1; then
     tail -30 "$tmp/mind-previous-$arch-build.log"
     echo "FAIL: the previous release ($base) did not build for $arch"
     exit 1

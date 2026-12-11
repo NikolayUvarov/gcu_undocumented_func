@@ -25,7 +25,8 @@ BASE=$(mktemp -d /tmp/mind-repro.XXXXXX)
 build() {
     local where="$1" label="$2" started=$SECONDS
     git -C "$ROOT" worktree add -q --detach "$where" "$COMMIT" || return 1
-    if ! (cd "$where" && ARCH=$ARCH bash 02_build.sh > "$BASE/$label.log" 2>&1); then
+    # Below the suites' priority: beside another gate lane at full priority it starved that lane's QEMU (000-KRN-0349).
+    if ! (cd "$where" && ARCH=$ARCH nice -n 10 bash 02_build.sh > "$BASE/$label.log" 2>&1); then
         echo "build $label failed: $BASE/$label.log"; return 1
     fi
     (cd "$where/$OUT" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$BASE/$label.sums"
