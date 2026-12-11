@@ -1,6 +1,6 @@
 # 950 — Our own micro messenger: a server and a client, `msg`, in the console and full screen
 
-**Type:** main task, communication clients · **Owner:** `COM` (confirmed by the maintainer, 2026-10-25) · **Priority:** P2 · **Status:** open · **Blocked by:** stage by stage, below · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-3.8, MC-6.6, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
+**Type:** main task, communication clients · **Owner:** `COM` (confirmed by the maintainer, 2026-10-25; taken by Antigravity on `agy/COM-clients`, 2026-12-11) · **Priority:** P2 · **Status:** in progress (stages 0–2 implemented, 2026-12-11) · **Blocked by:** stage 3 by `APP`'s shared `mind::tui` widgets; hardware run by a named PC/server and MIND machine (MC-12.1) · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.1, MC-3.8, MC-6.6, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
 
 **Recorded by:** the kernel session, 2026-10-25, at the maintainer's request: "our own micro messenger with a server, the minimal functions of exchanging messages, for the text and console modes". Part of [docs/communications-and-agents.md](../docs/communications-and-agents.md).
 
@@ -115,6 +115,13 @@
   - a message over 4096 bytes refused.
 - **Stage 3, the full-screen client:** the same suite drives the screen through keys and reads it back.
 - **On the maintainer's machines:** `msgd` on a PC or a server, and `msg` on a MIND machine, named with their configurations (MC-12.1).
+
+## Progress (2026-12-11)
+
+- **Stage 0 (`mmp/1` protocol crate) — done** ([950-COM-0001](../issues-done/950-COM-0001-mmp-protocol-crate.done)): `mmp/` (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`) with strict bounds (UTF-8 <= 4096 B, rooms <= 32 members), explicit version refusals (`MC-12.4`), Ed25519 challenge signatures, SSE framing, `json::tree` from `parse.wit` tokens (`MC-11.11`), unit tests, deterministic decoder fuzzing (14,000 inputs), and bare-metal `no_std` builds in `scripts/host_tests.sh`. Continuous fuzz harness registration requested of `ASR`.
+- **Stage 1 (`tools/msgd` host server and guides) — done** ([950-COM-0002](../issues-done/950-COM-0002-msgd-server.done)): crash-safe framed append-only per-conversation store and binary `.idx` index (cut-tested at every byte offset), `(sender, client_id)` idempotency (`MC-6.6`), retention after all recipients acknowledge delivery (30 days default), per-account rate/byte/session/invite limits, TLS 1.3 serving, SSE and long-poll events, audit log without message text (`MC-10.2`, `MC-10.3`), and bilingual guides ([docs/communications/msgd.md](../docs/communications/msgd.md), [msgd_RU.md](../docs/communications/msgd_RU.md)).
+- **Stage 2 (`msg` console client) — in progress** ([950-COM-0003](950-COM-0003-msg-console-client.md)): `msg/` built for `x86_64` and `aarch64` with minimal authority (`REQUEST_CONSOLE | REQUEST_NETWORK | REQUEST_PARSE | REQUEST_TLS | REQUEST_SECRETS | REQUEST_OWN`), isolated `mind::parse::Session` (`MC-11.11`), `keystore` secrets, own data directory, and verified end to end in QEMU on both `x86_64` and `aarch64` (`--suites msg` in `tests/qemu_smoke.py`); `KRN` gate group registration and real-machine run (`MC-12.1`) remain.
+- **Stage 3 (`msg` full-screen TUI):** planned next as `950-COM-0004`, sharing `mind::tui` widgets with `tgtxt` (`APP` request).
 
 ## Related
 
