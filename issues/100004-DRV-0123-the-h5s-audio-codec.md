@@ -1,6 +1,20 @@
 # 100004-DRV-0123 — The H5's audio codec: the Orange Pi Zero interface board's line-out and microphone through `audio_gw`
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-11-30; phase 1 done on `claude/100004-DRV-0123-h5-audio-codec`) · **Blocked by:** for the board, `KRN`'s part below (to be sent on `internal-dev-messages`), the codec's node enabled in the card's tree (MOB's `scripts/board_uboot.sh`), and [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-11: codec and register-page fix in `main`; tones and continuous microphone replay heard; channel routing and post-fix beep check remain) · **Blocked by:** controlled speaker/cable L/R check and H5 rerun of APP-0165; init/tree/DMA prerequisites are in main · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+
+## Status reconciliation — 2026-12-11
+
+The codec landed in `e8a13d2dc` (2026-11-30), and its register-page fix in
+`4c2216c66` (2026-12-03). KRN-0316, the enabled board tree and DMA support
+are present. [The December 8 listening audit](../issues-audit/2026-12-08-h5-audio-listening-audit.md)
+records release 202612080506 (`3d5312f92`): audible tones and intelligible,
+continuous five-second microphone replay. L/R sounded reversed through
+unverified speakers/cables, and the tones pulsed. APP-0165's stream fix
+`3f4371afd` is in main; it still needs this H5 listening check. No channel
+swap or gapless hardware acceptance is inferred.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 

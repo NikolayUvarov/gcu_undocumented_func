@@ -1,6 +1,21 @@
 # 100004-MOB-0015 — Wi-Fi on the Orange Pi Zero Plus 2: the AP6212's BCM43430 over SDIO
 
-**Type:** driver (the board's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-02: `bcm_fmac` serves `wlanfm.wit` 1.0 to `wlan` on the board, scan and results through the station seen; no join on the board yet, below) · **Blocked by:** a join on the board: the maintainer's network joined once by its owner (its passphrase is never this task's), on a trial boot of the bench release; `wlan`'s stack (100004-NET-0103, asked); the landing of 100004-NET-0103's `wlan` side and 100004-KRN-0318 with this server; `KRN`'s part for the first run is in `main` (100004-KRN-0306, and MOB's preboot 100004-MOB-0017) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-11.5, MC-12.1, MC-12.3
+**Type:** driver (the board's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** acceptance recorded (2026-12-11; archival move prepared for the landing queue) · **Blocked by:** archival move with the built THIRD_PARTY.md reference; hardware reliability remains MOB-0022 · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-11.5, MC-12.1, MC-12.3
+
+## Status reconciliation — 2026-12-11
+
+The server landed in `a3367e8c1` on 2026-12-03 with NET-0103
+(`423725cb4`) and KRN-0318 (`6e6b0ec3a`); their landing is not pending.
+MOB-0022 records the H5 joining on channel 8, DHCP, gateway/remote pings
+and the confirmed 31 MB release 202612031120, source `adbccde67`.
+The December 7/8 records add confirmed Effector updates over the same
+per-frame FullMAC path. These satisfy this task's remaining phase-2b
+criterion. Sustained/weak-link performance and the unlanded frame-ring
+draft remain MOB-0022's work; cold-start, TKIP-group and roaming tests
+listed in the dated progress are not claimed.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 
@@ -77,8 +92,8 @@ firmware and an NVRAM text into the chip's RAM over SDIO and then talks to it in
       it (100004-KRN-0318), `wlan` takes it as its FullMAC radio, sets the country `00`, and a scan through the station
       (`wifi scan` over the link) lists the networks around. Seen on 2026-12-02 ("Phase 2b with `wlan` on the board",
       below), with `wlan`'s stack raised on the bench only.
-- [ ] **Phase 2b, the board:** `wlan` joins a WPA2 network through `bcm_fmac` (100004-NET-0103); DHCP; a ping; then the
-      Effector agent over Wi-Fi.
+- [x] **Phase 2b, the board:** `wlan` joins a WPA2 network through `bcm_fmac` (100004-NET-0103); DHCP; a ping; then the
+      Effector agent over Wi-Fi. Recorded on 2026-12-03 in MOB-0022, release 202612031120; see Completion evidence.
 - **What is not tested** stays listed (MC-12.3): see "Not done, not tested".
 
 ## Read for this task
@@ -676,3 +691,19 @@ driver serving `wifi.wit` and `net.wit` itself, as `wlan` does. To be asked on `
 the BCM4331's raw-frame radio), [100004-NET-0103](100004-NET-0103-a-fullmac-radio-that-wlan-drives.md) (`wlanfm.wit`,
 which `wlan` drives), [100004-KRN-0310](100004-KRN-0310-init-sets-the-h5s-mmc1-module-clock.md) (mmc1's clock),
 [100004](100004-two-allwinner-boards-before-the-phone.md).
+
+## Completion evidence
+
+Acceptance reconciled on 2026-12-11. The archival move also changes the built
+THIRD_PARTY.md reference, so that separate commit goes through the landing
+queue; the bring-up implementation is already in main.
+SDIO bring-up, firmware/CLM, scan, the FullMAC service and host checks are
+recorded above. The remaining WPA2 join, DHCP, ping and Effector criterion
+was observed on the H5 in MOB-0022's 2026-12-03 run (release 202612031120,
+`adbccde67`); later named slot updates are in the profile evidence.
+The server and NET/KRN integration are in main at a3367e8c1, 423725cb4 and
+6e6b0ec3a. No new hardware test ran for this documentation correction.
+
+Long-transfer reliability and the frame-ring draft remain [MOB-0022](100004-MOB-0022-the-h5s-wi-fi-fast-enough-for-a-release.md).
+The historical cold-start, roaming and TKIP-group exclusions remain; completion of
+this bring-up task is not a Wi-Fi reliability or regulatory qualification.
