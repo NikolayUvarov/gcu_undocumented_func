@@ -174,3 +174,10 @@ What it says, for this tablet and this LK only (MC-12.1):
 - **Pixel words** read in the order drawn: red, green, blue.
 - **The keypad's registers** read FFFF FFFF FFFF FFFF 00FF with no key held. Whether a held volume key changes them is not reported yet.
 - **The DTB's memory node** reads 0x80000000 + 0x3F210000. Next to the 2 GB of RAM Android reported, this needs reading again from the DTB's full memory list.
+
+## Progress (2026-12-12): the other two images
+
+- **`probe-a32.img`** (AArch32, entered by LK): the screen turned blue, as designed. It showed `CPU: SVC CPSR=600001D3`, `MIDR=410FD034 SCTLR=00C5083A`, the same DTB address (4E000000, size 13BD2) and framebuffer (0xBF210000, pitch 3200), the bars in order, and `ALIVE` counting. So LK starts a 32-bit image in SVC mode and passes the DTB in r2.
+- **`probe-a64.img`** (an arm64 Image, no stub): the screen stayed on the X-Prime logo, and the probe never drew. This LK does not start an AArch64 image downloaded by `fastboot boot`. It takes the 32/64-bit choice from the flashed boot partition, as the older mt6735 LK tree does.
+
+**The route into AArch64 is our A32 stub** (`probe-a32to64.img`'s SMC 0x82000200), which reached EL2. Phase 2 builds on it: the stub starts U-Boot (or MIND's own stage) as its AArch64 payload. The photos of both screens are kept privately next to the first one.
