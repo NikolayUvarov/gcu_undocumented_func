@@ -609,3 +609,44 @@ date. `date set` set the current UTC in the existing memory clock at 08:52:43;
 `time` advanced and the maintainer confirms the desktop clock appeared.
 This time disappears on reboot. The hardware RTC request remains open; a
 working memory clock does not close its persistence criterion.
+
+### Configured Showcase and bounded CPU decisions — 2026-12-11
+
+Runtime `3d1b323c4c07e93f91b75495da9946f70ddda419`, normal kernel SHA-256
+`5bf4dd34b881fba2bb8742b44933d086643fbb76470aff4bea55af65e4071429`,
+uses the checked packager's explicit wm/memory configuration. ISO SHA-256
+`384b48db19466a46f07cdf449fa3e02f50fa1c6e173b4e5853817cd305252e2a`.
+The ELF hashes and configuration readback are in the manifest. The nested
+Live image also reaches `MIND>` in the local QEMU startup check. Native wm
+is PID 42; the aquarium grid is 240 × 67 at 1920 × 1080, raster 960 × 540,
+target 20 FPS, seed 2026, Showcase, initially intelligence off.
+
+The maintainer confirms that the transitions look normal on HDMI. Two
+60-second windows give 1180/1184 frames, mean draw 28 ms, maxima 72/88 ms,
+10–13 fish, 318 KiB scene memory and zero simulation milliseconds dropped.
+Later samples remain at 1116–1202 frames per 60 seconds while traversing
+anemone, travel, fish-eye and return phases. The user separately reports
+unnatural light with the third-person moving camera and requests independent
+water/sand colour switches; these are [requested from APP](../../issues/requests-APP.md#aquarium-watersand-switches-and-travelling-camera-light-correction-mob-2026-12-11).
+Good transitions do not imply acceptance of that lighting.
+
+The memory allowance permits `kbench workers --quick`: two measurements,
+zero failed; worker-start median 2.37 ms and call/reply median 24.9 us.
+This benchmark has one worker at a time. `memtest alloc 128` holds 128 MiB
+with intact contents, refuses an allocation beyond its quota, then frees it.
+It does not establish eight simultaneous workers or sustained load.
+
+Enabling CPU intelligence through Settings records steering-v1, at most
+four decisions per fish per second, 16 decisions per step and 2000 us.
+The following log reports 437 decisions, none put off or waiting, 174 us
+mean decision-step time and 351 us maximum. Its surrounding 60-second frame
+sample includes the switch from off to on, so it is **not** a paired 60-second
+CPU-on/off performance comparison. Scene memory grows from 318 to 340 KiB.
+Choosing NPU explicitly refuses: no NPU backend on MIND yet; the fish use
+their rules. No native accelerator execution or CPU fallback is claimed.
+
+The cable's normal reboot returned to Ubuntu boot ID
+`07c30550-dbf2-4181-9a0e-9cde6c8606aa`, SD root unchanged, trial disarmed,
+GPT unchanged. The [SD handoff](orangepi4pro-a733-mmc.md#observed-firmware-handoff--2026-12-11)
+was read from the EFI log. Receipts, manifest and checksums are retained in
+`D:/OrangePi4/mind-port-20261209/native-usb-20261211/trial-5/`.

@@ -243,8 +243,6 @@ Taken on 2026-11-13 into [000-APP-0032](../issues-done/000-APP-0032-system-clipb
 
 Numbered on 2026-12-09 as [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done). Kept as a heading because messages link to it.
 
-## Native ASCII aquarium and forward travel (2026-12-09)
-
 ## Aquarium water/sand switches and travelling-camera light correction (MOB, 2026-12-11)
 
 **Requested by:** MOB for the maintainer · **Priority:** P1 · **Roadmap:** G / wm · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3 · **Blocks:** the aquarium part of [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
@@ -275,7 +273,7 @@ Native observations before the requested changes: 1180/1184 frames over
 Showcase logs contain ANEMONE, TRAVEL, TO A FISH, FISH, FROM THE FISH and
 TO ANEMONE; the maintainer confirms the transitions look normal.
 
-### Original request
+## Native ASCII aquarium and forward travel (2026-12-09)
 
 Numbered on 2026-12-09 as [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); the tools track implements the renderer. Kept as a heading because [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md) links to it.
 
