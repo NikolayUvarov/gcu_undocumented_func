@@ -1349,9 +1349,13 @@ fn start_ehci(nth: usize, bar_slot: usize, dma_slot: usize, slot: &mut Option<eh
         (mmio, dma) => { mind::println!("[USB] EHCI {}: NOT MAPPED (REGISTERS {:?}, DMA {:?})", nth, mmio.err(), dma.err()); return None }
     };
     let window = mmio.len();
+    // The capability registers and the window, checked before any other read or write (205-DRV-0138).
+    let (first, hcs, hcc) = (mmio.read32(0), mmio.read32(4), mmio.read32(8));
+    mind::println!("[USB] EHCI {}: CAPLENGTH {:02X}, HCIVERSION {:04X}, HCSPARAMS {:08X}, HCCPARAMS {:08X} ({}-BIT DMA), A WINDOW OF {} BYTES",
+        nth, first & 0xFF, first >> 16, hcs, hcc, if hcc & 1 != 0 { 64 } else { 32 }, window);
+    let op = match ehci::capabilities(&mmio) { Ok((op, ..)) => op, Err(why) => { mind::println!("[USB] EHCI {}: {}", nth, why); return None } };
     // A board's EHCI as the firmware left it: USBCMD's run and schedule bits, and the lists it reads (100004-DRV-0067).
     if platform {
-        let op = (mmio.read32(0) & 0xFF) as usize;
         mind::println!("[USB] EHCI {}: AS THE FIRMWARE LEFT IT: USBCMD {:08X}, USBSTS {:08X}, PERIODICLISTBASE {:08X}, ASYNCLISTADDR {:08X}, CONFIGFLAG {:08X}",
             nth, mmio.read32(op), mmio.read32(op + 4), mmio.read32(op + 0x14), mmio.read32(op + 0x18), mmio.read32(op + 0x40));
     }

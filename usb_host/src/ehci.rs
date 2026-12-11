@@ -132,12 +132,21 @@ pub struct Ehci {
 fn qh_at(i: usize) -> usize { QHS + i * QH }
 fn td_at(i: usize) -> usize { TDS + i * TD }
 
+/// CAPLENGTH, HCSPARAMS and HCCPARAMS; Err, before any write, for a window reading as no EHCI (clocks off: 205-DRV-0138).
+pub fn capabilities(mmio: &Mmio) -> Result<(usize, u32, u32), &'static str> {
+    // CAPLENGTH from the whole first register, as some SoCs' buses take no byte read there.
+    let (first, hcs, hcc) = (mmio.read32(0), mmio.read32(4), mmio.read32(8));
+    let (op, version) = ((first & 0xFF) as usize, first >> 16);
+    if op < 0x0C || op % 4 != 0 || version == 0 || version == 0xFFFF || op + 0x44 + 4 * (hcs & 0xF) as usize > mmio.len() {
+        return Err("NO EHCI REGISTERS THERE (CAPLENGTH, HCIVERSION OR THE PORTS OUT OF RANGE)");
+    }
+    Ok((op, hcs, hcc))
+}
+
 impl Ehci {
     pub fn init(mmio: Mmio, mut dma: Dma) -> Result<Self, &'static str> {
         if dma.len() < DMA_BYTES { return Err("DMA REGION TOO SMALL"); }
-        // CAPLENGTH from the whole first register, as some SoCs' buses take no byte read there.
-        let op = (mmio.read32(0) & 0xFF) as usize;
-        let (hcs, hcc) = (mmio.read32(4), mmio.read32(8));
+        let (op, hcs, hcc) = capabilities(&mmio)?;
         let (base, end) = (dma.physical(0), dma.physical(DMA_BYTES - 1));
         // Every structure and buffer shares the upper 32 address bits (CTRLDSSEGMENT); a 32-bit controller needs zero.
         if base >> 32 != end >> 32 { return Err("DMA REGION CROSSES A 4 GIB LINE"); }
@@ -708,6 +717,10 @@ impl Bus {
         self.control(index, 0x00, 9, config[5] as u16, 0, 0).ok()?; // SET_CONFIGURATION
         let hub = class == CLASS_HUB || interfaces[..count].iter().any(|i| i.info.class == CLASS_HUB);
         mind::println!("[USB] EHCI {} {:04X}:{:04X} ADDRESS {} ({} SPEED){}", self.name, vendor, product, device.address, speed_name(device.speed), if hub { " HUB" } else { "" });
+        // Behind a high-speed hub its queue heads name the hub's translator: start-split in microframe 0, completions 2-4.
+        if let Some((hub, port)) = device.tt {
+            mind::println!("[USB] EHCI {} DEVICE {}: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB {} PORT {}", self.name, device.address, hub, port);
+        }
         // Pipes for the endpoints of the interfaces a class driver serves; a hub's ports are polled instead.
         let mut pipes = [(0u8, 0usize); MAX_PIPES]; let mut pipe_count = 0;
         for iface in interfaces[..count].iter().filter(|i| SERVED.contains(&i.info.class)) {
