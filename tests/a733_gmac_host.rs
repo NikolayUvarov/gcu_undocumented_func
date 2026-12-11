@@ -62,11 +62,11 @@ fn invalid_transmit_does_not_mutate_descriptors() {
     assert_eq!(r.pending(),0);assert_eq!(read(&m,12),0);
 }
 
-struct Model { words:BTreeMap<usize,u32>, writes:Vec<(usize,u32)>, time:u64, reset_stuck:bool, mdio_stuck:bool, phy:[u16;32] }
+struct Model { words:BTreeMap<usize,u32>, writes:Vec<(usize,u32)>, time:u64, reset_stuck:bool, mdio_stuck:bool, phy:[u16;32], extended:BTreeMap<u16,u16>, clock_stuck:bool }
 impl Model {
     fn new() -> Self {
         let mut phy=[0;32];phy[2]=0x4f51;phy[3]=0xe91b;phy[1]=0x796d;phy[0]=0x1140;phy[10]=0x800;
-        Self {words:[(0x110,0x2053),(0x120,0x01024146),(0x304,0x04030202),(0x300,0x0605)].into(),writes:vec![],time:0,reset_stuck:false,mdio_stuck:false,phy}
+        Self {words:[(0x110,0x2053),(0x120,0x01024146),(0x304,0x04030202),(0x300,0x0605)].into(),writes:vec![],time:0,reset_stuck:false,mdio_stuck:false,phy,extended:[(0xa012,0x50),(0x27,0x8123),(0x0c,0x5202)].into(),clock_stuck:false}
     }
 }
 impl Bus for Model {
@@ -79,7 +79,11 @@ impl Bus for Model {
         if at==0x200 && !self.mdio_stuck {
             assert_eq!((value>>21)&31,1);assert_eq!((value>>8)&15,2);assert_eq!(value&2,0);
             let reg=((value>>16)&31) as usize;
-            match (value>>2)&3 {3=>{self.words.insert(0x204,self.phy[reg] as u32);},1=>self.phy[reg]=self.read(0x204) as u16,_=>panic!("MDIO operation")}
+            match (value>>2)&3 {
+                3=>{let v=if reg==0x1f {*self.extended.get(&self.phy[0x1e]).unwrap_or(&0)} else {self.phy[reg]};self.words.insert(0x204,v as u32);},
+                1=>{let v=self.read(0x204) as u16;if reg==0x1f {if !(self.clock_stuck && self.phy[0x1e]==0xa012) {self.extended.insert(self.phy[0x1e],v);}} else {self.phy[reg]=v;}},
+                _=>panic!("MDIO operation")
+            }
             self.words.insert(at,value&!1);
         }
     }
@@ -128,4 +132,15 @@ fn explicit_profile_and_board_address_do_not_use_another_boards_mac(){
     let mut m=memory();let r=unsafe{Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
     c.reset().unwrap();c.start(&r).unwrap();
     assert_eq!(c.bus.read(0x304),0x05060702);assert_eq!(c.bus.read(0x300),0x80000304);
+}
+
+#[test]
+fn phy_clock_is_qualified_checked_and_selector_restored_before_dma() {
+    let mut m=memory();let r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
+    let mut bus=Model::new();bus.phy[0x1e]=0x321;let mut c=Controller::new(bus,None).unwrap();c.reset().unwrap();c.start(&r).unwrap();
+    assert_eq!(c.phy_before,[0x50,0x8123,0x5202]);assert_eq!(c.bus.extended[&0xa012],0xd0);
+    assert_eq!(c.bus.extended[&0x27],0x123);assert_eq!(c.bus.extended[&0x0c],0x5206);assert_eq!(c.bus.phy[0x1e],0x321);assert_eq!(c.bus.time,100);
+    let mut bus=Model::new();bus.clock_stuck=true;bus.phy[0x1e]=0x432;let mut c=Controller::new(bus,None).unwrap();c.reset().unwrap();
+    assert_eq!(c.start(&r),Err(controller::Error::PhyClock(0xa012)));assert!(!c.running);assert_eq!(c.bus.phy[0x1e],0x432);
+    assert!(!c.bus.writes.iter().any(|&(at,v)|matches!(at,0x1104|0x1108)&&v&1!=0));
 }
