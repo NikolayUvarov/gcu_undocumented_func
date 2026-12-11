@@ -39,6 +39,18 @@ pub enum Face { Digital, Analog }
 
 pub const FACES: [(&str, Face); 2] = [("digital", Face::Digital), ("analog", Face::Analog)];
 
+/// Whether wm draws the desk of every screen and lends it to the compositor (177-APP-0094, `display.wit` 1.7): `auto`
+/// with more than one screen; `always` with one too; `off` never, the others showing the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lend { Auto, Always, Off }
+
+pub const LENDS: [(&str, Lend); 3] = [("auto", Lend::Auto), ("always", Lend::Always), ("off", Lend::Off)];
+
+impl Lend {
+    /// Whether a desk of `screens` screens is lent.
+    pub fn lends(self, screens: usize) -> bool { match self { Lend::Auto => screens > 1, Lend::Always => screens > 0, Lend::Off => false } }
+}
+
 const PLACES: [(&str, Place); 5] = [("top-left", Place::TopLeft), ("top-right", Place::TopRight), ("center", Place::Center), ("bottom-left", Place::BottomLeft), ("bottom-right", Place::BottomRight)];
 
 /// The ranges of the numbers: the pattern's speed (1: two pixels a second across a screen 1024 pixels wide), its
@@ -74,13 +86,15 @@ pub struct Config {
     pub frame_ms: Option<u32>,
     /// The aquarium's motion, camera speed, fish, brightness, frames a second, pause and seed (000-APP-0171).
     pub aquarium: aquarium::Settings,
+    /// The desk over every screen lent to the compositor (177-APP-0094).
+    pub desk: Lend,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self { picture: Picture::Abstract, pattern: Pattern::Waves, speed: 1, contrast: 20, complexity: 2, info: 30, time: true, date: true, cpu: true, memory: true, net: false, place: Place::BottomRight,
                battery: false, seconds: true, time_size: 100, text_size: 100, face: Face::Digital, scale: None, pointer: None, pointer_colour: 0, frame_ms: None,
-               aquarium: aquarium::Settings::default() }
+               aquarium: aquarium::Settings::default(), desk: Lend::Auto }
     }
 }
 
@@ -93,8 +107,12 @@ impl Config {
     /// `place = top-left | top-right | center | bottom-left | bottom-right`, `scale = auto | 100 | 150 | … | 600`,
     /// `pointer = auto | 100 | 150 | … | 800`, `pointer-colour = white | black | yellow | …` (wm's, 000-APP-0061),
     /// `frame-ms = auto | 50..60000` (the time between the moving pattern's frames); the aquarium's (000-APP-0171)
-    /// `aquarium-motion = aquarium | travel`, `aquarium-speed = 0..10`, `aquarium-fish = 1..5`, `aquarium-brightness =
-    /// 10..100`, `aquarium-fps = 5..20`, `aquarium-animation = on | paused`, `aquarium-seed = random | 0..4294967295`.
+    /// `aquarium-motion = aquarium | travel | fish-eye | showcase`, `aquarium-speed = 0..10`, `aquarium-fish = 1..5`,
+    /// `aquarium-brightness = 10..100`, `aquarium-fps = 5..20`, `aquarium-animation = on | paused`, `aquarium-seed =
+    /// random | 0..4294967295`; `aquarium-follow = auto | 1..` and `aquarium-showcase-anemone | -travel | -fish = 10..600`,
+    /// `aquarium-showcase-blend = 2..30` (seconds, 000-APP-0172); `aquarium-intelligence = off | on`, `aquarium-brain =
+    /// cpu | npu`, `aquarium-brain-rate = 1..10` (each fish's decisions a second) and `aquarium-brain-budget = 250..5000`
+    /// (µs a step, 000-APP-0174); `desk = auto | always | off` (177-APP-0094).
     /// What is not said stays the default; each part not understood is named in the second value.
     pub fn parse(text: &str) -> (Self, Vec<String>) {
         let mut config = Self::default();
@@ -178,8 +196,26 @@ impl Config {
                     },
                     "aquarium-motion" => match aquarium::MOTIONS.iter().find(|m| m.0 == value) {
                         Some(&(_, motion)) => config.aquarium.motion = motion,
-                        None => wrong("aquarium-motion is aquarium or travel"),
+                        None => wrong("aquarium-motion is aquarium, travel, fish-eye or showcase"),
                     },
+                    "aquarium-follow" => match value {
+                        "auto" => config.aquarium.follow = aquarium::Follow::Auto,
+                        n => match n.parse::<u32>() {
+                            Ok(n) if n > 0 => config.aquarium.follow = aquarium::Follow::Number(n),
+                            _ => wrong("aquarium-follow is auto or a fish's number, 1 or more"),
+                        },
+                    },
+                    "aquarium-showcase-anemone" | "aquarium-showcase-travel" | "aquarium-showcase-fish" | "aquarium-showcase-blend" => {
+                        let blend = key.ends_with("blend");
+                        let (lo, hi) = if blend { aquarium::BLEND_S } else { aquarium::PHASE_S };
+                        match value.trim_end_matches('s').trim_end().parse::<u16>().ok().filter(|n| (lo..=hi).contains(n)) {
+                            Some(n) => {
+                                let show = &mut config.aquarium.show;
+                                *match &key[18..] { "anemone" => &mut show.anemone, "travel" => &mut show.travel, "fish" => &mut show.fish, _ => &mut show.blend } = n;
+                            }
+                            None => wrong(&format!("{} is {} to {} seconds", key, lo, hi)),
+                        }
+                    }
                     "aquarium-speed" => match number(value, aquarium::SPEED) { Some(n) => config.aquarium.speed = n, None => wrong("aquarium-speed is 0 to 10") },
                     "aquarium-fish" => match number(value, aquarium::DENSITY) { Some(n) => config.aquarium.density = n, None => wrong("aquarium-fish is 1 to 5") },
                     "aquarium-brightness" => match number(value, aquarium::BRIGHTNESS) { Some(n) => config.aquarium.brightness = n, None => wrong("aquarium-brightness is 10 to 100") },
@@ -195,6 +231,30 @@ impl Config {
                             Ok(n) => config.aquarium.seed = Some(n),
                             Err(_) => wrong("aquarium-seed is random or 0 to 4294967295"),
                         },
+                    },
+                    "aquarium-intelligence" => match value {
+                        "off" => config.aquarium.intelligence = false,
+                        "on" => config.aquarium.intelligence = true,
+                        _ => wrong("aquarium-intelligence is off or on"),
+                    },
+                    "aquarium-brain" => match aquarium::brain::BACKENDS.iter().find(|b| b.0 == value) {
+                        Some(&(_, backend)) => config.aquarium.brain = backend,
+                        None => wrong("aquarium-brain is cpu or npu"),
+                    },
+                    "aquarium-brain-rate" => match number(value, aquarium::brain::RATES) {
+                        Some(n) => config.aquarium.brain_rate = n,
+                        None => wrong("aquarium-brain-rate is 1 to 10 decisions a second for each fish"),
+                    },
+                    "aquarium-brain-budget" => {
+                        let (lo, hi) = aquarium::brain::BUDGETS_US;
+                        match value.trim_end_matches("us").trim_end().parse::<u16>().ok().filter(|n| (lo..=hi).contains(n)) {
+                            Some(n) => config.aquarium.brain_budget = n,
+                            None => wrong("aquarium-brain-budget is 250 to 5000 us a step"),
+                        }
+                    }
+                    "desk" => match LENDS.iter().find(|l| l.0 == value) {
+                        Some(&(_, lend)) => config.desk = lend,
+                        None => wrong("desk is auto, always or off"),
                     },
                     "pointer-colour" => match crate::pointer::COLOURS.iter().position(|c| c.0 == value) {
                         Some(n) => config.pointer_colour = n,
@@ -235,17 +295,26 @@ impl Config {
                  # pointer = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 | 800 | none (percent of 8 x 12; auto: at the scale; none: not drawn)\n\
                  # pointer-colour = white | black | yellow | orange | red | green | cyan | magenta\n\
                  # aquarium-motion = aquarium (the camera stays at the anemone) | travel (it swims on, stopping at each anemone)\n\
+                 #   | fish-eye (through a fish's eyes) | showcase (an anemone, the journey and a fish's eyes in turn)\n\
                  # aquarium-speed = 0..10 (the camera's; 5 the reef's own pace, 0 holds it); aquarium-fish = 1..5\n\
                  # aquarium-brightness = 10..100; aquarium-fps = 5..20; aquarium-animation = on | paused\n\
                  # aquarium-seed = random (a new reef at each start, logged) | 0..4294967295 (the same reef each time)\n\
+                 # aquarium-follow = auto (the nearest fish) | N (the fish wm logged as number N)\n\
+                 # aquarium-showcase-anemone, -travel, -fish = 10..600; aquarium-showcase-blend = 2..30 (seconds)\n\
+                 # aquarium-intelligence = off (the fish steer by their rules) | on (a steering model, at its cost); aquarium-brain = cpu | npu\n\
+                 # aquarium-brain-rate = 1..10 (each fish's decisions a second); aquarium-brain-budget = 250..5000 (us a step for them)\n\
+                 # desk = auto (with more than one screen, wm draws them all as one desk) | always (with one too) | off (the others show the first)\n\
                  background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nframe-ms = {}\nscale = {}\n\
                  pointer = {}\npointer-colour = {}\naquarium-motion = {}\naquarium-speed = {}\naquarium-fish = {}\naquarium-brightness = {}\naquarium-fps = {}\n\
-                 aquarium-animation = {}\naquarium-seed = {}\n",
+                 aquarium-animation = {}\naquarium-seed = {}\naquarium-follow = {}\naquarium-showcase-anemone = {}\naquarium-showcase-travel = {}\n\
+                 aquarium-showcase-fish = {}\naquarium-showcase-blend = {}\naquarium-intelligence = {}\naquarium-brain = {}\n\
+                 aquarium-brain-rate = {}\naquarium-brain-budget = {}\ndesk = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
                 pointer, colour, motion, a.speed, a.density, a.brightness, a.fps, if a.paused { "paused" } else { "on" },
-                a.seed.map_or(String::from("random"), |s| format!("{}", s)))
+                a.seed.map_or(String::from("random"), |s| format!("{}", s)), match a.follow { aquarium::Follow::Auto => String::from("auto"), aquarium::Follow::Number(n) => format!("{}", n) },
+                a.show.anemone, a.show.travel, a.show.fish, a.show.blend, if a.intelligence { "on" } else { "off" }, a.brain.name(), a.brain_rate, a.brain_budget, LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0))
     }
 }
 
@@ -645,6 +714,11 @@ pub fn layout(config: &Config, width: usize, height: usize, unit: usize, zoom: u
 // `pixels` at the first size, at `size` percent and wm's scale `zoom`, in frame pixels of `unit` screen pixels.
 fn sized(pixels: usize, size: u16, zoom: usize, unit: usize) -> usize { (pixels * size as usize * zoom.max(100) / 10_000 / unit.max(1)).max(1) }
 
+/// `layout` within `area` (x, y, w, h) of the frame: the first screen of several (177-APP-0094).
+pub fn layout_in(config: &Config, area: (usize, usize, usize, usize), unit: usize, zoom: usize) -> Option<((usize, usize, usize, usize), usize, usize)> {
+    layout(config, area.2, area.3, unit, zoom).map(|((x, y, w, h), big, small)| ((area.0 + x, area.1 + y, w, h), big, small))
+}
+
 // The block of `w` × `h` at its place, `margin` from the edges (two cells: clear of the top bar and the status line).
 fn place(config: &Config, width: usize, height: usize, margin: usize, (w, h): (usize, usize)) -> Option<(usize, usize, usize, usize)> {
     if w + 2 * margin > width || h + 2 * margin > height { return None; }
@@ -821,7 +895,13 @@ fn shadowed(config: &Config, shadow: u32) -> Option<u32> { (config.picture != Pi
 /// between their strokes, read 53 as 58 (000-APP-0171).
 #[allow(clippy::too_many_arguments)]
 pub fn overlay(frame: &mut [u32], width: usize, height: usize, unit: usize, zoom: usize, config: &Config, info: &Info, glyph: Glyph) {
-    let Some(((x, y, w, h), big, small)) = layout(config, width, height, unit, zoom) else { return };
+    overlay_in(frame, width, height, (0, 0, width, height), unit, zoom, config, info, glyph)
+}
+
+/// `overlay` placed within `area` (x, y, w, h) of the frame (`layout_in`).
+#[allow(clippy::too_many_arguments)]
+pub fn overlay_in(frame: &mut [u32], width: usize, height: usize, area: (usize, usize, usize, usize), unit: usize, zoom: usize, config: &Config, info: &Info, glyph: Glyph) {
+    let Some(((x, y, w, h), big, small)) = layout_in(config, area, unit, zoom) else { return };
     let z = |pixels: usize| pixels * zoom.max(100) / 100 / unit.max(1);
     let gap = z(8);
     if config.face == Face::Analog {
@@ -916,6 +996,10 @@ pub struct Backdrop {
     pub config: Config, pub width: usize, pub height: usize, pub unit: usize, pub zoom: usize, pub frame: Vec<u32>, base: Option<Vec<u32>>, pub phase: u32, carry: usize,
     pub cpu: Vec<u8>, pub traffic: Vec<(u64, u64)>,
     pub scene: Option<Aquarium>, pub cells: Cells, pub seed: u32, spot: Option<(usize, usize, usize, usize)>, pub started: bool,
+    /// Where the information goes, in screen pixels: the first screen of a desk of several (177-APP-0094); None, all of it.
+    pub area: Option<(usize, usize, usize, usize)>,
+    /// The clock (µs) the fish's decisions are timed by (000-APP-0174).
+    pub clock: fn() -> u64,
 }
 
 /// wm's cells on the screen: where the first is, a cell's size in pixels, how many across and down.
@@ -929,7 +1013,7 @@ impl Backdrop {
         let unit = if screen.0 * screen.1 * 4 <= 4 << 20 { 1 } else { 2 };
         let (width, height) = (screen.0 / unit, screen.1 / unit);
         let mut backdrop = Self { config: Config { picture: Picture::None, ..config.clone() }, width, height, unit, zoom: 100, frame: Vec::new(), base: None, phase: 0, carry: 0, cpu: Vec::new(),
-                                  traffic: Vec::new(), scene: None, cells: Cells::default(), seed: 0, spot: None, started: false };
+                                  traffic: Vec::new(), scene: None, cells: Cells::default(), seed: 0, spot: None, started: false, area: None, clock: aquarium::still };
         let problem = backdrop.change(config, image);
         (backdrop, problem)
     }
@@ -984,6 +1068,7 @@ impl Backdrop {
         if self.cells.cols == 0 || self.cells.rows == 0 { return None; }
         let seed = self.config.aquarium.seed.unwrap_or(self.seed);
         self.scene = Aquarium::new(self.config.aquarium, seed, self.cells.cols, self.cells.rows);
+        if let Some(scene) = self.scene.as_mut() { scene.clock = self.clock; }
         self.started = self.scene.is_some();
         if self.scene.is_some() { None } else { Some(format!("the aquarium needs more memory than wm may give it ({} MiB): a still background instead", aquarium::BUDGET >> 20)) }
     }
@@ -1035,7 +1120,14 @@ impl Backdrop {
             None => pattern(&mut self.frame, self.width, self.height, &self.config, self.phase),
         }
         let info = Info { cpu: &self.cpu, traffic: &self.traffic, ..*info };
-        overlay(&mut self.frame, self.width, self.height, self.unit, self.zoom, &self.config, &info, glyph);
+        let area = self.info_area();
+        overlay_in(&mut self.frame, self.width, self.height, area, self.unit, self.zoom, &self.config, &info, glyph);
+    }
+
+    /// Where the information goes, in the frame's pixels (`area`).
+    pub fn info_area(&self) -> (usize, usize, usize, usize) {
+        let unit = self.unit.max(1);
+        self.area.map_or((0, 0, self.width, self.height), |(x, y, w, h)| (x / unit, y / unit, (w / unit).min(self.width.saturating_sub(x / unit)), (h / unit).min(self.height.saturating_sub(y / unit))))
     }
 
     // The reef drawn again, and the frame's pixels over the cells the information and its edge touch made CLEAR, for
@@ -1044,7 +1136,7 @@ impl Backdrop {
         self.spot = None;
         let Some(scene) = self.scene.as_mut() else { self.frame.fill(DARK); return };
         scene.render();
-        let Some(((x, y, w, h), _, edge)) = layout(&self.config, self.width, self.height, self.unit, self.zoom) else { return };
+        let Some(((x, y, w, h), _, edge)) = layout_in(&self.config, self.info_area(), self.unit, self.zoom) else { return };
         let Cells { origin, size: (cw, ch), cols, rows } = self.cells;
         if cw == 0 || ch == 0 { return; }
         let unit = self.unit.max(1);

@@ -1,6 +1,6 @@
 # 100004-NET-0103 — A FullMAC radio that `wlan` drives: a new versioned interface for the H5's BCM43430
 
-**Type:** interface (`idl/`), `wlan` · **Owner:** `NET`; the driver's side is MOB's (`bcm_fmac`) · **Priority:** P1 · **Status:** in progress (2026-12-03: in `main` since round 201, 423725cb41be, with KRN-0318 and MOB-0015; MOB's board listed networks, a join waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's [100004-MOB-0015](100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.md) · **Constitution:** MC-2.3, MC-12.4, MC-12.7
+**Type:** interface (`idl/`), `wlan` · **Owner:** `NET`; the driver's side is MOB's (`bcm_fmac`) · **Priority:** P1 · **Status:** in progress (2026-12-03: in `main` since round 201, 423725cb41be, with KRN-0318 and MOB-0015; MOB's board listed networks, a join waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's [100004-MOB-0015](../issues-done/100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.done) · **Constitution:** MC-2.3, MC-12.4, MC-12.7
 
 ## Problem
 

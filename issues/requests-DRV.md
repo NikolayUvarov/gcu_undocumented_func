@@ -125,3 +125,74 @@ Follow-up: the existing `mindlink` on Ubuntu completed one 256 KiB round trip
 with byte equality and SHA-256 verified (7.315 s put, 7.078 s get). Thus a
 working physical bidirectional cable is available for native driver checks;
 this does not qualify native USB or sustained reliability.
+
+
+### A733 USB follow-up — 2026-12-10
+
+The driver side is numbered [205-DRV-0136](205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.md),
+with init and board work in [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md).
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#normal-kernel-and-physical-usb-reconnect--2026-12-10-2023-utc)
+now supplies native CH340 hello/log/console, physical unplug/replug and
+usb_host replacement evidence on the combined tree. A 60-request check
+passed. This supersedes the earlier Linux-only status, while checked uploads
+wait for Live RAM scoping and the separate EHCI Logitech receiver remains
+unfinished. DWC3's long register messages are truncated at logd's 200-byte
+record; DRV has been asked to split them without changing behavior.
+
+
+### A733 radio and native display ownership (MOB, 2026-12-11)
+
+**For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P2 after USB/Ethernet · **Roadmap:** H / 205, G / 177 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+
+The maintainer explicitly asks to complete the remaining Orange Pi 4 Pro
+milestones. Please number separate driver tasks for these two dependencies:
+
+1. AIC8800-family Wi-Fi: vendor SDIO IDs c8a1:0082 and c8a1:0182 on
+   0x04021000, SPI 162. Establish SDIO transport, exact chip/firmware protocol,
+   SHA/source/license-controlled firmware delivery and recovery. Coordinate
+   station and country policy with NET; Uzbekistan remains the installation
+   country, with the verified country catalogue selected by the owner. SDIO
+   is separate from MOB-0025's microSD block controller, not a compatible alias.
+2. Native A733 display: the firmware currently retains one 1920x1080 GOP
+   scanout. This can exercise wm but cannot qualify HDMI mode changes,
+   hotplug/EDID or tear-free flips. Establish DE/TCON/HDMI PHY ownership,
+   clocks, bounded frame memory and the existing display interface. Preserve
+   the console on failure; APP's wm/aquarium uses that interface unchanged.
+
+MOB supplies physical runs and scoped missing data. Existing H5/H618 work is
+not A733 evidence. GPU acceleration, ES8389/I2S audio and header peripherals
+need separately numbered steps after this baseline; they are not implicit in
+GOP or the firmware's initialized state. The board inventory is in the A733
+audit; no proprietary firmware or private DT is committed.
+
+### Primary NVMe read-only bring-up (MOB, 2026-12-11)
+
+**For:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 storage prerequisite · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-12.1
+
+Please provide or explicitly delegate a numbered task for an explicit
+read-only policy for instance zero in `nvme`. The current `guard::writes`
+permits every driver command for instance 0; only another instance or invalid
+argument is read-only. A733 has one NVMe containing the Ubuntu fallback and
+the reserved MIND partition. The first native enumeration must identify and
+read it without enabling disk-changing commands. We must not pretend it is
+instance 1 or intentionally give it an invalid argument to get this policy.
+
+The mode must reuse the existing command allow-list, refuse writes/flushes
+at both service and command boundaries, keep actual instance identity, and
+have host cases plus the existing NVMe QEMU checks. Coordinate its init
+selection with KRN for this board's initial qualification. A later bounded
+MIND-only writer is separate; the GPT and Ubuntu partitions remain excluded.
+MOB continues the delegated PCIe host-window work under PRT-0023 and firmware
+DMA-stop qualification while this shared-driver change awaits its owner.
+
+
+### A733 RTC after the first native baseline (MOB, 2026-12-11)
+
+**For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Roadmap:** H / 205 · **Constitution:** MC-12.1, MC-12.3
+
+Please map or number the HYM8563 RTC/I2C transport work. Native b94bbd46b
+has RTC node -1 and the service reports no clock device; check's date/advance
+tests fail. Linux inventory names HYM8563. Agree the I2C/clock/pin binding
+with MOB/KRN rather than adding an incompatible MMIO RTC alias. Test a date
+read, progression and persistence across a controlled boot with exact IDs;
+the inherited in-memory clock is not persistence evidence.

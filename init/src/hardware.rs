@@ -204,6 +204,8 @@ pub struct Nodes {
     /// The boards' EHCI nodes, in table order, and whether every node sharing each one's page is the same USB block's,
     /// so it may be lent whole (100004-KRN-0302, 0303).
     pub ehci: [Option<(usize, bool)>; mind::usb::EHCI.len()],
+    pub a733_ehci: [Option<usize>; 2],
+    pub dwc3: Option<crate::dwc3_platform::Host>,
     /// The H5's codec, its analog part and the DMA engine, for audio_gw (100004-KRN-0316, for DRV's 100004-DRV-0123).
     pub codec: Option<(usize, u64)>,
     pub codec_analog: Option<usize>,
@@ -291,6 +293,16 @@ pub fn platform_nodes() -> Nodes {
         *whole = page.is_some_and(|page| records().is_some_and(|all| all.enumerate().filter(|(i, n)| i != index && n.regs[..n.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < page + 0x1000 && base + size > page))
             .all(|(_, n)| mind::nodes::rtc_sharer(n.compatible()))));
     }
+    if let Some(tree) = object(PLATFORM_DEVICE_TREE, 0) {
+        if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
+            found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
+            found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
+            for node in found.a733_ehci.into_iter().flatten() {
+                if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }
+            }
+        }
+        done(tree);
+    }
     done(table);
     let at = |n: Option<usize>| n.map_or(-1, |i| i as i64);
     // Each EHCI found, up to usb_host's four (100004-KRN-0314); -1 when there is none.
@@ -299,4 +311,35 @@ pub fn platform_nodes() -> Nodes {
         at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), ehci, at(found.sdio), at(found.emac), at(found.ccu), at(found.codec.map(|(node, _)| node)), at(found.ir.map(|(node, _)| node)), at(found.de2_mixer), found.h616_display.iter().flatten().count(), found.h616_display.len());
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
+}
+
+struct UsbRegisters(Mapping);
+impl crate::dwc3_platform::Registers for UsbRegisters {
+    fn read(&mut self, offset: usize) -> Option<u32> {
+        (offset % 4 == 0 && offset.checked_add(4).is_some_and(|n| n <= self.0.len())).then(|| unsafe { core::ptr::read_volatile((self.0.address() + offset) as *const u32) })
+    }
+    fn write(&mut self, offset: usize, value: u32) -> bool {
+        if offset % 4 != 0 || !offset.checked_add(4).is_some_and(|n| n <= self.0.len()) { return false; }
+        unsafe { core::ptr::write_volatile((self.0.address() + offset) as *mut u32, value); }
+        true
+    }
+    fn wait(&mut self) { mind::time::sleep(1); }
+}
+
+pub fn halt_dwc3(slot: usize) -> bool {
+    Mapping::new(slot).is_ok_and(|map| crate::dwc3_platform::halt(&mut UsbRegisters(map)))
+}
+
+pub fn halt_a733_usb(slot: usize) -> bool {
+    Mapping::new(slot).is_ok_and(|map| crate::a733_usb::halt(&mut UsbRegisters(map)))
+}
+
+pub fn a733_usb_dma_fits(dma: usize, bytes: usize) -> bool {
+    mind::mem::dma_physical(dma).is_ok_and(|base| crate::dwc3_platform::dma_fits(base, bytes, false))
+}
+
+pub fn dwc3_dma_fits(bar: usize, dma: usize, bytes: usize) -> bool {
+    use crate::dwc3_platform::{self, Registers};
+    let (Ok(map), Ok(base)) = (Mapping::new(bar), mind::mem::dma_physical(dma)) else { return false };
+    UsbRegisters(map).read(0x10).filter(|&v| v != u32::MAX).is_some_and(|hcc| dwc3_platform::dma_fits(base, bytes, hcc & 1 != 0))
 }

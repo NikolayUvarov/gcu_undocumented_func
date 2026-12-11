@@ -66,6 +66,15 @@ pub fn pointer_area_cells(screen: (usize, usize), x: usize, y: usize, width: usi
     POINTER_Y.store(height / 2, Ordering::Relaxed);
 }
 
+/// Puts the pointer of the screen on pixel (x, y) of the grid, kept within the area as a move is: a manager of screens
+/// of different sizes puts it back on the nearest screen after a move that ends where none shows (177-KRN-0347).
+/// `pointer_pixel` then gives that pixel; the next pointer event moves on from it.
+pub fn pointer_to(x: usize, y: usize) {
+    let last = |i: usize| AREA[i].load(Ordering::Relaxed).max(1) - 1;
+    POINTER_X.store(x.min(last(4)), Ordering::Relaxed);
+    POINTER_Y.store(y.min(last(5)), Ordering::Relaxed);
+}
+
 /// The pixel of the grid the pointer of the screen is on, once a pointer event came.
 pub fn pointer_pixel() -> Option<(usize, usize)> {
     POINTER_SEEN.load(Ordering::Relaxed).then(|| (POINTER_X.load(Ordering::Relaxed), POINTER_Y.load(Ordering::Relaxed)))

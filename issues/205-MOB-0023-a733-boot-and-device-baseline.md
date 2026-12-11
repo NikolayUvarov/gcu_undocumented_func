@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-10: MIND shell observed on HDMI; native peripherals pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [native USB](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-11: EHCI/HID enumeration, wm launch and USB recovery observed; RTC, storage/network and NPU pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [native USB](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -102,3 +102,78 @@ The follow-up Linux `mindlink serve` check completed a 256 KiB transfer in
 each direction with byte equality and matching SHA-256. The temporary slave
 was stopped and the cable lease released. This establishes one working
 physical bidirectional exchange on Ubuntu, not a native MIND USB result.
+
+
+## Native USB evidence — 2026-12-10
+
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#native-usb-console-and-eight-cpus--2026-12-10-20022013-utc)
+pins the 6095805fe OS image and d4996fea5 firmware. Two watchdog-bounded runs
+enumerated the CH340 and answered hello/log. The second also ran cpus/ps,
+reported all eight CPUs online, and recovered the cable and shell after
+usb_host was replaced with its boot image (PID 5 to 35). The shell stayed
+PID 32. The readonly Live volume blocks checked uploads; the separate EHCI
+receiver and physical unplug/replug remain open. Both trials returned to SD
+Ubuntu. The complete UART trace and firmware halt-failure injection remain
+unobserved. Combined ARM build/boot/USB QEMU checks passed; x86 regressions
+are running. No acceptance criterion with unfinished parts is closed.
+
+
+## Maintainer's six native milestones — 2026-12-11
+
+The next run starts with KRN-0343's EHCI keyboard fix, then `check`
+(kernel/security/clock/services), `kbench` (memory/timer/workers), and wm's
+native aquarium. CPU-online and idle uptime remain separate from load and
+fault-containment evidence. UART capture still requires the physical debug
+connection; USB cable logs are not early UART logs.
+
+MOB continues microSD qualification (MOB-0025 / KRN-0344) and native PCIe
+(PRT-0023). Only a bounded disposable MIND range may be written; Ubuntu and
+its boot package stay outside storage tests. Persistent dual boot, slots and
+rollback require native storage verification first. LNK's RAM transfer and
+KRN-0346 only unblock temporary uploads and do not satisfy persistence.
+
+Owned-track dependencies: [DRV](requests-DRV.md) for GMAC, AIC SDIO Wi-Fi,
+native HDMI and the NPU driver/runtime boundary; [BLT](requests-BLT.md) for
+AIC UART transport; KRN-0341 for NPU DMA/IRQ resources; APP's existing
+0171–0174 for wm's aquarium and independent intelligence/backend/rate/budget
+settings. These requests were explicitly renewed through Git. NPU execution
+on Ubuntu is not evidence of a native MIND driver, DMA isolation or runtime.
+
+
+### Baseline after the EHCI fix — 2026-12-11
+
+The [board record](../docs/boards/orangepi4pro-a733-bringup.md#ehci-receiver-and-normal-kernel-baseline--2026-12-11)
+records 22 passing native checks, two missing-RTC failures, two skips, and
+the unmeasured workers group. All eight CPUs are online. wm starts and
+survives usb_host replacement; actual HDMI/input confirmation is pending.
+No boot RNG seed is available. The existing entropy task KRN-0279 and the
+RTC driver request must be completed before their functionality is claimed.
+Native persistent storage/network/NPU are still separate unfinished steps.
+
+### Showcase on the native board — 2026-12-11
+
+The maintainer confirms transitions on HDMI with runtime `3d1b323c4c07`:
+anemone, travel and fish-eye. Two 60-second samples show 1180/1184 frames
+at target 20 FPS, mean background draw 28 ms and zero simulation time
+dropped. A 128 MiB memtest allocation kept its contents, refused an allocation
+beyond its quota and freed the allocation; kbench workers reports two
+measurements, zero failures. This is not yet an eight-way load test.
+
+The aquarium milestone is additionally **blocked by** APP's [water/sand
+switches and travelling-camera light correction](requests-APP.md#aquarium-watersand-switches-and-travelling-camera-light-correction-mob-2026-12-11).
+The maintainer reports unnatural light with the moving third-person camera,
+while fish-eye lighting looks natural. MOB checks the Ubuntu prototype too.
+
+
+### Native worker and recovery checks — 2026-12-11
+
+Trial 6 with the same runtime and an explicit memtest memory allowance
+completed seven counters, each 200,000 increments. A deliberate fault in
+one of three workers left the other two running to completion. A held
+parent and seven workers were placed on CPUs 0–7; under roughly one minute
+of seven-worker load, USB was replaced and CH340/Logitech re-enumerated
+while the workers and original shell survived. Killing the parent removed
+all seven workers. Ubuntu returned with its root, GPT and checked SD
+sectors unchanged. The [board record](../docs/boards/orangepi4pro-a733-bringup.md#seven-workers-fault-containment-and-usb-under-load--2026-12-11)
+pins the configuration and evidence. This is not yet a long soak, native
+persistent storage, networking or NPU execution.

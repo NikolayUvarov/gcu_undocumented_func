@@ -21,3 +21,21 @@ link's own part, three changes, tried in QEMU on 2026-12-10 with the first appli
 3. link should say that the files are volatile (gone at the next boot) when `files=` names a `ram:` directory. Its log says `data/link/` today. The wording on the wire and in mindlink/effector485 is LNK's.
 
 Points 1 and 2 need 205-KRN-0346's libmind. To make them on `claude/205-KRN-0346-live-link-files`, or on a branch from it, lets both land in one round. KRN's QEMU check (`iso_suite`'s `live_link_check`) passes only with point 1.
+
+
+### Filesystem-root qualification (MOB, 2026-12-10)
+
+The assertion above that put/get need no link change needs qualification
+before implementation is accepted. `libmind/src/fs.rs::use_scope` records
+the volume from its base: data/link selects the boot volume (empty name).
+`vfs_server::Root` requires that name to equal the scope's actual volume,
+which is ram for ram:link. Therefore init's new scope alone does not alias
+the volume for unchanged link. Coordinate the files= word with link's actual
+filesystem base and paths as well as run; retain VFS's root-name validation.
+Firmware upload must remain refused without its separate scope.
+
+This is MOB's companion request for 205-KRN-0343, merged with KRN's request
+above, not a second independent implementation. Check a digest-verified
+put/get, traversal refusal, replacement from the same root and loss on reboot
+in the combined tree before the A733 run. KRN was notified in
+KRN/2026-12-10T2047Z-MOB-live-scope-volume-must-match-link-root.md.

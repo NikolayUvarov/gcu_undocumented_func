@@ -25,11 +25,47 @@ const FILE: usize = 1;
 /// The background page's rows 1 to 5 while the picture is the aquarium (000-APP-0171), its Frames row the frames a
 /// second: what the pattern and the image do not need there.
 pub const SCENE_ROWS: [&str; 5] = ["Motion", "Camera", "Fish", "Scene light", "Animation"];
+/// The aquarium's intelligence (000-APP-0174): its rows after the others while the picture is the aquarium, the page
+/// scrolling down to them: on or off, where it runs, each fish's decisions a second and a step's time for them (µs).
+pub const MIND_ROWS: [&str; 4] = ["Fish brain", "Runs on", "Decisions", "Budget"];
+pub const MIND_ROW: usize = ROWS.len();
+const BRAIN_ROW: usize = MIND_ROW + 1;
+const RATE_ROW: usize = MIND_ROW + 2;
+const BUDGET_ROW: usize = MIND_ROW + 3;
+// The decisions' budgets offered, µs a step.
+const BUDGETS: [u16; 8] = [250, 500, 1000, 1500, 2000, 3000, 4000, 5000];
+/// The background page's rows: the aquarium's intelligence after the others.
+pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { MIND_ROWS.len() } else { 0 } }
+/// The first row the background page shows with row `row` chosen: it holds `ROWS.len()` rows, scrolling down to it.
+pub fn first_row(config: &Config, row: usize) -> usize { row.min(row_count(config) - 1).saturating_sub(ROWS.len() - 1) }
 // Whether row `row` is one of the aquarium's on its page.
-fn scene_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW) }
+fn scene_row(config: &Config, row: usize) -> bool {
+    config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (MIND_ROW..MIND_ROW + MIND_ROWS.len()).contains(&row))
+}
+// Whether the aquarium's Camera row chooses the fish the camera looks out of (`fish-eye`, 000-APP-0172).
+fn follow_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && row == 2 && config.aquarium.motion == aquarium::Motion::FishEye }
 /// The background page's row `row` by its name as the page shows it.
 pub fn row_name(config: &Config, row: usize) -> &'static str {
-    match row { 1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1], FRAMES_ROW if config.picture == Picture::Aquarium => "Frames", _ => ROWS[row] }
+    if follow_row(config, row) { return "Follow"; }
+    match row {
+        1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1],
+        FRAMES_ROW if config.picture == Picture::Aquarium => "Frames",
+        MIND_ROW.. if config.picture == Picture::Aquarium => MIND_ROWS.get(row - MIND_ROW).copied().unwrap_or(""),
+        _ => ROWS.get(row).copied().unwrap_or(""),
+    }
+}
+
+// The fish followed after `follow` a step on: `auto` before the live fish's numbers, in order, and after them again;
+// a number no fish has between those it falls between (000-APP-0172).
+fn next_follow(follow: aquarium::Follow, tags: &[u32], step: i32) -> aquarium::Follow {
+    use aquarium::Follow::{Auto, Number};
+    let found = match (follow, step < 0) {
+        (Auto, false) => tags.first().copied(),
+        (Auto, true) => tags.last().copied(),
+        (Number(n), false) => tags.iter().copied().find(|&t| t > n),
+        (Number(n), true) => tags.iter().copied().rev().find(|&t| t < n),
+    };
+    found.map_or(Auto, Number)
 }
 const PLACES: [Place; 5] = [Place::TopLeft, Place::TopRight, Place::Center, Place::BottomLeft, Place::BottomRight];
 // The speeds offered; the percentages go in fives.
@@ -42,9 +78,72 @@ pub const LAYOUTS: [&str; 2] = ["US (QWERTY)", "Russian (ЙЦУКЕН)"];
 pub const SWITCHES: [&str; 5] = ["Ctrl+Shift or Alt+Shift", "Ctrl+Shift", "Alt+Shift", "Caps Lock", "none"];
 /// The date and time page, and its rows: the fields, then the button.
 pub const DATE: usize = 2;
-/// The screen page and its rows: wm's scale, the pointer's size and its colour (000-APP-0061).
+/// The screen page and its rows: wm's scale, the pointer's size and its colour (000-APP-0061), the first screen's mode
+/// from the next start (000-APP-0111); below them, on a desk of several screens, a row for where each after the first
+/// stands (177-APP-0094), `PLACE_ROWS` named by its order.
 pub const SCREEN: usize = 5;
-pub const SCREEN_ROWS: [&str; 3] = ["Scale", "Pointer", "Colour"];
+pub const SCREEN_ROWS: [&str; 4] = ["Scale", "Pointer", "Colour", "Mode"];
+pub const PLACE_ROWS: [&str; 7] = ["Screen 2", "Screen 3", "Screen 4", "Screen 5", "Screen 6", "Screen 7", "Screen 8"];
+/// The sides and edges of the shell's `screen place NAME SIDE OTHER start|end` (display.wit 1.7's `place`).
+pub const SIDES: [&str; 4] = ["right-of", "left-of", "below", "above"];
+pub const ALIGNS: [&str; 2] = ["start", "end"];
+
+/// A screen of the desk as the screen page shows it (177-APP-0094): its name (`HDMI-A-1`) and its rectangle in pixels
+/// on the desk; the first screen first, as wm lays the desk out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeskScreen { pub name: String, pub x: usize, pub y: usize, pub width: usize, pub height: usize }
+
+/// The first screen's modes as the loader handed them over (handoff 46, 000-APP-0111): those the firmware lists, the
+/// one in use, and the one the loader takes at the next start as data/displays.txt asks (None: its own choice, auto).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScreenModes { pub listed: Vec<(u16, u16)>, pub now: (u16, u16), pub next: Option<(u16, u16)> }
+
+impl ScreenModes {
+    /// From the handoff's words (`width << 16 | height`), the framebuffer's size and data/displays.txt: its last
+    /// `mode first WIDTHxHEIGHT|auto` line, as the loader reads it; a mode not listed leaves the loader its own choice.
+    pub fn new(words: &[u32], now: (usize, usize), file: &str) -> Self {
+        let listed: Vec<(u16, u16)> = words.iter().map(|&w| ((w >> 16) as u16, w as u16)).collect();
+        let mut next = None;
+        for line in file.lines() {
+            let words: Vec<&str> = line.split_ascii_whitespace().collect();
+            let [mode, first, size] = words.as_slice() else { continue };
+            if !mode.eq_ignore_ascii_case("mode") || !first.eq_ignore_ascii_case("first") { continue; }
+            if size.eq_ignore_ascii_case("auto") { next = None; } else if let Some(wh) = mode_size(size) { next = Some(wh); }
+        }
+        Self { next: next.filter(|m| listed.contains(m)), listed, now: (now.0.min(65535) as u16, now.1.min(65535) as u16) }
+    }
+}
+
+// `1024x768` in any case: both sides 1 to 65535.
+fn mode_size(word: &str) -> Option<(u16, u16)> {
+    let (w, h) = word.split_once(['x', 'X'])?;
+    let (w, h) = (w.parse::<u16>().ok()?, h.parse::<u16>().ok()?);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// A mode as the shell's `screen mode` takes it, or `auto`.
+pub fn mode_text(mode: Option<(u16, u16)>) -> String { mode.map_or(String::from("auto"), |(w, h)| format!("{}x{}", w, h)) }
+
+/// Where screen `i` of `screens` stands, read from the rectangles: (side, the earlier screen it stands against, edge),
+/// indices in `SIDES`, `screens` and `ALIGNS`; the screen before it is tried first. None when it shares no earlier
+/// screen's edge at either end, as the compositor lays nothing so.
+pub fn place_of(screens: &[DeskScreen], i: usize) -> Option<(usize, usize, usize)> {
+    let s = screens.get(i)?;
+    (0..i.min(screens.len())).rev().find_map(|j| {
+        let o = &screens[j];
+        let rows = s.y < o.y + o.height && o.y < s.y + s.height;
+        let cols = s.x < o.x + o.width && o.x < s.x + s.width;
+        let side = if rows && s.x == o.x + o.width { 0 } else if rows && s.x + s.width == o.x { 1 } else if cols && s.y == o.y + o.height { 2 } else if cols && s.y + s.height == o.y { 3 } else { return None };
+        let (start, end) = if side < 2 { (s.y == o.y, s.y + s.height == o.y + o.height) } else { (s.x == o.x, s.x + s.width == o.x + o.width) };
+        if start { Some((side, j, 0)) } else if end { Some((side, j, 1)) } else { None }
+    })
+}
+
+/// A place as the screen page says it: `right-of DP-2 at its top`.
+pub fn place_text(screens: &[DeskScreen], (side, other, align): (usize, usize, usize)) -> String {
+    let edge = match (side < 2, align) { (true, 0) => "top", (true, _) => "bottom", (false, 0) => "left", (false, _) => "right" };
+    format!("{} {} at its {}", SIDES[side], screens.get(other).map_or("?", |s| s.name.as_str()), edge)
+}
 /// The network page (550-APP-0033) and its rows: a name, what Enter starts, and what it is for.
 pub const NETWORK: usize = 3;
 /// The sound page (000-APP-0076, 000-APP-0077) and its rows: the levels, set at once through the shell's `volume` and
@@ -118,6 +217,8 @@ pub struct Settings {
     pub page: usize, pub row: usize, pub on_pages: bool, pub file: InputLine, screen: (usize, usize),
     pub now: Option<((u32, u32, u32), u32)>, pub fields: [u32; 6], pub edited: bool, typed: Option<(u32, u32)>, pub clock_row: usize, pub zone: i32,
     pub message: Option<String>, pub shell: bool, pub screen_row: usize, pub pixels: (usize, usize), pub scale: u16, pub net_row: usize,
+    /// The aquarium's fish followed and every live fish's number, as wm last logged them (000-APP-0172).
+    pub fish: (Option<u32>, Vec<u32>),
     /// On the keyboard page: the layout and switch as the shell last answered (indices in `LAYOUTS` and `SWITCHES`;
     /// None: not read), and its row.
     pub keymap: Option<(usize, usize)>, pub key_row: usize,
@@ -133,6 +234,9 @@ pub struct Settings {
     pub country: Option<WifiCountry>,
     /// The machine's name as the shell last answered it (000-APP-0123; None: not read), and the name being typed.
     pub machine: Option<String>, pub hostname: InputLine,
+    /// On the screen page: the desk's screens as wm last laid them out (177-APP-0094; one or none: no place rows), and
+    /// the place asked for each since, as an index of its choices, until the screens are read again.
+    pub desk: Vec<DeskScreen>, pub asked: Vec<Option<usize>>, pub modes: ScreenModes,
 }
 
 /// Where the station's country came from (wifi.wit 1.2): not known yet; the user's choice; announced by `announced` of
@@ -212,7 +316,7 @@ impl Browser {
 
 /// What a key or a click did.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Outcome { Stay, Close, Changed(Config), SetClock { date: u32, seconds: u32 }, SetZone { west: bool, minutes: u32 }, SetKeymap { layout: usize, switch: usize }, Run(String), SetHostname(String), Level(String) }
+pub enum Outcome { Stay, Close, Changed(Config), SetClock { date: u32, seconds: u32 }, SetZone { west: bool, minutes: u32 }, SetKeymap { layout: usize, switch: usize }, Run(String), SetHostname(String), Level(String), Screen(String) }
 
 /// A zone's name: `UTC`, `UTC+03:00`, `UTC-05:30`.
 pub fn zone_name(minutes: i32) -> String {
@@ -238,11 +342,54 @@ impl Settings {
         let mut file = InputLine::new();
         if let Some(name) = config.picture.file() { for ch in name.chars() { file.insert(ch); } }
         Self { page: 0, row: 0, on_pages: true, file, screen, now: None, fields: [2026, 1, 1, 0, 0, 0], edited: false, typed: None, clock_row: 0, zone: 0, message: None, shell: false,
-               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, machine: None, hostname: InputLine::new() }
+               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default() }
     }
 
     /// The grid became `screen` cells at `scale` (000-APP-0061): the window is centred on it anew.
     pub fn resize(&mut self, screen: (usize, usize), scale: u16) { (self.screen, self.scale) = (screen, scale); }
+
+    /// The desk's screens as wm laid them out (177-APP-0094): the places asked before are forgotten, the rectangles say
+    /// where each stands now.
+    pub fn set_desk(&mut self, desk: Vec<DeskScreen>) {
+        self.asked = alloc::vec![None; desk.len()];
+        self.desk = desk;
+        self.screen_row = self.screen_row.min(self.screen_count() - 1);
+    }
+
+    /// The screen page's row chosen, by name (`Scale`, `Screen 2`).
+    pub fn screen_row_name(&self) -> &'static str { SCREEN_ROWS.get(self.screen_row).or_else(|| PLACE_ROWS.get(self.screen_row - SCREEN_ROWS.len())).copied().unwrap_or("") }
+
+    /// The screen page's rows: its three, and a place for each screen after the first (at most `PLACE_ROWS`).
+    pub fn screen_count(&self) -> usize { SCREEN_ROWS.len() + self.desk.len().saturating_sub(1).min(PLACE_ROWS.len()) }
+
+    // Screen `i`'s place as the page shows it: the one asked for since the screens were read, else the rectangles'.
+    fn place_now(&self, i: usize) -> Option<usize> {
+        self.asked.get(i).copied().flatten().or_else(|| place_of(&self.desk, i).map(|(side, other, align)| other * 8 + side * 2 + align))
+    }
+
+    // Screen `i`'s place stepped by `step` through its choices (each earlier screen, each side, each edge; round): the
+    // shell's line that sets it, which keeps it in data/displays.txt.
+    fn place_step(&mut self, i: usize, step: i32) -> Outcome {
+        if !self.shell { self.message = Some(String::from("Placing a screen needs the shell's commands, which wm does not hold")); return Outcome::Stay; }
+        let count = 8 * i;
+        let next = match self.place_now(i) { Some(at) if step < 0 => (at + count - 1) % count, Some(at) => (at + 1) % count, None if step < 0 => count - 1, None => 0 };
+        let (other, side, align) = (next / 8, next % 8 / 2, next % 2);
+        if let Some(asked) = self.asked.get_mut(i) { *asked = Some(next); }
+        self.message = None;
+        Outcome::Screen(format!("screen place {} {} {} {}", self.desk[i].name, SIDES[side], self.desk[other].name, ALIGNS[align]))
+    }
+
+    // The first screen's mode at the next start stepped by `step` through auto and the modes listed (round): the shell's
+    // line that keeps it in data/displays.txt for the loader.
+    fn mode_step(&mut self, step: i32) -> Outcome {
+        if !self.shell { self.message = Some(String::from("Choosing the mode needs the shell's commands, which wm does not hold")); return Outcome::Stay; }
+        if self.modes.listed.is_empty() { self.message = Some(String::from("The loader listed no modes: none can be chosen here")); return Outcome::Stay; }
+        let choices: Vec<Option<(u16, u16)>> = core::iter::once(None).chain(self.modes.listed.iter().copied().map(Some)).collect();
+        let at = choices.iter().position(|&c| c == self.modes.next).unwrap_or(0);
+        let next = choices[if step < 0 { (at + choices.len() - 1) % choices.len() } else { (at + 1) % choices.len() }];
+        (self.modes.next, self.message) = (next, None);
+        Outcome::Screen(format!("screen mode {}", mode_text(next)))
+    }
 
     /// The scale's choices on this screen: auto, then each scale offered (`crate::scale::offered`).
     pub fn scales(&self) -> Vec<Option<u16>> { core::iter::once(None).chain(crate::scale::offered(self.pixels).map(Some)).collect() }
@@ -263,6 +410,8 @@ impl Settings {
     // The screen page's row `row` stepped by `step` (+1, -1; each goes round): the configuration changed, or a line
     // saying why it stays.
     fn screen_step(&mut self, config: &Config, row: usize, step: i32) -> Outcome {
+        if row >= SCREEN_ROWS.len() { return self.place_step(row - SCREEN_ROWS.len() + 1, step); }
+        if row == 3 { return self.mode_step(step); }
         let round = |at: usize, len: usize| if step < 0 { (at + len - 1) % len } else { (at + 1) % len };
         let changed = match row {
             0 => self.rescaled(config, step),
@@ -283,8 +432,13 @@ impl Settings {
     pub fn screen_rows(&self, config: &Config) -> Vec<(&'static str, String)> {
         let pointer = match config.pointer { None => format!("auto ({}%)", self.scale), Some(crate::pointer::NONE) => String::from("none"), Some(s) => format!("{}%", s) };
         let colour = crate::pointer::COLOURS.get(config.pointer_colour).map_or("white", |c| c.0);
-        Vec::from([(SCREEN_ROWS[0], format!("< {} >", self.scale_text(config.scale))), (SCREEN_ROWS[1], format!("< {} >", pointer)),
-                   (SCREEN_ROWS[2], format!("< {} >", colour))])
+        let mut rows = Vec::from([(SCREEN_ROWS[0], format!("< {} >", self.scale_text(config.scale))), (SCREEN_ROWS[1], format!("< {} >", pointer)),
+                   (SCREEN_ROWS[2], format!("< {} >", colour)), (SCREEN_ROWS[3], format!("< {} > now {}", mode_text(self.modes.next), mode_text(Some(self.modes.now))))]);
+        for (i, name) in (1..self.desk.len()).zip(PLACE_ROWS) {
+            let at = self.place_now(i).map(|at| (at % 8 / 2, at / 8, at % 2));
+            rows.push((name, format!("{} < {} >", self.desk[i].name, at.map_or(String::from("where the desk put it"), |p| place_text(&self.desk, p)))));
+        }
+        rows
     }
 
     /// The clock as `wm` read it: the fields follow it until the user changes one.
@@ -367,10 +521,18 @@ impl Settings {
             let range = |(lo, hi): (u8, u8)| (lo..=hi).collect::<Vec<u8>>();
             match row {
                 1 => a.motion = aquarium::MOTIONS[cycle(aquarium::MOTIONS.iter().position(|m| m.1 == a.motion).unwrap_or(0), aquarium::MOTIONS.len())].1,
+                2 if follow_row(config, row) => a.follow = next_follow(a.follow, &self.fish.1, step),
                 2 => a.speed = next(&range(aquarium::SPEED), a.speed, step),
                 3 => a.density = next(&range(aquarium::DENSITY), a.density, step),
                 4 => a.brightness = next(&(aquarium::BRIGHTNESS.0..=aquarium::BRIGHTNESS.1).step_by(10).collect::<Vec<u8>>(), a.brightness, step),
                 5 => a.paused = !a.paused,
+                MIND_ROW => a.intelligence = !a.intelligence,
+                BRAIN_ROW => {
+                    let backends = aquarium::brain::BACKENDS;
+                    a.brain = backends[cycle(backends.iter().position(|b| b.1 == a.brain).unwrap_or(0), backends.len())].1;
+                }
+                RATE_ROW => a.brain_rate = next(&range(aquarium::brain::RATES), a.brain_rate, step),
+                BUDGET_ROW => a.brain_budget = next(&BUDGETS, a.brain_budget, step),
                 _ => a.fps = next(&range(aquarium::FPS), a.fps, step),
             }
             return (c != *config).then_some(c);
@@ -471,7 +633,7 @@ impl Settings {
         if self.page == SCREEN {
             let step = match key.code() {
                 Code::Up => { (self.screen_row, self.message) = (self.screen_row.saturating_sub(1), None); return Outcome::Stay }
-                Code::Down => { (self.screen_row, self.message) = ((self.screen_row + 1).min(SCREEN_ROWS.len() - 1), None); return Outcome::Stay }
+                Code::Down => { (self.screen_row, self.message) = ((self.screen_row + 1).min(self.screen_count() - 1), None); return Outcome::Stay }
                 Code::Left => -1,
                 Code::Right | Code::Enter => 1,
                 Code::Char if key.char() == Some(' ') => 1,
@@ -479,9 +641,11 @@ impl Settings {
             };
             return self.screen_step(config, self.screen_row, step);
         }
+        // The aquarium's last rows go with it when another picture came meanwhile.
+        self.row = self.row.min(row_count(config) - 1);
         match key.code() {
             Code::Up => { (self.row, self.message) = (self.row.saturating_sub(1), None); Outcome::Stay }
-            Code::Down => { (self.row, self.message) = ((self.row + 1).min(ROWS.len() - 1), None); Outcome::Stay }
+            Code::Down => { (self.row, self.message) = ((self.row + 1).min(row_count(config) - 1), None); Outcome::Stay }
             Code::F(3) if self.row == FILE && !scene_row(config, FILE) => { self.browse(); Outcome::Stay }
             _ if self.row == FILE && !scene_row(config, FILE) => match self.file.key(key) {
                 Edit::Submit if self.file.as_str().trim().is_empty() => { self.browse(); Outcome::Stay }
@@ -641,9 +805,18 @@ impl Settings {
 
     // Why row `row` did not change.
     fn why(&self, config: &Config, row: usize, step: i32) -> String {
+        if follow_row(config, row) { return String::from("No fish here to follow yet: auto takes the nearest that comes"); }
         if scene_row(config, row) {
             let a = &config.aquarium;
-            let value = match row { 2 => format!("{}", a.speed), 3 => format!("{}", a.density), 4 => format!("{}%", a.brightness), FRAMES_ROW => format!("{} a second", a.fps), _ => String::new() };
+            let value = match row {
+                2 => format!("{}", a.speed),
+                3 => format!("{}", a.density),
+                4 => format!("{}%", a.brightness),
+                FRAMES_ROW => format!("{} a second", a.fps),
+                RATE_ROW => format!("{} a second", a.brain_rate),
+                BUDGET_ROW => format!("{} us a step", a.brain_budget),
+                _ => String::new(),
+            };
             return format!("{} is at its {} already: {}", row_name(config, row), if step < 0 { "lowest" } else { "highest" }, value);
         }
         let file = self.file.as_str().trim();
@@ -689,8 +862,8 @@ impl Settings {
             if cy < PAGES.len() { self.open(cy); self.on_pages = true; }
             return Outcome::Stay;
         }
-        if self.page == 0 && (1..=ROWS.len()).contains(&cy) {
-            (self.row, self.on_pages, self.message) = (cy - 1, false, None);
+        if self.page == 0 && (1..=ROWS.len()).contains(&cy) && first_row(config, self.row) + cy - 1 < row_count(config) {
+            (self.row, self.on_pages, self.message) = (first_row(config, self.row) + cy - 1, false, None);
             if self.row != FILE { return self.changed(config, self.row, 0); }
             if self.file.as_str().trim().is_empty() { self.browse(); return Outcome::Stay; }
             // The picture's own file clicked: the choice of another (a file typed but not taken waits for Enter).
@@ -718,7 +891,7 @@ impl Settings {
             return Outcome::Stay;
         }
         // The screen page: a click on a row chooses it and steps it on.
-        if self.page == SCREEN && (1..=SCREEN_ROWS.len()).contains(&cy) {
+        if self.page == SCREEN && (1..=self.screen_count()).contains(&cy) {
             (self.screen_row, self.on_pages) = (cy - 1, false);
             return self.screen_step(config, self.screen_row, 1);
         }
@@ -752,11 +925,29 @@ impl Settings {
         // The aquarium's rows in place of the image's and the pattern's (000-APP-0171).
         let a = &config.aquarium;
         let seed = a.seed.map_or_else(|| String::from("a new reef at each start"), |s| format!("reef {} (data/wm.conf)", s));
-        let scene = [String::from(if a.motion == aquarium::Motion::Travel { "< travel >  the camera swims on, stopping at each anemone" } else { "< aquarium >  the camera stays at the anemone" }),
-                     format!("< {} >  0 holds the camera, 5 the reef's pace, 10 fast", a.speed), format!("< {} >  1 few to 5 many", a.density),
+        let motion = match a.motion {
+            aquarium::Motion::Aquarium => String::from("< aquarium >  the camera stays at the anemone"),
+            aquarium::Motion::Travel => String::from("< travel >  the camera swims on, stopping at each anemone"),
+            aquarium::Motion::FishEye => String::from("< fish-eye >  through a fish's eyes"),
+            aquarium::Motion::Showcase => format!("< showcase >  anemone {} s, travel {} s, a fish {} s", a.show.anemone, a.show.travel, a.show.fish),
+        };
+        let (followed, here) = (self.fish.0, self.fish.1.len());
+        let camera = match (a.motion, a.follow) {
+            (aquarium::Motion::FishEye, aquarium::Follow::Auto) => format!("< auto >  the nearest fish{}", followed.map_or(String::new(), |t| format!(": fish {} of {}", t, here))),
+            (aquarium::Motion::FishEye, aquarium::Follow::Number(n)) if followed == Some(n) => format!("< fish {} >  of {} fish here", n, here),
+            (aquarium::Motion::FishEye, aquarium::Follow::Number(n)) => format!("< fish {} >  not here: {}", n, followed.map_or(String::from("none followed"), |t| format!("fish {} instead", t))),
+            _ => format!("< {} >  0 holds the camera, 5 the reef's pace, 10 fast", a.speed),
+        };
+        let scene = [motion, camera, format!("< {} >  1 few to 5 many", a.density),
                      format!("< {}% >", a.brightness), format!("< {} >  {}", if a.paused { "paused" } else { "on" }, seed)];
-        for (i, value) in scene.into_iter().enumerate() { rows[i + 1] = (SCENE_ROWS[i], value); }
+        for (i, value) in scene.into_iter().enumerate() { rows[i + 1] = (row_name(config, i + 1), value); }
         rows[FRAMES_ROW] = ("Frames", format!("< {} a second >  5 to 20", a.fps));
+        // The fish's intelligence, apart from the camera's motion (000-APP-0174).
+        let name = a.brain.name();
+        rows.extend([(MIND_ROWS[0], String::from(if a.intelligence { "< on >  a model steers the fish, at its cost" } else { "< off >  the fish steer by their rules" })),
+                     (MIND_ROWS[1], if a.brain.available() { format!("< {} >", name) } else { format!("< {} >  refused: MIND Core has no {} backend yet", name, name.to_uppercase()) }),
+                     (MIND_ROWS[2], format!("< {} a second >  for each fish, 1 to 10", a.brain_rate)),
+                     (MIND_ROWS[3], format!("< {} us a step >  250 to 5000", a.brain_budget))]);
         rows
     }
 
@@ -788,12 +979,15 @@ impl Settings {
             if let Some(why) = &b.why { grid.text_max(x, inner.bottom().saturating_sub(3), why, w, theme.accent); }
             grid.text_max(x, inner.bottom().saturating_sub(2), &note, w, theme.accent);
         } else if self.page == 0 {
-            grid.text(x, inner.y, "The desktop background, kept in data/wm.conf:", theme.dialog);
-            for (i, (name, value)) in self.rows(config).iter().enumerate() {
+            // The rows that fit, scrolled down to the chosen one; the title says which way more are.
+            let (rows, first) = (self.rows(config), first_row(config, self.row));
+            let more = match (first > 0, rows.len() > first + ROWS.len()) { (true, true) => "  ↑↓ more rows", (true, false) => "  ↑ more rows", (false, true) => "  ↓ more rows", _ => "" };
+            grid.text_max(x, inner.y, &format!("The desktop background, kept in data/wm.conf:{}", more), w, theme.dialog);
+            for (i, (name, value)) in rows.iter().enumerate().skip(first).take(ROWS.len()) {
                 let chosen = !self.on_pages && self.row == i;
                 let line = format!("{:<11} {}", name, value);
-                grid.text_padded(x, inner.y + 1 + i, &line, w, if chosen { theme.selected } else { theme.dialog });
-                if chosen && i == FILE && !scene_row(config, FILE) { cursor = Some((x + 12 + self.file.cursor_chars(), inner.y + 1 + i)); }
+                grid.text_padded(x, inner.y + 1 + i - first, &line, w, if chosen { theme.selected } else { theme.dialog });
+                if chosen && i == FILE && !scene_row(config, FILE) { cursor = Some((x + 12 + self.file.cursor_chars(), inner.y + 1 + i - first)); }
             }
             if let Some(message) = &self.message { grid.text_max(x, inner.y + 1 + ROWS.len(), message, w, theme.accent); }
         } else if self.page == SOUND {
@@ -824,6 +1018,8 @@ impl Settings {
                 let chosen = !self.on_pages && self.screen_row == i;
                 grid.text_padded(x, inner.y + 1 + i, &format!("{:<11} {}", name, value), w, if chosen { theme.selected } else { theme.dialog });
             }
+            let mode = String::from("Mode: the first screen's from the next start, by the shell.");
+            let places = (self.desk.len() > 1).then(|| format!("{} screens: a place is set by the shell, in data/displays.txt.", self.desk.len()));
             let lines = [format!("The screen: {} × {} pixels.", self.pixels.0, self.pixels.1),
                          format!("At {}%: cells of {} × {} pixels, {} × {} of them.", self.scale, cw, ch, cols, rows),
                          format!("auto: the largest scale leaving {} × {} pixels at 100%.", crate::scale::AUTO_ROOM.0, crate::scale::AUTO_ROOM.1),
@@ -831,9 +1027,12 @@ impl Settings {
                          format!("Each leaves {} × {} cells or more. Windows and the", crate::scale::FEWEST.0, crate::scale::FEWEST.1),
                          String::from("background's lines grow with the scale."),
                          format!("The pointer: {} × {} pixels; auto draws it at the scale.", pw, ph)];
-            let below = inner.y + 2 + SCREEN_ROWS.len();
-            for (i, line) in lines.iter().enumerate() { grid.text_max(x, below + i, line, w, theme.dialog); }
-            if let Some(message) = &self.message { grid.text_max(x, below + lines.len(), message, w, theme.accent); }
+            // On several screens the places come first; the scale's lines follow while they fit, the message last.
+            let below = inner.y + 2 + self.screen_count();
+            let room = (inner.y + inner.h).saturating_sub(below + 1);
+            let shown: Vec<&String> = core::iter::once(&mode).chain(places.iter()).chain(lines.iter()).take(room).collect();
+            for (i, line) in shown.iter().enumerate() { grid.text_max(x, below + i, line, w, theme.dialog); }
+            if let Some(message) = &self.message { grid.text_max(x, below + shown.len(), message, w, theme.accent); }
         } else if self.page == KEYBOARD {
             grid.text_max(x, inner.y, "The keyboard, set at once through the shell (keymap):", w, theme.dialog);
             for (i, (name, value)) in self.keymap_rows().iter().enumerate() {

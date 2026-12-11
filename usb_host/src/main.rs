@@ -7,8 +7,10 @@ extern crate alloc;
 // class its badge names and moves data through the buffer it lends. Ports are scanned every SCAN_MS, so devices may
 // come and go. Events are polled (no interrupt line); while an isochronous stream runs, every STREAM_MS. EHCI
 // controllers beside (ehci.rs), and the OHCI each Allwinner SoC's EHCI has as its companion (ohci.rs, 100004-DRV-0067).
+// The first xHCI may be a board's DWC3, put in host mode first (dwc3.rs, 205-DRV-0136).
 mod classes;
 mod close;
+mod dwc3;
 mod ehci;
 mod hub;
 mod iso_ring;
@@ -1299,7 +1301,9 @@ fn start_xhci(nth: usize, bar_slot: usize, dma_slot: usize, slot: &mut Option<Co
     let tag = Tag(nth as u8);
     if nth > 0 && mind::dev::cap_info(bar_slot).0 != mind::abi::CAP_KIND_MMIO { return; }
     let (Ok(mmio), Ok(dma)) = (Mmio::map(bar_slot), Dma::map(dma_slot)) else { mind::println!("[USB] {}NO CONTROLLER OR DMA REGION", tag); return };
-    let Some(xhci) = Xhci::init(mmio, dma, nth as u8) else { mind::println!("[USB] {}CONTROLLER DID NOT START", tag); return };
+    // A board's DWC3 (205-DRV-0136): init names `snps,dwc3` in the arguments, and its node has no PCI configuration.
+    let node = Some(dwc3::node(mind::process::args_str())).filter(|n| nth == 0 && n.dwc3 && mind::dev::device_config(bar_slot, 0).is_err());
+    let Some(xhci) = dwc3::before_xhci(node, Core(mmio), |window| Xhci::init(window.0, dma, nth as u8, node.is_some())) else { mind::println!("[USB] {}CONTROLLER DID NOT START", tag); return };
     let config = |offset| mind::dev::device_config(bar_slot, offset).unwrap_or(0);
     if nth == 0 { mind::println!("[USB] XHCI: {} PORTS, {} SLOTS", xhci.ports(), xhci.slots); }
     else { mind::println!("[USB] XHCI {}: {:04X}:{:04X}, {} PORTS, {} SLOTS", nth, config(0) & 0xFFFF, config(0) >> 16, xhci.ports(), xhci.slots); }
@@ -1311,6 +1315,22 @@ fn start_xhci(nth: usize, bar_slot: usize, dma_slot: usize, slot: &mut Option<Co
     // Every root port's status at start: bit 0 a device, bits 10-13 its speed, bits 5-8 the link state.
     for port in 1..=xhci.ports() { mind::println!("[USB] {}PORT {} PORTSC {:08X}", tag, port, xhci.port_status(port)); }
     *slot = Some(Controller { xhci, devices: [None; MAX_DEVICES], generation: 0, root_failed: 0, step: "", root_tries: [0; 64], no_isochronous: false, suspects: [None; 4], restarts: 0, since: mind::time::uptime_ms() as u64 });
+}
+
+// A DWC3 node's whole range (205-DRV-0136): the xHCI at 0, the core's globals at 0xC100.
+struct Core(Mmio);
+impl dwc3::Registers for Core {
+    fn len(&self) -> usize { self.0.len() }
+    fn read32(&self, offset: usize) -> u32 { self.0.read32(offset) }
+    fn write32(&self, offset: usize, value: u32) { self.0.write32(offset, value) }
+    fn now_us(&self) -> u64 { mind::time::monotonic_ns() / 1_000 }
+    // A millisecond or more is slept; less is spun.
+    fn pause_us(&self, us: u64) {
+        if us >= 1_000 { mind::time::sleep((us / 1_000) as usize); return; }
+        let until = mind::time::monotonic_ns() + us * 1_000;
+        while mind::time::monotonic_ns() < until { core::hint::spin_loop(); }
+    }
+    fn say(&self, line: core::fmt::Arguments) { mind::println!("{}", line); }
 }
 
 // EHCI `nth` init granted (211-DRV-0004): its own registers and DMA region. For a board's node with a companion, the

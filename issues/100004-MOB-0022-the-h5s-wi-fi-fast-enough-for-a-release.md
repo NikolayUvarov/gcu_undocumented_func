@@ -1,6 +1,20 @@
 # 100004-MOB-0022 — The H5's Wi-Fi fast enough for a release through Effector
 
-**Type:** driver (`bcm_fmac`'s data path) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-03: the cause measured on the board and fixed in `bcm_fmac`, the firmware's glomming; a 31 MB release through Effector confirmed on the H5; the frame ring drafted for NET, weak on a weak link) · **Blocked by:** — (the ring: NET's answer on `wlanfm.wit` 1.1, and MOB's fix of its weakness) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-11.5, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver (`bcm_fmac`'s data path) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-11: throughput fix in `main` since e7632f474; bounded pump/meter since 3a466f51c; weak-link ring and long-load validation remain) · **Blocked by:** weak-link ring correction and coordinated NET interface landing; NET has answered the draft · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-11.5, MC-12.1, MC-12.2, MC-12.3
+
+## Status reconciliation — 2026-12-11
+
+The glomming/call-overhead changes landed in `e7632f474` on 2026-12-03;
+the bounded pump and interval meter in `3a466f51c` on 2026-12-09.
+NET answered the ring proposal on December 3: the shape is accepted,
+conditional on fixing weak-link behavior, source checks and bounded
+attach failure. The interface/radio pair must then land together.
+The `c76bde026` ring draft is not in main. NET-0109's no-ring queue fix
+is in main (`a1046e5df`), but its H5 loaded rerun remains distinct.
+The successful updates below do not close sustained-loss/weak-link criteria.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 
@@ -27,7 +41,8 @@ An SDIO card at mmc1's 50 MHz module clock (12.5 MHz card clock, four lines) mov
 - [x] `bcm_fmac`'s part made and host-tested; what is not `bcm_fmac`'s asked of its track (NET, KRN, EFF, below).
 - [x] Throughput before and after, measured on the board (below).
 - [x] A release through Effector confirmed by `init` on the H5 (202612031120, below).
-- [ ] The frame ring through the station: NET's answer on the draft, and the ring as good as calls on a weak link.
+- [x] NET's answer on the frame-ring draft: shape accepted with explicit conditions on 2026-12-03.
+- [ ] The coordinated frame-ring implementation and evidence that it is as good as calls on a weak link.
 
 ## Measured on the board (2026-12-03)
 
@@ -182,6 +197,6 @@ The same driver was then deployed in combined source `51ea90c03`, confirmed H5 r
 
 ## Related
 
-[100004-MOB-0015](100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.md) (`bcm_fmac`, `wlanfm.wit`),
+[100004-MOB-0015](../issues-done/100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.done) (`bcm_fmac`, `wlanfm.wit`),
 [100004-NET-0103](100004-NET-0103-a-fullmac-radio-that-wlan-drives.md) (`wlan`'s FullMAC side),
 [100004](100004-two-allwinner-boards-before-the-phone.md).

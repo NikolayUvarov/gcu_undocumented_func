@@ -14,15 +14,16 @@ use alloc::vec;
 use alloc::vec::Vec;
 use mind::abi::*;
 use mind::gfx::Screen;
-use mind::idl::loader;
+use mind::idl::{display, loader};
 use mind::idl::window::{self as api, Placement};
 use mind::input::Input;
 use mind::ipc::{self, Endpoint, Message};
 use mind::keys::Key;
-use mind::mem::Mapping;
+use mind::mem::{Mapping, Pages};
 use mind::tui::{Rect, Terminal, DARK};
 use mind::window::{Kind, Surface, STATE_CLOSE, TITLE};
 use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
+use wm::damage::{Damage, Px};
 use wm::desk::{Action, Content, Mode, Win, Wm, BACKGROUND};
 use wm::menu::{self, Kind as ProgramKind};
 
@@ -31,11 +32,20 @@ use wm::menu::{self, Kind as ProgramKind};
 // REQUEST_SHELL: the shell's commands, for the menu's Shell item, the shell's own window (211-APP-0044).
 // REQUEST_BATTERY: the battery service's client, for the top bar's item and the background's line, passed on (211-APP-0070).
 // SLOT_WIFI: a copy of the shell's client of the Wi-Fi station (shell.wit 1.5), passed on to wifi from Settings (550-APP-0033).
-// 64 MiB: the desktop background's frame and picture (000-APP-0047, 000-APP-0050), up to 4 MiB each, and a picture's
-// file of up to 32 MiB as it is decoded, beside the rest.
-mind::request!(REQUEST_WINDOW_MANAGER | REQUEST_FILES | REQUEST_SYSINFO | REQUEST_GPIO | REQUEST_CAMERA | REQUEST_SHELL | REQUEST_BATTERY | REQUEST_NET_COUNTERS | REQUEST_CLIPBOARD, memory: 64);
+// REQUEST_DISPLAY: the compositor's client, for the desk over every screen that wm draws and lends it (177-APP-0094).
+// 128 MiB: the desktop background's frame and picture (000-APP-0047, 000-APP-0050), up to 4 MiB each, and a picture's
+// file of up to 32 MiB as it is decoded, beside the rest; the desk of up to four screens (display.wit 1.7), 4 bytes a
+// pixel: three 2560x1600 and one 1920x1080 hold 57 MiB.
+mind::request!(REQUEST_WINDOW_MANAGER | REQUEST_FILES | REQUEST_SYSINFO | REQUEST_GPIO | REQUEST_CAMERA | REQUEST_SHELL | REQUEST_BATTERY | REQUEST_NET_COUNTERS | REQUEST_CLIPBOARD | REQUEST_DISPLAY, memory: 128);
 
 const BROKER: Endpoint = Endpoint(SLOT_WINDOW);
+const DISPLAY: Endpoint = Endpoint(SLOT_DISPLAY);
+// How long wm waits for the compositor's desk calls; how often it reads the screens again; how long after the compositor
+// refused the desk (wm not in front) it is offered again (177-APP-0094).
+const DESK_MS: u32 = 1000;
+const SCREENS_MS: usize = 2000;
+const SCREENS_QUIET_MS: usize = 30_000;
+const LEND_MS: usize = 250;
 const RECEIVE: usize = 9; // leases, wake endpoints and the program client arrive here
 const SCOPE: usize = 13; // a file client confined to one directory, for a program that asks for one file
 const SYNC_MS: usize = 250;
@@ -429,18 +439,35 @@ fn read_file(path: &str, limit: usize) -> Option<Vec<u8>> {
     (file.read_at(0, &mut data).ok()? == data.len()).then_some(data)
 }
 
+// The first screen's modes as the loader handed them over (handoff 46), and the one data/displays.txt asks for at the
+// next start (000-APP-0111).
+fn screen_modes(info: &BootInfo) -> wm::settings::ScreenModes {
+    let count = (info.screen_mode_count as usize).min(info.screen_modes.len());
+    let file = read_file("data/displays.txt", 64 << 10).unwrap_or_default();
+    wm::settings::ScreenModes::new(&info.screen_modes[..count], (info.width, info.height), core::str::from_utf8(&file).unwrap_or(""))
+}
+
 // The desktop's background as data/wm.conf says (000-APP-0047): the default without the file; what is not understood
 // is logged and left at the default.
-fn backdrop(screen: &Screen) -> (Backdrop, Option<String>) {
-    let config = match read_file(background::FILE, 64 << 10) {
+fn backdrop(config: Config, screen: &Screen) -> (Backdrop, Option<String>) {
+    let (mut backdrop, problem) = Backdrop::new(config, (screen.width, screen.height), &mut |file| read_file(file, 32 << 20));
+    backdrop.clock = clock_us;
+    (backdrop, problem)
+}
+
+// The monotonic clock in µs, which times the fish's decisions (000-APP-0174).
+fn clock_us() -> u64 { mind::time::monotonic_ns() / 1000 }
+
+// data/wm.conf, or the default without it; what is not understood is logged.
+fn read_config() -> Config {
+    match read_file(background::FILE, 64 << 10) {
         Some(data) => {
             let (config, problems) = Config::parse(&String::from_utf8_lossy(&data));
             for problem in &problems { mind::println!("[WM] {}: {}", background::FILE, problem); }
             config
         }
         None => Config::default(),
-    };
-    Backdrop::new(config, (screen.width, screen.height), &mut |file| read_file(file, 32 << 20))
+    }
 }
 
 // The background's configuration into data/wm.conf, for the next wm too (000-APP-0048).
@@ -503,7 +530,8 @@ fn cpu_times() -> Option<(u64, u64)> {
 
 // The background's pixels in the cells `cells` (indices in a grid `cols` wide, of `cell` pixels, in order): neighbours
 // in a row as one rectangle, filled by runs of one colour (000-APP-0091). How many cells it painted.
-fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop) -> usize {
+// On a lent desk, each cell painted is in `damage` (177-APP-0094).
+fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop, damage: &mut Damage) -> usize {
     let mut fill = |x: usize, y: usize, w: usize, h: usize, colour: u32| screen.fill(x, y, w, h, colour);
     let (mut painted, mut run): (usize, Option<(usize, usize)>) = (0, None); // the run of cells: its first and its length
     let mut flush = |run: (usize, usize)| {
@@ -512,6 +540,7 @@ fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: us
     };
     for index in cells {
         painted += 1;
+        damage.cell(index, cols, origin, cell);
         // The reef's glyph in its cell (000-APP-0171), the information's pixels over it where they are drawn; the frame's
         // pixels elsewhere.
         if let Some(c) = backdrop.cell(index % cols, index / cols) {
@@ -542,15 +571,60 @@ fn place_reef(backdrop: &mut Backdrop, term: &Terminal, cell: (usize, usize)) ->
     problem
 }
 
-// `[WM] AQUARIUM SEED 3 (RANDOM): TRAVEL ON 160X50 CELLS, 181 KIB, 10 FRAMES A SECOND` when a reef started: the seed
-// gives the same reef again (`aquarium-seed`).
+// `[WM] AQUARIUM SEED 3 (RANDOM): TRAVEL ON 160X50 CELLS, 181 KIB, 10 FRAMES A SECOND` when a reef started or its
+// motion changed: the seed gives the same reef again (`aquarium-seed`).
 fn reef_line(backdrop: &mut Backdrop) {
     if !core::mem::take(&mut backdrop.started) { return; }
     let Some(scene) = backdrop.scene.as_ref() else { return };
-    let motion = if scene.settings.motion == wm::aquarium::Motion::Travel { "TRAVEL" } else { "AQUARIUM" };
+    let motion = wm::aquarium::MOTIONS.iter().find(|m| m.1 == scene.settings.motion).map_or("aquarium", |m| m.0).to_uppercase();
     let grid = scene.grid();
     mind::println!("[WM] AQUARIUM SEED {} ({}): {} ON {}X{} CELLS, {} KIB, {} FRAMES A SECOND", scene.seed, if scene.settings.seed.is_some() { "SET" } else { "RANDOM" }, motion,
                    grid.cols, grid.rows, scene.workspace() / 1024, scene.settings.fps);
+}
+
+// The fish the aquarium follows and Showcase's phase, each when it changed, and a fish number no fish has (000-APP-0172):
+// `[WM] AQUARIUM FOLLOWS FISH 7 (CLOWN, 0.94 LONG)`, `[WM] AQUARIUM SHOWCASE: FISH`. The Settings page learns the live
+// fish's numbers from it.
+fn fish_lines(backdrop: &mut Backdrop, manager: &mut Wm) {
+    let Some(scene) = backdrop.scene.as_mut() else { return };
+    if let Some(n) = scene.refused.take() {
+        let kept = scene.world().followed().map_or(String::from("the camera goes on"), |f| format!("fish {} followed", f.0));
+        mind::println!("[WM] AQUARIUM FOLLOW {} REFUSED: NO FISH HAS THAT NUMBER; {}", n, kept.to_uppercase());
+    }
+    let (follow, phase) = scene.news();
+    match follow {
+        Some(Some((tag, design, length))) => mind::println!("[WM] AQUARIUM FOLLOWS FISH {} ({}, {}.{:02} LONG)", tag, format!("{:?}", design).to_uppercase(), length >> 16, ((length & 0xFFFF) * 100) >> 16),
+        Some(None) => mind::println!("[WM] AQUARIUM FOLLOWS NO FISH: THE CAMERA TRAVELS"),
+        None => {}
+    }
+    if let Some((phase, station)) = phase {
+        let name = match phase {
+            wm::aquarium::Phase::Anemone => format!("ANEMONE {}", station),
+            wm::aquarium::Phase::Travel => String::from("TRAVEL"),
+            wm::aquarium::Phase::ToFish => String::from("TO A FISH"),
+            wm::aquarium::Phase::Fish => String::from("FISH"),
+            wm::aquarium::Phase::FromFish => String::from("FROM THE FISH"),
+            wm::aquarium::Phase::Return => format!("TO ANEMONE {}", station),
+        };
+        mind::println!("[WM] AQUARIUM SHOWCASE: {}", name);
+    }
+    if let Some(mind) = scene.mind_news() { mind::println!("[WM] AQUARIUM INTELLIGENCE {}", mind_line(mind, &scene.brain)); }
+    manager.fish = scene.world().tags();
+    if let Mode::Settings(settings) = &mut manager.mode { settings.fish.clone_from(&manager.fish); }
+}
+
+// The fish's intelligence as the log says it, at the start and when it changed (000-APP-0174): `OFF: THE FISH STEER BY
+// THEIR RULES`, `ON REFUSED: NO NPU BACKEND ON MIND CORE YET; …`, `ON: CPU, STEERING-V1, …`.
+fn mind_line(mind: wm::aquarium::Mind, chosen: &wm::aquarium::brain::Brain) -> String {
+    use wm::aquarium::{brain, Refusal};
+    const RULES: &str = "THE FISH STEER BY THEIR RULES";
+    match mind {
+        None => format!("OFF: {}", RULES),
+        Some(Err(Refusal::Backend(b))) => format!("ON REFUSED: NO {} BACKEND ON MIND CORE YET; {}", b.name().to_uppercase(), RULES),
+        Some(Err(Refusal::Memory)) => format!("ON REFUSED: NO MEMORY FOR THE STEERING MODEL; {}", RULES),
+        Some(Ok(b)) => format!("ON: {}, STEERING-V1, EACH FISH AT MOST {} TIMES A SECOND, AT MOST {} DECISIONS A STEP WITHIN {} US", b.name().to_uppercase(),
+                               chosen.rate(), brain::PER_STEP, chosen.budget_us()),
+    }
 }
 
 // The background's frame time, logged at the first frame and then once a minute (000-APP-0091): what drawing it and
@@ -569,6 +643,12 @@ impl FrameTimes {
             let world = scene.world();
             mind::println!("[WM] AQUARIUM STEP {}: {} FISH ({} MADE, {} GONE), SEGMENT {}, {} MS DROPPED, {} KIB, {}", world.steps, world.fish.len(), world.made,
                            world.retired, world.origin, scene.dropped_ms, scene.workspace() / 1024, wm::background::memory_line(free));
+            mind::println!("[WM] AQUARIUM FOOD: {} MORSELS HERE, {} EATEN", world.morsels_here(), world.eaten);
+            // The intelligence's work and cost while on (000-APP-0174).
+            if let (Some(Ok(backend)), b) = (scene.mind(), &scene.brain) {
+                mind::println!("[WM] AQUARIUM BRAIN {}: {} DECISIONS, {} PUT OFF, {} WAITING, {} US A STEP ON AVERAGE, {} US AT MOST", backend.name().to_uppercase(), b.made,
+                               b.put_off, b.waiting(), b.spent_us / b.steps.max(1), b.worst_us);
+            }
         }
         *self = FrameTimes { logged: true, ..FrameTimes::default() };
     }
@@ -626,6 +706,104 @@ fn draw_pointer(screen: &Screen, x: usize, y: usize, size: (usize, usize), colou
             if let Some(color) = wm::pointer::pixel(size, colour, col, row) { screen.pixel(x + col, y + row, color); }
         }
     }
+}
+
+// The desk wm draws for the compositor to show across the screens (177-APP-0094, display.wit 1.7): its memory, the
+// generation and the screens it was laid for (in pixels, the first first, with their names), whether the compositor
+// took it, and when to offer it again after a refusal.
+struct Lent { pages: Pages, generation: u32, size: (usize, usize), screens: Vec<Px>, names: Vec<String>, taken: bool, retry: usize }
+
+impl Lent {
+    // Its screens by name and place in pixels, the first first, for Settings' screen page (177-APP-0094).
+    fn named(&self) -> Vec<wm::settings::DeskScreen> {
+        self.names.iter().zip(&self.screens).map(|(name, &(x, y, width, height))| wm::settings::DeskScreen { name: name.clone(), x, y, width, height }).collect()
+    }
+    // A desk of `desk`'s size, or None with no screen or without the memory.
+    fn new(desk: &display::Desk) -> Option<Self> {
+        let (w, h) = (desk.width as usize, desk.height as usize);
+        let list: Vec<&display::Screen> = desk.screens.as_slice().iter().filter(|s| s.first).chain(desk.screens.as_slice().iter().filter(|s| !s.first)).collect();
+        if w == 0 || h == 0 || list.is_empty() { return None; }
+        let pages = Pages::new(w * h * 4)?;
+        let screens = list.iter().map(|s| (s.x as usize, s.y as usize, s.width as usize, s.height as usize)).collect();
+        Some(Self { pages, generation: desk.generation, size: (w, h), screens, names: list.iter().map(|s| String::from(s.name.as_str())).collect(), taken: false, retry: 0 })
+    }
+    // Its pixels as a screen: `size`, the stride its width.
+    fn screen(&self) -> Screen { unsafe { Screen::at(self.pages.address() as *mut u32, self.size.0, self.size.1, self.size.0) } }
+    // The first screen's rectangle on it.
+    fn first(&self) -> Px { self.screens.first().copied().unwrap_or((0, 0, self.size.0, self.size.1)) }
+    // `3286X1080, GENERATION 4: boot 1920X1080 AT 1366,0; HDMI-A-1 1366X768 AT 0,0`
+    fn line(&self) -> String {
+        let screens: Vec<String> = self.screens.iter().zip(&self.names).map(|(&(x, y, w, h), name)| format!("{} {}X{} AT {},{}", name, w, h, x, y)).collect();
+        format!("{}X{}, GENERATION {}: {}", self.size.0, self.size.1, self.generation, screens.join("; "))
+    }
+}
+
+// The log's line for the desk: `DESK 3286X1080, GENERATION 4: … DRAWN BY WM (desk = auto)`, or why wm draws its own
+// screen alone.
+fn desk_said(seen: Option<&display::Desk>, lent: Option<&Lent>, mode: background::Lend) -> String {
+    let mode = background::LENDS.iter().find(|l| l.1 == mode).map_or("auto", |l| l.0);
+    match (seen, lent) {
+        (_, Some(l)) => format!("DESK {} DRAWN BY WM (desk = {})", l.line(), mode),
+        (None, None) => String::from("DESK: NO ANSWER FROM THE COMPOSITOR (display.wit 1.7): THE FIRST SCREEN ALONE"),
+        (Some(d), None) if background::LENDS.iter().any(|l| l.0 == mode && l.1.lends(d.screens.len())) =>
+            format!("DESK {}X{}: NO MEMORY FOR IT, OR THE COMPOSITOR REFUSED IT: THE FIRST SCREEN ALONE", d.width, d.height),
+        (Some(d), None) => format!("DESK: {} SCREEN{}, NOT LENT (desk = {}): THE OTHERS SHOW THE FIRST", d.screens.len(), if d.screens.len() == 1 { "" } else { "S" }, mode),
+    }
+}
+
+// What a frame changed, shown on the screens it is on (177-APP-0094): the desk offered first (the compositor shows all of
+// it then), then one rectangle for each screen the frame changed.
+enum Shown { Done, Relay, Refused(String) }
+fn show_desk(l: &mut Lent, damage: &mut Damage, now: usize) -> Shown {
+    use display::DeskError;
+    if !l.taken {
+        if now < l.retry { return Shown::Done; }
+        let Ok(handle) = l.pages.share() else { return Shown::Refused(String::from("ITS MEMORY COULD NOT BE SHARED")) };
+        let answer = mind::idl::wire::with_timeout(DESK_MS, || display::desk_surface(DISPLAY, l.generation, handle));
+        let _ = mind::ipc::drop_cap(handle); // the compositor maps its own
+        return match answer {
+            Ok(Ok(())) => { l.taken = true; damage.take(); mind::println!("[WM] DESK LENT: {}", l.line()); Shown::Done }
+            // Not in front: offered again a moment later.
+            Ok(Err(DeskError::Denied)) => { l.retry = now + LEND_MS; Shown::Done }
+            Ok(Err(DeskError::Stale)) => Shown::Relay,
+            Ok(Err(error)) => Shown::Refused(format!("REFUSED ({:?})", error)),
+            Err(error) => { l.retry = now + LEND_MS; mind::println!("[WM] DESK: NO ANSWER TO desk-surface ({:?}); OFFERED AGAIN", error); Shown::Done }
+        };
+    }
+    for (x, y, w, h) in damage.take() {
+        let at = |v: usize| v.min(u16::MAX as usize) as u16;
+        match mind::idl::wire::with_timeout(DESK_MS, || display::desk_drawn(DISPLAY, at(x), at(y), at(w), at(h))) {
+            Ok(Ok(())) => {}
+            Ok(Err(DeskError::Stale)) => return Shown::Relay,
+            // The lease is gone: the desk is offered again.
+            Ok(Err(_)) => { l.taken = false; return Shown::Done; }
+            Err(error) => { mind::println!("[WM] DESK: NO ANSWER TO desk-drawn ({:?})", error); damage.all(); return Shown::Done; }
+        }
+    }
+    Shown::Done
+}
+
+// The desk now, as the compositor lays it out; None without its client or its answer.
+fn desk_now() -> Option<display::Desk> {
+    if !holds(SLOT_DISPLAY) { return None; }
+    mind::idl::wire::with_timeout(DESK_MS, || display::screens(DISPLAY)).ok()
+}
+
+// wm's cells over the desk's screens, the grid of `term` starting at pixel `origin` (Terminal centres it); one screen,
+// the grid, without a desk.
+fn layout_of(lent: Option<&Lent>, term: &Terminal, cell: (usize, usize), origin: (usize, usize)) -> wm::screens::Layout {
+    let (cols, rows) = (term.cols(), term.rows());
+    let Some(l) = lent else { return wm::screens::layout((cols, rows), &[]) };
+    wm::screens::from_pixels((cols * cell.0, rows * cell.1), &placed_of(l, origin), cell)
+}
+
+// The desk's screens in pixels of the grid that starts at pixel `origin`, the first first.
+fn placed_of(l: &Lent, origin: (usize, usize)) -> Vec<wm::screens::Placed> {
+    let clip = |at: usize, len: usize, o: usize| (at.saturating_sub(o), (at + len).saturating_sub(o.max(at)));
+    l.screens.iter().enumerate().map(|(i, &(x, y, w, h))| {
+        let ((x, width), (y, height)) = (clip(x, w, origin.0), clip(y, h, origin.1));
+        wm::screens::Placed { x, y, width, height, first: i == 0 }
+    }).collect()
 }
 
 mind::entry!(main);
@@ -690,10 +868,19 @@ fn main(info: &'static BootInfo) {
         other => { mind::println!("[WM] ATTACH FAILED: {:?}", other); return; }
     }
     if holds(SLOT_FILE) { mind::fs::use_endpoint(Endpoint(SLOT_FILE)); }
-    let Some(screen) = Screen::new(info) else { return };
-    let pixels = (screen.width, screen.height);
+    let Some(own) = Screen::new(info) else { return };
+    let config = read_config();
+    // The desk over every screen (177-APP-0094): wm draws it and lends it to the compositor where wm.conf's `desk` says
+    // so (`auto`: with more than one screen); else its own screen, which the first shows and the others mirror.
+    let mut seen = desk_now();
+    let mut lent = seen.as_ref().filter(|d| config.desk.lends(d.screens.len())).and_then(Lent::new);
+    mind::println!("[WM] {}", desk_said(seen.as_ref(), lent.as_ref(), config.desk));
+    let mut screen = lent.as_ref().map_or(own, Lent::screen);
+    // The first screen's pixels, for the scale and Settings.
+    let mut pixels = lent.as_ref().map_or((own.width, own.height), |l| { let f = l.first(); (f.2, f.3) });
     // The scale as data/wm.conf says, or auto for this screen (000-APP-0061).
-    let (mut backdrop, problem) = backdrop(&screen);
+    let (mut backdrop, problem) = backdrop(config, &screen);
+    backdrop.area = lent.as_ref().map(Lent::first);
     let mut scale = wm::scale::resolve(backdrop.config.scale, pixels);
     let mut cell = wm::scale::cell(scale);
     let Some(mut term) = Terminal::scaled(screen, cell) else { return };
@@ -702,6 +889,9 @@ fn main(info: &'static BootInfo) {
     backdrop.seed = mind::random::u64().unwrap_or_else(|| mind::time::uptime_ms() as u64) as u32;
     let problem = place_reef(&mut backdrop, &term, cell).or(problem);
     let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new() };
+    fish_lines(&mut backdrop, &mut manager.wm);
+    manager.wm.modes = screen_modes(info);
+    manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
     (manager.wm.pixels, manager.wm.scale, backdrop.zoom) = (pixels, scale, scale as usize);
     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS ON {}X{}", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, pixels.0, pixels.1);
     mind::println!("{}", pointer_line(&backdrop.config, scale));
@@ -768,7 +958,13 @@ fn main(info: &'static BootInfo) {
     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
     mind::input::pointer(true);
     // The pointer's pixel on the screen: mind::input follows a mouse's movement or a tablet's position (issue 161).
-    let (mut px, mut py) = (screen.width / 2, screen.height / 2);
+    let middle = |lent: Option<&Lent>, screen: &Screen| lent.map_or((screen.width / 2, screen.height / 2), |l| { let f = l.first(); (f.0 + f.2 / 2, f.1 + f.3 / 2) });
+    let (mut px, mut py) = middle(lent.as_ref(), &screen);
+    // What each frame changed on the lent desk, the grid as it was last drawn there and its cursor; when the screens are
+    // read again; whether to lay the desk out anew, and the generation the compositor refused a desk of (177-APP-0094).
+    let mut damage = Damage::new(lent.as_ref().map_or(&[][..], |l| &l.screens[..]));
+    let (mut last_cells, mut last_cursor): (Vec<mind::tui::Cell>, Option<(usize, usize)>) = (Vec::new(), None);
+    let (mut next_screens, mut rebuild, mut refused): (usize, bool, Option<u32>) = (0, false, None);
     // Where the pointer was drawn last, and its size then; the pixels it covers (215-PRT-0018).
     let mut shown_pointer: Option<(usize, usize, (usize, usize))> = None;
     let mut under: Vec<u32> = Vec::new();
@@ -795,6 +991,58 @@ fn main(info: &'static BootInfo) {
         let mut relayout = first;
         let mut busy = false;
         first = false;
+        // The screens laid out anew, or wm's scale changed (177-APP-0094): a desk of the new generation (or none, or the
+        // same at another scale), the grid, the windows and the background over it, everything drawn again.
+        if core::mem::take(&mut rebuild) {
+            let now_desk = desk_now();
+            let lends = now_desk.as_ref().is_some_and(|d| backdrop.config.desk.lends(d.screens.len()) && refused != Some(d.generation));
+            let same = lends && lent.as_ref().is_some_and(|l| now_desk.as_ref().is_some_and(|d| d.generation == l.generation));
+            if !same {
+                let was_taken = lent.as_ref().is_some_and(|l| l.taken);
+                drop(lent.take()); // its memory before the next's
+                lent = if lends { now_desk.as_ref().and_then(Lent::new) } else { None };
+                if lent.is_none() && was_taken { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
+                mind::println!("[WM] {}", desk_said(now_desk.as_ref(), lent.as_ref(), backdrop.config.desk));
+            }
+            seen = now_desk;
+            let size = (screen.width, screen.height);
+            screen = lent.as_ref().map_or(own, Lent::screen);
+            pixels = lent.as_ref().map_or((own.width, own.height), |l| { let f = l.first(); (f.2, f.3) });
+            let wanted = wm::scale::resolve(backdrop.config.scale, pixels);
+            if let Some(grid) = Terminal::scaled(screen, wm::scale::cell(wanted)) {
+                let changed_scale = wanted != scale;
+                (scale, cell, term) = (wanted, wm::scale::cell(wanted), grid);
+                if let Some((_, gx, gy)) = term.screen() { (x0, y0) = (gx, gy); }
+                manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
+                manager.wm.set_screens(lent.as_ref().map_or_else(Vec::new, Lent::named));
+                manager.wm.pixels = pixels;
+                // The background over the new desk, or at the new scale.
+                if (screen.width, screen.height) != size {
+                    let (seed, cpu, traffic) = (backdrop.seed, core::mem::take(&mut backdrop.cpu), core::mem::take(&mut backdrop.traffic));
+                    let (fresh, problem) = Backdrop::new(backdrop.config.clone(), (screen.width, screen.height), &mut |file| read_file(file, 32 << 20));
+                    backdrop = fresh;
+                    backdrop.clock = clock_us;
+                    (backdrop.seed, backdrop.cpu, backdrop.traffic) = (seed, cpu, traffic);
+                    if let Some(problem) = problem { mind::println!("[WM] {}", problem); manager.wm.notice = Some(problem); }
+                }
+                backdrop.area = lent.as_ref().map(Lent::first);
+                backdrop.zoom = scale as usize;
+                if let Some(problem) = place_reef(&mut backdrop, &term, cell) { mind::println!("[WM] {}", problem); manager.wm.notice = Some(problem); }
+                manager.wm.desk.background = backdrop.shown();
+                (shown_background, shown_pointer) = (Vec::new(), None);
+                (px, py) = middle(lent.as_ref(), &screen);
+                screen.clear(0);
+                (next_pattern, next_info) = (0, 0);
+                damage = Damage::new(lent.as_ref().map_or(&[][..], |l| &l.screens[..]));
+                (last_cells, last_cursor) = (Vec::new(), None);
+                // The frames' new places, logged before the scale's line, which a reader of the log waits for.
+                mind::println!("[WM] {}", manager.wm.status());
+                if changed_scale {
+                    mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS, {}X{} OF THEM", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, term.cols(), term.rows());
+                }
+                relayout = true;
+            }
+        }
         if let Some(clip) = clip {
             let front = if matches!(manager.wm.mode, Mode::Normal) { manager.wm.desk.focused().map_or(0, |w| w.owner) } else { 0 };
             if clip_front != Some(front) && mind::clipboard::front(clip, front).is_ok() { clip_front = Some(front); }
@@ -814,7 +1062,14 @@ fn main(info: &'static BootInfo) {
                         None => { if matches!(manager.wm.mode, Mode::Normal) && !mind::keys::is_modifier(event.key) { manager.forward(word); } continue; }
                     }
                 }
-                Input::Pointer(p) => {
+                Input::Pointer(mut p) => {
+                    // Screens of different sizes leave parts of the desk on none: a move that ends there is put back on
+                    // the nearest pixel of a screen (177-APP-0094, 177-KRN-0347).
+                    let off = lent.as_ref().filter(|l| l.screens.len() > 1).zip(mind::input::pointer_pixel());
+                    if let Some((gx, gy)) = off.and_then(|(l, (gx, gy))| wm::screens::put_back(&placed_of(l, (x0, y0)), gx, gy)) {
+                        mind::input::pointer_to(gx, gy);
+                        (p.x, p.y) = mind::input::pointer_cell().unwrap_or((p.x, p.y));
+                    }
                     if let Some((gx, gy)) = mind::input::pointer_pixel() { (px, py) = (x0 + gx, y0 + gy); }
                     manager.wm.now = mind::time::uptime_ms(); // for a double click on a title (211-APP-0046)
                     manager.wm.pointer_scroll(p.x, p.y, p.buttons, p.wheel, p.across)
@@ -875,12 +1130,19 @@ fn main(info: &'static BootInfo) {
                     manager.wm.notice = Some(text);
                 }
                 Action::Detach => {
+                    // The screens show the first again at once (177-APP-0094); the compositor would at wm's end too.
+                    if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
                     let _ = api::detach(BROKER);
                     mind::println!("[WM] DETACHED: {} WINDOWS KEPT", manager.lives.len());
                     mind::println!("[WM] DONE");
                     return;
                 }
-                Action::CloseAll => { manager.close_all(); mind::println!("[WM] DONE"); return; }
+                Action::CloseAll => {
+                    manager.close_all();
+                    if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
+                    mind::println!("[WM] DONE");
+                    return;
+                }
                 Action::SetClock { date, seconds } => {
                     // The shell sets the clock at once for wm, which it started (000-APP-0060): no question, no window
                     // of its own; Settings stay open and show the clock as it now is.
@@ -943,6 +1205,20 @@ fn main(info: &'static BootInfo) {
                     }
                     manager.wm.notice = Some(text);
                 }
+                Action::Screen(line) => {
+                    // A line of the screen page for the shell. A screen's place (177-APP-0094): `screen place`, taken at
+                    // once as it changes no authority, gives it to the compositor and keeps it in data/displays.txt; the
+                    // screens are read again at once, the desk laid out anew from them. The first screen's mode
+                    // (000-APP-0111): `screen mode`, taken at once from the window manager the shell started, keeps it
+                    // there for the loader at the next start; the page shows what the file asks for now.
+                    let text = if !holds(SLOT_SHELL) { String::from("The screen page needs the shell's commands, which wm does not hold") }
+                        else { shell_line(&line).unwrap_or_else(|why| why) };
+                    mind::println!("[WM] SCREEN PAGE {}: {}", line, text);
+                    manager.wm.modes = screen_modes(info);
+                    if let Mode::Settings(settings) = &mut manager.wm.mode { (settings.message, settings.modes) = (Some(text.clone()), manager.wm.modes.clone()); }
+                    manager.wm.notice = Some(text);
+                    next_screens = 0;
+                }
                 Action::SetHostname(name) => {
                     // The machine's name through the shell, at once as the clock (shell.wit 1.11, 000-APP-0123); the shell
                     // checks it is a name and keeps it in data/machine/name.
@@ -986,9 +1262,10 @@ fn main(info: &'static BootInfo) {
                 Action::Settings(config) => {
                     // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf.
                     let saved = save(&config);
-                    let pointer_before = (backdrop.config.pointer, backdrop.config.pointer_colour);
+                    let (pointer_before, desk_before) = ((backdrop.config.pointer, backdrop.config.pointer_colour), backdrop.config.desk);
                     let problem = backdrop.change(config, &mut |file| read_file(file, 32 << 20));
                     reef_line(&mut backdrop);
+                    fish_lines(&mut backdrop, &mut manager.wm);
                     manager.wm.background = backdrop.config.clone();
                     manager.wm.desk.background = backdrop.shown();
                     (next_pattern, next_info) = (0, 0);
@@ -1003,22 +1280,15 @@ fn main(info: &'static BootInfo) {
                         let colour = wm::pointer::COLOURS.get(backdrop.config.pointer_colour).map_or("white", |c| c.0);
                         manager.wm.notice = Some(format!("Settings: the pointer is {}% and {}, kept in data/wm.conf", wm::pointer::percent(backdrop.config.pointer, scale), colour));
                     }
-                    // A new scale (000-APP-0061): the grid is made anew at its cells, the frames keep their share of
-                    // the screen, and everything is drawn again.
+                    // A new scale (000-APP-0061): the grid is made anew at its cells before the next frame (the `rebuild`
+                    // above), the frames keeping their share of each screen, and everything is drawn again.
                     let wanted = wm::scale::resolve(backdrop.config.scale, pixels);
                     if wanted != scale {
-                        if let Some(grid) = Terminal::scaled(screen, wm::scale::cell(wanted)) {
-                            (scale, cell, term) = (wanted, wm::scale::cell(wanted), grid);
-                            if let Some((_, gx, gy)) = term.screen() { (x0, y0) = (gx, gy); }
-                            manager.wm.rescale(term.cols(), term.rows(), scale);
-                            backdrop.zoom = scale as usize;
-                            if let Some(problem) = place_reef(&mut backdrop, &term, cell) { mind::println!("[WM] {}", problem); manager.wm.notice = Some(problem); }
-                            (shown_background, shown_pointer, px, py) = (Vec::new(), None, screen.width / 2, screen.height / 2);
-                            screen.clear(0);
-                            mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS, {}X{} OF THEM", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, term.cols(), term.rows());
-                            manager.wm.notice = Some(format!("Settings: the scale is {}%{}, kept in data/wm.conf", scale, if backdrop.config.scale.is_none() { " (auto)" } else { "" }));
-                        }
+                        rebuild = true;
+                        manager.wm.notice = Some(format!("Settings: the scale is {}%{}, kept in data/wm.conf", wanted, if backdrop.config.scale.is_none() { " (auto)" } else { "" }));
                     }
+                    // Another `desk` in wm.conf (177-APP-0094): the screens laid out again.
+                    if backdrop.config.desk != desk_before { rebuild = true; }
                 }
                 Action::Pointer { id, x, y, buttons, wheel, across } => {
                     manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
@@ -1041,6 +1311,15 @@ fn main(info: &'static BootInfo) {
         manager.modifiers(mind::input::modifiers());
         let now = mind::time::uptime_ms();
         if now - last_sync >= SYNC_MS { last_sync = now; if manager.sync() { relayout = true; mind::println!("[WM] {}", manager.wm.status()); } }
+        // A screen offered, gone or placed anew (177-APP-0094): the desk laid out again at the next frame.
+        if now >= next_screens && holds(SLOT_DISPLAY) {
+            next_screens = now + SCREENS_MS;
+            match desk_now() {
+                Some(d) => if seen.as_ref().map(|s| s.generation) != Some(d.generation) { mind::println!("[WM] DESK: THE SCREENS CHANGED, GENERATION {}", d.generation); rebuild = true; },
+                // No answer: not asked again for a while, so that the frames do not wait for it.
+                None => next_screens = now + SCREENS_QUIET_MS,
+            }
+        }
         if let Some(id) = shell_window.filter(|&id| manager.wm.desk.get(id).is_some()) {
             manager.wm.desk.raise(id);
             shell_window = None;
@@ -1137,6 +1416,7 @@ fn main(info: &'static BootInfo) {
         if backdrop.shown() && (pattern_due || now >= next_info) {
             if pattern_due {
                 backdrop.advance(now - last_pattern);
+                fish_lines(&mut backdrop, &mut manager.wm);
                 // The aquarium keeps its frames a second: the next frame is due an interval after this one was, not after
                 // it began late, unless it is a whole interval late (000-APP-0171).
                 let interval = backdrop.interval();
@@ -1202,6 +1482,7 @@ fn main(info: &'static BootInfo) {
         }
         let drawn = Elapsed::start();
         if changed || relayout {
+            let cell_px = cell;
             let focused_cursor = manager.wm.desk.focus().and_then(|id| manager.live(id)).and_then(|l| l.surface.cursor());
             let owner = {
                 let mut grid = term.grid();
@@ -1210,6 +1491,19 @@ fn main(info: &'static BootInfo) {
                 let (owner, cursor) = manager.wm.draw(&mut grid, &DARK, &mut cell, focused_cursor);
                 // The cells still showing the background after everything was drawn (000-APP-0047).
                 let cells: Vec<bool> = if backdrop.shown() { (0..grid.cols * grid.rows).map(|i| grid.get(i % grid.cols, i / grid.cols) == BACKGROUND).collect() } else { Vec::new() };
+                // On a lent desk, the cells that changed since it was last drawn, and the cursor's (177-APP-0094).
+                if lent.is_some() {
+                    let count = grid.cols * grid.rows;
+                    if last_cells.len() != count { damage.all(); last_cells = (0..count).map(|i| grid.get(i % grid.cols, i / grid.cols)).collect(); }
+                    for (i, last) in last_cells.iter_mut().enumerate() {
+                        let shown = grid.get(i % grid.cols, i / grid.cols);
+                        if shown != *last { *last = shown; damage.cell(i, grid.cols, (x0, y0), cell_px); }
+                    }
+                    if cursor != last_cursor {
+                        for (x, y) in [last_cursor, cursor].into_iter().flatten() { damage.cell(y * grid.cols + x, grid.cols, (x0, y0), cell_px); }
+                        last_cursor = cursor;
+                    }
+                }
                 drop(grid);
                 term.set_cursor(cursor);
                 (owner, cells)
@@ -1220,6 +1514,7 @@ fn main(info: &'static BootInfo) {
             // `pointer = none` is 0 × 0: no cell under it.
             if let Some((sx, sy, (aw, ah))) = shown_pointer.take().filter(|&(_, _, (aw, ah))| aw > 0 && ah > 0) {
                 for cy in (sy.saturating_sub(y0) / cell.1)..=((sy + ah - 1).saturating_sub(y0) / cell.1) { for cx in (sx.saturating_sub(x0) / cell.0)..=((sx + aw - 1).saturating_sub(x0) / cell.0) { term.touch(cx, cy); touched.push(cy * term.cols() + cx); } }
+                damage.add((sx, sy, aw, ah));
                 relayout = true;
             }
             term.present();
@@ -1227,18 +1522,21 @@ fn main(info: &'static BootInfo) {
             // The background in the cells that just became the desktop's, those under the pointer, or all when it moved.
             if !cells.is_empty() {
                 let fresh = |i: &usize| cells[*i] && (background_moved || !shown_background.get(*i).copied().unwrap_or(false) || touched.contains(i));
-                if paint(&screen, (x0, y0), cell, cols, (0..cells.len()).filter(fresh), &backdrop) == 0 { frame_began = None; }
+                if paint(&screen, (x0, y0), cell, cols, (0..cells.len()).filter(fresh), &backdrop, &mut damage) == 0 { frame_began = None; }
             } else { frame_began = None; }
             shown_background = cells;
             if relayout { pixels = manager.wm.desk.windows.iter().filter(|w| w.content == Content::Pixels).map(|w| w.id).collect(); }
             for id in pixels {
                 let (Some(index), Some(live)) = (manager.wm.desk.index(id), manager.live(id)) else { continue };
-                blit(&screen, (x0, y0), cell, &owner, cols, index, manager.wm.desk.content(id), &live.surface);
+                let inner = manager.wm.desk.content(id);
+                blit(&screen, (x0, y0), cell, &owner, cols, index, inner, &live.surface);
+                damage.add((x0 + inner.x * cell.0, y0 + inner.y * cell.1, inner.w * cell.0, inner.h * cell.1));
             }
             if manager.wm.pointer.is_some() {
                 let size = wm::pointer::size(wm::pointer::percent(backdrop.config.pointer, scale));
                 under = save_under(&screen, px, py, size);
                 draw_pointer(&screen, px, py, size, backdrop.config.pointer_colour);
+                damage.add((px, py, size.0, size.1));
                 shown_pointer = Some((px, py, size));
             }
             if busy { moves.add(false, drawn.elapsed()); }
@@ -1247,17 +1545,30 @@ fn main(info: &'static BootInfo) {
             // pixels it covered put back (215-PRT-0018).
             let moved = manager.wm.pointer.is_some() && shown_pointer.is_some_and(|(sx, sy, _)| (sx, sy) != (px, py));
             let repainted = background_moved && !shown_background.is_empty();
-            if repainted || moved { if let Some((sx, sy, size)) = shown_pointer { put_under(&screen, sx, sy, size, &under); } }
-            if repainted { paint(&screen, (x0, y0), cell, term.cols(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop); }
+            if repainted || moved { if let Some((sx, sy, size)) = shown_pointer { put_under(&screen, sx, sy, size, &under); damage.add((sx, sy, size.0, size.1)); } }
+            if repainted { paint(&screen, (x0, y0), cell, term.cols(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop, &mut damage); }
             if repainted || moved {
                 if let Some((sx, sy, size)) = shown_pointer.as_mut() {
                     if moved { (*sx, *sy) = (px, py); }
                     under = save_under(&screen, *sx, *sy, *size);
                     draw_pointer(&screen, *sx, *sy, *size, backdrop.config.pointer_colour);
+                    damage.add((*sx, *sy, size.0, size.1));
                 }
                 if moved { moves.add(true, drawn.elapsed()); }
             }
             if !repainted { frame_began = None; }
+        }
+        // What the frame changed, shown on its screens; a desk refused for good gives way to wm's own screen.
+        if let Some(l) = lent.as_mut() {
+            match show_desk(l, &mut damage, mind::time::uptime_ms()) {
+                Shown::Done => {}
+                Shown::Relay => { mind::println!("[WM] DESK STALE: THE SCREENS CHANGED, LAID OUT AGAIN"); rebuild = true; }
+                Shown::Refused(why) => {
+                    mind::println!("[WM] DESK {}: THE FIRST SCREEN ALONE UNTIL THE SCREENS CHANGE", why);
+                    refused = Some(l.generation);
+                    rebuild = true;
+                }
+            }
         }
         if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();

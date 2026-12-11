@@ -508,6 +508,9 @@ pub enum Action {
     SetHostname(String),
     /// A level of the sound page, through the shell's `volume` or `mic` (000-APP-0076, 000-APP-0077).
     Level(String),
+    /// A line of the screen page for the shell: a screen's place, `screen place` (177-APP-0094), or the first screen's
+    /// mode at the next start, `screen mode` (000-APP-0111).
+    Screen(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -637,6 +640,8 @@ pub struct Wm {
     pub lister: crate::settings::Lister,
     /// The battery as last read (211-APP-0070), None without one; its item shows the minutes in place of the charge.
     pub battery: Option<Power>,
+    /// The aquarium's fish followed and every live fish's number (000-APP-0172), for the Settings page.
+    pub fish: (Option<u32>, Vec<u32>),
     pub battery_minutes: bool,
     /// MIND Hub's requests that wait for the user, as `improve` last saw them (100003-APP-0153): a mark left of the battery.
     pub hub: Vec<u64>,
@@ -649,8 +654,29 @@ pub struct Wm {
     /// The screen in pixels and wm's scale in percent, which Settings' screen page shows and changes (000-APP-0061).
     pub pixels: (usize, usize),
     pub scale: u16,
+    /// The desk's screens by name and place in pixels, as last laid out (177-APP-0094), for the screen page's places.
+    pub screens: Vec<crate::settings::DeskScreen>,
+    /// The first screen's modes and the one at the next start (000-APP-0111), for Settings' screen page.
+    pub modes: crate::settings::ScreenModes,
     // The last press on a title: the window, the cell and when.
     title_press: Option<(u32, usize, usize, usize)>,
+    // The screen the desktop menu was opened on (177-APP-0094).
+    menu_screen: usize,
+}
+
+/// Cell (x, y) of the desk within `r`; just past its far corner, where no dialog inside it is, when outside it
+/// (177-APP-0094).
+fn local(r: Rect, x: usize, y: usize) -> (usize, usize) { if r.contains(x, y) { (x - r.x, y - r.y) } else { (r.w, r.h) } }
+
+/// `draw` in a grid of `r`'s cells, copied from `grid` and back: what is drawn there keeps within that screen.
+fn within<T>(grid: &mut Grid, r: Rect, draw: impl FnOnce(&mut Grid) -> T) -> T {
+    if r == grid.area() { return draw(grid); }
+    let (w, h) = (r.w.min(grid.cols.saturating_sub(r.x)), r.h.min(grid.rows.saturating_sub(r.y)));
+    let mut cells: Vec<Cell> = (0..w * h).map(|i| grid.get(r.x + i % w.max(1), r.y + i / w.max(1))).collect();
+    if cells.is_empty() { cells.push(Cell::BLANK); }
+    let out = draw(&mut Grid::new(&mut cells, w, h));
+    for (i, c) in cells.iter().enumerate().take(w * h) { grid.put(r.x + i % w, r.y + i / w, c.ch, c.style); }
+    out
 }
 
 /// Two presses on the same cell of a title within this many ms are a double click.
@@ -673,16 +699,39 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, title_press: None } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0 } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
-    pub fn rescale(&mut self, cols: usize, rows: usize, scale: u16) {
-        self.desk.rescale(cols, rows);
+    pub fn rescale(&mut self, cols: usize, rows: usize, scale: u16) { self.relayout(screens::layout((cols, rows), &[]), scale); }
+
+    /// The desk's screens laid out anew, in cells at wm's scale `scale` (177-APP-0094): the frames follow (`arrange`), and
+    /// an open Settings window takes the first screen's size.
+    pub fn relayout(&mut self, layout: Layout, scale: u16) {
+        self.desk.arrange(layout);
         self.scale = scale;
         (self.pointer, self.drag) = (None, None);
-        if let Mode::Settings(settings) = &mut self.mode { settings.resize((cols, rows), scale); }
+        let first = self.first();
+        if let Mode::Settings(settings) = &mut self.mode { settings.resize((first.w, first.h), scale); }
     }
+
+    /// The desk's screens by name and place, the first first (177-APP-0094): an open screen page shows them.
+    pub fn set_screens(&mut self, screens: Vec<crate::settings::DeskScreen>) {
+        if screens == self.screens { return; }
+        self.screens = screens;
+        if let Mode::Settings(settings) = &mut self.mode { settings.set_desk(self.screens.clone()); }
+    }
+
+    /// Where the bars are, and the dialogs: the first screen (177-APP-0094); with one screen, the whole grid.
+    pub fn first(&self) -> Rect { self.desk.screens.screens.first().copied().unwrap_or(Rect::new(0, 0, self.desk.cols, self.desk.rows)) }
+
+    /// Where the open dialog or menu is: the desktop menu on the screen it was opened on, the rest on the first.
+    pub fn view(&self) -> Rect {
+        match self.mode { Mode::Menu(_) => self.desk.screens.screens.get(self.menu_screen).copied().unwrap_or_else(|| self.first()), _ => self.first() }
+    }
+
+    // A full-screen window on the first screen, which then has no bars.
+    fn full_first(&self) -> bool { self.desk.full_screen().and_then(|id| self.desk.get(id)).is_some_and(|w| self.desk.screen_of(w.rect) == 0) }
 
     /// A key press (`wm` keys are Alt combinations; others go to the focused window).
     pub fn key(&mut self, key: Key) -> Action {
@@ -758,6 +807,7 @@ impl Wm {
                     Outcome::SetKeymap { layout, switch } => Action::SetKeymap { layout, switch },
                     Outcome::SetHostname(name) => Action::SetHostname(name),
                     Outcome::Level(line) => Action::Level(line),
+                    Outcome::Screen(line) => Action::Screen(line),
                     // The network page's row (550-APP-0033): its program in a window, in front of the closed Settings.
                     Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
                 };
@@ -798,7 +848,7 @@ impl Wm {
             (_, Some('h')) => { self.mode = Mode::Help; Action::Redraw }
             (_, Some('m')) => { self.start_move(); Action::Redraw }
             (_, Some('r')) => { self.open_run() }
-            (_, Some('p')) => { self.mode = Mode::Menu(Menu::new(0, 1)); Action::Redraw }
+            (_, Some('p')) => { self.menu_screen = 0; self.mode = Mode::Menu(Menu::new(0, 1)); Action::Redraw }
             (_, Some('q')) => Action::Detach,
             (_, Some('x')) => Action::CloseAll,
             (_, Some(n @ '1'..='4')) => { if let Some(id) = self.window_for("A quarter of the screen") { self.desk.quarter(id, n as usize - '0' as usize); } Action::Redraw }
@@ -863,22 +913,25 @@ impl Wm {
             if buttons == 0 { self.grab = None; }
             return self.to_window(id, x, y, buttons, wheel, across).unwrap_or(Action::Redraw);
         }
-        if pressed && y == 0 && self.desk.full_screen().is_none() {
+        // The bars are the first screen's, a dialog the screen it is on (177-APP-0094): the cell within each.
+        let (first, view) = (self.first(), self.view());
+        let ((bx, by), (lx, ly)) = (local(first, x, y), local(view, x, y));
+        if pressed && by == 0 && !self.full_first() {
             // The battery's item: a click shows the minutes, or the charge again (211-APP-0070).
-            if self.chip().is_some_and(|chip| x + chip.chars().count() >= self.desk.cols) { self.battery_minutes = !self.battery_minutes; return Action::Redraw; }
+            if self.chip().is_some_and(|chip| bx + chip.chars().count() >= first.w) { self.battery_minutes = !self.battery_minutes; return Action::Redraw; }
             // The hub's mark (100003-APP-0153): a click opens MIND Hub's window, where what waits is answered (100003-APP-0163).
             let (battery, hub) = self.right_chips();
-            if hub > 0 && x + battery < self.desk.cols && x + battery + hub >= self.desk.cols { return Action::HubWindow; }
-            if let Some(&(at, _, item)) = self.top_bar().0.iter().find(|&&(at, width, _)| x >= at && x < at + width) { return self.bar(item, at); }
+            if hub > 0 && bx + battery < first.w && bx + battery + hub >= first.w { return Action::HubWindow; }
+            if let Some(&(at, _, item)) = self.top_bar().0.iter().find(|&&(at, width, _)| bx >= at && bx < at + width) { return self.bar(item, at); }
         }
         // The status line's notice offers a command: a click on it runs that.
-        if pressed && y + 1 == self.desk.rows && matches!(self.mode, Mode::Normal) {
+        if pressed && by + 1 == first.h && matches!(self.mode, Mode::Normal) {
             if let Some((_, command)) = self.offer.take_if(|(text, _)| self.notice.as_deref() == Some(text.as_str())) { self.notice = None; return Action::Run(command); }
         }
         // `more ▼`'s menu: a click on an item does it, elsewhere closes the menu; the mouse over one chooses it.
         if let (Some(area), Mode::More { items, row, at }) = (self.more_area(), &mut self.mode) {
             let inner = area.inner();
-            let over = (x >= inner.x && x < inner.right() && y >= inner.y && y < inner.bottom()).then(|| y - inner.y);
+            let over = (lx >= inner.x && lx < inner.right() && ly >= inner.y && ly < inner.bottom()).then(|| ly - inner.y);
             if let Some(index) = over { *row = index; }
             if pressed || other_pressed {
                 let (item, at) = (over.map(|i| items[i]), *at);
@@ -892,7 +945,7 @@ impl Wm {
         // Settings take the clicks while they are open (000-APP-0048).
         if let Mode::Settings(settings) = &mut self.mode {
             if !pressed { return Action::Redraw; }
-            return match settings.click(x, y, &self.background) {
+            return match settings.click(lx, ly, &self.background) {
                 Outcome::Stay => Action::Redraw,
                 Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
                 Outcome::Changed(config) => { self.background = config.clone(); Action::Settings(config) }
@@ -901,6 +954,7 @@ impl Wm {
                 Outcome::SetKeymap { layout, switch } => Action::SetKeymap { layout, switch },
                 Outcome::SetHostname(name) => Action::SetHostname(name),
                 Outcome::Level(line) => Action::Level(line),
+                    Outcome::Screen(line) => Action::Screen(line),
                 Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
             };
         }
@@ -908,14 +962,13 @@ impl Wm {
         if let Mode::List { .. } = self.mode {
             if pressed || other_pressed {
                 let (inner, list) = (self.list_area(), self.desk.listing());
-                if let Some((id, _)) = (y >= inner.y && x >= inner.x && x < inner.right()).then(|| list.get(y - inner.y)).flatten() { self.desk.raise(*id); }
+                if let Some((id, _)) = (ly >= inner.y && lx >= inner.x && lx < inner.right()).then(|| list.get(ly - inner.y)).flatten() { self.desk.raise(*id); }
                 self.mode = Mode::Normal;
             }
             return Action::Redraw;
         }
         if let Mode::Menu(open) = &mut self.mode {
-            let (cols, rows) = (self.desk.cols, self.desk.rows);
-            return match open.pointer(&self.programs, cols, rows, x, y, pressed || other_pressed) {
+            return match open.pointer(&self.programs, view.w, view.h, lx, ly, pressed || other_pressed) {
                 menu::Outcome::Stay => Action::Redraw,
                 menu::Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
                 menu::Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
@@ -941,7 +994,12 @@ impl Wm {
                 Hit::Content(id) => { self.desk.raise(id); self.grab = Some(id); self.to_window(id, x, y, buttons, wheel, across).unwrap_or(Action::Redraw) }
                 Hit::Border(id) | Hit::Title(id) | Hit::Corner(id) | Hit::Close(id) | Hit::Zoom(id) => { self.desk.raise(id); Action::Redraw }
                 // A right click on the desktop: the programs (issue u003).
-                Hit::Desktop if buttons & 2 != 0 => { self.mode = Mode::Menu(Menu::new(x, y)); Action::Redraw }
+                Hit::Desktop if buttons & 2 != 0 => {
+                    self.menu_screen = self.desk.screens.screen_of(x, y);
+                    let (mx, my) = local(self.desk.screens.screens.get(self.menu_screen).copied().unwrap_or(first), x, y);
+                    self.mode = Mode::Menu(Menu::new(mx, my));
+                    Action::Redraw
+                }
                 Hit::Desktop => Action::Redraw,
             };
         }
@@ -978,7 +1036,7 @@ impl Wm {
     pub fn bar(&mut self, item: Bar, at: usize) -> Action {
         let before = core::mem::replace(&mut self.mode, Mode::Normal);
         match item {
-            Bar::Programs => { if !matches!(before, Mode::Menu(_)) { self.mode = Mode::Menu(Menu::new(at, 1)); } Action::Redraw }
+            Bar::Programs => { if !matches!(before, Mode::Menu(_)) { self.menu_screen = 0; self.mode = Mode::Menu(Menu::new(at, 1)); } Action::Redraw }
             Bar::Next => { self.next(false); Action::Redraw }
             Bar::Run => { self.open_run() }
             Bar::Move => { self.start_move(); Action::Redraw }
@@ -1014,14 +1072,14 @@ impl Wm {
     pub fn top_bar(&self) -> (Vec<(usize, usize, Bar)>, Vec<Bar>) {
         let (battery, hub) = self.right_chips();
         let right = self.title_chip().map_or(0, |t| t.chars().count()) + battery + hub;
-        bar_layout(self.desk.cols, right)
+        bar_layout(self.first().w, right)
     }
 
     /// `more ▼`'s menu on the screen: its frame, under the bar's item and inside the screen.
     pub fn more_area(&self) -> Option<Rect> {
         let Mode::More { items, at, .. } = &self.mode else { return None };
         let w = items.iter().map(|&i| bar_label(i).chars().count()).max().unwrap_or(0) + 4;
-        Some(Rect::new((*at).min(self.desk.cols.saturating_sub(w)), 1, w, items.len() + 2))
+        Some(Rect::new((*at).min(self.first().w.saturating_sub(w)), 1, w, items.len() + 2))
     }
 
     // Alt+L: the list, with the window in front selected.
@@ -1068,14 +1126,15 @@ impl Wm {
             let title: String = w.title.chars().take(32).collect();
             format!(" {:<32} PID {:<6} {} ", title, w.owner, state)
         }).collect();
-        let width = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0).max(48).min(self.desk.cols.saturating_sub(2));
+        let width = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0).max(48).min(self.view().w.saturating_sub(2));
         (lines, width)
     }
 
-    /// Where the window list's entries are: the first row, x and width (one entry a row).
+    /// Where the window list's entries are, within its screen (`view`): the first row, x and width (one entry a row).
     pub fn list_area(&self) -> Rect {
         let (lines, width) = self.list_lines();
-        let area = Rect::new(0, 0, self.desk.cols, self.desk.rows).centered(width + 2, lines.len().max(1) + 4);
+        let view = self.view();
+        let area = Rect::new(0, 0, view.w, view.h).centered(width + 2, lines.len().max(1) + 4);
         Rect::new(area.x + 1, area.y + 1, width, lines.len())
     }
 
@@ -1095,9 +1154,12 @@ impl Wm {
 
     /// Settings (000-APP-0048), at the page of the background.
     pub fn open_settings(&mut self) {
-        let mut settings = Settings::new(&self.background, (self.desk.cols, self.desk.rows));
+        let first = self.first();
+        let mut settings = Settings::new(&self.background, (first.w, first.h));
         (settings.shell, settings.lister) = (self.shell, self.lister);
-        (settings.pixels, settings.scale) = (self.pixels, self.scale);
+        (settings.pixels, settings.scale, settings.fish) = (self.pixels, self.scale, self.fish.clone());
+        settings.set_desk(self.screens.clone());
+        settings.modes = self.modes.clone();
         self.mode = Mode::Settings(settings);
     }
 
@@ -1110,23 +1172,55 @@ impl Wm {
         let mut owner = self.desk.draw(grid, theme, cell);
         self.desk.held = held;
         let cols = grid.cols;
+        let view = self.view();
+        // The dialog's cursor, within its screen, on the desk.
+        let dialogs = |wm: &mut Self, grid: &mut Grid, shown: &mut Option<(usize, usize)>| {
+            if let Some(at) = within(grid, view, |g| wm.dialogs(g, theme)) { *shown = at.map(|(x, y)| (view.x + x, view.y + y)); }
+        };
         if let Some(id) = self.desk.full_screen() {
             let inner = self.desk.content(id);
-            let mut shown = match self.desk.focused() { Some(w) if w.content == Content::Text => cursor.filter(|&(x, y)| x < inner.w && y < inner.h), _ => None };
+            let mut shown = match self.desk.focused() { Some(w) if w.content == Content::Text => cursor.filter(|&(x, y)| x < inner.w && y < inner.h).map(|(x, y)| (inner.x + x, inner.y + y)), _ => None };
             if matches!(self.mode, Mode::Move { id: target, .. } if target == id) {
                 shown = shown.filter(|&(x, y)| inner.inner().contains(x, y));
             }
-            self.dialogs(grid, theme, &mut shown);
+            // On another screen than the first, it leaves the first its bars (177-APP-0094).
+            if self.full_first() {
+                dialogs(self, grid, &mut shown);
+                for (index, tag) in owner.iter_mut().enumerate() { if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; } }
+                return (owner, shown);
+            }
+            self.bars(grid);
+            dialogs(self, grid, &mut shown);
             for (index, tag) in owner.iter_mut().enumerate() { if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; } }
             return (owner, shown);
         }
+        self.bars(grid);
+        let mut shown = match self.desk.focused() { Some(w) if w.content == Content::Text => cursor.map(|(x, y)| (w.rect.x + 1 + x, w.rect.y + 1 + y)).filter(|&(x, y)| x + 1 < w.rect.right() && y + 1 < w.rect.bottom()), _ => None };
+        dialogs(self, grid, &mut shown);
+        // A dialog over a pixel window: its cells are no longer the window's.
+        for (index, tag) in owner.iter_mut().enumerate() {
+            if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; }
+        }
+        (owner, shown)
+    }
+
+    // The top bar and the status line, on the first screen (177-APP-0094).
+    fn bars(&self, grid: &mut Grid) {
+        let first = self.first();
+        let pointer = self.pointer.map(|(x, y)| local(first, x, y));
+        within(grid, first, |grid| self.bars_in(grid, pointer));
+    }
+
+    // The bars in a grid of the first screen, the pointer's cell within it.
+    fn bars_in(&self, grid: &mut Grid, pointer: Option<(usize, usize)>) {
+        let cols = grid.cols;
         let bar = Style::new(0x101820, 0x80A0C0);
         grid.fill(Rect::new(0, 0, cols, 1), ' ', bar);
         // The items can be clicked (issue u008); the one under the mouse is lit.
         let lit = Style::new(0xFFFFFF, 0x305070);
         let title = self.title_chip();
         for (index, &(at, width, item)) in self.top_bar().0.iter().enumerate() {
-            let hovered = self.pointer.is_some_and(|(x, y)| y == 0 && x >= at && x < at + width);
+            let hovered = pointer.is_some_and(|(x, y)| y == 0 && x >= at && x < at + width);
             if index == 0 {
                 grid.fill(Rect::new(at, 0, width, 1), ' ', if hovered { lit } else { bar });
                 grid.text(1, 0, "wm", if hovered { lit } else { Style::new(0x000000, 0x80A0C0) });
@@ -1140,14 +1234,14 @@ impl Wm {
         let chip_w = chip.as_ref().map_or(0, |c| c.chars().count());
         if let Some(chip) = &chip {
             let low = self.battery.is_some_and(|p| p.low());
-            let hovered = self.pointer.is_some_and(|(x, y)| y == 0 && x + chip_w >= cols);
+            let hovered = pointer.is_some_and(|(x, y)| y == 0 && x + chip_w >= cols);
             grid.text_right(cols, 0, chip, if low { Style::new(0xFFFFFF, 0xB02020) } else if hovered { lit } else { Style::new(0xFFFFFF, 0x203848) });
         }
         // MIND Hub's mark left of the battery (100003-APP-0153).
         let hub = self.hub_chip();
         let hub_w = hub.as_ref().map_or(0, |c| c.chars().count());
         if let Some(hub) = &hub {
-            let hovered = self.pointer.is_some_and(|(x, y)| y == 0 && x + chip_w < cols && x + chip_w + hub_w >= cols);
+            let hovered = pointer.is_some_and(|(x, y)| y == 0 && x + chip_w < cols && x + chip_w + hub_w >= cols);
             grid.text_right(cols.saturating_sub(chip_w), 0, hub, if hovered { lit } else { Style::new(0x000000, 0xE0C040) });
         }
         if let Some(title) = title { grid.text_right(cols.saturating_sub(chip_w + hub_w), 0, &title, Style::new(0xFFFFFF, 0x305070)); }
@@ -1163,17 +1257,11 @@ impl Wm {
             _ => format!("{} windows; keys go to \"{}\"", self.desk.windows.len(), self.desk.focused().map_or("", |w| w.title.as_str())),
         };
         grid.text_padded(0, status_y, &status, cols, Style::new(0xE0E0E0, 0x000000));
-        let mut shown = match self.desk.focused() { Some(w) if w.content == Content::Text => cursor.map(|(x, y)| (w.rect.x + 1 + x, w.rect.y + 1 + y)).filter(|&(x, y)| x + 1 < w.rect.right() && y + 1 < w.rect.bottom()), _ => None };
-        self.dialogs(grid, theme, &mut shown);
-        // A dialog over a pixel window: its cells are no longer the window's.
-        for (index, tag) in owner.iter_mut().enumerate() {
-            if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; }
-        }
-        (owner, shown)
     }
 
-    // The keys' help, the run line, the programs or the window list over the windows.
-    fn dialogs(&mut self, grid: &mut Grid, theme: &Theme, shown: &mut Option<(usize, usize)>) {
+    // The keys' help, the run line, the programs or the window list over the windows, in a grid of their screen
+    // (`view`); the text cursor within it when a dialog sets it (None hides it).
+    fn dialogs(&mut self, grid: &mut Grid, theme: &Theme) -> Option<Option<(usize, usize)>> {
         if let Mode::List { .. } = self.mode {
             let (selected, (lines, width), area) = (self.list_selected(), self.list_lines(), self.list_area());
             let inner = crate::tui::widgets::dialog(grid, "Windows", width + 2, lines.len().max(1) + 4, theme);
@@ -1183,25 +1271,24 @@ impl Wm {
                 grid.text_padded(area.x, area.y + row, line, area.w, style);
             }
             grid.text(inner.x + 1, inner.bottom() - 1, "Enter: to the front · Alt+W: close · Esc: back", theme.dialog);
-            *shown = None;
-            return;
+            return Some(None);
         }
         match &mut self.mode {
-            Mode::Help => { message(grid, "wm — keys", &HELP[..HELP.len() - 1], &["OK"], 0, theme); *shown = None; }
-            Mode::Run(line) => { *shown = Some(crate::tui::widgets::input_dialog(grid, "Run in a window", if self.runs.is_empty() { "Program and arguments:" } else { "Program and arguments (↑ ↓: earlier ones):" }, line, 60, theme)); }
-            Mode::Menu(open) => { open.draw(&self.programs, grid, theme); *shown = None; }
-            Mode::Settings(settings) => { *shown = settings.draw(grid, theme, &self.background); }
+            Mode::Help => { message(grid, "wm — keys", &HELP[..HELP.len() - 1], &["OK"], 0, theme); Some(None) }
+            Mode::Run(line) => Some(Some(crate::tui::widgets::input_dialog(grid, "Run in a window", if self.runs.is_empty() { "Program and arguments:" } else { "Program and arguments (↑ ↓: earlier ones):" }, line, 60, theme))),
+            Mode::Menu(open) => { open.draw(&self.programs, grid, theme); Some(None) }
+            Mode::Settings(settings) => Some(settings.draw(grid, theme, &self.background)),
             Mode::More { .. } => {
-                let (Some(area), Mode::More { items, row, .. }) = (self.more_area(), &self.mode) else { return };
+                let (Some(area), Mode::More { items, row, .. }) = (self.more_area(), &self.mode) else { return None };
                 grid.fill(area, ' ', theme.dialog);
                 grid.frame(area, Line::Single, theme.dialog);
                 let inner = area.inner();
                 for (index, &item) in items.iter().enumerate() {
                     grid.text_padded(inner.x, inner.y + index, &format!(" {}", bar_label(item)), inner.w, if index == *row { theme.selected } else { theme.dialog });
                 }
-                *shown = None;
+                Some(None)
             }
-            _ => {}
+            _ => None,
         }
     }
 
@@ -1209,7 +1296,7 @@ impl Wm {
     /// (215-PRT-0018): in no menu, dialog, drag or placement, and over no item of the top bar, which lights under it.
     pub fn moved_alone(&self, was: Option<(usize, usize)>) -> bool {
         matches!(self.mode, Mode::Normal) && self.drag.is_none() && self.desk.held.is_none()
-            && was.is_some_and(|(_, y)| y != 0) && self.pointer.is_some_and(|(_, y)| y != 0)
+            && was.is_some_and(|(x, y)| local(self.first(), x, y).1 != 0) && self.pointer.is_some_and(|(x, y)| local(self.first(), x, y).1 != 0)
     }
 
     /// The state line after each event.
@@ -1220,7 +1307,7 @@ impl Wm {
             Mode::List { .. } => format!(" LIST={}", self.list_selected().map_or(String::from("-"), |(_, id)| format!("{}", id))),
             Mode::More { items, row, .. } => format!(" MORE={}", items.get(*row).map_or("-", |&i| bar_label(i))),
             Mode::Settings(s) if s.browser.is_some() => { let b = s.browser.as_ref().unwrap(); format!(" SETTINGS=Background:Image file BROWSE={}:{}", b.dir, b.entries.get(b.selected).map_or("-", |e| e.0.as_str())) }
-            Mode::Settings(s) => format!(" SETTINGS={}{}", crate::settings::PAGES[s.page], if s.on_pages { String::new() } else if s.page == crate::settings::DATE { format!(":{}", crate::settings::CLOCK_ROWS[s.clock_row]) } else if s.page == crate::settings::SCREEN { format!(":{}", crate::settings::SCREEN_ROWS[s.screen_row]) } else if s.page == crate::settings::NETWORK { format!(":{}", crate::settings::NETWORK_ROWS.get(s.net_row).map_or("Name", |r| r.0)) } else if s.page == crate::settings::KEYBOARD { format!(":{}", crate::settings::KEYBOARD_ROWS[s.key_row]) } else if s.page == crate::settings::SOUND { format!(":{}", crate::settings::SOUND_ROWS[s.sound_row]) } else { format!(":{}", crate::settings::row_name(&self.background, s.row)) }),
+            Mode::Settings(s) => format!(" SETTINGS={}{}", crate::settings::PAGES[s.page], if s.on_pages { String::new() } else if s.page == crate::settings::DATE { format!(":{}", crate::settings::CLOCK_ROWS[s.clock_row]) } else if s.page == crate::settings::SCREEN { format!(":{}", s.screen_row_name()) } else if s.page == crate::settings::NETWORK { format!(":{}", crate::settings::NETWORK_ROWS.get(s.net_row).map_or("Name", |r| r.0)) } else if s.page == crate::settings::KEYBOARD { format!(":{}", crate::settings::KEYBOARD_ROWS[s.key_row]) } else if s.page == crate::settings::SOUND { format!(":{}", crate::settings::SOUND_ROWS[s.sound_row]) } else { format!(":{}", crate::settings::row_name(&self.background, s.row)) }),
             _ => String::new(),
         };
         let battery = self.chip().map_or(String::new(), |c| format!(" BATTERY={}", c.trim()));

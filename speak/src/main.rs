@@ -67,7 +67,7 @@ fn main(info: &'static BootInfo) {
     let ready = mind::time::monotonic_ns();
     let cpus = info.cpu_count.max(1) as usize;
     let workers = if cpus > 1 { mind::nn_pool::start(cpus - 1, POOL_MIB).unwrap_or(0) } else { 0 };
-    mind::println!("SPEAK: VOICE {} BYTES, DICTIONARY {} WORDS, READY IN {} MS; SIMD {}; WORKERS {}", model_file.len(), voice.dictionary().words(), (ready - start) / 1_000_000, if nn::gemm::simd(None) { "AVX2" } else { "NONE" }, workers);
+    mind::println!("SPEAK: VOICE {} BYTES, DICTIONARY {} WORDS, READY IN {} MS; SIMD {}; WORKERS {}", model_file.len(), voice.dictionary().words(), (ready - start) / 1_000_000, nn::gemm::simd_name(), workers);
     let settings = Settings { speaker: o.speaker, ..Settings::default() };
     let playing = o.wav.is_none() && mind::audio::info().map(|i| i.present).unwrap_or(false);
     if o.wav.is_none() && !playing { mind::println!("speak: no audio device; use --wav FILE"); return; }

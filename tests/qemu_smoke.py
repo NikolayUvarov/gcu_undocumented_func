@@ -478,6 +478,10 @@ class VM:
         finally:
             path.unlink(missing_ok=True)
 
+    def keep(self, name, shot):
+        # A frame kept outside the build tree for a look by eye: mind-core-<name>.ppm in the temporary directory.
+        (Path(tempfile.gettempdir()) / f"mind-core-{name}.ppm").write_bytes(shot)
+
     def close(self):
         if self.qmp_file is not None:
             self.qmp_file.close()
@@ -936,6 +940,10 @@ def big_memory_check(vm):
     log = vm.program_logs(pid, "BIG HELD", tries=2400)
     held = time.monotonic() - began
     require(log, "[MEMTEST] BIG HELD 3072 MiB IN 3 BLOCKS ZEROED=true INTACT=true GIB ALIGNED=true")
+    # 262-KRN-0348: starting `uptime` goes through services on CPU 0, which run on an idle CPU while CPU 0 zeroes; they
+    # waited for the block before (here 2.2 s on x86, 6.5 s on aarch64, of 3 and 7 s; 0.3 and 0.1 s since).
+    if vm.cpus > 2:
+        assert max(answers) < max(held / 2, 1.0), f"the shell answered in {max(answers):.1f} s while 3 GiB took {held:.1f} s"
     assert f"FAULT PID={pid} " not in vm.command("faults"), vm.command("faults")
     nap = None
     if sleeper:
@@ -1809,6 +1817,7 @@ def shell_suite(vm):
           "error line kept on the screen, a script writes one only with requires: files", flush=True)
     hostname_check(vm)
     screen_check(vm)
+    screen_modes_check(vm)
     secret_line_check(vm)
     storefs_check(vm)
     vfs_restart_check(vm)
@@ -1823,6 +1832,8 @@ def shell_suite(vm):
     assert "POWERING OFF..." in output and "STOPPED" not in output, output
     vm.process.wait(timeout=30)
     print("PASS: poweroff and shutdown: help names them, another word gets the usage, poweroff -f turns the machine off", flush=True)
+    if vm.arch == "x86_64":
+        screen_mode_restart_check(vm.args)
 
 
 def serial_load_suite(vm, lines=50, loops=4):
@@ -2159,7 +2170,7 @@ def dictate_check(vm):
         vm.send(command + "\n")
         return vm.expect("MIND> ", timeout=timeout, after=command + "\n")
     out = run("dictate --model toy.bin fbank.wav")
-    simd = re.search(r"DICTATE: MODEL 9604 BYTES, READ IN \d+ MS, CHECKED IN \d+ MS; SIMD (AVX2|NONE); WORKERS 0", out)
+    simd = re.search(r"DICTATE: MODEL 9604 BYTES, READ IN \d+ MS, CHECKED IN \d+ MS; SIMD (AVX2|NEON|NONE); WORKERS 0", out)
     assert simd and f"TEXT: {TOY_TEXT}" in out and "331 MS OF SPEECH" in out, out[-2000:]
     require(run("dictate --model toy-damaged.bin fbank.wav"), "dictate: toy-damaged.bin: Format(\"checksum\")")
     print(f"PASS: dictate in the system: the toy transducer's text is the host's (SIMD {simd[1]}); a damaged file is refused", flush=True)
@@ -2173,12 +2184,17 @@ def dictate_check(vm):
         require(vm.command("rm data/memory.conf"), "OK")
         if made:
             require(vm.command("rm data"), "OK")
-    head = re.search(r"BENCH: (\d+) CPUS, (\d+) WORKERS; SIMD (AVX2|NONE)", out)
+    head = re.search(r"BENCH: (\d+) CPUS, (\d+) WORKERS; SIMD (AVX2|NEON|NONE)", out)
     assert head and int(head[1]) == vm.cpus >= 2 and int(head[2]) == vm.cpus - 1, out[-2000:]
-    lines = re.findall(r"BENCH: (F32 256X256X256|I8 256X256X256 IN PANELS|THE MODEL ON 331 MS OF SPEECH), (AVX2|NO SIMD): 1 CPU (\d+) US, (\d+) CPUS (\d+) US, THE SAME (VALUES|TEXT)", out)
-    assert len(lines) == 3 * (2 if head[3] == "AVX2" else 1) and all(int(l[3]) == int(head[1]) for l in lines), out[-3000:]
+    lines = re.findall(r"BENCH: (F32 256X256X256|I8 256X256X256 IN PANELS|THE MODEL ON 331 MS OF SPEECH), (AVX2|NEON|NO SIMD): 1 CPU (\d+) US, (\d+) CPUS (\d+) US, THE SAME (VALUES|TEXT)", out)
+    assert len(lines) == 3 * (2 if head[3] != "NONE" else 1) and all(int(l[3]) == int(head[1]) for l in lines), out[-3000:]
+    # The SIMD products against the plain loops on shapes at every kernel's edges: i8 the same, f32 within 1e-5.
+    against = re.search(r"BENCH: (AVX2|NEON) AGAINST THE PLAIN LOOPS: (\d+) PRODUCTS, I8 THE SAME, F32 WITHIN 1E-5 OF EACH ELEMENT'S SIZE \(WORST ([0-9.E+-]+)\)", out)
+    assert (head[3] == "NONE") == (against is None), out[-3000:]
     assert f"TEXT: {TOY_TEXT}" in out and "DIFFERENT" not in out and "DID NOT ANSWER" not in out, out[-2000:]
-    times = ", ".join(f"{l[0].split(' ')[0]} {l[1]} {int(l[2]) // 1000}/{int(l[4]) // 1000} ms" for l in lines[:2])
+    times = ", ".join(f"{'MODEL' if l[0].startswith('THE') else l[0].split(' ')[0]} {l[1]} {int(l[2]) // 1000}/{int(l[4]) // 1000} ms" for l in lines)
+    if against:
+        times += f"; {against[1]} against the plain loops: {against[2]} products, i8 the same, f32 at most {against[3]} of an element's size off"
     print(f"PASS: dictate with {head[2]} workers (named in data/memory.conf): products of 256 cubed and the toy's text the same on "
           f"1 CPU and on {head[1]} ({times}, QEMU's emulation, not a machine's); without the line, one CPU", flush=True)
 
@@ -3024,29 +3040,122 @@ def hostname_check(vm):
 
 def screen_check(vm):
     """213-APP-0158: `screen second` with no second screen (QEMU's display is one) says so; `screen second stretch` is
-    taken for the screens offered later and kept in data/displays.txt; a restarted shell sets it again from the file."""
+    taken for the screens offered later and kept in data/displays.txt; a restarted shell sets it again from the file.
+    177-APP-0094: `screen` lists the desk (display.wit 1.7), QEMU's one screen `boot`; `screen place` gives the compositor
+    a place for a screen not offered yet and keeps it in the file, its own line replaced; a malformed name is refused
+    here, a screen against itself by the compositor; a restarted shell sets the places again."""
     require(vm.command("screen second"), "SCREEN: NO SECOND SCREEN: NO DISPLAY DRIVER OFFERS ONE")
-    require(vm.command("screen second wide"), "SCREEN: SCREEN SECOND SHOWS THE SECOND SCREEN; SCREEN SECOND KEEP|STRETCH")
+    require(vm.command("screen second wide"), "SCREEN: SCREEN SHOWS THE DESK'S SCREENS; SCREEN SECOND SHOWS THE SECOND SCREEN; SCREEN SECOND KEEP|STRETCH")
+    desk = vm.command("screen")
+    shown = re.search(r"SCREEN: THE DESK (\d+)X(\d+), GENERATION (\d+): 1 SCREEN", desk)
+    assert shown, desk
+    require_all(desk, f"SCREEN: boot {shown[1]}X{shown[2]} AT 0,0, THE FIRST", "SCREEN: NO SECOND SCREEN")
     # A line of another (213-DRV-0099's, the layout's) is kept when the fit is (DRV's report of 2026-11-22).
     require(vm.command("write data/displays.txt output second light"), "WROTE")
     out = vm.command("screen second stretch")
     require_all(out, "SCREEN: THE SECOND SCREEN SHOWS THE FIRST FILLING IT (SECOND STRETCH), KEPT IN data/displays.txt", "SCREEN: NO SECOND SCREEN")
     require_all(vm.command("cat data/displays.txt"), "output second light", "second stretch")
+    # Places, kept by name for screens offered later; the desk of one screen unchanged by them.
+    require(vm.command("screen place HDMI-A-1 below boot"), "SCREEN: HDMI-A-1 BELOW boot, START: KEPT IN data/displays.txt")
+    out = vm.command("screen place HDMI-A-1 right-of boot end")
+    require_all(out, "SCREEN: HDMI-A-1 RIGHT-OF boot, END: KEPT IN data/displays.txt", f"SCREEN: boot {shown[1]}X{shown[2]} AT 0,0, THE FIRST")
+    require(vm.command("screen place HDMI_A_1 right-of boot"), "SCREEN: A SCREEN'S NAME IS 1 TO 16 LETTERS, DIGITS AND -")
+    require(vm.command("screen place boot above boot"), "SCREEN: THE COMPOSITOR REFUSED THE PLACE: A SCREEN PLACED AGAINST ITSELF")
+    kept = vm.command("cat data/displays.txt")
+    require_all(kept, "output second light", "second stretch", "place HDMI-A-1 right-of boot end")
+    assert "below" not in kept and "boot above" not in kept, kept
     shell = vm.services()["shell"]
     vm.collect()
     vm.send(f"kill {shell}\n", raw=True)
     vm.expect("MIND> ", timeout=60, after=f"kill {shell}")
     deadline = time.monotonic() + 30
-    while "THE SECOND SCREEN'S FIT FROM data/displays.txt: STRETCH" not in (log := vm.command("dmesg -s shell", raw=True)):
+    while "THE SCREENS' PLACES FROM data/displays.txt: 1 OF 1 SET" not in (log := vm.command("dmesg -s shell", raw=True)):
         assert time.monotonic() < deadline, log[-1500:]
         time.sleep(1)
+    require(log, "THE SECOND SCREEN'S FIT FROM data/displays.txt: STRETCH")
     require(vm.command("screen second keep"), "(SECOND KEEP), KEPT IN data/displays.txt")
     kept = vm.command("cat data/displays.txt")
-    require_all(kept, "output second light", "second keep")
+    require_all(kept, "output second light", "second keep", "place HDMI-A-1 right-of boot end")
     assert "second stretch" not in kept, kept
     require(vm.command("rm data/displays.txt"), "OK")
-    print("PASS: screen (213-APP-0158): no second screen said; stretch taken and kept in data/displays.txt, set again by a "
-          "restarted shell; keep back; another's line of the file kept; a fit it does not know refused", flush=True)
+    print("PASS: screen (213-APP-0158, 177-APP-0094): the desk listed, boot alone; no second screen said; stretch taken "
+          "and kept in data/displays.txt; a place for HDMI-A-1 given and kept, its line replaced; a malformed name and a "
+          "screen against itself refused; the fit and the place set again by a restarted shell; keep back; another's "
+          "line of the file kept; a fit it does not know refused", flush=True)
+
+
+def screen_modes_check(vm):
+    """000-APP-0111: `screen modes` says the first screen's mode and why, and the modes the loader handed over (handoff
+    46); a mode not listed is refused; a listed one is kept in data/displays.txt as the loader reads it, another's line
+    beside it kept, and `screen modes` says what the next start takes; `screen mode auto` gives the loader its choice
+    back. Where the loader listed none (as AAVMF's ramfb may), the page says so and nothing is chosen."""
+    out = joined(vm.command("screen modes"))
+    now = re.search(r"SCREEN: THE FIRST SCREEN (\d+X\d+), THE LOADER'S OWN CHOICE \(AUTO", out)
+    assert now, out
+    if "SCREEN: THE LOADER LISTED NO MODES: NONE CAN BE CHOSEN HERE" in out:
+        require(vm.command("screen mode 800x600"), "SCREEN: 800X600 CANNOT BE CHOSEN: THE LOADER LISTED NO MODES")
+        print(f"PASS: screen modes (000-APP-0111): the first screen {now[1]}, the loader's own choice; it listed no modes, "
+              "and none is chosen", flush=True)
+        return
+    listed = re.search(r"SCREEN: THE MODES THE FIRMWARE LISTS: ((?:\d+X\d+(?: \(IN USE\))?(?:, )?)+)", out)
+    assert listed and f"{now[1]} (IN USE)" in listed[1], out
+    modes = re.findall(r"\d+X\d+", listed[1])
+    other = next(m for m in modes if m != now[1])
+    require(vm.command("screen mode 1x1"), "SCREEN: 1X1 IS NOT A MODE THE FIRMWARE LISTS: " + modes[0])
+    require(vm.command("screen mode 1024"), "SCREEN: SCREEN SHOWS THE DESK'S SCREENS;")
+    require(vm.command("write data/displays.txt second keep"), "WROTE")
+    require(vm.command(f"screen mode {other.lower()}"), f"SCREEN: THE FIRST SCREEN AT {other} FROM THE NEXT START: KEPT IN data/displays.txt")
+    require_all(vm.command("cat data/displays.txt"), "second keep", f"mode first {other.lower()}")
+    require(joined(vm.command("screen modes")), f"SCREEN: AT THE NEXT START: {other}, AS data/displays.txt NOW ASKS")
+    require(vm.command("screen mode AUTO"), "SCREEN: THE FIRST SCREEN AT THE LOADER'S OWN CHOICE (AUTO) FROM THE NEXT START: KEPT IN data/displays.txt")
+    kept = vm.command("cat data/displays.txt")
+    require_all(kept, "second keep", "mode first auto")
+    assert f"mode first {other.lower()}" not in kept, kept
+    assert "AT THE NEXT START" not in joined(vm.command("screen modes")), vm.output
+    require(vm.command("rm data/displays.txt"), "OK")
+    print(f"PASS: screen modes (000-APP-0111): the first screen {now[1]}, the loader's own choice, among {len(modes)} modes "
+          f"listed; 1x1 refused; {other} kept in data/displays.txt beside another's line and said for the next start; auto "
+          "back", flush=True)
+
+
+def screen_mode_restart_check(args):
+    """000-APP-0111: the mode chosen with `screen mode` is the screen's from the next start, through the loader (KRN-0324):
+    a machine on its own disk image chooses a listed mode other than the one in use, restarts, and has it, `screen modes`
+    saying data/displays.txt asked for it; `screen mode auto` and another restart give the loader's choice back. The
+    file holds another's line from the start (the second screen's fit), kept throughout."""
+    with tempfile.TemporaryDirectory(prefix="smoke-screen-choice-", dir=ROOT / IMAGE) as temp:
+        image, _, _ = raw_fat_image(Path(temp), extra={"data/displays.txt": b"second keep\n"})
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, reboot=True, extra=["-vga", "std"])
+        try:
+            def screen():
+                shown = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+                assert shown, vm.log[-2000:]
+                return shown[1]
+            def restart():
+                vm.send("reboot\n")
+                vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=180)
+                vm.expect("MIND> ", timeout=120)
+                time.sleep(1); vm.collect(); vm.output = ""
+            first = screen()
+            out = joined(vm.command("screen modes"))
+            listed = re.search(r"SCREEN: THE MODES THE FIRMWARE LISTS: ((?:\d+X\d+(?: \(IN USE\))?(?:, )?)+)", out)
+            assert listed and f"{first} (IN USE)" in listed[1], out
+            modes = re.findall(r"\d+X\d+", listed[1])
+            other = "1024X768" if "1024X768" in modes and first != "1024X768" else next(m for m in modes if m != first)
+            require(vm.command(f"screen mode {other.lower()}"), f"SCREEN: THE FIRST SCREEN AT {other} FROM THE NEXT START: KEPT IN data/displays.txt")
+            restart()
+            assert screen() == other, (other, vm.log[-2000:])
+            require(joined(vm.command("screen modes")), f"SCREEN: THE FIRST SCREEN {other}, AS data/displays.txt ASKS")
+            require(vm.command("screen mode auto"), "SCREEN: THE FIRST SCREEN AT THE LOADER'S OWN CHOICE (AUTO) FROM THE NEXT START")
+            restart()
+            assert screen() == first, (first, vm.log[-2000:])
+            require(joined(vm.command("screen modes")), f"SCREEN: THE FIRST SCREEN {first}, THE LOADER'S OWN CHOICE (AUTO")
+            require_all(vm.command("cat data/displays.txt"), "second keep", "mode first auto")
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+    print(f"PASS: screen mode chosen (000-APP-0111): {other} set with `screen mode`, the screen's after a restart; auto "
+          f"gave {first} back after another", flush=True)
 
 
 def secret_line_check(vm):
@@ -13309,6 +13418,205 @@ def telnet_window(vm, switch, port):
     return full
 
 
+def sshc_check(args, disk):
+    """265-APP-0169: sshc, the shell's `ssh`, against OpenSSH's servers on the host (as download's SFTP check starts them),
+    over QEMU's network, on a machine of its own. `ssh --key`'s line in both servers' authorized_keys; the first contact
+    asks, its fingerprint ssh-keygen's, and A writes the line; the next does not ask. In its terminal: printf's CSI
+    sequences drawn where they say, `stty size` the screen's, `exit 3` the session's end and status, --dump's file, and
+    ~? and ~. at a line's start. A command's output on the console; a new server asked about on the console (N, then O).
+    OpenSSH's own line, a key listed for two ports: the server holding it logs in, the other is refused with both
+    fingerprints and nothing signed. In wm: its window given the whole screen sends window-change, and `stty size` on the
+    server follows. The log holds the hosts, fingerprints and ends, and nothing typed or shown."""
+    server = _SftpServer.start()
+    if not server:
+        print("SKIP: sshc needs OpenSSH's server on the host (MIND_SSHD or /usr/sbin/sshd) and ssh-keygen", flush=True)
+        return
+    other = _SftpServer.start()  # another host key: refused where the first's is listed for its port
+    policy = disk / "netpolicy.txt"
+    kept = policy.read_text() if policy.exists() else None
+    policy.write_text((kept or "") + "# sshc reaches two OpenSSH servers for 10 minutes, up to 1 MiB each (265-APP-0169)\n"
+                      + "".join(f"sshc 10.0.2.2 tcp {port} 600 {1 << 20}\n" for port in (server.port, other.port)))
+    # The SSH service takes random bytes from RDRAND only, as TLS does.
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        fingerprints = {s.port: subprocess.run(["ssh-keygen", "-lf", str(s.dir / "host_key.pub")], capture_output=True, text=True,
+                                               check=True).stdout.split()[1] for s in (server, other)}
+        sshc_key(vm, server, other)
+        cols, rows = sshc_first(vm, server, fingerprints[server.port])
+        sshc_command(vm, server, other, fingerprints)
+        sshc_escapes(vm, server)
+        sshc_window(vm, server, cols, rows)
+        # MC-10.2, MC-10.3: the sessions' lines in the log (a session in a window logs to the shell's window, its
+        # console), and nothing typed or shown.
+        log = ANSI.sub("", vm.log)
+        peer, stranger = f"{server.user}@10.0.2.2:{server.port}", f"{other.user}@10.0.2.2:{other.port}"
+        require_all(log, f"[SSHC] {peer} HOST KEY {fingerprints[server.port]} NEW: WRITTEN IN data/ssh/known_hosts",
+                    f"[SSHC] {peer} CONNECTED {cols}x{rows}", f"[SSHC] {peer} ENDED, EXIT STATUS 3, ",
+                    f"[SSHC] {peer} HOST KEY {fingerprints[server.port]} KNOWN", f"[SSHC] {peer} CONNECTED, A COMMAND",
+                    f"[SSHC] {peer} ENDED, EXIT STATUS 0, ", f"[SSHC] {peer} CLOSED BY THE USER (~.), ",
+                    f"[SSHC] {stranger} HOST KEY {fingerprints[other.port]} NEW: REFUSED BY THE USER",
+                    f"[SSHC] {stranger} HOST KEY {fingerprints[other.port]} NEW: TRUSTED ONCE",
+                    f"[SSHC] {stranger} HOST KEY CHANGED: LISTED {fingerprints[server.port]}, THE SERVER'S {fingerprints[other.port]}: REFUSED")
+        lines = [row for row in log.splitlines() if "[SSHC]" in row]
+        for typed in ("printf", "AT-5-10", "stty", "echo", "sshc-ok", "intruder", "exit 3"):
+            assert not any(typed in row for row in lines), (typed, lines)
+        print("PASS: sshc's log: each server's fingerprint, new, written, known, trusted once, refused or changed; CONNECTED "
+              "with the size, the ends with their exit status and bytes; nothing typed or shown", flush=True)
+    finally:
+        vm.close()
+        for s in (server, other):
+            s.stop()
+        if kept is None:
+            policy.unlink(missing_ok=True)
+        else:
+            policy.write_text(kept)
+        (Path(tempfile.gettempdir()) / f"mind-core-sshc-{args.cpus}cpu.log").write_text(vm.log)
+
+
+def sshc_key(vm, server, other):
+    """`ssh --key`: the device key's line, keystore's own, listed by both servers; `help ssh` names the command."""
+    require_all(vm.command("help ssh"), "a terminal on another machine (the program sshc)", "ssh --key")
+    key = re.search(r"(ssh-ed25519 [A-Za-z0-9+/]{68}) mind@[a-z0-9-]+", vm.command("ssh --key"))
+    assert key, vm.output
+    logged = re.search(r"\[KEYSTORE\] PUBLIC KEY (ssh-ed25519 [A-Za-z0-9+/]{68})", vm.service_logs("keystore", "PUBLIC KEY"))
+    assert logged and logged[1] == key[1], (logged, key[1])
+    for s in (server, other):
+        s.keys.write_text(key[0] + "\n")
+    print("PASS: ssh --key printed the device's public key as an authorized_keys line, the key keystore logs", flush=True)
+
+
+def sshc_first(vm, server, fingerprint):
+    """The first contact asks, with ssh-keygen's fingerprint; A writes OpenSSH's form of the host and the fingerprint.
+    In the terminal: CSI sequences drawn where they say, `stty size` the emulator's, `exit 3` the end and the status."""
+    peer, since = f"{server.user}@10.0.2.2:{server.port}", len(vm.log)
+    vm.send(f"ssh -p {server.port} --dump ram:first.txt {server.user}@10.0.2.2\n")
+    telnet_screen(vm, f"[10.0.2.2]:{server.port} is not known", f"ED25519 {fingerprint}", "Trust it? O once, A always", tries=120)
+    vm.send_bytes(b"a")
+    vm.logged(f"[SSHC] {peer} CONNECTED ", since, timeout=60)
+    found = re.findall(rf"\[SSHC\] {re.escape(peer)} CONNECTED (\d+)x(\d+)", ANSI.sub("", vm.log[since:]))
+    cols, rows = map(int, found[-1])
+    time.sleep(2)  # the remote shell's prompt
+    vm.send_bytes(b"printf '\\033[2J\\033[H\\033[1;31mRED\\033[m\\033[5;10HAT-5-10\\n'; stty size\r")
+    screen = telnet_screen(vm, "AT-5-10", f"{rows} {cols}")
+    assert screen[0].startswith(canon("RED")), screen[0]
+    assert screen[4][9:16] == canon("AT-5-10"), screen[4]
+    for text in (f"ssh {server.user}@10.0.2.2:{server.port}", "~? escapes"):
+        assert canon(text) in screen[-1], (text, screen[-1])
+    vm.send_bytes(b"exit 3\r")
+    vm.logged(f"[SSHC] {peer} ENDED, EXIT STATUS 3, ", since, timeout=30)
+    vm.logged("[SSHC] SCREEN WRITTEN TO ram:first.txt", since)
+    telnet_screen(vm, f"{peer}: ENDED, EXIT STATUS 3", "Any key closes the window.")
+    telnet_ended(vm)
+    dump = vm.command("cat ram:first.txt").replace("\r", "").split("\n")
+    assert any(line.startswith("RED") for line in dump) and any(line[9:16] == "AT-5-10" for line in dump), dump
+    assert f"{rows} {cols}" in dump, dump
+    require(vm.command("cat data/ssh/known_hosts"), f"[10.0.2.2]:{server.port} {fingerprint}")
+    print(f"PASS: sshc's first contact asked with ssh-keygen's fingerprint ({fingerprint}), A wrote [10.0.2.2]:{server.port} "
+          f"in data/ssh/known_hosts; its terminal ({cols}x{rows}, stty size the same) drew printf's CSI sequences where they "
+          "said, exit 3 ended it with status 3, and --dump wrote its text", flush=True)
+    return cols, rows
+
+
+def sshc_command(vm, server, other, fingerprints):
+    """A command's output on the console, the known server not asked about; a new one asked on the console, N refused
+    and O let through once; OpenSSH's line naming two ports with the first server's key: the first logs in, the other is
+    refused with both fingerprints and nothing signed for it."""
+    peer = f"{server.user}@10.0.2.2:{server.port}"
+    out = vm.command(f"ssh -p {server.port} {server.user}@10.0.2.2 'echo sshc-ok'", timeout=90)
+    require(out, "sshc-ok"); assert "is not known" not in out, out
+    def ask(key, command):
+        since = len(vm.log)
+        vm.send(f"ssh -p {other.port} {other.user}@10.0.2.2 '{command}'\n")
+        vm.logged("Trust it? O once, A always", since, timeout=90)
+        require_all(ANSI.sub("", vm.log[since:]), f"[10.0.2.2]:{other.port} is not known", f"ED25519 {fingerprints[other.port]}")
+        time.sleep(.3)
+        vm.send_bytes(key)
+        return vm.expect("MIND> ", timeout=60)
+    require(ask(b"n", "echo refused"), f"NOT CONNECTED: ITS HOST KEY NOT TRUSTED")
+    require(ask(b"o", "printf once%d 42"), "once42")
+    assert f"[10.0.2.2]:{other.port}" not in vm.command("cat data/ssh/known_hosts"), "once writes nothing"
+    blob = (server.dir / "host_key.pub").read_text().split()[1]
+    vm.command(f"write data/ssh/known_hosts [10.0.2.2]:{other.port},[10.0.2.2]:{server.port} ssh-ed25519 {blob} copied from OpenSSH")
+    require(vm.command(f"ssh -p {server.port} {server.user}@10.0.2.2 'echo sshc-ok again'", timeout=90), "sshc-ok again")
+    signed = vm.service_logs("keystore", "SIGNED SshLogin").count("SIGNED SshLogin")  # `logs` drains: these, then none
+    out = vm.command(f"ssh -p {other.port} {other.user}@10.0.2.2 'echo intruder'", timeout=90)
+    require_all(out, f"THE HOST KEY OF [10.0.2.2]:{other.port} HAS CHANGED", f"Listed in data/ssh/known_hosts: {fingerprints[server.port]}",
+                f"The server's now: {fingerprints[other.port]}", "NOT CONNECTED: HOST KEY CHANGED: REFUSED")
+    assert "intruder\n" not in out.replace("\r", "").replace("'echo intruder'", ""), out
+    assert vm.service_logs("keystore").count("SIGNED SshLogin") == 0, "nothing signed since"
+    require(vm.service_logs("ssh"), "REFUSED: NOT THE PINNED HOST KEY, NOTHING SIGNED")
+    print(f"PASS: ssh with a command: its output on the console, the known server not asked about; a new one asked on the "
+          f"console, N refused and O let through once with nothing written; OpenSSH's own line for two ports: the server "
+          f"holding its key logged in, the other refused with both fingerprints and nothing signed ({signed} logins signed "
+          "before)", flush=True)
+
+
+def sshc_escapes(vm, server):
+    """~? lists the escapes at a line's start; ~. closes the session at once."""
+    peer, since = f"{server.user}@10.0.2.2:{server.port}", len(vm.log)
+    vm.send(f"ssh -p {server.port} {server.user}@10.0.2.2\n")
+    vm.logged(f"[SSHC] {peer} CONNECTED ", since, timeout=60)
+    time.sleep(2)
+    vm.send_bytes(b"\r~?")
+    telnet_screen(vm, "Escapes, typed at the start of a line:", "~.  close the session")
+    vm.send_bytes(b"\r~.")
+    vm.logged(f"[SSHC] {peer} CLOSED BY THE USER (~.), ", since, timeout=30)
+    vm.logged("MIND> ", since, timeout=30)
+    time.sleep(.3)
+    vm.collect()
+    vm.output = ""
+    print("PASS: sshc's escapes at a line's start: ~? listed them, ~. closed the session at once", flush=True)
+
+
+def sshc_window(vm, server, cols, rows):
+    """In wm: ssh started in the shell's window opens a window of its own; given the whole screen (Alt+F), it sends
+    window-change, and `stty size` on the server, written to a file the test reads, follows."""
+    since = len(vm.log)
+    vm.send("wm\n")
+    vm.expect("[WM] READY", timeout=180)
+    vm.hmp("sendkey ctrl-alt-f5")  # the shell's window (211-APP-0045), in front
+    vm.serial(enter=False)
+    vm.logged('"shell"', since, timeout=30)
+    time.sleep(1)
+    since = len(vm.log)
+    small, full = server.dir / "size-small", server.dir / "size-full"
+    vm.send_bytes(f"ssh -p {server.port} {server.user}@10.0.2.2\r".encode())
+    try:
+        vm.logged(f'"ssh {server.user}@10.0.2.2:{server.port}', since, timeout=60)  # its window, the server's title may follow
+    except AssertionError:
+        raise AssertionError(("no window of sshc; the screen:", screen_text(vm)))  # what the shell's window said
+    def size(path, command):
+        deadline = time.monotonic() + 60
+        while not (path.exists() and path.read_text().strip()):
+            assert time.monotonic() < deadline, path
+            vm.send_bytes(command)
+            command = b""
+            time.sleep(.5)
+        return tuple(map(int, path.read_text().split()))
+    first = size(small, f"stty size > {small}\r".encode())
+    vm.hmp("sendkey alt-f")  # the window in front gets the whole screen (211-APP-0014)
+    vm.serial(enter=False)
+    time.sleep(2)
+    second = size(full, f"stty size > {full}\r".encode())
+    assert second[0] > first[0] and second[1] > first[1], (first, second)
+    vm.send_bytes(b"exit\r")
+    time.sleep(2)  # the end in its window
+    vm.send_bytes(b"x")  # its window goes
+    time.sleep(1.5)
+    since = len(vm.log)
+    vm.hmp("sendkey alt-w")  # the shell's window goes
+    time.sleep(.5)
+    vm.hmp("sendkey alt-q")  # and wm
+    vm.serial(enter=False)
+    vm.logged("SHELL RESUMED.", since, timeout=30)
+    time.sleep(.3)
+    vm.collect()
+    vm.output = ""
+    print(f"PASS: sshc in wm: a window of its own, stty size {first[0]} {first[1]} on the server; given the whole screen, "
+          f"window-change made it {second[0]} {second[1]} (the console's was {rows} {cols})", flush=True)
+
+
 def service_runs(vm, port):
     """750-NET-0019: HTTP for services over one TLS session of the TLS service: a JSON POST with its chunked answer,
     100 more requests on the same connection, and a stream the server holds for 55 s before its body."""
@@ -18235,9 +18543,14 @@ def netbench_suite(args, disk):
           "upload, UDP round trips, CPU time of netstack and the drivers, offload off and on", flush=True)
 
 
-# The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171).
+# The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
+# intelligence's last (000-APP-0174).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
-                 "aquarium-animation = on; aquarium-seed = random")
+                 "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
+                 "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
+                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000")
+# The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
+LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
 
 
 def wm_suite(vm):
@@ -18254,6 +18567,13 @@ def wm_suite(vm):
     windows_re = re.compile(r'\[WM\] WINDOW (\d+) PID (\d+) (TEXT|PIXELS) (\d+)X(\d+) "[^"]*" AT (\d+),(\d+) (\d+)X(\d+)')
     seen = []  # everything wm logged, PIDs as the suites number them
     read = [len(vm.log)]  # how far into the log: lines printed while in the QEMU monitor count too
+
+    def windows_of(pid):
+        # The windows wm opened for `pid` since it last started it: the suites count a program's PID from the services'
+        # end (to_ordinal), so it may read as a service's own, fm's 56 as the shell's 28 with 28 services.
+        text = "".join(seen)
+        start = max((m.start() for m in re.finditer(rf"\[WM\] STARTED \S+ PID {pid}\b", text)), default=0)
+        return [int(m[0]) for m in windows_re.findall(text[start:]) if m[1] == str(pid)]
 
     def wait(text=None, lines=1, timeout=12):
         # Until `text` and `lines` state lines (one per key) have come; returns what came.
@@ -18538,8 +18858,8 @@ def wm_suite(vm):
 
     # The desktop background (000-APP-0047, 000-APP-0050): data/wm.conf says none (the ░ cells as before) or an image
     # (BMP, PNG or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
-    # it (checked below). `again` takes a second screenshot that long after the first.
-    def desktop_alone(conf, again=0):
+    # it (checked below). `again` takes a second screenshot that long after the first; `keep` names the last one kept.
+    def desktop_alone(conf, again=0, keep=None):
         require(vm.command(f"write data/wm.conf {conf}"), "WROTE")
         vm.send("wm\n")
         out = wait("[WM] READY", lines=0)
@@ -18549,6 +18869,7 @@ def wm_suite(vm):
         if again:
             time.sleep(again)
             shots.append(vm.screenshot())
+        if keep: vm.keep(keep, shots[-1])
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
         require(wait("RESUMED.", lines=0).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
         _, size, _, _ = shots[0].split(b"\n", 3)
@@ -18595,8 +18916,12 @@ def wm_suite(vm):
     # The aquarium (000-APP-0171): its reef on wm's cells from the seed set, within its memory; the desktop read off
     # the screen as the font's glyphs; the fish, the arms and the light moving between two screenshots.
     mark = len(seen)
-    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20", again=.5)
+    # The NPU asked for the fish's intelligence is named and refused, not replaced by the CPU (000-APP-0174).
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; "
+                                        "aquarium-intelligence = on; aquarium-brain = npu", again=.5, keep="aquarium")
     require(out, "[WM] BACKGROUND background = aquarium;")
+    require(out, "[WM] AQUARIUM INTELLIGENCE ON REFUSED: NO NPU BACKEND ON MIND CORE YET; THE FISH STEER BY THEIR RULES")
+    assert "[WM] AQUARIUM BRAIN" not in "".join(seen[mark:]), "".join(seen[mark:])[-2000:]
     reef = re.search(r"\[WM\] AQUARIUM SEED 7 \(SET\): AQUARIUM ON (\d+)X(\d+) CELLS, (\d+) KIB, 20 FRAMES A SECOND", out)
     assert reef and int(reef[3]) <= 16 << 10, out[-2000:]
     glyphs = sum(len(row) - row.count(" ") - row.count("?") for row in screen[2:-2])
@@ -18606,13 +18931,75 @@ def wm_suite(vm):
     assert moved > 50, moved
     swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert swam, "".join(seen[mark:])[-2000:]
+    # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
+    # name, the scene going on, and the picture moves.
+    # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-fps = 20; aquarium-motion = fish-eye; "
+                                        "aquarium-follow = 9999; aquarium-intelligence = on; aquarium-brain-rate = 2; aquarium-brain-budget = 1000", again=.5,
+                                        keep="fish-eye")
+    require(out, "[WM] AQUARIUM SEED 7 (SET): FISH-EYE ON ")
+    eye = re.search(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \((CLOWN|CHROMIS|TANG|UNICORN|MORAY), (\d+\.\d\d) LONG\)", out)
+    assert eye, out[-2000:]
+    require(out, f"[WM] AQUARIUM FOLLOW 9999 REFUSED: NO FISH HAS THAT NUMBER; FISH {eye[1]} FOLLOWED")
+    require(out, "[WM] AQUARIUM INTELLIGENCE ON: CPU, STEERING-V1, EACH FISH AT MOST 2 TIMES A SECOND, AT MOST 16 DECISIONS A STEP WITHIN 1000 US")
+    eye_moved = sum(colour(px, py) != colour(px, py, 1) for py in range(32, height - 32, 8) for px in range(0, width, 8))
+    assert eye_moved > 50, eye_moved
+    # Showcase (000-APP-0172): 10 s at the anemone, 10 on the way, then a fish's first person, each phase logged. The
+    # fish's intelligence is off by default, the rules steering (000-APP-0174).
+    require(vm.command("write data/wm.conf background = aquarium; aquarium-seed = 7; aquarium-motion = showcase; "
+                       "aquarium-showcase-anemone = 10; aquarium-showcase-travel = 10; aquarium-showcase-fish = 10; aquarium-showcase-blend = 2"), "WROTE")
+    vm.send("wm\n")
+    shown = wait("[WM] READY", lines=0)
+    require(shown, "[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")
+    require(shown, "[WM] AQUARIUM SHOWCASE: ANEMONE 0")
+    started = time.monotonic()
+    for phase in ("TRAVEL", "TO A FISH", "FISH"):
+        if f"[WM] AQUARIUM SHOWCASE: {phase}\n" not in "".join(seen[mark:]):
+            wait(f"[WM] AQUARIUM SHOWCASE: {phase}\n", lines=0, timeout=90)
+    took = time.monotonic() - started
+    shown = "".join(seen[mark:])
+    order = [m for m in re.findall(r"\[WM\] AQUARIUM SHOWCASE: ([A-Z ]+?)(?: \d+)?\n", shown)][-4:]
+    assert order == ["ANEMONE", "TRAVEL", "TO A FISH", "FISH"], order
+    require(shown.split("[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")[-1], "[WM] AQUARIUM INTELLIGENCE OFF: THE FISH STEER BY THEIR RULES")
+    show_fish = re.findall(r"\[WM\] AQUARIUM FOLLOWS FISH (\d+) \(", shown.split("[WM] AQUARIUM SHOWCASE: TRAVEL")[-1])
+    assert show_fish, shown[-2000:]
+    vm.keep("showcase", vm.screenshot())
+    vm.hmp("sendkey alt-q"); vm.serial(enter=False)
+    require(wait("RESUMED.", lines=0).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
+    # The desk lent to the compositor (177-APP-0094, display.wit 1.7): with `desk = always` wm draws even QEMU's one
+    # screen into memory it lends, and shows each frame's change through `desk-drawn`; the bars reach the screen, the
+    # moving pattern moves on it between two screenshots, and Alt+Q gives the screen back.
+    mark = len(seen)
+    out, screen, colour = desktop_alone("pattern = aurora; speed = 20; contrast = 60; desk = always", again=.5)
+    desk = re.search(r"\[WM\] DESK (\d+)X(\d+), GENERATION (\d+): boot \1X\2 AT 0,0 DRAWN BY WM \(desk = always\)", out)
+    assert desk, out[-3000:]
+    logged = "".join(seen[mark:])
+    wm_pid = re.search(rf"\[PID (\d+)\] \[WM\] DESK LENT: {desk[1]}X{desk[2]}, GENERATION {desk[3]}: boot", logged)
+    assert wm_pid, logged[-3000:]
+    # The compositor's lines go to its service log, not to wm's console.
+    composed = vm.command("dmesg -s compositor", raw=True)
+    require(composed, f"[COMPOSITOR] DESK {desk[1]}X{desk[2]}, GENERATION {desk[3]}, LENT BY PID {wm_pid[1]}: Ok(())")
+    require(composed, f"[COMPOSITOR] DESK OF PID {wm_pid[1]} LET GO")
+    assert "DESK STALE" not in logged and "THE FIRST SCREEN ALONE" not in logged, logged[-3000:]
+    assert screen[0].startswith(" wm "), screen[0]
+    # Moved: points whose colour changed between the two screenshots (a desk not shown would change none).
+    lit = sum(colour(px, py) != colour(px, py, 1) for py in range(48, 400, 8) for px in range(0, 1280, 8))
+    assert lit > 50, lit
+    # wm's own screen without a second (auto): not lent, as before.
+    out, screen, _ = desktop_alone("background = none")
+    require(out, "[WM] DESK: 1 SCREEN, NOT LENT (desk = auto): THE OTHERS SHOW THE FIRST")
+    print(f"PASS: wm's desk lent (177-APP-0094): desk = always on QEMU's one screen, {desk[1]}x{desk[2]} of generation "
+          f"{desk[3]}, taken by the compositor from PID {wm_pid[1]}, the top bar on the screen and the pattern moving through desk-drawn "
+          f"({lit} points of 7040 changed), let go at Alt+Q; desk = auto with one screen lends nothing", flush=True)
     require(vm.command("rm data/wm.conf"), "OK")
     require(vm.command('write ram:fmrun.msh print("FM RAN IT")'), "WROTE")  # for fm's Enter on a script (000-APP-0067)
     print("PASS: wm background: data/wm.conf's none keeps the desktop's ░ cells; a BMP, a PNG and a JPEG cover the "
           f"desktop; the aurora pattern at speed 20 moves fast, its first frame drawn in {frame[1]} ms; combined, the "
           f"picture keeps its colours under the moving light ({kept} of {len(points)} points), its frame in {both[1]} ms; "
           f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
-          f"{moved} points moving, its frame in {swam[1]} ms", flush=True)
+          f"{moved} points moving, its frame in {swam[1]} ms; fish-eye through fish {eye[1]}'s eyes ({eye[2].lower()}, {eye[3]} long), 9999 "
+          f"refused by name, {eye_moved} points moving; showcase from the anemone through the journey to fish {show_fish[0]}'s eyes "
+          f"in {took:.0f} s; the fish's intelligence off by default, on with steering-v1 on the CPU at the rate and time chosen, refused by name on the NPU", flush=True)
     seen.clear()  # the PIDs and windows below are the next wm's
     read[0] = len(vm.log)
 
@@ -18794,9 +19181,9 @@ def wm_suite(vm):
     lent = re.search(r"\[WM\] STARTED console PID (\d+) WITH [^\n]*a window to see[^\n]*\(WINDOW (\d+) TO SEE\)", "".join(seen))
     assert lent and int(lent[2]) == clock, "".join(seen)[-1500:]
     until(f"[WM] RECORDING {clock}")
-    while not any(m[1] == lent[1] for m in windows_re.findall("".join(seen))):
+    while not windows_of(lent[1]):
         wait("[WM] WINDOW", lines=0)
-    console = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == lent[1])
+    console = windows_of(lent[1])[0]
     mode, focus, rects = front(clock)
     screen = screen_text(vm)
     vm.serial(enter=False)
@@ -18822,9 +19209,9 @@ def wm_suite(vm):
     # A program started from wm that asks for more than wm holds runs without it: caps has no authority view.
     keys("alt-r", "c", "a", "p", "s", "ret", text="STARTED caps")
     caps_pid = re.findall(r"\[WM\] STARTED caps PID (\d+) WITH window WITHOUT authority", "".join(seen))[-1]
-    while not any(m[1] == caps_pid for m in windows_re.findall("".join(seen))):
+    while not windows_of(caps_pid):
         wait("[WM] WINDOW", lines=0)
-    caps = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == caps_pid)
+    caps = windows_of(caps_pid)[0]
     time.sleep(1.5)
     screen = screen_text(vm)
     vm.serial(enter=False)
@@ -18934,9 +19321,9 @@ def wm_suite(vm):
         keys(*["down"] * 5, text="SETTINGS=Screen")
         keys("ret", text="SETTINGS=Screen:Scale")
         screen_has("Scale       < auto (100%) >")
-        keys("right", text=f"; scale = 100; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
+        keys("right", text=f"; scale = 100; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         keys("right", text="[WM] SCALE 150%: CELLS OF 12X24 PIXELS, 106X33 OF THEM")
-        require("".join(seen), f"; scale = 150; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
+        require("".join(seen), f"; scale = 150; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         wait(lines=0)
         after = state()[2]
         for id, (x, y, w, h) in before.items():
@@ -18955,7 +19342,7 @@ def wm_suite(vm):
             raise AssertionError(rows)
         assert len(rows) == 33 and len(rows[0]) == 106, (len(rows), len(rows[0]))
         keys("left", text="[WM] SCALE 100%: CELLS OF 8X16 PIXELS, 160X50 OF THEM")
-        keys("left", text=f"; scale = auto; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
+        keys("left", text=f"; scale = auto; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         screen_has("Scale       < auto (100%) >")
         print("PASS: wm scale: auto gives 100% on 1280 × 800; Settings' screen page set 150% (12 × 24 cells, 106 × 33 of "
               "them, the frames in the same share of the screen, the text read at that cell, kept in data/wm.conf), then "
@@ -18967,7 +19354,7 @@ def wm_suite(vm):
         keys("right", text="; pointer = 150; ")
         keys("right", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("down", text="SETTINGS=Screen:Colour")
-        keys("right", text=f"; pointer-colour = black; {AQUARIUM_KEYS}; SAVED")
+        keys("right", text=f"; pointer-colour = black; {LAST_KEYS}; SAVED")
         keys("right", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, YELLOW")
         screen_has("Pointer     < 200% >")
         screen_has("Colour      < yellow >")
@@ -19016,7 +19403,7 @@ def wm_suite(vm):
         for size in ["250", "300", "400", "500", "600", "800"]:
             keys("right", text=f"; pointer = {size}; ")
         keys("right", text="[WM] POINTER: NONE DRAWN, ITS EVENTS TAKEN (pointer = none)")
-        until(f"; pointer = none; pointer-colour = yellow; {AQUARIUM_KEYS}; SAVED")
+        until(f"; pointer = none; pointer-colour = yellow; {LAST_KEYS}; SAVED")
         screen_has("Pointer     < none >")
         before = re.findall(r"POINTER=(\d+,\d+)", "".join(seen))[-1]
         for move in mouse_moves(200, -60):
@@ -19031,13 +19418,13 @@ def wm_suite(vm):
         for size in ["600", "500", "400", "300", "250", "200"]:
             keys("left", text=f"; pointer = {size}; ")
         keys("down", text="SETTINGS=Screen:Colour")
-        keys("left", text=f"; pointer-colour = black; {AQUARIUM_KEYS}; SAVED")
+        keys("left", text=f"; pointer-colour = black; {LAST_KEYS}; SAVED")
         keys("left", text="[WM] POINTER SIZE 200%: 16X24 PIXELS, WHITE")
         keys("up", text="SETTINGS=Screen:Pointer")
         keys("left", text="; pointer = 150; ")
         keys("left", text="; pointer = 100; ")
         keys("left", text="[WM] POINTER SIZE 100% (AUTO): 8X12 PIXELS, WHITE")
-        require("".join(seen), f"; scale = auto; pointer = auto; pointer-colour = white; {AQUARIUM_KEYS}; SAVED")
+        require("".join(seen), f"; scale = auto; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
               "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
@@ -19231,10 +19618,10 @@ def wm_suite(vm):
                 started.append(name.split(">")[-1])
                 # Its window (console's for a console program) comes: a program that runs unseen is no reaction.
                 deadline = time.monotonic() + 10
-                while time.monotonic() < deadline and not any(m[1] == pid for m in windows_re.findall("".join(seen))):
+                while time.monotonic() < deadline and not windows_of(pid):
                     time.sleep(.1)
                     wait(lines=0)
-                ids = [int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == pid]
+                ids = windows_of(pid)
                 if not ids:
                     unseen.append(name)
                 # The state line that has the window, which may come after its own line: tidy() reads the state.
@@ -19336,10 +19723,10 @@ def wm_suite(vm):
         keys(*["up"] * 6, text="SETTINGS=Network:Wi-Fi")
         keys("ret", text="[WM] STARTED wifi PID")
         pid = re.findall(r"\[WM\] STARTED wifi PID (\d+)", "".join(seen))[-1]
-        while not any(m[1] == pid for m in windows_re.findall("".join(seen))):
+        while not windows_of(pid):
             time.sleep(.1)
             wait(lines=0)
-        wifi = int(next(m[0] for m in windows_re.findall("".join(seen)) if m[1] == pid))
+        wifi = windows_of(pid)[0]
         while wifi not in state()[2]:
             wait()
         for _ in range(30):
@@ -19473,9 +19860,9 @@ def wm_suite(vm):
     run_line("console", "STARTED console")
     console_pid = re.findall(r"\[WM\] STARTED console PID (\d+) WITH ([^\n]*)", "".join(seen))[-1]
     assert "camera" in console_pid[1], console_pid
-    while not any(m[1] == console_pid[0] for m in windows_re.findall("".join(seen))):
+    while not windows_of(console_pid[0]):
         wait("[WM] WINDOW", lines=0)
-    console = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == console_pid[0])
+    console = windows_of(console_pid[0])[0]
     while state()[1] != console:
         wait()
     camera_window(lambda: (vm.send_bytes(b"camera\r"), wait(lines=7)))
@@ -19488,9 +19875,9 @@ def wm_suite(vm):
         run_line("fm ram:fmrun.msh", "STARTED fm")
         started_fm = re.findall(r"\[WM\] STARTED fm PID (\d+) WITH ([^\n]*)", "".join(seen))[-1]
         assert "shell" in started_fm[1].split(" WITHOUT ")[0].split(","), started_fm  # what it lacks follows WITHOUT
-        while not any(m[1] == started_fm[0] for m in windows_re.findall("".join(seen))):
+        while not windows_of(started_fm[0]):
             wait("[WM] WINDOW", lines=0)
-        files = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == started_fm[0])
+        files = windows_of(started_fm[0])[0]
         while state()[1] != files:
             wait()
         time.sleep(1)  # fm drew its panels, the cursor on the script
@@ -19552,11 +19939,13 @@ def wm_suite(vm):
           "free /? the shell's, fm --help prints fm's text into console", flush=True)
     # A program that ends at once with a failure leaves its message on view (211-APP-0039): camera at a size the source
     # does not give says so in a window of its own with its status, until a key.
+    mark = len(seen)
     run_line("camera -z 100x100", "STARTED camera")
-    camera_pid = re.findall(r"\[WM\] STARTED camera PID (\d+)", "".join(seen))[-1]
-    while not any(m[1] == camera_pid for m in windows_re.findall("".join(seen))):
+    camera_pid = re.findall(r"\[WM\] STARTED camera PID (\d+)", "".join(seen[mark:]))[-1]
+    # Its window among those since: a PID is used again, and an earlier window of the same PID is long gone.
+    while not any(m[1] == camera_pid for m in windows_re.findall("".join(seen[mark:]))):
         wait("[WM] WINDOW", lines=0)
-    ended = next(int(m[0]) for m in windows_re.findall("".join(seen)) if m[1] == camera_pid)
+    ended = next(int(m[0]) for m in windows_re.findall("".join(seen[mark:])) if m[1] == camera_pid)
     for _ in range(20):
         time.sleep(.3)
         screen = screen_text(vm)
@@ -19589,7 +19978,7 @@ def wm_suite(vm):
     keys("right", text="[WM] SETTINGS background = aquarium")  # the reef (000-APP-0171)
     keys("right", text="[WM] SETTINGS background = none")
     require("".join(seen), "background = none; pattern = waves; speed = 1; contrast = 20; complexity = 2; info = 30; show = time, seconds, date, cpu, memory; time-size = 100; text-size = 100; face = digital; place = bottom-right; frame-ms = auto; scale = auto; pointer = auto; pointer-colour = white; "
-            f"{AQUARIUM_KEYS}; SAVED")
+            f"{LAST_KEYS}; SAVED")
     keys("esc")
     time.sleep(.5)
     screen = screen_text(vm)
@@ -20095,6 +20484,8 @@ def screen_mode_check(args):
 
 REEF_CONF = ("background = aquarium; aquarium-motion = travel; aquarium-seed = 2026; aquarium-fps = 10; scale = 100; "
              "show = time, seconds, date, cpu, memory")
+# Showcase's phases short enough that a few minutes go round them (000-APP-0172).
+REEF_SHOWCASE = "; aquarium-showcase-anemone = 20; aquarium-showcase-travel = 20; aquarium-showcase-fish = 20; aquarium-showcase-blend = 2"
 
 
 def reef_check(args, disk):
@@ -20102,8 +20493,12 @@ def reef_check(args, disk):
     second on wm's 240 x 67 cells, nothing over it. Each minute wm logs its frame times and the scene's steps, fish,
     segment, dropped time, memory and the free memory; once a minute a key goes from QEMU's monitor to wm and the time
     to its state line is taken. The numbers are this host's and this QEMU's, printed as such (MC-12.1); the checks hold
-    the scene's memory still, the free memory from falling, the fish within 32 and the travel going on. On aarch64 the
-    screen is the firmware's (ramfb sets no other mode)."""
+    the scene's memory still, the free memory from falling, the fish within 32 and the travel going on, and the food
+    (000-APP-0173) within its pool of 24 and eaten. The fish's intelligence (000-APP-0174), off by default: wm says so
+    and logs no decision; with --reef-intelligence on, steering-v1 steers them on the CPU, and each minute's decisions,
+    those put off and their time a step are logged and printed. With --reef-motion fish-eye or showcase (000-APP-0172)
+    the camera is a fish's first person, the fish named, or Showcase, its phases each logged in order, in place of the
+    travel. On aarch64 the screen is the firmware's (ramfb sets no other mode)."""
     x86 = args.arch == "x86_64"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"] if x86 else [])
     try:
@@ -20113,7 +20508,7 @@ def reef_check(args, disk):
         vm.send("wm\n")
         vm.logged("[WM] READY", mark)
         clean = lambda: to_ordinal(ANSI.sub("", vm.log[mark:]).replace("\r", ""))
-        reef = re.search(r"\[WM\] AQUARIUM SEED 2026 \(SET\): TRAVEL ON (\d+)X(\d+) CELLS, (\d+) KIB, 10 FRAMES A SECOND", clean())
+        reef = re.search(rf"\[WM\] AQUARIUM SEED 2026 \(SET\): {args.reef_motion.upper()} ON (\d+)X(\d+) CELLS, (\d+) KIB, 10 FRAMES A SECOND", clean())
         assert reef, clean()[-3000:]
         begun, latencies = time.monotonic(), []
         while (left := args.reef_minutes * 60 - (time.monotonic() - begun)) > 0:
@@ -20130,6 +20525,7 @@ def reef_check(args, disk):
             vm.serial(enter=False)
         time.sleep(61)  # the last minute's lines
         log = clean()
+        vm.keep("reef", vm.screenshot())
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
         vm.logged("RESUMED.", mark)
     finally:
@@ -20137,12 +20533,28 @@ def reef_check(args, disk):
     frames = [tuple(map(int, m)) for m in re.findall(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE, (\d+) MS AT MOST, (\d+) FRAMES IN (\d+) S", log)]
     # The free memory is read once a second: the first line, at the first frame, may come before it ("MEM - FREE": -1).
     scene = [tuple(int(v or -1) for v in m) for m in re.findall(r"\[WM\] AQUARIUM STEP (\d+): (\d+) FISH \((\d+) MADE, (\d+) GONE\), SEGMENT (-?\d+), (\d+) MS DROPPED, (\d+) KIB, MEM (?:(\d+) MiB|-) FREE", log)]
+    food = [tuple(map(int, m)) for m in re.findall(r"\[WM\] AQUARIUM FOOD: (\d+) MORSELS HERE, (\d+) EATEN", log)]
     minutes = int(args.reef_minutes)
-    assert len(frames) >= minutes and len(scene) >= minutes, log[-3000:]
+    assert len(frames) >= minutes and len(scene) >= minutes and len(food) >= minutes, log[-3000:]
+    # Off: told once, and no decision's work logged; on: each minute's decisions, growing, the line within the pool
+    # (000-APP-0174).
+    brain = [tuple(map(int, m)) for m in re.findall(r"\[WM\] AQUARIUM BRAIN CPU: (\d+) DECISIONS, (\d+) PUT OFF, (\d+) WAITING, (\d+) US A STEP ON AVERAGE, (\d+) US AT MOST", log)]
+    if args.reef_intelligence == "off":
+        assert log.count("[WM] AQUARIUM INTELLIGENCE OFF: THE FISH STEER BY THEIR RULES") == 1 and not brain, log[-3000:]
+    else:
+        assert log.count("[WM] AQUARIUM INTELLIGENCE ON: CPU, STEERING-V1, ") == 1 and len(brain) >= minutes, log[-3000:]
+        assert all(b[0] > a[0] for a, b in zip(brain, brain[1:])) and all(b[2] <= 32 for b in brain), brain
+    assert all(f[0] <= 24 for f in food) and all(b[1] >= a[1] for a, b in zip(food, food[1:])), food
+    assert minutes < 5 or food[-1][1] > 0, food  # in five minutes, fish have eaten
     assert all(s[6] == scene[0][6] for s in scene), [s[6] for s in scene]  # the scene's memory does not grow
     assert all(s[1] <= 32 for s in scene), [s[1] for s in scene]
     assert all(b[0] > a[0] for a, b in zip(scene, scene[1:])), [s[0] for s in scene]  # its clock goes on
-    assert scene[-1][4] > scene[0][4], [s[4] for s in scene]  # and the camera on through the reef
+    if args.reef_motion == "travel":
+        assert scene[-1][4] > scene[0][4], [s[4] for s in scene]  # and the camera on through the reef
+    else:  # a fish's eyes, named; Showcase's phases in their order
+        assert re.search(r"\[WM\] AQUARIUM FOLLOWS FISH \d+ \((CLOWN|CHROMIS|TANG|UNICORN|MORAY), \d+\.\d\d LONG\)", log), log[-3000:]
+    phases = re.findall(r"\[WM\] AQUARIUM SHOWCASE: ([A-Z ]+?)(?: \d+)?\n", log)
+    assert args.reef_motion != "showcase" or phases[:4] == ["ANEMONE", "TRAVEL", "TO A FISH", "FISH"], phases
     assert scene[1][7] > 0 and scene[-1][7] + 2 >= scene[1][7], [s[7] for s in scene]  # the free memory, after the first minute, does not fall
     assert all(f[2] > 0 for f in frames[1:]), frames
     # Frames drawn in less than half their interval leave room for the 10 a second asked: at least 8 come (a run at
@@ -20152,13 +20564,15 @@ def reef_check(args, disk):
     assert drawn >= 50 or rate >= 8, (drawn, rate, frames)
     print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU for {args.arch}, "
           f"{args.cpus} CPUs; {reef[1]}x{reef[2]} cells, {reef[3]} KiB", flush=True)
-    print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB", flush=True)
-    for k, (f, s) in enumerate(zip(frames[1:], scene[1:]), 1):
-        print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}", flush=True)
+    print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB  food  eaten"
+          + ("  decisions  put off  us/step  us most" if brain else ""), flush=True)
+    for k, (f, s, e) in enumerate(zip(frames[1:], scene[1:], food[1:]), 1):
+        b = f"  {brain[k][0]:9}  {brain[k][1]:7}  {brain[k][3]:7}  {brain[k][4]:7}" if k < len(brain) else ""
+        print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}  {e[0]:4}  {e[1]:5}{b}", flush=True)
     latencies.sort()
-    print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}: the scene's memory "
+    print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}, {args.reef_motion}: the scene's memory "
           f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
-          f"{scene[-1][4] - scene[0][4]} segments travelled, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
+          f"{f'{scene[-1][4] - scene[0][4]} segments travelled' if args.reef_motion == 'travel' else f'{len(phases)} Showcase phases' if phases else 'a fish followed'}, {food[-1][1]} morsels eaten, {f'steering-v1 on the CPU: {brain[-1][0]} decisions, {brain[-1][1]} put off, {brain[-1][3]} us a step on average and {brain[-1][4]} us at most' if brain else 'the intelligence off and no decision made'}, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
           f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of 10, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
           f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 
@@ -22046,6 +22460,8 @@ def main():
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
+    parser.add_argument("--reef-intelligence", choices=("off", "on"), default="off", help="the reef suite's fish steered by their rules or by steering-v1 (000-APP-0174)")
+    parser.add_argument("--reef-motion", choices=("travel", "fish-eye", "showcase"), default="travel", help="the reef suite's camera: travelling, a fish's first person or Showcase (000-APP-0172)")
     parser.add_argument("--tap", help="netbench suite over this tap interface (host address 10.0.2.2/24) instead of user networking")
     parser.add_argument("--tts-models-disk", help="a model disk holding tts-ru-vosk-0.7/voice.bin and russian.dic in its MANIFEST.json, for the ttsneural suite (252-APP-0128)")
     parser.add_argument("--asr-model", help="optional Vosk model directory (Russian) to check that tts speech is recognizable")
@@ -22256,10 +22672,11 @@ def main():
             if suite == "bench":
                 (disk / "video").mkdir()  # the video gateway's test pattern stands in for a camera (issue 158)
                 (disk / "video/synthetic").write_bytes(b"the video gateway's test pattern stands in for a camera\n")
-            if suite == "reef":  # the screen and the reef it measures (000-APP-0171)
+            if suite == "reef":  # the screen and the reef it measures (000-APP-0171), the fish's intelligence as asked (000-APP-0174)
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/displays.txt").write_text("mode first 1920x1080\n")
-                (disk / "data/wm.conf").write_text(REEF_CONF)
+                (disk / "data/wm.conf").write_text(REEF_CONF.replace("aquarium-motion = travel", f"aquarium-motion = {args.reef_motion}") + REEF_SHOWCASE * (args.reef_motion == "showcase")
+                                                   + f"; aquarium-intelligence = {args.reef_intelligence}")
             if suite == "wm":
                 (disk / "docs").mkdir()
                 (disk / "docs/notes.txt").write_text(NOTES, encoding="utf-8")
@@ -22365,6 +22782,9 @@ def main():
             if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
                 telnet_check(args, disk)
                 continue
+            if suite == "sshc":  # the tools suite's ssh client check alone (265-APP-0169)
+                sshc_check(args, disk)
+                continue
             if suite == "reef":  # wm's aquarium for --reef-minutes at 1920 x 1080 (000-APP-0171)
                 reef_check(args, disk)
                 continue
@@ -22410,6 +22830,7 @@ def main():
             if suite == "tools":  # its own raw disk, booted twice (173-APP-0092); telnet on a machine with a network
                 svc_boot_check(args)
                 telnet_check(args, disk)
+                sshc_check(args, disk)  # 265-APP-0169: skipped without OpenSSH's server on the host
             if suite == "store":  # its own machine with two store disks, booted twice (309-KRN-0209)
                 store_copy_disk_check(args, disk)
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)

@@ -146,6 +146,9 @@ fn a_client_gets_the_observing_commands_at_once_and_asks_for_the_others() {
     let taken = |line: &str| taken_by(line, Client::Program);
     // At once: what system information gives any program that asks for it.
     for line in ["ps", " QUOTAS ", "free", "ip", "netgrants", "date", "netpolicy", "sync", "endpoints"] { assert_eq!(taken(line), Taken::Now, "{}", line); }
+    // The levels and the screens' places, which wm's Settings set (000-APP-0076, 177-APP-0094): they change no authority.
+    for line in ["volume 40", "mic boost on", "screen", "screen place HDMI-A-1 left-of DP-2 end"] { assert_eq!(taken(line), Taken::Now, "{}", line); }
+    assert_eq!(taken("screen place HDMI-A-1 left-of DP-2 > data/x.txt"), Taken::Asked, "a file written in the shell's name is asked");
     // What a command or program does (000-APP-0054): text only.
     for line in ["help kill", "help", "HELP fm"] { assert_eq!(taken(line), Taken::Now, "{}", line); }
     // In the shell's window once the user agrees there: what changes the machine or reaches beyond it, and a script by its
@@ -1079,10 +1082,96 @@ fn install_lists_shows_and_names_what_failed() {
 }
 
 #[test]
+fn the_desks_screens_and_their_places() {
+    use screens::*;
+    // 177-APP-0094: `screen place NAME SIDE OTHER [start|end]`, the names in the case typed, the words in any.
+    let place = |name: &str, side, other: &str, align| Place { name: String::from(name), side, other: String::from(other), align };
+    assert_eq!(parse("place HDMI-A-1 right-of boot"), Ok(Asked::Place(place("HDMI-A-1", Side::RightOf, "boot", Align::Start))));
+    assert_eq!(parse("PLACE DP-2 Below HDMI-A-1 END"), Ok(Asked::Place(place("DP-2", Side::Below, "HDMI-A-1", Align::End))));
+    assert_eq!(parse("place second above boot start"), Ok(Asked::Place(place("second", Side::Above, "boot", Align::Start))));
+    assert_eq!((parse("place DP-2 beside boot"), parse("place DP-2 left-of boot middle"), parse("place DP-2 left-of"), parse("place DP-2 left-of boot end now")), (Err(USAGE), Err(USAGE), Err(USAGE), Err(USAGE)));
+    assert_eq!((parse("place HDMI_A_1 left-of boot"), parse("place DP-2 left-of seventeen-letters"), parse("place DP-2 left-of дисплей")), (Err(NAME_RULE), Err(NAME_RULE), Err(NAME_RULE)));
+    assert!(good_name("sixteen-letters1") && !good_name("") && !good_name("a b"));
+    // The file: a screen's earlier line replaced where it stood, later ones dropped; every other line kept.
+    let dp = place("DP-2", Side::RightOf, "boot", Align::Start);
+    let hdmi = place("HDMI-A-1", Side::LeftOf, "DP-2", Align::End);
+    let kept = "# the screens\nmode first 1920x1080\nsecond keep\nplace DP-2 below boot start\noutput second light\nplace DP-2 above boot\n";
+    assert_eq!(with_place(kept, &dp), "# the screens\nmode first 1920x1080\nsecond keep\nplace DP-2 right-of boot start\noutput second light\n");
+    assert_eq!(with_place("second stretch\n", &hdmi), "second stretch\nplace HDMI-A-1 left-of DP-2 end\n", "added when none was there");
+    assert_eq!(with_place("", &dp), "# The screens (177): where each stands on the desk; screen place sets it\nplace DP-2 right-of boot start\n");
+    assert_eq!(with_place("place dp-2 below boot\n", &dp), "place dp-2 below boot\nplace DP-2 right-of boot start\n", "names apart by case, as the compositor's");
+    // Read back in the file's order, a broken line left out; the fit's reading unchanged by them.
+    let both = with_place(&with_place(kept, &dp), &hdmi);
+    assert_eq!(places(&both), vec![dp.clone(), hdmi.clone()]);
+    assert_eq!(places("place DP-2 beside boot\nplace DP_2 below boot\nplace HDMI-A-1 above boot # mine\nplaces x\n"), vec![place("HDMI-A-1", Side::Above, "boot", Align::Start)]);
+    assert_eq!(read(&both), Some(Fit::Keep));
+    assert_eq!(read(&updated(&both, Fit::Stretch)), Some(Fit::Stretch));
+    assert_eq!(places(&updated(&both, Fit::Stretch)), vec![dp.clone(), hdmi.clone()], "a fit keeps the places");
+    // Its words.
+    let shown = [Shown { name: "boot", width: 1920, height: 1080, x: 0, y: 0, first: true }, Shown { name: "HDMI-A-1", width: 1366, height: 768, x: 1920, y: 0, first: false }];
+    assert_eq!(desk(&shown, 3286, 1080, 4), vec!["SCREEN: THE DESK 3286X1080, GENERATION 4: 2 SCREENS", "SCREEN: boot 1920X1080 AT 0,0, THE FIRST", "SCREEN: HDMI-A-1 1366X768 AT 1920,0"]);
+    assert_eq!(desk(&shown[..1], 1920, 1080, 1)[0], "SCREEN: THE DESK 1920X1080, GENERATION 1: 1 SCREEN");
+    assert_eq!(placed(&hdmi, Ok(())), "SCREEN: HDMI-A-1 LEFT-OF DP-2, END: KEPT IN data/displays.txt");
+    assert_eq!(placed(&dp, Err("READ-ONLY DEVICE")), "SCREEN: DP-2 RIGHT-OF boot, START: NOT KEPT: data/displays.txt: READ-ONLY DEVICE");
+    assert_eq!(place_line(&hdmi), "place HDMI-A-1 left-of DP-2 end");
+    assert_eq!(refused("BadName"), "SCREEN: THE COMPOSITOR REFUSED THE PLACE: A SCREEN PLACED AGAINST ITSELF, OR A NAME NOT OF 1 TO 16 LETTERS, DIGITS AND -");
+    assert_eq!(refused("NoMemory"), "SCREEN: THE COMPOSITOR REFUSED THE PLACE: IT KEEPS THE PLACES OF 8 SCREENS AT MOST");
+    assert_eq!(refused("Stale"), "SCREEN: THE COMPOSITOR REFUSED THE PLACE: STALE");
+}
+
+// 000-APP-0111, 177-APP-0127: the first screen's modes as the loader handed them over (handoff 46), the one in use and
+// why; the mode chosen for the next start, a listed one or auto, kept in data/displays.txt as the loader reads it.
+#[test]
+fn the_first_screens_mode_shown_chosen_and_kept() {
+    use screens::*;
+    assert_eq!(parse("modes"), Ok(Asked::Modes));
+    assert_eq!(parse("MODE 1024X768"), Ok(Asked::Mode(Some((1024, 768)))));
+    assert_eq!(parse("mode Auto"), Ok(Asked::Mode(None)));
+    for bad in ["mode", "mode 1024", "mode 0x768", "mode 1024x768 now", "mode 70000x10"] { assert_eq!(parse(bad), Err(USAGE), "{}", bad); }
+    // OVMF's modes on VGA std, as words `width << 16 | height`; the loader's own choice.
+    let words: Vec<u32> = [(640u32, 480u32), (800, 600), (1024, 768), (1280, 800)].iter().map(|&(w, h)| w << 16 | h).collect();
+    let auto = Modes::from_words(&words, (1280, 800), 0, Choice::Auto);
+    assert_eq!(modes(&auto, None), [
+        "SCREEN: THE FIRST SCREEN 1280X800, THE LOADER'S OWN CHOICE (AUTO: THE MONITOR'S PREFERRED MODE, ELSE THE FIRMWARE'S)",
+        "SCREEN: THE MODES THE FIRMWARE LISTS: 640X480, 800X600, 1024X768, 1280X800 (IN USE)"]);
+    // A mode asked and set; another asked since for the next start; one not listed.
+    let set = Modes::from_words(&words, (1024, 768), 1024 << 16 | 768, Choice::Set);
+    assert_eq!(modes(&set, Some(Some((1024, 768))))[0], "SCREEN: THE FIRST SCREEN 1024X768, AS data/displays.txt ASKS");
+    assert_eq!(modes(&set, Some(Some((1024, 768)))).len(), 2, "nothing else at the next start");
+    assert_eq!(modes(&set, Some(None))[2], "SCREEN: AT THE NEXT START: THE LOADER'S OWN CHOICE, AS data/displays.txt NOW ASKS");
+    assert_eq!(modes(&auto, Some(Some((800, 600))))[2], "SCREEN: AT THE NEXT START: 800X600, AS data/displays.txt NOW ASKS");
+    let not = Modes::from_words(&words, (1280, 800), 1234 << 16 | 567, Choice::NotListed);
+    assert_eq!(modes(&not, Some(Some((1234, 567))))[0], "SCREEN: THE FIRST SCREEN 1280X800, THE LOADER'S OWN CHOICE: data/displays.txt ASKS FOR 1234X567, WHICH THE FIRMWARE DOES NOT LIST");
+    // Only a listed mode, or auto, is chosen.
+    assert_eq!(mode_refused(&auto, Some((1024, 768))), None);
+    assert_eq!(mode_refused(&auto, None), None);
+    assert_eq!(mode_refused(&auto, Some((1000, 700))).as_deref(), Some("SCREEN: 1000X700 IS NOT A MODE THE FIRMWARE LISTS: 640X480, 800X600, 1024X768, 1280X800"));
+    let none = Modes::from_words(&[], (800, 600), 0, Choice::Auto);
+    assert_eq!(modes(&none, None)[1], "SCREEN: THE LOADER LISTED NO MODES: NONE CAN BE CHOSEN HERE");
+    assert_eq!(mode_refused(&none, Some((800, 600))).as_deref(), Some("SCREEN: 800X600 CANNOT BE CHOSEN: THE LOADER LISTED NO MODES"));
+    // The file: its first mode line replaced, later ones dropped, the others kept; read back as the loader reads it.
+    let old = "second keep\nMODE first 800x600\nplace HDMI-A-1 right-of boot start\nmode FIRST auto\noutput second light\n";
+    let new = with_mode(old, Some((1024, 768)));
+    assert_eq!(new, "second keep\nmode first 1024x768\nplace HDMI-A-1 right-of boot start\noutput second light\n");
+    assert_eq!((file_mode(old), file_mode(&new), file_mode("second keep\n")), (Some(None), Some(Some((1024, 768))), None), "the last line wins");
+    assert_eq!(with_mode(&new, None), "second keep\nmode first auto\nplace HDMI-A-1 right-of boot start\noutput second light\n");
+    assert_eq!(with_mode("", Some((640, 480))), "# The screens (177): the first screen's mode from the next start; screen mode sets it\nmode first 640x480\n");
+    assert_eq!(with_mode("second keep", None), "second keep\nmode first auto\n");
+    assert_eq!(mode_chosen(Some((1024, 768)), Ok(())), "SCREEN: THE FIRST SCREEN AT 1024X768 FROM THE NEXT START: KEPT IN data/displays.txt");
+    assert_eq!(mode_chosen(None, Err("READ-ONLY")), "SCREEN: THE FIRST SCREEN AT THE LOADER'S OWN CHOICE (AUTO) FROM THE NEXT START: NOT KEPT: data/displays.txt: READ-ONLY");
+    // Who may: a program's client is asked, the shell's own window manager not; the rest of `screen` at once.
+    use clients::{for_managers, taken_by, Client, Taken};
+    assert_eq!((taken_by("screen mode 1024x768", Client::Program), taken_by("screen modes", Client::Program)), (Taken::Asked, Taken::Now));
+    assert_eq!(taken_by("screen mode auto", Client::Link), Taken::Now);
+    assert!(for_managers("screen mode 1024x768") && for_managers(" SCREEN Mode auto "));
+    for line in ["screen modes", "screen place a right-of b", "screen mode auto > ram:x", "kill 7", "screenshot", "date set 2026-12-10 12:00"] { assert!(!for_managers(line), "{}", line); }
+}
+
+#[test]
 fn the_second_screens_fit_shown_set_and_kept() {
     use screens::*;
-    // 213-APP-0158: `screen` and `screen second` show it; `screen second keep|stretch` sets it, in either case.
-    assert_eq!((parse(""), parse("second"), parse("second stretch"), parse("SECOND Keep")), (Ok(Asked::Show), Ok(Asked::Show), Ok(Asked::Fit(Fit::Stretch)), Ok(Asked::Fit(Fit::Keep))));
+    // 213-APP-0158: `screen second` shows it (`screen` the desk too); `screen second keep|stretch` sets it, in either case.
+    assert_eq!((parse(""), parse("second"), parse("second stretch"), parse("SECOND Keep")), (Ok(Asked::Desk), Ok(Asked::Show), Ok(Asked::Fit(Fit::Stretch)), Ok(Asked::Fit(Fit::Keep))));
     assert_eq!((parse("second wide"), parse("first keep"), parse("second keep now")), (Err(USAGE), Err(USAGE), Err(USAGE)));
     // The file: read back as written; the last `second` line counts; a line it does not know is left alone.
     assert_eq!((read(&text(Fit::Stretch)), read(&text(Fit::Keep))), (Some(Fit::Stretch), Some(Fit::Keep)));

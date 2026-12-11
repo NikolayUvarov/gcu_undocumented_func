@@ -1,6 +1,6 @@
 # 100004 — Two Allwinner boards before the phone: the Orange Pi Zero Plus 2 (H5) and the Orange Pi Zero 3 (H618)
 
-**Type:** porting (main task) · **Owner:** `MOB` (the assessing session, `claude/MOB-boards`) · **Priority:** P1 · **Status:** started (2026-11-10) · **Blocked by:** for the runs, the boards wired to a host ([issues-human, section 14](../issues-human/README.md#14-the-two-allwinner-boards-on-the-bench)) · **Roadmap:** track H (boards with UEFI) · **Constitution:** MC-1.3, MC-1.5, MC-2.3, MC-6.1, MC-7.1, MC-12.1, MC-12.3
+**Type:** porting (main task) · **Owner:** `MOB` (the assessing session, `claude/MOB-boards`) · **Priority:** P1 · **Status:** in progress (2026-12-11: both boards boot and run Effector; display/audio/network observations recorded; remaining device acceptance stays in the child tasks) · **Blocked by:** remaining child-task criteria, not host wiring · **Roadmap:** track H (boards with UEFI) · **Constitution:** MC-1.3, MC-1.5, MC-2.3, MC-6.1, MC-7.1, MC-12.1, MC-12.3
 
 **Recorded by:** the assessing session, 2026-11-10, at the maintainer's word: «Забери себе трек MOB. У меня две платы для начальной работы с ними», with the maintainer's handoff of that day (track MOB, the PinePhone target and a lab of two boards).
 

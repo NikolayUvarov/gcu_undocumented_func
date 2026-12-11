@@ -258,3 +258,85 @@ Numbered on 2026-12-10 as [000-APP-0173](000-APP-0173-food-new-fish-and-world-li
 ## Aquarium intelligence as an independent resource setting (MOB, 2026-12-10)
 
 Numbered on 2026-12-10 as [000-APP-0174](000-APP-0174-aquarium-intelligence-as-its-own-setting.md). Kept as a heading because [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md) links to it.
+
+The maintainer's clarification also requires independent saved controls for
+decision frequency and computing budget, beside off/on and CPU/NPU. The
+fixed 4 Hz and 2 ms defaults at e307e7ebf do not by themselves implement
+these adjustable controls. Values need validation and separate hard ceilings;
+changing them must not change the camera mode or silently enable inference.
+The APP task owns these controls and their Settings UI; MOB passed the
+clarification in APP/2026-12-10T2023Z-MOB-… on internal-dev-messages.
+
+
+### 0174 clarification implemented — 2026-12-10 20:37 UTC
+
+APP reports ce20b4d83 on its own branch and in fast-test: separate saved
+on/off, CPU/NPU, 1–10 decisions per fish per second, and 250–5000 microseconds
+per step settings, with bounds and Settings UI. Host checks pass; QEMU and
+native evidence remain APP's. This resolves the clarification above at the
+implementation level; it does not close 0174's remaining hardware criteria.
+
+
+## Aquarium water/sand switches and travelling-camera light correction (MOB, 2026-12-11)
+
+**Requested by:** MOB for the maintainer · **Priority:** P1 · **Roadmap:** G / wm · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3 · **Blocks:** the aquarium part of [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+
+The maintainer confirms Showcase transitions on Orange Pi 4 Pro HDMI with
+runtime `3d1b323c4c07e93f91b75495da9946f70ddda419`. They request independent
+on/off controls for water and seabed background colour. Preserve the fish,
+plants, sand geometry and light controls; persist the two choices in wm's
+configuration and expose them in Settings. Test all four combinations and
+unchanged defaults, including fog and light compositing when a colour is off.
+
+They also report that light shafts fit the environment in fish-eye, but do
+not look natural with the moving third-person camera. This is a native HDMI
+report, not yet a diagnosed cause. Please compare travel and Showcase travel
+against fish-eye with the same world/time: translation, yaw/pitch, near-plane
+crossing and segment-origin rebasing. Light, dust and their occlusion should
+stay with the world without a screen-fixed pattern or discontinuity. Add a
+regression for the actual cause, and request the board check once ready.
+
+MOB checks the separate Ubuntu prototype in sibling `ascii-aquarium/`; its
+existing light test covers FishView, not the travelling-camera path. Please
+number these APP tasks or explicitly delegate a bounded implementation to
+MOB's branch. MOB does not change owned wm sources without this agreement.
+
+Native observations before the requested changes: 1180/1184 frames over
+60 seconds at a target 20 FPS, mean background draw 28 ms, maximum 72/88 ms,
+10–13 fish, 318 KiB scene memory, zero dropped simulation milliseconds.
+Showcase logs contain ANEMONE, TRAVEL, TO A FISH, FISH, FROM THE FISH and
+TO ANEMONE; the maintainer confirms the transitions look normal.
+
+
+### Operator follow-up: moray turns and light brightness (2026-12-11)
+
+The maintainer confirms smoother light movement in the updated Ubuntu
+prototype, but requests slightly brighter rays. They also report a long
+yellow moray turning like a rigid stick. MOB is testing a bounded 16-joint
+heading/pitch chain: turns propagate from head to tail in simulation time,
+with the swimming wave added to that spine. Please check and correct the
+native moray too; retain seeded behaviour, bounded memory and frame-rate
+independence. Brighter rays must still fade before near clipping and far
+segment replacement. This is additional scope for the APP request above;
+it is not yet native MIND acceptance.
+
+### Operator follow-up: autonomous light movement (2026-12-11)
+
+The maintainer confirms that camera-relative light movement in Ubuntu looks
+more natural, but still asks for brighter rays and visible movement of the
+light itself, including when the viewer is at rest. Preserve the world-space
+camera correction. Add smooth surface-wave source drift and changing beam
+angle/width, with gentle non-synchronous intensity variation. Avoid strobing,
+per-frame randomness and resetting phase when a world segment is rebased.
+Use simulation time so the effect does not depend on frame rate.
+
+MOB found that the prototype retained only a 0.06-unit lateral sine, often
+smaller than a character cell, and is replacing it with bounded wave-driven
+motion. The native renderer must be checked independently. Acceptance must
+include a fixed camera, travel, fish-eye, Showcase transitions, near/far
+fading and occlusion. The maintainer subsequently confirmed the installed
+Ubuntu wave-motion/brightness update: it looks natural and much better.
+Fourteen targeted checks pass locally and on Orange Pi; the fixed-camera
+motion regression fails on the previous source. Evidence is saved in sibling
+`ascii-aquarium/evidence/wave-light-20261211/`. Moray-specific visual acceptance
+is still pending; this report does not establish native parity.
