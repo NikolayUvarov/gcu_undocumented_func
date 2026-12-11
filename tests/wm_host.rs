@@ -963,7 +963,7 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!((c.aquarium, c.picture), (d, Picture::Abstract));
     // First person and Showcase (000-APP-0172): the fish followed by its number, Showcase's times in seconds.
     assert_eq!((d.follow, d.show), (aquarium::Follow::Auto, aquarium::Showtimes { anemone: 30, travel: 45, fish: 40, blend: 5 }));
-    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\ndesk = auto\n"), "{}", Config::default().format());
+    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\naquarium-water = on\naquarium-sand = on\ndesk = auto\n"), "{}", Config::default().format());
     let (c, problems) = Config::parse("aquarium-motion = fish-eye; aquarium-follow = 12\naquarium-showcase-anemone = 10; aquarium-showcase-travel = 600 s\n\
                                        aquarium-showcase-fish = 20; aquarium-showcase-blend = 30");
     assert!(problems.is_empty(), "{:?}", problems);
@@ -997,6 +997,21 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     let (c, problems) = Config::parse("aquarium-brain-rate = 0\naquarium-brain-rate = 11\naquarium-brain-budget = 249\naquarium-brain-budget = 5001");
     assert_eq!(problems.len(), 4, "{:?}", problems);
     assert!(problems[1].contains("aquarium-brain-rate is 1 to 10 decisions a second for each fish") && problems[3].contains("aquarium-brain-budget is 250 to 5000 us a step"), "{:?}", problems);
+    assert_eq!(c.aquarium, d);
+    // The water's and the sand's colours (000-APP-0175): on by default, each off on its own, written back; a wrong
+    // value named, the default kept.
+    assert_eq!((d.water, d.sand), (true, true));
+    for (water, sand) in [(false, true), (true, false), (false, false), (true, true)] {
+        let on = |b: bool| if b { "on" } else { "off" };
+        let (c, problems) = Config::parse(&format!("aquarium-water = {}\naquarium-sand = {}", on(water), on(sand)));
+        assert!(problems.is_empty(), "{:?}", problems);
+        assert_eq!((c.aquarium.water, c.aquarium.sand), (water, sand));
+        assert!(c.format().contains(&format!("aquarium-water = {}\naquarium-sand = {}\n", on(water), on(sand))), "{}", c.format());
+        assert_eq!(Config::parse(&c.format()).0, c);
+    }
+    let (c, problems) = Config::parse("aquarium-water = black\naquarium-sand = no");
+    assert_eq!(problems.len(), 2, "{:?}", problems);
+    assert!(problems[0].contains("aquarium-water is on or off") && problems[1].contains("aquarium-sand is on or off"), "{:?}", problems);
     assert_eq!(c.aquarium, d);
 
     // Shown: the reef waits for wm's cells, then starts on them; a frame of 100 ms at 10 a second, and it moves.
@@ -1119,10 +1134,13 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
 
     // The fish's intelligence (000-APP-0174): its rows after the others while the picture is the aquarium, each key of
     // its own, the page scrolling down to them.
-    use settings::{first_row, row_count, MIND_ROW, MIND_ROWS, ROWS};
-    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + MIND_ROWS.len(), ROWS.len()));
+    use settings::{first_row, row_count, COLOUR_ROWS, MIND_ROW, MIND_ROWS, ROWS, WATER_ROW};
+    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len(), ROWS.len()));
     let rows = s.rows(&travel);
     assert_eq!(rows[MIND_ROW..].iter().map(|r| r.0).collect::<Vec<_>>(), MIND_ROWS);
+    // Before them the water's and the sand's colours (000-APP-0175), each a box of its own.
+    assert_eq!(rows[WATER_ROW..MIND_ROW].iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(),
+               [("Water", "[x]  the water's blues"), ("Sand", "[x]  the sea floor's sand colour")]);
     assert_eq!(rows[MIND_ROW..].iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
                ["< off >  the fish steer by their rules", "< cpu >", "< 4 a second >  for each fish, 1 to 10", "< 2000 us a step >  250 to 5000"]);
     let top = |s: &Settings, config: &Config| {
@@ -1154,10 +1172,20 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     let Outcome::Changed(on) = s.key(key(KEY_ENTER), &travel) else { panic!("intelligence") };
     assert!(on.aquarium.intelligence && (on.aquarium.motion, on.aquarium.brain) == (travel.aquarium.motion, travel.aquarium.brain));
     assert_eq!(s.rows(&on)[MIND_ROW].1, "< on >  a model steers the fish, at its cost");
+    s.key(key(KEY_UP), &travel);
+    let Outcome::Changed(sandless) = s.key(key(KEY_ENTER), &travel) else { panic!("sand") };
+    assert!(!sandless.aquarium.sand && sandless.aquarium.water && sandless.aquarium.motion == travel.aquarium.motion);
+    assert_eq!(s.rows(&sandless)[WATER_ROW + 1].1, "[ ]  the water's colour over the sea floor");
+    s.key(key(KEY_UP), &travel);
+    let Outcome::Changed(black) = s.key(key(KEY_RIGHT), &travel) else { panic!("water") };
+    assert!(!black.aquarium.water && black.aquarium.sand);
+    assert_eq!((settings::row_name(&black, s.row), s.rows(&black)[WATER_ROW].1.as_str()), ("Water", "[ ]  black water"));
+    s.key(key(KEY_DOWN), &travel);
+    s.key(key(KEY_DOWN), &travel);
     // Drawn scrolled: the chosen row at the bottom, the title saying more are above; a click chooses the row drawn there.
     let first = first_row(&on, MIND_ROW);
     let lines = top(&s, &on);
-    assert!(first == 1 && lines[0].contains("kept in data/wm.conf:  ↑↓ more rows"), "{:?}", lines[0]);
+    assert!(first == 3 && lines[0].contains("kept in data/wm.conf:  ↑↓ more rows"), "{:?}", lines[0]);
     for (i, (name, value)) in s.rows(&on).iter().enumerate().skip(first).take(ROWS.len()) {
         let drawn: String = format!("{:<11} {}", name, value).chars().take(40).collect();
         assert!(lines[1 + i - first].contains(&drawn), "{:?}", lines[1 + i - first]);

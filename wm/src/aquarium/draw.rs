@@ -100,7 +100,14 @@ impl P2 {
 /// the view along +z of `aquarium` and `travel`. A cell is twice as tall as it is wide (the 8 × 16 font), so a unit
 /// covers half as many rows as columns. `bg` is each row's water, worked out once a view.
 #[derive(Clone, Debug)]
-pub struct View { pub cam: V3, pub right: V3, pub up: V3, pub fwd: V3, pub level: bool, pub focal: F, pub cx: F, pub cy: F, pub cols: usize, pub rows: usize, pub floor: F, bg: [u32; MAX_ROWS] }
+pub struct View { pub cam: V3, pub right: V3, pub up: V3, pub fwd: V3, pub level: bool, pub focal: F, pub cx: F, pub cy: F, pub cols: usize, pub rows: usize, pub floor: F, tint: Tint, bg: [u32; MAX_ROWS] }
+
+/// Which of the background's colours are painted (000-APP-0175): the water's, black when not; the sand's, the water's
+/// colour there when not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tint { pub water: bool, pub sand: bool }
+
+impl Default for Tint { fn default() -> Self { Self { water: true, sand: true } } }
 
 impl View {
     /// The view along +z, for a grid of `cols` × `rows` and a sea floor at height `floor`.
@@ -115,9 +122,17 @@ impl View {
         let (right, up, fwd) = if level { (V3::new(ONE, 0, 0), V3::new(0, ONE, 0), V3::new(0, 0, ONE)) }
                                else { (V3::new(sy, 0, -cy), V3::new(-mul(cy, sp), cp, -mul(sy, sp)), V3::new(mul(cy, cp), sp, mul(sy, cp))) };
         let mut v = Self { cam, right, up, fwd, level, focal: (cols as F * ONE) * 3 / 4, cx: cols as F * ONE / 2, cy: rows as F * ONE * 3 / 8,
-                           cols, rows, floor, bg: [0; MAX_ROWS] };
+                           cols, rows, floor, tint: Tint::default(), bg: [0; MAX_ROWS] };
         for row in 0..rows.min(MAX_ROWS) { v.bg[row] = v.water(row as i32); }
         v
+    }
+
+    /// The view with the background's colours `tint` chooses.
+    pub fn tinted(mut self, tint: Tint) -> Self {
+        if tint == self.tint { return self; }
+        self.tint = tint;
+        for row in 0..self.rows.min(MAX_ROWS) { self.bg[row] = self.water(row as i32); }
+        self
     }
 
     /// `p` in the camera's own coordinates: x right, y up, z ahead (its depth).
@@ -154,14 +169,16 @@ impl View {
     /// The water's colour on `row`, the sand's below the horizon.
     pub fn background(&self, row: i32) -> u32 { self.bg[(row.max(0) as usize).min(self.rows.clamp(1, MAX_ROWS) - 1)] }
 
-    // The water's colour on `row`: shallow above, deep below, and the floor's sand, fogged, where the row's ray meets it.
+    // The water's colour on `row`: shallow above, deep below, and the floor's sand, fogged, where the row's ray meets it;
+    // black for the water `tint` leaves out, the water's colour for the sand.
     fn water(&self, row: i32) -> u32 {
         let rows = self.rows.max(1) as F;
         let below = (row as i64) * ONE as i64 + ONE as i64 / 2 - self.cy as i64;
         let height = self.cam.y - self.floor;
+        let (tint, sea) = (self.tint, |t: F| if self.tint.water { mix(SHALLOW, DEEP, t) } else { 0 });
         if self.level {
-            let water = mix(SHALLOW, DEEP, row * ONE / rows);
-            if below <= 0 || height <= 0 { return water; }
+            let water = sea(row * ONE / rows);
+            if below <= 0 || height <= 0 || !tint.sand { return water; }
             // The floor's depth on this row: height × focal / (2 × rows below the middle).
             let z = ((height as i64 * self.focal as i64) / (2 * below)).min(F::MAX as i64) as F;
             return mix(mix(SAND_NEAR, SAND_FAR, clamp01(div(z, q!(12.0)))), water, Self::fog(z));
@@ -172,8 +189,8 @@ impl View {
         let flat = math::sqrt64(d.x as i64 * d.x as i64 + d.z as i64 * d.z as i64).max(1);
         let slope = div(d.y, flat);
         let at = self.cy as i64 - ((slope as i64 * self.focal as i64) >> 17) - ONE as i64 / 2; // Q16 rows
-        let water = mix(SHALLOW, DEEP, (at / rows as i64).clamp(0, ONE as i64) as F);
-        if d.y >= 0 || height <= 0 { return water; }
+        let water = sea((at / rows as i64).clamp(0, ONE as i64) as F);
+        if d.y >= 0 || height <= 0 || !tint.sand { return water; }
         let z = div(height, -d.y);
         mix(mix(SAND_NEAR, SAND_FAR, clamp01(div(z, q!(12.0)))), water, Self::fog(z))
     }

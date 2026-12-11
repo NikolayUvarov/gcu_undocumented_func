@@ -18482,11 +18482,11 @@ def netbench_suite(args, disk):
 
 
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
-# intelligence's last (000-APP-0174).
+# intelligence's (000-APP-0174), then its colours' (000-APP-0175).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
-                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000")
+                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on")
 # The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
 
@@ -18869,6 +18869,15 @@ def wm_suite(vm):
     assert moved > 50, moved
     swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert swam, "".join(seen[mark:])[-2000:]
+    # The water's and the sand's colours off (000-APP-0175): open water black, where the reef, the fish and the light
+    # are not; with them on, none.
+    samples = [(px, py) for py in range(32, height - 32, 8) for px in range(0, width, 8)]
+    black_on = sum(not any(colour(px, py)) for px, py in samples)
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-water = off; aquarium-sand = off", again=.5, keep="aquarium-black")
+    require(out, "aquarium-water = off; aquarium-sand = off;")
+    black_off = sum(not any(colour(px, py)) for px, py in samples)
+    lit_off = sum(any(colour(px, py)) for px, py in samples)
+    assert black_on * 100 < len(samples) and black_off * 10 > len(samples) and lit_off * 10 > len(samples), (black_on, black_off, lit_off, len(samples))
     # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
     # name, the scene going on, and the picture moves.
     # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).

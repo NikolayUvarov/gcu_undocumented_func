@@ -20,7 +20,7 @@ mod aquarium;
 
 use aquarium::fish::{Design, Fish, Role, DESIGNS, HUNGRY};
 use aquarium::food::{Shrimp, PER_SEGMENT, RESPAWN};
-use aquarium::draw::{ahead, beam_at, shafts, Grid, View, FIN, FISH, FOOD};
+use aquarium::draw::{ahead, beam_at, shafts, Grid, Tint, View, FIN, FISH, FOG_FAR, FOG_NEAR, FOOD, WATER};
 use aquarium::math::{self, atan2, cos, exp_neg, mul, q, sin, sqrt, turn_to, Rng, F, ONE, V3};
 use aquarium::world::{schedule, Eye, World, DWELL_MS, EASE_MS, FLOOR, LEG, SEG, TRAVEL_MS};
 use aquarium::brain::{Brain, Steer, BUDGETS_US, BUDGET_US, PER_STEP, RATE, RATES, STEPS_A_SECOND};
@@ -692,6 +692,60 @@ fn beams_follow_the_camera_through_first_person_and_showcase() {
         eprintln!("{:?}: {} turns and {} moves seen", motion, turned, moved);
         assert!(turned >= 5 && turned + moved >= 20, "{:?}: {} turns, {} moves", motion, turned, moved);
     }
+}
+
+// 000-APP-0175 ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn the_water_and_the_sand_colours_are_each_on_or_off() {
+    let rgb = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255];
+    let cam = V3::new(0, q!(-0.25), q!(20.0));
+    for (yaw, pitch) in [(ONE / 4, 0), (q!(0.3), q!(-0.03))] {
+        let view = |water, sand| View::turned(cam, yaw, pitch, 160, 48, FLOOR).tinted(Tint { water, sand });
+        let (plain, both, sea, floor, none) = (View::turned(cam, yaw, pitch, 160, 48, FLOOR), view(true, true), view(true, false), view(false, true), view(false, false));
+        // the floor's first row: where the sand takes over from the water
+        let horizon = (0..48).find(|&r| both.background(r) != sea.background(r)).expect("sand below the horizon");
+        assert!((5..40).contains(&horizon), "the horizon on row {}", horizon);
+        for r in 0..48 {
+            let (b, s, f, n) = (both.background(r), sea.background(r), floor.background(r), none.background(r));
+            // both on: as before the settings; both off: black
+            assert_eq!((b, n), (plain.background(r), 0), "row {}", r);
+            // sand off: the water's colour all the way down, shallow to deep
+            if r > 0 { assert!((0..3).all(|k| rgb(s)[k] <= rgb(sea.background(r - 1))[k]), "row {}: {:06x} under {:06x}", r, s, sea.background(r - 1)); }
+            if r < horizon {
+                assert_eq!((s, f), (b, 0), "above the floor: the water's colour, or black");
+            } else {
+                // water off: the sand fogged into black, no brighter than into the water
+                assert!(f != 0 && (0..3).all(|k| rgb(f)[k] <= rgb(b)[k]), "row {}: {:06x} against {:06x}", r, f, b);
+            }
+        }
+        let near = rgb(floor.background(47));
+        assert!(near[0] > near[2], "the near sand is sand-coloured: {:?}", near);
+        // what is far fades into the row's colour, black where it is off
+        assert_eq!((floor.fade(0xFFFFFF, FOG_FAR, 2), floor.fade(0xFFFFFF, FOG_NEAR, 2), sea.fade(0xFFFFFF, FOG_FAR, 47)), (0, 0xFFFFFF, sea.background(47)));
+        // the light shows on black water
+        let mut g = Grid::new(160, 48).unwrap();
+        g.clear(&none);
+        shafts(&mut g, &none, 0, 0xBEA, 400 * ONE as i64);
+        let lit = g.cells.iter().filter(|c| c.bg != 0).count();
+        assert!(lit > 200, "{} cells lit on black water", lit);
+    }
+    // The scene: the colours change at the next frame, the reef, its fish and the camera kept.
+    let mut a = Aquarium::new(settings(Motion::Travel), 9, 160, 48).unwrap();
+    for _ in 0..200 { a.advance(STEP_MS); }
+    let before = (a.digest(), a.world().steps, a.world().eye);
+    let coloured: Vec<u32> = a.render().cells.iter().map(|c| c.bg).collect();
+    assert!(a.configure(Settings { water: false, sand: false, ..settings(Motion::Travel) }));
+    assert_eq!((a.digest(), a.world().steps, a.world().eye), before);
+    let g = a.render();
+    let water: Vec<usize> = (0..g.cells.len()).filter(|&i| g.owner[i] == WATER).collect();
+    let black = water.iter().filter(|&&i| g.cells[i].bg == 0).count();
+    let sum = |bg: &dyn Fn(usize) -> u32| water.iter().map(|&i| rgb(bg(i)).iter().sum::<u32>() as u64).sum::<u64>();
+    let (dark, light) = (sum(&|i| g.cells[i].bg), sum(&|i| coloured[i]));
+    // what is not black is the light alone
+    assert!(black * 3 > water.len() && dark * 3 < light, "{} of {} cells of open water black, {} of {} brightness", black, water.len(), dark, light);
+    assert!(water.iter().all(|&i| (0..3).all(|k| rgb(g.cells[i].bg)[k] <= rgb(coloured[i])[k])), "the light alone, where the water was");
+    assert_eq!(Settings::default().water && Settings::default().sand, true, "both on by default");
 }
 
 // 000-APP-0176 ---------------------------------------------------------------------------------------------------
