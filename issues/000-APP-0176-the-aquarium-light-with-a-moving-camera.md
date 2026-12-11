@@ -11,7 +11,7 @@ On the Orange Pi 4 Pro's HDMI the maintainer finds the light shafts natural in f
 1. **Diagnose** the travelling camera against fish-eye with the same world and time: translation, yaw and pitch, the near plane, and the window's moves.
 2. **Correct the cause**, with a host regression that fails on the code before.
 3. **Move the light** on the scene's clock: each beam's source drifts on the surface's waves more than its foot, so it leans this way and that; its width and strength change a little. Each beam is out of step with the others, and the phases come from its place in the world.
-4. **Brighten it,** and keep it visible on dark water and on none ([000-APP-0175](000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.md)).
+4. **Brighten it,** and keep it visible on dark water and on none ([000-APP-0175](../issues-done/000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.done)).
 
 ## Acceptance criteria
 
@@ -46,4 +46,4 @@ Before: a camera gliding along z changed a cell by 20 levels of 255 in a step, t
 
 ## Related
 
-[000-APP-0173](000-APP-0173-food-new-fish-and-world-light-in-the-aquarium.md) (the beams in the world), [000-APP-0175](000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.md), [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+[000-APP-0173](000-APP-0173-food-new-fish-and-world-light-in-the-aquarium.md) (the beams in the world), [000-APP-0175](../issues-done/000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.done), [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
