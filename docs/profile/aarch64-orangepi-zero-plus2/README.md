@@ -1,6 +1,6 @@
 # Platform profile `aarch64/OrangePi-ZeroPlus2-0` — partial board evidence
 
-**Version:** 0.2 (2026-12-11), partial evidence; initial skeleton 0.1 (2026-11-26) · **Issue:** [100004-MOB-0013](../../../issues/100004-MOB-0013-the-boards-profiles-as-skeletons.md) · **Main task:** [100004](../../../issues/100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** [v1.6](../../../constitution/EN/MIND_CORE_Constitution_v1.6.md), stage 0 · **Roadmap:** track H
+**Version:** 0.5 (2026-12-11), partial evidence; initial skeleton 0.1 (2026-11-26) · **Issue:** [100004-MOB-0013](../../../issues/100004-MOB-0013-the-boards-profiles-as-skeletons.md) · **Main task:** [100004](../../../issues/100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** [v1.6](../../../constitution/EN/MIND_CORE_Constitution_v1.6.md), stage 0 · **Roadmap:** track H
 
 **MIND Core has run on this board.** The named observations in
 [evidence.md](evidence.md) establish only their recorded configurations.
