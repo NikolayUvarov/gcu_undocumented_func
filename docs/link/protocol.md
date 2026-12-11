@@ -23,6 +23,12 @@ What a master from before does, checked on 2026-11-29 with the bench's effector4
 
 The frame, its version and the hello are unchanged.
 
+**Additions of 2026-12-11** within versions 1 and 2 (205-LNK-0058): HELLO's answer may carry a note after the slave's name, `; ` and then the note, for the master to show. MIND Core's `link` gives `files in memory, gone at the next boot` while its files are on the RAM volume, on a live boot (205-KRN-0346).
+- **A slave from before,** or one with nothing to note, gives its name alone, as before.
+- **A master from before** shows the note as part of the name and goes on. Checked on 2026-12-11 with mindlink and effector485 of `main` 71de69692: `"mindlink serve on bench; files in memory, gone at the next boot", protocol 1`.
+
+The frame, its version and the other requests are unchanged.
+
 **Version 2, of 2026-10-26** (800-LNK-0026): a frame with the slave's address, so several slaves share one RS-485 line (section 3a). Only the frame's header changes; the channels, requests and answers are version 1's. A line with one slave still uses version 1 frames.
 
 MIND Link connects a development machine to a machine under test over any byte stream (task [800](../../issues/800-mind-link.md)):
@@ -147,6 +153,8 @@ The slave refuses any other name with DENIED. Before the additions of 2026-10-20
 **HELLO (1).**
 - Request: `version u8 = 1`, `role u8 = 0` (master), `max_payload u16`, then the master's name (optional).
 - Answer: `version u8`, `role u8 = 1` (slave), `max_payload u16`, then the slave's name (optional).
+  - Since the additions of 2026-12-11, a note may follow the name: `; ` and then the note, as `MIND Core link; files in memory, gone at the next boot`. A master shows it apart from the name.
+  - The name and the note are 64 bytes at most together, what masters read. A slave gives a note whole or not at all.
 - `max_payload` is 64 to 1024; a slave takes a smaller one as 64. Each end then sends payloads no larger than the smaller `max_payload`. A master may announce less than it can take, for a line that loses bytes or a converter with a small buffer.
 
 **POLL (2).** The line is alive.
