@@ -140,3 +140,11 @@ controllers are 32-bit DMA only; the whole allocation must fit below 4 GiB.
 Host refusal/timeout cases are included; compilation passed. Native keyboard,
 mouse and replacement results remain pending. DRV was notified through Git;
 shared usb_host code is unchanged by this follow-up.
+
+### USB2 trial — 2026-12-11
+
+The 6fffd1d8c image reached the loader's persisted `HANDOVER` marker, but no
+cable endpoint appeared and the consumed one-shot trial returned to Ubuntu.
+It is not a successful EHCI/HID run. Firmware ebs halt diagnostics and a
+read-only pre-exit USB register snapshot are being added under PRT-0021;
+the fallback remains disarmed after a failed attempt.
