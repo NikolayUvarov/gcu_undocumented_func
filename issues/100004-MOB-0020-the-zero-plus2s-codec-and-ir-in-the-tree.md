@@ -1,6 +1,17 @@
 # 100004-MOB-0020 — The Zero Plus 2's tree enables the expansion board's codec and IR receiver
 
-**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/board_image.py`, `scripts/boards.toml`), for DRV's 100004-DRV-0123 and 100004-DRV-0124 · **Owner:** `MOB` · **Priority:** P2 · **Status:** open (2026-11-30: built, two builds the same bytes; not seen on the board) · **Blocked by:** [100004-MOB-0019](100004-MOB-0019-the-zero-plus2s-expansion-board-usb.md) reaching `main` (this branch is built on it); for the run on the board, a card written again (the maintainer's act) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/board_image.py`, `scripts/boards.toml`), for DRV's 100004-DRV-0123 and 100004-DRV-0124 · **Owner:** `MOB` · **Priority:** P2 · **Status:** open (2026-12-11: enabled codec/CIR tree in `main` since b069ac8a4; both drivers observed; exact node-count/firmware record remains) · **Blocked by:** complete the named firmware and two-added-node count record · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+
+## Status reconciliation — 2026-12-11
+
+The enabled tree landed in `b069ac8a4`; MOB-0019 had already
+landed in `687b5a0a1`. Codec and CIR startup are in the board records,
+followed by heard audio and physical IR reception. The statement that
+neither driver has been seen is obsolete. The exact two-added-node
+count/firmware identity criterion is kept open rather than inferred.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 

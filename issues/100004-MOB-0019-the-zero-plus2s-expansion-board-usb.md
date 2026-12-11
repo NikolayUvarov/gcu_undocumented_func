@@ -1,6 +1,17 @@
 # 100004-MOB-0019 — The Zero Plus 2's expansion board: its two USB ports, HCI2 and HCI3
 
-**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`), driver (`usb_host`, `libmind/src/usb.rs`, for DRV's 100004-DRV-0067) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-11-30: built, two builds the same bytes; `usb_host` takes four EHCIs; `init`'s part asked of `KRN`; not seen on the board) · **Blocked by:** for the third controller, `KRN`'s `init` keeping up to four EHCI nodes (the request below); for the run on the board, a card written again (the maintainer's act) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`), driver (`usb_host`, `libmind/src/usb.rs`, for DRV's 100004-DRV-0067) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-12-11: firmware and four-EHCI support in `main`; three controllers and receiver observed; complete port/boot evidence remains) · **Blocked by:** complete named HCI2/HCI3 boot/port record, not the KRN four-node change · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+
+## Status reconciliation — 2026-12-11
+
+This change landed in `687b5a0a1`; KRN-0314 is also in main, as
+recorded in the December 7 handoff. MOB-0015's December 2 board run
+records EHCI nodes 12/14/16, all three controllers driven, and Logitech
+046d:c534 on OHCI1. That is more than host-only evidence, but it does
+not complete every requested U-Boot/halt/physical-port observation.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 
