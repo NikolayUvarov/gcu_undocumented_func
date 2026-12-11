@@ -1,6 +1,6 @@
 # 205-KRN-0344 — A733's SD controller in init: the block service's binding and its narrow grants
 
-**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-11: binding/model/QEMU checks; native observation pending) · **Blocked by:** 205-MOB-0025 cable reconnection/log capture and bounded write-test region; polling profile uses no interrupt · **Roadmap:** A, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-11: binding/model/QEMU checks; native observation pending) · **Blocked by:** 205-MOB-0025 native USB/serial log capture and bounded write-test region; polling profile uses no interrupt · **Roadmap:** A, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
 
 ## Problem
 

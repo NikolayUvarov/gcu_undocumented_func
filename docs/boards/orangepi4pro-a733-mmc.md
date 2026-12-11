@@ -189,3 +189,17 @@ Private receipts, manifests and local test logs are kept by the maintainer
 under `D:\OrangePi4\mind-port-20261209\native-sd-20261211\`.
 Read/write/flush/restart and a failed-update recovery still require an owned
 scratch region and an observed native run. The Ubuntu card is not that region.
+
+### Reconnection observation — 2026-12-12 local date
+
+The maintainer reconnected effector485 through a hub, then directly to the
+board, and reports that the keyboard works through an additional hub.
+The exact board port and current MIND serial-driver log are not yet known.
+Windows PnP confirms the host CH340 on COM17. The idle local gateway was
+restarted with its original arguments to reopen the port; a bounded check
+of the documented 115200 fallback rate also got no bytes, then the original
+460800 rate was restored. The board itself was not restarted. No new HELLO
+or MIND log has been obtained. This narrows the observation to an unavailable
+USB/serial path, without establishing its cause or a native SD failure.
+The requested next evidence is `dmesg -s usb_serial -n 8` from the working
+keyboard, followed by usb_host's enumeration log if needed.
