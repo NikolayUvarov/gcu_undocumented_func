@@ -794,12 +794,16 @@ fn desk_now() -> Option<display::Desk> {
 fn layout_of(lent: Option<&Lent>, term: &Terminal, cell: (usize, usize), origin: (usize, usize)) -> wm::screens::Layout {
     let (cols, rows) = (term.cols(), term.rows());
     let Some(l) = lent else { return wm::screens::layout((cols, rows), &[]) };
+    wm::screens::from_pixels((cols * cell.0, rows * cell.1), &placed_of(l, origin), cell)
+}
+
+// The desk's screens in pixels of the grid that starts at pixel `origin`, the first first.
+fn placed_of(l: &Lent, origin: (usize, usize)) -> Vec<wm::screens::Placed> {
     let clip = |at: usize, len: usize, o: usize| (at.saturating_sub(o), (at + len).saturating_sub(o.max(at)));
-    let placed: Vec<wm::screens::Placed> = l.screens.iter().enumerate().map(|(i, &(x, y, w, h))| {
+    l.screens.iter().enumerate().map(|(i, &(x, y, w, h))| {
         let ((x, width), (y, height)) = (clip(x, w, origin.0), clip(y, h, origin.1));
         wm::screens::Placed { x, y, width, height, first: i == 0 }
-    }).collect();
-    wm::screens::from_pixels((cols * cell.0, rows * cell.1), &placed, cell)
+    }).collect()
 }
 
 mind::entry!(main);
@@ -1058,7 +1062,14 @@ fn main(info: &'static BootInfo) {
                         None => { if matches!(manager.wm.mode, Mode::Normal) && !mind::keys::is_modifier(event.key) { manager.forward(word); } continue; }
                     }
                 }
-                Input::Pointer(p) => {
+                Input::Pointer(mut p) => {
+                    // Screens of different sizes leave parts of the desk on none: a move that ends there is put back on
+                    // the nearest pixel of a screen (177-APP-0094, 177-KRN-0347).
+                    let off = lent.as_ref().filter(|l| l.screens.len() > 1).zip(mind::input::pointer_pixel());
+                    if let Some((gx, gy)) = off.and_then(|(l, (gx, gy))| wm::screens::put_back(&placed_of(l, (x0, y0)), gx, gy)) {
+                        mind::input::pointer_to(gx, gy);
+                        (p.x, p.y) = mind::input::pointer_cell().unwrap_or((p.x, p.y));
+                    }
                     if let Some((gx, gy)) = mind::input::pointer_pixel() { (px, py) = (x0 + gx, y0 + gy); }
                     manager.wm.now = mind::time::uptime_ms(); // for a double click on a title (211-APP-0046)
                     manager.wm.pointer_scroll(p.x, p.y, p.buttons, p.wheel, p.across)
