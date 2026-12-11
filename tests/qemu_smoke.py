@@ -21638,6 +21638,95 @@ def second_nvme_check(args, disk):
           "the second image file's SHA-256 unchanged, the blank first disk vfs_server holds still blank", flush=True)
 
 
+# QEMU's trace events of each command an NVMe controller takes, of its writes and flushes, and of Set Features (205-DRV-0137).
+NVME_TRACE = ("pci_nvme_admin_cmd", "pci_nvme_io_cmd", "pci_nvme_write", "pci_nvme_flush_ns", "pci_nvme_setfeat")
+
+
+def read_only_word_nvme_check(args):
+    """205-DRV-0137: nvme's first instance told init's word `read-only`, as init tells it on the A733 (205-KRN-0350),
+    its disk another system's (GPT, as the A733's with Ubuntu). x86 boots from a disk no driver here serves, with nvme's
+    test build read-only-word (the word in place of init's empty argument) and write-probe, and the test's vfs_server
+    (tests/block_app.rs), which init gives the disk write-badged. nvme says the word at start, keeps its tag [NVME],
+    identifies the disk and reads it (its first MiB's SHA-256 the image's); its own Driver write and flush and 12
+    medium- or state-changing commands are refused naming the word, none sent; the test's vfs_server finds the disk
+    read-only and is refused its write and flush at the service, which nvme says with the client's badge. QEMU's trace
+    from the kernel's start: the controller took only Identify, Set Features for the number of queues unsaved, the
+    queues' creation and Read, no write or flush; the image file's SHA-256 is unchanged. QEMU's controller, not the
+    A733's (MC-12.1)."""
+    import copy
+    if args.arch != "x86_64" or not getattr(args, "nvme_word_elf", None) or not getattr(args, "block_elf", None) or not raw_tools():
+        print("SKIP: nvme's read-only word (205-DRV-0137) needs x86, nvme's read-only-word build and the block test program (scripts/x86_fixtures.sh), mkfs.fat and mtools", flush=True)
+        return
+    sectors, word = 131072, "READ-ONLY BY init's WORD"  # 64 MiB
+    with tempfile.TemporaryDirectory(prefix="mind-nvme-word-") as temp:
+        temp = Path(temp)
+        other = temp / "other.img"
+        written = partitioned_image(other, sectors, "gpt", [(GPT_ESP, 40, 2008), (GPT_LINUX_DATA, 2048, sectors - 34 - 2048)], seed="nvme's word, another system")
+        before, first_mib = hashlib.sha256(written).hexdigest(), hashlib.sha256(written[:2048 * 512]).hexdigest()
+        (temp / "boot").mkdir()
+        image, _, _ = raw_fat_image(temp / "boot", {"nvme.elf": args.nvme_word_elf, "vfs_server.elf": args.block_elf})
+        one = copy.copy(args)
+        one.disk = "default"
+        trace = temp / "trace.log"
+        extra = ["-nic", "none", "-device", "ide-hd,drive=fboot,bus=ide.1,unit=0,bootindex=0",
+                 "-drive", f"format=raw,file={other},if=none,id=other,snapshot=off", "-device", "nvme,serial=other,drive=other"]
+        vm = VM(one, str(image), raw=True, drive=",if=none,id=fboot", extra=extra, trace=(trace, NVME_TRACE))
+
+        def until(service, line, seconds=60):
+            # The service's lines in the system log once `line` is among them.
+            deadline = time.monotonic() + seconds
+            while True:
+                log = vm.command(f"dmesg -s {service}", raw=True).replace("\r", "")
+                if line in log:
+                    return log
+                if time.monotonic() > deadline:
+                    raise AssertionError((service, line, log[-3000:]))
+                time.sleep(.5)
+        try:
+            until("nvme", f"[NVME] {word}: read-only (205-DRV-0137): ONLY IDENTIFY, THE I/O QUEUES' BRING-UP AND READS REACH ITS CONTROLLER; NO WRITE OR FLUSH")
+            until("nvme", "[NVME] CONTROLLER: VENDOR 1B36, MODEL QEMU NVMe Ctrl")
+            until("nvme", f"[NVME] NAMESPACE 1: {sectors} SECTORS")
+            until("nvme", ", READ-ONLY\n")
+            until("nvme", f"[NVME] SECTORS 0 TO 2047 READ: SHA-256 {first_mib}; SECTOR 0 ENDS 55AA, SECTOR 1 A GPT HEADER")
+            until("nvme", f"[NVME] A WRITE OF 1 SECTORS AT 0 INSIDE THE DRIVER REFUSED: {word}; REFUSAL 1\n")
+            until("nvme", f"[NVME] A FLUSH INSIDE THE DRIVER REFUSED: {word}; REFUSAL 2\n")
+            for n, (queue, opcode, name) in enumerate([("I/O", 0x01, "WRITE"), ("I/O", 0x08, "WRITE ZEROES"), ("I/O", 0x04, "WRITE UNCORRECTABLE"),
+                                                       ("I/O", 0x09, "DATASET MANAGEMENT"), ("I/O", 0x00, "FLUSH"), ("ADMIN", 0x80, "FORMAT NVM"),
+                                                       ("ADMIN", 0x84, "SANITIZE"), ("ADMIN", 0x09, "SET FEATURES"), ("ADMIN", 0x09, "SET FEATURES"),
+                                                       ("ADMIN", 0x0D, "NAMESPACE MANAGEMENT"), ("ADMIN", 0x10, "FIRMWARE COMMIT"),
+                                                       ("ADMIN", 0x11, "FIRMWARE IMAGE DOWNLOAD")], start=3):
+                until("nvme", f"[NVME] {queue} COMMAND {opcode:#04x} ({name}) NOT SENT: {word}; REFUSAL {n}\n")
+            until("nvme", "[NVME] WRITE PROBE (A TEST BUILD): 2 DRIVER CALLS AND 12 COMMANDS TRIED; 0 DRIVER CALLS DONE, 0 COMMANDS SENT")
+            # The test's vfs_server: each client of the disk read-only, and where it wrote, its write and flush refused.
+            output = until("vfs_server", "[BLOCKTEST] DONE")
+            lines = re.findall(r"^\[BLOCKTEST\] SLOT=\d+ BADGE=\d+ KIND=6 .*$", output, re.M)
+            assert lines and all(" READ-ONLY " in line for line in lines), output
+            tried = [line for line in lines if " LBA=" in line]
+            assert tried and all(" WRITE=FAIL " in line and " FLUSH=FAIL " in line for line in tried), output
+            log = until("nvme", f" FROM BADGE ")
+            refusal = rf" FROM BADGE 0x[0-9a-f]+ \(PID \d+\) REFUSED: {re.escape(word)}; REFUSAL \d+$"
+            assert re.search(rf"^\[NVME\] A WRITE OF 8 SECTORS AT \d+{refusal}", log, re.M) and re.search(rf"^\[NVME\] A FLUSH{refusal}", log, re.M), log
+            assert "TESTING STAGE" not in log and "STATUS TYPE" not in log and "FAILED" not in log and "[NVME#" not in log, log
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-nvme-word-{args.cpus}cpu.log").write_text(vm.log)
+        traced = trace.read_text(errors="replace")
+        admin = re.findall(r"pci_nvme_admin_cmd cid \d+ sqid \d+ opc 0x([0-9a-f]+)", traced)
+        io = re.findall(r"pci_nvme_io_cmd cid \d+ nsid 0x[0-9a-f]+ sqid \d+ opc 0x([0-9a-f]+)", traced)
+        features = re.findall(r"pci_nvme_setfeat cid \d+ nsid 0x[0-9a-f]+ fid 0x([0-9a-f]+) save 0x([0-9a-f]+)", traced)
+        # Identify, Set Features, Create I/O CQ and SQ; Read; of Set Features the number of queues (7), not saved.
+        assert admin and set(admin) <= {"6", "9", "5", "1"}, (sorted(set(admin)), traced[-3000:])
+        assert io and set(io) == {"2"}, (sorted(set(io)), traced[-3000:])
+        assert set(features) <= {("7", "0")}, features
+        assert "pci_nvme_write " not in traced and "pci_nvme_flush_ns " not in traced, traced[-3000:]
+        assert hashlib.sha256(other.read_bytes()).hexdigest() == before, "nvme under init's word changed its disk"
+    print(f"PASS: nvme's first instance read-only by init's word `read-only` (205-DRV-0137): said at start, tag [NVME] kept, "
+          f"{sectors} sectors and its first MiB's SHA-256 the image's; its Driver write and flush and 12 medium- or state-changing "
+          f"commands refused naming the word, none sent; the test's vfs_server found it read-only, its writes and flushes refused at "
+          f"the service and said with its badge; QEMU's trace: {len(admin)} admin commands of opcodes {sorted(set(admin))}, "
+          f"{len(io)} reads, Set Features {sorted(set(features))}, no write or flush; the image file's SHA-256 unchanged", flush=True)
+
+
 def store_disk_check(args, disk):
     """300-KRN-0025: a blank VirtIO disk is the block store's own: the store formats it, vfs_server never gets it,
     and an object put there is found after a reboot (the snapshot overlay outlives the guest's reboot)."""
@@ -22479,6 +22568,7 @@ def main():
     parser.add_argument("--storewrite-elf", help="test-only ELF built from tests/storewrite_stub (a write through a read-only store scope in the shell suite, 311-APP-0121); found where the fixture scripts put it")
     parser.add_argument("--clip-elf", help="test-only ELF built from tests/clip_stub (the clipboard from a program in front and behind in the tools suite, 000-APP-0032); found where the fixture scripts put it")
     parser.add_argument("--nvme-probe-elf", help="test-only nvme built with write-probe (the nvme2 suite, 213-DRV-0060); found where the fixture scripts put it")
+    parser.add_argument("--nvme-word-elf", help="test-only nvme built with write-probe and read-only-word (the nvme2 suite, 205-DRV-0137); found where the fixture scripts put it")
     parser.add_argument("--usb-defer-elf", help="test-only usb_host built with defer-every-bulk (the usbload suite, 000-DRV-0101); found where the fixture scripts put it")
     parser.add_argument("--audio-elf", help="test-only ELF built from tests/audio_stub (capture and playback together in the usbaudio suite, 000-DRV-0093); found where the fixture scripts put it")
     parser.add_argument("--video-elf", help="test-only ELF built from tests/video_stub (two cameras at once in the cameras suite, 158-DRV-0082); found where the fixture scripts put it")
@@ -22544,6 +22634,8 @@ def main():
     args.usb_defer_elf = args.usb_defer_elf or (str(defer) if args.arch == "x86_64" and defer.exists() else None)
     probe = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-nvme-probe-target/x86_64-unknown-none/release/nvme"
     args.nvme_probe_elf = args.nvme_probe_elf or (str(probe) if args.arch == "x86_64" and probe.exists() else None)
+    word = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-nvme-word-target/x86_64-unknown-none/release/nvme"
+    args.nvme_word_elf = args.nvme_word_elf or (str(word) if args.arch == "x86_64" and word.exists() else None)
     late = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-late-attach-target/x86_64-unknown-none/release/virtio_net"
     args.late_attach_elf = args.late_attach_elf or (str(late) if args.arch == "x86_64" and late.exists() else None)
     slow = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-wlansim-slow-target/x86_64-unknown-none/release/wlansim"
@@ -22804,6 +22896,7 @@ def main():
                 continue
             if suite == "nvme2":  # two NVMe disks, the second another system's, read-only (213-DRV-0060, 213-KRN-0282)
                 second_nvme_check(args, disk)
+                read_only_word_nvme_check(args)  # the first read-only by init's word, as on the A733 (205-DRV-0137)
                 continue
             if suite == "display":
                 display_suite(args, disk)
