@@ -4,13 +4,16 @@
 //! choose for the sink's preferred mode when no one drives it; nothing of any pipe written, the AUX engine given back as
 //! found. After it, both lines' HPDs followed as HPD 1 and 2 are (`hpd::POLL_MS`, settled `hpd::SETTLE_US`): a plug
 //! awaited in the alternate mode and read the same way; a plug or unplug of the firmware's screen named, its link's status
-//! read, nothing run. Lighting a sink is phase 2's. `tests/display_usbc_host.rs` checks it on a model.
+//! read, nothing run. Phase 2 (`USB_C` `Light`): a plug of a sink no one drives (or one in at start) is handed to the
+//! follower as an `Event`, which lights it on a free pipe (start.rs, `light::prepare_dp`), and its unplug takes it back;
+//! the firmware's own screen plugged in again has its link trained again (`light::relink`). `tests/display_aux_host.rs`
+//! and `tests/display_usbc_host.rs` check it on models.
 
 use crate::aux::{self, Line};
 use crate::batches::{self, Bus, Out, Store};
 use crate::dcn::{field::*, Reg, R};
 use crate::dp::{self, dpcd, AltMode, Caps, Status};
-use crate::light::{Clock, Engine, Poke};
+use crate::light::{self, Clock, Engine, Poke};
 use crate::setting::{Plan, UsbC};
 use crate::{ddc, edid, hpd, timing::Timing};
 use core::fmt;
@@ -106,13 +109,21 @@ fn would_be(caps: &Caps, alt: Option<AltMode>, mode: Option<Timing>, out: &mut d
     }
 }
 
+/// The link a sink's DPCD says is set (0x100, 0x101), when it is one of 8b/10b's.
+pub fn link_set(r: &SinkRead) -> Option<dp::Link> {
+    let (rate, lanes) = (r.set[0], r.set[1] & 0x1F);
+    (dp::RATES.contains(&rate) && matches!(lanes, 1 | 2 | 4)).then_some(dp::Link { rate, lanes })
+}
+
 /// Display's start, after the HDMI runs: each USB-C line with a sink read as `USB_C` lets display go. `firmware_phy` is the
 /// PHY the firmware's own pipe drives (step 1).
-/// Its summary lines go to `say`, the AUX transfers' and the EDID's detail to `out`.
-pub fn at_start<E: Bus + Poke + Clock>(plan: &Plan, store: &Store, e: Option<&mut E>, firmware_phy: Option<u8>, say: &mut dyn Out, out: &mut dyn Out) {
-    if plan.usb_c == UsbC::Off || store.get(R::AuxArbControl, aux::AUX3.engine).is_none() { return; }
+/// Its summary lines go to `say`, the AUX transfers' and the EDID's detail to `out`. The firmware's screen's link as its
+/// sink has it set, by line (`aux::LINES`' order), for a training again after a replug.
+pub fn at_start<E: Bus + Poke + Clock>(plan: &Plan, store: &Store, e: Option<&mut E>, firmware_phy: Option<u8>, say: &mut dyn Out, out: &mut dyn Out) -> [Option<dp::Link>; 2] {
+    let mut links = [None; 2];
+    if plan.usb_c == UsbC::Off || store.get(R::AuxArbControl, aux::AUX3.engine).is_none() { return links; }
     let mut e = e;
-    for line in aux::LINES {
+    for (i, line) in aux::LINES.into_iter().enumerate() {
         let mut named = Named { inner: &mut *say, name: line.output };
         let fw = firmware_phy == Some(line.phy);
         if store.field(R::HpdIntStatus, line.hpd, DC_HPD_SENSE) != Some(1) {
@@ -126,14 +137,23 @@ pub fn at_start<E: Bus + Poke + Clock>(plan: &Plan, store: &Store, e: Option<&mu
         };
         if fw {
             named.note(format_args!("THE FIRMWARE'S OWN SCREEN (PHY {} DRIVES IT): LEFT AS IT IS; ITS LINK READ OVER {}, NOTHING OF ITS PIPE WRITTEN", LETTER[line.phy as usize], line.name));
+        } else if plan.usb_c >= UsbC::Light {
+            named.note(format_args!("A SINK NO ONE DRIVES: READ OVER {}; LIT ONCE ITS PLUG IS FOLLOWED", line.name));
         } else {
             named.note(format_args!("A SINK NO ONE DRIVES: READ OVER {}; NOT LIT IN THIS BUILD", line.name));
         }
         let (r, s) = read_sink(line, store, w, &mut Named { inner: &mut *out, name: line.output });
         let mode = describe(line, &r, &s, say, out);
-        if let (false, Ok(r)) = (fw, &r) { would_be(&r.caps(), alt, mode, &mut Named { inner: &mut *say, name: line.output }); }
+        if fw { links[i] = r.as_ref().ok().and_then(link_set); }
+        if let (false, Ok(r), true) = (fw, &r, plan.usb_c < UsbC::Light) { would_be(&r.caps(), alt, mode, &mut Named { inner: &mut *say, name: line.output }); }
     }
+    links
 }
+
+/// A plug or an unplug the follower acts on (`USB_C` `Light`): a sink no one drives plugged in and read (its DPCD, its
+/// EDID, the alternate mode), or taken out.
+#[derive(Clone, Copy, Debug)]
+pub enum Event { Plugged { line: Line, sink: SinkRead, alt: AltMode, edid: Option<edid::Edid> }, Unplugged { line: Line } }
 
 const LETTER: [char; 5] = ['A', 'B', 'C', 'D', 'E'];
 
@@ -143,37 +163,53 @@ struct Watch { line: Line, sense: Reg, now: bool, change: Option<(bool, u64)> }
 
 /// Both USB-C lines' HPDs followed after the start (`USB_C` `Dpcd`, with the plan's hot-plug), and the firmware's PHY.
 #[derive(Clone, Copy, Debug)]
-pub struct Follow { watches: [Option<Watch>; 2], firmware_phy: Option<u8>, pub plugs: u32, pub unplugs: u32 }
+pub struct Follow {
+    watches: [Option<Watch>; 2], firmware_phy: Option<u8>, pub plugs: u32, pub unplugs: u32,
+    /// How far display goes (`Light`: lit and trained again); the firmware's screen's link as found at start, by line; a
+    /// sink in at start that no one drives, handed to the follower at the first poll.
+    usb_c: UsbC, links: [Option<dp::Link>; 2], pending: [bool; 2],
+    /// The firmware's screen's link trained again after a replug, and how often that failed.
+    pub relinks: u32, pub relink_failures: u32,
+}
 
 impl Follow {
     /// The follower, when the plan follows plugs and reads sinks: each line whose HPD is enabled, its sense now; said in `say`.
-    pub fn new<E: Bus>(plan: &Plan, e: &mut E, firmware_phy: Option<u8>, say: &mut dyn Out) -> Option<Follow> {
+    pub fn new<E: Bus>(plan: &Plan, e: &mut E, firmware_phy: Option<u8>, links: [Option<dp::Link>; 2], say: &mut dyn Out) -> Option<Follow> {
         let out = say;
         if plan.usb_c < UsbC::Dpcd || !plan.hotplug { return None; }
-        let mut watches = [None; 2];
+        let (mut watches, mut pending) = ([None; 2], [false; 2]);
         for (i, line) in aux::LINES.iter().copied().enumerate() {
             let (Some(sense), Some(control)) = (R::HpdIntStatus.at(line.hpd), R::HpdControl.at(line.hpd)) else { continue };
             if e.read(control).map(|v| DC_HPD_EN.get(v)) != Some(1) { out.note(format_args!("{}: HPD {} IS NOT ENABLED: NOT FOLLOWED", line.output, line.hpd + 1)); continue; }
             let Some(now) = e.read(sense).map(|v| DC_HPD_SENSE.get(v) == 1) else { continue };
             watches[i] = Some(Watch { line, sense, now, change: None });
+            pending[i] = now && plan.usb_c >= UsbC::Light && firmware_phy != Some(line.phy);
             out.note(format_args!("{}: HPD {} FOLLOWED EVERY {} MS, A CHANGE COUNTED AFTER {} MS: SENSE {}{}", line.output, line.hpd + 1, hpd::POLL_MS, hpd::SETTLE_US / 1000,
                 now as u8, if firmware_phy == Some(line.phy) { ", THE FIRMWARE'S OWN SCREEN" } else { "" }));
         }
-        watches.iter().any(|w| w.is_some()).then_some(Follow { watches, firmware_phy, plugs: 0, unplugs: 0 })
+        watches.iter().any(|w| w.is_some()).then_some(Follow { watches, firmware_phy, plugs: 0, unplugs: 0, usb_c: plan.usb_c, links, pending, relinks: 0, relink_failures: 0 })
     }
 
     /// One poll: each line's sense read; a change that has held `hpd::SETTLE_US` counted, a plug read over AUX. Its summary
-    /// lines go to `say`, the reads' detail to `out`.
-    pub fn poll<E: Engine>(&mut self, e: &mut E, say: &mut dyn Out, out: &mut dyn Out) {
+    /// lines go to `say`, the reads' detail to `out`. What the follower is to light or take back, by line; `image` is the
+    /// VBIOS's, for the firmware's screen's training again.
+    pub fn poll<E: Engine>(&mut self, e: &mut E, image: Option<&[u8]>, say: &mut dyn Out, out: &mut dyn Out) -> [Option<Event>; 2] {
+        let mut events = [None; 2];
         for i in 0..self.watches.len() {
             let Some(mut w) = self.watches[i] else { continue };
+            // A sink in at start that no one drives: lit as a plug is.
+            if core::mem::take(&mut self.pending[i]) {
+                say.note(format_args!("{}: A SINK IN AT START, NO ONE DRIVES IT: TAKEN AS A PLUG", w.line.output));
+                events[i] = self.plugged(i, w.line, e, image, say, out);
+                continue;
+            }
             let Some(sense) = e.read(w.sense).map(|v| DC_HPD_SENSE.get(v) == 1) else { continue };
             let t = e.now_us();
             w.change = match w.change {
                 _ if sense == w.now => None,
                 Some((s, since)) if s == sense && t.saturating_sub(since) >= hpd::SETTLE_US => {
                     w.now = sense;
-                    if sense { self.plugs += 1; self.plugged(w.line, e, say, out); } else { self.unplugs += 1; self.unplugged(w.line, say); }
+                    if sense { self.plugs += 1; events[i] = self.plugged(i, w.line, e, image, say, out); } else { self.unplugs += 1; events[i] = self.unplugged(w.line, say); }
                     None
                 }
                 Some((s, since)) if s == sense => Some((s, since)),
@@ -181,20 +217,32 @@ impl Follow {
             };
             self.watches[i] = Some(w);
         }
+        events
     }
 
-    fn unplugged(&self, line: Line, out: &mut dyn Out) {
+    fn unplugged(&self, line: Line, out: &mut dyn Out) -> Option<Event> {
         let fw = self.firmware_phy == Some(line.phy);
-        out.note(format_args!("{}: UNPLUGGED (HPD {}){}", line.output, line.hpd + 1,
-            if fw { ": THE FIRMWARE'S OWN SCREEN; NOTHING RUN, ITS PIPE LEFT AS IT IS" } else { "; NOTHING OF IT WAS LIT" }));
+        let light = self.usb_c >= UsbC::Light;
+        out.note(format_args!("{}: UNPLUGGED (HPD {}){}", line.output, line.hpd + 1, match (fw, light) {
+            (true, true) => ": THE FIRMWARE'S OWN SCREEN; ITS PIPE LEFT AS IT IS, ITS LINK TRAINED AGAIN AT ITS NEXT PLUG",
+            (true, false) => ": THE FIRMWARE'S OWN SCREEN; NOTHING RUN, ITS PIPE LEFT AS IT IS",
+            (false, true) => "; ITS DP RUN TAKEN BACK IF ONE IS LIT",
+            (false, false) => "; NOTHING OF IT WAS LIT",
+        }));
+        (!fw && light).then_some(Event::Unplugged { line })
     }
 
     // A plug: batch 15 read again, the alternate mode awaited, the sink read over AUX; the firmware's screen's link status
-    // shown (a DisplayPort sink loses its link when unplugged), nothing run.
-    fn plugged<E: Engine>(&self, line: Line, e: &mut E, say: &mut dyn Out, out: &mut dyn Out) {
+    // shown (a DisplayPort sink loses its link when unplugged) and, under `Light`, its link trained again; a sink no one
+    // drives handed to the follower under `Light`.
+    fn plugged<E: Engine>(&mut self, i: usize, line: Line, e: &mut E, image: Option<&[u8]>, say: &mut dyn Out, out: &mut dyn Out) -> Option<Event> {
         let fw = self.firmware_phy == Some(line.phy);
-        say.note(format_args!("{}: PLUGGED (HPD {}){}", line.output, line.hpd + 1,
-            if fw { ": THE FIRMWARE'S OWN SCREEN; NOTHING RUN, ITS LINK NOT TRAINED AGAIN (THE MAINTAINER'S WORD FIRST, 213-DRV-0127)" } else { "" }));
+        let light = self.usb_c >= UsbC::Light;
+        say.note(format_args!("{}: PLUGGED (HPD {}){}", line.output, line.hpd + 1, match (fw, light) {
+            (true, true) => ": THE FIRMWARE'S OWN SCREEN; ITS LINK TRAINED AGAIN (THE MAINTAINER'S WORD, 213-DRV-0127), NOTHING ELSE OF ITS PIPE WRITTEN",
+            (true, false) => ": THE FIRMWARE'S OWN SCREEN; NOTHING RUN, ITS LINK NOT TRAINED AGAIN (THE MAINTAINER'S WORD FIRST, 213-DRV-0127)",
+            _ => "",
+        }));
         let mut store = Store::default();
         batches::read_usbc(e, out, &mut store);
         let (alt, waited) = await_alt_mode(line, e);
@@ -204,12 +252,50 @@ impl Follow {
             Some(m) => named.note(format_args!("NOT IN THE ALTERNATE MODE AFTER {} US (ACK {}, REF CLK {})", waited, m.ack as u8, m.ref_clk as u8)),
             None => named.note(format_args!("ITS PHY'S ALTERNATE MODE COULD NOT BE READ")),
         }
-        if !matches!(alt, Some(m) if m.dp) { return; }
+        let alt = match alt { Some(m) if m.dp => m, _ => return None };
         // The sense read again after the wait: batch 15's own may be older than the alternate mode.
         if let Some(v) = R::HpdIntStatus.at(line.hpd).and_then(|r| e.read(r)) { store.set(R::HpdIntStatus, line.hpd, v); }
         let (r, s) = read_sink(line, &store, e, &mut Named { inner: &mut *out, name: line.output });
         let mode = describe(line, &r, &s, say, out);
-        if let (false, Ok(r)) = (fw, &r) { would_be(&r.caps(), alt, mode, &mut Named { inner: &mut *say, name: line.output }); }
+        let r = r.ok()?;
+        match (fw, light) {
+            (true, true) => { self.relink(i, line, &r, e, image, say, out); None }
+            (true, false) => None,
+            (false, true) => {
+                let edid = r.edid.ok().and_then(|read| edid::Edid::parse(read.bytes()).ok());
+                Some(Event::Plugged { line, sink: r, alt, edid })
+            }
+            (false, false) => { would_be(&r.caps(), Some(alt), mode, &mut Named { inner: &mut *say, name: line.output }); None }
+        }
+    }
+
+    // The firmware's screen's link trained again at the link it had at start, on the VBIOS's drive; its pipe else untouched.
+    fn relink<E: Engine>(&mut self, i: usize, line: Line, r: &SinkRead, e: &mut E, image: Option<&[u8]>, say: &mut dyn Out, out: &mut dyn Out) {
+        let mut named = Named { inner: &mut *say, name: line.output };
+        let Some(link) = self.links[i] else { named.note(format_args!("ITS LINK NOT TRAINED AGAIN: THE LINK IT HAD AT START WAS NOT READ")); return };
+        let Some(image) = image.and_then(crate::atom::vfct_image).filter(|(v, d, _)| (*v, *d) == (0x1002, 0x1638)).and_then(|(_, _, i)| crate::atom::Image::new(i).ok()) else {
+            named.note(format_args!("ITS LINK NOT TRAINED AGAIN: NO VBIOS IMAGE FOR 1002:1638 (TABLE 76 SETS THE DRIVE)")); return
+        };
+        let Some(output) = dp::OUTPUTS.iter().copied().find(|o| o.phy == line.phy) else { return };
+        // The front end the firmware feeds the PHY's back end from, as the back end names it.
+        let fe = R::DigBeCntl.at(line.phy).and_then(|x| e.read(x)).map(|v| DIG_FE_SOURCE_SELECT.get(v)).and_then(|m| (0..5u8).find(|d| m & 1 << d != 0)).unwrap_or(line.phy);
+        let mut interp = crate::atom::Interpreter::new(image);
+        let start = e.now_us();
+        let result = light::relink(output, fe, line, &r.caps(), link, e, &mut interp, &mut Named { inner: &mut *out, name: line.output });
+        let ms = e.now_us().saturating_sub(start) / 1000;
+        let mut named = Named { inner: &mut *say, name: line.output };
+        match result {
+            Ok(t) => {
+                self.relinks += 1;
+                named.note(format_args!("ITS LINK TRAINED AGAIN AT {} x {} IN {} MS (CR {} EQ {} TRIES, TPS{}, SWING {} PRE-EMPHASIS {}): THE STREAM ON AGAIN FROM DIG {}",
+                    dp::rate_name(t.link.rate), t.link.lanes, ms, t.cr_tries, t.eq_tries, t.pattern.select() + 1, t.drive.swing, t.drive.emphasis, LETTER[fe as usize % 5]));
+            }
+            Err(why) => {
+                self.relink_failures += 1;
+                out.failed();
+                named.note(format_args!("ITS LINK NOT TRAINED AGAIN ({} MS): {}; EVERY REGISTER WRITTEN PUT BACK, THE SCREEN DARK", ms, why));
+            }
+        }
     }
 }
 

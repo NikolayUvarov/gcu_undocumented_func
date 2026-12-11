@@ -47,9 +47,10 @@ const STAGES_ALLOWED: u8 = dcn::STAGES;
 const HDMI_A_2: setting::HdmiA2 = setting::HdmiA2::Full;
 const HDMI_FIRST: setting::HdmiFirst = setting::HdmiFirst::HdmiA1;
 const SECOND_HDMI: setting::SecondHdmi = setting::SecondHdmi::Full;
-/// USB_C (213-DRV-0127): Off, Read (step 1's batch 15) or Dpcd (the release's: also each USB-C sink's DPCD and EDID over
-/// AUX at start and at each plug, its link chosen, not lit).
-const USB_C: setting::UsbC = setting::UsbC::Dpcd;
+/// USB_C (213-DRV-0127): Off, Read (step 1's batch 15), Dpcd (also each USB-C sink's DPCD and EDID over AUX at start and
+/// at each plug, its link chosen, not lit) or Light (the release's: a sink no one drives lit on a free pipe and offered as
+/// a screen, let go at its unplug; the firmware's own USB-C screen's link trained again after a replug).
+const USB_C: setting::UsbC = setting::UsbC::Light;
 const BRINGUP: setting::Bringup = setting::Bringup { survey_order: SURVEY_ORDER, undo_after_stages: UNDO_AFTER_STAGES, stages_allowed: STAGES_ALLOWED,
                                                      hdmi_a_2: HDMI_A_2, hdmi_first: HDMI_FIRST, second_hdmi: SECOND_HDMI, usb_c: USB_C };
 /// Between two log lines, so that a burst is not dropped.

@@ -893,6 +893,9 @@ pub enum Step {
     Offer,
     /// At least `us` microseconds before the next step: a reset bit held, which no status shows (213-DRV-0098).
     Hold { us: u32 },
+    /// A DisplayPort stage 8 (213-DRV-0127): the link trained over AUX, falling back to a slower link as Display Core
+    /// does, then the source in video and the stream unblanked at the link trained.
+    Train,
 }
 
 /// How long DIG_START holds the front end's FIFO in reset: Display Core holds it 1 us (`udelay(1)`,
