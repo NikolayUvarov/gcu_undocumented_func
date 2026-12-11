@@ -1,6 +1,18 @@
 # 100004-DRV-0122 — `sunxi_display`: a picture on the Orange Pi Zero 3's HDMI (the Allwinner H616's display engine 3.3, TCON TV and DesignWare HDMI)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-11-30; phase 1 in `main`; phase 2 on `claude/100004-DRV-0122-zero3-hdmi-lit`) · **Blocked by:** for the compositor's picture, `KRN`: `init` lends the driver a region of its own and no `screen=` on the board (Progress, 2026-12-02; the request on `internal-dev-messages`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-6.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-11: phase 2 in `main` since e250eed80; compositor console physically confirmed on release 202612071701; HDMI reconnect remains) · **Blocked by:** HDMI unplug/replug observation; the KRN screen-grant correction is in main · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-6.1, MC-12.1, MC-12.2, MC-12.3
+
+## Status reconciliation — 2026-12-11
+
+Phase 2 landed in `e250eed80` on 2026-12-03. KRN-0325 landed in
+`0a1530971`; the old missing `screen=`/shared-region blocker is resolved.
+Release 202612071701, exact main `1ce4c4de3`, lit 1920x1080 on the P24h-10
+and scanned the compositor's first screen. The maintainer confirmed a clear
+console on the physical monitor. [The recovered record](../docs/profile/aarch64-orangepi-zero3/evidence.md#2026-12-07-the-first-screen-from-main)
+names the bundle and boot-log hashes. Unplug/replug is still untested.
+
+Checked against main `3621ddd96` and the landing records. Dated progress
+below describes its original configuration; see the [status audit](../issues-audit/2026-12-11-board-task-status-audit.md).
 
 ## Problem
 
@@ -220,12 +232,12 @@ The arguments: `allwinner,sun50i-h616-dw-hdmi clock=148500`, with `screen=1920x1
 - [x] **Phase 1:** the design, the register map with sources, and the request (this issue).
 - [x] **The driver** builds for aarch64 and x86-64, listed in `02_build.sh`, with its `mind::about!` line.
 - [x] **The host test** against a model passes: EDID over DDC, the mode chosen, the programming order, the PHY lock's wait, `init`'s writes. Each check fails without its code: mutations of the driver are caught (Progress).
-- [x] **`KRN`'s part** (the request) is in `main`: 100004-KRN-0320 and 0321, round 200 (`main` 9324d1878). On the board point 7's grant does not reach the driver (Progress, 2026-12-02).
+- [x] **`KRN`'s part** (the request) is in `main`: 100004-KRN-0320 and 0321, round 200 (`main` 9324d1878). The original grant defect was corrected by KRN-0325; the December 7 record verifies the shared first screen.
 - [ ] **On the Zero 3 with a monitor:**
   - [x] the EDID read and logged;
   - [x] 1920 × 1080 lit (`LIT:` with the lock time);
   - [x] the colour bars: seen by the maintainer on 2026-12-03 (Progress); their order was not reported;
-  - [ ] the compositor's picture (waits for `KRN`'s `init` fix);
+  - [x] the compositor's picture: physical console confirmed on exact main release 202612071701 (2026-12-07 record);
   - [ ] an unplug and a plug followed.
 
   Not claimed until seen.

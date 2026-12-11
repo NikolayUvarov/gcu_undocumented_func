@@ -1,7 +1,7 @@
 # H5 long transfers: bounded ring work and driver measurements, 2026-12-08
 
 Continuation of [100004-MOB-0022](../../issues/100004-MOB-0022-the-h5s-wi-fi-fast-enough-for-a-release.md),
-on `codex/100004-MOB-0022-long-transfers`, based on `fb7e915e39b6de5535aea993ce0c2e35a6c95dd0`.
+originally on `codex/100004-MOB-0022-long-transfers`, based on `fb7e915e39b6de5535aea993ce0c2e35a6c95dd0`; its code landed in main as `3a466f51c` on 2026-12-09. The measurements below retain their original configurations.
 This changes the driver library and its log. It does not enable the draft frame-ring interface, change the firmware,
 country, radio settings or network timeouts, or establish why the physical link stalls.
 
