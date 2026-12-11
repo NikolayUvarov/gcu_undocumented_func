@@ -6,7 +6,7 @@ use crate::task_table::Table;
 use crate::text_ring::Text;
 use crate::{context, cpu, elf, interrupts, paging, pci, platform, port, serial_write_byte};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 mod stat;
 mod tree;
@@ -443,14 +443,17 @@ impl Scheduler {
     // sleep ended 30-60 ms late in QEMU (000-KRN-0231). Its place, which spawn balances and `ps` shows, stays `home`. One
     // preempted while ready on its own CPU stays and shares it as before; one preempted on the CPU it borrowed, by a task
     // placed there, may move again. A worker (262-KRN-0163) and a task that runs or is held stay.
+    // While its CPU zeroes a large block or revokes in steps, which no task switch interrupts, a ready task of either band
+    // runs on an idle CPU as well, even one preempted there: behind 1 GiB blocks zeroed on CPU 0, vfs_server waited
+    // there more than 8 s beside another gate lane (round 220, 262-KRN-0348).
     fn move_waiting(&mut self, ready: &mut Cpus, count: usize) {
         for from in 0..count {
-            let running = self.current[from];
-            if !ready.has(from) || self.tasks[running].as_ref().is_none_or(|t| running == 0 || t.band != BAND_SYSTEM as u8) { continue; }
+            let (running, block) = (self.current[from], ZEROING[from].load(Ordering::Relaxed) != 0);
+            if !ready.has(from) || !block && self.tasks[running].as_ref().is_none_or(|t| running == 0 || t.band != BAND_SYSTEM as u8) { continue; }
             let mut i = 0;
             while i < self.on_cpu[from].len() {
                 let slot = self.on_cpu[from][i];
-                if slot == 0 || slot == running || !self.ready(slot, from, BAND_APPLICATION as u8) || self.tasks[slot].as_ref().is_some_and(|t| (t.ran_out && t.cpu == t.home) || t.worker_of.is_some()) { i += 1; continue; }
+                if slot == 0 || slot == running || !(self.ready(slot, from, BAND_APPLICATION as u8) || block && self.ready(slot, from, BAND_SYSTEM as u8)) || self.tasks[slot].as_ref().is_some_and(|t| (t.ran_out && t.cpu == t.home && !block) || t.worker_of.is_some()) { i += 1; continue; }
                 let free = |j: usize| j != from && self.current[j] == 0 && !self.woken[j] && !ready.has(j) && cpu::ONLINE[j].load(Ordering::Acquire);
                 let Some(to) = (0..count).find(|&j| free(j)) else { return };
                 if !self.relist(slot, from, to) { return; }
@@ -2140,7 +2143,7 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
             Event::KernelFault { pc, .. } if crate::arch::report::resume_after_fault(pc).is_some() => { context::resume_at(sp, crate::arch::report::resume_after_fault(pc).unwrap()); return sp; }
             // On a trial it restarts into the fallback, like a panic (801-KRN-0261).
             Event::KernelFault { code, pc, error } => crate::fatal(crate::firmware::Fault::Exception, "KERNEL EXCEPTION ", format_args!("VECTOR={} RIP={:016X} ERROR={:016X}\n", code, pc, error)),
-            _ if ZEROING[cpu].load(Ordering::Relaxed) => return between_pieces(cpu, event, sp),
+            _ if ZEROING[cpu].load(Ordering::Relaxed) == 2 => return between_pieces(cpu, event, sp),
             Event::Syscall => if let Some(next) = unlocked_syscall(cpu, sp) { return next; },
             _ => {}
         }
@@ -2179,7 +2182,8 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
                     s.syscall(slot, sp, cpu)
                 }
             })();
-            s.wake_idle(cpu, false);
+            // A block to zero or a revocation to step through follows: this CPU's ready tasks look for an idle one now (262-KRN-0348).
+            if s.zeroing[cpu].is_some() || s.revocation[cpu].is_some() { ZEROING[cpu].store(1, Ordering::Relaxed); s.readied.mark(cpu); } s.wake_idle(cpu, false);
             (next, s.zeroing[cpu].take(), s.revocation[cpu].take())
         });
         // A revocation past its first step goes on in steps of REVOKE_STEP nodes, the lock let go and interrupts taken
@@ -2187,7 +2191,7 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
         if let Some(job) = revocation {
             let mut job = Some(job);
             let next = loop {
-                ZEROING[cpu].store(true, Ordering::Relaxed); interrupts::window(); ZEROING[cpu].store(false, Ordering::Relaxed);
+                ZEROING[cpu].store(2, Ordering::Relaxed); interrupts::window(); ZEROING[cpu].store(1, Ordering::Relaxed);
                 let done = locked(|| {
                     let s = scheduler();
                     let done = s.revoke_step(job.as_mut().unwrap(), cpu).then(|| s.end_revoke(job.take().unwrap(), next, cpu));
@@ -2196,7 +2200,7 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
                 });
                 if let Some(next) = done { break next; }
             };
-            if WOKEN_ZEROING[cpu].swap(false, Ordering::Relaxed) { cpu::wake(cpu); }
+            ZEROING[cpu].store(0, Ordering::Relaxed); if WOKEN_ZEROING[cpu].swap(false, Ordering::Relaxed) { cpu::wake(cpu); }
             return next;
         }
         // A large block is zeroed with the lock let go, so the other CPUs go on (262-KRN-0160), in pieces between which this
@@ -2205,10 +2209,10 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
             Some(job) => {
                 for piece in crate::user_heap::pieces(job.memory.len()) {
                     core::ptr::write_bytes(job.memory.ptr().add(piece.start), 0, piece.len());
-                    ZEROING[cpu].store(true, Ordering::Relaxed); interrupts::window(); ZEROING[cpu].store(false, Ordering::Relaxed);
+                    ZEROING[cpu].store(2, Ordering::Relaxed); interrupts::window(); ZEROING[cpu].store(1, Ordering::Relaxed);
                 }
                 // A wake taken meanwhile (a TLB flush, a task made ready here) is raised again for the frame resumed.
-                if WOKEN_ZEROING[cpu].swap(false, Ordering::Relaxed) { cpu::wake(cpu); }
+                ZEROING[cpu].store(0, Ordering::Relaxed); if WOKEN_ZEROING[cpu].swap(false, Ordering::Relaxed) { cpu::wake(cpu); }
                 locked(|| scheduler().place_zeroed(job)); next
             }
             None => next,
@@ -2216,9 +2220,10 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
     }
 }
 
-// Each CPU's mark while it takes interrupts between the pieces of a block it zeroes (262-KRN-0165), and whether a wake
-// came then. Such an interrupt only keeps the books: the frame under it is the kernel's, never a task's to switch from.
-static ZEROING: [AtomicBool; cpu::MAX] = [const { AtomicBool::new(false) }; cpu::MAX];
+// Each CPU's mark while it zeroes a block or revokes in steps (1, 262-KRN-0348) and while it takes interrupts between the
+// pieces (2, 262-KRN-0165), and whether a wake came then. Such an interrupt only keeps the books: the frame under it is
+// the kernel's, never a task's to switch from.
+static ZEROING: [AtomicU8; cpu::MAX] = [const { AtomicU8::new(0) }; cpu::MAX];
 static WOKEN_ZEROING: [AtomicBool; cpu::MAX] = [const { AtomicBool::new(false) }; cpu::MAX];
 unsafe fn between_pieces(cpu: usize, event: Event, sp: usize) -> usize {
     locked(|| {
