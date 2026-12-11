@@ -286,8 +286,8 @@ pub unsafe fn halt_here() -> ! { asm!("msr daifset, #0xf"); loop { asm!("wfi"); 
 /// Code was written to memory a task will execute (program images, the exit page).
 pub fn code_written() { unsafe { asm!("dsb ish", "ic ialluis", "dsb ish", "isb"); } }
 
-/// What the processor offers programs (BootInfo.cpu_features): RNDR when ID_AA64ISAR0_EL1 lists it.
+/// What the processor offers programs (BootInfo.cpu_features): RNDR and SHA-256 when ID_AA64ISAR0_EL1 lists them.
 pub fn features() -> u64 {
     let isar0: u64; unsafe { asm!("mrs {}, id_aa64isar0_el1", out(reg) isar0); }
-    if isar0 >> 60 != 0 { crate::abi::FEATURE_ENTROPY } else { 0 }
+    (if isar0 >> 60 != 0 { crate::abi::FEATURE_ENTROPY } else { 0 }) | if isar0 >> 12 & 0xF != 0 { crate::abi::FEATURE_SHA2 } else { 0 }
 }
