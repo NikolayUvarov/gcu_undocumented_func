@@ -1,5 +1,7 @@
 #![no_std]
 #![no_main]
+#[path = "../../common/a733_mmc.rs"]
+mod a733_mmc;
 // init: holds the bootstrap authority (platform privilege) and is the only place with service policy:
 // which boot services start, in which order, and exactly which capabilities each one receives. After boot it keeps
 // each service's capabilities for restarts and gives up the platform privilege (MC-3.12). As the lifecycle owner it
@@ -1336,9 +1338,22 @@ impl Init {
             // string, and `ro` until link.conf has `mmc-write`, as no board has yet read its card through this driver.
             "sunxi_mmc" => {
                 let (node, compatible) = self.nodes.mmc.ok_or(Error::NotFound)?;
+                if let Some(binding) = self.nodes.a733_mmc {
+                    let read = |at, offset| platform::node_update(at, offset, 0, 0);
+                    let clock = read(binding.ccu, a733_mmc::CLOCK)?;
+                    let gate = read(binding.ccu, a733_mmc::GATE)?;
+                    let mux = read(binding.pins, a733_mmc::PF_MUX)?;
+                    let pull = read(binding.pins, a733_mmc::PF_PULL)?;
+                    let power = read(binding.pins, a733_mmc::PF_POWER)?;
+                    if let Err(why) = a733_mmc::retained(clock, gate, mux, pull, power) {
+                        mind::println!("[INIT] sunxi_mmc: A733 HANDOFF REFUSED: {}", why);
+                        return Err(Error::NotFound);
+                    }
+                }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, compatible);
+                if self.nodes.a733_mmc.is_some() { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" {}", a733_mmc::PROFILE)); }
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
             }
             // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's

@@ -104,7 +104,7 @@ fn model(card: &Card) -> ([u8; 24], usize) {
 
 fn text(bytes: &[u8]) -> &str { core::str::from_utf8(bytes).unwrap_or("?") }
 
-fn probe(compatible: &str, ro: bool) -> Option<Mmc> {
+fn probe(compatible: &str, ro: bool, a733_profile: bool) -> Option<Mmc> {
     let controller = if compatible.is_empty() {
         mind::println!("{} NO COMPATIBLE STRING IN ITS ARGUMENT: THE NODE IS TAKEN AS AN SD SLOT", TAG);
         Controller::Sd
@@ -121,7 +121,17 @@ fn probe(compatible: &str, ro: bool) -> Option<Mmc> {
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { mind::println!("{} NO REGISTERS IN SLOT_DEV0", TAG); return None; }
     let registers = Mmio::map(SLOT_DEV0).ok()?;
     if registers.len() < host::SPAN { mind::println!("{} ITS REGISTERS ARE {} BYTES: THE FIFO AT 0x200 IS PAST THEM", TAG, registers.len()); return None; }
-    let mut host = Host::new(Regs(registers), System, true);
+    let mut host = if controller == Controller::V5p3x {
+        if !a733_profile || registers.len() < host::VERSION + 4 {
+            mind::println!("{} V5P3X NEEDS THE QUALIFIED A733 PROFILE AND REVISION REGISTER: NOT DRIVEN", TAG);
+            return None;
+        }
+        match Host::v5p3x(Regs(registers), System) {
+            Ok(host) => host,
+            Err(why) => { mind::println!("{} {}: NOT DRIVEN", TAG, why); return None; }
+        }
+    } else { Host::new(Regs(registers), System, true) };
+    if host.conservative_sdr() { mind::println!("{} A733 V5P3X REVISION {:#010X}: 24 MHZ MODULE, SDR/2, DEFAULT SPEED; DRV_DL RETAINED", TAG, host::V5P3X_VERSION); }
     let kept = host.kept();
     mind::println!("{} {}: KEPT FROM U-BOOT: CLKCR {:#010x} (DIVIDER {}), WIDTH {}, NTSR {:#010x}, THLDC {:#010x}, SAMP_DL {:#010x}", TAG,
                    if compatible.is_empty() { "?" } else { compatible }, kept.clkcr, kept.divider(), kept.width, kept.ntsr, kept.thldc, kept.samp_dl);
@@ -155,7 +165,7 @@ fn main(_info: &'static BootInfo) {
     let args = mind::process::args_str();
     let compatible = args.split_whitespace().find(|word| word.contains(',')).unwrap_or("");
     let ro = args.split_whitespace().any(|word| word == "ro");
-    let mut disk = probe(compatible, ro);
+    let mut disk = probe(compatible, ro, args.split_whitespace().any(|word| word == "a733-sd-24m"));
     if disk.is_none() { mind::println!("{} NO DEVICE: EVERY REQUEST IS ANSWERED NOT-FOUND", TAG); }
     block::serve(KIND_MMC, disk.as_mut().map(|d| d as &mut dyn Driver));
 }

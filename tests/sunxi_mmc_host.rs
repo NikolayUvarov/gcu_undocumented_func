@@ -60,7 +60,7 @@ struct Model {
     gctrl: u32, resetting: u32, reset_reads: u32,
     clkcr: u32, latched: u32, update_reads: u32,
     tmout: u32, width: u32, blksz: u32, bytcnt: u32, arg: u32, cmd: u32, resp: [u32; 4], rint: u32, imask: u32,
-    ntsr: u32, thldc: u32, samp_dl: u32, dmac: u32, idie: u32,
+    ntsr: u32, thldc: u32, samp_dl: u32, dmac: u32, idie: u32, revision: u32, drive: u32,
     fifo: VecDeque<u32>, outgoing: VecDeque<u32>, incoming: Vec<u32>, expected: usize, write_at: usize, auto_stop: bool, reading: bool,
     busy: u32,
     card: SdCard, faults: Faults, seen: Vec<Seen>, fifo_writes_while_full: u32,
@@ -101,7 +101,7 @@ impl Model {
         Model {
             gctrl: BY_CPU, resetting: 0, reset_reads: 0, clkcr: CARD_CLOCK, latched: CARD_CLOCK, update_reads: 0,
             tmout: 0xFFFF_FF40, width: 1, blksz: 0x200, bytcnt: 0x200, arg: 0, cmd: 0, resp: [0; 4], rint: 0, imask: 0,
-            ntsr: NTSR_UBOOT, thldc: THLDC_UBOOT, samp_dl: SAMP_DL_UBOOT, dmac: 0, idie: 0,
+            ntsr: NTSR_UBOOT, thldc: THLDC_UBOOT, samp_dl: SAMP_DL_UBOOT, dmac: 0, idie: 0, revision: 0, drive: 0,
             fifo: VecDeque::new(), outgoing: VecDeque::new(), incoming: Vec::new(), expected: 0, write_at: 0, auto_stop: false, reading: false,
             busy: 0, card, faults, seen: Vec::new(), fifo_writes_while_full: 0,
         }
@@ -112,7 +112,7 @@ impl Model {
         let last = self.sectors() - 2048;
         if lba < 2048 { lba as usize * 512 } else { assert!(lba >= last, "sector {lba} is not kept by the model"); (1 << 20) + (lba - last) as usize * 512 }
     }
-    fn hz(&self) -> u64 { let d = (self.latched & DIVIDER) as u64; if d == 0 { BASE_HZ } else { BASE_HZ / (2 * d) } }
+    fn hz(&self) -> u64 { let d = (self.latched & DIVIDER) as u64; if self.revision == V5P3X_VERSION { 24_000_000 / (2 * (d + 1)) } else if d == 0 { BASE_HZ } else { BASE_HZ / (2 * d) } }
     fn r1(&self) -> u32 { (self.card.state as u32) << 9 | 1 << 8 | if self.card.app { 1 << 5 } else { 0 } }
 
     // The card and the controller move on at each read of a register.
@@ -134,7 +134,7 @@ impl Model {
         self.fifo.clear(); self.outgoing.clear(); self.incoming.clear(); self.expected = 0; self.reading = false;
         if soft {
             self.rint = 0;
-            if !self.faults.keeps_config { self.clkcr = 0; self.ntsr = 0; self.thldc = 0; self.samp_dl = 0; self.width = 0; self.latched = 0; }
+            if !self.faults.keeps_config { self.clkcr = 0; self.ntsr = 0; self.thldc = 0; self.samp_dl = 0; self.drive = 0; self.width = 0; self.latched = 0; }
         }
     }
     fn commit(&mut self) {
@@ -301,6 +301,8 @@ impl Bus for Model {
             IDIE => self.idie,
             THLDC => self.thldc,
             SAMP_DL => self.samp_dl,
+            DRV_DL => self.drive,
+            VERSION => self.revision,
             FIFO => {
                 let word = self.fifo.pop_front().expect("a FIFO read while it is empty");
                 if self.reading && self.fifo.is_empty() && self.outgoing.is_empty() {
@@ -335,6 +337,7 @@ impl Bus for Model {
             IDIE => self.idie = value,
             THLDC => self.thldc = value,
             SAMP_DL => self.samp_dl = value,
+            DRV_DL => self.drive = value,
             FIFO => { if self.fifo.len() >= DEPTH { self.fifo_writes_while_full += 1; self.rint |= FIFO_RUN; } else { self.fifo.push_back(value); } }
             _ => {}
         }
@@ -695,4 +698,42 @@ fn the_boards_card_slots_are_nodes_of_their_own_pages() {
             assert!(0x1000 >= SPAN && line > 15);
         }
     }
+}
+
+fn a733_model() -> Model {
+    let mut m = Model::new(Kind::Sdhc, Faults::default());
+    m.revision = V5P3X_VERSION; m.ntsr = 0x81710000; m.drive = 0x10000; m.samp_dl = 0x2000;
+    m
+}
+
+#[test]
+fn a733_identifies_at_conservative_speed_and_restores_all_delays_after_faults() {
+    let mut host = Host::v5p3x(a733_model(), TestClock::default()).unwrap();
+    let card = card::init(&mut host).unwrap();
+    assert!(!card.high_speed); assert!(card.four_bit); assert_eq!(card.divider, 0);
+    assert_eq!(host.bus.hz(), 12_000_000);
+    assert!(host.bus.seen.iter().take_while(|s| s.index != 7).all(|s| s.hz <= 400_000));
+    assert!(!host.bus.seen.iter().any(|s| s.index == 6 && s.arg == card::SWITCH_SET));
+    assert_eq!((host.bus.drive, host.bus.ntsr, host.bus.samp_dl), (0x10000, 0x81710000, 0x2000));
+    let mut bytes = [0; 1024];
+    card::read(&mut host, &card, 0, 2, &mut bytes).unwrap();
+    host.bus.faults.stuck = Some(17);
+    assert!(card::read(&mut host, &card, 0, 1, &mut bytes[..512]).is_err());
+    assert_eq!((host.bus.drive, host.bus.ntsr, host.bus.samp_dl), (0x10000, 0x81710000, 0x2000));
+    host.bus.faults.stuck = None;
+    card::read(&mut host, &card, 0, 2, &mut bytes).unwrap();
+    assert_eq!(host.bus.hz(), 12_000_000);
+}
+
+#[test]
+fn a733_rejects_unknown_revisions_timing_dma_and_bus_width() {
+    let changes: &[(usize,u32)] = &[(VERSION,0x02050300),(VERSION,u32::MAX),(NTSR,1<<31),
+        (SAMP_DL,0),(DRV_DL,0),(WIDTH,2),(CLKCR,0),(GCTRL,DMA_ENABLE),(GCTRL,DDR),(DMAC,1<<7)];
+    for &(register,value) in changes {
+        let mut m = a733_model();
+        if register == VERSION { m.revision = value; } else { m.write(register,value); }
+        assert!(Host::v5p3x(m,TestClock::default()).is_err(), "register {register:x}");
+    }
+    assert_eq!(controller("allwinner,sunxi-mmc-v5p3x"),Some(Controller::V5p3x));
+    assert_eq!(controller("allwinner,sunxi-mmc-v4p6x"),None);
 }
