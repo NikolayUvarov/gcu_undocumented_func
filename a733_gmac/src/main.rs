@@ -31,11 +31,11 @@ struct Device { controller: Controller<Hardware>, rings: Rings, pending: Pages, 
     counters: net::Counters, checked: u64, progress: u64 }
 impl Device {
     fn probe(retained: &mut Option<Dma>) -> Result<Self, &'static str> {
-        if mind::process::args_str() != "a733-gmac210" { return Err("UNQUALIFIED BOARD PROFILE"); }
+        let address = controller::profile(mind::process::args_str()).map_err(|_| "UNQUALIFIED BOARD PROFILE OR MAC")?;
         if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO || cap_info(SLOT_MEM).0 != CAP_KIND_DMA { return Err("MISSING MMIO OR DMA GRANT"); }
         let regs = Mmio::map(SLOT_DEV0).map_err(|_| "MMIO MAP")?;
         if regs.len() < controller::SPAN { return Err("MMIO SPAN"); }
-        let mut controller = Controller::new(Hardware(regs)).map_err(|e| { mind::println!("[A733_GMAC] {:?}", e); "IDENTITY" })?;
+        let mut controller = Controller::new(Hardware(regs), address).map_err(|e| { mind::println!("[A733_GMAC] {:?}", e); "IDENTITY" })?;
         *retained = Some(Dma::map(SLOT_MEM).map_err(|_| "DMA MAP")?);
         let dma = retained.as_mut().unwrap();
         let pending = Pages::new(HELD * MAX_FRAME).ok_or("HELD FRAMES")?;

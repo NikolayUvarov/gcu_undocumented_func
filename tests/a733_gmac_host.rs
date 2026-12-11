@@ -87,18 +87,18 @@ impl Bus for Model {
 #[test]
 fn unknown_core_is_refused_before_any_write() {
     let mut m=Model::new();m.words.insert(0x110,0xffffffff);
-    assert!(matches!(Controller::new(m),Err(controller::Error::Version(0xffffffff))));
+    assert!(matches!(Controller::new(m, None),Err(controller::Error::Version(0xffffffff))));
 }
 #[test]
 fn stuck_reset_is_bounded_and_never_starts_dma() {
-    let mut m=Model::new();m.reset_stuck=true;let mut c=Controller::new(m).unwrap();
+    let mut m=Model::new();m.reset_stuck=true;let mut c=Controller::new(m, None).unwrap();
     assert_eq!(c.reset(),Err(controller::Error::Timeout(0x1000)));assert_eq!(c.bus.time,100);
     assert!(!c.running);assert!(!c.bus.writes.iter().any(|&(at,v)|matches!(at,0x1104|0x1108)&&v&1!=0));
 }
 #[test]
 fn start_programs_only_our_ring_and_full_duplex_modes() {
     let mut m=memory();let r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
-    let mut c=Controller::new(Model::new()).unwrap();c.reset().unwrap();c.start(&r).unwrap();
+    let mut c=Controller::new(Model::new(), None).unwrap();c.reset().unwrap();c.start(&r).unwrap();
     assert_eq!(c.bus.phy[4],0x141);assert_eq!(c.bus.read(0x1114),0x40000000);
     assert_eq!(c.bus.read(0x111c),0x40000000+RX_DESC as u32);assert_eq!(c.bus.read(0x1128),r.initial_rx_tail());
     assert_eq!(c.bus.read(0x1134),0);assert_eq!(c.link(),Ok(1000));assert_eq!(c.bus.read(0)&0xc000,0);
@@ -108,8 +108,20 @@ fn start_programs_only_our_ring_and_full_duplex_modes() {
 #[test]
 fn wrong_phy_and_mdio_timeout_never_start_dma() {
     let mut m=memory();let r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
-    let mut c=Controller::new(Model::new()).unwrap();c.bus.phy[2]=0xffff;c.bus.phy[3]=0xffff;c.reset().unwrap();
+    let mut c=Controller::new(Model::new(), None).unwrap();c.bus.phy[2]=0xffff;c.bus.phy[3]=0xffff;c.reset().unwrap();
     assert_eq!(c.start(&r),Err(controller::Error::Phy(u32::MAX)));assert!(!c.running);
-    let mut c=Controller::new(Model::new()).unwrap();c.bus.mdio_stuck=true;c.reset().unwrap();
+    let mut c=Controller::new(Model::new(), None).unwrap();c.bus.mdio_stuck=true;c.reset().unwrap();
     assert_eq!(c.start(&r),Err(controller::Error::Timeout(0x200)));assert_eq!(c.bus.time,20);assert!(!c.running);
+}
+
+#[test]
+fn explicit_profile_and_board_address_do_not_use_another_boards_mac(){
+    let profile="a733-gmac210 phy=1 mode=rgmii tx=12 rx=10";
+    assert_eq!(controller::profile(profile),Ok(None));
+    assert_eq!(controller::profile(&format!("{profile} mac=02:07:06:05:04:03")),Ok(Some(0x030405060702)));
+    for args in ["a733-gmac210","a733-gmac210 phy=0 mode=rgmii tx=12 rx=10","a733-gmac210 phy=1 mode=rmii tx=12 rx=10"]{assert!(controller::profile(args).is_err());}
+    for mac in ["00:00:00:00:00:00","ff:ff:ff:ff:ff:ff","01:02:03:04:05:06","02:03:04:05:06:gg","2:03:04:05:06:07","02:03:04:05:06:07 extra"]{
+        assert!(controller::profile(&format!("{profile} mac={mac}")).is_err());
+    }
+    let c=Controller::new(Model::new(),Some(0x030405060702)).unwrap();assert_eq!(c.mac,0x030405060702);
 }

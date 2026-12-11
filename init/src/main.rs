@@ -2,6 +2,8 @@
 #![no_main]
 #[path = "../../common/a733_mmc.rs"]
 mod a733_mmc;
+#[path = "../../common/a733_gmac.rs"]
+mod a733_gmac;
 // init: holds the bootstrap authority (platform privilege) and is the only place with service policy:
 // which boot services start, in which order, and exactly which capabilities each one receives. After boot it keeps
 // each service's capabilities for restarts and gives up the platform privilege (MC-3.12). As the lifecycle owner it
@@ -69,6 +71,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the SD slot's controller registers (its device-tree node); read-only unless link.conf says mmc-write",
     "a server endpoint for idl/wlanfm.wit; the Wi-Fi module's SDIO controller registers (the H5's mmc1 node); a reader of data/firmware/",
     "the Zero 3's EMAC registers (its node's page), a DMA region below 4 GiB; init opened its clocks, reset and pins",
+    "the A733 GMAC210 MAC registers; 266240 bytes DMA below 4 GiB; net endpoint; polled",
     "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
     "screen; process control; input; the serial line"];
@@ -233,7 +236,7 @@ struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usi
               vfs_parts: [Option<VfsPart>; VFS_PARTS], vfs_whole: [bool; UNITS], boot_volume: BootVolume,
               link: Option<[u8; LINK_WORDS_MAX]>,
               // The platform's nodes init gives drivers, read once at boot (100000-KRN-0171).
-              nodes: hardware::Nodes,
+              nodes: hardware::Nodes, gmac_syscfg: Option<usize>,
               boot: idl_init::Boot, modes: idl_init::ModeState, link_console: bool,
               // What a service runs in place of its boot image until the next boot, in developer mode (800-KRN-0144): a
               // memory object init holds unmapped, and the image's length.
@@ -684,6 +687,13 @@ impl Init {
                 }
             }
         }
+        if unit_name(index) == "a733_gmac" {
+            if let Err(error) = self.gmac_stop() {
+                self.quarantined[index] = true;
+                mind::println!("[INIT] A733 GMAC STOP FAILED: {:?}; DMA RETAINED, NO RESTART", error);
+                return Err(error);
+            }
+        }
         if let Some(slot) = self.dma[index] {
             match mind::mem::Mapping::new(slot) {
                 Ok(mut region) => region.as_mut_slice().fill(0),
@@ -794,9 +804,49 @@ impl Init {
         platform::node_update(at(block).ok_or(Error::NotFound)?, offset, mask, bits)
     }
 
+    fn gmac_write(&self, w: a733_gmac::Write) -> Result<()> {
+        let b = self.nodes.a733_gmac.ok_or(Error::NotFound)?;
+        let node = match w.block { a733_gmac::Block::Ccu => b.ccu, a733_gmac::Block::Pins => b.pins };
+        let actual = platform::node_update(node, w.offset, w.mask, w.value)?;
+        if actual & w.verify != w.value & w.verify {
+            mind::println!("[INIT] A733 GMAC SETUP +{:#X}: READBACK {:#X}, EXPECTED {:#X}/{:#X}", w.offset, actual, w.value, w.verify);
+            return Err(Error::Other(ERR_BUSY));
+        }
+        Ok(())
+    }
+
+    fn gmac_stop(&self) -> Result<()> {
+        self.gmac_write(a733_gmac::STOP)?;
+        mind::time::sleep(1);
+        Ok(())
+    }
+
+    fn gmac_open(&mut self) -> Result<()> {
+        let b = self.nodes.a733_gmac.ok_or(Error::NotFound)?;
+        let pll = platform::node_update(b.ccu, 0x20, 0, 0)?;
+        if pll != 0xf9004a00 {
+            mind::println!("[INIT] A733 GMAC PLL-PERI0 REFUSED: {:#X}, EXPECTED QUALIFIED 0xF9004A00", pll);
+            return Err(Error::NotFound);
+        }
+        self.gmac_stop()?;
+        for w in a733_gmac::START { self.gmac_write(w)?; }
+        mind::time::sleep(1);
+        let slot = match self.gmac_syscfg { Some(slot) => slot, None => {
+            let slot = platform::cap(PLATFORM_MMIO, b.mac, 1)?;
+            self.gmac_syscfg = Some(slot); slot
+        }};
+        // This private range stays in init; neither syscfg nor CCU/pins are lent to the network process.
+        let regs = mind::dev::Mmio::map(slot)?;
+        for (offset, mask, value) in a733_gmac::SYSCFG {
+            regs.write32(offset, regs.read32(offset) & !mask | value & mask);
+            if regs.read32(offset) & mask != value & mask { self.gmac_stop()?; return Err(Error::Other(ERR_BUSY)); }
+        }
+        Ok(())
+    }
+
     fn wired_cards(&self) -> [Option<&'static str>; 2] {
         let mut result = [None; 2]; let mut count = 0;
-        for name in ["virtio_net", "virtio_net#1", "rtl8168", "rtl8168#1", "sun8i_emac"] {
+        for name in ["virtio_net", "virtio_net#1", "rtl8168", "rtl8168#1", "sun8i_emac", "a733_gmac"] {
             if self.plans[Self::index(name).unwrap()].is_some() && count < result.len() { result[count] = Some(name); count += 1; }
         }
         result
@@ -836,6 +886,7 @@ impl Init {
             if let Some(device) = self.others[index] { platform::resume(device)?; }
             // A node has no PCI quiesce: the EMAC's reset is asserted, then it is opened again (100004-KRN-0305).
             if services::base(name) == "sun8i_emac" { let emac = self.emac_tree()?; self.emac_open(&emac, true)?; }
+            if services::base(name) == "a733_gmac" { self.gmac_open()?; }
             // The H5 codec's DMA engine runs in a circle until reset: reset, then opened again (100004-KRN-0316).
             if services::base(name) == "audio_gw" && self.nodes.codec.is_some() { self.codec_open(true)?; }
             // The H616's DE reads the region until its reset: reset, then opened again (100004-KRN-0320).
@@ -1359,6 +1410,15 @@ impl Init {
             // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's
             // clock register opened by the kernel's masked writes, from the tree and DRV's list; then its page, a DMA region
             // (the arena's, below 4 GiB; uncached on a tree without dma-coherent) and the tree's PHY, mode and address.
+            "a733_gmac" => {
+                let b = self.nodes.a733_gmac.ok_or(Error::NotFound)?;
+                self.gmac_open()?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.mac, 0)?, 0);
+                grants.copy(SLOT_MEM, self.dma(index, a733_gmac::DMA_BYTES)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL | CAP_BADGE);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} phy=1 mode=rgmii tx=12 rx=10", a733_gmac::PROFILE));
+                if let Some(m) = b.address { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5])); }
+            }
             "sun8i_emac" => {
                 let node = self.nodes.emac.ok_or(Error::NotFound)?;
                 let emac = self.emac_tree()?;
@@ -3172,7 +3232,7 @@ fn boot(info: &'static BootInfo) {
                          boot: idl_init::Boot { slot: info.boot_slot.slot as u8, trial: info.boot_slot.trial != 0, ..Default::default() },
                          modes: idl_init::ModeState::default(), link_console: false, replaced: [None; UNITS], placed: [Placed::default(); UNITS],
                          configuration: idl_init::Configuration::Absent, shell_nn: None, shell_clipboard: None, test_key: info.launch.test_key != 0, safe: false, flow_looked: 0, owner_kept: None, notices: [const { None }; UNITS],
-                         power: hardware::power_policy(), nodes: hardware::Nodes::default(), trial: Trial::default(),
+                         power: hardware::power_policy(), nodes: hardware::Nodes::default(), gmac_syscfg: None, trial: Trial::default(),
                          run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None };
     // Where this build came from, so that logs of different builds are told apart (211-KRN-0044; 02_build.sh sets it).
     mind::println!("[INIT] BUILD: BRANCH {}, COMMIT {}", option_env!("MIND_BUILD_BRANCH").unwrap_or("UNKNOWN"), option_env!("MIND_BUILD_COMMIT").unwrap_or("UNKNOWN"));

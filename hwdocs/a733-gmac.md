@@ -18,7 +18,7 @@ and 8 KiB RX FIFOs. This initial driver deliberately uses DMA below 4 GiB.
 | MAC | 04500000 / 8000 | Channel 0, normal descriptors |
 | GMAC syscfg | 04508000 / 1000 | +00=00011145, +80=00000000 |
 | CCU | 02002000 / 2000 | +1410=80000005 (25 MHz PHY), +141c=00030001 (bus gate, AHB/AXI resets released), +1400=80000000 (24 MHz PTP) |
-| CCU MBUS gate | +05e4 | read=00000805; writes require the source-defined key, not an unqualified RMW |
+| CCU MBUS gate | +05e4 | read=00000805; the gate is bit 11; writes OR key 00040302 into this same register, as defined by SUNXI_CCU_GATE_WITH_KEY and ccu_gate_helper_enable |
 | PH0..15 | pinctrl 02000000 | +400/+404=55555555, +420/+424=11111111, +430=55555555 |
 
 The syscfg value encodes TX delay 12, RX delay 10, external RGMII TX clock.
@@ -31,7 +31,8 @@ qualification: Linux's functioning PHY state is not a reset-state guarantee.
 
 ## Driver boundary
 
-`a733_gmac` requires the private argument `a733-gmac210`, a MAC MMIO grant,
+`a733_gmac` requires the private arguments `a733-gmac210 phy=1 mode=rgmii tx=12 rx=10`,
+an optional per-board `mac=xx:xx:xx:xx:xx:xx`, a MAC MMIO grant,
 and at least 266240 bytes of contiguous uncached/coherent DMA below 4 GiB.
 Only version 2053 and the measured feature-1 value are currently admitted.
 It uses 64 TX / 64 RX descriptors, one 2 KiB buffer each, 1514-byte frames,

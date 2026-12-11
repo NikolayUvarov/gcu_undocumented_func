@@ -1,6 +1,6 @@
 # 205-KRN-0352 — The A733's GMAC210 in init: `a733_gmac`'s binding and its narrow grants
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** MOB's qualification of the clock, pin, reset and syscfg values (205-DRV-0140, `hwdocs/a733-gmac.md` on MOB's branch) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12) · **Blocked by:** MOB's qualification of the clock, pin, reset and syscfg values (205-DRV-0140, `hwdocs/a733-gmac.md` on MOB's branch) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -64,3 +64,20 @@ The H616 EMAC's binding is the model: `sun8i_emac` in `init/src/main.rs`, with t
 - [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md): the same kind of delegation.
   - MOB's note on the pin controller's node summary (ten interrupts, so `NODE_MORE` while its one MMIO range is complete) belongs to 205-KRN-0344's actual-tree fixture.
 - 100004-KRN-0305: the H616 EMAC's binding.
+
+## Progress — 2026-12-12
+
+The exact-tuple binding, image and service registration, handoff 47, fixed setup
+lists, retained DMA and reset-before-clear restart path are implemented on
+`codex/205-DRV-0140-a733-gmac`. AArch64 init and driver builds pass; host and
+native runs are pending, and no acceptance criterion is checked yet.
+
+The current NODE_UPDATE can only address a node's first range. This DT's syscfg
+is range 1 of the GMAC node. MOB proposed a private init mapping of that range,
+with the same fixed masks and readback, instead of widening the syscall. KRN
+review is requested in the 23:11 UTC message. The driver receives range 0 only.
+
+The board address can be provisioned from the owner's Linux inventory into the
+private DT's `local-mac-address`; no board address is in the source. Qualification
+of the PHY from a cold start remains open. The PLL-PERI0 setting is currently
+checked against the captured value before changing any Ethernet gates.
