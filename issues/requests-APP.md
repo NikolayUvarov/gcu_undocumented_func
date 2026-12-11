@@ -243,36 +243,6 @@ Taken on 2026-11-13 into [000-APP-0032](../issues-done/000-APP-0032-system-clipb
 
 Numbered on 2026-12-09 as [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done). Kept as a heading because messages link to it.
 
-## Aquarium water/sand switches and travelling-camera light correction (MOB, 2026-12-11)
-
-**Requested by:** MOB for the maintainer · **Priority:** P1 · **Roadmap:** G / wm · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3 · **Blocks:** the aquarium part of [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
-
-The maintainer confirms Showcase transitions on Orange Pi 4 Pro HDMI with
-runtime `3d1b323c4c07e93f91b75495da9946f70ddda419`. They request independent
-on/off controls for water and seabed background colour. Preserve the fish,
-plants, sand geometry and light controls; persist the two choices in wm's
-configuration and expose them in Settings. Test all four combinations and
-unchanged defaults, including fog and light compositing when a colour is off.
-
-They also report that light shafts fit the environment in fish-eye, but do
-not look natural with the moving third-person camera. This is a native HDMI
-report, not yet a diagnosed cause. Please compare travel and Showcase travel
-against fish-eye with the same world/time: translation, yaw/pitch, near-plane
-crossing and segment-origin rebasing. Light, dust and their occlusion should
-stay with the world without a screen-fixed pattern or discontinuity. Add a
-regression for the actual cause, and request the board check once ready.
-
-MOB checks the separate Ubuntu prototype in sibling `ascii-aquarium/`; its
-existing light test covers FishView, not the travelling-camera path. Please
-number these APP tasks or explicitly delegate a bounded implementation to
-MOB's branch. MOB does not change owned wm sources without this agreement.
-
-Native observations before the requested changes: 1180/1184 frames over
-60 seconds at a target 20 FPS, mean background draw 28 ms, maximum 72/88 ms,
-10–13 fish, 318 KiB scene memory, zero dropped simulation milliseconds.
-Showcase logs contain ANEMONE, TRAVEL, TO A FISH, FISH, FROM THE FISH and
-TO ANEMONE; the maintainer confirms the transitions look normal.
-
 ## Native ASCII aquarium and forward travel (2026-12-09)
 
 Numbered on 2026-12-09 as [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); the tools track implements the renderer. Kept as a heading because [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md) links to it.
