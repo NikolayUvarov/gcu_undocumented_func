@@ -69,6 +69,8 @@ impl Rings {
         if !self.ready() { return Err(Error::Full); }
         let at = self.tx * STRIDE;
         if self.read(at + 12) & OWN != 0 { return Err(Error::Owned); }
+        #[cfg(feature = "diagnostics")]
+        crate::diagnostics::frame(true, frame);
         acquire();
         let length = frame.len().max(60);
         let data = TX_DATA + self.tx * BUFFER;
@@ -97,6 +99,8 @@ impl Rings {
             for (i, b) in out[..length - 4].iter_mut().enumerate() {
                 *b = unsafe { read_volatile(self.base.as_ptr().add(RX_DATA + self.rx * BUFFER + i)) };
             }
+            #[cfg(feature = "diagnostics")]
+            crate::diagnostics::frame(false, &out[..length - 4]);
             Receive::Frame(length - 4)
         } else { Receive::Dropped };
         self.return_rx(self.rx); self.rx = (self.rx + 1) % SLOTS; release();

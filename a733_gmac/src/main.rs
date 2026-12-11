@@ -12,6 +12,8 @@ mod rings;
 mod controller;
 mod pump;
 mod shared;
+#[cfg(feature = "diagnostics")]
+mod diagnostics;
 use controller::{Bus, Controller};
 use rings::{Rings, Receive, MAX_FRAME, DMA_BYTES};
 use pump::{Held, HELD};
@@ -54,6 +56,8 @@ impl Device {
     }
     fn service(&mut self) {
         if !self.running() { return; }
+        #[cfg(feature = "diagnostics")]
+        diagnostics::snapshot(&mut self.controller.bus);
         if now().saturating_sub(self.checked) >= 500 {
             self.checked = now(); let old = self.controller.speed;
             match self.controller.link() {
