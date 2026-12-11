@@ -98,7 +98,20 @@ The seven earlier tests pass unchanged.
 
 **Broken by hand,** each line was caught by a test, 13 of 13: the hub address field, the port field, the C-mask, the split's S-mask, the control endpoint flag, the NAK reload on a split, the translator from the parent hub, EPS, the HCIVERSION, CAPLENGTH and window checks, the translator line, and the companion hand-over.
 
-**`scripts/ci_local.sh`** on LEG9: results below.
+**`scripts/ci_local.sh`** on LEG9 (WSL2, QEMU 8.2.2, `MIND_SSHD` from the unpacked package; logs in `~/.local/share/mind-bench/logs-2026-12-11/205-DRV-0138` and `205-DRV-0138-run2`), all PASS on cddffa557's code:
+- build (x86), at 125fb7b79;
+- host tests, at 125fb7b79, the three new EHCI tests among them;
+- build (x86 test programs);
+- x86: keys, shell, tools, whose usb, ehci and ohci suites are unchanged;
+- x86: USB image;
+- build (aarch64);
+- aarch64: programs, shell and four CPUs, with the same usb, ehci and ohci suites.
+
+The first run's build (x86) step had failed only its clean-tree check, because this issue was edited while it built. Its build had succeeded, and the second run passed with no edits.
+
+**On QEMU's controllers,** a one-off boot of the x86 image (`qemu-ehci-lines.txt` in the logs):
+- `usb-ehci`: `[USB] EHCI 0: CAPLENGTH 20, HCIVERSION 0100, HCSPARAMS 00000006, HCCPARAMS 00006880 (32-BIT DMA), A WINDOW OF 4096 BYTES`, then the keyboard at high speed;
+- `ich9-usb-ehci1` with a UHCI: `HCSPARAMS 00001206`, then a full-speed keyboard handed to the companion as before.
 
 ## The A733 run (MOB / Codex)
 
@@ -120,7 +133,7 @@ The maintainer's typing and pointer must work as on b94bbd46b.
 - [x] Split transactions behind a high-speed hub, and a root port's full-speed device going to the companion, shown by host tests on the model; each line caught when broken.
 - [x] The A733's registers taken; a controller that reads as absent refused before any write (host tests).
 - [x] QEMU: no case possible; the reason recorded.
-- [ ] The builds, the host tests, the x86 USB image and the usb, ehci and ohci suites on x86 and aarch64 pass (LEG9).
+- [x] The builds, the host tests, the x86 USB image and the usb, ehci and ohci suites on x86 and aarch64 pass (LEG9, 2026-12-11).
 - [ ] The A733 run with this `usb_host` shows the lines above, and the keyboard and mouse work (MOB / Codex).
 
 ## Related
