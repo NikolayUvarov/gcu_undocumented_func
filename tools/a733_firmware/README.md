@@ -116,6 +116,28 @@ cargo build --manifest-path tools/a733_firmware/probe/Cargo.toml \
 python3 tools/a733_firmware/test_trial.py
 ```
 
+## Current-monitor boot mode (205-DRV-0142)
+
+The candidate reads at most two EDID blocks through the HDMI DDC master,
+with a 10 ms timeout per byte and checked header, lengths and checksums.
+The captured progressive 3440x1440 DTD selects an explicit DE/TCON/HDMI
+profile; every other result keeps the existing 1920x1080 fallback. The GOP
+allocation is reserved first: 32 MiB at 0xfc000000. Geometry, pitch, timing,
+PHY and scanout change together, and the validated EDID is published on the
+same GOP handle. This is boot selection, not native mode switching or hot-plug.
+
+The wide profile reproduces the attached monitor's working Ubuntu register
+capture: its DTD asks for 324 MHz / 60 Hz, but the actual Linux PHY PLL runs
+at 297.375 MHz, about 55.07 Hz with those totals. The candidate logs this
+explicitly and does not claim 60 Hz. Its firmware and native MIND picture
+still need board qualification; a successful build is not that evidence.
+Unsupported EDIDs do not trigger guessed PLL/PHY configurations.
+
+Offline checks: `PYTHONDONTWRITEBYTECODE=1 python3 tools/a733_firmware/test_display.py`.
+They exercise the EDID admission, checksum errors, unsupported timing,
+DDC failure and timeout with ASan/UBSan. They cannot qualify physical DDC,
+clock stability, scanout, hot-plug or absence of tearing.
+
 ## USB handoff for the native link (205-KRN-0343, 205-DRV-0136)
 
 `package_native.py` packages an already-built `aarch64_root` into a new

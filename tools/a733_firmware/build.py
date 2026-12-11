@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import zlib
+from display import prepare_display
 
 EDK2 = 'b03a21a63e3bd001f52c527e5a57feddb53a690b'
 PLATFORM = '408c9cb091d0aa991b78a20cc8162b4ace385a4d'
@@ -88,6 +89,7 @@ def prepare_platform(platform):
     usb_inf = usb.with_suffix('.inf')
     usb_inf.write_text(replace_once(usb_inf.read_text(), '  UefiBootServicesTableLib\n',
                                    '  UefiBootServicesTableLib\n  UefiRuntimeServicesTableLib\n  BaseLib\n  PrintLib\n'))
+    prepare_display(platform)
 
 
 def package(fd, timestamp):
@@ -184,6 +186,8 @@ def main():
                         display_handoff='Reserved GOP scanout retained after ExitBootServices',
                         usb_handoff='DWC3 and both EHCI/OHCI clocks and PHY retained after bounded DMA halt; failure resets before MIND',
                         builder_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                        local_helpers={name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+                                       for name in ('usb_handoff.h', 'display.py', 'display_mode.h')},
                         source_date_epoch=epoch, host=dict(zip(('system', 'node', 'release', 'version', 'machine'), os.uname())),
                         compiler=subprocess.check_output(['aarch64-linux-gnu-gcc', '--version'], text=True).splitlines()[0],
                         patches={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in patches},
