@@ -1,6 +1,6 @@
 # 205-DRV-0142 — the A733's native display: DE, TCON and HDMI owned by MIND
 
-**Type:** driver (`sunxi_display` or a new display driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** open (2026-12-11) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md); [177](177-display-output.md) · **Roadmap:** G, H · **Constitution:** MC-1.5, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (`sunxi_display` or a new display driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-12: fixed firmware mode identified; native modes pending) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md); [177](177-display-output.md) · **Roadmap:** G, H · **Constitution:** MC-1.5, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -17,7 +17,33 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 ## Acceptance criteria
 
 - [ ] On the board (MC-12.1): EDID read, a mode chosen, the picture seen by the maintainer, hot-plug followed, and flips without tearing at vblank.
+- [ ] The attached monitor's preferred timing is selected when supported, with its actual timing and dimensions logged; the console and wm keep correct proportions. Unsupported or invalid EDID falls back explicitly, without advertising a mode the scanout cannot drive.
 - [ ] On failure the console stays.
+
+## Maintainer report and source check — 2026-12-12
+
+During the SD candidate's native boot the maintainer reported that the
+screen resolution does not match the monitor. The keyboard works through
+an additional USB hub. The current monitor's EDID and active timing have
+not been captured on this boot; do not infer them from an earlier monitor.
+
+The pinned experimental firmware `408c9cb091d0aa991b78a20cc8162b4ace385a4d`
+explains the current limitation: `SunxiHdmiDxe.c` programs fixed CEA
+1920x1080p60 timing, with `FB_W=1920` and `FB_H=1080`.
+`SunxiSimpleFbGopDxe.c` exposes `MaxMode=1`, accepts only mode 0, and refuses
+other modes. The previous native baseline log likewise reports
+`GOP 0: NO EDID` and one 1920x1080 mode. The same firmware binary is used
+for this trial. This is not a wm scaling setting that can add a new mode.
+
+Sources at that pin:
+- [HDMI programming](https://github.com/by-ai-for-ai/edk2-a733/blob/408c9cb091d0aa991b78a20cc8162b4ace385a4d/Platform/OrangePi/OrangePi4ProPkg/Drivers/SunxiHdmiDxe/SunxiHdmiDxe.c).
+- [GOP mode enumeration](https://github.com/by-ai-for-ai/edk2-a733/blob/408c9cb091d0aa991b78a20cc8162b4ace385a4d/Platform/OrangePi/OrangePi4ProPkg/Drivers/SunxiSimpleFbGopDxe/SunxiSimpleFbGopDxe.c).
+
+Next: capture the current EDID/timing under Ubuntu after the current MIND
+log has been collected, qualify DDC and the matching clock/PHY/TCON/DE
+programming, and keep the known scanout as a bounded fallback. Changing
+only framebuffer dimensions would not change HDMI timing and is not a
+valid fix. No additional firmware write or reboot was made for this report.
 
 ## Related
 
