@@ -181,3 +181,33 @@ What it says, for this tablet and this LK only (MC-12.1):
 - **`probe-a64.img`** (an arm64 Image, no stub): the screen stayed on the X-Prime logo, and the probe never drew. This LK does not start an AArch64 image downloaded by `fastboot boot`. It takes the 32/64-bit choice from the flashed boot partition, as the older mt6735 LK tree does.
 
 **The route into AArch64 is our A32 stub** (`probe-a32to64.img`'s SMC 0x82000200), which reached EL2. Phase 2 builds on it: the stub starts U-Boot (or MIND's own stage) as its AArch64 payload. The photos of both screens are kept privately next to the first one.
+
+## Progress (2026-12-12): phase 2, U-Boot from RAM
+
+**What is built** (`tools/mt6737_uboot/`, [README](../tools/mt6737_uboot/README.md)):
+- `build.sh` fetches the mt6735 U-Boot port (gitlab.com/alifilhan0/u-boot, `mt6735-master`, commit `1144734c36e7`, v2025.07-rc2, GPL-2.0+) into a cache, applies `mind.patch` and `files/`, builds `mt6735_xprime_a15max_defconfig` and checks the hash. It then has `tools/mt6737_probe/build.py --uboot` wrap it in `uboot-a32to64.img`: the A32 stub, a 26-instruction A64 trampoline at 0x40080000, and U-Boot at 0x40200000.
+- **U-Boot as built** (`CONFIG_MT6735_PRIOR_STAGE`):
+  - no SPL, no DRAM, PLL, clock-tree or timer set-up: the stub's word, LK's state, is kept;
+  - the memory and reserved ranges from LK's tree at 0x4E000000, the latter kept out of lmb and marked reserved in the EFI map;
+  - the console on LK's framebuffer as a `simple-framebuffer` (0xBF210000, 800x1280, x8r8g8b8, 12x22 font), EFI GOP from it;
+  - MSDC0 (eMMC) and MSDC1 (microSD) with their clocks read from LK's topckgen setting, the card's VMCH/VMC from the MT6328;
+  - the EFI loader, FAT, `bootefi`, bootstd; the environment nowhere, no `saveenv`, no FAT write, no watchdog, no USB, no network;
+  - **the eMMC read-only in the MSDC driver** (`mind,read-only`): every command that writes, erases, locks or protects it is refused, and CMD6 may set only bus width, timing and erase-group definition.
+  - The boot command waits 10 s, shows `mmc list` and `mmc info` for both, waits 20 s, then `bootefi`s `/EFI/BOOT/BOOTAA64.EFI` from `mmc 1:1`.
+- **Marks** on the bottom row, so a hang tells where: 0 stub (white), 1 trampoline (orange), 2 U-Boot's first instruction (yellow), 3 C before driver model (lime), 4 driver model bound (green), 5 relocated (cyan), 6 memory map (blue), 7 MMC hosts probed (magenta); a red bar above them if U-Boot hung on an error.
+- **In QEMU `virt`** (EL2, 2 GiB, an LK-shaped tree; evidence for QEMU only, MC-12.1): U-Boot reached its console on the emulated framebuffer, read the LK tree's ranges and reserved them, and ran its boot command; the stub's screen drew in `qemu-system-arm`; the trampoline jumped into U-Boot. QEMU has no MSDC, PMIC or MTK secure monitor, so it says nothing about those on the tablet.
+
+**Run 1** (2026-12-11 23:39 UTC, `uboot-a32to64.img` `73567707…4535e`, U-Boot entered at 0x40200000 directly): the stub's grey screen, mark 0 only; it never turned green or red (photo kept privately, `uboot-try1-screen-20261212.jpg`). So the SMC did not return, and U-Boot drew none of its marks, which were then only from its first C code onward. The stub's screen read LK's tree for the first time in full:
+```
+MEMORY 040000000 +040000000
+MEMORY 080000000 +03F210000
+RSV 043000000 +00030000 ATF-RESERVED-MEMORY
+RSV 043F00000 +00010000 RAM_CONSOLE-RESERVE
+RSV 043FF0000 +00010000 MINIRDUMP-RESERVED-
+RSV 043F10000 +000E0000 PSTORE-RESERVED-MEM
+CNTFRQ=13000000
+```
+- The memory is two ranges, 0x40000000–0x80000000 and 0x80000000–0xBF210000, with the framebuffer right after; the DTB's earlier `MEMORY 080000000 +03F210000` line was the second range.
+- The counter runs at 13 MHz, as U-Boot expects.
+
+**Run 2** is built (`uboot-a32to64.img` `7d2e46d3…5fd5cd`): the secure monitor enters the trampoline at 0x40080000, where the probe's A64 code ran in phase 1, and the marks start at U-Boot's first instruction.

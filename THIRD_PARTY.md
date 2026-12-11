@@ -182,6 +182,17 @@ The SBC test vectors (`bt_host/tests/data/sbc_*.hex`) are this encoder's output.
   its logo driver is excluded from this candidate.
   This is a bring-up candidate, not firmware distributed in a MIND disk image.
   No vendor boot0, ATF/BL31 or SCP binary is fetched or packaged by this tool.
+- The experimental [`tools/mt6737_uboot/build.sh`](tools/mt6737_uboot/build.sh)
+  builds U-Boot for the X-Prime A15 Max tablet (MT6737M, 100005-MOB-0026) from
+  [alifilhan0's mt6735 port](https://gitlab.com/alifilhan0/u-boot), branch
+  `mt6735-master`, commit `1144734c36e70b4c102317f6df4b7f514f8bbc1f` (on U-Boot
+  v2025.07-rc2), Copyright (C) the U-Boot contributors and the port's authors,
+  GPL-2.0 (most files GPL-2.0+; device trees GPL-2.0 OR MIT). The source is
+  fetched into a cache outside the repository and is not stored here; what is
+  here is our change to it, `tools/mt6737_uboot/mind.patch` and the files under
+  `tools/mt6737_uboot/files/`, under U-Boot's GPL-2.0. The result is booted
+  from RAM by `fastboot boot` and never written to the tablet or put in a MIND
+  disk image; anyone given that image must be given U-Boot's source with it.
 
 - OVMF (EDK II UEFI firmware, BSD-2-Clause-Patent) to boot QEMU; installed by the system package manager or placed next to the launch scripts.
 - QEMU, Rust toolchain, Python.

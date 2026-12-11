@@ -68,6 +68,11 @@ struct fdt_info {
 	uint64_t mem_size;
 	char lcm_arg[40];
 	int has_bootargs;
+	uint32_t n_mem;
+	uint64_t mem[4][2];
+	uint32_t n_rsv;
+	uint64_t rsv[8][2];
+	char rsv_name[8][20];
 };
 
 void *memset(void *d, int c, unsigned long n);
@@ -163,7 +168,8 @@ static void fdt_scan(const uint8_t *fdt, struct fdt_info *fi)
 {
 	uint32_t off_struct, off_strings, size_struct, version;
 	const uint8_t *p, *end;
-	int depth = 0, in_chosen = 0, in_memory = 0;
+	int depth = 0, in_chosen = 0, in_memory = 0, in_rsv = 0;
+	const char *node_name = "";
 	uint32_t addr_cells = 2, size_cells = 2;
 
 	memset(fi, 0, sizeof(*fi));
@@ -192,10 +198,13 @@ static void fdt_scan(const uint8_t *fdt, struct fdt_info *fi)
 			if (depth == 2) {
 				in_chosen = str_eq(name, "chosen");
 				in_memory = str_starts(name, "memory");
+				in_rsv = str_eq(name, "reserved-memory");
 			}
+			if (depth == 3)
+				node_name = name;
 		} else if (tag == 2) {
 			if (depth == 2)
-				in_chosen = in_memory = 0;
+				in_chosen = in_memory = in_rsv = 0;
 			depth--;
 		} else if (tag == 3) {
 			uint32_t len = be32(p);
@@ -235,9 +244,23 @@ static void fdt_scan(const uint8_t *fdt, struct fdt_info *fi)
 				if (addr_cells >= 1 && addr_cells <= 2 && size_cells >= 1 && size_cells <= 2 && len >= stride) {
 					/* The last range: LK puts the framebuffer right after it. */
 					const uint8_t *r = val + (len / stride - 1) * stride;
+					uint32_t k;
 					fi->has_memory = 1;
 					fi->mem_base = read_cells(r, addr_cells);
 					fi->mem_size = read_cells(r + 4 * addr_cells, size_cells);
+					for (k = 0; k < len / stride && fi->n_mem < 4; k++, fi->n_mem++) {
+						fi->mem[fi->n_mem][0] = read_cells(val + k * stride, addr_cells);
+						fi->mem[fi->n_mem][1] = read_cells(val + k * stride + 4 * addr_cells, size_cells);
+					}
+				}
+			} else if (depth == 3 && in_rsv && str_eq(pname, "reg") && fi->n_rsv < 8) {
+				/* reserved-memory's children: the cells of the root, as LK's trees set them. */
+				uint32_t stride = 4 * (addr_cells + size_cells);
+				if (addr_cells >= 1 && addr_cells <= 2 && size_cells >= 1 && size_cells <= 2 && len >= stride) {
+					fi->rsv[fi->n_rsv][0] = read_cells(val, addr_cells);
+					fi->rsv[fi->n_rsv][1] = read_cells(val + 4 * addr_cells, size_cells);
+					str_copy(fi->rsv_name[fi->n_rsv], node_name, sizeof(fi->rsv_name[0]), '@');
+					fi->n_rsv++;
 				}
 			}
 		} else if (tag == 4) {
@@ -536,12 +559,31 @@ static void draw_frame(uint32_t variant, uptr dtb, uptr arg, const struct fdt_in
 		l_str(&l, fi->lcm_arg);
 		l_emit(&l, C_WHITE);
 	}
-	if (fi->has_memory) {
+	if (fi->has_memory && variant != VARIANT_STUB) {
 		l_str(&l, "MEMORY ");
 		l_hex(&l, fi->mem_base, 9);
 		l_str(&l, " +");
 		l_hex(&l, fi->mem_size, 9);
 		l_emit(&l, C_WHITE);
+	}
+	if (variant == VARIANT_STUB) {
+		uint32_t k;
+		for (k = 0; k < fi->n_mem; k++) {
+			l_str(&l, "MEMORY ");
+			l_hex(&l, fi->mem[k][0], 9);
+			l_str(&l, " +");
+			l_hex(&l, fi->mem[k][1], 9);
+			l_emit(&l, C_WHITE);
+		}
+		for (k = 0; k < fi->n_rsv; k++) {
+			l_str(&l, "RSV ");
+			l_hex(&l, fi->rsv[k][0], 9);
+			l_str(&l, " +");
+			l_hex(&l, fi->rsv[k][1], 8);
+			l_str(&l, " ");
+			l_str(&l, fi->rsv_name[k]);
+			l_emit(&l, C_WHITE);
+		}
 	}
 	l_str(&l, "FB USED=");
 	l_hex(&l, fb, 9);
@@ -553,6 +595,24 @@ static void draw_frame(uint32_t variant, uptr dtb, uptr arg, const struct fdt_in
 	l_str(&l, ", PITCH ");
 	l_dec(&l, PITCH_PX * 4);
 	l_emit(&l, C_WHITE);
+#if VARIANT == 3
+	{
+		uint32_t frq;
+		__asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(frq));
+		l_str(&l, "CNTFRQ=");
+		l_dec(&l, frq);
+		l_emit(&l, C_WHITE);
+	}
+	l_str(&l, "PAYLOAD ");
+	l_str(&l, PAYLOAD_NAME);
+	l_str(&l, " AT ");
+	l_hex(&l, A64_LOAD, 8);
+	l_emit(&l, C_WHITE);
+	l_str(&l, "MARKS BELOW: 0 STUB, 1 A64, 2-7 U-BOOT");
+	l_emit(&l, C_WHITE);
+	/* Mark 0 (white) in the row U-Boot's marks continue (mind_lk.c). */
+	fill_rect(16, SCREEN_H - 100, 72, 64, C_WHITE);
+#endif
 	g_line++;
 
 	/* Three bars name the pixel byte order: the maintainer reports each bar's colour. */

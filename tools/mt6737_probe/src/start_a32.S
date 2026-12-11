@@ -45,12 +45,26 @@ entry:
 	ldrlo	r3, [r0], #4
 	strlo	r3, [r2], #4
 	blo	2b
+#ifdef TRAMP_LOAD
+	/* A payload elsewhere: the trampoline at TRAMP_LOAD paints mark 1 and jumps to it. */
+	ldr	r0, =tramp
+	ldr	r1, =tramp_end
+	ldr	r2, =TRAMP_LOAD
+4:	cmp	r0, r1
+	ldrlo	r3, [r0], #4
+	strlo	r3, [r2], #4
+	blo	4b
+#endif
 	mov	r0, #0
 	mcr	p15, 0, r0, c7, c5, 0	/* invalidate the instruction cache */
 	dsb
 	isb
 	ldr	r0, =0x82000200		/* MTK_SIP_KERNEL_BOOT_AARCH32, as LK's jumparch64_smc */
+#ifdef TRAMP_LOAD
+	ldr	r1, =TRAMP_LOAD		/* entry: the trampoline */
+#else
 	ldr	r1, =A64_LOAD		/* entry */
+#endif
 	mov	r2, r6			/* x0: the DTB */
 	ldr	r3, =0x4D494E44		/* x1: says the stub sent it */
 	mov	r4, #1			/* KERNEL_64BITS */
@@ -68,4 +82,11 @@ a64_payload:
 	.incbin	PAYLOAD
 	.balign	4
 a64_payload_end:
+#ifdef TRAMP_LOAD
+	.balign	4
+tramp:
+	.incbin	TRAMP
+	.balign	4
+tramp_end:
+#endif
 #endif

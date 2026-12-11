@@ -1,0 +1,292 @@
+diff --git a/arch/arm/dts/Makefile b/arch/arm/dts/Makefile
+index 2042e5a6..d0616aa0 100644
+--- a/arch/arm/dts/Makefile
++++ b/arch/arm/dts/Makefile
+@@ -1116,6 +1116,7 @@ dtb-$(CONFIG_SOC_K3_AM62P5) += k3-am62p5-r5-sk.dtb
+ 
+ dtb-$(CONFIG_ARCH_MEDIATEK) += \
+ 	mt6735-test.dtb \
++	mt6735-xprime-a15max.dtb \
+ 	mt7622-rfb.dtb \
+ 	mt7623a-unielec-u7623-02-emmc.dtb \
+ 	mt7622-bananapi-bpi-r64.dtb \
+diff --git a/arch/arm/mach-mediatek/Kconfig b/arch/arm/mach-mediatek/Kconfig
+index 0312966b..e70453ba 100644
+--- a/arch/arm/mach-mediatek/Kconfig
++++ b/arch/arm/mach-mediatek/Kconfig
+@@ -12,7 +12,7 @@ choice
+ config TARGET_MT6735
+ 	bool "SPL for MediaTek MT6735 SoC"
+ 	select ARM64
+-	select SPL
++	select SPL if !MT6735_PRIOR_STAGE
+ 	help
+ 	  The MediaTek MT6735 is a ARM-based SoC with a quad-core Cortex-A53
+ 	  including NEON and GPU, Mali-T720p graphics, crypto engine,
+@@ -176,6 +176,16 @@ config MTK_BROM_HEADER_INFO
+ 	default "media=snand;nandinfo=2k+64" if TARGET_MT7981 || TARGET_MT7986 || TARGET_MT7987 || TARGET_MT7988
+ 	default "media=sdmmc;arm64=1" if TARGET_MT6735
+ 
++config MT6735_PRIOR_STAGE
++	bool "MT6735: started from RAM after the stock preloader, LK and ATF"
++	depends on TARGET_MT6735
++	help
++	  MIND Core's build for the X-Prime A15 Max (100005-MOB-0026): U-Boot is an
++	  AArch64 payload that a 32-bit stub enters through the secure monitor, after
++	  LK. Clocks, DRAM, the PMIC wrapper and the timer are left as LK set them;
++	  the memory comes from the device tree LK passes at 0x4E000000, and its
++	  framebuffer shows the stages before the video console.
++
+ config MTK_TZ_MOVABLE
+ 	select ARCH_MISC_INIT
+ 	select OF_SYSTEM_SETUP
+diff --git a/arch/arm/mach-mediatek/mt6735/Makefile b/arch/arm/mach-mediatek/mt6735/Makefile
+index 5e29c058..3b353c57 100644
+--- a/arch/arm/mach-mediatek/mt6735/Makefile
++++ b/arch/arm/mach-mediatek/mt6735/Makefile
+@@ -1,3 +1,5 @@
+ # SPDX-License-Identifier:	GPL-2.0
+ 
+-obj-y += init.o	mt_pll.o
++obj-y += init.o
++obj-$(CONFIG_XPL_BUILD) += mt_pll.o
++obj-$(CONFIG_MT6735_PRIOR_STAGE) += mind_lk.o mind_entry.o
+diff --git a/arch/arm/mach-mediatek/mt6735/init.c b/arch/arm/mach-mediatek/mt6735/init.c
+index d2a3ad85..ac4d3e4b 100644
+--- a/arch/arm/mach-mediatek/mt6735/init.c
++++ b/arch/arm/mach-mediatek/mt6735/init.c
+@@ -52,6 +52,7 @@
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
++#if !IS_ENABLED(CONFIG_MT6735_PRIOR_STAGE)
+ int timer_init(void)
+ {
+ 	u32 val;
+@@ -77,6 +78,9 @@ int timer_init(void)
+ 	return 0;
+ }
+ 
++#endif
++
++#if CONFIG_IS_ENABLED(XPL_BUILD)
+ int mtk_pll_early_init(void)
+ {
+     unsigned long pll_rates[] = {
+@@ -139,6 +143,9 @@ int mtk_pll_early_init(void)
+     return 0;
+ }
+ 
++#endif
++
++#if !IS_ENABLED(CONFIG_MT6735_PRIOR_STAGE)
+ int mach_cpu_init(void)
+ {
+     void __iomem *base;
+@@ -151,6 +158,9 @@ int mach_cpu_init(void)
+     return 0;
+ }
+ 
++#endif
++
++#if CONFIG_IS_ENABLED(XPL_BUILD)
+ int mtk_soc_early_init(void)
+ {
+ 	struct udevice *dev;
+@@ -214,6 +224,9 @@ int mtk_soc_early_init(void)
+ 	return 0;
+ }
+ 
++#endif
++
++#if !IS_ENABLED(CONFIG_MT6735_PRIOR_STAGE)
+ int dram_init(void)
+ {
+ 	struct ram_info ram;
+@@ -234,7 +247,9 @@ int dram_init(void)
+ 	return 0;
+ }
+ 
+-#ifdef CONFIG_SPL_BUILD
++#endif
++
++#if defined(CONFIG_SPL_BUILD) || IS_ENABLED(CONFIG_MT6735_PRIOR_STAGE)
+ void reset_cpu(void)
+ {
+ 	writel(WDOG_RESTART_KEY, WDOG_RESTART);
+diff --git a/board/mediatek/mt6735/mt6735_pwrap.c b/board/mediatek/mt6735/mt6735_pwrap.c
+index 808eaaa8..f94f21a5 100644
+--- a/board/mediatek/mt6735/mt6735_pwrap.c
++++ b/board/mediatek/mt6735/mt6735_pwrap.c
+@@ -320,6 +320,11 @@ void pmic_6328_efuse_management(struct udevice *dev)
+ 
+ void mtk_pwrap_init(struct udevice *dev)
+ {
++	/* MIND: started after LK, the wrapper is set up already; resetting it under a running PMIC is not needed. */
++	if (IS_ENABLED(CONFIG_MT6735_PRIOR_STAGE) && pmic_readl(PWRAP_INIT_DONE2) == 1) {
++		printf("PWRAP: left as the preloader set it up\n");
++		return;
++	}
+ 	writel(0x80, INFRA_GLOBALCON_RST0);
+     writel(0x80, INFRA_GLOBALCON_RST1);
+ 	writel(0x70000, 0x10000088);
+diff --git a/board/mediatek/mt6735/mt6735_rfb.c b/board/mediatek/mt6735/mt6735_rfb.c
+index 984d75b9..dc294866 100644
+--- a/board/mediatek/mt6735/mt6735_rfb.c
++++ b/board/mediatek/mt6735/mt6735_rfb.c
+@@ -13,11 +13,13 @@
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
++#if !IS_ENABLED(CONFIG_MT6735_PRIOR_STAGE)
+ int board_init(void)
+ {
+ 	gd->bd->bi_boot_params = CFG_SYS_SDRAM_BASE + 0x100;
+ 	return 0;
+ }
++#endif
+ 
+ #ifdef CONFIG_MMC
+ int mmc_get_boot_dev(void)
+diff --git a/drivers/mmc/mtk-sd.c b/drivers/mmc/mtk-sd.c
+index 0480b616..dc9ed78a 100644
+--- a/drivers/mmc/mtk-sd.c
++++ b/drivers/mmc/mtk-sd.c
+@@ -389,6 +389,8 @@ struct msdc_host {
+ 
+ 	/* whether to use gpio detection or built-in hw detection */
+ 	bool builtin_cd;
++	bool mind_read_only;	/* MIND: the host refuses every command that writes its card */
++	int mind_lk_clock;	/* MIND: the MSDC number whose clock LK set, or -1 */
+ 	bool cd_active_high;
+ 
+ 	/* card detection / write protection GPIOs */
+@@ -774,12 +776,48 @@ static int msdc_start_data(struct msdc_host *host, struct mmc_data *data)
+ 	return ret;
+ }
+ 
++/* MIND: the MSDC's source clock as LK left it, its gates opened (arch/arm/mach-mediatek/mt6735/mind_lk.c). */
++ulong mind_msdc_clock(int msdc);
++#if !IS_ENABLED(CONFIG_MT6735_PRIOR_STAGE)
++ulong mind_msdc_clock(int msdc) { return 0; }
++#endif
++
++/* MIND: whether an eMMC command writes the card; CMD6 may set only the volatile bus fields. */
++static bool mind_cmd_writes(const struct mmc_cmd *cmd)
++{
++	switch (cmd->cmdidx) {
++	case MMC_CMD_SWITCH: {
++		u8 index = (cmd->cmdarg >> 16) & 0xff;
++
++		/* BUS_WIDTH, HS_TIMING and ERASE_GROUP_DEF are lost at power-off. */
++		return !(index == EXT_CSD_BUS_WIDTH || index == EXT_CSD_HS_TIMING ||
++			 index == EXT_CSD_ERASE_GROUP_DEF);
++	}
++	case MMC_CMD_GO_IDLE_STATE: case MMC_CMD_SEND_OP_COND: case MMC_CMD_ALL_SEND_CID:
++	case MMC_CMD_SET_RELATIVE_ADDR: case MMC_CMD_SET_DSR: case MMC_CMD_SELECT_CARD:
++	case MMC_CMD_SEND_EXT_CSD: case MMC_CMD_SEND_CSD: case MMC_CMD_SEND_CID:
++	case MMC_CMD_STOP_TRANSMISSION: case MMC_CMD_SEND_STATUS: case MMC_CMD_SET_BLOCKLEN:
++	case MMC_CMD_READ_SINGLE_BLOCK: case MMC_CMD_READ_MULTIPLE_BLOCK: case MMC_CMD_SEND_TUNING_BLOCK:
++	case MMC_CMD_SEND_TUNING_BLOCK_HS200: case MMC_CMD_SET_BLOCK_COUNT:
++		return false;
++	default:
++		/* Writes (24, 25), erases (35, 36, 38), CID/CSD (26, 27), protection (28, 29), lock (42), and anything unknown. */
++		return true;
++	}
++}
++
+ static int msdc_ops_send_cmd(struct udevice *dev, struct mmc_cmd *cmd,
+ 			     struct mmc_data *data)
+ {
+ 	struct msdc_host *host = dev_get_priv(dev);
+ 	int cmd_ret, data_ret;
+ 
++	if (host->mind_read_only && mind_cmd_writes(cmd)) {
++		printf("MMC: %s refuses CMD%u arg %08x: this card is read-only (mind,read-only)\n",
++		       dev->name, cmd->cmdidx, cmd->cmdarg);
++		return -EROFS;
++	}
++
+ 	cmd_ret = msdc_start_command(host, cmd, data);
+ 	if (cmd_ret &&
+ 	    !(cmd_ret == -EIO &&
+@@ -1642,6 +1680,8 @@ static void msdc_init_hw(struct msdc_host *host)
+ 
+ static void msdc_ungate_clock(struct msdc_host *host)
+ {
++	if (host->mind_lk_clock >= 0)
++		return;
+ 	clk_enable(&host->src_clk);
+ 	clk_enable(&host->h_clk);
+ 	if (host->src_clk_cg.dev)
+@@ -1667,7 +1707,10 @@ static int msdc_drv_probe(struct udevice *dev)
+ 	if (host->dev_comp->use_internal_cd)
+ 		host->builtin_cd = 1;
+ 
+-	host->src_clk_freq = clk_get_rate(&host->src_clk);
++	if (host->mind_lk_clock >= 0)
++		host->src_clk_freq = mind_msdc_clock(host->mind_lk_clock);
++	else
++		host->src_clk_freq = clk_get_rate(&host->src_clk);
+ 
+ 	if (host->dev_comp->clk_div_bits == 8)
+ 		cfg->f_min = host->src_clk_freq / (4 * 255);
+@@ -1722,6 +1765,11 @@ static int msdc_of_to_plat(struct udevice *dev)
+ 	if (ret)
+ 		return ret;
+ 
++	/* MIND: on the MT6737 tablet the clocks are LK's, read from topckgen; the port's clock tree is not used. */
++	host->mind_lk_clock = dev_read_u32_default(dev, "mind,lk-clock", -1);
++	if (host->mind_lk_clock >= 0)
++		goto clocks_done;
++
+ 	ret = clk_get_by_name(dev, "source", &host->src_clk);
+ 	if (ret < 0)
+ 		return ret;
+@@ -1735,6 +1783,7 @@ static int msdc_of_to_plat(struct udevice *dev)
+ 	/* upstream linux clock */
+ 	clk_get_by_name(dev, "axi_cg", &host->axi_cg_clk); /* optional */
+ 	clk_get_by_name(dev, "ahb_cg", &host->ahb_cg_clk); /* optional */
++clocks_done:
+ 
+ #if CONFIG_IS_ENABLED(DM_GPIO)
+ 	gpio_request_by_name(dev, "wp-gpios", 0, &host->gpio_wp, GPIOD_IS_IN);
+@@ -1758,6 +1807,7 @@ static int msdc_of_to_plat(struct udevice *dev)
+ 		host->r_smpl = 1;
+ 
+ 	host->builtin_cd = dev_read_u32_default(dev, "builtin-cd", 0);
++	host->mind_read_only = dev_read_bool(dev, "mind,read-only");
+ 	host->cd_active_high = dev_read_bool(dev, "cd-active-high");
+ 
+ 	return 0;
+diff --git a/drivers/pwrap/mtk-pmic-wrap.c b/drivers/pwrap/mtk-pmic-wrap.c
+index 4631aa58..e761af24 100644
+--- a/drivers/pwrap/mtk-pmic-wrap.c
++++ b/drivers/pwrap/mtk-pmic-wrap.c
+@@ -51,6 +51,12 @@ static int pwrap_probe(struct udevice *dev)
+ 
+ 	priv->base = ioremap(addr, 0x1000);
+ 
++	/* MIND: after LK the wrapper's clocks run; the port's clock tree is not used. */
++	if (IS_ENABLED(CONFIG_MT6735_PRIOR_STAGE)) {
++		mtk_pwrap_init(dev);
++		return 0;
++	}
++
+ 	ret = clk_get_by_name(dev, "spi", &priv->clk_spi);
+ 	if (ret < 0)
+ 		return ret;
+diff --git a/include/configs/mt6735.h b/include/configs/mt6735.h
+index 9586a745..caa121ad 100755
+--- a/include/configs/mt6735.h
++++ b/include/configs/mt6735.h
+@@ -10,7 +10,9 @@
+ #define __MT6735_H
+ 
+ #include <linux/sizes.h>
++#ifndef CONFIG_MT6735_PRIOR_STAGE
+ #define DEBUG
++#endif
+ /* Miscellaneous configurable options */
+ 
+ #define CONFIG_SYS_NONCACHED_MEMORY	SZ_1M

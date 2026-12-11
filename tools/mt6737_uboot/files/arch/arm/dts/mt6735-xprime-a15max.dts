@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * The X-Prime A15 Max tablet (MT6737M, 2 GiB) for MIND Core's U-Boot, started from RAM after LK (100005-MOB-0026).
+ * The memory comes from LK's tree at run time; this tree names the devices U-Boot drives: the eMMC (read-only),
+ * the microSD card, the PMIC's two card supplies and LK's framebuffer.
+ */
+
+/dts-v1/;
+#include "mt6735.dtsi"
+
+/ {
+	model = "X-Prime A15 Max (MT6737M)";
+	compatible = "xprime,a15max", "mediatek,mt6735";
+
+	aliases {
+		mmc0 = &mmc0;
+		mmc1 = &mmc1;
+		serial0 = &uart0;
+	};
+
+	chosen {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		stdout-path = "serial0:921600n8";
+
+		/* LK's page 0 (atag,videolfb on 2026-12-12), scanned out by the display engine LK left running. */
+		framebuffer0: framebuffer@bf210000 {
+			compatible = "simple-framebuffer";
+			reg = <0xbf210000 0x3e8000>;
+			width = <800>;
+			height = <1280>;
+			stride = <3200>;
+			format = "x8r8g8b8";
+			status = "okay";
+		};
+	};
+
+	/* Replaced at run time by LK's ranges (mind_lk.c); here for the tools that read the tree. */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x40000000>;
+	};
+};
+
+&pwrap {
+	status = "okay";
+
+	pmic {
+		compatible = "mediatek,mt6328";
+
+		regulators {
+			/* The microSD card's supply and its I/O supply (MT6328 VMCH and VMC). */
+			vmch: ldo_vmch {
+				regulator-name = "ldo_vmch";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-enable-ramp-delay = <44>;
+			};
+
+			vmc: ldo_vmc {
+				regulator-name = "ldo_vmc";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-enable-ramp-delay = <44>;
+			};
+		};
+	};
+};
+
+/* The eMMC: LK left it powered and set up; MIND's build never writes it (no backup exists). */
+&mmc0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc0_pins_default>;
+	bus-width = <8>;
+	cap-mmc-highspeed;
+	max-frequency = <50000000>;
+	non-removable;
+	mind,read-only;
+	mind,lk-clock = <0>;
+	status = "okay";
+};
+
+/* The microSD card slot: 4 bits, 3.3 V, high speed at most. */
+&mmc1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc1_pins_default>;
+	bus-width = <4>;
+	cap-sd-highspeed;
+	max-frequency = <50000000>;
+	vmmc-supply = <&vmch>;
+	vqmmc-supply = <&vmc>;
+	mind,lk-clock = <1>;
+	status = "okay";
+};
+
+&pinctrl {
+	mmc0_pins_default: mmc0default {
+		mux {
+			function = "msdc";
+			groups = "msdc0";
+		};
+
+		conf-cmd-data {
+			pins = "MSDC0_CMD", "MSDC0_D0", "MSDC0_D1", "MSDC0_D2", "MSDC0_D3",
+			       "MSDC0_D4", "MSDC0_D5", "MSDC0_D6", "MSDC0_D7";
+			input-enable;
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		conf-clk {
+			pins = "MSDC0_CLK";
+			bias-pull-down;
+			drive-strength = <2>;
+		};
+
+		conf-rst {
+			pins = "MSDC0_RSTB";
+			bias-pull-up;
+			drive-strength = <2>;
+		};
+	};
+
+	mmc1_pins_default: mmc1default {
+		mux {
+			function = "msdc";
+			groups = "msdc1";
+		};
+
+		conf-cmd-data {
+			pins = "MSDC1_DAT0", "MSDC1_DAT1", "MSDC1_DAT2", "MSDC1_DAT3", "MSDC1_CMD";
+			input-enable;
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		conf-clk {
+			pins = "MSDC1_CLK";
+			bias-pull-down;
+			drive-strength = <2>;
+		};
+	};
+};
+
+/* LK's UART clock, 26 MHz, without the port's clock tree. */
+&uart0 {
+	/delete-property/ clocks;
+	/delete-property/ clock-names;
+	clock-frequency = <26000000>;
+	status = "okay";
+};
+
+/* Clocks stay as LK set them: the port's clock drivers, which program PLLs and buses at probe, are left out. */
+&mcucfg {
+	status = "disabled";
+};
+
+&apmixedsys {
+	status = "disabled";
+};

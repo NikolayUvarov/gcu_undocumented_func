@@ -5,6 +5,8 @@ Three Android boot images (header v0, page 2048), at the addresses this tablet's
   probe-a32.img      AArch32 zImage with an appended DTB; paints blue.
   probe-a64.img      arm64 Image.gz with an appended DTB and bootopt 64; paints green.
   probe-a32to64.img  AArch32 zImage stub that asks the secure monitor for AArch64; green if it works.
+With --uboot, also:
+  uboot-a32to64.img  the same stub with U-Boot (tools/mt6737_uboot) as its AArch64 payload at UBOOT_LOAD.
 """
 import argparse
 import gzip
@@ -23,6 +25,10 @@ SRC = HERE / "src"
 # The K37MV1 layout (base 0x40000000): kernel +0x8000 (+0x80000 for arm64), ramdisk +0x04000000, tags +0x0E000000.
 KERNEL_A32 = 0x40008000
 KERNEL_A64 = 0x40080000
+# U-Boot's CONFIG_TEXT_BASE in tools/mt6737_uboot: past the stub, which carries it, and below LK (0x41E00000).
+UBOOT_LOAD = 0x40200000
+# LK's framebuffer on the tablet (atag,videolfb, 2026-12-12): the trampoline paints its mark there before any tree is read.
+FB_DEFAULT = 0xBF210000
 RAMDISK_ADDR = 0x44000000
 SECOND_ADDR = 0x40F00000
 TAGS_ADDR = 0x4E000000
@@ -188,8 +194,10 @@ def zimage_end(image):
     return end - start
 
 
-def build(out, qemu_dtb=None):
-    """Builds every image into `out`; with qemu_dtb, A32 code falls back to that DTB address when r2 is 0."""
+def build(out, qemu_dtb=None, uboot=None):
+    """Builds every image into `out`; with qemu_dtb, A32 code falls back to that DTB address when r2 is 0.
+
+    With uboot (a u-boot.bin linked at UBOOT_LOAD), the stub carrying it is built too."""
     out.mkdir(parents=True, exist_ok=True)
     work = out / "work"
     if work.exists():
@@ -204,7 +212,7 @@ def build(out, qemu_dtb=None):
 
     a32_defs = {"VARIANT": 1, "STACK_TOP": hex(A32_STACK)}
     stub_defs = {"VARIANT": 3, "STACK_TOP": hex(A32_STACK), "A64_LOAD": hex(KERNEL_A64),
-                 "PAYLOAD": '"%s"' % (work / "payload-a64.bin")}
+                 "PAYLOAD": '"%s"' % (work / "payload-a64.bin"), "PAYLOAD_NAME": '"PROBE"'}
     if qemu_dtb:
         a32_defs["QEMU_TEST_DTB"] = hex(qemu_dtb)
         stub_defs["QEMU_TEST_DTB"] = hex(qemu_dtb)
@@ -217,6 +225,35 @@ def build(out, qemu_dtb=None):
         assert symbol(CROSS_A32, elf, "__bss_start") >= KERNEL_A32 + len(img)
     assert KERNEL_A32 + len(stub) <= KERNEL_A64, "the stub must not overlap the place it copies the A64 code to"
 
+    uboot_stub = None
+    if uboot:
+        ub = pathlib.Path(uboot).read_bytes()
+        assert struct.unpack_from("<I", ub, 0)[0] >> 26 == 0b000101, "U-Boot must start with an A64 branch"
+        (work / "u-boot.bin").write_bytes(ub + b"\0" * (-len(ub) % 4))
+        # The secure monitor enters at KERNEL_A64, where the probe's A64 code ran on the tablet; the trampoline there
+        # paints mark 1 and jumps to U-Boot.
+        tramp_elf = work / "tramp-a64.elf"
+        mark1 = FB_DEFAULT + (1180 * 800 + 16 + 88 * 1) * 4
+        run([CROSS_A64 + "gcc", *COMMON_CFLAGS, *A64_CFLAGS, f"-DMARK1_ADDR={hex(mark1)}",
+             f"-DPAYLOAD_ENTRY={hex(UBOOT_LOAD)}", f"-Wl,-Ttext={hex(KERNEL_A64)}", "-o", str(tramp_elf),
+             str(SRC / "tramp_a64.S")])
+        run([CROSS_A64 + "objcopy", "-O", "binary", str(tramp_elf), str(work / "tramp-a64.bin")])
+        ub_defs = {"VARIANT": 3, "STACK_TOP": hex(A32_STACK), "A64_LOAD": hex(UBOOT_LOAD),
+                   "PAYLOAD": '"%s"' % (work / "u-boot.bin"), "PAYLOAD_NAME": '"U-BOOT"',
+                   "TRAMP_LOAD": hex(KERNEL_A64), "TRAMP": '"%s"' % (work / "tramp-a64.bin")}
+        if qemu_dtb:
+            ub_defs["QEMU_TEST_DTB"] = hex(qemu_dtb)
+        ub_elf, uboot_stub = compile_variant(work, "uboot-a32to64", CROSS_A32, A32_CFLAGS, "start_a32.S",
+                                             KERNEL_A32, A32_BSS, ub_defs)
+        assert zimage_end(uboot_stub) == len(uboot_stub)
+        assert symbol(CROSS_A32, ub_elf, "__bss_start") >= KERNEL_A32 + len(uboot_stub)
+        assert KERNEL_A32 + len(uboot_stub) <= UBOOT_LOAD, "the stub must not overlap where it copies U-Boot to"
+        # The trampoline lands inside the stub's copy of U-Boot, already copied by then: not on code or on itself.
+        tramp_len = (work / "tramp-a64.bin").stat().st_size
+        assert symbol(CROSS_A32, ub_elf, "a64_payload") <= KERNEL_A64, "the stub's code must end before the trampoline"
+        assert symbol(CROSS_A32, ub_elf, "tramp") >= KERNEL_A64 + tramp_len, "the trampoline must not land on itself"
+        assert UBOOT_LOAD + len(ub) <= A32_BSS, "U-Boot must not overlap the stub's bss and stack"
+
     dtb = appended_dtb()
     ramdisk = empty_ramdisk()
     a64_gz = gzip.compress(a64, mtime=0)
@@ -226,7 +263,10 @@ def build(out, qemu_dtb=None):
         "probe-a32to64.img": bootimg(stub + dtb, ramdisk, KERNEL_A32, BOOTOPT_32 + " mind_probe=a32to64",
                                      "mind-probe-stub"),
     }
-    manifest = {"addresses": {"kernel_a32": hex(KERNEL_A32), "kernel_a64": hex(KERNEL_A64),
+    if uboot_stub is not None:
+        images["uboot-a32to64.img"] = bootimg(uboot_stub + dtb, ramdisk, KERNEL_A32,
+                                              BOOTOPT_32 + " mind_probe=uboot", "mind-uboot-stub")
+    manifest = {"addresses": {"kernel_a32": hex(KERNEL_A32), "kernel_a64": hex(KERNEL_A64), "uboot": hex(UBOOT_LOAD),
                               "ramdisk": hex(RAMDISK_ADDR), "tags": hex(TAGS_ADDR), "page_size": PAGE_SIZE},
                 "toolchains": {}, "images": {}}
     for cross in (CROSS_A32, CROSS_A64):
@@ -243,8 +283,9 @@ def build(out, qemu_dtb=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, type=pathlib.Path, help="output directory")
+    ap.add_argument("--uboot", type=pathlib.Path, help="u-boot.bin from tools/mt6737_uboot/build.sh, for uboot-a32to64.img")
     args = ap.parse_args()
-    manifest = build(args.out)
+    manifest = build(args.out, uboot=args.uboot)
     json.dump(manifest, sys.stdout, indent=2)
     print()
 
