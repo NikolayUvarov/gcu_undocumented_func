@@ -307,3 +307,15 @@ Native observations before the requested changes: 1180/1184 frames over
 Showcase logs contain ANEMONE, TRAVEL, TO A FISH, FISH, FROM THE FISH and
 TO ANEMONE; the maintainer confirms the transitions look normal.
 
+
+### Operator follow-up: moray turns and light brightness (2026-12-11)
+
+The maintainer confirms smoother light movement in the updated Ubuntu
+prototype, but requests slightly brighter rays. They also report a long
+yellow moray turning like a rigid stick. MOB is testing a bounded 16-joint
+heading/pitch chain: turns propagate from head to tail in simulation time,
+with the swimming wave added to that spine. Please check and correct the
+native moray too; retain seeded behaviour, bounded memory and frame-rate
+independence. Brighter rays must still fade before near clipping and far
+segment replacement. This is additional scope for the APP request above;
+it is not yet native MIND acceptance.
