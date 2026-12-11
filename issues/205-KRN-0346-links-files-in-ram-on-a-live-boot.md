@@ -23,7 +23,7 @@ MOB asked for this on 2026-12-10 (`requests-KRN.md` on `codex/205-PRT-0021-a733-
    - link reads `files=` (`conf::files`, `data/link` without it) and passes it to `use_scope_at` in both places;
    - `run` asks the loader for `<files>/<name>` (`names::path_at`);
    - link's log names its directory and, for one on `ram:`, says the files are gone at the next boot. An installed boot logs as before.
-   - Nothing on the wire or in mindlink/effector485 changes.
+   - Nothing on the wire or in mindlink/effector485 changes here. LNK took this as it is and adds the hello's note and what mindlink and effector485 show of it in [205-LNK-0058](205-LNK-0058-link-files-on-a-live-boot.md), on its branch from this one.
 4. init says it once: `[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT`.
 
 Not done here:
@@ -61,4 +61,4 @@ Not done here:
 - [800-KRN-0128](../issues-done/800-KRN-0128-init-starts-usb-serial-and-link.done): link's files.
 - 800-KRN-0144: replacing a service.
 - [352-KRN-0268](../issues-done/352-KRN-0268-the-live-volume-in-memory.done): the live boot.
-- LNK's request of 2026-12-10, made here (plan item 5) and taken out of [requests-LNK.md](requests-LNK.md).
+- LNK's request of 2026-12-10, made here (plan item 5); LNK numbered it [205-LNK-0058](205-LNK-0058-link-files-on-a-live-boot.md), which adds the wire's part.
