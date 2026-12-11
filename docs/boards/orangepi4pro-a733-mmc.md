@@ -1,7 +1,7 @@
 # A733 microSD qualification notes (205-MOB-0025)
 
-This records source qualification, model/QEMU checks and an inconclusive
-native trial, not successful native MIND storage. The working Ubuntu card
+This records source qualification, model/QEMU checks and a native trial
+whose cable was disconnected, not successful native MIND storage. The working Ubuntu card
 and boot package must remain unchanged during first reads.
 
 ## Sources
@@ -176,9 +176,13 @@ not native MIND NVMe. The link policy contains no `mmc-write`.
 
 The one-shot trial started at 21:21 UTC. Within the 150-second observation,
 Effector485 received no new bytes and no HELLO; Ubuntu's agent was offline.
-The HDMI report and recovery are pending. The stage and cause are unknown:
-neither SD controller access nor a successful kernel boot is established.
-The queued HELLO was cancelled. Do not use this candidate as native storage
+The maintainer subsequently reported a textual boot log on HDMI and that
+effector485 was physically disconnected to make room for three cameras.
+Therefore the cable observation cannot diagnose a boot, USB, link or SD
+failure. The queued HELLO was cancelled. The current trial remains running
+pending cable reconnection and a log capture; no reboot is requested for
+the missing transport alone. Neither SD reads nor successful completion of
+this boot are established. Do not use this candidate as native storage
 evidence or infer that the supply check failed without a log.
 
 Private receipts, manifests and local test logs are kept by the maintainer

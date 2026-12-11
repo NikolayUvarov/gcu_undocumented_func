@@ -41,8 +41,10 @@ are part of its TCB; init checks five normal RW words before lending only
 the SD MMIO page and block endpoint. The v5p3x driver checks its exact
 revision and timing, retains the drive/sample delays, and uses bounded
 polling PIO with read-only policy by default. Host checks and selected
-QEMU regressions pass, but the 2026-12-11 native trial produced no cable
-answer or SD log. Its boot stage and cause are unknown. This establishes
+QEMU regressions pass. The maintainer clarified that effector485 was
+disconnected during the 2026-12-11 native trial, while HDMI shows a boot
+log. No cable answer or SD log was captured; this cannot diagnose a boot
+or driver failure. Reconnection and observation are pending. This establishes
 no native SD I/O or storage guarantee; see the
 [qualification record](../../boards/orangepi4pro-a733-mmc.md).
 
