@@ -36,7 +36,7 @@ static UINT32 MmioRead32(UINTN at) {
         case 0x14: return waits >= ewait ? (ecmd & 1 ? 0 : 0x1000) : estatus;
         case 0x400: return orev;
         case 0x404: return octrl;
-        case 0x408: return waits >= owait+oready ? 0 : ocmd;
+        case 0x408: if (waits >= owait+oready) { octrl=0xc0; return 0; } return ocmd;
         default: assert(0); return 0;
         }
     }
@@ -82,7 +82,7 @@ int main(void) {
     setup(); id=0; assert(!MindDwc3Handoff()); assert(writes==0);
     setup(); cap=0; assert(!MindDwc3Handoff()); assert(writes==0);
     setup(); cmd=0xffffffff; assert(!MindDwc3Handoff()); assert(writes==0);
-    setup(); assert(MindEhciHandoff(EHCI_BASE)); assert(ecmd==0x10000 && octrl==0 && writes==6 && waits==5);
+    setup(); assert(MindEhciHandoff(EHCI_BASE)); assert(ecmd==0x10000 && octrl==0xc0 && writes==6 && waits==5);
     setup(); ewait=1000; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==200 && writes==2);
     setup(); ewait=1000; estatus=0; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==200 && writes==3);
     setup(); oready=1000; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==202);

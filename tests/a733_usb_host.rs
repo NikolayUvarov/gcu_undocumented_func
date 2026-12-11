@@ -76,7 +76,7 @@ impl Model {fn new()->Self {Self {words:[(0,0x01000010),(0x10,0x10071),(0x14,0xC
 impl dwc3_platform::Registers for Model {
     fn read(&mut self, at:usize)->Option<u32> {
         if at==0x14 && self.ehci && self.waits>=2 {return Some(if self.words[&0x10] & 1 != 0 { 0 } else { 0x1000 });}
-        if at==0x408 && self.ohci && self.waits>=4 {return Some(0);}
+        if at==0x408 && self.ohci && self.waits>=4 {self.words.insert(0x404,0xC0);return Some(0);}
         self.words.get(&at).copied()
     }
     fn write(&mut self,at:usize,value:u32)->bool {self.words.insert(at,value);self.writes.push((at,value));true}

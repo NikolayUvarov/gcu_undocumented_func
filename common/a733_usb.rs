@@ -56,10 +56,11 @@ pub fn halt(io: &mut impl Registers) -> bool {
             _ => io.wait(),
         }
     }
+    // OHCI software reset ends in USB Suspend (OpenHCI 1.0a, 6.2.3), with all lists disabled.
     if !stopped || !io.write(0x414, u32::MAX) || !io.write(0x404, 0) || !io.write(0x408, 1) { return false; }
     for _ in 0..20 {
         match io.read(0x408) {
-            Some(v) if v != u32::MAX && v & 1 == 0 => return io.read(0x404).is_some_and(|c| c & 0xFC == 0),
+            Some(v) if v != u32::MAX && v & 1 == 0 => return io.read(0x404).is_some_and(|c| c & 0x1FC == 0xC0),
             None | Some(u32::MAX) => return false,
             _ => io.wait(),
         }

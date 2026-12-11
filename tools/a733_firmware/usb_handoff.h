@@ -90,7 +90,7 @@ MindEhciHandoff (UINTN Base)
     return FALSE;
   }
   mMindUsbStage = 6;
-  // OHCI USBReset stops all lists; HCR completes before the firmware's DMA can be reused.
+  // OHCI HCR completes in USB Suspend with every list disabled (OpenHCI 1.0a, 6.2.3).
   MmioWrite32 (Base + 0x414, 0xFFFFFFFFU);
   MmioWrite32 (Base + 0x404, 0);
   MmioWrite32 (Base + 0x408, 1);
@@ -100,7 +100,7 @@ MindEhciHandoff (UINTN Base)
       return FALSE;
     }
     if ((Status & 1) == 0) {
-      return (MmioRead32 (Base + 0x404) & 0xFC) == 0;
+      return (MmioRead32 (Base + 0x404) & 0x1FC) == 0xC0;
     }
     MicroSecondDelay (100);
   }
