@@ -62,7 +62,7 @@ def prepare_platform(platform):
     source = usb.read_text()
     source = replace_once(source, '#include <Library/UefiBootServicesTableLib.h>',
                           '#include <Library/UefiBootServicesTableLib.h>\n'
-                          '#include <Library/UefiRuntimeServicesTableLib.h>\n#include <Library/BaseLib.h>')
+                          '#include <Library/UefiRuntimeServicesTableLib.h>\n#include <Library/BaseLib.h>\n#include <Library/PrintLib.h>')
     source = replace_once(source, 'STATIC EFI_EVENT  mUsbExitBsEvent;',
                           Path(__file__).with_name('usb_handoff.h').read_text() + '\nSTATIC EFI_EVENT  mUsbExitBsEvent;')
     marker = '  // combo-phy0 (USB 3): hold PHY/PIPE/DP links in reset, stop the PLL clock,\n'
@@ -76,12 +76,18 @@ def prepare_platform(platform):
                           '  MmioWrite32 (A733_CCU_BASE + CCU_USB_CLK_REG,        0x00000000);\n'
                           '  // A failed halt must not hand MIND a gated controller or live firmware DMA.\n'
                           '  DEBUG ((DEBUG_ERROR, "MIND: USB HANDOFF REFUSED; RESET TO THE CONSUMED TRIAL FALLBACK\\n"));\n'
+                          '  {\n'
+                          '    CHAR16 Text[192];\n'
+                          '    UnicodeSPrint (Text, sizeof (Text), L\"\\r\\nMIND USB HANDOFF REFUSED: BASE=%08x STAGE=%u\\r\\nReturning to Ubuntu in 30 seconds.\\r\\n\", (UINT32)mMindUsbBase, mMindUsbStage);\n'
+                          '    gST->ConOut->OutputString (gST->ConOut, Text);\n'
+                          '    MicroSecondDelay (30000000);\n'
+                          '  }\n'
                           '  gRT->ResetSystem (EfiResetCold, EFI_DEVICE_ERROR, 0, NULL);\n'
                           '  CpuDeadLoop ();\n}\n')
     usb.write_text(source)
     usb_inf = usb.with_suffix('.inf')
     usb_inf.write_text(replace_once(usb_inf.read_text(), '  UefiBootServicesTableLib\n',
-                                   '  UefiBootServicesTableLib\n  UefiRuntimeServicesTableLib\n  BaseLib\n'))
+                                   '  UefiBootServicesTableLib\n  UefiRuntimeServicesTableLib\n  BaseLib\n  PrintLib\n'))
 
 
 def package(fd, timestamp):
