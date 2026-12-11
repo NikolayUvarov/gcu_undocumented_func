@@ -12,7 +12,7 @@ use crate::batches::{self, Bus, Order, Out, Store};
 use crate::dcn::{self, field::{DC_HPD_EN, DC_HPD_SENSE}, Output, Reg, R};
 use crate::light::Clock;
 use crate::setting::{self, Plan};
-use crate::{atom, ddc, edid, hpd, light, timing, usbc};
+use crate::{atom, aux, ddc, dp, edid, hpd, light, timing, usbc};
 use alloc::boxed::Box;
 use core::fmt;
 
@@ -105,8 +105,8 @@ pub fn start<'a, D: Device>(d: &mut D, plan: &Plan, id: u32, engine: usize, vfct
     let written = written + second.as_ref().map_or(0, |r| r.journal.len());
     // The USB-C outputs after the HDMI runs (213-DRV-0127): each sink read over AUX as USB_C lets display go, then followed.
     let firmware_phy = light::firmware_phy(&store);
-    usbc::at_start(plan, &store, writer.as_mut(), firmware_phy, &mut Say(d), out);
-    let usbc = writer.as_mut().and_then(|w| usbc::Follow::new(plan, w, firmware_phy, &mut Say(d)));
+    let links = usbc::at_start(plan, &store, writer.as_mut(), firmware_phy, &mut Say(d), out);
+    let usbc = writer.as_mut().and_then(|w| usbc::Follow::new(plan, w, firmware_phy, links, &mut Say(d)));
     Started { read, written, writer, run, second, usbc }
 }
 
@@ -371,6 +371,9 @@ pub struct Follower<'a> {
     firmware: Option<Output>,
     /// The USB-C lines' HPDs (213-DRV-0127).
     usbc: Option<usbc::Follow>,
+    /// Each USB-C line's DP run while its stages are in place (213-DRV-0127, `aux::LINES`' order), and its standing check's
+    /// account.
+    dps: [Option<Run<'a>>; 2], account_dp: [light::Standing; 2],
 }
 
 /// The socket whose PHY a run's firmware pipe drives, if one (213-DRV-0126).
@@ -416,7 +419,8 @@ impl<'a> Follower<'a> {
         let account = light::Standing::new(w.now_us());
         let next = w.now_us() + light::STANDING_US;
         let firmware = run.as_ref().and_then(firmware_of);
-        Some(Follower { run, state, f, account, next, standing: plan.standing_check, senses, second: None, account2: account, firmware, usbc: None })
+        Some(Follower { run, state, f, account, next, standing: plan.standing_check, senses, second: None, account2: account, firmware, usbc: None, dps: [None, None],
+                        account_dp: [account; 2] })
     }
 
     /// With the start's second HDMI run (213-DRV-0113): its socket's unplug followed while its stages are in place; after a
@@ -440,6 +444,151 @@ impl<'a> Follower<'a> {
     /// With the start's USB-C follower (213-DRV-0127), polled first at each poll.
     pub fn with_usbc(mut self, u: Option<usbc::Follow>) -> Follower<'a> { self.usbc = u; self }
     pub fn usbc(&self) -> Option<&usbc::Follow> { self.usbc.as_ref() }
+    /// The pipe (OTG) and screen each USB-C line's DP run holds (213-DRV-0127).
+    pub fn dp_held(&self, line: usize) -> Option<(u8, light::Screen)> { self.dps.get(line)?.as_ref().map(|r| (r.light.choice.pipe.otg, r.light.screen)) }
+
+    /// display's runs lit now, HDMI's and USB-C's: their choices and screens, for a DP run beside them (213-DRV-0127).
+    fn lit_runs(&self) -> impl Iterator<Item = &Run<'a>> + '_ {
+        let first = self.run.as_ref().filter(|r| self.state == hpd::State::Lit && done(r) > 0);
+        first.into_iter().chain(self.second.iter()).chain(self.dps.iter().flatten())
+    }
+
+    /// A DP run whose pipe lit beside it is no longer lit stops reading it (213-DRV-0127), as HDMI's runs do.
+    fn dp_alone(&mut self) {
+        let lit: [Option<u8>; 2] = [self.run.as_ref().filter(|r| self.state == hpd::State::Lit && done(r) > 0).map(|r| r.light.choice.pipe.otg), self.second.as_ref().map(|r| r.light.choice.pipe.otg)];
+        let others: [Option<u8>; 2] = [self.dps[0].as_ref().map(|r| r.light.choice.pipe.otg), self.dps[1].as_ref().map(|r| r.light.choice.pipe.otg)];
+        for (i, r) in self.dps.iter_mut().enumerate() {
+            let Some(r) = r.as_mut() else { continue };
+            let Some(l) = r.light.lit else { continue };
+            let still = lit.contains(&Some(l.pipe.otg)) || others[1 - i] == Some(l.pipe.otg);
+            if !still { r.light.alone(&mut r.journal); }
+        }
+    }
+
+    /// A USB-C sink no one drives, plugged in (213-DRV-0127): its DP run on the lowest free pipe, its front end and back end
+    /// its own letter, beside every run display has lit, its picture in a screen none of them holds; the mode the EDID's
+    /// (`dp::mode_for`), the link trained from `dp::first_link`. Step 1 is read again first. A screen it cannot have, a
+    /// pipe it cannot take or a stage that fails leaves it dark, said, and the other runs as they are.
+    fn dp_plug<D: Device>(&mut self, d: &mut D, w: &mut D::Writer, plan: &Plan, vfct: Option<&'a [u8]>, build: &'static str, ev: (aux::Line, usbc::SinkRead, dp::AltMode, Option<edid::Edid>), out: &mut dyn Out) {
+        let (line, sink, alt, edid) = ev;
+        let name = line.output;
+        let Some(i) = aux::LINES.iter().position(|l| *l == line) else { return };
+        let Some(output) = dp::OUTPUTS.iter().copied().find(|o| o.phy == line.phy) else { return };
+        if self.dps[i].is_some() { d.say(format_args!("{}: A PLUG WHILE ITS DP RUN IS LIT: NOTHING RUN", name)); return; }
+        let caps = sink.caps();
+        let Some(link) = dp::first_link(&caps, &alt) else {
+            d.say(format_args!("{}: NOT LIT: NO LINK IN COMMON (THE SINK {} x {}, THE ALTERNATE MODE {} LANES)", name, dp::rate_name(caps.max_rate), caps.max_lanes, alt.lanes()));
+            return;
+        };
+        let Some((timing, why)) = dp::mode_for(edid.as_ref(), Some(link)) else {
+            d.say(format_args!("{}: NOT LIT: NEITHER ITS EDID'S MODE NOR 1080P60 FITS {} x {}", name, dp::rate_name(link.rate), link.lanes));
+            return;
+        };
+        d.say(format_args!("{}: ITS MODE {}x{} AT {} KHZ ({:?}); THE LINK TRAINED FROM {} x {} (AT MOST HBR WITHOUT THE SMU'S WORD)", name, timing.h_active, timing.v_active,
+            timing.pixel_khz, why, dp::rate_name(link.rate), link.lanes));
+        let mut lits: [Option<light::Choice>; 3] = [None; 3];
+        let mut held = [false; 2];
+        let mut firmware = None;
+        for (k, r) in self.lit_runs().enumerate().take(3) {
+            lits[k] = Some(r.light.choice);
+            held[(r.light.screen == light::Screen::Third) as usize] = true;
+            firmware = firmware.or(Some(r.light.firmware));
+        }
+        let mut wanted = [light::Screen::Second; 2];
+        let mut n = 0;
+        for s in [light::Screen::Second, light::Screen::Third] {
+            if held[(s == light::Screen::Third) as usize] { continue; }
+            if s == light::Screen::Third && plan.stages > dcn::FIRST_LIGHT && light::Screens::third_granted(w) != (true, true) { continue; }
+            wanted[n] = s;
+            n += 1;
+        }
+        if n == 0 {
+            d.say(format_args!("{}: NOT LIT: NO SCREEN LEFT (THE SECOND AND THIRD ARE HELD OR NOT GRANTED; A FOURTH IS ASKED OF KRN, 213-DRV-0127); IT STAYS DARK", name));
+            return;
+        }
+        let start = d.now_us();
+        let mut named = Naming { inner: out, name };
+        let mut store = Store::default();
+        let read = read_all(w, plan, &mut named, &mut store) + batches::read_usbc(w, &mut named, &mut store).registers_read;
+        // Filled from the first: the lit runs are a prefix.
+        let k = lits.iter().flatten().count();
+        let lit = lits.map(|c| c.unwrap_or(light::EXPECTED.1));
+        let lit = &lit[..k];
+        let dl = light::DpLink { line, caps, alt, link };
+        let l = match light::prepare_dp(&store, output, firmware, lit, timing, dl, &wanted[..n], build) {
+            Ok(l) => l.with_watch(plan.watch_frames),
+            Err(why) => { d.say(format_args!("{}: NOT LIT: {}; IT STAYS DARK", name, why)); return; }
+        };
+        let Some((0x1002, 0x1638, image)) = vfct.and_then(atom::vfct_image) else { d.say(format_args!("{}: NOT LIT: NO VBIOS IMAGE FOR 1002:1638", name)); return };
+        let Ok(image) = atom::Image::new(image) else { d.say(format_args!("{}: NOT LIT: THE VBIOS IMAGE HAS NO ATOM ROM HEADER", name)); return };
+        // display's other lit runs refuse this one's blocks from now on.
+        for r in [self.run.as_mut(), self.second.as_mut()].into_iter().flatten().chain(self.dps.iter_mut().flatten()) {
+            if let Err(why) = r.light.refuse(&l.choice) { d.say(format_args!("{}: {}'S GUARD: {}", name, light::name(&r.light.choice.output), why)); }
+        }
+        let mut interp = Box::new(atom::Interpreter::new(image));
+        let mut journal = Box::new(light::Journal::default());
+        let (outcome, times) = light::run_timed(&l, w, &mut interp, &mut journal, plan.stages, false, &mut named);
+        let mut run = Run { light: Box::new(l), interp, journal, outcome, times };
+        let state = hpd::state_after(Some(outcome));
+        let ms = d.now_us().saturating_sub(start) / 1000;
+        let (otg, screen) = (run.light.choice.pipe.otg, run.light.screen.name());
+        let link = run.times.trained.map(|t| (dp::rate_name(t.link.rate), t.link.lanes));
+        if state == hpd::State::Lit {
+            let offered = if run.times.offered_us.is_some() { "OFFERED AS THE " } else { "NOT OFFERED: NO " };
+            d.say(format_args!("{}: LIT ON OTG{} IN {} MS: {} STAGES, {} REGISTERS READ, {} WRITES; TRAINED AT {} x {}; {}{} SCREEN", name, otg, ms, done(&run), read,
+                run.journal.len(), link.map_or("?", |l| l.0), link.map_or(0, |l| l.1), offered, screen));
+            self.account_dp[i] = light::Standing::new(w.now_us());
+            self.dps[i] = Some(run);
+        } else {
+            light::clear_mark(w, &mut run.journal, &mut Naming { inner: out, name });
+            d.say(format_args!("{}: NOT LIT ON OTG{} ({:?}, {} MS): ITS STAGES UNDONE, ITS NEXT PLUG TRIES AGAIN; THE OTHER RUNS AS THEY WERE", name, otg, outcome, ms));
+        }
+        self.say_usbc(d);
+    }
+
+    /// A USB-C sink taken out (213-DRV-0127): its DP run taken back, the screen let go first, every stage undone, its mark
+    /// cleared; the other runs as they are.
+    fn dp_unplug<D: Device>(&mut self, d: &mut D, w: &mut D::Writer, line: aux::Line, out: &mut dyn Out) {
+        let Some(i) = aux::LINES.iter().position(|l| *l == line) else { return };
+        let Some(mut r) = self.dps[i].take() else { return };
+        let stages = done(&r);
+        let start = d.now_us();
+        let unchanged = light::take_back(&r.light, w, &mut r.interp, &mut r.journal, stages, &mut Naming { inner: out, name: line.output });
+        self.account_dp[i].dark(w.now_us());
+        let ms = d.now_us().saturating_sub(start) / 1000;
+        d.say(format_args!("{}: TAKEN BACK IN {} MS: {} STAGES UNDONE, THE {} SCREEN LET GO, OTG{} FREE AGAIN; THE FIRMWARE'S PIPE {}", line.output, ms, stages,
+            r.light.screen.name(), r.light.choice.pipe.otg, if unchanged { "UNCHANGED" } else { "CHANGED OR UNREAD (ABOVE)" }));
+        self.say_usbc(d);
+    }
+
+    /// The USB-C lines as they are now (213-DRV-0127).
+    fn say_usbc<D: Device>(&self, d: &mut D) {
+        let part = |i: usize| match &self.dps[i] {
+            Some(r) => UsbcNow(aux::LINES[i].output, Some((r.light.choice.pipe.otg, done(r), r.light.screen.name()))),
+            None => UsbcNow(aux::LINES[i].output, None),
+        };
+        d.say(format_args!("USB-C NOW: {}; {}", part(0), part(1)));
+    }
+
+    /// Each DP run's standing check (213-DRV-0127), as an HDMI run's: a new underflow undoes it, its mark cleared so that
+    /// its next plug tries again.
+    fn dp_standing<D: Device>(&mut self, d: &mut D, w: &mut D::Writer, out: &mut dyn Out) {
+        for i in 0..2 {
+            let found = match self.dps[i].as_mut() {
+                Some(r) if done(r) >= 15 => light::standing_check(&r.light, w, &r.journal, &mut self.account_dp[i], &mut Naming { inner: out, name: aux::LINES[i].output }).err(),
+                _ => None,
+            };
+            let Some(why) = found else { continue };
+            let Some(mut r) = self.dps[i].take() else { continue };
+            let since = r.times.offered_us.map_or(0, |o| w.now_us().saturating_sub(r.times.start_us + o));
+            let stages = done(&r);
+            let mut named = Naming { inner: out, name: aux::LINES[i].output };
+            light::standing_undo(&r.light, w, &mut r.interp, &mut r.journal, stages, why, since, &mut named);
+            light::clear_mark(w, &mut r.journal, &mut named);
+            d.say(format_args!("{}: THE STANDING CHECK: {}: ITS DP RUN ON OTG{} UNDONE; ITS NEXT PLUG TRIES AGAIN", aux::LINES[i].output, why, r.light.choice.pipe.otg));
+            self.say_usbc(d);
+        }
+    }
     pub fn state(&self) -> hpd::State { self.state }
     /// The output steps 3 and 4 last ran on (lit while the state is), if any.
     pub fn output(&self) -> Option<Output> { self.run.as_ref().map(|r| r.light.choice.output) }
@@ -503,7 +652,18 @@ impl<'a> Follower<'a> {
 
     /// One poll after the sleep: the standing check when it is due, then both HPD senses.
     pub fn poll<D: Device>(&mut self, d: &mut D, w: &mut D::Writer, plan: &Plan, vfct: Option<&'a [u8]>, build: &'static str, out: &mut dyn Out) {
-        if let Some(u) = self.usbc.as_mut() { u.poll(w, &mut Say(d), out); }
+        if self.usbc.is_some() {
+            self.dp_alone();
+            let events = match self.usbc.as_mut() { Some(u) => u.poll(w, vfct, &mut Say(d), out), None => [None; 2] };
+            for ev in events.into_iter().flatten() {
+                match ev {
+                    usbc::Event::Plugged { line, sink, alt, edid } if plan.stages > 0 => self.dp_plug(d, w, plan, vfct, build, (line, sink, alt, edid), out),
+                    usbc::Event::Plugged { .. } => {}
+                    usbc::Event::Unplugged { line } => self.dp_unplug(d, w, line, out),
+                }
+            }
+        }
+        if self.standing && w.now_us() >= self.next { self.dp_standing(d, w, out); }
         // The standing checks, once a second, of each run whose picture is up (stage 15 in place), the first's then the second's.
         if self.standing && w.now_us() >= self.next {
             self.next = w.now_us() + light::STANDING_US;
@@ -633,6 +793,17 @@ impl<'a> Follower<'a> {
                 if i == 1 { batches::read_second(w, true, out, &mut Store::default()); }
             }
             hpd::Event::Gone(_) | hpd::Event::None => {}
+        }
+    }
+}
+
+// One USB-C line in its line: its name, and where its DP run is lit (OTG, stages, screen).
+struct UsbcNow(&'static str, Option<(u8, u8, &'static str)>);
+impl fmt::Display for UsbcNow {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.1 {
+            Some((otg, stages, screen)) => write!(f, "{} LIT ON OTG{} ({} STAGES, {} SCREEN)", self.0, otg, stages, screen),
+            None => write!(f, "{} NOT LIT", self.0),
         }
     }
 }
