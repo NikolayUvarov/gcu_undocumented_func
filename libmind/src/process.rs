@@ -66,6 +66,19 @@ impl core::fmt::Write for Log {
     fn write_str(&mut self, text: &str) -> core::fmt::Result { log(text.as_bytes()); Ok(()) }
 }
 
+/// Visits every program the loader lists, however many the boot disk holds, in the order of names: `loader.wit` 1.12's
+/// `list-after`, a page at a time (000-KRN-0339). Returns how many it visited.
+pub fn each_program(endpoint: crate::ipc::Endpoint, mut visit: impl FnMut(&crate::idl::loader::Program)) -> Result<usize> {
+    use crate::idl::loader;
+    let (mut count, mut last) = (0, loader::Program::default());
+    loop {
+        let page = loader::list_after(endpoint, last.name.as_str(), last.size)?;
+        for program in page.as_slice() { visit(program); }
+        count += page.len();
+        match page.as_slice().last() { Some(&end) if page.len() == 64 => last = end, _ => return Ok(count) }
+    }
+}
+
 /// Starts a program from disk (via the loader service, a launch session of idl/loader.wit). `grant` puts a copy of an
 /// endpoint (handle, rights) in the child's INIT slot.
 pub fn spawn(name: &str, grant: Option<(usize, u8)>) -> Result<u64> {
