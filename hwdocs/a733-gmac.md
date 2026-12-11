@@ -78,3 +78,15 @@ software reset, because Platform has been dropped and NODE_UPDATE is no longer
 available. Failed reset retains/quarantines DMA. Initial CCU/pin setup still
 uses the kernel's masked writes. Syscfg range 1 stays privately mapped by init;
 the network service gets MAC range 0 only.
+
+## PHY transmit clock qualification
+
+Pinned vendor `drivers/net/phy/motorcomm.c`, `genphy_config_init` for the
+exact ID 4f51e91b, configures YT8531's external clock before autonegotiation:
+extended register A012 = 00d0, settle 100 ms; clear bit 15 of extended 27
+(auto sleep), and set bits 2:1 of extended 0c (125 MHz output). Extended
+access uses clause-22 registers 1e/1f. Other bits of 27 and 0c are retained.
+The MIND driver checks all three readbacks and restores the selector before
+starting DMA; a failure refuses the start. LED-only vendor writes are not
+needed for the data path and are omitted. Native DHCP with this change is
+pending; MAC TX-good counters alone did not establish delivery to a peer.

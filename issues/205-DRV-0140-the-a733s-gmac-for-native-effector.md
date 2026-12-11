@@ -39,3 +39,17 @@ of driver 0f8741b48. No native RX, TX or DHCP acceptance criterion is checked ye
 - `issues/requests-DRV.md`: MOB's request, now numbered here.
 
 The init integration is now delegated as 205-KRN-0352. Its exact tree binding, boot-image registration and isolated grants are implemented on this branch; native DHCP/traffic validation is still pending. A per-board `local-mac-address` in the private DT is accepted, without an address compiled into the driver.
+
+### Native diagnosis, 2026-12-12
+
+On candidate 665cf9bb2, MAC order is correct but DHCP still does not complete.
+A native replacement now stops DMA through the retained MAC grant and starts
+again (Effector485 operation 12278). Diagnostic candidate c88b3ddfe observes
+valid outgoing DHCP IPv4/UDP checksums and hardware TX-good completions,
+but no incoming DHCP. This does not establish delivery to the router.
+
+The pinned vendor PHY driver has a missing initialization step: YT8531's
+125 MHz external transmit clock and disabled auto sleep. The change now
+configures it only after the exact PHY ID, checks readback and restores the
+extended selector. Host fault cases cover a refused clock write and ensure
+DMA is not started; native validation is next.

@@ -46,6 +46,7 @@ impl Device {
         let physical = dma.physical(0); let len = dma.len();
         let rings = unsafe { Rings::new(dma.bytes(0, DMA_BYTES).as_mut_ptr(), len, physical) }.map_err(|_| "DMA REGION")?;
         controller.start(&rings).map_err(|e| { let _ = controller.reset(); mind::println!("[A733_GMAC] {:?}", e); "START" })?;
+        mind::println!("[A733_GMAC] YT8531 CLOCK: BEFORE A012/27/0C={:04X?}; 125 MHZ, NO AUTO SLEEP, READBACK CHECKED", controller.phy_before);
         mind::println!("[A733_GMAC] GMAC210 VERSION={:08X} PHY={:08X} MAC={:012X} DMA={:#X} BYTES={} RINGS=64 POLLED; AUTONEGOTIATING", controller::VERSION, controller::PHY_ID, controller.mac, physical, DMA_BYTES);
         Ok(Self { controller, rings, pending, held: Held::new(), counters: net::Counters::default(), checked: 0, progress: now() })
     }

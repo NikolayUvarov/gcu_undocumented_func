@@ -14,7 +14,7 @@ pub trait Bus {
     fn sleep(&mut self);
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error { Version(u32), Features(u32), Timeout(usize), Phy(u32), Negotiation, Mac, Profile, Stopped }
+pub enum Error { Version(u32), Features(u32), Timeout(usize), Phy(u32), PhyClock(u16), Negotiation, Mac, Profile, Stopped }
 pub fn profile(args: &str) -> Result<Option<u64>, Error> {
     let mut words = args.split_ascii_whitespace();
     for want in ["a733-gmac210", "phy=1", "mode=rgmii", "tx=12", "rx=10"] {
@@ -38,7 +38,7 @@ pub fn profile(args: &str) -> Result<Option<u64>, Error> {
     if words.next().is_some() { return Err(Error::Profile); }
     Ok(address)
 }
-pub struct Controller<B> { pub bus: B, pub mac: u64, pub running: bool, pub speed: u16 }
+pub struct Controller<B> { pub bus: B, pub mac: u64, pub running: bool, pub speed: u16, pub phy_before: [u16; 3] }
 impl<B: Bus> Controller<B> {
     // MAC registers put the first octet in the low byte; net.wit uses network byte order.
     pub fn network_mac(&self) -> u64 { self.mac.swap_bytes() >> 16 }
@@ -49,7 +49,7 @@ impl<B: Bus> Controller<B> {
         if features != 0x01024146 { return Err(Error::Features(features)); }
         let mac = address.unwrap_or_else(|| bus.read(0x304) as u64 | ((bus.read(0x300) & 0xffff) as u64) << 32);
         if mac == 0 || mac == 0xffffffffffff || mac & 1 != 0 { return Err(Error::Mac); }
-        Ok(Self { bus, mac, running: false, speed: 0 })
+        Ok(Self { bus, mac, running: false, speed: 0, phy_before: [0; 3] })
     }
     fn wait(&mut self, offset: usize, mask: u32, wanted: u32, ms: u64) -> Result<(), Error> {
         let start = self.bus.now();
@@ -76,10 +76,34 @@ impl<B: Bus> Controller<B> {
         rings::release(); self.bus.write(0x1000, 1);
         self.wait(0x1000, 1, 0, RESET_MS)
     }
+    fn extended(&mut self, register: u16, value: Option<u16>) -> Result<u16, Error> {
+        self.mdio(0x1e, Some(register))?;
+        self.mdio(0x1f, value)
+    }
+    fn phy_clock(&mut self) -> Result<(), Error> {
+        let selector = self.mdio(0x1e, None)?;
+        let result = (|| {
+            for (i, register) in [0xa012, 0x27, 0x0c].into_iter().enumerate() {
+                self.phy_before[i] = self.extended(register, None)?;
+            }
+            // Qualified YT8531 external 125 MHz clock; vendor Linux's register facts are in hwdocs/a733-gmac.md.
+            self.extended(0xa012, Some(0x00d0))?;
+            for _ in 0..100 { self.bus.sleep(); }
+            self.extended(0x27, Some(self.phy_before[1] & !0x8000))?;
+            self.extended(0x0c, Some(self.phy_before[2] | 6))?;
+            for (register, mask, wanted) in [(0xa012, 0xffff, 0x00d0), (0x27, 0x8000, 0), (0x0c, 6, 6)] {
+                if self.extended(register, None)? & mask != wanted { return Err(Error::PhyClock(register)); }
+            }
+            Ok(())
+        })();
+        let restored = self.mdio(0x1e, Some(selector));
+        result.and(restored.map(|_| ()))
+    }
     pub fn start(&mut self, rings: &Rings) -> Result<(), Error> {
         let id = (self.mdio(2, None)? as u32) << 16 | self.mdio(3, None)? as u32;
         if id != PHY_ID { return Err(Error::Phy(id)); }
         if self.mdio(1, None)? & 8 == 0 { return Err(Error::Negotiation); }
+        self.phy_clock()?;
         // No pause, offloads, EEE, timestamping, jumbo frames or descriptor chaining.
         self.mdio(4, Some(0x0141))?;
         let gigabit = self.mdio(9, None)?;
