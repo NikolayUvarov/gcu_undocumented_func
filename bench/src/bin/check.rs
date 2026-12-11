@@ -280,7 +280,15 @@ fn security(run: &mut Run, info: &mind::BootInfo) {
     });
     let entropy = if cfg!(target_arch = "aarch64") { "RNDR" } else { "RDRAND" };
     run.report("hardware random numbers", if info.cpu_features & FEATURE_ENTROPY != 0 { pass(format!("{} is there", entropy)) } else { skip(format!("no {} on this processor", entropy)) });
+    let sha = if cfg!(target_arch = "aarch64") { "SHA256H" } else { "SHA256RNDS2" };
+    run.report("SHA-256 instructions", if sha256_instructions(info) { pass(format!("{} is there", sha)) } else { skip(format!("no {} on this processor", sha)) });
 }
+
+/// Whether the processor hashes SHA-256 itself: the kernel's word on aarch64 (310-KRN-0351), CPUID's leaf 7 on x86.
+#[cfg(target_arch = "aarch64")]
+fn sha256_instructions(info: &mind::BootInfo) -> bool { info.cpu_features & FEATURE_SHA2 != 0 }
+#[cfg(target_arch = "x86_64")]
+fn sha256_instructions(_: &mind::BootInfo) -> bool { core::arch::x86_64::__cpuid(0).eax >= 7 && core::arch::x86_64::__cpuid_count(7, 0).ebx & (1 << 29) != 0 }
 
 fn clock(run: &mut Run) {
     let date = mind::rtc::date();
