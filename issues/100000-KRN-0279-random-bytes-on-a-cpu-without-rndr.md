@@ -97,3 +97,12 @@ Criterion 3 also asks for the firmware's version, which the report does not give
 ## Related
 
 [100000](100000-a-phone-the-pinephone-first.md) (found on the way, stage 0), [100004](100004-two-allwinner-boards-before-the-phone.md), [103](../issues-done/103-tls-service.done), `libmind/src/random.rs`.
+
+
+## A733 observation — 2026-12-11
+
+MOB's native normal kernel b94bbd46b reports no RNDR and no loader seed;
+SYSCALL_RANDOM refuses. The [board record](../docs/boards/orangepi4pro-a733-bringup.md#ehci-receiver-and-normal-kernel-baseline--2026-12-11)
+pins the experimental firmware. KRN/PRT should qualify a seed source and
+handoff for this board under this task; timing/uptime must not be presented
+as qualified entropy. No cryptographic-network readiness is claimed.

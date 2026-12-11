@@ -18,6 +18,8 @@ mod display_ccu;
 mod fdt;
 #[path = "../../common/dwc3_platform.rs"]
 mod dwc3_platform;
+#[path = "../../common/a733_usb.rs"]
+mod a733_usb;
 mod hardware;
 mod legacy;
 mod safe;
@@ -664,6 +666,19 @@ impl Init {
                 return Err(Error::Other(ERR_BUSY));
             }
         }
+        if unit_name(index) == "usb_host" && self.nodes.a733_ehci.iter().any(Option::is_some) {
+            if let Some(plan) = self.plans[index].as_ref() {
+                for grant in &plan.grants.list[..plan.grants.count] {
+                    if mind::usb::EHCI.iter().any(|&(bar, _)| bar == grant.child as usize)
+                        && mind::dev::device_config(grant.own as usize, 0).is_err()
+                        && !hardware::halt_a733_usb(grant.own as usize) {
+                        self.quarantined[index] = true;
+                        mind::println!("[INIT] A733 EHCI/OHCI NOT HALTED: DMA RETAINED, NO RESTART");
+                        return Err(Error::Other(ERR_BUSY));
+                    }
+                }
+            }
+        }
         if let Some(slot) = self.dma[index] {
             match mind::mem::Mapping::new(slot) {
                 Ok(mut region) => region.as_mut_slice().fill(0),
@@ -1125,11 +1140,23 @@ impl Init {
                     grants.add(bar_slot, bar, 0); grants.add(dma_slot, platform::cap(PLATFORM_DMA, mind::usb::EHCI_DMA_BYTES, 0)?, 0);
                 }
                 for (node, whole) in self.nodes.ehci.into_iter().flatten() {
+                    let Some(&(bar_slot, dma_slot)) = slots.next() else { break };
                     let bar = match minted.mint(if whole { PLATFORM_MMIO_WITH_SHARERS } else { PLATFORM_MMIO }, node, 0) { Ok(bar) => bar, Err(e) => {
                         mind::println!("[INIT] EHCI NODE {}: REGISTERS NOT GRANTED ({:?}){}", node, e, if whole { "" } else { ": ANOTHER DEVICE SHARES THEIR PAGE" }); continue
                     } };
-                    let Some(&(bar_slot, dma_slot)) = slots.next() else { break };
-                    grants.add(bar_slot, bar, 0); grants.add(dma_slot, platform::cap(PLATFORM_DMA, mind::usb::EHCI_DMA_BYTES, 0)?, 0);
+                    let a733 = self.nodes.a733_ehci.contains(&Some(node));
+                    if a733 && !hardware::halt_a733_usb(bar) {
+                        mind::println!("[INIT] A733 EHCI NODE {}: FIRMWARE HANDOFF NOT READY, NO DMA GRANTED", node);
+                        continue;
+                    }
+                    let dma = platform::cap(PLATFORM_DMA, mind::usb::EHCI_DMA_BYTES, 0)?;
+                    if a733 && !hardware::a733_usb_dma_fits(dma, mind::usb::EHCI_DMA_BYTES) {
+                        let _ = ipc::drop_cap(dma);
+                        mind::println!("[INIT] A733 EHCI NODE {}: DMA DOES NOT FIT BELOW 4 GIB", node);
+                        continue;
+                    }
+                    grants.add(bar_slot, bar, 0); grants.add(dma_slot, dma, 0);
+                    if a733 { mind::println!("[INIT] A733 EHCI NODE {} AND OHCI: HALTED, FIRMWARE PHY/CLOCKS, POLLED", node); }
                 }
                 // PCI OHCI controllers (class 0C:03:10, 100004-KRN-0308, for 100004-DRV-0067), alone or an EHCI's companion:
                 // each its BAR0 and its own DMA region in mind::usb::OHCI's slots.

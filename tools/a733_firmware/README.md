@@ -100,6 +100,14 @@ describe the firmware's initial map, not the kernel's eventual configuration.
 `test_probe.py` exercises valid snapshots at EL1 and EL2 and both DT refusal
 cases under AAVMF/QEMU; this is not A733 hardware emulation.
 
+On the exact A733 SD/CCU/pinctrl nodes, the probe also records the SD clock,
+gate/reset, PF0–PF6 configuration, voltage-selection word, controller
+revision and retained timing/delay registers (205-MOB-0025). It reads no FIFO
+and sends no card command. Controller registers are skipped when the clock
+or reset is disabled. These are pre-EBS observations, not post-handoff
+storage support or an electrical voltage measurement. SDIO and eMMC are
+not probed.
+
 Build on the track branch:
 
 ```sh
@@ -110,10 +118,24 @@ python3 tools/a733_firmware/test_trial.py
 
 ## USB handoff for the native link (205-KRN-0343, 205-DRV-0136)
 
+`package_native.py` packages an already-built `aarch64_root` into a new
+experimental Live ISO directory. Pass `--source`, `--output`, `--wm-config`
+and optionally `--memory-config`. It explicitly includes these owner files
+at the shared volume root and reads them back from the completed ISO; the
+generic executable payload list does not include arbitrary `data/` files.
+It records binary/configuration hashes and keeps confirmed slot A. The
+image grants the development cable its existing maintainer modes. This
+tool neither builds nor writes a device; its output is not native storage
+or update/rollback evidence. A new board deployment remains a bounded
+one-shot trial through the already qualified firmware wrapper.
+
 The MIND variant checks the DWC3 identity and host role, clears Run/Stop and
 interrupt enables, and waits at most 20 ms for Halted with Controller Not Ready
-clear. Only after that does it preserve DWC3 clocks and the trained PHY; the
-other USB hosts remain reset. If the check fails, the original USB reset/power
+clear. It also halts both A733 EHCIs and resets their OHCI companions with
+bounded waits before preserving USB0/USB1 clocks and PHYs. The exact A733
+EHCI capability value and OHCI revision must match; an inaccessible or
+unrecognized block is refused. The companion can write its HCCA even with
+no attached device, so stopping EHCI alone is insufficient. If the check fails, the original USB reset/power
 down sequence runs and firmware requests a cold reset before handing over to
 MIND. The consumed one-shot flag selects Ubuntu; the already armed trial
 watchdog remains the fallback if the reset call returns. It never returns to

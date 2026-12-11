@@ -85,6 +85,49 @@ fn target(bs: &BootServices, image: Handle) -> Result<Handle, Status> {
     found.ok_or(Status::NOT_FOUND)
 }
 
+fn log_usb(tree: &fdt::Tree, log: &mut Log) -> Result<(), Status> {
+    // Read only qualified A733 controller pages, before firmware drivers exit.
+    for (name, base) in [("allwinner,sunxi-ehci0", 0x04101000usize), ("allwinner,sunxi-ehci1", 0x04200000)] {
+        if tree.find(|n| n.compatible(&[name]) && n.enabled()
+            && n.reg().is_some_and(|mut r| r.next() == Some((base as u64, 0xfff)))).is_none() { continue; }
+        write!(log, "USB before EBS {:#x}:", base).map_err(|_| Status::DEVICE_ERROR)?;
+        for offset in [0, 4, 8, 0x10, 0x14, 0x18, 0x50, 0x400, 0x404, 0x408] {
+            let value = unsafe { core::ptr::read_volatile((base + offset) as *const u32) };
+            write!(log, " +{:x}={:08x}", offset, value).map_err(|_| Status::DEVICE_ERROR)?;
+        }
+        writeln!(log).map_err(|_| Status::DEVICE_ERROR)?;
+        log.sync()?;
+    }
+    Ok(())
+}
+
+fn log_mmc(tree: &fdt::Tree, log: &mut Log) -> Result<(), Status> {
+    let qualified = |name, base, span| tree.find(|n| n.compatible(&[name]) && n.enabled()
+        && n.reg().is_some_and(|mut r| r.next() == Some((base, span)) && r.next().is_none())).is_some();
+    if !qualified("allwinner,sun60iw2-ccu", 0x02002000, 0x2000)
+        || !qualified("allwinner,sun60iw2-pinctrl", 0x02000000, 0x600)
+        || !qualified("allwinner,sunxi-mmc-v5p3x", 0x04020000, 0x1000) { return Ok(()); }
+    let snapshot = |log: &mut Log, label: &str, base: usize, offsets: &[usize]| -> Result<(), Status> {
+        write!(log, "{} before EBS {:#x}:", label, base).map_err(|_| Status::DEVICE_ERROR)?;
+        for &offset in offsets {
+            let value = unsafe { core::ptr::read_volatile((base + offset) as *const u32) };
+            write!(log, " +{:x}={:08x}", offset, value).map_err(|_| Status::DEVICE_ERROR)?;
+        }
+        writeln!(log).map_err(|_| Status::DEVICE_ERROR)?;
+        log.sync()
+    };
+    snapshot(log, "SD CCU", 0x02002000, &[0x59c, 0x5c0, 0x5e0, 0xd00, 0xd0c])?;
+    snapshot(log, "SD pins", 0x02000000, &[0x40, 0x300, 0x310, 0x330])?;
+    let module = unsafe { core::ptr::read_volatile(0x02002d00 as *const u32) };
+    let bus = unsafe { core::ptr::read_volatile(0x02002d0c as *const u32) };
+    if module & (1 << 31) == 0 || bus & 0x10001 != 0x10001 {
+        writeln!(log, "SD controller not read: clock or reset not enabled").map_err(|_| Status::DEVICE_ERROR)?;
+        return log.sync();
+    }
+    // Status only: no FIFO, response consumption, command or write to the controller or card.
+    snapshot(log, "SD controller", 0x04020000, &[0, 4, 0xc, 0x30, 0x38, 0x3c, 0x5c, 0x80, 0x8c, 0x100, 0x140, 0x144, 0x300])
+}
+
 fn run(image: Handle, st: &SystemTable<Boot>) -> Result<(), Status> {
     let bs = st.boot_services();
     let mut fs = bs.get_image_file_system(image).map_err(|e| e.status())?;
@@ -112,6 +155,8 @@ fn run(image: Handle, st: &SystemTable<Boot>) -> Result<(), Status> {
         let (online, skipped) = fdt::cpus(&tree, |id| { if seen < cpus.len() { cpus[seen] = id; } seen += 1; });
         if online != 8 || skipped != 0 || !cpus.iter().enumerate().all(|(i, id)| *id == (i as u64) << 8) { return Err(Status::UNSUPPORTED); }
         writeln!(log, "DT at {:#x}, {} bytes; SHA256={:x}; CPUs={:?}", address, n, Sha256::digest(&data[..n]), cpus).map_err(|_| Status::DEVICE_ERROR)?;
+        log_usb(&tree, &mut log)?;
+        log_mmc(&tree, &mut log)?;
         let map_address = bs.allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, 16).map_err(|e| e.status())?;
         let map_buffer = unsafe { core::slice::from_raw_parts_mut(map_address as *mut u8, 65536) };
         log_map(bs, &mut log, map_buffer)?;

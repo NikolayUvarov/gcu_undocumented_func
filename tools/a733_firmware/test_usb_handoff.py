@@ -25,7 +25,21 @@ typedef bool BOOLEAN;
 #define DWC3_BASE 0x06a00000u
 static uint32_t id, gctl, cap, cmd, status;
 static unsigned writes, waits, ready;
+static uint32_t ecap, ecmd, estatus, orev, octrl, ocmd;
+static unsigned ewait, oready, owait;
+#define EHCI_BASE 0x04200000u
 static UINT32 MmioRead32(UINTN at) {
+    if (at >= EHCI_BASE && at < EHCI_BASE+0x1000) {
+        switch (at-EHCI_BASE) {
+        case 0: return ecap;
+        case 0x10: return ecmd;
+        case 0x14: return waits >= ewait ? (ecmd & 1 ? 0 : 0x1000) : estatus;
+        case 0x400: return orev;
+        case 0x404: return octrl;
+        case 0x408: if (waits >= owait+oready) { octrl=0xc0; return 0; } return ocmd;
+        default: assert(0); return 0;
+        }
+    }
     switch (at-DWC3_BASE) {
     case 0: return cap;
     case 0xc120: return id;
@@ -36,7 +50,18 @@ static UINT32 MmioRead32(UINTN at) {
     }
 }
 static void MmioWrite32(UINTN at, UINT32 value) {
-    assert(at==DWC3_BASE+0x40); cmd=value; writes++;
+    writes++;
+    if (at >= EHCI_BASE && at < EHCI_BASE+0x1000) {
+        switch (at-EHCI_BASE) {
+        case 0x10: ecmd=value; return;
+        case 0x18: assert(value==0); return;
+        case 0x414: assert(value==0xffffffff); return;
+        case 0x404: octrl=value; return;
+        case 0x408: assert(value==1); ocmd=value; owait=waits; return;
+        default: assert(0);
+        }
+    }
+    assert(at==DWC3_BASE+0x40); cmd=value;
 }
 static void MicroSecondDelay(unsigned us) { assert(us==100); waits++; }
 '''
@@ -45,6 +70,8 @@ static void MicroSecondDelay(unsigned us) { assert(us==100); waits++; }
 static void setup(void) {
     id=0x3331310a; gctl=0x30c11004; cap=0x01100040; cmd=0x800d;
     status=0; writes=waits=0; ready=3;
+    ecap=0x01000010; ecmd=0x10071; estatus=0xc000; orev=0x10;
+    octrl=0xbc; ocmd=0; ewait=2; oready=3; owait=0;
 }
 int main(void) {
     setup(); assert(MindDwc3Handoff()); assert(cmd==0x8000 && writes==1 && waits==3);
@@ -55,6 +82,15 @@ int main(void) {
     setup(); id=0; assert(!MindDwc3Handoff()); assert(writes==0);
     setup(); cap=0; assert(!MindDwc3Handoff()); assert(writes==0);
     setup(); cmd=0xffffffff; assert(!MindDwc3Handoff()); assert(writes==0);
+    setup(); assert(MindEhciHandoff(EHCI_BASE)); assert(ecmd==0x10000 && octrl==0xc0 && writes==6 && waits==5);
+    setup(); ewait=1000; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==200 && writes==2);
+    setup(); ewait=1000; estatus=0; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==200 && writes==3);
+    setup(); oready=1000; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==202);
+    setup(); ewait=1000; estatus=0xffffffff; assert(!MindEhciHandoff(EHCI_BASE)); assert(waits==0);
+    setup(); ewait=1000; estatus=0xd000; ecmd=0x10000; assert(MindEhciHandoff(EHCI_BASE));
+    setup(); ecap=0; assert(!MindEhciHandoff(EHCI_BASE)); assert(writes==0);
+    setup(); orev=0; assert(!MindEhciHandoff(EHCI_BASE)); assert(writes==0);
+    setup(); ecmd=0xffffffff; assert(!MindEhciHandoff(EHCI_BASE)); assert(writes==0);
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
