@@ -26,8 +26,8 @@ fn node(tree: &fdt::Tree, table: &[u8], name: &str, base: u64, size: u64) -> Opt
         matches += 1;
         let complete_range = n.parent().is_some_and(|p| p.cells() == (2, 2)) && n.prop("reg").is_some_and(|r| r.len() == 16);
         // This pinctrl's ten SPIs overflow the summary; none is lent for the SD pin reads.
-        let pin_irqs = name == "allwinner,sun60iw2-pinctrl" && record.line_count == 8
-            && record.lines[..8] == [69, 71, 73, 75, 77, 79, 81, 83]
+        let pin_irqs = name == "allwinner,sun60iw2-pinctrl" && record.line_count as usize == crate::abi::NODE_LINES
+            && record.lines.iter().enumerate().all(|(i, &line)| line == 69 + 2 * i as u32)
             && n.prop("interrupts").is_some_and(|bytes| bytes.len() == 120 && bytes.chunks_exact(12).enumerate().all(|(i, irq)|
                 irq[..4] == 0u32.to_be_bytes() && irq[4..8] == (69 + 2 * i as u32).to_be_bytes() && irq[8..] == 4u32.to_be_bytes()));
         valid = complete_range && (record.flags & NODE_MORE == 0 || pin_irqs);
