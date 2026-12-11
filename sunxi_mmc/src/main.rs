@@ -14,6 +14,8 @@ use mind::dev::{cap_info, Mmio};
 
 mod card;
 mod host;
+#[cfg(feature = "read-check")]
+mod read_check;
 
 use card::{Card, Failure, Step};
 use host::{Controller, Fault, Host, Said, Stage, What};
@@ -151,6 +153,21 @@ fn probe(compatible: &str, ro: bool, a733_profile: bool) -> Option<Mmc> {
     };
     let (name, maker, oem) = card::product(card.cid);
     let read_only = ro || card.protected;
+    #[cfg(feature = "read-check")]
+    if host.conservative_sdr() && read_only {
+        mind::println!("{} READ-CHECK CID {:032x}, CSD {:032x}, SECTORS {}", TAG, card.cid, card.csd, card.sectors);
+        if let Err(error) = read_check::run(&mut host, &card, |lba, data| {
+            let mut hex = [0u8; 64];
+            for (i, byte) in mind::sha256::digest(data).into_iter().enumerate() {
+                hex[2 * i] = b"0123456789abcdef"[(byte >> 4) as usize];
+                hex[2 * i + 1] = b"0123456789abcdef"[(byte & 15) as usize];
+            }
+            mind::println!("{} READ-CHECK LBA {} COUNT 1 TWICE SHA256 {}", TAG, lba, text(&hex));
+        }) {
+            mind::println!("{} READ-CHECK FAILED {:?}: NOT SERVED", TAG, error);
+            return None;
+        }
+    }
     mind::println!("{} {} CARD {:?} (MID {:#04x}, OEM {:?}): {} SECTORS ({} MIB), RCA {:#06x}, {} DATA LINE{}, {} SPEED, {}; THE FIFO BY THE CPU, POLLED{}", TAG,
                    card::family(&card), text(&name), maker, text(&oem), card.sectors, card.sectors / 2048, card.rca, if card.four_bit { 4 } else { 1 }, if card.four_bit { "S" } else { "" },
                    if card.high_speed { "HIGH" } else { "DEFAULT" },

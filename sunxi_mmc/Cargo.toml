@@ -8,6 +8,9 @@ repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
 [dependencies]
 libmind = { path = "../libmind" }
 
+[features]
+read-check = []
+
 [profile.release]
 panic = "abort"
 opt-level = 3
