@@ -129,8 +129,9 @@ same GOP handle. This is boot selection, not native mode switching or hot-plug.
 The wide profile reproduces the attached monitor's working Ubuntu register
 capture: its DTD asks for 324 MHz / 60 Hz, but the actual Linux PHY PLL runs
 at 297.375 MHz, about 55.07 Hz with those totals. The candidate logs this
-explicitly and does not claim 60 Hz. Its firmware and native MIND picture
-still need board qualification; a successful build is not that evidence.
+explicitly and does not claim 60 Hz. Firmware 856589050d26 (bec87b908) read that EDID on the board, and MIND
+reported 3440x1440 through the loader, compositor and shell. Visual
+confirmation is pending; see 205-DRV-0142 for the exact run.
 Unsupported EDIDs do not trigger guessed PLL/PHY configurations.
 
 Offline checks: `PYTHONDONTWRITEBYTECODE=1 python3 tools/a733_firmware/test_display.py`.
