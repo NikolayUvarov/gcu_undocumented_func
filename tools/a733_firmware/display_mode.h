@@ -42,7 +42,8 @@ MindDdcRead (VOID)
   Wr8 (0x7E07, 0);
   Wr8 (0x7E0B, 0); Wr8 (0x7E0C, 221); // SCL high >=9.184 us at 24 MHz.
   Wr8 (0x7E0D, 0); Wr8 (0x7E0E, 245); // SCL low >=10.204 us at 24 MHz.
-  Wr8 (0x7E05, 0x44); Wr8 (0x7E06, 0x44); // Poll status; no interrupt handler is installed.
+  Wr8 (0x7E05, 0); Wr8 (0x7E06, 0); // Keep completion/error status enabled for polling.
+  Wr8 (0x0185, 3); // Mute the CPU interrupt, not the master's status source.
   Wr8 (0x7E00, 0x50); Wr8 (0x7E08, 0x30); Wr8 (0x7E0A, 0);
   for (I = 0; I < Length; I++) {
     Wr8 (0x0105, 3);

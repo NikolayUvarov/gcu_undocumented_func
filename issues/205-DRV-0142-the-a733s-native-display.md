@@ -62,6 +62,16 @@ flip acceptance criteria remain open. The firmware build succeeds; host
 fault models and a one-shot board run follow on this exact candidate.
 Evidence: `/mnt/d/OrangePi4/mind-port-20261209/native-network-display-20261212/`.
 
+### First native candidate — 2026-12-11 22:48 UTC
+
+Firmware `6d0ebd4cff2790599152fe370aaa301636ef591dd8d8fbb3edb608f1ca48dbfb`
+booted MIND and retained Effector485. The actual native log reported
+1920x1080 and no EDID, so the fallback worked but the desired mode did not.
+The DDC code masked its master's completion/error status before polling
+that same source. It now leaves that status enabled and masks only its
+CPU interrupt through IH_MUTE_I2CM_STAT0. The fault model also models
+these masks; this next candidate still needs its own native observation.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
