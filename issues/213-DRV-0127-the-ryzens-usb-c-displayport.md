@@ -325,6 +325,16 @@ blocks, the AUX engine, the alternate mode and a sink that trains as its setting
 - The display suites: light 107, aux 19, dp 14, batches 19, ddc 10, hpd 9, display 16, atom 11, picture 6, screen 4,
   taps 5: all passed; phase 1's aux cases now on the `Dpcd` level they describe.
 
+**2026-12-12, LEG9** (`MIND_SSHD`, the branch at 4d7afdc07 with `main` 471a8267b merged): `scripts/ci_local.sh` passed
+"build (x86)", "host tests", "build (x86 test programs)" and "x86: boot, display, shell, memory, clock". `display` does
+not run in QEMU (`NOT STARTED: NO DEVICE`).
+
+**Release 202612112311 on the Ryzen** (2026-12-11 23:16 UTC, the server's `update_agent`, slot A confirmed; `init`'s
+`BUILD: BRANCH claude/213-DRV-0127-usb-c-hot-plug, COMMIT 904eb43d8741`). The layout at boot: the GOP on HDMI-A-2
+(1366x768, stride 1408), no monitor on HDMI-A-1, none on USB-C: `DP-2: HPD 4 SENSES NO SINK; ITS PLUG FOLLOWED`, both USB-C
+HPDs followed. So a USB-C monitor plugged in takes the run of a sink no one drives (OTG1, DIG E, the second screen: the
+GOP's surface ends far below slot 5). Waiting for the maintainer's plug, unplug and replug.
+
 ## Related
 
 [213](213-amd-ryzen-pc.md); [213-DRV-0126](../issues-done/213-DRV-0126-hdmi-a-2-second-when-the-firmware-holds-hdmi-a-1.done) (the
