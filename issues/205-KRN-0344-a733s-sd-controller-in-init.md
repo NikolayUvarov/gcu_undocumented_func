@@ -1,6 +1,6 @@
 # 205-KRN-0344 — A733's SD controller in init: the block service's binding and its narrow grants
 
-**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-11: qualified binding builds; model/native validation pending) · **Blocked by:** 205-MOB-0025 (MOB's qualification of the controller, on its branch), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md) (its interrupt) · **Roadmap:** A, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-11: binding/model/QEMU checks; native observation pending) · **Blocked by:** 205-MOB-0025 native console/recovery and bounded write-test region; polling profile uses no interrupt · **Roadmap:** A, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -51,3 +51,18 @@ both init and the driver release builds pass for AArch64. See the
 [qualification record](../docs/boards/orangepi4pro-a733-mmc.md) for source
 pins, the mask-zero register API's semantics and the unmeasured supply.
 The task stays open until its native acceptance criteria are met.
+
+### Validation update — 2026-12-11 UTC
+
+The synthetic binding tests and the driver/USB/block host checks now pass
+(71 cases on `8ef79d633`). Full ARM/x86 builds and the selected QEMU checks
+are recorded in the [board note](../docs/boards/orangepi4pro-a733-mmc.md#validation-boundary--2026-12-11-utc),
+including the unsuccessful manual selection of the x86-only `services`
+suite on ARM. This is not a claim that all QEMU groups passed.
+
+The first native trial received no new cable bytes/HELLO within 150 seconds.
+The image and GPT readback passed before reboot, but no MIND SD log exists
+yet. HDMI observation/recovery is pending; do not infer a driver failure
+or success from the missing transport alone. No native acceptance item
+is closed. Only PIO/MMIO grants are implemented; no DMA, IRQ or broad
+clock/pin capability was added and no syscall ABI changed.

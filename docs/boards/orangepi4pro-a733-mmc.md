@@ -1,7 +1,8 @@
 # A733 microSD qualification notes (205-MOB-0025)
 
-This is a source comparison, not native MIND storage evidence. The working
-Ubuntu card and boot package must remain unchanged during first reads.
+This records source qualification, model/QEMU checks and an inconclusive
+native trial, not successful native MIND storage. The working Ubuntu card
+and boot package must remain unchanged during first reads.
 
 ## Sources
 
@@ -55,8 +56,9 @@ read the following registers before loading MIND `3d1b323c4c07`:
 The module oscillator/mux/dividers, retained gate/reset and new timing bit
 match the source-derived 24 MHz module / 12 MHz SDR card setting. PF0–5 have
 function 2 and pull-ups; PF6 reads high in this snapshot even with the working
-card, so it must not become an assumed active-low presence gate. The voltage
-selection register is captured; its bank encoding is not yet qualified.
+card, so it must not become an assumed active-low presence gate. The +0x40
+word above is not the PF supply selector; +0x70 was not captured by this
+probe. The distinction matters for the additional check below.
 
 The version's low 24 bits are **0x050530**, not 0x050300. The earlier source
 table incorrectly described the vendor's minimum threshold as a revision.
@@ -124,8 +126,8 @@ Additional inspected vendor sources, at the same pinned Linux commit:
 Both revision layouts put PF mux/pulls at +0x300/+0x330 and its supply
 selector at +0x70. These files were inspected for register facts only;
 no vendor implementation was copied. Driver and init release builds for
-`aarch64-unknown-none-softfloat` pass. Model and native results are pending;
-this implementation is not evidence that MIND has read the real card.
+`aarch64-unknown-none-softfloat` pass. Model results are below; the native
+trial has not established that MIND has read the real card.
 
 
 The opt-in `sunxi_mmc` Cargo feature `read-check` records the CID/CSD and
@@ -134,5 +136,52 @@ twice and compared; a fault or changed data stops qualification. It runs
 only for the qualified A733 profile with read-only policy, never writes,
 and is absent from default builds. Native trial manifests must identify
 this feature and the resulting `sunxi_mmc.elf` hash. Host checks of the
-binding (2), MMC model (26), SDIO model (20), A733 USB binding (5) and DWC3
-binding (6) passed on `b26ea6360a38`; the added read-check case is pending.
+binding (2), MMC model including read-check (27), SDIO model (20), A733 USB
+binding (5), DWC3 binding (6) and block read-only policy (11) passed on
+`8ef79d633527b146afc58232956dd00a8b2f9b24`: 71 cases in total.
+
+## Validation boundary — 2026-12-11 UTC
+
+The driver and delegated init changes are on
+`codex/205-MOB-0025-a733-sd`, commit `8ef79d633527b146afc58232956dd00a8b2f9b24`,
+merged into fast-test before the runs. All builds/tests ran on the own
+branch, never fast-test. Full release builds passed for AArch64 and x86;
+the later remote test batches were cancelled, with process cleanup complete,
+when KRN reserved the round-227 gate machines. Their interrupted groups
+are not counted as passed.
+
+Local QEMU 8.2.2 with AAVMF/OVMF 2024.02 passed ARM normal/devicetree/SMP
+on four CPUs, x86 normal/services on four CPUs, and x86 services on one
+CPU. The manual ARM command
+also mistakenly selected `services`, an x86-specific suite not selected by
+ARM CI: it ended with `KeyError: ps2_kbd` after the preceding suites passed.
+That invocation's final exit is 1, not a successful full ARM group.
+No native timing, voltage or storage claim follows from these runs.
+
+The native trial manifest identifies these artifacts:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| 96 MiB Live image | `622cb3e0d21326e4ea9ceeb0c0292001f0ac6cabac398041e20c2405cf8af692` |
+| Kernel | `5bf4dd34b881fba2bb8742b44933d086643fbb76470aff4bea55af65e4071429` |
+| init | `52b1daf56fd79a973763ab3cddd51a1bc3c12dcdb51c71c608faea7dc5fb3952` |
+| sunxi_mmc, `read-check` enabled | `e24191747f35ec257741f636c1e3cec1f27f8ac26cac2affd8f55152184310ef` |
+
+The unchanged firmware image SHA-256 is
+`308518249ac80790d1ca9648316834aa06e9d7d4cda588a4b5aff50a90f13af2`;
+the unchanged EFI probe is the one named above. The image was written only
+to the existing MIND-RESERVED NVMe partition and read back with the same
+SHA-256; GPT was unchanged. This uses firmware NVMe to load a RAM volume,
+not native MIND NVMe. The link policy contains no `mmc-write`.
+
+The one-shot trial started at 21:21 UTC. Within the 150-second observation,
+Effector485 received no new bytes and no HELLO; Ubuntu's agent was offline.
+The HDMI report and recovery are pending. The stage and cause are unknown:
+neither SD controller access nor a successful kernel boot is established.
+The queued HELLO was cancelled. Do not use this candidate as native storage
+evidence or infer that the supply check failed without a log.
+
+Private receipts, manifests and local test logs are kept by the maintainer
+under `D:\OrangePi4\mind-port-20261209\native-sd-20261211\`.
+Read/write/flush/restart and a failed-update recovery still require an owned
+scratch region and an observed native run. The Ubuntu card is not that region.
