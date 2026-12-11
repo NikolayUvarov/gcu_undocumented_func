@@ -50,6 +50,10 @@ int rand(void);
 void srand(unsigned int seed);
 void arc4random_buf(void *buf, size_t nbytes);
 
+char *realpath(const char *path, char *resolved_path);
+int mkstemp(char *tmpl);
+char *mkdtemp(char *tmpl);
+
 #ifdef __cplusplus
 }
 #endif

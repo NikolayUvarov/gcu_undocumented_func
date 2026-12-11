@@ -12,9 +12,15 @@ use std::process::Command;
 #[path = "../ports/posix/src/arena.rs"]
 #[allow(dead_code)]
 mod arena;
+#[path = "../ports/posix/src/dlfcn_c.rs"]
+#[allow(dead_code)]
+mod dlfcn_c;
 #[path = "../ports/posix/src/errno_c.rs"]
 #[allow(dead_code)]
 mod errno_c;
+#[path = "../ports/posix/src/fnmatch_c.rs"]
+#[allow(dead_code)]
+mod fnmatch_c;
 #[path = "../ports/posix/src/format_c.rs"]
 #[allow(dead_code)]
 mod format_c;
@@ -232,6 +238,30 @@ fn test_pthread_key_destructors_and_errno() {
     assert_eq!(errno_c::error_message(errno_c::ENOSYS), b"Function not implemented\0");
 }
 
+fn test_fnmatch_and_dlfcn_refusal() {
+    use fnmatch_c::{fnmatch_bytes, FNM_CASEFOLD, FNM_NOESCAPE, FNM_NOMATCH, FNM_PATHNAME, FNM_PERIOD};
+    assert_eq!(fnmatch_bytes(b"*.rs", b"setjmp_c.rs", 0), 0);
+    assert_eq!(fnmatch_bytes(b"a/*/c", b"a/b/c", FNM_PATHNAME), 0);
+    assert_eq!(fnmatch_bytes(b"a/*/c", b"a/b/d/c", FNM_PATHNAME), FNM_NOMATCH);
+    assert_eq!(fnmatch_bytes(b"a/[!x]/c", b"a///c", FNM_PATHNAME), FNM_NOMATCH);
+    assert_eq!(fnmatch_bytes(b".*", b".git", FNM_PERIOD), 0);
+    assert_eq!(fnmatch_bytes(b"*", b".git", FNM_PERIOD), FNM_NOMATCH);
+    assert_eq!(fnmatch_bytes(b"dir/*", b"dir/.hidden", FNM_PATHNAME | FNM_PERIOD), FNM_NOMATCH);
+    assert_eq!(fnmatch_bytes(b"lib_[a-f0-9]?.A", b"lib_c4.a", FNM_CASEFOLD), 0);
+    assert_eq!(fnmatch_bytes(b"a\\*b", b"a*b", 0), 0);
+    assert_eq!(fnmatch_bytes(b"a\\*b", b"a\\xb", FNM_NOESCAPE), 0);
+
+    unsafe {
+        assert!(dlfcn_c::dlerror().is_null());
+        assert!(dlfcn_c::dlopen(b"libfoo.so\0".as_ptr().cast(), dlfcn_c::RTLD_NOW).is_null());
+        let err_ptr = dlfcn_c::dlerror();
+        assert!(!err_ptr.is_null());
+        let err_cstr = std::ffi::CStr::from_ptr(err_ptr).to_str().unwrap();
+        assert!(err_cstr.contains("unsupported on static-PIE MIND Core"));
+        assert!(dlfcn_c::dlerror().is_null(), "dlerror must clear pending error after read");
+    }
+}
+
 fn repo_root() -> PathBuf {
     let p = Path::new(file!())
         .parent()
@@ -383,6 +413,7 @@ fn main() {
     test_printf_formatting();
     test_math_accuracy();
     test_pthread_key_destructors_and_errno();
+    test_fnmatch_and_dlfcn_refusal();
     test_cross_toolchain_c11_and_cxx23_elfs();
     println!("posix_host: PASS");
 }

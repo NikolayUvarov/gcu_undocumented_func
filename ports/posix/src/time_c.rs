@@ -1,6 +1,7 @@
 //! Clocks (`clock_gettime`, `gettimeofday`, `time`, `gmtime_r`), sleep (`nanosleep`, `usleep`, `sleep`) and entropy
 //! (`getrandom`, `arc4random_buf`) over `libmind` (650-DEV-0002 Phase A).
 
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_long, c_uint, c_void};
 use core::ptr;
@@ -210,6 +211,191 @@ pub unsafe extern "C" fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut
 #[no_mangle]
 pub unsafe extern "C" fn localtime(timep: *const i64) -> *mut Tm {
     gmtime(timep)
+}
+
+#[cfg_attr(target_os = "none", no_mangle)]
+pub extern "C" fn difftime(time1: i64, time0: i64) -> f64 {
+    (time1 as f64) - (time0 as f64)
+}
+
+/// Howard Hinnant's `days_from_civil` (days since 1970-01-01 UTC).
+pub fn days_from_civil(year: i64, month_1_based: i64, day: i64) -> i64 {
+    let y = year - i64::from(month_1_based <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month_1_based + if month_1_based > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[cfg_attr(target_os = "none", no_mangle)]
+pub unsafe extern "C" fn mktime(tm: *mut Tm) -> i64 {
+    if tm.is_null() {
+        return -1;
+    }
+    let raw_year = i64::from((*tm).tm_year) + 1900;
+    let raw_mon = i64::from((*tm).tm_mon);
+    let year = raw_year + raw_mon.div_euclid(12);
+    let mon0 = raw_mon.rem_euclid(12);
+    let days = days_from_civil(year, mon0 + 1, 1) + (i64::from((*tm).tm_mday) - 1);
+    let secs = days * 86_400
+        + i64::from((*tm).tm_hour) * 3_600
+        + i64::from((*tm).tm_min) * 60
+        + i64::from((*tm).tm_sec);
+    let _ = gmtime_r(&secs, tm);
+    secs
+}
+
+fn push_dec2(out: &mut Vec<u8>, v: i32, pad: u8) {
+    let n = v.clamp(0, 99) as u8;
+    if n < 10 {
+        out.push(pad);
+    } else {
+        out.push(b'0' + (n / 10));
+    }
+    out.push(b'0' + (n % 10));
+}
+
+fn push_dec_i64(out: &mut Vec<u8>, mut v: i64, min_width: usize) {
+    if v < 0 {
+        out.push(b'-');
+        v = -v;
+    }
+    let mut digits = [0u8; 24];
+    let mut k = 0usize;
+    if v == 0 {
+        digits[0] = b'0';
+        k = 1;
+    } else {
+        while v > 0 {
+            digits[k] = b'0' + ((v % 10) as u8);
+            v /= 10;
+            k += 1;
+        }
+    }
+    while k < min_width {
+        digits[k] = b'0';
+        k += 1;
+    }
+    while k > 0 {
+        k -= 1;
+        out.push(digits[k]);
+    }
+}
+
+pub fn format_strftime_bytes(fmt: &[u8], tm: &Tm) -> Vec<u8> {
+    const WDAYS_SHORT: [&[u8]; 7] = [b"Sun", b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat"];
+    const WDAYS_FULL: [&[u8]; 7] = [
+        b"Sunday", b"Monday", b"Tuesday", b"Wednesday", b"Thursday", b"Friday", b"Saturday",
+    ];
+    const MONS_SHORT: [&[u8]; 12] = [
+        b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec",
+    ];
+    const MONS_FULL: [&[u8]; 12] = [
+        b"January", b"February", b"March", b"April", b"May", b"June",
+        b"July", b"August", b"September", b"October", b"November", b"December",
+    ];
+
+    let mut out = Vec::new();
+    let year = i64::from(tm.tm_year) + 1900;
+    let mon_idx = (tm.tm_mon.clamp(0, 11)) as usize;
+    let wday_idx = (tm.tm_wday.rem_euclid(7)) as usize;
+
+    let mut i = 0usize;
+    while i < fmt.len() {
+        if fmt[i] != b'%' {
+            out.push(fmt[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= fmt.len() {
+            break;
+        }
+        match fmt[i] {
+            b'%' => out.push(b'%'),
+            b'n' => out.push(b'\n'),
+            b't' => out.push(b'\t'),
+            b'Y' => push_dec_i64(&mut out, year, 4),
+            b'y' => push_dec2(&mut out, year.rem_euclid(100) as i32, b'0'),
+            b'm' => push_dec2(&mut out, tm.tm_mon + 1, b'0'),
+            b'd' => push_dec2(&mut out, tm.tm_mday, b'0'),
+            b'e' => push_dec2(&mut out, tm.tm_mday, b' '),
+            b'H' => push_dec2(&mut out, tm.tm_hour, b'0'),
+            b'I' => {
+                let h12 = match tm.tm_hour % 12 { 0 => 12, h => h };
+                push_dec2(&mut out, h12, b'0');
+            }
+            b'M' => push_dec2(&mut out, tm.tm_min, b'0'),
+            b'S' => push_dec2(&mut out, tm.tm_sec, b'0'),
+            b'F' => {
+                push_dec_i64(&mut out, year, 4);
+                out.push(b'-');
+                push_dec2(&mut out, tm.tm_mon + 1, b'0');
+                out.push(b'-');
+                push_dec2(&mut out, tm.tm_mday, b'0');
+            }
+            b'T' => {
+                push_dec2(&mut out, tm.tm_hour, b'0');
+                out.push(b':');
+                push_dec2(&mut out, tm.tm_min, b'0');
+                out.push(b':');
+                push_dec2(&mut out, tm.tm_sec, b'0');
+            }
+            b'R' => {
+                push_dec2(&mut out, tm.tm_hour, b'0');
+                out.push(b':');
+                push_dec2(&mut out, tm.tm_min, b'0');
+            }
+            b'D' => {
+                push_dec2(&mut out, tm.tm_mon + 1, b'0');
+                out.push(b'/');
+                push_dec2(&mut out, tm.tm_mday, b'0');
+                out.push(b'/');
+                push_dec2(&mut out, year.rem_euclid(100) as i32, b'0');
+            }
+            b'a' => out.extend_from_slice(WDAYS_SHORT[wday_idx]),
+            b'A' => out.extend_from_slice(WDAYS_FULL[wday_idx]),
+            b'b' | b'h' => out.extend_from_slice(MONS_SHORT[mon_idx]),
+            b'B' => out.extend_from_slice(MONS_FULL[mon_idx]),
+            b'w' => out.push(b'0' + (wday_idx as u8)),
+            b'j' => push_dec_i64(&mut out, i64::from(tm.tm_yday + 1), 3),
+            b'p' => out.extend_from_slice(if tm.tm_hour < 12 { b"AM" } else { b"PM" }),
+            b'Z' => out.extend_from_slice(b"UTC"),
+            b'z' => out.extend_from_slice(b"+0000"),
+            b's' => {
+                let mut copy = *tm;
+                let epoch = unsafe { mktime(&mut copy) };
+                push_dec_i64(&mut out, epoch, 1);
+            }
+            other => {
+                out.push(b'%');
+                out.push(other);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+#[cfg_attr(target_os = "none", no_mangle)]
+pub unsafe extern "C" fn strftime(s: *mut c_char, max: usize, format: *const c_char, tm: *const Tm) -> usize {
+    if s.is_null() || max == 0 || format.is_null() || tm.is_null() {
+        return 0;
+    }
+    let mut flen = 0usize;
+    while *format.add(flen) != 0 {
+        flen += 1;
+    }
+    let rendered = format_strftime_bytes(core::slice::from_raw_parts(format as *const u8, flen), &*tm);
+    if rendered.len() + 1 > max {
+        *s = 0;
+        return 0;
+    }
+    ptr::copy_nonoverlapping(rendered.as_ptr() as *const c_char, s, rendered.len());
+    *s.add(rendered.len()) = 0;
+    rendered.len()
 }
 
 #[no_mangle]

@@ -417,6 +417,13 @@ inline double stod(const string &s, size_t *pos = nullptr) {
     return v;
 }
 
+template <>
+struct hash<string, void> {
+    size_t operator()(const string &s) const noexcept {
+        return hash<string_view>{}(string_view(s));
+    }
+};
+
 } // namespace std
 
 #endif

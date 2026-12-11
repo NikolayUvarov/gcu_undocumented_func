@@ -1,0 +1,52 @@
+# 650-DEV-0005 — `<setjmp.h>`, associative/hash C++23 STL containers, `<charconv>` / `<bit>`, and extended POSIX C helpers — done
+
+**Type:** runtime library and C/C++23 headers (`ports/posix/`) · **Owner:** `DEV` (`agy/650-DEV-0005-posix-setjmp-and-containers`) · **Priority:** P1 · **Status:** done (2026-12-11) · **Blocked by:** — (single-threaded ABI 46 surface; asynchronous cross-thread signals and dynamic shared objects remain out of scope per MC-12.3) · **Main task:** [650](../issues/650-building-on-the-target.md), stages 2–3; prerequisite foundation for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+Real-world C11 and C++23 libraries targeted by [650](../issues/650-building-on-the-target.md) stages 3–4 and [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md)'s static library graph (such as image/font codecs, SQLite, HarfBuzz, and modern C++23 parsers) depend on three surfaces beyond `650-DEV-0002` Phase A and `650-DEV-0004`:
+
+1. **Non-local jumps (`<setjmp.h>` / `<csetjmp>`):** C libraries without C++ exceptions (`libpng`, `libjpeg`, FreeType) use `setjmp`/`longjmp` (`_setjmp`/`_longjmp`, `sigsetjmp`/`siglongjmp`) across nested stack frames, requiring ABI-exact leaf assembly saving and restoring callee-saved general-purpose and SIMD/FP registers on both `x86_64` (SysV AMD64) and `aarch64` (AAPCS64 `x19`–`x30`, `sp`, `d8`–`d15`).
+2. **Associative/hash C++23 containers, `<tuple>`, `<bit>`, and `<charconv>`:** C++23 codebases routinely use `<tuple>`, `<unordered_map>`, `<unordered_set>`, `<map>`, `<set>`, `<deque>`/`<queue>`/`<stack>`, `<bit>` (`bit_cast`, bit counting/pow2 intrinsics, `endian`), and locale-independent `<charconv>` (`to_chars` / `from_chars` for integers and floats).
+3. **Extended POSIX / C helpers:** CLI/path/file utilities (`<getopt.h>` `getopt`/`getopt_long`, `<fnmatch.h>` `fnmatch`, `realpath`, `mkstemp`/`mkdtemp`/`tmpfile`), `<time.h>` civil calendar formatting/parsing (`mktime`, `strftime`, `difftime`), single-threaded synchronous `<signal.h>` (`signal`, `sigaction`, `raise`, `sigprocmask`, `abort()` raising `SIGABRT`), and an honest `<dlfcn.h>` static-build refusal (`dlopen` returning `NULL` with `dlerror` stating dynamic loading is unsupported on static-PIE MIND Core, `MC-12.3`).
+
+## Plan
+
+1. **ABI-exact `<setjmp.h>` (`ports/posix/src/setjmp_c.rs`, `include/setjmp.h`, `include/c++/csetjmp`):**
+   - Implement leaf `global_asm!` `setjmp`/`longjmp`, `_setjmp`/`_longjmp`, and `sigsetjmp`/`siglongjmp` for `x86_64` and `aarch64` with `__attribute__((__returns_twice__))` / `__attribute__((__noreturn__))`, preserving callee-saved GP and `aarch64` `d8`–`d15` FP registers and normalizing `longjmp(env, 0)` to `1`.
+2. **Extended POSIX / C helpers (`ports/posix/src/` & `ports/posix/include/`):**
+   - `<signal.h>` + `<csignal>` (`signal_c.rs`): single-threaded synchronous handler table, `sigset_t` mask ops, `sigaction`, `signal`, `raise`, `kill` (self-PID synchronous `raise`, `ENOSYS` cross-process per `MC-12.3`), and `SIGABRT` dispatch in `abort()`.
+   - `<getopt.h>` (`getopt_c.rs`): `getopt`, `getopt_long`, `getopt_long_only`, `optarg`, `optind`, `opterr`, `optopt`.
+   - `<fnmatch.h>` (`fnmatch_c.rs`): pure safe Rust glob matcher (`*`, `?`, `[...]` ranges/negation, `FNM_NOESCAPE`, `FNM_PATHNAME`, `FNM_PERIOD`, `FNM_CASEFOLD`).
+   - `realpath`, `mkstemp`, `mkdtemp`, and auto-unlinking `tmpfile` over `getrandom` and the granted VFS scope.
+   - `<time.h>` + `<ctime>`: `mktime`, `strftime`, `difftime`.
+   - `<dlfcn.h>` (`dlfcn_c.rs`): honest `NULL` refusal from `dlopen`/`dlsym` with an explicit `dlerror()` message (`MC-12.3`).
+3. **C++23 STL headers (`ports/posix/include/c++/`):**
+   - Add `<bit>`, `<tuple>` (`tuple`, `make_tuple`, `tie`, `get`, `apply`, `tuple_cat`), `std::hash` specializations in `<functional>`, `<unordered_map>`, `<unordered_set>`, `<map>`, `<set>`, `<deque>`, `<queue>`, `<stack>`, and `<charconv>` (`to_chars` / `from_chars` for integer and floating-point types).
+4. **Host & QEMU verification (`x86_64` and `aarch64`):**
+   - Unit-test `fnmatch` and `dlopen`/`dlerror` contract and cross-compile all test binaries in `tests/posix_host.rs`.
+   - Exercise nested `setjmp`/`longjmp`/`sigsetjmp` (verifying `longjmp(env, 0) == 1` and callee-saved GP + FP register preservation), `getopt_long`, `fnmatch`, `mktime`/`strftime`, `realpath`, `mkstemp`/`mkdtemp`/`tmpfile`, `signal`/`raise` + `abort()` `SIGABRT`, `dlopen`/`dlerror` refusal, and `<tuple>`/`<unordered_map>`/`<unordered_set>`/`<map>`/`<set>`/`<deque>`/`<queue>`/`<stack>`/`<bit>`/`<charconv>` in QEMU (`tests/qemu_smoke.py --suites posix`) on **both** `x86_64` and `aarch64` (`MC-12.1`).
+
+## Acceptance criteria
+
+- [x] `<setjmp.h>` (`setjmp`/`longjmp`/`sigsetjmp`/`siglongjmp`) preserves callee-saved GP and FP registers across nested stack frames and normalizes `longjmp(env, 0)` to `1` in QEMU on both `x86_64` and `aarch64` (`MC-12.1`).
+- [x] Self-contained C++23 `<tuple>`, `<unordered_map>`, `<unordered_set>`, `<map>`, `<set>`, `<deque>`, `<queue>`, `<stack>`, `<bit>`, and `<charconv>` compile cleanly under `ports/toolchain/mind-cxx` (`-std=gnu++23 -fno-exceptions -fno-rtti`) and pass runtime checks in QEMU on both `x86_64` and `aarch64`.
+- [x] `<getopt.h>` (`getopt_long`), `<fnmatch.h>` (`fnmatch`), `realpath`, `mkstemp`/`mkdtemp`/`tmpfile`, `<time.h>` (`mktime`/`strftime`/`difftime`), `<signal.h>` (`signal`/`sigaction`/`raise` + `abort()` `SIGABRT`), and `<dlfcn.h>` (honest `dlopen` refusal + `dlerror`, `MC-12.3`) pass host and QEMU checks on both `x86_64` and `aarch64`.
+- [x] `tests/ports_boundary_host.rs`, `tests/posix_host.rs`, `./02_build.sh`, and `ARCH=aarch64 ./02_build.sh` pass with zero C/C++/headers in OS directories.
+
+## Resolution
+
+- **ABI-exact `<setjmp.h>` / `<csetjmp>` (`ports/posix/src/setjmp_c.rs`, `ports/posix/include/setjmp.h`, `ports/posix/include/c++/csetjmp`):**
+  - Leaf `core::arch::global_asm!` implementations of `setjmp`, `_setjmp`, `sigsetjmp`, `longjmp`, `_longjmp`, plus `siglongjmp`, over a 24-slot (`192`-byte) `jmp_buf` / `sigjmp_buf` for `x86_64` (`rbx`, `rbp`, `r12`–`r15`, caller `rsp`, caller `rip`) and `aarch64` (`x19`–`x30`, caller `sp`, `d8`–`d15`, using `.hidden __mind_sigsetjmp_save_mask` and `b` for `+/- 128 MiB` static-PIE branch range with zero PLT relocations). `longjmp(env, 0)` normalizes to `1`.
+- **Extended POSIX / C helpers (`ports/posix/src/{signal_c,getopt_c,fnmatch_c,dlfcn_c,fs_ext_c,time_c,stdio_c,crt}.rs` & headers):**
+  - `<signal.h>` / `<csignal>`: single-threaded synchronous signal and signal-mask table (`signal`, `sigaction`, `raise`, `kill` self-PID synchronous / cross-PID `ENOSYS` per `MC-12.3`, `sigemptyset`/`sigfillset`/`sigaddset`/`sigdelset`/`sigismember`/`sigprocmask`), with `abort()` dispatching installed `SIGABRT` handlers before exiting.
+  - `<getopt.h>` (`getopt`, `getopt_long`, `getopt_long_only`), `<fnmatch.h>` (`fnmatch_bytes` + `fnmatch`), `realpath`, `mkstemp`, `mkdtemp`, auto-unlinking `tmpfile()`, `<time.h>` / `<ctime>` (`mktime`, `strftime`, `difftime`), and `<dlfcn.h>` (`dlopen`/`dlsym`/`dlclose` returning `NULL`/`-1` with `dlerror()` stating dynamic shared objects are unsupported on static-PIE MIND Core, `MC-12.3`).
+- **Self-contained C++23 STL headers (`ports/posix/include/c++/`):**
+  - Added `<bit>`, `<tuple>` (`tuple`, `make_tuple`, `tie`, `ignore`, `forward_as_tuple`, `get<I>`, `get<T>`, `apply`, `tuple_cat`), `std::hash` specializations (`<functional>`, `<string>`, `<string_view>`), `<unordered_map>` and `<unordered_set>` (bucket-chained node tables preserving element pointer stability across rehashes), `<map>` and `<set>` (self-contained AVL tree `__avl_tree` with link-swapping erase preserving surviving iterators/pointers), `<deque>`, `<queue>` (`queue`, `priority_queue`), `<stack>`, `<vector>::assign`, and `<charconv>` (`to_chars` / `from_chars` for base 2..=36 integers and `float`/`double`).
+- **Verification (`MC-12.1`):**
+  - Host: `tests/ports_boundary_host.rs` and `tests/posix_host.rs` PASS (including `fnmatch` & `dlfcn` unit tests and `x86_64` + `aarch64` static-PIE `check_elf.py` validation across `posix_smoke`, `cxx23_smoke`, `mixed_ffi_smoke`, and `rust_std_smoke`).
+  - QEMU: `tests/qemu_smoke.py --suites posix` PASS on **both** `x86_64` (`OVMF.fd`) and `aarch64` (`AAVMF_CODE.fd`), verifying nested `setjmp`/`longjmp` callee-saved GP + FP preservation across clobber frames, `sigsetjmp`/`siglongjmp` signal-mask restoration, `abort()` -> `SIGABRT` catch, `getopt_long`, `fnmatch`, `mktime`/`strftime`, `mkdtemp`/`mkstemp`/`realpath`/`tmpfile`, `dlopen`/`dlerror`, and all C++23 associative/hash/adapter containers, `<tuple>`, `<bit>`, and `<charconv>`, with zero faults and exact kernel heap reclamation.
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0004](650-DEV-0004-cxx23-containers-and-mixed-rust-ffi.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

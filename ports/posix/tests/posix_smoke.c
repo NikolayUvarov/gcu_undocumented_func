@@ -1,10 +1,13 @@
-/* End-to-end C11 + POSIX verification program for MIND Core (`ports/posix/`, 650-DEV-0002 & 650-DEV-0003 Phase A). */
+/* End-to-end C11 + POSIX verification program for MIND Core (`ports/posix/`, 650-DEV-0002, 650-DEV-0003 & 650-DEV-0005). */
 #include <arpa/inet.h>
 #include <assert.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fnmatch.h>
+#include <getopt.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
@@ -14,6 +17,8 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -336,12 +341,375 @@ static int check_pipe_poll_math_clock_pthread(void) {
         return 1;
     }
 
-    if (pthread_key_create(&g_tls_key, key_dtor) != 0 ||
+    if ( pthread_key_create(&g_tls_key, key_dtor) != 0 ||
         pthread_setspecific(g_tls_key, (void *)(uintptr_t)777U) != 0 ||
         (uintptr_t)pthread_getspecific(g_tls_key) != 777U) {
         fprintf(stderr, "pthread_key failed\n");
         return 1;
     }
+    return 0;
+}
+
+static volatile sig_atomic_t g_usr1_hits = 0;
+static volatile sig_atomic_t g_usr2_hits = 0;
+static sigjmp_buf g_abrt_jmp;
+
+static void on_sigusr1(int sig) {
+    if (sig == SIGUSR1) {
+        g_usr1_hits += 1;
+    }
+}
+
+static void on_sigusr2(int sig) {
+    if (sig == SIGUSR2) {
+        g_usr2_hits += 10;
+    }
+}
+
+static void on_sigabrt_catch(int sig) {
+    if (sig == SIGABRT) {
+        siglongjmp(g_abrt_jmp, 91);
+    }
+}
+
+__attribute__((noinline))
+static uint64_t opaque_u64(uint64_t x) {
+    volatile uint64_t v = x;
+    return v;
+}
+
+__attribute__((noinline))
+static double opaque_f64(double x) {
+    volatile double v = x;
+    return v;
+}
+
+__attribute__((noinline))
+static void clobber_callee_regs_and_longjmp(jmp_buf env, int code) {
+    /* Force live values into callee-saved GP (rbx, r12..r15 / x19..x28) and FP (d8..d15) across a call,
+     * then jump directly out via longjmp without running this frame's epilogue. */
+    uint64_t g0 = opaque_u64(0x1111222233334444ULL);
+    uint64_t g1 = opaque_u64(0x5555666677778888ULL);
+    uint64_t g2 = opaque_u64(0x9999AAAABBBBCCCCULL);
+    uint64_t g3 = opaque_u64(0xDDDDEEEEFFFF0001ULL);
+    uint64_t g4 = opaque_u64(0x123456789ABCDEF0ULL);
+    uint64_t g5 = opaque_u64(0x0FEDCBA987654321ULL);
+    double d0 = opaque_f64(-901.5);
+    double d1 = opaque_f64(-902.5);
+    double d2 = opaque_f64(-903.5);
+    double d3 = opaque_f64(-904.5);
+    double d4 = opaque_f64(-905.5);
+    double d5 = opaque_f64(-906.5);
+    double d6 = opaque_f64(-907.5);
+    double d7 = opaque_f64(-908.5);
+    uint64_t sink_g = opaque_u64(g0 ^ g1 ^ g2 ^ g3 ^ g4 ^ g5);
+    double sink_d = opaque_f64(d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7);
+    if (sink_g == 42ULL && sink_d == 42.0) {
+        return;
+    }
+    longjmp(env, code);
+}
+
+__attribute__((noinline))
+static int middle_setjmp_trampoline(int jump_code, int *nested_out) {
+    jmp_buf outer_env;
+    jmp_buf inner_env;
+    volatile int stage = 0;
+
+    int rc = setjmp(outer_env);
+    if (rc != 0) {
+        *nested_out = stage;
+        return rc;
+    }
+    stage = 10;
+    int irc = setjmp(inner_env);
+    if (irc == 0) {
+        stage = 20;
+        clobber_callee_regs_and_longjmp(inner_env, 33);
+        return -100;
+    }
+    if (irc != 33 || stage != 20) {
+        return -200;
+    }
+    stage = 30;
+    clobber_callee_regs_and_longjmp(outer_env, jump_code);
+    return -300;
+}
+
+__attribute__((noinline))
+static int verify_setjmp_preserves_caller_gp_and_fp(int jump_code, int expected_ret) {
+    uint64_t r0 = opaque_u64(101);
+    uint64_t r1 = opaque_u64(202);
+    uint64_t r2 = opaque_u64(303);
+    uint64_t r3 = opaque_u64(404);
+    uint64_t r4 = opaque_u64(505);
+    uint64_t r5 = opaque_u64(606);
+    double f0 = opaque_f64(1.25);
+    double f1 = opaque_f64(2.50);
+    double f2 = opaque_f64(3.75);
+    double f3 = opaque_f64(5.00);
+    double f4 = opaque_f64(6.25);
+    double f5 = opaque_f64(7.50);
+    double f6 = opaque_f64(8.75);
+    double f7 = opaque_f64(10.00);
+
+    int nested_stage = 0;
+    int got = middle_setjmp_trampoline(jump_code, &nested_stage);
+    uint64_t rsum = r0 + r1 + r2 + r3 + r4 + r5;
+    double fsum = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7;
+    if (got != expected_ret || nested_stage != 30) {
+        fprintf(stderr, "setjmp return/stage mismatch: got=%d expected=%d stage=%d\n", got, expected_ret, nested_stage);
+        return 1;
+    }
+    if (rsum != 2121ULL || fabs(fsum - 45.0) > 1e-9) {
+        fprintf(stderr, "setjmp callee-saved GP/FP corrupted: rsum=%" PRIu64 " fsum=%.6f\n", rsum, fsum);
+        return 1;
+    }
+    return 0;
+}
+
+static int check_setjmp_signal_getopt_fnmatch_fs_time(void) {
+    /* 1. setjmp/longjmp: longjmp(env, 0) must yield 1, plus nonzero value & GP/FP preservation across clobber. */
+    if (verify_setjmp_preserves_caller_gp_and_fp(0, 1) != 0) return 1;
+    if (verify_setjmp_preserves_caller_gp_and_fp(42, 42) != 0) return 1;
+
+    /* 2. <signal.h>, sigprocmask, sigsetjmp/siglongjmp mask restoration, and abort() -> SIGABRT. */
+    g_usr1_hits = 0;
+    g_usr2_hits = 0;
+    if (signal(SIGUSR1, on_sigusr1) == SIG_ERR) {
+        fprintf(stderr, "signal(SIGUSR1) failed\n");
+        return 1;
+    }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_sigusr2;
+    if (sigemptyset(&sa.sa_mask) != 0 || sigaction(SIGUSR2, &sa, NULL) != 0) {
+        fprintf(stderr, "sigaction(SIGUSR2) failed\n");
+        return 1;
+    }
+    if (raise(SIGUSR1) != 0 || kill(getpid(), SIGUSR2) != 0 || g_usr1_hits != 1 || g_usr2_hits != 10) {
+        fprintf(stderr, "raise/kill self failed: usr1=%d usr2=%d\n", (int)g_usr1_hits, (int)g_usr2_hits);
+        return 1;
+    }
+    errno = 0;
+    if (kill(99999, SIGUSR1) != -1 || errno != ENOSYS) {
+        fprintf(stderr, "expected ENOSYS for cross-PID kill, got errno=%d\n", errno);
+        return 1;
+    }
+
+    sigjmp_buf senv;
+    int sret = sigsetjmp(senv, 1);
+    if (sret == 0) {
+        sigset_t block_usr1;
+        sigemptyset(&block_usr1);
+        sigaddset(&block_usr1, SIGUSR1);
+        sigprocmask(SIG_BLOCK, &block_usr1, NULL);
+        /* Masked SIGUSR1 does not fire while blocked. */
+        raise(SIGUSR1);
+        if (g_usr1_hits != 1) {
+            fprintf(stderr, "blocked SIGUSR1 fired unexpectedly\n");
+            return 1;
+        }
+        siglongjmp(senv, 7);
+    }
+    if (sret != 7) {
+        fprintf(stderr, "sigsetjmp returned %d != 7\n", sret);
+        return 1;
+    }
+    /* siglongjmp must have restored the unblocked signal mask. */
+    raise(SIGUSR1);
+    if (g_usr1_hits != 2) {
+        fprintf(stderr, "siglongjmp did not restore signal mask: hits=%d\n", (int)g_usr1_hits);
+        return 1;
+    }
+
+    if (signal(SIGABRT, on_sigabrt_catch) == SIG_ERR) {
+        fprintf(stderr, "signal(SIGABRT) failed\n");
+        return 1;
+    }
+    int abrt_rc = sigsetjmp(g_abrt_jmp, 1);
+    if (abrt_rc == 0) {
+        abort();
+    }
+    signal(SIGABRT, SIG_DFL);
+    if (abrt_rc != 91) {
+        fprintf(stderr, "abort() -> SIGABRT catch mismatch: %d\n", abrt_rc);
+        return 1;
+    }
+
+    /* 3. <getopt.h>: getopt_long short, attached, separate, --long=val, flag pointer, -- terminator. */
+    char a0[] = "psmoke";
+    char a1[] = "-vn12";
+    char a2[] = "-k";
+    char a3[] = "alpha";
+    char a4[] = "--output=ram.out";
+    char a5[] = "--flag";
+    char a6[] = "--";
+    char a7[] = "pos1";
+    char *gargv[] = { a0, a1, a2, a3, a4, a5, a6, a7, NULL };
+    int gargc = 8;
+    int flag_box = 0;
+    const struct option lopts[] = {
+        { "output", required_argument, NULL, 'o' },
+        { "flag",   no_argument,       &flag_box, 99 },
+        { NULL,     0,                 NULL, 0 },
+    };
+    optind = 0;
+    opterr = 0;
+    bool saw_v = false;
+    int n_val = 0;
+    const char *k_val = NULL;
+    const char *o_val = NULL;
+    int opt_ch;
+    while ((opt_ch = getopt_long(gargc, gargv, "vn:k:o:", lopts, NULL)) != -1) {
+        switch (opt_ch) {
+            case 'v': saw_v = true; break;
+            case 'n': n_val = atoi(optarg); break;
+            case 'k': k_val = optarg; break;
+            case 'o': o_val = optarg; break;
+            case 0: break;
+            default:
+                fprintf(stderr, "unexpected getopt_long return: %d\n", opt_ch);
+                return 1;
+        }
+    }
+    if (!saw_v || n_val != 12 || !k_val || strcmp(k_val, "alpha") != 0 ||
+        !o_val || strcmp(o_val, "ram.out") != 0 || flag_box != 99 ||
+        optind != 7 || strcmp(gargv[optind], "pos1") != 0) {
+        fprintf(stderr, "getopt_long verification failed (optind=%d)\n", optind);
+        return 1;
+    }
+
+    /* 4. <fnmatch.h> */
+    if (fnmatch("*.c", "posix_smoke.c", 0) != 0 ||
+        fnmatch("a/*/c", "a/b/c", FNM_PATHNAME) != 0 ||
+        fnmatch("a/*/c", "a/b/d/c", FNM_PATHNAME) != FNM_NOMATCH ||
+        fnmatch(".*", ".hidden", FNM_PERIOD) != 0 ||
+        fnmatch("*", ".hidden", FNM_PERIOD) != FNM_NOMATCH ||
+        fnmatch("src_[!0-9]?.RS", "src_ab.rs", FNM_CASEFOLD) != 0) {
+        fprintf(stderr, "fnmatch checks failed\n");
+        return 1;
+    }
+
+    /* 5. <time.h>: mktime, gmtime_r, localtime_r, difftime, strftime. */
+    struct tm t_in;
+    memset(&t_in, 0, sizeof(t_in));
+    t_in.tm_year = 2026 - 1900;
+    t_in.tm_mon = 11; /* December */
+    t_in.tm_mday = 11;
+    t_in.tm_hour = 23;
+    t_in.tm_min = 30;
+    t_in.tm_sec = 45;
+    time_t epoch = mktime(&t_in);
+    struct tm t_out;
+    if (epoch <= 0 || !localtime_r(&epoch, &t_out) ||
+        t_out.tm_year != 126 || t_out.tm_mon != 11 || t_out.tm_mday != 11 ||
+        t_out.tm_hour != 23 || t_out.tm_min != 30 || t_out.tm_sec != 45) {
+        fprintf(stderr, "mktime/localtime_r round-trip failed: epoch=%" PRId64 "\n", (int64_t)epoch);
+        return 1;
+    }
+    if (fabs(difftime(epoch + 90, epoch) - 90.0) > 1e-9) {
+        fprintf(stderr, "difftime mismatch\n");
+        return 1;
+    }
+    char tbuf[64];
+    if (strftime(tbuf, sizeof(tbuf), "%F %T %Z", &t_out) == 0 ||
+        strcmp(tbuf, "2026-12-11 23:30:45 UTC") != 0) {
+        fprintf(stderr, "strftime mismatch: '%s'\n", tbuf);
+        return 1;
+    }
+
+    /* 6. mkdtemp, mkstemp, realpath, tmpfile. */
+    char dtpl[] = "/ram/td_XXXXXX";
+    if (!mkdtemp(dtpl)) {
+        fprintf(stderr, "mkdtemp failed: %s\n", strerror(errno));
+        return 1;
+    }
+    char ftpl[64];
+    snprintf(ftpl, sizeof(ftpl), "%s/tf_XXXXXX", dtpl);
+    int tfd = mkstemp(ftpl);
+    if (tfd < 0) {
+        fprintf(stderr, "mkstemp failed: %s\n", strerror(errno));
+        rmdir(dtpl);
+        return 1;
+    }
+    if (write(tfd, "MKSTEMP", 7) != 7) {
+        close(tfd);
+        unlink(ftpl);
+        rmdir(dtpl);
+        return 1;
+    }
+    close(tfd);
+
+    char messy[128];
+    const char *base_dir = dtpl + 5; /* after "/ram/" */
+    const char *base_file = strrchr(ftpl, '/') + 1;
+    snprintf(messy, sizeof(messy), "/ram/../ram/%s/./%s", base_dir, base_file);
+    char resolved[128];
+    if (!realpath(messy, resolved) || strcmp(resolved, ftpl) != 0) {
+        fprintf(stderr, "realpath mismatch: got '%s', expected '%s'\n", resolved, ftpl);
+        unlink(ftpl);
+        rmdir(dtpl);
+        return 1;
+    }
+    char *alloc_rp = realpath(messy, NULL);
+    if (!alloc_rp || strcmp(alloc_rp, ftpl) != 0) {
+        fprintf(stderr, "realpath(NULL) mismatch\n");
+        free(alloc_rp);
+        unlink(ftpl);
+        rmdir(dtpl);
+        return 1;
+    }
+    free(alloc_rp);
+    unlink(ftpl);
+    rmdir(dtpl);
+
+    FILE *tf = tmpfile();
+    if (!tf) {
+        fprintf(stderr, "tmpfile() failed: %s\n", strerror(errno));
+        return 1;
+    }
+    fprintf(tf, "TMP-OK-%d\n", 6505);
+    fflush(tf);
+    fseek(tf, 0, SEEK_SET);
+    char tf_line[32];
+    memset(tf_line, 0, sizeof(tf_line));
+    if (!fgets(tf_line, sizeof(tf_line), tf) || strcmp(tf_line, "TMP-OK-6505\n") != 0) {
+        fprintf(stderr, "tmpfile readback failed: '%s'\n", tf_line);
+        fclose(tf);
+        return 1;
+    }
+    fclose(tf);
+
+    /* Verify tmpfile() unlinked its backing file in /ram on fclose. */
+    DIR *ram_dir = opendir("/ram");
+    if (!ram_dir) {
+        fprintf(stderr, "opendir /ram failed\n");
+        return 1;
+    }
+    struct dirent *rent;
+    while ((rent = readdir(ram_dir)) != NULL) {
+        if (strncmp(rent->d_name, ".tmp_", 5) == 0) {
+            fprintf(stderr, "tmpfile left unlinked file behind: %s\n", rent->d_name);
+            closedir(ram_dir);
+            return 1;
+        }
+    }
+    closedir(ram_dir);
+
+    /* 7. <dlfcn.h>: honest static-PIE refusal (MC-12.3). */
+    (void)dlerror();
+    if (dlopen("libplugin.so", RTLD_NOW) != NULL) {
+        fprintf(stderr, "expected NULL from dlopen on static-PIE MIND Core\n");
+        return 1;
+    }
+    const char *dl_msg = dlerror();
+    if (!dl_msg || !strstr(dl_msg, "unsupported on static-PIE MIND Core") || dlerror() != NULL) {
+        fprintf(stderr, "dlerror contract mismatch\n");
+        return 1;
+    }
+
+    printf("POSIX_SETJMP_HELPERS PASS\n");
     return 0;
 }
 
@@ -423,6 +791,7 @@ int main(int argc, char **argv, char **envp) {
     if (check_allocator_and_arena_mmap() != 0) return 1;
     if (check_vfs_and_file_mmap() != 0) return 1;
     if (check_pipe_poll_math_clock_pthread() != 0) return 1;
+    if (check_setjmp_signal_getopt_fnmatch_fs_time() != 0) return 1;
 
     for (int i = 1; i + 2 < argc; ++i) {
         if (strcmp(argv[i], "--tcp") == 0) {

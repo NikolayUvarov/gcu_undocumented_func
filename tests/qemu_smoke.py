@@ -14006,6 +14006,7 @@ def posix_check(args, disk):
         c_out = vm.command(f"psmoke --tcp 10.0.2.2 {port}", timeout=90)
         require_all(
             c_out,
+            "POSIX_SETJMP_HELPERS PASS",
             "POSIX_TCP PASS",
             "POSIX_SMOKE PASS",
             "POSIX_KEY_DTOR tag=777 PASS",
@@ -14015,6 +14016,7 @@ def posix_check(args, disk):
         cxx_out = vm.command(f"cxx23 --tcp 10.0.2.2 {port}", timeout=90)
         require_all(
             cxx_out,
+            "CXX23_STL_EXT PASS",
             "CXX23_TCP PASS",
             "CXX23_SMOKE PASS",
             "CXX23_GLOBAL_DTOR magic=c0de2023 PASS",
@@ -14037,12 +14039,14 @@ def posix_check(args, disk):
         assert seen_pings == ["posix_c11", "cxx23", "mix_ffi", "rust_std"], seen_pings
         assert "FAULT PID=" not in vm.command("faults")
         assert heap_used(vm) == baseline
-        print("PASS: posix (650-DEV-0002..0004): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust `mind_std` "
+        print("PASS: posix (650-DEV-0002..0005): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust `mind_std` "
               "`staticlib` FFI (`mixffi`), and standalone Rust `mind_std` (`rstd`) cross-compiled via `ports/toolchain/` "
               "against `libmind_posix.a`, arena & hardware `PROT_READ` file `mmap`, VFS, `stdio`/`math`/`locale`, "
-              "`pipe2` + `poll`/`select`, clocks + `getrandom`, C++23 STL containers/monadic `optional`/`variant`, "
-              "shared-heap FFI, honest `ENOSYS`/`Unsupported` on `pthread_create`/`fork`/`thread::spawn`, and "
-              "`SLOT_NETWORK` TCP sockets", flush=True)
+              "`setjmp`/`longjmp`/`sigsetjmp` GP+FP preservation, `<signal.h>` + `abort()` `SIGABRT`, `getopt_long`, "
+              "`fnmatch`, `mktime`/`strftime`, `mkstemp`/`mkdtemp`/`realpath`/`tmpfile`, `<dlfcn.h>` static-PIE refusal, "
+              "`pipe2` + `poll`/`select`, clocks + `getrandom`, C++23 STL (`tuple`, `unordered_map`/`set`, AVL `map`/`set`, "
+              "`deque`/`queue`/`stack`, `bit`, `charconv`, `optional`/`variant`), shared-heap FFI, honest `ENOSYS` on "
+              "`pthread_create`/`fork`/`kill`/`thread::spawn`, and `SLOT_NETWORK` TCP sockets", flush=True)
     finally:
         vm.close()
         server.shutdown()

@@ -86,7 +86,12 @@ template <class... T>
 using index_sequence_for = make_index_sequence<sizeof...(T)>;
 
 template <class T> struct tuple_size;
+template <class T> struct tuple_size<const T> : tuple_size<T> {};
 template <size_t I, class T> struct tuple_element;
+template <size_t I, class T>
+struct tuple_element<I, const T> {
+    using type = add_const_t<typename tuple_element<I, T>::type>;
+};
 
 template <class T1, class T2>
 struct pair {

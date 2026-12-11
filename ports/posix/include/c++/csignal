@@ -1,0 +1,9 @@
+#ifndef _MIND_POSIX_CXX_CSIGNAL
+#define _MIND_POSIX_CXX_CSIGNAL
+#include <signal.h>
+namespace std {
+using ::raise;
+using ::sig_atomic_t;
+using ::signal;
+}
+#endif

@@ -3,6 +3,7 @@
 //! (650-DEV-0002 Phase A).
 
 use alloc::boxed::Box;
+use alloc::ffi::CString;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_long, c_longlong, c_uint, c_ulong, c_ulonglong, c_void, VaList};
@@ -30,11 +31,21 @@ pub struct CFile {
     pub err: bool,
     pub unget: Option<u8>,
     pub wbuf: Vec<u8>,
+    pub unlink_on_close: Option<CString>,
 }
 
 impl CFile {
     const fn static_stream(fd: c_int, mode: c_int) -> Self {
-        Self { fd, close_on_drop: false, mode, eof: false, err: false, unget: None, wbuf: Vec::new() }
+        Self {
+            fd,
+            close_on_drop: false,
+            mode,
+            eof: false,
+            err: false,
+            unget: None,
+            wbuf: Vec::new(),
+            unlink_on_close: None,
+        }
     }
 
     pub unsafe fn flush_write(&mut self) -> c_int {
@@ -177,6 +188,7 @@ pub unsafe extern "C" fn fopen(pathname: *const c_char, mode: *const c_char) -> 
         err: false,
         unget: None,
         wbuf: Vec::new(),
+        unlink_on_close: None,
     }));
     (*OPEN_STREAMS.0.get()).push(fp);
     fp
@@ -197,6 +209,30 @@ pub unsafe extern "C" fn fdopen(fd: c_int, mode: *const c_char) -> *mut CFile {
         err: false,
         unget: None,
         wbuf: Vec::new(),
+        unlink_on_close: None,
+    }));
+    (*OPEN_STREAMS.0.get()).push(fp);
+    fp
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tmpfile() -> *mut CFile {
+    init_lazy();
+    let mut tmpl = *b"/ram/.mind_tmp_XXXXXX\0";
+    let fd = crate::fs_ext_c::mkstemp(tmpl.as_mut_ptr() as *mut c_char);
+    if fd < 0 {
+        return ptr::null_mut();
+    }
+    let unlink_path = CString::new(&tmpl[..tmpl.len() - 1]).ok();
+    let fp = Box::into_raw(Box::new(CFile {
+        fd,
+        close_on_drop: true,
+        mode: _IOFBF,
+        eof: false,
+        err: false,
+        unget: None,
+        wbuf: Vec::new(),
+        unlink_on_close: unlink_path,
     }));
     (*OPEN_STREAMS.0.get()).push(fp);
     fp
@@ -229,6 +265,9 @@ pub unsafe extern "C" fn fclose(stream: *mut CFile) -> c_int {
     }
     let boxed = Box::from_raw(stream);
     let rc2 = if boxed.close_on_drop { close(boxed.fd) } else { 0 };
+    if let Some(ref cpath) = boxed.unlink_on_close {
+        let _ = unlink(cpath.as_ptr());
+    }
     if rc1 == EOF || rc2 < 0 { EOF } else { 0 }
 }
 

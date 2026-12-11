@@ -223,6 +223,7 @@ pub extern "C" fn _Exit(status: c_int) -> ! {
 
 #[no_mangle]
 pub unsafe extern "C" fn abort() -> ! {
+    crate::signal_c::dispatch_sigabrt_on_abort();
     flush_all_streams();
     mind::process::log(b"POSIX ABORT\n");
     mind::process::exit_with(134)

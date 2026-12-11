@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iterator>
 
 namespace std {
@@ -197,6 +198,13 @@ constexpr string_view operator""sv(const char *str, size_t len) noexcept {
 #pragma GCC diagnostic pop
 } // namespace string_view_literals
 } // namespace literals
+
+template <>
+struct hash<string_view, void> {
+    size_t operator()(string_view sv) const noexcept {
+        return __hash_detail::__fnv1a_bytes(sv.data(), sv.size());
+    }
+};
 
 } // namespace std
 
