@@ -308,7 +308,7 @@ Numbered on 2026-12-12 as [950-APP-0186](950-APP-0186-mind-tui-widgets-for-the-c
 
 ## Link-console msh waits for an existing foreground wm (MOB, 2026-12-12)
 
-Numbered on 2026-12-12 as [205-APP-0182](205-APP-0182-a-script-waits-only-for-what-it-started.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
+Numbered on 2026-12-12 as [205-APP-0182](../issues-done/205-APP-0182-a-script-waits-only-for-what-it-started.done). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
 ## The shell and the tools in the proxy-only mode (the maintainer, 2026-12-12, for [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md))
 
