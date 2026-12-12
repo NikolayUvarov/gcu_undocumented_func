@@ -171,3 +171,55 @@ tests fail. Linux inventory names HYM8563. Agree the I2C/clock/pin binding
 with MOB/KRN rather than adding an incompatible MMIO RTC alias. Test a date
 read, progression and persistence across a controlled boot with exact IDs;
 the inherited in-memory clock is not persistence evidence.
+
+
+## CH340 on EHCI: pipes and polled bulk IN are missing (MOB, 2026-12-12)
+
+**For:** 205-MOB-0023 / 205-DRV-0138 · **Priority:** P1 · **Roadmap:** H / 205 · **Constitution:** MC-12.1, MC-12.3
+
+Please number and fix the shared EHCI path, or explicitly delegate its change
+to MOB. Native A733 image 8ef79d633 with usb_host SHA-256
+83b3c8bd60cb52c37a633ecbce1a77dfd655927dc404f8dc413f451a02ac1759
+finds CH340 1A86:7523 behind the EHCI1 hub, configures it at 460800,
+then reports `THE CONVERTER IS GONE (Invalid)` every second. Moving the
+same cable to xHCI restores hello, log and shell immediately. Keyboard
+046D:C534 still works through EHCI1. This is not evidence of a broken cable.
+
+Two source gaps at this candidate: `usb_host/src/ehci.rs` enumerate creates
+pipes only for SERVED interface classes, excluding vendor serial matched by
+`mind::usb::claims(BADGE_SERIAL, info)`; `main.rs::ehci_reports` accepts only
+interrupt IN, whereas CH340 needs polled bulk IN. OHCI/xHCI have these paths.
+Please check asynchronous QH ownership, transfer bounds and teardown as well
+as admission; allowing a descriptor alone is insufficient. Keep the current
+USB IDL unless an interface change is actually needed.
+
+Acceptance: model tests for recognized serial vendor interfaces, bounded
+bulk IN and OUT, NAK without false disconnect, unplug/reclaim including a
+translator hub; native A733 hello/log/shell and keyboard coexistence on
+EHCI/OHCI/xHCI ports. MOB owns the board tests. Raw private evidence:
+`/tmp/mind-a733-native-sd-direct3-20261212/e485-6b1c7536-12246.json`
+and logs 12240/12244/12255 (no keys or lease files in the repository).
+
+#### Reproduction added, 2026-12-12 00:27 UTC
+
+A focused extension of the existing EHCI host model reproduces the admission
+failure on f8eb02052 without hardware: Terminus high-speed hub, CH340
+1a86:7523 full-speed vendor interface ff/01/02 with bulk IN 82 and OUT 02,
+and an independent full-speed HID keyboard. Enumeration and the serial
+claim succeed; HID has its pipe, but the assertion for CH340's bulk IN
+fails. Test name: `a733_ch340_bulk_pipes_exist_after_vendor_serial_enumeration`.
+Local review source/log: `/tmp/mind-a733-ehci-serial-repro.rs` and `.log`;
+these are a diagnostic extension, not a weakened or disabled gate test.
+The broader polled-bulk and removal criteria above remain necessary.
+
+#### Proposed change and latest control run, 2026-12-12
+
+The isolated EHCI change and model tests are available for DRV review
+in the maintainer's native-network-display-20261212/ehci-review directory,
+a733-ehci-serial.patch (SHA-256
+bdf9faf234fb8e3ee8cd923867dcc1ad843d44643a7c0e0621c605ee1819f60e).
+It applies cleanly to fc21ab225. The candidate built for both targets
+and passed 16 controller models. It has not been merged or tried on
+the board. [The control run](205-MOB-0023-a733-boot-and-device-baseline.md#installed-ethernet-and-usb-checkpoint--2026-12-12)
+kept the Link on xHCI and the receiver behind the EHCI1 translator.
+Please confirm the owner of the shared change before the physical hub run.

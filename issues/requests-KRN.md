@@ -127,8 +127,34 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
    - Only `init` and `loader` hold `CAP_KIND_SPAWN`, and `loader::run` transfers no endpoints to the child. Multi-process applications (`264`'s `Hub` starting `WebContent`, `RequestServer` and `ImageDecoder` over capability-passing IPC transports; `650` stage 3–4 build drivers) need to spawn helpers with attenuated capabilities.
    - **Asked:** let a signed package in `data/apps/<name>/` name the helper binaries in its own package that it may start, spawning them with subsets of the caller's own capabilities and quotas (MC-3.1, MC-3.4, MC-3.13) and receiving child exit notices/codes (`TASK_WATCH`) without holding global `SLOT_CONTROL`.
 
+## Writable private Effector state on an A733 Live boot (MOB, 2026-12-12)
+
+**For:** 205-MOB-0023 and 205-DRV-0140; MC-3.1, MC-6.6, MC-12.1, MC-12.3.
+
+Native Ethernet now passes DHCP, ICMP, DNS and authenticated TLS. The current
+A733 boot uses a read-only Live volume in RAM. `private_dir_of` / `make_dir`
+for effector and effector_gw still address the boot volume's system folders;
+agent startup requires a writable private directory and journal. The xHCI
+cable's analogous Live scope already uses ram: through KRN-0346.
+
+Please number/review a supported Live path (MOB can implement if delegated),
+or specify the intended prerequisite. Keep owner configuration/policy read-only,
+keep each service's writable scope separate and narrow, never lend the whole
+RAM disk, and report volatile state explicitly. Do not claim durable replay,
+persistent updates or a permanent identity from RAM. Coordinate agent path
+handling with EFF; no ABI or policy weakening is requested. A network session
+would allow all-port USB qualification with an independent observation path.
+
+Reproduced with an explicit pinned token-none configuration on installed
+image 8bfd4fefe. The service received its network grant but reported
+`CANNOT WRITE system/effector/machine`. The gateway could not write its
+audit and the agent retried at about 31 s intervals. A direct program run
+was refused as expected (12461, see docs/effector/README.md). A supported
+init launch with private storage is required. The subsequent cable-only
+boot b4431abd1 omits those services, leaving the missing scopes unresolved.
+
 ## Include `msg` in the network QEMU gate groups (from `COM`, 2026-12-11, for `950-COM-0003`)
 
 **Asked by:** the communication clients track (`COM`, `agy/COM-clients`), 2026-12-11 · **For:** [950](950-our-own-micro-messenger.md) (`950-COM-0001..0003`, in `LANDING/`) · **Constitution:** MC-12.1
 
-Once `agy/COM-clients` (`950-COM-0001..0003`: `mmp/`, `tools/msgd/` and `msg/`, with `--suites msg` passing on both `x86_64` and `aarch64`) lands in `main`, add `msg` to the network QEMU gate groups in `scripts/ci_local.sh` and `.github/workflows/ci.yml` (`x86: network, TLS and Effector` and `aarch64: network, TLS and Effector`).
+Once `agy/COM-clients` (`950-COM-0001..0003`: `mmp/`, `tools/msgd/` and `msg/`, with `--suites msg` passing on both `x86_64` and `aarch64`) lands in `main`, add `msg` to the network QEMU gate groups in `scripts/ci_local.sh` and `.github/workflows/ci.yml` (`x86: network, TLS and Effector` and `aarch64: network, TLS and Effector`), include `mail` and `tgtxt` alongside `msg` once `agy/261-COM-0004-mail-and-tgtxt` (`261-COM-0004..0005`, `253-COM-0006..0007`) lands, and include `www` once `agy/255-COM-0008-www-and-tui-clients` (`255-COM-0008`, `950-COM-0009`) lands (and `ask,agent` once `agy/AGT-agents` `260-AGT-0001..0003` lands).

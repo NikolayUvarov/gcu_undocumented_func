@@ -1,7 +1,8 @@
 # A733 microSD qualification notes (205-MOB-0025)
 
-This is a source comparison, not native MIND storage evidence. The working
-Ubuntu card and boot package must remain unchanged during first reads.
+This records source qualification, model/QEMU checks and a native trial
+whose cable was disconnected, not successful native MIND storage. The working Ubuntu card
+and boot package must remain unchanged during first reads.
 
 ## Sources
 
@@ -24,9 +25,9 @@ Ubuntu card and boot package must remain unchanged during first reads.
 | Item | Qualified source fact | Consequence for MIND |
 | --- | --- | --- |
 | Command/data registers | GCTRL 0x00, CLKCR 0x04, CMD 0x18, RINT 0x38, STATUS 0x3c, FIFO 0x200 | Existing bounded PIO logic is a candidate for reuse; equal offsets alone do not qualify the controller. |
-| Revision | Version register 0x300; the vendor tests low 24 bits **at least** 0x050300 for the v5p3 descriptor-address shift | This is a threshold, not the measured A733 revision; the observed value is 0x02050530. Check the qualified revision before commands; the current minimum MMIO span ends at the FIFO. |
+| Revision | Version register 0x300; the vendor tests low 24 bits **at least** 0x050300 for the v5p3 descriptor-address shift | This is a threshold, not the measured A733 revision; the observed value is 0x02050530. Check the qualified revision before commands; this profile requires a span through 0x303, beyond the legacy FIFO span. |
 | Timing | NTSR bit 31 selects the two-times SDR mode | Divider zero has a factor of two in this mode. Do not describe it as an undivided card clock. |
-| Delays | DRV_DL 0x140, SAMP_DL 0x144 and NTSR are saved/restored by the vendor | MIND currently preserves NTSR/SAMP_DL but not DRV_DL; qualify preservation across resets. |
+| Delays | DRV_DL 0x140, SAMP_DL 0x144 and NTSR are saved/restored by the vendor | The qualified profile also preserves DRV_DL across initialization and error resets; legacy profiles do not access it. |
 | FIFO | 1024 bytes; STATUS count starts at bit 17 | Existing 512-byte PIO blocks fit. This does not establish throughput or recovery. |
 | CCU | Module clock 0x02002000 + 0x0d00; gate bit 31, oscillator mux 0, N/M dividers | Validate the live retained clock before applying the driver's identification divider. |
 | Gate/reset | CCU +0x0d0c bits 0/16 | Read and check before binding; no broad CCU grant to the block driver. |
@@ -55,8 +56,9 @@ read the following registers before loading MIND `3d1b323c4c07`:
 The module oscillator/mux/dividers, retained gate/reset and new timing bit
 match the source-derived 24 MHz module / 12 MHz SDR card setting. PF0–5 have
 function 2 and pull-ups; PF6 reads high in this snapshot even with the working
-card, so it must not become an assumed active-low presence gate. The voltage
-selection register is captured; its bank encoding is not yet qualified.
+card, so it must not become an assumed active-low presence gate. The +0x40
+word above is not the PF supply selector; +0x70 was not captured by this
+probe. The distinction matters for the additional check below.
 
 The version's low 24 bits are **0x050530**, not 0x050300. The earlier source
 table incorrectly described the vendor's minimum threshold as a revision.
@@ -86,3 +88,118 @@ Before enabling that binding:
    as the comparison. No `mmc-write` policy is enabled for the Ubuntu card.
 4. Establish a separately owned scratch region before write/flush/restart
    checks. Persistent slots/rollback need their own successful native runs.
+
+## Bounded profile implementation — 2026-12-11
+
+`sunxi_mmc` now has an explicit `a733-sd-24m` profile for revision
+`0x02050530`. Before issuing a command it refuses active DMA/reset/DDR,
+unknown revision, or a changed firmware width/clock/delay tuple. It retains
+DRV_DL together with NTSR and SAMP_DL across initialization and error
+recovery. Identification uses a conservative divider of 65; transfers use
+the qualified 12 MHz SDR clock without a high-speed CMD6 switch. H5/H618
+continue through their existing profile.
+
+The delegated init binding checks the enabled board, SD, CCU and pinctrl
+nodes and their exact register ranges. It examines only five normal RW
+configuration words with `node_update(mask=0)`: that API writes the unchanged
+word back before reading it, so this is **not** a side-effect-free MMIO-read
+API. No W1C/status register is accessed this way. No CCU or pinctrl capability
+is passed to the driver. The service receives only the SD MMIO page and its
+block endpoint; polling PIO needs no DMA buffer or interrupt grant. The
+existing `ro` default remains; this trial does not enable `mmc-write`.
+
+The PF voltage selector is PIO +0x70, separate from the +0x40 snapshot above.
+Pinned vendor `pinctrl-sunxi.c`'s `sunxi_power_auto_switch_pf` writes 0 for
+1.8 V and 1 for 3.3 V. The profile requires exactly 1. This checks the
+**selected** supply, not its physical voltage; feedback at +0x48 differs
+between SoC revisions and is not used as a guessed voltage measurement.
+The previous EFI snapshot did not capture +0x70, so the first native trial
+may refuse this additional check. Such refusal must remain diagnostic,
+not be bypassed to make a card appear.
+
+Additional inspected vendor sources, at the same pinned Linux commit:
+
+- [pinctrl-sunxi.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/pinctrl/pinctrl-sunxi.c), SHA-256 `472a5e2adc86a57bc01a7bfcc6426a6b341380584e073bd067ccccd7a5097dce`.
+- [pinctrl-sunxi.h](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/pinctrl/pinctrl-sunxi.h), SHA-256 `64dce7ca6fa48e692ff8c318f4c5d23fd4e6b7515ddc8a83fe510f84e9efa528`.
+- [pinctrl-sun60iw2.c](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/pinctrl/pinctrl-sun60iw2.c), SHA-256 `ab05ddccecd152edf3fafd238ade22299aebe3448646f02f0551edef0c6e1ec7`.
+
+Both revision layouts put PF mux/pulls at +0x300/+0x330 and its supply
+selector at +0x70. These files were inspected for register facts only;
+no vendor implementation was copied. Driver and init release builds for
+`aarch64-unknown-none-softfloat` pass. Model results are below; the native
+trial has not established that MIND has read the real card.
+
+
+The opt-in `sunxi_mmc` Cargo feature `read-check` records the CID/CSD and
+SHA-256 of sectors 16/32/64/128/256/512 before serving. Each sector is read
+twice and compared; a fault or changed data stops qualification. It runs
+only for the qualified A733 profile with read-only policy, never writes,
+and is absent from default builds. Native trial manifests must identify
+this feature and the resulting `sunxi_mmc.elf` hash. Host checks of the
+binding (2), MMC model including read-check (27), SDIO model (20), A733 USB
+binding (5), DWC3 binding (6) and block read-only policy (11) passed on
+`8ef79d633527b146afc58232956dd00a8b2f9b24`: 71 cases in total.
+
+## Validation boundary — 2026-12-11 UTC
+
+The driver and delegated init changes are on
+`codex/205-MOB-0025-a733-sd`, commit `8ef79d633527b146afc58232956dd00a8b2f9b24`,
+merged into fast-test before the runs. All builds/tests ran on the own
+branch, never fast-test. Full release builds passed for AArch64 and x86;
+the later remote test batches were cancelled, with process cleanup complete,
+when KRN reserved the round-227 gate machines. Their interrupted groups
+are not counted as passed.
+
+Local QEMU 8.2.2 with AAVMF/OVMF 2024.02 passed ARM normal/devicetree/SMP
+on four CPUs, x86 normal/services on four CPUs, and x86 services on one
+CPU. The manual ARM command
+also mistakenly selected `services`, an x86-specific suite not selected by
+ARM CI: it ended with `KeyError: ps2_kbd` after the preceding suites passed.
+That invocation's final exit is 1, not a successful full ARM group.
+No native timing, voltage or storage claim follows from these runs.
+
+The native trial manifest identifies these artifacts:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| 96 MiB Live image | `622cb3e0d21326e4ea9ceeb0c0292001f0ac6cabac398041e20c2405cf8af692` |
+| Kernel | `5bf4dd34b881fba2bb8742b44933d086643fbb76470aff4bea55af65e4071429` |
+| init | `52b1daf56fd79a973763ab3cddd51a1bc3c12dcdb51c71c608faea7dc5fb3952` |
+| sunxi_mmc, `read-check` enabled | `e24191747f35ec257741f636c1e3cec1f27f8ac26cac2affd8f55152184310ef` |
+
+The unchanged firmware image SHA-256 is
+`308518249ac80790d1ca9648316834aa06e9d7d4cda588a4b5aff50a90f13af2`;
+the unchanged EFI probe is the one named above. The image was written only
+to the existing MIND-RESERVED NVMe partition and read back with the same
+SHA-256; GPT was unchanged. This uses firmware NVMe to load a RAM volume,
+not native MIND NVMe. The link policy contains no `mmc-write`.
+
+The one-shot trial started at 21:21 UTC. Within the 150-second observation,
+Effector485 received no new bytes and no HELLO; Ubuntu's agent was offline.
+The maintainer subsequently reported a textual boot log on HDMI and that
+effector485 was physically disconnected to make room for three cameras.
+Therefore the cable observation cannot diagnose a boot, USB, link or SD
+failure. The queued HELLO was cancelled. The current trial remains running
+pending cable reconnection and a log capture; no reboot is requested for
+the missing transport alone. Neither SD reads nor successful completion of
+this boot are established. Do not use this candidate as native storage
+evidence or infer that the supply check failed without a log.
+
+Private receipts, manifests and local test logs are kept by the maintainer
+under `D:\OrangePi4\mind-port-20261209\native-sd-20261211\`.
+Read/write/flush/restart and a failed-update recovery still require an owned
+scratch region and an observed native run. The Ubuntu card is not that region.
+
+### Reconnection observation — 2026-12-12 local date
+
+The maintainer reconnected effector485 through a hub, then directly to the
+board, and reports that the keyboard works through an additional hub.
+The exact board port and current MIND serial-driver log are not yet known.
+Windows PnP confirms the host CH340 on COM17. The idle local gateway was
+restarted with its original arguments to reopen the port; a bounded check
+of the documented 115200 fallback rate also got no bytes, then the original
+460800 rate was restored. The board itself was not restarted. No new HELLO
+or MIND log has been obtained. This narrows the observation to an unavailable
+USB/serial path, without establishing its cause or a native SD failure.
+The requested next evidence is `dmesg -s usb_serial -n 8` from the working
+keyboard, followed by usb_host's enumeration log if needed.
