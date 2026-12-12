@@ -5660,7 +5660,8 @@ def tally_two_machines_check(args):
 def agent_two_machines_check(args):
     """313-STO-0060: the agent restored on another machine while the old one is fenced, as tally's two machines' check
     with the agent's session (260-AGT-0005). Both machines reach tests/llm_stub.py on the host. On the first, a turn
-    makes the session; an instance resumed in the background waits in its next turn while `--move` releases the session
+    makes the session; an agent started again resumes it in the background, its request holding that turn, and waits
+    in it while `--move` releases the session
     to a file on the boot volume, and that instance is fenced at its save. The host carries the file to the second,
     which imports it and resumes the session with a turn whose request holds the first machine's turn. The first, still
     running, refuses the session before and after the second saves."""
@@ -5722,6 +5723,10 @@ def agent_two_machines_check(args):
             held = re.search(r"PID=(\d+) NAME=agent BACKGROUND", first.command(f'run agent data/proj/ --line --resume {sid} -p "[AGENT_FENCE_HOLD]" &'))
             assert held, first.output
             assert stub.fence_hold_entered.wait(timeout=120), "the background agent never reached its turn"
+            # Restarted, it resumed the session: its request holds the turn the first run made.
+            resumed = [json.dumps(r["body"].get("messages", [])) for r in stub.requests if r["path"] == "/v1/messages"]
+            resumed = [m for m in resumed if "[AGENT_FENCE_HOLD]" in m]
+            assert resumed and first_turn in resumed[-1], resumed
             out = first.command(f"agent data/{sid}.car --line --move {sid}", timeout=120)
             moved = re.search(rf"^AGENT: RELEASED {sid} AND MOVED EPOCH (\d+) TO data/{sid}\.car \((\d+) BLOCKS, (\d+) BYTES, SHA-256 ([0-9a-f]{{64}})\) \(MC-6\.12\)\r?$", out, re.M)
             assert moved, out
@@ -5763,7 +5768,8 @@ def agent_two_machines_check(args):
             shutil.rmtree(certificates, ignore_errors=True)
     print(f"TIME: the agent's two machines' check took {time.monotonic() - began:.0f} s", flush=True)
     print(f"PASS: the agent restored on another machine while the old one is fenced: its session made on the first through "
-          f"the stand-in provider, moved to a file while an instance waited in a turn, that instance fenced at its save; "
+          f"the stand-in provider and resumed there by an agent started again, its turn in the request; moved to a file "
+          f"while that instance waited in its turn, and the instance fenced at its save; "
           f"carried by the host to the second, imported and resumed there with the first machine's turn in its request, "
           f"saved at version {versions[0]}; the first, still running, refused it before and after (313-STO-0060)", flush=True)
 
