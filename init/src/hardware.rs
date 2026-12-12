@@ -256,6 +256,8 @@ pub fn platform_nodes() -> Nodes {
             b"arm,pl061" => first(&mut found.pl061),
             b"brcm,bcm2711-gpio" => first(&mut found.bcm2711),
             b"mind,tpm2" => first(&mut found.tpm),
+            // BENCH ONLY (100005-DRV-0146): the POCO C40's microSD host, at 0x34456000 only.
+            b"jlq,sdhci-jlq" if found.mmc.is_none() && node.regs[0][0] == 0x3445_6000 => found.mmc = Some((index, "jlq,sdhci-jlq")),
             b"allwinner,sun50i-h616-mmc" | b"allwinner,sun50i-h5-mmc" | b"allwinner,sun50i-a64-mmc" if found.mmc.is_none() => {
                 found.mmc = SUNXI_MMC.iter().find(|name| name.as_bytes() == node.compatible()).map(|&name| (index, name));
             }

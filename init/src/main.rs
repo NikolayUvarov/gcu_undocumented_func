@@ -1347,6 +1347,8 @@ impl Init {
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, compatible);
+                // BENCH ONLY (100005-DRV-0146): the JLQ host's address, which the driver checks.
+                if compatible == "jlq,sdhci-jlq" { let _ = core::fmt::Write::write_str(&mut args, " reg=0x34456000"); }
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
             }
             // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's
