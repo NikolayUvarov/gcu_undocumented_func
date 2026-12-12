@@ -43,6 +43,8 @@ The per-card minute report splits the visit total into elapsed milliseconds
 around driver calls (including timeout handling) and the rest of the visit
 (interface work and scheduling). Both consume the same budget. Neither
 number measures driver CPU time (205-NET-0120).
+Each call contributes only whole milliseconds, so `MS CARD IPC` is a
+lower bound and the remaining `MS INTERFACE` is an upper bound.
 
 The accounting uses elapsed whole milliseconds for complete visits. CPU work
 is also charged at that resolution; submillisecond quantization and a final
