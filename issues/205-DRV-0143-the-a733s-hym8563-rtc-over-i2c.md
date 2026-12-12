@@ -1,6 +1,6 @@
 # 205-DRV-0143 — the A733's HYM8563 RTC over I2C
 
-**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** open (2026-12-11) · **Blocked by:** an I2C binding agreed with MOB / KRN · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
+**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** in progress (2026-12-12, standalone register model) · **Blocked by:** [KRN binding request](requests-KRN.md#a733-r_twi2-binding-for-the-hym8563-mob-2026-12-12) and the I2C transport · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -23,3 +23,12 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
 - [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md): the inventory.
 - `issues/requests-DRV.md`: MOB's request, now numbered here.
+
+## Progress (2026-12-12)
+
+MOB identified the Linux binding and prepared a standalone HYM8563 register
+model with bounded snapshots and checked calendar programming. Ten host cases
+passed against the existing UTC helpers, including every day in 2000–2099,
+torn reads, voltage loss and interrupted writes. The isolated no_std model
+compiled for AArch64 and x86_64. No runtime path is wired. No physical time,
+battery, oscillator, century-bit behaviour or restart result is claimed.
