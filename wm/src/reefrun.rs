@@ -68,6 +68,12 @@ impl Tally {
             (s.frames, s.ms, s.worst, s.points, s.fish) = (s.frames + 1, s.ms + ms, s.worst.max(ms), s.points + scene.drawn, s.fish.max(fish));
         }
         if now < self.part.since + EVERY_S * 1000 && !self.done(now) { return None; }
+        self.rest(now, scene)
+    }
+
+    /// The line for the frames since the last one, if any: at the run's end, which may come between frames.
+    pub fn rest(&mut self, now: usize, scene: &Aquarium) -> Option<String> {
+        if self.part.frames == 0 { return None; }
         let line = format!("[WM] REEF {} S: {}; {}", now.saturating_sub(self.all.since) / 1000, span_line(&self.part, now), brain_line(scene));
         self.part = Span { since: now, ..Span::default() };
         Some(line)

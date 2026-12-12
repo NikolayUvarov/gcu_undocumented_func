@@ -3436,7 +3436,17 @@ fn a_run_logs_every_ten_seconds_and_in_sum_and_is_done_at_its_end() {
     assert!(lines[2].starts_with("[WM] REEF 25 S: 20.00 FRAMES A SECOND, "), "{}", lines[2]);
     let points = scene.drawn;
     assert!(points > 0 && lines.iter().all(|l| l.contains(" POINTS A FRAME FOR THEM; NO DECISIONS: THE FISH STEER BY THEIR RULES")), "{lines:?}");
+    assert_eq!(tally.rest(start + 25_000, &scene), None, "the end's line was given with its frame");
     let sum = tally.summary(start + 25_000, &scene);
     assert!(sum.starts_with("[WM] REEF RUN DONE: 500 FRAMES IN 25 S; 20.00 FRAMES A SECOND, 40 MS A FRAME ON AVERAGE, 90 MS AT MOST, "), "{sum}");
     assert!(sum.ends_with(&format!("NO DECISIONS: THE FISH STEER BY THEIR RULES, {} MS DROPPED", scene.dropped_ms)), "{sum}");
+    // The end between frames: the frames since the last line still get theirs.
+    let run = asked("reef 20").unwrap().unwrap();
+    let mut tally = Tally::new(&run, start);
+    let lines: Vec<String> = (1..=150usize).filter_map(|frame| tally.add(40, start + frame * 100, &scene)).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(!tally.done(start + 15_000) && tally.done(start + 20_000));
+    let last = tally.rest(start + 20_000, &scene).expect("the last ten seconds' line");
+    assert!(last.starts_with("[WM] REEF 20 S: 5.00 FRAMES A SECOND, 40 MS A FRAME ON AVERAGE, 40 MS AT MOST, "), "{last}");
+    assert_eq!(tally.rest(start + 20_000, &scene), None, "given once");
 }
