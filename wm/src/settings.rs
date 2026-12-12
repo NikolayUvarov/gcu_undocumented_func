@@ -27,10 +27,12 @@ const FILE: usize = 1;
 pub const SCENE_ROWS: [&str; 5] = ["Motion", "Camera", "Fish", "Scene light", "Animation"];
 /// The aquarium's water and sand colours (000-APP-0175), then its intelligence (000-APP-0174): their rows after the
 /// others while the picture is the aquarium, the page scrolling down to them: the two colours on or off; the
-/// intelligence on or off, where it runs, each fish's decisions a second and a step's time for them (µs).
-pub const COLOUR_ROWS: [&str; 2] = ["Water", "Sand"];
+/// intelligence on or off, where it runs, each fish's decisions a second and a step's time for them (µs). The light's
+/// palette after the colours (000-APP-0181).
+pub const COLOUR_ROWS: [&str; 3] = ["Water", "Sand", "Palette"];
 pub const WATER_ROW: usize = ROWS.len();
 const SAND_ROW: usize = WATER_ROW + 1;
+pub const PALETTE_ROW: usize = WATER_ROW + 2;
 pub const MIND_ROWS: [&str; 4] = ["Fish brain", "Runs on", "Decisions", "Budget"];
 pub const MIND_ROW: usize = ROWS.len() + COLOUR_ROWS.len();
 const BRAIN_ROW: usize = MIND_ROW + 1;
@@ -54,7 +56,7 @@ pub fn row_name(config: &Config, row: usize) -> &'static str {
     match row {
         1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1],
         FRAMES_ROW if config.picture == Picture::Aquarium => "Frames",
-        WATER_ROW | SAND_ROW if config.picture == Picture::Aquarium => COLOUR_ROWS[row - WATER_ROW],
+        WATER_ROW | SAND_ROW | PALETTE_ROW if config.picture == Picture::Aquarium => COLOUR_ROWS[row - WATER_ROW],
         MIND_ROW.. if config.picture == Picture::Aquarium => MIND_ROWS.get(row - MIND_ROW).copied().unwrap_or(""),
         _ => ROWS.get(row).copied().unwrap_or(""),
     }
@@ -537,6 +539,7 @@ impl Settings {
                 5 => a.paused = !a.paused,
                 WATER_ROW => a.water = !a.water,
                 SAND_ROW => a.sand = !a.sand,
+                PALETTE_ROW => a.palette = aquarium::Palette::ALL[cycle(aquarium::Palette::ALL.iter().position(|&p| p == a.palette).unwrap_or(0), aquarium::Palette::ALL.len())],
                 MIND_ROW => a.intelligence = !a.intelligence,
                 BRAIN_ROW => {
                     let backends = aquarium::brain::BACKENDS;
@@ -958,6 +961,7 @@ impl Settings {
         let name = a.brain.name();
         rows.extend([(COLOUR_ROWS[0], format!("{}  {}", check(a.water), if a.water { "the water's blues" } else { "black water" })),
                      (COLOUR_ROWS[1], format!("{}  {}", check(a.sand), if a.sand { "the sea floor's sand colour" } else { "the water's colour over the sea floor" })),
+                     (COLOUR_ROWS[2], format!("< {} >  {}", a.palette.name(), match a.palette { aquarium::Palette::Bright => "deeper water between the beams", aquarium::Palette::Soft => "brighter light over all the water" })),
                      (MIND_ROWS[0], String::from(if a.intelligence { "< on >  a model steers the fish, at its cost" } else { "< off >  the fish steer by their rules" })),
                      (MIND_ROWS[1], if a.brain.available() { format!("< {} >", name) } else { format!("< {} >  refused: MIND Core has no {} backend yet", name, name.to_uppercase()) }),
                      (MIND_ROWS[2], format!("< {} a second >  for each fish, 1 to 10", a.brain_rate)),

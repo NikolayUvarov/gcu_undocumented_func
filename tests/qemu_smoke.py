@@ -21549,11 +21549,12 @@ def netbench_suite(args, disk):
 
 
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
-# intelligence's (000-APP-0174), then its colours' (000-APP-0175).
+# intelligence's (000-APP-0174), then its colours' (000-APP-0175) and its palette (000-APP-0181).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
-                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on")
+                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on; "
+                 "aquarium-palette = bright")
 # The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), then wm at each boot (000-APP-0178).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off"
 
@@ -21945,6 +21946,17 @@ def wm_suite(vm):
     black_off = sum(not any(colour(px, py)) for px, py in samples)
     lit_off = sum(any(colour(px, py)) for px, py in samples)
     assert black_on * 100 < len(samples) and black_off * 10 > len(samples) and lit_off * 10 > len(samples), (black_on, black_off, lit_off, len(samples))
+    # The light's palettes (000-APP-0181): on the same paused scene, soft written back and lighter than bright, the
+    # default, where the beams reach; nowhere darker.
+    shown = {}
+    for palette in ("bright", "soft"):
+        out, screen, colour = desktop_alone(f"background = aquarium; aquarium-seed = 7; aquarium-animation = paused; aquarium-palette = {palette}",
+                                            again=.5, keep=f"aquarium-{palette}")
+        require(out, f"aquarium-sand = on; aquarium-palette = {palette};")
+        shown[palette] = [sum(colour(px, py)) for px, py in samples]
+    lighter = sum(s > b + 6 for b, s in zip(shown["bright"], shown["soft"]))
+    darker = sum(b > s + 6 for b, s in zip(shown["bright"], shown["soft"]))
+    assert lighter * 50 > len(samples) and darker * 10 < lighter, (lighter, darker, len(samples))
     # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
     # name, the scene going on, and the picture moves.
     # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).

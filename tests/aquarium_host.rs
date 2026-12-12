@@ -20,7 +20,7 @@ mod aquarium;
 
 use aquarium::fish::{Design, Fish, Role, Spine, DESIGNS, HUNGRY, JOINTS};
 use aquarium::food::{Shrimp, PER_SEGMENT, RESPAWN};
-use aquarium::draw::{ahead, beam_at, shafts, Grid, Tint, View, FIN, FISH, FOG_FAR, FOG_NEAR, FOOD, WATER};
+use aquarium::draw::{ahead, beam_at, shafts, Grid, Palette, Tint, View, FIN, FISH, FOG_FAR, FOG_NEAR, FOOD, WATER};
 use aquarium::math::{self, atan2, cos, exp_neg, mul, q, sin, sqrt, turn_to, Rng, F, ONE, V3};
 use aquarium::world::{schedule, Eye, World, DWELL_MS, EASE_MS, FLOOR, LEG, SEG, TRAVEL_MS};
 use aquarium::brain::{Brain, Steer, BUDGETS_US, BUDGET_US, PER_STEP, RATE, RATES, STEPS_A_SECOND};
@@ -753,7 +753,7 @@ fn the_water_and_the_sand_colours_are_each_on_or_off() {
     let rgb = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255];
     let cam = V3::new(0, q!(-0.25), q!(20.0));
     for (yaw, pitch) in [(ONE / 4, 0), (q!(0.3), q!(-0.03))] {
-        let view = |water, sand| View::turned(cam, yaw, pitch, 160, 48, FLOOR).tinted(Tint { water, sand });
+        let view = |water, sand| View::turned(cam, yaw, pitch, 160, 48, FLOOR).tinted(Tint { water, sand, ..Tint::default() });
         let (plain, both, sea, floor, none) = (View::turned(cam, yaw, pitch, 160, 48, FLOOR), view(true, true), view(true, false), view(false, true), view(false, false));
         // the floor's first row: where the sand takes over from the water
         let horizon = (0..48).find(|&r| both.background(r) != sea.background(r)).expect("sand below the horizon");
@@ -775,12 +775,15 @@ fn the_water_and_the_sand_colours_are_each_on_or_off() {
         assert!(near[0] > near[2], "the near sand is sand-coloured: {:?}", near);
         // what is far fades into the row's colour, black where it is off
         assert_eq!((floor.fade(0xFFFFFF, FOG_FAR, 2), floor.fade(0xFFFFFF, FOG_NEAR, 2), sea.fade(0xFFFFFF, FOG_FAR, 47)), (0, 0xFFFFFF, sea.background(47)));
-        // the light shows on black water
-        let mut g = Grid::new(160, 48).unwrap();
-        g.clear(&none);
-        shafts(&mut g, &none, 0, 0xBEA, 400 * ONE as i64);
-        let lit = g.cells.iter().filter(|c| c.bg != 0).count();
-        assert!(lit > 200, "{} cells lit on black water", lit);
+        // the light shows on black water, in both palettes (000-APP-0181)
+        for palette in Palette::ALL {
+            let none = none.clone().tinted(Tint { water: false, sand: false, palette });
+            let mut g = Grid::new(160, 48).unwrap();
+            g.clear(&none);
+            shafts(&mut g, &none, 0, 0xBEA, 400 * ONE as i64);
+            let lit = g.cells.iter().filter(|c| c.bg != 0).count();
+            assert!(lit > 200, "{} cells lit on black water in {}", lit, palette.name());
+        }
     }
     // The scene: the colours change at the next frame, the reef, its fish and the camera kept.
     let mut a = Aquarium::new(settings(Motion::Travel), 9, 160, 48).unwrap();
@@ -1218,4 +1221,61 @@ fn the_model_steers_the_fish_to_their_aims_and_keeps_them_in_the_water() {
         assert!(if down { way[1] < 0 } else { way[1] > 0 }, "at {}: {:?}", y, way);
     }
     a.advance(STEP_MS);
+}
+
+// 000-APP-0181 ---------------------------------------------------------------------------------------------------
+
+// MOB's measure of the upper water's light (docs/boards/orangepi4pro-a733-bringup.md, "Aquarium palette references —
+// 2026-12-12"): Showcase, seed 2026, density 3, speed 5, brightness 90; frames at steps 0, 10, …, 590; on each, the
+// background colours of row rows / 5 sorted by 21R + 72G + 7B, the one at 95 % of the columns; their mean, rounded.
+fn upper_water(palette: Palette, cols: usize, rows: usize) -> u32 {
+    let s = Settings { motion: Motion::Showcase, seed: Some(2026), density: 3, speed: 5, brightness: 90, palette, ..Settings::default() };
+    let mut a = Aquarium::new(s, 2026, cols, rows).unwrap();
+    let mut sum = [0u64; 3];
+    for frame in 0..60 {
+        if frame > 0 { for _ in 0..10 { a.advance(STEP_MS); } }
+        let g = a.render();
+        let mut row: Vec<u32> = (0..cols).map(|c| g.cells[rows / 5 * cols + c].bg).collect();
+        row.sort_by_key(|&c| 21 * (c >> 16 & 255) + 72 * (c >> 8 & 255) + 7 * (c & 255));
+        let c = row[95 * cols / 100];
+        for (k, shift) in [16, 8, 0].into_iter().enumerate() { sum[k] += (c >> shift & 255) as u64; }
+    }
+    sum.iter().fold(0, |rgb, &v| rgb << 8 | ((v * 2 + 60) / 120) as u32)
+}
+
+#[test]
+fn the_bright_and_soft_palettes_give_mobs_references() {
+    // bright, the default: the MacBook Pro's 71de696925e6; soft: the Orange Pi's efc9e9103398 (000-APP-0176's light)
+    assert_eq!(Settings::default().palette, Palette::Bright);
+    for (palette, small, large) in [(Palette::Bright, 0x0C263F, 0x0C253E), (Palette::Soft, 0x173B5B, 0x153857)] {
+        assert_eq!((upper_water(palette, 180, 56), upper_water(palette, 430, 90)), (small, large), "{}", palette.name());
+    }
+    assert_eq!((Palette::parse("bright"), Palette::parse("soft"), Palette::parse("macbook")), (Some(Palette::Bright), Some(Palette::Soft), None));
+}
+
+#[test]
+fn a_palette_switched_in_a_paused_scene_changes_its_colours_alone() {
+    let showcase = Settings { motion: Motion::Showcase, seed: Some(2026), ..settings(Motion::Showcase) };
+    let mut a = Aquarium::new(showcase, 2026, 180, 56).unwrap();
+    for _ in 0..300 { a.advance(STEP_MS); }
+    assert!(a.configure(Settings { paused: true, ..showcase }));
+    let state = |a: &Aquarium| (a.digest(), a.world().steps, a.world().eye, a.seed);
+    let before = state(&a);
+    let bright: Vec<_> = a.render().cells.clone();
+    for (i, palette) in [Palette::Soft, Palette::Bright, Palette::Soft, Palette::Bright].into_iter().enumerate() {
+        assert!(a.configure(Settings { paused: true, palette, ..showcase }));
+        assert_eq!(a.advance(500), 0, "paused");
+        let g = a.render().cells.clone();
+        assert_eq!(state(&a), before, "the scene kept at switch {}", i);
+        // the same glyphs wherever the light is; only colours differ, and none where no beam reaches
+        assert!(g.iter().zip(&bright).all(|(x, y)| x.ch == y.ch), "the glyphs kept");
+        let changed = g.iter().zip(&bright).filter(|(x, y)| x.bg != y.bg || x.fg != y.fg).count();
+        if palette == Palette::Bright { assert_eq!(changed, 0, "back to bright: the same frame"); }
+        else {
+            assert!(changed > 50 && changed < g.len() / 2, "{} cells of {} changed by the soft light", changed, g.len());
+            // soft is brighter wherever it differs
+            let light = |c: u32| (c >> 16 & 255) + (c >> 8 & 255) + (c & 255);
+            assert!(g.iter().zip(&bright).all(|(x, y)| light(x.bg) >= light(y.bg)), "soft never darker");
+        }
+    }
 }
