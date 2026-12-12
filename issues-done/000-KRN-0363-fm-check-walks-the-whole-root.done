@@ -7,7 +7,7 @@
 Round 234's candidate (0d19b0dac228) failed `aarch64: tools` on x32, alone too.
 - **What failed.** `fm_check` presses Down in `fm /` until the cursor is on `top.elf`, at most 120 times ("about 80 now"). The cursor stopped at `sysmon.elf` after 120 presses and the check raised `top.elf not reached`.
 - **Why now.** The root of aarch64's boot volume holds every program and service with their data files. The round's requests added programs (`agent`, `msg`, `msgd`, `mail`, `mast`, `ask`, `mgit`, `tgtxt`, MOB's GMAC driver among them), and the entries before `top.elf` passed 120. x86's root has fewer and passed.
-- **Why the first run did not show it.** The group's first run failed earlier, in `telnet_check` (the lease race, APP's [265-APP-0184](../issues/265-APP-0184-telnets-check-waits-for-the-lease.md)). The rerun passed that and reached `fm_check`.
+- **Why the first run did not show it.** The group's first run failed earlier, in `telnet_check` (the lease race, APP's [265-APP-0184](265-APP-0184-telnets-check-waits-for-the-lease.done)). The rerun passed that and reached `fm_check`.
 
 It is not those requests' code: a request may add a program. The check's bound was set for the root of its day.
 
@@ -33,4 +33,4 @@ These runs show the check on QEMU with those trees only (MC-12.1).
 ## Related
 
 - [000-UPD-0060](000-UPD-0060-the-store-suites-disk-grows-with-the-release.done) and [000-KRN-0362](000-KRN-0362-files-check-joins-the-drained-log.done): round 233's two fixture limits of the same kind.
-- [265-APP-0184](../issues/265-APP-0184-telnets-check-waits-for-the-lease.md): the telnet check's wait for the lease, the group's other failure.
+- [265-APP-0184](265-APP-0184-telnets-check-waits-for-the-lease.done): the telnet check's wait for the lease, the group's other failure.
