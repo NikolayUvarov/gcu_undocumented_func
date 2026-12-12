@@ -1,6 +1,6 @@
 # 104000-KRN-0359 — `init` starts the proxy as a boot service, and says why `timed` waits in the proxy-only mode
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-12: made on `claude/104000-KRN-0359-unred-boot-service`; its check passes on x86_64 with PRX's change made locally, which waits in `requests-PRX.md`) · **Blocked by:** [requests-PRX.md](requests-PRX.md) (`unred` reading its file through `init`'s scope, 2026-12-12); [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md) (the line, in the landing queue) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-12: made on `claude/104000-KRN-0359-unred-boot-service`; its check passes on x86_64 and aarch64 with PRX's change made locally, which waits in `requests-PRX.md`) · **Blocked by:** [requests-PRX.md](requests-PRX.md) (`unred` reading its file through `init`'s scope, 2026-12-12); [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md) (the line, in the landing queue) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-KRN.md` · **Recorded:** 2026-12-12, numbered by the kernel session
 
@@ -75,6 +75,9 @@ Made on `claude/104000-KRN-0359-unred-boot-service`, on `main` f8084ebd517a with
   - HTTPS listening on 8443;
   - `timed` held back once, then started at the next look after `netpolicy remove proxy-only unred tcp 7300`.
 - **The check's VM has a card:** `tls` listens only on a network the stack has.
+- **aarch64 (QEMU virt, the same container):**
+  - the build and the normal suite pass;
+  - `--suites proxyservice` passes, with the same local line in `unred`.
 
 ## Related
 
