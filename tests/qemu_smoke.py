@@ -15443,6 +15443,22 @@ def proxy_check(args, disk):
         log += vm.program_logs(pid, "THE LAST GOOD ONE STAYS")
         require(log, "REFUSED: THE FILE not JSON within the reader's bounds; THE LAST GOOD ONE STAYS")
         assert ask(b"GET /app/r9 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse).endswith(b"through the proxy: /r9"), "the last good one stays"
+        # balancerHealth.active (104000-PRX-0002): probes every 300 ms. The member whose port refuses is put down by its
+        # probe, so with no host-retry every request still goes to the other one; the log says so once.
+        probed = json.dumps({"listen-proxy-http": ":8080", "rules": {"site.test/probe": "!http://probe"}, "host-retry": -1,
+                             "balancer-weight": {"http://probe": {f"http://10.0.2.2:{closed}": 1, f"http://10.0.2.2:{port2}": 1}},
+                             "balancerHealth": {"active": {"enabled": True, "path": "/health", "intervalMs": 300, "timeoutMs": 1000}}},
+                            separators=(",", ":"))
+        vm.command(f"write data/unred/config.json {probed}", timeout=20)
+        log += vm.program_logs(pid, "DOWN: THE PROBE")
+        require(log, f"[UNRED] http://10.0.2.2:{closed} DOWN: THE PROBE REFUSED")
+        assert any(x[0] == "/health" and x[4] == port2 for x in seen), "the healthy member probed at /health"
+        for n in range(3):
+            got = ask(f"GET /probe/p{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
+            assert got.endswith(f"through the proxy: /p{n}".encode()), (got[-300:], vm.program_logs(pid, "/probe", tries=8)[-1500:])
+            assert [x[4] for x in seen if x[0] == f"/p{n}"] == [port2], seen[-5:]
+        log += vm.program_logs(pid, "/probe/p2")
+        assert f"http://10.0.2.2:{port2} DOWN" not in log, log[-2000:]
         assert re.search(rf"\[UNRED\] HTTP 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done, UP \d+ DOWN \d+", log), log[-2000:]
         assert re.search(rf"\[UNRED\] TUNNEL 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done", log), log[-2000:]
         require(log, f"-> 10.0.2.2:{closed}: 403 the proxy's rules do not allow this host")
@@ -15465,7 +15481,7 @@ def proxy_check(args, disk):
           "Connection: close, a CONNECT tunnel carried a request both ways, a port the rules do not allow refused 403 and an "
           "https URL without CONNECT 400, each one logged; its reverse proxy (104000-PRX-0002) routed site.test/app into a pool "
           "whose two members took turns, the prefix stripped and X-Forwarded-For set, an https upstream reached through tls with "
-          "its certificate checked, a request whose pool member refused the connection sent again to the other (host-retry), and a request no rule names 404; the file changed at the console read again and applied, "
+          "its certificate checked, a request whose pool member refused the connection sent again to the other (host-retry), a member put down by its failed active probe so that every request went to the other, and a request no rule names 404; the file changed at the console read again and applied, "
           "and one that does not parse refused with the last good one in force (104000-PRX-0004)", flush=True)
 
 

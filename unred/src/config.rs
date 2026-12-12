@@ -4,8 +4,9 @@
 //! - `forwardProxy` (MIND's own key), the forward proxy of the proxy-only mode:
 //!   `{"listen": ":3128", "allow": ["host[:port]", …], "deny": […], "connections": 3, "idleSeconds": 300}`;
 //! - `listen-proxy-http`, `rules`, `rulesURL` and `balancer-weight`, the reverse proxy over plain HTTP, as `unred-rs`
-//!   reads them (its README and docs/balancer.md).
-use crate::json::{walk, Kind};
+//!   reads them (its README and docs/balancer.md);
+//! - `balancerHealth` (passive and active) and `host-retry`, as `unred-rs` reads them.
+use crate::json::{walk_with, Kind};
 use crate::routing::{PoolSpec, Router};
 use crate::rules::{Pattern, Rules};
 use alloc::string::String;
@@ -26,8 +27,9 @@ pub struct Forward { pub port: u16, pub rules: Rules, pub connections: usize, pu
 
 /// The reverse proxy: the ports `listen-proxy-http` names, the route table, and `balancerHealth`'s passive part.
 #[derive(Debug)]
-/// `host-retry`: how many times a request with no body is sent again after its upstream could not be reached.
-pub struct Reverse { pub ports: Vec<u16>, pub router: Router, pub health: Option<crate::health::Passive>, pub host_retry: u32 }
+/// `host-retry`: how many times a request with no body is sent again after its upstream could not be reached;
+/// `active`: `balancerHealth.active` when enabled.
+pub struct Reverse { pub ports: Vec<u16>, pub router: Router, pub health: Option<crate::health::Passive>, pub active: Option<crate::health::Active>, pub host_retry: u32 }
 
 #[derive(Debug, Default)]
 pub struct Config { pub forward: Option<Forward>, pub reverse: Option<Reverse> }
@@ -73,16 +75,20 @@ impl Config {
     pub fn parse(source: &[u8]) -> Result<Config, Refused> {
         // What each value is to us, by its index.
         #[derive(Clone, Copy, PartialEq)]
-        enum Role { Root, Forward, Allow, Deny, Ignored, Other, Listen, Rules, Urls, Weights, Front(usize), Tier(usize, bool), Health, Passive, Active }
+        enum Role { Root, Forward, Allow, Deny, Ignored, Other, Listen, Rules, Urls, Weights, Front(usize), Tier(usize, bool), Health, Passive, Active, Expect }
         let mut roles: Vec<Role> = Vec::new();
         let (mut forward, mut port, mut connections, mut idle) = (false, None, CONNECTIONS_MAX, 300u32);
         let mut rules = Rules::default();
         let (mut ports, mut routes, mut urls, mut pools): (Vec<u16>, Vec<(String, String)>, Vec<(String, String)>, Vec<PoolRead>) = Default::default();
         let mut listen_seen = false;
         let (mut health, mut max_fails, mut fail_timeout) = (false, 0u64, 0u64);
+        let (mut active, mut probe_path, mut interval, mut timeout) = (false, String::new(), 0u64, 0u64);
+        let (mut statuses, mut expect_body): (Vec<u64>, Vec<u8>) = Default::default();
         let mut host_retry = 3u32; // absent or 0: 3; -1: none (unred-rs)
         let mut error: Option<Refused> = None;
-        let walked = walk(source, &mut |_index, v| {
+        // Strings up to expectBody's 4096 bytes (unred-rs's bound); json's own walk stops at 512.
+        let mut string = alloc::vec![0u8; crate::health::EXPECT_BODY_MAX];
+        let walked = walk_with(source, &mut string, &mut |_index, v| {
             let fail = |key: &[u8], why: &str| Some(refused(key, why));
             let role = match v.parent.map(|p| roles[p as usize]) {
                 None if v.kind == Kind::Object => Role::Root,
@@ -165,12 +171,24 @@ impl Config {
                 }
                 Some(Role::Active) if note(v.key) => Role::Ignored,
                 Some(Role::Active) => {
+                    let bad = |why| Some(refused(v.key, why));
+                    let mut role = Role::Other;
                     match (v.key, v.kind) {
-                        (b"enabled", Kind::True) => error = fail(b"balancerHealth.active", "not ported to MIND Core yet"),
-                        (b"enabled", Kind::False) | (b"path" | b"intervalMs" | b"timeoutMs" | b"expectStatus" | b"expectBody", _) => {}
+                        (b"enabled", Kind::True) => active = true,
+                        (b"enabled", Kind::False) => active = false,
+                        (b"path", Kind::String) => probe_path = text(v.text),
+                        (b"intervalMs", Kind::Number) => match number(v.text) { Some(n) => interval = n, None => error = bad("must be a nonnegative integer") },
+                        (b"timeoutMs", Kind::Number) => match number(v.text) { Some(n) => timeout = n, None => error = bad("must be a nonnegative integer") },
+                        (b"expectStatus", Kind::Array) => role = Role::Expect,
+                        (b"expectBody", Kind::String) => expect_body = v.text.to_vec(),
+                        (b"enabled" | b"path" | b"intervalMs" | b"timeoutMs" | b"expectStatus" | b"expectBody", _) => error = bad("of the wrong type"),
                         (k, _) => error = fail(k, "an unknown key of balancerHealth.active"),
                     }
-                    Role::Ignored
+                    role
+                }
+                Some(Role::Expect) => {
+                    match (v.kind, number(v.text)) { (Kind::Number, Some(n)) => statuses.push(n), _ => error = fail(b"expectStatus", "entries must be HTTP status codes") }
+                    Role::Other
                 }
                 Some(Role::Forward) if note(v.key) => Role::Ignored,
                 Some(Role::Forward) => {
@@ -230,7 +248,10 @@ impl Config {
             }).collect();
             let router = Router::new(&rule_refs, &url_refs, specs).map_err(|e| Refused { key: String::from("rules"), why: e })?;
             let health = if health { Some(crate::health::Passive::new(max_fails, fail_timeout).map_err(|e| refused(b"balancerHealth.passive", e))?) } else { None };
-            Some(Reverse { ports, router, health, host_retry })
+            let active = if active {
+                Some(crate::health::Active::new(&probe_path, interval, timeout, &statuses, &expect_body).map_err(|e| refused(b"balancerHealth.active", e))?)
+            } else { None };
+            Some(Reverse { ports, router, health, active, host_retry })
         } else { None };
         if forward.is_none() && reverse.is_none() { return Err(refused(b"", "no listener: forwardProxy or listen-proxy-http")); }
         Ok(Config { forward, reverse })

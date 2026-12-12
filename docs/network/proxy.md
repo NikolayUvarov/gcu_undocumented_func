@@ -68,7 +68,18 @@ These keys are read as `unred-rs` reads them (its README and `docs/balancer.md`)
   - A weight of 0 turns a member off. A negative weight, an overflowing total, or a member in both tiers is refused.
 - **`balancerHealth.passive`:** `maxFails` (0 is 3) attempts in a row with no response head put a member down for `failTimeoutMs` (0 is 30000).
   - A response of any status, 5xx too, clears the count.
-  - `recoveryProbe: true` is refused, as in `unred-rs`. `active` with `enabled: true` is refused as not ported yet.
+  - `recoveryProbe: true` is refused, as in `unred-rs`.
+- **`balancerHealth.active`** with `enabled: true`: every `intervalMs` (0 is 5000), `GET` of each pool member's base plus `path` (empty is `/health`; absolute, no query).
+  - **Healthy:** its status is one of `expectStatus` (none: 200 and 204), and a non-empty `expectBody` (at most 4096 bytes) is found in the body's first `len + 256` bytes.
+  - **Deadline:** the whole probe must finish within `timeoutMs` (0 is 2000).
+  - **No redirect is followed.** An https member's certificate is checked against the roots.
+  - **Independent of the passive verdict:**
+    - a failed probe keeps the member out, even without `passive`;
+    - only a passed probe lets it back;
+    - a passed probe also clears the passive count, as `unred-rs`'s `note_probe` does.
+  - **One probe at a time.** `unred-rs` runs one per member, but here one socket of the 8 is kept for the probes while they are on, so the forward proxy's connections are one fewer at most. A round over N members takes at most N × `timeoutMs`.
+  - **The log** says `http://… DOWN: THE PROBE …` and `UP: THE PROBE PASSED` when a member's verdict changes.
+  - A configuration read again keeps the records of the members it keeps, and forgets the others (`unred-rs`).
 - **The request:** in origin form, with one `Host` (none only for HTTP/1.0).
   - It goes on with the route's path and query, the upstream's own `Host`, and `X-Forwarded-For`, `-Host` and `-Proto` as `unred-rs`'s configuration mode sets them. The client's own are not passed on.
   - Hop-by-hop headers are dropped, and `Connection: close` is set.
@@ -79,7 +90,7 @@ These keys are read as `unred-rs` reads them (its README and `docs/balancer.md`)
   - **How:** the route is chosen again with the members' health at that moment. The same target is tried again only after 1 s.
   - **Never:** a TLS failure, or an upstream that answered.
   - The log says `SENT AGAIN (N LEFT)`.
-- **Not ported yet:** `file://` targets, `regExpRules`, `configs`, active health checks (104000-PRX-0003).
+- **Not ported yet:** `file://` targets, `regExpRules`, `configs` (104000-PRX-0003).
 
 ### Changing the configuration
 
@@ -130,6 +141,6 @@ These keys are read as `unred-rs` reads them (its README and `docs/balancer.md`)
 - **The proxy-only mode itself**, and loopback, so programs on the machine are its clients (`NET`).
 - **The boot service** (104000-PRX-0004, with `KRN`).
 - **Who the client is:** over loopback the proxy would see only an address. Rules per program wait for the stack to name one.
-- **The rest of `unred-rs`** (104000-PRX-0003): `file://` targets, `regExpRules`, `configs`, active health checks, authorisation, limits, the traffic budget, the operator endpoints, WebSocket, the cache, HTTP/2 and HTTP/3.
+- **The rest of `unred-rs`** (104000-PRX-0003): `file://` targets, `regExpRules`, `configs`, authorisation, limits, the traffic budget, the operator endpoints, WebSocket, the cache, HTTP/2 and HTTP/3.
 - **More than 3 connections at once:** that waits for more sockets a client (264-NET-0118).
 - **A name is resolved with the loop waiting** (up to 3 s), as `socket.wit`'s `resolve` answers only when done.
