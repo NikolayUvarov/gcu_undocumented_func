@@ -1,6 +1,6 @@
 # 104000-KRN-0359 — `init` starts the proxy as a boot service, and says why `timed` waits in the proxy-only mode
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** [104000-PRX-0004](104000-PRX-0004-configuration-files-and-the-boot-service.md) (the program and its files), [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md) (the line) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-12: made on `claude/104000-KRN-0359-unred-boot-service`; its check passes on x86_64 with PRX's change made locally, which waits in `requests-PRX.md`) · **Blocked by:** [requests-PRX.md](requests-PRX.md) (`unred` reading its file through `init`'s scope, 2026-12-12); [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md) (the line, in the landing queue) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-KRN.md` · **Recorded:** 2026-12-12, numbered by the kernel session
 
@@ -29,11 +29,11 @@
 3. **`timed` in the mode:** while the policy has a `proxy-only` line (read through the broker's `lines`, not a second parser), `init` says `[INIT] timed NOT STARTED: THE PROXY-ONLY MODE`, once.
    - When the line is removed, `timed` starts at the next look, as now.
 4. **The Effector agent's grants are unchanged** ([104000-EFF-0041](104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md)).
-5. **No change to the ABI or the kernel.**
+5. **No change to the system-call ABI or the kernel's code.** ~~No change to the ABI.~~ Corrected 2026-12-12: a boot service is a boot image the loader hands over, so `unred` is a new image, and the loader's handoff changes to 49 (`common/abi.rs`: 62 images, `BootInfo` 1544 bytes). The syscall ABI stays 46.
 
 ## Acceptance criteria
 
-- [ ] **The services suite**, x86_64 and aarch64:
+- [ ] **The QEMU suites**, x86_64 and aarch64 (the `modes` suite, where `init`'s flow-only starts are checked, and the normal suite):
   - **with the line and the configuration:**
     - `unred` starts with its scopes and its loopback listening grant;
     - `timed` is not started, and the line saying so is logged once;
@@ -41,6 +41,40 @@
     - `unred` is not started;
     - `timed` starts as on `main`.
 - [ ] **`docs/profile/bootstrap.md`** lists `unred`'s scopes and grants.
+
+## Progress (2026-12-12)
+
+Made on `claude/104000-KRN-0359-unred-boot-service`, on `main` f8084ebd517a with 104000-NET-0121's branch merged, whose `proxy-only` line it reads.
+- **Handoff 49:** `unred` after `pmic_keys` and last before the shell. The system-call ABI is unchanged.
+- **`init`:**
+  - **Starting `unred`.** It is the fourth flow-only unit (`FLOW_ONLY`), started once `data/unred/config.json` is on the boot volume and a line names it. A `proxy-only` line names its proxy too, since the broker gives that program the line's listening grant.
+  - **`unred`'s grants:**
+    - its flow;
+    - `tls`'s unbadged client when `tls` runs, for the HTTPS front end PRX described (`KRN/2026-12-12T1149Z-PRX-…`);
+    - a read-only scope of `data/unred/`.
+  - **No private directory:** PRX says it writes nothing, so plan point 2's private directory is left out.
+  - **`timed` in the mode:**
+    - `init` reads the line with the broker's own rule, `netpolicy/src/mode.rs`, included by path, so there is no second parser;
+    - while a `proxy-only` line is in force, `timed`'s start gives `[INIT] timed NOT STARTED: THE PROXY-ONLY MODE`;
+    - this is needed because the broker would give `timed` a grant: its time server lines give way to a rule to the proxy (104000-NET-0121), which NTP cannot use.
+  - **Waiting.** A unit that waits for the mode or for the proxy's file goes on waiting at each look without a new line, so the reason is said once.
+- **`services.rs`:** `unred` may be turned off, and needs `netpolicy`.
+- **Tests:**
+  - **Host:** `services_host` gains a test of `unred`'s place, and `boot_abi_host` the new image (both pass).
+  - **QEMU, the normal suite:** `[INIT] unred NOT STARTED: NO data/unred/config.json`.
+  - **QEMU, the modes suite:** `proxy_service_check`, which boots with the line, a `listen unred tcp 8443` line, a `timed` line and the file:
+    - `unred` runs, holds the loopback grant on 7300 and listens with HTTPS on 8443;
+    - `timed` is held back once, then starts once the line is removed.
+- **Runs in QEMU x86_64, in the kernel session's container:**
+  - the normal suite passes, with `unred NOT STARTED: NO data/unred/config.json`;
+  - the modes suite's checks before `proxy_service_check` pass. Then `init` started `unred` and held `timed` back, but `unred` ended: `[UNRED] data/unred/config.json NOT READ: NotFound`.
+- **Why it ended.** A scope's root stands for `data/unred/`, and `unred` never calls `mind::fs::use_scope`, as `httpd` and `sshd` do. That call is asked of PRX in [requests-PRX.md](requests-PRX.md).
+- **With that one line added to `unred` locally, not committed,** `--suites proxyservice` passed:
+  - the file read;
+  - the forward proxy on 127.0.0.1:7300, with the broker's grant `LISTENS ON TCP 7300 FROM 127.0.0.0/8`;
+  - HTTPS listening on 8443;
+  - `timed` held back once, then started at the next look after `netpolicy remove proxy-only unred tcp 7300`.
+- **The check's VM has a card:** `tls` listens only on a network the stack has.
 
 ## Related
 
