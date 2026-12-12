@@ -1,6 +1,6 @@
 # 100005-MOB-0027 — The POCO C40 (JLQ JR510): how its bootloader boots, and a probe for its screen
 
-**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P2 · **Status:** in progress (2026-12-12: the probe ran from `boot_a`; mainline U-Boot for the phone is built and passes in QEMU, and has not run on the phone yet) · **Blocked by:** the maintainer's hands, once: the phone into fastboot · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P2 · **Status:** in progress (2026-12-12: U-Boot runs from `boot_a` and returns to fastboot by itself; the microSD does not answer yet) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -200,8 +200,8 @@ Ways to make it safe:
 - [x] A probe is built that finds the framebuffer from the D32 and the DTB and names the outcome by colour; it passes in QEMU.
 - [x] The probe runs on the phone, and its screen is read and photographed: the EL, the DTB, the scanout layer and its format, the command line.
 - [x] The path to MIND's EFI loader is recommended, with its unknowns.
-- [ ] U-Boot runs from `boot_a` on the phone: its console on the D32 layer, the memory and reserved ranges from the bootloader's tree.
-- [ ] U-Boot returns the phone to fastboot by itself (the reboot reason, or Volume Down).
+- [x] U-Boot runs from `boot_a` on the phone: its console on the D32 layer, the memory and reserved ranges from the bootloader's tree.
+- [x] U-Boot returns the phone to fastboot by itself (the reboot reason; Volume Down not tried yet).
 - [ ] U-Boot reads the microSD card.
 - [ ] U-Boot starts MIND's `/EFI/BOOT/BOOTAA64.EFI` from the card.
 
@@ -299,3 +299,41 @@ This matches the stock kernel's `jlq-poweroff.c`, which writes 3 there for `rebo
 The PMIC, the keys and the SD host fail there, as they must. This is evidence for QEMU only (MC-12.1). It says nothing about the phone's SPMI arbiter, its SD host or its bootloader.
 
 **Next:** run it on the phone. This needs the maintainer once, to put the phone into fastboot. If the return works, the later cycles come back by themselves.
+
+## Run on the phone (2026-12-12, run 2): U-Boot up, back to fastboot by itself, the card silent
+
+The maintainer put the phone into fastboot and a microSD card into its tray. `uboot-jr510.img` (`dd53ea5b…`, commit `34a596e5f`) was written to `boot_a` and the phone rebooted. He filmed the screen; six photos are kept privately.
+
+**What the screen showed** (holds for this phone, this bootloader, this image; MC-12.1):
+- The banner `U-Boot 2026.10-mind-dirty`, `Model: Xiaomi POCO C40 (frost, JLQ JR510)`, `DRAM: 3 GiB`.
+- **At EL2,** relocated to 0xFFD92000, top of its RAM 0x100000000.
+- **The bootloader's tree at 0xC3923000**, `jlq,armv8`, 410929 bytes, with its command line.
+- **Memory** 0x80000000 + 0xC0000000. The MMU map leaves the no-map ranges out.
+- **Reserved ranges:** 19, every one in DRAM kept from lmb and EFI, none failed.
+- **D32 layer 0:** control 0xF0000001, plane 0xA0000000; the console drew there. The watchdog's control reads 2 (off).
+- **PMIC:**
+  - the reboot reason at start was 0;
+  - PON reason 3, PON 0x84C 1;
+  - Power and Volume Down were read as `<inactive>`.
+- **The return to fastboot works.** After the 60 s countdown, U-Boot wrote reason 3 and reset through PSCI. The phone came up in fastboot by itself (`31ef:4ee0`). It needs no hands for later runs.
+- **The microSD did not answer:**
+  - card detect (GPIO35) read 0, a card present (active low);
+  - the hblk gates for sd0 were already open; its reset bits were held and were released (0x007FF000 to 0x007FFFC0);
+  - top_crg 0x198 read 7: divider 3, so 200 MHz, gate on;
+  - the pins went from 0x200 to 0x130 (CLK 0x030);
+  - host version 0x0005 (SDHCI 4.20);
+  - the vendor area at 0x140 reads `*081` and `**ag`: a Synopsys DWC MSHC 1.80a;
+  - capabilities 0x3D69D093 and 0x08008077, with 3.3 V and 1.8 V;
+  - the card clock was set to 400 kHz (divider 1999), but `mmc dev 0` failed without a message.
+
+**Why:** the card was never powered. The stock tree has PM6125's regulators on SPMI **slave 1**, and U-Boot wrote to slave 0:
+- the read of "L5" at 0x4400 failed (-22): no such peripheral on slave 0;
+- the "L22" writes went to slave 0's peripheral 0x55. That peripheral is not in the stock tree. It read 0, 0 and bit 7 clear before, and took 0x86, 0x0B and 0x80 at 0x40, 0x41 and 0x46.
+
+The phone went on to fastboot normally. These three writes to an unknown PMIC peripheral are a mistake of this run.
+
+**Fixed in run 3:**
+- the supplies on slave 1 (`pmic@1` in U-Boot's tree);
+- slave 0's peripheral 0x55 put back to 0 while it still holds run 2's values, with its type and subtype shown;
+- the top_crg divider read back;
+- the first 28 SD commands and each clock and bus change shown with the host's registers.

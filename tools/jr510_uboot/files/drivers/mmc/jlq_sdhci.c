@@ -5,7 +5,7 @@
  * frost-r-oss tree; only register offsets and the sequence are taken, no code):
  *  - the card clock comes from top_crg's divider of pll_comm (800 MHz), not the SDHCI divider;
  *  - the host's bus, base and card clocks are gated in the hblk sysctrl, its reset too;
- *  - the card supply is PM6125 L22 and the I/O supply L5, set over SPMI;
+ *  - the card supply is PM6125 L22 and the I/O supply L5 (slave 1), set over SPMI;
  *  - the PHY's clock delay line is set for each clock, the sample delay line bypassed.
  * Transfers are PIO. The eMMC host (0x34458000) is refused: this build never drives it.
  */
@@ -212,6 +212,9 @@ static int jlq_sdhci_set_card_clock(struct sdhci_host *host, u32 clock, bool ena
 	v |= div << CRG_DIV_SHIFT | CRG_DIV_MASK << CRG_DIV_WE_SHIFT;
 	writel(v, priv->crg + priv->crg_clktx);
 	udelay(10);
+	v = readl(priv->crg + priv->crg_clktx);
+	if (((v >> CRG_DIV_SHIFT) & CRG_DIV_MASK) != div)
+		printf("JLQ SD: top_crg %03x reads %08x, not divider %u\n", priv->crg_clktx, v, div);
 	priv->rate = JLQ_PLL_COMM / (div + 1);
 	/* No SDHCI divider: sdhci_set_clock then programs divider 0, the card clock as it comes. */
 	host->max_clk = priv->rate;
@@ -239,6 +242,42 @@ static int jlq_sdhci_set_card_clock(struct sdhci_host *host, u32 clock, bool ena
 static const struct sdhci_ops jlq_sdhci_ops = {
 	.config_dll = jlq_sdhci_set_card_clock,
 };
+
+/* The first commands of each boot are shown with their result and the host's state: the card's bring-up on screen. */
+#define TRACE_CMDS	28
+static int traced __section(".data");
+
+static int jlq_sdhci_send_cmd(struct udevice *dev, struct mmc_cmd *cmd, struct mmc_data *data)
+{
+	struct jlq_sdhci_priv *priv = dev_get_priv(dev);
+	struct sdhci_host *host = &priv->host;
+	int ret = sdhci_ops.send_cmd(dev, cmd, data);
+
+	if (traced < TRACE_CMDS) {
+		traced++;
+		printf("SD CMD%u %08x: %d resp %08x present %08x\n", cmd->cmdidx, cmd->cmdarg, ret,
+		       ret ? 0 : cmd->response[0], sdhci_readl(host, SDHCI_PRESENT_STATE));
+	}
+	return ret;
+}
+
+static int jlq_sdhci_set_ios(struct udevice *dev)
+{
+	struct jlq_sdhci_priv *priv = dev_get_priv(dev);
+	struct sdhci_host *host = &priv->host;
+	struct mmc *mmc = mmc_get_mmc_dev(dev);
+	int ret = sdhci_ops.set_ios(dev);
+
+	if (traced < TRACE_CMDS)
+		printf("SD ios %u Hz %u bit: %d; clock %04x power %02x ctrl %02x ctrl2 %04x\n", mmc->clock,
+		       mmc->bus_width, ret, sdhci_readw(host, SDHCI_CLOCK_CONTROL),
+		       sdhci_readb(host, SDHCI_POWER_CONTROL), sdhci_readb(host, SDHCI_HOST_CONTROL),
+		       sdhci_readw(host, SDHCI_HOST_CONTROL2));
+	return ret;
+}
+
+/* sdhci's own operations, with the two above in their place; filled at bind. */
+static struct dm_mmc_ops jlq_mmc_ops __section(".data");
 
 static int jlq_sdhci_probe(struct udevice *dev)
 {
@@ -301,6 +340,9 @@ static int jlq_sdhci_bind(struct udevice *dev)
 {
 	struct jlq_sdhci_plat *plat = dev_get_plat(dev);
 
+	jlq_mmc_ops = sdhci_ops;
+	jlq_mmc_ops.send_cmd = jlq_sdhci_send_cmd;
+	jlq_mmc_ops.set_ios = jlq_sdhci_set_ios;
 	return sdhci_bind(dev, &plat->mmc, &plat->cfg);
 }
 
@@ -313,7 +355,7 @@ U_BOOT_DRIVER(jlq_sdhci) = {
 	.name		= "jlq_sdhci",
 	.id		= UCLASS_MMC,
 	.of_match	= jlq_sdhci_ids,
-	.ops		= &sdhci_ops,
+	.ops		= &jlq_mmc_ops,
 	.bind		= jlq_sdhci_bind,
 	.probe		= jlq_sdhci_probe,
 	.priv_auto	= sizeof(struct jlq_sdhci_priv),

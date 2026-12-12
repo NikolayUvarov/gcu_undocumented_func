@@ -485,12 +485,37 @@ static void mind_info(void)
 	       env_get("mind_auto") ? env_get("mind_auto") : "?");
 }
 
+/*
+ * Run 2 (2026-12-12) wrote the microSD's LDO settings to slave 0 instead of 1: 0x86, 0x0B and 0x80 to
+ * SID 0 peripheral 0x55's registers 0x40, 0x41 and 0x46, which read 0, 0 and bit 7 clear before. Its type
+ * is shown, and those three are put back to 0 while they still hold what run 2 wrote.
+ */
+#define SID0_P55		0x5500
+
+static void mind_undo_run2(struct udevice *pmic)
+{
+	int t = pmic_reg_read(pmic, SID0_P55 + 0x04), st = pmic_reg_read(pmic, SID0_P55 + 0x05);
+	int lb = pmic_reg_read(pmic, SID0_P55 + 0x40), ub = pmic_reg_read(pmic, SID0_P55 + 0x41);
+	int en = pmic_reg_read(pmic, SID0_P55 + 0x46);
+
+	printf("MIND: PMIC slave 0 peripheral 55: type %x subtype %x, 40 %x 41 %x 46 %x\n", t, st, lb, ub, en);
+	if (lb != 0x86 || ub != 0x0b || en < 0 || !(en & 0x80))
+		return;
+	pmic_reg_write(pmic, SID0_P55 + 0x46, 0);
+	pmic_reg_write(pmic, SID0_P55 + 0x41, 0);
+	pmic_reg_write(pmic, SID0_P55 + 0x40, 0);
+	printf("MIND: put back to 0: now 40 %x 41 %x 46 %x\n", pmic_reg_read(pmic, SID0_P55 + 0x40),
+	       pmic_reg_read(pmic, SID0_P55 + 0x41), pmic_reg_read(pmic, SID0_P55 + 0x46));
+}
+
 int board_late_init(void)
 {
 	struct udevice *pmic;
 
 	printf("MIND: reading the PMIC...\n");
 	pmic = mind_pmic();
+	if (pmic)
+		mind_undo_run2(pmic);
 	if (pmic) {
 		boot_reason = pmic_reg_read(pmic, PM_REBOOT_REASON);
 		printf("MIND: PON reason %x, PON 0x84c %x\n", pmic_reg_read(pmic, PM_PON_REASON1),

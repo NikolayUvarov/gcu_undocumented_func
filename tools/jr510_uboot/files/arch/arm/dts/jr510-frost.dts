@@ -109,7 +109,7 @@
 		#address-cells = <2>;
 		#size-cells = <0>;
 
-		/* PM6125, slave 0: the keys, the reboot reason, the microSD's supplies. */
+		/* PM6125, slave 0: the keys and the reboot reason. */
 		pm6125: pmic@0 {
 			compatible = "qcom,pm6125", "qcom,spmi-pmic";
 			reg = <0x0 0x0>;
@@ -131,12 +131,21 @@
 				};
 			};
 		};
+
+		/* PM6125, slave 1: its regulators, the microSD's supplies among them (the stock tree). */
+		pm6125_1: pmic@1 {
+			compatible = "qcom,pm6125", "qcom,spmi-pmic";
+			reg = <0x1 0x0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
 	};
 
 	/*
 	 * The microSD host (sd0). Disabled here: jr510.c binds it only when the boot script asks,
 	 * after the screen console is up, so a fault in it shows on the screen. The card's supply is
-	 * PM6125 L22 at 2.95 V, the I/O supply L5; the card clock comes from top_crg, gated in hblk.
+	 * PM6125 L22 at 2.95 V, the I/O supply L5, both on slave 1; the card clock comes from top_crg,
+	 * gated in hblk.
 	 */
 	sdhc_sd: mmc@34456000 {
 		compatible = "jlq,sdhci-jlq";
@@ -146,7 +155,7 @@
 		max-frequency = <25000000>;
 		no-1-8-v;
 		broken-cd;
-		mind,pmic = <&pm6125>;
+		mind,pmic = <&pm6125_1>;
 		mind,vmmc-ldo = <0x5500 2950>;
 		mind,vqmmc-ldo = <0x4400 2950>;
 		mind,top-crg = <0x34511000 0x198 0x108>;
