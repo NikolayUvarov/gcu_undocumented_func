@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from package_native import bench_peer, network_files
+from package_native import bench_peer, network_files, trial_modes
 
 
 class LiveNetwork(unittest.TestCase):
@@ -16,6 +16,12 @@ class LiveNetwork(unittest.TestCase):
         self.assertEqual(network_files(bench=bench_peer('192.0.2.33:49152')), {
             'netpolicy.txt': b'netbench 192.0.2.33 tcp 49152 3600 67108864\n'
                              b'netbench 192.0.2.33 udp 49152 3600 67108864\n'})
+
+    def test_link_only_does_not_start_a_service_without_writable_state(self):
+        self.assertEqual(trial_modes(True, None), b'link-console\n')
+        self.assertEqual(trial_modes(False, None), b'maintenance\nlink-console\nremote-update\n')
+        with self.assertRaisesRegex(ValueError, '--link-only'):
+            trial_modes(True, Path('effector.conf'))
 
     def test_bench_refuses_wildcards_and_extra_lines(self):
         for endpoint in ('0.0.0.0:80', '127.0.0.1:443', '224.0.0.1:123', '255.255.255.255:99',

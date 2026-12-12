@@ -51,6 +51,14 @@ def network_files(effector=None, bench=None):
     return files
 
 
+def trial_modes(link_only, effector):
+    if link_only and effector:
+        raise ValueError('--link-only cannot start a network Effector service')
+    if link_only:
+        return b'link-console\n'
+    return b'maintenance\nlink-console\nremote-update\n'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', required=True, type=Path)
@@ -59,6 +67,7 @@ def main():
     parser.add_argument('--memory-config', type=Path)
     parser.add_argument('--effector-config', type=Path, help='pinned token-none endpoint for a Live heartbeat trial')
     parser.add_argument('--bench-peer', type=bench_peer, metavar='IPv4:PORT', help='one TCP/UDP netbench peer')
+    parser.add_argument('--link-only', action='store_true', help='cable console without maintenance or remote updates')
     args = parser.parse_args()
     branch = subprocess.check_output(['git', 'branch', '--show-current'], cwd=ROOT, text=True).strip()
     if branch == 'fast-test':
@@ -66,6 +75,7 @@ def main():
     if args.output.exists():
         parser.error('Output must be a new directory; existing artifacts are not overwritten.')
     try:
+        modes = trial_modes(args.link_only, args.effector_config)
         network = network_files(args.effector_config, args.bench_peer)
     except ValueError as error:
         parser.error(str(error))
@@ -81,7 +91,7 @@ def main():
     # read_payloads selects executables and release data, not the owner's configuration.
     configs.update(network)
     configs.update({'MINDTARGET': b'MIND-A733-VOLUME 1\n', 'link.conf': b'baud=460800 dev\n',
-                    'data/mode.conf': b'maintenance\nlink-console\nremote-update\n'})
+                    'data/mode.conf': modes})
     payloads.update(configs)
     args.output.mkdir(parents=True)
     when = make_iso.build_date()

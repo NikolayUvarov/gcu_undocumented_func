@@ -181,6 +181,11 @@ for each program is one hour and 64 MiB, shared by its rules.
 
 - `--bench-peer 192.0.2.33:49152` allows only netbench TCP and UDP to
   that peer. Substitute the test server's actual LAN address and port.
+- `--link-only` keeps the trusted development cable console and leaves
+  maintenance and remote updates off. Combine it with `--bench-peer` for a
+  Live Ethernet run without repeated service starts on a read-only volume.
+  Combining it with `--effector-config` is refused. The cable retains its
+  development privileges, so use it only in the owner's physical control.
 - `--effector-config PATH` accepts an owner-prepared `effector.conf` for a
   server explicitly using `token none`. The host helper uses the agent's
   Rust parser and keeps the HTTPS endpoint, address, TLS name, pins and
