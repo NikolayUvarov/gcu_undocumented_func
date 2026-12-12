@@ -1,0 +1,101 @@
+# The proxy: unRedirector on MIND Core
+
+**Version:** 0.1 (2026-12-12): the forward proxy, 104000-PRX-0001.
+
+`unred` is `unRedirector-rust` (`unred-rs`) ported to MIND Core ([104000](../../issues/104000-unredirector-on-mind-core-and-the-proxy-only-mode.md)). This page says what is ported and how it behaves. So far that is the forward proxy, which the proxy-only mode needs. That mode, in which no program but the Effector agent reaches the internet except through the proxy, is not built yet: it needs `NET`'s policy line, loopback in `netstack`, and the clients going through the proxy (`issues/requests-NET.md`).
+
+## Where it runs
+
+- **A program, for now.** `run unred &` from the shell. It asks for a flow grant (`REQUEST_NETWORK`), so the policy's lines for program `unred` decide what it may reach and where it may listen:
+  - `unred A.B.C.D tcp PORT`, or a `browse unred public tcp …` line, for the hosts it reaches;
+  - `unred dns`, for names;
+  - `listen unred tcp 3128 from A.B.C.D/BITS`, for the clients that may connect.
+- **Later, a boot service** that `init` starts (asked of `KRN`, 104000-PRX-0004).
+- **What it holds:** its flow grant and the configuration file it reads. It holds no keys, no devices, no other files and no right to grant anything.
+
+## Its configuration
+
+- **The file:** `data/unred/config.json`, in `unred-rs`'s format: one JSON object, at most 64 KiB, within `mind::json`'s bounds.
+- **Notes:** keys starting `comment` or ending `-OFF` are ignored, as in `unred-rs`.
+- **Refusals:**
+  - any other key the port does not take refuses the whole file, by name. So no setting is silently lost;
+  - `unred-rs`'s own keys that are not ported yet say `not ported to MIND Core yet`.
+- **`unred --check-config`** reads it, logs what it found, and ends.
+
+```json
+{
+  "comment": "the bench's proxy",
+  "forwardProxy": {
+    "listen": ":3128",
+    "allow": ["*.example.com:443", "updates.example.org", "10.0.0.5:80"],
+    "deny": ["bad.example.com"],
+    "connections": 3,
+    "idleSeconds": 300
+  }
+}
+```
+
+### `forwardProxy`
+
+| Key | Meaning |
+|---|---|
+| `listen` | `":PORT"`, `"PORT"` or `"A.B.C.D:PORT"`: the TCP port it listens on. Who may connect is the listening grant's. |
+| `allow` | Patterns of hosts the clients may reach, at most 256. Without one, nothing is allowed. |
+| `deny` | Patterns that are refused even when an allow pattern names them, at most 256. |
+| `connections` | Client connections at once, 1 to 3 (default 3). Each takes two of the 8 sockets `netstack` gives a client, beside the listener. |
+| `idleSeconds` | A connection with no byte either way for this long is closed, 1 to 86400 (default 300). |
+
+**A pattern** is `host[:port]`; without a port it names any port.
+- `host` is one of:
+  - `*`, any host;
+  - `*.suffix`, any name below the suffix, but not the suffix itself;
+  - a name, matched without regard to case;
+  - a dotted IPv4 address.
+- A deny pattern wins over an allow pattern.
+- **A name that resolves to an address that is not public** (this network, the private ranges, loopback, link-local: `mind::network::public`) is not followed unless an allow pattern names that address itself. So a name cannot lead inside.
+
+## What it does with a client
+
+- **The request head:** one per connection, at most 8 KiB and 64 header lines, in printable ASCII. It must be whole within 10 s.
+- **`CONNECT host:port`:** a tunnel. Once the host's connection is set up, the client gets `HTTP/1.1 200 Connection established`, and the bytes are carried both ways unread. TLS stays end to end.
+- **A plain request in absolute form** (`GET http://host[:port]/path`) is sent on to the host with its head rewritten:
+  - the origin form, and its own `Host`;
+  - no hop-by-hop or proxy headers: `Connection` and the headers it names, `Proxy-Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Proxy-Authorization`, `Proxy-Authenticate`;
+  - `Connection: close`;
+  - the body and the answer are carried as they come.
+- **Refused, with their status:**
+
+  | Status | What |
+  |---|---|
+  | `403` | a host the rules deny or do not allow, or a name that resolves inside |
+  | `400` | an `https://` URL without `CONNECT`; an origin-form request; a host that is not a name or an IPv4 address; userinfo; `Content-Length` twice with different values, or beside `Transfer-Encoding` |
+  | `408` | no whole head in time |
+  | `431` | a head too large |
+  | `502` | a name that does not resolve, or a host that refuses |
+  | `504` | a host that does not answer within 10 s |
+  | `505` | not HTTP/1.1 or HTTP/1.0 |
+
+- **The log:** each connection's end is one line, with the client, the host and the address it resolved to, the status, the bytes each way and the time:
+  `[UNRED] TUNNEL 10.0.2.2:51234 -> example.com:443 (93.184.216.34): 200 done, UP 517 DOWN 4210 BYTES, 812 MS`.
+
+## Tested
+
+- **On the host:** `tests/unred_host.rs`, covering the patterns, private addresses, both request forms, the rewrite, the refusals and the configuration's keys.
+- **In QEMU:** the `net` suite's `proxy_check`, also alone as `--suites proxy`.
+  - **The setup:** the host is the client through a forwarded port, and an HTTP server on the host (QEMU's 10.0.2.2) is the target.
+  - **What it shows:**
+    - a plain request sent on with its own `Host` and `Connection: close`, with no proxy header;
+    - a `CONNECT` tunnel carrying a request;
+    - a port the rules do not allow refused with 403, and an `https` URL without `CONNECT` with 400;
+    - each of them logged.
+  - **x86_64:** passed (2026-12-12).
+- **Not on a machine** (MC-12.1).
+
+## Not done
+
+- **The proxy-only mode itself**, and loopback, so programs on the machine are its clients (`NET`).
+- **The boot service** (104000-PRX-0004, with `KRN`).
+- **Who the client is:** over loopback the proxy would see only an address. Rules per program wait for the stack to name one.
+- **The reverse proxy, and the rest of `unred-rs`** (104000-PRX-0002, 0003).
+- **More than 3 connections at once:** that waits for more sockets a client (264-NET-0118).
+- **A name is resolved with the loop waiting** (up to 3 s), as `socket.wit`'s `resolve` answers only when done.

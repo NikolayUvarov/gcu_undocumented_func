@@ -1,0 +1,108 @@
+//! A client's request head to the forward proxy (104000-PRX-0001): `CONNECT host:port` for a tunnel, or a plain HTTP
+//! request in absolute form (`GET http://host[:port]/path`), whose head is rewritten for the host: the origin form,
+//! its own `Host`, no hop-by-hop or proxy headers, `Connection: close`. Anything else is refused with its status.
+use crate::rules::{address, name, port};
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// A head's largest size, its blank line included.
+pub const HEAD_MAX: usize = 8192;
+/// Header lines in a head, at most.
+pub const HEADERS_MAX: usize = 64;
+
+/// Where the head ends: the index after its blank line.
+pub fn end(buf: &[u8]) -> Option<usize> { buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4) }
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// A tunnel to `host:port`, carried byte for byte.
+    Tunnel { host: String, port: u16 },
+    /// A plain request to `host:port`, with the head to send there.
+    Forward { host: String, port: u16, head: Vec<u8> },
+}
+
+/// Why a head is refused: its status and a reason for the client and the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused { pub status: u16, pub why: &'static str }
+
+const fn refused(status: u16, why: &'static str) -> Refused { Refused { status, why } }
+
+fn token(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+// `host:port` or `host` with `default`: a name or a dotted address, never userinfo or brackets.
+fn authority(text: &str, default: Option<u16>) -> Result<(String, u16), Refused> {
+    let bad = refused(400, "the host is not a name or an IPv4 address with a port");
+    if text.contains('@') || text.contains('[') { return Err(bad); }
+    let (host, p) = match text.rsplit_once(':') {
+        Some((h, p)) => (h, port(p).ok_or(bad)?),
+        None => (text, default.ok_or(bad)?),
+    };
+    let host = match address(host) { Some(_) => String::from(host), None => name(host).ok_or(bad)? };
+    Ok((host, p))
+}
+
+// Headers a proxy does not pass on (RFC 9110 7.6.1), and those it sets itself. Transfer-Encoding stays: the body is
+// carried as it comes.
+fn dropped(header: &str) -> bool {
+    ["connection", "proxy-connection", "keep-alive", "te", "trailer", "upgrade", "proxy-authorization", "proxy-authenticate", "host"]
+        .iter().any(|h| header.eq_ignore_ascii_case(h))
+}
+
+/// The client's head, up to and with its blank line.
+pub fn parse(head: &[u8]) -> Result<Asked, Refused> {
+    if head.len() > HEAD_MAX { return Err(refused(431, "the request head is too large")); }
+    // Printable ASCII, tabs and line ends only: no bytes a server or a log could take otherwise.
+    if !head.iter().all(|&b| b == b'\t' || b == b'\r' || b == b'\n' || (0x20..0x7f).contains(&b)) {
+        return Err(refused(400, "the request head holds a byte that is not printable ASCII"));
+    }
+    let text = core::str::from_utf8(head).map_err(|_| refused(400, "not text"))?;
+    let text = text.strip_suffix("\r\n\r\n").ok_or(refused(400, "the head does not end in a blank line"))?;
+    let mut lines = text.split("\r\n");
+    let line = lines.next().unwrap_or("");
+    let mut words = line.split(' ');
+    let (method, target, version) = (words.next().unwrap_or(""), words.next().unwrap_or(""), words.next().unwrap_or(""));
+    if words.next().is_some() || !token(method) || target.is_empty() { return Err(refused(400, "the request line is not METHOD TARGET VERSION")); }
+    if version != "HTTP/1.1" && version != "HTTP/1.0" { return Err(refused(505, "only HTTP/1.1 and HTTP/1.0")); }
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for l in lines {
+        if l.contains('\r') || l.contains('\n') { return Err(refused(400, "a bare line end in the head")); }
+        let (n, v) = l.split_once(':').ok_or(refused(400, "a header line without a colon"))?;
+        if !token(n) { return Err(refused(400, "a header name that is not a token")); }
+        if headers.len() == HEADERS_MAX { return Err(refused(431, "too many header lines")); }
+        headers.push((n, v.trim_matches(|c| c == ' ' || c == '\t')));
+    }
+    if method == "CONNECT" {
+        let (host, port) = authority(target, None)?;
+        return Ok(Asked::Tunnel { host, port });
+    }
+    let lower = target.get(..8).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    if lower.starts_with("https://") { return Err(refused(400, "an https URL goes through CONNECT")); }
+    if !lower.starts_with("http://") { return Err(refused(400, "a proxy takes an absolute http URL or CONNECT")); }
+    let rest = &target[7..];
+    let cut = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, port) = authority(&rest[..cut], Some(80))?;
+    let path = &rest[cut..];
+    if path.contains('#') { return Err(refused(400, "a fragment in the request target")); }
+    // One length only, and never a length beside a coding: a second reading of the body is a smuggled request.
+    let lengths: Vec<&str> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("content-length")).map(|(_, v)| *v).collect();
+    if lengths.len() > 1 && lengths.iter().any(|l| *l != lengths[0]) { return Err(refused(400, "two different Content-Length headers")); }
+    if !lengths.is_empty() && headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("transfer-encoding")) {
+        return Err(refused(400, "Content-Length beside Transfer-Encoding"));
+    }
+    // The headers the Connection header names are the connection's own too.
+    let named: Vec<&str> = headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("connection")).flat_map(|(_, v)| v.split(',')).map(|s| s.trim()).collect();
+    let mut out = String::new();
+    out.push_str(method); out.push(' ');
+    if path.is_empty() || path.starts_with('?') { out.push('/'); }
+    out.push_str(path); out.push(' '); out.push_str(version); out.push_str("\r\nHost: "); out.push_str(&host);
+    if port != 80 { out.push(':'); out.push_str(&alloc::format!("{port}")); }
+    out.push_str("\r\n");
+    for (n, v) in &headers {
+        if dropped(n) || named.iter().any(|c| c.eq_ignore_ascii_case(n)) { continue; }
+        out.push_str(n); out.push_str(": "); out.push_str(v); out.push_str("\r\n");
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    Ok(Asked::Forward { host, port, head: out.into_bytes() })
+}

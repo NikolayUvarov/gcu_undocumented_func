@@ -135,6 +135,7 @@ USER_CRATES=(
     "tls:tls:tls.elf"
     "httpd:httpd:httpd.elf"
     "sshd:sshd:sshd.elf"
+    "unred:unred:unred.elf"
     "clipboard:clipboard:clipboard.elf"
     "display:display:display.elf"
     "ssh_service:ssh:ssh.elf"
