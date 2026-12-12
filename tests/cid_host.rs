@@ -65,10 +65,15 @@ fn sha256_in_pieces_equals_one_call() {
 
 #[test]
 fn sha256_by_the_instructions_equals_the_portable_rounds() {
-    // 310-STO-0058: x86's SHA extensions, where this host has them, against the portable rounds: every length to four
-    // blocks and some longer, in one call and in pieces, and a state carried across thousands of blocks.
+    // x86's SHA extensions (310-STO-0058) or aarch64's SHA2 (310-STO-0059), where this host has them, against the portable
+    // rounds: every length to four blocks and some longer, in one call and in pieces, a state carried across many blocks.
     let cpu = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-    assert_eq!(sha256::instructions(), cfg!(target_arch = "x86_64") && [" sha_ni", " ssse3", " sse4_1"].iter().all(|f| cpu.contains(f)));
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(sha256::instructions(), [" sha_ni", " ssse3", " sse4_1"].iter().all(|f| cpu.contains(f)));
+    #[cfg(target_arch = "aarch64")]
+    assert_eq!(sha256::instructions(), std::arch::is_aarch64_feature_detected!("sha2"), "{cpu}");
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    assert!(!sha256::instructions() && cpu.len() < usize::MAX);
     println!("SHA-256 by the processor's instructions: {}", sha256::instructions());
     let mut x = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 };

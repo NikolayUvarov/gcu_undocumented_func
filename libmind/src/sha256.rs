@@ -1,5 +1,6 @@
 //! SHA-256 (FIPS 180-4) for content identifiers (issue 300-STO-0001): no heap, no dependencies, so the host tests build
-//! it as it is. On x86 with the SHA extensions it uses them (310-STO-0058), else the portable rounds below.
+//! it as it is. Where the processor has SHA instructions it uses them (x86: 310-STO-0058, aarch64: 310-STO-0059), else the
+//! portable rounds below.
 
 pub const DIGEST: usize = 32;
 const BLOCK: usize = 64;
@@ -62,7 +63,7 @@ impl Default for Sha256 { fn default() -> Self { Self::new() } }
 impl Sha256 {
     // Hashes the whole blocks of `data`: by the instructions where the processor has them, unless `portable`.
     fn blocks(&mut self, data: &[u8]) {
-        if !self.portable && ni::available() { return ni::blocks(&mut self.state, data); }
+        if !self.portable && hw::available() { return hw::blocks(&mut self.state, data); }
         for block in data.chunks_exact(BLOCK) { compress(&mut self.state, block.try_into().unwrap()); }
     }
 }
@@ -82,8 +83,18 @@ pub fn portable_digest(data: &[u8]) -> [u8; DIGEST] {
     hash.finish()
 }
 
-/// Whether this processor's instructions hash (x86's SHA extensions, with SSSE3 and SSE4.1), for messages and tests.
-pub fn instructions() -> bool { ni::available() }
+/// Whether this processor's instructions hash (x86's SHA extensions with SSSE3 and SSE4.1, aarch64's SHA2), for messages
+/// and tests.
+pub fn instructions() -> bool { hw::available() }
+
+/// What the kernel said of aarch64's SHA2 (FEATURE_SHA2), told by libmind's entry: a program cannot read the ID registers.
+/// Elsewhere nothing: x86 asks CPUID itself.
+pub fn tell(sha2: bool) {
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    ce::PRESENT.store(sha2, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+    let _ = sha2;
+}
 
 fn compress(state: &mut [u32; 8], block: &[u8; BLOCK]) {
     let mut w = [0u32; 64];
@@ -328,9 +339,179 @@ mod ni {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+use ni as hw;
+
+// aarch64's SHA2 instructions (310-STO-0059), two rounds an instruction, written from the Arm Architecture Reference
+// Manual's definitions of SHA256H, SHA256H2, SHA256SU0 and SHA256SU1. On the platform's soft-float target the compiler
+// never uses a V register, so the asm names its own without declaring them; the kernel saves them with every task's
+// state and lets EL0 use them. On a host they are declared.
+#[cfg(target_arch = "aarch64")]
+mod ce {
+    // As the kernel said (`tell`); a program cannot read ID_AA64ISAR0_EL1.
+    #[cfg(target_os = "none")]
+    pub static PRESENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+    /// Whether the processor has SHA2: on the platform as libmind's entry was told, on a host as its system says.
+    pub fn available() -> bool {
+        #[cfg(target_os = "none")]
+        return PRESENT.load(core::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(target_os = "none"))]
+        return std::arch::is_aarch64_feature_detected!("sha2");
+    }
+
+    #[repr(align(16))]
+    struct Aligned<T>(T);
+    static K: Aligned<[u32; 64]> = Aligned(super::K);
+
+    // The instructions, the template once, with or without the V registers declared. v0 and v1 hold ABCD and EFGH,
+    // v2 and v3 them at the block's start, v4 to v7 the message's words, v16 a word plus its constant, v17 ABCD again.
+    macro_rules! rounds {
+        ($state:expr, $data:expr, $end:expr; $($clobbers:tt)*) => { core::arch::asm!(
+            ".arch_extension fp",
+            ".arch_extension simd",
+            ".arch_extension sha2",
+            "ld1 {{v0.4s, v1.4s}}, [{state}]",
+            "2:",
+            "ld1 {{v4.16b, v5.16b, v6.16b, v7.16b}}, [{data}], #64",
+            "rev32 v4.16b, v4.16b",
+            "rev32 v5.16b, v5.16b",
+            "rev32 v6.16b, v6.16b",
+            "rev32 v7.16b, v7.16b",
+            "mov v2.16b, v0.16b",
+            "mov v3.16b, v1.16b",
+            "ldr q16, [{k}, #0]",
+            "add v16.4s, v16.4s, v4.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v4.4s, v5.4s",
+            "sha256su1 v4.4s, v6.4s, v7.4s",
+            "ldr q16, [{k}, #16]",
+            "add v16.4s, v16.4s, v5.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v5.4s, v6.4s",
+            "sha256su1 v5.4s, v7.4s, v4.4s",
+            "ldr q16, [{k}, #32]",
+            "add v16.4s, v16.4s, v6.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v6.4s, v7.4s",
+            "sha256su1 v6.4s, v4.4s, v5.4s",
+            "ldr q16, [{k}, #48]",
+            "add v16.4s, v16.4s, v7.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v7.4s, v4.4s",
+            "sha256su1 v7.4s, v5.4s, v6.4s",
+            "ldr q16, [{k}, #64]",
+            "add v16.4s, v16.4s, v4.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v4.4s, v5.4s",
+            "sha256su1 v4.4s, v6.4s, v7.4s",
+            "ldr q16, [{k}, #80]",
+            "add v16.4s, v16.4s, v5.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v5.4s, v6.4s",
+            "sha256su1 v5.4s, v7.4s, v4.4s",
+            "ldr q16, [{k}, #96]",
+            "add v16.4s, v16.4s, v6.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v6.4s, v7.4s",
+            "sha256su1 v6.4s, v4.4s, v5.4s",
+            "ldr q16, [{k}, #112]",
+            "add v16.4s, v16.4s, v7.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v7.4s, v4.4s",
+            "sha256su1 v7.4s, v5.4s, v6.4s",
+            "ldr q16, [{k}, #128]",
+            "add v16.4s, v16.4s, v4.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v4.4s, v5.4s",
+            "sha256su1 v4.4s, v6.4s, v7.4s",
+            "ldr q16, [{k}, #144]",
+            "add v16.4s, v16.4s, v5.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v5.4s, v6.4s",
+            "sha256su1 v5.4s, v7.4s, v4.4s",
+            "ldr q16, [{k}, #160]",
+            "add v16.4s, v16.4s, v6.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v6.4s, v7.4s",
+            "sha256su1 v6.4s, v4.4s, v5.4s",
+            "ldr q16, [{k}, #176]",
+            "add v16.4s, v16.4s, v7.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "sha256su0 v7.4s, v4.4s",
+            "sha256su1 v7.4s, v5.4s, v6.4s",
+            "ldr q16, [{k}, #192]",
+            "add v16.4s, v16.4s, v4.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "ldr q16, [{k}, #208]",
+            "add v16.4s, v16.4s, v5.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "ldr q16, [{k}, #224]",
+            "add v16.4s, v16.4s, v6.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "ldr q16, [{k}, #240]",
+            "add v16.4s, v16.4s, v7.4s",
+            "mov v17.16b, v0.16b",
+            "sha256h q0, q1, v16.4s",
+            "sha256h2 q1, q17, v16.4s",
+            "add v0.4s, v0.4s, v2.4s",
+            "add v1.4s, v1.4s, v3.4s",
+            "cmp {data}, {end}",
+            "b.ne 2b",
+            "st1 {{v0.4s, v1.4s}}, [{state}]",
+            state = in(reg) $state, data = inout(reg) $data => _, end = in(reg) $end, k = in(reg) K.0.as_ptr(),
+            $($clobbers)* options(nostack)) };
+    }
+
+    /// Hashes `data`, whole blocks and at least one, into `state`; only where `available`.
+    #[inline(never)]
+    pub fn blocks(state: &mut [u32; 8], data: &[u8]) {
+        debug_assert!(available() && !data.is_empty() && data.len() % super::BLOCK == 0);
+        let (at, end) = (data.as_ptr(), data.as_ptr().wrapping_add(data.len()));
+        #[cfg(target_feature = "neon")]
+        unsafe { rounds!(state.as_mut_ptr(), at, end; out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+                         out("v7") _, out("v16") _, out("v17") _,) }
+        #[cfg(not(target_feature = "neon"))]
+        unsafe { rounds!(state.as_mut_ptr(), at, end;) }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+use ce as hw;
+
 // Elsewhere the portable rounds alone.
-#[cfg(not(target_arch = "x86_64"))]
-mod ni {
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod hw {
     pub fn available() -> bool { false }
     pub fn blocks(_: &mut [u32; 8], _: &[u8]) { unreachable!() }
 }
