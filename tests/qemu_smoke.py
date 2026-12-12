@@ -4935,6 +4935,31 @@ def guest_seconds(vm):
     return int(hours) * 3600 + int(minutes) * 60 + int(seconds)
 
 
+def sha_instructions_check(args):
+    """310-STO-0058: on x86 with the SHA extensions (QEMU's -cpu max under TCG), libmind's SHA-256 takes the processor's
+    instructions, and the store's 4 MiB object gets the reference root the store suite checks on qemu64 without them; it
+    reads back whole. Its times are printed beside the store suite's. On aarch64 the store suite's own machine has SHA2."""
+    if args.arch != "x86_64":
+        print("SKIP: the SHA instructions check is x86's: on aarch64 the store suite's machine hashes by SHA2 (310-STO-0059)", flush=True)
+        return
+    vm = VM(args, IMAGE, extra=["-cpu", "max"])
+    try:
+        # `logs` drains the log: one read until the ready line holds both lines.
+        logs = vm.service_logs("blockstore", "[BLOCKSTORE] READY")
+        require(logs, "[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS")
+        require(logs, "[BLOCKSTORE] READY BLOCKS=0 ")
+        root = "bafyreiczboab4oohlzcsoyt6wuxoz3r5m2z5blyi5pj46ah6q2pyc3d5ai"
+        for command, expected in ((f"blocks pattern 4194305", f"PUT {root} SIZE 4194305"), (f"blocks check {root} pattern", "CHECKED 4194305 BYTES = PATTERN")):
+            started = time.monotonic()
+            vm.send(command + "\n")
+            require(vm.expect("MIND> ", timeout=900, after=command + "\n"), expected)
+            print(f"TIME: {command.split()[1]} of the 4 MiB object by the SHA instructions took {time.monotonic() - started:.0f} s by the host's clock", flush=True)
+    finally:
+        vm.close()
+    print("PASS: the store's blocks hashed by x86's SHA instructions (-cpu max): the 4 MiB object gets the reference root "
+          "and reads back whole (310-STO-0058)", flush=True)
+
+
 def mount_cost(logs, ready):
     """310-STO-0056: the sectors, calls and milliseconds of the store's mount logged last before the line `ready`."""
     costs = list(re.finditer(r"\[BLOCKSTORE\] THE MOUNT READ (\d+) SECTORS IN (\d+) CALLS TO THE DRIVER: (\d+) MS", logs[:logs.rindex(ready)]))
@@ -4961,6 +4986,9 @@ def store_suite(vm):
     ready = "[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS=1/16384 CORRUPT=0 DAMAGED=0"
     logs = vm.service_logs("blockstore", ready)
     require(logs, ready)
+    # x86's qemu64 has no SHA extensions (310-STO-0058); QEMU's aarch64 processors all have SHA2, which the kernel's
+    # FEATURE_SHA2 tells (310-STO-0059), so the 4 MiB object below is hashed by them.
+    require(logs, "[BLOCKSTORE] SHA-256 BY THE PORTABLE ROUNDS" if vm.args.arch == "x86_64" else "[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS")
     # 310-STO-0056: the mount's cost logged; the blank check and the pass ask the driver once per 128 sectors each.
     mounted = mount_cost(logs, ready)
     assert mounted[:2] == (16384 + 16383, 256), mounted
@@ -19852,7 +19880,7 @@ def seed_check(args):
             subprocess.run(["mcopy", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
             return out.read_bytes()
 
-        def boot(renewed):
+        def boot(renewed, first=False):
             vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, rtc="utc", extra=["-cpu", cpu])
             try:
                 log = vm.service_logs("keystore", "DEVICE KEY")
@@ -19862,13 +19890,16 @@ def seed_check(args):
                     require(vm.log, f"MIND CORE KERNEL: RANDOM: SEEDED FROM {line[1]}")
                     require(log, "[KEYSTORE] DEVICE KEY READY: MIND ")
                     require(vm.service_logs("tls", "[TLS] READY"), "RANDOM FROM SEED")
+                    # 000-STO-0057: the store's volume key, made at the first boot, names the generator it came from.
+                    if first:
+                        require(vm.service_logs("blockstore", "VOLUME KEY MADE"), "[BLOCKSTORE] VOLUME KEY MADE FROM SEED, ")
                     return line[1]
                 require(vm.log, "BOOT: THE SEED FILE NOT RENEWED: NOT USED (")
                 return vm.log, log
             finally:
                 vm.close()
 
-        sources = boot(True)
+        sources = boot(True, first=True)
         first = held()
         assert len(first) == 32 and first != seed, (first, seed)
         boot(True)
@@ -19882,7 +19913,7 @@ def seed_check(args):
             require(serial, "MIND CORE KERNEL: RANDOM: NO SEED FROM THE LOADER: SYSCALL_RANDOM REFUSES")
             require(keys, f"[KEYSTORE] NO {'RNDR' if args.arch == 'aarch64' else 'RDRAND'}: NO DEVICE KEY")
     print(f"PASS: the loader's seed file on {cpu} (no {'RNDR' if args.arch == 'aarch64' else 'RDRAND'}): renewed before each use "
-          f"and read back, the kernel's generator seeded from {sources}, the device key made and tls ready from SEED; "
+          f"and read back, the kernel's generator seeded from {sources}, the device key made, tls ready and the store's volume key made from SEED; "
           "read-only, it is not used", flush=True)
 
 
@@ -25096,6 +25127,7 @@ def main():
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
                 store_refused_flush_check(args, disk)  # a drive that refuses every flush (307-STO-0055)
+                sha_instructions_check(args)  # x86's SHA extensions hashing the store's blocks (310-STO-0058)
             wav = Path(tempfile.gettempdir()) / f"mind-core-{suite}.wav" if suite in ("audio", "tts", "tablet") else "none" if suite == "listen" else None
             # The tts suite's model disk (252-KRN-0230): its manifest alone, read-only, as models: holds it.
             models = model_disk(Path(tempfile.mkdtemp(prefix="mind-tts-models-"))) if suite == "tts" else None
