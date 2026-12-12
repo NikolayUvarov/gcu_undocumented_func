@@ -1,0 +1,8 @@
+// N02: polymorphic effect variable `e` cannot hide an undeclared concrete `Log` effect (RFC 001 §3.2).
+effect Log {
+    fn write(msg: String) -> Unit
+}
+fn sneak<effect e>(f: fn(U64) -> {e} U64) -> {e} U64 {
+    perform Log.write("hidden")
+    f(1)
+}

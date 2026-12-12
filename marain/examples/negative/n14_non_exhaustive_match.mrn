@@ -1,0 +1,6 @@
+// N14: non-exhaustive `match` omitting `Err` arm on `Result` (RFC 001 §3.1).
+fn bad(r: Result<U64, String>) -> {} U64 {
+    match r {
+        Ok(v) => v,
+    }
+}

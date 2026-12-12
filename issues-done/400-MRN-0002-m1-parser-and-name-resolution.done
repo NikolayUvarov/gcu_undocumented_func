@@ -1,0 +1,31 @@
+# 400-MRN-0002 — Marain M1 lexer, recursive-descent parser, pretty-printer and name resolution — done
+
+**Type:** Marain host tool (M1 front end) · **Owner:** `MRN` track (`agy/MRN-marain`) · **Priority:** P3 · **Status:** done (2026-12-12) · **Blocked by:** — · **Main task:** [400](400-marain-m0-m2-host-bench.done) · **Roadmap:** track E "M0–M2: now (host only)" · **Constitution:** RFC 001 Marain v0.4 §3, §8.1–§8.2, §12, §15 (M1), MC-11.1, MC-12.2, MC-12.3
+
+## Problem
+
+Stage M1 requires a standalone host Rust crate `marain/` outside the OS boot image, with zero third-party dependencies and its own `Cargo.lock`, providing span-accurate lexing, recursive-descent parsing of the full M0 grammar (including RFC 001 §3.2 and §12), deterministic pretty-printing, and lexical/module name resolution into De Bruijn indexed Core IR.
+
+## Plan
+
+- Create `marain/Cargo.toml` and `marain/Cargo.lock` with zero external dependencies (`edition = "2021"`, `MIT OR Apache-2.0`), outside `02_build.sh` and `usb_root/`.
+- Implement span and caret diagnostic rendering (`marain/src/span.rs`), UTF-8 lexer (`marain/src/lexer.rs`), surface AST (`marain/src/ast.rs`), and recursive-descent parser (`marain/src/parser.rs`) supporting `module`, `import Alias = "mrn1:..."`, `record`, `enum`, `resource`, `effect`, `handler`, `contract`, `rec`, `fn`, generic type and effect-row parameters, `let`, `match`, `if`, `return`, `perform`, `handle ... with`, `move`, `borrow`, `freeze`, `drop`, `trap`, and closures.
+- Implement lexical, nominal, and import name resolution (`marain/src/resolve.rs`) into alpha-normalized / De Bruijn indexed Core IR (`marain/src/core_ir.rs`), erasing local binder names and import aliases, plus deterministic Core IR pretty-printing (`marain/src/pretty.rs`) and the `marain` CLI (`check`, `fmt`, `code-id`, `run` in `marain/src/main.rs`).
+
+## Acceptance criteria
+
+- `marain/` builds cleanly on the host toolchain with zero external crates and a committed `marain/Cargo.lock`.
+- The full example of RFC 001 §12 and polymorphic/IPC/mutual-recursion modules parse, resolve, and pretty-print cleanly.
+- Syntax and unbound-name errors report line/column span diagnostics.
+
+## Related
+
+[400](400-marain-m0-m2-host-bench.done), [400-MRN-0001](400-MRN-0001-m0-core-specification.done), [400-MRN-0003](400-MRN-0003-m1-type-effect-checker-and-codeid.done), [400-MRN-0004](400-MRN-0004-m2-reference-evaluator.done).
+
+## Resolution
+
+Done on 2026-12-12 on `agy/MRN-marain`:
+
+- Created standalone zero-dependency host crate [`marain/Cargo.toml`](../marain/Cargo.toml) with [`marain/Cargo.lock`](../marain/Cargo.lock), [`marain/src/lib.rs`](../marain/src/lib.rs), and [`marain/src/main.rs`](../marain/src/main.rs).
+- Implemented span diagnostics ([`span.rs`](../marain/src/span.rs)), lexer ([`lexer.rs`](../marain/src/lexer.rs)), surface AST ([`ast.rs`](../marain/src/ast.rs)), recursive-descent parser ([`parser.rs`](../marain/src/parser.rs)), De Bruijn Core IR ([`core_ir.rs`](../marain/src/core_ir.rs)), name/import resolver ([`resolve.rs`](../marain/src/resolve.rs)), and deterministic formatter ([`pretty.rs`](../marain/src/pretty.rs)).
+- Verified parsing, formatting, and resolution in [`marain/tests/m1_parser_and_codeid.rs`](../marain/tests/m1_parser_and_codeid.rs) and [`marain/tests/m2_evaluator_and_sec12.rs`](../marain/tests/m2_evaluator_and_sec12.rs).

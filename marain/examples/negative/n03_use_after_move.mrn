@@ -1,0 +1,9 @@
+// N03: use of affine `iso<Bytes>` after ownership was moved (RFC 001 §5, §12, §15.1, MC-2.5).
+fn consume(buf: iso<Bytes>) -> {} Bytes {
+    iso_into(move buf)
+}
+fn bad() -> {} Bytes {
+    let payload = iso_new(b"secret")
+    let _first = consume(move payload)
+    consume(move payload)
+}

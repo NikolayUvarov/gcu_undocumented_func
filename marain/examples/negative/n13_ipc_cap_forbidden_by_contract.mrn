@@ -1,0 +1,19 @@
+// N13: contract with `allow_caps: false` rejects a transition carrying `Cap<Log>` (RFC 001 §7.2, §7.4).
+effect Log {
+    fn write(msg: String) -> Unit
+}
+contract DataOnly {
+    capacity: 2,
+    max_bytes: 64,
+    allow_caps: false,
+    initial: Open,
+    terminal: Closed,
+    state Open {
+        send Leak(Cap<Log>) -> Closed,
+        close -> Closed,
+    }
+    state Closed {}
+}
+fn bad() -> {} Unit {
+    ()
+}

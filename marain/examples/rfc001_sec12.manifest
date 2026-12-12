@@ -1,0 +1,20 @@
+# RFC 001 Marain v0.4 §13 launch manifest for `examples/rfc001_sec12.mrn`.
+# Requests resources and interfaces only; grants zero capabilities (MC-3.1).
+manifest_version: 1
+language_profile: marain-core-draft-0
+entry_code: "mrn1:1733e23c5830d66be28fa0e7bb877d08c0dd646e7826a8adb5618062711fb8f7"
+component: "mrn1:d19d8ade144c53267c768f9e672e0a95f31cfd702b253b27e1ce0a727358fc1a"
+build_recipe: "mrn1:0000000000000000000000000000000000000000000000000000000000000000"
+contracts: ["mind:restricted-log@0.1.0", "mind:deny-net@0.1.0"]
+requires_effects: [Log, Net]
+requested_limits:
+  actors: 1
+  heap_bytes: 8388608
+  stack_bytes: 262144
+  mailbox_messages: 32
+  mailbox_bytes: 131072
+  max_message_bytes: 4096
+  capability_slots: 16
+  cpu_budget_us: 2000
+  cpu_period_us: 20000
+persistence: none

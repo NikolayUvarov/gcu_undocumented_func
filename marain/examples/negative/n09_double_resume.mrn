@@ -1,0 +1,14 @@
+// N09: calling single-shot `resume` twice inside a handler clause (RFC 001 §4.2, §15 M2, §15.1).
+effect Ask {
+    fn pick() -> U64
+}
+handler ReplayTwice for Ask {
+    pick(resume) => {
+        let a = resume(1)
+        let b = resume(2)
+        a + b
+    }
+}
+fn bad() -> {} U64 {
+    handle (perform Ask.pick()) with ReplayTwice
+}

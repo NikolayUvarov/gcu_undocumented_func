@@ -1,0 +1,8 @@
+// N04: passing an affine `iso<Bytes>` variable by value without explicit `move` (RFC 001 §5, §7.3).
+fn consume(buf: iso<Bytes>) -> {} Bytes {
+    iso_into(move buf)
+}
+fn bad() -> {} Bytes {
+    let payload = iso_new(b"frame")
+    consume(payload)
+}

@@ -1,0 +1,57 @@
+// Local bounded IPC contract and exclusive `iso<Bytes>` MOVE pipeline (RFC 001 §5, §7.2-§7.4).
+
+module examples.ipc_audit
+
+contract AuditStream {
+    capacity: 2,
+    max_bytes: 64,
+    allow_caps: false,
+    initial: Open,
+    terminal: Closed,
+    state Open {
+        send Event(iso<Bytes>) -> Open,
+        close -> Closed,
+    }
+    state Closed {}
+}
+
+fn run_pipeline() -> {} Result<U64, String> {
+    match channel_open<AuditStream>() {
+        ChannelPair(tx0, rx0) => {
+            let msg1 = iso_new(b"boot-ok")
+            // Read length via lexical borrow before MOVE; borrow ends before `try_send`.
+            let pre_bytes = iso_read(borrow(msg1))
+            let pre_len = bytes_len(pre_bytes)
+
+            match try_send(move tx0, "Event", move msg1) {
+                Rejected(tx_err, unused_msg, reason) => {
+                    drop(unused_msg)
+                    let closed_ep = channel_close(move tx_err)
+                    drop(closed_ep)
+                    receiver_close(move rx0)
+                    Err(reason)
+                },
+                Accepted(tx1, seq0) => {
+                    let closed_ep = channel_close(move tx1)
+                    drop(closed_ep)
+                    match try_recv<iso<Bytes>>(move rx0) {
+                        Message(rx1, _tag, delivered_iso, recv_seq) => {
+                            let raw = iso_into(move delivered_iso)
+                            receiver_close(move rx1)
+                            if seq0 == recv_seq && bytes_len(raw) == pre_len {
+                                Ok(bytes_len(raw))
+                            } else {
+                                Err("sequence or byte length mismatch")
+                            }
+                        },
+                        Empty(rx1) => {
+                            receiver_close(move rx1)
+                            Err("unexpected empty queue")
+                        },
+                        Closed => Err("unexpected closed queue"),
+                    }
+                },
+            }
+        }
+    }
+}

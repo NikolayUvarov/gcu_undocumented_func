@@ -1,0 +1,33 @@
+# 400-MRN-0004 — Marain M2 reference evaluator, single-shot handlers, local IPC and RFC §12 bench — done
+
+**Type:** Marain host tool (M2 reference evaluator) · **Owner:** `MRN` track (`agy/MRN-marain`) · **Priority:** P3 · **Status:** done (2026-12-12) · **Blocked by:** — · **Main task:** [400](400-marain-m0-m2-host-bench.done) · **Roadmap:** track E "M0–M2: now (host only)" · **Constitution:** RFC 001 Marain v0.4 §4, §5, §6.2, §7, §11–§13, §15 (M2), MC-2.5, MC-3.1, MC-5.1, MC-11.2, MC-12.2, MC-12.3
+
+## Problem
+
+Stage M2 requires a reference evaluator on the host bench executing Core programs with runtime defense-in-depth tags on affine resources and single-shot continuations, capability handle validation (type, owner, generation/ABA, revocation, size and call quotas), manifest loading that never creates rights (`MC-3.1`), local bounded IPC (`Accepted` vs pre-commit `Rejected`) plus `reconcile` timeout non-return (`RFC 001 §7.5`), and end-to-end execution of RFC 001 §12 and its seven verifiable variants.
+
+## Plan
+
+- Implement `marain/src/eval.rs`: CEK frame-stack reference evaluator with step-fuel and call-depth budgets, delimited single-shot handler continuations (`EvalError::DoubleResume`, `EvalError::ContinuationEscaped`), runtime `IsoCell` and `EnvSlot` generation/consumed tracking (`EvalError::UseAfterMove` even when static checking is bypassed), `CapTable` handle validation with ABA generation increments, and `BenchRuntime::launch` verifying complete effect binding plans before entrypoint execution.
+- Implement `marain/src/manifest.rs`: strict parser for RFC 001 §13 manifests producing `ManifestNeeds` only and rejecting authority-claiming fields (`MC-3.1`) and unsupported versions (`MC-12.4`).
+- Implement `marain/src/ipc.rs` and local channel operations (`channel_open`, `try_send`, `try_recv`, `channel_close`, `receiver_close`) plus `ReconcileTracker` enforcing RFC 001 §7.5's rule that timeout/disconnect never returns exclusive ownership.
+- Store and verify `marain/examples/rfc001_sec12.mrn`, `marain/examples/rfc001_sec12.manifest`, and `marain/examples/ipc_audit_pipeline.mrn`, and wire `marain` into `scripts/host_tests.sh`.
+
+## Acceptance criteria
+
+- `marain/examples/rfc001_sec12.mrn` and all seven verifiable variants of RFC 001 §12 pass in `cargo test` and via `marain run`.
+- Bypassing the static checker to execute double `resume`, escaped continuations, or post-`MOVE` `iso` accesses traps dynamically at the evaluator boundary (`EvalError::DoubleResume`, `EvalError::ContinuationEscaped`, `EvalError::UseAfterMove`).
+- Manifests describe needs only and never grant rights; ungranted or forged capabilities are refused.
+- `scripts/host_tests.sh` runs `marain`'s test suite in CI and `scripts/ci_local.sh`, and `python3 tests/gate_test.py` passes.
+
+## Related
+
+[400](400-marain-m0-m2-host-bench.done), [400-MRN-0001](400-MRN-0001-m0-core-specification.done), [400-MRN-0002](400-MRN-0002-m1-parser-and-name-resolution.done), [400-MRN-0003](400-MRN-0003-m1-type-effect-checker-and-codeid.done).
+
+## Resolution
+
+Done on 2026-12-12 on `agy/MRN-marain`:
+
+- Implemented the M2 CEK frame-stack reference evaluator, `CapTable` with ABA generation checks, local channel queue, and `BenchRuntime::launch` in [`marain/src/eval.rs`](../marain/src/eval.rs), manifest non-authority loader in [`marain/src/manifest.rs`](../marain/src/manifest.rs), and `OpOutcome` / `ReconcileTracker` in [`marain/src/ipc.rs`](../marain/src/ipc.rs).
+- Added [`marain/examples/rfc001_sec12.mrn`](../marain/examples/rfc001_sec12.mrn), [`marain/examples/rfc001_sec12.manifest`](../marain/examples/rfc001_sec12.manifest), and [`marain/examples/ipc_audit_pipeline.mrn`](../marain/examples/ipc_audit_pipeline.mrn), verified in [`marain/tests/m2_evaluator_and_sec12.rs`](../marain/tests/m2_evaluator_and_sec12.rs).
+- Wired `cargo test --quiet --manifest-path marain/Cargo.toml --target-dir "$OUT/marain-target"` into [`scripts/host_tests.sh`](../scripts/host_tests.sh) (run by both GitHub CI's `Host tests` step and `scripts/ci_local.sh`'s `host tests` group) and verified `python3 tests/gate_test.py`.

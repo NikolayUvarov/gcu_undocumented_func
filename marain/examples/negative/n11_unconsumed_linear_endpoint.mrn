@@ -1,0 +1,20 @@
+// N11: non-terminal linear protocol `Endpoint` left unconsumed without closing (RFC 001 §5, §7.4).
+contract Pipe {
+    capacity: 2,
+    max_bytes: 64,
+    allow_caps: false,
+    initial: Open,
+    terminal: Closed,
+    state Open {
+        send Data(Bytes) -> Open,
+        close -> Closed,
+    }
+    state Closed {}
+}
+fn bad() -> {} Unit {
+    match channel_open<Pipe>() {
+        ChannelPair(_unclosed_tx, rx) => {
+            receiver_close(move rx)
+        }
+    }
+}

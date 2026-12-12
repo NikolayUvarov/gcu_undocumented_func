@@ -1,0 +1,10 @@
+// N05: outer affine resource consumed in one `if` branch and left live in the other (400-MRN-0003).
+fn bad(flag: Bool) -> {} Unit {
+    let buf = iso_new(b"packet")
+    if flag {
+        let _raw = iso_into(move buf)
+        ()
+    } else {
+        ()
+    }
+}

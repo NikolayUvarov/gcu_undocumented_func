@@ -1,0 +1,38 @@
+# 400 — Marain M0–M2 on a host bench (track E, first step) — done
+
+**Type:** main task · **Owner:** `MRN` track (`agy/MRN-marain`) · **Priority:** P3 · **Status:** done (2026-12-12) · **Blocked by:** — · **Roadmap:** track E "M0–M2: now (host only)" · **Constitution:** RFC 001 Marain v0.4 §15 (M0–M2), MC-11.1, MC-11.2, MC-11.7, MC-12.2, MC-12.3
+
+## Problem
+
+RFC 001 Marain v0.4 plans the language in stages. M0–M2 (specification, front end with code identities, reference evaluator) run on a host bench and need nothing from the kernel. They are the part of track E that can start now, in parallel with every other track.
+
+## Plan
+
+The tasks below are planned; the `MRN` track numbers them itself.
+
+- [`400-MRN-0001`](400-MRN-0001-m0-core-specification.done) — M0. A specification of the core: grammar, type, effect and ownership rules, errors, handlers and local IPC. It lives in `marain/spec/`, in English, with contradictory and negative examples, and with a comparison against the option without a new language (RFC §15 M0).
+- [`400-MRN-0002`](400-MRN-0002-m1-parser-and-name-resolution.done) — M1, parser and resolution: a host crate `marain/` with its own Cargo.lock, outside the image.
+- [`400-MRN-0003`](400-MRN-0003-m1-type-effect-checker-and-codeid.done) — M1, type and effect checker, a canonical codec and code identities (CodeID). Test vectors: whitespace and local renaming keep the ID; a changed literal, effect or dependency changes it; a round trip keeps the definitions.
+- [`400-MRN-0004`](400-MRN-0004-m2-reference-evaluator.done) — M2, a reference evaluator: affine resources and single-shot handlers. The full example of RFC §12 runs. A double resume and a use after MOVE are refused. Rights never come from the manifest.
+- Changes to the RFC itself go to the maintainer as a new revision in both languages (AGENTS.md section 1).
+
+## Acceptance criteria
+
+- `marain/` builds and its tests pass on the host.
+- A CI job, or a `scripts/ci_local.sh` group, runs them.
+- RFC §15's M0–M2 acceptance conditions are each tied to a test or a document.
+- Nothing here claims a guarantee of MIND Core (RFC §15: host simulation does not attest them).
+
+## Related
+
+[`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md) (and RU); [ROADMAP](../ROADMAP.md) track E.
+
+## Resolution
+
+Completed on 2026-12-12 on `agy/MRN-marain` across tasks [`400-MRN-0001`](400-MRN-0001-m0-core-specification.done) through [`400-MRN-0004`](400-MRN-0004-m2-reference-evaluator.done), without modifying `constitution/EN/RFC_001_Marain_v0.4.md` or the OS boot image:
+
+- **M0 specification ([`400-MRN-0001`](400-MRN-0001-m0-core-specification.done), [`marain/spec/`](../marain/spec/README.md)):** formal lexical and EBNF surface grammar, De Bruijn Core IR normal form, static type/effect/ownership/borrow rules, deep single-shot handler and local IPC contract semantics, `marain.core\0` v1.1 canonical binary `CodeID` specification, 14 negative examples (`N01`–`N14`) + contradictory claims catalog, architectural evaluation against restricted `#![no_std]` Rust + MIND IDL/WIT, and a traceability matrix mapping every RFC 001 §15 M0–M2 condition to documents and automated tests.
+- **M1 front end, checker and `CodeID` ([`400-MRN-0002`](400-MRN-0002-m1-parser-and-name-resolution.done), [`400-MRN-0003`](400-MRN-0003-m1-type-effect-checker-and-codeid.done), [`marain/`](../marain/Cargo.toml)):** zero-dependency host Rust crate (`marain/Cargo.lock` committed), span-tracking lexer, recursive-descent parser, name/import resolver, deterministic Core IR formatter, static type/effect-row/affine-linear-ownership/borrow/IPC-contract checker, first-party FIPS 180-4 SHA-256, and canonical binary codec (`encode_canonical` / `decode_canonical`, `mrn1:<sha256>`).
+- **M2 reference evaluator and bench ([`400-MRN-0004`](400-MRN-0004-m2-reference-evaluator.done)):** CEK frame-stack evaluator with delimited single-shot continuations, runtime defense-in-depth tags (`EvalError::DoubleResume`, `EvalError::ContinuationEscaped`, `EvalError::UseAfterMove`), `CapTable` handle checks with ABA generation increments, manifest loader proving rights never arise from the manifest (`MC-3.1`), local bounded IPC (`Accepted` vs pre-commit `Rejected`) and `ReconcileTracker` (`RFC 001 §7.5`), CLI (`marain check|fmt|code-id|run`), and [`marain/examples/rfc001_sec12.mrn`](../marain/examples/rfc001_sec12.mrn) + all 7 §12 variants.
+- **CI and local gate:** wired `cargo test --quiet --manifest-path marain/Cargo.toml --target-dir "$OUT/marain-target"` into [`scripts/host_tests.sh`](../scripts/host_tests.sh) (executed by both GitHub CI's `Host tests` step and `scripts/ci_local.sh`'s `host tests` group).
+- **Non-attestation boundary (`MC-12.2`, `MC-12.3`, RFC 001 §15):** stated across docs, issues, and CLI output that `marain/` host simulation verifies M0–M2 language rules and test vectors only and attests no MIND Core OS, kernel, or hardware guarantee. Next stages (M3 Wasm Component Model target and M4 bounded actor runtime) remain separate future `MRN` tasks.
