@@ -1,0 +1,9 @@
+[package]
+name = "mtproto"
+version = "0.1.0"
+edition = "2021"
+description = "MTProto 2.0 binary transport, cryptography, DH authorization-key creation, encrypted session engine, and generated TL Layer 195 codecs for MIND Core (253-COM-0015)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]

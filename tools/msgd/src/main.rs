@@ -1,6 +1,6 @@
-//! `msgd`: MIND Core's micro-messenger host server for Linux (950-COM-0002, docs/communications/msgd.md).
+//! `msgd`: MIND Core's micro-messenger host server for Linux (950-COM-0002, 950-COM-0014, docs/communications/msgd.md).
 
-use mmp::STAGE1_DISCLAIMER;
+use mmp::E2EE_STATEMENT;
 use msgd::config::Config;
 use msgd::log::AuditLog;
 use msgd::server::{self, Options, Shared};
@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::process::exit;
 use std::time::Duration;
 
-const USAGE: &str = "msgd — MIND Core micro-messenger server (mmp/1 over TLS 1.3, 950-COM-0002)
-NOTE: Stage 1 uses TLS 1.3 transport without end-to-end encryption; the server operator can read messages (MC-12.3).
+const USAGE: &str = "msgd — MIND Core micro-messenger server (mmp/2 E2EE over TLS 1.3, 950-COM-0002, 950-COM-0014)
+NOTE: mmp/2 uses X25519 + ChaCha20-Poly1305 end-to-end encryption over TLS 1.3; msgd stores only opaque ciphertext (mmp/1 is superseded and refused by name, MC-12.3, MC-12.4).
 
 usage:
   msgd serve DATA_DIR [--listen 127.0.0.1:8444] [--cert CHAIN.pem --key KEY.pem] [--allow-rsa]
@@ -50,7 +50,7 @@ fn main() {
                 (Some(cert), Some(key)) => {
                     let (_, spki) = httpd::tls::load(cert.as_ref(), key.as_ref(), allow_rsa).unwrap_or_else(|e| fail(&e));
                     eprintln!(
-                        "MSGD: TLS 1.3, THE KEY'S SPKI SHA-256 {} ({STAGE1_DISCLAIMER})",
+                        "MSGD: TLS 1.3, THE KEY'S SPKI SHA-256 {} ({E2EE_STATEMENT})",
                         httpd::tls::hex(&spki)
                     );
                     Some(
@@ -72,7 +72,7 @@ fn main() {
                 server::now_s(),
                 "SERVING",
                 &format!(
-                    "{} on {}, accounts={}, conversations={}, recovered_cuts={} ({STAGE1_DISCLAIMER})",
+                    "{} on {}, accounts={}, conversations={}, recovered_cuts={} ({E2EE_STATEMENT})",
                     mmp::VERSION,
                     bound,
                     store.account_count(),

@@ -11577,11 +11577,17 @@ def hub_check(args, disk):
 
 
 def msg_check(args, disk):
-    """950-COM-0003: `msg` on MIND Core against the real `tools/msgd` on the host over TLS 1.3 (test CA in tlsroots.pem
-    and SPKI pin): Stage 1 non-E2EE notice (MC-12.3); ungranted host refused (MC-11.6); untrusted server certificate and
-    wrong pin refused; two accounts register and exchange messages with one offline in between, idempotent retry stored
-    once (MC-6.6), history ordered by server seq with delivered/read marks, SSE wait and --follow, rooms, >4096-byte
-    message refused, and zero message text in msgd's audit log (MC-10.2, MC-10.3)."""
+    """950-COM-0003, 950-COM-0009, 950-COM-0014: `msg` on MIND Core against `tools/msgd` on the host over `mmp/2` E2EE
+    (X25519 + HKDF-SHA256 + ChaCha20-Poly1305) and TLS 1.3 (test CA in tlsroots.pem and SPKI pin): superseded `mmp/1`
+    refused by name (MC-12.4); ungranted host refused (MC-11.6); untrusted certificate and wrong pin refused; accounts
+    register signed Ed25519 + X25519 bundles, verify symmetric 60-digit safety numbers, exchange E2EE offline/idempotent
+    messages (MC-6.6) with delivered/read marks and SSE wait/--follow, rotate room sender keys on membership change,
+    persist `inbox` (`last_event_id`) and peer-key digest via `mind::checkpoint` format 4 with concurrent epoch fencing
+    (MC-6.12), drive full-screen TUI in `wm` showing `E2EE verified`, and store zero plaintext bytes on `msgd` disk or
+    audit logs (MC-10.2, MC-10.3)."""
+    import urllib.error
+    import urllib.request
+
     work = Path(tempfile.mkdtemp(prefix="mind-msg-"))
     target = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-msgd-target"
     subprocess.run(["cargo", "build", "--quiet", "--release", "--manifest-path", str(ROOT / "tools/msgd/Cargo.toml"),
@@ -11598,8 +11604,10 @@ def msg_check(args, disk):
 
     inv_alice = subprocess.run([msgd_bin, "invite", str(data)], check=True, capture_output=True, text=True).stdout.strip()
     inv_bob = subprocess.run([msgd_bin, "invite", str(data)], check=True, capture_output=True, text=True).stdout.strip()
+    inv_charlie = subprocess.run([msgd_bin, "invite", str(data)], check=True, capture_output=True, text=True).stdout.strip()
     (disk / "invite-alice.txt").write_text(inv_alice + "\n")
     (disk / "invite-bob.txt").write_text(inv_bob + "\n")
+    (disk / "invite-charlie.txt").write_text(inv_charlie + "\n")
     (disk / "piped.txt").write_text("Piped offline line from file\n")
     (disk / "too-long.txt").write_text("x" * 4097)
 
@@ -11630,6 +11638,16 @@ def msg_check(args, disk):
     for proc in (srv, rogue):
         threading.Thread(target=lambda p=proc: p.stderr.read(), daemon=True).start()
 
+    # Verify msgd explicitly refuses superseded `/mmp/1/*` requests by name (MC-12.4).
+    probe_ssl = ssl.create_default_context(cafile=str(work / "ca.pem"))
+    probe_ssl.check_hostname = False
+    try:
+        urllib.request.urlopen(f"https://127.0.0.1:{port}/mmp/1/session", context=probe_ssl, timeout=10)
+        raise AssertionError("msgd accepted superseded /mmp/1/session")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        assert exc.code == 400 and "mmp/1" in err_body and "MC-12.4" in err_body, (exc.code, err_body)
+
     # Grant msg access ONLY to `port` and `rogue_port`, leaving `ungranted_port` outside its flow grant (MC-11.6).
     (disk / "netpolicy.txt").write_text(
         f"# msg reaches only the granted msgd ports\n"
@@ -11646,10 +11664,10 @@ def msg_check(args, disk):
         return (int(m[1]) if m else 0), out
 
     try:
-        # 1. Help & Stage 1 non-E2EE disclaimer (MC-12.3).
-        require_all(vm.command("help msg", timeout=30), "without end-to-end encryption", "MC-12.3", "Exit statuses:")
-        require_all(vm.command("msg --help", timeout=30), "without end-to-end encryption", "MC-12.3", "Exit statuses:")
-        require_all(vm.command("msg help", timeout=30), "without end-to-end encryption", "MC-12.3", "Exit statuses:")
+        # 1. Help & mmp/2 E2EE + MC-12.3/MC-12.4 notices.
+        require_all(vm.command("help msg", timeout=30), "mmp/2", "end-to-end encryption", "MC-12.3", "MC-12.4", "Exit statuses:")
+        require_all(vm.command("msg --help", timeout=30), "mmp/2", "end-to-end encryption", "MC-12.3", "MC-12.4", "Exit statuses:")
+        require_all(vm.command("msg help", timeout=30), "mmp/2", "end-to-end encryption", "MC-12.3", "MC-12.4", "Exit statuses:")
 
         # 2. Ungranted host refused (exit 4, MC-11.6).
         code, out = run_status(f"register https://10.0.2.2:{ungranted_port} alice --invite-file invite-alice.txt")
@@ -11661,40 +11679,53 @@ def msg_check(args, disk):
         code, out = run_status(f"register https://10.0.2.2:{port} bob --invite-file invite-bob.txt --pin {'0' * 64}")
         assert code == 5 and "certificate or pin refused" in out, (code, out)
 
-        # 4. Register alice (verified against tlsroots.pem) and bob (verified against SPKI pin).
+        # 4. Register alice (tlsroots.pem), bob (SPKI pin), and charlie (tlsroots.pem) with signed Ed25519 + X25519 bundles.
         out = vm.command(f"msg register https://10.0.2.2:{port} alice --invite-file invite-alice.txt", timeout=90)
-        require_all(out, f"registered alice on 10.0.2.2:{port}", "without end-to-end encryption")
+        require_all(out, f"registered alice on 10.0.2.2:{port}", "x25519", "end-to-end encryption")
         out = vm.command(f"msg --account bob register https://10.0.2.2:{port} bob --invite-file invite-bob.txt --pin {pin}", timeout=90)
-        require(out, f"registered bob on 10.0.2.2:{port}")
+        require_all(out, f"registered bob on 10.0.2.2:{port}", "x25519")
+        out = vm.command(f"msg --account charlie register https://10.0.2.2:{port} charlie --invite-file invite-charlie.txt", timeout=90)
+        require_all(out, f"registered charlie on 10.0.2.2:{port}", "x25519")
 
-        # 5. Contacts and rooms (<= 32 members).
+        # 5. Symmetric 60-digit safety numbers (`msg safety` & `msg verify`, 950 line 94).
+        saf_ab = vm.command("msg --account alice safety bob", timeout=60)
+        saf_ba = vm.command("msg --account bob safety alice", timeout=60)
+        m_ab = re.search(r"SAFETY alice <-> bob: ([0-9-]{71})", saf_ab)
+        m_ba = re.search(r"SAFETY bob <-> alice: ([0-9-]{71})", saf_ba)
+        assert m_ab and m_ba and m_ab.group(1) == m_ba.group(1), (saf_ab, saf_ba)
+        safety_num = m_ab.group(1)
+        require(saf_ab, "STATUS: UNVERIFIED (TOFU)")
+
+        code, out = run_status(f"--account alice verify bob {'0' * 60}")
+        assert code == 5 and "MISMATCH" in out, (code, out)
+        require(vm.command(f"msg --account alice verify bob '{safety_num}'", timeout=60), "VERIFIED alice <-> bob:")
+        require(vm.command(f"msg --account bob verify alice '{safety_num}'", timeout=60), "VERIFIED bob <-> alice:")
+        require(vm.command("msg --account alice safety bob", timeout=60), "STATUS: VERIFIED")
+
+        # 6. Contacts and offline E2EE DM exchange, piped stdin (`-`), and idempotency (MC-6.6): bob is offline while alice sends.
         require(vm.command("msg --account alice add bob", timeout=60), "added contact bob")
-        require(vm.command("msg --account alice contacts", timeout=60), "bob")
-        require(vm.command("msg --account alice rooms create lab bob", timeout=60), "created room #lab (2 members: alice, bob)")
-        require(vm.command("msg --account bob rooms", timeout=60), "#lab")
-
-        # 6. Offline message exchange, piped stdin (`-`), and idempotency (MC-6.6): bob is offline while alice sends.
+        require(vm.command("msg --account alice contacts", timeout=60), "[VERIFIED]")
         require(vm.command("msg --account alice send bob 'First message while bob is offline'", timeout=60), "sent #1 to bob")
         require(vm.command("msg --account alice send bob - < piped.txt", timeout=60), "sent #2 to bob")
         require(vm.command("msg --account alice send bob 'Idempotent third message' --client-id idem-qemu-1", timeout=60), "sent #3 to bob")
         require(vm.command("msg --account alice send bob 'Idempotent third message' --client-id idem-qemu-1", timeout=60),
                 "sent #3 to bob (duplicate stored once, MC-6.6)")
 
-        # Before bob comes online, alice sees #1..#3 in order without delivered/read marks.
+        # Before bob comes online, alice decrypts #1..#3 in order without delivered/read marks.
         hist_before = vm.command("msg --account alice read bob", timeout=60)
         require_all(hist_before, "[#1] alice: First message while bob is offline",
                     "[#2] alice: Piped offline line from file",
                     "[#3] alice: Idempotent third message")
         assert "[delivered]" not in hist_before and "[read]" not in hist_before, hist_before
 
-        # 7. Bob comes online with `msg wait`: receives #1 over SSE and acknowledges `delivered` (not `read` yet).
+        # 7. Bob comes online with `msg wait`: decrypts #1 over SSE and acknowledges `delivered` (not `read` yet).
         waited = vm.command("msg --account bob wait --timeout 20", timeout=60)
         require(waited, "[#1] alice: First message while bob is offline")
         hist_deliv = vm.command("msg --account alice read bob", timeout=60)
         require(hist_deliv, "[#1] alice: First message while bob is offline [delivered]")
         assert "[#2] alice: Piped offline line from file [delivered]" not in hist_deliv, hist_deliv
 
-        # 8. Bob reads conversation history (`msg read alice`): gets all 3 messages in server seq order and marks `read`.
+        # 8. Bob reads conversation history (`msg read alice`): decrypts all 3 messages in server seq order and marks `read`.
         bob_read = vm.command("msg --account bob read alice", timeout=60)
         p1 = bob_read.find("[#1] alice: First message while bob is offline")
         p2 = bob_read.find("[#2] alice: Piped offline line from file")
@@ -11713,24 +11744,56 @@ def msg_check(args, disk):
         require_all(followed, "[mark] bob delivered up to #1", "[mark] bob read up to #3", "[#4] bob: Bob is back online")
         require(vm.command("msg --account bob read alice", timeout=60), "[#4] bob: Bob is back online [read]")
 
-        # 10. Room message exchange.
-        require(vm.command("msg --account alice send #lab 'Hello lab room'", timeout=60), "sent #1 to #lab")
-        require(vm.command("msg --account bob read #lab", timeout=60), "[#1] alice: Hello lab room")
+        # 10. Room sender-key E2EE (<= 32 members) and key rotation on membership change (950 line 95):
+        #     Create 3-member #lab (alice, bob, charlie), exchange E2EE room message (#2), then remove charlie via
+        #     `rooms update lab bob` (rotating room key, #3) and verify bob decrypts #4 while charlie is refused!
+        require(vm.command("msg --account alice rooms create lab bob charlie", timeout=60),
+                "created room #lab (3 members: alice, bob, charlie) [rotated E2EE room key]")
+        require(vm.command("msg --account bob rooms", timeout=60), "#lab")
+        require(vm.command("msg --account alice send #lab 'Hello 3-member lab'", timeout=60), "sent #2 to #lab")
+        require(vm.command("msg --account bob read #lab", timeout=60), "[#2] alice: Hello 3-member lab")
+        require(vm.command("msg --account charlie read #lab", timeout=60), "[#2] alice: Hello 3-member lab")
 
-        # 11. Message > 4096 bytes refused (both piped via `<` and via `--text-file` with exit status 2).
+        require(vm.command("msg --account alice rooms update lab bob", timeout=60),
+                "updated room #lab (2 members: alice, bob) [rotated E2EE room key]")
+        require(vm.command("msg --account alice send #lab 'Post-rotation secret excluding charlie'", timeout=60),
+                "sent #4 to #lab")
+        require(vm.command("msg --account bob read #lab", timeout=60),
+                "[#4] alice: Post-rotation secret excluding charlie")
+        code, out = run_status("--account charlie read '#lab'")
+        assert code == 8, (code, out)
+
+        # 11. `mind::checkpoint` format 4 `inbox` persistence & concurrent epoch fencing (issues/313, MC-6.11, MC-6.12):
+        #     Sync bob's batch event stream so bob's checkpoint `inbox` advances, inspect `blocks snapshot` for alice,
+        #     and verify a stale background `checkpoint hold` instance is fenced with `Error::Fenced`!
+        vm.command("msg --account bob read", timeout=60)
+        ckp_alice = vm.command("msg --account alice checkpoint", timeout=60)
+        require_all(ckp_alice, "CHECKPOINT msg.alice MODE blockstore", "INBOX ")
+        snap = vm.command("blocks snapshot checkpoint/msg.alice checkpoint/msg.alice/state", timeout=60)
+        require_all(snap, "checkpoint/msg.alice VERSION ", "checkpoint/msg.alice/state VERSION ")
+
+        held = re.search(r"PID=(\d+) NAME=msg BACKGROUND",
+                         vm.command("run msg --account alice checkpoint hold 4000 &", timeout=30))
+        assert held, "background msg checkpoint hold did not start"
+        require(vm.program_logs(held[1], "HOLDING EPOCH"), "HOLDING EPOCH ")
+        require(vm.command("msg --account alice checkpoint hold 10", timeout=60),
+                "CHECKPOINT msg.alice MODE blockstore")
+        require(vm.program_logs(held[1], "FENCED"), "FENCED: msg.alice epoch ")
+
+        # 12. Message > 4096 bytes refused (both piped via `<` and via `--text-file` with exit status 2).
         require(vm.command("msg --account alice send bob - < too-long.txt", timeout=60), "4096-byte limit")
         code, out = run_status("--account alice send bob --text-file too-long.txt")
         assert code == 2 and "4096-byte limit" in out, (code, out)
 
-        # 12. Full-screen TUI `msg` (950-COM-0009, Stage 3):
+        # 13. Full-screen TUI `msg` (950-COM-0009, 950-COM-0014):
         #     On the plain console without wm, `msg --account bob` detects STATE_HIDDEN and exits cleanly without hanging.
         code, out = run_status("--account bob")
         assert code == 1 and "no window manager shows its window" in out, (code, out)
 
-        #     Bob adds alice to contacts (so Chats lists `alice` first and `#lab` second), and alice sends an unread
-        #     message into #lab so bob's TUI left pane displays `#lab` with unread badge `[1]`.
+        #     Bob adds alice to contacts (so Chats lists `alice` first and `#lab` second), and alice sends one unread
+        #     E2EE message into #lab so bob's TUI left pane displays `#lab` with unread badge `[1]`.
         require(vm.command("msg --account bob add alice", timeout=60), "added contact alice")
-        require(vm.command("msg --account alice send #lab 'Lab unread ping'", timeout=60), "sent #2 to #lab")
+        require(vm.command("msg --account alice send #lab 'Lab unread ping'", timeout=60), "sent #5 to #lab")
 
         def on_screen(text, timeout=90):
             deadline = time.monotonic() + timeout
@@ -11758,12 +11821,12 @@ def msg_check(args, disk):
         time.sleep(0.7)
 
         rows = on_screen("Connected as bob")
-        assert any(canon("NO E2EE (MC-12.3)") in r for r in rows), rows
+        assert any(canon("E2EE verified") in r for r in rows), rows
         assert any(canon("alice") in r for r in rows), rows
         assert any(canon("#lab") in r and canon("[1]") in r for r in rows), rows
         assert any(canon("Bob is back online [read]") in r for r in rows), rows
 
-        # Focus compose (Enter), compose a 2-line message using Shift+Enter, and send (Enter).
+        # Focus compose (Enter), compose a 2-line E2EE message using Shift+Enter, and send (Enter).
         vm.hmp("sendkey ret")
         vm.serial(enter=False)
         on_screen("[alice] >")
@@ -11796,18 +11859,35 @@ def msg_check(args, disk):
         vm.collect()
         vm.output = ""
 
-        # Verify alice receives the multi-line TUI message from msgd.
+        # Verify alice decrypts the multi-line E2EE TUI message from msgd.
         alice_after_tui = vm.command("msg --account alice read bob", timeout=60)
         require_all(alice_after_tui, "[#5] bob: TUI first line", "TUI second line")
 
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
-        # 13. Server audit log records sessions/events/refusals and NEVER message text (MC-10.2, MC-10.3).
+        # 14. Opaque server storage & audit log check (950 line 96, MC-10.2, MC-10.3):
+        #     msgd stores ONLY encrypted envelopes — zero bytes of message plaintext appear in ANY file on msgd's disk!
         audit_text = (data / "audit.log").read_text()
         assert "REGISTER:" in audit_text and "SESSION_OPEN:" in audit_text and "MESSAGE:" in audit_text, audit_text
-        for secret_msg in ("First message while bob is offline", "Piped offline line", "Idempotent third message",
-                           "Bob is back online", "Hello lab room", "Lab unread ping", "TUI first line", "TUI second line"):
-            assert secret_msg not in audit_text, f"message text leaked into msgd audit.log: {secret_msg}"
+        secret_plaintexts = (
+            b"First message while bob is offline",
+            b"Piped offline line",
+            b"Idempotent third message",
+            b"Bob is back online",
+            b"Hello 3-member lab",
+            b"Post-rotation secret excluding charlie",
+            b"Lab unread ping",
+            b"TUI first line",
+            b"TUI second line",
+        )
+        inspected_files = 0
+        for fpath in data.rglob("*"):
+            if fpath.is_file():
+                inspected_files += 1
+                raw = fpath.read_bytes()
+                for secret_msg in secret_plaintexts:
+                    assert secret_msg not in raw, f"plaintext {secret_msg!r} leaked into msgd file {fpath}"
+        assert inspected_files >= 4, inspected_files
     finally:
         vm.close()
         (Path(tempfile.gettempdir()) / "mind-core-msg.log").write_text(vm.log)
@@ -11815,11 +11895,12 @@ def msg_check(args, disk):
             proc.terminate()
             proc.wait(timeout=10)
         shutil.rmtree(work, ignore_errors=True)
-    print("PASS: msg: msg on MIND Core against tools/msgd over TLS 1.3 (test CA in tlsroots.pem and SPKI pin): two accounts "
-          "registered and exchanged messages with offline delivery, history ordered by server seq, delivered and read marks, "
-          "SSE wait and --follow, rooms, idempotent send stored once (MC-6.6), >4096-byte message refused, ungranted host "
-          "refused (MC-11.6), untrusted certificate refused, full-screen TUI in wm (unread counts, Shift+Enter multi-line "
-          "compose, search), and zero message text in msgd's log (950-COM-0001..0003, 950-COM-0009)", flush=True)
+    print("PASS: msg: msg on MIND Core against tools/msgd over mmp/2 E2EE (X25519 + ChaCha20-Poly1305) and TLS 1.3: "
+          "mmp/1 refused by name (MC-12.4), signed key bundles and symmetric 60-digit safety numbers verified, offline "
+          "and idempotent E2EE DMs (MC-6.6) with delivered/read marks and SSE wait/--follow, room sender-key E2EE rotated "
+          "on membership change, mind::checkpoint format 4 inbox persistence with concurrent epoch fencing (MC-6.12), "
+          "full-screen TUI in wm showing E2EE verified, and zero plaintext bytes anywhere on msgd disk (950-COM-0001..0003, "
+          "950-COM-0009, 950-COM-0014)", flush=True)
 
 
 def mail_check(args, disk):
@@ -12159,12 +12240,9 @@ def mail_check(args, disk):
 
 
 def tgtxt_check(args, disk):
-    """253-COM-0007: `tgtxt` on MIND Core against `tests/telegram_bot_stub.py` over HTTPS / TLS 1.3: Stage 1 Bot API
-    disclaimer (MC-12.3); isolated `parse` helper session for HTTP heads and JSON (MC-11.11); raw `--token` refused on
-    argv and token redacted from output (MC-10.3, MC-11.9); ungranted host refused (MC-11.6); untrusted certificate and
-    wrong SPKI pin refused; setup + getMe, getUpdates with persisted update_offset and known chats across invocations,
-    HTTP 429 retry_after backoff, sendMessage, editMessageText, multipart sendDocument upload, getFile download verified
-    by SHA-256, and long-polling `tgtxt wait`."""
+    """253-COM-0007, 253-COM-0010, 253-COM-0015: `tgtxt` on MIND Core against `tests/telegram_bot_stub.py` (Stage 1 Bot API
+    over HTTPS / TLS 1.3) AND `tests/mtproto_stub.py` (Stage 2 binary MTProto 2.0 TCP User API, TL schema layer 195), plus
+    Stage 3 multi-account isolation (`accounts/<name>/` + `keystore`) and live `Ctrl+N` switching in `wm`."""
     import urllib.request
 
     work = Path(tempfile.mkdtemp(prefix="mind-tgtxt-"))
@@ -12183,7 +12261,12 @@ def tgtxt_check(args, disk):
     port, rogue_port, ungranted_port = ports
 
     bot_token = "77712345:AAH_MindCoreQemuTestBotToken_99887766"
+    mt_api_hash = "0123456789abcdef9988776655443322"
+    mt_2fa_pw = "MindMtProtoCloudPw253"
     (disk / "tg-token.txt").write_text(bot_token + "\n")
+    (disk / "mt-creds.txt").write_text(
+        f"api_id=12345\napi_hash={mt_api_hash}\nphone=15550199\ncode=42424\npassword={mt_2fa_pw}\n"
+    )
     (disk / "tg-piped.txt").write_text("Piped Telegram status from script\n")
     upload_bytes = bytes((i * 31 + 11) & 0xFF for i in range(521))
     upload_sha = hashlib.sha256(upload_bytes).hexdigest()
@@ -12191,10 +12274,12 @@ def tgtxt_check(args, disk):
 
     seed_dl_bytes = b"Telegram seeded remote file payload for MIND Core\n" * 9
     seed_dl_sha = hashlib.sha256(seed_dl_bytes).hexdigest()
+    dc3_expected_sha = hashlib.sha256(b"MIND Core MTProto 2.0 DC-3 migrated file contents!\n").hexdigest()
 
     cfg_path = work / "tg-config.json"
     state_path = work / "tg-state.json"
     rogue_state_path = work / "tg-rogue-state.json"
+    mt_state_path = work / "mt-state.json"
     cfg_path.write_text(json.dumps({
         "token": bot_token,
         "bot": {
@@ -12232,6 +12317,7 @@ def tgtxt_check(args, disk):
     }))
 
     stub_script = str(ROOT / "tests" / "telegram_bot_stub.py")
+    mt_stub_script = str(ROOT / "tests" / "mtproto_stub.py")
     srv = subprocess.Popen(
         [sys.executable, stub_script, "--listen", f"127.0.0.1:{port}",
          "--cert", str(work / "server.pem"), "--key", str(work / "server.key"),
@@ -12252,6 +12338,18 @@ def tgtxt_check(args, disk):
             started += line
         threading.Thread(target=lambda p=proc: p.stderr.read(), daemon=True).start()
 
+    mt_srv = subprocess.Popen(
+        [sys.executable, mt_stub_script, "--bind", "127.0.0.1", "--dc-host", "10.0.2.2",
+         "--port", "0", "--dc3-port", "0", "--password", mt_2fa_pw,
+         "--rsa-pub-out", str(disk / "mt-rsa.pub"), "--state-json", str(mt_state_path)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    mt_ready = mt_srv.stdout.readline().strip()
+    assert mt_ready.startswith("READY "), f"mtproto_stub did not start: {mt_ready}"
+    _, mt_dc2_s, mt_dc3_s = mt_ready.split()
+    mt_dc2_port, mt_dc3_port = int(mt_dc2_s), int(mt_dc3_s)
+    threading.Thread(target=lambda p=mt_srv: p.stderr.read(), daemon=True).start()
+
     client_ssl = ssl.create_default_context(cafile=str(work / "ca.pem"))
     client_ssl.check_hostname = False
 
@@ -12266,9 +12364,11 @@ def tgtxt_check(args, disk):
             return json.loads(r.read().decode("utf-8"))
 
     (disk / "netpolicy.txt").write_text(
-        f"# tgtxt reaches only the granted Bot API ports\n"
+        f"# tgtxt reaches only the granted Bot API and MTProto DC ports\n"
         f"tgtxt 10.0.2.2 tcp {port} 600 {1 << 20}\n"
         f"tgtxt 10.0.2.2 tcp {rogue_port} 600 {1 << 20}\n"
+        f"tgtxt 10.0.2.2 tcp {mt_dc2_port} 600 {1 << 20}\n"
+        f"tgtxt 10.0.2.2 tcp {mt_dc3_port} 600 {1 << 20}\n"
     )
 
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
@@ -12281,16 +12381,24 @@ def tgtxt_check(args, disk):
         return (int(m[1]) if m else 0), out
 
     try:
-        # 1. Help & Stage 1 Bot API disclaimer (MC-12.3, MC-11.11).
-        require_all(vm.command("help tgtxt", timeout=30), "MC-12.3", "MC-11.11", "Exit statuses:")
-        require_all(vm.command("tgtxt --help", timeout=30), "MC-12.3", "MC-11.11", "Exit statuses:")
+        # 1. Version (named TL layer 195, issues/253 line 75) & Stage 1/2 notices + Stage 2 omissions (MC-12.3, MC-11.11).
+        require_all(vm.command("tgtxt --version", timeout=30), "tgtxt", "layer 195")
+        require_all(vm.command("help tgtxt", timeout=30), "layer: 195", "secret chats", "calls", "stories",
+                    "channel administration", "MC-12.3", "MC-11.11")
+        require_all(vm.command("tgtxt --help", timeout=30), "layer: 195", "secret chats", "MC-12.3", "Exit statuses:")
 
-        # 2. Raw --token on argv refused (exit 2, MC-10.3, MC-11.9).
+        # 2. Raw --token and raw --api-hash on argv refused (exit 2, MC-10.3, MC-11.9).
         code, out = run_status(f"setup --server https://10.0.2.2:{port} --token 123456:RAW_ARGV_SECRET")
         assert code == 2 and "MC-10.3" in out, (code, out)
+        code, out = run_status(f"user login --dc 10.0.2.2:{mt_dc2_port} --rsa-key-file mt-rsa.pub --api-hash RAW_HASH")
+        assert code == 2 and "MC-10.3" in out, (code, out)
 
-        # 3. Ungranted destination refused (exit 4, MC-11.6).
+        # 3. Ungranted destination refused for both HTTPS Bot API and TCP MTProto 2.0 (exit 4, MC-11.6).
         code, out = run_status(f"setup --server https://10.0.2.2:{ungranted_port} --token-file tg-token.txt")
+        assert code == 4 and "MC-11.6" in out, (code, out)
+        code, out = run_status(
+            f"--account bad_mt user login --dc 10.0.2.2:{ungranted_port} --rsa-key-file mt-rsa.pub --creds-file mt-creds.txt"
+        )
         assert code == 4 and "MC-11.6" in out, (code, out)
 
         # 4. Untrusted server certificate refused (exit 5) and wrong SPKI pin refused (exit 5).
@@ -12299,13 +12407,13 @@ def tgtxt_check(args, disk):
         code, out = run_status(f"setup --server https://10.0.2.2:{port} --token-file tg-token.txt --pin {'0' * 64}")
         assert code == 5 and "pin refused" in out, (code, out)
 
-        # 5. Setup bot profile (verifying getMe over TLS 1.3 + SPKI pin) and check `tgtxt me`.
+        # 5. Setup Bot API profile (verifying getMe over TLS 1.3 + SPKI pin) and check `tgtxt me`.
         setup_out = vm.command(f"tgtxt setup --server https://10.0.2.2:{port} --token-file tg-token.txt --pin {pin}", timeout=90)
         require_all(setup_out, "configured bot @mind_qemu_bot (id=77712345", "MC-12.3")
         require(vm.command("tgtxt me", timeout=60), "@mind_qemu_bot (id=77712345")
 
-        # 6. Read initial update: Cyrillic UTF-8 preserved, emoji U+1F600 formatted, photo & button rendered,
-        #    and update_offset + known chat persisted in SLOT_OWN so a second `tgtxt read` does not repeat it.
+        # 6. Read initial Bot update: Cyrillic UTF-8 preserved, emoji U+1F600 formatted, photo & button rendered,
+        #    and update_offset + known chat persisted in accounts/mind_qemu_bot/ so a second `tgtxt read` does not repeat it.
         read1 = vm.command("tgtxt read", timeout=60)
         require_all(
             read1,
@@ -12335,8 +12443,7 @@ def tgtxt_check(args, disk):
         require(vm.command(f"tgtxt get-file {uploaded_fid} ram:roundtrip.bin", timeout=60), f"saved {len(upload_bytes)} bytes to ram:roundtrip.bin")
         require(vm.command("sha256 ram:roundtrip.bin", timeout=30), upload_sha)
 
-        # 9. Long-polling `tgtxt wait`: inject an update asynchronously while `tgtxt wait` blocks, then verify offset
-        #    was persisted (`tgtxt read` sees no duplicate).
+        # 9. Long-polling `tgtxt wait`: inject an update asynchronously while `tgtxt wait` blocks, then verify offset.
         def delayed_inject():
             time.sleep(1.2)
             post_control("/__test/inject_update", {
@@ -12354,12 +12461,56 @@ def tgtxt_check(args, disk):
         require(waited, "[chat -100555 MIND Lab #51] @bob_ops: Async wakeup delivered")
         require(vm.command("tgtxt read", timeout=60), "(no new updates)")
 
-        # 10. Full-screen `mind::tui` `tgtxt` (253-COM-0010, sharing `msg/src/tui.rs` `ChatScreen`):
+        # 10. Stage 2 Binary MTProto 2.0 User API (`253-COM-0015`):
+        #     QR login token export (`tg://login?token=...`), full 2048-bit DH handshake over padded-intermediate TCP,
+        #     2FA SRP-6a cloud-password authentication, dialogs, history, `bad_server_salt` auto-retransmission on send,
+        #     edit, multi-part upload + download round-trip, and `FILE_MIGRATE_3` secondary-DC handshake & download!
+        qr_out = vm.command(
+            f"tgtxt --account qr_mt user qr --dc 10.0.2.2:{mt_dc2_port} --padded --rsa-key-file mt-rsa.pub --creds-file mt-creds.txt",
+            timeout=90,
+        )
+        require_all(qr_out, "QR LOGIN URL", "tg://login?token=")
+
+        mt_login = vm.command(
+            f"tgtxt --account alice_mt user login --dc 10.0.2.2:{mt_dc2_port} --dc-id 2 --padded --rsa-key-file mt-rsa.pub --creds-file mt-creds.txt",
+            timeout=120,
+        )
+        require_all(mt_login, "logged in MTProto user @alice_mt (id=4242, profile 'alice_mt', layer 195", "MC-12.3")
+
+        accts = vm.command("tgtxt accounts", timeout=30)
+        require_all(accts, "mind_qemu_bot\tbot", "*\talice_mt\tuser")
+        require(vm.command("tgtxt me", timeout=30), "@alice_mt (id=4242, mode=user, layer=195")
+
+        dialogs_out = vm.command("tgtxt user dialogs", timeout=60)
+        require_all(dialogs_out, "701\tuser\t@bob_mt", "-1000000000501\tchannel\tMIND MTProto Lab")
+        hist_mt = vm.command("tgtxt user history 701", timeout=60)
+        require_all(hist_mt, "[chat 701 #11] @bob_mt: Hello Alice over MTProto 2.0!", "mtdoc:9001:556677:3:dc3_manual.txt")
+
+        # First `user send` triggers one-shot `bad_server_salt` on DC 2 and succeeds automatically after salt update!
+        require(vm.command("tgtxt user send 701 'MTProto reply after salt retry'", timeout=60),
+                "sent MTProto message #50 to peer 701")
+        require(vm.command("tgtxt user edit 701 50 'MTProto edited reply'", timeout=60),
+                "edited MTProto message #50 in peer 701")
+
+        mt_up = vm.command("tgtxt user upload 701 upload-artifact.bin --caption 'MTProto binary'", timeout=90)
+        m_doc = re.search(r"doc=(mtdoc:\S+)\)", mt_up)
+        assert m_doc, mt_up
+        mt_doc_spec = m_doc.group(1)
+        require(vm.command(f"tgtxt user download {mt_doc_spec} ram:mt-round.bin", timeout=60),
+                f"downloaded {len(upload_bytes)} bytes via MTProto to ram:mt-round.bin")
+        require(vm.command("sha256 ram:mt-round.bin", timeout=30), upload_sha)
+
+        # Secondary-DC `FILE_MIGRATE_3` routing (`upload.getFile` on doc 9001 migrates from DC 2 to DC 3).
+        require(vm.command("tgtxt user download mtdoc:9001:556677:3:dc3_manual.txt ram:dc3.txt", timeout=90),
+                "downloaded 51 bytes via MTProto to ram:dc3.txt")
+        require(vm.command("sha256 ram:dc3.txt", timeout=30), dc3_expected_sha)
+
+        # 11. Stage 3 Multi-Account Full-Screen `mind::tui` `tgtxt` (`Ctrl+N` live account switching in `wm`):
         #     Without wm, `tgtxt` detects STATE_HIDDEN and exits cleanly without hanging.
         code, out = run_status("")
         assert code == 1 and "no window manager shows its window" in out, (code, out)
 
-        #     Inject a media+inline-button update in `-100555` (`MIND Lab`) and an unread update in a second chat `99001`.
+        #     Inject media+inline-button update in `-100555` (`MIND Lab`) and unread update in `99001` for `mind_qemu_bot`.
         post_control("/__test/inject_update", {
             "message": {
                 "message_id": 52,
@@ -12416,7 +12567,35 @@ def tgtxt_check(args, disk):
         vm.serial(enter=False)
         time.sleep(0.7)
 
-        rows = on_screen_tg("Connected as @mind_qemu_bot")
+        # Starts on active MTProto User account `alice_mt` (row 0 = @alice_mt Saved Messages, row 1 = @bob_mt)!
+        rows_mt = on_screen_tg("MTProto L195 @alice_mt")
+        assert any(canon("[user:alice_mt]") in r for r in rows_mt), rows_mt
+        assert any(canon("MTProto 2.0 L195") in r for r in rows_mt), rows_mt
+        assert any(canon("@bob_mt") in r for r in rows_mt), rows_mt
+
+        # Move down to `@bob_mt` (peer 701) and verify its MTProto history renders in the message pane.
+        vm.hmp("sendkey down")
+        vm.serial(enter=False)
+        rows_bob = on_screen_tg("Chat 701")
+        assert any(canon("MTProto edited reply") in r for r in rows_bob), rows_bob
+
+        # Compose & send an MTProto message directly from the TUI, then return to Conversations (Esc).
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen_tg("[@bob_mt] >")
+        vm.send_bytes(b"MTProto from wm TUI")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen_tg("MTProto from wm TUI")
+        vm.hmp("sendkey esc")
+        vm.serial(enter=False)
+        time.sleep(0.3)
+
+        # Press Ctrl+N to switch live in the same wm window to Bot API account `mind_qemu_bot`!
+        vm.hmp("sendkey ctrl-n")
+        vm.serial(enter=False)
+        rows = on_screen_tg("Bot @mind_qemu_bot")
+        assert any(canon("[bot:mind_qemu_bot]") in r for r in rows), rows
         assert any(canon("NO E2EE (MC-12.3)") in r for r in rows), rows
         assert any(canon("Charlie") in r and canon("[1]") in r for r in rows), rows
         assert any(canon("<U+1F680>") in r for r in rows), rows
@@ -12424,7 +12603,7 @@ def tgtxt_check(args, disk):
         assert any(canon("[1: ApproveTUI]") in r for r in rows), rows
 
         # Activate inline button [1] ('1'), download media via 'd' + Enter, compose multi-line message via Shift+Enter,
-        # upload document via `/send upload-artifact.bin`, search with '/', and quit ('q').
+        # upload document via `/send upload-artifact.bin`, search with '/', switch back to `alice_mt` via Ctrl+N, and quit!
         vm.send_bytes(b"1")
         on_screen_tg("Activated button [1]: tui_ok_1")
 
@@ -12454,6 +12633,12 @@ def tgtxt_check(args, disk):
         on_screen_tg("Find in conversation:")
         vm.send_bytes(b"Async\r")
         on_screen_tg("Match 1/1 for 'Async'")
+
+        # Press Ctrl+N once more to verify live round-trip switch back to MTProto User account `alice_mt`!
+        vm.hmp("sendkey ctrl-n")
+        vm.serial(enter=False)
+        on_screen_tg("MTProto L195 @alice_mt")
+
         vm.send_bytes(b"q")
         time.sleep(1)
 
@@ -12468,31 +12653,37 @@ def tgtxt_check(args, disk):
         vm.output = ""
 
         require(vm.command("sha256 ram:lab-guide.txt", timeout=30), seed_dl_sha)
-        require(vm.command("tgtxt read", timeout=30), "(no new updates)")
+        require(vm.command("tgtxt --account mind_qemu_bot read", timeout=30), "(no new updates)")
 
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
-        # 11. Bot token secret NEVER leaked to console/VM log or server state (MC-10.3).
-        assert "AAH_MindCoreQemuTestBotToken" not in vm.log, "bot token leaked into console/VM log"
+        # 12. Secrets NEVER leaked to console/VM log or server state (MC-10.3, MC-11.9).
+        for secret_val in ("AAH_MindCoreQemuTestBotToken", mt_api_hash, mt_2fa_pw):
+            assert secret_val not in vm.log, f"secret {secret_val} leaked into console/VM log"
         stub_state = json.loads(state_path.read_text())
         assert any(e.startswith("SERVED_429:sendMessage:1") for e in stub_state["events"]), stub_state
         assert any(e.startswith("ANSWER_CALLBACK:") and "tui_ok_1" in e for e in stub_state["events"]), stub_state
         assert any(m["edited"] and m["text"] == "Edited from MIND Core" for m in stub_state["sent_messages"]), stub_state
         assert any(m["text"] == "TG TUI line 1\nTG TUI line 2" for m in stub_state["sent_messages"]), stub_state
+
+        mt_state = json.loads(mt_state_path.read_text())
+        for ev_want in ("DC2_CONN_padded", "DC2_DH_KEY_OK", "AUTH_2FA_SRP_OK", "BAD_SERVER_SALT", "FILE_MIGRATE_3", "DC3_DH_KEY_OK"):
+            assert ev_want in mt_state["events"], (ev_want, mt_state)
+        assert any(m["edited"] and m["text"] == "MTProto edited reply" for m in mt_state["sent_messages"]), mt_state
+        assert any(m["text"] == "MTProto from wm TUI" for m in mt_state["sent_messages"]), mt_state
     finally:
         vm.close()
         (Path(tempfile.gettempdir()) / "mind-core-tgtxt.log").write_text(vm.log)
-        for proc in (srv, rogue):
+        for proc in (srv, rogue, mt_srv):
             proc.terminate()
             proc.wait(timeout=10)
         shutil.rmtree(work, ignore_errors=True)
-    print("PASS: tgtxt: tgtxt on MIND Core against tests/telegram_bot_stub.py over HTTPS / TLS 1.3 (isolated parse "
-          "session MC-11.11, keystore secret MC-11.9, tlsroots.pem and SPKI pin): setup + getMe, getUpdates with "
-          "persisted update_offset and known chats, HTTP 429 retry_after backoff, sendMessage, editMessageText, "
-          "multipart sendDocument upload and getFile download verified by SHA-256, long-polling wait, full-screen TUI "
-          "in wm (shared ChatScreen, unread counts, inline button callback, media download, Shift+Enter multi-line "
-          "send, /send file upload, search), ungranted host refused (MC-11.6), untrusted certificate refused, and "
-          "zero token leak (253-COM-0006..0007, 253-COM-0010)", flush=True)
+    print("PASS: tgtxt: tgtxt on MIND Core against tests/telegram_bot_stub.py (HTTPS/TLS 1.3 Bot API) and "
+          "tests/mtproto_stub.py (binary MTProto 2.0 TCP User API, TL layer 195): padded-intermediate framing, 2048-bit DH "
+          "auth-key creation, 2FA SRP-6a cloud password, QR login token, bad_server_salt auto-retransmission, dialogs, "
+          "history, send/edit, upload/download, FILE_MIGRATE_3 secondary-DC routing, isolated per-account accounts/<name>/ "
+          "+ keystore secrets, live Ctrl+N Bot<->MTProto account switching in wm, and zero secret leak "
+          "(253-COM-0006..0007, 253-COM-0010, 253-COM-0015)", flush=True)
 
 
 def www_check(args, disk):
