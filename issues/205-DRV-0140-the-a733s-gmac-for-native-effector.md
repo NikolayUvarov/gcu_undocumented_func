@@ -1,0 +1,28 @@
+# 205-DRV-0140 — the A733's GMAC (dwmac 5.20), for native Effector over Ethernet
+
+**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** open (2026-12-11) · **Blocked by:** 205-KRN grants for its node (to be asked by MOB) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+
+## Problem
+
+MOB's request "A733 GMAC for native Effector" (2026-12-10). The GMAC at 0x04500000 is `allwinner,sunxi-gmac-210` / `snps,dwmac-5.20`, bound in vendor Linux by `dwmac-sunxi` (`st_gmac`). Its PHY ID is 0x4f51e91b, and Ubuntu has a 1 Gbit/s full-duplex link. This is not the H618's `sun8i_emac` (100004-DRV-0120). The inventory is in [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md).
+
+It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+
+## Plan
+
+- Establish, before binding: the descriptor version, the DMA address width and cache ownership, the MDIO and PHY interface and delays, the clocks, resets and interrupt.
+- A driver of its own, serving netstack's frame ring as `rtl8168` does (213-DRV-0130). The network service interface is NET's: ask NET for an explicit version if it must change.
+- Init's resources with KRN, as narrow as the firmware leaves them needing.
+
+## Acceptance criteria
+
+- [ ] On the board (MC-12.1): native RX/TX and DHCP.
+- [ ] Sustained traffic both ways with Effector's heartbeats answered.
+- [ ] Cable removal and reconnection, and a driver restart with no stale DMA ownership.
+- [ ] Then an update and recovery run on the A733 with exact firmware, kernel and driver IDs. No deadline or heartbeat check is relaxed.
+
+## Related
+
+- [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
+- [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md): the inventory.
+- `issues/requests-DRV.md`: MOB's request, now numbered here.

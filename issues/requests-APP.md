@@ -1,6 +1,6 @@
 # Requests for the tools track (APP), not numbered yet
 
-**Owner:** tools track · **Status:** open (MOB's first-person and Showcase aquarium request of 2026-12-10 awaits numbering; numbered on 2026-12-09: KRN's, the shell's `list` holding 64 programs, became [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done), and MOB's for the maintainer, a native ASCII aquarium with forward travel, became [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); numbered before them: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
+**Owner:** tools track · **Status:** open (KRN's paged program list for the shell's `list`, `wm` and `console`, 2026-12-12, for 000-KRN-0339 and 000-APP-0170; COM's shared `mind::tui` widgets for full-screen communication clients, 2026-12-11, for 950/253/261/255; AGT's directory scope for `agent <dir>` and `wm` launcher entry, 2026-12-11, for 260-AGT-0003; MOB's first-person and Showcase aquarium request of 2026-12-10 awaits numbering; numbered on 2026-12-09: KRN's, the shell's `list` holding 64 programs, became [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done), and MOB's for the maintainer, a native ASCII aquarium with forward travel, became [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); numbered before them: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
 
 The tools track numbers its own tasks (`NNN-APP-MMMM`), so requests from other tracks wait here. The tools track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
@@ -34,6 +34,23 @@ Notes read and kept as they are (the other tracks' changes stand, and the tools 
 - the shell showing what a script prints at once (176-KRN-0087);
 - a launch session holding every launch slot (000-KRN-0101);
 - `check`, `bench` and `kbench` stopping when their console is gone (176-KRN-0103).
+
+## The shell's `list`, `wm`'s menu and `console` read every program, a page at a time (from KRN, 2026-12-12, for 000-KRN-0339)
+
+**Asked by:** the kernel track (`KRN`), 2026-12-12 · **For:** [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.md) and the test of 000-APP-0170 · **Constitution:** MC-12.3, MC-12.4
+
+- **Why now.**
+  - aarch64's disk with the fixtures holds 127 programs. Round 228's `mgit` and `msg` take it past `loader.wit`'s `list`, which gives 128.
+  - At 128, the shell says "THE LOADER LISTS 128 PROGRAMS AT MOST", and `every_program_listed` (000-APP-0170) fails on aarch64.
+  - Past 128, `list` cuts programs.
+- **What KRN gives** (`claude/000-KRN-0339-loaders-paged-list`, 6f721082f, in the landing queue):
+  - `loader.wit` 1.12's `list-after(name, size)`: 64 programs a page, in the order of names, then sizes;
+  - `libmind`'s `mind::process::each_program(Endpoint::LOADER, |program| ...)`, which reads every page and returns the count.
+- **Asked:**
+  1. `shell/src/programs.rs` `list`: read the programs through `each_program`, into a `Vec` (the shell has a heap), in place of `loader::list` and the `[u8; 128]` order. The line "THE LOADER LISTS 128 PROGRAMS AT MOST" goes.
+  2. The same for `shell/src/main.rs` (its `loader::list` near line 1722), `wm/src/main.rs` (the menu, line 144) and `console/src/main.rs` (lines 85 and 170).
+  3. `tests/qemu_smoke.py`'s `every_program_listed`: the assertion on that line becomes "never shown", and the count stays exact past 128.
+- **Landing.** The change can land in the same round as 000-KRN-0339, after it in the queue. Without it, aarch64's normal suite fails as soon as the disk reaches 128.
 
 ## Wi-Fi country and channel selector
 
@@ -279,64 +296,26 @@ implementation level; it does not close 0174's remaining hardware criteria.
 
 ## Aquarium water/sand switches and travelling-camera light correction (MOB, 2026-12-11)
 
-**Requested by:** MOB for the maintainer · **Priority:** P1 · **Roadmap:** G / wm · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3 · **Blocks:** the aquarium part of [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+Numbered on 2026-12-11 with its two follow-ups: the water and sand colours on or off as [000-APP-0175](000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.md), the light with the moving camera, brighter and moving by itself as [000-APP-0176](000-APP-0176-the-aquarium-light-with-a-moving-camera.md), and the moray's turns as [000-APP-0177](000-APP-0177-the-moray-turns-along-its-body.md). MOB's native observations on the A733 before them are in `APP/2026-12-11T0923Z-MOB-…` on `internal-dev-messages`. Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and [docs/boards/orangepi4pro-a733-bringup.md](../docs/boards/orangepi4pro-a733-bringup.md) link to it.
 
-The maintainer confirms Showcase transitions on Orange Pi 4 Pro HDMI with
-runtime `3d1b323c4c07e93f91b75495da9946f70ddda419`. They request independent
-on/off controls for water and seabed background colour. Preserve the fish,
-plants, sand geometry and light controls; persist the two choices in wm's
-configuration and expose them in Settings. Test all four combinations and
-unchanged defaults, including fog and light compositing when a colour is off.
+## Directory scope for `agent <dir>` without a trailing `/` and `wm` menu entry for `agent` (from `AGT`, 2026-12-11, for `260-AGT-0003`)
 
-They also report that light shafts fit the environment in fish-eye, but do
-not look natural with the moving third-person camera. This is a native HDMI
-report, not yet a diagnosed cause. Please compare travel and Showcase travel
-against fish-eye with the same world/time: translation, yaw/pitch, near-plane
-crossing and segment-origin rebasing. Light, dust and their occlusion should
-stay with the world without a screen-fixed pattern or discontinuity. Add a
-regression for the actual cause, and request the board check once ready.
+**Asked by:** the agent module track (`AGT`, `agy/AGT-agents`), 2026-12-11 · **For:** [260](260-ai-agents-on-the-platform.md) (`260-AGT-0003`, `agent`) · **Constitution:** MC-3.1, MC-3.4, MC-8.1
 
-MOB checks the separate Ubuntu prototype in sibling `ascii-aquarium/`; its
-existing light test covers FishView, not the travelling-camera path. Please
-number these APP tasks or explicitly delegate a bounded implementation to
-MOB's branch. MOB does not change owned wm sources without this agreement.
+- **Directory scoping when starting `agent <dir>`:**
+  - In `shell/src/main.rs`, `REQUEST_FILE` currently scopes the *parent* of the first argument unless the argument ends with `/` (so `agent data/proj/` lends a VFS scope of `data/proj`, whereas `agent data/proj` lends a scope of `data`).
+  - While `agent` narrows further in-process via `Dir::scope` before dropping its wider capability, having the launcher scope an existing directory argument directly (or a `REQUEST_DIR` convention) prevents lending the parent directory in the first place (MC-3.1).
+- **`wm` launcher entry:**
+  - Adding `agent` to `wm`'s launcher menu (where `is_window` lends `SLOT_SHELL` for `shell.wit` `run`) once `260-AGT-0003` lands.
 
-Native observations before the requested changes: 1180/1184 frames over
-60 seconds at a target 20 FPS, mean background draw 28 ms, maximum 72/88 ms,
-10–13 fish, 318 KiB scene memory, zero dropped simulation milliseconds.
-Showcase logs contain ANEMONE, TRAVEL, TO A FISH, FISH, FROM THE FISH and
-TO ANEMONE; the maintainer confirms the transitions look normal.
+## Shared `mind::tui` widgets and `wm` integration for full-screen communication clients (from `COM`, 2026-12-11, for `950`, `253`, `261` and `255`)
 
+**Asked by:** the communication clients track (`COM`, `agy/COM-clients`), 2026-12-11 · **For:** [950](950-our-own-micro-messenger.md) stage 3, [253](253-telegram-and-whatsapp-text-client.md), [261](261-mail-client.md), [255](255-text-web-browser.md) and [docs/communications-and-agents.md](../docs/communications-and-agents.md) · **Constitution:** MC-7.1, MC-11.5
 
-### Operator follow-up: moray turns and light brightness (2026-12-11)
-
-The maintainer confirms smoother light movement in the updated Ubuntu
-prototype, but requests slightly brighter rays. They also report a long
-yellow moray turning like a rigid stick. MOB is testing a bounded 16-joint
-heading/pitch chain: turns propagate from head to tail in simulation time,
-with the swimming wave added to that spine. Please check and correct the
-native moray too; retain seeded behaviour, bounded memory and frame-rate
-independence. Brighter rays must still fade before near clipping and far
-segment replacement. This is additional scope for the APP request above;
-it is not yet native MIND acceptance.
-
-### Operator follow-up: autonomous light movement (2026-12-11)
-
-The maintainer confirms that camera-relative light movement in Ubuntu looks
-more natural, but still asks for brighter rays and visible movement of the
-light itself, including when the viewer is at rest. Preserve the world-space
-camera correction. Add smooth surface-wave source drift and changing beam
-angle/width, with gentle non-synchronous intensity variation. Avoid strobing,
-per-frame randomness and resetting phase when a world segment is rebased.
-Use simulation time so the effect does not depend on frame rate.
-
-MOB found that the prototype retained only a 0.06-unit lateral sine, often
-smaller than a character cell, and is replacing it with bounded wave-driven
-motion. The native renderer must be checked independently. Acceptance must
-include a fixed camera, travel, fish-eye, Showcase transitions, near/far
-fading and occlusion. The maintainer subsequently confirmed the installed
-Ubuntu wave-motion/brightness update: it looks natural and much better.
-Fourteen targeted checks pass locally and on Orange Pi; the fixed-camera
-motion regression fails on the previous source. Evidence is saved in sibling
-`ascii-aquarium/evidence/wave-light-20261211/`. Moray-specific visual acceptance
-is still pending; this report does not establish native parity.
+Per [docs/communications-and-agents.md](../docs/communications-and-agents.md) ("The tracks": `APP` takes the `mind::tui` widgets and `wm`'s window for each program):
+- **Shared `mind::tui` widgets** for full-screen `msg`, `tgtxt`, `mail` and `www`:
+  1. a selectable list pane with unread counts/badges (conversations, folders);
+  2. a scrollable wrapped message/document pane with incremental `/` search and `<U+XXXX>` codepoint fallback for glyphs absent from the 8x16 font;
+  3. a single/multi-line compose box (`Enter` sends, `Shift+Enter` inserts a newline) with input history;
+  4. a status bar widget.
+- **`wm` window & launcher menu entries** for `msg` (started with no arguments), `mail`, `tgtxt` and `www` as their full-screen stages land.
