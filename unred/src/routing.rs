@@ -163,8 +163,9 @@ impl Router {
             self.plain.iter().find(|r| full.starts_with(r.key.as_bytes())).map(|r| (r.target.clone(), r.path.clone(), r.key.clone()))
         };
         let Some((front, matched, rule)) = chosen else { return Ok(None) };
-        let (target, member) = match self.pools.iter_mut().find(|p| p.front == front.spelling) {
-            Some(pool) => { let m = pool.choose(available); (m.target.clone(), Some(m.key.clone())) }
+        // A pool is named by its front without the rule's `!`; the stripping is the rule's, the member only the host.
+        let (target, member) = match self.pools.iter_mut().find(|p| p.front == front.spelling.trim_start_matches('!')) {
+            Some(pool) => { let m = pool.choose(available); (Target { strip: front.strip, ..m.target.clone() }, Some(m.key.clone())) }
             None => (front, None),
         };
         let strip_prefix = if target.strip { String::from_utf8_lossy(&matched).into_owned() } else { String::new() };

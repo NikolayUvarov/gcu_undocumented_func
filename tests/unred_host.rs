@@ -4,6 +4,7 @@ extern crate alloc;
 #[path = "../libmind/src/json.rs"] mod json;
 #[path = "../unred/src/rules.rs"] mod rules;
 #[path = "../unred/src/head.rs"] mod head;
+#[path = "../unred/src/routing.rs"] mod routing;
 #[path = "../unred/src/config.rs"] mod config;
 use head::{parse, Asked};
 use rules::{Pattern, Rules, Verdict};
@@ -92,9 +93,10 @@ fn the_configuration_in_unred_rs_format() {
     assert_eq!((f.port, f.connections, f.idle_s, f.rules.allow.len(), f.rules.deny.len()), (3128, 2, 60, 2, 1));
     assert_eq!(f.rules.decide("bad.example.com", 443), Verdict::Denied);
     assert_eq!(config::Config::parse(br#"{"forwardProxy":{"listen":":3128"}}"#).unwrap().forward.unwrap().connections, 3);
-    assert_eq!(config::Config::parse(b"{}").unwrap(), config::Config { forward: None });
     let why = |t: &[u8]| { let e = config::Config::parse(t).unwrap_err(); (e.key, e.why) };
-    assert_eq!(why(br#"{"rules":{}}"#), ("rules".into(), "not ported to MIND Core yet"));
+    let why = |t: &[u8]| { let (k, w) = why(t); (k, w.leak() as &str) };
+    assert_eq!(why(br#"{"regExpRules":{}}"#), ("regExpRules".into(), "not ported to MIND Core yet"));
+    assert_eq!(why(b"{}"), ("".into(), "no listener: forwardProxy or listen-proxy-http"));
     assert_eq!(why(br#"{"nonsense":1}"#), ("nonsense".into(), "an unknown key"));
     assert_eq!(why(br#"{"forwardProxy":{"listen":"a.test:3128"}}"#).1, "not :PORT or A.B.C.D:PORT");
     assert_eq!(why(br#"{"forwardProxy":{"listen":":3128","connections":4}}"#).1, "not 1 to 3");
@@ -103,4 +105,29 @@ fn the_configuration_in_unred_rs_format() {
     assert_eq!(why(br#"{"forwardProxy":{"listen":":3128","extra":1}}"#).1, "an unknown key of forwardProxy");
     assert_eq!(why(b"[1]").1, "the file is not a JSON object");
     assert_eq!(why(b"{").1, "not JSON within the reader's bounds");
+}
+
+#[test]
+fn the_reverse_proxys_keys_in_unred_rs_format() {
+    let c = config::Config::parse(br#"{"listen-proxy-http":[":19080","127.0.0.1:19081"],"rules":{"host.test/app":"!http://pool","":"http://fallback","comment":"x"},
+        "rulesURL":{"/exact":"http://exact"},"balancer-weight":{"http://pool":{"primary":{"http://a:7443":100,"http://b:7443":50},"backup":{"http://c:7443":100}},
+        "comment-OFF":{"x":1}}}"#).unwrap();
+    let mut r = c.reverse.unwrap();
+    assert_eq!(r.ports, [19080, 19081]);
+    let route = r.router.resolve("host.test", 19080, "/app/x", &|_| true).unwrap().unwrap();
+    assert_eq!((route.target.host.as_str(), route.target.port, route.path_and_query.as_str()), ("a", 7443, "/x"));
+    assert_eq!(r.router.resolve("other", 19080, "/exact", &|_| true).unwrap().unwrap().target.host, "exact");
+    let flat = config::Config::parse(br#"{"listen-proxy-http":":19080","rules":{"":"http://front"},"balancer-weight":{"http://front":{"http://a":3,"http://b":1}}}"#).unwrap();
+    assert!(flat.reverse.is_some() && flat.forward.is_none());
+    let why = |t: &[u8]| { let e = config::Config::parse(t).unwrap_err(); (e.key, e.why) };
+    assert_eq!(why(br#"{"rules":{"":"http://x"}}"#).1, "the routes have no listener (listen-proxy-http)");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","rules":{"":"file://x"}}"#).1, "rules \"\": file:// targets are not ported to MIND Core yet");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancer-weight":{"http://f":{"http://a":-1}}}"#).1, "balancer weights must be nonnegative signed-64-bit integers");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancer-weight":{"http://f":{"http://a":1.5}}}"#).1, "balancer weights must be nonnegative signed-64-bit integers");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancer-weight":{"http://f":{"http://a":1,"primary":{"http://b":1}}}}"#).1, "a pool is flat or in tiers (primary, backup), not both");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancer-weight":{"http://f":{"primary":{"http://a":1},"backup":{"http://a":1}}}}"#).1, "balancer target cannot be in both primary and backup tiers");
+    assert_eq!(why(br#"{"listen-proxy-http":[":1",":2",":3"]}"#).1, "more than 2 listeners");
+    assert_eq!(why(br#"{"listen-proxy-http":":3128","forwardProxy":{"listen":":3128"}}"#).1, "a port named twice");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","rules":{"host/a":"http://x","HOST./a":"http://y"}}"#).1, "ambiguous rules share host/port/path: \"HOST./a\"");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{}}"#), ("balancerHealth".into(), "not ported to MIND Core yet".into()));
 }
