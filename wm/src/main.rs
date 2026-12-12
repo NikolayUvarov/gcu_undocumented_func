@@ -1262,7 +1262,7 @@ fn main(info: &'static BootInfo) {
                 Action::Settings(config) => {
                     // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf.
                     let saved = save(&config);
-                    let (pointer_before, desk_before) = ((backdrop.config.pointer, backdrop.config.pointer_colour), backdrop.config.desk);
+                    let (pointer_before, desk_before, desktop_before) = ((backdrop.config.pointer, backdrop.config.pointer_colour), backdrop.config.desk, backdrop.config.desktop);
                     let problem = backdrop.change(config, &mut |file| read_file(file, 32 << 20));
                     reef_line(&mut backdrop);
                     fish_lines(&mut backdrop, &mut manager.wm);
@@ -1286,6 +1286,11 @@ fn main(info: &'static BootInfo) {
                     if wanted != scale {
                         rebuild = true;
                         manager.wm.notice = Some(format!("Settings: the scale is {}%{}, kept in data/wm.conf", wanted, if backdrop.config.scale.is_none() { " (auto)" } else { "" }));
+                    }
+                    // wm at each boot or not (000-APP-0178): the shell reads it at its next start.
+                    if backdrop.config.desktop != desktop_before {
+                        let what = if backdrop.config.desktop { "the shell starts wm at each boot, after autorun.msh" } else { "each boot ends at the shell's prompt" };
+                        manager.wm.notice = Some(format!("Settings: {}, {}", what, if saved { "kept in data/wm.conf" } else { "but data/wm.conf could not be written" }));
                     }
                     // Another `desk` in wm.conf (177-APP-0094): the screens laid out again.
                     if backdrop.config.desk != desk_before { rebuild = true; }

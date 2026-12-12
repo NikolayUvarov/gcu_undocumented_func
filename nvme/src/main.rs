@@ -4,9 +4,9 @@
 // the boards and servers whose disks are on PCIe. Registers in BAR0, an admin queue pair and one I/O queue pair in its
 // own DMA region, commands polled to completion one at a time like ahci's; reads, writes (for clients with the write
 // badge, mind::block_protocol) and flushes, 512-byte sectors only. init's argument names the instance (none: the first);
-// any other instance only reads (guard.rs, 213-DRV-0060). A flush is answered done with no command when the controller
-// has no volatile write cache or has it off, and failed when the controller refuses or does not answer it, each said
-// once in the log (307-DRV-0055). Holds its BAR and DMA only.
+// any other instance only reads (guard.rs, 213-DRV-0060), and so does one told init's word `read-only` (205-DRV-0137).
+// A flush is answered done with no command when the controller has no volatile write cache or has it off, and failed
+// when the controller refuses or does not answer it, each said once in the log (307-DRV-0055). Holds its BAR and DMA only.
 use core::fmt::Write as _;
 use core::sync::atomic::{fence, Ordering};
 use mind::abi::{BootInfo, BLOCK_KIND_NVME, BLOCK_MAX_SECTORS, CAP_KIND_MMIO, SLOT_DEV0, SLOT_MEM};
@@ -14,7 +14,7 @@ use mind::block::{self, Driver, DriverError, Outcome, Refused};
 use mind::dev::{cap_info, Dma, Mmio};
 
 mod guard;
-use guard::{Cache, Tag, OP_CREATE_CQ, OP_CREATE_SQ, OP_FLUSH, OP_GET_FEATURES, OP_IDENTIFY, OP_READ, OP_SET_FEATURES, OP_WRITE, QUEUES_FEATURE, VWC_FEATURE};
+use guard::{Cache, Mode, Tag, OP_CREATE_CQ, OP_CREATE_SQ, OP_FLUSH, OP_GET_FEATURES, OP_IDENTIFY, OP_READ, OP_SET_FEATURES, OP_WRITE, QUEUES_FEATURE, VWC_FEATURE};
 
 const CAP: usize = 0x00; const CC: usize = 0x14; const CSTS: usize = 0x1C; const AQA: usize = 0x24; const ASQ: usize = 0x28; const ACQ: usize = 0x30;
 const ENTRIES: u16 = 16; // per queue: 16 commands of 64 bytes, 16 completions of 16
@@ -29,7 +29,7 @@ struct Queue { sq: usize, cq: usize, tail: u16, head: u16, phase: bool, sq_bell:
 
 // `answer`: the last completion's dwords 3 (status) and 0, None when none came; `said`: the flush lines already said.
 // `refused`: the controller refused FLUSH as an invalid opcode or field, until the driver restarts (block.wit 2.2, 307-STO-0055).
-struct Nvme { regs: Mmio, dma: Dma, admin: Queue, io: Queue, sectors: u64, cache: Cache, writes: bool, tag: Tag, refusals: guard::Refusals, answer: Option<(u32, u32)>, said: u8, refused: bool }
+struct Nvme { regs: Mmio, dma: Dma, admin: Queue, io: Queue, sectors: u64, cache: Cache, writes: bool, mode: Mode, tag: Tag, refusals: guard::Refusals, answer: Option<(u32, u32)>, said: u8, refused: bool }
 
 // The kinds of flush line, each said once (307-DRV-0055).
 const DONE: u8 = 1; const NO_CACHE: u8 = 2; const REFUSED: u8 = 4; const UNANSWERED: u8 = 8;
@@ -42,7 +42,8 @@ fn wait(mut done: impl FnMut() -> bool) -> bool {
 }
 
 impl Nvme {
-    fn probe(tag: Tag, writes: bool) -> Option<Self> {
+    fn probe(tag: Tag, mode: Mode) -> Option<Self> {
+        let writes = mode.writes();
         if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { return None; }
         let (regs, mut dma) = (Mmio::map(SLOT_DEV0).ok()?, Dma::map(SLOT_MEM).ok()?);
         if dma.len() < DATA + BLOCK_MAX_SECTORS * 512 { return None; }
@@ -58,7 +59,7 @@ impl Nvme {
         regs.write32(CC, 1 | 6 << 16 | 4 << 20); // EN, IOSQES 64 bytes, IOCQES 16 bytes
         if !wait_ms(timeout_ms, || regs.read32(CSTS) & 3 == 1) { return None; } // RDY, no fatal status
         let queue = |id: u16, sq: usize, cq: usize| Queue { sq, cq, tail: 0, head: 0, phase: true, sq_bell: 0x1000 + 2 * id as usize * stride, cq_bell: 0x1000 + (2 * id as usize + 1) * stride, id };
-        let mut nvme = Self { regs, dma, admin: queue(0, ADMIN_SQ, ADMIN_CQ), io: queue(1, IO_SQ, IO_CQ), sectors: 0, cache: Cache::Absent, writes, tag, refusals: guard::Refusals::new(), answer: None, said: 0, refused: false };
+        let mut nvme = Self { regs, dma, admin: queue(0, ADMIN_SQ, ADMIN_CQ), io: queue(1, IO_SQ, IO_CQ), sectors: 0, cache: Cache::Absent, writes, mode, tag, refusals: guard::Refusals::new(), answer: None, said: 0, refused: false };
         // The controller (its vendor, model and firmware for the log; the volatile write cache, and for the instance that
         // writes whether it is on), then namespace 1: its size and LBA format.
         let identify = nvme.dma.physical(IDENTIFY);
@@ -103,8 +104,8 @@ impl Nvme {
         let kind = if queue.id == 0 { guard::Queue::Admin } else { guard::Queue::Io };
         if !guard::allowed(self.writes, kind, opcode, dwords[0]) {
             if let Some(n) = self.refusals.one() {
-                mind::println!("{} {} COMMAND {:#04x} ({}) NOT SENT: THE DISK IS READ-ONLY AT THE TESTING STAGE; REFUSAL {}{}",
-                               self.tag, if kind == guard::Queue::Admin { "ADMIN" } else { "I/O" }, opcode, guard::name(kind, opcode), n, guard::after(n));
+                mind::println!("{} {} COMMAND {:#04x} ({}) NOT SENT: {}; REFUSAL {}{}",
+                               self.tag, if kind == guard::Queue::Admin { "ADMIN" } else { "I/O" }, opcode, guard::name(kind, opcode), self.mode.why(), n, guard::after(n));
             }
             return None;
         }
@@ -193,7 +194,7 @@ impl Nvme {
 
     // A write or flush asked of a read-only instance, said in the log within guard::Refusals' bound.
     fn refuse(&mut self, what: core::fmt::Arguments) {
-        if let Some(n) = self.refusals.one() { mind::println!("{} {} REFUSED: THE DISK IS READ-ONLY AT THE TESTING STAGE; REFUSAL {}{}", self.tag, what, n, guard::after(n)); }
+        if let Some(n) = self.refusals.one() { mind::println!("{} {} REFUSED: {}; REFUSAL {}{}", self.tag, what, self.mode.why(), n, guard::after(n)); }
     }
 }
 
@@ -260,14 +261,18 @@ impl Driver for Nvme {
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let args = mind::process::args_str();
-    let instance = guard::instance(args);
-    let (tag, writes) = (Tag(instance), guard::writes(instance));
+    // Test build only (read-only-word, the nvme2 suite): stands in for init on the A733 (205-KRN-0350), which gives the first instance the word.
+    #[cfg(feature = "read-only-word")]
+    let args = if args.trim().is_empty() { guard::READ_ONLY } else { args };
+    let (instance, mode) = (guard::instance(args), guard::mode(args));
+    let (tag, writes) = (Tag(instance), mode.writes());
     match instance {
+        _ if mode == Mode::Word => mind::println!("{} READ-ONLY BY init's WORD: {} (205-DRV-0137): ONLY IDENTIFY, THE I/O QUEUES' BRING-UP AND READS REACH ITS CONTROLLER; NO WRITE OR FLUSH", tag, guard::READ_ONLY),
         None => mind::println!("{} THE ARGUMENT {:?} NAMES NO INSTANCE: THE DISK IS READ-ONLY", tag, args),
         Some(n) if !writes => mind::println!("{} INSTANCE {}: THE DISK IS READ-ONLY AT THE TESTING STAGE (213-DRV-0060): ONLY IDENTIFY, THE I/O QUEUES' CREATION AND READS REACH ITS CONTROLLER; EVERY WRITE AND FLUSH IS REFUSED", tag, n),
         Some(_) => {}
     }
-    let mut disk = Nvme::probe(tag, writes);
+    let mut disk = Nvme::probe(tag, mode);
     match &disk {
         Some(d) => mind::println!("{} NAMESPACE 1: {} SECTORS{}{}", tag, d.sectors, match d.cache { Cache::Absent => "", Cache::Off => ", WRITE CACHE OFF", Cache::On => ", WRITE CACHE" },
                                   if writes { "" } else { ", READ-ONLY" }),

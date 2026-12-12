@@ -1,6 +1,6 @@
 # Requests for the tools track (APP), not numbered yet
 
-**Owner:** tools track · **Status:** open (KRN's paged program list for the shell's `list`, `wm` and `console`, 2026-12-12, for 000-KRN-0339 and 000-APP-0170; COM's shared `mind::tui` widgets for full-screen communication clients, 2026-12-11, for 950/253/261/255; AGT's directory scope for `agent <dir>` and `wm` launcher entry, 2026-12-11, for 260-AGT-0003; MOB's first-person and Showcase aquarium request of 2026-12-10 awaits numbering; numbered on 2026-12-09: KRN's, the shell's `list` holding 64 programs, became [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done), and MOB's for the maintainer, a native ASCII aquarium with forward travel, became [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); numbered before them: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
+**Owner:** tools track · **Status:** open (MOB's aquarium light on the sand, 2026-12-12; MOB's foreground wait in link-console msh, 2026-12-12; KRN's paged program list for the shell's `list`, `wm` and `console`, 2026-12-12, for 000-KRN-0339 and 000-APP-0170; COM's shared `mind::tui` widgets for full-screen communication clients, 2026-12-11, for 950/253/261/255; AGT's directory scope for `agent <dir>` and `wm` launcher entry, 2026-12-11, for 260-AGT-0003; MOB's first-person and Showcase aquarium request became [000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md) on 2026-12-10; numbered on 2026-12-09: KRN's, the shell's `list` holding 64 programs, became [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done), and MOB's for the maintainer, a native ASCII aquarium with forward travel, became [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); numbered before them: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
 
 The tools track numbers its own tasks (`NNN-APP-MMMM`), so requests from other tracks wait here. The tools track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
@@ -296,7 +296,7 @@ implementation level; it does not close 0174's remaining hardware criteria.
 
 ## Aquarium water/sand switches and travelling-camera light correction (MOB, 2026-12-11)
 
-Numbered on 2026-12-11 with its two follow-ups: the water and sand colours on or off as [000-APP-0175](000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.md), the light with the moving camera, brighter and moving by itself as [000-APP-0176](000-APP-0176-the-aquarium-light-with-a-moving-camera.md), and the moray's turns as [000-APP-0177](000-APP-0177-the-moray-turns-along-its-body.md). MOB's native observations on the A733 before them are in `APP/2026-12-11T0923Z-MOB-…` on `internal-dev-messages`. Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and [docs/boards/orangepi4pro-a733-bringup.md](../docs/boards/orangepi4pro-a733-bringup.md) link to it.
+Numbered on 2026-12-11 with its two follow-ups: the water and sand colours on or off as [000-APP-0175](../issues-done/000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.done), the light with the moving camera, brighter and moving by itself as [000-APP-0176](000-APP-0176-the-aquarium-light-with-a-moving-camera.md), and the moray's turns as [000-APP-0177](000-APP-0177-the-moray-turns-along-its-body.md). MOB's native observations on the A733 before them are in `APP/2026-12-11T0923Z-MOB-…` on `internal-dev-messages`. Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and [docs/boards/orangepi4pro-a733-bringup.md](../docs/boards/orangepi4pro-a733-bringup.md) link to it.
 
 ## Directory scope for `agent <dir>` without a trailing `/` and `wm` menu entry for `agent` (from `AGT`, 2026-12-11, for `260-AGT-0003`)
 
@@ -319,3 +319,54 @@ Per [docs/communications-and-agents.md](../docs/communications-and-agents.md) ("
   3. a single/multi-line compose box (`Enter` sends, `Shift+Enter` inserts a newline) with input history;
   4. a status bar widget.
 - **`wm` window & launcher menu entries** for `msg` (started with no arguments), `mail`, `tgtxt` and `www` as their full-screen stages land.
+
+## Link-console msh waits for an existing foreground wm (MOB, 2026-12-12)
+
+For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), H / 205, MC-12.1 and MC-12.3.
+On Orange Pi 4 Pro, boot the Live image in link-console mode and leave wm in front.
+Through the Link put a script containing `#!msh` followed by `cat /data/wm.conf` in
+`ram:link/read-wm.conf.msh`. Run `msh ram:link/read-wm.conf.msh` through shell.run.
+The built-in has no child, but shell/src/msh.rs takes the existing foreground PID
+after dispatch and waits for it. The Link times out after 60 s. The shell later
+reports that its caller gave up. Repeating with memory.conf gave the same result.
+After Ctrl+Z the unchanged scripts returned the right files in 235 and 215 ms.
+
+Please distinguish a program started by the script from one already in front.
+Cover a built-in with wm focused, an already active console, a script that really
+starts and waits for a child, errors, interruption and subsequent calls. Preserve
+the existing program and its input. Check that a command with side effects runs
+once and that no later request receives stale output. A separate
+[Link request](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12)
+covers responsiveness while waiting.
+
+## The shell and the tools in the proxy-only mode (the maintainer, 2026-12-12, for [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md))
+
+**Recorded by:** `EFF`, at the maintainer's request of 2026-12-12.
+
+- **The shell's policy commands** (`netpolicy`, Settings' network page) show whether the mode is on and which program is the proxy. They may add or remove the policy's proxy line for the owner, as for other lines.
+- **The tools that fetch** (`get`, the hub's client, `msg` and the like) keep working through the proxy:
+  - by themselves, once `tls` and `libmind` `http` go through it (the `NET` request);
+  - or reading the grant's proxy.
+  - A tool that cannot says so, with the line that refused it.
+
+## Light where a beam reaches the sand (MOB, 2026-12-12)
+
+For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and
+[000-APP-0176](000-APP-0176-the-aquarium-light-with-a-moving-camera.md),
+roadmap G and H / 205, MC-5.1, MC-5.5 and MC-12.1.
+
+The maintainer reports on Orange Pi 4 Pro HDMI that the aquarium shafts end
+without a lit patch on the seabed. Please number this follow-up or take it
+into 000-APP-0176. MOB handles the separate Ubuntu prototype.
+
+- Centre a soft pool of sunlight on each visible beam's foot in world space.
+  Let it breathe with that beam's width and intensity on the simulation clock.
+  The centre should be brighter than the surrounding sand, with a gradual falloff.
+- Project the patch along the floor in every camera mode, including Showcase
+  handoffs and turns in first person. Keep the light continuous across cell
+  and segment boundaries, with no flash at the near plane or in fog.
+- Keep foreground fish, food and reef silhouettes clear. Preserve independent
+  water and sand colour switches. Bound work to the visible footprint.
+- Check centring, falloff, occlusion and continuity at fixed seed on the host.
+  Please send MOB the commit and tested settings for a separate HDMI check
+  at 3440x1440 on the A733.

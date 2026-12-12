@@ -7,7 +7,7 @@
 //! a journey along the reef and a fish's first person, blending from one to the next; the window then reaches both
 //! ways, as the fish may turn back. 000-APP-0173: food in every segment that hungry fish go for and eat, and a
 //! unicornfish and a moray among the fish that pass.
-use super::draw::{ahead, outline, shafts, Grid, View, FOG_FAR, REEF, ROCK};
+use super::draw::{ahead, outline, shafts, Grid, Tint, View, FOG_FAR, REEF, ROCK};
 use super::fish::{Design, Fish, Role, HUNGRY, STARE, STEP};
 use super::food::{Shrimp, BITE, PER_SEGMENT, SEE};
 use super::math::{cos, div, hash, lerp, mul, q, rgb, sin, smooth, sqrt, sqrt64, turn_to, Rng, F, ONE, V3};
@@ -813,10 +813,10 @@ impl World {
     /// The view the camera has of a grid of `cols` × `rows`.
     pub fn view(&self, cols: usize, rows: usize) -> View { View::turned(self.eye.at, self.eye.yaw, self.eye.pitch, cols, rows, FLOOR) }
 
-    /// Everything into `grid`.
-    pub fn draw(&self, grid: &mut Grid) {
+    /// Everything into `grid`, over the background's colours `tint` chooses.
+    pub fn draw(&self, grid: &mut Grid, tint: Tint) {
         let t = self.time();
-        let view = self.view(grid.cols, grid.rows);
+        let view = self.view(grid.cols, grid.rows).tinted(tint);
         grid.clear(&view);
         sand(grid, &view, self.seed, self.origin * (SEG as i64 >> 12), t);
         for s in &self.segs {

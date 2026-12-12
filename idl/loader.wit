@@ -2,8 +2,9 @@
 /// (1.1): the caller names the program, lends the capabilities it decides to give (MC-3.11: the program only requests
 /// them, see `inspect`), then commits. A client badged `BADGE_HELPERS_ONLY` (`mind::process`, 1.10) may only list,
 /// inspect and start helpers: every call that starts a program or opens a session is refused with `rights`. A caller
-/// may end the programs the loader started for it and learn how they ended (1.11).
-package mind:loader@1.11.0;
+/// may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
+/// at a time (1.12).
+package mind:loader@1.12.0;
 
 interface loader {
     /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
@@ -16,7 +17,8 @@ interface loader {
     }
     /// What a program asks its launcher for (`mind::request!`, read from its ELF). It grants nothing.
     record needs { console: bool, sysinfo: bool, file: bool, lifecycle: bool, log: bool, files: bool }
-    /// The `*.elf` programs in the root of the boot disk (at most 128, 1.4: 64 before); services are marked.
+    /// The `*.elf` programs in the root of the boot disk (at most 128, 1.4: 64 before); services are marked. A disk with
+    /// more gets the first 128 the directory gives, and the loader logs it: `list-after` gives every one (1.12).
     list: func() -> list<program, 128>;
     /// Starts program `name` (a name, or a path with `.` or `/`) with `args` in its info page; returns its PID.
     run: func(name: string<64>, args: string<1024>) -> result<u64, error-code>;
@@ -61,4 +63,8 @@ interface loader {
     /// Ends program `pid`, which the loader started for the caller (`run` or a commit); `not-found` for any other task
     /// or one that has ended (1.11, 800-KRN-0138).
     stop: func(pid: u64) -> result<_, error>;
+    /// The programs after `name` and then `size` in the order of names, then sizes, at most 64 (1.12, 000-KRN-0339):
+    /// a client asks from "" and 0, then after the last one it got, until a page holds fewer than 64. It holds every
+    /// program however many the disk has; two with the same name and size are one.
+    list-after: func(name: string<16>, size: u64) -> list<program, 64>;
 }

@@ -3,7 +3,8 @@
 //! (1.1): the caller names the program, lends the capabilities it decides to give (MC-3.11: the program only requests
 //! them, see `inspect`), then commits. A client badged `BADGE_HELPERS_ONLY` (`mind::process`, 1.10) may only list,
 //! inspect and start helpers: every call that starts a program or opens a session is refused with `rights`. A caller
-//! may end the programs the loader started for it and learn how they ended (1.11).
+//! may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
+//! at a time (1.12).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -13,7 +14,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:loader";
-pub const VERSION: (u8, u8, u8) = (1, 11, 0);
+pub const VERSION: (u8, u8, u8) = (1, 12, 0);
 const MAJOR: usize = 1;
 
 /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
@@ -62,7 +63,8 @@ impl Wire for HelperKind {
     fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
 }
 
-/// The `*.elf` programs in the root of the boot disk (at most 128, 1.4: 64 before); services are marked.
+/// The `*.elf` programs in the root of the boot disk (at most 128, 1.4: 64 before); services are marked. A disk with
+/// more gets the first 128 the directory gives, and the loader logs it: `list-after` gives every one (1.12).
 pub fn list(endpoint: Endpoint) -> Result<List<Program, 128>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
@@ -240,6 +242,23 @@ pub fn stop(endpoint: Endpoint, pid: u64) -> Result<core::result::Result<(), Err
     Ok(Ok(()))
 }
 
+/// The programs after `name` and then `size` in the order of names, then sizes, at most 64 (1.12, 000-KRN-0339):
+/// a client asks from "" and 0, then after the last one it got, until a page holds fewer than 64. It holds every
+/// program however many the disk has; two with the same name and size are one.
+pub fn list_after(endpoint: Endpoint, name: &str, size: u64) -> Result<List<Program, 64>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<16>(name, &mut w).ok_or(SysError::Invalid)?;
+        size.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 16 | MAJOR << 8, &buffer, length)?;
+    let length = wire::buffer_reply(&reply, 1730, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Program, 64> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
+}
+
 /// A request to the `loader` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -258,6 +277,7 @@ pub enum Request {
     CommitWithInput { session: u32, front: bool },
     Watch { session: u32, notices: usize },
     Stop { pid: u64 },
+    ListAfter { name: Text<16>, size: u64 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -349,6 +369,15 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             wire::body(request, cap, [0x0, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
             Ok((Request::Stop { pid: wire::field(&words, 1, 0, 64) as u64 }, Call::words(request, cap)))
         }
+        16 => {
+            let mut copy = [0u8; 26];
+            let (call, length) = wire::take_buffer(request, cap, 1730, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            let name = <Text<16> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let size = <u64 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::ListAfter { name, size }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -412,4 +441,7 @@ pub fn reply_watch(call: Call, value: core::result::Result<(), Error>) -> Result
 pub fn reply_stop(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, 0])
+}
+pub fn reply_list_after(call: Call, value: &[Program]) -> Result<()> {
+    wire::reply_buffer(call, |w| codec::encode_slice::<Program, 64>(value, w))
 }

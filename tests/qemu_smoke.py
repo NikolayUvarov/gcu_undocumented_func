@@ -2321,6 +2321,9 @@ def check_tool_check(vm):
         assert rows.get(name, ("?",))[0] == "✓", (name, rows.get(name), output[-4000:])
     failed = [name for name, (mark, _) in rows.items() if mark == "✗"]
     assert not failed, (failed, output[-4000:])
+    # 310-KRN-0351: QEMU's aarch64 processors have SHA2, which EL0 cannot read: the kernel says so in cpu_features.
+    if vm.args.arch == "aarch64":
+        assert rows.get("SHA-256 instructions") == ("✓", "SHA256H is there"), (rows.get("SHA-256 instructions"), output[-4000:])
     assert all(detail for mark, detail in rows.values() if mark == "○"), rows
     summary = re.search(r"check: (\d+) passed, (\d+) failed, (\d+) skipped \((\d+) checks\)", output)
     assert summary and int(summary[4]) == len(rows) and int(summary[2]) == len(failed), (summary and summary[0], len(rows), failed)
@@ -2329,6 +2332,14 @@ def check_tool_check(vm):
     path, log = tool_log(vm, output, "check")
     require(log, "PASS kernel memory unreadable: the read faulted; the program was stopped")
     require(log, "== Boot services")
+    # 000-KRN-0339: check reads the loader's list a page at a time (`list-after`): every program on the disk, past 64 and
+    # past `list`'s 128, is accepted or named as too long to inspect.
+    if (ROOT / vm.disk).is_dir():
+        services = set(re.findall(r'"([^"]+)"', re.search(r"BOOT_SERVICES[^=]*=\s*\[(.*?)\];", (ROOT / "common/abi.rs").read_text(), re.S)[1]))
+        on_disk = {p.stem.lower()[:16] for p in (ROOT / vm.disk).glob("*.elf")} - {"kernel"} - services
+        found = re.search(r"PASS programs on the disk: (\d+) programs accepted(?:; (\d+) long names not checked)?\n", log)
+        assert found and int(found[1]) + int(found[2] or 0) == len(on_disk), (found and found[0], len(on_disk), log[-3000:])
+        print(f"PASS: check: all {len(on_disk)} programs on the disk read from the loader's pages (000-KRN-0339)", flush=True)
     skipped = {name: detail for name, (mark, detail) in rows.items() if mark == "○"}
     print(f"PASS: check: {summary[1]} passed, {summary[2]} failed {failed}, {summary[3]} skipped ({len(rows)} checks) in a table "
           f"of {width} columns, log {path}; skipped: {', '.join(f'{n} ({d})' for n, d in list(skipped.items())[:6])}", flush=True)
@@ -7172,12 +7183,17 @@ def live_link_check(vm, args, temp):
     started = vm.command("dmesg -s init", raw=True)
     require(started, "[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT")
     assert "NO FILES IN ram:link" not in started, started[-2000:]
-    require(link("hello"), '"MIND Core link"')
+    # 205-LNK-0058: the hello's note after link's name says the files are gone at the next boot; a put says it too.
+    said = link("hello")
+    require(said, '"MIND Core link", protocol 1')
+    require(said, "note: files in memory, gone at the next boot")
     files = vm.command("dmesg -s vfs_server", raw=True)
     assert re.search(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR ram:/link \(WRITABLE\)", files, re.I), files[-2000:]
     sent = temp / "live-sent.bin"
     sent.write_bytes(os.urandom(48 * 1024))
-    require(link("put", str(sent)), "put ")
+    put = link("put", str(sent))
+    require(put, "put ")
+    require(put, f"note: {port}: files in memory, gone at the next boot")
     back = temp / "live-back.bin"
     require(link("get", "live-sent.bin", str(back)), "got live-sent.bin")
     assert back.read_bytes() == sent.read_bytes(), "the file came back changed"
@@ -7207,10 +7223,11 @@ def live_link_check(vm, args, temp):
     vm.expect("MIND>", timeout=180)
     time.sleep(1); vm.collect(); vm.output = ""
     require(vm.command("dmesg -s init", raw=True), "[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT")
-    require(link("hello"), '"MIND Core link"')
+    require(link("hello"), "note: files in memory, gone at the next boot")
     listed = link("ls")
+    require(listed, "files in memory, gone at the next boot")
     assert "live-sent.bin" not in listed and "replace" not in listed and "mt.elf" not in listed, listed
-    print("PASS: a live boot: link's files in ram:link/, said by init and by link as gone at the next boot; a file each way "
+    print("PASS: a live boot: link's files in ram:link/, said by init, and by link's log and hello as gone at the next boot; a file each way "
           "checked by SHA-256, a name that climbs out refused, the shell sees it; a program run from there; rtc replaced from "
           "ram:link/ and back; after a reboot ram:link/ is empty", flush=True)
 
@@ -7253,7 +7270,10 @@ def link_suite(args):
         try:
             port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "link")
             # The emulated chip comes when its pseudo-terminal is opened: the first hello waits for it to be set up.
-            require(link(port, "hello"), '"MIND Core link"')
+            said = link(port, "hello")
+            require(said, '"MIND Core link"')
+            # An installed boot's files outlive it: no note after the name (205-LNK-0058).
+            assert "note: files" not in said, said
             # 000-KRN-0287: link's scopes are its own from its start. A minute on, before any storage request, a new scope
             # elsewhere (the loader's for `check`'s own directory, as on the Ryzen's boot 104 bt_hci's) ends neither, and
             # the put below works.
@@ -20088,13 +20108,13 @@ def netbench_suite(args, disk):
 
 
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
-# intelligence's last (000-APP-0174).
+# intelligence's (000-APP-0174), then its colours' (000-APP-0175).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
-                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000")
-# The keys data/wm.conf's line ends with: the aquarium's, then the desk's (177-APP-0094).
-LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto"
+                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on")
+# The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), then wm at each boot (000-APP-0178).
+LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off"
 
 
 def wm_suite(vm):
@@ -20475,6 +20495,15 @@ def wm_suite(vm):
     assert moved > 50, moved
     swam = re.search(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE", "".join(seen[mark:]))
     assert swam, "".join(seen[mark:])[-2000:]
+    # The water's and the sand's colours off (000-APP-0175): open water black, where the reef, the fish and the light
+    # are not; with them on, none.
+    samples = [(px, py) for py in range(32, height - 32, 8) for px in range(0, width, 8)]
+    black_on = sum(not any(colour(px, py)) for px, py in samples)
+    out, screen, colour = desktop_alone("background = aquarium; aquarium-seed = 7; aquarium-water = off; aquarium-sand = off", again=.5, keep="aquarium-black")
+    require(out, "aquarium-water = off; aquarium-sand = off;")
+    black_off = sum(not any(colour(px, py)) for px, py in samples)
+    lit_off = sum(any(colour(px, py)) for px, py in samples)
+    assert black_on * 100 < len(samples) and black_off * 10 > len(samples) and lit_off * 10 > len(samples), (black_on, black_off, lit_off, len(samples))
     # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
     # name, the scene going on, and the picture moves.
     # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).
@@ -20969,7 +20998,15 @@ def wm_suite(vm):
         keys("left", text="; pointer = 100; ")
         keys("left", text="[WM] POINTER SIZE 100% (AUTO): 8X12 PIXELS, WHITE")
         require("".join(seen), f"; scale = auto; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
+        # 000-APP-0178: At boot, below Mode, turns `desktop` on in data/wm.conf, and off again.
+        keys("down", text="SETTINGS=Screen:Colour")
+        keys("down", text="SETTINGS=Screen:Mode")
+        keys("down", text="SETTINGS=Screen:At boot")
+        keys("ret", text="; desk = auto; desktop = on; SAVED")
+        screen_has("At boot     [x]  wm, started by the shell after autorun.msh")
+        keys("ret", text=f"; {LAST_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
+        print("PASS: wm settings: the screen page's At boot row turned desktop on in data/wm.conf and off again (000-APP-0178)", flush=True)
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
               "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
               "800% (no arrow drawn, the mouse's moves taken), "
@@ -22156,19 +22193,36 @@ def display_suite(args, disk):
 
 def autorun_check(args, disk):
     """000-APP-0079: `autorun.msh` at the boot volume's root runs once at the shell's start, after its first frame, under
-    its own `requires:` line; the system log has its SHA-256 and its end. The shell's file client cannot write there."""
+    its own `requires:` line; the system log has its SHA-256 and its end. The shell's file client cannot write there.
+    000-APP-0178: with `desktop = on` in data/wm.conf the shell then starts wm at its first console, after a script that
+    failed too; off, none; a shell that init started again starts no second one."""
     scripts = {
         "ran": ("#!msh\nrequires: files\nwrite ram:autorun.txt \"autorun wrote this\"\nprint(\"autorun ran\")\n", "autorun ran", "OK"),
         "limited": ("#!msh\nls data > ram:autorun.txt\nprint(\"not reached\")\n", "SCRIPT FAILED", "FAILED: > needs `requires: files` in the script (LINE 2)"),
     }
+    conf = disk / "data/wm.conf"
+    kept = conf.read_text() if conf.exists() else None
+
+    def wms(vm):
+        return [row for row in re.findall(r"^\d+ (\S+) (\S+)", vm.command("ps", raw=True), re.M) if row[0] == "wm" and row[1] != "EXITED"]
+
     try:
         for name, (script, shown, ended) in scripts.items():
             (disk / "autorun.msh").write_text(script)
+            conf.parent.mkdir(exist_ok=True)
+            conf.write_text(f"background = none\ndesktop = {'off' if name == 'ran' else 'on'}\n")
             sign_manifest.sign_volume(disk)
             # No `ps` at the first prompt, as VM() types: keys typed while a script runs go to its Esc check.
             vm = VM(args, disk.relative_to(ROOT).as_posix(), prompt=False)
             try:
-                vm.expect("MIND> ", timeout=90, after=shown)  # one wait: a match drops what came with it
+                if name == "ran":
+                    vm.expect("MIND> ", timeout=90, after=shown)  # one wait: a match drops what came with it
+                else:
+                    # The failed script's end, then wm as if typed at the prompt; Ctrl+Z gives the serial line back.
+                    out = vm.expect("[WM] READY", timeout=90, after=shown)
+                    assert "MIND> wm" in out, out[-3000:]
+                    pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+                    vm.background(pid)
                 log = vm.command("dmesg -s shell", raw=True)
                 digest = hashlib.sha256(script.encode()).hexdigest()
                 require(log, f"[SHELL] AUTORUN /autorun.msh SHA256 {digest}")
@@ -22177,13 +22231,31 @@ def autorun_check(args, disk):
                 if name == "ran":
                     require(vm.command("cat ram:autorun.txt"), "autorun wrote this")
                     require(vm.command("write /autorun.msh print(1)"), "ERROR")
+                    assert "DESKTOP = ON" not in log and not wms(vm), (log, vm.output)
+                    continue
+                said = log.index("[SHELL] data/wm.conf SAYS DESKTOP = ON: WM STARTS AT THE FIRST CONSOLE, AS TYPED THERE")
+                assert log.index("AUTORUN ENDED") < said < log.index("STARTED AT BOOT"), log
+                assert re.search(r"\[SHELL\] WM \(PID \d+\) STARTED AT BOOT", log) and len(wms(vm)) == 1, (log, vm.output)
+                # init starts the shell again: it gives wm the screen back and starts no second one.
+                vm.send(f"kill {vm.services()['shell']}\n", raw=True)
+                vm.expect("THE SCREEN IS ITS AGAIN", timeout=60, after="MIND CORE v1.6")
+                vm.background(pid)
+                log = vm.command("dmesg -s shell", raw=True)
+                require(log, "START 2 OF THIS BOOT: AUTORUN.MSH RAN AT THE FIRST, NOT AGAIN")
+                assert log.count("STARTED AT BOOT") == 1 and len(wms(vm)) == 1, (log, vm.output)
             finally:
                 vm.close()
     finally:
         (disk / "autorun.msh").unlink(missing_ok=True)
+        if kept is None:
+            conf.unlink(missing_ok=True)
+        else:
+            conf.write_text(kept)
         sign_manifest.sign_volume(disk)
     print("PASS: autorun.msh at the boot volume's root runs once after the shell's first frame, its hash and end in the "
-          "log; a word its requires: lacks fails it; the shell cannot write the root", flush=True)
+          "log; a word its requires: lacks fails it; the shell cannot write the root; with desktop = on in data/wm.conf "
+          "wm starts after the script, at the first console, and not again when init restarts the shell; off, none "
+          "(000-APP-0178)", flush=True)
 
 
 def clock_suite(args, disk):
@@ -23141,6 +23213,97 @@ def second_nvme_check(args, disk):
           "the second image file's SHA-256 unchanged, the blank first disk vfs_server holds still blank", flush=True)
 
 
+# QEMU's trace events of each command an NVMe controller takes, of its writes and flushes, and of Set Features (205-DRV-0137).
+NVME_TRACE = ("pci_nvme_admin_cmd", "pci_nvme_io_cmd", "pci_nvme_write", "pci_nvme_flush_ns", "pci_nvme_setfeat")
+
+
+def read_only_word_nvme_check(args):
+    """205-DRV-0137: nvme's first instance told init's word `read-only`, as init tells it on the A733 (205-KRN-0350),
+    its disk another system's: an MBR with a FAT32 partition of random bytes, so that init gives the test's vfs_server
+    (tests/block_app.rs) a window of it, write-badged (a GPT disk gets none: 307-KRN-0229). x86 boots from a disk no
+    driver here serves, with nvme's test build read-only-word (the word in place of init's empty argument) and
+    write-probe. nvme says the word at start, keeps its tag [NVME],
+    identifies the disk and reads it (its first MiB's SHA-256 the image's); its own Driver write and flush and 12
+    medium- or state-changing commands are refused naming the word, none sent; the test's vfs_server finds the disk
+    read-only and is refused its write and flush at the service, which nvme says with the client's badge. QEMU's trace
+    from the kernel's start: the controller took only Identify, Set Features for the number of queues unsaved, the
+    queues' creation and Read, no write or flush; the image file's SHA-256 is unchanged. QEMU's controller, not the
+    A733's (MC-12.1)."""
+    import copy
+    if args.arch != "x86_64" or not getattr(args, "nvme_word_elf", None) or not getattr(args, "block_elf", None) or not raw_tools():
+        print("SKIP: nvme's read-only word (205-DRV-0137) needs x86, nvme's read-only-word build and the block test program (scripts/x86_fixtures.sh), mkfs.fat and mtools", flush=True)
+        return
+    sectors, word = 131072, "READ-ONLY BY init's WORD"  # 64 MiB
+    with tempfile.TemporaryDirectory(prefix="mind-nvme-word-") as temp:
+        temp = Path(temp)
+        other = temp / "other.img"
+        written = partitioned_image(other, sectors, "mbr", [(0x0C, 2048, 30720), (0x83, 32768, sectors - 32768)], seed="nvme's word, another system")
+        before, first_mib = hashlib.sha256(written).hexdigest(), hashlib.sha256(written[:2048 * 512]).hexdigest()
+        (temp / "boot").mkdir()
+        image, _, _ = raw_fat_image(temp / "boot", {"nvme.elf": args.nvme_word_elf, "vfs_server.elf": args.block_elf})
+        one = copy.copy(args)
+        one.disk = "default"
+        trace = temp / "trace.log"
+        extra = ["-nic", "none", "-device", "ide-hd,drive=fboot,bus=ide.1,unit=0,bootindex=0",
+                 "-drive", f"format=raw,file={other},if=none,id=other,snapshot=off", "-device", "nvme,serial=other,drive=other"]
+        vm = VM(one, str(image), raw=True, drive=",if=none,id=fboot", extra=extra, trace=(trace, NVME_TRACE))
+
+        seen = {}
+
+        def until(service, line, seconds=60):
+            # The service's log gathered over `logs` (no `dmesg` without the real vfs_server; `logs` drains), once `line` is in it.
+            deadline = time.monotonic() + seconds
+            while line not in seen.setdefault(service, ""):
+                if time.monotonic() > deadline:
+                    raise AssertionError((service, line, seen[service][-3000:]))
+                seen[service] += vm.command(f"logs {vm.services()[service]}", raw=True).replace("\r", "")
+                time.sleep(.25)
+            return seen[service]
+        try:
+            until("nvme", f"[NVME] {word}: read-only (205-DRV-0137): ONLY IDENTIFY, THE I/O QUEUES' BRING-UP AND READS REACH ITS CONTROLLER; NO WRITE OR FLUSH")
+            until("nvme", "[NVME] CONTROLLER: VENDOR 1B36, MODEL QEMU NVMe Ctrl")
+            until("nvme", f"[NVME] NAMESPACE 1: {sectors} SECTORS")
+            until("nvme", ", READ-ONLY\n")
+            until("nvme", f"[NVME] SECTORS 0 TO 2047 READ: SHA-256 {first_mib}; SECTOR 0 ENDS 55AA, SECTOR 1 NO GPT HEADER")
+            until("nvme", f"[NVME] A WRITE OF 1 SECTORS AT 0 INSIDE THE DRIVER REFUSED: {word}; REFUSAL 1\n")
+            until("nvme", f"[NVME] A FLUSH INSIDE THE DRIVER REFUSED: {word}; REFUSAL 2\n")
+            for n, (queue, opcode, name) in enumerate([("I/O", 0x01, "WRITE"), ("I/O", 0x08, "WRITE ZEROES"), ("I/O", 0x04, "WRITE UNCORRECTABLE"),
+                                                       ("I/O", 0x09, "DATASET MANAGEMENT"), ("I/O", 0x00, "FLUSH"), ("ADMIN", 0x80, "FORMAT NVM"),
+                                                       ("ADMIN", 0x84, "SANITIZE"), ("ADMIN", 0x09, "SET FEATURES"), ("ADMIN", 0x09, "SET FEATURES"),
+                                                       ("ADMIN", 0x0D, "NAMESPACE MANAGEMENT"), ("ADMIN", 0x10, "FIRMWARE COMMIT"),
+                                                       ("ADMIN", 0x11, "FIRMWARE IMAGE DOWNLOAD")], start=3):
+                until("nvme", f"[NVME] {queue} COMMAND {opcode:#04x} ({name}) NOT SENT: {word}; REFUSAL {n}\n")
+            until("nvme", "[NVME] WRITE PROBE (A TEST BUILD): 2 DRIVER CALLS AND 12 COMMANDS TRIED; 0 DRIVER CALLS DONE, 0 COMMANDS SENT")
+            # The test's vfs_server: each client of the disk read-only, and where it wrote, its write and flush refused.
+            output = until("vfs_server", "[BLOCKTEST] DONE")
+            lines = re.findall(r"^\[BLOCKTEST\] SLOT=\d+ BADGE=\d+ KIND=6 .*$", output, re.M)
+            assert lines and all(" READ-ONLY " in line for line in lines), output
+            tried = [line for line in lines if " LBA=" in line]
+            assert tried and all(" WRITE=FAIL " in line and " FLUSH=FAIL " in line for line in tried), output
+            log = until("nvme", f" FROM BADGE ")
+            refusal = rf" FROM BADGE 0x[0-9a-f]+ \(PID \d+\) REFUSED: {re.escape(word)}; REFUSAL \d+$"
+            assert re.search(rf"^\[NVME\] A WRITE OF 8 SECTORS AT \d+{refusal}", log, re.M) and re.search(rf"^\[NVME\] A FLUSH{refusal}", log, re.M), log
+            assert "TESTING STAGE" not in log and "STATUS TYPE" not in log and "FAILED" not in log and "[NVME#" not in log, log
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-nvme-word-{args.cpus}cpu.log").write_text(vm.log)
+        traced = trace.read_text(errors="replace")
+        admin = re.findall(r"pci_nvme_admin_cmd cid \d+ sqid \d+ opc 0x([0-9a-f]+)", traced)
+        io = re.findall(r"pci_nvme_io_cmd cid \d+ nsid 0x[0-9a-f]+ sqid \d+ opc 0x([0-9a-f]+)", traced)
+        features = re.findall(r"pci_nvme_setfeat cid \d+ nsid 0x[0-9a-f]+ fid 0x([0-9a-f]+) save 0x([0-9a-f]+)", traced)
+        # Identify, Set Features, Create I/O CQ and SQ; Read; of Set Features the number of queues (7), not saved.
+        assert admin and set(admin) <= {"6", "9", "5", "1"}, (sorted(set(admin)), traced[-3000:])
+        assert io and set(io) == {"2"}, (sorted(set(io)), traced[-3000:])
+        assert set(features) <= {("7", "0")}, features
+        assert "pci_nvme_write " not in traced and "pci_nvme_flush_ns " not in traced, traced[-3000:]
+        assert hashlib.sha256(other.read_bytes()).hexdigest() == before, "nvme under init's word changed its disk"
+    print(f"PASS: nvme's first instance read-only by init's word `read-only` (205-DRV-0137): said at start, tag [NVME] kept, "
+          f"{sectors} sectors and its first MiB's SHA-256 the image's; its Driver write and flush and 12 medium- or state-changing "
+          f"commands refused naming the word, none sent; the test's vfs_server found it read-only, its writes and flushes refused at "
+          f"the service and said with its badge; QEMU's trace: {len(admin)} admin commands of opcodes {sorted(set(admin))}, "
+          f"{len(io)} reads, Set Features {sorted(set(features))}, no write or flush; the image file's SHA-256 unchanged", flush=True)
+
+
 def store_disk_check(args, disk):
     """300-KRN-0025: a blank VirtIO disk is the block store's own: the store formats it, vfs_server never gets it,
     and an object put there is found after a reboot (the snapshot overlay outlives the guest's reboot)."""
@@ -23982,6 +24145,7 @@ def main():
     parser.add_argument("--storewrite-elf", help="test-only ELF built from tests/storewrite_stub (a write through a read-only store scope in the shell suite, 311-APP-0121); found where the fixture scripts put it")
     parser.add_argument("--clip-elf", help="test-only ELF built from tests/clip_stub (the clipboard from a program in front and behind in the tools suite, 000-APP-0032); found where the fixture scripts put it")
     parser.add_argument("--nvme-probe-elf", help="test-only nvme built with write-probe (the nvme2 suite, 213-DRV-0060); found where the fixture scripts put it")
+    parser.add_argument("--nvme-word-elf", help="test-only nvme built with write-probe and read-only-word (the nvme2 suite, 205-DRV-0137); found where the fixture scripts put it")
     parser.add_argument("--usb-defer-elf", help="test-only usb_host built with defer-every-bulk (the usbload suite, 000-DRV-0101); found where the fixture scripts put it")
     parser.add_argument("--audio-elf", help="test-only ELF built from tests/audio_stub (capture and playback together in the usbaudio suite, 000-DRV-0093); found where the fixture scripts put it")
     parser.add_argument("--video-elf", help="test-only ELF built from tests/video_stub (two cameras at once in the cameras suite, 158-DRV-0082); found where the fixture scripts put it")
@@ -24047,6 +24211,8 @@ def main():
     args.usb_defer_elf = args.usb_defer_elf or (str(defer) if args.arch == "x86_64" and defer.exists() else None)
     probe = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-nvme-probe-target/x86_64-unknown-none/release/nvme"
     args.nvme_probe_elf = args.nvme_probe_elf or (str(probe) if args.arch == "x86_64" and probe.exists() else None)
+    word = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-nvme-word-target/x86_64-unknown-none/release/nvme"
+    args.nvme_word_elf = args.nvme_word_elf or (str(word) if args.arch == "x86_64" and word.exists() else None)
     late = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-late-attach-target/x86_64-unknown-none/release/virtio_net"
     args.late_attach_elf = args.late_attach_elf or (str(late) if args.arch == "x86_64" and late.exists() else None)
     slow = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-wlansim-slow-target/x86_64-unknown-none/release/wlansim"
@@ -24307,6 +24473,7 @@ def main():
                 continue
             if suite == "nvme2":  # two NVMe disks, the second another system's, read-only (213-DRV-0060, 213-KRN-0282)
                 second_nvme_check(args, disk)
+                read_only_word_nvme_check(args)  # the first read-only by init's word, as on the A733 (205-DRV-0137)
                 continue
             if suite == "display":
                 display_suite(args, disk)

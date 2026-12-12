@@ -1,5 +1,5 @@
 //! The link protocol over a simulated line that loses, corrupts, echoes and repeats bytes (800-LNK-0001).
-use linkproto::app::{path_name, plain_name, Client, FileService, Files, RunOutput, EXIT_UNKNOWN, INPUT_MAX, MIN_PAYLOAD, RUN_ENDED, RUN_RUNNING, RUN_STOPPED};
+use linkproto::app::{hello_note, path_name, plain_name, Client, FileService, Files, RunOutput, EXIT_UNKNOWN, INPUT_MAX, MIN_PAYLOAD, NOTE_VOLATILE, RUN_ENDED, RUN_RUNNING, RUN_STOPPED};
 use linkproto::endpoint::{channel, code, kind};
 use linkproto::frame::{self, Decoder, Header, MAX_PAYLOAD, MAX_WIRE};
 use linkproto::sha256::Sha256;
@@ -372,6 +372,26 @@ fn clean_line_hello_put_get_list() {
     assert_eq!(std::str::from_utf8(&out[..n]).unwrap(), format!("chunk\t{}\nempty\t0\nodd\t{}\none\t1\n", c.chunk, 3 * c.chunk + 17));
     assert_eq!(c.master.stats.retries, 0);
     assert!(link.borrow().turnarounds > 0);
+}
+
+// The additions of 2026-12-11 (205-LNK-0058): a note after the slave's name in its hello, whole or not at all.
+#[test]
+fn a_note_after_the_name_in_the_hello() {
+    let (mut c, _link) = pair(Faults::default(), 1, 0);
+    let mut theirs = [0u8; 64];
+    c.master.line.service.set_name("MIND Core link");
+    let (_, n) = c.hello("test", &mut theirs).unwrap();
+    assert_eq!(hello_note(std::str::from_utf8(&theirs[..n]).unwrap()), ("MIND Core link", None), "no note: the name as before");
+    assert!(c.master.line.service.set_note(NOTE_VOLATILE));
+    let (_, n) = c.hello("test", &mut theirs).unwrap();
+    let said = std::str::from_utf8(&theirs[..n]).unwrap();
+    assert_eq!(said, "MIND Core link; files in memory, gone at the next boot", "a master from before shows it as the name");
+    assert_eq!(hello_note(said), ("MIND Core link", Some(NOTE_VOLATILE)));
+    // Too long to go with the name in the 64 bytes masters read: not given, the name kept.
+    c.master.line.service.set_name(&"n".repeat(30));
+    assert!(!c.master.line.service.set_note(NOTE_VOLATILE));
+    let (_, n) = c.hello("test", &mut theirs).unwrap();
+    assert_eq!(&theirs[..n], "n".repeat(30).as_bytes());
 }
 
 #[test]
