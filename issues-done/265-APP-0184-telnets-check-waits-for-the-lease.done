@@ -4,7 +4,7 @@
 
 ## Problem
 
-The gate's group "aarch64: tools" failed in landing rounds 219 and 227 on x32 at `telnet_check` ([265-APP-0168](../issues-done/265-APP-0168-telnet.done)) with `[TELNET] 10.0.2.2:<port> NOT CONNECTED: NoNetwork`, and passed when run again alone. `telnet_console` in `tests/qemu_smoke.py` starts `telnet` right after `help telnet`, before `netstack` has its DHCP lease, which is slow under TCG on a loaded host.
+The gate's group "aarch64: tools" failed in landing rounds 219, 227 and 234 on x32 at `telnet_check` ([265-APP-0168](../issues-done/265-APP-0168-telnet.done)) with `[TELNET] 10.0.2.2:<port> NOT CONNECTED: NoNetwork`, and passed when run again alone. `telnet_console` in `tests/qemu_smoke.py` starts `telnet` right after `help telnet`, before `netstack` has its DHCP lease, which is slow under TCG on a loaded host.
 
 ## Plan
 
