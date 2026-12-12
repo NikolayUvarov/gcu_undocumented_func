@@ -12,7 +12,8 @@
 // echo:A.B.C.D:SIZE:HEX (an echo of SIZE data bytes of the pattern HEX, its reply's size and data checked, socket.wit 2.6),
 // ask:HOST:PORT:SECONDS (asks for a TCP flow its grant does not name and waits that long for the user's answer, then
 // connects if allowed, socket.wit 2.8), listen:PORT:SECONDS (listens on PORT for up to SECONDS, accepts one connection,
-// reads a line and sends it back after `ECHO `, socket.wit 2.9), wifi (the station's client in SLOT_WIFI, which a
+// reads a line and sends it back after `ECHO `, socket.wit 2.9), talk:A.B.C.D:PORT:TEXT (connects, sends TEXT and a
+// newline, prints the first line back; loopback, socket.wit 2.14), wifi (the station's client in SLOT_WIFI, which a
 // launcher lends for REQUEST_WIFI: the reading client it mints taken and the lent one dropped, the status and the
 // country read through it, join, leave, forget and set-country each refused, and both as before, 550-NET-0058).
 // A console program; without a grant every network check reports NO GRANT.
@@ -236,8 +237,33 @@ fn check(text: &str) -> mind::sys::Result<Result<(), socket::Error>> {
         "echo" => return echo(address, b.parse().unwrap_or(u16::MAX), c),
         "ask" => return ask(a, port, c.parse().unwrap_or(5)),
         "listen" => return listen(a.parse().unwrap_or(0), b.parse().unwrap_or(10)),
+        "talk" => return talk(address, port, c),
         _ => Err(socket::Error::Invalid),
     })
+}
+
+// Connects, sends `text` and a newline, and prints the first line it gets back (the loopback check, 104000-NET-0122).
+fn talk(address: u32, port: u16, text: &str) -> mind::sys::Result<Result<(), socket::Error>> {
+    let handle = match socket::tcp_connect(STACK, address, port, 3000)? { Ok(handle) => handle, Err(error) => return Ok(Err(error)) };
+    let mut line = FixedBuf::<128>::new();
+    let _ = write!(line, "{}\n", text);
+    if let Err(error) = socket::tcp_send(STACK, handle, line.as_str().as_bytes())? { let _ = socket::close(STACK, handle); return Ok(Err(error)); }
+    let mut got = FixedBuf::<256>::new();
+    let start = mind::time::uptime_ms();
+    let result = loop {
+        let mut data = [0u8; 256];
+        match socket::tcp_receive(STACK, handle, 256, &mut data)? {
+            Ok(n) => {
+                let _ = got.write_str(core::str::from_utf8(&data[..n]).unwrap_or("?"));
+                if got.as_str().contains('\n') { break Ok(()); }
+            }
+            Err(socket::Error::Again) if mind::time::uptime_ms() - start < 5000 => { mind::time::sleep(20); }
+            Err(error) => break Err(error),
+        }
+    };
+    let _ = socket::close(STACK, handle);
+    if result.is_ok() { mind::println!("NETCHECK REPLY {}", got.as_str().split('\n').next().unwrap_or("")); }
+    Ok(result)
 }
 
 // Listens on `port` (socket.wit 2.9) for up to `seconds`, takes the first connection, reads its first line and sends it
