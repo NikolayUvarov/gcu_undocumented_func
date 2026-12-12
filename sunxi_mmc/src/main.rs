@@ -1,31 +1,54 @@
 #![no_std]
 #![no_main]
-// Ring 3 driver of the Allwinner SD/MMC controller's SD slot (100004-MOB-0005): the H616/H618's SMHC0 and the H5's and
-// the A64's `-mmc` controllers, by the device-tree node init lends (its registers in SLOT_DEV0; its line is past the ones
-// the kernel lends, so every status is polled). The card is set up again from the state U-Boot left (card.rs), on the
-// module clock U-Boot left; sectors move through the FIFO by the CPU, one request at a time, each wait with a deadline
-// (host.rs). Reads, writes (for clients with the write badge, mind::block_protocol) and flushes, which have nothing to
-// empty: the card's cache is off unless a host turns it on. Arguments: the node's compatible string, and `ro` for an
-// instance that only reads. Holds its registers only.
+// Ring 3 driver of an SD card slot, by the device-tree node init lends (its registers in SLOT_DEV0; no line, so every
+// status is polled): the Allwinner SD/MMC controller's (100004-MOB-0005: the H616/H618's SMHC0, the H5's and the A64's
+// `-mmc`, host.rs), and an SDHCI host (100005-DRV-0146: the JLQ JR510's microSD host, sdhci.rs with jlq.rs; and a PCI
+// SDHCI of class 08:05, the standard's case). The card is set up again from the state U-Boot left (card.rs), on the
+// clock U-Boot left or one the driver sets; sectors move through the FIFO or the buffer port by the CPU, one request at
+// a time, each wait with a deadline. Reads, writes (for clients with the write badge, mind::block_protocol) and
+// flushes, which have nothing to empty: the card's cache is off unless a host turns it on. Arguments: the node's
+// compatible string, `reg=` its address (the JLQ's), `clock=` the card clock left in Hz (the JLQ's without top_crg,
+// a PCI host's base), and `ro` for an instance that only reads. Holds its registers only, and for the JLQ top_crg's
+// page in SLOT_DEV1 when init lends it, of which it writes only the card clock's divider.
 use core::fmt;
-use mind::abi::{BootInfo, CAP_KIND_MMIO, SLOT_DEV0};
+use mind::abi::{BootInfo, CAP_KIND_MMIO, SLOT_DEV0, SLOT_DEV1};
 use mind::block::{self, Driver, DriverError, Outcome};
 use mind::dev::{cap_info, Mmio};
 
 mod card;
 mod host;
+mod jlq;
+mod sdhci;
 
-use card::{Card, Failure, Step};
+use card::{Card, Failure, Slot, Step};
 use host::{Controller, Fault, Host, Said, Stage, What};
 
 /// The block kind this driver answers, after BLOCK_KIND_NVME (6); asked of KRN as `abi::BLOCK_KIND_MMC` (100004-MOB-0005).
 const KIND_MMC: usize = 7;
 const TAG: &str = "[SUNXI_MMC]";
+/// The JLQ JR510's microSD host, and a PCI SDHCI (class 08:05).
+const JLQ: &str = "jlq,sdhci-jlq";
+const PCI_SDHCI: &str = "mind,sdhci-pci";
 
 struct Regs(Mmio);
 impl host::Bus for Regs {
     fn read(&mut self, offset: usize) -> u32 { self.0.read32(offset) }
     fn write(&mut self, offset: usize, value: u32) { self.0.write32(offset, value) }
+}
+impl sdhci::Bus for Regs {
+    fn read8(&mut self, offset: usize) -> u8 { self.0.read8(offset) }
+    fn read16(&mut self, offset: usize) -> u16 { self.0.read16(offset) }
+    fn read32(&mut self, offset: usize) -> u32 { self.0.read32(offset) }
+    fn write8(&mut self, offset: usize, value: u8) { self.0.write8(offset, value) }
+    fn write16(&mut self, offset: usize, value: u16) { self.0.write16(offset, value) }
+    fn write32(&mut self, offset: usize, value: u32) { self.0.write32(offset, value) }
+}
+
+// top_crg's page: only the card clock's divider is read and written.
+struct Crg(Mmio);
+impl jlq::Crg for Crg {
+    fn read(&mut self) -> u32 { self.0.read32(jlq::CRG_CLKTX) }
+    fn write(&mut self, value: u32) { self.0.write32(jlq::CRG_CLKTX, value) }
 }
 
 struct System;
@@ -34,11 +57,15 @@ impl host::Clock for System {
     fn sleep(&mut self) { mind::time::sleep(1); }
 }
 
-// `said`: the kinds of failure already in the log; `failures`: all of them; `flushed`: the flush line said.
-struct Mmc { host: Host<Regs, System>, card: Card, read_only: bool, said: Said, failures: u64, model: [u8; 24], model_len: usize, flushed: bool }
+type JlqHost = sdhci::Sdhci<Regs, System, jlq::Jlq<Crg>>;
+type PciHost = sdhci::Sdhci<Regs, System, sdhci::Standard>;
 
-// A fault in words, with the registers.
-struct Why(Fault);
+// `said`: the kinds of failure already in the log; `failures`: all of them; `flushed`: the flush line said.
+struct Mmc<S: Slot> { host: S, card: Card, read_only: bool, said: Said, failures: u64, model: [u8; 24], model_len: usize, flushed: bool, sdhci: bool }
+
+// A fault in words, with the registers: RINT and STATUS for the Allwinner controller, the interrupt and present
+// states for an SDHCI.
+struct Why(Fault, bool);
 impl fmt::Display for Why {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let fault = self.0;
@@ -60,23 +87,27 @@ impl fmt::Display for Why {
             }
             What::Status => f.write_str("THE CARD'S STATUS HAS ERROR BITS")?,
         }
-        write!(f, " (CMD{} ARG {:#x}; RINT {:#010x}, STATUS {:#010x}, RESP0 {:#010x})", fault.index, fault.arg, fault.rint, fault.status, fault.response)
+        if self.1 {
+            write!(f, " (CMD{} ARG {:#x}; INT_STATUS {:#010x}, PRESENT_STATE {:#010x}, RESPONSE {:#010x})", fault.index, fault.arg, fault.raw, fault.status, fault.response)
+        } else {
+            write!(f, " (CMD{} ARG {:#x}; RINT {:#010x}, STATUS {:#010x}, RESP0 {:#010x})", fault.index, fault.arg, fault.rint, fault.status, fault.response)
+        }
     }
 }
 
-impl Mmc {
+impl<S: Slot> Mmc<S> {
     // A request's failure: Range before the card, else IO, said once for each kind of failure.
     fn failed(&mut self, what: &str, lba: u64, count: usize, error: card::Error) -> DriverError {
         let fault = match error { card::Error::Range => return DriverError::Range, card::Error::Fault(fault) => fault };
         self.failures += 1;
         if self.said.first(&fault) {
-            mind::println!("{} A {} OF {} SECTORS AT {} FAILED: {}: ANSWERED AS IO (FAILURE {}; EACH KIND IS SAID ONCE)", TAG, what, count, lba, Why(fault), self.failures);
+            mind::println!("{} A {} OF {} SECTORS AT {} FAILED: {}: ANSWERED AS IO (FAILURE {}; EACH KIND IS SAID ONCE)", TAG, what, count, lba, Why(fault, self.sdhci), self.failures);
         }
         DriverError::Io
     }
 }
 
-impl Driver for Mmc {
+impl<S: Slot> Driver for Mmc<S> {
     fn sectors(&self) -> u64 { self.card.sectors }
     fn read(&mut self, lba: u64, count: usize, out: &mut [u8]) -> Outcome {
         card::read(&mut self.host, &self.card, lba, count, out).map_err(|error| self.failed("READ", lba, count, error))
@@ -104,7 +135,42 @@ fn model(card: &Card) -> ([u8; 24], usize) {
 
 fn text(bytes: &[u8]) -> &str { core::str::from_utf8(bytes).unwrap_or("?") }
 
-fn probe(compatible: &str, ro: bool) -> Option<Mmc> {
+// The card set up on `host`, said in the log with `clock`, the words of its card clock; None, said, when it was not.
+fn set_up<S: Slot>(mut host: S, ro: bool, sdhci: bool, clock: &dyn Fn(&S, &Card) -> &'static str) -> Option<Mmc<S>> {
+    let card = match card::init(&mut host) {
+        Ok(card) => card,
+        Err(failure) => {
+            match failure {
+                Failure::Fault(Step::Ready, fault) if fault.no_answer() => mind::println!("{} NO CARD ANSWERED {}: THE SLOT IS EMPTY, OR ITS CARD IS NO SD MEMORY CARD ({})", TAG, Step::Ready.name(), Why(fault, sdhci)),
+                Failure::Fault(step, fault) => mind::println!("{} NO CARD SET UP: {} FAILED: {}", TAG, step.name(), Why(fault, sdhci)),
+                Failure::Interface(echo) => mind::println!("{} NO CARD SET UP: CMD8 ANSWERED {:#x}, NOT THE VOLTAGE AND PATTERN {:#x} ASKED", TAG, echo, card::IF_COND),
+                Failure::NotReady(ocr) => mind::println!("{} NO CARD SET UP: STILL BUSY AFTER {} MS OF ACMD41 (OCR {:#010x})", TAG, card::READY_NS / 1_000_000, ocr),
+                Failure::Capacity(csd) => mind::println!("{} NO CARD SET UP: A CSD OF STRUCTURE {} IS NOT SIZED HERE (SDUC, PAST 2 TIB, IS NOT SERVED): {:#034x}", TAG, card::bits(csd, 127, 126), csd),
+                Failure::Locked(status) => mind::println!("{} NO CARD SET UP: IT IS LOCKED BY A PASSWORD (STATUS {:#010x})", TAG, status),
+            }
+            return None;
+        }
+    };
+    let (name, maker, oem) = card::product(card.cid);
+    let read_only = ro || card.protected;
+    mind::println!("{} {} CARD {:?} (MID {:#04x}, OEM {:?}): {} SECTORS ({} MIB), RCA {:#06x}, {} DATA LINE{}, {} SPEED, {}; {} BY THE CPU, POLLED{}", TAG,
+                   card::family(&card), text(&name), maker, text(&oem), card.sectors, card.sectors / 2048, card.rca, if card.four_bit { 4 } else { 1 }, if card.four_bit { "S" } else { "" },
+                   if card.high_speed { "HIGH" } else { "DEFAULT" }, clock(&host, &card), if sdhci { "THE BUFFER PORT" } else { "THE FIFO" },
+                   if card.protected { ", READ-ONLY: THE CARD IS WRITE-PROTECTED" } else if ro { ", READ-ONLY BY ITS ARGUMENT" } else { "" });
+    let (model, model_len) = model(&card);
+    Some(Mmc { host, card, read_only, said: Said::default(), failures: 0, model, model_len, flushed: false, sdhci })
+}
+
+// The registers in SLOT_DEV0, at least `span` bytes.
+fn registers(span: usize) -> Option<Mmio> {
+    if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { mind::println!("{} NO REGISTERS IN SLOT_DEV0", TAG); return None; }
+    let registers = Mmio::map(SLOT_DEV0).ok()?;
+    if registers.len() < span { mind::println!("{} ITS REGISTERS ARE {} BYTES: {:#x} ARE NEEDED", TAG, registers.len(), span); return None; }
+    Some(registers)
+}
+
+// The Allwinner controller (100004-MOB-0005).
+fn probe_sunxi(compatible: &str, ro: bool) -> Option<Mmc<Host<Regs, System>>> {
     let controller = if compatible.is_empty() {
         mind::println!("{} NO COMPATIBLE STRING IN ITS ARGUMENT: THE NODE IS TAKEN AS AN SD SLOT", TAG);
         Controller::Sd
@@ -118,36 +184,75 @@ fn probe(compatible: &str, ro: bool) -> Option<Mmc> {
         mind::println!("{} {}: AN eMMC'S CONTROLLER, WHOSE CARD NEEDS A SEQUENCE NOT WRITTEN YET (CMD1, THE EXT_CSD): NOT DRIVEN", TAG, compatible);
         return None;
     }
-    if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { mind::println!("{} NO REGISTERS IN SLOT_DEV0", TAG); return None; }
-    let registers = Mmio::map(SLOT_DEV0).ok()?;
-    if registers.len() < host::SPAN { mind::println!("{} ITS REGISTERS ARE {} BYTES: THE FIFO AT 0x200 IS PAST THEM", TAG, registers.len()); return None; }
-    let mut host = Host::new(Regs(registers), System, true);
+    let host = Host::new(Regs(registers(host::SPAN)?), System, true);
     let kept = host.kept();
     mind::println!("{} {}: KEPT FROM U-BOOT: CLKCR {:#010x} (DIVIDER {}), WIDTH {}, NTSR {:#010x}, THLDC {:#010x}, SAMP_DL {:#010x}", TAG,
                    if compatible.is_empty() { "?" } else { compatible }, kept.clkcr, kept.divider(), kept.width, kept.ntsr, kept.thldc, kept.samp_dl);
-    let card = match card::init(&mut host) {
-        Ok(card) => card,
-        Err(failure) => {
-            match failure {
-                Failure::Fault(Step::Ready, fault) if fault.no_answer() => mind::println!("{} NO CARD ANSWERED {}: THE SLOT IS EMPTY, OR ITS CARD IS NO SD MEMORY CARD ({})", TAG, Step::Ready.name(), Why(fault)),
-                Failure::Fault(step, fault) => mind::println!("{} NO CARD SET UP: {} FAILED: {}", TAG, step.name(), Why(fault)),
-                Failure::Interface(echo) => mind::println!("{} NO CARD SET UP: CMD8 ANSWERED {:#x}, NOT THE VOLTAGE AND PATTERN {:#x} ASKED", TAG, echo, card::IF_COND),
-                Failure::NotReady(ocr) => mind::println!("{} NO CARD SET UP: STILL BUSY AFTER {} MS OF ACMD41 (OCR {:#010x})", TAG, card::READY_NS / 1_000_000, ocr),
-                Failure::Capacity(csd) => mind::println!("{} NO CARD SET UP: A CSD OF STRUCTURE {} IS NOT SIZED HERE (SDUC, PAST 2 TIB, IS NOT SERVED): {:#034x}", TAG, card::bits(csd, 127, 126), csd),
-                Failure::Locked(status) => mind::println!("{} NO CARD SET UP: IT IS LOCKED BY A PASSWORD (STATUS {:#010x})", TAG, status),
-            }
-            return None;
-        }
+    set_up(host, ro, false, &|_, card| if card.high_speed { "U-BOOT'S CARD CLOCK" } else { "HALF U-BOOT'S CARD CLOCK" })
+}
+
+// An SDHCI's identity in the log, and whether it is one this driver may drive: a version it knows, and no eMMC's slot.
+fn sdhci_seen(name: &str, regs: &mut Regs) -> Option<u32> {
+    use sdhci::Bus;
+    let (version, caps, caps1) = (regs.read16(sdhci::HOST_VERSION), regs.read32(sdhci::CAPABILITIES), regs.read32(sdhci::CAPABILITIES1));
+    let (present, control, clock) = (regs.read32(sdhci::PRESENT_STATE), regs.read8(sdhci::HOST_CONTROL), regs.read16(sdhci::CLOCK_CONTROL));
+    mind::println!("{} {}: HOST VERSION {:#06x}, CAPABILITIES {:#010x} {:#010x}; LEFT BY U-BOOT: PRESENT {:#010x}, HOST CONTROL {:#04x}, CLOCK CONTROL {:#06x}", TAG,
+                   name, version, caps, caps1, present, control, clock);
+    if version == 0xFFFF || caps == 0xFFFF_FFFF {
+        mind::println!("{} {}: ITS REGISTERS READ ALL ONES: ITS GATES OR ITS RESET ARE CLOSED (THE PLATFORM'S, U-BOOT OPENS THEM): NOT DRIVEN", TAG, name);
+        return None;
+    }
+    if version & 0xFF > 5 { mind::println!("{} {}: SPECIFICATION VERSION {} IS PAST 4.20, WHICH THIS DRIVER KNOWS: NOT DRIVEN", TAG, name, version & 0xFF); return None; }
+    if sdhci::slot_type(caps) == sdhci::SLOT_EMBEDDED { mind::println!("{} {}: AN EMBEDDED SLOT (AN eMMC'S): NOT DRIVEN", TAG, name); return None; }
+    Some(caps)
+}
+
+// The word after `key=` among the arguments, as a number (0x for hexadecimal).
+fn number(args: &str, key: &str) -> Option<u64> {
+    let value = args.split_whitespace().find_map(|word| word.strip_prefix(key)?.strip_prefix('='))?;
+    match value.strip_prefix("0x") { Some(hex) => u64::from_str_radix(hex, 16).ok(), None => value.parse().ok() }
+}
+
+// The JLQ JR510's microSD host (100005-DRV-0146): only at 0x34456000, never the eMMC host; top_crg's page when lent.
+fn probe_jlq(args: &str, ro: bool) -> Option<Mmc<JlqHost>> {
+    use sdhci::Bus;
+    let Some(address) = number(args, "reg") else {
+        mind::println!("{} {}: NO reg= IN ITS ARGUMENT, SO NOT KNOWN TO BE THE MICROSD HOST AT {:#x}: NOT DRIVEN", TAG, JLQ, jlq::SD_HOST);
+        return None;
     };
-    let (name, maker, oem) = card::product(card.cid);
-    let read_only = ro || card.protected;
-    mind::println!("{} {} CARD {:?} (MID {:#04x}, OEM {:?}): {} SECTORS ({} MIB), RCA {:#06x}, {} DATA LINE{}, {} SPEED, {}; THE FIFO BY THE CPU, POLLED{}", TAG,
-                   card::family(&card), text(&name), maker, text(&oem), card.sectors, card.sectors / 2048, card.rca, if card.four_bit { 4 } else { 1 }, if card.four_bit { "S" } else { "" },
-                   if card.high_speed { "HIGH" } else { "DEFAULT" },
-                   if card.divider == kept.divider() { "U-BOOT'S CARD CLOCK" } else { "HALF U-BOOT'S CARD CLOCK" },
-                   if card.protected { ", READ-ONLY: THE CARD IS WRITE-PROTECTED" } else if ro { ", READ-ONLY BY ITS ARGUMENT" } else { "" });
-    let (model, model_len) = model(&card);
-    Some(Mmc { host, card, read_only, said: Said::default(), failures: 0, model, model_len, flushed: false })
+    if let Some(why) = jlq::refused(address, 0) { mind::println!("{} {} AT {:#x}: {}: NOT DRIVEN", TAG, JLQ, address, why); return None; }
+    let page = registers(jlq::SPAN)?;
+    let length = page.len();
+    let mut regs = Regs(page);
+    let caps = sdhci_seen(JLQ, &mut regs)?;
+    if let Some(why) = jlq::refused(address, caps) { mind::println!("{} {} AT {:#x}: {}: NOT DRIVEN", TAG, JLQ, address, why); return None; }
+    let crg = if cap_info(SLOT_DEV1).0 == CAP_KIND_MMIO { Mmio::map(SLOT_DEV1).ok().filter(|m| m.len() >= jlq::CRG_CLKTX + 4).map(Crg) } else { None };
+    let left = number(args, "clock").map_or(jlq::LEFT_HZ, |hz| hz as u32);
+    let vendor = regs.read16(jlq::VENDOR_POINTER) as usize & 0xFFF;
+    let version = if vendor + 4 <= length { regs.read32(vendor + jlq::MSHC_VERSION) } else { 0 };
+    match &crg {
+        Some(crg) => mind::println!("{} {}: VENDOR AREA AT {:#x} (MSHC {:#010x}); THE CARD CLOCK BY TOP_CRG'S DIVIDER (+{:#x} READS {:#010x}), THE HOST'S AT 0", TAG,
+                                    JLQ, vendor, version, jlq::CRG_CLKTX, crg.0.read32(jlq::CRG_CLKTX)),
+        None => mind::println!("{} {}: VENDOR AREA AT {:#x} (MSHC {:#010x}); TOP_CRG NOT LENT: THE CARD CLOCK BY THE HOST'S OWN DIVIDER OF THE {} HZ LEFT, WHICH JLQ'S DRIVER DOES NOT USE (THE CARD MAY BE IDENTIFIED FASTER THAN 400 KHZ)", TAG,
+                                JLQ, vendor, version, left),
+    }
+    let platform = jlq::Jlq::new(&mut regs, length, crg, left);
+    let host = sdhci::Sdhci::new(regs, System, platform);
+    set_up(host, ro, true, &|host, _| {
+        match (host.platform.crg.is_some(), host.hz) {
+            (true, hz) if hz >= 25_000_000 => "25 MHZ FROM TOP_CRG",
+            (true, _) => "TOP_CRG'S CLOCK",
+            (false, _) => "THE HOST'S DIVIDER",
+        }
+    })
+}
+
+// A PCI SDHCI (class 08:05): the standard's divider of the capabilities' base clock, or of `clock=`.
+fn probe_pci(args: &str, ro: bool) -> Option<Mmc<PciHost>> {
+    let mut regs = Regs(registers(sdhci::SPAN)?);
+    sdhci_seen(PCI_SDHCI, &mut regs)?;
+    let platform = sdhci::Standard { base_hz: number(args, "clock").map(|hz| hz as u32), max_hz: sdhci::HIGH_HZ };
+    set_up(sdhci::Sdhci::new(regs, System, platform), ro, true, &|_, card| if card.high_speed { "50 MHZ OR LESS" } else { "25 MHZ OR LESS" })
 }
 
 mind::entry!(main);
@@ -155,7 +260,21 @@ fn main(_info: &'static BootInfo) {
     let args = mind::process::args_str();
     let compatible = args.split_whitespace().find(|word| word.contains(',')).unwrap_or("");
     let ro = args.split_whitespace().any(|word| word == "ro");
-    let mut disk = probe(compatible, ro);
-    if disk.is_none() { mind::println!("{} NO DEVICE: EVERY REQUEST IS ANSWERED NOT-FOUND", TAG); }
-    block::serve(KIND_MMC, disk.as_mut().map(|d| d as &mut dyn Driver));
+    match compatible {
+        JLQ => {
+            let mut disk = probe_jlq(args, ro);
+            if disk.is_none() { mind::println!("{} NO DEVICE: EVERY REQUEST IS ANSWERED NOT-FOUND", TAG); }
+            block::serve(KIND_MMC, disk.as_mut().map(|d| d as &mut dyn Driver));
+        }
+        PCI_SDHCI => {
+            let mut disk = probe_pci(args, ro);
+            if disk.is_none() { mind::println!("{} NO DEVICE: EVERY REQUEST IS ANSWERED NOT-FOUND", TAG); }
+            block::serve(KIND_MMC, disk.as_mut().map(|d| d as &mut dyn Driver));
+        }
+        _ => {
+            let mut disk = probe_sunxi(compatible, ro);
+            if disk.is_none() { mind::println!("{} NO DEVICE: EVERY REQUEST IS ANSWERED NOT-FOUND", TAG); }
+            block::serve(KIND_MMC, disk.as_mut().map(|d| d as &mut dyn Driver));
+        }
+    }
 }

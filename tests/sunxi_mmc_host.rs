@@ -375,7 +375,8 @@ fn an_sdhc_card_is_set_up_again_as_u_boot_left_the_slot() {
     assert!(model.seen[..=11].iter().all(|s| s.hz <= 400_000 && s.hz >= 100_000), "{:?}", &model.seen[..12]);
     assert!(model.seen[15..].iter().all(|s| s.hz <= 25_000_000 && s.width == 1));
     assert_eq!((model.latched & (DIVIDER | CARD_CLOCK), model.width), (CARD_CLOCK, 1));
-    assert_eq!(card, card::Card { rca: RCA, blocks: true, version2: true, sectors: 61056 * 1024, cid: CID, csd: CSD_SDHC, four_bit: true, high_speed: true, protected: false, divider: 0 });
+    assert_eq!(card, card::Card { rca: RCA, blocks: true, version2: true, sectors: 61056 * 1024, cid: CID, csd: CSD_SDHC, four_bit: true, high_speed: true, protected: false });
+    assert_eq!(host.bus.clkcr & DIVIDER, 0, "U-Boot's divider at high speed");
     assert_eq!(card::family(&card), "SDHC");
     // What U-Boot left, written back after the controller's reset cleared it; no DMA, no interrupt.
     assert_eq!((model.ntsr, model.thldc, model.samp_dl), (NTSR_UBOOT, THLDC_UBOOT, SAMP_DL_UBOOT));
@@ -429,7 +430,7 @@ fn an_sd_1_card_is_addressed_by_bytes_and_stays_at_default_speed() {
     assert_eq!(host.bus.seen[3].arg, card::OCR_VOLTAGES, "no HCS after no answer to CMD8");
     assert!(!card.version2 && !card.blocks && !card.high_speed);
     // Half U-Boot's clock: 25 MHz, the default speed's highest.
-    assert_eq!((card.divider, host.bus.hz()), (1, 25_000_000));
+    assert_eq!((host.bus.clkcr & DIVIDER, host.bus.hz()), (1, 25_000_000));
     assert_eq!(card.sectors, 497_664);
     assert_eq!(card::family(&card), "SDSC");
     let data = vec![0x5Au8; 1024];
@@ -448,10 +449,10 @@ fn a_card_without_high_speed_or_a_failed_switch_runs_at_half_u_boots_clock() {
     let card = card::init(&mut host).unwrap();
     assert_eq!(indices(&host.bus.seen)[14..], [16, 6], "the query only");
     assert!(!card.high_speed && card.version2 && !card.blocks);
-    assert_eq!(card.divider, 1);
+    assert_eq!(host.bus.clkcr & DIVIDER, 1);
     // A card whose CMD6 never answers: the controller recovers, the card is read at default speed.
     let (mut host, card) = ready(Kind::Sdhc, Faults { no_switch: true, ..Faults::default() });
-    assert_eq!((card.high_speed, card.divider), (false, 1));
+    assert_eq!((card.high_speed, host.bus.clkcr & DIVIDER), (false, 1));
     let mut out = vec![0u8; 4096];
     card::read(&mut host, &card, 0, 8, &mut out).expect("read after the failed switch");
 }
@@ -600,7 +601,7 @@ fn a_read_the_card_refuses_fails() {
 
 #[test]
 fn each_kind_of_failure_is_said_once() {
-    let fault = |what, rint| Fault { what, index: 17, arg: 0, rint, status: 0, response: 0 };
+    let fault = |what, rint| Fault { what, index: 17, arg: 0, rint, status: 0, response: 0, raw: rint };
     let mut said = Said::default();
     assert!(said.first(&fault(What::Errors, DATA_CRC | COMMAND_DONE)));
     assert!(!said.first(&fault(What::Errors, DATA_CRC)));

@@ -1,8 +1,59 @@
-//! The SD memory card behind the controller (host.rs), after the SD Physical Layer Simplified Specification: identified
-//! and set up again from the state U-Boot left (CMD0, CMD8, ACMD41, CMD2, CMD3, CMD9, CMD7, ACMD6, CMD16, CMD6), then read
-//! and written in 512-byte sectors (CMD17/18, CMD24/25, with the controller's own CMD12 after several). Its registers are
-//! decoded here: the OCR, the CID, the CSD and the capacity. No `mind`, as host.rs.
+//! The SD memory card behind the controller (a `Slot`: the Allwinner one of host.rs, or an SDHCI one of sdhci.rs, 100005-DRV-0146),
+//! after the SD Physical Layer Simplified Specification: identified and set up again from the state U-Boot left (CMD0,
+//! CMD8, ACMD41, CMD2, CMD3, CMD9, CMD7, ACMD6, CMD16, CMD6), then read and written in 512-byte sectors (CMD17/18,
+//! CMD24/25, with the controller's own CMD12 after several). Its registers are decoded here: the OCR, the CID, the CSD
+//! and the capacity. No `mind`, as host.rs.
 use crate::host::{Bus, Clock, Command, Data, Fault, Host, Response, What};
+
+/// The card clock's speeds the set-up asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speed {
+    /// 400 kHz or less, for CMD0 to CMD3.
+    Identification,
+    /// Default speed, up to 25 MHz.
+    Default,
+    /// High speed, once the card switched to it (CMD6).
+    High,
+}
+
+/// The controller as the card's set-up and its requests use it.
+pub trait Slot {
+    /// The controller reset and set for commands polled by the CPU.
+    fn start(&mut self) -> Result<(), Fault>;
+    /// U-Boot drove four data lines (or more).
+    fn wide(&self) -> bool;
+    /// The card clock for `speed`, stopped while it changes.
+    fn speed(&mut self, speed: Speed) -> Result<(), Fault>;
+    /// Four data lines, or one.
+    fn width(&mut self, four: bool);
+    /// One command, its data and its end: the response's words.
+    fn command(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault>;
+    /// The monotonic clock in ns.
+    fn now_ns(&mut self) -> u64;
+    /// Lets at least `ns` pass.
+    fn pause(&mut self, ns: u64);
+}
+
+/// The Allwinner controller: its divider of the module clock U-Boot left (twice the divider; 0 undivided), for
+/// identification further divided, at default speed at half U-Boot's card clock, at high speed at U-Boot's.
+impl<B: Bus, C: Clock> Slot for Host<B, C> {
+    fn start(&mut self) -> Result<(), Fault> { Host::start(self) }
+    fn wide(&self) -> bool { self.kept().wide() }
+    fn speed(&mut self, speed: Speed) -> Result<(), Fault> {
+        let kept = self.kept();
+        let scale = if kept.divider() == 0 { 1 } else { 2 * kept.divider() as u32 };
+        let divider = match speed {
+            Speed::Identification => (IDENT_DIVIDER * scale).min(255) as u8,
+            Speed::Default => scale.min(255) as u8,
+            Speed::High => kept.divider(),
+        };
+        self.clock(divider)
+    }
+    fn width(&mut self, four: bool) { Host::width(self, four) }
+    fn command(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> { Host::command(self, command, data) }
+    fn now_ns(&mut self) -> u64 { self.clock.now_ns() }
+    fn pause(&mut self, ns: u64) { Host::pause(self, ns) }
+}
 
 /// R1's bits that say this command failed: out of range, address, block length, write protect violation, ECC,
 /// controller, general. Not a CRC error or an illegal command, which R1 reports for the command before.
@@ -79,7 +130,6 @@ pub struct Card {
     pub high_speed: bool,
     /// The CSD's permanent or temporary write protection.
     pub protected: bool,
-    pub divider: u8,
 }
 
 /// Bits `high` down to `low` of a register of up to 128 bits, as the specification numbers them.
@@ -119,18 +169,13 @@ pub fn family(card: &Card) -> &'static str {
 }
 
 /// The card set up from the state U-Boot left: the controller reset, the card back to idle and identified at 400 kHz
-/// or less, selected, on U-Boot's number of data lines; at high speed where it switches to it, on U-Boot's divider of
-/// the module clock, else at half that clock.
-pub fn init<B: Bus, C: Clock>(host: &mut Host<B, C>) -> Result<Card, Failure> {
+/// or less, selected, on U-Boot's number of data lines; at high speed where it switches to it, else at default speed
+/// (the controller's `Slot::speed` says which clock each is).
+pub fn init<S: Slot>(host: &mut S) -> Result<Card, Failure> {
     let at = |step| move |fault| Failure::Fault(step, fault);
     host.start().map_err(at(Step::Start))?;
-    let kept = host.kept();
-    // U-Boot's card clock was for its card's mode: the identification clock and default speed divide it further.
-    let scale = if kept.divider() == 0 { 1 } else { 2 * kept.divider() as u32 };
-    let ident = (IDENT_DIVIDER * scale).min(255) as u8;
-    let default_speed = scale.min(255) as u8;
     host.width(false);
-    host.clock(ident).map_err(at(Step::Clock))?;
+    host.speed(Speed::Identification).map_err(at(Step::Clock))?;
     host.command(&Command::new(0, 0, Response::None), Data::None).map_err(at(Step::Idle))?;
     // CMD8: no answer from an SD 1.x card, which then takes no HCS.
     let version2 = match host.command(&Command::new(8, IF_COND, Response::Short), Data::None) {
@@ -140,12 +185,12 @@ pub fn init<B: Bus, C: Clock>(host: &mut Host<B, C>) -> Result<Card, Failure> {
         Err(fault) => return Err(Failure::Fault(Step::Interface, fault)),
     };
     let request = OCR_VOLTAGES | if version2 { OCR_CCS } else { 0 };
-    let start = host.clock.now_ns();
+    let start = host.now_ns();
     let ocr = loop {
         app(host, 0).map_err(at(Step::Ready))?;
         let [ocr, ..] = host.command(&Command::new(41, request, Response::NoCrc), Data::None).map_err(at(Step::Ready))?;
         if ocr & OCR_READY != 0 { break ocr; }
-        if host.clock.now_ns().saturating_sub(start) >= READY_NS { return Err(Failure::NotReady(ocr)); }
+        if host.now_ns().saturating_sub(start) >= READY_NS { return Err(Failure::NotReady(ocr)); }
         host.pause(RETRY_NS);
     };
     let cid = long(host.command(&Command::new(2, 0, Response::Long), Data::None).map_err(at(Step::Identity))?);
@@ -160,32 +205,31 @@ pub fn init<B: Bus, C: Clock>(host: &mut Host<B, C>) -> Result<Card, Failure> {
     let sectors = sectors(csd).ok_or(Failure::Capacity(csd))?;
     let [status, ..] = host.command(&Command::new(7, address, Response::Busy), Data::None).map_err(at(Step::Select))?;
     if status & R1_LOCKED != 0 { return Err(Failure::Locked(status)); }
-    let four_bit = kept.wide();
+    let four_bit = host.wide();
     if four_bit {
         app(host, address).map_err(at(Step::Width))?;
         status_ok(host.command(&Command::new(6, 2, Response::Short), Data::None)).map_err(at(Step::Width))?;
         host.width(true);
     }
     status_ok(host.command(&Command::new(16, 512, Response::Short), Data::None)).map_err(at(Step::BlockLength))?;
-    host.clock(default_speed).map_err(at(Step::Clock))?;
+    host.speed(Speed::Default).map_err(at(Step::Clock))?;
     // High speed only where the card says it switched; a failed switch leaves it at default speed.
     let high_speed = version2 && switches(csd) && switch_high_speed(host);
-    let divider = if high_speed { kept.divider() } else { default_speed };
-    if divider != default_speed { host.clock(divider).map_err(at(Step::Clock))?; }
-    Ok(Card { rca, blocks: ocr & OCR_CCS != 0, version2, sectors, cid, csd, four_bit, high_speed, protected: write_protected(csd), divider })
+    if high_speed { host.speed(Speed::High).map_err(at(Step::Clock))?; }
+    Ok(Card { rca, blocks: ocr & OCR_CCS != 0, version2, sectors, cid, csd, four_bit, high_speed, protected: write_protected(csd) })
 }
 
 // CMD55: the next command is an application command, which the card's status confirms (ACMD6 is not CMD6).
-fn app<B: Bus, C: Clock>(host: &mut Host<B, C>, address: u32) -> Result<u32, Fault> {
+fn app<S: Slot>(host: &mut S, address: u32) -> Result<u32, Fault> {
     let [status, ..] = host.command(&Command::new(55, address, Response::Short), Data::None)?;
-    if status & R1_APP_CMD == 0 { return Err(Fault { what: What::Status, index: 55, arg: address, rint: 0, status: 0, response: status }); }
+    if status & R1_APP_CMD == 0 { return Err(Fault { what: What::Status, index: 55, arg: address, rint: 0, status: 0, response: status, raw: 0 }); }
     Ok(status)
 }
 
 // A response whose R1 has none of the error bits `errors`.
 fn status_in(result: Result<[u32; 4], Fault>, errors: u32) -> Result<u32, Fault> {
     let [status, ..] = result?;
-    if status & errors != 0 { return Err(Fault { what: What::Status, index: 0, arg: 0, rint: 0, status: 0, response: status }); }
+    if status & errors != 0 { return Err(Fault { what: What::Status, index: 0, arg: 0, rint: 0, status: 0, response: status, raw: 0 }); }
     Ok(status)
 }
 
@@ -193,7 +237,7 @@ fn status_ok(result: Result<[u32; 4], Fault>) -> Result<u32, Fault> { status_in(
 
 // CMD6's query, asked again while the function says busy (bit 273), then its switch, each with its 64-byte status:
 // group 1's function 1 supported (bit 401), then selected (bits 379:376).
-fn switch_high_speed<B: Bus, C: Clock>(host: &mut Host<B, C>) -> bool {
+fn switch_high_speed<S: Slot>(host: &mut S) -> bool {
     let mut status = [0u8; 64];
     for _ in 0..4 {
         if !switch(host, SWITCH_QUERY, &mut status) { return false; }
@@ -203,7 +247,7 @@ fn switch_high_speed<B: Bus, C: Clock>(host: &mut Host<B, C>) -> bool {
     switch(host, SWITCH_SET, &mut status) && status[16] & 0x0F == 1
 }
 
-fn switch<B: Bus, C: Clock>(host: &mut Host<B, C>, arg: u32, status: &mut [u8; 64]) -> bool {
+fn switch<S: Slot>(host: &mut S, arg: u32, status: &mut [u8; 64]) -> bool {
     status_ok(host.command(&Command::new(6, arg, Response::Short), Data::Read { block: 64, out: status })).is_ok()
 }
 
@@ -215,7 +259,7 @@ fn address(card: &Card, lba: u64, count: usize) -> Result<u32, Error> {
 }
 
 /// `count` sectors from `lba` into `out`: CMD17, or CMD18 with the controller's CMD12.
-pub fn read<B: Bus, C: Clock>(host: &mut Host<B, C>, card: &Card, lba: u64, count: usize, out: &mut [u8]) -> Result<(), Error> {
+pub fn read<S: Slot>(host: &mut S, card: &Card, lba: u64, count: usize, out: &mut [u8]) -> Result<(), Error> {
     let arg = address(card, lba, count)?;
     if out.len() < count * 512 { return Err(Error::Range); }
     let several = count > 1;
@@ -224,7 +268,7 @@ pub fn read<B: Bus, C: Clock>(host: &mut Host<B, C>, card: &Card, lba: u64, coun
 }
 
 /// `count` sectors to `lba` from `data`: CMD24, or CMD25 with the controller's CMD12; done once DAT0 is no longer busy.
-pub fn write<B: Bus, C: Clock>(host: &mut Host<B, C>, card: &Card, lba: u64, count: usize, data: &[u8]) -> Result<(), Error> {
+pub fn write<S: Slot>(host: &mut S, card: &Card, lba: u64, count: usize, data: &[u8]) -> Result<(), Error> {
     let arg = address(card, lba, count)?;
     if data.len() < count * 512 { return Err(Error::Range); }
     let several = count > 1;

@@ -162,9 +162,11 @@ pub enum What {
     Status,
 }
 
-/// A failed command and the registers when it failed.
+/// A failed command and the registers when it failed: `rint` the errors in RINT's terms (an SDHCI's translated,
+/// sdhci.rs), `status` STATUS (an SDHCI's present state), `response` the first response word, `raw` the controller's
+/// interrupt status as read (RINT; an SDHCI's normal and error status).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fault { pub what: What, pub index: u8, pub arg: u32, pub rint: u32, pub status: u32, pub response: u32 }
+pub struct Fault { pub what: What, pub index: u8, pub arg: u32, pub rint: u32, pub status: u32, pub response: u32, pub raw: u32 }
 
 impl Fault {
     /// The card did not answer the command at all.
@@ -412,7 +414,8 @@ impl<B: Bus, C: Clock> Host<B, C> {
 
     /// The registers as they are now, for `what` of command `index`.
     pub fn fault(&mut self, what: What, index: u8, arg: u32) -> Fault {
-        Fault { what, index, arg, rint: self.bus.read(RINT), status: self.bus.read(STATUS), response: self.bus.read(RESP0) }
+        let rint = self.bus.read(RINT);
+        Fault { what, index, arg, rint, status: self.bus.read(STATUS), response: self.bus.read(RESP0), raw: rint }
     }
 
     // What `ready` gives within `limit`, polled; a last poll at the deadline.
