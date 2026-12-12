@@ -1,6 +1,6 @@
 # 205-KRN-0352 — The A733's GMAC210 in init: `a733_gmac`'s binding and its narrow grants
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: binding, retained reset, DHCP and TCP during replacement observed) · **Blocked by:** KRN review of private syscfg range 1 and retained reset, cold address qualification · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, DMA stop and reattachment, loaded transfers in both directions observed) · **Blocked by:** KRN review of private syscfg range 1 and retained reset, cold address qualification · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -114,4 +114,14 @@ The same retained reset on the installed 88d375da image also allowed a
 4 MiB receive on one TCP socket to complete through a GMAC replacement.
 [DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md#warm-restart-under-traffic--2026-12-12)
 records both the three lost ICMP replies in the denser restart test and
-the socket result. A full TCP upload is still outstanding.
+the socket result. A full upload was still outstanding at this checkpoint.
+
+### Loaded transfers in both directions — 2026-12-12
+
+The installed b4431abd1 Live trial and subsequent in-memory replacements
+completed 16 MiB both ways, with the upload verified byte for byte at the
+peer. Operation 12573 stopped the onboard driver and 12586 and 12599
+replaced it again. The ring reattached, the 1000 Mbit/s link stayed up
+and the same lease worked. See [the driver results](205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure).
+These are warm boots with the recorded DTB. A cold power-on and the full
+suite matrix are separate checks.

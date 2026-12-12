@@ -117,8 +117,6 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 
 Whether the bit needs a new ABI version is yours to say. STO's side follows once it is in `common/abi.rs`.
 
-
-
 ## ELF `PT_TLS`, shared-address-space threads with `futex`, expanded VM mappings (`262-KRN-0292` step 2), and package-scoped helper spawning (from `DEV`, 2026-12-11, for `650-DEV-0002`, `650-DEV-0003` and `264`)
 
 **Asked by:** the on-target development track (`DEV`, `agy/DEV-target`), 2026-12-11 · **For:** [650](650-building-on-the-target.md) stages 2–3 (`650-DEV-0002`, `650-DEV-0003`, in `LANDING/`) and [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-3.3, MC-3.4, MC-3.11, MC-3.13, MC-5.1, MC-11.1, MC-12.4
@@ -161,6 +159,14 @@ RAM disk, and report volatile state explicitly. Do not claim durable replay,
 persistent updates or a permanent identity from RAM. Coordinate agent path
 handling with EFF; no ABI or policy weakening is requested. A network session
 would allow all-port USB qualification with an independent observation path.
+
+Reproduced with an explicit pinned token-none configuration on installed
+image 8bfd4fefe. The service received its network grant but reported
+`CANNOT WRITE system/effector/machine`. The gateway could not write its
+audit and the agent retried at about 31 s intervals. A direct program run
+was refused as expected (12461, see docs/effector/README.md). A supported
+init launch with private storage is required. The subsequent cable-only
+boot b4431abd1 omits those services, leaving the missing scopes unresolved.
 
 ## Include `msg` in the network QEMU gate groups (from `COM`, 2026-12-11, for `950-COM-0003`)
 

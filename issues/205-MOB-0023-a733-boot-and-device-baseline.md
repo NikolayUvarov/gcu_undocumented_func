@@ -231,3 +231,21 @@ Restoring the recorded foreground PID brought back the same wm (37) and shell
 (34). Neither the board nor the Link was restarted. Do not blindly resubmit a
 timed-out operation. The APP and LNK requests above cover this case separately
 from the missing EHCI bulk path.
+
+### Installed Ethernet and USB checkpoint — 2026-12-12
+
+The tested code is on `codex/205-MOB-0023-a733-qualification` at fc21ab225,
+merged into fast-test as 53d2bfdef. Its presence on main requires a separate
+landing. The [loaded transfers](205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure)
+record the normal fc21ab225 installation on NVMe, including the remaining
+latency under load. Boot log 12626 has 3440x1440, the CH340 on xHCI,
+and both EHCI windows reporting the expected capability registers. EHCI1
+again has 1A40:0101 and the split for 046D:C534 at address 2 via port 3.
+EP81 and EP82 are polled. This build of usb_host has SHA-256
+5310c6fd22d3c2e6ab2b490dddd71c8ab9a2f18c8fceabf7e8cdd806edcb6def.
+No matching 046D:082C camera or first 8-byte keyboard report was seen
+in this capture. The Link reported one damaged frame at startup. In the
+first four minutes usb_host reported 159, 63, 17 and 53 deferred bulk
+transfers, all answered, longest 6 ms. HELLO 12694 confirmed a Live link.
+These are xHCI serial results. The [EHCI proposal](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12)
+is still under review, with no native CH340-through-hub result.
