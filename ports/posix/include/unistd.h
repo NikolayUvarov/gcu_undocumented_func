@@ -47,6 +47,7 @@ int pipe(int pipefd[2]);
 int pipe2(int pipefd[2], int flags);
 
 int fsync(int fd);
+int fdatasync(int fd);
 int ftruncate(int fd, off_t length);
 int truncate(const char *path, off_t length);
 

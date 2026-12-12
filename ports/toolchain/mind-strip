@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Cross ELF strip wrapper for `x86_64-unknown-mind` / `aarch64-unknown-mind` (650-DEV-0006).
+# Strips debug/unneeded symbols while preserving section headers (`.mind_request` / `.mind_about` require 1..=64 shdrs).
+set -euo pipefail
+
+ARCH="${MIND_ARCH:-x86_64}"
+ARGS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --arch)
+            ARCH="$2"
+            shift 2
+            ;;
+        --arch=*)
+            ARCH="${1#--arch=}"
+            shift
+            ;;
+        --target=aarch64*)
+            ARCH="aarch64"
+            shift
+            ;;
+        --target=x86_64*)
+            ARCH="x86_64"
+            shift
+            ;;
+        --strip-sections)
+            # Never strip section headers: MIND Core loader inspects `.mind_request` via ELF shdrs.
+            shift
+            ;;
+        *)
+            ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+RUSTC_SYSROOT="$(rustc --print sysroot 2>/dev/null || true)"
+HOST_TRIPLE="$(rustc -vV 2>/dev/null | awk '/^host:/ { print $2 }' || true)"
+RUST_OBJCOPY="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/rust-objcopy"
+
+if [[ -x "${RUST_OBJCOPY}" ]]; then
+    LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" exec "${RUST_OBJCOPY}" --strip-unneeded "${ARGS[@]}"
+elif [[ "${ARCH}" == "aarch64" ]] && command -v aarch64-linux-gnu-strip >/dev/null 2>&1; then
+    exec aarch64-linux-gnu-strip --strip-unneeded "${ARGS[@]}"
+elif command -v strip >/dev/null 2>&1; then
+    exec strip --strip-unneeded "${ARGS[@]}"
+else
+    echo "mind-strip: no strip/rust-objcopy found on host" >&2
+    exit 1
+fi

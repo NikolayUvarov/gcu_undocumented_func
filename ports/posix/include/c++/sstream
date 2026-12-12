@@ -1,0 +1,162 @@
+#ifndef _MIND_POSIX_CXX_SSTREAM
+#define _MIND_POSIX_CXX_SSTREAM
+
+#include <cstring>
+#include <ios>
+#include <istream>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace std {
+
+class stringbuf : public streambuf {
+    string _buf{};
+    size_t _rpos = 0;
+    size_t _wpos = 0;
+    ios_base::openmode _mode = ios_base::in | ios_base::out;
+
+public:
+    explicit stringbuf(ios_base::openmode which = ios_base::in | ios_base::out) : _mode(which) {}
+    explicit stringbuf(const string &s, ios_base::openmode which = ios_base::in | ios_base::out)
+        : _buf(s), _rpos(0), _wpos((which & (ios_base::app | ios_base::ate)) ? s.size() : 0), _mode(which) {}
+
+    string str() const { return _buf; }
+    string_view view() const noexcept { return string_view(_buf); }
+
+    void str(const string &s) {
+        _buf = s;
+        _rpos = 0;
+        _wpos = (_mode & (ios_base::app | ios_base::ate)) ? _buf.size() : 0;
+    }
+
+    void str(string &&s) noexcept {
+        _buf = std::move(s);
+        _rpos = 0;
+        _wpos = (_mode & (ios_base::app | ios_base::ate)) ? _buf.size() : 0;
+    }
+
+    int sputc(char ch) override {
+        if (!(_mode & ios_base::out)) return EOF;
+        if (_mode & ios_base::app) _wpos = _buf.size();
+        if (_wpos == _buf.size()) {
+            _buf.push_back(ch);
+        } else if (_wpos < _buf.size()) {
+            _buf[_wpos] = ch;
+        } else {
+            _buf.resize(_wpos, '\0');
+            _buf.push_back(ch);
+        }
+        ++_wpos;
+        return static_cast<unsigned char>(ch);
+    }
+
+    streamsize sputn(const char *s, streamsize n) override {
+        if (!(_mode & ios_base::out) || n <= 0) return 0;
+        if (_mode & ios_base::app) _wpos = _buf.size();
+        size_t un = static_cast<size_t>(n);
+        if (_wpos == _buf.size()) {
+            _buf.append(s, un);
+            _wpos += un;
+            return n;
+        }
+        if (_wpos + un > _buf.size()) {
+            _buf.resize(_wpos + un);
+        }
+        std::memcpy(_buf.data() + _wpos, s, un);
+        _wpos += un;
+        return n;
+    }
+
+    int sgetc() override {
+        if (!(_mode & ios_base::in) || _rpos >= _buf.size()) return EOF;
+        return static_cast<unsigned char>(_buf[_rpos]);
+    }
+
+    int sbumpc() override {
+        if (!(_mode & ios_base::in) || _rpos >= _buf.size()) return EOF;
+        return static_cast<unsigned char>(_buf[_rpos++]);
+    }
+
+    int sungetc() override {
+        if (!(_mode & ios_base::in) || _rpos == 0) return EOF;
+        --_rpos;
+        return static_cast<unsigned char>(_buf[_rpos]);
+    }
+
+    streamsize sgetn(char *s, streamsize n) override {
+        if (!(_mode & ios_base::in) || n <= 0 || _rpos >= _buf.size()) return 0;
+        size_t avail = _buf.size() - _rpos;
+        size_t take = static_cast<size_t>(n) < avail ? static_cast<size_t>(n) : avail;
+        std::memcpy(s, _buf.data() + _rpos, take);
+        _rpos += take;
+        return static_cast<streamsize>(take);
+    }
+
+    streampos pubseekoff(streamoff off, ios_base::seekdir dir, ios_base::openmode which) override {
+        streampos result = -1;
+        auto calc = [&](size_t cur) -> long long {
+            long long base = 0;
+            if (dir == ios_base::cur) base = static_cast<long long>(cur);
+            else if (dir == ios_base::end) base = static_cast<long long>(_buf.size());
+            return base + off;
+        };
+        if (which & ios_base::in) {
+            long long p = calc(_rpos);
+            if (p < 0 || static_cast<size_t>(p) > _buf.size()) return -1;
+            _rpos = static_cast<size_t>(p);
+            result = p;
+        }
+        if (which & ios_base::out) {
+            long long p = calc(_wpos);
+            if (p < 0 || static_cast<size_t>(p) > _buf.size()) return -1;
+            _wpos = static_cast<size_t>(p);
+            result = p;
+        }
+        return result;
+    }
+};
+
+class ostringstream : public ostream {
+    stringbuf _sb;
+public:
+    explicit ostringstream(openmode mode = out) : ostream(nullptr), _sb(mode | out) { init(&_sb); }
+    explicit ostringstream(const string &s, openmode mode = out) : ostream(nullptr), _sb(s, mode | out) { init(&_sb); }
+
+    stringbuf *rdbuf() const noexcept { return const_cast<stringbuf *>(&_sb); }
+    string str() const { return _sb.str(); }
+    string_view view() const noexcept { return _sb.view(); }
+    void str(const string &s) { _sb.str(s); clear(); }
+    void str(string &&s) { _sb.str(std::move(s)); clear(); }
+};
+
+class istringstream : public istream {
+    stringbuf _sb;
+public:
+    explicit istringstream(openmode mode = in) : istream(nullptr), _sb(mode | in) { init(&_sb); }
+    explicit istringstream(const string &s, openmode mode = in) : istream(nullptr), _sb(s, mode | in) { init(&_sb); }
+
+    stringbuf *rdbuf() const noexcept { return const_cast<stringbuf *>(&_sb); }
+    string str() const { return _sb.str(); }
+    string_view view() const noexcept { return _sb.view(); }
+    void str(const string &s) { _sb.str(s); clear(); }
+    void str(string &&s) { _sb.str(std::move(s)); clear(); }
+};
+
+class stringstream : public iostream {
+    stringbuf _sb;
+public:
+    explicit stringstream(openmode mode = in | out) : iostream(nullptr), _sb(mode) { init(&_sb); }
+    explicit stringstream(const string &s, openmode mode = in | out) : iostream(nullptr), _sb(s, mode) { init(&_sb); }
+
+    stringbuf *rdbuf() const noexcept { return const_cast<stringbuf *>(&_sb); }
+    string str() const { return _sb.str(); }
+    string_view view() const noexcept { return _sb.view(); }
+    void str(const string &s) { _sb.str(s); clear(); }
+    void str(string &&s) { _sb.str(std::move(s)); clear(); }
+};
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_SSTREAM */

@@ -36,6 +36,12 @@ mod pipe_buf;
 #[path = "../ports/posix/src/pthread_c.rs"]
 #[allow(dead_code)]
 mod pthread_c;
+#[path = "../ports/posix/src/utsname_c.rs"]
+#[allow(dead_code)]
+mod utsname_c;
+#[path = "../ports/posix/src/wchar_c.rs"]
+#[allow(dead_code)]
+mod wchar_c;
 
 use arena::{ArenaManager, SlabSource, ARENA_BYTES, PAGE_SIZE};
 use format_c::{format_args_slice, PrintfArg};
@@ -262,16 +268,99 @@ fn test_fnmatch_and_dlfcn_refusal() {
     }
 }
 
+fn test_wchar_utf8_utf16_utf32_and_uname() {
+    use wchar_c::{
+        c16rtomb, iswalpha, iswdigit, iswspace, mbrtoc16, towlower, towupper, utf32_to_utf8, utf8_mbrtowc_step, wcstod,
+        wcstol, MbState, ERR_SEQ, INCOMPLETE_SEQ, STORED_SURROGATE,
+    };
+
+    // Streaming 1-byte-at-a-time UTF-8 -> UTF-32 across 2-byte and 4-byte non-BMP U+1F680.
+    let s = "Я🚀!\0".as_bytes();
+    let mut st = MbState::default();
+    let mut out = Vec::new();
+    for &b in s {
+        match utf8_mbrtowc_step(&[b], &mut st) {
+            Ok((None, INCOMPLETE_SEQ)) => {}
+            Ok((Some(cp), rc)) => {
+                out.push((cp, rc));
+            }
+            other => panic!("unexpected mbrtowc step: {:?}", other),
+        }
+    }
+    assert_eq!(out, vec![(0x042F, 1), (0x1F680, 1), (u32::from(b'!'), 1), (0, 0)]);
+
+    // Overlong, surrogate, and > U+10FFFF UTF-8 sequences must fail.
+    for bad in [
+        &[0xC0u8, 0xAF][..],
+        &[0xE0, 0x80, 0xAF],
+        &[0xF0, 0x80, 0x80, 0xAF],
+        &[0xED, 0xA0, 0x80],
+        &[0xF4, 0x90, 0x80, 0x80],
+    ] {
+        let mut bad_st = MbState::default();
+        assert!(utf8_mbrtowc_step(bad, &mut bad_st).is_err(), "expected rejection for {:?}", bad);
+    }
+    let mut enc = [0u8; 4];
+    assert!(utf32_to_utf8(0xD800, &mut enc).is_err());
+    assert!(utf32_to_utf8(0x11_0000, &mut enc).is_err());
+
+    // UTF-8 <-> UTF-16 surrogate-pair state machine (`mbrtoc16` / `c16rtomb`).
+    unsafe {
+        let rocket = b"\xF0\x9F\x9A\x80";
+        let mut st16 = MbState::default();
+        let mut hi = 0u16;
+        let mut lo = 0u16;
+        assert_eq!(mbrtoc16(&mut hi, rocket.as_ptr().cast(), 4, &mut st16), 4);
+        assert_eq!(hi, 0xD83D);
+        assert_eq!(mbrtoc16(&mut lo, rocket.as_ptr().add(4).cast(), 0, &mut st16), STORED_SURROGATE);
+        assert_eq!(lo, 0xDE80);
+
+        let mut rt = [0i8; 4];
+        let mut st_back = MbState::default();
+        assert_eq!(c16rtomb(rt.as_mut_ptr().cast(), hi, &mut st_back), 0);
+        assert_eq!(c16rtomb(rt.as_mut_ptr().cast(), lo, &mut st_back), 4);
+        assert_eq!(core::slice::from_raw_parts(rt.as_ptr().cast::<u8>(), 4), rocket);
+
+        // Unpaired low surrogate must fail with ERR_SEQ + EILSEQ.
+        let mut bad16 = MbState::default();
+        assert_eq!(c16rtomb(rt.as_mut_ptr().cast(), 0xDC00, &mut bad16), ERR_SEQ);
+        assert_eq!(errno_c::get_errno(), errno_c::EILSEQ);
+
+        // Wide classification & numeric parsing.
+        assert_ne!(iswalpha(0x041F), 0);
+        assert_ne!(iswdigit(u32::from(b'7')), 0);
+        assert_ne!(iswspace(0x2003), 0);
+        assert_eq!(towlower(0x041F), 0x043F);
+        assert_eq!(towupper(0x043F), 0x041F);
+
+        let wnum: [u32; 8] = [b' ' as u32, b'-' as u32, b'0' as u32, b'x' as u32, b'2' as u32, b'a' as u32, b'!' as u32, 0];
+        let mut endp: *mut u32 = core::ptr::null_mut();
+        assert_eq!(wcstol(wnum.as_ptr(), &mut endp, 0), -42);
+        assert_eq!(*endp, u32::from(b'!'));
+
+        let wflt: [u32; 6] = [b'6' as u32, b'.' as u32, b'2' as u32, b'5' as u32, b's' as u32, 0];
+        assert!((wcstod(wflt.as_ptr(), &mut endp) - 6.25).abs() < 1e-9);
+        assert_eq!(*endp, u32::from(b's'));
+
+        let mut uts = core::mem::MaybeUninit::<utsname_c::Utsname>::zeroed();
+        assert_eq!(utsname_c::uname(uts.as_mut_ptr()), 0);
+        let uts = uts.assume_init();
+        let sys = std::ffi::CStr::from_ptr(uts.sysname.as_ptr()).to_str().unwrap();
+        assert_eq!(sys, "MIND");
+    }
+}
+
 fn repo_root() -> PathBuf {
     let p = Path::new(file!())
         .parent()
         .and_then(Path::parent)
         .unwrap_or_else(|| Path::new("."));
-    if p.as_os_str().is_empty() {
+    let raw = if p.as_os_str().is_empty() {
         PathBuf::from(".")
     } else {
         p.to_path_buf()
-    }
+    };
+    fs::canonicalize(&raw).unwrap_or(raw)
 }
 
 fn test_cross_toolchain_c11_and_cxx23_elfs() {
@@ -285,12 +374,15 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
     let mind_cc = root.join("ports/toolchain/mind-cc");
     let mind_cxx = root.join("ports/toolchain/mind-cxx");
     let mind_cargo = root.join("ports/toolchain/mind-cargo");
+    let mind_nm = root.join("ports/toolchain/mind-nm");
+    let mind_strip = root.join("ports/toolchain/mind-strip");
     let check_elf = root.join("ports/toolchain/check_elf.py");
     let c_src = root.join("ports/posix/tests/posix_smoke.c");
     let cxx_src = root.join("ports/posix/tests/cxx23_smoke.cpp");
     let mix_cxx_src = root.join("ports/posix/tests/mixed_ffi_smoke.cpp");
     let guest_manifest = root.join("ports/posix/tests/rust_ffi_guest/Cargo.toml");
     let rstd_manifest = root.join("ports/posix/tests/rust_std_smoke/Cargo.toml");
+    let cmake_guest_dir = root.join("ports/posix/tests/cmake_guest");
 
     for arch in ["x86_64", "aarch64"] {
         let c_out = base_out.join(format!("posix_smoke_{arch}.elf"));
@@ -398,11 +490,71 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
             .expect("invoke check_elf.py on rust_std_smoke");
         assert!(rstd_check.success(), "check_elf.py failed on standalone mind_std ELF for {arch}");
 
+        // Configure & build multi-library CMake + Ninja project (`ports/posix/tests/cmake_guest`) for {arch}.
+        let cmake_build = base_out.join(format!("cmake_guest_build_{arch}"));
+        let _ = fs::remove_dir_all(&cmake_build);
+        let toolchain_file = root.join(format!("ports/toolchain/cmake/{arch}-unknown-mind.cmake"));
+        let cfg_status = Command::new("cmake")
+            .arg("-G")
+            .arg("Ninja")
+            .arg("-S")
+            .arg(&cmake_guest_dir)
+            .arg("-B")
+            .arg(&cmake_build)
+            .arg(format!("-DCMAKE_TOOLCHAIN_FILE={}", toolchain_file.display()))
+            .arg("-DCMAKE_BUILD_TYPE=Release")
+            .status()
+            .expect("invoke cmake configure");
+        assert!(cfg_status.success(), "cmake -G Ninja configure failed for {arch}");
+
+        let bld_status = Command::new("cmake")
+            .arg("--build")
+            .arg(&cmake_build)
+            .arg("--parallel")
+            .arg("6")
+            .status()
+            .expect("invoke cmake --build");
+        assert!(bld_status.success(), "cmake --build failed for {arch}");
+
+        let cmk_elf = cmake_build.join("cmkguest.elf");
+        assert!(cmk_elf.is_file(), "expected cmkguest.elf for {arch}");
+
+        let nm_out = Command::new(&mind_nm)
+            .arg(format!("--arch={arch}"))
+            .arg(cmake_build.join("libguest_c11_wide.a"))
+            .output()
+            .expect("invoke mind-nm");
+        assert!(
+            nm_out.status.success() && String::from_utf8_lossy(&nm_out.stdout).contains("run_c11_wide_and_posix_probes"),
+            "mind-nm failed on libguest_c11_wide.a for {arch}"
+        );
+
+        let stripped_elf = base_out.join(format!("cmkguest_stripped_{arch}.elf"));
+        fs::copy(&cmk_elf, &stripped_elf).expect("copy cmkguest.elf for strip check");
+        let strip_status = Command::new(&mind_strip)
+            .arg(format!("--arch={arch}"))
+            .arg(&stripped_elf)
+            .status()
+            .expect("invoke mind-strip");
+        assert!(strip_status.success(), "mind-strip failed for {arch}");
+
+        let cmk_check = Command::new("python3")
+            .arg("-B")
+            .arg(&check_elf)
+            .arg("--arch")
+            .arg(arch)
+            .arg(&stripped_elf)
+            .status()
+            .expect("invoke check_elf.py on stripped cmkguest.elf");
+        assert!(cmk_check.success(), "check_elf.py failed on stripped CMake ELF for {arch}");
+
         let _ = fs::remove_file(&c_out);
         let _ = fs::remove_file(&cxx_out);
         let _ = fs::remove_file(&guest_a);
         let _ = fs::remove_file(&mix_out);
         let _ = fs::remove_file(&rstd_out);
+        let _ = fs::remove_file(&stripped_elf);
+        let _ = fs::remove_dir_all(&cmake_build);
     }
 }
 
@@ -414,6 +566,7 @@ fn main() {
     test_math_accuracy();
     test_pthread_key_destructors_and_errno();
     test_fnmatch_and_dlfcn_refusal();
+    test_wchar_utf8_utf16_utf32_and_uname();
     test_cross_toolchain_c11_and_cxx23_elfs();
     println!("posix_host: PASS");
 }

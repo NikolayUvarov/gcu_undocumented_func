@@ -5,7 +5,7 @@ use alloc::ffi::CString;
 use core::ffi::{c_char, c_int};
 use core::ptr;
 use crate::errno_c::{fail_i32, get_errno, set_errno, EEXIST, EINVAL, ENAMETOOLONG, ENOMEM};
-use crate::fd::{getcwd, mkdir, open, stat, Stat, O_CREAT, O_EXCL, O_RDWR};
+use crate::fd::{getcwd, mkdir, open_mode, stat, Stat, O_CREAT, O_EXCL, O_RDWR};
 use crate::path_util::{resolve_path, to_posix_display};
 use crate::stdlib_c::malloc;
 use crate::string_c::{c_str_slice, c_strlen};
@@ -92,7 +92,7 @@ pub unsafe extern "C" fn mkstemp(template: *mut c_char) -> c_int {
         for i in 0..6 {
             tail[i] = TEMP_ALPHABET[(rnd[i] as usize) % TEMP_ALPHABET.len()];
         }
-        let fd = open(template, O_RDWR | O_CREAT | O_EXCL, 0o600);
+        let fd = open_mode(template, O_RDWR | O_CREAT | O_EXCL, 0o600);
         if fd >= 0 {
             return fd;
         }

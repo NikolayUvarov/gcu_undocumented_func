@@ -1,0 +1,201 @@
+#ifndef _MIND_POSIX_CXX_IOS
+#define _MIND_POSIX_CXX_IOS
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+namespace std {
+
+using streamoff  = long long;
+using streamsize = ptrdiff_t;
+using streampos  = long long;
+
+class ios_base {
+public:
+    using fmtflags = unsigned int;
+    static constexpr fmtflags dec         = 0x0001U;
+    static constexpr fmtflags oct         = 0x0002U;
+    static constexpr fmtflags hex         = 0x0004U;
+    static constexpr fmtflags basefield   = dec | oct | hex;
+    static constexpr fmtflags boolalpha   = 0x0008U;
+    static constexpr fmtflags showbase    = 0x0010U;
+    static constexpr fmtflags showpos     = 0x0020U;
+    static constexpr fmtflags uppercase   = 0x0040U;
+    static constexpr fmtflags fixed       = 0x0080U;
+    static constexpr fmtflags scientific  = 0x0100U;
+    static constexpr fmtflags floatfield  = fixed | scientific;
+    static constexpr fmtflags left        = 0x0200U;
+    static constexpr fmtflags right       = 0x0400U;
+    static constexpr fmtflags adjustfield = left | right;
+    static constexpr fmtflags skipws      = 0x0800U;
+
+    using iostate = unsigned int;
+    static constexpr iostate goodbit = 0x0U;
+    static constexpr iostate badbit  = 0x1U;
+    static constexpr iostate eofbit  = 0x2U;
+    static constexpr iostate failbit = 0x4U;
+
+    using openmode = unsigned int;
+    static constexpr openmode app    = 0x01U;
+    static constexpr openmode binary = 0x02U;
+    static constexpr openmode in     = 0x04U;
+    static constexpr openmode out    = 0x08U;
+    static constexpr openmode trunc  = 0x10U;
+    static constexpr openmode ate    = 0x20U;
+
+    using seekdir = int;
+    static constexpr seekdir beg = 0;
+    static constexpr seekdir cur = 1;
+    static constexpr seekdir end = 2;
+
+protected:
+    fmtflags _flags = dec | skipws;
+    streamsize _prec = 6;
+    streamsize _width = 0;
+
+public:
+    constexpr ios_base() noexcept = default;
+    ios_base(const ios_base &) = delete;
+    ios_base &operator=(const ios_base &) = delete;
+    virtual ~ios_base() = default;
+
+    fmtflags flags() const noexcept { return _flags; }
+    fmtflags flags(fmtflags f) noexcept {
+        fmtflags prev = _flags;
+        _flags = f;
+        return prev;
+    }
+    fmtflags setf(fmtflags f) noexcept {
+        fmtflags prev = _flags;
+        _flags |= f;
+        return prev;
+    }
+    fmtflags setf(fmtflags f, fmtflags mask) noexcept {
+        fmtflags prev = _flags;
+        _flags = (_flags & ~mask) | (f & mask);
+        return prev;
+    }
+    void unsetf(fmtflags mask) noexcept { _flags &= ~mask; }
+
+    streamsize precision() const noexcept { return _prec; }
+    streamsize precision(streamsize p) noexcept {
+        streamsize prev = _prec;
+        _prec = p;
+        return prev;
+    }
+
+    streamsize width() const noexcept { return _width; }
+    streamsize width(streamsize w) noexcept {
+        streamsize prev = _width;
+        _width = w;
+        return prev;
+    }
+};
+
+class streambuf {
+public:
+    constexpr streambuf() noexcept = default;
+    virtual ~streambuf() = default;
+
+    virtual streamsize sputn(const char *s, streamsize n) {
+        streamsize done = 0;
+        while (done < n) {
+            if (sputc(s[done]) == EOF) break;
+            ++done;
+        }
+        return done;
+    }
+    virtual int sputc(char) { return EOF; }
+    virtual int sgetc() { return EOF; }
+    virtual int sbumpc() { return EOF; }
+    virtual int sungetc() { return EOF; }
+    virtual streamsize sgetn(char *s, streamsize n) {
+        streamsize done = 0;
+        while (done < n) {
+            int ch = sbumpc();
+            if (ch == EOF) break;
+            s[done++] = static_cast<char>(ch);
+        }
+        return done;
+    }
+    virtual streampos pubseekoff(streamoff, ios_base::seekdir, ios_base::openmode = ios_base::in | ios_base::out) {
+        return -1;
+    }
+    virtual streampos pubseekpos(streampos sp, ios_base::openmode which = ios_base::in | ios_base::out) {
+        return pubseekoff(sp, ios_base::beg, which);
+    }
+    virtual int pubsync() { return 0; }
+};
+
+class ios : public ios_base {
+protected:
+    streambuf *_sb = nullptr;
+    iostate _state = goodbit;
+    char _fill = ' ';
+
+public:
+    constexpr ios() noexcept = default;
+    explicit ios(streambuf *sb) noexcept : _sb(sb), _state(sb ? goodbit : badbit) {}
+
+    void init(streambuf *sb) noexcept {
+        _sb = sb;
+        _state = sb ? goodbit : badbit;
+        _flags = dec | skipws;
+        _prec = 6;
+        _width = 0;
+        _fill = ' ';
+    }
+
+    streambuf *rdbuf() const noexcept { return _sb; }
+    streambuf *rdbuf(streambuf *sb) noexcept {
+        streambuf *prev = _sb;
+        _sb = sb;
+        clear(sb ? goodbit : badbit);
+        return prev;
+    }
+
+    iostate rdstate() const noexcept { return _state; }
+    void clear(iostate state = goodbit) noexcept {
+        _state = _sb ? state : (state | badbit);
+    }
+    void setstate(iostate state) noexcept { clear(_state | state); }
+
+    bool good() const noexcept { return _state == goodbit; }
+    bool eof() const noexcept { return (_state & eofbit) != 0; }
+    bool fail() const noexcept { return (_state & (failbit | badbit)) != 0; }
+    bool bad() const noexcept { return (_state & badbit) != 0; }
+
+    bool operator!() const noexcept { return fail(); }
+    explicit operator bool() const noexcept { return !fail(); }
+
+    char fill() const noexcept { return _fill; }
+    char fill(char ch) noexcept {
+        char prev = _fill;
+        _fill = ch;
+        return prev;
+    }
+};
+
+inline ios_base &dec(ios_base &s) noexcept { s.setf(ios_base::dec, ios_base::basefield); return s; }
+inline ios_base &hex(ios_base &s) noexcept { s.setf(ios_base::hex, ios_base::basefield); return s; }
+inline ios_base &oct(ios_base &s) noexcept { s.setf(ios_base::oct, ios_base::basefield); return s; }
+inline ios_base &boolalpha(ios_base &s) noexcept { s.setf(ios_base::boolalpha); return s; }
+inline ios_base &noboolalpha(ios_base &s) noexcept { s.unsetf(ios_base::boolalpha); return s; }
+inline ios_base &showbase(ios_base &s) noexcept { s.setf(ios_base::showbase); return s; }
+inline ios_base &noshowbase(ios_base &s) noexcept { s.unsetf(ios_base::showbase); return s; }
+inline ios_base &showpos(ios_base &s) noexcept { s.setf(ios_base::showpos); return s; }
+inline ios_base &noshowpos(ios_base &s) noexcept { s.unsetf(ios_base::showpos); return s; }
+inline ios_base &uppercase(ios_base &s) noexcept { s.setf(ios_base::uppercase); return s; }
+inline ios_base &nouppercase(ios_base &s) noexcept { s.unsetf(ios_base::uppercase); return s; }
+inline ios_base &fixed(ios_base &s) noexcept { s.setf(ios_base::fixed, ios_base::floatfield); return s; }
+inline ios_base &scientific(ios_base &s) noexcept { s.setf(ios_base::scientific, ios_base::floatfield); return s; }
+inline ios_base &left(ios_base &s) noexcept { s.setf(ios_base::left, ios_base::adjustfield); return s; }
+inline ios_base &right(ios_base &s) noexcept { s.setf(ios_base::right, ios_base::adjustfield); return s; }
+inline ios_base &skipws(ios_base &s) noexcept { s.setf(ios_base::skipws); return s; }
+inline ios_base &noskipws(ios_base &s) noexcept { s.unsetf(ios_base::skipws); return s; }
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_IOS */

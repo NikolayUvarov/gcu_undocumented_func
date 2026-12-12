@@ -33,3 +33,5 @@ pub mod stdio_c;
 pub mod stdlib_c;
 pub mod string_c;
 pub mod time_c;
+pub mod utsname_c;
+pub mod wchar_c;

@@ -6,6 +6,7 @@
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 #define RAND_MAX     2147483647
+#define MB_CUR_MAX   (__ctype_get_mb_cur_max())
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,6 +54,13 @@ void arc4random_buf(void *buf, size_t nbytes);
 char *realpath(const char *path, char *resolved_path);
 int mkstemp(char *tmpl);
 char *mkdtemp(char *tmpl);
+
+size_t __ctype_get_mb_cur_max(void);
+int mblen(const char *s, size_t n);
+int mbtowc(wchar_t *pwc, const char *s, size_t n);
+int wctomb(char *s, wchar_t wc);
+size_t mbstowcs(wchar_t *pwcs, const char *s, size_t n);
+size_t wcstombs(char *s, const wchar_t *pwcs, size_t n);
 
 #ifdef __cplusplus
 }

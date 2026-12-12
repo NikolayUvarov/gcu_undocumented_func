@@ -13965,6 +13965,17 @@ def posix_check(args, disk):
          "-o", str(disk / "rstd.elf")],
         check=True,
     )
+    with tempfile.TemporaryDirectory(prefix="mind-cmake-guest-") as cmake_tmp:
+        subprocess.run(
+            ["cmake", "-G", "Ninja",
+             "-S", str(ROOT / "ports/posix/tests/cmake_guest"),
+             "-B", cmake_tmp,
+             f"-DCMAKE_TOOLCHAIN_FILE={ROOT / 'ports/toolchain/cmake' / (args.arch + '-unknown-mind.cmake')}",
+             "-DCMAKE_BUILD_TYPE=Release"],
+            check=True,
+        )
+        subprocess.run(["cmake", "--build", cmake_tmp, "--parallel", "6"], check=True)
+        shutil.copy2(Path(cmake_tmp) / "cmkguest.elf", disk / "cmkguest.elf")
     sign_manifest.sign_volume(disk)
 
     seen_pings = []
@@ -14002,6 +14013,7 @@ def posix_check(args, disk):
         require(vm.command("help cxx23"), "C++23 runtime & POSIX check over libmind_posix")
         require(vm.command("help mixffi"), "C++23 STL + Rust mind_std staticlib mixed FFI test")
         require(vm.command("help rstd"), "standalone Rust mind_std POSIX verification program")
+        require(vm.command("help cmkguest"), "CMake+Ninja C11 wide-char + C++23 chrono/streams/filesystem check")
 
         c_out = vm.command(f"psmoke --tcp 10.0.2.2 {port}", timeout=90)
         require_all(
@@ -14036,16 +14048,26 @@ def posix_check(args, disk):
             "RUST_STD_SMOKE PASS",
         )
 
+        cmk_out = vm.command("cmkguest", timeout=90)
+        require_all(
+            cmk_out,
+            "CMAKE_C11_WIDE_POSIX PASS",
+            "CMAKE_CXX23_STREAMS_FS PASS",
+            "CMAKE_GUEST_SMOKE PASS",
+        )
+
         assert seen_pings == ["posix_c11", "cxx23", "mix_ffi", "rust_std"], seen_pings
         assert "FAULT PID=" not in vm.command("faults")
         assert heap_used(vm) == baseline
-        print("PASS: posix (650-DEV-0002..0005): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust `mind_std` "
-              "`staticlib` FFI (`mixffi`), and standalone Rust `mind_std` (`rstd`) cross-compiled via `ports/toolchain/` "
-              "against `libmind_posix.a`, arena & hardware `PROT_READ` file `mmap`, VFS, `stdio`/`math`/`locale`, "
-              "`setjmp`/`longjmp`/`sigsetjmp` GP+FP preservation, `<signal.h>` + `abort()` `SIGABRT`, `getopt_long`, "
-              "`fnmatch`, `mktime`/`strftime`, `mkstemp`/`mkdtemp`/`realpath`/`tmpfile`, `<dlfcn.h>` static-PIE refusal, "
-              "`pipe2` + `poll`/`select`, clocks + `getrandom`, C++23 STL (`tuple`, `unordered_map`/`set`, AVL `map`/`set`, "
-              "`deque`/`queue`/`stack`, `bit`, `charconv`, `optional`/`variant`), shared-heap FFI, honest `ENOSYS` on "
+        print("PASS: posix (650-DEV-0002..0006): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust `mind_std` "
+              "`staticlib` FFI (`mixffi`), standalone Rust `mind_std` (`rstd`), and CMake+Ninja multi-library guest "
+              "(`cmkguest`) cross-compiled via `ports/toolchain/` against `libmind_posix.a`, arena & hardware "
+              "`PROT_READ` file `mmap`, VFS (`ftruncate`/`fdatasync`/`fcntl` locks/`uname`), `stdio`/`math`/`locale`, "
+              "`<wchar.h>`/`<wctype.h>`/`<uchar.h>` UTF-8/16/32, `setjmp`/`longjmp`/`sigsetjmp` GP+FP preservation, "
+              "`<signal.h>` + `abort()` `SIGABRT`, `getopt_long`, `fnmatch`, `mktime`/`strftime`, `mkstemp`/`realpath`/"
+              "`tmpfile`, `<dlfcn.h>` refusal, `pipe2` + `poll`/`select`, clocks + `getrandom`, C++23 STL (`tuple`, "
+              "`unordered_map`/`set`, AVL `map`/`set`, `deque`/`queue`/`stack`, `bit`, `charconv`, `chrono`, "
+              "`iostream`/`sstream`/`fstream`, `filesystem`), shared-heap FFI, honest `ENOSYS` on "
               "`pthread_create`/`fork`/`kill`/`thread::spawn`, and `SLOT_NETWORK` TCP sockets", flush=True)
     finally:
         vm.close()

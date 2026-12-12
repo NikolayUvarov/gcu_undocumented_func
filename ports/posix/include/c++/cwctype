@@ -1,0 +1,28 @@
+#ifndef _MIND_POSIX_CXX_CWCTYPE
+#define _MIND_POSIX_CXX_CWCTYPE
+
+#include <wctype.h>
+
+namespace std {
+using ::wctype_t;
+using ::wint_t;
+
+using ::iswalnum;
+using ::iswalpha;
+using ::iswblank;
+using ::iswcntrl;
+using ::iswctype;
+using ::iswdigit;
+using ::iswgraph;
+using ::iswlower;
+using ::iswprint;
+using ::iswpunct;
+using ::iswspace;
+using ::iswupper;
+using ::iswxdigit;
+using ::towlower;
+using ::towupper;
+using ::wctype;
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_CWCTYPE */

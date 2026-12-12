@@ -160,13 +160,13 @@ extern "C" {
     pub fn setenv(name: *const c_char, value: *const c_char, overwrite: c_int) -> c_int;
     pub fn unsetenv(name: *const c_char) -> c_int;
 
-    pub fn open(pathname: *const c_char, flags: c_int, mode: u32) -> c_int;
+    pub fn open(pathname: *const c_char, flags: c_int, ...) -> c_int;
     pub fn close(fd: c_int) -> c_int;
     pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
     pub fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
     pub fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
     pub fn dup(oldfd: c_int) -> c_int;
-    pub fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int;
+    pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     pub fn fsync(fd: c_int) -> c_int;
     pub fn ftruncate(fd: c_int, length: i64) -> c_int;
     pub fn stat(pathname: *const c_char, statbuf: *mut CStat) -> c_int;

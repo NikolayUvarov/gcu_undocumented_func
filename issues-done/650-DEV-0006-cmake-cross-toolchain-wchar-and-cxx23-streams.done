@@ -1,0 +1,51 @@
+# 650-DEV-0006 — CMake + Ninja cross-build toolchain, `<wchar.h>` / `<wctype.h>` / `<uchar.h>`, extended POSIX probes, and C++23 `<chrono>` / `<iostream>` / `<sstream>` / `<fstream>` / `<filesystem>` — done
+
+**Type:** cross toolchain, runtime library, and C/C++23 headers (`ports/toolchain/`, `ports/posix/`) · **Owner:** `DEV` (`agy/650-DEV-0006-cmake-wchar-and-streams`) · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — (single-threaded ABI 46 surface; multi-threading, `PT_TLS`, and helper spawning remain in Phase B per MC-12.3) · **Main task:** [650](../issues/650-building-on-the-target.md), stages 2–3; prerequisite foundation for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+[264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) and modern third-party C11/C++23 dependency graphs (~40 libraries in Ladybird's static build) configure and build through **CMake + Ninja** and rely on three layers beyond `650-DEV-0002..0005`:
+
+1. **CMake + Ninja cross-build toolchain & binutils wrappers (`ports/toolchain/`):** CMake cross-builds require deterministic archive/symbol wrappers (`mind-ar`, `mind-ranlib`, `mind-nm`, `mind-strip`, `mind-pkg-config`) and architecture toolchain files (`ports/toolchain/cmake/x86_64-unknown-mind.cmake`, `aarch64-unknown-mind.cmake`) that pass CMake compiler/POSIX feature probes, build multi-library C11 + C++23 dependency graphs with Ninja, and link static-PIE MIND Core ELFs verified by `check_elf.py` — strictly outside `02_build.sh`.
+2. **UTF-8 / UTF-32 / UTF-16 wide-character & CMake `try_compile` POSIX surface (`ports/posix/`):** C and C++ libraries (and CMake's `CheckSymbolExists` / `CheckFunctionExists` probes) expect `<wchar.h>`, `<wctype.h>`, `<uchar.h>` (`<cwchar>`, `<cwctype>`, `<cuchar>`), `<stdlib.h>` multibyte helpers (`mbtowc`/`wctomb`/`mbstowcs`/`wcstombs`, `MB_CUR_MAX`), `<sys/utsname.h>` (`uname`), `fdatasync`, `ftruncate`, `umask`/`chmod`/`fchmod` (FAT-honest), and `<fcntl.h>` single-process advisory range locks (`F_GETLK`/`F_SETLK`/`F_SETLKW`, `struct flock`).
+3. **C++23 `<system_error>`, `<chrono>`, `<iostream>`/`<sstream>`/`<fstream>`, and `<filesystem>` (`ports/posix/include/c++/`):** Ported C++23 tools and libraries compiled with `-fno-exceptions -fno-rtti` use `std::chrono::{steady_clock, system_clock, duration, time_point}`, stream formatting/parsing (`std::cout`, `std::cerr`, `std::ostringstream`, `std::istringstream`, `std::stringstream`, `std::ifstream`, `std::ofstream`, `std::getline`), and `std::filesystem` (`path`, `exists`, `is_regular_file`, `is_directory`, `file_size`, `create_directory`, `create_directories`, `remove`, `remove_all`, `rename`, `current_path`, `temp_directory_path`, `directory_iterator` with `std::error_code` overloads).
+
+## Plan
+
+1. **Wide-character & extended POSIX surface (`ports/posix/`):**
+   - Add `ports/posix/src/wchar_c.rs` + `include/wchar.h`, `include/wctype.h`, `include/uchar.h`, `include/c++/cwchar`, `include/c++/cwctype`, `include/c++/cuchar`, and `<stdlib.h>` `MB_CUR_MAX` / `mblen` / `mbtowc` / `wctomb` / `mbstowcs` / `wcstombs`.
+   - Add `<sys/utsname.h>` (`ports/posix/src/utsname_c.rs`), `fdatasync`, FAT-honest `umask`/`chmod`/`fchmod`, C-variadic `open`/`openat`/`fcntl`, and single-process advisory `F_GETLK`/`F_SETLK`/`F_SETLKW` range locks (`struct flock`) in `fd.rs` + `include/fcntl.h`.
+2. **CMake + Ninja cross-toolchain & binutils wrappers (`ports/toolchain/`):**
+   - Add `ports/toolchain/mind-ar`, `mind-ranlib`, `mind-nm`, `mind-strip` (preserving `.mind_request` and ELF section headers), and `mind-pkg-config` (isolated sysroot `PKG_CONFIG_LIBDIR`).
+   - Add `ports/toolchain/cmake/mind-common.cmake`, `x86_64-unknown-mind.cmake`, and `aarch64-unknown-mind.cmake` with `mind_verify_elf` and `mind_add_executable`.
+3. **Self-contained C++23 `<system_error>`, `<ratio>`, `<chrono>`, streams, and `<filesystem>` (`ports/posix/include/c++/`):**
+   - Implement `<system_error>`, `<ratio>`, `<chrono>`, `<ios>`, `<ostream>`, `<istream>`, `<iostream>`, `<sstream>`, `<fstream>`, and `<filesystem>`.
+4. **End-to-end CMake + Ninja multi-library guest & QEMU verification (`x86_64` and `aarch64`):**
+   - Build `ports/posix/tests/cmake_guest/` (`libguest_c11_wide.a` + `libguest_cxx23_fs.a` -> `cmkguest.elf`) via `cmake -G Ninja` for both `x86_64` and `aarch64` in `tests/posix_host.rs` and run `cmkguest` end-to-end inside `tests/qemu_smoke.py --suites posix` on **both** `x86_64` and `aarch64` (`MC-12.1`).
+
+## Acceptance criteria
+
+- [x] `cmake -G Ninja` with `ports/toolchain/cmake/{x86_64,aarch64}-unknown-mind.cmake` configures (passing `try_compile` / `check_symbol_exists` / `check_function_exists` positive and negative link probes), builds multi-target C11 + C++23 static libraries (`mind-ar`/`mind-ranlib`), and links verified static-PIE MIND Core ELFs (`check_elf.py`) for both `x86_64` and `aarch64`.
+- [x] `<wchar.h>`, `<wctype.h>`, `<uchar.h>` (UTF-8 <-> UTF-32/UTF-16 `mbrtowc`/`wcrtomb`/`mbsrtowcs`/`wcsrtombs`/`mbrtoc16`/`c16rtomb`/`mbrtoc32`/`c32rtomb`, wide strings, `swprintf`, `wcstol`/`wcstod`, `isw*`/`tow*`) and extended POSIX functions (`uname`, `ftruncate`, `fsync`/`fdatasync`, `access`, `isatty`, `umask`/`chmod`/`fchmod`, `fcntl` `F_GETFD`/`F_SETFD` & `F_GETLK`/`F_SETLK`) pass host unit tests and QEMU target execution on both `x86_64` and `aarch64`.
+- [x] Self-contained C++23 `<system_error>`, `<chrono>`, `<iostream>`/`<sstream>`/`<fstream>`, and `<filesystem>` compile cleanly under `-std=gnu++23 -fno-exceptions -fno-rtti -fno-threadsafe-statics` and pass QEMU runtime verification on both `x86_64` and `aarch64` (`MC-12.1`).
+- [x] `tests/ports_boundary_host.rs`, `tests/posix_host.rs`, `./02_build.sh`, and `ARCH=aarch64 ./02_build.sh` pass with zero C/C++/headers in OS directories and zero premature Ladybird paths (`264`).
+
+## Resolution
+
+- **CMake + Ninja cross-toolchain & binutils wrappers (`ports/toolchain/`):**
+  - Added `mind-ar`, `mind-ranlib`, `mind-nm`, `mind-strip` (using `rust-objcopy --strip-unneeded` while preserving section headers so `.mind_request` remains inspectable by `loader`), and `mind-pkg-config` (isolating `PKG_CONFIG_LIBDIR` to `ports/sysroot/<arch>` so host packages never leak).
+  - Updated `mind-cc` and `mind-cxx` to handle compiler query flags (`--version`/`-v`/`-dump*`), CMake `.obj` objects and `@rsp` files, `-fno-threadsafe-statics`, and CMake `cmTC_*` `try_compile` scratch binaries (`--no-require-request` while still performing full static-PIE `rust-lld` linking against `libmind_posix.a` and validating ELF relocation/segment rules).
+  - Added `ports/toolchain/cmake/{mind-common,x86_64-unknown-mind,aarch64-unknown-mind}.cmake` defining `mind_verify_elf` and `mind_add_executable`.
+- **UTF-8 / UTF-32 / UTF-16 wide-char & extended POSIX surface (`ports/posix/`):**
+  - Added `src/wchar_c.rs`, `include/wchar.h`, `include/wctype.h`, `include/uchar.h`, `include/c++/{cwchar,cwctype,cuchar}`, and `<stdlib.h>` multibyte declarations (`MB_CUR_MAX = 4`, streaming `mbrtowc`/`wcrtomb`/`mbsrtowcs`/`wcsrtombs` rejecting overlong/surrogate/out-of-range UTF-8 with `EILSEQ`, `mbrtoc16`/`c16rtomb` surrogate-pair state machine returning `(size_t)-3`, `mbrtoc32`/`c32rtomb`, wide string/memory operations, `swprintf`/`vswprintf`, `wcstol`/`wcstoll`/`wcstoul`/`wcstoull`/`wcstod`/`wcstof`, and `isw*`/`tow*`).
+  - Added `src/utsname_c.rs` + `include/sys/utsname.h` (`uname` reporting `sysname = "MIND"`, `machine = "x86_64"` / `"aarch64"`), `fdatasync`, `EFBIG`-guarded `ftruncate`, FAT-honest `umask`/`chmod`/`fchmod`, `_SC_NPROCESSORS_ONLN` from `BootInfo.cpu_count`, authentic C-variadic `open`/`openat`/`fcntl`, and single-process advisory range locking (`F_GETLK`/`F_SETLK`/`F_SETLKW`, `struct flock`) in `src/fd.rs` + `include/fcntl.h`.
+- **Self-contained C++23 `<system_error>`, `<ratio>`, `<chrono>`, streams, and `<filesystem>` (`ports/posix/include/c++/`):**
+  - Added `<system_error>`, `<ratio>`, `<chrono>` (`duration`, `time_point`, `duration_cast`, `steady_clock`, `system_clock`, `chrono_literals`), `<ios>`, `<ostream>`, `<istream>`, `<iostream>` (`cin`/`cout`/`cerr`/`clog`), `<sstream>` (`stringbuf`, `ostringstream`, `istringstream`, `stringstream`), `<fstream>` (`filebuf`, `ifstream`, `ofstream`, `fstream`), and `<filesystem>` (`path`, `status`, `exists`, `is_regular_file`, `is_directory`, `file_size`, `create_directory`, `create_directories`, `remove`, `remove_all`, `rename`, `current_path`, `temp_directory_path`, `canonical`, `directory_iterator`).
+- **Verification (`MC-12.1`):**
+  - Host: `tests/ports_boundary_host.rs` and `tests/posix_host.rs` PASS (unit-testing streaming UTF-8/UTF-16/UTF-32 & `uname`, configuring & building `ports/posix/tests/cmake_guest/` with `cmake -G Ninja` on both `x86_64` and `aarch64`, and verifying `mind-nm`, `mind-strip`, and `check_elf.py`).
+  - OS builds: `./02_build.sh` and `ARCH=aarch64 ./02_build.sh` PASS.
+  - QEMU: `tests/qemu_smoke.py --suites posix` PASS on **both** `x86_64` (`OVMF.fd`) and `aarch64` (`AAVMF_CODE.fd`), running `cmkguest` alongside `psmoke`, `cxx23`, `mixffi`, and `rstd` with zero faults and exact kernel heap reclamation.
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0004](650-DEV-0004-cxx23-containers-and-mixed-rust-ffi.done), [650-DEV-0005](650-DEV-0005-setjmp-associative-stl-and-posix-helpers.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

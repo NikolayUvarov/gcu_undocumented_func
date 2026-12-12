@@ -10,8 +10,10 @@ POSIX_DIR="${PORTS_DIR}/posix"
 INCLUDE_DIR="${POSIX_DIR}/include"
 LINKER_SCRIPT="${SCRIPT_DIR}/linker.ld"
 
-ARCH="x86_64"
+ARCH="${MIND_ARCH:-x86_64}"
 COMPILE_ONLY=0
+DRIVER_QUERY=0
+NO_REQUIRE_REQ=0
 OUT_FILE=""
 USER_ARGS=()
 
@@ -33,8 +35,17 @@ while [[ $# -gt 0 ]]; do
             ARCH="aarch64"
             shift
             ;;
+        --no-require-request)
+            NO_REQUIRE_REQ=1
+            shift
+            ;;
         -c|-S|-E)
             COMPILE_ONLY=1
+            USER_ARGS+=("$1")
+            shift
+            ;;
+        --version|-v|-V|-dumpversion|-dumpmachine|-print-*|--help)
+            DRIVER_QUERY=1
             USER_ARGS+=("$1")
             shift
             ;;
@@ -97,6 +108,18 @@ COMMON_CFLAGS=(
     "${ARCH_CFLAGS[@]}"
 )
 
+if [[ ${DRIVER_QUERY} -eq 1 && ${COMPILE_ONLY} -eq 0 ]]; then
+    has_src=0
+    for arg in "${USER_ARGS[@]}"; do
+        case "${arg}" in
+            *.c|*.s|*.S|*.o|*.obj|*.a) has_src=1 ;;
+        esac
+    done
+    if [[ ${has_src} -eq 0 ]]; then
+        exec "${CC_CMD[@]}" "${USER_ARGS[@]}"
+    fi
+fi
+
 if [[ ${COMPILE_ONLY} -eq 1 ]]; then
     OUT_ARGS=()
     if [[ -n "${OUT_FILE}" ]]; then
@@ -143,15 +166,30 @@ for arg in "${USER_ARGS[@]}"; do
             "${CC_CMD[@]}" "${COMMON_CFLAGS[@]}" "${COMPILE_FLAGS[@]}" -c "${arg}" -o "${obj}"
             OBJ_FILES+=("${obj}")
             ;;
-        *.o|*.a)
+        *.o|*.obj|*.a|@*)
             OBJ_FILES+=("${arg}")
             ;;
         -Wl,*)
             IFS=',' read -r -a wl_parts <<< "${arg#-Wl,}"
-            LINK_EXTRAS+=("${wl_parts[@]}")
+            for wp in "${wl_parts[@]}"; do
+                if [[ "${wp}" == "--no-require-request" ]]; then
+                    NO_REQUIRE_REQ=1
+                else
+                    LINK_EXTRAS+=("${wp}")
+                fi
+            done
             ;;
-        -lm|-lpthread|-lc|-ldl|-lrt)
-            # Provided directly by libmind_posix.a.
+        -L*|-l*)
+            case "${arg}" in
+                -lm|-lpthread|-lc|-ldl|-lrt)
+                    # Provided directly by libmind_posix.a.
+                    ;;
+                *)
+                    LINK_EXTRAS+=("${arg}")
+                    ;;
+            esac
+            ;;
+        -rdynamic|-pie|-static-pie)
             ;;
         *)
             COMPILE_FLAGS+=("${arg}")
@@ -179,4 +217,8 @@ fi
     "${LINK_EXTRAS[@]}" \
     -o "${OUT_FILE}"
 
-python3 -B "${SCRIPT_DIR}/check_elf.py" --quiet --arch "${ARCH}" "${OUT_FILE}"
+CHECK_ARGS=(--quiet --arch "${ARCH}")
+if [[ ${NO_REQUIRE_REQ} -eq 1 || "${OUT_FILE}" == cmTC_* || "${OUT_FILE}" == */cmTC_* || "${PWD}" == */CMakeScratch/TryCompile-* ]]; then
+    CHECK_ARGS+=(--no-require-request)
+fi
+python3 -B "${SCRIPT_DIR}/check_elf.py" "${CHECK_ARGS[@]}" "${OUT_FILE}"

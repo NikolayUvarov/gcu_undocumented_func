@@ -7,15 +7,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <system_error>
 #include <type_traits>
 
 namespace std {
-
-enum class errc : int {
-    invalid_argument    = EINVAL,
-    result_out_of_range = ERANGE,
-    value_too_large     = EOVERFLOW,
-};
 
 enum class chars_format : unsigned int {
     scientific = 1,

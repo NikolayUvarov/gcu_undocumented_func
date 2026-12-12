@@ -1,0 +1,15 @@
+#ifndef MIND_CMAKE_GUEST_API_H
+#define MIND_CMAKE_GUEST_API_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int run_c11_wide_and_posix_probes(void);
+int run_cxx23_chrono_streams_filesystem(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MIND_CMAKE_GUEST_API_H */

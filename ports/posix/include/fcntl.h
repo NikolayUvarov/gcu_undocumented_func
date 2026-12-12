@@ -23,51 +23,35 @@
 #define F_SETFD         2
 #define F_GETFL         3
 #define F_SETFL         4
+#define F_GETLK         5
+#define F_SETLK         6
+#define F_SETLKW        7
 #define F_DUPFD_CLOEXEC 1030
 
 #define FD_CLOEXEC 1
+
+#define F_RDLCK 0
+#define F_WRLCK 1
+#define F_UNLCK 2
+
+struct flock {
+    short l_type;
+    short l_whence;
+    off_t l_start;
+    off_t l_len;
+    pid_t l_pid;
+};
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Direct 3-argument / 4-argument ABI matching ports/posix/src/fd.rs; wrappers allow 2-arg C calls seamlessly. */
-int __mind_open3(const char *pathname, int flags, mode_t mode) __asm__("open");
-int __mind_openat4(int dirfd, const char *pathname, int flags, mode_t mode) __asm__("openat");
-int __mind_fcntl3(int fd, int cmd, unsigned long arg) __asm__("fcntl");
-
+int open(const char *pathname, int flags, ...);
+int openat(int dirfd, const char *pathname, int flags, ...);
 int creat(const char *pathname, mode_t mode);
-
-#ifndef __cplusplus
-static inline int __mind_open_dispatch(const char *p, int f, mode_t m) { return __mind_open3(p, f, m); }
-#define __MIND_OPEN_PICK(_1, _2, _3, NAME, ...) NAME
-#define open(...) __MIND_OPEN_PICK(__VA_ARGS__, __mind_open_dispatch, __mind_open2_helper)(__VA_ARGS__)
-static inline int __mind_open2_helper(const char *p, int f) { return __mind_open3(p, f, 0644); }
-
-static inline int __mind_openat_dispatch(int d, const char *p, int f, mode_t m) { return __mind_openat4(d, p, f, m); }
-#define __MIND_OPENAT_PICK(_1, _2, _3, _4, NAME, ...) NAME
-#define openat(...) __MIND_OPENAT_PICK(__VA_ARGS__, __mind_openat_dispatch, __mind_openat3_helper)(__VA_ARGS__)
-static inline int __mind_openat3_helper(int d, const char *p, int f) { return __mind_openat4(d, p, f, 0644); }
-
-#define __MIND_FCNTL_PICK(_1, _2, _3, NAME, ...) NAME
-#define fcntl(...) __MIND_FCNTL_PICK(__VA_ARGS__, __mind_fcntl3_helper, __mind_fcntl2_helper)(__VA_ARGS__)
-static inline int __mind_fcntl3_helper(int fd, int cmd, unsigned long arg) { return __mind_fcntl3(fd, cmd, arg); }
-static inline int __mind_fcntl2_helper(int fd, int cmd) { return __mind_fcntl3(fd, cmd, 0UL); }
-#endif
+int fcntl(int fd, int cmd, ...);
 
 #ifdef __cplusplus
-}
-
-inline int open(const char *pathname, int flags, mode_t mode = 0644) {
-    return __mind_open3(pathname, flags, mode);
-}
-
-inline int openat(int dirfd, const char *pathname, int flags, mode_t mode = 0644) {
-    return __mind_openat4(dirfd, pathname, flags, mode);
-}
-
-inline int fcntl(int fd, int cmd, unsigned long arg = 0UL) {
-    return __mind_fcntl3(fd, cmd, arg);
 }
 #endif
 

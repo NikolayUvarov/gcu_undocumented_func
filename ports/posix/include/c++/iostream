@@ -1,0 +1,75 @@
+#ifndef _MIND_POSIX_CXX_IOSTREAM
+#define _MIND_POSIX_CXX_IOSTREAM
+
+#include <cstdio>
+#include <ios>
+#include <istream>
+#include <ostream>
+
+namespace std {
+
+namespace __stdio_stream_detail {
+
+class __std_filebuf final : public streambuf {
+public:
+    enum class _Target : unsigned char { Stdin, Stdout, Stderr };
+private:
+    _Target _target;
+
+    FILE *_fp() const noexcept {
+        switch (_target) {
+            case _Target::Stdin:  return stdin;
+            case _Target::Stdout: return stdout;
+            case _Target::Stderr: return stderr;
+        }
+        return stdout;
+    }
+public:
+    constexpr explicit __std_filebuf(_Target t) noexcept : _target(t) {}
+
+    int sputc(char ch) override {
+        FILE *f = _fp();
+        return f ? ::fputc(static_cast<unsigned char>(ch), f) : EOF;
+    }
+
+    streamsize sputn(const char *s, streamsize n) override {
+        FILE *f = _fp();
+        if (!f || n <= 0) return 0;
+        return static_cast<streamsize>(::fwrite(s, 1, static_cast<size_t>(n), f));
+    }
+
+    int sbumpc() override {
+        FILE *f = _fp();
+        return f ? ::fgetc(f) : EOF;
+    }
+
+    int sgetc() override {
+        FILE *f = _fp();
+        if (!f) return EOF;
+        int c = ::fgetc(f);
+        if (c != EOF) ::ungetc(c, f);
+        return c;
+    }
+
+    int sungetc() override { return EOF; }
+
+    int pubsync() override {
+        FILE *f = _fp();
+        return (f && ::fflush(f) == 0) ? 0 : -1;
+    }
+};
+
+inline __std_filebuf __cin_buf{__std_filebuf::_Target::Stdin};
+inline __std_filebuf __cout_buf{__std_filebuf::_Target::Stdout};
+inline __std_filebuf __cerr_buf{__std_filebuf::_Target::Stderr};
+
+} // namespace __stdio_stream_detail
+
+inline istream cin{&__stdio_stream_detail::__cin_buf};
+inline ostream cout{&__stdio_stream_detail::__cout_buf};
+inline ostream cerr{&__stdio_stream_detail::__cerr_buf};
+inline ostream clog{&__stdio_stream_detail::__cerr_buf};
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_IOSTREAM */

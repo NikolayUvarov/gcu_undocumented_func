@@ -16,7 +16,7 @@ use mind::ipc::Endpoint;
 use mind::mem::Pages;
 use crate::arena::PAGE_SIZE;
 use crate::errno_c::{
-    fail, fail_i32, set_errno, EACCES, EAGAIN, EBADF, EEXIST, EFAULT, EINVAL, EIO, EISDIR, EMFILE, ENAMETOOLONG,
+    fail, fail_i32, set_errno, EACCES, EAGAIN, EBADF, EEXIST, EFAULT, EFBIG, EINVAL, EIO, EISDIR, EMFILE, ENAMETOOLONG,
     ENOENT, ENOMEM, ENOSPC, ENOSYS, ENOTDIR, ENOTEMPTY, ENOTTY, EPIPE, EROFS, ESPIPE, EXDEV,
 };
 use crate::path_util::{resolve_path, to_posix_display};
@@ -45,8 +45,25 @@ pub const F_GETFD: c_int = 1;
 pub const F_SETFD: c_int = 2;
 pub const F_GETFL: c_int = 3;
 pub const F_SETFL: c_int = 4;
+pub const F_GETLK: c_int = 5;
+pub const F_SETLK: c_int = 6;
+pub const F_SETLKW: c_int = 7;
 pub const F_DUPFD_CLOEXEC: c_int = 1030;
 pub const FD_CLOEXEC: c_int = 1;
+
+pub const F_RDLCK: i16 = 0;
+pub const F_WRLCK: i16 = 1;
+pub const F_UNLCK: i16 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Flock {
+    pub l_type: i16,
+    pub l_whence: i16,
+    pub l_start: i64,
+    pub l_len: i64,
+    pub l_pid: c_int,
+}
 
 pub const SEEK_SET: c_int = 0;
 pub const SEEK_CUR: c_int = 1;
@@ -102,6 +119,7 @@ pub struct OpenVfsFile {
     pub flags: c_int,
     pub offset: usize,
     pub file: File,
+    pub locks: Vec<(u64, u64, i16)>,
 }
 
 #[derive(Clone)]
@@ -157,6 +175,7 @@ pub struct FdEntry {
 
 pub struct PosixIoState {
     pub cwd: String,
+    pub umask_bits: u32,
     pub fds: [Option<FdEntry>; MAX_FDS],
 }
 
@@ -167,7 +186,7 @@ impl PosixIoState {
         fds[0] = Some(FdEntry { kind: DescKind::ConsoleIn, cloexec: false });
         fds[1] = Some(FdEntry { kind: DescKind::ConsoleOut, cloexec: false });
         fds[2] = Some(FdEntry { kind: DescKind::ConsoleOut, cloexec: false });
-        Self { cwd: String::from("ram:"), fds }
+        Self { cwd: String::from("ram:"), umask_bits: 0o022, fds }
     }
 
     pub fn alloc_fd(&mut self, min_fd: usize, entry: FdEntry) -> Result<c_int, c_int> {
@@ -368,8 +387,7 @@ pub fn fd_pread_exact(fd: c_int, offset: usize, dst: &mut [u8]) -> Result<usize,
     borrowed.file.read_at(offset, dst).map_err(|_| ())
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn openat(dirfd: c_int, pathname: *const c_char, flags: c_int, _mode: u32) -> c_int {
+pub unsafe fn openat_mode(dirfd: c_int, pathname: *const c_char, flags: c_int, _mode: u32) -> c_int {
     let Some(raw_path) = c_str_slice(pathname) else {
         return fail_i32(EFAULT);
     };
@@ -416,7 +434,13 @@ pub unsafe extern "C" fn openat(dirfd: c_int, pathname: *const c_char, flags: c_
         Ok(file) => {
             let offset = if (flags & O_APPEND) != 0 { file.size() } else { 0 };
             let entry = FdEntry {
-                kind: DescKind::File(Rc::new(RefCell::new(OpenVfsFile { path: resolved, flags, offset, file }))),
+                kind: DescKind::File(Rc::new(RefCell::new(OpenVfsFile {
+                    path: resolved,
+                    flags,
+                    offset,
+                    file,
+                    locks: Vec::new(),
+                }))),
                 cloexec,
             };
             match io_state().alloc_fd(3, entry) {
@@ -435,14 +459,25 @@ pub unsafe extern "C" fn openat(dirfd: c_int, pathname: *const c_char, flags: c_
     }
 }
 
+pub unsafe fn open_mode(pathname: *const c_char, flags: c_int, mode: u32) -> c_int {
+    openat_mode(AT_FDCWD, pathname, flags, mode)
+}
+
 #[no_mangle]
-pub unsafe extern "C" fn open(pathname: *const c_char, flags: c_int, mode: u32) -> c_int {
-    openat(AT_FDCWD, pathname, flags, mode)
+pub unsafe extern "C" fn openat(dirfd: c_int, pathname: *const c_char, flags: c_int, mut args: ...) -> c_int {
+    let mode = if (flags & O_CREAT) != 0 { args.next_arg::<u32>() } else { 0 };
+    openat_mode(dirfd, pathname, flags, mode)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn open(pathname: *const c_char, flags: c_int, mut args: ...) -> c_int {
+    let mode = if (flags & O_CREAT) != 0 { args.next_arg::<u32>() } else { 0 };
+    openat_mode(AT_FDCWD, pathname, flags, mode)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn creat(pathname: *const c_char, mode: u32) -> c_int {
-    openat(AT_FDCWD, pathname, O_WRONLY | O_CREAT | O_TRUNC, mode)
+    openat_mode(AT_FDCWD, pathname, O_WRONLY | O_CREAT | O_TRUNC, mode)
 }
 
 #[no_mangle]
@@ -735,7 +770,12 @@ pub extern "C" fn dup2(oldfd: c_int, newfd: c_int) -> c_int {
 }
 
 #[no_mangle]
-pub extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
+pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, mut args: ...) -> c_int {
+    let arg: usize = match cmd {
+        F_DUPFD | F_DUPFD_CLOEXEC | F_SETFD | F_SETFL => args.next_arg::<c_int>() as usize,
+        F_GETLK | F_SETLK | F_SETLKW => args.next_arg::<*mut Flock>() as usize,
+        _ => 0,
+    };
     let st = io_state();
     let Some(existing) = st.get(fd).cloned() else {
         return fail_i32(EBADF);
@@ -783,6 +823,90 @@ pub extern "C" fn fcntl(fd: c_int, cmd: c_int, arg: usize) -> c_int {
                     _ => {}
                 }
             }
+            0
+        }
+        F_GETLK | F_SETLK | F_SETLKW => {
+            let fl_ptr = arg as *mut Flock;
+            if fl_ptr.is_null() {
+                return fail_i32(EFAULT);
+            }
+            let DescKind::File(file_rc) = &existing.kind else {
+                return fail_i32(EBADF);
+            };
+            let mut b = file_rc.borrow_mut();
+            let fl = unsafe { &mut *fl_ptr };
+            let base: i64 = match c_int::from(fl.l_whence) {
+                SEEK_SET => 0,
+                SEEK_CUR => b.offset as i64,
+                SEEK_END => b.file.metadata().map(|m| i64::from(m.size)).unwrap_or(b.file.size() as i64),
+                _ => return fail_i32(EINVAL),
+            };
+            let Some(raw_start) = base.checked_add(fl.l_start) else {
+                return fail_i32(EINVAL);
+            };
+            let (start, end_excl) = if fl.l_len == 0 {
+                if raw_start < 0 {
+                    return fail_i32(EINVAL);
+                }
+                (raw_start as u64, u64::MAX)
+            } else if fl.l_len > 0 {
+                if raw_start < 0 {
+                    return fail_i32(EINVAL);
+                }
+                let s = raw_start as u64;
+                (s, s.saturating_add(fl.l_len as u64))
+            } else {
+                let Some(s) = raw_start.checked_add(fl.l_len) else {
+                    return fail_i32(EINVAL);
+                };
+                if s < 0 {
+                    return fail_i32(EINVAL);
+                }
+                (s as u64, raw_start as u64)
+            };
+
+            if cmd == F_GETLK {
+                if !matches!(fl.l_type, F_RDLCK | F_WRLCK) {
+                    return fail_i32(EINVAL);
+                }
+                // Single-process POSIX advisory lock table: locks held by this same process never block itself.
+                fl.l_type = F_UNLCK;
+                return 0;
+            }
+
+            let acc = b.flags & O_ACCMODE;
+            match fl.l_type {
+                F_RDLCK => {
+                    if acc == O_WRONLY {
+                        return fail_i32(EBADF);
+                    }
+                }
+                F_WRLCK => {
+                    if acc == O_RDONLY {
+                        return fail_i32(EBADF);
+                    }
+                }
+                F_UNLCK => {}
+                _ => return fail_i32(EINVAL),
+            }
+
+            let mut updated = Vec::new();
+            for &(ls, le, lt) in &b.locks {
+                if le <= start || ls >= end_excl {
+                    updated.push((ls, le, lt));
+                } else {
+                    if ls < start {
+                        updated.push((ls, start, lt));
+                    }
+                    if le > end_excl {
+                        updated.push((end_excl, le, lt));
+                    }
+                }
+            }
+            if fl.l_type != F_UNLCK && start < end_excl {
+                updated.push((start, end_excl, fl.l_type));
+            }
+            b.locks = updated;
             0
         }
         _ => fail_i32(EINVAL),
@@ -907,6 +1031,9 @@ pub extern "C" fn ftruncate(fd: c_int, length: i64) -> c_int {
     if length < 0 {
         return fail_i32(EINVAL);
     }
+    if length > i64::from(u32::MAX) {
+        return fail_i32(EFBIG);
+    }
     let file_rc = match io_state().get(fd) {
         Some(FdEntry { kind: DescKind::File(f), .. }) => f.clone(),
         _ => return fail_i32(EBADF),
@@ -916,7 +1043,12 @@ pub extern "C" fn ftruncate(fd: c_int, length: i64) -> c_int {
         return fail_i32(EINVAL);
     }
     match b.file.truncate(length as usize) {
-        Ok(()) => 0,
+        Ok(()) => {
+            if b.offset > (length as usize) {
+                b.offset = length as usize;
+            }
+            0
+        }
         Err(e) => fail_i32(map_fs_err(e)),
     }
 }
@@ -926,7 +1058,7 @@ pub unsafe extern "C" fn truncate(pathname: *const c_char, length: i64) -> c_int
     if length < 0 {
         return fail_i32(EINVAL);
     }
-    let fd = open(pathname, O_WRONLY, 0);
+    let fd = open_mode(pathname, O_WRONLY, 0);
     if fd < 0 {
         return -1;
     }
@@ -1040,6 +1172,36 @@ pub extern "C" fn fsync(fd: c_int) -> c_int {
 }
 
 #[no_mangle]
+pub extern "C" fn fdatasync(fd: c_int) -> c_int {
+    fsync(fd)
+}
+
+#[no_mangle]
+pub extern "C" fn umask(mask: u32) -> u32 {
+    let st = io_state();
+    let prev = st.umask_bits;
+    st.umask_bits = mask & 0o777;
+    prev
+}
+
+/// FAT/VFS-honest `chmod`: verifies `pathname` exists within the granted VFS scope (FAT stores no POSIX mode bits).
+#[no_mangle]
+pub unsafe extern "C" fn chmod(pathname: *const c_char, _mode: u32) -> c_int {
+    let mut st = Stat::default();
+    stat(pathname, &mut st)
+}
+
+/// FAT/VFS-honest `fchmod`: verifies `fd` refers to a valid open file or directory.
+#[no_mangle]
+pub extern "C" fn fchmod(fd: c_int, _mode: u32) -> c_int {
+    match io_state().get(fd).map(|e| &e.kind) {
+        Some(DescKind::File(_) | DescKind::Dir(_)) => 0,
+        Some(_) => fail_i32(EINVAL),
+        None => fail_i32(EBADF),
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn chdir(path: *const c_char) -> c_int {
     let Some(raw) = c_str_slice(path) else {
         return fail_i32(EFAULT);
@@ -1108,7 +1270,7 @@ pub struct DirStream {
 
 #[no_mangle]
 pub unsafe extern "C" fn opendir(name: *const c_char) -> *mut DirStream {
-    let fd = open(name, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+    let fd = open_mode(name, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
     if fd < 0 {
         return ptr::null_mut();
     }
@@ -1215,7 +1377,15 @@ pub extern "C" fn sysconf(name: c_int) -> c_long {
     match name {
         _SC_PAGESIZE => PAGE_SIZE as c_long,
         _SC_OPEN_MAX => MAX_FDS as c_long,
-        _SC_NPROCESSORS_ONLN => 1,
+        _SC_NPROCESSORS_ONLN => {
+            let info_addr = mind::sys::info_address();
+            if info_addr != 0 {
+                let info = unsafe { &*(info_addr as *const mind::abi::BootInfo) };
+                (info.cpu_count.max(1)) as c_long
+            } else {
+                1
+            }
+        }
         _ => {
             set_errno(EINVAL);
             -1

@@ -1,0 +1,199 @@
+#ifndef _MIND_POSIX_CXX_FSTREAM
+#define _MIND_POSIX_CXX_FSTREAM
+
+#include <concepts>
+#include <cstdio>
+#include <ios>
+#include <istream>
+#include <ostream>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+class filebuf : public streambuf {
+    FILE *_fp = nullptr;
+
+    static const char *_mode_cstr(ios_base::openmode mode) noexcept {
+        const unsigned m = mode & ~(ios_base::binary | ios_base::ate);
+        if (m == ios_base::in) return "r";
+        if (m == ios_base::out || m == (ios_base::out | ios_base::trunc)) return "w";
+        if (m == ios_base::app || m == (ios_base::out | ios_base::app)) return "a";
+        if (m == (ios_base::in | ios_base::out)) return "r+";
+        if (m == (ios_base::in | ios_base::out | ios_base::trunc)) return "w+";
+        if (m == (ios_base::in | ios_base::out | ios_base::app) || m == (ios_base::in | ios_base::app)) return "a+";
+        return nullptr;
+    }
+
+public:
+    constexpr filebuf() noexcept = default;
+    filebuf(const filebuf &) = delete;
+    filebuf &operator=(const filebuf &) = delete;
+
+    filebuf(filebuf &&other) noexcept : _fp(exchange(other._fp, nullptr)) {}
+    filebuf &operator=(filebuf &&other) noexcept {
+        if (this != &other) {
+            close();
+            _fp = exchange(other._fp, nullptr);
+        }
+        return *this;
+    }
+
+    ~filebuf() override { close(); }
+
+    bool is_open() const noexcept { return _fp != nullptr; }
+
+    filebuf *open(const char *filename, ios_base::openmode mode) {
+        if (_fp || !filename) return nullptr;
+        const char *cm = _mode_cstr(mode);
+        if (!cm) return nullptr;
+        _fp = ::fopen(filename, cm);
+        if (!_fp) return nullptr;
+        if (mode & ios_base::ate) {
+            if (::fseek(_fp, 0, SEEK_END) != 0) {
+                close();
+                return nullptr;
+            }
+        }
+        return this;
+    }
+
+    filebuf *close() noexcept {
+        if (!_fp) return nullptr;
+        int rc = ::fclose(_fp);
+        _fp = nullptr;
+        return rc == 0 ? this : nullptr;
+    }
+
+    int sputc(char ch) override {
+        return _fp ? ::fputc(static_cast<unsigned char>(ch), _fp) : EOF;
+    }
+
+    streamsize sputn(const char *s, streamsize n) override {
+        if (!_fp || n <= 0) return 0;
+        return static_cast<streamsize>(::fwrite(s, 1, static_cast<size_t>(n), _fp));
+    }
+
+    int sbumpc() override {
+        return _fp ? ::fgetc(_fp) : EOF;
+    }
+
+    int sgetc() override {
+        if (!_fp) return EOF;
+        int c = ::fgetc(_fp);
+        if (c != EOF) ::ungetc(c, _fp);
+        return c;
+    }
+
+    int sungetc() override {
+        if (!_fp) return EOF;
+        if (::fseek(_fp, -1, SEEK_CUR) != 0) return EOF;
+        return sgetc();
+    }
+
+    streamsize sgetn(char *s, streamsize n) override {
+        if (!_fp || n <= 0) return 0;
+        return static_cast<streamsize>(::fread(s, 1, static_cast<size_t>(n), _fp));
+    }
+
+    streampos pubseekoff(streamoff off, ios_base::seekdir dir, ios_base::openmode) override {
+        if (!_fp) return -1;
+        int whence = (dir == ios_base::cur) ? SEEK_CUR : (dir == ios_base::end ? SEEK_END : SEEK_SET);
+        if (::fseek(_fp, static_cast<long>(off), whence) != 0) return -1;
+        return static_cast<streampos>(::ftell(_fp));
+    }
+
+    int pubsync() override {
+        return (_fp && ::fflush(_fp) == 0) ? 0 : -1;
+    }
+};
+
+namespace __fstream_detail {
+template <class P>
+concept __has_c_str = requires(const P &p) {
+    { p.c_str() } -> same_as<const char *>;
+};
+} // namespace __fstream_detail
+
+class ifstream : public istream {
+    filebuf _fb;
+public:
+    ifstream() : istream(nullptr) { init(&_fb); }
+    explicit ifstream(const char *filename, openmode mode = in) : istream(nullptr) {
+        init(&_fb);
+        open(filename, mode);
+    }
+    template <__fstream_detail::__has_c_str PathLike>
+    explicit ifstream(const PathLike &p, openmode mode = in) : ifstream(p.c_str(), mode) {}
+
+    filebuf *rdbuf() const noexcept { return const_cast<filebuf *>(&_fb); }
+    bool is_open() const noexcept { return _fb.is_open(); }
+
+    void open(const char *filename, openmode mode = in) {
+        if (!_fb.open(filename, mode | in)) setstate(failbit);
+        else clear();
+    }
+    template <__fstream_detail::__has_c_str PathLike>
+    void open(const PathLike &p, openmode mode = in) { open(p.c_str(), mode); }
+
+    void close() {
+        if (!_fb.close()) setstate(failbit);
+    }
+};
+
+class ofstream : public ostream {
+    filebuf _fb;
+public:
+    ofstream() : ostream(nullptr) { init(&_fb); }
+    explicit ofstream(const char *filename, openmode mode = out) : ostream(nullptr) {
+        init(&_fb);
+        open(filename, mode);
+    }
+    template <__fstream_detail::__has_c_str PathLike>
+    explicit ofstream(const PathLike &p, openmode mode = out) : ofstream(p.c_str(), mode) {}
+
+    filebuf *rdbuf() const noexcept { return const_cast<filebuf *>(&_fb); }
+    bool is_open() const noexcept { return _fb.is_open(); }
+
+    void open(const char *filename, openmode mode = out) {
+        if (!_fb.open(filename, mode | out)) setstate(failbit);
+        else clear();
+    }
+    template <__fstream_detail::__has_c_str PathLike>
+    void open(const PathLike &p, openmode mode = out) { open(p.c_str(), mode); }
+
+    void close() {
+        if (!_fb.close()) setstate(failbit);
+    }
+};
+
+class fstream : public iostream {
+    filebuf _fb;
+public:
+    fstream() : iostream(nullptr) { init(&_fb); }
+    explicit fstream(const char *filename, openmode mode = in | out) : iostream(nullptr) {
+        init(&_fb);
+        open(filename, mode);
+    }
+    template <__fstream_detail::__has_c_str PathLike>
+    explicit fstream(const PathLike &p, openmode mode = in | out) : fstream(p.c_str(), mode) {}
+
+    filebuf *rdbuf() const noexcept { return const_cast<filebuf *>(&_fb); }
+    bool is_open() const noexcept { return _fb.is_open(); }
+
+    void open(const char *filename, openmode mode = in | out) {
+        if (!_fb.open(filename, mode)) setstate(failbit);
+        else clear();
+    }
+    template <__fstream_detail::__has_c_str PathLike>
+    void open(const PathLike &p, openmode mode = in | out) { open(p.c_str(), mode); }
+
+    void close() {
+        if (!_fb.close()) setstate(failbit);
+    }
+};
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_FSTREAM */

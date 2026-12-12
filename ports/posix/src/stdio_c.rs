@@ -10,8 +10,8 @@ use core::ffi::{c_char, c_int, c_long, c_longlong, c_uint, c_ulong, c_ulonglong,
 use core::ptr;
 use crate::errno_c::{error_message, fail_i32, get_errno, set_errno, EBADF, EINVAL, EIO, ENOMEM};
 use crate::fd::{
-    close, lseek, open, read, rmdir, unlink, write, O_APPEND, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, SEEK_CUR,
-    SEEK_SET,
+    close, lseek, open_mode, read, rmdir, unlink, write, O_APPEND, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
+    SEEK_CUR, SEEK_SET,
 };
 use crate::format_c::{parse_spec, render_one, PrintfArg, SpecNeed};
 use crate::stdlib_c::malloc;
@@ -176,7 +176,7 @@ pub unsafe extern "C" fn fopen(pathname: *const c_char, mode: *const c_char) -> 
         set_errno(EINVAL);
         return ptr::null_mut();
     };
-    let fd = open(pathname, flags, 0o666);
+    let fd = open_mode(pathname, flags, 0o666);
     if fd < 0 {
         return ptr::null_mut();
     }
