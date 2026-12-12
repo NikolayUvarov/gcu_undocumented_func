@@ -45,6 +45,12 @@ mod wchar_c;
 #[path = "../ports/zlib/src/lib.rs"]
 #[allow(dead_code)]
 mod mind_zlib;
+#[path = "../ports/libpng/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_libpng;
+#[path = "../ports/sqlite/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_sqlite;
 
 use arena::{ArenaManager, SlabSource, ARENA_BYTES, PAGE_SIZE};
 use format_c::{format_args_slice, PrintfArg};
@@ -438,6 +444,309 @@ fn test_zlib_bidirectional_interop_and_gzfile() {
     assert!(matches!(bad_st, InflateStatus::DataError(_)), "expected DataError on tampered gzip CRC-32");
 }
 
+fn test_libpng_codec_filters_adam7_and_transforms() {
+    use mind_libpng::codec::{
+        decode_raw_rows, encode_raw_rows, transform_row, Ihdr, PngColor, Transforms, COLOR_PALETTE, COLOR_RGBA,
+        FILTER_MASK_ALL, FILTER_MASK_AVG, FILTER_MASK_NONE, FILTER_MASK_PAETH, FILTER_MASK_SUB, FILTER_MASK_UP,
+        INTERLACE_ADAM7, INTERLACE_NONE,
+    };
+
+    // Exercise each individual PNG scanline filter + full adaptive heuristic + Adam7 interlace on 19x11 RGBA.
+    let w = 19u32;
+    let h = 11u32;
+    let mut rows = Vec::with_capacity(h as usize);
+    for y in 0..h {
+        let mut row = Vec::with_capacity((w * 4) as usize);
+        for x in 0..w {
+            row.push(((x * 17 + y * 31) & 0xFF) as u8);
+            row.push(((x * 9 + y * 53 + 11) & 0xFF) as u8);
+            row.push(((x ^ (y * 23)) & 0xFF) as u8);
+            row.push((255 - ((x + y) * 5)) as u8);
+        }
+        rows.push(row);
+    }
+
+    for (interlace, mask) in [
+        (INTERLACE_NONE, FILTER_MASK_NONE),
+        (INTERLACE_NONE, FILTER_MASK_SUB),
+        (INTERLACE_NONE, FILTER_MASK_UP),
+        (INTERLACE_NONE, FILTER_MASK_AVG),
+        (INTERLACE_NONE, FILTER_MASK_PAETH),
+        (INTERLACE_ADAM7, FILTER_MASK_ALL),
+    ] {
+        let ihdr = Ihdr {
+            width: w,
+            height: h,
+            bit_depth: 8,
+            color_type: COLOR_RGBA,
+            compression: 0,
+            filter: 0,
+            interlace,
+        };
+        let row_refs: Vec<&[u8]> = rows.iter().map(Vec::as_slice).collect();
+        let encoded = encode_raw_rows(&ihdr, &row_refs, mask).expect("encode_raw_rows");
+        let decoded = decode_raw_rows(&ihdr, &encoded).expect("decode_raw_rows round-trip");
+        assert_eq!(decoded, rows, "PNG filter/interlace mismatch (interlace={interlace}, mask={mask:#x})");
+    }
+
+    // Corrupt filter type byte (`99`) must be cleanly refused.
+    let bad_ihdr = Ihdr {
+        width: 2,
+        height: 1,
+        bit_depth: 8,
+        color_type: COLOR_RGBA,
+        compression: 0,
+        filter: 0,
+        interlace: INTERLACE_NONE,
+    };
+    assert!(decode_raw_rows(&bad_ihdr, &[99, 0, 0, 0, 0, 0, 0, 0, 0]).is_err());
+
+    // 2-bit palette + tRNS expansion -> 8-bit RGBA.
+    let pal_ihdr = Ihdr {
+        width: 4,
+        height: 1,
+        bit_depth: 2,
+        color_type: COLOR_PALETTE,
+        compression: 0,
+        filter: 0,
+        interlace: INTERLACE_NONE,
+    };
+    let pal = [
+        PngColor { red: 10, green: 20, blue: 30 },
+        PngColor { red: 40, green: 50, blue: 60 },
+        PngColor { red: 70, green: 80, blue: 90 },
+        PngColor { red: 100, green: 110, blue: 120 },
+    ];
+    let trns = [0x11u8, 0x88u8]; // indices 2 & 3 default to 0xFF.
+    let mut xform = Transforms::default();
+    xform.palette_to_rgb = true;
+    xform.trns_to_alpha = true;
+    // Indices 0, 1, 2, 3 packed in 2-bit MSB order: (0<<6)|(1<<4)|(2<<2)|3 = 0x1B.
+    let rgba = transform_row(&pal_ihdr, &[0x1Bu8], &xform, &pal, &trns, None, true);
+    assert_eq!(
+        rgba,
+        vec![
+            10, 20, 30, 0x11, // idx 0
+            40, 50, 60, 0x88, // idx 1
+            70, 80, 90, 0xFF, // idx 2
+            100, 110, 120, 0xFF, // idx 3
+        ]
+    );
+}
+
+fn test_sqlite_c_abi_transactions_joins_and_journal_recovery() {
+    use core::ffi::c_char;
+    use mind_sqlite::engine::{SQLITE_CONSTRAINT, SQLITE_DONE, SQLITE_OK, SQLITE_READONLY, SQLITE_ROW};
+    use mind_sqlite::{
+        sqlite3, sqlite3_bind_blob, sqlite3_bind_double, sqlite3_bind_int, sqlite3_bind_parameter_index,
+        sqlite3_bind_text, sqlite3_changes, sqlite3_clear_bindings, sqlite3_close, sqlite3_column_blob,
+        sqlite3_column_bytes, sqlite3_column_double, sqlite3_column_int, sqlite3_column_text, sqlite3_column_type,
+        sqlite3_exec, sqlite3_finalize, sqlite3_free, sqlite3_open_v2, sqlite3_prepare_v2, sqlite3_reset,
+        sqlite3_step, sqlite3_stmt, SQLITE_OPEN_CREATE, SQLITE_OPEN_READONLY, SQLITE_OPEN_READWRITE,
+    };
+
+    let base_out = env::var_os("MIND_TEST_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(env::temp_dir)
+        .join("posix_host_sqlite");
+    fs::create_dir_all(&base_out).expect("create posix_host_sqlite dir");
+    let db_file = base_out.join("host_test.db");
+    let jrn_file = base_out.join("host_test.db-journal");
+    let _ = fs::remove_file(&db_file);
+    let _ = fs::remove_file(&jrn_file);
+
+    let mut c_path = db_file.to_string_lossy().into_owned().into_bytes();
+    c_path.push(0);
+
+    unsafe {
+        let mut db: *mut sqlite3 = core::ptr::null_mut();
+        assert_eq!(
+            sqlite3_open_v2(
+                c_path.as_ptr() as *const c_char,
+                &mut db,
+                SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+                core::ptr::null(),
+            ),
+            SQLITE_OK
+        );
+
+        let setup = b"PRAGMA user_version = 77;\
+            CREATE TABLE projects (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT UNIQUE NOT NULL);\
+            CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, proj_id INTEGER, name TEXT NOT NULL, weight REAL, payload BLOB);\
+            INSERT INTO projects (title) VALUES ('kernel'), ('ports'), ('empty');\0";
+        let mut err: *mut c_char = core::ptr::null_mut();
+        assert_eq!(
+            sqlite3_exec(db, setup.as_ptr() as *const c_char, None, core::ptr::null_mut(), &mut err),
+            SQLITE_OK
+        );
+        assert!(err.is_null());
+
+        // UNIQUE constraint violation must return SQLITE_CONSTRAINT and allocate freeable errmsg.
+        let dup = b"INSERT INTO projects (title) VALUES ('kernel');\0";
+        assert_eq!(
+            sqlite3_exec(db, dup.as_ptr() as *const c_char, None, core::ptr::null_mut(), &mut err),
+            SQLITE_CONSTRAINT
+        );
+        assert!(!err.is_null());
+        sqlite3_free(err as *mut c_void);
+
+        // Parameterized transaction + COMMIT.
+        assert_eq!(
+            sqlite3_exec(db, b"BEGIN;\0".as_ptr() as *const c_char, None, core::ptr::null_mut(), core::ptr::null_mut()),
+            SQLITE_OK
+        );
+        let mut st: *mut sqlite3_stmt = core::ptr::null_mut();
+        let ins_sql = b"INSERT INTO tasks (proj_id, name, weight, payload) VALUES (?1, :tname, ?3, ?4);\0";
+        assert_eq!(
+            sqlite3_prepare_v2(db, ins_sql.as_ptr() as *const c_char, -1, &mut st, core::ptr::null_mut()),
+            SQLITE_OK
+        );
+        let idx_tname = sqlite3_bind_parameter_index(st, b":tname\0".as_ptr() as *const c_char);
+        assert_eq!(idx_tname, 2);
+
+        let rows: &[(i32, &[u8], f64, &[u8])] = &[
+            (1, b"ipc\0", 3.5, &[0xDE, 0xAD]),
+            (2, b"zlib\0", 2.0, &[0xBE, 0xEF, 0x01]),
+            (2, b"png\0", 4.0, &[0x89, 0x50, 0x4E, 0x47]),
+        ];
+        for &(pid, name, w, blob) in rows {
+            sqlite3_reset(st);
+            sqlite3_clear_bindings(st);
+            assert_eq!(sqlite3_bind_int(st, 1, pid), SQLITE_OK);
+            assert_eq!(sqlite3_bind_text(st, idx_tname, name.as_ptr() as *const c_char, -1, usize::MAX), SQLITE_OK);
+            assert_eq!(sqlite3_bind_double(st, 3, w), SQLITE_OK);
+            assert_eq!(
+                sqlite3_bind_blob(st, 4, blob.as_ptr() as *const c_void, blob.len() as i32, usize::MAX),
+                SQLITE_OK
+            );
+            assert_eq!(sqlite3_step(st), SQLITE_DONE);
+            assert_eq!(sqlite3_changes(db), 1);
+        }
+        assert_eq!(sqlite3_finalize(st), SQLITE_OK);
+        assert_eq!(
+            sqlite3_exec(db, b"COMMIT;\0".as_ptr() as *const c_char, None, core::ptr::null_mut(), core::ptr::null_mut()),
+            SQLITE_OK
+        );
+
+        // Save the clean committed DB bytes as a simulated hot rollback journal (`MINDJRN3` header), then corrupt DB!
+        assert_eq!(sqlite3_close(db), SQLITE_OK);
+    }
+
+    let committed_db_bytes = fs::read(&db_file).expect("read committed db");
+    assert_eq!(&committed_db_bytes[..8], b"MINDSQL3");
+    // 1. Corrupt journal CRC + corrupt DB -> refused with `SQLITE_CORRUPT`.
+    let mut bad_crc_journal = committed_db_bytes.clone();
+    bad_crc_journal[..8].copy_from_slice(b"MINDJRN3");
+    fs::write(&jrn_file, &bad_crc_journal).expect("write corrupt-crc journal");
+    fs::write(&db_file, b"TRUNCATED_CRASH_BYTES").expect("write simulated partial db");
+    unsafe {
+        let mut bad_db: *mut sqlite3 = core::ptr::null_mut();
+        assert_eq!(
+            sqlite3_open_v2(c_path.as_ptr() as *const c_char, &mut bad_db, SQLITE_OPEN_READWRITE, core::ptr::null()),
+            mind_sqlite::engine::SQLITE_CORRUPT
+        );
+        assert_eq!(sqlite3_close(bad_db), SQLITE_OK);
+    }
+
+    // 2. Simulate a mid-write crash after journal sync: valid CRC-32-sealed `MINDJRN3` rollback journal + partial DB!
+    let mut simulated_journal = committed_db_bytes.clone();
+    simulated_journal[..8].copy_from_slice(b"MINDJRN3");
+    let jlen = simulated_journal.len();
+    let jcrc = mind_zlib::checksum::crc32_update(0, &simulated_journal[..jlen - 4]);
+    simulated_journal[jlen - 4..].copy_from_slice(&jcrc.to_le_bytes());
+    fs::write(&jrn_file, &simulated_journal).expect("write simulated hot journal");
+    fs::write(&db_file, b"TRUNCATED_CRASH_BYTES").expect("write simulated partial db");
+
+    unsafe {
+        // Reopening writable must automatically recover from `host_test.db-journal` and remove the hot journal!
+        let mut db: *mut sqlite3 = core::ptr::null_mut();
+        assert_eq!(
+            sqlite3_open_v2(
+                c_path.as_ptr() as *const c_char,
+                &mut db,
+                SQLITE_OPEN_READWRITE,
+                core::ptr::null(),
+            ),
+            SQLITE_OK
+        );
+        assert!(!jrn_file.exists(), "hot rollback journal must be cleaned up after crash recovery");
+        assert_eq!(sqlite3_close(db), SQLITE_OK);
+
+        // Reopen READONLY and run LEFT JOIN + GROUP BY + ORDER BY + aggregates + blob inspection.
+        let mut ro_db: *mut sqlite3 = core::ptr::null_mut();
+        assert_eq!(
+            sqlite3_open_v2(
+                c_path.as_ptr() as *const c_char,
+                &mut ro_db,
+                SQLITE_OPEN_READONLY,
+                core::ptr::null(),
+            ),
+            SQLITE_OK
+        );
+        assert_eq!(
+            sqlite3_exec(
+                ro_db,
+                b"DELETE FROM tasks;\0".as_ptr() as *const c_char,
+                None,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            ),
+            SQLITE_READONLY
+        );
+
+        let q_sql = b"SELECT p.title, COUNT(t.id) AS cnt, COALESCE(SUM(t.weight), 0.0), AVG(t.weight) \
+            FROM projects p LEFT JOIN tasks t ON p.id = t.proj_id \
+            GROUP BY p.title ORDER BY cnt DESC, p.title ASC;\0";
+        let mut q: *mut sqlite3_stmt = core::ptr::null_mut();
+        assert_eq!(
+            sqlite3_prepare_v2(ro_db, q_sql.as_ptr() as *const c_char, -1, &mut q, core::ptr::null_mut()),
+            SQLITE_OK
+        );
+
+        // Row 0: ports (2 tasks, sum=6.0, avg=3.0)
+        assert_eq!(sqlite3_step(q), SQLITE_ROW);
+        assert_eq!(std::ffi::CStr::from_ptr(sqlite3_column_text(q, 0) as *const c_char).to_str().unwrap(), "ports");
+        assert_eq!(sqlite3_column_int(q, 1), 2);
+        assert!((sqlite3_column_double(q, 2) - 6.0).abs() < 1e-9);
+        assert!((sqlite3_column_double(q, 3) - 3.0).abs() < 1e-9);
+
+        // Row 1: kernel (1 task, sum=3.5, avg=3.5)
+        assert_eq!(sqlite3_step(q), SQLITE_ROW);
+        assert_eq!(std::ffi::CStr::from_ptr(sqlite3_column_text(q, 0) as *const c_char).to_str().unwrap(), "kernel");
+        assert_eq!(sqlite3_column_int(q, 1), 1);
+
+        // Row 2: empty (0 tasks, sum=0.0, avg=NULL)
+        assert_eq!(sqlite3_step(q), SQLITE_ROW);
+        assert_eq!(std::ffi::CStr::from_ptr(sqlite3_column_text(q, 0) as *const c_char).to_str().unwrap(), "empty");
+        assert_eq!(sqlite3_column_int(q, 1), 0);
+        assert_eq!(sqlite3_column_type(q, 3), mind_sqlite::engine::SQLITE_NULL);
+
+        assert_eq!(sqlite3_step(q), SQLITE_DONE);
+        assert_eq!(sqlite3_finalize(q), SQLITE_OK);
+
+        // Verify BLOB column round-trip.
+        let mut bq: *mut sqlite3_stmt = core::ptr::null_mut();
+        assert_eq!(
+            sqlite3_prepare_v2(
+                ro_db,
+                b"SELECT payload FROM tasks WHERE name = 'png';\0".as_ptr() as *const c_char,
+                -1,
+                &mut bq,
+                core::ptr::null_mut(),
+            ),
+            SQLITE_OK
+        );
+        assert_eq!(sqlite3_step(bq), SQLITE_ROW);
+        assert_eq!(sqlite3_column_bytes(bq, 0), 4);
+        let bslice = core::slice::from_raw_parts(sqlite3_column_blob(bq, 0) as *const u8, 4);
+        assert_eq!(bslice, &[0x89, 0x50, 0x4E, 0x47]);
+        assert_eq!(sqlite3_finalize(bq), SQLITE_OK);
+        assert_eq!(sqlite3_close(ro_db), SQLITE_OK);
+    }
+
+    let _ = fs::remove_dir_all(&base_out);
+}
+
 fn repo_root() -> PathBuf {
     let p = Path::new(file!())
         .parent()
@@ -646,7 +955,7 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
     }
 }
 
-fn main() {
+fn run_all_posix_host_checks() {
     test_arena_suballocator();
     test_pipe_ring();
     test_path_resolution();
@@ -656,6 +965,18 @@ fn main() {
     test_fnmatch_and_dlfcn_refusal();
     test_wchar_utf8_utf16_utf32_and_uname();
     test_zlib_bidirectional_interop_and_gzfile();
+    test_libpng_codec_filters_adam7_and_transforms();
+    test_sqlite_c_abi_transactions_joins_and_journal_recovery();
     test_cross_toolchain_c11_and_cxx23_elfs();
+}
+
+#[test]
+fn posix_sysroot_and_cross_toolchain_suite() {
+    run_all_posix_host_checks();
+}
+
+#[cfg(not(test))]
+fn main() {
+    run_all_posix_host_checks();
     println!("posix_host: PASS");
 }

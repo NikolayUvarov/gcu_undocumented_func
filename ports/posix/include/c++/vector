@@ -274,6 +274,41 @@ public:
         return _data + idx;
     }
 
+    template <class InputIt>
+        requires (!std::is_integral_v<InputIt>)
+    iterator insert(const_iterator pos, InputIt first, InputIt last) {
+        size_type idx = static_cast<size_type>(pos - _data);
+        vector tmp;
+        for (; first != last; ++first) {
+            tmp.push_back(*first);
+        }
+        size_type count = tmp.size();
+        if (count == 0) {
+            return _data + idx;
+        }
+        _ensure_extra(count);
+        size_type old_size = _size;
+        for (size_type i = old_size; i > idx; --i) {
+            size_type src = i - 1;
+            size_type dst = src + count;
+            if (dst >= old_size) {
+                std::construct_at(_data + dst, std::move(_data[src]));
+            } else {
+                _data[dst] = std::move(_data[src]);
+            }
+        }
+        for (size_type j = 0; j < count; ++j) {
+            size_type dst = idx + j;
+            if (dst >= old_size) {
+                std::construct_at(_data + dst, std::move(tmp[j]));
+            } else {
+                _data[dst] = std::move(tmp[j]);
+            }
+        }
+        _size = old_size + count;
+        return _data + idx;
+    }
+
     iterator erase(const_iterator pos) {
         return erase(pos, pos + 1);
     }

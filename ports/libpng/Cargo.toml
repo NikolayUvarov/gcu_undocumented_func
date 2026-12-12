@@ -1,0 +1,13 @@
+[package]
+name = "mind_libpng"
+version = "1.6.43"
+edition = "2021"
+
+[lib]
+name = "png16"
+crate-type = ["staticlib"]
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+codegen-units = 1

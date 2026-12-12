@@ -19,7 +19,11 @@ set(MIND_SYSROOT_DIR "${_MIND_PORTS_DIR}/target/sysroot/${MIND_TARGET_ARCH}")
 set(MIND_CHECK_ELF "${_MIND_TOOLCHAIN_DIR}/check_elf.py")
 
 get_property(_mind_in_try_compile GLOBAL PROPERTY IN_TRY_COMPILE)
-if(NOT _mind_in_try_compile AND NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libz.a")
+if(NOT _mind_in_try_compile AND (
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libz.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libpng16.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libsqlite3.a"
+))
     execute_process(
         COMMAND "${_MIND_TOOLCHAIN_DIR}/build_sysroot.sh" "${MIND_TARGET_ARCH}"
         RESULT_VARIABLE _mind_sysroot_rc

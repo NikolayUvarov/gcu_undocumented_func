@@ -13936,9 +13936,12 @@ def mgit_check(args, disk):
     server = git_smart_stub.serve(certificates / "server.pem", certificates / "server.key")
     port = server.server_address[1]
     repo = server.repo
+    ssh_server = git_smart_stub.serve_ssh(repo)
+    ssh_port = ssh_server.server_address[1]
     (disk / "netpolicy.txt").write_text(
-        f"# mgit reaches the Smart Git stand-in on the host (650-DEV-0001)\n"
+        f"# mgit reaches the Smart Git HTTPS and SSH stand-ins on the host (650-DEV-0001, 650-DEV-0008)\n"
         f"mgit 10.0.2.2 tcp {port} 600 {32 << 20}\n"
+        f"mgit 10.0.2.2 tcp {ssh_port} 600 {32 << 20}\n"
     )
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
     vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
@@ -14010,13 +14013,60 @@ def mgit_check(args, disk):
         code, plain_refused = mgit_status(f"ls-remote http://10.0.2.2:{port}/repo.git")
         assert code == 1 and "ADD --insecure-http" in plain_refused, (code, plain_refused)
 
-        print("PASS: mgit (650-DEV-0001): Smart HTTPS v1 and v2 shallow `--depth 1` clone and incremental `fetch` into "
-              "directory-scoped VFS (`ram:`), every checked-out file verified against its Git blob SHA-1 and SHA-256, "
-              "removed files cleaned up, FAT `100755` notice printed, and tampered PACK SHA-1 trailer, corrupt Adler-32 "
-              "and `120000` symlink refused with nothing written", flush=True)
+        # 5. Smart-Git over SSH (`mind:ssh@1.1.0`, `650-DEV-0008`): `ssh-key` host-key discovery, explicit `--ssh-pin`
+        # enforcement (MC-11.6), unauthorized device-key refusal, then authorized v1 clone + persisted-pin incremental
+        # fetch + v2 clone over non-PTY `git-upload-pack`.
+        key_out = vm.command(f"mgit ssh-key 10.0.2.2:{ssh_port}", timeout=60)
+        require(key_out, f"MGIT: SSH HOST KEY 10.0.2.2:{ssh_port} ED25519 {ssh_server.fingerprint} --ssh-pin {ssh_server.pin}")
+
+        code, no_pin = mgit_status(f"ls-remote ssh://git@10.0.2.2:{ssh_port}/repo.git")
+        assert code == 60 and "MC-11.6" in no_pin, (code, no_pin)
+
+        code, bad_pin = mgit_status(f"ls-remote --ssh-pin {'0' * 64} ssh://git@10.0.2.2:{ssh_port}/repo.git")
+        assert code == 60 and "SSH HOST KEY DOES NOT MATCH --ssh-pin" in bad_pin, (code, bad_pin)
+
+        code, unauth = mgit_status(f"ls-remote --ssh-pin {ssh_server.pin} ssh://git@10.0.2.2:{ssh_port}/repo.git")
+        assert code == 7 and "SSH Refused" in unauth, (code, unauth)
+
+        device_key = re.search(
+            r"\[KEYSTORE\] PUBLIC KEY (ssh-ed25519 [A-Za-z0-9+/=]+)",
+            vm.service_logs("keystore", "PUBLIC KEY"),
+        )
+        assert device_key is not None
+        ssh_server.allow_openssh_pubkey(device_key[1])
+
+        ssh_ls = vm.command(f"mgit ls-remote --ssh-pin {ssh_server.pin} ssh://git@10.0.2.2:{ssh_port}/repo.git", timeout=60)
+        require_all(ssh_ls, f"{repo.c1}\trefs/heads/v1", f"{repo.c2}\trefs/heads/main")
+
+        ssh_clone = vm.command(
+            f"mgit clone --depth 1 -b v1 --ssh-pin {ssh_server.pin} ssh://git@10.0.2.2:{ssh_port}/repo.git ram:sshrepo",
+            timeout=120,
+        )
+        require(ssh_clone, f"MGIT: CHECKED OUT {repo.c1}")
+        require(vm.command("mgit verify ram:sshrepo", timeout=60), f"MGIT: VERIFIED {repo.c1} (3 FILES MATCH THEIR GIT BLOB SHA-1)")
+        require(vm.command("cat ram:sshrepo/.mgit/config"), f"ssh-pin {ssh_server.pin}")
+
+        ssh_fetch = vm.command("mgit fetch --depth 1 ram:sshrepo main", timeout=120)
+        require(ssh_fetch, f"MGIT: CHECKED OUT {repo.c2}")
+        require(vm.command("mgit verify ram:sshrepo", timeout=60), f"MGIT: VERIFIED {repo.c2} (4 FILES MATCH THEIR GIT BLOB SHA-1)")
+
+        ssh_v2 = vm.command(
+            f"mgit clone --depth 1 --ssh-pin {ssh_server.pin} ssh://git@10.0.2.2:{ssh_port}/repo-v2.git ram:sshv2",
+            timeout=120,
+        )
+        require(ssh_v2, f"MGIT: CHECKED OUT {repo.c2}")
+        require(vm.command("mgit verify ram:sshv2", timeout=60), f"MGIT: VERIFIED {repo.c2} (4 FILES MATCH THEIR GIT BLOB SHA-1)")
+
+        print("PASS: mgit (650-DEV-0001, 650-DEV-0008): Smart HTTPS and pinned Smart SSH (`mind:ssh@1.1.0`) v1 and v2 "
+              "shallow `--depth 1` clone and incremental `fetch` into directory-scoped VFS (`ram:`), `mgit ssh-key`, "
+              "every checked-out file verified against its `sha1dc` Git blob SHA-1 and SHA-256, removed files cleaned up, "
+              "FAT `100755` notice printed, and unpinned/wrong-pin SSH hosts, tampered PACK SHA-1 trailer, corrupt "
+              "Adler-32 and `120000` symlink refused with nothing written", flush=True)
     finally:
         vm.close()
         server.shutdown()
+        ssh_server.shutdown()
+        ssh_server.server_close()
         shutil.rmtree(certificates, ignore_errors=True)
         (Path(tempfile.gettempdir()) / f"mind-core-mgit-{args.cpus}cpu.log").write_text(vm.log)
 
@@ -14105,7 +14155,7 @@ def posix_check(args, disk):
         require(vm.command("help cxx23"), "C++23 runtime & POSIX check over libmind_posix")
         require(vm.command("help mixffi"), "C++23 STL + Rust mind_std staticlib mixed FFI test")
         require(vm.command("help rstd"), "standalone Rust mind_std POSIX verification program")
-        require(vm.command("help cmkguest"), "CMake+Ninja C11 wide-char + ZLIB::ZLIB + C++23 chrono/streams/filesystem check")
+        require(vm.command("help cmkguest"), "CMake+Ninja C11 + ZLIB/PNG/SQLite3 + C++23 chrono/streams/filesystem check")
 
         c_out = vm.command(f"psmoke --tcp 10.0.2.2 {port}", timeout=90)
         require_all(
@@ -14145,6 +14195,7 @@ def posix_check(args, disk):
             cmk_out,
             "CMAKE_C11_WIDE_POSIX PASS",
             "CMAKE_ZLIB_SYSROOT PASS",
+            "CMAKE_PNG_SQLITE PASS",
             "CMAKE_CXX23_STREAMS_FS PASS",
             "CMAKE_GUEST_SMOKE PASS",
         )
@@ -14152,10 +14203,11 @@ def posix_check(args, disk):
         assert seen_pings == ["posix_c11", "cxx23", "mix_ffi", "rust_std"], seen_pings
         assert "FAULT PID=" not in vm.command("faults")
         assert heap_used(vm) == baseline
-        print("PASS: posix (650-DEV-0002..0007): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust `mind_std` "
-              "`staticlib` FFI (`mixffi`), standalone Rust `mind_std` (`rstd`), and CMake+Ninja multi-library guest "
-              "(`cmkguest` linking `ZLIB::ZLIB` via `find_package(ZLIB)` + `mind-pkg-config` from `ports/target/sysroot`) "
-              "cross-compiled via `ports/toolchain/` against `libmind_posix.a` and `libz.a`, arena & hardware `PROT_READ` "
+        print("PASS: posix (650-DEV-0002..0007, 650-DEV-0009): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust "
+              "`mind_std` `staticlib` FFI (`mixffi`), standalone Rust `mind_std` (`rstd`), and CMake+Ninja multi-library "
+              "guest (`cmkguest` linking `ZLIB::ZLIB`, `PNG::PNG` and `SQLite::SQLite3` via `find_package` + "
+              "`mind-pkg-config` from `ports/target/sysroot`) cross-compiled via `ports/toolchain/` against "
+              "`libmind_posix.a`, `libz.a`, `libpng16.a` and `libsqlite3.a`, arena & hardware `PROT_READ` "
               "file `mmap`, VFS (`ftruncate`/`fdatasync`/`fcntl` locks/`uname`/`gzopen`), `stdio`/`math`/`locale`, "
               "`<wchar.h>`/`<wctype.h>`/`<uchar.h>` UTF-8/16/32, `setjmp`/`longjmp`/`sigsetjmp` GP+FP preservation, "
               "`<signal.h>` + `abort()` `SIGABRT`, `getopt_long`, `fnmatch`, `mktime`/`strftime`, `mkstemp`/`realpath`/"

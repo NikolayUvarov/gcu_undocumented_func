@@ -8,6 +8,7 @@ extern "C" {
 int run_c11_wide_and_posix_probes(void);
 int run_cxx23_chrono_streams_filesystem(void);
 int run_zlib_sysroot_checks(void);
+int run_png_and_sqlite_sysroot_checks(void);
 
 #ifdef __cplusplus
 }

@@ -1,6 +1,6 @@
 # 650-DEV-0001 — `mgit`: a read-only Smart HTTPS git client on MIND Core
 
-**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-11) · **Blocked by:** — (SSH transport later, after [265-NET-0111](265-NET-0111-interactive-sessions-in-the-ssh-service.md); real-hardware GitHub run on the MacBook Pro / Ryzen) · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-12.1, MC-12.3
+**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-12; Smart HTTPS + pinned Smart SSH `mind:ssh@1.1.0` + `sha1dc` done and verified in QEMU on `x86_64` and `aarch64` via [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)) · **Blocked by:** real-hardware GitHub run on the MacBook Pro / Ryzen · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -36,7 +36,7 @@ Stage 1 of [650](650-building-on-the-target.md) requires a small, read-only `no_
 
 - Implemented `mgit/` (`args.rs`, `sha1.rs`, `pkt.rs`, `protocol.rs`, `pack.rs`, `object.rs`, `checkout.rs`, `main.rs`) and registered `"mgit:mgit:mgit.elf"` in `02_build.sh` (shared with `scripts/build_aarch64.sh`).
 - Before sending any HTTP request or parsing any untrusted bytes, `mgit` confines its VFS authority via `Dir::scope` to the target directory and drops `SLOT_FILE`, `SLOT_VFS` and `SLOT_STOREFS` (MC-3.1, MC-3.4), and prints the explicit SHA-1 provenance notice (MC-12.3).
-- Verified on the host (`tests/mini_git_host.rs`: 6/6 pass, including deterministic 64 KiB `cp_size == 0` `OFS_DELTA`/`REF_DELTA` chains and live interoperability with host `git pack-objects` and `git upload-pack --stateless-rpc` v1 and v2) and in QEMU `x86_64` (`tests/qemu_smoke.py --suites mgit` against `tests/git_smart_stub.py`: PASS in 25 s).
+- Verified on the host (`tests/mini_git_host.rs`: 8/8 pass, including `sha1dc` SHAttered collision detection, deterministic 64 KiB `cp_size == 0` `OFS_DELTA`/`REF_DELTA` chains and live interoperability with host `git pack-objects` and `git upload-pack --stateless-rpc` v1 and v2) and in QEMU `x86_64` and `aarch64` (`tests/qemu_smoke.py --suites mgit` against `tests/git_smart_stub.py` over both Smart HTTPS and pinned Smart SSH `mind:ssh@1.1.0`, [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)).
 - Kept open for the real-hardware HTTPS clone criterion against the public repository (MC-12.1).
 
 ## Related

@@ -114,6 +114,13 @@ fn assert_os_stays_pure_rust(root: &Path) {
     }
 }
 
+#[test]
+fn os_tree_stays_pure_rust_and_ports_isolated() {
+    let root = repo_root();
+    assert_os_stays_pure_rust(&root);
+}
+
+#[cfg(not(test))]
 fn main() {
     let root = repo_root();
     assert_os_stays_pure_rust(&root);

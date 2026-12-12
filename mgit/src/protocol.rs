@@ -76,7 +76,52 @@ pub enum Advertisement {
     V2 { capabilities: Capabilities, has_ls_refs: bool, has_fetch: bool },
 }
 
-/// Parses a Smart HTTP `info/refs?service=git-upload-pack` response body (protocol v1 or v2).
+/// Scans a partially received stateful stream buffer (e.g. over SSH `git-upload-pack`) to determine whether a complete
+/// flush- or response-end-terminated `pkt-line` section has arrived.
+/// Returns `Ok(Some(end_offset))` once the terminating `0000` / `0002` packet is complete, or `Ok(None)` if more bytes
+/// must be read from the transport.
+pub fn pkt_section_end(buf: &[u8]) -> Result<Option<usize>, Error> {
+    let mut at = 0usize;
+    let mut saw_service_greeting = false;
+    while at < buf.len() {
+        if buf.len() - at < 4 {
+            return Ok(None);
+        }
+        let b0 = crate::sha1::hex_nibble(buf[at]).ok_or(Error::Pkt(pkt::Error::BadHex))?;
+        let b1 = crate::sha1::hex_nibble(buf[at + 1]).ok_or(Error::Pkt(pkt::Error::BadHex))?;
+        let b2 = crate::sha1::hex_nibble(buf[at + 2]).ok_or(Error::Pkt(pkt::Error::BadHex))?;
+        let b3 = crate::sha1::hex_nibble(buf[at + 3]).ok_or(Error::Pkt(pkt::Error::BadHex))?;
+        let len = ((b0 as usize) << 12) | ((b1 as usize) << 8) | ((b2 as usize) << 4) | (b3 as usize);
+        match len {
+            0 | 2 => {
+                let next = at + 4;
+                if len == 0 && saw_service_greeting {
+                    saw_service_greeting = false;
+                    at = next;
+                    continue;
+                }
+                return Ok(Some(next));
+            }
+            1 => {
+                at += 4;
+            }
+            3 => return Err(Error::Pkt(pkt::Error::BadLength(3))),
+            n if n > pkt::MAX_PKT_LEN => return Err(Error::Pkt(pkt::Error::BadLength(n as u16))),
+            n => {
+                if buf.len() - at < n {
+                    return Ok(None);
+                }
+                if at == 0 && pkt::trim_lf(&buf[at + 4..at + n]).starts_with(b"# service=") {
+                    saw_service_greeting = true;
+                }
+                at += n;
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Parses a Smart HTTP or SSH `git-upload-pack` reference advertisement (protocol v1 or v2).
 pub fn parse_advertisement(body: &[u8]) -> Result<Advertisement, Error> {
     let mut reader = Reader::new(body);
     let first = reader.next_pkt()?.ok_or(Error::MalformedAdvertisement("empty advertisement"))?;

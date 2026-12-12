@@ -781,3 +781,145 @@ fn smart_http_v1_and_v2_against_host_git_upload_pack() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+fn decode_hex_vec(hex: &str) -> Vec<u8> {
+    assert_eq!(hex.len() % 2, 0);
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for i in 0..(hex.len() / 2) {
+        let hi = sha1::hex_nibble(bytes[i * 2]).unwrap();
+        let lo = sha1::hex_nibble(bytes[i * 2 + 1]).unwrap();
+        out.push((hi << 4) | lo);
+    }
+    out
+}
+
+#[test]
+fn sha1dc_detects_shattered_collision_pair_and_preserves_normal_digests() {
+    // Published 320-byte colliding prefixes of `shattered-1.pdf` and `shattered-2.pdf`
+    // (Stevens et al., CRYPTO 2017; both have standard SHA-1 `f92d74e3874587aaf443d1db961d4e26dde13e9c`).
+    let shattered_1 = decode_hex_vec(concat!(
+        "255044462d312e330a25e2e3cfd30a0a0a312030206f626a0a3c3c2f576964746820",
+        "32203020522f4865696768742033203020522f547970652034203020522f53756274",
+        "7970652035203020522f46696c7465722036203020522f436f6c6f72537061636520",
+        "37203020522f4c656e6774682038203020522f42697473506572436f6d706f6e656e",
+        "7420383e3e0a73747265616d0affd8fffe00245348412d3120697320646561642121",
+        "212121852fec092339759c39b1a1c63c4c97e1fffe017346dc9166b67e118f029ab6",
+        "21b2560ff9ca67cca8c7f85ba84c79030c2b3de218f86db3a90901d5df45c14f26fedf",
+        "b3dc38e96ac22fe7bd728f0e45bce046d23c570feb141398bb552ef5a0a82be331fea4",
+        "8037b8b5d71f0e332edf93ac3500eb4ddc0decc1a864790c782c76215660dd309791",
+        "d06bd0af3f98cda4bc4629b1"
+    ));
+    let shattered_2 = decode_hex_vec(concat!(
+        "255044462d312e330a25e2e3cfd30a0a0a312030206f626a0a3c3c2f57696474",
+        "682032203020522f4865696768742033203020522f54797065203420302052",
+        "2f537562747970652035203020522f46696c7465722036203020522f436f6c6f",
+        "7253706163652037203020522f4c656e6774682038203020522f426974735065",
+        "72436f6d706f6e656e7420383e3e0a73747265616d0affd8fffe00245348412d",
+        "3120697320646561642121212121852fec092339759c39b1a1c63c4c97e1fffe",
+        "017f46dc93a6b67e013b029aaa1db2560b45ca67d688c7f84b8c4c791fe02b3d",
+        "f614f86db1690901c56b45c1530afedfb76038e972722fe7ad728f0e4904e046",
+        "c230570fe9d41398abe12ef5bc942be33542a4802d98b5d70f2a332ec37fac35",
+        "14e74ddc0f2cc1a874cd0c78305a21566461309789606bd0bf3f98cda8044629a1"
+    ));
+    assert_eq!(shattered_1.len(), 320);
+    assert_eq!(shattered_2.len(), 320);
+    assert_ne!(shattered_1, shattered_2);
+
+    // The shared 192-byte non-colliding PDF setup prefix passes cleanly.
+    assert!(sha1::digest_checked(&shattered_1[..192]).is_ok());
+
+    // Even feeding ONLY the first 256 bytes (up through the first near-collision block) detects II(52, 0)!
+    let hit1_256 = sha1::digest_checked(&shattered_1[..256]).unwrap_err();
+    assert_eq!((hit1_256.block_index, hit1_256.dv_type, hit1_256.dv_k, hit1_256.dv_b), (3, 2, 52, 0));
+
+    // Full 320-byte colliding prefixes are detected and refused on BOTH halves, even when streamed 7 bytes at a time!
+    let mut stream1 = Sha1::new();
+    for chunk in shattered_1.chunks(7) {
+        stream1.update(chunk);
+    }
+    let hit1 = stream1.finish_checked().unwrap_err();
+    assert_eq!((hit1.block_index, hit1.dv_type, hit1.dv_k, hit1.dv_b), (3, 2, 52, 0));
+
+    let hit2 = sha1::digest_checked(&shattered_2).unwrap_err();
+    assert_eq!((hit2.block_index, hit2.dv_type, hit2.dv_k, hit2.dv_b), (3, 2, 52, 0));
+
+    // And safe-hash mode guarantees the two colliding messages produce distinct digests!
+    assert_ne!(sha1::digest(&shattered_1), sha1::digest(&shattered_2));
+}
+
+#[test]
+fn ssh_url_parsing_quoting_pin_enforcement_and_stateful_pkt_framing() {
+    // 1. `ssh://` URL forms.
+    let args::RemoteSpec::Ssh(r1) = args::parse_remote("ssh://git@10.0.2.2:2222/mind/core.git/").unwrap() else {
+        panic!("expected ssh");
+    };
+    assert_eq!((r1.user.as_str(), r1.host.as_str(), r1.port, r1.path.as_str()), ("git", "10.0.2.2", 2222, "/mind/core.git"));
+    assert_eq!(r1.upload_pack_command().unwrap(), "git-upload-pack '/mind/core.git'");
+
+    let args::RemoteSpec::Ssh(r2) = args::parse_remote("ssh://git.example.org/repo.git").unwrap() else {
+        panic!("expected ssh");
+    };
+    assert_eq!((r2.user.as_str(), r2.host.as_str(), r2.port, r2.path.as_str()), ("git", "git.example.org", 22, "/repo.git"));
+
+    let args::RemoteSpec::Ssh(r_tilde) = args::parse_remote("ssh://alice@host:2200/~alice/work's.git").unwrap() else {
+        panic!("expected ssh");
+    };
+    assert_eq!(r_tilde.path, "~alice/work's.git");
+    assert_eq!(r_tilde.upload_pack_command().unwrap(), "git-upload-pack '~alice/work'\\''s.git'");
+
+    // 2. SCP-style `[user@]host:path` forms.
+    let args::RemoteSpec::Ssh(r3) = args::parse_remote("git@github.com:NikolayUvarov/gcu_undocumented_func.git").unwrap() else {
+        panic!("expected scp ssh");
+    };
+    assert_eq!(
+        (r3.user.as_str(), r3.host.as_str(), r3.port, r3.path.as_str()),
+        ("git", "github.com", 22, "NikolayUvarov/gcu_undocumented_func.git")
+    );
+    assert_eq!(r3.upload_pack_command().unwrap(), "git-upload-pack 'NikolayUvarov/gcu_undocumented_func.git'");
+
+    let args::RemoteSpec::Ssh(r4) = args::parse_remote("10.0.2.2:repo.git").unwrap() else {
+        panic!("expected default-user scp ssh");
+    };
+    assert_eq!((r4.user.as_str(), r4.host.as_str(), r4.port, r4.path.as_str()), ("git", "10.0.2.2", 22, "repo.git"));
+
+    // 3. Option-injection and malformed SSH URLs are refused.
+    assert!(args::parse_remote("ssh://git@10.0.2.2/--upload-pack=evil").is_err());
+    assert!(args::parse_remote("git@10.0.2.2:-oProxyCommand=evil").is_err());
+    assert!(args::parse_remote("ssh://git@10.0.2.2/").is_err());
+    assert!(args::parse_remote("ftp://10.0.2.2/repo.git").is_err());
+
+    // 4. Explicit `--ssh-pin` requirement cites MC-11.6.
+    let err_msg = args::require_ssh_pin(&r1, None).unwrap_err();
+    assert!(err_msg.contains("MC-11.6") && err_msg.contains("--ssh-pin"), "got: {err_msg}");
+    let pin_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let words = args::split(&format!("clone --depth 1 --ssh-pin {pin_hex} git@10.0.2.2:repo.git ram:dst")).unwrap();
+    let opts = args::parse(&words).unwrap();
+    assert!(opts.ssh_pin.is_some());
+    assert!(args::require_ssh_pin(&r1, opts.ssh_pin).is_ok());
+
+    let sk_words = args::split("ssh-key git@10.0.2.2:2222").unwrap();
+    let sk_opts = args::parse(&sk_words).unwrap();
+    assert_eq!(sk_opts.command, args::Command::SshKey { host: "10.0.2.2".into(), port: 2222 });
+
+    // 5. `.mgit/config` persists `ssh-pin` across `clone` -> `fetch`.
+    let mut fs = MemFs::default();
+    fs.mkdir(".mgit").unwrap();
+    fs.write_file(".mgit/HEAD", b"0123456789abcdef0123456789abcdef01234567\n").unwrap();
+    checkout::save_ssh_pin(&mut fs, "ssh://git@10.0.2.2:2222/repo.git", "refs/heads/main", opts.ssh_pin.unwrap()).unwrap();
+    let loaded = checkout::read_repo_state(&mut fs).unwrap();
+    assert_eq!(loaded.ssh_pin, opts.ssh_pin);
+
+    // 6. Stateful `pkt_section_end` frames advertisement without consuming trailing stream bytes.
+    let mut stream = Vec::new();
+    pkt::encode_line("# service=git-upload-pack", &mut stream).unwrap();
+    pkt::encode_flush(&mut stream);
+    pkt::encode_line("0123456789abcdef0123456789abcdef01234567 refs/heads/main", &mut stream).unwrap();
+    pkt::encode_flush(&mut stream);
+    let expected_end = stream.len();
+    stream.extend_from_slice(b"trailing_bytes_for_next_phase");
+    for cut in 0..expected_end {
+        assert_eq!(protocol::pkt_section_end(&stream[..cut]).unwrap(), None);
+    }
+    assert_eq!(protocol::pkt_section_end(&stream).unwrap(), Some(expected_end));
+}

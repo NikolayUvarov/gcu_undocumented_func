@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Build and stage the MIND Core ports sysroot (`libmind_posix.a`, `libz.a`, headers, and `.pc` metadata)
-# into `ports/target/sysroot/<arch>/` for `x86_64-unknown-mind` and/or `aarch64-unknown-mind`
-# (650-DEV-0002, 650-DEV-0003, 650-DEV-0007). Kept strictly outside `02_build.sh` per issue 264.
+# Build and stage the MIND Core ports sysroot (`libmind_posix.a`, `libz.a`, `libpng16.a`/`libpng.a`, `libsqlite3.a`,
+# headers, and `.pc` metadata) into `ports/target/sysroot/<arch>/` for `x86_64-unknown-mind` and/or
+# `aarch64-unknown-mind` (650-DEV-0002, 650-DEV-0003, 650-DEV-0007, 650-DEV-0009).
+# Kept strictly outside `02_build.sh` per issue 264.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 POSIX_DIR="${PORTS_DIR}/posix"
 ZLIB_DIR="${PORTS_DIR}/zlib"
+LIBPNG_DIR="${PORTS_DIR}/libpng"
+SQLITE_DIR="${PORTS_DIR}/sqlite"
 
 ARCHS=()
 while [[ $# -gt 0 ]]; do
@@ -73,6 +76,55 @@ Version: 1.3.1
 
 Requires:
 Libs: -L\${libdir} -lz
+Cflags: -I\${includedir}
+EOF
+
+    # Build first-party safe-Rust `libpng16.a` (`ports/libpng/`, 650-DEV-0009).
+    "${SCRIPT_DIR}/mind-cargo" staticlib \
+        --arch "${arch}" \
+        --manifest-path "${LIBPNG_DIR}/Cargo.toml" \
+        -o "${sysroot}/lib/libpng16.a"
+    cp "${sysroot}/lib/libpng16.a" "${sysroot}/lib/libpng.a"
+
+    mkdir -p "${sysroot}/include/libpng16"
+    cp "${LIBPNG_DIR}/include/pngconf.h" "${sysroot}/include/pngconf.h"
+    cp "${LIBPNG_DIR}/include/png.h" "${sysroot}/include/png.h"
+    cp "${LIBPNG_DIR}/include/pngconf.h" "${sysroot}/include/libpng16/pngconf.h"
+    cp "${LIBPNG_DIR}/include/png.h" "${sysroot}/include/libpng16/png.h"
+
+    cat > "${sysroot}/lib/pkgconfig/libpng16.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include/libpng16
+
+Name: libpng
+Description: MIND Core first-party PNG codec (libpng 1.6 ABI)
+Version: 1.6.43
+Requires.private: zlib
+Libs: -L\${libdir} -lpng16 -lz
+Cflags: -I\${includedir}
+EOF
+    cp "${sysroot}/lib/pkgconfig/libpng16.pc" "${sysroot}/lib/pkgconfig/libpng.pc"
+
+    # Build first-party safe-Rust `libsqlite3.a` (`ports/sqlite/`, 650-DEV-0009).
+    "${SCRIPT_DIR}/mind-cargo" staticlib \
+        --arch "${arch}" \
+        --manifest-path "${SQLITE_DIR}/Cargo.toml" \
+        -o "${sysroot}/lib/libsqlite3.a"
+
+    cp "${SQLITE_DIR}/include/sqlite3.h" "${sysroot}/include/sqlite3.h"
+
+    cat > "${sysroot}/lib/pkgconfig/sqlite3.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: SQLite
+Description: MIND Core first-party embedded SQL database engine (SQLite 3 ABI)
+Version: 3.46.1
+Libs: -L\${libdir} -lsqlite3
 Cflags: -I\${includedir}
 EOF
 

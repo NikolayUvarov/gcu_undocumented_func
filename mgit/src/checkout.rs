@@ -12,7 +12,7 @@ use crate::object::{
     MODE_FILE_GROUP_WRITABLE, MODE_GITLINK, MODE_SYMLINK,
 };
 use crate::pack::PackStore;
-use crate::sha1::{git_hash, ObjectId, ObjectKind};
+use crate::sha1::{git_hash_checked, parse_hex_32, CollisionInfo, ObjectId, ObjectKind};
 
 pub const MAX_TREE_DEPTH: usize = 32;
 pub const MAX_TAG_DEPTH: usize = 8;
@@ -48,6 +48,7 @@ pub enum Error<E> {
     ReadBackMismatch { path: String, expected: ObjectId, actual: ObjectId },
     NotARepository,
     CorruptMetadata(&'static str),
+    Sha1Collision(CollisionInfo),
 }
 
 /// Non-representable entry skipped when `--skip-unsupported` is explicitly enabled.
@@ -86,6 +87,7 @@ pub struct RepoState {
     pub head: Option<ObjectId>,
     pub url: Option<String>,
     pub tracked_ref: Option<String>,
+    pub ssh_pin: Option<[u8; 32]>,
     pub shallows: Vec<ObjectId>,
     pub index: Vec<IndexEntry>,
 }
@@ -110,7 +112,7 @@ pub fn load_local_object<F: CheckoutFs>(
     for entry in index {
         if entry.oid == oid {
             if let Ok(bytes) = fs.read_file(&entry.path) {
-                if git_hash(ObjectKind::Blob, &bytes) == oid {
+                if git_hash_checked(ObjectKind::Blob, &bytes) == Ok(oid) {
                     return Some((ObjectKind::Blob, bytes));
                 }
             }
@@ -127,6 +129,7 @@ pub fn read_repo_state<F: CheckoutFs>(fs: &mut F) -> Result<RepoState, Error<F::
 
     let mut url = None;
     let mut tracked_ref = None;
+    let mut ssh_pin = None;
     if let Ok(cfg_bytes) = fs.read_file(".mgit/config") {
         let cfg = core::str::from_utf8(&cfg_bytes).map_err(|_| Error::CorruptMetadata("non-UTF-8 .mgit/config"))?;
         for line in cfg.lines() {
@@ -134,6 +137,8 @@ pub fn read_repo_state<F: CheckoutFs>(fs: &mut F) -> Result<RepoState, Error<F::
                 url = Some(String::from(u.trim()));
             } else if let Some(r) = line.strip_prefix("ref ") {
                 tracked_ref = Some(String::from(r.trim()));
+            } else if let Some(p) = line.strip_prefix("ssh-pin ") {
+                ssh_pin = Some(parse_hex_32(p.trim()).ok_or(Error::CorruptMetadata("bad ssh-pin in .mgit/config"))?);
             }
         }
     }
@@ -164,7 +169,7 @@ pub fn read_repo_state<F: CheckoutFs>(fs: &mut F) -> Result<RepoState, Error<F::
         }
     }
 
-    Ok(RepoState { head: Some(head), url, tracked_ref, shallows, index })
+    Ok(RepoState { head: Some(head), url, tracked_ref, ssh_pin, shallows, index })
 }
 
 struct PlannedFile {
@@ -325,7 +330,7 @@ pub fn checkout_commit<F: CheckoutFs>(
         let mut already_valid = false;
         if existing_by_path.get(item.path.as_str()) == Some(&item.oid) {
             if let Ok(current_bytes) = fs.read_file(&item.path) {
-                if git_hash(ObjectKind::Blob, &current_bytes) == item.oid {
+                if git_hash_checked(ObjectKind::Blob, &current_bytes).map_err(Error::Sha1Collision)? == item.oid {
                     already_valid = true;
                 }
             }
@@ -341,7 +346,7 @@ pub fn checkout_commit<F: CheckoutFs>(
             files_written += 1;
 
             let read_back = fs.read_file(&item.path).map_err(Error::Fs)?;
-            let actual = git_hash(ObjectKind::Blob, &read_back);
+            let actual = git_hash_checked(ObjectKind::Blob, &read_back).map_err(Error::Sha1Collision)?;
             if actual != item.oid {
                 return Err(Error::ReadBackMismatch { path: item.path.clone(), expected: item.oid, actual });
             }
@@ -387,7 +392,18 @@ pub fn checkout_commit<F: CheckoutFs>(
         index_text.push_str(&format!("{:06o} {} {}\n", entry.mode, entry.oid, entry.path));
     }
 
-    let config_text = format!("url {}\nref {}\n", remote_url, tracked_ref);
+    let mut config_text = format!("url {}\nref {}\n", remote_url, tracked_ref);
+    if let Some(pin) = existing.and_then(|s| s.ssh_pin) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut hex = [0u8; 64];
+        for (i, &b) in pin.iter().enumerate() {
+            hex[i * 2] = HEX[(b >> 4) as usize];
+            hex[i * 2 + 1] = HEX[(b & 0x0F) as usize];
+        }
+        config_text.push_str("ssh-pin ");
+        config_text.push_str(core::str::from_utf8(&hex).unwrap_or(""));
+        config_text.push('\n');
+    }
     let head_text = format!("{}\n", commit_oid);
 
     fs.write_file(".mgit/config", config_text.as_bytes()).map_err(Error::Fs)?;
@@ -407,6 +423,29 @@ pub fn checkout_commit<F: CheckoutFs>(
     })
 }
 
+/// Records or updates `ssh-pin <64-hex>` in `.mgit/config` after an SSH clone or fetch.
+pub fn save_ssh_pin<F: CheckoutFs>(
+    fs: &mut F,
+    remote_url: &str,
+    tracked_ref: &str,
+    pin: [u8; 32],
+) -> Result<(), Error<F::Error>> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = [0u8; 64];
+    for (i, &b) in pin.iter().enumerate() {
+        hex[i * 2] = HEX[(b >> 4) as usize];
+        hex[i * 2 + 1] = HEX[(b & 0x0F) as usize];
+    }
+    let text = format!(
+        "url {}\nref {}\nssh-pin {}\n",
+        remote_url,
+        tracked_ref,
+        core::str::from_utf8(&hex).unwrap_or("")
+    );
+    fs.write_file(".mgit/config", text.as_bytes()).map_err(Error::Fs)?;
+    fs.flush().map_err(Error::Fs)
+}
+
 /// Offline verification (`mgit verify <dir>`): checks `.mgit/HEAD`'s commit and every tracked file's Git blob SHA-1.
 pub fn verify_worktree<F: CheckoutFs>(fs: &mut F) -> Result<(ObjectId, usize), Error<F::Error>> {
     let state = read_repo_state(fs)?;
@@ -419,7 +458,7 @@ pub fn verify_worktree<F: CheckoutFs>(fs: &mut F) -> Result<(ObjectId, usize), E
     }
     for entry in &state.index {
         let bytes = fs.read_file(&entry.path).map_err(Error::Fs)?;
-        let actual = git_hash(ObjectKind::Blob, &bytes);
+        let actual = git_hash_checked(ObjectKind::Blob, &bytes).map_err(Error::Sha1Collision)?;
         if actual != entry.oid {
             return Err(Error::ReadBackMismatch { path: entry.path.clone(), expected: entry.oid, actual });
         }

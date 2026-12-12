@@ -62,6 +62,36 @@ if(PC_HOST_LEAK_FOUND)
     message(FATAL_ERROR "Host /usr/lib/pkgconfig leaked into MIND cross pkg-config")
 endif()
 
+# 650-DEV-0009: Unmodified CMake `find_package(PNG REQUIRED)` (`PNG::PNG`) and `find_package(SQLite3 REQUIRED)`
+# (`SQLite::SQLite3`), plus `pkg_check_modules` for `libpng16` and `sqlite3`, strictly inside `${MIND_SYSROOT_DIR}`.
+find_package(PNG 1.6 REQUIRED)
+if(NOT PNG_VERSION_STRING STREQUAL "1.6.43")
+    message(FATAL_ERROR "Expected sysroot PNG_VERSION_STRING 1.6.43, got '${PNG_VERSION_STRING}'")
+endif()
+string(FIND "${PNG_PNG_INCLUDE_DIR}" "${MIND_SYSROOT_DIR}" _png_inc_pos)
+string(FIND "${PNG_LIBRARY}" "${MIND_SYSROOT_DIR}" _png_lib_pos)
+if(NOT _png_inc_pos EQUAL 0 OR NOT _png_lib_pos EQUAL 0)
+    message(FATAL_ERROR "PNG leaked outside MIND sysroot (${MIND_SYSROOT_DIR}): inc='${PNG_PNG_INCLUDE_DIR}' lib='${PNG_LIBRARY}'")
+endif()
+
+find_package(SQLite3 3.46 REQUIRED)
+if(NOT SQLite3_VERSION STREQUAL "3.46.1")
+    message(FATAL_ERROR "Expected sysroot SQLite3_VERSION 3.46.1, got '${SQLite3_VERSION}'")
+endif()
+string(FIND "${SQLite3_INCLUDE_DIRS}" "${MIND_SYSROOT_DIR}" _sql_inc_pos)
+string(FIND "${SQLite3_LIBRARIES}" "${MIND_SYSROOT_DIR}" _sql_lib_pos)
+if(NOT _sql_inc_pos EQUAL 0 OR NOT _sql_lib_pos EQUAL 0)
+    message(FATAL_ERROR "SQLite3 leaked outside MIND sysroot (${MIND_SYSROOT_DIR}): inc='${SQLite3_INCLUDE_DIRS}' lib='${SQLite3_LIBRARIES}'")
+endif()
+
+pkg_check_modules(PC_PNG REQUIRED IMPORTED_TARGET libpng16>=1.6)
+pkg_check_modules(PC_SQLITE REQUIRED IMPORTED_TARGET sqlite3>=3.46)
+string(FIND "${PC_PNG_LIBDIR}" "${MIND_SYSROOT_DIR}" _pc_png_pos)
+string(FIND "${PC_SQLITE_LIBDIR}" "${MIND_SYSROOT_DIR}" _pc_sql_pos)
+if(NOT _pc_png_pos EQUAL 0 OR NOT _pc_sql_pos EQUAL 0)
+    message(FATAL_ERROR "pkg-config libpng16/sqlite3 leaked outside MIND sysroot")
+endif()
+
 add_library(guest_c11_wide STATIC c11_wide_posix.c)
 target_compile_options(guest_c11_wide PRIVATE -O2 -Wall -Wextra)
 
@@ -69,9 +99,13 @@ add_library(guest_zlib_check STATIC zlib_check.c)
 target_compile_options(guest_zlib_check PRIVATE -O2 -Wall -Wextra)
 target_link_libraries(guest_zlib_check PUBLIC ZLIB::ZLIB)
 
+add_library(guest_png_sqlite STATIC png_sqlite_check.cpp)
+target_compile_options(guest_png_sqlite PRIVATE -O2 -Wall -Wextra)
+target_link_libraries(guest_png_sqlite PUBLIC PNG::PNG SQLite::SQLite3)
+
 add_library(guest_cxx23_fs STATIC cxx23_streams_fs.cpp)
 target_compile_options(guest_cxx23_fs PRIVATE -O2 -Wall -Wextra)
 
 mind_add_executable(cmkguest main.cpp)
 target_compile_options(cmkguest PRIVATE -O2 -Wall -Wextra)
-target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check)
+target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite)
