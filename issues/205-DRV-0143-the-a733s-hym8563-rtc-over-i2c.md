@@ -1,6 +1,6 @@
 # 205-DRV-0143 — the A733's HYM8563 RTC over I2C
 
-**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** open (2026-12-11) · **Blocked by:** an I2C binding agreed with MOB / KRN · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
+**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** in progress (2026-12-12, standalone register model) · **Blocked by:** 205-KRN-0360 and the I2C transport · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -23,3 +23,21 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
 - [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md): the inventory.
 - `issues/requests-DRV.md`: MOB's request, now numbered here.
+
+## Progress (2026-12-12)
+
+MOB identified the Linux binding and prepared a standalone HYM8563 register
+model with bounded snapshots and checked calendar programming. Ten host cases
+passed against the existing UTC helpers, including every day in 2000–2099,
+torn reads, voltage loss and interrupted writes. The isolated no_std model
+compiled for AArch64 and x86_64. No runtime path is wired. No physical time,
+battery, oscillator, century-bit behaviour or restart result is claimed.
+
+KRN numbered the binding 205-KRN-0360. The isolated check in c37d832de
+(fast-test 1cc476e32) selected bus 31, CCU 11 and pins 15 in both
+captured trees. Both had 85 nodes and no omissions. Three host binding
+tests, 16 node tests, 14 FDT tests and five USB tree tests passed. The
+CCU page is shared, and the controller page is separate. Under Ubuntu
+the HYM8563 on bus 15 at 0x51 advanced, with PL10/11 on s_twi2.
+The MIND trial still used a clock in memory and UTC over the cable.
+The binding is not yet wired to init or an I2C service.

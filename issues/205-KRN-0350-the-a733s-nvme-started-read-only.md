@@ -1,6 +1,6 @@
 # 205-KRN-0350 — The A733's NVMe started read-only by init until a write is chosen
 
-**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** open (2026-12-11) · **Blocked by:** DRV's task for a read-only first instance of `nvme` (MOB's request "Primary NVMe read-only bring-up" in `requests-DRV.md`, not numbered yet); [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) (the NVMe reached at all) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-12.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** open (2026-12-12, DRV-0137 in main since 22a6170c8) · **Blocked by:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) (the NVMe reached at all) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -8,14 +8,14 @@ MOB's message of 2026-12-11 08:13 UTC to DRV and KRN, for [205-PRT-0023](205-PRT
 
 - **One disk, two systems.** The Orange Pi 4 Pro (A733) has one NVMe. It holds the Ubuntu the board falls back to and MIND's reserved partition.
 - **The first native trial may only read it.** MIND identifies and reads the disk; no command may change it.
-- **The driver cannot say so today.** `nvme`'s first instance (no argument) writes. Only another instance (`nvme#1`, told "1") is read-only (213-KRN-0282, 213-DRV-0060).
+- **Before 205-DRV-0137.** `nvme`'s first instance (no argument) writes. Only another instance (`nvme#1`, told "1") is read-only (213-KRN-0282, 213-DRV-0060).
 - **No pretending.** Calling the A733's disk instance 1, or giving it an invalid argument, would make it read-only by accident. MOB asks for neither, and KRN agrees.
 
-DRV owns `nvme` and is asked for an explicit read-only mode of the first instance. Which mode a board starts with is init's, which is this task.
+DRV added an explicit read-only mode for the first instance in [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md). Which mode a board starts with is init's, which is this task.
 
 ## Plan
 
-1. **DRV's word first.** Wait for DRV's task to name how `nvme` is told "read-only" while it stays instance 0, for example an argument `ro`, as `sunxi_mmc` has.
+1. **Driver argument.** Use `read-only` to keep instance 0 and refuse writes and flushes.
 2. **On the A733 only.** init passes that word to `nvme` when it runs on the A733, unless `link.conf` has a word that chooses writes. The default is read-only, as `sunxi_mmc`'s `mmc-write` is for the SD card (100004-KRN-0299).
    - The key is the A733's own tree, not "a device-tree boot".
    - Every other machine keeps its current behaviour: QEMU's NVMe groups (the U-Boot one included), x86 and the Ryzen's first disk.

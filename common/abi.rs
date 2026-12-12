@@ -209,6 +209,8 @@ pub const FEATURE_AVX: u64 = 2; // x86: AVX and AVX2 registers are saved per tas
 pub const FEATURE_AVX512: u64 = 4; // x86: AVX-512's ZMM and opmask registers are saved per task
 pub const FEATURE_AMX: u64 = 8; // x86: AMX's tile configuration and tiles are saved per task
 pub const FEATURE_SEEDED: u64 = 16; // the kernel's generator has a seed: SYSCALL_RANDOM answers (100000-KRN-0279)
+pub const FEATURE_SHA2: u64 = 32; // aarch64: SHA256H, SHA256H2, SHA256SU0 and SU1 at EL0 (ID_AA64ISAR0_EL1.SHA2, 310-KRN-0351)
+// FEATURE_SHA2 keeps ABI 46: every earlier kernel left the bit clear, which reads as "not offered" (MC-12.7, 310-KRN-0351).
 #[derive(Clone, Copy)] #[repr(C)] pub struct SyscallMailbox { pub syscall_num: usize, pub arg1: usize, pub arg2: usize, pub result: usize, pub msg: [usize; 4], }
 impl SyscallMailbox { pub const EMPTY: Self = Self { syscall_num: 0, arg1: 0, arg2: 0, result: 0, msg: [0; 4] }; }
 

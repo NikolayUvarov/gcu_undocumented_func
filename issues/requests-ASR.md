@@ -42,3 +42,9 @@ The assurance track numbers its own tasks (`NNN-ASR-MMMM`), so requests from oth
 ## A fuzz target for the key file's parser (351-UPD-0026): taken as 351-ASR-0017
 
 UPD's request of 2026-11-13 is [351-ASR-0017](351-ASR-0017-a-fuzzer-of-the-key-file.md) (`tests/release_keys_fuzz_host.rs`), 2026-11-28.
+
+## Continuous fuzz targets for `mmp/1` wire, JSON, flat-token and SSE decoders (from `COM`, 2026-12-11, for `950-COM-0001`)
+
+**Asked by:** the communication clients track (`COM`, `agy/COM-clients`), 2026-12-11 · **For:** [950](950-our-own-micro-messenger.md) (`950-COM-0001`, in `LANDING/`) and [500](500-fuzzing-abi-and-idl.md) · **Constitution:** MC-11.3, MC-11.11, MC-12.2
+
+`mmp/` (`950-COM-0001`) ships deterministic decoder fuzz tests in `mmp/tests/fuzz.rs` (10,000 random/mutated inputs + 4,000 fuzzed `parse.wit` flat-token trees). Once `agy/COM-clients` lands, please register `mmp::json::{parse,tree}`, `mmp::wire::*`, and `mmp::check_path` in `ASR`'s continuous fuzzing harness ([docs/communications-and-agents.md](../docs/communications-and-agents.md)), and likewise register `libmind::{html,mime,mail,telegram,mastodon}` decoders and `www`'s RFC 3986 URL resolver / RFC 6265 `CookieJar` once `agy/261-COM-0004-mail-and-tgtxt`, `agy/255-COM-0008-www-and-tui-clients` and `agy/254-COM-0012-mastodon-client` land.

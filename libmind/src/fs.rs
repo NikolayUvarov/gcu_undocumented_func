@@ -107,11 +107,13 @@ pub fn use_endpoint(endpoint: Endpoint) {
     if let Some(c) = unsafe { &mut *STATE.0.get() } { c.roots = [None; ROOTS]; }
 }
 
-// With a scoped client (`use_scope`): the volume and the directory its root stands for.
-struct Base { volume: [u8; 16], volume_len: usize, dir: [u8; 255], dir_len: usize }
+// With a scoped client (`use_scope`): the volume and the directory its root stands for, and the volume the client's
+// root is asked of (the scope's own, `use_scope_at`).
+struct Base { volume: [u8; 16], volume_len: usize, dir: [u8; 255], dir_len: usize, asked: [u8; 16], asked_len: usize }
 impl Base {
     fn volume(&self) -> &str { core::str::from_utf8(&self.volume[..self.volume_len]).unwrap_or("") }
     fn dir(&self) -> &str { core::str::from_utf8(&self.dir[..self.dir_len]).unwrap_or("") }
+    fn asked(&self) -> &str { core::str::from_utf8(&self.asked[..self.asked_len]).unwrap_or("") }
 }
 struct BaseCell(UnsafeCell<Option<Base>>);
 unsafe impl Sync for BaseCell {}
@@ -120,25 +122,31 @@ static BASE: BaseCell = BaseCell(UnsafeCell::new(None));
 /// Sends later calls to a client confined to one directory (`Dir::scope`; the shell lends one for `REQUEST_FILE`).
 /// `base` (`data`, `ram:`, `ram:notes`) is the directory its root stands for, so the program keeps using full paths;
 /// paths outside it fail with `Denied` (vfs_server would refuse them anyway).
-pub fn use_scope(endpoint: Endpoint, base: &str) {
+pub fn use_scope(endpoint: Endpoint, base: &str) { use_scope_at(endpoint, base, base) }
+
+/// As `use_scope`, for a client whose directory is `at` (`ram:link`) while the program names it `base` (`data/link`):
+/// init may place a service's directory elsewhere, as link's on a live boot (205-KRN-0346).
+pub fn use_scope_at(endpoint: Endpoint, base: &str, at: &str) {
     use_endpoint(endpoint);
     let (volume, dir) = split(base);
     let dir = dir.trim_end_matches('/');
-    let mut b = Base { volume: [0; 16], volume_len: volume.len().min(16), dir: [0; 255], dir_len: dir.len().min(255) };
+    let asked = split(at).0;
+    let mut b = Base { volume: [0; 16], volume_len: volume.len().min(16), dir: [0; 255], dir_len: dir.len().min(255), asked: [0; 16], asked_len: asked.len().min(16) };
     b.volume[..b.volume_len].copy_from_slice(&volume.as_bytes()[..b.volume_len]);
     b.dir[..b.dir_len].copy_from_slice(&dir.as_bytes()[..b.dir_len]);
+    b.asked[..b.asked_len].copy_from_slice(&asked.as_bytes()[..b.asked_len]);
     unsafe { *BASE.0.get() = Some(b); }
 }
 
-/// A path as this process's client sees it: the volume, and the path below the root the client gets.
+/// A path as this process's client sees it: the volume asked of the client, and the path below the root it gets.
 fn locate(path: &str) -> Result<(&str, &str)> {
     let (volume, rest) = split(path);
     let Some(base) = (unsafe { &*BASE.0.get() }) else { return Ok((volume, rest)) };
     if !volume.eq_ignore_ascii_case(base.volume()) { return Err(Error::Denied); }
     let dir = base.dir();
-    if dir.is_empty() { return Ok((volume, rest)); }
+    if dir.is_empty() { return Ok((base.asked(), rest)); }
     match rest.get(..dir.len()) {
-        Some(head) if head.eq_ignore_ascii_case(dir) && (rest.len() == dir.len() || rest.as_bytes()[dir.len()] == b'/') => Ok((volume, rest[dir.len()..].trim_start_matches('/'))),
+        Some(head) if head.eq_ignore_ascii_case(dir) && (rest.len() == dir.len() || rest.as_bytes()[dir.len()] == b'/') => Ok((base.asked(), rest[dir.len()..].trim_start_matches('/'))),
         _ => Err(Error::Denied),
     }
 }
