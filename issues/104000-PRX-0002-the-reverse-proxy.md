@@ -1,6 +1,6 @@
 # 104000-PRX-0002 — The reverse proxy: `unred-rs`'s route table, balancing and health checks, the HTTP and TLS frontends
 
-**Type:** service · **Owner:** `PRX` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Main task:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1
+**Type:** service · **Owner:** `PRX` · **Priority:** P1 · **Status:** in progress (2026-12-12) · **Blocked by:** — · **Main task:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1
 
 ## Problem
 
@@ -26,3 +26,22 @@
 ## Related
 
 [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md); `_reconcilia/unRedirector-rust` (README.md, MIGRATION.md, docs/).
+
+## Progress (2026-12-12)
+
+- **`unred/src/routing.rs`:** `unred-rs`'s route table ported (`rulesURL`, port rules, longest prefix, `!`, weighted pools in tiers). Its `routing.rs` tests are ported (`tests/unred_routing_host.rs`, 5).
+- **`unred/src/config.rs`:** `listen-proxy-http`, `rules`, `rulesURL`, `balancer-weight` and `balancerHealth` read as `unred-rs` reads them; `file://`, `regExpRules`, `configs`, `host-retry` and `active` probes refused by name.
+- **`unred/src/health.rs`:** passive health (`tests/unred_health_host.rs`, 2).
+- **`main.rs`:**
+  - the reverse proxy served beside the forward proxy, the head rewritten with `X-Forwarded-*`;
+  - `https` upstreams through `tls` (`tls.wit` 2.0's `start` and `connected`), their certificate checked against the roots.
+- **QEMU:** the `net` suite's `proxy_check` adds the reverse proxy on 8080:
+  - a two-member pool taking turns, the prefix stripped and `X-Forwarded-For` set;
+  - an `https` upstream with the `tls` suite's test CA;
+  - a 404.
+
+  It passed on x86_64 and aarch64 (QEMU, `--suites proxy`, LEG9, 2026-12-12). The x86 machine needs RDRAND: without it, `tls` refuses the upstream with `NoEntropy`, which `unred` now logs.
+- **Left:**
+  - the TLS frontend (`listen-https`, `certs`) through `tls`'s server role;
+  - `host-retry`;
+  - active health checks.
