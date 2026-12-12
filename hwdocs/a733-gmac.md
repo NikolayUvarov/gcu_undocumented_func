@@ -89,11 +89,20 @@ extended register A012 = 00d0, settle 100 ms; clear bit 15 of extended 27
 access uses clause-22 registers 1e/1f. Other bits of 27 and 0c are retained.
 The MIND driver checks all three readbacks and restores the selector before
 starting DMA; a failure refuses the start. LED-only vendor writes are not
-needed for the data path and are omitted. Native DHCP with this change is
-pending; MAC TX-good counters alone did not establish delivery to a peer.
+needed for the data path and are omitted. MAC TX-good counters alone did not establish delivery to a peer.
 
 The 92ac1eed6 native run then completed DHCP after the PHY clock setup.
 Its prior extended values were A012=00c8, 27=e810, 0c=8000. Incoming 600/600
 1472-byte echoes and outgoing 10/10 1400-byte echoes passed; verified TLS 1.3
 fetched 26665 bytes from the owner's Effector server. See 205-DRV-0140 for
-exact component IDs and evidence boundaries. Reconnection remains untested.
+exact component IDs and evidence boundaries. Physical cable reconnection remains untested.
+
+## MAC-only restart
+
+0156de4dd keeps an already negotiated full-duplex link when the YT8531
+clock fields match, the local advertisement matches the supported profile,
+the PHY is negotiating automatically with no fault and a common mode is
+present. Otherwise it programs the profile and requests negotiation.
+The MAC and its rings are still reset. A cold PHY still gets the full
+clock sequence. See [the board runs](../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#warm-restart-under-traffic--2026-12-12)
+for the separate steady-state, restart and TCP observations.

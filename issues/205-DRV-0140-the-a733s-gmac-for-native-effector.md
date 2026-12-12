@@ -1,6 +1,6 @@
 # 205-DRV-0140 — the A733's GMAC (dwmac 5.20), for native Effector over Ethernet
 
-**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, bidirectional ping and TLS passed) · **Blocked by:** [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, bidirectional ping, verified TLS and a TCP stream across driver replacement passed) · **Blocked by:** [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md), [Live private state](requests-KRN.md#writable-private-effector-state-on-an-a733-live-boot-mob-2026-12-12) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -128,6 +128,46 @@ ring attached again and the same address confirmed after 12021/12031 ms.
 Zero established connections were held. This measures a driver restart,
 not cable removal, a TCP session or a network agent heartbeat.
 
-The next candidate preserves an already configured YT8531 link on MAC reset
+Candidate 0156de4dd preserves an already configured YT8531 link on MAC reset
 only with the checked clock, matching local advertisements, completed
 negotiation and a full-duplex partner. Otherwise it still negotiates.
+
+### Warm restart under traffic — 2026-12-12
+
+The installed 88d375da ISO above remained unchanged. After fast-test
+169b39a79, the AArch64 service from 0156de4dd (SHA-256
+b6f0a8c0b66d6bd81ae7eebd482382aa4505ad8163ed979ac8c3bcb177997659)
+ran from ram:link/ in developer mode. Init logged the same digest and
+marked it unverified. A reboot loses the replacement. All twelve driver
+host cases passed, including a matching profile and renegotiation on
+mismatch, fault or missing partner.
+
+- Operation 12354 kept 1000 Mbit/s full duplex. From first DMA stop to
+  netstack reattachment took 277 ms. All 220 inbound DF echoes of 1472
+  bytes at 200 ms intervals returned, maximum RTT 110.729 ms.
+- Replacements 12362/12363/12364 kept the link and DHCP address. Log
+  12365 shows reattachment after 276/272/266 ms. At a requested 50 ms
+  interval, 1047 of 1050 replies arrived, maximum RTT 204.530 ms. The
+  three gaps (224, 448, 672) coincided with the three replacements.
+- Without a replacement, 1800/1800 then 2400/2400 returned at that
+  requested interval, p99 15.9 ms for each. Maxima 1889.202 and 1987.159
+  ms include pauses in the sending host. In the second run the two ping
+  processes targeting the board and gateway both show the same three
+  roughly two-second gaps between sends. This does not localize the
+  long RTT to the board. The driver reported zero drops (12372/12375).
+- The shell received 64 KiB, 1 MiB and 4 MiB over separate LAN HTTP
+  connections (12378–12380). The last took 5422 ms in the stack. During
+  a new single 4 MiB download, the server triggered replacement 12395
+  after writing the first MiB. Log 12396 shows a missed kick, DMA stopped
+  at 4676.273 s, the ring attached at 4676.306 s and the original socket
+  closed at 4680.777 s with 4096 KiB in 5841 ms. The client reported
+  4194367 bytes including 63 header bytes (12399/12400). This checks
+  length and continuity only. The cable's separate file transfer checks
+  content by SHA-256.
+
+The agent cannot enroll from this ISO. Operation 12298 records NO POLICY,
+NO NETWORK GRANT, no data/effector directory and refused private directories.
+Operation 12376 confirms an empty network policy. The package needs explicit
+pinned owner configuration and an endpoint grant. KRN/EFF still need the
+separate writable state and audit scopes. Physical Ethernet reconnection,
+agent heartbeats, persistent updates and recovery remain open.
