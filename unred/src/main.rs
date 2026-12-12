@@ -54,7 +54,7 @@ fn answer(status: u16, why: &str) -> Vec<u8> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Phase { Head, Opening, Relay, Closing }
+enum Phase { Head, Opening, Relay, Closing, Again }
 
 /// The far side of a connection: a TCP socket, or a TLS session through `tls` for an https upstream (104000-PRX-0002),
 /// its certificate checked against the roots for the upstream's name.
@@ -80,7 +80,19 @@ struct Conn {
     up: Vec<u8>, down: Vec<u8>, // waiting for the upstream, waiting for the client
     target: String, kind: &'static str, status: u16, why: &'static str,
     since: u64, moved: u64, sent_up: u64, sent_down: u64, client_done: bool, upstream_done: bool,
+    retry: Option<Retry>, // a reverse request with no body, while host-retry allows sending it again
+    plan: Option<Plan>,   // what is being opened, or waits in Again to be
 }
+
+/// A request `host-retry` may send again after its upstream could not be reached (unred-rs: a DNS or TCP connect
+/// failure only, never TLS's, never once the upstream took bytes): its head, the tries left, the last target and when.
+struct Retry { head: Vec<u8>, left: u32, last: String, at: u64 }
+
+/// An upstream to open: TLS or not, its name, address and port, the bytes it gets first, and its key, the pool member
+/// or host:port, which tells the same target tried again.
+struct Plan { tls: bool, host: String, address: u32, port: u16, first: Vec<u8>, key: String }
+
+const SAME_TARGET_MS: u64 = 1000; // unred-rs's pause before the same target is tried again
 
 impl Conn {
     fn refuse(&mut self, r: Refused) {
@@ -124,15 +136,24 @@ impl Conn {
         }
     }
 
-    // A reverse proxy's head, once whole: its route, the upstream resolved and opened, or refused (104000-PRX-0002).
-    fn routed(&mut self, router: &mut routing::Router, health: &health::Registry) {
+    // A reverse proxy's head, once whole: routed and opened, or refused (104000-PRX-0002).
+    fn routed(&mut self, router: &mut routing::Router, health: &mut health::Registry, host_retry: u32) {
         let Some(end) = head::end(&self.up) else {
             if self.up.len() > head::HEAD_MAX { self.refuse(Refused { status: 431, why: "the request head is too large" }); }
             return;
         };
         let rest = self.up.split_off(end);
         let head = core::mem::take(&mut self.up);
-        let asked = match head::routed(&head) { Ok(a) => a, Err(r) => return self.refuse(r) };
+        if rest.is_empty() && host_retry > 0 && head::bodiless(&head) {
+            self.retry = Some(Retry { head: head.clone(), left: host_retry, last: String::new(), at: 0 });
+        }
+        self.route(&head, rest, router, health);
+    }
+
+    // The head's route, chosen by the members' health now, and its upstream opened; or a 1 s wait first when the
+    // route is the target that just failed.
+    fn route(&mut self, head: &[u8], rest: Vec<u8>, router: &mut routing::Router, health: &mut health::Registry) {
+        let asked = match head::routed(head) { Ok(a) => a, Err(r) => return self.refuse(r) };
         self.kind = "ROUTE";
         self.target = format!("{}{}", asked.host, asked.target);
         let at = now();
@@ -142,47 +163,94 @@ impl Conn {
             Err(why) => return self.refuse(Refused { status: 400, why }),
         };
         let host = route.target.host.clone();
+        let port = route.target.port;
         self.member = route.member.clone();
+        let key = route.member.clone().unwrap_or_else(|| format!("{host}:{port}"));
         let address = match rules::address(&host) {
             Some(a) => a,
-            None => match socket::resolve(STACK, &host, 0, 0, RESOLVE_MS) { Ok(Ok(a)) => a, _ => return self.refuse(Refused { status: 502, why: "the upstream's name does not resolve" }) },
+            None => match socket::resolve(STACK, &host, 0, 0, RESOLVE_MS) {
+                Ok(Ok(a)) => a,
+                _ => { self.plan = Some(Plan { tls: route.target.tls, host, address: 0, port, first: Vec::new(), key }); return self.unreached(router, health, 502, "the upstream's name does not resolve"); }
+            },
         };
-        let authority = if route.target.port == 80 { host.clone() } else { format!("{}:{}", host, route.target.port) };
+        let authority = if port == 80 { host.clone() } else { format!("{}:{}", host, port) };
         self.target = format!("{} -> {}{} ({})", self.target, authority, route.path_and_query, dotted(address));
         let mut first = asked.upstream(&route.path_and_query, &authority, &dotted(self.from.0));
         first.extend_from_slice(&rest);
-        let opened = if route.target.tls {
-            // TLS on the proxy's own flow, the upstream's certificate checked for its name against the roots.
-            match tls::attach(TLS, SLOT_NETWORK) {
-                Ok(Ok(session)) => match tls::start(TLS, session, &host, address, route.target.port, false, OPEN_MS as u32) {
+        self.plan = Some(Plan { tls: route.target.tls, host, address, port, first, key });
+        if self.retry.as_ref().is_some_and(|r| r.at != 0 && self.plan.as_ref().is_some_and(|p| p.key == r.last) && now() < r.at + SAME_TARGET_MS) {
+            self.phase = Phase::Again;
+            return;
+        }
+        self.open(router, health);
+    }
+
+    // The plan's upstream opened; TLS on the proxy's own flow, its certificate checked for its name against the roots.
+    fn open(&mut self, router: &mut routing::Router, health: &mut health::Registry) {
+        let Some(plan) = self.plan.as_mut() else { return };
+        let first = core::mem::take(&mut plan.first);
+        if plan.tls {
+            let opened = match tls::attach(TLS, SLOT_NETWORK) {
+                Ok(Ok(session)) => match tls::start(TLS, session, &plan.host, plan.address, plan.port, false, OPEN_MS as u32) {
                     Ok(Ok(())) => Some(Upstream::Tls(session)),
-                    other => { mind::println!("[UNRED] TLS START {}: {:?}", host, other.map_err(|_| ())); let _ = tls::close(TLS, session); None }
+                    other => { mind::println!("[UNRED] TLS START {}: {:?}", plan.host, other.map_err(|_| ())); let _ = tls::close(TLS, session); None }
                 },
                 other => { mind::println!("[UNRED] TLS ATTACH: {:?}", other.map_err(|_| ())); None }
+            };
+            match opened {
+                Some(u) => { self.upstream = Some(u); self.up = first; self.phase = Phase::Opening; self.moved = now(); }
+                None => self.refuse(Refused { status: 502, why: "the proxy may not open this upstream" }),
             }
-        } else {
-            match socket::tcp_open(STACK, address, route.target.port) { Ok(Ok(s)) => Some(Upstream::Tcp(s)), _ => None }
-        };
-        match opened {
-            Some(u) => { self.upstream = Some(u); self.up = first; self.phase = Phase::Opening; self.moved = now(); }
-            None => self.refuse(Refused { status: 502, why: "the proxy may not open this upstream" }),
+            return;
+        }
+        match socket::tcp_open(STACK, plan.address, plan.port) {
+            Ok(Ok(s)) => { self.upstream = Some(Upstream::Tcp(s)); self.up = first; self.phase = Phase::Opening; self.moved = now(); }
+            _ => { plan.first = first; self.unreached(router, health, 502, "the proxy may not open this upstream") }
         }
     }
 
-    fn opening(&mut self) {
+    // A pool member that gave no response head counts as a failure for its passive health.
+    fn failed_member(&mut self, health: &mut health::Registry) {
+        if let Some(m) = self.member.take() { if health.failure(&m, now()) { mind::println!("[UNRED] {} DOWN: NO ANSWER", m); } }
+    }
+
+    // The upstream could not be reached (a name or a TCP connect, before it took a byte): sent again while host-retry
+    // allows, else refused with `status`.
+    fn unreached(&mut self, router: &mut routing::Router, health: &mut health::Registry, status: u16, why: &'static str) {
+        self.failed_member(health);
+        if let Some(u) = self.upstream.take() { u.close(); }
+        let key = self.plan.take().map(|p| p.key).unwrap_or_default();
+        match self.retry.as_mut() {
+            Some(r) if r.left > 0 => {
+                r.left -= 1;
+                (r.last, r.at) = (key, now());
+                mind::println!("[UNRED] {} {}:{} -> {}: {}, SENT AGAIN ({} LEFT)", self.kind, dotted(self.from.0), self.from.1, self.target, why, r.left);
+                let head = r.head.clone();
+                self.route(&head, Vec::new(), router, health);
+            }
+            _ => self.refuse(Refused { status, why }),
+        }
+    }
+
+    fn opening(&mut self, router: &mut routing::Router, health: &mut health::Registry) {
         let Some(u) = self.upstream else { return };
         let answer = match u {
             Upstream::Tcp(s) => socket::tcp_opened(STACK, s).map(|r| r.map_err(|e| e == Error::Again)),
             Upstream::Tls(s) => tls::connected(TLS, s).map(|r| r.map(|_| ()).map_err(|e| e == tls::Error::Again)),
         };
+        let tcp = matches!(u, Upstream::Tcp(_));
         match answer.map_err(|_| ()) {
             Ok(Ok(())) => {
                 if self.kind == "TUNNEL" { self.down.extend_from_slice(b"HTTP/1.1 200 Connection established\r\n\r\n"); }
                 (self.phase, self.status, self.moved) = (Phase::Relay, 200, now());
+                self.plan = None;
             }
             Ok(Err(true)) if now() - self.moved < OPEN_MS => {}
-            Ok(Err(true)) => self.refuse(Refused { status: 504, why: "the host did not answer in time" }),
-            _ => self.refuse(Refused { status: 502, why: "the host refused the connection, or its certificate" }),
+            // A TCP connect that failed or timed out may be sent again; TLS's failures are not (unred-rs).
+            Ok(Err(true)) if tcp => self.unreached(router, health, 504, "the host did not answer in time"),
+            Ok(Err(true)) => { self.failed_member(health); self.refuse(Refused { status: 504, why: "the host did not answer in time" }) }
+            _ if tcp => self.unreached(router, health, 502, "the host refused the connection"),
+            _ => { self.failed_member(health); self.refuse(Refused { status: 502, why: "the host refused the connection, or its certificate" }) }
         }
     }
 }
@@ -232,17 +300,16 @@ fn tls_give(session: u32, from: &mut Vec<u8>) -> Result<usize, ()> {
     }
 }
 
-fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, health: &mut health::Registry, idle_ms: u64) -> bool {
+fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, health: &mut health::Registry, idle_ms: u64, host_retry: u32) -> bool {
     match c.phase {
         Phase::Head => {
             match take(c.client, &mut c.up) { Ok(_) => {} Err(()) => { c.why = "the client left before its head"; return false; } }
             if now() - c.since > HEAD_MS { c.refuse(Refused { status: 408, why: "no whole request head in time" }); }
-            else if c.local == 0 { c.asked(rules); } else { c.routed(router, health); }
+            else if c.local == 0 { c.asked(rules); } else { c.routed(router, health, host_retry); }
         }
-        Phase::Opening => {
-            c.opening();
-            // Refused, timed out, or its TLS failed: no response head, a failure of its pool member.
-            if c.phase == Phase::Closing { if let Some(m) = c.member.take() { if health.failure(&m, now()) { mind::println!("[UNRED] {} DOWN: NO ANSWER", m); } } }
+        Phase::Opening => c.opening(router, health),
+        Phase::Again => {
+            if c.retry.as_ref().is_none_or(|r| now() >= r.at + SAME_TARGET_MS) { c.open(router, health); }
         }
         Phase::Relay => {
             let Some(up) = c.upstream else { return false };
@@ -322,6 +389,7 @@ fn main(_info: &'static BootInfo) {
     let mut idle_ms = config.forward.as_ref().map_or(300, |f| f.idle_s) as u64 * 1000;
     let mut rules = config.forward.as_ref().map(|f| f.rules.clone()).unwrap_or_default();
     let mut health = health::Registry::new(config.reverse.as_ref().and_then(|r| r.health));
+    let mut host_retry = config.reverse.as_ref().map_or(0, |r| r.host_retry);
     let mut router = config.reverse.map(|r| r.router).unwrap_or_default();
     let mut listeners: Vec<(u32, u16, bool)> = Vec::new();
     for (port, reverse) in ports {
@@ -343,12 +411,12 @@ fn main(_info: &'static BootInfo) {
             if let Ok(Ok(a)) = socket::tcp_accept(STACK, listener) {
                 conns.push(Conn { client: a.socket, from: (a.address, a.port), upstream: None, phase: Phase::Head, local: if reverse { port } else { 0 }, member: None,
                                   up: Vec::new(), down: Vec::new(), target: String::new(), kind: "REQUEST", status: 0, why: "", since: now(), moved: now(),
-                                  sent_up: 0, sent_down: 0, client_done: false, upstream_done: false });
+                                  sent_up: 0, sent_down: 0, client_done: false, upstream_done: false, retry: None, plan: None });
             }
         }
         let mut i = 0;
         while i < conns.len() {
-            if step(&mut conns[i], &rules, &mut router, &mut health, idle_ms) { i += 1; } else { end(conns.swap_remove(i)); }
+            if step(&mut conns[i], &rules, &mut router, &mut health, idle_ms, host_retry) { i += 1; } else { end(conns.swap_remove(i)); }
         }
         // The file read again when it changed (unred-rs's SIGHUP; MIND has no signals): a good one takes effect for the
         // next connections, a refused one leaves the last good one in force; the listeners change at the next start.
@@ -364,6 +432,7 @@ fn main(_info: &'static BootInfo) {
                             connections = c.forward.as_ref().map_or(config::CONNECTIONS_MAX, |f| f.connections).min((8 - ports_now.len()) / 2);
                             idle_ms = c.forward.as_ref().map_or(300, |f| f.idle_s) as u64 * 1000;
                             health = health::Registry::new(c.reverse.as_ref().and_then(|r| r.health));
+                            host_retry = c.reverse.as_ref().map_or(0, |r| r.host_retry);
                             router = c.reverse.map(|r| r.router).unwrap_or_default();
                             mind::println!("[UNRED] {} READ AGAIN: {} ALLOW AND {} DENY PATTERNS, {} POOL MEMBERS", CONFIG, rules.allow.len(), rules.deny.len(), router.members().count());
                         }

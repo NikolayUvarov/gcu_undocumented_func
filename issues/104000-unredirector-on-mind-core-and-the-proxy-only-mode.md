@@ -24,12 +24,12 @@ The parts, by track. Each track numbers its own; this task gathers them.
    - [104000-PRX-0002](104000-PRX-0002-the-reverse-proxy.md): the reverse proxy;
    - [104000-PRX-0003](104000-PRX-0003-the-rest-of-unred-rs.md): the rest of `unred-rs`, by its own migration map;
    - [104000-PRX-0004](104000-PRX-0004-configuration-files-and-the-boot-service.md): its configuration files and its place as a boot service.
-2. **`NET`** (asked in [requests-NET.md](requests-NET.md)):
-   - `netpolicy`'s proxy-only mode, a line in the policy file;
-   - loopback in `netstack`, between programs, under grants;
-   - the clients (`tls`, `download`, `libmind` `http`) going through the proxy when the mode is on.
-3. **`KRN`** (asked in [requests-KRN.md](requests-KRN.md)): `init` starts the proxy as a boot service, with its file scopes and its grant, and leaves `timed` alone in the mode.
-4. **`UPD`** (asked in [requests-UPD.md](requests-UPD.md)): the updater's fetches through the proxy in the mode.
+2. **`NET`** (numbered by KRN, 2026-12-12; order: 0122 and 0121, then 0123):
+   - [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md): `netpolicy`'s proxy-only mode, the line `proxy-only PROGRAM tcp PORT`, `socket.wit` 2.14 `grant-proxy`;
+   - [104000-NET-0122](104000-NET-0122-loopback-in-netstack.md): loopback in `netstack`, TCP between programs, under grants;
+   - [104000-NET-0123](104000-NET-0123-clients-through-the-proxy.md): the clients (`tls`, `download`, `libmind` `http`) going through the proxy when the mode is on.
+3. **`KRN`:** [104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.md). `init` starts the proxy as a flow-only boot service, with its file scopes and its grant, and says why `timed` waits in the mode. It waits for PRX-0004 and NET-0121.
+4. **`UPD`:** [104000-UPD-0059](104000-UPD-0059-the-updaters-fetches-through-the-proxy.md), the updater's fetches through the proxy in the mode; after NET-0123.
 5. **`EFF`**: [104000-EFF-0041](104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md). The agent and its server stay direct in the mode, the one exception, and the `effector` suite shows it.
 6. **`APP`** (asked in [requests-APP.md](requests-APP.md)): the shell shows the mode, and its tools that fetch keep working through the proxy.
 

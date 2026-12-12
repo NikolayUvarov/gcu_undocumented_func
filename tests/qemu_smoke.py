@@ -15431,7 +15431,9 @@ def proxy_check(args, disk):
     pool = {"primary": {f"http://10.0.2.2:{port}": 1, f"http://10.0.2.2:{port2}": 1}}
     conf.write_text(json.dumps({"comment": "the net suite's proxy", "forwardProxy": {"listen": ":3128", "allow": [f"10.0.2.2:{port}"],
                                                                                   "deny": [], "connections": 3, "idleSeconds": 30},
-                                "listen-proxy-http": ":8080", "rules": {"site.test/app": "!http://pool", "site.test/secure": f"!https://10.0.2.2:{secure_port}"}, "balancer-weight": {"http://pool": pool}}))
+                                "listen-proxy-http": ":8080", "rules": {"site.test/app": "!http://pool", "site.test/secure": f"!https://10.0.2.2:{secure_port}",
+                                                                              "site.test/retry": "!http://retry"},
+                                "balancer-weight": {"http://pool": pool, "http://retry": {f"http://10.0.2.2:{closed}": 1, f"http://10.0.2.2:{port2}": 1}}}))
     forwarded, reverse = free_port(), free_port()
     network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080"
     cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # tls needs entropy for the https upstream
@@ -15492,7 +15494,13 @@ def proxy_check(args, disk):
         # An https upstream: TLS through tls, its certificate checked against the roots for 10.0.2.2.
         got = ask(b"GET /secure/s?x=1 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse)
         assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), (got[-300:], vm.program_logs(pid, "/secure", tries=8)[-1500:])
+        # host-retry (3 by default): a pool whose one member refuses connections; each request with no body that
+        # meets it is sent again to the other, and none fails.
+        for n in range(2):
+            got = ask(f"GET /retry/t{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
+            assert got.endswith(f"through the proxy: /t{n}".encode()), (got[-300:], vm.program_logs(pid, "/retry", tries=8)[-1500:])
         log += vm.program_logs(pid, "404 no rule names this request")
+        assert re.search(r"\[UNRED\] ROUTE [^\n]*site\.test/retry/t\d[^\n]*: the host refused the connection, SENT AGAIN \(2 LEFT\)", log), log[-2000:]
         # 104000-PRX-0004: the file changed at the console is read again within seconds: the host no longer allowed is
         # refused; a file that does not parse leaves the last good one in force, and the reverse proxy still answers.
         changed = json.dumps({"forwardProxy": {"listen": ":3128", "allow": [], "deny": []}, "listen-proxy-http": ":8080",
@@ -15527,7 +15535,7 @@ def proxy_check(args, disk):
           "Connection: close, a CONNECT tunnel carried a request both ways, a port the rules do not allow refused 403 and an "
           "https URL without CONNECT 400, each one logged; its reverse proxy (104000-PRX-0002) routed site.test/app into a pool "
           "whose two members took turns, the prefix stripped and X-Forwarded-For set, an https upstream reached through tls with "
-          "its certificate checked, and a request no rule names 404; the file changed at the console read again and applied, "
+          "its certificate checked, a request whose pool member refused the connection sent again to the other (host-retry), and a request no rule names 404; the file changed at the console read again and applied, "
           "and one that does not parse refused with the last good one in force (104000-PRX-0004)", flush=True)
 
 
