@@ -30,7 +30,7 @@
 ## Progress (2026-12-12)
 
 - **`unred/src/routing.rs`:** `unred-rs`'s route table ported (`rulesURL`, port rules, longest prefix, `!`, weighted pools in tiers). Its `routing.rs` tests are ported (`tests/unred_routing_host.rs`, 5).
-- **`unred/src/config.rs`:** `listen-proxy-http`, `rules`, `rulesURL`, `balancer-weight` and `balancerHealth` read as `unred-rs` reads them; `file://`, `regExpRules`, `configs` and `active` probes refused by name.
+- **`unred/src/config.rs`:** `listen-proxy-http`, `rules`, `rulesURL`, `balancer-weight` and `balancerHealth` read as `unred-rs` reads them; `file://`, `regExpRules` and `configs` refused by name.
 - **`unred/src/health.rs`:** passive health (`tests/unred_health_host.rs`, 2).
 - **`main.rs`:**
   - the reverse proxy served beside the forward proxy, the head rewritten with `X-Forwarded-*`;
@@ -43,9 +43,15 @@
   It passed on x86_64 and aarch64 (QEMU, `--suites proxy`, LEG9, 2026-12-12). The x86 machine needs RDRAND: without it, `tls` refuses the upstream with `NoEntropy`, which `unred` now logs.
 - **Left:**
   - the TLS frontend (`listen-https`, `certs`) through `tls`'s server role;
-  - active health checks.
 - **`host-retry`** (2026-12-12): ported.
   - **What is sent again:** a request with no body whose upstream's name or TCP connect failed, before the upstream took a byte. The route is chosen again with the health at that moment, and the same target waits 1 s.
   - **Never:** TLS failures.
   - **Tests:** the host test reads the key (`-1`, `0`, `1..=100`, the rest refused) and checks `bodiless`.
   - **QEMU:** `proxy_check` adds a pool with one member whose port refuses. Each request that meets that member is sent again to the other one, and the log says so.
+- **Active health checks** (`balancerHealth.active`, 2026-12-12): ported.
+  - **The settings, as `unred-rs` takes them:** `path`, `intervalMs`, `timeoutMs`, `expectStatus`, and `expectBody` up to 4096 bytes. The configuration's reader now takes strings that long.
+  - **The verdict** is independent of the passive one.
+  - **One probe at a time,** on a socket kept for it. This is a difference from `unred-rs`, documented in proxy.md.
+  - **A configuration read again** keeps the members' records.
+  - **Host tests:** `tests/unred_health_host.rs` (6) and `tests/unred_host.rs`.
+  - **QEMU:** `proxy_check` switches the probes on by a configuration read again. The member whose port refuses is put down by its probe, and with no `host-retry` every request goes to the other one.

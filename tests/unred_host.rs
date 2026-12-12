@@ -133,7 +133,18 @@ fn the_reverse_proxys_keys_in_unred_rs_format() {
     let h = config::Config::parse(br#"{"listen-proxy-http":":1","rules":{"":"http://p"},"balancer-weight":{"http://p":{"http://a":1}},
         "balancerHealth":{"passive":{"maxFails":2,"failTimeoutMs":5000,"recoveryProbe":false},"active":{"enabled":false,"path":"/health"}}}"#).unwrap();
     assert_eq!(h.reverse.unwrap().health, Some(health::Passive { max_fails: 2, fail_timeout_ms: 5000 }));
-    assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"active":{"enabled":true}}}"#), ("balancerHealth.active".into(), "not ported to MIND Core yet".into()));
+    let a = config::Config::parse(br#"{"listen-proxy-http":":1","rules":{"":"http://p"},"balancer-weight":{"http://p":{"http://a":1}},
+        "balancerHealth":{"active":{"enabled":true,"path":"/ready","intervalMs":750,"timeoutMs":300,"expectStatus":[200,503],"expectBody":"ok","comment":"x"}}}"#).unwrap();
+    let active = a.reverse.unwrap().active.unwrap();
+    assert_eq!((active.path.as_str(), active.interval_ms, active.timeout_ms, active.expect_status.clone(), active.expect_body.clone()), ("/ready", 750, 300, vec![200, 503], b"ok".to_vec()));
+    let off = config::Config::parse(br#"{"listen-proxy-http":":1","rules":{"":"http://p"},"balancerHealth":{"active":{"enabled":false,"path":"bad"}}}"#).unwrap();
+    assert!(off.reverse.unwrap().active.is_none(), "not enabled: not checked, as unred-rs does not probe");
+    let long = format!(r#"{{"listen-proxy-http":":1","rules":{{"":"http://p"}},"balancerHealth":{{"active":{{"enabled":true,"expectBody":"{}"}}}}}}"#, "x".repeat(4096));
+    assert_eq!(config::Config::parse(long.as_bytes()).unwrap().reverse.unwrap().active.unwrap().expect_body.len(), 4096);
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"active":{"enabled":true,"path":"x"}}}"#), ("balancerHealth.active".into(), "path must be an absolute path without query".into()));
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"active":{"enabled":true,"expectStatus":["200"]}}}"#).0, "expectStatus");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"active":{"enabled":true,"probes":1}}}"#).1, "an unknown key of balancerHealth.active");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"active":{"enabled":"yes"}}}"#).1, "of the wrong type");
     assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"passive":{"recoveryProbe":true}}}"#).1, "is not implemented in unred-rs either");
     assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"passive":{"failTimeoutMs":86400001}}}"#).1, "failTimeoutMs must be at most 86400000");
     assert_eq!(why(br#"{"listen-proxy-http":":1","regExpRules":{}}"#), ("regExpRules".into(), "not ported to MIND Core yet".into()));

@@ -146,6 +146,15 @@ impl Router {
     /// Every pool member's key, for the health record.
     pub fn members(&self) -> impl Iterator<Item = &str> { self.pools.iter().flat_map(|p| p.primary.iter().chain(&p.backup)).map(|m| m.key.as_str()) }
 
+    /// Every pool member's key and target, for the active probes; a member in two pools once.
+    pub fn targets(&self) -> Vec<(&str, &Target)> {
+        let mut out: Vec<(&str, &Target)> = Vec::new();
+        for m in self.pools.iter().flat_map(|p| p.primary.iter().chain(&p.backup)) {
+            if !out.iter().any(|(k, _)| *k == m.key) { out.push((m.key.as_str(), &m.target)); }
+        }
+        out
+    }
+
     /// The route for a request to `host` (its Host header, a port allowed) on local `port`, `target` its origin form
     /// (`/path?query`); `available` says whether a pool member is healthy. None: no rule names it.
     pub fn resolve(&mut self, host: &str, port: u16, target: &str, available: &dyn Fn(&str) -> bool) -> Result<Option<Route>, &'static str> {

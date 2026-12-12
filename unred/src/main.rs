@@ -334,6 +334,97 @@ fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, health
     true
 }
 
+/// The active probes (104000-PRX-0002, `balancerHealth.active`): every `intervalMs` each pool member's base plus
+/// `path` is fetched, one probe at a time, as a socket of the 8 is kept for it; no redirect is followed, and an https
+/// member's certificate is checked against the roots, as for requests.
+struct Prober { active: health::Active, queue: Vec<(String, routing::Target)>, next_round: u64, current: Option<Probe> }
+
+/// A probe in flight: its member, its upstream, the request still to send, what came back, and since when.
+struct Probe { key: String, upstream: Upstream, request: Vec<u8>, got: Vec<u8>, opened: bool, closed: bool, since: u64 }
+
+impl Prober {
+    fn new(active: health::Active) -> Prober { Prober { active, queue: Vec::new(), next_round: now(), current: None } }
+
+    fn stop(&mut self) { if let Some(p) = self.current.take() { p.upstream.close(); } }
+
+    fn step(&mut self, router: &routing::Router, health: &mut health::Registry) {
+        let Some(p) = self.current.as_mut() else {
+            if self.queue.is_empty() {
+                if now() < self.next_round { return; }
+                self.next_round = now() + self.active.interval_ms;
+                self.queue = router.targets().into_iter().rev().map(|(k, t)| (String::from(k), t.clone())).collect();
+            }
+            let Some((key, target)) = self.queue.pop() else { return };
+            match self.start(&key, &target) {
+                Ok(probe) => self.current = Some(probe),
+                Err(why) => verdict(health, &key, false, why),
+            }
+            return;
+        };
+        let outcome = p.progress(&self.active);
+        if let Some((healthy, why)) = outcome {
+            let p = self.current.take().unwrap();
+            p.upstream.close();
+            verdict(health, &p.key, healthy, why);
+        }
+    }
+
+    fn start(&self, key: &str, target: &routing::Target) -> Result<Probe, &'static str> {
+        let address = match rules::address(&target.host) {
+            Some(a) => a,
+            None => match socket::resolve(STACK, &target.host, 0, 0, RESOLVE_MS.min(self.active.timeout_ms as u32)) { Ok(Ok(a)) => a, _ => return Err("THE NAME DOES NOT RESOLVE") },
+        };
+        let upstream = if target.tls {
+            match tls::attach(TLS, SLOT_NETWORK) {
+                Ok(Ok(session)) => match tls::start(TLS, session, &target.host, address, target.port, false, self.active.timeout_ms as u32) {
+                    Ok(Ok(())) => Upstream::Tls(session),
+                    _ => { let _ = tls::close(TLS, session); return Err("NO TLS SESSION"); }
+                },
+                _ => return Err("NO TLS SESSION"),
+            }
+        } else {
+            match socket::tcp_open(STACK, address, target.port) { Ok(Ok(s)) => Upstream::Tcp(s), _ => return Err("NOT OPENED") }
+        };
+        let default = if target.tls { 443 } else { 80 };
+        let authority = if target.port == default { target.host.clone() } else { format!("{}:{}", target.host, target.port) };
+        let request = format!("GET {} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: mind-unred/health-probe\r\nConnection: close\r\n\r\n",
+                              self.active.target(&target.path)).into_bytes();
+        Ok(Probe { key: String::from(key), upstream, request, got: Vec::new(), opened: false, closed: false, since: now() })
+    }
+}
+
+impl Probe {
+    // The verdict once there is one: its status in expectStatus and expectBody in the body's first bytes.
+    fn progress(&mut self, active: &health::Active) -> Option<(bool, &'static str)> {
+        if now() - self.since > active.timeout_ms { return Some((false, "TIMED OUT")); }
+        if !self.opened {
+            let answer = match self.upstream {
+                Upstream::Tcp(s) => socket::tcp_opened(STACK, s).map(|r| r.map_err(|e| e == Error::Again)),
+                Upstream::Tls(s) => tls::connected(TLS, s).map(|r| r.map(|_| ()).map_err(|e| e == tls::Error::Again)),
+            };
+            match answer { Ok(Ok(())) => self.opened = true, Ok(Err(true)) => return None, _ => return Some((false, "REFUSED")) }
+        }
+        if self.upstream.give(&mut self.request).is_err() { return Some((false, "CLOSED BEFORE THE REQUEST")); }
+        if !self.closed && self.upstream.take(&mut self.got).is_err() { self.closed = true; }
+        let Some(end) = head::end(&self.got) else {
+            return if self.closed || self.got.len() >= BUFFER { Some((false, "NO RESPONSE HEAD")) } else { None };
+        };
+        let status = self.got.strip_prefix(b"HTTP/1.").and_then(|r| r.get(2..5)).and_then(|d| core::str::from_utf8(d).ok()).and_then(|d| d.parse::<u16>().ok());
+        let Some(status) = status else { return Some((false, "NO STATUS")) };
+        let body = &self.got[end..];
+        let enough = active.expect_body.is_empty() || body.len() >= active.expect_body.len() + health::PREFIX_SLACK || self.closed || self.got.len() >= BUFFER;
+        if !enough { return None; }
+        Some(if active.healthy(status, body) { (true, "PASSED") } else { (false, "STATUS OR BODY NOT EXPECTED") })
+    }
+}
+
+// A probe's verdict recorded, and logged when it changed the member's state.
+fn verdict(health: &mut health::Registry, key: &str, healthy: bool, why: &str) {
+    if health.probed(key, healthy, now()) {
+        mind::println!("[UNRED] {} {}: THE PROBE {}", key, if healthy { "UP" } else { "DOWN" }, if healthy { "PASSED" } else { why });
+    }
+}
+
 fn end(c: Conn) {
     if let Some(u) = c.upstream { u.close(); }
     let _ = socket::close(STACK, c.client);
@@ -385,10 +476,13 @@ fn main(_info: &'static BootInfo) {
         ports.extend(r.ports.iter().map(|p| (*p, true)));
     }
     if check { mind::println!("[UNRED] THE CONFIGURATION IS GOOD"); return; }
-    let mut connections = config.forward.as_ref().map_or(config::CONNECTIONS_MAX, |f| f.connections).min((8 - ports.len()) / 2);
+    // A socket is kept for the active probes while they are on.
+    let probing = |c: &config::Config| c.reverse.as_ref().is_some_and(|r| r.active.is_some()) as usize;
+    let mut connections = config.forward.as_ref().map_or(config::CONNECTIONS_MAX, |f| f.connections).min((8 - ports.len() - probing(&config)) / 2);
     let mut idle_ms = config.forward.as_ref().map_or(300, |f| f.idle_s) as u64 * 1000;
     let mut rules = config.forward.as_ref().map(|f| f.rules.clone()).unwrap_or_default();
-    let mut health = health::Registry::new(config.reverse.as_ref().and_then(|r| r.health));
+    let mut health = health::Registry::new(config.reverse.as_ref().and_then(|r| r.health), config.reverse.as_ref().is_some_and(|r| r.active.is_some()));
+    let mut prober = config.reverse.as_ref().and_then(|r| r.active.clone()).map(Prober::new);
     let mut host_retry = config.reverse.as_ref().map_or(0, |r| r.host_retry);
     let mut router = config.reverse.map(|r| r.router).unwrap_or_default();
     let mut listeners: Vec<(u32, u16, bool)> = Vec::new();
@@ -414,6 +508,7 @@ fn main(_info: &'static BootInfo) {
                                   sent_up: 0, sent_down: 0, client_done: false, upstream_done: false, retry: None, plan: None });
             }
         }
+        if let Some(p) = prober.as_mut() { p.step(&router, &mut health); }
         let mut i = 0;
         while i < conns.len() {
             if step(&mut conns[i], &rules, &mut router, &mut health, idle_ms, host_retry) { i += 1; } else { end(conns.swap_remove(i)); }
@@ -429,9 +524,14 @@ fn main(_info: &'static BootInfo) {
                         Ok(c) => {
                             if ports_of(&c) != ports_now { mind::println!("[UNRED] THE LISTENERS CHANGED IN {}: THEY TAKE EFFECT AT THE NEXT START", CONFIG); }
                             rules = c.forward.as_ref().map(|f| f.rules.clone()).unwrap_or_default();
-                            connections = c.forward.as_ref().map_or(config::CONNECTIONS_MAX, |f| f.connections).min((8 - ports_now.len()) / 2);
+                            connections = c.forward.as_ref().map_or(config::CONNECTIONS_MAX, |f| f.connections).min((8 - ports_now.len() - probing(&c)) / 2);
                             idle_ms = c.forward.as_ref().map_or(300, |f| f.idle_s) as u64 * 1000;
-                            health = health::Registry::new(c.reverse.as_ref().and_then(|r| r.health));
+                            let active = c.reverse.as_ref().and_then(|r| r.active.clone());
+                            health.renew(c.reverse.as_ref().and_then(|r| r.health), active.is_some(), c.reverse.as_ref().into_iter().flat_map(|r| r.router.members()));
+                            if prober.as_ref().map(|p| &p.active) != active.as_ref() {
+                                if let Some(p) = prober.as_mut() { p.stop(); }
+                                prober = active.map(Prober::new);
+                            }
                             host_retry = c.reverse.as_ref().map_or(0, |r| r.host_retry);
                             router = c.reverse.map(|r| r.router).unwrap_or_default();
                             mind::println!("[UNRED] {} READ AGAIN: {} ALLOW AND {} DENY PATTERNS, {} POOL MEMBERS", CONFIG, rules.allow.len(), rules.deny.len(), router.members().count());
