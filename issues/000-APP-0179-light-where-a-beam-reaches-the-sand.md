@@ -1,6 +1,6 @@
 # 000-APP-0179 — Light where a beam reaches the sand
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Light where a beam reaches the sand", 2026-12-12; `APP/2026-12-12T0556Z-MOB-aquarium-light-on-sand.md` on `internal-dev-messages`) · **Roadmap:** track G; H / 205 · **Constitution:** MC-5.1, MC-5.5, MC-12.1
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress (2026-12-12) · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Light where a beam reaches the sand", 2026-12-12; `APP/2026-12-12T0556Z-MOB-aquarium-light-on-sand.md` on `internal-dev-messages`) · **Roadmap:** track G; H / 205 · **Constitution:** MC-5.1, MC-5.5, MC-12.1
 
 ## Problem
 
@@ -18,6 +18,26 @@ On the Orange Pi 4 Pro's HDMI the maintainer sees the aquarium's beams of sunlig
 - Host tests at a fixed seed: the pool is centred on the beam's foot, brightest there and falling off; a nearer fish or reef cell is left alone; moving the window's origin changes no pool; a beam crossing the near plane or entering the fog changes its pool by degrees, frame to frame.
 - The QEMU wm and reef suites pass on x86-64 and the reef on aarch64, with the frame times recorded.
 - The commit and settings sent to MOB for its HDMI check at 3440x1440 on the A733; that check is MOB's.
+
+## Progress
+
+- 2026-12-12: `pool` in `wm/src/aquarium/draw.rs`, drawn by `shafts` for each beam before the beams: a disc on the floor
+  about the beam's foot, its radius 1.5 of the beam's widths and its strength the beam's power, falling off as
+  `exp(-d²/r²)` and drawn out to three radii. Each cell of the rows its square of floor projects to, and on each row
+  only the columns that square spans at the row's depth, takes the light where its ray meets the floor; a row that spans
+  more of the floor than the radius takes its share. It fades in from `BEAM_NEAR` as the beam does and with the square of
+  the fog's clearness. Fish, fins, food and the reef nearer than the floor keep their colours; the sand's glyphs and the
+  motes are lit. Its strength follows the palette (`Palette::pool`, [000-APP-0181](000-APP-0181-bright-and-soft-aquarium-palettes.md)).
+- A radius of 2.2 widths made the pools of neighbouring beams just below the screen's edge a band across the bottom row
+  (the 000-APP-0173 check that no row is lit as a streak found it); 1.5 widths, about the beam's own footprint, does not.
+- Host tests (`tests/aquarium_host.rs`, 39 pass): the brightest cell within a cell of the foot and the light falling off
+  from it every way by degrees, wider than tall from a slant, brighter and wider with its beam; a fish's, a fin's, food's
+  and the reef's columns nearer than the floor unchanged while the sand's glyphs and the motes are lit; shown on black
+  water in both palettes; a camera gliding low from beyond the fog over a foot and past it changes a cell by 3 levels a
+  step at most against 77 at the brightest, with no cell lit or put out at once; nothing beyond the fog or behind the
+  camera; the same cells with the window's origin moved by whole segments. MOB's palette references and the 0175 and
+  0176 tests pass unchanged.
+- The QEMU wm and reef suites, and the commit sent to MOB, follow.
 
 ## Related
 

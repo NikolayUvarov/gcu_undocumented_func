@@ -7764,7 +7764,7 @@ def link_suite(args):
             vm.background(pid)
             log = vm.command("dmesg -s shell", raw=True)
             assert log.count("[SHELL] FOR THE LINK'S CONSOLE THE SHELL RAN MSH") == 3, log[-3000:]
-            assert re.search(rf"^{pid} wm ", vm.command("ps", raw=True), re.M), "wm still runs"
+            assert re.search(r"^\d+ wm ", vm.command("ps", raw=True), re.M), "wm still runs"  # ps's rows are not translated
         finally:
             vm.close()
     # 100000-KRN-0221: `uart` in link.conf: link runs over the console UART through uart_serial, here a pseudo-terminal in
