@@ -8,6 +8,8 @@ repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
 [features]
 # A test build (213-DRV-0060, the QEMU suite nvme2): a read-only instance tries every way its disk could change, each refused.
 write-probe = []
+# A test build (205-DRV-0137, the QEMU suite nvme2): the first instance takes init's word `read-only`, as init gives it on the A733.
+read-only-word = []
 
 [dependencies]
 libmind = { path = "../libmind" }

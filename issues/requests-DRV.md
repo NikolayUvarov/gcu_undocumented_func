@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-11) waiting: the A733's primary NVMe read-only (being numbered as 205-DRV-0137) and its EHCI keyboard (205-DRV-0138); numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-11) waiting: the A733's EHCI keyboard (205-DRV-0138); numbered and removed: the A733's primary NVMe read-only (205-DRV-0137); numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -35,6 +35,8 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - the drive's own model through `block.wit` (KRN's, 2026-11-21, for the installer): DRV's part is [352-DRV-0118](352-DRV-0118-the-drives-model-for-block-wit.md), after KRN's `block.wit` 2.1. The split suits DRV.
 - **2026-11-30:**
   - each driver answering `flushing` (`block.wit` 2.2) and a `virtio_blk` that refuses every flush (STO's, for 307-STO-0055): [307-DRV-0121](../issues-done/307-DRV-0121-each-block-driver-answers-flushing.done), made by STO at DRV's word.
+- **2026-12-11:**
+  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
 
 ## Requests
 
@@ -156,27 +158,6 @@ not A733 evidence. GPU acceleration, ES8389/I2S audio and header peripherals
 need separately numbered steps after this baseline; they are not implicit in
 GOP or the firmware's initialized state. The board inventory is in the A733
 audit; no proprietary firmware or private DT is committed.
-
-### Primary NVMe read-only bring-up (MOB, 2026-12-11)
-
-**For:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 storage prerequisite · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-12.1
-
-Please provide or explicitly delegate a numbered task for an explicit
-read-only policy for instance zero in `nvme`. The current `guard::writes`
-permits every driver command for instance 0; only another instance or invalid
-argument is read-only. A733 has one NVMe containing the Ubuntu fallback and
-the reserved MIND partition. The first native enumeration must identify and
-read it without enabling disk-changing commands. We must not pretend it is
-instance 1 or intentionally give it an invalid argument to get this policy.
-
-The mode must reuse the existing command allow-list, refuse writes/flushes
-at both service and command boundaries, keep actual instance identity, and
-have host cases plus the existing NVMe QEMU checks. Coordinate its init
-selection with KRN for this board's initial qualification. A later bounded
-MIND-only writer is separate; the GPT and Ubuntu partitions remain excluded.
-MOB continues the delegated PCIe host-window work under PRT-0023 and firmware
-DMA-stop qualification while this shared-driver change awaits its owner.
-
 
 ### A733 RTC after the first native baseline (MOB, 2026-12-11)
 
