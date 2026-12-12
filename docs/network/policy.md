@@ -78,9 +78,9 @@ TCP between programs on the machine, under grants as any address (`idl/socket.wi
 - **The audit:**
   - the stack logs `PORT p LISTENS ON LOOPBACK FOR PID …`, then `PORT p ACCEPTED 127.0.0.1:PORT FOR PID …`;
   - `sockets` (`netstat`) shows such a socket on card 3.
-- **To be tested in QEMU** (the `net` suite's `loopback_check`, x86 and aarch64; running, not yet passed):
+- **Tested in QEMU** (the `net` suite's `loopback_check`, x86 and aarch64, 4 CPUs):
   - a line goes from one `netcheck` to another through 127.0.0.1:7100 and comes back;
-  - the card's capture holds no frame to or from 127/8;
+  - the card's capture (QEMU's `filter-dump`, which must hold frames) has none to or from 127/8;
   - a port no line names is denied;
   - a browsing grant does not reach loopback;
   - UDP to it is unreachable.

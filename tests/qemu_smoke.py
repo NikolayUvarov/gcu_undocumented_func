@@ -15318,16 +15318,17 @@ def listen_check(args, disk):
 
 
 def loopback_frames(capture):
-    """IPv4 frames of a QEMU filter-dump capture (pcap) whose source or destination is in 127.0.0.0/8."""
+    """The frames of a QEMU filter-dump capture (pcap), and how many are IPv4 to or from 127.0.0.0/8."""
     data = capture.read_bytes() if capture.exists() else b""
-    found, at = 0, 24
+    frames, found, at = 0, 0, 24
     while at + 16 <= len(data):
         length = struct.unpack_from("<I", data, at + 8)[0]
         frame = data[at + 16:at + 16 + length]
         if len(frame) >= 34 and frame[12:14] == b"\x08\x00" and 127 in (frame[26], frame[30]):
             found += 1
+        frames += 1
         at += 16 + length
-    return found
+    return frames, found
 
 
 def loopback_check(args, disk):
@@ -15363,11 +15364,12 @@ def loopback_check(args, disk):
             policy.unlink()
         else:
             policy.write_text(before)
-    leaked = loopback_frames(capture)
+    frames, leaked = loopback_frames(capture)
     capture.unlink(missing_ok=True)
+    assert frames > 0, "the card's capture is empty: it shows nothing"  # DHCP at least, so the capture ran
     assert leaked == 0, f"{leaked} frames of 127/8 on the card"
     print("PASS: loopback (104000-NET-0122): netcheck listened on 127.0.0.1:7100 and a second netcheck's line came back "
-          "through it, with no frame of 127/8 on the card; 7101 denied without a line, a browsing grant kept off loopback, "
+          f"through it, with no frame of 127/8 among the card's {frames}; 7101 denied without a line, a browsing grant kept off loopback, "
           "UDP to it unreachable", flush=True)
 
 
