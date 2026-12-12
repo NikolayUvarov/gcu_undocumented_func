@@ -1,0 +1,106 @@
+//! Host tests of the forward proxy's rules, request heads and configuration (104000-PRX-0001).
+#![allow(dead_code)]
+extern crate alloc;
+#[path = "../libmind/src/json.rs"] mod json;
+#[path = "../unred/src/rules.rs"] mod rules;
+#[path = "../unred/src/head.rs"] mod head;
+#[path = "../unred/src/config.rs"] mod config;
+use head::{parse, Asked};
+use rules::{Pattern, Rules, Verdict};
+
+fn rules(allow: &[&str], deny: &[&str]) -> Rules {
+    Rules { allow: allow.iter().map(|p| Pattern::parse(p).unwrap()).collect(), deny: deny.iter().map(|p| Pattern::parse(p).unwrap()).collect() }
+}
+
+#[test]
+fn patterns_name_hosts_below_and_ports() {
+    let r = rules(&["example.com:443", "*.example.org", "10.0.0.5:80"], &["bad.example.org"]);
+    assert_eq!(r.decide("example.com", 443), Verdict::Allowed);
+    assert_eq!(r.decide("example.com", 80), Verdict::NotAllowed, "the port is the pattern's");
+    assert_eq!(r.decide("a.example.org", 8443), Verdict::Allowed);
+    assert_eq!(r.decide("x.y.example.org", 443), Verdict::Allowed);
+    assert_eq!(r.decide("example.org", 443), Verdict::NotAllowed, "*.suffix is below the suffix only");
+    assert_eq!(r.decide("badexample.org", 443), Verdict::NotAllowed, "a label's edge, not a string's");
+    assert_eq!(r.decide("bad.example.org", 443), Verdict::Denied, "deny wins");
+    assert_eq!(r.decide("10.0.0.5", 80), Verdict::Allowed);
+    assert_eq!(Rules::default().decide("example.com", 443), Verdict::NotAllowed, "nothing without an allow");
+    assert_eq!(rules(&["*:443"], &[]).decide("anything.test", 443), Verdict::Allowed);
+    for bad in ["", "-a.test", "a..test", "a_b.test", "host:0", "host:65536", "host:x", "*."] {
+        assert!(Pattern::parse(bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn a_private_address_only_when_a_pattern_names_it() {
+    let r = rules(&["*.example.com", "192.168.1.9:8080"], &[]);
+    assert!(r.admits(0x5DB8_D822, 443, true), "a public address");
+    assert!(!r.admits(0x0A00_0001, 443, false), "a name that resolves inside is not followed");
+    assert!(r.admits(0xC0A8_0109, 8080, false), "an address the rules name");
+    assert!(!r.admits(0xC0A8_0109, 80, false), "on its own port only");
+}
+
+#[test]
+fn connect_asks_a_tunnel() {
+    assert_eq!(parse(b"CONNECT Example.COM:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"),
+               Ok(Asked::Tunnel { host: "example.com".into(), port: 443 }));
+    assert_eq!(parse(b"CONNECT 10.0.0.5:22 HTTP/1.1\r\n\r\n"), Ok(Asked::Tunnel { host: "10.0.0.5".into(), port: 22 }));
+    for bad in [&b"CONNECT example.com HTTP/1.1\r\n\r\n"[..], b"CONNECT user@example.com:443 HTTP/1.1\r\n\r\n",
+                b"CONNECT [::1]:443 HTTP/1.1\r\n\r\n", b"CONNECT example.com:0 HTTP/1.1\r\n\r\n"] {
+        assert_eq!(parse(bad).unwrap_err().status, 400, "{}", String::from_utf8_lossy(bad));
+    }
+}
+
+#[test]
+fn an_absolute_request_is_rewritten_for_its_host() {
+    let asked = parse(b"GET http://Example.com:8080/a/b?q=1 HTTP/1.1\r\nHost: wrong\r\nUser-Agent: t\r\nProxy-Connection: keep-alive\r\n\
+Proxy-Authorization: Basic x\r\nConnection: X-Secret, keep-alive\r\nX-Secret: s\r\nKeep-Alive: 5\r\nContent-Length: 0\r\n\r\n").unwrap();
+    let Asked::Forward { host, port, head } = asked else { panic!() };
+    assert_eq!((host.as_str(), port), ("example.com", 8080));
+    assert_eq!(String::from_utf8(head).unwrap(),
+               "GET /a/b?q=1 HTTP/1.1\r\nHost: example.com:8080\r\nUser-Agent: t\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let Ok(Asked::Forward { head, port, .. }) = parse(b"GET http://a.test HTTP/1.0\r\n\r\n") else { panic!() };
+    assert_eq!((port, String::from_utf8(head).unwrap().as_str()), (80, "GET / HTTP/1.0\r\nHost: a.test\r\nConnection: close\r\n\r\n"));
+    let Ok(Asked::Forward { head, .. }) = parse(b"GET http://a.test?x HTTP/1.1\r\n\r\n") else { panic!() };
+    assert!(head.starts_with(b"GET /?x HTTP/1.1\r\n"));
+}
+
+#[test]
+fn heads_refused_with_their_status() {
+    let status = |h: &[u8]| parse(h).unwrap_err().status;
+    assert_eq!(status(b"GET https://a.test/ HTTP/1.1\r\n\r\n"), 400, "https through CONNECT");
+    assert_eq!(status(b"GET /local HTTP/1.1\r\nHost: a\r\n\r\n"), 400, "not a proxy request");
+    assert_eq!(status(b"GET http://a.test/ HTTP/2.0\r\n\r\n"), 505);
+    assert_eq!(status(b"GET http://a.test/ HTTP/1.1\r\nBad Name: x\r\n\r\n"), 400);
+    assert_eq!(status(b"GET http://a.test/ HTTP/1.1\r\nX: \x01\r\n\r\n"), 400, "a control byte");
+    assert_eq!(status(b"GET http://a.test/ HTTP/1.1\r\nX: \xc3\xa9\r\n\r\n"), 400, "not ASCII");
+    assert_eq!(status(b"POST http://a.test/ HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n"), 400, "two lengths");
+    assert_eq!(status(b"POST http://a.test/ HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"), 400, "a length and a coding");
+    assert_eq!(status(b"GET http://a.test/#f HTTP/1.1\r\n\r\n"), 400);
+    assert_eq!(status(b"GET  http://a.test/ HTTP/1.1\r\n\r\n"), 400, "two spaces");
+    let many: Vec<u8> = [&b"GET http://a.test/ HTTP/1.1\r\n"[..], &b"X: y\r\n".repeat(65), b"\r\n"].concat();
+    assert_eq!(status(&many), 431);
+    assert_eq!(status(&vec![b'a'; head::HEAD_MAX + 1]), 431);
+    assert_eq!(head::end(b"GET x HTTP/1.1\r\n\r\nbody"), Some(18));
+    assert_eq!(head::end(b"GET x HTTP/1.1\r\n"), None);
+}
+
+#[test]
+fn the_configuration_in_unred_rs_format() {
+    let c = config::Config::parse(br#"{"comment":"the bench","forwardProxy":{"listen":"127.0.0.1:3128","allow":["*.example.com:443","updates.test"],
+        "deny":["bad.example.com"],"connections":2,"idleSeconds":60,"note-OFF":[1,{"x":2}]},"cache-OFF":{"a":1}}"#).unwrap();
+    let f = c.forward.unwrap();
+    assert_eq!((f.port, f.connections, f.idle_s, f.rules.allow.len(), f.rules.deny.len()), (3128, 2, 60, 2, 1));
+    assert_eq!(f.rules.decide("bad.example.com", 443), Verdict::Denied);
+    assert_eq!(config::Config::parse(br#"{"forwardProxy":{"listen":":3128"}}"#).unwrap().forward.unwrap().connections, 3);
+    assert_eq!(config::Config::parse(b"{}").unwrap(), config::Config { forward: None });
+    let why = |t: &[u8]| { let e = config::Config::parse(t).unwrap_err(); (e.key, e.why) };
+    assert_eq!(why(br#"{"rules":{}}"#), ("rules".into(), "not ported to MIND Core yet"));
+    assert_eq!(why(br#"{"nonsense":1}"#), ("nonsense".into(), "an unknown key"));
+    assert_eq!(why(br#"{"forwardProxy":{"listen":"a.test:3128"}}"#).1, "not :PORT or A.B.C.D:PORT");
+    assert_eq!(why(br#"{"forwardProxy":{"listen":":3128","connections":4}}"#).1, "not 1 to 3");
+    assert_eq!(why(br#"{"forwardProxy":{"listen":":3128","allow":["a b"]}}"#), ("allow: a b".into(), "not a host[:port] pattern"));
+    assert_eq!(why(br#"{"forwardProxy":{"allow":[]}}"#), ("forwardProxy".into(), "has no listen"));
+    assert_eq!(why(br#"{"forwardProxy":{"listen":":3128","extra":1}}"#).1, "an unknown key of forwardProxy");
+    assert_eq!(why(b"[1]").1, "the file is not a JSON object");
+    assert_eq!(why(b"{").1, "not JSON within the reader's bounds");
+}

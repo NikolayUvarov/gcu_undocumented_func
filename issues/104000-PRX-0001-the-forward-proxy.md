@@ -1,6 +1,6 @@
 # 104000-PRX-0001 — The forward proxy: HTTP/1.1 absolute-form and `CONNECT`, under the proxy's own rules
 
-**Type:** service · **Owner:** `PRX` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Main task:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1
+**Type:** service · **Owner:** `PRX` · **Priority:** P1 · **Status:** in progress (2026-12-12) · **Blocked by:** — · **Main task:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1
 
 ## Problem
 
@@ -29,3 +29,20 @@
 ## Related
 
 [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md); `_reconcilia/unRedirector-rust` (README.md, MIGRATION.md, docs/).
+
+## Progress (2026-12-12): the forward proxy built, on a card's address until loopback
+
+- **`unred/`:**
+  - `rules.rs`: patterns `host[:port]`, deny over allow, and no private address unless a rule names it;
+  - `head.rs`: `CONNECT` and the absolute form, the rewrite, the refusals with their status, smuggling refused;
+  - `config.rs`: `data/unred/config.json` in `unred-rs`'s format, `forwardProxy` its only ported key, notes ignored, every other key refused by name;
+  - `main.rs`: one loop, non-blocking sockets (`tcp-open`, `tcp-opened`), each way's buffer bounded, one log line a connection.
+- **A program for now:** started with `run unred &` under its flow grant. `init`'s boot service waits for `KRN`.
+- **What `NET` asked covers:** until `netstack` has loopback, the check listens on the card's address.
+- **Host tests:** `tests/unred_host.rs`, 6 passed.
+- **QEMU:** the `net` suite's `proxy_check` (alone `--suites proxy`), the host the client through a forwarded port, a host's HTTP server the target. x86_64 and aarch64: passed (2026-12-12).
+- **`docs/network/proxy.md`** and an airlock row describe it.
+- **Left:**
+  - the run inside the whole `net` group;
+  - over loopback, once `NET` has it;
+  - rules per client program.

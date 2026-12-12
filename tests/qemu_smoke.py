@@ -15183,6 +15183,7 @@ def net_suite(args, disk):
             (Path(tempfile.gettempdir()) / f"mind-core-net-cards-{mode.split()[0].lower()}-{args.cpus}cpu.log").write_text(vm.log)
     static_setup_check(args, disk)
     listen_check(args, disk)
+    proxy_check(args, disk)
     timed_check(args, disk)
     # QEMU's default e1000 (on x86; named on virt, whose default card is VirtIO) has the same PCI class: it is not taken
     # for a VirtIO card; the stack reports no network.
@@ -15384,6 +15385,99 @@ def listen_check(args, disk):
     print("PASS: a listening grant (110-NET-0052): netcheck took the host's connection on 7000 and echoed its line, the "
           "connection charged to the grant until its volume ended it; 7001 denied without a line; a peer outside 7002's "
           "network reset and logged", flush=True)
+
+
+def proxy_check(args, disk):
+    """104000-PRX-0001: unred, the forward proxy, started from the shell with its configuration in data/unred/config.json
+    and a listening grant; the host is its client through QEMU's forwarded port, and an HTTP server on the host (QEMU's
+    10.0.2.2) its target. A plain request in absolute form is sent on with its head rewritten; CONNECT opens a tunnel; a
+    port the rules do not allow, and an https URL without CONNECT, are refused with their status; each one logged."""
+    seen = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Host"), self.headers.get("Connection"), self.headers.get("Proxy-Authorization")))
+            body = f"through the proxy: {self.path}".encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+    port = target.server_address[1]
+    closed = free_port()
+    policy = disk / "netpolicy.txt"
+    before = policy.read_text() if policy.exists() else None
+    policy.write_text((before or "") + f"unred 10.0.2.2 tcp {port}\nunred 10.0.2.2 tcp {closed}\nlisten unred tcp 3128 from 10.0.2.0/24\n")
+    conf = disk / "data" / "unred" / "config.json"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text(json.dumps({"comment": "the net suite's proxy", "forwardProxy": {"listen": ":3128", "allow": [f"10.0.2.2:{port}"],
+                                                                                  "deny": [], "connections": 3, "idleSeconds": 30}}))
+    forwarded = free_port()
+    network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128"
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0"])
+
+    def ask(data, then=None):
+        # One connection to the proxy: what it answers, then (for a tunnel) what comes back for `then`.
+        with socket.create_connection(("127.0.0.1", forwarded), timeout=20) as peer:
+            peer.sendall(data)
+            got = b""
+            while b"\r\n\r\n" not in got:
+                chunk = peer.recv(4096)
+                if not chunk:
+                    break
+                got += chunk
+            if then is not None and got.startswith(b"HTTP/1.1 200"):
+                peer.sendall(then)
+            while True:
+                chunk = peer.recv(4096)
+                if not chunk:
+                    break
+                got += chunk
+        return got
+
+    try:
+        require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+        require(vm.command("unred --check-config", timeout=20), "[UNRED] THE CONFIGURATION IS GOOD")
+        started = re.search(r"STARTED PID=(\d+)", vm.command("run unred &", timeout=20))
+        assert started, "unred not started"
+        pid = int(started[1])
+        log = vm.program_logs(pid, "[UNRED] LISTENING ON TCP 3128")  # `logs` drains: what it gives is kept here
+        require(log, "[UNRED] LISTENING ON TCP 3128")
+        # A plain request: rewritten to the origin form, its own Host, no proxy header, Connection: close.
+        got = ask(f"GET http://10.0.2.2:{port}/plain?x=1 HTTP/1.1\r\nHost: other\r\nProxy-Authorization: Basic eA==\r\n\r\n".encode())
+        assert got.startswith(b"HTTP/1.0 200") or got.startswith(b"HTTP/1.1 200"), got[:300]
+        assert got.endswith(b"through the proxy: /plain?x=1"), got[-200:]
+        assert seen[-1] == ("/plain?x=1", f"10.0.2.2:{port}", "close", None), seen[-1]
+        # A tunnel: established, then a request of the client's own through it.
+        got = ask(f"CONNECT 10.0.2.2:{port} HTTP/1.1\r\nHost: 10.0.2.2:{port}\r\n\r\n".encode(),
+                  b"GET /tunnel HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+        assert got.startswith(b"HTTP/1.1 200 Connection established\r\n\r\n"), got[:300]
+        assert got.endswith(b"through the proxy: /tunnel"), got[-200:]
+        assert seen[-1][0] == "/tunnel", seen[-1]
+        # Refused: a port the rules do not allow (though the policy does), and https without CONNECT.
+        assert ask(f"CONNECT 10.0.2.2:{closed} HTTP/1.1\r\n\r\n".encode()).startswith(b"HTTP/1.1 403"), "not allowed"
+        assert ask(b"GET https://10.0.2.2/ HTTP/1.1\r\n\r\n").startswith(b"HTTP/1.1 400"), "https without CONNECT"
+        log += vm.program_logs(pid, "400 an https URL goes through CONNECT")
+        assert re.search(rf"\[UNRED\] HTTP 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done, UP \d+ DOWN \d+", log), log[-2000:]
+        assert re.search(rf"\[UNRED\] TUNNEL 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done", log), log[-2000:]
+        require(log, f"-> 10.0.2.2:{closed}: 403 the proxy's rules do not allow this host")
+        require(log, "400 an https URL goes through CONNECT")
+    finally:
+        vm.close()
+        target.shutdown()
+        conf.unlink()
+        if before is None:
+            policy.unlink()
+        else:
+            policy.write_text(before)
+    print("PASS: unred's forward proxy (104000-PRX-0001): a plain request sent on in origin form with its own Host and "
+          "Connection: close, a CONNECT tunnel carried a request both ways, a port the rules do not allow refused 403 and an "
+          "https URL without CONNECT 400, each one logged", flush=True)
 
 
 def static_setup_check(args, disk):
@@ -23028,6 +23122,9 @@ def main():
                 continue
             if suite == "net":
                 net_suite(args, disk)
+                continue
+            if suite == "proxy":  # the net suite's forward proxy check alone (104000-PRX-0001)
+                proxy_check(args, disk)
                 continue
             if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
                 telnet_check(args, disk)

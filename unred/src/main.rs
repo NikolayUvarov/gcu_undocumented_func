@@ -1,0 +1,221 @@
+#![no_std]
+#![no_main]
+// unred (104000-PRX-0001): unRedirector on MIND Core, its forward proxy so far. It reads data/unred/config.json in
+// unred-rs's format, listens on its `forwardProxy.listen` port, and for each client takes one request head:
+// `CONNECT host:port` opens a tunnel carried byte for byte, an absolute `http://` request is sent on with its head
+// rewritten. Its rules decide the host and port before anything is opened; a name that resolves to a private address
+// is not followed unless a rule names that address. It holds only its flow grant and the configuration it reads (no
+// keys, no devices, no other files), so it parses the heads itself (MC-11.11, docs/network/airlock.md). One loop
+// serves every connection and no call waits for a client; each connection's end is one line in the system log.
+extern crate alloc;
+mod config;
+mod head;
+mod rules;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use head::{Asked, Refused};
+use mind::abi::{BootInfo, SLOT_NETWORK};
+use mind::idl::socket::{self, Error};
+use mind::ipc::Endpoint;
+use mind::json;
+
+mind::request!(mind::process::REQUEST_NETWORK);
+
+const STACK: Endpoint = Endpoint(SLOT_NETWORK);
+const CONFIG: &str = "data/unred/config.json";
+const CONFIG_MAX: usize = 65536;
+const BACKLOG: u8 = 4;
+const CHUNK: usize = 4096; // socket.wit's largest send and receive
+const BUFFER: usize = 16384; // bytes held each way for a peer that does not take them yet
+const HEAD_MS: u64 = 10_000; // a request head's deadline, from the connection
+const OPEN_MS: u64 = 10_000; // an upstream connection's deadline
+const RESOLVE_MS: u32 = 3000;
+const AGAIN_MS: usize = 10_000; // between tries to listen
+
+fn now() -> u64 { mind::time::uptime_ms() as u64 }
+
+fn dotted(address: u32) -> String { let [a, b, c, d] = address.to_be_bytes(); format!("{a}.{b}.{c}.{d}") }
+
+fn reason(status: u16) -> &'static str {
+    match status { 400 => "Bad Request", 403 => "Forbidden", 408 => "Request Timeout", 431 => "Request Header Fields Too Large",
+                   502 => "Bad Gateway", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported", _ => "Error" }
+}
+
+// A refusal's whole response; the connection closes after it.
+fn answer(status: u16, why: &str) -> Vec<u8> {
+    format!("HTTP/1.1 {status} {}\r\nServer: mind-unred\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{why}\n",
+            reason(status), why.len() + 1).into_bytes()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase { Head, Opening, Relay, Closing }
+
+struct Conn {
+    client: u32, from: (u32, u16), upstream: Option<u32>, phase: Phase,
+    up: Vec<u8>, down: Vec<u8>, // waiting for the upstream, waiting for the client
+    target: String, kind: &'static str, status: u16, why: &'static str,
+    since: u64, moved: u64, sent_up: u64, sent_down: u64, client_done: bool, upstream_done: bool,
+}
+
+impl Conn {
+    fn refuse(&mut self, r: Refused) {
+        self.down = answer(r.status, r.why);
+        (self.status, self.why, self.phase) = (r.status, r.why, Phase::Closing);
+    }
+
+    // The head, once whole: decided, resolved and opened, or refused.
+    fn asked(&mut self, rules: &rules::Rules) {
+        let Some(end) = head::end(&self.up) else {
+            if self.up.len() > head::HEAD_MAX { self.refuse(Refused { status: 431, why: "the request head is too large" }); }
+            return;
+        };
+        let rest = self.up.split_off(end);
+        let asked = match head::parse(&self.up) { Ok(a) => a, Err(r) => return self.refuse(r) };
+        let (host, port, first, kind) = match asked {
+            Asked::Tunnel { host, port } => (host, port, rest, "TUNNEL"),
+            Asked::Forward { host, port, mut head } => { head.extend_from_slice(&rest); (host, port, head, "HTTP") }
+        };
+        self.target = format!("{host}:{port}");
+        self.kind = kind;
+        match rules.decide(&host, port) {
+            rules::Verdict::Allowed => {}
+            rules::Verdict::Denied => return self.refuse(Refused { status: 403, why: "the proxy's rules deny this host" }),
+            rules::Verdict::NotAllowed => return self.refuse(Refused { status: 403, why: "the proxy's rules do not allow this host" }),
+        }
+        let address = match rules::address(&host) {
+            Some(a) => a,
+            None => match socket::resolve(STACK, &host, 0, 0, RESOLVE_MS) {
+                Ok(Ok(a)) => a,
+                _ => return self.refuse(Refused { status: 502, why: "the host's name does not resolve" }),
+            },
+        };
+        self.target = format!("{host}:{port} ({})", dotted(address));
+        if !rules.admits(address, port, mind::network::public(address)) {
+            return self.refuse(Refused { status: 403, why: "the name resolves to a private address no rule names" });
+        }
+        match socket::tcp_open(STACK, address, port) {
+            Ok(Ok(s)) => { self.upstream = Some(s); self.up = first; self.phase = Phase::Opening; self.moved = now(); }
+            _ => self.refuse(Refused { status: 502, why: "the proxy may not open this connection" }),
+        }
+    }
+
+    fn opening(&mut self) {
+        let Some(s) = self.upstream else { return };
+        match socket::tcp_opened(STACK, s) {
+            Ok(Ok(())) => {
+                if self.kind == "TUNNEL" { self.down.extend_from_slice(b"HTTP/1.1 200 Connection established\r\n\r\n"); }
+                (self.phase, self.status, self.moved) = (Phase::Relay, 200, now());
+            }
+            Ok(Err(Error::Again)) if now() - self.moved < OPEN_MS => {}
+            Ok(Err(Error::Again)) => self.refuse(Refused { status: 504, why: "the host did not answer in time" }),
+            _ => self.refuse(Refused { status: 502, why: "the host refused the connection" }),
+        }
+    }
+}
+
+// Up to `room` bytes from `socket` onto `into`; whether the peer closed.
+fn take(socket: u32, into: &mut Vec<u8>) -> Result<usize, ()> {
+    let room = BUFFER.saturating_sub(into.len()).min(CHUNK);
+    if room == 0 { return Ok(0); }
+    let mut chunk = [0u8; CHUNK];
+    match socket::tcp_receive(STACK, socket, room as u32, &mut chunk[..room]) {
+        Ok(Ok(n)) => { into.extend_from_slice(&chunk[..n]); Ok(n) }
+        Ok(Err(Error::Again)) => Ok(0),
+        _ => Err(()),
+    }
+}
+
+// As much of `from` as `socket` takes now.
+fn give(socket: u32, from: &mut Vec<u8>) -> Result<usize, ()> {
+    if from.is_empty() { return Ok(0); }
+    let n = from.len().min(CHUNK);
+    match socket::tcp_send(STACK, socket, &from[..n]) {
+        Ok(Ok(sent)) => { from.drain(..sent as usize); Ok(sent as usize) }
+        Ok(Err(Error::Again)) => Ok(0),
+        _ => Err(()),
+    }
+}
+
+fn step(c: &mut Conn, rules: &rules::Rules, idle_ms: u64) -> bool {
+    match c.phase {
+        Phase::Head => {
+            match take(c.client, &mut c.up) { Ok(_) => {} Err(()) => { c.why = "the client left before its head"; return false; } }
+            if now() - c.since > HEAD_MS { c.refuse(Refused { status: 408, why: "no whole request head in time" }); } else { c.asked(rules); }
+        }
+        Phase::Opening => c.opening(),
+        Phase::Relay => {
+            let up = c.upstream.unwrap_or(0);
+            let mut moved = 0;
+            if !c.client_done { match take(c.client, &mut c.up) { Ok(n) => moved += n, Err(()) => c.client_done = true } }
+            match give(up, &mut c.up) { Ok(n) => { moved += n; c.sent_up += n as u64 } Err(()) => c.upstream_done = true }
+            if !c.upstream_done { match take(up, &mut c.down) { Ok(n) => moved += n, Err(()) => c.upstream_done = true } }
+            match give(c.client, &mut c.down) { Ok(n) => { moved += n; c.sent_down += n as u64 } Err(()) => c.client_done = true }
+            if moved > 0 { c.moved = now(); }
+            // Either side gone with nothing left for the other ends the connection; so does a long silence.
+            if (c.client_done && c.up.is_empty()) || (c.upstream_done && c.down.is_empty()) { return false; }
+            if now() - c.moved > idle_ms { c.why = "idle"; return false; }
+        }
+        Phase::Closing => {
+            if give(c.client, &mut c.down).is_err() || c.down.is_empty() { return false; }
+            if now() - c.moved > 5000 { return false; }
+        }
+    }
+    true
+}
+
+fn end(c: Conn) {
+    if let Some(s) = c.upstream { let _ = socket::close(STACK, s); }
+    let _ = socket::close(STACK, c.client);
+    let why = if c.why.is_empty() { "done" } else { c.why };
+    mind::println!("[UNRED] {} {}:{} -> {}: {} {}, UP {} DOWN {} BYTES, {} MS", c.kind, dotted(c.from.0), c.from.1,
+                   if c.target.is_empty() { "-" } else { &c.target }, c.status, why, c.sent_up, c.sent_down, now() - c.since);
+}
+
+fn read_config() -> Result<config::Config, String> {
+    let file = mind::fs::File::open(CONFIG).map_err(|e| format!("{CONFIG} NOT READ: {e:?}"))?;
+    let mut text = alloc::vec![0u8; CONFIG_MAX + 1];
+    let mut n = 0;
+    while n < text.len() {
+        match file.read_at(n, &mut text[n..]) { Ok(0) => break, Ok(k) => n += k, Err(e) => return Err(format!("{CONFIG} NOT READ: {e:?}")) }
+    }
+    if n > CONFIG_MAX { return Err(format!("{CONFIG} OVER {CONFIG_MAX} BYTES")); }
+    config::Config::parse(&text[..n]).map_err(|r| format!("{CONFIG} REFUSED: {} {}", if r.key.is_empty() { "THE FILE" } else { &r.key }, r.why))
+}
+
+mind::entry!(main);
+fn main(_info: &'static BootInfo) {
+    mind::about!("unred — unRedirector on MIND Core (104000): the forward proxy of the proxy-only mode.\nUsage: unred [--check-config]\nReads data/unred/config.json (unred-rs's format, its ported keys).");
+    let check = mind::process::args_str().split_whitespace().any(|a| a == "--check-config");
+    let config = match read_config() {
+        Ok(c) => c,
+        Err(e) => { mind::println!("[UNRED] {}", e); return; }
+    };
+    let Some(forward) = config.forward else { mind::println!("[UNRED] {} HAS NO forwardProxy: NOTHING TO SERVE", CONFIG); return };
+    mind::println!("[UNRED] CONFIGURATION: LISTEN ON TCP {}, {} ALLOW AND {} DENY PATTERNS, {} CONNECTIONS, IDLE {} S",
+                   forward.port, forward.rules.allow.len(), forward.rules.deny.len(), forward.connections, forward.idle_s);
+    if check { mind::println!("[UNRED] THE CONFIGURATION IS GOOD"); return; }
+    let listener = loop {
+        match socket::tcp_listen(STACK, forward.port, BACKLOG) {
+            Ok(Ok(l)) => break l,
+            other => { mind::println!("[UNRED] NOT LISTENING ON TCP {}: {:?}; AGAIN IN {} S", forward.port, other, AGAIN_MS / 1000); mind::time::sleep(AGAIN_MS); }
+        }
+    };
+    mind::println!("[UNRED] LISTENING ON TCP {}", forward.port);
+    let idle_ms = forward.idle_s as u64 * 1000;
+    let mut conns: Vec<Conn> = Vec::new();
+    loop {
+        if conns.len() < forward.connections {
+            if let Ok(Ok(a)) = socket::tcp_accept(STACK, listener) {
+                conns.push(Conn { client: a.socket, from: (a.address, a.port), upstream: None, phase: Phase::Head, up: Vec::new(), down: Vec::new(),
+                                  target: String::new(), kind: "REQUEST", status: 0, why: "", since: now(), moved: now(), sent_up: 0, sent_down: 0,
+                                  client_done: false, upstream_done: false });
+            }
+        }
+        let mut i = 0;
+        while i < conns.len() {
+            if step(&mut conns[i], &forward.rules, idle_ms) { i += 1; } else { end(conns.swap_remove(i)); }
+        }
+        mind::time::sleep(2);
+    }
+}
