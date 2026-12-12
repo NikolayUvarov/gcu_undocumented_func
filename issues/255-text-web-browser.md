@@ -1,6 +1,6 @@
 # 255 — A text web browser, in the manner of Lynx
 
-**Type:** main task, tools · **Owner:** `COM` track (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** open · **Blocked by:** — for stage 1; a cookie and form store per stage 2 · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.8, MC-10.1, MC-11.3, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** `COM` track / Antigravity (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** in progress (2026-12-12) · **Blocked by:** `KRN` gate group registration; `NET` `parse.wit` HTML tokenizer helper (`issues/requests-NET.md`); real-site runs (MC-12.1) · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.8, MC-10.1, MC-11.3, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a browser in two variants, a text one like Lynx and a graphical one ([256](256-graphical-web-browser-current-standards-only.md)).
 
@@ -80,7 +80,15 @@
   - saves a file;
   - refuses plain HTTP until asked.
 - **On real sites:** a stated list (Wikipedia's article page, the project's GitHub page, a search engine's HTML page), with the date and what rendered (MC-12.1).
-- **Docs:** `docs/tools/README.md` and `README_RU.md`.
+- **Docs:** `docs/communications/www.md` and `www_RU.md` (and `docs/tools/README.md` / `README_RU.md`).
+
+## Progress (2026-12-12)
+
+- **Stages 1–2 (`www` HTTPS text web browser, forms, RFC 6265 default-off cookies, `--dump` and full-screen `mind::tui` in `wm`) — in progress** ([255-COM-0008](255-COM-0008-www-text-browser.md)):
+  - Extended `libmind/src/html.rs` (`parse_page`, headings, lists, `<dl>`, `<pre>`, ASCII/linear `<table>`, `<iframe src>` and `<meta http-equiv="refresh">` numbered links, GET/POST `<form>` extraction with `*`-masked password fields, RFC 3986 `resolve_url`, `<script>`/`hidden`/`display:none` stripping) and implemented `www/` (`x86_64` and `aarch64`).
+  - HTTP response heads parsed in an isolated `mind::parse::Session` (`SLOT_PARSE`, `MC-11.11`), HTTPS / TLS 1.3 via `BADGE_TLS_NO_DEVICE` and `tlsroots.pem` (plain `http://` refused unless `--insecure-http` or interactive confirmation), `browse`/`www` flow grants + `socket::ask` (`MC-11.6`), `gzip`/`deflate` decoding, cross-origin redirect credential stripping, and default-off per-site `CookieJar` without third-party cookies.
+  - Verified in `tests/www_host.rs`, `tests/www_stub.py`, and QEMU `--suites www` on both `x86_64` and `aarch64` (including driving full-screen `www` through keys in `wm` and reading the rendered screen back, with 0 subresource canary fetches); bilingual guides in [docs/communications/www.md](../docs/communications/www.md) and [www_RU.md](../docs/communications/www_RU.md).
+  - **Remaining:** `KRN` CI gate group registration, `NET` `parse.wit` HTML tokenizer helper (`issues/requests-NET.md`), html5lib corpus run, and real-site runs (`MC-12.1`).
 
 ## Related
 
