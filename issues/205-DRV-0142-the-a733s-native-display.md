@@ -1,10 +1,10 @@
 # 205-DRV-0142 — the A733's native display: DE, TCON and HDMI owned by MIND
 
-**Type:** driver (`sunxi_display` or a new display driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-12: fixed firmware mode identified; native modes pending) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md); [177](177-display-output.md) · **Roadmap:** G, H · **Constitution:** MC-1.5, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (`sunxi_display` or a new display driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-12: 3440x1440 boot mode confirmed by the maintainer, native mode setting and hotplug pending) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md); [177](177-display-output.md) · **Roadmap:** G, H · **Constitution:** MC-1.5, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
-MOB's request "A733 radio and native display ownership", point 2 (2026-12-11). The firmware leaves one 1920x1080 GOP scanout. `wm` runs on it, but it cannot change modes, follow hot-plug, read EDID or flip without tearing.
+MOB's request "A733 radio and native display ownership", point 2 (2026-12-11). The original firmware left one 1920x1080 GOP scanout. The new boot path selects 3440x1440 on the tested monitor. Once started, `wm` still cannot change modes, follow hot-plug, read EDID or flip without tearing.
 
 It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
 

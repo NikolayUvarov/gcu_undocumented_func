@@ -1,14 +1,14 @@
 # 205-KRN-0352 — The A733's GMAC210 in init: `a733_gmac`'s binding and its narrow grants
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12) · **Blocked by:** MOB's qualification of the clock, pin, reset and syscfg values (205-DRV-0140, `hwdocs/a733-gmac.md` on MOB's branch) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: binding, retained reset, DHCP and TCP during replacement observed) · **Blocked by:** KRN review of private syscfg range 1 and retained reset, cold address qualification · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
 MOB's request of 2026-12-11 22:20 and 22:48 UTC ("A733 GMAC210 resources"), for 205-DRV-0140 and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md). The maintainer has made native Ethernet on the A733 a priority.
 
-- **Today:** the native boot says `NET: NO NETWORK CARD`.
+- **Before the binding:** the native boot said `NET: NO NETWORK CARD`.
 - **The driver** is MOB's: `a733_gmac` on `codex/205-DRV-0140-a733-gmac`. It serves netstack's existing frame ring (`net.wit`) and is polled.
-- **What init lacks:** a binding that starts the driver and grants it exactly its resources.
+- **What init lacked:** a binding that starts the driver and grants it exactly its resources.
 - **The board's tree, as captured by MOB:**
   - root `arm,sun60iw2p1`;
   - `ethernet@4500000`, compatible `allwinner,sunxi-gmac-210` and `snps,dwmac-5.20`;
@@ -109,3 +109,9 @@ Exact binary hashes and traffic results are in 205-DRV-0140. The earlier
 "replacement pending" checkpoint above is superseded by these observations.
 KRN's review of the private syscfg mapping and the reset plan remains pending;
 none of these observations closes the long-run/recovery criteria by itself.
+
+The same retained reset on the installed 88d375da image also allowed a
+4 MiB receive on one TCP socket to complete through a GMAC replacement.
+[DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md#warm-restart-under-traffic--2026-12-12)
+records both the three lost ICMP replies in the denser restart test and
+the socket result. A full TCP upload is still outstanding.

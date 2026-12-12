@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads and Ethernet DHCP/TLS observed; persistent storage, all-port USB and NPU pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [native USB](requests-DRV.md#a733-usb-host-and-ch340-link-mob-2026-12-10), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [GMAC driver](requests-DRV.md#a733-gmac-for-native-effector-mob-2026-12-10), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS and xHCI Live transfer observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [Live agent state](requests-KRN.md#writable-private-effector-state-on-an-a733-live-boot-mob-2026-12-12), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -190,3 +190,31 @@ The xHCI Effector485 path and native GMAC replacement work. EHCI serial
 polling/pipe creation is still requested from DRV; normal network Effector
 needs writable private state on this read-only Live boot. These are remaining
 constraints, not failures of the now-qualified basic Ethernet data path.
+
+### Checked Live transfer on DWC3 and the separate EHCI path — 2026-12-12
+
+For the installed ISO 88d375da45913f8d093773a500954cb8ff9393ea5704e5659da6b79f430e4045
+and the firmware, kernel and init of [the repeat boot](205-DRV-0140-the-a733s-gmac-for-native-effector.md#persisted-image-and-repeat-boot--2026-12-12-0017-utc),
+usb_host SHA-256 acec8988b4957d0421dedfdb883deb02e58795a63450abe4f95debc224738717,
+operation 12298 records ram:link/ on Live and the DWC3 cable at 460800 bit/s.
+HELLO (12333) explicitly said "files in memory, gone at the next boot".
+
+Effector485 put/stat/get operations 12326/12327/12328 returned all 101400 bytes
+of the AArch64 uptime program built on 8b399e615. The original and readback
+match byte for byte, SHA-256
+74a0ac93dbe4d821dee2853048f869a6500ac4c4c7223d2981d748f11b350a72.
+Run 12329 started PID 149, reported 37 tasks and exited 0. Log 12330 records
+the path. Operations 12336/12345 then replaced a733_gmac from RAM and restored
+its boot copy. This is volatile developer mode. It grants no evidence of
+persistent updates or normal network-agent enrollment. The image includes
+965467b7f and 0e82bf656. The LNK-0058 post-landing repeat remains due.
+
+Both EHCIs reported CAPLENGTH 10, HCIVERSION 0100, HCSPARAMS 00001101 and
+HCCPARAMS 0000A026 in 4096-byte windows (12298). EHCI1 saw hub 1A40:0101
+at high speed, address 1, and Logitech 046D:C534 at full speed, address 2,
+via the translator on hub port 3. HID claimed interface 0 EP81 and interface 1
+EP82. A camera and a new first keyboard report are still needed on this exact
+configuration for DRV-0138. The earlier input run used a different binary.
+The separate [CH340 request](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12)
+has a review patch for DRV and a passing 16-case controller model. The patch
+has not run on the board.
