@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "spmi_pmic", "pmic_keys", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "spmi_pmic", "pmic_keys", "unred", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1379,6 +1379,9 @@ def normal_suite(vm):
     for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "spmi_pmic", "pmic_keys"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
+    # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
+    assert "unred" not in services, services
+    require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
     # in front above), the shell's again.
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
@@ -8041,6 +8044,7 @@ def modes_suite(args):
     remote_update_check(args)
     effector_policy_recovery_check(args)
     late_grant_check(args)
+    proxy_service_check(args)
     modes_lifecycle_check(args)
     installed_apps_check(args)
     if args.arch == "aarch64":  # x86 runs it in the tools suite, which aarch64 does not run (173-APP-0092)
@@ -8112,6 +8116,62 @@ def effector_policy_recovery_check(args):
             vm.close()
     print("PASS: effector policy recovery (801-APP-0140): an edit cut between its renames finished at the shell's start, "
           "the old file removed", flush=True)
+
+
+def proxy_service_check(args):
+    """104000-KRN-0359: with a `proxy-only` line and data/unred/config.json, init starts unred as a boot service: the line's
+    listening grant on loopback, its own `listen` line, its file read through its scope, and a TLS listen that only a boot
+    service's client may make. timed, whose time server line the mode leaves out, is not started, and init says why once.
+    The line removed, timed starts within init's next look (30 s)."""
+    if not raw_tools():
+        print("SKIP: proxy service check needs mkfs.fat and mtools", flush=True)
+        return
+    config = {"comment": "the modes suite's proxy", "forwardProxy": {"listen": ":7300", "allow": [], "deny": [], "connections": 3, "idleSeconds": 30},
+              "listen-https": ":8443", "rules": {"site.test/app": "!http://10.0.2.2:9"}}
+    mode_line = "proxy-only unred tcp 7300"
+    with tempfile.TemporaryDirectory(prefix="smoke-proxy-service-", dir=ROOT / IMAGE) as temp:
+        files = {"netpolicy.txt": f"{mode_line}\nlisten unred tcp 8443 from 10.0.2.0/24\ntimed 10.0.2.2 udp 123 600 100000\n".encode(),
+                 "data/unred/config.json": json.dumps(config).encode()}
+        image, _, _ = raw_fat_image(Path(temp), extra=files)
+        # A card: tls listens only on a network the stack has (NoNetwork without one).
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand",
+                                                                                         "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+
+        def init_log(lines, seconds=120):
+            deadline = time.monotonic() + seconds
+            while True:
+                log = vm.command("dmesg -s init", raw=True)
+                if all(re.search(line, log) for line in lines):
+                    return log
+                if time.monotonic() > deadline:
+                    raise AssertionError((lines, log[-2500:], vm.command("dmesg -s netpolicy", raw=True)[-1500:]))
+                time.sleep(2)
+        try:
+            held = re.escape("[INIT] timed NOT STARTED: THE PROXY-ONLY MODE")
+            init_log([held])
+            services = vm.services()
+            assert "unred" in services and "timed" not in services, (services, vm.command("dmesg -s init", raw=True)[-3000:], vm.command("dmesg -s unred", raw=True)[-2000:])
+            log = ""
+            for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
+                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443")
+                if "[UNRED] LISTENING ON TCP 8443" in log:
+                    break
+                time.sleep(2)
+            require_all(log, "[UNRED] FORWARD PROXY: TCP 7300, 0 ALLOW AND 0 DENY PATTERNS", "[UNRED] LISTENING ON TCP 7300",
+                        "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+            policy = vm.command("dmesg -s netpolicy", raw=True)
+            assert re.search(r"\[NETPOLICY\] GRANT \d+ TO unred: LISTENS ON TCP 7300 FROM 127\.0\.0\.0/8", policy), policy[-2000:]
+            assert not re.search(r"\[NETPOLICY\] GRANT \d+ TO timed:", policy), policy[-2000:]
+            require(policy_answer(vm, f"netpolicy remove {mode_line}", "y"), "NETPOLICY: REMOVED 1 LINE(S)")
+            log = init_log([r"\[INIT\] timed STARTED PID=\d+: THE POLICY NAMES IT NOW"], 90)
+            assert len(re.findall(held, log)) == 1, log[-2500:]
+            assert "timed" in vm.services() and "unred" in vm.services(), vm.services()
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+    print("PASS: the proxy as a boot service (104000-KRN-0359): with a proxy-only line and its file, init started unred with "
+          "its loopback listening grant on 7300 and an HTTPS listen on 8443, which only a boot service's TLS client may make, "
+          "and held timed back, saying so once; the line removed, timed started at init's next look", flush=True)
 
 
 def late_grant_check(args):
@@ -26160,6 +26220,9 @@ def main():
                 continue
             if suite == "proxy":  # the net suite's forward proxy check alone (104000-PRX-0001)
                 proxy_check(args, disk)
+                continue
+            if suite == "proxyservice":  # the modes suite's check of unred as a boot service alone (104000-KRN-0359)
+                proxy_service_check(args)
                 continue
             if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
                 telnet_check(args, disk)
