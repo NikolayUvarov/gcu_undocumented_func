@@ -103,7 +103,9 @@ This is what the driver needs, for the platform session that writes init's part 
 - [x] Host tests on a register model of the MSHC (`tests/jlq_sdhci_host.rs`, 14 tests): the set-up the phone showed, PIO reads and writes, errors and deadlines, the PHY's registers, the refused hosts, the clocks.
 - [x] The slot contract is written for init's part.
 - [x] It builds for aarch64, and the existing `sunxi_mmc`, SDIO and `bcm_fmac` host tests still pass.
-- [ ] The aarch64 QEMU groups that touch block and storage pass, and `scripts/ci_local.sh` passes.
+- [x] The aarch64 QEMU groups that touch block and storage pass (below).
+- [x] `scripts/ci_local.sh` passes in full (four timing failures under load passed alone; below).
+- [x] A QEMU case drives the SDHCI path: reads, and the block store's writes (below; a bench `init`, not for landing).
 - [ ] Init starts it on the phone (the platform session, through `KRN`).
 - [ ] On the phone, the card is set up, its log and store partitions are mounted, and a write survives a reboot.
 
@@ -112,3 +114,43 @@ This is what the driver needs, for the platform session that writes init's part 
 - [100005-MOB-0027](100005-MOB-0027-poco-c40-first-light.md): the phone's first light, its U-Boot and the run that read the card (on its branch).
 - [100004-MOB-0005](100004-MOB-0005-the-allwinner-mmc-controller.md): `sunxi_mmc`, the boards' SD driver whose card code this shares.
 - 100005-DRV-0144: the phone's keys, over the same SPMI arbiter as the card's supplies.
+
+## Progress (2026-12-12): tests and a QEMU case
+
+**Host tests.** `tests/jlq_sdhci_host.rs` has 14 tests on the model, and `scripts/host_tests.sh` runs them. The existing `sunxi_mmc`, `sunxi_sdio` and `bcm_fmac` host tests still pass after the `Slot` change.
+
+**The aarch64 QEMU groups that touch block and storage** (`scripts/ci_local.sh --group …`, on LEG9, commit d88df688a) all passed:
+- the aarch64 build;
+- boot and fault containment, where `sunxi_mmc NOT STARTED: NO DEVICE` still holds;
+- USB image;
+- files and the block store;
+- the board from a device tree, under U-Boot;
+- NVMe boot disk.
+
+None of them has an SD host, so they show that nothing else changed, not that the SDHCI path works.
+
+**The SDHCI path in QEMU, with QEMU's `sdhci-pci` and an `sd-card`.** `generic-sdhci` is a sysbus device that `virt` cannot take with `-device`, so it was not used. `init` does not start the driver on a PCI SDHCI. A bench branch, `claude/100005-DRV-0146-qemu-bench`, adds those lines (BAR0, `mind,sdhci-pci`). It is not for landing: `init` is `KRN`'s. On LEG9 (QEMU `virt`, AAVMF, 4 CPUs):
+- **SDHCI 2.00** (`sdhci-pci`, version 0x2401, base clock 52 MHz from the capabilities), with a 64 MiB SDSC card. The driver identified it at 203 kHz and switched it to high speed:
+  ```
+  [SUNXI_MMC] SDSC CARD "QEMU!" (MID 0xaa, OEM "XY"): 131072 SECTORS (64 MIB), RCA 0x4567, 1 DATA LINE, HIGH SPEED, 50 MHZ OR LESS; …
+  ```
+  Init gave its FAT16 partition to vfs_server, which read it through the driver: `[VFS] MOUNTED FAT16 FROM MMC AS MODELS: (31 MB, READ-ONLY)`.
+- **SDHCI 3.00** (`sd-spec-version=3`, version 0x2402), with a 4 GiB SDHC card holding a copy of MIND's image (another MBR signature) and `mmc-write` in `link.conf`.
+  - Init chose the card's third partition as the block store's: `THE BLOCK STORE'S PARTITION: sunxi_mmc PARTITION 3 (ITS TYPE AND SUPERBLOCK)`.
+  - The block store wrote it: 133 bytes of the partition changed in the card's file, with no failure in the log.
+  - At the next boot, the block store read back the volume ID it had written (`volume-f4d39509cd4e4ae8`). It did not mount, because that volume's key was in keystore on the USB image, which QEMU's `--image` mode never saves. That comes from the bench, not the driver.
+- **Not shown in QEMU:** four data lines, because no U-Boot left four there and QEMU's host starts at one. The JLQ part (top_crg, PHY, vendor area) exists only on the phone and in the model.
+
+This is evidence for QEMU's SDHCI model only (MC-12.1). It says nothing of the JR510's host.
+
+**The full `scripts/ci_local.sh`** (`MIND_SSHD` from an unpacked `openssh-server`, on LEG9, commit d88df688a) passes.
+- Its first run failed every QEMU group, because the scratchpad's TMPDIR made QEMU's QMP socket path longer than 108 bytes. It was run again under a short TMPDIR.
+- In that second run, 50 groups passed. Four x86 groups failed on timing while LEG9's load average reached 76 (three CI runs at once):
+  - the Effector heartbeat gap (10 s against 5 s);
+  - a capability count that moved by one between two readings in `top`;
+  - `[WM] READY` too late;
+  - the guest's clock 4.8 % fast against a 4 % limit, in "RAM above 4 GiB".
+
+  None of these groups starts `sunxi_mmc`. Each passed when run again alone: "network, TLS and Effector", "the window manager" and "RAM above 4 GiB" together, then "keys, shell, tools" with its fixtures' build.
+
+**A bench for the phone, ready, not run.** The bench branch also lets `init` start `sunxi_mmc` on the phone's `jlq,sdhci-jlq` node, at 0x34456000 only, with `reg=0x34456000` and no top_crg (so the controller's own divider is tried). Its aarch64 tree is built for `tools/jr510_uboot/run-on-phone.sh SOURCE --sd` (100005-MOB-0029). The phone was not touched: the maintainer says when the cycle may be used.
