@@ -23,7 +23,8 @@ use mind::idl::tls;
 use mind::ipc::Endpoint;
 use mind::json;
 
-mind::request!(mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS);
+// A console too, so that wm starts it inside console with a window, its log seen there (KRN, round 231).
+mind::request!(mind::process::REQUEST_CONSOLE | mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS);
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
 const TLS: Endpoint = Endpoint(SLOT_TLS);
