@@ -22294,7 +22294,9 @@ def wm_suite(vm):
         # 000-APP-0056: Enter on each entry of the menu, reached with the keys, starts its program (in a window of its
         # own, or in console's for a console program) or says why not; every window that opens is closed again.
         base = set(state()[2])
-        reaction_re = re.compile(r"\[WM\] (STARTED (\S+) PID (\d+)[^\n]*|SHELL WINDOW: [^\n]*|cannot start [^\n]*|[^\n]* is a console program[^\n]*|[^\n]* is a window manager|the window broker gives no client)\n")
+        # A program that asks for the network starts in the shell's window instead (shell.wit 1.14, 260-APP-0185): that
+        # is its reaction, and tidy() closes the shell's window as any other the entry opened.
+        reaction_re = re.compile(r"\[WM\] (STARTED (\S+) PID (\d+)[^\n]*|SHELL WINDOW: [^\n]*|THROUGH THE SHELL: [^\n]*|cannot start [^\n]*|[^\n]* is a console program[^\n]*|[^\n]* is a window manager|the window broker gives no client)\n")
 
         def at():
             # The highlighted entries, as wm logs them: Files>fm.
@@ -22429,6 +22431,10 @@ def wm_suite(vm):
         tidy()
         assert len(started) >= 20, (started, said)
         assert not unseen, f"started with no window: {unseen}"
+        through = [line for line in said if "THROUGH THE SHELL: " in line]
+        if any(name == "Other>agent" for _, name in tree):
+            assert any(line.startswith("Other>agent: THROUGH THE SHELL: agent") for line in through), through
+        assert not any(line.split(":")[0].endswith(("System>console", ">check", ">bench", ">kbench", ">netbench", ">memtest")) for line in through), through
         print(f"PASS: wm menu: each of the {len(tree)} entries reacted to Enter: {len(started)} started their programs, "
               f"each in a window (closed again){'; ' + '; '.join(said) if said else ''}", flush=True)
 

@@ -3450,3 +3450,13 @@ fn a_run_logs_every_ten_seconds_and_in_sum_and_is_done_at_its_end() {
     assert!(last.starts_with("[WM] REEF 20 S: 5.00 FRAMES A SECOND, 40 MS A FRAME ON AVERAGE, 40 MS AT MOST, "), "{last}");
     assert_eq!(tally.rest(start + 20_000, &scene), None, "given once");
 }
+
+// 260-APP-0185: wm starts console and the tests itself, in console, though they ask for the network; anything else that
+// asks for it starts in the shell's window.
+#[test]
+fn console_and_the_tests_start_in_wm_the_rest_of_the_network_in_the_shell() {
+    assert!(menu::starts_itself("console"));
+    for name in menu::TESTS { assert!(menu::starts_itself(name), "{}", name); }
+    assert!(menu::CATEGORIES.iter().any(|(label, names)| *label == "Tests and performance" && *names == menu::TESTS));
+    for name in ["agent", "msg", "tgtxt", "mail", "www", "netcheck", "telnet"] { assert!(!menu::starts_itself(name), "{}", name); }
+}

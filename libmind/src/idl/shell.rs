@@ -298,8 +298,8 @@ pub fn hub_window(endpoint: Endpoint) -> Result<core::result::Result<(), Error>>
 
 /// Starts the program `line` names, `<name> [arguments]`, in the shell's window, opened if need be, as `run` typed
 /// there starts it (1.14, 260-APP-0185, 950-APP-0186): for the window manager the shell started, whose menu or Run
-/// line names a program that asks for what only the shell lends (the network, TLS, SSH, the parser, models, the
-/// block store). The program then gets what the shell lends any program typed there, and asks the user there what
+/// line names a program that asks for the network (`REQUEST_NETWORK`, `REQUEST_TLS` or `REQUEST_SSH`), which only
+/// the shell lends. The program then gets what the shell lends any program typed there, and asks the user there what
 /// it asks. Only a program on the boot disk: never a shell command, a script or a service. `invalid` for a name
 /// that is empty, longer than 16 bytes, a path or a service's; `refused` for any other client; `busy` while a
 /// program runs in the front of that window; `unavailable` or `no-memory` when the window cannot open, and
