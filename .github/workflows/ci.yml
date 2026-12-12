@@ -71,6 +71,9 @@ jobs:
             args: --suites boot,display,normal,memory,dzen,power
           - name: network, TLS and Effector
             args: --suites net,tls,effector
+          - name: the communication clients and the agents
+            # against their stubs on the host (000-KRN-0364)
+            args: --suites msg,mail,tgtxt,www,mast,ask,agent
           - name: a developer's release through the Effector agent
             args: --suites effector-update
           - name: network benchmark (user networking and tap)
@@ -195,6 +198,8 @@ jobs:
             suites: vfs,store,storefaults
           - group: network, TLS and Effector
             suites: net,tls,effector
+          - group: the communication clients and the agents
+            suites: msg,mail,tgtxt,www,mast,ask,agent
           - group: a developer's release through the Effector agent
             suites: effector-update
           - group: the updater and the modes
