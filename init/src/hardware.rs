@@ -220,6 +220,8 @@ pub struct Nodes {
     /// The H616's display blocks in mind::nodes::H616_DISPLAY's order, nodes the kernel adds for the Zero 3
     /// (100004-KRN-0320, for DRV's 100004-DRV-0122).
     pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
+    /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
+    pub jr510: crate::jr510_nodes::Nodes,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -297,6 +299,7 @@ pub fn platform_nodes() -> Nodes {
         if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
             found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
             found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
+            found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
             for node in found.a733_ehci.into_iter().flatten() {
                 if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }
             }
@@ -309,6 +312,11 @@ pub fn platform_nodes() -> Nodes {
     let ehci = Each(&found.ehci);
     mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI{}, SDIO {}, EMAC {}, CCU {}, CODEC {}, IR {}, DE2 {}, H616 DISPLAY {} OF {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
         at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), ehci, at(found.sdio), at(found.emac), at(found.ccu), at(found.codec.map(|(node, _)| node)), at(found.ir.map(|(node, _)| node)), at(found.de2_mixer), found.h616_display.iter().flatten().count(), found.h616_display.len());
+    let j = found.jr510;
+    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.emmc_refused {
+        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}, SPMI {}{} (-1: NONE)", at(j.sd_host), at(j.dwc2), at(j.spmi),
+            if j.emmc_refused { "; A NODE AT THE EMMC HOST REFUSED: NEVER LENT" } else { "" });
+    }
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
 }

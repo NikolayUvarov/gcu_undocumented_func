@@ -429,7 +429,7 @@ static void short_name(char *out, const char *name)
 	out[n] = 0;
 }
 
-/* The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host enabled. */
+/* The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host and the DWC2 enabled. */
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
 	int i, node, ret;
@@ -447,6 +447,10 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			printf("MIND: the OS tree lacks reserved %s: %d\n", rsv[i].name, ret);
 	}
 	node = fdt_path_offset(blob, "/mmc@34456000");
+	if (node >= 0)
+		fdt_setprop_string(blob, node, "status", "okay");
+	/* The DWC2 too, disabled for U-Boot only because its host and gadget drivers both match it (mind_usb.c). */
+	node = fdt_path_offset(blob, "/usb@30740000");
 	if (node >= 0)
 		fdt_setprop_string(blob, node, "status", "okay");
 	return 0;

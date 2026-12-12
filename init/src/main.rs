@@ -20,6 +20,8 @@ mod fdt;
 mod dwc3_platform;
 #[path = "../../common/a733_usb.rs"]
 mod a733_usb;
+#[path = "../../common/jr510_nodes.rs"]
+mod jr510_nodes;
 mod hardware;
 mod legacy;
 mod safe;
@@ -1331,6 +1333,16 @@ impl Init {
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, compatible);
+                if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
+            }
+            // The POCO C40's microSD host (100005-MOB-0029, for KRN's review): its one page, never the eMMC host's
+            // (jr510_nodes refuses it); polled, PIO. U-Boot has set its clock, pins and supplies (run-on-phone.sh --sd);
+            // `ro` until link.conf has `mmc-write`, as for sunxi_mmc.
+            "jlq_sdhci" => {
+                let node = self.nodes.jr510.sd_host.ok_or(Error::NotFound)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, "jlq,sdhci-jlq");
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
             }
             // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's
