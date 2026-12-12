@@ -1,6 +1,6 @@
 # 100005-MOB-0027 — The POCO C40 (JLQ JR510): how its bootloader boots, and a probe for its screen
 
-**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P2 · **Status:** in progress (2026-12-12: the probe is built and passes in QEMU. `fastboot boot` is refused on this phone, so the probe has not run there yet) · **Blocked by:** the maintainer's decision on a boot path (writing `boot_b` and switching to slot b once) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P2 · **Status:** in progress (2026-12-12: the bootloader is JLQ's EDK2 UEFI and refuses `fastboot boot`. The probe is built and passes in QEMU, and has not run on the phone yet) · **Blocked by:** the maintainer's decision on a boot path (writing `boot_b` and switching to slot b once) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -77,8 +77,44 @@ From Xiaomi's GPL kernel for frost, `MiCode/Xiaomi_Kernel_OpenSource` branch `fr
   - `vendor_boot` is `VNDRBOOT` v3, page 4096. It holds the base DTB (0x3e5f8 bytes) and the vendor ramdisk with the kernel modules;
   - the stock kernel is a gzip'd `Image`: `text_offset` 0x80000, flags 0xA.
 - **The bootloader:**
-  - no JLQ U-Boot source is published;
+  - no JLQ bootloader source is published;
   - one public note (`satrianaliqa/pococ40-kernelsu` README) says `fastboot boot` is not supported by the JR510 bootloader. This phone confirms it (below).
+
+## The stock bootloader, read from the phone's own firmware
+
+The source is the OTA for this phone's build, `miui_FROSTRUGlobal_V13.0.17.0.RGFRUXM_d1fa23bb88_11.0.zip` from `cdnorg.d.miui.com`. Only the bootloader partitions were taken out of its `payload.bin`, by HTTP range reads, and each matches the SHA-256 in the payload manifest. They were read with `strings` and `objdump` and never run. The binaries are Xiaomi's and JLQ's, so they stay on the maintainer's machine and out of the repository. The statements below are from these binaries, not from the phone running.
+
+- **`uboot` is not U-Boot.** It is JLQ's **EDK2 UEFI**, built on Qualcomm's ABL code (`vendor/jlq/chipcode/jlq-uefi/edk2`, `JLQPkg/JR510Pkg`, built 2024-03-11). Its image (SHA-256 `40ccebae…7e72dfc4`):
+  - has the header `IM*H` "BL33", with load address **0x8A800000**;
+  - holds an LZMA-compressed firmware volume;
+  - holds the drivers JlqDisplayDxe (with a GOP), MMCDxe, UFSDxe, DwUsbDxe, PmicDxe and GenericWatchdogDxe, and the apps AndroidFastbootApp and LinuxBootApp;
+  - has **no FAT driver, no shell, no boot manager entry for an EFI file, and no SD-card boot**. UEFI variables are kept only in RAM. So this firmware cannot start an EFI program of ours.
+- **Fastboot** has these commands:
+  - upload, getvar, download, verify (refused), set_active, snapshot-update, flash, erase, continue, reboot-bootloader, reboot-recovery, reboot-fastboot, powerdown and oem;
+  - `boot` answers `FAILthis command is not supported`, which is what the phone did;
+  - `oem` takes fbreason, device-info, edl (needs a Mi token), get_token, unlock, lock and poweroff.
+- **Unlocked state:** `State: Unlocked, AvbSlotVerify returned %a, continue boot`. An unlocked phone boots an image that fails AVB, in the orange state.
+- **LinuxBootApp:**
+  - parses boot v3 and vendor_boot v3, and unpacks a compressed kernel;
+  - picks the base DTB from `vendor_boot`, then applies the `dtbo` overlays by board, panel and SVC id;
+  - adds `panel_cfg=`, `androidboot.hwname=frost`, `androidboot.dtbo_idx=`, `androidboot.slot_suffix=` and more to the command line.
+- **Load addresses** (from the disassembly; the image headers' addresses are ignored):
+  - the base is hard-coded at **0xC0000000**, and the kernel goes to base + 0x8000;
+  - the window ends at 0xC6400000. The ramdisk sits just below that end, and the DTB below the ramdisk.
+  - Whether `text_offset` is then added was not traced. The probe is position-independent, and its `PC=` line will say.
+- **The EL:** bl2 builds BL33's SPSR as 0x3C9 when EL2 exists. So the UEFI runs at **EL2**, and the kernel very likely does too; the probe's `EL` line will say.
+- **The display:** JlqDisplayDxe brings up the Mali-D32 and draws `fastboot_logo_a/b`. That image is a raw 720x1650 frame, 4 bytes per pixel, fourth byte always 0, probably XRGB8888 (B, G, R, X in memory). `logo` holds four such frames, each in a 12 MiB slot, the size of `logo_mem_region`.
+- **bl31** (SHA-256 `12f19cd0…2f10727c`):
+  - at 0x90000000;
+  - TF-A `v1.5(debug):c565f854-dirty`, JLQ platform code;
+  - standard PSCI;
+  - Microtrust TEE dispatcher.
+- **bl2** (SHA-256 `63946cc2…aab30f077`):
+  - at 0x33080000, in SRAM;
+  - checks image and header hashes even with secure boot off;
+  - chooses A/B slots.
+
+  `soc0/fuse_state` reads 1 on this phone. Whether that means secure boot is fused on is not known.
 
 ## Run on the phone: `fastboot boot` is refused
 
@@ -128,12 +164,42 @@ Nothing else would change: `vendor_boot_b` and `dtbo_b` stay stock, so the bootl
 
 The maintainer's rules of 2026-12-12 allow writing `boot_b`, but `set_active` only to a proven slot. This path therefore waits for his yes.
 
+**A risk to weigh first: slot b runs slot b's whole boot chain.** `bl2`, `bl31`, `uboot`, `tos`, `rpm`, `scp` and `ddr` all have `_a/_b` copies. After an A/B OTA, the inactive slot usually holds the **previous** firmware. If that firmware's anti-rollback index were lower than the fused one, Xiaomi's anti-rollback could refuse it. That is the hard-brick case `anti:1` warns of.
+
+- `fastboot` reports slot b as `successful`, so it has booted on this phone before.
+- Without root, its version cannot be read.
+
+Ways to make it safe:
+
+- confirm from the phone's update history that slot b's previous build carried anti 1, as 13.0.17 does;
+- or let MIUI install the same build to slot b first (a full-OTA "reinstall" of 13.0.17.0 writes the inactive slot), so both slots carry the same bootloader. Then switch with `set_active b` only for the probe.
+
+## Recommendation: the path to MIND's EFI loader on this phone
+
+- **The phone's own UEFI cannot be used directly.** It is UEFI with a GOP at EL2, but it has no FAT, no shell and no way to choose an EFI file, and `fastboot boot` is disabled. It boots only Android boot images.
+- **Recommended: our U-Boot with `EFI_LOADER` as the "kernel" of `boot_b`.** This is the same model as the tablet ([100005-MOB-0026](100005-MOB-0026-xprime-a15max-first-light.md)), and as mainline U-Boot on ABL phones.
+  - JLQ's LinuxBootApp loads a header-v3 `boot` image whose kernel is a position-independent U-Boot in an arm64 Image header (`CONFIG_POSITION_INDEPENDENT`, gzip'd). It passes the DTB from `vendor_boot`, with memory and the command line filled in.
+  - U-Boot then:
+    - runs at EL2;
+    - keeps the stock TF-A for PSCI;
+    - takes a `simple-framebuffer` from the D32 layer the probe finds, which gives the EFI loader a GOP;
+    - reads the microSD card on `sdhci@34456000` and starts `/EFI/BOOT/BOOTAA64.EFI`.
+  - **The unknown is the SD host.** Both hosts are `jlq,sdhci-jlq` (`jlq_jr510.dts`). Their register set is SDHCI, but the clocks, PHY and regulators (the card's VMMC from the PMIC) are JLQ's own. The stock UEFI's MMCDxe sets the eMMC host up, and whether it leaves the SD host clocked is not known. U-Boot's generic `sdhci` driver may work if it is; otherwise a small JLQ glue driver is needed.
+- **Second choice: EDK2 as the payload,** as the Qualcomm phone ports (edk2-msm, mu_silicium) do through ABL. It has a GOP through SimpleFbDxe. It could reach the SD card through `SdMmcPciHcDxe` on a non-discoverable SDHCI device, with the same unknown about the SD host.
+- **What the storage would need:**
+  - **microSD:** one FAT32 EFI system partition with `/EFI/BOOT/BOOTAA64.EFI` and MIND's files. The phone's boot ROM and bl2 load only from eMMC, so the card carries nothing of the boot chain.
+  - **eMMC:** only `boot_b` (96 MiB) to hold U-Boot, plus `set_active b`.
+    - `vendor_boot_b` and `dtbo_b` stay stock, as the DTB source;
+    - slot a stays untouched, as the way back;
+    - `userdata` and `super` are not needed.
+  - Putting MIND itself on the eMMC would mean giving it `userdata`'s space. That is allowed once the photos are saved, but not needed for a microSD-first stand.
+
 ## Acceptance criteria
 
-- [x] How this bootloader takes an image is recorded: header v3 with vendor_boot, the kernel format, and `fastboot boot` refused (checked on the phone).
+- [x] How this bootloader takes an image is recorded: JLQ's EDK2 UEFI (ABL-style), header v3 with vendor_boot, a gzip'd kernel at base 0xC0000000, and `fastboot boot` refused (checked on the phone).
 - [x] A probe is built that finds the framebuffer from the D32 and the DTB and names the outcome by colour; it passes in QEMU.
 - [ ] The probe runs on the phone, and its screen is read and photographed: the EL, the DTB, the scanout layer and its format, the command line.
-- [ ] The path to MIND's EFI loader is recommended, with its unknowns.
+- [x] The path to MIND's EFI loader is recommended, with its unknowns.
 
 ## Related
 
