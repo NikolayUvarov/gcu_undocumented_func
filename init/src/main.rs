@@ -236,7 +236,7 @@ struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usi
               vfs_parts: [Option<VfsPart>; VFS_PARTS], vfs_whole: [bool; UNITS], boot_volume: BootVolume,
               link: Option<[u8; LINK_WORDS_MAX]>,
               // The platform's nodes init gives drivers, read once at boot (100000-KRN-0171).
-              nodes: hardware::Nodes, gmac_syscfg: Option<usize>,
+              nodes: hardware::Nodes,
               boot: idl_init::Boot, modes: idl_init::ModeState, link_console: bool,
               // What a service runs in place of its boot image until the next boot, in developer mode (800-KRN-0144): a
               // memory object init holds unmapped, and the image's length.
@@ -694,7 +694,7 @@ impl Init {
                 mind::println!("[INIT] A733 GMAC RESET DID NOT COMPLETE; DMA RETAINED, NO RESTART");
                 return Err(Error::Other(ERR_BUSY));
             }
-            mind::println!("[INIT] A733 GMAC DMA STOPPED THROUGH ITS RETAINED MAC GRANT");
+            mind::println!("[INIT] A733 GMAC DMA STOPPED THROUGH ITS RETAINED MAC GRANT, REUSING BOOT CLOCKS AND PINS");
         }
         if let Some(slot) = self.dma[index] {
             match mind::mem::Mapping::new(slot) {
@@ -817,33 +817,30 @@ impl Init {
         Ok(())
     }
 
-    fn gmac_stop(&self) -> Result<()> {
-        self.gmac_write(a733_gmac::STOP)?;
-        mind::time::sleep(1);
-        Ok(())
-    }
-
-    fn gmac_open(&mut self) -> Result<()> {
+    fn gmac_open(&self) -> Result<()> {
         let b = self.nodes.a733_gmac.ok_or(Error::NotFound)?;
         let pll = platform::node_update(b.ccu, 0x20, 0, 0)?;
         if pll != 0xf9004a00 {
             mind::println!("[INIT] A733 GMAC PLL-PERI0 REFUSED: {:#X}, EXPECTED QUALIFIED 0xF9004A00", pll);
             return Err(Error::NotFound);
         }
-        self.gmac_stop()?;
-        for w in a733_gmac::START { self.gmac_write(w)?; }
-        mind::time::sleep(1);
-        let slot = match self.gmac_syscfg { Some(slot) => slot, None => {
+        a733_gmac::setup(|w| self.gmac_write(w), || { mind::time::sleep(1); }, || {
             let slot = platform::cap(PLATFORM_MMIO, b.mac, 1)?;
-            self.gmac_syscfg = Some(slot); slot
-        }};
-        // This private range stays in init; neither syscfg nor CCU/pins are lent to the network process.
-        let regs = mind::dev::Mmio::map(slot)?;
-        for (offset, mask, value) in a733_gmac::SYSCFG {
-            regs.write32(offset, regs.read32(offset) & !mask | value & mask);
-            if regs.read32(offset) & mask != value & mask { self.gmac_stop()?; return Err(Error::Other(ERR_BUSY)); }
-        }
-        Ok(())
+            // The mapping ends before the temporary capability is dropped, including on a readback error.
+            let configured = mind::dev::Mmio::map(slot).and_then(|regs| {
+                for (offset, mask, value) in a733_gmac::SYSCFG {
+                    let old = regs.read32(offset);
+                    let new = (old & !mask) | (value & mask);
+                    regs.write32(offset, new);
+                    let actual = regs.read32(offset);
+                    mind::println!("[INIT] A733 GMAC SYSCFG +{:#X}: {:#X} -> {:#X}, READBACK {:#X}", offset, old, new, actual);
+                    if actual & mask != new & mask { return Err(Error::Other(ERR_BUSY)); }
+                }
+                Ok(())
+            });
+            ipc::drop_cap(slot)?;
+            configured
+        })
     }
 
     fn wired_cards(&self) -> [Option<&'static str>; 2] {
@@ -3233,7 +3230,7 @@ fn boot(info: &'static BootInfo) {
                          boot: idl_init::Boot { slot: info.boot_slot.slot as u8, trial: info.boot_slot.trial != 0, ..Default::default() },
                          modes: idl_init::ModeState::default(), link_console: false, replaced: [None; UNITS], placed: [Placed::default(); UNITS],
                          configuration: idl_init::Configuration::Absent, shell_nn: None, shell_clipboard: None, test_key: info.launch.test_key != 0, safe: false, flow_looked: 0, owner_kept: None, notices: [const { None }; UNITS],
-                         power: hardware::power_policy(), nodes: hardware::Nodes::default(), gmac_syscfg: None, trial: Trial::default(),
+                         power: hardware::power_policy(), nodes: hardware::Nodes::default(), trial: Trial::default(),
                          run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None };
     // Where this build came from, so that logs of different builds are told apart (211-KRN-0044; 02_build.sh sets it).
     mind::println!("[INIT] BUILD: BRANCH {}, COMMIT {}", option_env!("MIND_BUILD_BRANCH").unwrap_or("UNKNOWN"), option_env!("MIND_BUILD_COMMIT").unwrap_or("UNKNOWN"));

@@ -98,7 +98,14 @@ Its prior extended values were A012=00c8, 27=e810, 0c=8000. Incoming 600/600
 fetched 26665 bytes from the owner's Effector server. See 205-DRV-0140 for
 exact component IDs and evidence boundaries. Physical cable reconnection remains untested.
 
-## MAC-only restart
+## Bootstrap and MAC-only restart
+
+During bootstrap init maps range 1 only for the two masked syscfg writes.
+It logs the old, requested and observed words, unmaps and drops that grant.
+A failed start after STOP attempts STOP again, including on a page or readback error.
+A service restart depends on the clocks, pins and syscfg left by bootstrap.
+The MAC software reset needs the PHY receive clock. If it cannot complete,
+init quarantines the device with its DMA retained until the next boot.
 
 0156de4dd keeps an already negotiated full-duplex link when the YT8531
 clock fields match, the local advertisement matches the supported profile,

@@ -68,6 +68,21 @@ pub const START: [Write; 9] = [
 ];
 pub const SYSCFG: [(usize, u32, u32); 2] = [(0, 0x3ffff, 0x11145), (0x80, 0xf8, 0)];
 
+// Keep the MAC in reset if a clock, pin or wrapper write fails after the initial STOP.
+pub fn setup<E>(mut write: impl FnMut(Write) -> Result<(), E>, mut settle: impl FnMut(), syscfg: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    write(STOP)?;
+    settle();
+    let result = START.into_iter().try_for_each(&mut write).and_then(|()| {
+        settle();
+        syscfg()
+    });
+    if result.is_err() {
+        write(STOP)?;
+        settle();
+    }
+    result
+}
+
 // After bootstrap init no longer holds Platform; only the retained MAC grant may stop its DMA.
 pub fn halt(regs: &mut impl crate::dwc3_platform::Registers) -> bool {
     if regs.read(0x110) != Some(0x2053) || regs.read(0x120) != Some(0x01024146) { return false; }

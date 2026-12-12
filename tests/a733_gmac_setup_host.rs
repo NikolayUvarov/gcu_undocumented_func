@@ -109,3 +109,44 @@ fn restart_uses_only_the_retained_mac_and_bounds_a_stuck_reset(){
     r.stuck=true;r.writes.clear();assert!(!gmac::halt(&mut r));assert_eq!(r.waits,100);
     r.version=0xffffffff;r.writes.clear();assert!(!gmac::halt(&mut r));assert!(r.writes.is_empty());
 }
+
+#[test]
+fn each_failed_bootstrap_step_reasserts_reset_before_returning() {
+    use gmac::{setup, START, STOP};
+    for failure in 0..=START.len() + 2 {
+        let mut writes = Vec::new();
+        let mut settles = 0;
+        let mut page = false;
+        let result = setup(|w| {
+            writes.push(w);
+            if writes.len() - 1 == failure { Err("write") } else { Ok(()) }
+        }, || settles += 1, || {
+            page = true;
+            if failure == START.len() + 1 { Err("page") } else { Ok(()) }
+        });
+        assert_eq!(writes[0], STOP);
+        assert_eq!(page, failure > START.len());
+        let count = failure.min(START.len());
+        assert_eq!(&writes[1..1 + count], &START[..count]);
+        if failure == 0 {
+            assert_eq!((result, writes.len(), settles), (Err("write"), 1, 0));
+        } else if failure <= START.len() + 1 {
+            assert_eq!(result, Err(if page { "page" } else { "write" }));
+            assert_eq!(&writes[1 + count..], &[STOP]);
+            assert_eq!(settles, if page { 3 } else { 2 });
+        } else {
+            assert_eq!((result, writes.len(), settles), (Ok(()), START.len() + 1, 2));
+        }
+    }
+}
+
+#[test]
+fn a_failed_rollback_is_reported() {
+    let mut calls = 0;
+    let r = gmac::setup(|w| {
+        calls += 1;
+        if calls == 1 { Ok(()) } else if w == gmac::STOP { Err("reset") } else { Err("start") }
+    }, || {}, || panic!("syscfg after failed start"));
+    assert_eq!(r, Err("reset"));
+    assert_eq!(calls, 3);
+}
