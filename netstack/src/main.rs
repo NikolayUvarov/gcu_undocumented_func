@@ -1,11 +1,12 @@
 #![no_std]
 #![no_main]
 // Network stack: IPv4 with DHCP (static QEMU fallback), ARP, ICMP echo, a DNS resolver, UDP and TCP (smoltcp) over the
-// network card drivers' frames. Serves idl/socket.wit 2.11. Holds clients of up to CARDS card drivers (slots 2 and 3,
+// network card drivers' frames. Serves idl/socket.wit 2.14. Holds clients of up to CARDS card drivers (slots 2 and 3,
 // and the Wi-Fi station `wlan` in slot 4) and nothing of the devices themselves (Appendix B.6: packet and flow
 // endpoints with quotas, no power over the device); each card is an interface of its own (issue 105) and a flow goes
 // out through the one its route names. What each client may reach comes from the badge of its capability (policy.rs,
-// MC-11.6). The policy takes cards out of use and puts them back (socket.wit 2.11, 550-NET-0062).
+// MC-11.6). The policy takes cards out of use and puts them back (socket.wit 2.11, 550-NET-0062). 127.0.0.0/8 is an
+// interface of the stack's own, for TCP between programs under the same grants (socket.wit 2.14, 104000-NET-0122).
 extern crate alloc;
 
 mod dns;
@@ -29,7 +30,7 @@ use mind::mem::Pages;
 use mind::netring::{self, Ring};
 use listen::Listener;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
-use smoltcp::phy::{Device, DeviceCapabilities, Medium};
+use smoltcp::phy::{Device, DeviceCapabilities, Loopback, Medium};
 use smoltcp::socket::{dhcpv4, icmp, tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address, Ipv4Cidr};
@@ -66,6 +67,7 @@ const CARDS: usize = 3; // SLOT_DEV0, SLOT_DEV1 (one virtio_net instance per car
 const DRIVERS: [usize; CARDS] = [SLOT_DEV0, SLOT_DEV1, SLOT_STATION];
 const KINDS: [socket::CardKind; CARDS] = [socket::CardKind::Wired, socket::CardKind::Wired, socket::CardKind::Wireless];
 const NO_CARD: u8 = 255; // socket.wit 2.5 `prefer`: no preferred card
+const LOOP: usize = CARDS; // a socket's `link` on loopback, and the card its `sockets` entry names (socket.wit 2.14)
 
 // Transmit checksum offload (issue 106, socket.wit `offload`): off until the operator turns it on; the benchmark
 // (docs/profile/network.md) showed no gain worth trusting the device with it by default.
@@ -328,6 +330,28 @@ struct Link {
 #[derive(Clone, Copy)]
 enum Back { Same(u64), Other(u64) }
 
+// Loopback (104000-NET-0122): 127.0.0.1/8 on a device of the stack's own, so no card ever carries it.
+struct Lo { device: Loopback, iface: Interface, sockets: SocketSet<'static> }
+impl Lo {
+    fn new() -> Self {
+        let mut device = Loopback::new(Medium::Ethernet);
+        let mut iface = Interface::new(Config::new(HardwareAddress::Ethernet(EthernetAddress([2, 0, 0, 0, 0, 1]))), &mut device, instant());
+        iface.update_ip_addrs(|addrs| { let _ = addrs.push(IpCidr::Ipv4(Ipv4Cidr::new(Ipv4Address::new(127, 0, 0, 1), 8))); });
+        Self { device, iface, sockets: SocketSet::new(Vec::new()) }
+    }
+    // Two passes: what one sends the next receives, so a segment and its answer both go in one poll.
+    fn poll(&mut self) {
+        if self.sockets.iter().next().is_none() { return; }
+        for _ in 0..2 { poll::interface(&mut self.iface, &mut self.device, &mut self.sockets, instant(), || true); }
+    }
+}
+fn loopback(address: u32) -> bool { address >> 24 == 127 }
+
+// A socket's set: its card's interface's, or loopback's.
+fn sockets_in<'a>(links: &'a mut [Option<Link>; CARDS], lo: &'a mut Lo, link: usize) -> Option<&'a mut SocketSet<'static>> {
+    if link == LOOP { Some(&mut lo.sockets) } else { links[link].as_mut().map(|l| &mut l.sockets) }
+}
+
 struct Stack {
     links: [Option<Link>; CARDS], tried: [u64; CARDS], turn: turn::Turn<CARDS>,
     // The minute of the cards' last counts, and each card's frames taken, refused and visits passed over then (801-NET-0093).
@@ -344,6 +368,7 @@ struct Stack {
     listeners: [Option<Listener>; SOCKETS],
     // The machine's name, sent in DHCP (000-NET-0050).
     name: name::Name,
+    lo: Lo,
 }
 
 fn now_ms() -> u64 { mind::time::monotonic_ns() / 1_000_000 }
@@ -431,16 +456,19 @@ impl Link {
 impl Stack {
     fn new() -> Self {
         Self { links: [const { None }; CARDS], tried: [0; CARDS], turn: turn::Turn::new(), minute: 0, counted: [[0; 3]; CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
-               sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new() }
+               sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), lo: Lo::new() }
     }
 
     fn link(&mut self, index: usize) -> &mut Link { self.links[index].as_mut().expect("sockets live only on present links") }
+    fn sockets(&mut self, link: usize) -> &mut SocketSet<'static> { sockets_in(&mut self.links, &mut self.lo, link).expect("sockets live only on present links") }
+    fn sockets_ref(&self, link: usize) -> Option<&SocketSet<'static>> { if link == LOOP { Some(&self.lo.sockets) } else { self.links[link].as_ref().map(|l| &l.sockets) } }
 
     // The card a flow to `address` goes out through (0: the default card), among the cards up and in use: the card
     // whose own address it is; else one whose network holds it, the preferred one first, then the lowest (550-NET-0062);
     // else the preferred card if it has a gateway; else the first, wired before the station, that has (550-NET-0025);
     // else any card with an address. The stack keeps no host routes.
     fn route(&self, address: u32) -> Option<usize> {
+        if loopback(address) { return None; }
         let target = Ipv4Address::from(address);
         let configured = |l: &Option<Link>| l.as_ref().filter(|l| l.up && !l.off).and_then(|l| l.address.map(|cidr| (cidr, l.gateway)));
         let gateway = |card: usize| configured(&self.links[card]).is_some_and(|(_, gateway)| gateway.is_some());
@@ -620,6 +648,7 @@ impl Stack {
             if let Some(back) = self.links[index].as_mut().and_then(|link| link.poll()) { self.back(index, back, now_ms()); }
             self.turn.finish(now_ms());
         }
+        self.lo.poll();
         let default = self.route(0);
         if default != self.default {
             self.default = default;
@@ -633,10 +662,10 @@ impl Stack {
                 let waiting = self.waiting.swap_remove(index);
                 let _ = match (waiting, result) {
                     (Waiting::Ping { call, link, handle, with, .. }, value) => {
-                        self.link(link).sockets.remove(handle);
+                        self.sockets(link).remove(handle);
                         if with { socket::reply_ping_with(call, value.map(|time_us| socket::Echo { time_us, size: 0, matched: false }).as_ref().map_err(|e| *e)) } else { socket::reply_ping(call, value) }
                     }
-                    (Waiting::Resolve { call, link, handle, .. }, value) => { self.link(link).sockets.remove(handle); socket::reply_resolve(call, value) }
+                    (Waiting::Resolve { call, link, handle, .. }, value) => { self.sockets(link).remove(handle); socket::reply_resolve(call, value) }
                     (Waiting::Connect { call, index, .. }, value) => {
                         if value.is_err() { self.free(index); }
                         socket::reply_tcp_connect(call, value)
@@ -645,11 +674,11 @@ impl Stack {
             } else { index += 1; }
         }
         // Closed TCP connections leave once their queued data was sent, or after 10 s.
-        let links = &mut self.links;
+        let (links, lo) = (&mut self.links, &mut self.lo);
         self.closing.retain(|&(link, handle, since)| {
-            let Some(link) = links[link].as_mut() else { return false };
-            let done = matches!(link.sockets.get_mut::<tcp::Socket>(handle).state(), tcp::State::Closed | tcp::State::TimeWait) || now - since > 10_000;
-            if done { link.sockets.remove(handle); }
+            let Some(sockets) = sockets_in(links, lo, link) else { return false };
+            let done = matches!(sockets.get_mut::<tcp::Socket>(handle).state(), tcp::State::Closed | tcp::State::TimeWait) || now - since > 10_000;
+            if done { sockets.remove(handle); }
             !done
         });
     }
@@ -659,7 +688,7 @@ impl Stack {
         match self.waiting[index] {
             Waiting::Ping { deadline, .. } => (now >= deadline).then_some(Err(Error::Timeout)),
             Waiting::Resolve { link, handle, id, deadline, .. } => {
-                let socket = self.link(link).sockets.get_mut::<udp::Socket>(handle);
+                let socket = self.sockets(link).get_mut::<udp::Socket>(handle);
                 while let Ok((data, _)) = socket.recv() {
                     if let Some(answer) = dns::answer(data, id) { return Some(answer.map_err(|missing| if missing { Error::NotFound } else { Error::Invalid })); }
                 }
@@ -667,7 +696,7 @@ impl Stack {
             }
             Waiting::Connect { index: slot, deadline, .. } => {
                 let Some(s) = self.slots[slot] else { return Some(Err(Error::Closed)) };
-                match self.link(s.link).sockets.get_mut::<tcp::Socket>(s.handle).state() {
+                match self.sockets(s.link).get_mut::<tcp::Socket>(s.handle).state() {
                     tcp::State::Established => Some(Ok(self.id(slot))),
                     tcp::State::Closed => Some(Err(Error::Refused)),
                     _ => (now >= deadline).then_some(Err(Error::Timeout)),
@@ -682,7 +711,7 @@ impl Stack {
         let mut index = 0;
         while index < self.waiting.len() {
             let Waiting::Ping { link, handle, ident, sequence, size, pattern, .. } = self.waiting[index] else { index += 1; continue };
-            let socket = self.link(link).sockets.get_mut::<icmp::Socket>(handle);
+            let socket = self.sockets(link).get_mut::<icmp::Socket>(handle);
             // The reply's data bytes and whether they are what was sent.
             let mut answered = None;
             while let Ok((data, _)) = socket.recv() {
@@ -694,7 +723,7 @@ impl Stack {
             }
             let Some((got, matched)) = answered else { index += 1; continue };
             if let Waiting::Ping { call, link, handle, sent, with, .. } = self.waiting.swap_remove(index) {
-                self.link(link).sockets.remove(handle);
+                self.sockets(link).remove(handle);
                 let time_us = ((now - sent) / 1000) as u32;
                 let _ = if with { socket::reply_ping_with(call, Ok(&socket::Echo { time_us, size: got, matched })) } else { socket::reply_ping(call, Ok(time_us)) };
             }
@@ -714,7 +743,7 @@ impl Stack {
     fn take(&mut self, owner: (u64, u16), kind: Kind, link: usize, handle: SocketHandle) -> Result<usize, Error> {
         let full = self.slots.iter().flatten().filter(|s| s.owner == owner).count() >= PER_CLIENT;
         let free = self.slots.iter().position(Option::is_none);
-        let (false, Some(index)) = (full, free) else { self.link(link).sockets.remove(handle); return Err(Error::Limit) };
+        let (false, Some(index)) = (full, free) else { self.sockets(link).remove(handle); return Err(Error::Limit) };
         self.generations[index] = (self.generations[index] + 1) & 0xFF_FFFF;
         self.slots[index] = Some(Slot { owner, kind, link, handle, generation: self.generations[index], sent: 0, received: 0, got: 0, waiting: 0, stalled: false,
                                        opened: now_ms(), reads: 0, full: 0, acked: 0, acked_ms: 0, quiet: false, since: [0; 3] });
@@ -722,9 +751,9 @@ impl Stack {
     }
     fn free(&mut self, index: usize) {
         let Some(slot) = self.slots[index].take() else { return };
-        let Some(link) = self.links[slot.link].as_mut() else { return };
+        let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) else { return };
         match slot.kind {
-            Kind::Udp => { link.sockets.remove(slot.handle); }
+            Kind::Udp => { sockets.remove(slot.handle); }
             Kind::Tcp => {
                 // A download's summary: a queue often full means its client read slower than the network brought it.
                 if slot.received >= SUMMED {
@@ -732,14 +761,14 @@ impl Stack {
                     mind::println!("[NETSTACK] TCP SOCKET {} CLOSED: {} KIB IN {} MS, {} KIB/S; ITS QUEUE FULL AT {} OF {} READS", index + 1, slot.received >> 10, ms,
                                    slot.received * 1000 / ms >> 10, slot.full, slot.reads);
                 }
-                link.sockets.get_mut::<tcp::Socket>(slot.handle).close();
+                sockets.get_mut::<tcp::Socket>(slot.handle).close();
                 self.closing.push((slot.link, slot.handle, now_ms()));
             }
             Kind::Listen => {
                 let Some(listener) = self.listeners[index].take() else { return };
-                for handle in listener.listening { link.sockets.remove(handle); }
+                for handle in listener.listening { sockets.remove(handle); }
                 // Connections set up and never accepted are reset.
-                for (handle, ..) in listener.ready { link.sockets.get_mut::<tcp::Socket>(handle).abort(); self.closing.push((slot.link, handle, now_ms())); }
+                for (handle, ..) in listener.ready { sockets.get_mut::<tcp::Socket>(handle).abort(); self.closing.push((slot.link, handle, now_ms())); }
                 mind::println!("[NETSTACK] PORT {} NO LONGER LISTENS", listener.port);
             }
         }
@@ -748,21 +777,21 @@ impl Stack {
     fn room(&self, owner: (u64, u16)) -> bool {
         self.slots.iter().flatten().filter(|s| s.owner == owner).count() < PER_CLIENT && self.slots.iter().any(Option::is_none)
     }
-    // socket.wit 2.9 `tcp-listen`, once the grant may.
-    fn listen(&mut self, owner: (u64, u16), port: u16, backlog: u8) -> Result<u32, Error> {
+    // socket.wit 2.9 `tcp-listen`, once the grant may: on loopback if `local` (2.14), else on the default card.
+    fn listen(&mut self, owner: (u64, u16), port: u16, backlog: u8, local: bool) -> Result<u32, Error> {
         if port == 0 || !(1..=listen::BACKLOG_MAX).contains(&backlog) { return Err(Error::Invalid); }
-        let link = self.route(0).ok_or(Error::NoNetwork)?;
+        let link = if local { LOOP } else { self.route(0).ok_or(Error::NoNetwork)? };
         listen::admit(port, backlog, self.listeners.iter().flatten().map(|l| (l.port, l.listening.len()))).map_err(|refusal| match refusal {
             listen::Refusal::Invalid => Error::Invalid,
             listen::Refusal::Taken => Error::Refused,
             listen::Refusal::Limit => Error::Limit,
         })?;
         if !self.room(owner) { return Err(Error::Limit); }
-        let listener = Listener::new(&mut self.link(link).sockets, port, backlog, TCP_BUFFER).ok_or(Error::Invalid)?;
+        let listener = Listener::new(self.sockets(link), port, backlog, TCP_BUFFER).ok_or(Error::Invalid)?;
         // take() drops the first handle if it fails; the others go with it.
         let index = match self.take(owner, Kind::Listen, link, listener.listening[0]) {
             Ok(index) => index,
-            Err(error) => { for &handle in &listener.listening[1..] { self.link(link).sockets.remove(handle); } return Err(error); }
+            Err(error) => { for &handle in &listener.listening[1..] { self.sockets(link).remove(handle); } return Err(error); }
         };
         self.listeners[index] = Some(listener);
         Ok(self.id(index))
@@ -786,9 +815,9 @@ impl Stack {
         let now = now_ms();
         for index in 0..SOCKETS {
             let (Some(slot), Some(listener)) = (self.slots[index], self.listeners[index].as_mut()) else { continue };
-            let Some(link) = self.links[slot.link].as_mut() else { continue };
+            let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) else { continue };
             let (owner, port, closing) = (slot.owner, listener.port, &mut self.closing);
-            listener.turn(&mut link.sockets, TCP_BUFFER, |address| admits(owner, port, address), |handle, address, peer| {
+            listener.turn(sockets, TCP_BUFFER, |address| admits(owner, port, address), |handle, address, peer| {
                 closing.push((slot.link, handle, now));
                 let [a, b, c, d] = address.to_be_bytes();
                 mind::println!("[NETSTACK] PORT {} REFUSED {}.{}.{}.{}:{} (BADGE {}): NOT A NETWORK ITS GRANT NAMES", port, a, b, c, d, peer, owner.1);
@@ -806,17 +835,17 @@ impl Stack {
         for index in (start as usize).min(SOCKETS)..SOCKETS {
             let Some(slot) = self.slots[index] else { continue };
             if only.is_some_and(|badge| badge != slot.owner.1) { continue; }
-            let Some(link) = self.links[slot.link].as_ref() else { continue };
+            let Some(sockets) = self.sockets_ref(slot.link) else { continue };
             let (protocol, local_port, remote, state) = match slot.kind {
-                Kind::Udp => (Protocol::Udp, link.sockets.get::<udp::Socket>(slot.handle).endpoint().port, None, socket::TcpState::None),
+                Kind::Udp => (Protocol::Udp, sockets.get::<udp::Socket>(slot.handle).endpoint().port, None, socket::TcpState::None),
                 Kind::Tcp => {
-                    let tcp = link.sockets.get::<tcp::Socket>(slot.handle);
+                    let tcp = sockets.get::<tcp::Socket>(slot.handle);
                     (Protocol::Tcp, tcp.local_endpoint().map_or(0, |e| e.port), tcp.remote_endpoint(), tcp_state(tcp.state()))
                 }
                 Kind::Listen => (Protocol::Tcp, self.listeners[index].as_ref().map_or(0, |l| l.port), None, socket::TcpState::Listen),
             };
             let (remote_address, remote_port) = remote.map_or((0, 0), |e| { let IpAddress::Ipv4(address) = e.addr; (u32::from(address), e.port) });
-            let info = socket::SocketInfo { id: self.id(index), protocol, card: link.card.index as u8, local_port, remote_address, remote_port, state,
+            let info = socket::SocketInfo { id: self.id(index), protocol, card: slot.link as u8, local_port, remote_address, remote_port, state,
                                             pid: slot.owner.0, badge: slot.owner.1, sent: slot.sent, received: slot.received };
             if !list.push(info) { break; }
         }
@@ -835,7 +864,7 @@ impl Stack {
             }
             Err(Error::Again) if slot.waiting == 0 => slot.waiting = now,
             Err(Error::Again) if !slot.stalled && slot.got != 0 && slot.waiting - slot.got <= 1000 && now - slot.got >= STALL_MS => {
-                let socket = self.link(slot.link).sockets.get::<tcp::Socket>(slot.handle);
+                let socket = self.sockets(slot.link).get::<tcp::Socket>(slot.handle);
                 let peer = socket.remote_endpoint().map(|e| alloc::format!("{}", e)).unwrap_or_else(|| alloc::string::String::from("?"));
                 mind::println!("[NETSTACK] TCP SOCKET {} TO {}: NOTHING RECEIVED FOR {} MS WHILE ITS CLIENT READS ({}, QUEUE {} OF {}, {} BYTES UNSENT)",
                                index + 1, peer, now - slot.got, socket.state(), socket.recv_queue(), socket.recv_capacity(), socket.send_queue());
@@ -853,8 +882,8 @@ impl Stack {
         for index in 0..SOCKETS {
             let Some(mut slot) = self.slots[index] else { continue };
             if slot.kind != Kind::Tcp { continue; }
-            let Some(link) = self.links[slot.link].as_ref() else { continue };
-            let socket = link.sockets.get::<tcp::Socket>(slot.handle);
+            let Some(sockets) = self.sockets_ref(slot.link) else { continue };
+            let socket = sockets.get::<tcp::Socket>(slot.handle);
             let queued = socket.send_queue() as u64;
             let acked = slot.sent.saturating_sub(queued);
             let entry = socket.local_endpoint().and_then(|e| seen(e.port));
@@ -902,10 +931,11 @@ impl Stack {
     // A UDP socket follows its datagrams: it moves to the interface the next destination is routed through.
     fn udp_link(&mut self, index: usize, address: u32) -> Result<SocketHandle, Error> {
         let slot = self.slots[index].ok_or(Error::NoSocket)?;
+        if loopback(address) { return Err(Error::Unreachable); }
         let link = self.route(address).ok_or(Error::NoNetwork)?;
         if link == slot.link { return Ok(slot.handle); }
-        let socket = self.link(slot.link).sockets.remove(slot.handle);
-        let handle = self.link(link).sockets.add(socket);
+        let socket = self.sockets(slot.link).remove(slot.handle);
+        let handle = self.sockets(link).add(socket);
         self.slots[index] = Some(Slot { link, handle, ..slot });
         Ok(handle)
     }
@@ -914,6 +944,7 @@ impl Stack {
     // identifier and sequence its reply carries, and its deadline.
     fn ping(&mut self, address: u32, timeout: u32, size: u16, pattern: Pattern) -> Result<(usize, SocketHandle, u16, u16, u64), Error> {
         if size > ECHO_MAX { return Err(Error::Invalid); }
+        if loopback(address) { return Err(Error::Unreachable); }
         let link = self.route(address).ok_or(Error::NoNetwork)?;
         if self.waiting.iter().filter(|w| matches!(w, Waiting::Ping { .. })).count() >= PINGS { return Err(Error::Again); }
         self.sequence = self.sequence.wrapping_add(1);
@@ -927,13 +958,14 @@ impl Stack {
                                          icmp::PacketBuffer::new(vec![icmp::PacketMetadata::EMPTY; 1], vec![0; length]));
         echo.bind(icmp::Endpoint::Ident(ident)).map_err(|_| Error::Again)?;
         echo.send_slice(&packet, ip(address)).map_err(|_| Error::Again)?;
-        let handle = self.link(link).sockets.add(echo);
+        let handle = self.sockets(link).add(echo);
         Ok((link, handle, ident, sequence, now_ms() + timeout.clamp(100, 30_000) as u64))
     }
 
     fn resolve(&mut self, name: &str, server: u32, port: u16, timeout: u32) -> Result<(usize, SocketHandle, u16, u64), Error> {
         let primary = self.route(0).ok_or(Error::NoNetwork)?;
         let server = if server != 0 { server } else { u32::from(self.link(primary).dns.ok_or(Error::NoNetwork)?) };
+        if loopback(server) { return Err(Error::Unreachable); }
         let link = self.route(server).ok_or(Error::NoNetwork)?;
         let id = mind::time::rdtsc() as u16;
         let mut query = [0u8; 512];
@@ -942,7 +974,7 @@ impl Stack {
         let local = self.port();
         socket.bind(local).map_err(|_| Error::Limit)?;
         socket.send_slice(&query[..len], IpEndpoint::new(ip(server), if port == 0 { 53 } else { port })).map_err(|_| Error::Again)?;
-        Ok((link, self.link(link).sockets.add(socket), id, now_ms() + timeout.clamp(100, 30_000) as u64))
+        Ok((link, self.sockets(link).add(socket), id, now_ms() + timeout.clamp(100, 30_000) as u64))
     }
 
     // The default interface's configuration (idl/socket.wit `config`).
@@ -954,8 +986,9 @@ impl Stack {
     // The DNS server of the default interface, as 0 without one.
     fn dns(&self) -> u32 { self.config().map_or(0, |c| c.dns) }
 
-    // Answers one request; returns the bytes it moved (sent, received). `source` tells which datagrams the client may see.
-    fn handle(&mut self, request: socket::Request, call: wire::Call, owner: (u64, u16), source: &dyn Fn(u32, u16) -> bool) -> (usize, usize) {
+    // Answers one request; returns the bytes it moved (sent, received). `source` tells which datagrams the client may see,
+    // `local` which ports it listens on loopback.
+    fn handle(&mut self, request: socket::Request, call: wire::Call, owner: (u64, u16), source: &dyn Fn(u32, u16) -> bool, local: &dyn Fn(u16) -> bool) -> (usize, usize) {
         let mut moved = (0, 0);
         // The socket the request moves data through: what it moved is counted on it too (socket.wit 2.4).
         let through = match &request {
@@ -1011,7 +1044,7 @@ impl Stack {
                 let result = match (socket.bind(port), self.route(0)) {
                     (Err(_), _) => Err(Error::Invalid),
                     (Ok(()), None) => Err(Error::NoNetwork),
-                    (Ok(()), Some(link)) => { let handle = self.link(link).sockets.add(socket); self.take(owner, Kind::Udp, link, handle).map(|index| self.id(index)) }
+                    (Ok(()), Some(link)) => { let handle = self.sockets(link).add(socket); self.take(owner, Kind::Udp, link, handle).map(|index| self.id(index)) }
                 };
                 socket::reply_udp_open(call, result)
             }
@@ -1019,7 +1052,7 @@ impl Stack {
                 let result = self.slot(id, owner, Kind::Udp).and_then(|(index, _)| {
                     let handle = self.udp_link(index, address)?;
                     let link = self.slots[index].map_or(0, |s| s.link);
-                    self.link(link).sockets.get_mut::<udp::Socket>(handle).send_slice(data, IpEndpoint::new(ip(address), port)).map_err(|_| Error::Again)
+                    self.sockets(link).get_mut::<udp::Socket>(handle).send_slice(data, IpEndpoint::new(ip(address), port)).map_err(|_| Error::Again)
                 });
                 if result.is_ok() { moved.0 = data.len(); }
                 socket::reply_udp_send(call, result)
@@ -1027,7 +1060,7 @@ impl Stack {
             socket::Request::UdpReceive { socket: id } => {
                 let mut datagram = socket::Datagram { address: 0, port: 0, data: List::default() };
                 let result = self.slot(id, owner, Kind::Udp).and_then(|(_, slot)| {
-                    let (data, meta) = self.link(slot.link).sockets.get_mut::<udp::Socket>(slot.handle).recv().map_err(|_| Error::Again)?;
+                    let (data, meta) = self.sockets(slot.link).get_mut::<udp::Socket>(slot.handle).recv().map_err(|_| Error::Again)?;
                     let IpAddress::Ipv4(from) = meta.endpoint.addr;
                     if !source(u32::from(from), meta.endpoint.port) { return Err(Error::Again); } // a source the grant does not name: dropped
                     moved.1 = data.len();
@@ -1044,7 +1077,7 @@ impl Stack {
             // Begun and answered at once (2.13, 801-NET-0110): the caller asks `tcp-opened` and keeps its own deadline.
             socket::Request::TcpOpen { address, port } => socket::reply_tcp_open(call, self.begin(address, port, owner).map(|index| self.id(index))),
             socket::Request::TcpOpened { socket: id } => {
-                let result = self.slot(id, owner, Kind::Tcp).and_then(|(_, slot)| match self.link(slot.link).sockets.get_mut::<tcp::Socket>(slot.handle).state() {
+                let result = self.slot(id, owner, Kind::Tcp).and_then(|(_, slot)| match self.sockets(slot.link).get_mut::<tcp::Socket>(slot.handle).state() {
                     tcp::State::SynSent | tcp::State::SynReceived => Err(Error::Again),
                     tcp::State::Closed => Err(Error::Refused),
                     _ => Ok(()),
@@ -1053,7 +1086,7 @@ impl Stack {
             }
             socket::Request::TcpSend { socket: id, data } => {
                 let result = self.slot(id, owner, Kind::Tcp).and_then(|(_, slot)| {
-                    let socket = self.link(slot.link).sockets.get_mut::<tcp::Socket>(slot.handle);
+                    let socket = self.sockets(slot.link).get_mut::<tcp::Socket>(slot.handle);
                     if !socket.may_send() { return Err(Error::Closed); }
                     socket.send_slice(data).map(|n| n as u32).map_err(|_| Error::Closed)
                 });
@@ -1063,7 +1096,7 @@ impl Stack {
             socket::Request::TcpReceive { socket: id, length } => {
                 let mut buffer = [0u8; 4096];
                 let result = self.slot(id, owner, Kind::Tcp).and_then(|(index, slot)| {
-                    let socket = self.link(slot.link).sockets.get_mut::<tcp::Socket>(slot.handle);
+                    let socket = self.sockets(slot.link).get_mut::<tcp::Socket>(slot.handle);
                     let full = socket.recv_queue() == socket.recv_capacity();
                     let result = if socket.can_recv() {
                         let want = (length as usize).clamp(1, buffer.len());
@@ -1076,10 +1109,11 @@ impl Stack {
                 if let Ok(n) = result { moved.1 = n; }
                 socket::reply_tcp_receive(call, result.map(|n| &buffer[..n]))
             }
-            // A listening socket on the default card (socket.wit 2.9): the backlog's sockets listen at once.
+            // A listening socket on the default card (socket.wit 2.9), or on loopback (2.14): the backlog's sockets listen at once.
             socket::Request::TcpListen { port, backlog } => {
-                let result = self.listen(owner, port, backlog);
-                if let Ok(id) = result { mind::println!("[NETSTACK] PORT {} LISTENS FOR PID {} (BADGE {}), BACKLOG {}, SOCKET {}", port, owner.0, owner.1, backlog, id); }
+                let on_loopback = local(port);
+                let result = self.listen(owner, port, backlog, on_loopback);
+                if let Ok(id) = result { mind::println!("[NETSTACK] PORT {} LISTENS{} FOR PID {} (BADGE {}), BACKLOG {}, SOCKET {}", port, if on_loopback { " ON LOOPBACK" } else { "" }, owner.0, owner.1, backlog, id); }
                 socket::reply_tcp_listen(call, result)
             }
             // The oldest connection set up on it, as a connected socket of the same client (socket.wit 2.9).
@@ -1116,15 +1150,15 @@ impl Stack {
     // Parks a call that waits for the network; it is answered from `poll`.
     // A TCP connection to `address`:`port` begun for `owner`: its slot, set up once its state is established.
     fn begin(&mut self, address: u32, port: u16, owner: (u64, u16)) -> Result<usize, Error> {
-        let link = self.route(address).ok_or(Error::NoNetwork)?;
+        let link = if loopback(address) { LOOP } else { self.route(address).ok_or(Error::NoNetwork)? };
         let socket = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_RECEIVE]), tcp::SocketBuffer::new(vec![0; TCP_BUFFER]));
         let local = self.port();
-        let l = self.link(link);
-        let handle = l.sockets.add(socket);
-        let connected = l.sockets.get_mut::<tcp::Socket>(handle).connect(l.iface.context(), IpEndpoint::new(ip(address), port), local);
+        let (iface, sockets) = if link == LOOP { (&mut self.lo.iface, &mut self.lo.sockets) } else { let l = self.link(link); (&mut l.iface, &mut l.sockets) };
+        let handle = sockets.add(socket);
+        let connected = sockets.get_mut::<tcp::Socket>(handle).connect(iface.context(), IpEndpoint::new(ip(address), port), local);
         let taken = connected.map_err(|_| Error::Invalid).and_then(|()| self.take(owner, Kind::Tcp, link, handle));
         if taken.is_err() {
-            let sockets = &mut self.link(link).sockets;
+            let sockets = &mut self.sockets(link);
             if sockets.iter().any(|(h, _)| h == handle) { sockets.remove(handle); }
         }
         taken
@@ -1141,7 +1175,7 @@ impl Stack {
         match self.ping(address, timeout, size, pattern) {
             Ok((link, handle, ident, sequence, deadline)) => {
                 let waited = self.wait(call, |call| Waiting::Ping { call, link, handle, ident, sequence, sent: mind::time::monotonic_ns(), deadline, with, size, pattern });
-                if waited.is_err() { self.link(link).sockets.remove(handle); }
+                if waited.is_err() { self.sockets(link).remove(handle); }
                 waited
             }
             Err(error) if with => socket::reply_ping_with(call, Err(error)),
@@ -1294,7 +1328,8 @@ fn main(_info: &'static BootInfo) {
                 let grant = match policy::access(badge) { Access::Grant(grant) => Some(grant), _ => None };
                 if let (Some(grant), socket::Request::TcpConnect { address, port, .. } | socket::Request::TcpOpen { address, port }) = (grant, &decoded) { policy.audit(grant, *address, *port); policy.spend(grant, *address, *port); }
                 let source = |address: u32, port: u16| grant.is_none_or(|g| policy.allows(g, Protocol::Udp, address, port, now).is_ok());
-                let (sent, received) = stack.handle(decoded, call, owner, &source);
+                let local = |port: u16| grant.is_some_and(|g| policy.listens_on_loopback(g, port));
+                let (sent, received) = stack.handle(decoded, call, owner, &source, &local);
                 if let Some(grant) = grant { policy.charge(grant, sent, received); }
             }
         }

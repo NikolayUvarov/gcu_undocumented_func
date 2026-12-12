@@ -59,6 +59,10 @@
 //! 2.13 (801-NET-0110): a TCP connection begun without waiting for it. `tcp-open` starts it and answers at once with
 //! the socket, under the same rules, policy and charges as `tcp-connect`; `tcp-opened` says whether it is set up yet.
 //! So a service that makes connections for several clients (`tls`) waits for none of them in a call.
+//! 2.14 (104000-NET-0122): loopback. 127.0.0.0/8 is the stack's own and no card carries it. `tcp-connect` and
+//! `tcp-open` to it need a rule naming the address, as any; `tcp-listen` listens there when each of the grant's listening
+//! rules for the port names a network inside 127.0.0.0/8, and then takes no connection from a card. UDP and echo
+//! requests to it are `unreachable`. A socket on it shows card 3 in `sockets`. No call changes.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -68,7 +72,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:socket";
-pub const VERSION: (u8, u8, u8) = (2, 13, 0);
+pub const VERSION: (u8, u8, u8) = (2, 14, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed.
@@ -161,7 +165,7 @@ impl Wire for TcpState {
     fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
 }
 
-/// An open socket (2.4): its handle, protocol and card, its local port, the remote address and port (0 for UDP),
+/// An open socket (2.4): its handle, protocol and card (3: loopback, 2.14), its local port, the remote address and port (0 for UDP),
 /// its TCP state, the PID and badge of the client that opened it, and the bytes it moved through its client.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SocketInfo { pub id: u32, pub protocol: Protocol, pub card: u8, pub local_port: u16, pub remote_address: u32, pub remote_port: u16, pub state: TcpState, pub pid: u64, pub badge: u16, pub sent: u64, pub received: u64 }

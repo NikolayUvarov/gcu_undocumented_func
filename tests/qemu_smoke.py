@@ -15113,6 +15113,7 @@ def net_suite(args, disk):
             (Path(tempfile.gettempdir()) / f"mind-core-net-cards-{mode.split()[0].lower()}-{args.cpus}cpu.log").write_text(vm.log)
     static_setup_check(args, disk)
     listen_check(args, disk)
+    loopback_check(args, disk)
     timed_check(args, disk)
     # QEMU's default e1000 (on x86; named on virt, whose default card is VirtIO) has the same PCI class: it is not taken
     # for a VirtIO card; the stack reports no network.
@@ -15314,6 +15315,62 @@ def listen_check(args, disk):
     print("PASS: a listening grant (110-NET-0052): netcheck took the host's connection on 7000 and echoed its line, the "
           "connection charged to the grant until its volume ended it; 7001 denied without a line; a peer outside 7002's "
           "network reset and logged", flush=True)
+
+
+def loopback_frames(capture):
+    """IPv4 frames of a QEMU filter-dump capture (pcap) whose source or destination is in 127.0.0.0/8."""
+    data = capture.read_bytes() if capture.exists() else b""
+    found, at = 0, 24
+    while at + 16 <= len(data):
+        length = struct.unpack_from("<I", data, at + 8)[0]
+        frame = data[at + 16:at + 16 + length]
+        if len(frame) >= 34 and frame[12:14] == b"\x08\x00" and 127 in (frame[26], frame[30]):
+            found += 1
+        at += 16 + length
+    return found
+
+
+def loopback_check(args, disk):
+    """104000-NET-0122: loopback (socket.wit 2.14). `listen netcheck tcp 7100 from 127.0.0.0/8` puts netcheck's listening
+    socket on 127.0.0.1, and `netcheck 127.0.0.1 tcp 7100` lets a second netcheck reach it: its line goes there and comes
+    back, and the card's capture holds no frame to or from 127/8. A port no line names is denied, a browsing grant does
+    not reach loopback, and UDP to it is unreachable."""
+    policy = disk / "netpolicy.txt"
+    before = policy.read_text() if policy.exists() else None
+    policy.write_text((before or "") + "listen netcheck tcp 7100 from 127.0.0.0/8\nnetcheck 127.0.0.1 tcp 7100\n"
+                      "browse netcheck public tcp 7102\nnetcheck 127.0.0.1 udp 7103\n")
+    capture = Path(tempfile.gettempdir()) / f"mind-core-loopback-{args.arch}-{os.getpid()}.pcap"
+    capture.unlink(missing_ok=True)
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
+                                                            "-object", f"filter-dump,id=f0,netdev=n0,file={capture}"])
+    try:
+        require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+        started = vm.command("run netcheck listen:7100:30 &")
+        require(started, "NAME=netcheck BACKGROUND")
+        if "NETCHECK LISTENING ON 7100" not in started:
+            vm.expect("NETCHECK LISTENING ON 7100", timeout=20)
+        talked = vm.command("netcheck talk:127.0.0.1:7100:hello-loopback", timeout=30)
+        require(talked, "NETCHECK REPLY ECHO hello-loopback")
+        if "NETCHECK listen:7100:30 OK" not in talked:
+            vm.expect("NETCHECK listen:7100:30 OK", timeout=20)
+        stack = vm.service_logs("netstack", "ACCEPTED")
+        require(stack, "[NETSTACK] PORT 7100 LISTENS ON LOOPBACK FOR PID")
+        assert re.search(r"\[NETSTACK\] PORT 7100 ACCEPTED 127\.0\.0\.1:\d+ FOR PID", stack), stack[-2000:]
+        require(vm.command("netcheck talk:127.0.0.1:7101:x", timeout=20), "NETCHECK talk:127.0.0.1:7101:x Denied")
+        require(vm.command("netcheck tcp:127.0.0.1:7102", timeout=20), "NETCHECK tcp:127.0.0.1:7102 Denied")
+        require(vm.command("netcheck udp:127.0.0.1:7103", timeout=20), "NETCHECK udp:127.0.0.1:7103 Unreachable")
+    finally:
+        vm.close()
+        if before is None:
+            policy.unlink()
+        else:
+            policy.write_text(before)
+    leaked = loopback_frames(capture)
+    capture.unlink(missing_ok=True)
+    assert leaked == 0, f"{leaked} frames of 127/8 on the card"
+    print("PASS: loopback (104000-NET-0122): netcheck listened on 127.0.0.1:7100 and a second netcheck's line came back "
+          "through it, with no frame of 127/8 on the card; 7101 denied without a line, a browsing grant kept off loopback, "
+          "UDP to it unreachable", flush=True)
 
 
 def static_setup_check(args, disk):

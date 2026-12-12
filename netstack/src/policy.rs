@@ -100,6 +100,14 @@ impl Policy {
         let grant = self.live(badge, now)?;
         if grant.listen.iter().any(|r| r.port == port) { Ok(()) } else { Err(Error::Denied) }
     }
+    /// Whether grant `badge` listens on `port` on loopback (socket.wit 2.14): each of its rules for the port names a
+    /// network inside 127.0.0.0/8.
+    pub fn listens_on_loopback(&self, badge: u16, port: u16) -> bool {
+        self.grants.iter().find(|g| g.badge == badge).is_some_and(|g| {
+            let mut rules = g.listen.iter().filter(|r| r.port == port).peekable();
+            rules.peek().is_some() && rules.all(|r| r.prefix >= 8 && r.network >> 24 == 127)
+        })
+    }
     /// Whether a peer at `address` may connect to grant `badge`'s listening socket on `port`: a live grant whose rule for
     /// the port names a network that holds it (socket.wit 2.9).
     pub fn admits(&self, badge: u16, port: u16, address: u32, now: u64) -> bool {
