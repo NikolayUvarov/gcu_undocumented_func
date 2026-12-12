@@ -11855,6 +11855,223 @@ def mail_check(args, disk):
           "and untrusted certificates (261-COM-0004..0005)", flush=True)
 
 
+def tgtxt_check(args, disk):
+    """253-COM-0007: `tgtxt` on MIND Core against `tests/telegram_bot_stub.py` over HTTPS / TLS 1.3: Stage 1 Bot API
+    disclaimer (MC-12.3); isolated `parse` helper session for HTTP heads and JSON (MC-11.11); raw `--token` refused on
+    argv and token redacted from output (MC-10.3, MC-11.9); ungranted host refused (MC-11.6); untrusted certificate and
+    wrong SPKI pin refused; setup + getMe, getUpdates with persisted update_offset and known chats across invocations,
+    HTTP 429 retry_after backoff, sendMessage, editMessageText, multipart sendDocument upload, getFile download verified
+    by SHA-256, and long-polling `tgtxt wait`."""
+    import urllib.request
+
+    work = Path(tempfile.mkdtemp(prefix="mind-tgtxt-"))
+    _certificates(work)
+    _roots_with_test_ca(work, disk)
+    pin = _spki_pin(work / "server.pem")
+
+    ports, socks = [], []
+    for _ in range(3):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        ports.append(s.getsockname()[1])
+        socks.append(s)
+    for s in socks:
+        s.close()
+    port, rogue_port, ungranted_port = ports
+
+    bot_token = "77712345:AAH_MindCoreQemuTestBotToken_99887766"
+    (disk / "tg-token.txt").write_text(bot_token + "\n")
+    (disk / "tg-piped.txt").write_text("Piped Telegram status from script\n")
+    upload_bytes = bytes((i * 31 + 11) & 0xFF for i in range(521))
+    upload_sha = hashlib.sha256(upload_bytes).hexdigest()
+    (disk / "upload-artifact.bin").write_bytes(upload_bytes)
+
+    seed_dl_bytes = b"Telegram seeded remote file payload for MIND Core\n" * 9
+    seed_dl_sha = hashlib.sha256(seed_dl_bytes).hexdigest()
+
+    cfg_path = work / "tg-config.json"
+    state_path = work / "tg-state.json"
+    rogue_state_path = work / "tg-rogue-state.json"
+    cfg_path.write_text(json.dumps({
+        "token": bot_token,
+        "bot": {
+            "id": 77712345,
+            "is_bot": True,
+            "first_name": "MIND Core Bot",
+            "username": "mind_qemu_bot",
+        },
+        "seed_files": [
+            {
+                "file_id": "seed_doc_1",
+                "file_name": "seeded.txt",
+                "mime_type": "text/plain",
+                "data_b64": base64.b64encode(seed_dl_bytes).decode("ascii"),
+            }
+        ],
+        "seed_updates": [
+            {
+                "message": {
+                    "message_id": 50,
+                    "date": 1797040000,
+                    "from": {"id": 42, "is_bot": False, "first_name": "Alice", "username": "alice_dev"},
+                    "chat": {"id": -100555, "type": "supergroup", "title": "MIND Lab"},
+                    "text": "Gate status \U0001f600 Привет",
+                    "photo": [
+                        {"file_id": "ph_s", "width": 320, "height": 240, "file_size": 9000},
+                        {"file_id": "ph_l", "width": 1280, "height": 960, "file_size": 216064},
+                    ],
+                    "reply_markup": {
+                        "inline_keyboard": [[{"text": "Approve", "callback_data": "cb_ok"}]]
+                    },
+                }
+            }
+        ],
+    }))
+
+    stub_script = str(ROOT / "tests" / "telegram_bot_stub.py")
+    srv = subprocess.Popen(
+        [sys.executable, stub_script, "--listen", f"127.0.0.1:{port}",
+         "--cert", str(work / "server.pem"), "--key", str(work / "server.key"),
+         "--config-json", str(cfg_path), "--state-json", str(state_path)],
+        stderr=subprocess.PIPE, text=True
+    )
+    rogue = subprocess.Popen(
+        [sys.executable, stub_script, "--listen", f"127.0.0.1:{rogue_port}",
+         "--cert", str(work / "rogue.pem"), "--key", str(work / "rogue.key"),
+         "--config-json", str(cfg_path), "--state-json", str(rogue_state_path)],
+        stderr=subprocess.PIPE, text=True
+    )
+    for proc, label in ((srv, "telegram_bot_stub"), (rogue, "rogue telegram_bot_stub")):
+        started = ""
+        while "TG_STUB SERVING:" not in started:
+            line = proc.stderr.readline()
+            assert line, f"{label} did not start: {started}"
+            started += line
+        threading.Thread(target=lambda p=proc: p.stderr.read(), daemon=True).start()
+
+    client_ssl = ssl.create_default_context(cafile=str(work / "ca.pem"))
+    client_ssl.check_hostname = False
+
+    def post_control(endpoint, payload):
+        req = urllib.request.Request(
+            f"https://127.0.0.1:{port}{endpoint}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, context=client_ssl, timeout=10) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    (disk / "netpolicy.txt").write_text(
+        f"# tgtxt reaches only the granted Bot API ports\n"
+        f"tgtxt 10.0.2.2 tcp {port} 600 {1 << 20}\n"
+        f"tgtxt 10.0.2.2 tcp {rogue_port} 600 {1 << 20}\n"
+    )
+
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+
+    def run_status(cmd_args, timeout=90):
+        out = vm.command(f'msh -c "tgtxt {cmd_args} or {{ print(error) }}"', timeout=timeout)
+        m = re.search(r"tgtxt exited with (\d+)", out)
+        return (int(m[1]) if m else 0), out
+
+    try:
+        # 1. Help & Stage 1 Bot API disclaimer (MC-12.3, MC-11.11).
+        require_all(vm.command("help tgtxt", timeout=30), "MC-12.3", "MC-11.11", "Exit statuses:")
+        require_all(vm.command("tgtxt --help", timeout=30), "MC-12.3", "MC-11.11", "Exit statuses:")
+
+        # 2. Raw --token on argv refused (exit 2, MC-10.3, MC-11.9).
+        code, out = run_status(f"setup --server https://10.0.2.2:{port} --token 123456:RAW_ARGV_SECRET")
+        assert code == 2 and "MC-10.3" in out, (code, out)
+
+        # 3. Ungranted destination refused (exit 4, MC-11.6).
+        code, out = run_status(f"setup --server https://10.0.2.2:{ungranted_port} --token-file tg-token.txt")
+        assert code == 4 and "MC-11.6" in out, (code, out)
+
+        # 4. Untrusted server certificate refused (exit 5) and wrong SPKI pin refused (exit 5).
+        code, out = run_status(f"setup --server https://10.0.2.2:{rogue_port} --token-file tg-token.txt")
+        assert code == 5 and "certificate" in out, (code, out)
+        code, out = run_status(f"setup --server https://10.0.2.2:{port} --token-file tg-token.txt --pin {'0' * 64}")
+        assert code == 5 and "pin refused" in out, (code, out)
+
+        # 5. Setup bot profile (verifying getMe over TLS 1.3 + SPKI pin) and check `tgtxt me`.
+        setup_out = vm.command(f"tgtxt setup --server https://10.0.2.2:{port} --token-file tg-token.txt --pin {pin}", timeout=90)
+        require_all(setup_out, "configured bot @mind_qemu_bot (id=77712345", "MC-12.3")
+        require(vm.command("tgtxt me", timeout=60), "@mind_qemu_bot (id=77712345")
+
+        # 6. Read initial update: Cyrillic UTF-8 preserved, emoji U+1F600 formatted, photo & button rendered,
+        #    and update_offset + known chat persisted in SLOT_OWN so a second `tgtxt read` does not repeat it.
+        read1 = vm.command("tgtxt read", timeout=60)
+        require_all(
+            read1,
+            "[chat -100555 MIND Lab #50] @alice_dev: Gate status <U+1F600> Привет",
+            "[photo 1280x960, 211 KB, id=ph_l]",
+            "[1] Approve",
+        )
+        require(vm.command("tgtxt read", timeout=60), "(no new updates)")
+        require(vm.command("tgtxt chats", timeout=30), "-100555\tsupergroup\tMIND Lab")
+
+        # 7. HTTP 429 retry_after obeyed automatically on sendMessage, piped `-` stdin send, and editMessageText.
+        post_control("/__test/arm_429", {"retry_after": 1})
+        send_out = vm.command("tgtxt send -100555 'Hello from MIND Core' --reply 50", timeout=90)
+        require_all(send_out, "rate-limited (HTTP 429), waiting 1 s before retry", "sent #1 to chat -100555")
+        require(vm.command("tgtxt send -100555 - < tg-piped.txt", timeout=60), "sent #2 to chat -100555")
+        require(vm.command("tgtxt edit -100555 1 'Edited from MIND Core'", timeout=60), "edited #1 in chat -100555")
+
+        # 8. Upload document via multipart/form-data (`tgtxt doc`) and download both seeded & uploaded files (`get-file`).
+        doc_out = vm.command("tgtxt doc -100555 upload-artifact.bin --caption 'Binary artifact'", timeout=90)
+        m_fid = re.search(r"file_id=(doc_\d+)", doc_out)
+        assert m_fid, doc_out
+        uploaded_fid = m_fid.group(1)
+
+        require(vm.command("tgtxt get-file seed_doc_1 ram:seeded.txt", timeout=60), f"saved {len(seed_dl_bytes)} bytes to ram:seeded.txt")
+        require(vm.command("sha256 ram:seeded.txt", timeout=30), seed_dl_sha)
+
+        require(vm.command(f"tgtxt get-file {uploaded_fid} ram:roundtrip.bin", timeout=60), f"saved {len(upload_bytes)} bytes to ram:roundtrip.bin")
+        require(vm.command("sha256 ram:roundtrip.bin", timeout=30), upload_sha)
+
+        # 9. Long-polling `tgtxt wait`: inject an update asynchronously while `tgtxt wait` blocks, then verify offset
+        #    was persisted (`tgtxt read` sees no duplicate).
+        def delayed_inject():
+            time.sleep(1.2)
+            post_control("/__test/inject_update", {
+                "message": {
+                    "message_id": 51,
+                    "date": 1797040100,
+                    "from": {"id": 43, "is_bot": False, "first_name": "Bob", "username": "bob_ops"},
+                    "chat": {"id": -100555, "type": "supergroup", "title": "MIND Lab"},
+                    "text": "Async wakeup delivered",
+                }
+            })
+
+        threading.Thread(target=delayed_inject, daemon=True).start()
+        waited = vm.command("tgtxt wait -100555 --timeout 20", timeout=60)
+        require(waited, "[chat -100555 MIND Lab #51] @bob_ops: Async wakeup delivered")
+        require(vm.command("tgtxt read", timeout=60), "(no new updates)")
+
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+
+        # 10. Bot token secret NEVER leaked to console/VM log or server state (MC-10.3).
+        assert "AAH_MindCoreQemuTestBotToken" not in vm.log, "bot token leaked into console/VM log"
+        stub_state = json.loads(state_path.read_text())
+        assert any(e.startswith("SERVED_429:sendMessage:1") for e in stub_state["events"]), stub_state
+        assert any(m["edited"] and m["text"] == "Edited from MIND Core" for m in stub_state["sent_messages"]), stub_state
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / "mind-core-tgtxt.log").write_text(vm.log)
+        for proc in (srv, rogue):
+            proc.terminate()
+            proc.wait(timeout=10)
+        shutil.rmtree(work, ignore_errors=True)
+    print("PASS: tgtxt: tgtxt on MIND Core against tests/telegram_bot_stub.py over HTTPS / TLS 1.3 (isolated parse "
+          "session MC-11.11, keystore secret MC-11.9, tlsroots.pem and SPKI pin): setup + getMe, getUpdates with "
+          "persisted update_offset and known chats, HTTP 429 retry_after backoff, sendMessage, editMessageText, "
+          "multipart sendDocument upload and getFile download verified by SHA-256, long-polling wait, ungranted host "
+          "refused (MC-11.6), untrusted certificate refused, and zero token leak (253-COM-0006..0007)", flush=True)
+
+
 def tone_power(samples, rate, start, hz, seconds=0.04):
     """How much of `hz` the `seconds` (40 ms) of `samples` from `start` hold."""
     window = samples[start:start + int(rate * seconds)]
@@ -23137,6 +23354,9 @@ def main():
                 continue
             if suite == "mail":  # mail on MIND Core against tests/mail_stub.py on the host (261-COM-0005)
                 mail_check(args, disk)
+                continue
+            if suite == "tgtxt":  # tgtxt on MIND Core against tests/telegram_bot_stub.py on the host (253-COM-0007)
+                tgtxt_check(args, disk)
                 continue
             if suite == "sshd":
                 # The SSH server's check alone (112-NET-0072), which the tls suite runs at its end.

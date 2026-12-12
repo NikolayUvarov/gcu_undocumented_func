@@ -23,6 +23,10 @@ pub mod multipart;
 #[allow(dead_code)]
 #[path = "../libmind/src/telegram.rs"]
 pub mod telegram;
+#[allow(dead_code)]
+#[path = "../tgtxt/src/cli.rs"]
+pub mod tgtxt_cli;
+
 use http::{Connection, Local, Method, RetryAfter, Source, Transport, Url};
 use telegram::*;
 
@@ -317,5 +321,60 @@ fn control_char_sanitization_and_byte_cut_http_json_framing() {
     let body = read_bounded_body(&mut resp, 16384).unwrap();
     let batch = decode_get_updates(&TgJson::from_bytes_local(&body).unwrap(), None).unwrap();
     assert_eq!(batch.next_offset, Some(92));
+}
+
+#[test]
+fn tgtxt_cli_refuses_argv_token_and_persists_chats_and_config() {
+    assert!(tgtxt_cli::USAGE.contains("MC-12.3"));
+    assert!(tgtxt_cli::USAGE.contains("MC-10.3"));
+    assert!(tgtxt_cli::USAGE.contains("MC-11.11"));
+    assert!(tgtxt_cli::USAGE.contains("Exit statuses:"));
+
+    // Raw --token on argv and plain http:// MUST be refused (MC-10.3, MC-11.9).
+    for bad in [
+        "setup --token 123456:ABCDEF123456",
+        "setup --token=123456:ABCDEF123456",
+        "setup --server http://10.0.2.2:8443 --token-file tok.txt",
+        "get-file doc_1 system/keystore/secrets",
+        "get-file doc_1 data/../boot/kernel.elf",
+    ] {
+        let w = tgtxt_cli::split(bad).unwrap();
+        assert!(tgtxt_cli::parse_args(&w).is_err(), "should have refused: {bad}");
+    }
+
+    let w = tgtxt_cli::split("bot send -10012345 'Hello lab' --reply 7").unwrap();
+    let (_, cmd) = tgtxt_cli::parse_args(&w).unwrap();
+    assert_eq!(
+        cmd,
+        tgtxt_cli::Command::Send {
+            chat: "-10012345".into(),
+            text: Some("Hello lab".into()),
+            text_file: None,
+            reply_to: Some(7),
+        }
+    );
+
+    let cfg = tgtxt_cli::BotConfig {
+        account: "mind_bot".into(),
+        bot_id: 777,
+        bot_username: "mind_bot".into(),
+        host: "10.0.2.2".into(),
+        address: Some(u32::from_be_bytes([10, 0, 2, 2])),
+        port: 8445,
+        pin: Some([0x77; 32]),
+    };
+    assert_eq!(
+        tgtxt_cli::decode_bot_config(&tgtxt_cli::encode_bot_config(&cfg)).unwrap(),
+        cfg
+    );
+
+    let mut chats = Vec::new();
+    tgtxt_cli::upsert_known_chat(&mut chats, -10055, "supergroup", "MIND Builders");
+    tgtxt_cli::upsert_known_chat(&mut chats, 42, "private", "@alice");
+    tgtxt_cli::upsert_known_chat(&mut chats, -10055, "supergroup", "MIND Core Builders");
+    let decoded = tgtxt_cli::decode_known_chats(&tgtxt_cli::encode_known_chats(&chats));
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].label, "MIND Core Builders");
+    assert_eq!(decoded[1].id, 42);
 }
 
