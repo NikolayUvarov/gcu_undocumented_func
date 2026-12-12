@@ -71,6 +71,21 @@ const NO_CARD: u8 = 255; // socket.wit 2.5 `prefer`: no preferred card
 // (docs/profile/network.md) showed no gain worth trusting the device with it by default.
 static OFFLOAD: AtomicBool = AtomicBool::new(false);
 
+// The same whole-ms clock as Turn charges, including a failed or late card call.
+static IPC_MS: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
+
+#[derive(Clone, Copy)]
+struct CardDeadline { index: usize, deadline: Deadline }
+impl CardDeadline {
+    fn remaining(self, now: u64) -> Option<u32> { self.deadline.remaining(now) }
+    fn call<T>(self, f: impl FnOnce() -> mind::sys::Result<T>) -> mind::sys::Result<T> {
+        let start = now_ms();
+        let value = self.deadline.call(f);
+        IPC_MS[self.index].fetch_add(now_ms().saturating_sub(start), Ordering::Relaxed);
+        value
+    }
+}
+
 // Frames each card sent and received.
 static SENT: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
 static RECEIVED_FRAMES: [AtomicU64; CARDS] = [const { AtomicU64::new(0) }; CARDS];
@@ -102,9 +117,9 @@ fn tcp_of(frame: &[u8]) -> Option<(u16, u16, u16, usize)> {
 }
 
 // A frame handed to card `index`, taken or not.
-fn note_sent(index: usize, frame: &[u8], taken: bool) {
+fn note_sent(index: usize, frame: &[u8], taken: bool) -> usize {
     if taken { SENT[index].fetch_add(1, Ordering::Relaxed); } else { REFUSED[index].fetch_add(1, Ordering::Relaxed); }
-    let Some((port, _, _, data)) = tcp_of(frame) else { return };
+    let Some((port, _, _, data)) = tcp_of(frame) else { return 0 };
     let entry = seen(port).unwrap_or_else(|| {
         let entry = &SEEN[SEEN_NEXT.fetch_add(1, Ordering::Relaxed) % PORTS_SEEN];
         for counter in [&entry.segments, &entry.data, &entry.refused, &entry.window_ms] { counter.store(0, Ordering::Relaxed); }
@@ -113,7 +128,8 @@ fn note_sent(index: usize, frame: &[u8], taken: bool) {
     });
     entry.segments.fetch_add(1, Ordering::Relaxed);
     if data > 0 { entry.data.fetch_add(1, Ordering::Relaxed); }
-    if !taken { entry.refused.fetch_add(1, Ordering::Relaxed); }
+    if !taken { entry.refused.fetch_add(1, Ordering::Relaxed); return 0; }
+    data
 }
 
 // A frame received: the window field a peer gives a port we sent from.
@@ -127,12 +143,12 @@ fn note_received(frame: &[u8]) {
 // without one, every frame is a call.
 // `retry`: a ring to lend at the next kick, as the last attach had no time left to be sent; `silent`: a call had no
 // answer, said once until the driver answers again (000-NET-0044).
-struct Card { endpoint: Endpoint, index: usize, offers: bool, offload: bool, frame: [u8; FRAME_MAX], ring: Option<Shared>, queued: bool, kicked: u64, deadline: Deadline,
+struct Card { endpoint: Endpoint, index: usize, offers: bool, offload: bool, frame: [u8; FRAME_MAX], ring: Option<Shared>, wake: turn::Wake, kicked: u64, deadline: CardDeadline,
               retry: bool, silent: bool }
 // `answered`: the driver said it has the ring (its `attach` or a later kick answered `Ok`).
 struct Shared { _pages: Pages, cap: usize, ring: Ring, answered: bool }
 struct Rx<'a>(&'a [u8]);
-struct Tx<'a> { endpoint: Endpoint, index: usize, offload: bool, ring: Option<Ring>, queued: Option<&'a mut bool>, deadline: Deadline }
+struct Tx<'a> { endpoint: Endpoint, index: usize, offload: bool, ring: Option<Ring>, wake: &'a mut turn::Wake, deadline: CardDeadline }
 
 impl Card {
     // Lends the driver a fresh frame ring (at start, and after the driver said it holds none: a restart lost the old
@@ -179,8 +195,8 @@ impl Card {
         if self.ring.is_none() && self.retry { self.attach(); }
         let Some(shared) = self.ring.as_mut() else { return };
         let now = now_ms();
-        if !self.queued && !shared.ring.sending() && now - self.kicked < 300 { return; }
-        self.queued = false; self.kicked = now;
+        if !self.wake.due(now.saturating_sub(self.kicked), shared.ring.sending(), shared.answered && !self.silent) { return; }
+        self.kicked = now;
         let left = self.deadline.remaining(now);
         match self.deadline.call(|| net::kick(self.endpoint)) {
             Ok(Ok(())) if !shared.answered => { shared.answered = true; self.silent = false; mind::println!("[NETSTACK] CARD {}: THE DRIVER HAS OUR RING (A LATE ANSWER)", self.index); }
@@ -238,8 +254,8 @@ impl smoltcp::phy::TxToken for Tx<'_> {
                 Some((start, field, end)) => { complete(&mut frame[..len], start, field, end); (0, 0) }
                 None => (0, 0),
             };
-            note_sent(self.index, &frame[..len], ring.send(&frame[..len], start, field));
-            if let Some(queued) = self.queued { *queued = true; }
+            let taken = ring.send(&frame[..len], start, field);
+            self.wake.queued(note_sent(self.index, &frame[..len], taken));
             return result;
         }
         // TCP and UDP checksums are finished here: by the card with offload, else in software (smoltcp leaves them).
@@ -266,12 +282,12 @@ impl Device for Card {
         };
         RECEIVED_FRAMES[self.index].fetch_add(1, Ordering::Relaxed);
         note_received(&self.frame[..len]);
-        Some((Rx(&self.frame[..len]), Tx { endpoint: self.endpoint, index: self.index, offload: self.offload, ring, queued: Some(&mut self.queued), deadline: self.deadline }))
+        Some((Rx(&self.frame[..len]), Tx { endpoint: self.endpoint, index: self.index, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline }))
     }
     fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
         self.deadline.remaining(now_ms())?;
         let ring = self.ring.as_ref().map(|shared| shared.ring);
-        Some(Tx { endpoint: self.endpoint, index: self.index, offload: self.offload, ring, queued: Some(&mut self.queued), deadline: self.deadline })
+        Some(Tx { endpoint: self.endpoint, index: self.index, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline })
     }
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
@@ -331,7 +347,7 @@ enum Back { Same(u64), Other(u64) }
 struct Stack {
     links: [Option<Link>; CARDS], tried: [u64; CARDS], turn: turn::Turn<CARDS>,
     // The minute of the cards' last counts, and each card's frames taken, refused and visits passed over then (801-NET-0093).
-    minute: u64, counted: [[u64; 3]; CARDS],
+    minute: u64, counted: [[u64; 5]; CARDS],
     slots: [Option<Slot>; SOCKETS], generations: [u32; SOCKETS], waiting: Vec<Waiting>, closing: Vec<(usize, SocketHandle, u64)>,
     sequence: u16, next_port: u16,
     // The card the default route goes out through, as last logged.
@@ -353,12 +369,12 @@ fn text(address: Ipv4Address) -> [u8; 4] { address.octets() }
 
 impl Link {
     // The interface of card `index`, or None while its driver does not answer.
-    fn new(index: usize, deadline: Deadline, options: &'static [smoltcp::wire::DhcpOption<'static>]) -> Option<Self> {
+    fn new(index: usize, deadline: CardDeadline, options: &'static [smoltcp::wire::DhcpOption<'static>]) -> Option<Self> {
         let endpoint = Endpoint(DRIVERS[index]);
         let info = match deadline.call(|| net::info(endpoint)) { Ok(Ok(info)) => info, _ => return None };
         let bytes = info.mac.to_be_bytes();
         let offers = deadline.call(|| net::offloads(endpoint)).is_ok_and(|o| o & 1 != 0);
-        let mut card = Card { endpoint, index, offers, offload: offers && OFFLOAD.load(Ordering::Relaxed), frame: [0; FRAME_MAX], ring: None, queued: false, kicked: 0, deadline, retry: false, silent: false };
+        let mut card = Card { endpoint, index, offers, offload: offers && OFFLOAD.load(Ordering::Relaxed), frame: [0; FRAME_MAX], ring: None, wake: turn::Wake::default(), kicked: 0, deadline, retry: false, silent: false };
         card.attach();
         let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress([bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])));
         config.random_seed = mind::time::rdtsc();
@@ -430,7 +446,7 @@ impl Link {
 
 impl Stack {
     fn new() -> Self {
-        Self { links: [const { None }; CARDS], tried: [0; CARDS], turn: turn::Turn::new(), minute: 0, counted: [[0; 3]; CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
+        Self { links: [const { None }; CARDS], tried: [0; CARDS], turn: turn::Turn::new(), minute: 0, counted: [[0; 5]; CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
                sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new() }
     }
 
@@ -606,7 +622,7 @@ impl Stack {
         self.turn.begin(now_ms());
         while let Some(visit) = self.turn.next(now_ms()) {
             let (index, now) = (visit.index, visit.started_ms);
-            let deadline = Deadline::after(now, visit.remaining_ms);
+            let deadline = CardDeadline { index, deadline: Deadline::after(now, visit.remaining_ms) };
             if self.links[index].is_none() && now.saturating_sub(self.tried[index]) >= 1000 {
                 self.tried[index] = now; self.links[index] = Link::new(index, deadline, self.name.options());
                 if self.off & 1 << index != 0 && self.links[index].is_some() {
@@ -878,12 +894,13 @@ impl Stack {
         self.minute = now / 60_000;
         for card in 0..CARDS {
             if self.links[card].is_none() { continue; }
-            let counts = [SENT[card].load(Ordering::Relaxed), REFUSED[card].load(Ordering::Relaxed), self.turn.passed[card]];
-            let [sent, refused, passed] = [0, 1, 2].map(|i| counts[i].saturating_sub(self.counted[card][i]));
+            let counts = [SENT[card].load(Ordering::Relaxed), REFUSED[card].load(Ordering::Relaxed), self.turn.passed[card],
+                          self.turn.charged_ms[card], IPC_MS[card].load(Ordering::Relaxed)];
+            let [sent, refused, passed, charged, ipc] = [0, 1, 2, 3, 4].map(|i| counts[i].saturating_sub(self.counted[card][i]));
             self.counted[card] = counts;
-            if refused > 0 || passed > 0 {
-                mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} FRAMES TAKEN, {} REFUSED OR UNANSWERED, {} VISITS PASSED OVER AS ITS {} MS OF DRIVER TIME IN {} S WERE SPENT",
-                               card, sent, refused, passed, turn::CARD_MS, turn::WINDOW_MS / 1000);
+            if sent > 0 || refused > 0 || passed > 0 {
+                mind::println!("[NETSTACK] CARD {} IN THE LAST MINUTE: {} FRAMES TAKEN, {} REFUSED OR UNANSWERED, {} VISITS PASSED OVER ({} MS IN {} S), {} MS CARD IPC, {} MS INTERFACE",
+                               card, sent, refused, passed, turn::CARD_MS, turn::WINDOW_MS / 1000, ipc, charged.saturating_sub(ipc));
             }
         }
     }
@@ -1175,7 +1192,9 @@ fn main(_info: &'static BootInfo) {
             questions.forget(badge);
             mind::println!("[NETSTACK] GRANT {} ENDED, {} SOCKETS CLOSED", badge, closed);
         }
-        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, POLL_MS) else { continue };
+        // A short batch never waits the idle poll interval when its sender stops.
+        let wait = if stack.links.iter().flatten().any(|l| !l.off && l.card.wake.deferred()) { 1 } else { POLL_MS };
+        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, wait) else { continue };
         let owner = (request.sender, request.badge);
         let (decoded, call) = match socket::decode(&request, RECEIVED, &mut scratch) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
         let now = now_ms();

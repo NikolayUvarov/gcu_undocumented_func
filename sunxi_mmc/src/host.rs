@@ -33,6 +33,9 @@ pub const DMAC: usize = 0x80;
 pub const IDIE: usize = 0x8C;
 pub const THLDC: usize = 0x100; // the card read threshold (U-Boot sets it on the H616)
 pub const SAMP_DL: usize = 0x144; // the sample delay (A64 and later)
+pub const DRV_DL: usize = 0x140;
+pub const VERSION: usize = 0x300;
+pub const V5P3X_VERSION: u32 = 0x02050530;
 pub const FIFO: usize = 0x200; // on the A31 generation and later; 0x100 on the A10's
 /// The bytes of the page the driver reaches.
 pub const SPAN: usize = FIFO + 4;
@@ -206,14 +209,32 @@ impl Kept {
 }
 
 /// The controller: its registers, the clock its waits use, what U-Boot left, and the card clock and bus width as last set.
-pub struct Host<B: Bus, C: Clock> { pub bus: B, pub clock: C, kept: Kept, clkcr: u32, width: u32, mask_data0: bool }
+pub struct Host<B: Bus, C: Clock> { pub bus: B, pub clock: C, kept: Kept, clkcr: u32, width: u32, mask_data0: bool, drive_delay: Option<u32> }
 
 impl<B: Bus, C: Clock> Host<B, C> {
     /// `mask_data0`: DAT0 is masked while the card clock changes, as the SD controllers of the A64 and the H616 need.
     pub fn new(mut bus: B, clock: C, mask_data0: bool) -> Self {
         let kept = Kept { clkcr: bus.read(CLKCR), width: bus.read(WIDTH), ntsr: bus.read(NTSR), thldc: bus.read(THLDC), samp_dl: bus.read(SAMP_DL) };
-        Host { bus, clock, kept, clkcr: kept.clkcr, width: kept.width, mask_data0 }
+        Host { bus, clock, kept, clkcr: kept.clkcr, width: kept.width, mask_data0, drive_delay: None }
     }
+
+    /// The qualified v5p3x profile retains 24 MHz, SDR/2 and its firmware delay words.
+    pub fn v5p3x(mut bus: B, clock: C) -> Result<Self, &'static str> {
+        if bus.read(VERSION) != V5P3X_VERSION { return Err("UNQUALIFIED V5P3X REVISION"); }
+        if bus.read(GCTRL) & (DMA_ENABLE | DDR | RESETS) != 0 { return Err("V5P3X DMA, DDR OR RESET STILL ACTIVE"); }
+        if bus.read(DMAC) & (1 << 7 | 1) != 0 { return Err("V5P3X IDMAC STILL ACTIVE"); }
+        let drive = bus.read(DRV_DL);
+        let mut host = Self::new(bus, clock, true);
+        let kept = host.kept;
+        if kept.clkcr & (DIVIDER | CARD_CLOCK) != CARD_CLOCK || kept.width != 1
+            || kept.ntsr != 0x81710000 || kept.samp_dl != 0x2000 || drive != 0x10000 {
+            return Err("UNQUALIFIED V5P3X CLOCK, WIDTH OR DELAYS");
+        }
+        host.drive_delay = Some(drive);
+        Ok(host)
+    }
+
+    pub fn conservative_sdr(&self) -> bool { self.drive_delay.is_some() }
 
     pub fn kept(&self) -> Kept { self.kept }
 
@@ -231,6 +252,7 @@ impl<B: Bus, C: Clock> Host<B, C> {
         self.bus.write(NTSR, kept.ntsr);
         self.bus.write(THLDC, kept.thldc);
         self.bus.write(SAMP_DL, kept.samp_dl);
+        if let Some(delay) = self.drive_delay { self.bus.write(DRV_DL, delay); }
         self.bus.write(WIDTH, self.width);
         self.bus.write(TMOUT, 0xFFFF_FFFF);
         self.bus.write(IMASK, 0);
@@ -436,6 +458,8 @@ impl<B: Bus, C: Clock> Host<B, C> {
 pub enum Controller {
     /// An SD slot: the H616's, the H5's and the A64's `-mmc` controllers.
     Sd,
+    /// The A733 SD slot after init qualifies its retained 24 MHz and 3.3 V setup.
+    V5p3x,
     /// An eMMC controller (`-emmc`), whose card needs a sequence of its own (CMD1, the EXT_CSD) not written yet.
     Emmc,
 }
@@ -444,6 +468,7 @@ pub enum Controller {
 pub fn controller(compatible: &str) -> Option<Controller> {
     match compatible {
         "allwinner,sun50i-h616-mmc" | "allwinner,sun50i-h5-mmc" | "allwinner,sun50i-a64-mmc" => Some(Controller::Sd),
+        "allwinner,sunxi-mmc-v5p3x" => Some(Controller::V5p3x),
         "allwinner,sun50i-h5-emmc" | "allwinner,sun50i-a64-emmc" => Some(Controller::Emmc),
         _ => None,
     }
