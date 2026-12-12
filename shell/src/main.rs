@@ -46,6 +46,7 @@ mod redirect;
 mod release;
 mod ring;
 mod safe;
+mod scope;
 mod screenctl;
 mod screens;
 mod screenshot;
@@ -1001,14 +1002,18 @@ impl Shell {
         let recover = requests & mind::process::REQUEST_RECOVER != 0 && mind::dev::cap_info(SLOT_RECOVER).0 != 0 && recover_granted
             && msh::ask(self, &alloc::format!("{} ASKS TO MAKE OR USE A RECOVERY KEY, WHICH OPENS THE STORE'S MEDIUM ON ANY MACHINE. ALLOW?", name.to_ascii_uppercase()));
         let session = loader::begin(Endpoint::LOADER, name, args)?.map_err(failed)?;
-        // A program that asks for a file gets a client confined to the file's directory (`ram:` without a file),
-        // writable where the user may write; one that asks for the user's files gets the shell's own client.
+        // A program that asks for a file gets a client confined to the file's directory, or to the directory named
+        // (260-APP-0185; `ram:` without either), writable where the user may write; one that asks for the user's files
+        // gets the shell's own client.
         let scoped = needs.file && !needs.files;
         if scoped {
             let path = args.split_whitespace().next().unwrap_or("");
             let (volume, rest) = if path.is_empty() { ("ram", "") } else { mind::fs::split(path) };
-            let parent = rest.rfind('/').map_or("", |i| &rest[..i]);
-            let made = mind::fs::Dir::root(volume).and_then(|root| root.dir(parent, false)).and_then(|dir| dir.scope(true, SCOPE_RECEIVE));
+            let made = mind::fs::Dir::root(volume).and_then(|root| {
+                let mut named = None;
+                let dir = scope::lent_dir(rest, |name| { named = root.dir(name, false).ok(); named.is_some() });
+                match named { Some(named) => Ok(named), None => root.dir(dir, false) }
+            }).and_then(|dir| dir.scope(true, SCOPE_RECEIVE));
             if let Err(error) = made { let _ = loader::abort(Endpoint::LOADER, session); return Err(Error::from(error)); }
         }
         // The firmware privilege goes by its own method (loader 1.6); endpoints by `grant`.

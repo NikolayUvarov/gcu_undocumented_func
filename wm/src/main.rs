@@ -195,11 +195,15 @@ fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, Strin
     if needs.files {
         if holds(SLOT_FILE) && grant(SLOT_FILE, SLOT_FILE) { lent.push("files"); } else { missing.push("files"); }
     } else if needs.file {
-        // One file: a client confined to its directory, as the shell makes it, from wm's own files client.
+        // One file: a client confined to its directory, or to the directory named (260-APP-0185), as the shell makes it,
+        // from wm's own files client.
         let path = args.split_whitespace().next().unwrap_or("");
         let (volume, rest) = if path.is_empty() { ("ram", "") } else { mind::fs::split(path) };
-        let parent = rest.rfind('/').map_or("", |i| &rest[..i]);
-        let scoped = holds(SLOT_FILE) && mind::fs::Dir::root(volume).and_then(|root| root.dir(parent, false)).and_then(|dir| dir.scope(true, SCOPE)).is_ok();
+        let scoped = holds(SLOT_FILE) && mind::fs::Dir::root(volume).and_then(|root| {
+            let mut named = None;
+            let dir = wm::scope::lent_dir(rest, |name| { named = root.dir(name, false).ok(); named.is_some() });
+            match named { Some(named) => Ok(named), None => root.dir(dir, false) }
+        }).and_then(|dir| dir.scope(true, SCOPE)).is_ok();
         if scoped && grant(SLOT_FILE, SCOPE) { lent.push("a directory"); } else { missing.push("the file's directory"); }
         if scoped { let _ = ipc::drop_cap(SCOPE); }
     }
