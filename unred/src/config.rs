@@ -26,7 +26,8 @@ pub struct Forward { pub port: u16, pub rules: Rules, pub connections: usize, pu
 
 /// The reverse proxy: the ports `listen-proxy-http` names, the route table, and `balancerHealth`'s passive part.
 #[derive(Debug)]
-pub struct Reverse { pub ports: Vec<u16>, pub router: Router, pub health: Option<crate::health::Passive> }
+/// `host-retry`: how many times a request with no body is sent again after its upstream could not be reached.
+pub struct Reverse { pub ports: Vec<u16>, pub router: Router, pub health: Option<crate::health::Passive>, pub host_retry: u32 }
 
 #[derive(Debug, Default)]
 pub struct Config { pub forward: Option<Forward>, pub reverse: Option<Reverse> }
@@ -40,7 +41,7 @@ fn refused(key: &[u8], why: &str) -> Refused { Refused { key: String::from_utf8_
 fn note(key: &[u8]) -> bool { key.starts_with(b"comment") || key.ends_with(b"-OFF") }
 
 // `unred-rs`'s keys this port does not take yet (README.md, MIGRATION.md): named apart from unknown keys.
-const NOT_YET: [&str; 22] = ["regExpRules", "host-retry", "cache", "websocketMaxMessageBytes", "passthroughDAV",
+const NOT_YET: [&str; 21] = ["regExpRules", "cache", "websocketMaxMessageBytes", "passthroughDAV",
     "webdavResponseMode", "clientTLS", "backendTLS", "certExpiry", "rateLimit", "abuse", "trafficBudget", "alerts", "unRedAdmin",
     "selfUpdate", "fsAuth", "http3", "listen-https", "listen-http", "certs", "disable-http2", "configs"];
 
@@ -79,6 +80,7 @@ impl Config {
         let (mut ports, mut routes, mut urls, mut pools): (Vec<u16>, Vec<(String, String)>, Vec<(String, String)>, Vec<PoolRead>) = Default::default();
         let mut listen_seen = false;
         let (mut health, mut max_fails, mut fail_timeout) = (false, 0u64, 0u64);
+        let mut host_retry = 3u32; // absent or 0: 3; -1: none (unred-rs)
         let mut error: Option<Refused> = None;
         let walked = walk(source, &mut |_index, v| {
             let fail = |key: &[u8], why: &str| Some(refused(key, why));
@@ -95,7 +97,11 @@ impl Config {
                     (b"rulesURL", Kind::Object) => Role::Urls,
                     (b"balancer-weight", Kind::Object) => Role::Weights,
                     (b"balancerHealth", Kind::Object) => { health = true; Role::Health }
-                    (b"forwardProxy" | b"listen-proxy-http" | b"rules" | b"rulesURL" | b"balancer-weight" | b"balancerHealth", _) => { error = fail(v.key, "of the wrong type"); Role::Other }
+                    (b"host-retry", Kind::Number) => {
+                        match v.text { b"-1" => host_retry = 0, b"0" => host_retry = 3, t => match number(t) { Some(n @ 1..=100) => host_retry = n as u32, _ => error = fail(v.key, "must be -1 (no retry), 0 (default 3) or 1..=100") } }
+                        Role::Other
+                    }
+                    (b"forwardProxy" | b"listen-proxy-http" | b"rules" | b"rulesURL" | b"balancer-weight" | b"balancerHealth" | b"host-retry", _) => { error = fail(v.key, "of the wrong type"); Role::Other }
                     (k, _) if NOT_YET.iter().any(|n| n.as_bytes() == k) => { error = fail(k, "not ported to MIND Core yet"); Role::Other }
                     (k, _) => { error = fail(k, "an unknown key"); Role::Other }
                 },
@@ -224,7 +230,7 @@ impl Config {
             }).collect();
             let router = Router::new(&rule_refs, &url_refs, specs).map_err(|e| Refused { key: String::from("rules"), why: e })?;
             let health = if health { Some(crate::health::Passive::new(max_fails, fail_timeout).map_err(|e| refused(b"balancerHealth.passive", e))?) } else { None };
-            Some(Reverse { ports, router, health })
+            Some(Reverse { ports, router, health, host_retry })
         } else { None };
         if forward.is_none() && reverse.is_none() { return Err(refused(b"", "no listener: forwardProxy or listen-proxy-http")); }
         Ok(Config { forward, reverse })

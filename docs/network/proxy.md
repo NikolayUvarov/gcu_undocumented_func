@@ -74,7 +74,12 @@ These keys are read as `unred-rs` reads them (its README and `docs/balancer.md`)
   - Hop-by-hop headers are dropped, and `Connection: close` is set.
   - A request no rule names is answered 404.
 - **An `https` upstream** is reached through the `tls` service on the proxy's own flow. Its certificate is checked against the roots for its name, as `unred-rs` checks its backends.
-- **Not ported yet:** `file://` targets, `regExpRules`, `configs`, `host-retry`, active health checks (104000-PRX-0003).
+- **`host-retry`:** absent or 0 is 3, -1 is none, or 1..=100, as in `unred-rs`.
+  - **What is sent again:** a request with no body (no `Transfer-Encoding`, no `Content-Length` but 0), when its upstream could not be reached: its name did not resolve, or its TCP connect failed or timed out, before the upstream took a byte.
+  - **How:** the route is chosen again with the members' health at that moment. The same target is tried again only after 1 s.
+  - **Never:** a TLS failure, or an upstream that answered.
+  - The log says `SENT AGAIN (N LEFT)`.
+- **Not ported yet:** `file://` targets, `regExpRules`, `configs`, active health checks (104000-PRX-0003).
 
 ### Changing the configuration
 
@@ -125,6 +130,6 @@ These keys are read as `unred-rs` reads them (its README and `docs/balancer.md`)
 - **The proxy-only mode itself**, and loopback, so programs on the machine are its clients (`NET`).
 - **The boot service** (104000-PRX-0004, with `KRN`).
 - **Who the client is:** over loopback the proxy would see only an address. Rules per program wait for the stack to name one.
-- **The rest of `unred-rs`** (104000-PRX-0003): `file://` targets, `regExpRules`, `configs`, `host-retry`, active health checks, authorisation, limits, the traffic budget, the operator endpoints, WebSocket, the cache, HTTP/2 and HTTP/3.
+- **The rest of `unred-rs`** (104000-PRX-0003): `file://` targets, `regExpRules`, `configs`, active health checks, authorisation, limits, the traffic budget, the operator endpoints, WebSocket, the cache, HTTP/2 and HTTP/3.
 - **More than 3 connections at once:** that waits for more sockets a client (264-NET-0118).
 - **A name is resolved with the loop waiting** (up to 3 s), as `socket.wit`'s `resolve` answers only when done.

@@ -117,6 +117,12 @@ pub fn parse(head: &[u8]) -> Result<Asked, Refused> {
     Ok(Asked::Forward { host, port, head: out.into_bytes() })
 }
 
+/// Whether the request carries no body: no Transfer-Encoding and no Content-Length but 0. `host-retry` sends only
+/// these again, as unred-rs does.
+pub fn bodiless(head: &[u8]) -> bool {
+    lines(head).is_ok_and(|l| !l.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("transfer-encoding") || (n.eq_ignore_ascii_case("content-length") && *v != "0")))
+}
+
 /// A request to the reverse proxy: its origin-form target and the Host it names, and the head for the upstream built
 /// by `upstream`.
 pub struct Routed<'h> { pub host: &'h str, pub target: &'h str, lines: Lines<'h> }

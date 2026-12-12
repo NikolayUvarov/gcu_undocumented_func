@@ -136,7 +136,27 @@ fn the_reverse_proxys_keys_in_unred_rs_format() {
     assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"active":{"enabled":true}}}"#), ("balancerHealth.active".into(), "not ported to MIND Core yet".into()));
     assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"passive":{"recoveryProbe":true}}}"#).1, "is not implemented in unred-rs either");
     assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"passive":{"failTimeoutMs":86400001}}}"#).1, "failTimeoutMs must be at most 86400000");
-    assert_eq!(why(br#"{"listen-proxy-http":":1","host-retry":{}}"#), ("host-retry".into(), "not ported to MIND Core yet".into()));
+    assert_eq!(why(br#"{"listen-proxy-http":":1","regExpRules":{}}"#), ("regExpRules".into(), "not ported to MIND Core yet".into()));
+}
+
+#[test]
+fn host_retry_as_unred_rs_reads_it_and_only_requests_with_no_body() {
+    // Absent or 0: 3; -1: none; 1..=100 as written (unred-rs's config.rs).
+    let retry = |v: &str| config::Config::parse(format!(r#"{{"listen-proxy-http":":1","rules":{{"":"http://x"}}{v}}}"#).as_bytes()).map(|c| c.reverse.unwrap().host_retry);
+    assert_eq!(retry(""), Ok(3));
+    assert_eq!(retry(r#","host-retry":0"#), Ok(3));
+    assert_eq!(retry(r#","host-retry":-1"#), Ok(0));
+    assert_eq!(retry(r#","host-retry":1"#), Ok(1));
+    assert_eq!(retry(r#","host-retry":100"#), Ok(100));
+    for bad in ["101", "-2", "1.5", "\"3\"", "{}"] {
+        let e = retry(&format!(r#","host-retry":{bad}"#)).unwrap_err();
+        assert_eq!(e.key, "host-retry", "{bad}");
+    }
+    // Sent again only with no body: no Transfer-Encoding, no Content-Length but 0.
+    assert!(head::bodiless(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"));
+    assert!(head::bodiless(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n"));
+    assert!(!head::bodiless(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\n"));
+    assert!(!head::bodiless(b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"));
 }
 
 #[test]
