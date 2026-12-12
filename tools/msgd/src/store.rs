@@ -10,14 +10,14 @@
 //! `mmp::e2ee::CipherEnvelope` records that `msgd` cannot decrypt (`950` §4).
 
 use crate::config::{Config, NO_EXPIRY_S};
-use mmp::e2ee::PublicBundle;
+use mmp::e2ee::{PublicBundle, AEAD_TAG_LEN};
 use mmp::json::{self, Value, Writer};
 use mmp::sign::{check_public_key, verify_challenge};
 use mmp::wire::*;
 use mmp::{
     conversation_id, hex, parse_hex32, validate_account_name, validate_client_id, validate_conversation_id,
     validate_invite_token, validate_room_name, Target, CONTACTS_MAX, EVENTS_BATCH_MAX, HISTORY_PAGE_MAX,
-    ROOM_MEMBERS_MAX,
+    MAX_FILE_CIPHER_BYTES, MAX_FILE_PLAIN_BYTES, MIN_FILE_CIPHER_BYTES, ROOM_MEMBERS_MAX,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -124,6 +124,13 @@ struct ActiveSession {
     expires_s: u64,
 }
 
+#[derive(Clone, Debug)]
+struct BlobRecord {
+    uploader: String,
+    size: u64,
+    created_s: u64,
+}
+
 #[derive(Default)]
 struct AccountUsage {
     msg_times_s: VecDeque<u64>,
@@ -133,12 +140,14 @@ struct AccountUsage {
 pub struct Store {
     root: PathBuf,
     conv_dir: PathBuf,
+    blobs_dir: PathBuf,
     meta_path: PathBuf,
     pub config: Config,
     invites: HashMap<String, InviteRecord>,
     accounts: BTreeMap<String, AccountRecord>,
     rooms: BTreeMap<String, RoomInfo>,
     conversations: BTreeMap<String, ConversationState>,
+    blobs: BTreeMap<[u8; 32], BlobRecord>,
     events: Vec<EventItem>,
     next_event_id: u64,
     challenges: HashMap<[u8; 16], PendingChallenge>,
@@ -269,18 +278,22 @@ fn fill_random(out: &mut [u8]) -> Result<(), String> {
 impl Store {
     pub fn open(root: &Path, config: Config) -> Result<Self, String> {
         let conv_dir = root.join("conversations");
+        let blobs_dir = root.join("blobs");
         fs::create_dir_all(&conv_dir).map_err(|e| format!("{}: {e}", conv_dir.display()))?;
+        fs::create_dir_all(&blobs_dir).map_err(|e| format!("{}: {e}", blobs_dir.display()))?;
         let meta_path = root.join("meta.log");
 
         let mut store = Self {
             root: root.to_path_buf(),
             conv_dir,
+            blobs_dir,
             meta_path,
             config,
             invites: HashMap::new(),
             accounts: BTreeMap::new(),
             rooms: BTreeMap::new(),
             conversations: BTreeMap::new(),
+            blobs: BTreeMap::new(),
             events: Vec::new(),
             next_event_id: 1,
             challenges: HashMap::new(),
@@ -290,6 +303,10 @@ impl Store {
         };
         store.replay()?;
         Ok(store)
+    }
+
+    fn blob_path(&self, sha256: &[u8; 32]) -> PathBuf {
+        self.blobs_dir.join(format!("{}.blob", hex(sha256)))
     }
 
     fn replay(&mut self) -> Result<(), String> {
@@ -379,6 +396,25 @@ impl Store {
                     }
                     all_events.push(EventItem::Mark(mark));
                 }
+                "blob_put" => {
+                    let sha_s = v.get("sha256").and_then(Value::as_str).ok_or("meta blob sha256")?;
+                    let sha = parse_hex32(sha_s).ok_or("meta blob invalid sha256")?;
+                    let size = v.get("size").and_then(Value::as_u64).ok_or("meta blob size")?;
+                    let uploader = v
+                        .get("uploader")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let created_s = v.get("created_s").and_then(Value::as_u64).unwrap_or(0);
+                    self.blobs.insert(
+                        sha,
+                        BlobRecord {
+                            uploader,
+                            size,
+                            created_s,
+                        },
+                    );
+                }
                 other => return Err(format!("meta.log unknown op '{other}'")),
             }
         }
@@ -446,6 +482,58 @@ impl Store {
         all_events.sort_by_key(|e| e.event_id());
         self.events = all_events;
         self.next_event_id = max_event_id + 1;
+
+        // Recover `blobs/`: purge interrupted `*.tmp` writes and verify every `*.blob` matches its SHA-256 & bounds.
+        let mut blob_entries: Vec<PathBuf> = fs::read_dir(&self.blobs_dir)
+            .map_err(|e| format!("{}: {e}", self.blobs_dir.display()))?
+            .filter_map(|e| e.ok().map(|d| d.path()))
+            .collect();
+        blob_entries.sort();
+        for bpath in blob_entries {
+            let ext = bpath.extension().and_then(|s| s.to_str());
+            if ext == Some("tmp") {
+                let _ = fs::remove_file(&bpath);
+                self.recovered_cuts += 1;
+                continue;
+            }
+            if ext != Some("blob") {
+                continue;
+            }
+            let stem_ok = bpath
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(parse_hex32);
+            let Some(expected_sha) = stem_ok else {
+                let _ = fs::remove_file(&bpath);
+                self.recovered_cuts += 1;
+                continue;
+            };
+            let bytes = fs::read(&bpath).unwrap_or_default();
+            let actual_sha: [u8; 32] = Sha256::digest(&bytes).into();
+            if !(MIN_FILE_CIPHER_BYTES..=MAX_FILE_CIPHER_BYTES).contains(&bytes.len())
+                || actual_sha != expected_sha
+            {
+                let _ = fs::remove_file(&bpath);
+                self.blobs.remove(&expected_sha);
+                self.recovered_cuts += 1;
+                continue;
+            }
+            self.blobs.entry(expected_sha).or_insert(BlobRecord {
+                uploader: String::new(),
+                size: bytes.len() as u64,
+                created_s: 0,
+            });
+        }
+        let existing_paths: Vec<[u8; 32]> = self
+            .blobs
+            .keys()
+            .copied()
+            .filter(|sha| !self.blob_path(sha).exists())
+            .collect();
+        for missing in existing_paths {
+            self.blobs.remove(&missing);
+        }
+
         Ok(())
     }
 
@@ -461,8 +549,96 @@ impl Store {
 
     pub fn account_count(&self) -> usize { self.accounts.len() }
     pub fn conversation_count(&self) -> usize { self.conversations.len() }
+    pub fn blob_count(&self) -> usize { self.blobs.len() }
     pub fn last_event_id(&self) -> u64 { self.next_event_id.saturating_sub(1) }
     pub fn root(&self) -> &Path { &self.root }
+
+    /// Stores an opaque E2EE ciphertext blob (`17..=262_160` B, <= 256 KiB plaintext) atomically after verifying
+    /// `Sha256(ciphertext) == expected_sha256`, deduplicating identical repeats (`MC-6.6`) and enforcing quotas.
+    pub fn put_blob(
+        &mut self,
+        now_s: u64,
+        uploader: &str,
+        expected_sha256: &[u8; 32],
+        ciphertext: &[u8],
+    ) -> Result<BlobPutResponse, Refusal> {
+        validate_account_name(uploader).map_err(|e| Refusal::bad(e.to_string()))?;
+        if !self.accounts.contains_key(uploader) {
+            return Err(Refusal::unauthorized("unknown account"));
+        }
+        if ciphertext.len() < MIN_FILE_CIPHER_BYTES {
+            return Err(Refusal::bad("encrypted blob is empty or shorter than AEAD tag"));
+        }
+        if ciphertext.len() > MAX_FILE_CIPHER_BYTES {
+            let plain_len = ciphertext.len() - AEAD_TAG_LEN;
+            return Err(Refusal {
+                status: 413,
+                code: "too_large",
+                detail: format!(
+                    "file is {plain_len} bytes, over the {MAX_FILE_PLAIN_BYTES}-byte (256 KiB) limit"
+                ),
+                retry_after_s: None,
+            });
+        }
+        let actual: [u8; 32] = Sha256::digest(ciphertext).into();
+        if &actual != expected_sha256 {
+            return Err(Refusal::bad(
+                "encrypted blob SHA-256 does not match URL digest",
+            ));
+        }
+
+        let bpath = self.blob_path(expected_sha256);
+        if let Some(existing) = self.blobs.get(expected_sha256) {
+            if bpath.exists() {
+                return Ok(BlobPutResponse {
+                    blob_sha256: *expected_sha256,
+                    size: existing.size,
+                    duplicate: true,
+                });
+            }
+        }
+
+        let plain_equiv = (ciphertext.len() - AEAD_TAG_LEN) as u64;
+        self.check_and_charge_rate(now_s, uploader, plain_equiv)?;
+
+        Self::write_atomic(&bpath, ciphertext).map_err(Refusal::bad)?;
+        let mut w = Writer::new();
+        w.begin_object()
+            .field_str("op", "blob_put")
+            .field_str("sha256", &hex(expected_sha256))
+            .field_u64("size", ciphertext.len() as u64)
+            .field_str("uploader", uploader)
+            .field_u64("created_s", now_s)
+            .end_object();
+        append_frame(&self.meta_path, &w.finish()).map_err(Refusal::bad)?;
+        self.blobs.insert(
+            *expected_sha256,
+            BlobRecord {
+                uploader: uploader.to_string(),
+                size: ciphertext.len() as u64,
+                created_s: now_s,
+            },
+        );
+        Ok(BlobPutResponse {
+            blob_sha256: *expected_sha256,
+            size: ciphertext.len() as u64,
+            duplicate: false,
+        })
+    }
+
+    /// Reads and verifies an opaque E2EE ciphertext blob by its 32-byte SHA-256 digest (`GET /mmp/2/blobs/<sha256>`).
+    pub fn get_blob(&self, sha256: &[u8; 32]) -> Result<Vec<u8>, Refusal> {
+        let bpath = self.blob_path(sha256);
+        if !bpath.exists() {
+            return Err(Refusal::not_found("encrypted blob not found"));
+        }
+        let bytes = fs::read(&bpath).map_err(|e| Refusal::bad(format!("blob read failed: {e}")))?;
+        let actual: [u8; 32] = Sha256::digest(&bytes).into();
+        if !(MIN_FILE_CIPHER_BYTES..=MAX_FILE_CIPHER_BYTES).contains(&bytes.len()) || &actual != sha256 {
+            return Err(Refusal::not_found("encrypted blob failed integrity check"));
+        }
+        Ok(bytes)
+    }
 
     /// Creates and persists a new invitation token, subject to `invites_max_active`.
     pub fn create_invite(&mut self, now_s: u64, max_uses: u64, ttl_s: Option<u64>) -> Result<InviteRecord, Refusal> {
@@ -1292,6 +1468,29 @@ impl Store {
         if !removed_events.is_empty() {
             self.events.retain(|ev| !removed_events.contains(&ev.event_id()));
         }
+
+        // Sweep E2EE blobs once `retention_s` has passed since upload AND no un-expired messages from the uploader
+        // within the upload window (`<= created_s + 3600`) remain waiting for offline recipients.
+        let blob_keys: Vec<[u8; 32]> = self.blobs.keys().copied().collect();
+        for sha in blob_keys {
+            let Some(rec) = self.blobs.get(&sha).cloned() else { continue };
+            if now_s < rec.created_s.saturating_add(retention_s) {
+                continue;
+            }
+            let still_referenced = !rec.uploader.is_empty()
+                && self.conversations.values().any(|conv| {
+                    conv.messages.iter().any(|m| {
+                        m.from == rec.uploader
+                            && m.timestamp_s <= rec.created_s.saturating_add(3600)
+                    })
+                });
+            if !still_referenced {
+                let _ = fs::remove_file(self.blob_path(&sha));
+                self.blobs.remove(&sha);
+                removed_total += 1;
+            }
+        }
+
         let _ = check_public_key; // keeps import warning-free
         Ok(removed_total)
     }

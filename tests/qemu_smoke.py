@@ -11548,14 +11548,15 @@ def hub_check(args, disk):
 
 
 def msg_check(args, disk):
-    """950-COM-0003, 950-COM-0009, 950-COM-0014: `msg` on MIND Core against `tools/msgd` on the host over `mmp/2` E2EE
-    (X25519 + HKDF-SHA256 + ChaCha20-Poly1305) and TLS 1.3 (test CA in tlsroots.pem and SPKI pin): superseded `mmp/1`
-    refused by name (MC-12.4); ungranted host refused (MC-11.6); untrusted certificate and wrong pin refused; accounts
-    register signed Ed25519 + X25519 bundles, verify symmetric 60-digit safety numbers, exchange E2EE offline/idempotent
-    messages (MC-6.6) with delivered/read marks and SSE wait/--follow, rotate room sender keys on membership change,
-    persist `inbox` (`last_event_id`) and peer-key digest via `mind::checkpoint` format 4 with concurrent epoch fencing
-    (MC-6.12), drive full-screen TUI in `wm` showing `E2EE verified`, and store zero plaintext bytes on `msgd` disk or
-    audit logs (MC-10.2, MC-10.3)."""
+    """950-COM-0003, 950-COM-0009, 950-COM-0014, 950-COM-0016, 950-COM-0017: `msg` on MIND Core against `tools/msgd`
+    on the host and native `msgd.elf` inside MIND Core over `mmp/2` E2EE (X25519 + HKDF-SHA256 + ChaCha20-Poly1305)
+    and TLS 1.3 (test CA in tlsroots.pem and SPKI pin): superseded `mmp/1` refused by name (MC-12.4); ungranted host
+    refused (MC-11.6); untrusted certificate and wrong pin refused; accounts register signed Ed25519 + X25519 bundles,
+    verify symmetric 60-digit safety numbers, exchange E2EE offline/idempotent messages (MC-6.6) and E2EE small files
+    (<= 256 KiB, > 256 KiB refused) in DMs and rooms, persist `inbox` (`last_event_id`) and peer-key digest via
+    `mind::checkpoint` format 4 with concurrent epoch fencing (MC-6.12), drive full-screen TUI in `wm` (`/send` + `d`
+    download), run native `msgd.elf` inside MIND Core (`msgd invite --out`, `data/msgd/config.json`, plain TCP refused
+    without `--test-plain-tcp`), and store zero plaintext/filename bytes on `msgd` disk or audit logs (MC-10.2, MC-10.3)."""
     import urllib.error
     import urllib.request
 
@@ -11581,17 +11582,93 @@ def msg_check(args, disk):
     (disk / "invite-charlie.txt").write_text(inv_charlie + "\n")
     (disk / "piped.txt").write_text("Piped offline line from file\n")
     (disk / "too-long.txt").write_text("x" * 4097)
+    e2ee_doc_bytes = b"SECRET_FILE_PAYLOAD_950_COM_0016\n" + bytes((i * 37 + 11) % 251 for i in range(12_312))
+    assert len(e2ee_doc_bytes) == 12_345
+    e2ee_doc_sha = hashlib.sha256(e2ee_doc_bytes).hexdigest()
+    (disk / "e2ee-doc.bin").write_bytes(e2ee_doc_bytes)
+    (disk / "e2ee-tui.txt").write_text("TUI_SLASH_SEND_SECRET_PAYLOAD_950_COM_0016\n")
+    (disk / "too-big-file.bin").write_bytes(b"B" * (262_144 + 1))
 
     ports = []
     socks = []
-    for _ in range(3):
+    for _ in range(5):
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         ports.append(s.getsockname()[1])
         socks.append(s)
     for s in socks:
         s.close()
-    port, rogue_port, ungranted_port = ports
+    port, rogue_port, ungranted_port, native_tls_port, host_fwd_port = ports
+    native_guest_port = 8445
+
+    native_cfg_dir = disk / "data" / "msgd"
+    native_cfg_dir.mkdir(parents=True, exist_ok=True)
+    (native_cfg_dir / "config.json").write_text(
+        json.dumps({
+            "port": native_guest_port,
+            "messages_per_minute": 60,
+            "bytes_per_day": 2 * 1024 * 1024,
+            "invites": [{"token": "inv-native-cfg-seed-01", "max_uses": 1}],
+        }) + "\n"
+    )
+    (disk / "nat-inv1.txt").write_text("inv-native-cfg-seed-01\n")
+
+    # TLS 1.3 pass-through bridge to QEMU SLIRP hostfwd so `msg.elf` inside MIND Core speaks HTTPS (TLS 1.3) to native
+    # `msgd.elf` running inside the same VM (`104000-NET-0122` loopback is not yet in `netstack`).
+    bridge_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    bridge_ssl.minimum_version = ssl.TLSVersion.TLSv1_3
+    bridge_ssl.load_cert_chain(str(work / "server.pem"), str(work / "server.key"))
+    bridge_listener = socket.socket()
+    bridge_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    bridge_listener.bind(("127.0.0.1", native_tls_port))
+    bridge_listener.listen(16)
+
+    def _pump(src, dst):
+        try:
+            while True:
+                chunk = src.recv(16384)
+                if not chunk:
+                    break
+                dst.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    def _bridge_client(raw_client):
+        upstream = None
+        tls_client = None
+        try:
+            tls_client = bridge_ssl.wrap_socket(raw_client, server_side=True)
+            upstream = socket.create_connection(("127.0.0.1", host_fwd_port), timeout=30)
+            t_up = threading.Thread(target=_pump, args=(tls_client, upstream), daemon=True)
+            t_dn = threading.Thread(target=_pump, args=(upstream, tls_client), daemon=True)
+            t_up.start()
+            t_dn.start()
+            t_up.join()
+            t_dn.join()
+        except OSError:
+            pass
+        finally:
+            for s_obj in (tls_client, raw_client, upstream):
+                if s_obj is not None:
+                    try:
+                        s_obj.close()
+                    except OSError:
+                        pass
+
+    def _bridge_accept_loop():
+        while True:
+            try:
+                cli_sock, _ = bridge_listener.accept()
+            except OSError:
+                break
+            threading.Thread(target=_bridge_client, args=(cli_sock,), daemon=True).start()
+
+    threading.Thread(target=_bridge_accept_loop, daemon=True).start()
 
     srv = subprocess.Popen([msgd_bin, "serve", str(data), "--listen", f"127.0.0.1:{port}",
                             "--cert", str(work / "server.pem"), "--key", str(work / "server.key")],
@@ -11619,15 +11696,20 @@ def msg_check(args, disk):
         err_body = exc.read().decode("utf-8", errors="replace")
         assert exc.code == 400 and "mmp/1" in err_body and "MC-12.4" in err_body, (exc.code, err_body)
 
-    # Grant msg access ONLY to `port` and `rogue_port`, leaving `ungranted_port` outside its flow grant (MC-11.6).
+    # Grant msg access ONLY to `port`, `rogue_port`, and `native_tls_port`, leaving `ungranted_port` outside its flow
+    # grant (MC-11.6), and grant native `msgd` its TCP listening port inside MIND Core.
     (disk / "netpolicy.txt").write_text(
-        f"# msg reaches only the granted msgd ports\n"
-        f"msg 10.0.2.2 tcp {port} 600 {1 << 20}\n"
+        f"# msg reaches only the granted msgd ports; native msgd listens on TCP {native_guest_port}\n"
+        f"msg 10.0.2.2 tcp {port} 600 {8 << 20}\n"
         f"msg 10.0.2.2 tcp {rogue_port} 600 {1 << 20}\n"
+        f"msg 10.0.2.2 tcp {native_tls_port} 600 {8 << 20}\n"
+        f"listen msgd tcp {native_guest_port} from 10.0.2.0/24\n"
     )
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
     vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
-            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+            extra=[*cpu, "-nic", "none",
+                   "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{host_fwd_port}-:{native_guest_port}",
+                   "-device", "virtio-net-pci,netdev=n0"])
 
     def run_status(cmd_args, timeout=90):
         out = vm.command(f'msh -c "msg {cmd_args} or {{ print(error) }}"', timeout=timeout)
@@ -11810,13 +11892,28 @@ def msg_check(args, disk):
         rows = on_screen("Sent #5 to alice")
         assert any(canon("TUI second line") in r for r in rows), rows
 
-        # Return to conversation list (Esc), search in conversation ('/'), then quit ('q').
+        # Return to conversation list (Esc), search in conversation ('/'), send an E2EE file via `/send` (#6) and
+        # download/verify it via `d` into `own:downloads/6_e2ee-tui.txt`, then quit ('q').
         vm.hmp("sendkey esc")
         vm.serial(enter=False)
         vm.send_bytes(b"/")
         on_screen("Find in conversation:")
         vm.send_bytes(b"offline\r")
         on_screen("Match 2/2 for 'offline'")
+
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen("[alice] >")
+        vm.send_bytes(b"/send e2ee-tui.txt TUI file note\r")
+        rows = on_screen("Sent file #6 (e2ee-tui.txt, 43 B) to alice")
+        assert any(canon("[file e2ee-tui.txt, 43 B, E2EE]") in r for r in rows), rows
+
+        vm.hmp("sendkey esc")
+        vm.serial(enter=False)
+        time.sleep(0.3)
+        vm.send_bytes(b"d")
+        on_screen("Saved #6 to own:downloads/6_e2ee-tui.txt (43 bytes, E2EE verified)")
+
         vm.send_bytes(b"q")
         time.sleep(1)
 
@@ -11830,16 +11927,91 @@ def msg_check(args, disk):
         vm.collect()
         vm.output = ""
 
-        # Verify alice decrypts the multi-line E2EE TUI message from msgd.
+        # Verify alice decrypts both the multi-line E2EE TUI message (#5) and TUI E2EE file attachment (#6) from msgd.
         alice_after_tui = vm.command("msg --account alice read bob", timeout=60)
-        require_all(alice_after_tui, "[#5] bob: TUI first line", "TUI second line")
+        require_all(alice_after_tui, "[#5] bob: TUI first line", "TUI second line",
+                    "[#6] bob: [file e2ee-tui.txt, 43 B, E2EE]", "TUI file note")
+        require(vm.command("msg --account alice save-file bob 6 ram:alice-tui-file.txt", timeout=60),
+                "saved #6 (e2ee-tui.txt, 43 bytes, E2EE verified) to ram:alice-tui-file.txt")
+        require(vm.command("cat ram:alice-tui-file.txt", timeout=30), "TUI_SLASH_SEND_SECRET_PAYLOAD_950_COM_0016")
+
+        # 14. E2EE Small Files CLI (`950-COM-0016`): > 256 KiB refusal (exit 2), plus 12,345-byte binary file round-trip
+        #     in 2-account DM (`alice` -> `bob` #7) and `#lab` room (`alice` -> `#lab` #6) verified by SHA-256!
+        code, out = run_status("--account alice send-file bob too-big-file.bin")
+        assert code == 2 and "262144-byte (256 KiB) limit" in out, (code, out)
+
+        require(vm.command("msg --account alice send-file bob e2ee-doc.bin --caption 'Encrypted binary diagnostic'", timeout=90),
+                "sent file #7 to bob (e2ee-doc.bin, 12.1 KB, E2EE sha256=")
+        require(vm.command("msg --account bob save-file alice 7 ram:dm-doc.bin", timeout=90),
+                "saved #7 (e2ee-doc.bin, 12345 bytes, E2EE verified) to ram:dm-doc.bin")
+        require(vm.command("sha256 ram:dm-doc.bin", timeout=30), e2ee_doc_sha)
+
+        require(vm.command("msg --account alice send-file '#lab' e2ee-doc.bin --caption 'Room binary diagnostic'", timeout=90),
+                "sent file #6 to #lab (e2ee-doc.bin, 12.1 KB, E2EE sha256=")
+        require(vm.command("msg --account bob save-file '#lab' 6 ram:room-doc.bin", timeout=90),
+                "saved #6 (e2ee-doc.bin, 12345 bytes, E2EE verified) to ram:room-doc.bin")
+        require(vm.command("sha256 ram:room-doc.bin", timeout=30), e2ee_doc_sha)
+
+        # 15. Native `msgd.elf` running inside MIND Core (`950-COM-0017`):
+        #     Verify help/disclosures, plain-TCP refusals (`MC-11.6`), `msgd invite --out` (`MC-10.3`), `/mmp/1/*` refusal
+        #     (`MC-12.4`), and `msg.elf` registering and exchanging E2EE messages + E2EE files against native `msgd.elf`!
+        require_all(vm.command("help msgd", timeout=30), "mmp/2", "MC-12.3", "MC-12.4", "262144", "Exit statuses:")
+        require_all(vm.command("msgd --help", timeout=30), "mmp/2", "MC-12.3", "MC-12.4", "MC-11.6", "Exit statuses:")
+
+        out_plain = vm.command('msh -c "msgd --plain-tcp or { print(error) }"', timeout=30)
+        require_all(out_plain, "msgd exited with 2", "MC-11.6")
+        out_notls = vm.command('msh -c "msgd or { print(error) }"', timeout=30)
+        require_all(out_notls, "msgd exited with 4", "MC-11.6")
+
+        inv_out = vm.command("msgd invite --out ram:nat-inv2.txt --uses 1 --ttl-hours 24", timeout=30)
+        require(inv_out, "[MSGD] INVITE CREATED: max_uses=1")
+
+        nat_srv = re.search(r"PID=(\d+) NAME=msgd BACKGROUND",
+                            vm.command(f"run msgd --test-plain-tcp {native_guest_port} &", timeout=30))
+        assert nat_srv, "background native msgd did not start"
+        require(vm.program_logs(nat_srv[1], "SERVING mmp/2 E2EE"),
+                f"SERVING mmp/2 E2EE IN TEST-PLAIN-TCP MODE ON TCP {native_guest_port}")
+
+        try:
+            urllib.request.urlopen(f"https://127.0.0.1:{native_tls_port}/mmp/1/session", context=probe_ssl, timeout=15)
+            raise AssertionError("native msgd.elf accepted superseded /mmp/1/session")
+        except urllib.error.HTTPError as exc:
+            nat_v1_body = exc.read().decode("utf-8", errors="replace")
+            assert exc.code == 400 and "mmp/1" in nat_v1_body and "MC-12.4" in nat_v1_body, (exc.code, nat_v1_body)
+
+        require(vm.command(
+            f"msg --account nat_alice register https://10.0.2.2:{native_tls_port} nat_alice --invite-file nat-inv1.txt",
+            timeout=90), f"registered nat_alice on 10.0.2.2:{native_tls_port}")
+        require(vm.command(
+            f"msg --account nat_bob register https://10.0.2.2:{native_tls_port} nat_bob --invite-file ram:nat-inv2.txt --pin {pin}",
+            timeout=90), f"registered nat_bob on 10.0.2.2:{native_tls_port}")
+
+        require(vm.command("msg --account nat_alice send nat_bob 'Hello native MIND Core msgd'", timeout=90),
+                "sent #1 to nat_bob")
+        require(vm.command("msg --account nat_alice send-file nat_bob e2ee-doc.bin --caption 'Native msgd E2EE file'", timeout=90),
+                "sent file #2 to nat_bob (e2ee-doc.bin, 12.1 KB, E2EE sha256=")
+        nat_read = vm.command("msg --account nat_bob read nat_alice", timeout=90)
+        require_all(nat_read, "[#1] nat_alice: Hello native MIND Core msgd",
+                    "[#2] nat_alice: [file e2ee-doc.bin, 12.1 KB, E2EE]", "Native msgd E2EE file")
+        require(vm.command("msg --account nat_bob save-file nat_alice 2 ram:nat-doc.bin", timeout=90),
+                "saved #2 (e2ee-doc.bin, 12345 bytes, E2EE verified) to ram:nat-doc.bin")
+        require(vm.command("sha256 ram:nat-doc.bin", timeout=30), e2ee_doc_sha)
+
+        nat_logs = vm.program_logs(nat_srv[1], "BLOB_GET")
+        require_all(nat_logs, "[MSGD] REGISTER:", "[MSGD] SESSION_OPEN:", "[MSGD] BLOB_PUT:", "[MSGD] MESSAGE:")
+        for forbidden_log in ("Hello native MIND Core msgd", "Native msgd E2EE file", "e2ee-doc.bin",
+                              "SECRET_FILE_PAYLOAD_950_COM_0016", "inv-native-cfg-seed-01", "inv-"):
+            assert forbidden_log not in nat_logs, (forbidden_log, nat_logs)
+        assert "SECRET_FILE_PAYLOAD_950_COM_0016" not in vm.log
+        assert "inv-native-cfg-seed-01" not in vm.log
 
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
-        # 14. Opaque server storage & audit log check (950 line 96, MC-10.2, MC-10.3):
-        #     msgd stores ONLY encrypted envelopes — zero bytes of message plaintext appear in ANY file on msgd's disk!
+        # 16. Opaque server storage & audit log check (950 line 96, MC-10.2, MC-10.3):
+        #     tools/msgd stores ONLY encrypted envelopes and blobs — zero bytes of plaintext, captions, or filenames on disk!
         audit_text = (data / "audit.log").read_text()
-        assert "REGISTER:" in audit_text and "SESSION_OPEN:" in audit_text and "MESSAGE:" in audit_text, audit_text
+        assert ("REGISTER:" in audit_text and "SESSION_OPEN:" in audit_text
+                and "MESSAGE:" in audit_text and "BLOB_PUT:" in audit_text), audit_text
         secret_plaintexts = (
             b"First message while bob is offline",
             b"Piped offline line",
@@ -11850,6 +12022,13 @@ def msg_check(args, disk):
             b"Lab unread ping",
             b"TUI first line",
             b"TUI second line",
+            b"SECRET_FILE_PAYLOAD_950_COM_0016",
+            b"TUI_SLASH_SEND_SECRET_PAYLOAD_950_COM_0016",
+            b"e2ee-doc.bin",
+            b"e2ee-tui.txt",
+            b"Encrypted binary diagnostic",
+            b"Room binary diagnostic",
+            b"TUI file note",
         )
         inspected_files = 0
         for fpath in data.rglob("*"):
@@ -11857,21 +12036,25 @@ def msg_check(args, disk):
                 inspected_files += 1
                 raw = fpath.read_bytes()
                 for secret_msg in secret_plaintexts:
-                    assert secret_msg not in raw, f"plaintext {secret_msg!r} leaked into msgd file {fpath}"
-        assert inspected_files >= 4, inspected_files
+                    assert secret_msg not in raw, f"plaintext/metadata {secret_msg!r} leaked into msgd file {fpath}"
+        assert inspected_files >= 6, inspected_files
     finally:
+        try:
+            bridge_listener.close()
+        except OSError:
+            pass
         vm.close()
         (Path(tempfile.gettempdir()) / "mind-core-msg.log").write_text(vm.log)
         for proc in (srv, rogue):
             proc.terminate()
             proc.wait(timeout=10)
         shutil.rmtree(work, ignore_errors=True)
-    print("PASS: msg: msg on MIND Core against tools/msgd over mmp/2 E2EE (X25519 + ChaCha20-Poly1305) and TLS 1.3: "
-          "mmp/1 refused by name (MC-12.4), signed key bundles and symmetric 60-digit safety numbers verified, offline "
-          "and idempotent E2EE DMs (MC-6.6) with delivered/read marks and SSE wait/--follow, room sender-key E2EE rotated "
-          "on membership change, mind::checkpoint format 4 inbox persistence with concurrent epoch fencing (MC-6.12), "
-          "full-screen TUI in wm showing E2EE verified, and zero plaintext bytes anywhere on msgd disk (950-COM-0001..0003, "
-          "950-COM-0009, 950-COM-0014)", flush=True)
+    print("PASS: msg: msg on MIND Core against tools/msgd and native msgd.elf over mmp/2 E2EE (X25519 + ChaCha20-Poly1305) "
+          "and TLS 1.3: mmp/1 refused by name (MC-12.4), signed key bundles and symmetric 60-digit safety numbers verified, "
+          "offline/idempotent E2EE DMs and <= 256 KiB E2EE small files in DMs and rooms (> 256 KiB refused), room sender-key "
+          "rotation, mind::checkpoint format 4 inbox persistence with epoch fencing (MC-6.12), full-screen TUI in wm (/send + "
+          "d download), native msgd.elf inside MIND Core, and zero plaintext/filename bytes on msgd disk (950-COM-0001..0003, "
+          "950-COM-0009, 950-COM-0014, 950-COM-0016, 950-COM-0017)", flush=True)
 
 
 def mail_check(args, disk):

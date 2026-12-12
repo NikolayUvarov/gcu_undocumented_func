@@ -1,0 +1,40 @@
+# 950-COM-0016 — End-to-end encrypted small files (`<= 256 KiB`) in `mmp/2`, `tools/msgd`, and `msg` — done
+
+**Type:** feature · **Owner:** `COM` / Antigravity · **Priority:** P2 · **Status:** done (2026-12-12) · **Blocked by:** — · **Roadmap:** track G (user services), track D (session parsers), [950](../issues/950-our-own-micro-messenger.md) §4 · **Constitution:** MC-3.1, MC-6.6, MC-10.2, MC-10.3, MC-11.5, MC-11.6, MC-11.11, MC-12.3, MC-12.4
+
+## Problem
+
+Stage 4 of [950](../issues/950-our-own-micro-messenger.md) (§4 line 97) calls for *"Small files, through the same store, with a stated size limit"* on top of `mmp/2`'s end-to-end encryption (`950-COM-0014`):
+
+1. Neither the file bytes nor the filename, MIME type, caption, or decryption key may be exposed in cleartext to `msgd` or written to logs (`MC-10.2`, `MC-10.3`, `MC-12.3`).
+2. `msgd` must store ciphertext blobs crash-safely in the same store directory (atomic write + SHA-256 verification + rename), deduplicate repeat uploads (`MC-6.6`), enforce explicit size (`<= 256 KiB` plaintext) and per-account daily byte quotas, and expire delivered blobs under the retention sweep without deleting blobs still awaiting offline recipients.
+3. Untrusted filenames from peers must be sanitized strictly (basename only, stripping `/`, `\`, `..`, leading/trailing dots, NUL, and C0/C1/bidi controls, `MC-11.5`), and `msg` must verify both `SHA-256` and the `ChaCha20-Poly1305` tag in memory before writing any output file.
+
+## Plan
+
+1. **`mmp/` (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`):**
+   - Define `MAX_FILE_PLAIN_BYTES = 262_144` (`256 KiB`) and `MAX_FILE_CIPHER_BYTES = 262_160` (`256 KiB + 16 B` tag), `sanitize_filename`, `validate_sanitized_filename`, `validate_mime_type`, `parse_blob_route`, `BlobPutResponse`, `FileAttachment`, and `MessageContent` (`Text` vs `File`, distinguished inside the E2EE payload by `0x00MMP2FILE\n` so `msgd` sees only an ordinary `DirectCiphertext` or `RoomCiphertext`).
+   - Add `seal_blob` and `open_blob` (`ChaCha20-Poly1305` binding `("mmp/2-blob", sender, conversation_id)` in AAD + `SHA-256` over ciphertext), plus `seal_direct_content`/`open_direct_content` and `seal_room_content`/`open_room_content`.
+2. **`tools/msgd/`:**
+   - Implement atomic `blobs/<sha256>.blob` storage (`.tmp` write + `sync_all` + SHA-256 verification + rename, crash-cut `.tmp` cleanup on startup, idempotent `PUT /mmp/2/blobs/<sha256>` `MC-6.6`, authenticated `GET /mmp/2/blobs/<sha256>`, per-account daily byte accounting with `2 MiB` default `bytes_per_day`, and retention sweep).
+3. **`msg/` CLI & `wm` TUI:**
+   - Add `msg send-file <to> <path> [--caption <text>]` and `msg save-file <peer_or_room> <seq> <dest_path>` (dropping `SLOT_FILE` immediately on commands other than `send-file` / `save-file`, `MC-3.1`; verifying `SHA-256` and AEAD tag in memory before destination creation).
+   - Render `[file <name>, <size>, E2EE]` in `msg`'s full-screen `mind::tui` screen, send attachments via `/send <path> [caption]`, and save via `d` into `SLOT_OWN` `downloads/<seq>_<sanitized_name>`.
+
+## Acceptance criteria
+
+- [x] `mmp` unit and fuzz tests verify `256 KiB` bounds, `> 256 KiB` refusals, hostile filename/bidi/traversal sanitization (`MC-11.5`), tampered ciphertext refusal, and zero cleartext filename/MIME leakage on wire.
+- [x] `tools/msgd` host tests verify `256 KiB` blob upload/download, `.tmp` crash-cut recovery, SHA-256 mismatch refusal, duplicate `PUT` idempotency (`MC-6.6`), retention sweep preserving offline blobs, and zero filename/plaintext bytes on disk or in `audit.log`.
+- [x] `tests/msg_host.rs` and QEMU `--suites msg` on both `x86_64` and `aarch64` verify `msg send-file` / `msg save-file` in 2-account DMs and `#lab` rooms, `> 256 KiB` refusal (exit status `2`), and full-screen `wm` TUI `/send` + `[file ..., E2EE]` + `d` download.
+
+## Resolution
+
+Implemented across `mmp/src/{lib,e2ee,wire}.rs`, `tools/msgd/src/{config,store,http,server}.rs`, `msg/src/{cli,tui,main}.rs`, [docs/communications/msgd.md](../docs/communications/msgd.md), and [msgd_RU.md](../docs/communications/msgd_RU.md) (v2.1):
+
+- **`mmp/`:** added `MAX_FILE_PLAIN_BYTES` (`262_144`), `MAX_FILE_CIPHER_BYTES` (`262_160`), strict filename/MIME sanitizers, `FileAttachment`, `MessageContent`, `seal_blob`/`open_blob`, `BlobPutResponse`, and `PUT`/`GET /mmp/2/blobs/<sha256>` route validation (`mmp/tests/protocol.rs` and `mmp/tests/fuzz.rs`).
+- **`tools/msgd/` (and native `msgd/`):** added atomic `blobs/<sha256>.blob` storage with SHA-256 pre-commit verification, `.tmp` crash-cut recovery, `MC-6.6` duplicate deduplication, `2 MiB/day` default per-account byte quota, retention cleanup, and metadata-only audit logging (`tools/msgd/tests/msgd.rs`, `mmp/tests/native_msgd.rs`).
+- **`msg/`:** added `msg send-file` and `msg save-file` (with in-memory `open_blob` verification prior to file creation and `SLOT_FILE` dropped when unused) and full-screen `wm` TUI `[file <name>, <size>, E2EE]` display, `/send <path>` compose upload, and single-key `d` download into `SLOT_OWN` `downloads/<seq>_<sanitized_name>` (`tests/msg_host.rs` and `tests/qemu_smoke.py` `--suites msg` on `x86_64` and `aarch64`).
+
+## Related
+
+- [950](../issues/950-our-own-micro-messenger.md), [950-COM-0014](950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0017](../issues/950-COM-0017-native-msgd-service-on-mind-core.md).
