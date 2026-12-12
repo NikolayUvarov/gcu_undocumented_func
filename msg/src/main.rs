@@ -13,6 +13,7 @@
 extern crate alloc;
 
 mod cli;
+#[allow(dead_code)]
 #[path = "tui.rs"]
 mod ui;
 
@@ -1237,6 +1238,7 @@ fn tui_build_entries(known: &[String], unread: &[(String, usize)]) -> Vec<ui::Co
         .iter()
         .map(|t| ui::ConvEntry {
             target: t.clone(),
+            label: None,
             unread: tui_unread_get(unread, t),
         })
         .collect()
@@ -1345,13 +1347,13 @@ fn tui_load_conversation(
         } else {
             ui::DeliveryMark::None
         };
-        rows.push(ui::ChatMessage {
-            seq: m.seq,
-            sender: m.from.clone(),
-            time_hm: ui::format_utc_hm(m.timestamp_s),
-            text: m.text.clone(),
+        rows.push(ui::ChatMessage::simple(
+            m.seq,
+            m.from.clone(),
+            ui::format_utc_hm(m.timestamp_s),
+            m.text.clone(),
             mark,
-        });
+        ));
     }
     write_after(account, max_event);
     tui_unread_clear(unread, target_wire);
@@ -1534,6 +1536,9 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
                     }
                     screen.status = String::from("Refreshed");
                 }
+                ui::ChatAction::SendDocument { .. }
+                | ui::ChatAction::DownloadFile { .. }
+                | ui::ChatAction::ActivateButton { .. } => {}
             }
             last_poll = now_ms();
             draw(&mut term, &mut screen);

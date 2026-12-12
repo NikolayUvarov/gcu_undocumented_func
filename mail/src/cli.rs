@@ -21,11 +21,12 @@ pub const STAGE1_DISCLAIMER: &str =
      end-to-end encryption; MIME and IMAP framing run as bounded libmind parsers after credentials are wiped in memory.";
 
 pub const USAGE: &str = "\
-mail — MIND Core console electronic mail client over implicit-TLS IMAP4rev2 and RFC 6409 submission (261-COM-0005).
+mail — MIND Core electronic mail client over implicit-TLS IMAP4rev2 and RFC 6409 submission (261-COM-0005, 261-COM-0011).
 Stage 1 notice (MC-12.3): mail connects over implicit TLS 1.3 (IMAP 993, submission 465) without OpenPGP/S/MIME
 end-to-end encryption; MIME and IMAP framing run as bounded libmind parsers after credentials are wiped in memory.
 
 Usage:
+  mail [--account <name>]                      open full-screen interactive mutt-manner TUI in wm
   mail [--account <name>] setup <email> --imap <host[:port]> --smtp <host[:port]>
        [--user <login>] [--name <display>] [--auth plain|xoauth2|oauthbearer]
        [--password-file <path> | --token-file <path>] [--sent-folder <name>]
@@ -106,6 +107,7 @@ pub enum FlagChange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
+    Tui,
     Setup {
         email: String,
         display_name: String,
@@ -293,6 +295,22 @@ pub fn validate_save_dir(dir: &str) -> Result<String, String> {
     Ok(String::from(d))
 }
 
+/// Validates a full file path inside `ram:` or `data/` without `..` traversal.
+pub fn validate_save_file(path: &str) -> Result<String, String> {
+    let p = path.trim();
+    if p.is_empty() || p.ends_with('/') || p == "ram:" || p.bytes().any(|b| b < 0x20 || b == 0x7F || b == b'\\') {
+        return Err(String::from("save path must name a file on 'ram:' or under 'data/'"));
+    }
+    if !(p.starts_with("ram:") || p.starts_with("data/")) {
+        return Err(String::from("save path must be on 'ram:' or under 'data/'"));
+    }
+    let rel = p.strip_prefix("ram:").unwrap_or(p);
+    if rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        return Err(String::from("save path cannot contain '..' or empty segments"));
+    }
+    Ok(String::from(p))
+}
+
 /// Splits a raw command-line string into shell-quoted words (`'...'` and `"..."` with `\n`, `\"`, `\\` escapes).
 pub fn split(raw: &str) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
@@ -359,7 +377,7 @@ pub fn split(raw: &str) -> Result<Vec<String>, String> {
 /// Parses split arguments into `(account_override, Command)`.
 pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String> {
     if words.is_empty() {
-        return Ok((None, Command::Help));
+        return Ok((None, Command::Tui));
     }
     let mut account: Option<String> = None;
     let mut rest: Vec<&str> = Vec::with_capacity(words.len());
@@ -388,7 +406,10 @@ pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String>
         }
     }
 
-    if rest.is_empty() || matches!(rest[0], "help" | "--help" | "-h") {
+    if rest.is_empty() {
+        return Ok((account, Command::Tui));
+    }
+    if matches!(rest[0], "help" | "--help" | "-h") {
         return Ok((account, Command::Help));
     }
 

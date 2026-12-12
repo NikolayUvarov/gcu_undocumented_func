@@ -14,17 +14,23 @@
 extern crate alloc;
 
 mod cli;
+#[allow(dead_code)]
+#[path = "../../msg/src/tui.rs"]
+mod ui;
+
+pub use mind::{font16, keys, tui};
 
 use alloc::boxed::Box;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use cli::{
-    BotConfig, Command, KnownChat, ServerEndpoint, EXIT_CERT, EXIT_DENIED, EXIT_NET, EXIT_SERVER, EXIT_STATE,
-    EXIT_TIMEOUT, EXIT_USAGE, OK, STAGE1_DISCLAIMER, USAGE,
+    BotConfig, Command, KnownChat, ServerEndpoint, StoredButton, StoredMedia, StoredTgMsg, EXIT_CERT, EXIT_DENIED,
+    EXIT_NET, EXIT_SERVER, EXIT_STATE, EXIT_TIMEOUT, EXIT_USAGE, OK, STAGE1_DISCLAIMER, USAGE,
 };
 use mind::abi::{
-    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_SHELL, SLOT_TLS,
+    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_SHELL, SLOT_TLS, SLOT_WINDOW,
+    SYSCALL_EXIT,
 };
 use mind::fs::File;
 use mind::http::{self, Connection, Method, Source, Transport, Url};
@@ -46,6 +52,7 @@ mind::request!(
         | REQUEST_OWN
         | REQUEST_FILES
         | REQUEST_SECRET_LINE
+        | REQUEST_WINDOW
 );
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
@@ -441,11 +448,81 @@ fn save_known_chats(account: &str, chats: &[KnownChat]) {
     let _ = mind::fs::own::write(&path, cli::encode_known_chats(chats).as_bytes());
 }
 
+fn chat_hist_filename(account: &str, chat_id: i64) -> String {
+    format!("{account}.h.{chat_id}")
+}
+
+fn load_chat_history(account: &str, chat_id: i64) -> Vec<StoredTgMsg> {
+    let path = chat_hist_filename(account, chat_id);
+    let mut buf = alloc::vec![0u8; 16_384];
+    match mind::fs::own::read(&path, &mut buf) {
+        Ok(n) => core::str::from_utf8(&buf[..n])
+            .map(cli::decode_stored_history)
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn save_chat_history(account: &str, chat_id: i64, msgs: &[StoredTgMsg]) {
+    let path = chat_hist_filename(account, chat_id);
+    let _ = mind::fs::own::write(&path, cli::encode_stored_history(msgs).as_bytes());
+}
+
+fn tg_msg_to_stored(msg: &TgMessage, edited_flag: bool) -> StoredTgMsg {
+    let chat_label = msg.chat.display_name();
+    let sender = msg
+        .from
+        .as_ref()
+        .map(|f| f.display_name())
+        .unwrap_or(chat_label);
+    let media = msg
+        .media
+        .iter()
+        .map(|m| StoredMedia {
+            file_id: String::from(m.file_id()),
+            default_name: m.default_filename(),
+            tag: m.placeholder(),
+        })
+        .collect();
+    let buttons = msg
+        .buttons
+        .iter()
+        .map(|b| {
+            let action = if let Some(ref cb) = b.callback_data {
+                format!("cb:{cb}")
+            } else if let Some(ref u) = b.url {
+                format!("url:{u}")
+            } else {
+                String::new()
+            };
+            StoredButton {
+                number: b.number,
+                label: b.text.clone(),
+                action,
+            }
+        })
+        .collect();
+    StoredTgMsg {
+        message_id: msg.message_id,
+        date: msg.date,
+        edited: edited_flag || msg.edit_date.is_some(),
+        reply_to: msg.reply_to_message_id,
+        sender,
+        text: msg.text.clone(),
+        media,
+        buttons,
+    }
+}
+
 fn record_message_chat(account: &str, msg: &TgMessage) {
     let mut chats = load_known_chats(account);
     let label = telegram::sanitize_inline_field(&msg.chat.display_name(), true);
     cli::upsert_known_chat(&mut chats, msg.chat.id, &msg.chat.kind, &label);
     save_known_chats(account, &chats);
+
+    let mut hist = load_chat_history(account, msg.chat.id);
+    cli::upsert_stored_msg(&mut hist, tg_msg_to_stored(msg, false));
+    save_chat_history(account, msg.chat.id, &hist);
 }
 
 fn acquire_token_input(token_file: Option<&str>, host: &str, out: &mut [u8]) -> Result<usize, Fail> {
@@ -1222,6 +1299,9 @@ fn poll_updates_batch(
             if let Some(m) = &u.message {
                 let label = telegram::sanitize_inline_field(&m.chat.display_name(), true);
                 cli::upsert_known_chat(&mut chats, m.chat.id, &m.chat.kind, &label);
+                let mut hist = load_chat_history(account, m.chat.id);
+                cli::upsert_stored_msg(&mut hist, tg_msg_to_stored(m, u.edited));
+                save_chat_history(account, m.chat.id, &hist);
             }
         }
         save_known_chats(account, &chats);
@@ -1349,13 +1429,409 @@ fn cmd_wait(account_override: Option<&str>, chat_filter: Option<i64>, timeout_s:
     res
 }
 
-fn dispatch(account: Option<String>, cmd: Command) -> Result<(), Fail> {
+fn stored_to_ui_msg(m: &StoredTgMsg) -> ui::ChatMessage {
+    let seq = u64::try_from(m.message_id).unwrap_or(0);
+    let media = m
+        .media
+        .iter()
+        .map(|md| ui::ChatMedia {
+            file_id: md.file_id.clone(),
+            default_name: md.default_name.clone(),
+            tag: md.tag.clone(),
+        })
+        .collect();
+    let buttons = m
+        .buttons
+        .iter()
+        .map(|b| ui::ChatButton {
+            number: b.number,
+            label: b.label.clone(),
+            action: b.action.clone(),
+        })
+        .collect();
+    ui::ChatMessage {
+        seq,
+        sender: m.sender.clone(),
+        time_hm: ui::format_utc_hm(m.date),
+        text: m.text.clone(),
+        mark: ui::DeliveryMark::None,
+        reply_to: m.reply_to,
+        edited: m.edited,
+        media,
+        buttons,
+    }
+}
+
+fn tui_build_entries(chats: &[KnownChat], unread: &[(i64, usize)]) -> Vec<ui::ConvEntry> {
+    chats
+        .iter()
+        .map(|c| {
+            let u = unread.iter().find(|&&(id, _)| id == c.id).map_or(0, |&(_, n)| n);
+            let label = if c.label.is_empty() || c.label == c.id.to_string() {
+                c.id.to_string()
+            } else {
+                c.label.clone()
+            };
+            ui::ConvEntry {
+                target: c.id.to_string(),
+                label: Some(label),
+                unread: u,
+            }
+        })
+        .collect()
+}
+
+fn tui_unread_add(unread: &mut Vec<(i64, usize)>, chat_id: i64, delta: usize) {
+    if let Some((_, n)) = unread.iter_mut().find(|(id, _)| *id == chat_id) {
+        *n = n.saturating_add(delta);
+    } else if delta > 0 {
+        unread.push((chat_id, delta));
+    }
+}
+
+fn tui_unread_clear(unread: &mut Vec<(i64, usize)>, chat_id: i64) {
+    unread.retain(|(id, _)| *id != chat_id);
+}
+
+#[inline(never)]
+fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<(), Fail> {
+    let account = match resolve_active_account(account_override) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+            return Err(e);
+        }
+    };
+    let cfg = match load_bot_config(&account) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+            return Err(e);
+        }
+    };
+    let token = match load_token_string(&account) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+            return Err(e);
+        }
+    };
+
+    if !mind::windowed::requested() {
+        wipe_string(token);
+        let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+        return Err(Fail(
+            EXIT_USAGE,
+            String::from("tgtxt (TUI) opens a window in wm: start wm, open the shell window (Ctrl+Alt+F5), and run tgtxt there"),
+        ));
+    }
+    let Some(mut term) = tui::Terminal::open(info, "tgtxt") else {
+        wipe_string(token);
+        let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+        return Err(Fail(EXIT_STATE, String::from("window broker gave no window")));
+    };
+    if mind::windowed::surface().is_some_and(|s| s.state() == mind::window::STATE_HIDDEN) {
+        wipe_string(token);
+        mind::println!("tgtxt: no window manager shows its window: start wm, then run tgtxt in the shell's window there (Ctrl+Alt+F5)");
+        mind::sys::call(SYSCALL_EXIT, 1, 0);
+        unreachable!();
+    }
+
+    let mut client = BotClient::from_config(&cfg);
+    let label = format!("@{} ({}:{})", cfg.bot_username, cfg.host, cfg.port);
+    let badge = String::from("TLS 1.3 | Bot API: NO E2EE (MC-12.3)");
+    let mut screen = ui::ChatScreen::with_program("tgtxt", true, label, badge);
+
+    let draw = |term: &mut tui::Terminal, screen: &mut ui::ChatScreen| {
+        let cursor = {
+            let mut grid = term.grid();
+            screen.draw(&mut grid, &tui::DARK)
+        };
+        term.set_cursor(cursor);
+        term.present();
+    };
+
+    screen.status = String::from("Connecting to Telegram Bot API…");
+    draw(&mut term, &mut screen);
+
+    let mut offset = read_update_offset(&account);
+    let mut unread: Vec<(i64, usize)> = Vec::new();
+    let mut pending_callbacks: Vec<(String, String)> = Vec::new(); // (callback_data, callback_query_id)
+
+    let res = (|| -> Result<(), Fail> {
+        let mut chats = load_known_chats(&account);
+        if let Ok(Some(batch)) = poll_updates_batch(&mut client, &account, &token, offset, 0, 20, false) {
+            if let Some(next) = batch.next_offset {
+                offset = Some(next);
+            }
+            chats = load_known_chats(&account);
+            let first_chat_id = chats.first().map(|c| c.id);
+            for u in &batch.updates {
+                if let (Some(cb_id), Some(cb_data)) = (&u.callback_query_id, &u.callback_data) {
+                    pending_callbacks.push((cb_data.clone(), cb_id.clone()));
+                }
+                if let Some(m) = &u.message {
+                    if Some(m.chat.id) != first_chat_id {
+                        tui_unread_add(&mut unread, m.chat.id, 1);
+                    }
+                }
+            }
+        }
+        screen.set_conversations(tui_build_entries(&chats, &unread), None);
+        if let Some(active_id) = screen.active_target().and_then(|s| s.parse::<i64>().ok()) {
+            tui_unread_clear(&mut unread, active_id);
+            let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, active_id)
+                .iter()
+                .map(stored_to_ui_msg)
+                .collect();
+            screen.set_messages(msgs, true);
+            screen.set_conversations(tui_build_entries(&chats, &unread), Some(&active_id.to_string()));
+            screen.status = format!("Connected as @{} ({} chats)", cfg.bot_username, chats.len());
+        } else {
+            screen.status = format!(
+                "Connected as @{} (no chats yet — press 'o' or message the bot)",
+                cfg.bot_username
+            );
+        }
+        draw(&mut term, &mut screen);
+
+        let mut last_poll = now_ms();
+        loop {
+            if let Some(key) = mind::input::wait_key(250) {
+                let action = screen.key(key);
+                match action {
+                    ui::ChatAction::None => {}
+                    ui::ChatAction::Quit => return Ok(()),
+                    ui::ChatAction::SelectConversation(_) => {
+                        if let Some(active_id) = screen.active_target().and_then(|s| s.parse::<i64>().ok()) {
+                            tui_unread_clear(&mut unread, active_id);
+                            let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, active_id)
+                                .iter()
+                                .map(stored_to_ui_msg)
+                                .collect();
+                            screen.set_messages(msgs, true);
+                            chats = load_known_chats(&account);
+                            screen.set_conversations(tui_build_entries(&chats, &unread), Some(&active_id.to_string()));
+                            screen.status = format!("Chat {active_id} ({} messages)", screen.messages.len());
+                        }
+                    }
+                    ui::ChatAction::OpenConversation(raw) => match raw.trim().parse::<i64>() {
+                        Ok(cid) => {
+                            cli::upsert_known_chat(&mut chats, cid, "chat", &cid.to_string());
+                            save_known_chats(&account, &chats);
+                            tui_unread_clear(&mut unread, cid);
+                            let cid_s = cid.to_string();
+                            screen.set_conversations(tui_build_entries(&chats, &unread), Some(&cid_s));
+                            let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
+                                .iter()
+                                .map(stored_to_ui_msg)
+                                .collect();
+                            screen.set_messages(msgs, true);
+                            screen.focus = ui::ChatFocus::Compose;
+                            screen.status = format!("Opened chat {cid}");
+                        }
+                        Err(_) => {
+                            screen.status = format!("Enter numeric chat_id (got '{raw}')");
+                        }
+                    },
+                    ui::ChatAction::Send(body_text) => {
+                        let Some(active_raw) = screen.active_target().map(String::from) else {
+                            screen.status = String::from("Select or open ('o') a chat first");
+                            draw(&mut term, &mut screen);
+                            continue;
+                        };
+                        let Ok(target) = ChatTarget::parse(&active_raw) else {
+                            screen.status = format!("Invalid chat '{active_raw}'");
+                            draw(&mut term, &mut screen);
+                            continue;
+                        };
+                        match telegram::encode_send_message(&target, &body_text, None) {
+                            Ok(req_json) => {
+                                screen.status = format!("Sending to {active_raw}…");
+                                draw(&mut term, &mut screen);
+                                match client.call_json_with_429(
+                                    &token,
+                                    "sendMessage",
+                                    Some(&req_json),
+                                    telegram::decode_message_result,
+                                ) {
+                                    Ok(sent_msg) => {
+                                        record_message_chat(&account, &sent_msg);
+                                        chats = load_known_chats(&account);
+                                        let cid_s = sent_msg.chat.id.to_string();
+                                        let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, sent_msg.chat.id)
+                                            .iter()
+                                            .map(stored_to_ui_msg)
+                                            .collect();
+                                        screen.set_messages(msgs, true);
+                                        screen.set_conversations(tui_build_entries(&chats, &unread), Some(&cid_s));
+                                        screen.status = format!("Sent #{} to {}", sent_msg.message_id, sent_msg.chat.id);
+                                    }
+                                    Err(Fail(_, why)) => screen.status = telegram::redact_token(&why, Some(&token)),
+                                }
+                            }
+                            Err(e) => screen.status = String::from(e.as_str()),
+                        }
+                    }
+                    ui::ChatAction::SendDocument { path, caption } => {
+                        let Some(active_raw) = screen.active_target().map(String::from) else {
+                            screen.status = String::from("Select or open ('o') a chat first");
+                            draw(&mut term, &mut screen);
+                            continue;
+                        };
+                        screen.status = format!("Uploading {path}…");
+                        draw(&mut term, &mut screen);
+                        match cmd_doc(Some(&account), &active_raw, &path, caption.as_deref()) {
+                            Ok(()) => {
+                                chats = load_known_chats(&account);
+                                if let Ok(cid) = active_raw.parse::<i64>() {
+                                    let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
+                                        .iter()
+                                        .map(stored_to_ui_msg)
+                                        .collect();
+                                    screen.set_messages(msgs, true);
+                                    screen.set_conversations(tui_build_entries(&chats, &unread), Some(&active_raw));
+                                }
+                                screen.status = format!("Sent file {path} to {active_raw}");
+                            }
+                            Err(Fail(_, why)) => screen.status = telegram::redact_token(&why, Some(&token)),
+                        }
+                    }
+                    ui::ChatAction::DownloadFile { file_id, dest_path } => match cli::validate_dest_path(&dest_path) {
+                        Ok(valid_dest) => {
+                            screen.status = format!("Downloading {file_id} to {valid_dest}…");
+                            draw(&mut term, &mut screen);
+                            match cmd_get_file(Some(&account), &file_id, &valid_dest) {
+                                Ok(()) => screen.status = format!("Saved {file_id} to {valid_dest}"),
+                                Err(Fail(_, why)) => screen.status = telegram::redact_token(&why, Some(&token)),
+                            }
+                        }
+                        Err(why) => screen.status = why,
+                    },
+                    ui::ChatAction::ActivateButton {
+                        msg_seq,
+                        button_number,
+                        action,
+                    } => {
+                        if let Some(url) = action.strip_prefix("url:") {
+                            screen.status = format!("Button [{button_number}] URL: {url}");
+                        } else if let Some(cb_data) = action.strip_prefix("cb:") {
+                            let cb_id = pending_callbacks
+                                .iter()
+                                .position(|(d, _)| d == cb_data)
+                                .map(|idx| pending_callbacks.remove(idx).1)
+                                .unwrap_or_else(|| format!("cb_{msg_seq}_{button_number}"));
+                            if let Ok(req_json) =
+                                telegram::encode_answer_callback_query(&cb_id, Some(&format!("ack:{cb_data}")))
+                            {
+                                match client.call_json_once(&token, "answerCallbackQuery", Some(&req_json), CALL_IDLE_MS, false) {
+                                    Ok(_) => {
+                                        screen.status = format!("Activated button [{button_number}]: {cb_data}");
+                                    }
+                                    Err(Fail(_, why)) => screen.status = telegram::redact_token(&why, Some(&token)),
+                                }
+                            }
+                        } else {
+                            screen.status = format!("Button [{button_number}] has no callback or URL");
+                        }
+                    }
+                    ui::ChatAction::Refresh => {
+                        screen.status = String::from("Syncing updates…");
+                        draw(&mut term, &mut screen);
+                        if let Ok(Some(batch)) = poll_updates_batch(&mut client, &account, &token, offset, 0, 20, false)
+                        {
+                            if let Some(next) = batch.next_offset {
+                                offset = Some(next);
+                            }
+                            let cur_id = screen.active_target().and_then(|s| s.parse::<i64>().ok());
+                            for u in &batch.updates {
+                                if let (Some(cb_id), Some(cb_data)) = (&u.callback_query_id, &u.callback_data) {
+                                    pending_callbacks.push((cb_data.clone(), cb_id.clone()));
+                                }
+                                if let Some(m) = &u.message {
+                                    if Some(m.chat.id) != cur_id {
+                                        tui_unread_add(&mut unread, m.chat.id, 1);
+                                    }
+                                }
+                            }
+                            chats = load_known_chats(&account);
+                            let keep = screen.active_target().map(String::from);
+                            screen.set_conversations(tui_build_entries(&chats, &unread), keep.as_deref());
+                            if let Some(cid) = screen.active_target().and_then(|s| s.parse::<i64>().ok()) {
+                                let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
+                                    .iter()
+                                    .map(stored_to_ui_msg)
+                                    .collect();
+                                screen.set_messages(msgs, false);
+                            }
+                        }
+                        screen.status = String::from("Synced");
+                    }
+                }
+                last_poll = now_ms();
+                draw(&mut term, &mut screen);
+            } else {
+                let mut need_draw = mind::windowed::resize_pending();
+                if now_ms().saturating_sub(last_poll) >= 1500 {
+                    last_poll = now_ms();
+                    if let Ok(Some(batch)) = poll_updates_batch(&mut client, &account, &token, offset, 0, 20, false) {
+                        if let Some(next) = batch.next_offset {
+                            offset = Some(next);
+                        }
+                        if !batch.updates.is_empty() {
+                            let cur_id = screen.active_target().and_then(|s| s.parse::<i64>().ok());
+                            let mut active_dirty = false;
+                            for u in &batch.updates {
+                                if let (Some(cb_id), Some(cb_data)) = (&u.callback_query_id, &u.callback_data) {
+                                    pending_callbacks.push((cb_data.clone(), cb_id.clone()));
+                                }
+                                if let Some(m) = &u.message {
+                                    if Some(m.chat.id) == cur_id {
+                                        active_dirty = true;
+                                    } else {
+                                        tui_unread_add(&mut unread, m.chat.id, 1);
+                                    }
+                                }
+                            }
+                            chats = load_known_chats(&account);
+                            let keep = screen.active_target().map(String::from);
+                            screen.set_conversations(tui_build_entries(&chats, &unread), keep.as_deref());
+                            if active_dirty {
+                                if let Some(cid) = cur_id {
+                                    let at_bottom = screen.scroll_from_bottom == 0;
+                                    let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
+                                        .iter()
+                                        .map(stored_to_ui_msg)
+                                        .collect();
+                                    screen.set_messages(msgs, at_bottom);
+                                }
+                            }
+                            need_draw = true;
+                        }
+                    }
+                }
+                if need_draw {
+                    draw(&mut term, &mut screen);
+                }
+            }
+        }
+    })();
+
+    wipe_string(token);
+    res
+}
+
+fn dispatch(info: &'static BootInfo, account: Option<String>, cmd: Command) -> Result<(), Fail> {
+    if !matches!(cmd, Command::Tui) {
+        let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+    }
     let acc = account.as_deref();
     match cmd {
         Command::Help => {
             mind::println!("{USAGE}");
             Ok(())
         }
+        Command::Tui => cmd_tui(info, acc),
         Command::Setup {
             server,
             token_file,
@@ -1394,13 +1870,14 @@ fn dispatch(account: Option<String>, cmd: Command) -> Result<(), Fail> {
 }
 
 mind::entry!(main);
-fn main(_info: &'static BootInfo) {
+fn main(info: &'static BootInfo) {
     mind::about!(
-        "tgtxt — MIND Core console Telegram Bot API client over TLS 1.3 (253-COM-0007).\n\
+        "tgtxt — MIND Core Telegram Bot API client over TLS 1.3 (253-COM-0007, 253-COM-0010).\n\
 Stage 1 notice (MC-12.3): tgtxt speaks the Telegram Bot API over TLS 1.3 without end-to-end encryption (MTProto\n\
 user accounts and Secret Chats are not part of Stage 1).\n\
 \n\
 Usage:\n\
+  tgtxt [--account <name>]                     open full-screen interactive TUI in wm\n\
   tgtxt [--account <name>] setup [--server <https://host[:port]>] [--token-file <path>] [--pin <spki-sha256>]\n\
   tgtxt [--account <name>] me\n\
   tgtxt [--account <name>] chats\n\
@@ -1420,12 +1897,14 @@ Exit statuses: 0 ok, 2 usage/validation, 3 local config/keystore/file state, 4 n
 
     let code = match cli::split(mind::process::args_str()).and_then(|w| cli::parse_args(&w)) {
         Err(why) => {
+            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
             mind::println!("tgtxt: {why}");
             EXIT_USAGE
         }
-        Ok((account, cmd)) => match dispatch(account, cmd) {
+        Ok((account, cmd)) => match dispatch(info, account, cmd) {
             Ok(()) => OK,
             Err(Fail(code, why)) => {
+                let _ = mind::ipc::drop_cap(SLOT_WINDOW);
                 mind::println!("tgtxt: {}", telegram::redact_token(&why, None));
                 code
             }
