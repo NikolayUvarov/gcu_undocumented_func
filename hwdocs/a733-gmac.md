@@ -36,7 +36,8 @@ qualification: Linux's functioning PHY state is not a reset-state guarantee.
 an optional per-board `mac=xx:xx:xx:xx:xx:xx`, a MAC MMIO grant,
 and at least 266240 bytes of contiguous uncached/coherent DMA below 4 GiB.
 Only version 2053 and the measured feature-1 value are currently admitted.
-It uses 64 TX / 64 RX descriptors, one 2 KiB buffer each, 1514-byte frames,
+It uses 64 TX / 96 RX descriptors, one 1536-byte aligned-stride buffer each,
+1514-byte frames plus four RX FCS bytes within that buffer,
 no VLAN/checksum/segmentation offloads, and no half-duplex advertisement.
 RX lengths include the FCS, which is excluded from delivered frames.
 Both ownership transitions use outer-shareable barriers on AArch64.
@@ -117,3 +118,11 @@ from the same start with the MMC reset-on-read setting recorded. The
 software drop count alone cannot show losses ahead of a descriptor.
 Register references include [channel status](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/stmicro/stmmac/dwmac4_dma.h)
 and [MMC offsets](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/stmicro/stmmac/mmc_core.c).
+
+The 64 RX descriptor build showed 569 FIFO overflows in one 16 MiB
+transfer pair (12579, diagnostic 32fe22427) despite no software drops.
+With 96 descriptors the DMA ring can hold a 128 KiB TCP window at
+1448 bytes per segment and four interleaved full-size echoes. The
+software FIFO can retain a further 96 frames. The grant, 32-slot shared
+ring, frame limits and card time budgets are unchanged. Shorter segments
+or a longer pause can still fill the ring.

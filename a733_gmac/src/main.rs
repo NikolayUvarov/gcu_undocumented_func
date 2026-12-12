@@ -46,7 +46,7 @@ impl Device {
         let rings = unsafe { Rings::new(dma.bytes(0, DMA_BYTES).as_mut_ptr(), len, physical) }.map_err(|_| "DMA REGION")?;
         controller.start(&rings).map_err(|e| { let _ = controller.reset(); mind::println!("[A733_GMAC] {:?}", e); "START" })?;
         mind::println!("[A733_GMAC] YT8531 CLOCK: BEFORE A012/27/0C={:04X?}; 125 MHZ, NO AUTO SLEEP, READBACK CHECKED", controller.phy_before);
-        mind::println!("[A733_GMAC] GMAC210 VERSION={:08X} PHY={:08X} MAC={:012X} DMA={:#X} BYTES={} RINGS=64 POLLED", controller::VERSION, controller::PHY_ID, controller.mac, physical, DMA_BYTES);
+        mind::println!("[A733_GMAC] GMAC210 VERSION={:08X} PHY={:08X} MAC={:012X} DMA={:#X} BYTES={} TX={} RX={} POLLED", controller::VERSION, controller::PHY_ID, controller.mac, physical, DMA_BYTES, rings::TX_SLOTS, rings::RX_SLOTS);
         if controller.speed == 0 { mind::println!("[A733_GMAC] AUTONEGOTIATING"); }
         else { mind::println!("[A733_GMAC] KEPT LINK {} MBIT/S FULL DUPLEX", controller.speed); }
         Ok(Self { controller, rings, pending, held: Held::new(), counters: net::Counters::default(), checked: 0, progress: now(), traffic: None })
@@ -72,7 +72,7 @@ impl Device {
         diagnostics::observe(status);
         if status & (1 << 12) != 0 { self.fail("FATAL DMA BUS ERROR"); return; }
         self.controller.bus.write(0x1160, status & 0xffff);
-        for _ in 0..rings::SLOTS {
+        for _ in 0..rings::TX_SLOTS {
             let Some(ok) = self.rings.reclaim() else { break; };
             self.progress = now();
             if ok { self.counters.sent = self.counters.sent.saturating_add(1); self.traffic = Some(self.progress); }

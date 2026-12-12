@@ -3,7 +3,7 @@
 use crate::rings::MAX_FRAME;
 
 /// Received frames held for the stack at most.
-pub const HELD: usize = crate::rings::SLOTS;
+pub const HELD: usize = crate::rings::RX_SLOTS;
 
 // Stay responsive while replies are expected, then resume the quiet poll rate.
 pub fn poll_ms(now: u64, last_traffic: Option<u64>) -> u32 {

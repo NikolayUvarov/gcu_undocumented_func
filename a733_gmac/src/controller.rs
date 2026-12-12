@@ -1,5 +1,5 @@
 // A733 GMAC210: bounded, polled channel 0; init owns CCU, syscfg, pins and DMA reclamation.
-use crate::rings::{self, Rings, BUFFER, SLOTS};
+use crate::rings::{self, Rings, BUFFER, RX_SLOTS, TX_SLOTS};
 
 pub const SPAN: usize = 0x1164;
 pub const VERSION: u32 = 0x2053;
@@ -133,7 +133,7 @@ impl<B: Bus> Controller<B> {
         self.bus.write(0x1100, 0);
         self.bus.write(0x1110, 0); self.bus.write(0x1114, rings.tx_base());
         self.bus.write(0x1118, 0); self.bus.write(0x111c, rings.rx_base());
-        self.bus.write(0x112c, (SLOTS - 1) as u32); self.bus.write(0x1130, (SLOTS - 1) as u32);
+        self.bus.write(0x112c, (TX_SLOTS - 1) as u32); self.bus.write(0x1130, (RX_SLOTS - 1) as u32);
         self.bus.write(0x1134, 0); self.bus.write(0x1138, 0);
         self.bus.write(0x1120, rings.tx_tail()); self.bus.write(0x1128, rings.initial_rx_tail());
         self.bus.write(0x1104, 8 << 16); self.bus.write(0x1108, (8 << 16) | ((BUFFER as u32) << 1));
