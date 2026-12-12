@@ -1,0 +1,20 @@
+/// A PMIC's registers, through the one service that owns its bus (100005-MOB-0030): on the POCO C40, `spmi_pmic` owns
+/// the SPMI arbiter of its PM6125. A client's badge names what it may touch (100005-KRN-0361): a slave, a range of
+/// registers, read or write, and the values it may write. The service refuses by the badge, never by what the request
+/// says; a client without a badge may do nothing. The badges and their ranges are `common/jr510_pmic.rs`'s.
+package mind:pmic@1.0.0;
+
+interface pmic {
+    /// Why a request failed: `denied` (the badge does not allow it), `no-channel` (the arbiter maps no channel to the
+    /// register's peripheral), `timeout` (the arbiter never said done), `failed` (it said failed, denied or dropped).
+    enum error { denied, no-channel, timeout, failed }
+    /// What a badge allows: `length` registers of `slave` from `base`; `write` when it may write them too.
+    record range { slave: u8, base: u16, length: u16, write: bool }
+
+    /// The ranges the caller's badge allows (none: it may do nothing).
+    ranges: func() -> list<range, 4>;
+    /// Reads register `address` (the peripheral in bits 15:8, the offset in 7:0) of `slave`.
+    read: func(slave: u8, address: u16) -> result<u8, error>;
+    /// Writes `value` to register `address` of `slave`, if the badge allows that register and that value.
+    write: func(slave: u8, address: u16, value: u8) -> result<_, error>;
+}
