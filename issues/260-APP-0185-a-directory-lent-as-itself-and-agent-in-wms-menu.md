@@ -1,6 +1,6 @@
 # 260-APP-0185 — A directory named to a program is lent as itself, and `agent` in `wm`'s menu
 
-**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-12): step 1 written, with host tests · **Blocked by:** — (the menu entry alone waits for `agent` on `main`, 260-AGT-0003) · **Asked by:** the agent module track (`AGT`, `requests-APP.md`, "Directory scope for `agent <dir>`…", 2026-12-11) · **Roadmap:** track G / 260 · **Constitution:** MC-3.1, MC-3.4, MC-8.1
+**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-12): step 1 done, with host tests and QEMU on x86-64; step 2 waits for `agent` · **Blocked by:** — (the menu entry alone waits for `agent` on `main`, 260-AGT-0003) · **Asked by:** the agent module track (`AGT`, `requests-APP.md`, "Directory scope for `agent <dir>`…", 2026-12-11) · **Roadmap:** track G / 260 · **Constitution:** MC-3.1, MC-3.4, MC-8.1
 
 ## Problem
 
@@ -23,7 +23,7 @@ For a program that asks `REQUEST_FILE`, the shell lends a VFS client confined to
 
 - `scope::lent_dir` chooses the directory: the argument itself when it ends in `/` (there or not, so never its parent) or names an existing directory, which the shell or `wm` asks the volume; else the directory it lies in, for a file or a name not there yet. The shell and `wm` lend the directory it chooses and nothing wider.
 - Host test: `shell_host` 49 pass, among them a directory, a directory with `/` and `//`, a nested one, a file, a name not there, a missing directory with `/` and the empty argument. The shell and `wm` build for x86-64.
-- A QEMU check in the shell suite, `lent_dir_check`: `fsstep ram:lent`, `ram:lent/` and `ram:lent/inside.txt --read-only` each list `ram:lent`'s own file and not its parent's, and `vfs_server` logs each scope as `ram:/lent`. Its run follows.
+- A QEMU check in the shell suite, `lent_dir_check`: `fsstep ram:lent`, `ram:lent/` and `ram:lent/inside.txt --read-only` each list `ram:lent`'s own file and not its parent's, and `vfs_server` logs each scope as `ram:/lent`. It passed at 4cce3b99a on x86-64 (the maintainer's i9 through Effector, QEMU 8.2.2), with the rest of the shell suite and the edit suite, whose editor is still confined to its file's directory (204 s).
 - Step 2, the menu entry, waits for `agent` on `main` (260-AGT-0003).
 
 ## Related
