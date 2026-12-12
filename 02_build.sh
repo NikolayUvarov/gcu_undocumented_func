@@ -148,6 +148,8 @@ USER_CRATES=(
     "files:files:files.elf"
     "keys:keys:keys.elf"
     "view:view:view.elf"
+    "ask:ask:ask.elf"
+    "agent:agent:agent.elf"
     "uptime:uptime:uptime.elf"
     "monitor:top:top.elf"
     "monitor:memmap:memmap.elf"
