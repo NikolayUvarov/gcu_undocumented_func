@@ -222,3 +222,9 @@ heartbeat-only trial and an independent netbench peer. It reads back
 the resulting policy and configuration from the ISO, and hashes the
 slot's GMAC and network services. No command policy or agent identity
 is copied. The request for Live private state remains open with KRN/EFF.
+
+On the 8bfd4fefe trial the agent got the endpoint grant, read the owner's
+configuration and could not persist its machine record. The gateway could
+not write its audit. The new explicit `--link-only` trial keeps the console
+and omits maintenance and remote updates while qualifying the wired link.
+This avoids starting those services until they have writable scopes.
