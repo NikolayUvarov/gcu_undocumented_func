@@ -7172,12 +7172,17 @@ def live_link_check(vm, args, temp):
     started = vm.command("dmesg -s init", raw=True)
     require(started, "[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT")
     assert "NO FILES IN ram:link" not in started, started[-2000:]
-    require(link("hello"), '"MIND Core link"')
+    # 205-LNK-0058: the hello's note after link's name says the files are gone at the next boot; a put says it too.
+    said = link("hello")
+    require(said, '"MIND Core link", protocol 1')
+    require(said, "note: files in memory, gone at the next boot")
     files = vm.command("dmesg -s vfs_server", raw=True)
     assert re.search(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR ram:/link \(WRITABLE\)", files, re.I), files[-2000:]
     sent = temp / "live-sent.bin"
     sent.write_bytes(os.urandom(48 * 1024))
-    require(link("put", str(sent)), "put ")
+    put = link("put", str(sent))
+    require(put, "put ")
+    require(put, f"note: {port}: files in memory, gone at the next boot")
     back = temp / "live-back.bin"
     require(link("get", "live-sent.bin", str(back)), "got live-sent.bin")
     assert back.read_bytes() == sent.read_bytes(), "the file came back changed"
@@ -7207,10 +7212,11 @@ def live_link_check(vm, args, temp):
     vm.expect("MIND>", timeout=180)
     time.sleep(1); vm.collect(); vm.output = ""
     require(vm.command("dmesg -s init", raw=True), "[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT")
-    require(link("hello"), '"MIND Core link"')
+    require(link("hello"), "note: files in memory, gone at the next boot")
     listed = link("ls")
+    require(listed, "files in memory, gone at the next boot")
     assert "live-sent.bin" not in listed and "replace" not in listed and "mt.elf" not in listed, listed
-    print("PASS: a live boot: link's files in ram:link/, said by init and by link as gone at the next boot; a file each way "
+    print("PASS: a live boot: link's files in ram:link/, said by init, and by link's log and hello as gone at the next boot; a file each way "
           "checked by SHA-256, a name that climbs out refused, the shell sees it; a program run from there; rtc replaced from "
           "ram:link/ and back; after a reboot ram:link/ is empty", flush=True)
 
@@ -7253,7 +7259,10 @@ def link_suite(args):
         try:
             port = next(c["filename"][len("pty:"):] for c in vm.qmp("query-chardev") if c["label"] == "link")
             # The emulated chip comes when its pseudo-terminal is opened: the first hello waits for it to be set up.
-            require(link(port, "hello"), '"MIND Core link"')
+            said = link(port, "hello")
+            require(said, '"MIND Core link"')
+            # An installed boot's files outlive it: no note after the name (205-LNK-0058).
+            assert "note: files" not in said, said
             # 000-KRN-0287: link's scopes are its own from its start. A minute on, before any storage request, a new scope
             # elsewhere (the loader's for `check`'s own directory, as on the Ryzen's boot 104 bt_hci's) ends neither, and
             # the put below works.
