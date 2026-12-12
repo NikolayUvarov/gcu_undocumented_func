@@ -1,6 +1,6 @@
 # 205-KRN-0352 — The A733's GMAC210 in init: `a733_gmac`'s binding and its narrow grants
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, DMA stop and reattachment, loaded transfers in both directions observed) · **Blocked by:** KRN review of private syscfg range 1 and retained reset, cold address qualification · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, DMA stop and reattachment, loaded transfers in both directions observed) · **Blocked by:** the three conditions of KRN's review (2026-12-12, below), cold address qualification · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -125,3 +125,45 @@ replaced it again. The ring reattached, the 1000 Mbit/s link stayed up
 and the same lease worked. See [the driver results](205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure).
 These are warm boots with the recorded DTB. A cold power-on and the full
 suite matrix are separate checks.
+
+## KRN's review — 2026-12-12
+
+Of fc21ab225 on `codex/205-MOB-0023-a733-qualification`: `common/a733_gmac.rs`, init's `gmac_open`, `quiesce` and the `a733_gmac` grants, and handoff 47.
+
+**The syscfg page (the node's range 1) mapped by init alone is accepted.**
+
+- It keeps `NODE_UPDATE`'s contract, the first range only, and needs no system-call ABI change.
+- init maps the page while it still holds Platform. The masks are fixed in `common/a733_gmac.rs`, and each write is read back.
+- The driver gets range 0 alone.
+
+Three conditions before landing:
+
+1. **init gives the page up after its writes.** `gmac_syscfg` is not used after bootstrap, because a restart does not repeat `gmac_open`. init keeps no device authority it no longer needs after boot (MC-3.12). Drop the slot once the `SYSCFG` list has been read back.
+2. **Each syscfg write is logged with its old and new value,** as the kernel logs a `NODE_UPDATE`. The syscfg page then has the same evidence as the CCU and the pins.
+3. **A failure after `STOP` applies `STOP` again before the error.** Today only a `SYSCFG` mismatch does; a `START` write's mismatch should too. A refused start then leaves the GMAC in reset, not half clocked.
+
+**The restart through the retained MAC grant is accepted.** It follows `halt_dwc3` and `halt_a733_usb`:
+
+- `quiesce` runs it only once the driver is gone;
+- the version registers are checked first;
+- the DMA channel and the MAC are stopped, then the DMA's software reset runs, bounded at 100 waits;
+- the region is cleared only after the reset bit reads clear;
+- otherwise the service is quarantined with its DMA retained (MC-6.3).
+
+Two notes, not conditions:
+
+- A restart does not apply the clocks, pins or syscfg again. It relies on them as bootstrap left them, and the `HOLDS` line or the restart's log should say so.
+- The software reset completes only while the PHY's receive clock runs. A restart without that clock quarantines the card until the next boot. Record this among the limits.
+
+**A read through `NODE_UPDATE` writes the register back.**
+
+- `gmac_open`'s PLL-PERI0 check and `a733_mmc`'s reads of the retained state pass mask 0.
+- The kernel still writes the register's own value back (`node_update` in `kernel/src/scheduler.rs`).
+- That is harmless for these clock and pin registers. It must never be used on a register whose bits clear when 1 is written.
+- A pure read, where mask 0 skips the write, would be KRN's own later change. The kernel's line budget is full today.
+
+**Still to do before landing,** as the plan says:
+
+- the host test (criterion 1);
+- the gate, with `a733_gmac` in both architectures' image lists. Handoff 47 is a loader handoff change, so a request that changes the handoff as well lands in another round;
+- the cold-start address question, answered or split off into its own task.
