@@ -195,6 +195,37 @@ copied; the frame-ring pump comes from MIND's own `rtl8168` service.
   its logo driver is excluded from this candidate.
   This is a bring-up candidate, not firmware distributed in a MIND disk image.
   No vendor boot0, ATF/BL31 or SCP binary is fetched or packaged by this tool.
+- The experimental [`tools/mt6737_uboot/build.sh`](tools/mt6737_uboot/build.sh)
+  builds U-Boot for the X-Prime A15 Max tablet (MT6737M, 100005-MOB-0026) from
+  [alifilhan0's mt6735 port](https://gitlab.com/alifilhan0/u-boot), branch
+  `mt6735-master`, commit `1144734c36e70b4c102317f6df4b7f514f8bbc1f` (on U-Boot
+  v2025.07-rc2), Copyright (C) the U-Boot contributors and the port's authors,
+  GPL-2.0 (most files GPL-2.0+; device trees GPL-2.0 OR MIT). The source is
+  fetched into a cache outside the repository and is not stored here; what is
+  here is our change to it, `tools/mt6737_uboot/mind.patch` and the files under
+  `tools/mt6737_uboot/files/`, under U-Boot's GPL-2.0. The result is booted
+  from RAM by `fastboot boot` and never written to the tablet or put in a MIND
+  disk image; anyone given that image must be given U-Boot's source with it.
+- The experimental [`tools/jr510_uboot/build.sh`](tools/jr510_uboot/build.sh)
+  builds U-Boot for the POCO C40 phone (JLQ JR510, 100005-MOB-0027) from
+  [mainline U-Boot](https://source.denx.de/u-boot/u-boot) v2026.10, commit
+  `5508406582f6f7120dce0c4b3059819a41788db2`, Copyright (C) the U-Boot
+  contributors, GPL-2.0 (most files GPL-2.0+; device trees GPL-2.0+ OR MIT).
+  The source is fetched into a cache outside the repository and is not stored
+  here. What is here is our change to it: `tools/jr510_uboot/mind.patch` and the
+  files under `tools/jr510_uboot/files/`, under U-Boot's GPL-2.0. The microSD
+  glue (`files/drivers/mmc/jlq_sdhci.c`) takes register offsets and the order of
+  the steps from the `sdhci-jlq` driver in Xiaomi's GPL-2.0 kernel for this phone
+  (`MiCode/Xiaomi_Kernel_OpenSource`, branch `frost-r-oss`); no code is copied.
+  The result is written to the phone's `boot_a` partition, the only copy outside
+  the build machine. It is never put in a MIND disk image, and anyone given it
+  must be given U-Boot's source with it. `mind.patch` also changes U-Boot's
+  `disk/part_iso.c` (100005-MOB-0029). No file of the phone's firmware is
+  stored here. `tools/jr510_uboot/ramvol.py` (100005-MOB-0029) reads the stock
+  `vendor_boot.img` of MIUI V13.0.17.0.RGFRUXM from the maintainer's own copy
+  of Xiaomi's fastboot package (checked by its SHA-256) and writes its header
+  fields and its device tree, with MIND's volume, to the phone's
+  `vendor_boot_a`; neither is put in the repository or a MIND disk image.
 
 - OVMF (EDK II UEFI firmware, BSD-2-Clause-Patent) to boot QEMU; installed by the system package manager or placed next to the launch scripts.
 - QEMU, Rust toolchain, Python.

@@ -1,0 +1,16 @@
+if TARGET_JR510
+
+config SYS_BOARD
+	default "jr510"
+
+config SYS_VENDOR
+	default "jlq"
+
+config SYS_CONFIG_NAME
+	default "jr510"
+
+# The stock kernel's text_offset: the bootloader's base 0xC0000000 plus 0x80000.
+config LNX_KRNL_IMG_TEXT_OFFSET_BASE
+	default 0xC0000000
+
+endif

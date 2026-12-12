@@ -1,0 +1,10 @@
+// N08: holding a live lexical borrow `ref<T>` across an effect `perform` suspension (RFC 001 §5).
+effect Log {
+    fn write(msg: String) -> Unit
+}
+fn bad() -> {Log} Bytes {
+    let buf = iso_new(b"pinned")
+    let r = borrow(buf)
+    perform Log.write("suspending while r is live")
+    iso_read(r)
+}

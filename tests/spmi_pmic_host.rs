@@ -1,0 +1,306 @@
+//! spmi_pmic (100005-MOB-0030) against a model of Qualcomm's SPMI arbiter version 5 and a PMIC behind it: the core's
+//! version, features and channel map (some words empty, a peripheral mapped twice), observer channels that run a read
+//! and read-write channels that run a write against the PMIC's register file and say done, failed or nothing. Then the
+//! badges init gives the clients (100005-KRN-0361): each reaches only its registers, and a refused request touches
+//! no register. The model is written from Linux's spmi-pmic-arb.c and U-Boot's spmi-msm.c, not from the phone (MC-12.1).
+#![allow(dead_code)]
+#[path = "../common/jr510_pmic.rs"]
+mod jr510_pmic;
+#[path = "../spmi_pmic/src/serve.rs"]
+mod serve;
+#[path = "../spmi_pmic/src/spmi.rs"]
+mod spmi;
+
+use spmi::{Arbiter, Bus, Fault, Region};
+use std::collections::HashMap;
+
+// The arbiter's registers as Linux's spmi-pmic-arb.c gives them, apart from the driver's constants so that a wrong one shows.
+mod hw {
+    pub const VERSION: usize = 0x0;
+    pub const FEATURES: usize = 0x4;
+    pub const MAP_V5: usize = 0x900;
+    pub const OBS_STRIDE: usize = 0x80;
+    pub const CMD: usize = 0x0;
+    pub const CONFIG: usize = 0x4;
+    pub const STATUS: usize = 0x8;
+    pub const RDATA0: usize = 0x18;
+    pub const RW_STRIDE: usize = 0x10000;
+    pub const WDATA0: usize = 0x10;
+}
+
+/// What a channel answers.
+#[derive(Clone, Copy, PartialEq)]
+enum Answer { Done, Status(u32), Never }
+
+struct Model {
+    version: u32,
+    features: u32,
+    map: Vec<u32>,
+    // (slave, address) -> value.
+    pmic: HashMap<(u8, u16), u8>,
+    observer: HashMap<usize, u32>,
+    commands: Vec<(usize, u32)>,
+    config_before_cmd: bool,
+    answer: HashMap<usize, Answer>,
+    // Read-write channels' registers, the writes done (slave, address, value), and the bytes lent of each range.
+    channels: HashMap<usize, u32>,
+    writes: Vec<(u8, u16, u8)>,
+    lent: [usize; 3],
+}
+
+impl Model {
+    fn phone() -> Self {
+        let mut map = vec![0u32; 512];
+        // Channel n: slave << 16 | peripheral << 8 (version 5's word); bit 24 (the interrupt owner) on some.
+        let ppid = |slave: u32, peripheral: u32| slave << 16 | peripheral << 8;
+        map[3] = ppid(0, 0x05);
+        map[7] = ppid(0, 0x08) | 1 << 24; // PON
+        map[9] = ppid(1, 0x08); // slave 1's peripheral of the same number
+        map[40] = ppid(0, 0xC4); // GPIO 5
+        map[41] = ppid(0, 0xC4); // mapped again for another execution environment
+        map[100] = ppid(1, 0x55);
+        let mut pmic = HashMap::new();
+        pmic.insert((0, 0x0804), 0x01); // PON's type
+        pmic.insert((0, 0x0810), 0x00);
+        pmic.insert((0, 0xC404), 0x10);
+        pmic.insert((0, 0xC405), 0x10); // LV
+        pmic.insert((0, 0xC440), 0x00); // digital input
+        pmic.insert((0, 0xC442), 0x00); // 30 µA up
+        pmic.insert((0, 0xC446), 0x80);
+        pmic.insert((0, 0xC410), 0x01); // the line high: not pressed
+        pmic.insert((1, 0x0810), 0xFF);
+        Model { version: 0x5000_0000, features: 0x1FF, map, pmic, observer: HashMap::new(), commands: vec![], config_before_cmd: true, answer: HashMap::new(), channels: HashMap::new(), writes: vec![], lent: [0x1100, 0x200_0000, 0x10000] }
+    }
+    fn set(&mut self, slave: u8, address: u16, value: u8) { self.pmic.insert((slave, address), value); }
+}
+
+struct Shared(std::rc::Rc<std::cell::RefCell<Model>>);
+
+impl Bus for Shared {
+    fn read(&mut self, region: Region, offset: usize) -> u32 {
+        let m = self.0.borrow();
+        match region {
+            Region::Core => match offset {
+                hw::VERSION => m.version,
+                hw::FEATURES => m.features,
+                o if (hw::MAP_V5..hw::MAP_V5 + 4 * 512).contains(&o) => { assert_eq!(o % 4, 0); m.map[(o - hw::MAP_V5) / 4] }
+                o => panic!("the core read at {:#x}", o),
+            },
+            Region::Observer => { assert!(offset + 4 <= m.lent[2]); *m.observer.get(&offset).unwrap_or(&0) }
+            Region::Channels => { assert!(offset + 4 <= m.lent[1]); *m.channels.get(&offset).unwrap_or(&0) }
+        }
+    }
+    fn write(&mut self, region: Region, offset: usize, value: u32) {
+        assert_ne!(region, Region::Core, "the service writes nothing in the core");
+        let mut m = self.0.borrow_mut();
+        if region == Region::Channels {
+            assert!(offset + 4 <= m.lent[1]);
+            let (channel, register) = (offset / hw::RW_STRIDE, offset % hw::RW_STRIDE);
+            match register {
+                hw::WDATA0 => { m.channels.insert(offset, value); }
+                hw::CMD => {
+                    let (opcode, register, count) = (value >> 27, (value >> 4) & 0xFF, value & 0x7);
+                    assert_eq!((opcode, count), (0, 0), "only EXT_WRITEL of one byte is sent");
+                    let ppid = m.map[channel] >> 8 & 0xFFF;
+                    let (slave, address) = ((ppid >> 8) as u8, ((ppid & 0xFF) << 8 | register) as u16);
+                    let data = *m.channels.get(&(channel * hw::RW_STRIDE + hw::WDATA0)).expect("WDATA0 before CMD") as u8;
+                    let base = channel * hw::RW_STRIDE;
+                    match *m.answer.get(&channel).unwrap_or(&Answer::Done) {
+                        Answer::Done => { m.pmic.insert((slave, address), data); m.writes.push((slave, address, data)); m.channels.insert(base + hw::STATUS, 1); }
+                        Answer::Status(s) => { m.channels.insert(base + hw::STATUS, s); }
+                        Answer::Never => { m.channels.insert(base + hw::STATUS, 0); }
+                    }
+                }
+                other => panic!("a read-write channel written at {:#x}", other),
+            }
+            return;
+        }
+        assert!(offset + 4 <= m.lent[2]);
+        let (channel, register) = (offset / hw::OBS_STRIDE, offset % hw::OBS_STRIDE);
+        match register {
+            hw::CONFIG => { assert_eq!(value, 0, "interrupt mode stays off"); m.observer.insert(offset, value); }
+            hw::CMD => {
+                if m.observer.get(&(channel * hw::OBS_STRIDE + hw::CONFIG)) != Some(&0) { m.config_before_cmd = false; }
+                m.commands.push((channel, value));
+                let (opcode, register, count) = (value >> 27, (value >> 4) & 0xFF, value & 0x7);
+                assert_eq!(opcode, 1, "only EXT_READL is sent");
+                let ppid = m.map[channel] >> 8 & 0xFFF;
+                let (slave, peripheral) = ((ppid >> 8) as u8, (ppid & 0xFF) as u16);
+                let address = peripheral << 8 | register as u16;
+                let mut data = 0u32;
+                for k in 0..=count { data |= (*m.pmic.get(&(slave, address + k as u16)).unwrap_or(&0) as u32) << (8 * k); }
+                let base = channel * hw::OBS_STRIDE;
+                match *m.answer.get(&channel).unwrap_or(&Answer::Done) {
+                    Answer::Done => { m.observer.insert(base + hw::RDATA0, data); m.observer.insert(base + hw::STATUS, 1); }
+                    Answer::Status(s) => { m.observer.insert(base + hw::STATUS, s); }
+                    Answer::Never => { m.observer.insert(base + hw::STATUS, 0); }
+                }
+            }
+            other => panic!("an observer channel written at {:#x}", other),
+        }
+    }
+    fn len(&self, region: Region) -> usize { self.0.borrow().lent[match region { Region::Core => 0, Region::Channels => 1, Region::Observer => 2 }] }
+}
+
+fn arbiter(model: Model) -> (Arbiter<Shared>, std::rc::Rc<std::cell::RefCell<Model>>) {
+    let shared = std::rc::Rc::new(std::cell::RefCell::new(model));
+    (Arbiter::new(Shared(shared.clone())).unwrap_or_else(|e| panic!("{:?}", e)), shared)
+}
+
+#[test]
+fn the_constants_are_the_arbiters() {
+    assert_eq!((spmi::VERSION, spmi::FEATURES, spmi::APID_MAP), (hw::VERSION, hw::FEATURES, hw::MAP_V5));
+    assert_eq!((spmi::CMD, spmi::CONFIG, spmi::STATUS, spmi::RDATA0, spmi::CHANNEL_STRIDE), (hw::CMD, hw::CONFIG, hw::STATUS, hw::RDATA0, hw::OBS_STRIDE));
+    // The core node's range on the phone is 0x1100 bytes: the map's last word ends there.
+    assert_eq!(spmi::CORE_SPAN, 0x1100);
+    // Linux: cmd = (opc << 27) | ((addr & 0xff) << 4) | (bc & 0x7); EXT_READL is 1; U-Boot's count, 1.
+    assert_eq!(spmi::command(0x10), 1 << 27 | 0x10 << 4 | 1);
+    // EXT_WRITEL is 0, one byte: count 0; version 5's read-write channel n at chnls + 0x10000 * n, WDATA0 at 0x10.
+    assert_eq!(spmi::write_command(0x40), 0x40 << 4);
+    assert_eq!((spmi::RW_STRIDE, spmi::WDATA0), (hw::RW_STRIDE, hw::WDATA0));
+}
+
+#[test]
+fn only_version_5_is_driven() {
+    for version in [0x2001_0000, 0x3000_0000, 0x7000_0000, 0, 0xFFFF_FFFF] {
+        let mut model = Model::phone();
+        model.version = version;
+        let shared = std::rc::Rc::new(std::cell::RefCell::new(model));
+        assert_eq!(Arbiter::new(Shared(shared)).err(), Some(Fault::Version(version)));
+    }
+    let mut model = Model::phone();
+    model.version = 0x5002_0000;
+    assert!(Arbiter::new(Shared(std::rc::Rc::new(std::cell::RefCell::new(model)))).is_ok());
+}
+
+#[test]
+fn the_map_names_each_peripherals_first_channel() {
+    let (a, _) = arbiter(Model::phone());
+    assert_eq!(a.channels, 0x1FF);
+    assert_eq!(a.mapped, 6);
+    assert_eq!(a.channel(0, 0x08), Some(7));
+    assert_eq!(a.channel(1, 0x08), Some(9));
+    assert_eq!(a.channel(0, 0xC4), Some(40));
+    // An empty word is no channel of slave 0's peripheral 0.
+    assert_eq!(a.channel(0, 0x00), None);
+    assert_eq!(a.channel(2, 0x08), None);
+    // Channels past FEATURES' count are not read.
+    let mut model = Model::phone();
+    model.features = 41;
+    model.map[300] = 0x0A_00 << 8;
+    let (a, _) = arbiter(model);
+    assert_eq!((a.channels, a.channel(0, 0xC4)), (41, Some(40)));
+}
+
+#[test]
+fn a_register_is_read_through_its_observer_channel() {
+    let (mut a, model) = arbiter(Model::phone());
+    model.borrow_mut().set(0, 0x0810, 0x02);
+    assert_eq!(a.read(0, 0x0810), Ok(0x02));
+    assert_eq!(a.read(0, 0x0804), Ok(0x01));
+    assert_eq!(a.read(1, 0x0810), Ok(0xFF));
+    let m = model.borrow();
+    assert!(m.config_before_cmd);
+    assert_eq!(m.commands, vec![(7, 1 << 27 | 0x10 << 4 | 1), (7, 1 << 27 | 0x04 << 4 | 1), (9, 1 << 27 | 0x10 << 4 | 1)]);
+}
+
+#[test]
+fn a_failed_read_says_why() {
+    let (mut a, model) = arbiter(Model::phone());
+    assert_eq!(a.read(0, 0x4400), Err(Fault::NoChannel(0, 0x44)));
+    model.borrow_mut().answer.insert(7, Answer::Status(1 << 2)); // denied
+    assert_eq!(a.read(0, 0x0810), Err(Fault::Status(4)));
+    model.borrow_mut().answer.insert(7, Answer::Never);
+    assert_eq!(a.read(0, 0x0810), Err(Fault::Timeout));
+    model.borrow_mut().answer.remove(&7);
+    assert_eq!(a.read(0, 0x0810), Ok(0));
+}
+
+#[test]
+fn a_register_is_written_through_its_read_write_channel() {
+    let mut model = Model::phone();
+    model.map[60] = 0x61 << 8; // slave 0's peripheral 0x61, the RTC's alarm data
+    let (mut a, model) = arbiter(model);
+    assert_eq!(a.write(0, 0x6140, 3), Ok(()));
+    assert_eq!(model.borrow().writes, vec![(0, 0x6140, 3)]);
+    assert_eq!(a.read(0, 0x6140), Ok(3));
+    model.borrow_mut().answer.insert(60, Answer::Status(1 << 2));
+    assert_eq!(a.write(0, 0x6140, 3), Err(Fault::Status(4)));
+    assert_eq!(a.write(1, 0x6140, 3), Err(Fault::NoChannel(1, 0x61)));
+}
+
+#[test]
+fn nothing_past_the_ranges_lent_is_touched() {
+    // A channel past the observer window or the read-write channels lent is no channel; a short core is refused.
+    let mut model = Model::phone();
+    model.lent = [0x1100, 0x10000 * 40, 0x80 * 40];
+    let (mut a, _) = arbiter(model);
+    assert_eq!(a.read(0, 0xC410), Err(Fault::NoChannel(0, 0xC4)));
+    assert_eq!(a.read(0, 0x0810), Ok(0));
+    let mut model = Model::phone();
+    model.lent[0] = 0x1000;
+    assert_eq!(Arbiter::new(Shared(std::rc::Rc::new(std::cell::RefCell::new(model)))).err(), Some(Fault::Core(0x1000)));
+}
+
+fn phone_with_reason() -> (Arbiter<Shared>, std::rc::Rc<std::cell::RefCell<Model>>) {
+    let mut model = Model::phone();
+    model.map[60] = 0x61 << 8;
+    model.set(0, 0x6140, 0);
+    arbiter(model)
+}
+
+#[test]
+fn the_keys_badge_reads_pon_and_gpio_5_and_writes_nothing() {
+    use jr510_pmic::*;
+    let (mut a, model) = phone_with_reason();
+    model.borrow_mut().set(0, 0x0810, 0x02);
+    assert_eq!(serve::read(&mut a, BADGE_KEYS, 0, 0x0810), Ok(0x02));
+    assert_eq!(serve::read(&mut a, BADGE_KEYS, 0, 0xC410), Ok(0x01));
+    // Slave 1's block of the same number, the reboot reason, and a write to PON itself: refused.
+    let commands = model.borrow().commands.len();
+    assert_eq!(serve::read(&mut a, BADGE_KEYS, 1, 0x0810), Err(serve::Error::Denied));
+    assert_eq!(serve::read(&mut a, BADGE_KEYS, 0, 0x6140), Err(serve::Error::Denied));
+    assert_eq!(serve::read(&mut a, BADGE_KEYS, 0, 0x0900), Err(serve::Error::Denied));
+    assert_eq!(serve::write(&mut a, BADGE_KEYS, 0, 0x0810, 0), Err(serve::Error::Denied));
+    assert_eq!(serve::write(&mut a, BADGE_KEYS, 0, 0x6140, REBOOT_BOOTLOADER), Err(serve::Error::Denied));
+    // A refused request reaches no register.
+    assert_eq!(model.borrow().commands.len(), commands);
+    assert!(model.borrow().writes.is_empty());
+}
+
+#[test]
+fn the_reboot_reasons_badge_writes_only_bootloader_there() {
+    use jr510_pmic::*;
+    let (mut a, model) = phone_with_reason();
+    assert_eq!(serve::write(&mut a, BADGE_REBOOT_REASON, 0, 0x6140, 0), Err(serve::Error::Denied));
+    assert_eq!(serve::write(&mut a, BADGE_REBOOT_REASON, 0, 0x6141, 3), Err(serve::Error::Denied));
+    assert_eq!(serve::write(&mut a, BADGE_REBOOT_REASON, 1, 0x6140, 3), Err(serve::Error::Denied));
+    assert_eq!(serve::read(&mut a, BADGE_REBOOT_REASON, 0, 0x0810), Err(serve::Error::Denied));
+    assert!(model.borrow().writes.is_empty());
+    assert_eq!(serve::write(&mut a, BADGE_REBOOT_REASON, 0, 0x6140, 3), Ok(()));
+    assert_eq!(serve::read(&mut a, BADGE_REBOOT_REASON, 0, 0x6140), Ok(3));
+    assert_eq!(model.borrow().writes, vec![(0, 0x6140, 3)]);
+}
+
+#[test]
+fn no_badge_or_an_unknown_one_may_do_nothing() {
+    let (mut a, model) = phone_with_reason();
+    for badge in [0u16, 3, 0x100, 0xFFFF] {
+        assert!(jr510_pmic::grants(badge).is_empty());
+        assert_eq!(serve::read(&mut a, badge, 0, 0x0810), Err(serve::Error::Denied));
+        assert_eq!(serve::write(&mut a, badge, 0, 0x6140, 3), Err(serve::Error::Denied));
+    }
+    assert!(model.borrow().commands.is_empty() && model.borrow().writes.is_empty());
+}
+
+#[test]
+fn the_arbiters_faults_are_pmic_wits_errors() {
+    let (mut a, model) = phone_with_reason();
+    model.borrow_mut().answer.insert(7, Answer::Never);
+    assert_eq!(serve::read(&mut a, jr510_pmic::BADGE_KEYS, 0, 0x0810), Err(serve::Error::Timeout));
+    model.borrow_mut().answer.insert(7, Answer::Status(2));
+    assert_eq!(serve::read(&mut a, jr510_pmic::BADGE_KEYS, 0, 0x0810), Err(serve::Error::Failed));
+    // The keys' GPIO with no channel mapped.
+    let (mut a, _) = arbiter({ let mut m = Model::phone(); m.map[40] = 0; m.map[41] = 0; m });
+    assert_eq!(serve::read(&mut a, jr510_pmic::BADGE_KEYS, 0, 0xC410), Err(serve::Error::NoChannel));
+}
