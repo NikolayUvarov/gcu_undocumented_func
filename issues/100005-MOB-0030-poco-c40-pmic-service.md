@@ -46,5 +46,5 @@ The model is written from Linux's and U-Boot's drivers, not from the phone (MC-1
 ## Related
 
 - [100005-MOB-0029](100005-MOB-0029-poco-c40-test-cycle.md): the cycle these run in.
-- 100005-KRN-0361: init's grants, the tuple, the badges' minting, handoff 47.
+- 100005-KRN-0361: init's grants, the tuple, the badges' minting, handoff 48.
 - 100005-DRV-0144: `pmic_keys`.

@@ -653,6 +653,16 @@
     - в журнале строки выше и ничего набранного.
   - Набору нужны `/usr/sbin/sshd` (или `MIND_SSHD`) и `ssh-keygen` на хосте; без них он пишет SKIP.
 
+### 4.17 `ask` и `agent` — клиент языковых моделей и терминальный агент разработки (260, `AGT`)
+
+- **Руководство и профиль полномочий:** [docs/agents/README_RU.md](../agents/README_RU.md) ([английский эталон](../agents/README.md)) и [docs/profile/agents.md](../profile/agents.md).
+- **`ask` (`ask/`, 260-AGT-0002, 260-AGT-0004):** одношаговая консольная утилита для запросов к языковым моделям поверх `libmind::llm` (260-AGT-0001). Принимает потоковые ответы Server-Sent Events по HTTPS (`BADGE_TLS_NO_DEVICE`, MC-11.6) для Anthropic Messages, OpenAI Chat Completions, OpenAI Responses и Google Gemini с закреплёнными версиями протоколов (MC-12.4) и изолированным разбором HTTP/JSON в службе `parse` (`SLOT_PARSE`, MC-11.11); поддерживает `ask models`, `ask count` (`provider-exact` и явно помеченная оценка `estimated` по MC-12.3) и проверку локальной службы `nnd` (`SLOT_NN`) без сети; хранит ключи API только в `keystore` (`SLOT_SECRETS`, ввод без эха через `secret-line` или конвейер stdin, MC-10.3, MC-11.9), а профили — в `system/own/ask/ask.conf`.
+- **`agent` (`agent/`, 260-AGT-0003..0006):** полноэкранный (`mind::tui` на консоли или в окне `wm`) и пакетный (`-p` / `--json`) агент разработки и эксплуатации.
+  - **Полномочия:** сужает доступ VFS внутри процесса через `Dir::scope` до одного выбранного каталога проекта `<dir>` (со значком только для чтения в `--mode plan`) и сбрасывает `SLOT_FILE`, `SLOT_STOREFS` и широкий `SLOT_VFS` до обращения к модели (MC-3.1, MC-3.4, MC-3.8, MC-8.1); поддерживает режимы `ask` (модальное подтверждение построчного diff или команды), `allow`, `plan` и пакетный `--allow`; трактует выходы всех инструментов, `fetch_url` и MCP строго как недоверенные данные (MC-3.9, MC-11.5); пишет записи `[AGENT] AUDIT ... (MC-10.3)` в `logd`.
+  - **Инструменты, подагенты и MCP:** ограниченные каталогом проекта `read_file`, `list_dir`, `find_files`, `grep_files`, `write_file`, `edit_file`, `make_dir`, одолженный `run_command` (`shell.wit` `run`), чтение текста веб-страниц по согласию `fetch_url` (очистка HTML, редиректы только по HTTPS), `ask_user`, `update_tasks`, параллельные читающие подагенты `spawn_readers` (до 4, глубина 1, MC-3.8) и HTTPS MCP-серверы JSON-RPC 2.0 с явно заявленными полномочиями (`read-only` или `mutating`).
+  - **Контрольные точки и журнал эффектов (`SLOT_BLOCKSTORE`, 260-AGT-0005, 313):** фиксирует `Outcome::Pending` до исполнения каждого одобренного изменяющего вызова и `Outcome::Done`/`Failed` сразу после него, при `--resume` сводя прерванные вызовы к `"outcome unknown ... (MC-6.10, Appendix B.4)"` без повторного запуска вслепую; хранит объекты DAG `mind::checkpoint` формата 4 (`checkpoint/agent.<id>` и `/state`) с проверкой потребностей `rebind` (MC-6.11), немедленным отсечением устаревших экземпляров по эпохе (MC-6.12) и переносом через CAR v1 (`--move` / `--import`) между доменами хранилища.
+- **Проверки:** хост-тесты `tests/llm_host.rs`, `tests/ask_host.rs`, `tests/agent_host.rs`; наборы QEMU `x86_64` `--suites ask,agent` против `tests/llm_stub.py` и живого `nnd` (проверки с реальными публичными провайдерами на ключе сопровождающего остаются открытыми по MC-12.1).
+
 ## 5. Фазы
 
 ```mermaid

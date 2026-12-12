@@ -39,7 +39,11 @@
 /// does: a refused trial's line and `init`'s reason reach the server whole (801 S2). The gateway passes the updater's
 /// line on whole, cut at a character's edge only past 256. A larger bound in a record is a new major version: a 1.x
 /// decoder refuses a longer line rather than reading it short. Both ends are built together.
-package mind:effector@2.0.0;
+///
+/// 2.1 (205-EFF-0042, for 205-KRN-0353): `state` says where the gateway keeps its private state and whether it is
+/// volatile: on a live boot `init` puts it on the RAM disk (`ram:system/effector_gw`), gone at the next boot. Any
+/// client may ask; a 2.0 client never calls it.
+package mind:effector@2.1.0;
 
 interface effector {
     /// Why a request was not done. `denied`: the policy does not name it, or the client's badge may not ask it;
@@ -171,4 +175,7 @@ interface effector {
     update-apply: func(origin: origin, tries: u8) -> result<_, error>;
     /// The updater's view (above). Allowed to both clients; changes nothing.
     update-state: func() -> update-state;
+    /// Where the gateway keeps its private state (its audit), and whether it is gone at the next boot (2.1).
+    record state-place { volatile: bool, directory: string<64> }
+    state: func() -> state-place;
 }

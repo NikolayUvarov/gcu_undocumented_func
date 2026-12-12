@@ -1,0 +1,48 @@
+# 260-AGT-0001 — `libmind::llm`: unified language-model provider interface and streaming SSE wire adapters — done
+
+**Type:** library (`libmind/src/llm/`, `tests/llm_host.rs`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** done (2026-12-11) · **Blocked by:** — ([000-NET-0047](000-NET-0047-http-for-api-clients.done) done) · **Main task:** [260](../issues/260-ai-agents-on-the-platform.md) · **Roadmap:** track G (user services); Article 8 (the cognitive plane) · **Constitution:** MC-6.6, MC-10.3, MC-11.5, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
+
+## Problem
+
+- `ask` and `agent` ([260](../issues/260-ai-agents-on-the-platform.md), [docs/communications-and-agents.md](../docs/communications-and-agents.md)) talk to several language-model providers that stream Server-Sent Events with distinct JSON wire formats for messages, tool definitions, parallel tool calls, stop reasons, usage and errors.
+- `libmind` already provides HTTP/1.1 framing, content coding and `Retry-After` (`mind::http`, `mind::http_coding`), Server-Sent Events (`mind::sse`) and bounded JSON (`mind::json`, and `parse.wit` 5.1 through the parser service `parse`), but no provider layer above them.
+- Each wire adapter must enforce pinned API versions (MC-12.4), keep model choice purely in caller configuration (no hardcoded model names), parse untrusted JSON through a pluggable parser (`parse` on MIND Core per MC-11.11, local reader in host tests), and guarantee that API keys never appear in `Debug`, `Display`, error messages or logs (MC-10.3, MC-11.9).
+
+## Plan
+
+1. **Expose `#[cfg(feature = "alloc")] pub mod llm;`** in `libmind/src/lib.rs`.
+2. **Unified `no_std` + `alloc` domain types:**
+   - `SecretKey` (redacting `Debug`, no `Display`, header-safe ASCII check, volatile zeroization on drop, and scrubbing of any echoed secret from error messages);
+   - `Message` (`Role::User`, `Role::Assistant`), `SystemBlock`, `ContentBlock` (`Text`, `Thinking`, `ToolUse`, `ToolResult` with `tool_use_id`, `content`, `is_error`), `ToolDefinition` (`name`, `description`, JSON Schema `input_schema`, `strict`), and `CacheControl` (`Ephemeral`) for prompt caching;
+   - `StreamEvent` (`MessageStart`, `TextDelta`, `ThinkingDelta`, `ToolUseStart`, `ToolInputDelta`, `ToolUseDone`, `Usage`, `Ping`, `MessageStop`), `StopReason` (`EndTurn`, `ToolUse`, `MaxTokens`, `PauseTurn`, `Refusal`, `StopSequence`), and `Usage` (`input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`);
+   - `HttpErrorClass` (429 rate-limited, 529/503 overloaded, 5xx server, 400/422 bad request, 401/403 unauthorized, 404 not found, other 4xx) and `Retry-After` delay extraction (both delta-seconds and HTTP-date against `Head::date`).
+3. **Wire adapters behind `ProviderAdapter` and `WireFormat`:**
+   - **Anthropic Messages API** (`POST /v1/messages`, `x-api-key`, pinned `anthropic-version` checked per MC-12.4, SSE events `message_start`, `content_block_start`, `content_block_delta` for `text_delta`, `input_json_delta`, `thinking_delta`, `signature_delta`, `content_block_stop`, `message_delta`, `message_stop`, `ping`, `error`);
+   - **OpenAI Chat Completions** (`POST /v1/chat/completions`, `Authorization: Bearer`, streaming `choices[0].delta` content, reasoning, refusal and indexed parallel `tool_calls`, `stream_options.include_usage`, `[DONE]` — covering OpenAI, xAI/Grok, Mistral, DeepSeek, OpenRouter, Ollama, vLLM and local `nnd`);
+   - **OpenAI Responses API** (`POST /v1/responses`, `Authorization: Bearer`, `instructions`, `input` items with `function_call` and `function_call_output`, streaming `response.*` SSE events);
+   - **Google Gemini API** (`POST /v1beta/models/{model}:streamGenerateContent?alt=sse`, `x-goog-api-key` header so the key never enters a URL, `systemInstruction`, `functionDeclarations`, `functionCall` and `functionResponse` parts, `usageMetadata`).
+
+## Acceptance criteria
+
+- **Builds:** `02_build.sh` on `x86_64` and `ARCH=aarch64 02_build.sh` succeed with zero warnings and a clean working tree.
+- **Host tests (`tests/llm_host.rs`, auto-discovered by `scripts/host_tests.sh`):**
+  - SSE + JSON delta reassembly when each provider's recorded stream (Anthropic, OpenAI Chat, OpenAI Responses, Gemini) is cut at every single byte boundary (`1..len`) and fed one byte at a time;
+  - parallel tool calls streamed and answered in a single user turn across the wire formats;
+  - `max_tokens`, `pause_turn`, `refusal`, truncated streams and SSE `error` events handled before content is trusted;
+  - HTTP status classification (429, 529, 5xx, 400, 401) and `Retry-After` delay computation (seconds and HTTP-date);
+  - explicit API version check refusing unknown versions with `(MC-12.4)`, refusal of empty model names, and secret non-leakage in `Debug`, `Display` and echoed server error payloads (`MC-10.3`, `MC-11.9`).
+
+## Resolution
+
+Implemented on `agy/AGT-agents` (2026-12-11):
+- **Library (`libmind/src/lib.rs`, `libmind/src/llm/{mod,json,anthropic,openai,gemini}.rs`):**
+  - Exposed `#[cfg(feature = "alloc")] pub mod llm;`.
+  - Unified types (`SecretKey`, `WireFormat`, `ProviderAdapter`, `Request`, `Message`, `SystemBlock`, `ToolDefinition`, `ContentBlock`, `CacheControl`, `StreamDecoder`, `StreamEvent`, `TurnResponse`, `StopReason`, `Usage`, `HttpErrorClass`, `ApiError`, `Error`, `stream_turn`), with `ParseService` (`SLOT_PARSE`, `parse.wit` 5.1, MC-11.11) on MIND Core and `LocalJson` on the host.
+  - Pinned API versions (`ANTHROPIC_VERSION_2023_06_01 = "2023-06-01"`, `OPENAI_CHAT_VERSION_V1 = "v1"`, `OPENAI_RESPONSES_VERSION_V1 = "v1"`, `GEMINI_VERSION_V1BETA = "v1beta"`) checked explicitly with refusals citing `(MC-12.4)`; no hardcoded model names; volatile wiping of `SecretKey` and outgoing request headers, plus scrubbing of any echoed secret from upstream error messages (MC-10.3, MC-11.9).
+- **Evidence:**
+  - `tests/llm_host.rs` (9 tests, 0 warnings, auto-discovered by `scripts/host_tests.sh`): every-byte-boundary cuts (`1..len`) and 1-byte chunks for Anthropic Messages, OpenAI Chat Completions, OpenAI Responses and Google Gemini; parallel tool calls and results; stop reasons, truncated streams and SSE `error` events; HTTP status classification and `Retry-After` (seconds and HTTP-date); version/model refusals and echoed-key scrubbing.
+  - `02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`) passed cleanly, and `tests/qemu_smoke.py --suites ask` exercised `libmind::llm` end-to-end over TLS 1.3 and `SLOT_PARSE` on `x86_64`.
+
+## Related
+
+[260](../issues/260-ai-agents-on-the-platform.md), [260-AGT-0002](../issues/260-AGT-0002-ask-console-client.md), [000-NET-0047](000-NET-0047-http-for-api-clients.done), [100003-NET-0100](../issues/100003-NET-0100-long-strings-in-parse-json.md).

@@ -14,6 +14,7 @@ This profile states what the current implementation is, what it guarantees, unde
 | [kernel-objects.md](kernel-objects.md) | Kernel objects, capability kinds, limits and who pays for them |
 | [clocks.md](clocks.md) | Time sources, resolution, what is not provided |
 | [bootstrap.md](bootstrap.md) | Bootstrap authority: what the kernel gives `init`, what `init` hands out |
+| [agents.md](agents.md) | Authority, capability confinement, effect journal, TCB and non-guarantees of `ask` and `agent` (main task 260) |
 | [evidence.md](evidence.md) | Which tests support which statement |
 
 ## Platform

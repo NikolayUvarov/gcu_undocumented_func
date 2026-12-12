@@ -4,6 +4,8 @@
 
 The LNK track numbers its own tasks (`NNN-LNK-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
+The original request and MOB qualification are preserved in [the pre-landing record](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/4b17b4c9673795fdb35862e9f743496195721f27/issues/requests-LNK.md). LNK-0058 landed in 22a6170c8.
+
 ## Keep the Link responsive during a shell call (MOB, 2026-12-12)
 
 For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), H / 205, MC-12.1 and MC-12.3.
