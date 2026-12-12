@@ -20,7 +20,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 
 | № | Task | Type / owner | Priority | Blocked by | Roadmap |
 |---|---|---|---|---|---|
-| [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) | Orange Pi 4 Pro A733: 3440x1440, USB/HID, checked xHCI Live transfer, wm/aquarium, worker recovery, read-only SD and wired DHCP/TLS observed | `MOB` / Codex | P1 | PRT-0021/0023, KRN-0340, MOB-0025/0028, DRV-0140, EHCI serial, KRN-0353, APP/LNK shell waits and APP light on sand | H / 205 |
+| [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) | Orange Pi 4 Pro A733: 3440x1440, USB/HID, checked xHCI Live transfer, wm/aquarium, worker recovery, read-only SD and wired DHCP/TLS observed | `MOB` / Codex | P1 | PRT-0021/0023, KRN-0340, MOB-0025/0028, DRV-0140, EHCI serial, KRN-0353, APP/LNK shell waits, APP controls and light on sand | H / 205 |
 | [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md) | A733 NPU: native execution path, compiler/runtime feasibility and golden-model baseline; Ubuntu hardware execution observed | `MOB` with `DRV`, `KRN`, `NRL` | P1 | MOB-0023; KRN-0341; DRV/NRL requests | A, G, H / 178 |
 | [205-MOB-0025](205-MOB-0025-a733-mmc-v5p3x.md) | A733 microSD v5p3x: native read hashes match Linux twice | `MOB` / Codex | P1 | bounded write region, flush and interruption recovery | H / 205 |
 | [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md) | A733 cold Ethernet identity and PHY, warm inventory matches | `MOB` / Codex | P1 | attended cold trials | H / 205 |
@@ -33,7 +33,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md) | A733 GMAC210: DHCP, TLS, restart, 16 MiB TCP each way and 500 UDP echoes observed | `DRV` | P1 | KRN-0352 recheck, NET-0120 integration, cable test, KRN-0353 and update recovery | A |
 | [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) | the A733's AIC8800-family Wi-Fi over SDIO; delegated to MOB / Codex | `DRV` | P2 | an SDIO host on the A733 | D |
 | [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) | A733 display: 3440x1440 firmware mode confirmed, native DE/TCON/HDMI and hotplug pending | `DRV` | P2 | — | G |
-| [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md) | the A733's HYM8563 RTC over I2C; delegated to MOB / Codex | `DRV` | P2 | an I2C binding agreed with MOB / KRN | H |
+| [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md) | the A733's HYM8563 RTC over I2C, standalone model by MOB / Codex | `DRV` | P2 | [KRN binding](requests-KRN.md#a733-r_twi2-binding-for-the-hym8563-mob-2026-12-12) and I2C transport | H |
 | [205-DRV-0138](205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md) | A733 EHCI capability checks in main, both controllers and the hub translator observed on the board. Camera and fresh input checks pending | `DRV` | P1 | — | H |
 | [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md) | A733 SD in init: slot 79 bound to v5p3x, read-only native probes passed | `KRN`; MOB / Codex may make it | P2 | MOB-0025 bounded write and recovery checks | A, H / 205 |
 | [205-KRN-0345](205-KRN-0345-the-mmus-attributes-switched-under-the-firmwares-tables.md) | aarch64: the MMU's MAIR and TCR switched while the firmware's tables are live | `KRN` | P2 | — | H / 205 |
