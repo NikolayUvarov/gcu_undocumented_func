@@ -1,6 +1,6 @@
-# 260-APP-0185 — A directory named to a program is lent as itself, and `agent` in `wm`'s menu
+# 260-APP-0185 — A directory named to a program is lent as itself, and `agent` in `wm`'s menu — done
 
-**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-12): step 1 done, with host tests and QEMU on x86-64; step 2 written (`shell.wit` 1.14), its QEMU run to come · **Blocked by:** — · **Asked by:** the agent module track (`AGT`, `requests-APP.md`, "Directory scope for `agent <dir>`…", 2026-12-11) · **Roadmap:** track G / 260 · **Constitution:** MC-3.1, MC-3.4, MC-8.1
+**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-12) · **Blocked by:** — · **Asked by:** the agent module track (`AGT`, `requests-APP.md`, "Directory scope for `agent <dir>`…", 2026-12-11) · **Roadmap:** track G / 260 · **Constitution:** MC-3.1, MC-3.4, MC-8.1
 
 ## Problem
 
@@ -34,7 +34,14 @@ For a program that asks `REQUEST_FILE`, the shell lends a VFS client confined to
 - The wm suite's walk over every menu entry takes `[WM] THROUGH THE SHELL: …` as an entry's reaction: `Other>agent` must react so, and none of `console` and the tests may. `tests/wm_host.rs` checks which programs `wm` starts itself (68 pass).
 - A QEMU check in the wm suite: the Run line's `agent` logs `[WM] THROUGH THE SHELL: agent: started in the shell's window` and the shell's note. `wm` starts no `agent` itself, and the shell's window shows `run agent` and `STARTED PID=… NAME=agent IN A WINDOW`: `agent` asks for a window, so the shell opens one of its own for it, which the check finds by that PID and closes. The check's first version looked for `agent`'s line in the shell's window and failed at 11134cf8 on x86-64 for that reason alone; the menu walk passed there, `Other>agent` through the shell. The shell and `wm` build for x86-64 and aarch64.
 - At 11134cf8 on the maintainer's i9 through Effector (QEMU 8.2.2): the shell suite passed on aarch64, `lent_dir_check` among it; the hub suite on x86-64, its improve window through the shell's window as before.
+- **At 647e3a15** on the same i9 (QEMU 8.2.2, TCG, 4 CPUs; QEMU's figures, not a machine's, MC-12.1): the wm and shell suites passed on x86-64 (1365 s). The Run line's `agent` went through the shell, which started it as PID 202 in a window of its own; the menu walk's 73 entries reacted, 16 of them through the shell's window (`netcheck`, `agent`, `ask`, `download`, `get`, `improve`, `mail`, `mast`, `mgit`, `msg`, `msgd`, `sshc`, `telnet`, `tgtxt`, `webcheck`, `www`), and none of `console` and the tests.
+
+## Resolution
+
+**A directory named to a program is lent as itself:** `scope::lent_dir` (`shell/src/scope.rs`, shared with `wm`) lends the named directory, with or without `/`, and a file's or a new name's directory otherwise, never wider; host tests in `tests/shell_host.rs`, and `lent_dir_check` in the shell suite passed on x86-64 and aarch64.
+
+**`agent` in `wm`'s menu:** `idl/shell.wit` 1.14 `start-program` lets the window manager the shell started ask it to start a program in its window, as `run` typed there, with what the shell lends; `wm` sends there each program that asks for the network, TLS or SSH (`through_shell`), from the menu and the Run line, and starts `console` and the tests itself (`menu::starts_itself`). The wm suite's Run line check and menu walk passed on x86-64 at 647e3a15; the wm suite runs on x86-64 only. A provider for `agent` to reach is the owner's setting, not checked here.
 
 ## Related
 
-- [260](260-ai-agents-on-the-platform.md); the shell's `start_with` in `shell/src/main.rs`.
+- [260](../issues/260-ai-agents-on-the-platform.md); the shell's `start_with` in `shell/src/main.rs`.
