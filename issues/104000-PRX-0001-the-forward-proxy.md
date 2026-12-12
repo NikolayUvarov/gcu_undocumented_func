@@ -40,10 +40,9 @@
 - **A program for now:** started with `run unred &` under its flow grant. `init`'s boot service waits for `KRN`.
 - **What `NET` asked covers:** until `netstack` has loopback, the check listens on the card's address.
 - **Host tests:** `tests/unred_host.rs`, 6 passed.
-- **QEMU:** the `net` suite's `proxy_check` (alone `--suites proxy`), the host the client through a forwarded port, a host's HTTP server the target. x86_64: passed (2026-12-12).
+- **QEMU:** the `net` suite's `proxy_check` (alone `--suites proxy`), the host the client through a forwarded port, a host's HTTP server the target. x86_64 and aarch64: passed (2026-12-12).
 - **`docs/network/proxy.md`** and an airlock row describe it.
 - **Left:**
-  - the run on aarch64;
   - the run inside the whole `net` group;
   - over loopback, once `NET` has it;
   - rules per client program.

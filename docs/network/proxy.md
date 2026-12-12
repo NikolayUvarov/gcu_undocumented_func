@@ -88,7 +88,7 @@
     - a `CONNECT` tunnel carrying a request;
     - a port the rules do not allow refused with 403, and an `https` URL without `CONNECT` with 400;
     - each of them logged.
-  - **x86_64:** passed (2026-12-12).
+  - **x86_64 and aarch64:** passed (2026-12-12).
 - **Not on a machine** (MC-12.1).
 
 ## Not done
