@@ -101,6 +101,7 @@
 - **[260-AGT-0004](260-AGT-0004-models-token-count-nnd-and-webfetch.md) — in progress:** Models API discovery (`GET /v1/models`), preflight token counting (`provider-exact` vs `estimated`, MC-12.3), local `nnd` (`SLOT_NN`) bridge, and consent-gated read-only `fetch_url` passed in host and QEMU suites; real-machine check remains (MC-12.1).
 - **[260-AGT-0005](../issues-done/260-AGT-0005-effect-journal-and-checkpoint-sessions.done) — done:** Pre/post state-changing tool-call effect journal with `"outcome unknown"` reconciliation on `--resume` (MC-6.10, Appendix B.4), `mind::checkpoint` format-4 sessions in `SLOT_BLOCKSTORE`, `rebind` needs (MC-6.11), epoch fencing (MC-6.12) and CAR `--move` / `--import` across stores ([313](313-persistent-actors.md)).
 - **[260-AGT-0006](../issues-done/260-AGT-0006-read-only-subagents-and-mcp-tools.done) — done:** Read-only parallel sub-agents (`spawn_readers`, depth 1, MC-3.8) and Model Context Protocol (`MCP`) HTTPS JSON-RPC 2.0 tool client with stated server authority, `plan`/`ask` gating and effect journaling.
+- **[260-AGT-0007](../issues-done/260-AGT-0007-bilingual-docs-and-authority-profile.done) — done:** Russian guide [docs/agents/README_RU.md](../docs/agents/README_RU.md), §4.17 entries in [docs/tools/README.md](../docs/tools/README.md) and [README_RU.md](../docs/tools/README_RU.md), and platform authority profile [docs/profile/agents.md](../docs/profile/agents.md).
 
 ## Related
 
