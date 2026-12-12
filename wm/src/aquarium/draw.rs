@@ -121,6 +121,8 @@ impl Palette {
     pub fn parse(name: &str) -> Option<Self> { Self::ALL.into_iter().find(|p| p.name() == name) }
     // How much a beam brightens the glyphs and the water behind it, and whether it adds sunlight to all the water.
     fn light(self) -> ((F, F), bool) { match self { Palette::Bright => ((q!(0.42), q!(0.30)), false), Palette::Soft => ((q!(0.57), q!(0.38)), true) } }
+    // How much a beam's pool brightens the sand, and the sunlight it adds there (000-APP-0179).
+    fn pool(self) -> (F, u32) { match self { Palette::Bright => (q!(0.5), rgb(20, 22, 16)), Palette::Soft => (q!(0.7), rgb(30, 34, 28)) } }
 }
 
 impl View {
@@ -289,6 +291,9 @@ const BEAM_FADE: F = q!(2.5);
 const BEAM_FAR_FADE: F = q!(8.0);
 /// The sunlight a beam adds to the water in `Palette::Soft`: so a beam shows on black water too (000-APP-0175).
 const SUN: u32 = rgb(18, 34, 44);
+/// A beam's pool on the sand (000-APP-0179): its radius in the beam's widths, and how far out it is drawn, in radii.
+const POOL_WIDE: F = q!(1.5);
+const POOL_REACH: F = q!(3.0);
 /// Dust: three places a unit up each beam, in half widths across it; one in this many of them shows.
 const DUST_UP: i64 = 3;
 const DUST_ONE_IN: u64 = 7;
@@ -307,9 +312,74 @@ pub fn shafts(grid: &mut Grid, view: &View, t: F, seed: u64, base: i64) {
     let sea = (view.tint.palette == Palette::Bright && !view.tint.water).then(|| view.clone().tinted(Tint { water: true, sand: false, ..view.tint }));
     let (i0, i1) = ((cx - reach).div_euclid(BEAM_X), (cx + reach).div_euclid(BEAM_X));
     let (j0, j1) = ((cz - reach as i64).div_euclid(BEAM_Z), (cz + reach as i64).div_euclid(BEAM_Z));
+    // the pools on the sand first, then the beams over them
+    for j in j0..=j1 {
+        for i in i0..=i1 {
+            if let Some(b) = beam_at(seed, i, j, t, base, view.floor) { pool(grid, view, b.foot, b.wide, b.power); }
+        }
+    }
     for j in j0..=j1 {
         for i in i0..=i1 {
             if let Some(b) = beam_at(seed, i, j, t, base, view.floor) { beam(grid, view, sea.as_ref(), b.foot, b.top, b.wide, b.power, (i as i64).wrapping_mul(31) ^ j); }
+        }
+    }
+}
+
+/// The pool of light where a beam reaches the sand (000-APP-0179): a soft disc on the floor about its foot, as wide as
+/// the beam's width makes it and as strong as its power, so it breathes with the beam. It is drawn cell by cell where
+/// the cell's ray meets the floor, so it lies along the floor in every camera mode, within the box its square of the
+/// floor projects to, and on each row only the columns that square spans at the row's depth. What is nearer than the
+/// floor there keeps its colours; near the camera it fades in as the beam does, and into the fog faster than the sand.
+pub fn pool(grid: &mut Grid, view: &View, foot: V3, wide: F, power: F) {
+    let (gain, colour) = view.tint.palette.pool();
+    let radius = mul(wide, POOL_WIDE);
+    let reach = mul(radius, POOL_REACH);
+    let corners = [(-reach, -reach), (reach, -reach), (-reach, reach), (reach, reach)].map(|(x, z)| view.local(foot.add(V3::new(x, 0, z))));
+    if corners.iter().all(|l| l.z < BEAM_NEAR) || corners.iter().all(|l| l.z > FOG_FAR) { return; }
+    // the box: the corners ahead where they are, and every corner at the near depth when one is nearer
+    let behind = corners.iter().any(|l| l.z < BEAM_NEAR);
+    let range = |f: fn(&V3) -> F| corners.iter().fold((F::MAX, F::MIN), |(a, b), l| (a.min(f(l)), b.max(f(l))));
+    let ((xmin, xmax), (zmin, zmax)) = (range(|l| l.x), range(|l| l.z));
+    let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    for l in corners {
+        for at in [(l.z >= BEAM_NEAR).then_some(l), behind.then_some(V3::new(l.x, l.y, BEAM_NEAR))].into_iter().flatten() {
+            if let Some(p) = view.screen(at) { (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)); }
+        }
+    }
+    if x0 > x1 { return; }
+    let (c0, c1) = ((x0 >> 16).max(0), (x1 >> 16).min(grid.cols as i64 - 1));
+    let (r0, r1) = ((y0 >> 16).max(0), (y1 >> 16).min(grid.rows as i64 - 1));
+    let (drop, wide2) = (view.floor - view.cam.y, mul(radius, radius).max(1));
+    // where a row's rays meet the floor: the camera does not roll, so the depth is the same along the row
+    let floor_at = |r: i64| { let y = view.ray(c0, r).y; (y < 0).then(|| div(drop, y)) };
+    for r in r0..=r1 {
+        let Some(z) = floor_at(r) else { continue };
+        if !(BEAM_NEAR..FOG_FAR).contains(&z) || !(zmin..=zmax).contains(&z) { continue; }
+        // a row that spans more of the floor than the pool's radius (to the farther row above it; the horizon's row, to
+        // the horizon) shows its share of it, not a bar across the row
+        let span = floor_at(r - 1).map_or(F::MAX, |far| far.saturating_sub(z));
+        let share = clamp01(div(radius, span.max(1)));
+        let clear = ONE - View::fog(z);
+        let fade = mul(mul(clamp01(div(z - BEAM_NEAR, BEAM_FADE)), mul(clear, clear)), share);
+        if mul(power, fade) < q!(0.02) { continue; }
+        // the columns the pool's square spans at this depth
+        let at = |x: F| (view.cx as i64 + (view.focal as i64 * x as i64) / z as i64) >> 16;
+        for c in at(xmin).max(c0)..=at(xmax).min(c1) {
+            let ray = view.ray(c, r);
+            let i = r as usize * grid.cols + c as usize;
+            // nearer than the floor there: a fish, food or the reef in front of the pool; the sand's glyphs are the floor
+            // whatever depth the row's middle gives, and a mote hides none of it
+            let (behind, owner) = (grid.depth[i] >= z - q!(0.3), grid.owner[i]);
+            if !behind && !matches!(owner, SAND | MOTE) { continue; }
+            let p = view.cam.add(ray.scale(z));
+            let (dx, dz) = (p.x - foot.x, p.z - foot.z);
+            let off = div(mul(dx, dx) + mul(dz, dz), wide2);
+            if off >= mul(POOL_REACH, POOL_REACH) { continue; }
+            let lit = mul(mul(power, fade), exp_neg(off));
+            if lit < q!(0.02) { continue; }
+            let cell = &mut grid.cells[i];
+            if behind || owner == SAND { cell.fg = shade(cell.fg, ONE + mul(gain, lit)); }
+            cell.bg = math::add(shade(cell.bg, ONE + mul(gain, lit)), shade(colour, lit));
         }
     }
 }

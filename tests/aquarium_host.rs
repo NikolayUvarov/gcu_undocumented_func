@@ -20,7 +20,7 @@ mod aquarium;
 
 use aquarium::fish::{Design, Fish, Role, Spine, DESIGNS, HUNGRY, JOINTS};
 use aquarium::food::{Shrimp, PER_SEGMENT, RESPAWN};
-use aquarium::draw::{ahead, beam_at, shafts, Grid, Palette, Tint, View, FIN, FISH, FOG_FAR, FOG_NEAR, FOOD, WATER};
+use aquarium::draw::{ahead, beam_at, pool, shafts, Beam, Grid, Palette, Tint, View, FIN, FISH, FOG_FAR, FOG_NEAR, FOOD, MOTE, REEF, SAND, WATER};
 use aquarium::math::{self, atan2, cos, exp_neg, mul, q, sin, sqrt, turn_to, Rng, F, ONE, V3};
 use aquarium::world::{schedule, Eye, World, DWELL_MS, EASE_MS, FLOOR, LEG, SEG, TRAVEL_MS};
 use aquarium::brain::{Brain, Steer, BUDGETS_US, BUDGET_US, PER_STEP, RATE, RATES, STEPS_A_SECOND};
@@ -1276,6 +1276,144 @@ fn a_palette_switched_in_a_paused_scene_changes_its_colours_alone() {
             // soft is brighter wherever it differs
             let light = |c: u32| (c >> 16 & 255) + (c >> 8 & 255) + (c & 255);
             assert!(g.iter().zip(&bright).all(|(x, y)| light(x.bg) >= light(y.bg)), "soft never darker");
+        }
+    }
+}
+
+// 000-APP-0179 ---------------------------------------------------------------------------------------------------
+
+// The first beam of the lattice from (0, 100) on, at `t`.
+fn a_beam(t: F) -> Beam { (100..200).find_map(|j| beam_at(0xBEA, 0, j, t, 400 * ONE as i64, FLOOR)).unwrap() }
+
+// One beam's pool alone on a grey grid, after `set` lays what is there: how much it raises each cell's water (levels
+// of 255), and whether each cell's glyph colour changed.
+fn pool_alone(view: &View, b: &Beam, set: &dyn Fn(&mut Grid)) -> (Vec<i32>, Vec<bool>) {
+    let mut g = Grid::new(view.cols, view.rows).unwrap();
+    for c in g.cells.iter_mut() { *c = Cell { ch: b'.', fg: 0x969696, bg: 0x969696 }; }
+    set(&mut g);
+    let before = g.cells.clone();
+    pool(&mut g, view, b.foot, b.wide, b.power);
+    (g.cells.iter().zip(&before).map(|(c, o)| (c.bg >> 16 & 255) as i32 - (o.bg >> 16 & 255) as i32).collect(),
+     g.cells.iter().zip(&before).map(|(c, o)| c.fg != o.fg).collect())
+}
+
+// A camera `up` units over the floor and `back` units behind the beam's foot, looking along +z and down by `pitch`.
+fn over(b: &Beam, up: F, back: F, pitch: F) -> View { View::turned(b.foot.add(V3::new(0, up, -back)), ONE / 4, pitch, 160, 48, FLOOR) }
+
+#[test]
+fn a_pool_of_light_lies_about_its_beams_foot_brightest_there() {
+    let b = a_beam(0);
+    let view = over(&b, q!(3.0), q!(5.0), q!(-0.08));
+    let at = view.project(b.foot).unwrap();
+    let (fc, fr) = ((at.x >> 16) as usize, (at.y >> 16) as usize);
+    let (lit, _) = pool_alone(&view, &b, &|_| {});
+    let top = *lit.iter().max().unwrap();
+    let peak = lit.iter().position(|&x| x == top).unwrap();
+    let (pc, pr) = (peak % 160, peak / 160);
+    assert!(pc.abs_diff(fc) <= 1 && pr.abs_diff(fr) <= 1, "brightest at ({}, {}), the foot at ({}, {})", pc, pr, fc, fr);
+    assert!(top >= 40, "the brightest cell is {} levels brighter", top);
+    // falling off from the foot every way, gradually: by a few levels a cell, not at once
+    let row = |r: usize| (0..160).map(|c| lit[r * 160 + c]).collect::<Vec<_>>();
+    let col = |c: usize| (0..48).map(|r| lit[r * 160 + c]).collect::<Vec<_>>();
+    for (line, from) in [(row(pr), pc), (col(pc), pr)] {
+        for side in [-1i64, 1] {
+            let mut k = from as i64;
+            while (0..line.len() as i64).contains(&(k + side)) {
+                let (here, next) = (line[k as usize], line[(k + side) as usize]);
+                assert!(next <= here + 1 && here - next <= top / 3, "from {} towards {}: {} then {} ({:?})", from, side, here, next, line);
+                k += side;
+            }
+            assert!(line[k as usize] < top / 8, "it fades out: {:?}", line);
+        }
+    }
+    // a disc on the floor, so wider than tall seen from above at a slant, and a soft one
+    let lit_rows = (0..48).filter(|&r| lit[r * 160 + pc] >= 10).count();
+    let lit_cols = (0..160).filter(|&c| lit[pr * 160 + c] >= 10).count();
+    assert!(lit_cols > lit_rows && lit_rows >= 3, "{} columns by {} rows", lit_cols, lit_rows);
+    assert!(lit.iter().filter(|&&x| x > 0 && x < top / 2).count() > lit.iter().filter(|&&x| x >= top / 2).count());
+    // it breathes with its beam: brighter as its beam is
+    let strong = Beam { power: b.power + q!(0.1), ..b };
+    let wide = Beam { wide: b.wide + q!(0.1), ..b };
+    let (s, _) = pool_alone(&view, &strong, &|_| {});
+    let (w, _) = pool_alone(&view, &wide, &|_| {});
+    assert!(*s.iter().max().unwrap() > top, "stronger");
+    assert!(w.iter().filter(|&&x| x >= 10).count() > lit.iter().filter(|&&x| x >= 10).count(), "wider");
+}
+
+#[test]
+fn a_pool_stays_behind_what_is_nearer_and_shows_on_black_water() {
+    let b = a_beam(0);
+    let view = over(&b, q!(3.0), q!(5.0), q!(-0.08));
+    let at = view.project(b.foot).unwrap();
+    let (fc, fr) = ((at.x >> 16) as usize, (at.y >> 16) as usize);
+    // a fish's and the reef's columns nearer than the floor keep their colours; the sand's glyphs and the motes are the
+    // floor's, lit whatever depth they were put at
+    let lay = |g: &mut Grid| for r in 0..48 {
+        for (dc, owner) in [(0, FISH), (1, REEF), (2, FIN), (3, FOOD), (-1, SAND), (-2, MOTE)] {
+            let i = r * 160 + (fc as i64 + dc) as usize;
+            (g.depth[i], g.owner[i]) = (ONE, owner);
+        }
+    };
+    let (lit, glyph) = pool_alone(&view, &b, &lay);
+    for dc in [0i64, 1, 2, 3] {
+        assert!((0..48).all(|r| { let i = r * 160 + (fc as i64 + dc) as usize; lit[i] == 0 && !glyph[i] }), "column {} kept", dc);
+    }
+    for dc in [-1i64, -2] {
+        assert!(lit[fr * 160 + (fc as i64 + dc) as usize] >= 20, "column {} lit: {}", dc, lit[fr * 160 + (fc as i64 + dc) as usize]);
+    }
+    assert!(glyph[fr * 160 + fc - 1], "a glyph of the sand lit");
+    assert!(lit[fr * 160 + fc + 4] >= 20, "and the floor beside the fish");
+    // the water and the sand off: the pool still shows on the black, in both palettes, and alone there
+    for palette in Palette::ALL {
+        let black = view.clone().tinted(Tint { water: false, sand: false, palette });
+        let mut g = Grid::new(160, 48).unwrap();
+        g.clear(&black);
+        pool(&mut g, &black, b.foot, b.wide, b.power);
+        let shown: Vec<usize> = (0..g.cells.len()).filter(|&i| g.cells[i].bg != 0).collect();
+        assert!(shown.len() > 30 && shown.contains(&(fr * 160 + fc)), "{}: {} cells", palette.name(), shown.len());
+    }
+}
+
+#[test]
+fn a_pool_changes_by_degrees_as_the_camera_passes_it_and_whatever_the_window() {
+    // Gliding low over the floor towards a beam's foot from beyond the fog, over it and past it: the pool comes out of
+    // the fog, grows and goes under the camera by degrees, its beam's light held still.
+    let b = a_beam(0);
+    let mut last: Option<Vec<i32>> = None;
+    let (mut worst, mut top, mut seen) = (0, 0, 0);
+    for k in 0..1700 {
+        let view = over(&b, q!(1.2), q!(32.0) - k * q!(0.02), q!(-0.02));
+        let (l, _) = pool_alone(&view, &b, &|_| {});
+        if let Some(p) = &last {
+            let (most, pops) = jumps(p, &l);
+            assert!(pops == 0, "step {}: {} cells lit or put out at once", k, pops);
+            worst = worst.max(most);
+        }
+        let brightest = *l.iter().max().unwrap();
+        if brightest >= 10 { seen += 1; } // ten levels or more over eight units of the way at least
+        top = top.max(brightest);
+        last = Some(l);
+    }
+    assert!(last.unwrap().iter().all(|&x| x == 0), "under the camera, gone");
+    eprintln!("a pool passed: {} levels a step at most, the brightest {}", worst, top);
+    assert!(worst * 8 <= top && top >= 30 && seen > 400, "{} levels a step at most, the brightest {}, seen {} steps", worst, top, seen);
+    // Beyond the fog and behind the camera: nothing.
+    for back in [q!(40.0), q!(-3.0)] {
+        assert!(pool_alone(&over(&b, q!(1.2), back, 0), &b, &|_| {}).0.iter().all(|&x| x == 0), "{} units back", back >> 16);
+    }
+    // The window's origin moved by whole segments, the camera with it: the same pools, cell for cell.
+    let (seed, base) = (0xBEA, 400 * ONE as i64);
+    let looking = |z: F, base: i64, t: F| {
+        let view = View::turned(V3::new(q!(0.5), q!(1.5), z), ONE / 4 + q!(0.02), q!(-0.06), 160, 48, FLOOR);
+        let mut g = Grid::new(160, 48).unwrap();
+        g.clear(&view);
+        shafts(&mut g, &view, t, seed, base);
+        g.cells.iter().map(|c| c.bg).collect::<Vec<u32>>()
+    };
+    for t in [0, q!(17.3)] {
+        let here = looking(q!(20.0), base, t);
+        for moved in [-3 * SEG as i64, 17 * SEG as i64] {
+            assert!(here == looking(q!(20.0) - moved as F, base + moved, t), "moved by {} at {}", moved >> 16, t >> 16);
         }
     }
 }
