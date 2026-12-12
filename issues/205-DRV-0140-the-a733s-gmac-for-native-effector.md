@@ -1,6 +1,6 @@
 # 205-DRV-0140 — the A733's GMAC (dwmac 5.20), for native Effector over Ethernet
 
-**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: board driver and resource qualification) · **Blocked by:** [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, bidirectional ping and TLS passed) · **Blocked by:** [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -16,7 +16,7 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 
 ## Acceptance criteria
 
-- [ ] On the board (MC-12.1): native RX/TX and DHCP.
+- [x] On the board (MC-12.1): native RX/TX and DHCP (2026-12-12, driver 92ac1eed6).
 - [ ] Sustained traffic both ways with Effector's heartbeats answered.
 - [ ] Cable removal and reconnection, and a driver restart with no stale DMA ownership.
 - [ ] Then an update and recovery run on the A733 with exact firmware, kernel and driver IDs. No deadline or heartbeat check is relaxed.
@@ -53,3 +53,32 @@ The pinned vendor PHY driver has a missing initialization step: YT8531's
 configures it only after the exact PHY ID, checks readback and restores the
 extended selector. Host fault cases cover a refused clock write and ensure
 DMA is not started; native validation is next.
+
+### Native Ethernet passed — 2026-12-12 00:03 UTC
+
+Firmware 856589050d262da0b7dbb55dcaa329f0d0a595f62073fb5e84e45c5551689eb7,
+kernel c1d5ff9043cfae95b56f110c727549e3c4b244717250b91c76f02b166a9f5c3a,
+init 45cc880973b5a1870db270459b0f6143face9ea26b608a50d522c08423ce9264,
+and driver 92ac1eed6 with diagnostics (ELF SHA256
+7226f9acbccc8e80c49a9992670331abfa95eb71f708234a80421a2420314e64).
+The driver was replaced through the working xHCI cable, after its commit
+was merged/pushed to fast-test 87f42a14a; init remained the 665cf9bb2 build.
+
+Before PHY setup, extended A012/27/0c were 00c8/e810/8000. With the qualified
+125 MHz settings read back, DHCP completed (operation 12287), DNS resolved
+(12290), and TLS 1.3 authenticated hesere.uz and fetched 26665 bytes with
+HTTP 200 (12293). UTC was set through the trusted cable; no certificate or
+pin check was disabled.
+
+- Incoming: 40/40 echoes with 1400 data bytes, then 600/600 with 1472 bytes
+  over 60.4 seconds; no loss, latter RTT 2.517/10.654/26.209 ms min/mean/max.
+- Outgoing: 10/10 echoes with 1400 bytes to the LAN gateway, no loss (12289).
+- Native driver replacements 12278, 12282 and 12285 show bounded DMA stop
+  via the retained grant, then link and shared-ring recovery without reboot.
+- Ten driver host fault tests pass, including refused PHY-clock readback.
+
+Cable reconnection, longer load, a network Effector heartbeat and update/
+rollback remain open. The current Live root is read-only: native Effector's
+private journal needs a writable scope before its normal service can run.
+The installed ISO still contains the earlier driver; persisting the tested
+PHY fix into the next boot image is outstanding at this checkpoint.

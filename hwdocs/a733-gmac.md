@@ -1,7 +1,8 @@
 # Orange Pi 4 Pro GMAC210 — 205-DRV-0140
 
-This driver is under development. It has not passed a native MIND Ethernet
-test. Ubuntu's working link is a hardware reference, not MIND evidence.
+This driver is under development. Native DHCP, ICMP and verified TLS passed
+on 2026-12-12 with driver 92ac1eed6; sustained Effector/update and physical
+reconnection are still open. Ubuntu is a separate hardware reference.
 
 ## Qualified hardware facts
 
@@ -90,3 +91,9 @@ The MIND driver checks all three readbacks and restores the selector before
 starting DMA; a failure refuses the start. LED-only vendor writes are not
 needed for the data path and are omitted. Native DHCP with this change is
 pending; MAC TX-good counters alone did not establish delivery to a peer.
+
+The 92ac1eed6 native run then completed DHCP after the PHY clock setup.
+Its prior extended values were A012=00c8, 27=e810, 0c=8000. Incoming 600/600
+1472-byte echoes and outgoing 10/10 1400-byte echoes passed; verified TLS 1.3
+fetched 26665 bytes from the owner's Effector server. See 205-DRV-0140 for
+exact component IDs and evidence boundaries. Reconnection remains untested.
