@@ -68,6 +68,8 @@ impl Device {
             }
         }
         let status = self.controller.bus.read(0x1160);
+        #[cfg(feature = "diagnostics")]
+        diagnostics::observe(status);
         if status & (1 << 12) != 0 { self.fail("FATAL DMA BUS ERROR"); return; }
         self.controller.bus.write(0x1160, status & 0xffff);
         for _ in 0..rings::SLOTS {
@@ -172,7 +174,11 @@ fn main(_info: &'static BootInfo) {
         }
         let _ = match request {
             net::Request::Info => net::reply_info(call, device.as_mut().ok_or(net::Error::NoDevice).and_then(Device::info).as_ref().map_err(|&e| e)),
-            net::Request::Counters => net::reply_counters(call, &device.as_ref().map_or(net::Counters::default(), |d| d.counters)),
+            net::Request::Counters => {
+                #[cfg(feature = "diagnostics")]
+                if let Some(d) = device.as_mut().filter(|d| d.running()) { diagnostics::pressure(&mut d.controller.bus); }
+                net::reply_counters(call, &device.as_ref().map_or(net::Counters::default(), |d| d.counters))
+            }
             net::Request::Offloads => net::reply_offloads(call, 0), // no checksum is completed: a ring's slot that asks for one is dropped
             net::Request::Send { frame } => net::reply_send(call, device.as_mut().ok_or(net::Error::NoDevice).and_then(|d| d.send(frame))),
             net::Request::SendPartial { .. } => net::reply_send_partial(call, Err(net::Error::Invalid)),
