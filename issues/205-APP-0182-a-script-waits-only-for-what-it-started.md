@@ -1,6 +1,6 @@
 # 205-APP-0182 — A script waits only for a program it started, not for one already in front
 
-**Type:** tools (`shell/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Asked by:** MOB (`requests-APP.md`, "Link-console msh waits for an existing foreground wm", 2026-12-12) · **Roadmap:** H / 205; track G · **Constitution:** MC-12.1, MC-12.3
+**Type:** tools (`shell/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress (2026-12-12): written, with a host test and the QEMU link, shell and wm suites on x86-64 · **Blocked by:** — · **Asked by:** MOB (`requests-APP.md`, "Link-console msh waits for an existing foreground wm", 2026-12-12) · **Roadmap:** H / 205; track G · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -17,6 +17,15 @@ On the Orange Pi 4 Pro, in link-console mode with `wm` in front, `msh ram:link/r
 - A QEMU check with `wm` in front: a script of a built-in run through `shell.run` answers at once with the file, runs once, and the next call gets its own output, not the one before; `wm` stays in front.
 - The QEMU display and wm suites pass on x86-64.
 - MOB's check on the A733 over the Link is MOB's.
+
+## Progress
+
+**2026-12-12, in `shell/src/waits.rs` and `shell/src/msh.rs` (6dd652552, the check's fix c7064092a):**
+
+- Before each command of a script the shell notes what held the console and the front; after it, it waits for, and judges the exit of, only a program the command put there. A program already in front, `wm` or a console program, keeps its place and its input.
+- A host test covers a built-in with `wm` in front, a console already active, a script that starts a child and waits for it, an error, an interruption, and the calls after each.
+- QEMU on x86-64, on the maintainer's i9 through Effector: the link suite's link-console check, with `wm` in front, runs two scripts through `shell.run`, each answering at once with its own output, once, `wm` still running. The first run (cf7f3790c) failed on the check's own last line, which looked for `wm`'s PID as the shell translates it in `ps`'s rows, which are not translated; it now finds `wm` by name (c7064092a). At c7064092a the link, shell and telnet suites passed (618 s), and the wm suite passed at e451237cb, which holds the change.
+- The display suite on x86-64 and the link suite on aarch64 follow.
 
 ## Related
 
