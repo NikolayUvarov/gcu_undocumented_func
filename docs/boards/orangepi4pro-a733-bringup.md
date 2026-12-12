@@ -705,11 +705,11 @@ receipts. Driver replacement stops DMA and restores the shared ring and link.
 This supersedes earlier absent-network checkpoints, without establishing
 long-term reliability, physical reconnection, Wi-Fi or network-agent updates.
 
-The current Live volume is read-only in RAM. A normal Effector service still
-needs writable private journal/state; basic HTTPS is working independently.
+The Live volume is read-only in RAM. The original image lacked writable
+private Effector state. The joint trial below uses private RAM directories.
 Native PCIe/NVMe and permanent slot updates remain separate milestones.
 
-### Ethernet under load and current boot path — 2026-12-12
+### Ethernet under load on the earlier cable-only image — 2026-12-12
 
 The SD boot chain starts the one-shot NVMe Live image. Use the 3440x1440
 firmware mode, the CH340 on the DWC3/xHCI port, and the Logitech receiver
@@ -722,5 +722,17 @@ On fc21ab225 the driver negotiated gigabit at 6.622 s and DHCP completed
 at 16.680 s. Wait for the lease before testing IP. Two normal 16 MiB runs
 gave 14065–14126 KiB/s received and 2756–2757 KiB/s sent. Heavy uploads
 still delay echoes up to 1664 ms. See [the measurements](../../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure)
-and [the NET request](../../issues/requests-NET.md#a733-loaded-latency-and-netbench-accounting-mob-2026-12-12).
+and [the NET comparison](../../issues/205-NET-0120-a733-loaded-latency-and-netbench-accounting.md).
 Physical Ethernet reconnection and serial through the EHCI hub are open.
+
+### Joint Live agent trial, 2026-12-12
+
+[Trial 8](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md#native-live-agent-on-the-a733)
+at efc9e9103 boots once via SD and NVMe. Ubuntu stays the default.
+After UTC was set over the xHCI cable, native Ethernet acquired DHCP
+and the agent established pinned TLS. The server saw repeated heartbeats
+during [bidirectional traffic](../../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#live-agent-under-load).
+The agent was awaiting activation with remote jobs disabled. It keeps
+its identity and audit only in RAM. A restart of the GMAC service retained
+gigabit and reattached the ring. Cold start, cable removal, unattended UTC,
+native NVMe access and persistent updates remain separate tests.
