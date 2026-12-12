@@ -1,6 +1,7 @@
 //! A host controller of the SD Host Controller Standard (SDHCI 2.00 to 4.20), driven by the CPU through its buffer data
 //! port (100005-DRV-0146): a command, its response and its blocks polled to their end, each wait against the clock, no
-//! DMA and no interrupt line. What a SoC adds around the standard registers (an external card clock, a PHY) is its
+//! DMA and no interrupt line, as U-Boot drives it: after several blocks the driver sends CMD12 itself (no Auto CMD12,
+//! which U-Boot never uses). What a SoC adds around the standard registers (an external card clock, a PHY) is its
 //! `Platform` (jlq.rs for the JLQ JR510's DWC MSHC). Version 4 mode stays off, as U-Boot leaves it. No `mind` here, so
 //! the host tests drive it against a model of the controller (tests/jlq_sdhci_host.rs).
 use crate::card::{Slot, Speed};
@@ -41,7 +42,6 @@ pub const SPAN: usize = 0x100;
 
 // TRANSFER_MODE
 pub const BLOCK_COUNT_ENABLE: u16 = 1 << 1;
-pub const AUTO_CMD12: u16 = 1 << 2;
 pub const READ: u16 = 1 << 4;
 pub const MULTI: u16 = 1 << 5;
 
@@ -52,7 +52,6 @@ pub const RESPONSE_48_BUSY: u16 = 3;
 pub const CHECK_CRC: u16 = 1 << 3;
 pub const CHECK_INDEX: u16 = 1 << 4;
 pub const DATA_PRESENT: u16 = 1 << 5;
-pub const ABORT: u16 = 3 << 6;
 
 // PRESENT_STATE
 pub const COMMAND_INHIBIT: u32 = 1 << 0;
@@ -129,6 +128,8 @@ pub trait Platform<B: Bus> {
     fn base_hz(&self) -> Option<u32> { None }
     /// The fastest card clock the board allows, in Hz.
     fn max_hz(&self) -> u32 { HIGH_HZ }
+    /// How long to wait after each command's end before its status is cleared (U-Boot's SDHCI_QUIRK_WAIT_SEND_CMD).
+    fn settle_ns(&self) -> u64 { 0 }
 }
 
 /// A controller whose own divider makes the card clock from its base clock (the capabilities', or `base_hz`): the
@@ -243,7 +244,14 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
         result
     }
 
+    // The command, then CMD12 (R1b) after several blocks.
     fn run(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> {
+        let response = self.exchange(command, data)?;
+        if command.auto_stop { self.exchange(&Command::new(12, 0, Response::Busy), Data::None)?; }
+        Ok(response)
+    }
+
+    fn exchange(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> {
         let (block, bytes, write) = match &data {
             Data::None => (0, 0, false),
             Data::Read { block, out } => (*block, out.len() - out.len() % block.max(&1), false),
@@ -265,11 +273,10 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
             Response::NoCrc => RESPONSE_48,
             Response::Long => RESPONSE_136 | CHECK_CRC,
         };
-        if command.index == 12 { flags |= ABORT; }
         let mut mode = 0;
         if blocks > 0 {
             flags |= DATA_PRESENT;
-            mode = BLOCK_COUNT_ENABLE | if write { 0 } else { READ } | if blocks > 1 { MULTI } else { 0 } | if command.auto_stop { AUTO_CMD12 } else { 0 };
+            mode = BLOCK_COUNT_ENABLE | if write { 0 } else { READ } | if blocks > 1 { MULTI } else { 0 };
             self.bus.write16(BLOCK_SIZE, block as u16 & 0xFFF);
             self.bus.write16(BLOCK_COUNT, blocks as u16);
         }
@@ -289,10 +296,15 @@ impl<B: Bus, C: Clock, P: Platform<B>> Sdhci<B, C, P> {
             Data::Write { data, .. } if blocks > 0 => self.write_blocks(command, &data[..bytes], block, limit)?,
             _ => {}
         }
-        // The end of the data (after the controller's CMD12 when it sends one), or of a busy response's busy.
+        // The end of the data, or of a busy response's busy.
         if blocks > 0 || busy { self.until(command, TRANSFER_COMPLETE, if busy && blocks == 0 { host::BUSY_NS } else { limit }, if blocks > 0 { Stage::Done } else { Stage::Busy })?; }
         if busy || write {
             if self.poll(host::BUSY_NS, |bus| (bus.read32(PRESENT_STATE) & DAT0 != 0).then_some(())).is_none() { return Err(self.fault(What::Deadline(Stage::Busy), command.index, command.arg)); }
+        }
+        let settle = self.platform.settle_ns();
+        if settle > 0 {
+            let start = self.clock.now_ns();
+            while self.clock.now_ns().saturating_sub(start) < settle { core::hint::spin_loop(); }
         }
         self.bus.write32(INT_STATUS, !0);
         Ok(response)

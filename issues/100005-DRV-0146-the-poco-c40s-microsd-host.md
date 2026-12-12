@@ -41,7 +41,7 @@ So the JLQ host costs no ABI change. Init only names a different node. The image
 - **`card.rs`:** the SD card's set-up, reads and writes. It now runs over a `Slot` trait (start, the bus width U-Boot left, three speeds, width, command, time). The Allwinner controller (`host.rs`) is one `Slot`, and an SDHCI host is the other. The set-up and the sequence of commands are unchanged.
 - **`sdhci.rs`:** an SDHCI 2.00–4.20 host driven by the CPU through its buffer data port, polled, with no DMA and no interrupt line. Each wait has a deadline.
   - Commands, responses and blocks follow the standard. A long response is shifted back past the CRC byte the controller strips.
-  - A transfer of several blocks ends with the controller's own CMD12 (Auto CMD12).
+  - A transfer of several blocks ends with the driver's own CMD12 (R1b), as U-Boot's MMC core sends it on the phone. Auto CMD12 is not used: U-Boot never used it on this host.
   - On a failure, the command and data lines are reset, and a transfer of several blocks is stopped with CMD12.
   - The errors are named in `host.rs`'s terms, so the log's words and "each kind is said once" are the same for both controllers. The raw interrupt and present states go into the log too.
   - What a SoC adds is its `Platform`. `Standard` is the standard's case: the controller's own divider of its base clock.
@@ -51,7 +51,8 @@ So the JLQ host costs no ABI change. Init only names a different node. The image
     - the drive delay is half a period in 55 ps elements, at most 255 (EXTDLY, DC 126 at both speeds);
     - the sample delay line is bypassed;
     - tuning is off and `SW_TUNE_EN` is set;
-    - the command conflict check is on.
+    - the command conflict check is on;
+    - 1 ms passes after each command before its status is cleared, as U-Boot's glue waits (`SDHCI_QUIRK_WAIT_SEND_CMD`). The stock kernel's driver does not wait, and whether the host needs it is not known.
   - **The fastest clock** is 25 MHz (U-Boot's tree's `max-frequency`). A card switched to high speed runs at 25 MHz with `HIGH_SPEED` set, as U-Boot ran it on the phone.
   - **Which hosts it refuses:**
     - every host but 0x34456000, by the address init passes (`reg=`);
@@ -99,7 +100,7 @@ This is what the driver needs, for the platform session that writes init's part 
 ## Acceptance criteria
 
 - [x] A ring-3 driver for the JR510's microSD host serves `block.wit` as `sunxi_mmc` does, by PIO with no DMA, and refuses every host but 0x34456000.
-- [x] Host tests on a register model of the MSHC: the set-up the phone showed, PIO reads and writes, errors and deadlines, the PHY's registers, the refused hosts, the clocks.
+- [x] Host tests on a register model of the MSHC (`tests/jlq_sdhci_host.rs`, 14 tests): the set-up the phone showed, PIO reads and writes, errors and deadlines, the PHY's registers, the refused hosts, the clocks.
 - [x] The slot contract is written for init's part.
 - [x] It builds for aarch64, and the existing `sunxi_mmc`, SDIO and `bcm_fmac` host tests still pass.
 - [ ] The aarch64 QEMU groups that touch block and storage pass, and `scripts/ci_local.sh` passes.
