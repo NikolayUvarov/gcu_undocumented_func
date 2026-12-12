@@ -15422,6 +15422,18 @@ def proxy_check(args, disk):
         got = ask(b"GET /secure/s?x=1 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse)
         assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), got[-300:]
         log += vm.program_logs(pid, "404 no rule names this request")
+        # 104000-PRX-0004: the file changed at the console is read again within seconds: the host no longer allowed is
+        # refused; a file that does not parse leaves the last good one in force, and the reverse proxy still answers.
+        changed = json.dumps({"forwardProxy": {"listen": ":3128", "allow": [], "deny": []}, "listen-proxy-http": ":8080",
+                              "rules": {"site.test/app": "!http://pool"}, "balancer-weight": {"http://pool": pool}}, separators=(",", ":"))
+        vm.command(f"write data/unred/config.json {changed}", timeout=20)
+        log += vm.program_logs(pid, "READ AGAIN")
+        require(log, "[UNRED] data/unred/config.json READ AGAIN: 0 ALLOW AND 0 DENY PATTERNS, 2 POOL MEMBERS")
+        assert ask(f"GET http://10.0.2.2:{port}/plain HTTP/1.1\r\n\r\n".encode()).startswith(b"HTTP/1.1 403"), "no longer allowed"
+        vm.command("write data/unred/config.json {not json", timeout=20)
+        log += vm.program_logs(pid, "THE LAST GOOD ONE STAYS")
+        require(log, "REFUSED: THE FILE not JSON within the reader's bounds; THE LAST GOOD ONE STAYS")
+        assert ask(b"GET /app/r9 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse).endswith(b"through the proxy: /r9"), "the last good one stays"
         assert re.search(rf"\[UNRED\] HTTP 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done, UP \d+ DOWN \d+", log), log[-2000:]
         assert re.search(rf"\[UNRED\] TUNNEL 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done", log), log[-2000:]
         require(log, f"-> 10.0.2.2:{closed}: 403 the proxy's rules do not allow this host")
@@ -15444,7 +15456,8 @@ def proxy_check(args, disk):
           "Connection: close, a CONNECT tunnel carried a request both ways, a port the rules do not allow refused 403 and an "
           "https URL without CONNECT 400, each one logged; its reverse proxy (104000-PRX-0002) routed site.test/app into a pool "
           "whose two members took turns, the prefix stripped and X-Forwarded-For set, an https upstream reached through tls with "
-          "its certificate checked, and a request no rule names 404", flush=True)
+          "its certificate checked, and a request no rule names 404; the file changed at the console read again and applied, "
+          "and one that does not parse refused with the last good one in force (104000-PRX-0004)", flush=True)
 
 
 def static_setup_check(args, disk):

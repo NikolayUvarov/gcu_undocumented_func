@@ -36,6 +36,7 @@ const HEAD_MS: u64 = 10_000; // a request head's deadline, from the connection
 const OPEN_MS: u64 = 10_000; // an upstream connection's deadline
 const RESOLVE_MS: u32 = 3000;
 const AGAIN_MS: usize = 10_000; // between tries to listen
+const RELOAD_MS: u64 = 2000; // between looks at the configuration file
 
 fn now() -> u64 { mind::time::uptime_ms() as u64 }
 
@@ -274,7 +275,8 @@ fn end(c: Conn) {
                    if c.target.is_empty() { "-" } else { &c.target }, c.status, why, c.sent_up, c.sent_down, now() - c.since);
 }
 
-fn read_config() -> Result<config::Config, String> {
+// The file's bytes, at most CONFIG_MAX.
+fn read_text() -> Result<Vec<u8>, String> {
     let file = mind::fs::File::open(CONFIG).map_err(|e| format!("{CONFIG} NOT READ: {e:?}"))?;
     let mut text = alloc::vec![0u8; CONFIG_MAX + 1];
     let mut n = 0;
@@ -282,17 +284,28 @@ fn read_config() -> Result<config::Config, String> {
         match file.read_at(n, &mut text[n..]) { Ok(0) => break, Ok(k) => n += k, Err(e) => return Err(format!("{CONFIG} NOT READ: {e:?}")) }
     }
     if n > CONFIG_MAX { return Err(format!("{CONFIG} OVER {CONFIG_MAX} BYTES")); }
-    config::Config::parse(&text[..n]).map_err(|r| format!("{CONFIG} REFUSED: {} {}", if r.key.is_empty() { "THE FILE" } else { &r.key }, r.why))
+    text.truncate(n);
+    Ok(text)
+}
+
+fn parse_config(text: &[u8]) -> Result<config::Config, String> {
+    config::Config::parse(text).map_err(|r| format!("{CONFIG} REFUSED: {} {}", if r.key.is_empty() { "THE FILE" } else { &r.key }, r.why))
+}
+
+// What a configuration's listeners are, to tell a change that waits for a restart.
+fn ports_of(c: &config::Config) -> Vec<(u16, bool)> {
+    let mut ports: Vec<(u16, bool)> = Vec::new();
+    if let Some(f) = &c.forward { ports.push((f.port, false)); }
+    if let Some(r) = &c.reverse { ports.extend(r.ports.iter().map(|p| (*p, true))); }
+    ports
 }
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("unred — unRedirector on MIND Core (104000): the forward proxy of the proxy-only mode, and a reverse proxy over plain HTTP.\nUsage: unred [--check-config]\nReads data/unred/config.json (unred-rs's format, its ported keys).");
     let check = mind::process::args_str().split_whitespace().any(|a| a == "--check-config");
-    let config = match read_config() {
-        Ok(c) => c,
-        Err(e) => { mind::println!("[UNRED] {}", e); return; }
-    };
+    let mut text = match read_text() { Ok(t) => t, Err(e) => { mind::println!("[UNRED] {}", e); return; } };
+    let config = match parse_config(&text) { Ok(c) => c, Err(e) => { mind::println!("[UNRED] {}", e); return; } };
     // Each listener is a socket of the 8 netstack gives a client; each connection takes two of the rest.
     let mut ports: Vec<(u16, bool)> = Vec::new(); // (port, reverse)
     if let Some(f) = &config.forward {
@@ -305,9 +318,9 @@ fn main(_info: &'static BootInfo) {
         ports.extend(r.ports.iter().map(|p| (*p, true)));
     }
     if check { mind::println!("[UNRED] THE CONFIGURATION IS GOOD"); return; }
-    let connections = config.forward.as_ref().map_or(config::CONNECTIONS_MAX, |f| f.connections).min((8 - ports.len()) / 2);
-    let idle_ms = config.forward.as_ref().map_or(300, |f| f.idle_s) as u64 * 1000;
-    let rules = config.forward.as_ref().map(|f| f.rules.clone()).unwrap_or_default();
+    let mut connections = config.forward.as_ref().map_or(config::CONNECTIONS_MAX, |f| f.connections).min((8 - ports.len()) / 2);
+    let mut idle_ms = config.forward.as_ref().map_or(300, |f| f.idle_s) as u64 * 1000;
+    let mut rules = config.forward.as_ref().map(|f| f.rules.clone()).unwrap_or_default();
     let mut health = health::Registry::new(config.reverse.as_ref().and_then(|r| r.health));
     let mut router = config.reverse.map(|r| r.router).unwrap_or_default();
     let mut listeners: Vec<(u32, u16, bool)> = Vec::new();
@@ -322,6 +335,8 @@ fn main(_info: &'static BootInfo) {
         listeners.push((listener, port, reverse));
     }
     let mut conns: Vec<Conn> = Vec::new();
+    let (mut looked, ports_now): (u64, Vec<(u16, bool)>) = (now(), listeners.iter().map(|&(_, p, r)| (p, r)).collect());
+    let mut said = String::new(); // the last refusal or read error logged, so that one is not logged every 2 s
     loop {
         for &(listener, port, reverse) in &listeners {
             if conns.len() >= connections { break; }
@@ -334,6 +349,31 @@ fn main(_info: &'static BootInfo) {
         let mut i = 0;
         while i < conns.len() {
             if step(&mut conns[i], &rules, &mut router, &mut health, idle_ms) { i += 1; } else { end(conns.swap_remove(i)); }
+        }
+        // The file read again when it changed (unred-rs's SIGHUP; MIND has no signals): a good one takes effect for the
+        // next connections, a refused one leaves the last good one in force; the listeners change at the next start.
+        if now() - looked >= RELOAD_MS {
+            looked = now();
+            match read_text() {
+                Ok(t) if t != text => {
+                    text = t;
+                    match parse_config(&text) {
+                        Ok(c) => {
+                            if ports_of(&c) != ports_now { mind::println!("[UNRED] THE LISTENERS CHANGED IN {}: THEY TAKE EFFECT AT THE NEXT START", CONFIG); }
+                            rules = c.forward.as_ref().map(|f| f.rules.clone()).unwrap_or_default();
+                            connections = c.forward.as_ref().map_or(config::CONNECTIONS_MAX, |f| f.connections).min((8 - ports_now.len()) / 2);
+                            idle_ms = c.forward.as_ref().map_or(300, |f| f.idle_s) as u64 * 1000;
+                            health = health::Registry::new(c.reverse.as_ref().and_then(|r| r.health));
+                            router = c.reverse.map(|r| r.router).unwrap_or_default();
+                            mind::println!("[UNRED] {} READ AGAIN: {} ALLOW AND {} DENY PATTERNS, {} POOL MEMBERS", CONFIG, rules.allow.len(), rules.deny.len(), router.members().count());
+                        }
+                        Err(e) => { mind::println!("[UNRED] {}; THE LAST GOOD ONE STAYS", e); said = e; }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) if e != said => { mind::println!("[UNRED] {}; THE LAST GOOD ONE STAYS", e); said = e; }
+                Err(_) => {}
+            }
         }
         mind::time::sleep(2);
     }
