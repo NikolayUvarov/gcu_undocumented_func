@@ -2332,6 +2332,14 @@ def check_tool_check(vm):
     path, log = tool_log(vm, output, "check")
     require(log, "PASS kernel memory unreadable: the read faulted; the program was stopped")
     require(log, "== Boot services")
+    # 000-KRN-0339: check reads the loader's list a page at a time (`list-after`): every program on the disk, past 64 and
+    # past `list`'s 128, is accepted or named as too long to inspect.
+    if (ROOT / vm.disk).is_dir():
+        services = set(re.findall(r'"([^"]+)"', re.search(r"BOOT_SERVICES[^=]*=\s*\[(.*?)\];", (ROOT / "common/abi.rs").read_text(), re.S)[1]))
+        on_disk = {p.stem.lower()[:16] for p in (ROOT / vm.disk).glob("*.elf")} - {"kernel"} - services
+        found = re.search(r"PASS programs on the disk: (\d+) programs accepted(?:; (\d+) long names not checked)?\n", log)
+        assert found and int(found[1]) + int(found[2] or 0) == len(on_disk), (found and found[0], len(on_disk), log[-3000:])
+        print(f"PASS: check: all {len(on_disk)} programs on the disk read from the loader's pages (000-KRN-0339)", flush=True)
     skipped = {name: detail for name, (mark, detail) in rows.items() if mark == "○"}
     print(f"PASS: check: {summary[1]} passed, {summary[2]} failed {failed}, {summary[3]} skipped ({len(rows)} checks) in a table "
           f"of {width} columns, log {path}; skipped: {', '.join(f'{n} ({d})' for n, d in list(skipped.items())[:6])}", flush=True)

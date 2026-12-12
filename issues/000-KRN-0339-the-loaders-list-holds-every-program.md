@@ -1,6 +1,6 @@
 # 000-KRN-0339 — The loader's list holds every program on the disk
 
-**Type:** `loader`, IDL · **Owner:** `KRN` · **Priority:** P2 · **Status:** open (2026-12-09) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.3, MC-12.4
+**Type:** `loader`, IDL · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-12-09), in progress (2026-12-12) · **Blocked by:** — · **Main task:** — · **Constitution:** MC-12.3, MC-12.4
 
 ## Problem
 
@@ -15,6 +15,22 @@
 2. **No silent drop.** `programs()` counts what it could not hold and logs it once.
 3. **The clients.** `libmind` reads the pages. The shell and `wm` are APP's: a request names the new call.
 4. **A test** with more than 128 programs on the disk: copies of one ELF under other names, made by the test on its own disk. `list -l` counts them all.
+
+## Progress (2026-12-12)
+
+The plan's step 1 is made with a cursor instead of a start index, so that the loader needs no heap. It is on `claude/000-KRN-0339-loaders-paged-list`.
+
+- **`loader.wit` 1.12, `list-after: func(name: string<16>, size: u64) -> list<program, 64>`.**
+  - It gives the first 64 programs after (`name`, `size`), in the order of names, then sizes.
+  - A client asks from `""` and 0, then after the last one it got, until a page holds fewer than 64.
+  - The loader keeps one page while it reads the directory once (`common/page.rs`, with no heap). A disk changed between two pages shows no program twice.
+  - Two programs with the same 16-byte name and the same size are listed once.
+- **`list` is unchanged:** the first 128 programs the directory gives. When the disk holds more, the loader logs it once: `[LOADER] list: N PROGRAMS ON THE DISK, THE FIRST 128 GIVEN; list-after GIVES EVERY ONE`.
+- **The client:** `libmind`'s `mind::process::each_program` reads the pages. `check`'s "programs on the disk" reads through it.
+- **Its tests:**
+  - `tests/page_host.rs`: every item once and in order, 300 items in pages of 4, duplicates held once, an empty disk;
+  - the `bench` suite compares `check`'s count with the disk's.
+- **APP's part:** the shell's `list`, `wm`'s menu and `console` still call `list`. The request for them to call `each_program` is APP's to make. Their `000-APP-0170` test fails once the disk's programs reach 128, which aarch64's disk with the fixtures does with `mgit` and `msg` (round 228).
 
 ## Acceptance criteria
 
