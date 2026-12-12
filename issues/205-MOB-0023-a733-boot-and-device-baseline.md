@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS and xHCI Live transfer observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [Live agent state](requests-KRN.md#writable-private-effector-state-on-an-a733-live-boot-mob-2026-12-12), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [msh foreground wait](requests-APP.md#link-console-msh-waits-for-an-existing-foreground-wm-mob-2026-12-12), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS and xHCI Live transfer observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [msh foreground wait](requests-APP.md#link-console-msh-waits-for-an-existing-foreground-wm-mob-2026-12-12), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -207,7 +207,8 @@ Run 12329 started PID 149, reported 37 tasks and exited 0. Log 12330 records
 the path. Operations 12336/12345 then replaced a733_gmac from RAM and restored
 its boot copy. This is volatile developer mode. It grants no evidence of
 persistent updates or normal network-agent enrollment. The image includes
-965467b7f and 0e82bf656. The LNK-0058 post-landing repeat remains due.
+965467b7f and 0e82bf656. The later [LNK-0058 repeat](205-LNK-0058-link-files-on-a-live-boot.md#progress)
+on fc21ab225 after round 228 passed (12695–12700, xHCI).
 
 Both EHCIs reported CAPLENGTH 10, HCIVERSION 0100, HCSPARAMS 00001101 and
 HCCPARAMS 0000A026 in 4096-byte windows (12298). EHCI1 saw hub 1A40:0101
