@@ -199,13 +199,13 @@ impl Model {
                 let lba = if self.card.kind == Kind::Sdhc { arg as u64 } else { arg as u64 / 512 };
                 let data: Vec<Vec<u8>> = (0..blocks as u64).map(|k| self.card.storage.get(lba + k)).collect();
                 self.card.state = State::Data;
-                self.start_read(data, mode & AUTO_CMD12 != 0, lba);
+                self.start_read(data, mode & 1 << 2 != 0, lba);
             }
             (24 | 25, _) => {
                 let r = self.r1(); short(self, r);
                 let lba = if self.card.kind == Kind::Sdhc { arg as u64 } else { arg as u64 / 512 };
                 self.card.state = State::Rcv;
-                self.transfer = Transfer::Write { left: blocks, size: size as usize, words: vec![], lba, auto: mode & AUTO_CMD12 != 0 };
+                self.transfer = Transfer::Write { left: blocks, size: size as usize, words: vec![], lba, auto: mode & 1 << 2 != 0 };
                 self.int |= WRITE_READY;
                 self.present_busy |= WRITE_ENABLE;
             }
@@ -438,11 +438,15 @@ fn sectors_move_through_the_buffer_port() {
     // CMD25 and CMD18 with the controller's CMD12, block count and size set; CMD24 and CMD17 alone.
     let s: Vec<&Seen> = host.bus.seen.iter().filter(|s| matches!(s.index, 17 | 18 | 24 | 25)).collect();
     assert_eq!(s.iter().map(|s| (s.index, s.arg, s.blocks, s.size)).collect::<Vec<_>>(), [(25, 100, 128, 512), (24, 99, 1, 512), (18, 100, 128, 512), (17, 99, 1, 512)]);
-    assert_eq!(s[0].mode, BLOCK_COUNT_ENABLE | MULTI | AUTO_CMD12);
-    assert_eq!(s[2].mode, BLOCK_COUNT_ENABLE | MULTI | AUTO_CMD12 | READ);
+    assert_eq!(s[0].mode, BLOCK_COUNT_ENABLE | MULTI);
+    assert_eq!(s[2].mode, BLOCK_COUNT_ENABLE | MULTI | READ);
     assert_eq!((s[1].mode, s[3].mode), (BLOCK_COUNT_ENABLE, BLOCK_COUNT_ENABLE | READ));
     assert_eq!(s[3].flags, 17 << 8 | RESPONSE_48 | CHECK_CRC | CHECK_INDEX | DATA_PRESENT);
-    assert_eq!(indices(&host.bus.seen).iter().filter(|&&i| i == 12).count(), 2, "the controller's CMD12 after each of several");
+    // After several blocks the driver's own CMD12 (R1b), as U-Boot's: no Auto CMD12.
+    let stops: Vec<&Seen> = host.bus.seen.iter().filter(|s| s.index == 12).collect();
+    assert_eq!(stops.len(), 2);
+    assert!(stops.iter().all(|s| s.flags == 12 << 8 | RESPONSE_48_BUSY | CHECK_CRC | CHECK_INDEX));
+    assert!(host.bus.seen.iter().all(|s| s.mode & 1 << 2 == 0));
     // The last sector, and none past it.
     let end = card.sectors - 1;
     card::write(&mut host, &card, end, 1, &data[..512]).unwrap();
@@ -558,6 +562,16 @@ fn only_the_microsd_host_is_driven() {
     assert!(jlq::refused(jlq::SD_HOST, CAPS | 1 << 30).is_some());
     assert!(jlq::refused(jlq::SD_HOST, CAPS | EIGHT_BIT_BUS).is_some());
     assert_eq!(slot_type(CAPS), 0, "the phone's microSD host says a removable slot");
+}
+
+#[test]
+fn each_command_settles_a_millisecond_as_u_boots_glue_waits() {
+    let (mut host, card) = ready(Kind::Sdhc, Faults::default());
+    let before = (host.clock.ns, host.bus.seen.len());
+    let mut one = vec![0u8; 512];
+    card::read(&mut host, &card, 0, 1, &mut one).unwrap();
+    assert_eq!(host.bus.seen.len(), before.1 + 1);
+    assert!(host.clock.ns - before.0 >= jlq::SETTLE_NS);
 }
 
 #[test]

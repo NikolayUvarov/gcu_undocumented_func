@@ -17,6 +17,8 @@ pub const EMMC_HOST: u64 = 0x3445_8000;
 pub const MAX_HZ: u32 = 25_000_000;
 /// The clock U-Boot leaves (top_crg divider 31), the base when top_crg's register is not lent.
 pub const LEFT_HZ: u32 = 25_000_000;
+/// After each command, as U-Boot's glue waits (SDHCI_QUIRK_WAIT_SEND_CMD); the stock kernel's driver does not.
+pub const SETTLE_NS: u64 = 1_000_000;
 /// The PHY's registers and the vendor area must lie in the page lent.
 pub const SPAN: usize = 0x310;
 
@@ -133,6 +135,8 @@ impl<B: Bus, G: Crg> Platform<B> for Jlq<G> {
     }
     fn base_hz(&self) -> Option<u32> { Some(self.left_hz) }
     fn max_hz(&self) -> u32 { MAX_HZ }
+    // U-Boot's glue sets SDHCI_QUIRK_WAIT_SEND_CMD: 1 ms after each command, as the phone read its card.
+    fn settle_ns(&self) -> u64 { SETTLE_NS }
 }
 
 /// A host this driver refuses, by its physical address and capabilities: any but SD_HOST, and any whose
