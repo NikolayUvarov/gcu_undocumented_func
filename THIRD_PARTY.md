@@ -193,6 +193,21 @@ The SBC test vectors (`bt_host/tests/data/sbc_*.hex`) are this encoder's output.
   `tools/mt6737_uboot/files/`, under U-Boot's GPL-2.0. The result is booted
   from RAM by `fastboot boot` and never written to the tablet or put in a MIND
   disk image; anyone given that image must be given U-Boot's source with it.
+- The experimental [`tools/jr510_uboot/build.sh`](tools/jr510_uboot/build.sh)
+  builds U-Boot for the POCO C40 phone (JLQ JR510, 100005-MOB-0027) from
+  [mainline U-Boot](https://source.denx.de/u-boot/u-boot) v2026.10, commit
+  `5508406582f6f7120dce0c4b3059819a41788db2`, Copyright (C) the U-Boot
+  contributors, GPL-2.0 (most files GPL-2.0+; device trees GPL-2.0+ OR MIT).
+  The source is fetched into a cache outside the repository and is not stored
+  here. What is here is our change to it: `tools/jr510_uboot/mind.patch` and the
+  files under `tools/jr510_uboot/files/`, under U-Boot's GPL-2.0. The microSD
+  glue (`files/drivers/mmc/jlq_sdhci.c`) takes register offsets and the order of
+  the steps from the `sdhci-jlq` driver in Xiaomi's GPL-2.0 kernel for this phone
+  (`MiCode/Xiaomi_Kernel_OpenSource`, branch `frost-r-oss`); no code is copied.
+  The result is written to the phone's `boot_a` partition, the only copy outside
+  the build machine. It is never put in a MIND disk image, and anyone given it
+  must be given U-Boot's source with it. No file of the phone's firmware is used
+  or stored.
 
 - OVMF (EDK II UEFI firmware, BSD-2-Clause-Patent) to boot QEMU; installed by the system package manager or placed next to the launch scripts.
 - QEMU, Rust toolchain, Python.

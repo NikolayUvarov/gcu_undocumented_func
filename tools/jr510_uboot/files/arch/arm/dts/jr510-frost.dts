@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * The POCO C40 (Xiaomi frost, JLQ JR510) for MIND Core's U-Boot (100005-MOB-0027).
+ * The stock bootloader starts U-Boot from boot_a at EL2; memory and the reserved
+ * ranges come from its tree in x0 at run time (board/jlq/jr510/jr510.c). This tree
+ * names only what U-Boot drives: the D32's scanout, the console UART, the PMIC over
+ * SPMI and the microSD host. The eMMC host is left out on purpose: U-Boot never
+ * touches it. Addresses are from the stock tree of MIUI V13.0.17.0.RGFRUXM.
+ */
+
+/dts-v1/;
+
+/ {
+	model = "Xiaomi POCO C40 (frost, JLQ JR510)";
+	compatible = "xiaomi,frost", "jlq,jr510";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	aliases {
+		mmc0 = &sdhc_sd;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Mali-D32 layer 0 as the bootloader leaves it (the probe, 2026-12-12): XRGB8888, stride 2880. */
+		framebuffer0: framebuffer@a0000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xa0000000 0x0 0x488280>;
+			width = <720>;
+			height = <1650>;
+			stride = <2880>;
+			format = "x8r8g8b8";
+			status = "okay";
+		};
+	};
+
+	/* Replaced at run time by the bootloader's ranges; here for the tools that read the tree. */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0xc0000000>;
+	};
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	/* MPIDR 0x400 is the boot CPU (the probe read 0x81000400). */
+	cpus {
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		cpu@0 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x0 0x000>; enable-method = "psci"; };
+		cpu@100 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x0 0x100>; enable-method = "psci"; };
+		cpu@200 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x0 0x200>; enable-method = "psci"; };
+		cpu@300 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x0 0x300>; enable-method = "psci"; };
+		cpu@400 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x0 0x400>; enable-method = "psci"; };
+		cpu@500 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x0 0x500>; enable-method = "psci"; };
+		cpu@600 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x0 0x600>; enable-method = "psci"; };
+		cpu@700 { device_type = "cpu"; compatible = "arm,cortex-a55"; reg = <0x0 0x700>; enable-method = "psci"; };
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <1 13 4>, <1 14 4>, <1 11 4>, <1 10 4>;
+		clock-frequency = <19200000>;
+	};
+
+	gic: interrupt-controller@30800000 {
+		compatible = "arm,gic-v3";
+		#interrupt-cells = <3>;
+		interrupt-controller;
+		reg = <0x0 0x30800000 0x0 0x10000>, <0x0 0x30840000 0x0 0x100000>;
+		interrupts = <1 9 4>;
+	};
+
+	/*
+	 * The console UART the stock kernel uses for earlycon; its clock is pll_comm / 8 = 100 MHz.
+	 * Disabled: nothing is wired to it on the phone, and a stalled UART would stop U-Boot before
+	 * the screen console. For a serial console as well: "okay" here, alias serial0 = &uart_com
+	 * and stdout-path = "serial0:115200n8" in /chosen (U-Boot binds the stdout-path node even
+	 * when it is disabled, so both stay out until then).
+	 */
+	uart_com: serial@3450f000 {
+		compatible = "snps,dw-apb-uart", "ns16550a";
+		reg = <0x0 0x3450f000 0x0 0x1000>;
+		reg-shift = <2>;
+		reg-io-width = <4>;
+		clock-frequency = <100000000>;
+		interrupts = <0 47 4>;
+		status = "disabled";
+	};
+
+	/* The PMIC arbiter: Qualcomm's v5 layout, execution environment 0 (the stock tree). */
+	spmi@21c40000 {
+		compatible = "qcom,spmi-pmic-arb";
+		reg = <0x0 0x21c40000 0x0 0x1100>,
+		      <0x0 0x21e00000 0x0 0x2000000>,
+		      <0x0 0x23e00000 0x0 0x100000>,
+		      <0x0 0x23f00000 0x0 0xa0000>,
+		      <0x0 0x21c0a000 0x0 0x26000>;
+		reg-names = "core", "chnls", "obsrvr", "intr", "cnfg";
+		qcom,ee = <0>;
+		qcom,channel = <0>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		/* PM6125, slave 0: the keys, the reboot reason, the microSD's supplies. */
+		pm6125: pmic@0 {
+			compatible = "qcom,pm6125", "qcom,spmi-pmic";
+			reg = <0x0 0x0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			pon@800 {
+				compatible = "qcom,pm8998-pon";
+				reg = <0x800>;
+
+				pwrkey {
+					compatible = "qcom,pm8941-pwrkey";
+					linux,code = <116>;
+				};
+
+				resin {
+					compatible = "qcom,pm8941-resin";
+					linux,code = <114>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * The microSD host (sd0). Disabled here: jr510.c binds it only when the boot script asks,
+	 * after the screen console is up, so a fault in it shows on the screen. The card's supply is
+	 * PM6125 L22 at 2.95 V, the I/O supply L5; the card clock comes from top_crg, gated in hblk.
+	 */
+	sdhc_sd: mmc@34456000 {
+		compatible = "jlq,sdhci-jlq";
+		reg = <0x0 0x34456000 0x0 0x1000>;
+		interrupts = <0 38 4>;
+		bus-width = <4>;
+		max-frequency = <25000000>;
+		no-1-8-v;
+		broken-cd;
+		mind,pmic = <&pm6125>;
+		mind,vmmc-ldo = <0x5500 2950>;
+		mind,vqmmc-ldo = <0x4400 2950>;
+		mind,top-crg = <0x34511000 0x198 0x108>;
+		mind,hblk = <0x34459000>;
+		mind,pinctrl = <0x34501000 29 35>;
+		mind,cd-pin = <0x3450d000 35>;
+		status = "disabled";
+	};
+};

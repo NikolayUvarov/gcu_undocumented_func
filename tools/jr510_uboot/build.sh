@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Builds U-Boot for the POCO C40 (JLQ JR510) and the boot image its bootloader starts from boot_a (100005-MOB-0027).
+# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check]
+#   --out <dir>   where u-boot.bin and uboot-jr510.img go (default: dist/jr510)
+#   --work <dir>  where the U-Boot sources are fetched and built (default: ~/.cache/mind/jr510-uboot)
+#   --no-check    do not compare u-boot.bin's SHA-256 with the one recorded below (a new toolchain, a changed patch)
+# The sources are fetched at the pinned release, never stored in this repository: mainline U-Boot,
+# mind.patch on top, then the files under files/ (our board code, tree, SD host glue, configuration, environment).
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+
+# Mainline U-Boot v2026.10 (GPL-2.0+, THIRD_PARTY.md).
+UBOOT_URL="https://source.denx.de/u-boot/u-boot.git"
+UBOOT_TAG="v2026.10"
+UBOOT_COMMIT="5508406582f6f7120dce0c4b3059819a41788db2"
+DEFCONFIG="jr510_frost_defconfig"
+# u-boot.bin from the pinned release, mind.patch and files/, built with Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0.
+UBOOT_SHA256="ab48415307461b72f501272f9a4502f8904be59f9c49ad89d218a218b3dbaa21"
+CROSS="${CROSS_COMPILE:-aarch64-linux-gnu-}"
+
+OUT="$REPO/dist/jr510"
+WORK="${HOME}/.cache/mind/jr510-uboot"
+CHECK=1
+while (($#)); do
+    case "$1" in
+        --out) OUT="$(realpath -m "${2:?--out <dir>}")"; shift 2 ;;
+        --work) WORK="$(realpath -m "${2:?--work <dir>}")"; shift 2 ;;
+        --no-check) CHECK=0; shift ;;
+        *) echo "build.sh: unknown option $1 (the usage is at the top of the script)" >&2; exit 1 ;;
+    esac
+done
+
+SRC="$WORK/src"
+BUILD="$WORK/build"
+mkdir -p "$WORK" "$OUT"
+
+# Fetch the pinned release into a clean tree; a tree at another commit or with other changes is made again.
+if [[ ! -d $SRC/.git ]]; then
+    git init -q "$SRC"
+    git -C "$SRC" remote add origin "$UBOOT_URL"
+fi
+if ! git -C "$SRC" cat-file -e "$UBOOT_COMMIT^{commit}" 2>/dev/null; then
+    echo ">>> Fetching $UBOOT_URL $UBOOT_TAG"
+    git -C "$SRC" fetch -q --depth 1 origin tag "$UBOOT_TAG"
+fi
+git -C "$SRC" cat-file -e "$UBOOT_COMMIT^{commit}" || { echo "$UBOOT_TAG is not $UBOOT_COMMIT on $UBOOT_URL" >&2; exit 1; }
+git -C "$SRC" checkout -q --force --detach "$UBOOT_COMMIT"
+git -C "$SRC" clean -q -fdx
+[[ "$(git -C "$SRC" rev-parse HEAD)" == "$UBOOT_COMMIT" ]] || { echo "The tree is not at $UBOOT_COMMIT" >&2; exit 1; }
+
+echo ">>> Applying mind.patch and files/"
+git -C "$SRC" apply --whitespace=nowarn "$HERE/mind.patch"
+cp -r "$HERE/files/." "$SRC/"
+
+echo ">>> Building $DEFCONFIG"
+export SOURCE_DATE_EPOCH
+SOURCE_DATE_EPOCH="$(git -C "$SRC" log -1 --format=%ct)"
+rm -rf "$BUILD"
+make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" "$DEFCONFIG"
+make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" -j"$(nproc)" u-boot.bin
+
+# The checks: the kernel-style build at the bootloader's address, no environment on a disk, no MMC writes.
+grep -q '^CONFIG_TARGET_JR510=y' "$BUILD/.config"
+grep -q '^CONFIG_TEXT_BASE=0xC0080000' "$BUILD/.config"
+grep -q '^CONFIG_POSITION_INDEPENDENT=y' "$BUILD/.config"
+grep -q '^CONFIG_LINUX_KERNEL_IMAGE_HEADER=y' "$BUILD/.config"
+grep -q '^CONFIG_ENV_IS_NOWHERE=y' "$BUILD/.config"
+if grep '^CONFIG_ENV_IS_IN_MMC=y\|^CONFIG_CMD_SAVEENV=y\|^CONFIG_FAT_WRITE=y\|^CONFIG_MMC_WRITE=y\|^CONFIG_WDT=y\|^CONFIG_CMD_MMC_SWRITE=y' "$BUILD/.config"; then
+    echo "The configuration may write a disk or arm the watchdog: refused" >&2
+    exit 1
+fi
+cp "$BUILD/u-boot.bin" "$OUT/u-boot.bin"
+SUM="$(sha256sum "$OUT/u-boot.bin" | cut -d' ' -f1)"
+echo ">>> u-boot.bin: $(stat -c %s "$OUT/u-boot.bin") bytes, SHA-256 $SUM"
+if [[ $CHECK == 1 && $SUM != "$UBOOT_SHA256" ]]; then
+    echo "u-boot.bin's SHA-256 is not the recorded $UBOOT_SHA256 (another toolchain? --no-check builds it anyway)" >&2
+    exit 1
+fi
+
+echo ">>> The boot image: gzip'd, Android header v3, as tools/jr510_probe wraps its Image"
+python3 "$REPO/tools/jr510_probe/build.py" --out "$OUT" --uboot "$OUT/u-boot.bin"
+echo ">>> Write it (fastboot mode): sudo fastboot flash boot_a $OUT/uboot-jr510.img && sudo fastboot reboot"

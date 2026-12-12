@@ -1,6 +1,6 @@
 # 100005-MOB-0027 — The POCO C40 (JLQ JR510): how its bootloader boots, and a probe for its screen
 
-**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P2 · **Status:** in progress (2026-12-12: the bootloader is JLQ's EDK2 UEFI and refuses `fastboot boot`. The probe is built and passes in QEMU, and has not run on the phone yet) · **Blocked by:** the maintainer's decision on a boot path (writing `boot_b` and switching to slot b once) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P2 · **Status:** in progress (2026-12-12: the probe ran from `boot_a`; mainline U-Boot for the phone is built and passes in QEMU, and has not run on the phone yet) · **Blocked by:** the maintainer's hands, once: the phone into fastboot · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -198,8 +198,12 @@ Ways to make it safe:
 
 - [x] How this bootloader takes an image is recorded: JLQ's EDK2 UEFI (ABL-style), header v3 with vendor_boot, a gzip'd kernel at base 0xC0000000, and `fastboot boot` refused (checked on the phone).
 - [x] A probe is built that finds the framebuffer from the D32 and the DTB and names the outcome by colour; it passes in QEMU.
-- [ ] The probe runs on the phone, and its screen is read and photographed: the EL, the DTB, the scanout layer and its format, the command line.
+- [x] The probe runs on the phone, and its screen is read and photographed: the EL, the DTB, the scanout layer and its format, the command line.
 - [x] The path to MIND's EFI loader is recommended, with its unknowns.
+- [ ] U-Boot runs from `boot_a` on the phone: its console on the D32 layer, the memory and reserved ranges from the bootloader's tree.
+- [ ] U-Boot returns the phone to fastboot by itself (the reboot reason, or Volume Down).
+- [ ] U-Boot reads the microSD card.
+- [ ] U-Boot starts MIND's `/EFI/BOOT/BOOTAA64.EFI` from the card.
 
 ## Related
 
@@ -244,3 +248,54 @@ ALIVE 9142.. T=8555
 - **Boot arguments:** `earlycon=uart8250,mmio32,0x3450F000`, `console=jlqttys1,115200n8`, the boot device `34458000.sdhci`, `androidboot.dtbo_idx=6,14,17`.
 
 **Next:** a U-Boot with EFI as the kernel in `boot_a`, entered the same way, with the D32 layer as its `simple-framebuffer`; MIND's `BOOTAA64.EFI` from microSD (sdhci@34456000).
+
+## Progress (2026-12-12): mainline U-Boot for the phone, built and run in QEMU
+
+[`tools/jr510_uboot/`](../tools/jr510_uboot/README.md) builds mainline U-Boot v2026.10 (pinned, SHA-256 checked) as the kernel of a header-v3 boot image for `boot_a`, as `tools/mt6737_uboot/` does for the tablet. The image is `uboot-jr510.img` (U-Boot `ab484153…`, image `dd53ea5b…`); two builds came out the same.
+
+**What it does:**
+- It starts at EL2 on the stock TF-A and initialises no DRAM, PLL or clock.
+- It keeps x0 and paints mark 0 at its first instruction. The marks 0–6 in the bottom row of the screen show how far it got before its console.
+- It takes the memory, the reserved ranges and `/memreserve/` from the tree in x0, with the ranges of the stock tree as a fallback:
+  - the no-map ranges stay out of its MMU map;
+  - every range in DRAM is kept out of lmb and marked reserved in the EFI memory map;
+  - every range goes into the OS's tree as no-map;
+  - U-Boot relocates below 4 GiB, under any range reserved there.
+- Its console is the D32 layer at 0xA0000000 as a `simple-framebuffer`, which also gives EFI a GOP.
+- The UART is described but disabled: nothing is wired to it, and a stalled UART would stop U-Boot before the screen.
+- **The keys and the reboot reason** go through the PMIC (PM6125 on Qualcomm's SPMI arbiter v5 at 0x21c40000, as in the stock tree), with U-Boot's own `spmi-msm`, `pmic_qcom` and `button-qcom-pmic` drivers:
+  - Volume Down is PON `RESIN`;
+  - `mind_fastboot` writes 3 to PM6125 0x6140 and resets through PSCI.
+- **The microSD host** (sd0, a Synopsys DWC MSHC) has a small glue, `jlq_sdhci.c`, following the stock `sdhci-jlq` driver:
+  - it opens the gates and releases the reset in hblk (0x34459000);
+  - the card clock is top_crg 0x198's divider of the 800 MHz `pll_comm`, with the SDHCI divider at 0;
+  - it sets the PHY's drive delay line and bypasses the sample delay line;
+  - the card supply is PM6125 L22 at 2.95 V, the I/O supply L5;
+  - the pins are those of the stock tree;
+  - transfers are PIO.
+
+  It is bound only when the boot script asks, after the console is up. It refuses the eMMC host, which U-Boot's tree does not even describe. `CONFIG_MMC_WRITE` is off, so no card can be written. No environment is kept on a disk.
+- **The boot script:**
+  1. Volume Down sends the phone to fastboot at once;
+  2. it probes the microSD and starts `/EFI/BOOT/BOOTAA64.EFI` from `mmc 0:1`, MIND's image's boot partition;
+  3. with no loader, it shows its facts (`mind_info`), counts down 60 s and resets into fastboot.
+
+  If the reason still reads 3 when U-Boot starts, the bootloader did not act on it, and the automatic return stays off so that the phone cannot loop.
+
+**How the stock bootloader enters fastboot**, read from its JR510Dxe module (disassembly of the V13.0.17.0 `uboot` image, not run):
+- It reads PM6125 0x6140 and copies it to PON 0x850.
+- Reason 3 gives boot mode 2, which is fastboot; so do 5 and 6. Reason 2 and the Volume Up GPIO give mode 1, recovery.
+- With no reason, PON `RT_STS` (0x810) bit 1, Volume Down, also gives mode 2.
+- The mode goes to bits 23:20 of 0x34510F00.
+- Other modules clear 0x6140 and 0x8D0.
+
+This matches the stock kernel's `jlq-poweroff.c`, which writes 3 there for `reboot bootloader`.
+
+**In QEMU** (`virt`, EL2, Cortex-A55, 4 GiB, the phone's registers in the empty PCIe window), with the stock tree of V13.0.17.0 in x0:
+- U-Boot reaches its console on the framebuffer;
+- it reads the memory and the 19 reserved ranges and keeps them;
+- `efidebug memmap` shows them as `ReservedMemory`, and `bootefi hello` runs with a Graphics Output protocol.
+
+The PMIC, the keys and the SD host fail there, as they must. This is evidence for QEMU only (MC-12.1). It says nothing about the phone's SPMI arbiter, its SD host or its bootloader.
+
+**Next:** run it on the phone. This needs the maintainer once, to put the phone into fastboot. If the return works, the later cycles come back by themselves.

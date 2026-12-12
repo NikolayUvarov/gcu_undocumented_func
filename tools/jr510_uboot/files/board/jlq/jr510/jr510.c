@@ -1,0 +1,587 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * MIND Core: U-Boot on the POCO C40 (Xiaomi frost, JLQ JR510), the kernel of boot_a (100005-MOB-0027).
+ * The stock bootloader (JLQ's EDK2 UEFI) starts U-Boot at EL2 with its device tree in x0; DRAM,
+ * clocks, the PMIC and the display stay as it left them. Its tree gives the memory and the reserved
+ * ranges: no-map ranges are left out of the MMU map, and every range is kept out of U-Boot's
+ * allocator, out of the EFI memory map (as reserved) and is passed on in the OS's tree.
+ * Coloured marks in the bottom row of the screen tell how far U-Boot got before its screen console:
+ * 0 first instruction (white), 1 C code (orange), 2 the bootloader's tree read (yellow), 3 memory
+ * set (lime), 4 relocated, driver model up (green), 5 reserved ranges kept (cyan), 6 MMC layer up
+ * (blue). A red bar above them means U-Boot stopped on an error. The console then clears the screen.
+ */
+
+#include <button.h>
+#include <command.h>
+#include <console.h>
+#include <cpu_func.h>
+#include <dm.h>
+#include <dm/device-internal.h>
+#include <efi_loader.h>
+#include <env.h>
+#include <event.h>
+#include <fdt_support.h>
+#include <fdtdec.h>
+#include <init.h>
+#include <lmb.h>
+#include <sysreset.h>
+#include <time.h>
+#include <asm/armv8/mmu.h>
+#include <asm/global_data.h>
+#include <asm/io.h>
+#include <asm/system.h>
+#include <dm/lists.h>
+#include <dm/root.h>
+#include <linux/delay.h>
+#include <linux/libfdt.h>
+#include <linux/sizes.h>
+#include <power/pmic.h>
+
+DECLARE_GLOBAL_DATA_PTR;
+
+/* The scanout of Mali-D32 layer 0 as the bootloader leaves it (the probe, 2026-12-12). */
+#define FB_BASE			0xA0000000UL
+#define FB_W			720
+#define FB_H			1650
+#define FB_STRIDE		2880
+#define D32_LAYER0		0x30600400UL
+#define D32_LAYER_CTRL		0xD0
+#define D32_LAYER_P0		0x100
+/* DRAM when the bootloader's tree is missing: 3 GiB from 0x80000000 (the probe). */
+#define DRAM_BASE		0x80000000UL
+#define DRAM_SIZE		0xC0000000UL
+#define DRAM_END		(DRAM_BASE + DRAM_SIZE)
+/* U-Boot stays below 4 GiB. */
+#define RAM_TOP_LIMIT		0x100000000ULL
+/* The AP watchdog (DesignWare); the bootloader leaves it off. */
+#define WDT_BASE		0x30707000UL
+/* PM6125 RTC alarm data: the stock kernel writes the reboot reason here (jlq-poweroff.c). */
+#define PM_REBOOT_REASON	0x6140
+#define REBOOT_BOOTLOADER	3
+/* PON registers the stock bootloader prints at boot: the reason and its counter. */
+#define PM_PON_REASON1		0x0808
+#define PM_PON_84C		0x084C
+
+#define MAX_MEM			4
+#define MAX_RSV			40
+#define MAX_MAP			(MAX_MEM + MAX_RSV + 2)
+
+struct mind_range {
+	u64 base;
+	u64 size;
+	bool nomap;
+	char name[28];
+};
+
+/* In .data: written before relocation, copied with the image. mind_prev_fdt is set by mind_entry.S. */
+ulong mind_prev_fdt __section(".data");
+static struct mind_range mem[MAX_MEM] __section(".data");
+static int mem_count __section(".data");
+static struct mind_range rsv[MAX_RSV] __section(".data");
+static int rsv_count __section(".data");
+static int from_dtb __section(".data");
+static struct mm_region jr510_mem_map[MAX_MAP] __section(".data");
+struct mm_region *mem_map = jr510_mem_map;
+
+/* The ranges the stock tree of V13.0.17.0 reserves, used only when the bootloader's tree is not found. */
+static const struct mind_range known_rsv[] = {
+	{ 0x80000000, 0x8000000, true, "modem" },
+	{ 0x88000000, 0x200000, true, "qbl" },
+	{ 0x88200000, 0x100000, true, "msadp" },
+	{ 0x88300000, 0x200000, true, "smem" },
+	{ 0x88700000, 0x200000, true, "wlan_msa" },
+	{ 0x90000000, 0x200000, true, "atf" },
+	{ 0x90200000, 0x5000000, true, "jtee" },
+	{ 0x95400000, 0x2000000, true, "adsp_mem_1" },
+	{ 0x97400000, 0x400000, false, "adsp_mem_2" },
+	{ 0x97800000, 0x400000, true, "adsp_mem_3" },
+	{ 0x98000000, 0x200000, true, "bridge_share_mem" },
+	{ 0x98200000, 0x100000, true, "sshub_share_mem" },
+	{ 0x98300000, 0x500000, true, "npu_reserved" },
+	{ 0xA0000000, 0xC00000, false, "logo_mem_region" },
+	{ 0xA0C00000, 0x1A00000, false, "sdi" },
+	{ 0xA2600000, 0x80000, false, "cm4_dump_mem" },
+	{ 0xE0000000, 0x400000, false, "ramoops" },
+};
+
+/* Draws mark n (0..7) in the bottom row: 72x64 at x = 16 + 88n, y = 1550. */
+void mind_mark(int n, u32 colour)
+{
+	ulong x0 = 16 + n * 88, y0 = FB_H - 100, x, y;
+
+	for (y = y0; y < y0 + 64; y++)
+		for (x = x0; x < x0 + 72; x++)
+			writel(colour, FB_BASE + y * FB_STRIDE + x * 4);
+	flush_dcache_range(FB_BASE + y0 * FB_STRIDE, FB_BASE + (y0 + 64) * FB_STRIDE);
+}
+
+/* bootstage_error (a hang, a panic) paints a red bar above the marks. */
+void show_boot_progress(int val)
+{
+	ulong x, y;
+
+	if (val >= 0)
+		return;
+	for (y = FB_H - 160; y < FB_H - 120; y++)
+		for (x = 0; x < FB_W; x++)
+			writel(0xFFE00000, FB_BASE + y * FB_STRIDE + x * 4);
+	flush_dcache_range(FB_BASE + (FB_H - 160) * FB_STRIDE, FB_BASE + (FB_H - 120) * FB_STRIDE);
+}
+
+/* The bootloader's tree, if x0 pointed at one in DRAM. */
+static const void *prev_fdt(void)
+{
+	const void *fdt = (const void *)mind_prev_fdt;
+
+	/* From 1 GiB: QEMU's virt machine, which the host test uses, puts its tree there. */
+	if (mind_prev_fdt < SZ_1G || mind_prev_fdt >= DRAM_END || (mind_prev_fdt & 7) || fdt_check_header(fdt))
+		return NULL;
+	return fdt;
+}
+
+static u64 read_cells(const fdt32_t *p, int cells)
+{
+	u64 v = 0;
+
+	while (cells--)
+		v = (v << 32) | fdt32_to_cpu(*p++);
+	return v;
+}
+
+static void add_rsv(u64 base, u64 size, bool nomap, const char *name)
+{
+	if (!size || rsv_count >= MAX_RSV)
+		return;
+	rsv[rsv_count].base = base;
+	rsv[rsv_count].size = size;
+	rsv[rsv_count].nomap = nomap;
+	strlcpy(rsv[rsv_count].name, name, sizeof(rsv[rsv_count].name));
+	rsv_count++;
+}
+
+/* Reads /memory, /reserved-memory (static ranges) and /memreserve/ from the bootloader's tree. */
+static void read_prev_fdt(void)
+{
+	const void *fdt = prev_fdt();
+	int node, len, ac, sc, rac, rsc, i;
+	const fdt32_t *reg;
+
+	if (from_dtb || mem_count)
+		return;
+	if (fdt) {
+		ac = fdt_address_cells(fdt, 0);
+		sc = fdt_size_cells(fdt, 0);
+		fdt_for_each_subnode(node, fdt, 0) {
+			const char *type = fdt_getprop(fdt, node, "device_type", NULL);
+
+			if (!type || strcmp(type, "memory"))
+				continue;
+			reg = fdt_getprop(fdt, node, "reg", &len);
+			for (i = 0; reg && (i + ac + sc) * 4 <= len && mem_count < MAX_MEM; i += ac + sc) {
+				u64 base = read_cells(reg + i, ac), size = read_cells(reg + i + ac, sc);
+
+				if (!size)
+					continue;
+				mem[mem_count].base = base;
+				mem[mem_count].size = size;
+				strlcpy(mem[mem_count].name, "memory", sizeof(mem[0].name));
+				mem_count++;
+			}
+		}
+		node = fdt_path_offset(fdt, "/reserved-memory");
+		if (node >= 0) {
+			int sub;
+
+			rac = fdt_address_cells(fdt, node);
+			rsc = fdt_size_cells(fdt, node);
+			fdt_for_each_subnode(sub, fdt, node) {
+				reg = fdt_getprop(fdt, sub, "reg", &len);
+				for (i = 0; reg && (i + rac + rsc) * 4 <= len; i += rac + rsc)
+					add_rsv(read_cells(reg + i, rac), read_cells(reg + i + rac, rsc),
+						fdt_getprop(fdt, sub, "no-map", NULL) != NULL,
+						fdt_get_name(fdt, sub, NULL));
+			}
+		}
+		for (i = 0; i < fdt_num_mem_rsv(fdt); i++) {
+			u64 base, size;
+
+			if (!fdt_get_mem_rsv(fdt, i, &base, &size))
+				add_rsv(base, size, true, "memreserve");
+		}
+		from_dtb = 1;
+	}
+	if (!mem_count) {
+		mem[0].base = DRAM_BASE;
+		mem[0].size = DRAM_SIZE;
+		strlcpy(mem[0].name, "memory (default)", sizeof(mem[0].name));
+		mem_count = 1;
+	}
+	if (!fdt)
+		for (i = 0; i < ARRAY_SIZE(known_rsv); i++)
+			add_rsv(known_rsv[i].base, known_rsv[i].size, known_rsv[i].nomap, known_rsv[i].name);
+}
+
+/* The MMU map: devices below DRAM, then DRAM without the no-map ranges, so nothing speculates into them. */
+static void build_mem_map(void)
+{
+	struct mind_range cut[MAX_RSV];
+	int n = 0, m = 0, i, j;
+
+	for (i = 0; i < rsv_count; i++)
+		if (rsv[i].nomap)
+			cut[n++] = rsv[i];
+	for (i = 1; i < n; i++)
+		for (j = i; j > 0 && cut[j].base < cut[j - 1].base; j--) {
+			struct mind_range t = cut[j];
+
+			cut[j] = cut[j - 1];
+			cut[j - 1] = t;
+		}
+
+	jr510_mem_map[m].virt = jr510_mem_map[m].phys = 0;
+	jr510_mem_map[m].size = DRAM_BASE;
+	jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) | PTE_BLOCK_NON_SHARE |
+				 PTE_BLOCK_PXN | PTE_BLOCK_UXN;
+	m++;
+	for (i = 0; i < mem_count; i++) {
+		u64 start = ALIGN(mem[i].base, SZ_4K), end = ALIGN_DOWN(mem[i].base + mem[i].size, SZ_4K);
+
+		for (j = 0; j <= n && m < MAX_MAP - 1; j++) {
+			u64 hole = j < n ? ALIGN_DOWN(cut[j].base, SZ_4K) : end;
+			u64 next = j < n ? ALIGN(cut[j].base + cut[j].size, SZ_4K) : end;
+
+			if (hole > end)
+				hole = end;
+			if (hole > start) {
+				jr510_mem_map[m].virt = jr510_mem_map[m].phys = start;
+				jr510_mem_map[m].size = hole - start;
+				jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) | PTE_BLOCK_INNER_SHARE;
+				m++;
+			}
+			if (next > start)
+				start = next;
+			if (start >= end)
+				break;
+		}
+	}
+	jr510_mem_map[m].virt = jr510_mem_map[m].phys = 0;
+	jr510_mem_map[m].size = 0;
+	jr510_mem_map[m].attrs = 0;
+}
+
+/* Many small ranges need more tables than the default estimate. */
+u64 get_page_table_size(void)
+{
+	return SZ_2M;
+}
+
+/* The first C code. */
+int mach_cpu_init(void)
+{
+	mind_mark(1, 0xFFFF8000);	/* orange */
+	return 0;
+}
+
+int board_early_init_f(void)
+{
+	read_prev_fdt();
+	mind_mark(2, 0xFFFFFF00);	/* yellow: the bootloader's tree read */
+	return 0;
+}
+
+int dram_init(void)
+{
+	read_prev_fdt();
+	build_mem_map();
+	gd->ram_base = mem[0].base;
+	gd->ram_size = mem[0].size;
+	mind_mark(3, 0xFF80FF00);	/* lime: memory set */
+	return 0;
+}
+
+int dram_init_banksize(void)
+{
+	int i;
+
+	for (i = 0; i < CONFIG_NR_DRAM_BANKS; i++) {
+		gd->dram[i].start = i < mem_count ? mem[i].base : 0;
+		gd->dram[i].size = i < mem_count ? mem[i].size : 0;
+	}
+	return 0;
+}
+
+/* Below 4 GiB and below any reserved range in the 256 MiB under the top. */
+phys_addr_t board_get_usable_ram_top(phys_size_t total_size)
+{
+	u64 top = min_t(u64, mem[0].base + mem[0].size, RAM_TOP_LIMIT);
+	bool moved = true;
+	int i;
+
+	while (moved) {
+		moved = false;
+		for (i = 0; i < rsv_count; i++) {
+			u64 b = rsv[i].base, e = rsv[i].base + rsv[i].size;
+
+			if (b < top && e > top - SZ_256M && b >= mem[0].base + SZ_256M) {
+				top = ALIGN_DOWN(b, SZ_2M);
+				moved = true;
+			}
+		}
+	}
+	return top;
+}
+
+int board_init(void)
+{
+	mind_mark(4, 0xFF00C000);	/* green: relocated, driver model up */
+	return 0;
+}
+
+static int kept_ok __section(".data");
+static int kept_bad __section(".data");
+
+static bool in_dram(u64 base, u64 size)
+{
+	int i;
+
+	for (i = 0; i < mem_count; i++)
+		if (base < mem[i].base + mem[i].size && base + size > mem[i].base)
+			return true;
+	return false;
+}
+
+static void keep_range(const char *name, u64 base, u64 size)
+{
+	phys_addr_t addr = base;
+	efi_status_t eret = EFI_SUCCESS;
+	int ret;
+
+	/* A range outside DRAM (adsp_mem_4 is in SRAM) is nobody's to allocate. */
+	if (!in_dram(base, size))
+		return;
+	ret = lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &addr, size, LMB_NOMAP);
+
+	/* After lmb (which tells EFI "boot services data"), EFI is told "reserved": the OS never takes it. */
+	if (IS_ENABLED(CONFIG_EFI_LOADER))
+		eret = efi_add_memory_map(base, size, EFI_RESERVED_MEMORY_TYPE);
+	if (ret || eret != EFI_SUCCESS) {
+		printf("MIND: %s %09llx +%08llx not kept: lmb %d efi %lu\n", name, base, size, ret,
+		       (ulong)(eret & ~EFI_ERROR_MASK));
+		kept_bad++;
+	} else {
+		kept_ok++;
+	}
+}
+
+/* Every reserved range out of lmb and the EFI map; the bootloader's tree kept for reading. */
+int board_early_init_r(void)
+{
+	const void *fdt = prev_fdt();
+	int i;
+
+	mind_mark(5, 0xFF00FFFF);	/* cyan: reserved ranges kept */
+	for (i = 0; i < rsv_count; i++)
+		keep_range(rsv[i].name, rsv[i].base, rsv[i].size);
+	if (fdt)
+		keep_range("bootloader's tree", ALIGN_DOWN(mind_prev_fdt, SZ_4K),
+			   ALIGN(fdt_totalsize(fdt) + (mind_prev_fdt & (SZ_4K - 1)), SZ_4K));
+	return 0;
+}
+
+static int mind_after_mmc(void)
+{
+	mind_mark(6, 0xFF4080FF);	/* blue: the MMC layer up, the console next */
+	return 0;
+}
+EVENT_SPY_SIMPLE(EVT_SETTINGS_R, mind_after_mmc);
+
+/* The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host enabled. */
+int ft_board_setup(void *blob, struct bd_info *bd)
+{
+	int i, node, ret;
+
+	for (i = 0; i < rsv_count; i++) {
+		struct fdt_memory r = { .start = rsv[i].base, .end = rsv[i].base + rsv[i].size - 1 };
+
+		ret = fdtdec_add_reserved_memory(blob, rsv[i].name, &r, NULL, 0, NULL,
+						 FDTDEC_RESERVED_MEMORY_NO_MAP);
+		if (ret)
+			printf("MIND: the OS tree lacks reserved %s: %d\n", rsv[i].name, ret);
+	}
+	node = fdt_path_offset(blob, "/mmc@34456000");
+	if (node >= 0)
+		fdt_setprop_string(blob, node, "status", "okay");
+	return 0;
+}
+
+static const char *el_name(void)
+{
+	static const char *const names[] = { "EL0", "EL1", "EL2", "EL3" };
+
+	return names[current_el() & 3];
+}
+
+static struct udevice *mind_pmic(void)
+{
+	struct udevice *pmic;
+
+	if (uclass_get_device_by_name(UCLASS_PMIC, "pmic@0", &pmic))
+		return NULL;
+	return pmic;
+}
+
+/* A short name for the screen: the node name up to '@', without "_region" or "_mem". */
+static void short_name(char *out, const char *name)
+{
+	int n = 0;
+
+	while (name[n] && name[n] != '@' && n < 10)
+		n++;
+	memcpy(out, name, n);
+	out[n] = 0;
+}
+
+static int boot_reason __section(".data") = -1;
+
+/* The facts on one screen: entry, tree, memory, map, reserved ranges, display, PMIC. */
+static void mind_info(void)
+{
+	const void *fdt = prev_fdt();
+	char nm[11];
+	int i;
+
+	printf("MIND Core U-Boot, POCO C40 (JLQ JR510), 100005-MOB-0027: %s, at %08lx\n", el_name(),
+	       gd->relocaddr);
+	if (fdt) {
+		int node = fdt_path_offset(fdt, "/chosen");
+		const char *compat = fdt_getprop(fdt, 0, "compatible", NULL);
+		const char *args = node >= 0 ? fdt_getprop(fdt, node, "bootargs", NULL) : NULL;
+
+		printf("tree %08lx %s, %u bytes\n", mind_prev_fdt, compat ? compat : "?", fdt_totalsize(fdt));
+		if (args)
+			printf("bootargs %.240s\n", args);
+	} else {
+		printf("tree at %08lx NOT FOUND: defaults\n", mind_prev_fdt);
+	}
+	for (i = 0; i < mem_count; i++)
+		printf("%s %09llx +%09llx; top %09llx\n", mem[i].name, mem[i].base, mem[i].size,
+		       (u64)gd->ram_top);
+	printf("map:");
+	for (i = 0; jr510_mem_map[i].size; i++)
+		printf(" %llx+%llx", jr510_mem_map[i].phys, jr510_mem_map[i].size);
+	printf("\nreserved %d (* no-map); kept from lmb and EFI %d, failed %d\n", rsv_count, kept_ok,
+	       kept_bad);
+	for (i = 0; i < rsv_count; i++) {
+		short_name(nm, rsv[i].name);
+		printf("%-10s%c%08llx+%07llx%s", nm, rsv[i].nomap ? '*' : ' ', rsv[i].base, rsv[i].size,
+		       i % 2 ? "\n" : "  ");
+	}
+	if (rsv_count % 2)
+		printf("\n");
+	printf("D32 L0 ctrl %08x plane %08x; WDT ctrl %08x; CNTFRQ %lu\n",
+	       readl(D32_LAYER0 + D32_LAYER_CTRL), readl(D32_LAYER0 + D32_LAYER_P0), readl(WDT_BASE),
+	       (ulong)get_tbclk());
+	printf("PMIC reboot reason at start %d (3 = bootloader); auto fastboot %s\n", boot_reason,
+	       env_get("mind_auto") ? env_get("mind_auto") : "?");
+}
+
+int board_late_init(void)
+{
+	struct udevice *pmic;
+
+	printf("MIND: reading the PMIC...\n");
+	pmic = mind_pmic();
+	if (pmic) {
+		boot_reason = pmic_reg_read(pmic, PM_REBOOT_REASON);
+		printf("MIND: PON reason %x, PON 0x84c %x\n", pmic_reg_read(pmic, PM_PON_REASON1),
+		       pmic_reg_read(pmic, PM_PON_84C));
+	} else {
+		printf("MIND: PMIC not found: no keys, no reboot into fastboot\n");
+	}
+	env_set_ulong("mind_reason", boot_reason < 0 ? 0xff : boot_reason);
+	/* A reason still 3 means the bootloader did not act on it: no automatic return then, it would loop. */
+	env_set("mind_auto", pmic && boot_reason >= 0 && boot_reason != REBOOT_BOOTLOADER ? "1" : "0");
+	mind_info();
+	return 0;
+}
+
+static int do_mind_info(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	mind_info();
+	return CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(mind_info, 1, 0, do_mind_info, "show what U-Boot found on the phone", "");
+
+static int do_mind_fastboot(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	struct udevice *pmic = mind_pmic();
+	int ret;
+
+	if (!pmic) {
+		printf("MIND: no PMIC: the reboot reason cannot be set\n");
+		return CMD_RET_FAILURE;
+	}
+	ret = pmic_reg_write(pmic, PM_REBOOT_REASON, REBOOT_BOOTLOADER);
+	printf("MIND: reboot reason written: %d, reads %d\n", ret, pmic_reg_read(pmic, PM_REBOOT_REASON));
+	if (ret) {
+		printf("MIND: not reset: it would come back here\n");
+		return CMD_RET_FAILURE;
+	}
+	printf("MIND: resetting into fastboot\n");
+	mdelay(500);
+	sysreset_walk_halt(SYSRESET_COLD);
+	return CMD_RET_FAILURE;
+}
+
+U_BOOT_CMD(mind_fastboot, 1, 0, do_mind_fastboot,
+	   "write the reboot reason \"bootloader\" to the PMIC and reset", "");
+
+/* Waits up to N seconds; returns 0 at once if Volume Down is pressed, 1 when the time is up. */
+static int do_mind_countdown(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	ulong secs = argc > 1 ? dectoul(argv[1], NULL) : 30, start = get_timer(0), left, shown = ~0UL;
+	struct udevice *key = NULL;
+
+	button_get_by_label("Volume Down", &key);
+	for (;;) {
+		left = secs - min(secs, get_timer(start) / 1000);
+		if (left != shown && (left % 10 == 0 || left <= 5)) {
+			printf("MIND: %lu s\n", left);
+			shown = left;
+		}
+		if (!left)
+			return 1;
+		if (key && button_get_state(key) == BUTTON_ON) {
+			printf("MIND: Volume Down\n");
+			return 0;
+		}
+		mdelay(100);
+	}
+}
+
+U_BOOT_CMD(mind_countdown, 2, 0, do_mind_countdown,
+	   "wait N seconds, or less if Volume Down is pressed", "N");
+
+/* Binds the microSD host, left disabled in the tree so that its faults come after the console. */
+static int do_mind_sd(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	ofnode node = ofnode_path("/mmc@34456000");
+	struct udevice *dev;
+	int ret;
+
+	if (!ofnode_valid(node))
+		return CMD_RET_FAILURE;
+	if (device_find_global_by_ofnode(node, &dev)) {
+		ret = lists_bind_fdt(dm_root(), node, &dev, NULL, false);
+		if (ret) {
+			printf("MIND: the microSD host did not bind: %d\n", ret);
+			return CMD_RET_FAILURE;
+		}
+	}
+	ret = device_probe(dev);
+	printf("MIND: the microSD host %s: %d\n", dev->name, ret);
+	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(mind_sd, 1, 0, do_mind_sd, "bind and probe the microSD host", "");

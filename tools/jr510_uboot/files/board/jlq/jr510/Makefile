@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# MIND Core's U-Boot for the POCO C40 (100005-MOB-0027).
+
+obj-y += jr510.o mind_entry.o

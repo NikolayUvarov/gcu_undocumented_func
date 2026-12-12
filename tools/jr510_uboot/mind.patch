@@ -1,0 +1,79 @@
+diff --git a/arch/arm/Kconfig b/arch/arm/Kconfig
+index 1b474a34..873c68bd 100644
+--- a/arch/arm/Kconfig
++++ b/arch/arm/Kconfig
+@@ -1440,6 +1440,21 @@ config TARGET_CORSTONE1000
+ 	select PL01X_SERIAL
+ 	select DM
+ 
++config TARGET_JR510
++	bool "JLQ JR510 phone (Xiaomi POCO C40), started by its bootloader as an arm64 kernel"
++	select ARM64
++	select ARM_PSCI_FW
++	select DM
++	select DM_SERIAL
++	select LINUX_KERNEL_IMAGE_HEADER
++	select POSITION_INDEPENDENT
++	select SYSRESET
++	select SYSRESET_PSCI
++	help
++	  MIND Core's U-Boot for the POCO C40 (100005-MOB-0027). The stock
++	  bootloader starts it from boot_a at EL2 after TF-A; DRAM, clocks and
++	  the display stay as the bootloader left them.
++
+ config TARGET_TOTAL_COMPUTE
+ 	bool "Support Total Compute Platform"
+ 	select ARM64
+@@ -2424,6 +2439,7 @@ source "arch/arm/mach-nexell/Kconfig"
+ source "arch/arm/mach-npcm/Kconfig"
+ 
+ source "board/armltd/total_compute/Kconfig"
++source "board/jlq/jr510/Kconfig"
+ source "board/armltd/corstone1000/Kconfig"
+ source "board/bosch/shc/Kconfig"
+ source "board/bosch/guardian/Kconfig"
+diff --git a/arch/arm/dts/Makefile b/arch/arm/dts/Makefile
+index 37d3b6fd..7c866d59 100644
+--- a/arch/arm/dts/Makefile
++++ b/arch/arm/dts/Makefile
+@@ -1121,6 +1121,7 @@ dtb-$(CONFIG_TARGET_VEXPRESS64_BASER_FVP) += arm_fvp.dtb
+ dtb-$(CONFIG_TARGET_VEXPRESS64_JUNO) += juno-r2.dtb
+ 
+ dtb-$(CONFIG_TARGET_TOTAL_COMPUTE) += total_compute.dtb
++dtb-$(CONFIG_TARGET_JR510) += jr510-frost.dtb
+ 
+ dtb-$(CONFIG_TARGET_DURIAN) += phytium-durian.dtb
+ dtb-$(CONFIG_TARGET_POMELO) += phytium-pomelo.dtb
+diff --git a/drivers/mmc/Kconfig b/drivers/mmc/Kconfig
+index f9f7aa5c..7328df73 100644
+--- a/drivers/mmc/Kconfig
++++ b/drivers/mmc/Kconfig
+@@ -599,6 +599,16 @@ config MMC_SDHCI_BCMSTB
+ 
+ 	  If unsure, say N.
+ 
++config MMC_SDHCI_JLQ
++	bool "JLQ JR510 SDHCI (Synopsys DWC MSHC) for the microSD slot"
++	depends on BLK && DM_MMC
++	depends on MMC_SDHCI
++	depends on DM_PMIC
++	help
++	  The microSD host of the JLQ JR510: the card clock from the SoC's
++	  clock generator instead of the SDHCI divider, the card supply from
++	  the PMIC over SPMI. It refuses the eMMC host.
++
+ config MMC_SDHCI_CADENCE
+ 	bool "SDHCI support for the Cadence SD/SDIO/eMMC controller"
+ 	depends on MMC_SDHCI
+diff --git a/drivers/mmc/Makefile b/drivers/mmc/Makefile
+index a23336d7..ecb2a318 100644
+--- a/drivers/mmc/Makefile
++++ b/drivers/mmc/Makefile
+@@ -58,6 +58,7 @@ obj-$(CONFIG_MMC_SDHCI_ASPEED)		+= aspeed_sdhci.o
+ obj-$(CONFIG_MMC_SDHCI_ATMEL)		+= atmel_sdhci.o
+ obj-$(CONFIG_MMC_SDHCI_BCM2835)		+= bcm2835_sdhci.o
+ obj-$(CONFIG_MMC_SDHCI_BCMSTB)		+= bcmstb_sdhci.o
++obj-$(CONFIG_MMC_SDHCI_JLQ)		+= jlq_sdhci.o
+ obj-$(CONFIG_MMC_SDHCI_CADENCE)		+= sdhci-cadence.o
+ obj-$(CONFIG_MMC_SDHCI_CADENCE)		+= sdhci-cadence6.o
+ obj-$(CONFIG_MMC_SDHCI_CV1800B)		+= cv1800b_sdhci.o

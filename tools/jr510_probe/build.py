@@ -99,11 +99,25 @@ def build(out, defines=None):
     return {"probe-Image": image, "probe-jr510.img": img}
 
 
+def wrap(out, image_path, name):
+    """Wraps another arm64 Image (U-Boot, tools/jr510_uboot) the same way: gzip'd, header v3, empty ramdisk."""
+    out = pathlib.Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    image = pathlib.Path(image_path).read_bytes()
+    if image[0x38:0x3C] != b"ARM\x64":
+        sys.exit(f"{image_path}: no arm64 Image magic")
+    img = boot_img_v3(gzip.compress(image, mtime=0), empty_ramdisk())
+    (out / name).write_bytes(img)
+    return {name: img}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", default="/tmp/jr510-probe")
+    ap.add_argument("--uboot", help="wrap this u-boot.bin into uboot-jr510.img instead of building the probe")
     args = ap.parse_args()
-    for name, data in build(args.out).items():
+    made = wrap(args.out, args.uboot, "uboot-jr510.img") if args.uboot else build(args.out)
+    for name, data in made.items():
         print(f"{hashlib.sha256(data).hexdigest()}  {len(data):8d}  {pathlib.Path(args.out) / name}")
 
 
