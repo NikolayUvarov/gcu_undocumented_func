@@ -15364,7 +15364,8 @@ def proxy_check(args, disk):
                                 "listen-proxy-http": ":8080", "rules": {"site.test/app": "!http://pool", "site.test/secure": f"!https://10.0.2.2:{secure_port}"}, "balancer-weight": {"http://pool": pool}}))
     forwarded, reverse = free_port(), free_port()
     network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080"
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0"])
+    cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # tls needs entropy for the https upstream
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
 
     def ask(data, then=None, to=None):
         # One connection to the proxy: what it answers, then (for a tunnel) what comes back for `then`.
@@ -15420,7 +15421,7 @@ def proxy_check(args, disk):
         assert ask(b"GET /else HTTP/1.1\r\nHost: other.test\r\n\r\n", to=reverse).startswith(b"HTTP/1.1 404"), "no rule"
         # An https upstream: TLS through tls, its certificate checked against the roots for 10.0.2.2.
         got = ask(b"GET /secure/s?x=1 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse)
-        assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), got[-300:]
+        assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), (got[-300:], vm.program_logs(pid, "/secure", tries=8)[-1500:])
         log += vm.program_logs(pid, "404 no rule names this request")
         # 104000-PRX-0004: the file changed at the console is read again within seconds: the host no longer allowed is
         # refused; a file that does not parse leaves the last good one in force, and the reverse proxy still answers.

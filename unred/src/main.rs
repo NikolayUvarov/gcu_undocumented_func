@@ -156,9 +156,9 @@ impl Conn {
             match tls::attach(TLS, SLOT_NETWORK) {
                 Ok(Ok(session)) => match tls::start(TLS, session, &host, address, route.target.port, false, OPEN_MS as u32) {
                     Ok(Ok(())) => Some(Upstream::Tls(session)),
-                    _ => { let _ = tls::close(TLS, session); None }
+                    other => { mind::println!("[UNRED] TLS START {}: {:?}", host, other.map_err(|_| ())); let _ = tls::close(TLS, session); None }
                 },
-                _ => None,
+                other => { mind::println!("[UNRED] TLS ATTACH: {:?}", other.map_err(|_| ())); None }
             }
         } else {
             match socket::tcp_open(STACK, address, route.target.port) { Ok(Ok(s)) => Some(Upstream::Tcp(s)), _ => None }
