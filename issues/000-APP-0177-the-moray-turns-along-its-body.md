@@ -1,6 +1,6 @@
 # 000-APP-0177 — The moray turns along its body
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-11): written, with host tests; the QEMU wm and reef suites pass on x86-64; MOB's check on the A733 to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Operator follow-up: moray turns and light brightness", 2026-12-11; `APP/2026-12-11T0933Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-11): written, with host tests; the QEMU wm and reef suites pass on x86-64; in `main` since 2026-12-12 (707b0e9d5); MOB's check on the A733 to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Operator follow-up: moray turns and light brightness", 2026-12-11; `APP/2026-12-11T0933Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 

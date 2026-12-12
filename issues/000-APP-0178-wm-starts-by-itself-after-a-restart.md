@@ -1,6 +1,6 @@
 # 000-APP-0178 — `wm` starts by itself after a restart, when its owner says so
 
-**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-11): written, with host tests; the QEMU display and wm suites pass on x86-64; DRV's check on the MacBook or the Ryzen to come · **Blocked by:** — · **Asked by:** the maintainer, through DRV (`APP/2026-12-11T2026Z-DRV-the-maintainer-asks-wm-to-start-by-itself-after-a-restart.md` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-11): written, with host tests; the QEMU display and wm suites pass on x86-64; in `main` since 2026-12-12 (707b0e9d5); DRV's check on the MacBook or the Ryzen to come · **Blocked by:** — · **Asked by:** the maintainer, through DRV (`APP/2026-12-11T2026Z-DRV-the-maintainer-asks-wm-to-start-by-itself-after-a-restart.md` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
