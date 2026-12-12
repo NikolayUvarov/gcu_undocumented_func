@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS and xHCI Live transfer observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [Live agent state](requests-KRN.md#writable-private-effector-state-on-an-a733-live-boot-mob-2026-12-12), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS and xHCI Live transfer observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [Live agent state](requests-KRN.md#writable-private-effector-state-on-an-a733-live-boot-mob-2026-12-12), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [msh foreground wait](requests-APP.md#link-console-msh-waits-for-an-existing-foreground-wm-mob-2026-12-12), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -218,3 +218,16 @@ configuration for DRV-0138. The earlier input run used a different binary.
 The separate [CH340 request](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12)
 has a review patch for DRV and a passing 16-case controller model. The patch
 has not run on the board.
+
+### 2026-12-12 — link-console while wm owns the screen
+
+On the same native Live boot, scripts reading the two desktop settings through
+the CH340 timed out at 60 s each (12408, 12410). The host briefly reported
+the board offline. A concurrent Ethernet check had four replies out of four.
+After Ctrl+Z, the shell logged a late reply to a caller that had given up.
+The same two scripts returned in 235 and 215 ms (12415, 12416). Both files
+matched the boot inputs byte for byte after excluding the terminal newline.
+Restoring the recorded foreground PID brought back the same wm (37) and shell
+(34). Neither the board nor the Link was restarted. Do not blindly resubmit a
+timed-out operation. The APP and LNK requests above cover this case separately
+from the missing EHCI bulk path.

@@ -1,5 +1,20 @@
 # Requests for the MIND Link track (LNK), not numbered yet
 
-**Owner:** MIND Link track · **Status:** none waiting (the kernel session's request of 2026-12-10, with MOB's qualification, is [205-LNK-0058](205-LNK-0058-link-files-on-a-live-boot.md); its two requests of 2026-11-08 are [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md) and [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md)) · **Recorded by:** the tools track (APP), 2026-10-30
+**Owner:** MIND Link track · **Status:** open (MOB's shell wait, 2026-12-12; the kernel session's request of 2026-12-10, with MOB's qualification, is [205-LNK-0058](205-LNK-0058-link-files-on-a-live-boot.md); its two requests of 2026-11-08 are [100000-LNK-0038](100000-LNK-0038-link-over-the-boards-console-uart.md) and [800-LNK-0039](800-LNK-0039-effector485-as-the-effector-agents-engine.md)) · **Recorded by:** the tools track (APP), 2026-10-30
 
 The LNK track numbers its own tasks (`NNN-LNK-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
+
+## Keep the Link responsive during a shell call (MOB, 2026-12-12)
+
+For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), H / 205, MC-12.1 and MC-12.3.
+An [msh wait with wm in front](requests-APP.md#link-console-msh-waits-for-an-existing-foreground-wm-mob-2026-12-12)
+made the A733 Link appear offline at the host during a 60 s shell.run call.
+The observed xHCI link recovered without replug or restart. The Ethernet interface
+remained reachable. link/src/main.rs runs the pending call synchronously.
+
+Please exercise a delayed shell reply beyond the host liveness interval in the
+Link suite. Keep servicing the transport and reporting the run as busy, or return
+a bounded explicit refusal before dispatch if that is required. Check command
+ordering, timeout and late answers, no implicit retry of a dispatched command,
+and a normal subsequent call without reconnect. Preserve the existing policy
+checks and at-most-once behaviour. MOB can repeat this on the physical CH340.
