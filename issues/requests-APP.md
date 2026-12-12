@@ -300,127 +300,28 @@ Numbered on 2026-12-11 with its two follow-ups: the water and sand colours on or
 
 ## Directory scope for `agent <dir>` without a trailing `/` and `wm` menu entry for `agent` (from `AGT`, 2026-12-11, for `260-AGT-0003`)
 
-**Asked by:** the agent module track (`AGT`, `agy/AGT-agents`), 2026-12-11 · **For:** [260](260-ai-agents-on-the-platform.md) (`260-AGT-0003`, `agent`) · **Constitution:** MC-3.1, MC-3.4, MC-8.1
-
-- **Directory scoping when starting `agent <dir>`:**
-  - In `shell/src/main.rs`, `REQUEST_FILE` currently scopes the *parent* of the first argument unless the argument ends with `/` (so `agent data/proj/` lends a VFS scope of `data/proj`, whereas `agent data/proj` lends a scope of `data`).
-  - While `agent` narrows further in-process via `Dir::scope` before dropping its wider capability, having the launcher scope an existing directory argument directly (or a `REQUEST_DIR` convention) prevents lending the parent directory in the first place (MC-3.1).
-- **`wm` launcher entry:**
-  - Adding `agent` to `wm`'s launcher menu (where `is_window` lends `SLOT_SHELL` for `shell.wit` `run`) once `260-AGT-0003` lands.
+Numbered on 2026-12-12 as [260-APP-0185](260-APP-0185-a-directory-lent-as-itself-and-agent-in-wms-menu.md). Kept as a heading because messages link to it.
 
 ## Shared `mind::tui` widgets and `wm` integration for full-screen communication clients (from `COM`, 2026-12-11, for `950`, `253`, `261` and `255`)
 
-**Asked by:** the communication clients track (`COM`, `agy/COM-clients`), 2026-12-11 · **For:** [950](950-our-own-micro-messenger.md) stage 3, [253](253-telegram-and-whatsapp-text-client.md), [261](261-mail-client.md), [255](255-text-web-browser.md) and [docs/communications-and-agents.md](../docs/communications-and-agents.md) · **Constitution:** MC-7.1, MC-11.5
-
-Per [docs/communications-and-agents.md](../docs/communications-and-agents.md) ("The tracks": `APP` takes the `mind::tui` widgets and `wm`'s window for each program):
-- **Shared `mind::tui` widgets** for full-screen `msg`, `tgtxt`, `mail` and `www`:
-  1. a selectable list pane with unread counts/badges (conversations, folders);
-  2. a scrollable wrapped message/document pane with incremental `/` search and `<U+XXXX>` codepoint fallback for glyphs absent from the 8x16 font;
-  3. a single/multi-line compose box (`Enter` sends, `Shift+Enter` inserts a newline) with input history;
-  4. a status bar widget.
-- **`wm` window & launcher menu entries** for `msg` (started with no arguments), `mail`, `tgtxt` and `www` as their full-screen stages land.
+Numbered on 2026-12-12 as [950-APP-0186](950-APP-0186-mind-tui-widgets-for-the-communication-clients.md). Kept as a heading because messages link to it.
 
 ## Link-console msh waits for an existing foreground wm (MOB, 2026-12-12)
 
-For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), H / 205, MC-12.1 and MC-12.3.
-On Orange Pi 4 Pro, boot the Live image in link-console mode and leave wm in front.
-Through the Link put a script containing `#!msh` followed by `cat /data/wm.conf` in
-`ram:link/read-wm.conf.msh`. Run `msh ram:link/read-wm.conf.msh` through shell.run.
-The built-in has no child, but shell/src/msh.rs takes the existing foreground PID
-after dispatch and waits for it. The Link times out after 60 s. The shell later
-reports that its caller gave up. Repeating with memory.conf gave the same result.
-After Ctrl+Z the unchanged scripts returned the right files in 235 and 215 ms.
-
-Please distinguish a program started by the script from one already in front.
-Cover a built-in with wm focused, an already active console, a script that really
-starts and waits for a child, errors, interruption and subsequent calls. Preserve
-the existing program and its input. Check that a command with side effects runs
-once and that no later request receives stale output. A separate
-[Link request](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12)
-covers responsiveness while waiting.
+Numbered on 2026-12-12 as [205-APP-0182](205-APP-0182-a-script-waits-only-for-what-it-started.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
 ## The shell and the tools in the proxy-only mode (the maintainer, 2026-12-12, for [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md))
 
-**Recorded by:** `EFF`, at the maintainer's request of 2026-12-12.
-
-- **The shell's policy commands** (`netpolicy`, Settings' network page) show whether the mode is on and which program is the proxy. They may add or remove the policy's proxy line for the owner, as for other lines.
-- **The tools that fetch** (`get`, the hub's client, `msg` and the like) keep working through the proxy:
-  - by themselves, once `tls` and `libmind` `http` go through it (the `NET` request);
-  - or reading the grant's proxy.
-  - A tool that cannot says so, with the line that refused it.
+Numbered on 2026-12-12 as [104000-APP-0183](104000-APP-0183-the-shell-and-the-tools-in-the-proxy-only-mode.md). Kept as a heading because messages link to it.
 
 ## Light where a beam reaches the sand (MOB, 2026-12-12)
 
-For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and
-[000-APP-0176](000-APP-0176-the-aquarium-light-with-a-moving-camera.md),
-roadmap G and H / 205, MC-5.1, MC-5.5 and MC-12.1.
-
-The maintainer reports on Orange Pi 4 Pro HDMI that the aquarium shafts end
-without a lit patch on the seabed. Please number this follow-up or take it
-into 000-APP-0176. MOB handles the separate Ubuntu prototype.
-
-- Centre a soft pool of sunlight on each visible beam's foot in world space.
-  Let it breathe with that beam's width and intensity on the simulation clock.
-  The centre should be brighter than the surrounding sand, with a gradual falloff.
-- Project the patch along the floor in every camera mode, including Showcase
-  handoffs and turns in first person. Keep the light continuous across cell
-  and segment boundaries, with no flash at the near plane or in fog.
-- Keep foreground fish, food and reef silhouettes clear. Preserve independent
-  water and sand colour switches. Bound work to the visible footprint.
-- Check centring, falloff, occlusion and continuity at fixed seed on the host.
-  Please send MOB the commit and tested settings for a separate HDMI check
-  at 3440x1440 on the A733.
+Numbered on 2026-12-12 as [000-APP-0179](000-APP-0179-light-where-a-beam-reaches-the-sand.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
 ## Independent aquarium workload controls (MOB, 2026-12-12)
 
-For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md),
-[000-APP-0174](000-APP-0174-aquarium-intelligence-as-its-own-setting.md)
-and [000-APP-0176](000-APP-0176-the-aquarium-light-with-a-moving-camera.md),
-roadmap G, MC-5.1, MC-5.5 and MC-12.1.
-
-The maintainer wants the aquarium to double as a repeatable CPU and NPU workload.
-Please keep the current FPS cap, intelligence switch, backend selection,
-decision frequency and time budget independent. Add the missing controls in
-wm Settings and its stored configuration, with explicit validation and defaults.
-
-- Offer a fish count or cap in addition to density, a world-space light shaft
-  count including zero and low, normal and high detail for the fish meshes.
-  Distinguish the cap from the number on screen. Explain how zero fish interacts
-  with a fish-eye view. Keep the motion and the sim clock independent of FPS.
-- A ray includes its pool on the sand. Keep the surviving rays fixed to the world
-  when the window moves. Lower detail should reduce computation on both ordinary
-  and long fish while preserving their motion. Keep allocations bounded.
-- Allow a repeatable run with a known seed, camera, grid and time interval.
-  Log the settings actually used, measured FPS, frame cost, active backend
-  and decision count. A missing NPU must be visible to the operator.
-- Verify independent changes and bad input on the host, including no inference
-  when switched off. Please return a commit and settings for MOB's HDMI check.
-  MOB handles the Ubuntu prototype separately. Its numeric ranges need not
-  override the native renderer's simulation limits.
+Numbered on 2026-12-12 as [000-APP-0180](000-APP-0180-the-aquariums-workload-controls.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
 ## Bright and soft aquarium palettes (MOB, 2026-12-12)
 
-For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and
-[000-APP-0176](000-APP-0176-the-aquarium-light-with-a-moving-camera.md),
-roadmap G and H / 205, MC-5.1, MC-12.1 and MC-12.3.
-
-The maintainer wants both looks available on every machine. Add **Palette**
-to the aquarium's Background settings and persist `aquarium-palette` in
-`data/wm.conf`. Use **bright** when the key is absent, including on the
-Orange Pi. Report an invalid value by name and keep the normal default.
-
-- `bright` is the MacBook Pro look from `71de696925e6`. Keep the deeper
-  blue water between fish, the restrained rays and warm sand. That build
-  amplified glyphs and water by 0.42 and 0.30 times the local beam strength
-  without an added blue wash over coloured water.
-- `soft` is the Orange Pi 4 Pro look from `efc9e9103398`. Preserve the
-  existing 0.57 and 0.38 gains and additive light RGB (18, 34, 44).
-- Switch on the next draw without restarting the scene or changing the
-  seed, simulation clock, camera, fish, brightness, water or sand switches.
-  Keep the moving rays, gradual fading, occlusion and visible light over
-  black water in both palettes. Keep the colour choice separate from
-  camera geometry and avoid hardware-specific defaults.
-- Test missing, valid and invalid keys, saving and reopening, and switching
-  back and forth in a paused scene. Compare the rendered colours on both
-  grids against [MOB's reference measurements](../docs/boards/orangepi4pro-a733-bringup.md#aquarium-palette-references--2026-12-12).
-  Return the build and settings for the separate HDMI check.
+Numbered on 2026-12-12 as [000-APP-0181](000-APP-0181-bright-and-soft-aquarium-palettes.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.

@@ -1,6 +1,6 @@
 # 000-APP-0176 — The aquarium's light with a moving camera: continuous, brighter, and moving by itself
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress (2026-12-11): written, with host tests that fail on the code before; the QEMU wm and reef suites pass on x86-64 and the reef in three motions on aarch64; MOB's check on the A733 to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Aquarium water/sand switches and travelling-camera light correction" and its two follow-ups, 2026-12-11; `APP/2026-12-11T0923Z`, `0933Z` and `0956Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** in progress (2026-12-11): written, with host tests that fail on the code before; the QEMU wm and reef suites pass on x86-64 and the reef in three motions on aarch64; in `main` since 2026-12-12 (707b0e9d5); MOB's check on the A733 to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Aquarium water/sand switches and travelling-camera light correction" and its two follow-ups, 2026-12-11; `APP/2026-12-11T0923Z`, `0933Z` and `0956Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -53,4 +53,4 @@ What remains is MOB's check on the A733 (asked on `internal-dev-messages`, `MOB/
 
 ## Related
 
-[000-APP-0173](000-APP-0173-food-new-fish-and-world-light-in-the-aquarium.md) (the beams in the world), [000-APP-0175](../issues-done/000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.done), [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+[000-APP-0173](000-APP-0173-food-new-fish-and-world-light-in-the-aquarium.md) (the beams in the world), [000-APP-0175](../issues-done/000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.done), [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md). Follow-ups: [000-APP-0179](000-APP-0179-light-where-a-beam-reaches-the-sand.md) (the light on the sand) and [000-APP-0181](000-APP-0181-bright-and-soft-aquarium-palettes.md) (this light kept as the palette `soft`, the one before it as `bright`, the default).
