@@ -1,8 +1,8 @@
-# `tgtxt` — Console Telegram Bot API Client (Stage 1)
+# `tgtxt` — Telegram Bot API Client (Console & Full-Screen `mind::tui`)
 
-**Status:** Stage 1 console client (`253-COM-0006`, `253-COM-0007`; main task [253](../../issues/253-telegram-and-whatsapp-text-client.md)) · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
+**Status:** Stage 1–2 Bot API console & full-screen TUI client (`253-COM-0006`, `253-COM-0007`, `253-COM-0010`; main task [253](../../issues/253-telegram-and-whatsapp-text-client.md)) · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
 
-`tgtxt` exchanges messages and documents through the Telegram Bot API over HTTPS / TLS 1.3 from the MIND Core console and `msh` scripts.
+`tgtxt` exchanges messages and documents through the Telegram Bot API over HTTPS / TLS 1.3 both as a console / `msh` command utility and as a full-screen `mind::tui` window in `wm` (sharing `ChatScreen` directly with `msg`).
 
 ## Stage 1 Scope and Honest Guarantees (`MC-12.3`)
 
@@ -24,9 +24,10 @@
 - **Own directory (`SLOT_OWN`, `000-KRN-0170`):** Persists non-secret profile metadata (`<account>.conf`, `active`), `update_offset` (`<account>.off`, so restarts neither repeat nor drop updates), and known chats (`<account>.chats`).
 - **User files (`SLOT_FILE`):** Activated only during `tgtxt get-file <file_id> <dest_path>`, restricted to `ram:` and `data/`.
 
-## Commands
+## Commands & Full-Screen TUI
 
 ```text
+tgtxt [--account <name>]                     # open full-screen interactive TUI in wm (Ctrl+Alt+F5 shell window)
 tgtxt [--account <name>] setup [--server <https://host[:port]>] [--token-file <path>] [--pin <spki-sha256>]
 tgtxt [--account <name>] me
 tgtxt [--account <name>] chats
@@ -38,7 +39,14 @@ tgtxt [--account <name>] read [<chat_id>] [--follow] [--max-updates <n>] [--time
 tgtxt [--account <name>] wait [<chat_id>] [--timeout <sec>]
 ```
 
-(`tgtxt bot send ...` and `tgtxt bot wait ...` are also accepted as aliases for scripts.)
+(`tgtxt bot send ...` and `tgtxt bot wait ...` are also accepted as aliases for scripts. `SLOT_WINDOW` is dropped immediately on all CLI subcommands.)
+
+**Full-Screen TUI Keys (`tgtxt` with no subcommand in `wm`):**
+- `↑`/`↓`: select chat in left `Chats` pane (with `[N]` unread counts);
+- `Enter` / `Tab` / `Esc`: switch focus between `Chats` and multi-line compose bar (`Enter` sends, `Shift+Enter` or `Ctrl+N` inserts newline, `/send <path> [caption]` uploads a document within scope);
+- `1`..`9`: activate numbered inline-keyboard button (`answerCallbackQuery` or display target URL);
+- `d`: download latest media attachment in current chat into `ram:` or `data/`;
+- `/` (`n`/`N`): search in conversation; `o`: open chat by ID; `r`: sync `getUpdates`; `q`: quit.
 
 ## Exit Statuses
 

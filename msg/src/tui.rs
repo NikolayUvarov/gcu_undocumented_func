@@ -31,7 +31,28 @@ impl DeliveryMark {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConvEntry {
     pub target: String,
+    pub label: Option<String>,
     pub unread: usize,
+}
+
+impl ConvEntry {
+    pub fn display_label(&self) -> &str {
+        self.label.as_deref().unwrap_or(self.target.as_str())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatMedia {
+    pub file_id: String,
+    pub default_name: String,
+    pub tag: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatButton {
+    pub number: usize,
+    pub label: String,
+    pub action: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +62,26 @@ pub struct ChatMessage {
     pub time_hm: String,
     pub text: String,
     pub mark: DeliveryMark,
+    pub reply_to: Option<i64>,
+    pub edited: bool,
+    pub media: Vec<ChatMedia>,
+    pub buttons: Vec<ChatButton>,
+}
+
+impl ChatMessage {
+    pub fn simple(seq: u64, sender: String, time_hm: String, text: String, mark: DeliveryMark) -> Self {
+        Self {
+            seq,
+            sender,
+            time_hm,
+            text,
+            mark,
+            reply_to: None,
+            edited: false,
+            media: Vec::new(),
+            buttons: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,10 +90,11 @@ pub enum ChatFocus {
     Compose,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatPrompt {
     Search,
     OpenPeer,
+    DownloadMedia { file_id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +103,13 @@ pub enum ChatAction {
     SelectConversation(usize),
     OpenConversation(String),
     Send(String),
+    SendDocument { path: String, caption: Option<String> },
+    DownloadFile { file_id: String, dest_path: String },
+    ActivateButton {
+        msg_seq: u64,
+        button_number: usize,
+        action: String,
+    },
     Refresh,
     Quit,
 }
@@ -105,6 +154,8 @@ pub fn format_utc_hm(timestamp_s: u64) -> String {
 }
 
 pub struct ChatScreen {
+    pub program_name: &'static str,
+    pub slash_send_enabled: bool,
     pub account_label: String,
     pub security_badge: String,
     pub conversations: Vec<ConvEntry>,
@@ -125,7 +176,18 @@ pub struct ChatScreen {
 
 impl ChatScreen {
     pub fn new(account_label: String, security_badge: String) -> Self {
+        Self::with_program("msg", false, account_label, security_badge)
+    }
+
+    pub fn with_program(
+        program_name: &'static str,
+        slash_send_enabled: bool,
+        account_label: String,
+        security_badge: String,
+    ) -> Self {
         Self {
+            program_name,
+            slash_send_enabled,
             account_label,
             security_badge,
             conversations: Vec::new(),
@@ -149,6 +211,12 @@ impl ChatScreen {
         self.conversations
             .get(self.selected_conv)
             .map(|c| c.target.as_str())
+    }
+
+    pub fn active_label(&self) -> Option<&str> {
+        self.conversations
+            .get(self.selected_conv)
+            .map(ConvEntry::display_label)
     }
 
     pub fn set_conversations(&mut self, list: Vec<ConvEntry>, keep_target: Option<&str>) {
@@ -178,11 +246,18 @@ impl ChatScreen {
             let clean_sender = font_clean(&m.sender);
             let clean_time = font_clean(&m.time_hm);
             let clean_body = font_clean(&m.text);
+            let mut meta = String::new();
+            if let Some(rep) = m.reply_to {
+                meta.push_str(&format!(" (reply->#{rep})"));
+            }
+            if m.edited {
+                meta.push_str(" (edited)");
+            }
             let suffix = m.mark.suffix();
             let raw_paras: Vec<&str> = clean_body.split('\n').collect();
             for (p_idx, para) in raw_paras.iter().enumerate() {
                 let prefix = if p_idx == 0 {
-                    format!("#{} [{}] {}: ", m.seq, clean_time, clean_sender)
+                    format!("#{} [{}] {}{meta}: ", m.seq, clean_time, clean_sender)
                 } else {
                     String::from("    ")
                 };
@@ -193,6 +268,27 @@ impl ChatScreen {
                 }
                 let wrapped = wrap_plain_line(&full, width, "    ");
                 for line in wrapped {
+                    out.push(RenderedLine {
+                        text: line,
+                        msg_seq: m.seq,
+                    });
+                }
+            }
+            for med in &m.media {
+                let med_line = format!("    {}", font_clean(&med.tag));
+                for line in wrap_plain_line(&med_line, width, "      ") {
+                    out.push(RenderedLine {
+                        text: line,
+                        msg_seq: m.seq,
+                    });
+                }
+            }
+            if !m.buttons.is_empty() {
+                let mut btn_line = String::from("    Buttons:");
+                for b in &m.buttons {
+                    btn_line.push_str(&format!(" [{}: {}]", b.number, font_clean(&b.label)));
+                }
+                for line in wrap_plain_line(&btn_line, width, "      ") {
                     out.push(RenderedLine {
                         text: line,
                         msg_seq: m.seq,
@@ -299,6 +395,13 @@ impl ChatScreen {
                         }
                         return ChatAction::OpenConversation(target);
                     }
+                    ChatPrompt::DownloadMedia { file_id } => {
+                        let dest_path = String::from(buf.trim());
+                        if dest_path.is_empty() {
+                            return ChatAction::None;
+                        }
+                        return ChatAction::DownloadFile { file_id, dest_path };
+                    }
                 },
                 Code::Backspace => {
                     buf.pop();
@@ -395,6 +498,43 @@ impl ChatScreen {
                     self.prompt = Some((ChatPrompt::OpenPeer, String::new()));
                     ChatAction::None
                 }
+                Some('d') => {
+                    if let Some(med) = self
+                        .messages
+                        .iter()
+                        .rev()
+                        .flat_map(|m| m.media.iter().rev())
+                        .next()
+                    {
+                        let def = if med.default_name.is_empty() {
+                            String::from("ram:media.bin")
+                        } else {
+                            format!("ram:{}", med.default_name)
+                        };
+                        self.prompt = Some((
+                            ChatPrompt::DownloadMedia {
+                                file_id: med.file_id.clone(),
+                            },
+                            def,
+                        ));
+                    } else {
+                        self.status = String::from("No media attachment in current chat to download");
+                    }
+                    ChatAction::None
+                }
+                Some(ch @ '1'..='9') => {
+                    let num = (ch as u8 - b'0') as usize;
+                    for m in self.messages.iter().rev() {
+                        if let Some(b) = m.buttons.iter().find(|b| b.number == num) {
+                            return ChatAction::ActivateButton {
+                                msg_seq: m.seq,
+                                button_number: b.number,
+                                action: b.action.clone(),
+                            };
+                        }
+                    }
+                    ChatAction::None
+                }
                 Some('r') => ChatAction::Refresh,
                 Some('k') => {
                     if self.selected_conv > 0 {
@@ -436,6 +576,25 @@ impl ChatScreen {
                     return ChatAction::None;
                 }
                 let text = core::mem::take(&mut self.compose);
+                if self.slash_send_enabled {
+                    let trimmed = text.trim();
+                    if let Some(rest) = trimmed.strip_prefix("/send ") {
+                        let rest = rest.trim();
+                        if !rest.is_empty() {
+                            let (path, caption) = match rest.split_once(char::is_whitespace) {
+                                Some((p, c)) => {
+                                    let ct = c.trim();
+                                    (
+                                        String::from(p),
+                                        if ct.is_empty() { None } else { Some(String::from(ct)) },
+                                    )
+                                }
+                                None => (String::from(rest), None),
+                            };
+                            return ChatAction::SendDocument { path, caption };
+                        }
+                    }
+                }
                 ChatAction::Send(text)
             }
             Code::Backspace => {
@@ -486,7 +645,7 @@ impl ChatScreen {
         // Row 0: account title + Stage 1 security disclaimer (MC-12.3).
         grid.fill(Rect::new(0, 0, w, 1), ' ', theme.header);
         let badge = format!(" [{}] ", font_clean(&self.security_badge));
-        let title = format!(" msg: {}", font_clean(&self.account_label));
+        let title = format!(" {}: {}", self.program_name, font_clean(&self.account_label));
         let room = w.saturating_sub(badge.chars().count());
         grid.text_max(0, 0, &title, room, theme.header);
         grid.text_right(w, 0, &badge, theme.header);
@@ -510,7 +669,7 @@ impl ChatScreen {
         };
         grid.frame_titled(left_rect, Line::Single, "Chats", left_frame_style, left_frame_style);
 
-        let conv_title = match self.active_target() {
+        let conv_title = match self.active_label() {
             Some(t) if !self.search_query.is_empty() => {
                 format!("{} [find: {}]", font_clean(t), font_clean(&self.search_query))
             }
@@ -544,7 +703,7 @@ impl ChatScreen {
                         String::new()
                     };
                     let name_room = left_in.w.saturating_sub(badge_str.chars().count() + 1);
-                    let clean_name = font_clean(&entry.target);
+                    let clean_name = font_clean(entry.display_label());
                     grid.text_max(left_in.x, left_in.y + row, &clean_name, name_room, row_style);
                     if !badge_str.is_empty() {
                         let b_style = if is_sel { theme.selected } else { theme.marked };
@@ -592,11 +751,12 @@ impl ChatScreen {
         // Row h - 3: compose line or modal search / open-conversation prompt.
         let compose_y = h - 3;
         let mut cursor = None;
-        if let Some((kind, ref buf)) = self.prompt {
+        if let Some((ref kind, ref buf)) = self.prompt {
             grid.fill(Rect::new(0, compose_y, w, 1), ' ', theme.input);
             let prefix = match kind {
                 ChatPrompt::Search => " Find in conversation: ",
-                ChatPrompt::OpenPeer => " Open peer or #room: ",
+                ChatPrompt::OpenPeer => " Open chat / peer: ",
+                ChatPrompt::DownloadMedia { .. } => " Save media to (ram: or data/): ",
             };
             let clean_buf = font_clean(buf);
             let p_len = prefix.chars().count();
@@ -615,7 +775,7 @@ impl ChatScreen {
                 theme.panel
             };
             grid.fill(Rect::new(0, compose_y, w, 1), ' ', comp_style);
-            let target_hint = self.active_target().unwrap_or("—");
+            let target_hint = self.active_label().unwrap_or("—");
             let prefix = format!(" [{}] > ", font_clean(target_hint));
             let preview = font_clean(&self.compose).replace('\n', "\\n");
             let p_len = prefix.chars().count();
@@ -646,7 +806,13 @@ impl ChatScreen {
         let hints = if self.prompt.is_some() {
             " Enter confirm  Esc cancel  Backspace erase"
         } else if self.focus == ChatFocus::Compose {
-            " Enter send  Shift+Enter newline  Esc/Tab chats  ↑↓/PgUp/PgDn scroll  Ctrl+F find"
+            if self.slash_send_enabled {
+                " Enter send (/send <path> file)  Shift+Enter newline  Esc/Tab chats  ↑↓ scroll"
+            } else {
+                " Enter send  Shift+Enter newline  Esc/Tab chats  ↑↓/PgUp/PgDn scroll  Ctrl+F find"
+            }
+        } else if self.slash_send_enabled {
+            " ↑↓ chat  Enter compose  1-9 button  d download  / find (n/N)  o open chat  r sync  q quit"
         } else {
             " ↑↓ select chat  Enter compose  / find (n/N)  o open peer/#room  r refresh  q quit"
         };

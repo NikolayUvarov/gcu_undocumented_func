@@ -366,6 +366,16 @@ def make_handler(state):
                 )
                 return
 
+            if method == "answerCallbackQuery":
+                params = json.loads(raw_body.decode("utf-8") or "{}")
+                cb_id = params.get("callback_query_id", "")
+                cb_text = params.get("text", "")
+                with state.lock:
+                    state.events.append(f"ANSWER_CALLBACK:{cb_id}:{cb_text}")
+                    state._persist_locked()
+                self._send_json(200, {"ok": True, "result": True})
+                return
+
             self._send_json(404, {"ok": False, "error_code": 404, "description": f"Unknown method {method}"})
 
     return Handler
