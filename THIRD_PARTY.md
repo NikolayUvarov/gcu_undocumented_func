@@ -206,8 +206,13 @@ The SBC test vectors (`bt_host/tests/data/sbc_*.hex`) are this encoder's output.
   (`MiCode/Xiaomi_Kernel_OpenSource`, branch `frost-r-oss`); no code is copied.
   The result is written to the phone's `boot_a` partition, the only copy outside
   the build machine. It is never put in a MIND disk image, and anyone given it
-  must be given U-Boot's source with it. No file of the phone's firmware is used
-  or stored.
+  must be given U-Boot's source with it. `mind.patch` also changes U-Boot's
+  `disk/part_iso.c` (100005-MOB-0029). No file of the phone's firmware is
+  stored here. `tools/jr510_uboot/ramvol.py` (100005-MOB-0029) reads the stock
+  `vendor_boot.img` of MIUI V13.0.17.0.RGFRUXM from the maintainer's own copy
+  of Xiaomi's fastboot package (checked by its SHA-256) and writes its header
+  fields and its device tree, with MIND's volume, to the phone's
+  `vendor_boot_a`; neither is put in the repository or a MIND disk image.
 
 - OVMF (EDK II UEFI firmware, BSD-2-Clause-Patent) to boot QEMU; installed by the system package manager or placed next to the launch scripts.
 - QEMU, Rust toolchain, Python.

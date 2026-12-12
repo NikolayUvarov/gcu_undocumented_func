@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""MIND Core's boot volume as vendor_boot_a for the POCO C40 (100005-MOB-0029).
+
+The phone's bootloader loads vendor_boot's ramdisk into RAM and names it in /chosen (linux,initrd-start/end) of the
+tree it gives our U-Boot in boot_a. This script puts MIND's boot volume there, so that a new MIND is one
+`fastboot flash vendor_boot_a`, with no card moved by hand and no eMMC driver in U-Boot:
+
+- the volume is the build's files on a FAT16 image inside an ISO 9660 image with one El Torito entry, as
+  scripts/make_iso.py makes it, with little room to spare. MIND's loader sees an El Torito boot and reads the whole volume
+  into memory (352-KRN-0268): the system runs live from it and writes nothing of its own (352-KRN-0269);
+- its first 512 bytes are a text header in place of the ISO's MBR: "MIND-RAMVOL 1", its size and the SHA-256 of the
+  rest, which U-Boot checks before it maps the image with blkmap and starts /EFI/BOOT/BOOTAA64.EFI from it.
+  --mode mbr keeps the MBR (the header then sits in its boot code area): U-Boot sees a disk, not a disc, and the
+  system is not a live one;
+- with --minutes N (the default 10) an autorun.msh restarts MIND after N minutes. U-Boot has already written the
+  reboot reason "bootloader" to the PMIC, so the phone comes back in fastboot by itself;
+- the vendor_boot image keeps the stock header and the stock DTB, which the bootloader needs, from the stock
+  vendor_boot.img of MIUI V13.0.17.0.RGFRUXM on the maintainer's machine (never in this repository).
+
+Usage: ramvol.py SOURCE --out vendor_boot-mind.img [--minutes N] [--autorun FILE] [--mode iso|mbr] [--stock FILE]
+SOURCE is a repository tree with a built aarch64_root/, a directory holding the volume's files (EFI/BOOT/BOOTAA64.EFI
+among them), or a MIND aarch64 disk image (.img), whose first partition is read.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+STOCK = Path.home() / ".local/share/mind-bench/poco/frost_ru_global_images_V13.0.17.0.RGFRUXM_20240311.0000.00_11.0_global/images/vendor_boot.img"
+# The stock vendor_boot.img of MIUI V13.0.17.0.RGFRUXM (its fastboot package, MD5-checked from Xiaomi's CDN).
+STOCK_SHA256 = "4ec6af98f02337c2cfb96e453eeec47f8c0e704cf5287058e0249a01080547a8"
+PARTITION = 0x6000000  # vendor_boot_a, 96 MiB (fastboot getvar all)
+# The bootloader puts the ramdisk and the tree below 0xC6400000 and above the kernel at 0xC0008000: about 97 MiB in all.
+RAMDISK_ROOM = 0x6400000 - 0x8000 - 0x200000 - 0x2000 - (1 << 20)
+HEADER_MAGIC = b"MIND-RAMVOL 1\n"
+HEADER = 512
+MBR_CODE = 440  # the MBR's boot code area, where the header goes in --mode mbr
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, check=True, capture_output=True, **kw)
+
+
+def tree_modules(tree):
+    """scripts.make_usb_image and scripts.make_iso of the tree the build is from, so its file list is the build's."""
+    sys.path.insert(0, str(tree))
+    from scripts import make_iso, make_usb_image  # noqa: E402
+    return make_usb_image, make_iso
+
+
+def files_under(top):
+    return {p.relative_to(top).as_posix(): p.read_bytes() for p in sorted(top.rglob("*")) if p.is_file()}
+
+
+def payloads_from(source, work):
+    """The volume's files by path, and the tree whose scripts make the ISO."""
+    source = source.resolve()
+    if source.is_dir() and (source / "aarch64_root").is_dir():
+        make_usb_image, _ = tree_modules(source)
+        return make_usb_image.read_payloads(source / "aarch64_root", "aarch64"), source
+    if source.is_dir() and (source / "EFI/BOOT/BOOTAA64.EFI").is_file():
+        return files_under(source), ROOT
+    if source.is_file():
+        mbr = source.read_bytes()[:512] if source.stat().st_size >= 512 else b""
+        if mbr[510:512] != b"\x55\xaa":
+            raise ValueError(f"{source}: no MBR")
+        start = struct.unpack_from("<I", mbr, 446 + 8)[0]
+        out = work / "esp"
+        out.mkdir()
+        env = dict(os.environ, MTOOLS_SKIP_CHECK="1")
+        run(["mcopy", "-s", "-n", "-i", f"{source}@@{start * 512}", "::/*", str(out)], env=env)
+        if not (out / "EFI/BOOT/BOOTAA64.EFI").is_file():
+            raise ValueError(f"{source}: its first partition has no EFI/BOOT/BOOTAA64.EFI")
+        return files_under(out), ROOT
+    raise ValueError(f"{source}: not a tree with aarch64_root/, a volume's directory or a disk image")
+
+
+def autorun(minutes):
+    """The start script: MIND restarts after `minutes`, into fastboot as U-Boot armed it."""
+    return (f"#!msh\nrequires: lifecycle log\n"
+            f"# 100005-MOB-0029: the POCO C40's test cycle. U-Boot wrote the reboot reason \"bootloader\" before it started\n"
+            f"# MIND, so this restart (or any other) lands in fastboot, where the next volume is written.\n"
+            f"log(\"autorun: the POCO C40 test cycle restarts MIND in {minutes} min, into fastboot\")\n"
+            f"print(\"AUTORUN: RESTART INTO FASTBOOT IN {minutes} MIN\")\n"
+            + "".join("sleep(60000)\n" for _ in range(minutes))
+            + "reboot -f\n").encode()
+
+
+def volume_image(payloads, tree, out, when, mode):
+    """The ISO with its header; returns (size, sha256 of the bytes after the header)."""
+    _, make_iso = tree_modules(tree)
+    make_iso.MIN_MB, make_iso.SLACK_MB = 8, 2
+    with tempfile.TemporaryDirectory(prefix=".mind-ramvol-", dir=out.parent) as work:
+        volume = Path(work) / "boot.img"
+        make_iso.boot_volume(payloads, volume, when)
+        make_iso.write_iso(volume, out, when, "aarch64")
+    with out.open("r+b") as iso:
+        first = bytearray(iso.read(HEADER))
+        size = out.stat().st_size
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: iso.read(1 << 20), b""):
+            digest.update(chunk)
+        text = HEADER_MAGIC + f"size={size}\nsha256={digest.hexdigest()}\nmode={mode}\n".encode()
+        if mode == "iso":
+            first = bytearray(HEADER)  # no MBR: U-Boot then reads the El Torito entry, which the loader takes as a live boot
+            first[:len(text)] = text
+        else:
+            if len(text) > MBR_CODE or any(first[:MBR_CODE]):
+                raise ValueError("the MBR's boot code area is not free for the header")
+            first[:len(text)] = text
+        iso.seek(0)
+        iso.write(first)
+    return size, digest.hexdigest()
+
+
+def vendor_boot(stock, ramdisk):
+    """The stock vendor_boot v3 with `ramdisk` as its vendor ramdisk; the stock header fields and DTB kept."""
+    data = stock.read_bytes()
+    if hashlib.sha256(data).hexdigest() != STOCK_SHA256:
+        raise ValueError(f"{stock} is not the stock vendor_boot.img of V13.0.17.0.RGFRUXM (SHA-256 {STOCK_SHA256[:16]}…)")
+    magic, version, page, _, _, old_size = struct.unpack_from("<8sIIIII", data, 0)
+    header_size, dtb_size = struct.unpack_from("<II", data, 2096)
+    if magic != b"VNDRBOOT" or version != 3 or header_size != 2112:
+        raise ValueError(f"{stock}: not a vendor_boot header v3")
+    pad = lambda n: -(-n // page) * page  # noqa: E731
+    dtb_at = pad(header_size) + pad(old_size)
+    dtb = data[dtb_at:dtb_at + dtb_size]
+    if dtb[:4] != b"\xd0\x0d\xfe\xed":
+        raise ValueError(f"{stock}: no DTB at {dtb_at:#x}")
+    header = bytearray(data[:header_size])
+    struct.pack_into("<I", header, 24, len(ramdisk))
+    image = bytes(header).ljust(pad(header_size), b"\0") + ramdisk.ljust(pad(len(ramdisk)), b"\0") + dtb.ljust(pad(dtb_size), b"\0")
+    if len(image) > PARTITION:
+        raise ValueError(f"vendor_boot of {len(image)} bytes does not fit vendor_boot_a ({PARTITION})")
+    return image
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("source", type=Path)
+    ap.add_argument("--out", type=Path, required=True, help="the vendor_boot image to write to vendor_boot_a")
+    ap.add_argument("--minutes", type=int, default=10, help="restart MIND into fastboot after N minutes (0: never, 60 at most)")
+    ap.add_argument("--autorun", type=Path, help="this autorun.msh instead (it then decides whether MIND restarts)")
+    ap.add_argument("--mode", choices=("iso", "mbr"), default="iso")
+    ap.add_argument("--stock", type=Path, default=STOCK, help="the stock vendor_boot.img")
+    args = ap.parse_args()
+    try:
+        if not 0 <= args.minutes <= 60:
+            raise ValueError("--minutes is 0 to 60")
+        out = args.out.resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".mind-ramvol-", dir=out.parent) as work:
+            payloads, tree = payloads_from(args.source, Path(work))
+            payloads.pop("autorun.msh", None)
+            if args.autorun:
+                payloads["autorun.msh"] = args.autorun.read_bytes()
+            elif args.minutes:
+                payloads["autorun.msh"] = autorun(args.minutes)
+            when = int(os.environ.get("SOURCE_DATE_EPOCH", "0")) or 1765497600  # 2025-12-12: a fixed date, the same bytes
+            iso = Path(work) / "ramvol.iso"
+            size, digest = volume_image(payloads, tree, iso, when, args.mode)
+            if size > RAMDISK_ROOM:
+                raise ValueError(f"the volume of {size} bytes exceeds the bootloader's ramdisk room ({RAMDISK_ROOM})")
+            image = vendor_boot(args.stock, iso.read_bytes())
+        out.write_bytes(image)
+        info = {"vendor_boot": str(out), "vendor_boot_sha256": hashlib.sha256(image).hexdigest(), "volume_bytes": size,
+                "volume_sha256": digest, "mode": args.mode, "files": len(payloads),
+                "autorun": "custom" if args.autorun else (f"restart after {args.minutes} min" if args.minutes else "none")}
+        out.with_suffix(".json").write_text(json.dumps(info, indent=1) + "\n")
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        sys.exit(f"ramvol: {e}")
+    print(json.dumps(info, indent=1))
+
+
+if __name__ == "__main__":
+    main()

@@ -26,6 +26,7 @@
 #include <lmb.h>
 #include <sysreset.h>
 #include <time.h>
+#include <u-boot/sha256.h>
 #include <asm/armv8/mmu.h>
 #include <asm/global_data.h>
 #include <asm/io.h>
@@ -62,6 +63,14 @@ DECLARE_GLOBAL_DATA_PTR;
 #define PM_PON_REASON1		0x0808
 #define PM_PON_84C		0x084C
 
+/* Where the bootloader puts the ramdisk when the tree names none: its window, 0xC0000000 to 0xC6400000. */
+#define RAMDISK_WINDOW		0xC0000000UL
+#define RAMDISK_WINDOW_END	0xC6400000UL
+/* MIND's volume in vendor_boot_a's ramdisk (100005-MOB-0029): a text header, the image's first 512 bytes. */
+#define RAMVOL_MAGIC		"MIND-RAMVOL 1\n"
+#define RAMVOL_HEADER		512
+#define RAMVOL_MAX		(96UL << 20)
+
 #define MAX_MEM			4
 #define MAX_RSV			40
 #define MAX_MAP			(MAX_MEM + MAX_RSV + 2)
@@ -80,6 +89,9 @@ static int mem_count __section(".data");
 static struct mind_range rsv[MAX_RSV] __section(".data");
 static int rsv_count __section(".data");
 static int from_dtb __section(".data");
+/* The ramdisk the bootloader loaded, from /chosen of its tree; 0 when the tree names none. */
+static u64 rd_start __section(".data");
+static u64 rd_end __section(".data");
 static struct mm_region jr510_mem_map[MAX_MAP] __section(".data");
 struct mm_region *mem_map = jr510_mem_map;
 
@@ -200,6 +212,17 @@ static void read_prev_fdt(void)
 					add_rsv(read_cells(reg + i, rac), read_cells(reg + i + rac, rsc),
 						fdt_getprop(fdt, sub, "no-map", NULL) != NULL,
 						fdt_get_name(fdt, sub, NULL));
+			}
+		}
+		node = fdt_path_offset(fdt, "/chosen");
+		if (node >= 0) {
+			int la = 0, lb = 0;
+			const fdt32_t *a = fdt_getprop(fdt, node, "linux,initrd-start", &la);
+			const fdt32_t *b = fdt_getprop(fdt, node, "linux,initrd-end", &lb);
+
+			if (a && b && (la == 4 || la == 8) && (lb == 4 || lb == 8)) {
+				rd_start = read_cells(a, la / 4);
+				rd_end = read_cells(b, lb / 4);
 			}
 		}
 		for (i = 0; i < fdt_num_mem_rsv(fdt); i++) {
@@ -485,6 +508,7 @@ static void mind_info(void)
 	printf("D32 L0 ctrl %08x plane %08x; WDT ctrl %08x; CNTFRQ %lu\n",
 	       readl(D32_LAYER0 + D32_LAYER_CTRL), readl(D32_LAYER0 + D32_LAYER_P0), readl(WDT_BASE),
 	       (ulong)get_tbclk());
+	printf("ramdisk %09llx..%09llx (linux,initrd)\n", rd_start, rd_end);
 	printf("PMIC reboot reason at start %d (3 = bootloader); auto fastboot %s\n", boot_reason,
 	       env_get("mind_auto") ? env_get("mind_auto") : "?");
 }
@@ -589,3 +613,97 @@ static int do_mind_sd(struct cmd_tbl *cmdtp, int flag, int argc, char *const arg
 }
 
 U_BOOT_CMD(mind_sd, 1, 0, do_mind_sd, "bind and probe the microSD host", "");
+
+/* The value after "name=" on a line of the header, or NULL. */
+static const char *ramvol_field(const char *text, const char *name)
+{
+	size_t n = strlen(name);
+	const char *p = text;
+
+	while (p && *p) {
+		if (!strncmp(p, name, n) && p[n] == '=')
+			return p + n + 1;
+		p = strchr(p, '\n');
+		if (p)
+			p++;
+	}
+	return NULL;
+}
+
+/* MIND's volume in the ramdisk (100005-MOB-0029): found, checked by SHA-256, kept from lmb; its place in the environment. */
+static int do_mind_ramvol(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	ulong from = rd_start ? rd_start : RAMDISK_WINDOW, to = rd_start ? rd_end : RAMDISK_WINDOW_END, at;
+	char text[RAMVOL_HEADER + 1], hex[2 * SHA256_SUM_LEN + 1], mode[8] = "iso";
+	u8 sum[SHA256_SUM_LEN];
+	const char *v;
+	phys_addr_t keep;
+	ulong size = 0;
+	int i, ret;
+
+	env_set("mind_rv_ok", "0");
+	if (to <= from || to - from > (128UL << 20)) {
+		printf("MIND: the ramdisk %08lx..%08lx is not a range to look in\n", from, to);
+		return CMD_RET_FAILURE;
+	}
+	for (at = from; at + RAMVOL_HEADER <= to; at += SZ_4K)
+		if (!memcmp((void *)at, RAMVOL_MAGIC, strlen(RAMVOL_MAGIC)))
+			break;
+	if (at + RAMVOL_HEADER > to) {
+		printf("MIND: no volume in the ramdisk %08lx..%08lx (%s)\n", from, to,
+		       rd_start ? "named by the tree" : "the bootloader's window");
+		return CMD_RET_FAILURE;
+	}
+	memcpy(text, (void *)at, RAMVOL_HEADER);
+	text[RAMVOL_HEADER] = 0;
+	v = ramvol_field(text, "size");
+	if (v)
+		size = simple_strtoul(v, NULL, 10);
+	v = ramvol_field(text, "mode");
+	if (v)
+		strlcpy(mode, v, min_t(size_t, sizeof(mode), strcspn(v, "\n") + 1));
+	v = ramvol_field(text, "sha256");
+	if (!v || strcspn(v, "\n") != 2 * SHA256_SUM_LEN || size <= RAMVOL_HEADER || size % 512 ||
+	    size > RAMVOL_MAX || at + size > to) {
+		printf("MIND: the volume's header at %08lx is bad (size %lu, ramdisk to %08lx)\n", at, size, to);
+		return CMD_RET_FAILURE;
+	}
+	printf("MIND: the volume at %08lx, %lu bytes, mode %s: checking its SHA-256...\n", at, size, mode);
+	sha256_csum_wd((const unsigned char *)at + RAMVOL_HEADER, size - RAMVOL_HEADER, sum, SZ_1M);
+	for (i = 0; i < SHA256_SUM_LEN; i++)
+		sprintf(hex + 2 * i, "%02x", sum[i]);
+	if (strncmp(v, hex, 2 * SHA256_SUM_LEN)) {
+		printf("MIND: the volume's SHA-256 is %s, not %.64s: a cut write?\n", hex, v);
+		return CMD_RET_FAILURE;
+	}
+	/* Kept from U-Boot's and EFI's allocations until the loader has read it; the kernel may reuse it. */
+	keep = ALIGN_DOWN(at, SZ_4K);
+	ret = lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &keep, ALIGN(at + size, SZ_4K) - keep, LMB_NONE);
+	printf("MIND: the volume's SHA-256 is right; kept from lmb: %d\n", ret);
+	env_set_hex("mind_rv_addr", at);
+	env_set_hex("mind_rv_blocks", size / 512);
+	env_set("mind_rv_mode", mode);
+	env_set("mind_rv_ok", "1");
+	return CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(mind_ramvol, 1, 0, do_mind_ramvol, "find and check MIND's volume in the bootloader's ramdisk", "");
+
+/* Arms the return: the reboot reason "bootloader" is written now, so the next reset of any kind lands in fastboot. */
+static int do_mind_arm(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	struct udevice *pmic = mind_pmic();
+	int ret;
+
+	if (!pmic || env_get_yesno("mind_auto") != 1) {
+		printf("MIND: the return to fastboot is not armed (PMIC %s, auto %s)\n", pmic ? "found" : "missing",
+		       env_get("mind_auto") ? env_get("mind_auto") : "?");
+		return CMD_RET_SUCCESS;
+	}
+	ret = pmic_reg_write(pmic, PM_REBOOT_REASON, REBOOT_BOOTLOADER);
+	printf("MIND: the next reset goes to fastboot: reason written %d, reads %d\n", ret,
+	       pmic_reg_read(pmic, PM_REBOOT_REASON));
+	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(mind_arm, 1, 0, do_mind_arm, "write the reboot reason \"bootloader\" for the next reset, without a reset", "");

@@ -4,14 +4,18 @@
 QEMU's RAM (4 GiB from 0x40000000) holds the phone's DRAM addresses, so the framebuffer at 0xA0000000 is plain RAM.
 The phone's registers (0x2xxxxxxx, 0x3xxxxxxx) fall in virt's empty PCIe window: they read as all ones and take no
 writes, so the PMIC, the keys and the SD host fail there, as expected. With --dtb (a phone's tree, such as the stock
-one), QEMU passes that tree in x0 as the bootloader does; without it, QEMU's own. Evidence for QEMU only (MC-12.1).
+one), QEMU passes that tree in x0 as the bootloader does; without it, QEMU's own. With --ramdisk FILE@ADDR the file
+is put in RAM at ADDR and the tree's /chosen names it (linux,initrd-start/end), as the phone's bootloader does with
+vendor_boot's ramdisk (100005-MOB-0029). Evidence for QEMU only (MC-12.1).
 """
 import argparse
 import pathlib
+import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 
@@ -34,6 +38,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("uboot", help="u-boot.bin")
     ap.add_argument("--dtb", help="the tree QEMU passes in x0")
+    ap.add_argument("--ramdisk", help="FILE@ADDR: a ramdisk at ADDR, named in the tree's /chosen (needs --dtb, fdtput)")
     ap.add_argument("--seconds", type=float, default=12)
     ap.add_argument("--png", default="jr510-uboot-qemu.png")
     args = ap.parse_args()
@@ -42,8 +47,27 @@ def main():
         port = s.getsockname()[1]
     cmd = ["qemu-system-aarch64", "-M", "virt,virtualization=on", "-cpu", "cortex-a55", "-m", "4096", "-nographic",
            "-monitor", f"tcp:127.0.0.1:{port},server,nowait", "-serial", "null", "-kernel", args.uboot]
-    if args.dtb:
-        cmd += ["-dtb", args.dtb]
+    work = tempfile.TemporaryDirectory(prefix="jr510-qemu-")
+    dtb = args.dtb
+    if args.ramdisk:
+        path, addr = args.ramdisk.rsplit("@", 1)
+        addr = int(addr, 0)
+        size = pathlib.Path(path).stat().st_size
+        if not dtb:
+            sys.exit("--ramdisk needs --dtb")
+        # dtc from PATH, else the one U-Boot's build made: the tree as text, the two properties added to /chosen.
+        dtc = shutil.which("dtc") or str(pathlib.Path.home() / ".cache/mind/jr510-uboot/build/scripts/dtc/dtc")
+        text = subprocess.run([dtc, "-q", "-I", "dtb", "-O", "dts", dtb], check=True, capture_output=True, text=True).stdout
+        props = "".join(f"\t\t{n} = <0x{v >> 32:x} 0x{v & 0xFFFFFFFF:x}>;\n" for n, v in
+                        (("linux,initrd-start", addr), ("linux,initrd-end", addr + size)))
+        if "\n\tchosen {\n" not in text:
+            sys.exit("the tree has no /chosen")
+        text = text.replace("\n\tchosen {\n", "\n\tchosen {\n" + props, 1)
+        dtb = str(pathlib.Path(work.name) / "tree.dtb")
+        subprocess.run([dtc, "-q", "-I", "dts", "-O", "dtb", "-o", dtb], input=text, check=True, text=True)
+        cmd += ["-device", f"loader,file={path},addr={addr:#x},force-raw=on"]
+    if dtb:
+        cmd += ["-dtb", dtb]
     q = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     out = pathlib.Path(args.png).resolve()
     raw_path = out.with_suffix(".raw")

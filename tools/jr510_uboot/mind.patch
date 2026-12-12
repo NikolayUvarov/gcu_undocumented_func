@@ -44,6 +44,23 @@ index 37d3b6fd..7c866d59 100644
  
  dtb-$(CONFIG_TARGET_DURIAN) += phytium-durian.dtb
  dtb-$(CONFIG_TARGET_POMELO) += phytium-pomelo.dtb
+diff --git a/disk/part_iso.c b/disk/part_iso.c
+index 6e05b2fe..47fabff0 100644
+--- a/disk/part_iso.c
++++ b/disk/part_iso.c
+@@ -187,6 +187,12 @@ found:
+ 	}
+ 	newblkaddr = get_unaligned_le32(pide->rel_block_addr);
+ 	info->start=newblkaddr;
++	/* MIND: a no-emulation count of 0 or 1 reaches the end of the medium, as EDK2 reads it */
++	if (pide->boot_media == 0 && get_unaligned_le16(pide->sec_cnt) <= 1) {
++		lbaint_t end = desc->lba * desc->blksz / CD_SECTSIZE;
++
++		info->size = end > newblkaddr ? end - newblkaddr : 0;
++	}
+ 
+ 	if (desc->blksz == 512) {
+ 		info->size *= 4;
 diff --git a/drivers/mmc/Kconfig b/drivers/mmc/Kconfig
 index f9f7aa5c..7328df73 100644
 --- a/drivers/mmc/Kconfig
