@@ -160,4 +160,9 @@ This is evidence for QEMU's SDHCI model only (MC-12.1). It says nothing of the J
 
   None of these groups starts `sunxi_mmc`. Each passed when run again alone: "network, TLS and Effector", "the window manager" and "RAM above 4 GiB" together, then "keys, shell, tools" with its fixtures' build.
 
+**After merging `main`** (12ae90cb2, with 205-MOB-0025's A733 profile now behind the `Slot` trait), these passed again on LEG9:
+- the host tests;
+- the aarch64 build;
+- the aarch64 groups: boot and fault containment, USB image, files and the block store, the board from a device tree, and NVMe boot disk.
+
 **A bench for the phone, ready, not run.** The bench branch also lets `init` start `sunxi_mmc` on the phone's `jlq,sdhci-jlq` node, at 0x34456000 only, with `reg=0x34456000` and no top_crg (so the controller's own divider is tried). Its aarch64 tree is built for `tools/jr510_uboot/run-on-phone.sh SOURCE --sd` (100005-MOB-0029). The phone was not touched: the maintainer says when the cycle may be used.
