@@ -1,6 +1,6 @@
 # 205-KRN-0352 — The A733's GMAC210 in init: `a733_gmac`'s binding and its narrow grants
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, DMA stop and reattachment, loaded transfers in both directions observed) · **Blocked by:** KRN recheck and the gate (cold check split into [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md)) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, DMA stop and reattachment, loaded transfers in both directions observed) · **Blocked by:** the gate, in a round of its own (handoff 47); MOB's board rerun with this init (cold check split into [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md)) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -186,3 +186,22 @@ gate are outstanding. The earlier warm tests used an address taken from
 this board's Ubuntu eth0 and provisioned into its private DT. The
 [separate cold-start check](205-MOB-0028-a733-cold-ethernet-identity.md)
 records the address comparison and the remaining limits.
+
+### KRN's recheck — 2026-12-12
+
+Of e980cdb12 and d4ffb8bdd on `codex/205-MOB-0023-a733-qualification`: `a733_gmac::setup`, init's `gmac_open` and `tests/a733_gmac_setup_host.rs`.
+
+**The three conditions are met.**
+
+1. **The page is given up.** `gmac_open` maps range 1, writes and reads back `SYSCFG`, lets the mapping go (`Mapping`'s drop frees it) and then drops the slot, on success and on a readback error alike. `gmac_syscfg` is gone from `Init`. `gmac_open` runs only in the first start's grants: a restart reuses the minted capabilities and does not reach it.
+2. **Each syscfg write is logged** with its old, requested and read-back value (`[INIT] A733 GMAC SYSCFG +offset: old -> new, READBACK actual`).
+3. **Every failure after `STOP` applies `STOP` again,** in `common/a733_gmac.rs` `setup`: a `START` write whose readback differs, a failed `cap` or mapping of range 1, and a `SYSCFG` mismatch. A failed rollback returns its own error; the failing write's line is already in the log.
+
+The host test builds and passes here (`rustc --edition=2021 --test tests/a733_gmac_setup_host.rs`, 5 tests). `scripts/host_tests.sh` takes every `tests/*_host.rs`, so the gate's host group runs it.
+
+Two notes, not conditions:
+
+- A `SYSCFG` failure at its second entry leaves the first entry written. The MAC is held in reset then, so it is harmless.
+- A failed `drop_cap` returns its own error in place of the syscfg result. The log keeps the result.
+
+**Left before landing:** the gate, in a round of its own, as handoff 47 changes the loader's handoff; MOB's rerun on the A733 with this init (criterion 3). The cold address is [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md).

@@ -40,6 +40,26 @@ MOB ran this on the Orange Pi 4 Pro with GMAC fc21ab225 and a LAN peer.
 - [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md): the binding.
 
 
+## NET's review — 2026-12-12
+
+Of 8b9b8277f and dc6b55e03 on `codex/205-MOB-0023-a733-qualification`. **Both accepted for landing**, with one change to the profile's text.
+
+**8b9b8277f, the card line and `netbench`:**
+
+- `CardDeadline` adds each card call's elapsed time to `IPC_MS`, and `Turn` keeps the charged visit time per card. The minute line prints both.
+- `netbench` follows netstack and the card drivers by PID, numbered instances included (`virtio_net#1`, as init names them). A missing, restarted or regressing task gives `UNAVAILABLE`, not 0.
+- **The change asked for:** `IPC_MS` adds whole milliseconds per call, so a call under 1 ms adds nothing. The `MS CARD IPC` figure is then a lower bound, and `MS INTERFACE`, the rest, an upper bound. `docs/profile/network.md` should say so in one sentence before the landing request (MC-12.3).
+- The minute line now prints every minute a card sends: one line per card and minute under traffic. Accepted.
+
+**dc6b55e03, the ring's wake:**
+
+- `turn::Wake` holds back a kick only for a driver that has answered for its ring. It waits for up to four TCP payloads of 1024 bytes or more within the millisecond of the last kick.
+- Anything else wakes at once: a smaller or control frame, ICMP, UDP, a refused frame (the ring full) or a silent driver.
+- While a batch waits, the service waits 1 ms, not the poll interval, so a batch is never older than the next millisecond.
+- The turn, the 2000 ms in 5000 ms limit and the deadlines are unchanged. The host tests cover the batch, the tick and the prompt cases.
+
+The A733 runs above are MOB's evidence on `fc21ab225` with these two netstack builds. They are not a gate run (MC-12.1). The issue closes once the change is in `main`.
+
 ## A733 comparison, 2026-12-12
 
 On Orange Pi 4 Pro, the installed Live build remained `fc21ab225`, including
