@@ -6,7 +6,7 @@ This document describes the storage format of track B as it is built. Checkpoint
 
 ## Content identifiers — implemented (300-STO-0001)
 
-An immutable representation is named by a **content identifier** (CID): the [CIDv1](https://github.com/multiformats/cid) of multiformats. `libmind/src/cid.rs` reads and writes it, and `libmind/src/sha256.rs` computes its digest.
+An immutable representation is named by a **content identifier** (CID): the [CIDv1](https://github.com/multiformats/cid) of multiformats. `libmind/src/cid.rs` reads and writes it, and libmind's `sha256` computes its digest: the portable rounds in `libmind/src/sha256.rs`, which other crates include by path, and the processor's instructions in `libmind/src/sha256_instructions.rs`.
 
 | Field | Encoding | Supported | Meaning |
 |---|---|---|---|

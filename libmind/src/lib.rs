@@ -75,7 +75,8 @@ pub mod process;
 mod arch;
 pub mod random;
 pub mod rtc;
-pub mod sha256;
+#[path = "sha256_instructions.rs"]
+pub mod sha256; // the portable sha256.rs and the processor's instructions (310-STO-0058, 0059)
 pub mod stat;
 pub mod sys;
 pub mod time;
