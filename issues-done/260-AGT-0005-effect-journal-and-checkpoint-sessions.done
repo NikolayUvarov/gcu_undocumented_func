@@ -1,0 +1,53 @@
+# 260-AGT-0005 — Pre/post tool-call effect journal and `mind::checkpoint` format-4 session persistence, fencing and move — done
+
+**Type:** tools (`agent/`, `tests/`, `docs/agents/README.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([260-AGT-0003](../issues/260-AGT-0003-terminal-coding-agent.md) and [260-AGT-0004](../issues/260-AGT-0004-models-token-count-nnd-and-webfetch.md) in the landing queue; [313-STO-0053](313-STO-0053-rebinding-by-the-description-of-needs.done) done) · **Main task:** [260](../issues/260-ai-agents-on-the-platform.md), [313](../issues/313-persistent-actors.md) · **Roadmap:** track G (user services), track B ("checkpoint/rebind"); Article 8 · **Constitution:** MC-6.10, MC-6.11, MC-6.12, Appendix B.4, RFC 001 §9, MC-10.3, MC-12.4
+
+## Problem
+
+- In `260-AGT-0003`, `agent` saved its session transcript only at the end of a prompt or on exit into `system/own/agent/sessions/<id>.json`. If `agent` was killed, reset or rebooted mid-turn while a state-changing tool call (`write_file`, `edit_file`, `make_dir`, `run_command`, or a mutating MCP call) was in flight, the pending side effect was not journaled before execution, so a resumed session had no receipt distinguishing an unstarted call from an indeterminate in-flight effect (MC-6.10, Appendix B.4).
+- `313` ("Persistent actors: checkpoints of services with queues") names `agent` (`260`, `AGT`) as the first real user of `mind::checkpoint` format 4 beyond `tally`: storing session state as checked DAG blocks under `checkpoint/agent.<id>` and `checkpoint/agent.<id>/state`, describing needs logically (`rebind`, MC-6.11), fencing concurrent instances by epoch (`MC-6.12`), and moving a session out of one store into another via `checkpoint::release` and a CAR v1 archive (`313-STO-0033`).
+
+## Plan
+
+1. **Pre/post state-changing tool-call saves and effect journal (`MC-6.10`, `Appendix B.4`):**
+   - Split state-changing tool calls (`write_file`, `edit_file`, `make_dir`, `run_command`, and mutating MCP tools) into approval/preparation and side-effect execution.
+   - Immediately after approval and **before** any side effect begins, record `Outcome::Pending` in the checkpoint manifest and session effect journal (with the `tool_use` block present in `session.messages` and no `tool_result` yet) and commit the session!
+   - Immediately **after** the side effect finishes, attach its `tool_result`, settle `Outcome::Done` or `Outcome::Failed`, and commit the session again!
+   - On `--resume` / restore, reconcile any `Outcome::Pending` effect or dangling `tool_use` without re-executing it: attach an explicit `is_error: true` `tool_result` stating `"outcome unknown: interrupted during tool execution; inspect state before repeating (MC-6.10, Appendix B.4)"` and surface a clear reconciliation notice in CLI and TUI modes.
+2. **`mind::checkpoint` format-4 persistence, rebinding, fencing and CAR move (`agent/src/ckpt.rs`):**
+   - Add `REQUEST_BLOCKSTORE` (`SLOT_BLOCKSTORE`). When `SLOT_BLOCKSTORE` is held, store sessions as `mind::checkpoint` format 4 (`CONTRACT = "agent"`, `VERSION = 1`, `SCHEMA = 1`) under `checkpoint/agent.<id>` and `checkpoint/agent.<id>/state`, chunking multi-block session JSON payloads through `mind::dag::encode` and verifying every block with `mind::dag::each_chunk`. Degrade gracefully to `system/own/agent/sessions/<id>.json` when `SLOT_BLOCKSTORE` is absent.
+   - Record logical `Need` descriptions (`store` `Mode::Refuse`; `project`, `shell`, `llm` `Mode::Degrade`) and check `checkpoint::rebind` on restore (`MC-6.11`, `RFC 001 §9`).
+   - Save an epoch claim commit on `--resume` (`sequence + 1`) before taking new turns so any older concurrent instance is immediately fenced (`checkpoint::Error::Fenced`, `MC-6.12`) on its next save and halts without overwriting state.
+   - Implement `agent <car-path> --line --move <id>` (`checkpoint::release` + `mind::car::write`) and `agent <car-path> --line --import` (`mind::car::import`) so a session released in one store/VM refuses further `--resume <id>` there (`Released(epoch)`, `MC-6.12`) and resumes seamlessly after import into another store/VM.
+
+## Acceptance criteria
+
+- **Host tests (`tests/agent_host.rs`):**
+  - Mid-turn interruption between `begin_effect` and `settle_effect` reconciles to `"outcome unknown ... (MC-6.10, Appendix B.4)"` on resume and never re-executes the side effect;
+  - `mind::checkpoint` format-4 save/restore (including multi-chunk >16 KiB DAG payloads and `rebind` needs), two-instance epoch fencing (`Error::Fenced`, `MC-6.12`), and `--move` release (`Error::Released` on source store) + CAR import & resume on target store.
+- **QEMU (`x86_64`, `--suites agent`):**
+  - Session saved and resumed through `SLOT_BLOCKSTORE` (`checkpoint/agent.<id>` and `checkpoint/agent.<id>/state`);
+  - Background stale instance fenced (`MC-6.12`) when a newer instance claims and advances the session;
+  - Process killed mid-mutating-tool reconciles `"outcome unknown"` on `--resume` without repeating the call;
+  - `agent <car> --line --move <id>` releases the source store (`Released`, refusing further `--resume <id>`) and after domain isolation / CAR import resumes the session seamlessly in the target store.
+- **Builds & docs:** `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`), `docs/agents/README.md`.
+
+## Resolution
+
+Implemented on `agy/260-AGT-0005-checkpoint-and-subagents` (2026-12-12):
+- **Pre/post effect journal (`agent/src/tools.rs`, `agent/src/session.rs`):**
+  - State-changing tools (`write_file`, `edit_file`, `make_dir`, `run_command`, and `mutating` MCP server tools) run through two-phase `prepare_mutating_tool_call` -> `SessionPersistence::begin_effect` (persisting `Outcome::Pending` with `tool_use` recorded and no `tool_result` yet) -> `PreparedMutatingCall::execute` -> `SessionPersistence::settle_effect` (`Outcome::Done` / `Outcome::Failed` with `tool_result`).
+  - `Session::reconcile_interrupted_effects` reconciles any pending journal entry or unanswered `tool_use` on `--resume` without re-executing the side effect, attaching `is_error: true` `tool_result` `"outcome unknown: interrupted during tool execution; inspect state before repeating (MC-6.10, Appendix B.4)"` and emitting `[reconciled]` notices.
+- **Format-4 `mind::checkpoint` store, rebinding, fencing & CAR move (`agent/src/ckpt.rs`, `agent/src/main.rs`, `agent/src/args.rs`):**
+  - Added `REQUEST_BLOCKSTORE` (`SLOT_BLOCKSTORE`). Sessions commit atomically under `checkpoint/agent.<id>` and `checkpoint/agent.<id>/state` (`CONTRACT = "agent"`, `CONTRACT_VERSION = 1`, `SCHEMA = 1`), encoding >16 KiB states as checked `mind::dag` height-1 objects and verifying every chunk via `dag::each_chunk`, with `SLOT_OWN` fallback when `SLOT_BLOCKSTORE` is absent.
+  - Recorded logical `Need` descriptions (`store` `mind:blockstore@2` `Mode::Refuse`; `project` `mind:vfs@2`, `shell` `mind:shell@1`, `llm` `mind:tls@2` `Mode::Degrade`) checked via `checkpoint::rebind` (`MC-6.11`), and boxed large checkpoint/JSON page structs so `agent` stays well inside MIND Core's 64 KiB stack on both `x86_64` and `aarch64`.
+  - `restore_and_claim` writes an immediate epoch claim commit (`sequence + 1`, `epoch + 1`) on `--resume`, fencing stale concurrent instances (`EXIT_FENCED = 75`, `MC-6.12`).
+  - Added `agent <car-path> --line --move <id>` (`checkpoint::release` + `mind::car::write`) and `agent <car-path> --line --import` (`mind::car::import`).
+- **Evidence:**
+  - `tests/agent_host.rs` (16/16 passed): `test_effect_journal_interrupt_every_step_reconciles_outcome_unknown` and `test_checkpoint_format4_dag_fencing_and_car_move_across_stores`.
+  - `tests/qemu_smoke.py --suites ask,agent` (`x86_64` PASS): `blocks snapshot` verification of `checkpoint/agent.s0001` & `/state`, real mid-tool `kill` during mutating MCP `tools/call` reconciling `"outcome unknown"` on `--resume` with zero re-execution, concurrent background/foreground epoch fencing (`FENCED ... (MC-6.12)`), and `agent data/s0001.car --line --move s0001` (`RELEASED ... (MC-6.12)`) + `blocks domain new` + `run -d 1 agent data/s0001.car --line --import` + `run -d 1 agent ... --resume s0001`.
+  - `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`) passed cleanly; documented in `docs/agents/README.md`.
+
+## Related
+
+[260](../issues/260-ai-agents-on-the-platform.md), [313](../issues/313-persistent-actors.md), [260-AGT-0003](../issues/260-AGT-0003-terminal-coding-agent.md), [260-AGT-0006](260-AGT-0006-read-only-subagents-and-mcp-tools.done), [306](306-checkpoints-and-rebinding.done), [313-STO-0033](313-STO-0033-a-component-moved-through-a-copy.done), [313-STO-0053](313-STO-0053-rebinding-by-the-description-of-needs.done).
