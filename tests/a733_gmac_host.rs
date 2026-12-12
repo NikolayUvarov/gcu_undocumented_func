@@ -172,6 +172,10 @@ fn start_programs_only_our_ring_and_full_duplex_modes() {
     let mut c=Controller::new(Model::new(), None).unwrap();c.reset().unwrap();c.start(&r).unwrap();
     assert_eq!(c.bus.phy[4],0x141);assert_eq!(c.bus.read(0x1114),0x40000000);
     assert_eq!(c.bus.read(0x111c),0x40000000+RX_DESC as u32);assert_eq!(c.bus.read(0x1128),r.initial_rx_tail());
+    assert_eq!(c.bus.read(0x1004), 0x0303003f);
+    assert_eq!(c.bus.read(0x1100), 1 << 16);
+    assert_eq!(c.bus.read(0x1104) >> 16, 8);
+    assert_eq!(c.bus.read(0x1108) >> 16, 8);
     assert_eq!(c.bus.read(0x112c), (TX_SLOTS - 1) as u32);
     assert_eq!(c.bus.read(0x1130), (RX_SLOTS - 1) as u32);
     assert_eq!((c.bus.read(0x1108) >> 1) & 0x3fff, BUFFER as u32);

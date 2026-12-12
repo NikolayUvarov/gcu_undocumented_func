@@ -1,6 +1,9 @@
 // A733 GMAC210: bounded, polled channel 0; init owns CCU, syscfg, pins and DMA reclamation.
 use crate::rings::{self, Rings, BUFFER, RX_SLOTS, TX_SLOTS};
 
+// Allow four outstanding AXI reads and writes and fixed bursts of 4 through 64 beats.
+const AXI_BUS: u32 = (3 << 24) | (3 << 16) | 0x3f;
+const PBL_X8: u32 = 1 << 16;
 pub const SPAN: usize = 0x1164;
 pub const VERSION: u32 = 0x2053;
 pub const PHY_ID: u32 = 0x4f51e91b;
@@ -129,8 +132,8 @@ impl<B: Bus> Controller<B> {
         self.bus.write(0xa0, 2); self.bus.write(0xc30, 0);
         self.bus.write(0xd00, (15 << 16) | (1 << 3) | (1 << 1)); // 4 KiB TX, store and forward.
         self.bus.write(0xd30, (31 << 20) | (1 << 5)); // 8 KiB RX, store and forward.
-        self.bus.write(0x1004, (1 << 12) | (1 << 3) | 1); // Aligned, fixed bursts of at most 16.
-        self.bus.write(0x1100, 0);
+        self.bus.write(0x1004, AXI_BUS);
+        self.bus.write(0x1100, PBL_X8);
         self.bus.write(0x1110, 0); self.bus.write(0x1114, rings.tx_base());
         self.bus.write(0x1118, 0); self.bus.write(0x111c, rings.rx_base());
         self.bus.write(0x112c, (TX_SLOTS - 1) as u32); self.bus.write(0x1130, (RX_SLOTS - 1) as u32);
