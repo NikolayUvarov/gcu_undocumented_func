@@ -110,6 +110,7 @@ pub enum ChatAction {
         button_number: usize,
         action: String,
     },
+    NextAccount,
     Refresh,
     Quit,
 }
@@ -156,6 +157,7 @@ pub fn format_utc_hm(timestamp_s: u64) -> String {
 pub struct ChatScreen {
     pub program_name: &'static str,
     pub slash_send_enabled: bool,
+    pub multi_account_ctrl_n: bool,
     pub account_label: String,
     pub security_badge: String,
     pub conversations: Vec<ConvEntry>,
@@ -188,6 +190,7 @@ impl ChatScreen {
         Self {
             program_name,
             slash_send_enabled,
+            multi_account_ctrl_n: false,
             account_label,
             security_badge,
             conversations: Vec::new(),
@@ -433,6 +436,9 @@ impl ChatScreen {
         }
         if key.is_ctrl('r') {
             return ChatAction::Refresh;
+        }
+        if self.multi_account_ctrl_n && key.is_ctrl('n') {
+            return ChatAction::NextAccount;
         }
 
         match self.focus {
@@ -812,7 +818,11 @@ impl ChatScreen {
                 " Enter send  Shift+Enter newline  Esc/Tab chats  ↑↓/PgUp/PgDn scroll  Ctrl+F find"
             }
         } else if self.slash_send_enabled {
-            " ↑↓ chat  Enter compose  1-9 button  d download  / find (n/N)  o open chat  r sync  q quit"
+            if self.multi_account_ctrl_n {
+                " ↑↓ chat  Enter compose  Ctrl+N account  1-9 btn  d download  / find  o open  r sync  q quit"
+            } else {
+                " ↑↓ chat  Enter compose  1-9 button  d download  / find (n/N)  o open chat  r sync  q quit"
+            }
         } else {
             " ↑↓ select chat  Enter compose  / find (n/N)  o open peer/#room  r refresh  q quit"
         };

@@ -5,13 +5,12 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
 
-# MIND Core's micro-messenger console client (950-COM-0003, issues/950-our-own-micro-messenger.md).
-# Links `mmp` for wire forms and signatures; untrusted HTTP heads, JSON and SSE payloads are parsed in an isolated
-# `parse` helper session (MC-11.11).
+# MIND Core's micro-messenger client over mmp/2 E2EE and TLS 1.3 (950-COM-0003, 950-COM-0009, 950-COM-0014;
+# issues/950-our-own-micro-messenger.md). Links `mmp` for wire forms, signatures and X25519 + ChaCha20-Poly1305 E2EE;
+# untrusted HTTP heads, JSON and SSE payloads are parsed in an isolated `parse` helper session (MC-11.11).
 [dependencies]
 libmind = { path = "../libmind", features = ["alloc"] }
 mmp = { path = "../mmp" }
-ed25519-dalek = { version = "2", default-features = false }
 
 [profile.release]
 panic = "abort"

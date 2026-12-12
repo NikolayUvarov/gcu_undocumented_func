@@ -1,11 +1,17 @@
-//! Wire messages, JSON codecs and Server-Sent Event framing for `mmp/1` (950-COM-0001).
+//! Wire messages, JSON codecs and Server-Sent Event framing for `mmp/2` (950-COM-0001, 950-COM-0014).
+//!
+//! Every stored/relayed message carries an opaque `CipherEnvelope` (`dm`, `room_key`, or `room_msg`) rather than
+//! plaintext `text`, and every account/contact/room member carries a signed `PublicBundle` (`Ed25519` + signed `X25519`).
 
+use crate::e2ee::{
+    CipherEnvelope, DirectCiphertext, MemberKeyWrap, PublicBundle, RoomCiphertext, RoomKeyDistribution,
+};
 use crate::json::{self, Value, Writer};
-use crate::sign::check_public_key;
 use crate::{
-    check_version, hex, parse_hex16, parse_hex32, parse_hex64, validate_account_name, validate_client_id,
-    validate_conversation_id, validate_invite_token, validate_room_name, validate_text, Error, Target, CONTACTS_MAX,
-    EVENTS_BATCH_MAX, HISTORY_PAGE_MAX, ROOM_MEMBERS_MAX, SSE_EVENT_MAX, VERSION,
+    check_version, hex, parse_hex12, parse_hex16, parse_hex32, parse_hex48, parse_hex64, parse_hex72, parse_hex8,
+    parse_hex_vec, validate_account_name, validate_client_id, validate_conversation_id, validate_invite_token,
+    validate_room_name, Error, Target, CIPHERTEXT_MAX, CIPHERTEXT_MIN, CONTACTS_MAX, EVENTS_BATCH_MAX,
+    HISTORY_PAGE_MAX, ROOM_MEMBERS_MAX, SSE_EVENT_MAX, TEXT_MAX, VERSION,
 };
 use alloc::format;
 use alloc::string::String;
@@ -20,58 +26,196 @@ fn check_object_version(v: &Value) -> Result<(), Error> {
 }
 
 fn req_str<'a>(v: &'a Value, field: &'static str) -> Result<&'a str, Error> {
-    let Some(val) = v.get(field) else { return Err(Error::MissingField(field)) };
+    let Some(val) = v.get(field) else {
+        return Err(Error::MissingField(field));
+    };
     val.as_str().ok_or(Error::InvalidField(field))
 }
 
 fn req_u64(v: &Value, field: &'static str) -> Result<u64, Error> {
-    let Some(val) = v.get(field) else { return Err(Error::MissingField(field)) };
+    let Some(val) = v.get(field) else {
+        return Err(Error::MissingField(field));
+    };
     val.as_u64().ok_or(Error::InvalidField(field))
 }
 
 fn req_bool(v: &Value, field: &'static str) -> Result<bool, Error> {
-    let Some(val) = v.get(field) else { return Err(Error::MissingField(field)) };
+    let Some(val) = v.get(field) else {
+        return Err(Error::MissingField(field));
+    };
     val.as_bool().ok_or(Error::InvalidField(field))
 }
 
 fn req_array<'a>(v: &'a Value, field: &'static str) -> Result<&'a [Value], Error> {
-    let Some(val) = v.get(field) else { return Err(Error::MissingField(field)) };
+    let Some(val) = v.get(field) else {
+        return Err(Error::MissingField(field));
+    };
     val.as_array().ok_or(Error::InvalidField(field))
 }
 
-// --- /mmp/1/register ---
+fn req_obj<'a>(v: &'a Value, field: &'static str) -> Result<&'a Value, Error> {
+    let Some(val) = v.get(field) else {
+        return Err(Error::MissingField(field));
+    };
+    if val.as_object().is_some() {
+        Ok(val)
+    } else {
+        Err(Error::InvalidField(field))
+    }
+}
+
+pub fn write_public_bundle_fields(w: &mut Writer, b: &PublicBundle) {
+    w.field_str("account", &b.account)
+        .field_str("public_key", &hex(&b.public_key))
+        .field_str("x25519_public", &hex(&b.x25519_public))
+        .field_str("x25519_sig", &hex(&b.x25519_sig));
+}
+
+pub fn decode_public_bundle_fields(v: &Value) -> Result<PublicBundle, Error> {
+    let b = PublicBundle {
+        account: String::from(req_str(v, "account")?),
+        public_key: parse_hex32(req_str(v, "public_key")?).ok_or(Error::InvalidHex("public_key"))?,
+        x25519_public: parse_hex32(req_str(v, "x25519_public")?).ok_or(Error::InvalidHex("x25519_public"))?,
+        x25519_sig: parse_hex64(req_str(v, "x25519_sig")?).ok_or(Error::InvalidHex("x25519_sig"))?,
+    };
+    b.verify()?;
+    Ok(b)
+}
+
+pub fn write_envelope(w: &mut Writer, env: &CipherEnvelope) {
+    w.begin_object().field_str("kind", env.kind_str());
+    match env {
+        CipherEnvelope::Direct(d) => {
+            w.field_str("ephem_pk", &hex(&d.ephem_pk))
+                .field_str("nonce", &hex(&d.nonce))
+                .field_str("recipient_wrap", &hex(&d.recipient_wrap))
+                .field_str("sender_wrap", &hex(&d.sender_wrap))
+                .field_str("ciphertext", &hex(&d.ciphertext));
+        }
+        CipherEnvelope::RoomKey(rk) => {
+            w.field_str("ephem_pk", &hex(&rk.ephem_pk))
+                .field_str("key_id", &hex(&rk.key_id))
+                .field_str("roster_hash", &hex(&rk.roster_hash))
+                .key("wraps")
+                .begin_array();
+            for item in &rk.wraps {
+                w.begin_object()
+                    .field_str("account", &item.account)
+                    .field_str("wrapped_key", &hex(&item.wrapped_key))
+                    .end_object();
+            }
+            w.end_array();
+        }
+        CipherEnvelope::RoomMsg(rm) => {
+            w.field_str("key_id", &hex(&rm.key_id))
+                .field_str("nonce", &hex(&rm.nonce))
+                .field_str("ciphertext", &hex(&rm.ciphertext));
+        }
+    }
+    w.end_object();
+}
+
+fn decode_ciphertext_hex(s: &str) -> Result<Vec<u8>, Error> {
+    if s.len() % 2 != 0 {
+        return Err(Error::InvalidHex("ciphertext"));
+    }
+    let byte_len = s.len() / 2;
+    if byte_len < CIPHERTEXT_MIN {
+        return Err(Error::EmptyText);
+    }
+    if byte_len > CIPHERTEXT_MAX {
+        return Err(Error::TextTooLong(byte_len - crate::e2ee::AEAD_TAG_LEN));
+    }
+    let bytes = parse_hex_vec(s, CIPHERTEXT_MAX).ok_or(Error::InvalidHex("ciphertext"))?;
+    debug_assert!(bytes.len() <= TEXT_MAX + crate::e2ee::AEAD_TAG_LEN);
+    Ok(bytes)
+}
+
+pub fn decode_envelope(v: &Value, to: &Target) -> Result<CipherEnvelope, Error> {
+    if v.as_object().is_none() {
+        return Err(Error::InvalidField("envelope"));
+    }
+    let env = match req_str(v, "kind")? {
+        "dm" => {
+            let d = DirectCiphertext {
+                ephem_pk: parse_hex32(req_str(v, "ephem_pk")?).ok_or(Error::InvalidHex("ephem_pk"))?,
+                nonce: parse_hex12(req_str(v, "nonce")?).ok_or(Error::InvalidHex("nonce"))?,
+                recipient_wrap: parse_hex48(req_str(v, "recipient_wrap")?)
+                    .ok_or(Error::InvalidHex("recipient_wrap"))?,
+                sender_wrap: parse_hex48(req_str(v, "sender_wrap")?)
+                    .ok_or(Error::InvalidHex("sender_wrap"))?,
+                ciphertext: decode_ciphertext_hex(req_str(v, "ciphertext")?)?,
+            };
+            CipherEnvelope::Direct(d)
+        }
+        "room_key" => {
+            let ephem_pk = parse_hex32(req_str(v, "ephem_pk")?).ok_or(Error::InvalidHex("ephem_pk"))?;
+            let key_id = parse_hex8(req_str(v, "key_id")?).ok_or(Error::InvalidHex("key_id"))?;
+            let roster_hash =
+                parse_hex16(req_str(v, "roster_hash")?).ok_or(Error::InvalidHex("roster_hash"))?;
+            let arr = req_array(v, "wraps")?;
+            if arr.len() > ROOM_MEMBERS_MAX {
+                return Err(Error::TooManyRoomMembers(arr.len()));
+            }
+            let mut wraps = Vec::with_capacity(arr.len());
+            for item in arr {
+                if item.as_object().is_none() {
+                    return Err(Error::InvalidField("wraps"));
+                }
+                wraps.push(MemberKeyWrap {
+                    account: String::from(req_str(item, "account")?),
+                    wrapped_key: parse_hex72(req_str(item, "wrapped_key")?)
+                        .ok_or(Error::InvalidHex("wrapped_key"))?,
+                });
+            }
+            CipherEnvelope::RoomKey(RoomKeyDistribution {
+                ephem_pk,
+                key_id,
+                roster_hash,
+                wraps,
+            })
+        }
+        "room_msg" => {
+            let rm = RoomCiphertext {
+                key_id: parse_hex8(req_str(v, "key_id")?).ok_or(Error::InvalidHex("key_id"))?,
+                nonce: parse_hex12(req_str(v, "nonce")?).ok_or(Error::InvalidHex("nonce"))?,
+                ciphertext: decode_ciphertext_hex(req_str(v, "ciphertext")?)?,
+            };
+            CipherEnvelope::RoomMsg(rm)
+        }
+        _ => return Err(Error::InvalidField("kind")),
+    };
+    env.validate_for_target(to)?;
+    Ok(env)
+}
+
+// --- /mmp/2/register ---
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegisterRequest {
-    pub account: String,
-    pub public_key: [u8; 32],
+    pub bundle: PublicBundle,
     pub invite: String,
 }
 
 impl RegisterRequest {
     pub fn validate(&self) -> Result<(), Error> {
-        validate_account_name(&self.account)?;
-        check_public_key(&self.public_key)?;
+        self.bundle.verify()?;
         validate_invite_token(&self.invite)
     }
 
     pub fn encode(&self) -> String {
         let mut w = Writer::new();
-        w.begin_object()
-            .field_str("version", VERSION)
-            .field_str("account", &self.account)
-            .field_str("public_key", &hex(&self.public_key))
-            .field_str("invite", &self.invite)
-            .end_object();
+        w.begin_object().field_str("version", VERSION);
+        write_public_bundle_fields(&mut w, &self.bundle);
+        w.field_str("invite", &self.invite).end_object();
         w.finish()
     }
 
     pub fn decode_value(v: &Value) -> Result<Self, Error> {
         check_object_version(v)?;
-        let account = String::from(req_str(v, "account")?);
-        let public_key = parse_hex32(req_str(v, "public_key")?).ok_or(Error::InvalidHex("public_key"))?;
+        let bundle = decode_public_bundle_fields(v)?;
         let invite = String::from(req_str(v, "invite")?);
-        let req = Self { account, public_key, invite };
+        let req = Self { bundle, invite };
         req.validate()?;
         Ok(req)
     }
@@ -83,33 +227,26 @@ impl RegisterRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegisterResponse {
-    pub account: String,
-    pub public_key: [u8; 32],
+    pub bundle: PublicBundle,
 }
 
 impl RegisterResponse {
     pub fn validate(&self) -> Result<(), Error> {
-        validate_account_name(&self.account)?;
-        check_public_key(&self.public_key).map(drop)
+        self.bundle.verify()
     }
 
     pub fn encode(&self) -> String {
         let mut w = Writer::new();
-        w.begin_object()
-            .field_str("version", VERSION)
-            .field_str("account", &self.account)
-            .field_str("public_key", &hex(&self.public_key))
-            .end_object();
+        w.begin_object().field_str("version", VERSION);
+        write_public_bundle_fields(&mut w, &self.bundle);
+        w.end_object();
         w.finish()
     }
 
     pub fn decode_value(v: &Value) -> Result<Self, Error> {
         check_object_version(v)?;
-        let account = String::from(req_str(v, "account")?);
-        let public_key = parse_hex32(req_str(v, "public_key")?).ok_or(Error::InvalidHex("public_key"))?;
-        let resp = Self { account, public_key };
-        resp.validate()?;
-        Ok(resp)
+        let bundle = decode_public_bundle_fields(v)?;
+        Ok(Self { bundle })
     }
 
     pub fn decode(text: &str) -> Result<Self, Error> {
@@ -117,7 +254,39 @@ impl RegisterResponse {
     }
 }
 
-// --- /mmp/1/session & /mmp/1/session/answer ---
+// --- /mmp/2/keys?account=<name> ---
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyBundleResponse {
+    pub bundle: PublicBundle,
+}
+
+impl KeyBundleResponse {
+    pub fn validate(&self) -> Result<(), Error> {
+        self.bundle.verify()
+    }
+
+    pub fn encode(&self) -> String {
+        let mut w = Writer::new();
+        w.begin_object().field_str("version", VERSION);
+        write_public_bundle_fields(&mut w, &self.bundle);
+        w.end_object();
+        w.finish()
+    }
+
+    pub fn decode_value(v: &Value) -> Result<Self, Error> {
+        check_object_version(v)?;
+        Ok(Self {
+            bundle: decode_public_bundle_fields(v)?,
+        })
+    }
+
+    pub fn decode(text: &str) -> Result<Self, Error> {
+        Self::decode_value(&json::parse(text)?)
+    }
+}
+
+// --- /mmp/2/session & /mmp/2/session/answer ---
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionStartRequest {
@@ -125,17 +294,24 @@ pub struct SessionStartRequest {
 }
 
 impl SessionStartRequest {
-    pub fn validate(&self) -> Result<(), Error> { validate_account_name(&self.account) }
+    pub fn validate(&self) -> Result<(), Error> {
+        validate_account_name(&self.account)
+    }
 
     pub fn encode(&self) -> String {
         let mut w = Writer::new();
-        w.begin_object().field_str("version", VERSION).field_str("account", &self.account).end_object();
+        w.begin_object()
+            .field_str("version", VERSION)
+            .field_str("account", &self.account)
+            .end_object();
         w.finish()
     }
 
     pub fn decode_value(v: &Value) -> Result<Self, Error> {
         check_object_version(v)?;
-        let req = Self { account: String::from(req_str(v, "account")?) };
+        let req = Self {
+            account: String::from(req_str(v, "account")?),
+        };
         req.validate()?;
         Ok(req)
     }
@@ -176,7 +352,11 @@ impl SessionChallenge {
         let challenge_id = parse_hex16(req_str(v, "challenge_id")?).ok_or(Error::InvalidHex("challenge_id"))?;
         let challenge = parse_hex32(req_str(v, "challenge")?).ok_or(Error::InvalidHex("challenge"))?;
         let expires_in_s = req_u64(v, "expires_in_s")?;
-        let resp = Self { challenge_id, challenge, expires_in_s };
+        let resp = Self {
+            challenge_id,
+            challenge,
+            expires_in_s,
+        };
         resp.validate()?;
         Ok(resp)
     }
@@ -194,7 +374,9 @@ pub struct SessionAnswerRequest {
 }
 
 impl SessionAnswerRequest {
-    pub fn validate(&self) -> Result<(), Error> { validate_account_name(&self.account) }
+    pub fn validate(&self) -> Result<(), Error> {
+        validate_account_name(&self.account)
+    }
 
     pub fn encode(&self) -> String {
         let mut w = Writer::new();
@@ -212,7 +394,11 @@ impl SessionAnswerRequest {
         let account = String::from(req_str(v, "account")?);
         let challenge_id = parse_hex16(req_str(v, "challenge_id")?).ok_or(Error::InvalidHex("challenge_id"))?;
         let signature = parse_hex64(req_str(v, "signature")?).ok_or(Error::InvalidHex("signature"))?;
-        let req = Self { account, challenge_id, signature };
+        let req = Self {
+            account,
+            challenge_id,
+            signature,
+        };
         req.validate()?;
         Ok(req)
     }
@@ -254,7 +440,11 @@ impl SessionToken {
         let account = String::from(req_str(v, "account")?);
         let token = parse_hex32(req_str(v, "token")?).ok_or(Error::InvalidHex("token"))?;
         let lifetime_s = req_u64(v, "lifetime_s")?;
-        let resp = Self { account, token, lifetime_s };
+        let resp = Self {
+            account,
+            token,
+            lifetime_s,
+        };
         resp.validate()?;
         Ok(resp)
     }
@@ -264,13 +454,13 @@ impl SessionToken {
     }
 }
 
-// --- /mmp/1/messages ---
+// --- /mmp/2/messages (E2EE CipherEnvelope only — server stores opaque ciphertext) ---
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendMessageRequest {
     pub to: Target,
     pub client_id: String,
-    pub text: String,
+    pub envelope: CipherEnvelope,
 }
 
 impl SendMessageRequest {
@@ -280,7 +470,7 @@ impl SendMessageRequest {
             Target::Room(r) => validate_room_name(r)?,
         }
         validate_client_id(&self.client_id)?;
-        validate_text(&self.text)
+        self.envelope.validate_for_target(&self.to)
     }
 
     pub fn encode(&self) -> String {
@@ -289,17 +479,25 @@ impl SendMessageRequest {
             .field_str("version", VERSION)
             .field_str("to", &self.to.to_wire())
             .field_str("client_id", &self.client_id)
-            .field_str("text", &self.text)
-            .end_object();
+            .key("envelope");
+        write_envelope(&mut w, &self.envelope);
+        w.end_object();
         w.finish()
     }
 
     pub fn decode_value(v: &Value) -> Result<Self, Error> {
         check_object_version(v)?;
+        if v.get("text").is_some() {
+            return Err(Error::InvalidField("text"));
+        }
         let to = Target::parse(req_str(v, "to")?)?;
         let client_id = String::from(req_str(v, "client_id")?);
-        let text = String::from(req_str(v, "text")?);
-        let req = Self { to, client_id, text };
+        let envelope = decode_envelope(req_obj(v, "envelope")?, &to)?;
+        let req = Self {
+            to,
+            client_id,
+            envelope,
+        };
         req.validate()?;
         Ok(req)
     }
@@ -361,7 +559,7 @@ impl SendMessageResponse {
     }
 }
 
-// --- Stored messages, marks, /mmp/1/marks, /mmp/1/events, /mmp/1/history ---
+// --- Stored messages, marks, /mmp/2/marks, /mmp/2/events, /mmp/2/history ---
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkKind {
@@ -394,7 +592,7 @@ pub struct StoredMessage {
     pub from: String,
     pub to: Target,
     pub client_id: String,
-    pub text: String,
+    pub envelope: CipherEnvelope,
     pub timestamp_s: u64,
 }
 
@@ -413,7 +611,7 @@ impl StoredMessage {
             Target::Room(r) => validate_room_name(r)?,
         }
         validate_client_id(&self.client_id)?;
-        validate_text(&self.text)
+        self.envelope.validate_for_target(&self.to)
     }
 
     pub fn write_fields(&self, w: &mut Writer) {
@@ -423,19 +621,24 @@ impl StoredMessage {
             .field_str("from", &self.from)
             .field_str("to", &self.to.to_wire())
             .field_str("client_id", &self.client_id)
-            .field_str("text", &self.text)
-            .field_u64("timestamp_s", self.timestamp_s);
+            .key("envelope");
+        write_envelope(w, &self.envelope);
+        w.field_u64("timestamp_s", self.timestamp_s);
     }
 
     pub fn from_value(v: &Value) -> Result<Self, Error> {
+        if v.get("text").is_some() {
+            return Err(Error::InvalidField("text"));
+        }
+        let to = Target::parse(req_str(v, "to")?)?;
         let msg = Self {
             event_id: req_u64(v, "event_id")?,
             conversation: String::from(req_str(v, "conversation")?),
             seq: req_u64(v, "seq")?,
             from: String::from(req_str(v, "from")?),
-            to: Target::parse(req_str(v, "to")?)?,
+            envelope: decode_envelope(req_obj(v, "envelope")?, &to)?,
+            to,
             client_id: String::from(req_str(v, "client_id")?),
-            text: String::from(req_str(v, "text")?),
             timestamp_s: req_u64(v, "timestamp_s")?,
         };
         msg.validate()?;
@@ -524,7 +727,9 @@ impl EventItem {
     }
 
     pub fn write_into(&self, w: &mut Writer) {
-        w.begin_object().field_str("version", VERSION).field_str("type", self.kind_str());
+        w.begin_object()
+            .field_str("version", VERSION)
+            .field_str("type", self.kind_str());
         match self {
             EventItem::Message(m) => m.write_fields(w),
             EventItem::Mark(m) => m.write_fields(w),
@@ -548,10 +753,15 @@ impl EventItem {
 
 /// Encodes one Server-Sent Event frame (`id`, `event`, `data` and blank terminating line).
 pub fn encode_sse_event(item: &EventItem) -> String {
-    format!("id: {}\nevent: {}\ndata: {}\n\n", item.event_id(), item.kind_str(), item.encode())
+    format!(
+        "id: {}\nevent: {}\ndata: {}\n\n",
+        item.event_id(),
+        item.kind_str(),
+        item.encode()
+    )
 }
 
-/// Validates a decoded SSE event whose `data` JSON was already turned into `Value` (e.g. via `parse.wit` on MIND Core).
+/// Validates a decoded SSE event whose `data` JSON was already turned into `Value`.
 pub fn decode_sse_value(event_kind: &str, id: &str, data: &Value) -> Result<EventItem, Error> {
     let item = EventItem::decode_value(data)?;
     if !event_kind.is_empty() && event_kind != item.kind_str() {
@@ -566,7 +776,7 @@ pub fn decode_sse_value(event_kind: &str, id: &str, data: &Value) -> Result<Even
     Ok(item)
 }
 
-/// Parses one complete SSE frame (excluding or including trailing blank line); returns `Ok(None)` for comment-only keepalives.
+/// Parses one complete SSE frame; returns `Ok(None)` for comment-only keepalives.
 pub fn decode_sse_frame(frame: &str) -> Result<Option<EventItem>, Error> {
     if frame.len() > SSE_EVENT_MAX {
         return Err(Error::InvalidSse);
@@ -640,11 +850,16 @@ impl EventsBatch {
 
     pub fn encode(&self) -> String {
         let mut w = Writer::new();
-        w.begin_object().field_str("version", VERSION).key("events").begin_array();
+        w.begin_object()
+            .field_str("version", VERSION)
+            .key("events")
+            .begin_array();
         for ev in &self.events {
             ev.write_into(&mut w);
         }
-        w.end_array().field_u64("last_event_id", self.last_event_id).end_object();
+        w.end_array()
+            .field_u64("last_event_id", self.last_event_id)
+            .end_object();
         w.finish()
     }
 
@@ -659,7 +874,10 @@ impl EventsBatch {
             events.push(EventItem::decode_value(item)?);
         }
         let last_event_id = req_u64(v, "last_event_id")?;
-        let batch = Self { events, last_event_id };
+        let batch = Self {
+            events,
+            last_event_id,
+        };
         batch.validate()?;
         Ok(batch)
     }
@@ -778,7 +996,7 @@ impl MemberWatermark {
     }
 }
 
-/// History page for one conversation, strictly ordered by ascending server conversation `seq` (never client clocks).
+/// History page for one conversation, strictly ordered by ascending server conversation `seq`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryResponse {
     pub conversation: String,
@@ -830,7 +1048,9 @@ impl HistoryResponse {
                 .field_u64("read_seq", wm.read_seq)
                 .end_object();
         }
-        w.end_array().field_bool("has_more", self.has_more).end_object();
+        w.end_array()
+            .field_bool("has_more", self.has_more)
+            .end_object();
         w.finish()
     }
 
@@ -858,7 +1078,12 @@ impl HistoryResponse {
             });
         }
         let has_more = req_bool(v, "has_more")?;
-        let resp = Self { conversation, messages, marks, has_more };
+        let resp = Self {
+            conversation,
+            messages,
+            marks,
+            has_more,
+        };
         resp.validate()?;
         Ok(resp)
     }
@@ -868,7 +1093,7 @@ impl HistoryResponse {
     }
 }
 
-// --- /mmp/1/contacts ---
+// --- /mmp/2/contacts ---
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContactAddRequest {
@@ -876,17 +1101,24 @@ pub struct ContactAddRequest {
 }
 
 impl ContactAddRequest {
-    pub fn validate(&self) -> Result<(), Error> { validate_account_name(&self.contact) }
+    pub fn validate(&self) -> Result<(), Error> {
+        validate_account_name(&self.contact)
+    }
 
     pub fn encode(&self) -> String {
         let mut w = Writer::new();
-        w.begin_object().field_str("version", VERSION).field_str("contact", &self.contact).end_object();
+        w.begin_object()
+            .field_str("version", VERSION)
+            .field_str("contact", &self.contact)
+            .end_object();
         w.finish()
     }
 
     pub fn decode_value(v: &Value) -> Result<Self, Error> {
         check_object_version(v)?;
-        let req = Self { contact: String::from(req_str(v, "contact")?) };
+        let req = Self {
+            contact: String::from(req_str(v, "contact")?),
+        };
         req.validate()?;
         Ok(req)
     }
@@ -898,14 +1130,12 @@ impl ContactAddRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContactEntry {
-    pub account: String,
-    pub public_key: [u8; 32],
+    pub bundle: PublicBundle,
 }
 
 impl ContactEntry {
     pub fn validate(&self) -> Result<(), Error> {
-        validate_account_name(&self.account)?;
-        check_public_key(&self.public_key).map(drop)
+        self.bundle.verify()
     }
 }
 
@@ -927,12 +1157,14 @@ impl ContactsResponse {
 
     pub fn encode(&self) -> String {
         let mut w = Writer::new();
-        w.begin_object().field_str("version", VERSION).key("contacts").begin_array();
+        w.begin_object()
+            .field_str("version", VERSION)
+            .key("contacts")
+            .begin_array();
         for c in &self.contacts {
-            w.begin_object()
-                .field_str("account", &c.account)
-                .field_str("public_key", &hex(&c.public_key))
-                .end_object();
+            w.begin_object();
+            write_public_bundle_fields(&mut w, &c.bundle);
+            w.end_object();
         }
         w.end_array().end_object();
         w.finish()
@@ -947,8 +1179,7 @@ impl ContactsResponse {
         let mut contacts = Vec::with_capacity(arr.len());
         for item in arr {
             contacts.push(ContactEntry {
-                account: String::from(req_str(item, "account")?),
-                public_key: parse_hex32(req_str(item, "public_key")?).ok_or(Error::InvalidHex("public_key"))?,
+                bundle: decode_public_bundle_fields(item)?,
             });
         }
         let resp = Self { contacts };
@@ -961,7 +1192,7 @@ impl ContactsResponse {
     }
 }
 
-// --- /mmp/1/rooms (up to 32 members) ---
+// --- /mmp/2/rooms (up to 32 members + signed member key bundles & membership updates) ---
 
 pub fn validate_members(members: &[String]) -> Result<(), Error> {
     if members.is_empty() {
@@ -993,7 +1224,11 @@ impl RoomCreateRequest {
 
     pub fn encode(&self) -> String {
         let mut w = Writer::new();
-        w.begin_object().field_str("version", VERSION).field_str("room", &self.room).key("members").begin_array();
+        w.begin_object()
+            .field_str("version", VERSION)
+            .field_str("room", &self.room)
+            .key("members")
+            .begin_array();
         for m in &self.members {
             w.string(m);
         }
@@ -1027,6 +1262,7 @@ pub struct RoomInfo {
     pub room: String,
     pub creator: String,
     pub members: Vec<String>,
+    pub member_bundles: Vec<PublicBundle>,
 }
 
 impl RoomInfo {
@@ -1037,21 +1273,40 @@ impl RoomInfo {
         if !self.members.iter().any(|m| m == &self.creator) {
             return Err(Error::InvalidField("creator"));
         }
+        if self.member_bundles.len() > ROOM_MEMBERS_MAX {
+            return Err(Error::TooManyRoomMembers(self.member_bundles.len()));
+        }
+        for b in &self.member_bundles {
+            b.verify()?;
+            if !self.members.iter().any(|m| m == &b.account) {
+                return Err(Error::InvalidField("member_bundles"));
+            }
+        }
         Ok(())
     }
 
-    pub fn encode(&self) -> String {
-        let mut w = Writer::new();
-        w.begin_object()
-            .field_str("version", VERSION)
-            .field_str("room", &self.room)
+    pub fn write_item_fields(&self, w: &mut Writer) {
+        w.field_str("room", &self.room)
             .field_str("creator", &self.creator)
             .key("members")
             .begin_array();
         for m in &self.members {
             w.string(m);
         }
-        w.end_array().end_object();
+        w.end_array().key("member_bundles").begin_array();
+        for b in &self.member_bundles {
+            w.begin_object();
+            write_public_bundle_fields(w, b);
+            w.end_object();
+        }
+        w.end_array();
+    }
+
+    pub fn encode(&self) -> String {
+        let mut w = Writer::new();
+        w.begin_object().field_str("version", VERSION);
+        self.write_item_fields(&mut w);
+        w.end_object();
         w.finish()
     }
 
@@ -1071,7 +1326,22 @@ impl RoomInfo {
         for item in arr {
             members.push(String::from(item.as_str().ok_or(Error::InvalidField("members"))?));
         }
-        let info = Self { room, creator, members };
+        let mut member_bundles = Vec::new();
+        if let Some(mb_val) = v.get("member_bundles") {
+            let mb_arr = mb_val.as_array().ok_or(Error::InvalidField("member_bundles"))?;
+            if mb_arr.len() > ROOM_MEMBERS_MAX {
+                return Err(Error::TooManyRoomMembers(mb_arr.len()));
+            }
+            for item in mb_arr {
+                member_bundles.push(decode_public_bundle_fields(item)?);
+            }
+        }
+        let info = Self {
+            room,
+            creator,
+            members,
+            member_bundles,
+        };
         info.validate()?;
         Ok(info)
     }
@@ -1099,17 +1369,14 @@ impl RoomsResponse {
 
     pub fn encode(&self) -> String {
         let mut w = Writer::new();
-        w.begin_object().field_str("version", VERSION).key("rooms").begin_array();
+        w.begin_object()
+            .field_str("version", VERSION)
+            .key("rooms")
+            .begin_array();
         for r in &self.rooms {
-            w.begin_object()
-                .field_str("room", &r.room)
-                .field_str("creator", &r.creator)
-                .key("members")
-                .begin_array();
-            for m in &r.members {
-                w.string(m);
-            }
-            w.end_array().end_object();
+            w.begin_object();
+            r.write_item_fields(&mut w);
+            w.end_object();
         }
         w.end_array().end_object();
         w.finish()
@@ -1146,7 +1413,13 @@ pub struct ErrorResponse {
 
 impl ErrorResponse {
     pub fn validate(&self) -> Result<(), Error> {
-        if self.error.is_empty() || self.error.len() > 64 || !self.error.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        if self.error.is_empty()
+            || self.error.len() > 64
+            || !self
+                .error
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
             return Err(Error::InvalidField("error"));
         }
         if self.detail.is_empty() || self.detail.len() > 512 {
@@ -1176,7 +1449,11 @@ impl ErrorResponse {
             None | Some(Value::Null) => None,
             Some(val) => Some(val.as_u64().ok_or(Error::InvalidField("retry_after_s"))?),
         };
-        let resp = Self { error, detail, retry_after_s };
+        let resp = Self {
+            error,
+            detail,
+            retry_after_s,
+        };
         resp.validate()?;
         Ok(resp)
     }

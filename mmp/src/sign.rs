@@ -1,5 +1,6 @@
-//! Ed25519 session challenge signing and strict verification for `mmp/1` (950-COM-0001).
-//! Domain-separated over `"mmp/1 session\n<account>\n<32-byte challenge>"` so signatures cannot cross protocols or accounts.
+//! Ed25519 session challenge signing and strict verification for `mmp/2` (950-COM-0001, 950-COM-0014).
+//! Domain-separated over `"mmp/2 session\n<account>\n<32-byte challenge>"` so signatures cannot cross protocols,
+//! versions, or accounts.
 
 use crate::{validate_account_name, Error};
 use alloc::vec::Vec;
@@ -7,7 +8,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 pub const CHALLENGE_LEN: usize = 32;
-const DOMAIN: &[u8] = b"mmp/1 session\n";
+const DOMAIN: &[u8] = b"mmp/2 session\n";
 
 /// Canonical bytes covered by an account's session-challenge signature.
 pub fn transcript(account: &str, challenge: &[u8; CHALLENGE_LEN]) -> Result<Vec<u8>, Error> {

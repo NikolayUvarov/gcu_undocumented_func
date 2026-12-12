@@ -2,7 +2,7 @@
 name = "msgd"
 version = "0.1.0"
 edition = "2021"
-description = "MIND Core's micro-messenger host server over mmp/1 and TLS 1.3 (950-COM-0002)"
+description = "MIND Core's micro-messenger host server over mmp/2 E2EE and TLS 1.3 (950-COM-0002, 950-COM-0014)"
 license = "MIT OR Apache-2.0"
 publish = false
 

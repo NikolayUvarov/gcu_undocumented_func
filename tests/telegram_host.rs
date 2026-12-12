@@ -549,5 +549,116 @@ fn tgtxt_tui_empty_args_shared_chat_screen_media_buttons_download_and_slash_send
             caption: Some("Quarterly report".into()),
         }
     );
+
+    // Stage 3 multi-account: Ctrl+N emits ChatAction::NextAccount and renders hint in key bar.
+    screen.multi_account_ctrl_n = true;
+    screen.focus = ChatFocus::Conversations;
+    let mut cells2 = vec![Cell::BLANK; 100 * 24];
+    let mut grid2 = Grid::new(&mut cells2, 100, 24);
+    screen.draw(&mut grid2, &DARK);
+    let footer: String = (0..100).map(|x| grid2.get(x, 23).ch).collect();
+    assert!(footer.contains("Ctrl+N account"), "Ctrl+N hint missing: {footer}");
+    assert_eq!(
+        screen.key(Key(event(0, 'n' as u32, MOD_CTRL))),
+        ChatAction::NextAccount
+    );
+}
+
+#[test]
+fn tgtxt_stage2_mtproto_cli_layer_omissions_secret_refusals_and_multi_account_codecs() {
+    assert_eq!(tgtxt_cli::MTPROTO_LAYER, 195);
+    assert!(tgtxt_cli::VERSION_BANNER.contains("layer 195"));
+    assert!(tgtxt_cli::USAGE.contains("secret chats"));
+    assert!(tgtxt_cli::USAGE.contains("calls"));
+    assert!(tgtxt_cli::USAGE.contains("stories"));
+    assert!(tgtxt_cli::USAGE.contains("channel administration"));
+
+    assert_eq!(
+        tgtxt_cli::parse_args(&tgtxt_cli::split("--version").unwrap()).unwrap(),
+        (None, tgtxt_cli::Command::Version)
+    );
+    assert_eq!(
+        tgtxt_cli::parse_args(&tgtxt_cli::split("accounts").unwrap()).unwrap(),
+        (None, tgtxt_cli::Command::Accounts)
+    );
+
+    // Raw --api-hash, --password, and --code on CLI argv MUST be refused (MC-10.3, MC-11.9).
+    for bad in [
+        "user login --dc 10.0.2.2:9443 --rsa-key-file ram:rsa.pub --api-hash deadbeef",
+        "user login --dc 10.0.2.2:9443 --rsa-key-file ram:rsa.pub --creds-file ram:c.txt --password secret",
+        "user login --dc 10.0.2.2:9443 --rsa-key-file ram:rsa.pub --creds-file ram:c.txt --code 12345",
+        "user download mtdoc:1:2 system/keystore/secrets",
+    ] {
+        let w = tgtxt_cli::split(bad).unwrap();
+        assert!(tgtxt_cli::parse_args(&w).is_err(), "should have refused: {bad}");
+    }
+
+    let (acc, cmd) = tgtxt_cli::parse_args(
+        &tgtxt_cli::split(
+            "--account alice_mt user login --dc 10.0.2.2:9443 --dc-id 2 --padded --rsa-key-file ram:rsa.pub --creds-file ram:creds.txt",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(acc.as_deref(), Some("alice_mt"));
+    assert_eq!(
+        cmd,
+        tgtxt_cli::Command::User(tgtxt_cli::UserCommand::Login {
+            dc: tgtxt_cli::ServerEndpoint {
+                host: "10.0.2.2".into(),
+                address: Some(u32::from_be_bytes([10, 0, 2, 2])),
+                port: 9443,
+            },
+            dc_id: 2,
+            padded: true,
+            rsa_key_file: "ram:rsa.pub".into(),
+            creds_file: "ram:creds.txt".into(),
+        })
+    );
+
+    // Multi-account registry codec.
+    let mut reg = Vec::new();
+    tgtxt_cli::upsert_account_entry(&mut reg, "mind_bot", tgtxt_cli::AccountKind::Bot, "@mind_bot (10.0.2.2:8443)");
+    tgtxt_cli::upsert_account_entry(&mut reg, "alice_mt", tgtxt_cli::AccountKind::User, "@alice (dc2 10.0.2.2:9443)");
+    let reg_round = tgtxt_cli::decode_accounts_registry(&tgtxt_cli::encode_accounts_registry(&reg));
+    assert_eq!(reg_round, reg);
+
+    // UserConfig codec.
+    let ucfg = tgtxt_cli::UserConfig {
+        account: "alice_mt".into(),
+        user_id: 4242,
+        username: "alice".into(),
+        phone: "15550101".into(),
+        api_id: 12345,
+        dc_id: 2,
+        host: "10.0.2.2".into(),
+        address: Some(u32::from_be_bytes([10, 0, 2, 2])),
+        port: 9443,
+        padded: true,
+        server_salt: -77889900112233,
+        time_offset_s: -2,
+        pts: 18,
+        qts: 0,
+        date: 1797040100,
+    };
+    assert_eq!(
+        tgtxt_cli::decode_user_config(&tgtxt_cli::encode_user_config(&ucfg)).unwrap(),
+        ucfg
+    );
+
+    // Credentials & 2048-bit RSA public key file codecs.
+    let creds = tgtxt_cli::decode_user_creds_file(
+        "api_id=12345\napi_hash=0123456789abcdef0123456789abcdef\nphone=15550101\ncode=22222\npassword=cloudpw\n",
+    )
+    .unwrap();
+    assert_eq!(creds.api_id, 12345);
+    assert_eq!(creds.phone.as_deref(), Some("15550101"));
+    assert_eq!(creds.code.as_deref(), Some("22222"));
+    assert_eq!(creds.password.as_deref(), Some("cloudpw"));
+
+    let rsa_hex = format!("c1{}", "00".repeat(254) + "01");
+    let (n_be, e) = tgtxt_cli::decode_rsa_public_key_file(&format!("n={rsa_hex}\ne=65537\n")).unwrap();
+    assert_eq!(n_be.len(), 256);
+    assert_eq!(e, 65537);
 }
 

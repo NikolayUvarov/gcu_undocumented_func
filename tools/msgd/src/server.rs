@@ -1,4 +1,4 @@
-//! HTTP/1.1 + TLS 1.3 listener and `mmp/1` dispatcher for `tools/msgd` (950-COM-0002).
+//! HTTP/1.1 + TLS 1.3 listener and `mmp/2` dispatcher for `tools/msgd` (950-COM-0002, 950-COM-0014).
 //! Logs sessions, invitations, limits and refusals — NEVER message text or bearer tokens (MC-10.2, MC-10.3).
 
 use crate::http::{Conn, ReadError, Request, Response};
@@ -181,17 +181,17 @@ fn refusal_response(r: &Refusal) -> Response {
 
 fn mmp_error_refusal(err: MmpError) -> Refusal {
     match err {
-        MmpError::UnsupportedVersion(v) => Refusal {
+        e @ MmpError::UnsupportedVersion(_) => Refusal {
             status: 400,
             code: "unsupported_version",
-            detail: format!("unsupported protocol version {v}: only mmp/1 is supported (MC-12.4)"),
+            detail: e.to_string(),
             retry_after_s: None,
         },
-        MmpError::NotMmpPath => Refusal::not_found("not an /mmp/1/ endpoint"),
+        MmpError::NotMmpPath => Refusal::not_found("not an /mmp/2/ endpoint"),
         MmpError::TextTooLong(n) => Refusal {
             status: 413,
             code: "too_large",
-            detail: format!("message text is {n} bytes, over the 4096-byte limit"),
+            detail: format!("encrypted message body is {n} bytes, over the 4096-byte limit"),
             retry_after_s: None,
         },
         other => Refusal::bad(other.to_string()),
@@ -286,9 +286,20 @@ fn dispatch(shared: &Arc<Shared>, now: u64, ip: IpAddr, req: &Request) -> Result
             shared.audit.record(
                 now,
                 if created { "REGISTER" } else { "REGISTER_REPEAT" },
-                &format!("{ip} account={}", resp.account),
+                &format!("{ip} account={}", resp.bundle.account),
             );
             Ok(Dispatch::Immediate(Response::json(if created { 201 } else { 200 }, resp.encode())))
+        }
+        ("GET", "keys") => {
+            let target_raw = req
+                .query_param("account")
+                .ok_or_else(|| Refusal::bad("keys requires ?account=<name>"))?;
+            let target_name =
+                percent_decode(target_raw).ok_or_else(|| Refusal::bad("invalid account query encoding"))?;
+            let mut st = shared.store.lock().unwrap();
+            let _caller = st.authenticate(now, req.bearer_token())?;
+            let resp = st.lookup_key(&target_name)?;
+            Ok(Dispatch::Immediate(Response::json(200, resp.encode())))
         }
         ("POST", "session") => {
             let parsed = decode_body(req, SessionStartRequest::decode)?;
@@ -323,15 +334,16 @@ fn dispatch(shared: &Arc<Shared>, now: u64, ip: IpAddr, req: &Request) -> Result
                 let resp = st.send_message(now, &account, &parsed)?;
                 (account, resp)
             };
-            // Audit log records metadata ONLY — never `parsed.text` (MC-10.2, MC-10.3).
+            // Audit log records metadata ONLY (`msgd` never receives plaintext in mmp/2, MC-10.2, MC-10.3).
             shared.audit.record(
                 now,
                 if resp.duplicate { "MESSAGE_DUPLICATE" } else { "MESSAGE" },
                 &format!(
-                    "{ip} from={account} conv={} seq={} bytes={}",
+                    "{ip} from={account} conv={} seq={} kind={} bytes={}",
                     resp.conversation,
                     resp.seq,
-                    parsed.text.len()
+                    parsed.envelope.kind_str(),
+                    parsed.envelope.quota_bytes()
                 ),
             );
             if !resp.duplicate {
@@ -444,20 +456,23 @@ fn dispatch(shared: &Arc<Shared>, now: u64, ip: IpAddr, req: &Request) -> Result
         }
         ("POST", "rooms") => {
             let parsed = decode_body(req, RoomCreateRequest::decode)?;
-            let (account, info) = {
+            let (account, info, created) = {
                 let mut st = shared.store.lock().unwrap();
                 let account = st.authenticate(now, req.bearer_token())?;
-                let info = st.create_room(now, &account, &parsed)?;
-                (account, info)
+                let (info, created) = st.create_or_update_room(now, &account, &parsed)?;
+                (account, info, created)
             };
             shared.audit.record(
                 now,
-                "ROOM_CREATE",
+                if created { "ROOM_CREATE" } else { "ROOM_UPDATE" },
                 &format!("{ip} creator={account} room=#{} members={}", info.room, info.members.len()),
             );
-            Ok(Dispatch::Immediate(Response::json(201, info.encode())))
+            Ok(Dispatch::Immediate(Response::json(
+                if created { 201 } else { 200 },
+                info.encode(),
+            )))
         }
-        ("GET" | "POST" | "DELETE", _) => Err(Refusal::not_found(format!("unknown mmp/1 route '{route}'"))),
+        ("GET" | "POST" | "DELETE", _) => Err(Refusal::not_found(format!("unknown mmp/2 route '{route}'"))),
         _ => Err(Refusal {
             status: 405,
             code: "bad_request",

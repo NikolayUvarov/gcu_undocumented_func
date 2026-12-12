@@ -1,6 +1,14 @@
-# Bare-metal targets have no SSE/NEON in their ABI, so curve25519-dalek uses its portable serial backend.
+# Bare-metal targets have no SSE/NEON in their ABI, so RustCrypto and curve25519-dalek use their portable backends.
 [target.x86_64-unknown-none]
-rustflags = ["--cfg", "curve25519_dalek_backend=\"serial\""]
+rustflags = [
+    "--cfg", "curve25519_dalek_backend=\"serial\"",
+    "--cfg", "chacha20_force_soft",
+    "--cfg", "poly1305_force_soft",
+]
 
 [target.aarch64-unknown-none-softfloat]
-rustflags = ["--cfg", "curve25519_dalek_backend=\"serial\""]
+rustflags = [
+    "--cfg", "curve25519_dalek_backend=\"serial\"",
+    "--cfg", "chacha20_force_soft",
+    "--cfg", "poly1305_force_soft",
+]

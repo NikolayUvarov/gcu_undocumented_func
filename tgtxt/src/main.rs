@@ -1,22 +1,25 @@
 #![no_std]
 #![no_main]
-// tgtxt (253-COM-0007; issues/253-telegram-and-whatsapp-text-client.md stage 1): MIND Core console Telegram Bot API
-// client over HTTPS / TLS 1.3.
+// tgtxt (253-COM-0007, 253-COM-0010, 253-COM-0015; issues/253-telegram-and-whatsapp-text-client.md stages 1–3):
+// MIND Core Telegram Bot API (HTTPS / TLS 1.3) and MTProto 2.0 User API (TCP, TL layer 195) client with multi-account
+// isolation and Ctrl+N live switching.
 //
 // Authority (MC-3.1, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-11.11):
-// - flow grant only for the configured Bot API host and port (SLOT_NETWORK; default api.telegram.org:443);
+// - flow grants only for configured Bot API HTTPS endpoints and MTProto 2.0 TCP data-centre endpoints (SLOT_NETWORK);
 // - launcher's TLS 1.3 client badged BADGE_TLS_NO_DEVICE (SLOT_TLS), verified against tlsroots.pem or SPKI pin;
-// - own directory (SLOT_OWN, 000-KRN-0170) for non-secret config, persisted update_offset, and known chats;
-// - keystore secrets (SLOT_SECRETS, 000-NET-0045) for the bot token, never accepted on argv and redacted everywhere;
-// - isolated per-session `parse` helper (SLOT_PARSE / Endpoint::LOADER, 109-NET-0010) for all HTTP response heads and
-//   Bot API JSON payloads (MC-11.11);
-// - user file write capability (SLOT_FILE) activated only during `get-file` downloads into ram: or data/.
+// - own directory (SLOT_OWN, 000-KRN-0170) isolating each account's non-secret state under accounts/<name>/;
+// - keystore secrets (SLOT_SECRETS, 000-NET-0045) for bot tokens and MTProto auth_keys, never accepted on argv;
+// - isolated per-session `parse` helper (SLOT_PARSE / Endpoint::LOADER, 109-NET-0010) for Bot API HTTP/JSON (MC-11.11);
+// - user file write capability (SLOT_FILE) activated only during downloads into ram: or data/.
 extern crate alloc;
 
 mod cli;
+mod mt_client;
 #[allow(dead_code)]
 #[path = "../../msg/src/tui.rs"]
 mod ui;
+
+const _: () = assert!(cli::MTPROTO_LAYER == mtproto::LAYER);
 
 pub use mind::{font16, keys, tui};
 
@@ -25,17 +28,18 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use cli::{
-    BotConfig, Command, KnownChat, ServerEndpoint, StoredButton, StoredMedia, StoredTgMsg, EXIT_CERT, EXIT_DENIED,
-    EXIT_NET, EXIT_SERVER, EXIT_STATE, EXIT_TIMEOUT, EXIT_USAGE, OK, STAGE1_DISCLAIMER, USAGE,
+    AccountEntry, AccountKind, BotConfig, Command, KnownChat, ServerEndpoint, StoredButton, StoredMedia, StoredTgMsg,
+    UserCommand, UserConfig, EXIT_CERT, EXIT_DENIED, EXIT_NET, EXIT_SERVER, EXIT_STATE, EXIT_TIMEOUT, EXIT_USAGE, OK,
+    STAGE1_DISCLAIMER, USAGE, VERSION_BANNER,
 };
 use mind::abi::{
-    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_SHELL, SLOT_TLS, SLOT_WINDOW,
-    SYSCALL_EXIT,
+    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_OWN, SLOT_PARSE, SLOT_SECRETS, SLOT_SHELL, SLOT_TLS,
+    SLOT_VFS, SLOT_WINDOW, SYSCALL_EXIT,
 };
 use mind::fs::File;
 use mind::http::{self, Connection, Method, Source, Transport, Url};
 use mind::idl::codec::List;
-use mind::idl::{keystore, parse, shell, socket};
+use mind::idl::{keystore, parse, shell, socket, vfs};
 use mind::ipc::Endpoint;
 use mind::json::Kind;
 use mind::telegram::{
@@ -366,7 +370,7 @@ fn fetch_full_json_string(ep: Endpoint, body: &[u8], index: u32, first: &str) ->
 // State & secret persistence (`SLOT_OWN` + `SLOT_SECRETS`)
 // ============================================================================
 
-fn ensure_own() -> Result<(), Fail> {
+pub(crate) fn ensure_own() -> Result<(), Fail> {
     if mind::fs::own::given() {
         Ok(())
     } else {
@@ -377,7 +381,81 @@ fn ensure_own() -> Result<(), Fail> {
     }
 }
 
-fn resolve_active_account(override_name: Option<&str>) -> Result<String, Fail> {
+pub(crate) fn ensure_account_dir(account: &str) -> Result<(), Fail> {
+    ensure_own()?;
+    cli::validate_account_label(account).map_err(|e| Fail(EXIT_USAGE, e))?;
+    let own_ep = Endpoint(SLOT_OWN);
+    let root = match vfs::root(own_ep, "") {
+        Ok(Ok(r)) => r,
+        other => {
+            return Err(Fail(
+                EXIT_STATE,
+                format!("own directory root failed ({:?})", other.map_err(|_| ())),
+            ))
+        }
+    };
+    let sub = format!("accounts/{account}");
+    let dir_res = vfs::open_dir(own_ep, root, &sub, true);
+    let _ = vfs::close(own_ep, root);
+    match dir_res {
+        Ok(Ok(dh)) => {
+            let _ = vfs::close(own_ep, dh);
+            Ok(())
+        }
+        other => Err(Fail(
+            EXIT_STATE,
+            format!("{sub} directory create failed ({:?})", other.map_err(|_| ())),
+        )),
+    }
+}
+
+fn account_file(account: &str, leaf: &str) -> String {
+    format!("accounts/{account}/{leaf}")
+}
+
+fn load_accounts_registry() -> Vec<AccountEntry> {
+    let mut buf = [0u8; 4096];
+    match mind::fs::own::read("accounts.tsv", &mut buf) {
+        Ok(n) => core::str::from_utf8(&buf[..n])
+            .map(cli::decode_accounts_registry)
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn set_active_account(account: &str) -> Result<(), Fail> {
+    ensure_own()?;
+    mind::fs::own::write("active", account.as_bytes())
+        .map_err(|e| Fail(EXIT_STATE, format!("active: {e:?}")))
+}
+
+pub(crate) fn register_account_profile(account: &str, kind: AccountKind, label: &str) -> Result<(), Fail> {
+    ensure_own()?;
+    let mut entries = load_accounts_registry();
+    cli::upsert_account_entry(&mut entries, account, kind, label);
+    mind::fs::own::write("accounts.tsv", cli::encode_accounts_registry(&entries).as_bytes())
+        .map_err(|e| Fail(EXIT_STATE, format!("accounts.tsv: {e:?}")))?;
+    set_active_account(account)
+}
+
+fn detect_account_kind(account: &str) -> Result<AccountKind, Fail> {
+    if let Some(entry) = load_accounts_registry().into_iter().find(|e| e.account == account) {
+        return Ok(entry.kind);
+    }
+    let mut probe = [0u8; 32];
+    if mind::fs::own::read(&account_file(account, "user.conf"), &mut probe).is_ok() {
+        return Ok(AccountKind::User);
+    }
+    if mind::fs::own::read(&account_file(account, "bot.conf"), &mut probe).is_ok() {
+        return Ok(AccountKind::Bot);
+    }
+    Err(Fail(
+        EXIT_STATE,
+        format!("account '{account}' is not configured: run 'tgtxt setup' or 'tgtxt user login' first"),
+    ))
+}
+
+pub(crate) fn resolve_active_account(override_name: Option<&str>) -> Result<String, Fail> {
     ensure_own()?;
     if let Some(name) = override_name {
         cli::validate_account_label(name).map_err(|e| Fail(EXIT_USAGE, e))?;
@@ -387,11 +465,11 @@ fn resolve_active_account(override_name: Option<&str>) -> Result<String, Fail> {
     let n = mind::fs::own::read("active", &mut buf).map_err(|_| {
         Fail(
             EXIT_STATE,
-            String::from("no bot configured: run 'tgtxt setup [--token-file <path>]' first"),
+            String::from("no account configured: run 'tgtxt setup' (Bot API) or 'tgtxt user login' (MTProto 2.0)"),
         )
     })?;
     let name = core::str::from_utf8(&buf[..n])
-        .map_err(|_| Fail(EXIT_STATE, String::from("corrupt active bot file")))?
+        .map_err(|_| Fail(EXIT_STATE, String::from("corrupt active account file")))?
         .trim();
     cli::validate_account_label(name).map_err(|e| Fail(EXIT_STATE, e))?;
     Ok(String::from(name))
@@ -399,7 +477,7 @@ fn resolve_active_account(override_name: Option<&str>) -> Result<String, Fail> {
 
 fn load_bot_config(account: &str) -> Result<BotConfig, Fail> {
     ensure_own()?;
-    let path = format!("{account}.conf");
+    let path = account_file(account, "bot.conf");
     let mut buf = [0u8; 1024];
     let n = mind::fs::own::read(&path, &mut buf).map_err(|_| {
         Fail(
@@ -412,16 +490,16 @@ fn load_bot_config(account: &str) -> Result<BotConfig, Fail> {
 }
 
 fn save_bot_config(cfg: &BotConfig) -> Result<(), Fail> {
-    ensure_own()?;
-    let path = format!("{}.conf", cfg.account);
+    ensure_account_dir(&cfg.account)?;
+    let path = account_file(&cfg.account, "bot.conf");
     mind::fs::own::write(&path, cli::encode_bot_config(cfg).as_bytes())
         .map_err(|e| Fail(EXIT_STATE, format!("{path}: {e:?}")))?;
-    mind::fs::own::write("active", cfg.account.as_bytes())
-        .map_err(|e| Fail(EXIT_STATE, format!("active: {e:?}")))
+    let disp = format!("@{} ({}:{})", cfg.bot_username, cfg.host, cfg.port);
+    register_account_profile(&cfg.account, AccountKind::Bot, &disp)
 }
 
 fn read_update_offset(account: &str) -> Option<i64> {
-    let path = format!("{account}.off");
+    let path = account_file(account, "offset");
     let mut buf = [0u8; 32];
     mind::fs::own::read(&path, &mut buf)
         .ok()
@@ -429,13 +507,14 @@ fn read_update_offset(account: &str) -> Option<i64> {
 }
 
 fn write_update_offset(account: &str, offset: i64) -> Result<(), Fail> {
-    let path = format!("{account}.off");
+    ensure_account_dir(account)?;
+    let path = account_file(account, "offset");
     mind::fs::own::write(&path, format!("{offset}\n").as_bytes())
         .map_err(|e| Fail(EXIT_STATE, format!("failed persisting update_offset ({e:?})")))
 }
 
-fn load_known_chats(account: &str) -> Vec<KnownChat> {
-    let path = format!("{account}.chats");
+pub(crate) fn load_known_chats(account: &str) -> Vec<KnownChat> {
+    let path = account_file(account, "chats");
     let mut buf = alloc::vec![0u8; 8192];
     match mind::fs::own::read(&path, &mut buf) {
         Ok(n) => core::str::from_utf8(&buf[..n]).map(cli::decode_known_chats).unwrap_or_default(),
@@ -443,16 +522,17 @@ fn load_known_chats(account: &str) -> Vec<KnownChat> {
     }
 }
 
-fn save_known_chats(account: &str, chats: &[KnownChat]) {
-    let path = format!("{account}.chats");
+pub(crate) fn save_known_chats(account: &str, chats: &[KnownChat]) {
+    let _ = ensure_account_dir(account);
+    let path = account_file(account, "chats");
     let _ = mind::fs::own::write(&path, cli::encode_known_chats(chats).as_bytes());
 }
 
 fn chat_hist_filename(account: &str, chat_id: i64) -> String {
-    format!("{account}.h.{chat_id}")
+    account_file(account, &format!("h.{chat_id}"))
 }
 
-fn load_chat_history(account: &str, chat_id: i64) -> Vec<StoredTgMsg> {
+pub(crate) fn load_chat_history(account: &str, chat_id: i64) -> Vec<StoredTgMsg> {
     let path = chat_hist_filename(account, chat_id);
     let mut buf = alloc::vec![0u8; 16_384];
     match mind::fs::own::read(&path, &mut buf) {
@@ -463,7 +543,8 @@ fn load_chat_history(account: &str, chat_id: i64) -> Vec<StoredTgMsg> {
     }
 }
 
-fn save_chat_history(account: &str, chat_id: i64, msgs: &[StoredTgMsg]) {
+pub(crate) fn save_chat_history(account: &str, chat_id: i64, msgs: &[StoredTgMsg]) {
+    let _ = ensure_account_dir(account);
     let path = chat_hist_filename(account, chat_id);
     let _ = mind::fs::own::write(&path, cli::encode_stored_history(msgs).as_bytes());
 }
@@ -875,8 +956,38 @@ fn cmd_setup(
 }
 
 #[inline(never)]
+fn cmd_accounts() -> Result<(), Fail> {
+    ensure_own()?;
+    let entries = load_accounts_registry();
+    if entries.is_empty() {
+        mind::println!("(no accounts configured — run 'tgtxt setup' or 'tgtxt user login')");
+        return Ok(());
+    }
+    let active = resolve_active_account(None).unwrap_or_default();
+    for e in entries {
+        let mark = if e.account == active { "*" } else { " " };
+        mind::println!("{mark}\t{}\t{}\t{}", e.account, e.kind.as_str(), e.label);
+    }
+    Ok(())
+}
+
+#[inline(never)]
 fn cmd_me(account_override: Option<&str>) -> Result<(), Fail> {
     let account = resolve_active_account(account_override)?;
+    if detect_account_kind(&account)? == AccountKind::User {
+        let ucfg = mt_client::load_user_config(&account)?;
+        mind::println!(
+            "@{} (id={}, mode=user, layer={}, dc{} {}:{}, profile='{}')",
+            if ucfg.username.is_empty() { "user" } else { &ucfg.username },
+            ucfg.user_id,
+            mtproto::LAYER,
+            ucfg.dc_id,
+            ucfg.host,
+            ucfg.port,
+            ucfg.account
+        );
+        return Ok(());
+    }
     let cfg = load_bot_config(&account)?;
     let token = load_token_string(&account)?;
     let mut client = BotClient::from_config(&cfg);
@@ -896,6 +1007,9 @@ fn cmd_me(account_override: Option<&str>) -> Result<(), Fail> {
 #[inline(never)]
 fn cmd_chats(account_override: Option<&str>) -> Result<(), Fail> {
     let account = resolve_active_account(account_override)?;
+    if detect_account_kind(&account)? == AccountKind::User {
+        return mt_client::dispatch_user(Some(&account), UserCommand::Dialogs);
+    }
     let _cfg = load_bot_config(&account)?;
     let chats = load_known_chats(&account);
     if chats.is_empty() {
@@ -908,7 +1022,7 @@ fn cmd_chats(account_override: Option<&str>) -> Result<(), Fail> {
     Ok(())
 }
 
-fn read_stdin_text() -> Result<String, Fail> {
+pub(crate) fn read_stdin_text() -> Result<String, Fail> {
     if !mind::io::has_input() {
         return Err(Fail(
             EXIT_USAGE,
@@ -931,7 +1045,7 @@ fn read_stdin_text() -> Result<String, Fail> {
     Ok(String::from(s.trim_end_matches(&['\r', '\n'][..])))
 }
 
-fn read_text_file(path: &str) -> Result<String, Fail> {
+pub(crate) fn read_text_file(path: &str) -> Result<String, Fail> {
     let f = File::open(path).map_err(|e| Fail(EXIT_STATE, format!("{path}: {e:?}")))?;
     let sz = f.size();
     if sz > MAX_STDIN_TEXT {
@@ -953,6 +1067,21 @@ fn cmd_send(
     text_file: Option<&str>,
     reply_to: Option<i64>,
 ) -> Result<(), Fail> {
+    let account = resolve_active_account(account_override)?;
+    if detect_account_kind(&account)? == AccountKind::User {
+        let peer_id = chat_raw
+            .parse::<i64>()
+            .map_err(|_| Fail(EXIT_USAGE, String::from("MTProto user send requires numeric <peer_id>")))?;
+        return mt_client::dispatch_user(
+            Some(&account),
+            UserCommand::Send {
+                peer_id,
+                text: text_opt.map(String::from),
+                text_file: text_file.map(String::from),
+                reply_to: reply_to.and_then(|r| i32::try_from(r).ok()),
+            },
+        );
+    }
     let target = ChatTarget::parse(chat_raw).map_err(|e| Fail(EXIT_USAGE, String::from(e.as_str())))?;
     let text = match (text_opt, text_file) {
         (Some("-"), None) => read_stdin_text()?,
@@ -963,7 +1092,6 @@ fn cmd_send(
     let req_json = telegram::encode_send_message(&target, &text, reply_to)
         .map_err(|e| Fail(EXIT_USAGE, String::from(e.as_str())))?;
 
-    let account = resolve_active_account(account_override)?;
     let cfg = load_bot_config(&account)?;
     let token = load_token_string(&account)?;
     let mut client = BotClient::from_config(&cfg);
@@ -977,11 +1105,26 @@ fn cmd_send(
 
 #[inline(never)]
 fn cmd_edit(account_override: Option<&str>, chat_raw: &str, message_id: i64, text: &str) -> Result<(), Fail> {
+    let account = resolve_active_account(account_override)?;
+    if detect_account_kind(&account)? == AccountKind::User {
+        let peer_id = chat_raw
+            .parse::<i64>()
+            .map_err(|_| Fail(EXIT_USAGE, String::from("MTProto user edit requires numeric <peer_id>")))?;
+        let mid = i32::try_from(message_id)
+            .map_err(|_| Fail(EXIT_USAGE, String::from("<msg_id> out of 32-bit MTProto range")))?;
+        return mt_client::dispatch_user(
+            Some(&account),
+            UserCommand::Edit {
+                peer_id,
+                message_id: mid,
+                text: String::from(text),
+            },
+        );
+    }
     let target = ChatTarget::parse(chat_raw).map_err(|e| Fail(EXIT_USAGE, String::from(e.as_str())))?;
     let req_json = telegram::encode_edit_message_text(&target, message_id, text)
         .map_err(|e| Fail(EXIT_USAGE, String::from(e.as_str())))?;
 
-    let account = resolve_active_account(account_override)?;
     let cfg = load_bot_config(&account)?;
     let token = load_token_string(&account)?;
     let mut client = BotClient::from_config(&cfg);
@@ -1006,7 +1149,7 @@ impl Source for VfsFileSource {
     }
 }
 
-fn guess_media_type(path: &str) -> &'static str {
+pub(crate) fn guess_media_type(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "txt" | "log" | "md" => "text/plain",
@@ -1026,11 +1169,24 @@ fn cmd_doc(
     file_path: &str,
     caption: Option<&str>,
 ) -> Result<(), Fail> {
+    let account = resolve_active_account(account_override)?;
+    if detect_account_kind(&account)? == AccountKind::User {
+        let peer_id = chat_raw
+            .parse::<i64>()
+            .map_err(|_| Fail(EXIT_USAGE, String::from("MTProto user upload requires numeric <peer_id>")))?;
+        return mt_client::dispatch_user(
+            Some(&account),
+            UserCommand::Upload {
+                peer_id,
+                file_path: String::from(file_path),
+                caption: caption.map(String::from),
+            },
+        );
+    }
     let target = ChatTarget::parse(chat_raw).map_err(|e| Fail(EXIT_USAGE, String::from(e.as_str())))?;
     let chat_str = target.display_string();
     let basename = file_path.rsplit(['/', ':']).next().unwrap_or(file_path);
 
-    let account = resolve_active_account(account_override)?;
     let cfg = load_bot_config(&account)?;
     let token = load_token_string(&account)?;
     let mut client = BotClient::from_config(&cfg);
@@ -1174,6 +1330,16 @@ fn cmd_doc(
 
 #[inline(never)]
 fn cmd_get_file(account_override: Option<&str>, file_id: &str, dest_path: &str) -> Result<(), Fail> {
+    let account = resolve_active_account(account_override)?;
+    if detect_account_kind(&account)? == AccountKind::User {
+        return mt_client::dispatch_user(
+            Some(&account),
+            UserCommand::Download {
+                doc_spec: String::from(file_id),
+                dest_path: String::from(dest_path),
+            },
+        );
+    }
     if mind::dev::cap_info(SLOT_FILE).0 != CAP_KIND_ENDPOINT {
         return Err(Fail(
             EXIT_STATE,
@@ -1182,7 +1348,6 @@ fn cmd_get_file(account_override: Option<&str>, file_id: &str, dest_path: &str) 
     }
     let req_json = telegram::encode_get_file(file_id).map_err(|e| Fail(EXIT_USAGE, String::from(e.as_str())))?;
 
-    let account = resolve_active_account(account_override)?;
     let cfg = load_bot_config(&account)?;
     let token = load_token_string(&account)?;
     let mut client = BotClient::from_config(&cfg);
@@ -1253,6 +1418,7 @@ fn cmd_get_file(account_override: Option<&str>, file_id: &str, dest_path: &str) 
         let _ = out_file.flush();
         Ok(written)
     })();
+    mind::fs::use_endpoint(Endpoint(SLOT_VFS));
 
     wipe_string(full_url);
     wipe_string(token);
@@ -1321,6 +1487,9 @@ fn cmd_read(
     timeout_s: Option<u64>,
 ) -> Result<(), Fail> {
     let account = resolve_active_account(account_override)?;
+    if detect_account_kind(&account)? == AccountKind::User {
+        return mt_client::dispatch_user(Some(&account), UserCommand::Read);
+    }
     let cfg = load_bot_config(&account)?;
     let token = load_token_string(&account)?;
     let mut client = BotClient::from_config(&cfg);
@@ -1392,6 +1561,15 @@ fn cmd_read(
 #[inline(never)]
 fn cmd_wait(account_override: Option<&str>, chat_filter: Option<i64>, timeout_s: u64) -> Result<(), Fail> {
     let account = resolve_active_account(account_override)?;
+    if detect_account_kind(&account)? == AccountKind::User {
+        return mt_client::dispatch_user(
+            Some(&account),
+            UserCommand::Wait {
+                peer_filter: chat_filter,
+                timeout_s,
+            },
+        );
+    }
     let cfg = load_bot_config(&account)?;
     let token = load_token_string(&account)?;
     let mut client = BotClient::from_config(&cfg);
@@ -1493,24 +1671,179 @@ fn tui_unread_clear(unread: &mut Vec<(i64, usize)>, chat_id: i64) {
     unread.retain(|(id, _)| *id != chat_id);
 }
 
+enum ActiveTuiBackend {
+    Bot {
+        cfg: BotConfig,
+        token: String,
+        client: BotClient,
+        offset: Option<i64>,
+        pending_callbacks: Vec<(String, String)>,
+    },
+    User {
+        cfg: UserConfig,
+    },
+}
+
+impl Drop for ActiveTuiBackend {
+    fn drop(&mut self) {
+        if let Self::Bot { token, .. } = self {
+            unsafe {
+                wipe_bytes(token.as_bytes_mut());
+            }
+        }
+    }
+}
+
+fn open_tui_backend(account: &str) -> Result<(ActiveTuiBackend, String, String), Fail> {
+    match detect_account_kind(account)? {
+        AccountKind::Bot => {
+            let cfg = load_bot_config(account)?;
+            let token = load_token_string(account)?;
+            let client = BotClient::from_config(&cfg);
+            let offset = read_update_offset(account);
+            let label = format!("[bot:{}] @{} ({}:{})", account, cfg.bot_username, cfg.host, cfg.port);
+            let badge = String::from("TLS 1.3 | Bot API: NO E2EE (MC-12.3)");
+            Ok((
+                ActiveTuiBackend::Bot {
+                    cfg,
+                    token,
+                    client,
+                    offset,
+                    pending_callbacks: Vec::new(),
+                },
+                label,
+                badge,
+            ))
+        }
+        AccountKind::User => {
+            let cfg = mt_client::load_user_config(account)?;
+            let disp_user = if cfg.username.is_empty() {
+                format!("uid:{}", cfg.user_id)
+            } else {
+                format!("@{}", cfg.username)
+            };
+            let label = format!("[user:{}] {} (dc{} {}:{})", account, disp_user, cfg.dc_id, cfg.host, cfg.port);
+            let badge = format!("MTProto 2.0 L{} | Cloud Chat: NO E2EE (MC-12.3)", mtproto::LAYER);
+            Ok((ActiveTuiBackend::User { cfg }, label, badge))
+        }
+    }
+}
+
+fn sync_tui_account_initial(
+    account: &str,
+    backend: &mut ActiveTuiBackend,
+    label: &str,
+    badge: &str,
+    screen: &mut ui::ChatScreen,
+    chats: &mut Vec<KnownChat>,
+    unread: &mut Vec<(i64, usize)>,
+) {
+    unread.clear();
+    screen.selected_conv = 0;
+    screen.list_scroll = 0;
+    screen.account_label = String::from(label);
+    screen.security_badge = String::from(badge);
+    screen.multi_account_ctrl_n = true;
+    screen.search_query.clear();
+    screen.search_hits.clear();
+    screen.compose.clear();
+    screen.prompt = None;
+
+    match backend {
+        ActiveTuiBackend::Bot {
+            cfg,
+            token,
+            client,
+            offset,
+            pending_callbacks,
+        } => {
+            pending_callbacks.clear();
+            *chats = load_known_chats(account);
+            if let Ok(Some(batch)) = poll_updates_batch(client, account, token, *offset, 0, 20, false) {
+                if let Some(next) = batch.next_offset {
+                    *offset = Some(next);
+                }
+                *chats = load_known_chats(account);
+                let first_chat_id = chats.first().map(|c| c.id);
+                for u in &batch.updates {
+                    if let (Some(cb_id), Some(cb_data)) = (&u.callback_query_id, &u.callback_data) {
+                        pending_callbacks.push((cb_data.clone(), cb_id.clone()));
+                    }
+                    if let Some(m) = &u.message {
+                        if Some(m.chat.id) != first_chat_id {
+                            tui_unread_add(unread, m.chat.id, 1);
+                        }
+                    }
+                }
+            }
+            screen.set_conversations(tui_build_entries(chats, unread), None);
+            if let Some(active_id) = screen.active_target().and_then(|s| s.parse::<i64>().ok()) {
+                tui_unread_clear(unread, active_id);
+                let msgs: Vec<ui::ChatMessage> = load_chat_history(account, active_id)
+                    .iter()
+                    .map(stored_to_ui_msg)
+                    .collect();
+                screen.set_messages(msgs, true);
+                screen.set_conversations(tui_build_entries(chats, unread), Some(&active_id.to_string()));
+                screen.status = format!("Bot @{} ({} chats, Ctrl+N switches account)", cfg.bot_username, chats.len());
+            } else {
+                screen.set_messages(Vec::new(), true);
+                screen.status = format!("Bot @{} (no chats yet — press 'o' or Ctrl+N)", cfg.bot_username);
+            }
+        }
+        ActiveTuiBackend::User { cfg } => {
+            if let Ok(dialog_list) = mt_client::sync_user_dialogs(account) {
+                let first_id = dialog_list.first().map(|(c, _)| c.id);
+                for (c, ucnt) in &dialog_list {
+                    if *ucnt > 0 && Some(c.id) != first_id {
+                        tui_unread_add(unread, c.id, *ucnt as usize);
+                    }
+                }
+            }
+            let _ = mt_client::user_poll_difference(account);
+            if let Ok(updated) = mt_client::load_user_config(account) {
+                *cfg = updated;
+            }
+            *chats = load_known_chats(account);
+            screen.set_conversations(tui_build_entries(chats, unread), None);
+            if let Some(active_id) = screen.active_target().and_then(|s| s.parse::<i64>().ok()) {
+                let _ = mt_client::fetch_user_history(account, active_id, 30);
+                tui_unread_clear(unread, active_id);
+                let msgs: Vec<ui::ChatMessage> = load_chat_history(account, active_id)
+                    .iter()
+                    .map(stored_to_ui_msg)
+                    .collect();
+                screen.set_messages(msgs, true);
+                screen.set_conversations(tui_build_entries(chats, unread), Some(&active_id.to_string()));
+                screen.status = format!(
+                    "MTProto L{} @{} ({} dialogs, Ctrl+N switches account)",
+                    mtproto::LAYER,
+                    if cfg.username.is_empty() { "user" } else { &cfg.username },
+                    chats.len()
+                );
+            } else {
+                screen.set_messages(Vec::new(), true);
+                screen.status = format!(
+                    "MTProto L{} @{} (no dialogs yet — press 'o' or Ctrl+N)",
+                    mtproto::LAYER,
+                    if cfg.username.is_empty() { "user" } else { &cfg.username }
+                );
+            }
+        }
+    }
+}
+
 #[inline(never)]
 fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<(), Fail> {
-    let account = match resolve_active_account(account_override) {
+    let mut account = match resolve_active_account(account_override) {
         Ok(a) => a,
         Err(e) => {
             let _ = mind::ipc::drop_cap(SLOT_WINDOW);
             return Err(e);
         }
     };
-    let cfg = match load_bot_config(&account) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
-            return Err(e);
-        }
-    };
-    let token = match load_token_string(&account) {
-        Ok(t) => t,
+    let (mut backend, init_label, init_badge) = match open_tui_backend(&account) {
+        Ok(b) => b,
         Err(e) => {
             let _ = mind::ipc::drop_cap(SLOT_WINDOW);
             return Err(e);
@@ -1518,7 +1851,7 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
     };
 
     if !mind::windowed::requested() {
-        wipe_string(token);
+        drop(backend);
         let _ = mind::ipc::drop_cap(SLOT_WINDOW);
         return Err(Fail(
             EXIT_USAGE,
@@ -1526,21 +1859,19 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
         ));
     }
     let Some(mut term) = tui::Terminal::open(info, "tgtxt") else {
-        wipe_string(token);
+        drop(backend);
         let _ = mind::ipc::drop_cap(SLOT_WINDOW);
         return Err(Fail(EXIT_STATE, String::from("window broker gave no window")));
     };
     if mind::windowed::surface().is_some_and(|s| s.state() == mind::window::STATE_HIDDEN) {
-        wipe_string(token);
+        drop(backend);
         mind::println!("tgtxt: no window manager shows its window: start wm, then run tgtxt in the shell's window there (Ctrl+Alt+F5)");
         mind::sys::call(SYSCALL_EXIT, 1, 0);
         unreachable!();
     }
 
-    let mut client = BotClient::from_config(&cfg);
-    let label = format!("@{} ({}:{})", cfg.bot_username, cfg.host, cfg.port);
-    let badge = String::from("TLS 1.3 | Bot API: NO E2EE (MC-12.3)");
-    let mut screen = ui::ChatScreen::with_program("tgtxt", true, label, badge);
+    let mut screen = ui::ChatScreen::with_program("tgtxt", true, init_label.clone(), init_badge.clone());
+    screen.multi_account_ctrl_n = true;
 
     let draw = |term: &mut tui::Terminal, screen: &mut ui::ChatScreen| {
         let cursor = {
@@ -1551,106 +1882,119 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
         term.present();
     };
 
-    screen.status = String::from("Connecting to Telegram Bot API…");
+    screen.status = format!("Connecting account '{account}'…");
     draw(&mut term, &mut screen);
 
-    let mut offset = read_update_offset(&account);
+    let mut chats: Vec<KnownChat> = Vec::new();
     let mut unread: Vec<(i64, usize)> = Vec::new();
-    let mut pending_callbacks: Vec<(String, String)> = Vec::new(); // (callback_data, callback_query_id)
+    sync_tui_account_initial(
+        &account,
+        &mut backend,
+        &init_label,
+        &init_badge,
+        &mut screen,
+        &mut chats,
+        &mut unread,
+    );
+    draw(&mut term, &mut screen);
 
-    let res = (|| -> Result<(), Fail> {
-        let mut chats = load_known_chats(&account);
-        if let Ok(Some(batch)) = poll_updates_batch(&mut client, &account, &token, offset, 0, 20, false) {
-            if let Some(next) = batch.next_offset {
-                offset = Some(next);
-            }
-            chats = load_known_chats(&account);
-            let first_chat_id = chats.first().map(|c| c.id);
-            for u in &batch.updates {
-                if let (Some(cb_id), Some(cb_data)) = (&u.callback_query_id, &u.callback_data) {
-                    pending_callbacks.push((cb_data.clone(), cb_id.clone()));
-                }
-                if let Some(m) = &u.message {
-                    if Some(m.chat.id) != first_chat_id {
-                        tui_unread_add(&mut unread, m.chat.id, 1);
+    let mut last_poll = now_ms();
+    loop {
+        if let Some(key) = mind::input::wait_key(250) {
+            let action = screen.key(key);
+            match action {
+                ui::ChatAction::None => {}
+                ui::ChatAction::Quit => return Ok(()),
+                ui::ChatAction::NextAccount => {
+                    let entries = load_accounts_registry();
+                    if entries.len() <= 1 {
+                        screen.status = format!(
+                            "Only 1 account configured ('{account}') — add another via 'tgtxt setup' or 'tgtxt user login'"
+                        );
+                    } else {
+                        let cur_pos = entries.iter().position(|e| e.account == account).unwrap_or(0);
+                        let next_acc = entries[(cur_pos + 1) % entries.len()].account.clone();
+                        screen.status = format!("Switching to account '{next_acc}'…");
+                        draw(&mut term, &mut screen);
+                        match open_tui_backend(&next_acc) {
+                            Ok((new_backend, new_label, new_badge)) => {
+                                backend = new_backend; // Drops & zeroizes previous bot token in place!
+                                account = next_acc;
+                                let _ = set_active_account(&account);
+                                sync_tui_account_initial(
+                                    &account,
+                                    &mut backend,
+                                    &new_label,
+                                    &new_badge,
+                                    &mut screen,
+                                    &mut chats,
+                                    &mut unread,
+                                );
+                            }
+                            Err(Fail(_, why)) => {
+                                screen.status = format!("Switch to '{next_acc}' failed: {why}");
+                            }
+                        }
                     }
                 }
-            }
-        }
-        screen.set_conversations(tui_build_entries(&chats, &unread), None);
-        if let Some(active_id) = screen.active_target().and_then(|s| s.parse::<i64>().ok()) {
-            tui_unread_clear(&mut unread, active_id);
-            let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, active_id)
-                .iter()
-                .map(stored_to_ui_msg)
-                .collect();
-            screen.set_messages(msgs, true);
-            screen.set_conversations(tui_build_entries(&chats, &unread), Some(&active_id.to_string()));
-            screen.status = format!("Connected as @{} ({} chats)", cfg.bot_username, chats.len());
-        } else {
-            screen.status = format!(
-                "Connected as @{} (no chats yet — press 'o' or message the bot)",
-                cfg.bot_username
-            );
-        }
-        draw(&mut term, &mut screen);
-
-        let mut last_poll = now_ms();
-        loop {
-            if let Some(key) = mind::input::wait_key(250) {
-                let action = screen.key(key);
-                match action {
-                    ui::ChatAction::None => {}
-                    ui::ChatAction::Quit => return Ok(()),
-                    ui::ChatAction::SelectConversation(_) => {
-                        if let Some(active_id) = screen.active_target().and_then(|s| s.parse::<i64>().ok()) {
-                            tui_unread_clear(&mut unread, active_id);
-                            let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, active_id)
-                                .iter()
-                                .map(stored_to_ui_msg)
-                                .collect();
-                            screen.set_messages(msgs, true);
-                            chats = load_known_chats(&account);
-                            screen.set_conversations(tui_build_entries(&chats, &unread), Some(&active_id.to_string()));
-                            screen.status = format!("Chat {active_id} ({} messages)", screen.messages.len());
+                ui::ChatAction::SelectConversation(_) => {
+                    if let Some(active_id) = screen.active_target().and_then(|s| s.parse::<i64>().ok()) {
+                        tui_unread_clear(&mut unread, active_id);
+                        if matches!(backend, ActiveTuiBackend::User { .. })
+                            && load_chat_history(&account, active_id).is_empty()
+                        {
+                            let _ = mt_client::fetch_user_history(&account, active_id, 30);
                         }
+                        let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, active_id)
+                            .iter()
+                            .map(stored_to_ui_msg)
+                            .collect();
+                        screen.set_messages(msgs, true);
+                        chats = load_known_chats(&account);
+                        screen.set_conversations(tui_build_entries(&chats, &unread), Some(&active_id.to_string()));
+                        screen.status = format!("Chat {active_id} ({} messages)", screen.messages.len());
                     }
-                    ui::ChatAction::OpenConversation(raw) => match raw.trim().parse::<i64>() {
-                        Ok(cid) => {
-                            cli::upsert_known_chat(&mut chats, cid, "chat", &cid.to_string());
-                            save_known_chats(&account, &chats);
-                            tui_unread_clear(&mut unread, cid);
-                            let cid_s = cid.to_string();
-                            screen.set_conversations(tui_build_entries(&chats, &unread), Some(&cid_s));
-                            let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
-                                .iter()
-                                .map(stored_to_ui_msg)
-                                .collect();
-                            screen.set_messages(msgs, true);
-                            screen.focus = ui::ChatFocus::Compose;
-                            screen.status = format!("Opened chat {cid}");
+                }
+                ui::ChatAction::OpenConversation(raw) => match raw.trim().parse::<i64>() {
+                    Ok(cid) => {
+                        cli::upsert_known_chat(&mut chats, cid, "chat", &cid.to_string());
+                        save_known_chats(&account, &chats);
+                        tui_unread_clear(&mut unread, cid);
+                        if matches!(backend, ActiveTuiBackend::User { .. }) {
+                            let _ = mt_client::fetch_user_history(&account, cid, 30);
                         }
-                        Err(_) => {
-                            screen.status = format!("Enter numeric chat_id (got '{raw}')");
-                        }
-                    },
-                    ui::ChatAction::Send(body_text) => {
-                        let Some(active_raw) = screen.active_target().map(String::from) else {
-                            screen.status = String::from("Select or open ('o') a chat first");
-                            draw(&mut term, &mut screen);
-                            continue;
-                        };
-                        let Ok(target) = ChatTarget::parse(&active_raw) else {
-                            screen.status = format!("Invalid chat '{active_raw}'");
-                            draw(&mut term, &mut screen);
-                            continue;
-                        };
-                        match telegram::encode_send_message(&target, &body_text, None) {
-                            Ok(req_json) => {
-                                screen.status = format!("Sending to {active_raw}…");
+                        let cid_s = cid.to_string();
+                        screen.set_conversations(tui_build_entries(&chats, &unread), Some(&cid_s));
+                        let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
+                            .iter()
+                            .map(stored_to_ui_msg)
+                            .collect();
+                        screen.set_messages(msgs, true);
+                        screen.focus = ui::ChatFocus::Compose;
+                        screen.status = format!("Opened chat {cid}");
+                    }
+                    Err(_) => {
+                        screen.status = format!("Enter numeric chat_id (got '{raw}')");
+                    }
+                },
+                ui::ChatAction::Send(body_text) => {
+                    let Some(active_raw) = screen.active_target().map(String::from) else {
+                        screen.status = String::from("Select or open ('o') a chat first");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    };
+                    screen.status = format!("Sending to {active_raw}…");
+                    draw(&mut term, &mut screen);
+                    match &mut backend {
+                        ActiveTuiBackend::Bot { token, client, .. } => {
+                            let Ok(target) = ChatTarget::parse(&active_raw) else {
+                                screen.status = format!("Invalid chat '{active_raw}'");
                                 draw(&mut term, &mut screen);
-                                match client.call_json_with_429(
-                                    &token,
+                                continue;
+                            };
+                            match telegram::encode_send_message(&target, &body_text, None) {
+                                Ok(req_json) => match client.call_json_with_429(
+                                    token,
                                     "sendMessage",
                                     Some(&req_json),
                                     telegram::decode_message_result,
@@ -1667,55 +2011,107 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
                                         screen.set_conversations(tui_build_entries(&chats, &unread), Some(&cid_s));
                                         screen.status = format!("Sent #{} to {}", sent_msg.message_id, sent_msg.chat.id);
                                     }
-                                    Err(Fail(_, why)) => screen.status = telegram::redact_token(&why, Some(&token)),
-                                }
+                                    Err(Fail(_, why)) => screen.status = telegram::redact_token(&why, Some(token)),
+                                },
+                                Err(e) => screen.status = String::from(e.as_str()),
                             }
-                            Err(e) => screen.status = String::from(e.as_str()),
                         }
-                    }
-                    ui::ChatAction::SendDocument { path, caption } => {
-                        let Some(active_raw) = screen.active_target().map(String::from) else {
-                            screen.status = String::from("Select or open ('o') a chat first");
-                            draw(&mut term, &mut screen);
-                            continue;
-                        };
-                        screen.status = format!("Uploading {path}…");
-                        draw(&mut term, &mut screen);
-                        match cmd_doc(Some(&account), &active_raw, &path, caption.as_deref()) {
-                            Ok(()) => {
-                                chats = load_known_chats(&account);
-                                if let Ok(cid) = active_raw.parse::<i64>() {
-                                    let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
+                        ActiveTuiBackend::User { cfg } => match active_raw.parse::<i64>() {
+                            Ok(peer_id) => match mt_client::user_send_text(&account, peer_id, &body_text, None) {
+                                Ok(mid) => {
+                                    if let Ok(u) = mt_client::load_user_config(&account) {
+                                        *cfg = u;
+                                    }
+                                    chats = load_known_chats(&account);
+                                    let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, peer_id)
                                         .iter()
                                         .map(stored_to_ui_msg)
                                         .collect();
                                     screen.set_messages(msgs, true);
                                     screen.set_conversations(tui_build_entries(&chats, &unread), Some(&active_raw));
+                                    screen.status = format!("Sent MTProto #{mid} to {peer_id}");
                                 }
-                                screen.status = format!("Sent file {path} to {active_raw}");
+                                Err(Fail(_, why)) => screen.status = why,
+                            },
+                            Err(_) => screen.status = format!("Invalid numeric peer_id '{active_raw}'"),
+                        },
+                    }
+                }
+                ui::ChatAction::SendDocument { path, caption } => {
+                    let Some(active_raw) = screen.active_target().map(String::from) else {
+                        screen.status = String::from("Select or open ('o') a chat first");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    };
+                    screen.status = format!("Uploading {path}…");
+                    draw(&mut term, &mut screen);
+                    let send_res = match &backend {
+                        ActiveTuiBackend::Bot { .. } => cmd_doc(Some(&account), &active_raw, &path, caption.as_deref()),
+                        ActiveTuiBackend::User { .. } => match active_raw.parse::<i64>() {
+                            Ok(pid) => mt_client::user_upload_file(&account, pid, &path, caption.as_deref()).map(|_| ()),
+                            Err(_) => Err(Fail(EXIT_USAGE, format!("Invalid numeric peer_id '{active_raw}'"))),
+                        },
+                    };
+                    match send_res {
+                        Ok(()) => {
+                            chats = load_known_chats(&account);
+                            if let Ok(cid) = active_raw.parse::<i64>() {
+                                let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
+                                    .iter()
+                                    .map(stored_to_ui_msg)
+                                    .collect();
+                                screen.set_messages(msgs, true);
+                                screen.set_conversations(tui_build_entries(&chats, &unread), Some(&active_raw));
                             }
-                            Err(Fail(_, why)) => screen.status = telegram::redact_token(&why, Some(&token)),
+                            screen.status = format!("Sent file {path} to {active_raw}");
+                        }
+                        Err(Fail(_, why)) => {
+                            let tok_ref = match &backend {
+                                ActiveTuiBackend::Bot { token, .. } => Some(token.as_str()),
+                                ActiveTuiBackend::User { .. } => None,
+                            };
+                            screen.status = telegram::redact_token(&why, tok_ref);
                         }
                     }
-                    ui::ChatAction::DownloadFile { file_id, dest_path } => match cli::validate_dest_path(&dest_path) {
-                        Ok(valid_dest) => {
-                            screen.status = format!("Downloading {file_id} to {valid_dest}…");
-                            draw(&mut term, &mut screen);
-                            match cmd_get_file(Some(&account), &file_id, &valid_dest) {
-                                Ok(()) => screen.status = format!("Saved {file_id} to {valid_dest}"),
-                                Err(Fail(_, why)) => screen.status = telegram::redact_token(&why, Some(&token)),
+                }
+                ui::ChatAction::DownloadFile { file_id, dest_path } => match cli::validate_dest_path(&dest_path) {
+                    Ok(valid_dest) => {
+                        screen.status = format!("Downloading {file_id} to {valid_dest}…");
+                        draw(&mut term, &mut screen);
+                        let dl_res = match &backend {
+                            ActiveTuiBackend::Bot { .. } => cmd_get_file(Some(&account), &file_id, &valid_dest),
+                            ActiveTuiBackend::User { .. } => {
+                                mt_client::user_download_file(&account, &file_id, &valid_dest).map(|_| ())
+                            }
+                        };
+                        match dl_res {
+                            Ok(()) => screen.status = format!("Saved {file_id} to {valid_dest}"),
+                            Err(Fail(_, why)) => {
+                                let tok_ref = match &backend {
+                                    ActiveTuiBackend::Bot { token, .. } => Some(token.as_str()),
+                                    ActiveTuiBackend::User { .. } => None,
+                                };
+                                screen.status = telegram::redact_token(&why, tok_ref);
                             }
                         }
-                        Err(why) => screen.status = why,
-                    },
-                    ui::ChatAction::ActivateButton {
-                        msg_seq,
-                        button_number,
-                        action,
-                    } => {
-                        if let Some(url) = action.strip_prefix("url:") {
-                            screen.status = format!("Button [{button_number}] URL: {url}");
-                        } else if let Some(cb_data) = action.strip_prefix("cb:") {
+                    }
+                    Err(why) => screen.status = why,
+                },
+                ui::ChatAction::ActivateButton {
+                    msg_seq,
+                    button_number,
+                    action,
+                } => {
+                    if let Some(url) = action.strip_prefix("url:") {
+                        screen.status = format!("Button [{button_number}] URL: {url}");
+                    } else if let Some(cb_data) = action.strip_prefix("cb:") {
+                        if let ActiveTuiBackend::Bot {
+                            token,
+                            client,
+                            pending_callbacks,
+                            ..
+                        } = &mut backend
+                        {
                             let cb_id = pending_callbacks
                                 .iter()
                                 .position(|(d, _)| d == cb_data)
@@ -1724,101 +2120,155 @@ fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<()
                             if let Ok(req_json) =
                                 telegram::encode_answer_callback_query(&cb_id, Some(&format!("ack:{cb_data}")))
                             {
-                                match client.call_json_once(&token, "answerCallbackQuery", Some(&req_json), CALL_IDLE_MS, false) {
-                                    Ok(_) => {
-                                        screen.status = format!("Activated button [{button_number}]: {cb_data}");
-                                    }
-                                    Err(Fail(_, why)) => screen.status = telegram::redact_token(&why, Some(&token)),
+                                match client.call_json_once(token, "answerCallbackQuery", Some(&req_json), CALL_IDLE_MS, false) {
+                                    Ok(_) => screen.status = format!("Activated button [{button_number}]: {cb_data}"),
+                                    Err(Fail(_, why)) => screen.status = telegram::redact_token(&why, Some(token)),
                                 }
                             }
                         } else {
-                            screen.status = format!("Button [{button_number}] has no callback or URL");
+                            screen.status = format!("Button [{button_number}]: {cb_data}");
                         }
-                    }
-                    ui::ChatAction::Refresh => {
-                        screen.status = String::from("Syncing updates…");
-                        draw(&mut term, &mut screen);
-                        if let Ok(Some(batch)) = poll_updates_batch(&mut client, &account, &token, offset, 0, 20, false)
-                        {
-                            if let Some(next) = batch.next_offset {
-                                offset = Some(next);
-                            }
-                            let cur_id = screen.active_target().and_then(|s| s.parse::<i64>().ok());
-                            for u in &batch.updates {
-                                if let (Some(cb_id), Some(cb_data)) = (&u.callback_query_id, &u.callback_data) {
-                                    pending_callbacks.push((cb_data.clone(), cb_id.clone()));
-                                }
-                                if let Some(m) = &u.message {
-                                    if Some(m.chat.id) != cur_id {
-                                        tui_unread_add(&mut unread, m.chat.id, 1);
-                                    }
-                                }
-                            }
-                            chats = load_known_chats(&account);
-                            let keep = screen.active_target().map(String::from);
-                            screen.set_conversations(tui_build_entries(&chats, &unread), keep.as_deref());
-                            if let Some(cid) = screen.active_target().and_then(|s| s.parse::<i64>().ok()) {
-                                let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
-                                    .iter()
-                                    .map(stored_to_ui_msg)
-                                    .collect();
-                                screen.set_messages(msgs, false);
-                            }
-                        }
-                        screen.status = String::from("Synced");
+                    } else {
+                        screen.status = format!("Button [{button_number}] has no callback or URL");
                     }
                 }
-                last_poll = now_ms();
-                draw(&mut term, &mut screen);
-            } else {
-                let mut need_draw = mind::windowed::resize_pending();
-                if now_ms().saturating_sub(last_poll) >= 1500 {
-                    last_poll = now_ms();
-                    if let Ok(Some(batch)) = poll_updates_batch(&mut client, &account, &token, offset, 0, 20, false) {
-                        if let Some(next) = batch.next_offset {
-                            offset = Some(next);
-                        }
-                        if !batch.updates.is_empty() {
-                            let cur_id = screen.active_target().and_then(|s| s.parse::<i64>().ok());
-                            let mut active_dirty = false;
-                            for u in &batch.updates {
-                                if let (Some(cb_id), Some(cb_data)) = (&u.callback_query_id, &u.callback_data) {
-                                    pending_callbacks.push((cb_data.clone(), cb_id.clone()));
-                                }
-                                if let Some(m) = &u.message {
-                                    if Some(m.chat.id) == cur_id {
-                                        active_dirty = true;
-                                    } else {
-                                        tui_unread_add(&mut unread, m.chat.id, 1);
-                                    }
-                                }
-                            }
-                            chats = load_known_chats(&account);
-                            let keep = screen.active_target().map(String::from);
-                            screen.set_conversations(tui_build_entries(&chats, &unread), keep.as_deref());
-                            if active_dirty {
-                                if let Some(cid) = cur_id {
-                                    let at_bottom = screen.scroll_from_bottom == 0;
-                                    let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
-                                        .iter()
-                                        .map(stored_to_ui_msg)
-                                        .collect();
-                                    screen.set_messages(msgs, at_bottom);
-                                }
-                            }
-                            need_draw = true;
-                        }
-                    }
-                }
-                if need_draw {
+                ui::ChatAction::Refresh => {
+                    screen.status = String::from("Syncing updates…");
                     draw(&mut term, &mut screen);
+                    match &mut backend {
+                        ActiveTuiBackend::Bot {
+                            token,
+                            client,
+                            offset,
+                            pending_callbacks,
+                            ..
+                        } => {
+                            if let Ok(Some(batch)) = poll_updates_batch(client, &account, token, *offset, 0, 20, false) {
+                                if let Some(next) = batch.next_offset {
+                                    *offset = Some(next);
+                                }
+                                let cur_id = screen.active_target().and_then(|s| s.parse::<i64>().ok());
+                                for u in &batch.updates {
+                                    if let (Some(cb_id), Some(cb_data)) = (&u.callback_query_id, &u.callback_data) {
+                                        pending_callbacks.push((cb_data.clone(), cb_id.clone()));
+                                    }
+                                    if let Some(m) = &u.message {
+                                        if Some(m.chat.id) != cur_id {
+                                            tui_unread_add(&mut unread, m.chat.id, 1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ActiveTuiBackend::User { cfg } => {
+                            let _ = mt_client::sync_user_dialogs(&account);
+                            let cur_id = screen.active_target().and_then(|s| s.parse::<i64>().ok());
+                            if let Ok(fresh) = mt_client::user_poll_difference(&account) {
+                                for (cid, _) in fresh {
+                                    if Some(cid) != cur_id {
+                                        tui_unread_add(&mut unread, cid, 1);
+                                    }
+                                }
+                            }
+                            if let Some(cid) = cur_id {
+                                let _ = mt_client::fetch_user_history(&account, cid, 30);
+                            }
+                            if let Ok(u) = mt_client::load_user_config(&account) {
+                                *cfg = u;
+                            }
+                        }
+                    }
+                    chats = load_known_chats(&account);
+                    let keep = screen.active_target().map(String::from);
+                    screen.set_conversations(tui_build_entries(&chats, &unread), keep.as_deref());
+                    if let Some(cid) = screen.active_target().and_then(|s| s.parse::<i64>().ok()) {
+                        let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
+                            .iter()
+                            .map(stored_to_ui_msg)
+                            .collect();
+                        screen.set_messages(msgs, false);
+                    }
+                    screen.status = String::from("Synced");
                 }
             }
+            last_poll = now_ms();
+            draw(&mut term, &mut screen);
+        } else {
+            let mut need_draw = mind::windowed::resize_pending();
+            if now_ms().saturating_sub(last_poll) >= 1500 {
+                last_poll = now_ms();
+                let cur_id = screen.active_target().and_then(|s| s.parse::<i64>().ok());
+                let mut active_dirty = false;
+                let mut any_new = false;
+                match &mut backend {
+                    ActiveTuiBackend::Bot {
+                        token,
+                        client,
+                        offset,
+                        pending_callbacks,
+                        ..
+                    } => {
+                        if let Ok(Some(batch)) = poll_updates_batch(client, &account, token, *offset, 0, 20, false) {
+                            if let Some(next) = batch.next_offset {
+                                *offset = Some(next);
+                            }
+                            if !batch.updates.is_empty() {
+                                any_new = true;
+                                for u in &batch.updates {
+                                    if let (Some(cb_id), Some(cb_data)) = (&u.callback_query_id, &u.callback_data) {
+                                        pending_callbacks.push((cb_data.clone(), cb_id.clone()));
+                                    }
+                                    if let Some(m) = &u.message {
+                                        if Some(m.chat.id) == cur_id {
+                                            active_dirty = true;
+                                        } else {
+                                            tui_unread_add(&mut unread, m.chat.id, 1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ActiveTuiBackend::User { cfg } => {
+                        if let Ok(fresh) = mt_client::user_poll_difference(&account) {
+                            if !fresh.is_empty() {
+                                any_new = true;
+                                for (cid, _) in fresh {
+                                    if Some(cid) == cur_id {
+                                        active_dirty = true;
+                                    } else {
+                                        tui_unread_add(&mut unread, cid, 1);
+                                    }
+                                }
+                            }
+                            if let Ok(u) = mt_client::load_user_config(&account) {
+                                *cfg = u;
+                            }
+                        }
+                    }
+                }
+                if any_new {
+                    chats = load_known_chats(&account);
+                    let keep = screen.active_target().map(String::from);
+                    screen.set_conversations(tui_build_entries(&chats, &unread), keep.as_deref());
+                    if active_dirty {
+                        if let Some(cid) = cur_id {
+                            let at_bottom = screen.scroll_from_bottom == 0;
+                            let msgs: Vec<ui::ChatMessage> = load_chat_history(&account, cid)
+                                .iter()
+                                .map(stored_to_ui_msg)
+                                .collect();
+                            screen.set_messages(msgs, at_bottom);
+                        }
+                    }
+                    need_draw = true;
+                }
+            }
+            if need_draw {
+                draw(&mut term, &mut screen);
+            }
         }
-    })();
-
-    wipe_string(token);
-    res
+    }
 }
 
 fn dispatch(info: &'static BootInfo, account: Option<String>, cmd: Command) -> Result<(), Fail> {
@@ -1831,6 +2281,11 @@ fn dispatch(info: &'static BootInfo, account: Option<String>, cmd: Command) -> R
             mind::println!("{USAGE}");
             Ok(())
         }
+        Command::Version => {
+            mind::println!("{VERSION_BANNER}");
+            Ok(())
+        }
+        Command::Accounts => cmd_accounts(),
         Command::Tui => cmd_tui(info, acc),
         Command::Setup {
             server,
@@ -1866,33 +2321,34 @@ fn dispatch(info: &'static BootInfo, account: Option<String>, cmd: Command) -> R
             chat_filter,
             timeout_s,
         } => cmd_wait(acc, chat_filter, timeout_s),
+        Command::User(ucmd) => mt_client::dispatch_user(acc, ucmd),
     }
 }
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
     mind::about!(
-        "tgtxt — MIND Core Telegram Bot API client over TLS 1.3 (253-COM-0007, 253-COM-0010).\n\
-Stage 1 notice (MC-12.3): tgtxt speaks the Telegram Bot API over TLS 1.3 without end-to-end encryption (MTProto\n\
-user accounts and Secret Chats are not part of Stage 1).\n\
+        "tgtxt — MIND Core Telegram Bot API & MTProto 2.0 User API client (253-COM-0007, 253-COM-0010, 253-COM-0015).\n\
+TL schema layer: 195 (`tgtxt --version`).\n\
+Notice (MC-12.3): Bot API (HTTPS/TLS 1.3) and User API (MTProto 2.0 TCP) are cloud-stored chats without end-to-end\n\
+encryption. Left out in Stage 2: secret chats (end-to-end MTProto layer), calls, stories, and channel administration.\n\
 \n\
 Usage:\n\
-  tgtxt [--account <name>]                     open full-screen interactive TUI in wm\n\
+  tgtxt [--account <name>]                     open full-screen TUI in wm (Ctrl+N switches accounts live!)\n\
+  tgtxt --version                              print tgtxt version and MTProto TL schema layer\n\
+  tgtxt accounts                               list configured Bot API and MTProto User accounts\n\
   tgtxt [--account <name>] setup [--server <https://host[:port]>] [--token-file <path>] [--pin <spki-sha256>]\n\
-  tgtxt [--account <name>] me\n\
-  tgtxt [--account <name>] chats\n\
-  tgtxt [--account <name>] send <chat_id|@channel> [<text|->] [--text-file <path>] [--reply <msg_id>]\n\
-  tgtxt [--account <name>] edit <chat_id|@channel> <msg_id> <text>\n\
-  tgtxt [--account <name>] doc <chat_id|@channel> <file_path> [--caption <text>]\n\
-  tgtxt [--account <name>] get-file <file_id> <dest_path>\n\
-  tgtxt [--account <name>] read [<chat_id>] [--follow] [--max-updates <n>] [--timeout <sec>]\n\
-  tgtxt [--account <name>] wait [<chat_id>] [--timeout <sec>]\n\
+  tgtxt [--account <name>] me | chats | send | edit | doc | get-file | read | wait\n\
+  tgtxt [--account <name>] user login --dc <host:port> [--dc-id <n>] [--padded] --rsa-key-file <path> --creds-file <path>\n\
+  tgtxt [--account <name>] user qr --dc <host:port> [--dc-id <n>] [--padded] --rsa-key-file <path> --creds-file <path>\n\
+  tgtxt [--account <name>] user dialogs | history <peer_id> | send <peer_id> <text> | edit <peer_id> <id> <text>\n\
+  tgtxt [--account <name>] user delete <id>... | upload <peer_id> <file> | download <doc_spec> <dest> | read | wait\n\
 \n\
-Secrets (MC-10.3, MC-11.9): bot tokens are NEVER accepted on the command line and are redacted from all output;\n\
-supply --token-file <path> or type the token interactively with no echo into keystore (SLOT_SECRETS).\n\
-Untrusted HTTP heads and JSON bodies are parsed in an isolated parse helper session (MC-11.11).\n\
+Secrets (MC-10.3, MC-11.9): bot tokens, api_hash, login codes, cloud passwords, and MTProto auth_keys are NEVER accepted\n\
+raw on the command line and are kept sealed per-account in keystore (SLOT_SECRETS). Each account keeps its non-secret\n\
+state isolated under accounts/<name>/ in SLOT_OWN. Untrusted HTTP heads and JSON bodies run in parse (MC-11.11).\n\
 Exit statuses: 0 ok, 2 usage/validation, 3 local config/keystore/file state, 4 network policy denied (MC-11.6),\n\
-5 TLS certificate or pin refused, 6 network/protocol/parser error, 7 Bot API refusal, 8 wait timeout."
+5 TLS/RSA/DH verification refused, 6 network/protocol/parser error, 7 Telegram API refusal, 8 wait timeout."
     );
 
     let code = match cli::split(mind::process::args_str()).and_then(|w| cli::parse_args(&w)) {
