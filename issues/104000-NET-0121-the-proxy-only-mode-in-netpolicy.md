@@ -1,6 +1,6 @@
 # 104000-NET-0121 — The proxy-only mode in `netpolicy`: one line, and no program but the proxy and the Effector agent reaches past loopback
 
-**Type:** `netpolicy`, `netstack`, `idl/socket.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-12: made on `claude/104000-NET-0121-proxy-only`; host tests pass, QEMU pending) · **Blocked by:** — · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-11.11, MC-12.3, MC-12.4
+**Type:** `netpolicy`, `netstack`, `idl/socket.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-12: made on `claude/104000-NET-0121-proxy-only`; host tests and the `net` suite pass on x86_64 and aarch64 in QEMU; in the landing queue) · **Blocked by:** — · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-11.11, MC-12.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-NET.md` (part 1 of "The proxy-only mode") · **Recorded:** 2026-12-12, numbered by the kernel session, which keeps the network track
 
@@ -50,17 +50,17 @@ The request's proposal, with the network track's decisions:
 
 ## Acceptance criteria
 
-- [ ] **Host tests of the broker's rule** (`policy_for`), with the mode on and off, cover:
+- [x] **Host tests of the broker's rule** (`policy_for`), with the mode on and off, cover:
   - an address line, a `browse` line, a `dns` line and a loopback line;
   - the proxy's lines and `effector`'s lines;
   - a second `proxy-only` line, refused;
   - another program's `listen` line on the proxy's port, left out.
-- [ ] **The `net` suite with the mode on**, x86_64 and aarch64:
+- [x] **The `net` suite with the mode on**, x86_64 and aarch64:
   - a program's direct flow is refused and logged;
   - a run-time question is refused;
   - `netpolicy add proxy-only …` ends a grant made before it.
-- [ ] **With the mode off,** the suite passes as on `main` before this task.
-- [ ] **`docs/network/policy.md`** says:
+- [x] **With the mode off,** the suite passes as on `main` before this task.
+- [x] **`docs/network/policy.md`** says:
   - what the line does and what it guarantees;
   - the exception, and that it goes by name;
   - what it does not cover: a program that cannot speak to a proxy loses the network.
@@ -79,8 +79,20 @@ Made on `claude/104000-NET-0121-proxy-only`, which is based on 104000-NET-0122's
   - a host-name line is left out in the mode without being looked up;
   - a grant gets a proxy only when a line of its gave way to the rule to it. A program with only loopback lines has none, since it could not reach it.
 - **`idl/socket.wit` 2.15:** `policy-proxy` (the broker) and `grant-proxy` (the grant), a `proxy` record of an address in 127/8 and a port, both 0 for none. `netcheck proxy` prints it.
-- **The QEMU check** is `proxy_only_check` in the `net` suite, still to run on x86 and aarch64.
+- **The QEMU check** is `proxy_only_check` in the `net` suite. It turns the mode on with `netpolicy add`, checks the grants and the refusals, and takes the line out again, so the checks after it run with the mode off.
 - **`docs/network/policy.md`** has the section "The proxy-only mode".
+
+## Tests (2026-12-12)
+
+On `claude/104000-NET-0121-proxy-only` 93740bc49 (with 104000-NET-0122 merged in), in the kernel session's Linux container, QEMU with 4 CPUs (`scripts/ci_local.sh`):
+- **x86_64:**
+  - build and the test programs pass;
+  - the group `x86: network, TLS and Effector` passes: the `net` suite, then `tls`, `effector`, `hub` and `hubupdate`. One check of `hubupdate` was skipped there, for a fixture this run did not build (`updread_stub`).
+- **aarch64:** build and the group `aarch64: network, TLS and Effector` pass (`net`, `tls`, `effector`).
+- **The check's line, on both:** "PASS: the proxy-only mode (104000-NET-0121): turned on by a change, it ended netcheck's grant past loopback and refused a second line; netcheck's direct, browse, dns and proxy-port listening lines gave way to one rule to 127.0.0.1:7300, which its grant read; a direct flow denied, a question refused at once; pxy kept its lines…; without the line netcheck reached out again".
+- **The host tests** (`tests/netpolicy_mode_host.rs`) pass.
+
+These are runs on QEMU in that configuration, not evidence for a board (MC-12.1). The gate runs every group again on the candidate.
 
 ## Related
 
