@@ -40,7 +40,7 @@
   - an `https` upstream with the `tls` suite's test CA;
   - a 404.
 
-  It is to run on both arches.
+  It passed on x86_64 and aarch64 (QEMU, `--suites proxy`, LEG9, 2026-12-12). The x86 machine needs RDRAND: without it, `tls` refuses the upstream with `NoEntropy`, which `unred` now logs.
 - **Left:**
   - the TLS frontend (`listen-https`, `certs`) through `tls`'s server role;
   - `host-retry`;

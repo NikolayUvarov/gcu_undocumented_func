@@ -30,5 +30,5 @@
 - **Read again when it changes, every 2 s.** This replaces the plan's "on request": MIND has no SIGHUP, and a call on the service's endpoint waits for the boot service's IDL and grants.
   - A good file takes effect for the next connections; a refused one leaves the last good one in force.
   - Changed listeners take effect at the next start.
-  - Checked in `proxy_check`: the file changed at the console applied, and a broken one refused with the last good one kept.
+  - Checked in `proxy_check`: the file changed at the console applied, and a broken one refused with the last good one kept. It passed on x86_64 and aarch64 (QEMU, LEG9, 2026-12-12).
 - **Left:** `config-dir` fragments; the boot service, which waits for `KRN` (requests-KRN.md).
