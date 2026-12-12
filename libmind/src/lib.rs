@@ -134,6 +134,8 @@ pub mod mime; // RFC 5322, MIME, RFC 2047/2231 and format=flowed (261-COM-0004)
 pub mod mail; // IMAP4rev2 and RFC 6409 submission framing and SASL (261-COM-0004)
 #[cfg(feature = "alloc")]
 pub mod telegram; // Telegram Bot API JSON/multipart codecs, redaction and backoff (253-COM-0006)
+#[cfg(feature = "alloc")]
+pub mod mastodon; // Mastodon / Fediverse OAuth PKCE, JSON/multipart, Link paging and SSE codecs (254-COM-0012)
 pub mod virtio;
 #[doc(hidden)]
 pub mod rt;

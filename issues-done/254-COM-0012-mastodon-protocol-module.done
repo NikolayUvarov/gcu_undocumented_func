@@ -1,0 +1,42 @@
+# 254-COM-0012 — `libmind::mastodon`: Mastodon / Fediverse OAuth 2.0 PKCE, `parse.wit` decoders, `Link` paging, HTML reduction and SSE codecs — done
+
+**Type:** library (`no_std`, `alloc`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** done (2026-12-12) · **Blocked by:** — · **Main task:** [254](../issues/254-mastodon-text-client.md) · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.8, MC-6.6, MC-10.3, MC-11.5, MC-11.11, MC-12.2
+
+## Problem
+
+MIND Core's Mastodon and Fediverse client (`mast`, [254](../issues/254-mastodon-text-client.md)) needs a `#![no_std]` + `alloc` protocol module in `libmind` with zero external crate dependencies that:
+- implements OAuth 2.0 + RFC 7636 PKCE (`S256` `code_challenge`, `/api/v1/apps`, `/oauth/authorize` with `urn:ietf:wg:oauth:2.0:oob`, `/oauth/token`, `/oauth/revoke`) and scrubs bearer tokens everywhere (`MC-10.3`);
+- decodes Mastodon v1/v2 entities from flat `parse.wit` JSON token tables produced in an isolated `mind::parse::Session` helper (`MC-11.11`);
+- reduces untrusted federated post HTML to plain text via `libmind::html` without scripts, external fetches, hidden traps, or terminal/bidi escapes (`MC-11.5`);
+- extracts HTTP `Link` pagination cursors (`rel="next"` `max_id` / `rel="prev"` `min_id`) without guessing IDs;
+- encodes `POST /api/v1/statuses` (enforcing instance `max_characters` across body + `spoiler_text` CW and attaching an `Idempotency-Key`, `MC-6.6`), `PUT` status edits, and `POST /api/v2/media` multipart uploads with alt text;
+- frames `/api/v1/streaming` Server-Sent Events (`update`, `status.update`, `notification`, `delete`) over `mind::sse::Stream` safely across arbitrary byte cuts.
+
+## Plan
+
+- **`libmind/src/mastodon.rs`** (exported under `#[cfg(feature = "alloc")]` in `libmind/src/lib.rs`):
+  - RFC 7636 PKCE `S256` (`pkce_code_verifier`, `pkce_code_challenge_s256` over `mind::sha256` + unpadded `base64url`), `normalize_instance_base` (refusing plain `http://`), `build_authorize_url`, `encode_register_app`, `encode_token_exchange`, `encode_token_revoke`, `validate_token`, and `redact_token` scrubbing explicit tokens, `Bearer <secret>` headers, and `access_token=<secret>` fragments (`MC-10.3`).
+  - `parse_link_header` and `scan_raw_head_link` parsing RFC 8288 `Link` headers for `rel="next"` (`max_id`) and `rel="prev"` (`min_id` / `since_id`) with strict cursor-ID validation.
+  - `reduce_status_html` over `libmind::html` (`LinkStyle::Inline`), converting `:shortcode:` custom emoji tags, exposing deceptive link destinations inline, blocking remote image URLs, scrubbing C0/C1/CSI and Unicode bidi overrides (`MC-11.5`), and formatting glyphs absent from `font16::CODES` as `<U+XXXX>`.
+  - Flat-node `MastJson` decoders for `OAuthApp`, `OAuthToken`, `Instance` (`/api/v2/instance` & `/api/v1/instance`), `Account`, `Relationship`, `MediaAttachment` (including `202 Accepted` `url: null` state and `[image WxH: alt]` / `[video M:SS]` / `[audio]` placeholders), `Poll`, `Status` (including `spoiler_text` CW and boosted `reblog`), `StatusContext`, `Notification` (`/api/v2/notifications` grouped and `/api/v1/notifications` array), and `SearchResults` (`/api/v2/search`).
+  - `encode_post_status`, `encode_edit_status`, `effective_char_count`, `format_idempotency_key` / `validate_idempotency_key` (`MC-6.6`), and `init_media_upload_parts` (`mind::multipart`).
+  - `StreamFramer` and `decode_stream_event_with` over `mind::sse::Stream`.
+- **`tests/mastodon_host.rs`:** host unit and byte-cut SSE framing suite auto-discovered by `scripts/host_tests.sh`.
+
+## Acceptance criteria
+
+- [x] RFC 7636 Appendix B PKCE `S256` test vector matches bit-for-bit, `http://` instances are refused, and `redact_token` scrubs bearer secrets (`MC-10.3`).
+- [x] `Instance`, `Account`, `Status` (CW, boosted `reblog`, media placeholders, polls, custom `:shortcode:` emoji), `StatusContext`, `Notification` (v1 & v2 grouped), and `SearchResults` decode cleanly from flat JSON nodes.
+- [x] Hostile HTML (`<script>`, `display:none`, `javascript:`, deceptive links, remote `<img>`, ANSI CSI, Unicode bidi overrides) reduces safely with zero network access (`MC-11.5`).
+- [x] `Link` headers extract `max_id` and `min_id` cursors without ID guessing and reject injected control characters.
+- [x] `/api/v1/streaming` SSE streams (`update`, `notification`, `delete`, `:thump`) decode identically across every single-byte cut boundary (`0..=len` and 1-byte chunks).
+- [x] `tests/mastodon_host.rs` passes with `-D warnings`.
+
+## Resolution
+
+- Implemented `libmind/src/mastodon.rs` and exported `pub mod mastodon` under `#[cfg(feature = "alloc")]` in `libmind/src/lib.rs` with zero external crate additions (`THIRD_PARTY.md` unchanged).
+- Added `tests/mastodon_host.rs` (8 test suites covering PKCE S256 & token redaction, Mastodon v1/v2 entity decoding, hostile HTML/bidi/CSI reduction, `Link` cursor paging, character-limit & `Idempotency-Key` & multipart media upload, byte-by-byte SSE cuts, and `mast` CLI/TUI state machines), passing 8/8 under `rustc --edition=2021 -D warnings --test`.
+
+## Related
+
+[254](../issues/254-mastodon-text-client.md), [254-COM-0013](../issues/254-COM-0013-mast-client.md), [261-COM-0004](261-COM-0004-mail-and-mime-protocol-modules.done), [253-COM-0006](253-COM-0006-telegram-bot-api-module.done), [000-NET-0047](000-NET-0047-http-for-api-clients.done), [109-NET-0010](109-NET-0010-a-parser-per-session.done).
