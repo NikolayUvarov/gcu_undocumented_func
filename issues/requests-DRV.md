@@ -199,3 +199,15 @@ translator hub; native A733 hello/log/shell and keyboard coexistence on
 EHCI/OHCI/xHCI ports. MOB owns the board tests. Raw private evidence:
 `/tmp/mind-a733-native-sd-direct3-20261212/e485-6b1c7536-12246.json`
 and logs 12240/12244/12255 (no keys or lease files in the repository).
+
+#### Reproduction added, 2026-12-12 00:27 UTC
+
+A focused extension of the existing EHCI host model reproduces the admission
+failure on f8eb02052 without hardware: Terminus high-speed hub, CH340
+1a86:7523 full-speed vendor interface ff/01/02 with bulk IN 82 and OUT 02,
+and an independent full-speed HID keyboard. Enumeration and the serial
+claim succeed; HID has its pipe, but the assertion for CH340's bulk IN
+fails. Test name: `a733_ch340_bulk_pipes_exist_after_vendor_serial_enumeration`.
+Local review source/log: `/tmp/mind-a733-ehci-serial-repro.rs` and `.log`;
+these are a diagnostic extension, not a weakened or disabled gate test.
+The broader polled-bulk and removal criteria above remain necessary.
