@@ -5752,6 +5752,123 @@ def tally_two_machines_check(args):
           "answered from the record; the first, still running, refused every run of it before and after (313)", flush=True)
 
 
+def agent_two_machines_check(args):
+    """313-STO-0060: the agent restored on another machine while the old one is fenced, as tally's two machines' check
+    with the agent's session (260-AGT-0005). Both machines reach tests/llm_stub.py on the host. On the first, a turn
+    makes the session; an agent started again resumes it in the background, its request holding that turn, and waits
+    in it while `--move` releases the session
+    to a file on the boot volume, and that instance is fenced at its save. The host carries the file to the second,
+    which imports it and resumes the session with a turn whose request holds the first machine's turn. The first, still
+    running, refuses the session before and after the second saves."""
+    if not raw_tools():
+        print("SKIP: the agent's two machines' check needs mkfs.fat and mtools", flush=True)
+        return
+    if str(ROOT / "tests") not in sys.path:
+        sys.path.insert(0, str(ROOT / "tests"))
+    import copy
+    import llm_stub
+    small = copy.copy(args)
+    small.cpus = 1  # as tally's check: two machines at once beside another lane of the gate (313-STO-0054)
+    began = time.monotonic()
+    key = "sk-ant-two-machines-test-only"  # the stub's own test key, never a provider's
+    certificates = Path(tempfile.mkdtemp(prefix="mind-two-agent-tls-"))
+    _certificates(certificates)
+    stub = llm_stub.serve(certificates / "server.pem", certificates / "server.key", expected_keys={key})
+    port = stub.server_address[1]
+    files = {
+        "tlsroots.pem": (ROOT / "third_party/roots/cacert.pem").read_bytes() + b"\n" + (certificates / "ca.pem").read_bytes(),
+        "netpolicy.txt": f"# the agent reaches the stand-in provider on the host\nagent 10.0.2.2 tcp {port} 600 {16 << 20}\n".encode(),
+        "data/proj/hello.txt": b"status = draft\n",
+    }
+    machine = ["-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand",
+               "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+    first_turn, second_turn = "Two machines: the first turn, on the first machine", "Two machines: the second turn, on the second machine"
+
+    def status(vm, arguments):
+        out = vm.command(f'msh -c "agent {arguments} or {{ print(error) }}"', timeout=120)
+        code = re.search(r"agent exited with (\d+)", out)
+        return (int(code[1]) if code else 0), out
+
+    def configure(vm):
+        vm.collect()
+        since = len(vm.log)
+        vm.send("agent --line key set anthropic\n")
+        vm.logged("API KEY FOR anthropic", since, timeout=60)
+        vm.send_bytes(key.encode() + b"\r")
+        vm.expect("MIND> ", timeout=60, after="KEPT IN KEYSTORE")
+        require(vm.command(f"agent --line config set claude --format anthropic --url https://10.0.2.2:{port}/v1/messages "
+                           f"--model claude-agent-1 --key anthropic --default", timeout=60), "AGENT: PROFILE claude (default)")
+
+    with tempfile.TemporaryDirectory(prefix="smoke-two-agent-", dir=ROOT / IMAGE) as temp:
+        temp = Path(temp)
+        (temp / "a").mkdir()
+        (temp / "b").mkdir()
+        a_image, a_start, _ = raw_fat_image(temp / "a", extra=files)
+        b_image, b_start, _ = raw_fat_image(temp / "b", extra=files)
+        a_part, b_part = f"{a_image}@@{a_start * 512}", f"{b_image}@@{b_start * 512}"
+        first = VM(small, a_image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, rtc="utc", extra=machine)
+        second = None
+        try:
+            configure(first)
+            made = first.command(f'agent data/proj/ --line -p "{first_turn}"', timeout=120)
+            sid = re.search(r"AGENT: session=(s\d+)", made)
+            assert sid, made
+            sid = sid[1]
+            # An instance of the session waits in its next turn while the session is moved out of this store.
+            held = re.search(r"PID=(\d+) NAME=agent BACKGROUND", first.command(f'run agent data/proj/ --line --resume {sid} -p "[AGENT_FENCE_HOLD]" &'))
+            assert held, first.output
+            assert stub.fence_hold_entered.wait(timeout=120), "the background agent never reached its turn"
+            # Restarted, it resumed the session: its request holds the turn the first run made.
+            resumed = [json.dumps(r["body"].get("messages", [])) for r in stub.requests if r["path"] == "/v1/messages"]
+            resumed = [m for m in resumed if "[AGENT_FENCE_HOLD]" in m]
+            assert resumed and first_turn in resumed[-1], resumed
+            out = first.command(f"agent data/{sid}.car --line --move {sid}", timeout=120)
+            moved = re.search(rf"^AGENT: RELEASED {sid} AND MOVED EPOCH (\d+) TO data/{sid}\.car \((\d+) BLOCKS, (\d+) BYTES, SHA-256 ([0-9a-f]{{64}})\) \(MC-6\.12\)\r?$", out, re.M)
+            assert moved, out
+            stub.fence_hold_release.set()
+            require(first.program_logs(held[1], "FENCED"), f"FENCED: SESSION {sid} WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)")
+            # The copy as the first machine's image holds it, once its bytes are those the agent wrote.
+            copied = temp / f"{sid}.car"
+            for _ in range(30):
+                subprocess.run(["mcopy", "-o", "-i", a_part, f"::data/{sid}.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[4]:
+                    break
+                time.sleep(1)
+            assert copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[4], "the copy did not reach the first machine's image"
+            subprocess.run(["mcopy", "-o", "-i", b_part, str(copied), f"::data/{sid}.car"], env=MTOOLS_ENV, check=True, capture_output=True)
+            refused = f"RELEASED: SESSION {sid} WAS MOVED OUT OF THIS STORE"
+            code, out = status(first, f"data/proj/ --line --resume {sid} -p 'Refused on the first machine'")
+            assert code == 75 and refused in out and "(MC-6.12)" in out, (code, out)
+            second = VM(small, b_image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, rtc="utc", extra=machine)
+            configure(second)
+            require_all(second.command(f"agent data/{sid}.car --line --import", timeout=120),
+                        f"PUBLISHED checkpoint/agent.{sid} VERSION 1", f"AGENT: IMPORTED data/{sid}.car: 2 NAMES,")
+            asked = len(stub.requests)
+            out = second.command(f'agent data/proj/ --line --resume {sid} -p "{second_turn}" --json', timeout=120)
+            answer = json.loads(next(line for line in out.splitlines() if line.strip().startswith("{")))
+            assert answer["status"] == "ok" and answer["session_id"] == sid, answer
+            # The second machine's request carries the turn the first machine made.
+            sent = [json.dumps(r["body"].get("messages", [])) for r in stub.requests[asked:] if r["path"] == "/v1/messages"]
+            assert sent and first_turn in sent[-1] and second_turn in sent[-1], sent
+            snap = second.command(f"blocks snapshot checkpoint/agent.{sid} checkpoint/agent.{sid}/state")
+            versions = re.findall(rf"^checkpoint/agent\.{sid}(?:/state)? VERSION (\d+) ROOT \S+\r?$", snap, re.M)
+            assert len(versions) == 2 and versions[0] == versions[1] and int(versions[0]) > 1, snap
+            code, out = status(first, f"data/proj/ --line --resume {sid} -p 'Still refused on the first machine'")
+            assert code == 75 and refused in out, (code, out)
+        finally:
+            first.close()
+            if second:
+                second.close()
+            stub.shutdown()
+            shutil.rmtree(certificates, ignore_errors=True)
+    print(f"TIME: the agent's two machines' check took {time.monotonic() - began:.0f} s", flush=True)
+    print(f"PASS: the agent restored on another machine while the old one is fenced: its session made on the first through "
+          f"the stand-in provider and resumed there by an agent started again, its turn in the request; moved to a file "
+          f"while that instance waited in its turn, and the instance fenced at its save; "
+          f"carried by the host to the second, imported and resumed there with the first machine's turn in its request, "
+          f"saved at version {versions[0]}; the first, still running, refused it before and after (313-STO-0060)", flush=True)
+
+
 def store_journal_check(vm):
     """312-STO-0034: a journal through `blocks journal`. Three notes are appended, each entry published by
     compare-and-swap at the name's next version; `check` reads them whole from the head, and `list` prints them newest
@@ -26108,6 +26225,7 @@ def main():
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
+                agent_two_machines_check(args)  # the same with the agent's session, through the stand-in provider (313-STO-0060)
                 store_refused_flush_check(args, disk)  # a drive that refuses every flush (307-STO-0055)
                 sha_instructions_check(args)  # x86's SHA extensions hashing the store's blocks (310-STO-0058)
             wav = Path(tempfile.gettempdir()) / f"mind-core-{suite}.wav" if suite in ("audio", "tts", "tablet") else "none" if suite == "listen" else None
