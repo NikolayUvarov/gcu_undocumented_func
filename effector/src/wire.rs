@@ -36,6 +36,9 @@ pub struct Heartbeat<'a> {
     pub load: Option<Load>,
     /// A fallback's report (801's S2, 801-EFF-0029): the server's `update` field.
     pub update: Option<Fallback<'a>>,
+    /// The agent's state is on the RAM disk of a live boot, gone at the next one (205-EFF-0042): sent as
+    /// `state_persistence: "volatile"`, which the server does not keep yet (its JSON decoding passes it by).
+    pub volatile: bool,
 }
 
 /// A trial the updater refused and fell back from (801-UPD-0037): the refused version and the updater's line, kept
@@ -82,6 +85,7 @@ pub fn heartbeat<'b>(buf: &'b mut [u8], h: &Heartbeat<'_>) -> Result<&'b [u8], E
     w.field_str("agent_version", h.agent_version)?;
     w.key("programs")?; w.array()?; w.end()?;
     w.field_str("system_state", if h.stopping { "shutting_down" } else { "running" })?;
+    if h.volatile { w.field_str("state_persistence", "volatile")?; }
     w.field_bool("busy", h.busy.is_some())?;
     if let Some(b) = h.busy {
         w.field_str("busy_since", b.since)?;

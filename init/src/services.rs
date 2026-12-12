@@ -6,13 +6,13 @@ pub const MAX: usize = 4096;
 
 // What the file may turn off or order: services init starts after vfs_server, the essential ones aside (the core,
 // loader, the link, the Effector services, which data/mode.conf decides, the shell, and tpm, which seals the device key).
-pub const CONFIGURABLE: [&str; 34] = ["blockstore", "storefs", "gpio", "battery", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "sun8i_emac", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "bcm_fmac",
+pub const CONFIGURABLE: [&str; 35] = ["blockstore", "storefs", "gpio", "battery", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "sun8i_emac", "a733_gmac", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "bcm_fmac",
                                       "keystore", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "httpd", "sshd", "ssh", "windows", "sysmon", "nnd", "updater", "clipboard", "display", "sunxi_display", "sunxi_ir"];
 // What one cannot work without: turning the second off turns the first off, and the first starts after it.
 pub const NEEDS: [(&str, &str); 13] = [("storefs", "blockstore"), ("netpolicy", "netstack"), ("timed", "netpolicy"), ("tls", "netstack"), ("tls", "keystore"), ("ssh", "netstack"), ("ssh", "keystore"), ("tts", "audio_gw"),
                                          ("httpd", "netpolicy"), ("httpd", "tls"), ("httpd", "parse"), ("sshd", "netpolicy"), ("sshd", "keystore")];
 // What init grants the first only when the second already runs: the first starts after it.
-pub const BEFORE: [(&str, &str); 23] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac"), ("wlan", "rtw88_wifi"), ("wlan", "wlansim"), ("wlan", "keystore"), ("netstack", "virtio_net"), ("netstack", "rtl8168"), ("netstack", "sun8i_emac"),
+pub const BEFORE: [(&str, &str); 24] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac"), ("wlan", "rtw88_wifi"), ("wlan", "wlansim"), ("wlan", "keystore"), ("netstack", "virtio_net"), ("netstack", "rtl8168"), ("netstack", "sun8i_emac"), ("netstack", "a733_gmac"),
                                         ("netstack", "wlan"), ("updater", "tls"), ("updater", "parse"), ("updater", "netpolicy"), ("shell", "battery"),
                                         ("shell", "wlan"), ("shell", "ssh"), ("shell", "updater"), ("shell", "blockstore"), ("shell", "gpio"), ("shell", "video_gw"),
                                         ("shell", "nnd"), ("shell", "storefs"), ("blockstore", "keystore"), ("timed", "tls")];
@@ -23,7 +23,7 @@ pub const BEFORE: [(&str, &str); 23] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac
 // nothing before vfs_server takes keys; sun8i_emac, placed last as sunxi_mmc is, is a wired card netstack takes, so it
 // starts after rtl8168 and before netstack (100004-KRN-0305); bcm_fmac, placed last as they are, is a radio wlan takes,
 // so it starts after bcm_wifi, past vfs_server for its firmware and before wlan (100004-KRN-0318).
-pub const MOVED: [(&str, &str); 6] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("bcm_fmac", "bcm_wifi")];
+pub const MOVED: [(&str, &str); 7] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("a733_gmac", "rtl8168"), ("bcm_fmac", "bcm_wifi")];
 
 // The images in init's start order: BOOT_SERVICES' order from 1, each of MOVED put just after the one it follows.
 pub fn start_images(images: &'static [&'static str]) -> impl Iterator<Item = usize> {

@@ -97,6 +97,13 @@ This is what the driver needs, for the platform session that writes init's part 
    If another boot path ever skips the probe, init would need hblk by `NODE_UPDATE` (a node for 0x34459000) and the LDOs over SPMI, which is the PMIC driver's area (100005-DRV-0144).
 5. **What init then does with the card is unchanged.** `sunxi_mmc` is already in `STORE_DRIVERS`: init reads the card's MBR and gives the log partition (type 0x0E) to `vfs_server` and the store (0x7F) to the block store, as on the boards. MIND's aarch64 image for the card already has them: partitions 2 and 3, `be1afdfa-02/03`.
 
+**KRN's answer (2026-12-12, `MOB/2026-12-12T1249Z-KRN-…-100005-krn-0361-delegated.md`):**
+- For now U-Boot sets the clock, gates, reset and pins, and init lends none of top_crg, hblk or the pin controller's pages.
+- The native set-up is a later `KRN` task, by `NODE_UPDATE` from a fixed list in `common/`.
+- The platform session's init (100005-KRN-0361, `claude/100005-KRN-0361-poco-c40-init`) starts `sunxi_mmc` with `jlq,sdhci-jlq reg=0x34456000` and no `SLOT_DEV1`.
+
+So on the phone the driver runs on point 3's second path: the controller's own divider of the 25 MHz U-Boot left. The first run on the phone will show whether that divider divides there. If it does not and the card does not answer at 25 MHz, the identification clock needs top_crg's divider. That would be one fixed `NODE_UPDATE` entry (+0x198), asked of `KRN` with the driver telling init the rate it needs, or a `KRN` grant of that one register.
+
 ## Acceptance criteria
 
 - [x] A ring-3 driver for the JR510's microSD host serves `block.wit` as `sunxi_mmc` does, by PIO with no DMA, and refuses every host but 0x34456000.

@@ -1,0 +1,40 @@
+# 950-COM-0001 — The micro-messenger protocol crate, `mmp`: `mmp/1` forms, bounds, signatures, SSE and strict JSON — done
+
+**Type:** library (`no_std`, `alloc`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** done (2026-12-11) · **Blocked by:** — · **Main task:** [950](../issues/950-our-own-micro-messenger.md), stage 0 · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.8, MC-6.6, MC-11.5, MC-11.11, MC-12.2, MC-12.4
+
+## Problem
+
+The MIND Core messenger client (`msg`), the host server (`tools/msgd`), the host tests and the fuzzers must agree byte for byte on `mmp/1` ([950](../issues/950-our-own-micro-messenger.md), stage 0):
+- account, room, invitation and client-message-ID bounds;
+- message length (UTF-8, at most 4096 bytes) and character checks;
+- what an account's Ed25519 signature over a session challenge covers;
+- the JSON wire encoding of every endpoint and Server-Sent Event frame;
+- explicit version checking so any version other than `mmp/1` is refused by name (MC-12.4).
+
+## Plan
+
+- **`mmp/`** (`#![no_std]` with `alloc`, `#![forbid(unsafe_code)]`), patterned after `improve/proto/` and `linkproto/`:
+  - **Bounds and identifiers:** account and room names (`1..=32` ASCII lower-case letters, digits, `_`, `-`, starting with a letter), room targets (`#<room>`, at most 32 members), invitation tokens (`16..=128` printable ASCII), client message IDs (`1..=64` ASCII word characters for idempotency, MC-6.6), and message text (`1..=4096` bytes of UTF-8, no control bytes other than `\n` and `\t`, MC-11.5).
+  - **Version transition (`MC-12.4`):** `check_path` and `check_version` accept `mmp/1` alone and refuse any other `/mmp/<version>/…` path or JSON `"version"` field with an error naming the unsupported version.
+  - **Ed25519 session challenge (`sign`):** domain-separated signing and strict verification (`mmp/1 session\n<account>\n<32-byte challenge>`) using `ed25519-dalek` 2 and `sha2` 0.10 (`force-soft`), the same pinned versions already in `improve/proto` ([THIRD_PARTY.md](../THIRD_PARTY.md)).
+  - **Strict JSON (`json`):** compact canonical writer, strict host reader (bounded depth and size, no duplicate keys, canonical integers), and `tree(&[Flat])` builder from `parse.wit`'s flat JSON values so MIND Core's `msg` parses no untrusted JSON in its own process (MC-11.11).
+  - **Wire endpoints (`wire`):** `/mmp/1/register`, `/mmp/1/session`, `/mmp/1/session/answer`, `/mmp/1/messages`, `/mmp/1/events` (SSE frames and long-poll JSON batches), `/mmp/1/marks` (`delivered` and `read`), `/mmp/1/history` (paged before sequence ID, ordered by server conversation sequence number), `/mmp/1/contacts`, `/mmp/1/rooms` (up to 32 members), and structured refusal responses.
+- **Tests and fuzzing:** unit tests covering every message, bound and refusal, deterministic decoder fuzzing in `mmp/tests/fuzz.rs`, and bare-metal `no_std` compile checks (`x86_64-unknown-none`, `aarch64-unknown-none-softfloat`) in `scripts/host_tests.sh`.
+
+## Acceptance criteria
+
+- [x] Every `mmp/1` request, response and SSE event encodes and decodes round-trip with strict bounds (UTF-8 text <= 4096 bytes, rooms <= 32 members, duplicate keys and unknown versions refused naming the version, MC-12.4).
+- [x] `json::tree` builds identical values from `parse`-style flat tokens as `json::parse` reads from raw text.
+- [x] Deterministic fuzz test exercises `check_path`, `json::parse`, `json::tree`, SSE decoding and all wire decoders across mutated and random inputs without panicking.
+- [x] `mmp` passes `cargo test` on the host and builds `--release` for `x86_64-unknown-none` and `aarch64-unknown-none-softfloat`, wired into `scripts/host_tests.sh`.
+
+## Resolution
+
+- **`mmp/`** (`#![no_std]`, `#![forbid(unsafe_code)]`, `mmp/src/{lib,json,sign,wire}.rs`):
+  - Implements `mmp/1` wire types, bounds (`TEXT_MAX = 4096`, `ROOM_MEMBERS_MAX = 32`), explicit version checking (`check_path`, `check_version`, `MC-12.4`), domain-separated Ed25519 challenge signing and `verify_strict`, SSE frame encoding/decoding, strict JSON reader/writer, and `json::tree` reconstruction from `parse.wit` flat tokens (`MC-11.11`).
+  - Reuses the exact pinned `ed25519-dalek` 2.2.0 and `sha2` 0.10.9 (`force-soft`) crate versions from `improve/proto/Cargo.lock` (no new third-party dependencies).
+- **Tests:** `mmp/tests/protocol.rs` (4 unit test suites) and `mmp/tests/fuzz.rs` (10,000 random/mutated byte and JSON inputs plus 4,000 flat-token fuzzed trees); wired into `scripts/host_tests.sh` alongside the `x86_64-unknown-none` `no_std` build check, and verified for `aarch64-unknown-none-softfloat`. Cross-track integration with `ASR`'s continuous fuzz harness (`500`) is requested via `requests-ASR.md`.
+
+## Related
+
+[950](../issues/950-our-own-micro-messenger.md), [950-COM-0002](950-COM-0002-msgd-server.done), [950-COM-0003](../issues/950-COM-0003-msg-console-client.md), [100003-APP-0145](100003-APP-0145-the-hub-protocol-crate.done).

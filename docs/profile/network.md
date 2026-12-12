@@ -22,6 +22,13 @@ The stack still processes at most 64 incoming packets per visited card,
 followed by an egress pass if time remains. A pending frame waits until the
 next loop's poll; there is no second full poll between client receives.
 
+A driver that acknowledged its shared ring can receive one wake for up to
+four successive large TCP payloads (at least 1024 bytes each) within the
+same millisecond as the previous wake. The next tick, a smaller or control
+frame, a full ring or a driver awaiting recovery calls for a wake at once
+within the existing deadline. While a partial batch waits, the client
+receive timeout is 1 ms. This changes no frame quota or client grant.
+
 A separate per-card rolling work quota preserves 550-NET-0030's
 second limit independently of liveness: no fresh call is admitted beyond
 2000 ms of measured visit work retained from the past five seconds. Eleven
@@ -31,6 +38,13 @@ from completion). Work spanning a bucket boundary is charged entirely to its
 completion bucket. There is no fixed-window reset or idle credit. The next
 IPC gets at most the remainder of both this quota and the global turn.
 Backwards/wrapped monotonic time fails closed instead of renewing allowance.
+
+The per-card minute report splits the visit total into elapsed milliseconds
+around driver calls (including timeout handling) and the rest of the visit
+(interface work and scheduling). Both consume the same budget. Neither
+number measures driver CPU time (205-NET-0120).
+Each call contributes only whole milliseconds, so `MS CARD IPC` is a
+lower bound and the remaining `MS INTERFACE` is an upper bound.
 
 The accounting uses elapsed whole milliseconds for complete visits. CPU work
 is also charged at that resolution; submillisecond quantization and a final
@@ -94,6 +108,10 @@ by this change. Integrated WLAN QEMU and MacBook measurements remain pending.
 - **CHECKSUM:** the stack's software TCP/UDP checksum loop over 1 MiB, timed in the guest.
 
 Each phase reports its rate and the CPU time that `netstack` and the card drivers spent during it, read from the kernel's task records through `sysmon`. Those times are per MiB, or per round trip for UDP. The benchmark program's own time is not counted.
+The driver figure sums the running VirtIO, GMAC, EMAC, RTL8168, WLAN
+and radio tasks, including numbered instances. It includes other flows
+on those tasks. A missing sample, changed task set or regressing counter
+is marked `UNAVAILABLE` rather than reported as zero (205-NET-0120).
 
 ```
 python3 tests/qemu_smoke.py --suites netbench [--bench-mib 4] [--bench-runs 2]       # QEMU user networking

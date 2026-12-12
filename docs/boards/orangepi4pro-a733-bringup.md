@@ -705,11 +705,11 @@ receipts. Driver replacement stops DMA and restores the shared ring and link.
 This supersedes earlier absent-network checkpoints, without establishing
 long-term reliability, physical reconnection, Wi-Fi or network-agent updates.
 
-The current Live volume is read-only in RAM. A normal Effector service still
-needs writable private journal/state; basic HTTPS is working independently.
+The Live volume is read-only in RAM. The original image lacked writable
+private Effector state. The joint trial below uses private RAM directories.
 Native PCIe/NVMe and permanent slot updates remain separate milestones.
 
-### Ethernet under load and current boot path — 2026-12-12
+### Ethernet under load on the earlier cable-only image — 2026-12-12
 
 The SD boot chain starts the one-shot NVMe Live image. Use the 3440x1440
 firmware mode, the CH340 on the DWC3/xHCI port, and the Logitech receiver
@@ -722,5 +722,46 @@ On fc21ab225 the driver negotiated gigabit at 6.622 s and DHCP completed
 at 16.680 s. Wait for the lease before testing IP. Two normal 16 MiB runs
 gave 14065–14126 KiB/s received and 2756–2757 KiB/s sent. Heavy uploads
 still delay echoes up to 1664 ms. See [the measurements](../../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure)
-and [the NET request](../../issues/requests-NET.md#a733-loaded-latency-and-netbench-accounting-mob-2026-12-12).
+and [the NET comparison](../../issues/205-NET-0120-a733-loaded-latency-and-netbench-accounting.md).
 Physical Ethernet reconnection and serial through the EHCI hub are open.
+
+### Joint Live agent trial, 2026-12-12
+
+[Trial 8](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md#native-live-agent-on-the-a733)
+at efc9e9103 boots once via SD and NVMe. Ubuntu stays the default.
+After UTC was set over the xHCI cable, native Ethernet acquired DHCP
+and the agent established pinned TLS. The server saw repeated heartbeats
+during [bidirectional traffic](../../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#live-agent-under-load).
+The agent was awaiting activation with remote jobs disabled. It keeps
+its identity and audit only in RAM. A restart of the GMAC service retained
+gigabit and reattached the ring. Cold start, cable removal, unattended UTC,
+native NVMe access and persistent updates remain separate tests.
+
+### Aquarium palette references — 2026-12-12
+
+The maintainer compared the MacBook Pro running `71de696925e6` (2880×1800)
+with this board running `efc9e9103398` (3440×1440). Their names for the two
+looks are **bright** (MacBook Pro, the requested default) and **soft**
+(Orange Pi). These are independent of the numerical brightness setting.
+The MacBook screen capture shows the water at `#0B2135` outside the shafts
+on row 11. We have the board's boot log and settings, without a matching
+capture of its framebuffer. Neither panel's physical output was measured.
+
+The following reference values come from a host replay of both revisions
+on both grids. Use Showcase, seed 2026, density 3, speed 5, brightness 90,
+water and sand enabled and intelligence off. Sample 60 frames at steps
+0, 10, …, 590 (50 ms steps). On each frame sort the background cells of
+row `floor(rows / 5)` by `21R + 72G + 7B` and take zero-based index
+`floor(95 × cols / 100)`. Average those RGB samples per channel and round
+to the nearest integer. This measures the light in the upper water.
+
+| Reference build | 180×56 | 430×90 |
+| --- | --- | --- |
+| MacBook Pro `71de696925e6` | `#0C263F` | `#0C253E` |
+| Orange Pi `efc9e9103398` | `#173B5B` | `#153857` |
+
+At the same grid dimensions both builds have the same unlit water and
+sand gradient. Near four fifths of the way down the screen, the background
+before the light pass averages `#1F1D19` at 180×56 and `#1A1A19` at 430×90.
+The viewing angle affects the apparent distance to the sand. Compare the
+two palettes at a fixed camera pose and grid when checking a new build.

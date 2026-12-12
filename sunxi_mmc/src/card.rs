@@ -32,10 +32,13 @@ pub trait Slot {
     fn now_ns(&mut self) -> u64;
     /// Lets at least `ns` pass.
     fn pause(&mut self, ns: u64);
+    /// Whether the card may be switched to high speed (not on the A733's qualified profile, 205-MOB-0025).
+    fn high_speed_allowed(&self) -> bool { true }
 }
 
 /// The Allwinner controller: its divider of the module clock U-Boot left (twice the divider; 0 undivided), for
-/// identification further divided, at default speed at half U-Boot's card clock, at high speed at U-Boot's.
+/// identification further divided, at default speed at half U-Boot's card clock (the A733's qualified profile: the
+/// module clock undivided, never high speed, 205-MOB-0025), at high speed at U-Boot's.
 impl<B: Bus, C: Clock> Slot for Host<B, C> {
     fn start(&mut self) -> Result<(), Fault> { Host::start(self) }
     fn wide(&self) -> bool { self.kept().wide() }
@@ -44,6 +47,7 @@ impl<B: Bus, C: Clock> Slot for Host<B, C> {
         let scale = if kept.divider() == 0 { 1 } else { 2 * kept.divider() as u32 };
         let divider = match speed {
             Speed::Identification => (IDENT_DIVIDER * scale).min(255) as u8,
+            Speed::Default if self.conservative_sdr() => 0,
             Speed::Default => scale.min(255) as u8,
             Speed::High => kept.divider(),
         };
@@ -53,6 +57,7 @@ impl<B: Bus, C: Clock> Slot for Host<B, C> {
     fn command(&mut self, command: &Command, data: Data) -> Result<[u32; 4], Fault> { Host::command(self, command, data) }
     fn now_ns(&mut self) -> u64 { self.clock.now_ns() }
     fn pause(&mut self, ns: u64) { Host::pause(self, ns) }
+    fn high_speed_allowed(&self) -> bool { !self.conservative_sdr() }
 }
 
 /// R1's bits that say this command failed: out of range, address, block length, write protect violation, ECC,
@@ -214,7 +219,7 @@ pub fn init<S: Slot>(host: &mut S) -> Result<Card, Failure> {
     status_ok(host.command(&Command::new(16, 512, Response::Short), Data::None)).map_err(at(Step::BlockLength))?;
     host.speed(Speed::Default).map_err(at(Step::Clock))?;
     // High speed only where the card says it switched; a failed switch leaves it at default speed.
-    let high_speed = version2 && switches(csd) && switch_high_speed(host);
+    let high_speed = host.high_speed_allowed() && version2 && switches(csd) && switch_high_speed(host);
     if high_speed { host.speed(Speed::High).map_err(at(Step::Clock))?; }
     Ok(Card { rca, blocks: ocr & OCR_CCS != 0, version2, sectors, cid, csd, four_bit, high_speed, protected: write_protected(csd) })
 }

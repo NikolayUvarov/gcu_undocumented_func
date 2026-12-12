@@ -223,3 +223,29 @@ and passed 16 controller models. It has not been merged or tried on
 the board. [The control run](205-MOB-0023-a733-boot-and-device-baseline.md#installed-ethernet-and-usb-checkpoint--2026-12-12)
 kept the Link on xHCI and the receiver behind the EHCI1 translator.
 Please confirm the owner of the shared change before the physical hub run.
+
+#### Direct OHCI and cascaded hub controls, 2026-12-12
+
+[Trial 8](205-MOB-0023-a733-boot-and-device-baseline.md#native-live-agent-on-the-a733)
+booted the unmodified USB driver. The first physical socket selected
+before boot put CH340 on OHCI0 under Ubuntu. Moving it to the socket
+that held the IR camera put it on DWC3/xHCI. The latter carried the
+MIND Link's hello, log, shell and program start. A direct OHCI connection
+in MIND remains unverified. It already admits serial interfaces and
+polls bulk IN. The known failure behind the high-speed hub is on EHCI.
+
+The updated review bundle in the same directory is
+`a733-ehci-serial-trial8.patch`, SHA-256
+`2643526629c5a87999fd999347366f275a3ab83169b4e61dee642cf18539c1ca`.
+It adds only two tests to the earlier proposal. Applying it to an
+export of 810e5e855 reproduced all 11 OHCI and 17 EHCI model passes:
+
+- 64 direct reconnects with unread bytes at unplug, fresh IN and OUT
+  verified after attachment, no stale input and no leftover descriptors.
+- 32 reconnects of a second high-speed hub with CH340 on it. A keyboard
+  on the first hub remained active. The model checked split routing,
+  byte order, two-way transfer and reclamation.
+
+The model results do not qualify a physical port. The proposed change
+is outside the submitted MOB landing branch. DRV review and the native
+reconnect runs remain open.

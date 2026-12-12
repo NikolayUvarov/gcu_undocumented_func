@@ -35,6 +35,23 @@
   - no card sends a frame for it.
 - [ ] **`docs/network/policy.md`** says what loopback is, which grants reach it, and what it does not cover.
 
+## Progress — 2026-12-12
+
+Made on `claude/104000-NET-0122-loopback`:
+- **`netstack`:**
+  - 127.0.0.1/8 is an interface of its own on smoltcp's `Loopback`, polled after the cards;
+  - `route` never gives a card for 127/8;
+  - a TCP connection to 127/8 goes there after the same rule check;
+  - a listening socket goes there when each listening rule of its grant for the port is inside 127.0.0.0/8 (`policy.listens_on_loopback`);
+  - UDP and echo requests to 127/8 are `unreachable`;
+  - a loopback socket shows card 3.
+- **`socket.wit` 2.14** says so. No call changes, and the bindings are regenerated.
+- **`netcheck`** gained `talk:A.B.C.D:PORT:TEXT`.
+- **`loopback_check`** in the `net` suite.
+- **Documentation:** `docs/network/policy.md` (Loopback) and the profile's MC-11.6 entry.
+
+Tested on the Effector machines, on 54f3e134e: the groups "x86: network, TLS and Effector" (x32) and "aarch64: network, TLS and Effector" (acc1) passed whole, `loopback_check` among them. The check now also requires the card's capture to hold frames, and runs again before the landing request.
+
 ## Related
 
 - [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), the main task.

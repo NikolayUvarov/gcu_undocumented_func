@@ -18,6 +18,8 @@ use mind::dev::{cap_info, Mmio};
 mod card;
 mod host;
 mod jlq;
+#[cfg(feature = "read-check")]
+mod read_check;
 mod sdhci;
 
 use card::{Card, Failure, Slot, Step};
@@ -136,7 +138,8 @@ fn model(card: &Card) -> ([u8; 24], usize) {
 fn text(bytes: &[u8]) -> &str { core::str::from_utf8(bytes).unwrap_or("?") }
 
 // The card set up on `host`, said in the log with `clock`, the words of its card clock; None, said, when it was not.
-fn set_up<S: Slot>(mut host: S, ro: bool, sdhci: bool, clock: &dyn Fn(&S, &Card) -> &'static str) -> Option<Mmc<S>> {
+// `check`: the controller's own check of the card before it is served (the A733's read check); false: not served.
+fn set_up<S: Slot>(mut host: S, ro: bool, sdhci: bool, clock: &dyn Fn(&S, &Card) -> &'static str, check: &mut dyn FnMut(&mut S, &Card, bool) -> bool) -> Option<Mmc<S>> {
     let card = match card::init(&mut host) {
         Ok(card) => card,
         Err(failure) => {
@@ -153,6 +156,7 @@ fn set_up<S: Slot>(mut host: S, ro: bool, sdhci: bool, clock: &dyn Fn(&S, &Card)
     };
     let (name, maker, oem) = card::product(card.cid);
     let read_only = ro || card.protected;
+    if !check(&mut host, &card, read_only) { return None; }
     mind::println!("{} {} CARD {:?} (MID {:#04x}, OEM {:?}): {} SECTORS ({} MIB), RCA {:#06x}, {} DATA LINE{}, {} SPEED, {}; {} BY THE CPU, POLLED{}", TAG,
                    card::family(&card), text(&name), maker, text(&oem), card.sectors, card.sectors / 2048, card.rca, if card.four_bit { 4 } else { 1 }, if card.four_bit { "S" } else { "" },
                    if card.high_speed { "HIGH" } else { "DEFAULT" }, clock(&host, &card), if sdhci { "THE BUFFER PORT" } else { "THE FIFO" },
@@ -170,7 +174,7 @@ fn registers(span: usize) -> Option<Mmio> {
 }
 
 // The Allwinner controller (100004-MOB-0005).
-fn probe_sunxi(compatible: &str, ro: bool) -> Option<Mmc<Host<Regs, System>>> {
+fn probe_sunxi(compatible: &str, ro: bool, a733_profile: bool) -> Option<Mmc<Host<Regs, System>>> {
     let controller = if compatible.is_empty() {
         mind::println!("{} NO COMPATIBLE STRING IN ITS ARGUMENT: THE NODE IS TAKEN AS AN SD SLOT", TAG);
         Controller::Sd
@@ -184,12 +188,44 @@ fn probe_sunxi(compatible: &str, ro: bool) -> Option<Mmc<Host<Regs, System>>> {
         mind::println!("{} {}: AN eMMC'S CONTROLLER, WHOSE CARD NEEDS A SEQUENCE NOT WRITTEN YET (CMD1, THE EXT_CSD): NOT DRIVEN", TAG, compatible);
         return None;
     }
-    let host = Host::new(Regs(registers(host::SPAN)?), System, true);
+    let registers = registers(host::SPAN)?;
+    let host = if controller == Controller::V5p3x {
+        if !a733_profile || registers.len() < host::VERSION + 4 {
+            mind::println!("{} V5P3X NEEDS THE QUALIFIED A733 PROFILE AND REVISION REGISTER: NOT DRIVEN", TAG);
+            return None;
+        }
+        match Host::v5p3x(Regs(registers), System) {
+            Ok(host) => host,
+            Err(why) => { mind::println!("{} {}: NOT DRIVEN", TAG, why); return None; }
+        }
+    } else { Host::new(Regs(registers), System, true) };
+    if host.conservative_sdr() { mind::println!("{} A733 V5P3X REVISION {:#010X}: 24 MHZ MODULE, SDR/2, DEFAULT SPEED; DRV_DL RETAINED", TAG, host::V5P3X_VERSION); }
     let kept = host.kept();
     mind::println!("{} {}: KEPT FROM U-BOOT: CLKCR {:#010x} (DIVIDER {}), WIDTH {}, NTSR {:#010x}, THLDC {:#010x}, SAMP_DL {:#010x}", TAG,
                    if compatible.is_empty() { "?" } else { compatible }, kept.clkcr, kept.divider(), kept.width, kept.ntsr, kept.thldc, kept.samp_dl);
-    set_up(host, ro, false, &|_, card| if card.high_speed { "U-BOOT'S CARD CLOCK" } else { "HALF U-BOOT'S CARD CLOCK" })
+    set_up(host, ro, false, &|host, card| if card.high_speed || host.conservative_sdr() { "U-BOOT'S CARD CLOCK" } else { "HALF U-BOOT'S CARD CLOCK" }, &mut read_check)
 }
+
+// The A733's opt-in read check (205-MOB-0025): six sectors read twice and compared, before the card is served.
+#[cfg(feature = "read-check")]
+fn read_check(host: &mut Host<Regs, System>, card: &Card, read_only: bool) -> bool {
+    if !(host.conservative_sdr() && read_only) { return true; }
+    mind::println!("{} READ-CHECK CID {:032x}, CSD {:032x}, SECTORS {}", TAG, card.cid, card.csd, card.sectors);
+    if let Err(error) = read_check::run(host, card, |lba, data| {
+        let mut hex = [0u8; 64];
+        for (i, byte) in mind::sha256::digest(data).into_iter().enumerate() {
+            hex[2 * i] = b"0123456789abcdef"[(byte >> 4) as usize];
+            hex[2 * i + 1] = b"0123456789abcdef"[(byte & 15) as usize];
+        }
+        mind::println!("{} READ-CHECK LBA {} COUNT 1 TWICE SHA256 {}", TAG, lba, text(&hex));
+    }) {
+        mind::println!("{} READ-CHECK FAILED {:?}: NOT SERVED", TAG, error);
+        return false;
+    }
+    true
+}
+#[cfg(not(feature = "read-check"))]
+fn read_check(_host: &mut Host<Regs, System>, _card: &Card, _read_only: bool) -> bool { true }
 
 // An SDHCI's identity in the log, and whether it is one this driver may drive: a version it knows, and no eMMC's slot.
 fn sdhci_seen(name: &str, regs: &mut Regs) -> Option<u32> {
@@ -244,7 +280,7 @@ fn probe_jlq(args: &str, ro: bool) -> Option<Mmc<JlqHost>> {
             (true, _) => "TOP_CRG'S CLOCK",
             (false, _) => "THE HOST'S DIVIDER",
         }
-    })
+    }, &mut |_, _, _| true)
 }
 
 // A PCI SDHCI (class 08:05): the standard's divider of the capabilities' base clock, or of `clock=`.
@@ -252,7 +288,7 @@ fn probe_pci(args: &str, ro: bool) -> Option<Mmc<PciHost>> {
     let mut regs = Regs(registers(sdhci::SPAN)?);
     sdhci_seen(PCI_SDHCI, &mut regs)?;
     let platform = sdhci::Standard { base_hz: number(args, "clock").map(|hz| hz as u32), max_hz: sdhci::HIGH_HZ };
-    set_up(sdhci::Sdhci::new(regs, System, platform), ro, true, &|_, card| if card.high_speed { "50 MHZ OR LESS" } else { "25 MHZ OR LESS" })
+    set_up(sdhci::Sdhci::new(regs, System, platform), ro, true, &|_, card| if card.high_speed { "50 MHZ OR LESS" } else { "25 MHZ OR LESS" }, &mut |_, _, _| true)
 }
 
 mind::entry!(main);
@@ -272,7 +308,7 @@ fn main(_info: &'static BootInfo) {
             block::serve(KIND_MMC, disk.as_mut().map(|d| d as &mut dyn Driver));
         }
         _ => {
-            let mut disk = probe_sunxi(compatible, ro);
+            let mut disk = probe_sunxi(compatible, ro, args.split_whitespace().any(|word| word == "a733-sd-24m"));
             if disk.is_none() { mind::println!("{} NO DEVICE: EVERY REQUEST IS ANSWERED NOT-FOUND", TAG); }
             block::serve(KIND_MMC, disk.as_mut().map(|d| d as &mut dyn Driver));
         }

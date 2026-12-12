@@ -41,7 +41,7 @@ Network equipment (switches, routers, terminal servers for serial lines), old se
   - `docs/tools/README.md` (both languages);
   - the shell's `help`.
 
-  The loader's list is close to its bound on aarch64 ([000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md)): if that is not done when this lands, the count is checked in the same commit.
+  The loader's list is close to its bound on aarch64 ([000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.done)): if that is not done when this lands, the count is checked in the same commit.
 
 ## Acceptance criteria
 

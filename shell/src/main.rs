@@ -87,7 +87,6 @@ const BOOT_LOG_LINES: usize = 24;
 // How long the exit notice of a program that ended before it was in front is waited for, in ms (000-APP-0133).
 const NOTICE_MS: u64 = 2000;
 const COMMANDS: [&str; 66] = ["battery", "boot", "budget", "caps", "cat", "cd", "clear", "cpus", "date", "devices", "effector", "endpoints", "faults", "fetch", "fg", "free", "heap", "help", "https", "install", "ip", "irqs", "keymap", "kill", "list", "logger", "logs", "ls", "mic", "mkdir", "mode", "msh", "mv", "net", "netgrants", "netpolicy", "netrevoke", "netstat", "nn", "nslookup", "passphrase", "physmap", "ping", "pmap", "poweroff", "ps", "pwd", "quotas", "reboot", "release", "rm", "run", "screen", "screenshot", "shutdown", "ssh", "stat", "stop", "sync", "time", "tls", "tpm", "update", "voice", "volume", "write"];
-const NAMES: usize = 128; // as many as the loader lists (loader.wit 1.4)
 // Where the scoped VFS client for a program that asks for a file arrives: a fixed slot the shell does not use (11 is
 // SLOT_LIFECYCLE in applications). The shell lends it to the program and drops its own copy.
 const SCOPE_RECEIVE: usize = 11;
@@ -175,7 +174,7 @@ impl Drop for Parked { fn drop(&mut self) { unsafe { core::ptr::drop_in_place(se
 struct Shell {
     term: Console, line: InputLine, history: History<32>, prompt_at: Position, own: u64, focused: Option<u64>, line_start: bool,
     console: Option<u64>, // console program running in the shell
-    names: [[u8; NAME_MAX]; NAMES], name_lens: [usize; NAMES], name_count: usize, // program names for completion
+    names: alloc::vec::Vec<String>, // program names for completion (000-APP-0250)
     voice: voicectl::Voice,
     parked: [Option<Parked>; SESSIONS], // the other consoles and the windows' sessions (None: the active one, or not opened yet)
     active: usize, shown: usize, // the console the shell works in now, and the one on the screen
@@ -1713,18 +1712,16 @@ impl Shell {
         }
     }
 
-    // Program names from the loader (the root of the boot disk) and the boot services, for completion.
+    // Program names from the loader (every page of `list-after`, 000-APP-0250) and the boot services, for completion.
     fn refresh_names(&mut self) {
-        self.name_count = 0;
-        let add = |shell: &mut Self, name: &[u8]| {
-            if shell.name_count < NAMES && !name.is_empty() && name.len() <= NAME_MAX && !shell.names[..shell.name_count].iter().zip(&shell.name_lens).any(|(n, &l)| &n[..l] == name) {
-                shell.names[shell.name_count][..name.len()].copy_from_slice(name); shell.name_lens[shell.name_count] = name.len(); shell.name_count += 1;
+        self.names.clear();
+        let add = |names: &mut alloc::vec::Vec<String>, name: &str| {
+            if !name.is_empty() && name.len() <= NAME_MAX && !names.iter().any(|n| n == name) {
+                names.push(String::from(name));
             }
         };
-        if let Ok(programs) = loader::list(Endpoint::LOADER) {
-            for program in programs.as_slice() { add(self, program.name.as_str().as_bytes()); }
-        }
-        for name in BOOT_SERVICES.iter().chain(SERVICE_INSTANCES.iter()) { add(self, name.as_bytes()); }
+        let _ = mind::process::each_program(Endpoint::LOADER, |program| add(&mut self.names, program.name.as_str()));
+        for name in BOOT_SERVICES.iter().chain(SERVICE_INSTANCES.iter()) { add(&mut self.names, name); }
     }
 
     // Tab: completes the word before the cursor with a command or program name; several matches are listed.
@@ -1746,7 +1743,7 @@ impl Shell {
             mind::path::complete(name, &names)
         } else {
             self.refresh_names();
-            let programs = (0..self.name_count).map(|i| core::str::from_utf8(&self.names[i][..self.name_lens[i]]).unwrap_or(""));
+            let programs = self.names.iter().map(String::as_str);
             let names: alloc::vec::Vec<(&str, bool)> = COMMANDS.iter().copied().filter(|_| first).chain(programs).map(|n| (n, false)).collect();
             mind::path::complete(word, &names)
         };
@@ -1865,7 +1862,7 @@ fn starts() -> u32 {
 fn new_shell(term: Console, own: u64, room: (usize, usize)) -> alloc::boxed::Box<Shell> {
     alloc::boxed::Box::new(Shell { term, line: InputLine::new(), history: History::new(), prompt_at: Position { line: 0, col: 0 }, own, focused: None, line_start: true,
                             console: None,
-                            names: [[0; NAME_MAX]; NAMES], name_lens: [0; NAMES], name_count: 0, voice: voicectl::Voice::default(),
+                            names: alloc::vec::Vec::new(), voice: voicectl::Voice::default(),
                             parked: [const { None }; SESSIONS], active: 0, shown: 0, windows: [const { None }; WINDOWS], room, windowed: None, commands: given_commands(), gave_up: 0, managers: alloc::vec::Vec::new(), unasked: false, console_link: false, domain: None, owners: [(0, 0); OWNERS], next_owner: 0, fronts: [None; 4], serial: Uart::open(SLOT_SERIAL),
                             msh: Interpreter::default(), cwd: String::new(), script: None, log_next: None, beat: (0, u64::MAX), redirecting: false, piped: None, feed: None, safe: safe::Safe::default(), shot: None, nn: nnclients::Badges::new(), nn_due: 0, improve: improvenote::Seen::new(), asking: None, flow_due: 0, secret: None, pass: passctl::State::new(mind::time::uptime_ms() as u64), gone_front: None, screened: None, clip: clipctl::Clip::new() })
 }
