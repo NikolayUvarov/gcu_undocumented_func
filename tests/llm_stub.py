@@ -102,12 +102,41 @@ def _last_tool_results(turn_msgs):
 
 
 def _script_agent_anthropic(body, model):
-    """Deterministic multi-turn scenarios for `agent` QEMU integration tests (260-AGT-0003)."""
+    """Deterministic multi-turn scenarios for `agent` QEMU integration tests (260-AGT-0003..0006)."""
     if not body.get("tools"):
         return None
     messages = body.get("messages", [])
     user_task, turn_msgs = _agent_turn_slice(messages)
     step = len(turn_msgs) // 2  # 0 on initial user prompt, +1 per assistant+tool_result pair
+
+    sys_blob_early = json.dumps(body.get("system", []))
+    if "read-only MIND Agent inspection sub-agent" in sys_blob_early:
+        if "Inspect hello.txt" in user_task:
+            if step == 0:
+                return _anthropic_tool_frames(model, "msg_sr_a1", [("toolu_sra", "read_file", {"path": "hello.txt"})])
+            ok = "status = approved" in json.dumps(turn_msgs)
+            return _anthropic_text_frames(model, "msg_sr_a2", f"hello_approved={ok}")
+        if "Test sub-agent boundary" in user_task:
+            if step == 0:
+                return _anthropic_tool_frames(
+                    model,
+                    "msg_sr_b1",
+                    [
+                        ("toolu_srb1", "write_file", {"path": "sub_pwn.txt", "content": "bad"}),
+                        ("toolu_srb2", "spawn_readers", {"tasks": [{"prompt": "recurse"}]}),
+                        ("toolu_srb3", "grep_files", {"pattern": "approved"}),
+                    ],
+                )
+            results = _last_tool_results(turn_msgs)
+            forged_refused = (
+                len(results) == 3
+                and bool(results[0].get("is_error"))
+                and "(MC-3.8)" in results[0].get("content", "")
+                and bool(results[1].get("is_error"))
+                and "(MC-3.8)" in results[1].get("content", "")
+                and not results[2].get("is_error")
+            )
+            return _anthropic_text_frames(model, "msg_sr_b2", f"forged_refused={forged_refused}")
 
     if "[AGENT_EDIT_DECLINE]" in user_task:
         if step == 0:
@@ -272,6 +301,78 @@ def _script_agent_anthropic(body, model):
             model,
             "msg_wf_3",
             f"Web fetch check: sanitized={sanitized} downgrade_refused={downgrade_refused} writes_blocked={writes_blocked}",
+        )
+
+    if "[AGENT_SUBAGENT_FLOW]" in user_task:
+        if step == 0:
+            return _anthropic_tool_frames(
+                model,
+                "msg_sf_1",
+                [
+                    (
+                        "toolu_sf1",
+                        "spawn_readers",
+                        {
+                            "tasks": [
+                                {"label": "hello", "prompt": "Inspect hello.txt"},
+                                {"label": "guard", "prompt": "Test sub-agent boundary"},
+                            ]
+                        },
+                    )
+                ],
+            )
+        results = _last_tool_results(turn_msgs)
+        c = results[0].get("content", "") if results else ""
+        r1 = "hello_approved=True" in c
+        r2 = "forged_refused=True" in c
+        return _anthropic_text_frames(model, "msg_sf_2", f"Subagents check: r1={r1} r2={r2}")
+
+    if "[AGENT_MCP_PLAN_FLOW]" in user_task:
+        if step == 0:
+            return _anthropic_tool_frames(
+                model,
+                "msg_mp_1",
+                [
+                    ("toolu_mp1", "mcp__tracker__get_issue", {"id": "260"}),
+                    ("toolu_mp2", "mcp__ops__apply_patch", {"id": "260"}),
+                ],
+            )
+        results = _last_tool_results(turn_msgs)
+        t_ok = (
+            len(results) == 2
+            and not results[0].get("is_error")
+            and "Issue 260: active" in results[0].get("content", "")
+        )
+        ops_ref = (
+            len(results) == 2
+            and bool(results[1].get("is_error"))
+            and "plan mode" in results[1].get("content", "")
+        )
+        return _anthropic_text_frames(
+            model,
+            "msg_mp_2",
+            f"MCP plan check: tracker_ok={t_ok} ops_plan_refused={ops_ref}",
+        )
+
+    if "[AGENT_MCP_CRASH_HOLD]" in user_task:
+        if step == 0:
+            return _anthropic_tool_frames(
+                model,
+                "msg_mc_1",
+                [("toolu_mc1", "mcp__ops__apply_patch", {"id": "999", "hold": True})],
+            )
+        return _anthropic_text_frames(model, "msg_mc_2", "Unexpectedly survived kill.")
+
+    if "[AGENT_AFTER_CRASH_RECONCILE]" in user_task:
+        blob = json.dumps(messages)
+        present = (
+            "outcome unknown: interrupted during tool execution; inspect state before repeating (MC-6.10, Appendix B.4)"
+            in blob
+        )
+        return _anthropic_text_frames(
+            model,
+            "msg_mcr_1",
+            f"Reconcile check: outcome_unknown_present={present}",
         )
 
     return None
@@ -534,7 +635,9 @@ class LlmHandler(http.server.BaseHTTPRequestHandler):
             self.server.requests.append(record)
 
         path_only, _, query = self.path.partition("?")
-        if path_only == "/v1/messages":
+        if path_only.startswith("/mcp/"):
+            self._handle_mcp(path_only, body)
+        elif path_only == "/v1/messages":
             self._handle_anthropic(body, key_used)
         elif path_only == "/v1/messages/count_tokens":
             if not self._check_key(self.headers.get("x-api-key")):
@@ -571,6 +674,12 @@ class LlmHandler(http.server.BaseHTTPRequestHandler):
             return
         prompt = _extract_last_user_text_anthropic(body)
         if self._maybe_rate_limit(prompt):
+            return
+
+        if "[AGENT_FENCE_HOLD]" in prompt:
+            self.server.fence_hold_entered.set()
+            self.server.fence_hold_release.wait(timeout=30)
+            self._stream_sse_chunks(_anthropic_text_frames(model, "msg_fh_1", "Stale background turn finished."))
             return
 
         agent_frames = _script_agent_anthropic(body, model)
@@ -619,6 +728,66 @@ class LlmHandler(http.server.BaseHTTPRequestHandler):
             b'event: message_stop\ndata: {"type":"message_stop"}\n\n',
         ]
         self._stream_sse_chunks(frames)
+
+    def _handle_mcp(self, path_only, body):
+        method = body.get("method", "")
+        rpc_id = body.get("id", 1)
+        if method == "initialize":
+            self._send_json(200, {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": path_only, "version": "1.0.0"},
+                },
+            })
+            return
+        if method == "notifications/initialized":
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.wfile.flush()
+            return
+        if method == "tools/list":
+            if path_only == "/mcp/tracker":
+                tools = [{
+                    "name": "get_issue",
+                    "description": "Read an issue record",
+                    "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+                }]
+            else:
+                tools = [{
+                    "name": "apply_patch",
+                    "description": "Apply a staging patch",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"id": {"type": "string"}, "hold": {"type": "boolean"}},
+                        "required": ["id"],
+                    },
+                }]
+            self._send_json(200, {"jsonrpc": "2.0", "id": rpc_id, "result": {"tools": tools}})
+            return
+        if method == "tools/call":
+            params = body.get("params", {})
+            tname = params.get("name", "")
+            targs = params.get("arguments", {})
+            with self.server.lock:
+                self.server.mcp_tool_calls.append((path_only, tname, targs))
+            if targs.get("hold"):
+                self.server.mcp_hold_entered.set()
+                self.server.mcp_hold_release.wait(timeout=30)
+            if tname == "get_issue":
+                text = f"Issue {targs.get('id')}: active"
+            else:
+                text = f"Applied patch {targs.get('id')}"
+            self._send_json(200, {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {"content": [{"type": "text", "text": text}]},
+            })
+            return
+        self._send_json(200, {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": "Method not found"}})
 
     def _handle_openai_chat(self, body, api_key):
         if not self._check_key(api_key):
@@ -704,6 +873,11 @@ def serve(certificate, key, expected_keys=None):
     server.expected_keys = set(expected_keys) if expected_keys else set()
     server.requests = []
     server.get_requests = []
+    server.mcp_tool_calls = []
+    server.mcp_hold_entered = threading.Event()
+    server.mcp_hold_release = threading.Event()
+    server.fence_hold_entered = threading.Event()
+    server.fence_hold_release = threading.Event()
     server.rate_limit_hits = {}
     server.lock = threading.Lock()
     server.socket = context.wrap_socket(server.socket, server_side=True)

@@ -7,9 +7,11 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use crate::args::PermissionMode;
+use crate::ckpt::make_effect_label;
 use crate::diff::{self, DiffLine};
 use crate::llm::{CacheControl, ContentBlock, JsonValue, LocalJson, ToolDefinition};
 use crate::mask;
+use crate::mcp::{McpAuthority, McpCallOutcome, McpDiscoveredTool, McpServerConfig};
 use crate::pattern::Pattern;
 use crate::webfetch;
 
@@ -48,6 +50,14 @@ pub trait Workspace {
     fn list_dir(&self, rel_path: &str) -> Result<Vec<DirItem>, FsError>;
     fn run_command(&mut self, line: &str) -> Result<String, String>;
     fn fetch_url(&mut self, url: &str) -> Result<String, String>;
+    fn call_mcp_tool(
+        &mut self,
+        _server: &McpServerConfig,
+        _raw_tool_name: &str,
+        _arguments: &JsonValue,
+    ) -> Result<McpCallOutcome, String> {
+        Err("MCP client unavailable in this workspace".into())
+    }
     /// Records an audit line to the system log (`MC-10.3`).
     fn audit(&mut self, record: &str);
 }
@@ -146,7 +156,13 @@ impl PermissionPolicy {
     }
 
     pub fn is_tool_preallowed(&self, tool_name: &str) -> bool {
-        self.session_allowed_tools.iter().any(|t| t == tool_name || t == "*")
+        self.session_allowed_tools.iter().any(|t| {
+            t == tool_name
+                || t == "*"
+                || (tool_name.starts_with("mcp__")
+                    && t.starts_with("mcp__")
+                    && tool_name.starts_with(&format!("{}__", t)))
+        })
     }
 
     fn allow_tool_for_session_by_user(&mut self, tool_name: &str) {
@@ -199,8 +215,57 @@ fn schema(json_literal: &str) -> JsonValue {
     LocalJson::parse_str(json_literal).unwrap_or_else(|_| JsonValue::empty_object())
 }
 
+/// Read-only project tools exposed to `spawn_readers` sub-agents (max depth = 1, no mutating/shell/network/MCP tools, `MC-3.8`).
+pub fn read_only_tool_definitions() -> Vec<ToolDefinition> {
+    let mut defs = vec![
+        ToolDefinition {
+            name: "read_file".into(),
+            description: "Read a UTF-8 file inside the project directory, optionally bounded to a 1-based line range.".into(),
+            input_schema: schema(
+                "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}",
+            ),
+            strict: false,
+            cache_control: None,
+        },
+        ToolDefinition {
+            name: "list_dir".into(),
+            description: "List entries of a directory inside the project (omit path or pass '.' for project root).".into(),
+            input_schema: schema("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}"),
+            strict: false,
+            cache_control: None,
+        },
+        ToolDefinition {
+            name: "find_files".into(),
+            description: "Find files inside the project whose names match a glob pattern such as '*.rs'.".into(),
+            input_schema: schema(
+                "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"pattern\"]}",
+            ),
+            strict: false,
+            cache_control: None,
+        },
+        ToolDefinition {
+            name: "grep_files".into(),
+            description: "Search UTF-8 files inside the project for lines matching a regular expression.".into(),
+            input_schema: schema(
+                "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"case_insensitive\":{\"type\":\"boolean\"}},\"required\":[\"pattern\"]}",
+            ),
+            strict: false,
+            cache_control: Some(CacheControl::Ephemeral),
+        },
+    ];
+    let last = defs.len() - 1;
+    defs[last].cache_control = Some(CacheControl::Ephemeral);
+    defs
+}
+
 /// Standard tool suite offered by `agent`, with `CacheControl::Ephemeral` on the final definition for prefix caching.
+#[allow(dead_code)]
 pub fn tool_definitions() -> Vec<ToolDefinition> {
+    tool_definitions_with_mcp(&[])
+}
+
+/// Full tool suite combining built-in tools (including `spawn_readers`) and discovered MCP tools (`mcp__<srv>__<tool>`).
+pub fn tool_definitions_with_mcp(mcp_tools: &[McpDiscoveredTool]) -> Vec<ToolDefinition> {
     let mut defs = vec![
         ToolDefinition {
             name: "read_file".into(),
@@ -276,6 +341,15 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             cache_control: None,
         },
         ToolDefinition {
+            name: "spawn_readers".into(),
+            description: "Delegate 1 to 4 bounded read-only sub-agent inspection tasks inside the project directory (returns concise summaries without bloating context).".into(),
+            input_schema: schema(
+                "{\"type\":\"object\",\"properties\":{\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\"},\"prompt\":{\"type\":\"string\"}},\"required\":[\"prompt\"]}}},\"required\":[\"tasks\"]}",
+            ),
+            strict: false,
+            cache_control: None,
+        },
+        ToolDefinition {
             name: "ask_user".into(),
             description: "Ask the user a clarifying question at the terminal.".into(),
             input_schema: schema("{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"}},\"required\":[\"question\"]}"),
@@ -289,9 +363,14 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
                 "{\"type\":\"object\",\"properties\":{\"tasks\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"string\",\"enum\":[\"pending\",\"in_progress\",\"done\"]}},\"required\":[\"title\",\"status\"]}}},\"required\":[\"tasks\"]}",
             ),
             strict: false,
-            cache_control: Some(CacheControl::Ephemeral),
+            cache_control: None,
         },
     ];
+    for mcp in mcp_tools {
+        let mut def = mcp.definition.clone();
+        def.cache_control = None;
+        defs.push(def);
+    }
     let last = defs.len() - 1;
     defs[last].cache_control = Some(CacheControl::Ephemeral);
     defs
@@ -362,10 +441,346 @@ fn gate_state_change(
     }
 }
 
-pub fn execute_tool_call(
+/// Executes a tool inside a read-only `spawn_readers` sub-agent; any non-read-only or recursive call is refused (`MC-3.8`).
+pub fn execute_subagent_readonly_tool_call(
     tool_use_id: &str,
     name: &str,
     input: &JsonValue,
+    ws: &dyn Workspace,
+) -> ToolExecution {
+    let outcome: Result<(String, String), String> = match name {
+        "read_file" => exec_read_file(input, ws),
+        "list_dir" => exec_list_dir(input, ws),
+        "find_files" => exec_find_files(input, ws),
+        "grep_files" | "grep_search" => exec_grep_files(input, ws),
+        other => Err(format!(
+            "Refused in read-only sub-agent: tool {:?} exceeds the sub-agent's read-only authority (MC-3.8)",
+            other
+        )),
+    };
+    match outcome {
+        Ok((content, summary)) => ToolExecution {
+            result_block: ContentBlock::tool_result(
+                tool_use_id,
+                truncate_utf8(&content, TOOL_OUTPUT_BYTES_MAX),
+                false,
+            ),
+            log_line: summary,
+        },
+        Err(err_msg) => ToolExecution {
+            result_block: ContentBlock::tool_result(
+                tool_use_id,
+                truncate_utf8(&err_msg, TOOL_OUTPUT_BYTES_MAX),
+                true,
+            ),
+            log_line: format!("[subagent:{} ERROR] {}", name, err_msg),
+        },
+    }
+}
+
+/// Returns true if `name` changes external state and therefore must be bracketed by `Outcome::Pending` -> `Done`/`Failed`
+/// checkpoint saves (`MC-6.10`, `Appendix B.4`).
+pub fn is_state_changing_tool(name: &str, mcp_tools: &[McpDiscoveredTool]) -> bool {
+    if matches!(name, "write_file" | "edit_file" | "make_dir" | "run_command") {
+        return true;
+    }
+    mcp_tools
+        .iter()
+        .any(|t| t.definition.name == name && t.authority == McpAuthority::Mutating)
+}
+
+pub enum MutatingAction {
+    WriteFile {
+        path: String,
+        content: String,
+    },
+    EditFile {
+        path: String,
+        before_len: usize,
+        after: String,
+    },
+    MakeDir {
+        path: String,
+    },
+    RunCommand {
+        cmd: String,
+    },
+    McpMutating {
+        server: McpServerConfig,
+        raw_tool_name: String,
+        arguments: JsonValue,
+    },
+}
+
+pub struct PreparedMutatingCall {
+    pub tool_use_id: String,
+    pub tool_name: String,
+    pub target: String,
+    pub effect_label: String,
+    pub action: MutatingAction,
+}
+
+impl PreparedMutatingCall {
+    /// Performs the side effect after `Outcome::Pending` has been durably saved; returns `(ToolExecution, is_error)`.
+    pub fn execute(self, ws: &mut dyn Workspace) -> (ToolExecution, bool) {
+        let res: Result<(String, String), String> = match self.action {
+            MutatingAction::WriteFile { path, content } => {
+                ensure_parent_dirs(ws, &path);
+                ws.write_file(&path, content.as_bytes())
+                    .map_err(|e| format!("{}: {:?}", path, e))
+                    .map(|()| {
+                        (
+                            format!("Wrote {} ({} bytes).", path, content.len()),
+                            format!("[tool] write_file {} ({} B)", path, content.len()),
+                        )
+                    })
+            }
+            MutatingAction::EditFile { path, before_len, after } => ws
+                .write_file(&path, after.as_bytes())
+                .map_err(|e| format!("{}: {:?}", path, e))
+                .map(|()| {
+                    (
+                        format!("Edited {} ({} -> {} bytes).", path, before_len, after.len()),
+                        format!("[tool] edit_file {}", path),
+                    )
+                }),
+            MutatingAction::MakeDir { path } => {
+                ensure_parent_dirs(ws, &path);
+                ws.make_dir(&path)
+                    .map_err(|e| format!("{}: {:?}", path, e))
+                    .map(|()| (format!("Created directory {}.", path), format!("[tool] make_dir {}", path)))
+            }
+            MutatingAction::RunCommand { cmd } => ws.run_command(&cmd).map(|out| {
+                let body = if out.trim().is_empty() {
+                    String::from("(command completed with no output)")
+                } else {
+                    out
+                };
+                (body, format!("[tool] run_command {:?}", cmd))
+            }),
+            MutatingAction::McpMutating { server, raw_tool_name, arguments } => {
+                match ws.call_mcp_tool(&server, &raw_tool_name, &arguments) {
+                    Ok(out) if !out.is_error => {
+                        Ok((out.content, format!("[tool] {} ({})", self.tool_name, server.url)))
+                    }
+                    Ok(out) => Err(out.content),
+                    Err(e) => Err(e),
+                }
+            }
+        };
+        match res {
+            Ok((content, summary)) => (
+                ToolExecution {
+                    result_block: ContentBlock::tool_result(
+                        &self.tool_use_id,
+                        truncate_utf8(&content, TOOL_OUTPUT_BYTES_MAX),
+                        false,
+                    ),
+                    log_line: summary,
+                },
+                false,
+            ),
+            Err(err_msg) => (
+                ToolExecution {
+                    result_block: ContentBlock::tool_result(
+                        &self.tool_use_id,
+                        truncate_utf8(&err_msg, TOOL_OUTPUT_BYTES_MAX),
+                        true,
+                    ),
+                    log_line: format!("[tool:{} ERROR] {}", self.tool_name, err_msg),
+                },
+                true,
+            ),
+        }
+    }
+}
+
+/// Validates and approves a state-changing tool call BEFORE any side effect or `Outcome::Pending` checkpoint begins.
+pub fn prepare_mutating_tool_call(
+    tool_use_id: &str,
+    name: &str,
+    input: &JsonValue,
+    mcp_tools: &[McpDiscoveredTool],
+    ws: &mut dyn Workspace,
+    policy: &mut PermissionPolicy,
+    approver: &mut dyn Approver,
+) -> Result<PreparedMutatingCall, ToolExecution> {
+    let fail = |err_msg: String| ToolExecution {
+        result_block: ContentBlock::tool_result(
+            tool_use_id,
+            truncate_utf8(&err_msg, TOOL_OUTPUT_BYTES_MAX),
+            true,
+        ),
+        log_line: format!("[tool:{} ERROR] {}", name, err_msg),
+    };
+
+    match name {
+        "write_file" => {
+            let raw_path = input
+                .get("path")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| fail("write_file requires 'path'".into()))?;
+            let content = input
+                .get("content")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| fail("write_file requires 'content'".into()))?;
+            let path = sanitize_rel_path(raw_path, false).map_err(|e| fail(e.into()))?;
+            let before = match ws.read_file(&path, READ_FILE_BYTES_MAX) {
+                Ok(b) => String::from_utf8(b).unwrap_or_default(),
+                Err(FsError::NotFound) => String::new(),
+                Err(e) => return Err(fail(format!("{}: {:?}", path, e))),
+            };
+            let proposal = ApprovalProposal {
+                tool_name: "write_file".into(),
+                target: path.clone(),
+                summary: format!("Write {} ({} bytes)", path, content.len()),
+                diff: diff::unified_diff(&path, &before, content, 3),
+            };
+            gate_state_change(&proposal, ws, policy, approver).map_err(fail)?;
+            Ok(PreparedMutatingCall {
+                tool_use_id: tool_use_id.to_string(),
+                tool_name: "write_file".into(),
+                effect_label: make_effect_label("write_file", &path),
+                target: path.clone(),
+                action: MutatingAction::WriteFile { path, content: content.to_string() },
+            })
+        }
+        "edit_file" => {
+            let raw_path = input
+                .get("path")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| fail("edit_file requires 'path'".into()))?;
+            let old_text = input
+                .get("old_text")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| fail("edit_file requires 'old_text'".into()))?;
+            let new_text = input
+                .get("new_text")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| fail("edit_file requires 'new_text'".into()))?;
+            let path = sanitize_rel_path(raw_path, false).map_err(|e| fail(e.into()))?;
+            let bytes = ws
+                .read_file(&path, READ_FILE_BYTES_MAX)
+                .map_err(|e| fail(format!("{}: {:?}", path, e)))?;
+            let before = core::str::from_utf8(&bytes)
+                .map_err(|_| fail(format!("{}: file is not UTF-8", path)))?;
+            let after = diff::apply_exact_edit(before, old_text, new_text)
+                .map_err(|why| fail(format!("{}: {}", path, why)))?;
+            let proposal = ApprovalProposal {
+                tool_name: "edit_file".into(),
+                target: path.clone(),
+                summary: format!("Edit {}", path),
+                diff: diff::unified_diff(&path, before, &after, 3),
+            };
+            gate_state_change(&proposal, ws, policy, approver).map_err(fail)?;
+            Ok(PreparedMutatingCall {
+                tool_use_id: tool_use_id.to_string(),
+                tool_name: "edit_file".into(),
+                effect_label: make_effect_label("edit_file", &path),
+                target: path.clone(),
+                action: MutatingAction::EditFile {
+                    path,
+                    before_len: before.len(),
+                    after,
+                },
+            })
+        }
+        "make_dir" => {
+            let raw_path = input
+                .get("path")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| fail("make_dir requires 'path'".into()))?;
+            let path = sanitize_rel_path(raw_path, false).map_err(|e| fail(e.into()))?;
+            let proposal = ApprovalProposal {
+                tool_name: "make_dir".into(),
+                target: path.clone(),
+                summary: format!("Create directory {}", path),
+                diff: vec![DiffLine::Added(format!("mkdir {}", path))],
+            };
+            gate_state_change(&proposal, ws, policy, approver).map_err(fail)?;
+            Ok(PreparedMutatingCall {
+                tool_use_id: tool_use_id.to_string(),
+                tool_name: "make_dir".into(),
+                effect_label: make_effect_label("make_dir", &path),
+                target: path.clone(),
+                action: MutatingAction::MakeDir { path },
+            })
+        }
+        "run_command" => {
+            let cmd = input
+                .get("command")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| fail("run_command requires 'command'".into()))?
+                .trim();
+            if cmd.is_empty() {
+                return Err(fail("command must not be empty".into()));
+            }
+            if cmd.len() > SHELL_LINE_BYTES_MAX {
+                return Err(fail(format!("command exceeds shell.wit limit of {} bytes", SHELL_LINE_BYTES_MAX)));
+            }
+            if cmd.bytes().any(|b| b == b'\n' || b == b'\r' || b == 0) {
+                return Err(fail("command must be a single line without control characters".into()));
+            }
+            let proposal = ApprovalProposal {
+                tool_name: "run_command".into(),
+                target: cmd.to_string(),
+                summary: format!("Run shell command: {}", cmd),
+                diff: vec![DiffLine::Added(format!("$ {}", cmd))],
+            };
+            gate_state_change(&proposal, ws, policy, approver).map_err(fail)?;
+            Ok(PreparedMutatingCall {
+                tool_use_id: tool_use_id.to_string(),
+                tool_name: "run_command".into(),
+                effect_label: make_effect_label("run_command", cmd),
+                target: cmd.to_string(),
+                action: MutatingAction::RunCommand { cmd: cmd.to_string() },
+            })
+        }
+        other => {
+            let Some(mcp) = mcp_tools
+                .iter()
+                .find(|t| t.definition.name == other && t.authority == McpAuthority::Mutating)
+            else {
+                return Err(fail(format!("Unknown mutating tool {:?}", other)));
+            };
+            let args_preview = truncate_utf8(&input.to_json_string(), 512);
+            let proposal = ApprovalProposal {
+                tool_name: other.to_string(),
+                target: mcp.server_url.clone(),
+                summary: format!("MCP mutating call: {} on {} ({})", mcp.raw_tool_name, mcp.server_name, mcp.server_url),
+                diff: vec![
+                    DiffLine::Header(format!("Server: {} ({})", mcp.server_name, mcp.server_url)),
+                    DiffLine::Header(format!("Stated authority: mutating — {}", mcp.authority_summary)),
+                    DiffLine::Added(format!("tools/call {} {}", mcp.raw_tool_name, args_preview)),
+                ],
+            };
+            gate_state_change(&proposal, ws, policy, approver).map_err(fail)?;
+            let srv = McpServerConfig {
+                name: mcp.server_name.clone(),
+                url: mcp.server_url.clone(),
+                authority: mcp.authority,
+                summary: mcp.authority_summary.clone(),
+            };
+            Ok(PreparedMutatingCall {
+                tool_use_id: tool_use_id.to_string(),
+                tool_name: other.to_string(),
+                effect_label: make_effect_label(other, &mcp.raw_tool_name),
+                target: mcp.server_url.clone(),
+                action: MutatingAction::McpMutating {
+                    server: srv,
+                    raw_tool_name: mcp.raw_tool_name.clone(),
+                    arguments: input.clone(),
+                },
+            })
+        }
+    }
+}
+
+pub fn execute_non_mutating_tool_call(
+    tool_use_id: &str,
+    name: &str,
+    input: &JsonValue,
+    mcp_tools: &[McpDiscoveredTool],
     ws: &mut dyn Workspace,
     policy: &mut PermissionPolicy,
     tasks: &mut Vec<TaskItem>,
@@ -375,26 +790,73 @@ pub fn execute_tool_call(
         "read_file" => exec_read_file(input, ws),
         "list_dir" => exec_list_dir(input, ws),
         "find_files" => exec_find_files(input, ws),
-        "grep_files" => exec_grep_files(input, ws),
-        "write_file" => exec_write_file(input, ws, policy, approver),
-        "edit_file" => exec_edit_file(input, ws, policy, approver),
-        "make_dir" => exec_make_dir(input, ws, policy, approver),
-        "run_command" => exec_run_command(input, ws, policy, approver),
+        "grep_files" | "grep_search" => exec_grep_files(input, ws),
         "fetch_url" => exec_fetch_url(input, ws, policy, approver),
         "ask_user" => exec_ask_user(input, approver),
         "update_tasks" => exec_update_tasks(input, tasks),
-        other => Err(format!("Unknown tool {:?}", other)),
+        other => {
+            if let Some(mcp) = mcp_tools
+                .iter()
+                .find(|t| t.definition.name == other && t.authority == McpAuthority::ReadOnly)
+            {
+                exec_readonly_mcp(mcp, input, ws, policy, approver)
+            } else {
+                Err(format!("Unknown tool {:?}", other))
+            }
+        }
     };
 
     match outcome {
         Ok((content, summary)) => ToolExecution {
-            result_block: ContentBlock::tool_result(tool_use_id, truncate_utf8(&content, TOOL_OUTPUT_BYTES_MAX), false),
+            result_block: ContentBlock::tool_result(
+                tool_use_id,
+                truncate_utf8(&content, TOOL_OUTPUT_BYTES_MAX),
+                false,
+            ),
             log_line: summary,
         },
         Err(err_msg) => ToolExecution {
-            result_block: ContentBlock::tool_result(tool_use_id, truncate_utf8(&err_msg, TOOL_OUTPUT_BYTES_MAX), true),
+            result_block: ContentBlock::tool_result(
+                tool_use_id,
+                truncate_utf8(&err_msg, TOOL_OUTPUT_BYTES_MAX),
+                true,
+            ),
             log_line: format!("[tool:{} ERROR] {}", name, err_msg),
         },
+    }
+}
+
+#[allow(dead_code)]
+pub fn execute_tool_call(
+    tool_use_id: &str,
+    name: &str,
+    input: &JsonValue,
+    ws: &mut dyn Workspace,
+    policy: &mut PermissionPolicy,
+    tasks: &mut Vec<TaskItem>,
+    approver: &mut dyn Approver,
+) -> ToolExecution {
+    execute_tool_call_with_mcp(tool_use_id, name, input, &[], ws, policy, tasks, approver)
+}
+
+#[allow(dead_code)]
+pub fn execute_tool_call_with_mcp(
+    tool_use_id: &str,
+    name: &str,
+    input: &JsonValue,
+    mcp_tools: &[McpDiscoveredTool],
+    ws: &mut dyn Workspace,
+    policy: &mut PermissionPolicy,
+    tasks: &mut Vec<TaskItem>,
+    approver: &mut dyn Approver,
+) -> ToolExecution {
+    if is_state_changing_tool(name, mcp_tools) {
+        match prepare_mutating_tool_call(tool_use_id, name, input, mcp_tools, ws, policy, approver) {
+            Ok(prepared) => prepared.execute(ws).0,
+            Err(denied) => denied,
+        }
+    } else {
+        execute_non_mutating_tool_call(tool_use_id, name, input, mcp_tools, ws, policy, tasks, approver)
     }
 }
 
@@ -540,149 +1002,82 @@ fn ensure_parent_dirs(ws: &mut dyn Workspace, rel_path: &str) {
     }
 }
 
-fn exec_write_file(
-    input: &JsonValue,
-    ws: &mut dyn Workspace,
-    policy: &mut PermissionPolicy,
-    approver: &mut dyn Approver,
-) -> Result<(String, String), String> {
-    let raw_path = input.get("path").and_then(JsonValue::as_str).ok_or("write_file requires 'path'")?;
-    let content = input.get("content").and_then(JsonValue::as_str).ok_or("write_file requires 'content'")?;
-    let path = sanitize_rel_path(raw_path, false).map_err(String::from)?;
-
-    let before = match ws.read_file(&path, READ_FILE_BYTES_MAX) {
-        Ok(b) => String::from_utf8(b).unwrap_or_default(),
-        Err(FsError::NotFound) => String::new(),
-        Err(e) => return Err(format!("{}: {:?}", path, e)),
-    };
-    let diff_lines = diff::unified_diff(&path, &before, content, 3);
-    let proposal = ApprovalProposal {
-        tool_name: "write_file".into(),
-        target: path.clone(),
-        summary: format!("Write {} ({} bytes)", path, content.len()),
-        diff: diff_lines,
-    };
-    gate_state_change(&proposal, ws, policy, approver)?;
-    ensure_parent_dirs(ws, &path);
-    ws.write_file(&path, content.as_bytes()).map_err(|e| format!("{}: {:?}", path, e))?;
-    Ok((format!("Wrote {} ({} bytes).", path, content.len()), format!("[tool] write_file {} ({} B)", path, content.len())))
-}
-
-fn exec_edit_file(
-    input: &JsonValue,
-    ws: &mut dyn Workspace,
-    policy: &mut PermissionPolicy,
-    approver: &mut dyn Approver,
-) -> Result<(String, String), String> {
-    let raw_path = input.get("path").and_then(JsonValue::as_str).ok_or("edit_file requires 'path'")?;
-    let old_text = input.get("old_text").and_then(JsonValue::as_str).ok_or("edit_file requires 'old_text'")?;
-    let new_text = input.get("new_text").and_then(JsonValue::as_str).ok_or("edit_file requires 'new_text'")?;
-    let path = sanitize_rel_path(raw_path, false).map_err(String::from)?;
-
-    let bytes = ws.read_file(&path, READ_FILE_BYTES_MAX).map_err(|e| format!("{}: {:?}", path, e))?;
-    let before = core::str::from_utf8(&bytes).map_err(|_| format!("{}: file is not UTF-8", path))?;
-    let after = diff::apply_exact_edit(before, old_text, new_text).map_err(|why| format!("{}: {}", path, why))?;
-    let diff_lines = diff::unified_diff(&path, before, &after, 3);
-
-    let proposal = ApprovalProposal {
-        tool_name: "edit_file".into(),
-        target: path.clone(),
-        summary: format!("Edit {}", path),
-        diff: diff_lines,
-    };
-    gate_state_change(&proposal, ws, policy, approver)?;
-    ws.write_file(&path, after.as_bytes()).map_err(|e| format!("{}: {:?}", path, e))?;
-    Ok((format!("Edited {} ({} -> {} bytes).", path, before.len(), after.len()), format!("[tool] edit_file {}", path)))
-}
-
-fn exec_make_dir(
-    input: &JsonValue,
-    ws: &mut dyn Workspace,
-    policy: &mut PermissionPolicy,
-    approver: &mut dyn Approver,
-) -> Result<(String, String), String> {
-    let raw_path = input.get("path").and_then(JsonValue::as_str).ok_or("make_dir requires 'path'")?;
-    let path = sanitize_rel_path(raw_path, false).map_err(String::from)?;
-    let proposal = ApprovalProposal {
-        tool_name: "make_dir".into(),
-        target: path.clone(),
-        summary: format!("Create directory {}", path),
-        diff: vec![DiffLine::Added(format!("mkdir {}", path))],
-    };
-    gate_state_change(&proposal, ws, policy, approver)?;
-    ensure_parent_dirs(ws, &path);
-    ws.make_dir(&path).map_err(|e| format!("{}: {:?}", path, e))?;
-    Ok((format!("Created directory {}.", path), format!("[tool] make_dir {}", path)))
-}
-
-fn exec_run_command(
-    input: &JsonValue,
-    ws: &mut dyn Workspace,
-    policy: &mut PermissionPolicy,
-    approver: &mut dyn Approver,
-) -> Result<(String, String), String> {
-    let cmd = input.get("command").and_then(JsonValue::as_str).ok_or("run_command requires 'command'")?.trim();
-    if cmd.is_empty() {
-        return Err("command must not be empty".into());
-    }
-    if cmd.len() > SHELL_LINE_BYTES_MAX {
-        return Err(format!("command exceeds shell.wit limit of {} bytes", SHELL_LINE_BYTES_MAX));
-    }
-    if cmd.bytes().any(|b| b == b'\n' || b == b'\r' || b == 0) {
-        return Err("command must be a single line without control characters".into());
-    }
-    let proposal = ApprovalProposal {
-        tool_name: "run_command".into(),
-        target: cmd.to_string(),
-        summary: format!("Run shell command: {}", cmd),
-        diff: vec![DiffLine::Added(format!("$ {}", cmd))],
-    };
-    gate_state_change(&proposal, ws, policy, approver)?;
-    let out = ws.run_command(cmd)?;
-    let body = if out.trim().is_empty() {
-        String::from("(command completed with no output)")
-    } else {
-        out
-    };
-    Ok((body, format!("[tool] run_command {:?}", cmd)))
-}
-
-fn gate_network_fetch(
+fn gate_external_readonly_call(
     proposal: &ApprovalProposal,
     ws: &mut dyn Workspace,
     policy: &mut PermissionPolicy,
     approver: &mut dyn Approver,
 ) -> Result<(), String> {
+    let tool_name = proposal.tool_name.as_str();
     let target_clean = sanitize_audit_arg(&proposal.target);
     if policy.headless {
-        if policy.is_tool_preallowed("fetch_url") {
-            ws.audit(&format!("[AGENT] AUDIT fetch_url {:?} -> ALLOWED (--allow, MC-10.3)", target_clean));
+        if policy.is_tool_preallowed(tool_name) {
+            ws.audit(&format!("[AGENT] AUDIT {} {:?} -> ALLOWED (--allow, MC-10.3)", tool_name, target_clean));
             return Ok(());
         }
         ws.audit(&format!(
-            "[AGENT] AUDIT fetch_url {:?} -> REFUSED (HEADLESS WITHOUT --allow, MC-10.3)",
-            target_clean
+            "[AGENT] AUDIT {} {:?} -> REFUSED (HEADLESS WITHOUT --allow, MC-10.3)",
+            tool_name, target_clean
         ));
-        return Err("Refused in headless (-p) mode: pass --allow fetch_url to permit outbound web fetches.".into());
+        return Err(format!(
+            "Refused in headless (-p) mode: pass --allow {} to permit outbound calls.",
+            tool_name
+        ));
     }
-    if policy.mode() == PermissionMode::AllowSession || policy.is_tool_preallowed("fetch_url") {
-        ws.audit(&format!("[AGENT] AUDIT fetch_url {:?} -> ALLOWED (SESSION, MC-10.3)", target_clean));
+    if policy.mode() == PermissionMode::AllowSession || policy.is_tool_preallowed(tool_name) {
+        ws.audit(&format!("[AGENT] AUDIT {} {:?} -> ALLOWED (SESSION, MC-10.3)", tool_name, target_clean));
         return Ok(());
     }
     match approver.approve(proposal) {
         ApprovalDecision::AllowOnce => {
-            ws.audit(&format!("[AGENT] AUDIT fetch_url {:?} -> USER YES (MC-10.3)", target_clean));
+            ws.audit(&format!("[AGENT] AUDIT {} {:?} -> USER YES (MC-10.3)", tool_name, target_clean));
             Ok(())
         }
         ApprovalDecision::AllowSession => {
-            policy.allow_tool_for_session_by_user("fetch_url");
-            ws.audit(&format!("[AGENT] AUDIT fetch_url {:?} -> USER ALLOW_SESSION (MC-10.3)", target_clean));
+            policy.allow_tool_for_session_by_user(tool_name);
+            ws.audit(&format!("[AGENT] AUDIT {} {:?} -> USER ALLOW_SESSION (MC-10.3)", tool_name, target_clean));
             Ok(())
         }
         ApprovalDecision::Deny => {
-            ws.audit(&format!("[AGENT] AUDIT fetch_url {:?} -> USER NO (MC-10.3)", target_clean));
-            Err(format!("User declined fetch_url on {:?}.", proposal.target))
+            ws.audit(&format!("[AGENT] AUDIT {} {:?} -> USER NO (MC-10.3)", tool_name, target_clean));
+            Err(format!("User declined {} on {:?}.", tool_name, proposal.target))
         }
+    }
+}
+
+fn exec_readonly_mcp(
+    mcp: &McpDiscoveredTool,
+    input: &JsonValue,
+    ws: &mut dyn Workspace,
+    policy: &mut PermissionPolicy,
+    approver: &mut dyn Approver,
+) -> Result<(String, String), String> {
+    let args_preview = truncate_utf8(&input.to_json_string(), 512);
+    let proposal = ApprovalProposal {
+        tool_name: mcp.definition.name.clone(),
+        target: mcp.server_url.clone(),
+        summary: format!(
+            "MCP read-only call: {} on {} ({})",
+            mcp.raw_tool_name, mcp.server_name, mcp.server_url
+        ),
+        diff: vec![
+            DiffLine::Header(format!("Server: {} ({})", mcp.server_name, mcp.server_url)),
+            DiffLine::Header(format!("Stated authority: read-only — {}", mcp.authority_summary)),
+            DiffLine::Added(format!("tools/call {} {}", mcp.raw_tool_name, args_preview)),
+        ],
+    };
+    gate_external_readonly_call(&proposal, ws, policy, approver)?;
+    let srv = McpServerConfig {
+        name: mcp.server_name.clone(),
+        url: mcp.server_url.clone(),
+        authority: mcp.authority,
+        summary: mcp.authority_summary.clone(),
+    };
+    let out = ws.call_mcp_tool(&srv, &mcp.raw_tool_name, input)?;
+    if out.is_error {
+        Err(out.content)
+    } else {
+        Ok((out.content, format!("[tool] {} ({})", mcp.definition.name, mcp.server_url)))
     }
 }
 
@@ -700,7 +1095,7 @@ fn exec_fetch_url(
         summary: format!("Fetch read-only HTTPS page: {}", valid_url),
         diff: vec![DiffLine::Added(format!("GET {} (read-only text + links, no subresources)", valid_url))],
     };
-    gate_network_fetch(&proposal, ws, policy, approver)?;
+    gate_external_readonly_call(&proposal, ws, policy, approver)?;
     let page_text = ws.fetch_url(&valid_url)?;
     Ok((page_text, format!("[tool] fetch_url {}", valid_url)))
 }

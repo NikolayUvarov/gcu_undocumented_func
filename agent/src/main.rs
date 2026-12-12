@@ -14,10 +14,12 @@
 //   user decision is recorded to `logd` (`SLOT_LOG`, MC-10.3).
 extern crate alloc;
 
-pub use mind::{http, keys, llm, mask, pattern, tui};
+pub use mind::{car, checkpoint, cid, dag, http, keys, llm, mask, pattern, tui, worktree};
 
 mod args;
+mod ckpt;
 mod diff;
+mod mcp;
 mod session;
 mod tools;
 mod tui_app;
@@ -31,28 +33,42 @@ use alloc::vec::Vec;
 use args::{
     format_cost_usd, full_vfs_path, parse_command, shell_scoped_base, split_words, Command,
     ConfigFile, ConfigSet, ModelsQuery, PermissionMode, RunOptions, DEFAULT_CONTEXT_WINDOW,
-    DEFAULT_MAX_TOKENS, EXIT_API_ERROR, EXIT_CERTIFICATE, EXIT_CONFIG, EXIT_MAX_TURNS,
+    DEFAULT_MAX_TOKENS, EXIT_API_ERROR, EXIT_CERTIFICATE, EXIT_CONFIG, EXIT_FENCED, EXIT_MAX_TURNS,
     EXIT_MODEL_REFUSAL, EXIT_NO_CONNECTION, EXIT_NO_HOST, EXIT_OK, EXIT_SECURITY_REFUSED,
     EXIT_STREAM_ERROR, EXIT_TIMEOUT, EXIT_TLS_ERROR, EXIT_USAGE,
 };
-use core::sync::atomic::{AtomicBool, Ordering};
+use ckpt::{CheckpointPersistence, HeldNeeds};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use mcp::{McpCallOutcome, McpDiscoveredTool, McpServerConfig};
 use mind::abi::{
-    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_NN, SLOT_OWN, SLOT_PARSE,
-    SLOT_SECRETS, SLOT_SHELL, SLOT_STOREFS, SLOT_TLS, SLOT_VFS, SLOT_WINDOW, SYSCALL_EXIT,
+    BootInfo, CAP_KIND_ENDPOINT, SLOT_BLOCKSTORE, SLOT_FILE, SLOT_NETWORK, SLOT_NN, SLOT_OWN,
+    SLOT_PARSE, SLOT_SECRETS, SLOT_SHELL, SLOT_STOREFS, SLOT_TLS, SLOT_VFS, SLOT_WINDOW,
+    SYSCALL_EXIT,
 };
+use mind::car::{Outcome as CarOutcome, Source as CarSource, Store as CarStore, Target as CarTarget};
+use mind::checkpoint::{Error as CkptError, Outcome as CkptOutcome};
+use mind::cid::{Cid, Codec};
+use mind::dag::Blocks;
 use mind::http::{Connection, Method, Transport, Url};
 use mind::http_coding;
-use mind::idl::{keystore, shell, socket, vfs};
+use mind::idl::{
+    blockstore::{self, Update},
+    codec::{List, Text},
+    keystore, shell, socket, vfs,
+};
 use mind::ipc::Endpoint;
 use mind::llm::{
-    JsonWriter, ModelInfo, NndService, ParseService, ProviderKind, Request, SecretKey, StopReason,
-    StreamEvent, TokenCount, TurnResponse, WireFormat,
+    JsonValue, JsonWriter, ModelInfo, NndService, ParseService, ProviderKind, Request, SecretKey,
+    StopReason, StreamEvent, TokenCount, TurnResponse, WireFormat,
 };
 use mind::tls;
-use session::{ApproverObserver, LlmInvoker, LoopError, LoopOutcome, Session, TurnObserver};
+use session::{
+    ApproverObserver, LlmInvoker, LoopError, LoopOutcome, Session, SessionPersistence,
+    TurnObserver, SESSION_BYTES_MAX,
+};
 use tools::{
-    tool_definitions, ApprovalDecision, ApprovalProposal, DirItem, FsError, HeadlessApprover,
-    PermissionPolicy, Workspace, TOOL_OUTPUT_BYTES_MAX,
+    tool_definitions_with_mcp, ApprovalDecision, ApprovalProposal, DirItem, FsError,
+    HeadlessApprover, PermissionPolicy, Workspace, TOOL_OUTPUT_BYTES_MAX,
 };
 use tui_app::{EntryKind, TuiApp, UiAction};
 
@@ -68,6 +84,7 @@ mind::request!(
         | REQUEST_SECRET_LINE
         | REQUEST_LOG
         | REQUEST_NN
+        | REQUEST_BLOCKSTORE
 );
 
 const CONFIG_FILE: &str = "agent.conf";
@@ -76,14 +93,15 @@ const TLS: Endpoint = Endpoint(SLOT_TLS);
 const PARSE: Endpoint = Endpoint(SLOT_PARSE);
 const SECRETS: Endpoint = Endpoint(SLOT_SECRETS);
 const OWN: Endpoint = Endpoint(SLOT_OWN);
+const STORE: Endpoint = Endpoint(SLOT_BLOCKSTORE);
 const IDLE_MS: usize = 60_000;
 const ANSWER_MS: usize = 90_000;
 const ANSWER_POLL_MS: usize = 250;
 const SECRET_MAX: usize = 16 * 1024;
-const SESSION_BYTES_MAX: usize = 256 * 1024;
 const SHELL_OUT_MAX: usize = 7000;
 
 static STREAM_CANCELLED: AtomicBool = AtomicBool::new(false);
+static MCP_RPC_SEQ: AtomicU64 = AtomicU64::new(10);
 
 struct Fail(i32, String);
 
@@ -667,12 +685,269 @@ fn config_show() -> Result<(), Fail> {
             p.url
         );
     }
+    for srv in &cfg.mcp_servers {
+        mind::println!(
+            "  mcp {} authority={} url={} summary={:?}",
+            srv.name,
+            srv.authority.as_str(),
+            srv.url,
+            srv.summary
+        );
+    }
     Ok(())
 }
 
-// --- Own-directory session persistence (`system/own/agent/sessions/`) ---
+fn mcp_add(srv: McpServerConfig) -> Result<(), Fail> {
+    let mut cfg = load_config()?;
+    let line = format!(
+        "AGENT: MCP {} authority={} url={} summary={:?}",
+        srv.name,
+        srv.authority.as_str(),
+        srv.url,
+        srv.summary
+    );
+    cfg.upsert_mcp_server(srv).map_err(|why| Fail(EXIT_CONFIG, why))?;
+    save_config(&cfg)?;
+    mind::println!("{}", line);
+    Ok(())
+}
 
-fn list_saved_session_ids() -> Vec<String> {
+fn mcp_remove(name: &str) -> Result<(), Fail> {
+    let mut cfg = load_config()?;
+    let before = cfg.mcp_servers.len();
+    cfg.mcp_servers.retain(|s| s.name != name);
+    if cfg.mcp_servers.len() == before {
+        return Err(Fail(EXIT_CONFIG, format!("MCP SERVER {:?} NOT FOUND", name)));
+    }
+    save_config(&cfg)?;
+    mind::println!("AGENT: MCP {} REMOVED", name);
+    Ok(())
+}
+
+fn mcp_list() -> Result<(), Fail> {
+    let cfg = load_config()?;
+    if cfg.mcp_servers.is_empty() {
+        mind::println!("AGENT: NO MCP SERVERS CONFIGURED (USE 'agent --line mcp add')");
+        return Ok(());
+    }
+    for srv in &cfg.mcp_servers {
+        mind::println!(
+            "{} authority={} url={} summary={:?}",
+            srv.name,
+            srv.authority.as_str(),
+            srv.url,
+            srv.summary
+        );
+    }
+    Ok(())
+}
+
+// --- Blockstore format-4 checkpoints (`SLOT_BLOCKSTORE`) & own-directory fallback (`SLOT_OWN`) ---
+
+fn has_blockstore() -> bool {
+    mind::dev::cap_info(SLOT_BLOCKSTORE).0 == CAP_KIND_ENDPOINT
+}
+
+#[derive(Clone, Copy)]
+struct BlockstoreClient;
+
+impl checkpoint::Store for BlockstoreClient {
+    fn put(&mut self, data: &[u8]) -> Result<Cid, CkptError> {
+        let mut out = [0u8; 36];
+        match blockstore::put(STORE, blockstore::Codec::Raw, data, &mut out) {
+            Ok(Ok(n)) => Cid::from_bytes(&out[..n]).map_err(|_| CkptError::Store),
+            _ => Err(CkptError::Store),
+        }
+    }
+
+    fn get(&mut self, cid: &Cid, out: &mut [u8]) -> Result<usize, CkptError> {
+        match blockstore::get(STORE, &cid.to_bytes(), out) {
+            Ok(Ok(n)) => Ok(n),
+            _ => Err(CkptError::Store),
+        }
+    }
+
+    fn snapshot(&mut self, names: [&str; 2]) -> Result<[(u64, Option<Cid>); 2], CkptError> {
+        let texts = names.map(|n| Text::new(n).unwrap_or_default());
+        let Ok(Ok(heads)) = blockstore::snapshot(STORE, &texts) else {
+            return Err(CkptError::Store);
+        };
+        let mut out = [(0, None); 2];
+        for (o, h) in out.iter_mut().zip(heads.as_slice()) {
+            *o = (h.version, Cid::from_bytes(h.root.as_slice()).ok());
+        }
+        Ok(out)
+    }
+
+    fn commit(&mut self, names: [&str; 2], expected: u64, roots: [Cid; 2]) -> Result<u64, CkptError> {
+        let updates = [0, 1].map(|k| Update {
+            name: Text::new(names[k]).unwrap_or_default(),
+            expected,
+            root: List::from_slice(&roots[k].to_bytes()).unwrap_or_default(),
+        });
+        match blockstore::commit(STORE, &updates) {
+            Ok(Ok(done)) => done.versions.as_slice().first().copied().ok_or(CkptError::Store),
+            Ok(Err(blockstore::Error::Conflict)) => Err(CkptError::Fenced),
+            _ => Err(CkptError::Store),
+        }
+    }
+}
+
+impl Blocks for BlockstoreClient {
+    fn put(&mut self, codec: Codec, data: &[u8]) -> Result<Cid, dag::Error> {
+        let bs_codec = match codec {
+            Codec::Raw => blockstore::Codec::Raw,
+            Codec::DagCbor => blockstore::Codec::DagCbor,
+        };
+        let mut out = [0u8; 36];
+        match blockstore::put(STORE, bs_codec, data, &mut out) {
+            Ok(Ok(n)) => Cid::from_bytes(&out[..n]).map_err(|_| dag::Error::Store),
+            Ok(Err(blockstore::Error::Full)) => Err(dag::Error::Full),
+            Ok(Err(blockstore::Error::Corrupt)) => Err(dag::Error::Corrupt),
+            _ => Err(dag::Error::Store),
+        }
+    }
+
+    fn get(&mut self, cid: &Cid, out: &mut [u8]) -> Result<usize, dag::Error> {
+        match blockstore::get(STORE, &cid.to_bytes(), out) {
+            Ok(Ok(n)) => Ok(n),
+            Ok(Err(blockstore::Error::NotFound)) => Err(dag::Error::NotFound),
+            Ok(Err(blockstore::Error::Corrupt)) => Err(dag::Error::Corrupt),
+            _ => Err(dag::Error::Store),
+        }
+    }
+
+    fn has(&mut self, cid: &Cid) -> Result<bool, dag::Error> {
+        match blockstore::has(STORE, &cid.to_bytes()) {
+            Ok(Ok(h)) => Ok(h),
+            _ => Err(dag::Error::Store),
+        }
+    }
+}
+
+impl worktree::Names for BlockstoreClient {
+    fn publish(&mut self, name: &str, expected: u64, root: &Cid) -> Result<Option<u64>, dag::Error> {
+        match blockstore::publish(STORE, name, expected, &root.to_bytes()) {
+            Ok(Ok(done)) => Ok(Some(done.version)),
+            Ok(Err(blockstore::Error::Conflict)) => Ok(None),
+            _ => Err(dag::Error::Store),
+        }
+    }
+
+    fn version(&mut self, name: &str) -> Result<u64, dag::Error> {
+        let Ok(Ok(heads)) = blockstore::snapshot(STORE, &[Text::new(name).unwrap_or_default()]) else {
+            return Err(dag::Error::Store);
+        };
+        heads.as_slice().first().map(|h| h.version).ok_or(dag::Error::Store)
+    }
+}
+
+impl CarStore for BlockstoreClient {
+    fn snapshot(&mut self, names: &[&str], heads: &mut [(u64, Option<Cid>)]) -> Result<(), dag::Error> {
+        let mut texts = [Text::<64>::default(); car::NAMES];
+        for (text, name) in texts.iter_mut().zip(names) {
+            *text = Text::new(name).ok_or(dag::Error::Store)?;
+        }
+        match blockstore::snapshot(STORE, &texts[..names.len()]) {
+            Ok(Ok(got)) if got.as_slice().len() == names.len() => {
+                for (head, g) in heads.iter_mut().zip(got.as_slice()) {
+                    *head = (g.version, Cid::from_bytes(g.root.as_slice()).ok());
+                }
+                Ok(())
+            }
+            _ => Err(dag::Error::Store),
+        }
+    }
+
+    fn collect(&mut self) -> Result<u64, dag::Error> {
+        match blockstore::collect(STORE) {
+            Ok(Ok(c)) => Ok(c.blocks as u64),
+            _ => Err(dag::Error::Store),
+        }
+    }
+}
+
+struct CarFileInput(mind::fs::File);
+impl CarSource for CarFileInput {
+    fn read_at(&mut self, at: u64, out: &mut [u8]) -> Result<usize, car::Error> {
+        let Ok(at32) = u32::try_from(at) else { return Ok(0); };
+        let most = out.len().min((u32::MAX - at32) as usize);
+        self.0.read_at(at32 as usize, &mut out[..most]).map_err(|_| car::Error::File)
+    }
+}
+
+struct CarFileOutput<'p> {
+    path: &'p str,
+    file: Option<mind::fs::File>,
+    size: u64,
+}
+impl CarFileOutput<'_> {
+    fn close(self, whole: bool) -> bool {
+        let Some(file) = self.file else { return false; };
+        if whole && file.flush().is_ok() {
+            return true;
+        }
+        drop(file);
+        let _ = mind::fs::remove(self.path);
+        false
+    }
+}
+impl CarTarget for CarFileOutput<'_> {
+    fn write(&mut self, data: &[u8]) -> Result<(), car::Error> {
+        if self.size + data.len() as u64 > u32::MAX as u64 {
+            return Err(car::Error::File);
+        }
+        if self.file.is_none() {
+            self.file = Some(mind::fs::File::create(self.path).map_err(|_| car::Error::File)?);
+        }
+        let f = self.file.as_mut().unwrap();
+        if f.write(data).ok() != Some(data.len()) {
+            return Err(car::Error::File);
+        }
+        self.size += data.len() as u64;
+        Ok(())
+    }
+}
+
+#[inline(never)]
+fn list_blockstore_sessions() -> Vec<(String, bool)> {
+    if !has_blockstore() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut after = Text::<64>::default();
+    let mut buf = vec![0u8; checkpoint::MAX];
+    loop {
+        let Ok(Ok(page)) = blockstore::names(STORE, "checkpoint/agent.", after.as_str()) else {
+            break;
+        };
+        let slice = page.as_slice();
+        if slice.is_empty() {
+            break;
+        }
+        for entry in slice {
+            let name = entry.name.as_str();
+            if let Some(id) = name.strip_prefix("checkpoint/agent.") {
+                if !id.is_empty() && !id.contains('/') {
+                    let is_rel = Cid::from_bytes(entry.root.as_slice())
+                        .ok()
+                        .and_then(|cid| blockstore::get(STORE, &cid.to_bytes(), &mut buf).ok()?.ok())
+                        .is_some_and(|n| buf[..n].starts_with(checkpoint::RELEASED));
+                    out.push((id.to_string(), is_rel));
+                }
+            }
+        }
+        if slice.len() == 16 {
+            after = slice.last().unwrap().name;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+#[inline(never)]
+fn list_own_session_ids() -> Vec<String> {
     if !mind::fs::own::given() {
         return Vec::new();
     }
@@ -702,15 +977,55 @@ fn list_saved_session_ids() -> Vec<String> {
     ids
 }
 
+#[inline(never)]
+fn list_all_session_entries() -> Vec<(String, bool)> {
+    let mut entries = list_blockstore_sessions();
+    for own_id in list_own_session_ids() {
+        if !entries.iter().any(|(id, _)| id == &own_id) {
+            entries.push((own_id, false));
+        }
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
+}
+
 fn next_session_id() -> String {
-    let existing = list_saved_session_ids();
+    let existing = list_all_session_entries();
     let mut max_n = 0u32;
-    for id in &existing {
+    for (id, _) in &existing {
         if let Some(num) = id.strip_prefix('s').and_then(|s| s.parse::<u32>().ok()) {
             max_n = max_n.max(num);
         }
     }
     format!("s{:04}", max_n.saturating_add(1))
+}
+
+fn write_latest_pointer(id: &str) {
+    if mind::fs::own::given() && ensure_sessions_dir().is_ok() {
+        let _ = mind::fs::own::write("sessions/latest", id.as_bytes());
+    }
+}
+
+fn resolve_resume_target_id(wanted: &str) -> Result<String, Fail> {
+    if wanted != "latest" {
+        return Ok(wanted.to_string());
+    }
+    let entries = list_all_session_entries();
+    if mind::fs::own::given() {
+        let mut id_buf = [0u8; 64];
+        if let Ok(n) = mind::fs::own::read("sessions/latest", &mut id_buf) {
+            let s = core::str::from_utf8(&id_buf[..n]).unwrap_or("").trim();
+            if !s.is_empty() && !entries.iter().any(|(id, rel)| id == s && *rel) {
+                return Ok(s.to_string());
+            }
+        }
+    }
+    entries
+        .iter()
+        .rev()
+        .find(|(_, rel)| !*rel)
+        .map(|(id, _)| id.clone())
+        .ok_or_else(|| Fail(EXIT_CONFIG, "NO SAVED SESSION FOUND TO RESUME".into()))
 }
 
 fn ensure_sessions_dir() -> Result<(), Fail> {
@@ -732,7 +1047,7 @@ fn ensure_sessions_dir() -> Result<(), Fail> {
     }
 }
 
-fn save_session(session: &Session) -> Result<(), Fail> {
+fn save_session_own(session: &Session) -> Result<(), Fail> {
     if !mind::fs::own::given() {
         return Ok(());
     }
@@ -745,29 +1060,10 @@ fn save_session(session: &Session) -> Result<(), Fail> {
     Ok(())
 }
 
-fn load_session(wanted: &str) -> Result<Session, Fail> {
+fn load_session_own(target_id: &str) -> Result<Session, Fail> {
     if !mind::fs::own::given() {
         return Err(Fail(EXIT_CONFIG, "NO OWN DIRECTORY GIVEN BY LOADER (CANNOT RESUME SESSION)".into()));
     }
-    let target_id = if wanted == "latest" {
-        let mut id_buf = [0u8; 64];
-        match mind::fs::own::read("sessions/latest", &mut id_buf) {
-            Ok(n) => {
-                let s = core::str::from_utf8(&id_buf[..n]).unwrap_or("").trim();
-                if s.is_empty() {
-                    return Err(Fail(EXIT_CONFIG, "NO SAVED SESSION FOUND TO RESUME".into()));
-                }
-                s.to_string()
-            }
-            Err(_) => {
-                let ids = list_saved_session_ids();
-                ids.last().cloned().ok_or_else(|| Fail(EXIT_CONFIG, "NO SAVED SESSION FOUND TO RESUME".into()))?
-            }
-        }
-    } else {
-        wanted.to_string()
-    };
-
     let path = format!("sessions/{}.json", target_id);
     let mut buf = vec![0u8; SESSION_BYTES_MAX];
     let n = mind::fs::own::read(&path, &mut buf)
@@ -776,22 +1072,199 @@ fn load_session(wanted: &str) -> Result<Session, Fail> {
     Session::decode_json(&buf[..n], &mut parser).map_err(|why| Fail(EXIT_CONFIG, why))
 }
 
+enum ActivePersistence {
+    Checkpoint(Box<CheckpointPersistence<BlockstoreClient>>),
+    OwnFallback { next_id: u64 },
+}
+
+impl ActivePersistence {
+    fn log_if_fenced(err: &LoopError) {
+        if let LoopError::ApiCode(code, msg) = err {
+            if *code == EXIT_FENCED {
+                let _ = mind::log::write(mind::log::INFO, &format!("[AGENT] {}", msg));
+            }
+        }
+    }
+}
+
+impl SessionPersistence for ActivePersistence {
+    fn begin_effect(&mut self, session: &Session, what: &str) -> Result<u64, LoopError> {
+        match self {
+            ActivePersistence::Checkpoint(c) => {
+                let res = c.begin_effect(session, what);
+                if let Err(ref e) = res {
+                    Self::log_if_fenced(e);
+                } else {
+                    write_latest_pointer(&session.id);
+                }
+                res
+            }
+            ActivePersistence::OwnFallback { next_id } => {
+                *next_id += 1;
+                save_session_own(session).map_err(|Fail(c, m)| LoopError::ApiCode(c, m))?;
+                Ok(*next_id)
+            }
+        }
+    }
+
+    fn settle_effect(&mut self, session: &Session, effect_id: u64, outcome: CkptOutcome) -> Result<(), LoopError> {
+        match self {
+            ActivePersistence::Checkpoint(c) => {
+                let res = c.settle_effect(session, effect_id, outcome);
+                if let Err(ref e) = res {
+                    Self::log_if_fenced(e);
+                } else {
+                    write_latest_pointer(&session.id);
+                }
+                res
+            }
+            ActivePersistence::OwnFallback { .. } => {
+                save_session_own(session).map_err(|Fail(c, m)| LoopError::ApiCode(c, m))
+            }
+        }
+    }
+
+    fn save_turn(&mut self, session: &Session) -> Result<(), LoopError> {
+        match self {
+            ActivePersistence::Checkpoint(c) => {
+                let res = c.save_turn(session);
+                if let Err(ref e) = res {
+                    Self::log_if_fenced(e);
+                } else {
+                    write_latest_pointer(&session.id);
+                }
+                res
+            }
+            ActivePersistence::OwnFallback { .. } => {
+                save_session_own(session).map_err(|Fail(c, m)| LoopError::ApiCode(c, m))
+            }
+        }
+    }
+}
+
+fn current_held_needs(line_mode: bool) -> HeldNeeds {
+    HeldNeeds {
+        store_major: has_blockstore().then_some(mind::idl::blockstore::VERSION.0),
+        project_major: (mind::dev::cap_info(SLOT_VFS).0 == CAP_KIND_ENDPOINT)
+            .then_some(mind::idl::vfs::VERSION.0),
+        shell_major: (!line_mode && mind::dev::cap_info(SLOT_SHELL).0 == CAP_KIND_ENDPOINT)
+            .then_some(mind::idl::shell::VERSION.0),
+        llm_major: (mind::dev::cap_info(SLOT_TLS).0 == CAP_KIND_ENDPOINT)
+            .then_some(mind::idl::tls::VERSION.0),
+    }
+}
+
 fn sessions_list() -> Result<(), Fail> {
-    let ids = list_saved_session_ids();
-    if ids.is_empty() {
+    let entries = list_all_session_entries();
+    if entries.is_empty() {
         mind::println!("AGENT: NO SAVED SESSIONS");
         return Ok(());
     }
-    let mut latest_buf = [0u8; 64];
-    let latest = mind::fs::own::read("sessions/latest", &mut latest_buf)
-        .ok()
-        .and_then(|n| core::str::from_utf8(&latest_buf[..n]).ok())
-        .map(str::trim)
-        .unwrap_or("");
-    for id in &ids {
-        let mark = if id == latest { "*" } else { " " };
-        mind::println!("{} {}", mark, id);
+    let latest = resolve_resume_target_id("latest").unwrap_or_default();
+    for (id, is_rel) in &entries {
+        let mark = if !*is_rel && id == &latest { "*" } else { " " };
+        if *is_rel {
+            mind::println!("{} {} (released)", mark, id);
+        } else {
+            mind::println!("{} {}", mark, id);
+        }
     }
+    Ok(())
+}
+
+fn bind_file_slot_for_car(raw_args: &str) -> Result<(), Fail> {
+    let _ = mind::ipc::drop_cap(SLOT_VFS);
+    let _ = mind::ipc::drop_cap(SLOT_STOREFS);
+    if mind::dev::cap_info(SLOT_FILE).0 != CAP_KIND_ENDPOINT {
+        return Err(Fail(EXIT_CONFIG, "NO FILE CAPABILITY IN SLOT_FILE FOR CAR ARCHIVE".into()));
+    }
+    let shell_base = shell_scoped_base(raw_args);
+    mind::fs::use_scope(Endpoint(SLOT_FILE), &shell_base);
+    Ok(())
+}
+
+fn move_session_cmd(session_id: &str, car_path: &str, raw_args: &str) -> Result<(), Fail> {
+    if !has_blockstore() {
+        drop_unused_vfs_caps();
+        return Err(Fail(EXIT_CONFIG, "NO BLOCKSTORE CLIENT IN SLOT_BLOCKSTORE FOR --move".into()));
+    }
+    bind_file_slot_for_car(raw_args)?;
+    let mut store = BlockstoreClient;
+    let output = CarFileOutput { path: car_path, file: None, size: 0 };
+    let res = ckpt::move_session_to_car(&mut store, session_id, output);
+    let (out_target, ckpt_epoch, exported, already_released) = match res {
+        Ok(v) => v,
+        Err((c, m)) => {
+            let _ = mind::ipc::drop_cap(SLOT_FILE);
+            return Err(Fail(c, m));
+        }
+    };
+    let flushed = out_target.close(true);
+    let _ = mind::ipc::drop_cap(SLOT_FILE);
+    if !flushed {
+        return Err(Fail(EXIT_CONFIG, format!("FAILED TO FLUSH CAR ARCHIVE {:?}", car_path)));
+    }
+    let hex = llm::hex_encode_32(&exported.digest);
+    if already_released {
+        mind::println!(
+            "AGENT: RELEASED {} BEFORE: RE-EXPORTED EPOCH {} TO {} ({} BLOCKS, {} BYTES, SHA-256 {})",
+            session_id,
+            ckpt_epoch,
+            car_path,
+            exported.blocks,
+            exported.bytes,
+            hex
+        );
+    } else {
+        mind::println!(
+            "AGENT: RELEASED {} AND MOVED EPOCH {} TO {} ({} BLOCKS, {} BYTES, SHA-256 {}) (MC-6.12)",
+            session_id,
+            ckpt_epoch,
+            car_path,
+            exported.blocks,
+            exported.bytes,
+            hex
+        );
+    }
+    Ok(())
+}
+
+fn import_session_cmd(car_path: &str, raw_args: &str) -> Result<(), Fail> {
+    if !has_blockstore() {
+        drop_unused_vfs_caps();
+        return Err(Fail(EXIT_CONFIG, "NO BLOCKSTORE CLIENT IN SLOT_BLOCKSTORE FOR --import".into()));
+    }
+    bind_file_slot_for_car(raw_args)?;
+    let file = mind::fs::File::open(car_path)
+        .map_err(|e| Fail(EXIT_CONFIG, format!("CANNOT OPEN CAR ARCHIVE {:?} ({:?})", car_path, e)))?;
+    let mut store = BlockstoreClient;
+    let res = ckpt::import_session_car(&mut store, CarFileInput(file));
+    let _ = mind::ipc::drop_cap(SLOT_FILE);
+    let (imported, outcomes) = res.map_err(|(c, m)| Fail(c, m))?;
+    for (name, outcome) in &outcomes {
+        if let Some(id) = name.strip_prefix("checkpoint/agent.") {
+            if !id.contains('/') {
+                write_latest_pointer(id);
+            }
+        }
+        match outcome {
+            CarOutcome::Published(v) => mind::println!("PUBLISHED {} VERSION {}", name, v),
+            CarOutcome::Same(v) => mind::println!("SAME {} VERSION {}", name, v),
+            CarOutcome::Conflict { version, .. } => mind::println!("CONFLICT {} VERSION {}", name, version),
+        }
+    }
+    let hex = llm::hex_encode_32(&imported.checked.digest);
+    mind::println!(
+        "AGENT: IMPORTED {}: {} NAMES, {} BLOCKS ({} STORED, {} REPAIRED, {} HELD), {} BYTES, SHA-256 {}",
+        car_path,
+        imported.checked.names,
+        imported.checked.blocks,
+        imported.stored,
+        imported.repaired,
+        imported.held,
+        imported.checked.bytes,
+        hex
+    );
     Ok(())
 }
 
@@ -970,6 +1443,43 @@ impl Workspace for ScopedVfsWorkspace {
         fetch_https_page(url, self.max_time_secs, self.allow_net_ask, self.quiet_net)
     }
 
+    fn call_mcp_tool(
+        &mut self,
+        server: &McpServerConfig,
+        raw_tool_name: &str,
+        arguments: &JsonValue,
+    ) -> Result<McpCallOutcome, String> {
+        if mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
+            return Err("MCP call refused: no isolated parser service in SLOT_PARSE (MC-11.11)".into());
+        }
+        let clean_url = mcp::validate_mcp_url(&server.url)?;
+        let parsed = Url::parse(&clean_url).map_err(|_| format!("{:?}: invalid MCP URL", clean_url))?;
+        let deadline = now().saturating_add(self.max_time_secs as usize * 1000);
+        let mut conn = connect_https_with_policy(
+            &parsed,
+            deadline,
+            self.quiet_net,
+            false,
+            self.allow_net_ask,
+            "an MCP tool call from agent to a configured MCP server",
+        )
+        .map_err(|Fail(_, msg)| msg)?;
+        let mut http_parser = mind::parse::Service(PARSE);
+        let mut json_parser = ParseService(PARSE);
+        let req_id = MCP_RPC_SEQ.fetch_add(1, Ordering::Relaxed);
+        mcp::mcp_call_tool(
+            conn.as_mut(),
+            &parsed,
+            raw_tool_name,
+            arguments,
+            req_id,
+            true,
+            TOOL_OUTPUT_BYTES_MAX,
+            &mut http_parser,
+            &mut json_parser,
+        )
+    }
+
     fn audit(&mut self, record: &str) {
         let _ = mind::log::write(mind::log::INFO, record);
     }
@@ -988,6 +1498,7 @@ struct ResolvedProfile {
     context_window: u64,
     in_cost_micros: Option<u64>,
     out_cost_micros: Option<u64>,
+    mcp_servers: Vec<McpServerConfig>,
 }
 
 fn resolve_profile(opts: &RunOptions) -> Result<ResolvedProfile, Fail> {
@@ -1077,6 +1588,7 @@ fn resolve_profile(opts: &RunOptions) -> Result<ResolvedProfile, Fail> {
         context_window,
         in_cost_micros: profile.and_then(|p| p.input_cost_micros_per_mtok),
         out_cost_micros: profile.and_then(|p| p.output_cost_micros_per_mtok),
+        mcp_servers: cfg.mcp_servers,
     })
 }
 
@@ -1637,6 +2149,118 @@ fn format_headless_json(session: &Session, outcome: Option<&LoopOutcome>, status
     w.finish()
 }
 
+#[inline(never)]
+fn init_session_and_persistence(
+    opts: &RunOptions,
+    resolved: &ResolvedProfile,
+) -> Result<(Box<Session>, ActivePersistence, Vec<String>), Fail> {
+    let mut startup_notices: Vec<String> = Vec::new();
+    let (session, persistence) = match opts.resume.as_deref() {
+        Some(wanted) => {
+            let target_id = resolve_resume_target_id(wanted)?;
+            if has_blockstore() {
+                let held = current_held_needs(opts.line_mode);
+                let mut parser = ParseService(PARSE);
+                match ckpt::restore_and_claim(&mut BlockstoreClient, &target_id, held, &mut parser) {
+                    Ok(restored) => {
+                        startup_notices.extend(restored.unmet_notices.iter().cloned());
+                        startup_notices.extend(restored.reconciliation_notices.iter().cloned());
+                        let ckpt_p = CheckpointPersistence::from_restored(BlockstoreClient, &target_id, &restored)
+                            .map_err(|(c, m)| Fail(c, m))?;
+                        write_latest_pointer(&target_id);
+                        let mut s = Box::new(restored.session);
+                        s.project_dir = opts.project_dir.clone();
+                        s.profile_name = resolved.profile_name.clone();
+                        s.model = resolved.model.clone();
+                        (s, ActivePersistence::Checkpoint(Box::new(ckpt_p)))
+                    }
+                    Err((code, msg)) if code != EXIT_FENCED && msg.contains("NOT FOUND IN BLOCKSTORE") => {
+                        let mut s = Box::new(load_session_own(&target_id)?);
+                        startup_notices.extend(s.reconcile_interrupted_effects(false));
+                        s.project_dir = opts.project_dir.clone();
+                        s.profile_name = resolved.profile_name.clone();
+                        s.model = resolved.model.clone();
+                        let mut ckpt_p = Box::new(
+                            CheckpointPersistence::create_fresh(BlockstoreClient, &target_id)
+                                .map_err(|(c, m)| Fail(c, m))?,
+                        );
+                        ckpt_p.commit_state(&s).map_err(|e| match e {
+                            LoopError::ApiCode(c, m) => Fail(c, m),
+                            _ => Fail(EXIT_CONFIG, "checkpoint claim failed".into()),
+                        })?;
+                        write_latest_pointer(&target_id);
+                        (s, ActivePersistence::Checkpoint(ckpt_p))
+                    }
+                    Err((code, msg)) => return Err(Fail(code, msg)),
+                }
+            } else {
+                let mut s = Box::new(load_session_own(&target_id)?);
+                startup_notices.extend(s.reconcile_interrupted_effects(false));
+                s.project_dir = opts.project_dir.clone();
+                s.profile_name = resolved.profile_name.clone();
+                s.model = resolved.model.clone();
+                let _ = save_session_own(&s);
+                (s, ActivePersistence::OwnFallback { next_id: 0 })
+            }
+        }
+        None => {
+            let new_id = next_session_id();
+            let s = Box::new(Session::new(
+                new_id.clone(),
+                opts.project_dir.clone(),
+                resolved.profile_name.clone(),
+                resolved.model.clone(),
+            ));
+            let p = if has_blockstore() {
+                ActivePersistence::Checkpoint(Box::new(
+                    CheckpointPersistence::create_fresh(BlockstoreClient, &new_id)
+                        .map_err(|(c, m)| Fail(c, m))?,
+                ))
+            } else {
+                ActivePersistence::OwnFallback { next_id: 0 }
+            };
+            (s, p)
+        }
+    };
+    Ok((session, persistence, startup_notices))
+}
+
+#[inline(never)]
+fn discover_startup_mcp_tools(
+    opts: &RunOptions,
+    resolved: &ResolvedProfile,
+    is_headless: bool,
+    startup_notices: &mut Vec<String>,
+) -> Vec<McpDiscoveredTool> {
+    let mut mcp_tools: Vec<McpDiscoveredTool> = Vec::new();
+    if matches!(resolved.kind, ProviderKind::Remote(_)) && !resolved.mcp_servers.is_empty() {
+        let deadline = now().saturating_add(opts.max_time_secs as usize * 1000);
+        let mut http_parser = mind::parse::Service(PARSE);
+        let mut json_parser = ParseService(PARSE);
+        for srv in &resolved.mcp_servers {
+            let res = Url::parse(&srv.url)
+                .map_err(|_| format!("invalid URL {:?}", srv.url))
+                .and_then(|parsed| {
+                    let mut conn = connect_https_with_policy(
+                        &parsed,
+                        deadline,
+                        opts.json_output || !is_headless,
+                        false,
+                        !opts.no_net_ask,
+                        "an MCP server configured in agent.conf",
+                    )
+                    .map_err(|Fail(_, m)| m)?;
+                    mcp::mcp_discover_tools(conn.as_mut(), &parsed, srv, &mut http_parser, &mut json_parser)
+                });
+            match res {
+                Ok(found) => mcp_tools.extend(found),
+                Err(why) => startup_notices.push(format!("[mcp:{} ERROR] {}", srv.name, why)),
+            }
+        }
+    }
+    mcp_tools
+}
+
 fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Result<(), Fail> {
     if opts.line_mode && opts.prompt.is_none() {
         drop_unused_vfs_caps();
@@ -1648,7 +2272,7 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
     }
 
     narrow_project_vfs_scope(&opts, raw_args)?;
-    let resolved = resolve_profile(&opts)?;
+    let resolved = Box::new(resolve_profile(&opts)?);
     if matches!(resolved.kind, ProviderKind::Remote(_)) && mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
         return Err(Fail(
             EXIT_SECURITY_REFUSED,
@@ -1670,24 +2294,12 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
         quiet_net: opts.json_output || !is_headless,
     };
 
-    let mut session = match opts.resume.as_deref() {
-        Some(wanted) => {
-            let mut s = load_session(wanted)?;
-            s.project_dir = opts.project_dir.clone();
-            s.profile_name = resolved.profile_name.clone();
-            s.model = resolved.model.clone();
-            s
-        }
-        None => Session::new(
-            next_session_id(),
-            opts.project_dir.clone(),
-            resolved.profile_name.clone(),
-            resolved.model.clone(),
-        ),
-    };
+    let (mut session, mut persistence, mut startup_notices) = init_session_and_persistence(&opts, &resolved)?;
     session.load_project_instructions(&ws);
 
-    let tools = tool_definitions();
+    let mcp_tools = discover_startup_mcp_tools(&opts, &resolved, is_headless, &mut startup_notices);
+
+    let tools = tool_definitions_with_mcp(&mcp_tools);
     let mut policy = PermissionPolicy::new(opts.mode, is_headless, opts.allowed_tools.clone());
     let mut invoker = match resolved.kind {
         ProviderKind::Remote(wf) => ProviderInvoker::Remote(TlsLlmInvoker {
@@ -1711,10 +2323,12 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
     if let Some(prompt_text) = opts.prompt.as_deref() {
         let mut headless_approver = HeadlessApprover;
         let mut obs = ApproverObserver::new(&mut headless_approver);
-        let res = session::run_turn_loop(
+        obs.notices.extend(startup_notices);
+        let res = session::run_turn_loop_persistent(
             &mut session,
             prompt_text,
             &tools,
+            &mcp_tools,
             resolved.max_tokens,
             resolved.context_window,
             opts.max_turns,
@@ -1722,8 +2336,8 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
             &mut policy,
             &mut invoker,
             &mut obs,
+            &mut persistence,
         );
-        let _ = save_session(&session);
         match res {
             Ok(outcome) => {
                 if opts.json_output {
@@ -1783,21 +2397,29 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
     } else {
         format!("MIND Agent — {}", opts.project_dir)
     };
-    let Some(mut term) = tui::Terminal::open(info, &title) else {
+    let Some(term_raw) = tui::Terminal::open(info, &title) else {
         return Err(Fail(EXIT_CONFIG, "NO SCREEN OR WINDOW AVAILABLE FOR TUI (USE --line -p FOR HEADLESS CONSOLE)".into()));
     };
+    let mut term = Box::new(term_raw);
     if mind::windowed::surface().is_some_and(|s| s.state() == mind::window::STATE_HIDDEN) {
         mind::println!("AGENT: NO WINDOW MANAGER SHOWS ITS WINDOW (START wm OR RUN ON A CONSOLE)");
         mind::sys::call(SYSCALL_EXIT, 1, 0);
         unreachable!();
     }
 
-    let mut app = TuiApp::new();
+    let mut app = Box::new(TuiApp::new());
     app.in_cost_micros = resolved.in_cost_micros;
     app.out_cost_micros = resolved.out_cost_micros;
     app.populate_from_session(&session);
     if session.project_instructions.is_some() {
         app.push_entry(EntryKind::System, "Loaded project instructions from project root.");
+    }
+    if !mcp_tools.is_empty() {
+        app.push_entry(EntryKind::System, &format!("Discovered {} MCP tool(s).", mcp_tools.len()));
+    }
+    for notice in &startup_notices {
+        let kind = if notice.contains("ERROR") { EntryKind::Error } else { EntryKind::System };
+        app.push_entry(kind, notice);
     }
 
     loop {
@@ -1814,7 +2436,9 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
             UiAction::None => {}
             UiAction::Redraw => {}
             UiAction::Quit => {
-                let _ = save_session(&session);
+                if !session.messages.is_empty() {
+                    let _ = persistence.save_turn(&session);
+                }
                 return Ok(());
             }
             UiAction::SetMode(next_mode) => {
@@ -1831,7 +2455,9 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
             UiAction::Compact => {
                 if let Some(msg) = session.maybe_compact(0) {
                     app.push_entry(EntryKind::System, &msg);
-                    let _ = save_session(&session);
+                    if let Err(LoopError::ApiCode(_, err)) = persistence.save_turn(&session) {
+                        app.push_entry(EntryKind::Error, &err);
+                    }
                 } else {
                     app.push_entry(EntryKind::System, "Too few turns to compact.");
                 }
@@ -1879,10 +2505,11 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
                 let res = {
                     let mut obs = TuiObserver { term: &mut term, app: &mut app };
                     obs.redraw(&session, policy.mode(), None, None);
-                    session::run_turn_loop(
+                    session::run_turn_loop_persistent(
                         &mut session,
                         &user_prompt,
                         &tools,
+                        &mcp_tools,
                         resolved.max_tokens,
                         resolved.context_window,
                         opts.max_turns,
@@ -1890,11 +2517,11 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
                         &mut policy,
                         &mut invoker,
                         &mut obs,
+                        &mut persistence,
                     )
                 };
                 app.busy = false;
                 app.finish_streaming();
-                let _ = save_session(&session);
                 match res {
                     Ok(outcome) => {
                         app.status_note = format!(
@@ -1906,12 +2533,16 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
                         );
                     }
                     Err(LoopError::Cancelled) => {
+                        let _ = persistence.save_turn(&session);
                         app.push_entry(EntryKind::System, "[Turn cancelled by Esc]");
                         app.status_note = String::from("Turn cancelled.");
                     }
                     Err(LoopError::MaxTurnsReached) => {
                         app.push_entry(EntryKind::Error, &format!("Stopped after {} turns (--max-turns).", opts.max_turns));
                         app.status_note = String::from("Max turns reached.");
+                    }
+                    Err(LoopError::ApiCode(code, m)) if code == EXIT_FENCED => {
+                        return Err(Fail(code, m));
                     }
                     Err(LoopError::ApiCode(_, m)) => {
                         app.push_entry(EntryKind::Error, &m);
@@ -1960,6 +2591,21 @@ fn dispatch(info: &'static BootInfo, cmd: Command, raw_args: &str) -> Result<(),
             drop_nn_cap();
             config_show()
         }
+        Command::McpAdd(srv) => {
+            drop_unused_vfs_caps();
+            drop_nn_cap();
+            mcp_add(srv)
+        }
+        Command::McpRemove { name } => {
+            drop_unused_vfs_caps();
+            drop_nn_cap();
+            mcp_remove(&name)
+        }
+        Command::McpList => {
+            drop_unused_vfs_caps();
+            drop_nn_cap();
+            mcp_list()
+        }
         Command::SessionsList => {
             drop_unused_vfs_caps();
             drop_nn_cap();
@@ -1968,6 +2614,16 @@ fn dispatch(info: &'static BootInfo, cmd: Command, raw_args: &str) -> Result<(),
         Command::Models(mq) => {
             drop_unused_vfs_caps();
             models_cmd(mq)
+        }
+        Command::MoveSession { session_id, car_path } => {
+            drop_nn_cap();
+            drop_net_caps();
+            move_session_cmd(&session_id, &car_path, raw_args)
+        }
+        Command::ImportSession { car_path } => {
+            drop_nn_cap();
+            drop_net_caps();
+            import_session_cmd(&car_path, raw_args)
         }
         Command::Run(opts) => run_agent(info, opts, raw_args),
     }
@@ -1978,19 +2634,22 @@ fn main(info: &'static BootInfo) {
     // Keep stdout local so only explicit `[AGENT] AUDIT ...` records enter `logd` (MC-10.3).
     mind::log::keep_output_local();
     mind::about!(
-        "agent — terminal and headless coding and operating agent (260-AGT-0003, 260-AGT-0004).\n\
+        "agent — terminal and headless coding and operating agent (260-AGT-0003..0006).\n\
          Usage:\n\
            agent --line key set <name>               store an API key in keystore (typed with no echo, or piped on stdin)\n\
            agent --line key list | delete <name>     list secret names (never values) or delete one\n\
            agent --line config set <profile> --format <anthropic|openai-chat|openai-responses|gemini|nnd> \\\n\
                [--url <https://...>] --model <model> [--key <name|none>] [--version <ver>] [--context-window <n>] [--default]\n\
            agent --line config show | default <profile> | remove <profile>\n\
+           agent --line mcp add <name> <https://...> <read-only|mutating> \"<stated_authority>\" | remove <name> | list\n\
            agent --line models [<model-id>] [-p <profile>] [-f <format>] [-u <https://...>] [-k <key|none>]\n\
-           agent --line sessions                     list saved sessions in system/own/agent/sessions/\n\
+           agent --line sessions                     list sessions in SLOT_BLOCKSTORE / system/own/agent/sessions/\n\
+           agent <car-path> --line --move <id>       release session in this store (MC-6.12) and export CAR v1 archive\n\
+           agent <car-path> --line --import          import CAR v1 session archive into this store\n\
            agent [<dir>] [--mode ask|allow|plan] [--resume [<id>]] [--no-ask]\n\
            agent [<dir>] [--line] -p \"<task>\" [--json] [--mode ask|allow|plan] [--allow <tool,...>] [--resume [<id>]] [--no-ask]\n\
-         VFS access is narrowed in-process to <dir> (`ram:` when omitted); state-changing tools and fetch_url require user\n\
-         approval in ask mode (or --allow in -p) and are audited to logd (MC-10.3). API keys never appear on the CLI or in sessions."
+         VFS access is narrowed in-process to <dir> (`ram:` when omitted); state-changing tools are journaled as format-4\n\
+         checkpoints before & after execution (MC-6.10, Appendix B.4) and audited to logd (MC-10.3)."
     );
 
     let raw_args = mind::process::args_str();

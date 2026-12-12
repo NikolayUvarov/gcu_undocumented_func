@@ -2,6 +2,7 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use crate::mcp::{McpAuthority, McpServerConfig, MCP_SERVERS_MAX};
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_SECURITY_REFUSED: i32 = 1;
@@ -16,6 +17,7 @@ pub const EXIT_TIMEOUT: i32 = 28;
 pub const EXIT_TLS_ERROR: i32 = 35;
 pub const EXIT_STREAM_ERROR: i32 = 56;
 pub const EXIT_CERTIFICATE: i32 = 60;
+pub const EXIT_FENCED: i32 = 75;
 
 pub const DEFAULT_MAX_TOKENS: u32 = 4096;
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
@@ -90,6 +92,7 @@ pub struct Profile {
 pub struct ConfigFile {
     pub default_profile: Option<String>,
     pub profiles: Vec<Profile>,
+    pub mcp_servers: Vec<McpServerConfig>,
 }
 
 impl ConfigFile {
@@ -151,6 +154,27 @@ impl ConfigFile {
                 }
                 continue;
             }
+            if line == "mcp" || line.starts_with("mcp ") {
+                let parts = split_words(line)
+                    .map_err(|e| format!("agent.conf line {}: {}", idx + 1, e))?;
+                if parts.len() != 5 {
+                    return Err(format!(
+                        "agent.conf line {}: expected 'mcp <name> <https://...> <read-only|mutating> \"<summary>\"'",
+                        idx + 1
+                    ));
+                }
+                let auth = McpAuthority::parse(&parts[3]).ok_or_else(|| {
+                    format!(
+                        "agent.conf line {}: invalid MCP authority {:?} (expected read-only or mutating)",
+                        idx + 1,
+                        parts[3]
+                    )
+                })?;
+                let srv = McpServerConfig::new(&parts[1], &parts[2], auth, &parts[4])
+                    .map_err(|e| format!("agent.conf line {}: {}", idx + 1, e))?;
+                cfg.upsert_mcp_server(srv)?;
+                continue;
+            }
             return Err(format!("agent.conf line {}: unrecognized directive", idx + 1));
         }
         Ok(cfg)
@@ -189,6 +213,18 @@ impl ConfigFile {
             .ok_or_else(|| format!("PROFILE {:?} NOT CONFIGURED (RUN 'agent --line config show')", target))
     }
 
+    pub fn upsert_mcp_server(&mut self, srv: McpServerConfig) -> Result<(), String> {
+        if let Some(pos) = self.mcp_servers.iter().position(|s| s.name == srv.name) {
+            self.mcp_servers[pos] = srv;
+            return Ok(());
+        }
+        if self.mcp_servers.len() >= MCP_SERVERS_MAX {
+            return Err(format!("AT MOST {} MCP SERVERS MAY BE CONFIGURED", MCP_SERVERS_MAX));
+        }
+        self.mcp_servers.push(srv);
+        Ok(())
+    }
+
     pub fn encode(&self) -> String {
         let mut out = String::from("# agent configuration (system/own/agent/agent.conf — non-secret settings only; keys live in keystore)\n");
         if let Some(def) = &self.default_profile {
@@ -213,6 +249,10 @@ impl ConfigFile {
             if let Some(oc) = p.output_cost_micros_per_mtok {
                 out.push_str(&format!("profile {} output_cost_micros = {}\n", p.name, oc));
             }
+        }
+        for srv in &self.mcp_servers {
+            out.push_str(&srv.encode_directive());
+            out.push('\n');
         }
         out
     }
@@ -342,8 +382,13 @@ pub enum Command {
     ConfigDefault { name: String },
     ConfigRemove { name: String },
     ConfigShow,
+    McpAdd(McpServerConfig),
+    McpRemove { name: String },
+    McpList,
     SessionsList,
     Models(ModelsQuery),
+    MoveSession { session_id: String, car_path: String },
+    ImportSession { car_path: String },
     Run(RunOptions),
 }
 
@@ -353,11 +398,93 @@ pub fn parse_command(words: &[String]) -> Result<Command, (i32, String)> {
     match stripped.first().map(String::as_str) {
         Some("key") => return parse_key_cmd(&stripped[1..]),
         Some("config") => return parse_config_cmd(&stripped[1..]),
+        Some("mcp") => return parse_mcp_cmd(&stripped[1..]),
         Some("sessions") if stripped.len() == 1 => return Ok(Command::SessionsList),
         Some("models") => return parse_models_cmd(&stripped[1..]),
+        Some("--move") => return parse_move_cmd(&stripped[1..], None),
+        Some("--import") => return parse_import_cmd(&stripped[1..], None),
         _ => {}
     }
+    if stripped.len() >= 2 {
+        if stripped.get(1).map(String::as_str) == Some("--move") {
+            return parse_move_cmd(&stripped[2..], Some(&stripped[0]));
+        }
+        if stripped.get(1).map(String::as_str) == Some("--import") {
+            return parse_import_cmd(&stripped[2..], Some(&stripped[0]));
+        }
+    }
     parse_run(words).map(Command::Run)
+}
+
+fn parse_move_cmd(rest: &[String], leading_path: Option<&String>) -> Result<Command, (i32, String)> {
+    let (id, path) = match (leading_path, rest) {
+        (None, [id, path]) => (id.as_str(), path.as_str()),
+        (Some(path), [id]) => (id.as_str(), path.as_str()),
+        _ => {
+            return Err((
+                EXIT_USAGE,
+                "USAGE: agent [--line] --move <session-id> <car-path> (OR agent <car-path> [--line] --move <session-id>)".into(),
+            ));
+        }
+    };
+    if id.trim().is_empty() || path.trim().is_empty() {
+        return Err((EXIT_USAGE, "--move REQUIRES A NON-EMPTY SESSION ID AND CAR FILE PATH".into()));
+    }
+    Ok(Command::MoveSession {
+        session_id: id.trim().to_string(),
+        car_path: path.trim().to_string(),
+    })
+}
+
+fn parse_import_cmd(rest: &[String], leading_path: Option<&String>) -> Result<Command, (i32, String)> {
+    let path = match (leading_path, rest) {
+        (None, [path]) => path.as_str(),
+        (Some(path), []) => path.as_str(),
+        _ => {
+            return Err((
+                EXIT_USAGE,
+                "USAGE: agent [--line] --import <car-path> (OR agent <car-path> [--line] --import)".into(),
+            ));
+        }
+    };
+    if path.trim().is_empty() {
+        return Err((EXIT_USAGE, "--import REQUIRES A NON-EMPTY CAR FILE PATH".into()));
+    }
+    Ok(Command::ImportSession {
+        car_path: path.trim().to_string(),
+    })
+}
+
+fn parse_mcp_cmd(words: &[String]) -> Result<Command, (i32, String)> {
+    match words.first().map(String::as_str) {
+        None | Some("list" | "show") if words.len() <= 1 => Ok(Command::McpList),
+        Some("remove" | "rm" | "delete") if words.len() == 2 => {
+            Ok(Command::McpRemove { name: words[1].clone() })
+        }
+        Some("add" | "set") => {
+            if words.len() != 5 {
+                return Err((
+                    EXIT_USAGE,
+                    "USAGE: agent --line mcp add <name> <https://...> <read-only|mutating> \"<authority_summary>\"".into(),
+                ));
+            }
+            let auth = McpAuthority::parse(&words[3]).ok_or_else(|| {
+                (
+                    EXIT_USAGE,
+                    format!("INVALID MCP AUTHORITY {:?} (EXPECTED read-only OR mutating)", words[3]),
+                )
+            })?;
+            let srv = McpServerConfig::new(&words[1], &words[2], auth, &words[4]).map_err(|why| {
+                let code = if why.contains("(MC-11.6)") { EXIT_SECURITY_REFUSED } else { EXIT_CONFIG };
+                (code, why)
+            })?;
+            Ok(Command::McpAdd(srv))
+        }
+        _ => Err((
+            EXIT_USAGE,
+            "USAGE: agent --line mcp <add NAME https://... read-only|mutating \"SUMMARY\" | remove NAME | list>".into(),
+        )),
+    }
 }
 
 fn parse_models_cmd(words: &[String]) -> Result<Command, (i32, String)> {

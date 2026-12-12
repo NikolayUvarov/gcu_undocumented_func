@@ -93,6 +93,15 @@
 - **On the maintainer's key:** a stated task in a stated project on QEMU and on the MacBook Pro, with the provider, the model the user chose and the tokens stated (MC-12.1).
 - **Docs:** `docs/tools/README.md` and `README_RU.md`, and a page on the agent's authority in `docs/profile/` once the code exists.
 
+## Progress
+
+- **[260-AGT-0001](../issues-done/260-AGT-0001-llm-provider-interface.done) — done:** `libmind::llm` unified streaming SSE provider layer (Anthropic Messages, OpenAI Chat Completions & Responses, Google Gemini), pinned API versions (MC-12.4), tool schemas/calls, `Retry-After` and redacted keys (MC-10.3, MC-11.9).
+- **[260-AGT-0002](260-AGT-0002-ask-console-client.md) — in progress:** `ask` console client (`keystore` + `SLOT_OWN` + TLS 1.3 + `SLOT_PARSE`), `tests/llm_stub.py`, `docs/agents/README.md`, and QEMU `x86_64` `--suites ask` passed; real-machine provider exchange remains (MC-12.1).
+- **[260-AGT-0003](260-AGT-0003-terminal-coding-agent.md) — in progress:** `agent` TUI (console & `wm` window) and headless `-p`/`--json`, in-process `Dir::scope` VFS narrowing, diff-approved write tools, lent `shell.wit` `run`, `AGENTS.md` + `cache_control`, `dmesg` audit trail, and QEMU `x86_64` `--suites agent` passed; real-machine provider exchange remains (MC-12.1).
+- **[260-AGT-0004](260-AGT-0004-models-token-count-nnd-and-webfetch.md) — in progress:** Models API discovery (`GET /v1/models`), preflight token counting (`provider-exact` vs `estimated`, MC-12.3), local `nnd` (`SLOT_NN`) bridge, and consent-gated read-only `fetch_url` passed in host and QEMU suites; real-machine check remains (MC-12.1).
+- **[260-AGT-0005](../issues-done/260-AGT-0005-effect-journal-and-checkpoint-sessions.done) — done:** Pre/post state-changing tool-call effect journal with `"outcome unknown"` reconciliation on `--resume` (MC-6.10, Appendix B.4), `mind::checkpoint` format-4 sessions in `SLOT_BLOCKSTORE`, `rebind` needs (MC-6.11), epoch fencing (MC-6.12) and CAR `--move` / `--import` across stores ([313](313-persistent-actors.md)).
+- **[260-AGT-0006](../issues-done/260-AGT-0006-read-only-subagents-and-mcp-tools.done) — done:** Read-only parallel sub-agents (`spawn_readers`, depth 1, MC-3.8) and Model Context Protocol (`MCP`) HTTPS JSON-RPC 2.0 tool client with stated server authority, `plan`/`ask` gating and effect journaling.
+
 ## Related
 
 [750](750-effector-agent.md) (the remote agent), [262](262-model-runtime-on-the-machines-full-hardware.md) (local models), [255](255-text-web-browser.md) (fetching), [800-APP-0102](../issues-done/800-APP-0102-the-shells-run-for-the-links-client.done) (what a lent client gets), [071](../issues-done/071-scoped-file-grants.done) (VFS scopes).

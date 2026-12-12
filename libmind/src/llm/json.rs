@@ -186,13 +186,23 @@ pub struct ParseService(pub crate::ipc::Endpoint);
 
 #[cfg(target_os = "none")]
 #[inline(never)]
+fn fetch_json_page_boxed(
+    endpoint: crate::ipc::Endpoint,
+    body: &[u8],
+    start: u32,
+) -> Result<alloc::boxed::Box<crate::idl::parse::JsonPage>, JsonParseError> {
+    match crate::idl::parse::json(endpoint, body, start) {
+        Ok(Ok(p)) => Ok(alloc::boxed::Box::new(p)),
+        Ok(Err(_)) => Err(JsonParseError::Malformed),
+        Err(_) => Err(JsonParseError::ParserUnavailable),
+    }
+}
+
+#[cfg(target_os = "none")]
+#[inline(never)]
 fn read_json_page(endpoint: crate::ipc::Endpoint, body: &[u8], start: u32, out: &mut Vec<FlatNode>) -> Result<(u32, u32), JsonParseError> {
-    use crate::idl::parse::{self, JsonKind};
-    let page = match parse::json(endpoint, body, start) {
-        Ok(Ok(p)) => p,
-        Ok(Err(_)) => return Err(JsonParseError::Malformed),
-        Err(_) => return Err(JsonParseError::ParserUnavailable),
-    };
+    use crate::idl::parse::JsonKind;
+    let page = fetch_json_page_boxed(endpoint, body, start)?;
     for (i, v) in page.page.as_slice().iter().enumerate() {
         let kind = match v.kind {
             JsonKind::Object => Kind::Object,
