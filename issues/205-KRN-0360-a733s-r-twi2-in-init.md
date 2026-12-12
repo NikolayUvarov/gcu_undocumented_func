@@ -1,0 +1,72 @@
+# 205-KRN-0360 — The A733's R_TWI2 in init: the I2C bus service's binding and a client for `rtc` scoped to one address
+
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-12) · **Priority:** P2 · **Status:** open · **Blocked by:** the I2C bus service and its interface (205-DRV-0143, MOB; DRV reviews the shared interface) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+
+## Problem
+
+MOB's request of 2026-12-12 ("A733 R_TWI2 binding for the HYM8563"), for [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md) and [100004-MOB-0006](100004-MOB-0006-i2c-and-the-h5s-sensors.md).
+
+- **What the board has, as captured by MOB from Linux:**
+  - the Orange Pi 4 Pro's always-on TWI, `allwinner,sunxi-twi-v101` at 0x07085000, length 0x400 (`twi15`, `s_twi2`), enabled;
+  - interrupt cells 0/205/4, pins PL10 and PL11, a target of 400 kHz;
+  - R_CCU clock 16 and reset 6. These are the provider's indices, not register bits;
+  - the HYM8563 as an I2C child at seven-bit 0x51. The AC101 at 0x1a is disabled on this unit.
+- **What is missing:** nothing starts an I2C controller on the A733, and `rtc` has no way to reach a chip on a bus. `rtc` reports no clock device on the native boot.
+- **No system-call ABI change is asked.** A new boot image changes the loader's handoff in `common/abi.rs`, which is why this is a `KRN` task.
+
+## Plan
+
+The model is [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md): an exact binding, narrow grants, setup writes by the kernel.
+
+1. **The image.** The bus service (205-DRV-0143's) becomes a boot image on aarch64, before `rtc`, with the loader's handoff one higher.
+   - It takes the next handoff number after whatever is in `main` when it lands. If 205-KRN-0352 (handoff 47) is not in `main` yet, the two must not both claim 47.
+   - It is configurable in `init/src/services.rs`, and `rtc` does not need it to start.
+2. **The binding.** init starts it only on the complete tuple:
+   - the root's compatible;
+   - the node's compatible;
+   - its single range, exactly 0x07085000 + 0x400;
+   - `status = "okay"`.
+
+   Any other tuple is refused with one line saying which part differs, before any register is written. It is not inferred from another board's layout.
+3. **The grants.**
+   - `SLOT_DEV0`: the controller's registers, bounded to the node's range (`PLATFORM_MMIO`).
+   - **A shared page.** If the 4 KiB page also holds another controller that the tree enables or that init gives to anyone, the binding is refused. A page is never lent to two services.
+   - **The interrupt.** None while the service polls. An interrupt grant (SPI 205, level) is a later step of this task, once the line is qualified on the board.
+   - **Its endpoint** for clients, with the badge right.
+4. **Clocks, reset and pins.**
+   - These are set by the kernel's masked writes (`NODE_UPDATE`), from a fixed list in `common/`, as 205-KRN-0352 does.
+   - The list holds only values qualified from the pinned vendor source and MOB's capture. R_CCU index 16 and reset 6 are translated to registers there, not guessed.
+   - Neither R_CCU nor R_PIO is lent to the service or to `rtc`.
+5. **The client for `rtc`.**
+   - init gives `rtc` a badged client of the bus service, and the badge names address 0x51.
+   - The service refuses any other address from that client by its badge. It does not trust an address `rtc` sends.
+   - The client allows a bounded write, and a write then a read with a repeated START, each with a length limit the interface states.
+   - `rtc` keeps its present setting authority. It gets no bus registers, and the chip is not treated as an MMIO clock.
+6. **Failures.** Each of these leaves the board booting without a persistent clock, with one line in the log:
+   - an absent, disabled, conflicting or malformed node;
+   - a missing clock or reset;
+   - a timeout or no acknowledge;
+   - a refused foreign address.
+7. **A host test** with a synthetic tree:
+   - the exact tuple is bound;
+   - a different range, compatible, root or status, and a shared page with an enabled neighbour, are each refused before any write;
+   - the write list matches MOB's capture;
+   - the service refuses another address from `rtc`'s badge.
+
+## Acceptance criteria
+
+- [ ] The host test as above, failing on `main` before the change.
+- [ ] The QEMU suites unchanged. The new image is in aarch64's image list, and a handoff that differs is refused (MC-12.4).
+- [ ] On the A733, recorded with the firmware and build IDs:
+  - the controller starts;
+  - `rtc` reads the HYM8563 through the bus service;
+  - a foreign address from `rtc`'s client is refused;
+  - a boot with the binding refused still reaches the shell.
+
+  The date's progression and persistence are 205-DRV-0143's criteria. A compile or Linux's driver is not evidence for any of these (MC-12.1).
+
+## Related
+
+- 205-DRV-0143: the HYM8563 back end in `rtc` and the I2C transport (MOB, reviewed by DRV).
+- 100004-MOB-0006: the H5's TWI, which may share the transport.
+- [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md), [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md): the same kind of delegation.
