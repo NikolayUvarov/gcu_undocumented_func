@@ -1,6 +1,6 @@
 # 000-APP-0170 — The shell's `list` holds every program the loader gives — done
 
-**Type:** tools (`shell/src/programs.rs`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-09) · **Blocked by:** — · **Asked by:** KRN, for [000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.done) and [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) · **Roadmap:** track G · **Constitution:** MC-12.3
+**Type:** tools (`shell/src/programs.rs`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-09) · **Blocked by:** — · **Asked by:** KRN, for [000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.done) and [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.done) · **Roadmap:** track G · **Constitution:** MC-12.3
 
 ## Problem
 
@@ -10,7 +10,7 @@
 
 - `list` keeps as many programs as `loader.wit`'s `list` returns (its bound, 128), in the shell's static memory, as now.
 - If the loader ever gives more than the shell holds, `list` says how many it left out, so a count is never shown as the whole (MC-12.3).
-- When [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) adds a paged list to `loader.wit`, the shell reads its pages: a task of its own then.
+- When [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.done) adds a paged list to `loader.wit`, the shell reads its pages: a task of its own then.
 
 ## Acceptance criteria
 
@@ -20,7 +20,7 @@
 
 ## Related
 
-[requests-APP.md](../issues/requests-APP.md#the-shells-list-holds-64-programs-aarch64s-disk-has-73-krn-2026-12-09), [000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.done), [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md), `idl/loader.wit`.
+[requests-APP.md](../issues/requests-APP.md#the-shells-list-holds-64-programs-aarch64s-disk-has-73-krn-2026-12-09), [000-KRN-0336](000-KRN-0336-the-aarch64-usb-images-log-partition-check.done), [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.done), `idl/loader.wit`.
 
 ## Resolution
 
@@ -35,4 +35,4 @@ Done on the branch `claude/wizardly-franklin-kec1a9` (2026-12-09).
 - **Tested** at `d576547b0` with `tests/qemu_smoke.py`:
   - aarch64 on un-rizen, with the fixtures: `list names all 74 applications on the disk`;
   - x86 on i9: all 60.
-- **Not done here:** the paged list of [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) is a task of its own once `loader.wit` has one.
+- **Not done here:** the paged list of [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.done) is a task of its own once `loader.wit` has one.
