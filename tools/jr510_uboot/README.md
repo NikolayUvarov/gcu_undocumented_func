@@ -27,6 +27,7 @@ It fetches U-Boot v2026.10 into `~/.cache/mind/jr510-uboot` (never into this rep
 | `files/arch/arm/dts/jr510-frost.dts` | U-Boot's tree: the framebuffer, PSCI, the CPUs, the timer, the GIC, the SPMI arbiter and PM6125, the microSD host; the UART (disabled) |
 | `files/configs/jr510_frost_defconfig` | EFI loader, FAT, MMC read-only, video console, SPMI, PMIC keys; no environment on a disk, no network, no watchdog |
 | `mind.patch` (also) | `disk/part_iso.c`: an El Torito entry's count of 1 reaches the end of the medium, as EDK2 reads it |
+| `files/board/jlq/jr510/mind_usb.c` | The DWC2's PHY, the charger's 5 V boost, the node bound to the host or the gadget driver; the gadget's deadline |
 | `ramvol.py` | MIND's boot volume as `vendor_boot_a`: the stock header and DTB, the volume as its ramdisk (100005-MOB-0029) |
 | `run-on-phone.sh` | One run on the phone with no hands: the volume built, written, the phone restarted, fastboot awaited |
 | `qemu_check.py` | Runs `u-boot.bin` in QEMU `virt` at EL2 and saves its screen as a PNG; `--ramdisk FILE@ADDR` as the bootloader passes vendor_boot's |
@@ -55,6 +56,13 @@ The phone's bootloader loads `vendor_boot`'s ramdisk into RAM below 0xC6400000 a
 ```sh
 tools/jr510_uboot/run-on-phone.sh <tree with aarch64_root/ | volume directory | MIND .img> [--minutes N] [--autorun FILE] [--uboot uboot-jr510.img]
 ```
+
+**What U-Boot does before MIND**, as words of the volume's header ask (`run-on-phone.sh` options):
+- `--sd`: it powers and reads the microSD first, so MIND's SD driver finds the host as U-Boot left it;
+- `--usbhost`: USB host mode for an OTG adapter (`mind_usb phy host`, the charger's 5 V boost, `usb start`, `usb tree`), shown for 20 s. The phone has one USB-C port: with the adapter in it, the PC's fastboot link is gone until the cable is back, so this needs hands;
+- `--gadget N`: its own fastboot over the DWC2 gadget (`18d1:4ee0`, product `jr510`) for N s, ended early by `fastboot continue`. Its console is read with `fastboot oem console`, and `fastboot oem run:<command>` runs a U-Boot command. It writes no disk (`CONFIG_FASTBOOT_FLASH` off). With a `vendor_boot_a` written once with `--gadget N`, `run-on-phone.sh SOURCE --stage` writes nothing at all: it sends the volume to U-Boot's fastboot buffer at 0xB0000000 (`fastboot stage`), names it in `mind_next`, and U-Boot checks and boots it from RAM.
+
+`mind_usb` (`files/board/jlq/jr510/mind_usb.c`) follows the stock kernel's `phy-jlq-dwc2.c`: PM6125 L15 at 3.3 V, the PHY's control and parameter words at 0x3450E2E0, the USB resets at top_crg 0x200 and the AHB clock gate, then the role's VBUS-valid override. The controller's node is disabled, and `mind_usb bind host|gadget` binds it to U-Boot's DWC2 host or gadget driver, which both match `snps,dwc2`. The boost is the charger's (SD7601 at I2C4 0x6b, or SGM4154x at 0x3b): R01 bit 5 on, 5.15 V and 1.2 A, read-modify-write only, through I2C4 driven by its registers. None of it is tried on the phone yet.
 
 It holds `~/.local/share/mind-bench/poco/phone.lock`, attaches busid 10-2 to WSL only when it is the phone's fastboot (`31ef:4ee0`), checks `product frost`, `unlocked yes` and slot `a`, writes `vendor_boot_a` (and `boot_a` with `--uboot`), restarts the phone and waits for fastboot to come back. Exit 0: back in fastboot; 2: not back, hands needed. Each run is kept in `~/.local/share/mind-bench/poco/runs/`. It never writes another partition and never runs `set_active`.
 

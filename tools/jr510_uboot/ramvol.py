@@ -18,6 +18,9 @@ tree it gives our U-Boot in boot_a. This script puts MIND's boot volume there, s
   vendor_boot.img of MIUI V13.0.17.0.RGFRUXM on the maintainer's machine (never in this repository).
 
 Usage: ramvol.py SOURCE --out vendor_boot-mind.img [--minutes N] [--autorun FILE] [--mode iso|mbr] [--stock FILE]
+                 [--sd] [--usbhost] [--gadget N]
+The header's words tell U-Boot what to do before MIND: sd=1 power and read the microSD, usbhost=1 USB host mode,
+gadget=N its own fastboot for N seconds (tools/jr510_uboot/README.md). Beside the image, <out>.vol is the volume alone.
 SOURCE is a repository tree with a built aarch64_root/, a directory holding the volume's files (EFI/BOOT/BOOTAA64.EFI
 among them), or a MIND aarch64 disk image (.img), whose first partition is read.
 """
@@ -93,7 +96,7 @@ def autorun(minutes):
             + "reboot -f\n").encode()
 
 
-def volume_image(payloads, tree, out, when, mode):
+def volume_image(payloads, tree, out, when, mode, words=""):
     """The ISO with its header; returns (size, sha256 of the bytes after the header)."""
     _, make_iso = tree_modules(tree)
     make_iso.MIN_MB, make_iso.SLACK_MB = 8, 2
@@ -107,7 +110,7 @@ def volume_image(payloads, tree, out, when, mode):
         digest = hashlib.sha256()
         for chunk in iter(lambda: iso.read(1 << 20), b""):
             digest.update(chunk)
-        text = HEADER_MAGIC + f"size={size}\nsha256={digest.hexdigest()}\nmode={mode}\n".encode()
+        text = HEADER_MAGIC + f"size={size}\nsha256={digest.hexdigest()}\nmode={mode}\n{words}".encode()
         if mode == "iso":
             first = bytearray(HEADER)  # no MBR: U-Boot then reads the El Torito entry, which the loader takes as a live boot
             first[:len(text)] = text
@@ -150,6 +153,9 @@ def main():
     ap.add_argument("--autorun", type=Path, help="this autorun.msh instead (it then decides whether MIND restarts)")
     ap.add_argument("--mode", choices=("iso", "mbr"), default="iso")
     ap.add_argument("--stock", type=Path, default=STOCK, help="the stock vendor_boot.img")
+    ap.add_argument("--sd", action="store_true", help="U-Boot powers and reads the microSD before it starts MIND")
+    ap.add_argument("--usbhost", action="store_true", help="U-Boot starts USB host mode (an OTG adapter) before MIND")
+    ap.add_argument("--gadget", type=int, default=0, help="U-Boot runs its own fastboot (18d1:4ee0) for N s before MIND")
     args = ap.parse_args()
     try:
         if not 0 <= args.minutes <= 60:
@@ -165,13 +171,17 @@ def main():
                 payloads["autorun.msh"] = autorun(args.minutes)
             when = int(os.environ.get("SOURCE_DATE_EPOCH", "0")) or 1765497600  # 2025-12-12: a fixed date, the same bytes
             iso = Path(work) / "ramvol.iso"
-            size, digest = volume_image(payloads, tree, iso, when, args.mode)
+            words = f"sd={int(args.sd)}\nusbhost={int(args.usbhost)}\ngadget={args.gadget}\n"
+            size, digest = volume_image(payloads, tree, iso, when, args.mode, words)
             if size > RAMDISK_ROOM:
                 raise ValueError(f"the volume of {size} bytes exceeds the bootloader's ramdisk room ({RAMDISK_ROOM})")
             image = vendor_boot(args.stock, iso.read_bytes())
+            # The volume alone, for U-Boot's own fastboot: `fastboot stage` it, then `oem run:setenv mind_next …`.
+            os.replace(iso, out.with_suffix(".vol"))
         out.write_bytes(image)
         info = {"vendor_boot": str(out), "vendor_boot_sha256": hashlib.sha256(image).hexdigest(), "volume_bytes": size,
                 "volume_sha256": digest, "mode": args.mode, "files": len(payloads),
+                "volume": str(out.with_suffix(".vol")), "sd": args.sd, "usbhost": args.usbhost, "gadget_s": args.gadget,
                 "autorun": "custom" if args.autorun else (f"restart after {args.minutes} min" if args.minutes else "none")}
         out.with_suffix(".json").write_text(json.dumps(info, indent=1) + "\n")
     except (OSError, ValueError, subprocess.CalledProcessError) as e:

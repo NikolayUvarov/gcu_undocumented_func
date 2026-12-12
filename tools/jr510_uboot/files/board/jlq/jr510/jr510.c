@@ -630,6 +630,9 @@ static const char *ramvol_field(const char *text, const char *name)
 	return NULL;
 }
 
+/* The header's words for U-Boot, each a decimal number. */
+static const char *const ramvol_words[] = { "sd", "usbhost", "gadget" };
+
 /* MIND's volume in the ramdisk (100005-MOB-0029): found, checked by SHA-256, kept from lmb; its place in the environment. */
 static int do_mind_ramvol(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
@@ -642,6 +645,11 @@ static int do_mind_ramvol(struct cmd_tbl *cmdtp, int flag, int argc, char *const
 	int i, ret;
 
 	env_set("mind_rv_ok", "0");
+	/* A volume sent to U-Boot's own fastboot: `mind_ramvol ADDR SIZE` (hex), e.g. its buffer after `fastboot stage`. */
+	if (argc == 3) {
+		from = hextoul(argv[1], NULL);
+		to = from + hextoul(argv[2], NULL);
+	}
 	if (to <= from || to - from > (128UL << 20)) {
 		printf("MIND: the ramdisk %08lx..%08lx is not a range to look in\n", from, to);
 		return CMD_RET_FAILURE;
@@ -683,11 +691,22 @@ static int do_mind_ramvol(struct cmd_tbl *cmdtp, int flag, int argc, char *const
 	env_set_hex("mind_rv_addr", at);
 	env_set_hex("mind_rv_blocks", size / 512);
 	env_set("mind_rv_mode", mode);
+	/* What U-Boot does before MIND, as the header asks: sd=1 the microSD, usbhost=1 USB host, gadget=N its fastboot N s. */
+	for (i = 0; i < ARRAY_SIZE(ramvol_words); i++) {
+		char name[24], value[12] = "0";
+
+		v = ramvol_field(text, ramvol_words[i]);
+		if (v)
+			strlcpy(value, v, min_t(size_t, sizeof(value), strspn(v, "0123456789") + 1));
+		snprintf(name, sizeof(name), "mind_rv_%s", ramvol_words[i]);
+		env_set(name, value);
+	}
 	env_set("mind_rv_ok", "1");
 	return CMD_RET_SUCCESS;
 }
 
-U_BOOT_CMD(mind_ramvol, 1, 0, do_mind_ramvol, "find and check MIND's volume in the bootloader's ramdisk", "");
+U_BOOT_CMD(mind_ramvol, 3, 0, do_mind_ramvol, "find and check MIND's volume in the bootloader's ramdisk",
+	   "[ADDR SIZE]: look there instead (hex)");
 
 /* Arms the return: the reboot reason "bootloader" is written now, so the next reset of any kind lands in fastboot. */
 static int do_mind_arm(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])

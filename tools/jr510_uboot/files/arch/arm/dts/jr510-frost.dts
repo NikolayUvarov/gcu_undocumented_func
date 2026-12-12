@@ -142,6 +142,23 @@
 	};
 
 	/*
+	 * The USB controller, a DWC2 (HS OTG), as the stock tree has it (100005-MOB-0029). Disabled: both U-Boot's host
+	 * and gadget drivers match "snps,dwc2", and `mind_usb bind host|gadget` binds one, after `mind_usb phy` has set
+	 * JLQ's PHY up (board/jlq/jr510/mind_usb.c).
+	 */
+	usb@30740000 {
+		compatible = "jlq,dwc2-usb", "snps,dwc2";
+		reg = <0x0 0x30740000 0x0 0x40000>;
+		interrupts = <0 36 4>;
+		dr_mode = "otg";
+		hnp-srp-disable;
+		g-rx-fifo-size = <801>;
+		g-np-tx-fifo-size = <48>;
+		g-tx-fifo-size = <386 386 386 386 386 386 386>;
+		status = "disabled";
+	};
+
+	/*
 	 * The microSD host (sd0). Disabled here: jr510.c binds it only when the boot script asks,
 	 * after the screen console is up, so a fault in it shows on the screen. The card's supply is
 	 * PM6125 L22 at 2.95 V, the I/O supply L5, both on slave 1; the card clock comes from top_crg,

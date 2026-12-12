@@ -17,7 +17,7 @@ UBOOT_TAG="v2026.10"
 UBOOT_COMMIT="5508406582f6f7120dce0c4b3059819a41788db2"
 DEFCONFIG="jr510_frost_defconfig"
 # u-boot.bin from the pinned release, mind.patch and files/, built with Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0.
-UBOOT_SHA256="1516febd56663136c380d1130453414fa1f9e67d329f3e11e52867c070b9c9ee"
+UBOOT_SHA256="6b19009a15bdf6462ecffb47c5a8af468c51a25451ac2bf1add624c355d3f7b4"
 CROSS="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 
 OUT="$REPO/dist/jr510"
@@ -71,7 +71,7 @@ grep -q '^CONFIG_ENV_IS_NOWHERE=y' "$BUILD/.config"
 grep -q '^CONFIG_BLKMAP=y' "$BUILD/.config"
 grep -q '^CONFIG_ISO_PARTITION=y' "$BUILD/.config"
 grep -q '^CONFIG_SHA256=y' "$BUILD/.config"
-if grep '^CONFIG_ENV_IS_IN_MMC=y\|^CONFIG_CMD_SAVEENV=y\|^CONFIG_FAT_WRITE=y\|^CONFIG_MMC_WRITE=y\|^CONFIG_WDT=y\|^CONFIG_CMD_MMC_SWRITE=y' "$BUILD/.config"; then
+if grep '^CONFIG_ENV_IS_IN_MMC=y\|^CONFIG_CMD_SAVEENV=y\|^CONFIG_FAT_WRITE=y\|^CONFIG_MMC_WRITE=y\|^CONFIG_WDT=y\|^CONFIG_CMD_MMC_SWRITE=y\|^CONFIG_FASTBOOT_FLASH=y\|^CONFIG_USB_STORAGE=y\|^CONFIG_CMD_UMS=y' "$BUILD/.config"; then
     echo "The configuration may write a disk or arm the watchdog: refused" >&2
     exit 1
 fi
