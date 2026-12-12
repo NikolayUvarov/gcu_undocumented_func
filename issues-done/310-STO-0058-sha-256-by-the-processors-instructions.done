@@ -1,6 +1,6 @@
 # 310-STO-0058 — SHA-256 by the processor's instructions where it has them — done
 
-**Type:** library (`libmind` `sha256`) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-12-11) · **Blocked by:** — (aarch64's part split into [310-STO-0059](../issues/310-STO-0059-sha-256-by-aarch64s-sha2-instructions.md)) · **Main task:** [310](../issues/310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.2, MC-12.1, MC-12.2
+**Type:** library (`libmind` `sha256`) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-12-11) · **Blocked by:** — (aarch64's part split into [310-STO-0059](310-STO-0059-sha-256-by-aarch64s-sha2-instructions.done)) · **Main task:** [310](../issues/310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.2, MC-12.1, MC-12.2
 
 ## Problem
 
@@ -38,7 +38,7 @@
 
 ## Resolution
 
-**Done** for x86 on `claude/relaxed-meitner-5bmhpz` (2026-12-11). aarch64's part is [310-STO-0059](../issues/310-STO-0059-sha-256-by-aarch64s-sha2-instructions.md): it waits for KRN's bit of `cpu_features`, asked in [requests-KRN.md](../issues/requests-KRN.md).
+**Done** for x86 on `claude/relaxed-meitner-5bmhpz` (2026-12-11). aarch64's part is [310-STO-0059](310-STO-0059-sha-256-by-aarch64s-sha2-instructions.done): it waits for KRN's bit of `cpu_features`, asked in [requests-KRN.md](../issues/requests-KRN.md).
 
 - **`libmind/src/sha256.rs`, module `ni`:**
   - CPUID is asked once whether SHA, SSSE3 and SSE4.1 are there;

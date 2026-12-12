@@ -4979,9 +4979,9 @@ def guest_seconds(vm):
 def sha_instructions_check(args):
     """310-STO-0058: on x86 with the SHA extensions (QEMU's -cpu max under TCG), libmind's SHA-256 takes the processor's
     instructions, and the store's 4 MiB object gets the reference root the store suite checks on qemu64 without them; it
-    reads back whole. Its times are printed beside the store suite's. aarch64 waits for KRN's bit of cpu_features."""
+    reads back whole. Its times are printed beside the store suite's. On aarch64 the store suite's own machine has SHA2."""
     if args.arch != "x86_64":
-        print("SKIP: the SHA instructions check is x86's: aarch64's SHA2 needs a bit of cpu_features from KRN", flush=True)
+        print("SKIP: the SHA instructions check is x86's: on aarch64 the store suite's machine hashes by SHA2 (310-STO-0059)", flush=True)
         return
     vm = VM(args, IMAGE, extra=["-cpu", "max"])
     try:
@@ -5027,8 +5027,9 @@ def store_suite(vm):
     ready = "[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS=1/16384 CORRUPT=0 DAMAGED=0"
     logs = vm.service_logs("blockstore", ready)
     require(logs, ready)
-    # 310-STO-0058: x86's qemu64 and aarch64's processors have no SHA instructions the store may use.
-    require(logs, "[BLOCKSTORE] SHA-256 BY THE PORTABLE ROUNDS")
+    # x86's qemu64 has no SHA extensions (310-STO-0058); QEMU's aarch64 processors all have SHA2, which the kernel's
+    # FEATURE_SHA2 tells (310-STO-0059), so the 4 MiB object below is hashed by them.
+    require(logs, "[BLOCKSTORE] SHA-256 BY THE PORTABLE ROUNDS" if vm.args.arch == "x86_64" else "[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS")
     # 310-STO-0056: the mount's cost logged; the blank check and the pass ask the driver once per 128 sectors each.
     mounted = mount_cost(logs, ready)
     assert mounted[:2] == (16384 + 16383, 256), mounted
