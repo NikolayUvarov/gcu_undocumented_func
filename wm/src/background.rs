@@ -115,7 +115,8 @@ impl Config {
     /// `aquarium-showcase-blend = 2..30` (seconds, 000-APP-0172); `aquarium-intelligence = off | on`, `aquarium-brain =
     /// cpu | npu`, `aquarium-brain-rate = 1..10` (each fish's decisions a second) and `aquarium-brain-budget = 250..5000`
     /// (µs a step, 000-APP-0174); `aquarium-water = on | off` and `aquarium-sand = on | off` (000-APP-0175);
-    /// `aquarium-palette = bright | soft` (000-APP-0181, bright when not said); `desk = auto
+    /// `aquarium-palette = bright | soft` (000-APP-0181, bright when not said); `aquarium-fish-cap = auto | 0..32`,
+    /// `aquarium-beams = 0..100` (of each hundred) and `aquarium-detail = low | normal | high` (000-APP-0180); `desk = auto
     /// | always | off` (177-APP-0094); `desktop = on | off` (000-APP-0178: the shell starts wm at each boot).
     /// What is not said stays the default; each part not understood is named in the second value.
     pub fn parse(text: &str) -> (Self, Vec<String>) {
@@ -244,6 +245,15 @@ impl Config {
                         Some(palette) => config.aquarium.palette = palette,
                         None => wrong("aquarium-palette is bright or soft"),
                     },
+                    "aquarium-fish-cap" => match value {
+                        "auto" => config.aquarium.fish_cap = None,
+                        n => match number(n, aquarium::FISH_CAP) { Some(n) => config.aquarium.fish_cap = Some(n), None => wrong("aquarium-fish-cap is auto or 0 to 32") },
+                    },
+                    "aquarium-beams" => match number(value, aquarium::BEAMS) { Some(n) => config.aquarium.beams = n, None => wrong("aquarium-beams is 0 to 100 of each hundred") },
+                    "aquarium-detail" => match aquarium::Detail::parse(value) {
+                        Some(detail) => config.aquarium.detail = detail,
+                        None => wrong("aquarium-detail is low, normal or high"),
+                    },
                     "aquarium-intelligence" => match value {
                         "off" => config.aquarium.intelligence = false,
                         "on" => config.aquarium.intelligence = true,
@@ -322,20 +332,24 @@ impl Config {
                  # aquarium-brain-rate = 1..10 (each fish's decisions a second); aquarium-brain-budget = 250..5000 (us a step for them)\n\
                  # aquarium-water = on | off (black water); aquarium-sand = on | off (the water's colour over the sea floor)\n\
                  # aquarium-palette = bright (deeper water between the beams) | soft (brighter light over all the water)\n\
+                 # aquarium-fish-cap = auto (as many as aquarium-fish brings) | 0..32 (at most that many fish)\n\
+                 # aquarium-beams = 0..100 (of each hundred of the light's beams, each with its pool on the sand); aquarium-detail = low | normal | high (the fish's points)\n\
                  # desk = auto (with more than one screen, wm draws them all as one desk) | always (with one too) | off (the others show the first)\n\
                  # desktop = on (the shell starts wm at each boot, after autorun.msh) | off (the shell's prompt; wm when typed)\n\
                  background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nframe-ms = {}\nscale = {}\n\
                  pointer = {}\npointer-colour = {}\naquarium-motion = {}\naquarium-speed = {}\naquarium-fish = {}\naquarium-brightness = {}\naquarium-fps = {}\n\
                  aquarium-animation = {}\naquarium-seed = {}\naquarium-follow = {}\naquarium-showcase-anemone = {}\naquarium-showcase-travel = {}\n\
                  aquarium-showcase-fish = {}\naquarium-showcase-blend = {}\naquarium-intelligence = {}\naquarium-brain = {}\n\
-                 aquarium-brain-rate = {}\naquarium-brain-budget = {}\naquarium-water = {}\naquarium-sand = {}\naquarium-palette = {}\ndesk = {}\ndesktop = {}\n",
+                 aquarium-brain-rate = {}\naquarium-brain-budget = {}\naquarium-water = {}\naquarium-sand = {}\naquarium-palette = {}\naquarium-fish-cap = {}\naquarium-beams = {}\n\
+                 aquarium-detail = {}\ndesk = {}\ndesktop = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
                 pointer, colour, motion, a.speed, a.density, a.brightness, a.fps, if a.paused { "paused" } else { "on" },
                 a.seed.map_or(String::from("random"), |s| format!("{}", s)), match a.follow { aquarium::Follow::Auto => String::from("auto"), aquarium::Follow::Number(n) => format!("{}", n) },
                 a.show.anemone, a.show.travel, a.show.fish, a.show.blend, if a.intelligence { "on" } else { "off" }, a.brain.name(), a.brain_rate, a.brain_budget,
-                if a.water { "on" } else { "off" }, if a.sand { "on" } else { "off" }, a.palette.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
+                if a.water { "on" } else { "off" }, if a.sand { "on" } else { "off" }, a.palette.name(),
+                a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
                 if self.desktop { "on" } else { "off" })
     }
 }

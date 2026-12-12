@@ -43,6 +43,8 @@ mod damage;
 mod font16;
 #[path = "../wm/src/aquarium/mod.rs"]
 mod aquarium;
+#[path = "../wm/src/reefrun.rs"]
+mod reefrun;
 
 use abi::*;
 use desk::{Action, Content, Desk, Hit, Mode, Win, Wm};
@@ -965,7 +967,7 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!((c.aquarium, c.picture), (d, Picture::Abstract));
     // First person and Showcase (000-APP-0172): the fish followed by its number, Showcase's times in seconds.
     assert_eq!((d.follow, d.show), (aquarium::Follow::Auto, aquarium::Showtimes { anemone: 30, travel: 45, fish: 40, blend: 5 }));
-    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\naquarium-water = on\naquarium-sand = on\naquarium-palette = bright\ndesk = auto\ndesktop = off\n"), "{}", Config::default().format());
+    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\naquarium-water = on\naquarium-sand = on\naquarium-palette = bright\naquarium-fish-cap = auto\naquarium-beams = 100\naquarium-detail = normal\ndesk = auto\ndesktop = off\n"), "{}", Config::default().format());
     let (c, problems) = Config::parse("aquarium-motion = fish-eye; aquarium-follow = 12\naquarium-showcase-anemone = 10; aquarium-showcase-travel = 600 s\n\
                                        aquarium-showcase-fish = 20; aquarium-showcase-blend = 30");
     assert!(problems.is_empty(), "{:?}", problems);
@@ -1028,6 +1030,28 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     let (c, problems) = Config::parse("aquarium-palette = macbook");
     assert!(problems.len() == 1 && problems[0].contains("aquarium-palette is bright or soft"), "{:?}", problems);
     assert_eq!(c.aquarium, d);
+    // The workload (000-APP-0180): auto, all the beams and normal detail when missing; each read and written back
+    // alone, the others and the intelligence kept; a wrong value named, the default kept.
+    assert_eq!((d.fish_cap, d.beams, d.detail), (None, 100, aquarium::Detail::Normal));
+    for (line, want) in [("aquarium-fish-cap = 0", aquarium::Settings { fish_cap: Some(0), ..d }), ("aquarium-fish-cap = 32", aquarium::Settings { fish_cap: Some(32), ..d }),
+                         ("aquarium-fish-cap = auto", d), ("aquarium-beams = 0", aquarium::Settings { beams: 0, ..d }), ("aquarium-beams = 35", aquarium::Settings { beams: 35, ..d }),
+                         ("aquarium-detail = low", aquarium::Settings { detail: aquarium::Detail::Low, ..d }),
+                         ("aquarium-detail = high", aquarium::Settings { detail: aquarium::Detail::High, ..d })] {
+        let (c, problems) = Config::parse(line);
+        assert!(problems.is_empty(), "{}: {:?}", line, problems);
+        assert_eq!(c.aquarium, want, "{}", line);
+        assert!(c.format().contains(&format!("{}\n", line)) || want == d, "{}", c.format());
+        assert_eq!(Config::parse(&c.format()).0, c);
+    }
+    for (line, why) in [("aquarium-fish-cap = 33", "aquarium-fish-cap is auto or 0 to 32"), ("aquarium-fish-cap = many", "aquarium-fish-cap is auto or 0 to 32"),
+                        ("aquarium-beams = 101", "aquarium-beams is 0 to 100 of each hundred"), ("aquarium-beams = -1", "aquarium-beams is 0 to 100 of each hundred"),
+                        ("aquarium-detail = ultra", "aquarium-detail is low, normal or high")] {
+        let (c, problems) = Config::parse(line);
+        assert!(problems.len() == 1 && problems[0].contains(why), "{}: {:?}", line, problems);
+        assert_eq!(c.aquarium, d, "{}", line);
+    }
+    let (c, _) = Config::parse("aquarium-intelligence = on\naquarium-fish-cap = 4\naquarium-beams = 50\naquarium-detail = low");
+    assert_eq!(c.aquarium, aquarium::Settings { intelligence: true, fish_cap: Some(4), beams: 50, detail: aquarium::Detail::Low, ..d });
     // wm at each boot (000-APP-0178): off by default, on and off read and written back; a wrong value named, off kept.
     assert!(!Config::default().desktop);
     for on in [true, false] {
@@ -1162,14 +1186,15 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
 
     // The fish's intelligence (000-APP-0174): its rows after the others while the picture is the aquarium, each key of
     // its own, the page scrolling down to them.
-    use settings::{first_row, row_count, COLOUR_ROWS, MIND_ROW, MIND_ROWS, ROWS, WATER_ROW};
-    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len(), ROWS.len()));
+    use settings::{first_row, row_count, COLOUR_ROWS, MIND_ROW, MIND_ROWS, ROWS, WATER_ROW, WORK_ROW, WORK_ROWS};
+    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len(), ROWS.len()));
     let rows = s.rows(&travel);
-    assert_eq!(rows[MIND_ROW..].iter().map(|r| r.0).collect::<Vec<_>>(), MIND_ROWS);
+    assert_eq!(rows[MIND_ROW..WORK_ROW].iter().map(|r| r.0).collect::<Vec<_>>(), MIND_ROWS);
+    assert_eq!(rows[WORK_ROW..].iter().map(|r| r.0).collect::<Vec<_>>(), WORK_ROWS);
     // Before them the water's and the sand's colours (000-APP-0175), each a box of its own.
     assert_eq!(rows[WATER_ROW..MIND_ROW].iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(),
                [("Water", "[x]  the water's blues"), ("Sand", "[x]  the sea floor's sand colour"), ("Palette", "< bright >  deeper water between the beams")]);
-    assert_eq!(rows[MIND_ROW..].iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
+    assert_eq!(rows[MIND_ROW..WORK_ROW].iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
                ["< off >  the fish steer by their rules", "< cpu >", "< 4 a second >  for each fish, 1 to 10", "< 2000 us a step >  250 to 5000"]);
     let top = |s: &Settings, config: &Config| {
         let mut cells = vec![Cell::BLANK; 160 * 50];
@@ -1180,6 +1205,32 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     };
     assert!(top(&s, &travel)[0].contains("kept in data/wm.conf:  ↓ more rows"), "{:?}", top(&s, &travel)[0]);
     for _ in 0..30 { s.key(key(KEY_DOWN), &travel); }
+    // The workload (000-APP-0180), the last rows: each changes alone, the intelligence's settings kept.
+    assert_eq!((s.row, settings::row_name(&travel, s.row)), (settings::WORK_ROW + 2, "Detail"));
+    assert_eq!(s.rows(&travel)[settings::WORK_ROW + 2].1, "< normal >  a point for each cell a fish covers");
+    let Outcome::Changed(high) = s.key(key(KEY_RIGHT), &travel) else { panic!("detail") };
+    assert_eq!(high.aquarium, aquarium::Settings { detail: aquarium::Detail::High, ..travel.aquarium });
+    let Outcome::Changed(low) = s.key(key(KEY_LEFT), &travel) else { panic!("detail down") };
+    assert_eq!(s.rows(&low)[settings::WORK_ROW + 2].1, "< low >  fewer points on each fish: cheaper");
+    s.key(key(KEY_UP), &travel);
+    assert_eq!(settings::row_name(&travel, s.row), "Beams");
+    let Outcome::Changed(fewer) = s.key(key(KEY_LEFT), &travel) else { panic!("beams") };
+    assert_eq!(fewer.aquarium, aquarium::Settings { beams: 90, ..travel.aquarium });
+    assert_eq!(s.key(key(KEY_RIGHT), &travel), Outcome::Stay);
+    assert_eq!(s.message.as_deref(), Some("Beams is at its highest already: 100 of 100"));
+    let none = Config { aquarium: aquarium::Settings { beams: 0, ..travel.aquarium }, ..travel.clone() };
+    assert_eq!(s.rows(&none)[settings::WORK_ROW + 1].1, "< 0 of 100 >  of the light's beams, each with its pool on the sand");
+    s.key(key(KEY_UP), &travel);
+    assert_eq!(settings::row_name(&travel, s.row), "Fish at most");
+    assert_eq!(s.rows(&travel)[settings::WORK_ROW].1, "< auto >  as many as Fish brings; 3 here now");
+    let Outcome::Changed(capped) = s.key(key(KEY_RIGHT), &travel) else { panic!("cap") };
+    assert_eq!(capped.aquarium, aquarium::Settings { fish_cap: Some(0), ..travel.aquarium });
+    let twelve = Config { aquarium: aquarium::Settings { fish_cap: Some(12), ..travel.aquarium }, ..travel.clone() };
+    let Outcome::Changed(more) = s.key(key(KEY_RIGHT), &twelve) else { panic!("cap up") };
+    assert_eq!((more.aquarium.fish_cap, s.rows(&more)[settings::WORK_ROW].1.as_str()), (Some(16), "< 16 >  3 here now"));
+    assert_eq!(s.key(key(KEY_LEFT), &travel), Outcome::Stay);
+    assert_eq!(s.message.as_deref(), Some("Fish at most is at its lowest already: auto"));
+    s.key(key(KEY_UP), &travel);
     assert_eq!((s.row, settings::row_name(&travel, s.row)), (MIND_ROW + 3, "Budget"));
     let Outcome::Changed(less) = s.key(key(KEY_LEFT), &travel) else { panic!("budget") };
     assert_eq!(less.aquarium.brain_budget, 1500);
@@ -1230,7 +1281,10 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert!(!off.aquarium.intelligence);
     for _ in 0..3 { s.key(key(KEY_DOWN), &on); }
     let lines = top(&s, &on);
-    assert!(lines[0].contains("kept in data/wm.conf:  ↑ more rows") && lines[ROWS.len()].contains("Budget"), "{:?}", lines);
+    assert!(lines[0].contains("kept in data/wm.conf:  ↑↓ more rows") && lines[ROWS.len()].contains("Budget"), "{:?}", lines);
+    for _ in 0..3 { s.key(key(KEY_DOWN), &on); }
+    let lines = top(&s, &on);
+    assert!(lines[0].contains("kept in data/wm.conf:  ↑ more rows") && lines[ROWS.len()].contains("Detail"), "{:?}", lines);
     // Another picture: its rows only, the chosen row back within them.
     s.key(key(KEY_UP), &Config::default());
     assert!(!top(&s, &Config::default())[0].contains("more rows") && settings::row_name(&Config::default(), s.row) == "Face", "{}", s.row);
@@ -3324,4 +3378,65 @@ fn a_move_of_the_pointer_alone() {
     wm.pointer(r.x + 3, r.y, 1, 0);
     wm.pointer(r.x + 8, r.y + 2, 1, 0);
     assert!(!wm.moved_alone(Some((r.x + 3, r.y))), "dragging a window");
+}
+
+// `wm reef SECONDS [key=value ...]`: only a first word reef asks for a run; its seconds and keys, or what is wrong (000-APP-0180).
+#[test]
+fn wm_reef_asks_for_a_run_of_its_seconds_with_its_keys_and_names_what_is_wrong() {
+    use reefrun::{asked, Run, SECONDS};
+    for args in ["", "fm", "fm reef", "reefs 60"] { assert_eq!(asked(args), None, "{args:?} starts programs as before"); }
+    assert_eq!(asked("reef"), Some(Ok(Run { seconds: SECONDS.0, lines: String::new() })), "a minute when not said");
+    let both = Run { seconds: 120, lines: String::from("aquarium-seed = 7\naquarium-detail = low\n") };
+    assert_eq!(asked("reef 120 aquarium-seed=7 aquarium-detail=low"), Some(Ok(both.clone())));
+    assert_eq!(asked("reef,120,aquarium-seed=7,aquarium-detail=low"), Some(Ok(both)), "the shell's comma form too");
+    assert_eq!(asked("reef aquarium-beams=50"), Some(Ok(Run { seconds: 60, lines: String::from("aquarium-beams = 50\n") })), "keys without seconds");
+    for (args, said) in [("reef 0", "0 is not 1 to 3600 seconds"), ("reef 3601", "3601 is not 1 to 3600"), ("reef soon", "soon is not 1 to 3600"),
+                         ("reef 60 fast", "fast is not key=value"), ("reef 60 120", "120 is not key=value"), ("reef =low", "=low is not key=value")] {
+        let why = asked(args).unwrap().unwrap_err();
+        assert!(why.starts_with("wm reef: ") && why.contains(said), "{args:?}: {why}");
+    }
+}
+
+#[test]
+fn a_runs_keys_lie_over_wm_conf_unsaved_and_the_aquarium_is_shown_whatever_they_say() {
+    use reefrun::{asked, over};
+    let (mine, problems) = Config::parse("background = abstract\npattern = aurora\naquarium-seed = 11\naquarium-beams = 30\n");
+    assert!(problems.is_empty(), "{problems:?}");
+    let run = asked("reef 30 aquarium-beams=70 aquarium-fish-cap=8 background=none").unwrap().unwrap();
+    let (used, problems) = over(&mine, &run);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(used.picture, Picture::Aquarium, "the aquarium whatever the keys say");
+    assert_eq!((used.aquarium.seed, used.aquarium.beams, used.aquarium.fish_cap), (Some(11), 70, Some(8)), "wm.conf's seed kept, the run's beams and cap over it");
+    assert_eq!(used.pattern, mine.pattern, "what the run does not name stays");
+    assert_eq!((&mine.picture, mine.pattern, mine.aquarium.beams), (&Picture::Abstract, Pattern::Aurora, 30), "wm.conf's own settings untouched");
+    let (_, problems) = over(&mine, &asked("reef aquarium-beams=150 aquarium-fins=9").unwrap().unwrap());
+    assert_eq!(problems, ["wm reef: aquarium-beams = 150: aquarium-beams is 0 to 100 of each hundred", "wm reef: aquarium-fins = 9: unknown key aquarium-fins"],
+               "each key not understood is named with why");
+}
+
+#[test]
+fn a_run_logs_every_ten_seconds_and_in_sum_and_is_done_at_its_end() {
+    use reefrun::{asked, Tally};
+    let run = asked("reef 25").unwrap().unwrap();
+    let mut scene = aquarium::Aquarium::new(aquarium::Settings::default(), 2026, 160, 90).unwrap();
+    let start = 5_000;
+    let mut tally = Tally::new(&run, start);
+    let mut lines = Vec::new();
+    // Twenty frames a second, each of 40 ms but every hundredth of 90.
+    for frame in 1..=600usize {
+        let now = start + frame * 50;
+        scene.advance(50);
+        scene.render();
+        let ms = if frame % 100 == 0 { 90 } else { 40 };
+        if let Some(line) = tally.add(ms, now, &scene) { lines.push(line); }
+        if tally.done(now) { assert_eq!(frame, 500, "done after its 25 seconds"); break; }
+    }
+    assert_eq!(lines.len(), 3, "at 10 s, 20 s and the end: {lines:?}");
+    assert!(lines[0].starts_with("[WM] REEF 10 S: 20.00 FRAMES A SECOND, 40 MS A FRAME ON AVERAGE, 90 MS AT MOST, "), "{}", lines[0]);
+    assert!(lines[2].starts_with("[WM] REEF 25 S: 20.00 FRAMES A SECOND, "), "{}", lines[2]);
+    let points = scene.drawn;
+    assert!(points > 0 && lines.iter().all(|l| l.contains(" POINTS A FRAME FOR THEM; NO DECISIONS: THE FISH STEER BY THEIR RULES")), "{lines:?}");
+    let sum = tally.summary(start + 25_000, &scene);
+    assert!(sum.starts_with("[WM] REEF RUN DONE: 500 FRAMES IN 25 S; 20.00 FRAMES A SECOND, 40 MS A FRAME ON AVERAGE, 90 MS AT MOST, "), "{sum}");
+    assert!(sum.ends_with(&format!("NO DECISIONS: THE FISH STEER BY THEIR RULES, {} MS DROPPED", scene.dropped_ms)), "{sum}");
 }

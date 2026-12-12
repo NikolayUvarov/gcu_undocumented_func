@@ -11,6 +11,7 @@ pub mod damage;
 pub mod desk;
 pub mod menu;
 pub mod pointer;
+pub mod reefrun;
 pub mod scale;
 pub mod screens;
 pub mod settings;

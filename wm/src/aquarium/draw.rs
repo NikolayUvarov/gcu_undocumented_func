@@ -304,8 +304,9 @@ const DUST_ONE_IN: u64 = 7;
 /// points fixed up and across the beam. The surface's waves move each beam on the scene's clock (000-APP-0176): its
 /// source drifts more than its foot, so it leans this way and that, and it widens and brightens a little, each beam out
 /// of step with the others and a wave passing across the lattice; the phases come from a beam's place in the lattice,
-/// so moving the window's origin changes none. `seed` places them, `base` is the absolute z (Q16) of z = 0, `t` seconds.
-pub fn shafts(grid: &mut Grid, view: &View, t: F, seed: u64, base: i64) {
+/// so moving the window's origin changes none. `seed` places them, `base` is the absolute z (Q16) of z = 0, `t` seconds;
+/// `beams` of each hundred of them stand (`aquarium-beams`, 000-APP-0180), always the same ones.
+pub fn shafts(grid: &mut Grid, view: &View, t: F, seed: u64, base: i64, beams: u8) {
     let reach = FOG_FAR + q!(4.0);
     let (cx, cz) = (view.cam.x, base + view.cam.z as i64);
     // black water in `Bright` shows the light the water's colour would have: that colour, row by row
@@ -315,12 +316,12 @@ pub fn shafts(grid: &mut Grid, view: &View, t: F, seed: u64, base: i64) {
     // the pools on the sand first, then the beams over them
     for j in j0..=j1 {
         for i in i0..=i1 {
-            if let Some(b) = beam_at(seed, i, j, t, base, view.floor) { pool(grid, view, b.foot, b.wide, b.power); }
+            if let Some(b) = beam_at(seed, i, j, t, base, view.floor).filter(|_| stands(seed, i, j, beams)) { pool(grid, view, b.foot, b.wide, b.power); }
         }
     }
     for j in j0..=j1 {
         for i in i0..=i1 {
-            if let Some(b) = beam_at(seed, i, j, t, base, view.floor) { beam(grid, view, sea.as_ref(), b.foot, b.top, b.wide, b.power, (i as i64).wrapping_mul(31) ^ j); }
+            if let Some(b) = beam_at(seed, i, j, t, base, view.floor).filter(|_| stands(seed, i, j, beams)) { beam(grid, view, sea.as_ref(), b.foot, b.top, b.wide, b.power, (i as i64).wrapping_mul(31) ^ j); }
         }
     }
 }
@@ -388,9 +389,16 @@ pub fn pool(grid: &mut Grid, view: &View, foot: V3, wide: F, power: F) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Beam { pub foot: V3, pub top: V3, pub wide: F, pub power: F }
 
+// The lattice place (i, j)'s numbers, from the seed alone.
+fn place(seed: u64, i: F, j: i64) -> u64 { hash(seed ^ 0x5AF7, (i as u64) << 32 ^ (j as u64 & 0xFFFF_FFFF)) }
+
+/// Whether the beam of the lattice's place (i, j) is among the `beams` of each hundred that stand (000-APP-0180): by
+/// its own number, so fewer keep some of the same and more add others.
+pub fn stands(seed: u64, i: F, j: i64, beams: u8) -> bool { (place(seed, i, j) >> 56) * 100 < beams.min(100) as u64 * 256 }
+
 /// The beam of the lattice's place (i, j) at `t` seconds, if one stands there; `base` is the absolute z of z = 0.
 pub fn beam_at(seed: u64, i: F, j: i64, t: F, base: i64, floor: F) -> Option<Beam> {
-    let h = hash(seed ^ 0x5AF7, (i as u64) << 32 ^ (j as u64 & 0xFFFF_FFFF));
+    let h = place(seed, i, j);
     if h & 0xFF >= 154 { return None; }
     let k = (h >> 8) as F & 0xFFFF; // its own phase, in turns
     // a wave across the surface: each beam a little behind the one before it
