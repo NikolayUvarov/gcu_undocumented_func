@@ -736,3 +736,32 @@ The agent was awaiting activation with remote jobs disabled. It keeps
 its identity and audit only in RAM. A restart of the GMAC service retained
 gigabit and reattached the ring. Cold start, cable removal, unattended UTC,
 native NVMe access and persistent updates remain separate tests.
+
+### Aquarium palette references — 2026-12-12
+
+The maintainer compared the MacBook Pro running `71de696925e6` (2880×1800)
+with this board running `efc9e9103398` (3440×1440). Their names for the two
+looks are **bright** (MacBook Pro, the requested default) and **soft**
+(Orange Pi). These are independent of the numerical brightness setting.
+The MacBook screen capture shows the water at `#0B2135` outside the shafts
+on row 11. We have the board's boot log and settings, without a matching
+capture of its framebuffer. Neither panel's physical output was measured.
+
+The following reference values come from a host replay of both revisions
+on both grids. Use Showcase, seed 2026, density 3, speed 5, brightness 90,
+water and sand enabled and intelligence off. Sample 60 frames at steps
+0, 10, …, 590 (50 ms steps). On each frame sort the background cells of
+row `floor(rows / 5)` by `21R + 72G + 7B` and take zero-based index
+`floor(95 × cols / 100)`. Average those RGB samples per channel and round
+to the nearest integer. This measures the light in the upper water.
+
+| Reference build | 180×56 | 430×90 |
+| --- | --- | --- |
+| MacBook Pro `71de696925e6` | `#0C263F` | `#0C253E` |
+| Orange Pi `efc9e9103398` | `#173B5B` | `#153857` |
+
+At the same grid dimensions both builds have the same unlit water and
+sand gradient. Near four fifths of the way down the screen, the background
+before the light pass averages `#1F1D19` at 180×56 and `#1A1A19` at 430×90.
+The viewing angle affects the apparent distance to the sand. Compare the
+two palettes at a fixed camera pose and grid when checking a new build.
