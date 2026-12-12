@@ -117,9 +117,9 @@ fn tcp_of(frame: &[u8]) -> Option<(u16, u16, u16, usize)> {
 }
 
 // A frame handed to card `index`, taken or not.
-fn note_sent(index: usize, frame: &[u8], taken: bool) {
+fn note_sent(index: usize, frame: &[u8], taken: bool) -> usize {
     if taken { SENT[index].fetch_add(1, Ordering::Relaxed); } else { REFUSED[index].fetch_add(1, Ordering::Relaxed); }
-    let Some((port, _, _, data)) = tcp_of(frame) else { return };
+    let Some((port, _, _, data)) = tcp_of(frame) else { return 0 };
     let entry = seen(port).unwrap_or_else(|| {
         let entry = &SEEN[SEEN_NEXT.fetch_add(1, Ordering::Relaxed) % PORTS_SEEN];
         for counter in [&entry.segments, &entry.data, &entry.refused, &entry.window_ms] { counter.store(0, Ordering::Relaxed); }
@@ -128,7 +128,8 @@ fn note_sent(index: usize, frame: &[u8], taken: bool) {
     });
     entry.segments.fetch_add(1, Ordering::Relaxed);
     if data > 0 { entry.data.fetch_add(1, Ordering::Relaxed); }
-    if !taken { entry.refused.fetch_add(1, Ordering::Relaxed); }
+    if !taken { entry.refused.fetch_add(1, Ordering::Relaxed); return 0; }
+    data
 }
 
 // A frame received: the window field a peer gives a port we sent from.
@@ -142,12 +143,12 @@ fn note_received(frame: &[u8]) {
 // without one, every frame is a call.
 // `retry`: a ring to lend at the next kick, as the last attach had no time left to be sent; `silent`: a call had no
 // answer, said once until the driver answers again (000-NET-0044).
-struct Card { endpoint: Endpoint, index: usize, offers: bool, offload: bool, frame: [u8; FRAME_MAX], ring: Option<Shared>, queued: bool, kicked: u64, deadline: CardDeadline,
+struct Card { endpoint: Endpoint, index: usize, offers: bool, offload: bool, frame: [u8; FRAME_MAX], ring: Option<Shared>, wake: turn::Wake, kicked: u64, deadline: CardDeadline,
               retry: bool, silent: bool }
 // `answered`: the driver said it has the ring (its `attach` or a later kick answered `Ok`).
 struct Shared { _pages: Pages, cap: usize, ring: Ring, answered: bool }
 struct Rx<'a>(&'a [u8]);
-struct Tx<'a> { endpoint: Endpoint, index: usize, offload: bool, ring: Option<Ring>, queued: Option<&'a mut bool>, deadline: CardDeadline }
+struct Tx<'a> { endpoint: Endpoint, index: usize, offload: bool, ring: Option<Ring>, wake: &'a mut turn::Wake, deadline: CardDeadline }
 
 impl Card {
     // Lends the driver a fresh frame ring (at start, and after the driver said it holds none: a restart lost the old
@@ -194,8 +195,8 @@ impl Card {
         if self.ring.is_none() && self.retry { self.attach(); }
         let Some(shared) = self.ring.as_mut() else { return };
         let now = now_ms();
-        if !self.queued && !shared.ring.sending() && now - self.kicked < 300 { return; }
-        self.queued = false; self.kicked = now;
+        if !self.wake.due(now.saturating_sub(self.kicked), shared.ring.sending(), shared.answered && !self.silent) { return; }
+        self.kicked = now;
         let left = self.deadline.remaining(now);
         match self.deadline.call(|| net::kick(self.endpoint)) {
             Ok(Ok(())) if !shared.answered => { shared.answered = true; self.silent = false; mind::println!("[NETSTACK] CARD {}: THE DRIVER HAS OUR RING (A LATE ANSWER)", self.index); }
@@ -253,8 +254,8 @@ impl smoltcp::phy::TxToken for Tx<'_> {
                 Some((start, field, end)) => { complete(&mut frame[..len], start, field, end); (0, 0) }
                 None => (0, 0),
             };
-            note_sent(self.index, &frame[..len], ring.send(&frame[..len], start, field));
-            if let Some(queued) = self.queued { *queued = true; }
+            let taken = ring.send(&frame[..len], start, field);
+            self.wake.queued(note_sent(self.index, &frame[..len], taken));
             return result;
         }
         // TCP and UDP checksums are finished here: by the card with offload, else in software (smoltcp leaves them).
@@ -281,12 +282,12 @@ impl Device for Card {
         };
         RECEIVED_FRAMES[self.index].fetch_add(1, Ordering::Relaxed);
         note_received(&self.frame[..len]);
-        Some((Rx(&self.frame[..len]), Tx { endpoint: self.endpoint, index: self.index, offload: self.offload, ring, queued: Some(&mut self.queued), deadline: self.deadline }))
+        Some((Rx(&self.frame[..len]), Tx { endpoint: self.endpoint, index: self.index, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline }))
     }
     fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
         self.deadline.remaining(now_ms())?;
         let ring = self.ring.as_ref().map(|shared| shared.ring);
-        Some(Tx { endpoint: self.endpoint, index: self.index, offload: self.offload, ring, queued: Some(&mut self.queued), deadline: self.deadline })
+        Some(Tx { endpoint: self.endpoint, index: self.index, offload: self.offload, ring, wake: &mut self.wake, deadline: self.deadline })
     }
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
@@ -373,7 +374,7 @@ impl Link {
         let info = match deadline.call(|| net::info(endpoint)) { Ok(Ok(info)) => info, _ => return None };
         let bytes = info.mac.to_be_bytes();
         let offers = deadline.call(|| net::offloads(endpoint)).is_ok_and(|o| o & 1 != 0);
-        let mut card = Card { endpoint, index, offers, offload: offers && OFFLOAD.load(Ordering::Relaxed), frame: [0; FRAME_MAX], ring: None, queued: false, kicked: 0, deadline, retry: false, silent: false };
+        let mut card = Card { endpoint, index, offers, offload: offers && OFFLOAD.load(Ordering::Relaxed), frame: [0; FRAME_MAX], ring: None, wake: turn::Wake::default(), kicked: 0, deadline, retry: false, silent: false };
         card.attach();
         let mut config = Config::new(HardwareAddress::Ethernet(EthernetAddress([bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])));
         config.random_seed = mind::time::rdtsc();
@@ -1191,7 +1192,9 @@ fn main(_info: &'static BootInfo) {
             questions.forget(badge);
             mind::println!("[NETSTACK] GRANT {} ENDED, {} SOCKETS CLOSED", badge, closed);
         }
-        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, POLL_MS) else { continue };
+        // A short batch never waits the idle poll interval when its sender stops.
+        let wait = if stack.links.iter().flatten().any(|l| !l.off && l.card.wake.deferred()) { 1 } else { POLL_MS };
+        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, wait) else { continue };
         let owner = (request.sender, request.badge);
         let (decoded, call) = match socket::decode(&request, RECEIVED, &mut scratch) { Ok(decoded) => decoded, Err(reason) => { if request.is_call { let _ = wire::reject(reason); } continue; } };
         let now = now_ms();

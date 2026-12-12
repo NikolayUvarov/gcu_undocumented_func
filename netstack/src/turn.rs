@@ -88,3 +88,27 @@ impl<const CARDS: usize> Turn<CARDS> {
         None
     }
 }
+
+// For a running ring, group only consecutive large TCP payloads in the same millisecond.
+#[derive(Default)]
+pub struct Wake {
+    bulk: u8,
+    prompt: bool,
+}
+
+impl Wake {
+    pub fn queued(&mut self, tcp_data: usize) {
+        if tcp_data < 1024 { self.prompt = true; }
+        else { self.bulk = self.bulk.saturating_add(1); }
+    }
+
+    pub fn due(&mut self, age_ms: u64, pending: bool, ready: bool) -> bool {
+        let new = self.bulk != 0 || self.prompt;
+        if !new && !pending && age_ms < 300 { return false; }
+        if ready && age_ms == 0 && !self.prompt && self.bulk < 4 { return false; }
+        *self = Self::default();
+        true
+    }
+
+    pub fn deferred(&self) -> bool { self.bulk != 0 }
+}
