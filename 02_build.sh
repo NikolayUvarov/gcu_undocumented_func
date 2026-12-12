@@ -103,6 +103,8 @@ USER_CRATES=(
     "a733_gmac:a733_gmac:a733_gmac.elf"
     "sunxi_display:sunxi_display:sunxi_display.elf"
     "sunxi_ir:sunxi_ir:sunxi_ir.elf"
+    "pmic_keys:pmic_keys:pmic_keys.elf"
+    "nvt_ts:nvt_ts:nvt_ts.elf"
     "rtw89_wifi:rtw89_wifi:rtw89_wifi.elf"
     "rtw88_wifi:rtw88_wifi:rtw88_wifi.elf"
     "bt_hci:bt_hci:bt_hci.elf"
