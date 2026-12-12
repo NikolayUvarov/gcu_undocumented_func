@@ -1,0 +1,748 @@
+//! Host tests for `tools/msgd` (950-COM-0002): crash-cut recovery at every byte offset of `.log`, `.idx` and `meta.log`,
+//! `(sender, client_id)` idempotency (MC-6.6), rate/byte/session/invite limits, Ed25519 challenge-response, retention
+//! before and after all recipients acknowledge, SSE and long-poll event delivery, TLS 1.3 serving, version refusals
+//! (MC-12.4), and strict redaction of message text from audit logs (MC-10.2, MC-10.3).
+
+use ed25519_dalek::SigningKey;
+use mmp::sign::sign_challenge;
+use mmp::wire::*;
+use mmp::{hex, Target, TEXT_MAX};
+use msgd::config::{Config, SeedInvite, NO_EXPIRY_S};
+use msgd::log::AuditLog;
+use msgd::server::{self, Options, Shared};
+use msgd::store::{conversation_stem, Store};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let mut raw = [0u8; 8];
+        fs::File::open("/dev/urandom").unwrap().read_exact(&mut raw).unwrap();
+        let dir = std::env::temp_dir().join(format!("mind-msgd-{tag}-{}", hex(&raw)));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn path(&self) -> &Path { &self.0 }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let ty = entry.file_type().unwrap();
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+fn register_pair(store: &mut Store, now: u64) -> (SigningKey, SigningKey) {
+    let inv1 = store.create_invite(now, 1, None).unwrap();
+    let inv2 = store.create_invite(now, 1, None).unwrap();
+    let sk_a = SigningKey::from_bytes(&[0x11; 32]);
+    let sk_b = SigningKey::from_bytes(&[0x22; 32]);
+    store
+        .register(
+            now,
+            &RegisterRequest {
+                account: "alice".into(),
+                public_key: sk_a.verifying_key().to_bytes(),
+                invite: inv1.token,
+            },
+        )
+        .unwrap();
+    store
+        .register(
+            now,
+            &RegisterRequest {
+                account: "bob".into(),
+                public_key: sk_b.verifying_key().to_bytes(),
+                invite: inv2.token,
+            },
+        )
+        .unwrap();
+    (sk_a, sk_b)
+}
+
+#[test]
+fn store_crash_cut_at_every_byte_offset_preserves_order_and_index() {
+    let base = TempDir::new("crash-base");
+    let cfg = Config::default();
+    let mut store = Store::open(base.path(), cfg.clone()).unwrap();
+    register_pair(&mut store, 1000);
+
+    for i in 1..=3 {
+        let resp = store
+            .send_message(
+                1000 + i,
+                "alice",
+                &SendMessageRequest {
+                    to: Target::Account("bob".into()),
+                    client_id: format!("m-{i}"),
+                    text: format!("Message number {i} before crash"),
+                },
+            )
+            .unwrap();
+        assert_eq!(resp.seq, i);
+    }
+
+    let stem = conversation_stem("dm:alice:bob").unwrap();
+    let log_rel = PathBuf::from("conversations").join(format!("{stem}.log"));
+    let idx_rel = PathBuf::from("conversations").join(format!("{stem}.idx"));
+    let base_log_len = fs::metadata(base.path().join(&log_rel)).unwrap().len() as usize;
+    let base_idx_len = fs::metadata(base.path().join(&idx_rel)).unwrap().len() as usize;
+
+    // Write message #4 and measure exact appended bytes in both .log and .idx.
+    let resp4 = store
+        .send_message(
+            1004,
+            "bob",
+            &SendMessageRequest {
+                to: Target::Account("alice".into()),
+                client_id: "m-4".into(),
+                text: "Fourth message cut at every byte offset!".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(resp4.seq, 4);
+    drop(store);
+
+    let full_log = fs::read(base.path().join(&log_rel)).unwrap();
+    let full_idx = fs::read(base.path().join(&idx_rel)).unwrap();
+    let log_delta = full_log.len() - base_log_len;
+    let idx_delta = full_idx.len() - base_idx_len;
+    assert!(log_delta > 40 && idx_delta == 24);
+
+    // Cut across EVERY byte offset of the .log write AND EVERY byte offset of the .idx write.
+    for cut in 0..=(log_delta + idx_delta) {
+        let trial = TempDir::new("cut-step");
+        copy_dir_all(base.path(), trial.path());
+        if cut < log_delta {
+            fs::write(trial.path().join(&log_rel), &full_log[..base_log_len + cut]).unwrap();
+            fs::write(trial.path().join(&idx_rel), &full_idx[..base_idx_len]).unwrap();
+        } else {
+            let idx_keep = cut - log_delta;
+            fs::write(trial.path().join(&log_rel), &full_log).unwrap();
+            fs::write(trial.path().join(&idx_rel), &full_idx[..base_idx_len + idx_keep]).unwrap();
+        }
+
+        let mut recovered = Store::open(trial.path(), cfg.clone()).unwrap();
+        let hist = recovered.history("alice", &Target::Account("bob".into()), None, 50).unwrap();
+        let expected_count = if cut < log_delta { 3 } else { 4 };
+        assert_eq!(hist.messages.len(), expected_count, "cut={cut} of {log_delta}+{idx_delta}");
+        for (i, m) in hist.messages.iter().enumerate() {
+            let want_seq = (i + 1) as u64;
+            assert_eq!(m.seq, want_seq, "cut={cut}: order preserved");
+            let from_idx = recovered
+                .read_indexed_message("dm:alice:bob", want_seq)
+                .unwrap()
+                .expect("indexed message readable");
+            assert_eq!(&from_idx, m, "cut={cut}: .idx matches .log");
+        }
+
+        // Verify a fresh message appended after recovery takes the exact next sequence number.
+        let next = recovered
+            .send_message(
+                2000,
+                "alice",
+                &SendMessageRequest {
+                    to: Target::Account("bob".into()),
+                    client_id: "after-recovery".into(),
+                    text: "Clean write after crash recovery".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(next.seq, (expected_count + 1) as u64, "cut={cut}");
+        let check_idx = recovered
+            .read_indexed_message("dm:alice:bob", next.seq)
+            .unwrap()
+            .expect("post-recovery message indexed");
+        assert_eq!(check_idx.text, "Clean write after crash recovery");
+    }
+
+    // Also cut `meta.log` at every byte offset of an appended mark record.
+    let meta_before = fs::read(base.path().join("meta.log")).unwrap();
+    {
+        let mut s = Store::open(base.path(), cfg.clone()).unwrap();
+        s.record_mark(
+            1010,
+            "alice",
+            &MarkRequest { peer: Target::Account("bob".into()), kind: MarkKind::Read, up_to_seq: 4 },
+        )
+        .unwrap();
+    }
+    let meta_after = fs::read(base.path().join("meta.log")).unwrap();
+    let meta_delta = meta_after.len() - meta_before.len();
+    assert!(meta_delta > 20);
+    for cut in 0..meta_delta {
+        let trial = TempDir::new("meta-cut");
+        copy_dir_all(base.path(), trial.path());
+        fs::write(trial.path().join("meta.log"), &meta_after[..meta_before.len() + cut]).unwrap();
+        let recovered = Store::open(trial.path(), cfg.clone()).unwrap();
+        assert_eq!(recovered.account_count(), 2);
+        let hist = recovered.history("alice", &Target::Account("bob".into()), None, 50).unwrap();
+        assert_eq!(hist.messages.len(), 4);
+    }
+}
+
+#[test]
+fn idempotency_limits_invites_challenges_and_retention() {
+    let dir = TempDir::new("limits");
+    let cfg = Config {
+        messages_per_minute: 2,
+        bytes_per_day: 30,
+        sessions_per_account: 2,
+        session_lifetime_s: 300,
+        challenge_lifetime_s: 30,
+        invites_max_active: 3,
+        invite_uses_default: 1,
+        retention_s: 30 * 86_400,
+        seed_invites: vec![SeedInvite {
+            token: "seed_invite_0123456789".into(),
+            max_uses: 1,
+            expires_s: 5000,
+        }],
+    };
+    let mut store = Store::open(dir.path(), cfg.clone()).unwrap();
+    let sk_a = SigningKey::from_bytes(&[0x31; 32]);
+    let sk_b = SigningKey::from_bytes(&[0x32; 32]);
+    let sk_c = SigningKey::from_bytes(&[0x33; 32]);
+
+    // Seed invite works once, and stays consumed across reopen!
+    store
+        .register(
+            1000,
+            &RegisterRequest {
+                account: "alice".into(),
+                public_key: sk_a.verifying_key().to_bytes(),
+                invite: "seed_invite_0123456789".into(),
+            },
+        )
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path(), cfg).unwrap();
+    let err = store
+        .register(
+            1001,
+            &RegisterRequest {
+                account: "charlie".into(),
+                public_key: sk_c.verifying_key().to_bytes(),
+                invite: "seed_invite_0123456789".into(),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "invite_limit");
+
+    // Expired invite refused; active invite limit enforced.
+    let exp_inv = store.create_invite(1000, 1, Some(10)).unwrap();
+    let err = store
+        .register(
+            1020,
+            &RegisterRequest {
+                account: "bob".into(),
+                public_key: sk_b.verifying_key().to_bytes(),
+                invite: exp_inv.token,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "invite_limit");
+
+    let inv_b = store.create_invite(1020, 1, None).unwrap();
+    let _inv_2 = store.create_invite(1020, 1, None).unwrap();
+    let _inv_3 = store.create_invite(1020, 1, None).unwrap();
+    let lim_err = store.create_invite(1020, 1, None).unwrap_err();
+    assert_eq!(lim_err.code, "invite_limit");
+
+    store
+        .register(
+            1021,
+            &RegisterRequest {
+                account: "bob".into(),
+                public_key: sk_b.verifying_key().to_bytes(),
+                invite: inv_b.token,
+            },
+        )
+        .unwrap();
+
+    // Ed25519 challenge-response sessions & session_limit.
+    let ch1 = store.start_session(1030, &SessionStartRequest { account: "alice".into() }).unwrap();
+    let bad_sig = [0u8; 64];
+    assert_eq!(
+        store
+            .answer_session(
+                1031,
+                &SessionAnswerRequest { account: "alice".into(), challenge_id: ch1.challenge_id, signature: bad_sig },
+            )
+            .unwrap_err()
+            .status,
+        401
+    );
+
+    let ch1 = store.start_session(1031, &SessionStartRequest { account: "alice".into() }).unwrap();
+    let sig1 = sign_challenge(&sk_a, "alice", &ch1.challenge).unwrap();
+    let tok1 = store
+        .answer_session(
+            1032,
+            &SessionAnswerRequest { account: "alice".into(), challenge_id: ch1.challenge_id, signature: sig1 },
+        )
+        .unwrap();
+
+    let ch2 = store.start_session(1033, &SessionStartRequest { account: "alice".into() }).unwrap();
+    let sig2 = sign_challenge(&sk_a, "alice", &ch2.challenge).unwrap();
+    let _tok2 = store
+        .answer_session(
+            1034,
+            &SessionAnswerRequest { account: "alice".into(), challenge_id: ch2.challenge_id, signature: sig2 },
+        )
+        .unwrap();
+
+    // 3rd concurrent session refused with `session_limit`.
+    let sess_err = store.start_session(1035, &SessionStartRequest { account: "alice".into() }).unwrap_err();
+    assert_eq!(sess_err.code, "session_limit");
+
+    // Closing one session frees a slot immediately.
+    store.close_session(1036, Some(&hex(&tok1.token))).unwrap();
+    assert!(store.start_session(1036, &SessionStartRequest { account: "alice".into() }).is_ok());
+
+    // Idempotency (MC-6.6): sending same (sender, client_id) twice stores once and does NOT consume the 2/min limit!
+    let msg1 = SendMessageRequest {
+        to: Target::Account("bob".into()),
+        client_id: "idem-1".into(),
+        text: "1234567890".into(), // 10 bytes
+    };
+    let r1 = store.send_message(2000, "alice", &msg1).unwrap();
+    assert!(!r1.duplicate && r1.seq == 1);
+    let r1_dup = store.send_message(2001, "alice", &msg1).unwrap();
+    assert!(r1_dup.duplicate && r1_dup.seq == 1 && r1_dup.event_id == r1.event_id);
+
+    // Reusing `idem-1` for different text is a 409 conflict.
+    let conflict = store
+        .send_message(
+            2001,
+            "alice",
+            &SendMessageRequest {
+                to: Target::Account("bob".into()),
+                client_id: "idem-1".into(),
+                text: "different".into(),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(conflict.status, 409);
+
+    // Second distinct message in the same minute succeeds (20 bytes total <= 30 bytes/day).
+    let r2 = store
+        .send_message(
+            2010,
+            "alice",
+            &SendMessageRequest {
+                to: Target::Account("bob".into()),
+                client_id: "idem-2".into(),
+                text: "abcdefghij".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(r2.seq, 2);
+
+    // Third message within 60 s hits `rate_limit` (2 messages/minute).
+    let rate_err = store
+        .send_message(
+            2020,
+            "alice",
+            &SendMessageRequest {
+                to: Target::Account("bob".into()),
+                client_id: "idem-3".into(),
+                text: "12345".into(),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(rate_err.code, "rate_limit");
+
+    // Advance past 1 minute (2070): rate limit resets, now 20 + 15 = 35 > 30 bytes/day hits `byte_limit`!
+    let byte_err = store
+        .send_message(
+            2070,
+            "alice",
+            &SendMessageRequest {
+                to: Target::Account("bob".into()),
+                client_id: "idem-3".into(),
+                text: "123456789012345".into(),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(byte_err.code, "byte_limit");
+
+    // Retention rule: bob is offline (has NOT acknowledged `delivered`), so even 45 days later nothing expires!
+    let forty_five_days = 2010 + 45 * 86_400;
+    assert_eq!(store.sweep_retention(forty_five_days).unwrap(), 0);
+    assert_eq!(
+        store.history("bob", &Target::Account("alice".into()), None, 50).unwrap().messages.len(),
+        2
+    );
+
+    // Bob comes online at `forty_five_days` and marks only message #1 delivered (not #2 yet).
+    store
+        .record_mark(
+            forty_five_days,
+            "bob",
+            &MarkRequest {
+                peer: Target::Account("alice".into()),
+                kind: MarkKind::Delivered,
+                up_to_seq: 1,
+            },
+        )
+        .unwrap();
+
+    // 29 days after bob received #1: still kept.
+    assert_eq!(store.sweep_retention(forty_five_days + 29 * 86_400).unwrap(), 0);
+    // 31 days after bob received #1: #1 expires, while #2 (still undelivered to bob!) stays intact at seq=2!
+    assert_eq!(store.sweep_retention(forty_five_days + 31 * 86_400).unwrap(), 1);
+    let remaining = store.history("bob", &Target::Account("alice".into()), None, 50).unwrap();
+    assert_eq!(remaining.messages.len(), 1);
+    assert_eq!(remaining.messages[0].seq, 2);
+}
+
+fn http_call(addr: &str, method: &str, target: &str, bearer: Option<&str>, body: &[u8]) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut req = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if let Some(tok) = bearer {
+        req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+    }
+    if method == "POST" {
+        req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).unwrap();
+    if !body.is_empty() {
+        stream.write_all(body).unwrap();
+    }
+    stream.flush().unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8(raw).unwrap();
+    let (head, body_str) = text.split_once("\r\n\r\n").unwrap();
+    let status: u16 = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, body_str.to_string())
+}
+
+#[test]
+fn server_sse_long_poll_rooms_tls13_and_zero_plaintext_in_logs() {
+    let dir = TempDir::new("server");
+    let now = Arc::new(AtomicU64::new(server::now_s()));
+    let cfg = Config {
+        seed_invites: vec![
+            SeedInvite { token: "inv_alice_0123456789".into(), max_uses: 1, expires_s: NO_EXPIRY_S },
+            SeedInvite { token: "inv_bob_012345678900".into(), max_uses: 1, expires_s: NO_EXPIRY_S },
+        ],
+        ..Config::default()
+    };
+    let store = Store::open(dir.path(), cfg).unwrap();
+    let audit = AuditLog::open(&dir.path().join("audit.log"), false).unwrap();
+    let shared = Shared::new(store, audit.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let clock_now = now.clone();
+    let opts = Options {
+        clock: Arc::new(move || clock_now.load(Ordering::SeqCst)),
+        ..Options::new()
+    };
+    let shared_srv = shared.clone();
+    std::thread::spawn(move || {
+        let _ = server::serve(listener, shared_srv, opts);
+    });
+
+    // Version transition check over HTTP (MC-12.4).
+    let (st_v2, body_v2) = http_call(&addr, "POST", "/mmp/2/messages", None, b"{}");
+    assert_eq!(st_v2, 400);
+    let err_v2 = ErrorResponse::decode(&body_v2).unwrap();
+    assert_eq!(err_v2.error, "unsupported_version");
+    assert!(err_v2.detail.contains("mmp/2") && err_v2.detail.contains("MC-12.4"));
+
+    // Register alice and bob and open Ed25519 sessions.
+    let sk_a = SigningKey::from_bytes(&[0x51; 32]);
+    let sk_b = SigningKey::from_bytes(&[0x52; 32]);
+    let login = |name: &str, invite: &str, sk: &SigningKey| -> String {
+        let reg = RegisterRequest {
+            account: name.into(),
+            public_key: sk.verifying_key().to_bytes(),
+            invite: invite.into(),
+        };
+        let (st, _) = http_call(&addr, "POST", "/mmp/1/register", None, reg.encode().as_bytes());
+        assert_eq!(st, 201);
+        let (st, ch_body) = http_call(
+            &addr,
+            "POST",
+            "/mmp/1/session",
+            None,
+            SessionStartRequest { account: name.into() }.encode().as_bytes(),
+        );
+        assert_eq!(st, 200);
+        let ch = SessionChallenge::decode(&ch_body).unwrap();
+        let sig = sign_challenge(sk, name, &ch.challenge).unwrap();
+        let (st, tok_body) = http_call(
+            &addr,
+            "POST",
+            "/mmp/1/session/answer",
+            None,
+            SessionAnswerRequest {
+                account: name.into(),
+                challenge_id: ch.challenge_id,
+                signature: sig,
+            }
+            .encode()
+            .as_bytes(),
+        );
+        assert_eq!(st, 200);
+        hex(&SessionToken::decode(&tok_body).unwrap().token)
+    };
+    let tok_a = login("alice", "inv_alice_0123456789", &sk_a);
+    let tok_b = login("bob", "inv_bob_012345678900", &sk_b);
+
+    // Oversized message (> 4096 bytes) refused with 413 too_large.
+    let huge = format!(
+        r#"{{"version":"mmp/1","to":"bob","client_id":"big1","text":"{}"}}"#,
+        "z".repeat(TEXT_MAX + 1)
+    );
+    let (st_big, body_big) = http_call(&addr, "POST", "/mmp/1/messages", Some(&tok_a), huge.as_bytes());
+    assert_eq!(st_big, 413);
+    assert_eq!(ErrorResponse::decode(&body_big).unwrap().error, "too_large");
+
+    // Contacts & Rooms.
+    let (st_c, body_c) = http_call(
+        &addr,
+        "POST",
+        "/mmp/1/contacts",
+        Some(&tok_a),
+        ContactAddRequest { contact: "bob".into() }.encode().as_bytes(),
+    );
+    assert_eq!(st_c, 200);
+    assert_eq!(ContactsResponse::decode(&body_c).unwrap().contacts[0].account, "bob");
+
+    let (st_r, _) = http_call(
+        &addr,
+        "POST",
+        "/mmp/1/rooms",
+        Some(&tok_a),
+        RoomCreateRequest { room: "core".into(), members: vec!["bob".into()] }.encode().as_bytes(),
+    );
+    assert_eq!(st_r, 201);
+    let (st_rl, body_rl) = http_call(&addr, "GET", "/mmp/1/rooms", Some(&tok_b), b"");
+    assert_eq!(st_rl, 200);
+    assert_eq!(RoomsResponse::decode(&body_rl).unwrap().rooms[0].room, "core");
+
+    // Start SSE stream for bob BEFORE alice sends a message, verifying real-time Condvar wakeup over SSE!
+    let addr_sse = addr.clone();
+    let tok_b_sse = tok_b.clone();
+    let sse_handle = std::thread::spawn(move || -> EventItem {
+        let mut s = TcpStream::connect(&addr_sse).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let req = format!(
+            "GET /mmp/1/events?after=0&max_events=1 HTTP/1.1\r\nHost: {addr_sse}\r\nAccept: text/event-stream\r\nAuthorization: Bearer {tok_b_sse}\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut reader = BufReader::new(s);
+        let mut frame = String::new();
+        let mut in_body = false;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).unwrap();
+            if n == 0 {
+                break;
+            }
+            if !in_body {
+                if line == "\r\n" {
+                    in_body = true;
+                }
+                continue;
+            }
+            if line == "\n" || line == "\r\n" {
+                if let Some(ev) = decode_sse_frame(&frame).unwrap() {
+                    return ev;
+                }
+                frame.clear();
+            } else {
+                frame.push_str(&line);
+            }
+        }
+        panic!("SSE stream ended without delivering event");
+    });
+
+    std::thread::sleep(Duration::from_millis(50));
+    let canary_dm = "TOP_SECRET_CANARY_ALPHA_9502";
+    let (st_m, body_m) = http_call(
+        &addr,
+        "POST",
+        "/mmp/1/messages",
+        Some(&tok_a),
+        SendMessageRequest {
+            to: Target::Account("bob".into()),
+            client_id: "sse-1".into(),
+            text: canary_dm.into(),
+        }
+        .encode()
+        .as_bytes(),
+    );
+    assert_eq!(st_m, 201);
+    let sent_dm = SendMessageResponse::decode(&body_m).unwrap();
+    let got_sse = sse_handle.join().unwrap();
+    match got_sse {
+        EventItem::Message(m) => assert_eq!(m.text, canary_dm),
+        other => panic!("expected message event, got {other:?}"),
+    }
+
+    // Long-poll wakeup for alice waiting for bob's `read` mark and room message!
+    let addr_lp = addr.clone();
+    let tok_a_lp = tok_a.clone();
+    let after_id = sent_dm.event_id;
+    let lp_handle = std::thread::spawn(move || {
+        let (st, body) = http_call(
+            &addr_lp,
+            "GET",
+            &format!("/mmp/1/events?after={after_id}&mode=poll&wait_ms=5000"),
+            Some(&tok_a_lp),
+            b"",
+        );
+        assert_eq!(st, 200);
+        EventsBatch::decode(&body).unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let (st_mk, _) = http_call(
+        &addr,
+        "POST",
+        "/mmp/1/marks",
+        Some(&tok_b),
+        MarkRequest {
+            peer: Target::Account("alice".into()),
+            kind: MarkKind::Read,
+            up_to_seq: 1,
+        }
+        .encode()
+        .as_bytes(),
+    );
+    assert_eq!(st_mk, 200);
+    let lp_batch = lp_handle.join().unwrap();
+    assert_eq!(lp_batch.events.len(), 1);
+    match &lp_batch.events[0] {
+        EventItem::Mark(mk) => assert_eq!((mk.by.as_str(), mk.kind, mk.up_to_seq), ("bob", MarkKind::Read, 1)),
+        other => panic!("expected mark, got {other:?}"),
+    }
+
+    // Room message delivery.
+    let canary_room = "TOP_SECRET_CANARY_ROOM_7741";
+    let (st_rm, _) = http_call(
+        &addr,
+        "POST",
+        "/mmp/1/messages",
+        Some(&tok_b),
+        SendMessageRequest {
+            to: Target::Room("core".into()),
+            client_id: "rm-1".into(),
+            text: canary_room.into(),
+        }
+        .encode()
+        .as_bytes(),
+    );
+    assert_eq!(st_rm, 201);
+    let (st_rh, body_rh) = http_call(&addr, "GET", "/mmp/1/history?peer=%23core", Some(&tok_a), b"");
+    assert_eq!(st_rh, 200);
+    let room_hist = HistoryResponse::decode(&body_rh).unwrap();
+    assert_eq!(room_hist.messages.len(), 1);
+    assert_eq!(room_hist.messages[0].text, canary_room);
+
+    // TLS 1.3 serving check using a P-256 certificate generated via openssl.
+    let cert_path = dir.path().join("server.pem");
+    let key_path = dir.path().join("server.key");
+    let gen = Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-keyout",
+            key_path.to_str().unwrap(),
+            "-out",
+            cert_path.to_str().unwrap(),
+            "-days",
+            "2",
+            "-subj",
+            "/CN=localhost",
+        ])
+        .output()
+        .expect("openssl available");
+    assert!(gen.status.success());
+    let tls_reload = httpd::tls::Reloading::start(cert_path.clone(), key_path, false, Duration::from_secs(60)).unwrap();
+    let tls_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tls_port = tls_listener.local_addr().unwrap().port();
+    let clock_tls = now.clone();
+    let tls_opts = Options {
+        tls: Some(tls_reload),
+        clock: Arc::new(move || clock_tls.load(Ordering::SeqCst)),
+        ..Options::new()
+    };
+    let shared_tls = shared.clone();
+    std::thread::spawn(move || {
+        let _ = server::serve(tls_listener, shared_tls, tls_opts);
+    });
+    // Connect over TLS 1.3 via openssl s_client and query /mmp/1/contacts.
+    let mut s_client = Command::new("openssl")
+        .args([
+            "s_client",
+            "-tls1_3",
+            "-quiet",
+            "-CAfile",
+            cert_path.to_str().unwrap(),
+            "-connect",
+            &format!("127.0.0.1:{tls_port}"),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = s_client.stdin.as_mut().unwrap();
+        write!(
+            stdin,
+            "GET /mmp/1/contacts HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {tok_a}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    }
+    let tls_out = String::from_utf8_lossy(&s_client.wait_with_output().unwrap().stdout).into_owned();
+    assert!(tls_out.contains("HTTP/1.1 200 OK") && tls_out.contains("\"account\":\"bob\""), "TLS 1.3 reply: {tls_out}");
+
+    // Audit log privacy invariant (MC-10.2, MC-10.3): records sessions, messages (metadata) and refusals, NEVER message text or tokens!
+    let mem_logs = audit.lines().join("\n");
+    let disk_logs = fs::read_to_string(dir.path().join("audit.log")).unwrap();
+    for log_blob in [&mem_logs, &disk_logs] {
+        assert!(log_blob.contains("REGISTER:"));
+        assert!(log_blob.contains("SESSION_OPEN:"));
+        assert!(log_blob.contains("MESSAGE:"));
+        assert!(log_blob.contains("REFUSED:"));
+        assert!(!log_blob.contains(canary_dm), "message text leaked in log!");
+        assert!(!log_blob.contains(canary_room), "room message text leaked in log!");
+        assert!(!log_blob.contains(&tok_a), "session bearer token leaked in log!");
+        assert!(!log_blob.contains(&tok_b), "session bearer token leaked in log!");
+    }
+}
