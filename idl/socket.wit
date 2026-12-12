@@ -58,7 +58,11 @@
 /// 2.13 (801-NET-0110): a TCP connection begun without waiting for it. `tcp-open` starts it and answers at once with
 /// the socket, under the same rules, policy and charges as `tcp-connect`; `tcp-opened` says whether it is set up yet.
 /// So a service that makes connections for several clients (`tls`) waits for none of them in a call.
-package mind:socket@2.13.0;
+/// 2.14 (104000-NET-0122): loopback. 127.0.0.0/8 is the stack's own and no card carries it. `tcp-connect` and
+/// `tcp-open` to it need a rule naming the address, as any; `tcp-listen` listens there when each of the grant's listening
+/// rules for the port names a network inside 127.0.0.0/8, and then takes no connection from a card. UDP and echo
+/// requests to it are `unreachable`. A socket on it shows card 3 in `sockets`. No call changes.
+package mind:socket@2.14.0;
 
 interface socket {
     /// Why a request failed.
@@ -88,7 +92,7 @@ interface socket {
     /// A TCP connection's state (2.4), as RFC 9293 names them; `none` for a UDP socket.
     enum tcp-state { none, closed, listen, syn-sent, syn-received, established, fin-wait-1, fin-wait-2, close-wait, closing, last-ack, time-wait }
 
-    /// An open socket (2.4): its handle, protocol and card, its local port, the remote address and port (0 for UDP),
+    /// An open socket (2.4): its handle, protocol and card (3: loopback, 2.14), its local port, the remote address and port (0 for UDP),
     /// its TCP state, the PID and badge of the client that opened it, and the bytes it moved through its client.
     record socket-info { id: u32, protocol: protocol, card: u8, local-port: u16, remote-address: u32, remote-port: u16, state: tcp-state, pid: u64, badge: u16, sent: u64, received: u64 }
 
