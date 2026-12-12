@@ -20,6 +20,7 @@ From the kernel session's draft (`STO/2026-10-25T1557Z-KRN-draft-plan-the-store-
 - [313-STO-0030](../issues-done/313-STO-0030-messages-between-components.done): messages between components on the platform, pulled by the receiver and acknowledged through its clients table; `tally` as the pilot. Done 2026-10-30.
 - [313-STO-0033](../issues-done/313-STO-0033-a-component-moved-through-a-copy.done): a component moved to another store through a copy (309-STO-0031), released at the source so that it is active in one place only. Done 2026-10-30.
 - [313-STO-0036](../issues-done/313-STO-0036-an-effect-its-target-can-tell.done): an effect its target can tell, reconciled at restore by asking the target; a publication by compare-and-swap first, `tally` 4 as the pilot. Done 2026-10-31.
+- [313-STO-0060](313-STO-0060-the-agent-restored-on-another-machine.md): the agent restored on another machine while the old one is fenced, the QEMU criterion's last part. Blocked by 260-AGT-0005.
 
 ## Progress (2026-11-12)
 
@@ -29,6 +30,11 @@ From the kernel session's draft (`STO/2026-10-25T1557Z-KRN-draft-plan-the-store-
   - moved through a copy, it is refused at its source and goes on in the store the copy lands in (313-STO-0033).
   - moved between two live machines (2026-11-18, the store suite's `tally_two_machines_check`, x86 and aarch64): `tally.m` moved to a file on the first, carried by the host to the second, imported and going on from its count there, while the first, still running, refuses every run of it before and after.
 - **Rebinding by the description of needs:** [313-STO-0053](../issues-done/313-STO-0053-rebinding-by-the-description-of-needs.done), on the storage branch (2026-11-18).
+- **The first users (2026-12-12), in the landing queue, not in `main`:**
+  - the agent, 260-AGT-0005: format-4 sessions, an effect journal around each tool call that changes state, fencing on resume, and `--move` and `--import`. Its QEMU check does all of these on one machine;
+  - the messenger, 950-COM-0014: each account's last event (`inbox`) in a format-4 checkpoint, with fencing.
+
+  STO reviewed both against `mind::checkpoint` (`AGT/` and `COM/` on `internal-dev-messages`). [313-STO-0060](313-STO-0060-the-agent-restored-on-another-machine.md) adds the other machine.
 
 ## Acceptance criteria
 

@@ -1,6 +1,6 @@
 # 102000 — Incoming requests: read on MIND Hub, sorted into the tracks, answered
 
-**Type:** process (main task) · **Owner:** `SUP` (open: no session yet) · **Priority:** P1 · **Status:** open (2026-11-26: the track opened at the maintainer's word) · **Blocked by:** for reading the hub from a cloud session, `mindhub`'s client through a proxy ([requests-APP.md](requests-APP.md), the request of 2026-11-25) and the hub on the maintainer's server ([issues-human, section 18](../issues-human/README.md#18-mind-hub-on-the-maintainers-server-read-by-the-agents)); the procedure is not · **Roadmap:** track G · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-12.3
+**Type:** process (main task) · **Owner:** `SUP` (Antigravity session, `agy/SUP-support`, since 2026-12-12; track opened 2026-11-26) · **Priority:** P1 · **Status:** open (2026-12-12: intake procedure done in [102000-SUP-0001](../issues-done/102000-SUP-0001-intake-procedure-and-templates.done); live queue intake awaits the deployed hub) · **Blocked by:** for live intake runs from a cloud session, the hub deployed on the maintainer's server, `agent SUP intake <key>` in `hub.conf`, key delivery, and the hub's host allowed in the cloud environment ([issues-human, section 18](../issues-human/README.md#18-mind-hub-on-the-maintainers-server-read-by-the-agents); `mindhub call --ca` proxy support was built in [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md) from [requests-APP.md](requests-APP.md)) · **Roadmap:** track G · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-12.1, MC-12.3
 
 **Recorded by:** the kernel session, 2026-11-26, at the maintainer's word: «заводи трек SUP для приёма заявок», after the kernel session proposed on 2026-11-25 that intake should not be the hub's code owner.
 
@@ -47,14 +47,19 @@ The design named the tools session as intake at first. Since 2026-11-26 it is th
 
 ## Acceptance criteria
 
-- `docs/support/README.md` written.
-- One request taken from `new` to `accepted`:
+- [x] `docs/support/README.md` written — done in [102000-SUP-0001](../issues-done/102000-SUP-0001-intake-procedure-and-templates.done) ([docs/support/README.md](../docs/support/README.md) and [docs/support/README_RU.md](../docs/support/README_RU.md)).
+- [ ] One request taken from `new` to `accepted`:
   - its task on `main` names the hub's ID and no private data;
   - its thread is answered;
   - the board shows it.
-- One request rejected or marked a duplicate, with the reason in its thread.
-- Each of these read and written from a cloud session through the hub's agents' API, with the hub's host and version recorded (MC-12.1).
+- [ ] One request rejected or marked a duplicate, with the reason in its thread.
+- [ ] Each of these read and written from a cloud session through the hub's agents' API, with the hub's host and version recorded (MC-12.1).
+
+## Progress (2026-12-12)
+
+- **Criterion 1 completed ([102000-SUP-0001](../issues-done/102000-SUP-0001-intake-procedure-and-templates.done)):** wrote the normative intake procedure and bilingual reply templates in [docs/support/README.md](../docs/support/README.md) and [docs/support/README_RU.md](../docs/support/README_RU.md), verified against `tools/mindhub` and `improve/proto` (`hub-api 3`) and the 23 track entries in [TRACKS.md](../TRACKS.md) 1.34.
+- **Not yet run (`MC-12.1`, `MC-12.3`):** no live MIND Hub queue has been polled. Criteria 2–4 (taking a live request from `new` to `accepted` on `main`, rejecting or marking a duplicate in its thread, and recording the hub's host and version from a cloud session) remain open and blocked on [issues-human, section 18](../issues-human/README.md#18-mind-hub-on-the-maintainers-server-read-by-the-agents) (server deployment, `agent SUP intake <pubkey>` in `hub.conf`, private-key delivery, and cloud proxy host allowlisting).
 
 ## Related
 
-[100003](100003-mind-hub-requests-conversation-check-and-updates.md) (MIND Hub), [docs/hub/README.md](../docs/hub/README.md) sections 6 and 7, [docs/hub/server.md](../docs/hub/server.md), [requests-APP.md](requests-APP.md), [issues-human, section 18](../issues-human/README.md#18-mind-hub-on-the-maintainers-server-read-by-the-agents).
+[102000-SUP-0001](../issues-done/102000-SUP-0001-intake-procedure-and-templates.done), [docs/support/README.md](../docs/support/README.md), [docs/support/README_RU.md](../docs/support/README_RU.md), [100003](100003-mind-hub-requests-conversation-check-and-updates.md) (MIND Hub), [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md), [docs/hub/README.md](../docs/hub/README.md) sections 6 and 7, [docs/hub/server.md](../docs/hub/server.md), [docs/hub/agents.md](../docs/hub/agents.md), [requests-APP.md](requests-APP.md), [issues-human, section 18](../issues-human/README.md#18-mind-hub-on-the-maintainers-server-read-by-the-agents).
