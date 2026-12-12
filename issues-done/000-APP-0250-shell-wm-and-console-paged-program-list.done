@@ -1,0 +1,34 @@
+# 000-APP-0250 — The shell's `list`, `wm`'s menu and `console` read every program, a page at a time — done
+
+**Type:** tools (`shell/`, `wm/`, `console/`, `tests/qemu_smoke.py`) · **Owner:** tools track (`APP`, made for `APP` by `AGT` at the maintainer's instruction, 2026-12-12) · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md)'s `loader.wit` 1.12 `list-after` and `mind::process::each_program` in `main` since round 228) · **Asked by:** `KRN`, for [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) and [000-APP-0170](000-APP-0170-the-shells-list-holds-every-program.done) · **Roadmap:** track G · **Constitution:** MC-12.3, MC-12.4
+
+Made at the maintainer's instruction (2026-12-12) to unblock [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) and the queued tracks past 128 boot programs while the tools session was offline; numbered `000-APP-0250` clear of `APP`'s `0178` counter (following the multi-session numbering rule of [TRACKS.md](../TRACKS.md)).
+
+## Problem
+
+- `aarch64`'s disk built with the fixtures holds 127 `.elf` images (75 applications and 52 services). Any branch that adds new boot programs (`DEV`, `COM`, `AGT`) brings the disk to 128 programs or more, hitting `loader.wit`'s old `list` limit (`list<program, 128>`).
+- At 128 programs, `shell/src/programs.rs` printed `THE LOADER LISTS 128 PROGRAMS AT MOST: THE DISK MAY HOLD MORE.`, causing `every_program_listed` ([000-APP-0170](000-APP-0170-the-shells-list-holds-every-program.done)) to fail on `aarch64`, and past 128 programs `shell` (`list` and Tab completion), `wm`'s menu, and `console` (`list` and Tab completion) silently omitted programs.
+- [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) landed `loader.wit` 1.12's paged `list-after(name, size)` and `mind::process::each_program(Endpoint::LOADER, |program| ...)` in `main` (round 228).
+
+## Plan
+
+1. **`shell/src/programs.rs` (`list`):** read every matching non-service program through `mind::process::each_program` into a `Vec`, sort by name, and remove the `LISTED = 128` bound and `"THE LOADER LISTS 128 PROGRAMS AT MOST"` notice.
+2. **`shell/src/main.rs`, `wm/src/main.rs`, `console/src/main.rs`:** switch `Shell::refresh_names` (replacing the fixed `NAMES = 128` table with a `Vec<String>`), `wm`'s `Programs::new`, and `console`'s Tab completion and `list` from `loader::list` to `mind::process::each_program`.
+3. **`tests/qemu_smoke.py` (`every_program_listed`):** assert that `"THE LOADER LISTS 128 PROGRAMS AT MOST"` is never shown and that `list`'s count and names match every application on the boot disk, including past 128 programs.
+
+## Acceptance criteria
+
+- `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh --fixtures` (`aarch64`) build cleanly with zero warnings.
+- QEMU `normal` (including `every_program_listed`, also verified with >128 `.elf` entries on disk) and `wm` / `tools` checks pass on `x86_64` and `aarch64`.
+
+## Resolution
+
+Implemented on `agy/000-APP-0250-paged-program-list` (2026-12-12):
+- **`shell/src/programs.rs` & `shell/src/main.rs`:** `programs::list` and `Shell::refresh_names` read every page from `Endpoint::LOADER` via `mind::process::each_program` into heap `Vec`s, removing the 128-entry cap and `"THE LOADER LISTS 128 PROGRAMS AT MOST"` line.
+- **`wm/src/main.rs` & `console/src/main.rs`:** `Programs::new` in `wm` and both Tab completion and `list` in `console` read every non-service program via `mind::process::each_program`.
+- **`tests/qemu_smoke.py` (`every_program_listed`):** asserts `"THE LOADER LISTS 128 PROGRAMS AT MOST"` is never printed and verifies exact counts and names against all non-service `.elf` files on the boot disk.
+- **Tested:** `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`), plus `tests/qemu_smoke.py` on `x86_64` (`--suites normal,wm` and >128-program disk check) and `aarch64` (`--arch aarch64 --suites normal`, with `--fixtures` and >128 programs on disk).
+
+## Related
+
+[requests-APP.md](../issues/requests-APP.md#the-shells-list-wms-menu-and-console-read-every-program-a-page-at-a-time-from-krn-2026-12-12-for-000-krn-0339), [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md), [000-APP-0170](000-APP-0170-the-shells-list-holds-every-program.done).
