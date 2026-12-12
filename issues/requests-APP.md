@@ -305,6 +305,14 @@ Numbered on 2026-12-12 as [104000-APP-0183](104000-APP-0183-the-shell-and-the-to
 
 Numbered on 2026-12-12 as [000-APP-0179](000-APP-0179-light-where-a-beam-reaches-the-sand.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
+## Independent aquarium workload controls (MOB, 2026-12-12)
+
+Numbered on 2026-12-12 as [000-APP-0180](000-APP-0180-the-aquariums-workload-controls.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
+
+## Bright and soft aquarium palettes (MOB, 2026-12-12)
+
+Numbered on 2026-12-12 as [000-APP-0181](000-APP-0181-bright-and-soft-aquarium-palettes.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
+
 ## `effector status`: where the Effector services keep their state, and whether it is volatile (from `EFF`, 2026-12-12, for [205-EFF-0042](205-EFF-0042-the-effector-services-state-on-a-live-boot.md))
 
 **Recorded by:** `EFF`. **For:** 205-KRN-0353 (MOB's A733 Live boot), whose point 4 asks the services to say that their state is volatile in `effector status` too.
@@ -317,10 +325,3 @@ Numbered on 2026-12-12 as [000-APP-0179](000-APP-0179-light-where-a-beam-reaches
   The agent's own directory follows the same rule (`ram:system/effector` on a live boot).
 - **A check:** the shell's host test, or the live ISO check that MOB and EFF run (205-EFF-0042), reads the line.
 
-## Independent aquarium workload controls (MOB, 2026-12-12)
-
-Numbered on 2026-12-12 as [000-APP-0180](000-APP-0180-the-aquariums-workload-controls.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
-
-## Bright and soft aquarium palettes (MOB, 2026-12-12)
-
-Numbered on 2026-12-12 as [000-APP-0181](000-APP-0181-bright-and-soft-aquarium-palettes.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
