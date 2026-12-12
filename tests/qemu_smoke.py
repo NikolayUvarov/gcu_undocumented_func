@@ -15422,17 +15422,18 @@ def proxy_check(args, disk):
     policy = disk / "netpolicy.txt"
     before = policy.read_text() if policy.exists() else None
     policy.write_text((before or "") + f"unred 10.0.2.2 tcp {port}\nunred 10.0.2.2 tcp {port2}\nunred 10.0.2.2 tcp {closed}\nunred 10.0.2.2 tcp {secure_port}\n"
-                      "listen unred tcp 3128 from 10.0.2.0/24\nlisten unred tcp 8080 from 10.0.2.0/24\n")
+                      "listen unred tcp 3128 from 10.0.2.0/24\nlisten unred tcp 8080 from 10.0.2.0/24\n"
+                      "listen unred tcp 8443 from 10.0.2.0/24\nlisten unred tcp 8081 from 10.0.2.0/24\n")
     conf = disk / "data" / "unred" / "config.json"
     conf.parent.mkdir(parents=True, exist_ok=True)
     pool = {"primary": {f"http://10.0.2.2:{port}": 1, f"http://10.0.2.2:{port2}": 1}}
     conf.write_text(json.dumps({"comment": "the net suite's proxy", "forwardProxy": {"listen": ":3128", "allow": [f"10.0.2.2:{port}"],
                                                                                   "deny": [], "connections": 3, "idleSeconds": 30},
-                                "listen-proxy-http": ":8080", "rules": {"site.test/app": "!http://pool", "site.test/secure": f"!https://10.0.2.2:{secure_port}",
+                                "listen-proxy-http": ":8080", "listen-https": ":8443", "listen-http": ":8081", "rules": {"site.test/app": "!http://pool", "site.test/secure": f"!https://10.0.2.2:{secure_port}",
                                                                               "site.test/retry": "!http://retry"},
                                 "balancer-weight": {"http://pool": pool, "http://retry": {f"http://10.0.2.2:{closed}": 1, f"http://10.0.2.2:{port2}": 1}}}))
-    forwarded, reverse = free_port(), free_port()
-    network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080"
+    forwarded, reverse, redirect = free_port(), free_port(), free_port()
+    network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080,hostfwd=tcp:127.0.0.1:{redirect}-:8081"
     cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # tls needs entropy for the https upstream
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
 
@@ -15461,8 +15462,13 @@ def proxy_check(args, disk):
         started = re.search(r"STARTED PID=(\d+)", vm.command("run unred &", timeout=20))
         assert started, "unred not started"
         pid = int(started[1])
-        log = vm.program_logs(pid, "[UNRED] LISTENING ON TCP 3128")  # `logs` drains: what it gives is kept here
+        log = vm.program_logs(pid, "[UNRED] LISTENING ON TCP 8081")  # `logs` drains: what it gives is kept here
         require(log, "[UNRED] LISTENING ON TCP 3128")
+        # listen-https: a program run from the shell holds a TLS client that may not present the device, so its
+        # listener is refused, said once, and skipped; init's boot service may (104000-KRN-0359). listen-http listens.
+        require(log, "[UNRED] NOT LISTENING ON TCP 8443: TLS LISTEN DENIED")
+        require(log, "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
+        assert log.count("NOT LISTENING ON TCP 8443") == 1, log[-2000:]
         # A plain request: rewritten to the origin form, its own Host, no proxy header, Connection: close.
         got = ask(f"GET http://10.0.2.2:{port}/plain?x=1 HTTP/1.1\r\nHost: other\r\nProxy-Authorization: Basic eA==\r\n\r\n".encode())
         assert got.startswith(b"HTTP/1.0 200") or got.startswith(b"HTTP/1.1 200"), got[:300]
@@ -15488,6 +15494,9 @@ def proxy_check(args, disk):
             backends.append(backend)
         assert sorted(backends) == sorted([port, port2]), ("the pool's members take turns", backends)
         assert ask(b"GET /else HTTP/1.1\r\nHost: other.test\r\n\r\n", to=reverse).startswith(b"HTTP/1.1 404"), "no rule"
+        # listen-http: 301 to the same host on the first HTTPS port, the path and query kept (unred-rs).
+        got = ask(b"GET /app/x?y=1 HTTP/1.1\r\nHost: site.test:8081\r\n\r\n", to=redirect)
+        assert got.startswith(b"HTTP/1.1 301 ") and b"\r\nLocation: https://site.test:8443/app/x?y=1\r\n" in got, got[:300]
         # An https upstream: TLS through tls, its certificate checked against the roots for 10.0.2.2.
         got = ask(b"GET /secure/s?x=1 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse)
         assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), (got[-300:], vm.program_logs(pid, "/secure", tries=8)[-1500:])
@@ -15592,7 +15601,7 @@ def loopback_check(args, disk):
           "Connection: close, a CONNECT tunnel carried a request both ways, a port the rules do not allow refused 403 and an "
           "https URL without CONNECT 400, each one logged; its reverse proxy (104000-PRX-0002) routed site.test/app into a pool "
           "whose two members took turns, the prefix stripped and X-Forwarded-For set, an https upstream reached through tls with "
-          "its certificate checked, a request whose pool member refused the connection sent again to the other (host-retry), a member put down by its failed active probe so that every request went to the other, and a request no rule names 404; the file changed at the console read again and applied, "
+          "its certificate checked, a request whose pool member refused the connection sent again to the other (host-retry), a member put down by its failed active probe so that every request went to the other, a request no rule names 404, listen-http's 301 to HTTPS, and listen-https refused to a program run from the shell; the file changed at the console read again and applied, "
           "and one that does not parse refused with the last good one in force (104000-PRX-0004)", flush=True)
     frames, leaked = loopback_frames(capture)
     capture.unlink(missing_ok=True)

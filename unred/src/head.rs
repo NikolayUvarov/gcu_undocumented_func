@@ -141,7 +141,7 @@ pub fn routed(head: &[u8]) -> Result<Routed<'_>, Refused> {
 impl Routed<'_> {
     /// The head for the upstream: the route's path and query, the upstream's own Host, the client and its Host in
     /// X-Forwarded-For, -Host and -Proto (as unred-rs's configuration mode forms them), and Connection: close.
-    pub fn upstream(&self, path_and_query: &str, authority: &str, client: &str) -> Vec<u8> {
+    pub fn upstream(&self, path_and_query: &str, authority: &str, client: &str, proto: &str) -> Vec<u8> {
         let mut out = String::new();
         out.push_str(self.lines.method); out.push(' '); out.push_str(path_and_query); out.push(' '); out.push_str(self.lines.version);
         out.push_str("\r\nHost: "); out.push_str(authority); out.push_str("\r\n");
@@ -150,7 +150,17 @@ impl Routed<'_> {
         }
         out.push_str("X-Forwarded-For: "); out.push_str(client);
         out.push_str("\r\nX-Forwarded-Host: "); out.push_str(self.host);
-        out.push_str("\r\nX-Forwarded-Proto: http\r\nConnection: close\r\n\r\n");
+        out.push_str("\r\nX-Forwarded-Proto: "); out.push_str(proto); out.push_str("\r\nConnection: close\r\n\r\n");
         out.into_bytes()
     }
+}
+
+/// `listen-http`'s answer (unred-rs's redirect_location): the same host on the first HTTPS port, 443 left unsaid, with
+/// the request's path and query. A request without Host is refused, as there is nowhere to send it.
+pub fn redirect(head: &[u8], https_port: u16) -> Result<String, Refused> {
+    let r = routed(head)?;
+    if r.host.is_empty() { return Err(refused(400, "a redirect to HTTPS needs Host")); }
+    let host = r.host.rsplit_once(':').filter(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).map_or(r.host, |(h, _)| h);
+    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') { return Err(refused(400, "a Host that is not a name or an address")); }
+    Ok(if https_port == 443 { alloc::format!("https://{host}{}", r.target) } else { alloc::format!("https://{host}:{https_port}{}", r.target) })
 }

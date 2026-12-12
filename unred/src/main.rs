@@ -23,7 +23,8 @@ use mind::idl::tls;
 use mind::ipc::Endpoint;
 use mind::json;
 
-mind::request!(mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS);
+// A console too, so that wm starts it inside console with a window, its log seen there (KRN, round 231).
+mind::request!(mind::process::REQUEST_CONSOLE | mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS);
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
 const TLS: Endpoint = Endpoint(SLOT_TLS);
@@ -54,7 +55,7 @@ fn answer(status: u16, why: &str) -> Vec<u8> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Phase { Head, Opening, Relay, Closing, Again }
+enum Phase { Handshake, Head, Opening, Relay, Closing, Again }
 
 /// The far side of a connection: a TCP socket, or a TLS session through `tls` for an https upstream (104000-PRX-0002),
 /// its certificate checked against the roots for the upstream's name.
@@ -73,9 +74,14 @@ impl Upstream {
     }
 }
 
+/// What a listener serves: the forward proxy, the reverse proxy in plain HTTP or behind TLS, or the redirect to HTTPS.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Serves { Forward, Plain, Https, Redirect }
+
 struct Conn {
-    client: u32, from: (u32, u16), upstream: Option<Upstream>, phase: Phase,
+    client: Upstream, from: (u32, u16), upstream: Option<Upstream>, phase: Phase,
     local: u16, // the reverse proxy's listening port this client came in on; 0 for the forward proxy
+    serves: Serves,
     member: Option<String>, // the pool member it goes to, for its passive health; cleared once it answered
     up: Vec<u8>, down: Vec<u8>, // waiting for the upstream, waiting for the client
     target: String, kind: &'static str, status: u16, why: &'static str,
@@ -95,6 +101,24 @@ struct Plan { tls: bool, host: String, address: u32, port: u16, first: Vec<u8>, 
 const SAME_TARGET_MS: u64 = 1000; // unred-rs's pause before the same target is tried again
 
 impl Conn {
+    // listen-http's 301 to the same host on the first HTTPS port (unred-rs).
+    fn redirected(&mut self, https_port: u16) {
+        let Some(end) = head::end(&self.up) else {
+            if self.up.len() > head::HEAD_MAX { self.refuse(Refused { status: 431, why: "the request head is too large" }); }
+            return;
+        };
+        self.kind = "REDIRECT";
+        match head::redirect(&self.up[..end], https_port) {
+            Ok(location) => {
+                let why = "redirecting to HTTPS";
+                self.down = format!("HTTP/1.1 301 Moved Permanently\r\nServer: mind-unred\r\nLocation: {location}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{why}\n", why.len() + 1).into_bytes();
+                self.target = location;
+                (self.status, self.why, self.phase) = (301, why, Phase::Closing);
+            }
+            Err(r) => self.refuse(r),
+        }
+    }
+
     fn refuse(&mut self, r: Refused) {
         self.down = answer(r.status, r.why);
         (self.status, self.why, self.phase) = (r.status, r.why, Phase::Closing);
@@ -175,7 +199,7 @@ impl Conn {
         };
         let authority = if port == 80 { host.clone() } else { format!("{}:{}", host, port) };
         self.target = format!("{} -> {}{} ({})", self.target, authority, route.path_and_query, dotted(address));
-        let mut first = asked.upstream(&route.path_and_query, &authority, &dotted(self.from.0));
+        let mut first = asked.upstream(&route.path_and_query, &authority, &dotted(self.from.0), if self.serves == Serves::Https { "https" } else { "http" });
         first.extend_from_slice(&rest);
         self.plan = Some(Plan { tls: route.target.tls, host, address, port, first, key });
         if self.retry.as_ref().is_some_and(|r| r.at != 0 && self.plan.as_ref().is_some_and(|p| p.key == r.last) && now() < r.at + SAME_TARGET_MS) {
@@ -300,12 +324,27 @@ fn tls_give(session: u32, from: &mut Vec<u8>) -> Result<usize, ()> {
     }
 }
 
-fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, health: &mut health::Registry, idle_ms: u64, host_retry: u32) -> bool {
+fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, health: &mut health::Registry, idle_ms: u64, host_retry: u32, https_port: u16) -> bool {
     match c.phase {
+        Phase::Handshake => {
+            // An accepted TLS session: the handshake as the server, which tls ends itself after 10 s.
+            let Upstream::Tls(s) = c.client else { return false };
+            match tls::served(TLS, s) {
+                Ok(Ok(_)) => { c.phase = Phase::Head; c.since = now(); }
+                Ok(Err(tls::Error::Again)) => {}
+                other => { mind::println!("[UNRED] TLS SERVED {}:{}: {:?}", dotted(c.from.0), c.from.1, other.map_err(|_| ())); c.why = "the TLS handshake failed"; return false; }
+            }
+        }
         Phase::Head => {
-            match take(c.client, &mut c.up) { Ok(_) => {} Err(()) => { c.why = "the client left before its head"; return false; } }
+            match c.client.take(&mut c.up) { Ok(_) => {} Err(()) => { c.why = "the client left before its head"; return false; } }
             if now() - c.since > HEAD_MS { c.refuse(Refused { status: 408, why: "no whole request head in time" }); }
-            else if c.local == 0 { c.asked(rules); } else { c.routed(router, health, host_retry); }
+            else {
+                match c.serves {
+                    Serves::Forward => c.asked(rules),
+                    Serves::Redirect => c.redirected(https_port),
+                    Serves::Plain | Serves::Https => c.routed(router, health, host_retry),
+                }
+            }
         }
         Phase::Opening => c.opening(router, health),
         Phase::Again => {
@@ -314,20 +353,20 @@ fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, health
         Phase::Relay => {
             let Some(up) = c.upstream else { return false };
             let mut moved = 0;
-            if !c.client_done { match take(c.client, &mut c.up) { Ok(n) => moved += n, Err(()) => c.client_done = true } }
+            if !c.client_done { match c.client.take(&mut c.up) { Ok(n) => moved += n, Err(()) => c.client_done = true } }
             match up.give(&mut c.up) { Ok(n) => { moved += n; c.sent_up += n as u64 } Err(()) => c.upstream_done = true }
             if !c.upstream_done { match up.take(&mut c.down) { Ok(n) => moved += n, Err(()) => c.upstream_done = true } }
             // The response head's first bytes: the member answered, whatever the status.
             if let Some(m) = c.member.take_if(|_| !c.down.is_empty()) { health.success(&m); }
             if c.upstream_done && c.down.is_empty() && c.sent_down == 0 { if let Some(m) = c.member.take() { health.failure(&m, now()); } }
-            match give(c.client, &mut c.down) { Ok(n) => { moved += n; c.sent_down += n as u64 } Err(()) => c.client_done = true }
+            match c.client.give(&mut c.down) { Ok(n) => { moved += n; c.sent_down += n as u64 } Err(()) => c.client_done = true }
             if moved > 0 { c.moved = now(); }
             // Either side gone with nothing left for the other ends the connection; so does a long silence.
             if (c.client_done && c.up.is_empty()) || (c.upstream_done && c.down.is_empty()) { return false; }
             if now() - c.moved > idle_ms { c.why = "idle"; return false; }
         }
         Phase::Closing => {
-            if give(c.client, &mut c.down).is_err() || c.down.is_empty() { return false; }
+            if c.client.give(&mut c.down).is_err() || c.down.is_empty() { return false; }
             if now() - c.moved > 5000 { return false; }
         }
     }
@@ -427,7 +466,7 @@ fn verdict(health: &mut health::Registry, key: &str, healthy: bool, why: &str) {
 
 fn end(c: Conn) {
     if let Some(u) = c.upstream { u.close(); }
-    let _ = socket::close(STACK, c.client);
+    c.client.close();
     let why = if c.why.is_empty() { "done" } else { c.why };
     mind::println!("[UNRED] {} {}:{} -> {}: {} {}, UP {} DOWN {} BYTES, {} MS", c.kind, dotted(c.from.0), c.from.1,
                    if c.target.is_empty() { "-" } else { &c.target }, c.status, why, c.sent_up, c.sent_down, now() - c.since);
@@ -451,11 +490,33 @@ fn parse_config(text: &[u8]) -> Result<config::Config, String> {
 }
 
 // What a configuration's listeners are, to tell a change that waits for a restart.
-fn ports_of(c: &config::Config) -> Vec<(u16, bool)> {
-    let mut ports: Vec<(u16, bool)> = Vec::new();
-    if let Some(f) = &c.forward { ports.push((f.port, false)); }
-    if let Some(r) = &c.reverse { ports.extend(r.ports.iter().map(|p| (*p, true))); }
+fn ports_of(c: &config::Config) -> Vec<(u16, Serves)> {
+    let mut ports: Vec<(u16, Serves)> = Vec::new();
+    if let Some(f) = &c.forward { ports.push((f.port, Serves::Forward)); }
+    if let Some(r) = &c.reverse {
+        ports.extend(r.ports.iter().map(|p| (*p, Serves::Plain)));
+        ports.extend(r.https.iter().map(|p| (*p, Serves::Https)));
+        ports.extend(r.redirect.iter().map(|p| (*p, Serves::Redirect)));
+    }
     ports
+}
+
+// A listener: a TCP socket, or for HTTPS a TLS session listening through tls's server role, which presents the device
+// certificate (tls.wit 1.3). Err: why, and whether trying again may help.
+fn listen(port: u16, serves: Serves) -> Result<u32, (String, bool)> {
+    if serves != Serves::Https {
+        return match socket::tcp_listen(STACK, port, BACKLOG) { Ok(Ok(l)) => Ok(l), other => Err((format!("{:?}", other.map_err(|_| ())), true)) };
+    }
+    let session = match tls::attach(TLS, SLOT_NETWORK) { Ok(Ok(s)) => s, other => return Err((format!("TLS ATTACH {:?}", other.map_err(|_| ())), true)) };
+    match tls::listen(TLS, session, port, BACKLOG) {
+        Ok(Ok(())) => Ok(session),
+        // The TLS client a shell lends a program may not present the device (BADGE_TLS_NO_DEVICE): init's may.
+        Ok(Err(tls::Error::Denied)) => {
+            let _ = tls::close(TLS, session);
+            Err((String::from("TLS LISTEN DENIED: NO LISTENING GRANT FOR THE PORT, NO DEVICE KEY, OR A TLS CLIENT THAT MAY NOT PRESENT THE DEVICE (A PROGRAM RUN FROM THE SHELL)"), false))
+        }
+        other => { let _ = tls::close(TLS, session); Err((format!("TLS LISTEN {:?}", other.map_err(|_| ())), true)) }
+    }
 }
 
 mind::entry!(main);
@@ -465,16 +526,16 @@ fn main(_info: &'static BootInfo) {
     let mut text = match read_text() { Ok(t) => t, Err(e) => { mind::println!("[UNRED] {}", e); return; } };
     let config = match parse_config(&text) { Ok(c) => c, Err(e) => { mind::println!("[UNRED] {}", e); return; } };
     // Each listener is a socket of the 8 netstack gives a client; each connection takes two of the rest.
-    let mut ports: Vec<(u16, bool)> = Vec::new(); // (port, reverse)
+    let ports = ports_of(&config);
+    let ports_now = ports.clone(); // as configured, a listener skipped included, to tell a change at a reload
     if let Some(f) = &config.forward {
         mind::println!("[UNRED] FORWARD PROXY: TCP {}, {} ALLOW AND {} DENY PATTERNS, {} CONNECTIONS, IDLE {} S",
                        f.port, f.rules.allow.len(), f.rules.deny.len(), f.connections, f.idle_s);
-        ports.push((f.port, false));
     }
     if let Some(r) = &config.reverse {
-        mind::println!("[UNRED] REVERSE PROXY: TCP {:?}, {} POOL MEMBERS", r.ports, r.router.members().count());
-        ports.extend(r.ports.iter().map(|p| (*p, true)));
+        mind::println!("[UNRED] REVERSE PROXY: TCP {:?}, HTTPS {:?}, REDIRECT {:?}, {} POOL MEMBERS", r.ports, r.https, r.redirect, r.router.members().count());
     }
+    let https_port = config.reverse.as_ref().and_then(|r| r.https.first().copied()).unwrap_or(443);
     if check { mind::println!("[UNRED] THE CONFIGURATION IS GOOD"); return; }
     // A socket is kept for the active probes while they are on.
     let probing = |c: &config::Config| c.reverse.as_ref().is_some_and(|r| r.active.is_some()) as usize;
@@ -485,25 +546,32 @@ fn main(_info: &'static BootInfo) {
     let mut prober = config.reverse.as_ref().and_then(|r| r.active.clone()).map(Prober::new);
     let mut host_retry = config.reverse.as_ref().map_or(0, |r| r.host_retry);
     let mut router = config.reverse.map(|r| r.router).unwrap_or_default();
-    let mut listeners: Vec<(u32, u16, bool)> = Vec::new();
-    for (port, reverse) in ports {
+    let mut listeners: Vec<(u32, u16, Serves)> = Vec::new();
+    for (port, serves) in ports {
         let listener = loop {
-            match socket::tcp_listen(STACK, port, BACKLOG) {
-                Ok(Ok(l)) => break l,
-                other => { mind::println!("[UNRED] NOT LISTENING ON TCP {}: {:?}; AGAIN IN {} S", port, other, AGAIN_MS / 1000); mind::time::sleep(AGAIN_MS); }
+            match listen(port, serves) {
+                Ok(l) => break Some(l),
+                Err((e, true)) => { mind::println!("[UNRED] NOT LISTENING ON TCP {}: {}; AGAIN IN {} S", port, e, AGAIN_MS / 1000); mind::time::sleep(AGAIN_MS); }
+                Err((e, false)) => { mind::println!("[UNRED] NOT LISTENING ON TCP {}: {}", port, e); break None; }
             }
         };
-        mind::println!("[UNRED] LISTENING ON TCP {}", port);
-        listeners.push((listener, port, reverse));
+        let Some(listener) = listener else { continue };
+        mind::println!("[UNRED] LISTENING ON TCP {}{}", port, match serves { Serves::Https => " (HTTPS)", Serves::Redirect => " (REDIRECT TO HTTPS)", _ => "" });
+        listeners.push((listener, port, serves));
     }
     let mut conns: Vec<Conn> = Vec::new();
-    let (mut looked, ports_now): (u64, Vec<(u16, bool)>) = (now(), listeners.iter().map(|&(_, p, r)| (p, r)).collect());
+    let mut looked = now();
     let mut said = String::new(); // the last refusal or read error logged, so that one is not logged every 2 s
     loop {
-        for &(listener, port, reverse) in &listeners {
+        for &(listener, port, serves) in &listeners {
             if conns.len() >= connections { break; }
-            if let Ok(Ok(a)) = socket::tcp_accept(STACK, listener) {
-                conns.push(Conn { client: a.socket, from: (a.address, a.port), upstream: None, phase: Phase::Head, local: if reverse { port } else { 0 }, member: None,
+            let accepted = if serves == Serves::Https {
+                match tls::accept(TLS, listener) { Ok(Ok(a)) => Some((Upstream::Tls(a.session), a.address, a.port, Phase::Handshake)), _ => None }
+            } else {
+                match socket::tcp_accept(STACK, listener) { Ok(Ok(a)) => Some((Upstream::Tcp(a.socket), a.address, a.port, Phase::Head)), _ => None }
+            };
+            if let Some((client, address, from_port, phase)) = accepted {
+                conns.push(Conn { client, from: (address, from_port), upstream: None, phase, local: if serves == Serves::Forward { 0 } else { port }, serves, member: None,
                                   up: Vec::new(), down: Vec::new(), target: String::new(), kind: "REQUEST", status: 0, why: "", since: now(), moved: now(),
                                   sent_up: 0, sent_down: 0, client_done: false, upstream_done: false, retry: None, plan: None });
             }
@@ -511,7 +579,7 @@ fn main(_info: &'static BootInfo) {
         if let Some(p) = prober.as_mut() { p.step(&router, &mut health); }
         let mut i = 0;
         while i < conns.len() {
-            if step(&mut conns[i], &rules, &mut router, &mut health, idle_ms, host_retry) { i += 1; } else { end(conns.swap_remove(i)); }
+            if step(&mut conns[i], &rules, &mut router, &mut health, idle_ms, host_retry, https_port) { i += 1; } else { end(conns.swap_remove(i)); }
         }
         // The file read again when it changed (unred-rs's SIGHUP; MIND has no signals): a good one takes effect for the
         // next connections, a refused one leaves the last good one in force; the listeners change at the next start.
