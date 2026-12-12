@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS, reduced loaded latency and xHCI Live transfer observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [msh foreground wait](requests-APP.md#link-console-msh-waits-for-an-existing-foreground-wm-mob-2026-12-12), [aquarium light on sand](requests-APP.md#light-where-a-beam-reaches-the-sand-mob-2026-12-12), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS, Live Effector heartbeat under load, GMAC restart and xHCI console observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [msh foreground wait](requests-APP.md#link-console-msh-waits-for-an-existing-foreground-wm-mob-2026-12-12), [aquarium controls](requests-APP.md#independent-aquarium-workload-controls-mob-2026-12-12), [aquarium light on sand](requests-APP.md#light-where-a-beam-reaches-the-sand-mob-2026-12-12), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -254,6 +254,43 @@ is still under review, with no native CH340-through-hub result.
 ### Follow-up on the installed board — 2026-12-12
 
 - [205-NET-0120](205-NET-0120-a733-loaded-latency-and-netbench-accounting.md) records the volatile netstack replacement over the checked xHCI CH340 cable. On fc21ab225 with dc6b55e03 the worst loaded RTT across three 16 MiB transfers each way was 13.9 ms. One missing echo before load and a separate unexplained idle spike are recorded there. The improved stack is in RAM until reboot. The default boot remains Ubuntu.
-- The cable tests do not qualify the network agent. [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md) has host and QEMU directory checks. Service file writes and an agent heartbeat need EFF.
+- The earlier cable-only image did not exercise the network agent. See trial 8 below for the joint EFF run.
 - [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md) tracks Ethernet identity and PHY after power loss. The current evidence is from warm starts only.
 - A new link-only Live candidate was packaged locally from the 58a400e2d binaries with 7686737c7 tools (test-only difference). SHA-256 `07f3b9c0d81ee174633e3f35335dc0012c9436f720f20070a492f41b9d037841`, 96 MiB. Slot A readback matched init, vfs_server, netbench and the exact tested netstack. The configuration hashes match trial 6. The ISO reached wm and the aquarium under QEMU virt with ramfb. No installation or hardware result is claimed for that ISO.
+
+### Native Live agent on the A733
+
+2026-12-12, trial 8. Warm SD to NVMe one-shot boot, slot A in a
+read-only RAM volume. Ubuntu remains the default. The joint test branch
+`codex/205-MOB-0023-a733-live-check` at efc9e9103 includes the MOB code
+from cc5f0647e, the EFF service changes and the ISO check from 58a0f6cb1.
+The branch reached fast-test in 3be25941a. This is a hardware result on
+the joint image, independent of the landing of either branch.
+
+| Input | SHA-256 |
+|---|---|
+| UEFI uImage | `856589050d262da0b7dbb55dcaa329f0d0a595f62073fb5e84e45c5551689eb7` |
+| NVMe EFI launcher | `585a56e49531f839ca790a8bc900911f85c2db7395f04e6977954cf5a697c46d` |
+| BOARD.DTB | `360316301b5aa7749677b4edac87964a10f3be99841f6b13df749cc34a30de40` |
+| 96 MiB ISO before local seed provisioning | `48664d6e16c481e4699eb5fe096c6f4e789be8be00bea19e8dab0a6073284230` |
+| kernel | `2922e925b698e9e790b570ae455f2b444af118b085438b6aa6b577f7fb056281` |
+| init | `04594adbfb353f9e525ccd917f12d4fd9a308e0fb0d61fa1978f9a08ffae1c68` |
+| usb_host | `5fd160f415fe5b828ef825a592187e1c5842fad4ce019a03d921389e4d061e84` |
+| a733_gmac | `06378772d28defe30227e917374a41078d38deedeafd29b0ede8c730797b654e` |
+| netstack | `7ff442865aee4bc44c6dae53fbdd3a897a84250114606568fcf3efe425a8cc2e` |
+| effector | `44c9943960ccd066d37241eb6e47bd797796a4e35803707a1a5f7a10a6628f2e` |
+| effector_gw | `a5034945169905700ba075dd86dba8265b474d1c1f79a79f5fa3a6a527d27dbe` |
+
+The prepared partition and boot files were read back before selecting
+the one-shot boot. Operation 12731 shows the monitor's 3440x1440 mode,
+CH340 on DWC3/xHCI, both EHCI and OHCI pairs and the EHCI1 hubs
+1A40:0101 and 2109:2817 with 0BDA:8152 and 046D:082C. No C534 in
+this capture. The Link reported one damaged frame at startup, then
+137/137 deferred bulk operations answered in the first minute (max 6 ms).
+The UTC source was the operator host via CH340 (12730) at 7.057 s.
+
+[The private directories and heartbeat](205-KRN-0353-effector-state-on-a-live-boot.md#joint-live-check)
+and [the loaded and restart measurements](205-DRV-0140-the-a733s-gmac-for-native-effector.md#live-agent-under-load)
+use this same boot. The agent awaits activation and has remote operations
+off. No persistent state, unattended UTC, remote update, rollback, cold
+boot or native NVMe driver is qualified by this trial.
