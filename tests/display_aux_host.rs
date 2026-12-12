@@ -479,6 +479,8 @@ fn usbc_store(e: &mut Engine) -> Store {
     s
 }
 fn release() -> setting::Plan { setting::plan(setting::Setting::Light, setting::Bringup::RELEASE) }
+/// Phase 1's release (213-DRV-0127): sinks read and followed, none lit.
+fn dpcd() -> setting::Plan { setting::plan(setting::Setting::Light, setting::Bringup { usb_c: setting::UsbC::Dpcd, ..setting::Bringup::RELEASE }) }
 
 #[test]
 fn the_usb_c_lines_agree_across_batch_15_aux_and_dp() {
@@ -526,7 +528,7 @@ fn at_start_the_firmwares_usb_c_screen_is_read_over_aux_and_nothing_of_its_pipe_
     let store = usbc_store(&mut e);
     e.ev.clear();
     let (mut say, mut out) = (Lines(vec![]), Lines(vec![]));
-    usbc::at_start(&release(), &store, Some(&mut e), Some(4), &mut say, &mut out);
+    usbc::at_start(&dpcd(), &store, Some(&mut e), Some(4), &mut say, &mut out);
     let allowed: Vec<u32> = AUX3.writes().iter().map(|&(r, i)| reg(r, i)).collect();
     for o in e.written() { assert!(allowed.contains(&o), "{:05X} written", o); }
     assert!(say.0.iter().any(|l| l.starts_with("DP-2: THE FIRMWARE'S OWN SCREEN (PHY E DRIVES IT): LEFT AS IT IS")), "{:#?}", say.0);
@@ -545,7 +547,7 @@ fn at_start_a_sink_no_one_drives_is_read_and_its_link_chosen_not_lit() {
     dp_sink(&mut e);
     let store = usbc_store(&mut e);
     let (mut say, mut out) = (Lines(vec![]), Lines(vec![]));
-    usbc::at_start(&release(), &store, Some(&mut e), Some(0), &mut say, &mut out);
+    usbc::at_start(&dpcd(), &store, Some(&mut e), Some(0), &mut say, &mut out);
     assert!(say.0.iter().any(|l| l == "DP-2: A SINK NO ONE DRIVES: READ OVER AUX3; NOT LIT IN THIS BUILD"), "{:#?}", say.0);
     assert!(say.0.iter().any(|l| l.starts_with("DP-2: ITS MODE 2560x1600 AT 268500 KHZ WOULD GO OVER HBR x 4 LANES")), "{:#?}", say.0);
     assert!(say.0.iter().any(|l| l.starts_with("DP-1: HPD 3 SENSES NO SINK")));
@@ -566,7 +568,7 @@ fn a_plug_after_boot_is_counted_once_settled_awaited_in_the_alternate_mode_and_r
     e.regs.insert(reg(R::HpdIntStatus, 3), 0);
     e.regs.insert(reg(R::HpdControl, 3), DC_HPD_EN.put(1));
     let mut say = Lines(vec![]);
-    let mut f = usbc::Follow::new(&release(), &mut e, Some(0), &mut say).unwrap();
+    let mut f = usbc::Follow::new(&dpcd(), &mut e, Some(0), [None; 2], &mut say).unwrap();
     assert!(say.0.iter().any(|l| l.starts_with("DP-2: HPD 4 FOLLOWED EVERY 50 MS")), "{:#?}", say.0);
     // The monitor in: the HPD up; the platform enters the alternate mode 30 ms later.
     e.regs.insert(reg(R::HpdIntStatus, 3), 0b10);
@@ -574,7 +576,7 @@ fn a_plug_after_boot_is_counted_once_settled_awaited_in_the_alternate_mode_and_r
     let mut polls = 0;
     while f.plugs == 0 && polls < 40 {
         if polls == 9 { e.alt_at = Some(e.clock + 30_000); }
-        f.poll(&mut e, &mut say, &mut out);
+        f.poll(&mut e, None, &mut say, &mut out);
         e.clock += 50_000;
         polls += 1;
     }
@@ -586,13 +588,13 @@ fn a_plug_after_boot_is_counted_once_settled_awaited_in_the_alternate_mode_and_r
     for o in e.written() { assert!(allowed.contains(&o), "{:05X} written", o); }
     // A blip shorter than the settling is not counted; the unplug is, and named.
     e.regs.insert(reg(R::HpdIntStatus, 3), 0);
-    f.poll(&mut e, &mut say, &mut out);
+    f.poll(&mut e, None, &mut say, &mut out);
     e.clock += 50_000;
     e.regs.insert(reg(R::HpdIntStatus, 3), 0b10);
-    for _ in 0..20 { f.poll(&mut e, &mut say, &mut out); e.clock += 50_000; }
+    for _ in 0..20 { f.poll(&mut e, None, &mut say, &mut out); e.clock += 50_000; }
     assert_eq!((f.plugs, f.unplugs), (1, 0));
     e.regs.insert(reg(R::HpdIntStatus, 3), 0);
-    for _ in 0..20 { f.poll(&mut e, &mut say, &mut out); e.clock += 50_000; }
+    for _ in 0..20 { f.poll(&mut e, None, &mut say, &mut out); e.clock += 50_000; }
     assert_eq!(f.unplugs, 1);
     assert!(say.0.iter().any(|l| l == "DP-2: UNPLUGGED (HPD 4); NOTHING OF IT WAS LIT"), "{:#?}", say.0);
 }
@@ -602,12 +604,12 @@ fn a_replug_of_the_firmwares_usb_c_screen_runs_nothing_and_a_plug_that_never_ent
     let mut e = Engine::new(AUX3).as_used();
     dp_sink(&mut e);
     e.regs.insert(reg(R::HpdControl, 3), DC_HPD_EN.put(1));
-    let mut f = usbc::Follow::new(&release(), &mut e, Some(4), &mut Lines(vec![])).unwrap();
+    let mut f = usbc::Follow::new(&dpcd(), &mut e, Some(4), [None; 2], &mut Lines(vec![])).unwrap();
     let (mut say, mut out) = (Lines(vec![]), Lines(vec![]));
     e.regs.insert(reg(R::HpdIntStatus, 3), 0);
-    for _ in 0..20 { f.poll(&mut e, &mut say, &mut out); e.clock += 50_000; }
+    for _ in 0..20 { f.poll(&mut e, None, &mut say, &mut out); e.clock += 50_000; }
     e.regs.insert(reg(R::HpdIntStatus, 3), 0b10);
-    for _ in 0..20 { f.poll(&mut e, &mut say, &mut out); e.clock += 50_000; }
+    for _ in 0..20 { f.poll(&mut e, None, &mut say, &mut out); e.clock += 50_000; }
     assert_eq!((f.plugs, f.unplugs), (1, 1));
     assert!(say.0.iter().any(|l| l.starts_with("DP-2: UNPLUGGED (HPD 4): THE FIRMWARE'S OWN SCREEN; NOTHING RUN")), "{:#?}", say.0);
     assert!(say.0.iter().any(|l| l.starts_with("DP-2: PLUGGED (HPD 4): THE FIRMWARE'S OWN SCREEN; NOTHING RUN, ITS LINK NOT TRAINED AGAIN")), "{:#?}", say.0);
@@ -618,10 +620,10 @@ fn a_replug_of_the_firmwares_usb_c_screen_runs_nothing_and_a_plug_that_never_ent
     e.regs.insert(reg(R::HpdIntStatus, 3), 0);
     e.regs.insert(reg(R::HpdControl, 3), DC_HPD_EN.put(1));
     e.alt_at = Some(u64::MAX);
-    let mut f = usbc::Follow::new(&release(), &mut e, None, &mut Lines(vec![])).unwrap();
+    let mut f = usbc::Follow::new(&dpcd(), &mut e, None, [None; 2], &mut Lines(vec![])).unwrap();
     e.regs.insert(reg(R::HpdIntStatus, 3), 0b10);
     let mut say = Lines(vec![]);
-    for _ in 0..20 { f.poll(&mut e, &mut say, &mut Lines(vec![])); e.clock += 50_000; }
+    for _ in 0..20 { f.poll(&mut e, None, &mut say, &mut Lines(vec![])); e.clock += 50_000; }
     assert!(say.0.iter().any(|l| l.starts_with("DP-2: NOT IN THE ALTERNATE MODE AFTER ")), "{:#?}", say.0);
     assert!(e.requests.is_empty() && e.written().is_empty());
 }
