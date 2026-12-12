@@ -316,12 +316,12 @@ Numbered on 2026-12-12 as [104000-APP-0183](104000-APP-0183-the-shell-and-the-to
 
 ## Light where a beam reaches the sand (MOB, 2026-12-12)
 
-Numbered on 2026-12-12 as [000-APP-0179](000-APP-0179-light-where-a-beam-reaches-the-sand.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
+Numbered on 2026-12-12 as [000-APP-0179](../issues-done/000-APP-0179-light-where-a-beam-reaches-the-sand.done). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
 ## Independent aquarium workload controls (MOB, 2026-12-12)
 
-Numbered on 2026-12-12 as [000-APP-0180](000-APP-0180-the-aquariums-workload-controls.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
+Numbered on 2026-12-12 as [000-APP-0180](../issues-done/000-APP-0180-the-aquariums-workload-controls.done). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
 ## Bright and soft aquarium palettes (MOB, 2026-12-12)
 
-Numbered on 2026-12-12 as [000-APP-0181](000-APP-0181-bright-and-soft-aquarium-palettes.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
+Numbered on 2026-12-12 as [000-APP-0181](../issues-done/000-APP-0181-bright-and-soft-aquarium-palettes.done). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
