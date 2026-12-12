@@ -48,6 +48,12 @@ pub mod multipart;
 #[allow(dead_code)]
 #[path = "../libmind/src/mastodon.rs"]
 pub mod mastodon;
+#[allow(dead_code)]
+#[path = "../mast/src/cli.rs"]
+pub mod mast_cli;
+#[allow(dead_code)]
+#[path = "../mast/src/tui.rs"]
+pub mod mast_tui;
 
 use http::Source;
 use mastodon::*;
@@ -399,4 +405,165 @@ fn sse_streaming_cut_at_every_byte_boundary() {
         framer.push(core::slice::from_ref(b), &mut raw_events).unwrap();
     }
     assert_eq!(raw_events.len(), 3);
+}
+
+fn make_char_key(ch: char, ctrl: bool) -> keys::Key {
+    let mods = if ctrl { abi::MOD_CTRL } else { 0 };
+    keys::Key(abi::input_event(0, abi::KEY_CHAR, mods, true, ch as u32))
+}
+
+fn make_code_key(key_code: u16) -> keys::Key {
+    keys::Key(abi::input_event(0, key_code, 0, true, 0))
+}
+
+fn grid_text(cells: &[tui::Cell], cols: usize, rows: usize) -> String {
+    let mut out = String::new();
+    for y in 0..rows {
+        for x in 0..cols {
+            out.push(cells[y * cols + x].ch);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn cli_parser_refuses_raw_tokens_and_roundtrips_config_and_cursors() {
+    assert_eq!(
+        mast_cli::parse_args("login https://social.example --token secret").unwrap_err().0,
+        mast_cli::EXIT_REFUSED
+    );
+    assert_eq!(
+        mast_cli::parse_args("login http://plain.example").unwrap_err().0,
+        mast_cli::EXIT_REFUSED
+    );
+    let (_, cmd) = mast_cli::parse_args(
+        "post 'Hello Fediverse' --cw 'spoilers' --visibility unlisted --media ram:plot.png --alt 'Plot'",
+    )
+    .unwrap();
+    match cmd {
+        mast_cli::Command::Post {
+            text,
+            cw,
+            visibility,
+            media,
+            ..
+        } => {
+            assert_eq!(text.as_deref(), Some("Hello Fediverse"));
+            assert_eq!(cw.as_deref(), Some("spoilers"));
+            assert_eq!(visibility, Visibility::Unlisted);
+            assert_eq!(
+                media,
+                vec![(String::from("ram:plot.png"), Some(String::from("Plot")))]
+            );
+        }
+        other => panic!("unexpected cmd: {other:?}"),
+    }
+
+    let cfg = mast_cli::AccountConfig {
+        alias: String::from("default"),
+        instance_base: String::from("https://10.0.2.2:19443"),
+        host: String::from("10.0.2.2"),
+        address: mast_cli::parse_ipv4("10.0.2.2"),
+        port: 19443,
+        pin: None,
+        client_id: String::from("cid_abc"),
+        acct: String::from("alice"),
+        display_name: String::from("Alice"),
+        max_characters: 500,
+    };
+    let decoded = mast_cli::AccountConfig::decode(&cfg.encode()).unwrap();
+    assert_eq!(decoded, cfg);
+
+    let cursors = vec![(
+        String::from("home"),
+        Some(String::from("109001")),
+        Some(String::from("109020")),
+    )];
+    assert_eq!(
+        mast_cli::decode_cursors(&mast_cli::encode_cursors(&cursors)),
+        cursors
+    );
+}
+
+#[test]
+fn tui_cw_folding_thread_open_char_counter_and_idempotency_lock() {
+    let cw_status_json = r#"{
+        "id": "9901",
+        "created_at": "2026-12-12T02:40:00.000Z",
+        "spoiler_text": "Plot twist warning",
+        "sensitive": true,
+        "visibility": "public",
+        "account": { "id": "1", "username": "alice", "acct": "alice", "display_name": "Alice" },
+        "content": "<p>SECRET_CW_BODY_LINE 🚀</p>"
+    }"#
+    .as_bytes();
+    let st = decode_status(&MastJson::from_bytes_local(cw_status_json).unwrap(), None, true).unwrap();
+
+    let mut screen = mast_tui::MastScreen::new(String::from("@alice (social.test)"), 50);
+    screen.set_statuses(vec![st], Some(String::from("9900")), false);
+
+    let (cols, rows) = (100, 28);
+    let mut cells = vec![tui::Cell::BLANK; cols * rows];
+    {
+        let mut grid = tui::Grid::new(&mut cells, cols, rows);
+        screen.draw(&mut grid, &tui::DARK);
+    }
+    let initial = grid_text(&cells, cols, rows);
+    assert!(initial.contains("[CW: Plot twist warning — Enter to unfold]"));
+    assert!(
+        !initial.contains("SECRET_CW_BODY_LINE"),
+        "CW body must stay hidden until Enter! screen=\n{initial}"
+    );
+
+    // First Enter unfolds the CW in place without leaving the timeline.
+    assert_eq!(
+        screen.key(make_code_key(abi::KEY_ENTER), 1),
+        mast_tui::MastAction::None
+    );
+    {
+        let mut grid = tui::Grid::new(&mut cells, cols, rows);
+        screen.draw(&mut grid, &tui::DARK);
+    }
+    let unfolded = grid_text(&cells, cols, rows);
+    assert!(unfolded.contains("SECRET_CW_BODY_LINE <U+1F680>"));
+
+    // Second Enter on the now-unfolded post opens the Thread Context view.
+    assert_eq!(
+        screen.key(make_code_key(abi::KEY_ENTER), 2),
+        mast_tui::MastAction::OpenThread(String::from("9901"))
+    );
+
+    // Press 'c' to open Compose, type text, verify live character counter & Idempotency-Key single-submit lock (MC-6.6).
+    assert_eq!(screen.key(make_char_key('c', false), 0x1234), mast_tui::MastAction::None);
+    for ch in "Hello Mastodon!".chars() {
+        screen.key(make_char_key(ch, false), 0x1234);
+    }
+    {
+        let mut grid = tui::Grid::new(&mut cells, cols, rows);
+        screen.draw(&mut grid, &tui::DARK);
+    }
+    let compose_text = grid_text(&cells, cols, rows);
+    assert!(
+        compose_text.contains("15/50 chars"),
+        "compose_text=\n{compose_text}"
+    );
+
+    let act1 = screen.key(make_char_key('s', true), 0x1234);
+    let idem_first = match act1 {
+        mast_tui::MastAction::SubmitPost(d) => d.idempotency_key,
+        other => panic!("expected SubmitPost, got {other:?}"),
+    };
+    // Duplicate Ctrl+S while in-flight is suppressed by the single-submit lock!
+    assert_eq!(
+        screen.key(make_char_key('s', true), 0x1234),
+        mast_tui::MastAction::None
+    );
+    // If network fails and lock is released for retry, the SAME Idempotency-Key is preserved (MC-6.6)!
+    screen.release_compose_lock();
+    let act_retry = screen.key(make_char_key('s', true), 0x9999);
+    match act_retry {
+        mast_tui::MastAction::SubmitPost(d) => assert_eq!(d.idempotency_key, idem_first),
+        other => panic!("expected retry SubmitPost, got {other:?}"),
+    }
 }

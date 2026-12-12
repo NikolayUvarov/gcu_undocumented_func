@@ -12719,6 +12719,348 @@ def www_check(args, disk):
           "fetches, and full-screen TUI in wm (links, history, search, form edit/submit, save, clean quit) (255-COM-0008)", flush=True)
 
 
+def mast_check(args, disk):
+    """254-COM-0013: `mast` Mastodon / Fediverse console and full-screen `mind::tui` client on MIND Core against
+    `tests/mastodon_stub.py` over TLS 1.3 (`tlsroots.pem`, isolated `parse` session MC-11.11, `keystore` OAuth secrets
+    000-NET-0045): no-E2EE disclaimer (MC-12.3); raw `--token` on argv refused (MC-10.3); plain HTTP, ungranted host
+    (MC-11.6) and untrusted TLS certificate refused; `--token-file` login + `logout` (`/oauth/revoke`); full OAuth 2.0 +
+    RFC 7636 PKCE (`S256`) login; `timeline` + `--next` HTTP `Link` pagination without ID guessing; hostile HTML/script/
+    hidden stripping + zero subresource canary hits (MC-11.5); `thread` context; `post` with `202 Accepted` multipart
+    media + alt text, character-limit check and `Idempotency-Key` deduplication (MC-6.6); `edit`, `delete`, `boost`,
+    `fav`, `bookmark`, `follow`, `notifications`, `search`, `media-get` SHA-256, live SSE `stream`, and full-screen
+    `mind::tui` in `wm` (folded CW unfolded on Enter, thread context, fav/boost/media save, live SSE update, compose with
+    live `<N>/<max_characters>` counter + `Ctrl+S` single-submit lock)."""
+    import urllib.request
+
+    work = Path(tempfile.mkdtemp(prefix="mind-mast-"))
+    _certificates(work)
+    _roots_with_test_ca(work, disk)
+
+    ports, socks = [], []
+    for _ in range(4):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        ports.append(s.getsockname()[1])
+        socks.append(s)
+    for s in socks:
+        s.close()
+    https_port, canary_port, rogue_port, ungranted_port = ports
+
+    seed_token = "mast_seed_secret_tok_0123456789abcdef"
+    media_501_bytes = bytes((i * 53 + 19) & 0xFF for i in range(512))
+    media_501_sha = hashlib.sha256(media_501_bytes).hexdigest()
+    upload_bytes = b"\x89PNG\r\n\x1a\nmind-mast-upload-payload-0123456789"
+
+    (disk / "seed.tok").write_text(seed_token + "\n")
+    (disk / "upload.png").write_bytes(upload_bytes)
+
+    state_path = work / "mast-state.json"
+    rogue_state_path = work / "mast-rogue-state.json"
+    stub_script = str(ROOT / "tests" / "mastodon_stub.py")
+
+    srv = subprocess.Popen(
+        [sys.executable, stub_script,
+         "--https-listen", f"127.0.0.1:{https_port}",
+         "--canary-listen", f"127.0.0.1:{canary_port}",
+         "--cert", str(work / "server.pem"), "--key", str(work / "server.key"),
+         "--state-json", str(state_path),
+         "--seed-token", seed_token,
+         "--max-chars", "120"],
+        stderr=subprocess.PIPE, text=True
+    )
+    rogue = subprocess.Popen(
+        [sys.executable, stub_script,
+         "--https-listen", f"127.0.0.1:{rogue_port}",
+         "--cert", str(work / "rogue.pem"), "--key", str(work / "rogue.key"),
+         "--state-json", str(rogue_state_path)],
+        stderr=subprocess.PIPE, text=True
+    )
+    for proc, label in ((srv, "mastodon_stub"), (rogue, "rogue mastodon_stub")):
+        started = ""
+        while "MASTODON_STUB SERVING:" not in started:
+            line = proc.stderr.readline()
+            assert line, f"{label} did not start: {started}"
+            started += line
+        threading.Thread(target=lambda p=proc: p.stderr.read(), daemon=True).start()
+
+    # Grant mast access to https_port, canary_port (proving 0 canary hits comes from mast itself), and rogue_port;
+    # leave ungranted_port ungranted (MC-11.6).
+    (disk / "netpolicy.txt").write_text(
+        f"# mast flow grants\n"
+        f"mast 10.0.2.2 tcp {https_port} 600 {4 << 20}\n"
+        f"mast 10.0.2.2 tcp {canary_port} 600 {1 << 20}\n"
+        f"mast 10.0.2.2 tcp {rogue_port} 600 {1 << 20}\n"
+    )
+
+    host_ssl = ssl.create_default_context()
+    host_ssl.check_hostname = False
+    host_ssl.verify_mode = ssl.CERT_NONE
+
+    def host_authorize_pkce(auth_url: str) -> str:
+        q = urllib.parse.urlencode({"url": auth_url})
+        with urllib.request.urlopen(
+            f"https://127.0.0.1:{https_port}/__test/authorize?{q}", context=host_ssl, timeout=10
+        ) as resp:
+            return json.loads(resp.read().decode("utf-8"))["code"]
+
+    def host_inject_sse(text: str):
+        req = urllib.request.Request(
+            f"https://127.0.0.1:{https_port}/__test/inject_sse",
+            data=json.dumps({"text": text}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, context=host_ssl, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+
+    def run_status(cmd_args, timeout=90):
+        out = vm.command(f'msh -c "mast {cmd_args} or {{ print(error) }}"', timeout=timeout)
+        m = re.search(r"mast exited with (\d+)", out)
+        return (int(m[1]) if m else 0), out
+
+    try:
+        # 1. Help & honest transport disclaimer (MC-12.3).
+        require_all(vm.command("help mast", timeout=30), "MC-12.3", "TLS 1.3")
+        require_all(vm.command("mast --help", timeout=30), "MC-12.3", "MC-10.3", "Exit statuses:")
+
+        # 2. Policy & security refusals: raw --token (MC-10.3), plain HTTP, ungranted host (MC-11.6), rogue TLS cert.
+        code, out = run_status(f"login https://10.0.2.2:{https_port} --token leaked_arg")
+        assert code == 1 and "MC-10.3" in out, (code, out)
+        code, out = run_status(f"login http://10.0.2.2:{https_port}")
+        assert code == 1 and "http://" in out, (code, out)
+        code, out = run_status(f"login https://10.0.2.2:{ungranted_port} --token-file seed.tok")
+        assert code == 1 and "MC-11.6" in out, (code, out)
+        code, out = run_status(f"login https://10.0.2.2:{rogue_port} --token-file seed.tok")
+        assert code == 1 and "certificate" in out, (code, out)
+
+        # 3. `--token-file` import into keystore + local logout, plus PKCE login + remote `/oauth/revoke` logout.
+        login_seed = vm.command(
+            f"mast --account seed login https://10.0.2.2:{https_port} --token-file seed.tok", timeout=60
+        )
+        require_all(login_seed, "logged in as @alice", "max_characters=120", "MC-12.3")
+        logout_seed = vm.command("mast --account seed logout", timeout=60)
+        require(logout_seed, "local secrets cleared")
+
+        # 4. Full OAuth 2.0 + RFC 7636 PKCE (S256) login flow into keystore (plus remote `/oauth/revoke` check).
+        prep_tmp = vm.command(
+            f"mast --account pkcetmp login https://10.0.2.2:{https_port} --prepare-pkce", timeout=60
+        )
+        m_tmp = re.search(r"Authorize URL:\s*(\S+)", prep_tmp)
+        assert m_tmp, prep_tmp
+        tmp_code = host_authorize_pkce(m_tmp.group(1))
+        require(vm.command(f"write ram:tmp.code {tmp_code}", timeout=30), "WROTE")
+        require(
+            vm.command(
+                f"mast --account pkcetmp login https://10.0.2.2:{https_port} --code-file ram:tmp.code",
+                timeout=60,
+            ),
+            "logged in as @alice",
+        )
+        require(vm.command("mast --account pkcetmp logout", timeout=60), "remote token revoked: yes")
+        assert json.loads(state_path.read_text())["revoked_count"] == 1
+
+        prep_out = vm.command(
+            f"mast login https://10.0.2.2:{https_port} --prepare-pkce", timeout=60
+        )
+        require_all(prep_out, "OAuth 2.0 + PKCE (S256)", "code_challenge_method=S256")
+        m_url = re.search(r"Authorize URL:\s*(\S+)", prep_out)
+        assert m_url, prep_out
+        oob_code = host_authorize_pkce(m_url.group(1))
+        require(vm.command(f"write ram:pkce.code {oob_code}", timeout=30), "WROTE")
+        pkce_login = vm.command(
+            f"mast login https://10.0.2.2:{https_port} --code-file ram:pkce.code", timeout=60
+        )
+        require_all(pkce_login, "logged in as @alice", "max_characters=120")
+        require_all(vm.command("mast me", timeout=60), "Alice Kernel (@alice)", "max_characters=120")
+
+        # 5. `timeline` + `--next` HTTP `Link` pagination (never guessing IDs) + hostile HTML reduction.
+        tl_p1 = vm.command("mast timeline home --limit 2", timeout=60)
+        require_all(
+            tl_p1,
+            "[1004] Bob Fediverse (@bob@remote.example)",
+            "CW: Kernel benchmark spoiler",
+            "CW_SECRET_BENCHMARK_42 <U+1F680> :mind_crab:",
+            "https://trusted.example/safe <https://evil.example/trap>",
+            "[image 800x600: Benchmark chart]",
+            "x86_64",
+            "Link next max_id=1003",
+        )
+        for forbidden in ("CSS_HIDDEN_PAYLOAD", "script.js", "<script"):
+            assert forbidden not in tl_p1, (forbidden, tl_p1)
+
+        tl_p2 = vm.command("mast timeline home --limit 2 --next", timeout=60)
+        require_all(tl_p2, "[1002]", "PAGE_TWO_ROOT_POST", "[1001]", "PAGE_TWO_GENESIS_POST")
+
+        # 6. `thread` context (`1002` ancestor -> `1003` focal post).
+        th_out = vm.command("mast thread 1003", timeout=60)
+        require_all(th_out, "PAGE_TWO_ROOT_POST", "=== FOCAL POST ===", "Thread descendant reply")
+
+        # 7. Character-limit refusal (> 120 chars), then `post` with 202 multipart media + alt + CW + Idempotency-Key
+        #    deduplication (MC-6.6), `edit`, interactions, `notifications`, `search`, `media-get`, and `delete`.
+        over_text = "X" * 125
+        code, out = run_status(f"post '{over_text}'")
+        assert code == 1 and "exceeds instance character limit" in out, (code, out)
+
+        post1 = vm.command(
+            "mast post 'Hello from MIND Core!' --cw 'Dev note' --visibility unlisted "
+            "--media upload.png --alt 'Uploaded chart' --idempotency-key idem-check-0001",
+            timeout=90,
+        )
+        require_all(post1, "mast: posted [1005]", "unlisted", "[image 640x480: Uploaded chart]")
+        post1_retry = vm.command(
+            "mast post 'Hello from MIND Core!' --cw 'Dev note' --visibility unlisted "
+            "--idempotency-key idem-check-0001",
+            timeout=60,
+        )
+        require(post1_retry, "mast: posted [1005]")
+        assert json.loads(state_path.read_text())["idempotency_dedup_hits"] == 1
+
+        edit_out = vm.command("mast edit 1005 'Edited on MIND Core!' --cw 'Dev note'", timeout=60)
+        require_all(edit_out, "mast: edited [1005]", "Edited on MIND Core!", "(edited)")
+
+        require(vm.command("mast boost 1003", timeout=60), "mast: reblog [1003]")
+        require(vm.command("mast fav 1003", timeout=60), "mast: favourite [1003]")
+        require(vm.command("mast bookmark 1003", timeout=60), "mast: bookmark [1003]")
+        require(vm.command("mast follow @bob@remote.example", timeout=60), "following=true")
+        require_all(vm.command("mast notifications --since 801", timeout=60), "[802] mention", "@bob@remote.example")
+        require_all(vm.command("mast search mindcore", timeout=60), "hashtag #mindcore", "Thread descendant reply")
+
+        require(vm.command("mast media-get 1004 ram:chart.png", timeout=60), "saved 512 bytes to ram:chart.png")
+        require(vm.command("sha256 ram:chart.png", timeout=30), media_501_sha)
+
+        require(vm.command("mast delete 1005", timeout=60), "mast: deleted [1005]")
+
+        # 8. Live SSE `/api/v1/streaming` in CLI (`mast stream`).
+        timer = threading.Timer(1.5, lambda: host_inject_sse("LIVE_CLI_STREAM_POST"))
+        timer.start()
+        stream_out = vm.command("mast stream user --max-events 1 --timeout 25", timeout=60)
+        timer.join(timeout=5)
+        require_all(stream_out, "EVENT update", "LIVE_CLI_STREAM_POST")
+
+        # 9. Invoking TUI without `wm` detects STATE_HIDDEN and exits 2 cleanly.
+        code, out = run_status("")
+        assert code == 2 and "no window manager shows its window" in out, (code, out)
+
+        # 10. Full-screen interactive `mind::tui` mode inside `wm` (`Ctrl+Alt+F5` + `Alt+F`).
+        def on_screen(text, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if any(canon(text) in row for row in rows):
+                    return rows
+                assert time.monotonic() < deadline, (text, rows)
+                time.sleep(1)
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        vm.hmp("sendkey ctrl-alt-f5")
+        vm.serial(enter=False)
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.send_bytes(b"mast\r")
+        vm.logged('"mast"', since, timeout=60)
+        vm.hmp("sendkey alt-f")
+        vm.serial(enter=False)
+        time.sleep(0.7)
+
+        # CW post [1004] is rendered FOLDED initially (`CW_SECRET_BENCHMARK_42` hidden until Enter!).
+        rows = on_screen("Kernel benchmark spoiler")
+        assert any(canon("LIVE_CLI_STREAM_POST") in r for r in rows), rows
+        assert not any(canon("CW_SECRET_BENCHMARK_42") in r for r in rows), (
+            "CW post body leaked before pressing Enter!", rows
+        )
+
+        # Move Down from [1006] (`LIVE_CLI_STREAM_POST`) to [1004] (CW post) and press Enter once to unfold CW!
+        vm.hmp("sendkey down")
+        vm.serial(enter=False)
+        time.sleep(0.3)
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        rows = on_screen("CW_SECRET_BENCHMARK_42")
+        assert any(canon("<U+1F680>") in r for r in rows), rows
+        assert any(canon(":mind_crab:") in r for r in rows), rows
+
+        # Favourite ('f'), boost ('b'), and download media attachment ('d' -> Enter -> ram:501.png).
+        vm.send_bytes(b"f")
+        on_screen("[F*]")
+        vm.send_bytes(b"b")
+        on_screen("[B*]")
+        vm.send_bytes(b"d")
+        on_screen("Save media to path:")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen("Saved 512 bytes to ram:501.png")
+
+        # Move Down to [1003] and press Enter to open Thread Context, then Esc back to timeline.
+        vm.hmp("sendkey down")
+        vm.serial(enter=False)
+        time.sleep(0.3)
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen("Thread Context")
+        on_screen("PAGE_TWO_ROOT_POST")
+        vm.hmp("sendkey esc")
+        vm.serial(enter=False)
+        on_screen("Home Timeline")
+
+        # Live SSE event arrives automatically in open TUI without manual refresh!
+        host_inject_sse("LIVE_TUI_SSE_PUSH")
+        on_screen("LIVE_TUI_SSE_PUSH")
+
+        # Compose ('c') shows live character counter (`9/120 chars`) and publishes via Ctrl+S (`MC-6.6`).
+        vm.send_bytes(b"c")
+        on_screen("0/120 chars")
+        vm.send_bytes(b"TUI post!")
+        on_screen("9/120 chars")
+        vm.hmp("sendkey ctrl-s")
+        vm.serial(enter=False)
+        on_screen("Published post")
+        on_screen("TUI post!")
+
+        # Quit TUI ('q') and close shell window + wm.
+        vm.send_bytes(b"q")
+        time.sleep(0.8)
+        since = len(vm.log)
+        vm.hmp("sendkey alt-w")
+        time.sleep(0.5)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since, timeout=30)
+        time.sleep(0.3)
+        vm.collect()
+        vm.output = ""
+
+        require(vm.command("sha256 ram:501.png", timeout=30), media_501_sha)
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+
+        # 11. Zero automatic subresource fetches and zero token leaks in logs (MC-10.3, MC-11.5).
+        stub_state = json.loads(state_path.read_text())
+        assert stub_state["canary_hits"] == 0, f"mast made an automatic subresource fetch! {stub_state}"
+        assert seed_token not in vm.log, "seed OAuth token leaked to console/system log!"
+        assert "mast_pkce_" not in vm.log, "PKCE OAuth bearer token leaked to console/system log!"
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / "mind-core-mast.log").write_text(vm.log)
+        for proc in (srv, rogue):
+            proc.terminate()
+            proc.wait(timeout=10)
+        shutil.rmtree(work, ignore_errors=True)
+    print("PASS: mast: mast on MIND Core against tests/mastodon_stub.py over HTTPS / TLS 1.3 (isolated parse session "
+          "MC-11.11, keystore secrets 000-NET-0045): OAuth 2.0 + PKCE S256 login & revocation, HTTP Link paging without "
+          "ID guessing, hostile HTML stripped with 0 canary fetches (MC-11.5), 202 multipart media + alt text, "
+          "Idempotency-Key deduplication (MC-6.6), live SSE streaming, and full-screen mind::tui in wm (CW folded until "
+          "Enter, thread context, fav/boost/media save, live SSE update, compose char counter + Ctrl+S) (254-COM-0013)",
+          flush=True)
+
+
 def tone_power(samples, rate, start, hz, seconds=0.04):
     """How much of `hz` the `seconds` (40 ms) of `samples` from `start` hold."""
     window = samples[start:start + int(rate * seconds)]
@@ -24007,6 +24349,9 @@ def main():
                 continue
             if suite == "www":  # www on MIND Core against tests/www_stub.py on the host (255-COM-0008)
                 www_check(args, disk)
+                continue
+            if suite == "mast":  # mast on MIND Core against tests/mastodon_stub.py on the host (254-COM-0013)
+                mast_check(args, disk)
                 continue
             if suite == "sshd":
                 # The SSH server's check alone (112-NET-0072), which the tls suite runs at its end.
