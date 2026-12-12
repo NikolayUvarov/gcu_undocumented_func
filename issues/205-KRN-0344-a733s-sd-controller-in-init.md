@@ -1,6 +1,6 @@
 # 205-KRN-0344 — A733's SD controller in init: the block service's binding and its narrow grants
 
-**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-11: binding/model/QEMU checks; native observation pending) · **Blocked by:** 205-MOB-0025 native USB/serial log capture and bounded write-test region; polling profile uses no interrupt · **Roadmap:** A, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-12: native slot 79 read-only binding observed) · **Blocked by:** 205-MOB-0025 bounded write-test region and recovery · **Roadmap:** A, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -80,4 +80,11 @@ The binding now admits only that exact ten-SPI pinctrl overflow, verifies
 the complete single raw reg tuple and rejects duplicate matching nodes.
 No interrupt or extra MMIO is granted. The fixture now includes the real
 GIC/ten-SPI topology and an unknown discarded IRQ refusal. Other NODE_MORE
-resources remain refused. Native SD reads are still pending.
+resources remain refused. The missing read log was resolved in the next two candidates.
+
+### Native reads — 2026-12-12
+
+After 214422dfb, candidates 2bbef5eab and 665cf9bb2 bound slot 79 and
+read the six reference sectors twice with matching hashes (operations
+12268/12276). See [MOB-0025](205-MOB-0025-a733-mmc-v5p3x.md#native-reads-confirmed--2026-12-12)
+for the card, geometry and LBAs. Writes remain disabled.
