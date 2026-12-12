@@ -18,7 +18,7 @@ use effector_gw::package::{self, Code, Operation, Refused};
 use effector_gw::policy::{self, Ask, Policy};
 use effector_gw::png;
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_APPS, SLOT_DISPLAY, SLOT_FILE, SLOT_LIFECYCLE, SLOT_LOG, SLOT_SYSINFO, SLOT_UPDATE, SLOT_VFS};
-use mind::effector::{BADGE_OWNER, BADGE_SESSION, GATEWAY_DIR, POLICY_FILE, SLOT_READER};
+use mind::effector::{BADGE_OWNER, BADGE_SESSION, GATEWAY_DIR, LIVE_GATEWAY_DIR, POLICY_FILE, SLOT_READER};
 use mind::idl::codec::{List, Text};
 use mind::idl::effector as wit;
 use mind::idl::{display, init, log, sysinfo, update, vfs};
@@ -266,7 +266,8 @@ impl package::Verify for Keys<'_> {
 
 /// The machine as `init`'s grants show it to the gateway. `writer` is the scope `init` made of the policy's `deliver`
 /// root at this start (750-KRN-0120): its root is that directory, so paths are named below it.
-struct Host { reader: Client, writer: Client, private: Client, apps: Client, deliver: Option<String>, audit_failed: bool }
+// `dir`: the private directory, the RAM disk's on a live boot (205-EFF-0042), so the audit there is volatile.
+struct Host { reader: Client, writer: Client, private: Client, apps: Client, deliver: Option<String>, audit_failed: bool, dir: String, volatile: bool }
 
 fn temporary(path: &str) -> String { format!("{}.part", path) }
 
@@ -391,9 +392,9 @@ impl Machine for Host {
 
     fn audit(&mut self, line: &str) -> bool {
         mind::println!("[EFFECTOR_GW] {}", line);
-        let file = format!("{}/audit", GATEWAY_DIR);
+        let file = format!("{}/audit", self.dir);
         if self.private.size(&file).map_or(false, |s| s > AUDIT_MAX as u64) {
-            let old = format!("{}/audit.old", GATEWAY_DIR);
+            let old = format!("{}/audit.old", self.dir);
             let _ = self.private.remove(&old);
             if self.private.rename(&file, &old).is_err() { return false; }
         }
@@ -568,7 +569,20 @@ fn main(_info: &'static BootInfo) {
     // init starts it with `--service` in a mode (750-KRN-0119, 0143); started any other way it serves nothing.
     let service = mind::process::args_str().split_whitespace().any(|a| a == "--service");
     if !service || !present(mind::abi::SLOT_SERVICE) { mind::println!("[EFFECTOR_GW] NOT A SERVICE: init starts it with --service in a mode (750-KRN-0119)"); return; }
-    let mut host = Host { reader: Client::new(SLOT_READER), writer: Client::new(SLOT_FILE), private: Client::new(SLOT_VFS), apps: Client::new(SLOT_APPS), deliver: None, audit_failed: false };
+    // On a live boot init names the private directory on the RAM disk (205-KRN-0353, 205-EFF-0042); no other place.
+    let mut dir = String::from(GATEWAY_DIR);
+    for word in mind::process::args_str().split_whitespace() {
+        match mind::effector::state_word(word, LIVE_GATEWAY_DIR) {
+            Some(Ok(path)) => dir = String::from(path),
+            Some(Err(w)) => { mind::println!("[EFFECTOR_GW] STATE REFUSED: {}: ONLY state={} FROM init ON A LIVE BOOT", w, LIVE_GATEWAY_DIR); return; }
+            None => {}
+        }
+    }
+    let volatile = dir != GATEWAY_DIR;
+    if volatile { mind::println!("[EFFECTOR_GW] THE AUDIT IS VOLATILE IN {}, GONE AT THE NEXT BOOT", dir); }
+    let mut host = Host { reader: Client::new(SLOT_READER), writer: Client::new(SLOT_FILE), private: Client::new(SLOT_VFS), apps: Client::new(SLOT_APPS), deliver: None, audit_failed: false, dir, volatile };
+    // The answer to `state` (effector.wit 2.1), fixed at the start.
+    let place = wit::StatePlace { volatile: host.volatile, directory: Text::new(&host.dir).unwrap_or_default() };
     let (vfs_at_start, mut degraded) = (vfs_pid(&mut host), false);
     // vfs_server ends a scope nobody opened within a minute: the delivery root's and data/apps/ are taken up now, not at
     // their first use (750-EFF-0008).
@@ -710,6 +724,8 @@ fn main(_info: &'static BootInfo) {
                 let state = wit::UpdateState { slot: s.slot, trial: s.trial, running: s.running, recorded: s.recorded, confirmed: s.confirmed, staged: s.staged, failure: Text::new(&s.failure[..end]).unwrap_or_default() };
                 wit::reply_update_state(reply, &state)
             }
+            // Where the private state is, and whether it outlives the boot (205-EFF-0042): any client may ask.
+            wit::Request::State => wit::reply_state(reply, &place),
             wit::Request::ReloadPolicy => {
                 let summary = gw.reload_policy(m, badge).map(|(version, sha, rules, read_ms)| wit::PolicySummary { version, sha256: hex(&sha), rules, read_ms });
                 wit::reply_reload_policy(reply, summary.as_ref().map_err(|f| error(*f)))
