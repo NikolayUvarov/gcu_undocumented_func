@@ -212,3 +212,13 @@ This is a packaging omission, not an identified wm filesystem failure.
 adds the supplied desktop and optional memory policy explicitly at the shared
 root, reads them back from the completed ISO and records their hashes beside
 the binaries. It does not write devices or claim persistent native storage.
+
+### Network trial packaging — 2026-12-12
+
+The 205-DRV-0140 installed Live image had no flow grant or server
+configuration, even though its cable and Ethernet worked. The board
+packager now accepts an explicit pinned token-none endpoint for a
+heartbeat-only trial and an independent netbench peer. It reads back
+the resulting policy and configuration from the ISO, and hashes the
+slot's GMAC and network services. No command policy or agent identity
+is copied. The request for Live private state remains open with KRN/EFF.
