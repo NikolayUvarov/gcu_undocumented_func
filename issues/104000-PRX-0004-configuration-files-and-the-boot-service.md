@@ -1,6 +1,6 @@
 # 104000-PRX-0004 — The proxy's configuration files and its place as a boot service
 
-**Type:** service · **Owner:** `PRX` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Main task:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1
+**Type:** service · **Owner:** `PRX` · **Priority:** P1 · **Status:** in progress (2026-12-12) · **Blocked by:** — · **Main task:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1
 
 ## Problem
 
@@ -23,3 +23,12 @@
 ## Related
 
 [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md); `_reconcilia/unRedirector-rust` (README.md, MIGRATION.md, docs/).
+
+## Progress (2026-12-12)
+
+- **The file:** `data/unred/config.json` in `unred-rs`'s format, refused by key name, and `unred --check-config` (0001, 0002).
+- **Read again when it changes, every 2 s.** This replaces the plan's "on request": MIND has no SIGHUP, and a call on the service's endpoint waits for the boot service's IDL and grants.
+  - A good file takes effect for the next connections; a refused one leaves the last good one in force.
+  - Changed listeners take effect at the next start.
+  - Checked in `proxy_check`: the file changed at the console applied, and a broken one refused with the last good one kept.
+- **Left:** `config-dir` fragments; the boot service, which waits for `KRN` (requests-KRN.md).

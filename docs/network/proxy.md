@@ -1,8 +1,8 @@
 # The proxy: unRedirector on MIND Core
 
-**Version:** 0.1 (2026-12-12): the forward proxy, 104000-PRX-0001.
+**Version:** 0.2 (2026-12-12): the reverse proxy over plain HTTP, its pools and their passive health, https upstreams (104000-PRX-0002); the configuration read again when it changes (0004). 0.1: the forward proxy (0001).
 
-`unred` is `unRedirector-rust` (`unred-rs`) ported to MIND Core ([104000](../../issues/104000-unredirector-on-mind-core-and-the-proxy-only-mode.md)). This page says what is ported and how it behaves. So far that is the forward proxy, which the proxy-only mode needs. That mode, in which no program but the Effector agent reaches the internet except through the proxy, is not built yet: it needs `NET`'s policy line, loopback in `netstack`, and the clients going through the proxy (`issues/requests-NET.md`).
+`unred` is `unRedirector-rust` (`unred-rs`) ported to MIND Core ([104000](../../issues/104000-unredirector-on-mind-core-and-the-proxy-only-mode.md)). This page says what is ported and how it behaves: the forward proxy, which the proxy-only mode needs, and the reverse proxy over plain HTTP. That mode, in which no program but the Effector agent reaches the internet except through the proxy, is not built yet: it needs `NET`'s policy line, loopback in `netstack`, and the clients going through the proxy (`issues/requests-NET.md`).
 
 ## Where it runs
 
@@ -54,6 +54,35 @@
 - A deny pattern wins over an allow pattern.
 - **A name that resolves to an address that is not public** (this network, the private ranges, loopback, link-local: `mind::network::public`) is not followed unless an allow pattern names that address itself. So a name cannot lead inside.
 
+### The reverse proxy: `listen-proxy-http`, `rules`, `rulesURL`, `balancer-weight`, `balancerHealth`
+
+These keys are read as `unred-rs` reads them (its README and `docs/balancer.md`).
+
+- **`listen-proxy-http`:** `":PORT"` or a list of up to 2. These are the plain HTTP ports of the reverse proxy.
+- **`rules`:** a route key and its target, at most 256.
+  - **Keys:** `host/path`, `:PORT/path` or `host:PORT/path` (with `http://` or `https://` the port is required), or `""`, the last resort.
+  - **The order of matching:** exact `rulesURL` paths first, then rules with the local port (the host's, then the port's own), then the longest literal `host` + `path` prefix.
+  - **Targets:** `http(s)://HOST[:PORT][/path]`. A leading `!` strips the matched prefix; the encoded path and the query are kept.
+- **`balancer-weight`:** a target named here is a pool, flat (`{"http://a": 3, "http://b": 1}`) or in tiers (`{"primary": {…}, "backup": {…}}`).
+  - The choice is a deterministic weighted round robin over the healthy primary members, then the healthy backup, then all of them, so a pool fully down still gets a try.
+  - A weight of 0 turns a member off. A negative weight, an overflowing total, or a member in both tiers is refused.
+- **`balancerHealth.passive`:** `maxFails` (0 is 3) attempts in a row with no response head put a member down for `failTimeoutMs` (0 is 30000).
+  - A response of any status, 5xx too, clears the count.
+  - `recoveryProbe: true` is refused, as in `unred-rs`. `active` with `enabled: true` is refused as not ported yet.
+- **The request:** in origin form, with one `Host` (none only for HTTP/1.0).
+  - It goes on with the route's path and query, the upstream's own `Host`, and `X-Forwarded-For`, `-Host` and `-Proto` as `unred-rs`'s configuration mode sets them. The client's own are not passed on.
+  - Hop-by-hop headers are dropped, and `Connection: close` is set.
+  - A request no rule names is answered 404.
+- **An `https` upstream** is reached through the `tls` service on the proxy's own flow. Its certificate is checked against the roots for its name, as `unred-rs` checks its backends.
+- **Not ported yet:** `file://` targets, `regExpRules`, `configs`, `host-retry`, active health checks (104000-PRX-0003).
+
+### Changing the configuration
+
+`unred-rs` reads its configuration again on SIGHUP. MIND has no signals, so `unred` looks at the file every 2 s.
+- **A changed file that parses** takes effect for the next connections: the forward rules, the routes, the pools' health and the limits.
+- **A file that is refused** leaves the last good one in force, and the log says so once.
+- **Changed listeners** take effect at the next start, and the log says so.
+
 ## What it does with a client
 
 - **The request head:** one per connection, at most 8 KiB and 64 header lines, in printable ASCII. It must be whole within 10 s.
@@ -96,6 +125,6 @@
 - **The proxy-only mode itself**, and loopback, so programs on the machine are its clients (`NET`).
 - **The boot service** (104000-PRX-0004, with `KRN`).
 - **Who the client is:** over loopback the proxy would see only an address. Rules per program wait for the stack to name one.
-- **The reverse proxy, and the rest of `unred-rs`** (104000-PRX-0002, 0003).
+- **The rest of `unred-rs`** (104000-PRX-0003): `file://` targets, `regExpRules`, `configs`, `host-retry`, active health checks, authorisation, limits, the traffic budget, the operator endpoints, WebSocket, the cache, HTTP/2 and HTTP/3.
 - **More than 3 connections at once:** that waits for more sockets a client (264-NET-0118).
 - **A name is resolved with the loop waiting** (up to 3 s), as `socket.wit`'s `resolve` answers only when done.
