@@ -27,7 +27,7 @@ KRN's request of 2026-12-12 on MOB's behalf, "The Effector services' state in `r
 
 - [ ] Host tests: `tests/effector_state_host.rs` (the word), `tests/effector_wire_host.rs` (the heartbeat's field), the IDL fuzzer with `StatePlace`.
 - [ ] The live ISO check, x86_64 and aarch64, with 205-KRN-0353 merged:
-  - the agent with a pinned `token none` configuration writes its state in `ram:system/effector`, says it is volatile, and its heartbeat says so;
+  - the agent with a pinned configuration and a token writes its state in `ram:system/effector`, says it is volatile, and its heartbeat says so;
   - an update is refused;
   - the gateway writes its audit in `ram:system/effector_gw`;
   - the shell sees neither.
@@ -36,3 +36,18 @@ KRN's request of 2026-12-12 on MOB's behalf, "The Effector services' state in `r
 ## Related
 
 [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), 205-MOB-0023, [750-EFF-0006](750-EFF-0006-session-service.md).
+
+## Progress (2026-12-12)
+
+- **The services' side,** on `claude/205-EFF-0042-live-state` (from main): `libmind` `effector::state`, the agent, the gateway and `effector.wit` 2.1.
+  - On a live boot, the agent reaches `ram:` through `fs::use_scope_at`, as `link` does.
+  - Host tests, the whole of `scripts/host_tests.sh`: passed. That covers `effector_state_host`, the heartbeat's field in `effector_wire_host` and `StatePlace` in the IDL fuzzer.
+- **The live check,** on `claude/205-EFF-0042-live-check`: this branch merged with MOB's `codex/205-MOB-0023-a733-qualification` (205-KRN-0353), plus the check in `iso_suite`.
+  - The check's x86 machine has RDRAND, which the agent's ID needs.
+  - It passed in QEMU, `--suites iso`, on x86_64 and on aarch64. That is QEMU only, not the A733.
+- **Told MOB** in `MOB/` on `internal-dev-messages`, with both commits, for the board.
+- **Left:**
+  - the A733's Live boot (MOB);
+  - the check lands with whichever of this branch and 205-KRN-0353 lands second;
+  - the server's field, a task in its tracker;
+  - `effector status` (APP).
