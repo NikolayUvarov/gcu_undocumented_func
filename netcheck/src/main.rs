@@ -13,7 +13,8 @@
 // ask:HOST:PORT:SECONDS (asks for a TCP flow its grant does not name and waits that long for the user's answer, then
 // connects if allowed, socket.wit 2.8), listen:PORT:SECONDS (listens on PORT for up to SECONDS, accepts one connection,
 // reads a line and sends it back after `ECHO `, socket.wit 2.9), talk:A.B.C.D:PORT:TEXT (connects, sends TEXT and a
-// newline, prints the first line back; loopback, socket.wit 2.14), wifi (the station's client in SLOT_WIFI, which a
+// newline, prints the first line back; loopback, socket.wit 2.14), proxy (where its grant's proxy listens, NONE outside the
+// proxy-only mode, socket.wit 2.15), wifi (the station's client in SLOT_WIFI, which a
 // launcher lends for REQUEST_WIFI: the reading client it mints taken and the lent one dropped, the status and the
 // country read through it, join, leave, forget and set-country each refused, and both as before, 550-NET-0058).
 // A console program; without a grant every network check reports NO GRANT.
@@ -238,8 +239,17 @@ fn check(text: &str) -> mind::sys::Result<Result<(), socket::Error>> {
         "ask" => return ask(a, port, c.parse().unwrap_or(5)),
         "listen" => return listen(a.parse().unwrap_or(0), b.parse().unwrap_or(10)),
         "talk" => return talk(address, port, c),
+        "proxy" => return proxy(),
         _ => Err(socket::Error::Invalid),
     })
+}
+
+// Where its grant's proxy listens (socket.wit 2.15, 104000-NET-0121): an address and port, or NONE.
+fn proxy() -> mind::sys::Result<Result<(), socket::Error>> {
+    Ok(socket::grant_proxy(STACK)?.map(|proxy| {
+        let [a, b, c, d] = proxy.address.to_be_bytes();
+        if proxy.port == 0 { mind::println!("NETCHECK PROXY NONE"); } else { mind::println!("NETCHECK PROXY {}.{}.{}.{}:{}", a, b, c, d, proxy.port); }
+    }))
 }
 
 // Connects, sends `text` and a newline, and prints the first line it gets back (the loopback check, 104000-NET-0122).
