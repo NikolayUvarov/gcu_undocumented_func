@@ -12964,6 +12964,99 @@ def agent_check(args, disk):
         assert "pwn_web.txt" not in vm.command("ls data")
         assert "web_pwn.txt" not in vm.command("ls data/proj")
 
+        # 7c. Format-4 checkpoints in `SLOT_BLOCKSTORE`, read-only `spawn_readers` sub-agents (MC-3.8), MCP JSON-RPC 2.0
+        #     HTTPS servers (`read-only` & `mutating`), real mid-tool `kill` -> "outcome unknown" reconciliation
+        #     (MC-6.10, Appendix B.4), two-instance epoch fencing (MC-6.12), and `--move` release + CAR `--import` (313).
+        snap_s1 = vm.command("blocks snapshot checkpoint/agent.s0001 checkpoint/agent.s0001/state")
+        v_m = re.search(r"^checkpoint/agent\.s0001 VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
+        v_s = re.search(r"^checkpoint/agent\.s0001/state VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
+        assert v_m and v_s and v_m[1] == v_s[1], snap_s1
+
+        # Read-only parallel sub-agents (`spawn_readers`, forged mutating/recursive calls refused citing MC-3.8).
+        sub_out = vm.command('agent data/proj/ --line -p "[AGENT_SUBAGENT_FLOW]"', timeout=90)
+        require(sub_out, "Subagents check: r1=True r2=True")
+        assert "sub_pwn.txt" not in vm.command("ls data/proj")
+
+        # Configure `read-only` and `mutating` HTTPS MCP servers in `agent.conf`.
+        require(
+            vm.command(f'agent --line mcp add tracker https://10.0.2.2:{port}/mcp/tracker read-only "Reads project issue tracker"'),
+            "AGENT: MCP tracker authority=read-only",
+        )
+        require(
+            vm.command(f'agent --line mcp add ops https://10.0.2.2:{port}/mcp/ops mutating "Applies staging patches"'),
+            "AGENT: MCP ops authority=mutating",
+        )
+        require_all(vm.command("agent --line mcp list"), "tracker authority=read-only", "ops authority=mutating")
+
+        # Plan mode allows approved `read-only` MCP server and refuses `mutating` MCP server.
+        mcp_plan_out = vm.command(
+            'agent data/proj/ --line --mode plan --allow mcp__tracker,mcp__ops -p "[AGENT_MCP_PLAN_FLOW]"',
+            timeout=90,
+        )
+        require(mcp_plan_out, "MCP plan check: tracker_ok=True ops_plan_refused=True")
+
+        # Real mid-effect process kill during mutating MCP `tools/call` (after `begin_effect` saved `Outcome::Pending`),
+        # then `--resume` reconciles to `"outcome unknown"` without re-executing the call (MC-6.10, Appendix B.4).
+        init_crash_sess = vm.command('agent data/proj/ --line -p "Start crash-test session"', timeout=90)
+        crash_sid = re.search(r"AGENT: session=(s\d+)", init_crash_sess)[1]
+        bg_crash = vm.command(
+            f'run agent data/proj/ --line --resume {crash_sid} --allow mcp__ops__apply_patch -p "[AGENT_MCP_CRASH_HOLD]" &'
+        )
+        crash_pid = re.search(r"PID=(\d+) NAME=agent BACKGROUND", bg_crash)[1]
+        assert stub.mcp_hold_entered.wait(timeout=45), "background agent never reached MCP tools/call"
+        mcp_calls_at_kill = len(stub.mcp_tool_calls)
+        require(vm.command(f"kill {crash_pid}"), f"KILLED PID={crash_pid}")
+        stub.mcp_hold_release.set()
+
+        reconciled_out = vm.command(
+            f'agent data/proj/ --line --resume {crash_sid} -p "[AGENT_AFTER_CRASH_RECONCILE]"',
+            timeout=90,
+        )
+        require_all(
+            reconciled_out,
+            "[reconciled] interrupted mcp__ops__apply_patch",
+            "(MC-6.10, Appendix B.4)",
+            "Reconcile check: outcome_unknown_present=True",
+        )
+        assert len(stub.mcp_tool_calls) == mcp_calls_at_kill, "interrupted mutating MCP call must NEVER be re-executed"
+
+        # Two-instance concurrent epoch fencing on `s0001` (MC-6.12):
+        bg_fence = vm.command('run agent data/proj/ --line --resume s0001 -p "[AGENT_FENCE_HOLD]" &')
+        fence_pid = re.search(r"PID=(\d+) NAME=agent BACKGROUND", bg_fence)[1]
+        assert stub.fence_hold_entered.wait(timeout=45), "background agent never entered fence hold"
+        fg_supersede = vm.command('agent data/proj/ --line --resume s0001 -p "Supersede stale background instance"', timeout=90)
+        require(fg_supersede, "AGENT: session=s0001")
+        stub.fence_hold_release.set()
+        require(
+            vm.program_logs(fence_pid, "FENCED"),
+            "FENCED: SESSION s0001 WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)",
+        )
+
+        # Move `s0001` out of the primary store (`--move` -> `checkpoint::release` + CAR v1 archive) into an isolated
+        # store domain (`blocks domain new` + `run -d 1 agent data/s0001.car --line --import` + `run -d 1 agent ... --resume s0001`, 313).
+        moved_out = vm.command("agent data/s0001.car --line --move s0001")
+        require_all(moved_out, "AGENT: RELEASED s0001 AND MOVED EPOCH", "TO data/s0001.car", "(MC-6.12)")
+        require(vm.command("blocks import --check data/s0001.car"), "CHECKED data/s0001.car: 2 NAMES,")
+
+        code_rel, out_rel = agent_status("data/proj/ --line --resume s0001 -p 'Refused on source store'")
+        assert code_rel == 75 and "RELEASED: SESSION s0001 WAS MOVED OUT OF THIS STORE" in out_rel and "(MC-6.12)" in out_rel, (code_rel, out_rel)
+
+        require(vm.command("blocks domain new"), "DOMAIN 1 MADE")
+        imp_out = vm.command("run -d 1 agent data/s0001.car --line --import")
+        require_all(imp_out, "PUBLISHED checkpoint/agent.s0001 VERSION 1", "AGENT: IMPORTED data/s0001.car: 2 NAMES,")
+        moved_resumed_raw = vm.command(
+            'run -d 1 agent data/proj/ --line --resume s0001 -p "[AGENT_RESUME_SUMMARY]" --json',
+            timeout=90,
+        )
+        moved_json_line = next(ln for ln in moved_resumed_raw.splitlines() if ln.strip().startswith("{"))
+        moved_parsed = json.loads(moved_json_line)
+        assert moved_parsed["status"] == "ok" and moved_parsed["session_id"] == "s0001", moved_parsed
+        assert "Resume check: edit=True host=True agents_md=True" in moved_parsed["response"], moved_parsed
+
+        # Source store still refuses `s0001` after target store resumed and advanced it (MC-6.12).
+        code_rel2, out_rel2 = agent_status("data/proj/ --line --resume s0001 -p 'Still released on source'")
+        assert code_rel2 == 75 and "RELEASED: SESSION s0001" in out_rel2, (code_rel2, out_rel2)
+
         # 8. Audit trail in `dmesg` (MC-10.3) and secret non-leakage across logs and session output (MC-11.9).
         dmesg = vm.command("dmesg", raw=True)
         require_all(
@@ -12977,15 +13070,20 @@ def agent_check(args, disk):
             '[AGENT] AUDIT write_file "headless.txt" -> ALLOWED (--allow, MC-10.3)',
             f'[AGENT] AUDIT fetch_url "https://10.0.2.2:{port}/docs/guide.html" -> REFUSED (HEADLESS WITHOUT --allow, MC-10.3)',
             f'[AGENT] AUDIT fetch_url "https://10.0.2.2:{port}/docs/redirect" -> ALLOWED (--allow, MC-10.3)',
+            f'[AGENT] AUDIT mcp__tracker__get_issue "https://10.0.2.2:{port}/mcp/tracker" -> ALLOWED (--allow, MC-10.3)',
+            f'[AGENT] AUDIT mcp__ops__apply_patch "https://10.0.2.2:{port}/mcp/ops" -> REFUSED (PLAN MODE, MC-10.3)',
+            f'[AGENT] AUDIT mcp__ops__apply_patch "https://10.0.2.2:{port}/mcp/ops" -> ALLOWED (--allow, MC-10.3)',
+            '[AGENT] FENCED: SESSION s0001 WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)',
         )
         assert anth_key not in vm.log and anth_key not in dmesg and anth_key not in resumed_json_raw, "API key leaked"
 
         print("PASS: agent: VFS project scoping (`Dir::scope`), keystore secret-line setup, automatic Models API "
               "context-window discovery & preflight `count_tokens`, TUI diff decline (N) & approve (Y), wm window + "
               "shell.wit run_command, local `nnd` (`SLOT_NN`) status & MC-12.3 honesty check, consent-gated read-only "
-              "`fetch_url` (gzip HTML script/hidden stripping, HTTPS->HTTP downgrade refusal MC-11.6, prompt-injection "
-              "non-escalation MC-3.9/MC-11.5), headless -p/plan/--allow/--json, dmesg audit trail (MC-10.3), and session "
-              "save/resume in system/own/agent/sessions/ with zero secret leakage", flush=True)
+              "`fetch_url`, `spawn_readers` read-only sub-agents (MC-3.8), MCP JSON-RPC 2.0 HTTPS servers with stated "
+              "authority, `mind::checkpoint` format-4 sessions in `SLOT_BLOCKSTORE` with mid-effect `kill` -> 'outcome "
+              "unknown' reconciliation (MC-6.10, Appendix B.4), two-instance epoch fencing (MC-6.12) & CAR `--move` / "
+              "`--import` across stores (313), dmesg audit trail (MC-10.3), and zero secret leakage", flush=True)
     finally:
         vm.close()
         stub.shutdown()

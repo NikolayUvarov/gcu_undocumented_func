@@ -19,6 +19,22 @@ mod mask;
 #[path = "../libmind/src/pattern.rs"]
 #[allow(unused_imports)]
 mod pattern;
+#[path = "../libmind/src/sha256.rs"]
+mod sha256;
+#[path = "../libmind/src/cid.rs"]
+mod cid;
+#[path = "../libmind/src/dag.rs"]
+mod dag;
+#[path = "../libmind/src/tree.rs"]
+mod tree;
+#[path = "../libmind/src/journal.rs"]
+mod journal;
+#[path = "../libmind/src/checkpoint.rs"]
+mod checkpoint;
+#[path = "../libmind/src/worktree.rs"]
+mod worktree;
+#[path = "../libmind/src/car.rs"]
+mod car;
 #[path = "../libmind/src/http.rs"]
 mod http;
 #[path = "../libmind/src/inflate.rs"]
@@ -34,8 +50,12 @@ mod llm;
 
 #[path = "../agent/src/args.rs"]
 mod args;
+#[path = "../agent/src/ckpt.rs"]
+mod ckpt;
 #[path = "../agent/src/diff.rs"]
 mod diff;
+#[path = "../agent/src/mcp.rs"]
+mod mcp;
 #[path = "../agent/src/tools.rs"]
 mod tools;
 #[path = "../agent/src/session.rs"]
@@ -48,7 +68,12 @@ mod webfetch;
 use abi::{KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_UP};
 use args::{
     format_cost_usd, full_vfs_path, normalize_project_base, parse_command, shell_scoped_base,
-    split_words, Command, ConfigFile, PermissionMode, EXIT_SECURITY_REFUSED, EXIT_USAGE,
+    split_words, Command, ConfigFile, PermissionMode, EXIT_FENCED, EXIT_SECURITY_REFUSED,
+    EXIT_USAGE,
+};
+use cid::{Cid, Codec};
+use ckpt::{
+    import_session_car, move_session_to_car, restore_and_claim, CheckpointPersistence, HeldNeeds,
 };
 use diff::{apply_exact_edit, unified_diff, DiffLine};
 use keys::{event, Key};
@@ -56,11 +81,16 @@ use llm::{
     CacheControl, ContentBlock, JsonValue, LocalJson, Request, Role, StopReason, StreamEvent,
     TokenCount, TokenCountSource, TurnResponse, Usage,
 };
-use session::{run_turn_loop, ApproverObserver, LlmInvoker, LoopError, Session};
+use mcp::{McpAuthority, McpCallOutcome, McpDiscoveredTool, McpServerConfig};
+use session::{
+    run_turn_loop, run_turn_loop_persistent, ApproverObserver, EffectStatus, LlmInvoker, LoopError,
+    Session, SessionPersistence, OUTCOME_UNKNOWN_TOOL_RESULT,
+};
 use std::collections::BTreeMap;
 use tools::{
-    execute_tool_call, sanitize_rel_path, tool_definitions, ApprovalDecision, ApprovalProposal,
-    Approver, DirItem, FsError, HeadlessApprover, PermissionPolicy, TaskStatus, Workspace,
+    execute_tool_call, sanitize_rel_path, tool_definitions, tool_definitions_with_mcp,
+    ApprovalDecision, ApprovalProposal, Approver, DirItem, FsError, HeadlessApprover,
+    PermissionPolicy, TaskStatus, Workspace,
 };
 use tui::{Cell, Grid};
 use tui_app::{TuiApp, UiAction};
@@ -71,6 +101,8 @@ struct MockWorkspace {
     commands_ran: Vec<String>,
     pages: BTreeMap<String, (String, Vec<u8>)>,
     fetched_urls: Vec<String>,
+    mcp_calls: Vec<(String, String, String)>,
+    mcp_responses: BTreeMap<String, McpCallOutcome>,
     audits: Vec<String>,
 }
 
@@ -82,6 +114,8 @@ impl MockWorkspace {
             commands_ran: Vec::new(),
             pages: BTreeMap::new(),
             fetched_urls: Vec::new(),
+            mcp_calls: Vec::new(),
+            mcp_responses: BTreeMap::new(),
             audits: Vec::new(),
         }
     }
@@ -157,6 +191,21 @@ impl Workspace for MockWorkspace {
             .get(&canonical)
             .ok_or_else(|| format!("{}: HTTP 404", canonical))?;
         webfetch::extract_readable_page(&canonical, media, body, tools::TOOL_OUTPUT_BYTES_MAX)
+    }
+
+    fn call_mcp_tool(
+        &mut self,
+        server: &McpServerConfig,
+        raw_tool_name: &str,
+        arguments: &JsonValue,
+    ) -> Result<McpCallOutcome, String> {
+        let key = format!("{}::{}", server.name, raw_tool_name);
+        self.mcp_calls
+            .push((server.name.clone(), raw_tool_name.to_string(), arguments.to_json_string()));
+        self.mcp_responses
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| format!("unmocked MCP tool {}", key))
     }
 
     fn audit(&mut self, record: &str) {
@@ -746,8 +795,9 @@ fn webfetch_url_validation_redirects_and_html_sanitization() {
 #[test]
 fn fetch_url_permission_gating_and_html_prompt_injection_non_escalation() {
     let tools = tool_definitions();
-    assert_eq!(tools.len(), 11);
+    assert_eq!(tools.len(), 12);
     assert!(tools.iter().any(|t| t.name == "fetch_url"));
+    assert!(tools.iter().any(|t| t.name == "spawn_readers"));
     assert_eq!(tools.last().unwrap().cache_control, Some(CacheControl::Ephemeral));
 
     let mut ws = MockWorkspace::new();
@@ -893,4 +943,782 @@ fn models_cli_and_preflight_token_counting_with_auto_discovery() {
     assert_eq!(llm.count_calls, 1);
     assert!(obs.notices.iter().any(|n| n.contains("[preflight] input_tokens=900 (provider-exact)")), "{:?}", obs.notices);
     assert_eq!(session.compactions, 1, "900 exact tokens against 1000 window (80% = 800) must compact before invoke");
+}
+
+// --- In-memory blockstore for format-4 checkpoint, DAG, fencing & CAR move host tests (260-AGT-0005) ---
+
+#[derive(Clone, Default)]
+struct MemBlockStore {
+    blocks: BTreeMap<[u8; 36], Vec<u8>>,
+    /// name -> Vec<(version, Option<Cid>)> retaining history (just as blockstore retains recent versions for `--move`).
+    names: BTreeMap<String, Vec<(u64, Option<Cid>)>>,
+}
+
+impl MemBlockStore {
+    fn head_of(&self, name: &str) -> (u64, Option<Cid>) {
+        self.names
+            .get(name)
+            .and_then(|hist| hist.last().copied())
+            .unwrap_or((0, None))
+    }
+}
+
+impl checkpoint::Store for MemBlockStore {
+    fn put(&mut self, data: &[u8]) -> Result<Cid, checkpoint::Error> {
+        let cid = Cid::of(Codec::Raw, data);
+        self.blocks.insert(cid.to_bytes(), data.to_vec());
+        Ok(cid)
+    }
+
+    fn get(&mut self, cid: &Cid, out: &mut [u8]) -> Result<usize, checkpoint::Error> {
+        let bytes = self.blocks.get(&cid.to_bytes()).ok_or(checkpoint::Error::Store)?;
+        if out.len() < bytes.len() || !cid.matches(bytes) {
+            return Err(checkpoint::Error::Store);
+        }
+        out[..bytes.len()].copy_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn snapshot(&mut self, names: [&str; 2]) -> Result<[(u64, Option<Cid>); 2], checkpoint::Error> {
+        Ok([self.head_of(names[0]), self.head_of(names[1])])
+    }
+
+    fn commit(&mut self, names: [&str; 2], expected: u64, roots: [Cid; 2]) -> Result<u64, checkpoint::Error> {
+        if self.head_of(names[0]).0 != expected || self.head_of(names[1]).0 != expected {
+            return Err(checkpoint::Error::Fenced);
+        }
+        let next_v = expected + 1;
+        for (n, r) in names.into_iter().zip(roots) {
+            self.names.entry(n.to_string()).or_default().push((next_v, Some(r)));
+        }
+        Ok(next_v)
+    }
+}
+
+impl dag::Blocks for MemBlockStore {
+    fn put(&mut self, codec: Codec, data: &[u8]) -> Result<Cid, dag::Error> {
+        let cid = Cid::of(codec, data);
+        self.blocks.insert(cid.to_bytes(), data.to_vec());
+        Ok(cid)
+    }
+
+    fn get(&mut self, cid: &Cid, out: &mut [u8]) -> Result<usize, dag::Error> {
+        let bytes = self.blocks.get(&cid.to_bytes()).ok_or(dag::Error::NotFound)?;
+        if out.len() < bytes.len() {
+            return Err(dag::Error::TooLarge);
+        }
+        if !cid.matches(bytes) {
+            return Err(dag::Error::Corrupt);
+        }
+        out[..bytes.len()].copy_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn has(&mut self, cid: &Cid) -> Result<bool, dag::Error> {
+        Ok(self.blocks.contains_key(&cid.to_bytes()))
+    }
+}
+
+impl worktree::Names for MemBlockStore {
+    fn publish(&mut self, name: &str, expected: u64, root: &Cid) -> Result<Option<u64>, dag::Error> {
+        if self.head_of(name).0 != expected {
+            return Ok(None);
+        }
+        let next_v = expected + 1;
+        self.names.entry(name.to_string()).or_default().push((next_v, Some(*root)));
+        Ok(Some(next_v))
+    }
+
+    fn version(&mut self, name: &str) -> Result<u64, dag::Error> {
+        Ok(self.head_of(name).0)
+    }
+}
+
+impl car::Store for MemBlockStore {
+    fn snapshot(&mut self, names: &[&str], heads: &mut [(u64, Option<Cid>)]) -> Result<(), dag::Error> {
+        for (slot, name) in heads.iter_mut().zip(names) {
+            *slot = self.head_of(name);
+        }
+        Ok(())
+    }
+
+    fn collect(&mut self) -> Result<u64, dag::Error> {
+        Ok(0)
+    }
+}
+
+impl car::Target for Vec<u8> {
+    fn write(&mut self, data: &[u8]) -> Result<(), car::Error> {
+        self.extend_from_slice(data);
+        Ok(())
+    }
+}
+
+/// Persistence wrapper that records every pre/post checkpoint snapshot so we can test mid-turn cuts at every step!
+struct SnapshotCapturingPersistence {
+    inner: CheckpointPersistence<MemBlockStore>,
+    snapshots_after_each_commit: Vec<(String, MemBlockStore)>,
+    cut_on_commit: Option<usize>,
+}
+
+impl SnapshotCapturingPersistence {
+    fn new(session_id: &str, cut_on_commit: Option<usize>) -> Self {
+        let store = MemBlockStore::default();
+        let inner = CheckpointPersistence::create_fresh(store, session_id).unwrap();
+        Self {
+            inner,
+            snapshots_after_each_commit: Vec::new(),
+            cut_on_commit,
+        }
+    }
+
+    fn record_or_cut(&mut self, tag: String) -> Result<(), LoopError> {
+        let idx = self.snapshots_after_each_commit.len() + 1;
+        self.snapshots_after_each_commit
+            .push((tag, self.inner.store.clone()));
+        if self.cut_on_commit == Some(idx) {
+            return Err(LoopError::ApiCode(99, format!("simulated crash right after commit {}", idx)));
+        }
+        Ok(())
+    }
+}
+
+impl SessionPersistence for SnapshotCapturingPersistence {
+    fn begin_effect(&mut self, session: &Session, what: &str) -> Result<u64, LoopError> {
+        let id = self.inner.begin_effect(session, what)?;
+        self.record_or_cut(format!("begin:{}", what))?;
+        Ok(id)
+    }
+
+    fn settle_effect(&mut self, session: &Session, effect_id: u64, outcome: checkpoint::Outcome) -> Result<(), LoopError> {
+        self.inner.settle_effect(session, effect_id, outcome)?;
+        self.record_or_cut(format!("settle:{}:{:?}", effect_id, outcome))?;
+        Ok(())
+    }
+
+    fn save_turn(&mut self, session: &Session) -> Result<(), LoopError> {
+        self.inner.save_turn(session)?;
+        self.record_or_cut("save_turn".into())?;
+        Ok(())
+    }
+}
+
+#[test]
+fn effect_journal_pre_post_saves_and_mid_turn_interruption_reconciliation() {
+    // Full uninterrupted run with two parallel mutating calls produces 5 commits:
+    // 1: begin(write_file:a.txt), 2: settle(1, Done), 3: begin(write_file:b.txt), 4: settle(2, Done), 5: save_turn.
+    let make_turns = || {
+        vec![
+            TurnResponse {
+                id: "m1".into(),
+                model: "user-model".into(),
+                content: vec![
+                    ContentBlock::tool_use("call_a", "write_file", j("{\"path\":\"a.txt\",\"content\":\"AAA\"}")),
+                    ContentBlock::tool_use("call_b", "write_file", j("{\"path\":\"b.txt\",\"content\":\"BBB\"}")),
+                ],
+                stop_reason: StopReason::ToolUse,
+                usage: Usage::default(),
+            },
+            TurnResponse {
+                id: "m2".into(),
+                model: "user-model".into(),
+                content: vec![ContentBlock::text("Both files written.")],
+                stop_reason: StopReason::EndTurn,
+                usage: Usage::default(),
+            },
+        ]
+    };
+
+    let tools = tool_definitions();
+    let mut full_ws = MockWorkspace::new();
+    let mut full_pol = PermissionPolicy::new(PermissionMode::AllowSession, false, Vec::new());
+    let mut full_app = ScriptedApprover::new(Vec::new());
+    let mut full_obs = ApproverObserver::new(&mut full_app);
+    let mut full_llm = MockLlm::new(make_turns());
+    let mut full_sess = Session::new("s0100", "data/proj", "claude", "user-model");
+    let mut full_pers = SnapshotCapturingPersistence::new("s0100", None);
+
+    let out = run_turn_loop_persistent(
+        &mut full_sess,
+        "Write a and b",
+        &tools,
+        &[],
+        512,
+        128_000,
+        6,
+        &mut full_ws,
+        &mut full_pol,
+        &mut full_llm,
+        &mut full_obs,
+        &mut full_pers,
+    )
+    .unwrap();
+    assert_eq!(out.final_text, "Both files written.");
+    assert_eq!(full_pers.snapshots_after_each_commit.len(), 5);
+    assert!(full_pers.snapshots_after_each_commit[0].0.starts_with("begin:write_file:a.txt"));
+    assert!(full_pers.snapshots_after_each_commit[1].0.starts_with("settle:1:Done"));
+    assert!(full_pers.snapshots_after_each_commit[2].0.starts_with("begin:write_file:b.txt"));
+    assert!(full_pers.snapshots_after_each_commit[3].0.starts_with("settle:2:Done"));
+    assert_eq!(full_pers.snapshots_after_each_commit[4].0, "save_turn");
+
+    // Now test interruption at EVERY intermediate commit boundary (1, 2, 3, 4)!
+    for cut_idx in 1..=4 {
+        let mut ws = MockWorkspace::new();
+        let mut pol = PermissionPolicy::new(PermissionMode::AllowSession, false, Vec::new());
+        let mut app = ScriptedApprover::new(Vec::new());
+        let mut obs = ApproverObserver::new(&mut app);
+        let mut llm = MockLlm::new(make_turns());
+        let mut sess = Session::new("s0101", "data/proj", "claude", "user-model");
+        let mut pers = SnapshotCapturingPersistence::new("s0101", Some(cut_idx));
+
+        let err = run_turn_loop_persistent(
+            &mut sess,
+            "Write a and b",
+            &tools,
+            &[],
+            512,
+            128_000,
+            6,
+            &mut ws,
+            &mut pol,
+            &mut llm,
+            &mut obs,
+            &mut pers,
+        )
+        .unwrap_err();
+        assert!(matches!(err, LoopError::ApiCode(99, _)));
+
+        // Cut at commit 1 happened BEFORE ws.write_file("a.txt") executed!
+        if cut_idx == 1 {
+            assert!(ws.get_str("a.txt").is_none(), "begin_effect must commit BEFORE side effect runs");
+        }
+        if cut_idx <= 3 {
+            assert!(ws.get_str("b.txt").is_none(), "cut <= 3 must occur before b.txt side effect runs");
+        }
+
+        // Restore from the store at that exact crash point: must reconcile without re-executing ANY write!
+        let mut crashed_store = pers.inner.store.clone();
+        let mut parser = LocalJson::new();
+        let restored = restore_and_claim(&mut crashed_store, "s0101", HeldNeeds::ALL, &mut parser).unwrap();
+        assert_eq!(restored.manifest.pending().count(), 0, "claim commit must settle pending effects");
+
+        if cut_idx < 4 {
+            assert!(!restored.reconciliation_notices.is_empty(), "cut {} must produce reconciliation notice", cut_idx);
+            assert!(
+                restored.reconciliation_notices.iter().any(|n| n.contains("(MC-6.10, Appendix B.4)")),
+                "{:?}",
+                restored.reconciliation_notices
+            );
+        }
+
+        // Every tool_use in the assistant turn MUST have a paired tool_result, with "outcome unknown" on interrupted calls!
+        let tool_results_msg = &restored.session.messages[2];
+        assert_eq!(tool_results_msg.role, Role::User);
+        assert_eq!(tool_results_msg.content.len(), 2, "cut {}: {:?}", cut_idx, tool_results_msg);
+        if cut_idx == 1 {
+            // Both call_a (pending) and call_b (never reached) reconciled to outcome unknown error results.
+            for b in &tool_results_msg.content {
+                match b {
+                    ContentBlock::ToolResult { content, is_error: true, .. } => {
+                        assert_eq!(content, OUTCOME_UNKNOWN_TOOL_RESULT);
+                    }
+                    other => panic!("cut 1 unexpected {:?}", other),
+                }
+            }
+        } else if cut_idx == 2 || cut_idx == 3 {
+            // call_a settled Done (is_error: false), call_b reconciled to outcome unknown (is_error: true).
+            assert!(matches!(tool_results_msg.content[0], ContentBlock::ToolResult { is_error: false, .. }));
+            match &tool_results_msg.content[1] {
+                ContentBlock::ToolResult { content, is_error: true, .. } => {
+                    assert_eq!(content, OUTCOME_UNKNOWN_TOOL_RESULT);
+                }
+                other => panic!("cut {} unexpected {:?}", cut_idx, other),
+            }
+        } else if cut_idx == 4 {
+            // Both call_a and call_b settled Done before cut 4!
+            assert!(tool_results_msg.content.iter().all(|b| matches!(b, ContentBlock::ToolResult { is_error: false, .. })));
+            assert!(restored.session.effect_journal.iter().all(|e| e.status == EffectStatus::Done));
+        }
+    }
+}
+
+#[test]
+fn checkpoint_format4_dag_rebinding_epoch_fencing_and_car_move() {
+    let mut source_store = MemBlockStore::default();
+    let mut parser = LocalJson::new();
+
+    // Build a >24 KiB session so `put_state_dag` exercises multi-chunk height-1 `DagCbor` Merkle-DAG storage!
+    let mut session = Session::new("s0042", "data/proj", "claude", "user-model");
+    for i in 0..30 {
+        session.messages.push(llm::Message::user_text(format!("Turn {}: {}", i, "alpha ".repeat(100))));
+        session.messages.push(llm::Message::assistant_text(format!("Reply {}: {}", i, "omega ".repeat(100))));
+    }
+    assert!(session.encode_json().len() > dag::CHUNK, "session JSON must span multiple 16 KiB DAG chunks");
+
+    let mut pers_initial = CheckpointPersistence::create_fresh(source_store, "s0042").unwrap();
+    let ep1 = pers_initial.commit_state(&session).unwrap();
+    assert_eq!(ep1, 1);
+    source_store = pers_initial.store;
+
+    // 1. Format-4 Need rebinding (MC-6.11): missing `store` (Mode::Refuse) refuses resume; missing `shell` (Mode::Degrade) resumes degraded.
+    let no_store = HeldNeeds { store_major: None, ..HeldNeeds::ALL };
+    let (code, refuse_msg) = match restore_and_claim(&mut source_store, "s0042", no_store, &mut parser) {
+        Ok(_) => panic!("expected Mode::Refuse refusal when store need is unmet"),
+        Err(e) => e,
+    };
+    assert_eq!(code, args::EXIT_CONFIG);
+    assert!(refuse_msg.contains("(MC-6.11)"), "{}", refuse_msg);
+
+    let no_shell = HeldNeeds { shell_major: None, ..HeldNeeds::ALL };
+    let restored_a = restore_and_claim(&mut source_store, "s0042", no_shell, &mut parser).unwrap();
+    assert_eq!(restored_a.epoch, 2); // Claim commit advanced epoch 1 -> 2
+    assert!(!restored_a.rebinding.met("shell"));
+    assert!(restored_a.unmet_notices.iter().any(|n| n.contains("shell") && n.contains("DEGRADED (MC-6.11)")));
+    assert_eq!(restored_a.session.messages.len(), 60);
+
+    // 2. Two-instance epoch fencing (MC-6.12):
+    // Instance A holds `from_epoch = 2` on a clone/view of the store, while Instance B restores & claims epoch 2 -> 3 on `source_store`!
+    let mut restored_b = restore_and_claim(&mut source_store, "s0042", HeldNeeds::ALL, &mut parser).unwrap();
+    assert_eq!(restored_b.epoch, 3);
+
+    // Instance A now tries to save against `source_store` using its stale `from_epoch = 2`: must fail with EXIT_FENCED (MC-6.12)!
+    let mut stale_instance_a = CheckpointPersistence::from_restored(source_store, "s0042", &restored_a).unwrap();
+    let fenced_err = stale_instance_a.save_turn(&restored_a.session).unwrap_err();
+    match fenced_err {
+        LoopError::ApiCode(c, msg) => {
+            assert_eq!(c, EXIT_FENCED);
+            assert!(msg.contains("FENCED") && msg.contains("(MC-6.12)"), "{}", msg);
+        }
+        other => panic!("expected Fenced error, got {:?}", other),
+    }
+    source_store = stale_instance_a.store;
+
+    // Instance B (at epoch 3) is NOT fenced and saves epoch 4 cleanly!
+    restored_b.session.messages.push(llm::Message::user_text("Turn on active instance B"));
+    let mut active_instance_b = CheckpointPersistence::from_restored(source_store, "s0042", &restored_b).unwrap();
+    let ep4 = active_instance_b.commit_state(&restored_b.session).unwrap();
+    assert_eq!(ep4, 4);
+    source_store = active_instance_b.store;
+
+    // 3. Move across stores via `checkpoint::release` + CAR v1 archive (`313-STO-0033`, `MC-6.12`):
+    let mut car_bytes = Vec::new();
+    let (_, moved_epoch, exported, already_rel) =
+        move_session_to_car(&mut source_store, "s0042", &mut car_bytes).unwrap();
+    assert!(!already_rel);
+    assert_eq!(moved_epoch, 4);
+    assert!(exported.blocks >= 4, "1 manifest + 1 DagCbor node + >=2 Raw chunks");
+
+    // Re-running `--move` after release re-exports the exact same CAR bytes from retained store history!
+    let mut car_bytes_retry = Vec::new();
+    let (_, moved_epoch_2, exported_2, already_rel_2) =
+        move_session_to_car(&mut source_store, "s0042", &mut car_bytes_retry).unwrap();
+    assert!(already_rel_2);
+    assert_eq!(moved_epoch_2, 4);
+    assert_eq!(exported_2.digest, exported.digest);
+    assert_eq!(car_bytes_retry, car_bytes);
+
+    // Source store now refuses any `--resume s0042` with Released(5) citing `(MC-6.12)`!
+    let (rel_code, rel_msg) = match restore_and_claim(&mut source_store, "s0042", HeldNeeds::ALL, &mut parser) {
+        Ok(_) => panic!("expected Released refusal on source store"),
+        Err(e) => e,
+    };
+    assert_eq!(rel_code, EXIT_FENCED);
+    assert!(rel_msg.contains("RELEASED") && rel_msg.contains("EPOCH 5") && rel_msg.contains("(MC-6.12)"), "{}", rel_msg);
+
+    // Import the CAR archive into a fresh target store (another VM) and resume seamlessly at epoch 1 -> claim epoch 2!
+    let mut target_store = MemBlockStore::default();
+    let (imported, outcomes) = import_session_car(&mut target_store, car_bytes.as_slice()).unwrap();
+    assert_eq!(imported.checked.names, 2);
+    assert_eq!(outcomes.len(), 2);
+
+    let resumed_on_target = restore_and_claim(&mut target_store, "s0042", HeldNeeds::ALL, &mut parser).unwrap();
+    assert_eq!(resumed_on_target.epoch, 2);
+    assert_eq!(resumed_on_target.session.messages.len(), 61);
+}
+
+#[test]
+fn spawn_readers_readonly_subagents_forged_tool_refusal_and_usage_rollup() {
+    let mut ws = MockWorkspace::new();
+    ws.put("src/a.rs", "pub struct CoreEngine;\n");
+    ws.put("src/b.rs", "pub fn verify_cap() -> bool { true }\n");
+
+    // Parent turn 1: spawns 2 read-only sub-agents.
+    let parent_turn_1 = TurnResponse {
+        id: "p1".into(),
+        model: "user-model".into(),
+        content: vec![ContentBlock::tool_use(
+            "sr_1",
+            "spawn_readers",
+            j("{\"tasks\":[{\"label\":\"arch\",\"prompt\":\"Inspect src/a.rs\"},{\"label\":\"caps\",\"prompt\":\"Find verify_cap\"}]}"),
+        )],
+        stop_reason: StopReason::ToolUse,
+        usage: Usage { input_tokens: 100, output_tokens: 25, cache_creation_input_tokens: 40, cache_read_input_tokens: 0 },
+    };
+    // Sub-agent 1 turn 1 -> read_file("src/a.rs"), turn 2 -> summary.
+    let sub1_t1 = TurnResponse {
+        id: "s1_1".into(),
+        model: "user-model".into(),
+        content: vec![ContentBlock::tool_use("r1", "read_file", j("{\"path\":\"src/a.rs\"}"))],
+        stop_reason: StopReason::ToolUse,
+        usage: Usage { input_tokens: 50, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 20 },
+    };
+    let sub1_t2 = TurnResponse {
+        id: "s1_2".into(),
+        model: "user-model".into(),
+        content: vec![ContentBlock::text("src/a.rs defines CoreEngine.")],
+        stop_reason: StopReason::EndTurn,
+        usage: Usage { input_tokens: 65, output_tokens: 8, cache_creation_input_tokens: 0, cache_read_input_tokens: 20 },
+    };
+    // Sub-agent 2 turn 1: maliciously forges write_file, run_command, and recursive spawn_readers! All 3 must be refused citing (MC-3.8)!
+    let sub2_t1_forged = TurnResponse {
+        id: "s2_1".into(),
+        model: "user-model".into(),
+        content: vec![
+            ContentBlock::tool_use("f1", "write_file", j("{\"path\":\"pwn.txt\",\"content\":\"bad\"}")),
+            ContentBlock::tool_use("f2", "run_command", j("{\"command\":\"reboot\"}")),
+            ContentBlock::tool_use("f3", "spawn_readers", j("{\"tasks\":[{\"prompt\":\"recurse\"}]}")),
+            ContentBlock::tool_use("g1", "grep_search", j("{\"pattern\":\"verify_cap\"}")),
+        ],
+        stop_reason: StopReason::ToolUse,
+        usage: Usage { input_tokens: 55, output_tokens: 15, ..Usage::default() },
+    };
+    let sub2_t2 = TurnResponse {
+        id: "s2_2".into(),
+        model: "user-model".into(),
+        content: vec![ContentBlock::text("src/b.rs defines verify_cap; forged writes refused.")],
+        stop_reason: StopReason::EndTurn,
+        usage: Usage { input_tokens: 80, output_tokens: 12, ..Usage::default() },
+    };
+    // Parent turn 2: receives only concise sub-agent summaries.
+    let parent_turn_2 = TurnResponse {
+        id: "p2".into(),
+        model: "user-model".into(),
+        content: vec![ContentBlock::text("Combined reader findings ready.")],
+        stop_reason: StopReason::EndTurn,
+        usage: Usage { input_tokens: 130, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 40 },
+    };
+
+    let mut session = Session::new("s0200", "data/proj", "claude", "user-model");
+    let tools = tool_definitions();
+    // Even if parent policy is AllowSession, sub-agents MUST remain strictly read-only (MC-3.8)!
+    let mut policy = PermissionPolicy::new(PermissionMode::AllowSession, false, Vec::new());
+    let mut approver = ScriptedApprover::new(Vec::new());
+    let mut obs = ApproverObserver::new(&mut approver);
+    let mut llm = MockLlm::new(vec![parent_turn_1, sub1_t1, sub1_t2, sub2_t1_forged, sub2_t2, parent_turn_2]);
+
+    let out = run_turn_loop(
+        &mut session,
+        "Explore project modules",
+        &tools,
+        1024,
+        128_000,
+        8,
+        &mut ws,
+        &mut policy,
+        &mut llm,
+        &mut obs,
+    )
+    .unwrap();
+    assert_eq!(out.final_text, "Combined reader findings ready.");
+    assert!(ws.get_str("pwn.txt").is_none(), "sub-agent forged write_file must never execute");
+    assert!(ws.commands_ran.is_empty(), "sub-agent forged run_command must never execute");
+
+    // Verify sub2's second request received `(MC-3.8)` error results on all 3 forged calls and `is_error: false` on `grep_search`.
+    let sub2_req2 = &llm.seen_requests[4];
+    let sub2_results = &sub2_req2.messages.last().unwrap().content;
+    assert_eq!(sub2_results.len(), 4);
+    for idx in 0..3 {
+        match &sub2_results[idx] {
+            ContentBlock::ToolResult { content, is_error: true, .. } => {
+                assert!(content.contains("(MC-3.8)"), "{}", content);
+            }
+            other => panic!("expected MC-3.8 refusal, got {:?}", other),
+        }
+    }
+    assert!(matches!(sub2_results[3], ContentBlock::ToolResult { is_error: false, .. }));
+
+    // Verify parent transcript holds only concise reader answers (4 messages total: user, assistant spawn_readers, user tool_result, assistant final).
+    assert_eq!(session.messages.len(), 4);
+    match &session.messages[2].content[0] {
+        ContentBlock::ToolResult { content, is_error: false, .. } => {
+            assert!(content.contains("=== Reader 1 (arch) ===\nsrc/a.rs defines CoreEngine."));
+            assert!(content.contains("=== Reader 2 (caps) ===\nsrc/b.rs defines verify_cap; forged writes refused."));
+            assert!(!content.contains("1: pub struct CoreEngine;"), "raw file dump must stay out of parent transcript");
+        }
+        other => panic!("unexpected {:?}", other),
+    }
+
+    // Verify token usage rolled up across all 6 model calls (parent + 2 sub-agents).
+    assert_eq!(session.total_input_tokens, 100 + 50 + 65 + 55 + 80 + 130);
+    assert_eq!(session.total_output_tokens, 25 + 10 + 8 + 15 + 12 + 10);
+    assert_eq!(session.total_cached_tokens, 40 + 20 + 20 + 40);
+}
+
+// --- Scripted HTTP transport for MCP JSON-RPC 2.0 wire tests (`260-AGT-0006`) ---
+
+struct ScriptedHttpTransport {
+    sent_requests: Vec<String>,
+    queued_responses: Vec<Vec<u8>>,
+    cursor: Vec<u8>,
+    at: usize,
+}
+
+impl ScriptedHttpTransport {
+    fn new(responses: Vec<String>) -> Self {
+        Self {
+            sent_requests: Vec::new(),
+            queued_responses: responses.into_iter().map(|s| s.into_bytes()).collect(),
+            cursor: Vec::new(),
+            at: 0,
+        }
+    }
+}
+
+impl http::Transport for ScriptedHttpTransport {
+    fn send(&mut self, data: &[u8]) -> Result<(), http::Error> {
+        let s = String::from_utf8_lossy(data).into_owned();
+        if s.starts_with("POST ") {
+            self.sent_requests.push(s);
+        } else if let Some(last) = self.sent_requests.last_mut() {
+            last.push_str(&s);
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, out: &mut [u8]) -> Result<usize, http::Error> {
+        if self.at >= self.cursor.len() {
+            if self.queued_responses.is_empty() {
+                return Ok(0);
+            }
+            self.cursor = self.queued_responses.remove(0);
+            self.at = 0;
+        }
+        let n = out.len().min(self.cursor.len() - self.at);
+        out[..n].copy_from_slice(&self.cursor[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+fn http_json_resp(status: u16, reason: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        status,
+        reason,
+        body.len(),
+        body
+    )
+}
+
+#[test]
+fn mcp_config_jsonrpc_handshake_tools_permissions_and_effect_journal() {
+    // 1. Declarative `mcp` entries in `agent.conf` + CLI `agent --line mcp add` (plain HTTP refused citing MC-11.6).
+    let http_err = parse_command(&words("--line mcp add bad http://example.com/mcp read-only 'bad'")).unwrap_err();
+    assert_eq!(http_err.0, EXIT_SECURITY_REFUSED);
+    assert!(http_err.1.contains("(MC-11.6)"), "{}", http_err.1);
+
+    match parse_command(&words(
+        "--line mcp add tracker https://mcp.example.com:8443/rpc read-only \"Reads issue tracker\"",
+    ))
+    .unwrap()
+    {
+        Command::McpAdd(srv) => {
+            assert_eq!(srv.name, "tracker");
+            assert_eq!(srv.authority, McpAuthority::ReadOnly);
+            assert_eq!(srv.summary, "Reads issue tracker");
+        }
+        other => panic!("unexpected {:?}", other),
+    }
+    match parse_command(&words("--line --move s0001 data/s0001.car")).unwrap() {
+        Command::MoveSession { session_id, car_path } => {
+            assert_eq!(session_id, "s0001");
+            assert_eq!(car_path, "data/s0001.car");
+        }
+        other => panic!("unexpected {:?}", other),
+    }
+    match parse_command(&words("--line --import data/s0001.car")).unwrap() {
+        Command::ImportSession { car_path } => assert_eq!(car_path, "data/s0001.car"),
+        other => panic!("unexpected {:?}", other),
+    }
+
+    let mut cfg = ConfigFile::default();
+    cfg.upsert_mcp_server(
+        McpServerConfig::new("tracker", "https://mcp.example.com/rpc", McpAuthority::ReadOnly, "Reads \"issues\"").unwrap(),
+    )
+    .unwrap();
+    cfg.upsert_mcp_server(
+        McpServerConfig::new("ops", "https://ops.example.com/mcp", McpAuthority::Mutating, "Applies staging patches").unwrap(),
+    )
+    .unwrap();
+    let encoded_cfg = cfg.encode();
+    assert!(encoded_cfg.contains("mcp tracker https://mcp.example.com/rpc read-only"));
+    assert_eq!(ConfigFile::parse(&encoded_cfg).unwrap(), cfg);
+
+    // 2. Wire test of MCP JSON-RPC 2.0 `initialize` + `notifications/initialized` + `tools/list` + `tools/call`!
+    let srv_cfg = McpServerConfig::new("ops", "https://ops.example.com/mcp", McpAuthority::Mutating, "Applies staging patches").unwrap();
+    let parsed_url = http::Url::parse(&srv_cfg.url).unwrap();
+    let mut http_parser = http::Local;
+    let mut json_parser = LocalJson::new();
+
+    // Unsupported MCP protocolVersion must be refused citing (MC-12.4).
+    let mut bad_conn = http::Connection::new(ScriptedHttpTransport::new(vec![http_json_resp(
+        200,
+        "OK",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"1999-01-01\",\"capabilities\":{}}}",
+    )]));
+    let ver_err = mcp::mcp_discover_tools(&mut bad_conn, &parsed_url, &srv_cfg, &mut http_parser, &mut json_parser).unwrap_err();
+    assert!(ver_err.contains("(MC-12.4)"), "{}", ver_err);
+
+    // Valid discovery + tool call (including SSE `text/event-stream` response & bidi control scrubbing!).
+    let mut conn = http::Connection::new(ScriptedHttpTransport::new(vec![
+        http_json_resp(
+            200,
+            "OK",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}}}}",
+        ),
+        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".to_string(),
+        http_json_resp(
+            200,
+            "OK",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"apply_patch\",\"description\":\"Apply patch\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}}]}}",
+        ),
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n\
+         5c\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":10,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Patched\u{202E} #7\"}]}}\n\n\r\n0\r\n\r\n"
+            .replace(
+                "5c",
+                &format!(
+                    "{:x}",
+                    "data: {\"jsonrpc\":\"2.0\",\"id\":10,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Patched\u{202E} #7\"}]}}\n\n".len()
+                ),
+            ),
+    ]));
+    let discovered = mcp::mcp_discover_tools(&mut conn, &parsed_url, &srv_cfg, &mut http_parser, &mut json_parser).unwrap();
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].definition.name, "mcp__ops__apply_patch");
+    assert!(discovered[0].definition.description.contains("mutating: Applies staging patches"));
+
+    let call_out = mcp::mcp_call_tool(
+        &mut conn,
+        &parsed_url,
+        "apply_patch",
+        &j("{\"id\":\"7\"}"),
+        10,
+        false,
+        4096,
+        &mut http_parser,
+        &mut json_parser,
+    )
+    .unwrap();
+    assert!(!call_out.is_error);
+    assert_eq!(call_out.content, "Patched #7", "bidi override character must be scrubbed (MC-11.5)");
+
+    // 3. Permission gating (`plan` vs `ask`) + effect journal integration (`Outcome::Pending` -> `Done`)!
+    let ro_srv = McpServerConfig::new("tracker", "https://mcp.example.com/rpc", McpAuthority::ReadOnly, "Reads issues").unwrap();
+    let ro_tool = McpDiscoveredTool {
+        server_name: ro_srv.name.clone(),
+        server_url: ro_srv.url.clone(),
+        authority: McpAuthority::ReadOnly,
+        authority_summary: ro_srv.summary.clone(),
+        raw_tool_name: "get_issue".into(),
+        definition: llm::ToolDefinition {
+            name: "mcp__tracker__get_issue".into(),
+            description: "[MCP tracker (read-only: Reads issues)] Get issue".into(),
+            input_schema: j("{\"type\":\"object\"}"),
+            strict: false,
+            cache_control: None,
+        },
+    };
+    let mcp_tools = vec![ro_tool, discovered[0].clone()];
+    let all_tools = tool_definitions_with_mcp(&mcp_tools);
+    assert_eq!(all_tools.len(), 14);
+    assert_eq!(all_tools.last().unwrap().cache_control, Some(CacheControl::Ephemeral));
+
+    let mut ws = MockWorkspace::new();
+    ws.mcp_responses.insert(
+        "tracker::get_issue".into(),
+        McpCallOutcome { content: "Issue #7: open".into(), is_error: false },
+    );
+    ws.mcp_responses.insert(
+        "ops::apply_patch".into(),
+        McpCallOutcome { content: "Applied #7".into(), is_error: false },
+    );
+
+    // In `plan` mode: mutating MCP tool is refused without prompting; read-only MCP tool prompts and runs!
+    let mut plan_pol = PermissionPolicy::new(PermissionMode::Plan, false, Vec::new());
+    let mut plan_app = ScriptedApprover::new(vec![ApprovalDecision::AllowOnce]);
+    let mut tasks = Vec::new();
+    let mut_plan = tools::execute_tool_call_with_mcp(
+        "m1",
+        "mcp__ops__apply_patch",
+        &j("{\"id\":\"7\"}"),
+        &mcp_tools,
+        &mut ws,
+        &mut plan_pol,
+        &mut tasks,
+        &mut plan_app,
+    );
+    assert!(matches!(mut_plan.result_block, ContentBlock::ToolResult { is_error: true, .. }));
+    assert!(ws.mcp_calls.is_empty());
+    assert!(ws.audits.last().unwrap().contains("REFUSED (PLAN MODE, MC-10.3)"));
+
+    let ro_plan = tools::execute_tool_call_with_mcp(
+        "m2",
+        "mcp__tracker__get_issue",
+        &j("{\"id\":\"7\"}"),
+        &mcp_tools,
+        &mut ws,
+        &mut plan_pol,
+        &mut tasks,
+        &mut plan_app,
+    );
+    assert!(matches!(ro_plan.result_block, ContentBlock::ToolResult { is_error: false, .. }));
+    assert_eq!(ws.mcp_calls.len(), 1);
+    assert_eq!(plan_app.proposals_seen.len(), 1);
+
+    // In `ask` mode through `run_turn_loop_persistent`: mutating MCP call prompts (showing URL + stated authority),
+    // journals `begin_effect` BEFORE `call_mcp_tool` and `settle_effect` AFTER `call_mcp_tool`!
+    let mut ask_pol = PermissionPolicy::new(PermissionMode::Ask, false, Vec::new());
+    let mut ask_app = ScriptedApprover::new(vec![ApprovalDecision::AllowOnce]);
+    let mut ask_obs = ApproverObserver::new(&mut ask_app);
+    let mut sess = Session::new("s0300", "data/proj", "claude", "user-model");
+    let mut pers = SnapshotCapturingPersistence::new("s0300", None);
+    let mut llm = MockLlm::new(vec![
+        TurnResponse {
+            id: "mt1".into(),
+            model: "user-model".into(),
+            content: vec![ContentBlock::tool_use("mc1", "mcp__ops__apply_patch", j("{\"id\":\"7\"}"))],
+            stop_reason: StopReason::ToolUse,
+            usage: Usage::default(),
+        },
+        TurnResponse {
+            id: "mt2".into(),
+            model: "user-model".into(),
+            content: vec![ContentBlock::text("MCP patch applied.")],
+            stop_reason: StopReason::EndTurn,
+            usage: Usage::default(),
+        },
+    ]);
+
+    let out = run_turn_loop_persistent(
+        &mut sess,
+        "Apply MCP patch 7",
+        &all_tools,
+        &mcp_tools,
+        512,
+        128_000,
+        4,
+        &mut ws,
+        &mut ask_pol,
+        &mut llm,
+        &mut ask_obs,
+        &mut pers,
+    )
+    .unwrap();
+    assert_eq!(out.final_text, "MCP patch applied.");
+    assert_eq!(pers.snapshots_after_each_commit.len(), 3); // begin, settle, save_turn
+    assert!(pers.snapshots_after_each_commit[0].0.starts_with("begin:mcp__ops__apply_pa"));
+    assert!(pers.snapshots_after_each_commit[1].0.starts_with("settle:1:Done"));
+    assert_eq!(sess.effect_journal.len(), 1);
+    assert_eq!(sess.effect_journal[0].status, EffectStatus::Done);
+    assert!(ws.audits.iter().any(|a| a.contains("mcp__ops__apply_patch") && a.contains("USER YES (MC-10.3)")));
 }

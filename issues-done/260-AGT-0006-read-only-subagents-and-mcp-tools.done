@@ -1,0 +1,50 @@
+# 260-AGT-0006 — Read-only parallel sub-agents (`spawn_readers`) and Model Context Protocol (`MCP`) HTTPS tool client — done
+
+**Type:** tools (`agent/`, `tests/`, `docs/agents/README.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([260-AGT-0004](../issues/260-AGT-0004-models-token-count-nnd-and-webfetch.md) in the landing queue; [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done) done) · **Main task:** [260](../issues/260-ai-agents-on-the-platform.md) · **Roadmap:** track G (user services); Article 8 · **Constitution:** MC-3.1, MC-3.8, MC-3.9, MC-6.10, MC-8.1, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.4
+
+## Problem
+
+- [260](../issues/260-ai-agents-on-the-platform.md) §5 specifies two capabilities that extend `agent`'s tool loop while keeping every action within stated, bounded authority:
+  1. **Sub-agents for parallel reading:** letting the model delegate up to 4 read-only code/document exploration tasks so intermediate file dumps do not fill the parent context window, while ensuring sub-agents hold strictly read-only authority and cannot escalate or recurse (`MC-3.8`).
+  2. **Model Context Protocol (`MCP`) servers as further tools, each one's authority stated:** letting the user configure HTTPS MCP JSON-RPC 2.0 tool servers with an explicit authority declaration (`read-only` or `mutating` + human summary), enforcing `BADGE_TLS_NO_DEVICE` + flow grants (`MC-11.6`), `SLOT_PARSE` (`MC-11.11`), `plan`/`ask`/`--allow` permission gating, `dmesg` audit logging (`MC-10.3`), `260-AGT-0005` effect journaling for mutating MCP calls (`MC-6.10`), and untrusted output handling (`MC-3.9`, `MC-11.5`).
+
+## Plan
+
+1. **Read-only sub-agents (`spawn_readers` in `agent/src/tools.rs` and `agent/src/session.rs`):**
+   - Offer `spawn_readers` taking 1..=4 sub-tasks (`label`, `prompt`).
+   - Run each sub-agent in an isolated bounded sub-conversation (`MAX_SUBAGENT_TURNS = 6`) exposing only `read_file`, `list_dir`, `find_files` and `grep_files` (`grep_search` alias) within the narrowed `Dir::scope`.
+   - Enforce depth = 1 and strict least privilege (`MC-3.8`): `spawn_readers` is absent from sub-agents, and any forged mutating, shell, network, interactive or MCP tool call returned by a model inside a sub-agent is refused immediately citing `(MC-3.8)`.
+   - Roll all sub-agent token usage into the parent `Session` totals and return only concise sub-agent findings to the parent transcript.
+2. **Model Context Protocol (`MCP`) HTTPS client (`agent/src/mcp.rs`, `agent/src/args.rs`, `agent/src/main.rs`):**
+   - Support declarative MCP entries in `agent.conf` (`mcp <server_name> <https://host[:port]/path> <read-only|mutating> "<authority_summary>"`) and `agent --line mcp add|remove|list`.
+   - Implement MCP JSON-RPC 2.0 over HTTPS (`initialize` with pinned protocol version check per `MC-12.4`, `notifications/initialized`, `tools/list`, `tools/call`) parsed via `SLOT_PARSE` (`MC-11.11`) over `BADGE_TLS_NO_DEVICE` (`MC-11.6`).
+   - Expose discovered tools as `mcp__<server>__<tool>` with their stated authority summary; refuse `mutating` MCP tools in `plan` mode; require user approval in `ask` mode (displaying server URL, stated authority and JSON arguments) or `--allow` in headless `-p`; journal approved `mutating` MCP calls in `260-AGT-0005`'s effect journal (`Outcome::Pending` -> `Done`/`Failed`); scrub control/bidi bytes and feed results back strictly as untrusted data (`MC-11.5`); and audit decisions to `logd` (`MC-10.3`).
+
+## Acceptance criteria
+
+- **Host tests (`tests/agent_host.rs`):**
+  - `spawn_readers` runs multiple read-only sub-agents, rolls up token usage, keeps intermediate reads out of the parent transcript, and refuses forged mutating/recursive tool calls citing `(MC-3.8)`;
+  - MCP config parsing (`http://` refused citing `MC-11.6`), JSON-RPC 2.0 `initialize` + `notifications/initialized` + `tools/list` + `tools/call` (including version check `MC-12.4`), `plan`/`ask`/headless `--allow` permission gating, mutating MCP effect journaling, and untrusted output non-escalation.
+- **QEMU (`x86_64`, `--suites agent`):**
+  - `spawn_readers` delegates read-only project inspection tasks and rolls usage into `AGENT:` summary;
+  - Configured HTTPS MCP servers (`read-only` and `mutating`) complete `initialize` + `tools/list` + `tools/call` against `tests/llm_stub.py`, enforce permission/plan rules, journal mutating calls in `SLOT_BLOCKSTORE`, and log `[AGENT] AUDIT mcp__... (MC-10.3)` in `dmesg`.
+- **Builds & docs:** `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`), `docs/agents/README.md`.
+
+## Resolution
+
+Implemented on `agy/260-AGT-0005-checkpoint-and-subagents` (2026-12-12):
+- **Read-only parallel sub-agents (`agent/src/tools.rs`, `agent/src/session.rs`):**
+  - Added `spawn_readers` accepting 1..=4 read-only sub-tasks (`MAX_SUBAGENT_TURNS = 6`, depth = 1) with only `read_file`, `list_dir`, `find_files` and `grep_files` (`grep_search` alias) inside the project's narrowed `Dir::scope`.
+  - `execute_subagent_readonly_tool_call` refuses any forged mutating, command, network, interactive, recursive or MCP tool call citing `(MC-3.8)`, rolls sub-agent input/output/cached tokens into parent `Session` totals, and returns only concise sub-agent reports to the parent transcript.
+- **Model Context Protocol (`MCP`) HTTPS tool client (`agent/src/mcp.rs`, `agent/src/args.rs`, `agent/src/tools.rs`, `agent/src/main.rs`):**
+  - Added `mcp <name> <https://...> <read-only|mutating> "<summary>"` in `agent.conf` (refusing plain `http://` citing `MC-11.6`) and `agent --line mcp add|remove|list`.
+  - Implemented MCP JSON-RPC 2.0 over HTTPS (`initialize` verifying pinned protocol versions `"2025-03-26"` / `"2024-11-05"` per `MC-12.4`, `notifications/initialized`, `tools/list`, `tools/call` supporting both `application/json` and `text/event-stream` responses) over `BADGE_TLS_NO_DEVICE` and `SLOT_PARSE` (`MC-11.11`).
+  - Qualified tools as `mcp__<server>__<tool>` carrying their stated authority summary; enforced `plan` mode refusal on `mutating` servers, `ask` / `--allow` consent gating, pre/post effect journaling (`260-AGT-0005`, `MC-6.10`) on `mutating` servers, C0/C1/bidi output scrubbing (`MC-11.5`), and `[AGENT] AUDIT mcp__... (MC-10.3)` logging.
+- **Evidence:**
+  - `tests/agent_host.rs` (16/16 passed): `test_spawn_readers_readonly_subagents_refuse_forged_writes_and_roll_up_usage` and `test_mcp_jsonrpc_discovery_call_permissions_and_effect_journal`.
+  - `tests/qemu_smoke.py --suites ask,agent` (`x86_64` PASS): `spawn_readers` sub-agent turn (including forged `write_file` & nested `spawn_readers` refusal citing `MC-3.8`), `agent --line mcp add|list` for `/mcp/tracker` (`read-only`) and `/mcp/ops` (`mutating`), `--mode plan` allowing `tracker` and refusing `ops`, mutating `ops` journaled in `SLOT_BLOCKSTORE`, and `[AGENT] AUDIT mcp__...` verified in `dmesg`.
+  - `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`) passed cleanly; documented in `docs/agents/README.md`.
+
+## Related
+
+[260](../issues/260-ai-agents-on-the-platform.md), [260-AGT-0003](../issues/260-AGT-0003-terminal-coding-agent.md), [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done).
