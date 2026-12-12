@@ -15443,21 +15443,22 @@ def proxy_check(args, disk):
         log += vm.program_logs(pid, "THE LAST GOOD ONE STAYS")
         require(log, "REFUSED: THE FILE not JSON within the reader's bounds; THE LAST GOOD ONE STAYS")
         assert ask(b"GET /app/r9 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse).endswith(b"through the proxy: /r9"), "the last good one stays"
-        # balancerHealth.active (104000-PRX-0002): probes every 300 ms. The member whose port refuses is put down by its
-        # probe, so with no host-retry every request still goes to the other one; the log says so once.
-        probed = json.dumps({"listen-proxy-http": ":8080", "rules": {"site.test/probe": "!http://probe"}, "host-retry": -1,
-                             "balancer-weight": {"http://probe": {f"http://10.0.2.2:{closed}": 1, f"http://10.0.2.2:{port2}": 1}},
-                             "balancerHealth": {"active": {"enabled": True, "path": "/health", "intervalMs": 300, "timeoutMs": 1000}}},
-                            separators=(",", ":"))
+        # balancerHealth.active (104000-PRX-0002): probes of /health (the default) every 300 ms. The member whose port
+        # refuses is put down by its probe, so with no host-retry every request still goes to the other one; the log
+        # says so once. The shell's line holds 256 characters, so the file is short.
+        probed = json.dumps({"listen-proxy-http": ":8080", "rules": {"": "http://p"}, "host-retry": -1,
+                             "balancer-weight": {"http://p": {f"http://10.0.2.2:{closed}": 1, f"http://10.0.2.2:{port2}": 1}},
+                             "balancerHealth": {"active": {"enabled": True, "intervalMs": 300}}}, separators=(",", ":"))
+        assert len(f"write data/unred/config.json {probed}") < 256
         vm.command(f"write data/unred/config.json {probed}", timeout=20)
         log += vm.program_logs(pid, "DOWN: THE PROBE")
         require(log, f"[UNRED] http://10.0.2.2:{closed} DOWN: THE PROBE REFUSED")
         assert any(x[0] == "/health" and x[4] == port2 for x in seen), "the healthy member probed at /health"
         for n in range(3):
-            got = ask(f"GET /probe/p{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
-            assert got.endswith(f"through the proxy: /p{n}".encode()), (got[-300:], vm.program_logs(pid, "/probe", tries=8)[-1500:])
+            got = ask(f"GET /p{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
+            assert got.endswith(f"through the proxy: /p{n}".encode()), (got[-300:], vm.program_logs(pid, f"/p{n}", tries=8)[-1500:])
             assert [x[4] for x in seen if x[0] == f"/p{n}"] == [port2], seen[-5:]
-        log += vm.program_logs(pid, "/probe/p2")
+        log += vm.program_logs(pid, "site.test/p2")
         assert f"http://10.0.2.2:{port2} DOWN" not in log, log[-2000:]
         assert re.search(rf"\[UNRED\] HTTP 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done, UP \d+ DOWN \d+", log), log[-2000:]
         assert re.search(rf"\[UNRED\] TUNNEL 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done", log), log[-2000:]
