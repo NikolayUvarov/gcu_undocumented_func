@@ -338,3 +338,13 @@ the existing program and its input. Check that a command with side effects runs
 once and that no later request receives stale output. A separate
 [Link request](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12)
 covers responsiveness while waiting.
+
+## The shell and the tools in the proxy-only mode (the maintainer, 2026-12-12, for [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md))
+
+**Recorded by:** `EFF`, at the maintainer's request of 2026-12-12.
+
+- **The shell's policy commands** (`netpolicy`, Settings' network page) show whether the mode is on and which program is the proxy. They may add or remove the policy's proxy line for the owner, as for other lines.
+- **The tools that fetch** (`get`, the hub's client, `msg` and the like) keep working through the proxy:
+  - by themselves, once `tls` and `libmind` `http` go through it (the `NET` request);
+  - or reading the grant's proxy.
+  - A tool that cannot says so, with the line that refused it.
