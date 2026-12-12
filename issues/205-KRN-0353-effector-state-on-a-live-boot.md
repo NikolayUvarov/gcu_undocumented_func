@@ -75,6 +75,26 @@ used to qualify the directory boundary. The x86_64 VFS and editor suites also pa
 ordinary RAM format and saving through a scoped client. The service
 and native checks above remain open.
 
+## KRN's review — 2026-12-12
+
+Of 58a400e2d and 7686737c7 on `codex/205-MOB-0023-a733-qualification`: `vfs_server`'s zones, init's `make_dir`, `private_dir_of` and `state=`, and the tests.
+
+**Accepted for landing.** It does what the plan says, and nothing wider:
+
+- `Zone::root` gives `ram:` its own root zones: `RamRoot` for the user's client, `RamReadOnly` for every other badge. Below them `system` is `RamSystem`, which applies the boot root's `PRIVATE` rule: the owner's directory is writable, everything else is hidden.
+- The user cannot make, remove or rename `ram:system`, nor rename anything into it. The walk refuses to make it for a badge that owns no private directory, and `Remove` and `Rename` require `Writable` for the name itself.
+- A FAT short name of a private directory (`EFFECT~1`) is not in `PRIVATE`, so it is hidden too.
+- A listing of `ram:system` is filtered before the page offset. A scope of `ram:` or of `ram:system` keeps the same rules (`Zone::scope`), and a read-only scope stays read-only.
+- `format ram:` is refused while `ram:system` exists. On a live boot init makes it at boot, so the RAM disk cannot be formatted there. Ordinary boots are unchanged.
+- init passes `state=ram:system/<dir>` only on a live boot, and says `PRIVATE VOLATILE STATE` once the directory is made. On other boots the directories stay in the boot root's `system/`.
+
+Notes:
+
+- The ISO suite boots a second, maintenance image. The gate's ISO groups take one boot longer.
+- The services do not read `state=` yet. Until EFF's part lands, the agent on a live boot still finds no writable state, as before. This change alone qualifies no service (MC-12.3).
+
+It may land with 205-KRN-0352 from the same branch. It changes no system-call ABI and no IDL.
+
 ## Related
 
 - [205-KRN-0346](205-KRN-0346-links-files-in-ram-on-a-live-boot.md): link's files in `ram:link/` on a live boot.

@@ -40,7 +40,7 @@
 
 **Done** for x86 on `claude/relaxed-meitner-5bmhpz` (2026-12-11). aarch64's part is [310-STO-0059](310-STO-0059-sha-256-by-aarch64s-sha2-instructions.done): it waits for KRN's bit of `cpu_features`, asked in [requests-KRN.md](../issues/requests-KRN.md).
 
-- **`libmind/src/sha256.rs`, module `ni`:**
+- **`libmind/src/sha256_instructions.rs`, module `ni`:**
   - CPUID is asked once whether SHA, SSSE3 and SSE4.1 are there;
   - whole blocks are hashed by `sha256rnds2`, `sha256msg1` and `sha256msg2` in one asm block. The rounds are adapted from Linux v6.12's `arch/x86/crypto/sha256_ni_asm.S`, Copyright(c) 2015 Intel Corporation, under its BSD option ([THIRD_PARTY.md](../THIRD_PARTY.md), `LICENSES/BSD-3-Clause-sha256-ni.txt`);
   - on the platform's soft-float target the asm names XMM registers the compiler never uses, and the kernel saves them with every task's state. On a host they are declared;
@@ -58,3 +58,7 @@
   - aarch64: the build; network, TLS and Effector; files and the block store;
   - the host tests.
 - **Not claimed:** any real machine running the system, whose speed is not measured here (MC-12.1).
+- **Returned once** (the landing round of 2026-12-12 05:05, candidate 2d5dd37d9): `nrl-lab` includes `sha256.rs` by path under `#![forbid(unsafe_code)]`, and the asm block was in it.
+  - The instructions moved to `libmind/src/sha256_instructions.rs`, which libmind alone includes as its `sha256` (and `tests/cid_host.rs`, to compare them).
+  - `sha256.rs` keeps the portable rounds with no unsafe code, its hasher generic over the rounds (`Hasher<R: Rounds>`); its `Sha256` and `digest` are the portable ones, so the crates that include it by path (`nrl-lab`, `nnpkg`, `linkproto`, the host tests) hash as before.
+  - Tested after the move: see [310-STO-0059](310-STO-0059-sha-256-by-aarch64s-sha2-instructions.done)'s resolution.

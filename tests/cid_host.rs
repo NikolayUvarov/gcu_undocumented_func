@@ -1,9 +1,9 @@
-//! Host tests of libmind/src/sha256.rs and libmind/src/cid.rs (issue 300-STO-0001; MC-4.2, 4.13): SHA-256 against the
-//! FIPS 180-2 examples and digests from Python's hashlib, content identifiers against CIDv1 computed by the reference
-//! Python library `multiformats` 0.3.1 (with `dag-cbor` 0.3.3 for a node), and every unsupported or non-canonical form
-//! refused.
+//! Host tests of libmind's sha256 (sha256_instructions.rs with sha256.rs) and libmind/src/cid.rs (issue 300-STO-0001;
+//! MC-4.2, 4.13): SHA-256 against the FIPS 180-2 examples and digests from Python's hashlib, content identifiers against
+//! CIDv1 computed by the reference Python library `multiformats` 0.3.1 (with `dag-cbor` 0.3.3 for a node), and every
+//! unsupported or non-canonical form refused.
 #![allow(dead_code)]
-#[path = "../libmind/src/sha256.rs"]
+#[path = "../libmind/src/sha256_instructions.rs"]
 mod sha256;
 #[path = "../libmind/src/cid.rs"]
 mod cid;

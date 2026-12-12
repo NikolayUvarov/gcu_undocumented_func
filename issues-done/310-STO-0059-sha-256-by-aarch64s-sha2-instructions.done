@@ -43,13 +43,13 @@ Split from [310-STO-0058](310-STO-0058-sha-256-by-the-processors-instructions.do
 
 **Done** on `claude/relaxed-meitner-5bmhpz` (2026-12-12).
 
-- **`libmind/src/sha256.rs`, module `ce`:**
+- **`libmind/src/sha256_instructions.rs`, module `ce`:**
   - whole blocks are hashed by `SHA256H`, `SHA256H2`, `SHA256SU0` and `SHA256SU1` in one asm block, written from the Arm Architecture Reference Manual's definitions;
   - on the platform it uses V registers the compiler never uses, which the kernel saves with every task's state. On a host they are declared.
 - **Who says SHA2 is there:**
   - on the platform, `sha256::tell`, which libmind's entry calls with the kernel's `FEATURE_SHA2` (310-KRN-0351);
   - on a host, `is_aarch64_feature_detected!`;
-  - a crate that builds `sha256.rs` by path without libmind's entry (`nnpkg`) keeps the portable rounds.
+  - a crate that includes `sha256.rs` by path (`nnpkg`, `linkproto`, `nrl-lab`, the host tests) has the portable rounds alone: since the return below, the instructions are in libmind's own file.
 - **Tests:**
   - host: `tests/cid_host.rs` built for `aarch64-unknown-linux-gnu` and run under `qemu-aarch64` on `max`, `cortex-a72` and `cortex-a53`, unoptimised and with `-O`, against the portable rounds and the FIPS examples. This is not part of `scripts/host_tests.sh`, which builds for the machine it runs on;
   - QEMU: the `store` suite on aarch64 (`-cpu max`) reads `[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS`, and the 4 MiB object gets the reference root and reads back whole. On x86 `qemu64` it still reads the portable rounds, and with `-cpu max` x86's instructions (`sha_instructions_check`).

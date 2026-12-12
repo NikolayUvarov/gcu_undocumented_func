@@ -70,7 +70,7 @@ Done 2026-10-30, landed in round 54 (`main` 3fbdd30e, from `claude/relaxed-meitn
   - `tests/checkpoint_host.rs`: a sender and a receiver, each stopped after every number of the store's calls, keep their total;
   - QEMU `store` suite on x86 and aarch64: a message applied once, read again applying nothing, cleared after the store restarted, two applied in order.
 - **Recorded in** [docs/storage/checkpoints.md](../docs/storage/checkpoints.md) (version 3) and the profile. That components' names are kept apart is `tally`'s code, not a right the store checks: said in both.
-- **Next:** [313-STO-0033](../issues/313-STO-0033-a-component-moved-through-a-copy.md), a component moved through a copy.
+- **Next:** [313-STO-0033](313-STO-0033-a-component-moved-through-a-copy.done), a component moved through a copy.
 
 ## Related
 
