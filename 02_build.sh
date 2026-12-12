@@ -181,6 +181,7 @@ USER_CRATES=(
     "mail:mail:mail.elf"
     "tgtxt:tgtxt:tgtxt.elf"
     "www:www:www.elf"
+    "mast:mast:mast.elf"
     "efivar:efivar:efivar.elf"
     "dictate:dictate:dictate.elf"
     "speak:speak:speak.elf"
