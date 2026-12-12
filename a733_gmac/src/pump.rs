@@ -3,7 +3,12 @@
 use crate::rings::MAX_FRAME;
 
 /// Received frames held for the stack at most.
-pub const HELD: usize = 16;
+pub const HELD: usize = crate::rings::SLOTS;
+
+// Stay responsive while replies are expected, then resume the quiet poll rate.
+pub fn poll_ms(now: u64, last_traffic: Option<u64>) -> u32 {
+    if last_traffic.is_some_and(|last| now.saturating_sub(last) < 12) { 1 } else { 5 }
+}
 
 /// The received frames the driver holds, oldest first; frame `i` is in `buffer[i * MAX_FRAME..]` the caller keeps.
 pub struct Held { lengths: [usize; HELD], head: usize, count: usize }

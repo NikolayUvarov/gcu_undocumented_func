@@ -13,6 +13,7 @@ pub const OWN: u32 = 1 << 31;
 pub const FIRST: u32 = 1 << 29;
 pub const LAST: u32 = 1 << 28;
 pub const ERROR: u32 = 1 << 15;
+const _: () = assert!(TX_DATA % 8 == 0 && RX_DATA % 8 == 0 && BUFFER % 8 == 0);
 
 pub fn release() {
     #[cfg(target_arch = "aarch64")]
@@ -74,7 +75,15 @@ impl Rings {
         acquire();
         let length = frame.len().max(60);
         let data = TX_DATA + self.tx * BUFFER;
-        for i in 0..length { unsafe { write_volatile(self.base.as_ptr().add(data + i), frame.get(i).copied().unwrap_or(0)); } }
+        // DMA slots are aligned, caller slices need not be. Never read past the frame.
+        let mut words = frame.chunks_exact(8);
+        for (i, bytes) in words.by_ref().enumerate() {
+            let word = u64::from_ne_bytes(bytes.try_into().unwrap());
+            unsafe { write_volatile(self.base.as_ptr().add(data + 8 * i).cast::<u64>(), word); }
+        }
+        for i in frame.len() - words.remainder().len()..length {
+            unsafe { write_volatile(self.base.as_ptr().add(data + i), frame.get(i).copied().unwrap_or(0)); }
+        }
         self.write(at, self.physical + data as u32);
         self.write(at + 4, 0); self.write(at + 8, length as u32);
         release(); self.write(at + 12, OWN | FIRST | LAST | length as u32); release();
@@ -96,8 +105,16 @@ impl Rings {
         let good = status & (ERROR | (1 << 30) | FIRST | LAST) == FIRST | LAST
             && (18..=MAX_FRAME + 4).contains(&length);
         let got = if good {
-            for (i, b) in out[..length - 4].iter_mut().enumerate() {
-                *b = unsafe { read_volatile(self.base.as_ptr().add(RX_DATA + self.rx * BUFFER + i)) };
+            let data = RX_DATA + self.rx * BUFFER;
+            let mut words = out[..length - 4].chunks_exact_mut(8);
+            for (i, dst) in words.by_ref().enumerate() {
+                let word = unsafe { read_volatile(self.base.as_ptr().add(data + 8 * i).cast::<u64>()) };
+                dst.copy_from_slice(&word.to_ne_bytes());
+            }
+            let tail = words.into_remainder();
+            let start = data + length - 4 - tail.len();
+            for (i, b) in tail.iter_mut().enumerate() {
+                *b = unsafe { read_volatile(self.base.as_ptr().add(start + i)) };
             }
             #[cfg(feature = "diagnostics")]
             crate::diagnostics::frame(false, &out[..length - 4]);

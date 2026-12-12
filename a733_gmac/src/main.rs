@@ -17,7 +17,6 @@ mod diagnostics;
 use controller::{Bus, Controller};
 use rings::{Rings, Receive, MAX_FRAME, DMA_BYTES};
 use pump::{Held, HELD};
-const POLL_MS: u32 = 5;
 const RING_IDLE_MS: u64 = 1000;
 const WAITERS: usize = 4;
 const RECEIVED_CAP: usize = 9;
@@ -30,7 +29,7 @@ impl Bus for Hardware {
     fn sleep(&mut self) { mind::time::sleep(1); }
 }
 struct Device { controller: Controller<Hardware>, rings: Rings, pending: Pages, held: Held,
-    counters: net::Counters, checked: u64, progress: u64 }
+    counters: net::Counters, checked: u64, progress: u64, traffic: Option<u64> }
 impl Device {
     fn probe(retained: &mut Option<Dma>) -> Result<Self, &'static str> {
         let address = controller::profile(mind::process::args_str()).map_err(|_| "UNQUALIFIED BOARD PROFILE OR MAC")?;
@@ -50,7 +49,7 @@ impl Device {
         mind::println!("[A733_GMAC] GMAC210 VERSION={:08X} PHY={:08X} MAC={:012X} DMA={:#X} BYTES={} RINGS=64 POLLED", controller::VERSION, controller::PHY_ID, controller.mac, physical, DMA_BYTES);
         if controller.speed == 0 { mind::println!("[A733_GMAC] AUTONEGOTIATING"); }
         else { mind::println!("[A733_GMAC] KEPT LINK {} MBIT/S FULL DUPLEX", controller.speed); }
-        Ok(Self { controller, rings, pending, held: Held::new(), counters: net::Counters::default(), checked: 0, progress: now() })
+        Ok(Self { controller, rings, pending, held: Held::new(), counters: net::Counters::default(), checked: 0, progress: now(), traffic: None })
     }
     fn running(&self) -> bool { self.controller.running }
     fn fail(&mut self, reason: &str) {
@@ -74,11 +73,12 @@ impl Device {
         for _ in 0..rings::SLOTS {
             let Some(ok) = self.rings.reclaim() else { break; };
             self.progress = now();
-            if ok { self.counters.sent = self.counters.sent.saturating_add(1); }
+            if ok { self.counters.sent = self.counters.sent.saturating_add(1); self.traffic = Some(self.progress); }
             else { self.counters.dropped = self.counters.dropped.saturating_add(1); }
         }
         let mut frame = [0; MAX_FRAME]; let mut returned = false;
-        for _ in 0..rings::SLOTS {
+        // Leave completed descriptors with the CPU until their frames can be queued.
+        for _ in self.held.count()..HELD {
             match self.rings.receive(&mut frame) {
                 Receive::Empty => break,
                 Receive::Frame(n) if self.held.push(self.pending.as_mut_slice(), &frame[..n]) => self.counters.received = self.counters.received.saturating_add(1),
@@ -86,7 +86,7 @@ impl Device {
             }
             returned = true;
         }
-        if returned { self.controller.rx(&self.rings); }
+        if returned { self.controller.rx(&self.rings); self.traffic = Some(now()); }
         if self.controller.speed != 0 && self.rings.pending() != 0 && now().saturating_sub(self.progress) >= 5000 { self.fail("TX COMPLETION TIMEOUT"); }
     }
     fn send(&mut self, frame: &[u8]) -> Result<(), net::Error> {
@@ -101,6 +101,7 @@ impl Device {
         if !self.running() { return; }
         let mut tx = Transmit { controller: &mut self.controller, rings: &mut self.rings, progress: &mut self.progress };
         let moved = pump::pump(&mut self.held, self.pending.as_slice(), ring, &mut tx);
+        if moved.sent != 0 { self.traffic = Some(now()); }
         self.counters.dropped = self.counters.dropped.saturating_add(moved.dropped as u64);
     }
     fn info(&mut self) -> Result<net::Info, net::Error> {
@@ -139,7 +140,8 @@ fn main(_info: &'static BootInfo) {
     let mut ring: Option<(Mapping, Ring)> = None;
     let (mut owner, mut kicked) = (0u64, 0u64);
     loop {
-        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, POLL_MS);
+        let traffic = device.as_ref().filter(|d| d.running()).and_then(|d| d.traffic);
+        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, pump::poll_ms(now(), traffic));
         if let Some(d) = device.as_mut() {
             d.service();
             // A ring whose lender ended is dropped: received frames go to `receive` again.
