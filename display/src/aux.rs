@@ -155,6 +155,8 @@ pub struct Aux<'a, E: Bus + Poke + Clock> {
 
 impl<E: Bus + Poke + Clock> Aux<'_, E> {
     pub fn line(&self) -> Line { self.line }
+    /// The device and the log while the engine is held: a link's training writes its source between transfers (213-DRV-0127).
+    pub fn parts(&mut self) -> (&mut E, &mut dyn Out) { (&mut *self.e, &mut *self.out) }
     fn read(&mut self, r: R, i: u8) -> Result<u32, Failure> {
         let x = at(r, i);
         self.e.read(x).ok_or(Failure::Unreadable(x.offset()))

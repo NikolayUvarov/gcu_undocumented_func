@@ -1,0 +1,28 @@
+# 104000-PRX-0002 — The reverse proxy: `unred-rs`'s route table, balancing and health checks, the HTTP and TLS frontends
+
+**Type:** service · **Owner:** `PRX` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Main task:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1
+
+## Problem
+
+- `unred-rs`'s own purpose is a reverse proxy: `rules`, `rulesURL`, `regExpRules`, `balancer-weight`, `balancerHealth` and `host-retry` (README.md, MIGRATION.md).
+
+## Plan
+
+1. **The route table** as `unred-rs` reads it: exact, URL and regular-expression rules in its order, with weighted balancing, health checks and retries.
+   - The `regex` crate needs `std`; a `no_std` matcher of the same syntax is chosen, or the subset is named.
+2. **The frontend:**
+   - plain HTTP on a listening grant (`listen`, `docs/network/policy.md`);
+   - TLS through the `tls` service's server role, as `httpd` has it, with the certificates from its configuration. HTTP/2 and HTTP/3 wait for `tls` and `netstack` to have them (104000-PRX-0003).
+3. **Upstreams:**
+   - reached through the proxy's flow grant, HTTP/1 as in `unred-rs`;
+   - over TLS through `tls`'s client role, with the configuration's `backendTLS` mapped to pins or roots.
+
+## Acceptance criteria
+
+- [ ] Host tests of the routing and balancing against `unred-rs`'s own cases where they apply.
+- [ ] The QEMU suite: requests routed to two fixture backends by host and path, weights kept, a failed backend left out by its health check.
+- [ ] `docs/network/proxy.md` updated.
+
+## Related
+
+[104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md); `_reconcilia/unRedirector-rust` (README.md, MIGRATION.md, docs/).

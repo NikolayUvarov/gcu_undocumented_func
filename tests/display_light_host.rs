@@ -3493,7 +3493,7 @@ fn hdmi_a_2_is_lit_in_full_in_a_release_and_each_level_of_its_switch_plans_what_
     // main.rs: the release's level committed, in the build's switches.
     let main = include_str!("../display/src/main.rs");
     for c in ["const HDMI_A_2: setting::HdmiA2 = setting::HdmiA2::Full;", "hdmi_a_2: HDMI_A_2, hdmi_first: HDMI_FIRST, second_hdmi: SECOND_HDMI, usb_c: USB_C }",
-              "const SECOND_HDMI: setting::SecondHdmi = setting::SecondHdmi::Full;", "const USB_C: setting::UsbC = setting::UsbC::Dpcd;"] { assert!(main.contains(c), "{}", c); }
+              "const SECOND_HDMI: setting::SecondHdmi = setting::SecondHdmi::Full;", "const USB_C: setting::UsbC = setting::UsbC::Light;"] { assert!(main.contains(c), "{}", c); }
     // The release end to end on the model: HDMI-A-2's monitor alone lit in 16 stages, refused nothing.
     let table = vfct(&good_b());
     let mut m = ryzen_2(plugged_2(), vec![], hdmi_monitor());

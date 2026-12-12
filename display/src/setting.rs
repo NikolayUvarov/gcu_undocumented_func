@@ -76,10 +76,10 @@ pub struct Bringup { pub survey_order: bool, pub undo_after_stages: bool, pub st
 
 impl Bringup {
     pub const RELEASE: Bringup = Bringup { survey_order: false, undo_after_stages: false, stages_allowed: STAGES, hdmi_a_2: HdmiA2::Full, hdmi_first: HdmiFirst::HdmiA1,
-                                           second_hdmi: SecondHdmi::Full, usb_c: UsbC::Dpcd };
+                                           second_hdmi: SecondHdmi::Full, usb_c: UsbC::Light };
     pub fn is_release(&self) -> bool {
         !self.survey_order && !self.undo_after_stages && self.stages_allowed >= STAGES && self.hdmi_a_2 == HdmiA2::Full && self.hdmi_first == HdmiFirst::HdmiA1
-            && self.second_hdmi == SecondHdmi::Full && self.usb_c == UsbC::Dpcd
+            && self.second_hdmi == SecondHdmi::Full && self.usb_c == UsbC::Light
     }
 }
 
@@ -94,7 +94,7 @@ impl fmt::Display for Bringup {
         if self.hdmi_first != HdmiFirst::HdmiA1 { write!(f, " HDMI_FIRST {}", self.hdmi_first.word())?; }
         // Named only: its word, with every switch set, would take the line past 180 bytes; the start's lines name it.
         if self.second_hdmi != SecondHdmi::Full { f.write_str(" SECOND_HDMI")?; }
-        if self.usb_c != UsbC::Dpcd { write!(f, " USB_C {}", self.usb_c.word())?; }
+        if self.usb_c != UsbC::Light { write!(f, " USB_C {}", self.usb_c.word())?; }
         f.write_str("; ONLY WHAT LIGHT DOES CHANGES")
     }
 }
@@ -150,12 +150,14 @@ impl SecondHdmi {
 
 /// How far display goes on the USB-C outputs (213-DRV-0127): none; step 1's batch 15 read; also, for a sink on a line,
 /// its DPCD and EDID read over AUX (the AUX engine written, given back as found; nothing of any pipe), at start and at each
-/// plug, and its link chosen, not lit (phase 1's release). Lighting is phase 2's.
+/// plug, and its link chosen, not lit (phase 1's release); also lit (phase 2's release): a sink no one drives gets a DP
+/// run on a free pipe, offered as a screen, taken back at its unplug; the firmware's own USB-C screen has its link trained
+/// again after a replug (the maintainer's word, 2026-12-12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum UsbC { Off, Read, Dpcd }
+pub enum UsbC { Off, Read, Dpcd, Light }
 
 impl UsbC {
-    pub fn word(self) -> &'static str { match self { UsbC::Off => "OFF", UsbC::Read => "READ", UsbC::Dpcd => "DPCD" } }
+    pub fn word(self) -> &'static str { match self { UsbC::Off => "OFF", UsbC::Read => "READ", UsbC::Dpcd => "DPCD", UsbC::Light => "LIGHT" } }
 }
 
 /// What display's start does, from the setting and the build's bring-up switches.

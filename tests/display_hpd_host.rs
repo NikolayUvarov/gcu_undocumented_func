@@ -8,6 +8,8 @@
 #[path = "../display/src/atom.rs"] mod atom;
 #[path = "../display/src/light.rs"] mod light;
 #[path = "../display/src/picture.rs"] mod picture;
+#[path = "../display/src/aux.rs"] mod aux;
+#[path = "../display/src/dp.rs"] mod dp;
 #[path = "../display/src/hpd.rs"] mod hpd;
 
 use hpd::{state_after, Action, Follow, State, POLL_MS, SETTLE_US};
