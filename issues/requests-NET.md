@@ -50,3 +50,45 @@ Please correlate wall-time charged to the card with `wlan`'s FullMAC pump/receiv
 Please prevent consuming the next FullMAC data frame when the station has no capacity, or provide an equivalently bounded retention mechanism. Preserve event/control/timer/client progress and verify upstream firmware behavior under backpressure. Add bounded minute deltas for the existing station `received/dropped`, queue high-water and full-queue stops; the H5 shell's `net` currently has no card client, and the stack's exposed counters do not reveal these drops. Regression: 32 station frames held, producer continues, consumer temporarily paused by budget; no next data frame is consumed and discarded before room exists, other work progresses, draining resumes after the consumer frees space.
 
 Actual H5 WLAN overflow is still unmeasured. The next loaded sample recorded 892 BCM queue pauses, largest poll gap13.230 ms and no BCM drop/gap/credit/flow/error; netstack recorded a 7,778 ms receive stall, 1,887 skipped visits and seven TX refusals/unanswered. A second20-ping interval all answered (mean142.267 ms, maximum338.137 ms). The later full update completed with slot A release202612080506 confirmed; neither that completion nor40/40 pings in two short windows proves stable continuous transport.
+
+## The proxy-only mode: no program reaches the internet but through the proxy (the maintainer, 2026-12-12, for [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md))
+
+**Recorded by:** `EFF`, at the maintainer's request of 2026-12-12. **Blocks:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), 104000-PRX-0001, 104000-EFF-0041.
+
+The maintainer asked for `unRedirector-rust` ported to MIND Core (track `PRX`), and for a mode set in configuration files in which no program can go to the internet bypassing the proxy, the Effector agent being the one exception. Three parts of it are `NET`'s.
+
+### 1. The mode in `netpolicy` (a proposal; the network track decides the syntax)
+
+- **A line of the policy file**, for example `proxy-only unred tcp 3128`. It names the proxy's program and its loopback port, and turns the mode on while it is there. Removing it turns the mode off, as any change of the policy.
+- **While it is on**, for every program but the proxy's and `effector` (the session):
+  - an address rule to anything but loopback, a `browse` line and a `dns` line give nothing;
+  - a run-time question is refused;
+  - the program's grant reaches the proxy's loopback port only.
+  - The broker logs each line it leaves out, once: `[NETPOLICY] PROXY ONLY: program's line … LEFT OUT`.
+- **The proxy's own lines** (its upstreams, `browse`, `dns`) stay as written.
+- **`effector`'s lines stay as written.** The agent is the maintainer's one exception (104000-EFF-0041).
+- **The grant tells a program where the proxy is**, for example a `grant-proxy` call in `socket.wit` next to `grant-rules`. Then no other file has to name it.
+- **Unchanged:** listening grants, the stack's DHCP, and what a card does.
+- **`timed`** gets nothing in the mode, since NTP cannot go through an HTTP proxy. `init` then does not start it (requests-KRN.md).
+
+### 2. Loopback in `netstack`
+
+- `127.0.0.1` between programs on the machine, TCP first, under grants as any address:
+  - the proxy listens with a listening grant `from 127.0.0.0/8`;
+  - a client reaches it with a rule naming it.
+- Today `netstack` has no loopback (`docs/network/policy.md` counts 127/8 as not public, and no card carries it).
+
+### 3. The clients through the proxy when the mode is on
+
+- **`tls`'s client role:** it opens its connection with `CONNECT host:port` through the proxy for every client but the Effector agent's session (badged apart). Its pins and certificate checks stay end to end, so `download`, `get`, the hub's client and the updater need no change.
+- **`libmind` `http` for plain HTTP:** the absolute form to the proxy.
+- **`download`** as it uses them.
+
+### Acceptance criteria (a proposal)
+
+- [ ] Host tests of the broker's rule with the mode on and off.
+- [ ] The `net` suite with the mode on, x86_64 and aarch64:
+  - a program's direct flow refused and logged;
+  - its HTTPS through the proxy (`PRX`'s service, or a fixture proxy until it is in `main`);
+  - the Effector agent direct.
+- [ ] `docs/network/policy.md` describes the mode, its exception and what it does not cover.
