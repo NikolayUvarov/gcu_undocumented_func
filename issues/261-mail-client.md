@@ -1,6 +1,6 @@
 # 261 — A mail client: IMAP and SMTP submission over TLS, in the manner of mutt
 
-**Type:** main task, tools · **Owner:** `COM` track (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** open · **Blocked by:** where the password or token lives (as in [253](253-telegram-and-whatsapp-text-client.md), stage 0) · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** `COM` track (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** in progress (Stage 1 console utility and protocol modules done in QEMU on x86_64 and aarch64, 2026-12-11) · **Blocked by:** `APP` `mind::tui` widgets for full-screen stage; `NET` `parse.wit` extension for helper-isolated MIME/HTML; real-provider run (MC-12.1) · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a mail program, beside the messengers.
 
@@ -81,6 +81,11 @@
   - fetches no remote image.
 - **On real providers:** the maintainer's accounts, with each provider and its authentication stated (MC-12.1).
 - **Docs:** `docs/tools/README.md` and `README_RU.md`.
+
+## Progress (2026-12-11)
+
+- **[261-COM-0004](../issues-done/261-COM-0004-mail-and-mime-protocol-modules.done) — done:** `libmind::html`, `libmind::mime` and `libmind::mail` (`#![no_std]` + `alloc`) with byte-by-byte cut-tested IMAP4rev2 and RFC 6409 submission framing, SASL `PLAIN`/`XOAUTH2`/`OAUTHBEARER`, RFC 5322/2045–2049/2047/2231/3676 `format=flowed`, and safe HTML-to-text reduction (`tests/mail_host.rs`).
+- **[261-COM-0005](261-COM-0005-mail-console-client.md) — in progress:** console `mail` client (`x86_64` and `aarch64`), `tests/mail_stub.py`, QEMU `--suites mail` passed on `x86_64` and `aarch64` (0 remote-image canary hits, SASL `PLAIN` and `XOAUTH2`, attachment send/save verified by SHA-256), and bilingual guides (`docs/communications/mail.md`, `mail_RU.md`). Open for `KRN` gate registration, `NET` `parse.wit` isolation, full-screen `mind::tui` stage, and named real-provider runs (`MC-12.1`).
 
 ## Related
 
