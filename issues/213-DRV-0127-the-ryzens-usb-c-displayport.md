@@ -123,7 +123,7 @@ Phase 1, on models (host cases, not proofs: MC-12.2):
 Phase 1, on the Ryzen (MC-12.1):
 - [x] With the USB-C monitor attached at power-on, the release reads the USB-C batch and the GOP's link's DPCD; both HDMI
   monitors lit as before. Release 202612021324, above.
-- [ ] A USB-C monitor plugged in after boot: the alternate mode, its DPCD and EDID read over AUX (the maintainer's hands).
+- [x] A USB-C monitor plugged in after boot: the alternate mode, its DPCD and EDID read over AUX (the maintainer's hands; Progress, 2026-12-12).
 
 Phase 2, on models (host cases, not proofs: MC-12.2):
 - [x] A sink plugged after boot lit in 16 stages, its link trained in Display Core's order, its picture offered; the
@@ -135,8 +135,8 @@ Phase 2, on models (host cases, not proofs: MC-12.2):
 - [x] The Ryzen's own tables 12 and 76 through all of it (`MIND_AMD_VBIOS`).
 
 Phase 2, on the Ryzen (MC-12.1):
-- [ ] A USB-C monitor plugged after boot lit and offered as a screen; dark and let go on unplug; lit again on replug.
-- [ ] The maintainer's look.
+- [x] A USB-C monitor plugged after boot lit and offered as a screen; dark and let go on unplug; lit again on replug (Progress, 2026-12-12).
+- [x] The maintainer's look: «картинка была на втором мониторе тоже, все в порядке» (2026-12-12).
 
 ## Progress
 
@@ -344,3 +344,17 @@ and [0113](../issues-done/213-DRV-0113-display-both-hdmi-sockets-lit-at-once.don
 [213-DRV-0096](../issues-done/213-DRV-0096-display-the-second-output-plugged-and-unplugged.done) (HPD followed);
 KRN's [213-KRN-0285](213-KRN-0285-three-screens-a-client-of-the-compositor-per-driver-screen.md) (slots 7 and 8) and
 [213-KRN-0271](../issues-done/213-KRN-0271-displays-grant-for-first-light.done) (the mailbox's page).
+
+## Progress (2026-12-12): the plug, unplug and replug on the Ryzen
+
+On release 202612112311 (`claude/213-DRV-0127-usb-c-hot-plug` 904eb43d8), the maintainer plugged the LG into DP-2 after boot, unplugged it and plugged it again. The ring:
+```
+[5608.568] DP-2: PLUGGED (HPD 4)
+[5611.443] DP-2: LIT ON OTG1 IN 2546 MS: 16 STAGES, 221 REGISTERS READ, 195 WRITES; TRAINED AT HBR x 4; OFFERED AS THE SECOND SCREEN
+[5616.391] DP-2: UNPLUGGED (HPD 4); ITS DP RUN TAKEN BACK IF ONE IS LIT
+[5616.422] COMPOSITOR: SECOND SCREEN GONE (PID 40): LET GO IN 278 US
+[5616.460] DP-2: TAKEN BACK IN 68 MS: 16 STAGES UNDONE, THE SECOND SCREEN LET GO, OTG1 FREE AGAIN; THE FIRMWARE'S PIPE UNCHANGED
+[5622.227] DP-2: PLUGGED (HPD 4)
+[5625.119] DP-2: LIT ON OTG1 IN 2562 MS: … TRAINED AT HBR x 4; OFFERED AS THE SECOND SCREEN
+```
+Stage 8 trained HBR x4 (CR 2, EQ 1); stage 15 watched 60 frames clean; the compositor took 2560x1600 as the second screen. The maintainer: «на ryzen картинка была на втором мониторе тоже, все в порядке». Evidence for this Ryzen, this LG and this build only (MC-12.1). Not shown: the firmware-lit link's retrain on replug (a restart with the LG in), DP-1, HBR2.
