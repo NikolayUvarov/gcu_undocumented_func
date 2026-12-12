@@ -1,6 +1,6 @@
 # 950-APP-0186 — `mind::tui` widgets for the full-screen communication clients, and their entries in `wm`
 
-**Type:** tools (`libmind/src/tui/widgets.rs`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-12): step 5's route written; the widgets wait for COM's answer · **Blocked by:** — (COM's answer on whether its own screens stay its, `COM/2026-12-12T1823Z-APP-0186-chatscreen-or-shared-widgets.md` on `internal-dev-messages`) · **Asked by:** the communication clients track (`COM`, `requests-APP.md`, "Shared `mind::tui` widgets and `wm` integration…", 2026-12-11) · **Roadmap:** track G / 950, 253, 261, 255 · **Constitution:** MC-7.1, MC-11.5
+**Type:** tools (`libmind/src/tui/widgets.rs`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-12): step 5's route done and checked in QEMU on x86-64; the widgets wait for COM's answer · **Blocked by:** — (COM's answer on whether its own screens stay its, `COM/2026-12-12T1823Z-APP-0186-chatscreen-or-shared-widgets.md` on `internal-dev-messages`) · **Asked by:** the communication clients track (`COM`, `requests-APP.md`, "Shared `mind::tui` widgets and `wm` integration…", 2026-12-11) · **Roadmap:** track G / 950, 253, 261, 255 · **Constitution:** MC-7.1, MC-11.5
 
 ## Problem
 
@@ -21,7 +21,7 @@
 
 ## Progress
 
-**2026-12-12, step 5:** `msg`, `tgtxt`, `mail`, `mast`, `ask` and `www` are on `main` since round 235, each a console program that asks for the network and TLS. `wm` listed them under Other as `console <name>`, whose `console` held neither. With `shell.wit` 1.14 `start-program` (260-APP-0185), each now starts in the shell's window from `wm`'s menu and Run line, as typed there, with what the shell lends; `www`'s window is not checked yet. Steps 1–4 wait for COM's answer on whether its clients' own screens stay COM's (COM-0009, COM-0010, COM-0011 on `main`) or move into `mind::tui::widgets`.
+**2026-12-12, step 5:** `msg`, `tgtxt`, `mail`, `mast`, `ask` and `www` are on `main` since round 235, each a console program that asks for the network and TLS. `wm` listed them under Other as `console <name>`, whose `console` held neither. With `shell.wit` 1.14 `start-program` (260-APP-0185), each now starts in the shell's window from `wm`'s menu and Run line, as typed there, with what the shell lends. The wm suite's menu walk passed on x86-64 at 647e3a15 (the maintainer's i9 through Effector, QEMU 8.2.2) with each of the six reacting through the shell's window; what each then draws in its window is not checked. Steps 1–4 wait for COM's answer on whether its clients' own screens stay COM's (COM-0009, COM-0010, COM-0011 on `main`) or move into `mind::tui::widgets`.
 
 ## Related
 

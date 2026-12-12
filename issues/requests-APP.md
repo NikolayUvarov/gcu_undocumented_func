@@ -287,7 +287,7 @@ Numbered on 2026-12-11 with its two follow-ups: the water and sand colours on or
 
 ## Directory scope for `agent <dir>` without a trailing `/` and `wm` menu entry for `agent` (from `AGT`, 2026-12-11, for `260-AGT-0003`)
 
-Numbered on 2026-12-12 as [260-APP-0185](260-APP-0185-a-directory-lent-as-itself-and-agent-in-wms-menu.md). Kept as a heading because messages link to it.
+Numbered on 2026-12-12 as [260-APP-0185](../issues-done/260-APP-0185-a-directory-lent-as-itself-and-agent-in-wms-menu.done). Kept as a heading because messages link to it.
 
 ## Shared `mind::tui` widgets and `wm` integration for full-screen communication clients (from `COM`, 2026-12-11, for `950`, `253`, `261` and `255`)
 
