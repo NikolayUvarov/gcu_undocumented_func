@@ -4,15 +4,16 @@
 //! is logged. A rule the user gave in answer to a grant's question is added to it (socket.wit 2.8); one given once ends
 //! with the grant's first connection through it. A grant may listen on the TCP ports its listening rules name, and take
 //! connections from the networks they name (socket.wit 2.9, 110-NET-0052). A grant reads its own rules (socket.wit 2.10),
-//! and the host names the broker resolved its addresses from (socket.wit 2.12, 111-NET-0074).
+//! and the host names the broker resolved its addresses from (socket.wit 2.12, 111-NET-0074), and where its proxy listens in the
+//! proxy-only mode (socket.wit 2.15, 104000-NET-0121).
 use alloc::vec::Vec;
-use mind::idl::socket::{self, Error, ListenRule, Named, Protocol, Rule};
+use mind::idl::socket::{self, Error, ListenRule, Named, Protocol, Proxy, Rule};
 use mind::network::{BADGE_GRANT_LAST, BADGE_OPERATOR, BADGE_POLICY};
 
 pub const GRANTS: usize = 64;
 
 pub struct Grant { pub badge: u16, rules: Vec<Rule>, expires: u64, budget: u64, pub sent: u64, pub received: u64, pub ended: bool, hosts: Vec<u32>, once: Vec<Rule>,
-                  listen: Vec<ListenRule>, names: Vec<Named> }
+                  listen: Vec<ListenRule>, names: Vec<Named>, proxy: Proxy }
 
 // The public hosts a browsing grant has reached that the audit remembers; past them each new one is logged again.
 const HOSTS: usize = 256;
@@ -32,7 +33,7 @@ impl Policy {
         self.grants.retain(|g| g.badge != badge);
         if self.grants.len() >= GRANTS { return Err(Error::Limit); }
         self.grants.push(Grant { badge, rules: rules.to_vec(), expires: now + seconds as u64 * 1000, budget: bytes, sent: 0, received: 0, ended: false, hosts: Vec::new(), once: Vec::new(),
-                                 listen: Vec::new(), names: Vec::new() });
+                                 listen: Vec::new(), names: Vec::new(), proxy: Proxy::default() });
         Ok(())
     }
     pub fn drop(&mut self, badge: u16) -> bool { let before = self.grants.len(); self.grants.retain(|g| g.badge != badge); before != self.grants.len() }
@@ -133,6 +134,16 @@ impl Policy {
         grant.rules.extend(new);
         Ok(())
     }
+    /// Where grant `badge`'s proxy listens, replacing what it had (socket.wit 2.15): on loopback, or none (both 0).
+    pub fn set_proxy(&mut self, badge: u16, proxy: Proxy) -> Result<(), Error> {
+        let grant = self.grants.iter_mut().find(|g| g.badge == badge).ok_or(Error::NotFound)?;
+        let none = proxy == Proxy::default();
+        if !none && (proxy.port == 0 || proxy.address >> 24 != 127) { return Err(Error::Invalid); }
+        grant.proxy = proxy;
+        Ok(())
+    }
+    /// Where a live grant's proxy listens (socket.wit 2.15).
+    pub fn proxy(&self, badge: u16, now: u64) -> Result<Proxy, Error> { self.live(badge, now).map(|g| g.proxy) }
     /// A live grant's host names (socket.wit 2.12).
     pub fn names(&self, badge: u16, now: u64) -> Result<&[Named], Error> { self.live(badge, now).map(|g| g.names.as_slice()) }
     /// Any request of a live grant (sockets it already holds).

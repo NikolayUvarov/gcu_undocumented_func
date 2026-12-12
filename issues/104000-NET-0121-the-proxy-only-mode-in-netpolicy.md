@@ -1,6 +1,6 @@
 # 104000-NET-0121 — The proxy-only mode in `netpolicy`: one line, and no program but the proxy and the Effector agent reaches past loopback
 
-**Type:** `netpolicy`, `netstack`, `idl/socket.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-11.11, MC-12.3, MC-12.4
+**Type:** `netpolicy`, `netstack`, `idl/socket.wit` · **Owner:** `NET` · **Priority:** P1 · **Status:** in progress (2026-12-12: made on `claude/104000-NET-0121-proxy-only`; host tests pass, QEMU pending) · **Blocked by:** — · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-11.11, MC-12.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-NET.md` (part 1 of "The proxy-only mode") · **Recorded:** 2026-12-12, numbered by the kernel session, which keeps the network track
 
@@ -64,6 +64,23 @@ The request's proposal, with the network track's decisions:
   - what the line does and what it guarantees;
   - the exception, and that it goes by name;
   - what it does not cover: a program that cannot speak to a proxy loses the network.
+
+## Progress (2026-12-12)
+
+Made on `claude/104000-NET-0121-proxy-only`, which is based on 104000-NET-0122's branch for loopback and `socket.wit` 2.14.
+- **The rule** is `netpolicy/src/mode.rs`: the line, the mode, each line's fate, the grants turning it on ends, and who may ask. `policy_for` applies it line by line. It is pure, so `tests/netpolicy_mode_host.rs` checks it on the host.
+- **The broker's log** says, in the words the code has:
+  - `[NETPOLICY] PROXY ONLY: LINE OF program LEFT OUT: <line>`;
+  - `GRANT n TO program: … THROUGH THE PROXY ON 127.0.0.1:PORT`;
+  - `[NETPOLICY] QUESTION n REFUSED: PROXY ONLY (program, PID p)`;
+  - `[NETPOLICY] PROXY ONLY: GRANT n OF program: … COPIES REMOVED, … SOCKETS CLOSED`;
+  - `CHANGE REFUSED FOR PID p: THE POLICY HAS A PROXY-ONLY LINE ALREADY`.
+- **Two decisions the plan left open:**
+  - a host-name line is left out in the mode without being looked up;
+  - a grant gets a proxy only when a line of its gave way to the rule to it. A program with only loopback lines has none, since it could not reach it.
+- **`idl/socket.wit` 2.15:** `policy-proxy` (the broker) and `grant-proxy` (the grant), a `proxy` record of an address in 127/8 and a port, both 0 for none. `netcheck proxy` prints it.
+- **The QEMU check** is `proxy_only_check` in the `net` suite, still to run on x86 and aarch64.
+- **`docs/network/policy.md`** has the section "The proxy-only mode".
 
 ## Related
 

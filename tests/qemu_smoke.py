@@ -15232,10 +15232,11 @@ def net_suite(args, disk):
         finally:
             vm.close()
             (Path(tempfile.gettempdir()) / f"mind-core-net-cards-{mode.split()[0].lower()}-{args.cpus}cpu.log").write_text(vm.log)
+    loopback_check(args, disk)
+    proxy_only_check(args, disk)
     static_setup_check(args, disk)
     listen_check(args, disk)
     proxy_check(args, disk)
-    loopback_check(args, disk)
     timed_check(args, disk)
     # QEMU's default e1000 (on x86; named on virt, whose default card is VirtIO) has the same PCI class: it is not taken
     # for a VirtIO card; the stack reports no network.
@@ -15381,62 +15382,6 @@ def timed_check(args, disk):
     print(f"PASS: network time (111-NET-0057): timed set the clock from 2024 to the host's time ({gap:.1f} s apart) by the "
           f"two servers that agreed, the one an hour ahead left out; a sleep across the step lasted {guest} ms ({slept:.1f} s "
           "on the host); two servers agreeing on 2020 refused below the floor; not started without a time line", flush=True)
-
-
-def listen_check(args, disk):
-    """110-NET-0052: a program listens (socket.wit 2.9) on a port its policy names, through QEMU's forwarded port.
-    `listen netcheck tcp 7000 from 10.0.2.0/24 60 20`: netcheck takes the host's connection (QEMU's 10.0.2.2), reads a
-    line and sends it back, and the 27 bytes pass the grant's 20, so the stack ends the grant: the accepted connection is
-    charged to it. A port without a line is denied; a peer outside 7002's 192.168.0.0/16 is reset and logged."""
-    policy = disk / "netpolicy.txt"
-    before = policy.read_text() if policy.exists() else None
-    policy.write_text((before or "") + "listen netcheck tcp 7000 from 10.0.2.0/24 60 20\nlisten netcheck tcp 7002 from 192.168.0.0/16\n")
-    allowed, outside = free_port(), free_port()
-    network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{allowed}-:7000,hostfwd=tcp:127.0.0.1:{outside}-:7002"
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0"])
-    try:
-        require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
-        vm.send("netcheck listen:7000:30\n")
-        vm.expect("NETCHECK LISTENING ON 7000", timeout=20)
-        with socket.create_connection(("127.0.0.1", allowed), timeout=20) as peer:
-            peer.sendall(b"hello mind\n")
-            got = b""
-            while not got.endswith(b"\n"):
-                chunk = peer.recv(256)
-                if not chunk:
-                    break
-                got += chunk
-        assert got == b"ECHO hello mind\n", got
-        require(vm.expect("MIND> ", timeout=20, after="NETCHECK listen:7000:30 OK"), "NETCHECK RECEIVED hello mind")
-        stack = vm.service_logs("netstack", "ENDED")
-        require(stack, "[NETSTACK] PORT 7000 LISTENS FOR PID")
-        assert re.search(r"\[NETSTACK\] PORT 7000 ACCEPTED 10\.0\.2\.2:\d+ FOR PID \d+ \(BADGE (\d+)\)", stack), stack[-2000:]
-        badge = re.search(r"PORT 7000 ACCEPTED .*\(BADGE (\d+)\)", stack)[1]
-        require(stack, f"[NETSTACK] GRANT {badge} ENDED")  # 27 bytes through the accepted connection against its 20
-        require(vm.service_logs("netpolicy", "LISTENS ON TCP 7000"), "LISTENS ON TCP 7000 FROM 10.0.2.0/24")
-        # A port no line names.
-        require(vm.command("netcheck listen:7001:2", timeout=20), "NETCHECK listen:7001:2 Denied")
-        # A peer outside the port's networks: reset as soon as the stack sees it, and logged.
-        vm.send("netcheck listen:7002:8\n")
-        vm.expect("NETCHECK LISTENING ON 7002", timeout=20)
-        try:
-            with socket.create_connection(("127.0.0.1", outside), timeout=10) as peer:
-                peer.sendall(b"let me in\n")
-                reply = peer.recv(256)
-        except OSError:
-            reply = b""
-        assert reply == b"", reply
-        vm.expect("MIND> ", timeout=30, after="NETCHECK listen:7002:8 Again")
-        require(vm.service_logs("netstack", "REFUSED"), "[NETSTACK] PORT 7002 REFUSED 10.0.2.2:")
-    finally:
-        vm.close()
-        if before is None:
-            policy.unlink()
-        else:
-            policy.write_text(before)
-    print("PASS: a listening grant (110-NET-0052): netcheck took the host's connection on 7000 and echoed its line, the "
-          "connection charged to the grant until its volume ended it; 7001 denied without a line; a peer outside 7002's "
-          "network reset and logged", flush=True)
 
 
 def proxy_check(args, disk):
@@ -15656,6 +15601,123 @@ def loopback_check(args, disk):
     print("PASS: loopback (104000-NET-0122): netcheck listened on 127.0.0.1:7100 and a second netcheck's line came back "
           f"through it, with no frame of 127/8 among the card's {frames}; 7101 denied without a line, a browsing grant kept off loopback, "
           "UDP to it unreachable", flush=True)
+
+
+def proxy_only_check(args, disk):
+    """104000-NET-0121: the proxy-only mode. Without it netcheck's grant reaches out and has no proxy; `netpolicy add
+    proxy-only pxy tcp 7300` ends that grant, and a second such line is refused. In the mode netcheck's lines past
+    loopback give way to one rule to 127.0.0.1:7300, which its grant reads (socket.wit 2.15): a direct flow is denied, a
+    question refused at once, and its listening line on the proxy's port left out. pxy (a copy of netcheck) keeps its
+    lines, listens on 127.0.0.1:7300, has no proxy, and netcheck's line comes back through it. Without the line, netcheck
+    reaches out again."""
+    policy = disk / "netpolicy.txt"
+    before = policy.read_text() if policy.exists() else None
+    policy.write_text((before or "") + "netcheck 10.0.2.2 tcp 7200\nbrowse netcheck public tcp 443\nnetcheck dns\n"
+                      "listen netcheck tcp 7301 from 127.0.0.0/8\nlisten netcheck tcp 7300 from 127.0.0.0/8\nnetcheck 127.0.0.1 tcp 7301\n"
+                      "pxy 10.0.2.2 tcp 7200\n")
+    shutil.copyfile(disk / "netcheck.elf", disk / "pxy.elf")
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+        require(vm.command("netcheck proxy", timeout=20), "NETCHECK PROXY NONE")
+        # A grant made before the mode that reaches past loopback, held by a program listening on loopback.
+        pid = int(re.search(r"PID=(\d+) NAME=netcheck BACKGROUND", vm.command("run netcheck listen:7301:120 &"))[1])
+        vm.program_logs(pid, "NETCHECK LISTENING ON 7301", 40)
+        require(policy_answer(vm, "netpolicy add proxy-only pxy tcp 7300", "y"), "NETPOLICY: ADDED 1 LINE(S)")
+        ended = vm.program_logs(pid, "NETCHECK listen:7301:120 ", 60)
+        assert re.search(r"NETCHECK listen:7301:120 (?!OK)\w+", ended), ended
+        require(policy_answer(vm, "netpolicy add proxy-only pxy tcp 7302", "y"), "NETPOLICY: Invalid")
+        # In the mode: one rule to the proxy, which the grant reads; a direct flow denied; a question refused at once.
+        require(vm.command("netcheck proxy", timeout=20), "NETCHECK PROXY 127.0.0.1:7300")
+        require(vm.command("netcheck tcp:10.0.2.2:7200", timeout=20), "NETCHECK tcp:10.0.2.2:7200 Denied")
+        require_all(vm.command("netcheck ask:10.0.2.2:7200:10", timeout=40), "NETCHECK ANSWER REFUSED", "NETCHECK ask:10.0.2.2:7200:10 Denied")
+        # The proxy keeps its lines, listens on loopback, and has no proxy; netcheck's line goes through it.
+        require(vm.command("pxy proxy", timeout=20), "NETCHECK PROXY NONE")
+        proxy = int(re.search(r"PID=(\d+) NAME=pxy BACKGROUND", vm.command("run pxy listen:7300:60 &"))[1])
+        vm.program_logs(proxy, "NETCHECK LISTENING ON 7300", 40)
+        require(vm.command("netcheck talk:127.0.0.1:7300:through-the-proxy", timeout=30), "NETCHECK REPLY ECHO through-the-proxy")
+        require(vm.program_logs(proxy, "NETCHECK listen:7300:60 ", 60), "NETCHECK listen:7300:60 OK")
+        log = vm.command("dmesg -s netpolicy")
+        require_all(log, "THE POLICY HAS A PROXY-ONLY LINE ALREADY: proxy-only pxy tcp 7302",
+                    "[NETPOLICY] PROXY ONLY: LINE OF netcheck LEFT OUT: netcheck 10.0.2.2 tcp 7200",
+                    "[NETPOLICY] PROXY ONLY: LINE OF netcheck LEFT OUT: browse netcheck public tcp 443",
+                    "[NETPOLICY] PROXY ONLY: LINE OF netcheck LEFT OUT: netcheck dns",
+                    "[NETPOLICY] PROXY ONLY: LINE OF netcheck LEFT OUT: listen netcheck tcp 7300 from 127.0.0.0/8",
+                    "THROUGH THE PROXY ON 127.0.0.1:7300", "REFUSED: PROXY ONLY (netcheck, PID", "TO pxy: LISTENS ON TCP 7300 FROM 127.0.0.0/8")
+        assert re.search(r"\[NETPOLICY\] PROXY ONLY: GRANT \d+ OF netcheck: 1 COPIES REMOVED, \d+ SOCKETS CLOSED", log), log[-3000:]
+        assert "LINE OF pxy" not in log and not re.search(r"PROXY ONLY: GRANT \d+ OF pxy", log), log[-3000:]
+        # The mode off again: nothing ends, and netcheck reaches out.
+        require(policy_answer(vm, "netpolicy remove proxy-only pxy tcp 7300", "y"), "NETPOLICY: REMOVED 1 LINE(S)")
+        require(vm.command("netcheck proxy", timeout=20), "NETCHECK PROXY NONE")
+        direct = vm.command("netcheck tcp:10.0.2.2:7200", timeout=20)
+        assert "NETCHECK tcp:10.0.2.2:7200 " in direct and "Denied" not in direct, direct
+    finally:
+        vm.close()
+        if before is None:
+            policy.unlink()
+        else:
+            policy.write_text(before)
+        (disk / "pxy.elf").unlink(missing_ok=True)
+    print("PASS: the proxy-only mode (104000-NET-0121): turned on by a change, it ended netcheck's grant past loopback and refused a "
+          "second line; netcheck's direct, browse, dns and proxy-port listening lines gave way to one rule to 127.0.0.1:7300, which "
+          "its grant read; a direct flow denied, a question refused at once; pxy kept its lines, listened on loopback, had no proxy, "
+          "and netcheck's line came back through it; without the line netcheck reached out again", flush=True)
+
+
+def listen_check(args, disk):
+    """110-NET-0052: a program listens (socket.wit 2.9) on a port its policy names, through QEMU's forwarded port.
+    `listen netcheck tcp 7000 from 10.0.2.0/24 60 20`: netcheck takes the host's connection (QEMU's 10.0.2.2), reads a
+    line and sends it back, and the 27 bytes pass the grant's 20, so the stack ends the grant: the accepted connection is
+    charged to it. A port without a line is denied; a peer outside 7002's 192.168.0.0/16 is reset and logged."""
+    policy = disk / "netpolicy.txt"
+    before = policy.read_text() if policy.exists() else None
+    policy.write_text((before or "") + "listen netcheck tcp 7000 from 10.0.2.0/24 60 20\nlisten netcheck tcp 7002 from 192.168.0.0/16\n")
+    allowed, outside = free_port(), free_port()
+    network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{allowed}-:7000,hostfwd=tcp:127.0.0.1:{outside}-:7002"
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+        vm.send("netcheck listen:7000:30\n")
+        vm.expect("NETCHECK LISTENING ON 7000", timeout=20)
+        with socket.create_connection(("127.0.0.1", allowed), timeout=20) as peer:
+            peer.sendall(b"hello mind\n")
+            got = b""
+            while not got.endswith(b"\n"):
+                chunk = peer.recv(256)
+                if not chunk:
+                    break
+                got += chunk
+        assert got == b"ECHO hello mind\n", got
+        require(vm.expect("MIND> ", timeout=20, after="NETCHECK listen:7000:30 OK"), "NETCHECK RECEIVED hello mind")
+        stack = vm.service_logs("netstack", "ENDED")
+        require(stack, "[NETSTACK] PORT 7000 LISTENS FOR PID")
+        assert re.search(r"\[NETSTACK\] PORT 7000 ACCEPTED 10\.0\.2\.2:\d+ FOR PID \d+ \(BADGE (\d+)\)", stack), stack[-2000:]
+        badge = re.search(r"PORT 7000 ACCEPTED .*\(BADGE (\d+)\)", stack)[1]
+        require(stack, f"[NETSTACK] GRANT {badge} ENDED")  # 27 bytes through the accepted connection against its 20
+        require(vm.service_logs("netpolicy", "LISTENS ON TCP 7000"), "LISTENS ON TCP 7000 FROM 10.0.2.0/24")
+        # A port no line names.
+        require(vm.command("netcheck listen:7001:2", timeout=20), "NETCHECK listen:7001:2 Denied")
+        # A peer outside the port's networks: reset as soon as the stack sees it, and logged.
+        vm.send("netcheck listen:7002:8\n")
+        vm.expect("NETCHECK LISTENING ON 7002", timeout=20)
+        try:
+            with socket.create_connection(("127.0.0.1", outside), timeout=10) as peer:
+                peer.sendall(b"let me in\n")
+                reply = peer.recv(256)
+        except OSError:
+            reply = b""
+        assert reply == b"", reply
+        vm.expect("MIND> ", timeout=30, after="NETCHECK listen:7002:8 Again")
+        require(vm.service_logs("netstack", "REFUSED"), "[NETSTACK] PORT 7002 REFUSED 10.0.2.2:")
+    finally:
+        vm.close()
+        if before is None:
+            policy.unlink()
+        else:
+            policy.write_text(before)
+    print("PASS: a listening grant (110-NET-0052): netcheck took the host's connection on 7000 and echoed its line, the "
+          "connection charged to the grant until its volume ended it; 7001 denied without a line; a peer outside 7002's "
+          "network reset and logged", flush=True)
 
 
 def static_setup_check(args, disk):
