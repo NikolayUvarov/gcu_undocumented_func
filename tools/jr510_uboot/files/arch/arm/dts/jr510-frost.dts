@@ -106,6 +106,8 @@
 		reg-names = "core", "chnls", "obsrvr", "intr", "cnfg";
 		qcom,ee = <0>;
 		qcom,channel = <0>;
+		/* Said, not assumed: MIND's init binds the node only with status "okay" (100005-KRN-0361). */
+		status = "okay";
 		#address-cells = <2>;
 		#size-cells = <0>;
 

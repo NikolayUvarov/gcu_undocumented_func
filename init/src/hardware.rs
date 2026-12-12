@@ -300,6 +300,7 @@ pub fn platform_nodes() -> Nodes {
             found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
             found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
+            jr510_refusals(&found.jr510, table.1.as_slice());
             for node in found.a733_ehci.into_iter().flatten() {
                 if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }
             }
@@ -313,12 +314,43 @@ pub fn platform_nodes() -> Nodes {
     mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI{}, SDIO {}, EMAC {}, CCU {}, CODEC {}, IR {}, DE2 {}, H616 DISPLAY {} OF {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
         at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), ehci, at(found.sdio), at(found.emac), at(found.ccu), at(found.codec.map(|(node, _)| node)), at(found.ir.map(|(node, _)| node)), at(found.de2_mixer), found.h616_display.iter().flatten().count(), found.h616_display.len());
     let j = found.jr510;
-    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.emmc_refused {
-        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}, SPMI {}{} (-1: NONE)", at(j.sd_host), at(j.dwc2), at(j.spmi),
-            if j.emmc_refused { "; A NODE AT THE EMMC HOST REFUSED: NEVER LENT" } else { "" });
+    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.refused_count > 0 {
+        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}, SPMI {}; {} REFUSED (-1: NONE)", at(j.sd_host), at(j.dwc2), at(j.spmi), j.refused_count);
     }
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
+}
+
+// The nodes init never lends nor writes, bit n for node n (100005-KRN-0361: the JR510's eMMC host, on any board).
+static NEVER_LENT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)];
+
+/// Whether init may never lend or write node `node`.
+pub fn never_lent(node: usize) -> bool {
+    node < 128 && NEVER_LENT[node / 64].load(core::sync::atomic::Ordering::Relaxed) & (1 << (node % 64)) != 0
+}
+
+// One line for each JR510 node refused, before any grant (100005-KRN-0361); the nodes never lent are kept for the grants.
+fn jr510_refusals(j: &crate::jr510_nodes::Nodes, table: &[u8]) {
+    use crate::jr510_nodes::Refusal;
+    NEVER_LENT[0].store(j.never as u64, core::sync::atomic::Ordering::Relaxed);
+    NEVER_LENT[1].store((j.never >> 64) as u64, core::sync::atomic::Ordering::Relaxed);
+    for &(node, why) in j.refused.iter().flatten() {
+        let record = mind::nodes::read(table).and_then(|(_, mut r)| r.nth(node));
+        let name = record.as_ref().map_or("?", |r| core::str::from_utf8(r.compatible()).unwrap_or("?"));
+        let base = record.as_ref().map_or(0, |r| r.regs[0][0]);
+        let reason = match why {
+            Refusal::Emmc => "A RANGE SHARES THE EMMC HOST'S PAGE (0x34458000): NEVER LENT NOR WRITTEN",
+            Refusal::Board => "THE TREE'S ROOT IS NOT xiaomi,frost jlq,jr510",
+            Refusal::Compatible => "ITS COMPATIBLE STRINGS ARE NOT THE BOARD'S",
+            Refusal::Ranges => "ITS RANGES ARE NOT THE BOARD'S",
+            Refusal::Status => "ITS STATUS IS NOT \"okay\"",
+            Refusal::Neighbour => "ANOTHER NODE SHARES ITS PAGE",
+            Refusal::Second => "ONE OF ITS KIND IS BOUND ALREADY",
+        };
+        mind::println!("[INIT] JR510: NODE {} ({} AT {:#x}) REFUSED: {}", node, name, base, reason);
+    }
+    let more = j.refused_count.saturating_sub(j.refused.len());
+    if more > 0 { mind::println!("[INIT] JR510: {} MORE NODES REFUSED", more); }
 }
 
 struct UsbRegisters(Mapping);

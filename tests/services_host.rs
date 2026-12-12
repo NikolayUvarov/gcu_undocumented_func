@@ -136,9 +136,21 @@ fn the_boards_display_and_ir_drivers_start_last_before_the_shell_and_can_be_turn
     // 100004-KRN-0315: sunxi_display and sunxi_ir follow sun8i_emac, and the shell follows them.
     let units = units();
     assert_eq!(at(&units, "sunxi_ir"), at(&units, "sunxi_display") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "sunxi_ir") + 1);
+    assert!(at(&units, "shell") > at(&units, "sunxi_ir"));
     assert!(at(&units, "sunxi_display") > at(&units, "sun8i_emac"));
     assert!(configurable("sunxi_display") && configurable("sunxi_ir"));
+}
+
+#[test]
+fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turned_off() {
+    // 100005-KRN-0361: spmi_pmic, then pmic_keys, its client, after sunxi_ir; the shell follows them. Turning the
+    // service off turns the keys off.
+    let units = units();
+    assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ir") + 1);
+    assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "pmic_keys") + 1);
+    assert!(configurable("spmi_pmic") && configurable("pmic_keys"));
+    assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
 }
 
 #[test]

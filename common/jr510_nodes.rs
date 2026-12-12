@@ -1,46 +1,135 @@
-// The POCO C40's (JLQ JR510) nodes init may lend, from the tree our U-Boot passes (100005-MOB-0029, for KRN's review).
-// Only the microSD host is ever lent: the eMMC host, which holds the phone's own firmware, is refused by its address
-// even if a tree names it, so MIND never drives it. Each node must match the board and its exact range.
-use crate::{abi::{PlatformNode, NODE_MORE}, fdt, nodes};
+// The POCO C40's (JLQ JR510) nodes init may lend, from the tree our U-Boot passes (100005-KRN-0361, made by MOB).
+// A node is bound only on its exact tuple: the root's compatible, the node's compatible, its ranges and `status = "okay"`;
+// any other node with one of these compatibles is refused with one line before any grant. The eMMC host, which holds the
+// phone's own firmware, is never lent: a node any of whose ranges shares its page is refused on every board, whatever
+// its compatible, and init neither lends nor writes it.
+#![allow(dead_code)]
+use crate::{abi::{PlatformNode, NODE_MORE, PLATFORM_NODES_MAX}, fdt, nodes};
 
-/// The boards' root compatibles (tools/jr510_uboot/files/arch/arm/dts/jr510-frost.dts).
+/// The root's compatible strings (tools/jr510_uboot/files/arch/arm/dts/jr510-frost.dts).
 pub const BOARD: [&str; 2] = ["xiaomi,frost", "jlq,jr510"];
-/// The microSD host (sd0), a Synopsys DWC MSHC, one page.
-pub const SD_HOST: (&[u8], u64, u64) = (b"jlq,sdhci-jlq", 0x3445_6000, 0x1000);
-/// The eMMC host: never lent.
+/// The eMMC host's page: never lent.
 pub const EMMC_HOST: u64 = 0x3445_8000;
-/// The USB controller, a DWC2 (HS OTG).
-pub const DWC2: (&[u8], u64, u64) = (b"jlq,dwc2-usb", 0x3074_0000, 0x4_0000);
-/// The PMIC arbiter (Qualcomm's SPMI v5): its core range, the first of five.
-pub const SPMI: (&[u8], u64) = (b"qcom,spmi-pmic-arb", 0x21c4_0000);
+const PAGE: u64 = 0x1000;
 
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+/// One of the board's nodes: its compatible strings and its ranges, exactly as the tree must give them.
+pub struct Tuple { pub compatible: &'static [&'static str], pub ranges: &'static [(u64, u64)] }
+/// The microSD host (sd0), a Synopsys DWC MSHC, one page.
+pub const SD_HOST: Tuple = Tuple { compatible: &["jlq,sdhci-jlq"], ranges: &[(0x3445_6000, 0x1000)] };
+/// The USB controller, a DWC2 (HS OTG).
+pub const DWC2: Tuple = Tuple { compatible: &["jlq,dwc2-usb", "snps,dwc2"], ranges: &[(0x3074_0000, 0x4_0000)] };
+/// The PMIC arbiter (Qualcomm's SPMI v5): core, chnls, obsrvr, intr, cnfg. The kernel's table keeps the first four.
+pub const SPMI: Tuple = Tuple { compatible: &["qcom,spmi-pmic-arb"], ranges: &[(0x21c4_0000, 0x1100), (0x21e0_0000, 0x200_0000), (0x23e0_0000, 0x10_0000), (0x23f0_0000, 0xa_0000), (0x21c0_a000, 0x2_6000)] };
+/// The tuples, in the order `find` numbers them.
+pub const TUPLES: [&Tuple; 3] = [&SD_HOST, &DWC2, &SPMI];
+/// The arbiter's ranges by index, as init lends them.
+pub const SPMI_CORE: usize = 0;
+pub const SPMI_CHANNELS: usize = 1;
+pub const SPMI_OBSERVER: usize = 2;
+/// Execution environment 0's observer channels: 512 of 0x80 bytes at the start of `obsrvr`.
+pub const SPMI_OBSERVER_EE0: (usize, usize) = (0, 0x1_0000);
+
+/// Why a node was not bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// A range shares the eMMC host's page: never lent, whatever the node.
+    Emmc,
+    /// The tree's root is not the POCO C40's.
+    Board,
+    /// Its compatible strings are not exactly the tuple's.
+    Compatible,
+    /// Its ranges are not exactly the tuple's.
+    Ranges,
+    /// Its status is not "okay".
+    Status,
+    /// Another node's range shares its page.
+    Neighbour,
+    /// A node of the same kind was bound before it.
+    Second,
+}
+
+pub const REFUSALS_MAX: usize = 8;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Nodes {
     pub sd_host: Option<usize>,
     pub dwc2: Option<usize>,
     pub spmi: Option<usize>,
-    /// A node the table holds at the eMMC host's address, refused.
-    pub emmc_refused: bool,
+    /// The nodes init never lends nor writes, by index (bit n: node n).
+    pub never: u128,
+    /// The nodes refused, with why, in the table's order; past REFUSALS_MAX only counted.
+    pub refused: [Option<(usize, Refusal)>; REFUSALS_MAX],
+    pub refused_count: usize,
 }
 
-fn exact(node: &PlatformNode, (name, base, size): (&[u8], u64, u64)) -> bool {
-    node.compatible() == name && node.flags & NODE_MORE == 0 && node.reg_count == 1 && node.regs[0] == [base, size]
+impl Nodes {
+    pub fn never_lent(&self, node: usize) -> bool { node < PLATFORM_NODES_MAX && self.never & (1u128 << node) != 0 }
+    fn refuse(&mut self, node: usize, why: Refusal) {
+        if let Some(free) = self.refused.iter_mut().find(|r| r.is_none()) { *free = Some((node, why)); }
+        self.refused_count += 1;
+    }
+    fn bound(&mut self, kind: usize) -> &mut Option<usize> { match kind { 0 => &mut self.sd_host, 1 => &mut self.dwc2, _ => &mut self.spmi } }
 }
 
-fn touches(node: &PlatformNode, base: u64) -> bool {
-    node.regs[..(node.reg_count as usize).min(node.regs.len())].iter().any(|&[at, len]| len != 0 && at <= base && at.checked_add(len).is_none_or(|end| end > base))
+fn ranges(node: &PlatformNode) -> &[[u64; 2]] { &node.regs[..(node.reg_count as usize).min(node.regs.len())] }
+
+// Whether `[at, at + len)`, widened to whole pages as a page is lent, meets the page at `page`.
+fn meets(at: u64, len: u64, page: u64) -> bool {
+    if len == 0 { return false; }
+    let start = at & !(PAGE - 1);
+    let end = at.checked_add(len).map_or(u64::MAX, |e| e.checked_add(PAGE - 1).map_or(u64::MAX, |e| e & !(PAGE - 1)));
+    start < page + PAGE && end > page
 }
 
-/// The JR510's nodes in the kernel's table, when the tree's root names the board.
+/// Whether any of the node's ranges shares the eMMC host's page.
+pub fn touches_emmc(node: &PlatformNode) -> bool { ranges(node).iter().any(|&[at, len]| meets(at, len, EMMC_HOST)) }
+
+// The tree's node the table's record came from: enabled, the same first compatible, the same first range.
+fn tree_node<'a>(tree: &fdt::Tree<'a>, record: &PlatformNode) -> Option<fdt::Node<'a>> {
+    let first = ranges(record).first().map(|&[a, l]| (a, l))?;
+    tree.find(|n| n.depth() > 0 && n.enabled() && n.prop("compatible").and_then(|v| v.split(|&b| b == 0).next()) == Some(record.compatible()) && n.first_reg() == Some(first))
+}
+
+// Whether a property of NUL-ended strings is exactly `list`.
+fn strings_are(value: Option<&[u8]>, list: &[&str]) -> bool {
+    let Some(value) = value.and_then(|v| v.strip_suffix(&[0])) else { return false };
+    value.split(|&b| b == 0).eq(list.iter().map(|s| s.as_bytes()))
+}
+
+// The tuple's check of one record, against the tree's node it came from.
+fn check(tree: &fdt::Tree, record: &PlatformNode, tuple: &Tuple) -> Result<(), Refusal> {
+    let node = tree_node(tree, record).ok_or(Refusal::Ranges)?;
+    if !strings_are(node.prop("compatible"), tuple.compatible) { return Err(Refusal::Compatible); }
+    let kept = tuple.ranges.len().min(record.regs.len());
+    let table_ok = record.reg_count as usize == kept && ranges(record).iter().zip(tuple.ranges).all(|(&[a, l], &(b, m))| a == b && l == m)
+        && (record.flags & NODE_MORE != 0) == (tuple.ranges.len() > kept);
+    if !table_ok || !node.reg().is_some_and(|r| r.eq(tuple.ranges.iter().copied())) { return Err(Refusal::Ranges); }
+    if node.string("status") != Some(b"okay") { return Err(Refusal::Status); }
+    Ok(())
+}
+
+/// The JR510's nodes in the kernel's table, the nodes never lent, and the refusals.
 pub fn find(tree: &fdt::Tree, table: &[u8]) -> Nodes {
     let mut found = Nodes::default();
-    if !tree.at_path(b"/").is_some_and(|r| r.compatible(&BOARD)) { return found; }
     let Some((_, records)) = nodes::read(table) else { return found };
+    let board = tree.at_path(b"/").is_some_and(|r| strings_are(r.prop("compatible"), &BOARD));
+    let all = || nodes::read(table).map(|(_, r)| r).into_iter().flatten().enumerate();
     for (index, record) in records.enumerate() {
-        if touches(&record, EMMC_HOST) { found.emmc_refused = true; continue; }
-        if found.sd_host.is_none() && exact(&record, SD_HOST) { found.sd_host = Some(index); }
-        if found.dwc2.is_none() && exact(&record, DWC2) { found.dwc2 = Some(index); }
-        if found.spmi.is_none() && record.compatible() == SPMI.0 && record.reg_count >= 1 && record.regs[0][0] == SPMI.1 { found.spmi = Some(index); }
+        if touches_emmc(&record) {
+            if index < PLATFORM_NODES_MAX { found.never |= 1u128 << index; }
+            found.refuse(index, Refusal::Emmc);
+            continue;
+        }
+        let Some(kind) = TUPLES.iter().position(|t| t.compatible[0].as_bytes() == record.compatible()) else { continue };
+        let verdict = if !board { Err(Refusal::Board) } else { check(tree, &record, TUPLES[kind]) }
+            .and_then(|()| {
+                // The microSD host's page is lent alone: no other node's range may share it.
+                let page = record.regs[0][0];
+                let shared = kind == 0 && all().any(|(i, n)| i != index && ranges(&n).iter().any(|&[a, l]| meets(a, l, page)));
+                if shared { Err(Refusal::Neighbour) } else { Ok(()) }
+            })
+            .and_then(|()| if found.bound(kind).is_some() { Err(Refusal::Second) } else { Ok(()) });
+        match verdict { Ok(()) => *found.bound(kind) = Some(index), Err(why) => found.refuse(index, why) }
     }
     found
 }

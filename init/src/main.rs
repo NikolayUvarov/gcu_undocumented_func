@@ -22,6 +22,8 @@ mod dwc3_platform;
 mod a733_usb;
 #[path = "../../common/jr510_nodes.rs"]
 mod jr510_nodes;
+#[path = "../../common/jr510_pmic.rs"]
+mod jr510_pmic;
 mod hardware;
 mod legacy;
 mod safe;
@@ -71,6 +73,8 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the Zero 3's EMAC registers (its node's page), a DMA region below 4 GiB; init opened its clocks, reset and pins",
     "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
+    "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
+    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -156,10 +160,21 @@ const DISPLAY_SECOND_SCREEN: (usize, usize) = (0x100_0000, 0x140_0000);
 // A third screen's pixels in BAR 0, past the second's: 20 MiB, for a second large monitor too (213-KRN-0285, DRV's 213-DRV-0113).
 const DISPLAY_THIRD_SCREEN: (usize, usize) = (0x240_0000, 0x140_0000);
 
+// init's masked write of a node's register, never of a node init never lends (100005-KRN-0361).
+fn node_update(node: usize, offset: usize, mask: u32, value: u32) -> core::result::Result<u32, mind::sys::Error> {
+    if hardware::never_lent(node) { mind::println!("[INIT] NODE {} IS NEVER WRITTEN: REFUSED", node); return Err(mind::sys::Error::Rights); }
+    platform::node_update(node, offset, mask, value)
+}
+
 struct Minted { slots: [usize; SPAWN_GRANTS_MAX], count: usize }
 impl Minted {
     fn new() -> Self { Self { slots: [0; SPAWN_GRANTS_MAX], count: 0 } }
     fn mint(&mut self, kind: usize, a: usize, b: usize) -> Result<usize> {
+        // A node init never lends (100005-KRN-0361: the JR510's eMMC host), whatever asks for it.
+        if matches!(kind, PLATFORM_MMIO | PLATFORM_MMIO_WITH_SHARERS | PLATFORM_NODE_IRQ) && hardware::never_lent(a) {
+            mind::println!("[INIT] NODE {} IS NEVER LENT: REFUSED", a);
+            return Err(Error::Rights);
+        }
         let slot = platform::cap(kind, a, b)?;
         self.slots[self.count] = slot; self.count += 1;
         Ok(slot)
@@ -716,21 +731,21 @@ impl Init {
     fn codec_open(&self, again: bool) -> Result<()> {
         use sunxi_codec_setup as codec;
         let (ccu, analog) = (self.nodes.ccu.ok_or(Error::NotFound)?, self.nodes.codec_analog.ok_or(Error::NotFound)?);
-        if again { for (offset, mask, value) in codec::CLOSE { platform::node_update(ccu, offset, mask, value)?; } }
-        for (offset, mask, value) in codec::PLL { platform::node_update(ccu, offset, mask, value)?; }
+        if again { for (offset, mask, value) in codec::CLOSE { node_update(ccu, offset, mask, value)?; } }
+        for (offset, mask, value) in codec::PLL { node_update(ccu, offset, mask, value)?; }
         let mut locked = false;
         for _ in 0..codec::LOCK_READS {
-            if platform::node_update(ccu, codec::PLL_AUDIO_CTRL, 0, 0)? & codec::PLL_LOCK != 0 { locked = true; break; }
+            if node_update(ccu, codec::PLL_AUDIO_CTRL, 0, 0)? & codec::PLL_LOCK != 0 { locked = true; break; }
             mind::time::sleep(1);
         }
         if !locked {
             mind::println!("[INIT] audio_gw: THE H5'S AUDIO PLL DID NOT LOCK IN {} MS: THE CODEC IS NOT OPENED", codec::LOCK_READS);
             return Err(Error::NotFound);
         }
-        for (offset, mask, value) in codec::OPEN { platform::node_update(ccu, offset, mask, value)?; }
+        for (offset, mask, value) in codec::OPEN { node_update(ccu, offset, mask, value)?; }
         for (address, value) in codec::ANALOG {
             let mut read = 0;
-            for (mask, step) in codec::analog_steps(address, value) { read = platform::node_update(analog, 0, mask, step)?; }
+            for (mask, step) in codec::analog_steps(address, value) { read = node_update(analog, 0, mask, step)?; }
             if read & 0xFF != value as u32 { mind::println!("[INIT] audio_gw: ANALOG REGISTER {:#04x} READS {:#04x}, {:#04x} WRITTEN", address, read & 0xFF, value); }
         }
         Ok(())
@@ -753,31 +768,31 @@ impl Init {
         let ccu_node = self.nodes.ccu.ok_or(Error::NotFound)?;
         let write = |w: &ccu::Write| {
             let node = match w.node { ccu::Node::Ccu => Some(ccu_node), ccu::Node::Syscon => self.nodes.syscon };
-            platform::node_update(node.ok_or(Error::NotFound)?, w.offset, w.mask, w.value)
+            node_update(node.ok_or(Error::NotFound)?, w.offset, w.mask, w.value)
         };
         if again { for w in &ccu::STOP { write(w)?; } }
         for (n, w) in ccu::OPEN.iter().enumerate() {
             if n == ccu::WAIT_LOCK_AFTER {
                 let mut locked = false;
                 for _ in 0..10 {
-                    if platform::node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)? & ccu::PLL_LOCK != 0 { locked = true; break; }
+                    if node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)? & ccu::PLL_LOCK != 0 { locked = true; break; }
                     mind::time::sleep(1);
                 }
                 if !locked { mind::println!("[INIT] sunxi_display: PLL_VIDEO0 DID NOT LOCK IN 10 MS: THE DISPLAY IS NOT OPENED"); return Err(Error::NotFound); }
             }
             write(w)?;
         }
-        let video0 = ccu::pll_video_khz(platform::node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)?);
-        ccu::tcon_tv_khz(platform::node_update(ccu_node, ccu::TCON_TV0_CLK, 0, 0)?, video0).ok_or(Error::NotFound)
+        let video0 = ccu::pll_video_khz(node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)?);
+        ccu::tcon_tv_khz(node_update(ccu_node, ccu::TCON_TV0_CLK, 0, 0)?, video0).ok_or(Error::NotFound)
     }
 
     // The H5's CIR in DRV's order (100004-KRN-0317): its reset, bus and module clocks in the R_PRCM, PL11's function and
     // pull-up in R_PIO, before its page is lent; the IR module clock read back for the driver's `clock=`.
     fn ir_open(&self) -> Result<u32> {
         let at = |block| match block { cir::Block::RCcu => self.nodes.r_ccu, cir::Block::RPins => self.nodes.r_pins };
-        for (block, offset, mask, value) in cir::H5_OPEN { platform::node_update(at(block).ok_or(Error::NotFound)?, offset, mask, value)?; }
+        for (block, offset, mask, value) in cir::H5_OPEN { node_update(at(block).ok_or(Error::NotFound)?, offset, mask, value)?; }
         let (block, offset) = cir::H5_IR_CLOCK;
-        platform::node_update(at(block).ok_or(Error::NotFound)?, offset, 0, 0)
+        node_update(at(block).ok_or(Error::NotFound)?, offset, 0, 0)
     }
 
     // The EMAC's clocks, reset, pins and clock register in DRV's order, each a masked write the kernel makes; `again`
@@ -788,10 +803,10 @@ impl Init {
             .ok_or_else(|| { mind::println!("[INIT] sun8i_emac: MODE {} WITH DELAYS {} AND {} PS: NOT A CLOCK REGISTER'S VALUE", emac.mode.as_str(), emac.tx_ps, emac.rx_ps); Error::NotFound })?;
         let stop = again.then_some(emac_setup::H616_EMAC0_STOP);
         for (block, offset, mask, value) in stop.into_iter().chain(emac_setup::H616_EMAC0) {
-            platform::node_update(at(block).ok_or(Error::NotFound)?, offset, mask, value)?;
+            node_update(at(block).ok_or(Error::NotFound)?, offset, mask, value)?;
         }
         let (block, offset, mask) = emac_setup::SYSCON_EMAC;
-        platform::node_update(at(block).ok_or(Error::NotFound)?, offset, mask, bits)
+        node_update(at(block).ok_or(Error::NotFound)?, offset, mask, bits)
     }
 
     fn wired_cards(&self) -> [Option<&'static str>; 2] {
@@ -1336,22 +1351,40 @@ impl Init {
             }
             // The Allwinner SD slot (100004-KRN-0299, for 100004-MOB-0005): the first sunxi MMC node's registers, its compatible
             // string, and `ro` until link.conf has `mmc-write`, as no board has yet read its card through this driver.
+            // The POCO C40's microSD host (100005-KRN-0361, for DRV's 100005-DRV-0146, which drives it in this image): its
+            // one page, bound on its exact tuple and lent alone (jr510_nodes), never the eMMC host's; polled, PIO, no line.
+            // U-Boot has set its clock, gates, reset, pins and supplies; init lends none of top_crg, hblk or the pins.
             "sunxi_mmc" => {
-                let (node, compatible) = self.nodes.mmc.ok_or(Error::NotFound)?;
+                let (node, compatible) = match (self.nodes.mmc, self.nodes.jr510.sd_host) {
+                    (Some(found), _) => found,
+                    (None, Some(node)) => (node, "jlq,sdhci-jlq reg=0x34456000"),
+                    (None, None) => return Err(Error::NotFound),
+                };
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, compatible);
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
             }
-            // The POCO C40's microSD host (100005-MOB-0029, for KRN's review): its one page, never the eMMC host's
-            // (jr510_nodes refuses it); polled, PIO. U-Boot has set its clock, pins and supplies (run-on-phone.sh --sd);
-            // `ro` until link.conf has `mmc-write`, as for sunxi_mmc.
-            "jlq_sdhci" => {
-                let node = self.nodes.jr510.sd_host.ok_or(Error::NotFound)?;
-                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
+            // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
+            // the exact tuple: its core, its read-write channels and execution environment 0's observer channels. The
+            // interrupt and configuration ranges are lent to no one (it polls; the table keeps four ranges). Its clients
+            // get only endpoints badged for their registers (common/jr510_pmic.rs).
+            "spmi_pmic" => {
+                let node = self.nodes.jr510.spmi.ok_or(Error::NotFound)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, jr510_nodes::SPMI_CORE)?, 0);
+                grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, node, jr510_nodes::SPMI_CHANNELS)?, 0);
+                let observer = minted.mint(PLATFORM_MMIO, node, jr510_nodes::SPMI_OBSERVER)?;
+                grants.add(SLOT_IRQ, minted.window(observer, jr510_nodes::SPMI_OBSERVER_EE0)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
-                let _ = core::fmt::Write::write_str(&mut args, "jlq,sdhci-jlq");
-                if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
+                let _ = core::fmt::Write::write_str(&mut args, jr510_nodes::SPMI.compatible[0]);
+            }
+            // The POCO C40's keys (100005-KRN-0361, for DRV's 100005-DRV-0144): spmi_pmic's client badged for the PON block
+            // and GPIO 5, read only; the input privilege, as a keyboard's. It polls: no line, no register of its own.
+            "pmic_keys" => {
+                if !self.running(service_index("spmi_pmic")) { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, self.badged(&mut minted, "spmi_pmic", jr510_pmic::BADGE_KEYS)?, CLIENT);
+                grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                let _ = core::fmt::Write::write_str(&mut args, "qcom,spmi-pmic-arb slave=0 pon=0x800 vol-up=5");
             }
             // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's
             // clock register opened by the kernel's masked writes, from the tree and DRV's list; then its page, a DMA region
@@ -1376,7 +1409,7 @@ impl Init {
                 // (100004-KRN-0310); refused, the driver runs at U-Boot's 200 kHz and says so.
                 if let Some(ccu) = self.nodes.ccu {
                     let (offset, mask, value) = mind::nodes::H5_MMC1_CLOCK;
-                    if let Err(e) = platform::node_update(ccu, offset, mask, value) { mind::println!("[INIT] bcm_fmac: SDMMC1_CLK_REG NOT SET ({:?}): U-BOOT'S CLOCK", e); }
+                    if let Err(e) = node_update(ccu, offset, mask, value) { mind::println!("[INIT] bcm_fmac: SDMMC1_CLK_REG NOT SET ({:?}): U-BOOT'S CLOCK", e); }
                 }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "bcm_fmac")?, ALL);
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
@@ -2823,6 +2856,17 @@ impl Init {
         if on && present == 0 { mind::println!("[INIT] A MODE IS ON, BUT THIS BUILD HAS NO EFFECTOR SERVICES (750-KRN-0119)"); }
     }
 
+    // On the POCO C40, the reboot reason "bootloader" before a restart, so that its bootloader opens fastboot, the phone's
+    // way back without hands (100005-KRN-0361, 100005-MOB-0029): through spmi_pmic's client badged for that register and
+    // that value alone, which init holds only here.
+    fn reboot_reason(&mut self) {
+        if !self.running(service_index("spmi_pmic")) { return; }
+        let Ok(client) = self.keeper("spmi_pmic").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, jr510_pmic::BADGE_REBOOT_REASON).map_err(Into::into)) else { return };
+        let written = mind::idl::pmic::write(Endpoint(client), 0, jr510_pmic::REBOOT_REASON, jr510_pmic::REBOOT_BOOTLOADER);
+        mind::println!("[INIT] THE PHONE'S REBOOT REASON SET TO BOOTLOADER (FASTBOOT NEXT): {:?}", written);
+        let _ = ipc::drop_cap(client);
+    }
+
     // A restart of the machine the updater asked for, or a power-off by the power button (000-KRN-0216): what the
     // volumes cache is written, the services stop in reverse start order (their devices quiesced), then the reset or S5
     // through the restart privilege; the kernel clears the run's mark there, so the next boot is no safe start.
@@ -2830,6 +2874,7 @@ impl Init {
 
     fn down(&mut self, off: bool) -> ! {
         mind::println!("[INIT] {} THE MACHINE: THE VOLUMES WRITTEN, THE SERVICES STOPPED", if off { "TURNING OFF" } else { "RESTARTING" });
+        if !off { self.reboot_reason(); }
         // The services that asked are told together and waited for once, before anything stops (750-KRN-0194).
         let (mut told, mut told_count) = ([0usize; UNITS], 0);
         for index in 1..UNITS {

@@ -115,3 +115,12 @@ None of it has run on the phone yet. The phone has **one USB-C port**: a host-mo
 | `jlq_sdhci` (the SD session) | `SLOT_DEV0` the host's page; `SLOT_SERVICE` | `jlq,sdhci-jlq`, ` ro` until `mmc-write` | with `--sd`: L22 2.95 V and L5, the pins, hblk's gates and reset, top_crg's clock at 25 MHz, the card in transfer state |
 | the keys (the input session) | the PMIC's PON block through a PMIC service (proposed to KRN) | — | the arbiter as the stock UEFI leaves it |
 | `usb_host`'s DWC2 (DRV) | `SLOT_DEV0` the DWC2's range, `SLOT_MEM` DMA below 4 GiB, no interrupt | `jlq,dwc2-usb` | with `--usbhost`: the PHY, the boost, host mode |
+
+## Progress (2026-12-12): init's part is 100005-KRN-0361, made on its own branch
+
+KRN numbered init's part 100005-KRN-0361 and delegated it to MOB (`MOB/2026-12-12T1249Z-KRN-…`). It is on `claude/100005-KRN-0361-poco-c40-init`, which supersedes the section above:
+- **Exact tuples** (`common/jr510_nodes.rs`): the root's compatible exactly `xiaomi,frost` `jlq,jr510`, the node's compatible strings, its ranges (the arbiter's five, checked in the tree as the kernel's table keeps four) and `status = "okay"`. Anything else is refused with one line, `[INIT] JR510: NODE n (…) REFUSED: <why>`, before any grant. U-Boot's tree now says `status = "okay"` on the arbiter (build.sh's SHA-256 recorded anew).
+- **The eMMC host's page is never lent nor written**, on any board and whatever names it: init's `mint` refuses `PLATFORM_MMIO`, `_WITH_SHARERS` and `PLATFORM_NODE_IRQ` of such a node, and its masked writes refuse it too.
+- **The microSD host** goes to `sunxi_mmc` (DRV's 100005-DRV-0146 drives it in that image), its page alone: refused if another node shares it. `jlq,sdhci-jlq reg=0x34456000`, `ro` until `mmc-write`.
+- **The PMIC**: `spmi_pmic` (100005-MOB-0030) and `pmic_keys`, boot images in handoff 47; init writes the reboot reason "bootloader" through its badged client before it restarts the phone.
+- **USB** waits for DRV's DWC2 host driver; **touch** for the card (KRN, `ALL/2026-12-12T1340Z-…`).
