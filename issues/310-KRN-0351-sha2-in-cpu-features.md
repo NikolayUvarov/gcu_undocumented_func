@@ -4,7 +4,7 @@
 
 ## Problem
 
-STO's request of 2026-12-11, for 310-STO-0058:
+STO's request of 2026-12-11, for 310-STO-0059:
 
 - **What STO needs.** `libmind`'s SHA-256 would hash by `SHA256H`, `SHA256H2`, `SHA256SU0` and `SHA256SU1` on aarch64, two rounds an instruction, as it does by x86's SHA extensions.
 - **Why the kernel must say it.** Whether the processor has them is `ID_AA64ISAR0_EL1.SHA2` (bits 15:12). At EL0, `MRS` of an ID register is undefined: a program cannot read it.
@@ -35,7 +35,7 @@ STO's request of 2026-12-11, for 310-STO-0058:
 1. On aarch64 in QEMU (`-cpu max`), `check` shows "SHA-256 instructions ✓ SHA256H is there", read from `cpu_features`.
 2. On x86, `check` shows the row with ✓ or ○ (with its reason), as CPUID says, and the suite still passes.
 3. The kernel stays within its budget, and `ABI_VERSION` stays 46.
-4. STO's `libmind` change (310-STO-0058) reads `FEATURE_SHA2`. That is STO's part, not this task's.
+4. STO's `libmind` change (310-STO-0059) reads `FEATURE_SHA2`. That is STO's part, not this task's.
 
 ## Progress (2026-12-11)
 
@@ -55,6 +55,8 @@ Built and run on the session's machine, QEMU 8.2 TCG, before the landing gate:
   Criterion 2 is met.
 - **The kernel:** 8790 lines of 8790, and `ABI_VERSION` 46. Criterion 3 is met.
 - **Not yet seen:** the bit on the H5's A53s or the A733's A55s. QEMU's processor is not theirs (MC-12.1).
+- **In `main` since round 228** (22a6170c8, 2026-12-12): the landing gate passed on candidate f816f4975, every group of `scripts/ci_local.sh --list` on the Effector machines.
+- **Left:** criterion 1 on the boards' processors, run by whoever has them (MOB). STO's task number is 310-STO-0059; 310-STO-0058 is x86's SHA extensions, done.
 
 ## Related
 
