@@ -2,6 +2,9 @@
 #![allow(dead_code)]
 #[path = "../a733_gmac/src/rings.rs"] mod rings;
 #[path = "../a733_gmac/src/controller.rs"] mod controller;
+#[path = "../a733_gmac/src/pump.rs"] mod pump;
+#[path = "../libmind/src/netring.rs"] mod netring;
+#[path = "../a733_gmac/src/shared.rs"] mod shared;
 use rings::*;
 use controller::{Bus, Controller};
 use std::collections::BTreeMap;
@@ -60,6 +63,69 @@ fn invalid_transmit_does_not_mutate_descriptors() {
     let mut m=memory();let mut r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
     for n in [0,13,MAX_FRAME+1,BUFFER+1] {assert_eq!(r.send(&vec![0;n]),Err(Error::Length));}
     assert_eq!(r.pending(),0);assert_eq!(read(&m,12),0);
+}
+
+#[test]
+fn unaligned_frames_preserve_every_length_padding_and_fcs_boundary() {
+    let mut m = memory();
+    let mut r = unsafe { Rings::new(m.0.as_mut_ptr(), DMA_BYTES, 0x40000000) }.unwrap();
+    let bytes: Vec<_> = (0..MAX_FRAME+8).map(|i| (i * 53 + 7) as u8).collect();
+    for n in 14..=MAX_FRAME {
+        let slot = (n - 14) % SLOTS;
+        let src = &bytes[n % 8..][..n];
+        let tx = TX_DATA + slot * BUFFER;
+        m.0[tx..tx+BUFFER].fill(0xcc);
+        r.send(src).unwrap();
+        assert_eq!(&m.0[tx..tx+n], src);
+        assert!(m.0[tx+n..tx+n.max(60)].iter().all(|&v| v == 0));
+        assert_eq!(m.0[tx+n.max(60)], 0xcc);
+        write(&mut m, slot * STRIDE + 12, 0);
+        assert_eq!(r.reclaim(), Some(true));
+        let rx = RX_DATA + slot * BUFFER;
+        m.0[rx..rx+n].copy_from_slice(src);
+        m.0[rx+n..rx+n+4].fill(0xab);
+        write(&mut m, RX_DESC + slot * STRIDE + 12, FIRST | LAST | (n + 4) as u32);
+        let mut out = [0xee; MAX_FRAME];
+        assert_eq!(r.receive(&mut out), Receive::Frame(n));
+        assert_eq!(&out[..n], src);
+        assert!(out[n..].iter().all(|&v| v == 0xee));
+    }
+}
+
+#[test]
+fn burst_polling_expires_without_traffic() {
+    assert_eq!(pump::poll_ms(0, None), 5);
+    assert_eq!(pump::poll_ms(100, Some(100)), 1);
+    assert_eq!(pump::poll_ms(111, Some(100)), 1);
+    assert_eq!(pump::poll_ms(112, Some(100)), 5);
+    assert_eq!(pump::poll_ms(u64::MAX, Some(100)), 5);
+}
+
+#[test]
+fn one_full_dma_burst_survives_a_stalled_shared_ring_in_order() {
+    struct Idle;
+    impl pump::Card for Idle {
+        fn ready(&mut self) -> bool { false }
+        fn queue(&mut self, _: &[u8]) -> bool { unreachable!() }
+    }
+    let mut m = memory();
+    let ring = unsafe { netring::Ring::new(m.0.as_mut_ptr()) };
+    ring.reset();
+    let mut held = pump::Held::new();
+    let mut bytes = vec![0; pump::HELD * MAX_FRAME];
+    for i in 0..SLOTS { assert!(held.push(&mut bytes, &[i as u8; MAX_FRAME])); }
+    assert!(!held.push(&mut bytes, &[0xff; MAX_FRAME]));
+    let mut out = [0; MAX_FRAME];
+    for start in (0..SLOTS).step_by(netring::SLOTS) {
+        let moved = pump::pump(&mut held, &bytes, &ring, &mut Idle);
+        assert_eq!((moved.delivered, moved.dropped), (netring::SLOTS, 0));
+        assert_eq!(pump::pump(&mut held, &bytes, &ring, &mut Idle).delivered, 0);
+        for i in start..start+netring::SLOTS {
+            assert_eq!(ring.receive(&mut out).unwrap().len, MAX_FRAME);
+            assert_eq!(out, [i as u8; MAX_FRAME]);
+        }
+    }
+    assert_eq!(held.count(), 0);
 }
 
 struct Model { words:BTreeMap<usize,u32>, writes:Vec<(usize,u32)>, time:u64, reset_stuck:bool, mdio_stuck:bool, phy:[u16;32], extended:BTreeMap<u16,u16>, clock_stuck:bool }
