@@ -1,6 +1,6 @@
 # 104000 — unRedirector on MIND Core, and a mode in which no program reaches the internet but through it
 
-**Type:** main task · **Owner:** `PRX` (open) · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Roadmap:** D (session parsers with minimal authority), G (user services) · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-11.11, MC-12.1, MC-12.4
+**Type:** main task · **Owner:** `PRX` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Roadmap:** D (session parsers with minimal authority), G (user services) · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-11.11, MC-12.1, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12: port the tool `unRedirector-rust` (`unred-rs`, the Rust brother of `unRedirector`) to MIND Core, as the Effector agent was ported; and add a mode, set in configuration files, in which no program can go to the internet bypassing the proxy. The Effector agent is the exception to that rule.
 

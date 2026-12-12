@@ -1,6 +1,6 @@
 # 104000-PRX-0004 — The proxy's configuration files and its place as a boot service
 
-**Type:** service · **Owner:** `PRX` (open) · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Main task:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1
+**Type:** service · **Owner:** `PRX` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Main task:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md) · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.1
 
 ## Problem
 
