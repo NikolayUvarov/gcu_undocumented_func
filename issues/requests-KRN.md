@@ -145,6 +145,14 @@ persistent updates or a permanent identity from RAM. Coordinate agent path
 handling with EFF; no ABI or policy weakening is requested. A network session
 would allow all-port USB qualification with an independent observation path.
 
+Reproduced with an explicit pinned token-none configuration on installed
+image 8bfd4fefe. The service received its network grant but reported
+`CANNOT WRITE system/effector/machine`. The gateway could not write its
+audit and the agent retried at about 31 s intervals. A direct program run
+was refused as expected (12461, see docs/effector/README.md). A supported
+init launch with private storage is required. The subsequent cable-only
+boot b4431abd1 omits those services, leaving the missing scopes unresolved.
+
 ## Include `msg` in the network QEMU gate groups (from `COM`, 2026-12-11, for `950-COM-0003`)
 
 **Asked by:** the communication clients track (`COM`, `agy/COM-clients`), 2026-12-11 · **For:** [950](950-our-own-micro-messenger.md) (`950-COM-0001..0003`, in `LANDING/`) · **Constitution:** MC-12.1

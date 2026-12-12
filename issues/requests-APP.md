@@ -296,7 +296,7 @@ implementation level; it does not close 0174's remaining hardware criteria.
 
 ## Aquarium water/sand switches and travelling-camera light correction (MOB, 2026-12-11)
 
-Numbered on 2026-12-11 with its two follow-ups: the water and sand colours on or off as [000-APP-0175](000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.md), the light with the moving camera, brighter and moving by itself as [000-APP-0176](000-APP-0176-the-aquarium-light-with-a-moving-camera.md), and the moray's turns as [000-APP-0177](000-APP-0177-the-moray-turns-along-its-body.md). MOB's native observations on the A733 before them are in `APP/2026-12-11T0923Z-MOB-…` on `internal-dev-messages`. Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and [docs/boards/orangepi4pro-a733-bringup.md](../docs/boards/orangepi4pro-a733-bringup.md) link to it.
+Numbered on 2026-12-11 with its two follow-ups: the water and sand colours on or off as [000-APP-0175](../issues-done/000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.done), the light with the moving camera, brighter and moving by itself as [000-APP-0176](000-APP-0176-the-aquarium-light-with-a-moving-camera.md), and the moray's turns as [000-APP-0177](000-APP-0177-the-moray-turns-along-its-body.md). MOB's native observations on the A733 before them are in `APP/2026-12-11T0923Z-MOB-…` on `internal-dev-messages`. Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and [docs/boards/orangepi4pro-a733-bringup.md](../docs/boards/orangepi4pro-a733-bringup.md) link to it.
 
 ## Directory scope for `agent <dir>` without a trailing `/` and `wm` menu entry for `agent` (from `AGT`, 2026-12-11, for `260-AGT-0003`)
 
