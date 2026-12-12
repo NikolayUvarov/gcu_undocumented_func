@@ -4744,6 +4744,10 @@ def iso_suite(args):
             assert "effector" not in listing.lower() and "ERROR" not in listing, listing
             require(vm.command("format ram: -y"), "FORMAT: Denied")
             print("PASS: Live init creates both private RAM directories, hidden from the shell and protected from format", flush=True)
+            # 750-APP-0187: the shell's `effector status` says so, from the gateway's own answer (effector.wit 2.1).
+            require_all(vm.command("effector status", raw=True), "EFFECTOR: THE GATEWAY RUNS",
+                        "STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)", "THE AGENT'S STATE: ram:system/effector, BY THE SAME RULE")
+            print("PASS: effector status on the live boot (750-APP-0187): STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)", flush=True)
         finally:
             vm.close()
         # 205-EFF-0042: the Effector services on that live boot, against the fixture. The agent takes init's state= word,
@@ -7886,6 +7890,7 @@ def modes_suite(args):
                     # 801-KRN-0246: the shell still holds the owner's client of the gateway's kept endpoint, which no task serves.
                     held = re.search(r"^SLOT=45 GEN=\d+ KIND=1 .*BADGE=2 EP=(\d+)", vm.command(f"stat caps {vm.services()['shell']}", raw=True), re.M)
                     assert held and servers.get(int(held[1]), 0) == 0, (held, servers)
+                    require(vm.command("effector status", raw=True), "EFFECTOR: THE GATEWAY DOES NOT RUN (NO MODE IS ON")
                     vm.command("run effector_gw")
                     require(vm.command("dmesg -s init", raw=True), "[INIT] effector_gw NOT STARTED: NO MODE IS ON")
                     assert "effector_gw" not in vm.services(), vm.services()
@@ -7906,6 +7911,12 @@ def modes_suite(args):
                     print("PASS: modes: the shell's mode shows the mode set by disk, turns one on after the operator agrees "
                           "and off at once; init logs the change with the shell's badge (750-EFF-0013)", flush=True)
                     effector_policy_edits(vm)
+                    # 750-APP-0187: where the gateway keeps its state, on a disk boot kept, and the agent's by the same rule.
+                    status = vm.command("effector status", raw=True)
+                    require_all(status, "EFFECTOR: THE GATEWAY RUNS; ITS POLICY IS LOADED", "STATE: KEPT IN system/effector_gw",
+                                "THE AGENT'S STATE: system/effector, BY THE SAME RULE")
+                    print("PASS: effector status (750-APP-0187): the gateway runs with its policy, its state kept in "
+                          "system/effector_gw on this disk boot", flush=True)
                 assert "PANIC" not in vm.log, vm.log[-2000:]
             finally:
                 vm.close()

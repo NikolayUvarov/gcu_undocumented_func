@@ -31,6 +31,8 @@ mod ping;
 mod modes;
 #[path = "../shell/src/policyedit.rs"]
 mod policyedit;
+#[path = "../shell/src/effstatus.rs"]
+mod effstatus;
 #[path = "../shell/src/grantterm.rs"]
 mod grantterm;
 #[path = "../libmind/src/effector/policy.rs"]
@@ -1266,4 +1268,29 @@ fn a_directory_named_is_lent_as_itself_and_a_file_its_directory() {
     lent_dir("proj/a.txt", |name| { asked.push(String::from(name)); false });
     lent_dir("gone/", |name| { asked.push(String::from(name)); false });
     assert_eq!(asked, ["proj/a.txt"], "a name ending in / is a directory without asking");
+}
+
+// 750-APP-0187: `effector status` says where the gateway keeps its state, volatile on a live boot, and the agent's by the
+// same rule; without a mode, that the gateway does not run.
+#[test]
+fn effector_status_says_where_the_state_is_kept() {
+    use effstatus::{lines, Gateway};
+    let live = lines(Gateway::Runs { volatile: true, directory: "ram:system/effector_gw" }, Some((true, false)));
+    assert_eq!(live, [
+        "EFFECTOR: THE GATEWAY RUNS; ITS POLICY IS LOADED; NO ACTION RUNS",
+        "STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)",
+        "THE AGENT'S STATE: ram:system/effector, BY THE SAME RULE",
+    ]);
+    let disk = lines(Gateway::Runs { volatile: false, directory: "system/effector_gw" }, Some((false, true)));
+    assert_eq!(disk, [
+        "EFFECTOR: THE GATEWAY RUNS; NO POLICY IS LOADED, SO IT DENIES EVERYTHING; AN ACTION RUNS",
+        "STATE: KEPT IN system/effector_gw",
+        "THE AGENT'S STATE: system/effector, BY THE SAME RULE",
+    ]);
+    // No status answer, and a directory of another name: no agent's line is made up.
+    assert_eq!(lines(Gateway::Runs { volatile: false, directory: "system/elsewhere" }, None), ["EFFECTOR: THE GATEWAY RUNS", "STATE: KEPT IN system/elsewhere"]);
+    assert!(lines(Gateway::NotRunning, None)[0].contains("THE GATEWAY DOES NOT RUN"));
+    assert_eq!(lines(Gateway::NoClient, None), ["EFFECTOR: THE SHELL HOLDS NO CLIENT OF THE GATEWAY"]);
+    assert_eq!(lines(Gateway::NoAnswer, None).len(), 1);
+    assert!(policyedit::USAGE.starts_with("USAGE: EFFECTOR POLICY") && policyedit::USAGE.ends_with("| EFFECTOR STATUS"));
 }
