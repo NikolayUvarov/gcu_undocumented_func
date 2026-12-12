@@ -91,6 +91,8 @@ pub mod windowed;
 #[cfg(feature = "alloc")]
 pub mod avi;
 #[cfg(feature = "alloc")]
+pub mod llm; // language-model provider interface and streaming SSE wire adapters (260-AGT-0001)
+#[cfg(feature = "alloc")]
 pub mod jpeg;
 #[cfg(feature = "alloc")]
 pub mod jpegdec;
