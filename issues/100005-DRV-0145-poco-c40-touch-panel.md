@@ -96,6 +96,8 @@ The argument `clock=` is computed from top_crg +0x188's read-back: 800 MHz ÷ ((
 
 Written, tested on the models and built; branch `claude/100005-DRV-0144-poco-c40-input`. Not run on the phone, for the same reasons as 100005-DRV-0144.
 
+**Local CI on LEG9** (2026-12-12, this branch at `8639bcf7a`, not a gate): `build (x86)` PASS, `host tests` PASS (both new tests in the run), `build (aarch64)` PASS, `aarch64: programs, shell and four CPUs` PASS, `aarch64: tools` PASS (at `0472b8c8b`; the drivers' crates are not in the image either way), `aarch64: the board from a device tree, under U-Boot` PASS. These are QEMU and host results; they say nothing of the phone (MC-12.1).
+
 ## Related
 
 - [100005-DRV-0144](100005-DRV-0144-poco-c40-keys.md): the keys.
