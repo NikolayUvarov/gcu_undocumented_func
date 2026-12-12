@@ -5,10 +5,15 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
 
-# MIND Core's micro-messenger protocol, mmp/1 (950-COM-0001, issues/950-our-own-micro-messenger.md): wire forms, bounds,
-# explicit version transition, Ed25519 session challenge signatures, SSE framing and strict JSON reader/writer/tree.
+# MIND Core's micro-messenger protocol, mmp/2 (950-COM-0001, 950-COM-0014, issues/950-our-own-micro-messenger.md):
+# wire forms, bounds, explicit mmp/1 -> mmp/2 transition (MC-12.4), Ed25519 identity + signed X25519 prekeys,
+# X25519 + HKDF-SHA256 + ChaCha20-Poly1305 end-to-end encryption (direct & 32-member rooms), safety numbers, SSE framing
+# and strict JSON reader/writer/tree.
 [dependencies]
 ed25519-dalek = { version = "2", default-features = false }
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
+chacha20poly1305 = { version = "0.10", default-features = false }
+hkdf = { version = "0.12", default-features = false }
 sha2 = { version = "0.10", default-features = false, features = ["force-soft"] } # no SHA-NI: bare-metal targets have no SSE in their ABI
 
 [profile.release]

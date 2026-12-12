@@ -1,4 +1,5 @@
-//! Pure `no_std` command-line, configuration and display logic for `msg` (950-COM-0003; tested on the host by `tests/msg_host.rs`).
+//! Pure `no_std` command-line, configuration, E2EE peer-trust / room-keyring codecs, checkpoint state schema,
+//! and display logic for `msg` (`950-COM-0003`, `950-COM-0009`, `950-COM-0014`; tested on the host by `tests/msg_host.rs`).
 
 use alloc::format;
 use alloc::string::String;
@@ -6,29 +7,35 @@ use alloc::vec::Vec;
 
 pub const OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2; // invalid options, non-HTTPS server, or message > 4096 bytes
-pub const EXIT_STATE: i32 = 3; // missing own directory, keystore secret, or invite file
+pub const EXIT_STATE: i32 = 3; // missing own directory, keystore secret, invite file, or fenced/released checkpoint (MC-6.12)
 pub const EXIT_DENIED: i32 = 4; // host/port not granted by network policy (MC-11.6)
-pub const EXIT_CERT: i32 = 5; // TLS server certificate or pin refused
+pub const EXIT_CERT: i32 = 5; // TLS server certificate, SPKI pin, E2EE signature, or safety-number verification refused
 pub const EXIT_NET: i32 = 6; // DNS, TCP, TLS transport or parse failure
 pub const EXIT_TIMEOUT: i32 = 7; // wait or request timed out
 pub const EXIT_SERVER: i32 = 8; // server protocol refusal (auth, invite, limit, not found, version MC-12.4)
 
-pub const USAGE: &str = "msg — MIND Core micro-messenger client (mmp/1 over TLS 1.3, 950-COM-0003, 950-COM-0009)
-NOTE: Stage 1 uses TLS 1.3 transport without end-to-end encryption; the server operator can read messages (MC-12.3).
+pub const USAGE: &str = "msg — MIND Core micro-messenger client (mmp/2 E2EE over TLS 1.3, 950-COM-0003, 950-COM-0009, 950-COM-0014)
+NOTE: mmp/2 uses X25519 + ChaCha20-Poly1305 end-to-end encryption over TLS 1.3 (msgd stores only opaque ciphertext;
+verify peer keys out-of-band via `msg safety` / `msg verify`; server sees routing metadata, MC-12.3).
+Superseded mmp/1 is refused explicitly by name (MC-12.4).
 
 usage: msg [--account NAME] [COMMAND]
   (no command)  open full-screen interactive TUI in wm (Ctrl+Alt+F5 shell window)
   register <server> <name> --invite-file <path> [--pin <spki-sha256>]
   send <to|#room> (<text|-> | --text-file <path>) [--client-id <id>]
   read [<peer|#room>] [--follow] [--before <seq>] [--limit <n>] [--max-events <n>] [--timeout <sec>] [--no-mark]
+  safety <peer>
+  verify <peer> <60-digit-safety-number>
   contacts
   add <name>
   rooms
   rooms create <room> [<member>...]
+  rooms update <room> [<member>...]
+  checkpoint [show | hold <ms>]
   wait [--peer <peer|#room>] [--timeout <sec>]
 
-Exit statuses: 0 ok, 2 usage/bounds (>4096 B or not https), 3 local state/file/keystore,
-  4 network policy denied (MC-11.6), 5 certificate/pin refused, 6 connection/transport,
+Exit statuses: 0 ok, 2 usage/bounds (>4096 B or not https), 3 local state/file/keystore/checkpoint fenced (MC-6.12),
+  4 network policy denied (MC-11.6), 5 certificate/pin/E2EE safety-number refused, 6 connection/transport,
   7 timeout, 8 server refusal (auth, invite, rate/session limit, unsupported version MC-12.4).";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +79,13 @@ pub enum Command {
         timeout_s: Option<u64>,
         no_mark: bool,
     },
+    Safety {
+        peer: String,
+    },
+    Verify {
+        peer: String,
+        safety_number: String,
+    },
     Contacts,
     Add {
         contact: String,
@@ -80,6 +94,9 @@ pub enum Command {
     RoomCreate {
         room: String,
         members: Vec<String>,
+    },
+    Checkpoint {
+        hold_ms: Option<u64>,
     },
     Wait {
         peer: Option<String>,
@@ -172,11 +189,11 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-pub fn hex32(text: &str) -> Option<[u8; 32]> {
-    if text.len() != 64 {
+pub fn hex_fixed<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N * 2 {
         return None;
     }
-    let mut out = [0u8; 32];
+    let mut out = [0u8; N];
     for (i, slot) in out.iter_mut().enumerate() {
         let pair = text.get(i * 2..i * 2 + 2)?;
         if !pair.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
@@ -187,10 +204,18 @@ pub fn hex32(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+pub fn hex32(text: &str) -> Option<[u8; 32]> {
+    hex_fixed::<32>(text)
+}
+
+pub fn hex64(text: &str) -> Option<[u8; 64]> {
+    hex_fixed::<64>(text)
+}
+
 /// Parses `https://host[:port][/]` or `host[:port]` (refuses `http://` plain HTTP).
 pub fn parse_server(raw: &str) -> Result<ServerEndpoint, String> {
     if raw.starts_with("http://") {
-        return Err(String::from("plain http:// is refused: mmp/1 requires TLS 1.3 (https://)"));
+        return Err(String::from("plain http:// is refused: mmp/2 requires TLS 1.3 (https://)"));
     }
     let stripped = raw.strip_prefix("https://").unwrap_or(raw);
     let authority = stripped.trim_end_matches('/');
@@ -397,6 +422,26 @@ pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String>
                 },
             ))
         }
+        "safety" => {
+            let [_, peer] = rest.as_slice() else {
+                return Err(String::from("usage: msg safety <peer>"));
+            };
+            Ok((account_override, Command::Safety { peer: peer.clone() }))
+        }
+        "verify" => {
+            if rest.len() < 3 {
+                return Err(String::from("usage: msg verify <peer> <60-digit-safety-number>"));
+            }
+            let peer = rest[1].clone();
+            let joined = rest[2..].join("-");
+            Ok((
+                account_override,
+                Command::Verify {
+                    peer,
+                    safety_number: joined,
+                },
+            ))
+        }
         "contacts" => {
             if rest.len() != 1 {
                 return Err(String::from("usage: msg contacts"));
@@ -412,9 +457,10 @@ pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String>
         "rooms" => {
             if rest.len() == 1 {
                 Ok((account_override, Command::Rooms))
-            } else if rest.get(1).map(String::as_str) == Some("create") {
+            } else if matches!(rest.get(1).map(String::as_str), Some("create" | "update")) {
+                let sub = rest[1].as_str();
                 let Some(room) = rest.get(2) else {
-                    return Err(String::from("usage: msg rooms create <room> [<member>...]"));
+                    return Err(format!("usage: msg rooms {sub} <room> [<member>...]"));
                 };
                 let room_clean = room.strip_prefix('#').unwrap_or(room);
                 let members = rest[3..].to_vec();
@@ -426,12 +472,14 @@ pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String>
                     },
                 ))
             } else {
-                Err(String::from("usage: msg rooms | msg rooms create <room> [<member>...]"))
+                Err(String::from(
+                    "usage: msg rooms | msg rooms create <room> [<member>...] | msg rooms update <room> [<member>...]",
+                ))
             }
         }
-        "room-create" => {
+        "room-create" | "room-update" => {
             let Some(room) = rest.get(1) else {
-                return Err(String::from("usage: msg room-create <room> [<member>...]"));
+                return Err(format!("usage: msg {cmd} <room> [<member>...]"));
             };
             let room_clean = room.strip_prefix('#').unwrap_or(room);
             let members = rest[2..].to_vec();
@@ -443,6 +491,17 @@ pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String>
                 },
             ))
         }
+        "checkpoint" => match rest.len() {
+            1 => Ok((account_override, Command::Checkpoint { hold_ms: None })),
+            2 if rest[1] == "show" => Ok((account_override, Command::Checkpoint { hold_ms: None })),
+            3 if rest[1] == "hold" => {
+                let ms = rest[2]
+                    .parse::<u64>()
+                    .map_err(|_| String::from("checkpoint hold requires milliseconds"))?;
+                Ok((account_override, Command::Checkpoint { hold_ms: Some(ms) }))
+            }
+            _ => Err(String::from("usage: msg checkpoint [show | hold <ms>]")),
+        },
         "wait" => {
             let mut peer = None;
             let mut timeout_s = None;
@@ -479,7 +538,10 @@ pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String>
 
 pub fn encode_account_config(c: &AccountConfig) -> String {
     let addr = c.address.map(ipv4_text).unwrap_or_else(|| String::from("dns"));
-    let mut out = format!("# msg account config (950-COM-0003)\naccount {}\nserver {} {} {}\n", c.account, c.host, addr, c.port);
+    let mut out = format!(
+        "# msg account config (950-COM-0003, 950-COM-0014)\naccount {}\nserver {} {} {}\n",
+        c.account, c.host, addr, c.port
+    );
     if let Some(pin) = &c.pin {
         out.push_str(&format!("pin {}\n", hex_encode(pin)));
     }
@@ -526,6 +588,382 @@ pub fn decode_account_config(text: &str) -> Result<AccountConfig, String> {
         port,
         pin,
     })
+}
+
+// ============================================================================
+// Peer E2EE Trust Table, Safety-Number Badges & Checkpoint Schema 1
+// ============================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerKeyState {
+    Tofu,
+    Verified,
+    KeyChanged,
+}
+
+impl PeerKeyState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tofu => "UNVERIFIED (TOFU)",
+            Self::Verified => "VERIFIED",
+            Self::KeyChanged => "KEY CHANGED!",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerTrustEntry {
+    pub account: String,
+    pub public_key: [u8; 32],
+    pub x25519_public: [u8; 32],
+    pub x25519_sig: [u8; 64],
+    pub verified: bool,
+    pub key_changed: bool,
+}
+
+pub fn encode_peer_trust(entries: &[PeerTrustEntry]) -> String {
+    let mut sorted = entries.to_vec();
+    sorted.sort_by(|a, b| a.account.cmp(&b.account));
+    let mut out = String::from("# msg mmp/2 peer key trust table (950-COM-0014)\n");
+    for e in &sorted {
+        let state = if e.key_changed {
+            "changed"
+        } else if e.verified {
+            "verified"
+        } else {
+            "tofu"
+        };
+        out.push_str(&format!(
+            "peer {} {} {} {} {}\n",
+            e.account,
+            hex_encode(&e.public_key),
+            hex_encode(&e.x25519_public),
+            hex_encode(&e.x25519_sig),
+            state
+        ));
+    }
+    out
+}
+
+pub fn decode_peer_trust(text: &str) -> Vec<PeerTrustEntry> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let ["peer", account, ed_hex, x_hex, sig_hex, state] = words.as_slice() else {
+            continue;
+        };
+        let (Some(public_key), Some(x25519_public), Some(x25519_sig)) =
+            (hex32(ed_hex), hex32(x_hex), hex64(sig_hex))
+        else {
+            continue;
+        };
+        let (verified, key_changed) = match *state {
+            "verified" => (true, false),
+            "changed" => (false, true),
+            _ => (false, false),
+        };
+        if let Some(existing) = out.iter_mut().find(|e: &&mut PeerTrustEntry| e.account == *account) {
+            existing.public_key = public_key;
+            existing.x25519_public = x25519_public;
+            existing.x25519_sig = x25519_sig;
+            existing.verified = verified;
+            existing.key_changed = key_changed;
+        } else {
+            out.push(PeerTrustEntry {
+                account: String::from(*account),
+                public_key,
+                x25519_public,
+                x25519_sig,
+                verified,
+                key_changed,
+            });
+        }
+    }
+    out
+}
+
+/// Records an observed (already signature-verified) peer key bundle and detects any key substitution or rotation.
+/// Returns `(PeerKeyState, changed_table_on_disk)`.
+pub fn observe_peer_keys(
+    entries: &mut Vec<PeerTrustEntry>,
+    account: &str,
+    public_key: &[u8; 32],
+    x25519_public: &[u8; 32],
+    x25519_sig: &[u8; 64],
+) -> (PeerKeyState, bool) {
+    if let Some(existing) = entries.iter_mut().find(|e| e.account == account) {
+        if &existing.public_key == public_key && &existing.x25519_public == x25519_public {
+            let state = if existing.key_changed {
+                PeerKeyState::KeyChanged
+            } else if existing.verified {
+                PeerKeyState::Verified
+            } else {
+                PeerKeyState::Tofu
+            };
+            return (state, false);
+        }
+        existing.public_key = *public_key;
+        existing.x25519_public = *x25519_public;
+        existing.x25519_sig = *x25519_sig;
+        existing.verified = false;
+        existing.key_changed = true;
+        return (PeerKeyState::KeyChanged, true);
+    }
+    entries.push(PeerTrustEntry {
+        account: String::from(account),
+        public_key: *public_key,
+        x25519_public: *x25519_public,
+        x25519_sig: *x25519_sig,
+        verified: false,
+        key_changed: false,
+    });
+    (PeerKeyState::Tofu, true)
+}
+
+pub fn mark_peer_verified(entries: &mut [PeerTrustEntry], account: &str) -> bool {
+    if let Some(e) = entries.iter_mut().find(|e| e.account == account) {
+        let dirty = !e.verified || e.key_changed;
+        e.verified = true;
+        e.key_changed = false;
+        dirty
+    } else {
+        false
+    }
+}
+
+/// Computes the TUI top-bar E2EE badge (`TLS 1.3 | E2EE`, `TLS 1.3 | E2EE verified`, or `TLS 1.3 | E2EE KEY CHANGED!`).
+pub fn format_e2ee_badge(
+    entries: &[PeerTrustEntry],
+    self_account: &str,
+    active_target: Option<&str>,
+    room_members: Option<&[String]>,
+) -> String {
+    if let Some(target) = active_target {
+        if target.starts_with('#') {
+            if let Some(members) = room_members {
+                let mut others = 0usize;
+                let mut all_verified = true;
+                for m in members {
+                    if m == self_account {
+                        continue;
+                    }
+                    others += 1;
+                    match entries.iter().find(|e| e.account == *m) {
+                        Some(e) if e.key_changed => {
+                            return String::from("TLS 1.3 | E2EE KEY CHANGED!");
+                        }
+                        Some(e) if e.verified => {}
+                        _ => all_verified = false,
+                    }
+                }
+                if others > 0 && all_verified {
+                    return String::from("TLS 1.3 | E2EE verified");
+                }
+            }
+            return String::from("TLS 1.3 | E2EE");
+        }
+        if let Some(e) = entries.iter().find(|e| e.account == target) {
+            if e.key_changed {
+                return String::from("TLS 1.3 | E2EE KEY CHANGED!");
+            }
+            if e.verified {
+                return String::from("TLS 1.3 | E2EE verified");
+            }
+        }
+    }
+    if entries.iter().any(|e| e.key_changed) {
+        return String::from("TLS 1.3 | E2EE KEY CHANGED!");
+    }
+    String::from("TLS 1.3 | E2EE")
+}
+
+/// Encodes `msg` checkpoint state block (contract `"msg"`, version `1`, schema `1`, `313` / `950-COM-0014`).
+pub fn encode_checkpoint_state(account: &str, peers_sha256: &[u8; 32]) -> String {
+    format!("account={account}\npeers_sha256={}\n", hex_encode(peers_sha256))
+}
+
+/// Decodes `msg` checkpoint state block (`(account, peers_sha256)`).
+pub fn decode_checkpoint_state(bytes: &[u8]) -> Option<(String, [u8; 32])> {
+    let text = core::str::from_utf8(bytes).ok()?;
+    let mut account = None;
+    let mut peers = None;
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let (k, v) = line.split_once('=')?;
+        match k {
+            "account" => account = Some(String::from(v)),
+            "peers_sha256" => peers = Some(hex32(v)?),
+            _ => return None,
+        }
+    }
+    Some((account?, peers?))
+}
+
+// ============================================================================
+// Compact Binary Room-Key Ring Codec (1 keystore secret per account <= 16 KiB)
+// ============================================================================
+
+const ROOM_RING_MAGIC: &[u8; 4] = b"MRK2";
+const MAX_OUTBOUND_ROOMS: usize = 32;
+const MAX_INBOUND_KEYS: usize = 128;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutboundRoomKey {
+    pub room: String,
+    pub key_id: [u8; 8],
+    pub roster_hash: [u8; 16],
+    pub room_key: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboundRoomKey {
+    pub room: String,
+    pub sender: String,
+    pub key_id: [u8; 8],
+    pub room_key: [u8; 32],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoomKeyRing {
+    pub outbound: Vec<OutboundRoomKey>,
+    pub inbound: Vec<InboundRoomKey>,
+}
+
+impl RoomKeyRing {
+    pub fn get_outbound(&self, room: &str, roster_hash: &[u8; 16]) -> Option<&OutboundRoomKey> {
+        self.outbound
+            .iter()
+            .find(|o| o.room == room && &o.roster_hash == roster_hash)
+    }
+
+    pub fn set_outbound(&mut self, entry: OutboundRoomKey) {
+        self.outbound.retain(|o| o.room != entry.room);
+        if self.outbound.len() >= MAX_OUTBOUND_ROOMS {
+            self.outbound.remove(0);
+        }
+        self.outbound.push(entry);
+    }
+
+    pub fn get_inbound(&self, room: &str, sender: &str, key_id: &[u8; 8]) -> Option<&[u8; 32]> {
+        self.inbound
+            .iter()
+            .rev()
+            .find(|i| i.room == room && i.sender == sender && &i.key_id == key_id)
+            .map(|i| &i.room_key)
+    }
+
+    pub fn put_inbound(&mut self, entry: InboundRoomKey) -> bool {
+        if self
+            .get_inbound(&entry.room, &entry.sender, &entry.key_id)
+            .is_some_and(|k| k == &entry.room_key)
+        {
+            return false;
+        }
+        self.inbound.retain(|i| {
+            !(i.room == entry.room && i.sender == entry.sender && i.key_id == entry.key_id)
+        });
+        if self.inbound.len() >= MAX_INBOUND_KEYS {
+            self.inbound.remove(0);
+        }
+        self.inbound.push(entry);
+        true
+    }
+
+    pub fn encode_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + self.outbound.len() * 64 + self.inbound.len() * 64);
+        out.extend_from_slice(ROOM_RING_MAGIC);
+        out.extend_from_slice(&(self.outbound.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(self.inbound.len() as u16).to_le_bytes());
+        for o in &self.outbound {
+            let rb = o.room.as_bytes();
+            out.push(rb.len() as u8);
+            out.extend_from_slice(rb);
+            out.extend_from_slice(&o.key_id);
+            out.extend_from_slice(&o.roster_hash);
+            out.extend_from_slice(&o.room_key);
+        }
+        for i in &self.inbound {
+            let rb = i.room.as_bytes();
+            let sb = i.sender.as_bytes();
+            out.push(rb.len() as u8);
+            out.extend_from_slice(rb);
+            out.push(sb.len() as u8);
+            out.extend_from_slice(sb);
+            out.extend_from_slice(&i.key_id);
+            out.extend_from_slice(&i.room_key);
+        }
+        out
+    }
+
+    pub fn decode_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 8 || &bytes[..4] != ROOM_RING_MAGIC {
+            return None;
+        }
+        let n_out = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+        let n_in = u16::from_le_bytes([bytes[6], bytes[7]]) as usize;
+        if n_out > MAX_OUTBOUND_ROOMS || n_in > MAX_INBOUND_KEYS {
+            return None;
+        }
+        let mut at = 8usize;
+        let mut outbound = Vec::with_capacity(n_out);
+        for _ in 0..n_out {
+            let rlen = *bytes.get(at)? as usize;
+            at += 1;
+            if rlen == 0 || rlen > 32 || at + rlen + 56 > bytes.len() {
+                return None;
+            }
+            let room = String::from(core::str::from_utf8(&bytes[at..at + rlen]).ok()?);
+            at += rlen;
+            let mut key_id = [0u8; 8];
+            let mut roster_hash = [0u8; 16];
+            let mut room_key = [0u8; 32];
+            key_id.copy_from_slice(&bytes[at..at + 8]);
+            roster_hash.copy_from_slice(&bytes[at + 8..at + 24]);
+            room_key.copy_from_slice(&bytes[at + 24..at + 56]);
+            at += 56;
+            outbound.push(OutboundRoomKey {
+                room,
+                key_id,
+                roster_hash,
+                room_key,
+            });
+        }
+        let mut inbound = Vec::with_capacity(n_in);
+        for _ in 0..n_in {
+            let rlen = *bytes.get(at)? as usize;
+            at += 1;
+            if rlen == 0 || rlen > 32 || at + rlen + 1 > bytes.len() {
+                return None;
+            }
+            let room = String::from(core::str::from_utf8(&bytes[at..at + rlen]).ok()?);
+            at += rlen;
+            let slen = *bytes.get(at)? as usize;
+            at += 1;
+            if slen == 0 || slen > 32 || at + slen + 40 > bytes.len() {
+                return None;
+            }
+            let sender = String::from(core::str::from_utf8(&bytes[at..at + slen]).ok()?);
+            at += slen;
+            let mut key_id = [0u8; 8];
+            let mut room_key = [0u8; 32];
+            key_id.copy_from_slice(&bytes[at..at + 8]);
+            room_key.copy_from_slice(&bytes[at + 8..at + 40]);
+            at += 40;
+            inbound.push(InboundRoomKey {
+                room,
+                sender,
+                key_id,
+                room_key,
+            });
+        }
+        (at == bytes.len()).then_some(Self { outbound, inbound })
+    }
 }
 
 /// Replaces any C0/DEL/C1 control character (except `\n` and `\t`) with `?` before display (MC-11.5).

@@ -5,10 +5,11 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
 
-# MIND Core's console Telegram Bot API client over TLS 1.3 (253-COM-0007, issues/253-telegram-and-whatsapp-text-client.md).
-# Untrusted HTTP heads and JSON payloads are parsed in an isolated `parse` helper session (MC-11.11).
+# MIND Core's Telegram client: Stage 1 Bot API over TLS 1.3, Stage 2 User API over MTProto 2.0 TCP, and Stage 3
+# multi-account console & full-screen `mind::tui` modes (253-COM-0007, 253-COM-0010, 253-COM-0015).
 [dependencies]
 libmind = { path = "../libmind", features = ["alloc"] }
+mtproto = { path = "../mtproto" }
 
 [profile.release]
 panic = "abort"

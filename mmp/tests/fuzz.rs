@@ -1,7 +1,8 @@
-//! Deterministic fuzzing of `mmp/1` path, JSON, flat-token tree, SSE and wire decoders (950-COM-0001).
+//! Deterministic fuzzing of `mmp/2` path, JSON, flat-token tree, SSE, signed prekey and E2EE wire decoders
+//! (950-COM-0001, 950-COM-0014).
 //! Runs in `cargo test` with a fixed SplitMix64 seed so failures reproduce byte for byte.
 
-use ed25519_dalek::SigningKey;
+use mmp::e2ee::{seal_direct, seal_room_key, seal_room_msg, AccountSecrets, CipherEnvelope};
 use mmp::json::{self, Flat, FlatKind};
 use mmp::wire::*;
 use mmp::{check_path, check_version, Target};
@@ -43,6 +44,9 @@ fn exercise_all_decoders(text: &str) {
         }
         if let Ok(m) = RegisterResponse::decode_value(&v) {
             assert_eq!(RegisterResponse::decode(&m.encode()).unwrap(), m);
+        }
+        if let Ok(m) = KeyBundleResponse::decode_value(&v) {
+            assert_eq!(KeyBundleResponse::decode(&m.encode()).unwrap(), m);
         }
         if let Ok(m) = SessionStartRequest::decode_value(&v) {
             assert_eq!(SessionStartRequest::decode(&m.encode()).unwrap(), m);
@@ -97,7 +101,20 @@ fn exercise_all_decoders(text: &str) {
 
 #[test]
 fn fuzz_random_and_mutated_corpora() {
-    let pk = SigningKey::from_bytes(&[3u8; 32]).verifying_key().to_bytes();
+    let alice = AccountSecrets::from_seeds("alice", &[3u8; 32], &[13u8; 32]).unwrap();
+    let bob = AccountSecrets::from_seeds("bob", &[4u8; 32], &[14u8; 32]).unwrap();
+    let ab = alice.public_bundle();
+    let bb = bob.public_bundle();
+    let dm = CipherEnvelope::Direct(
+        seal_direct(&alice, &bb, "id-1", "hello", &[1; 32], &[2; 32], &[3; 12]).unwrap(),
+    );
+    let rk = CipherEnvelope::RoomKey(
+        seal_room_key(&alice, "ops", &[ab.clone(), bb.clone()], "rk-1", &[5; 8], &[6; 32], &[7; 32]).unwrap(),
+    );
+    let rm = CipherEnvelope::RoomMsg(
+        seal_room_msg("ops", "alice", "rm-1", &[5; 8], &[6; 32], &[8; 12], "hi").unwrap(),
+    );
+
     let msg = StoredMessage {
         event_id: 1,
         conversation: "dm:alice:bob".into(),
@@ -105,32 +122,75 @@ fn fuzz_random_and_mutated_corpora() {
         from: "alice".into(),
         to: Target::Account("bob".into()),
         client_id: "id-1".into(),
-        text: "hello".into(),
+        envelope: dm.clone(),
         timestamp_s: 1000,
     };
     let seeds = vec![
-        RegisterRequest { account: "alice".into(), public_key: pk, invite: "0123456789abcdef".into() }.encode(),
-        SessionChallenge { challenge_id: [1; 16], challenge: [2; 32], expires_in_s: 60 }.encode(),
-        SessionAnswerRequest { account: "alice".into(), challenge_id: [1; 16], signature: [4; 64] }.encode(),
-        SendMessageRequest { to: Target::Room("ops".into()), client_id: "c1".into(), text: "hi".into() }.encode(),
+        RegisterRequest {
+            bundle: ab,
+            invite: "0123456789abcdef".into(),
+        }
+        .encode(),
+        SessionChallenge {
+            challenge_id: [1; 16],
+            challenge: [2; 32],
+            expires_in_s: 60,
+        }
+        .encode(),
+        SessionAnswerRequest {
+            account: "alice".into(),
+            challenge_id: [1; 16],
+            signature: [4; 64],
+        }
+        .encode(),
+        SendMessageRequest {
+            to: Target::Account("bob".into()),
+            client_id: "id-1".into(),
+            envelope: dm,
+        }
+        .encode(),
+        SendMessageRequest {
+            to: Target::Room("ops".into()),
+            client_id: "rk-1".into(),
+            envelope: rk,
+        }
+        .encode(),
+        SendMessageRequest {
+            to: Target::Room("ops".into()),
+            client_id: "rm-1".into(),
+            envelope: rm,
+        }
+        .encode(),
         encode_sse_event(&EventItem::Message(msg.clone())),
         HistoryResponse {
             conversation: "dm:alice:bob".into(),
             messages: vec![msg],
-            marks: vec![MemberWatermark { account: "alice".into(), delivered_seq: 1, read_seq: 1 }],
+            marks: vec![MemberWatermark {
+                account: "alice".into(),
+                delivered_seq: 1,
+                read_seq: 1,
+            }],
             has_more: false,
         }
         .encode(),
-        RoomCreateRequest { room: "ops".into(), members: vec!["alice".into(), "bob".into()] }.encode(),
-        ErrorResponse { error: "rate_limit".into(), detail: "limit".into(), retry_after_s: Some(5) }.encode(),
+        RoomCreateRequest {
+            room: "ops".into(),
+            members: vec!["alice".into(), "bob".into()],
+        }
+        .encode(),
+        ErrorResponse {
+            error: "rate_limit".into(),
+            detail: "limit".into(),
+            retry_after_s: Some(5),
+        }
+        .encode(),
         String::from("/mmp/1/messages"),
         String::from("/mmp/2/messages"),
         String::from("{{{{[[[[\"\\uD800\\uDC00\""),
     ];
 
-    let mut rng = Rng(0x2026_1211_0950_0001);
+    let mut rng = Rng(0x2026_1212_0950_0014);
 
-    // 4 000 random byte sequences (valid UTF-8 and lossy UTF-8).
     for _ in 0..4_000 {
         let raw = rng.bytes(256);
         if let Ok(s) = std::str::from_utf8(&raw) {
@@ -141,7 +201,6 @@ fn fuzz_random_and_mutated_corpora() {
         }
     }
 
-    // 6 000 byte-level mutations (truncation, bit flip, splice, insertion) over valid protocol seeds.
     for _ in 0..6_000 {
         let base = seeds[rng.range(seeds.len())].as_bytes().to_vec();
         let mut buf = base;
@@ -189,8 +248,8 @@ fn fuzz_flat_token_trees() {
         FlatKind::False,
         FlatKind::Null,
     ];
-    let keys = ["", "version", "account", "to", "text", "seq", "events", "duplicate"];
-    let texts = ["", "mmp/1", "mmp/2", "alice", "0", "-0", "01", "42", "9999999999999999999999999"];
+    let keys = ["", "version", "account", "to", "envelope", "kind", "seq", "events", "duplicate"];
+    let texts = ["", "mmp/1", "mmp/2", "dm", "room_key", "room_msg", "alice", "0", "42"];
     let mut rng = Rng(0x950_c0de_f1a7);
 
     for _ in 0..4_000 {
@@ -204,7 +263,12 @@ fn fuzz_flat_token_trees() {
             };
             let key = keys[rng.range(keys.len())];
             let text = texts[rng.range(texts.len())];
-            flat.push(Flat { kind, parent, key, text });
+            flat.push(Flat {
+                kind,
+                parent,
+                key,
+                text,
+            });
         }
         if let Ok(v) = json::tree(&flat) {
             let _ = SendMessageRequest::decode_value(&v);

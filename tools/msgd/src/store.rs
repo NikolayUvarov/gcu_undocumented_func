@@ -3,19 +3,20 @@
 //! Layout under `<DATA_DIR>/`:
 //! - `meta.log`: framed append-only records for invitations, accounts, contacts, rooms and watermarks.
 //! - `conversations/<stem>.log`: framed append-only message records per conversation, ordered by server `seq`.
-//! - `conversations/<stem>.idx`: 24-byte fixed binary index entries (`IDX1`, `seq`, `offset`, `frame_len`) into `.log`.
+//! - `conversations/<stem>.idx`: 24-byte fixed binary index entries (`IDX2`, `seq`, `offset`, `frame_len`) into `.log`.
 //!
-//! Each framed `.log` record is `[b"MMP1" (4)][len: u32 LE (4)][sha256_prefix (8)][utf8_json (len)][b'\n' (1)]`.
-//! On open, any truncated or damaged tail write is cut back to the last valid record boundary and `.idx` is reconciled,
-//! losing at most the incomplete final write and never reordering or corrupting earlier committed messages.
+//! Each framed `.log` record is `[b"MMP2" (4)][len: u32 LE (4)][sha256_prefix (8)][utf8_json (len)][b'\n' (1)]`.
+//! Superseded `MMP1` files are refused explicitly by name (`MC-12.4`). `conversations/<stem>.log` holds only opaque
+//! `mmp::e2ee::CipherEnvelope` records that `msgd` cannot decrypt (`950` §4).
 
 use crate::config::{Config, NO_EXPIRY_S};
+use mmp::e2ee::PublicBundle;
 use mmp::json::{self, Value, Writer};
 use mmp::sign::{check_public_key, verify_challenge};
 use mmp::wire::*;
 use mmp::{
     conversation_id, hex, parse_hex32, validate_account_name, validate_client_id, validate_conversation_id,
-    validate_invite_token, validate_room_name, validate_text, Target, CONTACTS_MAX, EVENTS_BATCH_MAX, HISTORY_PAGE_MAX,
+    validate_invite_token, validate_room_name, Target, CONTACTS_MAX, EVENTS_BATCH_MAX, HISTORY_PAGE_MAX,
     ROOM_MEMBERS_MAX,
 };
 use sha2::{Digest, Sha256};
@@ -24,10 +25,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-const FRAME_MAGIC: &[u8; 4] = b"MMP1";
+const FRAME_MAGIC: &[u8; 4] = b"MMP2";
+const LEGACY_FRAME_MAGIC: &[u8; 4] = b"MMP1";
 const FRAME_OVERHEAD: usize = 17; // 4 magic + 4 len + 8 sha256 tag + 1 trailing '\n'
 const FRAME_MAX_PAYLOAD: usize = 32 * 1024;
-const IDX_MAGIC: &[u8; 4] = b"IDX1";
+const IDX_MAGIC: &[u8; 4] = b"IDX2";
 const IDX_ENTRY_LEN: usize = 24; // 4 magic + 8 seq + 8 offset + 4 frame_len
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,8 +80,7 @@ pub struct InviteRecord {
 
 #[derive(Clone, Debug)]
 pub struct AccountRecord {
-    pub account: String,
-    pub public_key: [u8; 32],
+    pub bundle: PublicBundle,
     pub created_s: u64,
     pub contacts: BTreeSet<String>,
 }
@@ -185,6 +186,12 @@ fn recover_framed_file(path: &Path) -> Result<(Vec<(u64, u32, String)>, bool), S
         return Ok((Vec::new(), false));
     }
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() >= 4 && &bytes[..4] == LEGACY_FRAME_MAGIC {
+        return Err(format!(
+            "{}: MMP1 store format is superseded by MMP2 (MC-12.4)",
+            path.display()
+        ));
+    }
     let mut pos = 0usize;
     let mut out = Vec::new();
     let mut cut = false;
@@ -322,17 +329,20 @@ impl Store {
                     );
                 }
                 "register" => {
-                    let account = v.get("account").and_then(Value::as_str).ok_or("meta register account")?.to_string();
-                    let pk_hex = v.get("public_key").and_then(Value::as_str).ok_or("meta register public_key")?;
-                    let public_key = parse_hex32(pk_hex).ok_or("meta register public_key hex")?;
+                    let bundle = decode_public_bundle_fields(&v)
+                        .map_err(|e| format!("meta register bundle: {e}"))?;
                     let invite = v.get("invite").and_then(Value::as_str).unwrap_or("");
                     let created_s = v.get("created_s").and_then(Value::as_u64).unwrap_or(0);
                     if let Some(inv) = self.invites.get_mut(invite) {
                         inv.used = inv.used.saturating_add(1);
                     }
                     self.accounts.insert(
-                        account.clone(),
-                        AccountRecord { account, public_key, created_s, contacts: BTreeSet::new() },
+                        bundle.account.clone(),
+                        AccountRecord {
+                            bundle,
+                            created_s,
+                            contacts: BTreeSet::new(),
+                        },
                     );
                 }
                 "contact_add" => {
@@ -342,8 +352,13 @@ impl Store {
                         acc.contacts.insert(contact);
                     }
                 }
-                "room_create" => {
-                    let info = RoomInfo::from_item_value(&v).map_err(|e| format!("meta room: {e}"))?;
+                "room_create" | "room_update" => {
+                    let mut info = RoomInfo::from_item_value(&v).map_err(|e| format!("meta room: {e}"))?;
+                    info.member_bundles = info
+                        .members
+                        .iter()
+                        .filter_map(|m| self.accounts.get(m).map(|a| a.bundle.clone()))
+                        .collect();
                     self.rooms.insert(info.room.clone(), info);
                 }
                 "mark" => {
@@ -515,17 +530,23 @@ impl Store {
         Ok(rec)
     }
 
-    /// Registers a new account using an invitation token (or returns 200 idempotently if the same key already registered it).
+    /// Registers a new account using an invitation token (or returns 200 idempotently if the same key bundle already registered it).
     pub fn register(&mut self, now_s: u64, req: &RegisterRequest) -> Result<(RegisterResponse, bool), Refusal> {
         req.validate().map_err(|e| Refusal::bad(e.to_string()))?;
-        if let Some(existing) = self.accounts.get(&req.account) {
-            if existing.public_key == req.public_key {
+        let acct_name = &req.bundle.account;
+        if let Some(existing) = self.accounts.get(acct_name) {
+            if existing.bundle == req.bundle {
                 return Ok((
-                    RegisterResponse { account: existing.account.clone(), public_key: existing.public_key },
+                    RegisterResponse {
+                        bundle: existing.bundle.clone(),
+                    },
                     false,
                 ));
             }
-            return Err(Refusal::conflict(format!("account '{}' is already registered", req.account)));
+            return Err(Refusal::conflict(format!(
+                "account '{}' is already registered",
+                acct_name
+            )));
         }
         let Some(inv) = self.invites.get(&req.invite) else {
             return Err(Refusal::forbidden("invite_limit", "unknown invitation token"));
@@ -539,13 +560,10 @@ impl Store {
                 format!("invitation token use limit ({}) reached", inv.max_uses),
             ));
         }
-        // Persist any config-seeded invite into meta.log before its first use so replay tracks its used count across restarts.
         let mut w = Writer::new();
-        w.begin_object()
-            .field_str("op", "register")
-            .field_str("account", &req.account)
-            .field_str("public_key", &hex(&req.public_key))
-            .field_str("invite", &req.invite)
+        w.begin_object().field_str("op", "register");
+        write_public_bundle_fields(&mut w, &req.bundle);
+        w.field_str("invite", &req.invite)
             .field_u64("created_s", now_s)
             .end_object();
         append_frame(&self.meta_path, &w.finish()).map_err(Refusal::bad)?;
@@ -553,18 +571,31 @@ impl Store {
             inv_mut.used += 1;
         }
         self.accounts.insert(
-            req.account.clone(),
+            acct_name.clone(),
             AccountRecord {
-                account: req.account.clone(),
-                public_key: req.public_key,
+                bundle: req.bundle.clone(),
                 created_s: now_s,
                 contacts: BTreeSet::new(),
             },
         );
         Ok((
-            RegisterResponse { account: req.account.clone(), public_key: req.public_key },
+            RegisterResponse {
+                bundle: req.bundle.clone(),
+            },
             true,
         ))
+    }
+
+    /// Returns the signed `PublicBundle` of `target_account` (`GET /mmp/2/keys?account=<name>`).
+    pub fn lookup_key(&self, target_account: &str) -> Result<KeyBundleResponse, Refusal> {
+        validate_account_name(target_account).map_err(|e| Refusal::bad(e.to_string()))?;
+        let acc = self
+            .accounts
+            .get(target_account)
+            .ok_or_else(|| Refusal::not_found(format!("account '{target_account}' does not exist")))?;
+        Ok(KeyBundleResponse {
+            bundle: acc.bundle.clone(),
+        })
     }
 
     fn prune_auth(&mut self, now_s: u64) {
@@ -634,7 +665,7 @@ impl Store {
         let Some(acc) = self.accounts.get(&req.account) else {
             return Err(Refusal::unauthorized("unknown account"));
         };
-        verify_challenge(&acc.public_key, &req.account, &ch.challenge, &req.signature)
+        verify_challenge(&acc.bundle.public_key, &req.account, &ch.challenge, &req.signature)
             .map_err(|_| Refusal::unauthorized("Ed25519 challenge signature refused"))?;
 
         let active_sessions = self.sessions.values().filter(|s| s.account == req.account).count();
@@ -766,7 +797,7 @@ impl Store {
         Ok(())
     }
 
-    /// Appends a message to its conversation store and index, or deduplicates `(sender, client_id)` (`MC-6.6`).
+    /// Appends an opaque E2EE envelope to its conversation store and index, or deduplicates `(sender, client_id)` (`MC-6.6`).
     pub fn send_message(
         &mut self,
         now_s: u64,
@@ -775,7 +806,9 @@ impl Store {
     ) -> Result<SendMessageResponse, Refusal> {
         validate_account_name(sender).map_err(|e| Refusal::bad(e.to_string()))?;
         validate_client_id(&req.client_id).map_err(|e| Refusal::bad(e.to_string()))?;
-        validate_text(&req.text).map_err(|e| Refusal::bad(e.to_string()))?;
+        req.envelope
+            .validate_for_target(&req.to)
+            .map_err(|e| Refusal::bad(e.to_string()))?;
         let conv_id = conversation_id(sender, &req.to).map_err(|e| Refusal::bad(e.to_string()))?;
         self.ensure_member(sender, &conv_id)?;
 
@@ -783,7 +816,7 @@ impl Store {
         if let Some(conv) = self.conversations.get(&conv_id) {
             if let Some(&slot) = conv.by_client_id.get(&(sender.to_string(), req.client_id.clone())) {
                 let existing = &conv.messages[slot];
-                if existing.text == req.text && existing.to == req.to {
+                if existing.envelope == req.envelope && existing.to == req.to {
                     return Ok(SendMessageResponse {
                         conversation: conv_id,
                         seq: existing.seq,
@@ -798,7 +831,7 @@ impl Store {
             }
         }
 
-        self.check_and_charge_rate(now_s, sender, req.text.len() as u64)?;
+        self.check_and_charge_rate(now_s, sender, req.envelope.quota_bytes())?;
 
         let seq = self.conversations.get(&conv_id).map_or(1, |c| c.next_seq);
         let event_id = self.next_event_id;
@@ -809,7 +842,7 @@ impl Store {
             from: sender.to_string(),
             to: req.to.clone(),
             client_id: req.client_id.clone(),
-            text: req.text.clone(),
+            envelope: req.envelope.clone(),
             timestamp_s: now_s,
         };
 
@@ -1101,22 +1134,35 @@ impl Store {
         for name in &acc.contacts {
             if let Some(peer) = self.accounts.get(name) {
                 contacts.push(ContactEntry {
-                    account: peer.account.clone(),
-                    public_key: peer.public_key,
+                    bundle: peer.bundle.clone(),
                 });
             }
         }
         Ok(ContactsResponse { contacts })
     }
 
-    /// Creates a room (up to 32 members, creator included).
-    pub fn create_room(&mut self, now_s: u64, creator: &str, req: &RoomCreateRequest) -> Result<RoomInfo, Refusal> {
+    /// Creates a room (up to 32 members, creator included) or, if called by the existing room's creator, updates its
+    /// membership roster (triggering client room-key rotation). Returns `(RoomInfo, created_new)`.
+    pub fn create_or_update_room(
+        &mut self,
+        now_s: u64,
+        caller: &str,
+        req: &RoomCreateRequest,
+    ) -> Result<(RoomInfo, bool), Refusal> {
         validate_room_name(&req.room).map_err(|e| Refusal::bad(e.to_string()))?;
-        if self.rooms.contains_key(&req.room) {
-            return Err(Refusal::conflict(format!("room '#{}' already exists", req.room)));
-        }
+        let is_update = if let Some(existing) = self.rooms.get(&req.room) {
+            if existing.creator != caller {
+                return Err(Refusal::forbidden(
+                    "forbidden",
+                    format!("only room creator '{}' may update '#{}'", existing.creator, req.room),
+                ));
+            }
+            true
+        } else {
+            false
+        };
         let mut members = Vec::new();
-        members.push(creator.to_string());
+        members.push(caller.to_string());
         for m in &req.members {
             validate_account_name(m).map_err(|e| Refusal::bad(e.to_string()))?;
             if !members.iter().any(|x| x == m) {
@@ -1128,20 +1174,23 @@ impl Store {
                 "room exceeds maximum of {ROOM_MEMBERS_MAX} members"
             )));
         }
+        let mut member_bundles = Vec::with_capacity(members.len());
         for m in &members {
-            if !self.accounts.contains_key(m) {
+            let Some(acc) = self.accounts.get(m) else {
                 return Err(Refusal::not_found(format!("member account '{m}' does not exist")));
-            }
+            };
+            member_bundles.push(acc.bundle.clone());
         }
         let info = RoomInfo {
             room: req.room.clone(),
-            creator: creator.to_string(),
+            creator: caller.to_string(),
             members,
+            member_bundles,
         };
         info.validate().map_err(|e| Refusal::bad(e.to_string()))?;
         let mut w = Writer::new();
         w.begin_object()
-            .field_str("op", "room_create")
+            .field_str("op", if is_update { "room_update" } else { "room_create" })
             .field_str("room", &info.room)
             .field_str("creator", &info.creator)
             .field_u64("created_s", now_s)
@@ -1153,7 +1202,7 @@ impl Store {
         w.end_array().end_object();
         append_frame(&self.meta_path, &w.finish()).map_err(Refusal::bad)?;
         self.rooms.insert(info.room.clone(), info.clone());
-        Ok(info)
+        Ok((info, !is_update))
     }
 
     pub fn list_rooms(&self, account: &str) -> RoomsResponse {
@@ -1161,7 +1210,15 @@ impl Store {
             .rooms
             .values()
             .filter(|r| r.members.iter().any(|m| m == account))
-            .cloned()
+            .map(|r| {
+                let mut copy = r.clone();
+                copy.member_bundles = copy
+                    .members
+                    .iter()
+                    .filter_map(|m| self.accounts.get(m).map(|a| a.bundle.clone()))
+                    .collect();
+                copy
+            })
             .collect();
         RoomsResponse { rooms }
     }

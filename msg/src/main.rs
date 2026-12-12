@@ -1,13 +1,17 @@
 #![no_std]
 #![no_main]
-// msg (950-COM-0003; issues/950-our-own-micro-messenger.md): MIND Core's micro-messenger console client over mmp/1 and
-// TLS 1.3. Stage 1 provides transport encryption (TLS 1.3) without end-to-end encryption (MC-12.3).
+// msg (950-COM-0003, 950-COM-0009, 950-COM-0014; issues/950-our-own-micro-messenger.md): MIND Core's micro-messenger
+// console and full-screen TUI client over mmp/2 end-to-end encryption (X25519 + HKDF-SHA256 + ChaCha20-Poly1305) and
+// TLS 1.3, with mind::checkpoint format 4 inbox & peer-key digest persistence (issues/313-persistent-actors.md).
 //
-// Authority (MC-3.1, MC-11.6, MC-11.9, MC-11.11):
+// Authority (MC-3.1, MC-6.10, MC-6.11, MC-6.12, MC-11.6, MC-11.9, MC-11.11):
 // - a flow grant for its server's host and port alone (SLOT_NETWORK; ungranted hosts are refused naming MC-11.6);
 // - the launcher's TLS 1.3 client badged BADGE_TLS_NO_DEVICE (SLOT_TLS), verified against tlsroots.pem or a pinned SPKI;
-// - its own directory (SLOT_OWN, 000-KRN-0170) for non-secret settings, last event ID and recent history cache;
-// - its own secrets in keystore (SLOT_SECRETS, 000-NET-0045) for its Ed25519 private key and session token;
+// - its own secrets in keystore (SLOT_SECRETS, 000-NET-0045) for its 64-byte Ed25519+X25519 private keys, session token,
+//   and room-key ring;
+// - the block store (SLOT_BLOCKSTORE, 313) for format 4 checkpoints of inbox (`last_event_id`) and verified peer-key
+//   state digest with epoch fencing (MC-6.12) and need rebinding (MC-6.11), falling back to SLOT_OWN when absent;
+// - its own directory (SLOT_OWN, 000-KRN-0170) for non-secret settings, TOFU/verified peer public bundles and cache;
 // - an isolated per-session `parse` helper (SLOT_PARSE / Endpoint::LOADER, 109-NET-0010) for all HTTP heads, JSON bodies
 //   and SSE payloads from the server (MC-11.11). No user-file write capability is requested.
 extern crate alloc;
@@ -24,43 +28,374 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use cli::{
-    AccountConfig, Command, ServerEndpoint, EXIT_CERT, EXIT_DENIED, EXIT_NET, EXIT_SERVER, EXIT_STATE, EXIT_TIMEOUT,
-    EXIT_USAGE, OK, USAGE,
+    AccountConfig, Command, InboundRoomKey, OutboundRoomKey, PeerKeyState, PeerTrustEntry, RoomKeyRing,
+    ServerEndpoint, EXIT_CERT, EXIT_DENIED, EXIT_NET, EXIT_SERVER, EXIT_STATE, EXIT_TIMEOUT, EXIT_USAGE, OK, USAGE,
 };
-use ed25519_dalek::SigningKey;
-use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_TLS, SLOT_WINDOW, SYSCALL_EXIT};
+use mind::abi::{
+    BootInfo, CAP_KIND_ENDPOINT, SLOT_BLOCKSTORE, SLOT_NETWORK, SLOT_OWN, SLOT_PARSE, SLOT_SECRETS, SLOT_TLS,
+    SLOT_WINDOW, SYSCALL_EXIT,
+};
+use mind::checkpoint::{
+    self, rebind, restore, save, Error as CkpError, Label, Manifest, Mode, Names, Need, Offer, Restored, FORMAT,
+    MAX as CKP_MAX,
+};
+use mind::cid::Cid;
 use mind::http::{self, Connection, Method, Transport, Url};
-use mind::idl::codec::List;
+use mind::idl::blockstore::{self, Update};
+use mind::idl::codec::{List, Text};
 use mind::idl::{keystore, parse, socket};
 use mind::ipc::Endpoint;
 use mind::sse;
 use mind::tls;
+use mmp::e2ee::{
+    normalize_safety_number, open_direct, open_room_key, open_room_msg, roster_hash, safety_number, seal_direct,
+    seal_room_key, seal_room_msg, AccountSecrets, CipherEnvelope, PublicBundle,
+};
 use mmp::json::{self, Flat, FlatKind, Value};
 use mmp::sign::sign_challenge;
 use mmp::wire::*;
-use mmp::{conversation_id, hex, Target, SSE_EVENT_MAX, STAGE1_DISCLAIMER, TEXT_MAX};
+use mmp::{conversation_id, hex, Target, E2EE_STATEMENT, SSE_EVENT_MAX, TEXT_MAX};
 
 mind::request!(
-    REQUEST_CONSOLE | REQUEST_NETWORK | REQUEST_PARSE | REQUEST_TLS | REQUEST_SECRETS | REQUEST_OWN | REQUEST_WINDOW
+    REQUEST_CONSOLE
+        | REQUEST_NETWORK
+        | REQUEST_PARSE
+        | REQUEST_TLS
+        | REQUEST_SECRETS
+        | REQUEST_OWN
+        | REQUEST_BLOCKSTORE
+        | REQUEST_WINDOW
 );
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
 const TLS: Endpoint = Endpoint(SLOT_TLS);
 const SHARED_PARSE: Endpoint = Endpoint(SLOT_PARSE);
 const SECRETS: Endpoint = Endpoint(SLOT_SECRETS);
+const STORE: Endpoint = Endpoint(SLOT_BLOCKSTORE);
+
+const CKP_CONTRACT: &str = "msg";
+const CKP_VERSION: u16 = 1;
+const CKP_SCHEMA: u16 = 1;
+const CKP_STATE_MAX: usize = 256;
 
 const CONNECT_MS: u32 = 10_000;
 const CALL_IDLE_MS: usize = 15_000;
 const SSE_IDLE_MS: usize = 25_000; // msgd sends SSE `: keepalive` every 10 s
 const PARSED_MAX: usize = 16_384; // parse.wit `json` input bound
 const HIST_CACHE_MAX: usize = 16_384;
+const PEERS_FILE_MAX: usize = 32_768;
+const KEYSTORE_RING_MAX: usize = 16_384;
 
 struct Fail(i32, String);
 
-fn now_ms() -> usize { mind::time::uptime_ms() }
+fn now_ms() -> usize {
+    mind::time::uptime_ms()
+}
 
-/// TLS 1.3 transport over the program's flow grant. When `interruptible` is true (SSE follow/wait), `receive` also stops
-/// cleanly at `deadline_ms` or when the user presses `Esc`.
+fn wipe_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe { core::ptr::write_volatile(b, 0) };
+    }
+}
+
+// ============================================================================
+// `mind::checkpoint` Format 4 Persistence (`313` / `950-COM-0014`)
+// ============================================================================
+
+const MSG_NEEDS: [(&str, &str, u8, &str, Mode); 6] = [
+    ("store", "mind:blockstore", mind::idl::blockstore::VERSION.0, "checkpoint", Mode::Refuse),
+    ("network", "mind:socket", mind::idl::socket::VERSION.0, "mmp", Mode::Degrade),
+    ("tls", "mind:tls", mind::idl::tls::VERSION.0, "tlsroots", Mode::Degrade),
+    ("parse", "mind:parse", mind::idl::parse::VERSION.0, "json", Mode::Degrade),
+    ("secrets", "mind:keystore", mind::idl::keystore::VERSION.0, "msg", Mode::Degrade),
+    ("own", "mind:vfs", mind::idl::vfs::VERSION.0, "own", Mode::Degrade),
+];
+
+fn holds_binding(binding: &str) -> bool {
+    let slot = match binding {
+        "store" => SLOT_BLOCKSTORE,
+        "network" => SLOT_NETWORK,
+        "tls" => SLOT_TLS,
+        "parse" => SLOT_PARSE,
+        "secrets" => SLOT_SECRETS,
+        "own" => SLOT_OWN,
+        _ => return false,
+    };
+    mind::dev::cap_info(slot).0 == CAP_KIND_ENDPOINT
+}
+
+fn msg_offer(need: &Need) -> Offer {
+    let Some(&(binding, interface, major, _, _)) =
+        MSG_NEEDS.iter().find(|n| n.0 == need.binding.as_str())
+    else {
+        return Offer::Missing;
+    };
+    if !holds_binding(binding) || need.interface.as_str() != interface {
+        return Offer::Missing;
+    }
+    if need.major != major {
+        return Offer::Version(major);
+    }
+    Offer::Held
+}
+
+struct BlockStoreClient;
+
+impl checkpoint::Store for BlockStoreClient {
+    fn put(&mut self, data: &[u8]) -> Result<Cid, CkpError> {
+        let mut out = [0u8; 36];
+        match blockstore::put(STORE, blockstore::Codec::Raw, data, &mut out) {
+            Ok(Ok(n)) => Cid::from_bytes(&out[..n]).map_err(|_| CkpError::Store),
+            _ => Err(CkpError::Store),
+        }
+    }
+
+    fn get(&mut self, cid: &Cid, out: &mut [u8]) -> Result<usize, CkpError> {
+        match blockstore::get(STORE, &cid.to_bytes(), out) {
+            Ok(Ok(n)) => Ok(n),
+            _ => Err(CkpError::Store),
+        }
+    }
+
+    fn snapshot(&mut self, names: [&str; 2]) -> Result<[(u64, Option<Cid>); 2], CkpError> {
+        let texts = names.map(|n| Text::new(n).unwrap_or_default());
+        let Ok(Ok(heads)) = blockstore::snapshot(STORE, &texts) else {
+            return Err(CkpError::Store);
+        };
+        let mut out = [(0, None); 2];
+        for (o, h) in out.iter_mut().zip(heads.as_slice()) {
+            *o = (h.version, Cid::from_bytes(h.root.as_slice()).ok());
+        }
+        Ok(out)
+    }
+
+    fn commit(&mut self, names: [&str; 2], expected: u64, roots: [Cid; 2]) -> Result<u64, CkpError> {
+        let updates = [0, 1].map(|k| Update {
+            name: Text::new(names[k]).unwrap_or_default(),
+            expected,
+            root: List::from_slice(&roots[k].to_bytes()).unwrap_or_default(),
+        });
+        match blockstore::commit(STORE, &updates) {
+            Ok(Ok(done)) => done.versions.as_slice().first().copied().ok_or(CkpError::Store),
+            Ok(Err(blockstore::Error::Conflict)) => Err(CkpError::Fenced),
+            _ => Err(CkpError::Store),
+        }
+    }
+}
+
+fn checkpoint_component(account: &str) -> String {
+    if account.len() <= 28 {
+        format!("msg.{account}")
+    } else {
+        let h = mind::sha256::digest(account.as_bytes());
+        format!("msg.{}", &hex(&h)[..28])
+    }
+}
+
+fn read_own_seen(account: &str) -> u64 {
+    let file = format!("{account}.seen");
+    let mut buf = [0u8; 32];
+    mind::fs::own::read(&file, &mut buf)
+        .ok()
+        .and_then(|n| core::str::from_utf8(&buf[..n]).ok()?.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+fn write_own_seen(account: &str, after: u64) {
+    let file = format!("{account}.seen");
+    let _ = mind::fs::own::write(&file, format!("{after}\n").as_bytes());
+}
+
+enum AccountCheckpoint {
+    Blockstore {
+        account: String,
+        component: String,
+        names: Names,
+        from_epoch: u64,
+        manifest: Box<Manifest>,
+        state_digest: [u8; 32],
+    },
+    OwnFallback {
+        account: String,
+        inbox: u64,
+        state_digest: [u8; 32],
+    },
+}
+
+impl AccountCheckpoint {
+    #[inline(never)]
+    fn open(account: &str, initial_peers_digest: [u8; 32]) -> Result<Self, Fail> {
+        if !holds_binding("store") {
+            return Ok(Self::OwnFallback {
+                account: String::from(account),
+                inbox: read_own_seen(account),
+                state_digest: initial_peers_digest,
+            });
+        }
+        let component = checkpoint_component(account);
+        let names = Names::of(&component)
+            .ok_or_else(|| Fail(EXIT_STATE, format!("invalid checkpoint component '{component}'")))?;
+        let mut buf = alloc::vec![0u8; CKP_MAX];
+        let restored = match restore(&mut BlockStoreClient, &names, CKP_CONTRACT, CKP_VERSION, CKP_SCHEMA, &mut buf) {
+            Ok(r) => r,
+            Err(CkpError::Version(found)) => {
+                return Err(Fail(
+                    EXIT_STATE,
+                    format!("checkpoint format {found} refused; msg speaks format {FORMAT} (MC-12.4)"),
+                ))
+            }
+            Err(CkpError::Contract(found)) => {
+                return Err(Fail(
+                    EXIT_STATE,
+                    format!("checkpoint contract version {found} refused; msg speaks version {CKP_VERSION}"),
+                ))
+            }
+            Err(CkpError::Schema(found)) => {
+                return Err(Fail(
+                    EXIT_STATE,
+                    format!("checkpoint state schema {found} refused; msg speaks schema {CKP_SCHEMA}"),
+                ))
+            }
+            Err(CkpError::Released(ep)) => {
+                return Err(Fail(
+                    EXIT_STATE,
+                    format!("RELEASED: {component} was moved out of this store at epoch {ep} (MC-6.12)"),
+                ))
+            }
+            Err(CkpError::Fenced) => {
+                return Err(Fail(
+                    EXIT_STATE,
+                    format!("FENCED: {component} was superseded by another instance (MC-6.12)"),
+                ))
+            }
+            Err(e) => {
+                return Err(Fail(
+                    EXIT_STATE,
+                    format!("checkpoint restore of {component} failed ({e:?})"),
+                ))
+            }
+        };
+
+        match restored {
+            Restored::Fresh { epoch } => {
+                let contract_lbl = Label::new(CKP_CONTRACT).unwrap();
+                let mut m = Manifest::new(contract_lbl, CKP_VERSION, CKP_SCHEMA, Cid::raw(b""));
+                m.inbox = read_own_seen(account);
+                let _ = m.add_resource("blockstore");
+                for (binding, interface, major, resource, mode) in MSG_NEEDS {
+                    m.add_need(binding, interface, major, resource, mode)
+                        .map_err(|e| Fail(EXIT_STATE, format!("checkpoint add_need: {e:?}")))?;
+                }
+                Ok(Self::Blockstore {
+                    account: String::from(account),
+                    component,
+                    names,
+                    from_epoch: epoch,
+                    manifest: Box::new(m),
+                    state_digest: initial_peers_digest,
+                })
+            }
+            Restored::Found(m) => {
+                let bound = rebind(&m, msg_offer);
+                if let Some(b) = bound.refused() {
+                    return Err(Fail(
+                        EXIT_STATE,
+                        format!("{component} NOT RESUMED: need {} is not met (MC-6.11)", b.need.binding),
+                    ));
+                }
+                let mut state_buf = [0u8; CKP_STATE_MAX];
+                let n = checkpoint::Store::get(&mut BlockStoreClient, &m.state, &mut state_buf)
+                    .map_err(|e| Fail(EXIT_STATE, format!("checkpoint state read failed ({e:?})")))?;
+                let Some((saved_acc, saved_digest)) = cli::decode_checkpoint_state(&state_buf[..n]) else {
+                    return Err(Fail(EXIT_STATE, String::from("checkpoint state block corrupt")));
+                };
+                if saved_acc != account {
+                    return Err(Fail(
+                        EXIT_STATE,
+                        format!("checkpoint account mismatch ('{saved_acc}' != '{account}')"),
+                    ));
+                }
+                Ok(Self::Blockstore {
+                    account: String::from(account),
+                    component,
+                    names,
+                    from_epoch: m.epoch,
+                    manifest: Box::new(m),
+                    state_digest: saved_digest,
+                })
+            }
+        }
+    }
+
+    fn inbox(&self) -> u64 {
+        match self {
+            Self::Blockstore { manifest, .. } => manifest.inbox,
+            Self::OwnFallback { inbox, .. } => *inbox,
+        }
+    }
+
+    #[inline(never)]
+    fn save_if_changed(&mut self, new_inbox: u64, peers_digest: &[u8; 32], force: bool) -> Result<(), Fail> {
+        match self {
+            Self::OwnFallback {
+                account,
+                inbox,
+                state_digest,
+            } => {
+                if new_inbox > *inbox || force {
+                    *inbox = (*inbox).max(new_inbox);
+                    write_own_seen(account, *inbox);
+                }
+                *state_digest = *peers_digest;
+                Ok(())
+            }
+            Self::Blockstore {
+                account,
+                component,
+                names,
+                from_epoch,
+                manifest,
+                state_digest,
+            } => {
+                let target_inbox = manifest.inbox.max(new_inbox);
+                if !force && *from_epoch > 0 && target_inbox == manifest.inbox && state_digest == peers_digest {
+                    return Ok(());
+                }
+                let encoded_state = cli::encode_checkpoint_state(account, peers_digest);
+                let state_cid = checkpoint::Store::put(&mut BlockStoreClient, encoded_state.as_bytes())
+                    .map_err(|e| Fail(EXIT_STATE, format!("{component}: checkpoint state put failed ({e:?})")))?;
+                manifest.inbox = target_inbox;
+                manifest.state = state_cid;
+                manifest.sequence += 1;
+                let mut buf = alloc::vec![0u8; CKP_MAX];
+                match save(&mut BlockStoreClient, names, manifest.as_mut(), *from_epoch, &mut buf) {
+                    Ok(new_ep) => {
+                        *from_epoch = new_ep;
+                        *state_digest = *peers_digest;
+                        write_own_seen(account, target_inbox);
+                        Ok(())
+                    }
+                    Err(CkpError::Fenced) => Err(Fail(
+                        EXIT_STATE,
+                        format!(
+                            "FENCED: {component} epoch {} is no longer current; another instance saved first (MC-6.12)",
+                            *from_epoch
+                        ),
+                    )),
+                    Err(e) => Err(Fail(
+                        EXIT_STATE,
+                        format!("{component}: checkpoint save failed ({e:?})"),
+                    )),
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// TLS 1.3 Transport & Isolated `parse` Helper (`MC-11.6`, `MC-11.11`)
+// ============================================================================
+
 struct Link {
     session: u32,
     idle_ms: usize,
@@ -154,11 +489,11 @@ impl Drop for Link {
 
 /// keystore secret names must fit `string<32>` (`keystore.wit` 1.4).
 fn key_secret_name(account: &str) -> String {
-    if account.len() <= 30 {
-        format!("k.{account}")
+    if account.len() <= 29 {
+        format!("k2.{account}")
     } else {
         let h = mind::sha256::digest(account.as_bytes());
-        format!("kh.{}", &hex(&h)[..28])
+        format!("k2.{}", &hex(&h)[..28])
     }
 }
 
@@ -168,6 +503,15 @@ fn token_secret_name(account: &str) -> String {
     } else {
         let h = mind::sha256::digest(account.as_bytes());
         format!("th.{}", &hex(&h)[..28])
+    }
+}
+
+fn room_ring_secret_name(account: &str) -> String {
+    if account.len() <= 29 {
+        format!("rk.{account}")
+    } else {
+        let h = mind::sha256::digest(account.as_bytes());
+        format!("rk.{}", &hex(&h)[..28])
     }
 }
 
@@ -225,18 +569,27 @@ fn save_account_config(cfg: &AccountConfig) -> Result<(), Fail> {
         .map_err(|e| Fail(EXIT_STATE, format!("active: {e:?}")))
 }
 
-fn read_after(account: &str) -> u64 {
-    let file = format!("{account}.seen");
-    let mut buf = [0u8; 32];
-    mind::fs::own::read(&file, &mut buf)
-        .ok()
-        .and_then(|n| core::str::from_utf8(&buf[..n]).ok()?.trim().parse().ok())
-        .unwrap_or(0)
+fn load_peer_trust(account: &str) -> Vec<PeerTrustEntry> {
+    let file = format!("{account}.peers");
+    let mut buf = alloc::vec![0u8; PEERS_FILE_MAX];
+    let Ok(n) = mind::fs::own::read(&file, &mut buf) else {
+        return Vec::new();
+    };
+    let Ok(text) = core::str::from_utf8(&buf[..n]) else {
+        return Vec::new();
+    };
+    cli::decode_peer_trust(text)
 }
 
-fn write_after(account: &str, after: u64) {
-    let file = format!("{account}.seen");
-    let _ = mind::fs::own::write(&file, format!("{after}\n").as_bytes());
+fn save_peer_trust(account: &str, entries: &[PeerTrustEntry]) -> Result<(), Fail> {
+    let file = format!("{account}.peers");
+    let encoded = cli::encode_peer_trust(entries);
+    mind::fs::own::write(&file, encoded.as_bytes()).map_err(|e| Fail(EXIT_STATE, format!("{file}: {e:?}")))
+}
+
+fn peers_sha256(entries: &[PeerTrustEntry]) -> [u8; 32] {
+    let canonical = cli::encode_peer_trust(entries);
+    mind::sha256::digest(canonical.as_bytes())
 }
 
 fn append_history_cache(account: &str, lines: &[String]) {
@@ -267,37 +620,88 @@ fn append_history_cache(account: &str, lines: &[String]) {
     let _ = mind::fs::own::write(&file, combined.as_bytes());
 }
 
-fn load_or_create_key(account: &str) -> Result<SigningKey, Fail> {
+fn load_or_create_secrets(account: &str) -> Result<AccountSecrets, Fail> {
     let secret = key_secret_name(account);
-    let mut seed = [0u8; 32];
-    match keystore::secret_get(SECRETS, &secret, &mut seed) {
-        Ok(Ok(32)) => return Ok(SigningKey::from_bytes(&seed)),
-        Ok(Ok(_)) => return Err(Fail(EXIT_STATE, String::from("corrupt key length in keystore"))),
+    let mut raw = [0u8; 64];
+    match keystore::secret_get(SECRETS, &secret, &mut raw) {
+        Ok(Ok(64)) => {
+            let res = AccountSecrets::from_keystore_bytes(account, &raw)
+                .map_err(|e| Fail(EXIT_STATE, format!("invalid account secrets in keystore: {e}")));
+            wipe_bytes(&mut raw);
+            return res;
+        }
+        Ok(Ok(_)) => {
+            wipe_bytes(&mut raw);
+            return Err(Fail(EXIT_STATE, String::from("corrupt key length in keystore")));
+        }
         Ok(Err(keystore::Error::Missing)) => {}
         Ok(Err(e)) => return Err(Fail(EXIT_STATE, format!("keystore refused key read: {e:?}"))),
         Err(_) => return Err(Fail(EXIT_STATE, String::from("no keystore secrets client (run msg by its name)"))),
     }
-    if !mind::random::fill(&mut seed) {
-        return Err(Fail(EXIT_STATE, String::from("no hardware entropy for Ed25519 key")));
+    if !mind::random::fill(&mut raw) {
+        return Err(Fail(
+            EXIT_STATE,
+            String::from("no hardware entropy for Ed25519 + X25519 keys"),
+        ));
     }
-    match keystore::secret_put(SECRETS, &secret, &seed) {
-        Ok(Ok(())) => Ok(SigningKey::from_bytes(&seed)),
-        other => Err(Fail(EXIT_STATE, format!("keystore refused key store: {:?}", other.map_err(|_| ())))),
+    let secrets = AccountSecrets::from_keystore_bytes(account, &raw)
+        .map_err(|e| Fail(EXIT_STATE, format!("key generation failed: {e}")))?;
+    let put_res = keystore::secret_put(SECRETS, &secret, &secrets.to_keystore_bytes());
+    wipe_bytes(&mut raw);
+    match put_res {
+        Ok(Ok(())) => Ok(secrets),
+        other => Err(Fail(
+            EXIT_STATE,
+            format!("keystore refused key store: {:?}", other.map_err(|_| ())),
+        )),
     }
 }
 
-fn load_key(account: &str) -> Result<SigningKey, Fail> {
+fn load_secrets(account: &str) -> Result<AccountSecrets, Fail> {
     let secret = key_secret_name(account);
-    let mut seed = [0u8; 32];
-    match keystore::secret_get(SECRETS, &secret, &mut seed) {
-        Ok(Ok(32)) => Ok(SigningKey::from_bytes(&seed)),
+    let mut raw = [0u8; 64];
+    match keystore::secret_get(SECRETS, &secret, &mut raw) {
+        Ok(Ok(64)) => {
+            let res = AccountSecrets::from_keystore_bytes(account, &raw)
+                .map_err(|e| Fail(EXIT_STATE, format!("invalid account secrets in keystore: {e}")));
+            wipe_bytes(&mut raw);
+            res
+        }
         Ok(Err(keystore::Error::Missing)) => Err(Fail(
             EXIT_STATE,
-            format!("no Ed25519 key for '{account}' in keystore: msg register first"),
+            format!("no mmp/2 Ed25519+X25519 keys for '{account}' in keystore: msg register first"),
         )),
-        Ok(Ok(_)) => Err(Fail(EXIT_STATE, String::from("corrupt key length in keystore"))),
+        Ok(Ok(_)) => {
+            wipe_bytes(&mut raw);
+            Err(Fail(EXIT_STATE, String::from("corrupt key length in keystore")))
+        }
         Ok(Err(e)) => Err(Fail(EXIT_STATE, format!("keystore refused key read: {e:?}"))),
         Err(_) => Err(Fail(EXIT_STATE, String::from("no keystore secrets client"))),
+    }
+}
+
+fn load_room_ring(account: &str) -> RoomKeyRing {
+    let name = room_ring_secret_name(account);
+    let mut raw = alloc::vec![0u8; KEYSTORE_RING_MAX];
+    let ring = match keystore::secret_get(SECRETS, &name, &mut raw) {
+        Ok(Ok(n)) => RoomKeyRing::decode_bytes(&raw[..n]).unwrap_or_default(),
+        _ => RoomKeyRing::default(),
+    };
+    wipe_bytes(&mut raw);
+    ring
+}
+
+fn save_room_ring(account: &str, ring: &RoomKeyRing) -> Result<(), Fail> {
+    let name = room_ring_secret_name(account);
+    let mut raw = ring.encode_bytes();
+    let res = keystore::secret_put(SECRETS, &name, &raw);
+    wipe_bytes(&mut raw);
+    match res {
+        Ok(Ok(())) => Ok(()),
+        other => Err(Fail(
+            EXIT_STATE,
+            format!("keystore refused room-keyring store: {:?}", other.map_err(|_| ())),
+        )),
     }
 }
 
@@ -315,7 +719,6 @@ fn save_cached_token(account: &str, token: &[u8; 32]) {
     let _ = keystore::secret_put(SECRETS, &secret, token);
 }
 
-/// Isolated `parse` helper session (`109-NET-0010`, `MC-11.11`) for HTTP heads, JSON answers and SSE JSON payloads.
 struct IsolatedParser {
     session: mind::parse::Session,
 }
@@ -344,12 +747,14 @@ impl IsolatedParser {
         for attempt in 0..2 {
             match parse_json_with(self.session.endpoint(), body) {
                 Ok(v) => return Ok(v),
-                Err( JsonParseErr::Ipc ) if attempt == 0 => {
+                Err(JsonParseErr::Ipc) if attempt == 0 => {
                     self.restart_if_own();
                     continue;
                 }
                 Err(JsonParseErr::Ipc) => return Err(Fail(EXIT_NET, String::from("parse service unreachable"))),
-                Err(JsonParseErr::Refused) => return Err(Fail(EXIT_NET, String::from("parse service refused malformed JSON"))),
+                Err(JsonParseErr::Refused) => {
+                    return Err(Fail(EXIT_NET, String::from("parse service refused malformed JSON")))
+                }
                 Err(JsonParseErr::Tree(e)) => return Err(Fail(EXIT_NET, format!("malformed JSON tree ({e:?})"))),
             }
         }
@@ -376,7 +781,12 @@ fn parse_json_with(ep: Endpoint, body: &[u8]) -> Result<Value, JsonParseErr> {
     }
     let flat: Vec<Flat> = owned
         .iter()
-        .map(|(kind, parent, key, text)| Flat { kind: *kind, parent: *parent, key, text })
+        .map(|(kind, parent, key, text)| Flat {
+            kind: *kind,
+            parent: *parent,
+            key,
+            text,
+        })
         .collect();
     json::tree(&flat).map_err(JsonParseErr::Tree)
 }
@@ -474,10 +884,12 @@ fn open_tls_session(host: &str, address: u32, port: u16, pin: Option<&[u8; 32]>)
             for &b in spki {
                 digest.push(b);
             }
-            pins.push(tls::Pin { kind: tls::PinKind::Spki, digest });
+            pins.push(tls::Pin {
+                kind: tls::PinKind::Spki,
+                digest,
+            });
             tls::connect_pins(TLS, session, host, address, port, pins.as_slice(), CONNECT_MS)
         }
-        // BADGE_TLS_NO_DEVICE: client_certificate is always false; verified against tlsroots.pem.
         None => tls::connect(TLS, session, host, address, port, false, CONNECT_MS),
     };
     match outcome {
@@ -493,7 +905,9 @@ fn open_tls_session(host: &str, address: u32, port: u16, pin: Option<&[u8; 32]>)
                     EXIT_CERT,
                     format!("{host}:{port}: server TLS certificate or pin refused"),
                 )),
-                Ok(Err(tls::Error::Timeout)) => Err(Fail(EXIT_TIMEOUT, format!("{host}:{port}: TLS connect timed out"))),
+                Ok(Err(tls::Error::Timeout)) => {
+                    Err(Fail(EXIT_TIMEOUT, format!("{host}:{port}: TLS connect timed out")))
+                }
                 Ok(Err(e)) => Err(Fail(EXIT_NET, format!("{host}:{port}: TLS failed ({e:?})"))),
                 Err(e) => Err(Fail(EXIT_NET, format!("{host}:{port}: TLS IPC failed ({e:?})"))),
                 Ok(Ok(_)) => unreachable!(),
@@ -502,26 +916,160 @@ fn open_tls_session(host: &str, address: u32, port: u16, pin: Option<&[u8; 32]>)
     }
 }
 
+// ============================================================================
+// `mmp/2` E2EE Client + Checkpoint Coordinator
+// ============================================================================
+
 struct Client {
     cfg: AccountConfig,
-    key: SigningKey,
+    secrets: AccountSecrets,
     token: Option<[u8; 32]>,
     conn: Option<Box<Connection<Link>>>,
     parser: IsolatedParser,
+    peers: Vec<PeerTrustEntry>,
+    bundle_cache: Vec<PublicBundle>,
+    room_ring: RoomKeyRing,
+    checkpoint: AccountCheckpoint,
+    warned_peers: Vec<String>,
+}
+
+fn derive_idempotent_material(
+    secrets: &AccountSecrets,
+    to_wire: &str,
+    client_id: &str,
+    body_text: &str,
+) -> ([u8; 32], [u8; 32], [u8; 12]) {
+    let mut secret_bytes = secrets.to_keystore_bytes();
+    let mut preimage = Vec::with_capacity(32 + secret_bytes.len() + to_wire.len() + client_id.len() + body_text.len());
+    preimage.extend_from_slice(b"mmp/2-idempotent-send\0");
+    preimage.extend_from_slice(&secret_bytes);
+    wipe_bytes(&mut secret_bytes);
+    preimage.extend_from_slice(&(to_wire.len() as u32).to_le_bytes());
+    preimage.extend_from_slice(to_wire.as_bytes());
+    preimage.extend_from_slice(&(client_id.len() as u32).to_le_bytes());
+    preimage.extend_from_slice(client_id.as_bytes());
+    preimage.extend_from_slice(&(body_text.len() as u32).to_le_bytes());
+    preimage.extend_from_slice(body_text.as_bytes());
+    preimage.push(0x01);
+    let tag_idx = preimage.len() - 1;
+
+    let ephem_seed = mind::sha256::digest(&preimage);
+    preimage[tag_idx] = 0x02;
+    let content_key = mind::sha256::digest(&preimage);
+    preimage[tag_idx] = 0x03;
+    let mut nonce_full = mind::sha256::digest(&preimage);
+    wipe_bytes(&mut preimage);
+
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&nonce_full[..12]);
+    wipe_bytes(&mut nonce_full);
+    (ephem_seed, content_key, nonce)
 }
 
 impl Client {
     fn open(account: &str) -> Result<Self, Fail> {
         let cfg = load_account_config(account)?;
-        let key = load_key(&cfg.account)?;
+        let secrets = load_secrets(&cfg.account)?;
         let token = load_cached_token(&cfg.account);
+        let peers = load_peer_trust(&cfg.account);
+        let digest = peers_sha256(&peers);
+        let checkpoint = AccountCheckpoint::open(&cfg.account, digest)?;
+        let room_ring = load_room_ring(&cfg.account);
         Ok(Self {
             cfg,
-            key,
+            secrets,
             token,
             conn: None,
             parser: IsolatedParser::new(),
+            peers,
+            bundle_cache: Vec::new(),
+            room_ring,
+            checkpoint,
+            warned_peers: Vec::new(),
         })
+    }
+
+    fn inbox(&self) -> u64 {
+        self.checkpoint.inbox()
+    }
+
+    fn advance_inbox(&mut self, event_id: u64) -> Result<(), Fail> {
+        let digest = peers_sha256(&self.peers);
+        let target = self.checkpoint.inbox().max(event_id);
+        self.checkpoint.save_if_changed(target, &digest, false)
+    }
+
+    fn commit_peer_trust(&mut self, force_ckp: bool) -> Result<(), Fail> {
+        save_peer_trust(&self.cfg.account, &self.peers)?;
+        let digest = peers_sha256(&self.peers);
+        let inbox = self.checkpoint.inbox();
+        self.checkpoint.save_if_changed(inbox, &digest, force_ckp)
+    }
+
+    fn note_peer_bundle(&mut self, bundle: &PublicBundle, warn_cli: bool) -> Result<PeerKeyState, Fail> {
+        bundle
+            .verify()
+            .map_err(|e| Fail(EXIT_CERT, format!("peer '{}' prekey signature invalid: {e}", bundle.account)))?;
+        if let Some(pos) = self.bundle_cache.iter().position(|b| b.account == bundle.account) {
+            self.bundle_cache[pos] = bundle.clone();
+        } else {
+            self.bundle_cache.push(bundle.clone());
+        }
+        if bundle.account == self.cfg.account {
+            if bundle.public_key != self.secrets.ed25519_public()
+                || bundle.x25519_public != self.secrets.x25519_public()
+            {
+                return Err(Fail(
+                    EXIT_CERT,
+                    String::from("server returned substituted key bundle for our own account!"),
+                ));
+            }
+            return Ok(PeerKeyState::Verified);
+        }
+        let (state, dirty) = cli::observe_peer_keys(
+            &mut self.peers,
+            &bundle.account,
+            &bundle.public_key,
+            &bundle.x25519_public,
+            &bundle.x25519_sig,
+        );
+        if dirty {
+            self.commit_peer_trust(false)?;
+        }
+        if state == PeerKeyState::KeyChanged
+            && warn_cli
+            && !self.warned_peers.iter().any(|p| p == &bundle.account)
+        {
+            self.warned_peers.push(bundle.account.clone());
+            mind::println!(
+                "msg: WARNING: key for '{}' changed! Run 'msg safety {}' and 'msg verify {} <number>'.",
+                bundle.account,
+                bundle.account,
+                bundle.account
+            );
+        }
+        Ok(state)
+    }
+
+    fn fetch_peer_bundle(&mut self, peer_account: &str, warn_cli: bool) -> Result<(PublicBundle, PeerKeyState), Fail> {
+        if peer_account == self.cfg.account {
+            return Ok((self.secrets.public_bundle(), PeerKeyState::Verified));
+        }
+        if let Some(cached) = self.bundle_cache.iter().find(|b| b.account == peer_account).cloned() {
+            let state = self.note_peer_bundle(&cached, warn_cli)?;
+            return Ok((cached, state));
+        }
+        let path = format!("/mmp/2/keys?account={}", cli::percent_encode_query(peer_account));
+        let (_, val) = self.authed_call(Method::Get, &path, b"", &[200])?;
+        let resp = KeyBundleResponse::decode_value(&val).map_err(|e| Fail(EXIT_CERT, e.to_string()))?;
+        if resp.bundle.account != peer_account {
+            return Err(Fail(
+                EXIT_CERT,
+                format!("server returned key bundle for '{}' instead of '{peer_account}'", resp.bundle.account),
+            ));
+        }
+        let state = self.note_peer_bundle(&resp.bundle, warn_cli)?;
+        Ok((resp.bundle, state))
     }
 
     #[inline(never)]
@@ -563,7 +1111,8 @@ impl Client {
                 headers.push(("Authorization", a));
             }
             let mut src: &[u8] = body;
-            let with_body = matches!(method, Method::Post).then(|| (body.len() as u64, &mut src as &mut dyn http::Source));
+            let with_body =
+                matches!(method, Method::Post).then(|| (body.len() as u64, &mut src as &mut dyn http::Source));
             let mut resp = conn
                 .request(method, &url, &headers, with_body, &mut self.parser.session, false)
                 .map_err(|e| Fail(EXIT_NET, format!("{path_and_query}: HTTP {e:?}")))?;
@@ -574,7 +1123,12 @@ impl Client {
                 match resp.read(&mut chunk) {
                     Ok(0) => break,
                     Ok(n) if out.len() + n <= PARSED_MAX => out.extend_from_slice(&chunk[..n]),
-                    Ok(_) => return Err(Fail(EXIT_NET, format!("{path_and_query}: response exceeds {PARSED_MAX} bytes"))),
+                    Ok(_) => {
+                        return Err(Fail(
+                            EXIT_NET,
+                            format!("{path_and_query}: response exceeds {PARSED_MAX} bytes"),
+                        ))
+                    }
                     Err(e) => return Err(Fail(EXIT_NET, format!("{path_and_query}: read {e:?}"))),
                 }
             }
@@ -592,13 +1146,16 @@ impl Client {
     }
 
     fn login(&mut self) -> Result<[u8; 32], Fail> {
-        let start = SessionStartRequest { account: self.cfg.account.clone() }.encode();
-        let (st, ch_val) = self.raw_call(Method::Post, "/mmp/1/session", None, start.as_bytes())?;
+        let start = SessionStartRequest {
+            account: self.cfg.account.clone(),
+        }
+        .encode();
+        let (st, ch_val) = self.raw_call(Method::Post, "/mmp/2/session", None, start.as_bytes())?;
         if st != 200 {
             return Err(server_refusal(st, &ch_val));
         }
         let ch = SessionChallenge::decode_value(&ch_val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
-        let sig = sign_challenge(&self.key, &self.cfg.account, &ch.challenge)
+        let sig = sign_challenge(self.secrets.signing_key(), &self.cfg.account, &ch.challenge)
             .map_err(|e| Fail(EXIT_STATE, e.to_string()))?;
         let ans = SessionAnswerRequest {
             account: self.cfg.account.clone(),
@@ -606,7 +1163,7 @@ impl Client {
             signature: sig,
         }
         .encode();
-        let (st2, tok_val) = self.raw_call(Method::Post, "/mmp/1/session/answer", None, ans.as_bytes())?;
+        let (st2, tok_val) = self.raw_call(Method::Post, "/mmp/2/session/answer", None, ans.as_bytes())?;
         if st2 != 200 {
             return Err(server_refusal(st2, &tok_val));
         }
@@ -616,7 +1173,6 @@ impl Client {
         Ok(tok.token)
     }
 
-    /// Authenticated call: uses cached session token from `keystore`, transparently signing a new Ed25519 challenge on 401.
     fn authed_call(&mut self, method: Method, path_and_query: &str, body: &[u8], ok: &[u16]) -> Result<(u16, Value), Fail> {
         let mut tok = match self.token {
             Some(t) => t,
@@ -629,7 +1185,6 @@ impl Client {
                     tok = self.login()?;
                     continue;
                 }
-                // Keep-alive socket closed by server between calls: reconnect once.
                 Err(Fail(EXIT_NET, _)) if attempt == 0 => {
                     self.conn = None;
                     continue;
@@ -646,8 +1201,234 @@ impl Client {
         unreachable!()
     }
 
-    /// Streams `GET /mmp/1/events?after=<after>` over Server-Sent Events (`mind::sse::Stream`), parsing every event's
-    /// JSON payload inside `self.parser` (`MC-11.11`), and handing each `EventItem` to `on_event` (return `false` to stop).
+    fn fetch_room_info(&mut self, room: &str, warn_cli: bool) -> Result<RoomInfo, Fail> {
+        let (_, val) = self.authed_call(Method::Get, "/mmp/2/rooms", b"", &[200])?;
+        let resp = RoomsResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+        let info = resp
+            .rooms
+            .into_iter()
+            .find(|r| r.room == room)
+            .ok_or_else(|| Fail(EXIT_SERVER, format!("not a member of room '#{room}' or room does not exist")))?;
+        if info.member_bundles.len() != info.members.len() {
+            return Err(Fail(
+                EXIT_SERVER,
+                format!("room '#{room}' missing signed member key bundles"),
+            ));
+        }
+        for b in &info.member_bundles {
+            self.note_peer_bundle(b, warn_cli)?;
+        }
+        Ok(info)
+    }
+
+    /// Ensures we have an outbound symmetric sender key for `#room`'s current `roster_hash`, rotating and distributing
+    /// a fresh `RoomKeyDistribution` wrapped individually to each current member whenever membership changed (`950` §4).
+    fn ensure_outbound_room_key(&mut self, info: &RoomInfo) -> Result<([u8; 8], [u8; 32], bool), Fail> {
+        let r_hash = roster_hash(&info.room, &info.members).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
+        if let Some(existing) = self.room_ring.get_outbound(&info.room, &r_hash) {
+            return Ok((existing.key_id, existing.room_key, false));
+        }
+        let mut key_id = [0u8; 8];
+        let mut room_key = [0u8; 32];
+        let mut ephem_seed = [0u8; 32];
+        let mut cid_rnd = [0u8; 12];
+        if !mind::random::fill(&mut key_id)
+            || !mind::random::fill(&mut room_key)
+            || !mind::random::fill(&mut ephem_seed)
+            || !mind::random::fill(&mut cid_rnd)
+        {
+            return Err(Fail(EXIT_STATE, String::from("no hardware entropy for room sender key")));
+        }
+        let rk_client_id = format!("rk.{}", hex(&cid_rnd));
+        let dist = seal_room_key(
+            &self.secrets,
+            &info.room,
+            &info.member_bundles,
+            &rk_client_id,
+            &key_id,
+            &room_key,
+            &ephem_seed,
+        )
+        .map_err(|e| Fail(EXIT_STATE, format!("seal_room_key failed: {e}")))?;
+        wipe_bytes(&mut ephem_seed);
+
+        let req = SendMessageRequest {
+            to: Target::Room(info.room.clone()),
+            client_id: rk_client_id,
+            envelope: CipherEnvelope::RoomKey(dist),
+        };
+        let (_, val) = self.authed_call(Method::Post, "/mmp/2/messages", req.encode().as_bytes(), &[200, 201])?;
+        let _ = SendMessageResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+
+        self.room_ring.set_outbound(OutboundRoomKey {
+            room: info.room.clone(),
+            key_id,
+            roster_hash: r_hash,
+            room_key,
+        });
+        self.room_ring.put_inbound(InboundRoomKey {
+            room: info.room.clone(),
+            sender: self.cfg.account.clone(),
+            key_id,
+            room_key,
+        });
+        save_room_ring(&self.cfg.account, &self.room_ring)?;
+        Ok((key_id, room_key, true))
+    }
+
+    fn send_encrypted(
+        &mut self,
+        to: &Target,
+        client_id: String,
+        deterministic_idem: bool,
+        body_text: &str,
+        warn_cli: bool,
+    ) -> Result<SendMessageResponse, Fail> {
+        let to_wire = to.to_wire();
+        let envelope = match to {
+            Target::Account(peer) => {
+                let (peer_bundle, _) = self.fetch_peer_bundle(peer, warn_cli)?;
+                let (mut ephem_seed, mut content_key, nonce) = if deterministic_idem {
+                    derive_idempotent_material(&self.secrets, &to_wire, &client_id, body_text)
+                } else {
+                    let mut es = [0u8; 32];
+                    let mut ck = [0u8; 32];
+                    let mut nn = [0u8; 12];
+                    if !mind::random::fill(&mut es) || !mind::random::fill(&mut ck) || !mind::random::fill(&mut nn) {
+                        return Err(Fail(EXIT_STATE, String::from("no hardware entropy for E2EE message")));
+                    }
+                    (es, ck, nn)
+                };
+                let dm_res = seal_direct(
+                    &self.secrets,
+                    &peer_bundle,
+                    &client_id,
+                    body_text,
+                    &ephem_seed,
+                    &content_key,
+                    &nonce,
+                );
+                wipe_bytes(&mut ephem_seed);
+                wipe_bytes(&mut content_key);
+                CipherEnvelope::Direct(dm_res.map_err(|e| Fail(EXIT_CERT, e.to_string()))?)
+            }
+            Target::Room(room) => {
+                let info = self.fetch_room_info(room, warn_cli)?;
+                let (key_id, mut room_key, _) = self.ensure_outbound_room_key(&info)?;
+                let nonce = if deterministic_idem {
+                    let (mut es, mut ck, nn) =
+                        derive_idempotent_material(&self.secrets, &to_wire, &client_id, body_text);
+                    wipe_bytes(&mut es);
+                    wipe_bytes(&mut ck);
+                    nn
+                } else {
+                    let mut nn = [0u8; 12];
+                    if !mind::random::fill(&mut nn) {
+                        wipe_bytes(&mut room_key);
+                        return Err(Fail(EXIT_STATE, String::from("no hardware entropy for room nonce")));
+                    }
+                    nn
+                };
+                let rm_res = seal_room_msg(
+                    room,
+                    &self.cfg.account,
+                    &client_id,
+                    &key_id,
+                    &room_key,
+                    &nonce,
+                    body_text,
+                );
+                wipe_bytes(&mut room_key);
+                CipherEnvelope::RoomMsg(rm_res.map_err(|e| Fail(EXIT_CERT, e.to_string()))?)
+            }
+        };
+
+        let req = SendMessageRequest {
+            to: to.clone(),
+            client_id,
+            envelope,
+        };
+        let (_, val) = self.authed_call(Method::Post, "/mmp/2/messages", req.encode().as_bytes(), &[200, 201])?;
+        SendMessageResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))
+    }
+
+    fn sync_room_keys_from_history(&mut self, room: &str, warn_cli: bool) -> Result<(), Fail> {
+        let query = format!(
+            "/mmp/2/history?peer={}&limit=100",
+            cli::percent_encode_query(&format!("#{room}"))
+        );
+        let (_, val) = self.authed_call(Method::Get, &query, b"", &[200])?;
+        let hist = HistoryResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+        let mut dirty = false;
+        for m in &hist.messages {
+            if let CipherEnvelope::RoomKey(dist) = &m.envelope {
+                let (sender_bundle, _) = self.fetch_peer_bundle(&m.from, warn_cli)?;
+                if let Ok((kid, _rh, rkey)) = open_room_key(&self.secrets, &sender_bundle, room, &m.client_id, dist) {
+                    if self.room_ring.put_inbound(InboundRoomKey {
+                        room: String::from(room),
+                        sender: m.from.clone(),
+                        key_id: kid,
+                        room_key: rkey,
+                    }) {
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        if dirty {
+            save_room_ring(&self.cfg.account, &self.room_ring)?;
+        }
+        Ok(())
+    }
+
+    /// Authenticates and decrypts a `StoredMessage`. Returns `Ok(None)` for `RoomKey` distribution envelopes after
+    /// unwrapping any room key addressed to us.
+    fn decrypt_stored(&mut self, m: &StoredMessage, warn_cli: bool) -> Result<Option<String>, Fail> {
+        match (&m.envelope, &m.to) {
+            (CipherEnvelope::Direct(dm), Target::Account(rec_acc)) => {
+                let (sender_bundle, _) = self.fetch_peer_bundle(&m.from, warn_cli)?;
+                let plain = open_direct(&self.secrets, &sender_bundle, rec_acc, &m.client_id, dm)
+                    .map_err(|e| Fail(EXIT_CERT, format!("DM #{} from '{}' failed E2EE auth: {e}", m.seq, m.from)))?;
+                Ok(Some(plain))
+            }
+            (CipherEnvelope::RoomKey(dist), Target::Room(room)) => {
+                let (sender_bundle, _) = self.fetch_peer_bundle(&m.from, warn_cli)?;
+                if let Ok((kid, _rh, rkey)) = open_room_key(&self.secrets, &sender_bundle, room, &m.client_id, dist) {
+                    if self.room_ring.put_inbound(InboundRoomKey {
+                        room: room.clone(),
+                        sender: m.from.clone(),
+                        key_id: kid,
+                        room_key: rkey,
+                    }) {
+                        save_room_ring(&self.cfg.account, &self.room_ring)?;
+                    }
+                }
+                Ok(None)
+            }
+            (CipherEnvelope::RoomMsg(rm), Target::Room(room)) => {
+                let _ = self.fetch_peer_bundle(&m.from, warn_cli)?;
+                if self.room_ring.get_inbound(room, &m.from, &rm.key_id).is_none() {
+                    let _ = self.sync_room_keys_from_history(room, warn_cli);
+                }
+                let Some(room_key) = self.room_ring.get_inbound(room, &m.from, &rm.key_id).copied() else {
+                    return Err(Fail(
+                        EXIT_CERT,
+                        format!(
+                            "no unwrapped room key {} for '#{room}' message #{} from '{}'",
+                            hex(&rm.key_id),
+                            m.seq,
+                            m.from
+                        ),
+                    ));
+                };
+                let plain = open_room_msg(room, &m.from, &m.client_id, &room_key, rm)
+                    .map_err(|e| Fail(EXIT_CERT, format!("room '#{room}' #{} failed E2EE auth: {e}", m.seq)))?;
+                Ok(Some(plain))
+            }
+            _ => Err(Fail(EXIT_SERVER, String::from("mismatched envelope kind and target"))),
+        }
+    }
+
     #[inline(never)]
     fn stream_events(
         &mut self,
@@ -663,7 +1444,7 @@ impl Client {
 
         for attempt in 0..2 {
             let addr = resolve_server(&self.cfg.host, self.cfg.address, self.cfg.port)?;
-            let mut path = format!("/mmp/1/events?after={after}&mode=sse");
+            let mut path = format!("/mmp/2/events?after={after}&mode=sse");
             if let Some(sec) = timeout_s {
                 let wait_ms = sec.saturating_mul(1000).min(25_000);
                 path.push_str(&format!("&wait_ms={wait_ms}"));
@@ -799,7 +1580,6 @@ fn read_message_stdin() -> Result<String, Fail> {
         let text = core::str::from_utf8(&raw).map_err(|_| Fail(EXIT_USAGE, String::from("input is not valid UTF-8")))?;
         return Ok(cli::normalize_input_text(text));
     }
-    // Interactive console line fallback when not piped: Enter sends, Esc cancels.
     let mut line = String::new();
     loop {
         let Some(key) = mind::input::wait_key(60_000) else {
@@ -839,7 +1619,10 @@ fn do_register(
     mmp::validate_account_name(&account).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
     ensure_own()?;
     let invite = read_invite_file(&invite_file)?;
-    let key = load_or_create_key(&account)?;
+    let secrets = load_or_create_secrets(&account)?;
+    let peers = load_peer_trust(&account);
+    let digest = peers_sha256(&peers);
+    let checkpoint = AccountCheckpoint::open(&account, digest)?;
     let cfg = AccountConfig {
         account: account.clone(),
         host: server.host,
@@ -849,30 +1632,44 @@ fn do_register(
     };
     let mut client = Client {
         cfg: cfg.clone(),
-        key,
+        secrets,
         token: None,
         conn: None,
         parser: IsolatedParser::new(),
+        peers,
+        bundle_cache: Vec::new(),
+        room_ring: load_room_ring(&account),
+        checkpoint,
+        warned_peers: Vec::new(),
     };
     let req = RegisterRequest {
-        account: account.clone(),
-        public_key: client.key.verifying_key().to_bytes(),
+        bundle: client.secrets.public_bundle(),
         invite,
     };
-    let (status, val) = client.raw_call(Method::Post, "/mmp/1/register", None, req.encode().as_bytes())?;
+    let (status, val) = client.raw_call(Method::Post, "/mmp/2/register", None, req.encode().as_bytes())?;
     if !matches!(status, 200 | 201) {
         return Err(server_refusal(status, &val));
     }
     let resp = RegisterResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+    if resp.bundle != client.secrets.public_bundle() {
+        return Err(Fail(
+            EXIT_CERT,
+            String::from("server returned substituted public key bundle on registration!"),
+        ));
+    }
     save_account_config(&cfg)?;
     let _ = client.login()?;
+    let init_digest = peers_sha256(&client.peers);
+    let inbox = client.inbox();
+    client.checkpoint.save_if_changed(inbox, &init_digest, true)?;
     mind::println!(
-        "registered {} on {}:{} (key {})\nNOTE: {}",
-        resp.account,
+        "registered {} on {}:{} (ed25519 {} x25519 {})\nNOTE: {}",
+        resp.bundle.account,
         cfg.host,
         cfg.port,
-        &hex(&resp.public_key)[..16],
-        STAGE1_DISCLAIMER
+        &hex(&resp.bundle.public_key)[..16],
+        &hex(&resp.bundle.x25519_public)[..16],
+        E2EE_STATEMENT
     );
     Ok(())
 }
@@ -887,7 +1684,8 @@ fn read_text_file(path: &str) -> Result<String, Fail> {
     }
     let mut buf = alloc::vec![0u8; file.size()];
     let n = file.read_at(0, &mut buf).map_err(|e| Fail(EXIT_STATE, format!("{path}: {e:?}")))?;
-    let text = core::str::from_utf8(&buf[..n]).map_err(|_| Fail(EXIT_USAGE, format!("{path}: file is not valid UTF-8")))?;
+    let text =
+        core::str::from_utf8(&buf[..n]).map_err(|_| Fail(EXIT_USAGE, format!("{path}: file is not valid UTF-8")))?;
     Ok(cli::normalize_input_text(text))
 }
 
@@ -916,29 +1714,23 @@ fn do_send(
     }
     mmp::validate_text(&body_text).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
 
-    let client_id = match client_id_opt {
+    let (client_id, deterministic_idem) = match client_id_opt {
         Some(id) => {
             mmp::validate_client_id(&id).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
-            id
+            (id, true)
         }
         None => {
             let mut rnd = [0u8; 16];
             if !mind::random::fill(&mut rnd) {
                 return Err(Fail(EXIT_STATE, String::from("no random bytes for client_id")));
             }
-            hex(&rnd)
+            (hex(&rnd), false)
         }
     };
 
     let mut client = Client::open(account)?;
     let _ = client.ensure_conn()?;
-    let req = SendMessageRequest {
-        to: to.clone(),
-        client_id,
-        text: body_text,
-    };
-    let (_, val) = client.authed_call(Method::Post, "/mmp/1/messages", req.encode().as_bytes(), &[200, 201])?;
-    let resp = SendMessageResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+    let resp = client.send_encrypted(&to, client_id, deterministic_idem, &body_text, true)?;
     let dup = if resp.duplicate { " (duplicate stored once, MC-6.6)" } else { "" };
     mind::println!("sent #{} to {}{}", resp.seq, to.to_wire(), dup);
     Ok(())
@@ -963,7 +1755,7 @@ fn do_read(
 
     if !follow {
         if let Some(peer) = &target_filter {
-            let mut query = format!("/mmp/1/history?peer={}", cli::percent_encode_query(&peer.to_wire()));
+            let mut query = format!("/mmp/2/history?peer={}", cli::percent_encode_query(&peer.to_wire()));
             if let Some(b) = before {
                 query.push_str(&format!("&before={b}"));
             }
@@ -978,24 +1770,32 @@ fn do_read(
             }
             let mut cached_lines = Vec::with_capacity(hist.messages.len());
             let mut max_other_seq = 0u64;
-            let mut max_event = read_after(account);
+            let mut max_event = client.inbox();
+            let mut printed_any = false;
             for m in &hist.messages {
                 max_event = max_event.max(m.event_id);
                 if m.from != account {
                     max_other_seq = max_other_seq.max(m.seq);
                 }
+                let Some(plain) = client.decrypt_stored(m, true)? else {
+                    continue;
+                };
                 let others: Vec<(u64, u64)> = hist
                     .marks
                     .iter()
                     .filter(|wm| wm.account != m.from)
                     .map(|wm| (wm.delivered_seq, wm.read_seq))
                     .collect();
-                let line = cli::format_message_line(m.seq, &m.from, &m.text, &others);
+                let line = cli::format_message_line(m.seq, &m.from, &plain, &others);
                 mind::println!("{line}");
                 cached_lines.push(line);
+                printed_any = true;
+            }
+            if !printed_any {
+                mind::println!("(no messages)");
             }
             append_history_cache(account, &cached_lines);
-            write_after(account, max_event);
+            client.advance_inbox(max_event)?;
 
             if !no_mark && max_other_seq > 0 {
                 let my_read = hist
@@ -1009,14 +1809,13 @@ fn do_read(
                         kind: MarkKind::Read,
                         up_to_seq: max_other_seq,
                     };
-                    let _ = client.authed_call(Method::Post, "/mmp/1/marks", mk.encode().as_bytes(), &[200]);
+                    let _ = client.authed_call(Method::Post, "/mmp/2/marks", mk.encode().as_bytes(), &[200]);
                 }
             }
             return Ok(());
         } else {
-            // Pull pending events once via immediate poll (`wait_ms=0`), advance `seen`, and acknowledge `read`.
-            let after = read_after(account);
-            let path = format!("/mmp/1/events?after={after}&mode=poll&wait_ms=0");
+            let after = client.inbox();
+            let path = format!("/mmp/2/events?after={after}&mode=poll&wait_ms=0");
             let (_, val) = client.authed_call(Method::Get, &path, b"", &[200])?;
             let batch = EventsBatch::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
             if batch.events.is_empty() {
@@ -1028,9 +1827,11 @@ fn do_read(
             for ev in &batch.events {
                 match ev {
                     EventItem::Message(m) => {
-                        let line = cli::format_message_line(m.seq, &m.from, &m.text, &[]);
-                        mind::println!("{} {line}", m.conversation);
-                        cached.push(format!("{} {line}", m.conversation));
+                        if let Some(plain) = client.decrypt_stored(m, true)? {
+                            let line = cli::format_message_line(m.seq, &m.from, &plain, &[]);
+                            mind::println!("{} {line}", m.conversation);
+                            cached.push(format!("{} {line}", m.conversation));
+                        }
                         if !no_mark && m.from != account {
                             let peer = peer_target_from_message(account, m);
                             if let Some((_, seq)) = to_mark.iter_mut().find(|(p, _)| *p == peer) {
@@ -1052,31 +1853,32 @@ fn do_read(
                 }
             }
             append_history_cache(account, &cached);
-            write_after(account, batch.last_event_id);
+            client.advance_inbox(batch.last_event_id)?;
             for (peer, seq) in to_mark {
-                let mk = MarkRequest { peer, kind: MarkKind::Read, up_to_seq: seq };
-                let _ = client.authed_call(Method::Post, "/mmp/1/marks", mk.encode().as_bytes(), &[200]);
+                let mk = MarkRequest {
+                    peer,
+                    kind: MarkKind::Read,
+                    up_to_seq: seq,
+                };
+                let _ = client.authed_call(Method::Post, "/mmp/2/marks", mk.encode().as_bytes(), &[200]);
             }
             return Ok(());
         }
     }
 
-    // `--follow`: stream live Server-Sent Events (`text/event-stream`).
     let filter_conv = match &target_filter {
         Some(t) => Some(conversation_id(account, t).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?),
         None => None,
     };
-    let after = read_after(account);
+    let after = client.inbox();
     let mut seen_count = 0usize;
     let _ = client.stream_events(after, timeout_s, &mut |cl, item| {
         let ev_id = item.event_id();
-        write_after(account, ev_id);
+        cl.advance_inbox(ev_id)?;
         match item {
             EventItem::Message(m) => {
                 if filter_conv.as_ref().is_none_or(|c| c == &m.conversation) {
-                    let line = cli::format_message_line(m.seq, &m.from, &m.text, &[]);
-                    mind::println!("{line}");
-                    append_history_cache(account, &[line]);
+                    let maybe_plain = cl.decrypt_stored(&m, true)?;
                     if !no_mark && m.from != account {
                         let peer = peer_target_from_message(account, &m);
                         let mk = MarkRequest {
@@ -1084,9 +1886,14 @@ fn do_read(
                             kind: MarkKind::Read,
                             up_to_seq: m.seq,
                         };
-                        let _ = cl.authed_call(Method::Post, "/mmp/1/marks", mk.encode().as_bytes(), &[200]);
+                        let _ = cl.authed_call(Method::Post, "/mmp/2/marks", mk.encode().as_bytes(), &[200]);
                     }
-                    seen_count += 1;
+                    if let Some(plain) = maybe_plain {
+                        let line = cli::format_message_line(m.seq, &m.from, &plain, &[]);
+                        mind::println!("{line}");
+                        append_history_cache(account, &[line]);
+                        seen_count += 1;
+                    }
                 }
             }
             EventItem::Mark(mk) => {
@@ -1123,29 +1930,31 @@ fn do_wait(account: &str, peer_raw: Option<String>, timeout_s: Option<u64>) -> R
         }
         None => None,
     };
-    let after = read_after(account);
-    let mut arrived: Option<StoredMessage> = None;
+    let after = client.inbox();
+    let mut arrived: Option<(StoredMessage, String)> = None;
 
-    let end = client.stream_events(after, timeout_s, &mut |_cl, item| {
-        write_after(account, item.event_id());
+    let end = client.stream_events(after, timeout_s, &mut |cl, item| {
+        cl.advance_inbox(item.event_id())?;
         if let EventItem::Message(m) = item {
             if m.from != account && filter_conv.as_ref().is_none_or(|c| c == &m.conversation) {
-                arrived = Some(m);
-                return Ok(false);
+                if let Some(plain) = cl.decrypt_stored(&m, true)? {
+                    arrived = Some((m, plain));
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
     })?;
 
-    if let Some(m) = arrived {
+    if let Some((m, plain)) = arrived {
         let peer = peer_target_from_message(account, &m);
         let mk = MarkRequest {
             peer,
             kind: MarkKind::Delivered,
             up_to_seq: m.seq,
         };
-        let _ = client.authed_call(Method::Post, "/mmp/1/marks", mk.encode().as_bytes(), &[200]);
-        let line = cli::format_message_line(m.seq, &m.from, &m.text, &[]);
+        let _ = client.authed_call(Method::Post, "/mmp/2/marks", mk.encode().as_bytes(), &[200]);
+        let line = cli::format_message_line(m.seq, &m.from, &plain, &[]);
         append_history_cache(account, &[line.clone()]);
         mind::println!("{line}");
         return Ok(());
@@ -1158,15 +1967,116 @@ fn do_wait(account: &str, peer_raw: Option<String>, timeout_s: Option<u64>) -> R
     }
 }
 
+fn do_safety(account: &str, peer: &str) -> Result<(), Fail> {
+    mmp::validate_account_name(peer).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
+    let mut client = Client::open(account)?;
+    let (peer_bundle, state) = client.fetch_peer_bundle(peer, false)?;
+    let my_bundle = client.secrets.public_bundle();
+    let sn = safety_number(&my_bundle, &peer_bundle).map_err(|e| Fail(EXIT_CERT, e.to_string()))?;
+    mind::println!(
+        "SAFETY {} <-> {}: {}\nSTATUS: {} (ed25519 {} x25519 {})",
+        account,
+        peer,
+        sn,
+        state.label(),
+        &hex(&peer_bundle.public_key)[..16],
+        &hex(&peer_bundle.x25519_public)[..16]
+    );
+    Ok(())
+}
+
+fn do_verify(account: &str, peer: &str, raw_number: &str) -> Result<(), Fail> {
+    mmp::validate_account_name(peer).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
+    let want = normalize_safety_number(raw_number).ok_or_else(|| {
+        Fail(
+            EXIT_USAGE,
+            String::from("safety number must contain exactly 60 decimal digits (12 groups of 5)"),
+        )
+    })?;
+    let mut client = Client::open(account)?;
+    let (peer_bundle, _) = client.fetch_peer_bundle(peer, false)?;
+    let actual =
+        safety_number(&client.secrets.public_bundle(), &peer_bundle).map_err(|e| Fail(EXIT_CERT, e.to_string()))?;
+    if want != actual {
+        return Err(Fail(
+            EXIT_CERT,
+            format!("safety number MISMATCH for '{peer}': expected {actual}, got {want}"),
+        ));
+    }
+    let _ = cli::mark_peer_verified(&mut client.peers, peer);
+    client.commit_peer_trust(true)?;
+    mind::println!("VERIFIED {} <-> {}: {}", account, peer, actual);
+    Ok(())
+}
+
+fn do_checkpoint(account: &str, hold_ms: Option<u64>) -> Result<(), Fail> {
+    let peers = load_peer_trust(account);
+    let digest = peers_sha256(&peers);
+    let mut ckp = AccountCheckpoint::open(account, digest)?;
+    if let Some(ms) = hold_ms {
+        // Ensure at least epoch 1 exists before holding so concurrent instances observe a real committed generation.
+        if let AccountCheckpoint::Blockstore { from_epoch: 0, .. } = &ckp {
+            let inbox = ckp.inbox();
+            ckp.save_if_changed(inbox, &digest, true)?;
+        }
+        let held_ep = match &ckp {
+            AccountCheckpoint::Blockstore { from_epoch, .. } => *from_epoch,
+            AccountCheckpoint::OwnFallback { .. } => 0,
+        };
+        mind::println!("HOLDING EPOCH {held_ep}");
+        mind::time::sleep(ms as usize);
+        let inbox = ckp.inbox();
+        ckp.save_if_changed(inbox, &digest, true)?;
+    }
+    match &ckp {
+        AccountCheckpoint::Blockstore {
+            component,
+            from_epoch,
+            manifest,
+            state_digest,
+            ..
+        } => {
+            mind::println!(
+                "CHECKPOINT {} MODE blockstore EPOCH {} SEQUENCE {} INBOX {} PEERS {}",
+                component,
+                from_epoch,
+                manifest.sequence,
+                manifest.inbox,
+                &hex(state_digest)[..16]
+            );
+        }
+        AccountCheckpoint::OwnFallback {
+            account,
+            inbox,
+            state_digest,
+        } => {
+            mind::println!(
+                "CHECKPOINT msg.{} MODE own-fallback EPOCH 0 SEQUENCE 0 INBOX {} PEERS {}",
+                account,
+                inbox,
+                &hex(state_digest)[..16]
+            );
+        }
+    }
+    Ok(())
+}
+
 fn do_contacts(account: &str) -> Result<(), Fail> {
     let mut client = Client::open(account)?;
-    let (_, val) = client.authed_call(Method::Get, "/mmp/1/contacts", b"", &[200])?;
+    let (_, val) = client.authed_call(Method::Get, "/mmp/2/contacts", b"", &[200])?;
     let resp = ContactsResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
     if resp.contacts.is_empty() {
         mind::println!("(no contacts)");
     }
     for c in &resp.contacts {
-        mind::println!("{:<16} {}", c.account, &hex(&c.public_key)[..16]);
+        let state = client.note_peer_bundle(&c.bundle, true)?;
+        mind::println!(
+            "{:<16} ed25519:{} x25519:{} [{}]",
+            c.bundle.account,
+            &hex(&c.bundle.public_key)[..16],
+            &hex(&c.bundle.x25519_public)[..16],
+            state.label()
+        );
     }
     Ok(())
 }
@@ -1174,22 +2084,35 @@ fn do_contacts(account: &str) -> Result<(), Fail> {
 fn do_add_contact(account: &str, contact: &str) -> Result<(), Fail> {
     mmp::validate_account_name(contact).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
     let mut client = Client::open(account)?;
-    let req = ContactAddRequest { contact: String::from(contact) };
-    let (_, val) = client.authed_call(Method::Post, "/mmp/1/contacts", req.encode().as_bytes(), &[200])?;
-    let _ = ContactsResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+    let req = ContactAddRequest {
+        contact: String::from(contact),
+    };
+    let (_, val) = client.authed_call(Method::Post, "/mmp/2/contacts", req.encode().as_bytes(), &[200])?;
+    let resp = ContactsResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+    for c in &resp.contacts {
+        let _ = client.note_peer_bundle(&c.bundle, true)?;
+    }
     mind::println!("added contact {contact}");
     Ok(())
 }
 
 fn do_rooms(account: &str) -> Result<(), Fail> {
     let mut client = Client::open(account)?;
-    let (_, val) = client.authed_call(Method::Get, "/mmp/1/rooms", b"", &[200])?;
+    let (_, val) = client.authed_call(Method::Get, "/mmp/2/rooms", b"", &[200])?;
     let resp = RoomsResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
     if resp.rooms.is_empty() {
         mind::println!("(no rooms)");
     }
     for r in &resp.rooms {
-        mind::println!("#{:<15} ({} members: {})", r.room, r.members.len(), r.members.join(", "));
+        for b in &r.member_bundles {
+            let _ = client.note_peer_bundle(b, true)?;
+        }
+        mind::println!(
+            "#{:<15} ({} members: {})",
+            r.room,
+            r.members.len(),
+            r.members.join(", ")
+        );
     }
     Ok(())
 }
@@ -1202,11 +2125,30 @@ fn do_room_create(account: &str, room: String, mut members: Vec<String>) -> Resu
     validate_members(&members).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
     let mut client = Client::open(account)?;
     let req = RoomCreateRequest { room, members };
-    let (_, val) = client.authed_call(Method::Post, "/mmp/1/rooms", req.encode().as_bytes(), &[201])?;
+    let (status, val) = client.authed_call(Method::Post, "/mmp/2/rooms", req.encode().as_bytes(), &[200, 201])?;
     let info = RoomInfo::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
-    mind::println!("created room #{} ({} members: {})", info.room, info.members.len(), info.members.join(", "));
+    for b in &info.member_bundles {
+        client.note_peer_bundle(b, true)?;
+    }
+    // Distribute or rotate our symmetric sender key for this room roster right away (`950` line 95).
+    let (_, mut rk_bytes, rotated) = client.ensure_outbound_room_key(&info)?;
+    wipe_bytes(&mut rk_bytes);
+    let verb = if status == 201 { "created" } else { "updated" };
+    let rot_note = if rotated { " [rotated E2EE room key]" } else { "" };
+    mind::println!(
+        "{} room #{} ({} members: {}){}",
+        verb,
+        info.room,
+        info.members.len(),
+        info.members.join(", "),
+        rot_note
+    );
     Ok(())
 }
+
+// ============================================================================
+// Full-Screen `mind::tui` Mode (`950-COM-0009`, `950-COM-0014`)
+// ============================================================================
 
 fn tui_push_target(known: &mut Vec<String>, target_wire: &str) {
     if !target_wire.is_empty() && !known.iter().any(|k| k == target_wire) {
@@ -1244,16 +2186,34 @@ fn tui_build_entries(known: &[String], unread: &[(String, usize)]) -> Vec<ui::Co
         .collect()
 }
 
-fn tui_sync_directory(client: &mut Client, known: &mut Vec<String>) -> Result<(), Fail> {
-    let (_, c_val) = client.authed_call(Method::Get, "/mmp/1/contacts", b"", &[200])?;
+fn tui_refresh_badge(client: &Client, rooms: &[RoomInfo], active_target: Option<&str>) -> String {
+    let room_members = active_target
+        .and_then(|t| t.strip_prefix('#'))
+        .and_then(|rname| rooms.iter().find(|r| r.room == rname))
+        .map(|r| r.members.as_slice());
+    cli::format_e2ee_badge(&client.peers, &client.cfg.account, active_target, room_members)
+}
+
+fn tui_sync_directory(
+    client: &mut Client,
+    known: &mut Vec<String>,
+    cached_rooms: &mut Vec<RoomInfo>,
+) -> Result<(), Fail> {
+    let (_, c_val) = client.authed_call(Method::Get, "/mmp/2/contacts", b"", &[200])?;
     let contacts = ContactsResponse::decode_value(&c_val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
     for c in &contacts.contacts {
-        tui_push_target(known, &c.account);
+        let _ = client.note_peer_bundle(&c.bundle, false)?;
+        tui_push_target(known, &c.bundle.account);
     }
-    let (_, r_val) = client.authed_call(Method::Get, "/mmp/1/rooms", b"", &[200])?;
+    let (_, r_val) = client.authed_call(Method::Get, "/mmp/2/rooms", b"", &[200])?;
     let rooms = RoomsResponse::decode_value(&r_val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
-    for r in &rooms.rooms {
+    cached_rooms.clear();
+    for r in rooms.rooms {
+        for b in &r.member_bundles {
+            let _ = client.note_peer_bundle(b, false)?;
+        }
         tui_push_target(known, &format!("#{}", r.room));
+        cached_rooms.push(r);
     }
     Ok(())
 }
@@ -1265,8 +2225,8 @@ fn tui_poll_events(
     unread: &mut Vec<(String, usize)>,
     active_target: Option<&str>,
 ) -> Result<(bool, usize), Fail> {
-    let after = read_after(account);
-    let path = format!("/mmp/1/events?after={after}&mode=poll&wait_ms=0");
+    let after = client.inbox();
+    let path = format!("/mmp/2/events?after={after}&mode=poll&wait_ms=0");
     let (_, val) = client.authed_call(Method::Get, &path, b"", &[200])?;
     let batch = EventsBatch::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
     if batch.events.is_empty() {
@@ -1280,13 +2240,18 @@ fn tui_poll_events(
     for ev in &batch.events {
         match ev {
             EventItem::Message(m) => {
+                let is_user_msg = client.decrypt_stored(m, false)?.is_some();
                 let peer = peer_target_from_message(account, m);
                 let peer_wire = peer.to_wire();
                 tui_push_target(known, &peer_wire);
                 if active_conv.as_deref() == Some(m.conversation.as_str()) {
-                    active_dirty = true;
+                    if is_user_msg {
+                        active_dirty = true;
+                    }
                 } else if m.from != account {
-                    tui_unread_add(unread, &peer_wire, 1);
+                    if is_user_msg {
+                        tui_unread_add(unread, &peer_wire, 1);
+                    }
                     if let Some((_, seq)) = to_deliver.iter_mut().find(|(p, _)| *p == peer) {
                         *seq = (*seq).max(m.seq);
                     } else {
@@ -1301,14 +2266,14 @@ fn tui_poll_events(
             }
         }
     }
-    write_after(account, batch.last_event_id);
+    client.advance_inbox(batch.last_event_id)?;
     for (peer, seq) in to_deliver {
         let mk = MarkRequest {
             peer,
             kind: MarkKind::Delivered,
             up_to_seq: seq,
         };
-        let _ = client.authed_call(Method::Post, "/mmp/1/marks", mk.encode().as_bytes(), &[200]);
+        let _ = client.authed_call(Method::Post, "/mmp/2/marks", mk.encode().as_bytes(), &[200]);
     }
     Ok((active_dirty, batch.events.len()))
 }
@@ -1320,18 +2285,27 @@ fn tui_load_conversation(
     unread: &mut Vec<(String, usize)>,
 ) -> Result<Vec<ui::ChatMessage>, Fail> {
     let peer = Target::parse(target_wire).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
-    let query = format!("/mmp/1/history?peer={}&limit=100", cli::percent_encode_query(&peer.to_wire()));
+    if let Target::Account(ref peer_acc) = peer {
+        let _ = client.fetch_peer_bundle(peer_acc, false);
+    }
+    let query = format!(
+        "/mmp/2/history?peer={}&limit=100",
+        cli::percent_encode_query(&peer.to_wire())
+    );
     let (_, val) = client.authed_call(Method::Get, &query, b"", &[200])?;
     let hist = HistoryResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
 
     let mut max_other_seq = 0u64;
-    let mut max_event = read_after(account);
+    let mut max_event = client.inbox();
     let mut rows = Vec::with_capacity(hist.messages.len());
     for m in &hist.messages {
         max_event = max_event.max(m.event_id);
         if m.from != account {
             max_other_seq = max_other_seq.max(m.seq);
         }
+        let Some(plain) = client.decrypt_stored(m, false)? else {
+            continue;
+        };
         let others: Vec<(u64, u64)> = hist
             .marks
             .iter()
@@ -1351,11 +2325,11 @@ fn tui_load_conversation(
             m.seq,
             m.from.clone(),
             ui::format_utc_hm(m.timestamp_s),
-            m.text.clone(),
+            plain,
             mark,
         ));
     }
-    write_after(account, max_event);
+    client.advance_inbox(max_event)?;
     tui_unread_clear(unread, target_wire);
 
     if max_other_seq > 0 {
@@ -1370,7 +2344,7 @@ fn tui_load_conversation(
                 kind: MarkKind::Read,
                 up_to_seq: max_other_seq,
             };
-            let _ = client.authed_call(Method::Post, "/mmp/1/marks", mk.encode().as_bytes(), &[200]);
+            let _ = client.authed_call(Method::Post, "/mmp/2/marks", mk.encode().as_bytes(), &[200]);
         }
     }
     Ok(rows)
@@ -1396,7 +2370,8 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
 
     let mut client = Client::open(account)?;
     let label = format!("{}@{}:{}", client.cfg.account, client.cfg.host, client.cfg.port);
-    let badge = String::from("TLS 1.3 | Stage 1: NO E2EE (MC-12.3)");
+    let mut cached_rooms: Vec<RoomInfo> = Vec::new();
+    let badge = tui_refresh_badge(&client, &cached_rooms, None);
     let mut screen = ui::ChatScreen::new(label, badge);
 
     let draw = |term: &mut tui::Terminal, screen: &mut ui::ChatScreen| {
@@ -1408,13 +2383,13 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
         term.present();
     };
 
-    screen.status = String::from("Connecting and syncing conversations…");
+    screen.status = String::from("Connecting and syncing E2EE conversations…");
     draw(&mut term, &mut screen);
 
     let mut known_targets: Vec<String> = Vec::new();
     let mut unread: Vec<(String, usize)> = Vec::new();
 
-    if let Err(Fail(_, why)) = tui_sync_directory(&mut client, &mut known_targets) {
+    if let Err(Fail(_, why)) = tui_sync_directory(&mut client, &mut known_targets, &mut cached_rooms) {
         screen.status = why;
     }
     if let Err(Fail(_, why)) = tui_poll_events(&mut client, account, &mut known_targets, &mut unread, None) {
@@ -1426,11 +2401,13 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
             Ok(msgs) => {
                 screen.set_messages(msgs, true);
                 screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(&active));
+                screen.security_badge = tui_refresh_badge(&client, &cached_rooms, Some(&active));
                 screen.status = format!("Connected as {account} ({} chats)", screen.conversations.len());
             }
             Err(Fail(_, why)) => screen.status = why,
         }
     } else if screen.status.starts_with("Connecting") {
+        screen.security_badge = tui_refresh_badge(&client, &cached_rooms, None);
         screen.status = format!("Connected as {account} (no chats yet — press 'o' to open peer or #room)");
     }
     draw(&mut term, &mut screen);
@@ -1450,7 +2427,12 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
                             Ok(msgs) => {
                                 screen.set_messages(msgs, true);
                                 screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(&active));
-                                screen.status = format!("Viewing {active} ({} messages)", screen.messages.len());
+                                screen.security_badge = tui_refresh_badge(&client, &cached_rooms, Some(&active));
+                                screen.status = if screen.security_badge.contains("KEY CHANGED") {
+                                    format!("WARNING: key changed for {active}! Verify via msg safety / msg verify")
+                                } else {
+                                    format!("Viewing {active} ({} messages)", screen.messages.len())
+                                };
                             }
                             Err(Fail(_, why)) => screen.status = why,
                         }
@@ -1460,8 +2442,10 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
                     Ok(t) => {
                         let wire = t.to_wire();
                         if let Target::Account(ref peer_acc) = t {
-                            let req = ContactAddRequest { contact: peer_acc.clone() };
-                            let _ = client.authed_call(Method::Post, "/mmp/1/contacts", req.encode().as_bytes(), &[200]);
+                            let req = ContactAddRequest {
+                                contact: peer_acc.clone(),
+                            };
+                            let _ = client.authed_call(Method::Post, "/mmp/2/contacts", req.encode().as_bytes(), &[200]);
                         }
                         tui_push_target(&mut known_targets, &wire);
                         screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(&wire));
@@ -1469,6 +2453,7 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
                             Ok(msgs) => {
                                 screen.set_messages(msgs, true);
                                 screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(&wire));
+                                screen.security_badge = tui_refresh_badge(&client, &cached_rooms, Some(&wire));
                                 screen.focus = ui::ChatFocus::Compose;
                                 screen.status = format!("Opened {wire}");
                             }
@@ -1501,23 +2486,16 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
                         draw(&mut term, &mut screen);
                         continue;
                     }
-                    screen.status = format!("Sending to {active}…");
+                    screen.status = format!("Encrypting & sending to {active}…");
                     draw(&mut term, &mut screen);
-                    let req = SendMessageRequest {
-                        to,
-                        client_id: hex(&rnd),
-                        text: body_text,
-                    };
-                    match client.authed_call(Method::Post, "/mmp/1/messages", req.encode().as_bytes(), &[200, 201]) {
-                        Ok((_, val)) => match SendMessageResponse::decode_value(&val) {
-                            Ok(resp) => {
-                                if let Ok(msgs) = tui_load_conversation(&mut client, account, &active, &mut unread) {
-                                    screen.set_messages(msgs, true);
-                                }
-                                screen.status = format!("Sent #{} to {active}", resp.seq);
+                    match client.send_encrypted(&to, hex(&rnd), false, &body_text, false) {
+                        Ok(resp) => {
+                            if let Ok(msgs) = tui_load_conversation(&mut client, account, &active, &mut unread) {
+                                screen.set_messages(msgs, true);
                             }
-                            Err(e) => screen.status = format!("Server response error: {e}"),
-                        },
+                            screen.security_badge = tui_refresh_badge(&client, &cached_rooms, Some(&active));
+                            screen.status = format!("Sent #{} to {active}", resp.seq);
+                        }
                         Err(Fail(_, why)) => screen.status = why,
                     }
                 }
@@ -1525,7 +2503,7 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
                     screen.status = String::from("Refreshing…");
                     draw(&mut term, &mut screen);
                     let keep = screen.active_target().map(String::from);
-                    let _ = tui_sync_directory(&mut client, &mut known_targets);
+                    let _ = tui_sync_directory(&mut client, &mut known_targets, &mut cached_rooms);
                     let _ = tui_poll_events(&mut client, account, &mut known_targets, &mut unread, keep.as_deref());
                     screen.set_conversations(tui_build_entries(&known_targets, &unread), keep.as_deref());
                     if let Some(active) = screen.active_target().map(String::from) {
@@ -1533,10 +2511,12 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
                             screen.set_messages(msgs, false);
                             screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(&active));
                         }
+                        screen.security_badge = tui_refresh_badge(&client, &cached_rooms, Some(&active));
                     }
                     screen.status = String::from("Refreshed");
                 }
-                ui::ChatAction::SendDocument { .. }
+                ui::ChatAction::NextAccount
+                | ui::ChatAction::SendDocument { .. }
                 | ui::ChatAction::DownloadFile { .. }
                 | ui::ChatAction::ActivateButton { .. } => {}
             }
@@ -1559,6 +2539,7 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
                                     screen.set_messages(msgs, at_bottom);
                                     screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(active));
                                 }
+                                screen.security_badge = tui_refresh_badge(&client, &cached_rooms, Some(active));
                             }
                         }
                         need_draw = true;
@@ -1632,6 +2613,14 @@ fn execute(info: &'static BootInfo) -> Result<(), Fail> {
             let acc = active_account(acc_override.as_deref())?;
             do_read(&acc, peer, follow, before, limit, max_events, timeout_s, no_mark)
         }
+        Command::Safety { peer } => {
+            let acc = active_account(acc_override.as_deref())?;
+            do_safety(&acc, &peer)
+        }
+        Command::Verify { peer, safety_number } => {
+            let acc = active_account(acc_override.as_deref())?;
+            do_verify(&acc, &peer, &safety_number)
+        }
         Command::Contacts => {
             let acc = active_account(acc_override.as_deref())?;
             do_contacts(&acc)
@@ -1648,6 +2637,10 @@ fn execute(info: &'static BootInfo) -> Result<(), Fail> {
             let acc = active_account(acc_override.as_deref())?;
             do_room_create(&acc, room, members)
         }
+        Command::Checkpoint { hold_ms } => {
+            let acc = active_account(acc_override.as_deref())?;
+            do_checkpoint(&acc, hold_ms)
+        }
         Command::Wait { peer, timeout_s } => {
             let acc = active_account(acc_override.as_deref())?;
             do_wait(&acc, peer, timeout_s)
@@ -1657,7 +2650,7 @@ fn execute(info: &'static BootInfo) -> Result<(), Fail> {
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
-    mind::about!("msg — MIND Core's micro-messenger client over mmp/1 and TLS 1.3 (950-COM-0003, 950-COM-0009).\nNOTE: Stage 1 uses TLS 1.3 transport without end-to-end encryption; the server operator can read messages (MC-12.3).\nUsage: msg [--account NAME] [register | send | read [--follow] | contacts | add | rooms [create] | wait]\nExit statuses: 0 ok, 2 usage/bounds, 3 local state/file/keystore, 4 network policy denied (MC-11.6), 5 certificate/pin refused, 6 transport, 7 timeout, 8 server refusal.");
+    mind::about!("msg — MIND Core's micro-messenger client over mmp/2 E2EE and TLS 1.3 (950-COM-0003, 950-COM-0009, 950-COM-0014).\nNOTE: mmp/2 uses X25519 + ChaCha20-Poly1305 end-to-end encryption over TLS 1.3 (msgd stores only opaque ciphertext; verify peer keys out-of-band via `msg safety` / `msg verify`; server sees routing metadata, MC-12.3). Superseded mmp/1 is refused by name (MC-12.4).\nUsage: msg [--account NAME] [register | send | read [--follow] | safety | verify | contacts | add | rooms [create|update] | checkpoint | wait]\nExit statuses: 0 ok, 2 usage/bounds, 3 local state/file/keystore/checkpoint fenced (MC-6.12), 4 network policy denied (MC-11.6), 5 certificate/pin/E2EE refused, 6 transport, 7 timeout, 8 server refusal.");
     let code = match execute(info) {
         Ok(()) => OK,
         Err(Fail(code, why)) => {
