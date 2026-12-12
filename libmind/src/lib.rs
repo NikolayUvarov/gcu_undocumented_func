@@ -75,7 +75,8 @@ pub mod process;
 mod arch;
 pub mod random;
 pub mod rtc;
-pub mod sha256;
+#[path = "sha256_instructions.rs"]
+pub mod sha256; // the portable sha256.rs and the processor's instructions (310-STO-0058, 0059)
 pub mod stat;
 pub mod sys;
 pub mod time;
@@ -90,6 +91,8 @@ pub mod window;
 pub mod windowed;
 #[cfg(feature = "alloc")]
 pub mod avi;
+#[cfg(feature = "alloc")]
+pub mod llm; // language-model provider interface and streaming SSE wire adapters (260-AGT-0001)
 #[cfg(feature = "alloc")]
 pub mod jpeg;
 #[cfg(feature = "alloc")]
@@ -126,6 +129,16 @@ pub mod nn_pool;
 pub mod model_file;
 #[cfg(feature = "alloc")]
 pub mod vt; // a VT100 and xterm terminal emulator for telnet and ssh (265-APP-0167)
+#[cfg(feature = "alloc")]
+pub mod html; // safe HTML-to-text reducer and link extractor for mail and www (261-COM-0004)
+#[cfg(feature = "alloc")]
+pub mod mime; // RFC 5322, MIME, RFC 2047/2231 and format=flowed (261-COM-0004)
+#[cfg(feature = "alloc")]
+pub mod mail; // IMAP4rev2 and RFC 6409 submission framing and SASL (261-COM-0004)
+#[cfg(feature = "alloc")]
+pub mod telegram; // Telegram Bot API JSON/multipart codecs, redaction and backoff (253-COM-0006)
+#[cfg(feature = "alloc")]
+pub mod mastodon; // Mastodon / Fediverse OAuth PKCE, JSON/multipart, Link paging and SSE codecs (254-COM-0012)
 pub mod virtio;
 #[doc(hidden)]
 pub mod rt;
@@ -172,6 +185,7 @@ macro_rules! entry {
         pub extern "C" fn _start(info: &'static $crate::abi::BootInfo, mailbox: *mut $crate::abi::SyscallMailbox) -> ! {
             unsafe { $crate::sys::init(mailbox) };
             $crate::process::check_abi(info);
+            $crate::sha256::tell(info.cpu_features & $crate::abi::FEATURE_SHA2 != 0); // aarch64's SHA2 (310-STO-0059)
             $crate::log::prepare();
             $crate::output::prepare();
             let main: fn(&'static $crate::abi::BootInfo) = $main;

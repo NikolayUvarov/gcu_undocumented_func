@@ -1,0 +1,43 @@
+# 000-STO-0057 — `blockstore` names the random source in use, not the instruction — done
+
+**Type:** service (storage) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-12-11) · **Blocked by:** — · **Roadmap:** track B · **Constitution:** MC-12.3
+
+From KRN's request in `requests-STO.md` (2026-11-30, for [100000-KRN-0279](../issues/100000-KRN-0279-random-bytes-on-a-cpu-without-rndr.md)).
+
+## Problem
+
+- **The source a key is made from.** `blockstore/src/main.rs` prints `mind::random::SOURCE`, the processor's instruction (`RNDR` or `RDRAND`), in three places:
+  - `VOLUME KEY MADE FROM …` / `… WITHOUT …`;
+  - `THE COPY'S VOLUME KEY MADE FROM …`;
+  - `NO DOMAIN FOR PID …: NO …`.
+- **What KRN changed.** Since 100000-KRN-0279, `mind::random::fill` also takes the kernel's generator, which the loader's seed started. The boards' A53s have no RNDR, so their keys come from that generator.
+- **What the log says there.** The Zero 3's store logs `VOLUME KEY MADE FROM RNDR`. That is a claim the log makes that is not so (MC-12.3).
+
+## Plan
+
+1. Print `mind::random::source()` in those lines: the instruction when the processor has it, else `SEED`.
+2. In the `tls` suite's seed check, a processor without the instruction booted from the loader's seed: the store's volume key, made at the first boot, says `FROM SEED`.
+3. `docs/storage` says a key is random from either source, and which one the log names.
+
+## Acceptance criteria
+
+- [x] The three lines print `mind::random::source()`.
+- [x] The seed check reads `[BLOCKSTORE] VOLUME KEY MADE FROM SEED, …` on x86 (`qemu64`) and aarch64 (`cortex-a72`).
+- [x] The store suites, which read `VOLUME KEY MADE FROM \w+`, still pass on x86 and aarch64.
+
+## Related
+
+- [100000-KRN-0279](../issues/100000-KRN-0279-random-bytes-on-a-cpu-without-rndr.md): random bytes on a processor without RNDR.
+
+## Resolution
+
+**Done** on `claude/relaxed-meitner-5bmhpz` (2026-12-11).
+
+- **The lines** (`blockstore/src/main.rs`): `VOLUME KEY MADE FROM …` / `… WITHOUT …`, `THE COPY'S VOLUME KEY MADE …` and `NO DOMAIN FOR PID …: NO …` print `mind::random::source()`. It is the processor's instruction when it has one, else `SEED` when the kernel's generator has the loader's seed, else the instruction missing.
+- **The seed check** (`tests/qemu_smoke.py`, the `tls` suite): at the first boot from the loader's seed, on a processor without the instruction, the store's volume key reads `[BLOCKSTORE] VOLUME KEY MADE FROM SEED, …`.
+- **`docs/storage`:** the volume key and a domain's key are random from either source, and the log names which.
+- **Tested** in this session's container (4 CPUs, QEMU 8.2 under TCG), on `02c284309` (`main` 71de69692 and this track's commits):
+  - x86: network, TLS and Effector (the seed check on `qemu64`); keys, shell, tools; files and block writes;
+  - aarch64: network, TLS and Effector (the seed check on `cortex-a72`); files and the block store;
+  - the host tests.
+- **Not seen:** the line on a board whose processor has no RNDR (the Zero 3's A53s). There it should read `FROM SEED`, but no board ran this build (MC-12.1).

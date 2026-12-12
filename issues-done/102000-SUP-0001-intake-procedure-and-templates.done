@@ -1,0 +1,43 @@
+# 102000-SUP-0001 — MIND Hub intake procedure, track-routing matrix and bilingual reply templates (`docs/support/`) — done
+
+**Type:** docs / process · **Owner:** support track (`SUP`, `agy/SUP-support`) · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — (writing the procedure does not wait for the live hub server) · **Main task:** [102000](../issues/102000-incoming-requests-read-sorted-and-answered.md), step 1 · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-10.3, MC-11.5, MC-12.1, MC-12.3, MC-12.4, MC-12.5
+
+## Problem
+
+Main task [102000](../issues/102000-incoming-requests-read-sorted-and-answered.md) assigns MIND Hub's incoming request intake (`Role::Intake`, `agent SUP intake <key>` in `hub.conf`) to the `SUP` track so that the session reading and sorting users' requests is separate from `APP`, which writes the hub's code ([100003](../issues/100003-mind-hub-requests-conversation-check-and-updates.md)). Before `SUP` polls any queue, its normative procedure and bilingual reply templates must exist in `docs/support/` and match the exact `hub-api 3` wire protocol, CLI flags, role checks, state machine and release-linking logic implemented in `tools/mindhub` and `improve/proto`.
+
+## Plan
+
+1. Verify every CLI command, flag, HTTP route, JSON key, field limit, role rule and state transition against [docs/hub/README.md](../docs/hub/README.md) (sections 6, 7, 9 and 10), [docs/hub/server.md](../docs/hub/server.md), [docs/hub/agents.md](../docs/hub/agents.md), `tools/mindhub/src/` and `improve/proto/src/`.
+2. Write [docs/support/README.md](../docs/support/README.md) (English reference) and [docs/support/README_RU.md](../docs/support/README_RU.md) (complete Russian counterpart) covering:
+   - explicit `agent SUP intake` authority, `0600` private-key hygiene outside git, the untrusted-input boundary (MC-3.1, MC-10.3, MC-11.5), zero private data in git or `internal-dev-messages`, and private vulnerability redirection under [SECURITY.md](../SECURITY.md);
+   - session startup (`git fetch origin && git merge origin/main`, `SUP/` and `ALL/` on `internal-dev-messages`) and polling `GET /hub/agent/v1/queue`, `GET /hub/agent/v1/requests/{id}` and received attachments via `mindhub call` (`--ca` behind a cloud proxy, `--pin` direct);
+   - the four intake dispositions (question, rejection, duplicate, acceptance), exact call ordering enforced by `tools/mindhub` (`question` via `POST .../messages` alone; `comment` before `POST .../state` for closed `rejected` / `duplicate` transitions and private `accepted` transitions), trust effects (`not_a_request`), `duplicate_of` constraints, and English/Russian reply templates;
+   - the deterministic directory/domain-to-track routing table aligned with [TRACKS.md](../TRACKS.md) 1.34, sanitized record templates for `issues/requests-<TRK>.md` (owned tracks) and `issues/NNN-<TRK>-MMMM-<short-name>.md` (open tracks), and the strict land-on-`main`-first rule (MC-12.3) including `r.task` matching with `mindhub serve --repository`;
+   - downstream follow-up through `in-progress`, `landed`, `delivered`, `awaiting-check`, and `verified` / `reopened` / `closed-unchecked`.
+3. Record completion of criterion 1 in [102000](../issues/102000-incoming-requests-read-sorted-and-answered.md) while keeping `102000` open for live intake runs (criteria 2–4) blocked on [issues-human, section 18](../issues-human/README.md#18-mind-hub-on-the-maintainers-server-read-by-the-agents).
+
+## Acceptance criteria
+
+- [docs/support/README.md](../docs/support/README.md) and [docs/support/README_RU.md](../docs/support/README_RU.md) written and kept in complete structural and technical parity.
+- Every `mindhub` CLI subcommand/flag, `hub-api 3` route, JSON field, bound (`TEXT_MAX` 8192 B, `REASON_MAX` 200 single-line chars, `TASK_MAX` 24 `[A-Za-z0-9-]` chars), state name and role check verified against `tools/mindhub` and `improve/proto`.
+- Track routing matrix covers every track in [TRACKS.md](../TRACKS.md) 1.34, with exact owned-track (`issues/requests-<TRK>.md`), open-track (`issues/NNN-<TRK>-MMMM-....md`) and `later`-track handling under [AGENTS.md](../AGENTS.md) section 5.
+- Explicit scope notice states that no live MIND Hub queue has been polled yet (MC-12.1, MC-12.3).
+- All relative Markdown links across `docs/support/*.md`, [102000](../issues/102000-incoming-requests-read-sorted-and-answered.md), this file, and [issues/README.md](../issues/README.md) resolve on disk, and all touched files satisfy the text-only rule of [AGENTS.md](../AGENTS.md) section 4.
+
+## Related
+
+[102000](../issues/102000-incoming-requests-read-sorted-and-answered.md), [100003](../issues/100003-mind-hub-requests-conversation-check-and-updates.md), [100003-APP-0146](100003-APP-0146-the-separate-hub.done), [100003-APP-0148](100003-APP-0148-the-hubs-remaining-parts.done), [100003-APP-0155](100003-APP-0155-the-users-answer-to-a-proposal.done), [100003-APP-0160](../issues/100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md), [docs/hub/README.md](../docs/hub/README.md), [docs/hub/server.md](../docs/hub/server.md), [docs/hub/agents.md](../docs/hub/agents.md), [issues-human, section 18](../issues-human/README.md#18-mind-hub-on-the-maintainers-server-read-by-the-agents).
+
+## Resolution
+
+- **Written:**
+  - [docs/support/README.md](../docs/support/README.md): English normative intake procedure and bilingual reply templates for `SUP` over `hub-api 3`.
+  - [docs/support/README_RU.md](../docs/support/README_RU.md): complete Russian counterpart synchronized section for section, table for table, command for command, and template for template.
+- **Verified against the implementation (`tools/mindhub/src/` and `improve/proto/src/`):**
+  - exact `mindhub key`, `mindhub public` and `mindhub call --key FILE --hub URL (--ca BUNDLE.pem | --pin SPKI-SHA256) [--proxy URL|none] METHOD PATH [BODY]` usage (`main.rs`, `client.rs`, `config.rs`);
+  - exact `hub-api 3` routes (`/hub/agent/v1/queue`, `/hub/agent/v1/requests/{id}`, `/attachments/{n}`, `/messages/{p}/attachments/{n}`, `/messages`, `/state`) and wire constraints (`api.rs`, `hub.rs`, `form.rs`, `wire.rs`, `state.rs`, `link.rs`), including mandatory call ordering before closed/re-tracked states, `duplicate_of` integer validation, `not_a_request` trust semantics, and `task` matching against `issues-done/` under `--repository`;
+  - routing table aligned with all 23 entries of [TRACKS.md](../TRACKS.md) 1.34 (`KRN`, `PRT`, `NET`, `APP`, `DRV`, `STO`, `UPD`, `MRN`, `SAF`, `ASR`, `APL`, `DEV`, `BLT`, `EFF`, `LNK`, `PHI`, `NRL`, `COM`, `AGT`, `MOB`, `SUP`, `LBD`, `PRX`).
+- **Scope and remaining work in [102000](../issues/102000-incoming-requests-read-sorted-and-answered.md) (MC-12.1, MC-12.3):**
+  - Criterion 1 of `102000` (`docs/support/README.md` written) is complete.
+  - No live MIND Hub server queue has been polled; criteria 2–4 of `102000` remain open in [102000](../issues/102000-incoming-requests-read-sorted-and-answered.md), blocked on [issues-human, section 18](../issues-human/README.md#18-mind-hub-on-the-maintainers-server-read-by-the-agents).

@@ -1,0 +1,35 @@
+# 261-COM-0004 — `libmind::mail`, `libmind::mime` and `libmind::html`: IMAP4rev2, RFC 6409 submission, MIME and safe HTML reduction — done
+
+**Type:** library (`no_std`, `alloc`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** done (2026-12-11) · **Blocked by:** — · **Main task:** [261](../issues/261-mail-client.md) · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.8, MC-6.6, MC-11.5, MC-12.2, MC-12.3
+
+## Problem
+
+MIND Core's console and full-screen mail client (`mail`, [261](../issues/261-mail-client.md)) and text web browser (`www`, [255](../issues/255-text-web-browser.md)) need bounded `#![no_std]` + `alloc` modules in `libmind` for:
+- IMAP4rev2 (RFC 9051, with the IMAP4rev1 common subset) response framing and parsing that remains exact across arbitrary TCP/TLS byte boundaries, including inside `{N}\r\n` synchronization literals;
+- RFC 6409 message submission over implicit TLS (RFC 8314) multi-line reply framing, SASL `PLAIN`, `XOAUTH2` and `OAUTHBEARER` credentials, and RFC 5321 leading-dot transparency;
+- RFC 5322 headers and mailbox lists, MIME (RFC 2045–2049) multipart parsing and composition, Base64, Quoted-Printable, RFC 2047 encoded-words, RFC 2231 parameter continuations/charsets, and `text/plain; format=flowed` (RFC 3676);
+- safe HTML-to-plain-text reduction that never executes scripts, never fetches remote images or external URLs, strips hidden subtrees and C0/C1/bidi-override control sequences (`MC-11.5`), and exposes every hyperlink's real target address beside its text (inline for `mail`, numbered for `www`).
+
+## Plan
+
+- **`libmind/src/html.rs`:** bounded allow-list HTML-to-plain-text reducer and hyperlink extractor (`LinkStyle::Inline` for `mail`, `LinkStyle::Numbered` for `www`), stripping `<script>`, `<style>`, `<head>`, `hidden` and `display:none`/`visibility:hidden` subtrees, counting blocked remote `http(s)://` `<img>` tags without fetching them, decoding named and numeric HTML entities, stripping `javascript:`/`vbscript:`/`data:` link schemes, and sanitizing C0/C1 control bytes and Unicode bidi overrides.
+- **`libmind/src/mime.rs`:** RFC 5322 header unfolding and address-list parser, Base64 and Quoted-Printable codecs, charset decoders (`UTF-8`, `ISO-8859-1`, `Windows-1252`, `Windows-1251`, `KOI8-R`), RFC 2047 encoded-word decoder/encoder (joining adjacent same-charset words before UTF-8 decoding), RFC 2231 continuations and extended charsets, attachment filename sanitization against directory traversal, RFC 3676 `format=flowed` (`DelSp=yes|no`) decoder/encoder, bounded recursive multipart parser (`MAX_MIME_DEPTH = 8`, `MAX_MIME_PARTS = 64`), and RFC 5322 + MIME message composer with client-generated `Message-ID` and UTC `Date`.
+- **`libmind/src/mail.rs`:** linear-time literal-aware `ImapStream` cut-at-every-byte framer and structured token reader (`CAPABILITY`, `LIST`, `STATUS`, `EXISTS`, `SEARCH`, `ESEARCH`, `FETCH` with `UID`, `FLAGS`, `RFC822.SIZE`, `ENVELOPE` and `BODY[]`), `SmtpStream` cut-at-every-byte multi-line reply parser and `EHLO` capability extractor, SASL `PLAIN`/`XOAUTH2`/`OAUTHBEARER` encoders, and CR/LF-injection-checked IMAP/SMTP command builders.
+- **`tests/mail_host.rs`:** host unit and byte-cut boundary tests auto-discovered by `scripts/host_tests.sh`.
+
+## Acceptance criteria
+
+- [x] IMAP4rev2 parser produces identical typed responses when a multi-command session transcript (including `{N}\r\n` literals containing `\r\n`, `)` and `{99}\r\n`) is split at every byte offset (`0..=len`) and fed 1 byte at a time.
+- [x] RFC 6409 SMTP submission parser produces identical replies when cut at every byte offset; SASL `PLAIN`, `XOAUTH2`, `OAUTHBEARER`, dot-stuffing and CR/LF command-injection refusals pass.
+- [x] MIME parser handles nested multiparts, RFC 2047 encoded-words (including split multi-byte UTF-8 and Cyrillic charsets), RFC 2231 split UTF-8 filenames, traversal filename sanitization, `format=flowed`, broken/truncated messages without panicking, and `compose_message` round-trip.
+- [x] HTML reducer strips scripts, styles, hidden elements, `javascript:` links, C0/C1 escapes and bidi overrides, exposes deceptive link targets (`label <real_url>`), and never fetches remote images.
+- [x] `libmind` builds cleanly for `x86_64-unknown-none` and `aarch64-unknown-none-softfloat`, and `tests/mail_host.rs` passes with `-D warnings`.
+
+## Resolution
+
+- Implemented `libmind/src/html.rs`, `libmind/src/mime.rs`, and `libmind/src/mail.rs` (exported under `#[cfg(feature = "alloc")]` in `libmind/src/lib.rs`) with zero external crate additions.
+- Added `tests/mail_host.rs` (6 test suites covering byte-by-byte IMAP and SMTP framing cuts, SASL and injection refusals, nested MIME corpus, RFC 2047/2231, `format=flowed` round-trip, hostile HTML reduction in both inline and numbered link modes, and `mail` CLI validation), passing under `rustc --edition=2021 -D warnings --test`.
+
+## Related
+
+[261](../issues/261-mail-client.md), [261-COM-0005](../issues/261-COM-0005-mail-console-client.md), [255](../issues/255-text-web-browser.md).

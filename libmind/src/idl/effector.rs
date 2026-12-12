@@ -40,6 +40,10 @@
 //! does: a refused trial's line and `init`'s reason reach the server whole (801 S2). The gateway passes the updater's
 //! line on whole, cut at a character's edge only past 256. A larger bound in a record is a new major version: a 1.x
 //! decoder refuses a longer line rather than reading it short. Both ends are built together.
+//!
+//! 2.1 (205-EFF-0042, for 205-KRN-0353): `state` says where the gateway keeps its private state and whether it is
+//! volatile: on a live boot `init` puts it on the RAM disk (`ram:system/effector_gw`), gone at the next boot. Any
+//! client may ask; a 2.0 client never calls it.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -49,7 +53,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:effector";
-pub const VERSION: (u8, u8, u8) = (2, 0, 0);
+pub const VERSION: (u8, u8, u8) = (2, 1, 0);
 const MAJOR: usize = 2;
 
 /// Why a request was not done. `denied`: the policy does not name it, or the client's badge may not ask it;
@@ -248,6 +252,15 @@ impl Wire for UpdateState {
     const MAX: usize = <u8 as Wire>::MAX + <bool as Wire>::MAX + <u64 as Wire>::MAX + <u8 as Wire>::MAX + <bool as Wire>::MAX + <u64 as Wire>::MAX + <Text<256> as Wire>::MAX;
     fn encode(&self, w: &mut Writer) -> Option<()> { self.slot.encode(w)?; self.trial.encode(w)?; self.running.encode(w)?; self.recorded.encode(w)?; self.confirmed.encode(w)?; self.staged.encode(w)?; self.failure.encode(w)?; Some(()) }
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { slot: Wire::decode(r)?, trial: Wire::decode(r)?, running: Wire::decode(r)?, recorded: Wire::decode(r)?, confirmed: Wire::decode(r)?, staged: Wire::decode(r)?, failure: Wire::decode(r)? }) }
+}
+
+/// Where the gateway keeps its private state (its audit), and whether it is gone at the next boot (2.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatePlace { pub volatile: bool, pub directory: Text<64> }
+impl Wire for StatePlace {
+    const MAX: usize = <bool as Wire>::MAX + <Text<64> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.volatile.encode(w)?; self.directory.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { volatile: Wire::decode(r)?, directory: Wire::decode(r)? }) }
 }
 
 /// The machine's state for the heartbeat. Allowed to both clients; changes nothing.
@@ -621,6 +634,18 @@ pub fn update_state(endpoint: Endpoint) -> Result<UpdateState> {
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <UpdateState as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
 }
 
+pub fn state(endpoint: Endpoint) -> Result<StatePlace> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 26 | MAJOR << 8, &buffer, length)?;
+    let length = wire::buffer_reply(&reply, 67, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <StatePlace as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 32782;
 
@@ -652,6 +677,7 @@ pub enum Request<'a> {
     UpdateCommit { handle: u32 },
     UpdateApply { origin: Origin, tries: u8 },
     UpdateState,
+    State,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -863,6 +889,13 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::UpdateState, call))
         }
+        26 => {
+            let (call, length) = wire::take_buffer(request, cap, 67, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::State, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -960,5 +993,8 @@ pub fn reply_update_apply(call: Call, value: core::result::Result<(), Error>) ->
     wire::reply_buffer(call, |_| Some(()))
 }
 pub fn reply_update_state(call: Call, value: &UpdateState) -> Result<()> {
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_state(call: Call, value: &StatePlace) -> Result<()> {
     wire::reply_buffer(call, |w| value.encode(w))
 }

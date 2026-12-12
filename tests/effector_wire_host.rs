@@ -30,7 +30,7 @@ fn with_values<R>(text: &str, f: impl FnOnce(&[Value<'_>]) -> R) -> R {
 #[test]
 fn the_heartbeat_is_the_contracts_minimal_one() {
     let mut buf = [0u8; 1024];
-    let h = Heartbeat { agent_id: "mind_test_0123456789abcdef", hostname: "mind-test", arch: "x64", agent_version: "0.1.0", stopping: false, agent_time: None, busy: None, load: None, update: None };
+    let h = Heartbeat { agent_id: "mind_test_0123456789abcdef", hostname: "mind-test", arch: "x64", agent_version: "0.1.0", stopping: false, agent_time: None, busy: None, load: None, update: None, volatile: false };
     let body = core::str::from_utf8(heartbeat(&mut buf, &h).unwrap()).unwrap().to_owned();
     // docs/effector/protocol.md, "A minimal heartbeat is", and 1.2's renewable_execution_timeout (the fixed mode).
     assert_eq!(body, r#"{"agent_id":"mind_test_0123456789abcdef","hostname":"mind-test","os_version":"mindcore","arch":"x64","run_mode":"service","username":"effector","agent_version":"0.1.0","programs":[],"system_state":"running","busy":false,"max_concurrent_commands":1,"occupied_queues":0,"free_slots":1,"config_auto_update_enabled":false,"transport_mode":"https_only","transport":"https","renewable_execution_timeout":false}"#);
@@ -208,7 +208,7 @@ fn a_delivery_and_a_log_source_are_read() {
 fn a_held_command_and_the_load_are_in_the_heartbeat() {
     let mut buf = [0u8; 1536];
     let h = Heartbeat { agent_id: "mind-test", hostname: "mind-test", arch: "x64", agent_version: "0.1.0", stopping: false, agent_time: None,
-                        busy: Some(Busy { since: "2026-10-23T02:28:56Z", command: "cmd-1", action: "screenshot" }), load: Load::new(150, 8), update: None };
+                        busy: Some(Busy { since: "2026-10-23T02:28:56Z", command: "cmd-1", action: "screenshot" }), load: Load::new(150, 8), update: None, volatile: false };
     let body = core::str::from_utf8(heartbeat(&mut buf, &h).unwrap()).unwrap().to_owned();
     // While an answer waits for the server, the one slot is occupied: idle reports would close the command as unconfirmed.
     assert!(body.contains(r#""busy":true,"busy_since":"2026-10-23T02:28:56Z","executing_commands":[{"command_id":"cmd-1","action":"screenshot","started_at":"2026-10-23T02:28:56Z"}],"max_concurrent_commands":1,"occupied_queues":1,"free_slots":0,"#), "{body}");
@@ -268,7 +268,7 @@ fn a_fallback_is_reported_in_the_heartbeats_update() {
     assert_eq!(fallback("version not known in slot B, falling back to slot A: refused").map(|f| f.version), Some(None));
     let mut buf = [0u8; 1536];
     let h = Heartbeat { agent_id: "mind-test", hostname: "mind-test", arch: "x64", agent_version: "0.1.0", stopping: false, agent_time: None,
-                        busy: None, load: None, update: Some(f) };
+                        busy: None, load: None, update: Some(f), volatile: false };
     let body = core::str::from_utf8(heartbeat(&mut buf, &h).unwrap()).unwrap().to_owned();
     assert!(body.contains(r#""update":{"state":"rolled_back","build_number":6,"result":"version 6 in slot B, falling back to slot A: no-tls: TLS CONNECT"}"#), "{body}");
     // 801-EFF-0035: a line of 256 bytes, most of them escaped, with the longest IDs and name fits the agent's 2048 bytes.
@@ -277,7 +277,7 @@ fn a_fallback_is_reported_in_the_heartbeats_update() {
     let (agent, command) = ("a".repeat(128), "c".repeat(128));
     let busy = Busy { since: "2026-11-15T00:00:00Z", command: &command, action: "update_agent" };
     let h = Heartbeat { agent_id: &agent, hostname: &"h".repeat(63), arch: "aarch64", agent_version: "0.1.0", stopping: true,
-                        agent_time: Some("2026-11-15T00:00:00Z"), busy: Some(busy), load: None, update: fallback(&long) };
+                        agent_time: Some("2026-11-15T00:00:00Z"), busy: Some(busy), load: None, update: fallback(&long), volatile: false };
     let mut buf = [0u8; 2048];
     let body = core::str::from_utf8(heartbeat(&mut buf, &h).expect("fits")).unwrap().to_owned();
     assert!(body.contains(&long.replace('\\', "\\\\").replace('"', "\\\"")), "{body}");
@@ -311,4 +311,17 @@ fn the_deployment_result_has_the_servers_fields() {
     let d = Deployed { agent_id: "mind-1", package_id: "p", operation: "install", success: false, stdout: "refused older: the version", started: 1_700_000_000, finished: 1_700_000_005 };
     let json = std::str::from_utf8(deployment_result(&mut buf, &d).unwrap()).unwrap().to_string();
     assert_eq!(json, r#"{"agent_id":"mind-1","package_id":"p","operation":"install","script":"mind-package-1","exit_code":1,"stdout":"refused older: the version","stderr":"","started_at":"2023-11-14T22:13:20Z","finished_at":"2023-11-14T22:13:25Z","success":false}"#);
+}
+
+#[test]
+fn a_live_boots_agent_says_its_state_is_volatile() {
+    // 205-EFF-0042: the heartbeat names the state volatile on a live boot, and says nothing of it otherwise.
+    let h = Heartbeat { agent_id: "mind-test", hostname: "mind-test", arch: "x64", agent_version: "0.1.0", stopping: false, agent_time: None,
+                        busy: None, load: None, update: None, volatile: true };
+    let mut buf = [0u8; 2048];
+    let body = core::str::from_utf8(heartbeat(&mut buf, &h).unwrap()).unwrap().to_owned();
+    assert!(body.contains(r#""state_persistence":"volatile""#), "{body}");
+    let lasting = Heartbeat { volatile: false, ..h };
+    let body = core::str::from_utf8(heartbeat(&mut buf, &lasting).unwrap()).unwrap().to_owned();
+    assert!(!body.contains("state_persistence"), "{body}");
 }
