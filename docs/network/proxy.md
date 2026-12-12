@@ -92,6 +92,21 @@ These keys are read as `unred-rs` reads them (its README and `docs/balancer.md`)
   - The log says `SENT AGAIN (N LEFT)`.
 - **Not ported yet:** `file://` targets, `regExpRules`, `configs` (104000-PRX-0003).
 
+### The TLS frontend: `listen-https`, `listen-http`; `certs` refused
+
+- **`listen-https`:** `":PORT"` or a list of up to 2. The reverse proxy's routes are served behind TLS 1.3 through the `tls` service's server role (`tls.wit` 1.3).
+  - **What a client gets:** the device certificate, or `tlsserver.pem`'s chain whose first certificate holds the device key, as `httpd` serves.
+  - **The key:** every signature is made by the key service, so the private key never enters `unred` or `tls`.
+  - **The request upstream** carries `X-Forwarded-Proto: https`.
+  - **One protocol only:** HTTP/1.1. `unred-rs` offers HTTP/2 as well through ALPN.
+- **`listen-http`:** `":PORT"` or a list of up to 2. It answers every request with `301` to `https://HOST[:PORT]/path?query`: the same host, on the first `listen-https` port, with 443 left out. This is `unred-rs`'s redirect. Without `listen-https`, the file is refused.
+- **`certs` is refused by name.** In `unred-rs` it names certificate and key files by SNI. On MIND Core a private key never sits in a file a program reads (MC-11), so the frontend presents the device's own certificate, as above, and no other.
+- **Who may listen.**
+  - A program run from the shell holds a TLS client badged `BADGE_TLS_NO_DEVICE`, which may not present the device. Its `listen-https` is refused: the log says so once, and the other listeners serve.
+  - The frontend serves only when `init` starts `unred` as a boot service with a TLS client of its own (104000-KRN-0359).
+  - The port also needs a listening grant: `listen unred tcp PORT from NET/BITS`.
+- **The 8 sockets.** Every listener of every kind takes one of the 8 sockets a client has, each connection takes two, and the active probes one. A file whose listeners leave no socket for a connection is refused.
+
 ### Changing the configuration
 
 `unred-rs` reads its configuration again on SIGHUP. MIND has no signals, so `unred` looks at the file every 2 s.

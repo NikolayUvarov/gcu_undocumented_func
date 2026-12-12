@@ -41,8 +41,6 @@
   - a 404.
 
   It passed on x86_64 and aarch64 (QEMU, `--suites proxy`, LEG9, 2026-12-12). The x86 machine needs RDRAND: without it, `tls` refuses the upstream with `NoEntropy`, which `unred` now logs.
-- **Left:**
-  - the TLS frontend (`listen-https`, `certs`) through `tls`'s server role;
 - **`host-retry`** (2026-12-12): ported.
   - **What is sent again:** a request with no body whose upstream's name or TCP connect failed, before the upstream took a byte. The route is chosen again with the health at that moment, and the same target waits 1 s.
   - **Never:** TLS failures.
@@ -55,3 +53,11 @@
   - **A configuration read again** keeps the members' records.
   - **Host tests:** `tests/unred_health_host.rs` (6) and `tests/unred_host.rs`.
   - **QEMU:** `proxy_check` switches the probes on by a configuration read again. The member whose port refuses is put down by its probe, and with no `host-retry` every request goes to the other one.
+- **The TLS frontend** (2026-12-12):
+  - **`listen-https`** goes through `tls`'s server role, with the device certificate, and the upstream gets `X-Forwarded-Proto: https`.
+  - **`listen-http`** answers `301` to the first HTTPS port, as `unred-rs` does.
+  - **`certs` is refused by name:** a key in a file is not taken, as the device key never leaves the key service.
+  - **A program run from the shell** may not present the device (`BADGE_TLS_NO_DEVICE`). Its HTTPS listener is refused, said once in the log, and skipped.
+  - **Tests:** host tests (11), and in QEMU the redirect plus the refusal of `listen-https` from the shell.
+  - **HTTPS actually served** can be shown only once `init` starts `unred` with a TLS client of its own (104000-KRN-0359; asked of KRN).
+- **Left for 0002:** HTTPS served end to end, which waits for KRN-0359. The other `unred-rs` keys are 0003's.
