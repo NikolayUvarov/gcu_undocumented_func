@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build and stage the MIND Core ports sysroot (`libmind_posix.a`, `libz.a`, `libpng16.a`/`libpng.a`, `libsqlite3.a`,
-# headers, and `.pc` metadata) into `ports/target/sysroot/<arch>/` for `x86_64-unknown-mind` and/or
-# `aarch64-unknown-mind` (650-DEV-0002, 650-DEV-0003, 650-DEV-0007, 650-DEV-0009).
+# `libexpat.a`, `libjpeg.a`, `libwebp.a`, `libfreetype.a`, headers, `.pc` metadata, and CMake package configs)
+# into `ports/target/sysroot/<arch>/` for `x86_64-unknown-mind` and/or `aarch64-unknown-mind`
+# (650-DEV-0002, 650-DEV-0003, 650-DEV-0007, 650-DEV-0009, 650-DEV-0010, 650-DEV-0011).
 # Kept strictly outside `02_build.sh` per issue 264.
 set -euo pipefail
 
@@ -11,6 +12,10 @@ POSIX_DIR="${PORTS_DIR}/posix"
 ZLIB_DIR="${PORTS_DIR}/zlib"
 LIBPNG_DIR="${PORTS_DIR}/libpng"
 SQLITE_DIR="${PORTS_DIR}/sqlite"
+EXPAT_DIR="${PORTS_DIR}/expat"
+LIBJPEG_DIR="${PORTS_DIR}/libjpeg"
+LIBWEBP_DIR="${PORTS_DIR}/libwebp"
+FREETYPE_DIR="${PORTS_DIR}/freetype"
 
 ARCHS=()
 while [[ $# -gt 0 ]]; do
@@ -125,6 +130,152 @@ Name: SQLite
 Description: MIND Core first-party embedded SQL database engine (SQLite 3 ABI)
 Version: 3.46.1
 Libs: -L\${libdir} -lsqlite3
+Cflags: -I\${includedir}
+EOF
+
+    # Build first-party safe-Rust `libexpat.a` (`ports/expat/`, 650-DEV-0010).
+    "${SCRIPT_DIR}/mind-cargo" staticlib \
+        --arch "${arch}" \
+        --manifest-path "${EXPAT_DIR}/Cargo.toml" \
+        -o "${sysroot}/lib/libexpat.a"
+
+    cp "${EXPAT_DIR}/include/expat_external.h" "${sysroot}/include/expat_external.h"
+    cp "${EXPAT_DIR}/include/expat.h" "${sysroot}/include/expat.h"
+
+    cat > "${sysroot}/lib/pkgconfig/expat.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: expat
+Description: MIND Core first-party streaming XML 1.0 + Namespaces SAX parser (Expat 2.6 ABI)
+Version: 2.6.3
+Libs: -L\${libdir} -lexpat
+Cflags: -I\${includedir}
+EOF
+
+    # Build first-party safe-Rust `libjpeg.a` (`ports/libjpeg/`, 650-DEV-0010).
+    "${SCRIPT_DIR}/mind-cargo" staticlib \
+        --arch "${arch}" \
+        --manifest-path "${LIBJPEG_DIR}/Cargo.toml" \
+        -o "${sysroot}/lib/libjpeg.a"
+
+    cp "${LIBJPEG_DIR}/include/jconfig.h" "${sysroot}/include/jconfig.h"
+    cp "${LIBJPEG_DIR}/include/jmorecfg.h" "${sysroot}/include/jmorecfg.h"
+    cp "${LIBJPEG_DIR}/include/jerror.h" "${sysroot}/include/jerror.h"
+    cp "${LIBJPEG_DIR}/include/jpeglib.h" "${sysroot}/include/jpeglib.h"
+
+    cat > "${sysroot}/lib/pkgconfig/libjpeg.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libjpeg
+Description: MIND Core first-party baseline & progressive DCT JPEG codec (IJG libjpeg 8.0 ABI)
+Version: 8.0.0
+Libs: -L\${libdir} -ljpeg
+Cflags: -I\${includedir}
+EOF
+
+    # Build first-party safe-Rust `libwebp.a` (`ports/libwebp/`, 650-DEV-0010).
+    "${SCRIPT_DIR}/mind-cargo" staticlib \
+        --arch "${arch}" \
+        --manifest-path "${LIBWEBP_DIR}/Cargo.toml" \
+        -o "${sysroot}/lib/libwebp.a"
+
+    mkdir -p "${sysroot}/include/webp" "${sysroot}/lib/cmake/WebP"
+    cp "${LIBWEBP_DIR}/include/webp/types.h" "${sysroot}/include/webp/types.h"
+    cp "${LIBWEBP_DIR}/include/webp/decode.h" "${sysroot}/include/webp/decode.h"
+    cp "${LIBWEBP_DIR}/include/webp/encode.h" "${sysroot}/include/webp/encode.h"
+
+    cat > "${sysroot}/lib/pkgconfig/libwebp.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libwebp
+Description: MIND Core first-party lossless VP8L & intra VP8 WebP codec (libwebp 1.4 ABI)
+Version: 1.4.0
+Libs: -L\${libdir} -lwebp
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/cmake/WebP/WebPConfig.cmake" <<'EOF'
+get_filename_component(_WEBP_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+get_filename_component(_WEBP_PREFIX "${_WEBP_CMAKE_DIR}/../../.." REALPATH)
+
+set(WebP_FOUND TRUE)
+set(WEBP_FOUND TRUE)
+set(WebP_VERSION "1.4.0")
+set(WebP_INCLUDE_DIR "${_WEBP_PREFIX}/include")
+set(WebP_INCLUDE_DIRS "${_WEBP_PREFIX}/include")
+set(WebP_LIBRARY "${_WEBP_PREFIX}/lib/libwebp.a")
+set(WebP_LIBRARIES "${_WEBP_PREFIX}/lib/libwebp.a")
+
+if(NOT TARGET WebP::webp)
+    add_library(WebP::webp STATIC IMPORTED)
+    set_target_properties(WebP::webp PROPERTIES
+        IMPORTED_LOCATION "${WebP_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${WebP_INCLUDE_DIR}"
+    )
+endif()
+
+if(NOT TARGET WebP::webpdecoder)
+    add_library(WebP::webpdecoder INTERFACE IMPORTED)
+    set_target_properties(WebP::webpdecoder PROPERTIES
+        INTERFACE_LINK_LIBRARIES WebP::webp
+    )
+endif()
+EOF
+
+    cat > "${sysroot}/lib/cmake/WebP/WebPConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "1.4.0")
+if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+    if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "1" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
+        set(PACKAGE_VERSION_COMPATIBLE TRUE)
+    else()
+        set(PACKAGE_VERSION_COMPATIBLE FALSE)
+    endif()
+    if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+    endif()
+endif()
+EOF
+
+    # Build first-party safe-Rust `libfreetype.a` (`ports/freetype/`, 650-DEV-0011).
+    "${SCRIPT_DIR}/mind-cargo" staticlib \
+        --arch "${arch}" \
+        --manifest-path "${FREETYPE_DIR}/Cargo.toml" \
+        -o "${sysroot}/lib/libfreetype.a"
+
+    mkdir -p "${sysroot}/include/freetype2/freetype/config" "${sysroot}/include/freetype/config"
+    cp "${FREETYPE_DIR}/include/ft2build.h" "${sysroot}/include/freetype2/ft2build.h"
+    cp "${FREETYPE_DIR}/include/freetype/config/ftheader.h" "${sysroot}/include/freetype2/freetype/config/ftheader.h"
+    for fth in fttypes.h ftimage.h fterrors.h freetype.h ftoutln.h ftglyph.h; do
+        cp "${FREETYPE_DIR}/include/freetype/${fth}" "${sysroot}/include/freetype2/freetype/${fth}"
+    done
+    cp "${FREETYPE_DIR}/include/ft2build.h" "${sysroot}/include/ft2build.h"
+    cp "${FREETYPE_DIR}/include/freetype/config/ftheader.h" "${sysroot}/include/freetype/config/ftheader.h"
+    for fth in fttypes.h ftimage.h fterrors.h freetype.h ftoutln.h ftglyph.h; do
+        cp "${FREETYPE_DIR}/include/freetype/${fth}" "${sysroot}/include/freetype/${fth}"
+    done
+
+    cat > "${sysroot}/lib/pkgconfig/freetype2.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include/freetype2
+
+Name: FreeType 2
+Description: MIND Core first-party TrueType/OpenType/WOFF1 font engine (FreeType 2.13 ABI)
+Version: 26.2.20
+Requires.private: zlib
+Libs: -L\${libdir} -lfreetype
 Cflags: -I\${includedir}
 EOF
 

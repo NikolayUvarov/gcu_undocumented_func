@@ -14196,6 +14196,7 @@ def posix_check(args, disk):
             "CMAKE_C11_WIDE_POSIX PASS",
             "CMAKE_ZLIB_SYSROOT PASS",
             "CMAKE_PNG_SQLITE PASS",
+            "CMAKE_CODECS_FONT PASS",
             "CMAKE_CXX23_STREAMS_FS PASS",
             "CMAKE_GUEST_SMOKE PASS",
         )
@@ -14203,11 +14204,12 @@ def posix_check(args, disk):
         assert seen_pings == ["posix_c11", "cxx23", "mix_ffi", "rust_std"], seen_pings
         assert "FAULT PID=" not in vm.command("faults")
         assert heap_used(vm) == baseline
-        print("PASS: posix (650-DEV-0002..0007, 650-DEV-0009): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust "
+        print("PASS: posix (650-DEV-0002..0007, 650-DEV-0009..0011): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust "
               "`mind_std` `staticlib` FFI (`mixffi`), standalone Rust `mind_std` (`rstd`), and CMake+Ninja multi-library "
-              "guest (`cmkguest` linking `ZLIB::ZLIB`, `PNG::PNG` and `SQLite::SQLite3` via `find_package` + "
-              "`mind-pkg-config` from `ports/target/sysroot`) cross-compiled via `ports/toolchain/` against "
-              "`libmind_posix.a`, `libz.a`, `libpng16.a` and `libsqlite3.a`, arena & hardware `PROT_READ` "
+              "guest (`cmkguest` linking `ZLIB::ZLIB`, `PNG::PNG`, `SQLite::SQLite3`, `EXPAT::EXPAT`, `JPEG::JPEG`, "
+              "`WebP::webp` and `Freetype::Freetype` via `find_package` + `mind-pkg-config` from `ports/target/sysroot`) "
+              "cross-compiled via `ports/toolchain/` against `libmind_posix.a`, `libz.a`, `libpng16.a`, `libsqlite3.a`, "
+              "`libexpat.a`, `libjpeg.a`, `libwebp.a` and `libfreetype.a`, arena & hardware `PROT_READ` "
               "file `mmap`, VFS (`ftruncate`/`fdatasync`/`fcntl` locks/`uname`/`gzopen`), `stdio`/`math`/`locale`, "
               "`<wchar.h>`/`<wctype.h>`/`<uchar.h>` UTF-8/16/32, `setjmp`/`longjmp`/`sigsetjmp` GP+FP preservation, "
               "`<signal.h>` + `abort()` `SIGABRT`, `getopt_long`, `fnmatch`, `mktime`/`strftime`, `mkstemp`/`realpath`/"

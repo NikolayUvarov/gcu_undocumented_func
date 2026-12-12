@@ -17,6 +17,9 @@ int main() {
     if (run_png_and_sqlite_sysroot_checks() != 0) {
         return 1;
     }
+    if (run_codecs_and_freetype_sysroot_checks() != 0) {
+        return 1;
+    }
     if (run_cxx23_chrono_streams_filesystem() != 0) {
         return 1;
     }

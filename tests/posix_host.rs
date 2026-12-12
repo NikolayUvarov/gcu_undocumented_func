@@ -51,6 +51,18 @@ mod mind_libpng;
 #[path = "../ports/sqlite/src/lib.rs"]
 #[allow(dead_code)]
 mod mind_sqlite;
+#[path = "../ports/expat/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_expat;
+#[path = "../ports/libjpeg/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_libjpeg;
+#[path = "../ports/libwebp/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_libwebp;
+#[path = "../ports/freetype/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_freetype;
 
 use arena::{ArenaManager, SlabSource, ARENA_BYTES, PAGE_SIZE};
 use format_c::{format_args_slice, PrintfArg};
@@ -747,6 +759,185 @@ fn test_sqlite_c_abi_transactions_joins_and_journal_recovery() {
     let _ = fs::remove_dir_all(&base_out);
 }
 
+fn test_expat_jpeg_webp_and_freetype_host_codecs() {
+    // 1. Expat 1-byte streaming XML + Namespaces + entity bomb refusal.
+    {
+        use mind_expat::xml::{XmlCore, XmlEvent, XML_ERROR_AMPLIFICATION_LIMIT_BREACH};
+
+        let mut core = XmlCore::new(Some(b'|'));
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE r [<!ENTITY hi "Hello &amp; World">]><svg xmlns="urn:svg" xmlns:x="urn:x"><text x:id="t1">&hi;</text></svg>"#;
+        let mut events = Vec::new();
+        for (i, &b) in xml.iter().enumerate() {
+            let is_final = i + 1 == xml.len();
+            core.feed_bytes(&[b], is_final).expect("feed_bytes");
+            core.tokenize_available().expect("tokenize_available");
+            while let Some(ev) = core.pending_events.pop_front() {
+                events.push(ev);
+            }
+        }
+        let mut saw_svg = false;
+        let mut saw_attr = false;
+        let mut text = String::new();
+        for ev in events {
+            match ev {
+                XmlEvent::StartElement { name, attrs } => {
+                    if name == "urn:svg|svg" {
+                        saw_svg = true;
+                    }
+                    for (k, v) in attrs {
+                        if k == "urn:x|id" && v == "t1" {
+                            saw_attr = true;
+                        }
+                    }
+                }
+                XmlEvent::CharacterData(s) => text.push_str(&s),
+                _ => {}
+            }
+        }
+        assert!(saw_svg && saw_attr && text == "Hello & World");
+
+        let mut bomb_core = XmlCore::new(None);
+        bomb_core.set_activation_threshold(1024);
+        bomb_core.set_max_amplification(4.0);
+        let bomb = br#"<!DOCTYPE b [<!ENTITY a "0123456789ABCDEF0123456789ABCDEF"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;"><!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;"><!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;">]><r>&d;</r>"#;
+        bomb_core.feed_bytes(bomb, true).expect("feed_bytes bomb");
+        assert_eq!(bomb_core.tokenize_available(), Err(XML_ERROR_AMPLIFICATION_LIMIT_BREACH));
+        assert_eq!(bomb_core.error_code, XML_ERROR_AMPLIFICATION_LIMIT_BREACH);
+    }
+
+    // 2. libjpeg baseline (4:2:0, 4:2:2, 4:4:4) & progressive SOF2 codec.
+    {
+        use mind_libjpeg::codec::{decode_jpeg_pixels, encode_jpeg_pixels, EncodeParams, JCS_RGB, JCS_YCBCR};
+
+        let w = 24usize;
+        let h = 16usize;
+        let mut rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let o = (y * w + x) * 3;
+                rgb[o] = ((x * 255) / (w - 1)) as u8;
+                rgb[o + 1] = ((y * 255) / (h - 1)) as u8;
+                rgb[o + 2] = 120;
+            }
+        }
+        for &(progressive, subsamp) in &[(false, (2u8, 2u8)), (false, (2u8, 1u8)), (false, (1u8, 1u8)), (true, (2u8, 2u8))] {
+            let params = EncodeParams {
+                width: w as u32,
+                height: h as u32,
+                in_color_space: JCS_RGB,
+                jpeg_color_space: JCS_YCBCR,
+                quality: 93,
+                progressive,
+                restart_interval: 2,
+                write_jfif: true,
+                density_unit: 0,
+                x_density: 1,
+                y_density: 1,
+                luma_samp: subsamp,
+            };
+            let jpg = encode_jpeg_pixels(&params, &rgb).expect("encode_jpeg_pixels");
+            let (hdr, out_rgb) = decode_jpeg_pixels(&jpg, JCS_RGB).expect("decode_jpeg_pixels");
+            assert_eq!((hdr.width as usize, hdr.height as usize, hdr.progressive), (w, h, progressive));
+            let mse: f64 = rgb
+                .iter()
+                .zip(out_rgb.iter())
+                .map(|(&a, &b)| {
+                    let d = (a as f64) - (b as f64);
+                    d * d
+                })
+                .sum::<f64>()
+                / (rgb.len() as f64);
+            assert!(mse < 35.0, "JPEG MSE too high ({mse}) for progressive={progressive} subsamp={subsamp:?}");
+        }
+        assert!(decode_jpeg_pixels(&[0xFF, 0xD8, 0xFF, 0xC0, 0x00], JCS_RGB).is_err());
+    }
+
+    // 3. libwebp lossless VP8L & lossy intra VP8 round-trips.
+    {
+        let w = 20usize;
+        let h = 16usize;
+        let mut rgba = vec![0u8; w * h * 4];
+        for i in 0..(w * h) {
+            rgba[i * 4] = ((i * 13) & 0xFF) as u8;
+            rgba[i * 4 + 1] = ((i * 29 + 7) & 0xFF) as u8;
+            rgba[i * 4 + 2] = ((i ^ 0x5A) & 0xFF) as u8;
+            rgba[i * 4 + 3] = (255 - (i % 120)) as u8;
+        }
+        unsafe {
+            let mut out_ptr: *mut u8 = core::ptr::null_mut();
+            let sz = mind_libwebp::WebPEncodeLosslessRGBA(
+                rgba.as_ptr(),
+                w as i32,
+                h as i32,
+                (w * 4) as i32,
+                &mut out_ptr,
+            );
+            assert!(sz > 20 && !out_ptr.is_null());
+            let mut dw = 0i32;
+            let mut dh = 0i32;
+            let dec_ptr = mind_libwebp::WebPDecodeRGBA(out_ptr, sz, &mut dw, &mut dh);
+            assert!(!dec_ptr.is_null() && dw == w as i32 && dh == h as i32);
+            let dec_slice = core::slice::from_raw_parts(dec_ptr, rgba.len());
+            assert_eq!(dec_slice, rgba.as_slice());
+            mind_libwebp::WebPFree(dec_ptr as *mut c_void);
+            mind_libwebp::WebPFree(out_ptr as *mut c_void);
+
+            let (vw, vh) = (32usize, 24usize);
+            let mut rgb_in = vec![0u8; vw * vh * 3];
+            for y in 0..vh {
+                for x in 0..vw {
+                    let o = (y * vw + x) * 3;
+                    rgb_in[o] = (40 + (x * 180) / (vw - 1)) as u8;
+                    rgb_in[o + 1] = (30 + (y * 190) / (vh - 1)) as u8;
+                    rgb_in[o + 2] = (90 + ((x + y) * 2)) as u8;
+                }
+            }
+            let mut vp8_ptr: *mut u8 = core::ptr::null_mut();
+            let vp8_sz = mind_libwebp::WebPEncodeRGB(
+                rgb_in.as_ptr(),
+                vw as i32,
+                vh as i32,
+                (vw * 3) as i32,
+                90.0,
+                &mut vp8_ptr,
+            );
+            assert!(vp8_sz > 20 && !vp8_ptr.is_null());
+            let (mut lw, mut lh) = (0i32, 0i32);
+            let rgb_out = mind_libwebp::WebPDecodeRGB(vp8_ptr, vp8_sz, &mut lw, &mut lh);
+            assert!(!rgb_out.is_null() && lw == vw as i32 && lh == vh as i32);
+            let rgb_slice = core::slice::from_raw_parts(rgb_out, rgb_in.len());
+            let mse: f64 = rgb_in
+                .iter()
+                .zip(rgb_slice.iter())
+                .map(|(&a, &b)| {
+                    let d = (a as f64) - (b as f64);
+                    d * d
+                })
+                .sum::<f64>()
+                / (rgb_in.len() as f64);
+            assert!(mse < 25.0, "lossy VP8 RGB MSE too high: {mse}");
+            mind_libwebp::WebPFree(rgb_out as *mut c_void);
+            mind_libwebp::WebPFree(vp8_ptr as *mut c_void);
+        }
+    }
+
+    // 4. FreeType sfnt + rasterizer host verification.
+    {
+        use mind_freetype::raster::{rasterize_outline, CURVE_TAG_CONIC, CURVE_TAG_ON};
+        // Diamond/curve glyph in 26.6 coordinates (16x16 px box -> 0..1024).
+        let pts = [(128, 64), (512, 1000), (896, 64)];
+        let tags = [CURVE_TAG_ON, CURVE_TAG_CONIC, CURVE_TAG_ON];
+        let contours = [2i16];
+        let gray = rasterize_outline(&pts, &tags, &contours, false, false).expect("AA rasterize");
+        assert!(gray.width >= 10 && gray.rows >= 12);
+        assert!(gray.buffer.iter().any(|&v| (1..=254).contains(&v)), "expected AA edge pixels");
+        assert!(gray.buffer.iter().any(|&v| v == 255), "expected opaque interior pixels");
+
+        let mono = rasterize_outline(&pts, &tags, &contours, false, true).expect("mono rasterize");
+        assert!(mono.buffer.iter().any(|&v| v != 0), "expected monochrome lit bits");
+    }
+}
+
 fn repo_root() -> PathBuf {
     let p = Path::new(file!())
         .parent()
@@ -967,6 +1158,7 @@ fn run_all_posix_host_checks() {
     test_zlib_bidirectional_interop_and_gzfile();
     test_libpng_codec_filters_adam7_and_transforms();
     test_sqlite_c_abi_transactions_joins_and_journal_recovery();
+    test_expat_jpeg_webp_and_freetype_host_codecs();
     test_cross_toolchain_c11_and_cxx23_elfs();
 }
 

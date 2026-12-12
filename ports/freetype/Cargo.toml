@@ -1,0 +1,13 @@
+[package]
+name = "mind_freetype"
+version = "2.13.3"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "freetype"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2

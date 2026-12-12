@@ -1,0 +1,41 @@
+# 650-DEV-0011 — First-party `<ft2build.h>` / `libfreetype.a` TrueType & OpenType font engine (`ports/freetype/`) with CMake `find_package(Freetype)` — done
+
+**Type:** ported sysroot font engine (`ports/freetype/`, `ports/toolchain/`) · **Owner:** `DEV` (`agy/650-DEV-0010-sysroot-expat-image-and-freetype`) · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([650-DEV-0007](650-DEV-0007-sysroot-zlib-and-cmake-package-discovery.done), [650-DEV-0009](650-DEV-0009-sysroot-libpng-and-sqlite.done)) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 3; prerequisite foundation for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-9.1, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+Ported text-shaping and 2D rendering engines on MIND Core ([264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), HarfBuzz, Skia, UI toolkits) discover and link FreeType 2 via CMake's `find_package(Freetype REQUIRED)` (`Freetype::Freetype`) or `pkg-config freetype2` (`<ft2build.h>`, `FT_FREETYPE_H`, `FT_OUTLINE_H`, `FT_GLYPH_H`) to parse `.ttf` / `.ttc` / WOFF1 fonts, map Unicode codepoints to glyph indices, decompose quadratic/cubic glyph outlines, query horizontal metrics and kerning pairs, and rasterize anti-aliased 8-bit grayscale and 1-bit monochrome glyph bitmaps.
+
+Implementing `ports/freetype/` as a first-party `#![no_std]` + `alloc` Rust `staticlib` (`#![forbid(unsafe_code)]` across `sfnt`/WOFF1 parsing, outline scaling, and analytic scanline rasterization) provides the standard FreeType 2 C ABI with memory safety across untrusted web/document font tables and zero external tarball or `THIRD_PARTY.md` overhead.
+
+## Plan
+
+1. **`#![forbid(unsafe_code)]` `sfnt` (`.ttf` / `.ttc`) & WOFF1 parser (`ports/freetype/src/sfnt.rs`):**
+   - Parse TrueType (`0x00010000`, `true`), TrueType Collection (`ttcf`), and WOFF1 (`wOFF`, decompressing zlib-wrapped font tables with strict size/checksum bounds) table directories.
+   - Parse `head` (`unitsPerEm`, `indexToLocFormat`, bounding box), `hhea` (`ascent`, `descent`, `lineGap`, `numberOfHMetrics`), `maxp` (`numGlyphs`), `hmtx` (advance widths & left side bearings), `loca` (short 16-bit and long 32-bit offsets), `glyf` (simple quadratic Bézier contours with implicit on-curve midpoints and recursive compound glyphs with 2.14 fixed-point affine transforms and depth bounds), `cmap` (formats 0, 4 BMP segmented mapping, and 12 UCS-4 full Unicode mapping), `kern` (format 0 horizontal kerning pairs), `OS/2`, `post`, and `name` (family & style strings).
+2. **`#![forbid(unsafe_code)]` analytic signed-area glyph rasterizer (`ports/freetype/src/raster.rs`):**
+   - Scale glyph contour points to 26.6 fixed-point pixel coordinates (`FT_Set_Pixel_Sizes` and `FT_Set_Char_Size`), flatten quadratic/cubic Bézier curves within sub-pixel tolerance, and compute exact analytic trapezoidal signed-area scanline coverage per pixel cell (non-zero winding and even-odd rules) for 256-level `FT_PIXEL_MODE_GRAY` (`FT_RENDER_MODE_NORMAL`) and thresholded `FT_PIXEL_MODE_MONO` (`FT_RENDER_MODE_MONO`, MSB-packed 1-bit pitch).
+3. **FreeType 2.13.3 C ABI & headers (`ports/freetype/src/lib.rs`, `ports/freetype/include/`):**
+   - Provide `<ft2build.h>`, `<freetype/config/ftheader.h>`, `<freetype/freetype.h>`, `<freetype/fttypes.h>`, `<freetype/ftimage.h>`, `<freetype/fterrors.h>`, `<freetype/ftglyph.h>`, and `<freetype/ftoutln.h>`.
+   - Export `FT_Init_FreeType`, `FT_Done_FreeType`, `FT_Library_Version`, `FT_Error_String`, `FT_New_Face`, `FT_New_Memory_Face`, `FT_Reference_Face`, `FT_Done_Face`, `FT_Select_Charmap`, `FT_Set_Charmap`, `FT_Set_Pixel_Sizes`, `FT_Set_Char_Size`, `FT_Get_Char_Index`, `FT_Get_First_Char`, `FT_Get_Next_Char`, `FT_Load_Glyph`, `FT_Load_Char`, `FT_Render_Glyph`, `FT_Get_Kerning`, `FT_Load_Sfnt_Table`, `FT_MulFix`, `FT_Outline_Decompose`, `FT_Outline_Get_CBox`, `FT_Outline_Translate`, `FT_Outline_Transform`, `FT_Get_Glyph`, `FT_Glyph_To_Bitmap`, and `FT_Done_Glyph`.
+4. **Sysroot staging & CMake + QEMU verification (`x86_64` and `aarch64`):**
+   - Stage `libfreetype.a`, headers, and `freetype2.pc` in `ports/toolchain/build_sysroot.sh`, verify unmodified `find_package(Freetype REQUIRED)` (`Freetype::Freetype`) and `pkg_check_modules(... freetype2)`, and test `.ttf` + WOFF1 glyph loading, outline decomposition, kerning, anti-aliased rendering, and PNG compositing in `tests/posix_host.rs` and `tests/qemu_smoke.py --suites posix` on both `x86_64` and `aarch64`.
+
+## Acceptance criteria
+
+- [x] `ports/toolchain/build_sysroot.sh --all` builds and stages `libfreetype.a`, `<ft2build.h>`, `<freetype/*.h>`, and `freetype2.pc` for both `x86_64` and `aarch64` with empty `git status --porcelain`.
+- [x] Unmodified CMake `find_package(Freetype REQUIRED)` (`Freetype::Freetype`) and `pkg_check_modules(... freetype2)` resolve strictly inside `ports/target/sysroot/<arch>/` without touching host `/usr`.
+- [x] Host unit tests (`tests/posix_host.rs`) and end-to-end QEMU execution (`cmkguest` in `--suites posix` on both `x86_64` and `aarch64`) pass `.ttf` and WOFF1 font parsing, `cmap` lookup, `FT_Outline_Decompose`, `FT_Get_Kerning`, anti-aliased & monochrome bitmap rendering, and PNG output verification with zero faults and full kernel heap reclamation.
+
+## Resolution
+
+- Implemented `ports/freetype/` (`libfreetype.a`, `<ft2build.h>`, `<freetype/config/ftheader.h>`, `<freetype/{fttypes,ftimage,fterrors,freetype,ftoutln,ftglyph}.h>`):
+  - `ports/freetype/src/sfnt.rs` (`#![forbid(unsafe_code)]`): TrueType (`.ttf`), TrueType Collection (`.ttc`), and WOFF1 (`wOFF` with bounded RFC 1950 zlib table decompression) parser supporting `cmap` formats 0/4/12, `head`, `hhea`, `hmtx`, `maxp`, `loca` (short & long), `glyf` (simple quadratic Bézier contours + recursive compound glyphs with 2.14 affine transforms), `kern` format 0, `name`, `OS/2`, and `post`.
+  - `ports/freetype/src/raster.rs` (`#![forbid(unsafe_code)]`): 26.6 fixed-point outline scaling, `FT_Outline_Decompose` step generator (with implicit midpoints between consecutive off-curve conic points), and exact analytic trapezoidal signed-area scanline coverage rasterizer producing 256-level `FT_PIXEL_MODE_GRAY` and 1-bit `FT_PIXEL_MODE_MONO` bitmaps.
+  - `ports/freetype/src/lib.rs`: FreeType 2.13.3 C ABI over `libmind_posix.a`'s unified allocator and POSIX `FILE*` I/O.
+- Staged `libfreetype.a`, `include/freetype2/*` & `include/*`, and `freetype2.pc` in `ports/toolchain/build_sysroot.sh` and `ports/toolchain/cmake/mind-common.cmake`.
+- Verified in `tests/ports_boundary_host.rs`, `tests/posix_host.rs`, `ports/posix/tests/cmake_guest/codecs_font_check.cpp` (loading both `.ttf` from `/ram` and zlib-compressed WOFF1 from memory, decomposing outlines, kerning and rendering `"AVÄ"` into an RGBA canvas, and round-tripping through `PNG::PNG`), and `tests/qemu_smoke.py --suites posix` on both `x86_64` (4 CPUs) and `aarch64` (4 CPUs) (`MC-12.1`).
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0009](650-DEV-0009-sysroot-libpng-and-sqlite.done), [650-DEV-0010](650-DEV-0010-sysroot-expat-jpeg-and-webp.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

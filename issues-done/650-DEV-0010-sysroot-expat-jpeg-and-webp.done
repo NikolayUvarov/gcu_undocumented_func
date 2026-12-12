@@ -1,0 +1,46 @@
+# 650-DEV-0010 — First-party `<expat.h>` / `libexpat.a` (`ports/expat/`), `<jpeglib.h>` / `libjpeg.a` (`ports/libjpeg/`), and `<webp/*.h>` / `libwebp.a` (`ports/libwebp/`) sysroot ports with CMake discovery — done
+
+**Type:** ported sysroot libraries (`ports/expat/`, `ports/libjpeg/`, `ports/libwebp/`, `ports/toolchain/`) · **Owner:** `DEV` (`agy/650-DEV-0010-sysroot-expat-image-and-freetype`) · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([650-DEV-0007](650-DEV-0007-sysroot-zlib-and-cmake-package-discovery.done), [650-DEV-0009](650-DEV-0009-sysroot-libpng-and-sqlite.done)) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 3; prerequisite foundation for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-9.1, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+Ported web, graphics, and document libraries on MIND Core ([264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [650](../issues/650-building-on-the-target.md) stage 3) discover and link three standard C codecs alongside `zlib`, `libpng`, and `sqlite3`:
+
+1. **Expat (`<expat.h>`, `<expat_external.h>`, `libexpat.a`, `expat.pc`, `EXPAT::EXPAT`):** streaming XML 1.0 + XML Namespaces SAX parser (used by Fontconfig, SVG/XML loaders, and system configuration readers) with bounded entity expansion so untrusted XML inputs cannot trigger exponential entity-amplification ("billion laughs") memory exhaustion.
+2. **IJG `libjpeg` / `libjpeg-turbo` (`<jpeglib.h>`, `<jerror.h>`, `<jmorecfg.h>`, `<jconfig.h>`, `libjpeg.a`, `libjpeg.pc`, `JPEG::JPEG`):** baseline (`SOF0`) and progressive (`SOF2`) DCT JPEG decoding and encoding across `JCS_GRAYSCALE`, `JCS_RGB`, `JCS_YCbCr`, `JCS_EXT_RGBA`, and `JCS_EXT_BGRA` with `FILE*` and memory buffer sources/destinations and `jpeg_error_mgr` (`error_exit` + `<setjmp.h>`) error recovery.
+3. **`libwebp` (`<webp/types.h>`, `<webp/decode.h>`, `<webp/encode.h>`, `libwebp.a`, `libwebp.pc`, `WebP::webp`):** RIFF/WebP container probing (`WebPGetInfo`, `WebPGetFeatures`), lossless `VP8L` decoding and encoding (predictor/color/subtract-green/color-indexing transforms, canonical prefix-code groups, LZ77 backward references, and color cache), and baseline intra `VP8` decoding and encoding across RGBA/ARGB/BGRA/RGB/BGR pixel layouts.
+
+Implementing all three as memory-safe first-party `#![no_std]` + `alloc` Rust `staticlib` crates inside `ports/` (`#![forbid(unsafe_code)]` in every parser and codec engine) keeps unsafe C parser attack surface and external tarball/licence dependencies at zero.
+
+## Plan
+
+1. **First-party `ports/expat/` (`libexpat.a`, `<expat.h>`, `<expat_external.h>`, `expat.pc`):**
+   - Implement `#![forbid(unsafe_code)]` streaming XML 1.0 + XML Namespaces tokenizer and SAX state machine supporting arbitrary chunk boundaries (`isFinal = 0` / `1`), UTF-8 validation, character & internal `<!ENTITY>` expansion with strict depth and amplification limits (`XML_ERROR_AMPLIFICATION_LIMIT_BREACH`), comments, CDATA sections, processing instructions, namespace prefix/URI resolution with caller separator byte, line/column/byte tracking, and `XML_StopParser` suspension/abort.
+   - Export the Expat 2.6.3 C ABI (`XML_ParserCreate`, `XML_ParserCreateNS`, `XML_ParserReset`, `XML_ParserFree`, `XML_GetBuffer`/`XML_ParseBuffer`, `XML_Parse`, handler setters, and error/position queries).
+2. **First-party `ports/libjpeg/` (`libjpeg.a`, `<jpeglib.h>`, `<jerror.h>`, `<jmorecfg.h>`, `<jconfig.h>`, `libjpeg.pc`):**
+   - Implement `#![forbid(unsafe_code)]` JPEG marker/entropy codec supporting baseline sequential (`SOF0`) and multi-scan progressive (`SOF2`, DC + AC spectral selection & successive approximation) DCT decoding and encoding, `DQT`, `DHT`, `DRI`/`RST0..RST7` restart intervals, 4:4:4 / 4:2:2 / 4:2:0 chroma subsampling, and `JCS_GRAYSCALE`/`JCS_RGB`/`JCS_YCbCr`/`JCS_EXT_RGBA`/`JCS_EXT_BGRA` color conversions.
+   - Export the IJG `libjpeg` 8.0 C ABI (`jpeg_std_error`, `jpeg_CreateDecompress`, `jpeg_CreateCompress`, `jpeg_stdio_src`/`jpeg_mem_src`, `jpeg_stdio_dest`/`jpeg_mem_dest`, `jpeg_read_header`, `jpeg_start_decompress`, `jpeg_read_scanlines`, `jpeg_finish_decompress`, `jpeg_abort_decompress`, `jpeg_set_defaults`, `jpeg_set_quality`, `jpeg_simple_progression`, `jpeg_start_compress`, `jpeg_write_scanlines`, `jpeg_finish_compress`, `jpeg_destroy_*`).
+3. **First-party `ports/libwebp/` (`libwebp.a`, `<webp/types.h>`, `<webp/decode.h>`, `<webp/encode.h>`, `libwebp.pc`, `WebPConfig.cmake`):**
+   - Implement `#![forbid(unsafe_code)]` RIFF `WEBP` parser (`VP8 `, `VP8L`, `VP8X` + `ALPH`), full RFC 9649 lossless `VP8L` decoder and encoder, and RFC 6386 intra `VP8` keyframe bool-decoder/encoder + macroblock prediction + Walsh-Hadamard/DCT reconstruction.
+   - Export the `libwebp` 1.4.0 C ABI (`WebPGetDecoderVersion`, `WebPGetEncoderVersion`, `WebPGetInfo`, `WebPGetFeaturesInternal`, `WebPDecode{RGBA,ARGB,BGRA,RGB,BGR}`, `WebPDecode{RGBA,ARGB,BGRA,RGB,BGR}Into`, `WebPEncode{RGBA,RGB,BGRA}`, `WebPEncodeLossless{RGBA,RGB,BGRA}`, `WebPFree`).
+4. **Sysroot staging & CMake + QEMU verification (`x86_64` and `aarch64`):**
+   - Stage archives, headers, `.pc` files, and `lib/cmake/WebP/WebPConfig*.cmake` in `ports/toolchain/build_sysroot.sh` and verify unmodified `find_package(EXPAT REQUIRED)`, `find_package(JPEG REQUIRED)`, and `find_package(WebP REQUIRED)` in `tests/posix_host.rs` and `tests/qemu_smoke.py --suites posix` on both `x86_64` and `aarch64`.
+
+## Acceptance criteria
+
+- [x] `ports/toolchain/build_sysroot.sh --all` builds and stages `libexpat.a`, `libjpeg.a`, `libwebp.a`, their headers, `.pc` files, and `WebPConfig.cmake` for both `x86_64` and `aarch64` with empty `git status --porcelain`.
+- [x] Unmodified CMake `find_package(EXPAT REQUIRED)` (`EXPAT::EXPAT`), `find_package(JPEG REQUIRED)` (`JPEG::JPEG`), `find_package(WebP REQUIRED)` (`WebP::webp`), and `pkg_check_modules` resolve strictly inside `ports/target/sysroot/<arch>/` without touching host `/usr`.
+- [x] Host unit tests (`tests/posix_host.rs`) and end-to-end QEMU execution (`cmkguest` in `--suites posix` on both `x86_64` and `aarch64`) pass chunked namespaced XML parsing + entity-bomb refusal, JPEG baseline/progressive encode+decode + corrupt-JPEG `setjmp` recovery, and WebP `VP8L`/`VP8` encode+decode with zero faults and full kernel heap reclamation.
+
+## Resolution
+
+- Implemented three first-party `#![no_std]` + `alloc` Rust `staticlib` crates strictly inside `ports/`, forwarding `GlobalAlloc` to `libmind_posix.a`'s unified heap (`__mind_posix_rust_*`) with `#![forbid(unsafe_code)]` parser/codec engines:
+  - `ports/expat/` (`libexpat.a`, `include/{expat.h,expat_external.h}`): Expat 2.6.3 streaming XML 1.0 + XML Namespaces SAX parser (`src/xml.rs`, `src/lib.rs`) supporting arbitrary 1-byte/chunked boundaries, `XML_GetBuffer`/`XML_ParseBuffer`, `XML_StopParser`/`XML_ResumeParser`, comments, CDATA, PIs, internal `<!ENTITY>` declarations, and configurable billion-laughs amplification protection (`XML_ERROR_AMPLIFICATION_LIMIT_BREACH`).
+  - `ports/libjpeg/` (`libjpeg.a`, `include/{jconfig.h,jmorecfg.h,jerror.h,jpeglib.h}`): IJG `libjpeg` 8.0 baseline (`SOF0`) and multi-scan progressive (`SOF2`, `jpeg_simple_progression`) DCT JPEG encoder and decoder (`src/codec.rs`, `src/lib.rs`) supporting 4:4:4 / 4:2:2 / 4:2:0 subsampling, `DRI`/`RST0..RST7` restart intervals, `JCS_GRAYSCALE`/`JCS_RGB`/`JCS_YCbCr`/`JCS_EXT_RGBA`/`JCS_EXT_BGRA`, `stdio` & `mem` sources/destinations, and `<setjmp.h>`-compatible `jpeg_error_mgr::error_exit`.
+  - `ports/libwebp/` (`libwebp.a`, `include/webp/{types.h,decode.h,encode.h}`): `libwebp` 1.4.0 RIFF/WebP codec (`src/vp8l.rs`, `src/vp8.rs`, `src/lib.rs`) implementing RFC 9649 lossless `VP8L` decoding & encoding, RFC 6386 intra `VP8` keyframe decoding & encoding, `VP8X` + `ALPH` transparency, `WebPGetInfo`/`WebPGetFeatures`, and RGBA/ARGB/BGRA/RGB/BGR decode/encode + `*Into` APIs.
+- Staged all three archives, headers, `expat.pc`, `libjpeg.pc`, `libwebp.pc`, and `lib/cmake/WebP/{WebPConfig.cmake,WebPConfigVersion.cmake}` in `ports/toolchain/build_sysroot.sh` and `ports/toolchain/cmake/mind-common.cmake`.
+- Verified in `tests/ports_boundary_host.rs`, `tests/posix_host.rs`, `ports/posix/tests/cmake_guest/codecs_font_check.cpp` (`cmkguest.elf`), and `tests/qemu_smoke.py --suites posix` on both `x86_64` (4 CPUs) and `aarch64` (4 CPUs) (`MC-12.1`).
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0007](650-DEV-0007-sysroot-zlib-and-cmake-package-discovery.done), [650-DEV-0009](650-DEV-0009-sysroot-libpng-and-sqlite.done), [650-DEV-0011](650-DEV-0011-sysroot-freetype-font-engine.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

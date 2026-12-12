@@ -22,7 +22,11 @@ get_property(_mind_in_try_compile GLOBAL PROPERTY IN_TRY_COMPILE)
 if(NOT _mind_in_try_compile AND (
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libz.a" OR
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libpng16.a" OR
-    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libsqlite3.a"
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libsqlite3.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libexpat.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libjpeg.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libwebp.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libfreetype.a"
 ))
     execute_process(
         COMMAND "${_MIND_TOOLCHAIN_DIR}/build_sysroot.sh" "${MIND_TARGET_ARCH}"
