@@ -1,0 +1,36 @@
+# 400-MRN-0001 — Marain M0 Core specification, negative examples and baseline comparison — done
+
+**Type:** Marain specification (M0) · **Owner:** `MRN` track (`agy/MRN-marain`) · **Priority:** P3 · **Status:** done (2026-12-12) · **Blocked by:** — · **Main task:** [400](400-marain-m0-m2-host-bench.done) · **Roadmap:** track E "M0–M2: now (host only)" · **Constitution:** RFC 001 Marain v0.4 §1–§15 (M0), MC-2.5, MC-2.6, MC-3.1, MC-11.1, MC-11.2, MC-12.2, MC-12.3, MC-12.4
+
+## Problem
+
+RFC 001 Marain v0.4 §15 (stage M0) and §16 leave the unambiguous surface spelling, exact static ownership/effect judgements, canonical binary codec layout, contradictory/negative example catalog, and architectural comparison against an existing language without a new compiler to the M0 specification before front-end and evaluator work can be tested cleanly on a host bench.
+
+## Plan
+
+- Write the M0 Core specification in English under `marain/spec/`:
+  - `README.md`: normative hierarchy, host-bench non-attestation boundary (`MC-12.2`, `MC-12.3`, RFC 001 §15), layer allocation, and RFC §15 M0–M2 traceability matrix;
+  - `grammar.md`: UTF-8 lexical structure, line-aware call disambiguation, EBNF surface grammar covering RFC 001 §3.2 and §12 verbatim, and De Bruijn Core IR normal form;
+  - `types-effects-ownership.md`: primitive/parametric/nominal/function types, algebraic effect rows (`{}`, `{E1, E2}`, `{E | e}`), ownership kinds (`Val`, `Affine`, `Linear`) plus lexical `ref<T>`, branch consumption agreement across `if`/`match`, prohibition of `Cap` inside `val<T>` and `MemoryObject<SHARE_RW>` in Core MVP, and `Result` vs deterministic `Trap`;
+  - `handlers-and-ipc.md`: separation of `effect`, `handler`, and `Cap<I>`, deep single-shot `resume` (`0` or `1` call), launch binding plan and manifest non-authority (`MC-3.1`), local bounded IPC contracts (`try_send` atomic `Accepted` vs pre-commit `Rejected`), and `OpOutcome` / `reconcile` non-return of exclusive ownership on timeout (RFC 001 §7.5);
+  - `code-id.md`: `marain.core\0` v1.1 canonical binary Core IR layout, `mrn1:<sha256>` `CodeID`, `rec` group hashing `(groupCID, memberIndex)`, and explicit version refusal (`MC-12.4`);
+  - `negative-examples.md`: 14 negative examples (`N01`–`N14`) and 4 contradictory design claims;
+  - `evaluation-vs-no-new-language.md`: comparison of Marain Core against restricted `#![no_std]` Rust + MIND IDL/WIT + generated capability wrappers, with M6 decision criteria.
+
+## Acceptance criteria
+
+- Every M0 topic of RFC 001 §15 and §16 (grammar, types/effects/ownership, errors, single-shot handlers, local IPC, `CodeID` format, trust boundary, negative examples, comparison without a new language) is specified in English under `marain/spec/`.
+- Each negative example in `marain/spec/negative-examples.md` maps 1-to-1 to a negative `.mrn` file verified automatically in tests.
+- Neither `constitution/EN/RFC_001_Marain_v0.4.md` nor `constitution/RU/` is edited, and the specification states plainly that host-bench checks attest no MIND Core OS or hardware guarantee (`MC-12.2`, `MC-12.3`).
+
+## Related
+
+[400](400-marain-m0-m2-host-bench.done), [400-MRN-0002](400-MRN-0002-m1-parser-and-name-resolution.done), [400-MRN-0003](400-MRN-0003-m1-type-effect-checker-and-codeid.done), [400-MRN-0004](400-MRN-0004-m2-reference-evaluator.done), [`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md).
+
+## Resolution
+
+Done on 2026-12-12 on `agy/MRN-marain`:
+
+- Wrote the seven M0 specification documents under [`marain/spec/`](../marain/spec/README.md): [`README.md`](../marain/spec/README.md), [`grammar.md`](../marain/spec/grammar.md), [`types-effects-ownership.md`](../marain/spec/types-effects-ownership.md), [`handlers-and-ipc.md`](../marain/spec/handlers-and-ipc.md), [`code-id.md`](../marain/spec/code-id.md), [`negative-examples.md`](../marain/spec/negative-examples.md), and [`evaluation-vs-no-new-language.md`](../marain/spec/evaluation-vs-no-new-language.md).
+- Mapped every negative example `n01`–`n14` 1-to-1 to [`marain/examples/negative/`](../marain/examples/negative/) and verified bijection and refusal codes in [`marain/tests/negative_catalog.rs`](../marain/tests/negative_catalog.rs).
+- Stated the host-bench non-attestation boundary (`MC-12.2`, `MC-12.3`, RFC 001 §15) across the specification, library, and CLI output.

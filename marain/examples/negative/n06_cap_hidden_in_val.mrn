@@ -1,0 +1,10 @@
+// N06: packaging a `Cap<Log>` inside `val<...>` to duplicate authority (RFC 001 §5, §15.1, MC-3.1).
+effect Log {
+    fn write(msg: String) -> Unit
+}
+record WrappedCap {
+    sink: Cap<Log>,
+}
+fn bad(w: WrappedCap) -> {} val<WrappedCap> {
+    val_new(move w)
+}

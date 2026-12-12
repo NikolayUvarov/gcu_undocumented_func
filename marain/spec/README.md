@@ -1,0 +1,54 @@
+# Marain M0 Core Specification (Draft 0.4 Host Bench)
+
+**Status:** M0 specification for prototyping and host-bench verification (`400-MRN-0001`, main task `400`).
+**Normative basis:** [MIND CORE Constitution v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) and [RFC 001 — Marain v0.4](../../constitution/EN/RFC_001_Marain_v0.4.md).
+
+## 1. Scope and non-attestation boundary (`MC-12.2`, `MC-12.3`, RFC 001 §15)
+
+This directory specifies the minimal deterministic **Marain Core** language implemented on the `marain/` host bench across stages **M0** (specification), **M1** (lexer, parser, name resolution, static type/effect/ownership checker, canonical binary codec, and `CodeID`), and **M2** (reference evaluator, single-shot handlers, affine/linear resources, manifest non-authority, and simulated local IPC).
+
+**Explicit trust and evidence boundary:**
+
+1. The Constitution prevails over RFC 001 and over this specification in every case of conflict. Any change to RFC 001 itself requires a maintainer amendment in both English and Russian (`MC-12.5`).
+2. Passing M0–M2 static checks or host-bench evaluation **does not attest any MIND Core OS, kernel, Wasm sandbox, driver, hardware isolation, revocation latency, DMA, or zero-copy `MOVE` guarantee** (`MC-12.1`, `MC-12.2`, `MC-12.3`, RFC 001 §2 and §15).
+3. On MIND Core, authority, isolation, revocation, and resource budgets are enforced by the kernel and trusted system services regardless of the source language of a component (`MC-2.1`, `MC-3.1`, `MC-11.1`, `MC-11.2`). A compiled or checked Marain module is untrusted input until verified and bound by an authorized launcher.
+4. Test runs on the host bench demonstrate conformance of the M1–M2 prototype to the stated test vectors only; tests are not proofs (`MC-12.2`).
+
+## 2. Allocation of responsibilities
+
+Following RFC 001 §2, properties are divided across distinct layers so that language checks are never confused with runtime or OS enforcement:
+
+| Layer | Enforces in M0–M2 | Outside its authority |
+|---|---|---|
+| M1 Front end (`lexer`, `parser`, `resolve`) | Unambiguous grammar, lexical scoping, De Bruijn binder normalization, explicit dependency `CodeID` pinning | Dynamic capability validity, runtime resource budgets |
+| M1 Static checker (`check`) | Type soundness for Core, effect-row coverage, affine `MOVE` consumption, branch consumption agreement, lexical `ref<T>` non-escape, single-shot `resume`, absence of `Cap` inside `val<T>`, local IPC contract state transitions | Untrusted peer behavior, revocation after launch, termination of general recursion |
+| M1 Canonical codec (`codec`) | Versioned canonical binary Core IR (`marain.core`), `mrn1:<sha256>` `CodeID` invariant to comments/whitespace/alpha-renaming and sensitive to semantics and dependency `CodeID`s | Semantic equivalence of structurally distinct algorithms, target ABI compatibility |
+| M2 Reference evaluator & bench supervisor (`eval`, `ipc`, `manifest`) | Runtime generation/consumed tags on affine resources and single-shot continuations, handle table validation (type, owner, generation, revocation, ABA exclusion), fuel/depth quotas, manifest non-authority (`Need` vs `LaunchGrant`), atomic local `try_send` (`Accepted` vs `Rejected`) | Hardware memory protection, physical DMA fences, microarchitectural side channels (`MC-10.5`), distributed consensus |
+
+## 3. Specification documents
+
+- [`grammar.md`](grammar.md) — Lexical structure, unambiguous EBNF surface grammar, block sequencing rules, and alpha-normalized Core IR normal form.
+- [`types-effects-ownership.md`](types-effects-ownership.md) — Types, algebraic effect rows and polymorphism, ownership kinds (`Val`, `Affine`, `Linear`), `iso<T>`, `val<T>`, `ref<T>`, `Cap<I>`, `MemoryObject<Mode>`, `Endpoint<P, S>`, branch agreement, and `Result` vs `Trap`.
+- [`handlers-and-ipc.md`](handlers-and-ipc.md) — Three-level separation (effect, handler, capability), deep single-shot handlers, launch binding plans, manifest non-authority, local bounded IPC contracts, and `OpOutcome` / `reconcile`.
+- [`code-id.md`](code-id.md) — Versioned canonical binary Core IR format, De Bruijn binder encoding, `rec` mutual recursion groups, `mrn1:<hex>` SHA-256 `CodeID`, round-trip rules, and explicit version refusal (`MC-12.4`).
+- [`negative-examples.md`](negative-examples.md) — Contradictory and negative programs mapped 1-to-1 to `marain/examples/negative/*.mrn` and `marain/tests/negative_catalog.rs`.
+- [`evaluation-vs-no-new-language.md`](evaluation-vs-no-new-language.md) — Architectural evaluation comparing Marain Core against restricted `#![no_std]` Rust + MIND IDL/WIT + generated capability wrappers (RFC 001 §14 and §15 M0).
+
+## 4. RFC 001 §15 M0–M2 traceability matrix
+
+| RFC 001 §15 / §15.1 condition | Specification section | Executable artifact / automated test |
+|---|---|---|
+| M0: Core grammar, type/effect/ownership rules, errors, handlers, local IPC | [`grammar.md`](grammar.md), [`types-effects-ownership.md`](types-effects-ownership.md), [`handlers-and-ipc.md`](handlers-and-ipc.md) | `marain/tests/m1_parser_and_codeid.rs`, `marain/tests/m2_evaluator_and_sec12.rs` |
+| M0: Contradictory and negative examples recorded | [`negative-examples.md`](negative-examples.md) | `marain/examples/negative/*.mrn`, `marain/tests/negative_catalog.rs` |
+| M0: Clear trust boundary (host simulation attests no OS guarantee) | [`README.md`](README.md) §1–§2 | CLI output check in `marain/tests/m2_evaluator_and_sec12.rs` |
+| M0: Comparison with the option without a new language | [`evaluation-vs-no-new-language.md`](evaluation-vs-no-new-language.md) | Documented trade-offs and M6 pilot criteria |
+| M1: `CodeID` stable under whitespace, comments, local and import-alias renaming | [`code-id.md`](code-id.md) §3–§4 | `code_id_invariant_under_whitespace_comments_and_alpha_renaming` |
+| M1: `CodeID` changes on literal, operator, type, effect, handler, or dependency `CodeID` change | [`code-id.md`](code-id.md) §4 | `code_id_changes_on_semantic_or_dependency_edits` |
+| M1: Canonical round-trip (`encode -> decode -> pretty -> parse -> encode`) preserves definitions and `CodeID` | [`code-id.md`](code-id.md) §5 | `canonical_codec_pretty_parse_roundtrip_preserves_bytes_and_code_id` |
+| M1: `rec` mutual recursion groups hashed consistently | [`code-id.md`](code-id.md) §3.4 | `mutual_recursion_rec_group_code_id_and_eval` |
+| M2: Full example of RFC 001 §12 and its 7 verifiable variants | [`handlers-and-ipc.md`](handlers-and-ipc.md) §2–§3 | `marain/examples/rfc001_sec12.mrn`, `rfc001_section12_full_example_and_all_seven_variants` |
+| M2: Double `resume` prohibited statically and dynamically | [`handlers-and-ipc.md`](handlers-and-ipc.md) §2.2 | `N09_double_resume.mrn` + `runtime_defense_in_depth_traps_on_bypassed_double_resume` |
+| M2: Use-after-`MOVE` prohibited statically and dynamically | [`types-effects-ownership.md`](types-effects-ownership.md) §4 | `N03_use_after_move.mrn` + `runtime_defense_in_depth_traps_on_bypassed_use_after_move` |
+| M2: Rights never arise from the manifest (`MC-3.1`) | [`handlers-and-ipc.md`](handlers-and-ipc.md) §3.2 | `manifest_requests_needs_only_and_never_creates_rights` |
+| §15.1: Hidden `Cap` inside `val<T>`, escaping `ref<T>`, `SHARE_RW` rejected | [`types-effects-ownership.md`](types-effects-ownership.md) §3 | `N06_cap_in_val.mrn`, `N07_escaping_borrow.mrn`, `N10_share_rw_forbidden.mrn` |
+| §15.1: Local IPC `try_send` (`Accepted` vs `Rejected`) and `reconcile` timeout rule | [`handlers-and-ipc.md`](handlers-and-ipc.md) §4–§5 | `marain/examples/ipc_audit_pipeline.mrn`, `ipc_contract_move_queue_full_and_reconcile` |
