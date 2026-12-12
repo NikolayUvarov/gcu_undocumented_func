@@ -295,7 +295,7 @@ Numbered on 2026-12-12 as [950-APP-0186](950-APP-0186-mind-tui-widgets-for-the-c
 
 ## Link-console msh waits for an existing foreground wm (MOB, 2026-12-12)
 
-Numbered on 2026-12-12 as [205-APP-0182](205-APP-0182-a-script-waits-only-for-what-it-started.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
+Numbered on 2026-12-12 as [205-APP-0182](../issues-done/205-APP-0182-a-script-waits-only-for-what-it-started.done). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
 ## The shell and the tools in the proxy-only mode (the maintainer, 2026-12-12, for [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md))
 
@@ -303,15 +303,15 @@ Numbered on 2026-12-12 as [104000-APP-0183](104000-APP-0183-the-shell-and-the-to
 
 ## Light where a beam reaches the sand (MOB, 2026-12-12)
 
-Numbered on 2026-12-12 as [000-APP-0179](000-APP-0179-light-where-a-beam-reaches-the-sand.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
+Numbered on 2026-12-12 as [000-APP-0179](../issues-done/000-APP-0179-light-where-a-beam-reaches-the-sand.done). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
 ## Independent aquarium workload controls (MOB, 2026-12-12)
 
-Numbered on 2026-12-12 as [000-APP-0180](000-APP-0180-the-aquariums-workload-controls.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
+Numbered on 2026-12-12 as [000-APP-0180](../issues-done/000-APP-0180-the-aquariums-workload-controls.done). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
 ## Bright and soft aquarium palettes (MOB, 2026-12-12)
 
-Numbered on 2026-12-12 as [000-APP-0181](000-APP-0181-bright-and-soft-aquarium-palettes.md). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
+Numbered on 2026-12-12 as [000-APP-0181](../issues-done/000-APP-0181-bright-and-soft-aquarium-palettes.done). Kept as a heading because [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and messages link to it.
 
 ## `effector status`: where the Effector services keep their state, and whether it is volatile (from `EFF`, 2026-12-12, for [205-EFF-0042](205-EFF-0042-the-effector-services-state-on-a-live-boot.md))
 

@@ -1,16 +1,16 @@
-# 000-APP-0180 — The aquarium's workload controls: fish, beams, detail and a repeatable run
+# 000-APP-0180 — The aquarium's workload controls: fish, beams, detail and a repeatable run — done
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-12) · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Independent aquarium workload controls", 2026-12-12; `APP/2026-12-12T0937Z-MOB-aquarium-controls-a733.md` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-12) · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Independent aquarium workload controls", 2026-12-12; `APP/2026-12-12T0937Z-MOB-aquarium-controls-a733.md` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1
 
 ## Problem
 
-The maintainer wants the aquarium to double as a repeatable CPU and NPU workload. Its settings today are the density, the frame rate's cap, the intelligence's switch, backend, decision rate and time budget ([000-APP-0174](000-APP-0174-aquarium-intelligence-as-its-own-setting.md)). Nothing sets the number of fish apart from the density, the number of beams, or the detail of the fish's meshes, and nothing runs the scene for a known interval and logs what it measured.
+The maintainer wants the aquarium to double as a repeatable CPU and NPU workload. Its settings today are the density, the frame rate's cap, the intelligence's switch, backend, decision rate and time budget ([000-APP-0174](../issues/000-APP-0174-aquarium-intelligence-as-its-own-setting.md)). Nothing sets the number of fish apart from the density, the number of beams, or the detail of the fish's meshes, and nothing runs the scene for a known interval and logs what it measured.
 
 ## Plan
 
 1. **New keys in `data/wm.conf` and rows on the Background page,** each with its default and bounds, refused by name when wrong:
    - `aquarium-fish`: a cap on the fish, apart from the density, with `auto` for the density's own number. The cap and the number on screen are told apart. With no fish the fish-eye view has no fish to follow and says so; the camera falls back as it does when its fish is gone.
-   - `aquarium-beams`: how many of the lattice's beams stand, in steps down to zero; a beam's pool on the sand ([000-APP-0179](000-APP-0179-light-where-a-beam-reaches-the-sand.md)) goes with it, and those that stand stay fixed to the world.
+   - `aquarium-beams`: how many of the lattice's beams stand, in steps down to zero; a beam's pool on the sand ([000-APP-0179](../issues-done/000-APP-0179-light-where-a-beam-reaches-the-sand.done)) goes with it, and those that stand stay fixed to the world.
    - `aquarium-detail = low | normal | high`: the fish's meshes, ordinary and long ones, with fewer or more rings and samples. Their motion stays the same.
 2. **Independent of each other** and of the intelligence's settings: changing one changes no other setting and never turns on inference. The motion and the scene's clock stay independent of the frame rate. Allocations stay bounded by the caps.
 3. **A repeatable run:** a command, with its seed, camera, grid and interval, that runs the scene and logs the settings it used, the frames per second, the frame's cost, the backend in use and the decisions taken. A missing NPU is named in that log.
@@ -31,10 +31,14 @@ The maintainer wants the aquarium to double as a repeatable CPU and NPU workload
 - The detail scales each fish's samples and rays: on a fixed scene the points drawn are 43,467 low, 162,104 normal and 350,616 high (the anemone; travel 39,221, 138,360 and 293,719; first person 7,973, 25,999 and 52,955). The fish's positions after the steps are the same at each detail.
 - `wm reef [seconds] [key=value ...]` runs the aquarium for that long (60 s, at most 3600) with `data/wm.conf`'s settings and the keys over them, unsaved, the aquarium whatever they say and no program started. It logs the settings and the intelligence's state, a missing NPU named, then every 10 s and in sum the frames a second, the frame's cost on average and at most, the fish at most, the points drawn for them a frame, and the backend's decisions, those put off and their µs a step while on; then wm leaves as at Alt+Q. A wrong word or seconds out of bounds are refused by name before wm starts.
 - Host tests: `aquarium_host` 43 pass, among them the cap, the beams' share, the detail's cost and paths, and the workload settings' independence (no inference while the intelligence is off); `wm_host` 67 pass, among them each key's parse, format and refusal, the rows, `wm reef`'s arguments, its keys over `wm.conf` and its lines and sum. wm builds for x86-64 and aarch64.
-- The QEMU `reef` suite now ends with two runs of `wm reef 20`, at the least (`aquarium-fish-cap=4 aquarium-beams=0 aquarium-detail=low`) and the most (`aquarium-fish-cap=32 aquarium-beams=100 aquarium-detail=high`), and prints their sums. The QEMU wm and reef suites, and the commit and settings sent to MOB, follow.
+- The QEMU `reef` suite now ends with two runs of `wm reef 20`, at the least (`aquarium-fish-cap=4 aquarium-beams=0 aquarium-detail=low`) and the most (`aquarium-fish-cap=32 aquarium-beams=100 aquarium-detail=high`), and prints their sums.
+
+## Resolution
+
+`aquarium-fish-cap`, `aquarium-beams` and `aquarium-detail` with their rows, apart from each other and from the intelligence's settings, none turning inference on; `wm reef [seconds] [key=value ...]` (`wm/src/reefrun.rs`) runs the scene with `data/wm.conf`'s settings and the keys over them, written nowhere, Settings included, and logs every 10 s and in sum the frames a second, a frame's cost, the fish, the points drawn for them and the backend's decisions. Host tests as above. QEMU on the maintainer's i9 through Effector (QEMU 8.2.2, TCG, 4 CPUs; QEMU's figures, not a machine's, MC-12.1): the wm suite passed on x86-64 at 68036da09 (1087 s); the reef suite at ca1c6ed89, 3 minutes each, travel on x86-64 at 1920x1080 (10.0 frames a second of 10, 26 ms a frame on average) and fish-eye (9.5, 25 ms), and travel on aarch64 at 800x600 (10.6, 19 ms). The reef suite's runs of `wm reef 20` at the least and the most: on x86-64 travel 232 and 5,446 points a frame (7.89 and 6.79 frames a second, with wm's start in them), fish-eye 61 and 6,881; on aarch64 travel 122 and 2,009 (10.63 and 10.49). The first run of the check, at 68036da09, found the run's last span without its line when the run ended between frames; fixed in ca1c6ed89 with a host test. The commit and settings were sent to MOB (`MOB/2026-12-12T1932Z-APP-aquarium-0179-0180-0181-and-0182-ready-for-the-a733.md` on `internal-dev-messages`); its check is MOB's.
 
 ## Related
 
-- [000-APP-0174](000-APP-0174-aquarium-intelligence-as-its-own-setting.md): the intelligence's settings this keeps apart.
-- [000-APP-0179](000-APP-0179-light-where-a-beam-reaches-the-sand.md): the pools a beam's count includes.
-- [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
+- [000-APP-0174](../issues/000-APP-0174-aquarium-intelligence-as-its-own-setting.md): the intelligence's settings this keeps apart.
+- [000-APP-0179](../issues-done/000-APP-0179-light-where-a-beam-reaches-the-sand.done): the pools a beam's count includes.
+- [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md).
