@@ -49,6 +49,8 @@ mod flowask;
 mod named;
 #[path = "../shell/src/hostname.rs"]
 mod hostname;
+#[path = "../shell/src/scope.rs"]
+mod scope;
 #[path = "../shell/src/wifilend.rs"]
 mod wifilend;
 #[path = "../shell/src/secret.rs"]
@@ -1247,4 +1249,21 @@ fn a_scripts_command_waits_only_for_what_it_started() {
         assert_eq!(started(front, now), own);
         front = now;
     }
+}
+
+// A program asking for a file is lent the directory named as itself, with or without `/`, and a file or a name not
+// there yet its directory: never the parent of a directory named (260-APP-0185).
+#[test]
+fn a_directory_named_is_lent_as_itself_and_a_file_its_directory() {
+    use scope::lent_dir;
+    let dirs = ["proj", "proj/sub", "docs"];
+    fn lent<'a>(rest: &'a str, dirs: &[&str]) -> &'a str { lent_dir(rest, |name| dirs.contains(&name)) }
+    for (rest, want) in [("proj", "proj"), ("proj/", "proj"), ("proj/sub", "proj/sub"), ("proj/sub//", "proj/sub"), ("proj/notes.txt", "proj"),
+                         ("proj/sub/a.txt", "proj/sub"), ("notes.txt", ""), ("proj/new.txt", "proj"), ("gone/", "gone"), ("", "")] {
+        assert_eq!(lent(rest, &dirs), want, "{rest:?}");
+    }
+    let mut asked = Vec::new();
+    lent_dir("proj/a.txt", |name| { asked.push(String::from(name)); false });
+    lent_dir("gone/", |name| { asked.push(String::from(name)); false });
+    assert_eq!(asked, ["proj/a.txt"], "a name ending in / is a directory without asking");
 }

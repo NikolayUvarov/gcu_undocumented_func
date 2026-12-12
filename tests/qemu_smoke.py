@@ -1822,6 +1822,7 @@ def shell_suite(vm):
     screen_modes_check(vm)
     secret_line_check(vm)
     storefs_check(vm)
+    lent_dir_check(vm)
     vfs_restart_check(vm)
     # poweroff and shutdown (000-APP-0065): reboot --off by the names people look for. -f writes the caches and turns the
     # machine off without stopping the services: QEMU ends. The suite's last step.
@@ -1836,6 +1837,23 @@ def shell_suite(vm):
     print("PASS: poweroff and shutdown: help names them, another word gets the usage, poweroff -f turns the machine off", flush=True)
     if vm.arch == "x86_64":
         screen_mode_restart_check(vm.args)
+
+
+def lent_dir_check(vm):
+    """260-APP-0185: a program that asks for a file, started with a directory, is lent that directory, with or without
+    `/`, and started with a file the file's directory: fsstep's read-only scope of what it was lent lists the
+    directory's own file and not its parent's; vfs_server logs each scope with its directory, never the volume's root."""
+    vm.command("mkdir ram:lent")
+    vm.command("write ram:lent/inside.txt one")
+    vm.command("write ram:beside.txt two")
+    for arg in ("ram:lent", "ram:lent/", "ram:lent/inside.txt"):
+        out = vm.command(f"fsstep {arg} --read-only")
+        assert re.search(r"FSSTEP ENTRY FILE \d+ inside\.txt", out) and "FSSTEP LISTED 1 ENTRIES" in out and "beside.txt" not in out, (arg, out)
+    files = vm.command("dmesg -s vfs_server", raw=True)
+    lent = re.findall(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR ram:/(\S*) \(WRITABLE\)", files)
+    assert lent[-3:] == ["lent"] * 3, (lent, files[-2000:])
+    print("PASS: a directory named to a program that asks for a file is lent as itself, with or without /, and a file "
+          "its directory: fsstep listed ram:lent's own file each time and not its parent's (260-APP-0185)", flush=True)
 
 
 def serial_load_suite(vm, lines=50, loops=4):
