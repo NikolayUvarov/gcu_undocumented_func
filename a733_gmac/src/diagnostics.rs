@@ -1,6 +1,7 @@
 // Optional bounded hardware diagnostics: Ethernet/IP headers and DHCP integrity, never packet payloads.
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use crate::controller::Bus;
+static RX_STARVED: AtomicU32 = AtomicU32::new(0);
 static TX: AtomicU32 = AtomicU32::new(0);
 static RX: AtomicU32 = AtomicU32::new(0);
 static DHCP: AtomicU32 = AtomicU32::new(0);
@@ -30,6 +31,13 @@ pub fn frame(tx: bool, f: &[u8]) {
     let complete = n >= 8 && u + n <= f.len();
     let valid = complete && (word(f, u + 6) == 0 || sum(&f[u..u+n], sum(&f[26..34], 17 + n as u32)) == 0xffff);
     mind::println!("[A733_GMAC] {} DHCP IP_LEN={} FRAME={} IP_SUM={:04X} UDP_LEN={} COMPLETE={} UDP_VALID={} PORTS={}/{}", if tx { "TX" } else { "RX" }, word(f, 16), f.len(), sum(&f[14..u], 0), n, complete, valid, word(f, u), word(f, u + 2));
+}
+// Channel status is sticky until acknowledged, so count observations, not packets.
+pub fn observe(status: u32) {
+    if status & (1 << 7) != 0 { RX_STARVED.fetch_add(1, Relaxed); }
+}
+pub fn pressure(bus: &mut impl Bus) {
+    mind::println!("[A733_GMAC] RX RBU OBSERVED={} FIFO OVERFLOW={} CRC={} MMC CONTROL={:08X}", RX_STARVED.load(Relaxed), bus.read(0x7d4), bus.read(0x794), bus.read(0x700));
 }
 pub fn snapshot(bus: &mut impl Bus) {
     let now = bus.now();

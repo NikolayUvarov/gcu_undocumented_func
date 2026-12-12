@@ -106,3 +106,14 @@ present. Otherwise it programs the profile and requests negotiation.
 The MAC and its rings are still reset. A cold PHY still gets the full
 clock sequence. See [the board runs](../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#warm-restart-under-traffic--2026-12-12)
 for the separate steady-state, restart and TCP observations.
+
+## Measuring receive pressure
+
+In a diagnostic build, a counters request also logs DMA channel 0 status
+bit 7 observations before acknowledgement, the RX FIFO overflow register
+(MMC + 0xd4), CRC count and MMC control. A sticky RBU status counts
+observations of descriptor starvation, not lost frames. Compare samples
+from the same start with the MMC reset-on-read setting recorded. The
+software drop count alone cannot show losses ahead of a descriptor.
+Register references include [channel status](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/stmicro/stmmac/dwmac4_dma.h)
+and [MMC offsets](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/stmicro/stmmac/mmc_core.c).
