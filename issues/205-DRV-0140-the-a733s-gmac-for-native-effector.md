@@ -110,3 +110,24 @@ metadata and ping output are archived under
 Physical cable reconnection, normal network Effector and update/recovery
 acceptance criteria remain open. The private Live scope request is recorded
 in `issues/requests-KRN.md` and announced to KRN/EFF at 00:12 UTC.
+
+### Driver-only restart baseline on the installed Live image, 2026-12-12
+
+The simultaneous run passed 600/600 inbound 1472-byte echoes in 60.482 s
+(3.230/11.066/17.887 ms) and 60/60 outbound 1400-byte echoes in 60.613 s
+(9.112/9.741/19.906 ms, operation 12320). A later steady-state run passed
+1500/1500 inbound, 1472 bytes with DF, in 629.499 s (1.950/10.243/17.518 ms).
+Operation 12332 showed zero driver drops.
+
+With that same image, replacing only the GMAC driver over xHCI with
+8b399e615 (SHA-256 95866305d1043e1cac3c3e917f42e4b5273bdfcc8a5f007f52764809819339c6)
+and then restoring the boot driver each recovered without a netstack restart.
+The two 220-echo runs at 200 ms intervals lost 37 and 31 packets respectively.
+Operations 12336/12345 and logs 12337/12340/12346/12349 show DMA stopped,
+ring attached again and the same address confirmed after 12021/12031 ms.
+Zero established connections were held. This measures a driver restart,
+not cable removal, a TCP session or a network agent heartbeat.
+
+The next candidate preserves an already configured YT8531 link on MAC reset
+only with the checked clock, matching local advertisements, completed
+negotiation and a full-duplex partner. Otherwise it still negotiates.

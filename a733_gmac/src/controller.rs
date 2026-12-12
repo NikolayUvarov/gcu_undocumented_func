@@ -80,36 +80,48 @@ impl<B: Bus> Controller<B> {
         self.mdio(0x1e, Some(register))?;
         self.mdio(0x1f, value)
     }
-    fn phy_clock(&mut self) -> Result<(), Error> {
+    fn phy_clock(&mut self) -> Result<bool, Error> {
         let selector = self.mdio(0x1e, None)?;
         let result = (|| {
             for (i, register) in [0xa012, 0x27, 0x0c].into_iter().enumerate() {
                 self.phy_before[i] = self.extended(register, None)?;
             }
             // Qualified YT8531 external 125 MHz clock; vendor Linux's register facts are in hwdocs/a733-gmac.md.
-            self.extended(0xa012, Some(0x00d0))?;
-            for _ in 0..100 { self.bus.sleep(); }
-            self.extended(0x27, Some(self.phy_before[1] & !0x8000))?;
-            self.extended(0x0c, Some(self.phy_before[2] | 6))?;
+            let [clock, sleep, output] = self.phy_before;
+            let ready = clock == 0x00d0 && sleep & 0x8000 == 0 && output & 6 == 6;
+            if !ready {
+                self.extended(0xa012, Some(0x00d0))?;
+                for _ in 0..100 { self.bus.sleep(); }
+                self.extended(0x27, Some(sleep & !0x8000))?;
+                self.extended(0x0c, Some(output | 6))?;
+            }
             for (register, mask, wanted) in [(0xa012, 0xffff, 0x00d0), (0x27, 0x8000, 0), (0x0c, 6, 6)] {
                 if self.extended(register, None)? & mask != wanted { return Err(Error::PhyClock(register)); }
             }
-            Ok(())
+            Ok(ready)
         })();
         let restored = self.mdio(0x1e, Some(selector));
-        result.and(restored.map(|_| ()))
+        let ready = result?;
+        restored?;
+        Ok(ready)
     }
     pub fn start(&mut self, rings: &Rings) -> Result<(), Error> {
         let id = (self.mdio(2, None)? as u32) << 16 | self.mdio(3, None)? as u32;
         if id != PHY_ID { return Err(Error::Phy(id)); }
-        if self.mdio(1, None)? & 8 == 0 { return Err(Error::Negotiation); }
-        self.phy_clock()?;
-        // No pause, offloads, EEE, timestamping, jumbo frames or descriptor chaining.
-        self.mdio(4, Some(0x0141))?;
+        let status = self.mdio(1, None)?;
+        if status & 8 == 0 { return Err(Error::Negotiation); }
+        let clock_ready = self.phy_clock()?;
+        let advertised = self.mdio(4, None)?;
         let gigabit = self.mdio(9, None)?;
-        self.mdio(9, Some(gigabit & !0x0300 | 0x0200))?;
         let control = self.mdio(0, None)?;
-        self.mdio(0, Some(control & !0x4c00 | 0x1200))?;
+        // Preserve a settled link only when the same full-duplex profile survived the MAC reset.
+        let keep = clock_ready && status & 0x34 == 0x24 && control & 0xde80 == 0x1000
+            && advertised == 0x0141 && gigabit & 0x0300 == 0x0200 && self.negotiated()? != 0;
+        if !keep {
+            self.mdio(4, Some(0x0141))?;
+            self.mdio(9, Some(gigabit & !0x0300 | 0x0200))?;
+            self.mdio(0, Some(control & !0x4c00 | 0x1200))?;
+        }
         self.bus.write(0x300, ((self.mac >> 32) as u32 & 0xffff) | (1 << 31));
         self.bus.write(0x304, self.mac as u32);
         self.bus.write(8, 1 << 4); // Receive multicast and broadcast; unicast must match our MAC.
@@ -126,16 +138,19 @@ impl<B: Bus> Controller<B> {
         self.bus.write(0x1120, rings.tx_tail()); self.bus.write(0x1128, rings.initial_rx_tail());
         self.bus.write(0x1104, 8 << 16); self.bus.write(0x1108, (8 << 16) | ((BUFFER as u32) << 1));
         self.running = true;
+        if keep { self.link()?; }
         Ok(())
+    }
+    fn negotiated(&mut self) -> Result<u16, Error> {
+        if self.mdio(10, None)? & 0x800 != 0 { return Ok(1000); }
+        let common = self.mdio(5, None)? & 0x140;
+        Ok(if common & 0x100 != 0 { 100 } else if common & 0x40 != 0 { 10 } else { 0 })
     }
     pub fn link(&mut self) -> Result<u16, Error> {
         if !self.running { return Err(Error::Stopped); }
         let first = self.mdio(1, None)?;
         let status = if first & 4 == 0 && self.speed == 0 { self.mdio(1, None)? } else { first };
-        let speed = if status & 0x24 != 0x24 { 0 }
-            else if self.mdio(10, None)? & 0x800 != 0 { 1000 }
-            else { let common = self.mdio(5, None)? & 0x140;
-                if common & 0x100 != 0 { 100 } else if common & 0x40 != 0 { 10 } else { 0 } };
+        let speed = if status & 0x34 != 0x24 { 0 } else { self.negotiated()? };
         if speed != self.speed {
             self.bus.write(0, 0);
             if speed != 0 {
