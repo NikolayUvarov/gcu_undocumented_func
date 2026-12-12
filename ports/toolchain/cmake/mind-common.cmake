@@ -26,7 +26,9 @@ if(NOT _mind_in_try_compile AND (
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libexpat.a" OR
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libjpeg.a" OR
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libwebp.a" OR
-    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libfreetype.a"
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libfreetype.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libicuuc.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libharfbuzz.a"
 ))
     execute_process(
         COMMAND "${_MIND_TOOLCHAIN_DIR}/build_sysroot.sh" "${MIND_TARGET_ARCH}"

@@ -148,6 +148,41 @@ foreach(_pc_libdir IN ITEMS "${PC_EXPAT_CHECK_LIBDIR}" "${PC_JPEG_CHECK_LIBDIR}"
     endif()
 endforeach()
 
+# 650-DEV-0012: Unmodified CMake `find_package(ICU REQUIRED COMPONENTS uc i18n data)` (`ICU::uc`, `ICU::i18n`,
+# `ICU::data`) and `find_package(harfbuzz REQUIRED)` (`harfbuzz::harfbuzz`), plus `pkg_check_modules`,
+# strictly inside `${MIND_SYSROOT_DIR}`.
+find_package(ICU 75.1 REQUIRED COMPONENTS uc i18n data)
+if(NOT ICU_VERSION STREQUAL "75.1")
+    message(FATAL_ERROR "Expected sysroot ICU_VERSION 75.1, got '${ICU_VERSION}'")
+endif()
+string(FIND "${ICU_INCLUDE_DIRS}" "${MIND_SYSROOT_DIR}" _icu_inc_pos)
+string(FIND "${ICU_UC_LIBRARIES}" "${MIND_SYSROOT_DIR}" _icu_uc_pos)
+string(FIND "${ICU_I18N_LIBRARIES}" "${MIND_SYSROOT_DIR}" _icu_i18n_pos)
+string(FIND "${ICU_DATA_LIBRARIES}" "${MIND_SYSROOT_DIR}" _icu_data_pos)
+if(NOT _icu_inc_pos EQUAL 0 OR NOT _icu_uc_pos EQUAL 0 OR NOT _icu_i18n_pos EQUAL 0 OR NOT _icu_data_pos EQUAL 0)
+    message(FATAL_ERROR "ICU leaked outside MIND sysroot (${MIND_SYSROOT_DIR}): inc='${ICU_INCLUDE_DIRS}' libs='${ICU_LIBRARIES}'")
+endif()
+
+find_package(harfbuzz 9.0 REQUIRED)
+if(NOT harfbuzz_VERSION STREQUAL "9.0.0")
+    message(FATAL_ERROR "Expected sysroot harfbuzz_VERSION 9.0.0, got '${harfbuzz_VERSION}'")
+endif()
+string(FIND "${harfbuzz_INCLUDE_DIR}" "${MIND_SYSROOT_DIR}" _hb_inc_pos)
+string(FIND "${harfbuzz_LIBRARY}" "${MIND_SYSROOT_DIR}" _hb_lib_pos)
+if(NOT _hb_inc_pos EQUAL 0 OR NOT _hb_lib_pos EQUAL 0)
+    message(FATAL_ERROR "harfbuzz leaked outside MIND sysroot (${MIND_SYSROOT_DIR}): inc='${harfbuzz_INCLUDE_DIR}' lib='${harfbuzz_LIBRARY}'")
+endif()
+
+pkg_check_modules(PC_ICU_UC_CHECK REQUIRED IMPORTED_TARGET icu-uc>=75.0)
+pkg_check_modules(PC_ICU_I18N_CHECK REQUIRED IMPORTED_TARGET icu-i18n>=75.0)
+pkg_check_modules(PC_HB_CHECK REQUIRED IMPORTED_TARGET harfbuzz>=9.0)
+foreach(_pc_libdir IN ITEMS "${PC_ICU_UC_CHECK_LIBDIR}" "${PC_ICU_I18N_CHECK_LIBDIR}" "${PC_HB_CHECK_LIBDIR}")
+    string(FIND "${_pc_libdir}" "${MIND_SYSROOT_DIR}" _pc_pos)
+    if(NOT _pc_pos EQUAL 0)
+        message(FATAL_ERROR "pkg-config ICU/harfbuzz leaked outside MIND sysroot: '${_pc_libdir}'")
+    endif()
+endforeach()
+
 add_library(guest_c11_wide STATIC c11_wide_posix.c)
 target_compile_options(guest_c11_wide PRIVATE -O2 -Wall -Wextra)
 
@@ -163,9 +198,13 @@ add_library(guest_codecs_font STATIC codecs_font_check.cpp)
 target_compile_options(guest_codecs_font PRIVATE -O2 -Wall -Wextra)
 target_link_libraries(guest_codecs_font PUBLIC EXPAT::EXPAT JPEG::JPEG WebP::webp Freetype::Freetype PNG::PNG ZLIB::ZLIB)
 
+add_library(guest_icu_hb STATIC icu_hb_check.cpp)
+target_compile_options(guest_icu_hb PRIVATE -O2 -Wall -Wextra)
+target_link_libraries(guest_icu_hb PUBLIC ICU::i18n ICU::uc ICU::data harfbuzz::harfbuzz Freetype::Freetype ZLIB::ZLIB)
+
 add_library(guest_cxx23_fs STATIC cxx23_streams_fs.cpp)
 target_compile_options(guest_cxx23_fs PRIVATE -O2 -Wall -Wextra)
 
 mind_add_executable(cmkguest main.cpp)
 target_compile_options(cmkguest PRIVATE -O2 -Wall -Wextra)
-target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite guest_codecs_font)
+target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite guest_codecs_font guest_icu_hb)

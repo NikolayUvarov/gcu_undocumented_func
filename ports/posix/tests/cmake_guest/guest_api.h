@@ -10,6 +10,7 @@ int run_cxx23_chrono_streams_filesystem(void);
 int run_zlib_sysroot_checks(void);
 int run_png_and_sqlite_sysroot_checks(void);
 int run_codecs_and_freetype_sysroot_checks(void);
+int run_icu_and_harfbuzz_sysroot_checks(void);
 
 #ifdef __cplusplus
 }

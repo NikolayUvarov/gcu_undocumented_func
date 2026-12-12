@@ -16,6 +16,8 @@ EXPAT_DIR="${PORTS_DIR}/expat"
 LIBJPEG_DIR="${PORTS_DIR}/libjpeg"
 LIBWEBP_DIR="${PORTS_DIR}/libwebp"
 FREETYPE_DIR="${PORTS_DIR}/freetype"
+ICU_DIR="${PORTS_DIR}/icu"
+HARFBUZZ_DIR="${PORTS_DIR}/harfbuzz"
 
 ARCHS=()
 while [[ $# -gt 0 ]]; do
@@ -277,6 +279,120 @@ Version: 26.2.20
 Requires.private: zlib
 Libs: -L\${libdir} -lfreetype
 Cflags: -I\${includedir}
+EOF
+
+    # Build first-party safe-Rust `libicuuc.a` + companion `libicui18n.a` / `libicudata.a` (`ports/icu/`, 650-DEV-0012).
+    "${SCRIPT_DIR}/mind-cargo" staticlib \
+        --arch "${arch}" \
+        --manifest-path "${ICU_DIR}/Cargo.toml" \
+        -o "${sysroot}/lib/libicuuc.a"
+
+    icu_obj_dir="${TMPDIR:-/tmp}/mind-icu-stubs-${arch}-$$"
+    mkdir -p "${icu_obj_dir}"
+    "${SCRIPT_DIR}/mind-cc" --target="${arch}-unknown-mind" -fPIE -fno-plt \
+        -c "${ICU_DIR}/stubs/icui18n_stub.c" -o "${icu_obj_dir}/icui18n_stub.o"
+    "${SCRIPT_DIR}/mind-cc" --target="${arch}-unknown-mind" -fPIE -fno-plt \
+        -c "${ICU_DIR}/stubs/icudata_stub.c" -o "${icu_obj_dir}/icudata_stub.o"
+    rm -f "${sysroot}/lib/libicui18n.a" "${sysroot}/lib/libicudata.a"
+    "${SCRIPT_DIR}/mind-ar" rcs "${sysroot}/lib/libicui18n.a" "${icu_obj_dir}/icui18n_stub.o"
+    "${SCRIPT_DIR}/mind-ranlib" "${sysroot}/lib/libicui18n.a"
+    "${SCRIPT_DIR}/mind-ar" rcs "${sysroot}/lib/libicudata.a" "${icu_obj_dir}/icudata_stub.o"
+    "${SCRIPT_DIR}/mind-ranlib" "${sysroot}/lib/libicudata.a"
+    rm -rf "${icu_obj_dir}"
+
+    mkdir -p "${sysroot}/include/unicode"
+    for icuh in uvernum.h utypes.h uchar.h utf8.h utf16.h ustring.h unorm2.h ubidi.h ubrk.h ucnv.h uloc.h; do
+        cp "${ICU_DIR}/include/unicode/${icuh}" "${sysroot}/include/unicode/${icuh}"
+    done
+
+    cat > "${sysroot}/lib/pkgconfig/icu-uc.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: icu-uc
+Description: MIND Core first-party International Components for Unicode (Common & Data, ICU 75.1 ABI)
+Version: 75.1
+Libs: -L\${libdir} -licuuc -licudata
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/pkgconfig/icu-i18n.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: icu-i18n
+Description: MIND Core first-party International Components for Unicode (Internationalization, ICU 75.1 ABI)
+Version: 75.1
+Requires: icu-uc
+Libs: -L\${libdir} -licui18n -licuuc -licudata
+Cflags: -I\${includedir}
+EOF
+
+    # Build first-party safe-Rust `libharfbuzz.a` (`ports/harfbuzz/`, 650-DEV-0012).
+    "${SCRIPT_DIR}/mind-cargo" staticlib \
+        --arch "${arch}" \
+        --manifest-path "${HARFBUZZ_DIR}/Cargo.toml" \
+        -o "${sysroot}/lib/libharfbuzz.a"
+
+    mkdir -p "${sysroot}/include/harfbuzz" "${sysroot}/lib/cmake/harfbuzz"
+    for hbh in hb-version.h hb.h hb-ft.h hb-ot.h; do
+        cp "${HARFBUZZ_DIR}/include/harfbuzz/${hbh}" "${sysroot}/include/harfbuzz/${hbh}"
+    done
+
+    cat > "${sysroot}/lib/pkgconfig/harfbuzz.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: harfbuzz
+Description: MIND Core first-party HarfBuzz OpenType text shaping engine (HarfBuzz 9.0 ABI)
+Version: 9.0.0
+Requires.private: freetype2
+Libs: -L\${libdir} -lharfbuzz -lfreetype
+Cflags: -I\${includedir}/harfbuzz -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/cmake/harfbuzz/harfbuzzConfig.cmake" <<'EOF'
+get_filename_component(_HB_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+get_filename_component(_HB_PREFIX "${_HB_CMAKE_DIR}/../../.." REALPATH)
+
+set(harfbuzz_FOUND TRUE)
+set(HARFBUZZ_FOUND TRUE)
+set(harfbuzz_VERSION "9.0.0")
+set(harfbuzz_INCLUDE_DIR "${_HB_PREFIX}/include/harfbuzz")
+set(harfbuzz_INCLUDE_DIRS "${_HB_PREFIX}/include/harfbuzz;${_HB_PREFIX}/include")
+set(harfbuzz_LIBRARY "${_HB_PREFIX}/lib/libharfbuzz.a")
+set(harfbuzz_LIBRARIES "${_HB_PREFIX}/lib/libharfbuzz.a;${_HB_PREFIX}/lib/libfreetype.a")
+
+if(NOT TARGET harfbuzz::harfbuzz)
+    add_library(harfbuzz::harfbuzz STATIC IMPORTED)
+    set_target_properties(harfbuzz::harfbuzz PROPERTIES
+        IMPORTED_LOCATION "${harfbuzz_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${harfbuzz_INCLUDE_DIRS}"
+        INTERFACE_LINK_LIBRARIES "${_HB_PREFIX}/lib/libfreetype.a"
+    )
+endif()
+EOF
+
+    cat > "${sysroot}/lib/cmake/harfbuzz/harfbuzzConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "9.0.0")
+if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+    if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "9" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
+        set(PACKAGE_VERSION_COMPATIBLE TRUE)
+    else()
+        set(PACKAGE_VERSION_COMPATIBLE FALSE)
+    endif()
+    if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+    endif()
+endif()
 EOF
 
     cat > "${sysroot}/bin/pkg-config" <<EOF

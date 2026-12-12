@@ -63,6 +63,12 @@ mod mind_libwebp;
 #[path = "../ports/freetype/src/lib.rs"]
 #[allow(dead_code)]
 mod mind_freetype;
+#[path = "../ports/icu/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_icu;
+#[path = "../ports/harfbuzz/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_harfbuzz;
 
 use arena::{ArenaManager, SlabSource, ARENA_BYTES, PAGE_SIZE};
 use format_c::{format_args_slice, PrintfArg};
@@ -951,6 +957,383 @@ fn repo_root() -> PathBuf {
     fs::canonicalize(&raw).unwrap_or(raw)
 }
 
+fn test_icu_and_harfbuzz_host() {
+    use core::ffi::{c_char, c_uint};
+    use mind_harfbuzz::ot::{hb_tag, HB_DIRECTION_RTL, HB_SCRIPT_HEBREW};
+    use mind_harfbuzz::{
+        hb_blob_create, hb_blob_destroy, hb_buffer_add_utf8, hb_buffer_clear_contents,
+        hb_buffer_create, hb_buffer_destroy, hb_buffer_get_direction, hb_buffer_get_glyph_infos,
+        hb_buffer_get_glyph_positions, hb_buffer_get_script, hb_buffer_guess_segment_properties,
+        hb_face_create, hb_face_destroy, hb_feature_from_string, hb_feature_t, hb_font_create,
+        hb_font_destroy, hb_font_set_scale, hb_ot_layout_has_glyph_classes,
+        hb_ot_layout_has_positioning, hb_ot_layout_has_substitution, hb_shape,
+    };
+    use mind_icu::{
+        u_charDigitValue, u_charMirror, u_charType, u_strFoldCase, u_strFromUTF8, u_strToUTF8,
+        ubidi_close, ubidi_getDirection, ubidi_getLevelAt, ubidi_getLogicalRun, ubidi_open,
+        ubidi_setPara, ubidi_writeReordered, ubrk_close, ubrk_first, ubrk_getRuleStatus, ubrk_next,
+        ubrk_open, ucnv_close, ucnv_fromUChars, ucnv_open, ucnv_toUChars, uloc_toLanguageTag,
+        unorm2_getNFCInstance, unorm2_getNFDInstance, unorm2_getNFKCInstance, unorm2_isNormalized,
+        unorm2_normalize, uscript_getScript, UErrorCode, U_BUFFER_OVERFLOW_ERROR,
+        U_INVALID_CHAR_FOUND, U_ZERO_ERROR,
+    };
+
+    unsafe {
+        // 1. ICU character properties, UTF-8/16 conversions, case folding, normalization, bidi, breaks, converters
+        assert_eq!(u_charType(b'Z' as i32), 1);
+        assert_eq!(u_charType(0x0301), 6);
+        assert_eq!(u_charDigitValue(0x0667), 7);
+        assert_eq!(u_charMirror(b'[' as i32), b']' as i32);
+
+        let mut err: UErrorCode = U_ZERO_ERROR;
+        assert_eq!(uscript_getScript(b'A' as i32, &mut err), 25); // Latin
+        assert_eq!(uscript_getScript(0x05E9, &mut err), 19); // Hebrew
+        assert_eq!(uscript_getScript(0x0628, &mut err), 2); // Arabic
+        assert_eq!(err, U_ZERO_ERROR);
+
+        // Invalid UTF-8 rejected cleanly
+        let bad_utf8 = [0xFFu8, 0xFEu8];
+        let mut dlen = 0i32;
+        let mut u16_buf = [0u16; 16];
+        assert!(u_strFromUTF8(
+            u16_buf.as_mut_ptr(),
+            16,
+            &mut dlen,
+            bad_utf8.as_ptr() as *const c_char,
+            2,
+            &mut err,
+        )
+        .is_null());
+        assert_eq!(err, U_INVALID_CHAR_FOUND);
+
+        // Preflight + astral UTF-8 <-> UTF-16
+        err = U_ZERO_ERROR;
+        let rocket = "A\u{1F680}B";
+        u_strFromUTF8(
+            core::ptr::null_mut(),
+            0,
+            &mut dlen,
+            rocket.as_ptr() as *const c_char,
+            rocket.len() as i32,
+            &mut err,
+        );
+        assert_eq!(err, U_BUFFER_OVERFLOW_ERROR);
+        assert_eq!(dlen, 4);
+        err = U_ZERO_ERROR;
+        assert!(!u_strFromUTF8(
+            u16_buf.as_mut_ptr(),
+            16,
+            &mut dlen,
+            rocket.as_ptr() as *const c_char,
+            rocket.len() as i32,
+            &mut err,
+        )
+        .is_null());
+        assert_eq!(err, U_ZERO_ERROR);
+        assert_eq!(&u16_buf[..4], &[b'A' as u16, 0xD83D, 0xDE80, b'B' as u16]);
+
+        let mut u8_back = [0u8; 16];
+        let mut u8_len = 0i32;
+        assert!(!u_strToUTF8(
+            u8_back.as_mut_ptr() as *mut c_char,
+            16,
+            &mut u8_len,
+            u16_buf.as_ptr(),
+            dlen,
+            &mut err,
+        )
+        .is_null());
+        assert_eq!(&u8_back[..(u8_len as usize)], rocket.as_bytes());
+
+        // Case folding: "Straße" -> "strasse"
+        let strasse: [u16; 6] = [b'S' as u16, b't' as u16, b'r' as u16, b'a' as u16, 0x00DF, b'e' as u16];
+        let mut folded = [0u16; 12];
+        let flen = u_strFoldCase(folded.as_mut_ptr(), 12, strasse.as_ptr(), 6, 0, &mut err);
+        assert_eq!(err, U_ZERO_ERROR);
+        assert_eq!(
+            &folded[..(flen as usize)],
+            &[b's' as u16, b't' as u16, b'r' as u16, b'a' as u16, b's' as u16, b's' as u16, b'e' as u16]
+        );
+
+        // NFC / NFD / NFKC normalization
+        let nfc = unorm2_getNFCInstance(&mut err);
+        let nfd = unorm2_getNFDInstance(&mut err);
+        let nfkc = unorm2_getNFKCInstance(&mut err);
+        let nfd_in: [u16; 8] = [b'e' as u16, 0x0301, b'a' as u16, 0x0302, 0x0323, 0x1100, 0x1161, 0x11A8];
+        let mut nfc_buf = [0u16; 12];
+        let nfc_len = unorm2_normalize(nfc, nfd_in.as_ptr(), 8, nfc_buf.as_mut_ptr(), 12, &mut err);
+        assert_eq!(err, U_ZERO_ERROR);
+        assert_eq!(&nfc_buf[..(nfc_len as usize)], &[0x00E9, 0x1EAD, 0xAC01]);
+        assert_eq!(unorm2_isNormalized(nfc, nfc_buf.as_ptr(), nfc_len, &mut err), 1);
+
+        let mut nfd_out = [0u16; 12];
+        let nfd_len = unorm2_normalize(nfd, nfc_buf.as_ptr(), nfc_len, nfd_out.as_mut_ptr(), 12, &mut err);
+        assert_eq!(
+            &nfd_out[..(nfd_len as usize)],
+            &[b'e' as u16, 0x0301, b'a' as u16, 0x0323, 0x0302, 0x1100, 0x1161, 0x11A8]
+        );
+
+        let lig_in: [u16; 3] = [0xFB03, 0x00B2, 0x2122]; // "ﬃ²™"
+        let mut nfkc_buf = [0u16; 12];
+        let nfkc_len = unorm2_normalize(nfkc, lig_in.as_ptr(), 3, nfkc_buf.as_mut_ptr(), 12, &mut err);
+        assert_eq!(
+            &nfkc_buf[..(nfkc_len as usize)],
+            &[b'f' as u16, b'f' as u16, b'i' as u16, b'2' as u16, b'T' as u16, b'M' as u16]
+        );
+
+        // UAX #9 Bidi: "Hi (של)!"
+        let bidi_in: [u16; 8] = [b'H' as u16, b'i' as u16, b' ' as u16, b'(' as u16, 0x05E9, 0x05DC, b')' as u16, b'!' as u16];
+        let bidi = ubidi_open();
+        ubidi_setPara(bidi, bidi_in.as_ptr(), 8, 0xFE, core::ptr::null_mut(), &mut err);
+        assert_eq!(err, U_ZERO_ERROR);
+        assert_eq!(ubidi_getDirection(bidi), 2); // UBIDI_MIXED
+        let mut rlim = 0i32;
+        let mut rlvl = 99u8;
+        ubidi_getLogicalRun(bidi, 0, &mut rlim, &mut rlvl);
+        assert_eq!((rlim, rlvl), (4, 0));
+        assert_eq!(ubidi_getLevelAt(bidi, 4), 1);
+        assert_eq!(ubidi_getLevelAt(bidi, 5), 1);
+        let mut reord = [0u16; 12];
+        let reord_len = ubidi_writeReordered(bidi, reord.as_mut_ptr(), 12, 2, &mut err);
+        assert_eq!(reord_len, 8);
+        assert_eq!(&reord[4..6], &[0x05DC, 0x05E9]);
+        ubidi_close(bidi);
+
+        // UAX #29 Word & Grapheme break iteration
+        let wtext: [u16; 8] = [b'e' as u16, 0x0301, b' ' as u16, b'4' as u16, b'2' as u16, b'!' as u16, 0, 0];
+        let gbi = ubrk_open(0, b"en\0".as_ptr() as *const c_char, wtext.as_ptr(), 6, &mut err);
+        assert_eq!(ubrk_first(gbi), 0);
+        assert_eq!(ubrk_next(gbi), 2); // "e\u0301" stays 1 grapheme cluster!
+        ubrk_close(gbi);
+
+        let wbi = ubrk_open(1, b"en\0".as_ptr() as *const c_char, wtext.as_ptr(), 6, &mut err);
+        assert_eq!(ubrk_first(wbi), 0);
+        assert_eq!(ubrk_next(wbi), 2);
+        assert_eq!(ubrk_getRuleStatus(wbi), 200); // UBRK_WORD_LETTER
+        assert_eq!(ubrk_next(wbi), 3);
+        assert_eq!(ubrk_next(wbi), 5);
+        assert_eq!(ubrk_getRuleStatus(wbi), 100); // UBRK_WORD_NUMBER
+        ubrk_close(wbi);
+
+        // `ucnv_*` & `uloc_*`
+        let cnv = ucnv_open(b"UTF-16BE\0".as_ptr() as *const c_char, &mut err);
+        assert_eq!(err, U_ZERO_ERROR);
+        let be_bytes = [0x00u8, 0xE9u8, 0x05u8, 0xE9u8];
+        let mut cnv_u16 = [0u16; 4];
+        let cu_len = ucnv_toUChars(cnv, cnv_u16.as_mut_ptr(), 4, be_bytes.as_ptr() as *const c_char, 4, &mut err);
+        assert_eq!(&cnv_u16[..(cu_len as usize)], &[0x00E9, 0x05E9]);
+        let mut be_out = [0u8; 8];
+        let bo_len = ucnv_fromUChars(cnv, be_out.as_mut_ptr() as *mut c_char, 8, cnv_u16.as_ptr(), cu_len, &mut err);
+        assert_eq!(&be_out[..(bo_len as usize)], &be_bytes);
+        ucnv_close(cnv);
+
+        let mut ltag = [0u8; 32];
+        let lt_len = uloc_toLanguageTag(
+            b"sr_Cyrl_RS\0".as_ptr() as *const c_char,
+            ltag.as_mut_ptr() as *mut c_char,
+            32,
+            1,
+            &mut err,
+        );
+        assert_eq!(&ltag[..(lt_len as usize)], b"sr-Cyrl-RS");
+
+        // 2. HarfBuzz OpenType SFNT (`GDEF` + `GSUB` `liga` + `GPOS` `kern` & `mark` + RTL Hebrew)
+        fn pu16(b: &mut Vec<u8>, v: u16) {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+        fn pi16(b: &mut Vec<u8>, v: i16) {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+        fn pu32(b: &mut Vec<u8>, v: u32) {
+            b.extend_from_slice(&v.to_be_bytes());
+        }
+
+        let mut head = Vec::new();
+        pu32(&mut head, 0x0001_0000);
+        pu32(&mut head, 0x0001_0000);
+        pu32(&mut head, 0);
+        pu32(&mut head, 0x5F0F_3CF5);
+        pu16(&mut head, 0x000B);
+        pu16(&mut head, 1000);
+        head.resize(54, 0);
+
+        let mut maxp = Vec::new();
+        pu32(&mut maxp, 0x0001_0000);
+        pu16(&mut maxp, 9);
+        maxp.resize(32, 0);
+
+        let mut hhea = Vec::new();
+        pu32(&mut hhea, 0x0001_0000);
+        pi16(&mut hhea, 800);
+        pi16(&mut hhea, -200);
+        pi16(&mut hhea, 100);
+        pu16(&mut hhea, 640);
+        hhea.resize(34, 0);
+        pu16(&mut hhea, 9);
+
+        let advs: [u16; 9] = [500, 360, 280, 580, 640, 620, 0, 560, 500];
+        let mut hmtx = Vec::new();
+        for &a in &advs {
+            pu16(&mut hmtx, a);
+            pi16(&mut hmtx, 0);
+        }
+
+        let mut cmap = Vec::new();
+        pu16(&mut cmap, 0);
+        pu16(&mut cmap, 1);
+        pu16(&mut cmap, 3);
+        pu16(&mut cmap, 10);
+        pu32(&mut cmap, 12);
+        pu16(&mut cmap, 12);
+        pu16(&mut cmap, 0);
+        pu32(&mut cmap, 16 + 7 * 12);
+        pu32(&mut cmap, 0);
+        pu32(&mut cmap, 7);
+        for &(cp, gid) in &[
+            (0x0041u32, 4u32),
+            (0x0056, 5),
+            (0x0066, 1),
+            (0x0069, 2),
+            (0x0301, 6),
+            (0x05DC, 8),
+            (0x05E9, 7),
+        ] {
+            pu32(&mut cmap, cp);
+            pu32(&mut cmap, cp);
+            pu32(&mut cmap, gid);
+        }
+
+        let mut gdef = Vec::new();
+        for &w in &[1u16, 0, 12, 0, 0, 0, 1, 1, 8, 1, 1, 2, 1, 1, 3, 1, 1] {
+            pu16(&mut gdef, w);
+        }
+
+        let mut gsub = Vec::new();
+        pu16(&mut gsub, 1);
+        pu16(&mut gsub, 0);
+        pu16(&mut gsub, 10);
+        pu16(&mut gsub, 12);
+        pu16(&mut gsub, 26);
+        pu16(&mut gsub, 0);
+        pu16(&mut gsub, 1);
+        pu32(&mut gsub, hb_tag(b'l', b'i', b'g', b'a'));
+        for &w in &[8u16, 0, 1, 0, 1, 4, 4, 0x0008, 1, 8, 1, 18, 1, 8, 1, 4, 3, 2, 2, 1, 1, 1] {
+            pu16(&mut gsub, w);
+        }
+
+        let mut gpos = Vec::new();
+        pu16(&mut gpos, 1);
+        pu16(&mut gpos, 0);
+        pu16(&mut gpos, 10);
+        pu16(&mut gpos, 12);
+        pu16(&mut gpos, 26);
+        pu16(&mut gpos, 0);
+        pu16(&mut gpos, 1);
+        pu32(&mut gpos, hb_tag(b'k', b'e', b'r', b'n'));
+        for &w in &[8u16, 0, 1, 0, 1, 4, 2, 0x0008, 1, 8, 1, 18, 0x0004, 0, 1, 12, 1, 5] {
+            pu16(&mut gpos, w);
+        }
+        pi16(&mut gpos, -100);
+        for &w in &[1u16, 1, 4] {
+            pu16(&mut gpos, w);
+        }
+
+        let tables: &[(u32, &[u8])] = &[
+            (hb_tag(b'G', b'D', b'E', b'F'), &gdef),
+            (hb_tag(b'G', b'P', b'O', b'S'), &gpos),
+            (hb_tag(b'G', b'S', b'U', b'B'), &gsub),
+            (hb_tag(b'c', b'm', b'a', b'p'), &cmap),
+            (hb_tag(b'h', b'e', b'a', b'd'), &head),
+            (hb_tag(b'h', b'h', b'e', b'a'), &hhea),
+            (hb_tag(b'h', b'm', b't', b'x'), &hmtx),
+            (hb_tag(b'm', b'a', b'x', b'p'), &maxp),
+        ];
+        let mut sfnt = Vec::new();
+        pu32(&mut sfnt, 0x0001_0000);
+        pu16(&mut sfnt, tables.len() as u16);
+        pu16(&mut sfnt, 128);
+        pu16(&mut sfnt, 3);
+        pu16(&mut sfnt, 0);
+        let mut off = (12 + tables.len() * 16) as u32;
+        for &(tag, data) in tables {
+            pu32(&mut sfnt, tag);
+            pu32(&mut sfnt, 0);
+            pu32(&mut sfnt, off);
+            pu32(&mut sfnt, data.len() as u32);
+            off += ((data.len() as u32) + 3) & !3;
+        }
+        for &(_, data) in tables {
+            sfnt.extend_from_slice(data);
+            while (sfnt.len() & 3) != 0 {
+                sfnt.push(0);
+            }
+        }
+
+        let blob = hb_blob_create(
+            sfnt.as_ptr() as *const c_char,
+            sfnt.len() as c_uint,
+            0,
+            core::ptr::null_mut(),
+            None,
+        );
+        let face = hb_face_create(blob, 0);
+        hb_blob_destroy(blob);
+        assert_eq!(hb_ot_layout_has_glyph_classes(face), 1);
+        assert_eq!(hb_ot_layout_has_substitution(face), 1);
+        assert_eq!(hb_ot_layout_has_positioning(face), 1);
+
+        let font = hb_font_create(face);
+        hb_font_set_scale(font, 1000, 1000); // 1:1 design units
+
+        let buf = hb_buffer_create();
+        let text = b"fiA\xCC\x81V\0";
+        hb_buffer_add_utf8(buf, text.as_ptr() as *const c_char, -1, 0, -1);
+        hb_shape(font, buf, core::ptr::null(), 0);
+        let mut gcount: c_uint = 0;
+        let infos = core::slice::from_raw_parts(hb_buffer_get_glyph_infos(buf, &mut gcount), gcount as usize);
+        let pos = core::slice::from_raw_parts(hb_buffer_get_glyph_positions(buf, &mut gcount), gcount as usize);
+        assert_eq!(gcount, 4);
+        assert_eq!(
+            [infos[0].codepoint, infos[1].codepoint, infos[2].codepoint, infos[3].codepoint],
+            [3, 4, 6, 5]
+        );
+        assert_eq!(pos[0].x_advance, 580);
+        assert_eq!(pos[1].x_advance, 540); // 640 - 100 GPOS PairPos across mark!
+        assert_eq!(pos[2].x_advance, 0);
+
+        let mut no_liga = hb_feature_t {
+            tag: 0,
+            value: 0,
+            start: 0,
+            end: 0,
+        };
+        assert_eq!(
+            hb_feature_from_string(b"-liga\0".as_ptr() as *const c_char, -1, &mut no_liga),
+            1
+        );
+        hb_buffer_clear_contents(buf);
+        hb_buffer_add_utf8(buf, text.as_ptr() as *const c_char, -1, 0, -1);
+        hb_shape(font, buf, &no_liga, 1);
+        let infos2 = core::slice::from_raw_parts(hb_buffer_get_glyph_infos(buf, &mut gcount), gcount as usize);
+        assert_eq!(gcount, 5);
+        assert_eq!([infos2[0].codepoint, infos2[1].codepoint], [1, 2]);
+
+        hb_buffer_clear_contents(buf);
+        hb_buffer_add_utf8(buf, b"\xD7\xA9\xD7\x9C\0".as_ptr() as *const c_char, -1, 0, -1);
+        hb_buffer_guess_segment_properties(buf);
+        assert_eq!(hb_buffer_get_direction(buf), HB_DIRECTION_RTL);
+        assert_eq!(hb_buffer_get_script(buf), HB_SCRIPT_HEBREW);
+        hb_shape(font, buf, core::ptr::null(), 0);
+        let infos3 = core::slice::from_raw_parts(hb_buffer_get_glyph_infos(buf, &mut gcount), gcount as usize);
+        assert_eq!(gcount, 2);
+        assert_eq!([infos3[0].codepoint, infos3[1].codepoint], [8, 7]);
+
+        hb_buffer_destroy(buf);
+        hb_font_destroy(font);
+        hb_face_destroy(face);
+    }
+}
+
 fn test_cross_toolchain_c11_and_cxx23_elfs() {
     let root = repo_root();
     let base_out = env::var_os("MIND_TEST_OUT")
@@ -1260,6 +1643,7 @@ fn run_all_posix_host_checks() {
     test_libpng_codec_filters_adam7_and_transforms();
     test_sqlite_c_abi_transactions_joins_and_journal_recovery();
     test_expat_jpeg_webp_and_freetype_host_codecs();
+    test_icu_and_harfbuzz_host();
     test_cross_toolchain_c11_and_cxx23_elfs();
 }
 

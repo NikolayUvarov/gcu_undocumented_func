@@ -1,0 +1,43 @@
+# 650-DEV-0012 — First-party ICU (`libicuuc.a` / `libicui18n.a` / `libicudata.a`) and HarfBuzz (`libharfbuzz.a`) Unicode & OpenType shaping ports (`ports/icu/`, `ports/harfbuzz/`) — done
+
+**Type:** ported sysroot Unicode & text-shaping libraries (`ports/icu/`, `ports/harfbuzz/`, `ports/toolchain/`) · **Owner:** `DEV` (`agy/650-DEV-0012-sysroot-harfbuzz-and-icu`) · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([650-DEV-0007](650-DEV-0007-sysroot-zlib-and-cmake-package-discovery.done), [650-DEV-0011](650-DEV-0011-sysroot-freetype-font-engine.done)) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 3; prerequisite foundation for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-9.1, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+Modern web engines, JavaScript engines, and internationalized text renderers ([264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md)) rely on two core libraries in their sysroot dependency graph:
+
+1. **ICU (`ICU::uc`, `ICU::i18n`, `ICU::data`, `<unicode/*.h>`):** discovered via CMake's `find_package(ICU REQUIRED COMPONENTS uc i18n data)` or `pkg-config icu-uc icu-i18n` for Unicode character properties, scripts & East Asian width, UTF-8/UTF-16/UTF-32 conversions, NFC/NFD/NFKC/NFKD normalization (`unorm2_*`), UAX #9 bidirectional paragraph layout (`ubidi_*`), UAX #14/#29 grapheme/word/line/sentence break iteration (`ubrk_*`), charset conversion (`ucnv_*`), and locale/BCP-47 tag canonicalization (`uloc_*`).
+2. **HarfBuzz (`harfbuzz::harfbuzz`, `<harfbuzz/{hb,hb-ft,hb-ot}.h>`):** discovered via CMake's `find_package(harfbuzz REQUIRED)` or `pkg-config harfbuzz` for shaping Unicode runs against OpenType font tables (`cmap`, `hmtx`, `kern`, `GDEF`, `GSUB` single/multiple/ligature substitutions, `GPOS` single/pair kerning & mark-to-base positioning, and RTL buffer reversal) over FreeType 2 (`hb_ft_font_create*`).
+
+Implementing both libraries as first-party `#![no_std]` + `alloc` Rust `staticlib` crates (`#![forbid(unsafe_code)]` across Unicode normalization/bidi/breaks and OpenType table parsing/shaping) keeps untrusted web text and OpenType layout processing memory-safe, shares `libmind_posix.a`'s single heap, and avoids external tarball or `THIRD_PARTY.md` overhead.
+
+## Plan
+
+1. **`ports/icu/` (`libicuuc.a`, `libicui18n.a`, `libicudata.a`, `<unicode/{uvernum,utypes,uchar,utf8,utf16,ustring,unorm2,ubidi,ubrk,ucnv,uloc}.h>`, `icu-uc.pc`, `icu-i18n.pc`):**
+   - Implement `#![forbid(unsafe_code)]` Unicode properties, UTF-8/16/32 codecs, UAX #15 NFC/NFD/NFKC/NFKD normalization (Hangul Jamo + recursive canonical/compatibility decomposition + canonical ordering + blocked-starter composition), UAX #9 Bidirectional Algorithm (`ubidi_setPara`, `ubidi_getLogicalRun`, `ubidi_getVisualRun`, `ubidi_writeReordered`), UAX #14/#29 grapheme/word/line/sentence break iteration, `ucnv_*` (`UTF-8`, `US-ASCII`, `ISO-8859-1`, `UTF-16LE/BE`, `UTF-32LE/BE`), and `uloc_*` BCP-47 helpers in `ports/icu/src/unicode_core.rs` + C ABI exports in `ports/icu/src/lib.rs`.
+2. **`ports/harfbuzz/` (`libharfbuzz.a`, `<harfbuzz/{hb-version,hb,hb-ft,hb-ot}.h>`, `harfbuzz.pc`, `harfbuzzConfig.cmake`):**
+   - Implement `#![forbid(unsafe_code)]` OpenType layout parser and shaper (`ports/harfbuzz/src/ot.rs`: `head`, `maxp`, `hhea`, `hmtx`, `cmap` 0/4/12, `kern` 0, `GDEF` `GlyphClassDef`, `GSUB` Single/Multiple/Ligature/Extension with `IGNORE_MARKS`, `GPOS` Single/Pair/MarkBase/Extension, `hb_feature_t` overrides, and `HB_DIRECTION_RTL` mirroring & visual run reversal) and HarfBuzz 9.0.0 C ABI + `hb-ft` bridge (`FT_Load_Sfnt_Table` / `FT_Face` metrics) in `ports/harfbuzz/src/lib.rs`.
+3. **Sysroot staging & CMake + QEMU verification (`x86_64` and `aarch64`):**
+   - Stage `libicuuc.a`, `libicui18n.a`, `libicudata.a`, `libharfbuzz.a`, headers, `.pc` files, and `lib/cmake/harfbuzz/*.cmake` in `ports/toolchain/build_sysroot.sh`.
+   - Extend `ports/posix/tests/cmake_guest/` (`cmkguest.elf`), `tests/posix_host.rs`, and `tests/qemu_smoke.py --suites posix` to verify unmodified `find_package(ICU REQUIRED COMPONENTS uc i18n data)` and `find_package(harfbuzz REQUIRED)` + end-to-end Unicode normalization, RTL bidi runs, OpenType `GSUB`/`GPOS` shaping, and FreeType glyph rendering on both `x86_64` and `aarch64`.
+
+## Acceptance criteria
+
+- [x] `ports/toolchain/build_sysroot.sh --all` builds and stages `libicuuc.a`, `libicui18n.a`, `libicudata.a`, `libharfbuzz.a`, headers, `.pc` files, and `harfbuzzConfig.cmake` for both `x86_64` and `aarch64` with empty `git status --porcelain`.
+- [x] Unmodified CMake `find_package(ICU REQUIRED COMPONENTS uc i18n data)` (`ICU::uc`, `ICU::i18n`, `ICU::data`), `find_package(harfbuzz REQUIRED)` (`harfbuzz::harfbuzz`), and `pkg_check_modules` resolve strictly inside `ports/target/sysroot/<arch>/` without touching host `/usr`.
+- [x] Host unit tests (`tests/posix_host.rs`) and end-to-end QEMU execution (`cmkguest` in `--suites posix` on both `x86_64` and `aarch64`) pass NFC/NFD/NFKC normalization, UAX #9 RTL bidi runs, UAX #29 break iteration, OpenType `GSUB` ligature / `GPOS` kerning & mark-to-base shaping, RTL Hebrew shaping, and FreeType rendering with zero faults and full kernel heap reclamation.
+
+## Resolution
+
+- Implemented `ports/icu/` (`libicuuc.a` + companion `libicui18n.a` & `libicudata.a`, `<unicode/{uvernum,utypes,uchar,utf8,utf16,ustring,unorm2,ubidi,ubrk,ucnv,uloc}.h>`, `icu-uc.pc`, `icu-i18n.pc`):
+  - `ports/icu/src/unicode_core.rs` (`#![forbid(unsafe_code)]`): Unicode general categories, scripts, East Asian width, bidi character classes, combining classes, case/fold/mirror mappings, UTF-8/UTF-16/UTF-32 codecs, UAX #15 NFC/NFD/NFKC/NFKD normalization (Hangul Jamo + recursive canonical/compatibility decompositions + canonical ordering + blocked-starter composition), UAX #9 Bidirectional Algorithm (`X1..X8`, `W1..W7`, `N1..N2`, `I1..I2`, `L1..L2` visual run reordering & mirroring), UAX #14/#29 grapheme/word/line/sentence break iteration, and `UTF-8`/`US-ASCII`/`ISO-8859-1`/`UTF-16LE/BE`/`UTF-32LE/BE` charset codecs.
+  - `ports/icu/src/lib.rs`: ICU 75.1 C ABI over `libmind_posix.a`'s unified heap.
+- Implemented `ports/harfbuzz/` (`libharfbuzz.a`, `<harfbuzz/{hb-version,hb,hb-ft,hb-ot}.h>`, `harfbuzz.pc`, `harfbuzzConfig.cmake`):
+  - `ports/harfbuzz/src/ot.rs` (`#![forbid(unsafe_code)]`): OpenType SFNT/TTC parser and text shaper (`head`, `maxp`, `hhea`, `hmtx`, `cmap` formats 0/4/12, `kern` format 0, `GDEF` `GlyphClassDef`, `GSUB` Single/Multiple/Ligature/Extension with `IGNORE_MARKS`, `GPOS` Single/Pair/MarkBase/Extension, `hb_feature_t` range overrides, and `HB_DIRECTION_RTL` mirroring & visual buffer reversal).
+  - `ports/harfbuzz/src/lib.rs`: HarfBuzz 9.0.0 C ABI + `hb-ft` bridge reading tables via `FT_Load_Sfnt_Table` and scaling from `FT_Face->size->metrics`.
+- Staged both packages into `ports/target/sysroot/<x86_64|aarch64>/` via `ports/toolchain/build_sysroot.sh` and `ports/toolchain/cmake/mind-common.cmake`.
+- Verified in `tests/ports_boundary_host.rs`, `tests/posix_host.rs` (including the Clang 14 `-std=gnu++2b` CMake regression build), `ports/posix/tests/cmake_guest/icu_hb_check.cpp`, and `tests/qemu_smoke.py --suites posix` on both `x86_64` (4 CPUs) and `aarch64` (4 CPUs) (`MC-12.1`).
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0007](650-DEV-0007-sysroot-zlib-and-cmake-package-discovery.done), [650-DEV-0011](650-DEV-0011-sysroot-freetype-font-engine.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).
