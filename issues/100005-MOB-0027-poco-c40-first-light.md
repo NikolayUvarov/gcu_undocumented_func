@@ -337,3 +337,9 @@ The phone went on to fastboot normally. These three writes to an unknown PMIC pe
 - slave 0's peripheral 0x55 put back to 0 while it still holds run 2's values, with its type and subtype shown;
 - the top_crg divider read back;
 - the first 28 SD commands and each clock and bus change shown with the host's registers.
+
+Run 3 (`62e4bb9e…`) ran at 09:41–09:43 UTC and came back to fastboot by itself, but its screen was not seen. Run 4 (`13d3e160…`, U-Boot `7cff3dbf…`) adds two things:
+- 15 s on screen after the card's lines;
+- a summary of the card (`mmc info` and the partitions, or "the card did not answer") under the facts during the 60 s countdown.
+
+It ran once unseen (09:45–09:47 UTC), came back to fastboot, and waits there to be run again while the screen is photographed.
