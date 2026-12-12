@@ -2,9 +2,10 @@
 #![no_main]
 // link (800-LNK-0003): MIND Core's end of MIND Link, the slave of linkproto (docs/link/protocol.md) over usb_serial's
 // port (idl/serial.wit, SLOT_DEV0). Its authority is what init grants (MC-2.3): files only in data/link/ (a vfs client
-// confined there, SLOT_VFS), the system log through a reading log client (SLOT_LOG), an application's loader client
-// (SLOT_LOADER) and no console. init passes link.conf's words as arguments, of which link reads only `baud=<rate>` and
-// `address=<n>` (conf.rs); none, or no link.conf, serves at 460800 bit/s. No word limits the cable (801-LNK-0044, the
+// confined there, SLOT_VFS; ram:link/ on a live boot, 205-KRN-0346), the system log through a reading log client (SLOT_LOG),
+// an application's loader client (SLOT_LOADER) and no console. init passes link.conf's words as arguments, of which link
+// reads only `baud=<rate>` and `address=<n>`, and its own `files=<directory>` (conf.rs); none, or no link.conf, serves
+// at 460800 bit/s. No word limits the cable (801-LNK-0044, the
 // maintainer's decision of 2026-11-14): it starts programs from data/link/ (800-LNK-0009) and built-in ones by name,
 // lends them the network, the Wi-Fi station and the system monitor, takes shell lines, restarts the machine on REBOOT,
 // replaces a service and posts the master's key events (800-LNK-0032) wherever init granted it the client each needs.
@@ -14,7 +15,7 @@ mod conf;
 mod names;
 mod refusal;
 
-use linkproto::app::{FileService, Files, RunOutput, COMMAND_MAX, EXIT_UNKNOWN, RUN_ENDED, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
+use linkproto::app::{FileService, Files, RunOutput, COMMAND_MAX, EXIT_UNKNOWN, NOTE_VOLATILE, RUN_ENDED, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
 use linkproto::endpoint::{channel, code, kind};
 use linkproto::{Line, Service, Slave};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_READ, CAP_WRITE, SLOT_CONSOLE, SLOT_DEV0, SLOT_DISPLAY, SLOT_FILE, SLOT_INPUT, SLOT_LIFECYCLE, SLOT_NETPOLICY, SLOT_NETWORK, SLOT_SHELL, SLOT_SYSINFO, SLOT_VFS, SLOT_WIFI};
@@ -451,7 +452,7 @@ impl Store {
         if firmware && !holds(SLOT_FILE) { return Err(code::UNSUPPORTED); }
         if !firmware && !holds(SLOT_VFS) { return Err(refuse(Fault::NoPlace, kind)); }
         if firmware != self.firmware {
-            if firmware { fs::use_scope(Endpoint(SLOT_FILE), names::FIRMWARE) } else { fs::use_scope(Endpoint(SLOT_VFS), DIR) }
+            if firmware { fs::use_scope(Endpoint(SLOT_FILE), names::FIRMWARE) } else { fs::use_scope_at(Endpoint(SLOT_VFS), DIR, files()) }
             self.firmware = firmware;
         }
         Ok(())
@@ -685,9 +686,9 @@ impl Files for Store {
         let mut buf = [0u8; names::PATH_MAX];
         // A plain name (`wifi`, `netcheck`) is a built-in program, which the loader finds by name (800-LNK-0012).
         if !name.contains('/') && !name.contains('.') { return programs().start(name, args); }
-        // The loader starts programs from data/link/ alone.
+        // The loader starts programs from link's directory alone, where init put it (ram:link/ on a live boot, 205-KRN-0346).
         if names::firmware(name) { return Err(code::DENIED); }
-        programs().start(names::path(name, &mut buf), args)
+        programs().start(names::path_at(files(), name, &mut buf), args)
     }
 
     fn reboot(&mut self) -> Result<(), u8> { programs().reboot() }
@@ -797,6 +798,9 @@ fn address() -> u8 {
     })
 }
 
+/// Where link's files are: init's `files=` word, data/link/ without one (205-KRN-0346).
+fn files() -> &'static str { conf::files(mind::process::args_str(), DIR) }
+
 /// What init granted link, said once, and the endpoint its programs' output comes to: no word in link.conf is asked.
 fn prepare_programs() {
     let p = programs();
@@ -809,7 +813,7 @@ fn prepare_programs() {
     match Endpoint::create().and_then(|inbox| Ok((inbox, ipc::mint(inbox.0, CAP_WRITE, 0, 0)?, ipc::mint(inbox.0, CAP_READ, 0, 0)?))) {
         Ok((inbox, output, notices)) => {
             (p.inbox, p.output, p.notices) = (Some(inbox), output, notices);
-            mind::println!("[LINK] PROGRAMS IN data/link/ AND BUILT-IN ONES BY NAME MAY BE STARTED");
+            mind::println!("[LINK] PROGRAMS IN {}/ AND BUILT-IN ONES BY NAME MAY BE STARTED", files());
         }
         Err(e) => mind::println!("[LINK] NO ENDPOINT FOR PROGRAMS' OUTPUT ({:?}): NONE WILL BE STARTED", e),
     }
@@ -819,14 +823,19 @@ mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("link — MIND Link's end on this machine for mindlink and effector485 on another, over a serial converter: files in data/link/ and its directories, the system log, programs, and what init grants it (the shell's lines, reboot, replace, keys); link.conf sets only its rate and address, 460800 bit/s without one (800-LNK-0003, 801-LNK-0044).");
     let endpoint = Endpoint(SLOT_DEV0);
-    fs::use_scope(Endpoint(SLOT_VFS), DIR);
+    // link names its files data/link/…; init's scope may stand elsewhere (205-KRN-0346).
+    fs::use_scope_at(Endpoint(SLOT_VFS), DIR, files());
     // The rate link.conf names, else 460800, then 115200: a rate the line refuses is said and the next one tried.
     let (rates, count) = conf::rates(mind::process::args_str());
     let (mut tried, mut said) = (0, false);
     loop {
         let Some(&baud) = rates[..count].get(tried) else { mind::println!("[LINK] THE CONVERTER MAKES NONE OF THE RATES TRIED: NOT SERVING"); return };
         match serial::configure(endpoint, baud) {
-            Ok(Ok(actual)) => { mind::println!("[LINK] SERVING data/link/ AND THE LOG AT {} BIT/S (THE CONVERTER MAKES {})", baud, actual); break; }
+            Ok(Ok(actual)) => {
+                let gone = if conf::volatile(files()) { " (IN MEMORY: GONE AT THE NEXT BOOT)" } else { "" };
+                mind::println!("[LINK] SERVING {}/{} AND THE LOG AT {} BIT/S (THE CONVERTER MAKES {})", files(), gone, baud, actual);
+                break;
+            }
             Ok(Err(serial::Error::Invalid)) => { mind::println!("[LINK] {} BIT/S IS NOT A RATE THE CONVERTER MAKES", baud); tried += 1; }
             Ok(Err(_)) => { if !said { mind::println!("[LINK] WAITING FOR A SERIAL CONVERTER"); said = true; } mind::time::sleep(1000); }
             // No usb_serial behind the slot: started by hand, not by init.
@@ -837,6 +846,8 @@ fn main(_info: &'static BootInfo) {
     let store: &'static mut Store = unsafe { &mut *core::ptr::addr_of_mut!(STORE) };
     let mut service = Logged(FileService::new(store));
     service.0.set_name("MIND Core link");
+    // Files in memory: the hello says so after the name, for mindlink and effector485 to show (205-LNK-0058).
+    if conf::volatile(files()) { service.0.set_note(NOTE_VOLATILE); }
     let mut slave = Slave::new(Port { endpoint, pending: [0; 4096], at: 0, len: 0 });
     slave.address = address();
     if slave.address != 0 { mind::println!("[LINK] ADDRESS {} ON A SHARED LINE: ONLY FRAMES TO IT ARE ANSWERED", slave.address); }

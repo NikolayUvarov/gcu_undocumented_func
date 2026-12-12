@@ -80,7 +80,7 @@ Each operation has:
 
 | Kind | Fields | Does |
 |---|---|---|
-| `hello` | — | the other end's name and protocol |
+| `hello` | — | the other end's name and protocol, then the note it gives after its name (`; files in memory, gone at the next boot` from MIND Core's `link` on a live boot, 205-LNK-0058) |
 | `put` | `file` (a path on this machine), `name`, `force` | sends a file. `name` is the other end's (default: the file's own name), its directories made when missing; skipped when the other end holds the same bytes, unless `force` |
 | `get` | `name`, `file` | fetches a file, checked by SHA-256 |
 | `list` | `name` | a directory's listing; the top without `name` |
@@ -116,7 +116,7 @@ JSON over HTTP, as Effector's:
 | `GET /api/v1/operations`, `?status=active`, `&agent_id=<machine>` | all, or those not ended, or one machine's, without their output |
 | `GET /api/v1/operations/output?id=<id>&from=<n>` | the output from byte `n`: `text`, `from`, `next`, `status` |
 | `POST /api/v1/operations/cancel` with `operation_id`, `idempotency_key`, `reason` | the operation. A queued one is cancelled at once; a running one when the daemon next reaches it |
-| `GET /api/v1/endpoints` | each machine on the cable: `agent_id`, `address`, `online`, `name`, `last_seen`, `error`, `queued`, `running`; the line's `mode`, `link` or `console` (below); for a machine that does not answer, `hello_held`: why it gets no hello now, `typed`, `printing` or `null` (below); the cable's bytes since the daemon started, `sent_bytes` and `received_bytes`; its lease, `reservation` (`null` when there is none) |
+| `GET /api/v1/endpoints` | each machine on the cable: `agent_id`, `address`, `online`, `name` (its hello's name and protocol, and the note after its name where it gives one: `MIND Core link, protocol 1; files in memory, gone at the next boot`), `last_seen`, `error`, `queued`, `running`; the line's `mode`, `link` or `console` (below); for a machine that does not answer, `hello_held`: why it gets no hello now, `typed`, `printing` or `null` (below); the cable's bytes since the daemon started, `sent_bytes` and `received_bytes`; its lease, `reservation` (`null` when there is none) |
 | `GET`, `POST`, `PATCH`, `DELETE /api/v1/terminal-reservations` | the lease on the machine (below) |
 | `GET /api/v1/api-key` | `valid`: the key is right |
 | `GET /api/v1/version` | `api_version`, `program`; `kinds`, each with its `required` fields and whether it only `reads`; `changes`, what each version brought |
