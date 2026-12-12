@@ -34,7 +34,7 @@ The request's proposal, with the network track's decisions:
    - The exception goes by the program name the loader reports, as every line does.
    - The documentation says it is as strong as that name.
 5. **The grant says where the proxy is:**
-   - `idl/socket.wit` 2.14 adds `grant-proxy`, which gives the proxy's address and port, or none;
+   - `idl/socket.wit` 2.15 adds `grant-proxy` (2.14 is loopback, 104000-NET-0122), which gives the proxy's address and port, or none;
    - there is none outside the mode, and none for the proxy's or `effector`'s grant;
    - the broker gives it to the stack with the grant's rules, so no other file names the proxy.
 6. **Turning the mode on by a change** (`netpolicy add`):
