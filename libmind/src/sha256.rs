@@ -107,6 +107,7 @@ fn compress(state: &mut [u32; 8], block: &[u8; BLOCK]) {
 }
 
 // x86's SHA extensions (310-STO-0058), as Linux's arch/x86/crypto/sha256_ni_asm.S uses them: two rounds an instruction.
+// Its rounds are adapted from that file, Copyright(c) 2015 Intel Corporation, BSD-3-Clause (THIRD_PARTY.md).
 // On the platform's soft-float target the compiler never uses an XMM register, so the asm names its own without
 // declaring them; the kernel saves them with every task's state (xsave or fxsave). On a host they are declared.
 #[cfg(target_arch = "x86_64")]

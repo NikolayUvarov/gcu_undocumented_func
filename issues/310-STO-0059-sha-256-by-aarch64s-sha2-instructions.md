@@ -2,7 +2,7 @@
 
 **Type:** library (`libmind` `sha256`) · **Owner:** `STO` track · **Priority:** P2 · **Status:** open (2026-12-11) · **Blocked by:** a bit of `BootInfo.cpu_features` for SHA2, asked of KRN in [requests-KRN.md](requests-KRN.md) (2026-12-11) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.2, MC-12.1, MC-12.2
 
-Split from [310-STO-0058](310-STO-0058-sha-256-by-the-processors-instructions.md), which did x86.
+Split from [310-STO-0058](../issues-done/310-STO-0058-sha-256-by-the-processors-instructions.done), which did x86.
 
 ## Problem
 
@@ -30,5 +30,5 @@ Split from [310-STO-0058](310-STO-0058-sha-256-by-the-processors-instructions.md
 
 ## Related
 
-- [310-STO-0058](310-STO-0058-sha-256-by-the-processors-instructions.md): x86's SHA extensions.
+- [310-STO-0058](../issues-done/310-STO-0058-sha-256-by-the-processors-instructions.done): x86's SHA extensions.
 - [310](310-the-index-on-the-medium.md): scale.

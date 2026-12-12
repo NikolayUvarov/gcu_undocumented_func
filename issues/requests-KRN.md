@@ -106,7 +106,7 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 
 **Why STO cannot read it.** At EL0, `MRS` of an ID register is undefined: the program would fault.
 
-**What it is for.** With the bit, `libmind`'s SHA-256 would hash by `SHA256H`, `SHA256H2`, `SU0` and `SU1`, two rounds an instruction, as it now does by x86's SHA extensions ([310-STO-0058](310-STO-0058-sha-256-by-the-processors-instructions.md)), where a program reads CPUID itself.
+**What it is for.** With the bit, `libmind`'s SHA-256 would hash by `SHA256H`, `SHA256H2`, `SU0` and `SU1`, two rounds an instruction, as it now does by x86's SHA extensions ([310-STO-0058](../issues-done/310-STO-0058-sha-256-by-the-processors-instructions.done)), where a program reads CPUID itself.
 - The kernel already keeps the V registers with every task's state (`context.rs`), so nothing else is asked.
 - **Who gains:**
   - QEMU's `-cpu max`, the aarch64 suites' processor, where the store's 4 MiB object took over 240 s to check on the slowest gate machine;
