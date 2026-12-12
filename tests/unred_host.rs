@@ -174,7 +174,7 @@ fn host_retry_as_unred_rs_reads_it_and_only_requests_with_no_body() {
 fn a_reverse_proxys_request_goes_on_with_its_route() {
     let r = head::routed(b"POST /app/x?q=1 HTTP/1.1\r\nHost: Site.test:8080\r\nX-Forwarded-For: 6.6.6.6\r\nConnection: keep-alive, X-Hop\r\nX-Hop: 1\r\nContent-Length: 3\r\n\r\n").unwrap();
     assert_eq!((r.host, r.target), ("Site.test:8080", "/app/x?q=1"));
-    assert_eq!(String::from_utf8(r.upstream("/x?q=1", "backend.test:7443", "10.0.2.2")).unwrap(),
+    assert_eq!(String::from_utf8(r.upstream("/x?q=1", "backend.test:7443", "10.0.2.2", "http")).unwrap(),
                "POST /x?q=1 HTTP/1.1\r\nHost: backend.test:7443\r\nContent-Length: 3\r\nX-Forwarded-For: 10.0.2.2\r\nX-Forwarded-Host: Site.test:8080\r\n\
 X-Forwarded-Proto: http\r\nConnection: close\r\n\r\n", "the client's own X-Forwarded-For is not passed on");
     let status = |h: &[u8]| head::routed(h).err().map(|e| e.status);
@@ -182,4 +182,38 @@ X-Forwarded-Proto: http\r\nConnection: close\r\n\r\n", "the client's own X-Forwa
     assert_eq!(status(b"GET / HTTP/1.1\r\n\r\n"), Some(400), "HTTP/1.1 without Host");
     assert_eq!(status(b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"), Some(400), "two Hosts");
     assert_eq!(status(b"GET / HTTP/1.0\r\n\r\n"), None, "HTTP/1.0 may name no Host");
+    let tls = head::routed(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").unwrap().upstream("/", "b", "10.0.2.2", "https");
+    assert!(String::from_utf8(tls).unwrap().contains("\r\nX-Forwarded-Proto: https\r\n"), "behind the TLS frontend");
+}
+
+#[test]
+fn listen_http_redirects_to_the_first_https_port() {
+    // unred-rs's redirect_location: the same host, 443 left unsaid, the path and query kept.
+    assert_eq!(head::redirect(b"GET /a/b?x=1 HTTP/1.1\r\nHost: site.test:8080\r\n\r\n", 8443).unwrap(), "https://site.test:8443/a/b?x=1");
+    assert_eq!(head::redirect(b"GET / HTTP/1.1\r\nHost: site.test\r\n\r\n", 443).unwrap(), "https://site.test/");
+    assert_eq!(head::redirect(b"GET / HTTP/1.1\r\nHost: 10.0.2.15\r\n\r\n", 443).unwrap(), "https://10.0.2.15/");
+    let status = |h: &[u8]| head::redirect(h, 443).err().map(|e| e.status);
+    assert_eq!(status(b"GET / HTTP/1.0\r\n\r\n"), Some(400), "nowhere to send it without Host");
+    assert_eq!(status(b"GET / HTTP/1.1\r\nHost: a/b\r\n\r\n"), Some(400), "not a name");
+    assert_eq!(status(b"GET / HTTP/1.1\r\nHost: evil.test@x\r\n\r\n"), Some(400), "not a name");
+}
+
+#[test]
+fn the_tls_frontend_keys_and_the_sockets_they_take() {
+    let c = config::Config::parse(br#"{"listen-proxy-http":":8080","listen-https":[":8443"],"listen-http":":8081","rules":{"":"http://a"}}"#).unwrap();
+    let r = c.reverse.unwrap();
+    assert_eq!((r.ports.clone(), r.https.clone(), r.redirect.clone()), (vec![8080], vec![8443], vec![8081]));
+    let https_only = config::Config::parse(br#"{"listen-https":":8443","rules":{"":"http://a"}}"#).unwrap();
+    assert!(https_only.reverse.is_some(), "listen-https alone serves the routes");
+    let why = |t: &[u8]| { let e = config::Config::parse(t).unwrap_err(); (e.key, e.why) };
+    assert_eq!(why(br#"{"listen-https":":8443","certs":{"_":{"cert":"c.pem","key":"k.pem"}}}"#).0, "certs", "a key in a file is not taken");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","listen-http":":8081"}"#), ("listen-http".into(), "is an HTTPS redirect and requires listen-https".into()));
+    assert_eq!(why(br#"{"listen-proxy-http":":8443","listen-https":":8443"}"#), ("listen-https".into(), "a port named twice".into()));
+    assert_eq!(why(br#"{"listen-https":[":1",":2",":3"]}"#), ("listen-https".into(), "more than 2 listeners".into()));
+    assert_eq!(why(br#"{"listen-https":7}"#).1, "of the wrong type");
+    // 6 listeners take 6 of the 8 sockets: one connection; with the probes' socket too, none.
+    let six = br#"{"forwardProxy":{"listen":":3128"},"listen-proxy-http":[":1",":2"],"listen-https":":3","listen-http":[":4",":5"],"rules":{"":"http://p"}"#;
+    assert!(config::Config::parse(&[&six[..], b"}"].concat()).is_ok());
+    let probed = [&six[..], br#","balancerHealth":{"active":{"enabled":true}}}"#].concat();
+    assert_eq!(why(&probed).1, "the listeners leave no socket for a connection (8 a client)");
 }

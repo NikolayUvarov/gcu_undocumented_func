@@ -5,7 +5,10 @@
 //!   `{"listen": ":3128", "allow": ["host[:port]", …], "deny": […], "connections": 3, "idleSeconds": 300}`;
 //! - `listen-proxy-http`, `rules`, `rulesURL` and `balancer-weight`, the reverse proxy over plain HTTP, as `unred-rs`
 //!   reads them (its README and docs/balancer.md);
-//! - `balancerHealth` (passive and active) and `host-retry`, as `unred-rs` reads them.
+//! - `balancerHealth` (passive and active) and `host-retry`, as `unred-rs` reads them;
+//! - `listen-https`, the reverse proxy's TLS frontend through `tls`'s server role, and `listen-http`, its redirect to
+//!   HTTPS. `certs` is refused: the frontend presents the device certificate (or `tlsserver.pem`'s chain for the device
+//!   key), whose key never leaves the key service; a key in a file, as `unred-rs` reads one, is not taken.
 use crate::json::{walk_with, Kind};
 use crate::routing::{PoolSpec, Router};
 use crate::rules::{Pattern, Rules};
@@ -17,19 +20,23 @@ pub const PATTERNS_MAX: usize = 256;
 /// Connections the forward proxy holds at once, at most: each takes two of the 8 sockets `netstack` gives a client,
 /// beside its listener.
 pub const CONNECTIONS_MAX: usize = 3;
-/// Plain listeners of the reverse proxy, at most: each is a socket of the 8.
+/// Listeners of each kind of the reverse proxy (`listen-proxy-http`, `listen-https`, `listen-http`), at most: each is a
+/// socket of the 8.
 pub const LISTENERS_MAX: usize = 2;
+/// Sockets `netstack` gives a client.
+pub const SOCKETS: usize = 8;
 /// Rules, `rulesURL` paths and pools, each at most.
 pub const ROUTES_MAX: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forward { pub port: u16, pub rules: Rules, pub connections: usize, pub idle_s: u32 }
 
-/// The reverse proxy: the ports `listen-proxy-http` names, the route table, and `balancerHealth`'s passive part.
+/// The reverse proxy: the ports `listen-proxy-http`, `listen-https` and `listen-http` name, the route table, and
+/// `balancerHealth`'s passive part.
 #[derive(Debug)]
 /// `host-retry`: how many times a request with no body is sent again after its upstream could not be reached;
 /// `active`: `balancerHealth.active` when enabled.
-pub struct Reverse { pub ports: Vec<u16>, pub router: Router, pub health: Option<crate::health::Passive>, pub active: Option<crate::health::Active>, pub host_retry: u32 }
+pub struct Reverse { pub ports: Vec<u16>, pub https: Vec<u16>, pub redirect: Vec<u16>, pub router: Router, pub health: Option<crate::health::Passive>, pub active: Option<crate::health::Active>, pub host_retry: u32 }
 
 #[derive(Debug, Default)]
 pub struct Config { pub forward: Option<Forward>, pub reverse: Option<Reverse> }
@@ -43,9 +50,11 @@ fn refused(key: &[u8], why: &str) -> Refused { Refused { key: String::from_utf8_
 fn note(key: &[u8]) -> bool { key.starts_with(b"comment") || key.ends_with(b"-OFF") }
 
 // `unred-rs`'s keys this port does not take yet (README.md, MIGRATION.md): named apart from unknown keys.
-const NOT_YET: [&str; 21] = ["regExpRules", "cache", "websocketMaxMessageBytes", "passthroughDAV",
+const NOT_YET: [&str; 18] = ["regExpRules", "cache", "websocketMaxMessageBytes", "passthroughDAV",
     "webdavResponseMode", "clientTLS", "backendTLS", "certExpiry", "rateLimit", "abuse", "trafficBudget", "alerts", "unRedAdmin",
-    "selfUpdate", "fsAuth", "http3", "listen-https", "listen-http", "certs", "disable-http2", "configs"];
+    "selfUpdate", "fsAuth", "http3", "disable-http2", "configs"];
+/// The listener keys, in the order of `Role::Listen`'s index.
+const LISTEN_KEYS: [&[u8]; 3] = [b"listen-proxy-http", b"listen-https", b"listen-http"];
 
 fn number(text: &[u8]) -> Option<u64> {
     if text.is_empty() || text.len() > 10 || !text.iter().all(u8::is_ascii_digit) { return None; }
@@ -75,12 +84,13 @@ impl Config {
     pub fn parse(source: &[u8]) -> Result<Config, Refused> {
         // What each value is to us, by its index.
         #[derive(Clone, Copy, PartialEq)]
-        enum Role { Root, Forward, Allow, Deny, Ignored, Other, Listen, Rules, Urls, Weights, Front(usize), Tier(usize, bool), Health, Passive, Active, Expect }
+        enum Role { Root, Forward, Allow, Deny, Ignored, Other, Listen(usize), Rules, Urls, Weights, Front(usize), Tier(usize, bool), Health, Passive, Active, Expect }
         let mut roles: Vec<Role> = Vec::new();
         let (mut forward, mut port, mut connections, mut idle) = (false, None, CONNECTIONS_MAX, 300u32);
         let mut rules = Rules::default();
-        let (mut ports, mut routes, mut urls, mut pools): (Vec<u16>, Vec<(String, String)>, Vec<(String, String)>, Vec<PoolRead>) = Default::default();
-        let mut listen_seen = false;
+        let (mut routes, mut urls, mut pools): (Vec<(String, String)>, Vec<(String, String)>, Vec<PoolRead>) = Default::default();
+        let mut listening: [Vec<u16>; 3] = Default::default(); // by LISTEN_KEYS
+        let mut listen_seen = [false; 3];
         let (mut health, mut max_fails, mut fail_timeout) = (false, 0u64, 0u64);
         let (mut active, mut probe_path, mut interval, mut timeout) = (false, String::new(), 0u64, 0u64);
         let (mut statuses, mut expect_body): (Vec<u64>, Vec<u8>) = Default::default();
@@ -97,8 +107,15 @@ impl Config {
                 Some(Role::Root) if note(v.key) => Role::Ignored,
                 Some(Role::Root) => match (v.key, v.kind) {
                     (b"forwardProxy", Kind::Object) => { forward = true; Role::Forward }
-                    (b"listen-proxy-http", Kind::String) => { listen_seen = true; match listen(v.text) { Some(p) => ports.push(p), None => error = fail(v.key, "not :PORT or A.B.C.D:PORT") }; Role::Other }
-                    (b"listen-proxy-http", Kind::Array) => { listen_seen = true; Role::Listen }
+                    (k, kind @ (Kind::String | Kind::Array)) if LISTEN_KEYS.contains(&k) => {
+                        let i = LISTEN_KEYS.iter().position(|l| *l == k).unwrap_or(0);
+                        listen_seen[i] = true;
+                        if kind == Kind::Array { Role::Listen(i) } else {
+                            match listen(v.text) { Some(p) => listening[i].push(p), None => error = fail(v.key, "not :PORT or A.B.C.D:PORT") }
+                            Role::Other
+                        }
+                    }
+                    (b"certs", _) => { error = fail(v.key, "not ported: the https listeners present the device certificate, or tlsserver.pem's chain for the device key, which never leaves the key service"); Role::Other }
                     (b"rules", Kind::Object) => Role::Rules,
                     (b"rulesURL", Kind::Object) => Role::Urls,
                     (b"balancer-weight", Kind::Object) => Role::Weights,
@@ -107,12 +124,12 @@ impl Config {
                         match v.text { b"-1" => host_retry = 0, b"0" => host_retry = 3, t => match number(t) { Some(n @ 1..=100) => host_retry = n as u32, _ => error = fail(v.key, "must be -1 (no retry), 0 (default 3) or 1..=100") } }
                         Role::Other
                     }
-                    (b"forwardProxy" | b"listen-proxy-http" | b"rules" | b"rulesURL" | b"balancer-weight" | b"balancerHealth" | b"host-retry", _) => { error = fail(v.key, "of the wrong type"); Role::Other }
+                    (b"forwardProxy" | b"listen-proxy-http" | b"listen-https" | b"listen-http" | b"rules" | b"rulesURL" | b"balancer-weight" | b"balancerHealth" | b"host-retry", _) => { error = fail(v.key, "of the wrong type"); Role::Other }
                     (k, _) if NOT_YET.iter().any(|n| n.as_bytes() == k) => { error = fail(k, "not ported to MIND Core yet"); Role::Other }
                     (k, _) => { error = fail(k, "an unknown key"); Role::Other }
                 },
-                Some(Role::Listen) => {
-                    match (v.kind, listen(v.text)) { (Kind::String, Some(p)) => ports.push(p), _ => error = fail(b"listen-proxy-http", "not :PORT or A.B.C.D:PORT") }
+                Some(Role::Listen(i)) => {
+                    match (v.kind, listen(v.text)) { (Kind::String, Some(p)) => listening[i].push(p), _ => error = fail(LISTEN_KEYS[i], "not :PORT or A.B.C.D:PORT") }
                     Role::Other
                 }
                 Some(table @ (Role::Rules | Role::Urls)) => {
@@ -234,11 +251,23 @@ impl Config {
         } else { None };
         if let Some(p) = pools.iter().find(|p| p.flat && p.tiered) { return Err(refused(p.front.as_bytes(), "a pool is flat or in tiers (primary, backup), not both")); }
         let routed = !routes.is_empty() || !urls.is_empty() || !pools.is_empty();
-        if listen_seen && ports.is_empty() { return Err(refused(b"listen-proxy-http", "names no port")); }
-        if ports.len() > LISTENERS_MAX { return Err(refused(b"listen-proxy-http", "more than 2 listeners")); }
-        if ports.iter().enumerate().any(|(i, p)| ports[..i].contains(p) || forward.as_ref().is_some_and(|f| f.port == *p)) { return Err(refused(b"listen-proxy-http", "a port named twice")); }
-        let reverse = if routed || !ports.is_empty() {
-            if ports.is_empty() { return Err(refused(b"rules", "the routes have no listener (listen-proxy-http)")); }
+        for i in 0..3 {
+            if listen_seen[i] && listening[i].is_empty() { return Err(refused(LISTEN_KEYS[i], "names no port")); }
+            if listening[i].len() > LISTENERS_MAX { return Err(refused(LISTEN_KEYS[i], "more than 2 listeners")); }
+        }
+        let [ports, https, redirect] = listening;
+        let all: Vec<u16> = forward.iter().map(|f| f.port).chain(ports.iter().chain(&https).chain(&redirect).copied()).collect();
+        if let Some(i) = (0..all.len()).find(|&i| all[..i].contains(&all[i])) {
+            // The key that names it the second time, by its place in `all`.
+            let at = i - forward.is_some() as usize;
+            let key = if at < ports.len() { LISTEN_KEYS[0] } else if at < ports.len() + https.len() { LISTEN_KEYS[1] } else { LISTEN_KEYS[2] };
+            return Err(refused(key, "a port named twice"));
+        }
+        if !redirect.is_empty() && https.is_empty() { return Err(refused(b"listen-http", "is an HTTPS redirect and requires listen-https")); }
+        // Each listener is a socket of the 8, a connection two, the active probes one: at least one connection is left.
+        if all.len() + active as usize + 2 > SOCKETS { return Err(refused(b"", "the listeners leave no socket for a connection (8 a client)")); }
+        let reverse = if routed || !ports.is_empty() || !https.is_empty() {
+            if ports.is_empty() && https.is_empty() { return Err(refused(b"rules", "the routes have no listener (listen-proxy-http)")); }
             let rule_refs: Vec<(&str, &str)> = routes.iter().map(|(k, t)| (k.as_str(), t.as_str())).collect();
             let url_refs: Vec<(&str, &str)> = urls.iter().map(|(k, t)| (k.as_str(), t.as_str())).collect();
             let specs = pools.iter().map(|p| PoolSpec {
@@ -251,7 +280,7 @@ impl Config {
             let active = if active {
                 Some(crate::health::Active::new(&probe_path, interval, timeout, &statuses, &expect_body).map_err(|e| refused(b"balancerHealth.active", e))?)
             } else { None };
-            Some(Reverse { ports, router, health, active, host_retry })
+            Some(Reverse { ports, https, redirect, router, health, active, host_retry })
         } else { None };
         if forward.is_none() && reverse.is_none() { return Err(refused(b"", "no listener: forwardProxy or listen-proxy-http")); }
         Ok(Config { forward, reverse })
