@@ -65,7 +65,7 @@ The H616 EMAC's binding is the model: `sun8i_emac` in `init/src/main.rs`, with t
   - MOB's note on the pin controller's node summary (ten interrupts, so `NODE_MORE` while its one MMIO range is complete) belongs to 205-KRN-0344's actual-tree fixture.
 - 100004-KRN-0305: the H616 EMAC's binding.
 
-## Progress — 2026-12-12
+## Initial implementation checkpoint — 2026-12-12
 
 The exact-tuple binding, image and service registration, handoff 47, fixed setup
 lists, retained DMA and reset-before-clear restart path are implemented on
@@ -97,3 +97,15 @@ The new driver applies its MAC start list over the unchanged qualified clocks.
 CCU/pin writes remain bootstrap-only; broad Platform privilege is not retained.
 A host model covers completed/stuck reset and unknown hardware. Native
 replacement with this correction is pending. KRN was notified at 23:36 UTC.
+
+### Native restart and repeated boot observed — 2026-12-12
+
+The retained-MAC reset implementation in 665cf9bb2 passed native replacement
+operations 12278, 12282 and 12285: bounded DMA stop was logged before restart,
+then the driver's shared ring and link recovered. PHY-clock correction
+92ac1eed6 subsequently enabled DHCP and bidirectional traffic. The next
+installed image also obtained DHCP at 16.720 s without replacement (12298).
+Exact binary hashes and traffic results are in 205-DRV-0140. The earlier
+"replacement pending" checkpoint above is superseded by these observations.
+KRN's review of the private syscfg mapping and the reset plan remains pending;
+none of these observations closes the long-run/recovery criteria by itself.
