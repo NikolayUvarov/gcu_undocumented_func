@@ -32,3 +32,13 @@ fn the_address_is_the_only_other_word() {
     assert_eq!(address("address=248"), Err("248"));
     assert_eq!(address("address=x"), Err("x"));
 }
+
+#[test]
+fn init_says_where_the_files_are() {
+    assert_eq!(files("", "data/link"), "data/link", "no word: data/link/");
+    assert_eq!(files("baud=460800 files=data/link", "data/link"), "data/link");
+    assert_eq!(files("address=2 files=ram:link", "data/link"), "ram:link", "a live boot (205-KRN-0346)");
+    assert_eq!(files("files= baud=9600", "data/link"), "data/link", "an empty word names nothing");
+    assert!(volatile("ram:link") && volatile("RAM:link"));
+    assert!(!volatile("data/link") && !volatile("ram") && !volatile("tram:link"));
+}
