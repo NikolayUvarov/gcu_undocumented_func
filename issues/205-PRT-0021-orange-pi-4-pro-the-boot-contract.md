@@ -1,6 +1,6 @@
 # 205-PRT-0021 — Orange Pi 4 Pro (A733): the boot contract
 
-**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-10: native shell, eight CPUs and firmware-assisted DWC3 observed; full UART trace pending) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-12: NVMe Live trial via SD firmware, 3440x1440 EDID, native USB and wired DHCP observed) · **Blocked by:** [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -212,3 +212,31 @@ This is a packaging omission, not an identified wm filesystem failure.
 adds the supplied desktop and optional memory policy explicitly at the shared
 root, reads them back from the completed ISO and records their hashes beside
 the binaries. It does not write devices or claim persistent native storage.
+
+### Network trial packaging — 2026-12-12
+
+The 205-DRV-0140 installed Live image had no flow grant or server
+configuration, even though its cable and Ethernet worked. The board
+packager now accepts an explicit pinned token-none endpoint for a
+heartbeat-only trial and an independent netbench peer. It reads back
+the resulting policy and configuration from the ISO, and hashes the
+slot's GMAC and network services. No command policy or agent identity
+is copied. The request for Live private state remains open with KRN/EFF.
+
+On the 8bfd4fefe trial the agent got the endpoint grant, read the owner's
+configuration and could not persist its machine record. The gateway could
+not write its audit. The new explicit `--link-only` trial keeps the console
+and omits maintenance and remote updates while qualifying the wired link.
+This avoids starting those services until they have writable scopes.
+
+### Cable-only trial on NVMe — 2026-12-12
+
+Verified b4431abd1 and fc21ab225 on the board with the link console and
+a bounded benchmark grant. The latter logged manifest 3ff3588e6c218734,
+54 checked images, 3440x1440 and the preferred EDID mode, a working xHCI
+console, EHCI1 input polling and native Ethernet. The first returned to
+Ubuntu via an ordinary cable reboot (12625), with the trial disarmed.
+The second is a one-shot trial using the same unchanged firmware and DTB.
+[Exact image identities](205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure).
+The bootloader reads the Live volume into RAM. The UART trace, native
+NVMe driver, durable update and slot rollback are still separate work.
