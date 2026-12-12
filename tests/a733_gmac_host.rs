@@ -28,8 +28,8 @@ fn dma_region_rejects_overflow_alignment_and_short_maps() {
 fn tx_is_not_reused_until_device_completes_and_wraps_many_times() {
     let mut m=memory(); let mut r=unsafe {Rings::new(m.0.as_mut_ptr(),DMA_BYTES,0x40000000)}.unwrap();
     for round in 0..4 {
-        for i in 0..SLOTS-1 {
-            let slot=(round*(SLOTS-1)+i)%SLOTS;
+        for i in 0..TX_SLOTS-1 {
+            let slot=(round*(TX_SLOTS-1)+i)%TX_SLOTS;
             r.send(&[0x5a;14]).unwrap();
             assert_eq!(read(&m,slot*16),0x40000000+(TX_DATA+slot*BUFFER) as u32);
             assert_eq!(read(&m,slot*16+12),OWN|FIRST|LAST|60);
@@ -37,8 +37,8 @@ fn tx_is_not_reused_until_device_completes_and_wraps_many_times() {
             assert_eq!(&m.0[TX_DATA+slot*BUFFER+14..TX_DATA+slot*BUFFER+60],&[0;46]);
         }
         assert_eq!(r.send(&[0;64]),Err(Error::Full)); assert_eq!(r.reclaim(),None);
-        for i in 0..SLOTS-1 {
-            let slot=(round*(SLOTS-1)+i)%SLOTS;
+        for i in 0..TX_SLOTS-1 {
+            let slot=(round*(TX_SLOTS-1)+i)%TX_SLOTS;
             write(&mut m,slot*16+12,if i==0 {ERROR} else {0});
             assert_eq!(r.reclaim(),Some(i!=0));
         }
@@ -71,7 +71,7 @@ fn unaligned_frames_preserve_every_length_padding_and_fcs_boundary() {
     let mut r = unsafe { Rings::new(m.0.as_mut_ptr(), DMA_BYTES, 0x40000000) }.unwrap();
     let bytes: Vec<_> = (0..MAX_FRAME+8).map(|i| (i * 53 + 7) as u8).collect();
     for n in 14..=MAX_FRAME {
-        let slot = (n - 14) % SLOTS;
+        let slot = (n - 14) % TX_SLOTS;
         let src = &bytes[n % 8..][..n];
         let tx = TX_DATA + slot * BUFFER;
         m.0[tx..tx+BUFFER].fill(0xcc);
@@ -81,6 +81,7 @@ fn unaligned_frames_preserve_every_length_padding_and_fcs_boundary() {
         assert_eq!(m.0[tx+n.max(60)], 0xcc);
         write(&mut m, slot * STRIDE + 12, 0);
         assert_eq!(r.reclaim(), Some(true));
+        let slot = (n - 14) % RX_SLOTS;
         let rx = RX_DATA + slot * BUFFER;
         m.0[rx..rx+n].copy_from_slice(src);
         m.0[rx+n..rx+n+4].fill(0xab);
@@ -113,10 +114,10 @@ fn one_full_dma_burst_survives_a_stalled_shared_ring_in_order() {
     ring.reset();
     let mut held = pump::Held::new();
     let mut bytes = vec![0; pump::HELD * MAX_FRAME];
-    for i in 0..SLOTS { assert!(held.push(&mut bytes, &[i as u8; MAX_FRAME])); }
+    for i in 0..RX_SLOTS { assert!(held.push(&mut bytes, &[i as u8; MAX_FRAME])); }
     assert!(!held.push(&mut bytes, &[0xff; MAX_FRAME]));
     let mut out = [0; MAX_FRAME];
-    for start in (0..SLOTS).step_by(netring::SLOTS) {
+    for start in (0..RX_SLOTS).step_by(netring::SLOTS) {
         let moved = pump::pump(&mut held, &bytes, &ring, &mut Idle);
         assert_eq!((moved.delivered, moved.dropped), (netring::SLOTS, 0));
         assert_eq!(pump::pump(&mut held, &bytes, &ring, &mut Idle).delivered, 0);
@@ -171,6 +172,9 @@ fn start_programs_only_our_ring_and_full_duplex_modes() {
     let mut c=Controller::new(Model::new(), None).unwrap();c.reset().unwrap();c.start(&r).unwrap();
     assert_eq!(c.bus.phy[4],0x141);assert_eq!(c.bus.read(0x1114),0x40000000);
     assert_eq!(c.bus.read(0x111c),0x40000000+RX_DESC as u32);assert_eq!(c.bus.read(0x1128),r.initial_rx_tail());
+    assert_eq!(c.bus.read(0x112c), (TX_SLOTS - 1) as u32);
+    assert_eq!(c.bus.read(0x1130), (RX_SLOTS - 1) as u32);
+    assert_eq!((c.bus.read(0x1108) >> 1) & 0x3fff, BUFFER as u32);
     assert_eq!(c.bus.read(0x1134),0);assert_eq!(c.link(),Ok(1000));assert_eq!(c.bus.read(0)&0xc000,0);
     c.bus.phy[1]&=!4;assert_eq!(c.link(),Ok(0));assert_eq!(c.bus.read(0),0);
     c.bus.phy[1]|=4;c.bus.phy[10]=0;c.bus.phy[5]=0x100;assert_eq!(c.link(),Ok(100));assert_eq!(c.bus.read(0)&0xc000,0xc000);
@@ -256,5 +260,30 @@ fn changed_profile_fault_or_missing_partner_forces_negotiation() {
         assert_eq!(c.bus.phy[0] & 0x1200, 0x1200);
         assert_eq!(c.bus.read(0x1104) & 1, 0);
         assert_eq!(c.bus.read(0x1108) & 1, 0);
+    }
+}
+
+#[test]
+fn a_full_tcp_window_and_interleaved_echoes_fit_before_the_first_poll() {
+    let mut m = memory();
+    let mut r = unsafe { Rings::new(m.0.as_mut_ptr(), DMA_BYTES, 0x40000000) }.unwrap();
+    assert_eq!(DMA_BYTES, 266240);
+    assert!(RX_SLOTS >= (128usize * 1024).div_ceil(1448) + 4);
+    let mut out = [0u8; MAX_FRAME];
+    for round in 0..3 {
+        for i in 0..RX_SLOTS {
+            let d = RX_DESC + i * STRIDE;
+            assert_eq!(read(&m, d + 12), OWN | (1 << 24));
+            let start = RX_DATA + i * BUFFER;
+            assert_eq!(read(&m, d), 0x40000000 + start as u32);
+            m.0[start..start + MAX_FRAME].fill((round + i) as u8);
+            write(&mut m, d + 12, FIRST | LAST | (MAX_FRAME + 4) as u32);
+        }
+        for i in 0..RX_SLOTS {
+            assert_eq!(r.receive(&mut out), Receive::Frame(MAX_FRAME));
+            assert_eq!(out, [(round + i) as u8; MAX_FRAME]);
+        }
+        assert_eq!(r.receive(&mut out), Receive::Empty);
+        assert_eq!(r.rx_tail(), r.rx_base());
     }
 }
