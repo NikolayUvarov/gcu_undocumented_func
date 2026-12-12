@@ -1,6 +1,6 @@
 # 254 — A text client for Mastodon
 
-**Type:** main task, tools · **Owner:** `COM` track (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** open · **Blocked by:** where the token lives (as in [253](253-telegram-and-whatsapp-text-client.md), stage 0) · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** `COM` track / Antigravity (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** in progress (2026-12-12) · **Blocked by:** `KRN` gate group registration for `mast`; live maintainer test-account run on a named Mastodon instance (MC-12.1) · **Roadmap:** track G (user services), track D (Babel) · **Constitution:** MC-3.1, MC-3.8, MC-6.6, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-10-23, at the maintainer's request: the Mastodon messenger, beside the Telegram client.
 
@@ -76,7 +76,13 @@
   - the SSE framing.
 - **A QEMU suite** against a local stand-in of the API (`tests/mastodon_stub.py`, HTTPS with the suite's CA) that logs in with OAuth, reads a timeline, streams a new post, posts with media and an idempotency key, and edits and deletes.
 - **On a real instance,** with the maintainer's test account: the same steps, with the instance and the version stated (MC-12.1).
-- **Docs:** `docs/tools/README.md` and `README_RU.md`.
+- **Docs:** `docs/communications/mast.md` and `mast_RU.md` (and `docs/tools/README.md` when linked).
+
+## Progress (2026-12-12)
+
+- **Done (`254-COM-0012`):** [254-COM-0012](../issues-done/254-COM-0012-mastodon-protocol-module.done) implemented `libmind::mastodon` (`#![no_std]` + `alloc`: OAuth 2.0 + RFC 7636 PKCE `S256`, `parse.wit` flat-node JSON decoders for Mastodon v1/v2 entities, `libmind::html` status HTML reduction + `:shortcode:` emoji + C0/C1/bidi scrubbing `MC-11.5`, HTTP `Link` cursor extraction without ID guessing, `Idempotency-Key` `MC-6.6`, `POST /api/v2/media` multipart upload, bearer-token redaction `MC-10.3`, and byte-cut SSE `/api/v1/streaming` framing) and `tests/mastodon_host.rs` (`8/8` passing with `-D warnings`).
+- **In progress (`254-COM-0013`):** [254-COM-0013](254-COM-0013-mast-client.md) implemented `mast/` (both `0`/`1`/`2`-exiting console CLI subcommands and full-screen `mind::tui` in `wm` with folded Content Warnings unfolded on `Enter`, thread context view, compose live character counter against `max_characters`, `Idempotency-Key` single-submit lock, media download, and live SSE streaming), `tests/mastodon_stub.py`, bilingual guides [docs/communications/mast.md](../docs/communications/mast.md) and [mast_RU.md](../docs/communications/mast_RU.md), and QEMU `--suites mast` passing on both `x86_64` and `aarch64` (0 subresource canary hits, 0 token leaks).
+- **Remaining:** `KRN` CI gate group registration (`ci_local.sh` / `ci.yml`) and verification against a named real Mastodon instance with the maintainer's test account (`MC-12.1`).
 
 ## Related
 
