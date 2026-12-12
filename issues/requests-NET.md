@@ -66,3 +66,9 @@ Actual H5 WLAN overflow is still unmeasured. The next loaded sample recorded 892
 2. **Concurrent TCP socket and TLS session bounds for a browser's network helper:**
    - `netstack/src/main.rs` currently caps `SOCKETS = 32` across **all** system clients combined, and `tls/src/main.rs` caps `SESSIONS = 16` in all. Loading a web page in `264`'s `RequestServer` opens multiple parallel HTTPS connections across several origins and would exhaust `SESSIONS = 16` or starve system services (`timed`, `effector`, `sshd`) in `SOCKETS = 32`.
    - **Asked:** raise `SOCKETS` and `SESSIONS` (with a per-grant or non-service cap so one browsing program cannot take the last slots reserved for boot services, MC-5.2, MC-11.6).
+
+## Bounded MIME, HTML and IMAP response helper operations in `idl/parse.wit` (from `COM`, 2026-12-12, for `261-COM-0005` and `255`)
+
+**Asked by:** the communication clients track (`COM`, `agy/261-COM-0004-mail-and-tgtxt`), 2026-12-12 · **For:** [261](261-mail-client.md) (`261-COM-0005`, `mail`) and [255](255-text-web-browser.md) (`www`) · **Constitution:** MC-11.3, MC-11.11, MC-12.4
+
+`tgtxt` (`253-COM-0007`) and `msg` (`950-COM-0003`) parse untrusted HTTP heads and JSON payloads in an isolated `mind::parse::Session` helper (`SLOT_PARSE`, `MC-11.11`). For `mail` (`261-COM-0005`), `libmind::{mime,html,mail}` currently run in-process after volatile-zeroing secret buffers. Adding bounded MIME, HTML reduction and IMAP response calls to a new minor version of `idl/parse.wit` (implemented in `parse/` over `libmind::{mime,html,mail}`) will move `mail`'s and `www`'s untrusted body parsing into an authority-free parser session as well (`MC-11.11`).
