@@ -15344,16 +15344,24 @@ def proxy_check(args, disk):
     threading.Thread(target=second.serve_forever, daemon=True).start()
     port2 = second.server_address[1]
     closed = free_port()
+    # An https upstream (104000-PRX-0002): the tls suite's test CA added to the roots, and its server for 10.0.2.2.
+    certificates = Path(tempfile.mkdtemp(prefix="mind-unred-"))
+    _certificates(certificates)
+    roots_file = disk / "tlsroots.pem"
+    roots_before = roots_file.read_bytes() if roots_file.exists() else None
+    _roots_with_test_ca(certificates, disk)
+    secure, _ = _https_server(certificates, "server")
+    secure_port = secure.server_address[1]
     policy = disk / "netpolicy.txt"
     before = policy.read_text() if policy.exists() else None
-    policy.write_text((before or "") + f"unred 10.0.2.2 tcp {port}\nunred 10.0.2.2 tcp {port2}\nunred 10.0.2.2 tcp {closed}\n"
+    policy.write_text((before or "") + f"unred 10.0.2.2 tcp {port}\nunred 10.0.2.2 tcp {port2}\nunred 10.0.2.2 tcp {closed}\nunred 10.0.2.2 tcp {secure_port}\n"
                       "listen unred tcp 3128 from 10.0.2.0/24\nlisten unred tcp 8080 from 10.0.2.0/24\n")
     conf = disk / "data" / "unred" / "config.json"
     conf.parent.mkdir(parents=True, exist_ok=True)
     pool = {"primary": {f"http://10.0.2.2:{port}": 1, f"http://10.0.2.2:{port2}": 1}}
     conf.write_text(json.dumps({"comment": "the net suite's proxy", "forwardProxy": {"listen": ":3128", "allow": [f"10.0.2.2:{port}"],
                                                                                   "deny": [], "connections": 3, "idleSeconds": 30},
-                                "listen-proxy-http": ":8080", "rules": {"site.test/app": "!http://pool"}, "balancer-weight": {"http://pool": pool}}))
+                                "listen-proxy-http": ":8080", "rules": {"site.test/app": "!http://pool", "site.test/secure": f"!https://10.0.2.2:{secure_port}"}, "balancer-weight": {"http://pool": pool}}))
     forwarded, reverse = free_port(), free_port()
     network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0"])
@@ -15410,6 +15418,9 @@ def proxy_check(args, disk):
             backends.append(backend)
         assert sorted(backends) == sorted([port, port2]), ("the pool's members take turns", backends)
         assert ask(b"GET /else HTTP/1.1\r\nHost: other.test\r\n\r\n", to=reverse).startswith(b"HTTP/1.1 404"), "no rule"
+        # An https upstream: TLS through tls, its certificate checked against the roots for 10.0.2.2.
+        got = ask(b"GET /secure/s?x=1 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse)
+        assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), got[-300:]
         log += vm.program_logs(pid, "404 no rule names this request")
         assert re.search(rf"\[UNRED\] HTTP 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done, UP \d+ DOWN \d+", log), log[-2000:]
         assert re.search(rf"\[UNRED\] TUNNEL 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done", log), log[-2000:]
@@ -15419,7 +15430,12 @@ def proxy_check(args, disk):
         vm.close()
         target.shutdown()
         second.shutdown()
+        secure.shutdown()
         conf.unlink()
+        if roots_before is None:
+            roots_file.unlink()
+        else:
+            roots_file.write_bytes(roots_before)
         if before is None:
             policy.unlink()
         else:
@@ -15427,7 +15443,8 @@ def proxy_check(args, disk):
     print("PASS: unred's forward proxy (104000-PRX-0001): a plain request sent on in origin form with its own Host and "
           "Connection: close, a CONNECT tunnel carried a request both ways, a port the rules do not allow refused 403 and an "
           "https URL without CONNECT 400, each one logged; its reverse proxy (104000-PRX-0002) routed site.test/app into a pool "
-          "whose two members took turns, the prefix stripped and X-Forwarded-For set, and a request no rule names 404", flush=True)
+          "whose two members took turns, the prefix stripped and X-Forwarded-For set, an https upstream reached through tls with "
+          "its certificate checked, and a request no rule names 404", flush=True)
 
 
 def static_setup_check(args, disk):

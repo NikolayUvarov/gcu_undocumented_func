@@ -16,14 +16,16 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use head::{Asked, Refused};
-use mind::abi::{BootInfo, SLOT_NETWORK};
+use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_TLS};
 use mind::idl::socket::{self, Error};
+use mind::idl::tls;
 use mind::ipc::Endpoint;
 use mind::json;
 
-mind::request!(mind::process::REQUEST_NETWORK);
+mind::request!(mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS);
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
+const TLS: Endpoint = Endpoint(SLOT_TLS);
 const CONFIG: &str = "data/unred/config.json";
 const CONFIG_MAX: usize = 65536;
 const BACKLOG: u8 = 4;
@@ -52,8 +54,25 @@ fn answer(status: u16, why: &str) -> Vec<u8> {
 #[derive(Clone, Copy, PartialEq)]
 enum Phase { Head, Opening, Relay, Closing }
 
+/// The far side of a connection: a TCP socket, or a TLS session through `tls` for an https upstream (104000-PRX-0002),
+/// its certificate checked against the roots for the upstream's name.
+#[derive(Clone, Copy)]
+enum Upstream { Tcp(u32), Tls(u32) }
+
+impl Upstream {
+    fn take(self, into: &mut Vec<u8>) -> Result<usize, ()> {
+        match self { Upstream::Tcp(s) => take(s, into), Upstream::Tls(s) => tls_take(s, into) }
+    }
+    fn give(self, from: &mut Vec<u8>) -> Result<usize, ()> {
+        match self { Upstream::Tcp(s) => give(s, from), Upstream::Tls(s) => tls_give(s, from) }
+    }
+    fn close(self) {
+        match self { Upstream::Tcp(s) => { let _ = socket::close(STACK, s); } Upstream::Tls(s) => { let _ = tls::close(TLS, s); } }
+    }
+}
+
 struct Conn {
-    client: u32, from: (u32, u16), upstream: Option<u32>, phase: Phase,
+    client: u32, from: (u32, u16), upstream: Option<Upstream>, phase: Phase,
     local: u16, // the reverse proxy's listening port this client came in on; 0 for the forward proxy
     up: Vec<u8>, down: Vec<u8>, // waiting for the upstream, waiting for the client
     target: String, kind: &'static str, status: u16, why: &'static str,
@@ -97,7 +116,7 @@ impl Conn {
             return self.refuse(Refused { status: 403, why: "the name resolves to a private address no rule names" });
         }
         match socket::tcp_open(STACK, address, port) {
-            Ok(Ok(s)) => { self.upstream = Some(s); self.up = first; self.phase = Phase::Opening; self.moved = now(); }
+            Ok(Ok(s)) => { self.upstream = Some(Upstream::Tcp(s)); self.up = first; self.phase = Phase::Opening; self.moved = now(); }
             _ => self.refuse(Refused { status: 502, why: "the proxy may not open this connection" }),
         }
     }
@@ -118,7 +137,6 @@ impl Conn {
             Ok(None) => return self.refuse(Refused { status: 404, why: "no rule names this request" }),
             Err(why) => return self.refuse(Refused { status: 400, why }),
         };
-        if route.target.tls { return self.refuse(Refused { status: 502, why: "an https upstream waits for the tls client (104000-PRX-0002)" }); }
         let host = route.target.host.clone();
         let address = match rules::address(&host) {
             Some(a) => a,
@@ -128,22 +146,38 @@ impl Conn {
         self.target = format!("{} -> {}{} ({})", self.target, authority, route.path_and_query, dotted(address));
         let mut first = asked.upstream(&route.path_and_query, &authority, &dotted(self.from.0));
         first.extend_from_slice(&rest);
-        match socket::tcp_open(STACK, address, route.target.port) {
-            Ok(Ok(s)) => { self.upstream = Some(s); self.up = first; self.phase = Phase::Opening; self.moved = now(); }
-            _ => self.refuse(Refused { status: 502, why: "the proxy may not open this upstream" }),
+        let opened = if route.target.tls {
+            // TLS on the proxy's own flow, the upstream's certificate checked for its name against the roots.
+            match tls::attach(TLS, SLOT_NETWORK) {
+                Ok(Ok(session)) => match tls::start(TLS, session, &host, address, route.target.port, false, OPEN_MS as u32) {
+                    Ok(Ok(())) => Some(Upstream::Tls(session)),
+                    _ => { let _ = tls::close(TLS, session); None }
+                },
+                _ => None,
+            }
+        } else {
+            match socket::tcp_open(STACK, address, route.target.port) { Ok(Ok(s)) => Some(Upstream::Tcp(s)), _ => None }
+        };
+        match opened {
+            Some(u) => { self.upstream = Some(u); self.up = first; self.phase = Phase::Opening; self.moved = now(); }
+            None => self.refuse(Refused { status: 502, why: "the proxy may not open this upstream" }),
         }
     }
 
     fn opening(&mut self) {
-        let Some(s) = self.upstream else { return };
-        match socket::tcp_opened(STACK, s) {
+        let Some(u) = self.upstream else { return };
+        let answer = match u {
+            Upstream::Tcp(s) => socket::tcp_opened(STACK, s).map(|r| r.map_err(|e| e == Error::Again)),
+            Upstream::Tls(s) => tls::connected(TLS, s).map(|r| r.map(|_| ()).map_err(|e| e == tls::Error::Again)),
+        };
+        match answer.map_err(|_| ()) {
             Ok(Ok(())) => {
                 if self.kind == "TUNNEL" { self.down.extend_from_slice(b"HTTP/1.1 200 Connection established\r\n\r\n"); }
                 (self.phase, self.status, self.moved) = (Phase::Relay, 200, now());
             }
-            Ok(Err(Error::Again)) if now() - self.moved < OPEN_MS => {}
-            Ok(Err(Error::Again)) => self.refuse(Refused { status: 504, why: "the host did not answer in time" }),
-            _ => self.refuse(Refused { status: 502, why: "the host refused the connection" }),
+            Ok(Err(true)) if now() - self.moved < OPEN_MS => {}
+            Ok(Err(true)) => self.refuse(Refused { status: 504, why: "the host did not answer in time" }),
+            _ => self.refuse(Refused { status: 502, why: "the host refused the connection, or its certificate" }),
         }
     }
 }
@@ -171,6 +205,28 @@ fn give(socket: u32, from: &mut Vec<u8>) -> Result<usize, ()> {
     }
 }
 
+// As `take` and `give`, through a TLS session.
+fn tls_take(session: u32, into: &mut Vec<u8>) -> Result<usize, ()> {
+    let room = BUFFER.saturating_sub(into.len()).min(CHUNK);
+    if room == 0 { return Ok(0); }
+    let mut chunk = [0u8; CHUNK];
+    match tls::receive(TLS, session, room as u32, &mut chunk[..room]) {
+        Ok(Ok(n)) => { into.extend_from_slice(&chunk[..n]); Ok(n) }
+        Ok(Err(tls::Error::Again)) => Ok(0),
+        _ => Err(()),
+    }
+}
+
+fn tls_give(session: u32, from: &mut Vec<u8>) -> Result<usize, ()> {
+    if from.is_empty() { return Ok(0); }
+    let n = from.len().min(CHUNK);
+    match tls::send(TLS, session, &from[..n]) {
+        Ok(Ok(sent)) => { from.drain(..sent as usize); Ok(sent as usize) }
+        Ok(Err(tls::Error::Again)) => Ok(0),
+        _ => Err(()),
+    }
+}
+
 fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, idle_ms: u64) -> bool {
     match c.phase {
         Phase::Head => {
@@ -180,11 +236,11 @@ fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, idle_m
         }
         Phase::Opening => c.opening(),
         Phase::Relay => {
-            let up = c.upstream.unwrap_or(0);
+            let Some(up) = c.upstream else { return false };
             let mut moved = 0;
             if !c.client_done { match take(c.client, &mut c.up) { Ok(n) => moved += n, Err(()) => c.client_done = true } }
-            match give(up, &mut c.up) { Ok(n) => { moved += n; c.sent_up += n as u64 } Err(()) => c.upstream_done = true }
-            if !c.upstream_done { match take(up, &mut c.down) { Ok(n) => moved += n, Err(()) => c.upstream_done = true } }
+            match up.give(&mut c.up) { Ok(n) => { moved += n; c.sent_up += n as u64 } Err(()) => c.upstream_done = true }
+            if !c.upstream_done { match up.take(&mut c.down) { Ok(n) => moved += n, Err(()) => c.upstream_done = true } }
             match give(c.client, &mut c.down) { Ok(n) => { moved += n; c.sent_down += n as u64 } Err(()) => c.client_done = true }
             if moved > 0 { c.moved = now(); }
             // Either side gone with nothing left for the other ends the connection; so does a long silence.
@@ -200,7 +256,7 @@ fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, idle_m
 }
 
 fn end(c: Conn) {
-    if let Some(s) = c.upstream { let _ = socket::close(STACK, s); }
+    if let Some(u) = c.upstream { u.close(); }
     let _ = socket::close(STACK, c.client);
     let why = if c.why.is_empty() { "done" } else { c.why };
     mind::println!("[UNRED] {} {}:{} -> {}: {} {}, UP {} DOWN {} BYTES, {} MS", c.kind, dotted(c.from.0), c.from.1,
