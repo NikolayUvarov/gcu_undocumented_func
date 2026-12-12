@@ -13282,6 +13282,8 @@ def telnet_ended(vm, key=b"x"):
 
 def telnet_console(vm, switch, port):
     """On the console: the switch's login, its menu, the local prompt, the server's close and --dump's file."""
+    # 265-APP-0184: the lease first; before it netstack has no route and telnet rightly says NoNetwork.
+    require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.2.15"), "[NETSTACK] DHCP 10.0.2.15/24")
     require_all(vm.command("help telnet"), "a Telnet client on a VT100/xterm screen", "Ctrl+]: the local prompt")
     events, since = switch.events, len(vm.log)
     mark = events.mark()
