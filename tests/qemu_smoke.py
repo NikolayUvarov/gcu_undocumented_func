@@ -11673,13 +11673,91 @@ def msg_check(args, disk):
         code, out = run_status("--account alice send bob --text-file too-long.txt")
         assert code == 2 and "4096-byte limit" in out, (code, out)
 
+        # 12. Full-screen TUI `msg` (950-COM-0009, Stage 3):
+        #     On the plain console without wm, `msg --account bob` detects STATE_HIDDEN and exits cleanly without hanging.
+        code, out = run_status("--account bob")
+        assert code == 1 and "no window manager shows its window" in out, (code, out)
+
+        #     Bob adds alice to contacts (so Chats lists `alice` first and `#lab` second), and alice sends an unread
+        #     message into #lab so bob's TUI left pane displays `#lab` with unread badge `[1]`.
+        require(vm.command("msg --account bob add alice", timeout=60), "added contact alice")
+        require(vm.command("msg --account alice send #lab 'Lab unread ping'", timeout=60), "sent #2 to #lab")
+
+        def on_screen(text, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if any(canon(text) in row for row in rows):
+                    return rows
+                assert time.monotonic() < deadline, (text, rows)
+                time.sleep(1)
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        vm.hmp("sendkey ctrl-alt-f5")
+        vm.serial(enter=False)
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.send_bytes(b"msg --account bob\r")
+        vm.logged('"msg"', since, timeout=60)
+        vm.hmp("sendkey alt-f")
+        vm.serial(enter=False)
+        time.sleep(0.7)
+
+        rows = on_screen("Connected as bob")
+        assert any(canon("NO E2EE (MC-12.3)") in r for r in rows), rows
+        assert any(canon("alice") in r for r in rows), rows
+        assert any(canon("#lab") in r and canon("[1]") in r for r in rows), rows
+        assert any(canon("Bob is back online [read]") in r for r in rows), rows
+
+        # Focus compose (Enter), compose a 2-line message using Shift+Enter, and send (Enter).
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen("[alice] >")
+        vm.send_bytes(b"TUI first line")
+        vm.hmp("sendkey shift-ret")
+        vm.serial(enter=False)
+        vm.send_bytes(b"TUI second line")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        rows = on_screen("Sent #5 to alice")
+        assert any(canon("TUI second line") in r for r in rows), rows
+
+        # Return to conversation list (Esc), search in conversation ('/'), then quit ('q').
+        vm.hmp("sendkey esc")
+        vm.serial(enter=False)
+        vm.send_bytes(b"/")
+        on_screen("Find in conversation:")
+        vm.send_bytes(b"offline\r")
+        on_screen("Match 2/2 for 'offline'")
+        vm.send_bytes(b"q")
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.hmp("sendkey alt-w")
+        time.sleep(0.5)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since, timeout=30)
+        time.sleep(0.3)
+        vm.collect()
+        vm.output = ""
+
+        # Verify alice receives the multi-line TUI message from msgd.
+        alice_after_tui = vm.command("msg --account alice read bob", timeout=60)
+        require_all(alice_after_tui, "[#5] bob: TUI first line", "TUI second line")
+
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
-        # 12. Server audit log records sessions/events/refusals and NEVER message text (MC-10.2, MC-10.3).
+        # 13. Server audit log records sessions/events/refusals and NEVER message text (MC-10.2, MC-10.3).
         audit_text = (data / "audit.log").read_text()
         assert "REGISTER:" in audit_text and "SESSION_OPEN:" in audit_text and "MESSAGE:" in audit_text, audit_text
         for secret_msg in ("First message while bob is offline", "Piped offline line", "Idempotent third message",
-                           "Bob is back online", "Hello lab room"):
+                           "Bob is back online", "Hello lab room", "Lab unread ping", "TUI first line", "TUI second line"):
             assert secret_msg not in audit_text, f"message text leaked into msgd audit.log: {secret_msg}"
     finally:
         vm.close()
@@ -11691,7 +11769,8 @@ def msg_check(args, disk):
     print("PASS: msg: msg on MIND Core against tools/msgd over TLS 1.3 (test CA in tlsroots.pem and SPKI pin): two accounts "
           "registered and exchanged messages with offline delivery, history ordered by server seq, delivered and read marks, "
           "SSE wait and --follow, rooms, idempotent send stored once (MC-6.6), >4096-byte message refused, ungranted host "
-          "refused (MC-11.6), untrusted certificate refused, and zero message text in msgd's log (950-COM-0001..0003)", flush=True)
+          "refused (MC-11.6), untrusted certificate refused, full-screen TUI in wm (unread counts, Shift+Enter multi-line "
+          "compose, search), and zero message text in msgd's log (950-COM-0001..0003, 950-COM-0009)", flush=True)
 
 
 def mail_check(args, disk):
