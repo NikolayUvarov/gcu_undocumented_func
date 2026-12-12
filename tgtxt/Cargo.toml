@@ -1,0 +1,15 @@
+[package]
+name = "tgtxt"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+# MIND Core's console Telegram Bot API client over TLS 1.3 (253-COM-0007, issues/253-telegram-and-whatsapp-text-client.md).
+# Untrusted HTTP heads and JSON payloads are parsed in an isolated `parse` helper session (MC-11.11).
+[dependencies]
+libmind = { path = "../libmind", features = ["alloc"] }
+
+[profile.release]
+panic = "abort"
+opt-level = 3

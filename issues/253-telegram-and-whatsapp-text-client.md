@@ -1,6 +1,6 @@
 # 253 — A text messenger: Telegram through the Bot API and the user API, and WhatsApp where an API allows it
 
-**Type:** main task, tools · **Owner:** `COM` track (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** open · **Blocked by:** stage by stage, below · **Roadmap:** track G (user services), track D (Babel: session parsers with minimal authority) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** `COM` track (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** in progress (Stage 1 Bot API module and console `tgtxt` verified in QEMU on x86_64 and aarch64, 2026-12-11) · **Blocked by:** `APP` `mind::tui` widgets for full-screen stage; live maintainer bot run (MC-12.1); stage 2 MTProto · **Roadmap:** track G (user services), track D (Babel: session parsers with minimal authority) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a text client for Telegram, with the bot and the user API, and WhatsApp if an API is available.
 
@@ -108,6 +108,11 @@
 ## Acceptance criteria
 
 Each stage's criteria above, in order. The main task closes when stages 1 to 3 pass and stage 4 is done or closed by the maintainer's decision.
+
+## Progress (2026-12-11)
+
+- **[253-COM-0006](../issues-done/253-COM-0006-telegram-bot-api-module.done) — done:** `libmind::telegram` (`#![no_std]` + `alloc`) Bot API request/multipart codecs, flat-node `parse.wit` decoders, `update_offset` tracking, HTTP 429 `parameters.retry_after` backoff, strict token redaction (`MC-10.3`), and C0/C1/bidi sanitization with `<U+XXXX>` fallback (`tests/telegram_host.rs`).
+- **[253-COM-0007](253-COM-0007-tgtxt-console-client.md) — in progress:** console `tgtxt` client (`x86_64` and `aarch64`) using `keystore` secrets (`000-NET-0045`), own directory (`000-KRN-0170`) and isolated `mind::parse::Session` (`MC-11.11`), `tests/telegram_bot_stub.py`, QEMU `--suites tgtxt` passed on `x86_64` and `aarch64`, and bilingual guides (`docs/communications/tgtxt.md`, `tgtxt_RU.md`). Open for `KRN` gate registration, live bot run (`MC-12.1`), full-screen `mind::tui` stage, and Stage 2 MTProto.
 
 ## Related
 
