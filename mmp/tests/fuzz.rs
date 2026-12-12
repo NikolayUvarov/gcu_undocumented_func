@@ -96,7 +96,13 @@ fn exercise_all_decoders(text: &str) {
         if let Ok(m) = ErrorResponse::decode_value(&v) {
             assert_eq!(ErrorResponse::decode(&m.encode()).unwrap(), m);
         }
+        if let Ok(m) = BlobPutResponse::decode_value(&v) {
+            assert_eq!(BlobPutResponse::decode(&m.encode()).unwrap(), m);
+        }
     }
+    let _ = mmp::parse_blob_route(text);
+    let _ = mmp::sanitize_filename(text);
+    let _ = mmp::e2ee::MessageContent::decode_inner(text.as_bytes());
 }
 
 #[test]
@@ -184,6 +190,14 @@ fn fuzz_random_and_mutated_corpora() {
             retry_after_s: Some(5),
         }
         .encode(),
+        BlobPutResponse {
+            blob_sha256: [0x5au8; 32],
+            size: 1040,
+            duplicate: false,
+        }
+        .encode(),
+        String::from("blobs/5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
+        String::from("\x00MMP2FILE\n{\"version\":\"mmp/2\",\"name\":\"a.txt\",\"mime\":\"text/plain\",\"size\":12,\"sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"key\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"nonce\":\"333333333333333333333333\"}"),
         String::from("/mmp/1/messages"),
         String::from("/mmp/2/messages"),
         String::from("{{{{[[[[\"\\uD800\\uDC00\""),

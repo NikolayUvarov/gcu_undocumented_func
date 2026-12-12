@@ -182,6 +182,7 @@ USER_CRATES=(
     "tgtxt:tgtxt:tgtxt.elf"
     "www:www:www.elf"
     "mast:mast:mast.elf"
+    "msgd:msgd:msgd.elf"
     "efivar:efivar:efivar.elf"
     "dictate:dictate:dictate.elf"
     "speak:speak:speak.elf"

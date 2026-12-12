@@ -15,11 +15,14 @@
 //!   (`key_id: [u8; 8]`) bound to `roster_hash(room, members)`, wrapped individually to each member's signed X25519 key
 //!   and rotated automatically whenever room membership changes.
 
+use crate::json::{self, Value, Writer};
 use crate::sign::check_public_key;
 use crate::wire::validate_members;
 use crate::{
-    validate_account_name, validate_client_id, validate_room_name, validate_text, Error, CIPHERTEXT_MAX,
-    CIPHERTEXT_MIN, ROOM_MEMBERS_MAX,
+    conversation_id, format_byte_size, hex, parse_hex12, parse_hex32, validate_account_name, validate_client_id,
+    validate_conversation_id, validate_mime_type, validate_room_name, validate_sanitized_filename, validate_text,
+    Error, Target, CIPHERTEXT_MAX, CIPHERTEXT_MIN, MAX_FILE_CIPHER_BYTES, MAX_FILE_PLAIN_BYTES, MIN_FILE_CIPHER_BYTES,
+    ROOM_MEMBERS_MAX, TEXT_MAX, VERSION,
 };
 use alloc::format;
 use alloc::string::String;
@@ -283,8 +286,15 @@ fn aead_seal_vec(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], plain: &[u8]) -> 
     out
 }
 
-fn aead_open_vec(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], ct: &[u8]) -> Result<Vec<u8>, Error> {
-    if ct.len() < CIPHERTEXT_MIN || ct.len() > CIPHERTEXT_MAX {
+fn aead_open_vec_bounded(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    ct: &[u8],
+    min_len: usize,
+    max_len: usize,
+) -> Result<Vec<u8>, Error> {
+    if ct.len() < min_len || ct.len() > max_len {
         return Err(Error::DecryptionFailed);
     }
     let body_len = ct.len() - AEAD_TAG_LEN;
@@ -295,6 +305,10 @@ fn aead_open_vec(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], ct: &[u8]) -> Res
         .decrypt_in_place_detached(Nonce::from_slice(nonce), aad, &mut buf, tag)
         .map_err(|_| Error::DecryptionFailed)?;
     Ok(buf)
+}
+
+fn aead_open_vec(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], ct: &[u8]) -> Result<Vec<u8>, Error> {
+    aead_open_vec_bounded(key, nonce, aad, ct, CIPHERTEXT_MIN, CIPHERTEXT_MAX)
 }
 
 fn x25519_dh(secret: &X25519Secret, peer_bytes: &[u8; 32]) -> Result<[u8; 32], Error> {
@@ -340,6 +354,203 @@ fn build_room_msg_aad(room: &str, from: &str, client_id: &str, key_id: &[u8; 8])
     aad.push(0);
     aad.extend_from_slice(key_id);
     aad
+}
+
+fn build_blob_aad(sender: &str, conv_id: &str) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(14 + sender.len() + conv_id.len());
+    aad.extend_from_slice(b"mmp/2-blob\0");
+    aad.extend_from_slice(sender.as_bytes());
+    aad.push(0);
+    aad.extend_from_slice(conv_id.as_bytes());
+    aad
+}
+
+const FILE_INNER_MAGIC: &[u8; 10] = b"\x00MMP2FILE\n";
+
+/// End-to-end encrypted small-file descriptor carried INSIDE `DirectCiphertext` / `RoomCiphertext` (`950-COM-0016`).
+/// Neither the filename, MIME type, file key, nor caption is ever sent in cleartext to `msgd`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileAttachment {
+    pub filename: String,
+    pub mime_type: String,
+    pub plain_size: usize,
+    pub blob_sha256: [u8; 32],
+    pub file_key: [u8; 32],
+    pub file_nonce: [u8; 12],
+    pub caption: String,
+}
+
+impl FileAttachment {
+    pub fn validate(&self) -> Result<(), Error> {
+        validate_sanitized_filename(&self.filename)?;
+        validate_mime_type(&self.mime_type)?;
+        if self.plain_size == 0 {
+            return Err(Error::EmptyFile);
+        }
+        if self.plain_size > MAX_FILE_PLAIN_BYTES {
+            return Err(Error::FileTooLarge(self.plain_size));
+        }
+        if !self.caption.is_empty() {
+            validate_text(&self.caption)?;
+        }
+        Ok(())
+    }
+
+    pub fn summary_tag(&self) -> String {
+        format!(
+            "[file {}, {}, E2EE]",
+            self.filename,
+            format_byte_size(self.plain_size)
+        )
+    }
+
+    pub fn summary_text(&self) -> String {
+        if self.caption.is_empty() {
+            self.summary_tag()
+        } else {
+            format!("{}\n{}", self.summary_tag(), self.caption)
+        }
+    }
+}
+
+/// Decrypted `mmp/2` message payload: UTF-8 text (`1..=4096` B) or an E2EE small-file attachment descriptor (`<=256 KiB`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageContent {
+    Text(String),
+    File(FileAttachment),
+}
+
+impl MessageContent {
+    pub fn encode_inner(&self) -> Result<Vec<u8>, Error> {
+        match self {
+            Self::Text(text) => {
+                validate_text(text)?;
+                Ok(text.as_bytes().to_vec())
+            }
+            Self::File(fa) => {
+                fa.validate()?;
+                let mut w = Writer::new();
+                w.begin_object()
+                    .field_str("version", VERSION)
+                    .field_str("name", &fa.filename)
+                    .field_str("mime", &fa.mime_type)
+                    .field_u64("size", fa.plain_size as u64)
+                    .field_str("sha256", &hex(&fa.blob_sha256))
+                    .field_str("key", &hex(&fa.file_key))
+                    .field_str("nonce", &hex(&fa.file_nonce));
+                if !fa.caption.is_empty() {
+                    w.field_str("caption", &fa.caption);
+                }
+                w.end_object();
+                let json_str = w.finish();
+                let total = FILE_INNER_MAGIC.len() + json_str.len();
+                if total > TEXT_MAX {
+                    return Err(Error::TextTooLong(total));
+                }
+                let mut out = Vec::with_capacity(total);
+                out.extend_from_slice(FILE_INNER_MAGIC);
+                out.extend_from_slice(json_str.as_bytes());
+                Ok(out)
+            }
+        }
+    }
+
+    pub fn decode_inner(bytes: &[u8]) -> Result<Self, Error> {
+        if let Some(json_bytes) = bytes.strip_prefix(FILE_INNER_MAGIC) {
+            if bytes.len() > TEXT_MAX {
+                return Err(Error::TextTooLong(bytes.len()));
+            }
+            let text = core::str::from_utf8(json_bytes).map_err(|_| Error::DecryptionFailed)?;
+            let val = json::parse(text)?;
+            let ver = val.get("version").and_then(Value::as_str).ok_or(Error::MissingField("version"))?;
+            crate::check_version(ver)?;
+            let filename = String::from(val.get("name").and_then(Value::as_str).ok_or(Error::MissingField("name"))?);
+            let mime_type = String::from(val.get("mime").and_then(Value::as_str).ok_or(Error::MissingField("mime"))?);
+            let size_u64 = val.get("size").and_then(Value::as_u64).ok_or(Error::MissingField("size"))?;
+            let plain_size = usize::try_from(size_u64).map_err(|_| Error::InvalidField("size"))?;
+            let sha_str = val.get("sha256").and_then(Value::as_str).ok_or(Error::MissingField("sha256"))?;
+            let key_str = val.get("key").and_then(Value::as_str).ok_or(Error::MissingField("key"))?;
+            let nonce_str = val.get("nonce").and_then(Value::as_str).ok_or(Error::MissingField("nonce"))?;
+            let caption = match val.get("caption") {
+                None | Some(Value::Null) => String::new(),
+                Some(v) => String::from(v.as_str().ok_or(Error::InvalidField("caption"))?),
+            };
+            let fa = FileAttachment {
+                filename,
+                mime_type,
+                plain_size,
+                blob_sha256: parse_hex32(sha_str).ok_or(Error::InvalidHex("sha256"))?,
+                file_key: parse_hex32(key_str).ok_or(Error::InvalidHex("key"))?,
+                file_nonce: parse_hex12(nonce_str).ok_or(Error::InvalidHex("nonce"))?,
+                caption,
+            };
+            fa.validate()?;
+            Ok(Self::File(fa))
+        } else {
+            let plain = core::str::from_utf8(bytes).map_err(|_| Error::DecryptionFailed)?;
+            validate_text(plain)?;
+            Ok(Self::Text(String::from(plain)))
+        }
+    }
+}
+
+/// Encrypts a small file (`1..=262_144` bytes = 256 KiB) with `ChaCha20-Poly1305` binding `("mmp/2-blob", sender, conv_id)`
+/// in AAD, returning `(ciphertext, blob_sha256)` (`950-COM-0016`).
+pub fn seal_blob(
+    sender: &str,
+    target: &Target,
+    plain: &[u8],
+    file_key: &[u8; 32],
+    file_nonce: &[u8; 12],
+) -> Result<(Vec<u8>, [u8; 32]), Error> {
+    validate_account_name(sender)?;
+    let conv_id = conversation_id(sender, target)?;
+    if plain.is_empty() {
+        return Err(Error::EmptyFile);
+    }
+    if plain.len() > MAX_FILE_PLAIN_BYTES {
+        return Err(Error::FileTooLarge(plain.len()));
+    }
+    let aad = build_blob_aad(sender, &conv_id);
+    let ciphertext = aead_seal_vec(file_key, file_nonce, &aad, plain);
+    let blob_sha256: [u8; 32] = Sha256::digest(&ciphertext).into();
+    Ok((ciphertext, blob_sha256))
+}
+
+/// Verifies `Sha256(ciphertext) == desc.blob_sha256` AND `ChaCha20-Poly1305` AEAD tag over `("mmp/2-blob", sender, conv_id)`
+/// before returning the decrypted file bytes (`1..=262_144` bytes). Tampered ciphertext returns `Err` with zero output.
+pub fn open_blob(
+    sender: &str,
+    conv_id: &str,
+    desc: &FileAttachment,
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, Error> {
+    validate_account_name(sender)?;
+    validate_conversation_id(conv_id)?;
+    desc.validate()?;
+    if ciphertext.len() < MIN_FILE_CIPHER_BYTES || ciphertext.len() > MAX_FILE_CIPHER_BYTES {
+        return Err(Error::FileTooLarge(ciphertext.len().saturating_sub(AEAD_TAG_LEN)));
+    }
+    if ciphertext.len() != desc.plain_size + AEAD_TAG_LEN {
+        return Err(Error::DecryptionFailed);
+    }
+    let actual_sha: [u8; 32] = Sha256::digest(ciphertext).into();
+    if actual_sha != desc.blob_sha256 {
+        return Err(Error::BlobHashMismatch);
+    }
+    let aad = build_blob_aad(sender, conv_id);
+    let plain = aead_open_vec_bounded(
+        &desc.file_key,
+        &desc.file_nonce,
+        &aad,
+        ciphertext,
+        MIN_FILE_CIPHER_BYTES,
+        MAX_FILE_CIPHER_BYTES,
+    )?;
+    if plain.len() != desc.plain_size {
+        return Err(Error::DecryptionFailed);
+    }
+    Ok(plain)
 }
 
 // ============================================================================
@@ -463,20 +674,19 @@ impl CipherEnvelope {
 // Direct & Room Encryption / Decryption Operations
 // ============================================================================
 
-/// Encrypts `plaintext` (`1..=4096` UTF-8 bytes) from `sender` to `recipient` using ephemeral+static X25519,
-/// HKDF-SHA256, and ChaCha20-Poly1305 (`950-COM-0014`).
-pub fn seal_direct(
+/// Encrypts `MessageContent` (text or E2EE small-file attachment descriptor) from `sender` to `recipient`.
+pub fn seal_direct_content(
     sender: &AccountSecrets,
     recipient: &PublicBundle,
     client_id: &str,
-    plaintext: &str,
+    content: &MessageContent,
     ephem_seed: &[u8; 32],
     content_key: &[u8; 32],
     nonce: &[u8; 12],
 ) -> Result<DirectCiphertext, Error> {
     recipient.verify()?;
     validate_client_id(client_id)?;
-    validate_text(plaintext)?;
+    let inner_bytes = content.encode_inner()?;
 
     let ephem_sk = X25519Secret::from(*ephem_seed);
     let ephem_pk = X25519Public::from(&ephem_sk).to_bytes();
@@ -500,7 +710,7 @@ pub fn seal_direct(
     let (snd_k, snd_n) = derive_key_and_nonce(&ephem_pk, &dh_self, &[b"mmp/2 dm-sender\0", &aad]);
     let sender_wrap = aead_seal_fixed::<32, WRAPPED_KEY_LEN>(&snd_k, &snd_n, &aad, content_key);
 
-    let ciphertext = aead_seal_vec(content_key, nonce, &aad, plaintext.as_bytes());
+    let ciphertext = aead_seal_vec(content_key, nonce, &aad, &inner_bytes);
     Ok(DirectCiphertext {
         ephem_pk,
         nonce: *nonce,
@@ -510,14 +720,36 @@ pub fn seal_direct(
     })
 }
 
-/// Decrypts and authenticates a `DirectCiphertext` as either the intended recipient or the original sender.
-pub fn open_direct(
+/// Encrypts `plaintext` (`1..=4096` UTF-8 bytes) from `sender` to `recipient` using ephemeral+static X25519,
+/// HKDF-SHA256, and ChaCha20-Poly1305 (`950-COM-0014`).
+pub fn seal_direct(
+    sender: &AccountSecrets,
+    recipient: &PublicBundle,
+    client_id: &str,
+    plaintext: &str,
+    ephem_seed: &[u8; 32],
+    content_key: &[u8; 32],
+    nonce: &[u8; 12],
+) -> Result<DirectCiphertext, Error> {
+    seal_direct_content(
+        sender,
+        recipient,
+        client_id,
+        &MessageContent::Text(String::from(plaintext)),
+        ephem_seed,
+        content_key,
+        nonce,
+    )
+}
+
+/// Decrypts and authenticates a `DirectCiphertext` into typed `MessageContent` as either recipient or sender.
+pub fn open_direct_content(
     viewer: &AccountSecrets,
     sender_bundle: &PublicBundle,
     recipient_account: &str,
     client_id: &str,
     env: &DirectCiphertext,
-) -> Result<String, Error> {
+) -> Result<MessageContent, Error> {
     sender_bundle.verify()?;
     validate_account_name(recipient_account)?;
     validate_client_id(client_id)?;
@@ -545,9 +777,21 @@ pub fn open_direct(
     };
 
     let plain_bytes = aead_open_vec(&content_key, &env.nonce, &aad, &env.ciphertext)?;
-    let plain = core::str::from_utf8(&plain_bytes).map_err(|_| Error::DecryptionFailed)?;
-    validate_text(plain)?;
-    Ok(String::from(plain))
+    MessageContent::decode_inner(&plain_bytes)
+}
+
+/// Decrypts and authenticates a `DirectCiphertext` as either the intended recipient or the original sender.
+pub fn open_direct(
+    viewer: &AccountSecrets,
+    sender_bundle: &PublicBundle,
+    recipient_account: &str,
+    client_id: &str,
+    env: &DirectCiphertext,
+) -> Result<String, Error> {
+    match open_direct_content(viewer, sender_bundle, recipient_account, client_id, env)? {
+        MessageContent::Text(t) => Ok(t),
+        MessageContent::File(fa) => Ok(fa.summary_text()),
+    }
 }
 
 /// Computes the canonical 16-byte SHA-256 membership digest of `#room`'s member list (`1..=32` unique accounts).
@@ -695,6 +939,29 @@ pub fn open_room_key(
     Ok((dist.key_id, dist.roster_hash, room_key))
 }
 
+/// Encrypts `MessageContent` (text or E2EE small-file attachment descriptor) to `#room` under `room_key` (`key_id`).
+pub fn seal_room_content(
+    room: &str,
+    sender_account: &str,
+    client_id: &str,
+    key_id: &[u8; 8],
+    room_key: &[u8; 32],
+    nonce: &[u8; 12],
+    content: &MessageContent,
+) -> Result<RoomCiphertext, Error> {
+    validate_room_name(room)?;
+    validate_account_name(sender_account)?;
+    validate_client_id(client_id)?;
+    let inner_bytes = content.encode_inner()?;
+    let aad = build_room_msg_aad(room, sender_account, client_id, key_id);
+    let ciphertext = aead_seal_vec(room_key, nonce, &aad, &inner_bytes);
+    Ok(RoomCiphertext {
+        key_id: *key_id,
+        nonce: *nonce,
+        ciphertext,
+    })
+}
+
 /// Encrypts `plaintext` (`1..=4096` UTF-8 bytes) to `#room` under `sender`'s symmetric `room_key` (`key_id`).
 pub fn seal_room_msg(
     room: &str,
@@ -705,17 +972,32 @@ pub fn seal_room_msg(
     nonce: &[u8; 12],
     plaintext: &str,
 ) -> Result<RoomCiphertext, Error> {
+    seal_room_content(
+        room,
+        sender_account,
+        client_id,
+        key_id,
+        room_key,
+        nonce,
+        &MessageContent::Text(String::from(plaintext)),
+    )
+}
+
+/// Decrypts and authenticates a `RoomCiphertext` in `#room` from `sender_account` into typed `MessageContent`.
+pub fn open_room_content(
+    room: &str,
+    sender_account: &str,
+    client_id: &str,
+    room_key: &[u8; 32],
+    env: &RoomCiphertext,
+) -> Result<MessageContent, Error> {
     validate_room_name(room)?;
     validate_account_name(sender_account)?;
     validate_client_id(client_id)?;
-    validate_text(plaintext)?;
-    let aad = build_room_msg_aad(room, sender_account, client_id, key_id);
-    let ciphertext = aead_seal_vec(room_key, nonce, &aad, plaintext.as_bytes());
-    Ok(RoomCiphertext {
-        key_id: *key_id,
-        nonce: *nonce,
-        ciphertext,
-    })
+    env.validate()?;
+    let aad = build_room_msg_aad(room, sender_account, client_id, &env.key_id);
+    let plain_bytes = aead_open_vec(room_key, &env.nonce, &aad, &env.ciphertext)?;
+    MessageContent::decode_inner(&plain_bytes)
 }
 
 /// Decrypts and authenticates a `RoomCiphertext` in `#room` from `sender_account` under `room_key` (`key_id`).
@@ -726,13 +1008,8 @@ pub fn open_room_msg(
     room_key: &[u8; 32],
     env: &RoomCiphertext,
 ) -> Result<String, Error> {
-    validate_room_name(room)?;
-    validate_account_name(sender_account)?;
-    validate_client_id(client_id)?;
-    env.validate()?;
-    let aad = build_room_msg_aad(room, sender_account, client_id, &env.key_id);
-    let plain_bytes = aead_open_vec(room_key, &env.nonce, &aad, &env.ciphertext)?;
-    let plain = core::str::from_utf8(&plain_bytes).map_err(|_| Error::DecryptionFailed)?;
-    validate_text(plain)?;
-    Ok(String::from(plain))
+    match open_room_content(room, sender_account, client_id, room_key, env)? {
+        MessageContent::Text(t) => Ok(t),
+        MessageContent::File(fa) => Ok(fa.summary_text()),
+    }
 }

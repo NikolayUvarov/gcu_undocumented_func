@@ -1030,3 +1030,151 @@ fn server_mmp2_e2ee_room_rotation_tls13_and_zero_plaintext_on_disk() {
         assert!(!log_blob.contains(&tok_c), "session bearer token leaked in log!");
     }
 }
+
+#[test]
+fn blob_store_256kib_crash_cut_idempotency_retention_and_zero_metadata_leak() {
+    use mmp::e2ee::{
+        open_blob, open_direct_content, seal_blob, seal_direct_content, FileAttachment, MessageContent,
+    };
+    use mmp::{sanitize_filename, MAX_FILE_CIPHER_BYTES, MAX_FILE_PLAIN_BYTES};
+
+    let dir = TempDir::new("blobs");
+    let cfg = Config {
+        retention_s: 30 * 86_400,
+        ..Config::default()
+    };
+    let mut store = Store::open(dir.path(), cfg.clone()).unwrap();
+    let (sec_a, sec_b) = register_pair(&mut store, 10_000);
+
+    // 1. Exact 256 KiB (`262_144`-byte) plaintext -> `262_160`-byte ciphertext accepted; `262_161`-byte ciphertext refused (413)!
+    let big_plain: Vec<u8> = (0..MAX_FILE_PLAIN_BYTES).map(|i| ((i * 53 + 7) & 0xff) as u8).collect();
+    let fkey = [0x42u8; 32];
+    let fnonce = [0x24u8; 12];
+    let target_bob = Target::Account("bob".into());
+    let (ct, sha) = seal_blob("alice", &target_bob, &big_plain, &fkey, &fnonce).unwrap();
+    assert_eq!(ct.len(), MAX_FILE_CIPHER_BYTES);
+
+    let over_ct = vec![0x99u8; MAX_FILE_CIPHER_BYTES + 1];
+    let over_err = store.put_blob(10_001, "alice", &[0x11; 32], &over_ct).unwrap_err();
+    assert_eq!(over_err.status, 413);
+    assert!(over_err.detail.contains("262144"));
+
+    // Wrong SHA-256 refused (400) before committing any file!
+    let bad_sha_err = store.put_blob(10_001, "alice", &[0xff; 32], &ct).unwrap_err();
+    assert_eq!(bad_sha_err.status, 400);
+    assert_eq!(store.blob_count(), 0);
+
+    // Valid PUT commits atomically; duplicate PUT returns `duplicate: true` without recharging quota (`MC-6.6`).
+    let put1 = store.put_blob(10_002, "alice", &sha, &ct).unwrap();
+    assert!(!put1.duplicate && put1.size == MAX_FILE_CIPHER_BYTES as u64);
+    let put2 = store.put_blob(10_003, "alice", &sha, &ct).unwrap();
+    assert!(put2.duplicate);
+    assert_eq!(store.get_blob(&sha).unwrap(), ct);
+
+    // Send the E2EE FileAttachment message to offline Bob.
+    let secret_filename = sanitize_filename("confidential_blueprint_2026.pdf");
+    let secret_caption = "E2EE blueprint caption never visible to server";
+    let desc = FileAttachment {
+        filename: secret_filename.clone(),
+        mime_type: String::from("application/pdf"),
+        plain_size: big_plain.len(),
+        blob_sha256: sha,
+        file_key: fkey,
+        file_nonce: fnonce,
+        caption: String::from(secret_caption),
+    };
+    let dm_ct = seal_direct_content(
+        &sec_a,
+        &sec_b.public_bundle(),
+        "blob-msg-1",
+        &MessageContent::File(desc.clone()),
+        &[0x11; 32],
+        &[0x22; 32],
+        &[0x33; 12],
+    )
+    .unwrap();
+    store
+        .send_message(
+            10_005,
+            "alice",
+            &SendMessageRequest {
+                to: target_bob.clone(),
+                client_id: "blob-msg-1".into(),
+                envelope: CipherEnvelope::Direct(dm_ct),
+            },
+        )
+        .unwrap();
+
+    // 2. Retention while Bob is offline: even 45 days later, neither the message nor the blob is expired!
+    assert_eq!(store.sweep_retention(10_005 + 45 * 86_400).unwrap(), 0);
+    assert_eq!(store.blob_count(), 1);
+    assert!(store.get_blob(&sha).is_ok());
+
+    // 3. Crash-cut recovery on `blobs/`: leftover `.tmp` file and truncated/corrupt `.blob` file are purged cleanly!
+    drop(store);
+    let blobs_dir = dir.path().join("blobs");
+    fs::write(blobs_dir.join("interrupted_upload.tmp"), b"partial_write").unwrap();
+    let corrupt_sha = [0xabu8; 32];
+    fs::write(
+        blobs_dir.join(format!("{}.blob", hex(&corrupt_sha))),
+        b"truncated_corrupt_ciphertext_bytes",
+    )
+    .unwrap();
+
+    let mut reopened = Store::open(dir.path(), cfg).unwrap();
+    assert!(reopened.recovered_cuts >= 2);
+    assert!(!blobs_dir.join("interrupted_upload.tmp").exists());
+    assert!(reopened.get_blob(&corrupt_sha).is_err());
+    // Valid 256 KiB blob & E2EE message remain intact and decrypt cleanly!
+    let hist = reopened.history("bob", &Target::Account("alice".into()), None, 10).unwrap();
+    assert_eq!(hist.messages.len(), 1);
+    let CipherEnvelope::Direct(got_dm) = &hist.messages[0].envelope else {
+        panic!("expected dm");
+    };
+    let MessageContent::File(got_desc) =
+        open_direct_content(&sec_b, &sec_a.public_bundle(), "bob", "blob-msg-1", got_dm).unwrap()
+    else {
+        panic!("expected File content");
+    };
+    assert_eq!(got_desc, desc);
+    let got_ct = reopened.get_blob(&got_desc.blob_sha256).unwrap();
+    assert_eq!(open_blob("alice", "dm:alice:bob", &got_desc, &got_ct).unwrap(), big_plain);
+
+    // 4. Zero filename, MIME type, caption, or file plaintext bytes exist anywhere on `msgd`'s disk (`MC-10.2`, `MC-10.3`)!
+    let mut all_files = Vec::new();
+    collect_all_files(dir.path(), &mut all_files);
+    for needle in [
+        secret_filename.as_bytes(),
+        b"application/pdf".as_slice(),
+        secret_caption.as_bytes(),
+        &big_plain[..64],
+    ] {
+        for fpath in &all_files {
+            let raw = fs::read(fpath).unwrap();
+            assert!(
+                !raw.windows(needle.len()).any(|w| w == needle),
+                "secret metadata/content leaked into {}",
+                fpath.display()
+            );
+        }
+    }
+
+    // 5. Once Bob marks `#1` delivered at day 45 and 30 more days pass (day 76), `sweep_retention` expires both message & blob!
+    let deliv_t = 10_005 + 45 * 86_400;
+    reopened
+        .record_mark(
+            deliv_t,
+            "bob",
+            &MarkRequest {
+                peer: Target::Account("alice".into()),
+                kind: MarkKind::Delivered,
+                up_to_seq: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(reopened.sweep_retention(deliv_t + 29 * 86_400).unwrap(), 0);
+    assert_eq!(reopened.blob_count(), 1);
+    assert_eq!(reopened.sweep_retention(deliv_t + 30 * 86_400 + 1).unwrap(), 2);
+    assert_eq!(reopened.blob_count(), 0);
+    assert!(reopened.get_blob(&sha).is_err());
+}
