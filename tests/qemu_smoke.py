@@ -11984,9 +11984,111 @@ def mail_check(args, disk):
         )
         require(vm.command("sha256 ram:report-data.bin", timeout=30), attach_sha)
 
+        # 9. Full-screen mutt-manner `mind::tui` `mail` (261-COM-0011):
+        #    Without wm, `mail --account alice` detects STATE_HIDDEN and exits cleanly without hanging.
+        code, out = run_status("--account alice")
+        assert code == 1 and "no window manager shows its window" in out, (code, out)
+
+        #    Bob sends a reply to Alice's INBOX so Alice's TUI displays an unread `[1]` count on INBOX and threads
+        #    `Re: Security Notice & Attachment` (`└─>`) under UID 2.
+        require(
+            vm.command(
+                "mail --account bob send --to alice@mind.test --subject 'Re: Security Notice & Attachment' 'Bob reviewed notice.'",
+                timeout=90,
+            ),
+            "to alice@mind.test",
+        )
+
+        def on_screen_mail(text, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if any(canon(text) in row for row in rows):
+                    return rows
+                assert time.monotonic() < deadline, (text, rows)
+                time.sleep(1)
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        vm.hmp("sendkey ctrl-alt-f5")
+        vm.serial(enter=False)
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.send_bytes(b"mail --account alice\r")
+        vm.logged('"mail"', since, timeout=60)
+        vm.hmp("sendkey alt-f")
+        vm.serial(enter=False)
+        time.sleep(0.7)
+
+        rows = on_screen_mail("INBOX: 2 message(s) synced")
+        assert any(canon("NO PGP (MC-12.3)") in r for r in rows), rows
+        assert any(canon("INBOX") in r and canon("[1]") in r for r in rows), rows
+        assert any(canon("└─>") in r and canon("Re: Security Notice") in r for r in rows), rows
+
+        # Open UID 2 (hostile HTML + attachment) in Reader: verify 0 remote images fetched, save attachment via 's',
+        # and send a quoted reply via 'r' + Ctrl+S.
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        rows = on_screen_mail("1 remote image(s) blocked")
+        assert any(canon("https://real-verify.mind.test/check") in r for r in rows), rows
+        assert any(canon("Attachment #1: notes.txt") in r for r in rows), rows
+
+        vm.send_bytes(b"s")
+        on_screen_mail("Save attachment to (ram: or data/):")
+        for _ in range(9):
+            vm.hmp("sendkey backspace")
+        vm.serial(enter=False)
+        vm.send_bytes(b"tui-notes.txt\r")
+        on_screen_mail("Saved UID 2 attachment (25 bytes) to ram:tui-notes.txt")
+
+        vm.send_bytes(b"r")
+        on_screen_mail("Security Team <sec@mind.test> wrote:")
+        vm.send_bytes(b"TUI quoted reply confirmed.")
+        vm.hmp("sendkey ctrl-s")
+        vm.serial(enter=False)
+        on_screen_mail("Sent <")
+
+        # Return to Index ('q'), compose a new message ('c') to bob@mind.test, then switch folder to Sent and verify both!
+        vm.send_bytes(b"q")
+        on_screen_mail("INBOX (2)")
+        vm.send_bytes(b"c")
+        on_screen_mail("Compose Mail")
+        vm.send_bytes(b"bob@mind.test\t\tTUI Direct Subject\t\tHello Bob from mutt TUI!")
+        vm.hmp("sendkey ctrl-s")
+        vm.serial(enter=False)
+        on_screen_mail("Sent <")
+
+        vm.hmp("sendkey tab")
+        vm.hmp("sendkey down")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        rows = on_screen_mail("Sent: 3 message(s) synced")
+        assert any(canon("Re: Security Notice") in r for r in rows), rows
+        assert any(canon("TUI Direct Subject") in r for r in rows), rows
+
+        vm.send_bytes(b"q")
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.hmp("sendkey alt-w")
+        time.sleep(0.5)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since, timeout=30)
+        time.sleep(0.3)
+        vm.collect()
+        vm.output = ""
+
+        require(vm.command("sha256 ram:tui-notes.txt", timeout=30), note_sha)
+        require(vm.command("mail --account bob check", timeout=60), "INBOX: 3 total, 2 unseen")
+
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
-        # 9. Verify zero remote-image canary connections and zero leaked secrets in logs (MC-10.3).
+        # 10. Verify zero remote-image canary connections and zero leaked secrets in logs (MC-10.3).
         stub_state = json.loads(state_path.read_text())
         assert stub_state["canary_hits"] == 0, f"mail fetched a remote image! {stub_state}"
         for secret_val in (alice_pw, bob_tok):
@@ -12002,8 +12104,9 @@ def mail_check(args, disk):
     print("PASS: mail: mail on MIND Core against tests/mail_stub.py over implicit TLS 1.3 (SASL PLAIN and XOAUTH2, "
           "tlsroots.pem and SPKI pin): listed folders, checked unseen counts, listed/searched decoded envelopes, read "
           "hostile HTML+attachment mail exposing real link URLs with 0 remote image requests, moved messages, sent with "
-          "attachment into Sent and recipient INBOX, refused argv secrets (MC-10.3), refused ungranted hosts (MC-11.6) "
-          "and untrusted certificates (261-COM-0004..0005)", flush=True)
+          "attachment into Sent and recipient INBOX, full-screen mutt-manner TUI in wm (folder switcher, threaded "
+          "envelopes, reader attachment save, quoted reply + Sent sync), refused argv secrets (MC-10.3), refused "
+          "ungranted hosts (MC-11.6) and untrusted certificates (261-COM-0004..0005, 261-COM-0011)", flush=True)
 
 
 def tgtxt_check(args, disk):

@@ -8,6 +8,21 @@
 extern crate alloc;
 
 #[allow(dead_code)]
+#[path = "../common/abi.rs"]
+pub mod abi;
+#[allow(dead_code)]
+#[path = "../common/font16.rs"]
+pub mod font16;
+#[allow(dead_code)]
+#[path = "../libmind/src/keys.rs"]
+pub mod keys;
+#[allow(dead_code)]
+#[path = "../libmind/src/util.rs"]
+pub mod util;
+#[allow(dead_code)]
+#[path = "../libmind/src/tui/mod.rs"]
+pub mod tui;
+#[allow(dead_code)]
 #[path = "../libmind/src/html.rs"]
 pub mod html;
 #[allow(dead_code)]
@@ -19,6 +34,9 @@ pub mod mail;
 #[allow(dead_code)]
 #[path = "../mail/src/cli.rs"]
 pub mod mail_cli;
+#[allow(dead_code)]
+#[path = "../mail/src/tui.rs"]
+pub mod mail_tui;
 
 use html::{LinkStyle, reduce_to_text, render};
 use mail::*;
@@ -422,5 +440,183 @@ fn mail_cli_refuses_argv_secrets_and_round_trips_config() {
     };
     let enc = mail_cli::encode_account_config(&cfg);
     assert_eq!(mail_cli::decode_account_config(&enc).unwrap(), cfg);
+}
+
+#[test]
+fn mail_tui_threading_cycle_safety_reader_reply_compose_and_offline_cache() {
+    use abi::*;
+    use keys::{event, Key};
+    use mail_tui::*;
+    use tui::{Cell, Grid, DARK};
+
+    assert_eq!(
+        mail_cli::parse_args(&mail_cli::split("").unwrap()).unwrap(),
+        (None, mail_cli::Command::Tui)
+    );
+    assert_eq!(
+        mail_cli::parse_args(&mail_cli::split("--account work").unwrap()).unwrap(),
+        (Some("work".into()), mail_cli::Command::Tui)
+    );
+
+    let envs = vec![
+        EnvelopeRow {
+            uid: 1,
+            seen: false,
+            flagged: true,
+            answered: false,
+            from: "Alice <alice@mind.test>".into(),
+            subject: "Kernel Alert 🚀".into(),
+            date: "Fri, 12 Dec 2026 01:00:00 +0000".into(),
+            message_id: "<m1@mind.test>".into(),
+            in_reply_to: String::new(),
+            size: 512,
+        },
+        EnvelopeRow {
+            uid: 2,
+            seen: true,
+            flagged: false,
+            answered: true,
+            from: "Ops <ops@mind.test>".into(),
+            subject: "Unrelated note".into(),
+            date: "Fri, 12 Dec 2026 01:02:00 +0000".into(),
+            message_id: "<m2@mind.test>".into(),
+            in_reply_to: "<m3@mind.test>".into(), // cyclic pair m2 <-> m3 (MC-11.5)
+            size: 300,
+        },
+        EnvelopeRow {
+            uid: 3,
+            seen: true,
+            flagged: false,
+            answered: false,
+            from: "Bob <bob@mind.test>".into(),
+            subject: "Re: Unrelated note".into(),
+            date: "Fri, 12 Dec 2026 01:03:00 +0000".into(),
+            message_id: "<m3@mind.test>".into(),
+            in_reply_to: "<m2@mind.test>".into(),
+            size: 320,
+        },
+        EnvelopeRow {
+            uid: 4,
+            seen: false,
+            flagged: false,
+            answered: false,
+            from: "Bob <bob@mind.test>".into(),
+            subject: "Re: Kernel Alert 🚀".into(),
+            date: "Fri, 12 Dec 2026 01:05:00 +0000".into(),
+            message_id: "<m4@mind.test>".into(),
+            in_reply_to: "<m1@mind.test>".into(),
+            size: 480,
+        },
+    ];
+
+    // Offline cache round-trip.
+    let cached = decode_envelopes_cache(&encode_envelopes_cache(&envs));
+    assert_eq!(cached, envs);
+
+    // Threading groups UID 4 directly beneath UID 1 (depth 1) and breaks the m2<->m3 cycle safely.
+    let threaded = thread_envelopes(&envs);
+    assert_eq!(threaded.len(), 4);
+    assert_eq!((envs[threaded[0].row_idx].uid, threaded[0].depth), (1, 0));
+    assert_eq!((envs[threaded[1].row_idx].uid, threaded[1].depth), (4, 1));
+
+    let mut screen = MailScreen::new(
+        "alice@mind.test (10.0.2.2:993)".into(),
+        "Implicit TLS 1.3 | Stage 1: NO PGP (MC-12.3)".into(),
+    );
+    screen.set_folders(
+        vec![
+            FolderEntry {
+                name: "INBOX".into(),
+                special_use: String::new(),
+                total: 4,
+                unseen: 2,
+            },
+            FolderEntry {
+                name: "Sent".into(),
+                special_use: "\\Sent".into(),
+                total: 1,
+                unseen: 0,
+            },
+        ],
+        "INBOX",
+    );
+    screen.set_envelopes(envs, None);
+
+    let mut cells = vec![Cell::BLANK; 100 * 24];
+    let mut grid = Grid::new(&mut cells, 100, 24);
+    screen.draw(&mut grid, &DARK);
+    let idx_text: String = (0..24)
+        .map(|y| (0..100).map(|x| grid.get(x, y).ch).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(idx_text.contains("[N* ]") && idx_text.contains("└─>"), "flags or thread arrow missing: {idx_text}");
+    assert!(idx_text.contains("<U+1F680>"), "glyph fallback missing: {idx_text}");
+    assert!(idx_text.contains("[2]"), "folder unseen count missing: {idx_text}");
+
+    // Enter opens UID 1 -> OpenMessage.
+    assert_eq!(
+        screen.key(Key(event(KEY_ENTER, 0, 0))),
+        MailAction::OpenMessage {
+            folder: "INBOX".into(),
+            uid: 1,
+        }
+    );
+
+    screen.open_reader(LoadedMail {
+        folder: "INBOX".into(),
+        uid: 1,
+        from: "Alice <alice@mind.test>".into(),
+        reply_addr: "alice@mind.test".into(),
+        to: "bob@mind.test".into(),
+        cc: String::new(),
+        date: "Fri, 12 Dec 2026 01:00:00 +0000".into(),
+        subject: "Kernel Alert 🚀".into(),
+        message_id: "<m1@mind.test>".into(),
+        references: vec!["<m0@mind.test>".into()],
+        remote_images_blocked: 2,
+        body_from_html: true,
+        body_text: "Check https://trusted.test <https://real.test/verify>".into(),
+        attachments: vec![("notes.txt".into(), "text/plain".into(), 25)],
+    });
+    screen.draw(&mut grid, &DARK);
+    let rdr_text: String = (0..24)
+        .map(|y| (0..100).map(|x| grid.get(x, y).ch).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rdr_text.contains("2 remote image(s) blocked"), "privacy notice missing: {rdr_text}");
+    assert!(rdr_text.contains("Attachment #1: notes.txt"), "attachment line missing: {rdr_text}");
+
+    // 's' + Enter saves attachment to ram:notes.txt.
+    assert_eq!(screen.key(Key(event(0, 's' as u32, 0))), MailAction::None);
+    assert_eq!(
+        screen.key(Key(event(KEY_ENTER, 0, 0))),
+        MailAction::SaveAttachment {
+            folder: "INBOX".into(),
+            uid: 1,
+            att_index: 0,
+            dest_path: "ram:notes.txt".into(),
+        }
+    );
+
+    // 'r' opens Reply compose quoting original with References + In-Reply-To; Ctrl+S sends once (MC-6.6).
+    assert_eq!(screen.key(Key(event(0, 'r' as u32, 0))), MailAction::None);
+    assert_eq!(screen.mode, MailMode::Compose);
+    for ch in "Acknowledged from TUI.".chars() {
+        screen.key(Key(event(0, ch as u32, 0)));
+    }
+    let send_act = screen.key(Key(event(0, 's' as u32, MOD_CTRL)));
+    match send_act {
+        MailAction::SendDraft(d) => {
+            assert_eq!(d.to, "alice@mind.test");
+            assert_eq!(d.subject, "Re: Kernel Alert 🚀");
+            assert_eq!(d.in_reply_to.as_deref(), Some("<m1@mind.test>"));
+            assert_eq!(d.references, vec!["<m0@mind.test>", "<m1@mind.test>"]);
+            assert!(d.body.contains("> Check https://trusted.test") && d.body.contains("Acknowledged from TUI."));
+        }
+        other => panic!("expected SendDraft, got {other:?}"),
+    }
+    // Second Ctrl+S while send is in flight returns None (MC-6.6).
+    assert_eq!(screen.key(Key(event(0, 's' as u32, MOD_CTRL))), MailAction::None);
 }
 
