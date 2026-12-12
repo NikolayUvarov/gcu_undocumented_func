@@ -1,6 +1,6 @@
 # 260-APP-0185 — A directory named to a program is lent as itself, and `agent` in `wm`'s menu
 
-**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-12): step 1 done, with host tests and QEMU on x86-64; step 2 waits for `agent` · **Blocked by:** — (the menu entry alone waits for `agent` on `main`, 260-AGT-0003) · **Asked by:** the agent module track (`AGT`, `requests-APP.md`, "Directory scope for `agent <dir>`…", 2026-12-11) · **Roadmap:** track G / 260 · **Constitution:** MC-3.1, MC-3.4, MC-8.1
+**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-12): step 1 done, with host tests and QEMU on x86-64; step 2 written (`shell.wit` 1.14), its QEMU run to come · **Blocked by:** — · **Asked by:** the agent module track (`AGT`, `requests-APP.md`, "Directory scope for `agent <dir>`…", 2026-12-11) · **Roadmap:** track G / 260 · **Constitution:** MC-3.1, MC-3.4, MC-8.1
 
 ## Problem
 
@@ -25,6 +25,13 @@ For a program that asks `REQUEST_FILE`, the shell lends a VFS client confined to
 - Host test: `shell_host` 49 pass, among them a directory, a directory with `/` and `//`, a nested one, a file, a name not there, a missing directory with `/` and the empty argument. The shell and `wm` build for x86-64.
 - A QEMU check in the shell suite, `lent_dir_check`: `fsstep ram:lent`, `ram:lent/` and `ram:lent/inside.txt --read-only` each list `ram:lent`'s own file and not its parent's, and `vfs_server` logs each scope as `ram:/lent`. It passed at 4cce3b99a on x86-64 (the maintainer's i9 through Effector, QEMU 8.2.2), with the rest of the shell suite and the edit suite, whose editor is still confined to its file's directory (204 s).
 - Step 2, the menu entry, waits for `agent` on `main` (260-AGT-0003).
+
+**2026-12-12, step 2, with `agent` on `main` since round 235:** `agent` was already listed under Other, since its request asks for a window; but a program `wm` starts gets none of the network, TLS, the parser, models or the block store, which `wm` does not hold, so `agent` started from there could reach no provider.
+
+- `idl/shell.wit` 1.14 `start-program` (`libmind/src/idl/shell.rs` regenerated): for the window manager the shell started, the shell starts the program a line names in its window, opened if need be, as `run` typed there starts it, and lends it what it lends any program typed there. Only a program on the boot disk: a name that is empty, longer than 16 bytes, a path or a service's is `invalid`, so no shell command or script runs this way; `refused` for any other client; `busy` while a program runs in the front of that window.
+- `wm`: a program that asks for any of `REQUEST_NETWORK`, `REQUEST_TLS`, `REQUEST_SSH`, `REQUEST_PARSE`, `REQUEST_NN` or `REQUEST_BLOCKSTORE` goes there from the menu and the Run line alike (`through_shell` in `wm/src/main.rs`), `console <program>` entries too. The status line says what the shell answered; a shell that refuses this `wm` leaves the start as before.
+- The shell's `hub_window` and the new `program_window` share `in_window`.
+- A QEMU check in the wm suite: the Run line's `agent` logs `[WM] THROUGH THE SHELL: agent: started in the shell's window` and the shell's note. `wm` starts no `agent` itself, and the shell's window shows `run agent` and `agent`'s own line (with no provider set it ends there). The shell and `wm` build for x86-64 and aarch64.
 
 ## Related
 

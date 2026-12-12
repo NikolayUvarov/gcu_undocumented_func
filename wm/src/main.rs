@@ -168,6 +168,31 @@ const TONE_MS: usize = 150;
 // asks for the display (`record -w`) sees window `front`, the one in front when the user started it.
 fn launch(command: &str, front: Option<u32>) -> Result<Started, String> { start(command, front, false) }
 
+// What only the shell lends a program, which wm cannot (shell.wit 1.14, 260-APP-0185, 950-APP-0186).
+const SHELL_LENDS: u32 = mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS | mind::process::REQUEST_SSH
+    | mind::process::REQUEST_PARSE | mind::process::REQUEST_NN | mind::process::REQUEST_BLOCKSTORE;
+
+// A program that asks for what only the shell lends starts in the shell's window, as typed there: what wm says of it;
+// None to start it here, as before (no shell, a program that needs none of it, or a shell that refuses this wm).
+fn through_shell(command: &str) -> Option<String> {
+    if !holds(SLOT_SHELL) { return None; }
+    // The menu's `console <program>` too: the shell's window is a console of its own.
+    let command = command.strip_prefix("console ").map_or(command, str::trim);
+    let name = command.split_whitespace().next()?;
+    let requests = loader::inspect_requests(Endpoint::LOADER, name).ok()?.ok()?;
+    if requests & SHELL_LENDS == 0 { return None; }
+    let text = match mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::start_program(Endpoint(SLOT_SHELL), command)) {
+        Ok(Ok(())) => format!("{name}: started in the shell's window, which lends it the network and what else it asks"),
+        Ok(Err(mind::idl::shell::Error::Busy)) => format!("{name} not started: the shell's window runs a program (type {command} in another shell window)"),
+        Ok(Err(mind::idl::shell::Error::Invalid)) => format!("{name} not started: the shell starts no program of that name"),
+        Ok(Err(mind::idl::shell::Error::Refused)) => return None,
+        Ok(Err(error)) => format!("{name} not started in the shell's window ({error:?}): type {command} in the shell"),
+        Err(error) => shell_failed(&format!("{name} not started"), "start-program", "1.14", SETTING_MS, error),
+    };
+    mind::println!("[WM] THROUGH THE SHELL: {}", text);
+    Some(text)
+}
+
 // `pass`: `console` is started for a console program that asks for the display; it gets the lease to pass on.
 fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, String> {
     let (name, args) = command.split_once(' ').map_or((command, ""), |(n, a)| (n, a.trim()));
@@ -1129,10 +1154,12 @@ fn main(info: &'static BootInfo) {
                     last_sync = 0;
                 }
                 Action::Run(command) => {
-                    let result = launch(&command, manager.wm.desk.focus());
-                    if let Err(error) = &result { mind::println!("[WM] {}", error); }
-                    if let Ok(Started { pid, window: Some(id), .. }) = &result { manager.recordings.push((*id, *pid, mind::time::uptime_ms() + recording_ms(&command))); }
-                    manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
+                    if let Some(text) = through_shell(&command) { manager.wm.notice = Some(text); } else {
+                        let result = launch(&command, manager.wm.desk.focus());
+                        if let Err(error) = &result { mind::println!("[WM] {}", error); }
+                        if let Ok(Started { pid, window: Some(id), .. }) = &result { manager.recordings.push((*id, *pid, mind::time::uptime_ms() + recording_ms(&command))); }
+                        manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
+                    }
                     last_sync = 0;
                 }
                 Action::HubWindow => {
