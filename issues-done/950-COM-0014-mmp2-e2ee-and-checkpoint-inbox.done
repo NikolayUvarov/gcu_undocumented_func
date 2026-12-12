@@ -1,0 +1,39 @@
+# 950-COM-0014 — `mmp/2` end-to-end encryption (`X25519` + `ChaCha20-Poly1305`), room sender-key rotation, and `mind::checkpoint` format 4 `inbox` persistence — done
+
+**Type:** task, communication clients · **Owner:** `COM` / Antigravity · **Priority:** P2 · **Status:** done (2026-12-12) · **Blocked by:** — · **Roadmap:** tracks G, D, B ([950](../issues/950-our-own-micro-messenger.md) Stage 4; [313](../issues/313-persistent-actors.md)) · **Constitution:** MC-3.1, MC-6.6, MC-6.11, MC-6.12, MC-10.2, MC-10.3, MC-11.9, MC-11.11, MC-12.3, MC-12.4
+
+## Problem
+
+- Stage 1–3 of [950](../issues/950-our-own-micro-messenger.md) ran over TLS 1.3 (`mmp/1`) without end-to-end encryption, meaning the `msgd` server operator could read stored messages (`MC-12.3`).
+- Stage 4 of `950` requires end-to-end encryption for 2-account conversations (`X25519` + `ChaCha20-Poly1305` with symmetric safety numbers) and up-to-32-member rooms, with `msgd` storing only opaque ciphertext envelopes and refusing superseded `mmp/1` explicitly by name (`AGENTS.md` §3, `MC-12.4`).
+- [313](../issues/313-persistent-actors.md) names `msg`'s last event (`inbox`) as the second user of `mind::checkpoint` format 4 (`Need` rebinding `MC-6.11` and epoch fencing `MC-6.12`).
+
+## Plan
+
+1. Upgrade `mmp/`, `tools/msgd/`, and `msg/` to `/mmp/2/*` (`MMP2`/`IDX2`), refusing `/mmp/1/*` and `MMP1` files explicitly by name (`"mmp/1 is superseded by mmp/2 (MC-12.4)"`).
+2. Implement `#![no_std]`, `#![forbid(unsafe_code)]` E2EE in `mmp/src/e2ee.rs`:
+   - `AccountSecrets` (`Ed25519` identity + `X25519` static prekey, 64 bytes sealed in `keystore`) and `PublicBundle` (`X25519` public key signed under `Ed25519` with domain tag `"mmp/2-x25519-prekey:" || account`);
+   - direct 2-account E2EE (`seal_direct` / `open_direct`: ephemeral + static `X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305` AEAD binding `"mmp/2"`, sender, recipient, and `client_id` in AAD);
+   - symmetric 60-digit safety numbers (`safety_number`, `msg safety <peer>`, `msg verify <peer> <60-digits>`, and TUI `TLS 1.3 | E2EE` / `E2EE verified` / `E2EE KEY CHANGED!` badge);
+   - up-to-32-member room sender-key E2EE (`seal_room_key` / `open_room_key` + `seal_room_msg` / `open_room_msg`), automatically rotating the symmetric sender key whenever `roster_hash` changes (`msg rooms create` / `msg rooms update`) and packing all room keys into one `rk.<account>` `keystore` secret.
+3. Upgrade `tools/msgd/` to serve `GET /mmp/2/keys`, support room membership updates (`POST /mmp/2/rooms`), and store only opaque `CipherEnvelope` records without decryption capability.
+4. Add `REQUEST_BLOCKSTORE` (`SLOT_BLOCKSTORE`) and `AccountCheckpoint` to `msg/` using `mind::checkpoint` format 4 (`CONTRACT = "msg"`, `VERSION = 1`, `SCHEMA = 1`, `manifest.inbox = last_event_id`, verified peer-key SHA-256 digest state block, `Need` rebinding `MC-6.11`, epoch fencing `Error::Fenced` `MC-6.12`, and graceful `SLOT_OWN` fallback).
+
+## Acceptance criteria
+
+- `/mmp/1/*` requests, `"version": "mmp/1"` JSON, and `MMP1` store files are refused explicitly by name (`MC-12.4`).
+- `mmp` unit + 14,000-input deterministic fuzz tests, `tools/msgd` crash-cut & zero-plaintext-on-disk tests, and `tests/msg_host.rs` pass.
+- QEMU `--suites msg` passes on both `x86_64` and `aarch64`, verifying signed key bundles, symmetric 60-digit safety numbers, offline & idempotent E2EE DMs, room sender-key rotation excluding a removed member, `mind::checkpoint` format 4 `blocks snapshot` + concurrent `Error::Fenced` (`MC-6.12`), full-screen TUI `E2EE verified` badge in `wm`, and zero plaintext bytes across all files in `msgd`'s data directory.
+- Bilingual guides `docs/communications/msgd.md` and `msgd_RU.md` updated to version 2.0.
+
+## Resolution
+
+Implemented and verified across host and QEMU (`x86_64` and `aarch64`):
+- `mmp/` (`mmp/src/{lib,e2ee,sign,wire}.rs`, `mmp/tests/{protocol,fuzz}.rs`): `mmp/2` wire protocol, explicit `mmp/1` refusal (`MC-12.4`), `X25519` + `HKDF-SHA256` + `ChaCha20-Poly1305` direct and 32-member room E2EE, and 60-digit symmetric safety numbers (`4/4` protocol suites + `14,000`-input fuzz + `x86_64`/`aarch64` bare-metal builds).
+- `tools/msgd/` (`tools/msgd/src/{store,server,main}.rs`, `tools/msgd/tests/msgd.rs`): `MMP2`/`IDX2` opaque ciphertext store, `MMP1`/`mmp/1` refusal (`MC-12.4`), `GET /mmp/2/keys`, and room membership updates (`4/4` host suites).
+- `msg/` (`msg/src/{cli,tui,main}.rs`, `tests/msg_host.rs`): E2EE CLI (`safety`, `verify`, `rooms update`, `checkpoint [show | hold <ms>]`), TUI E2EE verification/key-change badges, `RoomKeyRing` `keystore` sealing, and `mind::checkpoint` format 4 `inbox` + peer-key digest persistence (`7/7` host suites + QEMU `--suites msg` on `x86_64` and `aarch64`).
+- Updated [docs/communications/msgd.md](../docs/communications/msgd.md) and [msgd_RU.md](../docs/communications/msgd_RU.md).
+
+## Related
+
+[950](../issues/950-our-own-micro-messenger.md), [313](../issues/313-persistent-actors.md), [950-COM-0001](950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](950-COM-0002-msgd-server.done), [950-COM-0003](../issues/950-COM-0003-msg-console-client.md), [950-COM-0009](../issues/950-COM-0009-msg-fullscreen-tui.md).

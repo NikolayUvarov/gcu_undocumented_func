@@ -35,6 +35,19 @@ The experimental A733 DWC3 path (205-KRN-0343, 205-DRV-0136) lends only its exac
 
 Variants tested as stand-ins for boards (issue 205): `highmem=on` with 6 GiB (RAM, ACPI tables, the ECAM and 64-bit PCI windows above 4 GiB), `gic-version=2` (a GICv2 with GICv2m, the Raspberry Pi 4's kind of GIC), and the boot disk on NVMe.
 
+The experimental A733 SD path (205-MOB-0025, 205-KRN-0344) binds only the
+qualified slot/clock/pin tuple. Firmware-selected clocks, pins and supply
+are part of its TCB; init checks five normal RW words before lending only
+the SD MMIO page and block endpoint. The v5p3x driver checks its exact
+revision and timing, retains the drive/sample delays, and uses bounded
+polling PIO with read-only policy by default. Host checks and selected
+QEMU regressions pass. The maintainer clarified that effector485 was
+disconnected during the 2026-12-11 native trial, while HDMI shows a boot
+log. No cable answer or SD log was captured; this cannot diagnose a boot
+or driver failure. Reconnection and observation are pending. This establishes
+no native SD I/O or storage guarantee; see the
+[qualification record](../../boards/orangepi4pro-a733-mmc.md).
+
 ## What the kernel does here
 
 | Mechanism | aarch64 | x86-64 counterpart |

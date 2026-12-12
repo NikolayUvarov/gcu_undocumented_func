@@ -40,7 +40,7 @@ One line per rule, `#` starts a comment:
 ### The listening grant
 
 A server on MIND Core (a web server, an SSH server) listens through such a grant (110-NET-0052, `idl/socket.wit` 2.9).
-- **Listening.** The program calls `tcp-listen(port, backlog)` for a port its lines name, with a backlog of 1 to 16 connections set up and not yet accepted. It listens on the default card.
+- **Listening.** The program calls `tcp-listen(port, backlog)` for a port its lines name, with a backlog of 1 to 16 connections set up and not yet accepted. It listens on the default card, or on loopback when each of its lines for the port names a network inside 127.0.0.0/8 (below).
 - **Taking a connection.** `tcp-accept` hands over the oldest connection set up, as a connected socket with the peer's address and port. It is used and charged as a connection the program made, within its grant's term and volume.
 - **What the stack refuses:**
   - a port no line names: `tcp-listen` is `denied`;
@@ -63,6 +63,28 @@ A server on MIND Core (a web server, an SSH server) listens through such a grant
     - two connections left half open hold the backlog until they go after 10 s;
     - the bounds on the port, the backlog and the listening sockets.
   - Not on a machine (MC-12.1).
+
+### Loopback (104000-NET-0122)
+
+TCP between programs on the machine, under grants as any address (`idl/socket.wit` 2.14).
+- **127.0.0.0/8 is the stack's own.** It is an interface of its own inside `netstack`, at 127.0.0.1/8. The stack never routes 127/8 to a card, so no frame of it leaves the machine.
+- **Connecting** to it takes a line that names the address and the port, for example `client 127.0.0.1 tcp 3128`.
+  - A browsing grant does not reach it, since loopback is not public.
+- **Listening** on it takes a listening line whose every network for the port is inside 127.0.0.0/8, for example `listen server tcp 3128 from 127.0.0.0/8`.
+  - Such a socket takes connections only from loopback.
+  - A socket of a line with any other network listens on the default card, and takes none from loopback.
+- **UDP and echo requests** to 127/8 are `unreachable`.
+- **The volume** is counted on both sides: each program's grant pays for what its own socket moves.
+- **The audit:**
+  - the stack logs `PORT p LISTENS ON LOOPBACK FOR PID …`, then `PORT p ACCEPTED 127.0.0.1:PORT FOR PID …`;
+  - `sockets` (`netstat`) shows such a socket on card 3.
+- **Tested in QEMU** (the `net` suite's `loopback_check`, x86 and aarch64, 4 CPUs):
+  - a line goes from one `netcheck` to another through 127.0.0.1:7100 and comes back;
+  - the card's capture (QEMU's `filter-dump`, which must hold frames) has none to or from 127/8;
+  - a port no line names is denied;
+  - a browsing grant does not reach loopback;
+  - UDP to it is unreachable.
+- Not on a machine (MC-12.1).
 
 ### The time servers
 

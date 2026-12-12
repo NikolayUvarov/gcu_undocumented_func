@@ -653,6 +653,16 @@ The design is [docs/nn/runtime.md](../nn/runtime.md) 1.0; the interface is `idl/
     - the log holds the lines above and nothing typed.
   - The suite needs `/usr/sbin/sshd` (or `MIND_SSHD`) and `ssh-keygen` on the host, and says SKIP without them.
 
+### 4.17 `ask` and `agent` — language-model client and terminal coding agent (260, `AGT`)
+
+- **Full guide and authority profile:** [docs/agents/README.md](../agents/README.md) ([Russian](../agents/README_RU.md)) and [docs/profile/agents.md](../profile/agents.md).
+- **`ask` (`ask/`, 260-AGT-0002, 260-AGT-0004):** single-turn console language-model utility over `libmind::llm` (260-AGT-0001). Streams Server-Sent Events over HTTPS (`BADGE_TLS_NO_DEVICE`, MC-11.6) across Anthropic Messages, OpenAI Chat Completions, OpenAI Responses and Google Gemini with pinned API versions (MC-12.4) and out-of-process HTTP/JSON parsing (`SLOT_PARSE`, MC-11.11); supports `ask models`, `ask count` (`provider-exact` vs `estimated` citing MC-12.3), and zero-network local `nnd` (`SLOT_NN`) inspection; stores API keys exclusively in `keystore` (`SLOT_SECRETS`, typed via `secret-line` with no echo or piped on stdin, MC-10.3, MC-11.9) and profiles in `system/own/ask/ask.conf`.
+- **`agent` (`agent/`, 260-AGT-0003..0006):** full-screen `mind::tui` (console or `wm` window) and headless (`-p` / `--json`) coding and operating agent.
+  - **Authority:** narrows VFS access in-process via `Dir::scope` to the single project `<dir>` (read-only at the VFS badge level in `--mode plan`) and drops `SLOT_FILE`, `SLOT_STOREFS` and wider `SLOT_VFS` before any model turn (MC-3.1, MC-3.4, MC-3.8, MC-8.1); enforces `ask` (unified diff / command modal approval), `allow`, `plan`, and headless `--allow` modes; treats all tool, `fetch_url` and MCP outputs as untrusted data (MC-3.9, MC-11.5); logs `[AGENT] AUDIT ... (MC-10.3)` records to `logd`.
+  - **Tools, sub-agents and MCP:** project-confined `read_file`, `list_dir`, `find_files`, `grep_files`, `write_file`, `edit_file`, `make_dir`, lent `run_command` (`shell.wit` `run`), consent-gated read-only `fetch_url` (HTML sanitization, HTTPS-only redirects), `ask_user`, `update_tasks`, bounded read-only `spawn_readers` sub-agents (up to 4, depth 1, MC-3.8), and HTTPS MCP JSON-RPC 2.0 tool servers with explicitly stated `read-only` or `mutating` authority.
+  - **Checkpoints and effect journal (`SLOT_BLOCKSTORE`, 260-AGT-0005, 313):** commits `Outcome::Pending` before every approved state-changing tool and `Outcome::Done`/`Failed` after it, reconciling mid-turn crashes on `--resume` to `"outcome unknown ... (MC-6.10, Appendix B.4)"` without blind re-execution; stores format-4 `mind::checkpoint` DAG objects (`checkpoint/agent.<id>` & `/state`) with `rebind` needs (MC-6.11), immediate epoch claim fencing (MC-6.12), and CAR v1 `--move` / `--import` across store domains.
+- **Checks:** host tests `tests/llm_host.rs`, `tests/ask_host.rs`, `tests/agent_host.rs`; QEMU `x86_64` `--suites ask,agent` against `tests/llm_stub.py` and live `nnd` (live public-provider runs on the maintainer's key remain open under MC-12.1).
+
 ## 5. Phases
 
 ```mermaid

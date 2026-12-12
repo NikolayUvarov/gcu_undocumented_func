@@ -31,7 +31,7 @@
 
 ### Stage 2: `sshd` and `ssh/` (NET's)
 
-- rekeying in both roles of `ssh/`: [265-NET-0112](265-NET-0112-rekeying-in-both-roles-of-ssh.md);
+- rekeying in both roles of `ssh/`: [265-NET-0112](../issues-done/265-NET-0112-rekeying-in-both-roles-of-ssh.done);
 - the console as a terminal: UTF-8, line editing and history, `window-change`: [265-NET-0113](265-NET-0113-sshds-console-as-a-terminal.md);
 - several sessions, and several channels in one, at once: [265-NET-0114](265-NET-0114-several-sessions-and-channels-in-sshd.md);
 - the old SCP protocol, `scp -O` (112's stage 2, now asked): [265-NET-0115](265-NET-0115-the-old-scp-protocol-in-sshd.md).
@@ -61,4 +61,4 @@
 
 ## Related
 
-[112](112-our-own-ssh-server.md), [351-NET-0004](351-NET-0004-ssh-client.md), [351-NET-0027](351-NET-0027-the-ssh-service.md), [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), [054](../issues-done/054-tui-library.done) (`mind::tui`), [088](../issues-done/088-text-window-manager.done) (`wm`'s text windows), [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.md) (two more programs on the disk).
+[112](112-our-own-ssh-server.md), [351-NET-0004](351-NET-0004-ssh-client.md), [351-NET-0027](351-NET-0027-the-ssh-service.md), [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), [054](../issues-done/054-tui-library.done) (`mind::tui`), [088](../issues-done/088-text-window-manager.done) (`wm`'s text windows), [000-KRN-0339](../issues-done/000-KRN-0339-the-loaders-list-holds-every-program.done) (two more programs on the disk).
