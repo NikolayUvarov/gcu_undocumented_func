@@ -1,10 +1,12 @@
-//! usb_host's EHCI driver (usb_host/src/ehci.rs; 211-DRV-0004, 100004-DRV-0067) against a model of the controller
-//! written from the EHCI specification 1.0: its registers, root ports with their companion hand-over, and the
+//! usb_host's EHCI driver (usb_host/src/ehci.rs; 211-DRV-0004, 100004-DRV-0067, 205-DRV-0138) against a model of the
+//! controller written from the EHCI specification 1.0: its registers, root ports with their companion hand-over, and the
 //! asynchronous and periodic schedules it walks in the region's memory, queue heads and qTDs as the driver lays them
-//! out; behind them model devices with their descriptors, data toggles, NAKs and stalls. The model notes every rule the
+//! out; behind them model devices with their descriptors, data toggles, NAKs and stalls, and a high-speed hub whose
+//! transaction translator reaches full- and low-speed devices by split transactions. The model notes every rule the
 //! driver breaks (a schedule that is not a ring, a queue head on the wrong schedule, a toggle out of step, a port reset
-//! it should not get, a hand-over without a companion) and the tests require none. The model is ours, not a
-//! controller: QEMU's usb-ehci and the boards are the other evidence (MC-12.1).
+//! it should not get, a hand-over without a companion, a split that names the wrong hub or port or masks) and the tests
+//! require none. The model is ours, not a controller: QEMU's usb-ehci (which has no translator) and the boards are the
+//! other evidence (MC-12.1).
 #![allow(dead_code)]
 extern crate self as mind;
 extern crate alloc;
@@ -87,6 +89,7 @@ pub mod dev {
         pub fn read8(&self, offset: usize) -> u8 { (crate::with(|m| m.read(offset & !3)) >> (8 * (offset & 3))) as u8 }
         pub fn read32(&self, offset: usize) -> u32 { crate::with(|m| m.read(offset)) }
         pub fn write32(&self, offset: usize, value: u32) { crate::with(|m| m.write(offset, value)) }
+        pub fn len(&self) -> usize { crate::with(|m| m.window) }
     }
     pub struct Dma { pub at: *mut u8, pub len: usize, pub physical: u64 }
     impl Dma {
@@ -129,6 +132,23 @@ struct Device {
     address: u8, configured: u8, control: Option<Control>, toggles: HashMap<u8, bool>,
     reports: VecDeque<Vec<u8>>, bulk_in: VecDeque<u8>, bulk_out: Vec<u8>, stalled: HashSet<u8>,
     requests: Vec<[u8; 8]>, resets: u32, wrong: Vec<String>,
+    hub: Vec<HubPort>, // a hub's downstream ports; none for any other device
+}
+
+/// A hub's downstream port (USB 2.0, 11.24.2.7): its device, power, enable, and the connection and reset changes.
+#[derive(Default)]
+struct HubPort { device: Option<Device>, powered: bool, enabled: bool, connect_change: bool, reset_change: bool }
+
+impl HubPort {
+    // GET_STATUS's wPortStatus (connection, enable, power, low or high speed) and wPortChange.
+    fn status(&self) -> [u8; 4] {
+        let connected = self.device.is_some() && self.powered;
+        let speed = match self.device.as_ref().map(|d| d.speed) { Some(Speed::Low) if connected => 1 << 9, Some(Speed::High) if connected => 1 << 10, _ => 0 };
+        let status = connected as u16 | (self.enabled as u16) << 1 | (self.powered as u16) << 8 | speed;
+        let change = self.connect_change as u16 | (self.reset_change as u16) << 4;
+        let (s, c) = (status.to_le_bytes(), change.to_le_bytes());
+        [s[0], s[1], c[0], c[1]]
+    }
 }
 
 impl Device {
@@ -144,11 +164,18 @@ impl Device {
         let total = config.len() as u16;
         config[2..4].copy_from_slice(&total.to_le_bytes());
         Self { speed, descriptor, config, packets, address: 0, configured: 0, control: None, toggles: HashMap::new(), reports: VecDeque::new(),
-            bulk_in: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new() }
+            bulk_in: VecDeque::new(), bulk_out: Vec::new(), stalled: HashSet::new(), requests: Vec::new(), resets: 0, wrong: Vec::new(), hub: Vec::new() }
     }
     // A HID boot keyboard as QEMU's usb-kbd describes itself; a mass storage stick as its usb-storage does.
     fn keyboard(speed: Speed) -> Self { Self::new(speed, 0x0627, 0x0001, [3, 1, 1], &[(0x81, 3, 8, 7)]) }
     fn stick(speed: Speed) -> Self { Self::new(speed, 0x46F4, 0x0001, [8, 6, 0x50], &[(0x81, 2, 512, 0), (0x02, 2, 512, 0)]) }
+    // A high-speed hub with one transaction translator, as the A733 board's Terminus 1A40:0101 describes itself.
+    fn hub(ports: usize) -> Self {
+        let mut hub = Self::new(Speed::High, 0x1A40, 0x0101, [9, 0, 0], &[(0x81, 3, 1, 12)]);
+        hub.descriptor[4] = 9; hub.descriptor[6] = 1;
+        hub.hub = (0..ports).map(|_| HubPort::default()).collect();
+        hub
+    }
 
     fn bus_reset(&mut self) { self.address = 0; self.configured = 0; self.control = None; self.toggles.clear(); self.stalled.clear(); self.resets += 1; }
     fn toggle(&mut self, endpoint: u8) -> bool { *self.toggles.entry(endpoint).or_insert(false) }
@@ -164,6 +191,9 @@ impl Device {
                 (0x80, 6, 1) => Some(self.descriptor[..length.min(18)].to_vec()),
                 (0x80, 6, 2) => Some(self.config[..length.min(self.config.len())].to_vec()),
                 (0x80, 0, _) => Some(vec![0, 0]),
+                // A hub's own requests: its descriptor, a port's status.
+                (0xA0, 6, 0x29) if !self.hub.is_empty() => Some(vec![9, 0x29, self.hub.len() as u8, 0x09, 0, 50, 100, 0, 0xFF][..length.min(9)].to_vec()),
+                (0xA3, 0, _) => self.hub.get((u16::from_le_bytes([setup[4], setup[5]]) as usize).wrapping_sub(1)).map(|p| p.status()[..length.min(4)].to_vec()),
                 _ => None,
             }
         };
@@ -178,6 +208,18 @@ impl Device {
             (0x00, 9) => self.configured = value as u8,
             // CLEAR_FEATURE ENDPOINT_HALT: the endpoint runs again from DATA0.
             (0x02, 1) if value == 0 => { self.stalled.remove(&(index as u8)); self.toggles.insert(index as u8, false); }
+            // A hub port's features: power and reset set (a reset enables the port), the changes cleared.
+            (0x23, 3 | 1) if (1..=self.hub.len()).contains(&(index as usize)) => {
+                let p = &mut self.hub[index as usize - 1];
+                match (request, value) {
+                    (3, 8) => { if !p.powered && p.device.is_some() { p.connect_change = true; } p.powered = true; }
+                    (3, 4) => if let (Some(d), true) = (p.device.as_mut(), p.powered) { d.bus_reset(); p.enabled = true; p.reset_change = true; },
+                    (1, 16) => p.connect_change = false,
+                    (1, 20) => p.reset_change = false,
+                    (1, 17 | 19) => {}
+                    _ => self.wrong.push(format!("hub request {:02X} {:02X} {:04X} on port {}", request_type, request, value, index)),
+                }
+            }
             _ => {}
         }
     }
@@ -202,7 +244,12 @@ impl Device {
         }
         if self.stalled.contains(&address) { return In::Stall; }
         let toggle = self.toggle(address);
-        let data = if self.config_has(address, 3) {
+        // A hub's status endpoint: a bit for each port with a change, or a NAK.
+        let changed = self.hub.iter().enumerate().fold(0u16, |bits, (i, p)| bits | ((p.connect_change || p.reset_change) as u16) << (i + 1));
+        let data = if !self.hub.is_empty() && endpoint == 1 {
+            if changed == 0 { return In::Nak; }
+            changed.to_le_bytes()[..packet.min(2)].to_vec()
+        } else if self.config_has(address, 3) {
             let Some(report) = self.reports.pop_front() else { return In::Nak };
             report
         } else {
@@ -246,6 +293,26 @@ struct Model {
     ports: Vec<Port>, companions: u32, ppc: bool, wide: bool,
     cmd: u32, sts: u32, intr: u32, frindex: u32, segment: u32, periodic: u32, async_list: u32, configured: bool,
     now: u64, doorbells: u32, wrong: Vec<String>,
+    // CAPLENGTH and HCIVERSION, HCCPARAMS, what all reads with clocks off, the window; register writes, split transactions.
+    first: u32, hcc: u32, absent: Option<u32>, window: usize, writes: u32, splits: u32,
+}
+
+// The device at `address`, this one or one behind its enabled hub ports, with the translator that reaches it.
+fn find(device: &mut Device, address: u8, tt: Option<(u8, u8)>) -> Option<(&mut Device, Option<(u8, u8)>)> {
+    if device.address == address { return Some((device, tt)); }
+    let (hub, high) = (device.address, device.speed == Speed::High);
+    for (i, port) in device.hub.iter_mut().enumerate() {
+        if !(port.enabled && port.powered) { continue; }
+        let Some(child) = port.device.as_mut() else { continue };
+        let tt = if high && child.speed != Speed::High { Some((hub, i as u8 + 1)) } else { tt };
+        if let Some(found) = find(child, address, tt) { return Some(found); }
+    }
+    None
+}
+// What every device in a tree noted against the driver.
+fn noted(device: &Device, out: &mut Vec<String>) {
+    out.extend(device.wrong.iter().cloned());
+    for p in &device.hub { if let Some(d) = &p.device { noted(d, out); } }
 }
 
 impl Model {
@@ -254,10 +321,12 @@ impl Model {
         let at = memory.as_mut_ptr() as *mut u8;
         // Until CONFIGFLAG is set every port is the companions' (2.3.9).
         let model = Self { mem: at, len, base, ports: (0..ports).map(|_| Port { companion: true, ..Port::default() }).collect(), companions, ppc, wide,
-            cmd: 0x0008_0000, sts: 1 << 12, intr: 0, frindex: 0, segment: 0, periodic: 0, async_list: 0, configured: false, now: 0, doorbells: 0, wrong: Vec::new() };
+            cmd: 0x0008_0000, sts: 1 << 12, intr: 0, frindex: 0, segment: 0, periodic: 0, async_list: 0, configured: false, now: 0, doorbells: 0, wrong: Vec::new(),
+            first: 0x0100_0000 | CAPLENGTH as u32, hcc: wide as u32, absent: None, window: 4096, writes: 0, splits: 0 };
         (model, dev::Dma { at, len, physical: base })
     }
     fn running(&self) -> bool { self.cmd & 1 != 0 }
+    fn caplength(&self) -> usize { (self.first & 0xFF) as usize }
 
     // The region by physical address, as the controller reaches it.
     fn offset(&mut self, physical: u32) -> Option<usize> {
@@ -273,12 +342,15 @@ impl Model {
 
     fn read(&mut self, offset: usize) -> u32 {
         let hcs = self.ports.len() as u32 | (self.ppc as u32) << 4 | (if self.companions > 0 { (self.ports.len() as u32).div_ceil(self.companions) } else { 0 }) << 8 | self.companions << 12;
+        if offset + 4 > self.window { self.wrong.push(format!("a read at {:#X}, outside the registers' window", offset)); return 0; }
+        if let Some(value) = self.absent { return value; }
+        let caplength = self.caplength();
         match offset {
-            0x00 => 0x0100_0000 | CAPLENGTH as u32,
+            0x00 => self.first,
             0x04 => hcs,
-            0x08 => self.wide as u32,
-            o if o < CAPLENGTH => 0,
-            o => match o - CAPLENGTH {
+            0x08 => self.hcc,
+            o if o < caplength => 0,
+            o => match o - caplength {
                 USBCMD => self.cmd,
                 USBSTS => self.sts | (!self.running() as u32) << 12 | ((self.running() && self.cmd & 1 << 4 != 0) as u32) << 14 | ((self.running() && self.cmd & 1 << 5 != 0) as u32) << 15,
                 USBINTR => self.intr,
@@ -301,8 +373,11 @@ impl Model {
             | ((p.powered || !self.ppc) as u32) << 12 | (p.companion as u32) << 13
     }
     fn write(&mut self, offset: usize, value: u32) {
-        if offset < CAPLENGTH { self.wrong.push(format!("a write to capability register {:#X}", offset)); return; }
-        match offset - CAPLENGTH {
+        self.writes += 1;
+        let caplength = self.caplength();
+        if offset + 4 > self.window { self.wrong.push(format!("a write at {:#X}, outside the registers' window", offset)); return; }
+        if offset < caplength { self.wrong.push(format!("a write to capability register {:#X}", offset)); return; }
+        match offset - caplength {
             USBCMD => {
                 if value & 2 != 0 {
                     if self.running() { self.wrong.push("HCRESET while running".into()); }
@@ -453,10 +528,31 @@ impl Model {
             if !self.transaction(qh, characteristics, periodic) || periodic { return; }
         }
     }
-    // The device on an enabled root port EHCI holds at `address`.
-    fn device_at(&mut self, address: u8) -> Option<&mut Device> {
+    // The device at `address` on an enabled root port EHCI holds or behind a hub there, and the translator reaching it.
+    fn located(&mut self, address: u8) -> Option<(&mut Device, Option<(u8, u8)>)> {
         let ppc = self.ppc;
-        self.ports.iter_mut().filter(|p| p.enabled && p.connected(ppc)).filter_map(|p| p.device.as_mut()).find(|d| d.address == address)
+        for p in self.ports.iter_mut() {
+            if !(p.enabled && p.connected(ppc)) { continue; }
+            let Some(device) = p.device.as_mut() else { continue };
+            if let Some(found) = find(device, address, None) { return Some(found); }
+        }
+        None
+    }
+    fn device_at(&mut self, address: u8) -> Option<&mut Device> { self.located(address).map(|(d, _)| d) }
+    // A split's queue head (EHCI 1.0, 3.6.2, 4.12): its translator's hub and port, no NAK reload, completions 2-4 after the start.
+    fn split(&mut self, qh: u32, characteristics: u32, periodic: bool, hub: u8, port: u8) {
+        let capabilities = self.rd(qh + 8);
+        let named = ((capabilities >> 16 & 0x7F) as u8, (capabilities >> 23 & 0x7F) as u8);
+        if named != (hub, port) { self.wrong.push(format!("queue head {:#X}: hub {} port {} named, the device is behind hub {} port {}", qh, named.0, named.1, hub, port)); }
+        if characteristics >> 28 != 0 { self.wrong.push(format!("queue head {:#X}: a split transaction with a NAK reload", qh)); }
+        if periodic {
+            let (start, complete) = (capabilities & 0xFF, capabilities >> 8 & 0xFF);
+            let y = start.trailing_zeros();
+            if start.count_ones() != 1 || y > 3 || complete & 7 << (y + 2) != 7 << (y + 2) || complete & ((1 << (y + 2)) - 1) != 0 {
+                self.wrong.push(format!("queue head {:#X}: S-mask {:02X} and C-mask {:02X} for an interrupt split", qh, start, complete));
+            }
+        }
+        self.splits += 1;
     }
     // The overlay's qTD run: true when it ended (done or halted), false on a NAK (tried again on a later visit).
     fn transaction(&mut self, qh: u32, characteristics: u32, periodic: bool) -> bool {
@@ -470,12 +566,20 @@ impl Model {
         let pages: Vec<u32> = (0..5).map(|k| self.rd(qh + 28 + k * 4) & !0xFFF).collect();
         let mut halt = 0;
         let mut finished = true;
-        let Some(device_speed) = self.device_at(address).map(|d| d.speed) else {
+        let Some((device_speed, tt)) = self.located(address).map(|(d, tt)| (d.speed, tt)) else {
             // No device answers: three transaction errors, then the halt (CERR).
             self.finish(qh, td, token & !ACTIVE | HALTED | XACT);
             return true;
         };
-        if device_speed != Speed::High || speed != 2 { self.wrong.push(format!("queue head {:#X}: speed {} for a {:?}-speed device on a root port", qh, speed, device_speed)); }
+        let eps = match device_speed { Speed::Full => 0, Speed::Low => 1, Speed::High => 2 };
+        if speed != eps { self.wrong.push(format!("queue head {:#X}: speed {} for a {:?}-speed device", qh, speed, device_speed)); }
+        // The control endpoint flag: set for a full- or low-speed device's endpoint 0 only (3.6.2).
+        if (characteristics & 1 << 27 != 0) != (endpoint == 0 && device_speed != Speed::High) { self.wrong.push(format!("queue head {:#X}: control endpoint flag {} for endpoint {} of a {:?}-speed device", qh, characteristics >> 27 & 1, endpoint, device_speed)); }
+        match tt {
+            Some((hub, port)) => self.split(qh, characteristics, periodic, hub, port),
+            None if device_speed != Speed::High => self.wrong.push(format!("queue head {:#X}: a {:?}-speed device with no translator", qh, device_speed)),
+            None => {}
+        }
         let position = advance;
         match pid {
             2 => {
@@ -531,19 +635,33 @@ fn advance(page: &mut usize, offset: &mut usize, n: usize) { *offset += n; while
 const BASE: u64 = 0x4800_0000;
 
 // A controller of `ports` root ports and `companions` companion controllers, its region at `base`, as init grants it.
-fn controller(ports: usize, companions: u32, ppc: bool, base: u64) -> Result<ehci::Ehci, &'static str> {
+fn controller(ports: usize, companions: u32, ppc: bool, base: u64) -> Result<ehci::Ehci, &'static str> { controller_with(ports, companions, ppc, base, |_| ()) }
+// The same, the model first changed by `set` (its capability registers, its window).
+fn controller_with(ports: usize, companions: u32, ppc: bool, base: u64, set: impl FnOnce(&mut Model)) -> Result<ehci::Ehci, &'static str> {
     LOG.with(|l| l.borrow_mut().clear());
-    let (model, dma) = Model::new(ports, companions, ppc, false, base, mind::usb::EHCI_DMA_BYTES);
+    let (mut model, dma) = Model::new(ports, companions, ppc, false, base, mind::usb::EHCI_DMA_BYTES);
+    set(&mut model);
     MODEL.with(|m| *m.borrow_mut() = Some(model));
     ehci::Ehci::init(dev::Mmio, dma)
 }
+// The A733's EHCI as MOB read it under Ubuntu (2026-12-11): HCCAPBASE 01000010, HCSPARAMS 00001101, HCCPARAMS 0000A026.
+fn a733(m: &mut Model) { m.first = 0x0100_0010; m.hcc = 0xA026; }
 fn bus(ports: usize, companions: u32) -> ehci::Bus { ehci::Bus::new(controller(ports, companions, true, BASE).expect("the controller starts"), 0) }
 fn plug(port: usize, device: Device) { with(|m| m.plug(port, device)) }
 fn unplug(port: usize) -> Option<Device> { with(|m| m.unplug(port)) }
 fn on_port<R>(port: usize, f: impl FnOnce(&mut Device) -> R) -> R { with(|m| f(m.ports[port - 1].device.as_mut().expect("a device on the port"))) }
+// Port `port` of the hub on root port `root`: a device plugged in, taken out, looked at.
+fn hub_port<R>(root: usize, port: usize, f: impl FnOnce(&mut HubPort) -> R) -> R { with(|m| f(&mut m.ports[root - 1].device.as_mut().expect("a hub on the port").hub[port - 1])) }
+fn plug_behind(root: usize, port: usize, device: Device) { hub_port(root, port, |p| { p.device = Some(device); p.enabled = false; p.connect_change |= p.powered; }) }
+fn unplug_behind(root: usize, port: usize) -> Option<Device> { hub_port(root, port, |p| { p.enabled = false; p.connect_change = true; p.device.take() }) }
+fn behind<R>(root: usize, port: usize, f: impl FnOnce(&mut Device) -> R) -> R { hub_port(root, port, |p| f(p.device.as_mut().expect("a device on the hub's port"))) }
+// The characteristics and capabilities of `address`'s `endpoint` queue head, asynchronous or in frame 0; None if neither.
+fn words(address: u32, endpoint: u32, periodic: bool) -> Option<(u32, u32)> {
+    with(|m| { let heads = if periodic { m.periodic_heads(0) } else { m.async_heads() }; heads.iter().find(|h| (h.1, h.2) == (address, endpoint)).map(|h| (m.rd(h.0 + 4), m.rd(h.0 + 8))) })
+}
 // Nothing done against the specification, by the driver or to a device.
 fn nothing_wrong() {
-    let wrong = with(|m| { let mut w = m.wrong.clone(); for p in &m.ports { if let Some(d) = &p.device { w.extend(d.wrong.iter().cloned()); } } w });
+    let wrong = with(|m| { let mut w = m.wrong.clone(); for p in &m.ports { if let Some(d) = &p.device { noted(d, &mut w); } } w });
     assert!(wrong.is_empty(), "{:#?}", wrong);
 }
 fn index_of(bus: &ehci::Bus, address: u8) -> usize { (0..16).find(|&i| bus.devices[i].is_some() && bus.address_of(i) == address).expect("the device is set up") }
@@ -735,5 +853,122 @@ fn the_regions_tail_is_lent_to_the_companion() {
     let tail = 96 * 1024 + 100;
     assert_eq!(bus.hc.lend_tail(tail), Some((mind::usb::EHCI_DMA_BYTES - tail) & !0xFFF));
     assert_eq!(bus.hc.lend_tail(mind::usb::EHCI_DMA_BYTES - 0x20000), None);
+    nothing_wrong();
+}
+
+#[test]
+fn the_a733s_registers_as_mob_read_them_are_taken() {
+    // Its operational registers 0x10 in, one root port, one companion of one port (its OHCI), 32-bit DMA.
+    let hc = controller_with(1, 1, false, BASE, a733).expect("the A733's EHCI starts");
+    assert_eq!(with(|m| (m.read(0), m.read(4), m.read(8))), (0x0100_0010, 0x0000_1101, 0x0000_A026));
+    let mut bus = ehci::Bus::new(hc, 1);
+    assert_eq!((bus.hc.ports, bus.hc.companions, bus.hc.per_companion), (1, 1, 1));
+    assert!(said("[USB] EHCI 1: 1 PORTS") && said("[USB] EHCI 1: 1 COMPANION CONTROLLERS OF 1 PORTS EACH"), "{:#?}", logged());
+    let (cmd, configured, writes) = with(|m| (m.cmd, m.configured, m.writes));
+    assert_eq!(cmd & 0x31, 0x31, "running, both schedules on");
+    assert!(configured && writes > 0);
+    // A full-speed receiver straight in the root port goes to the companion OHCI.
+    plug(1, Device::keyboard(Speed::Full));
+    bus.scan();
+    assert!(said("[USB] EHCI 1 PORT 1: A FULL-SPEED DEVICE, HANDED TO THE COMPANION CONTROLLER"), "{:#?}", logged());
+    assert_eq!(with(|m| (m.ports[0].companion, m.ports[0].handed)), (true, 1));
+    // No CTRLDSSEGMENT on a 32-bit controller (the model notes it), and a region above 4 GiB refused.
+    nothing_wrong();
+    assert_eq!(controller_with(1, 1, false, 0x1_2000_0000, a733).err(), Some("DMA REGION ABOVE 4 GIB FOR A 32-BIT CONTROLLER"));
+}
+
+#[test]
+fn a_controller_that_reads_as_absent_is_never_written() {
+    // Clocks or reset off: every register reads zeros or ones; refused, with no register written.
+    const ABSENT: &str = "NO EHCI REGISTERS THERE (CAPLENGTH, HCIVERSION OR THE PORTS OUT OF RANGE)";
+    for value in [0, u32::MAX] {
+        assert_eq!(controller_with(1, 1, false, BASE, |m| m.absent = Some(value)).err(), Some(ABSENT), "{:08X}", value);
+        assert_eq!(with(|m| m.writes), 0);
+    }
+    // No HCIVERSION, a CAPLENGTH off a register or inside the capability registers, a window short of the ports.
+    for first in [0x0000_0010, 0xFFFF_0020, 0x0100_0012, 0x0100_0008] {
+        assert_eq!(controller_with(1, 1, false, BASE, |m| m.first = first).err(), Some(ABSENT), "{:08X}", first);
+        assert_eq!(with(|m| m.writes), 0);
+    }
+    assert_eq!(controller_with(1, 1, false, BASE, |m| { a733(m); m.window = 0x54; }).err(), Some(ABSENT));
+    assert_eq!(with(|m| m.writes), 0);
+    nothing_wrong();
+    // The A733's in the vendor tree's 0xFFF bytes, and in just its registers' 0x58, starts.
+    assert!(controller_with(1, 1, false, BASE, |m| { a733(m); m.window = 0xFFF; }).is_ok());
+    assert!(controller_with(1, 1, false, BASE, |m| { a733(m); m.window = 0x58; }).is_ok());
+    nothing_wrong();
+}
+
+#[test]
+fn a_receiver_behind_a_high_speed_hub_is_reached_by_split_transactions() {
+    // The A733 board's EHCI1 (MOB, 2026-12-11): a high-speed hub, the receiver, a low-speed keyboard and a stick behind it.
+    let mut bus = ehci::Bus::new(controller_with(1, 1, false, BASE, a733).expect("the A733's EHCI starts"), 1);
+    plug(1, Device::hub(4));
+    plug_behind(1, 2, Device::keyboard(Speed::Full));
+    plug_behind(1, 3, Device::keyboard(Speed::Low));
+    plug_behind(1, 4, Device::stick(Speed::High));
+    bus.scan();
+    // The hub is EHCI's own, never the companion's; the devices behind it are set up through it.
+    assert!(said("[USB] EHCI 1 1A40:0101 ADDRESS 1 (HIGH SPEED) HUB"), "{:#?}", logged());
+    assert_eq!(with(|m| m.ports[0].handed), 0);
+    for line in ["[USB] EHCI 1 0627:0001 ADDRESS 2 (FULL SPEED)", "[USB] EHCI 1 0627:0001 ADDRESS 3 (LOW SPEED)", "[USB] EHCI 1 46F4:0001 ADDRESS 4 (HIGH SPEED)",
+                 "[USB] EHCI 1 DEVICE 2: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB 1 PORT 2",
+                 "[USB] EHCI 1 DEVICE 3: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB 1 PORT 3"] {
+        assert!(said(line), "{}: {:#?}", line, logged());
+    }
+    assert!(!said("DEVICE 1: SPLIT") && !said("DEVICE 4: SPLIT"));
+    let field = |word: u32, shift: u32, bits: u32| word >> shift & ((1 << bits) - 1);
+    // The receiver's interrupt endpoint: EPS 0, 8 bytes, no NAK reload; hub 1 port 2, start-split 0, complete-splits 2-4.
+    let (c, k) = words(2, 1, true).expect("the receiver's interrupt queue head in frame 0");
+    assert_eq!((field(c, 12, 2), field(c, 16, 11), field(c, 27, 1), field(c, 28, 4)), (0, 8, 0, 0), "{:08X}", c);
+    assert_eq!((field(k, 0, 8), field(k, 8, 8), field(k, 16, 7), field(k, 23, 7), field(k, 30, 2)), (0x01, 0x1C, 1, 2, 1), "{:08X}", k);
+    // Its endpoint 0: the control endpoint flag, the toggles from the qTDs, the same translator, no S-mask.
+    let (c, k) = words(2, 0, false).expect("the receiver's control queue head");
+    assert_eq!((field(c, 12, 2), field(c, 14, 1), field(c, 27, 1), field(c, 28, 4)), (0, 1, 1, 0), "{:08X}", c);
+    assert_eq!((field(k, 0, 8), field(k, 16, 7), field(k, 23, 7)), (0, 1, 2), "{:08X}", k);
+    // The low-speed keyboard: EPS 1, port 3.
+    let (c, k) = words(3, 1, true).expect("the low-speed keyboard's queue head");
+    assert_eq!((field(c, 12, 2), field(k, 16, 7), field(k, 23, 7), field(k, 8, 8)), (1, 1, 3, 0x1C), "{:08X} {:08X}", c, k);
+    // The hub's status endpoint and the stick's bulk one: high speed, no translator, no complete-splits.
+    let (c, k) = words(1, 1, true).expect("the hub's status queue head");
+    assert_eq!((field(c, 12, 2), field(k, 0, 8), field(k, 8, 8), field(k, 16, 14)), (2, 0x01, 0, 0), "{:08X} {:08X}", c, k);
+    let (c, k) = words(4, 1, false).expect("the stick's bulk IN queue head");
+    assert_eq!((field(c, 12, 2), field(c, 28, 4), field(k, 16, 14)), (2, 4, 0), "{:08X} {:08X}", c, k);
+    // The receiver's and the keyboard's reports come in through the translator, in order.
+    let (receiver, keyboard) = (index_of(&bus, 2), index_of(&bus, 3));
+    let (rq, kq) = (bus.pipe_of(receiver, 0x81).unwrap(), bus.pipe_of(keyboard, 0x81).unwrap());
+    assert!(bus.hc.arm(rq, 8, None) && bus.hc.arm(kq, 8, None));
+    let (ra, ka) = (bus.hc.armed(rq).unwrap(), bus.hc.armed(kq).unwrap());
+    behind(1, 2, |d| for k in 0..6u8 { d.reports.push_back(vec![0, 0, 4 + k, 0, 0, 0, 0, 0]); });
+    behind(1, 3, |d| d.reports.push_back(vec![0, 0, 0x28, 0, 0, 0, 0, 0]));
+    let before = with(|m| m.splits);
+    run(20);
+    bus.hc.pump();
+    let (mut got, mut other) = (Vec::new(), Vec::new());
+    assert_eq!(bus.hc.take_reports(ra, |r| got.push(r[2])), Ok(6));
+    assert_eq!(bus.hc.take_reports(ka, |r| other.push(r[2])), Ok(1));
+    assert_eq!((got, other), ((4..10).collect::<Vec<u8>>(), vec![0x28]));
+    assert!(with(|m| m.splits) > before);
+    // The lights' SET_REPORT, a control transfer with an OUT data stage, through the translator.
+    bus.hc.small(1)[0] = 2;
+    assert_eq!(bus.control(receiver, 0x21, 0x09, 0x0200, 0, 1), Ok(1));
+    assert_eq!(behind(1, 2, |d| (d.requests.last().copied(), d.control.is_none())), (Some([0x21, 0x09, 0, 2, 0, 0, 1, 0]), true));
+    // The stick behind the same hub moves bulk data at high speed.
+    behind(1, 4, |d| d.bulk_in.extend(std::iter::repeat(7u8).take(600)));
+    assert_eq!(bus.hc.bulk(bus.pipe_of(index_of(&bus, 4), 0x81).unwrap(), true, 1024), Ok(600));
+    nothing_wrong();
+    // The receiver taken out: the hub's status endpoint names the port, and the device goes with its queue heads.
+    unplug_behind(1, 2);
+    run(10);
+    bus.hc.pump();
+    bus.scan();
+    assert!(said("[USB] EHCI 1 DEVICE 2 GONE"), "{:#?}", logged());
+    assert!(words(2, 1, true).is_none() && words(2, 0, false).is_none());
+    // Put back, it is set up again through the translator.
+    plug_behind(1, 2, Device::keyboard(Speed::Full));
+    run(10);
+    bus.hc.pump();
+    bus.scan();
+    assert_eq!(logged().iter().filter(|l| l.contains("DEVICE 2: SPLIT TRANSACTIONS THROUGH THE TRANSACTION TRANSLATOR OF HUB 1 PORT 2")).count(), 2, "{:#?}", logged());
     nothing_wrong();
 }

@@ -1,12 +1,16 @@
 # Orange Pi 4 Pro A733: bring-up state
 
-**Date:** 2026-12-10 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Date:** 2026-12-12 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 This is a bring-up record, not a supported-platform profile. **MIND reached
 the HDMI shell, reported all eight CPUs online through Effector's USB cable,
 and kept that console after a usb_host restart on 2026-12-10.**
 The full handoff contract, UART trace and remaining native peripherals are unqualified.
-The bench currently runs vendor Ubuntu 1.0.6, Linux 5.15.147-sun60iw2, from SD.
+The baseline Ubuntu is vendor 1.0.6, Linux 5.15.147-sun60iw2, from SD.
+On 2026-12-12 the installed MIND Live candidate starts at 3440x1440 and
+obtains native Ethernet DHCP without a manual driver replacement; see
+205-DRV-0140 for exact hashes and traffic results. USB serial works on xHCI;
+EHCI serial, a normal network Effector session and native NVMe remain open.
 
 ## Observed Linux baseline
 
@@ -685,3 +689,38 @@ remain available. Native receipts 12223–12235 and the image manifest are in
 reboot returned to Ubuntu boot ID `034e04ab-563c-49d7-a83c-30083a3bb2d6`.
 The trial is disarmed, GPT and the checked SD sectors match trial 5, and
 the Ubuntu aquarium and viewing services were restarted for the maintainer.
+
+## Native checkpoint — 2026-12-12: display, read-only SD and Ethernet
+
+The maintainer confirms 3440x1440 HDMI output is clear, fills the monitor and
+is not stretched (205-DRV-0142, firmware bec87b908). Native mode changes and
+hotplug remain open. The native read-check build reads six SD sectors twice
+and matches the earlier Linux hashes (205-MOB-0025); no write or flush claim.
+
+Driver 92ac1eed6 initializes the YT8531 external 125 MHz clock missing from
+the first MIND attempt. Native DHCP, DNS, 600/600 inbound 1472-byte echoes,
+10/10 outbound 1400-byte echoes and a verified TLS 1.3 HTTP 200 response from
+the owner's Effector server passed. 205-DRV-0140 records exact hashes and
+receipts. Driver replacement stops DMA and restores the shared ring and link.
+This supersedes earlier absent-network checkpoints, without establishing
+long-term reliability, physical reconnection, Wi-Fi or network-agent updates.
+
+The current Live volume is read-only in RAM. A normal Effector service still
+needs writable private journal/state; basic HTTPS is working independently.
+Native PCIe/NVMe and permanent slot updates remain separate milestones.
+
+### Ethernet under load and current boot path — 2026-12-12
+
+The SD boot chain starts the one-shot NVMe Live image. Use the 3440x1440
+firmware mode, the CH340 on the DWC3/xHCI port, and the Logitech receiver
+through the EHCI1 hub. The trusted cable is still needed to set UTC and
+control the session. The cable-only image omits the network agent because
+its private state and audit paths failed on the read-only Live volume.
+Ubuntu remains the default at the next normal boot.
+
+On fc21ab225 the driver negotiated gigabit at 6.622 s and DHCP completed
+at 16.680 s. Wait for the lease before testing IP. Two normal 16 MiB runs
+gave 14065–14126 KiB/s received and 2756–2757 KiB/s sent. Heavy uploads
+still delay echoes up to 1664 ms. See [the measurements](../../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure)
+and [the NET request](../../issues/requests-NET.md#a733-loaded-latency-and-netbench-accounting-mob-2026-12-12).
+Physical Ethernet reconnection and serial through the EHCI hub are open.

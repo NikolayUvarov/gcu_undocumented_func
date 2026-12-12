@@ -1,6 +1,6 @@
 # 205-KRN-0343 — A733's USB controllers in init: the DWC3's xHCI from the device tree, for Effector's cable
 
-**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-11: DWC3/CH340 and EHCI/HID enumerate; replacement preserves wm/shell; physical input confirmed; checked transfer pending) · **Blocked by:** checked transfer: [205-KRN-0346 Live RAM scope](205-KRN-0346-links-files-in-ram-on-a-live-boot.md) (the driver's side is [205-DRV-0136](../issues-done/205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.done), DRV's, made in parallel) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** `init`, `common/fdt.rs`, aarch64 · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (the maintainer's priority, 2026-12-10) · **Priority:** P0 · **Status:** in progress (2026-12-12: DWC3/CH340 checked Live transfer and EHCI/HID observed, USB restart under load on an earlier build) · **Blocked by:** remaining QEMU and same-build board checks · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -182,3 +182,11 @@ The maintainer subsequently confirms physical typing, pointer/window control
 and the aquarium on HDMI after replacement. Physical HID input is now
 observed on b94bbd46b. Checked upload and uploaded-image replacement still
 wait for KRN-0346/LNK; the whole issue remains open.
+
+### Checked transfer on the Live image — 2026-12-12
+
+The [board record](205-MOB-0023-a733-boot-and-device-baseline.md#checked-live-transfer-on-dwc3-and-the-separate-ehci-path--2026-12-12)
+identifies the exact image, hashes, 101400-byte checked round trip, execution
+and GMAC replacement over the DWC3 cable. This supersedes the pending transfer
+above. Physical input, unplug/replug and usb_host restart were separate runs.
+Repeat them together on the same build before closing the board criterion.

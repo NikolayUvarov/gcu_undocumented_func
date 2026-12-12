@@ -29,6 +29,10 @@ SHA256 <hex>` before it and `[SHELL] AUTORUN ENDED OK` (or the failure) after it
 disk can put it there: the shell writes `ram:`, `log:` and `data/`, never the root, so no program can leave a script
 that runs at every boot.
 
+**wm at each boot** (000-APP-0178): where `data/wm.conf` says `desktop = on` (the `At boot` row of wm's Settings, Screen
+page), the shell starts `wm` once the start script has ended, failed or given up, as if `wm` were typed at console 1.
+That setting names no program and no path: it starts the system's own `wm`, never in a safe start or a second time.
+
 ## A script
 
 ```
