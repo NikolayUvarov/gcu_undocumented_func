@@ -211,3 +211,15 @@ fails. Test name: `a733_ch340_bulk_pipes_exist_after_vendor_serial_enumeration`.
 Local review source/log: `/tmp/mind-a733-ehci-serial-repro.rs` and `.log`;
 these are a diagnostic extension, not a weakened or disabled gate test.
 The broader polled-bulk and removal criteria above remain necessary.
+
+#### Proposed change and latest control run, 2026-12-12
+
+The isolated EHCI change and model tests are available for DRV review
+in the maintainer's native-network-display-20261212/ehci-review directory,
+a733-ehci-serial.patch (SHA-256
+bdf9faf234fb8e3ee8cd923867dcc1ad843d44643a7c0e0621c605ee1819f60e).
+It applies cleanly to fc21ab225. The candidate built for both targets
+and passed 16 controller models. It has not been merged or tried on
+the board. [The control run](205-MOB-0023-a733-boot-and-device-baseline.md#installed-ethernet-and-usb-checkpoint--2026-12-12)
+kept the Link on xHCI and the receiver behind the EHCI1 translator.
+Please confirm the owner of the shared change before the physical hub run.

@@ -708,3 +708,19 @@ long-term reliability, physical reconnection, Wi-Fi or network-agent updates.
 The current Live volume is read-only in RAM. A normal Effector service still
 needs writable private journal/state; basic HTTPS is working independently.
 Native PCIe/NVMe and permanent slot updates remain separate milestones.
+
+### Ethernet under load and current boot path — 2026-12-12
+
+The SD boot chain starts the one-shot NVMe Live image. Use the 3440x1440
+firmware mode, the CH340 on the DWC3/xHCI port, and the Logitech receiver
+through the EHCI1 hub. The trusted cable is still needed to set UTC and
+control the session. The cable-only image omits the network agent because
+its private state and audit paths failed on the read-only Live volume.
+Ubuntu remains the default at the next normal boot.
+
+On fc21ab225 the driver negotiated gigabit at 6.622 s and DHCP completed
+at 16.680 s. Wait for the lease before testing IP. Two normal 16 MiB runs
+gave 14065–14126 KiB/s received and 2756–2757 KiB/s sent. Heavy uploads
+still delay echoes up to 1664 ms. See [the measurements](../../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure)
+and [the NET request](../../issues/requests-NET.md#a733-loaded-latency-and-netbench-accounting-mob-2026-12-12).
+Physical Ethernet reconnection and serial through the EHCI hub are open.
