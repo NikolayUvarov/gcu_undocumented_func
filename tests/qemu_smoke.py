@@ -4570,12 +4570,8 @@ def dzen_suite(vm):
 
 
 def files_check(vm, pid):
-    output = ""
-    for _ in range(50):
-        output += vm.command(f"logs {pid}")
-        if "[FILES] DONE" in output:
-            break
-        time.sleep(.2)
+    # The drained bodies joined: a READ line may be drained in two pieces (000-KRN-0362).
+    output = vm.program_logs(pid, "[FILES] DONE", 50)
     require(output, "[FILES] kernel.elf ")
     require(output, "<DIR>")
     require(output, "(SORTED, HEAP ARENAS=1)")  # Vec/String on the program heap (mind::alloc)
