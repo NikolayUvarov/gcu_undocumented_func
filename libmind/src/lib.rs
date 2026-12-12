@@ -172,6 +172,7 @@ macro_rules! entry {
         pub extern "C" fn _start(info: &'static $crate::abi::BootInfo, mailbox: *mut $crate::abi::SyscallMailbox) -> ! {
             unsafe { $crate::sys::init(mailbox) };
             $crate::process::check_abi(info);
+            $crate::sha256::tell(info.cpu_features & $crate::abi::FEATURE_SHA2 != 0); // aarch64's SHA2 (310-STO-0059)
             $crate::log::prepare();
             $crate::output::prepare();
             let main: fn(&'static $crate::abi::BootInfo) = $main;
