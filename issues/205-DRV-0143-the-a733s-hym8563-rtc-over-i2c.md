@@ -32,3 +32,20 @@ passed against the existing UTC helpers, including every day in 2000–2099,
 torn reads, voltage loss and interrupted writes. The isolated no_std model
 compiled for AArch64 and x86_64. No runtime path is wired. No physical time,
 battery, oscillator, century-bit behaviour or restart result is claimed.
+
+### Register protocol under review
+
+The isolated module in `rtc/src/hym8563.rs` and its host model
+`tests/hym8563_host.rs` exercise one addressed transport. A read needs two
+matching calendar snapshots in three attempts. A set validates UTC days and
+seconds, stops and verifies the clock, writes all seven fields in one burst,
+checks them, restarts and verifies the result within a tick. On a partial
+calendar transfer the chip can remain stopped until an authorised full set.
+A failure during restart leaves its state unknown. Do not use a stopped or
+low-voltage clock for persistent time.
+
+The [HYM8563 register tables](https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/docs/datasheet/unit/rtc/HYM8563_Datasheet_V2.2_cn.pdf)
+describe C=0 for 2000–2099. The [Linux driver](https://github.com/torvalds/linux/blob/master/drivers/rtc/rtc-hym8563.c)
+notes unreliable retention of that bit. The model refuses C=1. Check a real
+read and readback before adopting this policy on the board. Runtime integration
+is pending the bus service and init grants. Keep the setting badge with rtc.
