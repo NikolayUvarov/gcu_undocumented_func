@@ -1,6 +1,6 @@
 # 650 — Building on the target: a git client and Rust, so the system fetches its sources and builds itself
 
-**Type:** main task · **Owner:** `DEV` track (confirmed by the maintainer, 2026-10-25; no owner yet) · **Priority:** P3 · **Status:** open · **Blocked by:** stage by stage, below · **Roadmap:** none yet (a proposed track; stage 5 meets track C's reproducible builds) · **Constitution:** MC-9.1, MC-9.2, MC-12.1, MC-12.3
+**Type:** main task · **Owner:** `DEV` track (`agy/DEV-target`, taken 2026-12-11) · **Priority:** P3 · **Status:** in progress (stage 1: [650-DEV-0001](650-DEV-0001-mini-git.md); stages 2–3 for [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md): [650-DEV-0002](650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0003](650-DEV-0003-cross-toolchain-and-std-target.md)) · **Blocked by:** stage by stage, below · **Roadmap:** none yet (confirmed track; stage 5 meets track C's reproducible builds) · **Constitution:** MC-9.1, MC-9.2, MC-12.1, MC-12.3
 
 Asked by the maintainer (2026-10-08): a small git and Rust on the target, so the system can fetch its own sources and build itself. Opened by the kernel session with the proposed track `DEV` ([TRACKS.md](../TRACKS.md)).
 
@@ -60,4 +60,4 @@ Each stage's criteria above, met in order. The main task closes when stage 2 pas
 
 ## Related
 
-[TRACKS.md](../TRACKS.md) (the proposed track `DEV`), [501](501-effector.md), [350](350-signed-boot-images.md), [351](351-self-update.md), [211](211-intel-pc-from-a-sata-ssd.md) (a data partition), [requests-NET.md](requests-NET.md) (the SSH client), [requests-KRN.md](requests-KRN.md), ROADMAP track C. [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (Ladybird ported, the track `LBD`: it waits for stages 2 and 3, a C/C++ cross toolchain and the POSIX layer).
+[TRACKS.md](../TRACKS.md) (the track `DEV`), [650-DEV-0001](650-DEV-0001-mini-git.md) (`mgit`), [650-DEV-0002](650-DEV-0002-rust-posix-layer-core.md) (Rust POSIX layer), [650-DEV-0003](650-DEV-0003-cross-toolchain-and-std-target.md) (C/C++ cross toolchain and Rust `std`), [501](501-effector.md), [350](350-signed-boot-images.md), [351](351-self-update.md), [211](211-intel-pc-from-a-sata-ssd.md) (a data partition), [requests-NET.md](requests-NET.md) (the SSH client), [requests-KRN.md](requests-KRN.md), ROADMAP track C. [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (Ladybird ported, the track `LBD`: it waits for stages 2 and 3, a C/C++ cross toolchain and the POSIX layer).
