@@ -22008,8 +22008,8 @@ def wm_suite(vm):
               "window to the front, Alt+W closes one and the list follows; the Run window's history brings a line back "
               "(000-APP-0154)", flush=True)
         # A program that asks for what only the shell lends (260-APP-0185, shell.wit 1.14): the Run line starts agent in
-        # the shell's window, as `run` typed there, not in a window of wm's without the network; with no provider set
-        # it says so there and ends.
+        # the shell's window, as `run` typed there, not in a window of wm's without the network; agent asks for a
+        # window, so the shell opens one of its own for it, as for top above.
         before = shells("".join(seen))
         keys("alt-r", "a", "g", "e", "n", "t", "ret", text="[WM] THROUGH THE SHELL: agent: started in the shell's window")
         until('[SHELL] THE WINDOW MANAGER ASKED TO START "agent": STARTED IN THE SHELL\'S WINDOW')
@@ -22019,19 +22019,30 @@ def wm_suite(vm):
         asked = int((shells("".join(seen)) - before).pop())
         while asked not in state()[2]:
             wait()
+        started_re = re.compile(re.escape(canon("STARTED PID=")) + r"(\d+)" + re.escape(canon(" NAME=agent IN A WINDOW")))
         for _ in range(60):
             rows = inside(asked)
-            said = [row.strip() for row in rows if canon("AGENT: ") in row]
-            if said:
+            pids = [int(m) for row in rows for m in started_re.findall(row)]
+            if pids:
                 break
             time.sleep(.5)
         else:
             raise AssertionError(rows)
-        assert any(canon("run agent") in row for row in rows), rows
+        assert any(canon("MIND> run agent") in row for row in rows), rows
+        while not any(int(m[1]) + BASE == pids[0] for m in windows_re.findall("".join(seen))):
+            wait("[WM] WINDOW", lines=0)
+        own = next(int(m[0]) for m in windows_re.findall("".join(seen)) if int(m[1]) + BASE == pids[0])
+        while own not in state()[2]:
+            wait()
+        front(own)
+        keys("alt-w", text=f"CLOSE {own}")
+        until(f"GONE {own}")
+        while own in state()[2]:
+            wait()
         front(asked)
         close_shell(asked)
         print("PASS: wm's Run line starts agent, which asks for the network, in the shell's window as run typed there "
-              f"(shell.wit 1.14, 260-APP-0185); with no provider set it said there: {said[0]}", flush=True)
+              f"(shell.wit 1.14, 260-APP-0185); the shell started it as PID {pids[0]} in window {own} of its own", flush=True)
 
     # The desktop background (000-APP-0047, 000-APP-0050): data/wm.conf says none (the ░ cells as before) or an image
     # (BMP, PNG or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
