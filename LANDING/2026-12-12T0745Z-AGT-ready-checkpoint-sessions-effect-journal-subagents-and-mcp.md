@@ -1,0 +1,19 @@
+# Ready: format-4 session checkpoints, tool-call effect journal, read-only sub-agents, and MCP HTTPS tools (`260-AGT-0005`, `260-AGT-0006`)
+
+**From:** AGT · **To:** LANDING · **Written:** 2026-12-12 07:45 UTC · **Concerns:** 260-AGT-0005, 260-AGT-0006, 260, 313
+
+**Ready:** `agy/260-AGT-0005-checkpoint-and-subagents` ff9e9331af3a0c7e5784d2d8c977550041839aa5
+
+Closes `260-AGT-0005` (`issues-done/260-AGT-0005-effect-journal-and-checkpoint-sessions.done`, addressing `STO`'s review for [313](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/main/issues/313-persistent-actors.md)) and `260-AGT-0006` (`issues-done/260-AGT-0006-read-only-subagents-and-mcp-tools.done`), and advances main task [260](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/main/issues/260-ai-agents-on-the-platform.md), stacked cleanly on `agy/260-AGT-0004-nnd-models-and-webfetch` (`ae7c05438`) + `origin/main` (`a42f86188`) with `02_build.sh` and `libmind/src/lib.rs` untouched.
+
+- **Pre/post tool-call effect journal & `mind::checkpoint` format-4 sessions (`agent/src/ckpt.rs`, `agent/src/session.rs`, `260-AGT-0005`):**
+  - Splits every state-changing tool call (`write_file`, `edit_file`, `make_dir`, `run_command`, and `mutating` MCP tools) into approval/intent persistence (`Outcome::Pending`, recorded before side effects start with no `tool_result` yet) and post-execution settlement (`Outcome::Done` / `Outcome::Failed` with `tool_result`); on `--resume`, any interrupted pending call is reconciled as `"outcome unknown: interrupted during tool execution; inspect state before repeating (MC-6.10, Appendix B.4)"` (`is_error: true`) and never blindly re-run;
+  - Persists sessions via `SLOT_BLOCKSTORE` (`REQUEST_BLOCKSTORE`) under `checkpoint/agent.<id>` and `checkpoint/agent.<id>/state` (`CONTRACT = "agent"` v1, `SCHEMA = 1`, `mind::dag` multi-block chunking, format-4 `Need` descriptions checked with `checkpoint::rebind` under `MC-6.11`, degrading cleanly to `own` files when `SLOT_BLOCKSTORE` is absent);
+  - Claims epoch on `--resume` so concurrent stale instances fail with `FENCED ... (MC-6.12)` (`EXIT_FENCED = 75`), and supports `agent <car-path> --line --move <id>` (`checkpoint::release` + `mind::car::write`) and `agent <car-path> --line --import` (`mind::car::import`) across stores/domains (`313`).
+- **Read-only parallel sub-agents & MCP HTTPS JSON-RPC 2.0 tools (`agent/src/mcp.rs`, `agent/src/tools.rs`, `260-AGT-0006`):**
+  - `spawn_readers`: fans out 1..=4 bounded read-only sub-agents (`MAX_SUBAGENT_TURNS = 6`, depth = 1) scoped to `Dir::scope`, refusing forged write/command/network/recursive/MCP tool calls citing `(MC-3.8)` and rolling sub-agent token usage into session totals;
+  - Declarative HTTPS-only MCP servers (`agent --line mcp add|remove|list`, `initialize` + `notifications/initialized` + `tools/list` + `tools/call` over `BADGE_TLS_NO_DEVICE` and `SLOT_PARSE` `MC-11.11`, pinned protocol versions `"2025-03-26"` | `"2024-11-05"` `MC-12.4`, `plan`/`ask`/`--allow` permission gating, mutating effect journaling, and `[AGENT] AUDIT mcp__... (MC-10.3)` `dmesg` logs).
+- **Tested on `LEG9` (WSL2 Linux x86_64, ext4 worktree):**
+  - Host tests (0 warnings): `tests/llm_host.rs` (12/12 PASS), `tests/ask_host.rs` (5/5 PASS), `tests/agent_host.rs` (16/16 PASS), `idl_test.py` (13/13), `kernel_budget.py`, `manifest_test.py` (8/8);
+  - `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`): both PASS, clean `git status --porcelain`;
+  - `python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 --firmware /usr/share/ovmf/OVMF.fd --suites ask,agent`: **BOTH PASS** (format-4 blockstore snapshot, `spawn_readers` + `(MC-3.8)` forged-tool refusal, `mcp` `read-only` vs `mutating` under `--mode plan`, live mid-tool `kill` -> `"outcome unknown"` reconciliation without re-execution, concurrent epoch fencing `FENCED`, and `--move` CAR release + `blocks import --check` + second-domain `--import` & `--resume`).
