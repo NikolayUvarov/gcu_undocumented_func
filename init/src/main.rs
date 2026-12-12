@@ -1334,6 +1334,14 @@ impl Init {
             }
             // The Allwinner SD slot (100004-KRN-0299, for 100004-MOB-0005): the first sunxi MMC node's registers, its compatible
             // string, and `ro` until link.conf has `mmc-write`, as no board has yet read its card through this driver.
+            // BENCH ONLY (100005-DRV-0146, not for landing): with no SD node, a PCI SDHCI (class 08:05:01) in QEMU.
+            "sunxi_mmc" if self.nodes.mmc.is_none() => {
+                let device = platform::find_device(0x08_05_01, 0xFF_FF_FF, 0)?; self.devices[index] = Some(device);
+                grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, "mind,sdhci-pci");
+                if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
+            }
             "sunxi_mmc" => {
                 let (node, compatible) = self.nodes.mmc.ok_or(Error::NotFound)?;
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
