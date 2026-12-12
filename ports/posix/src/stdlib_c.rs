@@ -1,7 +1,7 @@
 //! C11 / POSIX `<stdlib.h>` heap allocation (`malloc`/`calloc`/`realloc`/`free`/`posix_memalign`/`aligned_alloc`),
 //! numeric parsing, `qsort`, `bsearch` and PRNG (650-DEV-0002 Phase A).
 
-use alloc::alloc::{alloc, alloc_zeroed, dealloc, Layout};
+use alloc::alloc::{alloc, alloc_zeroed, dealloc, realloc as rust_realloc, Layout};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_long, c_longlong, c_ulong, c_ulonglong, c_void};
@@ -129,6 +129,62 @@ pub unsafe extern "C" fn aligned_alloc(alignment: usize, size: usize) -> *mut c_
         return ptr::null_mut();
     }
     alloc_with_align(size, alignment, false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn __mind_posix_rust_alloc(size: usize, align: usize) -> *mut u8 {
+    // Keep a symbol edge to `libmind`'s global heap module so static archive linking always extracts its strong
+    // `__rust_alloc*` definitions ahead of any weakened guest `staticlib` shim.
+    #[cfg(target_os = "none")]
+    let _ = core::hint::black_box(mind::heap_stats as fn() -> mind::heap::Stats);
+    let Ok(layout) = Layout::from_size_align(size, align) else {
+        return ptr::null_mut();
+    };
+    if size == 0 {
+        return align as *mut u8;
+    }
+    alloc(layout)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn __mind_posix_rust_alloc_zeroed(size: usize, align: usize) -> *mut u8 {
+    let Ok(layout) = Layout::from_size_align(size, align) else {
+        return ptr::null_mut();
+    };
+    if size == 0 {
+        return align as *mut u8;
+    }
+    alloc_zeroed(layout)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn __mind_posix_rust_dealloc(p: *mut u8, size: usize, align: usize) {
+    if p.is_null() || size == 0 {
+        return;
+    }
+    if let Ok(layout) = Layout::from_size_align(size, align) {
+        dealloc(p, layout);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn __mind_posix_rust_realloc(
+    p: *mut u8,
+    old_size: usize,
+    align: usize,
+    new_size: usize,
+) -> *mut u8 {
+    if new_size == 0 {
+        __mind_posix_rust_dealloc(p, old_size, align);
+        return align as *mut u8;
+    }
+    if p.is_null() || old_size == 0 {
+        return __mind_posix_rust_alloc(new_size, align);
+    }
+    let Ok(old_layout) = Layout::from_size_align(old_size, align) else {
+        return ptr::null_mut();
+    };
+    rust_realloc(p, old_layout, new_size)
 }
 
 #[no_mangle]

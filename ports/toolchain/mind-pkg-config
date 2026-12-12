@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Isolated cross `pkg-config` wrapper for `x86_64-unknown-mind` / `aarch64-unknown-mind` (650-DEV-0006).
-# Blocks host `/usr/lib/pkgconfig` leakage by restricting `PKG_CONFIG_LIBDIR` to the MIND Core ports sysroot.
+# Isolated cross `pkg-config` wrapper for `x86_64-unknown-mind` / `aarch64-unknown-mind` (650-DEV-0006, 650-DEV-0007).
+# Blocks host `/usr/lib/pkgconfig` leakage by restricting `PKG_CONFIG_LIBDIR` strictly to `ports/target/sysroot/<arch>`.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,17 +15,20 @@ elif [[ "${1:-}" == --arch=* ]]; then
     shift
 fi
 
-SYSROOT="${PORTS_DIR}/sysroot/${ARCH}"
+SYSROOT="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${ARCH}"
+if [[ ! -d "${SYSROOT}/lib/pkgconfig" ]]; then
+    "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}" >&2
+fi
+
 export PKG_CONFIG_DIR=""
 export PKG_CONFIG_LIBDIR="${SYSROOT}/lib/pkgconfig:${SYSROOT}/share/pkgconfig"
-export PKG_CONFIG_SYSROOT_DIR="${SYSROOT}"
 unset PKG_CONFIG_PATH
+unset PKG_CONFIG_SYSROOT_DIR
 
 if command -v pkg-config >/dev/null 2>&1; then
     exec pkg-config "$@"
 fi
 
-# When host pkg-config is absent and no sysroot `.pc` exists, report version or not-found cleanly.
 for arg in "$@"; do
     if [[ "${arg}" == "--version" ]]; then
         echo "0.29.2-mind-stub"

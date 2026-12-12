@@ -36,12 +36,42 @@ if(HAVE_MIND_ABSENT_PROBE)
     message(FATAL_ERROR "Negative link probe unexpectedly succeeded — try_compile must link against libmind_posix.a")
 endif()
 
+# 650-DEV-0007: Unmodified CMake `find_package(ZLIB REQUIRED)` + `pkg_check_modules(... zlib)` must resolve
+# strictly inside `${MIND_SYSROOT_DIR}` and never leak host `/usr/include` or `/usr/lib`.
+find_package(ZLIB 1.3 REQUIRED)
+if(NOT ZLIB_VERSION STREQUAL "1.3.1")
+    message(FATAL_ERROR "Expected sysroot ZLIB_VERSION 1.3.1, got '${ZLIB_VERSION}'")
+endif()
+string(FIND "${ZLIB_INCLUDE_DIRS}" "${MIND_SYSROOT_DIR}" _zlib_inc_pos)
+string(FIND "${ZLIB_LIBRARIES}" "${MIND_SYSROOT_DIR}" _zlib_lib_pos)
+if(NOT _zlib_inc_pos EQUAL 0 OR NOT _zlib_lib_pos EQUAL 0)
+    message(FATAL_ERROR "ZLIB leaked outside MIND sysroot (${MIND_SYSROOT_DIR}): inc='${ZLIB_INCLUDE_DIRS}' lib='${ZLIB_LIBRARIES}'")
+endif()
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(PC_ZLIB REQUIRED IMPORTED_TARGET zlib>=1.3)
+if(NOT PC_ZLIB_VERSION STREQUAL "1.3.1")
+    message(FATAL_ERROR "Expected pkg-config zlib version 1.3.1, got '${PC_ZLIB_VERSION}'")
+endif()
+string(FIND "${PC_ZLIB_LIBDIR}" "${MIND_SYSROOT_DIR}" _pc_lib_pos)
+if(NOT _pc_lib_pos EQUAL 0)
+    message(FATAL_ERROR "pkg-config zlib leaked outside MIND sysroot: '${PC_ZLIB_LIBDIR}'")
+endif()
+pkg_check_modules(PC_HOST_LEAK QUIET glib-2.0)
+if(PC_HOST_LEAK_FOUND)
+    message(FATAL_ERROR "Host /usr/lib/pkgconfig leaked into MIND cross pkg-config")
+endif()
+
 add_library(guest_c11_wide STATIC c11_wide_posix.c)
 target_compile_options(guest_c11_wide PRIVATE -O2 -Wall -Wextra)
+
+add_library(guest_zlib_check STATIC zlib_check.c)
+target_compile_options(guest_zlib_check PRIVATE -O2 -Wall -Wextra)
+target_link_libraries(guest_zlib_check PUBLIC ZLIB::ZLIB)
 
 add_library(guest_cxx23_fs STATIC cxx23_streams_fs.cpp)
 target_compile_options(guest_cxx23_fs PRIVATE -O2 -Wall -Wextra)
 
 mind_add_executable(cmkguest main.cpp)
 target_compile_options(cmkguest PRIVATE -O2 -Wall -Wextra)
-target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide)
+target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check)

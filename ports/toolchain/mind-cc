@@ -39,6 +39,12 @@ while [[ $# -gt 0 ]]; do
             NO_REQUIRE_REQ=1
             shift
             ;;
+        --sysroot=*)
+            shift
+            ;;
+        --sysroot)
+            shift 2
+            ;;
         -c|-S|-E)
             COMPILE_ONLY=1
             USER_ARGS+=("$1")
@@ -91,11 +97,19 @@ else
     exit 1
 fi
 
+SYSROOT_DIR="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${ARCH}"
+TARGET_ROOT="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
+STATICLIB="${TARGET_ROOT}/${ARCH}-unknown-mind/release/libmind_posix.a"
+if [[ ! -f "${STATICLIB}" || ! -d "${SYSROOT_DIR}/include" ]]; then
+    "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}" >&2
+fi
+
 COMMON_CFLAGS=(
     "-std=gnu11"
     "-ffreestanding"
     "-nostdinc"
     "-isystem" "${INCLUDE_DIR}"
+    "-isystem" "${SYSROOT_DIR}/include"
     "-fPIE"
     "-fno-plt"
     "-fvisibility=hidden"
@@ -130,12 +144,6 @@ fi
 
 if [[ -z "${OUT_FILE}" ]]; then
     OUT_FILE="a.elf"
-fi
-
-TARGET_ROOT="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
-STATICLIB="${TARGET_ROOT}/${ARCH}-unknown-mind/release/libmind_posix.a"
-if [[ ! -f "${STATICLIB}" ]]; then
-    "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}"
 fi
 
 RUSTC_SYSROOT="$(rustc --print sysroot)"
@@ -212,9 +220,12 @@ fi
     -z notext \
     -u _start \
     -T "${LINKER_SCRIPT}" \
+    "-L${SYSROOT_DIR}/lib" \
+    --start-group \
     "${OBJ_FILES[@]}" \
-    "${STATICLIB}" \
     "${LINK_EXTRAS[@]}" \
+    "${STATICLIB}" \
+    --end-group \
     -o "${OUT_FILE}"
 
 CHECK_ARGS=(--quiet --arch "${ARCH}")

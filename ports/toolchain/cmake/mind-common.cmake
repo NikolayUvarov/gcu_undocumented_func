@@ -1,4 +1,4 @@
-# Shared CMake cross-compilation toolchain logic for MIND Core user space (`ports/toolchain/cmake/`, 650-DEV-0006).
+# Shared CMake cross-compilation toolchain logic for MIND Core user space (`ports/toolchain/cmake/`, 650-DEV-0006, 650-DEV-0007).
 # Kept strictly outside `02_build.sh` per issue 264.
 
 if(NOT DEFINED MIND_TARGET_ARCH)
@@ -15,7 +15,19 @@ set(CMAKE_SYSTEM_PROCESSOR "${MIND_TARGET_ARCH}")
 
 set(MIND_TARGET_TRIPLE "${MIND_TARGET_ARCH}-unknown-mind")
 set(MIND_POSIX_INCLUDE_DIR "${_MIND_PORTS_DIR}/posix/include")
+set(MIND_SYSROOT_DIR "${_MIND_PORTS_DIR}/target/sysroot/${MIND_TARGET_ARCH}")
 set(MIND_CHECK_ELF "${_MIND_TOOLCHAIN_DIR}/check_elf.py")
+
+get_property(_mind_in_try_compile GLOBAL PROPERTY IN_TRY_COMPILE)
+if(NOT _mind_in_try_compile AND NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libz.a")
+    execute_process(
+        COMMAND "${_MIND_TOOLCHAIN_DIR}/build_sysroot.sh" "${MIND_TARGET_ARCH}"
+        RESULT_VARIABLE _mind_sysroot_rc
+    )
+    if(NOT _mind_sysroot_rc EQUAL 0)
+        message(FATAL_ERROR "build_sysroot.sh failed for ${MIND_TARGET_ARCH} (rc=${_mind_sysroot_rc})")
+    endif()
+endif()
 
 set(CMAKE_C_COMPILER "${_MIND_TOOLCHAIN_DIR}/mind-cc")
 set(CMAKE_C_COMPILER_ARG1 "--target=${MIND_TARGET_TRIPLE}")
@@ -28,24 +40,25 @@ set(CMAKE_AR "${_MIND_TOOLCHAIN_DIR}/mind-ar" CACHE FILEPATH "MIND archiver")
 set(CMAKE_RANLIB "${_MIND_TOOLCHAIN_DIR}/mind-ranlib" CACHE FILEPATH "MIND ranlib")
 set(CMAKE_NM "${_MIND_TOOLCHAIN_DIR}/mind-nm" CACHE FILEPATH "MIND nm")
 set(CMAKE_STRIP "${_MIND_TOOLCHAIN_DIR}/mind-strip" CACHE FILEPATH "MIND strip")
-set(PKG_CONFIG_EXECUTABLE "${_MIND_TOOLCHAIN_DIR}/mind-pkg-config" CACHE FILEPATH "MIND isolated pkg-config")
+set(PKG_CONFIG_EXECUTABLE "${MIND_SYSROOT_DIR}/bin/pkg-config" CACHE FILEPATH "MIND isolated sysroot pkg-config" FORCE)
 
 set(CMAKE_C_FLAGS_INIT "-fPIE -fno-plt")
 set(CMAKE_CXX_FLAGS_INIT "-fPIE -fno-plt -fno-exceptions -fno-rtti -fno-threadsafe-statics")
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "MIND Core ports link static-PIE only" FORCE)
+set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
 
 # Full static-PIE link against libmind_posix.a runs during try_compile (so CheckFunctionExists/CheckSymbolExists
 # verify real archive symbols), relaxing only the `.mind_request` note check on synthetic CMake scratch programs.
 set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
-get_property(_mind_in_try_compile GLOBAL PROPERTY IN_TRY_COMPILE)
 if(_mind_in_try_compile)
     set(CMAKE_EXE_LINKER_FLAGS_INIT "${CMAKE_EXE_LINKER_FLAGS_INIT} -Wl,--no-require-request")
 endif()
 
+set(CMAKE_PREFIX_PATH "${MIND_SYSROOT_DIR}")
 set(CMAKE_FIND_ROOT_PATH
+    "${MIND_SYSROOT_DIR}"
     "${_MIND_PORTS_DIR}/posix"
-    "${_MIND_PORTS_DIR}/sysroot/${MIND_TARGET_ARCH}"
 )
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)

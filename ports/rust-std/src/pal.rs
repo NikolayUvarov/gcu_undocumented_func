@@ -3,7 +3,6 @@
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::{c_char, c_int, c_long, c_uint, c_void};
-use core::ptr;
 
 pub const O_RDONLY: c_int = 0x00000;
 pub const O_WRONLY: c_int = 0x00001;
@@ -229,6 +228,11 @@ extern "C" {
     pub fn pthread_rwlock_wrlock(rwlock: *mut CPthreadRwLock) -> c_int;
     pub fn pthread_rwlock_unlock(rwlock: *mut CPthreadRwLock) -> c_int;
     pub fn pthread_once(once_control: *mut c_int, init_routine: unsafe extern "C" fn()) -> c_int;
+
+    pub fn __mind_posix_rust_alloc(size: usize, align: usize) -> *mut u8;
+    pub fn __mind_posix_rust_alloc_zeroed(size: usize, align: usize) -> *mut u8;
+    pub fn __mind_posix_rust_dealloc(ptr: *mut u8, size: usize, align: usize);
+    pub fn __mind_posix_rust_realloc(ptr: *mut u8, old_size: usize, align: usize, new_size: usize) -> *mut u8;
 }
 
 #[inline]
@@ -236,55 +240,29 @@ pub fn last_errno() -> c_int {
     unsafe { *__mind_errno_location() }
 }
 
-/// Stateless allocator delegating directly to `libmind_posix.a`'s `malloc`/`posix_memalign`/`realloc`/`free`.
-/// When `mind-cargo` weakens `__rust_alloc*` in guest `staticlib` archives, `libmind_posix.a`'s strong allocator wins
-/// and every C++, C, and Rust crate shares a single heap cleanly.
+/// Stateless allocator delegating directly to `libmind_posix.a`'s exact `GlobalAlloc` (`__mind_posix_rust_*`),
+/// ensuring zero header mismatch even if LLVM inlines `GlobalAlloc` methods inside a guest `staticlib` codegen unit.
 pub struct PosixAllocator;
 
 unsafe impl GlobalAlloc for PosixAllocator {
+    #[inline(never)]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if layout.align() <= 16 {
-            malloc(layout.size().max(1)) as *mut u8
-        } else {
-            let mut out: *mut c_void = ptr::null_mut();
-            if posix_memalign(&mut out, layout.align(), layout.size().max(1)) == 0 {
-                out as *mut u8
-            } else {
-                ptr::null_mut()
-            }
-        }
+        __mind_posix_rust_alloc(layout.size(), layout.align())
     }
 
+    #[inline(never)]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if layout.align() <= 16 {
-            calloc(1, layout.size().max(1)) as *mut u8
-        } else {
-            let p = self.alloc(layout);
-            if !p.is_null() {
-                ptr::write_bytes(p, 0, layout.size());
-            }
-            p
-        }
+        __mind_posix_rust_alloc_zeroed(layout.size(), layout.align())
     }
 
-    unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
-        free(ptr as *mut c_void);
+    #[inline(never)]
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        __mind_posix_rust_dealloc(ptr, layout.size(), layout.align());
     }
 
+    #[inline(never)]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if layout.align() <= 16 {
-            realloc(ptr as *mut c_void, new_size.max(1)) as *mut u8
-        } else {
-            let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
-                return ptr::null_mut();
-            };
-            let fresh = self.alloc(new_layout);
-            if !fresh.is_null() {
-                ptr::copy_nonoverlapping(ptr, fresh, layout.size().min(new_size));
-                self.dealloc(ptr, layout);
-            }
-            fresh
-        }
+        __mind_posix_rust_realloc(ptr, layout.size(), layout.align(), new_size)
     }
 }
 

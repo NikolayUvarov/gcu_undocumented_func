@@ -14013,7 +14013,7 @@ def posix_check(args, disk):
         require(vm.command("help cxx23"), "C++23 runtime & POSIX check over libmind_posix")
         require(vm.command("help mixffi"), "C++23 STL + Rust mind_std staticlib mixed FFI test")
         require(vm.command("help rstd"), "standalone Rust mind_std POSIX verification program")
-        require(vm.command("help cmkguest"), "CMake+Ninja C11 wide-char + C++23 chrono/streams/filesystem check")
+        require(vm.command("help cmkguest"), "CMake+Ninja C11 wide-char + ZLIB::ZLIB + C++23 chrono/streams/filesystem check")
 
         c_out = vm.command(f"psmoke --tcp 10.0.2.2 {port}", timeout=90)
         require_all(
@@ -14052,6 +14052,7 @@ def posix_check(args, disk):
         require_all(
             cmk_out,
             "CMAKE_C11_WIDE_POSIX PASS",
+            "CMAKE_ZLIB_SYSROOT PASS",
             "CMAKE_CXX23_STREAMS_FS PASS",
             "CMAKE_GUEST_SMOKE PASS",
         )
@@ -14059,10 +14060,11 @@ def posix_check(args, disk):
         assert seen_pings == ["posix_c11", "cxx23", "mix_ffi", "rust_std"], seen_pings
         assert "FAULT PID=" not in vm.command("faults")
         assert heap_used(vm) == baseline
-        print("PASS: posix (650-DEV-0002..0006): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust `mind_std` "
+        print("PASS: posix (650-DEV-0002..0007): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust `mind_std` "
               "`staticlib` FFI (`mixffi`), standalone Rust `mind_std` (`rstd`), and CMake+Ninja multi-library guest "
-              "(`cmkguest`) cross-compiled via `ports/toolchain/` against `libmind_posix.a`, arena & hardware "
-              "`PROT_READ` file `mmap`, VFS (`ftruncate`/`fdatasync`/`fcntl` locks/`uname`), `stdio`/`math`/`locale`, "
+              "(`cmkguest` linking `ZLIB::ZLIB` via `find_package(ZLIB)` + `mind-pkg-config` from `ports/target/sysroot`) "
+              "cross-compiled via `ports/toolchain/` against `libmind_posix.a` and `libz.a`, arena & hardware `PROT_READ` "
+              "file `mmap`, VFS (`ftruncate`/`fdatasync`/`fcntl` locks/`uname`/`gzopen`), `stdio`/`math`/`locale`, "
               "`<wchar.h>`/`<wctype.h>`/`<uchar.h>` UTF-8/16/32, `setjmp`/`longjmp`/`sigsetjmp` GP+FP preservation, "
               "`<signal.h>` + `abort()` `SIGABRT`, `getopt_long`, `fnmatch`, `mktime`/`strftime`, `mkstemp`/`realpath`/"
               "`tmpfile`, `<dlfcn.h>` refusal, `pipe2` + `poll`/`select`, clocks + `getrandom`, C++23 STL (`tuple`, "

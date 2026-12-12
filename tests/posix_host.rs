@@ -42,6 +42,9 @@ mod utsname_c;
 #[path = "../ports/posix/src/wchar_c.rs"]
 #[allow(dead_code)]
 mod wchar_c;
+#[path = "../ports/zlib/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_zlib;
 
 use arena::{ArenaManager, SlabSource, ARENA_BYTES, PAGE_SIZE};
 use format_c::{format_args_slice, PrintfArg};
@@ -350,6 +353,91 @@ fn test_wchar_utf8_utf16_utf32_and_uname() {
     }
 }
 
+fn test_zlib_bidirectional_interop_and_gzfile() {
+    use mind_zlib::deflate_stream::{DeflateCore, DeflateStatus, Z_FINISH};
+    use mind_zlib::inflate_stream::{InflateCore, InflateStatus, WrapMode};
+    use std::io::Write;
+    use std::process::Stdio;
+
+    // 40 KiB structured + pseudo-random payload spanning multiple 32 KiB blocks & sliding-window back-references.
+    let mut plain = Vec::with_capacity(40_960);
+    for i in 0..40_960usize {
+        let pat = b"MIND-CORE-ZLIB-RFC1950-1951-1952-BIDIRECTIONAL-INTEROP\n"[i % 55];
+        plain.push(pat ^ (((i / 768) * 37) as u8));
+    }
+
+    // 1. mind_zlib DeflateCore -> Python C `zlib.decompress` across Raw (-15), Zlib (15), and Gzip (31) at levels 0, 1, 6, 9.
+    for (mode, py_wbits) in [(WrapMode::Raw, -15), (WrapMode::Zlib, 15), (WrapMode::Gzip, 31)] {
+        for level in [0, 1, 6, 9] {
+            let mut def = DeflateCore::new(mode, level).expect("DeflateCore::new");
+            let mut compressed = vec![0u8; plain.len() + 4096];
+            let (used_in, used_out, status) = def.step(&plain, &mut compressed, Z_FINISH);
+            assert_eq!(used_in, plain.len());
+            assert_eq!(status, DeflateStatus::StreamEnd);
+            compressed.truncate(used_out);
+
+            let mut child = Command::new("python3")
+                .arg("-B")
+                .arg("-c")
+                .arg(format!(
+                    "import sys, zlib; sys.stdout.buffer.write(zlib.decompress(sys.stdin.buffer.read(), {py_wbits}))"
+                ))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("spawn python3 zlib.decompress");
+            child.stdin.take().unwrap().write_all(&compressed).unwrap();
+            let py_out = child.wait_with_output().expect("wait python3 zlib.decompress");
+            assert!(py_out.status.success(), "python3 rejected mind_zlib stream (mode={mode:?}, level={level})");
+            assert_eq!(py_out.stdout, plain, "python3 decompressed mismatch (mode={mode:?}, level={level})");
+        }
+    }
+
+    // 2. Python C `gzip.compress(mtime=1234)` with FNAME header -> mind_zlib InflateCore 1-byte streaming (`avail_in=1, avail_out=1`).
+    let mut py_gz = Command::new("python3")
+        .arg("-B")
+        .arg("-c")
+        .arg("import gzip, io, sys; buf = io.BytesIO(); f = gzip.GzipFile(filename='sample.bin', mode='wb', fileobj=buf, compresslevel=9, mtime=1234); f.write(sys.stdin.buffer.read()); f.close(); sys.stdout.buffer.write(buf.getvalue())")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn python3 gzip");
+    py_gz.stdin.take().unwrap().write_all(&plain[..4096]).unwrap();
+    let gz_wire = py_gz.wait_with_output().unwrap().stdout;
+
+    let mut inf = InflateCore::new(WrapMode::Auto);
+    let mut recovered = Vec::with_capacity(4096);
+    let mut in_idx = 0usize;
+    let mut reached_end = false;
+    while !reached_end {
+        let in_chunk: &[u8] = if in_idx < gz_wire.len() { &gz_wire[in_idx..in_idx + 1] } else { &[] };
+        let mut one_out = [0u8; 1];
+        let (ui, uo, st) = inf.step(in_chunk, &mut one_out);
+        in_idx += ui;
+        if uo == 1 {
+            recovered.push(one_out[0]);
+        }
+        match st {
+            InflateStatus::Ok | InflateStatus::BufError => {
+                assert!(ui > 0 || uo > 0, "1-byte inflate stalled before StreamEnd");
+            }
+            InflateStatus::StreamEnd => reached_end = true,
+            other => panic!("unexpected inflate status on Python gzip: {:?}", other),
+        }
+    }
+    assert_eq!(in_idx, gz_wire.len(), "inflate must consume exact gzip stream without over-read");
+    assert_eq!(recovered, &plain[..4096]);
+
+    // Corrupt CRC-32 trailer byte -> must be refused with DataError!
+    let mut tampered = gz_wire.clone();
+    let tlen = tampered.len();
+    tampered[tlen - 6] ^= 0x80;
+    let mut bad_inf = InflateCore::new(WrapMode::Gzip);
+    let mut tmp = vec![0u8; 8192];
+    let (_, _, bad_st) = bad_inf.step(&tampered, &mut tmp);
+    assert!(matches!(bad_st, InflateStatus::DataError(_)), "expected DataError on tampered gzip CRC-32");
+}
+
 fn repo_root() -> PathBuf {
     let p = Path::new(file!())
         .parent()
@@ -567,6 +655,7 @@ fn main() {
     test_pthread_key_destructors_and_errno();
     test_fnmatch_and_dlfcn_refusal();
     test_wchar_utf8_utf16_utf32_and_uname();
+    test_zlib_bidirectional_interop_and_gzfile();
     test_cross_toolchain_c11_and_cxx23_elfs();
     println!("posix_host: PASS");
 }
