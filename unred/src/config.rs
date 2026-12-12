@@ -24,9 +24,9 @@ pub const ROUTES_MAX: usize = 256;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forward { pub port: u16, pub rules: Rules, pub connections: usize, pub idle_s: u32 }
 
-/// The reverse proxy: the ports `listen-proxy-http` names and the route table.
+/// The reverse proxy: the ports `listen-proxy-http` names, the route table, and `balancerHealth`'s passive part.
 #[derive(Debug)]
-pub struct Reverse { pub ports: Vec<u16>, pub router: Router }
+pub struct Reverse { pub ports: Vec<u16>, pub router: Router, pub health: Option<crate::health::Passive> }
 
 #[derive(Debug, Default)]
 pub struct Config { pub forward: Option<Forward>, pub reverse: Option<Reverse> }
@@ -40,7 +40,7 @@ fn refused(key: &[u8], why: &str) -> Refused { Refused { key: String::from_utf8_
 fn note(key: &[u8]) -> bool { key.starts_with(b"comment") || key.ends_with(b"-OFF") }
 
 // `unred-rs`'s keys this port does not take yet (README.md, MIGRATION.md): named apart from unknown keys.
-const NOT_YET: [&str; 23] = ["regExpRules", "balancerHealth", "host-retry", "cache", "websocketMaxMessageBytes", "passthroughDAV",
+const NOT_YET: [&str; 22] = ["regExpRules", "host-retry", "cache", "websocketMaxMessageBytes", "passthroughDAV",
     "webdavResponseMode", "clientTLS", "backendTLS", "certExpiry", "rateLimit", "abuse", "trafficBudget", "alerts", "unRedAdmin",
     "selfUpdate", "fsAuth", "http3", "listen-https", "listen-http", "certs", "disable-http2", "configs"];
 
@@ -72,12 +72,13 @@ impl Config {
     pub fn parse(source: &[u8]) -> Result<Config, Refused> {
         // What each value is to us, by its index.
         #[derive(Clone, Copy, PartialEq)]
-        enum Role { Root, Forward, Allow, Deny, Ignored, Other, Listen, Rules, Urls, Weights, Front(usize), Tier(usize, bool) }
+        enum Role { Root, Forward, Allow, Deny, Ignored, Other, Listen, Rules, Urls, Weights, Front(usize), Tier(usize, bool), Health, Passive, Active }
         let mut roles: Vec<Role> = Vec::new();
         let (mut forward, mut port, mut connections, mut idle) = (false, None, CONNECTIONS_MAX, 300u32);
         let mut rules = Rules::default();
         let (mut ports, mut routes, mut urls, mut pools): (Vec<u16>, Vec<(String, String)>, Vec<(String, String)>, Vec<PoolRead>) = Default::default();
         let mut listen_seen = false;
+        let (mut health, mut max_fails, mut fail_timeout) = (false, 0u64, 0u64);
         let mut error: Option<Refused> = None;
         let walked = walk(source, &mut |_index, v| {
             let fail = |key: &[u8], why: &str| Some(refused(key, why));
@@ -93,7 +94,8 @@ impl Config {
                     (b"rules", Kind::Object) => Role::Rules,
                     (b"rulesURL", Kind::Object) => Role::Urls,
                     (b"balancer-weight", Kind::Object) => Role::Weights,
-                    (b"forwardProxy" | b"listen-proxy-http" | b"rules" | b"rulesURL" | b"balancer-weight", _) => { error = fail(v.key, "of the wrong type"); Role::Other }
+                    (b"balancerHealth", Kind::Object) => { health = true; Role::Health }
+                    (b"forwardProxy" | b"listen-proxy-http" | b"rules" | b"rulesURL" | b"balancer-weight" | b"balancerHealth", _) => { error = fail(v.key, "of the wrong type"); Role::Other }
                     (k, _) if NOT_YET.iter().any(|n| n.as_bytes() == k) => { error = fail(k, "not ported to MIND Core yet"); Role::Other }
                     (k, _) => { error = fail(k, "an unknown key"); Role::Other }
                 },
@@ -136,6 +138,33 @@ impl Config {
                         _ => error = fail(v.key, "balancer weights must be nonnegative signed-64-bit integers"),
                     }
                     Role::Other
+                }
+                Some(Role::Health) if note(v.key) => Role::Ignored,
+                Some(Role::Health) => match (v.key, v.kind) {
+                    (b"passive", Kind::Object) => Role::Passive,
+                    (b"active", Kind::Object) => Role::Active,
+                    (k, _) => { error = fail(k, "an unknown key of balancerHealth"); Role::Other }
+                },
+                Some(Role::Passive) if note(v.key) => Role::Ignored,
+                Some(Role::Passive) => {
+                    match (v.key, v.kind, number(v.text)) {
+                        (b"maxFails", Kind::Number, Some(n)) => max_fails = n,
+                        (b"failTimeoutMs", Kind::Number, Some(n)) => fail_timeout = n,
+                        (b"recoveryProbe", Kind::True, _) => error = fail(v.key, "is not implemented in unred-rs either"),
+                        (b"recoveryProbe", Kind::False, _) => {}
+                        (k @ (b"maxFails" | b"failTimeoutMs"), _, _) => error = fail(k, "must be a nonnegative integer"),
+                        (k, _, _) => error = fail(k, "an unknown key of balancerHealth.passive"),
+                    }
+                    Role::Other
+                }
+                Some(Role::Active) if note(v.key) => Role::Ignored,
+                Some(Role::Active) => {
+                    match (v.key, v.kind) {
+                        (b"enabled", Kind::True) => error = fail(b"balancerHealth.active", "not ported to MIND Core yet"),
+                        (b"enabled", Kind::False) | (b"path" | b"intervalMs" | b"timeoutMs" | b"expectStatus" | b"expectBody", _) => {}
+                        (k, _) => error = fail(k, "an unknown key of balancerHealth.active"),
+                    }
+                    Role::Ignored
                 }
                 Some(Role::Forward) if note(v.key) => Role::Ignored,
                 Some(Role::Forward) => {
@@ -194,7 +223,8 @@ impl Config {
                 backup: p.backup.as_ref().map(|b| b.iter().map(|(u, w)| (u.as_str(), *w)).collect()),
             }).collect();
             let router = Router::new(&rule_refs, &url_refs, specs).map_err(|e| Refused { key: String::from("rules"), why: e })?;
-            Some(Reverse { ports, router })
+            let health = if health { Some(crate::health::Passive::new(max_fails, fail_timeout).map_err(|e| refused(b"balancerHealth.passive", e))?) } else { None };
+            Some(Reverse { ports, router, health })
         } else { None };
         if forward.is_none() && reverse.is_none() { return Err(refused(b"", "no listener: forwardProxy or listen-proxy-http")); }
         Ok(Config { forward, reverse })

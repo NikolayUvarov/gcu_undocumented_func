@@ -10,6 +10,7 @@
 extern crate alloc;
 mod config;
 mod head;
+mod health;
 mod routing;
 mod rules;
 use alloc::format;
@@ -74,6 +75,7 @@ impl Upstream {
 struct Conn {
     client: u32, from: (u32, u16), upstream: Option<Upstream>, phase: Phase,
     local: u16, // the reverse proxy's listening port this client came in on; 0 for the forward proxy
+    member: Option<String>, // the pool member it goes to, for its passive health; cleared once it answered
     up: Vec<u8>, down: Vec<u8>, // waiting for the upstream, waiting for the client
     target: String, kind: &'static str, status: u16, why: &'static str,
     since: u64, moved: u64, sent_up: u64, sent_down: u64, client_done: bool, upstream_done: bool,
@@ -122,7 +124,7 @@ impl Conn {
     }
 
     // A reverse proxy's head, once whole: its route, the upstream resolved and opened, or refused (104000-PRX-0002).
-    fn routed(&mut self, router: &mut routing::Router) {
+    fn routed(&mut self, router: &mut routing::Router, health: &health::Registry) {
         let Some(end) = head::end(&self.up) else {
             if self.up.len() > head::HEAD_MAX { self.refuse(Refused { status: 431, why: "the request head is too large" }); }
             return;
@@ -132,12 +134,14 @@ impl Conn {
         let asked = match head::routed(&head) { Ok(a) => a, Err(r) => return self.refuse(r) };
         self.kind = "ROUTE";
         self.target = format!("{}{}", asked.host, asked.target);
-        let route = match router.resolve(asked.host, self.local, asked.target, &|_| true) {
+        let at = now();
+        let route = match router.resolve(asked.host, self.local, asked.target, &|key| health.available(key, at)) {
             Ok(Some(r)) => r,
             Ok(None) => return self.refuse(Refused { status: 404, why: "no rule names this request" }),
             Err(why) => return self.refuse(Refused { status: 400, why }),
         };
         let host = route.target.host.clone();
+        self.member = route.member.clone();
         let address = match rules::address(&host) {
             Some(a) => a,
             None => match socket::resolve(STACK, &host, 0, 0, RESOLVE_MS) { Ok(Ok(a)) => a, _ => return self.refuse(Refused { status: 502, why: "the upstream's name does not resolve" }) },
@@ -227,20 +231,27 @@ fn tls_give(session: u32, from: &mut Vec<u8>) -> Result<usize, ()> {
     }
 }
 
-fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, idle_ms: u64) -> bool {
+fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, health: &mut health::Registry, idle_ms: u64) -> bool {
     match c.phase {
         Phase::Head => {
             match take(c.client, &mut c.up) { Ok(_) => {} Err(()) => { c.why = "the client left before its head"; return false; } }
             if now() - c.since > HEAD_MS { c.refuse(Refused { status: 408, why: "no whole request head in time" }); }
-            else if c.local == 0 { c.asked(rules); } else { c.routed(router); }
+            else if c.local == 0 { c.asked(rules); } else { c.routed(router, health); }
         }
-        Phase::Opening => c.opening(),
+        Phase::Opening => {
+            c.opening();
+            // Refused, timed out, or its TLS failed: no response head, a failure of its pool member.
+            if c.phase == Phase::Closing { if let Some(m) = c.member.take() { if health.failure(&m, now()) { mind::println!("[UNRED] {} DOWN: NO ANSWER", m); } } }
+        }
         Phase::Relay => {
             let Some(up) = c.upstream else { return false };
             let mut moved = 0;
             if !c.client_done { match take(c.client, &mut c.up) { Ok(n) => moved += n, Err(()) => c.client_done = true } }
             match up.give(&mut c.up) { Ok(n) => { moved += n; c.sent_up += n as u64 } Err(()) => c.upstream_done = true }
             if !c.upstream_done { match up.take(&mut c.down) { Ok(n) => moved += n, Err(()) => c.upstream_done = true } }
+            // The response head's first bytes: the member answered, whatever the status.
+            if let Some(m) = c.member.take_if(|_| !c.down.is_empty()) { health.success(&m); }
+            if c.upstream_done && c.down.is_empty() && c.sent_down == 0 { if let Some(m) = c.member.take() { health.failure(&m, now()); } }
             match give(c.client, &mut c.down) { Ok(n) => { moved += n; c.sent_down += n as u64 } Err(()) => c.client_done = true }
             if moved > 0 { c.moved = now(); }
             // Either side gone with nothing left for the other ends the connection; so does a long silence.
@@ -297,6 +308,7 @@ fn main(_info: &'static BootInfo) {
     let connections = config.forward.as_ref().map_or(config::CONNECTIONS_MAX, |f| f.connections).min((8 - ports.len()) / 2);
     let idle_ms = config.forward.as_ref().map_or(300, |f| f.idle_s) as u64 * 1000;
     let rules = config.forward.as_ref().map(|f| f.rules.clone()).unwrap_or_default();
+    let mut health = health::Registry::new(config.reverse.as_ref().and_then(|r| r.health));
     let mut router = config.reverse.map(|r| r.router).unwrap_or_default();
     let mut listeners: Vec<(u32, u16, bool)> = Vec::new();
     for (port, reverse) in ports {
@@ -314,14 +326,14 @@ fn main(_info: &'static BootInfo) {
         for &(listener, port, reverse) in &listeners {
             if conns.len() >= connections { break; }
             if let Ok(Ok(a)) = socket::tcp_accept(STACK, listener) {
-                conns.push(Conn { client: a.socket, from: (a.address, a.port), upstream: None, phase: Phase::Head, local: if reverse { port } else { 0 },
+                conns.push(Conn { client: a.socket, from: (a.address, a.port), upstream: None, phase: Phase::Head, local: if reverse { port } else { 0 }, member: None,
                                   up: Vec::new(), down: Vec::new(), target: String::new(), kind: "REQUEST", status: 0, why: "", since: now(), moved: now(),
                                   sent_up: 0, sent_down: 0, client_done: false, upstream_done: false });
             }
         }
         let mut i = 0;
         while i < conns.len() {
-            if step(&mut conns[i], &rules, &mut router, idle_ms) { i += 1; } else { end(conns.swap_remove(i)); }
+            if step(&mut conns[i], &rules, &mut router, &mut health, idle_ms) { i += 1; } else { end(conns.swap_remove(i)); }
         }
         mind::time::sleep(2);
     }

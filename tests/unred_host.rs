@@ -4,6 +4,7 @@ extern crate alloc;
 #[path = "../libmind/src/json.rs"] mod json;
 #[path = "../unred/src/rules.rs"] mod rules;
 #[path = "../unred/src/head.rs"] mod head;
+#[path = "../unred/src/health.rs"] mod health;
 #[path = "../unred/src/routing.rs"] mod routing;
 #[path = "../unred/src/config.rs"] mod config;
 use head::{parse, Asked};
@@ -129,7 +130,13 @@ fn the_reverse_proxys_keys_in_unred_rs_format() {
     assert_eq!(why(br#"{"listen-proxy-http":[":1",":2",":3"]}"#).1, "more than 2 listeners");
     assert_eq!(why(br#"{"listen-proxy-http":":3128","forwardProxy":{"listen":":3128"}}"#).1, "a port named twice");
     assert_eq!(why(br#"{"listen-proxy-http":":1","rules":{"host/a":"http://x","HOST./a":"http://y"}}"#).1, "ambiguous rules share host/port/path: \"HOST./a\"");
-    assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{}}"#), ("balancerHealth".into(), "not ported to MIND Core yet".into()));
+    let h = config::Config::parse(br#"{"listen-proxy-http":":1","rules":{"":"http://p"},"balancer-weight":{"http://p":{"http://a":1}},
+        "balancerHealth":{"passive":{"maxFails":2,"failTimeoutMs":5000,"recoveryProbe":false},"active":{"enabled":false,"path":"/health"}}}"#).unwrap();
+    assert_eq!(h.reverse.unwrap().health, Some(health::Passive { max_fails: 2, fail_timeout_ms: 5000 }));
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"active":{"enabled":true}}}"#), ("balancerHealth.active".into(), "not ported to MIND Core yet".into()));
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"passive":{"recoveryProbe":true}}}"#).1, "is not implemented in unred-rs either");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{"passive":{"failTimeoutMs":86400001}}}"#).1, "failTimeoutMs must be at most 86400000");
+    assert_eq!(why(br#"{"listen-proxy-http":":1","host-retry":{}}"#), ("host-retry".into(), "not ported to MIND Core yet".into()));
 }
 
 #[test]
