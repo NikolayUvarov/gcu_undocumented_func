@@ -4702,6 +4702,57 @@ def iso_suite(args):
             print("PASS: Live init creates both private RAM directories, hidden from the shell and protected from format", flush=True)
         finally:
             vm.close()
+        # 205-EFF-0042: the Effector services on that live boot, against the fixture. The agent takes init's state= word,
+        # keeps its token, ID and journal in ram:system/effector and says the state is volatile, also in its heartbeat;
+        # an update is refused, as its answer would not outlive the restart; the gateway's audit is in
+        # ram:system/effector_gw. The shell sees neither directory.
+        sys.path.insert(0, str(ROOT / "tests"))
+        import effector_server  # noqa: E402
+        token = "mind-live-test-token"
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\n"
+        make_iso.boot_volume(payloads, volume, when)
+        agent_iso = temp / "agent.iso"
+        make_iso.write_iso(volume, agent_iso, when, args.arch)
+        network = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+        cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # the agent's ID needs a random source
+        vm = VM(args, agent_iso.relative_to(ROOT).as_posix(), usb=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("state_persistence") == "volatile" for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            beats = list(server.beats)
+            agent = vm.command("dmesg -s effector", raw=True)
+            assert any(b.get("state_persistence") == "volatile" for b in beats), (len(beats), agent[-2500:])
+            require(agent, "EFFECTOR: THE STATE IS VOLATILE IN ram:system/effector, GONE AT THE NEXT BOOT")
+            require(agent, "EFFECTOR: THE TOKEN IS KEPT IN ram:system/effector")
+            assert "CANNOT WRITE" not in agent and "UNKNOWN OPTION" not in agent, agent[-2500:]
+            agent_id = beats[-1]["agent_id"]
+            update = server.queue(agent_id, "update_agent", {"size": 1, "sha256": "00" * 32}, program="MIND Core")
+            deadline = time.monotonic() + 90
+            while not server.operation(update) and time.monotonic() < deadline:
+                time.sleep(1)
+            answer = server.operation(update)
+            assert answer and answer["status"] == "failed", answer
+            require(vm.command("dmesg -s effector", raw=True), f"EFFECTOR: {update}: NO UPDATE ON A LIVE BOOT: THE STATE IS VOLATILE")
+            gateway = vm.command("dmesg -s effector_gw", raw=True)
+            require(gateway, "[EFFECTOR_GW] THE AUDIT IS VOLATILE IN ram:system/effector_gw, GONE AT THE NEXT BOOT")
+            assert "THE AUDIT LINE WAS NOT WRITTEN" not in gateway and "THE AUDIT CANNOT BE WRITTEN" not in gateway, gateway[-2500:]
+            for service in ("effector", "effector_gw"):
+                require(vm.command(f"ls ram:system/{service}"), "DENIED")
+            require(vm.command("cat ram:system/effector/token"), "DENIED")
+            print("PASS: the Effector services on a live boot (205-EFF-0042): the agent kept its token and state in "
+                  "ram:system/effector, said they are volatile in its log and heartbeat, and refused an update; the gateway's "
+                  "audit volatile in ram:system/effector_gw; the shell sees neither", flush=True)
+        finally:
+            vm.close()
+            server.close()
     print(f"PASS: the hybrid ISO ({digest[:16]}, {args.arch}) boots as a CD-ROM and as a USB disk through El Torito; its loader reads "
           f"and checks the kernel and the services, then the whole volume ({kb} KB) into memory, which ramdisk#2 serves "
           "read-only and vfs_server mounts as the boot volume; programs run from it, a write is refused, the store takes no disk, "
