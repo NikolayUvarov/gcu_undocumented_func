@@ -15345,14 +15345,12 @@ def loopback_check(args, disk):
                                                             "-object", f"filter-dump,id=f0,netdev=n0,file={capture}"])
     try:
         require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
-        started = vm.command("run netcheck listen:7100:30 &")
-        require(started, "NAME=netcheck BACKGROUND")
-        if "NETCHECK LISTENING ON 7100" not in started:
-            vm.expect("NETCHECK LISTENING ON 7100", timeout=20)
-        talked = vm.command("netcheck talk:127.0.0.1:7100:hello-loopback", timeout=30)
-        require(talked, "NETCHECK REPLY ECHO hello-loopback")
-        if "NETCHECK listen:7100:30 OK" not in talked:
-            vm.expect("NETCHECK listen:7100:30 OK", timeout=20)
+        # A program started in the background writes to its own log, not the console.
+        pid = int(re.search(r"PID=(\d+) NAME=netcheck BACKGROUND", vm.command("run netcheck listen:7100:30 &"))[1])
+        vm.program_logs(pid, "NETCHECK LISTENING ON 7100", 40)
+        require(vm.command("netcheck talk:127.0.0.1:7100:hello-loopback", timeout=30), "NETCHECK REPLY ECHO hello-loopback")
+        listened = vm.program_logs(pid, "NETCHECK listen:7100:30 ", 60)
+        require_all(listened, "NETCHECK ACCEPTED 127.0.0.1:", "NETCHECK RECEIVED hello-loopback", "NETCHECK listen:7100:30 OK")
         stack = vm.service_logs("netstack", "ACCEPTED")
         require(stack, "[NETSTACK] PORT 7100 LISTENS ON LOOPBACK FOR PID")
         assert re.search(r"\[NETSTACK\] PORT 7100 ACCEPTED 127\.0\.0\.1:\d+ FOR PID", stack), stack[-2000:]
