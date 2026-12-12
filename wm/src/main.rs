@@ -1606,6 +1606,7 @@ fn main(info: &'static BootInfo) {
         if let (Some(t), Some(scene)) = (tally.as_mut(), backdrop.scene.as_ref()) {
             if let Some(line) = frame_began.and_then(|began| t.add(after - began, after, scene)) { mind::println!("{}", line); }
             if t.done(after) {
+                if let Some(line) = t.rest(after, scene) { mind::println!("{}", line); }
                 mind::println!("{}", t.summary(after, scene));
                 if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
                 let _ = api::detach(BROKER);
