@@ -33,7 +33,7 @@ use cli::*;
 use keys::{event, Key};
 use std::collections::HashMap;
 use tui::{Cell, Grid, DARK};
-use ui::{ChatAction, ChatFocus, ChatMessage, ChatScreen, ConvEntry, DeliveryMark};
+use ui::{ChatAction, ChatFocus, ChatMedia, ChatMessage, ChatScreen, ConvEntry, DeliveryMark};
 
 #[test]
 fn usage_and_mmp2_e2ee_disclosure_present() {
@@ -431,4 +431,110 @@ fn chat_screen_tui_layout_e2ee_verified_badge_unread_marks_multiline_compose_sea
     assert_eq!(screen.key(Key(event(KEY_ENTER, 0, 0))), ChatAction::None);
     assert!(screen.status.contains("Match 1/1"), "unexpected search status: {}", screen.status);
     assert_eq!(screen.key(Key(event(0, 'q' as u32, 0))), ChatAction::Quit);
+}
+
+#[test]
+fn send_file_save_file_cli_and_tui_e2ee_file_transfer_actions() {
+    assert!(USAGE.contains("send-file"));
+    assert!(USAGE.contains("save-file"));
+    assert!(USAGE.contains("262144"));
+
+    let (_, cmd_sf) = parse_args(
+        &split(r#"send-file #ops ram:diag.txt --caption "boot report" --client-id file-01"#).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        cmd_sf,
+        Command::SendFile {
+            to: "#ops".into(),
+            path: "ram:diag.txt".into(),
+            caption: Some("boot report".into()),
+            client_id: Some("file-01".into()),
+        }
+    );
+
+    let (_, cmd_sv) = parse_args(&split("save-file #ops 7 ram:out.txt").unwrap()).unwrap();
+    assert_eq!(
+        cmd_sv,
+        Command::SaveFile {
+            peer: "#ops".into(),
+            seq: 7,
+            dest_path: "ram:out.txt".into(),
+        }
+    );
+
+    // Destination path validation (`MC-3.1`, `MC-11.5`):
+    assert_eq!(validate_save_dest("ram:out.bin").unwrap(), "ram:out.bin");
+    assert_eq!(validate_save_dest("own:downloads/out.bin").unwrap(), "own:downloads/out.bin");
+    assert_eq!(validate_save_dest("data/notes/out.bin").unwrap(), "data/notes/out.bin");
+    assert!(validate_save_dest("../escape.bin").is_err());
+    assert!(validate_save_dest("ram:../escape.bin").is_err());
+    assert!(validate_save_dest("/etc/passwd").is_err());
+    assert!(validate_save_dest("system/own/other/secret").is_err());
+
+    assert_eq!(format_file_size(512), "512 B");
+    assert_eq!(format_file_size(2048), "2.0 KiB");
+    assert_eq!(format_file_size(262_144), "256.0 KiB");
+
+    // Full-screen TUI `/send <path>` and `d` download into `downloads/<seq>_<sanitized_name>`:
+    let mut screen = ChatScreen::new(
+        String::from("bob@10.0.2.2:8444"),
+        String::from("TLS 1.3 | E2EE verified"),
+    );
+    screen.slash_send_enabled = true;
+    screen.set_conversations(
+        vec![ConvEntry {
+            target: String::from("alice"),
+            label: None,
+            unread: 0,
+        }],
+        None,
+    );
+    let mut file_msg = ChatMessage::simple(
+        5,
+        String::from("alice"),
+        ui::format_utc_hm(14 * 3600),
+        String::from("kernel trace"),
+        DeliveryMark::Delivered,
+    );
+    file_msg.media.push(ChatMedia {
+        file_id: String::from("seq:5"),
+        default_name: String::from("trace.txt"),
+        tag: String::from("[file trace.txt, 1.5 KiB, E2EE]"),
+    });
+    screen.set_messages(vec![file_msg], true);
+
+    let mut cells = vec![Cell::BLANK; 80 * 24];
+    let mut grid = Grid::new(&mut cells, 80, 24);
+    screen.draw(&mut grid, &DARK);
+    let rendered: String = (0..24)
+        .map(|y| (0..80).map(|x| grid.get(x, y).ch).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("[file trace.txt, 1.5 KiB, E2EE]"),
+        "E2EE file tag missing from TUI screen:\n{rendered}"
+    );
+
+    // Pressing `d` in `msg` downloads immediately into `SLOT_OWN` `downloads/5_trace.txt`!
+    assert_eq!(
+        screen.key(Key(event(0, 'd' as u32, 0))),
+        ChatAction::DownloadFile {
+            file_id: String::from("seq:5"),
+            dest_path: String::from("downloads/5_trace.txt"),
+        }
+    );
+
+    // Typing `/send ram:patch.diff` in compose emits `SendDocument`.
+    assert_eq!(screen.key(Key(event(KEY_ENTER, 0, 0))), ChatAction::None);
+    for ch in "/send ram:patch.diff check this".chars() {
+        screen.key(Key(event(0, ch as u32, 0)));
+    }
+    assert_eq!(
+        screen.key(Key(event(KEY_ENTER, 0, 0))),
+        ChatAction::SendDocument {
+            path: String::from("ram:patch.diff"),
+            caption: Some(String::from("check this")),
+        }
+    );
 }

@@ -37,6 +37,15 @@ pub const TEXT_MAX: usize = 4096;
 /// Shortest and longest AEAD ciphertext body (`plaintext + 16-byte Poly1305 tag`).
 pub const CIPHERTEXT_MIN: usize = 1 + e2ee::AEAD_TAG_LEN;
 pub const CIPHERTEXT_MAX: usize = TEXT_MAX + e2ee::AEAD_TAG_LEN;
+/// Stated size bounds for end-to-end encrypted small files through the `msgd` blob store (`950-COM-0016`, `950` §4):
+/// `1..=262_144` bytes (256 KiB) plaintext, `17..=262_160` bytes `ChaCha20-Poly1305` ciphertext.
+pub const MIN_FILE_PLAIN_BYTES: usize = 1;
+pub const MAX_FILE_PLAIN_BYTES: usize = 262_144;
+pub const MIN_FILE_CIPHER_BYTES: usize = MIN_FILE_PLAIN_BYTES + e2ee::AEAD_TAG_LEN;
+pub const MAX_FILE_CIPHER_BYTES: usize = MAX_FILE_PLAIN_BYTES + e2ee::AEAD_TAG_LEN;
+/// Maximum sanitized UTF-8 filename length and ASCII MIME type length inside an E2EE file descriptor (`MC-11.5`).
+pub const FILE_NAME_MAX: usize = 128;
+pub const FILE_MIME_MAX: usize = 64;
 /// Maximum number of members in a room.
 pub const ROOM_MEMBERS_MAX: usize = 32;
 /// Maximum contacts returned or held per account.
@@ -64,6 +73,11 @@ pub enum Error {
     EmptyText,
     TextTooLong(usize),
     TextControlChar,
+    EmptyFile,
+    FileTooLarge(usize),
+    InvalidFilename,
+    InvalidMimeType,
+    BlobHashMismatch,
     EmptyRoomMembers,
     TooManyRoomMembers(usize),
     DuplicateRoomMember,
@@ -122,6 +136,25 @@ impl fmt::Display for Error {
             }
             Error::TextControlChar => {
                 write!(f, "message text contains a forbidden control character (MC-11.5)")
+            }
+            Error::EmptyFile => write!(f, "file attachment must not be empty"),
+            Error::FileTooLarge(n) => write!(
+                f,
+                "file is {} bytes, over the {}-byte (256 KiB) limit",
+                n, MAX_FILE_PLAIN_BYTES
+            ),
+            Error::InvalidFilename => write!(
+                f,
+                "filename must be 1..={} sanitized UTF-8 basename bytes without path separators or controls (MC-11.5)",
+                FILE_NAME_MAX
+            ),
+            Error::InvalidMimeType => write!(
+                f,
+                "MIME type must be 1..={} ASCII type/subtype characters",
+                FILE_MIME_MAX
+            ),
+            Error::BlobHashMismatch => {
+                write!(f, "encrypted blob SHA-256 does not match expected digest")
             }
             Error::EmptyRoomMembers => write!(f, "room must have at least 1 member"),
             Error::TooManyRoomMembers(n) => write!(
@@ -325,6 +358,137 @@ pub fn validate_conversation_id(conv: &str) -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::InvalidField("conversation"))
+    }
+}
+
+/// Parses a `/mmp/2/blobs/<sha256_hex>` route suffix (`"blobs/<64-lower-hex>"`) into a 32-byte SHA-256 digest.
+pub fn parse_blob_route(route: &str) -> Result<[u8; 32], Error> {
+    let Some(hex_part) = route.strip_prefix("blobs/") else {
+        return Err(Error::InvalidField("route"));
+    };
+    if hex_part.contains('/') {
+        return Err(Error::InvalidField("blob_sha256"));
+    }
+    parse_hex32(hex_part).ok_or(Error::InvalidHex("blob_sha256"))
+}
+
+/// Returns true for Unicode bidirectional override/isolate/mark characters (`MC-11.5`).
+pub fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF
+    )
+}
+
+/// Sanitizes an untrusted path or filename into a safe basename (`1..=128` UTF-8 bytes, stripping directory prefixes,
+/// leading dots, `/`, `\`, `..`, NUL, C0/DEL/C1 controls, and Unicode bidi controls, `MC-11.5`).
+pub fn sanitize_filename(raw: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(raw)
+        .trim();
+    let mut cleaned = String::with_capacity(base.len().min(FILE_NAME_MAX));
+    for ch in base.chars() {
+        let code = ch as u32;
+        if ch == '/' || ch == '\\' || code <= 0x1f || (0x7f..=0x9f).contains(&code) || is_bidi_control(ch) {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    let trimmed_dots = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if trimmed_dots.is_empty() {
+        return String::from("attachment.bin");
+    }
+    let mut collapsed = String::from(trimmed_dots);
+    while collapsed.contains("..") {
+        collapsed = collapsed.replace("..", "_");
+    }
+    let trimmed = collapsed.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if trimmed.is_empty() {
+        return String::from("attachment.bin");
+    }
+    let mut out = String::with_capacity(trimmed.len().min(FILE_NAME_MAX));
+    for ch in trimmed.chars() {
+        if out.len() + ch.len_utf8() > FILE_NAME_MAX {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() || out == "." || out == ".." {
+        String::from("attachment.bin")
+    } else {
+        out
+    }
+}
+
+/// Validates an already-sanitized attachment filename (`1..=128` UTF-8 bytes, no path traversal, leading `.`, or controls).
+pub fn validate_sanitized_filename(name: &str) -> Result<(), Error> {
+    if name.is_empty()
+        || name.len() > FILE_NAME_MAX
+        || name.starts_with('.')
+        || name.contains("..")
+    {
+        return Err(Error::InvalidFilename);
+    }
+    for ch in name.chars() {
+        let code = ch as u32;
+        if ch == '/' || ch == '\\' || code <= 0x1f || (0x7f..=0x9f).contains(&code) || is_bidi_control(ch) {
+            return Err(Error::InvalidFilename);
+        }
+    }
+    Ok(())
+}
+
+/// Validates a simple ASCII `type/subtype` MIME string (`1..=64` bytes).
+pub fn validate_mime_type(mime: &str) -> Result<(), Error> {
+    let Some((ty, sub)) = mime.split_once('/') else {
+        return Err(Error::InvalidMimeType);
+    };
+    let ok_tok = |s: &str| {
+        !s.is_empty()
+            && s.bytes().all(|b| {
+                b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(b, b'-' | b'.' | b'+' | b'_')
+            })
+    };
+    if mime.len() <= FILE_MIME_MAX && !sub.contains('/') && ok_tok(ty) && ok_tok(sub) {
+        Ok(())
+    } else {
+        Err(Error::InvalidMimeType)
+    }
+}
+
+/// Maps common file extensions to canonical lowercase MIME types without inspecting content.
+pub fn guess_mime_type(filename: &str) -> &'static str {
+    let ext = filename.rsplit('.').next().unwrap_or("");
+    if ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("log") || ext.eq_ignore_ascii_case("md") {
+        "text/plain"
+    } else if ext.eq_ignore_ascii_case("json") {
+        "application/json"
+    } else if ext.eq_ignore_ascii_case("pdf") {
+        "application/pdf"
+    } else if ext.eq_ignore_ascii_case("png") {
+        "image/png"
+    } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        "image/jpeg"
+    } else if ext.eq_ignore_ascii_case("tar") {
+        "application/x-tar"
+    } else if ext.eq_ignore_ascii_case("gz") {
+        "application/gzip"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Human-readable byte size (`"512 B"`, `"14.2 KB"`, `"256.0 KB"`).
+pub fn format_byte_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else {
+        let tenths = (bytes * 10 + 512) / 1024;
+        format!("{}.{} KB", tenths / 10, tenths % 10)
     }
 }
 

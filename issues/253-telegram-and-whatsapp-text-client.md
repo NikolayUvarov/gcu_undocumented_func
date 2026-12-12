@@ -1,6 +1,6 @@
 # 253 — A text messenger: Telegram through the Bot API and the user API, and WhatsApp where an API allows it
 
-**Type:** main task, tools · **Owner:** `COM` track (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** in progress (Stages 1–3 Bot API + MTProto 2.0 User API Layer 195 + `Ctrl+N` multi-account verified in QEMU on x86_64 and aarch64, 2026-12-12) · **Blocked by:** live Telegram test-DC / maintainer bot & `api_id` hardware runs (MC-12.1); maintainer decision on Stage 4 WhatsApp Cloud API · **Roadmap:** track G (user services), track D (Babel: session parsers with minimal authority) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
+**Type:** main task, tools · **Owner:** `COM` track (moved from `APP` at the maintainer's word, 2026-10-25) · **Priority:** P2 · **Status:** in progress (Stages 1–3 Bot API + MTProto 2.0 User API Layer 195 + `Ctrl+N` multi-account verified in QEMU on x86_64 and aarch64; Stage 4 WhatsApp Business Cloud API closed as not done by the maintainer's decision, 2026-12-12) · **Blocked by:** `KRN` CI gate group registration ([requests-KRN.md](requests-KRN.md)); live external Telegram Bot / MTProto server runs on the maintainer's machine (MC-12.1) · **Roadmap:** track G (user services), track D (Babel: session parsers with minimal authority) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-10-23, at the maintainer's request: a text client for Telegram, with the bot and the user API, and WhatsApp if an API is available.
 
@@ -95,7 +95,7 @@
 - `tg` holds several accounts, a bot or a user each, and switches between them (`Ctrl+N`).
 - Each account has its own data directory and secret.
 
-**4. WhatsApp, the Business Platform's Cloud API (only if the maintainer wants a business number).**
+**4. WhatsApp, the Business Platform's Cloud API — closed as not done (maintainer's decision, 2026-12-12).**
 
 - **Sending:** `POST /<version>/<phone-number-id>/messages` on `graph.facebook.com`: text, a template message (needed to open a conversation after 24 h), media by an uploaded ID.
 - **Receiving needs a webhook relay,** because the machine has no public endpoint.
@@ -103,7 +103,7 @@
   - `wa` fetches them over HTTPS, under the relay's pinned key (`tls.wit` `connect-pinned`).
   - The relay is part of this stage, with its own threat model, and holds no WhatsApp token.
 - **If the maintainer does not want a business account,** this stage is closed as not done, with this reason.
-- *Acceptance:* a message sent and one received through a test number of Meta's developer account; the relay's signature check refusing a changed body.
+- **Decision (2026-12-12):** **Stage 4 (WhatsApp Business Platform Cloud API) is closed as not done by the maintainer's decision (2026-12-12)** because WhatsApp provides no official API for personal accounts (unofficial personal-protocol clients violate WhatsApp's terms and are excluded) and a dedicated Meta Business phone number with paid 24-hour templates and an external public HTTPS webhook relay is not wanted.
 
 ## Acceptance criteria
 
@@ -114,7 +114,8 @@ Each stage's criteria above, in order. The main task closes when stages 1 to 3 p
 - **[253-COM-0006](../issues-done/253-COM-0006-telegram-bot-api-module.done) — done:** `libmind::telegram` (`#![no_std]` + `alloc`) Bot API request/multipart codecs, flat-node `parse.wit` decoders, `update_offset` tracking, HTTP 429 `parameters.retry_after` backoff, strict token redaction (`MC-10.3`), and C0/C1/bidi sanitization with `<U+XXXX>` fallback (`tests/telegram_host.rs`).
 - **[253-COM-0007](253-COM-0007-tgtxt-console-client.md) — in progress:** console `tgtxt` client (`x86_64` and `aarch64`) using `keystore` secrets (`000-NET-0045`), own directory (`000-KRN-0170`) and isolated `mind::parse::Session` (`MC-11.11`), `tests/telegram_bot_stub.py`, QEMU `--suites tgtxt` passed on `x86_64` and `aarch64`, and bilingual guides (`docs/communications/tgtxt.md`, `tgtxt_RU.md`).
 - **[253-COM-0010](253-COM-0010-tgtxt-fullscreen-tui.md) — in progress:** full-screen `mind::tui` `tgtxt` (`tgtxt` with no subcommand, sharing `msg/src/tui.rs` `ChatScreen` directly with `msg`, unread counts, media tags, inline-keyboard button callback activation, `d` media download, `Shift+Enter` multi-line compose, `/send` document upload, `/` search, and persisted per-chat history + `update_offset`) verified in QEMU `wm` on `x86_64` and `aarch64`.
-- **[253-COM-0015](253-COM-0015-mtproto2-and-tl-generator.md) — in progress:** Stage 2 binary MTProto 2.0 User API (`mtproto/` zero-dep `#![no_std]` crate, `scripts/tl_gen.py` + Layer 195 `mtproto/schema/{mtproto,api}.tl` + committed `mtproto/src/tl_generated.rs`, `0xeeeeeeee`/`0xdddddddd` framing, 2048-bit DH handshake with all mandatory safe-prime/generator/range checks, `AES-256-IGE` + `SHA-256` KDF, `bad_server_salt` auto-retransmission, 2FA SRP-6a cloud password, QR login token export, `FILE_MIGRATE_X` secondary-DC routing, explicit Stage 2 omissions in `--help` `MC-12.3`) and Stage 3 multi-account support (isolated `accounts/<name>/` in `SLOT_OWN` + per-account `keystore` secrets, live `Ctrl+N` Bot<->MTProto account switching in `wm`) verified in `tests/mtproto_host.rs`, `tests/telegram_host.rs`, and QEMU `--suites tgtxt` on `x86_64` and `aarch64` against `tests/mtproto_stub.py`. Open for live Telegram test-DC / maintainer `api_id` run (`MC-12.1`) and Stage 4 WhatsApp decision.
+- **[253-COM-0015](253-COM-0015-mtproto2-and-tl-generator.md) — in progress:** Stage 2 binary MTProto 2.0 User API (`mtproto/` zero-dep `#![no_std]` crate, `scripts/tl_gen.py` + Layer 195 `mtproto/schema/{mtproto,api}.tl` + committed `mtproto/src/tl_generated.rs`, `0xeeeeeeee`/`0xdddddddd` framing, 2048-bit DH handshake with all mandatory safe-prime/generator/range checks, `AES-256-IGE` + `SHA-256` KDF, `bad_server_salt` auto-retransmission, 2FA SRP-6a cloud password, QR login token export, `FILE_MIGRATE_X` secondary-DC routing, explicit Stage 2 omissions in `--help` `MC-12.3`) and Stage 3 multi-account support (isolated `accounts/<name>/` in `SLOT_OWN` + per-account `keystore` secrets, live `Ctrl+N` Bot<->MTProto account switching in `wm`) verified in `tests/mtproto_host.rs`, `tests/telegram_host.rs`, and QEMU `--suites tgtxt` on `x86_64` and `aarch64` against `tests/mtproto_stub.py`. Open only for `KRN` CI gate registration and live external Telegram Bot / MTProto server runs on the maintainer's machine (`MC-12.1`, `MC-12.3`).
+- **Stage 4 (WhatsApp Business Platform Cloud API) — closed as not done by the maintainer's decision (2026-12-12):** WhatsApp provides no official API for personal accounts (unofficial personal-protocol clients violate WhatsApp's terms) and a dedicated Meta Business phone number with paid 24-hour templates and an external public HTTPS webhook relay is not wanted.
 
 ## Related
 

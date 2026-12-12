@@ -31,7 +31,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             messages_per_minute: 30,
-            bytes_per_day: 256 * 1024,
+            bytes_per_day: 2 * 1024 * 1024,
             sessions_per_account: 4,
             session_lifetime_s: 3600,
             challenge_lifetime_s: 60,

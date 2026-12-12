@@ -391,3 +391,148 @@ fn register_session_events_sse_marks_history_contacts_and_rooms() {
     };
     assert_eq!(RoomsResponse::decode_value(&via_flat_tree(&rooms_resp.encode())).unwrap(), rooms_resp);
 }
+
+#[test]
+fn e2ee_small_files_256kib_bounds_filename_sanitization_and_zero_cleartext_metadata() {
+    use mmp::e2ee::{
+        open_blob, open_direct_content, open_room_content, seal_blob, seal_direct_content, seal_room_content,
+        FileAttachment, MessageContent,
+    };
+    use mmp::{
+        guess_mime_type, parse_blob_route, sanitize_filename, validate_sanitized_filename, MAX_FILE_CIPHER_BYTES,
+        MAX_FILE_PLAIN_BYTES,
+    };
+
+    // Strict filename sanitization (`MC-11.5`): traversal, leading dots, C0/C1/NUL, bidi overrides, and >128 UTF-8 bytes.
+    assert_eq!(
+        sanitize_filename("../../etc/\u{202e}evil\x00..\x1b[31mreport.txt"),
+        "evil_[31mreport.txt"
+    );
+    assert_eq!(sanitize_filename("..."), "attachment.bin");
+    assert_eq!(sanitize_filename(".ssh/id_ed25519"), "id_ed25519");
+    let over_128 = "ф".repeat(90) + ".bin";
+    let san = sanitize_filename(&over_128);
+    assert!(san.len() <= 128 && validate_sanitized_filename(&san).is_ok());
+    assert!(validate_sanitized_filename("../escape").is_err());
+    assert!(validate_sanitized_filename(".hidden").is_err());
+    assert!(validate_sanitized_filename("bad\u{202e}name.txt").is_err());
+
+    let alice = AccountSecrets::from_seeds("alice", &[0x21; 32], &[0x31; 32]).unwrap();
+    let bob = AccountSecrets::from_seeds("bob", &[0x22; 32], &[0x32; 32]).unwrap();
+    let alice_b = alice.public_bundle();
+    let bob_b = bob.public_bundle();
+
+    // Empty and >256 KiB (`262_145`-byte) files refused with explicit size error.
+    let target_bob = Target::Account("bob".into());
+    assert_eq!(
+        seal_blob("alice", &target_bob, b"", &[0x44; 32], &[0x55; 12]),
+        Err(Error::EmptyFile)
+    );
+    let too_big = vec![0x7au8; MAX_FILE_PLAIN_BYTES + 1];
+    assert_eq!(
+        seal_blob("alice", &target_bob, &too_big, &[0x44; 32], &[0x55; 12]),
+        Err(Error::FileTooLarge(MAX_FILE_PLAIN_BYTES + 1))
+    );
+
+    // Exact 256 KiB (`262_144`-byte) binary payload round-trips in DM with zero filename/MIME leak in wire JSON!
+    let max_file: Vec<u8> = (0..MAX_FILE_PLAIN_BYTES).map(|i| ((i * 37 + 13) & 0xff) as u8).collect();
+    let file_key = [0x61u8; 32];
+    let file_nonce = [0x72u8; 12];
+    let (ct, blob_sha) = seal_blob("alice", &target_bob, &max_file, &file_key, &file_nonce).unwrap();
+    assert_eq!(ct.len(), MAX_FILE_CIPHER_BYTES);
+
+    let route = format!("blobs/{}", mmp::hex(&blob_sha));
+    assert_eq!(parse_blob_route(&route).unwrap(), blob_sha);
+    let put_resp = BlobPutResponse {
+        blob_sha256: blob_sha,
+        size: ct.len() as u64,
+        duplicate: false,
+    };
+    assert_eq!(
+        BlobPutResponse::decode_value(&via_flat_tree(&put_resp.encode())).unwrap(),
+        put_resp
+    );
+
+    let secret_name = sanitize_filename("/secret/dir/top_secret_diagram.png");
+    let desc = FileAttachment {
+        filename: secret_name.clone(),
+        mime_type: String::from(guess_mime_type(&secret_name)),
+        plain_size: max_file.len(),
+        blob_sha256: blob_sha,
+        file_key,
+        file_nonce,
+        caption: String::from("Confidential 256 KiB schematic"),
+    };
+    let dm_ct = seal_direct_content(
+        &alice,
+        &bob_b,
+        "file-dm-1",
+        &MessageContent::File(desc.clone()),
+        &[0x81; 32],
+        &[0x82; 32],
+        &[0x83; 12],
+    )
+    .unwrap();
+    let req_wire = SendMessageRequest {
+        to: target_bob.clone(),
+        client_id: "file-dm-1".into(),
+        envelope: CipherEnvelope::Direct(dm_ct.clone()),
+    }
+    .encode();
+    // Neither filename, MIME type, nor caption appears in the wire request JSON sent to `msgd`!
+    assert!(!req_wire.contains("top_secret_diagram"));
+    assert!(!req_wire.contains("image/png"));
+    assert!(!req_wire.contains("Confidential"));
+
+    let opened_dm = open_direct_content(&bob, &alice_b, "bob", "file-dm-1", &dm_ct).unwrap();
+    let MessageContent::File(got_desc) = opened_dm else {
+        panic!("expected File content");
+    };
+    assert_eq!(got_desc, desc);
+    let recovered = open_blob("alice", "dm:alice:bob", &got_desc, &ct).unwrap();
+    assert_eq!(recovered, max_file);
+
+    // Tampered ciphertext (wrong SHA-256) and wrong conversation AAD are both refused with zero partial output!
+    let mut tampered = ct.clone();
+    tampered[100] ^= 0x01;
+    assert_eq!(
+        open_blob("alice", "dm:alice:bob", &got_desc, &tampered),
+        Err(Error::BlobHashMismatch)
+    );
+    assert_eq!(
+        open_blob("alice", "#wrongroom", &got_desc, &ct),
+        Err(Error::DecryptionFailed)
+    );
+
+    // Room E2EE small-file transfer (`seal_room_content` / `open_room_content` + `open_blob`).
+    let target_room = Target::Room("lab".into());
+    let small_doc = b"Room E2EE attachment payload\n";
+    let (rct, rsha) = seal_blob("alice", &target_room, small_doc, &[0x91; 32], &[0x92; 12]).unwrap();
+    let rdesc = FileAttachment {
+        filename: String::from("lab_notes.txt"),
+        mime_type: String::from("text/plain"),
+        plain_size: small_doc.len(),
+        blob_sha256: rsha,
+        file_key: [0x91; 32],
+        file_nonce: [0x92; 12],
+        caption: String::new(),
+    };
+    let room_key = [0xaa; 32];
+    let key_id = [0xbb; 8];
+    let rm_ct = seal_room_content(
+        "lab",
+        "alice",
+        "room-file-1",
+        &key_id,
+        &room_key,
+        &[0x93; 12],
+        &MessageContent::File(rdesc.clone()),
+    )
+    .unwrap();
+    let MessageContent::File(got_rdesc) =
+        open_room_content("lab", "alice", "room-file-1", &room_key, &rm_ct).unwrap()
+    else {
+        panic!("expected room File content");
+    };
+    assert_eq!(open_blob("alice", "#lab", &got_rdesc, &rct).unwrap(), small_doc);
+}

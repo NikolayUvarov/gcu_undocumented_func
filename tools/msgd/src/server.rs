@@ -5,7 +5,7 @@ use crate::http::{Conn, ReadError, Request, Response};
 use crate::log::AuditLog;
 use crate::store::{Refusal, Store};
 use mmp::wire::*;
-use mmp::{check_path, Error as MmpError, Target, EVENTS_BATCH_MAX};
+use mmp::{check_path, hex, parse_blob_route, Error as MmpError, Target, EVENTS_BATCH_MAX};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -192,6 +192,15 @@ fn mmp_error_refusal(err: MmpError) -> Refusal {
             status: 413,
             code: "too_large",
             detail: format!("encrypted message body is {n} bytes, over the 4096-byte limit"),
+            retry_after_s: None,
+        },
+        MmpError::FileTooLarge(n) => Refusal {
+            status: 413,
+            code: "too_large",
+            detail: format!(
+                "file is {n} bytes, over the {}-byte (256 KiB) limit",
+                mmp::MAX_FILE_PLAIN_BYTES
+            ),
             retry_after_s: None,
         },
         other => Refusal::bad(other.to_string()),
@@ -472,7 +481,48 @@ fn dispatch(shared: &Arc<Shared>, now: u64, ip: IpAddr, req: &Request) -> Result
                 info.encode(),
             )))
         }
-        ("GET" | "POST" | "DELETE", _) => Err(Refusal::not_found(format!("unknown mmp/2 route '{route}'"))),
+        ("PUT", r) if r.starts_with("blobs/") => {
+            let sha = parse_blob_route(r).map_err(mmp_error_refusal)?;
+            let (account, resp) = {
+                let mut st = shared.store.lock().unwrap();
+                let account = st.authenticate(now, req.bearer_token())?;
+                let resp = st.put_blob(now, &account, &sha, &req.body)?;
+                (account, resp)
+            };
+            shared.audit.record(
+                now,
+                if resp.duplicate { "BLOB_PUT_DUPLICATE" } else { "BLOB_PUT" },
+                &format!(
+                    "{ip} from={account} sha256={} bytes={}",
+                    &hex(&sha)[..16],
+                    resp.size
+                ),
+            );
+            Ok(Dispatch::Immediate(Response::json(
+                if resp.duplicate { 200 } else { 201 },
+                resp.encode(),
+            )))
+        }
+        ("GET", r) if r.starts_with("blobs/") => {
+            let sha = parse_blob_route(r).map_err(mmp_error_refusal)?;
+            let (account, bytes) = {
+                let mut st = shared.store.lock().unwrap();
+                let account = st.authenticate(now, req.bearer_token())?;
+                let bytes = st.get_blob(&sha)?;
+                (account, bytes)
+            };
+            shared.audit.record(
+                now,
+                "BLOB_GET",
+                &format!(
+                    "{ip} by={account} sha256={} bytes={}",
+                    &hex(&sha)[..16],
+                    bytes.len()
+                ),
+            );
+            Ok(Dispatch::Immediate(Response::binary(200, bytes)))
+        }
+        ("GET" | "POST" | "PUT" | "DELETE", _) => Err(Refusal::not_found(format!("unknown mmp/2 route '{route}'"))),
         _ => Err(Refusal {
             status: 405,
             code: "bad_request",

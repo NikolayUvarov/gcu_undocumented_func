@@ -1462,3 +1462,55 @@ impl ErrorResponse {
         Self::decode_value(&json::parse(text)?)
     }
 }
+
+// --- /mmp/2/blobs/<sha256_hex> (`950-COM-0016`) ---
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlobPutResponse {
+    pub blob_sha256: [u8; 32],
+    pub size: u64,
+    pub duplicate: bool,
+}
+
+impl BlobPutResponse {
+    pub fn validate(&self) -> Result<(), Error> {
+        let min = crate::MIN_FILE_CIPHER_BYTES as u64;
+        let max = crate::MAX_FILE_CIPHER_BYTES as u64;
+        if self.size < min || self.size > max {
+            return Err(Error::FileTooLarge(
+                (self.size as usize).saturating_sub(crate::e2ee::AEAD_TAG_LEN),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> String {
+        let mut w = Writer::new();
+        w.begin_object()
+            .field_str("version", VERSION)
+            .field_str("blob_sha256", &hex(&self.blob_sha256))
+            .field_u64("size", self.size)
+            .field_bool("duplicate", self.duplicate)
+            .end_object();
+        w.finish()
+    }
+
+    pub fn decode_value(v: &Value) -> Result<Self, Error> {
+        check_object_version(v)?;
+        let blob_sha256 =
+            parse_hex32(req_str(v, "blob_sha256")?).ok_or(Error::InvalidHex("blob_sha256"))?;
+        let size = req_u64(v, "size")?;
+        let duplicate = req_bool(v, "duplicate")?;
+        let resp = Self {
+            blob_sha256,
+            size,
+            duplicate,
+        };
+        resp.validate()?;
+        Ok(resp)
+    }
+
+    pub fn decode(text: &str) -> Result<Self, Error> {
+        Self::decode_value(&json::parse(text)?)
+    }
+}

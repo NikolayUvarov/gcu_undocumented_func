@@ -14,15 +14,18 @@ pub const EXIT_NET: i32 = 6; // DNS, TCP, TLS transport or parse failure
 pub const EXIT_TIMEOUT: i32 = 7; // wait or request timed out
 pub const EXIT_SERVER: i32 = 8; // server protocol refusal (auth, invite, limit, not found, version MC-12.4)
 
-pub const USAGE: &str = "msg — MIND Core micro-messenger client (mmp/2 E2EE over TLS 1.3, 950-COM-0003, 950-COM-0009, 950-COM-0014)
-NOTE: mmp/2 uses X25519 + ChaCha20-Poly1305 end-to-end encryption over TLS 1.3 (msgd stores only opaque ciphertext;
-verify peer keys out-of-band via `msg safety` / `msg verify`; server sees routing metadata, MC-12.3).
+pub const USAGE: &str = "msg — MIND Core micro-messenger client (mmp/2 E2EE over TLS 1.3, 950-COM-0003, 950-COM-0009, 950-COM-0014, 950-COM-0016)
+NOTE: mmp/2 uses X25519 + ChaCha20-Poly1305 end-to-end encryption over TLS 1.3 (msgd stores only opaque ciphertext
+messages and E2EE file blobs <= 256 KiB / 262144 bytes; filenames, MIME types and file keys travel inside E2EE message
+ciphertexts; verify peer keys out-of-band via `msg safety` / `msg verify`; server sees routing metadata, MC-12.3).
 Superseded mmp/1 is refused explicitly by name (MC-12.4).
 
 usage: msg [--account NAME] [COMMAND]
-  (no command)  open full-screen interactive TUI in wm (Ctrl+Alt+F5 shell window)
+  (no command)  open full-screen interactive TUI in wm (`/send <path>` attaches, `d` saves into own downloads/)
   register <server> <name> --invite-file <path> [--pin <spki-sha256>]
   send <to|#room> (<text|-> | --text-file <path>) [--client-id <id>]
+  send-file <to|#room> <path> [--caption <text>] [--client-id <id>]
+  save-file <peer|#room> <seq> <dest_path>
   read [<peer|#room>] [--follow] [--before <seq>] [--limit <n>] [--max-events <n>] [--timeout <sec>] [--no-mark]
   safety <peer>
   verify <peer> <60-digit-safety-number>
@@ -34,8 +37,9 @@ usage: msg [--account NAME] [COMMAND]
   checkpoint [show | hold <ms>]
   wait [--peer <peer|#room>] [--timeout <sec>]
 
-Exit statuses: 0 ok, 2 usage/bounds (>4096 B or not https), 3 local state/file/keystore/checkpoint fenced (MC-6.12),
-  4 network policy denied (MC-11.6), 5 certificate/pin/E2EE safety-number refused, 6 connection/transport,
+Exit statuses: 0 ok, 2 usage/bounds (>4096 B text, >262144 B / 256 KiB file, or not https),
+  3 local state/file/keystore/checkpoint fenced (MC-6.12), 4 network policy denied (MC-11.6),
+  5 certificate/pin/E2EE safety-number/blob AEAD refused, 6 connection/transport,
   7 timeout, 8 server refusal (auth, invite, rate/session limit, unsupported version MC-12.4).";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +74,17 @@ pub enum Command {
         text_file: Option<String>,
         client_id: Option<String>,
     },
+    SendFile {
+        to: String,
+        path: String,
+        caption: Option<String>,
+        client_id: Option<String>,
+    },
+    SaveFile {
+        peer: String,
+        seq: u64,
+        dest_path: String,
+    },
     Read {
         peer: Option<String>,
         follow: bool,
@@ -102,6 +117,58 @@ pub enum Command {
         peer: Option<String>,
         timeout_s: Option<u64>,
     },
+}
+
+pub fn validate_save_dest(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 240 {
+        return Err(String::from("destination path must be 1..=240 bytes"));
+    }
+    if trimmed.contains('\\') || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(String::from("destination path contains forbidden control or backslash characters"));
+    }
+    let rel = if let Some(r) = trimmed.strip_prefix("ram:") {
+        let r = r.trim_start_matches('/');
+        if r.is_empty() {
+            return Ok(String::from("ram:"));
+        }
+        if r.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+            return Err(String::from("invalid ram: destination path"));
+        }
+        return Ok(format!("ram:{r}"));
+    } else if let Some(r) = trimmed.strip_prefix("own:") {
+        let r = r.trim_start_matches('/');
+        if r.is_empty() {
+            return Ok(String::from("own:"));
+        }
+        if r.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+            return Err(String::from("invalid own: destination path"));
+        }
+        return Ok(format!("own:{r}"));
+    } else {
+        trimmed
+    };
+    if rel.starts_with('/') || rel.contains(':') || rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        return Err(String::from(
+            "destination path must be under ram:<file>, data/<file>, or own:<file> without '..'",
+        ));
+    }
+    if !rel.starts_with("data/") && !rel.starts_with("downloads/") {
+        return Err(String::from(
+            "destination path must start with ram:, data/, own:, or downloads/",
+        ));
+    }
+    Ok(String::from(rel))
+}
+
+/// Formats a byte count (`1..=262_144` bytes) cleanly for CLI and TUI attachment badges (`512 B`, `2.0 KiB`).
+pub fn format_file_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else {
+        let tenths = (bytes * 10 + 512) / 1024;
+        format!("{}.{} KiB", tenths / 10, tenths % 10)
+    }
 }
 
 /// Splits a command line into words, preserving single- and double-quoted strings.
@@ -355,6 +422,68 @@ pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String>
                     text,
                     text_file,
                     client_id,
+                },
+            ))
+        }
+        "send-file" => {
+            let mut pos = Vec::new();
+            let mut caption = None;
+            let mut client_id = None;
+            let mut j = 1;
+            while j < rest.len() {
+                match rest[j].as_str() {
+                    "--caption" => {
+                        let v = rest.get(j + 1).ok_or("--caption requires text")?;
+                        caption = Some(v.clone());
+                        j += 2;
+                    }
+                    "--client-id" => {
+                        let v = rest.get(j + 1).ok_or("--client-id requires a value")?;
+                        client_id = Some(v.clone());
+                        j += 2;
+                    }
+                    flag if flag.starts_with('-') => {
+                        return Err(format!("unknown send-file option '{flag}'"));
+                    }
+                    word => {
+                        pos.push(String::from(word));
+                        j += 1;
+                    }
+                }
+            }
+            let [to, path] = pos.as_slice() else {
+                return Err(String::from(
+                    "usage: msg send-file <to|#room> <path> [--caption <text>] [--client-id <id>]",
+                ));
+            };
+            Ok((
+                account_override,
+                Command::SendFile {
+                    to: to.clone(),
+                    path: path.clone(),
+                    caption,
+                    client_id,
+                },
+            ))
+        }
+        "save-file" => {
+            let [_, peer, seq_raw, dest_raw] = rest.as_slice() else {
+                return Err(String::from(
+                    "usage: msg save-file <peer|#room> <seq> <dest_path>",
+                ));
+            };
+            let seq = seq_raw
+                .parse::<u64>()
+                .ok()
+                .filter(|&n| n > 0)
+                .ok_or_else(|| String::from("<seq> must be a positive message sequence number"))?;
+            let dest_path = validate_save_dest(dest_raw)?;
+            Ok((
+                account_override,
+                Command::SaveFile {
+                    peer: peer.clone(),
+                    seq,
+                    dest_path,
                 },
             ))
         }

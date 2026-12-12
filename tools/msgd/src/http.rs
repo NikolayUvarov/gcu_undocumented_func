@@ -106,8 +106,8 @@ impl<S: Read + Write> Conn<S> {
             "HTTP/1.0" => true,
             _ => return Err(ReadError::Bad(505, "HTTP/1.1 only")),
         };
-        if !matches!(method, "GET" | "POST" | "DELETE") {
-            return Err(ReadError::Bad(405, "GET, POST or DELETE only"));
+        if !matches!(method, "GET" | "POST" | "PUT" | "DELETE") {
+            return Err(ReadError::Bad(405, "GET, POST, PUT or DELETE only"));
         }
         if !target.starts_with('/') || target.len() > TARGET_MAX || target.bytes().any(|b| !(0x21..0x7f).contains(&b)) {
             return Err(ReadError::Bad(400, "target must be printable ASCII starting with '/'"));
@@ -136,19 +136,31 @@ impl<S: Read + Write> Conn<S> {
         if !find("transfer-encoding").is_empty() {
             return Err(ReadError::Bad(501, "request body requires Content-Length"));
         }
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let lengths = find("content-length");
         let length = match lengths.as_slice() {
-            [] if method == "POST" => return Err(ReadError::Bad(411, "POST requires Content-Length")),
+            [] if matches!(method, "POST" | "PUT") => {
+                return Err(ReadError::Bad(411, "POST and PUT require Content-Length"))
+            }
             [] => 0,
             [one] if !one.is_empty() && one.len() <= 10 && one.bytes().all(|b| b.is_ascii_digit()) => {
                 one.parse::<usize>().map_err(|_| ReadError::Bad(400, "invalid Content-Length"))?
             }
             _ => return Err(ReadError::Bad(400, "single digits Content-Length required")),
         };
-        if length > body_max {
-            return Err(ReadError::Bad(413, "request body exceeds route bound"));
+        let is_blob_put = method == "PUT" && path.starts_with("/mmp/2/blobs/");
+        let effective_max = if is_blob_put {
+            mmp::MAX_FILE_CIPHER_BYTES
+        } else {
+            body_max
+        };
+        if length > effective_max {
+            return Err(if is_blob_put {
+                ReadError::Bad(413, "file exceeds 262144-byte (256 KiB) limit")
+            } else {
+                ReadError::Bad(413, "request body exceeds route bound")
+            });
         }
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let close = close_by_version || find("connection").iter().any(|v| v.eq_ignore_ascii_case("close"));
         while self.buf.len() < length {
             if self.fill()? == 0 {
@@ -181,7 +193,7 @@ impl<S: Read + Write> Conn<S> {
 
     pub fn start_sse(&mut self) -> io::Result<()> {
         self.stream.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n: mmp/1 stream\n\n",
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n: mmp/2 stream\n\n",
         )?;
         self.stream.flush()
     }
@@ -205,6 +217,14 @@ impl Response {
             status,
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: body.into_bytes(),
+        }
+    }
+
+    pub fn binary(status: u16, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            headers: vec![("Content-Type".into(), "application/octet-stream".into())],
+            body,
         }
     }
 

@@ -32,8 +32,8 @@ use cli::{
     ServerEndpoint, EXIT_CERT, EXIT_DENIED, EXIT_NET, EXIT_SERVER, EXIT_STATE, EXIT_TIMEOUT, EXIT_USAGE, OK, USAGE,
 };
 use mind::abi::{
-    BootInfo, CAP_KIND_ENDPOINT, SLOT_BLOCKSTORE, SLOT_NETWORK, SLOT_OWN, SLOT_PARSE, SLOT_SECRETS, SLOT_TLS,
-    SLOT_WINDOW, SYSCALL_EXIT,
+    BootInfo, CAP_KIND_ENDPOINT, SLOT_BLOCKSTORE, SLOT_FILE, SLOT_NETWORK, SLOT_OWN, SLOT_PARSE, SLOT_SECRETS,
+    SLOT_TLS, SLOT_VFS, SLOT_WINDOW, SYSCALL_EXIT,
 };
 use mind::checkpoint::{
     self, rebind, restore, save, Error as CkpError, Label, Manifest, Mode, Names, Need, Offer, Restored, FORMAT,
@@ -43,18 +43,22 @@ use mind::cid::Cid;
 use mind::http::{self, Connection, Method, Transport, Url};
 use mind::idl::blockstore::{self, Update};
 use mind::idl::codec::{List, Text};
-use mind::idl::{keystore, parse, socket};
+use mind::idl::{keystore, parse, socket, vfs};
 use mind::ipc::Endpoint;
 use mind::sse;
 use mind::tls;
 use mmp::e2ee::{
-    normalize_safety_number, open_direct, open_room_key, open_room_msg, roster_hash, safety_number, seal_direct,
-    seal_room_key, seal_room_msg, AccountSecrets, CipherEnvelope, PublicBundle,
+    normalize_safety_number, open_blob, open_direct_content, open_room_content, open_room_key, roster_hash,
+    safety_number, seal_blob, seal_direct_content, seal_room_content, seal_room_key, AccountSecrets, CipherEnvelope,
+    FileAttachment, MessageContent, PublicBundle, AEAD_TAG_LEN,
 };
 use mmp::json::{self, Flat, FlatKind, Value};
 use mmp::sign::sign_challenge;
 use mmp::wire::*;
-use mmp::{conversation_id, hex, Target, E2EE_STATEMENT, SSE_EVENT_MAX, TEXT_MAX};
+use mmp::{
+    conversation_id, format_byte_size, guess_mime_type, hex, sanitize_filename, Target, E2EE_STATEMENT,
+    MAX_FILE_CIPHER_BYTES, MAX_FILE_PLAIN_BYTES, SSE_EVENT_MAX, TEXT_MAX,
+};
 
 mind::request!(
     REQUEST_CONSOLE
@@ -64,6 +68,7 @@ mind::request!(
         | REQUEST_SECRETS
         | REQUEST_OWN
         | REQUEST_BLOCKSTORE
+        | REQUEST_FILES
         | REQUEST_WINDOW
 );
 
@@ -526,6 +531,67 @@ fn ensure_own() -> Result<(), Fail> {
     }
 }
 
+/// Writes `data` into `SLOT_OWN` at `rel_path` (creating a single parent subdirectory such as `downloads/` if needed).
+fn write_own_rel_file(rel_path: &str, data: &[u8]) -> Result<(), Fail> {
+    ensure_own()?;
+    let own = Endpoint(SLOT_OWN);
+    let root = vfs::root(own, "")
+        .map_err(|_| Fail(EXIT_STATE, String::from("SLOT_OWN root IPC failed")))?
+        .map_err(|e| Fail(EXIT_STATE, format!("SLOT_OWN root: {e:?}")))?;
+    let res = (|| -> Result<(), Fail> {
+        let (dir_handle, close_dir, leaf) = match rel_path.split_once('/') {
+            Some((dir, rest)) => {
+                if dir.is_empty() || rest.is_empty() || rest.contains('/') {
+                    return Err(Fail(EXIT_USAGE, format!("unsupported own path '{rel_path}'")));
+                }
+                let dh = vfs::open_dir(own, root, dir, true)
+                    .map_err(|_| Fail(EXIT_STATE, format!("SLOT_OWN mkdir {dir} IPC failed")))?
+                    .map_err(|e| Fail(EXIT_STATE, format!("SLOT_OWN mkdir {dir}: {e:?}")))?;
+                (dh, true, rest)
+            }
+            None => (root, false, rel_path),
+        };
+        let fh_res = vfs::open(
+            own,
+            dir_handle,
+            leaf,
+            mind::fs::MODE_WRITE | mind::fs::MODE_CREATE | mind::fs::MODE_TRUNCATE,
+        );
+        let fh = match fh_res {
+            Ok(Ok(h)) => h,
+            other => {
+                if close_dir {
+                    let _ = vfs::close(own, dir_handle);
+                }
+                return Err(Fail(EXIT_STATE, format!("SLOT_OWN open {rel_path}: {other:?}")));
+            }
+        };
+        let mut done = 0usize;
+        let write_res = (|| -> Result<(), Fail> {
+            while done < data.len() {
+                let n = (data.len() - done).min(mind::fs::CHUNK);
+                let wrote = vfs::write(own, fh, done as u32, &data[done..done + n])
+                    .map_err(|_| Fail(EXIT_STATE, String::from("SLOT_OWN write IPC failed")))?
+                    .map_err(|e| Fail(EXIT_STATE, format!("SLOT_OWN write: {e:?}")))? as usize;
+                if wrote == 0 {
+                    return Err(Fail(EXIT_STATE, String::from("SLOT_OWN out of disk space")));
+                }
+                done += wrote;
+            }
+            vfs::flush(own, fh)
+                .map_err(|_| Fail(EXIT_STATE, String::from("SLOT_OWN flush IPC failed")))?
+                .map_err(|e| Fail(EXIT_STATE, format!("SLOT_OWN flush: {e:?}")))
+        })();
+        let _ = vfs::close(own, fh);
+        if close_dir {
+            let _ = vfs::close(own, dir_handle);
+        }
+        write_res
+    })();
+    let _ = vfs::close(own, root);
+    res
+}
+
 fn active_account(override_name: Option<&str>) -> Result<String, Fail> {
     ensure_own()?;
     if let Some(name) = override_name {
@@ -937,10 +1003,10 @@ fn derive_idempotent_material(
     secrets: &AccountSecrets,
     to_wire: &str,
     client_id: &str,
-    body_text: &str,
+    body_bytes: &[u8],
 ) -> ([u8; 32], [u8; 32], [u8; 12]) {
     let mut secret_bytes = secrets.to_keystore_bytes();
-    let mut preimage = Vec::with_capacity(32 + secret_bytes.len() + to_wire.len() + client_id.len() + body_text.len());
+    let mut preimage = Vec::with_capacity(32 + secret_bytes.len() + to_wire.len() + client_id.len() + body_bytes.len());
     preimage.extend_from_slice(b"mmp/2-idempotent-send\0");
     preimage.extend_from_slice(&secret_bytes);
     wipe_bytes(&mut secret_bytes);
@@ -948,8 +1014,8 @@ fn derive_idempotent_material(
     preimage.extend_from_slice(to_wire.as_bytes());
     preimage.extend_from_slice(&(client_id.len() as u32).to_le_bytes());
     preimage.extend_from_slice(client_id.as_bytes());
-    preimage.extend_from_slice(&(body_text.len() as u32).to_le_bytes());
-    preimage.extend_from_slice(body_text.as_bytes());
+    preimage.extend_from_slice(&(body_bytes.len() as u32).to_le_bytes());
+    preimage.extend_from_slice(body_bytes);
     preimage.push(0x01);
     let tag_idx = preimage.len() - 1;
 
@@ -1201,6 +1267,135 @@ impl Client {
         unreachable!()
     }
 
+    #[inline(never)]
+    fn raw_binary_call(
+        &mut self,
+        method: Method,
+        path_and_query: &str,
+        bearer: &[u8; 32],
+        content_type: Option<&str>,
+        accept: &str,
+        body: &[u8],
+        max_resp: usize,
+    ) -> Result<(u16, Vec<u8>), Fail> {
+        let url_text = format!("https://{}:{}{}", self.cfg.host, self.cfg.port, path_and_query);
+        let url = Url::parse(&url_text).map_err(|_| Fail(EXIT_USAGE, format!("invalid path '{path_and_query}'")))?;
+        let auth_header = format!("Bearer {}", hex(bearer));
+        let res = (|| -> Result<(u16, Vec<u8>), Fail> {
+            let addr = resolve_server(&self.cfg.host, self.cfg.address, self.cfg.port)?;
+            if self.conn.as_ref().is_none_or(|c| !c.open()) {
+                let session = open_tls_session(&self.cfg.host, addr, self.cfg.port, self.cfg.pin.as_ref())?;
+                self.conn = Some(Box::new(Connection::new(Link::api(session))));
+            }
+            let conn = self.conn.as_deref_mut().unwrap();
+            let mut headers: Vec<(&str, &str)> = Vec::with_capacity(3);
+            if let Some(ct) = content_type {
+                headers.push(("Content-Type", ct));
+            }
+            headers.push(("Accept", accept));
+            headers.push(("Authorization", &auth_header));
+            let mut src: &[u8] = body;
+            let with_body = matches!(method, Method::Post | Method::Put)
+                .then(|| (body.len() as u64, &mut src as &mut dyn http::Source));
+            let mut resp = conn
+                .request(method, &url, &headers, with_body, &mut self.parser.session, false)
+                .map_err(|e| Fail(EXIT_NET, format!("{path_and_query}: HTTP {e:?}")))?;
+            let status = resp.status;
+            let mut out = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match resp.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) if out.len() + n <= max_resp => out.extend_from_slice(&chunk[..n]),
+                    Ok(_) => {
+                        return Err(Fail(
+                            EXIT_NET,
+                            format!("{path_and_query}: response exceeds {max_resp} bytes"),
+                        ))
+                    }
+                    Err(e) => return Err(Fail(EXIT_NET, format!("{path_and_query}: read {e:?}"))),
+                }
+            }
+            Ok((status, out))
+        })();
+        if res.is_err() {
+            self.conn = None;
+        }
+        res
+    }
+
+    fn put_blob(&mut self, sha256: &[u8; 32], ciphertext: &[u8]) -> Result<BlobPutResponse, Fail> {
+        let path = format!("/mmp/2/blobs/{}", hex(sha256));
+        let mut tok = match self.token {
+            Some(t) => t,
+            None => self.login()?,
+        };
+        for attempt in 0..2 {
+            match self.raw_binary_call(
+                Method::Put,
+                &path,
+                &tok,
+                Some("application/octet-stream"),
+                "application/json",
+                ciphertext,
+                PARSED_MAX,
+            ) {
+                Ok((401, _)) if attempt == 0 => {
+                    tok = self.login()?;
+                    continue;
+                }
+                Err(Fail(EXIT_NET, _)) if attempt == 0 => {
+                    self.conn = None;
+                    continue;
+                }
+                Ok((status, bytes)) => {
+                    let val = self.parser.parse_json(&bytes)?;
+                    if matches!(status, 200 | 201) {
+                        return BlobPutResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()));
+                    }
+                    return Err(server_refusal(status, &val));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
+    }
+
+    fn get_blob(&mut self, sha256: &[u8; 32]) -> Result<Vec<u8>, Fail> {
+        let path = format!("/mmp/2/blobs/{}", hex(sha256));
+        let mut tok = match self.token {
+            Some(t) => t,
+            None => self.login()?,
+        };
+        for attempt in 0..2 {
+            match self.raw_binary_call(
+                Method::Get,
+                &path,
+                &tok,
+                None,
+                "application/octet-stream",
+                b"",
+                MAX_FILE_CIPHER_BYTES,
+            ) {
+                Ok((401, _)) if attempt == 0 => {
+                    tok = self.login()?;
+                    continue;
+                }
+                Err(Fail(EXIT_NET, _)) if attempt == 0 => {
+                    self.conn = None;
+                    continue;
+                }
+                Ok((200, bytes)) => return Ok(bytes),
+                Ok((status, bytes)) => {
+                    let val = self.parser.parse_json(&bytes).unwrap_or(Value::Null);
+                    return Err(server_refusal(status, &val));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
+    }
+
     fn fetch_room_info(&mut self, room: &str, warn_cli: bool) -> Result<RoomInfo, Fail> {
         let (_, val) = self.authed_call(Method::Get, "/mmp/2/rooms", b"", &[200])?;
         let resp = RoomsResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
@@ -1276,20 +1471,21 @@ impl Client {
         Ok((key_id, room_key, true))
     }
 
-    fn send_encrypted(
+    fn send_encrypted_content(
         &mut self,
         to: &Target,
         client_id: String,
         deterministic_idem: bool,
-        body_text: &str,
+        content: &MessageContent,
         warn_cli: bool,
     ) -> Result<SendMessageResponse, Fail> {
         let to_wire = to.to_wire();
+        let inner_bytes = content.encode_inner().map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
         let envelope = match to {
             Target::Account(peer) => {
                 let (peer_bundle, _) = self.fetch_peer_bundle(peer, warn_cli)?;
                 let (mut ephem_seed, mut content_key, nonce) = if deterministic_idem {
-                    derive_idempotent_material(&self.secrets, &to_wire, &client_id, body_text)
+                    derive_idempotent_material(&self.secrets, &to_wire, &client_id, &inner_bytes)
                 } else {
                     let mut es = [0u8; 32];
                     let mut ck = [0u8; 32];
@@ -1299,11 +1495,11 @@ impl Client {
                     }
                     (es, ck, nn)
                 };
-                let dm_res = seal_direct(
+                let dm_res = seal_direct_content(
                     &self.secrets,
                     &peer_bundle,
                     &client_id,
-                    body_text,
+                    content,
                     &ephem_seed,
                     &content_key,
                     &nonce,
@@ -1317,7 +1513,7 @@ impl Client {
                 let (key_id, mut room_key, _) = self.ensure_outbound_room_key(&info)?;
                 let nonce = if deterministic_idem {
                     let (mut es, mut ck, nn) =
-                        derive_idempotent_material(&self.secrets, &to_wire, &client_id, body_text);
+                        derive_idempotent_material(&self.secrets, &to_wire, &client_id, &inner_bytes);
                     wipe_bytes(&mut es);
                     wipe_bytes(&mut ck);
                     nn
@@ -1329,14 +1525,14 @@ impl Client {
                     }
                     nn
                 };
-                let rm_res = seal_room_msg(
+                let rm_res = seal_room_content(
                     room,
                     &self.cfg.account,
                     &client_id,
                     &key_id,
                     &room_key,
                     &nonce,
-                    body_text,
+                    content,
                 );
                 wipe_bytes(&mut room_key);
                 CipherEnvelope::RoomMsg(rm_res.map_err(|e| Fail(EXIT_CERT, e.to_string()))?)
@@ -1350,6 +1546,164 @@ impl Client {
         };
         let (_, val) = self.authed_call(Method::Post, "/mmp/2/messages", req.encode().as_bytes(), &[200, 201])?;
         SendMessageResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))
+    }
+
+    fn send_encrypted(
+        &mut self,
+        to: &Target,
+        client_id: String,
+        deterministic_idem: bool,
+        body_text: &str,
+        warn_cli: bool,
+    ) -> Result<SendMessageResponse, Fail> {
+        self.send_encrypted_content(
+            to,
+            client_id,
+            deterministic_idem,
+            &MessageContent::Text(String::from(body_text)),
+            warn_cli,
+        )
+    }
+
+    fn send_file_attachment(
+        &mut self,
+        to: &Target,
+        path: &str,
+        caption_opt: Option<&str>,
+        client_id_opt: Option<String>,
+        warn_cli: bool,
+    ) -> Result<(SendMessageResponse, FileAttachment, bool), Fail> {
+        let file = mind::fs::File::open(path).map_err(|e| Fail(EXIT_STATE, format!("{path}: {e:?}")))?;
+        let fsize = file.size();
+        if fsize == 0 {
+            return Err(Fail(EXIT_USAGE, String::from("file attachment must not be empty")));
+        }
+        if fsize > MAX_FILE_PLAIN_BYTES {
+            return Err(Fail(
+                EXIT_USAGE,
+                format!(
+                    "file is {} bytes, over the {MAX_FILE_PLAIN_BYTES}-byte (256 KiB) limit",
+                    fsize
+                ),
+            ));
+        }
+        let mut plain = alloc::vec![0u8; fsize];
+        let n = file.read_at(0, &mut plain).map_err(|e| Fail(EXIT_STATE, format!("{path}: {e:?}")))?;
+        plain.truncate(n);
+        if plain.is_empty() {
+            return Err(Fail(EXIT_USAGE, String::from("file attachment must not be empty")));
+        }
+        let caption = match caption_opt {
+            Some(c) if !c.trim().is_empty() => {
+                let norm = cli::normalize_input_text(c);
+                mmp::validate_text(&norm).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
+                norm
+            }
+            _ => String::new(),
+        };
+        let (client_id, deterministic_idem) = match client_id_opt {
+            Some(id) => {
+                mmp::validate_client_id(&id).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
+                (id, true)
+            }
+            None => {
+                let mut rnd = [0u8; 16];
+                if !mind::random::fill(&mut rnd) {
+                    return Err(Fail(EXIT_STATE, String::from("no random bytes for client_id")));
+                }
+                (hex(&rnd), false)
+            }
+        };
+
+        let filename = sanitize_filename(path);
+        let mime_type = String::from(guess_mime_type(&filename));
+        let to_wire = to.to_wire();
+        let (mut file_key, file_nonce) = if deterministic_idem {
+            let (mut es, ck, nn) = derive_idempotent_material(&self.secrets, &to_wire, &client_id, &plain);
+            wipe_bytes(&mut es);
+            (ck, nn)
+        } else {
+            let mut fk = [0u8; 32];
+            let mut fn_bytes = [0u8; 12];
+            if !mind::random::fill(&mut fk) || !mind::random::fill(&mut fn_bytes) {
+                return Err(Fail(EXIT_STATE, String::from("no hardware entropy for E2EE file key")));
+            }
+            (fk, fn_bytes)
+        };
+
+        let (ciphertext, blob_sha256) = seal_blob(&self.cfg.account, to, &plain, &file_key, &file_nonce)
+            .map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
+        wipe_bytes(&mut plain);
+
+        let _ = self.ensure_conn()?;
+        let put_resp = self.put_blob(&blob_sha256, &ciphertext)?;
+        let desc = FileAttachment {
+            filename,
+            mime_type,
+            plain_size: n,
+            blob_sha256,
+            file_key,
+            file_nonce,
+            caption,
+        };
+        wipe_bytes(&mut file_key);
+        let msg_resp = self.send_encrypted_content(
+            to,
+            client_id,
+            deterministic_idem,
+            &MessageContent::File(desc.clone()),
+            warn_cli,
+        )?;
+        Ok((msg_resp, desc, put_resp.duplicate))
+    }
+
+    fn fetch_and_decrypt_attachment(
+        &mut self,
+        peer: &Target,
+        seq: u64,
+        warn_cli: bool,
+    ) -> Result<(FileAttachment, Vec<u8>), Fail> {
+        let before = seq.saturating_add(1);
+        let query = format!(
+            "/mmp/2/history?peer={}&before={before}&limit=5",
+            cli::percent_encode_query(&peer.to_wire())
+        );
+        let (_, val) = self.authed_call(Method::Get, &query, b"", &[200])?;
+        let hist = HistoryResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+        let stored = hist
+            .messages
+            .iter()
+            .find(|m| m.seq == seq)
+            .ok_or_else(|| Fail(EXIT_SERVER, format!("message #{seq} not found in {}", peer.to_wire())))?;
+        let content = self
+            .decrypt_stored_content(stored, warn_cli)?
+            .ok_or_else(|| Fail(EXIT_USAGE, format!("message #{seq} is a room-key rotation, not a file")))?;
+        let MessageContent::File(mut fa) = content else {
+            return Err(Fail(
+                EXIT_USAGE,
+                format!("message #{seq} in {} has no file attachment", peer.to_wire()),
+            ));
+        };
+        let ct = self.get_blob(&fa.blob_sha256)?;
+        if ct.len() != fa.plain_size + AEAD_TAG_LEN {
+            wipe_bytes(&mut fa.file_key);
+            return Err(Fail(
+                EXIT_CERT,
+                format!(
+                    "encrypted blob size {} does not match E2EE descriptor ({})",
+                    ct.len(),
+                    fa.plain_size + AEAD_TAG_LEN
+                ),
+            ));
+        }
+        let plain = open_blob(&stored.from, &stored.conversation, &fa, &ct).map_err(|e| {
+            Fail(
+                EXIT_CERT,
+                format!("E2EE file verification/decryption refused for #{seq}: {e}"),
+            )
+        })?;
+        wipe_bytes(&mut fa.file_key);
+        Ok((fa, plain))
     }
 
     fn sync_room_keys_from_history(&mut self, room: &str, warn_cli: bool) -> Result<(), Fail> {
@@ -1381,15 +1735,15 @@ impl Client {
         Ok(())
     }
 
-    /// Authenticates and decrypts a `StoredMessage`. Returns `Ok(None)` for `RoomKey` distribution envelopes after
-    /// unwrapping any room key addressed to us.
-    fn decrypt_stored(&mut self, m: &StoredMessage, warn_cli: bool) -> Result<Option<String>, Fail> {
+    /// Authenticates and decrypts a `StoredMessage` into typed `MessageContent`. Returns `Ok(None)` for `RoomKey`
+    /// distribution envelopes after unwrapping any room key addressed to us.
+    fn decrypt_stored_content(&mut self, m: &StoredMessage, warn_cli: bool) -> Result<Option<MessageContent>, Fail> {
         match (&m.envelope, &m.to) {
             (CipherEnvelope::Direct(dm), Target::Account(rec_acc)) => {
                 let (sender_bundle, _) = self.fetch_peer_bundle(&m.from, warn_cli)?;
-                let plain = open_direct(&self.secrets, &sender_bundle, rec_acc, &m.client_id, dm)
+                let content = open_direct_content(&self.secrets, &sender_bundle, rec_acc, &m.client_id, dm)
                     .map_err(|e| Fail(EXIT_CERT, format!("DM #{} from '{}' failed E2EE auth: {e}", m.seq, m.from)))?;
-                Ok(Some(plain))
+                Ok(Some(content))
             }
             (CipherEnvelope::RoomKey(dist), Target::Room(room)) => {
                 let (sender_bundle, _) = self.fetch_peer_bundle(&m.from, warn_cli)?;
@@ -1421,12 +1775,19 @@ impl Client {
                         ),
                     ));
                 };
-                let plain = open_room_msg(room, &m.from, &m.client_id, &room_key, rm)
+                let content = open_room_content(room, &m.from, &m.client_id, &room_key, rm)
                     .map_err(|e| Fail(EXIT_CERT, format!("room '#{room}' #{} failed E2EE auth: {e}", m.seq)))?;
-                Ok(Some(plain))
+                Ok(Some(content))
             }
             _ => Err(Fail(EXIT_SERVER, String::from("mismatched envelope kind and target"))),
         }
+    }
+
+    fn decrypt_stored(&mut self, m: &StoredMessage, warn_cli: bool) -> Result<Option<String>, Fail> {
+        Ok(self.decrypt_stored_content(m, warn_cli)?.map(|c| match c {
+            MessageContent::Text(t) => t,
+            MessageContent::File(fa) => fa.summary_text(),
+        }))
     }
 
     #[inline(never)]
@@ -1733,6 +2094,92 @@ fn do_send(
     let resp = client.send_encrypted(&to, client_id, deterministic_idem, &body_text, true)?;
     let dup = if resp.duplicate { " (duplicate stored once, MC-6.6)" } else { "" };
     mind::println!("sent #{} to {}{}", resp.seq, to.to_wire(), dup);
+    Ok(())
+}
+
+fn do_send_file(
+    account: &str,
+    to_raw: &str,
+    path: &str,
+    caption: Option<&str>,
+    client_id: Option<String>,
+) -> Result<(), Fail> {
+    let to = Target::parse(to_raw).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
+    let mut client = Client::open(account)?;
+    let (resp, desc, blob_dup) = client.send_file_attachment(&to, path, caption, client_id, true)?;
+    let dup = if resp.duplicate {
+        " (duplicate stored once, MC-6.6)"
+    } else if blob_dup {
+        " (blob already stored, MC-6.6)"
+    } else {
+        ""
+    };
+    mind::println!(
+        "sent file #{} to {} ({}, {}, E2EE sha256={}){}",
+        resp.seq,
+        to.to_wire(),
+        desc.filename,
+        format_byte_size(desc.plain_size),
+        &hex(&desc.blob_sha256)[..16],
+        dup
+    );
+    Ok(())
+}
+
+fn do_save_file(account: &str, peer_raw: &str, seq: u64, dest_raw: &str) -> Result<(), Fail> {
+    let peer = Target::parse(peer_raw).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
+    let dest = cli::validate_save_dest(dest_raw).map_err(|e| Fail(EXIT_USAGE, e))?;
+    let mut client = Client::open(account)?;
+    let (fa, mut plain) = client.fetch_and_decrypt_attachment(&peer, seq, true)?;
+
+    // Verified `blob_sha256` and `ChaCha20-Poly1305` AEAD tag in memory BEFORE opening `<dest>`!
+    let final_dest = if let Some(own_rel) = dest.strip_prefix("own:") {
+        let rel = if own_rel.is_empty() || own_rel.ends_with('/') {
+            format!("downloads/{seq}_{}", fa.filename)
+        } else {
+            String::from(own_rel)
+        };
+        write_own_rel_file(&rel, &plain)?;
+        format!("own:{rel}")
+    } else if dest.starts_with("downloads/") {
+        let rel = if dest == "downloads/" {
+            format!("downloads/{seq}_{}", fa.filename)
+        } else {
+            dest
+        };
+        write_own_rel_file(&rel, &plain)?;
+        format!("own:{rel}")
+    } else {
+        if mind::dev::cap_info(SLOT_FILE).0 != CAP_KIND_ENDPOINT {
+            wipe_bytes(&mut plain);
+            return Err(Fail(
+                EXIT_STATE,
+                String::from("no writable user-file capability granted (use own:downloads/<name> or run from shell)"),
+            ));
+        }
+        let target_path = if dest == "ram:" {
+            format!("ram:{}", fa.filename)
+        } else if dest.ends_with('/') {
+            format!("{dest}{}", fa.filename)
+        } else {
+            dest
+        };
+        mind::fs::use_endpoint(Endpoint(SLOT_FILE));
+        let write_res = (|| -> Result<(), Fail> {
+            let mut out = mind::fs::File::create(&target_path)
+                .map_err(|e| Fail(EXIT_STATE, format!("{target_path}: {e:?}")))?;
+            out.write_at(0, &plain)
+                .map_err(|e| Fail(EXIT_STATE, format!("{target_path}: {e:?}")))?;
+            out.flush()
+                .map_err(|e| Fail(EXIT_STATE, format!("{target_path}: {e:?}")))
+        })();
+        mind::fs::use_endpoint(Endpoint(SLOT_VFS));
+        write_res?;
+        target_path
+    };
+    let len = plain.len();
+    wipe_bytes(&mut plain);
+    mind::println!("saved #{} ({}, {} bytes, E2EE verified) to {}", seq, fa.filename, len, final_dest);
     Ok(())
 }
 
@@ -2303,7 +2750,7 @@ fn tui_load_conversation(
         if m.from != account {
             max_other_seq = max_other_seq.max(m.seq);
         }
-        let Some(plain) = client.decrypt_stored(m, false)? else {
+        let Some(content) = client.decrypt_stored_content(m, false)? else {
             continue;
         };
         let others: Vec<(u64, u64)> = hist
@@ -2321,13 +2768,36 @@ fn tui_load_conversation(
         } else {
             ui::DeliveryMark::None
         };
-        rows.push(ui::ChatMessage::simple(
-            m.seq,
-            m.from.clone(),
-            ui::format_utc_hm(m.timestamp_s),
-            plain,
-            mark,
-        ));
+        let chat_row = match content {
+            MessageContent::Text(plain) => ui::ChatMessage::simple(
+                m.seq,
+                m.from.clone(),
+                ui::format_utc_hm(m.timestamp_s),
+                plain,
+                mark,
+            ),
+            MessageContent::File(fa) => {
+                let text = if fa.caption.is_empty() {
+                    fa.summary_tag()
+                } else {
+                    format!("{} {}", fa.summary_tag(), fa.caption)
+                };
+                let mut msg_row = ui::ChatMessage::simple(
+                    m.seq,
+                    m.from.clone(),
+                    ui::format_utc_hm(m.timestamp_s),
+                    text,
+                    mark,
+                );
+                msg_row.media.push(ui::ChatMedia {
+                    file_id: m.seq.to_string(),
+                    default_name: fa.filename,
+                    tag: String::new(),
+                });
+                msg_row
+            }
+        };
+        rows.push(chat_row);
     }
     client.advance_inbox(max_event)?;
     tui_unread_clear(unread, target_wire);
@@ -2515,10 +2985,75 @@ fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
                     }
                     screen.status = String::from("Refreshed");
                 }
-                ui::ChatAction::NextAccount
-                | ui::ChatAction::SendDocument { .. }
-                | ui::ChatAction::DownloadFile { .. }
-                | ui::ChatAction::ActivateButton { .. } => {}
+                ui::ChatAction::SendDocument { path, caption } => {
+                    let Some(active) = screen.active_target().map(String::from) else {
+                        screen.status = String::from("Open or select a conversation first ('o')");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    };
+                    let Ok(to) = Target::parse(&active) else {
+                        screen.status = format!("Invalid target '{active}'");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    };
+                    screen.status = format!("Encrypting & uploading {path} to {active}…");
+                    draw(&mut term, &mut screen);
+                    match client.send_file_attachment(&to, &path, caption.as_deref(), None, false) {
+                        Ok((resp, desc, _)) => {
+                            if let Ok(msgs) = tui_load_conversation(&mut client, account, &active, &mut unread) {
+                                screen.set_messages(msgs, true);
+                            }
+                            screen.security_badge = tui_refresh_badge(&client, &cached_rooms, Some(&active));
+                            screen.status = format!(
+                                "Sent file #{} ({}, {}) to {active}",
+                                resp.seq,
+                                desc.filename,
+                                format_byte_size(desc.plain_size)
+                            );
+                        }
+                        Err(Fail(_, why)) => screen.status = why,
+                    }
+                }
+                ui::ChatAction::DownloadFile { file_id, dest_path } => {
+                    let Some(active) = screen.active_target().map(String::from) else {
+                        screen.status = String::from("Select a conversation first");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    };
+                    let Ok(peer) = Target::parse(&active) else {
+                        screen.status = format!("Invalid target '{active}'");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    };
+                    let Ok(seq) = file_id.parse::<u64>() else {
+                        screen.status = format!("Invalid attachment seq '{file_id}'");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    };
+                    screen.status = format!("Downloading & verifying E2EE attachment #{seq}…");
+                    draw(&mut term, &mut screen);
+                    match client.fetch_and_decrypt_attachment(&peer, seq, false) {
+                        Ok((fa, mut plain)) => {
+                            let rel = if dest_path.starts_with("downloads/") {
+                                dest_path
+                            } else {
+                                format!("downloads/{seq}_{}", fa.filename)
+                            };
+                            match write_own_rel_file(&rel, &plain) {
+                                Ok(()) => {
+                                    screen.status = format!(
+                                        "Saved #{seq} to own:{rel} ({} bytes, E2EE verified)",
+                                        plain.len()
+                                    );
+                                }
+                                Err(Fail(_, why)) => screen.status = why,
+                            }
+                            wipe_bytes(&mut plain);
+                        }
+                        Err(Fail(_, why)) => screen.status = why,
+                    }
+                }
+                ui::ChatAction::NextAccount | ui::ChatAction::ActivateButton { .. } => {}
             }
             last_poll = now_ms();
             draw(&mut term, &mut screen);
@@ -2571,6 +3106,9 @@ fn execute(info: &'static BootInfo) -> Result<(), Fail> {
     if !matches!(cmd, Command::Tui) {
         let _ = mind::ipc::drop_cap(SLOT_WINDOW);
     }
+    if !matches!(cmd, Command::SaveFile { .. }) {
+        let _ = mind::ipc::drop_cap(SLOT_FILE);
+    }
     match cmd {
         Command::Help => {
             mind::println!("{USAGE}");
@@ -2600,6 +3138,19 @@ fn execute(info: &'static BootInfo) -> Result<(), Fail> {
         } => {
             let acc = active_account(acc_override.as_deref())?;
             do_send(&acc, &to, text.as_deref(), text_file.as_deref(), client_id)
+        }
+        Command::SendFile {
+            to,
+            path,
+            caption,
+            client_id,
+        } => {
+            let acc = active_account(acc_override.as_deref())?;
+            do_send_file(&acc, &to, &path, caption.as_deref(), client_id)
+        }
+        Command::SaveFile { peer, seq, dest_path } => {
+            let acc = active_account(acc_override.as_deref())?;
+            do_save_file(&acc, &peer, seq, &dest_path)
         }
         Command::Read {
             peer,
@@ -2650,7 +3201,7 @@ fn execute(info: &'static BootInfo) -> Result<(), Fail> {
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
-    mind::about!("msg — MIND Core's micro-messenger client over mmp/2 E2EE and TLS 1.3 (950-COM-0003, 950-COM-0009, 950-COM-0014).\nNOTE: mmp/2 uses X25519 + ChaCha20-Poly1305 end-to-end encryption over TLS 1.3 (msgd stores only opaque ciphertext; verify peer keys out-of-band via `msg safety` / `msg verify`; server sees routing metadata, MC-12.3). Superseded mmp/1 is refused by name (MC-12.4).\nUsage: msg [--account NAME] [register | send | read [--follow] | safety | verify | contacts | add | rooms [create|update] | checkpoint | wait]\nExit statuses: 0 ok, 2 usage/bounds, 3 local state/file/keystore/checkpoint fenced (MC-6.12), 4 network policy denied (MC-11.6), 5 certificate/pin/E2EE refused, 6 transport, 7 timeout, 8 server refusal.");
+    mind::about!("msg — MIND Core's micro-messenger client over mmp/2 E2EE and TLS 1.3 (950-COM-0003, 950-COM-0009, 950-COM-0014, 950-COM-0016).\nNOTE: mmp/2 uses X25519 + ChaCha20-Poly1305 end-to-end encryption over TLS 1.3 (msgd stores only opaque ciphertext messages and E2EE file blobs <= 256 KiB / 262144 bytes; filenames, MIME types and file keys travel inside E2EE message ciphertexts; verify peer keys out-of-band via `msg safety` / `msg verify`; server sees routing metadata, MC-12.3). Superseded mmp/1 is refused by name (MC-12.4).\nUsage: msg [--account NAME] [register | send | send-file | save-file | read [--follow] | safety | verify | contacts | add | rooms [create|update] | checkpoint | wait]\nExit statuses: 0 ok, 2 usage/bounds (>4096 B text or >262144 B / 256 KiB file), 3 local state/file/keystore/checkpoint fenced (MC-6.12), 4 network policy denied (MC-11.6), 5 certificate/pin/E2EE refused, 6 transport, 7 timeout, 8 server refusal.");
     let code = match execute(info) {
         Ok(()) => OK,
         Err(Fail(code, why)) => {

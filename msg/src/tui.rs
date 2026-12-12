@@ -178,7 +178,7 @@ pub struct ChatScreen {
 
 impl ChatScreen {
     pub fn new(account_label: String, security_badge: String) -> Self {
-        Self::with_program("msg", false, account_label, security_badge)
+        Self::with_program("msg", true, account_label, security_badge)
     }
 
     pub fn with_program(
@@ -278,6 +278,9 @@ impl ChatScreen {
                 }
             }
             for med in &m.media {
+                if med.tag.is_empty() {
+                    continue;
+                }
                 let med_line = format!("    {}", font_clean(&med.tag));
                 for line in wrap_plain_line(&med_line, width, "      ") {
                     out.push(RenderedLine {
@@ -505,13 +508,41 @@ impl ChatScreen {
                     ChatAction::None
                 }
                 Some('d') => {
-                    if let Some(med) = self
-                        .messages
-                        .iter()
-                        .rev()
-                        .flat_map(|m| m.media.iter().rev())
-                        .next()
-                    {
+                    // Prefer a search-highlighted message's attachment if active, otherwise the newest attachment.
+                    let searched_seq = if !self.search_hits.is_empty() {
+                        let rendered = self.build_rendered_lines(self.msg_wrap_w);
+                        self.search_hits
+                            .get(self.search_cursor)
+                            .and_then(|&idx| rendered.get(idx))
+                            .map(|l| l.msg_seq)
+                    } else {
+                        None
+                    };
+                    let picked = searched_seq
+                        .and_then(|seq| {
+                            self.messages
+                                .iter()
+                                .find(|m| m.seq == seq)
+                                .and_then(|m| m.media.last().map(|med| (m.seq, med)))
+                        })
+                        .or_else(|| {
+                            self.messages
+                                .iter()
+                                .rev()
+                                .find_map(|m| m.media.last().map(|med| (m.seq, med)))
+                        });
+                    if let Some((seq, med)) = picked {
+                        if self.program_name == "msg" {
+                            let safe_name = if med.default_name.is_empty() {
+                                String::from("attachment.bin")
+                            } else {
+                                med.default_name.clone()
+                            };
+                            return ChatAction::DownloadFile {
+                                file_id: med.file_id.clone(),
+                                dest_path: format!("downloads/{seq}_{safe_name}"),
+                            };
+                        }
                         let def = if med.default_name.is_empty() {
                             String::from("ram:media.bin")
                         } else {
