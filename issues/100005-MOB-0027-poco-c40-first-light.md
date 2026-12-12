@@ -393,3 +393,34 @@ QEMU only (MC-12.1): QEMU has no GIC at the phone's addresses.
 **Run 6's U-Boot** (`79473e3d…`, image `664ecafb…`) is in `boot_a` and has not run yet:
 - the reserved-memory nodes in the OS's tree are named without the bootloader's '@';
 - the one-time undo of run 2's PMIC writes is gone. Run 5 read those registers back at 0.
+
+## Progress (2026-12-12, 10:26 UTC): MIND Core boots on the POCO C40 to its shell
+
+**The card and the start.**
+- The maintainer wrote MIND's aarch64 image (`origin/main` fa0c37725, SHA-256 `1032be1b…`) to the microSD card with `build-and-write.sh --image`.
+- U-Boot (run 6, `664ecafb…` in `boot_a`) read the card's MIND partitions: 1 EFI at sector 63, 2 the log, 3 the store (`be1afdfa-01..03`).
+- It then printed `=== MIND: starting /EFI/BOOT/BOOTAA64.EFI from mmc 0:1 ===`, read `160768 bytes … in 44 ms` and booted it.
+
+**MIND's loader.**
+- It printed `MIND CORE BOOT: STARTED; READING THE KERNEL AND THE SERVICES FROM ITS OWN VOLUME`.
+- Then it offered `ESC OR S WITHIN 1 S: A SAFE START`.
+
+**The kernel, init and the services ran.** In the photos, init:
+- starts nnd, updater, clipboard and shell;
+- refuses httpd and sshd for their policy, as on every machine with no network grant;
+- reports `display`, `sunxi_display` and `sunxi_ir` `NOT STARTED: NO DEVICE`, and `NO SERIAL LINE: NO PL011 CONSOLE TO LEND`;
+- reaches `[INIT] RECOVERY RESERVE 32 MIB`, `HARDWARE REPORT: NO LOG VOLUME, NOT WRITTEN`, `THE POWER BUTTON IS NOT READ: NO FADT`, `PLATFORM PRIVILEGE DROPPED`, `[INIT] READY`.
+
+**The screen.** The compositor runs on the 720x1650 screen: `[COMPOSITOR] SCREEN OF PID 25 IN FRONT`, first frame in 13 ms, then two frames a second. The shell's first frame is `720X1650 AT 0.4 S`.
+
+**Memory and the prompt.**
+- The block store runs on a RAM disk (`RAM DISK OUTLIVES NO RESET`), with `NO CALENDAR CLOCK`.
+- The screen ends `UP 17 S` and `MIND>`, with the cursor at the prompt.
+
+**Not yet:**
+- No input: MIND has no driver here for the PMIC's keys or the touch panel.
+- No storage of its own: there is no driver for the JLQ SD host, so there is no log or store volume on the card.
+- No network or USB.
+- Once MIND runs, the phone does not return to fastboot by itself: power and volume-down, held about 10 s, bring it back.
+
+This is evidence for this phone, this U-Boot and this image only (MC-12.1). Photos are kept privately in `~/.local/share/mind-bench/poco/mind-run1-20261212/`.
