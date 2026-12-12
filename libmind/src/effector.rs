@@ -15,6 +15,10 @@ pub const SLOT_READER: usize = 5;
 pub const SESSION_DIR: &str = "system/effector";
 /// `effector_gw`'s private directory (its `SLOT_VFS` client): the audit file.
 pub const GATEWAY_DIR: &str = "system/effector_gw";
+// The `state=` word of a live boot (205-EFF-0042).
+pub mod state;
+pub use state::{state_word, LIVE_GATEWAY_DIR, LIVE_SESSION_DIR};
+
 /// The owner's directory, which both read: `effector.conf`, `policy`, and the token the shell leaves for the session.
 pub const OWNER_DIR: &str = "data/effector";
 /// The owner's policy, which the gateway and `init` both read (750-KRN-0121).

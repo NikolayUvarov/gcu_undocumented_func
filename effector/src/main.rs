@@ -18,7 +18,7 @@ mod workers;
 use effector::session::{self, Accepted, Artifact, Outcome, Session, Time};
 use effector::{bench, config, incoming, journal, telemetry, trial_journal, update, wire};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_LIFECYCLE, SLOT_NETWORK, SLOT_PARSE, SLOT_TLS, SLOT_VFS};
-use mind::effector::{OWNER_DIR, SESSION_DIR, SLOT_GATEWAY};
+use mind::effector::{LIVE_SESSION_DIR, OWNER_DIR, SESSION_DIR, SLOT_GATEWAY};
 use mind::idl::codec::Text;
 use mind::idl::effector as gateway;
 use mind::fs::{self, File, MODE_CREATE, MODE_WRITE};
@@ -342,6 +342,7 @@ struct Agent {
     config: config::Config,
     token: String,
     agent_id: String,
+    volatile: bool, // its state on a live boot's RAM disk, gone at the next boot (205-EFF-0042)
     hostname: String, // what the heartbeat reports: the machine's name once one is set (750-EFF-0018), else `own_hostname`
     own_hostname: String, // the configuration's, or this machine's own while that was written for another (750-EFF-0017)
     dir: String,
@@ -572,7 +573,7 @@ impl Agent {
         };
         let busy = waiting.as_ref().zip(self.busy_since.as_deref()).map(|(w, since)| wire::Busy { since, command: w.as_str(), action });
         let h = wire::Heartbeat { agent_id: &self.agent_id, hostname: &self.hostname, arch: wire::arch(), agent_version: env!("CARGO_PKG_VERSION"), stopping, agent_time, busy, load: self.load,
-            update: wire::fallback(&self.fallback) };
+            update: wire::fallback(&self.fallback), volatile: self.volatile };
         let Ok(body) = wire::heartbeat(&mut buf, &h) else { return Outcome::Permanent };
         let body: Vec<u8> = body.to_vec();
         let Some(status) = self.request(Method::Post, "/api/heartbeat", "", Some(&body)) else { return Outcome::Retry };
@@ -1106,6 +1107,11 @@ impl Agent {
     #[inline(never)]
     fn update_agent(&mut self, id: &str, program: &str, payload: &str, expires_unix: Option<u64>, o: &gateway::Origin) -> session::Final {
         use session::{Failure, Final};
+        // A live boot keeps nothing across the restart an update asks for: its answer would be lost (205-EFF-0042).
+        if self.volatile {
+            mind::println!("EFFECTOR: {}: NO UPDATE ON A LIVE BOOT: THE STATE IS VOLATILE, AND THE ANSWER WOULD NOT OUTLIVE THE RESTART", id);
+            return Final::Failed(Failure::Unsupported);
+        }
         let Ok((size, sha256, version, tries)) = self.parsed(payload.as_bytes(), |v| wire::update(v).map(|u| (u.size, String::from(u.sha256), u.version, u.tries))) else {
             return Final::Failed(Failure::Malformed);
         };
@@ -1469,9 +1475,13 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     SERVICE.store(service, core::sync::atomic::Ordering::Relaxed);
     if service && mind::dev::cap_info(SLOT_VFS).0 != CAP_KIND_ENDPOINT { fail(format_args!("NO PRIVATE DIRECTORY ({})", SESSION_DIR)); }
     let mut run_for = None;
+    // On a live boot init names the private directory on the RAM disk (205-KRN-0353, 205-EFF-0042).
+    let mut state: Option<&str> = None;
     while let Some(w) = words.next() {
-        match w {
-            "--for" => run_for = words.next().and_then(|s| s.parse::<usize>().ok()).filter(|&s| s > 0),
+        match (w, mind::effector::state_word(w, LIVE_SESSION_DIR)) {
+            ("--for", _) => run_for = words.next().and_then(|s| s.parse::<usize>().ok()).filter(|&s| s > 0),
+            (_, Some(Ok(path))) if service => state = Some(path),
+            (_, Some(_)) => fail(format_args!("STATE REFUSED: {}: ONLY state={} FROM init ON A LIVE BOOT", w, LIVE_SESSION_DIR)),
             _ => fail(format_args!("UNKNOWN OPTION {}", w)),
         }
     }
@@ -1494,9 +1504,14 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
         Some(Err(e)) => fail(format_args!("CONFIGURATION REFUSED AT LINE {}: {:?}", e.line, e.kind)),
         None => fail(format_args!("CANNOT READ {}", conf)),
     };
-    let dir = if service { fs::use_scope(Endpoint(SLOT_VFS), ""); String::from(SESSION_DIR) } else { dir };
+    let dir = if service { fs::use_scope(Endpoint(SLOT_VFS), ""); String::from(state.unwrap_or(SESSION_DIR)) } else { dir };
+    // Volatile: gone at the next boot, so no replay, no update kept and no identity across boots is claimed (MC-12.3).
+    let volatile = state.is_some();
+    if volatile {
+        mind::println!("EFFECTOR: THE STATE IS VOLATILE IN {}, GONE AT THE NEXT BOOT: NO ANSWER REPLAYED, NO UPDATE KEPT AND NO IDENTITY ACROSS BOOTS", dir);
+    }
     let hostname = String::from(config.hostname());
-    let mut agent = Box::new(Agent { config, token: String::new(), agent_id: String::new(), own_hostname: hostname.clone(), hostname, dir, connection: None, reconnect_at: 0, reconnect_ms: 1000, body: Vec::new(), activation_noted: false, activated: false,
+    let mut agent = Box::new(Agent { config, token: String::new(), agent_id: String::new(), own_hostname: hostname.clone(), hostname, dir, volatile, connection: None, reconnect_at: 0, reconnect_ms: 1000, body: Vec::new(), activation_noted: false, activated: false,
         telemetry_at: 0, last: None, telemetry_said: None, executed: 0, executed_total: 0, cpu_model: cpu_model(),
         load: None, load_at: 0, busy_since: None, held: None, running: None, update: None, restart_at: None, quiet_until: 0,
         answered_at: now(), problem: String::from("NOT CONNECTED YET"), step: None, pool: Box::new(workers::Pool::new()), fallback: String::new(), journal_problem: String::new(), journal_gate: trial_journal::Gate::new(trial), vfs_pid: vfs_pid(), degraded: false, vfs_checked_at: 0 });
@@ -1509,8 +1524,8 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     if service && !agent.config.no_token() && kept.as_deref().and_then(config::token).is_none() {
         if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT PRIVATE TOKEN; FALLBACK FILES NOT CHANGED")); }
         let written = File::open_mode(&agent.path("token"), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).and_then(|mut f| { f.write_at(0, agent.token.as_bytes())?; f.write_at(agent.token.len(), b"\n")?; f.flush() });
-        if written.is_err() { fail(format_args!("CANNOT KEEP THE TOKEN IN {}", SESSION_DIR)); }
-        mind::println!("EFFECTOR: THE TOKEN IS KEPT IN {}; THE OWNER MAY REMOVE {}/token", SESSION_DIR, OWNER_DIR);
+        if written.is_err() { fail(format_args!("CANNOT KEEP THE TOKEN IN {}", agent.dir)); }
+        mind::println!("EFFECTOR: THE TOKEN IS KEPT IN {}; THE OWNER MAY REMOVE {}/token", agent.dir, OWNER_DIR);
     }
     let id_path = agent.path("agent_id");
     // An identity copied from another machine is set aside, and the owner's agent_id with it (750-EFF-0017).
@@ -1524,7 +1539,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
             let written = File::open_mode(&id_path, MODE_WRITE | MODE_CREATE).and_then(|mut f| { f.write_at(0, id.as_bytes())?; f.write_at(id.len(), b"\n")?; f.flush() });
             if written.is_err() { fail(format_args!("CANNOT WRITE {}", id_path)); }
             agent.agent_id = String::from(id);
-            mind::println!("EFFECTOR: AGENT ID {} FROM {}/agent_id, KEPT IN {}", id, OWNER_DIR, SESSION_DIR);
+            mind::println!("EFFECTOR: AGENT ID {} FROM {}/agent_id, KEPT IN {}", id, OWNER_DIR, agent.dir);
         }
         None => {
             if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
