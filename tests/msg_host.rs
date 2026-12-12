@@ -156,10 +156,12 @@ fn chat_screen_tui_layout_unread_marks_multiline_compose_search_and_glyphs() {
         vec![
             ConvEntry {
                 target: String::from("alice"),
+                label: None,
                 unread: 0,
             },
             ConvEntry {
                 target: String::from("#lab"),
+                label: None,
                 unread: 3,
             },
         ],
@@ -167,20 +169,20 @@ fn chat_screen_tui_layout_unread_marks_multiline_compose_search_and_glyphs() {
     );
     screen.set_messages(
         vec![
-            ChatMessage {
-                seq: 1,
-                sender: String::from("alice"),
-                time_hm: ui::format_utc_hm(13 * 3600 + 45 * 60),
-                text: String::from("offline note 🚀"),
-                mark: DeliveryMark::None,
-            },
-            ChatMessage {
-                seq: 2,
-                sender: String::from("bob"),
-                time_hm: ui::format_utc_hm(13 * 3600 + 46 * 60),
-                text: String::from("got it"),
-                mark: DeliveryMark::Read,
-            },
+            ChatMessage::simple(
+                1,
+                String::from("alice"),
+                ui::format_utc_hm(13 * 3600 + 45 * 60),
+                String::from("offline note 🚀"),
+                DeliveryMark::None,
+            ),
+            ChatMessage::simple(
+                2,
+                String::from("bob"),
+                ui::format_utc_hm(13 * 3600 + 46 * 60),
+                String::from("got it"),
+                DeliveryMark::Read,
+            ),
         ],
         true,
     );

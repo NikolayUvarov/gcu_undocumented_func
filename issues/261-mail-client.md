@@ -85,7 +85,8 @@
 ## Progress (2026-12-11)
 
 - **[261-COM-0004](../issues-done/261-COM-0004-mail-and-mime-protocol-modules.done) — done:** `libmind::html`, `libmind::mime` and `libmind::mail` (`#![no_std]` + `alloc`) with byte-by-byte cut-tested IMAP4rev2 and RFC 6409 submission framing, SASL `PLAIN`/`XOAUTH2`/`OAUTHBEARER`, RFC 5322/2045–2049/2047/2231/3676 `format=flowed`, and safe HTML-to-text reduction (`tests/mail_host.rs`).
-- **[261-COM-0005](261-COM-0005-mail-console-client.md) — in progress:** console `mail` client (`x86_64` and `aarch64`), `tests/mail_stub.py`, QEMU `--suites mail` passed on `x86_64` and `aarch64` (0 remote-image canary hits, SASL `PLAIN` and `XOAUTH2`, attachment send/save verified by SHA-256), and bilingual guides (`docs/communications/mail.md`, `mail_RU.md`). Open for `KRN` gate registration, `NET` `parse.wit` isolation, full-screen `mind::tui` stage, and named real-provider runs (`MC-12.1`).
+- **[261-COM-0005](261-COM-0005-mail-console-client.md) — in progress:** console `mail` client (`x86_64` and `aarch64`), `tests/mail_stub.py`, QEMU `--suites mail` passed on `x86_64` and `aarch64` (0 remote-image canary hits, SASL `PLAIN` and `XOAUTH2`, attachment send/save verified by SHA-256), and bilingual guides (`docs/communications/mail.md`, `mail_RU.md`).
+- **[261-COM-0011](261-COM-0011-mail-fullscreen-tui.md) — in progress:** full-screen mutt-manner `mind::tui` `mail` (`mail` with no subcommand, folder switcher with unread counts, cycle-safe `In-Reply-To`/`References` envelope threading, `[N*r]` marks, safe reader with 0 remote-image fetches and `s` attachment save, built-in compose/quoted reply with single-send lock `MC-6.6`, draft save, and bounded `SLOT_OWN` offline cache) verified in QEMU `wm` on `x86_64` and `aarch64`. Open for `KRN` gate registration, `NET` `parse.wit` isolation, and named real-provider runs (`MC-12.1`).
 
 ## Related
 

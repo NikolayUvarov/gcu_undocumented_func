@@ -9,8 +9,20 @@
 extern crate alloc;
 
 #[allow(dead_code)]
+#[path = "../common/abi.rs"]
+pub mod abi;
+#[allow(dead_code)]
 #[path = "../common/font16.rs"]
 pub mod font16;
+#[allow(dead_code)]
+#[path = "../libmind/src/keys.rs"]
+pub mod keys;
+#[allow(dead_code)]
+#[path = "../libmind/src/util.rs"]
+pub mod util;
+#[allow(dead_code)]
+#[path = "../libmind/src/tui/mod.rs"]
+pub mod tui;
 #[allow(dead_code)]
 #[path = "../libmind/src/http.rs"]
 pub mod http;
@@ -26,6 +38,9 @@ pub mod telegram;
 #[allow(dead_code)]
 #[path = "../tgtxt/src/cli.rs"]
 pub mod tgtxt_cli;
+#[allow(dead_code)]
+#[path = "../msg/src/tui.rs"]
+pub mod ui;
 
 use http::{Connection, Local, Method, RetryAfter, Source, Transport, Url};
 use telegram::*;
@@ -376,5 +391,163 @@ fn tgtxt_cli_refuses_argv_token_and_persists_chats_and_config() {
     assert_eq!(decoded.len(), 2);
     assert_eq!(decoded[0].label, "MIND Core Builders");
     assert_eq!(decoded[1].id, 42);
+}
+
+#[test]
+fn tgtxt_tui_empty_args_shared_chat_screen_media_buttons_download_and_slash_send() {
+    use abi::*;
+    use keys::{event, Key};
+    use tui::{Cell, Grid, DARK};
+    use ui::{ChatAction, ChatButton, ChatFocus, ChatMedia, ChatMessage, ChatScreen, ConvEntry, DeliveryMark};
+
+    assert_eq!(
+        tgtxt_cli::parse_args(&tgtxt_cli::split("").unwrap()).unwrap(),
+        (None, tgtxt_cli::Command::Tui)
+    );
+    assert_eq!(
+        tgtxt_cli::parse_args(&tgtxt_cli::split("--account work").unwrap()).unwrap(),
+        (Some("work".into()), tgtxt_cli::Command::Tui)
+    );
+
+    // Per-chat history persistence round-trip (including edited update replacement).
+    let mut stored = Vec::new();
+    tgtxt_cli::upsert_stored_msg(
+        &mut stored,
+        tgtxt_cli::StoredTgMsg {
+            message_id: 11,
+            date: 14 * 3600 + 20 * 60,
+            edited: false,
+            reply_to: Some(10),
+            sender: "@alice_m".into(),
+            text: "Line 1\nLine 2 😀".into(),
+            media: vec![
+                tgtxt_cli::StoredMedia {
+                    file_id: "doc_7".into(),
+                    default_name: "report.pdf".into(),
+                    tag: "[file report.pdf, 512 B, id=doc_7]".into(),
+                },
+                tgtxt_cli::StoredMedia {
+                    file_id: "voice_9".into(),
+                    default_name: "voice_9.ogg".into(),
+                    tag: "[voice 0:14, id=voice_9]".into(),
+                },
+            ],
+            buttons: vec![tgtxt_cli::StoredButton {
+                number: 1,
+                label: "Approve".into(),
+                action: "cb:ok_1".into(),
+            }],
+        },
+    );
+    // Editing message #11 updates it in place instead of duplicating.
+    let mut edited_copy = stored[0].clone();
+    edited_copy.edited = true;
+    edited_copy.text = "Edited Line 1\nLine 2 😀".into();
+    tgtxt_cli::upsert_stored_msg(&mut stored, edited_copy);
+    assert_eq!(stored.len(), 1);
+    let round = tgtxt_cli::decode_stored_history(&tgtxt_cli::encode_stored_history(&stored));
+    assert_eq!(round, stored);
+
+    let mut screen = ChatScreen::with_program(
+        "tgtxt",
+        true,
+        "@mind_bot (10.0.2.2:8443)".into(),
+        "TLS 1.3 | Bot API: NO E2EE (MC-12.3)".into(),
+    );
+    screen.set_conversations(
+        vec![
+            ConvEntry {
+                target: "-10055".into(),
+                label: Some("MIND Lab #51".into()),
+                unread: 0,
+            },
+            ConvEntry {
+                target: "42".into(),
+                label: Some("@bob_ops".into()),
+                unread: 2,
+            },
+        ],
+        None,
+    );
+    let m = &round[0];
+    screen.set_messages(
+        vec![ChatMessage {
+            seq: m.message_id as u64,
+            sender: m.sender.clone(),
+            time_hm: ui::format_utc_hm(m.date),
+            text: m.text.clone(),
+            mark: DeliveryMark::None,
+            reply_to: m.reply_to,
+            edited: m.edited,
+            media: m
+                .media
+                .iter()
+                .map(|md| ChatMedia {
+                    file_id: md.file_id.clone(),
+                    default_name: md.default_name.clone(),
+                    tag: md.tag.clone(),
+                })
+                .collect(),
+            buttons: m
+                .buttons
+                .iter()
+                .map(|b| ChatButton {
+                    number: b.number,
+                    label: b.label.clone(),
+                    action: b.action.clone(),
+                })
+                .collect(),
+        }],
+        true,
+    );
+
+    let mut cells = vec![Cell::BLANK; 90 * 24];
+    let mut grid = Grid::new(&mut cells, 90, 24);
+    screen.draw(&mut grid, &DARK);
+    let text: String = (0..24)
+        .map(|y| (0..90).map(|x| grid.get(x, y).ch).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(text.contains("tgtxt: @mind_bot"), "top bar missing: {text}");
+    assert!(text.contains("MIND Lab #51") && text.contains("@bob_ops") && text.contains("[2]"), "chats/unread missing: {text}");
+    assert!(text.contains("(reply->#10) (edited)"), "reply/edited tags missing: {text}");
+    assert!(text.contains("<U+1F600>"), "emoji fallback missing: {text}");
+    assert!(text.contains("[file report.pdf") && text.contains("[voice 0:14"), "media tags missing: {text}");
+    assert!(text.contains("[1: Approve]"), "inline button missing: {text}");
+
+    // '1' activates inline button [1].
+    assert_eq!(
+        screen.key(Key(event(0, '1' as u32, 0))),
+        ChatAction::ActivateButton {
+            msg_seq: 11,
+            button_number: 1,
+            action: "cb:ok_1".into(),
+        }
+    );
+
+    // 'd' opens media download prompt pre-filled with latest media (`ram:voice_9.ogg`), Enter emits DownloadFile.
+    assert_eq!(screen.key(Key(event(0, 'd' as u32, 0))), ChatAction::None);
+    assert_eq!(
+        screen.key(Key(event(KEY_ENTER, 0, 0))),
+        ChatAction::DownloadFile {
+            file_id: "voice_9".into(),
+            dest_path: "ram:voice_9.ogg".into(),
+        }
+    );
+
+    // Enter focuses Compose; `/send data/report.txt Quarterly report` emits SendDocument!
+    assert_eq!(screen.key(Key(event(KEY_ENTER, 0, 0))), ChatAction::None);
+    assert_eq!(screen.focus, ChatFocus::Compose);
+    for ch in "/send data/report.txt Quarterly report".chars() {
+        screen.key(Key(event(0, ch as u32, 0)));
+    }
+    assert_eq!(
+        screen.key(Key(event(KEY_ENTER, 0, 0))),
+        ChatAction::SendDocument {
+            path: "data/report.txt".into(),
+            caption: Some("Quarterly report".into()),
+        }
+    );
 }
 

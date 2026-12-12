@@ -1,8 +1,8 @@
-# `mail` — Console Electronic Mail Client (Stage 1)
+# `mail` — Electronic Mail Client (Console & Full-Screen `mind::tui`)
 
-**Status:** Stage 1 console client (`261-COM-0004`, `261-COM-0005`; main task [261](../../issues/261-mail-client.md)) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
+**Status:** Console & full-screen mutt-manner TUI client (`261-COM-0004`, `261-COM-0005`, `261-COM-0011`; main task [261](../../issues/261-mail-client.md)) · **Constitution:** MC-3.1, MC-6.6, MC-10.3, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
 
-`mail` reads and sends electronic mail from the MIND Core console and `msh` scripts over implicit TLS 1.3:
+`mail` reads and sends electronic mail from the MIND Core console, `msh` scripts, and a full-screen mutt-manner `mind::tui` window in `wm` over implicit TLS 1.3:
 
 - **Reading:** IMAP4rev2 (RFC 9051, with the IMAP4rev1 common subset) over implicit TLS (port 993 by default, RFC 8314).
 - **Sending:** Message submission (RFC 6409) over implicit TLS (port 465 by default, RFC 8314), appending a copy to `Sent` over IMAP (`APPEND`).
@@ -28,9 +28,10 @@
 - **Own directory (`SLOT_OWN`, `000-KRN-0170`):** Stores non-secret server settings (`<account>.conf`, `active`) and a 16 KiB bounded cache of the latest listed envelopes (`<account>.list`) and read message (`<account>.last`).
 - **User files (`SLOT_FILE`):** Activated only during `mail read <uid> --save-attachments <dir>`, restricted to `ram:` and `data/`.
 
-## Commands
+## Commands & Full-Screen TUI
 
 ```text
+mail [--account <name>]                      # open full-screen mutt-manner TUI in wm (Ctrl+Alt+F5 shell window)
 mail [--account <name>] setup <email> --imap <host[:port]> --smtp <host[:port]>
      [--user <login>] [--name <display>] [--auth plain|xoauth2|oauthbearer]
      [--password-file <path> | --token-file <path>] [--sent-folder <name>]
@@ -45,6 +46,13 @@ mail [--account <name>] flag <uid> <seen|unseen|flagged|unflagged> [--folder <na
 mail [--account <name>] send --to <addr> [--cc <addr>] [--bcc <addr>] --subject <subj>
      [<text|->] [--body-file <path>] [--attach <path>] [--no-sent]
 ```
+
+(`SLOT_WINDOW` is dropped immediately on all CLI subcommands.)
+
+**Full-Screen Mutt-Manner TUI Keys (`mail` with no subcommand in `wm`):**
+- **Index view:** `Tab` or `g` switches between `Folders` sidebar (showing `[unseen]` counts and special-use folders `INBOX`, `Sent`, `Drafts`, `Archive`, `Trash`) and threaded envelopes (`In-Reply-To` / `References` `└─>` tree with `[N*r]` unread/flagged/answered marks); `Enter` opens message reader; `c` composes new message; `r` replies quoting original; `f` toggles `\Flagged`; `d` moves to `Trash`; `m` moves to chosen folder; `/` (`n`/`N`) searches; `u` refreshes; `q` quits.
+- **Reader view:** `↑`/`↓`/`PgUp`/`PgDn` scrolls safe plain-text / reduced-HTML body (with real link URLs and 0 remote image fetches); `s` saves attachment into `ram:` or `data/`; `r` replies quoting original; `q`/`Esc` returns to index.
+- **Compose view:** `Tab` advances across `To`, `Cc`, `Subject`, `Attach`, and multi-line `Body`; `Ctrl+S` (or `F2`) generates client `Message-ID` & `Date`, submits once (`MC-6.6`) over RFC 6409 implicit TLS, `APPEND`s to `Sent`, and marks `\Answered`; `Ctrl+D` (or `F3`) saves draft locally in `SLOT_OWN` and to `Drafts`; `Esc` cancels.
 
 ## Exit Statuses
 

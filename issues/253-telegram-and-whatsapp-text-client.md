@@ -112,7 +112,8 @@ Each stage's criteria above, in order. The main task closes when stages 1 to 3 p
 ## Progress (2026-12-11)
 
 - **[253-COM-0006](../issues-done/253-COM-0006-telegram-bot-api-module.done) — done:** `libmind::telegram` (`#![no_std]` + `alloc`) Bot API request/multipart codecs, flat-node `parse.wit` decoders, `update_offset` tracking, HTTP 429 `parameters.retry_after` backoff, strict token redaction (`MC-10.3`), and C0/C1/bidi sanitization with `<U+XXXX>` fallback (`tests/telegram_host.rs`).
-- **[253-COM-0007](253-COM-0007-tgtxt-console-client.md) — in progress:** console `tgtxt` client (`x86_64` and `aarch64`) using `keystore` secrets (`000-NET-0045`), own directory (`000-KRN-0170`) and isolated `mind::parse::Session` (`MC-11.11`), `tests/telegram_bot_stub.py`, QEMU `--suites tgtxt` passed on `x86_64` and `aarch64`, and bilingual guides (`docs/communications/tgtxt.md`, `tgtxt_RU.md`). Open for `KRN` gate registration, live bot run (`MC-12.1`), full-screen `mind::tui` stage, and Stage 2 MTProto.
+- **[253-COM-0007](253-COM-0007-tgtxt-console-client.md) — in progress:** console `tgtxt` client (`x86_64` and `aarch64`) using `keystore` secrets (`000-NET-0045`), own directory (`000-KRN-0170`) and isolated `mind::parse::Session` (`MC-11.11`), `tests/telegram_bot_stub.py`, QEMU `--suites tgtxt` passed on `x86_64` and `aarch64`, and bilingual guides (`docs/communications/tgtxt.md`, `tgtxt_RU.md`).
+- **[253-COM-0010](253-COM-0010-tgtxt-fullscreen-tui.md) — in progress:** full-screen `mind::tui` `tgtxt` (`tgtxt` with no subcommand, sharing `msg/src/tui.rs` `ChatScreen` directly with `msg`, unread counts, media tags, inline-keyboard button callback activation, `d` media download, `Shift+Enter` multi-line compose, `/send` document upload, `/` search, and persisted per-chat history + `update_offset`) verified in QEMU `wm` on `x86_64` and `aarch64`. Open for `KRN` gate registration, live bot run (`MC-12.1`), and Stage 2 MTProto.
 
 ## Related
 

@@ -13,6 +13,11 @@
 extern crate alloc;
 
 mod cli;
+#[allow(dead_code)]
+#[path = "tui.rs"]
+mod ui;
+
+pub use mind::{font16, keys, tui};
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -23,7 +28,8 @@ use cli::{
     EXIT_STATE, EXIT_USAGE, OK, STAGE1_DISCLAIMER, USAGE,
 };
 use mind::abi::{
-    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_SECRETS, SLOT_SHELL, SLOT_TLS,
+    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_SECRETS, SLOT_SHELL, SLOT_TLS, SLOT_WINDOW,
+    SYSCALL_EXIT,
 };
 use mind::fs::File;
 use mind::html;
@@ -45,6 +51,7 @@ mind::request!(
         | REQUEST_OWN
         | REQUEST_FILES
         | REQUEST_SECRET_LINE
+        | REQUEST_WINDOW
 );
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
@@ -531,8 +538,12 @@ impl ImapSession {
     }
 
     fn append_message(&mut self, folder: &str, raw_msg: &[u8]) -> Result<(), Fail> {
+        self.append_message_with_flags(folder, &["\\Seen"], raw_msg)
+    }
+
+    fn append_message_with_flags(&mut self, folder: &str, flags: &[&str], raw_msg: &[u8]) -> Result<(), Fail> {
         let tag = self.next_tag();
-        let head = mail::imap_append_start(&tag, folder, &["\\Seen"], raw_msg.len())
+        let head = mail::imap_append_start(&tag, folder, flags, raw_msg.len())
             .map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
         self.pipe.send_all(head.as_bytes())?;
         loop {
@@ -1332,13 +1343,611 @@ fn cmd_send(
     Ok(())
 }
 
-fn dispatch(account: Option<String>, cmd: Command) -> Result<(), Fail> {
+fn clean_cache_token(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(20)
+        .collect()
+}
+
+fn env_cache_name(account: &str, folder: &str) -> String {
+    format!("{account}.e.{}", clean_cache_token(folder))
+}
+
+fn msg_cache_name(account: &str, folder: &str, uid: u32) -> String {
+    format!("{account}.m.{}.{uid}", clean_cache_token(folder))
+}
+
+fn tui_sync_folders(sess: &mut ImapSession) -> Result<Vec<ui::FolderEntry>, Fail> {
+    let tag = sess.next_tag();
+    let cmd = mail::imap_list(&tag, "", "*").map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+    let items = sess.run_command(&tag, &cmd)?;
+    let mut raw_folders: Vec<(String, String)> = Vec::new();
+    for item in items {
+        if let ImapUntagged::List { flags, mailbox, .. } = item {
+            let special = flags
+                .iter()
+                .find(|f| {
+                    matches!(
+                        f.to_ascii_lowercase().as_str(),
+                        "\\sent" | "\\drafts" | "\\trash" | "\\archive" | "\\junk"
+                    )
+                })
+                .cloned()
+                .unwrap_or_default();
+            raw_folders.push((mailbox, special));
+        }
+    }
+    if raw_folders.is_empty() {
+        raw_folders.push((String::from("INBOX"), String::new()));
+    }
+
+    let mut out = Vec::with_capacity(raw_folders.len());
+    for (name, special_use) in raw_folders {
+        let st_tag = sess.next_tag();
+        let (mut total, mut unseen) = (0u32, 0u32);
+        if let Ok(st_cmd) = mail::imap_status(&st_tag, &name) {
+            if let Ok(st_items) = sess.run_command(&st_tag, &st_cmd) {
+                for it in st_items {
+                    if let ImapUntagged::MailboxStatus {
+                        messages,
+                        unseen: u,
+                        ..
+                    } = it
+                    {
+                        total = messages.unwrap_or(0);
+                        unseen = u.unwrap_or(0);
+                    }
+                }
+            }
+        }
+        out.push(ui::FolderEntry {
+            name,
+            special_use,
+            total,
+            unseen,
+        });
+    }
+    Ok(out)
+}
+
+fn tui_sync_envelopes(sess: &mut ImapSession, account: &str, folder: &str) -> Result<Vec<ui::EnvelopeRow>, Fail> {
+    let sel_tag = sess.next_tag();
+    let sel_cmd = mail::imap_select(&sel_tag, folder, true).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+    let _ = sess.run_command(&sel_tag, &sel_cmd)?;
+
+    let srch_tag = sess.next_tag();
+    let srch_cmd = mail::imap_uid_search_all(&srch_tag).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+    let srch_items = sess.run_command(&srch_tag, &srch_cmd)?;
+
+    let mut uids = Vec::new();
+    for item in srch_items {
+        if let ImapUntagged::Search(list) = item {
+            uids.extend(list);
+        }
+    }
+    uids.sort_unstable();
+    uids.dedup();
+    if uids.is_empty() {
+        let _ = mind::fs::own::write(&env_cache_name(account, folder), b"");
+        return Ok(Vec::new());
+    }
+
+    let start = uids.len().saturating_sub(50);
+    let uid_set: String = uids[start..]
+        .iter()
+        .map(|u| u.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let f_tag = sess.next_tag();
+    let f_cmd = mail::imap_uid_fetch_envelopes(&f_tag, &uid_set).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+    let f_items = sess.run_command(&f_tag, &f_cmd)?;
+
+    let mut rows = Vec::new();
+    for item in f_items {
+        if let ImapUntagged::Fetch {
+            uid: Some(u),
+            flags,
+            rfc822_size,
+            envelope,
+            ..
+        } = item
+        {
+            let seen = flags.iter().any(|f| f.eq_ignore_ascii_case("\\Seen"));
+            let flagged = flags.iter().any(|f| f.eq_ignore_ascii_case("\\Flagged"));
+            let answered = flags.iter().any(|f| f.eq_ignore_ascii_case("\\Answered"));
+            let from = envelope_from_label(envelope.as_ref());
+            let (subject, date, message_id, in_reply_to) = match envelope.as_ref() {
+                Some(e) => (
+                    e.subject.clone(),
+                    e.date.clone(),
+                    e.message_id.clone(),
+                    e.in_reply_to.clone(),
+                ),
+                None => (String::new(), String::new(), String::new(), String::new()),
+            };
+            rows.push(ui::EnvelopeRow {
+                uid: u,
+                seen,
+                flagged,
+                answered,
+                from,
+                subject,
+                date,
+                message_id,
+                in_reply_to,
+                size: rfc822_size.unwrap_or(0),
+            });
+        }
+    }
+    rows.sort_by_key(|r| r.uid);
+    let _ = mind::fs::own::write(
+        &env_cache_name(account, folder),
+        ui::encode_envelopes_cache(&rows).as_bytes(),
+    );
+    Ok(rows)
+}
+
+fn load_cached_envelopes(account: &str, folder: &str) -> Vec<ui::EnvelopeRow> {
+    let mut buf = alloc::vec![0u8; CACHE_MAX];
+    match mind::fs::own::read(&env_cache_name(account, folder), &mut buf) {
+        Ok(n) => core::str::from_utf8(&buf[..n])
+            .map(ui::decode_envelopes_cache)
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn parse_raw_to_loaded(folder: &str, uid: u32, raw: &[u8]) -> (ui::LoadedMail, Vec<mime::Attachment>) {
+    let parsed = mime::parse_message(raw);
+    let fmt_addrs = |list: &[Address]| -> String {
+        list.iter().map(Address::display).collect::<Vec<_>>().join(", ")
+    };
+    let reply_addr = parsed
+        .reply_to
+        .first()
+        .or_else(|| parsed.from.first())
+        .map(|a| a.email.clone())
+        .unwrap_or_default();
+    let att_meta = parsed
+        .attachments
+        .iter()
+        .map(|a| {
+            (
+                mime::sanitize_filename(&a.filename),
+                a.media_type.clone(),
+                a.data.len(),
+            )
+        })
+        .collect();
+    let loaded = ui::LoadedMail {
+        folder: String::from(folder),
+        uid,
+        from: fmt_addrs(&parsed.from),
+        reply_addr,
+        to: fmt_addrs(&parsed.to),
+        cc: fmt_addrs(&parsed.cc),
+        date: parsed.date,
+        subject: parsed.subject,
+        message_id: parsed.message_id,
+        references: parsed.references,
+        remote_images_blocked: parsed.remote_images_blocked,
+        body_from_html: parsed.body_from_html,
+        body_text: parsed.body_text,
+        attachments: att_meta,
+    };
+    (loaded, parsed.attachments)
+}
+
+fn tui_fetch_message(
+    sess: &mut ImapSession,
+    account: &str,
+    folder: &str,
+    uid: u32,
+) -> Result<(ui::LoadedMail, Vec<mime::Attachment>), Fail> {
+    let sel_tag = sess.next_tag();
+    let sel_cmd = mail::imap_select(&sel_tag, folder, false).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+    let _ = sess.run_command(&sel_tag, &sel_cmd)?;
+
+    let f_tag = sess.next_tag();
+    let f_cmd = mail::imap_uid_fetch_body(&f_tag, uid, false).map_err(|e| Fail(EXIT_USAGE, format!("{e:?}")))?;
+    let items = sess.run_command(&f_tag, &f_cmd)?;
+
+    let mut raw_body = None;
+    for item in items {
+        if let ImapUntagged::Fetch {
+            uid: f_uid,
+            body: Some(b),
+            ..
+        } = item
+        {
+            if f_uid == Some(uid) || raw_body.is_none() {
+                raw_body = Some(b);
+            }
+        }
+    }
+    let raw = raw_body.ok_or_else(|| Fail(EXIT_SERVER, format!("UID {uid} not found in {folder}")))?;
+    if raw.len() <= CACHE_MAX {
+        let _ = mind::fs::own::write(&msg_cache_name(account, folder, uid), &raw);
+    }
+    Ok(parse_raw_to_loaded(folder, uid, &raw))
+}
+
+fn build_draft_wire(cfg: &AccountConfig, draft: &ui::DraftMail) -> Result<(String, Vec<String>, Vec<u8>), Fail> {
+    let to_specs: Vec<String> = if draft.to.trim().is_empty() {
+        Vec::new()
+    } else {
+        alloc::vec![draft.to.clone()]
+    };
+    let cc_specs: Vec<String> = if draft.cc.trim().is_empty() {
+        Vec::new()
+    } else {
+        alloc::vec![draft.cc.clone()]
+    };
+    let to = parse_recipient_specs(&to_specs)?;
+    let cc = parse_recipient_specs(&cc_specs)?;
+
+    let mut attachments = Vec::new();
+    let ap = draft.attach_path.trim();
+    if !ap.is_empty() {
+        let data = read_file_bytes(ap, MAX_ATTACH_BYTES)?;
+        let basename = ap.rsplit(['/', ':']).next().unwrap_or(ap);
+        attachments.push(OutgoingAttachment {
+            filename: mime::sanitize_filename(basename),
+            media_type: String::from(guess_media_type(basename)),
+            data,
+        });
+    }
+
+    let mut id_rand = [0u8; 16];
+    let mut bnd_rand = [0u8; 16];
+    if !mind::random::fill(&mut id_rand) || !mind::random::fill(&mut bnd_rand) {
+        return Err(Fail(EXIT_STATE, String::from("no hardware entropy for Message-ID")));
+    }
+    let message_id = mime::generate_message_id(&id_rand, &cfg.email);
+    let date = mime::format_rfc5322_date(unix_now_utc());
+
+    let mut all_rcpts = Vec::with_capacity(to.len() + cc.len());
+    for a in to.iter().chain(cc.iter()) {
+        if !all_rcpts.iter().any(|r| r == &a.email) {
+            all_rcpts.push(a.email.clone());
+        }
+    }
+
+    let outgoing = OutgoingMail {
+        from: Address {
+            name: cfg.display_name.clone(),
+            email: cfg.email.clone(),
+        },
+        to,
+        cc,
+        bcc: Vec::new(),
+        subject: draft.subject.clone(),
+        date,
+        message_id: message_id.clone(),
+        in_reply_to: draft.in_reply_to.clone(),
+        references: draft.references.clone(),
+        body_text: draft.body.clone(),
+        attachments,
+        boundary_seed: bnd_rand,
+    };
+    let wire = mime::compose_message(&outgoing).map_err(|e| Fail(EXIT_USAGE, format!("compose failed ({e:?})")))?;
+    Ok((message_id, all_rcpts, wire))
+}
+
+#[inline(never)]
+fn cmd_tui(info: &'static BootInfo, account_override: Option<&str>) -> Result<(), Fail> {
+    let account = match resolve_active_account(account_override) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+            return Err(e);
+        }
+    };
+    let cfg = match load_config(&account) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+            return Err(e);
+        }
+    };
+
+    if !mind::windowed::requested() {
+        let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+        return Err(Fail(
+            EXIT_USAGE,
+            String::from("mail (TUI) opens a window in wm: start wm, open the shell window (Ctrl+Alt+F5), and run mail there"),
+        ));
+    }
+    let Some(mut term) = tui::Terminal::open(info, "mail") else {
+        let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+        return Err(Fail(EXIT_STATE, String::from("window broker gave no window")));
+    };
+    if mind::windowed::surface().is_some_and(|s| s.state() == mind::window::STATE_HIDDEN) {
+        mind::println!("mail: no window manager shows its window: start wm, then run mail in the shell's window there (Ctrl+Alt+F5)");
+        mind::sys::call(SYSCALL_EXIT, 1, 0);
+        unreachable!();
+    }
+
+    let label = format!("{} ({}:{})", cfg.email, cfg.imap_host, cfg.imap_port);
+    let badge = String::from("Implicit TLS 1.3 | Stage 1: NO PGP (MC-12.3)");
+    let mut screen = ui::MailScreen::new(label, badge);
+    let mut current_attachments: Vec<mime::Attachment> = Vec::new();
+
+    let draw = |term: &mut tui::Terminal, screen: &mut ui::MailScreen| {
+        let cursor = {
+            let mut grid = term.grid();
+            screen.draw(&mut grid, &tui::DARK)
+        };
+        term.set_cursor(cursor);
+        term.present();
+    };
+
+    screen.status = String::from("Connecting over implicit TLS 1.3 and syncing INBOX…");
+    draw(&mut term, &mut screen);
+
+    let refresh_all = |cfg: &AccountConfig, screen: &mut ui::MailScreen, folder: &str, keep_uid: Option<u32>| {
+        let sasl = match load_sasl_from_keystore(cfg, &cfg.imap_host, cfg.imap_port) {
+            Ok(s) => s,
+            Err(Fail(_, why)) => {
+                screen.set_envelopes(load_cached_envelopes(&cfg.account, folder), keep_uid);
+                screen.status = format!("Offline cache ({why})");
+                return;
+            }
+        };
+        match ImapSession::connect_authenticated(cfg, sasl) {
+            Ok(mut sess) => {
+                if let Ok(folders) = tui_sync_folders(&mut sess) {
+                    screen.set_folders(folders, folder);
+                }
+                match tui_sync_envelopes(&mut sess, &cfg.account, folder) {
+                    Ok(envs) => {
+                        let count = envs.len();
+                        screen.set_envelopes(envs, keep_uid);
+                        screen.status = format!("{folder}: {count} message(s) synced");
+                    }
+                    Err(Fail(_, why)) => {
+                        screen.set_envelopes(load_cached_envelopes(&cfg.account, folder), keep_uid);
+                        screen.status = format!("Sync error ({why}); showing cached envelopes");
+                    }
+                }
+                sess.logout();
+            }
+            Err(Fail(_, why)) => {
+                screen.set_envelopes(load_cached_envelopes(&cfg.account, folder), keep_uid);
+                screen.status = format!("Offline cache ({why})");
+            }
+        }
+    };
+
+    refresh_all(&cfg, &mut screen, "INBOX", None);
+    draw(&mut term, &mut screen);
+
+    loop {
+        let Some(key) = mind::input::wait_key(400) else {
+            if mind::windowed::resize_pending() {
+                draw(&mut term, &mut screen);
+            }
+            continue;
+        };
+        let action = screen.key(key);
+        match action {
+            ui::MailAction::None => {}
+            ui::MailAction::Quit => return Ok(()),
+            ui::MailAction::SelectFolder(folder) => {
+                screen.status = format!("Syncing {folder}…");
+                draw(&mut term, &mut screen);
+                refresh_all(&cfg, &mut screen, &folder, None);
+            }
+            ui::MailAction::RefreshFolder => {
+                let folder = screen.active_folder.clone();
+                let keep = screen.selected_envelope().map(|e| e.uid);
+                screen.status = format!("Refreshing {folder}…");
+                draw(&mut term, &mut screen);
+                refresh_all(&cfg, &mut screen, &folder, keep);
+            }
+            ui::MailAction::OpenMessage { folder, uid } => {
+                screen.status = format!("Fetching UID {uid} from {folder}…");
+                draw(&mut term, &mut screen);
+                let fetched = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port)
+                    .and_then(|s| ImapSession::connect_authenticated(&cfg, s))
+                    .and_then(|mut sess| {
+                        let r = tui_fetch_message(&mut sess, &cfg.account, &folder, uid);
+                        let folders = tui_sync_folders(&mut sess).ok();
+                        sess.logout();
+                        r.map(|pair| (pair, folders))
+                    });
+                match fetched {
+                    Ok(((loaded, atts), folders_opt)) => {
+                        let blocked = loaded.remote_images_blocked;
+                        current_attachments = atts;
+                        if let Some(folders) = folders_opt {
+                            screen.set_folders(folders, &folder);
+                        }
+                        screen.open_reader(loaded);
+                        screen.status = if blocked > 0 {
+                            format!("UID {uid}: {blocked} remote image(s) blocked")
+                        } else {
+                            format!("Viewing UID {uid}")
+                        };
+                    }
+                    Err(Fail(_, why)) => {
+                        let mut cbuf = alloc::vec![0u8; CACHE_MAX];
+                        if let Ok(n) = mind::fs::own::read(&msg_cache_name(&cfg.account, &folder, uid), &mut cbuf) {
+                            let (loaded, atts) = parse_raw_to_loaded(&folder, uid, &cbuf[..n]);
+                            current_attachments = atts;
+                            screen.open_reader(loaded);
+                            screen.status = format!("Viewing cached UID {uid} (offline)");
+                        } else {
+                            screen.status = why;
+                        }
+                    }
+                }
+            }
+            ui::MailAction::StartReply { folder, uid } => {
+                screen.status = format!("Loading UID {uid} for reply…");
+                draw(&mut term, &mut screen);
+                let res = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port)
+                    .and_then(|s| ImapSession::connect_authenticated(&cfg, s))
+                    .and_then(|mut sess| {
+                        let r = tui_fetch_message(&mut sess, &cfg.account, &folder, uid);
+                        sess.logout();
+                        r
+                    });
+                match res {
+                    Ok((loaded, _)) => {
+                        let draft = ui::build_reply_draft(&loaded);
+                        screen.open_compose(draft, true);
+                        screen.status = format!("Replying to UID {uid}");
+                    }
+                    Err(Fail(_, why)) => screen.status = why,
+                }
+            }
+            ui::MailAction::ToggleFlagged {
+                folder,
+                uid,
+                set_flagged,
+            } => {
+                screen.status = format!("Updating \\Flagged on UID {uid}…");
+                draw(&mut term, &mut screen);
+                let change = FlagChange::Flagged(set_flagged);
+                match cmd_flag(Some(&account), uid, &folder, change) {
+                    Ok(()) => {
+                        refresh_all(&cfg, &mut screen, &folder, Some(uid));
+                        screen.status = format!(
+                            "{} \\Flagged on UID {uid}",
+                            if set_flagged { "Set" } else { "Cleared" }
+                        );
+                    }
+                    Err(Fail(_, why)) => screen.status = why,
+                }
+            }
+            ui::MailAction::MoveMessage {
+                folder,
+                uid,
+                dest_folder,
+            } => {
+                screen.status = format!("Moving UID {uid} to {dest_folder}…");
+                draw(&mut term, &mut screen);
+                match cmd_move(Some(&account), uid, &folder, &dest_folder) {
+                    Ok(()) => {
+                        refresh_all(&cfg, &mut screen, &folder, None);
+                        screen.status = format!("Moved UID {uid} to {dest_folder}");
+                    }
+                    Err(Fail(_, why)) => screen.status = why,
+                }
+            }
+            ui::MailAction::SaveAttachment {
+                uid,
+                att_index,
+                dest_path,
+                ..
+            } => match cli::validate_save_file(&dest_path) {
+                Ok(valid_dest) => {
+                    if let Some(att) = current_attachments.get(att_index) {
+                        if mind::dev::cap_info(SLOT_FILE).0 != CAP_KIND_ENDPOINT {
+                            screen.status = String::from("No writable user file capability granted by launcher");
+                        } else {
+                            mind::fs::use_endpoint(Endpoint(SLOT_FILE));
+                            match File::create(&valid_dest).and_then(|mut f| {
+                                f.write_at(0, &att.data)?;
+                                let _ = f.flush();
+                                Ok(att.data.len())
+                            }) {
+                                Ok(n) => {
+                                    screen.status = format!("Saved UID {uid} attachment ({n} bytes) to {valid_dest}");
+                                }
+                                Err(e) => screen.status = format!("{valid_dest}: {e:?}"),
+                            }
+                        }
+                    } else {
+                        screen.status = String::from("Attachment not loaded");
+                    }
+                }
+                Err(why) => screen.status = why,
+            },
+            ui::MailAction::SendDraft(draft) => {
+                screen.status = String::from("Submitting message over RFC 6409 implicit TLS…");
+                draw(&mut term, &mut screen);
+                let send_res = (|| -> Result<String, Fail> {
+                    let (msg_id, rcpts, wire) = build_draft_wire(&cfg, &draft)?;
+                    let smtp_sasl = load_sasl_from_keystore(&cfg, &cfg.smtp_host, cfg.smtp_port)?;
+                    SmtpSession::submit_message(&cfg, smtp_sasl, &rcpts, &wire)?;
+                    if !cfg.sent_folder.is_empty() {
+                        if let Ok(imap_sasl) = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port) {
+                            if let Ok(mut imap) = ImapSession::connect_authenticated(&cfg, imap_sasl) {
+                                let _ = imap.append_message(&cfg.sent_folder, &wire);
+                                if let Some((ref src_folder, src_uid)) = draft.reply_source {
+                                    let sel_t = imap.next_tag();
+                                    if let Ok(sc) = mail::imap_select(&sel_t, src_folder, false) {
+                                        if imap.run_command(&sel_t, &sc).is_ok() {
+                                            let st_t = imap.next_tag();
+                                            let uid_s = src_uid.to_string();
+                                            if let Ok(fc) = mail::imap_uid_store_flags(&st_t, &uid_s, true, "\\Answered") {
+                                                let _ = imap.run_command(&st_t, &fc);
+                                            }
+                                        }
+                                    }
+                                }
+                                imap.logout();
+                            }
+                        }
+                    }
+                    Ok(format!("Sent {msg_id} to {}", rcpts.join(", ")))
+                })();
+                match send_res {
+                    Ok(note) => {
+                        let cur_folder = screen.active_folder.clone();
+                        let keep = screen.selected_envelope().map(|e| e.uid);
+                        screen.finish_compose();
+                        refresh_all(&cfg, &mut screen, &cur_folder, keep);
+                        screen.status = note;
+                    }
+                    Err(Fail(_, why)) => {
+                        screen.compose_sent_lock = false;
+                        screen.status = why;
+                    }
+                }
+            }
+            ui::MailAction::SaveDraft(draft) => {
+                screen.status = String::from("Saving draft…");
+                draw(&mut term, &mut screen);
+                match build_draft_wire(&cfg, &draft) {
+                    Ok((_, _, wire)) => {
+                        if wire.len() <= CACHE_MAX {
+                            let _ = mind::fs::own::write(&format!("{}.draft.eml", cfg.account), &wire);
+                        }
+                        if let Ok(sasl) = load_sasl_from_keystore(&cfg, &cfg.imap_host, cfg.imap_port) {
+                            if let Ok(mut imap) = ImapSession::connect_authenticated(&cfg, sasl) {
+                                let _ = imap.append_message_with_flags("Drafts", &["\\Seen", "\\Draft"], &wire);
+                                imap.logout();
+                            }
+                        }
+                        let cur_folder = screen.active_folder.clone();
+                        let keep = screen.selected_envelope().map(|e| e.uid);
+                        screen.finish_compose();
+                        refresh_all(&cfg, &mut screen, &cur_folder, keep);
+                        screen.status = String::from("Saved draft to Drafts and local cache");
+                    }
+                    Err(Fail(_, why)) => screen.status = why,
+                }
+            }
+        }
+        draw(&mut term, &mut screen);
+    }
+}
+
+fn dispatch(info: &'static BootInfo, account: Option<String>, cmd: Command) -> Result<(), Fail> {
+    if !matches!(cmd, Command::Tui) {
+        let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+    }
     let acc = account.as_deref();
     match cmd {
         Command::Help => {
             mind::println!("{USAGE}");
             Ok(())
         }
+        Command::Tui => cmd_tui(info, acc),
         Command::Setup {
             email,
             display_name,
@@ -1410,13 +2019,14 @@ fn dispatch(account: Option<String>, cmd: Command) -> Result<(), Fail> {
 }
 
 mind::entry!(main);
-fn main(_info: &'static BootInfo) {
+fn main(info: &'static BootInfo) {
     mind::about!(
-        "mail — MIND Core console electronic mail client over implicit-TLS IMAP4rev2 and RFC 6409 submission (261-COM-0005).\n\
+        "mail — MIND Core electronic mail client over implicit-TLS IMAP4rev2 and RFC 6409 submission (261-COM-0005, 261-COM-0011).\n\
 Stage 1 notice (MC-12.3): mail connects over implicit TLS 1.3 (IMAP 993, submission 465) without OpenPGP/S/MIME\n\
 end-to-end encryption; MIME and IMAP framing run as bounded libmind parsers after credentials are wiped in memory.\n\
 \n\
 Usage:\n\
+  mail [--account <name>]                      open full-screen interactive mutt-manner TUI in wm\n\
   mail [--account <name>] setup <email> --imap <host[:port]> --smtp <host[:port]>\n\
        [--user <login>] [--name <display>] [--auth plain|xoauth2|oauthbearer]\n\
        [--password-file <path> | --token-file <path>] [--sent-folder <name>]\n\
@@ -1438,12 +2048,14 @@ Exit statuses: 0 ok, 2 usage/validation, 3 local config/keystore/file state, 4 n
 
     let code = match cli::split(mind::process::args_str()).and_then(|w| cli::parse_args(&w)) {
         Err(why) => {
+            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
             mind::println!("mail: {why}");
             EXIT_USAGE
         }
-        Ok((account, cmd)) => match dispatch(account, cmd) {
+        Ok((account, cmd)) => match dispatch(info, account, cmd) {
             Ok(()) => OK,
             Err(Fail(code, why)) => {
+                let _ = mind::ipc::drop_cap(SLOT_WINDOW);
                 mind::println!("mail: {why}");
                 code
             }

@@ -183,6 +183,40 @@ pub enum TgMedia {
 }
 
 impl TgMedia {
+    pub fn file_id(&self) -> &str {
+        match self {
+            Self::Photo { file_id, .. }
+            | Self::Document { file_id, .. }
+            | Self::Voice { file_id, .. }
+            | Self::Video { file_id, .. }
+            | Self::Audio { file_id, .. } => file_id.as_str(),
+        }
+    }
+
+    pub fn default_filename(&self) -> String {
+        let raw = match self {
+            Self::Document { file_name, file_id, .. } if !file_name.is_empty() => file_name.clone(),
+            Self::Photo { file_id, .. } => format!("{file_id}.jpg"),
+            Self::Voice { file_id, .. } => format!("{file_id}.ogg"),
+            Self::Video { file_id, .. } => format!("{file_id}.mp4"),
+            Self::Audio { file_id, .. } => format!("{file_id}.mp3"),
+            Self::Document { file_id, .. } => format!("{file_id}.bin"),
+        };
+        let clean: String = raw
+            .rsplit(['/', '\\', ':'])
+            .next()
+            .unwrap_or("media.bin")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .take(48)
+            .collect();
+        if clean.is_empty() || clean == "." || clean == ".." {
+            String::from("media.bin")
+        } else {
+            clean
+        }
+    }
+
     pub fn placeholder(&self) -> String {
         match self {
             Self::Photo {

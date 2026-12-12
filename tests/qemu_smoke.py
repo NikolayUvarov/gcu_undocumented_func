@@ -12005,9 +12005,111 @@ def mail_check(args, disk):
         )
         require(vm.command("sha256 ram:report-data.bin", timeout=30), attach_sha)
 
+        # 9. Full-screen mutt-manner `mind::tui` `mail` (261-COM-0011):
+        #    Without wm, `mail --account alice` detects STATE_HIDDEN and exits cleanly without hanging.
+        code, out = run_status("--account alice")
+        assert code == 1 and "no window manager shows its window" in out, (code, out)
+
+        #    Bob sends a reply to Alice's INBOX so Alice's TUI displays an unread `[1]` count on INBOX and threads
+        #    `Re: Security Notice & Attachment` (`└─>`) under UID 2.
+        require(
+            vm.command(
+                "mail --account bob send --to alice@mind.test --subject 'Re: Security Notice & Attachment' 'Bob reviewed notice.'",
+                timeout=90,
+            ),
+            "to alice@mind.test",
+        )
+
+        def on_screen_mail(text, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if any(canon(text) in row for row in rows):
+                    return rows
+                assert time.monotonic() < deadline, (text, rows)
+                time.sleep(1)
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        vm.hmp("sendkey ctrl-alt-f5")
+        vm.serial(enter=False)
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.send_bytes(b"mail --account alice\r")
+        vm.logged('"mail"', since, timeout=60)
+        vm.hmp("sendkey alt-f")
+        vm.serial(enter=False)
+        time.sleep(0.7)
+
+        rows = on_screen_mail("INBOX: 2 message(s) synced")
+        assert any(canon("NO PGP (MC-12.3)") in r for r in rows), rows
+        assert any(canon("INBOX") in r and canon("[1]") in r for r in rows), rows
+        assert any(canon("└─>") in r and canon("Re: Security Notice") in r for r in rows), rows
+
+        # Open UID 2 (hostile HTML + attachment) in Reader: verify 0 remote images fetched, save attachment via 's',
+        # and send a quoted reply via 'r' + Ctrl+S.
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        rows = on_screen_mail("1 remote image(s) blocked")
+        assert any(canon("https://real-verify.mind.test/check") in r for r in rows), rows
+        assert any(canon("Attachment #1: notes.txt") in r for r in rows), rows
+
+        vm.send_bytes(b"s")
+        on_screen_mail("Save attachment to (ram: or data/):")
+        for _ in range(9):
+            vm.hmp("sendkey backspace")
+        vm.serial(enter=False)
+        vm.send_bytes(b"tui-notes.txt\r")
+        on_screen_mail("Saved UID 2 attachment (25 bytes) to ram:tui-notes.txt")
+
+        vm.send_bytes(b"r")
+        on_screen_mail("Security Team <sec@mind.test> wrote:")
+        vm.send_bytes(b"TUI quoted reply confirmed.")
+        vm.hmp("sendkey ctrl-s")
+        vm.serial(enter=False)
+        on_screen_mail("Sent <")
+
+        # Return to Index ('q'), compose a new message ('c') to bob@mind.test, then switch folder to Sent and verify both!
+        vm.send_bytes(b"q")
+        on_screen_mail("INBOX (2)")
+        vm.send_bytes(b"c")
+        on_screen_mail("Compose Mail")
+        vm.send_bytes(b"bob@mind.test\t\tTUI Direct Subject\t\tHello Bob from mutt TUI!")
+        vm.hmp("sendkey ctrl-s")
+        vm.serial(enter=False)
+        on_screen_mail("Sent <")
+
+        vm.hmp("sendkey tab")
+        vm.hmp("sendkey down")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        rows = on_screen_mail("Sent: 3 message(s) synced")
+        assert any(canon("Re: Security Notice") in r for r in rows), rows
+        assert any(canon("TUI Direct Subject") in r for r in rows), rows
+
+        vm.send_bytes(b"q")
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.hmp("sendkey alt-w")
+        time.sleep(0.5)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since, timeout=30)
+        time.sleep(0.3)
+        vm.collect()
+        vm.output = ""
+
+        require(vm.command("sha256 ram:tui-notes.txt", timeout=30), note_sha)
+        require(vm.command("mail --account bob check", timeout=60), "INBOX: 3 total, 2 unseen")
+
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
-        # 9. Verify zero remote-image canary connections and zero leaked secrets in logs (MC-10.3).
+        # 10. Verify zero remote-image canary connections and zero leaked secrets in logs (MC-10.3).
         stub_state = json.loads(state_path.read_text())
         assert stub_state["canary_hits"] == 0, f"mail fetched a remote image! {stub_state}"
         for secret_val in (alice_pw, bob_tok):
@@ -12023,8 +12125,9 @@ def mail_check(args, disk):
     print("PASS: mail: mail on MIND Core against tests/mail_stub.py over implicit TLS 1.3 (SASL PLAIN and XOAUTH2, "
           "tlsroots.pem and SPKI pin): listed folders, checked unseen counts, listed/searched decoded envelopes, read "
           "hostile HTML+attachment mail exposing real link URLs with 0 remote image requests, moved messages, sent with "
-          "attachment into Sent and recipient INBOX, refused argv secrets (MC-10.3), refused ungranted hosts (MC-11.6) "
-          "and untrusted certificates (261-COM-0004..0005)", flush=True)
+          "attachment into Sent and recipient INBOX, full-screen mutt-manner TUI in wm (folder switcher, threaded "
+          "envelopes, reader attachment save, quoted reply + Sent sync), refused argv secrets (MC-10.3), refused "
+          "ungranted hosts (MC-11.6) and untrusted certificates (261-COM-0004..0005, 261-COM-0011)", flush=True)
 
 
 def tgtxt_check(args, disk):
@@ -12223,13 +12326,131 @@ def tgtxt_check(args, disk):
         require(waited, "[chat -100555 MIND Lab #51] @bob_ops: Async wakeup delivered")
         require(vm.command("tgtxt read", timeout=60), "(no new updates)")
 
+        # 10. Full-screen `mind::tui` `tgtxt` (253-COM-0010, sharing `msg/src/tui.rs` `ChatScreen`):
+        #     Without wm, `tgtxt` detects STATE_HIDDEN and exits cleanly without hanging.
+        code, out = run_status("")
+        assert code == 1 and "no window manager shows its window" in out, (code, out)
+
+        #     Inject a media+inline-button update in `-100555` (`MIND Lab`) and an unread update in a second chat `99001`.
+        post_control("/__test/inject_update", {
+            "message": {
+                "message_id": 52,
+                "date": 1797040120,
+                "from": {"id": 42, "is_bot": False, "first_name": "Alice", "username": "alice_m"},
+                "chat": {"id": -100555, "type": "supergroup", "title": "MIND Lab"},
+                "text": "Review TUI build \U0001f680",
+                "document": {
+                    "file_id": "seed_doc_1",
+                    "file_unique_id": "uniq_seed_doc_1",
+                    "file_name": "lab-guide.txt",
+                    "mime_type": "text/plain",
+                    "file_size": len(seed_dl_bytes),
+                },
+                "reply_markup": {
+                    "inline_keyboard": [
+                        [{"text": "ApproveTUI", "callback_data": "tui_ok_1"}]
+                    ]
+                },
+            }
+        })
+        post_control("/__test/inject_update", {
+            "message": {
+                "message_id": 60,
+                "date": 1797040130,
+                "from": {"id": 99001, "is_bot": False, "first_name": "Charlie"},
+                "chat": {"id": 99001, "type": "private", "first_name": "Charlie"},
+                "text": "Unread second chat ping",
+            }
+        })
+
+        def on_screen_tg(text, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if any(canon(text) in row for row in rows):
+                    return rows
+                assert time.monotonic() < deadline, (text, rows)
+                time.sleep(1)
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        vm.hmp("sendkey ctrl-alt-f5")
+        vm.serial(enter=False)
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.send_bytes(b"tgtxt\r")
+        vm.logged('"tgtxt"', since, timeout=60)
+        vm.hmp("sendkey alt-f")
+        vm.serial(enter=False)
+        time.sleep(0.7)
+
+        rows = on_screen_tg("Connected as @mind_qemu_bot")
+        assert any(canon("NO E2EE (MC-12.3)") in r for r in rows), rows
+        assert any(canon("Charlie") in r and canon("[1]") in r for r in rows), rows
+        assert any(canon("<U+1F680>") in r for r in rows), rows
+        assert any(canon("[file lab-guide.txt") in r for r in rows), rows
+        assert any(canon("[1: ApproveTUI]") in r for r in rows), rows
+
+        # Activate inline button [1] ('1'), download media via 'd' + Enter, compose multi-line message via Shift+Enter,
+        # upload document via `/send upload-artifact.bin`, search with '/', and quit ('q').
+        vm.send_bytes(b"1")
+        on_screen_tg("Activated button [1]: tui_ok_1")
+
+        vm.send_bytes(b"d")
+        on_screen_tg("Save media to (ram: or data/):")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen_tg("Saved seed_doc_1 to ram:lab-guide.txt")
+
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen_tg("[MIND Lab] >")
+        vm.send_bytes(b"TG TUI line 1")
+        vm.hmp("sendkey shift-ret")
+        vm.serial(enter=False)
+        vm.send_bytes(b"TG TUI line 2")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen_tg("TG TUI line 2")
+
+        vm.send_bytes(b"/send upload-artifact.bin TUI doc\r")
+        on_screen_tg("Sent file upload-artifact.bin")
+
+        vm.hmp("sendkey esc")
+        vm.serial(enter=False)
+        vm.send_bytes(b"/")
+        on_screen_tg("Find in conversation:")
+        vm.send_bytes(b"Async\r")
+        on_screen_tg("Match 1/1 for 'Async'")
+        vm.send_bytes(b"q")
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.hmp("sendkey alt-w")
+        time.sleep(0.5)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since, timeout=30)
+        time.sleep(0.3)
+        vm.collect()
+        vm.output = ""
+
+        require(vm.command("sha256 ram:lab-guide.txt", timeout=30), seed_dl_sha)
+        require(vm.command("tgtxt read", timeout=30), "(no new updates)")
+
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
-        # 10. Bot token secret NEVER leaked to console/VM log or server state (MC-10.3).
+        # 11. Bot token secret NEVER leaked to console/VM log or server state (MC-10.3).
         assert "AAH_MindCoreQemuTestBotToken" not in vm.log, "bot token leaked into console/VM log"
         stub_state = json.loads(state_path.read_text())
         assert any(e.startswith("SERVED_429:sendMessage:1") for e in stub_state["events"]), stub_state
+        assert any(e.startswith("ANSWER_CALLBACK:") and "tui_ok_1" in e for e in stub_state["events"]), stub_state
         assert any(m["edited"] and m["text"] == "Edited from MIND Core" for m in stub_state["sent_messages"]), stub_state
+        assert any(m["text"] == "TG TUI line 1\nTG TUI line 2" for m in stub_state["sent_messages"]), stub_state
     finally:
         vm.close()
         (Path(tempfile.gettempdir()) / "mind-core-tgtxt.log").write_text(vm.log)
@@ -12240,8 +12461,10 @@ def tgtxt_check(args, disk):
     print("PASS: tgtxt: tgtxt on MIND Core against tests/telegram_bot_stub.py over HTTPS / TLS 1.3 (isolated parse "
           "session MC-11.11, keystore secret MC-11.9, tlsroots.pem and SPKI pin): setup + getMe, getUpdates with "
           "persisted update_offset and known chats, HTTP 429 retry_after backoff, sendMessage, editMessageText, "
-          "multipart sendDocument upload and getFile download verified by SHA-256, long-polling wait, ungranted host "
-          "refused (MC-11.6), untrusted certificate refused, and zero token leak (253-COM-0006..0007)", flush=True)
+          "multipart sendDocument upload and getFile download verified by SHA-256, long-polling wait, full-screen TUI "
+          "in wm (shared ChatScreen, unread counts, inline button callback, media download, Shift+Enter multi-line "
+          "send, /send file upload, search), ungranted host refused (MC-11.6), untrusted certificate refused, and "
+          "zero token leak (253-COM-0006..0007, 253-COM-0010)", flush=True)
 
 
 def www_check(args, disk):

@@ -110,6 +110,7 @@ class MailStore:
     SPECIAL_FLAGS = {
         "INBOX": [],
         "Sent": ["\\Sent"],
+        "Drafts": ["\\Drafts"],
         "Archive": ["\\Archive"],
         "Trash": ["\\Trash"],
     }
@@ -124,7 +125,7 @@ class MailStore:
         for email_addr in accounts:
             self.mailboxes[email_addr] = {
                 name: {"uidvalidity": idx + 1, "next_uid": 1, "messages": []}
-                for idx, name in enumerate(("INBOX", "Sent", "Archive", "Trash"))
+                for idx, name in enumerate(("INBOX", "Sent", "Drafts", "Archive", "Trash"))
             }
         self._persist_locked()
 

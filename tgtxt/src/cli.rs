@@ -23,11 +23,12 @@ pub const STAGE1_DISCLAIMER: &str =
      user accounts and Secret Chats are not part of Stage 1).";
 
 pub const USAGE: &str = "\
-tgtxt — MIND Core console Telegram Bot API client over TLS 1.3 (253-COM-0007).
+tgtxt — MIND Core Telegram Bot API client over TLS 1.3 (253-COM-0007, 253-COM-0010).
 Stage 1 notice (MC-12.3): tgtxt speaks the Telegram Bot API over TLS 1.3 without end-to-end encryption (MTProto
 user accounts and Secret Chats are not part of Stage 1).
 
 Usage:
+  tgtxt [--account <name>]                     open full-screen interactive TUI in wm (Ctrl+Alt+F5 shell window)
   tgtxt [--account <name>] setup [--server <https://host[:port]>] [--token-file <path>] [--pin <spki-sha256>]
   tgtxt [--account <name>] me
   tgtxt [--account <name>] chats
@@ -72,6 +73,7 @@ pub struct KnownChat {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
+    Tui,
     Setup {
         server: ServerEndpoint,
         token_file: Option<String>,
@@ -285,7 +287,7 @@ pub fn split(raw: &str) -> Result<Vec<String>, String> {
 
 pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String> {
     if words.is_empty() {
-        return Ok((None, Command::Help));
+        return Ok((None, Command::Tui));
     }
     let mut account: Option<String> = None;
     let mut rest: Vec<&str> = Vec::with_capacity(words.len());
@@ -310,7 +312,10 @@ pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String>
         }
     }
 
-    if rest.is_empty() || matches!(rest[0], "help" | "--help" | "-h") {
+    if rest.is_empty() {
+        return Ok((account, Command::Tui));
+    }
+    if matches!(rest[0], "help" | "--help" | "-h") {
         return Ok((account, Command::Help));
     }
     // Optional `tgtxt bot ...` compatibility prefix from issues/253 §1.
@@ -657,4 +662,176 @@ pub fn upsert_known_chat(chats: &mut Vec<KnownChat>, id: i64, kind: &str, label:
         kind: String::from(kind),
         label: String::from(label),
     });
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredMedia {
+    pub file_id: String,
+    pub default_name: String,
+    pub tag: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredButton {
+    pub number: usize,
+    pub label: String,
+    pub action: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredTgMsg {
+    pub message_id: i64,
+    pub date: u64,
+    pub edited: bool,
+    pub reply_to: Option<i64>,
+    pub sender: String,
+    pub text: String,
+    pub media: Vec<StoredMedia>,
+    pub buttons: Vec<StoredButton>,
+}
+
+fn esc_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            '|' => out.push_str("\\p"),
+            ';' => out.push_str("\\s"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unesc_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('p') => out.push('|'),
+                Some('s') => out.push(';'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub fn encode_stored_history(msgs: &[StoredTgMsg]) -> String {
+    let start = msgs.len().saturating_sub(48);
+    let mut out = String::new();
+    for m in &msgs[start..] {
+        let rep = m.reply_to.map(|r| format!("{r}")).unwrap_or_default();
+        let med_str: String = m
+            .media
+            .iter()
+            .map(|md| format!("{}|{}|{}", esc_field(&md.file_id), esc_field(&md.default_name), esc_field(&md.tag)))
+            .collect::<Vec<_>>()
+            .join(";");
+        let btn_str: String = m
+            .buttons
+            .iter()
+            .map(|b| format!("{}|{}|{}", b.number, esc_field(&b.label), esc_field(&b.action)))
+            .collect::<Vec<_>>()
+            .join(";");
+        let line = format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            m.message_id,
+            m.date,
+            m.edited as u8,
+            rep,
+            esc_field(&m.sender),
+            esc_field(&m.text),
+            med_str,
+            btn_str,
+        );
+        if out.len() + line.len() > 15_000 {
+            continue;
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
+pub fn decode_stored_history(raw: &str) -> Vec<StoredTgMsg> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 8 {
+            continue;
+        }
+        let Ok(message_id) = parts[0].parse::<i64>() else { continue };
+        let Ok(date) = parts[1].parse::<u64>() else { continue };
+        let edited = parts[2] == "1";
+        let reply_to = if parts[3].is_empty() {
+            None
+        } else {
+            parts[3].parse::<i64>().ok()
+        };
+        let sender = unesc_field(parts[4]);
+        let text = unesc_field(parts[5]);
+        let mut media = Vec::new();
+        if !parts[6].is_empty() {
+            for item in parts[6].split(';') {
+                let mp: Vec<&str> = item.split('|').collect();
+                if mp.len() == 3 {
+                    media.push(StoredMedia {
+                        file_id: unesc_field(mp[0]),
+                        default_name: unesc_field(mp[1]),
+                        tag: unesc_field(mp[2]),
+                    });
+                }
+            }
+        }
+        let mut buttons = Vec::new();
+        if !parts[7].is_empty() {
+            for item in parts[7].split(';') {
+                let bp: Vec<&str> = item.split('|').collect();
+                if bp.len() == 3 {
+                    if let Ok(number) = bp[0].parse::<usize>() {
+                        buttons.push(StoredButton {
+                            number,
+                            label: unesc_field(bp[1]),
+                            action: unesc_field(bp[2]),
+                        });
+                    }
+                }
+            }
+        }
+        out.push(StoredTgMsg {
+            message_id,
+            date,
+            edited,
+            reply_to,
+            sender,
+            text,
+            media,
+            buttons,
+        });
+    }
+    out
+}
+
+pub fn upsert_stored_msg(list: &mut Vec<StoredTgMsg>, item: StoredTgMsg) {
+    if let Some(existing) = list.iter_mut().find(|m| m.message_id == item.message_id) {
+        *existing = item;
+        return;
+    }
+    if list.len() >= 48 {
+        list.remove(0);
+    }
+    list.push(item);
 }
