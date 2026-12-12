@@ -14,6 +14,7 @@ use crate::batches::{Bus, Out, Store, BOARD_PHYS};
 use crate::dcn::{self, field::*, first_light, Output, Pattern, Pipe, Plan, PlanError, Protected, Reg, Signal, Step, Table, R, STAGES, STAGE_NAMES};
 use crate::picture;
 use crate::timing::Timing;
+use crate::{aux, dp};
 use core::fmt;
 
 /// A table's run: its wall-clock limit (the waits the VBIOS leaves unbounded end here) and the time a status wait may
@@ -232,7 +233,9 @@ pub const THIRD_SURFACE_OFFSET: u64 = 0x0240_0000;
 /// faulted at its guard page as step 3 began (boot 69, release 202611220523).
 pub const STEP3_STACK_BYTES: usize = core::mem::size_of::<Interpreter>() + core::mem::size_of::<Journal>()
     + 3 * core::mem::size_of::<Light>() + 3 * core::mem::size_of::<Plan>() + 2 * core::mem::size_of::<Store>() + 4 * picture::MAX_WIDTH
-    + 2 * core::mem::size_of::<Times>() + 2 * core::mem::size_of::<Tally>();
+    + 2 * core::mem::size_of::<Times>() + 2 * core::mem::size_of::<Tally>()
+    // A DP run's stage 8: the AUX engine as found (213-DRV-0127).
+    + core::mem::size_of::<Store>();
 /// The stack display asks for (linker.ld's PT_GNU_STACK).
 pub const STACK_BYTES: usize = 0x40000;
 const _: () = assert!(2 * STEP3_STACK_BYTES <= STACK_BYTES, "steps 3 and 4 need more stack than display asks for");
@@ -320,7 +323,7 @@ pub const HDMI_A_2: Output = Output { phy: 1, hpd: 1, encoder_id: 0x1E, connecto
 /// The board's two HDMI sockets, in the VBIOS's order.
 pub const SOCKETS: [Output; 2] = [HDMI_A_1, HDMI_A_2];
 /// An output's name in the log, Linux's connector name.
-pub fn name(o: &Output) -> &'static str { if *o == HDMI_A_1 { "HDMI-A-1" } else if *o == HDMI_A_2 { "HDMI-A-2" } else { "AN OUTPUT OFF THE BOARD" } }
+pub fn name(o: &Output) -> &'static str { if *o == HDMI_A_1 { "HDMI-A-1" } else if *o == HDMI_A_2 { "HDMI-A-2" } else { dp::name(o) } }
 /// The other HDMI socket.
 pub fn other(o: &Output) -> Option<Output> { if *o == HDMI_A_1 { Some(HDMI_A_2) } else if *o == HDMI_A_2 { Some(HDMI_A_1) } else { None } }
 /// What the survey expects when step 1 has not been read: the GOP on OTG 0 and PHY E (DP-2's path 4), step 3 on OTG 1,
@@ -540,6 +543,60 @@ pub fn prepare_beside(s: &Store, output: Output, first: &Light, timing: Timing, 
     Ok(Light::new_with(f, c, timing, signal)?.beside(&first.choice)?.with_reference(reference(s, &f, &c)).with_build(build))
 }
 
+/// The pipe a USB-C output's DP run takes (213-DRV-0127): as `assess_for` with no pipe of display's lit, else beside every
+/// one of `lits` (display's lit HDMI runs, each holding its mark) and `firmware` as found at start, as `assess_beside` for
+/// one. Its front end is the output's own letter (its DP block serves the stream), else refused.
+pub fn assess_dp(s: &Store, output: Output, firmware: Option<Firmware>, lits: &[Choice]) -> Result<(Firmware, Choice), Refusal> {
+    let (f, c) = match (firmware, lits) {
+        (_, []) => assess_for(s, output)?,
+        (None, _) => return Err(Refusal::FirmwareMoved),
+        (Some(fw), _) => assess_among(s, output, &fw, lits)?,
+    };
+    if c.pipe.dig_fe != output.phy { return Err(Refusal::NoFreeFrontEnd); }
+    Ok((f, c))
+}
+
+/// `assess_beside` for any number of display's lit pipes.
+fn assess_among(s: &Store, output: Output, firmware: &Firmware, lits: &[Choice]) -> Result<(Firmware, Choice), Refusal> {
+    if s.batches() < crate::batches::STEP3_BATCHES { return Err(Refusal::NotRead { batch: s.batches() + 1 }); }
+    if s.field(R::DmcubCntl, 0, DMCUB_ENABLE) != Some(0) && s.field(R::DmcubCntl, 0, DMCUB_SOFT_RESET) != Some(1) { return Err(Refusal::DmcubRuns); }
+    let running = |t: u8| s.field(R::OtgControl, t, OTG_CURRENT_MASTER_EN_STATE) == Some(1);
+    let marked = |t: u8| s.get(R::OtgVerticalInterrupt2Position, t).map(|v| v & 0x7FFF == RESTART_MARK);
+    let ours = |t: u8| lits.iter().any(|l| l.pipe.otg == t);
+    if !running(firmware.otg) { return Err(Refusal::FirmwareMoved); }
+    if let Some(l) = lits.iter().find(|l| !running(l.pipe.otg) || marked(l.pipe.otg) != Some(true)) { return Err(Refusal::NotMarked(l.pipe.otg)); }
+    if let Some(t) = (0..4).find(|&t| !ours(t) && marked(t) == Some(true)) { return Err(Refusal::MarkedElsewhere(t)); }
+    if let Some(t) = (0..4).find(|&t| t != firmware.otg && !ours(t) && running(t)) { return Err(Refusal::OtherRunning(t)); }
+    let enabled = |p: u8| s.field(R::DigBeEnCntl, p, DIG_ENABLE) == Some(1);
+    if !enabled(firmware.phy) { return Err(Refusal::FirmwareMoved); }
+    if enabled(output.phy) { return Err(Refusal::HdmiDriven(output)); }
+    let lit_phy = |p: u8| lits.iter().any(|l| l.output.phy == p);
+    if let Some(p) = BOARD_PHYS.iter().copied().find(|&p| enabled(p) && p != firmware.phy && !lit_phy(p)) { return Err(Refusal::OtherBackEnd(p)); }
+    if s.field(R::HpdIntStatus, output.hpd, DC_HPD_SENSE) != Some(1) { return Err(Refusal::NoMonitor(output)); }
+    let source = |t: u8| s.field(R::OptcDataSourceSelect, t, OPTC_SEG0_SRC_SEL).unwrap_or(0xF) as u8;
+    let opp_used = |o: u8| (0..4).any(|t| running(t) && source(t) == o);
+    let t = (0..4).find(|&t| !running(t) && !opp_used(t) && marked(t) != Some(true)).ok_or(Refusal::NoFreePipe)?;
+    let fe_mask = |p: u8| s.field(R::DigBeCntl, p, DIG_FE_SOURCE_SELECT).unwrap_or(0);
+    let fe_on = |d: u8| s.field(R::DigFeCntl, d, DIG_SYMCLK_FE_ON) == Some(1);
+    let fe_used = |d: u8| d == firmware.dig_fe || d == firmware.phy || lits.iter().any(|l| d == l.pipe.dig_fe || d == l.output.phy) || fe_on(d)
+        || BOARD_PHYS.iter().any(|&p| enabled(p) && fe_mask(p) & 1 << d != 0);
+    let d = Some(output.phy).filter(|&d| d < 5 && !fe_used(d)).or_else(|| (0..5).find(|&d| !fe_used(d))).ok_or(Refusal::NoFreeFrontEnd)?;
+    let powered = |n: u8| s.field(R::DomainPgStatus, 2 * n, DOMAIN_PGFSM_PWR_STATUS) == Some(PGFSM_POWER_ON);
+    let attached = [0u8, 1, 2, 3].map(|n| powered(n) && !firmware.hubps[n as usize] && !ours(n) && s.field(R::HubpCntl, n, HUBP_VTG_SEL) == Some(t as u32));
+    if let Some(n) = (0..4u8).find(|&n| attached[n as usize] && s.field(R::HubpCntl, n, HUBP_BLANK_EN) != Some(1)) { return Err(Refusal::AttachedHubp(n)); }
+    Ok((*firmware, Choice { pipe: Pipe { otg: t, opp: t, dig_fe: d }, output, attached }))
+}
+
+/// Step 3 ready for a USB-C output's DP run (213-DRV-0127): `assess_dp`'s pipe beside `lits`, the DP plan for `timing`
+/// trained from `link`, step 4's reference, and the first of `screens` clear of the firmware's surface.
+pub fn prepare_dp(s: &Store, output: Output, firmware: Option<Firmware>, lits: &[Choice], timing: Timing, link: DpLink, screens: &[Screen], build: &'static str) -> Result<Light, Refusal> {
+    let (f, c) = assess_dp(s, output, firmware, lits)?;
+    let screen = screen_for(s, &f, screens)?;
+    let mut l = Light::new_dp(f, c, timing, link)?;
+    for lit in lits { l = l.beside(lit)?; }
+    Ok(l.with_reference(reference(s, &f, &c)).with_build(build).with_screen(screen))
+}
+
 // --- the guard ---
 
 /// Why the guard refused a write: the byte offset, and whose it is.
@@ -576,9 +633,9 @@ const fn seg2(d: u32) -> u32 { (dcn::SEGMENT[2] + d) * 4 }
 
 /// The register blocks of one pipe and output, as byte ranges [start, end) of BAR 5 (dcn_2_1_0_offset.h and
 /// dpcs_2_1_0_offset.h, instance strides): OTG, ODM, VTG, OPP_PIPE and DPG, the DIG blocks of the front end and of the
-/// PHY's back end and that DIG's `DPn_DP_LINK_CNTL` and `DPn_DP_DPHY_TRAINING_PATTERN_SEL` (table 76's DISABLE zeroes
-/// both, for a TMDS output too: the off call of stage 8's undo), UNIPHY, the PHY's DPCS/RDPCS, and in DCCG the PHY's PLL
-/// resync, the OTG's pixel rate and SYMCLK.
+/// PHY's back end and both their DP blocks (table 76's DISABLE zeroes two DP registers for a TMDS output too: the off
+/// call of stage 8's undo; a DP stream writes the rest, 213-DRV-0127), UNIPHY, the PHY's DPCS/RDPCS, and in DCCG the
+/// PHY's PLL resync, the OTG's pixel rate and SYMCLK.
 fn blocks(otg: u8, opp: u8, fe: u8, phy: u8, add: &mut impl FnMut(u32, u32)) {
     let (t, o, d, p) = (otg as u32, opp as u32, fe as u32, phy as u32);
     let mut span2 = |first: u32, n: u32| add(seg2(first), seg2(first + n));
@@ -589,8 +646,10 @@ fn blocks(otg: u8, opp: u8, fe: u8, phy: u8, add: &mut impl FnMut(u32, u32)) {
     span2(0x1854 + 0x5A * o, 8);
     span2(0x2068 + 0x100 * d, 0x90);
     span2(0x2068 + 0x100 * p, 0x90);
-    span2(0x2108 + 0x100 * p, 1);
-    span2(0x2118 + 0x100 * p, 1);
+    // The DP blocks of the front end and of the back end (213-DRV-0127: a DP stream's MSA, M/N and stream control in the
+    // first, its link, training pattern and scrambler in the second; table 76 zeroes two of them for a TMDS output too).
+    span2(0x2108 + 0x100 * d, 0x60);
+    span2(0x2108 + 0x100 * p, 0x60);
     span2(0x286D + 2 * p, 2);
     span2(0x2928 + 0xD8 * p, 0xD8);
     let resync = if p < 4 { 0x40 + p } else { 0x4C };
@@ -691,6 +750,16 @@ impl Guard {
         if overlap { Err(Refusal::SharesLit) } else { Ok(self) }
     }
 
+    /// The firmware's own DP link trained again after a replug (213-DRV-0127, the maintainer's word): only the DP blocks of
+    /// its front end `fe` and of PHY `phy`'s back end, that PHY's UNIPHY and DPCS/RDPCS block (table 76's drive); nothing
+    /// of its OTG, OPP, HUBP, DPP or MPC, nor of its DIG blocks.
+    pub fn relink(fe: u8, phy: u8) -> Guard {
+        let mut g = Guard { allow: [(0, 0); 16], allows: 0, deny: [(0, 0); 32], denies: 0, late: [(0, 0); 4], other: [(0, 0); 16], others: 0, lit: [(0, 0); LITS], lits: 0 };
+        let (d, p) = (fe as u32, phy as u32);
+        for (a, b) in [(0x2108 + 0x100 * d, 0x60), (0x2108 + 0x100 * p, 0x60), (0x286D + 2 * p, 2), (0x2928 + 0xD8 * p, 0xD8)] { g.allow[g.allows] = (seg2(a), seg2(a + b)); g.allows += 1; }
+        g
+    }
+
     /// A write to `reg` in stage `n`: as `check`, and from stage 11 pipe 1's HUBP, DPP, MPCC and output mux too.
     pub fn check_at(&self, reg: Reg, n: u8) -> Result<Writable, Refused> {
         match self.check(reg) {
@@ -770,6 +839,11 @@ impl Watch {
         for r in [R::HubpreqPrimarySurfaceAddress, R::HubpreqPrimarySurfaceAddressHigh, R::HubpSurfaceConfig, R::HubpreqSurfacePitch, R::HubpCntl] { push(r, lit.pipe.otg); }
         w
     }
+    /// This watch with `lit`'s pipe read too, as far as it has room.
+    pub fn and(mut self, lit: &Choice) -> Watch {
+        for (r, i, reg) in Watch::pipe(lit).regs.into_iter().flatten() { if self.len < WATCH { self.regs[self.len] = Some((r, i, reg)); self.len += 1; } }
+        self
+    }
     /// No register: a run with no other pipe lit beside it.
     pub fn none() -> Watch { Watch { regs: [None; WATCH], len: 0 } }
     /// The DCHUBP_CNTL of each HUBP that follows step 3's timing generator.
@@ -820,6 +894,10 @@ impl Journal {
     }
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
+    /// Whether stage `n` has journaled `w` already.
+    fn has(&self, w: Writable, n: u8) -> bool { self.items[..self.len].iter().flatten().any(|(x, _, s)| *x == w && *s == n) }
+    /// How many writes of the register at byte `offset` are journaled.
+    pub fn entries(&self, offset: u32) -> usize { self.items[..self.len].iter().flatten().filter(|(x, _, _)| x.reg().offset() == offset).count() }
 }
 
 // --- names in the log ---
@@ -886,7 +964,14 @@ pub struct Light {
     pub lit: Option<Choice>, beside: Watch,
     /// The driver screen its picture goes to (213-DRV-0113).
     pub screen: Screen,
+    /// A USB-C output's DisplayPort run (213-DRV-0127): its AUX line, the sink's capabilities and the first link.
+    pub dp: Option<DpLink>,
 }
+
+/// What a DP run trains with (213-DRV-0127): the output's AUX line, the sink's DPCD capabilities, the alternate mode and
+/// the link training starts at (`dp::first_link`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DpLink { pub line: aux::Line, pub caps: dp::Caps, pub alt: dp::AltMode, pub link: dp::Link }
 
 impl Light {
     pub fn new(firmware: Firmware, choice: Choice, timing: Timing) -> Result<Light, Refusal> { Light::new_with(firmware, choice, timing, Signal::Dvi) }
@@ -900,13 +985,29 @@ impl Light {
         let surface = picture::Size::for_mode(timing.h_active as usize, timing.v_active as usize);
         if surface.bytes() > SURFACE_BYTES || surface.width > picture::MAX_WIDTH { return Err(Refusal::Surface { bytes: surface.bytes() }); }
         Ok(Light { firmware, choice, timing, signal, surface, plan, starts, guard, watch: Watch::of(&firmware), attached: Watch::attached(&choice), reference: None, build: "UNKNOWN", watch_frames: WATCH_FRAMES,
-                   lit: None, beside: Watch::none(), screen: Screen::Second })
+                   lit: None, beside: Watch::none(), screen: Screen::Second, dp: None })
+    }
+    /// A USB-C output's DP run (213-DRV-0127): stages 1 to 8 as `dp::light_plan` has them at `link.link`, stage 8 ending
+    /// in the link's training and the unblank (`Step::Train`), then step 4's stages as an HDMI run's.
+    pub fn new_dp(firmware: Firmware, choice: Choice, timing: Timing, link: DpLink) -> Result<Light, Refusal> {
+        let guard = Guard::new(&firmware, &choice)?;
+        let mut plan = dp::light_plan(choice.pipe, choice.output, &timing, link.link, Pattern::ColorSquares, firmware.protected()).map_err(Refusal::Plan)?.before;
+        plan.push(Step::Train).map_err(Refusal::Plan)?;
+        dcn::second_pipe(&mut plan).map_err(Refusal::Plan)?;
+        let mut starts = [plan.len(); STAGES as usize + 1];
+        for (i, s) in plan.steps().enumerate() { if let Step::Begin(n) = s { if (1..=STAGES).contains(&n) { starts[n as usize - 1] = i + 1; } } }
+        let surface = picture::Size::for_mode(timing.h_active as usize, timing.v_active as usize);
+        if surface.bytes() > SURFACE_BYTES || surface.width > picture::MAX_WIDTH { return Err(Refusal::Surface { bytes: surface.bytes() }); }
+        Ok(Light { firmware, choice, timing, signal: Signal::Dvi, surface, plan, starts, guard, watch: Watch::of(&firmware), attached: Watch::attached(&choice), reference: None,
+                   build: "UNKNOWN", watch_frames: WATCH_FRAMES, lit: None, beside: Watch::none(), screen: Screen::Second, dp: Some(link) })
     }
     /// Beside `lit`, the pipe display has lit already (213-DRV-0113): its blocks refused to this run, its registers read after
     /// each stage.
     pub fn beside(mut self, lit: &Choice) -> Result<Light, Refusal> {
         self.guard = self.guard.beside(lit)?;
-        (self.lit, self.beside) = (Some(*lit), Watch::pipe(lit));
+        // A DP run beside two lit pipes reads both (213-DRV-0127); the first is the one named and checked for underflows.
+        let watch = if self.lit.is_some() { self.beside.and(lit) } else { Watch::pipe(lit) };
+        (self.lit, self.beside) = (Some(self.lit.unwrap_or(*lit)), watch);
         Ok(self)
     }
     /// This lit run's guard refusing the blocks of `other`, a run display lights beside it (213-DRV-0113).
@@ -945,6 +1046,11 @@ impl Light {
     /// with pixel clock 0, as Display Core's clock-source power-down calls it), the PHY for stage 8 (table 76's DISABLE).
     pub fn off_call(&self, n: u8) -> Option<Table> {
         let (o, d) = (self.choice.output, self.choice.pipe.dig_fe);
+        // A DP run's pixel clock is its OTG's DTO, whose writes are restored; its PHY off in DP mode, as `dp::off_plan`.
+        if self.dp.is_some() {
+            return (n == 8).then_some(Table::DigTransmitter { phy: o.phy, action: dcn::TRANSMITTER_DISABLE, mode: dp::ENCODER_MODE_DP, lanes: 0, symclk_10khz: 0,
+                hpd_sel: o.hpd + 1, dig_fe_sel: 0, connector_id: o.connector_id });
+        }
         match n {
             2 => Some(Table::SetPixelClock { pixclk_100hz: 0, pll_id: dcn::COMBOPHY_PLL0 + o.phy, encoder_id: 0, encoder_mode: 0, crtc_id: 0xFF, deep_color: 0, misc: 0x01 }),
             8 => Some(Table::DigTransmitter { phy: o.phy, action: dcn::TRANSMITTER_DISABLE, mode: dcn::ENCODER_MODE_DVI, lanes: 0, symclk_10khz: 0, hpd_sel: o.hpd + 1, dig_fe_sel: 1 << d, connector_id: o.connector_id }),
@@ -964,7 +1070,11 @@ impl Light {
         out.note(format_args!("S0 STEP 3'S PIPE: OTG{} OPP{} DIG {} FRONT END, PHY {} ({}), HPD {}; MODE {}x{} AT {} MHZ IN {} SIGNALLING (CTA VIC {})",
             c.pipe.otg, c.pipe.opp, LETTERS[c.pipe.dig_fe as usize], LETTERS[c.output.phy as usize], name(&c.output), c.output.hpd + 1,
             self.timing.h_active, self.timing.v_active, self.timing.pixel_khz as f32 / 1000.0,
-            match self.signal { Signal::Dvi => "DVI", Signal::Hdmi => "HDMI" }, crate::timing::vic_of(&self.timing).unwrap_or(0)));
+            match (self.dp, self.signal) { (Some(_), _) => "DISPLAYPORT", (_, Signal::Dvi) => "DVI", (_, Signal::Hdmi) => "HDMI" }, crate::timing::vic_of(&self.timing).unwrap_or(0)));
+        if let Some(l) = self.dp {
+            out.note(format_args!("S0 THE LINK OVER {}: THE SINK AT MOST {} x {} LANES, THE ALTERNATE MODE {} LANES; TRAINED FROM {} x {}, FALLING BACK WHILE A LINK CARRIES {} KHZ",
+                l.line.name, dp::rate_name(l.caps.max_rate), l.caps.max_lanes, l.alt.lanes(), dp::rate_name(l.link.rate), l.link.lanes, self.timing.pixel_khz));
+        }
         for n in (0..4u8).filter(|&n| c.attached[n as usize]) {
             out.line(format_args!("S0 HUBP{} FOLLOWS OTG{}, POWERED AND BLANKED: NEVER WRITTEN, ITS DCHUBP_CNTL READ AFTER EACH STAGE FROM {} ON", n, c.pipe.otg, ATTACHED_FROM));
         }
@@ -999,6 +1109,8 @@ impl Light {
             Step::Offer => out.line(format_args!("S{} {} OFFER THE SURFACE TO THE COMPOSITOR AS THE SECOND SCREEN: {}x{}, PITCH {} BYTES, BGR (DISPLAY.WIT 1.3); UNDO: SCREEN_GONE FIRST",
                 n, verb, self.surface.width, self.surface.height, self.surface.pitch * 4)),
             Step::Hold { us } => out.line(format_args!("S{} {} HOLD IT {} US", n, verb, us)),
+            Step::Train => out.line(format_args!("S{} {} TRAIN THE LINK OVER {} (TPS1, THEN TPS{}), FALL BACK TO A SLOWER LINK WHILE ONE CARRIES THE MODE; THEN THE SOURCE IN VIDEO AND THE STREAM UNBLANKED",
+                n, verb, self.dp.map_or("AUX", |l| l.line.name), self.dp.map_or(2, |l| dp::Pattern::for_eq(&l.caps).select() + 1))),
             Step::Late | Step::Begin(_) => {}
         }
     }
@@ -1083,6 +1195,28 @@ pub enum Failure {
     /// The pipe display has lit beside this run changed (213-DRV-0113).
     LitChanged { offset: u32, before: u32, after: u32 },
     JournalFull,
+    /// A DP run's link (213-DRV-0127): training at this rate and lane count failed, and no fallback carries the mode.
+    Link { rate: u8, lanes: u8, why: LinkFail },
+}
+
+/// How a DP link's training failed (213-DRV-0127).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkFail {
+    /// An AUX transfer failed, or the engine was not had.
+    Aux(aux::Failure),
+    ClockRecovery { tries: u32, swing: u8, lanes: [u8; 2] },
+    ClockRecoveryLost { tries: u32, lanes: [u8; 2] },
+    Equalization { tries: u32, lanes: [u8; 2] },
+}
+impl fmt::Display for LinkFail {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            LinkFail::Aux(why) => write!(f, "AN AUX TRANSFER: {:?}", why),
+            LinkFail::ClockRecovery { tries, swing, lanes } => write!(f, "CLOCK RECOVERY DID NOT LOCK IN {} TRIES (SWING {}, LANES {:02X}{:02X})", tries, swing, lanes[0], lanes[1]),
+            LinkFail::ClockRecoveryLost { tries, lanes } => write!(f, "EQUALIZATION LOST CLOCK RECOVERY AT TRY {} (LANES {:02X}{:02X})", tries, lanes[0], lanes[1]),
+            LinkFail::Equalization { tries, lanes } => write!(f, "EQUALIZATION DID NOT END IN {} TRIES (LANES {:02X}{:02X})", tries, lanes[0], lanes[1]),
+        }
+    }
 }
 
 impl Failure {
@@ -1119,6 +1253,7 @@ impl fmt::Display for Failure {
             Failure::LitChanged { offset, before, after } => write!(f, "THE OTHER LIT PIPE'S {:05X} CHANGED FROM {:08X} TO {:08X}", offset, before, after),
             Failure::Refused(Refused::Lit(o)) => write!(f, "A WRITE TO THE OTHER LIT PIPE'S {:05X} WAS REFUSED", o),
             Failure::JournalFull => f.write_str("MORE WRITES THAN THE UNDO CAN HOLD"),
+            Failure::Link { rate, lanes, why } => write!(f, "THE LINK AT {} x {} LANES: {}; NO SLOWER LINK CARRIES THE MODE", dp::rate_name(*rate), lanes, why),
         }
     }
 }
@@ -1153,6 +1288,8 @@ pub struct Tally {
     /// Stage 15's watch: its frames, its time, the longest gap between two reads and the frame it came before.
     pub watch: Option<(u32, u64, u64, u32)>,
     pub offered: bool,
+    /// A DP run's stage 8 (213-DRV-0127): the link trained, and how many links were tried.
+    pub trained: Option<(dp::Trained, u8)>,
 }
 
 /// Step 3's times (213-DRV-0098), from its run's start: each stage's own time (its writes, waits, tables and the checks
@@ -1164,6 +1301,8 @@ pub struct Times {
     pub stages_us: [u64; STAGES as usize],
     pub tables_us: u64, pub waits_us: u64, pub count_us: u64, pub watch_us: u64,
     pub offered_us: Option<u64>, pub total_us: u64,
+    /// A DP run's link as trained (213-DRV-0127).
+    pub trained: Option<dp::Trained>,
 }
 
 /// A stage's line in either order: done, the firmware's pipe unchanged, its time, and what it did.
@@ -1192,6 +1331,9 @@ impl fmt::Display for Done<'_> {
         match t.read_back { Some(true) => f.write_str(", THE PITCH READ BACK AS WRITTEN")?, Some(false) => f.write_str(", THE PITCH READ BACK NOT AS WRITTEN")?, None => {} }
         if let Some((frames, us, gap, at)) = t.watch { write!(f, ", WATCHED {} FRAMES IN {} MS CLEAN, LONGEST GAP {} US AT FRAME {}", frames, us / 1000, gap, at)?; }
         if t.offered { write!(f, ", OFFERED {}x{} PITCH {}", l.surface.width, l.surface.height, l.surface.pitch * 4)?; }
+        if let Some((tr, links)) = t.trained {
+            write!(f, ", TRAINED {} x{} (LINK {}, CR {} EQ {})", dp::rate_name(tr.link.rate), tr.link.lanes, links, tr.cr_tries, tr.eq_tries)?;
+        }
         Ok(())
     }
 }
@@ -1216,6 +1358,10 @@ struct Adapter<'a, E: Engine> {
     tag: (char, u8, u8), record: bool, writes: u32, refused: Option<Refused>, unreadable: Option<u32>, full: bool, log_us: u64,
     /// Writes left unmade: table 12's of a register off the route that held their value already (213-DRV-0112).
     left: u32,
+    /// A register's first value only journaled (a DP link's training, 213-DRV-0127).
+    once: bool,
+    /// A DP run's or a DP link's (213-DRV-0127).
+    dp: bool,
 }
 
 impl<E: Engine> atom::Machine for Adapter<'_, E> {
@@ -1223,12 +1369,14 @@ impl<E: Engine> atom::Machine for Adapter<'_, E> {
     fn write(&mut self, reg: Reg, value: u32) -> bool {
         let w = match self.guard.check(reg) {
             Ok(w) => w,
-            // PHY A the firmware's too (213-DRV-0126): left where it holds the value, never written.
-            Err(Refused::OffRoute(o) | Refused::Lit(o) | Refused::Firmware(o)) if o == TABLE12_SETS_FOR_EVERY_PHY && self.tag.2 == dcn::TABLE_SETPIXELCLOCK => return self.leave(reg, value),
+            // PHY A the firmware's too (213-DRV-0126): left where it holds the value, never written. Table 76 sets it as well
+            // on a DP run (213-DRV-0127, on PHY E), not on an HDMI one.
+            Err(Refused::OffRoute(o) | Refused::Lit(o) | Refused::Firmware(o))
+                if o == TABLE12_SETS_FOR_EVERY_PHY && (self.tag.2 == dcn::TABLE_SETPIXELCLOCK || (self.dp && self.tag.2 == dcn::TABLE_DIG1TRANSMITTERCONTROL)) => return self.leave(reg, value),
             Err(r) => { self.refused = Some(r); return false; }
         };
         let Some(old) = self.engine.read(reg) else { self.unreadable = Some(reg.offset()); return false };
-        if self.record && !self.journal.push(w, old, self.tag.1) { self.full = true; return false; }
+        if self.record && !(self.once && self.journal.has(w, self.tag.1)) && !self.journal.push(w, old, self.tag.1) { self.full = true; return false; }
         self.engine.write(w, value);
         self.writes += 1;
         let t0 = self.engine.now_us();
@@ -1241,8 +1389,8 @@ impl<E: Engine> atom::Machine for Adapter<'_, E> {
 }
 
 impl<E: Engine> Adapter<'_, E> {
-    // Table 12's write of PHY A's FUSE0 on another output's route: not made when the register holds the value already,
-    // so that PHY A is not written; refused when it would change it.
+    // Table 12's (or DP table 76's) write of PHY A's FUSE0 on another output's route: not made when the register holds the
+    // value already, so that PHY A is not written; refused when it would change it.
     fn leave(&mut self, reg: Reg, value: u32) -> bool {
         let Some(old) = self.engine.read(reg) else { self.unreadable = Some(reg.offset()); return false };
         let t0 = self.engine.now_us();
@@ -1264,10 +1412,15 @@ impl<E: Engine> Adapter<'_, E> {
 
 /// Runs table `t` for stage `n`; `record` journals its writes for the undo.
 fn call<E: Engine>(light: &Light, e: &mut E, interp: &mut Interpreter, journal: &mut Journal, t: Table, prefix: char, n: u8, record: bool, out: &mut dyn Out) -> Result<TableRun, Failure> {
+    call_with(&light.guard, e, interp, journal, t, prefix, n, record, false, light.dp.is_some(), out)
+}
+
+/// `call` through `guard`; `once` journals a register's first value only.
+fn call_with<E: Engine>(guard: &Guard, e: &mut E, interp: &mut Interpreter, journal: &mut Journal, t: Table, prefix: char, n: u8, record: bool, once: bool, dp: bool, out: &mut dyn Out) -> Result<TableRun, Failure> {
     let (p, len) = t.parameters();
     out.line(format_args!("{}{} RUNNING TABLE {} ({}) NOW", prefix, n, t.index(), table_name(t.index())));
     let begin = e.now_us();
-    let mut a = Adapter { engine: e, guard: &light.guard, journal, out, tag: (prefix, n, t.index()), record, writes: 0, refused: None, unreadable: None, full: false, log_us: 0, left: 0 };
+    let mut a = Adapter { engine: e, guard, journal, out, tag: (prefix, n, t.index()), record, writes: 0, refused: None, unreadable: None, full: false, log_us: 0, left: 0, once, dp };
     interp.set_time_limit(TABLE_TIME_LIMIT_US);
     let result = interp.run(t.index(), &p[..len], &mut a);
     let (writes, refused, unreadable, full, log_us, left) = (a.writes, a.refused, a.unreadable, a.full, a.log_us, a.left);
@@ -1383,10 +1536,196 @@ fn stage<E: Engine>(light: &Light, e: &mut E, interp: &mut Interpreter, journal:
             }
             // No line: in the survey's order the write before it is followed by its own.
             Step::Hold { us } => e.delay_us(us),
+            Step::Train => tally.trained = Some(train_stage(light, e, interp, journal, n, out)?),
             Step::Late | Step::Begin(_) => {}
         }
     }
     Ok(tally)
+}
+
+/// A plan's updates, waits and holds for stage `n` through the guard into the journal, each logged; `once` journals a
+/// register's first value only (training writes the same registers many times, 213-DRV-0127).
+fn steps_of<E: Engine>(guard: &Guard, e: &mut E, mut journal: Option<&mut Journal>, n: u8, plan: &Plan, once: bool, out: &mut dyn Out) -> Result<u32, Failure> {
+    let mut writes = 0;
+    for step in plan.steps() {
+        match step {
+            Step::Update { reg, mask, value } => {
+                let w = guard.check_at(reg, n).map_err(Failure::Refused)?;
+                let old = read(e, reg)?;
+                let new = (old & !mask) | value;
+                if let Some(j) = journal.as_deref_mut() { if !(once && j.has(w, n)) && !j.push(w, old, n) { return Err(Failure::JournalFull); } }
+                e.write(w, new);
+                writes += 1;
+                out.line(format_args!("S{} WROTE {} = {:08X} (WAS {:08X})", n, Name(reg), new, old));
+            }
+            Step::Wait { reg, mask, value, timeout_us } => {
+                let start = e.now_us();
+                while read(e, reg)? & mask != value {
+                    if e.now_us().saturating_sub(start) > timeout_us as u64 { return Err(Failure::Timeout(reg.offset())); }
+                    e.delay_us(POLL_US);
+                }
+                out.line(format_args!("S{} {} SHOWED ITS STATUS IN {} US", n, Name(reg), e.now_us().saturating_sub(start)));
+            }
+            Step::Hold { us } => e.delay_us(us),
+            _ => {}
+        }
+    }
+    Ok(writes)
+}
+
+/// Training's source on a DP run (213-DRV-0127): the sink's DPCD through the held AUX engine; the pattern through the
+/// guard into the journal; the drive by table 76's SETUP_VSEMPH, its writes journaled once each.
+struct Source<'s, 'a, 'i, E: Engine> { a: &'s mut aux::Aux<'a, E>, guard: &'s Guard, interp: &'s mut Interpreter<'i>, journal: &'s mut Journal, n: u8, output: Output, link: dp::Link }
+
+/// Why a training step failed: a transfer, or a write of the source's.
+#[derive(Clone, Copy, Debug)]
+enum Io { Aux(aux::Failure), Source(Failure) }
+
+impl<E: Engine> dp::Training for Source<'_, '_, '_, E> {
+    type Error = Io;
+    fn dpcd_read(&mut self, address: u32, buf: &mut [u8]) -> Result<(), Io> { self.a.dpcd_read(address, buf).map_err(Io::Aux) }
+    fn dpcd_write(&mut self, address: u32, data: &[u8]) -> Result<(), Io> { self.a.dpcd_write(address, data).map_err(Io::Aux) }
+    fn pattern(&mut self, p: dp::Pattern) -> Result<(), Io> {
+        let plan = dp::pattern_plan(self.output.phy, p).map_err(|_| Io::Source(Failure::PlanFull))?;
+        let (e, out) = self.a.parts();
+        steps_of(self.guard, e, Some(&mut *self.journal), self.n, &plan, true, out).map(|_| ()).map_err(Io::Source)
+    }
+    fn drive(&mut self, d: dp::Drive) -> Result<(), Io> {
+        let (e, out) = self.a.parts();
+        call_with(self.guard, e, self.interp, self.journal, dp::drive_call(&self.output, &self.link, d), 'S', self.n, true, true, true, out).map(|_| ()).map_err(Io::Source)
+    }
+    fn wait_us(&mut self, us: u32) { self.a.parts().0.delay_us(us) }
+}
+
+/// Stage 8's training on a DP run (213-DRV-0127), the PHY enabled at the first link: the sink set to D0 and the link
+/// trained over the output's AUX line as Display Core trains it; after a training that fails, the PHY turned off, its
+/// lanes and table 76's enable at the fallback link (`dp::fallback`) while one carries the mode, at most `dp::MAX_LINKS`;
+/// then the source in video and the stream unblanked at the link trained. The AUX engine is given back as found after
+/// each training. What it trained, and how many links it tried.
+fn train_stage<E: Engine>(light: &Light, e: &mut E, interp: &mut Interpreter, journal: &mut Journal, n: u8, out: &mut dyn Out) -> Result<(dp::Trained, u8), Failure> {
+    let Some(l) = light.dp else { return Err(Failure::NoReference) };
+    let (o, d) = (light.choice.output, light.choice.pipe.dig_fe);
+    let line = l.line;
+    // The engine as it is now: the session gives it back so.
+    let mut store = Store::default();
+    for (r, i) in [(R::AuxArbControl, line.engine), (R::AuxControl, line.engine), (R::AuxSwControl, line.engine), (line.pads, 0), (R::DcGpioAuxCtrl5, 0), (R::HpdIntStatus, line.hpd)] {
+        let x = r.at(i).ok_or(Failure::NoReference)?;
+        store.set(r, i, read(e, x)?);
+    }
+    let mut link = l.link;
+    for k in 1..=dp::MAX_LINKS as u8 {
+        if k > 1 {
+            // The PHY again at the slower link (perform_link_training_with_retries: the link disabled, then enabled).
+            out.line(format_args!("S{} THE PHY OFF, THEN ON AGAIN AT {} x {}", n, dp::rate_name(link.rate), link.lanes));
+            let off = light.off_call(8).ok_or(Failure::NoReference)?;
+            call_with(&light.guard, e, interp, journal, off, 'S', n, true, true, true, out)?;
+            let mut lanes = Plan::default();
+            lanes.update(R::DpConfig.at(o.phy).ok_or(Failure::NoReference)?, &[(DP_UDI_LANES, link.lanes as u32 - 1)]).map_err(|_| Failure::PlanFull)?;
+            steps_of(&light.guard, e, Some(&mut *journal), n, &lanes, true, out)?;
+            let on = Table::DigTransmitter { phy: o.phy, action: dcn::TRANSMITTER_ENABLE, mode: dp::ENCODER_MODE_DP, lanes: link.lanes, symclk_10khz: link.symclk_10khz(),
+                hpd_sel: o.hpd + 1, dig_fe_sel: 1 << d, connector_id: o.connector_id };
+            call_with(&light.guard, e, interp, journal, on, 'S', n, true, true, true, out)?;
+        }
+        out.line(format_args!("S{} TRAINING AT {} x {} OVER {} (LINK {} OF AT MOST {})", n, dp::rate_name(link.rate), link.lanes, line.name, k, dp::MAX_LINKS));
+        let guard = &light.guard;
+        let (r, sess) = aux::session(line, &store, e, out, |a| {
+            a.dpcd_write(dp::dpcd::SET_POWER, &[dp::dpcd::POWER_D0])?;
+            let mut src = Source { a, guard, interp: &mut *interp, journal: &mut *journal, n, output: o, link };
+            Ok(dp::train(&mut src, link, &l.caps))
+        });
+        out.line(format_args!("S{} {}: {} REQUESTS, {} DEFERS, {} RETRIES IN {} US; THE ENGINE GIVEN BACK, {} OF {} REGISTERS AS FOUND",
+            n, line.name, sess.requests, sess.defers, sess.retries, sess.us, sess.same, line.restored().len()));
+        let fail = |why| Failure::Link { rate: link.rate, lanes: link.lanes, why };
+        let te = match r {
+            Err(why) | Ok(Err(dp::TrainError::Io(Io::Aux(why)))) => return Err(fail(LinkFail::Aux(why))),
+            Ok(Err(dp::TrainError::Io(Io::Source(f)))) => return Err(f),
+            Ok(Ok(t)) => {
+                out.line(format_args!("S{} TRAINED AT {} x {}: CLOCK RECOVERY IN {} TRIES, EQUALIZATION IN {} WITH TPS{}; SWING {} PRE-EMPHASIS {}", n, dp::rate_name(t.link.rate),
+                    t.link.lanes, t.cr_tries, t.eq_tries, t.pattern.select() + 1, t.drive.swing, t.drive.emphasis));
+                let unblank = dp::unblank_plan(d, o.phy, &light.timing, &t.link).map_err(|_| Failure::PlanFull)?;
+                steps_of(&light.guard, e, Some(&mut *journal), n, &unblank, false, out)?;
+                return Ok((t, k));
+            }
+            Ok(Err(te)) => te,
+        };
+        let why = match te {
+            dp::TrainError::ClockRecovery { tries, drive, status } => LinkFail::ClockRecovery { tries, swing: drive.swing, lanes: status.lanes },
+            dp::TrainError::ClockRecoveryLost { tries, status } => LinkFail::ClockRecoveryLost { tries, lanes: status.lanes },
+            dp::TrainError::Equalization { tries, status } => LinkFail::Equalization { tries, lanes: status.lanes },
+            dp::TrainError::Io(_) => return Err(Failure::NoReference),
+        };
+        let next = te.fail().and_then(|f| dp::fallback(link, l.link, f)).filter(|x| dp::carries(x, light.timing.pixel_khz));
+        out.note(format_args!("S{} NOT TRAINED AT {} x {}: {}; {}", n, dp::rate_name(link.rate), link.lanes, why,
+            FallTo(next)));
+        match next { Some(x) => link = x, None => return Err(fail(why)) }
+    }
+    Err(Failure::Link { rate: link.rate, lanes: link.lanes, why: LinkFail::Equalization { tries: 0, lanes: [0; 2] } })
+}
+
+/// The firmware's own DP link trained again after its sink was plugged in again (213-DRV-0127; the maintainer's long-standing
+/// wish, recorded 2026-12-12): its stream stopped, the link trained at `link` (the one it had at start) over `line` with
+/// table 76's drive, then the source in video and the stream on again. Only `Guard::relink`'s registers are written: the
+/// DP blocks, the PHY's drive; the firmware's OTG, OPP, HUBP, DPP and MPC never. A failure puts every register written back
+/// as it was, last first (the PHY's control register bus aside), and the screen stays dark. The link trained.
+pub fn relink<E: Engine>(output: Output, fe: u8, line: aux::Line, caps: &dp::Caps, link: dp::Link, e: &mut E, interp: &mut Interpreter, out: &mut dyn Out) -> Result<dp::Trained, Failure> {
+    let guard = Guard::relink(fe, output.phy);
+    let mut journal = Journal::default();
+    let n = 8;
+    let result = relink_steps(&guard, output, fe, line, caps, link, e, interp, &mut journal, out);
+    if result.is_err() {
+        let p = output.phy as u32;
+        let (cr_addr, cr_data) = (seg2(0x2934 + 0xD8 * p), seg2(0x2935 + 0xD8 * p));
+        let mut i = journal.len;
+        let mut restored = 0;
+        while i > 0 {
+            i -= 1;
+            let Some((w, old, _)) = journal.items[i] else { continue };
+            if w.reg().offset() == cr_addr || w.reg().offset() == cr_data { continue; }
+            e.write(w, old);
+            restored += 1;
+        }
+        out.line(format_args!("U{} THE RETRAINING'S {} WRITES PUT BACK AS FOUND", n, restored));
+    }
+    result
+}
+
+fn relink_steps<E: Engine>(guard: &Guard, o: Output, fe: u8, line: aux::Line, caps: &dp::Caps, link: dp::Link, e: &mut E, interp: &mut Interpreter, journal: &mut Journal, out: &mut dyn Out) -> Result<dp::Trained, Failure> {
+    let n = 8;
+    let blank = dp::blank_plan(fe).map_err(|_| Failure::PlanFull)?;
+    steps_of(guard, e, Some(&mut *journal), n, &blank, true, out)?;
+    let mut store = Store::default();
+    for (r, i) in [(R::AuxArbControl, line.engine), (R::AuxControl, line.engine), (R::AuxSwControl, line.engine), (line.pads, 0), (R::DcGpioAuxCtrl5, 0), (R::HpdIntStatus, line.hpd)] {
+        let x = r.at(i).ok_or(Failure::NoReference)?;
+        store.set(r, i, read(e, x)?);
+    }
+    let (r, sess) = aux::session(line, &store, e, out, |a| {
+        a.dpcd_write(dp::dpcd::SET_POWER, &[dp::dpcd::POWER_D0])?;
+        let mut src = Source { a, guard, interp: &mut *interp, journal: &mut *journal, n, output: o, link };
+        Ok(dp::train(&mut src, link, caps))
+    });
+    out.line(format_args!("S{} {}: {} REQUESTS, {} DEFERS, {} RETRIES IN {} US; THE ENGINE GIVEN BACK, {} OF {} REGISTERS AS FOUND",
+        n, line.name, sess.requests, sess.defers, sess.retries, sess.us, sess.same, line.restored().len()));
+    let fail = |why| Failure::Link { rate: link.rate, lanes: link.lanes, why };
+    let t = match r {
+        Err(why) | Ok(Err(dp::TrainError::Io(Io::Aux(why)))) => return Err(fail(LinkFail::Aux(why))),
+        Ok(Err(dp::TrainError::Io(Io::Source(f)))) => return Err(f),
+        Ok(Err(dp::TrainError::ClockRecovery { tries, drive, status })) => return Err(fail(LinkFail::ClockRecovery { tries, swing: drive.swing, lanes: status.lanes })),
+        Ok(Err(dp::TrainError::ClockRecoveryLost { tries, status })) => return Err(fail(LinkFail::ClockRecoveryLost { tries, lanes: status.lanes })),
+        Ok(Err(dp::TrainError::Equalization { tries, status })) => return Err(fail(LinkFail::Equalization { tries, lanes: status.lanes })),
+        Ok(Ok(t)) => t,
+    };
+    let mut on = dp::passthrough_plan(o.phy).map_err(|_| Failure::PlanFull)?;
+    dp::restream(&mut on, fe).map_err(|_| Failure::PlanFull)?;
+    steps_of(guard, e, Some(&mut *journal), n, &on, true, out)?;
+    Ok(t)
+}
+
+// The fallback a failed training goes to, at the end of its line.
+struct FallTo(Option<dp::Link>);
+impl fmt::Display for FallTo {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.0 { Some(l) => write!(f, "FALLING BACK TO {} x {}", dp::rate_name(l.rate), l.lanes), None => f.write_str("NO SLOWER LINK CARRIES THE MODE") }
+    }
 }
 
 /// The pipe lit beside a run (`q`): a new underflow or request timeout on it since `was` (213-DRV-0113).
@@ -1715,6 +2054,9 @@ fn draw_stage<E: Engine>(light: &Light, e: &mut E, n: u8, out: &mut dyn Out) -> 
 fn undo<E: Engine>(light: &Light, e: &mut E, interp: &mut Interpreter, journal: &mut Journal, n: u8, at_once: bool, out: &mut dyn Out) -> bool {
     let p = light.choice.output.phy as u32;
     let (cr_addr, cr_data) = (seg2(0x2934 + 0xD8 * p), seg2(0x2935 + 0xD8 * p));
+    // A DP run's PHY is given back as Display Core gives it, by its own two bits, never by an old value of its alternate
+    // mode's register, which the platform writes (213-DRV-0127).
+    let cntl6 = light.dp.and(R::RdpcsPhyCntl6.at(light.choice.output.phy)).map(|r| r.offset()).unwrap_or(u32::MAX);
     // At once (an underflow): the stage's own writes put back, last first, before any line is logged.
     let mut i = journal.len;
     while at_once && i > 0 {
@@ -1723,6 +2065,16 @@ fn undo<E: Engine>(light: &Light, e: &mut E, interp: &mut Interpreter, journal: 
         if stage == n && w.reg().offset() != cr_addr && w.reg().offset() != cr_data { e.write(w, old); }
     }
     let (mut off, mut wrong) = (Journal::default(), false);
+    // A DP run's stream, when on, stopped before its PHY goes off (`enc1_stream_encoder_dp_blank`), bounded: only the
+    // unblank turns it on, and that journaled both registers it writes, which the restore below puts back.
+    let stream = R::DpVidStreamCntl.at(light.choice.pipe.dig_fe).and_then(|r| e.read(r)).map(|v| DP_VID_STREAM_ENABLE.get(v) == 1);
+    if n == 8 && light.dp.is_some() && stream == Some(true) {
+        let blank = dp::blank_plan(light.choice.pipe.dig_fe).map_err(|_| Failure::PlanFull);
+        if let Err(why) = blank.and_then(|b| steps_of(&light.guard, e, None, n, &b, false, out)) {
+            out.line(format_args!("U{} THE STREAM NOT SEEN STOPPED ({}); THE PHY TURNED OFF ANYWAY", n, why));
+            wrong = true;
+        }
+    }
     if let Some(t) = light.off_call(n) {
         if let Err(why) = call(light, e, interp, &mut off, t, 'U', n, true, out) {
             out.line(format_args!("U{} TABLE {} STOPPED ({}); RESTORING STAGE {}'S WRITES ANYWAY", n, t.index(), why, n));
@@ -1739,6 +2091,7 @@ fn undo<E: Engine>(light: &Light, e: &mut E, interp: &mut Interpreter, journal: 
         let o = w.reg().offset();
         if o == cr_addr { addresses += 1; continue; }
         if o == cr_data { data += 1; continue; }
+        if o == cntl6 { continue; }
         restored += 1;
         if at_once { out.line(format_args!("U{} RESTORED {} = {:08X} AT ONCE", n, Name(w.reg()), old)); continue; }
         e.write(w, old);
@@ -1749,7 +2102,7 @@ fn undo<E: Engine>(light: &Light, e: &mut E, interp: &mut Interpreter, journal: 
         j -= 1;
         let Some((w, old, _)) = off.items[j] else { continue };
         let o = w.reg().offset();
-        if o == cr_addr || o == cr_data || staged(o) { continue; }
+        if o == cr_addr || o == cr_data || o == cntl6 || staged(o) { continue; }
         e.write(w, old);
         restored += 1;
         out.line(format_args!("U{} RESTORED {} = {:08X} (WRITTEN BY THE OFF CALL ONLY)", n, Name(w.reg()), old));
@@ -1757,6 +2110,13 @@ fn undo<E: Engine>(light: &Light, e: &mut E, interp: &mut Interpreter, journal: 
     if addresses + data > 0 {
         out.line(format_args!("U{} PHY {}'S CONTROL REGISTER BUS LEFT AS IT IS: {} ADDRESS AND {} DATA WRITES; WHAT THEY SET INSIDE THE PHY STAYS",
             n, LETTERS[p as usize], addresses, data));
+    }
+    if n == 8 && light.dp.is_some() {
+        let give = dp::give_phy_plan(light.choice.output.phy).map_err(|_| Failure::PlanFull);
+        match give.and_then(|g| steps_of(&light.guard, e, None, n, &g, false, out)) {
+            Ok(_) => out.line(format_args!("U{} PHY {} GIVEN BACK TO THE PLATFORM: DPALT_DISABLE_ACK 1, ITS REFERENCE CLOCK OFF", n, LETTERS[p as usize])),
+            Err(why) => { out.line(format_args!("U{} PHY {} NOT GIVEN BACK: {}", n, LETTERS[p as usize], why)); wrong = true; }
+        }
     }
     if n == 10 { out.line(format_args!("U{} THE SURFACE IS LEFT AS IT IS: NOTHING SCANS IT YET", n)); }
     // Stage 16's undo, before stage 15's blanks the pipe: the compositor lets the surface go (screen_gone).
@@ -1875,6 +2235,7 @@ pub fn run_timed<E: Engine>(light: &Light, e: &mut E, interp: &mut Interpreter, 
                 (times.waits_us, times.count_us) = (times.waits_us + tally.wait_us, times.count_us + tally.count_us);
                 if let Some((_, watch_us, _, _)) = tally.watch { times.watch_us += watch_us; }
                 if tally.offered { times.offered_us = Some(e.now_us().saturating_sub(start)); }
+                if let Some((t, _)) = tally.trained { times.trained = Some(t); }
                 if (ATTACHED_FROM..dcn::PIPE_WRITES_FROM).contains(&n) && !light.attached.is_empty() { out.line(format_args!("S{} THE ATTACHED HUBPS UNCHANGED, BLANKED ({} REGISTERS)", n, light.attached.len())); }
                 out.note(format_args!("{}", Done { light, n, us, t: &tally, d: derived.as_ref() }));
             }
@@ -1956,6 +2317,15 @@ pub fn take_back<E: Engine>(light: &Light, e: &mut E, interp: &mut Interpreter, 
     out.note(format_args!("STEP 3 TAKEN BACK IN {} MS: THE SECOND PIPE IS OFF, ITS MARK CLEARED; THE FIRMWARE'S PIPE {}{}{}", Ms(e.now_us().saturating_sub(start)),
         match same { Some(true) => "UNCHANGED", Some(false) => "CHANGED", None => "UNREADABLE" }, light.lit_too(lit), Wrong(wrong)));
     same == Some(true) && (light.lit.is_none() || lit == Some(true))
+}
+
+/// The mark of stages in place put back as it was before the run (213-DRV-0127): a DP run that failed or was undone by
+/// its standing check is tried again at its sink's next plug, not left marked for the rest of the boot.
+pub fn clear_mark<E: Engine>(e: &mut E, journal: &mut Journal, out: &mut dyn Out) {
+    if let Some((w, was)) = journal.mark.take() {
+        e.write(w, was);
+        out.line(format_args!("U0 RESTORED {} = {:08X}: THE MARK CLEARED, ITS NEXT PLUG TRIES AGAIN", Name(w.reg()), was));
+    }
 }
 
 /// The standing check's account (213-DRV-0103): the checks made since it last said so, the longest time between two
