@@ -75,7 +75,8 @@ pub mod process;
 mod arch;
 pub mod random;
 pub mod rtc;
-pub mod sha256;
+#[path = "sha256_instructions.rs"]
+pub mod sha256; // the portable sha256.rs and the processor's instructions (310-STO-0058, 0059)
 pub mod stat;
 pub mod sys;
 pub mod time;
@@ -184,6 +185,7 @@ macro_rules! entry {
         pub extern "C" fn _start(info: &'static $crate::abi::BootInfo, mailbox: *mut $crate::abi::SyscallMailbox) -> ! {
             unsafe { $crate::sys::init(mailbox) };
             $crate::process::check_abi(info);
+            $crate::sha256::tell(info.cpu_features & $crate::abi::FEATURE_SHA2 != 0); // aarch64's SHA2 (310-STO-0059)
             $crate::log::prepare();
             $crate::output::prepare();
             let main: fn(&'static $crate::abi::BootInfo) = $main;

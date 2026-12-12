@@ -6,7 +6,7 @@ This document describes the storage format of track B as it is built. Checkpoint
 
 ## Content identifiers — implemented (300-STO-0001)
 
-An immutable representation is named by a **content identifier** (CID): the [CIDv1](https://github.com/multiformats/cid) of multiformats. `libmind/src/cid.rs` reads and writes it, and `libmind/src/sha256.rs` computes its digest.
+An immutable representation is named by a **content identifier** (CID): the [CIDv1](https://github.com/multiformats/cid) of multiformats. `libmind/src/cid.rs` reads and writes it, and libmind's `sha256` computes its digest: the portable rounds in `libmind/src/sha256.rs`, which other crates include by path, and the processor's instructions in `libmind/src/sha256_instructions.rs`.
 
 | Field | Encoding | Supported | Meaning |
 |---|---|---|---|
@@ -296,6 +296,11 @@ A store of layout 1 to 3 is refused and left as it is (MC-4.13), with `device` o
     - A blank sector is checked by its eight-byte words, with no early exit, in a pass, a scrub step and the check before a format.
     - Host-tested through a device that counts its calls: a mount of 16384 sectors holding 300 blocks makes 129 calls, the superblock's read and one per 128 sectors. With a published tree of 20 files, each node that sizes it is read alone.
   - **The mount's cost is logged** (310-STO-0056): `[BLOCKSTORE] THE MOUNT READ <n> SECTORS IN <k> CALLS TO THE DRIVER: <ms> MS`.
+  - **SHA-256 by the processor's instructions** (310-STO-0058).
+    - On x86 where CPUID lists the SHA extensions, SSSE3 and SSE4.1, every block is hashed by them, two rounds an instruction; on aarch64 by SHA2 where the kernel's `FEATURE_SHA2` says so (310-STO-0059); elsewhere by portable rounds.
+    - The store logs which: `[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS` or `… BY THE PORTABLE ROUNDS`.
+    - A program cannot read aarch64's ID registers, so libmind's entry tells `sha256` what the kernel's bit says. QEMU's aarch64 processors all have SHA2; under TCG the 4 MiB object's check took 1 s with it (two runs) and 2 s without (one run), and the full medium's mount 333 ms and 351 ms with it and 493 ms without.
+    - Under QEMU's TCG x86's instructions save no time the suites can see (the 4 MiB object put in 1 s and checked in 2 s either way); natively on the container's Xeon, 32 MiB hash in 33 ms by them and 141 ms by the portable rounds (a one-off measurement, its program not kept). No real machine running the system is measured (MC-12.1).
   - **What the mount after a kept release costs** (310-STO-0056).
     - The case is release 6's trial boot in "an update from the previous release": a store of 128 MiB (262144 sectors) holding release 5.
     - These are times of QEMU under TCG in one container with 4 CPUs, not of a machine (MC-12.1). x86 has the medium on AHCI, aarch64 on VirtIO.
@@ -832,7 +837,7 @@ Then the record and zeros up to the end of its last sector, encrypted. So the fr
 - **The associated data** is the frame's first 16 bytes and the record's first sector number. A record copied to another place does not open there.
 - **The nonce** is the first 12 bytes of an HMAC-SHA-256 of the associated data and the sealed bytes, under a key derived from the volume key. A write needs no random source, which a qemu64 CPU and the i7-930 lack. The same nonce comes back only for the same record at the same place, which seals to the same bytes.
 - **Keys.** Two keys are derived from the volume key by HMAC-SHA-256: one seals, one makes nonces.
-- **The volume key** is made at the first mount of a blank medium, or of a partition `make_usb_image.py` formatted with no key yet. It is random where the processor gives random numbers (RDRAND, RNDR). Elsewhere it comes from the medium's size and the time, and the log says so (`VOLUME KEY MADE WITHOUT RDRAND`).
+- **The volume key** is made at the first mount of a blank medium, or of a partition `make_usb_image.py` formatted with no key yet. It is random where the processor gives random numbers (RDRAND, RNDR) or the kernel's generator has the loader's seed (100000-KRN-0279). The log names which: `VOLUME KEY MADE FROM RNDR`, or `FROM SEED` (000-STO-0057). Elsewhere it comes from the medium's size and the time, and the log says so (`VOLUME KEY MADE WITHOUT RDRAND`).
 - **A key kept in the superblock is in the clear.** That is **no confidentiality:** whoever reads the medium reads the key and opens every record. A RAM disk's key is kept there, and so is any key `keystore` does not keep; the service's ready line then says `SEALED, KEY IN THE CLEAR`. Any other medium's key is kept by `keystore` (next section).
 - **A wrong key.** The superblock holds a check, 32 zero bytes sealed under the key. A key that does not open it is refused at mount with `key` (`blockstore.wit` 2.1), and nothing is read or written. A store of damaged records is not mistaken for one of another key.
 - **Corrupt and damaged.** A record whose frame is whole but whose seal does not open is corrupt. Sectors outside any frame are damaged. A block found corrupt at a read is named by its CID from the index; one found at a mount, only counted.
@@ -961,7 +966,7 @@ On the platform, in QEMU on x86 and aarch64:
 
 A memory domain is a set of names, pins and blocks with a key of its own, so that it can be forgotten for sure by destroying that key (MC-4.8). Domain 0 is the volume's own; every client works there unless it comes through a domain's client.
 
-- **A domain's key** is 32 random bytes from the processor (RDRAND, RNDR). Without a random source no domain is made (`no-random`): a key derived from anything kept could not be destroyed. It is kept in a key record sealed under the volume key: `MIND-KEY`, layout, the domain, its state (1 live, 2 forgotten), its owner, zero, the key, a SHA-256. Its frame's domain is 0xFFFF.
+- **A domain's key** is 32 random bytes from the processor (RDRAND, RNDR) or from the kernel's generator the loader's seed started (100000-KRN-0279). Without either no domain is made (`no-random`), and the log names the source missing (000-STO-0057): a key derived from anything kept could not be destroyed. It is kept in a key record sealed under the volume key: `MIND-KEY`, layout, the domain, its state (1 live, 2 forgotten), its owner, zero, the key, a SHA-256. Its frame's domain is 0xFFFF.
 - **Its records** are sealed under keys derived from the domain's key; their frames name the domain. A mount scans the medium once: records of a domain whose key record it has not met yet wait (up to 64) and are opened once the scan is done; past 64, it scans once more, every key known. A tombstone met after a domain's records takes them out of the tables again.
 - **Its own blocks.** The index is keyed by CID and domain: the same bytes in two domains are two blocks, so one domain's forgetting cannot leave its blocks readable through another. Names and pins are a domain's too. An owner's quota counts its roots in every domain.
 - **A limit of its own** (312-STO-0046, MC-4.11, `blockstore.wit` 2.7):

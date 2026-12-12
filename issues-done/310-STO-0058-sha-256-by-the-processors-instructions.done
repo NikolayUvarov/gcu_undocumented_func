@@ -1,0 +1,64 @@
+# 310-STO-0058 — SHA-256 by the processor's instructions where it has them — done
+
+**Type:** library (`libmind` `sha256`) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-12-11) · **Blocked by:** — (aarch64's part split into [310-STO-0059](310-STO-0059-sha-256-by-aarch64s-sha2-instructions.done)) · **Main task:** [310](../issues/310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.2, MC-12.1, MC-12.2
+
+## Problem
+
+- **Every CID is a SHA-256.** `libmind/src/sha256.rs` computes them in portable rounds, about 2000 instructions for each 64 bytes:
+  - each put hashes its block;
+  - each get and each mount hashes every block it reads.
+- **What it costs.** [310-STO-0056](310-STO-0056-a-mount-that-reads-and-checks-less.done) measured the mount after a kept release under TCG on x86: a build without the mount's hash took about an eighth less time. The store suite's 4 MiB object took over 240 s to check on the slowest aarch64 machine of the gate (`requests-STO.md`, 2026-10).
+- **The processors have instructions for it:**
+  - x86's SHA extensions (Intel since Goldmont and Ice Lake, AMD since Zen);
+  - ARMv8's SHA2 (the Cortex-A53s of the H5 boards, the A55s of the A733; not the Raspberry Pi 4's A72).
+  - Each does two rounds an instruction.
+
+## Plan
+
+1. **x86.**
+   - Where CPUID lists SHA (leaf 7, EBX bit 29), SSSE3 and SSE4.1, `sha256` hashes whole blocks by those instructions, as Linux's `arch/x86/crypto/sha256_ni_asm.S` does.
+   - Program code is built for a soft-float target that never uses an XMM register, so the asm uses its own. The kernel saves them with every task's state (`xsave` or `fxsave` at each interrupt).
+   - On a host, the asm declares them.
+2. **The portable rounds stay:** the path elsewhere, and what the tests compare with (`portable_digest`).
+3. **The store logs which one it uses:** `[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS` or `… BY THE PORTABLE ROUNDS`.
+4. **aarch64.** A program cannot read `ID_AA64ISAR0_EL1`, so a bit of `BootInfo.cpu_features` must say SHA2 is there. Asked of KRN; the instructions follow once it is in.
+
+## Acceptance criteria
+
+- [x] Host: where this host has the SHA extensions, `sha256` uses them. They equal the portable rounds at every length up to four blocks and at longer ones, in one call and in pieces, and pass the FIPS examples (`tests/cid_host.rs`).
+- [x] QEMU, x86 with `-cpu max` (TCG has the SHA extensions): the store logs the instructions, and the 4 MiB object gets the reference root and reads back whole. Its times are printed beside the store suite's on `qemu64`.
+- [x] QEMU, x86 `qemu64` and aarch64: the store logs the portable rounds, and the suites that hash pass.
+- [x] Every host test passes, since many build `sha256.rs`.
+- [x] Not claimed: any real machine's speed, which is not measured here (MC-12.1).
+
+## Related
+
+- [310](../issues/310-the-index-on-the-medium.md): scale.
+- [310-STO-0056](310-STO-0056-a-mount-that-reads-and-checks-less.done): what a mount costs.
+
+## Resolution
+
+**Done** for x86 on `claude/relaxed-meitner-5bmhpz` (2026-12-11). aarch64's part is [310-STO-0059](310-STO-0059-sha-256-by-aarch64s-sha2-instructions.done): it waits for KRN's bit of `cpu_features`, asked in [requests-KRN.md](../issues/requests-KRN.md).
+
+- **`libmind/src/sha256_instructions.rs`, module `ni`:**
+  - CPUID is asked once whether SHA, SSSE3 and SSE4.1 are there;
+  - whole blocks are hashed by `sha256rnds2`, `sha256msg1` and `sha256msg2` in one asm block. The rounds are adapted from Linux v6.12's `arch/x86/crypto/sha256_ni_asm.S`, Copyright(c) 2015 Intel Corporation, under its BSD option ([THIRD_PARTY.md](../THIRD_PARTY.md), `LICENSES/BSD-3-Clause-sha256-ni.txt`);
+  - on the platform's soft-float target the asm names XMM registers the compiler never uses, and the kernel saves them with every task's state. On a host they are declared;
+  - `portable_digest` keeps the portable rounds for the tests, and `instructions()` says which is used.
+- **The store's line** at its start: `[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS` or `… BY THE PORTABLE ROUNDS`.
+- **Tests:**
+  - host (`tests/cid_host.rs`, `sha256_by_the_instructions_equals_the_portable_rounds`): `instructions()` agrees with `/proc/cpuinfo`, and on this host, which has the extensions, the two equal at every length from 0 to 257 bytes and at 1000, 4095, 4096, 65537 and 300000, in one call and in pieces; the FIPS examples pass;
+  - QEMU (`sha_instructions_check`, in the `store` suite's group): x86 with `-cpu max` logs the instructions, and the 4 MiB object gets the reference root and reads back whole;
+  - QEMU (the `store` suite): x86 `qemu64` and aarch64 log the portable rounds.
+- **Measured:**
+  - under TCG the instructions save no time the suites see: the 4 MiB object is put in 1 s and checked in 2 s with them and without, on x86 and aarch64;
+  - natively on this container's Xeon (2.10 GHz), 32 MiB hash in 33 ms by them and 141 ms by the portable rounds. It was a one-off measurement, and its program is not kept.
+- **Tested** in this session's container (4 CPUs, QEMU 8.2 under TCG), on `02c284309` (`main` 71de69692 and this track's commits):
+  - x86: the builds; network, TLS and Effector; keys, shell, tools; files and block writes;
+  - aarch64: the build; network, TLS and Effector; files and the block store;
+  - the host tests.
+- **Not claimed:** any real machine running the system, whose speed is not measured here (MC-12.1).
+- **Returned once** (the landing round of 2026-12-12 05:05, candidate 2d5dd37d9): `nrl-lab` includes `sha256.rs` by path under `#![forbid(unsafe_code)]`, and the asm block was in it.
+  - The instructions moved to `libmind/src/sha256_instructions.rs`, which libmind alone includes as its `sha256` (and `tests/cid_host.rs`, to compare them).
+  - `sha256.rs` keeps the portable rounds with no unsafe code, its hasher generic over the rounds (`Hasher<R: Rounds>`); its `Sha256` and `digest` are the portable ones, so the crates that include it by path (`nrl-lab`, `nnpkg`, `linkproto`, the host tests) hash as before.
+  - Tested after the move: see [310-STO-0059](310-STO-0059-sha-256-by-aarch64s-sha2-instructions.done)'s resolution.

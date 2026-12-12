@@ -1,10 +1,13 @@
-//! SHA-256 (FIPS 180-4) for content identifiers (issue 300-STO-0001): no heap, no SIMD, no dependencies, so the host
-//! tests build it as it is.
+//! SHA-256 (FIPS 180-4) for content identifiers (issue 300-STO-0001): no heap, no dependencies and no unsafe code, so
+//! the host tests and other crates include this file by path as it is. Here the rounds are portable; libmind's
+//! `sha256` (sha256_instructions.rs) adds the processor's SHA instructions (310-STO-0058, 310-STO-0059).
+
+use core::marker::PhantomData;
 
 pub const DIGEST: usize = 32;
-const BLOCK: usize = 64;
+pub(crate) const BLOCK: usize = 64;
 
-const K: [u32; 64] = [
+pub(crate) const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
     0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -16,12 +19,28 @@ const K: [u32; 64] = [
 ];
 const H0: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
 
+/// How whole blocks are hashed into the state.
+pub trait Rounds { fn blocks(state: &mut [u32; 8], data: &[u8]); }
+
+/// The portable rounds, whatever the processor has.
+#[derive(Clone, Copy)]
+pub struct Portable;
+
+impl Rounds for Portable {
+    fn blocks(state: &mut [u32; 8], data: &[u8]) {
+        for block in data.chunks_exact(BLOCK) { compress(state, block.try_into().unwrap()); }
+    }
+}
+
 /// A hash in progress: `update` with the data in any pieces, then `finish`.
 #[derive(Clone)]
-pub struct Sha256 { state: [u32; 8], block: [u8; BLOCK], filled: usize, length: u64 }
+pub struct Hasher<R> { state: [u32; 8], block: [u8; BLOCK], filled: usize, length: u64, rounds: PhantomData<R> }
 
-impl Sha256 {
-    pub const fn new() -> Self { Self { state: H0, block: [0; BLOCK], filled: 0, length: 0 } }
+/// A hash by the portable rounds; libmind's `sha256::Sha256` uses the instructions where the processor has them.
+pub type Sha256 = Hasher<Portable>;
+
+impl<R: Rounds> Hasher<R> {
+    pub const fn new() -> Self { Self { state: H0, block: [0; BLOCK], filled: 0, length: 0, rounds: PhantomData } }
 
     pub fn update(&mut self, mut data: &[u8]) {
         self.length = self.length.wrapping_add(data.len() as u64);
@@ -30,14 +49,12 @@ impl Sha256 {
             self.block[self.filled..self.filled + take].copy_from_slice(&data[..take]);
             self.filled += take; data = &data[take..];
             if self.filled < BLOCK { return; }
-            let block = self.block;
-            compress(&mut self.state, &block);
+            R::blocks(&mut self.state, &self.block);
             self.filled = 0;
         }
-        while data.len() >= BLOCK {
-            compress(&mut self.state, data[..BLOCK].try_into().unwrap());
-            data = &data[BLOCK..];
-        }
+        let whole = data.len() / BLOCK * BLOCK;
+        if whole > 0 { R::blocks(&mut self.state, &data[..whole]); }
+        data = &data[whole..];
         self.block[..data.len()].copy_from_slice(data);
         self.filled = data.len();
     }
@@ -58,11 +75,14 @@ impl Sha256 {
     }
 }
 
-impl Default for Sha256 { fn default() -> Self { Self::new() } }
+impl<R: Rounds> Default for Hasher<R> { fn default() -> Self { Self::new() } }
 
-/// The digest of `data` in one call.
-pub fn digest(data: &[u8]) -> [u8; DIGEST] {
-    let mut hash = Sha256::new();
+/// The digest of `data` in one call, by the portable rounds.
+pub fn digest(data: &[u8]) -> [u8; DIGEST] { digest_by::<Portable>(data) }
+
+/// The digest of `data` in one call, by the rounds `R`.
+pub fn digest_by<R: Rounds>(data: &[u8]) -> [u8; DIGEST] {
+    let mut hash = Hasher::<R>::new();
     hash.update(data);
     hash.finish()
 }
