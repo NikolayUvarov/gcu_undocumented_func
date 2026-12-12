@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 // Network stack: IPv4 with DHCP (static QEMU fallback), ARP, ICMP echo, a DNS resolver, UDP and TCP (smoltcp) over the
-// network card drivers' frames. Serves idl/socket.wit 2.14. Holds clients of up to CARDS card drivers (slots 2 and 3,
+// network card drivers' frames. Serves idl/socket.wit 2.15. Holds clients of up to CARDS card drivers (slots 2 and 3,
 // and the Wi-Fi station `wlan` in slot 4) and nothing of the devices themselves (Appendix B.6: packet and flow
 // endpoints with quotas, no power over the device); each card is an interface of its own (issue 105) and a flow goes
 // out through the one its route names. What each client may reach comes from the badge of its capability (policy.rs,
@@ -1279,6 +1279,15 @@ fn main(_info: &'static BootInfo) {
                 let result = match policy::access(badge) { Access::Grant(grant) => policy.names(grant, now), _ => Err(Error::Denied) };
                 let _ = socket::reply_grant_names(call, result); continue;
             }
+            // Where a grant's proxy listens (socket.wit 2.15): set by the broker in the proxy-only mode, read by the grant (104000-NET-0121).
+            socket::Request::PolicyProxy { badge: grant, proxy } => {
+                let result = if matches!(policy::access(badge), Access::Policy) { policy.set_proxy(grant, proxy) } else { Err(Error::Denied) };
+                let _ = socket::reply_policy_proxy(call, result); continue;
+            }
+            socket::Request::GrantProxy => {
+                let result = match policy::access(badge) { Access::Grant(grant) => policy.proxy(grant, now), _ => Err(Error::Denied) };
+                let _ = socket::reply_grant_proxy(call, result.as_ref().map_err(|e| *e)); continue;
+            }
             socket::Request::Decide { id, address, allowed, once } => {
                 let result = if !matches!(policy::access(badge), Access::Policy) { Err(Error::Denied) } else {
                     match questions.pending(id) {
@@ -1373,6 +1382,8 @@ fn refuse(request: socket::Request, call: wire::Call, error: Error) -> mind::sys
         socket::Request::PolicyAdd { .. } => socket::reply_policy_add(call, Err(error)),
         socket::Request::TcpOpen { .. } => socket::reply_tcp_open(call, Err(error)),
         socket::Request::TcpOpened { .. } => socket::reply_tcp_opened(call, Err(error)),
+        socket::Request::PolicyProxy { .. } => socket::reply_policy_proxy(call, Err(error)),
+        socket::Request::GrantProxy => socket::reply_grant_proxy(call, Err(error)),
     }
 }
 

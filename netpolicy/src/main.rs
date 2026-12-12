@@ -12,16 +12,21 @@
 // (000-NET-0049); the stack logs each new host it reaches so. A running program may ask, through its grant, for a TCP
 // flow its grant does not name (socket.wit 2.8, netpolicy.wit 1.3): the broker names the program and its PID, the shell
 // puts the question to the user, and the answer adds the rule (once, for the run, or always as a line of the policy);
-// a question not answered within 60 s is refused. Holds: a stack client to mint from (slot 2), a VFS client with the
-// broker's own badge (slot 3), the stack's policy client (slot 4).
+// a question not answered within 60 s is refused. A `proxy-only PROGRAM tcp PORT` line (104000-NET-0121, mode.rs) lets
+// no program but that proxy and the Effector agent reach past loopback: the proxy listens on 127.0.0.1:PORT, and every
+// other program's lines beyond loopback give way to one rule to it, which its grant reads (socket.wit 2.15). Holds: a
+// stack client to mint from (slot 2), a VFS client with the broker's own badge (slot 3), the stack's policy client (slot 4).
 extern crate alloc;
+
+mod mode;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::abi::{BootInfo, CAP_GRANT, CAP_WRITE};
 use mind::idl::codec::{List, Text};
 use mind::idl::netpolicy::{self, Error};
-use mind::idl::socket::{self, ListenRule, Named, Protocol, Rule};
+use mind::idl::socket::{self, ListenRule, Named, Protocol, Proxy, Rule};
+use mode::{Line, Mode, Verdict};
 use mind::idl::wire;
 use mind::ipc::{self, Endpoint};
 use mind::network::{may_change_policy, BADGE_GRANT_LAST};
@@ -47,11 +52,12 @@ const PENDING_MS: u64 = 2000; // how often a host name that waits for the networ
 // DHCP): looked up again once the network is up, and its rule added to the live grant (socket.wit 2.12).
 struct Pending { name: Text<253>, port: u16, protocol: Protocol, resolver: (u32, u16) }
 
-struct Grant { badge: u16, program: Text<16>, cap: usize, rules: u8, taken: bool, pid: u64, names: Vec<Named>, pending: Vec<Pending> }
+// `direct`: whether it reaches past loopback, so that turning the proxy-only mode on ends it (104000-NET-0121).
+struct Grant { badge: u16, program: Text<16>, cap: usize, rules: u8, taken: bool, pid: u64, names: Vec<Named>, pending: Vec<Pending>, direct: bool }
 
 // What the policy names for a program: its rules, listening rules, the host names its rules were resolved from, the
-// lines that wait for the network, its term and volume.
-struct Policy { rules: Vec<Rule>, listen: Vec<ListenRule>, names: Vec<Named>, pending: Vec<Pending>, seconds: u32, bytes: u64 }
+// lines that wait for the network, its term and volume, and the port of the proxy its grant goes through (the mode).
+struct Policy { rules: Vec<Rule>, listen: Vec<ListenRule>, names: Vec<Named>, pending: Vec<Pending>, seconds: u32, bytes: u64, proxy: Option<u16> }
 
 fn parse_ip(text: &str) -> Option<u32> {
     let mut address = [0u8; 4]; let mut parts = text.split('.');
@@ -133,32 +139,52 @@ fn lookup(program: &str, name: &str, (server, port): (u32, u16)) -> Looked {
 fn policy_for(program: &str, dns: u32) -> Policy {
     let (mut rules, mut listen, mut names, mut seconds, mut bytes) = (Vec::new(), Vec::new(), Vec::<Named>::new(), None::<u32>, None::<u64>);
     let mut pending = Vec::new();
-    let Some(text) = policy_text() else { return Policy { rules, listen, names, pending, seconds: 0, bytes: 0 } };
+    let Some(text) = policy_text() else { return Policy { rules, listen, names, pending, seconds: 0, bytes: 0, proxy: None } };
     let text = text.as_str();
     let resolver = resolver(text);
+    let (mode, _) = mode_of(text);
+    let mode = mode.as_ref();
+    // In the proxy-only mode: whether a line gave way to the rule to the proxy, and each line left out, logged once a grant.
+    let mut replaced = false;
+    let left_out = |line: &str| mind::println!("[NETPOLICY] PROXY ONLY: LINE OF {} LEFT OUT: {}", program, line);
+    let mut limit = |s: Option<u32>, b: Option<u64>| {
+        if let Some(s) = s { seconds = Some(seconds.map_or(s, |t: u32| t.min(s))); }
+        if let Some(b) = b { bytes = Some(bytes.map_or(b, |v: u64| v.min(b))); }
+    };
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
+        if mode::names_the_mode(line) { continue; }
         // A browsing grant (000-NET-0049): any public address on its ports, a rule of address 0 each (socket.wit 2.7).
         if let Some((name, ports, count, s, b)) = mind::network::browse_line(line) {
             if !name.eq_ignore_ascii_case(program) { continue; }
+            if mode::verdict(mode, program, Line::Browse) == Verdict::Replace { left_out(line); replaced = true; limit(s, b); continue; }
             for &port in &ports[..count] { if rules.len() < 16 { rules.push(Rule { address: 0, port, protocol: Protocol::Tcp }); } }
-            if let Some(s) = s { seconds = Some(seconds.map_or(s, |t| t.min(s))); }
-            if let Some(b) = b { bytes = Some(bytes.map_or(b, |v| v.min(b))); }
+            limit(s, b);
             continue;
         }
         // A listening grant's port and the networks a peer may connect from (socket.wit 2.9).
         if let Some((name, port, networks, count, s, b)) = mind::network::listen_line(line) {
             if !name.eq_ignore_ascii_case(program) { continue; }
+            if mode::verdict(mode, program, Line::Listen(port)) == Verdict::LeaveOut { left_out(line); continue; }
             for &(network, prefix) in &networks[..count] {
                 let rule = ListenRule { port, network, prefix };
                 if listen.len() < 16 && !listen.contains(&rule) { listen.push(rule); }
             }
-            if let Some(s) = s { seconds = Some(seconds.map_or(s, |t| t.min(s))); }
-            if let Some(b) = b { bytes = Some(bytes.map_or(b, |v| v.min(b))); }
+            limit(s, b);
             continue;
         }
         let words: Vec<&str> = line.split_whitespace().collect();
         if words.len() < 2 || !words[0].eq_ignore_ascii_case(program) || words[0].eq_ignore_ascii_case("resolver") || words[0].eq_ignore_ascii_case("browse") { continue; }
+        // The proxy-only mode: a line past loopback gives way to the rule to the proxy, with its term and volume.
+        if let Some(kind) = line_kind(&words) {
+            if mode::verdict(mode, program, kind) == Verdict::Replace {
+                left_out(line);
+                replaced = true;
+                let (s, b) = mind::network::line_limits(&words);
+                limit(s, b);
+                continue;
+            }
+        }
         let waiting = pending.len();
         let rule = if words[1].eq_ignore_ascii_case("dns") {
             (dns != 0).then_some(Rule { address: dns, port: 53, protocol: Protocol::Udp })
@@ -193,16 +219,40 @@ fn policy_for(program: &str, dns: u32) -> Policy {
         // A line's term and volume count whether its rule is made now or waits for the network (100004-NET-0105).
         if rule.is_some() || pending.len() > waiting {
             let (s, b) = mind::network::line_limits(&words);
-            if let Some(s) = s { seconds = Some(seconds.map_or(s, |t| t.min(s))); }
-            if let Some(b) = b { bytes = Some(bytes.map_or(b, |v| v.min(b))); }
+            limit(s, b);
         }
         let Some(rule) = rule else { continue };
         if rules.len() < 16 { rules.push(rule); }
     }
     // A name whose rule did not fit among the 16 is not registered.
     names.retain(|n| rules.iter().any(|r| r.address == n.address));
-    Policy { rules, listen, names, pending, seconds: seconds.unwrap_or(SECONDS), bytes: bytes.unwrap_or(BYTES) }
+    // The mode's own rules: the proxy listens on loopback; a program whose lines gave way reaches the proxy there.
+    let mut proxy = None;
+    if let Some(Mode { proxy: name, port }) = mode.copied() {
+        if program.eq_ignore_ascii_case(name) {
+            let (network, prefix) = mode::LOOPBACK_NETWORK;
+            let rule = ListenRule { port, network, prefix };
+            if listen.len() < 16 && !listen.contains(&rule) { listen.push(rule); }
+        } else if replaced {
+            let rule = Rule { address: mode::LOOPBACK, port, protocol: Protocol::Tcp };
+            if rules.contains(&rule) { proxy = Some(port); }
+            else if rules.len() < 16 { rules.push(rule); proxy = Some(port); }
+            else { mind::println!("[NETPOLICY] PROXY ONLY: {} HOLDS 16 RULES, NO ROOM FOR THE PROXY'S", program); }
+        }
+    }
+    Policy { rules, listen, names, pending, seconds: seconds.unwrap_or(SECONDS), bytes: bytes.unwrap_or(BYTES), proxy }
 }
+
+// A program's rule line as the proxy-only mode sees it; none for a line that gives no rule.
+fn line_kind(words: &[&str]) -> Option<Line> {
+    if words.get(1).is_some_and(|w| w.eq_ignore_ascii_case("dns")) { return Some(Line::Dns); }
+    if !words.get(2).is_some_and(|p| ["tcp", "udp", "icmp"].iter().any(|q| p.eq_ignore_ascii_case(q))) { return None; }
+    match parse_ip(words[1]) { Some(address) => Some(Line::Address(address)), None if is_name(words[1]) => Some(Line::Named), None => None }
+}
+
+// The policy's proxy-only mode (104000-NET-0121): its first `proxy-only` line; a later one is left out, as a line the
+// broker does not understand.
+fn mode_of(text: &str) -> (Option<Mode<'_>>, usize) { mode::mode_of(text.lines().map(|l| l.split('#').next().unwrap_or("").trim())) }
 
 // The policy in force (108): the changed one, a change cut short before it replaced it, or the shipped one.
 fn policy_text() -> Option<String> {
@@ -228,6 +278,7 @@ fn valid(line: &str) -> bool {
     if line.contains('#') { return false; }
     if words.first().is_some_and(|w| w.eq_ignore_ascii_case("browse")) { return mind::network::browse_line(line).is_some(); }
     if words.first().is_some_and(|w| w.eq_ignore_ascii_case("listen")) { return mind::network::listen_line(line).is_some(); }
+    if mode::names_the_mode(line) { return mode::proxy_only_line(line).is_some(); }
     match words.as_slice() {
         [word, kind, number] if word.eq_ignore_ascii_case("default") && kind.eq_ignore_ascii_case("card") => number.parse::<u8>().is_ok_and(|n| n < CARDS),
         [word, number, off] if word.eq_ignore_ascii_case("card") && off.eq_ignore_ascii_case("off") => number.parse::<u8>().is_ok_and(|n| n < CARDS),
@@ -279,13 +330,14 @@ impl Broker {
         if program.is_empty() { return Err(Error::Invalid); }
         if self.grants.len() >= GRANTS { return Err(Error::Limit); }
         let dns = match socket::config(CONTROL) { Ok(Ok(config)) => config.dns, _ => 0 };
-        let Policy { rules, listen, names, pending, seconds, bytes } = policy_for(program, dns);
+        let Policy { rules, listen, names, pending, seconds, bytes, proxy } = policy_for(program, dns);
         if rules.is_empty() && listen.is_empty() && pending.is_empty() { mind::println!("[NETPOLICY] REFUSED {}: NO POLICY", program); return Err(Error::NoPolicy); }
         let badge = self.badge();
         let cap = ipc::mint_badged(SOURCE, CAP_WRITE | CAP_GRANT, badge).map_err(|_| Error::Limit)?;
         let set = matches!(socket::policy_set(CONTROL, badge, &rules, seconds, bytes), Ok(Ok(())))
             && (listen.is_empty() || matches!(socket::policy_listen(CONTROL, badge, &listen), Ok(Ok(()))))
-            && (names.is_empty() || matches!(socket::policy_names(CONTROL, badge, &names), Ok(Ok(()))));
+            && (names.is_empty() || matches!(socket::policy_names(CONTROL, badge, &names), Ok(Ok(()))))
+            && proxy.is_none_or(|port| matches!(socket::policy_proxy(CONTROL, badge, &Proxy { address: mode::LOOPBACK, port }), Ok(Ok(()))));
         if !set {
             let _ = socket::policy_drop(CONTROL, badge);
             let _ = ipc::drop_cap(cap);
@@ -293,11 +345,13 @@ impl Broker {
             return Err(Error::NoNetwork);
         }
         let waiting = pending.len();
-        self.grants.push(Grant { badge, program: Text::new(program).unwrap_or_default(), cap, rules: rules.len() as u8, taken: false, pid: 0, names, pending });
+        let direct = mode::reaches_past_loopback(rules.iter().map(|r| r.address)) || waiting > 0;
+        self.grants.push(Grant { badge, program: Text::new(program).unwrap_or_default(), cap, rules: rules.len() as u8, taken: false, pid: 0, names, pending, direct });
         let browsing = rules.iter().filter(|r| r.address == 0).count();
         let waits = if waiting > 0 { alloc::format!(", {} WAITING FOR THE NETWORK", waiting) } else { String::new() };
-        mind::println!("[NETPOLICY] GRANT {} TO {}: {} RULES{}{}, {} S, {} BYTES{}", badge, program, rules.len(), waits,
-            if browsing > 0 { ", BROWSING ANY PUBLIC ADDRESS" } else { "" }, seconds, bytes,
+        let through = proxy.map(|port| alloc::format!(", THROUGH THE PROXY ON 127.0.0.1:{}", port)).unwrap_or_default();
+        mind::println!("[NETPOLICY] GRANT {} TO {}: {} RULES{}{}{}, {} S, {} BYTES{}", badge, program, rules.len(), waits,
+            if browsing > 0 { ", BROWSING ANY PUBLIC ADDRESS" } else { "" }, through, seconds, bytes,
             if may_change_policy(launcher) { "" } else { ", ASKED BY A LAUNCH-ONLY CLIENT" });
         // Each port it may listen on, with the networks peers may connect from (MC-10.3).
         for rule in &listen {
@@ -377,9 +431,18 @@ impl Broker {
             mind::println!("[NETPOLICY] QUESTION {} OF {}: NO ANSWER IN {} S, REFUSED", q.id, q.program.as_str(), ANSWER_MS / 1000);
         }
         let Ok(Ok(waiting)) = socket::questions(CONTROL) else { return };
+        // The policy is read for the proxy-only mode only when a question is new to the broker.
+        let mut text: Option<String> = None;
         for q in waiting.as_slice() {
             if self.asked.iter().any(|a| a.id == q.id) { continue; }
             let Some(grant) = self.grants.iter().find(|g| g.badge == q.badge) else { let _ = socket::decide(CONTROL, q.id, 0, false, false); continue };
+            // In the proxy-only mode only the proxy and the exception may ask (104000-NET-0121).
+            let text = text.get_or_insert_with(|| policy_text().unwrap_or_default());
+            if !mode::may_ask(mode_of(text).0.as_ref(), grant.program.as_str()) {
+                let _ = socket::decide(CONTROL, q.id, 0, false, false);
+                mind::println!("[NETPOLICY] QUESTION {} REFUSED: PROXY ONLY ({}, PID {})", q.id, grant.program.as_str(), grant.pid);
+                continue;
+            }
             mind::println!("[NETPOLICY] QUESTION {}: {} (PID {}) ASKS FOR {}:{} TCP: \"{}\"", q.id, grant.program.as_str(), grant.pid,
                 printable(q.host.as_str()), q.port, printable(q.why.as_str()));
             self.asked.push(Asked { id: q.id, badge: q.badge, pid: grant.pid, program: grant.program, host: q.host, port: q.port, why: q.why, since: now });
@@ -397,6 +460,12 @@ impl Broker {
         let index = self.asked.iter().position(|q| q.id == id).ok_or(Error::NotFound)?;
         let q = self.asked.remove(index);
         let (program, host) = (q.program.as_str(), q.host.as_str());
+        // A question asked before the proxy-only mode came on: no answer adds what the mode leaves out.
+        if choice != netpolicy::Choice::No && !mode::may_ask(mode_of(&policy_text().unwrap_or_default()).0.as_ref(), program) {
+            let _ = socket::decide(CONTROL, id, 0, false, false);
+            mind::println!("[NETPOLICY] QUESTION {} OF {}: REFUSED: PROXY ONLY", id, program);
+            return Err(Error::Denied);
+        }
         if choice == netpolicy::Choice::No {
             let _ = socket::decide(CONTROL, id, 0, false, false);
             mind::println!("[NETPOLICY] QUESTION {} OF {}: REFUSED BY THE USER", id, program);
@@ -419,6 +488,7 @@ impl Broker {
             Ok(Err(socket::Error::Limit)) => return Err(Error::Limit),
             _ => return Err(Error::NotFound),
         }
+        if let Some(grant) = self.grants.iter_mut().find(|g| g.badge == q.badge) { grant.direct |= !mode::loopback(address); }
         let [a, b, c, d] = address.to_be_bytes();
         let kind = match choice { netpolicy::Choice::Once => "ONCE", netpolicy::Choice::Session => "FOR THIS RUN", _ => "ALWAYS" };
         mind::println!("[NETPOLICY] QUESTION {} OF {}: ALLOWED {} BY THE USER: {}.{}.{}.{}:{} TCP", id, program, kind, a, b, c, d, q.port);
@@ -439,6 +509,10 @@ impl Broker {
     fn add(pid: u64, line: &str) -> Result<(), Error> {
         if !valid(line) { mind::println!("[NETPOLICY] CHANGE REFUSED FOR PID {}: NOT A POLICY LINE: {}", pid, line); return Err(Error::Invalid); }
         let mut text = policy_text().unwrap_or_default();
+        if mode::names_the_mode(line) && mode_of(&text).0.is_some() {
+            mind::println!("[NETPOLICY] CHANGE REFUSED FOR PID {}: THE POLICY HAS A PROXY-ONLY LINE ALREADY: {}", pid, line);
+            return Err(Error::Invalid);
+        }
         if !text.is_empty() && !text.ends_with('\n') { text.push('\n'); }
         text.push_str(&normal(line));
         text.push('\n');
@@ -457,6 +531,14 @@ impl Broker {
             mind::println!("[NETPOLICY] POLICY CHANGED BY PID {}: REMOVED {} ({} LINES)", pid, target, removed);
         }
         Ok(removed)
+    }
+
+    // The proxy-only mode turned on by a change (104000-NET-0121): every grant that reaches past loopback ends, the
+    // proxy's and the exception's aside; asked again, the program gets a grant through the proxy.
+    fn proxy_on(&mut self) {
+        let text = policy_text().unwrap_or_default();
+        let Some(mode) = mode_of(&text).0 else { return };
+        while let Some(index) = self.grants.iter().position(|g| mode::ended_by(&mode, g.program.as_str(), g.direct)) { self.end(index, "PROXY ONLY: GRANT"); }
     }
 
     // Tells the stack the policy's preferred card and the cards out of use: read from the policy when `read` or when the
@@ -546,6 +628,7 @@ fn main(_info: &'static BootInfo) {
             Ok((netpolicy::Request::Add { line }, call)) => {
                 let added = Broker::add(request.sender, line.as_str());
                 if added.is_ok() { broker.prefer(true, now); }
+                if added.is_ok() && mode::names_the_mode(line.as_str()) { broker.proxy_on(); }
                 netpolicy::reply_add(call, added)
             }
             Ok((netpolicy::Request::Remove { line }, call)) => {

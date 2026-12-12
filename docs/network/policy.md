@@ -23,6 +23,7 @@ One line per rule, `#` starts a comment:
 | `card N off` | card `N` is out of use: no flow goes through it and it keeps no address, while its driver keeps the link; removing the line puts it back (550-NET-0062, below) |
 | `browse program public tcp PORT[,PORT…] [seconds [bytes]]` | `program` may reach **any public address** over TCP on these ports (at most 4, none 0): a browsing grant (000-NET-0049, below) |
 | `listen program tcp PORT from A.B.C.D/BITS[,A.B.C.D/BITS…] [seconds [bytes]]` | `program` may **listen** on TCP `PORT` and take connections from peers in these networks (at most 4 a port, host bits 0; `0.0.0.0/0`: anywhere): a listening grant (110-NET-0052, below) |
+| `proxy-only PROGRAM tcp PORT` | the **proxy-only mode**: no program but `PROGRAM`, which listens on 127.0.0.1:`PORT`, and `effector` reaches past loopback; the others' lines beyond it give way to one rule to the proxy (104000-NET-0121, below) |
 
 ### The browsing grant
 
@@ -84,6 +85,31 @@ TCP between programs on the machine, under grants as any address (`idl/socket.wi
   - a port no line names is denied;
   - a browsing grant does not reach loopback;
   - UDP to it is unreachable.
+- Not on a machine (MC-12.1).
+
+### The proxy-only mode (104000-NET-0121)
+
+One line makes every program but a named proxy and the Effector agent reach the network through that proxy:
+`proxy-only PROGRAM tcp PORT` (PORT 1 to 65535).
+- **The mode is on while the line is in the policy.** The broker reads its first such line. A second one is refused by `netpolicy add` (`Invalid`, logged `THE POLICY HAS A PROXY-ONLY LINE ALREADY`), and one written into the file by hand is left out, as any line the broker does not understand.
+- **The proxy (PROGRAM)** keeps its own lines as written: its upstreams, `browse` and `dns`. The line also gives it a listening grant on TCP PORT from 127.0.0.0/8 only, so it listens on loopback (above).
+- **Every other program but `effector`:**
+  - its address lines to anything outside 127/8, host-name lines, `browse` lines and `dns` lines are left out, each logged once a grant: `[NETPOLICY] PROXY ONLY: LINE OF program LEFT OUT: <line>`;
+  - a program that had such a line gets one rule in their place, 127.0.0.1 TCP PORT, with the shortest term and the smallest volume among its lines. Its grant's log says `THROUGH THE PROXY ON 127.0.0.1:PORT`;
+  - a listening line on the proxy's port is left out the same way, with nothing in its place;
+  - its loopback lines and its other listening lines stay;
+  - a question at run time is refused at once, `[NETPOLICY] QUESTION n REFUSED: PROXY ONLY (program, PID p)`, and no answer to one asked before the mode adds what the mode leaves out.
+- **The grant says where the proxy is.** `grant-proxy` (`idl/socket.wit` 2.15) gives 127.0.0.1 and PORT to a grant through the proxy, and none to any other: outside the mode, to the proxy's own and to `effector`'s. The broker registers it with the grant's rules (`policy-proxy`), so no other file names the proxy.
+- **Turning it on by a change** (`netpolicy add proxy-only …`) ends every grant that reaches past loopback, the proxy's and `effector`'s aside: `[NETPOLICY] PROXY ONLY: GRANT n OF program: … COPIES REMOVED, … SOCKETS CLOSED`. A program asking again gets a grant through the proxy. Turning it off ends nothing: a grant made in the mode reaches only the proxy until it ends.
+- **The exception goes by name.** `effector`'s lines stay as written (104000-EFF-0041), as the loader reports the program's name, as every line does. It is as strong as that name: whatever the loader starts under the name `effector` reaches out directly.
+- **What it guarantees:** a grant other than the proxy's and the exception's reaches nothing past loopback but what the policy gives on 127/8, as every grant reaches only its rules. The stack's DHCP, the cards, the listening grants and MIND Link, which is no network, are unchanged.
+- **What it does not cover:**
+  - a program that cannot speak to a proxy loses the network in the mode;
+  - the proxy decides what it forwards: the mode gives it the network, not a rule for its clients;
+  - `timed` has only NTP lines, which the mode leaves out, so it gets no grant (`init`'s part is 104000-KRN-0359).
+- **Tested:**
+  - host tests of the rule (`tests/netpolicy_mode_host.rs`): each kind of line with the mode on and off, the proxy's and `effector`'s lines, a second line, a listening line on the proxy's port, the grants turning it on ends, and who may ask;
+  - in QEMU, x86 and aarch64, 4 CPUs (the `net` suite's `proxy_only_check`): pending.
 - Not on a machine (MC-12.1).
 
 ### The time servers

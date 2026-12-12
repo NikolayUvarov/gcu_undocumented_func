@@ -62,7 +62,11 @@
 /// `tcp-open` to it need a rule naming the address, as any; `tcp-listen` listens there when each of the grant's listening
 /// rules for the port names a network inside 127.0.0.0/8, and then takes no connection from a card. UDP and echo
 /// requests to it are `unreachable`. A socket on it shows card 3 in `sockets`. No call changes.
-package mind:socket@2.14.0;
+/// 2.15 (104000-NET-0121): the proxy-only mode. The broker registers where a grant's proxy listens (`policy-proxy`) and
+/// the grant reads it (`grant-proxy`), so a client sends its requests through the proxy and no other file names it. A
+/// grant outside the mode, the proxy's own and the Effector agent's have none. The grant still reaches only what its
+/// rules name: in the mode, the proxy on loopback.
+package mind:socket@2.15.0;
 
 interface socket {
     /// Why a request failed.
@@ -206,4 +210,11 @@ interface socket {
     /// Whether the connection of `socket` (opened by `tcp-open` or `tcp-connect`) is set up (2.13): `again` while it
     /// is being set up, `refused` once the peer refused or reset it (the socket stays the caller's to `close`).
     tcp-opened: func(socket: u32) -> result<_, error>;
+    /// Where a grant's proxy listens (2.15): an address in 127.0.0.0/8 and a TCP port; both 0: none.
+    record proxy { address: u32, port: u16 }
+    /// Registers where grant `badge`'s proxy listens, replacing what it had (policy badge, 2.15). `not-found`: no grant
+    /// with that badge; `invalid`: an address outside 127.0.0.0/8, or one of the two 0 and not the other.
+    policy-proxy: func(badge: u16, proxy: proxy) -> result<_, error>;
+    /// Where the caller's own grant's proxy listens (2.15); both 0 when it has none. `denied`: not a live grant's badge.
+    grant-proxy: func() -> result<proxy, error>;
 }
