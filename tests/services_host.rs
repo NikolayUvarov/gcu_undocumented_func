@@ -271,3 +271,11 @@ fn the_memory_line_of_a_name() {
     assert_eq!(memconf::mib("nnd 99999999\n", "nnd"), Some(65534), "at most one below the spawner's whole quota");
     assert_eq!(memconf::mib("# nnd 64\nnnd x\nnnd 8\n", "nnd"), Some(8), "a comment and a bad line are passed over");
 }
+
+#[test]
+fn a733_gmac_is_configurable_and_started_before_the_network_stack(){
+    let u=units();assert!(at(&u,"a733_gmac")<at(&u,"netstack"));
+    assert!(configurable("a733_gmac"));
+    let (plan,refused)=parsed("disable a733_gmac\n");assert!(refused.is_empty());
+    assert!(plan.off[at(&u,"a733_gmac")]);assert!(!plan.off[at(&u,"netstack")]);
+}

@@ -128,7 +128,7 @@ pub fn init<B: Bus, C: Clock>(host: &mut Host<B, C>) -> Result<Card, Failure> {
     // U-Boot's card clock was for its card's mode: the identification clock and default speed divide it further.
     let scale = if kept.divider() == 0 { 1 } else { 2 * kept.divider() as u32 };
     let ident = (IDENT_DIVIDER * scale).min(255) as u8;
-    let default_speed = scale.min(255) as u8;
+    let default_speed = if host.conservative_sdr() { 0 } else { scale.min(255) as u8 };
     host.width(false);
     host.clock(ident).map_err(at(Step::Clock))?;
     host.command(&Command::new(0, 0, Response::None), Data::None).map_err(at(Step::Idle))?;
@@ -169,7 +169,7 @@ pub fn init<B: Bus, C: Clock>(host: &mut Host<B, C>) -> Result<Card, Failure> {
     status_ok(host.command(&Command::new(16, 512, Response::Short), Data::None)).map_err(at(Step::BlockLength))?;
     host.clock(default_speed).map_err(at(Step::Clock))?;
     // High speed only where the card says it switched; a failed switch leaves it at default speed.
-    let high_speed = version2 && switches(csd) && switch_high_speed(host);
+    let high_speed = !host.conservative_sdr() && version2 && switches(csd) && switch_high_speed(host);
     let divider = if high_speed { kept.divider() } else { default_speed };
     if divider != default_speed { host.clock(divider).map_err(at(Step::Clock))?; }
     Ok(Card { rca, blocks: ocr & OCR_CCS != 0, version2, sectors, cid, csd, four_bit, high_speed, protected: write_protected(csd), divider })

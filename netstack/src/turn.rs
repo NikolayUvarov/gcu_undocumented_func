@@ -27,11 +27,13 @@ impl Account {
         (CARD_MS as u64).saturating_sub(spent) as u32
     }
 
-    fn charge(&mut self, started_ms: u64, now_ms: u64) {
+    fn charge(&mut self, started_ms: u64, now_ms: u64) -> u32 {
         let tag = now_ms / BUCKET_MS;
         let bucket = &mut self.buckets[tag as usize % BUCKETS];
         if bucket.tag != tag { *bucket = Bucket { tag, spent_ms: 0 }; }
-        bucket.spent_ms = bucket.spent_ms.saturating_add(now_ms.saturating_sub(started_ms).min(u32::MAX as u64) as u32);
+        let elapsed = now_ms.saturating_sub(started_ms).min(u32::MAX as u64) as u32;
+        bucket.spent_ms = bucket.spent_ms.saturating_add(elapsed);
+        elapsed
     }
 }
 
@@ -40,10 +42,11 @@ pub struct Turn<const CARDS: usize> {
     last_ms: u64, clock_failed: bool,
     /// Visits each card was passed over for, its CARD_MS in WINDOW_MS spent (801-NET-0093).
     pub passed: [u64; CARDS],
+    pub charged_ms: [u64; CARDS],
 }
 impl<const CARDS: usize> Turn<CARDS> {
     pub const fn new() -> Self {
-        Self { next: 0, left: 0, end_ms: 0, active: None, accounts: [Account::new(); CARDS], last_ms: 0, clock_failed: false, passed: [0; CARDS] }
+        Self { next: 0, left: 0, end_ms: 0, active: None, accounts: [Account::new(); CARDS], last_ms: 0, clock_failed: false, passed: [0; CARDS], charged_ms: [0; CARDS] }
     }
     pub fn begin(&mut self, now_ms: u64) {
         if !self.advance(now_ms) { return; }
@@ -55,7 +58,9 @@ impl<const CARDS: usize> Turn<CARDS> {
     pub fn finish(&mut self, now_ms: u64) {
         if !self.advance(now_ms) { return; }
         if let Some(visit) = self.active.take() {
-            self.accounts[visit.index].charge(visit.started_ms, now_ms);
+            let charged = self.accounts[visit.index].charge(visit.started_ms, now_ms);
+            let total = &mut self.charged_ms[visit.index];
+            *total = total.saturating_add(charged as u64);
         }
     }
 
@@ -82,4 +87,28 @@ impl<const CARDS: usize> Turn<CARDS> {
         }
         None
     }
+}
+
+// For a running ring, group only consecutive large TCP payloads in the same millisecond.
+#[derive(Default)]
+pub struct Wake {
+    bulk: u8,
+    prompt: bool,
+}
+
+impl Wake {
+    pub fn queued(&mut self, tcp_data: usize) {
+        if tcp_data < 1024 { self.prompt = true; }
+        else { self.bulk = self.bulk.saturating_add(1); }
+    }
+
+    pub fn due(&mut self, age_ms: u64, pending: bool, ready: bool) -> bool {
+        let new = self.bulk != 0 || self.prompt;
+        if !new && !pending && age_ms < 300 { return false; }
+        if ready && age_ms == 0 && !self.prompt && self.bulk < 4 { return false; }
+        *self = Self::default();
+        true
+    }
+
+    pub fn deferred(&self) -> bool { self.bulk != 0 }
 }

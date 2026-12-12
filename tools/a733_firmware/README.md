@@ -116,6 +116,29 @@ cargo build --manifest-path tools/a733_firmware/probe/Cargo.toml \
 python3 tools/a733_firmware/test_trial.py
 ```
 
+## Current-monitor boot mode (205-DRV-0142)
+
+The candidate reads at most two EDID blocks through the HDMI DDC master,
+with a 10 ms timeout per byte and checked header, lengths and checksums.
+The captured progressive 3440x1440 DTD selects an explicit DE/TCON/HDMI
+profile; every other result keeps the existing 1920x1080 fallback. The GOP
+allocation is reserved first: 32 MiB at 0xfc000000. Geometry, pitch, timing,
+PHY and scanout change together, and the validated EDID is published on the
+same GOP handle. This is boot selection, not native mode switching or hot-plug.
+
+The wide profile reproduces the attached monitor's working Ubuntu register
+capture: its DTD asks for 324 MHz / 60 Hz, but the actual Linux PHY PLL runs
+at 297.375 MHz, about 55.07 Hz with those totals. The candidate logs this
+explicitly and does not claim 60 Hz. Firmware 856589050d26 (bec87b908) read that EDID on the board, and MIND
+reported 3440x1440 through the loader, compositor and shell. The maintainer
+confirmed a clear, full-width image on 2026-12-12. See 205-DRV-0142.
+Unsupported EDIDs do not trigger guessed PLL/PHY configurations.
+
+Offline checks: `PYTHONDONTWRITEBYTECODE=1 python3 tools/a733_firmware/test_display.py`.
+They exercise the EDID admission, checksum errors, unsupported timing,
+DDC failure and timeout with ASan/UBSan. They cannot qualify physical DDC,
+clock stability, scanout, hot-plug or absence of tearing.
+
 ## USB handoff for the native link (205-KRN-0343, 205-DRV-0136)
 
 `package_native.py` packages an already-built `aarch64_root` into a new
@@ -147,4 +170,32 @@ This is a firmware-dependent first native USB path, not native PHY training.
 The upstream Linux-specific power-down must not be silently restored in the
 MIND candidate. A failed inherited-controller check makes init refuse its USB
 service, and a failed stop on service restart leaves its DMA region retained.
-Hardware enumeration and link recovery still require evidence on the board.
+205-MOB-0023 records DWC3 enumeration, checked file transfer and HID on
+EHCI1. Serial through the high-speed hub remains a separate DRV request.
+
+## Network trials (205-DRV-0140)
+
+With no network flags the packager adds no flow grants. Two options add
+bounded entries to the shared volume's `netpolicy.txt`. The trial budget
+for each program is one hour and 64 MiB, shared by its rules.
+
+- `--bench-peer 192.0.2.33:49152` allows only netbench TCP and UDP to
+  that peer. Substitute the test server's actual LAN address and port.
+- `--link-only` keeps the trusted development cable console and leaves
+  maintenance and remote updates off. Combine it with `--bench-peer` for a
+  Live Ethernet run without repeated service starts on a read-only volume.
+  Combining it with `--effector-config` is refused. The cable retains its
+  development privileges, so use it only in the owner's physical control.
+- `--effector-config PATH` accepts an owner-prepared `effector.conf` for a
+  server explicitly using `token none`. The host helper uses the agent's
+  Rust parser and keeps the HTTPS endpoint, address, TLS name, pins and
+  restart interval. It names this trial `mind-a733-live`, gives the agent
+  one TCP destination and writes an owner policy with `agent off` for a
+  heartbeat-only trial. No remote commands are enabled. No adjacent token,
+  ID, policy or journal is imported. Do not supply credentials in the URL.
+
+The packager reads the settings back from the final ISO and records their
+hashes with the actual slot A binaries. Use the trusted cable to check UTC
+before TLS on a board without a clock. The Live agent still needs private
+writable state and audit storage from KRN/EFF. Packaging does not establish
+a heartbeat or a durable update. Keep the trial ISO private.

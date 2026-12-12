@@ -14,6 +14,8 @@ use mind::dev::{cap_info, Mmio};
 
 mod card;
 mod host;
+#[cfg(feature = "read-check")]
+mod read_check;
 
 use card::{Card, Failure, Step};
 use host::{Controller, Fault, Host, Said, Stage, What};
@@ -104,7 +106,7 @@ fn model(card: &Card) -> ([u8; 24], usize) {
 
 fn text(bytes: &[u8]) -> &str { core::str::from_utf8(bytes).unwrap_or("?") }
 
-fn probe(compatible: &str, ro: bool) -> Option<Mmc> {
+fn probe(compatible: &str, ro: bool, a733_profile: bool) -> Option<Mmc> {
     let controller = if compatible.is_empty() {
         mind::println!("{} NO COMPATIBLE STRING IN ITS ARGUMENT: THE NODE IS TAKEN AS AN SD SLOT", TAG);
         Controller::Sd
@@ -121,7 +123,17 @@ fn probe(compatible: &str, ro: bool) -> Option<Mmc> {
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { mind::println!("{} NO REGISTERS IN SLOT_DEV0", TAG); return None; }
     let registers = Mmio::map(SLOT_DEV0).ok()?;
     if registers.len() < host::SPAN { mind::println!("{} ITS REGISTERS ARE {} BYTES: THE FIFO AT 0x200 IS PAST THEM", TAG, registers.len()); return None; }
-    let mut host = Host::new(Regs(registers), System, true);
+    let mut host = if controller == Controller::V5p3x {
+        if !a733_profile || registers.len() < host::VERSION + 4 {
+            mind::println!("{} V5P3X NEEDS THE QUALIFIED A733 PROFILE AND REVISION REGISTER: NOT DRIVEN", TAG);
+            return None;
+        }
+        match Host::v5p3x(Regs(registers), System) {
+            Ok(host) => host,
+            Err(why) => { mind::println!("{} {}: NOT DRIVEN", TAG, why); return None; }
+        }
+    } else { Host::new(Regs(registers), System, true) };
+    if host.conservative_sdr() { mind::println!("{} A733 V5P3X REVISION {:#010X}: 24 MHZ MODULE, SDR/2, DEFAULT SPEED; DRV_DL RETAINED", TAG, host::V5P3X_VERSION); }
     let kept = host.kept();
     mind::println!("{} {}: KEPT FROM U-BOOT: CLKCR {:#010x} (DIVIDER {}), WIDTH {}, NTSR {:#010x}, THLDC {:#010x}, SAMP_DL {:#010x}", TAG,
                    if compatible.is_empty() { "?" } else { compatible }, kept.clkcr, kept.divider(), kept.width, kept.ntsr, kept.thldc, kept.samp_dl);
@@ -141,6 +153,21 @@ fn probe(compatible: &str, ro: bool) -> Option<Mmc> {
     };
     let (name, maker, oem) = card::product(card.cid);
     let read_only = ro || card.protected;
+    #[cfg(feature = "read-check")]
+    if host.conservative_sdr() && read_only {
+        mind::println!("{} READ-CHECK CID {:032x}, CSD {:032x}, SECTORS {}", TAG, card.cid, card.csd, card.sectors);
+        if let Err(error) = read_check::run(&mut host, &card, |lba, data| {
+            let mut hex = [0u8; 64];
+            for (i, byte) in mind::sha256::digest(data).into_iter().enumerate() {
+                hex[2 * i] = b"0123456789abcdef"[(byte >> 4) as usize];
+                hex[2 * i + 1] = b"0123456789abcdef"[(byte & 15) as usize];
+            }
+            mind::println!("{} READ-CHECK LBA {} COUNT 1 TWICE SHA256 {}", TAG, lba, text(&hex));
+        }) {
+            mind::println!("{} READ-CHECK FAILED {:?}: NOT SERVED", TAG, error);
+            return None;
+        }
+    }
     mind::println!("{} {} CARD {:?} (MID {:#04x}, OEM {:?}): {} SECTORS ({} MIB), RCA {:#06x}, {} DATA LINE{}, {} SPEED, {}; THE FIFO BY THE CPU, POLLED{}", TAG,
                    card::family(&card), text(&name), maker, text(&oem), card.sectors, card.sectors / 2048, card.rca, if card.four_bit { 4 } else { 1 }, if card.four_bit { "S" } else { "" },
                    if card.high_speed { "HIGH" } else { "DEFAULT" },
@@ -155,7 +182,7 @@ fn main(_info: &'static BootInfo) {
     let args = mind::process::args_str();
     let compatible = args.split_whitespace().find(|word| word.contains(',')).unwrap_or("");
     let ro = args.split_whitespace().any(|word| word == "ro");
-    let mut disk = probe(compatible, ro);
+    let mut disk = probe(compatible, ro, args.split_whitespace().any(|word| word == "a733-sd-24m"));
     if disk.is_none() { mind::println!("{} NO DEVICE: EVERY REQUEST IS ANSWERED NOT-FOUND", TAG); }
     block::serve(KIND_MMC, disk.as_mut().map(|d| d as &mut dyn Driver));
 }

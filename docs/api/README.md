@@ -201,6 +201,12 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | `hostname` | the machine's name (000-KRN-0180, with 000-APP-0123's rule): `DIR` `data/machine`, `FILE`, `DEFAULT` `mindcore`; with `alloc`, `label` (an RFC 1123 label, capitals taken as small letters) and `read` (the file's bytes to the name and its `Source`). `sysmon` answers it to any client as `sysinfo.wit` 4.2 `hostname()`, read at each call through a read-only scope of `data/machine/` alone |
 | `idl` | generated MIND IDL bindings (`idl::vfs`, `idl::audio`, ...) and their codec |
 
+## Private state on a Live boot (205-KRN-0353)
+
+On every boot, the `ram:` root reserves `system/`. The same badge table as on the boot volume controls access there. A listing of `ram:system/` shows only the caller's own directory, including through scoped handles. A user can format `ram:` only before the reserved directory exists. Other user files and `ram:link/` keep their existing access rules.
+
+On a Live boot, `init` creates each Effector service's private directory before starting it and appends `state=ram:system/effector` or `state=ram:system/effector_gw` to its service arguments. This storage lasts for one boot. Service use and reporting of this state remain with EFF. A disk boot supplies no such argument. Configuration stays under `data/effector/` on the boot volume. The VFS protocol and the badges are unchanged.
+
 ## Stability
 
 MIND Core is pre-1.0. The system call numbers, records and service interfaces can change between commits; a change is recorded in the commit, in `common/abi.rs` and here. Service interfaces carry a version: a change that breaks an existing function increments the major version and old clients get status 0x81 instead of misread data ([docs/idl, Evolution](../idl/README.md#evolution-mc-124)). A stable ABI is a goal of a later roadmap stage, not a current promise.
@@ -214,7 +220,7 @@ takes that version alone (000-KRN-0175). A change of system calls alone needs no
 Handoff 25 adds two images, `bt_hci` after `rtw88_wifi` (700-KRN-0176) and `nnd` after `sysmon` (262-KRN-0178): they renumber
 the images after them and move every field after `extra_programs`, so a loader of handoff 24 or older is refused, as no compatibility with older versions is kept before the first release.
 Handoff 38 adds `display`, the Radeon's display engine, after `clipboard` and last before the shell (213-KRN-0270): 53 images, `BootInfo` 1224 bytes.
-Handoff 41 adds `sunxi_mmc`, the Allwinner SD slot's driver, after `display` and last before the shell; `init` starts it right after `nvme`, before `vfs_server` (100004-KRN-0299): 54 images, `BootInfo` 1240 bytes. `block.kind` answers `BLOCK_KIND_MMC` (7) for its card.
+Handoff 41 adds `sunxi_mmc`, the Allwinner SD slot's driver, after `display` and last before the shell; `init` starts it right after `nvme`, before `vfs_server` (100004-KRN-0299): 54 images, `BootInfo` 1240 bytes. `block.kind` answers `BLOCK_KIND_MMC` (7) for its card. The experimental A733 path (205-KRN-0344) selects only the qualified enabled SD/CCU/pinctrl tuple and passes the private `a733-sd-24m` profile argument after checking retained state; the block ABI is unchanged. The [board qualification note](../boards/orangepi4pro-a733-mmc.md) names its narrow grants and current native limits.
 
 Handoff 42 adds `bcm_fmac`, the H5's Wi-Fi on mmc1's SDIO, after `sunxi_mmc` and last before the shell; `init` starts it after `vfs_server` (100004-KRN-0306): 55 images, `BootInfo` 1256 bytes.
 
@@ -225,6 +231,8 @@ Handoff 44 adds `sun8i_emac`, the Zero 3's Ethernet, after `bcm_fmac` and last b
 Handoff 45 adds `sunxi_display` and `sunxi_ir`, the boards' display engines and the H5's IR receiver, after `sun8i_emac` and last before the shell (100004-KRN-0315): 58 images, `BootInfo` 1344 bytes. `audio_gw` is on the aarch64 image too, started there on the H5's codec alone (100004-KRN-0316).
 
 Handoff 46 adds the first screen's modes after the seed (100004-KRN-0324, APP's request): `screen_modes`, each drawable mode the GOP listed up to 2880x1800, once, as `width << 16 | height` in the GOP's order (at most `SCREEN_MODES_MAX`, 32), `screen_mode_count`, `screen_asked`, the mode the line `mode first WIDTHxHEIGHT` of `data/displays.txt` asked for (0 for `mode first auto` or no line), and `screen_choice`: `SCREEN_AUTO` (nothing asked: the monitor's preferred mode from its EDID, else the firmware's, 211-PRT-0011), `SCREEN_SET` (the mode asked is the screen's), `SCREEN_NOT_LISTED` (it is not listed with a linear framebuffer, or is past 2880x1800: chosen as if nothing were asked). The loader reads the file from its own volume before it picks the mode. Tasks get them as the loader wrote them; `BootInfo` 1480 bytes.
+
+Handoff 47 adds `a733_gmac` after `sun8i_emac` (205-KRN-0352): 59 boot images, `BootInfo` 1496 bytes. The syscall ABI remains 46. The loader and kernel must be installed together; a different handoff version is refused. Init starts the polled GMAC service before netstack only on the qualified A733 tuple, with MAC MMIO, 266240 bytes DMA and its badged network endpoint. CCU, pins and syscfg stay private to init.
 
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.
