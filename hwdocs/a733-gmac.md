@@ -126,3 +126,11 @@ With 96 descriptors the DMA ring can hold a 128 KiB TCP window at
 software FIFO can retain a further 96 frames. The grant, 32-slot shared
 ring, frame limits and card time budgets are unchanged. Shorter segments
 or a longer pause can still fill the ring.
+
+The board's Linux register capture has DMA system bus 0x8f0f08ff and
+channel control 0x10000 with TX and RX PBL 8. The first 96-slot run still
+reported 511 FIFO overflows without observed RX starvation. Use the x8
+multiplier with fixed AXI bursts up to 64 beats and read/write outstanding
+limit fields of 3. Extended addressing and low-power entry remain off.
+See the [bus fields](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/stmicro/stmmac/dwmac4_dma.h)
+and [channel control](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/stmicro/stmmac/dwmac4_dma.c).
