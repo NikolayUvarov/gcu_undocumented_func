@@ -1279,8 +1279,9 @@ fn main(info: &'static BootInfo) {
                     last_sync = 0;
                 }
                 Action::Settings(config) => {
-                    // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf.
-                    let saved = save(&config);
+                    // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf; a run of
+                    // `wm reef` writes nothing there (000-APP-0180).
+                    let saved = run.is_none() && save(&config);
                     let (pointer_before, desk_before, desktop_before) = ((backdrop.config.pointer, backdrop.config.pointer_colour), backdrop.config.desk, backdrop.config.desktop);
                     let problem = backdrop.change(config, &mut |file| read_file(file, 32 << 20));
                     reef_line(&mut backdrop);
@@ -1313,6 +1314,9 @@ fn main(info: &'static BootInfo) {
                     }
                     // Another `desk` in wm.conf (177-APP-0094): the screens laid out again.
                     if backdrop.config.desk != desk_before { rebuild = true; }
+                    if run.is_some() && manager.wm.notice.as_deref().is_some_and(|n| n.contains("data/wm.conf")) {
+                        manager.wm.notice = Some(String::from("Settings: used for this run alone; wm reef writes nothing to data/wm.conf"));
+                    }
                 }
                 Action::Pointer { id, x, y, buttons, wheel, across } => {
                     manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
