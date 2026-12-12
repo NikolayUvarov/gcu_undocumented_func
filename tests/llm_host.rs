@@ -19,15 +19,19 @@ mod sse;
 #[allow(dead_code)]
 mod json;
 #[path = "../libmind/src/llm/mod.rs"]
+#[allow(dead_code, unused_imports)]
 mod llm;
 
 use http::{Connection, Local as HttpLocal, Transport, Url};
 use llm::{
-    classify_http_status, retry_delay_secs, stream_turn, AnthropicAdapter, CacheControl,
-    ContentBlock, Error, GeminiAdapter, HttpErrorClass, JsonParseError, JsonValue, JsonWriter,
-    LocalJson, Message, OpenAiChatAdapter, OpenAiResponsesAdapter, ProviderAdapter, Request, Role,
-    SecretKey, StopReason, StreamDecoder, StreamEvent, SystemBlock, ToolDefinition, TurnResponse,
-    Usage, WireFormat, ANTHROPIC_VERSION_2023_06_01, GEMINI_VERSION_V1BETA, OPENAI_CHAT_VERSION_V1,
+    classify_http_status, count_tokens, estimate_request_tokens, get_model,
+    honest_generative_refusal, inspect_nnd, list_models, nnd_models_to_info, retry_delay_secs,
+    stream_turn, AnthropicAdapter, CacheControl, ContentBlock, Error, GeminiAdapter,
+    HttpErrorClass, JsonParseError, JsonValue, JsonWriter, LocalJson, Message, ModelInfo,
+    NndBackend, NndLoadedModel, NndServiceStatus, OpenAiChatAdapter, OpenAiResponsesAdapter,
+    ProviderAdapter, ProviderKind, Request, Role, SecretKey, StopReason, StreamDecoder,
+    StreamEvent, SystemBlock, TokenCountSource, ToolDefinition, TurnResponse, Usage, WireFormat,
+    ANTHROPIC_VERSION_2023_06_01, GEMINI_VERSION_V1BETA, NND_VERSION_1_0, OPENAI_CHAT_VERSION_V1,
     OPENAI_RESPONSES_VERSION_V1, SSE_EVENT_MAX,
 };
 
@@ -522,4 +526,159 @@ fn json_value_writer_and_adapter_helpers() {
     let unavailable = Error::from(JsonParseError::ParserUnavailable);
     assert!(format!("{}", unavailable).contains("ParserUnavailable"));
 }
+
+#[test]
+fn models_discovery_and_metadata_across_providers() {
+    let key = SecretKey::new("sk-models-test-key").unwrap();
+
+    // 1. Anthropic GET /v1/models and GET /v1/models/{id} (derived cleanly from /v1/messages).
+    let anth_list_body = "{\"data\":[{\"id\":\"model-a\",\"display_name\":\"Model A\",\"max_input_tokens\":200000,\"max_tokens\":8192},{\"id\":\"model-b\",\"display_name\":\"Model B\"}]}";
+    let anth_resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", anth_list_body.len(), anth_list_body);
+    let mut conn = Connection::new(ScriptedTransport::new(anth_resp.as_bytes(), 17));
+    let url = Url::parse("https://api.anthropic.com/v1/messages").unwrap();
+    let models = list_models(&mut conn, &url, WireFormat::AnthropicMessages, ANTHROPIC_VERSION_2023_06_01, Some(&key), &mut HttpLocal, &mut LocalJson::new(), None).unwrap();
+    let sent = String::from_utf8(conn.transport().sent.clone()).unwrap();
+    assert!(sent.starts_with("GET /v1/models HTTP/1.1\r\n"), "{}", sent);
+    assert!(sent.contains("anthropic-version: 2023-06-01\r\n"));
+    assert_eq!(
+        models,
+        vec![
+            ModelInfo { id: "model-a".into(), display_name: Some("Model A".into()), context_window: Some(200_000), max_output_tokens: Some(8192) },
+            ModelInfo { id: "model-b".into(), display_name: Some("Model B".into()), context_window: None, max_output_tokens: None },
+        ]
+    );
+
+    let anth_one = "{\"id\":\"model-a\",\"display_name\":\"Model A\",\"max_input_tokens\":200000,\"max_tokens\":8192}";
+    let anth_one_resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", anth_one.len(), anth_one);
+    let mut conn = Connection::new(ScriptedTransport::new(anth_one_resp.as_bytes(), 23));
+    let one = get_model(&mut conn, &url, WireFormat::AnthropicMessages, ANTHROPIC_VERSION_2023_06_01, Some(&key), "model-a", &mut HttpLocal, &mut LocalJson::new(), None).unwrap();
+    let sent_one = String::from_utf8(conn.transport().sent.clone()).unwrap();
+    assert!(sent_one.starts_with("GET /v1/models/model-a HTTP/1.1\r\n"), "{}", sent_one);
+    assert_eq!(one.context_window, Some(200_000));
+
+    // Path traversal in model_id must be rejected before touching the transport.
+    let mut conn = Connection::new(ScriptedTransport::new(b"", 64));
+    assert!(matches!(
+        get_model(&mut conn, &url, WireFormat::AnthropicMessages, ANTHROPIC_VERSION_2023_06_01, Some(&key), "../secret", &mut HttpLocal, &mut LocalJson::new(), None),
+        Err(Error::InvalidRequest(_))
+    ));
+
+    // 2. OpenAI-compatible GET /v1/models without API key (e.g. local server) with subpath prefix `/proxy/v1/chat/completions`.
+    let oai_body = "{\"object\":\"list\",\"data\":[{\"id\":\"local-coder:7b\",\"context_length\":32768,\"max_output_tokens\":4096}]}";
+    let oai_resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", oai_body.len(), oai_body);
+    let mut conn = Connection::new(ScriptedTransport::new(oai_resp.as_bytes(), 31));
+    let oai_url = Url::parse("https://llm.internal/proxy/v1/chat/completions").unwrap();
+    let oai_models = list_models(&mut conn, &oai_url, WireFormat::OpenAiChat, OPENAI_CHAT_VERSION_V1, None, &mut HttpLocal, &mut LocalJson::new(), None).unwrap();
+    let oai_sent = String::from_utf8(conn.transport().sent.clone()).unwrap();
+    assert!(oai_sent.starts_with("GET /proxy/v1/models HTTP/1.1\r\n"), "{}", oai_sent);
+    assert_eq!(oai_models[0].id, "local-coder:7b");
+    assert_eq!(oai_models[0].context_window, Some(32_768));
+
+    // 3. Gemini GET /v1beta/models (key in x-goog-api-key header, never in URL!).
+    let gem_body = "{\"models\":[{\"name\":\"models/gem-pro-user\",\"displayName\":\"Gem Pro\",\"inputTokenLimit\":1048576,\"outputTokenLimit\":8192}]}";
+    let gem_resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", gem_body.len(), gem_body);
+    let mut conn = Connection::new(ScriptedTransport::new(gem_resp.as_bytes(), 19));
+    let gem_url = Url::parse("https://generativelanguage.googleapis.com").unwrap();
+    let gem_models = list_models(&mut conn, &gem_url, WireFormat::Gemini, GEMINI_VERSION_V1BETA, Some(&key), &mut HttpLocal, &mut LocalJson::new(), None).unwrap();
+    let gem_sent = String::from_utf8(conn.transport().sent.clone()).unwrap();
+    assert!(gem_sent.starts_with("GET /v1beta/models HTTP/1.1\r\n"), "{}", gem_sent);
+    assert!(!gem_sent.lines().next().unwrap().contains("sk-models-test-key"));
+    assert_eq!(gem_models[0].id, "gem-pro-user");
+    assert_eq!(gem_models[0].context_window, Some(1_048_576));
+}
+
+#[test]
+fn preflight_token_counting_exact_vs_estimated() {
+    let key = SecretKey::new("sk-count-test").unwrap();
+    let mut req = Request::new("chosen-model", 1024, vec![Message::user_text("Count the tokens in Привет МИР!")]);
+    req.system.push(SystemBlock::cached("Be concise."));
+
+    // 1. Anthropic POST /v1/messages/count_tokens -> ProviderExact (omits stream and max_tokens).
+    let anth_body = "{\"input_tokens\":47}";
+    let anth_resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", anth_body.len(), anth_body);
+    let mut conn = Connection::new(ScriptedTransport::new(anth_resp.as_bytes(), 29));
+    let url = Url::parse("https://api.anthropic.com/v1/messages").unwrap();
+    let tc = count_tokens(&mut conn, &url, WireFormat::AnthropicMessages, ANTHROPIC_VERSION_2023_06_01, Some(&key), &req, &mut HttpLocal, &mut LocalJson::new(), None).unwrap();
+    let sent = String::from_utf8(conn.transport().sent.clone()).unwrap();
+    assert!(sent.starts_with("POST /v1/messages/count_tokens HTTP/1.1\r\n"), "{}", sent);
+    assert!(!sent.contains("\"stream\""), "count_tokens must omit stream: {}", sent);
+    assert!(!sent.contains("\"max_tokens\""), "count_tokens must omit max_tokens: {}", sent);
+    assert_eq!(tc.input_tokens, 47);
+    assert_eq!(tc.source, TokenCountSource::ProviderExact);
+    assert!(tc.describe().contains("provider-exact"));
+
+    // 2. Gemini POST /v1beta/models/{id}:countTokens -> ProviderExact.
+    let gem_body = "{\"totalTokens\":53}";
+    let gem_resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", gem_body.len(), gem_body);
+    let mut conn = Connection::new(ScriptedTransport::new(gem_resp.as_bytes(), 29));
+    let gem_url = Url::parse("https://generativelanguage.googleapis.com").unwrap();
+    let gem_tc = count_tokens(&mut conn, &gem_url, WireFormat::Gemini, GEMINI_VERSION_V1BETA, Some(&key), &req, &mut HttpLocal, &mut LocalJson::new(), None).unwrap();
+    let gem_sent = String::from_utf8(conn.transport().sent.clone()).unwrap();
+    assert!(gem_sent.starts_with("POST /v1beta/models/chosen-model:countTokens HTTP/1.1\r\n"), "{}", gem_sent);
+    assert_eq!(gem_tc.input_tokens, 53);
+    assert_eq!(gem_tc.source, TokenCountSource::ProviderExact);
+
+    // 3. OpenAI Chat & Responses -> Estimated fallback citing MC-12.3 (zero network write!).
+    let mut conn = Connection::new(ScriptedTransport::new(b"", 64));
+    let oai_url = Url::parse("https://api.openai.com/v1/chat/completions").unwrap();
+    let est = count_tokens(&mut conn, &oai_url, WireFormat::OpenAiChat, OPENAI_CHAT_VERSION_V1, Some(&key), &req, &mut HttpLocal, &mut LocalJson::new(), None).unwrap();
+    assert!(conn.transport().sent.clone().is_empty(), "OpenAI count_tokens fallback should not hit non-existent HTTP endpoint");
+    assert_eq!(est.source, TokenCountSource::Estimated);
+    assert_eq!(est, estimate_request_tokens(&req));
+    assert!(est.input_tokens >= 15);
+    assert!(est.describe().contains("MC-12.3"));
+}
+
+#[test]
+fn local_nnd_bridge_status_models_and_honest_refusal() {
+    assert_eq!(ProviderKind::parse("nnd"), Some(ProviderKind::Nnd));
+    assert_eq!(ProviderKind::parse("anthropic"), Some(ProviderKind::Remote(WireFormat::AnthropicMessages)));
+    assert_eq!(ProviderKind::Nnd.default_version(), NND_VERSION_1_0);
+    assert!(ProviderKind::Nnd.check_version("1.0").is_ok());
+    let bad_ver = ProviderKind::Nnd.check_version("2.0").unwrap_err();
+    assert!(format!("{}", bad_ver).contains("(MC-12.4)"));
+
+    struct MockNnd;
+    impl NndBackend for MockNnd {
+        fn status(&mut self) -> Result<NndServiceStatus, String> {
+            Ok(NndServiceStatus {
+                quota_bytes: 16 << 20,
+                used_bytes: 128 * 1024,
+                workers_active: 0,
+                workers_max: 4,
+                loaded_models: 1,
+                active_sessions: 0,
+                active_badges: 1,
+            })
+        }
+        fn models_page(&mut self, start: u32) -> Result<Vec<NndLoadedModel>, String> {
+            if start > 0 {
+                return Ok(Vec::new());
+            }
+            Ok(vec![NndLoadedModel {
+                id_hex: "ab".repeat(32),
+                name: "conformance".into(),
+                inputs: 3,
+                outputs: 2,
+                rows_max: 256,
+                bytes: 4096,
+                sessions: 0,
+                licence: "Apache-2.0".into(),
+            }])
+        }
+    }
+
+    let (st, loaded) = inspect_nnd(&mut MockNnd).unwrap();
+    assert_eq!(st.workers_max, 4);
+    assert_eq!(loaded.len(), 1);
+    let info = nnd_models_to_info(&loaded);
+    assert_eq!(info[0].id, "conformance");
+    assert!(info[0].display_name.as_deref().unwrap().contains("nrl.model/0 numeric graph"));
+    assert_eq!(info[0].context_window, None);
+
+    let refusal = honest_generative_refusal(&st, &loaded, "user-local-llm");
+    assert!(refusal.contains("nrl.model/0"));
+    assert!(refusal.contains("(MC-12.3)"), "{}", refusal);
+}
+
 
