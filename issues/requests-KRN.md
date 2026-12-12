@@ -88,3 +88,16 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 **Asked by:** the communication clients track (`COM`, `agy/COM-clients`), 2026-12-11 · **For:** [950](950-our-own-micro-messenger.md) (`950-COM-0001..0003`, in `LANDING/`) · **Constitution:** MC-12.1
 
 Once `agy/COM-clients` (`950-COM-0001..0003`: `mmp/`, `tools/msgd/` and `msg/`, with `--suites msg` passing on both `x86_64` and `aarch64`) lands in `main`, add `msg` to the network QEMU gate groups in `scripts/ci_local.sh` and `.github/workflows/ci.yml` (`x86: network, TLS and Effector` and `aarch64: network, TLS and Effector`), include `mail` and `tgtxt` alongside `msg` once `agy/261-COM-0004-mail-and-tgtxt` (`261-COM-0004..0005`, `253-COM-0006..0007`) lands, include `www` once `agy/255-COM-0008-www-and-tui-clients` (`255-COM-0008`, `950-COM-0009`) lands, and include `mast` once `agy/254-COM-0012-mastodon-client` (`254-COM-0012..0013`) lands (and `ask,agent` once `agy/AGT-agents` / `agy/260-AGT-0004-nnd-models-and-webfetch` lands).
+
+## The proxy as a boot service, and `timed` in the proxy-only mode (the maintainer, 2026-12-12, for [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md))
+
+**Recorded by:** `EFF`, at the maintainer's request of 2026-12-12. **Blocks:** 104000-PRX-0004.
+
+- **The proxy, `unred` (`PRX`, 104000-PRX-0004)**, is a boot service. `init` starts it when `data/unred/config.json` exists and the policy's proxy line (requests-NET.md) names it. As for `timed`, it looks again while it waits.
+- **Its grants:**
+  - a read-only scope of `data/unred/`;
+  - its private directory, for its state;
+  - its flow grant from the policy;
+  - a client of `tls` with the server role, as `httpd` has it.
+- **`timed` in the mode:** the policy gives it nothing then, and `init` says so once rather than retrying every 30 s for nothing: `[INIT] timed NOT STARTED: THE PROXY-ONLY MODE`.
+- **The Effector agent's grants are unchanged** in the mode (104000-EFF-0041).
