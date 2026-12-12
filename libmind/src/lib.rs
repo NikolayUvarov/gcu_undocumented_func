@@ -126,6 +126,13 @@ pub mod nn_pool;
 pub mod model_file;
 #[cfg(feature = "alloc")]
 pub mod vt; // a VT100 and xterm terminal emulator for telnet and ssh (265-APP-0167)
+#[cfg(feature = "alloc")]
+pub mod html; // safe HTML-to-text reducer and link extractor for mail and www (261-COM-0004)
+#[cfg(feature = "alloc")]
+pub mod mime; // RFC 5322, MIME, RFC 2047/2231 and format=flowed (261-COM-0004)
+#[cfg(feature = "alloc")]
+pub mod mail; // IMAP4rev2 and RFC 6409 submission framing and SASL (261-COM-0004)
+#[cfg(feature = "alloc")]
 pub mod virtio;
 #[doc(hidden)]
 pub mod rt;
