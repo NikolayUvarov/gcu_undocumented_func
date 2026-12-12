@@ -41,6 +41,7 @@ import boot_slots  # noqa: E402
 import serve_httpd  # noqa: E402
 import serve_release  # noqa: E402
 import http_api_stub  # noqa: E402
+import git_smart_stub  # noqa: E402
 import telnetsim  # noqa: E402
 import release as release_tool  # noqa: E402
 import link_update  # noqa: E402
@@ -13922,6 +13923,104 @@ def pinned_runs(vm, certificates, port, rogue_port, expired_port, future_port):
           "logged and not enforced (801-NET-0081)", flush=True)
 
 
+def mgit_check(args, disk):
+    """650-DEV-0001: `mgit`, the read-only Git Smart HTTPS client, against `tests/git_smart_stub.py` over TLS with the
+    test CA: `ls-remote`, a `--depth 1` clone of commit 1 into `ram:repo`, every checked-out file verified against its
+    Git blob SHA-1 (`mgit verify`, `.mgit/index`, and the shell's `sha256`), an incremental `fetch` to commit 2
+    (updating modified files, preserving unchanged ones, deleting removed ones and reporting FAT's unrepresentable
+    `100755` executable mode), a protocol v2 `--v2 --depth 1` clone, and refusals of tampered packfile SHA-1 trailers,
+    corrupt zlib Adler-32 streams and `120000` symbolic links."""
+    certificates = Path(tempfile.mkdtemp(prefix="mind-mgit-tls-"))
+    _certificates(certificates)
+    _roots_with_test_ca(certificates, disk)
+    server = git_smart_stub.serve(certificates / "server.pem", certificates / "server.key")
+    port = server.server_address[1]
+    repo = server.repo
+    (disk / "netpolicy.txt").write_text(
+        f"# mgit reaches the Smart Git stand-in on the host (650-DEV-0001)\n"
+        f"mgit 10.0.2.2 tcp {port} 600 {32 << 20}\n"
+    )
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        base = f"https://10.0.2.2:{port}"
+
+        def mgit_status(arguments, timeout=120):
+            out = vm.command(f'msh -c "mgit {arguments} or {{ print(error) }}"', timeout=timeout)
+            code = re.search(r"mgit exited with (\d+)", out)
+            return (int(code[1]) if code else 0), out
+
+        help_out = vm.command("help mgit")
+        require(help_out, "mgit clone [--depth N]")
+        require(help_out, "MC-12.3")
+
+        # Reference discovery (`ls-remote`) and explicit SHA-1 provenance notice.
+        ls_out = vm.command(f"mgit ls-remote {base}/repo.git", timeout=60)
+        require_all(ls_out, "OBJECT IDS ARE GIT SHA-1", f"{repo.c1}\trefs/heads/v1", f"{repo.c2}\trefs/heads/main")
+
+        # 1. Shallow depth-1 clone of branch `v1` (commit 1) into `ram:repo`.
+        clone1 = vm.command(f"mgit clone --depth 1 -b v1 {base}/repo.git ram:repo", timeout=120)
+        require_all(clone1, "OBJECT IDS ARE GIT SHA-1", f"MGIT: CHECKED OUT {repo.c1}")
+        verify1 = vm.command("mgit verify ram:repo", timeout=60)
+        require(verify1, f"MGIT: VERIFIED {repo.c1} (3 FILES MATCH THEIR GIT BLOB SHA-1)")
+        idx1 = vm.command("cat ram:repo/.mgit/index")
+        for rel_path, meta in repo.c1_files.items():
+            require(idx1, f"{meta['blob_sha1']} {rel_path}")
+            require(vm.command(f"sha256 ram:repo/{rel_path}"), meta["sha256"])
+
+        # 2. Incremental fetch from `v1` (commit 1) to `main` (commit 2): updates `src/lib.rs`, keeps `README.md`,
+        # removes `old.txt`, adds `src/extra.rs` and `scripts/check.sh` (reporting FAT's unrepresentable 100755 mode).
+        fetch2 = vm.command("mgit fetch --depth 1 ram:repo main", timeout=120)
+        require_all(
+            fetch2,
+            "MGIT: NOTE: FAT KEEPS NO EXECUTABLE BIT (MODE 100755 ON 1 FILE(S): scripts/check.sh)",
+            f"MGIT: CHECKED OUT {repo.c2}",
+            "1 REMOVED",
+        )
+        verify2 = vm.command("mgit verify ram:repo", timeout=60)
+        require(verify2, f"MGIT: VERIFIED {repo.c2} (4 FILES MATCH THEIR GIT BLOB SHA-1)")
+        idx2 = vm.command("cat ram:repo/.mgit/index")
+        for rel_path, meta in repo.c2_files.items():
+            require(idx2, f"{meta['blob_sha1']} {rel_path}")
+            require(vm.command(f"sha256 ram:repo/{rel_path}"), meta["sha256"])
+        assert "old.txt" not in idx2, idx2
+        require(vm.command("cat ram:repo/old.txt"), "ERROR: CAT: NOT FOUND")
+
+        # 3. Protocol v2 shallow depth-1 clone (`--v2 --depth 1`).
+        clone_v2 = vm.command(f"mgit clone --v2 --depth 1 {base}/repo.git ram:repov2", timeout=120)
+        require_all(clone_v2, f"MGIT: CHECKED OUT {repo.c2}", "MODE 100755 ON 1 FILE(S): scripts/check.sh")
+        require(vm.command("mgit verify ram:repov2", timeout=60), f"MGIT: VERIFIED {repo.c2} (4 FILES MATCH THEIR GIT BLOB SHA-1)")
+        require(vm.command("sha256 ram:repov2/scripts/check.sh"), repo.c2_files["scripts/check.sh"]["sha256"])
+
+        # 4. Refusals: tampered PACK SHA-1 trailer, corrupt zlib Adler-32, and unrepresentable `120000` symlink.
+        code, bad1 = mgit_status(f"clone --depth 1 {base}/tampered.git ram:bad1")
+        assert code == 65 and "PACKFILE REFUSED: TrailerChecksum" in bad1, (code, bad1)
+        require(vm.command("cat ram:bad1/README.md"), "ERROR: CAT: NOT FOUND")
+
+        code, bad2 = mgit_status(f"clone --depth 1 {base}/badadler.git ram:bad2")
+        assert code == 65 and "PACKFILE REFUSED: ZlibChecksum" in bad2, (code, bad2)
+        require(vm.command("cat ram:bad2/README.md"), "ERROR: CAT: NOT FOUND")
+
+        code, bad_link = mgit_status(f"clone --depth 1 -b bad-link {base}/repo.git ram:badlink")
+        assert code == 65 and "REFUSED MODE 120000 (symbolic link, NOT REPRESENTABLE ON FAT): escape_link" in bad_link, (code, bad_link)
+        require(vm.command("cat ram:badlink/README.md"), "ERROR: CAT: NOT FOUND")
+
+        # Plain HTTP refused unless --insecure-http is given.
+        code, plain_refused = mgit_status(f"ls-remote http://10.0.2.2:{port}/repo.git")
+        assert code == 1 and "ADD --insecure-http" in plain_refused, (code, plain_refused)
+
+        print("PASS: mgit (650-DEV-0001): Smart HTTPS v1 and v2 shallow `--depth 1` clone and incremental `fetch` into "
+              "directory-scoped VFS (`ram:`), every checked-out file verified against its Git blob SHA-1 and SHA-256, "
+              "removed files cleaned up, FAT `100755` notice printed, and tampered PACK SHA-1 trailer, corrupt Adler-32 "
+              "and `120000` symlink refused with nothing written", flush=True)
+    finally:
+        vm.close()
+        server.shutdown()
+        shutil.rmtree(certificates, ignore_errors=True)
+        (Path(tempfile.gettempdir()) / f"mind-core-mgit-{args.cpus}cpu.log").write_text(vm.log)
+
+
 def download_runs(vm, release, port, big, small, cut, rules):
     url = f"http://10.0.2.2:{port}"
     size = len(big)
@@ -22989,6 +23088,9 @@ def main():
                 continue
             if suite == "effector-live":
                 effector_live_suite(args, disk)
+                continue
+            if suite == "mgit":  # 650-DEV-0001: Smart HTTPS git clone, incremental fetch, blob SHA-1 check and tamper refusals
+                mgit_check(args, disk)
                 continue
             if suite == "netbench":
                 netbench_suite(args, disk)
