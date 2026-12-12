@@ -106,3 +106,31 @@ fn config_file_roundtrip_and_lookup() {
     assert!(!valid_name("bad/name"));
     assert!(!valid_name("bad space"));
 }
+
+#[test]
+fn models_count_and_nnd_subcommands_parse_cleanly() {
+    match parse_command(&words("models -p claude model-id-1")).unwrap() {
+        Command::Models(q) => {
+            assert_eq!(q.provider.as_deref(), Some("claude"));
+            assert_eq!(q.prompt.as_deref(), Some("model-id-1"));
+        }
+        other => panic!("unexpected {:?}", other),
+    }
+
+    match parse_command(&words("models -f nnd")).unwrap() {
+        Command::Models(q) => {
+            assert_eq!(q.format.as_deref(), Some("nnd"));
+            assert_eq!(q.prompt, None);
+        }
+        other => panic!("unexpected {:?}", other),
+    }
+
+    match parse_command(&words("count -p gpt -s 'Short.' 'How many tokens?'")).unwrap() {
+        Command::Count(q) => {
+            assert_eq!(q.provider.as_deref(), Some("gpt"));
+            assert_eq!(q.system.as_deref(), Some("Short."));
+            assert_eq!(q.prompt.as_deref(), Some("How many tokens?"));
+        }
+        other => panic!("unexpected {:?}", other),
+    }
+}

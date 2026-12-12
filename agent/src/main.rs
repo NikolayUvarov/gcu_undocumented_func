@@ -14,13 +14,14 @@
 //   user decision is recorded to `logd` (`SLOT_LOG`, MC-10.3).
 extern crate alloc;
 
-pub use mind::{keys, llm, mask, pattern, tui};
+pub use mind::{http, keys, llm, mask, pattern, tui};
 
 mod args;
 mod diff;
 mod session;
 mod tools;
 mod tui_app;
+mod webfetch;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -29,27 +30,29 @@ use alloc::vec;
 use alloc::vec::Vec;
 use args::{
     format_cost_usd, full_vfs_path, parse_command, shell_scoped_base, split_words, Command,
-    ConfigFile, ConfigSet, PermissionMode, RunOptions, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS,
-    EXIT_API_ERROR, EXIT_CERTIFICATE, EXIT_CONFIG, EXIT_MAX_TURNS, EXIT_MODEL_REFUSAL,
-    EXIT_NO_CONNECTION, EXIT_NO_HOST, EXIT_OK, EXIT_SECURITY_REFUSED, EXIT_STREAM_ERROR,
-    EXIT_TIMEOUT, EXIT_TLS_ERROR, EXIT_USAGE,
+    ConfigFile, ConfigSet, ModelsQuery, PermissionMode, RunOptions, DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_MAX_TOKENS, EXIT_API_ERROR, EXIT_CERTIFICATE, EXIT_CONFIG, EXIT_MAX_TURNS,
+    EXIT_MODEL_REFUSAL, EXIT_NO_CONNECTION, EXIT_NO_HOST, EXIT_OK, EXIT_SECURITY_REFUSED,
+    EXIT_STREAM_ERROR, EXIT_TIMEOUT, EXIT_TLS_ERROR, EXIT_USAGE,
 };
 use core::sync::atomic::{AtomicBool, Ordering};
 use mind::abi::{
-    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_OWN, SLOT_PARSE, SLOT_SECRETS,
-    SLOT_SHELL, SLOT_STOREFS, SLOT_TLS, SLOT_VFS, SLOT_WINDOW, SYSCALL_EXIT,
+    BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_NETWORK, SLOT_NN, SLOT_OWN, SLOT_PARSE,
+    SLOT_SECRETS, SLOT_SHELL, SLOT_STOREFS, SLOT_TLS, SLOT_VFS, SLOT_WINDOW, SYSCALL_EXIT,
 };
-use mind::http::{self, Connection, Transport, Url};
+use mind::http::{Connection, Method, Transport, Url};
+use mind::http_coding;
 use mind::idl::{keystore, shell, socket, vfs};
 use mind::ipc::Endpoint;
 use mind::llm::{
-    JsonWriter, ParseService, Request, SecretKey, StopReason, StreamEvent, TurnResponse, WireFormat,
+    JsonWriter, ModelInfo, NndService, ParseService, ProviderKind, Request, SecretKey, StopReason,
+    StreamEvent, TokenCount, TurnResponse, WireFormat,
 };
 use mind::tls;
 use session::{ApproverObserver, LlmInvoker, LoopError, LoopOutcome, Session, TurnObserver};
 use tools::{
     tool_definitions, ApprovalDecision, ApprovalProposal, DirItem, FsError, HeadlessApprover,
-    PermissionPolicy, Workspace,
+    PermissionPolicy, Workspace, TOOL_OUTPUT_BYTES_MAX,
 };
 use tui_app::{EntryKind, TuiApp, UiAction};
 
@@ -64,6 +67,7 @@ mind::request!(
         | REQUEST_SECRETS
         | REQUEST_SECRET_LINE
         | REQUEST_LOG
+        | REQUEST_NN
 );
 
 const CONFIG_FILE: &str = "agent.conf";
@@ -99,6 +103,15 @@ fn drop_unused_vfs_caps() {
     let _ = mind::ipc::drop_cap(SLOT_VFS);
     let _ = mind::ipc::drop_cap(SLOT_FILE);
     let _ = mind::ipc::drop_cap(SLOT_STOREFS);
+}
+
+fn drop_nn_cap() {
+    let _ = mind::ipc::drop_cap(SLOT_NN);
+}
+
+fn drop_net_caps() {
+    let _ = mind::ipc::drop_cap(SLOT_NETWORK);
+    let _ = mind::ipc::drop_cap(SLOT_TLS);
 }
 
 struct TlsLink {
@@ -217,8 +230,8 @@ fn resolve(host: &str) -> Result<u32, Refused> {
     }
 }
 
-fn ask_flow(url: &Url<'_>, deadline: usize, quiet: bool) -> Result<u32, Fail> {
-    let id = match socket::ask(STACK, url.host, url.port, "the configured language model provider") {
+fn ask_flow_reason(url: &Url<'_>, deadline: usize, quiet: bool, reason: &str) -> Result<u32, Fail> {
+    let id = match socket::ask(STACK, url.host, url.port, reason) {
         Ok(Ok(id)) => id,
         Ok(Err(err)) => {
             return Err(Fail(
@@ -294,27 +307,55 @@ fn tls_open(url: &Url<'_>, address: u32, deadline: usize, poll_esc_cancel: bool)
 }
 
 #[inline(never)]
+fn connect_https_with_policy(
+    url: &Url<'_>,
+    deadline: usize,
+    quiet: bool,
+    poll_esc_cancel: bool,
+    allow_net_ask: bool,
+    reason: &str,
+) -> Result<Box<Connection<TlsLink>>, Fail> {
+    let link = match resolve(url.host).and_then(|addr| tls_open(url, addr, deadline, poll_esc_cancel)) {
+        Ok(link) => link,
+        Err(Refused::Fail(fail)) => return Err(fail),
+        Err(Refused::Grant) if !allow_net_ask => {
+            return Err(Fail(
+                EXIT_NO_CONNECTION,
+                format!("{}:{}: NOT IN ITS GRANT (--no-ask REFUSED RUNTIME FLOW QUESTION)", url.host, url.port),
+            ))
+        }
+        Err(Refused::Grant) => {
+            let addr = ask_flow_reason(url, deadline, quiet, reason)?;
+            match tls_open(url, addr, deadline, poll_esc_cancel) {
+                Ok(link) => link,
+                Err(Refused::Fail(fail)) => return Err(fail),
+                Err(Refused::Grant) => {
+                    return Err(Fail(
+                        EXIT_NO_CONNECTION,
+                        format!("{}:{}: DENIED, THOUGH ALLOWED", url.host, url.port),
+                    ))
+                }
+            }
+        }
+    };
+    Ok(Box::new(Connection::new(link)))
+}
+
+#[inline(never)]
 fn connect_https(
     url: &Url<'_>,
     deadline: usize,
     quiet: bool,
     poll_esc_cancel: bool,
 ) -> Result<Box<Connection<TlsLink>>, Fail> {
-    let link = match resolve(url.host).and_then(|addr| tls_open(url, addr, deadline, poll_esc_cancel)) {
-        Ok(link) => link,
-        Err(Refused::Fail(fail)) => return Err(fail),
-        Err(Refused::Grant) => match tls_open(url, ask_flow(url, deadline, quiet)?, deadline, poll_esc_cancel) {
-            Ok(link) => link,
-            Err(Refused::Fail(fail)) => return Err(fail),
-            Err(Refused::Grant) => {
-                return Err(Fail(
-                    EXIT_NO_CONNECTION,
-                    format!("{}:{}: DENIED, THOUGH ALLOWED", url.host, url.port),
-                ))
-            }
-        },
-    };
-    Ok(Box::new(Connection::new(link)))
+    connect_https_with_policy(
+        url,
+        deadline,
+        quiet,
+        poll_esc_cancel,
+        true,
+        "the configured language model provider",
+    )
 }
 
 fn check_https_url(raw: &str) -> Result<Url<'_>, Fail> {
@@ -488,19 +529,24 @@ fn config_set(cs: ConfigSet) -> Result<(), Fail> {
     {
         let p = cfg.ensure_profile(&cs.name).map_err(|why| Fail(EXIT_CONFIG, why))?;
         if let Some(fmt_name) = cs.format {
-            let wf = WireFormat::parse(&fmt_name).ok_or_else(|| {
+            let kind = ProviderKind::parse(&fmt_name).ok_or_else(|| {
                 Fail(
                     EXIT_USAGE,
-                    format!("UNKNOWN FORMAT {:?} (EXPECTED anthropic, openai-chat, openai-responses, gemini)", fmt_name),
+                    format!("UNKNOWN FORMAT {:?} (EXPECTED anthropic, openai-chat, openai-responses, gemini, nnd)", fmt_name),
                 )
             })?;
-            p.format = wf.as_str().to_string();
+            p.format = kind.as_str().to_string();
             if p.version.is_empty() {
-                p.version = wf.default_version().to_string();
+                p.version = kind.default_version().to_string();
+            }
+            if kind == ProviderKind::Nnd && cs.key_name.is_none() && p.url.is_empty() {
+                p.key_name = None;
             }
         }
         if let Some(url) = cs.url {
-            check_https_url(&url)?;
+            if p.format != "nnd" && !url.eq_ignore_ascii_case("nnd") && !url.eq_ignore_ascii_case("none") {
+                check_https_url(&url)?;
+            }
             p.url = url;
         }
         if let Some(model) = cs.model {
@@ -531,20 +577,29 @@ fn config_set(cs: ConfigSet) -> Result<(), Fail> {
         if p.format.is_empty() {
             return Err(Fail(
                 EXIT_USAGE,
-                format!("PROFILE {:?} NEEDS --format <anthropic|openai-chat|openai-responses|gemini>", cs.name),
+                format!("PROFILE {:?} NEEDS --format <anthropic|openai-chat|openai-responses|gemini|nnd>", cs.name),
             ));
         }
-        let wf = WireFormat::parse(&p.format).ok_or_else(|| Fail(EXIT_CONFIG, format!("INVALID FORMAT {:?}", p.format)))?;
+        let kind = ProviderKind::parse(&p.format).ok_or_else(|| Fail(EXIT_CONFIG, format!("INVALID FORMAT {:?}", p.format)))?;
         if p.version.is_empty() {
-            p.version = wf.default_version().to_string();
+            p.version = kind.default_version().to_string();
         }
-        wf.check_version(&p.version).map_err(|e| Fail(EXIT_CONFIG, format!("{}", e)))?;
-        if p.url.is_empty() {
-            return Err(Fail(EXIT_USAGE, format!("PROFILE {:?} NEEDS --url <https://...>", cs.name)));
-        }
-        check_https_url(&p.url)?;
-        if p.model.is_empty() {
-            return Err(Fail(EXIT_USAGE, format!("PROFILE {:?} NEEDS --model <model> (NO MODEL IS HARDCODED)", cs.name)));
+        kind.check_version(&p.version).map_err(|e| Fail(EXIT_CONFIG, format!("{}", e)))?;
+        match kind {
+            ProviderKind::Nnd => {
+                if p.url.is_empty() {
+                    p.url = String::from("nnd");
+                }
+            }
+            ProviderKind::Remote(_) => {
+                if p.url.is_empty() {
+                    return Err(Fail(EXIT_USAGE, format!("PROFILE {:?} NEEDS --url <https://...>", cs.name)));
+                }
+                check_https_url(&p.url)?;
+                if p.model.is_empty() {
+                    return Err(Fail(EXIT_USAGE, format!("PROFILE {:?} NEEDS --model <model> (NO MODEL IS HARDCODED)", cs.name)));
+                }
+            }
         }
     }
     if cs.make_default || cfg.default_profile.is_none() {
@@ -559,7 +614,7 @@ fn config_set(cs: ConfigSet) -> Result<(), Fail> {
         def_mark,
         p.format,
         p.url,
-        p.model,
+        if p.model.is_empty() { "(none)" } else { p.model.as_str() },
         p.version,
         p.key_name.as_deref().unwrap_or("none"),
         p.context_window
@@ -780,9 +835,71 @@ fn narrow_project_vfs_scope(opts: &RunOptions, raw_args: &str) -> Result<(), Fai
     Ok(())
 }
 
+#[inline(never)]
+fn fetch_https_page(raw_url: &str, max_time_secs: u32, allow_net_ask: bool, quiet: bool) -> Result<String, String> {
+    if mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
+        return Err("fetch_url refused: no isolated parser service in SLOT_PARSE (MC-11.11)".into());
+    }
+    let mut current_url = webfetch::validate_fetch_url(raw_url)?;
+    let deadline = now().saturating_add(max_time_secs as usize * 1000);
+    let mut http_parser = mind::parse::Service(PARSE);
+
+    for hop in 0..=webfetch::FETCH_REDIRECTS_MAX {
+        if now() >= deadline {
+            return Err("fetch_url timed out (--max-time)".into());
+        }
+        let parsed = Url::parse(&current_url).map_err(|_| format!("{:?}: invalid URL", current_url))?;
+        if !parsed.https {
+            return Err(format!("{}: plain http:// refused (MC-11.6)", current_url));
+        }
+        let reason = if hop == 0 {
+            "a web page requested by agent's fetch_url tool"
+        } else {
+            "an HTTPS redirect from agent's fetch_url tool"
+        };
+        let mut conn = connect_https_with_policy(&parsed, deadline, quiet, false, allow_net_ask, reason)
+            .map_err(|Fail(_, msg)| msg)?;
+        let headers = [
+            ("user-agent", "mind-agent/0.1"),
+            ("accept", "text/html, text/plain, application/xhtml+xml, application/json;q=0.9, */*;q=0.1"),
+            ("accept-encoding", "gzip, deflate"),
+        ];
+        let mut resp = conn
+            .request(Method::Get, &parsed, &headers, None, &mut http_parser, true)
+            .map_err(|e| format!("{}: HTTP {:?}", current_url, e))?;
+        let head = resp.head;
+
+        if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+            if hop == webfetch::FETCH_REDIRECTS_MAX {
+                return Err(format!("{}: exceeded {} redirects", raw_url, webfetch::FETCH_REDIRECTS_MAX));
+            }
+            let loc = head.location.as_str();
+            current_url = webfetch::resolve_https_redirect(&current_url, loc)?;
+            continue;
+        }
+
+        let mut body = Vec::new();
+        http_coding::decode(&mut resp, webfetch::FETCH_RAW_BYTES_MAX, &mut |piece| {
+            body.extend_from_slice(piece);
+            true
+        })
+        .map_err(|e| format!("{}: body decode failed ({:?})", current_url, e))?;
+
+        if !(200..300).contains(&head.status) {
+            return Err(format!("{}: HTTP {}", current_url, head.status));
+        }
+
+        return webfetch::extract_readable_page(&current_url, head.media.as_str(), &body, TOOL_OUTPUT_BYTES_MAX);
+    }
+    Err(format!("{}: exceeded {} redirects", raw_url, webfetch::FETCH_REDIRECTS_MAX))
+}
+
 struct ScopedVfsWorkspace {
     base: String,
     allow_shell_rpc: bool,
+    max_time_secs: u32,
+    allow_net_ask: bool,
+    quiet_net: bool,
 }
 
 impl Workspace for ScopedVfsWorkspace {
@@ -849,16 +966,20 @@ impl Workspace for ScopedVfsWorkspace {
         }
     }
 
+    fn fetch_url(&mut self, url: &str) -> Result<String, String> {
+        fetch_https_page(url, self.max_time_secs, self.allow_net_ask, self.quiet_net)
+    }
+
     fn audit(&mut self, record: &str) {
         let _ = mind::log::write(mind::log::INFO, record);
     }
 }
 
-// --- Provider resolution & TLS LLM invoker ---
+// --- Provider resolution, Models API, local nnd & TLS LLM invoker ---
 
 struct ResolvedProfile {
     profile_name: String,
-    format: WireFormat,
+    kind: ProviderKind,
     url: String,
     model: String,
     version: String,
@@ -870,13 +991,15 @@ struct ResolvedProfile {
 }
 
 fn resolve_profile(opts: &RunOptions) -> Result<ResolvedProfile, Fail> {
+    let direct_nnd = opts.format.as_deref().is_some_and(|f| ProviderKind::parse(f) == Some(ProviderKind::Nnd));
+    let direct_remote = opts.format.is_some() && opts.url.is_some() && opts.model.is_some();
     let cfg = if mind::fs::own::given() { load_config()? } else { ConfigFile::default() };
-    let profile = if cfg.profiles.is_empty() && opts.format.is_some() && opts.url.is_some() && opts.model.is_some() {
+    let profile = if cfg.profiles.is_empty() && (direct_remote || direct_nnd) {
         None
     } else {
         match cfg.get_profile(opts.provider.as_deref()) {
             Ok(p) => Some(p),
-            Err(_) if opts.format.is_some() && opts.url.is_some() && opts.model.is_some() => None,
+            Err(_) if direct_remote || direct_nnd => None,
             Err(why) => return Err(Fail(EXIT_CONFIG, why)),
         }
     };
@@ -886,39 +1009,55 @@ fn resolve_profile(opts: &RunOptions) -> Result<ResolvedProfile, Fail> {
         .as_deref()
         .or_else(|| profile.map(|p| p.format.as_str()))
         .or(opts.provider.as_deref())
-        .ok_or_else(|| Fail(EXIT_CONFIG, "NO WIRE FORMAT CONFIGURED (PASS --format)".into()))?;
-    let format = WireFormat::parse(fmt_str).ok_or_else(|| {
+        .ok_or_else(|| Fail(EXIT_CONFIG, "NO PROVIDER FORMAT CONFIGURED (PASS --format)".into()))?;
+    let kind = ProviderKind::parse(fmt_str).ok_or_else(|| {
         Fail(
             EXIT_CONFIG,
-            format!("UNKNOWN WIRE FORMAT {:?} (EXPECTED anthropic, openai-chat, openai-responses, gemini)", fmt_str),
+            format!("UNKNOWN PROVIDER FORMAT {:?} (EXPECTED anthropic, openai-chat, openai-responses, gemini, nnd)", fmt_str),
         )
     })?;
 
-    let url = opts
-        .url
-        .clone()
-        .or_else(|| profile.map(|p| p.url.clone()))
-        .filter(|u| !u.is_empty())
-        .ok_or_else(|| Fail(EXIT_CONFIG, "NO ENDPOINT URL CONFIGURED (PASS -u https://...)".into()))?;
-    check_https_url(&url)?;
+    match kind {
+        ProviderKind::Nnd => drop_net_caps(),
+        ProviderKind::Remote(_) => drop_nn_cap(),
+    }
+
+    let same_kind_profile = profile.filter(|p| ProviderKind::parse(&p.format) == Some(kind));
+
+    let url = match kind {
+        ProviderKind::Nnd => String::from("nnd"),
+        ProviderKind::Remote(_) => {
+            let u = opts
+                .url
+                .clone()
+                .or_else(|| same_kind_profile.map(|p| p.url.clone()))
+                .filter(|u| !u.is_empty() && u != "nnd")
+                .ok_or_else(|| Fail(EXIT_CONFIG, "NO ENDPOINT URL CONFIGURED (PASS -u https://...)".into()))?;
+            check_https_url(&u)?;
+            u
+        }
+    };
 
     let model = opts
         .model
         .clone()
-        .or_else(|| profile.map(|p| p.model.clone()))
+        .or_else(|| same_kind_profile.map(|p| p.model.clone()))
         .filter(|m| !m.trim().is_empty())
         .ok_or_else(|| Fail(EXIT_CONFIG, "NO MODEL CONFIGURED (CHOOSE A MODEL IN CONFIG OR WITH -m)".into()))?;
 
     let version = opts
         .version
         .clone()
-        .or_else(|| profile.map(|p| p.version.clone()).filter(|v| !v.is_empty()))
-        .unwrap_or_else(|| format.default_version().to_string());
-    format.check_version(&version).map_err(|e| Fail(EXIT_CONFIG, format!("{}", e)))?;
+        .or_else(|| same_kind_profile.map(|p| p.version.clone()).filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| kind.default_version().to_string());
+    kind.check_version(&version).map_err(|e| Fail(EXIT_CONFIG, format!("{}", e)))?;
 
-    let key_name = match &opts.key_name {
-        Some(override_key) => override_key.clone(),
-        None => profile.and_then(|p| p.key_name.clone()),
+    let key_name = match kind {
+        ProviderKind::Nnd => None,
+        ProviderKind::Remote(_) => match &opts.key_name {
+            Some(override_key) => override_key.clone(),
+            None => same_kind_profile.and_then(|p| p.key_name.clone()),
+        },
     };
 
     let max_tokens = opts.max_tokens.or_else(|| profile.map(|p| p.max_tokens)).unwrap_or(DEFAULT_MAX_TOKENS);
@@ -928,8 +1067,8 @@ fn resolve_profile(opts: &RunOptions) -> Result<ResolvedProfile, Fail> {
         .unwrap_or(DEFAULT_CONTEXT_WINDOW);
 
     Ok(ResolvedProfile {
-        profile_name: profile.map(|p| p.name.clone()).or_else(|| opts.provider.clone()).unwrap_or_else(|| format.as_str().to_string()),
-        format,
+        profile_name: profile.map(|p| p.name.clone()).or_else(|| opts.provider.clone()).unwrap_or_else(|| kind.as_str().to_string()),
+        kind,
         url,
         model,
         version,
@@ -941,6 +1080,169 @@ fn resolve_profile(opts: &RunOptions) -> Result<ResolvedProfile, Fail> {
     })
 }
 
+fn format_model_info(info: &ModelInfo) -> String {
+    let mut line = format!("model={}", info.id);
+    if let Some(cw) = info.context_window {
+        line.push_str(&format!(" context_window={}", cw));
+    }
+    if let Some(max_out) = info.max_output_tokens {
+        line.push_str(&format!(" max_output_tokens={}", max_out));
+    }
+    if let Some(name) = &info.display_name {
+        line.push_str(&format!(" name={:?}", name));
+    }
+    line
+}
+
+fn query_local_nnd() -> Result<(llm::NndServiceStatus, Vec<llm::NndLoadedModel>), Fail> {
+    if mind::dev::cap_info(SLOT_NN).0 != CAP_KIND_ENDPOINT {
+        return Err(Fail(EXIT_CONFIG, "NO NND CLIENT IN SLOT_NN (START 'nnd' OR LAUNCH FROM THE SHELL)".into()));
+    }
+    let mut svc = NndService(Endpoint(SLOT_NN));
+    llm::inspect_nnd(&mut svc).map_err(|why| Fail(EXIT_CONFIG, why))
+}
+
+fn models_cmd(mq: ModelsQuery) -> Result<(), Fail> {
+    let direct_nnd = mq.format.as_deref().is_some_and(|f| ProviderKind::parse(f) == Some(ProviderKind::Nnd));
+    let direct_remote = mq.format.is_some() && mq.url.is_some();
+    let cfg = if mind::fs::own::given() { load_config()? } else { ConfigFile::default() };
+    let profile = if cfg.profiles.is_empty() && (direct_remote || direct_nnd) {
+        None
+    } else {
+        match cfg.get_profile(mq.provider.as_deref()) {
+            Ok(p) => Some(p),
+            Err(_) if direct_remote || direct_nnd => None,
+            Err(why) => return Err(Fail(EXIT_CONFIG, why)),
+        }
+    };
+
+    let fmt_str = mq
+        .format
+        .as_deref()
+        .or_else(|| profile.map(|p| p.format.as_str()))
+        .or(mq.provider.as_deref())
+        .ok_or_else(|| Fail(EXIT_CONFIG, "NO PROVIDER FORMAT CONFIGURED (PASS --format)".into()))?;
+    let kind = ProviderKind::parse(fmt_str).ok_or_else(|| {
+        Fail(
+            EXIT_CONFIG,
+            format!("UNKNOWN PROVIDER FORMAT {:?} (EXPECTED anthropic, openai-chat, openai-responses, gemini, nnd)", fmt_str),
+        )
+    })?;
+
+    let same_kind_profile = profile.filter(|p| ProviderKind::parse(&p.format) == Some(kind));
+
+    let version = mq
+        .version
+        .clone()
+        .or_else(|| same_kind_profile.map(|p| p.version.clone()).filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| kind.default_version().to_string());
+    kind.check_version(&version).map_err(|e| Fail(EXIT_CONFIG, format!("{}", e)))?;
+
+    match kind {
+        ProviderKind::Nnd => {
+            drop_net_caps();
+            let (st, loaded) = query_local_nnd()?;
+            mind::println!(
+                "AGENT: NND version={} quota_mib={} used_bytes={} workers={}/{} loaded_models={} sessions={}",
+                version,
+                st.quota_bytes >> 20,
+                st.used_bytes,
+                st.workers_active,
+                st.workers_max,
+                st.loaded_models,
+                st.active_sessions
+            );
+            let infos = llm::nnd_models_to_info(&loaded);
+            if infos.is_empty() {
+                mind::println!("(no nrl.model/0 packages currently loaded in nnd)");
+            } else {
+                for info in &infos {
+                    mind::println!("{}", format_model_info(info));
+                }
+            }
+            Ok(())
+        }
+        ProviderKind::Remote(wf) => {
+            drop_nn_cap();
+            if mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
+                return Err(Fail(
+                    EXIT_SECURITY_REFUSED,
+                    "NO PARSER SERVICE IN SLOT_PARSE: REFUSING TO PARSE EXTERNAL PROVIDER RESPONSES IN-PROCESS (MC-11.11)".into(),
+                ));
+            }
+            let url_raw = mq
+                .url
+                .or_else(|| same_kind_profile.map(|p| p.url.clone()))
+                .filter(|u| !u.is_empty() && u != "nnd")
+                .ok_or_else(|| Fail(EXIT_CONFIG, "NO ENDPOINT URL CONFIGURED (PASS -u https://...)".into()))?;
+            let url = check_https_url(&url_raw)?;
+            let key_name = match mq.key_name {
+                Some(override_key) => override_key,
+                None => same_kind_profile.and_then(|p| p.key_name.clone()),
+            };
+            let secret = match key_name.as_deref() {
+                Some(name) => Some(read_secret_key(name)?),
+                None => None,
+            };
+            let deadline = now().saturating_add(mq.max_time_secs as usize * 1000);
+            let mut conn = connect_https(&url, deadline, false, false)?;
+            let mut http_parser = mind::parse::Service(PARSE);
+            let mut json_parser = ParseService(PARSE);
+
+            if let Some(model_id) = mq.model_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let info = llm::get_model(
+                    conn.as_mut(),
+                    &url,
+                    wf,
+                    &version,
+                    secret.as_ref(),
+                    model_id,
+                    &mut http_parser,
+                    &mut json_parser,
+                    None,
+                )
+                .map_err(|e| map_llm_fail(e, deadline))?;
+                mind::println!("{}", format_model_info(&info));
+            } else {
+                let list = llm::list_models(
+                    conn.as_mut(),
+                    &url,
+                    wf,
+                    &version,
+                    secret.as_ref(),
+                    &mut http_parser,
+                    &mut json_parser,
+                    None,
+                )
+                .map_err(|e| map_llm_fail(e, deadline))?;
+                if list.is_empty() {
+                    mind::println!("AGENT: NO MODELS RETURNED");
+                } else {
+                    for info in &list {
+                        mind::println!("{}", format_model_info(info));
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn map_llm_fail(err: llm::Error, deadline: usize) -> Fail {
+    let code = match &err {
+        llm::Error::Http(_) if now() >= deadline => EXIT_TIMEOUT,
+        llm::Error::Api(_) => EXIT_API_ERROR,
+        llm::Error::UnsupportedApiVersion { .. }
+        | llm::Error::UnsupportedBackendVersion { .. }
+        | llm::Error::MissingKey
+        | llm::Error::MissingModel
+        | llm::Error::InvalidKey(_)
+        | llm::Error::InvalidRequest(_) => EXIT_CONFIG,
+        _ => EXIT_STREAM_ERROR,
+    };
+    Fail(code, format!("{}", err))
+}
+
 struct TlsLlmInvoker {
     format: WireFormat,
     url_raw: String,
@@ -950,10 +1252,129 @@ struct TlsLlmInvoker {
     retries: u32,
     quiet: bool,
     poll_esc_cancel: bool,
+    allow_net_ask: bool,
     conn: Option<Box<Connection<TlsLink>>>,
 }
 
+impl TlsLlmInvoker {
+    fn ensure_conn<'a>(&mut self, url: &Url<'a>, deadline: usize) -> Result<(), LoopError> {
+        if self.conn.as_ref().is_none_or(|c| !c.open()) {
+            self.conn = Some(
+                connect_https_with_policy(
+                    url,
+                    deadline,
+                    self.quiet,
+                    self.poll_esc_cancel,
+                    self.allow_net_ask,
+                    "a request from agent to the configured LLM provider",
+                )
+                .map_err(|Fail(c, m)| LoopError::ApiCode(c, m))?,
+            );
+        }
+        Ok(())
+    }
+
+    fn list_models_lines(&mut self) -> Result<Vec<String>, String> {
+        let deadline = now().saturating_add(self.max_time_secs as usize * 1000);
+        let url_raw = self.url_raw.clone();
+        let url = check_https_url(&url_raw).map_err(|Fail(_, m)| m)?;
+        self.ensure_conn(&url, deadline).map_err(|e| match e {
+            LoopError::ApiCode(_, m) => m,
+            _ => String::from("connection cancelled"),
+        })?;
+        let mut http_parser = mind::parse::Service(PARSE);
+        let mut json_parser = ParseService(PARSE);
+        let res = llm::list_models(
+            self.conn.as_deref_mut().unwrap(),
+            &url,
+            self.format,
+            &self.version,
+            self.secret.as_ref(),
+            &mut http_parser,
+            &mut json_parser,
+            None,
+        );
+        if self.conn.as_ref().is_some_and(|c| !c.open()) {
+            self.conn = None;
+        }
+        match res {
+            Ok(list) if list.is_empty() => Ok(vec![String::from("No models returned by provider.")]),
+            Ok(list) => Ok(list.iter().map(format_model_info).collect()),
+            Err(e) => {
+                self.conn = None;
+                Err(format!("{}", e))
+            }
+        }
+    }
+}
+
 impl LlmInvoker for TlsLlmInvoker {
+    fn discover_context_window(&mut self, model: &str) -> Result<Option<u64>, LoopError> {
+        let trimmed = model.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let deadline = now().saturating_add(self.max_time_secs as usize * 1000);
+        let url_raw = self.url_raw.clone();
+        let url = check_https_url(&url_raw).map_err(|Fail(c, m)| LoopError::ApiCode(c, m))?;
+        self.ensure_conn(&url, deadline)?;
+        let mut http_parser = mind::parse::Service(PARSE);
+        let mut json_parser = ParseService(PARSE);
+        let res = llm::get_model(
+            self.conn.as_deref_mut().unwrap(),
+            &url,
+            self.format,
+            &self.version,
+            self.secret.as_ref(),
+            trimmed,
+            &mut http_parser,
+            &mut json_parser,
+            None,
+        );
+        if self.conn.as_ref().is_some_and(|c| !c.open()) {
+            self.conn = None;
+        }
+        match res {
+            Ok(info) => Ok(info.context_window),
+            Err(llm::Error::Api(api)) if matches!(api.status, 401 | 403) => {
+                self.conn = None;
+                Err(LoopError::ApiCode(EXIT_API_ERROR, format!("{}", llm::Error::Api(api))))
+            }
+            // OpenAI-compatible servers that do not expose `GET /v1/models/{id}` fall back cleanly to default window.
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn count_tokens(&mut self, request: &Request) -> Result<TokenCount, LoopError> {
+        if !matches!(self.format, WireFormat::AnthropicMessages | WireFormat::Gemini) {
+            return Ok(llm::estimate_request_tokens(request));
+        }
+        let deadline = now().saturating_add(self.max_time_secs as usize * 1000);
+        let url_raw = self.url_raw.clone();
+        let url = check_https_url(&url_raw).map_err(|Fail(c, m)| LoopError::ApiCode(c, m))?;
+        self.ensure_conn(&url, deadline)?;
+        let mut http_parser = mind::parse::Service(PARSE);
+        let mut json_parser = ParseService(PARSE);
+        let res = llm::count_tokens(
+            self.conn.as_deref_mut().unwrap(),
+            &url,
+            self.format,
+            &self.version,
+            self.secret.as_ref(),
+            request,
+            &mut http_parser,
+            &mut json_parser,
+            None,
+        );
+        if self.conn.as_ref().is_some_and(|c| !c.open()) {
+            self.conn = None;
+        }
+        match res {
+            Ok(tc) => Ok(tc),
+            Err(_) => Ok(llm::estimate_request_tokens(request)),
+        }
+    }
+
     fn invoke(
         &mut self,
         request: &Request,
@@ -961,7 +1382,8 @@ impl LlmInvoker for TlsLlmInvoker {
     ) -> Result<TurnResponse, LoopError> {
         STREAM_CANCELLED.store(false, Ordering::Relaxed);
         let deadline = now().saturating_add(self.max_time_secs as usize * 1000);
-        let url = check_https_url(&self.url_raw).map_err(|Fail(c, m)| LoopError::ApiCode(c, m))?;
+        let url_raw = self.url_raw.clone();
+        let url = check_https_url(&url_raw).map_err(|Fail(c, m)| LoopError::ApiCode(c, m))?;
         let mut http_parser = mind::parse::Service(PARSE);
         let mut json_parser = ParseService(PARSE);
         let mut attempt = 0u32;
@@ -975,12 +1397,7 @@ impl LlmInvoker for TlsLlmInvoker {
                 self.conn = None;
                 return Err(LoopError::ApiCode(EXIT_TIMEOUT, "THE TIME IS UP (--max-time)".into()));
             }
-            if self.conn.as_ref().is_none_or(|c| !c.open()) {
-                self.conn = Some(
-                    connect_https(&url, deadline, self.quiet, self.poll_esc_cancel)
-                        .map_err(|Fail(c, m)| LoopError::ApiCode(c, m))?,
-                );
-            }
+            self.ensure_conn(&url, deadline)?;
             let mut streamed_any = false;
             let result = llm::stream_turn(
                 self.conn.as_deref_mut().unwrap(),
@@ -1032,6 +1449,7 @@ impl LlmInvoker for TlsLlmInvoker {
                         llm::Error::Http(_) if now() >= deadline => EXIT_TIMEOUT,
                         llm::Error::Api(_) => EXIT_API_ERROR,
                         llm::Error::UnsupportedApiVersion { .. }
+                        | llm::Error::UnsupportedBackendVersion { .. }
                         | llm::Error::MissingKey
                         | llm::Error::MissingModel
                         | llm::Error::InvalidKey(_)
@@ -1040,6 +1458,74 @@ impl LlmInvoker for TlsLlmInvoker {
                     };
                     return Err(LoopError::ApiCode(code, format!("{}", err)));
                 }
+            }
+        }
+    }
+}
+
+enum ProviderInvoker {
+    Remote(TlsLlmInvoker),
+    Nnd { model: String, version: String },
+}
+
+impl ProviderInvoker {
+    fn list_models_lines(&mut self) -> Result<Vec<String>, String> {
+        match self {
+            ProviderInvoker::Remote(remote) => remote.list_models_lines(),
+            ProviderInvoker::Nnd { version, .. } => {
+                let (st, loaded) = query_local_nnd().map_err(|Fail(_, m)| m)?;
+                let mut lines = vec![format!(
+                    "NND version={} quota_mib={} used_bytes={} workers={}/{} loaded_models={} sessions={}",
+                    version,
+                    st.quota_bytes >> 20,
+                    st.used_bytes,
+                    st.workers_active,
+                    st.workers_max,
+                    st.loaded_models,
+                    st.active_sessions
+                )];
+                let infos = llm::nnd_models_to_info(&loaded);
+                if infos.is_empty() {
+                    lines.push(String::from("(no nrl.model/0 packages currently loaded in nnd)"));
+                } else {
+                    for info in &infos {
+                        lines.push(format_model_info(info));
+                    }
+                }
+                Ok(lines)
+            }
+        }
+    }
+}
+
+impl LlmInvoker for ProviderInvoker {
+    fn discover_context_window(&mut self, model: &str) -> Result<Option<u64>, LoopError> {
+        match self {
+            ProviderInvoker::Remote(remote) => remote.discover_context_window(model),
+            ProviderInvoker::Nnd { .. } => Ok(None),
+        }
+    }
+
+    fn count_tokens(&mut self, request: &Request) -> Result<TokenCount, LoopError> {
+        match self {
+            ProviderInvoker::Remote(remote) => remote.count_tokens(request),
+            ProviderInvoker::Nnd { model, .. } => {
+                let (st, loaded) = query_local_nnd().map_err(|Fail(c, m)| LoopError::ApiCode(c, m))?;
+                Err(LoopError::ApiCode(EXIT_CONFIG, llm::honest_generative_refusal(&st, &loaded, model)))
+            }
+        }
+    }
+
+    fn invoke(
+        &mut self,
+        request: &Request,
+        on_event: &mut dyn FnMut(&StreamEvent) -> bool,
+    ) -> Result<TurnResponse, LoopError> {
+        match self {
+            ProviderInvoker::Remote(remote) => remote.invoke(request, on_event),
+            ProviderInvoker::Nnd { model, .. } => {
+                let (st, loaded) = query_local_nnd().map_err(|Fail(c, m)| LoopError::ApiCode(c, m))?;
+                Err(LoopError::ApiCode(EXIT_CONFIG, llm::honest_generative_refusal(&st, &loaded, model)))
             }
         }
     }
@@ -1152,32 +1638,36 @@ fn format_headless_json(session: &Session, outcome: Option<&LoopOutcome>, status
 }
 
 fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Result<(), Fail> {
-    if mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
-        drop_unused_vfs_caps();
-        return Err(Fail(
-            EXIT_SECURITY_REFUSED,
-            "NO PARSER SERVICE IN SLOT_PARSE: REFUSING TO PARSE EXTERNAL PROVIDER RESPONSES IN-PROCESS (MC-11.11)".into(),
-        ));
-    }
     if opts.line_mode && opts.prompt.is_none() {
         drop_unused_vfs_caps();
+        drop_nn_cap();
         return Err(Fail(
             EXIT_USAGE,
-            "--line RUNS WITHOUT A TUI SCREEN: PASS -p \"<task>\" OR A SUBCOMMAND (key, config, sessions), OR OMIT --line".into(),
+            "--line RUNS WITHOUT A TUI SCREEN: PASS -p \"<task>\" OR A SUBCOMMAND (key, config, sessions, models), OR OMIT --line".into(),
         ));
     }
 
     narrow_project_vfs_scope(&opts, raw_args)?;
     let resolved = resolve_profile(&opts)?;
+    if matches!(resolved.kind, ProviderKind::Remote(_)) && mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
+        return Err(Fail(
+            EXIT_SECURITY_REFUSED,
+            "NO PARSER SERVICE IN SLOT_PARSE: REFUSING TO PARSE EXTERNAL PROVIDER RESPONSES IN-PROCESS (MC-11.11)".into(),
+        ));
+    }
     let secret = match resolved.key_name.as_deref() {
         Some(name) => Some(read_secret_key(name)?),
         None => None,
     };
 
+    let is_headless = opts.prompt.is_some();
     // With `--line`, SLOT_SHELL holds the secret-line badge rather than `shell.wit` `run`.
     let mut ws = ScopedVfsWorkspace {
         base: opts.project_dir.clone(),
         allow_shell_rpc: !opts.line_mode,
+        max_time_secs: opts.max_time_secs,
+        allow_net_ask: !opts.no_net_ask,
+        quiet_net: opts.json_output || !is_headless,
     };
 
     let mut session = match opts.resume.as_deref() {
@@ -1198,18 +1688,24 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
     session.load_project_instructions(&ws);
 
     let tools = tool_definitions();
-    let is_headless = opts.prompt.is_some();
     let mut policy = PermissionPolicy::new(opts.mode, is_headless, opts.allowed_tools.clone());
-    let mut invoker = TlsLlmInvoker {
-        format: resolved.format,
-        url_raw: resolved.url.clone(),
-        version: resolved.version.clone(),
-        secret,
-        max_time_secs: opts.max_time_secs,
-        retries: opts.retries,
-        quiet: opts.json_output || !is_headless,
-        poll_esc_cancel: !is_headless,
-        conn: None,
+    let mut invoker = match resolved.kind {
+        ProviderKind::Remote(wf) => ProviderInvoker::Remote(TlsLlmInvoker {
+            format: wf,
+            url_raw: resolved.url.clone(),
+            version: resolved.version.clone(),
+            secret,
+            max_time_secs: opts.max_time_secs,
+            retries: opts.retries,
+            quiet: opts.json_output || !is_headless,
+            poll_esc_cancel: !is_headless,
+            allow_net_ask: !opts.no_net_ask,
+            conn: None,
+        }),
+        ProviderKind::Nnd => ProviderInvoker::Nnd {
+            model: resolved.model.clone(),
+            version: resolved.version.clone(),
+        },
     };
 
     if let Some(prompt_text) = opts.prompt.as_deref() {
@@ -1340,6 +1836,43 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
                     app.push_entry(EntryKind::System, "Too few turns to compact.");
                 }
             }
+            UiAction::ListModels => {
+                app.status_note = String::from("Querying models…");
+                match invoker.list_models_lines() {
+                    Ok(lines) => {
+                        app.push_entry(EntryKind::System, &lines.join("\n"));
+                        app.status_note = format!("Listed {} model line(s).", lines.len());
+                    }
+                    Err(err) => {
+                        app.push_entry(EntryKind::Error, &err);
+                        app.status_note = String::from("Model listing failed.");
+                    }
+                }
+            }
+            UiAction::CountTokens => {
+                let req = session.build_request(&tools, resolved.max_tokens);
+                if req.messages.is_empty() {
+                    let est = llm::estimate_request_tokens(&req);
+                    let msg = format!("System+tools prefix: input_tokens={}", est.describe());
+                    app.push_entry(EntryKind::System, &msg);
+                    app.status_note = msg;
+                } else {
+                    match invoker.count_tokens(&req) {
+                        Ok(tc) => {
+                            let msg = format!("Preflight token count: input_tokens={}", tc.describe());
+                            app.push_entry(EntryKind::System, &msg);
+                            app.status_note = msg;
+                        }
+                        Err(LoopError::ApiCode(_, err)) => {
+                            app.push_entry(EntryKind::Error, &err);
+                            app.status_note = String::from("Token count failed.");
+                        }
+                        Err(_) => {
+                            app.status_note = String::from("Token count cancelled.");
+                        }
+                    }
+                }
+            }
             UiAction::SubmitPrompt(user_prompt) => {
                 app.busy = true;
                 app.status_note = String::from("Calling model…");
@@ -1394,35 +1927,47 @@ fn dispatch(info: &'static BootInfo, cmd: Command, raw_args: &str) -> Result<(),
     match cmd {
         Command::KeySet { name } => {
             drop_unused_vfs_caps();
+            drop_nn_cap();
             key_set(&name)
         }
         Command::KeyList => {
             drop_unused_vfs_caps();
+            drop_nn_cap();
             key_list()
         }
         Command::KeyDelete { name } => {
             drop_unused_vfs_caps();
+            drop_nn_cap();
             key_delete(&name)
         }
         Command::ConfigSet(cs) => {
             drop_unused_vfs_caps();
+            drop_nn_cap();
             config_set(cs)
         }
         Command::ConfigDefault { name } => {
             drop_unused_vfs_caps();
+            drop_nn_cap();
             config_default(&name)
         }
         Command::ConfigRemove { name } => {
             drop_unused_vfs_caps();
+            drop_nn_cap();
             config_remove(&name)
         }
         Command::ConfigShow => {
             drop_unused_vfs_caps();
+            drop_nn_cap();
             config_show()
         }
         Command::SessionsList => {
             drop_unused_vfs_caps();
+            drop_nn_cap();
             sessions_list()
+        }
+        Command::Models(mq) => {
+            drop_unused_vfs_caps();
+            models_cmd(mq)
         }
         Command::Run(opts) => run_agent(info, opts, raw_args),
     }
@@ -1433,18 +1978,19 @@ fn main(info: &'static BootInfo) {
     // Keep stdout local so only explicit `[AGENT] AUDIT ...` records enter `logd` (MC-10.3).
     mind::log::keep_output_local();
     mind::about!(
-        "agent — terminal and headless coding and operating agent (260-AGT-0003).\n\
+        "agent — terminal and headless coding and operating agent (260-AGT-0003, 260-AGT-0004).\n\
          Usage:\n\
            agent --line key set <name>               store an API key in keystore (typed with no echo, or piped on stdin)\n\
            agent --line key list | delete <name>     list secret names (never values) or delete one\n\
-           agent --line config set <profile> --format <anthropic|openai-chat|openai-responses|gemini> \\\n\
-               --url <https://...> --model <model> [--key <name|none>] [--version <ver>] [--context-window <n>] [--default]\n\
+           agent --line config set <profile> --format <anthropic|openai-chat|openai-responses|gemini|nnd> \\\n\
+               [--url <https://...>] --model <model> [--key <name|none>] [--version <ver>] [--context-window <n>] [--default]\n\
            agent --line config show | default <profile> | remove <profile>\n\
+           agent --line models [<model-id>] [-p <profile>] [-f <format>] [-u <https://...>] [-k <key|none>]\n\
            agent --line sessions                     list saved sessions in system/own/agent/sessions/\n\
-           agent [<dir>] [--mode ask|allow|plan] [--resume [<id>]]\n\
-           agent [<dir>] [--line] -p \"<task>\" [--json] [--mode ask|allow|plan] [--allow <tool,...>] [--resume [<id>]]\n\
-         VFS access is narrowed in-process to <dir> (`ram:` when omitted); state-changing tools require user diff approval\n\
-         in ask mode (or --allow in -p) and are audited to logd (MC-10.3). API keys never appear on the CLI or in sessions."
+           agent [<dir>] [--mode ask|allow|plan] [--resume [<id>]] [--no-ask]\n\
+           agent [<dir>] [--line] -p \"<task>\" [--json] [--mode ask|allow|plan] [--allow <tool,...>] [--resume [<id>]] [--no-ask]\n\
+         VFS access is narrowed in-process to <dir> (`ram:` when omitted); state-changing tools and fetch_url require user\n\
+         approval in ask mode (or --allow in -p) and are audited to logd (MC-10.3). API keys never appear on the CLI or in sessions."
     );
 
     let raw_args = mind::process::args_str();
@@ -1452,6 +1998,7 @@ fn main(info: &'static BootInfo) {
         Err(why) => {
             let _ = mind::ipc::drop_cap(SLOT_WINDOW);
             drop_unused_vfs_caps();
+            drop_nn_cap();
             mind::println!("AGENT: {} (help agent)", why);
             EXIT_USAGE
         }
@@ -1459,6 +2006,7 @@ fn main(info: &'static BootInfo) {
             Err((code, why)) => {
                 let _ = mind::ipc::drop_cap(SLOT_WINDOW);
                 drop_unused_vfs_caps();
+                drop_nn_cap();
                 mind::println!("AGENT: {}", why);
                 code
             }

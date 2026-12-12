@@ -11,6 +11,7 @@ use crate::diff::{self, DiffLine};
 use crate::llm::{CacheControl, ContentBlock, JsonValue, LocalJson, ToolDefinition};
 use crate::mask;
 use crate::pattern::Pattern;
+use crate::webfetch;
 
 pub const READ_FILE_BYTES_MAX: usize = 128 * 1024;
 pub const READ_FILE_LINES_DEFAULT: usize = 400;
@@ -46,6 +47,7 @@ pub trait Workspace {
     fn make_dir(&mut self, rel_path: &str) -> Result<(), FsError>;
     fn list_dir(&self, rel_path: &str) -> Result<Vec<DirItem>, FsError>;
     fn run_command(&mut self, line: &str) -> Result<String, String>;
+    fn fetch_url(&mut self, url: &str) -> Result<String, String>;
     /// Records an audit line to the system log (`MC-10.3`).
     fn audit(&mut self, record: &str);
 }
@@ -267,6 +269,13 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             cache_control: None,
         },
         ToolDefinition {
+            name: "fetch_url".into(),
+            description: "Fetch one https:// web page read-only and extract its visible plain text and links (requires user approval in ask mode).".into(),
+            input_schema: schema("{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"}},\"required\":[\"url\"]}"),
+            strict: true,
+            cache_control: None,
+        },
+        ToolDefinition {
             name: "ask_user".into(),
             description: "Ask the user a clarifying question at the terminal.".into(),
             input_schema: schema("{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"}},\"required\":[\"question\"]}"),
@@ -371,6 +380,7 @@ pub fn execute_tool_call(
         "edit_file" => exec_edit_file(input, ws, policy, approver),
         "make_dir" => exec_make_dir(input, ws, policy, approver),
         "run_command" => exec_run_command(input, ws, policy, approver),
+        "fetch_url" => exec_fetch_url(input, ws, policy, approver),
         "ask_user" => exec_ask_user(input, approver),
         "update_tasks" => exec_update_tasks(input, tasks),
         other => Err(format!("Unknown tool {:?}", other)),
@@ -635,6 +645,64 @@ fn exec_run_command(
         out
     };
     Ok((body, format!("[tool] run_command {:?}", cmd)))
+}
+
+fn gate_network_fetch(
+    proposal: &ApprovalProposal,
+    ws: &mut dyn Workspace,
+    policy: &mut PermissionPolicy,
+    approver: &mut dyn Approver,
+) -> Result<(), String> {
+    let target_clean = sanitize_audit_arg(&proposal.target);
+    if policy.headless {
+        if policy.is_tool_preallowed("fetch_url") {
+            ws.audit(&format!("[AGENT] AUDIT fetch_url {:?} -> ALLOWED (--allow, MC-10.3)", target_clean));
+            return Ok(());
+        }
+        ws.audit(&format!(
+            "[AGENT] AUDIT fetch_url {:?} -> REFUSED (HEADLESS WITHOUT --allow, MC-10.3)",
+            target_clean
+        ));
+        return Err("Refused in headless (-p) mode: pass --allow fetch_url to permit outbound web fetches.".into());
+    }
+    if policy.mode() == PermissionMode::AllowSession || policy.is_tool_preallowed("fetch_url") {
+        ws.audit(&format!("[AGENT] AUDIT fetch_url {:?} -> ALLOWED (SESSION, MC-10.3)", target_clean));
+        return Ok(());
+    }
+    match approver.approve(proposal) {
+        ApprovalDecision::AllowOnce => {
+            ws.audit(&format!("[AGENT] AUDIT fetch_url {:?} -> USER YES (MC-10.3)", target_clean));
+            Ok(())
+        }
+        ApprovalDecision::AllowSession => {
+            policy.allow_tool_for_session_by_user("fetch_url");
+            ws.audit(&format!("[AGENT] AUDIT fetch_url {:?} -> USER ALLOW_SESSION (MC-10.3)", target_clean));
+            Ok(())
+        }
+        ApprovalDecision::Deny => {
+            ws.audit(&format!("[AGENT] AUDIT fetch_url {:?} -> USER NO (MC-10.3)", target_clean));
+            Err(format!("User declined fetch_url on {:?}.", proposal.target))
+        }
+    }
+}
+
+fn exec_fetch_url(
+    input: &JsonValue,
+    ws: &mut dyn Workspace,
+    policy: &mut PermissionPolicy,
+    approver: &mut dyn Approver,
+) -> Result<(String, String), String> {
+    let raw_url = input.get("url").and_then(JsonValue::as_str).ok_or("fetch_url requires 'url'")?;
+    let valid_url = webfetch::validate_fetch_url(raw_url)?;
+    let proposal = ApprovalProposal {
+        tool_name: "fetch_url".into(),
+        target: valid_url.clone(),
+        summary: format!("Fetch read-only HTTPS page: {}", valid_url),
+        diff: vec![DiffLine::Added(format!("GET {} (read-only text + links, no subresources)", valid_url))],
+    };
+    gate_network_fetch(&proposal, ws, policy, approver)?;
+    let page_text = ws.fetch_url(&valid_url)?;
+    Ok((page_text, format!("[tool] fetch_url {}", valid_url)))
 }
 
 fn exec_ask_user(input: &JsonValue, approver: &mut dyn Approver) -> Result<(String, String), String> {

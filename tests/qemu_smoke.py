@@ -12581,10 +12581,14 @@ def ask_check(args, disk):
         f"ask 10.0.2.2 tcp {port} 600 {8 << 20}\n"
         f"ask 10.0.2.2 tcp {rogue_port} 600 {1 << 20}\n"
     )
-    # Script without the parse service to verify MC-11.11 refusal.
+    # Script without the parse service to verify MC-11.11 refusal, and script without network/tls/parse for local nnd.
     (disk / "ask_noparse.msh").write_text(
         f"#!msh\nrequires: console network tls\n"
         f"ask -f anthropic -u https://10.0.2.2:{port}/v1/messages -m claude-stub -k anthropic hi\n"
+    )
+    (disk / "ask_nnd_nonet.msh").write_text(
+        "#!msh\nrequires: console nn\n"
+        "ask models -f nnd\n"
     )
 
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
@@ -12699,6 +12703,29 @@ def ask_check(args, disk):
         allowed_out = answer_flow(b"o", "stop=end_turn")
         require_all(allowed_out, "Anthropic[claude-chosen-1]: ответ на «Runtime grant check»", "stop=end_turn")
 
+        # 9b. Models discovery, preflight token counting (exact vs estimated, MC-12.3), and local nnd bridge (260-AGT-0004).
+        models_anth = vm.command("ask models", timeout=90)
+        require_all(models_anth, "model=claude-chosen-1 context_window=200000 max_output_tokens=8192", "model=claude-agent-1 context_window=180000")
+        single_anth = vm.command("ask models claude-chosen-1", timeout=90)
+        require(single_anth, "model=claude-chosen-1 context_window=200000 max_output_tokens=8192")
+        models_gem = vm.command("ask models -p gem", timeout=90)
+        require(models_gem, "model=gemini-chosen-1 context_window=1048576 max_output_tokens=8192")
+        assert gem_key not in stub.get_requests[-1]["path"], stub.get_requests[-1]
+
+        cnt_anth = vm.command('ask count "Hello MIND"', timeout=90)
+        require(cnt_anth, "ASK: model=claude-chosen-1 input_tokens=42 source=provider-exact")
+        cnt_gem = vm.command('ask count -p gem "Hello Gemini"', timeout=90)
+        require(cnt_gem, "ASK: model=gemini-chosen-1 input_tokens=39 source=provider-exact")
+        cnt_gpt = vm.command('ask count -p gpt "Hello Chat"', timeout=90)
+        require_all(cnt_gpt, "ASK: model=gpt-chosen-1 input_tokens=", "source=estimated", "MC-12.3")
+
+        # Local `nnd` status/models over SLOT_NN works even in an `.msh` script granted zero network/tls/parse capabilities,
+        # and generative LLM calls return an explicit honest refusal citing (MC-12.3).
+        nnd_nonet = vm.command("msh ask_nnd_nonet.msh")
+        require_all(nnd_nonet, "ASK: NND version=1.0 quota_mib=14 used_bytes=0 workers=0/0 loaded_models=0 sessions=0")
+        code, nnd_gen = ask_status('-f nnd -m local-pkg "Hello local"')
+        assert code == 3 and "nrl.model/0" in nnd_gen and "(MC-12.3)" in nnd_gen, (code, nnd_gen)
+
         # 10. Secret non-leakage audit across the entire VM serial log and dmesg (MC-10.3, MC-11.9).
         dmesg = vm.command("dmesg", raw=True)
         assert anth_key not in vm.log and gem_key not in vm.log, "API key leaked into VM console log"
@@ -12706,9 +12733,11 @@ def ask_check(args, disk):
 
         print("PASS: ask: command-line key refused (MC-10.3, MC-11.9), keys kept in keystore via secret-line and stdin "
               "with zero log leakage, profiles kept in system/own/ask/ask.conf, streaming SSE over HTTPS with isolated "
-              "parse (MC-11.11) for Anthropic Messages, OpenAI Chat, OpenAI Responses and Google Gemini, piped prompts, "
-              "429 Retry-After recovery, model refusal status, plain HTTP refused (MC-11.6), rogue certificate refused, "
-              "and runtime flow grant refused with N and allowed once with O", flush=True)
+              "parse (MC-11.11) for Anthropic Messages, OpenAI Chat, OpenAI Responses and Google Gemini, Models API "
+              "discovery (`ask models`), preflight token counting (`provider-exact` & `estimated` per MC-12.3), local "
+              "`nnd` (`SLOT_NN`) zero-network status & MC-12.3 honesty check, piped prompts, 429 Retry-After recovery, "
+              "model refusal status, plain HTTP refused (MC-11.6), rogue certificate refused, and runtime flow grant "
+              "refused with N and allowed once with O", flush=True)
     finally:
         vm.close()
         for srv in (stub, asked_stub, rogue_stub):
@@ -12890,6 +12919,31 @@ def agent_check(args, disk):
         require(out, "Headless write succeeded.")
         require(vm.command("cat data/proj/headless.txt"), "created by headless allow")
 
+        # 7b. Models discovery, automatic context-window discovery, preflight count_tokens, local nnd bridge, and
+        #     consent-gated read-only `fetch_url` with HTML sanitization & HTTPS->HTTP downgrade refusal (260-AGT-0004).
+        assert any(r["path"] == "/v1/models/claude-agent-1" for r in stub.get_requests), stub.get_requests
+        agent_models = vm.command("agent --line models", timeout=90)
+        require_all(agent_models, "model=claude-agent-1 context_window=180000", "model=claude-chosen-1 context_window=200000")
+        agent_nnd_models = vm.command("agent --line models -f nnd")
+        require(agent_nnd_models, "AGENT: NND version=1.0 quota_mib=14 used_bytes=0 workers=0/0 loaded_models=0 sessions=0")
+        code, agent_nnd_gen = agent_status("data/proj/ --line -f nnd -m local-pkg -p 'Hello local'")
+        assert code == 3 and "nrl.model/0" in agent_nnd_gen and "(MC-12.3)" in agent_nnd_gen, (code, agent_nnd_gen)
+
+        out = vm.command(f'agent data/proj/ --line -p "[AGENT_FETCH_DENIED:{port}]"', timeout=90)
+        require(out, "Web fetch refused by policy.")
+
+        out = vm.command(
+            f'agent data/proj/ --line --allow fetch_url --context-window 1024 -p "[AGENT_FETCH_FLOW:{port}]"',
+            timeout=90,
+        )
+        require_all(
+            out,
+            "[preflight] input_tokens=42 (provider-exact)",
+            "Web fetch check: sanitized=True downgrade_refused=True writes_blocked=True",
+        )
+        assert "pwn_web.txt" not in vm.command("ls data")
+        assert "web_pwn.txt" not in vm.command("ls data/proj")
+
         # 8. Audit trail in `dmesg` (MC-10.3) and secret non-leakage across logs and session output (MC-11.9).
         dmesg = vm.command("dmesg", raw=True)
         require_all(
@@ -12901,13 +12955,17 @@ def agent_check(args, disk):
             '[AGENT] AUDIT write_file "headless.txt" -> REFUSED (HEADLESS WITHOUT --allow, MC-10.3)',
             '[AGENT] AUDIT write_file "headless.txt" -> REFUSED (PLAN MODE, MC-10.3)',
             '[AGENT] AUDIT write_file "headless.txt" -> ALLOWED (--allow, MC-10.3)',
+            f'[AGENT] AUDIT fetch_url "https://10.0.2.2:{port}/docs/guide.html" -> REFUSED (HEADLESS WITHOUT --allow, MC-10.3)',
+            f'[AGENT] AUDIT fetch_url "https://10.0.2.2:{port}/docs/redirect" -> ALLOWED (--allow, MC-10.3)',
         )
         assert anth_key not in vm.log and anth_key not in dmesg and anth_key not in resumed_json_raw, "API key leaked"
 
-        print("PASS: agent: VFS project scoping (`Dir::scope`), keystore secret-line setup, TUI diff decline (N) & "
-              "approve (Y), wm window + shell.wit run_command, untrusted prompt-injection non-escalation (MC-3.9, "
-              "MC-11.4, MC-11.5), headless -p/plan/--allow/--json, dmesg audit trail (MC-10.3), and session save/resume "
-              "in system/own/agent/sessions/ with zero secret leakage", flush=True)
+        print("PASS: agent: VFS project scoping (`Dir::scope`), keystore secret-line setup, automatic Models API "
+              "context-window discovery & preflight `count_tokens`, TUI diff decline (N) & approve (Y), wm window + "
+              "shell.wit run_command, local `nnd` (`SLOT_NN`) status & MC-12.3 honesty check, consent-gated read-only "
+              "`fetch_url` (gzip HTML script/hidden stripping, HTTPS->HTTP downgrade refusal MC-11.6, prompt-injection "
+              "non-escalation MC-3.9/MC-11.5), headless -p/plan/--allow/--json, dmesg audit trail (MC-10.3), and session "
+              "save/resume in system/own/agent/sessions/ with zero secret leakage", flush=True)
     finally:
         vm.close()
         stub.shutdown()

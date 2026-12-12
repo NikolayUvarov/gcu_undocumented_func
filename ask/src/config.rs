@@ -237,6 +237,8 @@ pub enum Command {
     ConfigDefault { name: String },
     ConfigRemove { name: String },
     ConfigShow,
+    Models(AskQuery),
+    Count(AskQuery),
     Query(AskQuery),
 }
 
@@ -244,6 +246,8 @@ pub fn parse_command(words: &[String]) -> Result<Command, (i32, String)> {
     match words.first().map(String::as_str) {
         Some("key") => parse_key_cmd(&words[1..]),
         Some("config") => parse_config_cmd(&words[1..]),
+        Some("models") => parse_query(&words[1..]).map(Command::Models),
+        Some("count") => parse_query(&words[1..]).map(Command::Count),
         _ => parse_query(words).map(Command::Query),
     }
 }
