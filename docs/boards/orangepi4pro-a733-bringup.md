@@ -685,3 +685,22 @@ remain available. Native receipts 12223–12235 and the image manifest are in
 reboot returned to Ubuntu boot ID `034e04ab-563c-49d7-a83c-30083a3bb2d6`.
 The trial is disarmed, GPT and the checked SD sectors match trial 5, and
 the Ubuntu aquarium and viewing services were restarted for the maintainer.
+
+## Native checkpoint — 2026-12-12: display, read-only SD and Ethernet
+
+The maintainer confirms 3440x1440 HDMI output is clear, fills the monitor and
+is not stretched (205-DRV-0142, firmware bec87b908). Native mode changes and
+hotplug remain open. The native read-check build reads six SD sectors twice
+and matches the earlier Linux hashes (205-MOB-0025); no write or flush claim.
+
+Driver 92ac1eed6 initializes the YT8531 external 125 MHz clock missing from
+the first MIND attempt. Native DHCP, DNS, 600/600 inbound 1472-byte echoes,
+10/10 outbound 1400-byte echoes and a verified TLS 1.3 HTTP 200 response from
+the owner's Effector server passed. 205-DRV-0140 records exact hashes and
+receipts. Driver replacement stops DMA and restores the shared ring and link.
+This supersedes earlier absent-network checkpoints, without establishing
+long-term reliability, physical reconnection, Wi-Fi or network-agent updates.
+
+The current Live volume is read-only in RAM. A normal Effector service still
+needs writable private journal/state; basic HTTPS is working independently.
+Native PCIe/NVMe and permanent slot updates remain separate milestones.

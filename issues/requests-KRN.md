@@ -143,3 +143,21 @@ Whether the bit needs a new ABI version is yours to say. STO's side follows once
 4. **Package-scoped helper spawning and exit-status waiting:**
    - Only `init` and `loader` hold `CAP_KIND_SPAWN`, and `loader::run` transfers no endpoints to the child. Multi-process applications (`264`'s `Hub` starting `WebContent`, `RequestServer` and `ImageDecoder` over capability-passing IPC transports; `650` stage 3–4 build drivers) need to spawn helpers with attenuated capabilities.
    - **Asked:** let a signed package in `data/apps/<name>/` name the helper binaries in its own package that it may start, spawning them with subsets of the caller's own capabilities and quotas (MC-3.1, MC-3.4, MC-3.13) and receiving child exit notices/codes (`TASK_WATCH`) without holding global `SLOT_CONTROL`.
+
+## Writable private Effector state on an A733 Live boot (MOB, 2026-12-12)
+
+**For:** 205-MOB-0023 and 205-DRV-0140; MC-3.1, MC-6.6, MC-12.1, MC-12.3.
+
+Native Ethernet now passes DHCP, ICMP, DNS and authenticated TLS. The current
+A733 boot uses a read-only Live volume in RAM. `private_dir_of` / `make_dir`
+for effector and effector_gw still address the boot volume's system folders;
+agent startup requires a writable private directory and journal. The xHCI
+cable's analogous Live scope already uses ram: through KRN-0346.
+
+Please number/review a supported Live path (MOB can implement if delegated),
+or specify the intended prerequisite. Keep owner configuration/policy read-only,
+keep each service's writable scope separate and narrow, never lend the whole
+RAM disk, and report volatile state explicitly. Do not claim durable replay,
+persistent updates or a permanent identity from RAM. Coordinate agent path
+handling with EFF; no ABI or policy weakening is requested. A network session
+would allow all-port USB qualification with an independent observation path.
