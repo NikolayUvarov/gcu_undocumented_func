@@ -119,7 +119,7 @@ fn each_failed_bootstrap_step_reasserts_reset_before_returning() {
         let mut page = false;
         let result = setup(|w| {
             writes.push(w);
-            if writes.len() - 1 == failure { Err("write") } else { Ok(()) }
+            if failure <= START.len() && writes.len() - 1 == failure { Err("write") } else { Ok(()) }
         }, || settles += 1, || {
             page = true;
             if failure == START.len() + 1 { Err("page") } else { Ok(()) }
