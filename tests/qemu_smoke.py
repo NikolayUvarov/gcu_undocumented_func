@@ -11694,13 +11694,91 @@ def msg_check(args, disk):
         code, out = run_status("--account alice send bob --text-file too-long.txt")
         assert code == 2 and "4096-byte limit" in out, (code, out)
 
+        # 12. Full-screen TUI `msg` (950-COM-0009, Stage 3):
+        #     On the plain console without wm, `msg --account bob` detects STATE_HIDDEN and exits cleanly without hanging.
+        code, out = run_status("--account bob")
+        assert code == 1 and "no window manager shows its window" in out, (code, out)
+
+        #     Bob adds alice to contacts (so Chats lists `alice` first and `#lab` second), and alice sends an unread
+        #     message into #lab so bob's TUI left pane displays `#lab` with unread badge `[1]`.
+        require(vm.command("msg --account bob add alice", timeout=60), "added contact alice")
+        require(vm.command("msg --account alice send #lab 'Lab unread ping'", timeout=60), "sent #2 to #lab")
+
+        def on_screen(text, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if any(canon(text) in row for row in rows):
+                    return rows
+                assert time.monotonic() < deadline, (text, rows)
+                time.sleep(1)
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        vm.hmp("sendkey ctrl-alt-f5")
+        vm.serial(enter=False)
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.send_bytes(b"msg --account bob\r")
+        vm.logged('"msg"', since, timeout=60)
+        vm.hmp("sendkey alt-f")
+        vm.serial(enter=False)
+        time.sleep(0.7)
+
+        rows = on_screen("Connected as bob")
+        assert any(canon("NO E2EE (MC-12.3)") in r for r in rows), rows
+        assert any(canon("alice") in r for r in rows), rows
+        assert any(canon("#lab") in r and canon("[1]") in r for r in rows), rows
+        assert any(canon("Bob is back online [read]") in r for r in rows), rows
+
+        # Focus compose (Enter), compose a 2-line message using Shift+Enter, and send (Enter).
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen("[alice] >")
+        vm.send_bytes(b"TUI first line")
+        vm.hmp("sendkey shift-ret")
+        vm.serial(enter=False)
+        vm.send_bytes(b"TUI second line")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        rows = on_screen("Sent #5 to alice")
+        assert any(canon("TUI second line") in r for r in rows), rows
+
+        # Return to conversation list (Esc), search in conversation ('/'), then quit ('q').
+        vm.hmp("sendkey esc")
+        vm.serial(enter=False)
+        vm.send_bytes(b"/")
+        on_screen("Find in conversation:")
+        vm.send_bytes(b"offline\r")
+        on_screen("Match 2/2 for 'offline'")
+        vm.send_bytes(b"q")
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.hmp("sendkey alt-w")
+        time.sleep(0.5)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since, timeout=30)
+        time.sleep(0.3)
+        vm.collect()
+        vm.output = ""
+
+        # Verify alice receives the multi-line TUI message from msgd.
+        alice_after_tui = vm.command("msg --account alice read bob", timeout=60)
+        require_all(alice_after_tui, "[#5] bob: TUI first line", "TUI second line")
+
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
-        # 12. Server audit log records sessions/events/refusals and NEVER message text (MC-10.2, MC-10.3).
+        # 13. Server audit log records sessions/events/refusals and NEVER message text (MC-10.2, MC-10.3).
         audit_text = (data / "audit.log").read_text()
         assert "REGISTER:" in audit_text and "SESSION_OPEN:" in audit_text and "MESSAGE:" in audit_text, audit_text
         for secret_msg in ("First message while bob is offline", "Piped offline line", "Idempotent third message",
-                           "Bob is back online", "Hello lab room"):
+                           "Bob is back online", "Hello lab room", "Lab unread ping", "TUI first line", "TUI second line"):
             assert secret_msg not in audit_text, f"message text leaked into msgd audit.log: {secret_msg}"
     finally:
         vm.close()
@@ -11712,7 +11790,8 @@ def msg_check(args, disk):
     print("PASS: msg: msg on MIND Core against tools/msgd over TLS 1.3 (test CA in tlsroots.pem and SPKI pin): two accounts "
           "registered and exchanged messages with offline delivery, history ordered by server seq, delivered and read marks, "
           "SSE wait and --follow, rooms, idempotent send stored once (MC-6.6), >4096-byte message refused, ungranted host "
-          "refused (MC-11.6), untrusted certificate refused, and zero message text in msgd's log (950-COM-0001..0003)", flush=True)
+          "refused (MC-11.6), untrusted certificate refused, full-screen TUI in wm (unread counts, Shift+Enter multi-line "
+          "compose, search), and zero message text in msgd's log (950-COM-0001..0003, 950-COM-0009)", flush=True)
 
 
 def mail_check(args, disk):
@@ -12163,6 +12242,279 @@ def tgtxt_check(args, disk):
           "persisted update_offset and known chats, HTTP 429 retry_after backoff, sendMessage, editMessageText, "
           "multipart sendDocument upload and getFile download verified by SHA-256, long-polling wait, ungranted host "
           "refused (MC-11.6), untrusted certificate refused, and zero token leak (253-COM-0006..0007)", flush=True)
+
+
+def www_check(args, disk):
+    """255-COM-0008: `www` Lynx-manner HTTPS text web browser on MIND Core against `tests/www_stub.py` over TLS 1.3
+    (`tlsroots.pem`, isolated `parse` head session MC-11.11): Stage 1-2 static-HTML disclaimer (MC-12.3); plain HTTP
+    refused by default and marked when `--insecure-http`; ungranted host refused (MC-11.6); untrusted TLS certificate
+    refused; `--dump --links` layout (headings, lists, ASCII table, masked password, `<noscript>` shown, `<script>` and
+    hidden blocks stripped, `<U+XXXX>` glyph fallback, zero automatic image/CSS/script requests); gzip body decoding;
+    302 redirect and cross-origin credential stripping; GET and POST form submissions; RFC 6265 cookies off by default
+    until `--allow-cookies`; `-o` binary download verified by SHA-256; and full-screen interactive `mind::tui` mode in
+    `wm` (link navigation, Back/Forward history, search, form editing/submission, save to `ram:`, clean quit)."""
+    work = Path(tempfile.mkdtemp(prefix="mind-www-"))
+    _certificates(work)
+    _roots_with_test_ca(work, disk)
+
+    ports, socks = [], []
+    for _ in range(6):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        ports.append(s.getsockname()[1])
+        socks.append(s)
+    for s in socks:
+        s.close()
+    https_port, http_port, canary_port, rogue_port, second_port, ungranted_port = ports
+
+    dl_expected = bytes((i * 37 + 11) & 0xFF for i in range(512))
+    dl_sha = hashlib.sha256(dl_expected).hexdigest()
+
+    state_path = work / "www-state.json"
+    rogue_state_path = work / "www-rogue-state.json"
+    second_state_path = work / "www-second-state.json"
+    stub_script = str(ROOT / "tests" / "www_stub.py")
+
+    srv = subprocess.Popen(
+        [sys.executable, stub_script,
+         "--https-listen", f"127.0.0.1:{https_port}",
+         "--http-listen", f"127.0.0.1:{http_port}",
+         "--canary-listen", f"127.0.0.1:{canary_port}",
+         "--cert", str(work / "server.pem"), "--key", str(work / "server.key"),
+         "--state-json", str(state_path)],
+        stderr=subprocess.PIPE, text=True
+    )
+    rogue = subprocess.Popen(
+        [sys.executable, stub_script,
+         "--https-listen", f"127.0.0.1:{rogue_port}",
+         "--cert", str(work / "rogue.pem"), "--key", str(work / "rogue.key"),
+         "--state-json", str(rogue_state_path)],
+        stderr=subprocess.PIPE, text=True
+    )
+    second = subprocess.Popen(
+        [sys.executable, stub_script,
+         "--https-listen", f"127.0.0.1:{second_port}",
+         "--cert", str(work / "server.pem"), "--key", str(work / "server.key"),
+         "--state-json", str(second_state_path)],
+        stderr=subprocess.PIPE, text=True
+    )
+    for proc, label in ((srv, "www_stub"), (rogue, "rogue www_stub"), (second, "second www_stub")):
+        started = ""
+        while "WWW_STUB SERVING:" not in started:
+            line = proc.stderr.readline()
+            assert line, f"{label} did not start: {started}"
+            started += line
+        threading.Thread(target=lambda p=proc: p.stderr.read(), daemon=True).start()
+
+    # Grant www access to https_port, http_port, canary_port (proving zero subresource hits comes from www itself),
+    # rogue_port, and second_port; leave ungranted_port outside its grant (MC-11.6).
+    (disk / "netpolicy.txt").write_text(
+        f"# www flow grants\n"
+        f"www 10.0.2.2 tcp {https_port} 600 {2 << 20}\n"
+        f"www 10.0.2.2 tcp {http_port} 600 {1 << 20}\n"
+        f"www 10.0.2.2 tcp {canary_port} 600 {1 << 20}\n"
+        f"www 10.0.2.2 tcp {rogue_port} 600 {1 << 20}\n"
+        f"www 10.0.2.2 tcp {second_port} 600 {1 << 20}\n"
+    )
+
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+
+    def run_status(cmd_args, timeout=90):
+        out = vm.command(f'msh -c "www {cmd_args} or {{ print(error) }}"', timeout=timeout)
+        m = re.search(r"www exited with (\d+)", out)
+        return (int(m[1]) if m else 0), out
+
+    try:
+        # 1. Help & Stage 1-2 disclaimer (MC-12.3, MC-11.11).
+        require_all(vm.command("help www", timeout=30), "MC-12.3", "MC-11.11", "Exit statuses:")
+        require_all(vm.command("www --help", timeout=30), "MC-12.3", "MC-11.11", "Exit statuses:")
+
+        # 2. Plain http:// refused by default (exit 1), allowed with --insecure-http and clearly flagged.
+        code, out = run_status(f"--dump http://10.0.2.2:{http_port}/plain")
+        assert code == 1 and "plain HTTP is not encrypted" in out, (code, out)
+        plain_out = vm.command(f"www --dump --insecure-http http://10.0.2.2:{http_port}/plain", timeout=60)
+        require_all(plain_out, "[WARNING: PLAIN HTTP", "Plain Text Notice", "Served without TLS.")
+
+        # 3. Ungranted destination refused with --no-ask (exit 4, MC-11.6).
+        code, out = run_status(f"--dump --no-ask https://10.0.2.2:{ungranted_port}/")
+        assert code == 4 and "MC-11.6" in out, (code, out)
+
+        # 4. Untrusted server certificate refused (exit 5).
+        code, out = run_status(f"--dump https://10.0.2.2:{rogue_port}/")
+        assert code == 5 and "certificate" in out, (code, out)
+
+        # 5. `--dump --links` HTML layout: title + <U+1F680>, headings, <noscript>, table, links, password masked,
+        #    <script> and hidden text omitted.
+        dumped = vm.command(f"www --dump --links https://10.0.2.2:{https_port}/", timeout=90)
+        require_all(
+            dumped,
+            "Title: MIND Test Portal <U+1F680>",
+            "# MIND Web Portal",
+            "Static HTML mode verified.",
+            "Documentation [1]",
+            "Track | Program",
+            "****",
+            f"  [1] https://10.0.2.2:{https_port}/docs",
+        )
+        for forbidden in ("SECRET_CSS_HIDDEN_TEXT", "SECRET_ATTR_HIDDEN_TEXT", "script.js", "pw99"):
+            assert forbidden not in dumped, (forbidden, dumped)
+
+        # 6. Gzip-compressed HTML (`/docs`), 302 redirect (`/redirect` -> `/landed`), and `-f` HTTP 404 exit 22.
+        require_all(
+            vm.command(f"www --dump https://10.0.2.2:{https_port}/docs", timeout=60),
+            "# Compressed Guide",
+            "Decoded gzip response body cleanly.",
+        )
+        require_all(
+            vm.command(f"www --dump https://10.0.2.2:{https_port}/redirect", timeout=60),
+            "# Redirect Landed",
+            "Followed 302 redirect safely.",
+        )
+        code, out = run_status(f"--dump -f https://10.0.2.2:{https_port}/missing")
+        assert code == 22 and "404" in out, (code, out)
+
+        # 7. Scripted GET and POST form submissions (`--form` + `--field`).
+        get_form = vm.command(f"www --dump --form 1 --field q=capabilities https://10.0.2.2:{https_port}/", timeout=60)
+        require(get_form, "Query matched: capabilities")
+        post_form = vm.command(f"www --dump --form 2 --field topic=sandboxing https://10.0.2.2:{https_port}/", timeout=60)
+        require_all(post_form, "SubmittedTopic: sandboxing", "Token: csrf42", "SecretPresent: yes")
+
+        # 8. Cookies OFF by default across consecutive fetches, then enabled explicitly via `--allow-cookies`.
+        c1 = vm.command(f"www --dump https://10.0.2.2:{https_port}/cookie", timeout=60)
+        c2 = vm.command(f"www --dump https://10.0.2.2:{https_port}/cookie", timeout=60)
+        require(c1, "CookieSeen: NONE")
+        require(c2, "CookieSeen: NONE")
+        c_allow = vm.command(f"www --dump --allow-cookies https://10.0.2.2:{https_port}/cookie", timeout=60)
+        require(c_allow, "CookieSeen: NONE")
+        c_sent = vm.command(f"www --dump https://10.0.2.2:{https_port}/cookie", timeout=60)
+        require(c_sent, "CookieSeen: mind_sid=sess_777")
+
+        # 9. HTTPS Basic auth (`-u`) works on origin and is stripped across a cross-origin 302 redirect (other port).
+        auth_ok = vm.command(f"www --dump -u alice:wonder https://10.0.2.2:{https_port}/basic", timeout=60)
+        require(auth_ok, "Authenticated alice")
+        cross_url = f"https://10.0.2.2:{https_port}/cross-redirect?to=https://10.0.2.2:{second_port}/basic"
+        cross_out = vm.command(f"www --dump -u alice:wonder '{cross_url}'", timeout=60)
+        require(cross_out, "401 Auth Required")
+        second_reqs = json.loads(second_state_path.read_text())["requests"]
+        assert second_reqs and not any(r["has_auth"] for r in second_reqs), second_reqs
+
+        # 10. Binary download (`-o ram:dl.bin`) verified bit-for-bit by SHA-256.
+        require(
+            vm.command(f"www -o ram:dl.bin https://10.0.2.2:{https_port}/download.bin", timeout=60),
+            "www: saved 512 bytes to ram:dl.bin",
+        )
+        require(vm.command("sha256 ram:dl.bin", timeout=30), dl_sha)
+
+        # 11. Interactive TUI without wm detects STATE_HIDDEN and exits cleanly without leaving an unseen window.
+        code, out = run_status(f"https://10.0.2.2:{https_port}/")
+        assert code == 2 and "no window manager shows its window" in out, (code, out)
+
+        # 12. Interactive full-screen `mind::tui` session inside `wm` (`Ctrl+Alt+F5` shell window).
+        def on_screen(text, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if any(canon(text) in row for row in rows):
+                    return rows
+                assert time.monotonic() < deadline, (text, rows)
+                time.sleep(1)
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        vm.hmp("sendkey ctrl-alt-f5")
+        vm.serial(enter=False)
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.send_bytes(f"www https://10.0.2.2:{https_port}/\r".encode())
+        vm.logged('"www"', since, timeout=60)
+        vm.hmp("sendkey alt-f")
+        vm.serial(enter=False)
+        time.sleep(0.7)
+
+        rows = on_screen("MIND Web Portal")
+        assert any(canon("<U+1F680>") in r for r in rows), rows
+        assert any(canon("[HTTPS") in r for r in rows), rows
+        assert any(canon("Documentation [1]") in r for r in rows), rows
+
+        # Follow [1] (/docs) with Enter, then Back (Left), Forward (Right), Back (Left).
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen("Compressed Guide")
+        vm.hmp("sendkey left")
+        vm.serial(enter=False)
+        on_screen("MIND Web Portal")
+        vm.hmp("sendkey right")
+        vm.serial(enter=False)
+        on_screen("Compressed Guide")
+        vm.hmp("sendkey left")
+        vm.serial(enter=False)
+        on_screen("MIND Web Portal")
+
+        # Search in page with '/'.
+        vm.send_bytes(b"/")
+        on_screen("Find:")
+        vm.send_bytes(b"Track\r")
+        on_screen("Match for 'Track'")
+
+        # Jump to GET search input [5], edit query to "tuiweb", submit [6], and save result page to ram:page.html ('d').
+        vm.send_bytes(b"5\r")
+        on_screen("Field q:")
+        for _ in range(8):
+            vm.hmp("sendkey backspace")
+        vm.serial(enter=False)
+        vm.send_bytes(b"tuiweb\r")
+        vm.hmp("sendkey down")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen("Query matched: tuiweb")
+
+        vm.send_bytes(b"d")
+        on_screen("Save to (ram: or data/):")
+        vm.hmp("sendkey ret")
+        vm.serial(enter=False)
+        on_screen("Saved ")
+
+        # Quit cleanly ('q', 'y'), close shell window and wm.
+        vm.send_bytes(b"q")
+        on_screen("Quit www?")
+        vm.send_bytes(b"y")
+        time.sleep(1)
+
+        since = len(vm.log)
+        vm.hmp("sendkey alt-w")
+        time.sleep(0.5)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since, timeout=30)
+        time.sleep(0.3)
+        vm.collect()
+        vm.output = ""
+
+        require(vm.command("cat ram:page.html", timeout=30), "Query matched: tuiweb")
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+
+        # 13. Zero automatic subresource fetches (images, external CSS, scripts) even though canary_port was granted.
+        stub_state = json.loads(state_path.read_text())
+        assert stub_state["canary_hits"] == 0, f"www made an automatic subresource fetch! {stub_state}"
+        assert "alice:wonder" not in vm.log.split("www --dump -u alice:wonder")[0], "unexpected credential log"
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / "mind-core-www.log").write_text(vm.log)
+        for proc in (srv, rogue, second):
+            proc.terminate()
+            proc.wait(timeout=10)
+        shutil.rmtree(work, ignore_errors=True)
+    print("PASS: www: www on MIND Core against tests/www_stub.py over HTTPS / TLS 1.3 (isolated parse session MC-11.11, "
+          "tlsroots.pem): plain HTTP refused until --insecure-http, ungranted host refused (MC-11.6), untrusted certificate "
+          "refused, --dump --links layout + tables + forms + gzip + 302 redirect + cross-origin credential stripping, "
+          "RFC 6265 cookies off by default until allowed, binary download verified by SHA-256, zero subresource canary "
+          "fetches, and full-screen TUI in wm (links, history, search, form edit/submit, save, clean quit) (255-COM-0008)", flush=True)
 
 
 def tone_power(samples, rate, start, hz, seconds=0.04):
@@ -24068,6 +24420,9 @@ def main():
                 continue
             if suite == "tgtxt":  # tgtxt on MIND Core against tests/telegram_bot_stub.py on the host (253-COM-0007)
                 tgtxt_check(args, disk)
+                continue
+            if suite == "www":  # www on MIND Core against tests/www_stub.py on the host (255-COM-0008)
+                www_check(args, disk)
                 continue
             if suite == "sshd":
                 # The SSH server's check alone (112-NET-0072), which the tls suite runs at its end.

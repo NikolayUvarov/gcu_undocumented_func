@@ -13,10 +13,11 @@ pub const EXIT_NET: i32 = 6; // DNS, TCP, TLS transport or parse failure
 pub const EXIT_TIMEOUT: i32 = 7; // wait or request timed out
 pub const EXIT_SERVER: i32 = 8; // server protocol refusal (auth, invite, limit, not found, version MC-12.4)
 
-pub const USAGE: &str = "msg — MIND Core micro-messenger client (mmp/1 over TLS 1.3, 950-COM-0003)
+pub const USAGE: &str = "msg — MIND Core micro-messenger client (mmp/1 over TLS 1.3, 950-COM-0003, 950-COM-0009)
 NOTE: Stage 1 uses TLS 1.3 transport without end-to-end encryption; the server operator can read messages (MC-12.3).
 
-usage: msg [--account NAME] COMMAND
+usage: msg [--account NAME] [COMMAND]
+  (no command)  open full-screen interactive TUI in wm (Ctrl+Alt+F5 shell window)
   register <server> <name> --invite-file <path> [--pin <spki-sha256>]
   send <to|#room> (<text|-> | --text-file <path>) [--client-id <id>]
   read [<peer|#room>] [--follow] [--before <seq>] [--limit <n>] [--max-events <n>] [--timeout <sec>] [--no-mark]
@@ -49,6 +50,7 @@ pub struct AccountConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
+    Tui,
     Register {
         server: ServerEndpoint,
         account: String,
@@ -239,7 +241,7 @@ pub fn parse_args(words: &[String]) -> Result<(Option<String>, Command), String>
         }
     }
     let Some(cmd) = rest.first().map(String::as_str) else {
-        return Err(format!("missing command\n{USAGE}"));
+        return Ok((account_override, Command::Tui));
     };
     match cmd {
         "help" => Ok((account_override, Command::Help)),
