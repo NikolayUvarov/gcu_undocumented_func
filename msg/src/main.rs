@@ -13,6 +13,10 @@
 extern crate alloc;
 
 mod cli;
+#[path = "tui.rs"]
+mod ui;
+
+pub use mind::{font16, keys, tui};
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -23,7 +27,7 @@ use cli::{
     EXIT_USAGE, OK, USAGE,
 };
 use ed25519_dalek::SigningKey;
-use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_TLS};
+use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_TLS, SLOT_WINDOW, SYSCALL_EXIT};
 use mind::http::{self, Connection, Method, Transport, Url};
 use mind::idl::codec::List;
 use mind::idl::{keystore, parse, socket};
@@ -35,7 +39,9 @@ use mmp::sign::sign_challenge;
 use mmp::wire::*;
 use mmp::{conversation_id, hex, Target, SSE_EVENT_MAX, STAGE1_DISCLAIMER, TEXT_MAX};
 
-mind::request!(REQUEST_CONSOLE | REQUEST_NETWORK | REQUEST_PARSE | REQUEST_TLS | REQUEST_SECRETS | REQUEST_OWN);
+mind::request!(
+    REQUEST_CONSOLE | REQUEST_NETWORK | REQUEST_PARSE | REQUEST_TLS | REQUEST_SECRETS | REQUEST_OWN | REQUEST_WINDOW
+);
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
 const TLS: Endpoint = Endpoint(SLOT_TLS);
@@ -1201,13 +1207,398 @@ fn do_room_create(account: &str, room: String, mut members: Vec<String>) -> Resu
     Ok(())
 }
 
-fn execute() -> Result<(), Fail> {
-    let words = cli::split(mind::process::args_str()).map_err(|e| Fail(EXIT_USAGE, String::from(e)))?;
-    let (acc_override, cmd) = cli::parse_args(&words).map_err(|e| Fail(EXIT_USAGE, e))?;
+fn tui_push_target(known: &mut Vec<String>, target_wire: &str) {
+    if !target_wire.is_empty() && !known.iter().any(|k| k == target_wire) {
+        known.push(String::from(target_wire));
+    }
+}
+
+fn tui_unread_get(unread: &[(String, usize)], target: &str) -> usize {
+    unread
+        .iter()
+        .find(|(t, _)| t == target)
+        .map_or(0, |(_, n)| *n)
+}
+
+fn tui_unread_add(unread: &mut Vec<(String, usize)>, target: &str, delta: usize) {
+    if let Some((_, n)) = unread.iter_mut().find(|(t, _)| t == target) {
+        *n = n.saturating_add(delta);
+    } else if delta > 0 {
+        unread.push((String::from(target), delta));
+    }
+}
+
+fn tui_unread_clear(unread: &mut Vec<(String, usize)>, target: &str) {
+    unread.retain(|(t, _)| t != target);
+}
+
+fn tui_build_entries(known: &[String], unread: &[(String, usize)]) -> Vec<ui::ConvEntry> {
+    known
+        .iter()
+        .map(|t| ui::ConvEntry {
+            target: t.clone(),
+            unread: tui_unread_get(unread, t),
+        })
+        .collect()
+}
+
+fn tui_sync_directory(client: &mut Client, known: &mut Vec<String>) -> Result<(), Fail> {
+    let (_, c_val) = client.authed_call(Method::Get, "/mmp/1/contacts", b"", &[200])?;
+    let contacts = ContactsResponse::decode_value(&c_val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+    for c in &contacts.contacts {
+        tui_push_target(known, &c.account);
+    }
+    let (_, r_val) = client.authed_call(Method::Get, "/mmp/1/rooms", b"", &[200])?;
+    let rooms = RoomsResponse::decode_value(&r_val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+    for r in &rooms.rooms {
+        tui_push_target(known, &format!("#{}", r.room));
+    }
+    Ok(())
+}
+
+fn tui_poll_events(
+    client: &mut Client,
+    account: &str,
+    known: &mut Vec<String>,
+    unread: &mut Vec<(String, usize)>,
+    active_target: Option<&str>,
+) -> Result<(bool, usize), Fail> {
+    let after = read_after(account);
+    let path = format!("/mmp/1/events?after={after}&mode=poll&wait_ms=0");
+    let (_, val) = client.authed_call(Method::Get, &path, b"", &[200])?;
+    let batch = EventsBatch::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+    if batch.events.is_empty() {
+        return Ok((false, 0));
+    }
+    let active_conv = active_target
+        .and_then(|w| Target::parse(w).ok())
+        .and_then(|t| conversation_id(account, &t).ok());
+    let mut active_dirty = false;
+    let mut to_deliver: Vec<(Target, u64)> = Vec::new();
+    for ev in &batch.events {
+        match ev {
+            EventItem::Message(m) => {
+                let peer = peer_target_from_message(account, m);
+                let peer_wire = peer.to_wire();
+                tui_push_target(known, &peer_wire);
+                if active_conv.as_deref() == Some(m.conversation.as_str()) {
+                    active_dirty = true;
+                } else if m.from != account {
+                    tui_unread_add(unread, &peer_wire, 1);
+                    if let Some((_, seq)) = to_deliver.iter_mut().find(|(p, _)| *p == peer) {
+                        *seq = (*seq).max(m.seq);
+                    } else {
+                        to_deliver.push((peer, m.seq));
+                    }
+                }
+            }
+            EventItem::Mark(mk) => {
+                if active_conv.as_deref() == Some(mk.conversation.as_str()) {
+                    active_dirty = true;
+                }
+            }
+        }
+    }
+    write_after(account, batch.last_event_id);
+    for (peer, seq) in to_deliver {
+        let mk = MarkRequest {
+            peer,
+            kind: MarkKind::Delivered,
+            up_to_seq: seq,
+        };
+        let _ = client.authed_call(Method::Post, "/mmp/1/marks", mk.encode().as_bytes(), &[200]);
+    }
+    Ok((active_dirty, batch.events.len()))
+}
+
+fn tui_load_conversation(
+    client: &mut Client,
+    account: &str,
+    target_wire: &str,
+    unread: &mut Vec<(String, usize)>,
+) -> Result<Vec<ui::ChatMessage>, Fail> {
+    let peer = Target::parse(target_wire).map_err(|e| Fail(EXIT_USAGE, e.to_string()))?;
+    let query = format!("/mmp/1/history?peer={}&limit=100", cli::percent_encode_query(&peer.to_wire()));
+    let (_, val) = client.authed_call(Method::Get, &query, b"", &[200])?;
+    let hist = HistoryResponse::decode_value(&val).map_err(|e| Fail(EXIT_SERVER, e.to_string()))?;
+
+    let mut max_other_seq = 0u64;
+    let mut max_event = read_after(account);
+    let mut rows = Vec::with_capacity(hist.messages.len());
+    for m in &hist.messages {
+        max_event = max_event.max(m.event_id);
+        if m.from != account {
+            max_other_seq = max_other_seq.max(m.seq);
+        }
+        let others: Vec<(u64, u64)> = hist
+            .marks
+            .iter()
+            .filter(|wm| wm.account != m.from)
+            .map(|wm| (wm.delivered_seq, wm.read_seq))
+            .collect();
+        let mark = if others.is_empty() {
+            ui::DeliveryMark::None
+        } else if others.iter().all(|&(_, r)| r >= m.seq) {
+            ui::DeliveryMark::Read
+        } else if others.iter().all(|&(d, _)| d >= m.seq) {
+            ui::DeliveryMark::Delivered
+        } else {
+            ui::DeliveryMark::None
+        };
+        rows.push(ui::ChatMessage {
+            seq: m.seq,
+            sender: m.from.clone(),
+            time_hm: ui::format_utc_hm(m.timestamp_s),
+            text: m.text.clone(),
+            mark,
+        });
+    }
+    write_after(account, max_event);
+    tui_unread_clear(unread, target_wire);
+
+    if max_other_seq > 0 {
+        let my_read = hist
+            .marks
+            .iter()
+            .find(|wm| wm.account == account)
+            .map_or(0, |wm| wm.read_seq);
+        if max_other_seq > my_read {
+            let mk = MarkRequest {
+                peer,
+                kind: MarkKind::Read,
+                up_to_seq: max_other_seq,
+            };
+            let _ = client.authed_call(Method::Post, "/mmp/1/marks", mk.encode().as_bytes(), &[200]);
+        }
+    }
+    Ok(rows)
+}
+
+fn do_tui(info: &'static BootInfo, account: &str) -> Result<(), Fail> {
+    if !mind::windowed::requested() {
+        let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+        return Err(Fail(
+            EXIT_USAGE,
+            String::from("msg (TUI) opens a window in wm: start wm, open the shell window (Ctrl+Alt+F5), and run msg there"),
+        ));
+    }
+    let Some(mut term) = tui::Terminal::open(info, "msg") else {
+        let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+        return Err(Fail(EXIT_STATE, String::from("window broker gave no window")));
+    };
+    if mind::windowed::surface().is_some_and(|s| s.state() == mind::window::STATE_HIDDEN) {
+        mind::println!("msg: no window manager shows its window: start wm, then run msg in the shell's window there (Ctrl+Alt+F5)");
+        mind::sys::call(SYSCALL_EXIT, 1, 0);
+        unreachable!();
+    }
+
+    let mut client = Client::open(account)?;
+    let label = format!("{}@{}:{}", client.cfg.account, client.cfg.host, client.cfg.port);
+    let badge = String::from("TLS 1.3 | Stage 1: NO E2EE (MC-12.3)");
+    let mut screen = ui::ChatScreen::new(label, badge);
+
+    let draw = |term: &mut tui::Terminal, screen: &mut ui::ChatScreen| {
+        let cursor = {
+            let mut grid = term.grid();
+            screen.draw(&mut grid, &tui::DARK)
+        };
+        term.set_cursor(cursor);
+        term.present();
+    };
+
+    screen.status = String::from("Connecting and syncing conversations…");
+    draw(&mut term, &mut screen);
+
+    let mut known_targets: Vec<String> = Vec::new();
+    let mut unread: Vec<(String, usize)> = Vec::new();
+
+    if let Err(Fail(_, why)) = tui_sync_directory(&mut client, &mut known_targets) {
+        screen.status = why;
+    }
+    if let Err(Fail(_, why)) = tui_poll_events(&mut client, account, &mut known_targets, &mut unread, None) {
+        screen.status = why;
+    }
+    screen.set_conversations(tui_build_entries(&known_targets, &unread), None);
+    if let Some(active) = screen.active_target().map(String::from) {
+        match tui_load_conversation(&mut client, account, &active, &mut unread) {
+            Ok(msgs) => {
+                screen.set_messages(msgs, true);
+                screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(&active));
+                screen.status = format!("Connected as {account} ({} chats)", screen.conversations.len());
+            }
+            Err(Fail(_, why)) => screen.status = why,
+        }
+    } else if screen.status.starts_with("Connecting") {
+        screen.status = format!("Connected as {account} (no chats yet — press 'o' to open peer or #room)");
+    }
+    draw(&mut term, &mut screen);
+
+    let mut last_poll = now_ms();
+    loop {
+        if let Some(key) = mind::input::wait_key(250) {
+            let action = screen.key(key);
+            match action {
+                ui::ChatAction::None => {}
+                ui::ChatAction::Quit => return Ok(()),
+                ui::ChatAction::SelectConversation(_) => {
+                    if let Some(active) = screen.active_target().map(String::from) {
+                        screen.status = format!("Loading {active}…");
+                        draw(&mut term, &mut screen);
+                        match tui_load_conversation(&mut client, account, &active, &mut unread) {
+                            Ok(msgs) => {
+                                screen.set_messages(msgs, true);
+                                screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(&active));
+                                screen.status = format!("Viewing {active} ({} messages)", screen.messages.len());
+                            }
+                            Err(Fail(_, why)) => screen.status = why,
+                        }
+                    }
+                }
+                ui::ChatAction::OpenConversation(raw_target) => match Target::parse(&raw_target) {
+                    Ok(t) => {
+                        let wire = t.to_wire();
+                        if let Target::Account(ref peer_acc) = t {
+                            let req = ContactAddRequest { contact: peer_acc.clone() };
+                            let _ = client.authed_call(Method::Post, "/mmp/1/contacts", req.encode().as_bytes(), &[200]);
+                        }
+                        tui_push_target(&mut known_targets, &wire);
+                        screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(&wire));
+                        match tui_load_conversation(&mut client, account, &wire, &mut unread) {
+                            Ok(msgs) => {
+                                screen.set_messages(msgs, true);
+                                screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(&wire));
+                                screen.focus = ui::ChatFocus::Compose;
+                                screen.status = format!("Opened {wire}");
+                            }
+                            Err(Fail(_, why)) => screen.status = why,
+                        }
+                    }
+                    Err(e) => {
+                        screen.status = format!("Invalid target '{raw_target}': {e}");
+                    }
+                },
+                ui::ChatAction::Send(body_text) => {
+                    let Some(active) = screen.active_target().map(String::from) else {
+                        screen.status = String::from("Open or select a conversation first ('o')");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    };
+                    if let Err(e) = mmp::validate_text(&body_text) {
+                        screen.status = format!("Invalid message: {e}");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    }
+                    let Ok(to) = Target::parse(&active) else {
+                        screen.status = format!("Invalid target '{active}'");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    };
+                    let mut rnd = [0u8; 16];
+                    if !mind::random::fill(&mut rnd) {
+                        screen.status = String::from("No random bytes for client_id");
+                        draw(&mut term, &mut screen);
+                        continue;
+                    }
+                    screen.status = format!("Sending to {active}…");
+                    draw(&mut term, &mut screen);
+                    let req = SendMessageRequest {
+                        to,
+                        client_id: hex(&rnd),
+                        text: body_text,
+                    };
+                    match client.authed_call(Method::Post, "/mmp/1/messages", req.encode().as_bytes(), &[200, 201]) {
+                        Ok((_, val)) => match SendMessageResponse::decode_value(&val) {
+                            Ok(resp) => {
+                                if let Ok(msgs) = tui_load_conversation(&mut client, account, &active, &mut unread) {
+                                    screen.set_messages(msgs, true);
+                                }
+                                screen.status = format!("Sent #{} to {active}", resp.seq);
+                            }
+                            Err(e) => screen.status = format!("Server response error: {e}"),
+                        },
+                        Err(Fail(_, why)) => screen.status = why,
+                    }
+                }
+                ui::ChatAction::Refresh => {
+                    screen.status = String::from("Refreshing…");
+                    draw(&mut term, &mut screen);
+                    let keep = screen.active_target().map(String::from);
+                    let _ = tui_sync_directory(&mut client, &mut known_targets);
+                    let _ = tui_poll_events(&mut client, account, &mut known_targets, &mut unread, keep.as_deref());
+                    screen.set_conversations(tui_build_entries(&known_targets, &unread), keep.as_deref());
+                    if let Some(active) = screen.active_target().map(String::from) {
+                        if let Ok(msgs) = tui_load_conversation(&mut client, account, &active, &mut unread) {
+                            screen.set_messages(msgs, false);
+                            screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(&active));
+                        }
+                    }
+                    screen.status = String::from("Refreshed");
+                }
+            }
+            last_poll = now_ms();
+            draw(&mut term, &mut screen);
+        } else {
+            let mut need_draw = mind::windowed::resize_pending();
+            if now_ms().saturating_sub(last_poll) >= 1500 {
+                last_poll = now_ms();
+                let keep = screen.active_target().map(String::from);
+                if let Ok((active_dirty, count)) =
+                    tui_poll_events(&mut client, account, &mut known_targets, &mut unread, keep.as_deref())
+                {
+                    if count > 0 {
+                        screen.set_conversations(tui_build_entries(&known_targets, &unread), keep.as_deref());
+                        if active_dirty {
+                            if let Some(ref active) = keep {
+                                let at_bottom = screen.scroll_from_bottom == 0;
+                                if let Ok(msgs) = tui_load_conversation(&mut client, account, active, &mut unread) {
+                                    screen.set_messages(msgs, at_bottom);
+                                    screen.set_conversations(tui_build_entries(&known_targets, &unread), Some(active));
+                                }
+                            }
+                        }
+                        need_draw = true;
+                    }
+                }
+            }
+            if need_draw {
+                draw(&mut term, &mut screen);
+            }
+        }
+    }
+}
+
+fn execute(info: &'static BootInfo) -> Result<(), Fail> {
+    let words = match cli::split(mind::process::args_str()) {
+        Ok(w) => w,
+        Err(e) => {
+            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+            return Err(Fail(EXIT_USAGE, String::from(e)));
+        }
+    };
+    let (acc_override, cmd) = match cli::parse_args(&words) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+            return Err(Fail(EXIT_USAGE, e));
+        }
+    };
+    if !matches!(cmd, Command::Tui) {
+        let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+    }
     match cmd {
         Command::Help => {
             mind::println!("{USAGE}");
             Ok(())
+        }
+        Command::Tui => {
+            let acc = match active_account(acc_override.as_deref()) {
+                Ok(a) => a,
+                Err(f) => {
+                    let _ = mind::ipc::drop_cap(SLOT_WINDOW);
+                    return Err(f);
+                }
+            };
+            do_tui(info, &acc)
         }
         Command::Register {
             server,
@@ -1260,9 +1651,9 @@ fn execute() -> Result<(), Fail> {
 }
 
 mind::entry!(main);
-fn main(_info: &'static BootInfo) {
-    mind::about!("msg — MIND Core's micro-messenger client over mmp/1 and TLS 1.3 (950-COM-0003).\nNOTE: Stage 1 uses TLS 1.3 transport without end-to-end encryption; the server operator can read messages (MC-12.3).\nUsage: msg [--account NAME] register | send | read [--follow] | contacts | add | rooms [create] | wait\nExit statuses: 0 ok, 2 usage/bounds, 3 local state/file/keystore, 4 network policy denied (MC-11.6), 5 certificate/pin refused, 6 transport, 7 timeout, 8 server refusal.");
-    let code = match execute() {
+fn main(info: &'static BootInfo) {
+    mind::about!("msg — MIND Core's micro-messenger client over mmp/1 and TLS 1.3 (950-COM-0003, 950-COM-0009).\nNOTE: Stage 1 uses TLS 1.3 transport without end-to-end encryption; the server operator can read messages (MC-12.3).\nUsage: msg [--account NAME] [register | send | read [--follow] | contacts | add | rooms [create] | wait]\nExit statuses: 0 ok, 2 usage/bounds, 3 local state/file/keystore, 4 network policy denied (MC-11.6), 5 certificate/pin refused, 6 transport, 7 timeout, 8 server refusal.");
+    let code = match execute(info) {
         Ok(()) => OK,
         Err(Fail(code, why)) => {
             mind::println!("msg: {why}");

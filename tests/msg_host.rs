@@ -1,13 +1,29 @@
 //! Host unit tests for `msg`'s pure `no_std` CLI, config, display sanitization and mark formatting (`msg/src/cli.rs`, 950-COM-0003).
 //! Automatically discovered and executed by `scripts/host_tests.sh`.
 
+#![allow(dead_code)]
 extern crate alloc;
 
-#[allow(dead_code)]
+#[path = "../common/abi.rs"]
+pub mod abi;
+#[path = "../common/font16.rs"]
+pub mod font16;
+#[path = "../libmind/src/keys.rs"]
+pub mod keys;
+#[path = "../libmind/src/util.rs"]
+pub mod util;
+#[path = "../libmind/src/tui/mod.rs"]
+pub mod tui;
 #[path = "../msg/src/cli.rs"]
 mod cli;
+#[path = "../msg/src/tui.rs"]
+pub mod ui;
 
+use abi::*;
 use cli::*;
+use keys::{event, Key};
+use tui::{Cell, Grid, DARK};
+use ui::{ChatAction, ChatFocus, ChatMessage, ChatScreen, ConvEntry, DeliveryMark};
 
 #[test]
 fn usage_and_stage1_disclaimer_present() {
@@ -119,4 +135,96 @@ fn config_round_trip_and_display_formatting() {
         format_message_line(2, "alice", "Room hi", &[(2, 2), (2, 1)]),
         "[#2] alice: Room hi [delivered]"
     );
+}
+
+#[test]
+fn empty_args_and_account_only_invoke_fullscreen_tui() {
+    let empty = split("").unwrap();
+    assert_eq!(parse_args(&empty).unwrap(), (None, Command::Tui));
+
+    let with_acc = split("--account bob").unwrap();
+    assert_eq!(parse_args(&with_acc).unwrap(), (Some("bob".into()), Command::Tui));
+}
+
+#[test]
+fn chat_screen_tui_layout_unread_marks_multiline_compose_search_and_glyphs() {
+    let mut screen = ChatScreen::new(
+        String::from("bob@10.0.2.2:8444"),
+        String::from("TLS 1.3 | Stage 1: NO E2EE (MC-12.3)"),
+    );
+    screen.set_conversations(
+        vec![
+            ConvEntry {
+                target: String::from("alice"),
+                unread: 0,
+            },
+            ConvEntry {
+                target: String::from("#lab"),
+                unread: 3,
+            },
+        ],
+        None,
+    );
+    screen.set_messages(
+        vec![
+            ChatMessage {
+                seq: 1,
+                sender: String::from("alice"),
+                time_hm: ui::format_utc_hm(13 * 3600 + 45 * 60),
+                text: String::from("offline note 🚀"),
+                mark: DeliveryMark::None,
+            },
+            ChatMessage {
+                seq: 2,
+                sender: String::from("bob"),
+                time_hm: ui::format_utc_hm(13 * 3600 + 46 * 60),
+                text: String::from("got it"),
+                mark: DeliveryMark::Read,
+            },
+        ],
+        true,
+    );
+
+    let mut cells = vec![Cell::BLANK; 80 * 24];
+    let mut grid = Grid::new(&mut cells, 80, 24);
+    screen.draw(&mut grid, &DARK);
+    let rendered: String = (0..24)
+        .map(|y| (0..80).map(|x| grid.get(x, y).ch).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(rendered.contains("NO E2EE (MC-12.3)"), "Stage 1 disclaimer missing: {rendered}");
+    assert!(rendered.contains("alice") && rendered.contains("#lab") && rendered.contains("[3]"), "left pane unread badge missing: {rendered}");
+    assert!(rendered.contains("#1 [13:45] alice: offline note <U+1F680>"), "glyph fallback or timestamp missing: {rendered}");
+    assert!(rendered.contains("#2 [13:46] bob: got it [read]"), "read mark missing: {rendered}");
+
+    // Down selects #lab -> SelectConversation(1); Up selects alice -> SelectConversation(0).
+    assert_eq!(screen.key(Key(event(KEY_DOWN, 0, 0))), ChatAction::SelectConversation(1));
+    assert_eq!(screen.key(Key(event(KEY_UP, 0, 0))), ChatAction::SelectConversation(0));
+
+    // Enter focuses Compose; Shift+Enter inserts newline; Enter sends multi-line text.
+    assert_eq!(screen.key(Key(event(KEY_ENTER, 0, 0))), ChatAction::None);
+    assert_eq!(screen.focus, ChatFocus::Compose);
+    for ch in "first".chars() {
+        screen.key(Key(event(0, ch as u32, 0)));
+    }
+    assert_eq!(screen.key(Key(event(KEY_ENTER, '\n' as u32, MOD_SHIFT))), ChatAction::None);
+    for ch in "second".chars() {
+        screen.key(Key(event(0, ch as u32, 0)));
+    }
+    assert_eq!(
+        screen.key(Key(event(KEY_ENTER, 0, 0))),
+        ChatAction::Send(String::from("first\nsecond"))
+    );
+
+    // Esc returns to Conversations; '/' searches for "offline"; 'q' quits.
+    assert_eq!(screen.key(Key(event(KEY_ESC, 0, 0))), ChatAction::None);
+    assert_eq!(screen.focus, ChatFocus::Conversations);
+    assert_eq!(screen.key(Key(event(0, '/' as u32, 0))), ChatAction::None);
+    for ch in "offline".chars() {
+        screen.key(Key(event(0, ch as u32, 0)));
+    }
+    assert_eq!(screen.key(Key(event(KEY_ENTER, 0, 0))), ChatAction::None);
+    assert!(screen.status.contains("Match 1/1"), "unexpected search status: {}", screen.status);
+    assert_eq!(screen.key(Key(event(0, 'q' as u32, 0))), ChatAction::Quit);
 }
