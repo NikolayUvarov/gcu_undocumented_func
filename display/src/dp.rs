@@ -322,6 +322,9 @@ pub fn give_phy(plan: &mut Plan, phy: u8) -> Result<(), PlanError> {
     plan.update(r, &[(RDPCS_PHY_DP_REF_CLK_EN, 0)])
 }
 
+/// `give_phy` as a plan of its own: an undo's give-back of the PHY (213-DRV-0127).
+pub fn give_phy_plan(phy: u8) -> Result<Plan, PlanError> { let mut plan = Plan::default(); give_phy(&mut plan, phy)?; Ok(plan) }
+
 /// The DP pipe's plan, in two parts around link training: `before` lights the pipe and the PHY, `after` takes the source to
 /// video idle and unblanks the stream.
 #[derive(Clone, Copy, Debug)]
@@ -400,28 +403,8 @@ pub fn light_plan(pipe: Pipe, output: Output, timing: &Timing, link: Link, patte
     plan.push(Step::Call(Table::DigTransmitter { phy: p, action: dcn::TRANSMITTER_ENABLE, mode: ENCODER_MODE_DP, lanes: link.lanes,
         symclk_10khz: link.symclk_10khz(), hpd_sel: output.hpd + 1, dig_fe_sel: 1 << d, connector_id: output.connector_id }))?;
 
-    // After training: video idle (set_dp_phy_pattern_passthrough_mode), then the unblank (enc2_stream_encoder_dp_unblank).
-    let mut after = Plan::default();
-    after.update(reg(DpDphyInternalCtrl, p)?, &[(WHOLE, 0)])?;
-    after.update(reg(DpLinkFramingCntl, p)?, &[(DP_IDLE_BS_INTERVAL, 0x2000), (DP_VBID_DISABLE, 0), (DP_VID_ENHANCED_FRAME_MODE, 1)])?;
-    after.update(reg(DpDphyScramCntl, p)?, &[(DPHY_SCRAMBLER_BS_COUNT, 0x1FF)])?;
-    after.update(reg(DpLinkCntl, p)?, &[(DP_LINK_TRAINING_COMPLETE, 1)])?;
-    after.update(reg(DpDphyCntl, p)?, &[(DPHY_BYPASS, 0)])?;
-    after.update(reg(DpDphyPrbsCntl, p)?, &[(DPHY_PRBS_EN, 0)])?;
-    after.update(reg(DpVidTiming, d)?, &[(DP_VID_M_N_GEN_EN, 0)])?;
-    after.update(reg(DpVidN, d)?, &[(DP_VID_N_M, VID_N)])?;
-    after.update(reg(DpVidM, d)?, &[(DP_VID_N_M, vid_m(timing.pixel_khz, &link))])?;
-    after.update(reg(DpVidTiming, d)?, &[(DP_VID_M_N_GEN_EN, 1), (DP_VID_N_MUL, 0)])?;
-    after.update(reg(DpVidStreamCntl, d)?, &[(DP_VID_STREAM_ENABLE, 0)])?;
-    after.wait(reg(DpVidStreamCntl, d)?, DP_VID_STREAM_STATUS, 0, 50_000)?;
-    after.update(reg(DigFeCntl, d)?, &[(DIG_START, 1)])?;
-    after.push(Step::Hold { us: 1 })?;
-    after.update(reg(DigFeCntl, d)?, &[(DIG_START, 0)])?;
-    after.update(reg(DpSteerFifo, d)?, &[(DP_STEER_FIFO_RESET, 1)])?;
-    after.push(Step::Hold { us: 10 })?;
-    after.update(reg(DpSteerFifo, d)?, &[(DP_STEER_FIFO_RESET, 0)])?;
-    after.push(Step::Hold { us: 100 })?;
-    after.update(reg(DpVidStreamCntl, d)?, &[(DP_VID_STREAM_ENABLE, 1)])?;
+    // After training: video idle, then the unblank.
+    let after = unblank_plan(d, p, timing, &link)?;
     Ok(DpPlan { before: plan, after })
 }
 
@@ -460,4 +443,135 @@ pub fn pattern_plan(phy: u8, p: Pattern) -> Result<Plan, PlanError> {
     plan.update(reg(DpDphyCntl, phy)?, &[(DPHY_BYPASS, 0)])?;
     plan.update(reg(DpDphyPrbsCntl, phy)?, &[(DPHY_PRBS_EN, 0)])?;
     Ok(plan)
+}
+
+/// The source back to video after training (`set_dp_phy_pattern_passthrough_mode`): the panel mode's control cleared, the
+/// framing and the scrambler's BS count as Display Core restores them, training complete, no bypass, no PRBS.
+pub fn passthrough_plan(phy: u8) -> Result<Plan, PlanError> {
+    use R::*;
+    let p = phy;
+    let mut plan = Plan::default();
+    plan.update(reg(DpDphyInternalCtrl, p)?, &[(WHOLE, 0)])?;
+    plan.update(reg(DpLinkFramingCntl, p)?, &[(DP_IDLE_BS_INTERVAL, 0x2000), (DP_VBID_DISABLE, 0), (DP_VID_ENHANCED_FRAME_MODE, 1)])?;
+    plan.update(reg(DpDphyScramCntl, p)?, &[(DPHY_SCRAMBLER_BS_COUNT, 0x1FF)])?;
+    plan.update(reg(DpLinkCntl, p)?, &[(DP_LINK_TRAINING_COMPLETE, 1)])?;
+    plan.update(reg(DpDphyCntl, p)?, &[(DPHY_BYPASS, 0)])?;
+    plan.update(reg(DpDphyPrbsCntl, p)?, &[(DPHY_PRBS_EN, 0)])?;
+    Ok(plan)
+}
+
+/// After training at `link`: the source in video (`passthrough_plan`), then the stream unblanked through front end
+/// `dig_fe` (`enc2_stream_encoder_dp_unblank`): M/N for the pixel clock over the link's symbol clock, the stream stopped
+/// and seen stopped, the front end's FIFO started, the steering FIFO reset, the stream on.
+pub fn unblank_plan(dig_fe: u8, phy: u8, timing: &Timing, link: &Link) -> Result<Plan, PlanError> {
+    use R::*;
+    let d = dig_fe;
+    let mut after = passthrough_plan(phy)?;
+    after.update(reg(DpVidTiming, d)?, &[(DP_VID_M_N_GEN_EN, 0)])?;
+    after.update(reg(DpVidN, d)?, &[(DP_VID_N_M, VID_N)])?;
+    after.update(reg(DpVidM, d)?, &[(DP_VID_N_M, vid_m(timing.pixel_khz, link))])?;
+    after.update(reg(DpVidTiming, d)?, &[(DP_VID_M_N_GEN_EN, 1), (DP_VID_N_MUL, 0)])?;
+    after.update(reg(DpVidStreamCntl, d)?, &[(DP_VID_STREAM_ENABLE, 0)])?;
+    after.wait(reg(DpVidStreamCntl, d)?, DP_VID_STREAM_STATUS, 0, 50_000)?;
+    after.update(reg(DigFeCntl, d)?, &[(DIG_START, 1)])?;
+    after.push(Step::Hold { us: 1 })?;
+    after.update(reg(DigFeCntl, d)?, &[(DIG_START, 0)])?;
+    after.update(reg(DpSteerFifo, d)?, &[(DP_STEER_FIFO_RESET, 1)])?;
+    after.push(Step::Hold { us: 10 })?;
+    after.update(reg(DpSteerFifo, d)?, &[(DP_STEER_FIFO_RESET, 0)])?;
+    after.push(Step::Hold { us: 100 })?;
+    after.update(reg(DpVidStreamCntl, d)?, &[(DP_VID_STREAM_ENABLE, 1)])?;
+    Ok(after)
+}
+
+/// The stream stopped at the next vertical blank and seen stopped, the steering FIFO held (`enc1_stream_encoder_dp_blank`):
+/// before a link is trained again or the PHY turned off.
+pub fn blank_plan(dig_fe: u8) -> Result<Plan, PlanError> {
+    use R::*;
+    let d = dig_fe;
+    let mut plan = Plan::default();
+    plan.update(reg(DpVidStreamCntl, d)?, &[(DP_VID_STREAM_DIS_DEFER, 2)])?;
+    plan.update(reg(DpVidStreamCntl, d)?, &[(DP_VID_STREAM_ENABLE, 0)])?;
+    plan.wait(reg(DpVidStreamCntl, d)?, DP_VID_STREAM_STATUS, 0, 102_000)?;
+    plan.update(reg(DpSteerFifo, d)?, &[(DP_STEER_FIFO_RESET, 1)])?;
+    Ok(plan)
+}
+
+/// The stream on again after a link trained again (the end of `enc2_stream_encoder_dp_unblank`): the steering FIFO out of
+/// reset, then the stream enabled.
+pub fn restream(plan: &mut Plan, dig_fe: u8) -> Result<(), PlanError> {
+    use R::*;
+    plan.update(reg(DpSteerFifo, dig_fe)?, &[(DP_STEER_FIFO_RESET, 0)])?;
+    plan.push(Step::Hold { us: 100 })?;
+    plan.update(reg(DpVidStreamCntl, dig_fe)?, &[(DP_VID_STREAM_ENABLE, 1)])
+}
+
+/// The fastest symbol rate display drives with no word to the SMU: HBR (270 MHz). A faster link needs the SMU told the PHY
+/// clock first (`VBIOSSMC_MSG_SetPhyclkVoltageByFreq`), which is asked of KRN and not sent (213-DRV-0127).
+pub const RATE_WITHOUT_SMU: u8 = 0x0A;
+
+/// Whether `link` carries `pixel_khz` at `BITS_PER_PIXEL`.
+pub fn carries(link: &Link, pixel_khz: u32) -> bool { link.capacity_kbps() >= pixel_khz as u64 * BITS_PER_PIXEL as u64 }
+
+/// The link training starts at (Display Core's verification of the link's capabilities, `dp_verify_link_cap`): the
+/// fastest rate and most lanes the sink, the board, the alternate mode and `RATE_WITHOUT_SMU` allow. None out of the mode
+/// or with no common rate.
+pub fn first_link(caps: &Caps, alt: &AltMode) -> Option<Link> {
+    let lanes = [4u8, 2, 1].into_iter().find(|&n| n <= caps.max_lanes.min(MAX_LANES).min(alt.lanes()))?;
+    let rate = RATES.iter().copied().rev().find(|&r| r <= caps.max_rate.min(BOARD_MAX_RATE).min(RATE_WITHOUT_SMU))?;
+    Some(Link { rate, lanes })
+}
+
+/// How a training at one link failed, for the fallback: clock recovery, or equalization (also when it lost clock recovery).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fail { ClockRecovery, Equalization }
+impl<E> TrainError<E> {
+    /// The kind of failure the fallback follows; None for a transfer or a source write that failed (no fallback then).
+    pub fn fail(&self) -> Option<Fail> {
+        match self { TrainError::Io(_) => None, TrainError::ClockRecovery { .. } => Some(Fail::ClockRecovery), _ => Some(Fail::Equalization) }
+    }
+}
+
+/// The next link after a failed training at `cur`, `max` the first (`decide_fallback_link_setting`): after clock recovery
+/// failed, the next slower rate, else at the slowest the first rate on half the lanes; after equalization failed, half the
+/// lanes, else on one lane the next slower rate on the first lanes. None when neither is left.
+pub fn fallback(cur: Link, max: Link, why: Fail) -> Option<Link> {
+    let slower = RATES.iter().copied().rev().find(|&r| r < cur.rate);
+    let fewer = (cur.lanes > 1).then_some(cur.lanes / 2);
+    match why {
+        Fail::ClockRecovery => match (slower, fewer) {
+            (Some(rate), _) => Some(Link { rate, ..cur }),
+            (None, Some(lanes)) => Some(Link { rate: max.rate, lanes }),
+            _ => None,
+        },
+        Fail::Equalization => match (fewer, slower) {
+            (Some(lanes), _) => Some(Link { lanes, ..cur }),
+            (None, Some(rate)) => Some(Link { rate, lanes: max.lanes }),
+            _ => None,
+        },
+    }
+}
+
+/// At most this many links tried in one training: the first, then each fallback while it carries the mode.
+pub const MAX_LINKS: usize = 8;
+
+/// Why display's mode for a USB-C sink is not its EDID's preferred timing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeFrom { Edid, NotRead, NoPreferred, Bad, Surface { bytes: usize }, NoLink }
+
+/// The mode for a USB-C sink (213-DRV-0127): its EDID's preferred timing when an OTG takes it, its surface fits a screen
+/// and the first link carries it; else CTA 1080p60 when that fits the link. None when no mode does.
+pub fn mode_for(edid: Option<&crate::edid::Edid>, link: Option<Link>) -> Option<(Timing, ModeFrom)> {
+    let fits = |t: &Timing| { let s = crate::picture::Size::for_mode(t.h_active as usize, t.v_active as usize); s.bytes() <= crate::light::SURFACE_BYTES && s.width <= crate::picture::MAX_WIDTH };
+    let link = link?;
+    let why = match edid.map(|e| e.preferred()) {
+        None => ModeFrom::NotRead,
+        Some(None) => ModeFrom::NoPreferred,
+        Some(Some(p)) if p.interlaced || p.otg().is_err() => ModeFrom::Bad,
+        Some(Some(p)) if !fits(&p) => { let s = crate::picture::Size::for_mode(p.h_active as usize, p.v_active as usize); ModeFrom::Surface { bytes: s.bytes() } }
+        Some(Some(p)) if !carries(&link, p.pixel_khz) => ModeFrom::NoLink,
+        Some(Some(p)) => return Some((p, ModeFrom::Edid)),
+    };
+    let t = crate::timing::CEA_1080P60;
+    carries(&link, t.pixel_khz).then_some((t, why))
 }

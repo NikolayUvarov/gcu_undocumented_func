@@ -599,6 +599,8 @@ against a register model; PHY E's statuses answered as the first-light case answ
   enables (bits 0-15; the alternate-mode bits 16-19 kept), `SYMCLKE_CLOCK_ENABLE` = 1; and once **PHY A's
   `RDPCSTX0_RDPCSTX_PHY_FUSE0`** (`RDPCS_PHY_DP_MPLLB_V2I` = 2), the write table 12 makes for every PHY (213-DRV-0112):
   with PHY A the firmware's, `display` leaves it unmade where the register holds the value and refuses it otherwise (0126).
+  Until phase 2 the guard did so for table 12's write only, and a DP run's table 76 would have been refused at stage 8
+  (seen on the model with the Ryzen's own image, 2026-12-12); a DP run now leaves table 76's write the same way.
 - *Table 76 SETUP_VSEMPH* (`dplaneset` 0x09: swing 1, pre-emphasis 1): 107 steps, 4 writes, one per lane, to PHY E's
   `RDPCSTX4_RDPCSTX_PHY_CNTL15`-`17`/`CNTL14` (segment 2 dwords 0x2CAF-0x2CB2).
 - *Table 76 DISABLE*: 220 steps, 28 writes, all on PHY E's path, DIG E and DP E (`DP4_DP_LINK_CNTL`,
