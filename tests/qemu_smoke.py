@@ -4650,6 +4650,7 @@ def iso_suite(args):
                 require(output, f"[FILES] READ MIND/A/kernel.elf {size}/{size} BYTES MAGIC=7F454C46")
                 vm.command("kill 1")
                 require(vm.command("write data/probe.txt live"), "READ-ONLY DEVICE")
+                require(vm.command("mkdir ram:system/effector"), "ERROR: MKDIR: DENIED")
                 require(vm.service_logs("updater", "NO SLOT TO FILL"), "[UPDATER] A LIVE SYSTEM: ITS VOLUME IS READ-ONLY IN MEMORY, NO SLOT TO FILL")
                 # 352-KRN-0269: the store takes no disk, vfs_server holds the blank one for the installer and the live medium
                 # as refused, and the shell gets the installer's client.
@@ -4682,6 +4683,25 @@ def iso_suite(args):
             vm.close()
         with iso.open("rb") as f:
             assert hashlib.sha256(f.read()).hexdigest() == digest, "the ISO changed"
+        # 205-KRN-0353: a separate maintenance image exercises init and both badges without a server or a token.
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"maintenance\n"
+        make_iso.boot_volume(payloads, volume, when)
+        private = temp / "private.iso"
+        make_iso.write_iso(volume, private, when, args.arch)
+        vm = VM(args, private.relative_to(ROOT).as_posix(), usb=True)
+        try:
+            started = vm.command("dmesg -s init", raw=True)
+            for service in ("effector_gw", "effector"):
+                require(started, f"[INIT] {service}: PRIVATE VOLATILE STATE ram:system/{service}\n")
+                require(vm.command(f"ls ram:system/{service}"), "DENIED")
+                require(vm.command(f"cat ram:system/{service}/machine"), "DENIED")
+            listing = vm.command("ls ram:system")
+            assert "effector" not in listing.lower() and "ERROR" not in listing, listing
+            require(vm.command("format ram: -y"), "DENIED")
+            print("PASS: Live init creates both private RAM directories, hidden from the shell and protected from format", flush=True)
+        finally:
+            vm.close()
     print(f"PASS: the hybrid ISO ({digest[:16]}, {args.arch}) boots as a CD-ROM and as a USB disk through El Torito; its loader reads "
           f"and checks the kernel and the services, then the whole volume ({kb} KB) into memory, which ramdisk#2 serves "
           "read-only and vfs_server mounts as the boot volume; programs run from it, a write is refused, the store takes no disk, "
