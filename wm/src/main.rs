@@ -168,17 +168,16 @@ const TONE_MS: usize = 150;
 // asks for the display (`record -w`) sees window `front`, the one in front when the user started it.
 fn launch(command: &str, front: Option<u32>) -> Result<Started, String> { start(command, front, false) }
 
-// What only the shell lends a program, which wm cannot (shell.wit 1.14, 260-APP-0185, 950-APP-0186).
-const SHELL_LENDS: u32 = mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS | mind::process::REQUEST_SSH
-    | mind::process::REQUEST_PARSE | mind::process::REQUEST_NN | mind::process::REQUEST_BLOCKSTORE;
+// The network, which only the shell lends a program and wm cannot (shell.wit 1.14, 260-APP-0185, 950-APP-0186).
+const SHELL_LENDS: u32 = mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS | mind::process::REQUEST_SSH;
 
-// A program that asks for what only the shell lends starts in the shell's window, as typed there: what wm says of it;
-// None to start it here, as before (no shell, a program that needs none of it, or a shell that refuses this wm).
+// A program that asks for the network starts in the shell's window, as typed there: what wm says of it; None to start
+// it here, as before (no shell, a program that does not ask, a shell that refuses this wm, or one wm starts itself).
 fn through_shell(command: &str) -> Option<String> {
     if !holds(SLOT_SHELL) { return None; }
     // The menu's `console <program>` too: the shell's window is a console of its own.
     let command = command.strip_prefix("console ").map_or(command, str::trim);
-    let name = command.split_whitespace().next()?;
+    let name = command.split_whitespace().next().filter(|&name| !menu::starts_itself(name))?;
     let requests = loader::inspect_requests(Endpoint::LOADER, name).ok()?.ok()?;
     if requests & SHELL_LENDS == 0 { return None; }
     let text = match mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::start_program(Endpoint(SLOT_SHELL), command)) {
