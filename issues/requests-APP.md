@@ -315,4 +315,4 @@ Numbered on 2026-12-12 as [000-APP-0181](../issues-done/000-APP-0181-bright-and-
 
 ## `effector status`: where the Effector services keep their state, and whether it is volatile (from `EFF`, 2026-12-12, for [205-EFF-0042](205-EFF-0042-the-effector-services-state-on-a-live-boot.md))
 
-Numbered on 2026-12-12 as [750-APP-0187](750-APP-0187-effector-status-says-where-the-state-is-kept.md). Kept as a heading because messages link to it.
+Numbered on 2026-12-12 as [750-APP-0187](../issues-done/750-APP-0187-effector-status-says-where-the-state-is-kept.done). Kept as a heading because messages link to it.
