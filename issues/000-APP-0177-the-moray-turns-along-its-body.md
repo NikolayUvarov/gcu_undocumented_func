@@ -1,6 +1,6 @@
 # 000-APP-0177 — The moray turns along its body
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-11): the spine written, with host tests; the QEMU suites and the board check to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Operator follow-up: moray turns and light brightness", 2026-12-11; `APP/2026-12-11T0933Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-11): written, with host tests; the QEMU wm and reef suites pass on x86-64; MOB's check on the A733 to come · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Operator follow-up: moray turns and light brightness", 2026-12-11; `APP/2026-12-11T0933Z-MOB-…` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -34,6 +34,13 @@ The maintainer sees the long yellow moray turn like a rigid stick. Its body ([00
   - the same steps give the same spine; another design keeps none;
   - the spines of morays met over half an hour of a travelling reef stay within their bounds.
 - 34 aquarium host tests pass; `wm` builds for x86-64 and aarch64 without warnings.
+
+**QEMU, on i9 (2026-12-11):**
+- the wm suite on x86-64 passed at 2bfca711c;
+- the travelling reef on x86-64, 3 minutes at 1920×1080, passed at 2bfca711c: 10.1 frames a second, 25 ms each, none dropped, the scene's memory 323 KiB throughout (319 KiB before the spines);
+- the reef on aarch64 in its three motions passed at 95c56542f.
+
+What remains is MOB's check on the A733.
 
 ## Related
 

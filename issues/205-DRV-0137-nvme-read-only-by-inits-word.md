@@ -40,21 +40,39 @@ A read-only instance also reads and hashes the disk's first MiB at start (`SECTO
 
 ## Acceptance criteria
 
-- [ ] Host cases (`tests/nvme_host.rs`):
+- [x] Host cases (`tests/nvme_host.rs`):
   - `read-only` and `0 read-only` give the first instance with `Mode::Word`; another spelling gives no instance;
   - under the word, every write-class opcode named above is refused, and Read, Identify and the queues' bring-up go;
   - without the word, the first instance sends what it always sent;
   - a refusal names the mode.
 
   Each case is checked against a hand-broken `guard.rs`.
-- [ ] QEMU, x86, in the `nvme2` suite: the first instance under the word, on a GPT disk of another system, with nvme's test build `read-only-word` standing in for init's argument.
+- [x] QEMU, x86, in the `nvme2` suite: the first instance under the word, on a GPT disk of another system, with nvme's test build `read-only-word` standing in for init's argument.
   - It says the word and reads the disk (its first MiB's SHA-256 is the image's).
   - Its own write, flush and 12 write-class commands are refused naming the word, and none is sent.
   - The test's vfs_server finds it read-only, and its write and flush are refused at the service.
   - QEMU's trace shows only Identify, Set Features 07h unsaved, the queues' creation and Read; no write or flush.
   - The image file's SHA-256 is unchanged.
-- [ ] The existing NVMe and storage groups (x86 and aarch64) pass unchanged.
+- [x] The existing NVMe and storage groups (x86 and aarch64) pass unchanged.
 - [ ] Not this task's to show: the A733 starting `nvme` with the word is 205-KRN-0350's, and its own run is MOB's (MC-12.1). QEMU's controller is not the A733's disk, and tests are not proofs (MC-12.2).
+
+## Progress
+
+**2026-12-12:** implemented on `claude/205-DRV-0137-nvme-read-only` (f4a2f4d24, b533cd4ee; `main` 43cfa3f14 merged in at 4583d48e6). It is in `fast-test`, and the landing request is posted.
+
+- **Host cases:** `tests/nvme_host.rs` has 12 cases, 5 of them new. Each was checked against 17 hand-broken versions of `guard.rs` (the word ignored or kept as an instance; Word writing; Flush, Write Zeroes, DSM, Copy, Format, Sanitize or Namespace Management let through; Set Features let through by its low byte or for the write cache; reads or the queues refused; the first not writing; Copy unnamed; the refusal naming the testing stage). Every break was caught.
+- **Runs on LEG9** (WSL2, QEMU 8.2.2, 4 CPUs), `scripts/ci_local.sh` at 4583d48e6, all PASS:
+  - build (x86), host tests, build (x86 test programs);
+  - x86: services, storage, audio; x86: files and block writes; x86: NVMe boot disk (`vfs`, `nvme2` with the new check);
+  - build (aarch64); aarch64: files and the block store; aarch64: NVMe boot disk.
+
+  The logs are in `~/.local/share/mind-bench/logs-2026-12-11/drv0137/run2/`.
+- **The QEMU check:**
+  - **The trace:** 5 admin commands (Identify twice, Set Features 07h with SV clear, Create I/O CQ and SQ) and 20 reads, no write and no flush.
+  - **Refusals named:** the probe's 14 refusals, and 4 from the test's vfs_server: a write past the window, the 8-sector write, the unsealed write and the flush. Each says `READ-ONLY BY init's WORD`.
+  - **The image:** its file's SHA-256 was unchanged.
+- **Why an MBR disk:** init gives `vfs_server` no window of a GPT disk it did not boot from (307-KRN-0229). The check uses an MBR disk with a FAT32 partition so that a write-badged client exists.
+- **Left:** the issue is closed once this is in `main`. init's side and the board's run are 205-KRN-0350's.
 
 ## Related
 

@@ -1,6 +1,6 @@
 # 205-LNK-0058 — link on a live boot: its files and programs in `ram:link/`, and the hello says they are gone at the next boot
 
-**Type:** `link`, `linkproto`, `mindlink`, `effector485` · **Owner:** `LNK` · **Priority:** P0 · **Status:** in progress (2026-12-11) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3, MC-12.4
+**Type:** `link`, `linkproto`, `mindlink`, `effector485` · **Owner:** `LNK` · **Priority:** P0 · **Status:** in progress (2026-12-11: criteria 1 to 4 met in QEMU on x86 and aarch64; the A733's run left, MOB's) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -35,6 +35,19 @@ Not done here: anything that would make the files outlive the boot, and `data/fi
 3. An installed boot unchanged: `link_suite` passes, with no note in the hello.
 4. The CI groups that build and run these, and `build (aarch64)`.
 5. The A733 run over effector485 is MOB's, after this lands.
+
+## Progress
+
+**2026-12-11, in QEMU** (`claude/205-LNK-0058-link-files-on-a-live-boot` fb8e7e620, the code since unchanged: only `main`'s and KRN's issue text merged since). On LEG9 (WSL2, Ubuntu 24.04, QEMU TCG), `scripts/ci_local.sh`, all passed:
+- "build (x86)" 536 s, "build (x86 test programs)" 346 s, "build (aarch64)" 363 s;
+- "host tests" 2256 s: `linkproto`'s note test, `mindlink`'s and `effector485`'s against `mindlink serve --note`, KRN's `link_conf_host` and `link_names_host`;
+- "x86: keys, shell, tools" 976 s and "aarch64: tools" 290 s: `iso_suite`'s `live_link_check` with the note in the hello before and after the reboot and in a put, a program run from `ram:link/`, `replace` from there, the file each way checked, the climb refused, `ram:link/` empty after the reboot;
+- "x86: services, storage, audio" 1385 s and "aarch64: the link" 400 s: `link_suite` on an installed boot, no note in the hello;
+- "x86: the updater and an update through the link" 1733 s and "x86: the cable with no words" 831 s.
+
+**Masters from before:** `mindlink` and `effector485` of `main` 71de69692 against `mindlink serve --note`: the note shown as part of the name, `put` and the endpoints as before.
+
+This is evidence for QEMU's emulated FT232 on those configurations only (MC-12.1). Criterion 5, the A733's live boot over effector485, is MOB's after landing; MOB's `codex/205-MOB-0023-a733-live-link` (bb6a4f88c) holds this branch and passed its local ARM ISO suite, and its board image waits for the SD trial (MOB, 2026-12-11 21:27 UTC).
 
 ## Related
 
