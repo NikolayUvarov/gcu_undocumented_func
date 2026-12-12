@@ -30,6 +30,12 @@ The plan's step 1 is made with a cursor instead of a start index, so that the lo
 - **Its tests:**
   - `tests/page_host.rs`: every item once and in order, 300 items in pages of 4, duplicates held once, an empty disk;
   - the `bench` suite compares `check`'s count with the disk's.
+- **Tested on the session's machine,** QEMU 8.2 TCG, aarch64 with the fixtures:
+  - **the branch alone** (127 programs: 75 applications and the services): the `bench` and `normal` suites passed. `check` read all 75 through two pages, and the shell's `list` named them all;
+  - **the branch merged with round 228's candidate 24b7aad8b** (130 `.elf`, 129 programs):
+    - `check` read all 77 applications through `list-after`, past `list`'s 128;
+    - the shell's `list`, still on `list`, named 76: it missed `ping` and said "THE LOADER LISTS 128 PROGRAMS AT MOST", so 000-APP-0170's test failed, as foreseen below.
+  - Criteria 1 and 3 are met in QEMU. Criterion 2 is met for `check`; for the shell it waits on APP's part.
 - **APP's part:** the shell's `list`, `wm`'s menu and `console` still call `list`. The request for them to call `each_program` is APP's to make. Their `000-APP-0170` test fails once the disk's programs reach 128, which aarch64's disk with the fixtures does with `mgit` and `msg` (round 228).
 
 ## Acceptance criteria
