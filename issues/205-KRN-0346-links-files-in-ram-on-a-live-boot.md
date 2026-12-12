@@ -19,7 +19,11 @@ MOB asked for this on 2026-12-10 (`requests-KRN.md` on `codex/205-PRT-0021-a733-
 2. init's replacing-image reader (`link_image`) reads from the same directory, and its log names it.
 3. init passes link the word `files=<directory>`, `files=ram:link` on a live boot.
    - It is init's alone: a `files=` word in link.conf is left out.
-   - link's own use of it is LNK's (`requests-LNK.md`): `use_scope_at` with it, programs started from the same directory, and the storage said to be volatile.
+5. link's own part. It was LNK's request of 2026-12-10, unanswered; KRN made it at the maintainer's word of 2026-12-11, in LNK's directory and no further:
+   - link reads `files=` (`conf::files`, `data/link` without it) and passes it to `use_scope_at` in both places;
+   - `run` asks the loader for `<files>/<name>` (`names::path_at`);
+   - link's log names its directory and, for one on `ram:`, says the files are gone at the next boot. An installed boot logs as before.
+   - Nothing on the wire or in mindlink/effector485 changes here. LNK took this as it is and adds the hello's note and what mindlink and effector485 show of it in [205-LNK-0058](205-LNK-0058-link-files-on-a-live-boot.md), on its branch from this one.
 4. init says it once: `[INIT] A LIVE BOOT: LINK'S FILES IN ram:link/, GONE AT THE NEXT BOOT`.
 
 Not done here:
@@ -35,10 +39,21 @@ Not done here:
    - a file put and got back by `mindlink`, checked by SHA-256;
    - a name that climbs out refused;
    - the shell sees the file in `ram:link`;
+   - a program put into `ram:link/` started by `run`, and link's log naming `ram:link/` as gone at the next boot;
    - rtc replaced from `ram:link/replace/rtc.elf` and back;
    - after a reboot, `ram:link/` is empty.
 2. An installed boot keeps `data/link/`: `link_suite` unchanged and passing.
 3. The board run on the A733 is MOB's, after landing: a checked transfer over effector485 on a live boot.
+
+## Progress
+
+- **2026-12-11, link's part (plan item 5), 965467b7f on `main` 71de69692.** Through Effector (QEMU 8.2, TCG):
+  - x32: "build (x86)", "build (x86 test programs)", "x86: keys, shell, tools" (779 s) and "x86: services, storage, audio" (1250 s) pass;
+  - acc1: "build (aarch64)", "aarch64: tools" (263 s) and "aarch64: the link" (255 s) pass;
+  - `live_link_check` passed on both architectures, including the program run from `ram:link/` and link's two log lines;
+  - `link_suite` on an installed boot passes unchanged, with `[LINK] SERVING data/link/ AND THE LOG AT 460800 BIT/S`, on both;
+  - link's host tests pass (`link_conf`, `link_names`, `link_refusal`).
+- Criteria 1 and 2 are met in QEMU. Criterion 3, the A733 board run, is MOB's after landing. These are QEMU results, not the board's (MC-12.1).
 
 ## Related
 
@@ -46,4 +61,4 @@ Not done here:
 - [800-KRN-0128](../issues-done/800-KRN-0128-init-starts-usb-serial-and-link.done): link's files.
 - 800-KRN-0144: replacing a service.
 - [352-KRN-0268](../issues-done/352-KRN-0268-the-live-volume-in-memory.done): the live boot.
-- LNK's request in [requests-LNK.md](requests-LNK.md).
+- LNK's request of 2026-12-10, made here (plan item 5); LNK numbered it [205-LNK-0058](205-LNK-0058-link-files-on-a-live-boot.md), which adds the wire's part.
