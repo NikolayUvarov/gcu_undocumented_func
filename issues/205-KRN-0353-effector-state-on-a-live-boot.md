@@ -1,0 +1,60 @@
+# 205-KRN-0353 — The Effector services' private state on a live boot
+
+**Type:** `vfs_server`, `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number; the services' side is EFF's ([requests-EFF.md](requests-EFF.md)) · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md), [750](750-effector-agent.md) · **Constitution:** MC-3.1, MC-6.6, MC-12.1, MC-12.3
+
+## Problem
+
+MOB's request of 2026-12-12 ("Writable private Effector state on an A733 Live boot"), for 205-MOB-0023 and 205-DRV-0140.
+
+- **What fails.** On a live boot the boot volume is read-only in memory (352-KRN-0268).
+  - init makes `effector`'s and `effector_gw`'s private directories in the boot volume's `system/` (`private_dir_of`, 351-NET-0005), and that fails there.
+  - On MOB's installed image 8bfd4fefe, with a pinned token-none configuration and the network grant, `effector` said `CANNOT WRITE system/effector/machine`.
+  - The gateway could not write its audit, and the agent retried about every 31 s.
+- **Why a plain `ram:` directory is not the answer.** `vfs_server`'s private directories exist only below the boot root's `system/` (`vfs_server/src/zone.rs`, `PRIVATE`).
+  - A badged service gets `ram:`'s root read-only.
+  - The user's client gets `ram:`'s root writable. The agent's token in a plain `ram:` directory would therefore be open to the shell, which a boot from the disk does not allow. This task must not make that weakening.
+- **The model:** link's files on a live boot, `ram:link/` (205-KRN-0346).
+  - link's files are its own work, so a scope suits them.
+  - The Effector services' directories are private by badge, so they need the zone rule on `ram:` as well.
+
+## Plan
+
+1. **`vfs_server`: `ram:system/` keeps the boot root's rule.**
+   - On the `ram` volume, `system` below the root becomes the `System` zone, as on the boot root.
+   - Each of `PRIVATE`'s directories there opens to its badge alone, and everything else in `ram:system/` is hidden.
+   - The rest of `ram:` is unchanged. `ram:system/` becomes reserved on every boot, which no boot uses today.
+2. **`init`, on a live boot alone (`self.live()`).**
+   - It makes `ram:system/` and then each service's private directory there, in place of the boot volume's. It does this before each start, as now.
+   - It gives `effector` and `effector_gw` the word `state=ram:system/<their directory>` after their own words, as link gets `files=`.
+   - On a boot from a disk nothing changes, and no `state=` word is given.
+3. **What stays read-only:** the owner's directory `data/effector/` (configuration and policy) stays on the boot volume. No service gets the RAM disk whole, only its own private directory.
+4. **The services (EFF's part).**
+   - They take `state=` and keep their files there.
+   - They say that the state is volatile, gone at the next boot: in the log, in the hello to the server, and in `effector status`.
+   - They claim no durable replay, no update kept across a boot, and no identity across boots (MC-12.3).
+5. **Tests.**
+   - A host test in `tests/vfs_zone_host.rs` covers three cases:
+     - the user's badge neither lists nor opens `ram:system/effector`;
+     - `BADGE_EFFECTOR` opens and writes it;
+     - `BADGE_EFFECTOR_GW` does not open `effector`'s directory.
+   - A check in the live ISO's suite (`iso_suite`, beside `live_link_check`) covers the live boot:
+     - `effector`, with a pinned token-none configuration, starts and writes its state in `ram:system/effector`;
+     - the gateway writes its audit;
+     - the shell sees neither.
+
+## Acceptance criteria
+
+- [ ] The host test, failing on `main` before the change.
+- [ ] The live ISO check on x86 and aarch64. The other suites are unchanged (the gate).
+- [ ] On the A733's Live boot (MOB), recorded with the build IDs:
+  - the agent starts with its network grant and writes its state;
+  - it says that the state is volatile;
+  - the gateway's audit is written.
+
+  QEMU is not the board (MC-12.1).
+
+## Related
+
+- [205-KRN-0346](205-KRN-0346-links-files-in-ram-on-a-live-boot.md): link's files in `ram:link/` on a live boot.
+- 351-NET-0005: the private directories of `system/`. [750-KRN-0120](../issues-done/750-KRN-0120-writable-scopes-for-a-service.done): a service's writable scopes.
+- [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): MOB's reproduction and the A733's Live image.

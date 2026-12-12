@@ -1,6 +1,6 @@
 # 205-DRV-0138 — `usb_host`'s EHCI on the A733: its registers checked, split transactions through a high-speed hub shown on a model
 
-**Type:** driver (`usb_host`) · **Owner:** `DRV`: the code is this Claude session's, on `claude/205-DRV-0138-a733-ehci`; the board run is MOB / Codex's, with their init and firmware (205-KRN-0343, 205-PRT-0021) · **Priority:** P1 · **Status:** open (2026-12-11): the code and its tests done; the board run with this `usb_host` left · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-6.1, MC-12.1, MC-12.2
+**Type:** driver (`usb_host`) · **Owner:** `DRV`: the code is this Claude session's, on `claude/205-DRV-0138-a733-ehci`; the board run is MOB / Codex's, with their init and firmware (205-KRN-0343, 205-PRT-0021) · **Priority:** P1 · **Status:** in progress (2026-12-12: in main, both EHCIs and the receiver split observed, camera and fresh input checks pending) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-6.1, MC-12.1, MC-12.2
 
 ## Problem
 
@@ -126,6 +126,15 @@ On the board, with MOB's init and firmware and this `usb_host` (in the image, or
 - no `NO EHCI REGISTERS THERE`, and no `INTERRUPT TRANSFER FAILED` while the receiver stays plugged in.
 
 The maintainer's typing and pointer must work as on b94bbd46b.
+
+**2026-12-12, MOB.** Round 228 includes cfd6fd17e. On Orange Pi 4 Pro
+fc21ab225 (same `usb_host` tree as 22a6170c8), log 12626 shows both sets
+of capability values above in 4096-byte windows. EHCI1 has high-speed
+1A40:0101 at address 1 and full-speed 046D:C534 at address 2 using hub 1
+port 3. HID polls EP81 and EP82. See [the boot and binary](205-MOB-0023-a733-boot-and-device-baseline.md#installed-ethernet-and-usb-checkpoint--2026-12-12).
+The capture lacks 046D:082C and a first 8-byte report. Repeat with the
+camera, keyboard and pointer before checking the last box. CH340 bulk
+through this hub is a [separate request](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12).
 
 ## Acceptance criteria
 

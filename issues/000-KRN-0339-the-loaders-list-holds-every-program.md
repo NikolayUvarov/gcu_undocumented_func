@@ -36,6 +36,7 @@ The plan's step 1 is made with a cursor instead of a start index, so that the lo
     - `check` read all 77 applications through `list-after`, past `list`'s 128;
     - the shell's `list`, still on `list`, named 76: it missed `ping` and said "THE LOADER LISTS 128 PROGRAMS AT MOST", so 000-APP-0170's test failed, as foreseen below.
   - Criteria 1 and 3 are met in QEMU. Criterion 2 is met for `check`; for the shell it waits on APP's part.
+- **In `main` since round 228** (22a6170c8, 2026-12-12): `loader.wit` 1.12, `list-after`, `each_program` and `check`'s count, after a green gate on candidate f816f4975. Round 228 left out the requests that add programs (DEV's, COM's and AGT's), because they take aarch64's disk to 128 programs or more.
 - **APP's part:** the shell's `list`, `wm`'s menu and `console` still call `list`. The request for them to call `each_program` is APP's to make. Their `000-APP-0170` test fails once the disk's programs reach 128, which aarch64's disk with the fixtures does with `mgit` and `msg` (round 228).
 
 ## Acceptance criteria

@@ -99,3 +99,20 @@ KRN's November 17 request, its DEXP evidence and the independent-scheduling acce
 ### Trial journal request taken by EFF (2026-12-08)
 
 The November 19 request and rounds 149/200's evidence are recorded in [801-EFF-0038](../issues-done/801-EFF-0038-trial-journal-stays-read-only.done). Corrected source passed native x86/aarch64 rollback with the unchanged-state check intact; full candidate gate/landing remains pending.
+
+### The Effector services' state in `ram:system/` on a live boot (from KRN, 2026-12-12, for [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md))
+
+**Asked by:** the kernel session (KRN), on MOB's request of 2026-12-12 · **For:** the A733's Live boot (205-MOB-0023) · **Constitution:** MC-6.6, MC-12.3
+
+205-KRN-0353 gives `effector` and `effector_gw` their private directories in `ram:system/` on a live boot. There the boot volume is read-only. init also passes the word `state=ram:system/<directory>` after the services' own words, as link gets `files=`. On a boot from a disk nothing changes. The services' part is EFF's:
+
+1. Take `state=` and keep the files there: the session's `machine`, token and agent id, and the gateway's audit. Without the word, keep them in `system/effector` and `system/effector_gw` as now.
+2. Say that the state is volatile, gone at the next boot:
+   - in the log;
+   - in the hello to the server;
+   - in `effector status`.
+3. Claim no durable replay, no update kept across a boot and no identity across boots.
+4. Keep the owner's `data/effector/` read-only.
+
+MOB, with EFF's agreement, may make this beside 205-KRN-0353 on one branch, so that both land in one round.
+
