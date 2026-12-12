@@ -4720,7 +4720,7 @@ def iso_suite(args):
                 require(vm.command(f"cat ram:system/{service}/machine"), "DENIED")
             listing = vm.command("ls ram:system")
             assert "effector" not in listing.lower() and "ERROR" not in listing, listing
-            require(vm.command("format ram: -y"), "DENIED")
+            require(vm.command("format ram: -y"), "FORMAT: Denied")
             print("PASS: Live init creates both private RAM directories, hidden from the shell and protected from format", flush=True)
         finally:
             vm.close()
