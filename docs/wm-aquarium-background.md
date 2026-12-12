@@ -1,6 +1,6 @@
 # Native ASCII aquarium background and camera modes
 
-**Type:** feature specification · **Owner:** APP, as [000-APP-0171](../issues/000-APP-0171-a-native-ascii-aquarium-in-wm.md), the renderer included · **Priority:** P2 · **Status:** in progress (2026-12-10): `aquarium` and `travel` (000-APP-0171), `fish-eye` and `showcase` (000-APP-0172), the food, the unicornfish, the moray and the light shafts in the world (000-APP-0173), the intelligence's own setting with its bounded decisions and the reference's steering-v1 in fixed point (000-APP-0174), and the light continuous with a moving camera, brighter and moving by itself (000-APP-0176, host tests) implemented in `wm/src/aquarium/`, with host tests, checks in the QEMU wm suite and the QEMU `reef` suite's measurement (30 minutes at 1920 × 1080 on x86, 5 minutes on aarch64, before the food; with the food and with the model on, 5 minutes on x86, and the wm suite's checks of the 2026-12-10 additions on x86; on aarch64, 3 minutes each of travel and fish-eye with the model on and of Showcase and travel without it); the 30-minute run on a machine running MIND Core itself and the Orange Pi 4 Pro, and a visual check of the 2026-12-10 additions on a named target, not yet · **Blocked by:** —; Orange Pi 4 Pro validation alone waits for its platform port · **Roadmap:** G, user tools / window manager · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3.
+**Type:** feature specification · **Owner:** APP, as [000-APP-0171](../issues/000-APP-0171-a-native-ascii-aquarium-in-wm.md), the renderer included · **Priority:** P2 · **Status:** in progress (2026-12-10): `aquarium` and `travel` (000-APP-0171), `fish-eye` and `showcase` (000-APP-0172), the food, the unicornfish, the moray and the light shafts in the world (000-APP-0173), the intelligence's own setting with its bounded decisions and the reference's steering-v1 in fixed point (000-APP-0174), the light continuous with a moving camera, brighter and moving by itself (000-APP-0176, host tests), and the bright and soft palettes, bright by default (000-APP-0181, host tests against MOB's references) implemented in `wm/src/aquarium/`, with host tests, checks in the QEMU wm suite and the QEMU `reef` suite's measurement (30 minutes at 1920 × 1080 on x86, 5 minutes on aarch64, before the food; with the food and with the model on, 5 minutes on x86, and the wm suite's checks of the 2026-12-10 additions on x86; on aarch64, 3 minutes each of travel and fish-eye with the model on and of Showcase and travel without it); the 30-minute run on a machine running MIND Core itself and the Orange Pi 4 Pro, and a visual check of the 2026-12-10 additions on a named target, not yet · **Blocked by:** —; Orange Pi 4 Pro validation alone waits for its platform port · **Roadmap:** G, user tools / window manager · **Constitution:** MC-5.1, MC-5.2, MC-5.5, MC-5.6, MC-12.1, MC-12.3.
 
 Requested by the maintainer on 2026-12-09. The binding track request is in
 [requests-APP](../issues/requests-APP.md#native-ascii-aquarium-and-forward-travel-2026-12-09).
@@ -61,6 +61,12 @@ transport are not runtime prerequisites for this background.
 - First person additionally selects the viewed fish. Showcase controls its
   automatic camera cycle as described below; these settings are saved with
   the background configuration.
+- The light has two palettes (requested 2026-12-12, 000-APP-0181): **bright**,
+  the default on every machine, keeps the deeper blue water between the beams
+  (the MacBook Pro's `71de696925e6`); **soft** is the brighter light of
+  000-APP-0176 with sunlight over all the water (the Orange Pi's
+  `efc9e9103398`). Both measure as MOB's references in a host test. The
+  choice changes only the colours, at the next frame.
 - Preserve aspect ratio when the screen, font size or `wm` scale changes. The
   prototype uses 12×18 glyph cells; MIND's font is 8×16, so projection and glyph
   placement must account for the different cell geometry.

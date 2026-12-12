@@ -103,11 +103,25 @@ impl P2 {
 pub struct View { pub cam: V3, pub right: V3, pub up: V3, pub fwd: V3, pub level: bool, pub focal: F, pub cx: F, pub cy: F, pub cols: usize, pub rows: usize, pub floor: F, tint: Tint, bg: [u32; MAX_ROWS] }
 
 /// Which of the background's colours are painted (000-APP-0175): the water's, black when not; the sand's, the water's
-/// colour there when not.
+/// colour there when not; and the light's palette (000-APP-0181).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tint { pub water: bool, pub sand: bool }
+pub struct Tint { pub water: bool, pub sand: bool, pub palette: Palette }
 
-impl Default for Tint { fn default() -> Self { Self { water: true, sand: true } } }
+impl Default for Tint { fn default() -> Self { Self { water: true, sand: true, palette: Palette::Bright } } }
+
+/// How the beams light what is behind them (000-APP-0181): `Bright`, the deeper water between them, as before
+/// 000-APP-0176, and on black water the light the water's colour would have shown; `Soft`, 000-APP-0176's brighter
+/// light and sunlight on all the water. Neither changes the scene, only its colours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Palette { #[default] Bright, Soft }
+
+impl Palette {
+    pub const ALL: [Palette; 2] = [Palette::Bright, Palette::Soft];
+    pub fn name(self) -> &'static str { match self { Palette::Bright => "bright", Palette::Soft => "soft" } }
+    pub fn parse(name: &str) -> Option<Self> { Self::ALL.into_iter().find(|p| p.name() == name) }
+    // How much a beam brightens the glyphs and the water behind it, and whether it adds sunlight to all the water.
+    fn light(self) -> ((F, F), bool) { match self { Palette::Bright => ((q!(0.42), q!(0.30)), false), Palette::Soft => ((q!(0.57), q!(0.38)), true) } }
+}
 
 impl View {
     /// The view along +z, for a grid of `cols` × `rows` and a sea floor at height `floor`.
@@ -129,9 +143,9 @@ impl View {
 
     /// The view with the background's colours `tint` chooses.
     pub fn tinted(mut self, tint: Tint) -> Self {
-        if tint == self.tint { return self; }
+        let same = (tint.water, tint.sand) == (self.tint.water, self.tint.sand);
         self.tint = tint;
-        for row in 0..self.rows.min(MAX_ROWS) { self.bg[row] = self.water(row as i32); }
+        if !same { for row in 0..self.rows.min(MAX_ROWS) { self.bg[row] = self.water(row as i32); } }
         self
     }
 
@@ -273,9 +287,7 @@ const LEAN: (F, F) = (q!(-0.30), q!(-0.12));
 const BEAM_NEAR: F = q!(1.5);
 const BEAM_FADE: F = q!(2.5);
 const BEAM_FAR_FADE: F = q!(8.0);
-/// How much a beam brightens what is behind it, the glyphs and the water, and the sunlight it adds to the water: so a
-/// beam shows on the darkest water, or on none (000-APP-0175); brighter than before 000-APP-0176 (0.42, 0.3, no sunlight).
-const GLOW: (F, F) = (q!(0.57), q!(0.38));
+/// The sunlight a beam adds to the water in `Palette::Soft`: so a beam shows on black water too (000-APP-0175).
 const SUN: u32 = rgb(18, 34, 44);
 /// Dust: three places a unit up each beam, in half widths across it; one in this many of them shows.
 const DUST_UP: i64 = 3;
@@ -291,11 +303,13 @@ const DUST_ONE_IN: u64 = 7;
 pub fn shafts(grid: &mut Grid, view: &View, t: F, seed: u64, base: i64) {
     let reach = FOG_FAR + q!(4.0);
     let (cx, cz) = (view.cam.x, base + view.cam.z as i64);
+    // black water in `Bright` shows the light the water's colour would have: that colour, row by row
+    let sea = (view.tint.palette == Palette::Bright && !view.tint.water).then(|| view.clone().tinted(Tint { water: true, sand: false, ..view.tint }));
     let (i0, i1) = ((cx - reach).div_euclid(BEAM_X), (cx + reach).div_euclid(BEAM_X));
     let (j0, j1) = ((cz - reach as i64).div_euclid(BEAM_Z), (cz + reach as i64).div_euclid(BEAM_Z));
     for j in j0..=j1 {
         for i in i0..=i1 {
-            if let Some(b) = beam_at(seed, i, j, t, base, view.floor) { beam(grid, view, b.foot, b.top, b.wide, b.power, (i as i64).wrapping_mul(31) ^ j); }
+            if let Some(b) = beam_at(seed, i, j, t, base, view.floor) { beam(grid, view, sea.as_ref(), b.foot, b.top, b.wide, b.power, (i as i64).wrapping_mul(31) ^ j); }
         }
     }
 }
@@ -326,7 +340,7 @@ pub fn beam_at(seed: u64, i: F, j: i64, t: F, base: i64, floor: F) -> Option<Bea
 // One beam from `foot` to `top`, `wide` units across and as bright as `power`: row by row where its axis crosses the row,
 // the depth there in perspective, the light falling off across it, with the height and the fog. Its end rows take the
 // share of the row it covers, so an end that moves across a row brightens it by degrees, not at once.
-fn beam(grid: &mut Grid, view: &View, foot: V3, top: V3, wide: F, power: F, tag: i64) {
+fn beam(grid: &mut Grid, view: &View, sea: Option<&View>, foot: V3, top: V3, wide: F, power: F, tag: i64) {
     let (mut a, mut b) = (view.local(foot), view.local(top));
     if a.z < BEAM_NEAR && b.z < BEAM_NEAR { return; }
     if a.z > FOG_FAR && b.z > FOG_FAR { return; }
@@ -344,6 +358,7 @@ fn beam(grid: &mut Grid, view: &View, foot: V3, top: V3, wide: F, power: F, tag:
     // its dust slants as the beam does on the screen
     let (dx, dy) = (pb.x - pa.x, pb.y - pa.y);
     let ch = if dx.abs() * 10 < dy.abs() * 3 { b'|' } else if (dx < 0) == (dy < 0) { b'\\' } else { b'/' };
+    let (glow, sun_on_colour) = view.tint.palette.light();
     let mut last_up: Option<i64> = None;
     for r in r0..=r1 {
         let cover = (((r + 1) << 16).min(y1) - (r << 16).max(y0)).clamp(0, ONE as i64) as F;
@@ -369,6 +384,9 @@ fn beam(grid: &mut Grid, view: &View, foot: V3, top: V3, wide: F, power: F, tag:
         let (from, to) = match last_up { Some(l) if l < here => (l + 1, here), Some(l) if l > here => (here, l - 1), Some(_) => (1, 0), None => (here, here) };
         last_up = Some(here);
         if strength < q!(0.02) { continue; }
+        // what the light adds to the water besides: sunlight in `Soft`; in `Bright` on a row of black water, the
+        // light the water's colour would have shown (one colour a row, so beams that cross add up the same either way)
+        let add = if sun_on_colour { SUN } else { sea.filter(|_| view.background(r as i32) == 0).map_or(0, |sea| shade(sea.background(r as i32), glow.1)) };
         let lit_at = |c: i64| { let off = (((c << 16) + ONE as i64 / 2 - centre) << 16) / w; mul(strength, exp_neg(((off * off) >> 16).min(8 << 16) as F)) };
         let (c0, c1) = (((centre - 5 * w / 2) >> 16).max(0), ((centre + 5 * w / 2) >> 16).min(cols - 1));
         for c in c0..=c1 {
@@ -379,8 +397,8 @@ fn beam(grid: &mut Grid, view: &View, foot: V3, top: V3, wide: F, power: F, tag:
             let lit = lit_at(c);
             if lit < q!(0.02) { continue; }
             let cell = &mut grid.cells[i];
-            if behind { cell.fg = shade(cell.fg, ONE + mul(GLOW.0, lit)); }
-            cell.bg = math::add(shade(cell.bg, ONE + mul(GLOW.1, lit)), shade(SUN, lit));
+            if behind { cell.fg = shade(cell.fg, ONE + mul(glow.0, lit)); }
+            cell.bg = math::add(shade(cell.bg, ONE + mul(glow.1, lit)), shade(add, lit));
         }
         // Dust in a bright beam: a point at each of its places that shows, in the column it is across the axis.
         for up in from..=to.min(from + 8) {
