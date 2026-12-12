@@ -1,6 +1,6 @@
 # 205-NET-0120 — The A733's replies held back under a long TCP transfer, and `netbench`'s card time
 
-**Type:** `netstack`, `netbench` · **Owner:** `NET`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-5.2, MC-12.1, MC-12.3
+**Type:** `netstack`, `netbench` · **Owner:** `NET`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12, MOB measuring the same quota with per-call accounting) · **Blocked by:** — · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-5.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, 2026-12-12, for 205-DRV-0140 and 205-MOB-0023 · **Recorded:** 2026-12-12, numbered by the kernel session from `issues/requests-NET.md`
 

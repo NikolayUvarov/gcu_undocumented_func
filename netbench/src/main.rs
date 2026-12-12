@@ -4,6 +4,7 @@
 // policy broker. Against the host's bench server (tests/qemu_smoke.py `_BenchServer`): TCP download and upload of MB
 // mebibytes (`DOWN n` / `UP n`), then 500 UDP round trips of 64 bytes to the same port. Each phase prints its rate and
 // the CPU time `netstack` and the card drivers spent on it (from sysmon), per MiB or per round trip.
+mod cpu;
 use core::fmt::Write;
 use mind::abi::{BootInfo, SLOT_NETWORK, SLOT_SYSINFO};
 use mind::idl::{socket, sysinfo};
@@ -23,29 +24,33 @@ fn ipv4(text: &str) -> Option<u32> {
     parts.next().is_none().then_some(u32::from_be_bytes(address))
 }
 
-// CPU time so far of netstack and of the card drivers (virtio_net and its instances), in ns.
-fn cpu() -> (u64, u64) {
-    let mut out = (0, 0);
+fn cpu() -> Option<cpu::Sample> {
+    let mut out = cpu::Sample::default();
     let mut start = 0;
     loop {
-        let Ok(Ok(tasks)) = sysinfo::tasks(SYSMON, start) else { return out };
-        for t in tasks.as_slice() {
-            let name = t.name.as_str();
-            if name == "netstack" { out.0 += t.run_ns; } else if name.starts_with("virtio_net") { out.1 += t.run_ns; }
-        }
-        if tasks.len() < 40 { return out; }
-        start += tasks.len() as u32;
+        let tasks = sysinfo::tasks(SYSMON, start).ok()?.ok()?;
+        for t in tasks.as_slice() { out.add(t.name.as_str(), t.pid, t.run_ns)?; }
+        if tasks.len() < 40 { return Some(out); }
+        start = start.checked_add(tasks.len() as u32)?;
     }
 }
 
-struct Phase { started: u64, cpu: (u64, u64) }
+fn cost(value: Option<u64>, units: u64) -> FixedBuf<32> {
+    let mut out = FixedBuf::new();
+    match value {
+        Some(ns) => { let _ = write!(out, "{}", ns / 1000 / units.max(1)); }
+        None => { let _ = out.write_str("UNAVAILABLE"); }
+    }
+    out
+}
+
+struct Phase { started: u64, cpu: Option<cpu::Sample> }
 impl Phase {
     fn start() -> Self { let cpu = cpu(); Self { started: mind::time::monotonic_ns(), cpu } }
-    // Elapsed ns and the CPU ns of the stack and the drivers since `start`.
-    fn end(&self) -> (u64, u64, u64) {
-        let elapsed = mind::time::monotonic_ns() - self.started;
-        let now = cpu();
-        (elapsed.max(1), now.0 - self.cpu.0, now.1 - self.cpu.1)
+    fn end(&self) -> (u64, Option<u64>, Option<u64>) {
+        let elapsed = mind::time::monotonic_ns().saturating_sub(self.started);
+        let (stack, drivers) = cpu().zip(self.cpu.as_ref()).map_or((None, None), |(last, first)| last.since(first));
+        (elapsed.max(1), stack, drivers)
     }
 }
 
@@ -61,11 +66,11 @@ fn send_all(handle: u32, mut data: &[u8]) {
     }
 }
 
-// Rate in KiB/s and CPU in ms per MiB for `bytes` moved.
-fn report(what: &str, bytes: u64, (ns, stack, drivers): (u64, u64, u64)) {
+// Rate in KiB/s and CPU in µs per MiB for `bytes` moved.
+fn report(what: &str, bytes: u64, (ns, stack, drivers): (u64, Option<u64>, Option<u64>)) {
     let rate = bytes as u128 * 1_000_000_000 / (ns as u128 * 1024);
-    let per = |cpu: u64| cpu as u128 * MIB as u128 / (bytes.max(1) as u128 * 1000); // µs per MiB
-    mind::println!("NETBENCH {} {} BYTES {} MS {} KIB/S NETSTACK {} US/MIB DRIVERS {} US/MIB", what, bytes, ns / 1_000_000, rate, per(stack), per(drivers));
+    let per = |cpu: Option<u64>| cost(cpu.and_then(|ns| u64::try_from(ns as u128 * MIB as u128 / bytes.max(1) as u128).ok()), 1);
+    mind::println!("NETBENCH {} {} BYTES {} MS {} KIB/S NETSTACK {} US/MIB DRIVERS {} US/MIB", what, bytes, ns / 1_000_000, rate, per(stack).as_str(), per(drivers).as_str());
 }
 
 fn download(address: u32, port: u16, bytes: u64) {
@@ -128,7 +133,7 @@ fn round_trips(address: u32, port: u16) {
     let _ = socket::close(STACK, handle);
     let per = answered.max(1) as u64;
     mind::println!("NETBENCH UDP {} OF {} ROUND TRIPS {} MS {} PER S NETSTACK {} US DRIVERS {} US PER ROUND TRIP", answered, ROUND_TRIPS, ns / 1_000_000,
-                   answered as u64 * 1_000_000_000 / ns, stack / 1000 / per, drivers / 1000 / per);
+                   answered as u64 * 1_000_000_000 / ns, cost(stack, per).as_str(), cost(drivers, per).as_str());
 }
 
 // What the software TCP/UDP checksum costs: the stack's loop over 1 MiB, in µs (what checksum offload could save per
