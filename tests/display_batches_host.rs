@@ -10,6 +10,8 @@
 #[path = "../display/src/atom.rs"] mod atom;
 #[path = "../display/src/light.rs"] mod light;
 #[path = "../display/src/picture.rs"] mod picture;
+#[path = "../display/src/aux.rs"] mod aux;
+#[path = "../display/src/dp.rs"] mod dp;
 
 use batches::{plan, run, Bus, Known, Out, BATCHES, PAUSE_BEFORE_READ_MS, PAUSE_BETWEEN_BATCHES_MS};
 use dcn::{Reg, R};
