@@ -1,0 +1,16 @@
+[package]
+name = "mmp"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+# MIND Core's micro-messenger protocol, mmp/1 (950-COM-0001, issues/950-our-own-micro-messenger.md): wire forms, bounds,
+# explicit version transition, Ed25519 session challenge signatures, SSE framing and strict JSON reader/writer/tree.
+[dependencies]
+ed25519-dalek = { version = "2", default-features = false }
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] } # no SHA-NI: bare-metal targets have no SSE in their ABI
+
+[profile.release]
+panic = "abort"
+opt-level = 3

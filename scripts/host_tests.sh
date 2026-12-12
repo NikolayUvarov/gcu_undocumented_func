@@ -23,6 +23,8 @@ cargo test --quiet --manifest-path dot11/Cargo.toml --target-dir "$OUT/wpa-targe
 cargo test --quiet --manifest-path apppkg/Cargo.toml --target-dir "$OUT/wpa-target" # signed application packages (750-UPD-0019)
 cargo test --quiet --manifest-path improve/proto/Cargo.toml --target-dir "$OUT/improve-proto-target" # MIND Hub's protocol and its vectors (100003-APP-0145)
 (cd improve/proto && cargo build --quiet --release --target x86_64-unknown-none --target-dir "$OUT/improve-proto-target") # and still no_std, as MIND Core's programs link it
+cargo test --quiet --manifest-path mmp/Cargo.toml --target-dir "$OUT/mmp-target" # the micro-messenger's mmp/1 protocol and decoder fuzzing (950-COM-0001)
+(cd mmp && cargo build --quiet --release --target x86_64-unknown-none --target-dir "$OUT/mmp-target") # and still no_std, as MIND Core's msg links it
 # The Ryzen GPU's compute (178-DRV-0128): gfx9_compute stays no_std, and its kernels, built by rustc's own AMDGPU target
 # for gfx90c, are read by its loader and dispatched through a model of the CP.
 cargo build --quiet --release --manifest-path gfx9_compute/Cargo.toml --target x86_64-unknown-none --target-dir "$OUT/gfx9-target"
@@ -43,6 +45,7 @@ cargo test --quiet --manifest-path tools/httpd/Cargo.toml --target-dir "$OUT/htt
 cargo test --quiet --features test-hooks --manifest-path tools/httpd/Cargo.toml --target-dir "$OUT/httpd-target" --lib --test hooks # its test hooks (110-NET-0068)
 cargo test --quiet --manifest-path tools/mindhub/Cargo.toml --target-dir "$OUT/httpd-target" # MIND Hub's separate server: its state, journal, API, pages and the conformance suite, on loopback and TLS (100003-APP-0146)
 cargo test --quiet --manifest-path improve/host/Cargo.toml --target-dir "$OUT/httpd-target" # improve on a host: every command against a hub on loopback (100003-APP-0150)
+cargo test --quiet --manifest-path tools/msgd/Cargo.toml --target-dir "$OUT/httpd-target" # the micro-messenger server: store crash-cuts, limits, Ed25519 sessions, SSE and TLS (950-COM-0002)
 # The multi-device firmware's logic: frames between the boards, credits, control commands, the LED (800-LNK-0005).
 cc -std=c11 -Wall -Wextra -Werror -O1 -o "$OUT/rp2-link-tests" devices/rp2-link/tests/host_test.c devices/rp2-link/src/bridge.c devices/rp2-link/src/control.c devices/rp2-link/src/led.c
 "$OUT/rp2-link-tests"

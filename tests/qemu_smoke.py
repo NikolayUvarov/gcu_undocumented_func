@@ -11548,6 +11548,173 @@ def hub_check(args, disk):
           "`improve version` from a root boot naming why the updater gives no release (100003-APP-0151, 0153, 0155)", flush=True)
 
 
+def msg_check(args, disk):
+    """950-COM-0003: `msg` on MIND Core against the real `tools/msgd` on the host over TLS 1.3 (test CA in tlsroots.pem
+    and SPKI pin): Stage 1 non-E2EE notice (MC-12.3); ungranted host refused (MC-11.6); untrusted server certificate and
+    wrong pin refused; two accounts register and exchange messages with one offline in between, idempotent retry stored
+    once (MC-6.6), history ordered by server seq with delivered/read marks, SSE wait and --follow, rooms, >4096-byte
+    message refused, and zero message text in msgd's audit log (MC-10.2, MC-10.3)."""
+    work = Path(tempfile.mkdtemp(prefix="mind-msg-"))
+    target = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "mind-msgd-target"
+    subprocess.run(["cargo", "build", "--quiet", "--release", "--manifest-path", str(ROOT / "tools/msgd/Cargo.toml"),
+                    "--target-dir", str(target)], check=True)
+    msgd_bin = str(target / "release" / "msgd")
+    _certificates(work)
+    _roots_with_test_ca(work, disk)
+    pin = _spki_pin(work / "server.pem")
+
+    data = work / "data"
+    data.mkdir()
+    rogue_data = work / "rogue-data"
+    rogue_data.mkdir()
+
+    inv_alice = subprocess.run([msgd_bin, "invite", str(data)], check=True, capture_output=True, text=True).stdout.strip()
+    inv_bob = subprocess.run([msgd_bin, "invite", str(data)], check=True, capture_output=True, text=True).stdout.strip()
+    (disk / "invite-alice.txt").write_text(inv_alice + "\n")
+    (disk / "invite-bob.txt").write_text(inv_bob + "\n")
+    (disk / "piped.txt").write_text("Piped offline line from file\n")
+    (disk / "too-long.txt").write_text("x" * 4097)
+
+    ports = []
+    socks = []
+    for _ in range(3):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        ports.append(s.getsockname()[1])
+        socks.append(s)
+    for s in socks:
+        s.close()
+    port, rogue_port, ungranted_port = ports
+
+    srv = subprocess.Popen([msgd_bin, "serve", str(data), "--listen", f"127.0.0.1:{port}",
+                            "--cert", str(work / "server.pem"), "--key", str(work / "server.key")],
+                           stderr=subprocess.PIPE, text=True)
+    rogue = subprocess.Popen([msgd_bin, "serve", str(rogue_data), "--listen", f"127.0.0.1:{rogue_port}",
+                              "--cert", str(work / "rogue.pem"), "--key", str(work / "rogue.key")],
+                             stderr=subprocess.PIPE, text=True)
+    for proc, label in ((srv, "msgd"), (rogue, "rogue msgd")):
+        started = ""
+        while "MSGD SERVING:" not in started:
+            line = proc.stderr.readline()
+            assert line, f"{label} did not start: {started}"
+            started += line
+    # Drain stderr in background so pipes never block during the suite.
+    for proc in (srv, rogue):
+        threading.Thread(target=lambda p=proc: p.stderr.read(), daemon=True).start()
+
+    # Grant msg access ONLY to `port` and `rogue_port`, leaving `ungranted_port` outside its flow grant (MC-11.6).
+    (disk / "netpolicy.txt").write_text(
+        f"# msg reaches only the granted msgd ports\n"
+        f"msg 10.0.2.2 tcp {port} 600 {1 << 20}\n"
+        f"msg 10.0.2.2 tcp {rogue_port} 600 {1 << 20}\n"
+    )
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+
+    def run_status(cmd_args, timeout=90):
+        out = vm.command(f'msh -c "msg {cmd_args} or {{ print(error) }}"', timeout=timeout)
+        m = re.search(r"msg exited with (\d+)", out)
+        return (int(m[1]) if m else 0), out
+
+    try:
+        # 1. Help & Stage 1 non-E2EE disclaimer (MC-12.3).
+        require_all(vm.command("help msg", timeout=30), "without end-to-end encryption", "MC-12.3", "Exit statuses:")
+        require_all(vm.command("msg --help", timeout=30), "without end-to-end encryption", "MC-12.3", "Exit statuses:")
+        require_all(vm.command("msg help", timeout=30), "without end-to-end encryption", "MC-12.3", "Exit statuses:")
+
+        # 2. Ungranted host refused (exit 4, MC-11.6).
+        code, out = run_status(f"register https://10.0.2.2:{ungranted_port} alice --invite-file invite-alice.txt")
+        assert code == 4 and "MC-11.6" in out, (code, out)
+
+        # 3. Untrusted server certificate refused (exit 5) and wrong SPKI pin refused (exit 5).
+        code, out = run_status(f"register https://10.0.2.2:{rogue_port} alice --invite-file invite-alice.txt")
+        assert code == 5 and "certificate" in out, (code, out)
+        code, out = run_status(f"register https://10.0.2.2:{port} bob --invite-file invite-bob.txt --pin {'0' * 64}")
+        assert code == 5 and "certificate or pin refused" in out, (code, out)
+
+        # 4. Register alice (verified against tlsroots.pem) and bob (verified against SPKI pin).
+        out = vm.command(f"msg register https://10.0.2.2:{port} alice --invite-file invite-alice.txt", timeout=90)
+        require_all(out, f"registered alice on 10.0.2.2:{port}", "without end-to-end encryption")
+        out = vm.command(f"msg --account bob register https://10.0.2.2:{port} bob --invite-file invite-bob.txt --pin {pin}", timeout=90)
+        require(out, f"registered bob on 10.0.2.2:{port}")
+
+        # 5. Contacts and rooms (<= 32 members).
+        require(vm.command("msg --account alice add bob", timeout=60), "added contact bob")
+        require(vm.command("msg --account alice contacts", timeout=60), "bob")
+        require(vm.command("msg --account alice rooms create lab bob", timeout=60), "created room #lab (2 members: alice, bob)")
+        require(vm.command("msg --account bob rooms", timeout=60), "#lab")
+
+        # 6. Offline message exchange, piped stdin (`-`), and idempotency (MC-6.6): bob is offline while alice sends.
+        require(vm.command("msg --account alice send bob 'First message while bob is offline'", timeout=60), "sent #1 to bob")
+        require(vm.command("msg --account alice send bob - < piped.txt", timeout=60), "sent #2 to bob")
+        require(vm.command("msg --account alice send bob 'Idempotent third message' --client-id idem-qemu-1", timeout=60), "sent #3 to bob")
+        require(vm.command("msg --account alice send bob 'Idempotent third message' --client-id idem-qemu-1", timeout=60),
+                "sent #3 to bob (duplicate stored once, MC-6.6)")
+
+        # Before bob comes online, alice sees #1..#3 in order without delivered/read marks.
+        hist_before = vm.command("msg --account alice read bob", timeout=60)
+        require_all(hist_before, "[#1] alice: First message while bob is offline",
+                    "[#2] alice: Piped offline line from file",
+                    "[#3] alice: Idempotent third message")
+        assert "[delivered]" not in hist_before and "[read]" not in hist_before, hist_before
+
+        # 7. Bob comes online with `msg wait`: receives #1 over SSE and acknowledges `delivered` (not `read` yet).
+        waited = vm.command("msg --account bob wait --timeout 20", timeout=60)
+        require(waited, "[#1] alice: First message while bob is offline")
+        hist_deliv = vm.command("msg --account alice read bob", timeout=60)
+        require(hist_deliv, "[#1] alice: First message while bob is offline [delivered]")
+        assert "[#2] alice: Piped offline line from file [delivered]" not in hist_deliv, hist_deliv
+
+        # 8. Bob reads conversation history (`msg read alice`): gets all 3 messages in server seq order and marks `read`.
+        bob_read = vm.command("msg --account bob read alice", timeout=60)
+        p1 = bob_read.find("[#1] alice: First message while bob is offline")
+        p2 = bob_read.find("[#2] alice: Piped offline line from file")
+        p3 = bob_read.find("[#3] alice: Idempotent third message")
+        assert 0 <= p1 < p2 < p3, bob_read
+
+        hist_read = vm.command("msg --account alice read bob", timeout=60)
+        require_all(hist_read,
+                    "[#1] alice: First message while bob is offline [read]",
+                    "[#2] alice: Piped offline line from file [read]",
+                    "[#3] alice: Idempotent third message [read]")
+
+        # 9. Bob replies and alice receives queued mark events + #4 via `msg read bob --follow` (SSE streaming), marking #4 `read`.
+        require(vm.command("msg --account bob send alice 'Bob is back online'", timeout=60), "sent #4 to alice")
+        followed = vm.command("msg --account alice read bob --follow --max-events 3 --timeout 20", timeout=60)
+        require_all(followed, "[mark] bob delivered up to #1", "[mark] bob read up to #3", "[#4] bob: Bob is back online")
+        require(vm.command("msg --account bob read alice", timeout=60), "[#4] bob: Bob is back online [read]")
+
+        # 10. Room message exchange.
+        require(vm.command("msg --account alice send #lab 'Hello lab room'", timeout=60), "sent #1 to #lab")
+        require(vm.command("msg --account bob read #lab", timeout=60), "[#1] alice: Hello lab room")
+
+        # 11. Message > 4096 bytes refused (both piped via `<` and via `--text-file` with exit status 2).
+        require(vm.command("msg --account alice send bob - < too-long.txt", timeout=60), "4096-byte limit")
+        code, out = run_status("--account alice send bob --text-file too-long.txt")
+        assert code == 2 and "4096-byte limit" in out, (code, out)
+
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+
+        # 12. Server audit log records sessions/events/refusals and NEVER message text (MC-10.2, MC-10.3).
+        audit_text = (data / "audit.log").read_text()
+        assert "REGISTER:" in audit_text and "SESSION_OPEN:" in audit_text and "MESSAGE:" in audit_text, audit_text
+        for secret_msg in ("First message while bob is offline", "Piped offline line", "Idempotent third message",
+                           "Bob is back online", "Hello lab room"):
+            assert secret_msg not in audit_text, f"message text leaked into msgd audit.log: {secret_msg}"
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / "mind-core-msg.log").write_text(vm.log)
+        for proc in (srv, rogue):
+            proc.terminate()
+            proc.wait(timeout=10)
+        shutil.rmtree(work, ignore_errors=True)
+    print("PASS: msg: msg on MIND Core against tools/msgd over TLS 1.3 (test CA in tlsroots.pem and SPKI pin): two accounts "
+          "registered and exchanged messages with offline delivery, history ordered by server seq, delivered and read marks, "
+          "SSE wait and --follow, rooms, idempotent send stored once (MC-6.6), >4096-byte message refused, ungranted host "
+          "refused (MC-11.6), untrusted certificate refused, and zero message text in msgd's log (950-COM-0001..0003)", flush=True)
+
+
 def tone_power(samples, rate, start, hz, seconds=0.04):
     """How much of `hz` the `seconds` (40 ms) of `samples` from `start` hold."""
     window = samples[start:start + int(rate * seconds)]
@@ -23069,6 +23236,9 @@ def main():
                 continue
             if suite == "hub":  # improve on MIND Core against tools/mindhub on the host (100003-APP-0151)
                 hub_check(args, disk)
+                continue
+            if suite == "msg":  # msg on MIND Core against tools/msgd on the host (950-COM-0003)
+                msg_check(args, disk)
                 continue
             if suite == "sshd":
                 # The SSH server's check alone (112-NET-0072), which the tls suite runs at its end.

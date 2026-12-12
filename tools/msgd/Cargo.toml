@@ -1,0 +1,14 @@
+[package]
+name = "msgd"
+version = "0.1.0"
+edition = "2021"
+description = "MIND Core's micro-messenger host server over mmp/1 and TLS 1.3 (950-COM-0002)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+mmp = { path = "../../mmp" }
+httpd = { path = "../httpd" }
+rustls = { version = "0.23.45", default-features = false, features = ["std"] }
+sha2 = { version = "0.10", default-features = false }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
