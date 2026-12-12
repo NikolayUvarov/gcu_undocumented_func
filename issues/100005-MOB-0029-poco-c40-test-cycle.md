@@ -59,3 +59,59 @@ So about 95 MiB of ramdisk fit. The stock vendor ramdisk is 42.8 MB, and the sto
 - the kernel reached `INIT STARTED`.
 
 The PMIC is absent there, so `mind_arm` said "not armed", as it must. QEMU has no GIC at the phone's addresses, so nothing past init is shown. Evidence for QEMU only (MC-12.1).
+
+## Progress (2026-12-12): USB, read from the sources, and U-Boot's side made
+
+**What the phone's USB is**, from Xiaomi's GPL kernel for frost (`frost-r-oss`, commit 47cd8bd8; statements of those sources, not of this phone yet):
+- **One Synopsys DWC2 (HS OTG):**
+  - `jlq,dwc2-usb` at 0x30740000, 256 KiB, GIC SPI 36, `dr_mode` otg;
+  - FIFOs rx 801, non-periodic tx 48, 7 x 386.
+
+  It is not a DWC3, so 205-DRV-0136's xHCI path in `usb_host` does not apply.
+- **The PHY** is JLQ's UTMI (`phy-jlq-dwc2.c`). It needs:
+  - PM6125 L15 at 3.3 V on slave 1 (L3 at 0.8 V and L12 at 1.8 V are always on);
+  - its control word at 0x3450E2E0: bit 3 SUSPENDM_DIS, bit 1 VBUSVLDEXT, bit 0 its select;
+  - the eye-diagram parameter 0x03FF66C6 at 0x3450E2E4;
+  - the resets at top_crg 0x200 (POR, hrstn, prstn, each with a write enable 16 above);
+  - the AHB clock's gate, top_crg 0x1C8 bit 2.
+- **Host mode** is software's choice:
+  - GUSBCFG.ForceHstMode, with the PHY's VBUS-valid override at 0;
+  - the ID pin, GPIO61, is not wired to anything in this source drop's C3QP tree;
+  - there is no Type-C chip.
+- **VBUS** for an OTG device comes from the charger's 5 V boost:
+  - the charger is SD7601 at I2C4 0x6b, or SGM4154x at 0x3b on some boards;
+  - R01 bit 5 turns it on, R02 bit 7 sets 1.2 A, R06[5:4] = 2 sets 5.15 V;
+  - I2C4 is a DesignWare I2C at 0x34503000, its core clock 19.2 MHz from top_crg 0x11C.
+
+**U-Boot** (`tools/jr510_uboot/files/board/jlq/jr510/mind_usb.c`):
+- `mind_usb phy host|gadget` sets the PHY up in the stock driver's order, then the role's VBUS override.
+- `mind_usb vbus on` turns the boost on, read-modify-write of those bits only.
+- `mind_usb bind host|gadget` binds the controller's disabled node to U-Boot's DWC2 host or gadget driver.
+- The volume's header asks for each step:
+  - `--usbhost`: host mode, `usb start`, `usb tree`;
+  - `--gadget N`: U-Boot's own fastboot (`18d1:4ee0`) for N s, with `oem console`, `oem run` and no flash;
+  - `--stage`: a run that writes nothing, the volume sent to that fastboot's buffer and booted from RAM.
+
+None of it has run on the phone yet. The phone has **one USB-C port**: a host-mode run puts the OTG adapter where the PC's cable is, so it needs the maintainer's hands. The gadget is tried first, as it needs none.
+
+**What MIND needs:**
+- a DWC2 host driver in `usb_host`, asked of DRV (`DRV/…-MOB-poco-c40-usb-is-a-dwc2-host-driver-needed.md`);
+- init's grants, asked of KRN (`KRN/…-MOB-poco-c40-init-grants-delegation-request.md`).
+
+## Progress (2026-12-12): init's part, for KRN's review
+
+- `common/jr510_nodes.rs` finds, when the tree's root is `xiaomi,frost` or `jlq,jr510`:
+  - the microSD host (`jlq,sdhci-jlq`, exactly the page at 0x34456000);
+  - the DWC2;
+  - the PMIC arbiter.
+- Any node touching the eMMC host (0x34458000) is refused and logged: MIND never drives the disk with the phone's firmware.
+- init logs `[INIT] JR510 NODES` and grants a `jlq_sdhci` driver its page, `ro` until `mmc-write`. No service of that name is in the boot list yet: the SD session's driver brings it.
+- `tests/jr510_nodes_host.rs`: the nodes found; the eMMC host refused, also when a "microSD host" range covers it; another board or range not taken. init builds for aarch64 and x86_64.
+
+**The slot contracts proposed** (to be agreed with each driver's author before landing):
+
+| Driver | Slots | Arguments | What U-Boot has set up |
+|---|---|---|---|
+| `jlq_sdhci` (the SD session) | `SLOT_DEV0` the host's page; `SLOT_SERVICE` | `jlq,sdhci-jlq`, ` ro` until `mmc-write` | with `--sd`: L22 2.95 V and L5, the pins, hblk's gates and reset, top_crg's clock at 25 MHz, the card in transfer state |
+| the keys (the input session) | the PMIC's PON block through a PMIC service (proposed to KRN) | — | the arbiter as the stock UEFI leaves it |
+| `usb_host`'s DWC2 (DRV) | `SLOT_DEV0` the DWC2's range, `SLOT_MEM` DMA below 4 GiB, no interrupt | `jlq,dwc2-usb` | with `--usbhost`: the PHY, the boost, host mode |
