@@ -131,3 +131,17 @@ fn the_reverse_proxys_keys_in_unred_rs_format() {
     assert_eq!(why(br#"{"listen-proxy-http":":1","rules":{"host/a":"http://x","HOST./a":"http://y"}}"#).1, "ambiguous rules share host/port/path: \"HOST./a\"");
     assert_eq!(why(br#"{"listen-proxy-http":":1","balancerHealth":{}}"#), ("balancerHealth".into(), "not ported to MIND Core yet".into()));
 }
+
+#[test]
+fn a_reverse_proxys_request_goes_on_with_its_route() {
+    let r = head::routed(b"POST /app/x?q=1 HTTP/1.1\r\nHost: Site.test:8080\r\nX-Forwarded-For: 6.6.6.6\r\nConnection: keep-alive, X-Hop\r\nX-Hop: 1\r\nContent-Length: 3\r\n\r\n").unwrap();
+    assert_eq!((r.host, r.target), ("Site.test:8080", "/app/x?q=1"));
+    assert_eq!(String::from_utf8(r.upstream("/x?q=1", "backend.test:7443", "10.0.2.2")).unwrap(),
+               "POST /x?q=1 HTTP/1.1\r\nHost: backend.test:7443\r\nContent-Length: 3\r\nX-Forwarded-For: 10.0.2.2\r\nX-Forwarded-Host: Site.test:8080\r\n\
+X-Forwarded-Proto: http\r\nConnection: close\r\n\r\n", "the client's own X-Forwarded-For is not passed on");
+    let status = |h: &[u8]| head::routed(h).err().map(|e| e.status);
+    assert_eq!(status(b"GET http://a.test/ HTTP/1.1\r\nHost: a.test\r\n\r\n"), Some(400), "not the origin form");
+    assert_eq!(status(b"GET / HTTP/1.1\r\n\r\n"), Some(400), "HTTP/1.1 without Host");
+    assert_eq!(status(b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"), Some(400), "two Hosts");
+    assert_eq!(status(b"GET / HTTP/1.0\r\n\r\n"), None, "HTTP/1.0 may name no Host");
+}

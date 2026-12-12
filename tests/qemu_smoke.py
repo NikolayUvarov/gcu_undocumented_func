@@ -15326,7 +15326,8 @@ def proxy_check(args, disk):
 
     class Target(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            seen.append((self.path, self.headers.get("Host"), self.headers.get("Connection"), self.headers.get("Proxy-Authorization")))
+            seen.append((self.path, self.headers.get("Host"), self.headers.get("Connection"), self.headers.get("Proxy-Authorization"),
+                         self.server.server_address[1], self.headers.get("X-Forwarded-For")))
             body = f"through the proxy: {self.path}".encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -15339,21 +15340,27 @@ def proxy_check(args, disk):
     target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
     threading.Thread(target=target.serve_forever, daemon=True).start()
     port = target.server_address[1]
+    second = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)  # the reverse proxy's pool: this and `target`
+    threading.Thread(target=second.serve_forever, daemon=True).start()
+    port2 = second.server_address[1]
     closed = free_port()
     policy = disk / "netpolicy.txt"
     before = policy.read_text() if policy.exists() else None
-    policy.write_text((before or "") + f"unred 10.0.2.2 tcp {port}\nunred 10.0.2.2 tcp {closed}\nlisten unred tcp 3128 from 10.0.2.0/24\n")
+    policy.write_text((before or "") + f"unred 10.0.2.2 tcp {port}\nunred 10.0.2.2 tcp {port2}\nunred 10.0.2.2 tcp {closed}\n"
+                      "listen unred tcp 3128 from 10.0.2.0/24\nlisten unred tcp 8080 from 10.0.2.0/24\n")
     conf = disk / "data" / "unred" / "config.json"
     conf.parent.mkdir(parents=True, exist_ok=True)
+    pool = {"primary": {f"http://10.0.2.2:{port}": 1, f"http://10.0.2.2:{port2}": 1}}
     conf.write_text(json.dumps({"comment": "the net suite's proxy", "forwardProxy": {"listen": ":3128", "allow": [f"10.0.2.2:{port}"],
-                                                                                  "deny": [], "connections": 3, "idleSeconds": 30}}))
-    forwarded = free_port()
-    network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128"
+                                                                                  "deny": [], "connections": 3, "idleSeconds": 30},
+                                "listen-proxy-http": ":8080", "rules": {"site.test/app": "!http://pool"}, "balancer-weight": {"http://pool": pool}}))
+    forwarded, reverse = free_port(), free_port()
+    network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0"])
 
-    def ask(data, then=None):
+    def ask(data, then=None, to=None):
         # One connection to the proxy: what it answers, then (for a tunnel) what comes back for `then`.
-        with socket.create_connection(("127.0.0.1", forwarded), timeout=20) as peer:
+        with socket.create_connection(("127.0.0.1", to or forwarded), timeout=20) as peer:
             peer.sendall(data)
             got = b""
             while b"\r\n\r\n" not in got:
@@ -15382,7 +15389,7 @@ def proxy_check(args, disk):
         got = ask(f"GET http://10.0.2.2:{port}/plain?x=1 HTTP/1.1\r\nHost: other\r\nProxy-Authorization: Basic eA==\r\n\r\n".encode())
         assert got.startswith(b"HTTP/1.0 200") or got.startswith(b"HTTP/1.1 200"), got[:300]
         assert got.endswith(b"through the proxy: /plain?x=1"), got[-200:]
-        assert seen[-1] == ("/plain?x=1", f"10.0.2.2:{port}", "close", None), seen[-1]
+        assert seen[-1][:4] == ("/plain?x=1", f"10.0.2.2:{port}", "close", None), seen[-1]
         # A tunnel: established, then a request of the client's own through it.
         got = ask(f"CONNECT 10.0.2.2:{port} HTTP/1.1\r\nHost: 10.0.2.2:{port}\r\n\r\n".encode(),
                   b"GET /tunnel HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
@@ -15392,7 +15399,18 @@ def proxy_check(args, disk):
         # Refused: a port the rules do not allow (though the policy does), and https without CONNECT.
         assert ask(f"CONNECT 10.0.2.2:{closed} HTTP/1.1\r\n\r\n".encode()).startswith(b"HTTP/1.1 403"), "not allowed"
         assert ask(b"GET https://10.0.2.2/ HTTP/1.1\r\n\r\n").startswith(b"HTTP/1.1 400"), "https without CONNECT"
-        log += vm.program_logs(pid, "400 an https URL goes through CONNECT")
+        # 104000-PRX-0002: the reverse proxy on 8080. site.test/app strips its prefix into the pool, whose two members
+        # take turns; the backend sees its own Host and the client in X-Forwarded-For. A request no rule names is 404.
+        backends = []
+        for n in range(2):
+            got = ask(f"GET /app/r{n}?k=v HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
+            assert got.endswith(f"through the proxy: /r{n}?k=v".encode()), got[-300:]
+            path, host, connection, _, backend, client = seen[-1]
+            assert (path, connection, client) == (f"/r{n}?k=v", "close", "10.0.2.2") and host == f"10.0.2.2:{backend}", seen[-1]
+            backends.append(backend)
+        assert sorted(backends) == sorted([port, port2]), ("the pool's members take turns", backends)
+        assert ask(b"GET /else HTTP/1.1\r\nHost: other.test\r\n\r\n", to=reverse).startswith(b"HTTP/1.1 404"), "no rule"
+        log += vm.program_logs(pid, "404 no rule names this request")
         assert re.search(rf"\[UNRED\] HTTP 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done, UP \d+ DOWN \d+", log), log[-2000:]
         assert re.search(rf"\[UNRED\] TUNNEL 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done", log), log[-2000:]
         require(log, f"-> 10.0.2.2:{closed}: 403 the proxy's rules do not allow this host")
@@ -15400,6 +15418,7 @@ def proxy_check(args, disk):
     finally:
         vm.close()
         target.shutdown()
+        second.shutdown()
         conf.unlink()
         if before is None:
             policy.unlink()
@@ -15407,7 +15426,8 @@ def proxy_check(args, disk):
             policy.write_text(before)
     print("PASS: unred's forward proxy (104000-PRX-0001): a plain request sent on in origin form with its own Host and "
           "Connection: close, a CONNECT tunnel carried a request both ways, a port the rules do not allow refused 403 and an "
-          "https URL without CONNECT 400, each one logged", flush=True)
+          "https URL without CONNECT 400, each one logged; its reverse proxy (104000-PRX-0002) routed site.test/app into a pool "
+          "whose two members took turns, the prefix stripped and X-Forwarded-For set, and a request no rule names 404", flush=True)
 
 
 def static_setup_check(args, disk):

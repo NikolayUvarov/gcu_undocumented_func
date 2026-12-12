@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-// unred (104000-PRX-0001): unRedirector on MIND Core, its forward proxy so far. It reads data/unred/config.json in
+// unred (104000-PRX-0001, 0002): unRedirector on MIND Core, its forward proxy and its reverse proxy over plain HTTP. It reads data/unred/config.json in
 // unred-rs's format, listens on its `forwardProxy.listen` port, and for each client takes one request head:
 // `CONNECT host:port` opens a tunnel carried byte for byte, an absolute `http://` request is sent on with its head
 // rewritten. Its rules decide the host and port before anything is opened; a name that resolves to a private address
@@ -10,6 +10,7 @@
 extern crate alloc;
 mod config;
 mod head;
+mod routing;
 mod rules;
 use alloc::format;
 use alloc::string::String;
@@ -38,7 +39,7 @@ fn now() -> u64 { mind::time::uptime_ms() as u64 }
 fn dotted(address: u32) -> String { let [a, b, c, d] = address.to_be_bytes(); format!("{a}.{b}.{c}.{d}") }
 
 fn reason(status: u16) -> &'static str {
-    match status { 400 => "Bad Request", 403 => "Forbidden", 408 => "Request Timeout", 431 => "Request Header Fields Too Large",
+    match status { 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 408 => "Request Timeout", 431 => "Request Header Fields Too Large",
                    502 => "Bad Gateway", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported", _ => "Error" }
 }
 
@@ -53,6 +54,7 @@ enum Phase { Head, Opening, Relay, Closing }
 
 struct Conn {
     client: u32, from: (u32, u16), upstream: Option<u32>, phase: Phase,
+    local: u16, // the reverse proxy's listening port this client came in on; 0 for the forward proxy
     up: Vec<u8>, down: Vec<u8>, // waiting for the upstream, waiting for the client
     target: String, kind: &'static str, status: u16, why: &'static str,
     since: u64, moved: u64, sent_up: u64, sent_down: u64, client_done: bool, upstream_done: bool,
@@ -100,6 +102,38 @@ impl Conn {
         }
     }
 
+    // A reverse proxy's head, once whole: its route, the upstream resolved and opened, or refused (104000-PRX-0002).
+    fn routed(&mut self, router: &mut routing::Router) {
+        let Some(end) = head::end(&self.up) else {
+            if self.up.len() > head::HEAD_MAX { self.refuse(Refused { status: 431, why: "the request head is too large" }); }
+            return;
+        };
+        let rest = self.up.split_off(end);
+        let head = core::mem::take(&mut self.up);
+        let asked = match head::routed(&head) { Ok(a) => a, Err(r) => return self.refuse(r) };
+        self.kind = "ROUTE";
+        self.target = format!("{}{}", asked.host, asked.target);
+        let route = match router.resolve(asked.host, self.local, asked.target, &|_| true) {
+            Ok(Some(r)) => r,
+            Ok(None) => return self.refuse(Refused { status: 404, why: "no rule names this request" }),
+            Err(why) => return self.refuse(Refused { status: 400, why }),
+        };
+        if route.target.tls { return self.refuse(Refused { status: 502, why: "an https upstream waits for the tls client (104000-PRX-0002)" }); }
+        let host = route.target.host.clone();
+        let address = match rules::address(&host) {
+            Some(a) => a,
+            None => match socket::resolve(STACK, &host, 0, 0, RESOLVE_MS) { Ok(Ok(a)) => a, _ => return self.refuse(Refused { status: 502, why: "the upstream's name does not resolve" }) },
+        };
+        let authority = if route.target.port == 80 { host.clone() } else { format!("{}:{}", host, route.target.port) };
+        self.target = format!("{} -> {}{} ({})", self.target, authority, route.path_and_query, dotted(address));
+        let mut first = asked.upstream(&route.path_and_query, &authority, &dotted(self.from.0));
+        first.extend_from_slice(&rest);
+        match socket::tcp_open(STACK, address, route.target.port) {
+            Ok(Ok(s)) => { self.upstream = Some(s); self.up = first; self.phase = Phase::Opening; self.moved = now(); }
+            _ => self.refuse(Refused { status: 502, why: "the proxy may not open this upstream" }),
+        }
+    }
+
     fn opening(&mut self) {
         let Some(s) = self.upstream else { return };
         match socket::tcp_opened(STACK, s) {
@@ -137,11 +171,12 @@ fn give(socket: u32, from: &mut Vec<u8>) -> Result<usize, ()> {
     }
 }
 
-fn step(c: &mut Conn, rules: &rules::Rules, idle_ms: u64) -> bool {
+fn step(c: &mut Conn, rules: &rules::Rules, router: &mut routing::Router, idle_ms: u64) -> bool {
     match c.phase {
         Phase::Head => {
             match take(c.client, &mut c.up) { Ok(_) => {} Err(()) => { c.why = "the client left before its head"; return false; } }
-            if now() - c.since > HEAD_MS { c.refuse(Refused { status: 408, why: "no whole request head in time" }); } else { c.asked(rules); }
+            if now() - c.since > HEAD_MS { c.refuse(Refused { status: 408, why: "no whole request head in time" }); }
+            else if c.local == 0 { c.asked(rules); } else { c.routed(router); }
         }
         Phase::Opening => c.opening(),
         Phase::Relay => {
@@ -185,36 +220,52 @@ fn read_config() -> Result<config::Config, String> {
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    mind::about!("unred — unRedirector on MIND Core (104000): the forward proxy of the proxy-only mode.\nUsage: unred [--check-config]\nReads data/unred/config.json (unred-rs's format, its ported keys).");
+    mind::about!("unred — unRedirector on MIND Core (104000): the forward proxy of the proxy-only mode, and a reverse proxy over plain HTTP.\nUsage: unred [--check-config]\nReads data/unred/config.json (unred-rs's format, its ported keys).");
     let check = mind::process::args_str().split_whitespace().any(|a| a == "--check-config");
     let config = match read_config() {
         Ok(c) => c,
         Err(e) => { mind::println!("[UNRED] {}", e); return; }
     };
-    let Some(forward) = config.forward else { mind::println!("[UNRED] {} HAS NO forwardProxy: NOTHING TO SERVE", CONFIG); return };
-    mind::println!("[UNRED] CONFIGURATION: LISTEN ON TCP {}, {} ALLOW AND {} DENY PATTERNS, {} CONNECTIONS, IDLE {} S",
-                   forward.port, forward.rules.allow.len(), forward.rules.deny.len(), forward.connections, forward.idle_s);
+    // Each listener is a socket of the 8 netstack gives a client; each connection takes two of the rest.
+    let mut ports: Vec<(u16, bool)> = Vec::new(); // (port, reverse)
+    if let Some(f) = &config.forward {
+        mind::println!("[UNRED] FORWARD PROXY: TCP {}, {} ALLOW AND {} DENY PATTERNS, {} CONNECTIONS, IDLE {} S",
+                       f.port, f.rules.allow.len(), f.rules.deny.len(), f.connections, f.idle_s);
+        ports.push((f.port, false));
+    }
+    if let Some(r) = &config.reverse {
+        mind::println!("[UNRED] REVERSE PROXY: TCP {:?}, {} POOL MEMBERS", r.ports, r.router.members().count());
+        ports.extend(r.ports.iter().map(|p| (*p, true)));
+    }
     if check { mind::println!("[UNRED] THE CONFIGURATION IS GOOD"); return; }
-    let listener = loop {
-        match socket::tcp_listen(STACK, forward.port, BACKLOG) {
-            Ok(Ok(l)) => break l,
-            other => { mind::println!("[UNRED] NOT LISTENING ON TCP {}: {:?}; AGAIN IN {} S", forward.port, other, AGAIN_MS / 1000); mind::time::sleep(AGAIN_MS); }
-        }
-    };
-    mind::println!("[UNRED] LISTENING ON TCP {}", forward.port);
-    let idle_ms = forward.idle_s as u64 * 1000;
+    let connections = config.forward.as_ref().map_or(config::CONNECTIONS_MAX, |f| f.connections).min((8 - ports.len()) / 2);
+    let idle_ms = config.forward.as_ref().map_or(300, |f| f.idle_s) as u64 * 1000;
+    let rules = config.forward.as_ref().map(|f| f.rules.clone()).unwrap_or_default();
+    let mut router = config.reverse.map(|r| r.router).unwrap_or_default();
+    let mut listeners: Vec<(u32, u16, bool)> = Vec::new();
+    for (port, reverse) in ports {
+        let listener = loop {
+            match socket::tcp_listen(STACK, port, BACKLOG) {
+                Ok(Ok(l)) => break l,
+                other => { mind::println!("[UNRED] NOT LISTENING ON TCP {}: {:?}; AGAIN IN {} S", port, other, AGAIN_MS / 1000); mind::time::sleep(AGAIN_MS); }
+            }
+        };
+        mind::println!("[UNRED] LISTENING ON TCP {}", port);
+        listeners.push((listener, port, reverse));
+    }
     let mut conns: Vec<Conn> = Vec::new();
     loop {
-        if conns.len() < forward.connections {
+        for &(listener, port, reverse) in &listeners {
+            if conns.len() >= connections { break; }
             if let Ok(Ok(a)) = socket::tcp_accept(STACK, listener) {
-                conns.push(Conn { client: a.socket, from: (a.address, a.port), upstream: None, phase: Phase::Head, up: Vec::new(), down: Vec::new(),
-                                  target: String::new(), kind: "REQUEST", status: 0, why: "", since: now(), moved: now(), sent_up: 0, sent_down: 0,
-                                  client_done: false, upstream_done: false });
+                conns.push(Conn { client: a.socket, from: (a.address, a.port), upstream: None, phase: Phase::Head, local: if reverse { port } else { 0 },
+                                  up: Vec::new(), down: Vec::new(), target: String::new(), kind: "REQUEST", status: 0, why: "", since: now(), moved: now(),
+                                  sent_up: 0, sent_down: 0, client_done: false, upstream_done: false });
             }
         }
         let mut i = 0;
         while i < conns.len() {
-            if step(&mut conns[i], &forward.rules, idle_ms) { i += 1; } else { end(conns.swap_remove(i)); }
+            if step(&mut conns[i], &rules, &mut router, idle_ms) { i += 1; } else { end(conns.swap_remove(i)); }
         }
         mind::time::sleep(2);
     }
