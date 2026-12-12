@@ -1,12 +1,12 @@
 # 950-COM-0014 — `mmp/2` end-to-end encryption (`X25519` + `ChaCha20-Poly1305`), room sender-key rotation, and `mind::checkpoint` format 4 `inbox` persistence — done
 
-**Type:** task, communication clients · **Owner:** `COM` / Antigravity · **Priority:** P2 · **Status:** done (2026-12-12) · **Blocked by:** — · **Roadmap:** tracks G, D, B ([950](../issues/950-our-own-micro-messenger.md) Stage 4; [313](../issues/313-persistent-actors.md)) · **Constitution:** MC-3.1, MC-6.6, MC-6.11, MC-6.12, MC-10.2, MC-10.3, MC-11.9, MC-11.11, MC-12.3, MC-12.4
+**Type:** task, communication clients · **Owner:** `COM` / Antigravity · **Priority:** P2 · **Status:** done (2026-12-12) · **Blocked by:** — · **Roadmap:** tracks G, D, B ([950](../issues/950-our-own-micro-messenger.md) Stage 4; [313](313-persistent-actors.done)) · **Constitution:** MC-3.1, MC-6.6, MC-6.11, MC-6.12, MC-10.2, MC-10.3, MC-11.9, MC-11.11, MC-12.3, MC-12.4
 
 ## Problem
 
 - Stage 1–3 of [950](../issues/950-our-own-micro-messenger.md) ran over TLS 1.3 (`mmp/1`) without end-to-end encryption, meaning the `msgd` server operator could read stored messages (`MC-12.3`).
 - Stage 4 of `950` requires end-to-end encryption for 2-account conversations (`X25519` + `ChaCha20-Poly1305` with symmetric safety numbers) and up-to-32-member rooms, with `msgd` storing only opaque ciphertext envelopes and refusing superseded `mmp/1` explicitly by name (`AGENTS.md` §3, `MC-12.4`).
-- [313](../issues/313-persistent-actors.md) names `msg`'s last event (`inbox`) as the second user of `mind::checkpoint` format 4 (`Need` rebinding `MC-6.11` and epoch fencing `MC-6.12`).
+- [313](313-persistent-actors.done) names `msg`'s last event (`inbox`) as the second user of `mind::checkpoint` format 4 (`Need` rebinding `MC-6.11` and epoch fencing `MC-6.12`).
 
 ## Plan
 
@@ -36,4 +36,4 @@ Implemented and verified across host and QEMU (`x86_64` and `aarch64`):
 
 ## Related
 
-[950](../issues/950-our-own-micro-messenger.md), [313](../issues/313-persistent-actors.md), [950-COM-0001](950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](950-COM-0002-msgd-server.done), [950-COM-0003](../issues/950-COM-0003-msg-console-client.md), [950-COM-0009](../issues/950-COM-0009-msg-fullscreen-tui.md).
+[950](../issues/950-our-own-micro-messenger.md), [313](313-persistent-actors.done), [950-COM-0001](950-COM-0001-mmp-protocol-crate.done), [950-COM-0002](950-COM-0002-msgd-server.done), [950-COM-0003](../issues/950-COM-0003-msg-console-client.md), [950-COM-0009](../issues/950-COM-0009-msg-fullscreen-tui.md).

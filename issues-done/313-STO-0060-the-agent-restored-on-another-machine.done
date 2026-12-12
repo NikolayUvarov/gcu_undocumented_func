@@ -1,0 +1,57 @@
+# 313-STO-0060 — The agent restored on another machine while the old one is fenced — done
+
+**Type:** task · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-12-12) · **Blocked by:** — (260-AGT-0005 landed 2026-12-12) · **Roadmap:** track B "checkpoint/rebind" · **Constitution:** MC-6.10, MC-6.11, MC-6.12, RFC 001 §9
+
+Part of [313](313-persistent-actors.done): its last criterion. Everything here is plan, not a guarantee (MC-12.3).
+
+## Problem
+
+- **313's QEMU criterion** reads "a restarted agent resumes its session; one restored on another VM while the old one is fenced".
+- **`tally` stands in for the agent today.** The store suite's `tally_two_machines_check` moves `tally.m` from one running machine to another through a CAR file the host carries. The first machine then refuses every run of `tally.m`.
+- **The agent's checkpoints are on AGT's branch** (260-AGT-0005, `agy/260-AGT-0005-checkpoint-and-subagents` ff9e9331a), not yet in `main`:
+  - `agent_check` kills the agent in the middle of a tool call, and `--resume` reconciles the call as "outcome unknown";
+  - a second instance fences the first;
+  - `--move` releases a session into a CAR file, and the CAR is imported and resumed in a second store domain.
+
+  All of this happens on one machine. No check restores a session on another machine.
+
+## Plan
+
+- **`agent_two_machines_check`** in `tests/qemu_smoke.py`, built from `tally_two_machines_check`. It runs two machines at once, one CPU each, each with its own boot image and its own store, and both reach `agent_check`'s LLM stub on the host.
+  - **On the first machine:** a session gets one turn through the stub. `agent … --line --move <id>` then writes the session to a file on the boot volume and releases it there.
+  - **Between the machines:** the host reads the file from the first machine's image, checks it against the SHA-256 the agent printed, and puts it on the second machine's image.
+  - **On the second machine:** `--import` brings the session in, and `--resume <id>` goes on from its transcript, with one more turn through the stub.
+  - **The first machine stays fenced:** while still running, it refuses `--resume <id>` (`RELEASED … (MC-6.12)`) both before and after the second machine saves.
+- **The gate group:** the agent's suite or the store suite, whichever already holds the stub and the agent's image when 260-AGT-0005 lands. The time is logged as for tally's check (313-STO-0054).
+- **Then 313 closes** if its host criterion still holds (313-STO-0036).
+
+## Acceptance criteria
+
+- The check passes on x86 and aarch64 under QEMU TCG, within its gate group's time limit.
+- 313 is closed with the check's result, and `docs/storage/checkpoints.md` names the agent as a user.
+
+## Related
+
+[313](313-persistent-actors.done), [313-STO-0033](313-STO-0033-a-component-moved-through-a-copy.done), [313-STO-0054](313-STO-0054-the-two-machines-check-within-its-groups-limit.done), 260-AGT-0005, 950-COM-0014.
+
+## Resolution
+
+**Done** on `claude/relaxed-meitner-5bmhpz` (2026-12-12).
+
+- **`agent_two_machines_check`** in `tests/qemu_smoke.py`. The `store` suite runs it after `tally_two_machines_check`, so both store groups of the gate run it. The agent's own suite (`--suites agent`) is in no gate group.
+  - **Two machines at once,** one CPU each. Each has its own raw boot image and its own store, and both reach `tests/llm_stub.py` through QEMU's user network. The stub's test CA is added to `tlsroots.pem`.
+  - **On the first machine:**
+    - a turn makes the session;
+    - an agent started again resumes the session in the background, and its request to the stub holds that turn;
+    - the stub holds that instance in its turn while `--move` releases the session to `data/<id>.car`;
+    - once let go, the instance's save is refused: `FENCED … (MC-6.12)`.
+  - **The host** copies the file out of the first machine's image once its SHA-256 is the one the agent printed, and puts it on the second machine's image.
+  - **On the second machine:** `--import` publishes both names at version 1. `--resume` then takes a turn whose request holds the first machine's turn, and the names are at version 3 after it (the claim, then the turn).
+  - **The first machine, still running,** refuses `--resume` with `RELEASED … (MC-6.12)` (exit 75), both before the second machine starts and after it saves.
+- **Tested** in this session's container (4 CPUs, QEMU 8.2 under TCG):
+  - the check alone, before its assertion on the restarted agent's request was added (4cb55fae9): 44 s on x86, 31 s on aarch64;
+  - on 001d89b6a (`main` 109516fbe): build (x86), build (aarch64), build (x86 test programs), x86: files and block writes, aarch64: files and the block store. The check took 47 s and 32 s in them.
+- **What it does not show:**
+  - a real provider: the stub stands in;
+  - machines on separate hosts: both run on one host, and the host carries the file, not a network;
+  - a copy imported into two stores. As [313-STO-0033](313-STO-0033-a-component-moved-through-a-copy.done) says, such a copy is active in each.

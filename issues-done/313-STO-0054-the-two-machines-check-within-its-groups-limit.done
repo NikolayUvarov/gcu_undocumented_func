@@ -1,6 +1,6 @@
 # 313-STO-0054 — The two machines' check within its gate group's limit: one CPU each, and its time logged — done
 
-**Type:** test (storage) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-11-29) · **Blocked by:** — · **Main task:** [313](../issues/313-persistent-actors.md) · **Roadmap:** track B · **Constitution:** MC-12.1
+**Type:** test (storage) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-11-29) · **Blocked by:** — · **Main task:** [313](313-persistent-actors.done) · **Roadmap:** track B · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -45,4 +45,4 @@ Done on `claude/relaxed-meitner-5bmhpz` as 7a042413. It landed in round 149 (`ma
 
 ## Related
 
-[313](../issues/313-persistent-actors.md), 313's move between two machines (2026-11-18).
+[313](313-persistent-actors.done), 313's move between two machines (2026-11-18).
