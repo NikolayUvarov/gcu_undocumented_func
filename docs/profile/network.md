@@ -32,6 +32,11 @@ completion bucket. There is no fixed-window reset or idle credit. The next
 IPC gets at most the remainder of both this quota and the global turn.
 Backwards/wrapped monotonic time fails closed instead of renewing allowance.
 
+The per-card minute report splits the visit total into elapsed milliseconds
+around driver calls (including timeout handling) and the rest of the visit
+(interface work and scheduling). Both consume the same budget. Neither
+number measures driver CPU time (205-NET-0120).
+
 The accounting uses elapsed whole milliseconds for complete visits. CPU work
 is also charged at that resolution; submillisecond quantization and a final
 operation's kernel scheduling/timeout or CPU overrun are outside the bound.
@@ -94,6 +99,10 @@ by this change. Integrated WLAN QEMU and MacBook measurements remain pending.
 - **CHECKSUM:** the stack's software TCP/UDP checksum loop over 1 MiB, timed in the guest.
 
 Each phase reports its rate and the CPU time that `netstack` and the card drivers spent during it, read from the kernel's task records through `sysmon`. Those times are per MiB, or per round trip for UDP. The benchmark program's own time is not counted.
+The driver figure sums the running VirtIO, GMAC, EMAC, RTL8168, WLAN
+and radio tasks, including numbered instances. It includes other flows
+on those tasks. A missing sample, changed task set or regressing counter
+is marked `UNAVAILABLE` rather than reported as zero (205-NET-0120).
 
 ```
 python3 tests/qemu_smoke.py --suites netbench [--bench-mib 4] [--bench-runs 2]       # QEMU user networking

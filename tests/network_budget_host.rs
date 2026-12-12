@@ -278,6 +278,21 @@ mod tests {
         assert!(!attempted_timeout.get(), "work-budget exhaustion is not a failed peer call");
     }
 
+    #[test]
+    fn charged_time_survives_bucket_expiry_without_renewing_credit() {
+        let mut t = turn::Turn::<2>::new();
+        t.begin(0);
+        assert_eq!(t.next(0).unwrap().index, 0);
+        t.finish(27);
+        assert_eq!(t.next(28).unwrap().index, 1);
+        t.begin(51);
+        assert_eq!(t.charged_ms, [27, 23]);
+        t.begin(6000);
+        assert_eq!(t.next(6000).unwrap().remaining_ms, 250);
+        t.finish(6003);
+        assert_eq!(t.charged_ms, [30, 23]);
+    }
+
     fn run_turn(turn: &mut turn::Turn<3>, delays: [u64; 3], visits: &mut Vec<(usize, u64, sys::Result<u64>)>) {
         turn.begin(time::MS.get());
         while let Some(visit) = turn.next(time::MS.get()) {
