@@ -10664,9 +10664,6 @@ def update_store_suite(args):
     (layout / "update.txt").write_text(f"# the test release server (351-UPD-0033)\nsource https://10.0.2.2:{port}\npin {_spki_pin(certificates / 'server.pem')}\n"
                                        "channel stable\nautomatic none\n")
     image = boot_slots.Image.create(temp / "updatestore.img", layout)
-    store = temp / "store.img"
-    with store.open("wb") as f:
-        f.truncate(96 << 20)
     # What a kept tree holds: the blobs of the files a slot holds, each digest once, the channel, the manifest and its
     # signature.
     def tree_of(directory, manifest, channel):
@@ -10674,6 +10671,12 @@ def update_store_suite(args):
         keys = (server / "keys/current").read_bytes()
         blobs = {digest: size for name, size, digest in release_tool.manifest_files(manifest) if (name.endswith(".elf") and "/" not in name) or name == BOOT_EFI}
         return len(blobs) + 4, sum(blobs.values()) + len(channel) + len(keys) + len(manifest) + len((directory / "MANIFEST.SIG").read_bytes())
+    # The updater's pins retain both trees, each counted whole, within three quarters of the medium (MC-4.11): a medium
+    # for two of the larger and 16 MiB to spare, at least 96 MiB, so it grows with the release (000-UPD-0060).
+    larger = max(tree_of(volume, manifest5, kept)[1], tree_of(newer, manifest6, good)[1])
+    store = temp / "store.img"
+    with store.open("wb") as f:
+        f.truncate(max(96 << 20, ((2 * larger * 4 // 3 + (16 << 20)) >> 20) + 1 << 20))
     cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
     disks = ["-drive", f"format=raw,file={store},if=none,id=store", "-device", "virtio-blk-pci,drive=store"]
     network = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
