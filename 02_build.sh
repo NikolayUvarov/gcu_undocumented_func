@@ -175,6 +175,7 @@ USER_CRATES=(
     "camera:camera:camera.elf"
     "improve/app:improve:improve.elf"
     "msg:msg:msg.elf"
+    "mail:mail:mail.elf"
     "efivar:efivar:efivar.elf"
     "dictate:dictate:dictate.elf"
     "speak:speak:speak.elf"

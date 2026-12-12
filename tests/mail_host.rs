@@ -16,6 +16,10 @@ pub mod mime;
 #[allow(dead_code)]
 #[path = "../libmind/src/mail.rs"]
 pub mod mail;
+#[allow(dead_code)]
+#[path = "../mail/src/cli.rs"]
+pub mod mail_cli;
+
 use html::{LinkStyle, reduce_to_text, render};
 use mail::*;
 use mime::*;
@@ -361,5 +365,62 @@ fn hostile_html_reduction_and_numbered_link_mode() {
     assert_eq!(numbered.text, "Visit Documentation [1]");
     assert_eq!(numbered.links.len(), 1);
     assert_eq!(numbered.links[0].href, "https://mind.test/docs");
+}
+
+#[test]
+fn mail_cli_refuses_argv_secrets_and_round_trips_config() {
+    assert!(mail_cli::USAGE.contains("MC-12.3"));
+    assert!(mail_cli::USAGE.contains("MC-10.3"));
+    assert!(mail_cli::USAGE.contains("Exit statuses:"));
+
+    // Secrets on argv (--password / --token) MUST be refused (MC-10.3, MC-11.9).
+    for bad in [
+        "setup alice@mind.test --imap 10.0.2.2:993 --smtp 10.0.2.2:465 --password secret",
+        "setup alice@mind.test --imap 10.0.2.2:993 --smtp 10.0.2.2:465 --password=secret",
+        "setup alice@mind.test --imap 10.0.2.2:993 --smtp 10.0.2.2:465 --token ya29.abc",
+        "setup alice@mind.test --imap imap://10.0.2.2:143 --smtp 10.0.2.2:465 --password-file pw.txt",
+    ] {
+        let w = mail_cli::split(bad).unwrap();
+        assert!(mail_cli::parse_args(&w).is_err(), "should have refused: {bad}");
+    }
+
+    let w = mail_cli::split(
+        "--account work setup alice@mind.test --imap 10.0.2.2:1993 --smtp 10.0.2.2:1465 --token-file ram:tok.txt",
+    )
+    .unwrap();
+    let (acc, cmd) = mail_cli::parse_args(&w).unwrap();
+    assert_eq!(acc.as_deref(), Some("work"));
+    match cmd {
+        mail_cli::Command::Setup { auth, imap, smtp, .. } => {
+            assert_eq!(auth, mail_cli::CliAuth::XOAuth2);
+            assert_eq!((imap.port, smtp.port), (1993, 1465));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // Attachment save path scope check.
+    assert!(mail_cli::validate_save_dir("ram:").is_ok());
+    assert!(mail_cli::validate_save_dir("data/media").is_ok());
+    assert!(mail_cli::validate_save_dir("system/keystore").is_err());
+    assert!(mail_cli::validate_save_dir("data/../system").is_err());
+
+    let cfg = mail_cli::AccountConfig {
+        account: "alice".into(),
+        email: "alice@mind.test".into(),
+        display_name: "Alice".into(),
+        login: "alice@mind.test".into(),
+        auth: mail_cli::CliAuth::Plain,
+        imap_host: "10.0.2.2".into(),
+        imap_address: Some(u32::from_be_bytes([10, 0, 2, 2])),
+        imap_port: 1993,
+        imap_pin: Some([0x33; 32]),
+        smtp_host: "10.0.2.2".into(),
+        smtp_address: Some(u32::from_be_bytes([10, 0, 2, 2])),
+        smtp_port: 1465,
+        smtp_pin: None,
+        sent_folder: "Sent".into(),
+    };
+    let enc = mail_cli::encode_account_config(&cfg);
+    assert_eq!(mail_cli::decode_account_config(&enc).unwrap(), cfg);
 }
 
