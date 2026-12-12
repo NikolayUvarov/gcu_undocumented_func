@@ -4721,7 +4721,8 @@ def iso_suite(args):
         agent_iso = temp / "agent.iso"
         make_iso.write_iso(volume, agent_iso, when, args.arch)
         network = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
-        vm = VM(args, agent_iso.relative_to(ROOT).as_posix(), usb=True, extra=network)
+        cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # the agent's ID needs a random source
+        vm = VM(args, agent_iso.relative_to(ROOT).as_posix(), usb=True, extra=network + cpu)
         try:
             deadline = time.monotonic() + 180
             while not any(b.get("state_persistence") == "volatile" for b in list(server.beats)) and time.monotonic() < deadline:
