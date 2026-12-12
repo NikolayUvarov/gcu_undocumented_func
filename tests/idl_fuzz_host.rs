@@ -94,6 +94,7 @@ mod idl {
     #[path = "../../libmind/src/idl/netpolicy.rs"] pub mod netpolicy;
     #[path = "../../libmind/src/idl/nn.rs"] pub mod nn;
     #[path = "../../libmind/src/idl/parse.rs"] pub mod parse;
+    #[path = "../../libmind/src/idl/pmic.rs"] pub mod pmic;
     #[path = "../../libmind/src/idl/rtc.rs"] pub mod rtc;
     #[path = "../../libmind/src/idl/serial.rs"] pub mod serial;
     #[path = "../../libmind/src/idl/shell.rs"] pub mod shell;
@@ -358,7 +359,7 @@ fn scribble() {
 fn every_receiver_survives_fuzzed_messages() {
     let receivers = [
         owned!(audio), owned!(battery), owned!(block), borrowed!(blockstore), owned!(clipboard), owned!(display), borrowed!(effector), owned!(gpio), owned!(init), owned!(install), owned!(keyboard),
-        borrowed!(keystore), owned!(loader), owned!(log), borrowed!(net), owned!(netpolicy), borrowed!(nn), borrowed!(parse), owned!(rtc),
+        borrowed!(keystore), owned!(loader), owned!(log), borrowed!(net), owned!(netpolicy), borrowed!(nn), borrowed!(parse), owned!(pmic), owned!(rtc),
         borrowed!(serial), owned!(shell), borrowed!(socket), borrowed!(ssh), owned!(sysinfo), borrowed!(tls), borrowed!(tpm), owned!(tts), borrowed!(update), owned!(usb), borrowed!(vfs),
         owned!(video), owned!(voice), owned!(wifi), owned!(window), borrowed!(wlanfm), borrowed!(wlanhw),
     ];
@@ -440,6 +441,7 @@ types! {
     netpolicy: Error Grant Question Choice;
     nn: Error Model Budget Usage Status;
     parse: Error ContentCoding RetryKind HttpResponse Channel File Manifest ManifestRef Model ModelFile JsonKind JsonValue JsonPage JsonText HttpRefusal HttpMethod HttpRequest Signature PublicKey Role KeyFile Timestamp RecoveryOrder;
+    pmic: Error Range;
     rtc: Error Offset;
     serial: Error Info;
     shell: Error CardCounters KeyboardLayout LayoutSwitch Keymap;
