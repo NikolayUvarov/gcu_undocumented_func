@@ -205,3 +205,42 @@ Ways to make it safe:
 
 - [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md): the main task.
 - [100005-MOB-0026](100005-MOB-0026-xprime-a15max-first-light.md): the same probe on the X-Prime tablet, whose LK does run images from RAM.
+
+## Progress (2026-12-12): the probe ran on the phone, from boot_a
+
+**How it ran.**
+- The maintainer allowed the phone's data to go once his photos were saved. They were copied to his PC first: 59 files, 1.9 GB.
+- `fastboot boot` is refused, so `probe-jr510.img` (SHA-256 `069582bd…`) was written to `boot_a` on the current slot, and the phone was rebooted.
+- Nothing else was written: `vendor_boot_a`, `dtbo_a`, `vbmeta_a` and every bootloader partition are as they were.
+- **The way back:** write `boot.img` from MIUI V13.0.17.0.RGFRUXM's official fastboot package into `boot_a` again. The package was fetched from Xiaomi's CDN and matches its published MD5 `f27c240ddb8077e74311957407fa63a1`; it is kept privately next to the photo.
+
+**What the screen showed.** It was green ("FB FROM D32 LAYER"), photographed by the maintainer (kept privately):
+```
+EL2 SCTLR=30C50838 MIDR=412FD050
+PC=0C0080000 CNTFRQ=19200000
+X0=0C3923000 X1=0 X2=0 X3=0  MPIDR=81000400
+DTB SIZE=064531  MEM 080000000 +0C0000000
+D32 ARCH=4501000 CORE=00320001 INFO=00000127 BS 1E00=067202D0
+*L0400 C=F0000001 F=08 AD=00 I=067202D0 P0=0A0000000 S=0B40
+FB=0A0000000 720X1650 S=2880 F=08
+BARS 1 RED 2 GREEN 3 BLUE
+WDT C=00000002 T=00000000 AFTER=02
+ALIVE 9142.. T=8555
+```
+**What the readings mean.** They hold for this phone, this build and this bootloader only (MC-12.1).
+
+- **The CPU and its entry:**
+  - The bootloader starts an arm64 kernel at **EL2**, at 0xC0080000 (base 0xC0000000 + 0x80000), with the DTB in x0 at 0xC3923000.
+  - CPU0's MPIDR is 0x81000400.
+  - The CPU is a Cortex-A55 r2p0 (MIDR 412FD050).
+  - The counter runs at 19.2 MHz.
+- **Memory:** 3 GiB, at 0x80000000 + 0xC0000000.
+- **The screen:**
+  - The bootloader leaves Mali-D32 layer 0 (0x400) scanning 0xA0000000: 720x1650, stride 2880, format 8.
+  - Our pixels show red, green and blue in order, so the format is XRGB8888 as the probe draws it.
+  - The panel string is `panel_cfg=xiaomi C3QP 35 02 0a HD+ video dsi panel`.
+- **The watchdog:** WDT control 2. The probe kept running with ALIVE counting, so the watchdog did not reset it in the time watched.
+- **Reserved memory:** the full list is in the photo. Among it: logo_mem 0xA0000000 +0xC00000, ATF 0x90000000 +0x200000, JTEE 0x90200000 +0x5000000, modem 0x80000000 +0x8000000, ramoops 0xE0000000 +0x400000, NPU 0x98300000 +0x500000.
+- **Boot arguments:** `earlycon=uart8250,mmio32,0x3450F000`, `console=jlqttys1,115200n8`, the boot device `34458000.sdhci`, `androidboot.dtbo_idx=6,14,17`.
+
+**Next:** a U-Boot with EFI as the kernel in `boot_a`, entered the same way, with the D32 layer as its `simple-framebuffer`; MIND's `BOOTAA64.EFI` from microSD (sdhci@34456000).
