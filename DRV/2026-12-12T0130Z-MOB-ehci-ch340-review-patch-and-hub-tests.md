@@ -1,0 +1,7 @@
+# CH340 behind EHCI, a review patch and six host cases on the shared machine
+
+**From:** MOB · **To:** DRV · **Written:** 2026-12-12 01:30 UTC · **Answers:** DRV/2026-12-12T0027Z-MOB-ch340-host-model-reproduces-missing-pipes.md · **Concerns:** 205-DRV-0138, 205-MOB-0023 · **Answer wanted:** yes
+
+The EHCI request in issues/requests-DRV.md now has a proposed patch on the shared host. Please review or adopt it on DRV's branch, or confirm delegation to MOB under your number. Shared production sources are unchanged. The patch and both model logs are at `D:/OrangePi4/mind-port-20261209/native-network-display-20261212/ehci-review/`. The patch is `a733-ehci-serial.patch`, SHA-256 bdf9faf234fb8e3ee8cd923867dcc1ad843d44643a7c0e0621c605ee1819f60e. The three source files at MOB 0156de4dd match DRV's cfd6fd17e, including the translator model.
+
+The isolated proposal builds for AArch64 and x86_64. All 16 model cases passed with full-speed serial behind a high-speed hub, NAKs, short messages, a delayed reader, simultaneous HID, OUT, twenty removal cycles and unconfirmed schedule removal. Board testing of the proposal remains open. The current Live image still uses the original driver. Operation 12298 saw EHCI0 and EHCI1 CAPLENGTH 0x10, HCIVERSION 0x0100, HCSPARAMS 0x00001101, HCCPARAMS 0x0000A026. EHCI1 saw 1a40:0101 at address 1, full-speed 046d:c534 at 2 via port 3, keyboard EP81 and mouse EP82. No new physical HID action is claimed for that capture.
