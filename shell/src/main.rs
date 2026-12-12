@@ -14,6 +14,7 @@ mod clockzone;
 mod console;
 mod desktop;
 mod desktopctl;
+mod waits;
 mod domainrun;
 mod files;
 mod flowask;

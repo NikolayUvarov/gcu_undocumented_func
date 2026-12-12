@@ -67,6 +67,8 @@ mod installer;
 mod screens;
 #[path = "../shell/src/desktop.rs"]
 mod desktop;
+#[path = "../shell/src/waits.rs"]
+mod waits;
 use ring::{Position, Ring, LINES};
 
 fn ring(stride: usize, cols: usize, rows: usize) -> Ring<Vec<u32>> { Ring::new(vec![0; LINES * stride], stride, cols, rows) }
@@ -1219,4 +1221,30 @@ fn the_second_screens_fit_shown_set_and_kept() {
     assert_eq!(second(Some((1920, 1080, Fit::Stretch, 1920, 1080))), "SCREEN: THE SECOND SCREEN 1920X1080, STRETCH: THE FIRST FILLS IT");
     assert_eq!(chosen(Fit::Stretch, Ok(())), "SCREEN: THE SECOND SCREEN SHOWS THE FIRST FILLING IT (SECOND STRETCH), KEPT IN data/displays.txt");
     assert_eq!(chosen(Fit::Keep, Err("READ-ONLY DEVICE")), "SCREEN: THE SECOND SCREEN SHOWS THE FIRST IN ITS OWN SHAPE (SECOND KEEP), NOT KEPT: data/displays.txt: READ-ONLY DEVICE");
+}
+
+// 205-APP-0182: a script's command waits for a program it started, never for wm already in front or a console program
+// already running, so a built-in run through the Link with wm in front answers at once.
+#[test]
+fn a_scripts_command_waits_only_for_what_it_started() {
+    use waits::started;
+    let wm = Some(75);
+    // a built-in with wm in front: nothing of its own
+    assert_eq!(started(wm, wm), None);
+    // a built-in with nothing in front, and with a console program already running
+    assert_eq!(started(None, None), None);
+    assert_eq!(started(Some(40), Some(40)), None);
+    // a program the command started in front of wm, and one with nothing in front: its own
+    assert_eq!(started(wm, Some(81)), Some(81));
+    assert_eq!(started(None, Some(81)), Some(81));
+    // a console program started while none ran
+    assert_eq!(started(None, Some(82)), Some(82));
+    // wm left the front during the command: nothing to wait for, and wm is not taken for the command's program
+    assert_eq!(started(wm, None), None);
+    // the next call starts from what holds the front then, not from the call before
+    let mut front = wm;
+    for (now, own) in [(wm, None), (Some(90), Some(90)), (Some(90), None), (None, None)] {
+        assert_eq!(started(front, now), own);
+        front = now;
+    }
 }

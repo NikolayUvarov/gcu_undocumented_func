@@ -7620,6 +7620,26 @@ def link_suite(args):
             assert re.search(r"\[LINK\] COMMAND \d+: msh /data/link/console\.msh", vm.command("dmesg -s link", raw=True)), "the whole line is logged"
             require(vm.command("dmesg -s shell", raw=True), "[SHELL] FOR THE LINK'S CONSOLE THE SHELL RAN MSH")
             require(link(port, "sh", "mode", ok=False), "refused")
+            # 205-APP-0182: with wm in front, a script of a built-in run over the link answers at once, with its own
+            # output each time and once each; it does not wait for wm, which stays in front.
+            vm.send("wm\n")
+            out = vm.expect("[WM] READY", timeout=90)
+            pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+            for word in ("FIRST", "SECOND"):
+                (Path(temp) / f"{word.lower()}.txt").write_text(f"THE {word} FILE\n")
+                require(link(port, "put", str(Path(temp) / f"{word.lower()}.txt")), "put ")
+                script.write_text(f"#!msh\ncat /data/link/{word.lower()}.txt\n")
+                require(link(port, "put", str(script)), "put ")
+                began = time.monotonic()
+                out = link(port, "sh", "msh", "/data/link/console.msh", timeout=50)
+                took = time.monotonic() - began
+                require(out, f"THE {word} FILE")
+                assert "FIRST" not in out or word == "FIRST", out
+                assert took < 20, f"the script took {took:.1f} s: it waited for wm in front"
+            vm.background(pid)
+            log = vm.command("dmesg -s shell", raw=True)
+            assert log.count("[SHELL] FOR THE LINK'S CONSOLE THE SHELL RAN MSH") == 3, log[-3000:]
+            assert re.search(rf"^{pid} wm ", vm.command("ps", raw=True), re.M), "wm still runs"
         finally:
             vm.close()
     # 100000-KRN-0221: `uart` in link.conf: link runs over the console UART through uart_serial, here a pseudo-terminal in
@@ -7653,7 +7673,8 @@ def link_suite(args):
           "with address=5 in link.conf it answered only frames to address 5 at 460800 bit/s, started programs with no word asked, and without "
           "init's clients for dev no shell line, no reboot, no replace and no key, each refusal naming the client; the shell's lines over the "
           "link answered, a policy change refused and a secret kept out of the log; with link-console a script put over the link "
-          "ran as the console's, refused without it, mode refused in both; with `uart` in link.conf, the same link over the console UART through "
+          "ran as the console's, refused without it, mode refused in both; with wm in front a script of a built-in answered at once "
+          "with its own output, once each, and wm stayed (205-APP-0182); with `uart` in link.conf, the same link over the console UART through "
           "uart_serial (16 KiB each way), usb_serial not started and the shell without its serial line (100000-KRN-0221)", flush=True)
 
 
