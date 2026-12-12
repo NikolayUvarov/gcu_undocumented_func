@@ -1,6 +1,6 @@
 # 205-DRV-0140 — the A733's GMAC (dwmac 5.20), for native Effector over Ethernet
 
-**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, verified TLS, loaded transfers and DMA recovery observed, improved loaded RTT with volatile stack, cable and agent checks pending) · **Blocked by:** [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [205-NET-0120](205-NET-0120-a733-loaded-latency-and-netbench-accounting.md) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, verified TLS, loaded transfers and DMA recovery observed, Live heartbeat under load observed, physical Ethernet reconnection and update pending) · **Blocked by:** [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [205-NET-0120](205-NET-0120-a733-loaded-latency-and-netbench-accounting.md) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -17,7 +17,7 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 ## Acceptance criteria
 
 - [x] On the board (MC-12.1): native RX/TX and DHCP (2026-12-12, driver 92ac1eed6).
-- [ ] Sustained traffic both ways with Effector's heartbeats answered.
+- [x] Sustained traffic both ways with Effector's heartbeats answered (trial 8, 16 MiB each way).
 - [ ] Cable removal and reconnection, and a driver restart with no stale DMA ownership.
 - [ ] Then an update and recovery run on the A733 with exact firmware, kernel and driver IDs. No deadline or heartbeat check is relaxed.
 
@@ -272,3 +272,29 @@ before a transfer and a late one afterward are recorded separately.
 The stack replacement ends at reboot. No cable pull, cold power-on,
 agent heartbeat, persistent update or rollback is claimed.
 See [the cold address and PHY check](205-MOB-0028-a733-cold-ethernet-identity.md).
+
+### Live agent under load
+
+On [trial 8](205-MOB-0023-a733-boot-and-device-baseline.md#native-live-agent-on-the-a733), 2026-12-12, the first 1472-byte probe near startup
+received 13/20 and included local send buffer errors. Its missing replies
+are not assigned to the driver. After the lease, 50/50 at 56 bytes and
+50/50 at 1472 bytes returned (max 14.427 and 14.513 ms). Shell request
+12734 refused the program line. The next run used the Link's built-in
+program operation, 12735, PID 39. The driver and stack were as shipped.
+
+- TCP 16 MiB received in 1215 ms (13483 KiB/s, length checked), then
+  16 MiB sent in 6688 ms (2449 KiB/s, every byte checked by the peer,
+  SHA-256 `55c7e25571a69216de25162f191bb2847201a09ee7efe46b5bada034acc695d5`).
+- 500/500 UDP replies in 1328 ms. Concurrent 1472-byte ICMP, 100 ms
+  interval including idle time, 240/240, max 14.771 ms. The minute
+  report at 360.688 s counted 13957 frames, zero refused or unanswered,
+  zero skipped visits, 578 ms card IPC and 415 ms interface.
+- The server's last_seen advanced during the transfer (11:54:57,
+  11:54:58, 11:55:00, 11:55:03, 11:55:04, 11:55:06 UTC).
+  All 15 samples around the run had the agent online.
+- 12737 restarted only a733_gmac from its boot image. 12738 records
+  the DMA stop at 450.953 s, PID 18 released, PID 40 started at
+  450.969 s and the ring attached at 451.156 s with gigabit retained.
+  ICMP 145/145, max 160.270 ms at 150 ms spacing. Effector was online
+  before and after. This is a service restart with the cable connected.
+  Physical Ethernet unplug/replug and a durable update are still open.
