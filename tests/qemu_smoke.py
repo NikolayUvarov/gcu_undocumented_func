@@ -21879,6 +21879,31 @@ def wm_suite(vm):
               "from it and back, Alt+F restoring the frame; the window list: PIDs and states, Enter and a click bring a "
               "window to the front, Alt+W closes one and the list follows; the Run window's history brings a line back "
               "(000-APP-0154)", flush=True)
+        # A program that asks for what only the shell lends (260-APP-0185, shell.wit 1.14): the Run line starts agent in
+        # the shell's window, as `run` typed there, not in a window of wm's without the network; with no provider set
+        # it says so there and ends.
+        before = shells("".join(seen))
+        keys("alt-r", "a", "g", "e", "n", "t", "ret", text="[WM] THROUGH THE SHELL: agent: started in the shell's window")
+        until('[SHELL] THE WINDOW MANAGER ASKED TO START "agent": STARTED IN THE SHELL\'S WINDOW')
+        assert "[WM] STARTED agent PID" not in "".join(seen), "agent started by the shell, not by wm"
+        while not shells("".join(seen)) - before:
+            wait('"shell"', lines=0)
+        asked = int((shells("".join(seen)) - before).pop())
+        while asked not in state()[2]:
+            wait()
+        for _ in range(60):
+            rows = inside(asked)
+            said = [row.strip() for row in rows if canon("AGENT: ") in row]
+            if said:
+                break
+            time.sleep(.5)
+        else:
+            raise AssertionError(rows)
+        assert any(canon("run agent") in row for row in rows), rows
+        front(asked)
+        close_shell(asked)
+        print("PASS: wm's Run line starts agent, which asks for the network, in the shell's window as run typed there "
+              f"(shell.wit 1.14, 260-APP-0185); with no provider set it said there: {said[0]}", flush=True)
 
     # The desktop background (000-APP-0047, 000-APP-0050): data/wm.conf says none (the ░ cells as before) or an image
     # (BMP, PNG or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over

@@ -533,6 +533,16 @@ impl Shell {
                     self.note(format_args!("THE WINDOW MANAGER ASKED FOR MIND HUB'S WINDOW: {}", match result { Ok(()) => "STARTED IN THE SHELL'S WINDOW", Err(commands::Error::Busy) => "THE SHELL'S WINDOW IS BUSY", Err(_) => "NOT STARTED" }));
                     let _ = commands::reply_hub_window(call, result);
                 }
+                commands::Request::StartProgram { line } => {
+                    // A program of wm's menu that needs what only the shell lends (shell.wit 1.14, 260-APP-0185): run
+                    // as `run` typed in the shell's window, for the window manager the shell started alone.
+                    let manager = self.managers.contains(&message.sender);
+                    let result = if manager { self.program_window(line.as_str()) } else { Err(commands::Error::Refused) };
+                    self.note(format_args!("THE WINDOW MANAGER ASKED TO START \"{}\": {}", line.as_str(), match result {
+                        Ok(()) => "STARTED IN THE SHELL'S WINDOW", Err(commands::Error::Busy) => "THE SHELL'S WINDOW IS BUSY",
+                        Err(commands::Error::Refused) => "REFUSED: NOT ITS WINDOW MANAGER", Err(commands::Error::Invalid) => "NOT A PROGRAM'S NAME", Err(_) => "NOT STARTED" }));
+                    if self.caller_waits(slot, "START-PROGRAM") { let _ = commands::reply_start_program(call, result); }
+                }
             }
         }
     }
@@ -540,16 +550,34 @@ impl Shell {
     // `improve window` in the shell's window, opened if need be, as typed there: shown after its prompt, run in its
     // session, which lends what improve asks for. Busy while a program runs in the front of that window.
     fn hub_window(&mut self) -> Result<(), commands::Error> {
+        self.in_window(|shell| { let _ = writeln!(shell.term, "{}", HUB_WINDOW); shell.command(HUB_WINDOW.as_bytes()); Ok(()) })
+    }
+
+    // The program `line` names, `<name> [arguments]`, in the shell's window as `run` typed there starts it: a program
+    // on the boot disk alone, never a command, a script or a service (shell.wit 1.14).
+    fn program_window(&mut self, line: &str) -> Result<(), commands::Error> {
+        let (name, args) = line.trim().split_once(' ').map_or((line.trim(), ""), |(n, a)| (n, a.trim()));
+        let service = BOOT_SERVICES.iter().chain(SERVICE_INSTANCES.iter()).any(|s| s.eq_ignore_ascii_case(name));
+        let fits = !name.is_empty() && name.len() <= NAME_MAX && !name.starts_with('-') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !fits || service || args.len() > ARGS_MAX { return Err(commands::Error::Invalid); }
+        self.in_window(|shell| {
+            let _ = writeln!(shell.term, "run {}", line.trim());
+            match shell.start_front(name.as_bytes(), args.as_bytes(), false) {
+                Ok(pid) => { shell.started(pid, name.as_bytes(), false); Ok(()) }
+                Err(error) => { shell.report(error_text(error, false)); Err(commands::Error::Unavailable) }
+            }
+        })
+    }
+
+    // `then` in the shell's window, opened if need be, as typed there; busy while a program runs in its front.
+    fn in_window(&mut self, then: impl FnOnce(&mut Self) -> Result<(), commands::Error>) -> Result<(), commands::Error> {
         let (session, _) = self.open_window(false)?;
         let back = self.active;
         if !self.activate(session) { return Err(commands::Error::Unavailable); }
         let busy = self.focused.is_some() || self.console.is_some();
-        if !busy {
-            let _ = writeln!(self.term, "{}", HUB_WINDOW);
-            self.command(HUB_WINDOW.as_bytes());
-        }
+        let result = if busy { Err(commands::Error::Busy) } else { then(self) };
         self.activate(back);
-        if busy { Err(commands::Error::Busy) } else { Ok(()) }
+        result
     }
 
     // The one `wm` running when this shell starts, which a shell before this one started: it gets the screen again. Its

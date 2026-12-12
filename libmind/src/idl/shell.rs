@@ -4,7 +4,8 @@
 //! (REQUEST_SHELL), and a client gets only what the interface offers: the shell decides which commands it takes, and
 //! asks the user in its own window before one that changes the machine, except the clock its window manager sets (1.3),
 //! the keyboard's layout (1.10) and the machine's name (1.11). A console program's secret line (1.12) comes through a
-//! copy of the client badged for that alone. MIND Hub's window (1.13) starts in the shell's window.
+//! copy of the client badged for that alone. MIND Hub's window (1.13) and a program of the window manager's menu that
+//! needs what only the shell lends (1.14) start in the shell's window.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -14,7 +15,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:shell";
-pub const VERSION: (u8, u8, u8) = (1, 13, 0);
+pub const VERSION: (u8, u8, u8) = (1, 14, 0);
 const MAJOR: usize = 1;
 
 /// Why the shell did not do it: no window broker client, or no memory for the window; (1.1) a command it does not
@@ -295,6 +296,28 @@ pub fn hub_window(endpoint: Endpoint) -> Result<core::result::Result<(), Error>>
     Ok(Ok(()))
 }
 
+/// Starts the program `line` names, `<name> [arguments]`, in the shell's window, opened if need be, as `run` typed
+/// there starts it (1.14, 260-APP-0185, 950-APP-0186): for the window manager the shell started, whose menu or Run
+/// line names a program that asks for what only the shell lends (the network, TLS, SSH, the parser, models, the
+/// block store). The program then gets what the shell lends any program typed there, and asks the user there what
+/// it asks. Only a program on the boot disk: never a shell command, a script or a service. `invalid` for a name
+/// that is empty, longer than 16 bytes, a path or a service's; `refused` for any other client; `busy` while a
+/// program runs in the front of that window; `unavailable` or `no-memory` when the window cannot open, and
+/// `unavailable` when the loader has no program of that name.
+pub fn start_program(endpoint: Endpoint, line: &str) -> Result<core::result::Result<(), Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<240>(line, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 16 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
+}
+
 /// A request to the `shell` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -313,6 +336,7 @@ pub enum Request {
     SetHostname { name: Text<63> },
     SecretLine { prompt: Text<80> },
     HubWindow,
+    StartProgram { line: Text<240> },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -410,6 +434,14 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::HubWindow, Call::words(request, cap)))
         }
+        16 => {
+            let mut copy = [0u8; 242];
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            let line = <Text<240> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::StartProgram { line }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -475,4 +507,8 @@ pub fn reply_secret_line(call: Call, value: core::result::Result<&[u8], Error>) 
 pub fn reply_hub_window(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, 0])
+}
+pub fn reply_start_program(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |_| Some(()))
 }
