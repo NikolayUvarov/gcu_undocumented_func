@@ -860,8 +860,13 @@ fn show_clock(settings: &mut wm::settings::Settings) {
     settings.zone = mind::rtc::zone().minutes();
 }
 fn main(info: &'static BootInfo) {
-    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
+    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\n       wm reef [seconds] [key=value ...]   the aquarium for that long (60 s) with data/wm.conf's keys and these over them, unsaved;\n       its frames a second, the fish and the points drawn every 10 s and in sum, then wm leaves (wm reef 120 aquarium-detail=low)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
     if !holds(SLOT_WINDOW) { mind::println!("[WM] NO WINDOW BROKER CLIENT: START WM FROM THE SHELL"); return; }
+    // `wm reef SECONDS [key=value ...]`: a repeatable run of the aquarium, then wm leaves (000-APP-0180).
+    let run = match wm::reefrun::asked(mind::process::args_str()) {
+        Some(Err(why)) => { mind::println!("[WM] {}", why); return; }
+        asked => asked.and_then(Result::ok),
+    };
     match api::attach(BROKER) {
         Ok(Ok(_)) => {}
         Ok(Err(api::Error::Busy)) => { mind::println!("[WM] ANOTHER WINDOW MANAGER IS ATTACHED"); return; }
@@ -869,7 +874,16 @@ fn main(info: &'static BootInfo) {
     }
     if holds(SLOT_FILE) { mind::fs::use_endpoint(Endpoint(SLOT_FILE)); }
     let Some(own) = Screen::new(info) else { return };
-    let config = read_config();
+    let config = match &run {
+        None => read_config(),
+        Some(run) => {
+            let (config, problems) = wm::reefrun::over(&read_config(), run);
+            for problem in problems { mind::println!("[WM] REEF RUN: {}", problem); }
+            mind::println!("[WM] REEF RUN {} S, data/wm.conf's settings{}{} (not saved)", run.seconds, if run.lines.is_empty() { "" } else { " with " },
+                           run.lines.lines().collect::<Vec<_>>().join("; "));
+            config
+        }
+    };
     // The desk over every screen (177-APP-0094): wm draws it and lends it to the compositor where wm.conf's `desk` says
     // so (`auto`: with more than one screen); else its own screen, which the first shows and the others mirror.
     let mut seen = desk_now();
@@ -910,6 +924,7 @@ fn main(info: &'static BootInfo) {
     let (mut shown_background, mut clock, mut cpu, mut next_pattern, mut next_info): (Vec<bool>, _, Option<(u64, u64)>, usize, usize) = (Vec::new(), mind::rtc::Clock::new(), None, 0, 0);
     let mut last_pattern = mind::time::uptime_ms();
     let mut frame_times = FrameTimes::default();
+    let mut tally = run.as_ref().map(|r| wm::reefrun::Tally::new(r, mind::time::uptime_ms() as usize));
     let mut next_clock = 0usize; // when Settings' date page reads the clock again
     let mut next_country = 0usize; // when Settings' network page reads the station's country again
     let mut next_sound = 0usize; // when its sound page reads the levels again
@@ -944,7 +959,7 @@ fn main(info: &'static BootInfo) {
     }
     mind::println!("[WM] READY {}X{} WINDOWS {}", term.cols(), term.rows(), manager.lives.len());
     // `wm fm, fm data, clock` or `wm fm fm clock`: the programs to start.
-    let args = mind::process::args_str().trim();
+    let args = if run.is_some() { "" } else { mind::process::args_str().trim() };
     let commands: Vec<&str> = if args.contains(',') { args.split(',').map(str::trim).filter(|c| !c.is_empty()).collect() } else { args.split_whitespace().collect() };
     for command in commands {
         let result = launch(command, None);
@@ -1578,6 +1593,17 @@ fn main(info: &'static BootInfo) {
         if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();
         if let Some(began) = frame_began { frame_times.add(after - began, after, &backdrop, free); }
+        // The run's lines, and at its end its sum; then wm leaves as when detached (000-APP-0180).
+        if let (Some(t), Some(scene)) = (tally.as_mut(), backdrop.scene.as_ref()) {
+            if let Some(line) = frame_began.and_then(|began| t.add(after - began, after, scene)) { mind::println!("{}", line); }
+            if t.done(after) {
+                mind::println!("{}", t.summary(after, scene));
+                if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
+                let _ = api::detach(BROKER);
+                mind::println!("[WM] DONE");
+                return;
+            }
+        }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
         let wait = if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
         mind::time::sleep(wait);

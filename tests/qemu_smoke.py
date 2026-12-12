@@ -18597,12 +18597,12 @@ def netbench_suite(args, disk):
 
 
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
-# intelligence's (000-APP-0174), then its colours' (000-APP-0175) and its palette (000-APP-0181).
+# intelligence's (000-APP-0174), then its colours' (000-APP-0175), its palette (000-APP-0181) and its workload's (000-APP-0180).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
                  "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on; "
-                 "aquarium-palette = bright")
+                 "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal")
 # The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), then wm at each boot (000-APP-0178).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off"
 
@@ -20610,6 +20610,14 @@ def reef_check(args, disk):
         vm.keep("reef", vm.screenshot())
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
         vm.logged("RESUMED.", mark)
+        # 000-APP-0180: `wm reef` at the workload's least and its most, 20 s each, and wm leaves by itself.
+        runs = []
+        for keys in ("aquarium-fish-cap=4 aquarium-beams=0 aquarium-detail=low", "aquarium-fish-cap=32 aquarium-beams=100 aquarium-detail=high"):
+            since = len(vm.log)
+            vm.send(f"wm reef 20 {keys}\n")
+            vm.logged("[WM] DONE", since, timeout=120)
+            vm.logged("RESUMED.", since)
+            runs.append((keys, to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", ""))))
     finally:
         vm.close()
     frames = [tuple(map(int, m)) for m in re.findall(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE, (\d+) MS AT MOST, (\d+) FRAMES IN (\d+) S", log)]
@@ -20638,6 +20646,19 @@ def reef_check(args, disk):
     phases = re.findall(r"\[WM\] AQUARIUM SHOWCASE: ([A-Z ]+?)(?: \d+)?\n", log)
     assert args.reef_motion != "showcase" or phases[:4] == ["ANEMONE", "TRAVEL", "TO A FISH", "FISH"], phases
     assert scene[1][7] > 0 and scene[-1][7] + 2 >= scene[1][7], [s[7] for s in scene]  # the free memory, after the first minute, does not fall
+    # Each run: its keys over wm.conf's, a line each 10 s, its sum, the fish within its cap; the least draws fewer points.
+    sums = []
+    for (keys, text), cap in zip(runs, (4, 32)):
+        assert "[WM] REEF RUN 20 S, data/wm.conf's settings with " in text and "[WM] REEF RUN DONE: " in text, text[-3000:]
+        assert all(f"{k.replace('=', ' = ')}" in text.split("[WM] BACKGROUND ", 1)[1].split("\n", 1)[0] for k in keys.split()), text[-3000:]
+        lines = re.findall(r"\[WM\] REEF (\d+) S: (\d+)\.\d\d FRAMES A SECOND, \d+ MS A FRAME ON AVERAGE, \d+ MS AT MOST, (\d+) FISH AT MOST, (\d+) POINTS", text)
+        done = re.search(r"\[WM\] REEF RUN DONE: (\d+) FRAMES IN (\d+) S; (\d+\.\d\d) FRAMES A SECOND, (\d+) MS A FRAME ON AVERAGE, (\d+) MS AT MOST, (\d+) FISH AT MOST, "
+                         r"(\d+) POINTS A FRAME FOR THEM; (.+), (\d+) MS DROPPED", text)
+        assert done and len(lines) >= 2 and int(done[1]) > 0 and int(done[6]) <= cap, (lines, text[-3000:])
+        sums.append(done)
+        print(f"wm reef 20 {keys}: {done[1]} frames in {done[2]} s, {done[3]} frames a second, {done[4]} ms a frame on average, "
+              f"{done[5]} ms at most, {done[6]} fish at most, {done[7]} points a frame for them; {done[8].lower()}, {done[9]} ms dropped", flush=True)
+    assert int(sums[0][7]) < int(sums[1][7]), [s[7] for s in sums]
     assert all(f[2] > 0 for f in frames[1:]), frames
     # Frames drawn in less than half their interval leave room for the 10 a second asked: at least 8 come (a run at
     # 1920 x 1080 drew each in 20 ms and showed 6.7 a second while the next was timed from a late start).
