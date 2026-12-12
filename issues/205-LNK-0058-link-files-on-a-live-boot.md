@@ -1,6 +1,6 @@
 # 205-LNK-0058 — link on a live boot: its files and programs in `ram:link/`, and the hello says they are gone at the next boot
 
-**Type:** `link`, `linkproto`, `mindlink`, `effector485` · **Owner:** `LNK` · **Priority:** P0 · **Status:** in progress (2026-12-11: criteria 1 to 4 met in QEMU on x86 and aarch64; the A733's run left, MOB's) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3, MC-12.4
+**Type:** `link`, `linkproto`, `mindlink`, `effector485` · **Owner:** `LNK` · **Priority:** P0 · **Status:** in progress (2026-12-12: in main, criteria 1–4 reported by LNK, A733 repeat reported by MOB for LNK review) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-10.2, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -47,7 +47,21 @@ Not done here: anything that would make the files outlive the boot, and `data/fi
 
 **Masters from before:** `mindlink` and `effector485` of `main` 71de69692 against `mindlink serve --note`: the note shown as part of the name, `put` and the endpoints as before.
 
-This is evidence for QEMU's emulated FT232 on those configurations only (MC-12.1). Criterion 5, the A733's live boot over effector485, is MOB's after landing; MOB's `codex/205-MOB-0023-a733-live-link` (bb6a4f88c) holds this branch and passed its local ARM ISO suite, and its board image waits for the SD trial (MOB, 2026-12-11 21:27 UTC).
+This is evidence for QEMU's emulated FT232 on those configurations only (MC-12.1).
+
+**2026-12-12, MOB, criterion 5.** After round 228 (22a6170c8, including
+ced675576), MOB repeated the transfer on the Orange Pi 4 Pro running the
+installed fc21ab225 Live image. The trees for `link/src`, `linkproto` and
+`usb_host` match 22a6170c8. The full image predates the merge. On the
+direct xHCI CH340 at 460800 bit/s, Effector485 HELLO 12695 warned that
+files are volatile. PUT, STAT and GET 12696–12698 for
+`mob-0058/postlanding-uptime.elf` in `ram:link/` returned 101400 bytes,
+identical to the source, SHA-256
+`74a0ac93dbe4d821dee2853048f869a6500ac4c4c7223d2981d748f11b350a72`.
+RUN 12699 started PID 41, reported 35 tasks and exited 0 (log 12700).
+[205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) records
+earlier RAM replacement separately. This run covered neither EHCI serial
+nor persistence across boots.
 
 ## Related
 
