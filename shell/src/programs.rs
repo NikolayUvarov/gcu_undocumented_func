@@ -7,7 +7,6 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use mind::abi::{BOOT_FILES, BOOT_SERVICES, BOOT_SLOT_A, BOOT_SLOT_B, NAME_MAX, SERVICE_INSTANCES};
 use mind::fs::File;
 use mind::util::FixedBuf;
-use mind::idl::loader;
 use mind::ipc::Endpoint;
 
 // The slot this boot runs from (BootInfo.boot_slot), and where the programs are once looked for: 0 not yet, 1 the disk
@@ -96,41 +95,39 @@ pub fn show_about(out: &mut Console, name: &str) -> bool {
     match about(name, &mut text) { Some(about) => { let _ = writeln!(out, "{}", about.trim_end()); true } None => false }
 }
 
-/// The most programs `loader.wit`'s `list` gives.
-const LISTED: usize = 128;
-
 /// `list` (programs in columns) or `list -l` (one per line with what it does); `masks` (`a*`, `*mon*`, several
 /// separated by spaces or commas; empty: all) keeps the programs and services whose names match.
 pub fn list(out: &mut Console, long: bool, masks: &str) {
     let wanted = |name: &str| masks.is_empty() || mind::mask::matches(masks, name);
-    let programs = match loader::list(Endpoint::LOADER) { Ok(programs) => programs, Err(_) => { let _ = writeln!(out, "ERROR: CANNOT LIST THE BOOT DISK"); return; } };
-    // Applications only, sorted by name (services are listed below): every one the loader gives (000-APP-0170).
-    let all = programs.as_slice();
-    let mut order = [0u8; LISTED];
-    let mut count = 0;
-    for (i, _) in all.iter().enumerate().filter(|(_, p)| !p.service && wanted(p.name.as_str())) { order[count] = i as u8; count += 1; }
-    let names = &mut order[..count];
-    names.sort_unstable_by(|&a, &b| all[a as usize].name.as_str().cmp(all[b as usize].name.as_str()));
-    let name = |i: &u8| all[*i as usize].name.as_str();
+    // Applications only, read a page at a time through `each_program` (000-KRN-0339, 000-APP-0250).
+    let mut all = alloc::vec::Vec::new();
+    if mind::process::each_program(Endpoint::LOADER, |p| if !p.service && wanted(p.name.as_str()) { all.push(*p); }).is_err() {
+        let _ = writeln!(out, "ERROR: CANNOT LIST THE BOOT DISK");
+        return;
+    }
+    all.sort_unstable_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+    let count = all.len();
 
     if masks.is_empty() {
         let _ = writeln!(out, "PROGRAMS ON DISK ({}): RUN <NAME> [ARGS] [&], OR JUST <NAME> [ARGS].{}", count, if long { "" } else { " LIST -L: WHAT EACH ONE DOES." });
     } else {
         let _ = writeln!(out, "PROGRAMS ON DISK MATCHING {} ({}){}", masks, count, if count == 0 { "." } else { ":" });
     }
-    if all.len() == LISTED { let _ = writeln!(out, "THE LOADER LISTS {} PROGRAMS AT MOST: THE DISK MAY HOLD MORE.", LISTED); }
     if long {
         let mut text = [0u8; 2048];
-        for i in names.iter() { let _ = writeln!(out, "  {:<12} {:>5} KB  {}", name(i), all[*i as usize].size.div_ceil(1024), summary(name(i), &mut text)); }
+        for p in &all {
+            let name = p.name.as_str();
+            let _ = writeln!(out, "  {:<12} {:>5} KB  {}", name, p.size.div_ceil(1024), summary(name, &mut text));
+        }
     } else {
         // Down the columns, as ls does, as many as fit.
-        let width = names.iter().map(|i| name(i).len()).max().unwrap_or(1) + 2;
+        let width = all.iter().map(|p| p.name.as_str().len()).max().unwrap_or(1) + 2;
         let columns = ((out.cols().saturating_sub(2)) / width).clamp(1, 8);
         let rows = count.div_ceil(columns);
         for row in 0..rows {
             let _ = write!(out, "  ");
             for column in 0..columns {
-                if let Some(i) = names.get(column * rows + row) { let _ = write!(out, "{:<w$}", name(i), w = width); }
+                if let Some(p) = all.get(column * rows + row) { let _ = write!(out, "{:<w$}", p.name.as_str(), w = width); }
             }
             let _ = writeln!(out);
         }

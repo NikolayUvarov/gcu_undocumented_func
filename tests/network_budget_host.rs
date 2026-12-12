@@ -278,6 +278,21 @@ mod tests {
         assert!(!attempted_timeout.get(), "work-budget exhaustion is not a failed peer call");
     }
 
+    #[test]
+    fn charged_time_survives_bucket_expiry_without_renewing_credit() {
+        let mut t = turn::Turn::<2>::new();
+        t.begin(0);
+        assert_eq!(t.next(0).unwrap().index, 0);
+        t.finish(27);
+        assert_eq!(t.next(28).unwrap().index, 1);
+        t.begin(51);
+        assert_eq!(t.charged_ms, [27, 23]);
+        t.begin(6000);
+        assert_eq!(t.next(6000).unwrap().remaining_ms, 250);
+        t.finish(6003);
+        assert_eq!(t.charged_ms, [30, 23]);
+    }
+
     fn run_turn(turn: &mut turn::Turn<3>, delays: [u64; 3], visits: &mut Vec<(usize, u64, sys::Result<u64>)>) {
         turn.begin(time::MS.get());
         while let Some(visit) = turn.next(time::MS.get()) {
@@ -578,5 +593,39 @@ mod tests {
         for now in 12..14 { full_turn(now, &mut radio, &mut queued, &mut room, &mut asking); }
         assert_eq!((queued, radio), (50 - QUEUE - 10, 0));
         assert!(!asking.due(14, 10) && asking.due(23, 10), "an ask that found the radio empty with room in the queue: a poll period");
+    }
+}
+
+#[test]
+fn consecutive_full_tcp_frames_share_a_ring_wake_within_a_tick_only() {
+    let mut w = turn::Wake::default();
+    assert!(!w.due(299, false, true));
+    assert!(w.due(300, false, true));
+    for _ in 0..3 {
+        w.queued(1460);
+        assert!(!w.due(0, true, true));
+        assert!(w.deferred());
+    }
+    w.queued(1460);
+    assert!(w.due(0, true, true));
+    assert!(!w.deferred());
+    w.queued(1024);
+    assert!(!w.due(0, true, true));
+    assert!(w.due(1, true, true));
+    assert!(w.due(1, true, true));
+}
+
+#[test]
+fn immediate_control_and_recovery_wakes_even_with_a_partial_batch() {
+    for n in [0, 1, 1023] {
+        let mut w = turn::Wake::default();
+        w.queued(1460);
+        w.queued(n);
+        assert!(w.due(0, true, true));
+        assert!(!w.deferred());
+        w.queued(1460);
+        assert!(w.due(0, true, false));
+        assert!(!w.deferred());
+        assert!(w.due(0, true, false));
     }
 }

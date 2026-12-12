@@ -1,6 +1,6 @@
 # 205-KRN-0352 — The A733's GMAC210 in init: `a733_gmac`'s binding and its narrow grants
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, DMA stop and reattachment, loaded transfers in both directions observed) · **Blocked by:** the gate, in a round of its own (handoff 47); MOB's board rerun with this init (cold check split into [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md)) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, DMA stop and reattachment, loaded transfers in both directions observed) · **Blocked by:** the gate, in a round of its own (handoff 47) (board rerun recorded below, cold check split into [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md)) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -51,7 +51,7 @@ The H616 EMAC's binding is the model: `sun8i_emac` in `init/src/main.rs`, with t
 
 - [ ] The host test as above, failing on `main` before the change.
 - [ ] The QEMU suites unchanged. The new image is in both architectures' image lists, and the handoff's version is refused when it differs (MC-12.4).
-- [ ] On the A733, recorded with the firmware and build IDs:
+- [x] On the A733, recorded with the firmware and build IDs:
   - netstack takes the card, with a DHCP lease;
   - a loaded transfer both ways passes;
   - a restart of `a733_gmac` stops its DMA and brings the link back.
@@ -205,3 +205,12 @@ Two notes, not conditions:
 - A failed `drop_cap` returns its own error in place of the syscfg result. The log keeps the result.
 
 **Left before landing:** the gate, in a round of its own, as handoff 47 changes the loader's handoff; MOB's rerun on the A733 with this init (criterion 3). The cold address is [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md).
+
+### Recheck on the board, 2026-12-12
+
+On [trial 8](205-MOB-0023-a733-boot-and-device-baseline.md#native-live-agent-on-the-a733), init includes e980cdb12 and d4ffb8bdd. Operation 12731
+logged both SYSCFG writes (+0 from 0x8000 to 0x11145, +0x80 from 0
+to 0) with matching readbacks, gigabit at 8.133 s and DHCP at 18.426 s.
+[Operations 12735–12738](205-DRV-0140-the-a733s-gmac-for-native-effector.md#live-agent-under-load)
+cover both TCP directions and the retained-grant DMA stop and ring
+reattachment. The PHY clock was present. The gate remains outstanding.

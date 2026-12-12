@@ -1,0 +1,464 @@
+//! RFC 6265 HTTP State Management (cookies) with strict per-site user consent, `Secure`, `HttpOnly`, `SameSite`,
+//! `__Secure-` / `__Host-` prefix rules, and zero third-party cookie transmission (`255-COM-0008`;
+//! `issues/255-text-web-browser.md` §2).
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+const MAX_COOKIES: usize = 256;
+const MAX_COOKIE_LINE: usize = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SameSite {
+    Strict,
+    Lax,
+    None,
+}
+
+impl SameSite {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "Strict",
+            Self::Lax => "Lax",
+            Self::None => "None",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "strict" => Self::Strict,
+            "none" => Self::None,
+            _ => Self::Lax,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub host_only: bool,
+    pub path: String,
+    pub secure: bool,
+    pub http_only: bool,
+    pub same_site: SameSite,
+    pub expires_unix: Option<u64>,
+    pub persistent: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CookieOutcome {
+    Stored(String),
+    Deleted(String),
+    NeedsConsent { host: String, name: String },
+    Rejected(&'static str),
+}
+
+/// Per-session and per-allowed-site cookie jar. Cookies are OFF by default until a host is explicitly allowed.
+#[derive(Clone, Debug, Default)]
+pub struct CookieJar {
+    allowed_hosts: Vec<String>,
+    cookies: Vec<Cookie>,
+}
+
+impl CookieJar {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_host_allowed(&self, host: &str) -> bool {
+        let h = host.trim().to_ascii_lowercase();
+        self.allowed_hosts.iter().any(|a| a == &h)
+    }
+
+    pub fn allow_host(&mut self, host: &str) {
+        let h = host.trim().to_ascii_lowercase();
+        if !h.is_empty() && !self.allowed_hosts.iter().any(|a| a == &h) {
+            self.allowed_hosts.push(h);
+        }
+    }
+
+    pub fn disallow_host(&mut self, host: &str) {
+        let h = host.trim().to_ascii_lowercase();
+        self.allowed_hosts.retain(|a| a != &h);
+        self.cookies
+            .retain(|c| !(c.domain == h || domain_matches(&h, &c.domain)));
+    }
+
+    pub fn allowed_hosts(&self) -> &[String] {
+        &self.allowed_hosts
+    }
+
+    pub fn cookies(&self) -> &[Cookie] {
+        &self.cookies
+    }
+
+    /// Parses and applies one `Set-Cookie` header value from `(origin_host, request_path, is_https)`.
+    pub fn ingest_set_cookie(
+        &mut self,
+        origin_host: &str,
+        request_path: &str,
+        is_https: bool,
+        raw_header: &str,
+        now_unix: u64,
+    ) -> CookieOutcome {
+        if raw_header.len() > MAX_COOKIE_LINE {
+            return CookieOutcome::Rejected("Set-Cookie exceeds 2048-byte limit");
+        }
+        let host = origin_host.trim().to_ascii_lowercase();
+        if host.is_empty() {
+            return CookieOutcome::Rejected("empty origin host");
+        }
+
+        let mut parts = raw_header.split(';');
+        let Some(name_val) = parts.next() else {
+            return CookieOutcome::Rejected("empty Set-Cookie");
+        };
+        let Some((raw_name, raw_val)) = name_val.split_once('=') else {
+            return CookieOutcome::Rejected("Set-Cookie missing '='");
+        };
+        let name = raw_name.trim();
+        let val = strip_cookie_quotes(raw_val.trim());
+        if name.is_empty() || !valid_cookie_token(name) || !valid_cookie_value(val) {
+            return CookieOutcome::Rejected("invalid cookie name or value bytes");
+        }
+
+        // Enforce consent BEFORE storing anything (`issues/255` §2: kept only for sites the user allows).
+        if !self.is_host_allowed(&host) {
+            return CookieOutcome::NeedsConsent {
+                host,
+                name: String::from(name),
+            };
+        }
+
+        let mut domain_attr: Option<String> = None;
+        let mut path_attr: Option<String> = None;
+        let mut secure = false;
+        let mut http_only = false;
+        let mut same_site = SameSite::Lax;
+        let mut max_age: Option<i64> = None;
+
+        for attr in parts {
+            let trimmed = attr.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (k, v_opt) = match trimmed.split_once('=') {
+                Some((k, v)) => (k.trim().to_ascii_lowercase(), Some(v.trim())),
+                None => (trimmed.to_ascii_lowercase(), None),
+            };
+            match k.as_str() {
+                "secure" => secure = true,
+                "httponly" => http_only = true,
+                "domain" => {
+                    if let Some(d) = v_opt {
+                        let clean = d.trim_start_matches('.').to_ascii_lowercase();
+                        if !clean.is_empty() {
+                            domain_attr = Some(clean);
+                        }
+                    }
+                }
+                "path" => {
+                    if let Some(p) = v_opt {
+                        if p.starts_with('/') && p.bytes().all(|b| (0x20..0x7F).contains(&b) && b != b';') {
+                            path_attr = Some(String::from(p));
+                        }
+                    }
+                }
+                "max-age" => {
+                    if let Some(ma_s) = v_opt {
+                        if let Ok(ma) = ma_s.parse::<i64>() {
+                            max_age = Some(ma);
+                        } else {
+                            return CookieOutcome::Rejected("invalid Max-Age");
+                        }
+                    }
+                }
+                "samesite" => {
+                    if let Some(ss) = v_opt {
+                        same_site = SameSite::parse(ss);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Prefix security rules (RFC 6265bis §4.1.3).
+        if name.starts_with("__Secure-") && (!secure || !is_https) {
+            return CookieOutcome::Rejected("__Secure- cookie requires Secure over HTTPS");
+        }
+        if name.starts_with("__Host-") && (!secure || !is_https || domain_attr.is_some() || path_attr.as_deref() != Some("/")) {
+            return CookieOutcome::Rejected("__Host- cookie requires Secure, no Domain, and Path=/");
+        }
+        if secure && !is_https {
+            return CookieOutcome::Rejected("Secure cookie rejected from non-HTTPS origin");
+        }
+        if same_site == SameSite::None && !secure {
+            return CookieOutcome::Rejected("SameSite=None requires Secure");
+        }
+
+        let (host_only, domain) = match domain_attr {
+            None => (true, host.clone()),
+            Some(d) => {
+                // Reject setting cookies on single-label TLDs (`com`, `org`) unless exact single-label host, or on non-matching domains.
+                if (d != host && (!d.contains('.') || is_ipv4_literal(&host))) || !domain_matches(&host, &d) {
+                    return CookieOutcome::Rejected("Domain attribute does not match origin host");
+                }
+                (false, d)
+            }
+        };
+
+        let path = path_attr.unwrap_or_else(|| default_cookie_path(request_path));
+
+        // Remove any existing cookie with identical `(name, domain, path)`.
+        self.cookies
+            .retain(|c| !(c.name == name && c.domain == domain && c.path == path));
+
+        if let Some(ma) = max_age {
+            if ma <= 0 {
+                return CookieOutcome::Deleted(String::from(name));
+            }
+        }
+
+        let (persistent, expires_unix) = match max_age {
+            Some(ma) => (true, Some(now_unix.saturating_add(ma as u64))),
+            None => (false, None),
+        };
+
+        if self.cookies.len() >= MAX_COOKIES {
+            self.cookies.remove(0);
+        }
+        self.cookies.push(Cookie {
+            name: String::from(name),
+            value: String::from(val),
+            domain,
+            host_only,
+            path,
+            secure,
+            http_only,
+            same_site,
+            expires_unix,
+            persistent,
+        });
+        CookieOutcome::Stored(String::from(name))
+    }
+
+    /// Formats the `Cookie: a=1; b=2` header value for an outgoing request, or `None` if no cookie applies.
+    /// Third-party requests (`initiator_host` on a different site) are strictly refused (`issues/255` §2).
+    pub fn cookie_header_for(
+        &self,
+        req_host: &str,
+        req_path: &str,
+        is_https: bool,
+        initiator_host: Option<&str>,
+        is_top_level_get: bool,
+        now_unix: u64,
+    ) -> Option<String> {
+        let host = req_host.trim().to_ascii_lowercase();
+        if !self.is_host_allowed(&host) {
+            return None;
+        }
+        let cross_site = match initiator_host {
+            None => false,
+            Some(init) => {
+                let ih = init.trim().to_ascii_lowercase();
+                ih != host && !domain_matches(&host, &ih) && !domain_matches(&ih, &host)
+            }
+        };
+        // Never send third-party cookies; only top-level Lax GET navigation may carry Lax cookies across sites.
+        if cross_site && !is_top_level_get {
+            return None;
+        }
+
+        let path = if req_path.is_empty() { "/" } else { req_path.split('?').next().unwrap_or("/") };
+        let mut matched: Vec<&Cookie> = self
+            .cookies
+            .iter()
+            .filter(|c| {
+                if let Some(exp) = c.expires_unix {
+                    if now_unix >= exp {
+                        return false;
+                    }
+                }
+                if c.secure && !is_https {
+                    return false;
+                }
+                if cross_site && c.same_site == SameSite::Strict {
+                    return false;
+                }
+                let domain_ok = if c.host_only {
+                    c.domain == host
+                } else {
+                    domain_matches(&host, &c.domain)
+                };
+                domain_ok && path_matches(path, &c.path)
+            })
+            .collect();
+
+        if matched.is_empty() {
+            return None;
+        }
+        // RFC 6265 §5.4: cookies with longer paths are listed before cookies with shorter paths.
+        matched.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+
+        let mut hdr = String::new();
+        for (idx, c) in matched.iter().enumerate() {
+            if idx > 0 {
+                hdr.push_str("; ");
+            }
+            hdr.push_str(&c.name);
+            hdr.push('=');
+            hdr.push_str(&c.value);
+        }
+        Some(hdr)
+    }
+
+    /// Serializes allowed hosts and non-expired persistent cookies for `SLOT_OWN` `cookies.txt`.
+    pub fn encode_persistent(&self, now_unix: u64) -> String {
+        let mut out = String::new();
+        for h in &self.allowed_hosts {
+            out.push_str(&format!("allow\t{h}\n"));
+        }
+        for c in &self.cookies {
+            if !c.persistent {
+                continue;
+            }
+            if let Some(exp) = c.expires_unix {
+                if now_unix >= exp {
+                    continue;
+                }
+                out.push_str(&format!(
+                    "cookie\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{exp}\n",
+                    c.name,
+                    c.value,
+                    c.domain,
+                    c.host_only as u8,
+                    c.path,
+                    c.secure as u8,
+                    c.http_only as u8,
+                    c.same_site.as_str(),
+                ));
+            }
+        }
+        out
+    }
+
+    pub fn decode_persistent(text: &str, now_unix: u64) -> Self {
+        let mut jar = Self::new();
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            match parts.first().copied() {
+                Some("allow") if parts.len() >= 2 => {
+                    jar.allow_host(parts[1]);
+                }
+                Some("cookie") if parts.len() >= 10 => {
+                    let Ok(exp) = parts[9].parse::<u64>() else { continue };
+                    if now_unix >= exp || jar.cookies.len() >= MAX_COOKIES {
+                        continue;
+                    }
+                    let name = parts[1];
+                    let value = parts[2];
+                    if !valid_cookie_token(name) || !valid_cookie_value(value) {
+                        continue;
+                    }
+                    jar.cookies.push(Cookie {
+                        name: name.to_string(),
+                        value: value.to_string(),
+                        domain: parts[3].to_ascii_lowercase(),
+                        host_only: parts[4] == "1",
+                        path: parts[5].to_string(),
+                        secure: parts[6] == "1",
+                        http_only: parts[7] == "1",
+                        same_site: SameSite::parse(parts[8]),
+                        expires_unix: Some(exp),
+                        persistent: true,
+                    });
+                }
+                _ => {}
+            }
+        }
+        jar
+    }
+}
+
+fn strip_cookie_quotes(s: &str) -> &str {
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn valid_cookie_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes().all(|b| {
+            (0x21..0x7F).contains(&b)
+                && !matches!(
+                    b,
+                    b'(' | b')' | b'<' | b'>' | b'@' | b',' | b';' | b':' | b'\\' | b'"' | b'/' | b'[' | b']' | b'?' | b'=' | b'{' | b'}'
+                )
+        })
+}
+
+fn valid_cookie_value(s: &str) -> bool {
+    s.len() <= 1024
+        && s.bytes()
+            .all(|b| b == 0x21 || (0x23..=0x2B).contains(&b) || (0x2D..=0x3A).contains(&b) || (0x3C..=0x5B).contains(&b) || (0x5D..=0x7E).contains(&b))
+}
+
+fn is_ipv4_literal(host: &str) -> bool {
+    let mut parts = host.split('.');
+    let mut count = 0;
+    for p in &mut parts {
+        if p.parse::<u8>().is_err() {
+            return false;
+        }
+        count += 1;
+    }
+    count == 4
+}
+
+/// RFC 6265 §5.1.3 domain matching.
+pub fn domain_matches(host: &str, cookie_domain: &str) -> bool {
+    if host == cookie_domain {
+        return true;
+    }
+    if is_ipv4_literal(host) {
+        return false;
+    }
+    if host.len() > cookie_domain.len() && host.ends_with(cookie_domain) {
+        let prefix_end = host.len() - cookie_domain.len();
+        return host.as_bytes()[prefix_end - 1] == b'.';
+    }
+    false
+}
+
+/// RFC 6265 §5.1.4 default-path calculation and path matching.
+pub fn default_cookie_path(uri_path: &str) -> String {
+    let p = uri_path.split('?').next().unwrap_or("");
+    if !p.starts_with('/') {
+        return String::from("/");
+    }
+    match p.rfind('/') {
+        Some(0) | None => String::from("/"),
+        Some(idx) => String::from(&p[..idx]),
+    }
+}
+
+pub fn path_matches(request_path: &str, cookie_path: &str) -> bool {
+    if request_path == cookie_path {
+        return true;
+    }
+    if request_path.starts_with(cookie_path) {
+        if cookie_path.ends_with('/') {
+            return true;
+        }
+        if request_path.as_bytes().get(cookie_path.len()) == Some(&b'/') {
+            return true;
+        }
+    }
+    false
+}

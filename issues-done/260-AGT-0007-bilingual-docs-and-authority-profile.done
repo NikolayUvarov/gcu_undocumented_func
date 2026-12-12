@@ -1,0 +1,31 @@
+# 260-AGT-0007 — Bilingual agent documentation (`docs/agents/README_RU.md`, `docs/tools/`) and platform authority profile (`docs/profile/agents.md`) — done
+
+**Type:** documentation & profile (`docs/agents/`, `docs/tools/`, `docs/profile/`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done) and [260-AGT-0006](260-AGT-0006-read-only-subagents-and-mcp-tools.done) done) · **Main task:** [260](../issues/260-ai-agents-on-the-platform.md) · **Roadmap:** track G (user services); Article 8 · **Constitution:** MC-1.6, MC-3.1, MC-3.8, MC-3.9, MC-6.10, MC-6.11, MC-6.12, MC-8.1, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.9
+
+## Problem
+
+- [260](../issues/260-ai-agents-on-the-platform.md)'s documentation acceptance criterion requires entries in `docs/tools/README.md` and `docs/tools/README_RU.md`, a Russian counterpart to `docs/agents/README.md`, and a platform profile page in `docs/profile/` stating the agent module's exact capability bounds, TCB, tested evidence, and non-guarantees once the code exists (`MC-12.1`, `MC-12.2`, `MC-12.3`, `MC-12.9`).
+
+## Plan
+
+1. **Russian guide & tools catalogue (`docs/agents/README_RU.md`, `docs/tools/README.md`, `docs/tools/README_RU.md`):**
+   - Author `docs/agents/README_RU.md` synchronized with `docs/agents/README.md` across `libmind::llm`, `ask`, `agent`, Models API, `count_tokens`, `nnd` (`MC-12.3`), `fetch_url`, `spawn_readers`, HTTPS MCP servers, and format-4 checkpoints / effect journal.
+   - Add section `4.17` (`ask` and `agent`) in `docs/tools/README.md` and `docs/tools/README_RU.md` linking to `docs/agents/` and `docs/profile/agents.md`.
+2. **Platform authority profile (`docs/profile/agents.md`, linked from `docs/profile/README.md`):**
+   - Document `ask` and `agent`'s non-identity with Article 8's "Mind" (`MC-8.1`), slot-by-slot capability envelope and immediate capability drops (`MC-3.1`, `MC-3.4`, `MC-3.8`), permission modes, untrusted data handling (`MC-3.9`, `MC-11.5`), two-phase effect journal & format-4 checkpoint fencing/move (`MC-6.10..6.12`), TCB per statement (`MC-1.6`), empirical host/QEMU evidence without overclaiming proofs (`MC-12.1`, `MC-12.2`), and an explicit "Not provided / not attested" table (`MC-12.3`).
+
+## Acceptance criteria
+
+- `docs/agents/README_RU.md`, `docs/tools/README.md` (§4.17), `docs/tools/README_RU.md` (§4.17), `docs/profile/agents.md`, and `docs/profile/README.md` are written and kept in sync, citing exact `MC-*` clauses and preserving `MC-12.1..12.3` honesty bounds.
+- Every relative Markdown link across all added and modified files resolves cleanly, and host repository checks (`tests/manifest_test.py`, `tests/gate_test.py`, `tests/agent_host.rs`) pass.
+
+## Resolution
+
+Implemented on `agy/260-AGT-0007-docs-and-profile` (2026-12-12):
+- **Created `docs/agents/README_RU.md`** (cross-linked from `docs/agents/README.md`) and **added §4.17** to both `docs/tools/README.md` and `docs/tools/README_RU.md`.
+- **Created `docs/profile/agents.md`** (linked in the top index table of `docs/profile/README.md`) covering the exact capability envelope of `ask` and `agent`, capabilities never held, permission modes, untrusted output handling, `spawn_readers` (`MC-3.8`), MCP authority declarations, two-phase effect journal & format-4 checkpoint fencing/move (`MC-6.10..6.12`), TCB per statement, host/QEMU evidence (`x86-64/QEMU-0`), and an explicit "Not provided / not attested" table (`MC-12.1`, `MC-12.2`, `MC-12.3`).
+- **Verified:** all relative Markdown links verified intact; `tests/manifest_test.py`, `tests/gate_test.py`, and `tests/agent_host.rs` passed.
+
+## Related
+
+[260](../issues/260-ai-agents-on-the-platform.md), [260-AGT-0001](260-AGT-0001-llm-provider-interface.done), [260-AGT-0002](../issues/260-AGT-0002-ask-console-client.md), [260-AGT-0003](../issues/260-AGT-0003-terminal-coding-agent.md), [260-AGT-0004](../issues/260-AGT-0004-models-token-count-nnd-and-webfetch.md), [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done), [260-AGT-0006](260-AGT-0006-read-only-subagents-and-mcp-tools.done).

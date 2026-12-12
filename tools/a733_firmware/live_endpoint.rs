@@ -1,0 +1,34 @@
+//! Check the owner's A733 trial endpoint using the agent's own grammar (205-DRV-0140).
+#[allow(dead_code)]
+#[path = "../../effector/src/config.rs"]
+mod config;
+
+use std::fmt::Write;
+use std::io::{self, Read};
+use std::net::Ipv4Addr;
+
+fn main() -> Result<(), &'static str> {
+    let mut bytes = Vec::new();
+    io::stdin().take(config::FILE_MAX as u64 + 1).read_to_end(&mut bytes).map_err(|_| "cannot read configuration")?;
+    let server = config::Config::parse(&bytes).map_err(|_| "invalid Effector configuration")?;
+    if !server.no_token() {
+        return Err("this Live profile requires a server explicitly configured with token none");
+    }
+    let ip = Ipv4Addr::from(server.address().ok_or("missing server address")?);
+    if matches!(ip.octets()[0], 0 | 224..=255) || ip.is_loopback() {
+        return Err("expected a unicast server address");
+    }
+    let mut out = format!("effector-config 1\nserver {}\n", server.url());
+    for pin in server.pins() {
+        let name = match pin.kind { config::PinKind::Leaf => "leaf", config::PinKind::Spki => "spki" };
+        write!(out, "pin {name}:").unwrap();
+        for byte in pin.digest { write!(out, "{byte:02x}").unwrap(); }
+        out.push('\n');
+    }
+    writeln!(out, "address {ip}\nname {}\nrestart-after {}", server.tls_name(), server.restart_after_s()).unwrap();
+    out.push_str("hostname mind-a733-live\ntoken none\n");
+    config::Config::parse(out.as_bytes()).map_err(|_| "invalid normalized configuration")?;
+    println!("effector {ip} tcp {} 3600 67108864", server.port());
+    print!("{out}");
+    Ok(())
+}
