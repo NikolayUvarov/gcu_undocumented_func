@@ -397,3 +397,16 @@ wm Settings and its stored configuration, with explicit validation and defaults.
   when switched off. Please return a commit and settings for MOB's HDMI check.
   MOB handles the Ubuntu prototype separately. Its numeric ranges need not
   override the native renderer's simulation limits.
+
+## `effector status`: where the Effector services keep their state, and whether it is volatile (from `EFF`, 2026-12-12, for [205-EFF-0042](205-EFF-0042-the-effector-services-state-on-a-live-boot.md))
+
+**Recorded by:** `EFF`. **For:** 205-KRN-0353 (MOB's A733 Live boot), whose point 4 asks the services to say that their state is volatile in `effector status` too.
+
+- **What is there:** `effector.wit` 2.1's `state` (205-EFF-0042). The gateway answers any client with `{volatile, directory}`, its private directory: `system/effector_gw` on a disk, `ram:system/effector_gw` on a live boot.
+- **What is asked:** an `effector status` in the shell (beside `effector policy`, `shell/src/policyctl.rs`). Through the owner's client in `SLOT_EFFECTOR` it shows:
+  - `STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)`, or `STATE: KEPT IN system/effector_gw`;
+  - `THE GATEWAY DOES NOT RUN` when no mode is on.
+
+  The agent's own directory follows the same rule (`ram:system/effector` on a live boot).
+- **A check:** the shell's host test, or the live ISO check that MOB and EFF run (205-EFF-0042), reads the line.
+
