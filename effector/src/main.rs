@@ -1504,11 +1504,17 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
         Some(Err(e)) => fail(format_args!("CONFIGURATION REFUSED AT LINE {}: {:?}", e.line, e.kind)),
         None => fail(format_args!("CANNOT READ {}", conf)),
     };
-    let dir = if service { fs::use_scope(Endpoint(SLOT_VFS), ""); String::from(state.unwrap_or(SESSION_DIR)) } else { dir };
+    // The paths stay `system/effector/…`; on a live boot the private client asks the RAM disk for them, as link's
+    // client does for its files (205-KRN-0346).
+    let dir = if service {
+        match state { Some(_) => fs::use_scope_at(Endpoint(SLOT_VFS), "", "ram:"), None => fs::use_scope(Endpoint(SLOT_VFS), "") }
+        String::from(SESSION_DIR)
+    } else { dir };
     // Volatile: gone at the next boot, so no replay, no update kept and no identity across boots is claimed (MC-12.3).
     let volatile = state.is_some();
+    let place = String::from(state.unwrap_or(&dir));
     if volatile {
-        mind::println!("EFFECTOR: THE STATE IS VOLATILE IN {}, GONE AT THE NEXT BOOT: NO ANSWER REPLAYED, NO UPDATE KEPT AND NO IDENTITY ACROSS BOOTS", dir);
+        mind::println!("EFFECTOR: THE STATE IS VOLATILE IN {}, GONE AT THE NEXT BOOT: NO ANSWER REPLAYED, NO UPDATE KEPT AND NO IDENTITY ACROSS BOOTS", place);
     }
     let hostname = String::from(config.hostname());
     let mut agent = Box::new(Agent { config, token: String::new(), agent_id: String::new(), own_hostname: hostname.clone(), hostname, dir, volatile, connection: None, reconnect_at: 0, reconnect_ms: 1000, body: Vec::new(), activation_noted: false, activated: false,
@@ -1524,8 +1530,8 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     if service && !agent.config.no_token() && kept.as_deref().and_then(config::token).is_none() {
         if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT PRIVATE TOKEN; FALLBACK FILES NOT CHANGED")); }
         let written = File::open_mode(&agent.path("token"), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).and_then(|mut f| { f.write_at(0, agent.token.as_bytes())?; f.write_at(agent.token.len(), b"\n")?; f.flush() });
-        if written.is_err() { fail(format_args!("CANNOT KEEP THE TOKEN IN {}", agent.dir)); }
-        mind::println!("EFFECTOR: THE TOKEN IS KEPT IN {}; THE OWNER MAY REMOVE {}/token", agent.dir, OWNER_DIR);
+        if written.is_err() { fail(format_args!("CANNOT KEEP THE TOKEN IN {}", place)); }
+        mind::println!("EFFECTOR: THE TOKEN IS KEPT IN {}; THE OWNER MAY REMOVE {}/token", place, OWNER_DIR);
     }
     let id_path = agent.path("agent_id");
     // An identity copied from another machine is set aside, and the owner's agent_id with it (750-EFF-0017).
@@ -1539,7 +1545,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
             let written = File::open_mode(&id_path, MODE_WRITE | MODE_CREATE).and_then(|mut f| { f.write_at(0, id.as_bytes())?; f.write_at(id.len(), b"\n")?; f.flush() });
             if written.is_err() { fail(format_args!("CANNOT WRITE {}", id_path)); }
             agent.agent_id = String::from(id);
-            mind::println!("EFFECTOR: AGENT ID {} FROM {}/agent_id, KEPT IN {}", id, OWNER_DIR, agent.dir);
+            mind::println!("EFFECTOR: AGENT ID {} FROM {}/agent_id, KEPT IN {}", id, OWNER_DIR, place);
         }
         None => {
             if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
