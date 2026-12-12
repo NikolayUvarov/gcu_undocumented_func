@@ -121,6 +121,7 @@ USER_CRATES=(
     "download:download:download.elf"
     "get:get:get.elf"
     "ask:ask:ask.elf"
+    "agent:agent:agent.elf"
     "telnet:telnet:telnet.elf"
     "sshc:sshc:sshc.elf"
     "windows:windows:windows.elf"

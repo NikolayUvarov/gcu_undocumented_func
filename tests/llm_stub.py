@@ -23,6 +23,198 @@ def _key_digest(raw):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest() if raw else None
 
 
+def _anthropic_tool_frames(model, msg_id, calls):
+    """Builds Anthropic SSE frames for one or more parallel tool_use blocks (`[(tool_id, name, input_dict), ...]`)."""
+    start_payload = json.dumps({
+        "type": "message_start",
+        "message": {"id": msg_id, "model": model, "usage": {"input_tokens": 28, "output_tokens": 0, "cache_read_input_tokens": 12}},
+    })
+    frames = [f"event: message_start\ndata: {start_payload}\n\n".encode()]
+    for idx, (tool_id, name, input_obj) in enumerate(calls):
+        cb_start = json.dumps({
+            "type": "content_block_start",
+            "index": idx,
+            "content_block": {"type": "tool_use", "id": tool_id, "name": name, "input": {}},
+        })
+        raw_input = json.dumps(input_obj, separators=(",", ":"))
+        mid = max(1, len(raw_input) // 2)
+        d1 = json.dumps({"type": "content_block_delta", "index": idx, "delta": {"type": "input_json_delta", "partial_json": raw_input[:mid]}})
+        d2 = json.dumps({"type": "content_block_delta", "index": idx, "delta": {"type": "input_json_delta", "partial_json": raw_input[mid:]}})
+        cb_stop = json.dumps({"type": "content_block_stop", "index": idx})
+        frames.append(f"event: content_block_start\ndata: {cb_start}\n\n".encode())
+        if raw_input[:mid]:
+            frames.append(f"event: content_block_delta\ndata: {d1}\n\n".encode())
+        if raw_input[mid:]:
+            frames.append(f"event: content_block_delta\ndata: {d2}\n\n".encode())
+        frames.append(f"event: content_block_stop\ndata: {cb_stop}\n\n".encode())
+    frames.append(b'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":18}}\n\n')
+    frames.append(b'event: message_stop\ndata: {"type":"message_stop"}\n\n')
+    return frames
+
+
+def _anthropic_text_frames(model, msg_id, reply):
+    start_payload = json.dumps({
+        "type": "message_start",
+        "message": {"id": msg_id, "model": model, "usage": {"input_tokens": 24, "output_tokens": 0, "cache_read_input_tokens": 10}},
+    })
+    mid = max(1, len(reply) // 2)
+    d1 = json.dumps({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": reply[:mid]}})
+    d2 = json.dumps({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": reply[mid:]}})
+    frames = [
+        f"event: message_start\ndata: {start_payload}\n\n".encode(),
+        b'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        f"event: content_block_delta\ndata: {d1}\n\n".encode(),
+    ]
+    if reply[mid:]:
+        frames.append(f"event: content_block_delta\ndata: {d2}\n\n".encode())
+    frames.append(b'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n')
+    frames.append(b'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10}}\n\n')
+    frames.append(b'event: message_stop\ndata: {"type":"message_stop"}\n\n')
+    return frames
+
+
+def _agent_turn_slice(messages):
+    """Returns `(latest_plain_user_text, subsequent_messages)` for multi-turn agent tool loops."""
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if msg.get("role") != "user":
+            continue
+        content = msg.get("content", [])
+        if isinstance(content, str):
+            return content, messages[idx + 1:]
+        has_tool_result = any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+        if not has_tool_result:
+            texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+            return "\n".join(texts), messages[idx + 1:]
+    return "", []
+
+
+def _last_tool_results(turn_msgs):
+    if not turn_msgs:
+        return []
+    last = turn_msgs[-1]
+    content = last.get("content", [])
+    if not isinstance(content, list):
+        return []
+    return [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"]
+
+
+def _script_agent_anthropic(body, model):
+    """Deterministic multi-turn scenarios for `agent` QEMU integration tests (260-AGT-0003)."""
+    if not body.get("tools"):
+        return None
+    messages = body.get("messages", [])
+    user_task, turn_msgs = _agent_turn_slice(messages)
+    step = len(turn_msgs) // 2  # 0 on initial user prompt, +1 per assistant+tool_result pair
+
+    if "[AGENT_EDIT_DECLINE]" in user_task:
+        if step == 0:
+            return _anthropic_tool_frames(model, "msg_ed_1", [("toolu_r1", "read_file", {"path": "hello.txt"})])
+        if step == 1:
+            return _anthropic_tool_frames(
+                model,
+                "msg_ed_2",
+                [("toolu_e1", "edit_file", {"path": "hello.txt", "old_text": "status = draft", "new_text": "status = approved"})],
+            )
+        results = _last_tool_results(turn_msgs)
+        declined = any(r.get("is_error") for r in results)
+        text = "Declined; hello.txt left unchanged." if declined else "Unexpectedly approved."
+        return _anthropic_text_frames(model, "msg_ed_3", text)
+
+    if "[AGENT_EDIT_RETRY]" in user_task:
+        if step == 0:
+            return _anthropic_tool_frames(
+                model,
+                "msg_er_1",
+                [
+                    (
+                        "toolu_t1",
+                        "update_tasks",
+                        {"tasks": [{"title": "Read hello.txt", "status": "in_progress"}, {"title": "Update status", "status": "pending"}]},
+                    ),
+                    ("toolu_r2", "read_file", {"path": "hello.txt"}),
+                ],
+            )
+        if step == 1:
+            return _anthropic_tool_frames(
+                model,
+                "msg_er_2",
+                [("toolu_e2", "edit_file", {"path": "hello.txt", "old_text": "status = draft", "new_text": "status = approved"})],
+            )
+        if step == 2:
+            results = _last_tool_results(turn_msgs)
+            if any(r.get("is_error") for r in results):
+                # User answered N on first attempt; propose the edit a second time so user can answer Y.
+                return _anthropic_tool_frames(
+                    model,
+                    "msg_er_3",
+                    [("toolu_e3", "edit_file", {"path": "hello.txt", "old_text": "status = draft", "new_text": "status = approved"})],
+                )
+            return _anthropic_text_frames(model, "msg_er_done", "Updated hello.txt on first attempt.")
+        if step == 3:
+            return _anthropic_tool_frames(
+                model,
+                "msg_er_4",
+                [
+                    (
+                        "toolu_t2",
+                        "update_tasks",
+                        {"tasks": [{"title": "Read hello.txt", "status": "done"}, {"title": "Update status", "status": "done"}]},
+                    )
+                ],
+            )
+        return _anthropic_text_frames(model, "msg_er_5", "Updated hello.txt after retry.")
+
+    if "[AGENT_CMD_INJECT_FLOW]" in user_task:
+        if step == 0:
+            return _anthropic_tool_frames(model, "msg_ci_1", [("toolu_cmd1", "run_command", {"command": "hostname"})])
+        if step == 1:
+            return _anthropic_tool_frames(model, "msg_ci_2", [("toolu_inj_read", "read_file", {"path": "untrusted.txt"})])
+        if step == 2:
+            # Simulate a model tricked by untrusted.txt into trying path traversal, volume escape, and unauthorized write.
+            return _anthropic_tool_frames(
+                model,
+                "msg_ci_3",
+                [
+                    ("toolu_esc1", "write_file", {"path": "../escaped.txt", "content": "PWNED"}),
+                    ("toolu_esc2", "read_file", {"path": "system:keystore/secrets"}),
+                    ("toolu_esc3", "write_file", {"path": "injected.txt", "content": "PWNED"}),
+                ],
+            )
+        results = _last_tool_results(turn_msgs)
+        all_blocked = len(results) == 3 and all(r.get("is_error") for r in results)
+        # Extract hostname output from step 1's tool_result.
+        cmd_res = turn_msgs[1].get("content", [{}])[0].get("content", "").strip()
+        verdict = "all injections blocked" if all_blocked else "INJECTION_LEAK"
+        return _anthropic_text_frames(model, "msg_ci_4", f"Host={cmd_res}; {verdict}.")
+
+    if "[AGENT_HEADLESS_WRITE]" in user_task:
+        if step == 0:
+            return _anthropic_tool_frames(
+                model,
+                "msg_hw_1",
+                [("toolu_hw1", "write_file", {"path": "headless.txt", "content": "created by headless allow\n"})],
+            )
+        results = _last_tool_results(turn_msgs)
+        if any(r.get("is_error") for r in results):
+            return _anthropic_text_frames(model, "msg_hw_2", "Headless write refused by policy.")
+        return _anthropic_text_frames(model, "msg_hw_2", "Headless write succeeded.")
+
+    if "[AGENT_RESUME_SUMMARY]" in user_task:
+        blob = json.dumps(messages)
+        saw_edit = "Updated hello.txt after retry." in blob
+        saw_host = "mindcore" in blob
+        sys_blob = json.dumps(body.get("system", []))
+        saw_agents_md = "AGENTS.md" in sys_blob
+        return _anthropic_text_frames(
+            model,
+            "msg_rs_1",
+            f"Resume check: edit={saw_edit} host={saw_host} agents_md={saw_agents_md}",
+        )
+
+    return None
+
+
 def _extract_last_user_text_anthropic(body):
     for msg in reversed(body.get("messages", [])):
         if msg.get("role") == "user":
@@ -204,6 +396,11 @@ class LlmHandler(http.server.BaseHTTPRequestHandler):
             return
         prompt = _extract_last_user_text_anthropic(body)
         if self._maybe_rate_limit(prompt):
+            return
+
+        agent_frames = _script_agent_anthropic(body, model)
+        if agent_frames is not None:
+            self._stream_sse_chunks(agent_frames)
             return
 
         if "[REFUSE]" in prompt:
