@@ -1,6 +1,6 @@
 # 100005-MOB-0027 — The POCO C40 (JLQ JR510): how its bootloader boots, and a probe for its screen
 
-**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P2 · **Status:** in progress (2026-12-12: U-Boot runs from `boot_a` and returns to fastboot by itself; the microSD does not answer yet) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P2 · **Status:** in progress (2026-12-12: U-Boot runs from `boot_a`, reads the microSD and returns to fastboot by itself; MIND's loader from the card not tried yet) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -202,7 +202,7 @@ Ways to make it safe:
 - [x] The path to MIND's EFI loader is recommended, with its unknowns.
 - [x] U-Boot runs from `boot_a` on the phone: its console on the D32 layer, the memory and reserved ranges from the bootloader's tree.
 - [x] U-Boot returns the phone to fastboot by itself (the reboot reason; Volume Down not tried yet).
-- [ ] U-Boot reads the microSD card.
+- [x] U-Boot reads the microSD card.
 - [ ] U-Boot starts MIND's `/EFI/BOOT/BOOTAA64.EFI` from the card.
 
 ## Related
@@ -343,3 +343,53 @@ Run 3 (`62e4bb9e…`) ran at 09:41–09:43 UTC and came back to fastboot by itse
 - a summary of the card (`mmc info` and the partitions, or "the card did not answer") under the facts during the 60 s countdown.
 
 It ran once unseen (09:45–09:47 UTC), came back to fastboot, and waits there to be run again while the screen is photographed.
+
+## Run on the phone (2026-12-12, run 5): the microSD reads
+
+Run 4's image (`13d3e160…`) was started from fastboot at 09:48:33 UTC. The maintainer photographed the screen (six photos, kept privately) and saw nothing unusual on the phone. The card was the 16 GB card in the tray, as it came.
+
+**What the screen showed:**
+- **PMIC slave 0, peripheral 0x55:** type 6, subtype 9. Registers 0x40, 0x41 and 0x46 read 0, so run 2's writes are undone; run 3 or 4 put them back.
+- **The card's bring-up:**
+  - CMD0, then CMD8 `000001aa` answered `000001aa`: an SD 2.0 card;
+  - CMD55/ACMD41 `40300000` pairs, with the OCR going from `00ff8000` to ready;
+  - then the card clock went to 25 MHz (divider 31).
+- **`mmc info`:**
+  - `Name: APPSD`, SD 2.0, high capacity, 14.6 GiB;
+  - 4-bit bus at 25 MHz, `Mode: SD High Speed (50MHz)`.
+- **The partition table:** DOS. Part 1 starts at sector 31048, is 30592824 sectors long, type 0x0C, boot flag set, ID `1044573f-01`.
+- The card has no `/EFI/BOOT/BOOTAA64.EFI`. U-Boot counted down 60 s and reset, and the phone came back to fastboot by itself.
+
+So, on this phone and this card, the sd0 host works with:
+- top_crg's divider for the clock;
+- hblk's reset released;
+- PM6125 slave 1 L22 at 2.95 V;
+- the stock pins;
+- PIO transfers.
+
+This is evidence for this configuration only (MC-12.1).
+
+**Next:** MIND's aarch64 image on this card, written by the maintainer on LEG9. U-Boot starts its `BOOTAA64.EFI` from `mmc 0:1` and gives it:
+- a GOP on the D32 layer;
+- the EFI memory map with the reserved ranges;
+- its tree: GICv3 at 0x30800000/0x30840000, the arch timer, PSCI over SMC, the eight CPUs, the `simple-framebuffer` and every reserved range as no-map.
+
+MIND has no driver for this SD host. Its kernel is expected to stop once it looks for its boot volume.
+
+**MIND's image for the card:**
+- built from `origin/main` `fa0c37725` with `04_make_usb_image_aarch64.sh`;
+- `mind-core-usb-aarch64.img`, 729808896 bytes, SHA-256 `1032be1b…`;
+- MBR: part 1 is the FAT16 EFI system partition (type 0xEF, 503 MiB), part 2 the log (0x0E), part 3 the store (0x7F).
+
+It is staged with its MANIFEST in `C:\common_virtual\Culture\mind-images\poco-c40-fa0c37725\` for `build-and-write.sh --image`.
+
+**In QEMU,** U-Boot ran MIND's `BOOTAA64.EFI` from that image. The image was mapped as a RAM disk with `blkmap` (a test build only, not the phone's). Behind it:
+- MIND's kernel started at EL1, having left EL2 itself;
+- it drew on the 720x1650 framebuffer at 0xA0000000 and read U-Boot's tree (8192 bytes);
+- it reached `INIT STARTED`.
+
+QEMU only (MC-12.1): QEMU has no GIC at the phone's addresses.
+
+**Run 6's U-Boot** (`79473e3d…`, image `664ecafb…`) is in `boot_a` and has not run yet:
+- the reserved-memory nodes in the OS's tree are named without the bootloader's '@';
+- the one-time undo of run 2's PMIC writes is gone. Run 5 read those registers back at 0.
