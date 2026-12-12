@@ -1,12 +1,16 @@
 # Orange Pi 4 Pro A733: bring-up state
 
-**Date:** 2026-12-10 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Date:** 2026-12-12 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 This is a bring-up record, not a supported-platform profile. **MIND reached
 the HDMI shell, reported all eight CPUs online through Effector's USB cable,
 and kept that console after a usb_host restart on 2026-12-10.**
 The full handoff contract, UART trace and remaining native peripherals are unqualified.
-The bench currently runs vendor Ubuntu 1.0.6, Linux 5.15.147-sun60iw2, from SD.
+The baseline Ubuntu is vendor 1.0.6, Linux 5.15.147-sun60iw2, from SD.
+On 2026-12-12 the installed MIND Live candidate starts at 3440x1440 and
+obtains native Ethernet DHCP without a manual driver replacement; see
+205-DRV-0140 for exact hashes and traffic results. USB serial works on xHCI;
+EHCI serial, a normal network Effector session and native NVMe remain open.
 
 ## Observed Linux baseline
 

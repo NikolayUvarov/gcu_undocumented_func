@@ -21,7 +21,7 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 - [ ] Cable removal and reconnection, and a driver restart with no stale DMA ownership.
 - [ ] Then an update and recovery run on the A733 with exact firmware, kernel and driver IDs. No deadline or heartbeat check is relaxed.
 
-## Progress — 2026-12-12
+## Initial implementation checkpoint — 2026-12-12 (superseded by native results below)
 
 The first `a733_gmac` service builds for AArch64. Its independent normal
 descriptor rings, bounded reset/MDIO lifecycle and `net.wit` frame ring
@@ -38,7 +38,7 @@ of driver 0f8741b48. No native RX, TX or DHCP acceptance criterion is checked ye
 - [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md): the inventory.
 - `issues/requests-DRV.md`: MOB's request, now numbered here.
 
-The init integration is now delegated as 205-KRN-0352. Its exact tree binding, boot-image registration and isolated grants are implemented on this branch; native DHCP/traffic validation is still pending. A per-board `local-mac-address` in the private DT is accepted, without an address compiled into the driver.
+The init integration is delegated as 205-KRN-0352. Its exact tree binding, boot-image registration and isolated grants are implemented on this branch; native DHCP/traffic results are recorded below. A per-board `local-mac-address` in the private DT is accepted, without an address compiled into the driver.
 
 ### Native diagnosis, 2026-12-12
 
@@ -80,5 +80,33 @@ pin check was disabled.
 Cable reconnection, longer load, a network Effector heartbeat and update/
 rollback remain open. The current Live root is read-only: native Effector's
 private journal needs a writable scope before its normal service can run.
-The installed ISO still contains the earlier driver; persisting the tested
-PHY fix into the next boot image is outstanding at this checkpoint.
+At that checkpoint the installed ISO still contained the earlier driver;
+the following repeat-boot result supersedes that limitation.
+
+### Persisted image and repeat boot — 2026-12-12 00:17 UTC
+
+The guarded installer wrote ISO
+`88d375da45913f8d093773a500954cb8ff9393ea5704e5659da6b79f430e4045`
+to the reserved NVMe p3, checked its full readback and unchanged GPT, and
+provisioned a fresh random seed on the board only. The SD Ubuntu root and
+its fallback boot path were preserved. Operations 186/187/188 installed,
+armed and rebooted it; this is still firmware-loaded Live RAM, not native NVMe.
+
+The default driver (no diagnostics) is 92ac1eed6, ELF
+`1106025b00147116079d999d354984cb62562baa5b0f5022b7d040027a79c6fa`.
+Init is `98e08f6862967a3f332792b8bd057959639f333fbddfb044fe44ff99f2f1a51e`
+(the corrected build stamp; source as 665cf9bb2), kernel and firmware as above.
+Without a hot replacement, operation 12298 records PHY A012/27/0c reset to
+00c8/e810/8000, corrected and read back at 4.629 s, link 1000/full at 6.653 s,
+and DHCP 192.168.2.224 at 16.720 s. Operation 12297 independently reads that
+address. GOP remains 3440x1440. No physical power removal was performed.
+
+The subsequent 120-second incoming ping run received 1199/1200 packets of
+1472 bytes: only sequence 1 was absent; sequences 2 through 1200 all arrived.
+RTT min/mean/max was 2.040/10.953/17.888 ms. The cause of the first loss is
+not established; do not report this run as zero loss. Exact receipts, images'
+metadata and ping output are archived under
+`D:/OrangePi4/mind-port-20261209/native-network-display-20261212/`.
+Physical cable reconnection, normal network Effector and update/recovery
+acceptance criteria remain open. The private Live scope request is recorded
+in `issues/requests-KRN.md` and announced to KRN/EFF at 00:12 UTC.

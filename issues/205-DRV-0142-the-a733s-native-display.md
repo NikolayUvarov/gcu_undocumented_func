@@ -80,8 +80,8 @@ monitor's 256-byte EDID. Native receipt e485-6b1c7fd5-12261 records both GOP
 outputs as 3440x1440, stride 3440, BGR at fc000000, and the loader choosing
 the monitor's preferred mode. The compositor reports the same dimensions;
 `screen modes` independently reports 3440x1440 in use. Effector485 remains
-responsive and wm was started from the shell (PID 42). Visual confirmation
-from the maintainer is pending. This establishes the boot selection on this
+responsive and wm was started from the shell (PID 42). The maintainer confirmed the normal, full-screen, unstretched image on
+2026-12-12. This establishes the boot selection on this
 monitor, not general mode support, hot-plug or vblank flipping.
 
 ## Related
