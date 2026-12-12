@@ -82,7 +82,7 @@ fn complete(screen: &mut Screen) {
             let own = screen::LINES.iter().flat_map(|(names, _)| names.iter()).chain(screen::SHELL_ONLY.iter());
             found.extend(own.map(|n| (String::from(*n), false)));
         }
-        if let Ok(programs) = loader::list(Endpoint::LOADER) { found.extend(programs.as_slice().iter().filter(|p| !p.service).map(|p| (String::from(p.name.as_str()), false))); }
+        let _ = mind::process::each_program(Endpoint::LOADER, |p| if !p.service { found.push((String::from(p.name.as_str()), false)); });
         word
     };
     let names: Vec<(&str, bool)> = found.iter().map(|(n, d)| (n.as_str(), *d)).collect();
@@ -167,11 +167,14 @@ fn shell_line(screen: &mut Screen, line: &str) {
 }
 
 fn list(screen: &mut Screen) {
-    let Ok(programs) = loader::list(Endpoint::LOADER) else { screen.say("list: the loader does not answer", Kind::Error); return };
-    let mut names: Vec<&str> = programs.as_slice().iter().filter(|p| !p.service).map(|p| p.name.as_str()).collect();
+    let mut names: Vec<String> = Vec::new();
+    if mind::process::each_program(Endpoint::LOADER, |p| if !p.service { names.push(String::from(p.name.as_str())); }).is_err() {
+        screen.say("list: the loader does not answer", Kind::Error);
+        return;
+    }
     names.sort_unstable();
     let mut line = String::new();
-    for name in names {
+    for name in &names {
         if line.len() + 14 > 78 { screen.say(&line, Kind::Note); line.clear(); }
         line.push_str(&format!("{:<14}", name));
     }

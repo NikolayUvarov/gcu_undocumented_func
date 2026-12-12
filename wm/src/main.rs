@@ -141,7 +141,8 @@ struct Programs { pending: Vec<String>, found: Vec<(String, ProgramKind)>, since
 
 impl Programs {
     fn new() -> Self {
-        let pending = loader::list(Endpoint::LOADER).map(|list| list.as_slice().iter().filter(|p| !p.service).map(|p| String::from(p.name.as_str())).collect()).unwrap_or_default();
+        let mut pending = Vec::new();
+        let _ = mind::process::each_program(Endpoint::LOADER, |p| if !p.service { pending.push(String::from(p.name.as_str())); });
         Self { pending, found: Vec::new(), since: mind::time::uptime_ms() }
     }
     // Looks at up to `count` more; true when the last one was looked at.
