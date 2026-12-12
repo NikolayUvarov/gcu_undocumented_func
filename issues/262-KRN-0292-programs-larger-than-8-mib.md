@@ -1,6 +1,6 @@
 # 262-KRN-0292 — Programs larger than 8 MiB: `IMAGE_MAX` 512 MiB (ABI 40)
 
-**Type:** kernel, loader, ABI · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** in progress (step 1 in `main` since round 183, c2318c10b3, 2026-11-28; step 2 waits in `requests-KRN.md`) · **Blocked by:** — · **Main task:** [262](262-model-runtime-on-the-machines-full-hardware.md), and [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) · **Constitution:** MC-3.3, MC-3.13, MC-5.1, MC-12.4
+**Type:** kernel, loader, ABI · **Owner:** `KRN` (the kernel session) · **Priority:** P1 · **Status:** in progress (step 1 in `main` since round 183, c2318c10b3, 2026-11-28; step 2 is [262-KRN-0356](262-KRN-0356-large-images-shared-and-in-pieces.md), and APP's part 2 is 650-KRN-0354, 650-KRN-0355 and 264-KRN-0358, 2026-12-12) · **Blocked by:** — · **Main task:** [262](262-model-runtime-on-the-machines-full-hardware.md), and [264](264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) · **Constitution:** MC-3.3, MC-3.13, MC-5.1, MC-12.4
 
 ## Problem
 

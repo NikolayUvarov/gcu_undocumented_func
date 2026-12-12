@@ -183,7 +183,56 @@ pub struct Fish {
     pub hunger: F, pub prey: Option<(i64, u8)>, pub stare: F,
     /// The way the steering model last wanted it to swim, in the world (000-APP-0174); None, its rules steer it.
     pub steer: Option<V3>,
+    /// A long fish's spine (000-APP-0177): a turn of its head travels down it as it swims; straight for the others.
+    pub spine: Spine,
     pub rng: Rng,
+}
+
+/// The joints of a long fish's spine, head to tail, each a sixteenth of its length.
+pub const JOINTS: usize = 16;
+/// The most a joint turns from the one before it and from the head (turns); the joints a turn travels down a second
+/// even while the fish is still; and how far a long fish's head turns as it swims its length (turns), beside a slow
+/// turn on the spot: no sharper than its spine can follow.
+const BEND: F = q!(0.04);
+const MOST: F = q!(0.2);
+const CREEP: F = q!(2.0);
+const TURN_A_LENGTH: F = q!(0.2);
+const TURN_STILL: F = q!(0.03);
+
+/// Each joint's heading and pitch against the head's (turns): where the head pointed when the fish was that far back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Spine { pub yaw: [F; JOINTS], pub pitch: [F; JOINTS] }
+
+impl Spine {
+    /// One step: the head turned by `dyaw` and `dpitch` (turns) and the fish swam `swum` of its length. Each joint keeps
+    /// its way while the head turns, then takes the way of the joint before it as far as the fish swam in joints, from
+    /// the tail up, so a turn reaches the tail when the fish has swum its length, and slowly while it is still.
+    pub fn follow(&mut self, dyaw: F, dpitch: F, swum: F) {
+        let f = (swum.max(0) * JOINTS as F + mul(CREEP, STEP)).min(ONE);
+        for (offs, d) in [(&mut self.yaw, dyaw), (&mut self.pitch, dpitch)] {
+            for k in (0..JOINTS).rev() {
+                let before = if k == 0 { 0 } else { offs[k - 1] - d };
+                let o = offs[k] - d;
+                offs[k] = o + mul(before - o, f);
+            }
+            // then bounded from the head down: each joint within its bend of the one before it, and of the head
+            let mut before = 0;
+            for o in offs.iter_mut() { *o = (*o).clamp(before - BEND, before + BEND).clamp(-MOST, MOST); before = *o; }
+        }
+    }
+
+    /// Where the spine puts the body's point `s` along it (body lengths from the snout, beyond 1 the last joint's way),
+    /// against a straight body `length` long: forward, up and sideways in the fish's own frame.
+    pub fn at(&self, s: F, length: F) -> V3 {
+        let mut o = V3::default();
+        for k in 0..JOINTS {
+            let part = (s.saturating_mul(JOINTS as F) - k as F * ONE).clamp(0, if k == JOINTS - 1 { F::MAX } else { ONE }) / JOINTS as F;
+            if part == 0 { break; }
+            let (cy, sy, cp, sp) = (cos(self.yaw[k]), sin(self.yaw[k]), cos(self.pitch[k]), sin(self.pitch[k]));
+            o = o.add(V3::new(mul(part, ONE - mul(cp, cy)), -mul(part, sp), -mul(part, mul(cp, sy))));
+        }
+        o.scale(length)
+    }
 }
 
 /// The step of every simulation: 50 ms.
@@ -202,7 +251,7 @@ impl Fish {
         // hungry from none to half at first, from its identity alone
         let hunger = (hash(id, 0xF00D) & 0x7FFF) as F;
         Self { id, design, length, role, tag: 0, pos, yaw, pitch: 0, speed: q!(0.2), effort: q!(0.5), phase: 0, spin: 0, target: pos, cruise: q!(0.6), timer: 0, rest: 0,
-               hunger, prey: None, stare: 0, steer: None, rng }
+               hunger, prey: None, stare: 0, steer: None, spine: Spine::default(), rng }
     }
 
     /// Where its mouth is: at the snout, 0.45 of its length ahead of its middle.
@@ -228,8 +277,12 @@ impl Fish {
         self.hunger = (self.hunger + HUNGER_RISE).min(ONE);
         // A fish that is not swimming yet cannot turn fast.
         let eager = if staring { q!(2.2) } else if resting { q!(0.35) } else { q!(0.5) + mul(q!(2.4), self.effort) };
-        let turn = mul(swing, eager).clamp(-q!(0.3), q!(0.3)); // turns a second
+        let mut turn = mul(swing, eager).clamp(-q!(0.3), q!(0.3)); // turns a second
+        // a long fish turns no sharper than its spine follows: so far as it swims its length, and slowly on the spot
+        let shape = shape(self.design);
+        if shape.ribbon { let most = mul(TURN_A_LENGTH, mul(self.speed, shape.pace)) + TURN_STILL; turn = turn.clamp(-most, most); }
         self.spin = turn;
+        let was = (self.yaw, self.pitch);
         self.yaw = self.yaw.wrapping_add(mul(turn, STEP));
         let climb = div(to.y, dist).clamp(-q!(0.6), q!(0.6));
         self.pitch += mul(mul(climb, q!(0.11)) - self.pitch, mul(q!(1.5), STEP));
@@ -248,26 +301,32 @@ impl Fish {
         self.speed += mul(push - mul(mul(DRAG2, v), v.abs()) - mul(DRAG1, v), STEP);
         self.speed = self.speed.clamp(0, q!(3.0));
         // In body lengths: a small fish covers less water for the same effort, a moray's long body less for its length.
-        let scale = mul(self.length, shape(self.design).pace);
+        let scale = mul(self.length, shape.pace);
         self.pos = self.pos.add(self.heading().scale(mul(mul(self.speed, scale), STEP)));
+        if shape.ribbon { self.spine.follow(self.yaw.wrapping_sub(was.0), self.pitch - was.1, mul(mul(self.speed, shape.pace), STEP)); }
         if self.timer > 0 { self.timer -= STEP; }
     }
 
     /// The body's sideways bend at `s` along it (body lengths): a wave from head to tail, the head swinging a little the
-    /// other way, and a turn bending the spine into a C.
+    /// other way, and a turn bending the spine into a C; a long fish's spine bends it instead (`Spine`).
     pub fn sway(&self, s: F) -> F {
         let effort = (q!(0.5) + mul(q!(1.25), self.effort)).min(2 * ONE);
         let (a0, a1, a2, k) = shape(self.design).wave;
         let wave = mul(a0 + mul(a1, s) + mul(a2, mul(s, s)), sin(self.phase.wrapping_sub(mul(k, s))));
+        if shape(self.design).ribbon { return mul(effort, wave); }
         let bend = mul(q!(0.69), self.spin).clamp(-q!(0.2), q!(0.2));
         let d = s - q!(0.25);
         mul(effort, wave) + mul(bend, mul(d, d)) * d.signum()
     }
 
-    // The bend at `s` as an offset up and sideways, `length` long: sideways, or in the plane the design leans it to.
-    fn bent(&self, s: F, length: F) -> (F, F) {
-        let (b, roll) = (mul(self.sway(s), length), shape(self.design).roll);
-        if roll == 0 { (0, b) } else { (mul(b, sin(roll)), mul(b, cos(roll))) }
+    /// The bend at `s` as an offset forward, up and sideways, `length` long: the wave sideways, or in the plane the
+    /// design leans it to, on a long fish's spine.
+    pub fn bent(&self, s: F, length: F) -> (F, F, F) {
+        let (b, shape) = (mul(self.sway(s), length), shape(self.design));
+        let (up, side) = if shape.roll == 0 { (0, b) } else { (mul(b, sin(shape.roll)), mul(b, cos(shape.roll))) };
+        if !shape.ribbon { return (0, up, side); }
+        let o = self.spine.at(s, length);
+        (o.x, up + o.y, side + o.z)
     }
 
     /// Its points into `grid` as `view` sees them, as many as the cells it covers; `t` (seconds) moves its fins.
@@ -293,8 +352,8 @@ impl Fish {
         for i in 0..=ns {
             let s = (i as F * ONE) / ns as F;
             let (h, w) = (shape.half_height(s), shape.half_width(s));
-            let x = mul(q!(0.45) - s, length);
-            let (bw, sw) = self.bent(s, length);
+            let (bx, bw, sw) = self.bent(s, length);
+            let x = mul(q!(0.45) - s, length) + bx;
             let up = mul(shape.rise(s), length) + bw;
             for &(v, c) in ring.iter().take(nt) {
                 let local = V3::new(x, mul(mul(h, v), length) + up, mul(mul(w, c), length) + sw);
@@ -325,11 +384,11 @@ impl Fish {
                 let s = sheet.from + mul(sheet.to - sheet.from, u);
                 let reach = mul(sheet.tall, sin(u / 2).max(0)); // high in the middle
                 let h = mul(mul(shape.half_height(s), q!(0.93)), length);
-                let (bw, sw) = self.bent(s, length);
-                let root = V3::new(mul(q!(0.45) - s, length), if below { -h } else { h } + mul(shape.rise(s), length) + bw, sw);
+                let (bx, bw, sw) = self.bent(s, length);
+                let root = V3::new(mul(q!(0.45) - s, length) + bx, if below { -h } else { h } + mul(shape.rise(s), length) + bw, sw);
                 let flutter = mul(mul(q!(0.05), reach), sin(spin(q!(1.1), t) - mul(q!(1.27), u) - if below { q!(0.16) } else { 0 }));
-                let (tw, tz) = self.bent(s + mul(sheet.lean, reach), length);
-                let tip = V3::new(root.x - mul(mul(sheet.lean, reach), length), root.y - bw + tw + mul(if below { -reach } else { reach }, length), tz + mul(flutter, length));
+                let (tx, tw, tz) = self.bent(s + mul(sheet.lean, reach), length);
+                let tip = V3::new(root.x - mul(mul(sheet.lean, reach), length) - bx + tx, root.y - bw + tw + mul(if below { -reach } else { reach }, length), tz + mul(flutter, length));
                 (root, tip)
             };
             for a in 0..=n {
@@ -354,10 +413,12 @@ impl Fish {
                 Tail::None => 0,
             };
             let phi = mul(shape.spread, u);
-            let root = V3::new(root_x, mul(mul(q!(0.07), u), length), mul(self.sway(ONE), length));
+            let (bx, bw, sw) = self.bent(ONE, length);
+            let root = V3::new(root_x + bx, mul(mul(q!(0.07), u), length) + bw, sw);
             let tip_s = ONE + reach;
-            let tip = V3::new(root_x - mul(mul(cos(phi), reach), length), root.y + mul(mul(sin(phi), reach), length),
-                              mul(self.sway(tip_s), length) + mul(mul(q!(0.03), sin(spin(q!(0.95), t) - mul(q!(0.4), u.abs()))), length));
+            let (tx, tw, tz) = self.bent(tip_s, length);
+            let tip = V3::new(root_x - mul(mul(cos(phi), reach), length) + tx, root.y - bw + tw + mul(mul(sin(phi), reach), length),
+                              tz + mul(mul(q!(0.03), sin(spin(q!(0.95), t) - mul(q!(0.4), u.abs()))), length));
             ray(grid, root, tip, u.abs() > q!(0.9), None);
         }
         // A pectoral fin on the side the camera sees, beating like an oar.
@@ -378,8 +439,8 @@ impl Fish {
         if self.design == Design::Moray { self.gape(grid, view, &pose, side); }
         // The eye, on the side the camera sees.
         let (es, ey, er) = shape.eye;
-        let (bw, sw) = self.bent(es, length);
-        let eye = V3::new(mul(q!(0.45) - es, length), mul(ey + shape.rise(es), length) + bw, mul(side, mul(shape.half_width(es) + q!(0.02), length)) + sw);
+        let (bx, bw, sw) = self.bent(es, length);
+        let eye = V3::new(mul(q!(0.45) - es, length) + bx, mul(ey + shape.rise(es), length) + bw, mul(side, mul(shape.half_width(es) + q!(0.02), length)) + sw);
         if let Some(p) = view.project(pose.place(eye)) {
             let r = mul(p.s, mul(er, length)); // columns
             let z = p.z - q!(0.01);
@@ -407,8 +468,8 @@ impl Fish {
     fn horn(&self, grid: &mut Grid, view: &View, pose: &Pose, shape: &Shape) {
         let length = self.length;
         let s = q!(0.14);
-        let (bw, sw) = self.bent(s, length);
-        let root = V3::new(mul(q!(0.45) - s, length), mul(mul(shape.half_height(s), q!(0.75)), length) + bw, sw);
+        let (bx, bw, sw) = self.bent(s, length);
+        let root = V3::new(mul(q!(0.45) - s, length) + bx, mul(mul(shape.half_height(s), q!(0.75)), length) + bw, sw);
         let tip = root.add(V3::new(mul(mul(cos(q!(0.07)), shape.horn), length), mul(mul(sin(q!(0.07)), shape.horn), length), 0));
         let (Some(a), Some(b)) = (view.project(pose.place(root)), view.project(pose.place(tip))) else { return };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
@@ -430,7 +491,7 @@ impl Fish {
     fn gape(&self, grid: &mut Grid, view: &View, pose: &Pose, side: F) {
         let length = self.length;
         let shape = shape(self.design);
-        let at = |s: F, down: F| { let (bw, sw) = self.bent(s, length); V3::new(mul(q!(0.45) - s, length), mul(shape.rise(s) - down, length) + bw, mul(side, mul(shape.half_width(s), length)) + sw) };
+        let at = |s: F, down: F| { let (bx, bw, sw) = self.bent(s, length); V3::new(mul(q!(0.45) - s, length) + bx, mul(shape.rise(s) - down, length) + bw, mul(side, mul(shape.half_width(s), length)) + sw) };
         let (Some(a), Some(b)) = (view.project(pose.place(at(0, q!(0.004)))), view.project(pose.place(at(q!(0.07), q!(0.012))))) else { return };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let cells = ((dx.abs().max(dy.abs()) >> 16) + 1).min(16);

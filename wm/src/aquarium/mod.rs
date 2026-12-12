@@ -15,7 +15,7 @@ pub mod steering;
 pub mod world;
 
 pub use brain::{Backend, Refusal};
-pub use draw::{Cell, Grid};
+pub use draw::{Cell, Grid, Tint};
 pub use world::{Follow, Motion, Phase, Showtimes, BLEND_S, PHASE_S, SHOWTIMES};
 
 use alloc::boxed::Box;
@@ -34,14 +34,14 @@ pub const FPS: (u8, u8) = (5, 20);
 /// The aquarium's settings, as `data/wm.conf` keeps them. `seed` None: a new one at each start, logged. `follow` is
 /// the fish `fish-eye` looks out of, `show` Showcase's times (000-APP-0172). `intelligence` the fish's steering model
 /// on, apart from the camera's motion, `brain` where it runs, and while on each fish's decisions a second and the time
-/// a step may give them, µs (000-APP-0174).
+/// a step may give them, µs (000-APP-0174). `water` and `sand` their colours on, else black (000-APP-0175).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings { pub motion: Motion, pub speed: u8, pub density: u8, pub brightness: u8, pub fps: u8, pub paused: bool, pub seed: Option<u32>, pub follow: Follow, pub show: Showtimes,
-                      pub intelligence: bool, pub brain: Backend, pub brain_rate: u8, pub brain_budget: u16 }
+                      pub intelligence: bool, pub brain: Backend, pub brain_rate: u8, pub brain_budget: u16, pub water: bool, pub sand: bool }
 
 impl Default for Settings {
     fn default() -> Self { Self { motion: Motion::Aquarium, speed: 5, density: 3, brightness: 90, fps: 10, paused: false, seed: None, follow: Follow::Auto, show: SHOWTIMES, intelligence: false, brain: Backend::Cpu,
-                                brain_rate: brain::RATE, brain_budget: brain::BUDGET_US } }
+                                brain_rate: brain::RATE, brain_budget: brain::BUDGET_US, water: true, sand: true } }
 }
 
 /// Showcase's times within their bounds.
@@ -179,7 +179,7 @@ impl Aquarium {
 
     /// The grid drawn at the scene's present step.
     pub fn render(&mut self) -> &Grid {
-        self.world.draw(&mut self.grid);
+        self.world.draw(&mut self.grid, Tint { water: self.settings.water, sand: self.settings.sand });
         let k = (self.settings.brightness.clamp(BRIGHTNESS.0, BRIGHTNESS.1) as F * math::ONE) / 100;
         if k < math::ONE { let (c, r) = (self.grid.cols, self.grid.rows); self.grid.dim(0..c, 0..r, k); }
         self.frames += 1;

@@ -1,14 +1,14 @@
 # 205-KRN-0352 — The A733's GMAC210 in init: `a733_gmac`'s binding and its narrow grants
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** MOB's qualification of the clock, pin, reset and syscfg values (205-DRV-0140, `hwdocs/a733-gmac.md` on MOB's branch) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, DMA stop and reattachment, loaded transfers in both directions observed) · **Blocked by:** the three conditions of KRN's review (2026-12-12, below), cold address qualification · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
 MOB's request of 2026-12-11 22:20 and 22:48 UTC ("A733 GMAC210 resources"), for 205-DRV-0140 and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md). The maintainer has made native Ethernet on the A733 a priority.
 
-- **Today:** the native boot says `NET: NO NETWORK CARD`.
+- **Before the binding:** the native boot said `NET: NO NETWORK CARD`.
 - **The driver** is MOB's: `a733_gmac` on `codex/205-DRV-0140-a733-gmac`. It serves netstack's existing frame ring (`net.wit`) and is polled.
-- **What init lacks:** a binding that starts the driver and grants it exactly its resources.
+- **What init lacked:** a binding that starts the driver and grants it exactly its resources.
 - **The board's tree, as captured by MOB:**
   - root `arm,sun60iw2p1`;
   - `ethernet@4500000`, compatible `allwinner,sunxi-gmac-210` and `snps,dwmac-5.20`;
@@ -64,3 +64,106 @@ The H616 EMAC's binding is the model: `sun8i_emac` in `init/src/main.rs`, with t
 - [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md): the same kind of delegation.
   - MOB's note on the pin controller's node summary (ten interrupts, so `NODE_MORE` while its one MMIO range is complete) belongs to 205-KRN-0344's actual-tree fixture.
 - 100004-KRN-0305: the H616 EMAC's binding.
+
+## Initial implementation checkpoint — 2026-12-12
+
+The exact-tuple binding, image and service registration, handoff 47, fixed setup
+lists, retained DMA and reset-before-clear restart path are implemented on
+`codex/205-DRV-0140-a733-gmac`. AArch64 init and driver builds pass; host and
+native runs are pending, and no acceptance criterion is checked yet.
+
+The current NODE_UPDATE can only address a node's first range. This DT's syscfg
+is range 1 of the GMAC node. MOB proposed a private init mapping of that range,
+with the same fixed masks and readback, instead of widening the syscall. KRN
+review is requested in the 23:11 UTC message. The driver receives range 0 only.
+
+The board address can be provisioned from the owner's Linux inventory into the
+private DT's `local-mac-address`; no board address is in the source. Qualification
+of the PHY from a cold start remains open. The PLL-PERI0 setting is currently
+checked against the captured value before changing any Ethernet gates.
+
+### Native checkpoint and restart correction
+
+The 2bbef5eab candidate, firmware 856589050d262da0b7dbb55dcaa329f0d0a595f62073fb5e84e45c5551689eb7,
+started GMAC with PHY 4f51e91b and a 1000 Mbit/s full-duplex link. Operation
+12269 observed 6 transmitted and 122 received frames, no drops. DHCP remained
+pending: 205-DRV-0140 corrected the driver's net.wit MAC byte order separately.
+
+A replacement attempt (12271) found that NODE_UPDATE is unavailable after init
+drops Platform at bootstrap end. It refused the stop, quarantined the service
+and retained DMA. The restart plan is amended: use the retained MAC capability
+for a bounded DMA software reset, verify completion, then clear/reuse the DMA.
+The new driver applies its MAC start list over the unchanged qualified clocks.
+CCU/pin writes remain bootstrap-only; broad Platform privilege is not retained.
+A host model covers completed/stuck reset and unknown hardware. Native
+replacement with this correction is pending. KRN was notified at 23:36 UTC.
+
+### Native restart and repeated boot observed — 2026-12-12
+
+The retained-MAC reset implementation in 665cf9bb2 passed native replacement
+operations 12278, 12282 and 12285: bounded DMA stop was logged before restart,
+then the driver's shared ring and link recovered. PHY-clock correction
+92ac1eed6 subsequently enabled DHCP and bidirectional traffic. The next
+installed image also obtained DHCP at 16.720 s without replacement (12298).
+Exact binary hashes and traffic results are in 205-DRV-0140. The earlier
+"replacement pending" checkpoint above is superseded by these observations.
+KRN's review of the private syscfg mapping and the reset plan remains pending;
+none of these observations closes the long-run/recovery criteria by itself.
+
+The same retained reset on the installed 88d375da image also allowed a
+4 MiB receive on one TCP socket to complete through a GMAC replacement.
+[DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md#warm-restart-under-traffic--2026-12-12)
+records both the three lost ICMP replies in the denser restart test and
+the socket result. A full upload was still outstanding at this checkpoint.
+
+### Loaded transfers in both directions — 2026-12-12
+
+The installed b4431abd1 Live trial and subsequent in-memory replacements
+completed 16 MiB both ways, with the upload verified byte for byte at the
+peer. Operation 12573 stopped the onboard driver and 12586 and 12599
+replaced it again. The ring reattached, the 1000 Mbit/s link stayed up
+and the same lease worked. See [the driver results](205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure).
+These are warm boots with the recorded DTB. A cold power-on and the full
+suite matrix are separate checks.
+
+## KRN's review — 2026-12-12
+
+Of fc21ab225 on `codex/205-MOB-0023-a733-qualification`: `common/a733_gmac.rs`, init's `gmac_open`, `quiesce` and the `a733_gmac` grants, and handoff 47.
+
+**The syscfg page (the node's range 1) mapped by init alone is accepted.**
+
+- It keeps `NODE_UPDATE`'s contract, the first range only, and needs no system-call ABI change.
+- init maps the page while it still holds Platform. The masks are fixed in `common/a733_gmac.rs`, and each write is read back.
+- The driver gets range 0 alone.
+
+Three conditions before landing:
+
+1. **init gives the page up after its writes.** `gmac_syscfg` is not used after bootstrap, because a restart does not repeat `gmac_open`. init keeps no device authority it no longer needs after boot (MC-3.12). Drop the slot once the `SYSCFG` list has been read back.
+2. **Each syscfg write is logged with its old and new value,** as the kernel logs a `NODE_UPDATE`. The syscfg page then has the same evidence as the CCU and the pins.
+3. **A failure after `STOP` applies `STOP` again before the error.** Today only a `SYSCFG` mismatch does; a `START` write's mismatch should too. A refused start then leaves the GMAC in reset, not half clocked.
+
+**The restart through the retained MAC grant is accepted.** It follows `halt_dwc3` and `halt_a733_usb`:
+
+- `quiesce` runs it only once the driver is gone;
+- the version registers are checked first;
+- the DMA channel and the MAC are stopped, then the DMA's software reset runs, bounded at 100 waits;
+- the region is cleared only after the reset bit reads clear;
+- otherwise the service is quarantined with its DMA retained (MC-6.3).
+
+Two notes, not conditions:
+
+- A restart does not apply the clocks, pins or syscfg again. It relies on them as bootstrap left them, and the `HOLDS` line or the restart's log should say so.
+- The software reset completes only while the PHY's receive clock runs. A restart without that clock quarantines the card until the next boot. Record this among the limits.
+
+**A read through `NODE_UPDATE` writes the register back.**
+
+- `gmac_open`'s PLL-PERI0 check and `a733_mmc`'s reads of the retained state pass mask 0.
+- The kernel still writes the register's own value back (`node_update` in `kernel/src/scheduler.rs`).
+- That is harmless for these clock and pin registers. It must never be used on a register whose bits clear when 1 is written.
+- A pure read, where mask 0 skips the write, would be KRN's own later change. The kernel's line budget is full today.
+
+**Still to do before landing,** as the plan says:
+
+- the host test (criterion 1);
+- the gate, with `a733_gmac` in both architectures' image lists. Handoff 47 is a loader handoff change, so a request that changes the handoff as well lands in another round;
+- the cold-start address question, answered or split off into its own task.

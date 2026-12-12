@@ -1,10 +1,10 @@
 # 205-DRV-0142 — the A733's native display: DE, TCON and HDMI owned by MIND
 
-**Type:** driver (`sunxi_display` or a new display driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** open (2026-12-11) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md); [177](177-display-output.md) · **Roadmap:** G, H · **Constitution:** MC-1.5, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (`sunxi_display` or a new display driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-12: 3440x1440 boot mode confirmed by the maintainer, native mode setting and hotplug pending) · **Blocked by:** — · **Main task:** [205](205-aarch64-boards.md); [177](177-display-output.md) · **Roadmap:** G, H · **Constitution:** MC-1.5, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
-MOB's request "A733 radio and native display ownership", point 2 (2026-12-11). The firmware leaves one 1920x1080 GOP scanout. `wm` runs on it, but it cannot change modes, follow hot-plug, read EDID or flip without tearing.
+MOB's request "A733 radio and native display ownership", point 2 (2026-12-11). The original firmware left one 1920x1080 GOP scanout. The new boot path selects 3440x1440 on the tested monitor. Once started, `wm` still cannot change modes, follow hot-plug, read EDID or flip without tearing.
 
 It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
 
@@ -17,10 +17,77 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 ## Acceptance criteria
 
 - [ ] On the board (MC-12.1): EDID read, a mode chosen, the picture seen by the maintainer, hot-plug followed, and flips without tearing at vblank.
+- [ ] The attached monitor's preferred timing is selected when supported, with its actual timing and dimensions logged; the console and wm keep correct proportions. Unsupported or invalid EDID falls back explicitly, without advertising a mode the scanout cannot drive.
 - [ ] On failure the console stays.
+
+## Maintainer report and source check — 2026-12-12
+
+During the SD candidate's native boot the maintainer reported that the
+screen resolution does not match the monitor. The keyboard works through
+an additional USB hub. The current monitor's EDID and active timing have
+not been captured on this boot; do not infer them from an earlier monitor.
+
+The pinned experimental firmware `408c9cb091d0aa991b78a20cc8162b4ace385a4d`
+explains the current limitation: `SunxiHdmiDxe.c` programs fixed CEA
+1920x1080p60 timing, with `FB_W=1920` and `FB_H=1080`.
+`SunxiSimpleFbGopDxe.c` exposes `MaxMode=1`, accepts only mode 0, and refuses
+other modes. The previous native baseline log likewise reports
+`GOP 0: NO EDID` and one 1920x1080 mode. The same firmware binary is used
+for this trial. This is not a wm scaling setting that can add a new mode.
+
+Sources at that pin:
+- [HDMI programming](https://github.com/by-ai-for-ai/edk2-a733/blob/408c9cb091d0aa991b78a20cc8162b4ace385a4d/Platform/OrangePi/OrangePi4ProPkg/Drivers/SunxiHdmiDxe/SunxiHdmiDxe.c).
+- [GOP mode enumeration](https://github.com/by-ai-for-ai/edk2-a733/blob/408c9cb091d0aa991b78a20cc8162b4ace385a4d/Platform/OrangePi/OrangePi4ProPkg/Drivers/SunxiSimpleFbGopDxe/SunxiSimpleFbGopDxe.c).
+
+Next: capture the current EDID/timing under Ubuntu after the current MIND
+log has been collected, qualify DDC and the matching clock/PHY/TCON/DE
+programming, and keep the known scanout as a bounded fallback. Changing
+only framebuffer dimensions would not change HDMI timing and is not a
+valid fix. No additional firmware write or reboot was made for this report.
+
+## Implementation progress — 2026-12-12
+
+The current Ubuntu boot and EDID were captured after the native log was
+recovered. The attached KQ34C144C monitor's preferred dimensions are
+3440x1440. DRM timing is 324 MHz / 60 Hz nominal, but its actual PHY PLL
+register is `e807b602`, 297.375 MHz / about 55.07 Hz. The distinction is
+recorded instead of carrying the nominal rate into a hardware claim.
+
+`tools/a733_firmware/display.py` and `display_mode.h` add bounded DDC,
+strict matching of that captured DTD, the corresponding timing/PHY/DE
+profile, 32 MiB reserved framebuffer and consistent GOP geometry/EDID.
+A different or invalid EDID keeps the original 1080p fallback. This is a
+boot-mode correction; the native display interface, hot-plug and vblank
+flip acceptance criteria remain open. The firmware build succeeds; host
+fault models and a one-shot board run follow on this exact candidate.
+Evidence: `/mnt/d/OrangePi4/mind-port-20261209/native-network-display-20261212/`.
+
+### First native candidate — 2026-12-11 22:48 UTC
+
+Firmware `6d0ebd4cff2790599152fe370aaa301636ef591dd8d8fbb3edb608f1ca48dbfb`
+booted MIND and retained Effector485. The actual native log reported
+1920x1080 and no EDID, so the fallback worked but the desired mode did not.
+The DDC code masked its master's completion/error status before polling
+that same source. It now leaves that status enabled and masks only its
+CPU interrupt through IH_MUTE_I2CM_STAT0. The fault model also models
+these masks; this next candidate still needs its own native observation.
+
+### Native preferred-mode result — 2026-12-11 22:56 UTC
+
+Firmware `856589050d262da0b7dbb55dcaa329f0d0a595f62073fb5e84e45c5551689eb7`
+from bec87b908 (fast-test dd24bf343 before its 14 host checks) reads the
+monitor's 256-byte EDID. Native receipt e485-6b1c7fd5-12261 records both GOP
+outputs as 3440x1440, stride 3440, BGR at fc000000, and the loader choosing
+the monitor's preferred mode. The compositor reports the same dimensions;
+`screen modes` independently reports 3440x1440 in use. Effector485 remains
+responsive and wm was started from the shell (PID 42). The maintainer confirmed the normal, full-screen, unstretched image on
+2026-12-12. This establishes the boot selection on this
+monitor, not general mode support, hot-plug or vblank flipping.
 
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
 - [the A733 audit](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md): the inventory.
 - `issues/requests-DRV.md`: MOB's request, now numbered here.
+
+The maintainer confirmed on 2026-12-12 that the 3440x1440 HDMI image is normal, fills the monitor and is not stretched. This confirms the boot mode on this monitor; hotplug and a native mode-setting driver remain open.

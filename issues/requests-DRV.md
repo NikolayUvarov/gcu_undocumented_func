@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-11) waiting: the A733's primary NVMe read-only (being numbered as 205-DRV-0137) and its EHCI keyboard (205-DRV-0138); numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-12) waiting for numbering: A733 CH340 bulk transfers over EHCI. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -35,6 +35,8 @@ The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other
   - the drive's own model through `block.wit` (KRN's, 2026-11-21, for the installer): DRV's part is [352-DRV-0118](352-DRV-0118-the-drives-model-for-block-wit.md), after KRN's `block.wit` 2.1. The split suits DRV.
 - **2026-11-30:**
   - each driver answering `flushing` (`block.wit` 2.2) and a `virtio_blk` that refuses every flush (STO's, for 307-STO-0055): [307-DRV-0121](../issues-done/307-DRV-0121-each-block-driver-answers-flushing.done), made by STO at DRV's word.
+- **2026-12-11:**
+  - the A733's primary NVMe read-only (MOB's, for 205-PRT-0023 and 205-MOB-0023; init's side KRN's 205-KRN-0350): [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md). The word is `read-only` (`read-only` or `0 read-only`): the first instance stays the first and keeps `nvme#1`'s allow-list.
 
 ## Requests
 
@@ -157,27 +159,6 @@ need separately numbered steps after this baseline; they are not implicit in
 GOP or the firmware's initialized state. The board inventory is in the A733
 audit; no proprietary firmware or private DT is committed.
 
-### Primary NVMe read-only bring-up (MOB, 2026-12-11)
-
-**For:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Priority:** P1 storage prerequisite · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-2.3, MC-12.1
-
-Please provide or explicitly delegate a numbered task for an explicit
-read-only policy for instance zero in `nvme`. The current `guard::writes`
-permits every driver command for instance 0; only another instance or invalid
-argument is read-only. A733 has one NVMe containing the Ubuntu fallback and
-the reserved MIND partition. The first native enumeration must identify and
-read it without enabling disk-changing commands. We must not pretend it is
-instance 1 or intentionally give it an invalid argument to get this policy.
-
-The mode must reuse the existing command allow-list, refuse writes/flushes
-at both service and command boundaries, keep actual instance identity, and
-have host cases plus the existing NVMe QEMU checks. Coordinate its init
-selection with KRN for this board's initial qualification. A later bounded
-MIND-only writer is separate; the GPT and Ubuntu partitions remain excluded.
-MOB continues the delegated PCIe host-window work under PRT-0023 and firmware
-DMA-stop qualification while this shared-driver change awaits its owner.
-
-
 ### A733 RTC after the first native baseline (MOB, 2026-12-11)
 
 **Numbered:** [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), delegated to MOB / Codex (2026-12-11). Kept here until it lands, then removed.
@@ -190,3 +171,55 @@ tests fail. Linux inventory names HYM8563. Agree the I2C/clock/pin binding
 with MOB/KRN rather than adding an incompatible MMIO RTC alias. Test a date
 read, progression and persistence across a controlled boot with exact IDs;
 the inherited in-memory clock is not persistence evidence.
+
+
+## CH340 on EHCI: pipes and polled bulk IN are missing (MOB, 2026-12-12)
+
+**For:** 205-MOB-0023 / 205-DRV-0138 · **Priority:** P1 · **Roadmap:** H / 205 · **Constitution:** MC-12.1, MC-12.3
+
+Please number and fix the shared EHCI path, or explicitly delegate its change
+to MOB. Native A733 image 8ef79d633 with usb_host SHA-256
+83b3c8bd60cb52c37a633ecbce1a77dfd655927dc404f8dc413f451a02ac1759
+finds CH340 1A86:7523 behind the EHCI1 hub, configures it at 460800,
+then reports `THE CONVERTER IS GONE (Invalid)` every second. Moving the
+same cable to xHCI restores hello, log and shell immediately. Keyboard
+046D:C534 still works through EHCI1. This is not evidence of a broken cable.
+
+Two source gaps at this candidate: `usb_host/src/ehci.rs` enumerate creates
+pipes only for SERVED interface classes, excluding vendor serial matched by
+`mind::usb::claims(BADGE_SERIAL, info)`; `main.rs::ehci_reports` accepts only
+interrupt IN, whereas CH340 needs polled bulk IN. OHCI/xHCI have these paths.
+Please check asynchronous QH ownership, transfer bounds and teardown as well
+as admission; allowing a descriptor alone is insufficient. Keep the current
+USB IDL unless an interface change is actually needed.
+
+Acceptance: model tests for recognized serial vendor interfaces, bounded
+bulk IN and OUT, NAK without false disconnect, unplug/reclaim including a
+translator hub; native A733 hello/log/shell and keyboard coexistence on
+EHCI/OHCI/xHCI ports. MOB owns the board tests. Raw private evidence:
+`/tmp/mind-a733-native-sd-direct3-20261212/e485-6b1c7536-12246.json`
+and logs 12240/12244/12255 (no keys or lease files in the repository).
+
+#### Reproduction added, 2026-12-12 00:27 UTC
+
+A focused extension of the existing EHCI host model reproduces the admission
+failure on f8eb02052 without hardware: Terminus high-speed hub, CH340
+1a86:7523 full-speed vendor interface ff/01/02 with bulk IN 82 and OUT 02,
+and an independent full-speed HID keyboard. Enumeration and the serial
+claim succeed; HID has its pipe, but the assertion for CH340's bulk IN
+fails. Test name: `a733_ch340_bulk_pipes_exist_after_vendor_serial_enumeration`.
+Local review source/log: `/tmp/mind-a733-ehci-serial-repro.rs` and `.log`;
+these are a diagnostic extension, not a weakened or disabled gate test.
+The broader polled-bulk and removal criteria above remain necessary.
+
+#### Proposed change and latest control run, 2026-12-12
+
+The isolated EHCI change and model tests are available for DRV review
+in the maintainer's native-network-display-20261212/ehci-review directory,
+a733-ehci-serial.patch (SHA-256
+bdf9faf234fb8e3ee8cd923867dcc1ad843d44643a7c0e0621c605ee1819f60e).
+It applies cleanly to fc21ab225. The candidate built for both targets
+and passed 16 controller models. It has not been merged or tried on
+the board. [The control run](205-MOB-0023-a733-boot-and-device-baseline.md#installed-ethernet-and-usb-checkpoint--2026-12-12)
+kept the Link on xHCI and the receiver behind the EHCI1 translator.
+Please confirm the owner of the shared change before the physical hub run.

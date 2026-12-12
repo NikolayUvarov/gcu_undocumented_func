@@ -9,7 +9,7 @@ mod port;
 #[path = "port_windows.rs"]
 mod port;
 
-use linkproto::app::{Client, FileService};
+use linkproto::app::{hello_note, Client, FileService};
 use linkproto::endpoint::code;
 use linkproto::frame::MAX_WIRE;
 use linkproto::{Error, Line, Slave};
@@ -22,7 +22,7 @@ const USAGE: &str = "usage: mindlink [options] <port> <command> [arguments]
 
 port:     a serial port (/dev/ttyUSB0 on Linux, COM10 on Windows), tcp:HOST:PORT, listen:PORT (one connection;
           0 picks a port), or pty (serve only, Linux: a pseudo-terminal for tests)
-commands: hello                       the other end's name and version
+commands: hello                       the other end's name and version, and its note (files gone at its next boot)
           put <file> [<name>] [--force]  send a file; skipped when the other end has the same bytes, unless --force
           get <name> [<file>]         fetch a file
           ls [<dir>]                  the other end's files; a directory's name ends in /
@@ -53,10 +53,11 @@ commands: hello                       the other end's name and version
           sniff [<seconds>]           the line's raw bytes as they come, in hex, for a check of the wiring (default 10 s)
           board <line>                a MIND Link board's control port: one command (hello, status, type <text>,
                                       key <chord>, move <dx> <dy>, click, abs <x> <y>; docs/link/multi-device.md)
-          serve <dir> [--log <file>] [--console <command>] [--run] [--banner <text>]
+          serve <dir> [--log <file>] [--console <command>] [--run] [--banner <text>] [--note <text>]
                                       be the slave: files in <dir>, the log from <file>, a console running <command>;
                                       --run lets the master start programs in <dir>, as this user; --banner writes
-                                      <text> (\n a line's end) to the line before the first answer, outside frames
+                                      <text> (\n a line's end) to the line before the first answer, outside frames;
+                                      --note gives <text> after this end's name in its hello (a <dir> in memory)
 names:    a path below the other end's directory, its parts joined by / (a/b/c.txt); no part . or ..
 options:  (before the command) --baud <rate>  serial rate (default 115200)
           --timeout <ms>              how long one try waits for an answer (default from the rate)
@@ -157,10 +158,15 @@ fn main() {
     c.max_payload = o.payload;
     let mut theirs = [0u8; 64];
     let (hello, n) = c.hello("mindlink", &mut theirs).unwrap_or_else(|e| die(format!("{spec}: {}", explain(e))));
+    let said = String::from_utf8_lossy(&theirs[..n]).into_owned();
+    // The other end's note after its name, such as files gone at its next boot (205-LNK-0058): with a put or a listing too.
+    let (name, note) = hello_note(&said);
+    if let Some(note) = note.filter(|_| matches!(cmd.as_str(), "put" | "ls")) { eprintln!("note: {spec}: {note}"); }
     let result = match (cmd.as_str(), args.iter().map(String::as_str).collect::<Vec<_>>().as_slice()) {
         ("hello", []) => {
-            println!("{spec}: \"{}\", protocol {}, payload up to {} bytes, {} ms a try, {} tries",
-                     String::from_utf8_lossy(&theirs[..n]), hello.version, hello.max_payload, wait, o.tries);
+            println!("{spec}: \"{name}\", protocol {}, payload up to {} bytes, {} ms a try, {} tries",
+                     hello.version, hello.max_payload, wait, o.tries);
+            if let Some(note) = note { println!("note: {note}"); }
             if let Some(l) = latency.filter(|&l| l > 2) {
                 println!("note: the FTDI latency timer is {l} ms, which slows every answer; as root: echo 1 > /sys/bus/usb-serial/devices/<tty>/latency_timer");
             }
@@ -494,7 +500,7 @@ impl Line for Banner {
 
 fn serve(mut port: port::Port, args: &[String], o: &Options) {
     let mut dir = None;
-    let (mut log, mut cmd, mut runs, mut banner) = (None, None, false, None);
+    let (mut log, mut cmd, mut runs, mut banner, mut note) = (None, None, false, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -502,6 +508,7 @@ fn serve(mut port: port::Port, args: &[String], o: &Options) {
             "--log" => log = Some(PathBuf::from(it.next().unwrap_or_else(|| die("--log takes a file")))),
             "--console" => cmd = Some(it.next().unwrap_or_else(|| die("--console takes a command")).clone()),
             "--banner" => banner = Some(it.next().unwrap_or_else(|| die("--banner takes a text")).replace("\\n", "\r\n")),
+            "--note" => note = Some(it.next().unwrap_or_else(|| die("--note takes a text")).clone()),
             d if dir.is_none() => dir = Some(PathBuf::from(d)),
             _ => { eprintln!("{USAGE}"); std::process::exit(2); }
         }
@@ -514,6 +521,7 @@ fn serve(mut port: port::Port, args: &[String], o: &Options) {
     let mut service = FileService::new(files);
     let host = std::env::var("COMPUTERNAME").or_else(|_| fs::read_to_string("/proc/sys/kernel/hostname")).unwrap_or_default();
     service.set_name(&format!("mindlink serve on {}", host.trim()));
+    if let Some(note) = note { if !service.set_note(&note) { die("--note: too long to go with this end's name in a hello"); } }
     let mut slave = Slave::new(Banner { port, banner });
     slave.address = o.address;
     eprintln!("serving {} on {name}{}", dir.display(), if o.address != 0 { format!(", address {} on a shared line", o.address) } else { String::new() });
