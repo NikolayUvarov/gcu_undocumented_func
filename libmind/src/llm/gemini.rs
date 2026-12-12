@@ -74,6 +74,14 @@ fn find_tool_name<'a>(messages: &'a [super::Message], tool_use_id: &'a str) -> &
 }
 
 fn encode_body(req: &Request) -> String {
+    encode_body_inner(req, true)
+}
+
+pub(crate) fn encode_count_tokens_body(req: &Request) -> String {
+    encode_body_inner(req, false)
+}
+
+fn encode_body_inner(req: &Request, include_generation_config: bool) -> String {
     let mut w = JsonWriter::new();
     w.begin_object();
 
@@ -105,17 +113,19 @@ fn encode_body(req: &Request) -> String {
         w.end_array();
     }
 
-    w.key("generationConfig").begin_object();
-    w.field_uint("maxOutputTokens", req.max_tokens as u64);
-    if let Some(temp) = req.temperature_milli {
-        w.key("temperature").milli(temp);
+    if include_generation_config {
+        w.key("generationConfig").begin_object();
+        w.field_uint("maxOutputTokens", req.max_tokens as u64);
+        if let Some(temp) = req.temperature_milli {
+            w.key("temperature").milli(temp);
+        }
+        if !req.stop_sequences.is_empty() {
+            w.key("stopSequences").begin_array();
+            for s in &req.stop_sequences { w.string(s); }
+            w.end_array();
+        }
+        w.end_object();
     }
-    if !req.stop_sequences.is_empty() {
-        w.key("stopSequences").begin_array();
-        for s in &req.stop_sequences { w.string(s); }
-        w.end_array();
-    }
-    w.end_object();
 
     w.key("contents").begin_array();
     for msg in &req.messages {

@@ -8,8 +8,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use crate::args::PermissionMode;
 use crate::llm::{
-    CacheControl, ContentBlock, JsonParser, JsonValue, JsonWriter, Message, Request, Role,
-    StopReason, StreamEvent, SystemBlock, ToolDefinition, TurnResponse, Usage,
+    estimate_request_tokens, CacheControl, ContentBlock, JsonParser, JsonValue, JsonWriter,
+    Message, Request, Role, StopReason, StreamEvent, SystemBlock, TokenCount, ToolDefinition,
+    TurnResponse, Usage,
 };
 use crate::tools::{
     execute_tool_call, ApprovalDecision, ApprovalProposal, Approver, FsError, HeadlessApprover,
@@ -39,6 +40,7 @@ pub struct Session {
     pub total_cached_tokens: u64,
     pub last_turn_input_tokens: u64,
     pub compactions: u32,
+    pub discovered_context_window: Option<u64>,
 }
 
 impl Session {
@@ -56,6 +58,7 @@ impl Session {
             total_cached_tokens: 0,
             last_turn_input_tokens: 0,
             compactions: 0,
+            discovered_context_window: None,
         }
     }
 
@@ -357,6 +360,14 @@ pub struct LoopOutcome {
 
 /// Abstract single-turn LLM invoker so the tool loop runs identically against `MockLlm` on the host and TLS SSE on MIND Core.
 pub trait LlmInvoker {
+    fn discover_context_window(&mut self, _model: &str) -> Result<Option<u64>, LoopError> {
+        Ok(None)
+    }
+
+    fn count_tokens(&mut self, request: &Request) -> Result<TokenCount, LoopError> {
+        Ok(estimate_request_tokens(request))
+    }
+
     fn invoke(
         &mut self,
         request: &Request,
@@ -436,6 +447,19 @@ pub fn run_turn_loop(
     observer: &mut dyn TurnObserver,
 ) -> Result<LoopOutcome, LoopError> {
     session.messages.push(Message::user_text(user_prompt));
+    let active_cw = if let Some(cw) = session.discovered_context_window {
+        cw
+    } else if context_window == crate::args::DEFAULT_CONTEXT_WINDOW {
+        match invoker.discover_context_window(&session.model)? {
+            Some(cw) if cw > 0 => {
+                session.discovered_context_window = Some(cw);
+                cw
+            }
+            _ => context_window,
+        }
+    } else {
+        context_window
+    };
     let mut turns_used = 0u32;
     let mut tool_calls_executed = 0u32;
 
@@ -443,10 +467,26 @@ pub fn run_turn_loop(
         if turns_used >= max_turns {
             return Err(LoopError::MaxTurnsReached);
         }
-        if let Some(notice) = session.maybe_compact(context_window) {
+        if let Some(notice) = session.maybe_compact(active_cw) {
             observer.on_notice(session, policy.mode(), &notice);
         }
-        let req = session.build_request(tools, max_tokens);
+        let mut req = session.build_request(tools, max_tokens);
+        // Before sending a large request (>= 50% of active_cw), run preflight token counting (MC-12.3).
+        let preflight_est = estimate_request_tokens(&req).input_tokens.max(session.estimated_tokens());
+        if preflight_est.saturating_mul(2) >= active_cw {
+            if let Ok(tc) = invoker.count_tokens(&req) {
+                session.last_turn_input_tokens = tc.input_tokens;
+                observer.on_notice(
+                    session,
+                    policy.mode(),
+                    &format!("[preflight] input_tokens={}", tc.describe()),
+                );
+                if let Some(notice) = session.maybe_compact(active_cw) {
+                    observer.on_notice(session, policy.mode(), &notice);
+                    req = session.build_request(tools, max_tokens);
+                }
+            }
+        }
         turns_used += 1;
         let mode_now = policy.mode();
         let turn = invoker.invoke(&req, &mut |ev| observer.on_stream_event(session, mode_now, ev))?;

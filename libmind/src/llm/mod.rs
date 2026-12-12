@@ -8,6 +8,8 @@
 pub mod anthropic;
 pub mod gemini;
 pub mod json;
+pub mod models;
+pub mod nnd;
 pub mod openai;
 
 use alloc::format;
@@ -17,11 +19,28 @@ use crate::http::{self, Connection, Head, Method, Parser as HttpParser, RetryAft
 use crate::http_coding;
 use crate::sse::{self, Stream as SseStream};
 
+#[allow(unused_imports)]
 pub use anthropic::AnthropicAdapter;
+#[allow(unused_imports)]
 pub use gemini::GeminiAdapter;
 #[cfg(target_os = "none")]
 pub use json::ParseService;
+#[allow(unused_imports)]
 pub use json::{JsonParseError, JsonParser, JsonValue, JsonWriter, LocalJson};
+#[allow(unused_imports)]
+pub use models::{
+    count_tokens, estimate_request_tokens, get_model, list_models, parse_model_info,
+    prepare_count_tokens, prepare_get_model, prepare_list_models, ModelInfo, TokenCount,
+    TokenCountSource, MODELS_BODY_MAX,
+};
+#[cfg(target_os = "none")]
+pub use nnd::NndService;
+#[allow(unused_imports)]
+pub use nnd::{
+    hex_encode_32, honest_generative_refusal, inspect_nnd, nnd_models_to_info, NndBackend,
+    NndLoadedModel, NndServiceStatus, NND_VERSION_1_0,
+};
+#[allow(unused_imports)]
 pub use openai::{OpenAiChatAdapter, OpenAiResponsesAdapter};
 
 /// Pinned API versions per provider wire format; moving any of them requires an explicit change (MC-12.4).
@@ -157,6 +176,54 @@ impl WireFormat {
             Self::OpenAiChat => OpenAiChatAdapter.prepare_request(endpoint_path, api_version, key, request),
             Self::OpenAiResponses => OpenAiResponsesAdapter.prepare_request(endpoint_path, api_version, key, request),
             Self::Gemini => GeminiAdapter.prepare_request(endpoint_path, api_version, key, request),
+        }
+    }
+}
+
+/// Configured provider backend: either a remote HTTPS wire format or the local `nnd` service (`SLOT_NN`, 260-AGT-0004).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderKind {
+    Remote(WireFormat),
+    Nnd,
+}
+
+impl ProviderKind {
+    pub fn parse(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("nnd") || name.eq_ignore_ascii_case("local-nnd") {
+            Some(Self::Nnd)
+        } else {
+            WireFormat::parse(name).map(Self::Remote)
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Remote(wf) => wf.as_str(),
+            Self::Nnd => "nnd",
+        }
+    }
+
+    pub fn default_version(self) -> &'static str {
+        match self {
+            Self::Remote(wf) => wf.default_version(),
+            Self::Nnd => NND_VERSION_1_0,
+        }
+    }
+
+    pub fn check_version(self, version: &str) -> Result<(), Error> {
+        match self {
+            Self::Remote(wf) => wf.check_version(version),
+            Self::Nnd => {
+                if version == NND_VERSION_1_0 {
+                    Ok(())
+                } else {
+                    Err(Error::UnsupportedBackendVersion {
+                        backend: "nnd",
+                        version: String::from(version),
+                        expected: NND_VERSION_1_0,
+                    })
+                }
+            }
         }
     }
 }
@@ -460,6 +527,7 @@ pub enum Error {
     MissingModel,
     InvalidRequest(&'static str),
     UnsupportedApiVersion { format: WireFormat, version: String, expected: &'static str },
+    UnsupportedBackendVersion { backend: &'static str, version: String, expected: &'static str },
     Http(http::Error),
     Sse(sse::Error),
     Json(JsonParseError),
@@ -490,6 +558,9 @@ impl core::fmt::Display for Error {
             Self::InvalidRequest(why) => write!(f, "INVALID REQUEST: {}", why),
             Self::UnsupportedApiVersion { format, version, expected } => {
                 write!(f, "API VERSION {:?} FOR {} REFUSED: EXPECTED {:?} (MC-12.4)", version, format.as_str(), expected)
+            }
+            Self::UnsupportedBackendVersion { backend, version, expected } => {
+                write!(f, "INTERFACE VERSION {:?} FOR {} REFUSED: EXPECTED {:?} (MC-12.4)", version, backend, expected)
             }
             Self::Http(e) => write!(f, "HTTP ERROR: {:?}", e),
             Self::Sse(e) => write!(f, "SSE STREAM ERROR: {:?}", e),
@@ -619,7 +690,7 @@ impl StreamDecoder {
     }
 }
 
-fn parse_error_body(
+pub(crate) fn parse_error_body(
     head: &Head,
     raw_body: &[u8],
     parser: &mut dyn JsonParser,

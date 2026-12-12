@@ -39,6 +39,8 @@ pub enum UiAction {
     Redraw,
     SubmitPrompt(String),
     SetMode(PermissionMode),
+    ListModels,
+    CountTokens,
     Compact,
     Clear,
     Quit,
@@ -238,6 +240,8 @@ impl TuiApp {
                 "quit" | "exit" | "q" => return UiAction::Quit,
                 "clear" => return UiAction::Clear,
                 "compact" => return UiAction::Compact,
+                "models" => return UiAction::ListModels,
+                "count" => return UiAction::CountTokens,
                 "mode" => {
                     if let Some(arg) = parts.next() {
                         if let Some(m) = PermissionMode::parse(arg) {
@@ -250,7 +254,7 @@ impl TuiApp {
                 "help" => {
                     self.push_entry(
                         EntryKind::System,
-                        "Commands: /mode <ask|allow|plan> · /compact · /clear · /quit · F2:cycle mode · PgUp/PgDn:scroll · Esc:cancel turn or quit",
+                        "Commands: /mode <ask|allow|plan> · /models · /count · /compact · /clear · /quit · F2:cycle mode · PgUp/PgDn:scroll · Esc:cancel turn or quit",
                     );
                     return UiAction::Redraw;
                 }

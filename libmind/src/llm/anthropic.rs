@@ -42,19 +42,29 @@ impl ProviderAdapter for AnthropicAdapter {
 }
 
 fn encode_body(req: &Request) -> String {
+    encode_body_inner(req, true)
+}
+
+pub(crate) fn encode_count_tokens_body(req: &Request) -> String {
+    encode_body_inner(req, false)
+}
+
+fn encode_body_inner(req: &Request, streaming_turn: bool) -> String {
     let mut w = JsonWriter::new();
     w.begin_object();
     w.field_str("model", &req.model);
-    w.field_uint("max_tokens", req.max_tokens as u64);
-    w.field_bool("stream", true);
+    if streaming_turn {
+        w.field_uint("max_tokens", req.max_tokens as u64);
+        w.field_bool("stream", true);
 
-    if let Some(temp) = req.temperature_milli {
-        w.key("temperature").milli(temp);
-    }
-    if !req.stop_sequences.is_empty() {
-        w.key("stop_sequences").begin_array();
-        for s in &req.stop_sequences { w.string(s); }
-        w.end_array();
+        if let Some(temp) = req.temperature_milli {
+            w.key("temperature").milli(temp);
+        }
+        if !req.stop_sequences.is_empty() {
+            w.key("stop_sequences").begin_array();
+            for s in &req.stop_sequences { w.string(s); }
+            w.end_array();
+        }
     }
     if !req.system.is_empty() {
         w.key("system").begin_array();

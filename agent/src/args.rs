@@ -319,6 +319,18 @@ pub struct RunOptions {
     pub max_turns: u32,
     pub max_time_secs: u32,
     pub retries: u32,
+    pub no_net_ask: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelsQuery {
+    pub provider: Option<String>,
+    pub format: Option<String>,
+    pub url: Option<String>,
+    pub key_name: Option<Option<String>>,
+    pub version: Option<String>,
+    pub model_id: Option<String>,
+    pub max_time_secs: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,6 +343,7 @@ pub enum Command {
     ConfigRemove { name: String },
     ConfigShow,
     SessionsList,
+    Models(ModelsQuery),
     Run(RunOptions),
 }
 
@@ -341,9 +354,61 @@ pub fn parse_command(words: &[String]) -> Result<Command, (i32, String)> {
         Some("key") => return parse_key_cmd(&stripped[1..]),
         Some("config") => return parse_config_cmd(&stripped[1..]),
         Some("sessions") if stripped.len() == 1 => return Ok(Command::SessionsList),
+        Some("models") => return parse_models_cmd(&stripped[1..]),
         _ => {}
     }
     parse_run(words).map(Command::Run)
+}
+
+fn parse_models_cmd(words: &[String]) -> Result<Command, (i32, String)> {
+    let mut mq = ModelsQuery {
+        provider: None,
+        format: None,
+        url: None,
+        key_name: None,
+        version: None,
+        model_id: None,
+        max_time_secs: DEFAULT_MAX_TIME_SECS,
+    };
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i].as_str();
+        let mut next = || -> Result<&str, (i32, String)> {
+            i += 1;
+            words.get(i).map(String::as_str).ok_or_else(|| (EXIT_USAGE, format!("{} NEEDS A VALUE", w)))
+        };
+        match w {
+            "--provider" | "-p" => mq.provider = Some(next()?.to_string()),
+            "--format" | "-f" => mq.format = Some(next()?.to_string()),
+            "--url" | "-u" => mq.url = Some(next()?.to_string()),
+            "--key" | "--key-name" | "-k" => {
+                let v = next()?;
+                if v.eq_ignore_ascii_case("none") {
+                    mq.key_name = Some(None);
+                } else if valid_name(v) {
+                    mq.key_name = Some(Some(v.to_string()));
+                } else {
+                    return Err((EXIT_USAGE, "-k/--key-name TAKES A KEYSTORE SECRET NAME OR 'none' (MC-10.3, MC-11.9)".into()));
+                }
+            }
+            "--api-key" => {
+                return Err((EXIT_SECURITY_REFUSED, "RAW --api-key REFUSED ON COMMAND LINE (MC-10.3, MC-11.9)".into()));
+            }
+            "--version" => mq.version = Some(next()?.to_string()),
+            "--max-time" => {
+                mq.max_time_secs = next()?.parse::<u32>().ok().filter(|&n| n > 0)
+                    .ok_or_else(|| (EXIT_USAGE, "--max-time MUST BE POSITIVE".into()))?;
+            }
+            "-m" | "--model" => mq.model_id = Some(next()?.to_string()),
+            flag if flag.starts_with('-') => {
+                return Err((EXIT_USAGE, format!("UNKNOWN MODELS OPTION {:?}", flag)));
+            }
+            pos if mq.model_id.is_none() => mq.model_id = Some(pos.to_string()),
+            extra => return Err((EXIT_USAGE, format!("UNEXPECTED EXTRA ARGUMENT {:?}", extra))),
+        }
+        i += 1;
+    }
+    Ok(Command::Models(mq))
 }
 
 fn parse_key_cmd(words: &[String]) -> Result<Command, (i32, String)> {
@@ -480,6 +545,7 @@ fn parse_run(words: &[String]) -> Result<RunOptions, (i32, String)> {
         max_turns: DEFAULT_MAX_TURNS,
         max_time_secs: DEFAULT_MAX_TIME_SECS,
         retries: DEFAULT_RETRIES,
+        no_net_ask: false,
     };
     let mut i = 0;
     while i < words.len() {
@@ -553,6 +619,7 @@ fn parse_run(words: &[String]) -> Result<RunOptions, (i32, String)> {
                 r.retries = next()?.parse::<u32>().ok().filter(|&n| n <= 10)
                     .ok_or_else(|| (EXIT_USAGE, "--retries MUST BE 0..=10".into()))?;
             }
+            "--no-ask" | "--no-net-ask" => r.no_net_ask = true,
             flag if flag.starts_with('-') => {
                 return Err((EXIT_USAGE, format!("UNKNOWN OPTION {:?} (TRY 'help agent')", flag)));
             }

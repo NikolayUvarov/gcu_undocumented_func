@@ -21,14 +21,15 @@ use config::{
     EXIT_SECURITY_REFUSED, EXIT_STREAM_ERROR, EXIT_TIMEOUT, EXIT_TLS_ERROR, EXIT_USAGE,
 };
 use mind::abi::{
-    BootInfo, CAP_KIND_ENDPOINT, SLOT_NETWORK, SLOT_PARSE, SLOT_SECRETS, SLOT_SHELL, SLOT_TLS,
+    BootInfo, CAP_KIND_ENDPOINT, SLOT_NETWORK, SLOT_NN, SLOT_PARSE, SLOT_SECRETS, SLOT_SHELL,
+    SLOT_TLS,
 };
 use mind::http::{self, Connection, Transport, Url};
 use mind::idl::{keystore, shell, socket};
 use mind::ipc::Endpoint;
 use mind::llm::{
-    self, Message, ParseService, Request, SecretKey, StopReason, StreamEvent, SystemBlock,
-    WireFormat,
+    self, Message, ModelInfo, NndService, ParseService, ProviderKind, Request, SecretKey,
+    StopReason, StreamEvent, SystemBlock, TokenCountSource,
 };
 use mind::tls;
 
@@ -40,6 +41,7 @@ mind::request!(
         | REQUEST_OWN
         | REQUEST_SECRETS
         | REQUEST_SECRET_LINE
+        | REQUEST_NN
 );
 
 const CONFIG_FILE: &str = "ask.conf";
@@ -369,16 +371,24 @@ fn config_set(cs: ConfigSet) -> Result<(), Fail> {
     {
         let p = cfg.ensure_profile(&cs.name).map_err(|why| Fail(EXIT_CONFIG, why))?;
         if let Some(fmt_name) = cs.format {
-            let wf = WireFormat::parse(&fmt_name).ok_or_else(|| {
-                Fail(EXIT_USAGE, format!("UNKNOWN FORMAT {:?} (EXPECTED anthropic, openai-chat, openai-responses, gemini)", fmt_name))
+            let kind = ProviderKind::parse(&fmt_name).ok_or_else(|| {
+                Fail(
+                    EXIT_USAGE,
+                    format!("UNKNOWN FORMAT {:?} (EXPECTED anthropic, openai-chat, openai-responses, gemini, nnd)", fmt_name),
+                )
             })?;
-            p.format = wf.as_str().to_string();
+            p.format = kind.as_str().to_string();
             if p.version.is_empty() {
-                p.version = wf.default_version().to_string();
+                p.version = kind.default_version().to_string();
+            }
+            if kind == ProviderKind::Nnd && cs.key_name.is_none() && p.url.is_empty() {
+                p.key_name = None;
             }
         }
         if let Some(url) = cs.url {
-            check_https_url(&url)?;
+            if p.format != "nnd" && !url.eq_ignore_ascii_case("nnd") && !url.eq_ignore_ascii_case("none") {
+                check_https_url(&url)?;
+            }
             p.url = url;
         }
         if let Some(model) = cs.model {
@@ -397,19 +407,31 @@ fn config_set(cs: ConfigSet) -> Result<(), Fail> {
             p.max_tokens = max_tok;
         }
         if p.format.is_empty() {
-            return Err(Fail(EXIT_USAGE, format!("PROFILE {:?} NEEDS --format <anthropic|openai-chat|openai-responses|gemini>", cs.name)));
+            return Err(Fail(
+                EXIT_USAGE,
+                format!("PROFILE {:?} NEEDS --format <anthropic|openai-chat|openai-responses|gemini|nnd>", cs.name),
+            ));
         }
-        let wf = WireFormat::parse(&p.format).ok_or_else(|| Fail(EXIT_CONFIG, format!("INVALID FORMAT {:?}", p.format)))?;
+        let kind = ProviderKind::parse(&p.format).ok_or_else(|| Fail(EXIT_CONFIG, format!("INVALID FORMAT {:?}", p.format)))?;
         if p.version.is_empty() {
-            p.version = wf.default_version().to_string();
+            p.version = kind.default_version().to_string();
         }
-        wf.check_version(&p.version).map_err(|e| Fail(EXIT_CONFIG, format!("{}", e)))?;
-        if p.url.is_empty() {
-            return Err(Fail(EXIT_USAGE, format!("PROFILE {:?} NEEDS --url <https://...>", cs.name)));
-        }
-        check_https_url(&p.url)?;
-        if p.model.is_empty() {
-            return Err(Fail(EXIT_USAGE, format!("PROFILE {:?} NEEDS --model <model> (NO MODEL IS HARDCODED)", cs.name)));
+        kind.check_version(&p.version).map_err(|e| Fail(EXIT_CONFIG, format!("{}", e)))?;
+        match kind {
+            ProviderKind::Nnd => {
+                if p.url.is_empty() {
+                    p.url = String::from("nnd");
+                }
+            }
+            ProviderKind::Remote(_) => {
+                if p.url.is_empty() {
+                    return Err(Fail(EXIT_USAGE, format!("PROFILE {:?} NEEDS --url <https://...>", cs.name)));
+                }
+                check_https_url(&p.url)?;
+                if p.model.is_empty() {
+                    return Err(Fail(EXIT_USAGE, format!("PROFILE {:?} NEEDS --model <model> (NO MODEL IS HARDCODED)", cs.name)));
+                }
+            }
         }
     }
     if cs.make_default || cfg.default_profile.is_none() {
@@ -424,7 +446,7 @@ fn config_set(cs: ConfigSet) -> Result<(), Fail> {
         def_mark,
         p.format,
         p.url,
-        p.model,
+        if p.model.is_empty() { "(none)" } else { p.model.as_str() },
         p.version,
         p.key_name.as_deref().unwrap_or("none")
     );
@@ -509,7 +531,7 @@ fn read_prompt(arg_prompt: Option<&str>) -> Result<String, Fail> {
 }
 
 struct ResolvedCall {
-    format: WireFormat,
+    kind: ProviderKind,
     url: String,
     model: String,
     version: String,
@@ -517,15 +539,26 @@ struct ResolvedCall {
     max_tokens: u32,
 }
 
-fn resolve_call(q: &AskQuery) -> Result<ResolvedCall, Fail> {
-    // Load ask.conf if own-directory is available; allow full CLI flags (-f/-u/-m/-k) to run even without ask.conf.
+fn drop_nn_cap() {
+    let _ = mind::ipc::drop_cap(SLOT_NN);
+}
+
+fn drop_net_caps() {
+    let _ = mind::ipc::drop_cap(SLOT_NETWORK);
+    let _ = mind::ipc::drop_cap(SLOT_TLS);
+}
+
+fn resolve_call(q: &AskQuery, require_model: bool) -> Result<ResolvedCall, Fail> {
+    let direct_nnd = q.format.as_deref().is_some_and(|f| ProviderKind::parse(f) == Some(ProviderKind::Nnd));
+    let direct_remote = q.format.is_some() && q.url.is_some() && (!require_model || q.model.is_some());
+    // Load ask.conf if own-directory is available; allow full CLI flags (-f/-u/-m/-k or -f nnd) even without ask.conf.
     let cfg = if mind::fs::own::given() { load_config()? } else { ConfigFile::default() };
-    let profile = if cfg.profiles.is_empty() && q.format.is_some() && q.url.is_some() && q.model.is_some() {
+    let profile = if cfg.profiles.is_empty() && (direct_remote || direct_nnd) {
         None
     } else {
         match cfg.get_profile(q.provider.as_deref()) {
             Ok(p) => Some(p),
-            Err(_) if q.format.is_some() && q.url.is_some() && q.model.is_some() => None,
+            Err(_) if direct_remote || direct_nnd => None,
             Err(why) => return Err(Fail(EXIT_CONFIG, why)),
         }
     };
@@ -533,38 +566,261 @@ fn resolve_call(q: &AskQuery) -> Result<ResolvedCall, Fail> {
     let fmt_str = q.format.as_deref()
         .or_else(|| profile.map(|p| p.format.as_str()))
         .or(q.provider.as_deref())
-        .ok_or_else(|| Fail(EXIT_CONFIG, "NO WIRE FORMAT CONFIGURED (PASS --format)".into()))?;
-    let format = WireFormat::parse(fmt_str).ok_or_else(|| {
-        Fail(EXIT_CONFIG, format!("UNKNOWN WIRE FORMAT {:?} (EXPECTED anthropic, openai-chat, openai-responses, gemini)", fmt_str))
+        .ok_or_else(|| Fail(EXIT_CONFIG, "NO PROVIDER FORMAT CONFIGURED (PASS --format)".into()))?;
+    let kind = ProviderKind::parse(fmt_str).ok_or_else(|| {
+        Fail(
+            EXIT_CONFIG,
+            format!("UNKNOWN PROVIDER FORMAT {:?} (EXPECTED anthropic, openai-chat, openai-responses, gemini, nnd)", fmt_str),
+        )
     })?;
 
-    let url = q.url.clone()
-        .or_else(|| profile.map(|p| p.url.clone()))
-        .filter(|u| !u.is_empty())
-        .ok_or_else(|| Fail(EXIT_CONFIG, "NO ENDPOINT URL CONFIGURED (PASS -u https://...)".into()))?;
-    check_https_url(&url)?;
+    // Drop whichever authority this invocation does not use (MC-3.1, MC-3.8).
+    match kind {
+        ProviderKind::Nnd => drop_net_caps(),
+        ProviderKind::Remote(_) => drop_nn_cap(),
+    }
+
+    // Do not inherit format-specific version/URL from a default profile when `-f` selected a different format.
+    let same_kind_profile = profile.filter(|p| ProviderKind::parse(&p.format) == Some(kind));
+
+    let url = match kind {
+        ProviderKind::Nnd => String::from("nnd"),
+        ProviderKind::Remote(_) => {
+            let u = q.url.clone()
+                .or_else(|| same_kind_profile.map(|p| p.url.clone()))
+                .filter(|u| !u.is_empty() && u != "nnd")
+                .ok_or_else(|| Fail(EXIT_CONFIG, "NO ENDPOINT URL CONFIGURED (PASS -u https://...)".into()))?;
+            check_https_url(&u)?;
+            u
+        }
+    };
 
     let model = q.model.clone()
-        .or_else(|| profile.map(|p| p.model.clone()))
-        .filter(|m| !m.trim().is_empty())
-        .ok_or_else(|| Fail(EXIT_CONFIG, "NO MODEL CONFIGURED (CHOOSE A MODEL IN CONFIG OR WITH -m)".into()))?;
+        .or_else(|| same_kind_profile.map(|p| p.model.clone()))
+        .map(|m| m.trim().to_string())
+        .unwrap_or_default();
+    if require_model && model.is_empty() {
+        return Err(Fail(EXIT_CONFIG, "NO MODEL CONFIGURED (CHOOSE A MODEL IN CONFIG OR WITH -m)".into()));
+    }
 
     let version = q.version.clone()
-        .or_else(|| profile.map(|p| p.version.clone()).filter(|v| !v.is_empty()))
-        .unwrap_or_else(|| format.default_version().to_string());
-    format.check_version(&version).map_err(|e| Fail(EXIT_CONFIG, format!("{}", e)))?;
+        .or_else(|| same_kind_profile.map(|p| p.version.clone()).filter(|v| !v.is_empty()))
+        .unwrap_or_else(|| kind.default_version().to_string());
+    kind.check_version(&version).map_err(|e| Fail(EXIT_CONFIG, format!("{}", e)))?;
 
-    let key_name = match &q.key_name {
-        Some(override_key) => override_key.clone(),
-        None => profile.and_then(|p| p.key_name.clone()),
+    let key_name = match kind {
+        ProviderKind::Nnd => None,
+        ProviderKind::Remote(_) => match &q.key_name {
+            Some(override_key) => override_key.clone(),
+            None => same_kind_profile.and_then(|p| p.key_name.clone()),
+        },
     };
 
     let max_tokens = q.max_tokens.or_else(|| profile.map(|p| p.max_tokens)).unwrap_or(DEFAULT_MAX_TOKENS);
 
-    Ok(ResolvedCall { format, url, model, version, key_name, max_tokens })
+    Ok(ResolvedCall { kind, url, model, version, key_name, max_tokens })
+}
+
+fn print_model_info(info: &ModelInfo) {
+    let mut line = format!("model={}", info.id);
+    if let Some(cw) = info.context_window {
+        line.push_str(&format!(" context_window={}", cw));
+    }
+    if let Some(max_out) = info.max_output_tokens {
+        line.push_str(&format!(" max_output_tokens={}", max_out));
+    }
+    if let Some(name) = &info.display_name {
+        line.push_str(&format!(" name={:?}", name));
+    }
+    mind::println!("{}", line);
+}
+
+fn query_local_nnd() -> Result<(llm::NndServiceStatus, Vec<llm::NndLoadedModel>), Fail> {
+    if mind::dev::cap_info(SLOT_NN).0 != CAP_KIND_ENDPOINT {
+        return Err(Fail(EXIT_CONFIG, "NO NND CLIENT IN SLOT_NN (START 'nnd' OR LAUNCH FROM THE SHELL)".into()));
+    }
+    let mut svc = NndService(Endpoint(SLOT_NN));
+    llm::inspect_nnd(&mut svc).map_err(|why| Fail(EXIT_CONFIG, why))
+}
+
+fn run_models(q: &AskQuery) -> Result<(), Fail> {
+    let resolved = resolve_call(q, false)?;
+    match resolved.kind {
+        ProviderKind::Nnd => {
+            let (st, loaded) = query_local_nnd()?;
+            mind::println!(
+                "ASK: NND version={} quota_mib={} used_bytes={} workers={}/{} loaded_models={} sessions={}",
+                resolved.version,
+                st.quota_bytes >> 20,
+                st.used_bytes,
+                st.workers_active,
+                st.workers_max,
+                st.loaded_models,
+                st.active_sessions
+            );
+            let infos = llm::nnd_models_to_info(&loaded);
+            if infos.is_empty() {
+                mind::println!("(no nrl.model/0 packages currently loaded in nnd)");
+            } else {
+                for info in &infos {
+                    print_model_info(info);
+                }
+            }
+            Ok(())
+        }
+        ProviderKind::Remote(wf) => {
+            if mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
+                return Err(Fail(
+                    EXIT_SECURITY_REFUSED,
+                    "NO PARSER SERVICE IN SLOT_PARSE: REFUSING TO PARSE EXTERNAL PROVIDER RESPONSES IN-PROCESS (MC-11.11)".into(),
+                ));
+            }
+            let secret = match resolved.key_name.as_deref() {
+                Some(name) => Some(read_secret_key(name)?),
+                None => None,
+            };
+            let deadline = now().saturating_add(q.max_time_secs as usize * 1000);
+            let url = check_https_url(&resolved.url)?;
+            let mut conn = connect_https(&url, deadline, q.quiet)?;
+            let mut http_parser = mind::parse::Service(PARSE);
+            let mut json_parser = ParseService(PARSE);
+
+            let single_id = q
+                .prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| q.model.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+
+            if let Some(model_id) = single_id {
+                let info = llm::get_model(
+                    conn.as_mut(),
+                    &url,
+                    wf,
+                    &resolved.version,
+                    secret.as_ref(),
+                    model_id,
+                    &mut http_parser,
+                    &mut json_parser,
+                    None,
+                )
+                .map_err(|e| map_llm_error(e, deadline))?;
+                print_model_info(&info);
+            } else {
+                let list = llm::list_models(
+                    conn.as_mut(),
+                    &url,
+                    wf,
+                    &resolved.version,
+                    secret.as_ref(),
+                    &mut http_parser,
+                    &mut json_parser,
+                    None,
+                )
+                .map_err(|e| map_llm_error(e, deadline))?;
+                if list.is_empty() {
+                    mind::println!("ASK: NO MODELS RETURNED");
+                } else {
+                    for info in &list {
+                        print_model_info(info);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_count(q: &AskQuery) -> Result<(), Fail> {
+    let resolved = resolve_call(q, true)?;
+    let wf = match resolved.kind {
+        ProviderKind::Nnd => {
+            let (st, loaded) = query_local_nnd()?;
+            return Err(Fail(EXIT_CONFIG, llm::honest_generative_refusal(&st, &loaded, &resolved.model)));
+        }
+        ProviderKind::Remote(wf) => wf,
+    };
+    if mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
+        return Err(Fail(
+            EXIT_SECURITY_REFUSED,
+            "NO PARSER SERVICE IN SLOT_PARSE: REFUSING TO PARSE EXTERNAL PROVIDER RESPONSES IN-PROCESS (MC-11.11)".into(),
+        ));
+    }
+    let prompt_text = read_prompt(q.prompt.as_deref())?;
+    let secret = match resolved.key_name.as_deref() {
+        Some(name) => Some(read_secret_key(name)?),
+        None => None,
+    };
+    let mut req = Request::new(&resolved.model, resolved.max_tokens, vec![Message::user_text(prompt_text)]);
+    if let Some(sys) = &q.system {
+        if !sys.is_empty() {
+            req.system.push(SystemBlock::new(sys.clone()));
+        }
+    }
+    let url = check_https_url(&resolved.url)?;
+    let tc = if llm::prepare_count_tokens(url.path, wf, &resolved.version, secret.as_ref(), &req)
+        .map_err(|e| Fail(EXIT_CONFIG, format!("{}", e)))?
+        .is_some()
+    {
+        let deadline = now().saturating_add(q.max_time_secs as usize * 1000);
+        let mut conn = connect_https(&url, deadline, q.quiet)?;
+        let mut http_parser = mind::parse::Service(PARSE);
+        let mut json_parser = ParseService(PARSE);
+        llm::count_tokens(
+            conn.as_mut(),
+            &url,
+            wf,
+            &resolved.version,
+            secret.as_ref(),
+            &req,
+            &mut http_parser,
+            &mut json_parser,
+            None,
+        )
+        .map_err(|e| map_llm_error(e, deadline))?
+    } else {
+        llm::estimate_request_tokens(&req)
+    };
+
+    match tc.source {
+        TokenCountSource::ProviderExact => {
+            mind::println!("ASK: model={} input_tokens={} source=provider-exact", resolved.model, tc.input_tokens);
+        }
+        TokenCountSource::Estimated => {
+            mind::println!(
+                "ASK: model={} input_tokens={} source=estimated (provider exposes no token-count endpoint, MC-12.3)",
+                resolved.model,
+                tc.input_tokens
+            );
+        }
+    }
+    Ok(())
+}
+
+fn map_llm_error(err: llm::Error, deadline: usize) -> Fail {
+    let code = match &err {
+        llm::Error::Http(_) if now() >= deadline => EXIT_TIMEOUT,
+        llm::Error::Api(_) => EXIT_API_ERROR,
+        llm::Error::UnsupportedApiVersion { .. }
+        | llm::Error::UnsupportedBackendVersion { .. }
+        | llm::Error::MissingKey
+        | llm::Error::MissingModel
+        | llm::Error::InvalidKey(_)
+        | llm::Error::InvalidRequest(_) => EXIT_CONFIG,
+        _ => EXIT_STREAM_ERROR,
+    };
+    Fail(code, format!("{}", err))
 }
 
 fn run_query(q: &AskQuery) -> Result<(), Fail> {
+    let resolved = resolve_call(q, true)?;
+    let wf = match resolved.kind {
+        ProviderKind::Nnd => {
+            let (st, loaded) = query_local_nnd()?;
+            return Err(Fail(EXIT_CONFIG, llm::honest_generative_refusal(&st, &loaded, &resolved.model)));
+        }
+        ProviderKind::Remote(wf) => wf,
+    };
     // Enforce isolated parsing (MC-11.11): refuse to talk to external servers without the parser service.
     if mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
         return Err(Fail(
@@ -572,7 +828,6 @@ fn run_query(q: &AskQuery) -> Result<(), Fail> {
             "NO PARSER SERVICE IN SLOT_PARSE: REFUSING TO PARSE EXTERNAL PROVIDER RESPONSES IN-PROCESS (MC-11.11)".into(),
         ));
     }
-    let resolved = resolve_call(q)?;
     let prompt_text = read_prompt(q.prompt.as_deref())?;
     let secret = match resolved.key_name.as_deref() {
         Some(name) => Some(read_secret_key(name)?),
@@ -605,7 +860,7 @@ fn run_query(q: &AskQuery) -> Result<(), Fail> {
         let result = llm::stream_turn(
             conn.as_deref_mut().unwrap(),
             &url,
-            resolved.format,
+            wf,
             &resolved.version,
             secret.as_ref(),
             &req,
@@ -646,14 +901,7 @@ fn run_query(q: &AskQuery) -> Result<(), Fail> {
                 if printed_any && !ended_newline {
                     mind::println!();
                 }
-                let code = match &err {
-                    llm::Error::Http(_) if now() >= deadline => EXIT_TIMEOUT,
-                    llm::Error::Api(_) => EXIT_API_ERROR,
-                    llm::Error::UnsupportedApiVersion { .. } => EXIT_CONFIG,
-                    llm::Error::MissingKey | llm::Error::MissingModel | llm::Error::InvalidKey(_) | llm::Error::InvalidRequest(_) => EXIT_CONFIG,
-                    _ => EXIT_STREAM_ERROR,
-                };
-                return Err(Fail(code, format!("{}", err)));
+                return Err(map_llm_error(err, deadline));
             }
         }
     };
@@ -684,13 +932,36 @@ fn run_query(q: &AskQuery) -> Result<(), Fail> {
 
 fn dispatch(cmd: Command) -> Result<(), Fail> {
     match cmd {
-        Command::KeySet { name } => key_set(&name),
-        Command::KeyList => key_list(),
-        Command::KeyDelete { name } => key_delete(&name),
-        Command::ConfigSet(cs) => config_set(cs),
-        Command::ConfigDefault { name } => config_default(&name),
-        Command::ConfigRemove { name } => config_remove(&name),
-        Command::ConfigShow => config_show(),
+        Command::KeySet { name } => {
+            drop_nn_cap();
+            key_set(&name)
+        }
+        Command::KeyList => {
+            drop_nn_cap();
+            key_list()
+        }
+        Command::KeyDelete { name } => {
+            drop_nn_cap();
+            key_delete(&name)
+        }
+        Command::ConfigSet(cs) => {
+            drop_nn_cap();
+            config_set(cs)
+        }
+        Command::ConfigDefault { name } => {
+            drop_nn_cap();
+            config_default(&name)
+        }
+        Command::ConfigRemove { name } => {
+            drop_nn_cap();
+            config_remove(&name)
+        }
+        Command::ConfigShow => {
+            drop_nn_cap();
+            config_show()
+        }
+        Command::Models(q) => run_models(&q),
+        Command::Count(q) => run_count(&q),
         Command::Query(q) => run_query(&q),
     }
 }
@@ -698,16 +969,18 @@ fn dispatch(cmd: Command) -> Result<(), Fail> {
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!(
-        "ask — one question to a language model over HTTPS, the answer streamed (260-AGT-0002).\n\
+        "ask — one question to a language model over HTTPS (or local nnd status), the answer streamed (260-AGT-0002, 260-AGT-0004).\n\
          Usage:\n\
            ask key set <name>               store an API key in keystore (typed with no echo, or piped on stdin)\n\
            ask key list | delete <name>     list secret names (never values) or delete one\n\
-           ask config set <profile> --format <anthropic|openai-chat|openai-responses|gemini> \\\n\
-               --url <https://...> --model <model> [--key <name|none>] [--version <ver>] [--max-tokens <n>] [--default]\n\
+           ask config set <profile> --format <anthropic|openai-chat|openai-responses|gemini|nnd> \\\n\
+               [--url <https://...>] [--model <model>] [--key <name|none>] [--version <ver>] [--max-tokens <n>] [--default]\n\
            ask config show | default <profile> | remove <profile>\n\
+           ask models [-p PROFILE] [-f FORMAT] [-u URL] [-k KEY_NAME] [MODEL_ID]\n\
+           ask count [-p PROFILE] [-m MODEL] [-u URL] [-f FORMAT] [-k KEY_NAME] [-s SYSTEM] [PROMPT...]\n\
            ask [-p PROFILE] [-m MODEL] [-u URL] [-f FORMAT] [-k KEY_NAME] [-s SYSTEM] [-q] [PROMPT...]\n\
          Prompts come from arguments, piped text input, or both. API keys are never accepted on the command line (MC-10.3, MC-11.9).\n\
-         Connections use HTTPS only (BADGE_TLS_NO_DEVICE, MC-11.6) and the isolated parser service (MC-11.11)."
+         Remote calls use HTTPS only (BADGE_TLS_NO_DEVICE, MC-11.6) and the isolated parser service (MC-11.11)."
     );
     let code = match config::split_words(mind::process::args_str()) {
         Err(why) => {
