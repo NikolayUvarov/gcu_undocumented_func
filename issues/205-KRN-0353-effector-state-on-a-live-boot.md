@@ -1,6 +1,6 @@
 # 205-KRN-0353 — The Effector services' private state on a live boot
 
-**Type:** `vfs_server`, `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number; the services' side is EFF's ([requests-EFF.md](requests-EFF.md)) · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md), [750](750-effector-agent.md) · **Constitution:** MC-3.1, MC-6.6, MC-12.1, MC-12.3
+**Type:** `vfs_server`, `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number; the services' side is EFF's ([requests-EFF.md](requests-EFF.md)) · **Priority:** P1 · **Status:** in progress (2026-12-12, MOB init and VFS in fast-test, ISO directory checks passed on both architectures) · **Blocked by:** [EFF service adoption](requests-EFF.md) for the end-to-end checks · **Roadmap:** H / [205](205-aarch64-boards.md), [750](750-effector-agent.md) · **Constitution:** MC-3.1, MC-6.6, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -44,7 +44,7 @@ MOB's request of 2026-12-12 ("Writable private Effector state on an A733 Live bo
 
 ## Acceptance criteria
 
-- [ ] The host test, failing on `main` before the change.
+- [x] The host test, failing on `main` before the change.
 - [ ] The live ISO check on x86 and aarch64. The other suites are unchanged (the gate).
 - [ ] On the A733's Live boot (MOB), recorded with the build IDs:
   - the agent starts with its network grant and writes its state;
@@ -52,6 +52,28 @@ MOB's request of 2026-12-12 ("Writable private Effector state on an A733 Live bo
   - the gateway's audit is written.
 
   QEMU is not the board (MC-12.1).
+
+## Progress on 2026-12-12
+
+- The host reproduction using the RAM root decisions of main `9cdf17a0c` and its zone code returned Writable for the user at `ram:system/effector` where Hidden was required. No credentials were used.
+- MOB's init and VFS change reserves the root name, filters listings before pagination, keeps the boundary in delegated scopes and denies formatting a RAM disk with private state. A separate maintenance ISO checks directory creation and shell refusals without supplying a server or token.
+- Waiting on EFF for use of `state=`, the volatile-state reports, a pinned token-none session and a gateway audit. The directory checks alone cannot qualify these services on either platform.
+
+### Test results
+
+The 10 zone tests passed on the host. The x86_64 and aarch64 4-CPU
+QEMU iso suites passed on the MOB branch (58a400e2d binaries, 7686737c7
+tests, merged to fast-test as 550d142a2). A separate maintenance ISO
+observed both private directories being created, both list and read
+attempts refused from the shell, no private names in the parent listing
+and a refused RAM format. The first aarch64 run checked the wrong case
+for the refusal. The repeat required the exact utility output
+`FORMAT: Denied`. The ordinary Live image also refused shell creation
+of the private path. The CD and USB boots, installation, Link transfers
+and reboot passed. No server, credentials or service file writes were
+used to qualify the directory boundary. The x86_64 VFS and editor suites also passed, including
+ordinary RAM format and saving through a scoped client. The service
+and native checks above remain open.
 
 ## Related
 

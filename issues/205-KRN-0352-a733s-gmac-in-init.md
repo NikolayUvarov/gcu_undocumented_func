@@ -1,6 +1,6 @@
 # 205-KRN-0352 — The A733's GMAC210 in init: `a733_gmac`'s binding and its narrow grants
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, DMA stop and reattachment, loaded transfers in both directions observed) · **Blocked by:** the three conditions of KRN's review (2026-12-12, below), cold address qualification · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, DMA stop and reattachment, loaded transfers in both directions observed) · **Blocked by:** KRN recheck and the gate (cold check split into [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md)) · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -107,8 +107,8 @@ then the driver's shared ring and link recovered. PHY-clock correction
 installed image also obtained DHCP at 16.720 s without replacement (12298).
 Exact binary hashes and traffic results are in 205-DRV-0140. The earlier
 "replacement pending" checkpoint above is superseded by these observations.
-KRN's review of the private syscfg mapping and the reset plan remains pending;
-none of these observations closes the long-run/recovery criteria by itself.
+The KRN review below supersedes the initial request. Long-run and recovery
+checks remain separate.
 
 The same retained reset on the installed 88d375da image also allowed a
 4 MiB receive on one TCP socket to complete through a GMAC replacement.
@@ -167,3 +167,22 @@ Two notes, not conditions:
 - the host test (criterion 1);
 - the gate, with `a733_gmac` in both architectures' image lists. Handoff 47 is a loader handoff change, so a request that changes the handoff as well lands in another round;
 - the cold-start address question, answered or split off into its own task.
+
+### MOB response to the review — 2026-12-12
+
+The setup now unmaps and drops range 1 before returning, logs the old,
+requested and observed syscfg values and attempts STOP again on every
+post-STOP setup failure. A failed rollback is returned to the caller.
+The restart log names the bootstrap clocks and pins it reuses. The PHY
+clock limit is recorded in `hwdocs/a733-gmac.md`. The host model covers
+the complete tree tuple, the masked writes and failures at each write
+and at the syscfg stage. Earlier board traces predate these changes.
+
+MOB commits e980cdb12 and d4ffb8bdd implement and exercise the three
+conditions. All 5 setup models and 16 driver models passed locally,
+including the failure and rollback cases. Both signed QEMU builds
+contain the driver. A rerun on hardware with this init and the full
+gate are outstanding. The earlier warm tests used an address taken from
+this board's Ubuntu eth0 and provisioned into its private DT. The
+[separate cold-start check](205-MOB-0028-a733-cold-ethernet-identity.md)
+records the address comparison and the remaining limits.

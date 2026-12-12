@@ -1,6 +1,6 @@
 # 205-DRV-0140 — the A733's GMAC (dwmac 5.20), for native Effector over Ethernet
 
-**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, verified TLS, loaded transfers and DMA recovery observed, latency under load still open) · **Blocked by:** [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [loaded latency](requests-NET.md#a733-loaded-latency-and-netbench-accounting-mob-2026-12-12) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, verified TLS, loaded transfers and DMA recovery observed, improved loaded RTT with volatile stack, cable and agent checks pending) · **Blocked by:** [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [205-NET-0120](205-NET-0120-a733-loaded-latency-and-netbench-accounting.md) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -109,7 +109,7 @@ metadata and ping output are archived under
 `D:/OrangePi4/mind-port-20261209/native-network-display-20261212/`.
 Physical cable reconnection, normal network Effector and update/recovery
 acceptance criteria remain open. The private Live scope request is recorded
-in `issues/requests-KRN.md` and announced to KRN/EFF at 00:12 UTC.
+as [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md) after the notice to KRN/EFF at 00:12 UTC.
 
 ### Driver-only restart baseline on the installed Live image, 2026-12-12
 
@@ -209,14 +209,14 @@ Both had no observed RBU, CRC error or descriptor drop. One 1787 ms
 sample on e9e853718 coincides with a pause in the sender after the transfer.
 On fc21ab225 whole groups of delayed replies arrived together during upload.
 The 720.554 s minute report lists 26109 visits skipped for the card budget,
-0 frames refused or unanswered. This warrants the NET request above.
+0 frames refused or unanswered. See [205-NET-0120](205-NET-0120-a733-loaded-latency-and-netbench-accounting.md) for the later comparison.
 The GMAC runtime delta for 12605 was 1633 ms in 9330 ms, the stack's
-3024 ms in 9510 ms. netbench only counts virtio_net drivers.
+3024 ms in 9510 ms. That build of netbench counted only virtio_net drivers.
 
 Trial 5 (12539) had manifest c3a41461a4585758, link at 6.604 s and DHCP at 16.656 s.
 The gateway answered 4/4. The server returned HTTP 200 over verified
 TLS 1.3 after setting UTC through the development cable (12558).
-The agent had no writable state on trial 4 (see requests-KRN) and
+The agent had no writable state on trial 4 (see 205-KRN-0353) and
 was omitted on trial 5. No agent enrollment is claimed.
 
 Trial 6 installed the normal fc21ab225 build, no runtime replacement.
@@ -260,3 +260,15 @@ rerun passed. Earlier AArch64 network CI hit its one-hour operation limit.
 A separate AArch64 smoke, USB, EHCI, OHCI, device tree, EFI variables and
 Link run on 1c67b13ba passed (i9, operation 240). These earlier runs do
 not qualify the final tree or substitute for its gate.
+
+### Loaded latency follow-up — 2026-12-12
+
+The [matched comparison](205-NET-0120-a733-loaded-latency-and-netbench-accounting.md#a733-comparison-2026-12-12)
+uses this same installed fc21ab225 kernel, init and GMAC. With the
+in-memory dc6b55e03 stack the worst ICMP RTT during the three TCP
+transfers was 13.9 ms, down from 1531 ms. Upload was 3750–3846 KiB/s,
+up from 2765. The 2000 ms budget did not change. One missing echo
+before a transfer and a late one afterward are recorded separately.
+The stack replacement ends at reboot. No cable pull, cold power-on,
+agent heartbeat, persistent update or rollback is claimed.
+See [the cold address and PHY check](205-MOB-0028-a733-cold-ethernet-identity.md).
