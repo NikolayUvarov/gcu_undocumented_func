@@ -140,8 +140,7 @@ fn main(_info: &'static BootInfo) {
     let mut ring: Option<(Mapping, Ring)> = None;
     let (mut owner, mut kicked) = (0u64, 0u64);
     loop {
-        let traffic = device.as_ref().filter(|d| d.running()).and_then(|d| d.traffic);
-        let received = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, pump::poll_ms(now(), traffic));
+        // One pass per wake. A kick notifies us of work, it need not wait for DMA or MDIO.
         if let Some(d) = device.as_mut() {
             d.service();
             // A ring whose lender ended is dropped: received frames go to `receive` again.
@@ -152,7 +151,8 @@ fn main(_info: &'static BootInfo) {
                 for waiter in &mut waiters { if let Some(call) = waiter.take() { let _ = net::reply_wait(call, if d.running() { held as u32 } else { 0 }); } }
             }
         }
-        let Ok(request) = received else { continue; };
+        let traffic = device.as_ref().filter(|d| d.running()).and_then(|d| d.traffic);
+        let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, pump::poll_ms(now(), traffic)) else { continue; };
         if request.irq.is_some() { continue; }
         let (sender, reader) = (request.sender, request.badge & BADGE_COUNTERS != 0);
         let (request, call) = match net::decode(&request, RECEIVED_CAP, &mut scratch) {
@@ -182,7 +182,7 @@ fn main(_info: &'static BootInfo) {
             }
             net::Request::Attach { ring: lent } => match device.as_mut() {
                 // The new ring replaces the old one, whose mapping goes with it.
-                Some(d) => {
+                Some(_) => {
                     let result = match Mapping::new(lent) {
                         Ok(mapping) if mapping.len() >= netring::BYTES && mapping.address() % 64 == 0 => {
                             let shared = unsafe { Ring::new(mapping.as_ptr::<u8>()) };
@@ -192,14 +192,13 @@ fn main(_info: &'static BootInfo) {
                         }
                         _ => Err(net::Error::Invalid),
                     };
-                    if let Some((_, r)) = ring.as_ref() { d.pump(r); }
                     net::reply_attach(call, result)
                 }
                 None => { let _ = mind::ipc::drop_cap(lent); net::reply_attach(call, Err(net::Error::NoDevice)) }
             },
             net::Request::Kick => match (device.as_mut(), ring.as_ref()) {
                 (Some(_), Some(_)) if sender != owner => net::reply_kick(call, Err(net::Error::Denied)),
-                (Some(d), Some((_, r))) => { kicked = now(); d.service(); d.pump(r); net::reply_kick(call, Ok(())) }
+                (Some(_), Some(_)) => { kicked = now(); net::reply_kick(call, Ok(())) }
                 (None, _) => net::reply_kick(call, Err(net::Error::NoDevice)),
                 (Some(_), None) => net::reply_kick(call, Err(net::Error::Invalid)),
             },
