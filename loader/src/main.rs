@@ -2,6 +2,9 @@
 #![no_main]
 // loader: reads application ELFs from disk via vfs_server and starts them (SPAWN) at the request of the shell or
 // programs; the kernel stores no application images. The loader decides which client capabilities an application gets.
+#[path = "../../common/page.rs"]
+mod page;
+use page::Page;
 use core::fmt::Write;
 use mind::abi::*;
 use mind::fs::{self, File};
@@ -495,16 +498,35 @@ fn inspect(name: &str) -> Result<loader::Needs, loader::Error> {
     Ok(loader::Needs { console: flags & REQUEST_CONSOLE != 0, sysinfo: flags & REQUEST_SYSINFO != 0, file: flags & REQUEST_FILE != 0, lifecycle: flags & REQUEST_LIFECYCLE != 0, log: flags & REQUEST_LOG != 0, files: flags & REQUEST_FILES != 0 })
 }
 
-// The *.elf programs where applications are (the disk root, or the booted slot), except the kernel; services are marked.
-fn programs() -> List<loader::Program, 128> {
-    let mut list = List::default();
+// Each *.elf program where applications are (the disk root, or the booted slot), except the kernel; services are marked.
+fn each_program(mut visit: impl FnMut(loader::Program)) {
     let _ = fs::list(apps_dir().trim_end_matches('/'), |entry| {
         if entry.is_dir || entry.name.len() < 5 || !entry.name[entry.name.len() - 4..].eq_ignore_ascii_case(b".elf") { return; }
         let name = task_name(entry.name);
         if name.as_bytes() == b"kernel" { return; }
         let service = BOOT_SERVICES.iter().any(|s| s.as_bytes() == name.as_bytes());
-        if let Some(name) = Text::new(core::str::from_utf8(name.as_bytes()).unwrap_or("?")) { list.push(loader::Program { name, size: entry.size as u64, service }); }
+        if let Some(name) = Text::new(core::str::from_utf8(name.as_bytes()).unwrap_or("?")) { visit(loader::Program { name, size: entry.size as u64, service }); }
     });
+}
+
+// `list`: the first 128 the directory gives; a cut list is logged once, as `list-after` gives every one (000-KRN-0339).
+fn programs() -> List<loader::Program, 128> {
+    static CUT_SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    let (mut list, mut left) = (List::default(), 0usize);
+    each_program(|program| if !list.push(program) { left += 1 });
+    if left > 0 && !CUT_SAID.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        mind::println!("[LOADER] list: {} PROGRAMS ON THE DISK, THE FIRST 128 GIVEN; list-after GIVES EVERY ONE", 128 + left);
+    }
+    list
+}
+
+// `list-after`: the first 64 programs after (`name`, `size`) in the order of names, then sizes (000-KRN-0339).
+fn programs_after(name: &str, size: u64) -> List<loader::Program, 64> {
+    fn key(p: &loader::Program) -> (&[u8], u64) { (p.name.as_str().as_bytes(), p.size) }
+    let mut page: Page<loader::Program, 64> = Page::new();
+    each_program(|p| if key(&p) > (name.as_bytes(), size) { page.offer(p, |a, b| key(a) < key(b)) });
+    let mut list = List::default();
+    for p in page.items() { list.push(p); }
     list
 }
 
@@ -562,6 +584,7 @@ fn main(info: &'static BootInfo) {
             Ok((loader::Request::Watch { .. }, call)) if refuse => { let _ = ipc::drop_cap(RECEIVED_CAP); loader::reply_watch(call, Err(denied)) }
             Ok((loader::Request::Stop { .. }, call)) if refuse => loader::reply_stop(call, Err(denied)),
             Ok((loader::Request::List, call)) => loader::reply_list(call, programs().as_slice()),
+            Ok((loader::Request::ListAfter { name, size }, call)) => loader::reply_list_after(call, programs_after(name.as_str(), size).as_slice()),
             Ok((loader::Request::Run { name, args }, call)) => loader::reply_run(call, launcher.run(owner, name.as_str(), args.as_str())),
             Ok((loader::Request::Begin { name, args }, call)) => loader::reply_begin(call, launcher.begin(owner, name.as_str(), args.as_str())),
             Ok((loader::Request::Grant { session, slot, .. }, call)) => loader::reply_grant(call, launcher.grant(owner, session, slot)),
