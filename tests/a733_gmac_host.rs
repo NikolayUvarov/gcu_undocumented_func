@@ -144,3 +144,51 @@ fn phy_clock_is_qualified_checked_and_selector_restored_before_dma() {
     assert_eq!(c.start(&r),Err(controller::Error::PhyClock(0xa012)));assert!(!c.running);assert_eq!(c.bus.phy[0x1e],0x432);
     assert!(!c.bus.writes.iter().any(|&(at,v)|matches!(at,0x1104|0x1108)&&v&1!=0));
 }
+
+fn settled_phy() -> Model {
+    let mut bus = Model::new();
+    bus.extended = [(0xa012, 0x00d0), (0x27, 0x6810), (0x0c, 0x8006)].into();
+    bus.phy[4] = 0x0141;
+    bus.phy[9] = 0x0200;
+    bus
+}
+
+#[test]
+fn warm_mac_reset_leaves_a_matching_live_phy_alone() {
+    for (partner, fast, speed) in [(0x800, 0, 1000), (0, 0x100, 100), (0, 0x40, 10)] {
+        let mut m = memory();
+        let rings = unsafe { Rings::new(m.0.as_mut_ptr(), DMA_BYTES, 0x40000000) }.unwrap();
+        let mut bus = settled_phy();
+        bus.phy[10] = partner;
+        bus.phy[5] = fast;
+        let mut c = Controller::new(bus, None).unwrap();
+        c.reset().unwrap();
+        c.start(&rings).unwrap();
+        assert_eq!((c.speed, c.bus.time), (speed, 0));
+        assert_eq!(c.bus.read(0) & 3, 3);
+        assert_eq!(c.bus.read(0x1104) & c.bus.read(0x1108) & 1, 1);
+        for &(at, word) in &c.bus.writes {
+            if at == 0x200 && word & 12 == 4 {
+                assert_eq!(word >> 16 & 31, 0x1e, "only the extended address selector may change");
+            }
+        }
+    }
+}
+
+#[test]
+fn changed_profile_fault_or_missing_partner_forces_negotiation() {
+    for (register, value) in [(1, 0x7969), (1, 0x794d), (1, 0x797d), (4, 0x1e1), (9, 0x300),
+                              (0, 0x1540), (0, 0x1340), (0, 0x0140), (10, 0)] {
+        let mut m = memory();
+        let rings = unsafe { Rings::new(m.0.as_mut_ptr(), DMA_BYTES, 0x40000000) }.unwrap();
+        let mut bus = settled_phy();
+        bus.phy[register] = value;
+        let mut c = Controller::new(bus, None).unwrap();
+        c.reset().unwrap();
+        c.start(&rings).unwrap();
+        assert_eq!(c.speed, 0, "register {register} value {value:x}");
+        assert_eq!(c.bus.phy[0] & 0x1200, 0x1200);
+        assert_eq!(c.bus.read(0x1104) & 1, 0);
+        assert_eq!(c.bus.read(0x1108) & 1, 0);
+    }
+}
