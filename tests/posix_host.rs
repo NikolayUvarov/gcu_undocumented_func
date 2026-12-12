@@ -1144,6 +1144,107 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
         let _ = fs::remove_file(&stripped_elf);
         let _ = fs::remove_dir_all(&cmake_build);
     }
+
+    // Regression test for Round 232 gate host `x32-128` (Ubuntu 22.04, Clang 14.0.0 + CMake 3.22.1), where
+    // `-std=gnu++23` / `-std=c++23` are rejected and `mind-cxx` must fall back to `-std=gnu++2b` / `-std=c++2b`.
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fake_clang14 = base_out.join("fake_clang14_cxx.sh");
+        let wrapper_body = r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "--version" ]]; then
+    echo "Ubuntu clang version 14.0.0-1ubuntu1.1"
+    exit 0
+fi
+target_arch="x86_64"
+filtered=()
+for arg in "$@"; do
+    case "$arg" in
+        -std=gnu++23|-std=c++23)
+            echo "error: invalid value '${arg#-std=}' in '${arg}'" >&2
+            exit 1
+            ;;
+        --target=aarch64*)
+            target_arch="aarch64"
+            if command -v clang++ >/dev/null 2>&1; then
+                filtered+=("$arg")
+            fi
+            ;;
+        --target=*)
+            if command -v clang++ >/dev/null 2>&1; then
+                filtered+=("$arg")
+            fi
+            ;;
+        -Wno-unused-command-line-argument)
+            if command -v clang++ >/dev/null 2>&1; then
+                filtered+=("$arg")
+            fi
+            ;;
+        *)
+            filtered+=("$arg")
+            ;;
+    esac
+done
+if command -v clang++ >/dev/null 2>&1; then
+    exec clang++ "${filtered[@]}"
+elif [[ "$target_arch" == "aarch64" ]]; then
+    exec aarch64-linux-gnu-g++ "${filtered[@]}"
+else
+    exec g++ "${filtered[@]}"
+fi
+"#;
+        fs::write(&fake_clang14, wrapper_body).expect("write fake_clang14_cxx.sh");
+        let mut perms = fs::metadata(&fake_clang14).expect("stat fake_clang14").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_clang14, perms).expect("chmod +x fake_clang14");
+
+        let c14_elf = base_out.join("cxx23_clang14_x86_64.elf");
+        let c14_status = Command::new(&mind_cxx)
+            .env("MIND_CXX", &fake_clang14)
+            .arg("--arch")
+            .arg("x86_64")
+            .arg("-std=gnu++23")
+            .arg("-O2")
+            .arg(&cxx_src)
+            .arg("-o")
+            .arg(&c14_elf)
+            .status()
+            .expect("invoke mind-cxx with fake Clang 14");
+        assert!(c14_status.success(), "mind-cxx Clang 14 -std=gnu++2b fallback failed");
+
+        let c14_cmake = base_out.join("cmake_clang14_x86_64");
+        let _ = fs::remove_dir_all(&c14_cmake);
+        let toolchain_file = root.join("ports/toolchain/cmake/x86_64-unknown-mind.cmake");
+        let c14_cfg = Command::new("cmake")
+            .env("MIND_CXX", &fake_clang14)
+            .arg("-G")
+            .arg("Ninja")
+            .arg("-S")
+            .arg(&cmake_guest_dir)
+            .arg("-B")
+            .arg(&c14_cmake)
+            .arg(format!("-DCMAKE_TOOLCHAIN_FILE={}", toolchain_file.display()))
+            .arg("-DCMAKE_BUILD_TYPE=Release")
+            .status()
+            .expect("invoke cmake configure with fake Clang 14");
+        assert!(c14_cfg.success(), "CMake configure with fake Clang 14 failed");
+
+        let c14_bld = Command::new("cmake")
+            .env("MIND_CXX", &fake_clang14)
+            .arg("--build")
+            .arg(&c14_cmake)
+            .arg("--parallel")
+            .arg("6")
+            .status()
+            .expect("invoke cmake build with fake Clang 14");
+        assert!(c14_bld.success(), "CMake build with fake Clang 14 failed");
+        assert!(c14_cmake.join("cmkguest.elf").is_file());
+
+        let _ = fs::remove_file(&c14_elf);
+        let _ = fs::remove_file(&fake_clang14);
+        let _ = fs::remove_dir_all(&c14_cmake);
+    }
 }
 
 fn run_all_posix_host_checks() {

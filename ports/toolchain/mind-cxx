@@ -84,18 +84,50 @@ case "${ARCH}" in
         ;;
 esac
 
+IS_CLANG=0
 if [[ -n "${MIND_CXX:-}" ]]; then
     CXX_CMD=("${MIND_CXX}")
     if "${MIND_CXX}" --version 2>/dev/null | grep -qi clang; then
         CXX_CMD+=("--target=${CLANG_TRIPLE}")
+        IS_CLANG=1
     fi
 elif command -v clang++ >/dev/null 2>&1; then
     CXX_CMD=("clang++" "--target=${CLANG_TRIPLE}")
+    IS_CLANG=1
 elif command -v "${GXX_FALLBACK}" >/dev/null 2>&1; then
     CXX_CMD=("${GXX_FALLBACK}")
 else
     echo "mind-cxx: neither clang++ nor ${GXX_FALLBACK} is installed on host" >&2
     exit 1
+fi
+
+# Clang 14..16 (e.g. Ubuntu 22.04 on gate runner x32-128) spell C++23 as `-std=gnu++2b` / `-std=c++2b`,
+# whereas Clang 17+ and GCC 11+ accept `-std=gnu++23` / `-std=c++23`. Probe once and rewrite any caller `-std=*++23`.
+if "${CXX_CMD[@]}" -std=gnu++23 -ffreestanding -nostdinc -nostdinc++ -x c++ -E - </dev/null >/dev/null 2>&1; then
+    CXX_STD_FLAG="-std=gnu++23"
+    HAS_CXX23_SPELLING=1
+else
+    CXX_STD_FLAG="-std=gnu++2b"
+    HAS_CXX23_SPELLING=0
+fi
+
+NORM_ARGS=()
+for uarg in "${USER_ARGS[@]}"; do
+    if [[ ${HAS_CXX23_SPELLING} -eq 0 ]]; then
+        case "${uarg}" in
+            -std=gnu++23) NORM_ARGS+=("-std=gnu++2b") ;;
+            -std=c++23)   NORM_ARGS+=("-std=c++2b") ;;
+            *)            NORM_ARGS+=("${uarg}") ;;
+        esac
+    else
+        NORM_ARGS+=("${uarg}")
+    fi
+done
+USER_ARGS=("${NORM_ARGS[@]}")
+
+CLANG_EXTRA_FLAGS=()
+if [[ ${IS_CLANG} -eq 1 ]]; then
+    CLANG_EXTRA_FLAGS=("-Wno-unused-command-line-argument")
 fi
 
 SYSROOT_DIR="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${ARCH}"
@@ -106,7 +138,7 @@ if [[ ! -f "${STATICLIB}" || ! -d "${SYSROOT_DIR}/include" ]]; then
 fi
 
 COMMON_CXXFLAGS=(
-    "-std=gnu++23"
+    "${CXX_STD_FLAG}"
     "-ffreestanding"
     "-nostdinc"
     "-nostdinc++"
@@ -125,6 +157,7 @@ COMMON_CXXFLAGS=(
     "-ffunction-sections"
     "-fdata-sections"
     "-D__MIND__=1"
+    "${CLANG_EXTRA_FLAGS[@]}"
     "${ARCH_CXXFLAGS[@]}"
 )
 
@@ -155,13 +188,16 @@ fi
 RUSTC_SYSROOT="$(rustc --print sysroot)"
 HOST_TRIPLE="$(rustc -vV | awk '/^host:/ { print $2 }')"
 RUST_LLD="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/rust-lld"
-if [[ ! -x "${RUST_LLD}" ]]; then
-    if command -v ld.lld >/dev/null 2>&1; then
-        RUST_LLD="$(command -v ld.lld)"
-    else
-        echo "mind-cxx: rust-lld not found at ${RUST_LLD}" >&2
-        exit 1
-    fi
+GCC_LD_LLD="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/gcc-ld/ld.lld"
+if [[ -x "${RUST_LLD}" ]]; then
+    LLD_CMD=("${RUST_LLD}" "-flavor" "gnu")
+elif [[ -x "${GCC_LD_LLD}" ]]; then
+    LLD_CMD=("${GCC_LD_LLD}")
+elif command -v ld.lld >/dev/null 2>&1; then
+    LLD_CMD=("$(command -v ld.lld)")
+else
+    echo "mind-cxx: rust-lld / ld.lld not found at ${RUST_LLD}" >&2
+    exit 1
 fi
 
 TMP_DIR="$(mktemp -d)"
@@ -221,7 +257,7 @@ if [[ ${#OBJ_FILES[@]} -eq 0 ]]; then
     exit 2
 fi
 
-"${RUST_LLD}" -flavor gnu \
+"${LLD_CMD[@]}" \
     -pie \
     --no-dynamic-linker \
     -Bsymbolic \
@@ -240,7 +276,13 @@ fi
     -o "${OUT_FILE}"
 
 CHECK_ARGS=(--quiet --arch "${ARCH}")
-if [[ ${NO_REQUIRE_REQ} -eq 1 || "${OUT_FILE}" == cmTC_* || "${OUT_FILE}" == */cmTC_* || "${PWD}" == */CMakeScratch/TryCompile-* ]]; then
+if [[ ${NO_REQUIRE_REQ} -eq 1 \
+    || "${OUT_FILE}" == cmTC_* || "${OUT_FILE}" == */cmTC_* \
+    || "${OUT_FILE}" == a.out || "${OUT_FILE}" == */a.out \
+    || "${PWD}" == */CMakeScratch/TryCompile-* \
+    || "${PWD}" == */CMakeFiles/CMakeTmp* \
+    || "${PWD}" == */CompilerIdC* \
+    || "${PWD}" == */CompilerIdCXX* ]]; then
     CHECK_ARGS+=(--no-require-request)
 fi
 python3 -B "${SCRIPT_DIR}/check_elf.py" "${CHECK_ARGS[@]}" "${OUT_FILE}"

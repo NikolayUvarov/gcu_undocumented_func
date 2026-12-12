@@ -124,9 +124,27 @@ RUSTC_SYSROOT="$(rustc --print sysroot)"
 HOST_TRIPLE="$(rustc -vV | awk '/^host:/ { print $2 }')"
 RUST_OBJCOPY="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/rust-objcopy"
 RUST_LLD="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/rust-lld"
+GCC_LD_LLD="${RUSTC_SYSROOT}/lib/rustlib/${HOST_TRIPLE}/bin/gcc-ld/ld.lld"
 
 if [[ ! -x "${RUST_OBJCOPY}" ]]; then
-    RUST_OBJCOPY="$(command -v llvm-objcopy || command -v objcopy)"
+    if command -v llvm-objcopy >/dev/null 2>&1; then
+        RUST_OBJCOPY="$(command -v llvm-objcopy)"
+    elif [[ "${ARCH}" == "aarch64" ]] && command -v aarch64-linux-gnu-objcopy >/dev/null 2>&1; then
+        RUST_OBJCOPY="$(command -v aarch64-linux-gnu-objcopy)"
+    else
+        RUST_OBJCOPY="$(command -v objcopy)"
+    fi
+fi
+
+if [[ -x "${RUST_LLD}" ]]; then
+    LLD_CMD=("${RUST_LLD}" "-flavor" "gnu")
+elif [[ -x "${GCC_LD_LLD}" ]]; then
+    LLD_CMD=("${GCC_LD_LLD}")
+elif command -v ld.lld >/dev/null 2>&1; then
+    LLD_CMD=("$(command -v ld.lld)")
+else
+    echo "mind-cargo: rust-lld / ld.lld not found at ${RUST_LLD}" >&2
+    exit 1
 fi
 
 WEAKEN_SYMS=(
@@ -174,7 +192,7 @@ WEAK_ARCHIVE="${TMP_DIR}/lib${LIB_NAME}_weak.a"
 cp "${BUILT_ARCHIVE}" "${WEAK_ARCHIVE}"
 LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" "${RUST_OBJCOPY}" "${WEAKEN_ARGS[@]}" "${WEAK_ARCHIVE}"
 
-"${RUST_LLD}" -flavor gnu \
+"${LLD_CMD[@]}" \
     -pie \
     --no-dynamic-linker \
     -Bsymbolic \

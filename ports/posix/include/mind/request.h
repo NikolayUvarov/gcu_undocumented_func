@@ -42,7 +42,7 @@ struct __mind_request_note {
 template <unsigned long N>
 struct __mind_about_blob {
     char bytes[N];
-    consteval __mind_about_blob(const char (&lit)[N + 1]) : bytes{} {
+    constexpr __mind_about_blob(const char (&lit)[N + 1]) : bytes{} {
         for (unsigned long i = 0; i < N; ++i) {
             bytes[i] = lit[i];
         }
