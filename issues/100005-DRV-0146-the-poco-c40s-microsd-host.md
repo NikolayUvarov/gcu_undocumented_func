@@ -1,6 +1,6 @@
 # 100005-DRV-0146 — The POCO C40's microSD host: a MIND driver for the JLQ JR510's SDHCI
 
-**Type:** driver · **Owner:** `DRV` (Claude session, for `MOB`) · **Priority:** P1 · **Status:** in progress (2026-12-12: the driver and its host tests are on the branch; init's part and the run on the phone wait) · **Blocked by:** init's part for the phone (the platform session of `MOB`, through `KRN`) · **Roadmap:** H / 100005 (on the MOB-0027 branch) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver · **Owner:** `DRV` (Claude session, for `MOB`) · **Priority:** P1 · **Status:** in progress (2026-12-13: the driver, its tests and the local CI on the branch; init's part landed in `main` with 100005-KRN-0361; the run on the phone waits) · **Blocked by:** the run on the phone (`MOB`) · **Roadmap:** H / 100005 (on the MOB-0027 branch) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -113,7 +113,7 @@ So on the phone the driver runs on point 3's second path: the controller's own d
 - [x] The aarch64 QEMU groups that touch block and storage pass (below).
 - [x] `scripts/ci_local.sh` passes in full (four timing failures under load passed alone; below).
 - [x] A QEMU case drives the SDHCI path: reads, and the block store's writes (below; a bench `init`, not for landing).
-- [ ] Init starts it on the phone (the platform session, through `KRN`).
+- [x] Init names it on the phone: `main`'s init (100005-KRN-0361, round 236) passes `jlq,sdhci-jlq reg=0x34456000` with the node's page alone and no `SLOT_DEV1`. Not yet seen running on the phone.
 - [ ] On the phone, the card is set up, its log and store partitions are mounted, and a write survives a reboot.
 
 ## Related

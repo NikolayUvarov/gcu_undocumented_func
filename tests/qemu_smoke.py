@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "spmi_pmic", "pmic_keys", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1375,8 +1375,8 @@ def normal_suite(vm):
     assert "sunxi_mmc" not in services, services
     require(log, "[INIT] sunxi_mmc NOT STARTED: NO DEVICE")
     # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
-    # 100004-KRN-0315: nor a board's display engine or the H5's CIR.
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir"):
+    # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter.
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "spmi_pmic", "pmic_keys"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
@@ -17698,6 +17698,7 @@ def net_suite(args, disk):
     loopback_check(args, disk)
     static_setup_check(args, disk)
     listen_check(args, disk)
+    proxy_check(args, disk)
     timed_check(args, disk)
     # QEMU's default e1000 (on x86; named on virt, whose default card is VirtIO) has the same PCI class: it is not taken
     # for a VirtIO card; the stack reports no network.
@@ -17955,6 +17956,184 @@ def listen_check(args, disk):
     print("PASS: a listening grant (110-NET-0052): netcheck took the host's connection on 7000 and echoed its line, the "
           "connection charged to the grant until its volume ended it; 7001 denied without a line; a peer outside 7002's "
           "network reset and logged", flush=True)
+
+
+def proxy_check(args, disk):
+    """104000-PRX-0001: unred, the forward proxy, started from the shell with its configuration in data/unred/config.json
+    and a listening grant; the host is its client through QEMU's forwarded port, and an HTTP server on the host (QEMU's
+    10.0.2.2) its target. A plain request in absolute form is sent on with its head rewritten; CONNECT opens a tunnel; a
+    port the rules do not allow, and an https URL without CONNECT, are refused with their status; each one logged."""
+    seen = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Host"), self.headers.get("Connection"), self.headers.get("Proxy-Authorization"),
+                         self.server.server_address[1], self.headers.get("X-Forwarded-For")))
+            body = f"through the proxy: {self.path}".encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+    port = target.server_address[1]
+    second = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)  # the reverse proxy's pool: this and `target`
+    threading.Thread(target=second.serve_forever, daemon=True).start()
+    port2 = second.server_address[1]
+    closed = free_port()
+    # An https upstream (104000-PRX-0002): the tls suite's test CA added to the roots, and its server for 10.0.2.2.
+    certificates = Path(tempfile.mkdtemp(prefix="mind-unred-"))
+    _certificates(certificates)
+    roots_file = disk / "tlsroots.pem"
+    roots_before = roots_file.read_bytes() if roots_file.exists() else None
+    _roots_with_test_ca(certificates, disk)
+    secure, _ = _https_server(certificates, "server")
+    secure_port = secure.server_address[1]
+    policy = disk / "netpolicy.txt"
+    before = policy.read_text() if policy.exists() else None
+    policy.write_text((before or "") + f"unred 10.0.2.2 tcp {port}\nunred 10.0.2.2 tcp {port2}\nunred 10.0.2.2 tcp {closed}\nunred 10.0.2.2 tcp {secure_port}\n"
+                      "listen unred tcp 3128 from 10.0.2.0/24\nlisten unred tcp 8080 from 10.0.2.0/24\n"
+                      "listen unred tcp 8443 from 10.0.2.0/24\nlisten unred tcp 8081 from 10.0.2.0/24\n")
+    conf = disk / "data" / "unred" / "config.json"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    pool = {"primary": {f"http://10.0.2.2:{port}": 1, f"http://10.0.2.2:{port2}": 1}}
+    conf.write_text(json.dumps({"comment": "the net suite's proxy", "forwardProxy": {"listen": ":3128", "allow": [f"10.0.2.2:{port}"],
+                                                                                  "deny": [], "connections": 3, "idleSeconds": 30},
+                                "listen-proxy-http": ":8080", "listen-https": ":8443", "listen-http": ":8081", "rules": {"site.test/app": "!http://pool", "site.test/secure": f"!https://10.0.2.2:{secure_port}",
+                                                                              "site.test/retry": "!http://retry"},
+                                "balancer-weight": {"http://pool": pool, "http://retry": {f"http://10.0.2.2:{closed}": 1, f"http://10.0.2.2:{port2}": 1}}}))
+    forwarded, reverse, redirect = free_port(), free_port(), free_port()
+    network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080,hostfwd=tcp:127.0.0.1:{redirect}-:8081"
+    cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # tls needs entropy for the https upstream
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
+
+    def ask(data, then=None, to=None):
+        # One connection to the proxy: what it answers, then (for a tunnel) what comes back for `then`.
+        with socket.create_connection(("127.0.0.1", to or forwarded), timeout=20) as peer:
+            peer.sendall(data)
+            got = b""
+            while b"\r\n\r\n" not in got:
+                chunk = peer.recv(4096)
+                if not chunk:
+                    break
+                got += chunk
+            if then is not None and got.startswith(b"HTTP/1.1 200"):
+                peer.sendall(then)
+            while True:
+                chunk = peer.recv(4096)
+                if not chunk:
+                    break
+                got += chunk
+        return got
+
+    try:
+        require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+        require(vm.command("unred --check-config", timeout=20), "[UNRED] THE CONFIGURATION IS GOOD")
+        started = re.search(r"STARTED PID=(\d+)", vm.command("run unred &", timeout=20))
+        assert started, "unred not started"
+        pid = int(started[1])
+        log = vm.program_logs(pid, "[UNRED] LISTENING ON TCP 8081")  # `logs` drains: what it gives is kept here
+        require(log, "[UNRED] LISTENING ON TCP 3128")
+        # listen-https: a program run from the shell holds a TLS client that may not present the device, so its
+        # listener is refused, said once, and skipped; init's boot service may (104000-KRN-0359). listen-http listens.
+        require(log, "[UNRED] NOT LISTENING ON TCP 8443: TLS LISTEN DENIED")
+        require(log, "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
+        assert log.count("NOT LISTENING ON TCP 8443") == 1, log[-2000:]
+        # A plain request: rewritten to the origin form, its own Host, no proxy header, Connection: close.
+        got = ask(f"GET http://10.0.2.2:{port}/plain?x=1 HTTP/1.1\r\nHost: other\r\nProxy-Authorization: Basic eA==\r\n\r\n".encode())
+        assert got.startswith(b"HTTP/1.0 200") or got.startswith(b"HTTP/1.1 200"), got[:300]
+        assert got.endswith(b"through the proxy: /plain?x=1"), got[-200:]
+        assert seen[-1][:4] == ("/plain?x=1", f"10.0.2.2:{port}", "close", None), seen[-1]
+        # A tunnel: established, then a request of the client's own through it.
+        got = ask(f"CONNECT 10.0.2.2:{port} HTTP/1.1\r\nHost: 10.0.2.2:{port}\r\n\r\n".encode(),
+                  b"GET /tunnel HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+        assert got.startswith(b"HTTP/1.1 200 Connection established\r\n\r\n"), got[:300]
+        assert got.endswith(b"through the proxy: /tunnel"), got[-200:]
+        assert seen[-1][0] == "/tunnel", seen[-1]
+        # Refused: a port the rules do not allow (though the policy does), and https without CONNECT.
+        assert ask(f"CONNECT 10.0.2.2:{closed} HTTP/1.1\r\n\r\n".encode()).startswith(b"HTTP/1.1 403"), "not allowed"
+        assert ask(b"GET https://10.0.2.2/ HTTP/1.1\r\n\r\n").startswith(b"HTTP/1.1 400"), "https without CONNECT"
+        # 104000-PRX-0002: the reverse proxy on 8080. site.test/app strips its prefix into the pool, whose two members
+        # take turns; the backend sees its own Host and the client in X-Forwarded-For. A request no rule names is 404.
+        backends = []
+        for n in range(2):
+            got = ask(f"GET /app/r{n}?k=v HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
+            assert got.endswith(f"through the proxy: /r{n}?k=v".encode()), got[-300:]
+            path, host, connection, _, backend, client = seen[-1]
+            assert (path, connection, client) == (f"/r{n}?k=v", "close", "10.0.2.2") and host == f"10.0.2.2:{backend}", seen[-1]
+            backends.append(backend)
+        assert sorted(backends) == sorted([port, port2]), ("the pool's members take turns", backends)
+        assert ask(b"GET /else HTTP/1.1\r\nHost: other.test\r\n\r\n", to=reverse).startswith(b"HTTP/1.1 404"), "no rule"
+        # listen-http: 301 to the same host on the first HTTPS port, the path and query kept (unred-rs).
+        got = ask(b"GET /app/x?y=1 HTTP/1.1\r\nHost: site.test:8081\r\n\r\n", to=redirect)
+        assert got.startswith(b"HTTP/1.1 301 ") and b"\r\nLocation: https://site.test:8443/app/x?y=1\r\n" in got, got[:300]
+        # An https upstream: TLS through tls, its certificate checked against the roots for 10.0.2.2.
+        got = ask(b"GET /secure/s?x=1 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse)
+        assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), (got[-300:], vm.program_logs(pid, "/secure", tries=8)[-1500:])
+        # host-retry (3 by default): a pool whose one member refuses connections; each request with no body that
+        # meets it is sent again to the other, and none fails.
+        for n in range(2):
+            got = ask(f"GET /retry/t{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
+            assert got.endswith(f"through the proxy: /t{n}".encode()), (got[-300:], vm.program_logs(pid, "/retry", tries=8)[-1500:])
+        log += vm.program_logs(pid, "404 no rule names this request")
+        assert re.search(r"\[UNRED\] ROUTE [^\n]*site\.test/retry/t\d[^\n]*: the host refused the connection, SENT AGAIN \(2 LEFT\)", log), log[-2000:]
+        # 104000-PRX-0004: the file changed at the console is read again within seconds: the host no longer allowed is
+        # refused; a file that does not parse leaves the last good one in force, and the reverse proxy still answers.
+        changed = json.dumps({"forwardProxy": {"listen": ":3128", "allow": [], "deny": []}, "listen-proxy-http": ":8080",
+                              "rules": {"site.test/app": "!http://pool"}, "balancer-weight": {"http://pool": pool}}, separators=(",", ":"))
+        vm.command(f"write data/unred/config.json {changed}", timeout=20)
+        log += vm.program_logs(pid, "READ AGAIN")
+        require(log, "[UNRED] data/unred/config.json READ AGAIN: 0 ALLOW AND 0 DENY PATTERNS, 2 POOL MEMBERS")
+        assert ask(f"GET http://10.0.2.2:{port}/plain HTTP/1.1\r\n\r\n".encode()).startswith(b"HTTP/1.1 403"), "no longer allowed"
+        vm.command("write data/unred/config.json {not json", timeout=20)
+        log += vm.program_logs(pid, "THE LAST GOOD ONE STAYS")
+        require(log, "REFUSED: THE FILE not JSON within the reader's bounds; THE LAST GOOD ONE STAYS")
+        assert ask(b"GET /app/r9 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse).endswith(b"through the proxy: /r9"), "the last good one stays"
+        # balancerHealth.active (104000-PRX-0002): probes of /health (the default) every 300 ms. The member whose port
+        # refuses is put down by its probe, so with no host-retry every request still goes to the other one; the log
+        # says so once. The shell's line holds 256 characters, so the file is short.
+        probed = json.dumps({"listen-proxy-http": ":8080", "rules": {"": "http://p"}, "host-retry": -1,
+                             "balancer-weight": {"http://p": {f"http://10.0.2.2:{closed}": 1, f"http://10.0.2.2:{port2}": 1}},
+                             "balancerHealth": {"active": {"enabled": True, "intervalMs": 300}}}, separators=(",", ":"))
+        assert len(f"write data/unred/config.json {probed}") < 256
+        vm.command(f"write data/unred/config.json {probed}", timeout=20)
+        log += vm.program_logs(pid, "DOWN: THE PROBE")
+        require(log, f"[UNRED] http://10.0.2.2:{closed} DOWN: THE PROBE REFUSED")
+        assert any(x[0] == "/health" and x[4] == port2 for x in seen), "the healthy member probed at /health"
+        for n in range(3):
+            got = ask(f"GET /p{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
+            assert got.endswith(f"through the proxy: /p{n}".encode()), (got[-300:], vm.program_logs(pid, f"/p{n}", tries=8)[-1500:])
+            assert [x[4] for x in seen if x[0] == f"/p{n}"] == [port2], seen[-5:]
+        log += vm.program_logs(pid, "site.test/p2")
+        assert f"http://10.0.2.2:{port2} DOWN" not in log, log[-2000:]
+        assert re.search(rf"\[UNRED\] HTTP 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done, UP \d+ DOWN \d+", log), log[-2000:]
+        assert re.search(rf"\[UNRED\] TUNNEL 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done", log), log[-2000:]
+        require(log, f"-> 10.0.2.2:{closed}: 403 the proxy's rules do not allow this host")
+        require(log, "400 an https URL goes through CONNECT")
+    finally:
+        vm.close()
+        target.shutdown()
+        second.shutdown()
+        secure.shutdown()
+        conf.unlink()
+        if roots_before is None:
+            roots_file.unlink()
+        else:
+            roots_file.write_bytes(roots_before)
+        if before is None:
+            policy.unlink()
+        else:
+            policy.write_text(before)
+    print("PASS: unred's forward proxy (104000-PRX-0001): a plain request sent on in origin form with its own Host and "
+          "Connection: close, a CONNECT tunnel carried a request both ways, a port the rules do not allow refused 403 and an "
+          "https URL without CONNECT 400, each one logged; its reverse proxy (104000-PRX-0002) routed site.test/app into a pool "
+          "whose two members took turns, the prefix stripped and X-Forwarded-For set, an https upstream reached through tls with "
+          "its certificate checked, a request whose pool member refused the connection sent again to the other (host-retry), a member put down by its failed active probe so that every request went to the other, a request no rule names 404, listen-http's 301 to HTTPS, and listen-https refused to a program run from the shell; the file changed at the console read again and applied, "
+          "and one that does not parse refused with the last good one in force (104000-PRX-0004)", flush=True)
 
 
 def static_setup_check(args, disk):
@@ -25605,6 +25784,9 @@ def main():
                 continue
             if suite == "net":
                 net_suite(args, disk)
+                continue
+            if suite == "proxy":  # the net suite's forward proxy check alone (104000-PRX-0001)
+                proxy_check(args, disk)
                 continue
             if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
                 telnet_check(args, disk)

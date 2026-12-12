@@ -1,0 +1,5 @@
+// N07: lexical borrow `ref<T>` escaping its scope via return value (RFC 001 §5, §15.1).
+fn bad() -> {} ref<iso<Bytes>> {
+    let buf = iso_new(b"local")
+    borrow(buf)
+}
