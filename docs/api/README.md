@@ -201,6 +201,12 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | `hostname` | the machine's name (000-KRN-0180, with 000-APP-0123's rule): `DIR` `data/machine`, `FILE`, `DEFAULT` `mindcore`; with `alloc`, `label` (an RFC 1123 label, capitals taken as small letters) and `read` (the file's bytes to the name and its `Source`). `sysmon` answers it to any client as `sysinfo.wit` 4.2 `hostname()`, read at each call through a read-only scope of `data/machine/` alone |
 | `idl` | generated MIND IDL bindings (`idl::vfs`, `idl::audio`, ...) and their codec |
 
+## Private state on a Live boot (205-KRN-0353)
+
+On every boot, the `ram:` root reserves `system/`. The same badge table as on the boot volume controls access there. A listing of `ram:system/` shows only the caller's own directory, including through scoped handles. A user can format `ram:` only before the reserved directory exists. Other user files and `ram:link/` keep their existing access rules.
+
+On a Live boot, `init` creates each Effector service's private directory before starting it and appends `state=ram:system/effector` or `state=ram:system/effector_gw` to its service arguments. This storage lasts for one boot. Service use and reporting of this state remain with EFF. A disk boot supplies no such argument. Configuration stays under `data/effector/` on the boot volume. The VFS protocol and the badges are unchanged.
+
 ## Stability
 
 MIND Core is pre-1.0. The system call numbers, records and service interfaces can change between commits; a change is recorded in the commit, in `common/abi.rs` and here. Service interfaces carry a version: a change that breaks an existing function increments the major version and old clients get status 0x81 instead of misread data ([docs/idl, Evolution](../idl/README.md#evolution-mc-124)). A stable ABI is a goal of a later roadmap stage, not a current promise.

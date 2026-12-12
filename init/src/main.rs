@@ -920,13 +920,14 @@ impl Init {
     // Running, or prepared: its clients answer ERR_PEER until `svc start` starts it.
     fn present(&self, name: &str) -> bool { let index = service_index(name); self.running(index) || self.prepared(index) }
 
-    // Makes `dir` on the boot volume if it is missing, through a client with `badge` that init drops at once.
+    // Makes `dir` on the named volume if it is missing, through a client with `badge` that init drops at once.
     fn make_dir(&mut self, badge: u16, dir: &str) -> Result<()> {
         let client = ipc::mint_badged(self.keeper("vfs_server")?, CLIENT, badge)?;
         let files = Endpoint(client);
         let made = (|| -> Result<()> {
-            let root = vfs::root(files, "")?.map_err(|_| Error::NotFound)?;
-            let dir = vfs::open_dir(files, root, dir, true);
+            let (volume, path) = mind::fs::split(dir);
+            let root = vfs::root(files, volume)?.map_err(|_| Error::NotFound)?;
+            let dir = vfs::open_dir(files, root, path, true);
             let _ = vfs::close(files, root);
             let _ = vfs::close(files, dir?.map_err(|_| Error::Rights)?);
             Ok(())
@@ -2021,6 +2022,11 @@ impl Init {
             "compositor" => Quota { memory_mib: (HEAP_MAX_BYTES >> 20) as u16 + 3 * self.screen_mib + if self.flip_bytes().is_some() { mind::nodes::FLIP_BUFFERS as u16 * self.screen_mib } else { 0 }, ..Quota::default() },
             _ => Quota::default(),
         };
+        if self.live() {
+            if let Some((_, dir)) = private_dir_of(name, true) {
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" state={}", dir));
+            }
+        }
         let mut kept = ([0u8; ARGS_KEPT], args.as_str().len());
         kept.0[..kept.1].copy_from_slice(args.as_str().as_bytes());
         Ok((Plan { grants, flags, quota, args: kept }, minted))
@@ -2054,8 +2060,12 @@ impl Init {
         }
         // Files confined to a directory: a scope ends with the task that took it up, so each start gets new ones
         // (750-KRN-0120): link's data/link/, the Effector services' private directories and the owner's data/effector/.
-        if let Some((badge, dir)) = private_dir_of(name) {
-            if let Err(error) = self.make_dir(badge, dir) { mind::println!("[INIT] {}: {} NOT MADE ({:?})", name, dir, error); }
+        if let Some((badge, dir)) = private_dir_of(name, self.live()) {
+            match self.make_dir(badge, dir) {
+                Err(error) => mind::println!("[INIT] {}: {} NOT MADE ({:?})", name, dir, error),
+                Ok(()) if self.live() => mind::println!("[INIT] {}: PRIVATE VOLATILE STATE {}", name, dir),
+                Ok(()) => {}
+            }
         }
         let (mut scopes, mut taken) = ([0usize; 3], 0);
         for &(child, badge, dir, writable, make) in scopes_of(name) {
@@ -3024,12 +3034,12 @@ fn scopes_of(name: &str) -> &'static [(usize, u16, &'static str, bool, bool)] {
     }
 }
 
-// A service's private directory in the boot volume's `system/` and the badge that alone opens it (351-NET-0005): its
+// A service's private directory in `system/` (on RAM for Live) and the badge that alone opens it (351-NET-0005): its
 // SLOT_VFS client carries the badge; init makes the directory before each start, as the service does not.
-fn private_dir_of(name: &str) -> Option<(u16, &'static str)> {
+fn private_dir_of(name: &str, live: bool) -> Option<(u16, &'static str)> {
     match name {
-        "effector" => Some((mind::fs::BADGE_EFFECTOR, mind::effector::SESSION_DIR)),
-        "effector_gw" => Some((mind::fs::BADGE_EFFECTOR_GW, mind::effector::GATEWAY_DIR)),
+        "effector" => Some((mind::fs::BADGE_EFFECTOR, if live { "ram:system/effector" } else { mind::effector::SESSION_DIR })),
+        "effector_gw" => Some((mind::fs::BADGE_EFFECTOR_GW, if live { "ram:system/effector_gw" } else { mind::effector::GATEWAY_DIR })),
         _ => None,
     }
 }

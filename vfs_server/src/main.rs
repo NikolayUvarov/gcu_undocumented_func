@@ -3,9 +3,9 @@
 // vfs_server v2 (idl/vfs.wit): FAT volumes from the block drivers — the boot disk, its log partition `log` and the RAM
 // disk `ram` — read and written through handles, and the model disk `models` (251), read only. A handle belongs to the
 // client that opened it (PID and badge) and carries a zone: what it may change. A client's badge decides the zone of a
-// root: applications get read-only roots; the user's badge (the shell's client) writes anywhere on `ram` and `log` and
+// root: applications get read-only roots; the user's badge (the shell's client) writes on `ram` outside `system/`, on `log` and
 // in the boot disk's `data` directory only, so boot files and models are never writable. A handle opened from another
-// never has a wider zone (MC-3.4); `..` is refused (paths stay below a handle). The boot disk's `system/` holds the
+// never has a wider zone (MC-3.4); `..` is refused (paths stay below a handle). On the boot and RAM disks `system/` holds the
 // private directories of services (351-NET-0005): only the client with the directory's badge may open, read or write
 // it. The updater's badge may fill the slot the system did not boot from and write the boot records in place (351-UPD-0008,
 // zone.rs). Each boot's system log goes to the log volume (journal.rs).
@@ -123,9 +123,11 @@ impl Server {
                 Ok(_) => return Err(Error::NotDirectory),
                 Err(fat::Error::NotFound) if create => {
                     // `system` itself is made by the first service that makes its private directory.
-                    let owner = next == Zone::System && PRIVATE.iter().any(|&(_, b)| b == badge);
+                    let owner = matches!(next, Zone::System | Zone::RamSystem) && PRIVATE.iter().any(|&(_, b)| b == badge);
                     if next != Zone::Writable && !owner { return Err(if v.writable() { Error::Denied } else { Error::ReadOnly }); }
-                    v.create(&node, part, true, now()).map_err(error)?
+                    // Keep a single FAT name for the reserved directory even on a mixed-case first open.
+                    let name = if next == Zone::RamSystem { "system" } else { part };
+                    v.create(&node, name, true, now()).map_err(error)?
                 }
                 Err(e) => return Err(error(e)),
             };
@@ -212,7 +214,7 @@ impl Server {
                         return self.add(Handle { owner: sender, badge, volume, node, name: dir_name, zone });
                     }
                     let volume = self.volumes.iter().position(|m| m.name.eq_ignore_ascii_case(name)).ok_or(Error::NotFound)?;
-                    let zone = match self.volumes[volume].name { "" if user => Zone::BootRoot, "" => Zone::BootReadOnly, _ if !user => Zone::ReadOnly, "models" => Zone::ReadOnly, _ => Zone::Writable };
+                    let zone = Zone::root(self.volumes[volume].name, user);
                     let node = self.volumes[volume].volume.root();
                     self.add(Handle { owner: sender, badge, volume, node, name: String::new(), zone })
                 })();
@@ -309,9 +311,12 @@ impl Server {
             Request::List { dir, start } => {
                 let result = (|| {
                     let h = self.get(dir, sender, badge)?;
-                    let (volume, node) = (h.volume, h.node);
+                    let (volume, node, zone) = (h.volume, h.node, h.zone);
                     if !node.is_dir() { return Err(Error::NotDirectory); }
-                    self.volumes[volume].volume.list(&node).map_err(error)
+                    let mut all = self.volumes[volume].volume.list(&node).map_err(error)?;
+                    // Filter before applying the client's page offset.
+                    if zone == Zone::RamSystem { all.retain(|e| zone.visible(&e.name, badge)); }
+                    Ok(all)
                 })();
                 // At most 16 entries from `start` (vfs.wit `list<entry, 16>`).
                 let items: Result<Vec<vfs::Entry>, Error> = result.map(|all| all.iter().skip(start as usize).take(16).map(|e| entry(&e.name, &e.node)).collect());
@@ -359,7 +364,7 @@ impl Server {
                     let (volume, zone) = (h.volume, h.zone);
                     let m = &mut self.volumes[volume];
                     let free = m.volume.free_clusters().map_err(error)? as u64 * m.volume.cluster_bytes() as u64;
-                    Ok((m.name, m.volume.label(), m.volume.bits(), m.volume.total_bytes(), free, m.volume.cluster_bytes(), m.volume.writable() && matches!(zone, Zone::Writable | Zone::BootRoot)))
+                    Ok((m.name, m.volume.label(), m.volume.bits(), m.volume.total_bytes(), free, m.volume.cluster_bytes(), m.volume.writable() && matches!(zone, Zone::Writable | Zone::BootRoot | Zone::RamRoot)))
                 })();
                 let volume = result.map(|r| vfs::Volume { name: text(r.0), label: text(&r.1), fat_bits: r.2, bytes: r.3, free: r.4, cluster: r.5, writable: r.6 });
                 vfs::reply_volume(call, volume.as_ref().map_err(|e| *e))
@@ -376,14 +381,7 @@ impl Server {
                 let result = (|| {
                     let h = self.get(dir, sender, badge)?;
                     if !h.node.is_dir() { return Err(Error::NotDirectory); }
-                    // Never more than the caller's handle: writable only where the handle is.
-                    // A read-only scope keeps what its directory hides: the boot root's and `system`'s private directories.
-                    let zone = match h.zone {
-                        Zone::Writable if writable => Zone::Writable,
-                        Zone::BootRoot | Zone::BootReadOnly => Zone::BootReadOnly,
-                        Zone::System => Zone::System,
-                        _ => Zone::ReadOnly,
-                    };
+                    let zone = h.zone.scope(writable);
                     let (volume, node, name) = (h.volume, h.node, h.name.clone());
                     self.sweep_scopes();
                     let index = self.scopes.iter().position(Option::is_none).ok_or(Error::Handles)?;
@@ -393,7 +391,7 @@ impl Server {
                         if self.scope_of(next).is_none() { break next; }
                     };
                     let cap = ipc::mint_badged(SLOT_SERVICE, CAP_WRITE | CAP_GRANT, badge).map_err(|_| Error::Handles)?;
-                    mind::println!("[VFS] SCOPE {:#x} FOR {}:/{} ({})", badge, self.volumes[volume].name, name, if zone == Zone::Writable { "WRITABLE" } else { "READ-ONLY" });
+                    mind::println!("[VFS] SCOPE {:#x} FOR {}:/{} ({})", badge, self.volumes[volume].name, name, if matches!(zone, Zone::Writable | Zone::RamRoot) { "WRITABLE" } else { "READ-ONLY" });
                     self.scopes[index] = Some(Scope { badge, volume, node, name, zone, user: None, made_ms: mind::time::uptime_ms() as u64, cap, maker: sender });
                     Ok(cap)
                 })();
@@ -403,10 +401,15 @@ impl Server {
                 let result = (|| {
                     let h = self.get(handle, sender, badge)?;
                     let volume = h.volume;
-                    // Only the RAM disk (its contents never outlive the boot anyway), only from its root, only for a
-                    // client that may write there (the user's badge).
-                    if self.volumes[volume].name != "ram" || h.zone != Zone::Writable { return Err(Error::Denied); }
+                    if self.volumes[volume].name != "ram" || h.zone != Zone::RamRoot || !user { return Err(Error::Denied); }
                     if h.node.entry.is_some() || !h.node.is_dir() { return Err(Error::Invalid); }
+                    // A volume-wide format would discard another badge's private state.
+                    let root = h.node;
+                    match self.volumes[volume].volume.find(&root, "system") {
+                        Ok(_) => return Err(Error::Denied),
+                        Err(fat::Error::NotFound) => {}
+                        Err(e) => return Err(error(e)),
+                    }
                     let label = label.as_str();
                     if !label.bytes().all(|b| b.is_ascii_graphic() || b == b' ') { return Err(Error::Name); }
                     // Handles below the root and scopes on the volume end; root handles stay valid (clients cache them).
