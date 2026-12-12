@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS, Live Effector heartbeat under load, GMAC restart and xHCI console observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [msh foreground wait](requests-APP.md#link-console-msh-waits-for-an-existing-foreground-wm-mob-2026-12-12), [aquarium controls](requests-APP.md#independent-aquarium-workload-controls-mob-2026-12-12), [aquarium light on sand](requests-APP.md#light-where-a-beam-reaches-the-sand-mob-2026-12-12), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS, Live Effector heartbeat under load, GMAC restart and xHCI console observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [msh foreground wait](requests-APP.md#link-console-msh-waits-for-an-existing-foreground-wm-mob-2026-12-12), [aquarium palettes](requests-APP.md#bright-and-soft-aquarium-palettes-mob-2026-12-12), [aquarium controls](requests-APP.md#independent-aquarium-workload-controls-mob-2026-12-12), [aquarium light on sand](requests-APP.md#light-where-a-beam-reaches-the-sand-mob-2026-12-12), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -159,10 +159,11 @@ dropped. A 128 MiB memtest allocation kept its contents, refused an allocation
 beyond its quota and freed the allocation; kbench workers reports two
 measurements, zero failures. This is not yet an eight-way load test.
 
-The aquarium milestone is additionally **blocked by** APP's [water/sand
-switches and travelling-camera light correction](requests-APP.md#aquarium-watersand-switches-and-travelling-camera-light-correction-mob-2026-12-11).
-The maintainer reports unnatural light with the moving third-person camera,
-while fish-eye lighting looks natural. MOB checks the Ubuntu prototype too.
+The maintainer reported unnatural light during third-person travel and
+natural light in fish-eye. APP's [water and sand switches](../issues-done/000-APP-0175-water-and-sand-colours-on-or-off-in-the-aquarium.done)
+and [light correction](000-APP-0176-the-aquarium-light-with-a-moving-camera.md)
+are in main at 7c0222a24 and f5a2a27bf respectively. The full A733
+check across camera modes remains open.
 
 
 ### Native worker and recovery checks — 2026-12-11
