@@ -314,6 +314,8 @@ struct Model {
     device: Option<Device>, conndet: bool, enabled: bool, enchng: bool, port_reset: Option<u64>, power: bool, port_resets: u32,
     channels: [Channel; 16], pending: Option<Pending>,
     ns: u64, tick: u64, frnum: u32, writes: u32, splits: u32, periodic_starts: Vec<u32>, wrong: Vec<String>,
+    // High-speed OUT packets the device takes with NYET (no room for the next): the core halts after each.
+    nyets: u32,
 }
 
 impl Model {
@@ -327,7 +329,7 @@ impl Model {
             intmsk: 0, rx: 0x321, nptx: 0x30 << 16 | 0x321, ptx: 0, hcfg: 0, pcgcctl: 0,
             host: true, host_at: None, reset_until: None, reset_done: false, resets: 0,
             device: None, conndet: false, enabled: false, enchng: false, port_reset: Some(0), power: true, port_resets: 0,
-            channels: [Channel::default(); 16], pending: None, ns: 0, tick: 0, frnum: 0, writes: 0, splits: 0, periodic_starts: Vec::new(), wrong: Vec::new() };
+            channels: [Channel::default(); 16], pending: None, ns: 0, tick: 0, frnum: 0, writes: 0, splits: 0, periodic_starts: Vec::new(), wrong: Vec::new(), nyets: 0 };
         (model, dev::Dma { at, len, physical: base })
     }
     fn high(&self) -> bool { self.enabled && self.device.as_ref().is_some_and(|d| d.speed == Speed::High) }
@@ -529,7 +531,7 @@ impl Model {
                     let c = &mut self.channels[n];
                     let left = packets - 1;
                     c.tsiz = (bytes - len) as u32 | left << 19 | (pid ^ 2) << 29; c.moved += len;
-                    if left == 0 { self.halt(n, XFERCOMPL); }
+                    if left == 0 { self.halt(n, XFERCOMPL); } else if self.nyets > 0 && self.high() && !periodic { self.nyets -= 1; self.halt(n, NYET); }
                 }
                 Out::Nak => { if periodic { self.halt(n, NAK); } else { self.channels[n].int |= NAK; } }
                 Out::Stall => self.halt(n, STALL),
@@ -805,7 +807,10 @@ fn a_core_of_narrow_transfers_moves_a_long_one_in_pieces() {
     assert_eq!(bus.hc.bulk(bus.pipe_of(index, 0x81).unwrap(), true, 65536), Ok(65536));
     assert_eq!(bus.hc.data(65536)[512 * 100], 100);
     bus.hc.data(65536).fill(3);
+    // Five of its packets taken with NYET: each halts the channel, and the rest goes on from there.
+    with(|m| m.nyets = 5);
     assert_eq!(bus.hc.bulk(bus.pipe_of(index, 0x02).unwrap(), false, 65536), Ok(65536));
+    assert_eq!(with(|m| m.nyets), 0);
     assert_eq!(on_root(|d| d.bulk_out.len()), 65536);
     nothing_wrong();
 }

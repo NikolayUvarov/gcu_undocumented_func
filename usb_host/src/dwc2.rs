@@ -312,7 +312,8 @@ impl Dwc2 {
             if h.int & BBLERR != 0 { return Got::Fail(BABBLE); }
             if h.int & AHBERR != 0 { return Got::Fail(TRANSACTION); }
             if h.int & TIMED_OUT != 0 { return if once && moved > 0 { Got::Done(moved) } else if once { Got::Nak } else { Got::Fail(NO_ANSWER) }; }
-            if h.int & (NAK | FRMOVRUN) != 0 && h.int & (XACTERR | DATATGLERR) == 0 {
+            // A NAK (the core halts on it for a periodic or OUT transfer), a high-speed OUT packet taken with NYET, an overrun.
+            if h.int & (NAK | NYET | FRMOVRUN) != 0 && h.int & (XACTERR | DATATGLERR) == 0 {
                 errors = 0;
                 if input && done > 0 && done % mps != 0 { return Got::Done(moved); }
                 if once { return if moved > 0 { Got::Done(moved) } else { Got::Nak }; }
