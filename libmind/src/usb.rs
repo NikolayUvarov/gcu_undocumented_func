@@ -66,6 +66,9 @@ pub const EHCI_DMA_BYTES: usize = 128 * 1024 + 8 * 1024 + 768 * 1024;
 /// region instead; init fills these slots for a PCI OHCI (100004-KRN-0308).
 pub const OHCI: [(usize, usize); 1] = [(13, 14)];
 pub const OHCI_DMA_BYTES: usize = 96 * 1024;
+/// The DMA region init grants `usb_host` for a board's DWC2 (100005-DRV-0151: the POCO C40's), in SLOT_MEM, below 4 GiB:
+/// the setup packet, control data, report buffers and a bulk transfer's data.
+pub const DWC2_DMA_BYTES: usize = 128 * 1024;
 
 /// One endpoint of an interface: address (bit 7: IN), attributes (bits 0-1: 1 isochronous, 2 bulk, 3 interrupt), packet
 /// size, interval. An isochronous endpoint's packet is wMaxPacketSize as is: bits 11-12 count its extra transactions.
