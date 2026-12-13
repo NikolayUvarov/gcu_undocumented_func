@@ -59,6 +59,13 @@ From Linux v6.12 `drivers/soc/sunxi/sunxi_sram.c` and `drivers/thermal/sun8i_the
 
 Bit 16 of `+0x00` is neither the Display Engine's bit (`+0x04` bit 24) nor the Video Engine's bit (`+0x00` bit 0). `NODE_UPDATE` with mask `0x0001_0000`, value `0` touches bit 16 alone, leaving bit 0 and `+0x04` bit 24 unchanged.
 
+## Progress — 2026-12-13 (MOB)
+
+Implemented on `agy/100004-KRN-0371-ths-in-init` (stacked on `claude/100004-MOB-zero3-devices`, handoff 51 on that base; takes the next number above `main` when it lands per KRN's 2026-12-13 08:30 UTC rule):
+- `common/sunxi_ths_nodes.rs`: single `PROFILES` table for both Zero 3 (`allwinner,sun50i-h616-ths`) and H5 (`allwinner,sun50i-h5-ths`); refuses any enabled sharer of the 4 KiB page (GPADC 0x05070000, LRADC 0x05070800, or any neighbour); masked writes read first and logged; SID read with mask 0 on calibration words alone (`+0x214`/`+0x218` on Zero 3, `+0x234` on H5).
+- **Tested (LEG9):** `sunxi_ths_nodes_host` (5), `sunxi_ths_host` (9), `boot_abi_host` (9), `services_host` (24), `build (aarch64)` (131 s), `aarch64: boot and fault containment` (211 s), `aarch64: programs, shell and four CPUs` (635 s), `aarch64: the board from a device tree, under U-Boot` (119 s), and x86 `init`/`bootloader`/`kernel` builds: all PASS.
+- **Board run pending:** `ARCH=aarch64 ./02_build.sh` built (`153 FILES`), clean tree ready for `board-release.sh`, currently blocked by `hesere.uz` artifact disk full (`HTTP 400: write data/artifacts/.transfer-…: no space left on device`).
+
 ## Related
 
 - [100004-KRN-0372](100004-KRN-0372-the-zero-3s-cpu-clock-read-at-boot.md) and [100004-KRN-0373](100004-KRN-0373-the-zero-3s-first-screen-in-the-asked-mode.md): the other two requests of the same message.
