@@ -101,7 +101,8 @@ fn the_emmcs_instance_follows_the_card_slots_and_is_no_disk_of_the_system() {
     assert_eq!(at(&units, "sunxi_mmc#1"), at(&units, "sunxi_mmc") + 1);
     assert!(at(&units, "sunxi_mmc#1") < at(&units, "vfs_server"));
     assert!(SERVICE_INSTANCES.contains(&"sunxi_mmc#1"));
-    for never in NEVER_A_DISK {
+    // No list of the system's disks may hold the H5's eMMC, the vendor's system.
+    for never in ["sunxi_mmc#1"] {
         assert!(!STORE_DRIVERS.contains(&never) && !STORE_DISKS.contains(&never) && !VFS_DRIVERS.contains(&never), "{never}");
     }
 }
