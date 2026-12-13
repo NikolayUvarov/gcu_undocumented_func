@@ -466,6 +466,7 @@ static void short_name(char *out, const char *name)
 }
 
 bool mind_usb_host_ready(void);
+bool mind_tee_region(u64 *base, u64 *size);
 
 /*
  * The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host and the DWC2 enabled, the
@@ -474,6 +475,7 @@ bool mind_usb_host_ready(void);
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
 	int i, node, ret;
+	u64 tee_b, tee_s;
 
 	char nm[11];
 
@@ -498,6 +500,13 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		}
 		if (ret)
 			printf("MIND: the OS tree lacks reserved %s: %d\n", rsv[i].name, ret);
+	}
+	/* The TEE's buffers, when `mind_tee boot` started it (100005-MOB-0042): the TEE writes them after U-Boot too. */
+	if (mind_tee_region(&tee_b, &tee_s)) {
+		struct fdt_memory t = { .start = tee_b, .end = tee_b + tee_s - 1 };
+
+		if (fdtdec_add_reserved_memory(blob, "mind-tee", &t, NULL, 0, NULL, FDTDEC_RESERVED_MEMORY_NO_MAP))
+			printf("MIND: the OS tree lacks reserved mind-tee\n");
 	}
 	node = fdt_path_offset(blob, "/mmc@34456000");
 	if (node >= 0)
