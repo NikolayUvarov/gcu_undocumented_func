@@ -93,7 +93,7 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // other works (801-KRN-0333: the Effector agent's stop notice and its heartbeat).
 // ABI 47: PLATFORM_CONSOLE takes an index, 1 the H5's UART1 as a second console channel the kernel opens and drives, and
 // CONSOLE_RATE sets its rate and reads its counts; CAP_INFO's arg2 is a console channel's index (100004-KRN-0378: the
-// AP6212A's Bluetooth).
+// AP6212A's Bluetooth); and KEY_MENU, a device's menu key (100005-KRN-0382).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
@@ -723,6 +723,9 @@ pub const KEY_PRINT_SCREEN: u16 = 33;
 // Volume up, down and mute: an IR remote's (sunxi_ir, 100004-DRV-0124) or a keyboard's consumer keys, for whoever holds
 // audio.wit's set-volume to act on (ABI 44, 100004-KRN-0322).
 pub const KEY_VOLUME_UP: u16 = 34; pub const KEY_VOLUME_DOWN: u16 = 35; pub const KEY_MUTE: u16 = 36;
+// A device's menu key: a phone's Power held (pmic_keys), a remote's or a keyboard's Menu key; no character, routed as
+// the other keys, not as attention (ABI 47, 100005-KRN-0382).
+pub const KEY_MENU: u16 = 37;
 // A pointer event (issue 156): the modifier byte holds the buttons (POINTER_*), the character field the movement:
 // bits 0-8 dx, 9-17 dy (both signed, dy grows downwards), 18-21 the wheel (signed, positive: towards the user).
 pub const KEY_POINTER: u16 = 32;
