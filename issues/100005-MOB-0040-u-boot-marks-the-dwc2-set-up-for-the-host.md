@@ -13,11 +13,12 @@
 - `mind_usb_host_ready()` in `mind_usb.c`: the AHB clock gate (CG_CTL3 bit 2) on, the hrstn and prstn resets released (USB_RST bits 0-1), and the PHY's VBUS-valid override selected and off, as `mind_usb phy host` leaves them.
 - `ft_board_setup` then adds the empty property `mind,usb-host` to `/usb@30740000` and says so on the console.
 - `run-on-phone.sh --swap`: the partitions written and the phone not restarted. The maintainer takes the PC's cable out, puts the OTG adapter in and restarts the phone himself; the script holds the phone's lock and waits for the phone to leave and come back to the stock fastboot.
+- With `usbhost=1`, `mind_ramboot` turns the boost on once more right before `bootefi` (`mind_usb vbus on`: R01 bits 5 and 6, the bits it already writes), so that the charger's watchdog, if the firmware left it on, is kicked last then. The SD7601's registers match a BQ25601's, whose watchdog (40 s by default) resets the boost bit; the run shows whether it does here.
 - init lends the DWC2 only with the mark (`jr510_nodes::DWC2_HOST_READY`, on DRV-0151's branch). A `--gadget` run leaves the override on, so MIND does not touch the controller then.
 
 ## Acceptance criteria
 
-- [x] U-Boot builds (`u-boot.bin` 590880 bytes, SHA-256 3d8c7db4…313f; the boot image 6141100f…7d4d).
+- [x] U-Boot builds (`u-boot.bin` 591008 bytes, SHA-256 c2974c4a…6550; the boot image 7b916d55…d35a).
 - [ ] On the phone with `--usbhost`: U-Boot's line `MIND: the DWC2 is set up for the host role`, and init's `[INIT] JR510 NODES: … DWC2 n (SET UP FOR THE HOST BY U-BOOT)`.
 - [ ] On the phone without `--usbhost`: no mark, and `usb_host` is not started for the DWC2.
 
