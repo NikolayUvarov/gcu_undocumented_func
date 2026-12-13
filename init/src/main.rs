@@ -80,7 +80,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
-    "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); a reader of data/firmware/; input; polled",
+    "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -1458,13 +1458,13 @@ impl Init {
             // and the GPIO block's page, each bound on its exact tuple and lent alone; U-Boot opened ssi1's clocks and set
             // its pins (`mind_touch`) and only then named the panel and ssi1's input clock, so init writes nothing. The GPIO
             // page is lent whole (the select and the interrupt line are two of its 128 pins): MC-3.1's cost, the profile's.
-            // A reader of data/firmware/ for the panel's firmware; the input privilege, as a tablet's; polled, no line.
+            // data/firmware/novatek/ read-only in SLOT_FILE (`scopes_of`; SLOT_VFS is SLOT_DEV1, the GPIO page's), the input
+            // privilege, as a tablet's; polled, no line.
             "nvt_ts" => {
                 let j = self.nodes.jr510;
                 let (Some(spi), Some(gpio), Some(hz)) = (j.ssi1, j.gpio, j.touch_hz) else { return Err(Error::NotFound) };
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, spi, 0)?, 0);
                 grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, gpio, 0)?, 0);
-                if self.running(service_index("vfs_server")) { grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT); }
                 grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} clock={}", jr510_nodes::PANEL, hz));
             }
@@ -3104,6 +3104,8 @@ fn scopes_of(name: &str) -> &'static [(usize, u16, &'static str, bool, bool)] {
         "bt_hci" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/bluetooth", true, true), (SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
         // The input devices' settings (700-KRN-0300, for 700-BLT-0014): read-only, made at start; the user's tools write them.
         "usb_hid" | "sunxi_ir" => &[(SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
+        // The touch panel's firmware alone, read-only, never made (100005-KRN-0361): SLOT_VFS is SLOT_DEV1, its GPIO page.
+        "nvt_ts" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/firmware/novatek", false, false)],
         _ => &[],
     }
 }
