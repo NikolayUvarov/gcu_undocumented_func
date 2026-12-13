@@ -381,3 +381,47 @@ fn a733_explicit_console_is_not_replaced_by_alias_and_bad_uart_is_refused() {
     let blob = a733_tree(Some(b"serial0:57600n8\0"), "allwinner,sunxi-wakeupgen", 3, 1, false, "okay", Some(4));
     assert_eq!(console(&Tree::open(&blob).unwrap()).unwrap().speed, Some(57600));
 }
+
+#[path = "../init/src/nvme_policy.rs"]
+mod nvme_policy;
+#[allow(dead_code)]
+#[path = "../nvme/src/guard.rs"]
+mod nvme_guard;
+
+#[test]
+fn a733_first_nvme_stays_private_even_when_the_boot_word_allows_driver_writes() {
+    use nvme_policy::Policy;
+    use nvme_guard::{instance, mode, Mode};
+    let mut w = Writer::default();
+    let blob = w.begin("").text("compatible", "xunlong,orangepi-4-pro\0arm,sun60iw2p1").end().finish();
+    let tree = Tree::open(&blob).unwrap();
+    let check = |policy: Policy, writable: bool, lent: bool| {
+        let mut args = String::new();
+        policy.argument(0, &mut args).unwrap();
+        assert_eq!(args, if writable { "" } else { "read-only" });
+        assert_eq!(instance(&args), Some(0));
+        assert_eq!(mode(&args), if writable { Mode::Writes } else { Mode::Word });
+        assert_eq!(policy.may_lend("nvme"), lent);
+        assert!(policy.may_lend("ramdisk#2") && policy.may_lend("sunxi_mmc"));
+        args.clear();
+        policy.argument(1, &mut args).unwrap();
+        assert_eq!(args, "1");
+        assert_eq!(mode(&args), Mode::Testing);
+        assert!(!policy.may_lend("nvme#1"));
+    };
+    for words in [b"".as_slice(), b"mmc-write", b"NVME-WRITE", b"no-nvme-write", b"nvme-write=1",
+        b"uart run dev nvme-write\0suffix", b"\xff nvme-write"] {
+        check(Policy::from_tree(&tree, words), false, false);
+    }
+    check(Policy::from_tree(&tree, b"nvme-write"), true, false);
+    check(Policy::from_tree(&tree, b"uart nvme-write run\0\0"), true, false);
+    for other in [VIRT_V2, VIRT_V3, ZERO3, ZERO_PLUS2, PINEPHONE] {
+        check(Policy::from_tree(&Tree::open(other).unwrap(), b""), true, true);
+    }
+    let child = Writer::default().begin("").text("compatible", "arm,sun60iw2p10")
+        .begin("child").text("compatible", "arm,sun60iw2p1").end().end().finish();
+    check(Policy::from_tree(&Tree::open(&child).unwrap(), b""), true, true);
+    let broken = Writer::default().begin("").prop("compatible", b"arm,sun60iw2p1").end().finish();
+    check(Policy::from_tree(&Tree::open(&broken).unwrap(), b"nvme-write"), false, false);
+    check(Policy::default(), false, false);
+}
