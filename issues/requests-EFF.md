@@ -127,3 +127,9 @@ Please retain one admission timestamp for synchronous work and durable
 pending updates. Test slow success, failure, replay after reboot and a
 command already expired on entry. Keep queue expiry at admission, execution
 timeouts, clock checks, durable result ordering and deduplication intact.
+
+A second instance on MacBook Pro with the same package also returned
+command_expired. MIND/BOOT1 had confirmed A at 13.364 s after start,
+and the agent logged the confirmed version at 25.032 s. The separate
+[store quota report](requests-UPD.md#retry-keeping-the-confirmed-release-after-quota-refusal-mob-2026-12-13)
+did not occur on Ryzen.
