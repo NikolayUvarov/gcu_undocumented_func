@@ -329,17 +329,27 @@ pub fn shafts(grid: &mut Grid, view: &View, t: F, seed: u64, base: i64, beams: u
     let sea = (view.tint.palette == Palette::Bright && !view.tint.water).then(|| view.clone().tinted(Tint { water: true, sand: false, ..view.tint }));
     let (i0, i1) = ((cx - reach).div_euclid(BEAM_X), (cx + reach).div_euclid(BEAM_X));
     let (j0, j1) = ((cz - reach as i64).div_euclid(BEAM_Z), (cz + reach as i64).div_euclid(BEAM_Z));
-    let source = |i, j| beam_at(seed, i, j, t, base, view.floor).filter(|_| stands(seed, i, j, beams))
-        .map(|b| super::optics::refract(b, base, t, view.eye));
+    let source = |i, j| {
+        if !stands(seed, i, j, beams) { return [None; 3]; }
+        let Some(b) = beam_at(seed, i, j, t, base, view.floor) else { return [None; 3] };
+        if view.eye == 0 { return [Some(b), None, None]; }
+        // First person tracks the ripple itself, removing the independent third-person sway.
+        let mut anchor = beam_anchor(seed, i, j, base, view.floor);
+        anchor.power = b.power;
+        anchor.wide = b.wide;
+        let mut rays = super::optics::refract(anchor, base, t, view.eye);
+        if let Some(old) = &mut rays[0] { *old = Beam { power: old.power, ..b }; }
+        rays
+    };
     // the pools on the sand first, then the beams over them
     for j in j0..=j1 {
         for i in i0..=i1 {
-            if let Some(b) = source(i, j) { pool(grid, view, b.foot, b.wide, b.power); }
+            for b in source(i, j).into_iter().flatten() { pool(grid, view, b.foot, b.wide, b.power); }
         }
     }
     for j in j0..=j1 {
         for i in i0..=i1 {
-            if let Some(b) = source(i, j) { beam(grid, view, sea.as_ref(), b.foot, b.top, b.wide, b.power, (i as i64).wrapping_mul(31) ^ j); }
+            for b in source(i, j).into_iter().flatten() { beam(grid, view, sea.as_ref(), b.foot, b.top, b.wide, b.power, (i as i64).wrapping_mul(31) ^ j); }
         }
     }
 }
@@ -352,7 +362,11 @@ pub fn shafts(grid: &mut Grid, view: &View, t: F, seed: u64, base: i64, beams: u
 pub fn pool(grid: &mut Grid, view: &View, foot: V3, wide: F, power: F) {
     let (gain, colour) = view.tint.palette.pool();
     let radius = mul(wide, POOL_WIDE);
-    let reach = mul(radius, POOL_REACH);
+    if power < q!(0.02) { return; }
+    // exp(-r²) times the source power is already below the drawing threshold beyond this radius.
+    let limit = if view.wide == 0 { POOL_REACH } else if power <= ONE / 4 { q!(1.62) }
+                else if power <= ONE / 2 { q!(1.82) } else if power <= q!(1.65) { q!(2.12) } else { POOL_REACH };
+    let reach = mul(radius, limit);
     let corners = [(-reach, -reach), (reach, -reach), (-reach, reach), (reach, reach)].map(|(x, z)| view.local(foot.add(V3::new(x, 0, z))));
     if corners.iter().all(|l| l.z < BEAM_NEAR) || corners.iter().all(|l| l.z > FOG_FAR) { return; }
     // the box: the corners ahead where they are, and every corner at the near depth when one is nearer
@@ -360,39 +374,47 @@ pub fn pool(grid: &mut Grid, view: &View, foot: V3, wide: F, power: F) {
     let range = |f: fn(&V3) -> F| corners.iter().fold((F::MAX, F::MIN), |(a, b), l| (a.min(f(l)), b.max(f(l))));
     let ((xmin, xmax), (zmin, zmax)) = (range(|l| l.x), range(|l| l.z));
     let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
-    for l in corners {
-        for at in [(l.z >= BEAM_NEAR).then_some(l), behind.then_some(V3::new(l.x, l.y, BEAM_NEAR))].into_iter().flatten() {
-            if let Some(p) = view.screen(at) { (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)); }
-        }
-    }
     if view.wide > 0 {
         let (l, r, top, bottom) = view.bounds(&corners, BEAM_NEAR);
         (x0, x1, y0, y1) = (l << 16, r << 16, top << 16, bottom << 16);
+    } else {
+        for l in corners {
+            for at in [(l.z >= BEAM_NEAR).then_some(l), behind.then_some(V3::new(l.x, l.y, BEAM_NEAR))].into_iter().flatten() {
+                if let Some(p) = view.screen(at) { (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)); }
+            }
+        }
     }
     if x0 > x1 { return; }
     let (c0, c1) = ((x0 >> 16).max(0), (x1 >> 16).min(grid.cols as i64 - 1));
     let (r0, r1) = ((y0 >> 16).max(0), (y1 >> 16).min(grid.rows as i64 - 1));
     let (drop, wide2) = (view.floor - view.cam.y, mul(radius, radius).max(1));
-    // Only perspective has a common floor depth across a row.
-    let sample = |c: i64, r: i64| {
-        let floor_at = |r: i64| { let y = view.ray(c, r).y; (y < 0).then(|| div(drop, y)) };
-        let z = floor_at(r)?;
+    if c0 > c1 || r0 > r1 { return; }
+    let depth = |y: F| if y < 0 { div(drop, y) } else { F::MAX };
+    let sample = |z: F, far: F| {
         if !(BEAM_NEAR..FOG_FAR).contains(&z) || !(zmin..=zmax).contains(&z) { return None; }
-        let span = floor_at(r - 1).map_or(F::MAX, |far| far.saturating_sub(z));
-        let share = clamp01(div(radius, span.max(1)));
+        let share = clamp01(div(radius, far.saturating_sub(z).max(1)));
         let clear = ONE - View::fog(z);
         let fade = mul(mul(clamp01(div(z - BEAM_NEAR, BEAM_FADE)), mul(clear, clear)), share);
         (mul(power, fade) >= q!(0.02)).then_some((z, fade))
     };
+    // One floor intersection per cell under the curved lens, one per row in perspective.
+    let mut previous = [F::MAX; MAX_COLS];
+    let last = if view.wide == 0 { c0 } else { c1 };
+    for c in c0..=last { previous[c as usize] = depth(view.ray(c, r0 - 1).y); }
     for r in r0..=r1 {
         let (start, end, row) = if view.wide == 0 {
-            let Some(pair) = sample(c0, r) else { continue };
+            let z = depth(view.ray(c0, r).y);
+            let far = core::mem::replace(&mut previous[c0 as usize], z);
+            let Some(pair) = sample(z, far) else { continue };
             let at = |x: F| (view.cx as i64 + (view.focal as i64 * x as i64) / pair.0 as i64) >> 16;
             (at(xmin).max(c0), at(xmax).min(c1), Some(pair))
         } else { (c0, c1, None) };
         for c in start..=end {
-            let Some((z, fade)) = row.or_else(|| sample(c, r)) else { continue };
             let ray = view.ray(c, r);
+            let Some((z, fade)) = row.or_else(|| {
+                let z = depth(ray.y);
+                sample(z, core::mem::replace(&mut previous[c as usize], z))
+            }) else { continue };
             let i = r as usize * grid.cols + c as usize;
             // nearer than the floor there: a fish, food or the reef in front of the pool; the sand's glyphs are the floor
             // whatever depth the row's middle gives, and a mote hides none of it
@@ -422,6 +444,16 @@ fn place(seed: u64, i: F, j: i64) -> u64 { hash(seed ^ 0x5AF7, (i as u64) << 32 
 /// its own number, so fewer keep some of the same and more add others.
 pub fn stands(seed: u64, i: F, j: i64, beams: u8) -> bool { (place(seed, i, j) >> 56) * 100 < beams.min(100) as u64 * 256 }
 
+fn beam_anchor(seed: u64, i: F, j: i64, base: i64, floor: F) -> Beam {
+    let h = place(seed, i, j);
+    let x = i * BEAM_X + mul(BEAM_X, ((h >> 24) & 0xFFFF) as F);
+    let z = (j * BEAM_Z + ((BEAM_Z * ((h >> 40) & 0xFFFF) as i64) >> 16) - base) as F;
+    let foot = V3::new(x, floor, z);
+    let rise = SURFACE - floor;
+    let top = foot.add(V3::new(mul(LEAN.0, rise), rise, mul(LEAN.1, rise)));
+    Beam { foot, top, wide: q!(0.45), power: q!(0.8) }
+}
+
 /// The beam of the lattice's place (i, j) at `t` seconds, if one stands there; `base` is the absolute z of z = 0.
 pub fn beam_at(seed: u64, i: F, j: i64, t: F, base: i64, floor: F) -> Option<Beam> {
     let h = place(seed, i, j);
@@ -430,12 +462,11 @@ pub fn beam_at(seed: u64, i: F, j: i64, t: F, base: i64, floor: F) -> Option<Bea
     // a wave across the surface: each beam a little behind the one before it
     let along = i.wrapping_mul(q!(0.17)).wrapping_add((j as F).wrapping_mul(q!(0.11)));
     let wave = |freq: F, m: F| sin(spin(freq, t).wrapping_add(k.wrapping_mul(m)).wrapping_sub(along));
-    let x = i * BEAM_X + mul(BEAM_X, ((h >> 24) & 0xFFFF) as F) + mul(q!(0.18), wave(q!(0.136), 1));
-    let z = (j * BEAM_Z + ((BEAM_Z * ((h >> 40) & 0xFFFF) as i64) >> 16) - base) as F;
-    let foot = V3::new(x, floor, z);
-    let rise = SURFACE - floor;
+    let anchor = beam_anchor(seed, i, j, base, floor);
+    let sway = V3::new(mul(q!(0.18), wave(q!(0.136), 1)), 0, 0);
+    let foot = anchor.foot.add(sway);
     let drift = V3::new(mul(q!(0.55), wave(q!(0.071), 3)) + mul(q!(0.2), wave(q!(0.113), 7)), 0, mul(q!(0.3), wave(q!(0.089), 11)));
-    let top = foot.add(V3::new(mul(LEAN.0, rise), rise, mul(LEAN.1, rise))).add(drift);
+    let top = anchor.top.add(sway).add(drift);
     let wide = q!(0.45) + mul(q!(0.08), wave(q!(0.182), 5)) + mul(q!(0.05), wave(q!(0.29), 13));
     let power = q!(0.8) + mul(q!(0.12), wave(q!(0.097), 17)) + mul(q!(0.07), wave(q!(0.157), 19));
     Some(Beam { foot, top, wide, power })
@@ -503,6 +534,7 @@ fn beam_part(grid: &mut Grid, view: &View, sea: Option<&View>, a: V3, b: V3, ya:
         // light carries further in the water than the reef can be seen: the fog takes only part of it, until its far end
         let fade = mul(clamp01(div(z - BEAM_NEAR, BEAM_FADE)), clamp01(div(FOG_FAR - z, BEAM_FAR_FADE)));
         let entry = ONE - mul(view.eye, mul(q!(0.72), math::smooth((up - q!(0.86)) * 7)));
+        let entry = entry + mul(view.eye, math::smooth((up - q!(0.96)) * 25));
         let strength = mul(mul(mul(mul(mul(power, entry), q!(0.45) + mul(q!(0.55), up)), fade), ONE - mul(q!(0.6), View::fog(z))), cover);
         // the dust's places up the beam this row passes since the last one
         let here = (above as i64 * DUST_UP) >> 16;
@@ -523,6 +555,10 @@ fn beam_part(grid: &mut Grid, view: &View, sea: Option<&View>, a: V3, b: V3, ya:
             if lit < q!(0.02) { continue; }
             let cell = &mut grid.cells[i];
             if behind { cell.fg = shade(cell.fg, ONE + mul(glow.0, lit)); }
+            if view.eye > 0 && view.tint.water && up > q!(0.96) && grid.owner[i] == WATER {
+                let focus = mul(mul(view.eye, lit), math::smooth((up - q!(0.96)) * 25));
+                cell.bg = math::add(cell.bg, shade(rgb(35, 87, 98), focus));
+            }
             cell.bg = math::add(shade(cell.bg, ONE + mul(glow.1, lit)), shade(add, lit));
         }
         // Dust in a bright beam: a point at each of its places that shows, in the column it is across the axis.
