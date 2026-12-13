@@ -1475,7 +1475,7 @@ impl Init {
             "sunxi_spi" => {
                 let b = self.nodes.spi.ok_or(Error::NotFound)?;
                 // A refused or failed opening is no device, never a failed boot service. On the Zero 3 PC_CFG0 lies in the
-                // bank of the kernel's status LED (PC13), which NODE_UPDATE refuses whole until 100004-KRN-0367.
+                // bank of the kernel's status LED (PC13), whose writes NODE_UPDATE allows since 100004-KRN-0367 when they leave PC13 alone.
                 match sunxi_spi_nodes::open(&b, node_update) {
                     Ok(Ok(_)) => {}
                     Ok(Err(offset)) => { mind::println!("[INIT] sunxi_spi: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
