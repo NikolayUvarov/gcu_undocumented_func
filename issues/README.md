@@ -31,7 +31,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md) | A733 VIPLite service boundary proposed, native execution pending | `DRV` | P1 | KRN-0341, NRL, NBG 2.0 runtime | A |
 | [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md) | First-instance NVMe `read-only` argument in main, ready for DRV closure. Board use belongs to 205-KRN-0350 | `DRV` | P1 | — | H / 205 |
 | [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md) | A733 GMAC210: Live agent online during 16 MiB TCP each way and 500 UDP echoes, GMAC restart observed | `DRV` | P1 | gate, Ethernet cable test and update recovery | A |
-| [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) | the A733's AIC8800-family Wi-Fi over SDIO; delegated to MOB / Codex | `DRV` | P2 | an SDIO host on the A733 | D |
+| [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) | A733 Wi-Fi SDC1 binding and AIC8800D80 identification model. Native startup pending | `DRV` | P2 | init grant, host setup, firmware | D |
 | [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) | A733 display: 3440x1440 firmware mode confirmed, native DE/TCON/HDMI and hotplug pending | `DRV` | P2 | — | G |
 | [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md) | the A733's HYM8563 read over I2C, trial 11 warm restart checked by MOB / Codex | `DRV` | P2 | 100004-KRN-0366 and 205-KRN-0360 | H |
 | [205-DRV-0138](205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md) | A733 EHCI capability checks in main, both controllers and the hub translator observed on the board. Camera and fresh input checks pending | `DRV` | P1 | — | H |
