@@ -218,13 +218,10 @@ fn probe_emmc(compatible: &str, ro: bool) -> Option<Mmc<emmc::Guard<Host<Regs, S
     mind::println!("{} {}: KEPT FROM U-BOOT: CLKCR {:#010x} (DIVIDER {}), WIDTH {}, NTSR {:#010x}, THLDC {:#010x}, SAMP_DL {:#010x}; GCTRL {:#010x}, TMOUT {:#010x}", TAG,
                    compatible, kept.clkcr, kept.divider(), kept.width, kept.ntsr, kept.thldc, kept.samp_dl, gctrl, tmout);
     match emmc::left_clocked(tmout, kept.ntsr) {
-        Ok(()) => {}
+        Ok(emmc::Timing::New) => {}
+        Ok(emmc::Timing::Old) => mind::println!("{} {}: NTSR {:#010x}: THE OLD TIMING MODE, ITS PHASES THE CLOCK CONTROLLER'S, KEPT AS U-BOOT LEFT IT; A STOPPED MODULE CLOCK SHOWS AS THE RESET'S DEADLINE", TAG, compatible, kept.ntsr),
         Err(emmc::Unclocked::Dead) => {
             mind::println!("{} {}: ITS REGISTERS READ AS ZEROS (TMOUT 0, NOT ITS RESET VALUE 0xffffff40): IN RESET OR ITS BUS GATE CLOSED, WHICH THE CLOCK CONTROLLER OPENS, NOT THIS DRIVER: NOT DRIVEN, NOTHING WRITTEN", TAG, compatible);
-            return None;
-        }
-        Err(emmc::Unclocked::NoModuleClock(ntsr)) => {
-            mind::println!("{} {}: NTSR {:#010x} LACKS THE NEW TIMING MODE U-BOOT SETS WITH ITS MODULE CLOCK: U-BOOT DID NOT CLOCK IT, AND THE CLOCK CONTROLLER IS NOT THIS DRIVER'S: NOT DRIVEN, NOTHING WRITTEN", TAG, compatible, ntsr);
             return None;
         }
     }

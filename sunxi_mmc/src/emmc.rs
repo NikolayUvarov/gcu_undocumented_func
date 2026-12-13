@@ -76,16 +76,18 @@ pub enum Unclocked {
     /// TMOUT reads 0, never its reset value (0xFFFFFF40) nor what a driver writes: the registers read as zeros, the
     /// controller in reset or its bus gate closed.
     Dead,
-    /// NTSR's new timing mode (bit 31) is clear: U-Boot sets it with the module clock on the A64 and the H5
-    /// (CONFIG_MMC_SUNXI_HAS_NEW_MODE), and so never set this controller's clock.
-    NoModuleClock(u32),
 }
 
-/// What U-Boot left, read before any write: whether the controller is clocked (the clock controller is not this driver's).
-pub fn left_clocked(tmout: u32, ntsr: u32) -> Result<(), Unclocked> {
+/// The timing mode U-Boot left: NTSR bit 31 set is the new one; clear, the old one, whose sample and output phases are
+/// the clock controller's, as U-Boot's SPL leaves mmc2 on the H5 (seen on the board, 2026-12-13: NTSR 0, width 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timing { New, Old }
+
+/// What U-Boot left, read before any write: whether the controller answers (the clock controller is not this driver's),
+/// and in which timing mode, which is kept: identification at 400 kHz or less works in either.
+pub fn left_clocked(tmout: u32, ntsr: u32) -> Result<Timing, Unclocked> {
     if tmout == 0 { return Err(Unclocked::Dead); }
-    if ntsr & 1 << 31 == 0 { return Err(Unclocked::NoModuleClock(ntsr)); }
-    Ok(())
+    Ok(if ntsr & 1 << 31 != 0 { Timing::New } else { Timing::Old })
 }
 
 /// A step of the identification, for the log.
