@@ -1,6 +1,6 @@
 # 351-UPD-0061 — The running release kept after the store refused its pin for its quota: trim first, then one more try
 
-**Type:** `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-12-13: made on `claude/351-UPD-0061-trim-before-the-pin`) · **Blocked by:** — · **Roadmap:** 351 · **Constitution:** MC-9.3, MC-12.1, MC-12.3
+**Type:** `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-12-13: in `main` since round 241; the full store in QEMU and the MacBook's run left) · **Blocked by:** — · **Roadmap:** 351 · **Constitution:** MC-9.3, MC-12.1, MC-12.3
 
 ## Problem
 

@@ -1,6 +1,6 @@
 # 100004-KRN-0367 — NODE_UPDATE in the status LED's bank: reads, and writes that leave the LED's bits alone
 
-**Type:** kernel (aarch64), `NODE_UPDATE` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-13: made on `claude/100004-KRN-0367-node-update-in-the-leds-bank`) · **Blocked by:** — · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1
+**Type:** kernel (aarch64), `NODE_UPDATE` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-13: in `main` since round 241; the Zero 3's run is MOB's) · **Blocked by:** — · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1
 
 ## Problem
 
@@ -37,7 +37,7 @@ MOB's request of 2026-12-13 (`KRN/2026-12-13T0807Z-MOB-node-update-in-the-status
   - any non-zero mask on DAT refused;
   - a read of every register allowed;
   - SPI0's PC_CFG0 write and TWI0's PA_CFG1 and PA_PULL0 writes allowed.
-- [ ] The QEMU suites unchanged on both architectures, and the kernel within its size budget.
+- [x] The QEMU suites unchanged on both architectures, and the kernel within its size budget. Round 241's gate r241b (`main` 15f480c0e) passed every group; budget 8797.
 - [ ] On the Zero 3, recorded with the firmware and build IDs:
   - init's write of PC_CFG0 is logged;
   - the status LED still flips every second after it.

@@ -4,7 +4,7 @@
 
 ## Problem
 
-1. **TUI post-reply `Esc` quit race (`KRN` Round 238 report, for [000-KRN-0364](../issues/000-KRN-0364-the-communication-clients-in-the-gate.md)):**
+1. **TUI post-reply `Esc` quit race (`KRN` Round 238 report, for [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done)):**
    - In `tests/qemu_smoke.py` (`agent_check`, steps 3 and 4), the test waited only for the streamed assistant delta text (`"Declined; hello.txt left unchanged."` and `"Updated hello.txt after retry."`) and immediately sent `Esc` (`quit_tui_to_shell()`) without waiting for `message_stop` and the post-turn checkpoint commit (`"Done (...) — session <id> saved"`).
    - Under `aarch64` TCG load, `Esc` arrived while `TlsLlmInvoker::invoke` was still draining the trailing SSE `message_stop` / EOF chunk, causing `TlsLink::check_cancelled` or `TuiObserver::on_stream_event` to swallow `Esc` as a turn cancellation (`"Turn cancelled."`) rather than leaving `agent` at the idle prompt or quitting cleanly.
 2. **Checkpoint review against `313` (`STO` review of [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done)):**
@@ -63,4 +63,4 @@ Implemented on `agy/260-AGT-0008-ckpt-reconcile-and-quit-fix` (2026-12-13):
 - [260](../issues/260-ai-agents-on-the-platform.md) — AI agents on the platform
 - [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done) — Pre/post tool-call effect journal and format-4 checkpoints
 - [313](313-persistent-actors.done) — Persistent actors: checkpoints of services with queues
-- [000-KRN-0364](../issues/000-KRN-0364-the-communication-clients-in-the-gate.md) — The communication clients and `agent` in the CI gate
+- [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done) — The communication clients and `agent` in the CI gate
