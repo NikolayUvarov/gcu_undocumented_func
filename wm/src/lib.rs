@@ -10,6 +10,7 @@ pub mod background;
 pub mod damage;
 pub mod desk;
 pub mod menu;
+pub mod phases;
 pub mod pointer;
 pub mod reefrun;
 pub mod scale;
