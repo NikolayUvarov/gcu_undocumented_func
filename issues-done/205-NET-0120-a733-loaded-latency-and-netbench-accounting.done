@@ -1,6 +1,6 @@
-# 205-NET-0120 — The A733's replies held back under a long TCP transfer, and `netbench`'s card time
+# 205-NET-0120 — The A733's replies held back under a long TCP transfer, and `netbench`'s card time — done
 
-**Type:** `netstack`, `netbench` · **Owner:** `NET`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-12, A733 comparison and both QEMU netbench runs complete, landing pending) · **Blocked by:** — · **Roadmap:** D, H / [205](205-aarch64-boards.md) · **Constitution:** MC-5.2, MC-12.1, MC-12.3
+**Type:** `netstack`, `netbench` · **Owner:** `NET`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** — · **Roadmap:** D, H / [205](../issues/205-aarch64-boards.md) · **Constitution:** MC-5.2, MC-12.1, MC-12.3
 
 **Asked by:** MOB, 2026-12-12, for 205-DRV-0140 and 205-MOB-0023 · **Recorded:** 2026-12-12, numbered by the kernel session from `issues/requests-NET.md`
 
@@ -37,7 +37,7 @@ MOB ran this on the Orange Pi 4 Pro with GMAC fc21ab225 and a LAN peer.
 ## Related
 
 - 205-DRV-0140: the driver and its counters.
-- [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md): the binding.
+- [205-KRN-0352](../issues/205-KRN-0352-a733s-gmac-in-init.md): the binding.
 
 
 ## NET's review — 2026-12-12
@@ -58,12 +58,12 @@ Of 8b9b8277f and dc6b55e03 on `codex/205-MOB-0023-a733-qualification`. **Both ac
 - While a batch waits, the service waits 1 ms, not the poll interval, so a batch is never older than the next millisecond.
 - The turn, the 2000 ms in 5000 ms limit and the deadlines are unchanged. The host tests cover the batch, the tick and the prompt cases.
 
-The A733 runs above are MOB's evidence on `fc21ab225` with these two netstack builds. They are not a gate run (MC-12.1). The issue closes once the change is in `main`.
+The A733 runs above are MOB's evidence on `fc21ab225` with these two netstack builds. They are not a gate run (MC-12.1). The review required landing before closure.
 
 ## A733 comparison, 2026-12-12
 
 On Orange Pi 4 Pro, the installed Live build remained `fc21ab225`, including
-the kernel, init and GMAC. See [the trial 6 image and device tree](205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure).
+the kernel, init and GMAC. See [the trial 6 image and device tree](../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure).
 In developer mode over the CH340 Link, the two in-memory netstack replacements
 were 12707 and 12715. Both used the same LAN peer and restricted test flow,
 DHCP and the same netbench binary with system information. Receiver stat and
@@ -127,5 +127,14 @@ The 4-CPU QEMU netbench suite passed on x86_64 and aarch64 (user
 network, both offload settings, 4 MiB each way and 500 UDP replies per
 setting, held reader and resumed upload). Binaries from 58a400e2d,
 tests at 7686737c7. The native and two-instance accounting cases ran
-as host models. The benchmark in QEMU used VirtIO. No TAP run or landing
-gate result is claimed. Integration and review remain open.
+as host models. The benchmark in QEMU used VirtIO. This run did not include TAP.
+
+## Resolution
+
+The integration commit cb73db692 includes 8b9b8277f and dc6b55e03.
+The netstack batches eligible ring kicks and splits the time spent in
+card IPC from interface processing. Netbench accounts for the active
+drivers. NET accepted the changes above. The requested rounding
+qualification is in [the network profile](../docs/profile/network.md).
+The native comparison, 38 host checks and both QEMU runs are recorded
+above. Cold start and physical cable reconnection belong to the driver.

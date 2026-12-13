@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS, Live Effector heartbeat under load, GMAC restart and xHCI console observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [msh foreground wait](requests-APP.md#link-console-msh-waits-for-an-existing-foreground-wm-mob-2026-12-12), [aquarium palettes](requests-APP.md#bright-and-soft-aquarium-palettes-mob-2026-12-12), [aquarium controls](requests-APP.md#independent-aquarium-workload-controls-mob-2026-12-12), [aquarium light on sand](requests-APP.md#light-where-a-beam-reaches-the-sand-mob-2026-12-12), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS, Live Effector heartbeat under load, GMAC restart and xHCI console observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -237,8 +237,7 @@ from the missing EHCI bulk path.
 ### Installed Ethernet and USB checkpoint — 2026-12-12
 
 The tested code is on `codex/205-MOB-0023-a733-qualification` at fc21ab225,
-merged into fast-test as 53d2bfdef. Its presence on main requires a separate
-landing. The [loaded transfers](205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure)
+merged into fast-test as 53d2bfdef. It reached main in cb73db692. The [loaded transfers](205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure)
 record the normal fc21ab225 installation on NVMe, including the remaining
 latency under load. Boot log 12626 has 3440x1440, the CH340 on xHCI,
 and both EHCI windows reporting the expected capability registers. EHCI1
@@ -254,7 +253,7 @@ is still under review, with no native CH340-through-hub result.
 
 ### Follow-up on the installed board — 2026-12-12
 
-- [205-NET-0120](205-NET-0120-a733-loaded-latency-and-netbench-accounting.md) records the volatile netstack replacement over the checked xHCI CH340 cable. On fc21ab225 with dc6b55e03 the worst loaded RTT across three 16 MiB transfers each way was 13.9 ms. One missing echo before load and a separate unexplained idle spike are recorded there. The improved stack is in RAM until reboot. The default boot remains Ubuntu.
+- [205-NET-0120](../issues-done/205-NET-0120-a733-loaded-latency-and-netbench-accounting.done) records the volatile netstack replacement over the checked xHCI CH340 cable. On fc21ab225 with dc6b55e03 the worst loaded RTT across three 16 MiB transfers each way was 13.9 ms. One missing echo before load and a separate unexplained idle spike are recorded there. The improved stack is in RAM until reboot. The default boot remains Ubuntu.
 - The earlier cable-only image did not exercise the network agent. See trial 8 below for the joint EFF run.
 - [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md) tracks Ethernet identity and PHY after power loss. The current evidence is from warm starts only.
 - A new link-only Live candidate was packaged locally from the 58a400e2d binaries with 7686737c7 tools (test-only difference). SHA-256 `07f3b9c0d81ee174633e3f35335dc0012c9436f720f20070a492f41b9d037841`, 96 MiB. Slot A readback matched init, vfs_server, netbench and the exact tested netstack. The configuration hashes match trial 6. The ISO reached wm and the aquarium under QEMU virt with ramfb. No installation or hardware result is claimed for that ISO.
@@ -295,3 +294,7 @@ and [the loaded and restart measurements](205-DRV-0140-the-a733s-gmac-for-native
 use this same boot. The agent awaits activation and has remote operations
 off. No persistent state, unattended UTC, remote update, rollback, cold
 boot or native NVMe driver is qualified by this trial.
+
+### APP delivery, 2026-12-13
+
+The requested [light pools](../issues-done/000-APP-0179-light-where-a-beam-reaches-the-sand.done), [workload controls](../issues-done/000-APP-0180-the-aquariums-workload-controls.done), [palettes](../issues-done/000-APP-0181-bright-and-soft-aquarium-palettes.done) and [script wait fix](../issues-done/205-APP-0182-a-script-waits-only-for-what-it-started.done) are on main at e1dca7872. The Link responsiveness request remains separate.
