@@ -1,0 +1,60 @@
+// RFC 001 Marain v0.4 §12: an actor with a restricted log and a denied network.
+// Host-bench simulation checks M0-M2 language rules only and attests no MIND Core OS guarantee (MC-12.2, MC-12.3, RFC 001 §15).
+
+module rfc001.sec12
+
+enum LogError {
+    Denied,
+    Revoked,
+    QuotaExceeded,
+    TooLarge,
+    Unavailable,
+}
+
+enum NetError {
+    Denied,
+    Disconnected,
+    TooLarge,
+}
+
+enum AgentError {
+    Log(LogError),
+    Net(NetError),
+}
+
+effect Log {
+    fn write(msg: String) -> Result<Unit, LogError>
+}
+
+effect Net {
+    fn fetch(url: String) -> Result<Bytes, NetError>
+}
+
+fn agent() -> {Log, Net} Result<Unit, AgentError> {
+    match perform Log.write("started") {
+        Err(e) => return Err(AgentError.Log(e)),
+        Ok(()) => (),
+    }
+    match perform Net.fetch("https://example.invalid/data") {
+        Err(NetError.Denied) => {
+            match perform Log.write("network denied by policy") {
+                Ok(()) => Ok(()),
+                Err(e) => Err(AgentError.Log(e)),
+            }
+        },
+        Err(e) => Err(AgentError.Net(e)),
+        Ok(data) => {
+            // Content from the untrusted network does not get into the log automatically.
+            drop(data)
+            Ok(())
+        },
+    }
+}
+
+handler DenyNet for Net {
+    fetch(_url, resume) => resume(Err(NetError.Denied))
+}
+
+fn agent_with_denied_net() -> {Log} Result<Unit, AgentError> {
+    handle agent() with DenyNet
+}
