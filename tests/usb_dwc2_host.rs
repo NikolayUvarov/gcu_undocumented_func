@@ -290,7 +290,8 @@ impl Device {
 // Registers (offsets) and bits, as dwc2.rs uses them.
 const GOTGCTL: usize = 0x000; const GAHBCFG: usize = 0x008; const GUSBCFG: usize = 0x00C; const GRSTCTL: usize = 0x010; const GINTSTS: usize = 0x014;
 const GINTMSK: usize = 0x018; const GRXFSIZ: usize = 0x024; const GNPTXFSIZ: usize = 0x028; const GSNPSID: usize = 0x040; const GHWCFG2: usize = 0x048;
-const GHWCFG3: usize = 0x04C; const GHWCFG4: usize = 0x050; const HPTXFSIZ: usize = 0x100; const HCFG: usize = 0x400; const HFNUM: usize = 0x408;
+const GHWCFG3: usize = 0x04C; const GHWCFG4: usize = 0x050; const GDFIFOCFG: usize = 0x05C; const HPTXFSIZ: usize = 0x100; const HCFG: usize = 0x400;
+const HFIR: usize = 0x404; const HFNUM: usize = 0x408;
 const HPRT0: usize = 0x440; const PCGCCTL: usize = 0xE00;
 const CHENA: u32 = 1 << 31; const CHDIS: u32 = 1 << 30; const ODDFRM: u32 = 1 << 29; const LSPDDEV: u32 = 1 << 17;
 const XFERCOMPL: u32 = 1; const CHHLTD: u32 = 2; const STALL: u32 = 8; const NAK: u32 = 0x10; const ACK: u32 = 0x20; const NYET: u32 = 0x40; const XACTERR: u32 = 0x80; const BBLERR: u32 = 0x100;
@@ -309,13 +310,15 @@ struct Channel { char: u32, splt: u32, int: u32, mask: u32, tsiz: u32, dma: u32,
 /// the time, and what the driver did wrong.
 struct Model {
     mem: *mut u8, len: usize, base: u64, window: usize,
-    snpsid: u32, hw2: u32, hw3: u32, otgctl: u32, ahbcfg: u32, usbcfg: u32, intmsk: u32, rx: u32, nptx: u32, ptx: u32, hcfg: u32, pcgcctl: u32,
+    snpsid: u32, hw2: u32, hw3: u32, hw4: u32, hfir: u32, gdfifocfg: u32, otgctl: u32, ahbcfg: u32, usbcfg: u32, intmsk: u32, rx: u32, nptx: u32, ptx: u32, hcfg: u32, pcgcctl: u32,
     host: bool, host_at: Option<u64>, reset_until: Option<u64>, reset_done: bool, resets: u32,
     device: Option<Device>, conndet: bool, enabled: bool, enchng: bool, port_reset: Option<u64>, power: bool, port_resets: u32,
     channels: [Channel; 16], pending: Option<Pending>,
     ns: u64, tick: u64, frnum: u32, writes: u32, splits: u32, periodic_starts: Vec<u32>, wrong: Vec<String>,
     // High-speed OUT packets the device takes with NYET (no room for the next): the core halts after each.
     nyets: u32,
+    // The root port's device taken out at this time, whatever the driver is doing.
+    unplug_at: Option<u64>,
 }
 
 impl Model {
@@ -325,11 +328,11 @@ impl Model {
         // As U-Boot's host left it at the boot: 3.30a, internal DMA, 8 channels, a UTMI+ PHY, dynamic FIFOs of 3551 words;
         // its port held in reset by the driver's removal, host mode forced.
         let model = Self { mem: at, len, base, window: 0x4_0000,
-            snpsid: 0x4F54_330A, hw2: 2 << 3 | 1 << 6 | 7 << 14 | 1 << 19, hw3: 0x0DDF << 16 | 6 << 4 | 8, otgctl: 0, ahbcfg: 0x27, usbcfg: UTMI_PHY_BITS | FORCE_HOST,
+            snpsid: 0x4F54_330A, hw2: 2 << 3 | 1 << 6 | 7 << 14 | 1 << 19, hw3: 0x0DDF << 16 | 6 << 4 | 8, hw4: 0, hfir: 0xEA5F, gdfifocfg: 0x0D9F << 16 | 0x0DDF, otgctl: 0, ahbcfg: 0x27, usbcfg: UTMI_PHY_BITS | FORCE_HOST,
             intmsk: 0, rx: 0x321, nptx: 0x30 << 16 | 0x321, ptx: 0, hcfg: 0, pcgcctl: 0,
             host: true, host_at: None, reset_until: None, reset_done: false, resets: 0,
             device: None, conndet: false, enabled: false, enchng: false, port_reset: Some(0), power: true, port_resets: 0,
-            channels: [Channel::default(); 16], pending: None, ns: 0, tick: 0, frnum: 0, writes: 0, splits: 0, periodic_starts: Vec::new(), wrong: Vec::new(), nyets: 0 };
+            channels: [Channel::default(); 16], pending: None, ns: 0, tick: 0, frnum: 0, writes: 0, splits: 0, periodic_starts: Vec::new(), wrong: Vec::new(), nyets: 0, unplug_at: None };
         (model, dev::Dma { at, len, physical: base })
     }
     fn high(&self) -> bool { self.enabled && self.device.as_ref().is_some_and(|d| d.speed == Speed::High) }
@@ -345,6 +348,7 @@ impl Model {
             self.ns = next; self.tick += 1;
             if self.reset_until.is_some_and(|t| self.ns >= t) { self.reset_until = None; self.reset_done = true; self.host = false; self.host_at = (self.usbcfg & FORCE_HOST != 0).then_some(self.ns + 25_000_000); }
             if self.host_at.is_some_and(|t| self.ns >= t) { self.host_at = None; self.host = true; }
+            if self.unplug_at.is_some_and(|t| self.ns >= t) { self.unplug_at = None; self.unplug(); }
             if !self.enabled { continue; }
             if !self.high() && self.tick % 8 != 0 { continue; }
             self.frnum = (self.frnum + 1) & 0x3FFF;
@@ -371,7 +375,8 @@ impl Model {
             GOTGCTL => self.otgctl, GAHBCFG => self.ahbcfg, GUSBCFG => self.usbcfg,
             GRSTCTL => (self.reset_until.is_some() as u32) | ((self.reset_done && self.snpsid & 0xFFFF >= 0x420A) as u32) << 29 | ((self.reset_until.is_none()) as u32) << 31,
             GINTSTS => self.host as u32, GINTMSK => self.intmsk, GRXFSIZ => self.rx, GNPTXFSIZ => self.nptx, HPTXFSIZ => self.ptx,
-            GSNPSID => self.snpsid, GHWCFG2 => self.hw2, GHWCFG3 => self.hw3, GHWCFG4 => 0, HCFG => self.hcfg, PCGCCTL => self.pcgcctl,
+            GSNPSID => self.snpsid, GHWCFG2 => self.hw2, GHWCFG3 => self.hw3, GHWCFG4 => self.hw4, HCFG => self.hcfg, PCGCCTL => self.pcgcctl,
+            HFIR => self.hfir, GDFIFOCFG => self.gdfifocfg,
             HFNUM => self.frnum,
             HPRT0 => self.hprt(),
             o if (0x500..0x500 + 0x20 * 16).contains(&o) => {
@@ -396,7 +401,7 @@ impl Model {
                     if self.reset_until.is_some() { self.wrong.push("a soft reset during one".into()); }
                     self.reset_until = Some(self.ns + 50_000); self.reset_done = false; self.resets += 1;
                     for c in &mut self.channels { *c = Channel::default(); }
-                    self.pending = None; self.hcfg = 0; self.ahbcfg = 0; self.enabled = false;
+                    self.pending = None; self.hcfg = 0; self.ahbcfg = 0; self.enabled = false; self.hfir = 0xEA5F;
                 } else if value & 1 << 29 != 0 { self.reset_done = false; }
                 if value & 0x30 != 0 && self.channels.iter().any(|c| c.active) { self.wrong.push("a FIFO flushed with a channel running".into()); }
             }
@@ -404,6 +409,16 @@ impl Model {
             GINTMSK => self.intmsk = value,
             GRXFSIZ => self.rx = value, GNPTXFSIZ => self.nptx = value, HPTXFSIZ => self.ptx = value,
             HCFG => self.hcfg = value,
+            HFIR => {
+                if value & 0xFFFF != self.hfir & 0xFFFF && !self.enabled { self.wrong.push(format!("HFIR's interval {} written with the port not enabled", value & 0xFFFF)); }
+                if (value ^ self.hfir) & 1 << 16 != 0 && self.enabled { self.wrong.push("HFIR's RldCtrl changed while the port runs".into()); }
+                self.hfir = value;
+            }
+            GDFIFOCFG => {
+                if self.channels.iter().any(|c| c.active) { self.wrong.push("GDFIFOCFG written with a channel running".into()); }
+                if (value >> 16) < (self.rx & 0xFFFF) + (self.nptx >> 16) + (self.ptx >> 16) { self.wrong.push(format!("EPInfoBase {} inside the FIFOs", value >> 16)); }
+                self.gdfifocfg = value;
+            }
             PCGCCTL => self.pcgcctl = value,
             HPRT0 => {
                 if value & 4 != 0 { self.wrong.push("HPRT0 written with PrtEna set (a status written back disables the port)".into()); self.enabled = false; }
@@ -416,7 +431,11 @@ impl Model {
                     (false, Some(from)) => {
                         self.port_reset = None;
                         if from > 0 && self.ns - from < 10_000_000 { self.wrong.push(format!("a port reset of {} us", (self.ns - from) / 1000)); }
-                        if from > 0 && self.device.is_some() && self.power { self.enabled = true; self.enchng = true; }
+                        if from > 0 && self.device.is_some() && self.power {
+                            self.enabled = true; self.enchng = true;
+                            // HCFG's FSLSSupp: no chirp, so a high-speed device (a hub with it) runs at full speed.
+                            if self.hcfg & 1 << 2 != 0 { if let Some(d) = self.device.as_mut() { if d.speed == Speed::High { d.speed = Speed::Full; } } }
+                        }
                     }
                     _ => {}
                 }
@@ -812,5 +831,86 @@ fn a_core_of_narrow_transfers_moves_a_long_one_in_pieces() {
     assert_eq!(bus.hc.bulk(bus.pipe_of(index, 0x02).unwrap(), false, 65536), Ok(65536));
     assert_eq!(with(|m| m.nyets), 0);
     assert_eq!(on_root(|d| d.bulk_out.len()), 65536);
+    nothing_wrong();
+}
+
+// The POCO C40's core as its run of 2026-12-13 read it: 4.00a, single-point, 16 channels, a UTMI+ PHY of 8 or 16 bits,
+// dedicated FIFOs of 3552 words; GUSBCFG as U-Boot's host left it (8 bits, turnaround 5, host mode forced).
+fn jr510(m: &mut Model) { m.snpsid = 0x4F54_400A; m.hw2 = 0x228F_F872; m.hw3 = 0x0DE0_84E8; m.hw4 = 0xDE10_BA20; m.usbcfg = 0x1400 | FORCE_HOST; }
+
+#[test]
+fn the_phones_core_gets_the_stock_kernels_host_settings() {
+    let mut bus = bus_with(jr510);
+    let (usbcfg, hcfg, hfir, gdfifocfg) = with(|m| (m.usbcfg, m.hcfg, m.hfir, m.gdfifocfg));
+    assert_eq!(usbcfg, 0x1400 | FORCE_HOST | 7, "the timeout calibration at 7 PHY clocks, the PHY's width as U-Boot left it");
+    assert_eq!(hcfg & 7, 1 << 2, "30/60 MHz, full and low speed only");
+    assert_eq!(hfir & 1 << 16, 1 << 16, "the interval reloaded as it is written, from 2.92a");
+    assert_eq!(gdfifocfg >> 16, 532 + 0x100 + 0x200, "the channels' DMA state after the FIFOs");
+    assert_eq!(bus.hc.channels, 16);
+    assert!(said("A SINGLE-POINT CORE (GHWCFG2 228FF872), WITHOUT SPLIT TRANSACTIONS"), "{:#?}", logged());
+    // A low-speed keyboard on the port: a frame of 60000 clocks of the 8-bit PHY's 60 MHz.
+    plug(Device::keyboard(Speed::Low));
+    bus.scan();
+    assert!(said("[USB] DWC2 0627:0001 ADDRESS 1 (LOW SPEED)"), "{:#?}", logged());
+    assert_eq!(with(|m| m.hfir & 0xFFFF), 59_999);
+    nothing_wrong();
+}
+
+#[test]
+fn a_16_bit_phy_has_frames_of_its_30_mhz() {
+    let mut bus = bus_with(|m| { jr510(m); m.usbcfg = 0x1408 | FORCE_HOST; });
+    plug(Device::keyboard(Speed::Full));
+    bus.scan();
+    assert_eq!(with(|m| m.hfir & 0xFFFF), 29_999);
+    nothing_wrong();
+}
+
+#[test]
+fn a_single_point_core_reaches_a_hubs_devices_at_full_speed_without_splits() {
+    let mut bus = bus_with(jr510);
+    plug(Device::hub(4));
+    plug_behind(1, Device::keyboard(Speed::Low));
+    plug_behind(2, Device::converter());
+    plug_behind(3, Device::mouse());
+    bus.scan();
+    for line in ["[USB] DWC2 PORT: A FULL-SPEED DEVICE", "[USB] DWC2 1A40:0101 ADDRESS 1 (FULL SPEED) HUB", "[USB] DWC2 0627:0001 ADDRESS 2 (LOW SPEED)",
+                 "[USB] DWC2 1A86:7523 ADDRESS 3 (FULL SPEED)", "[USB] DWC2 046D:C077 ADDRESS 4 (LOW SPEED)"] {
+        assert!(said(line), "{}: {:#?}", line, logged());
+    }
+    assert!(!said("SPLIT TRANSACTIONS THROUGH") && with(|m| m.splits) == 0, "{:#?}", logged());
+    let (keyboard, mouse) = (index_of(&bus, 2), index_of(&bus, 4));
+    let (kp, mp) = (bus.pipe_of(keyboard, 0x81).unwrap(), bus.pipe_of(mouse, 0x81).unwrap());
+    assert!(bus.hc.arm(kp, 8, 7, None) && bus.hc.arm(mp, 4, 10, None));
+    let (ka, ma) = (bus.hc.armed(kp).unwrap(), bus.hc.armed(mp).unwrap());
+    behind(1, |d| for k in 0..4u8 { d.reports.push_back(vec![0, 0, 4 + k, 0, 0, 0, 0, 0]); });
+    behind(3, |d| for k in 0..4u8 { d.reports.push_back(vec![0, 10 + k, 0, 0]); });
+    let (mut keys, mut moves) = (Vec::new(), Vec::new());
+    for _ in 0..20 { sleep(10); bus.hc.pump(); keys.extend(reports(&mut bus, ka, 2)); moves.extend(reports(&mut bus, ma, 1)); }
+    assert_eq!((keys, moves), ((4..8).collect::<Vec<u8>>(), (10..14).collect::<Vec<u8>>()));
+    nothing_wrong();
+}
+
+#[test]
+fn a_channel_that_never_halts_after_its_device_went_sets_the_core_up_again() {
+    let mut bus = bus_with(jr510);
+    plug(Device::full_stick());
+    bus.scan();
+    let bulk_in = bus.pipe_of(index_of(&bus, 1), 0x81).unwrap();
+    // Taken out while the core NAKs a bulk IN on by itself: the port is disabled, and the channel neither ends nor halts.
+    with(|m| m.unplug_at = Some(m.ns + 1_000_000));
+    assert_eq!(bus.hc.bulk(bulk_in, true, 64), Err(0));
+    assert!(said("THE CHANNEL DID NOT HALT WHEN TOLD") && said("THE CORE IS SET UP AGAIN (TIME 1)"), "{:#?}", logged());
+    assert_eq!(with(|m| (m.resets, m.channels[0].active)), (2, false));
+    // On a disabled port nothing is started: the transfer fails at once.
+    let start = with(|m| m.ns);
+    assert_eq!(bus.hc.bulk(bulk_in, true, 64), Err(0));
+    assert!(with(|m| m.ns) - start < 1_000_000);
+    // The scan forgets the device; put back, it is set up again.
+    bus.scan();
+    assert!(said("[USB] DWC2 DEVICE 1 GONE"), "{:#?}", logged());
+    plug(Device::full_stick());
+    bus.scan();
+    assert_eq!(logged().iter().filter(|l| l.contains("0781:5567 ADDRESS 1 (FULL SPEED)")).count(), 2, "{:#?}", logged());
+    assert!(!bus.hc.stuck);
     nothing_wrong();
 }
