@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 9 at e1dca7872, wired Live heartbeat, xHCI console and 3440x1440 Showcase measured) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 9 at e1dca7872, wired Live heartbeat, xHCI console and 3440x1440 Showcase measured) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12), [update result after reboot](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -338,3 +338,30 @@ wm background counter, not a measurement of HDMI scanout. The earlier
 two-minute sample at 3d1b323c4c07 was faster. Device load, clocks, cooling
 and renderer changes have not been isolated. See [APP's open aquarium
 task](000-APP-0171-a-native-ascii-aquarium-in-wm.md).
+
+#### Trial 9 follow-up, 2026-12-13
+
+For [205-APP-0182](../issues-done/205-APP-0182-a-script-waits-only-for-what-it-started.done),
+two separate scripts sent via Link printed their respective markers once
+with wm PID 38 still in the foreground (12778–12787). Both returned
+within 0.5 s including host polling. No deliberately delayed reply was tried.
+
+Three 120 s wm reef travel runs on the same 3440x1440 output targeted
+20 frames/s. These are the means of the first eight 10 s samples per run
+from live process logs. The final summary was unavailable after process exit.
+
+| Fish cap / observed | Beams | Detail | Decisions | Frames/s | Mean draw ms | Peak ms |
+|---|---|---|---|---:|---:|---:|
+| 4 / 4 | 0 | low | off | 13.55 | 42.75 | 147 |
+| 32 / 22 | 100 | high | off | 9.91 | 67 | 190 |
+| 32 / 22 | 100 | high | CPU, 4 Hz | 9.88 | 67 | 195 |
+
+6836 decisions, none deferred in the sampled CPU windows. The two high
+runs were close. The low run changes three settings together and cannot
+isolate their individual costs. Default Showcase was restored (12840).
+
+The same source tree passed 25 x86 boot checks in QEMU. The Ryzen release
+202612130732 booted via one-time UEFI selection, confirmed B on disk and
+kept A as fallback. The mismatch between the updater and the remote
+operation is recorded in [the EFF request](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13).
+This x86 result says nothing about native storage or slot updates on A733.
