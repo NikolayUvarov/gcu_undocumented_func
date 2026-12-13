@@ -584,7 +584,13 @@ static void dev_zero(ulong dst, ulong n)
 
 /* The modem from a pilpack.py pack at `pack`: metadata, segments, then the verifier's TZCMD_AUTH_BOOT and the wait
  * for RMB_MBA_STATUS bit 5, as the stock PIL does on the first boot (peripheral-loader.c, subsys-pil-tz.c). */
-static int pil_modem(ulong pack)
+/* U-Boot's console into the log ring a warm reset keeps (mind_log keep), before a step that may reset the phone. */
+static void keep(void)
+{
+	run_command("mind_log keep", 0);
+}
+
+static int pil_modem(ulong pack, int phase)
 {
 	u32 phnum = readl(pack + 8), nseg = readl(pack + 12), mdt_off = readl(pack + 16), mdt_size = readl(pack + 20);
 	u32 sig_off = readl(pack + 24), sig_size = readl(pack + 28), status = 0, last = ~0U, v;
@@ -607,7 +613,8 @@ static int pil_modem(ulong pack)
 		printf("TEE: modem RMB +%#x = %08x before\n", regs[i], v);
 	}
 	printf("TEE: metadata %u bytes to %lx, %u segments into %llx +%llx\n", mdt_size, MODEM_MDT, nseg, lo, region);
-	dev_copy(MODEM_MDT, (u8 *)(pack + mdt_off), mdt_size);
+	if (phase & 1)
+		dev_copy(MODEM_MDT, (u8 *)(pack + mdt_off), mdt_size);
 	memset((void *)info, 0, 0x400);
 	for (i = 0; i < nseg; i++) {
 		ulong e = pack + 64 + i * 32;
@@ -618,9 +625,11 @@ static int pil_modem(ulong pack)
 			printf("TEE: segment %u at %llx +%llx is outside the region: nothing started\n", idx, paddr, memsz);
 			return -1;
 		}
-		dev_copy(paddr, (u8 *)(pack + off), filesz);
-		if (memsz > filesz)
-			dev_zero(paddr + filesz, memsz - filesz);
+		if (phase & 1) {
+			dev_copy(paddr, (u8 *)(pack + off), filesz);
+			if (memsz > filesz)
+				dev_zero(paddr + filesz, memsz - filesz);
+		}
 		writeq(paddr, info + 88 + idx * 16);
 		writel(filesz, info + 88 + idx * 16 + 8);
 	}
@@ -641,6 +650,12 @@ static int pil_modem(ulong pack)
 	writel(sig_size, info + 80);
 	writel(phnum, info + 84);
 	tflush(info, 0x400);
+	if (!(phase & 2)) {
+		printf("TEE: modem loaded, not started (phase load)\n");
+		return 0;
+	}
+	printf("TEE: TZCMD_AUTH_BOOT next\n");
+	keep();
 	m.cmd = MSG_INVOKE;
 	m.func = TZCMD_AUTH_BOOT;
 	m.session = session_id;
@@ -655,8 +670,10 @@ static int pil_modem(ulong pack)
 	while (get_timer(start) < 150000) {
 		if (reg_read_v(SS_MODEM, RMB_MBA_STATUS, &status, true))
 			return -1;
-		if (status != last)
+		if (status != last) {
 			printf("TEE: %5lu ms: modem RMB_MBA_STATUS %08x\n", get_timer(start), status);
+			keep();
+		}
 		last = status;
 		if (status & 0x20)
 			break;
@@ -699,8 +716,12 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		ret = open_verifier();
 	} else if (!strcmp(argv[1], "reg") && argc == 4) {
 		ret = reg_read(hextoul(argv[2], NULL), hextoul(argv[3], NULL));
-	} else if (!strcmp(argv[1], "pil") && argc == 3) {
-		ret = pil_modem(hextoul(argv[2], NULL));
+	} else if (!strcmp(argv[1], "pil") && (argc == 3 || argc == 4)) {
+		int phase = argc == 3 ? 3 : !strcmp(argv[3], "load") ? 1 : !strcmp(argv[3], "auth") ? 2 : 0;
+
+		if (!phase)
+			return CMD_RET_USAGE;
+		ret = pil_modem(hextoul(argv[2], NULL), phase);
 	} else if (!strcmp(argv[1], "log")) {
 		if (!tee_base)
 			return CMD_RET_FAILURE;
@@ -713,4 +734,4 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_tee, 5, 0, do_mind_tee, "the phone's TEE (Microtrust iSEE): probe, boot, init, TA, session, register",
-	   "probe | boot | init | ta NAME ADDR SIZE | load UUID | open | reg SSID OFFSET | pil PACK | log [BYTES]  (hex)");
+	   "probe | boot | init | ta NAME ADDR SIZE | load UUID | open | reg SSID OFFSET | pil PACK [load|auth] | log [BYTES]  (hex)");
