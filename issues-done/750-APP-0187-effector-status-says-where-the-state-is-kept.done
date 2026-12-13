@@ -4,7 +4,7 @@
 
 ## Problem
 
-On MOB's A733 live boot `init` puts the Effector gateway's private state on the RAM disk (`ram:system/effector_gw`), gone at the next boot ([205-KRN-0353](../issues/205-KRN-0353-effector-state-on-a-live-boot.md)). Only `init`'s log says so. `effector.wit` 2.1's `state` answers any client with `{volatile, directory}` ([205-EFF-0042](../issues/205-EFF-0042-the-effector-services-state-on-a-live-boot.md)), and the shell, which holds the owner's client in `SLOT_EFFECTOR`, does not show it. The shell's `effector` command knows `policy` alone.
+On MOB's A733 live boot `init` puts the Effector gateway's private state on the RAM disk (`ram:system/effector_gw`), gone at the next boot ([205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.done)). Only `init`'s log says so. `effector.wit` 2.1's `state` answers any client with `{volatile, directory}` ([205-EFF-0042](../issues/205-EFF-0042-the-effector-services-state-on-a-live-boot.md)), and the shell, which holds the owner's client in `SLOT_EFFECTOR`, does not show it. The shell's `effector` command knows `policy` alone.
 
 ## Plan
 
@@ -39,4 +39,4 @@ The rest of [750-APP-0093](../issues/750-APP-0093-the-shells-effector-command.md
 ## Related
 
 - [750-APP-0093](../issues/750-APP-0093-the-shells-effector-command.md), the whole `effector` command; [801-APP-0140](801-APP-0140-effector-policy-in-the-shell.done), `effector policy`.
-- [205-EFF-0042](../issues/205-EFF-0042-the-effector-services-state-on-a-live-boot.md), [205-KRN-0353](../issues/205-KRN-0353-effector-state-on-a-live-boot.md).
+- [205-EFF-0042](../issues/205-EFF-0042-the-effector-services-state-on-a-live-boot.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.done).

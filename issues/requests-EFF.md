@@ -103,3 +103,33 @@ The November 19 request and rounds 149/200's evidence are recorded in [801-EFF-0
 ### The Effector services' state on a live boot: taken (2026-12-12)
 
 KRN's request of 2026-12-12 for 205-KRN-0353 is [205-EFF-0042](205-EFF-0042-the-effector-services-state-on-a-live-boot.md).
+
+## Keep update admission time across staging and reboot (MOB, 2026-12-13)
+
+For [751-EFF-0023](751-EFF-0023-the-agent-installs-a-developers-release.md),
+[801-EFF-0039](801-EFF-0039-heartbeat-during-blocking-transfers.md) and
+[205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), MC-12.1, MC-12.3.
+On Ryzen the agent admitted update_agent at 07:52:01 UTC, 5 s into a 40 s
+queue TTL. Transfer and staging took about 370 s, inside the 2700 s operation
+timeout. The new boot confirmed version 202612130732 in B on disk at 14.529 s,
+and Effector logged the confirmation at 18.655 s. The server received
+`expired / command_expired`. Do not retry the installation from that result.
+
+At e1dca7872, effector/src/main.rs checks runnable before act, then samples
+time again for receive_with. update_agent records Pending.received_unix
+after staging. Reconciliation uses that late timestamp, so session.rs
+can replace a confirmed result with Expired. On the production Session,
+a fake clock with expiry 1040 admitted at 1005 yields Expired for
+receive_with(1375, Completed) and Completed for receive_with(1005, Completed).
+The 24 host tests plus this local reproducer passed.
+
+Please retain one admission timestamp for synchronous work and durable
+pending updates. Test slow success, failure, replay after reboot and a
+command already expired on entry. Keep queue expiry at admission, execution
+timeouts, clock checks, durable result ordering and deduplication intact.
+
+A second instance on MacBook Pro with the same package also returned
+command_expired. MIND/BOOT1 had confirmed A at 13.364 s after start,
+and the agent logged the confirmed version at 25.032 s. The separate
+[store quota report](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md)
+did not occur on Ryzen.

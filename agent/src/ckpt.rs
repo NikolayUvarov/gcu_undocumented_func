@@ -16,6 +16,7 @@ use crate::cid::{Cid, Codec};
 use crate::dag::{self, Blocks, CHUNK, FANOUT, NODE_MAX};
 use crate::llm::JsonParser;
 use crate::session::{LoopError, Session, SESSION_BYTES_MAX};
+use crate::tools::Workspace;
 
 pub const CONTRACT: &str = "agent";
 pub const CONTRACT_VERSION: u16 = 1;
@@ -88,6 +89,22 @@ pub fn session_names(session_id: &str) -> Result<(Label, Names), String> {
     let label = Label::new(&comp).ok_or_else(|| format!("INVALID SESSION ID {:?}", trimmed))?;
     let names = Names::of(&comp).ok_or_else(|| format!("INVALID SESSION ID {:?}", trimmed))?;
     Ok((label, names))
+}
+
+/// Formats a 64-bit random seed into an 8-character decimal session ID (`s1000000`..=`s9999999`) that fits FAT16 8.3
+/// (`sXXXXXXX.car`) and `checkpoint/agent.sXXXXXXX` labels while avoiding cross-store counter collisions (`MC-6.12`).
+pub fn format_session_id_from_seed(seed: u64) -> String {
+    let mut z = seed.wrapping_add(0x9e3779b97f4a7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+    z ^= z >> 31;
+    let n = 1_000_000 + (z % 9_000_000);
+    format!("s{:07}", n)
+}
+
+#[allow(dead_code)]
+pub fn is_auto_session_id(id: &str) -> bool {
+    id.len() == 8 && id.starts_with('s') && id.bytes().skip(1).all(|b| b.is_ascii_digit())
 }
 
 /// Shortens an effect description (`tool:target`) to a printable ASCII checkpoint `Label` (<= 32 bytes).
@@ -260,13 +277,15 @@ fn rebind_boxed(manifest: &Manifest, held: HeldNeeds) -> Box<Rebinding> {
 }
 
 /// Restores `agent.<session_id>` from `store`, checks `checkpoint::rebind` against `held`, reconciles any `Outcome::Pending`
-/// or unsettled `tool_use` blocks to `"outcome unknown"` without re-execution (`MC-6.10`, `Appendix B.4`), and immediately
-/// writes an epoch **claim** commit (`sequence + 1`, `epoch + 1`) so any older concurrent instance is fenced (`MC-6.12`).
+/// file/directory effects against `ws` (`Outcome::Done` / `Outcome::Failed`) while keeping genuinely indeterminate external
+/// effects `Outcome::Pending` in the manifest without re-execution (`MC-6.10`, `Appendix B.4`), and immediately writes an
+/// epoch **claim** commit (`sequence + 1`, `epoch + 1`) so any older concurrent instance is fenced (`MC-6.12`).
 #[inline(never)]
 pub fn restore_and_claim<S>(
     store: &mut S,
     session_id: &str,
     held: HeldNeeds,
+    ws: Option<&dyn Workspace>,
     parser: &mut dyn JsonParser,
 ) -> Result<RestoredSession, (i32, String)>
 where
@@ -305,13 +324,15 @@ where
     let state_bytes = read_state_dag(store, &manifest.state).map_err(|m| (EXIT_CONFIG, m))?;
     let mut session = Session::decode_json(&state_bytes, parser).map_err(|m| (EXIT_CONFIG, m))?;
 
-    // Collect pending effect IDs from the format-4 manifest and settle them failed/unknown before taking new work.
+    // Reconcile pending effects: verify scoped file/directory targets (`Done` or `Failed`), while leaving truly unknown
+    // external effects (`run_command`, mutating MCP, or unexpected third-party file contents) `Outcome::Pending` in `manifest`.
     let pending_ids: Vec<u64> = manifest.pending().map(|e| e.id).collect();
-    let had_manifest_pending = !pending_ids.is_empty();
-    for id in pending_ids {
-        manifest.settle(id, Outcome::Failed);
+    let ws_for_reconcile = if held.project_major.is_some() { ws } else { None };
+    let (reconciliation_notices, settled_outcomes) =
+        session.reconcile_with_workspace(ws_for_reconcile, &pending_ids);
+    for (eff_id, outcome) in settled_outcomes {
+        manifest.settle(eff_id, outcome);
     }
-    let reconciliation_notices = session.reconcile_interrupted_effects(had_manifest_pending);
 
     // Epoch claim commit (MC-6.12): advances `checkpoint/agent.<id>` & `/state` from `from_epoch` to `from_epoch + 1`
     // immediately on resume so any earlier instance still holding `from_epoch` is fenced at its next save!
@@ -331,6 +352,48 @@ where
         unmet_notices,
         reconciliation_notices,
     })
+}
+
+/// Explicitly settles every remaining `Outcome::Pending` effect in `agent.<session_id>`'s format-4 manifest and
+/// `Session.effect_journal` to `outcome` (`Outcome::Done` or `Outcome::Failed`, `MC-6.10`), advancing the checkpoint epoch.
+#[inline(never)]
+pub fn settle_pending_effects<S>(
+    store: &mut S,
+    session_id: &str,
+    outcome: Outcome,
+    parser: &mut dyn JsonParser,
+) -> Result<(usize, u64), (i32, String)>
+where
+    S: checkpoint::Store + Blocks,
+{
+    if outcome == Outcome::Pending {
+        return Err((EXIT_CONFIG, "--settle REQUIRES Outcome::Done OR Outcome::Failed".into()));
+    }
+    let (_, names) = session_names(session_id).map_err(|m| (EXIT_CONFIG, m))?;
+    let mut manifest = match restore_boxed(store, &names, session_id)? {
+        Err(_) => {
+            return Err((EXIT_CONFIG, format!("SESSION {:?} NOT FOUND IN BLOCKSTORE", session_id)));
+        }
+        Ok(m) => m,
+    };
+    let from_epoch = manifest.epoch;
+    let state_bytes = read_state_dag(store, &manifest.state).map_err(|m| (EXIT_CONFIG, m))?;
+    let mut session = Session::decode_json(&state_bytes, parser).map_err(|m| (EXIT_CONFIG, m))?;
+
+    let pending_ids: Vec<u64> = manifest.pending().map(|e| e.id).collect();
+    for &id in &pending_ids {
+        manifest.settle(id, outcome);
+    }
+    session.settle_all_pending_by_operator(&pending_ids, outcome);
+
+    let encoded = session.encode_json();
+    let new_state_cid = put_state_dag(store, encoded.as_bytes()).map_err(|m| (EXIT_CONFIG, m))?;
+    manifest.state = new_state_cid;
+    manifest.sequence = manifest.sequence.saturating_add(1);
+    let mut buf = vec![0u8; MAX];
+    let new_epoch = save(store, &names, &mut manifest, from_epoch, &mut buf)
+        .map_err(|e| format_ckpt_error(session_id, e))?;
+    Ok((pending_ids.len(), new_epoch))
 }
 
 /// Releases `agent.<session_id>` in `store` (`checkpoint::release`, `MC-6.12`) so no instance in this store can ever
@@ -428,13 +491,22 @@ impl<S> CheckpointPersistence<S>
 where
     S: checkpoint::Store + Blocks,
 {
-    /// Opens a brand-new session checkpoint (`Restored::Fresh` at `epoch`, refusing if already `Released`).
+    /// Opens a brand-new session checkpoint (`Restored::Fresh` at `epoch`), refusing if a checkpoint or release
+    /// tombstone already exists for `session_id` (`MC-6.12`).
     #[inline(never)]
     pub fn create_fresh(mut store: S, session_id: &str) -> Result<Self, (i32, String)> {
         let (_, names) = session_names(session_id).map_err(|m| (EXIT_CONFIG, m))?;
         let from_epoch = match restore_boxed(&mut store, &names, session_id)? {
             Err(epoch) => epoch,
-            Ok(m) => m.epoch,
+            Ok(m) => {
+                return Err((
+                    EXIT_FENCED,
+                    format!(
+                        "SESSION {} ALREADY EXISTS IN BLOCKSTORE AT EPOCH {}: USE --resume {} INSTEAD OF CREATING FRESH (MC-6.12)",
+                        session_id, m.epoch, session_id
+                    ),
+                ));
+            }
         };
         let manifest = new_agent_manifest(Cid::raw(b"")).map_err(|m| (EXIT_CONFIG, m))?;
         Ok(Self {
@@ -444,6 +516,45 @@ where
             manifest,
             from_epoch,
         })
+    }
+
+    /// Allocates a unique random 8-character `s\d{7}` session ID (`s1000000`..=`s9999999`) not already present or
+    /// released in `store` or `existing_skip`, returning `(session_id, CheckpointPersistence)` without touching existing epochs.
+    #[inline(never)]
+    pub fn create_fresh_random<F>(
+        mut store: S,
+        existing_skip: &[String],
+        mut next_seed: F,
+    ) -> Result<(String, Self), (i32, String)>
+    where
+        F: FnMut() -> u64,
+    {
+        for _ in 0..32 {
+            let candidate = format_session_id_from_seed(next_seed());
+            if existing_skip.iter().any(|e| e == &candidate) {
+                continue;
+            }
+            let (_, names) = session_names(&candidate).map_err(|m| (EXIT_CONFIG, m))?;
+            match restore_boxed(&mut store, &names, &candidate) {
+                Ok(Err(from_epoch)) => {
+                    let manifest = new_agent_manifest(Cid::raw(b"")).map_err(|m| (EXIT_CONFIG, m))?;
+                    return Ok((
+                        candidate.clone(),
+                        Self {
+                            store,
+                            names,
+                            session_id: candidate,
+                            manifest,
+                            from_epoch,
+                        },
+                    ));
+                }
+                Ok(Ok(_)) => continue,
+                Err((EXIT_FENCED, _)) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err((EXIT_CONFIG, "FAILED TO ALLOCATE UNIQUE SESSION ID AFTER 32 ATTEMPTS".into()))
     }
 
     pub fn from_restored(store: S, session_id: &str, restored: &RestoredSession) -> Result<Self, (i32, String)> {
@@ -482,11 +593,12 @@ impl<S> crate::session::SessionPersistence for CheckpointPersistence<S>
 where
     S: checkpoint::Store + Blocks,
 {
-    fn begin_effect(&mut self, session: &Session, what: &str) -> Result<u64, LoopError> {
+    fn begin_effect(&mut self, session: &mut Session, tool_use_id: &str, what: &str) -> Result<u64, LoopError> {
         let eff_id = self
             .manifest
             .begin(what)
             .map_err(|_| LoopError::ApiCode(EXIT_CONFIG, "EFFECT JOURNAL FULL OF UNRECONCILED PENDING EFFECTS".into()))?;
+        session.set_journal_effect_id(tool_use_id, eff_id);
         self.commit_state(session)?;
         Ok(eff_id)
     }

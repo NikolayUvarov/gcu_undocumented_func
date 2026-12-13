@@ -1,0 +1,34 @@
+# 401-MRN-0005 — Marain M3 Wasm component specification, compiler backend and pinned MIND IDL ABI — done
+
+**Type:** Marain compiler & ABI specification (M3) · **Owner:** `MRN` track (`agy/401-402-MRN-m3-wasm-and-m4-actors`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** — ([400](400-marain-m0-m2-host-bench.done) done) · **Main task:** [401](401-marain-m3-wasm-component-and-runtime.done) · **Roadmap:** track E "M3: Wasm component" · **Constitution:** RFC 001 Marain v0.4 §§4, 11, 15 (M3), 16; MC-3.1, MC-11.1, MC-12.2, MC-12.3, MC-12.4
+
+## Problem
+
+RFC 001 Marain v0.4 §11 and §16 leave open which minimal subset of the WebAssembly Component Model and MIND IDL profile M3 pins, how implicit WASI imports are excluded, how `"mind.component"` metadata declares `CodeID` and `Need` requirements without granting authority, and how checked Core IR lowers into valid standard WebAssembly binaries.
+
+## Plan
+
+- Write [`marain/spec/m3-wasm-component.md`](../marain/spec/m3-wasm-component.md) and update [`marain/spec/README.md`](../marain/spec/README.md):
+  - pin WebAssembly Core 1.0 (`\0asm\x01\0\0\0`) + `mind.wasm.component` v1.0 over MIND IDL v0.2 (`64 KiB` maximum frame);
+  - explicitly prohibit `wasi_*` and `wasi:*` imports at module validation time;
+  - specify canonical lift/lower rules (`AbiLimits`), UTF-8 validation, and unforgeable external capability/resource handle descriptors `(generation << 32) | slot`.
+- Implement [`marain/src/wasm_emit.rs`](../marain/src/wasm_emit.rs) and `marain compile-wasm <file.mrn> [-o <out.wasm>]` in [`marain/src/main.rs`](../marain/src/main.rs):
+  - emit `"mind.component"` custom section, Type, Import (`mind:host@1.0`), Function, bounded Memory, Global, Export, run-length local Code, and Data sections;
+  - emit deterministic fuel-charging checkpoints and keep capability and affine `iso<T>` slots strictly inside host tables rather than forgeable linear-memory pointers.
+
+## Acceptance criteria
+
+- `marain/spec/m3-wasm-component.md` specifies the pinned Wasm + MIND IDL v0.2 profile, WASI prohibition, canonical lift/lower rules, and resource quotas, and is cross-linked from `marain/spec/README.md`.
+- `compile_module_to_wasm` and `marain compile-wasm` lower Core IR modules (including `examples/rfc001_sec12.mrn` and `examples/m4_supervised_pipeline.mrn`) into valid WebAssembly 1.0 component binaries with zero third-party dependencies.
+- CLI and specification state the host-bench non-attestation boundary (`MC-12.2`, `MC-12.3`, RFC 001 §15).
+
+## Related
+
+[401](401-marain-m3-wasm-component-and-runtime.done), [401-MRN-0006](401-MRN-0006-m3-metered-runtime-equivalence-and-abi-fuzz.done), [400](400-marain-m0-m2-host-bench.done), [`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md).
+
+## Resolution
+
+Done on 2026-12-13 on `agy/401-402-MRN-m3-wasm-and-m4-actors`:
+
+- Wrote [`marain/spec/m3-wasm-component.md`](../marain/spec/m3-wasm-component.md) and updated [`marain/spec/README.md`](../marain/spec/README.md) with the M3 layer mapping and traceability matrix entries.
+- Implemented [`marain/src/wasm_emit.rs`](../marain/src/wasm_emit.rs) (`compile_module_to_wasm`) and CLI `marain compile-wasm` in [`marain/src/main.rs`](../marain/src/main.rs), verified in [`marain/tests/m3_wasm_component_and_fuzz.rs`](../marain/tests/m3_wasm_component_and_fuzz.rs) (`cli_compile_wasm_emits_valid_component_binary` and `differential_equivalence_m2_vs_m3_wasm_across_core_and_rfc_sec12`).

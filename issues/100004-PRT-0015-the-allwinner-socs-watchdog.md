@@ -1,6 +1,6 @@
 # 100004-PRT-0015 — The Allwinner SoCs' watchdog: a frozen board restarts by itself
 
-**Type:** port (`kernel/src/arch/aarch64`, `common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress · **Blocked by:** — (the boards' runs: MOB, 100004-MOB-0002, 0003) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.2, MC-5.1, MC-12.1, MC-12.2
+**Type:** port (`kernel/src/arch/aarch64`, `common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the H5's reset 16.0 s after a freeze seen; the Zero 3's run left) · **Blocked by:** — (the boards' runs: MOB, 100004-MOB-0002, 0003) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.2, MC-5.1, MC-12.1, MC-12.2
 
 ## Problem
 
@@ -61,6 +61,21 @@ Not covered: a board stopped in U-Boot, a card that does not boot, a wedged chip
 - **On acc-1** (Effector, QEMU under TCG), at 2a87a348: "aarch64: boot and fault containment" (164 s) and "aarch64: the board from a device tree, under U-Boot" (113 s) passed. Their boots, through AAVMF's ACPI and through U-Boot's tree, each said `WATCHDOG: NONE (THE FIRMWARE NAMES NO WATCHDOG THIS KERNEL DRIVES)`.
 - **Landed** in `main` d44b673a (round 123, candidate 73298271: its 45 groups passed on the maintainer's machines; GitHub CI on the candidate sat queued, as on earlier rounds).
 - **Left:** the boards' runs (MOB).
+
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+**The H5's run (MOB), 2026-12-13.** Two releases through Effector of exact `main` 7ffb81e37 with the aarch64 kernel built `--features watchdog-test` (202612130915 and 202612130933), the console captured on COM16 with a time on each chunk read (LEG9's clock, UTC). The second run:
+
+| Time (UTC) | Console |
+|---|---|
+| 09:40:36.618 | `BOOT: SLOT B LOADED ON TRIAL` |
+| 09:40:36.849 | `MIND CORE KERNEL: WATCHDOG: ALLWINNER A31 AT 0x1c20ca0, A RESET AFTER 16 S WITHOUT THE BOOT CPU'S TICK`, then `WATCHDOG TEST: THE TRIAL STOPPED FOR GOOD BEFORE INIT` |
+| 09:40:52.893 | `U-Boot SPL 2026.10`: the board restarted by itself, **16.0 s** after the stop |
+| 09:41:04.767 | `BOOT: SLOT B NOT CONFIRMED, NO TRIES LEFT` |
+| 09:41:06.832 | `BOOT: SLOT A LOADED`, then `INIT STARTED`; the board back on its confirmed release 202612130903 |
+
+The first run (09:16) showed the same sequence, untimed. Nothing else could restart the board there: the CPUs stopped with interrupts off before init, so neither PSCI's reset nor the kernel's trial timer ran. A reset on command, for comparison: `WATCHDOG: A RESET IN 0.5 S UNLESS THE FIRMWARE'S COMES FIRST`, `REBOOT VIA PSCI SYSTEM_RESET` at 09:40:22.163, the SPL at 09:40:22.722 (PRT-0020). The H5's half of the boards' criterion is met (MC-12.1: this board, these builds); the Zero 3's is its session's.
 
 ## Related
 
