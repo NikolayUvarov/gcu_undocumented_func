@@ -227,6 +227,9 @@ pub struct Nodes {
     pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
     pub jr510: crate::jr510_nodes::Nodes,
+    /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
+    pub twi: Option<crate::sunxi_twi_nodes::Binding>,
+    pub a733_twi: Option<crate::a733_twi::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -319,6 +322,20 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
+            found.twi = match crate::sunxi_twi_nodes::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] I2C BUS BINDING REFUSED: {}", reason); None }
+            };
+            found.a733_twi = match crate::a733_twi::find(&t, table.1.as_slice()) {
+                Ok(Some(binding)) if found.twi.is_none() && found.rtc.is_none() => Some(binding),
+                Ok(Some(_)) => {
+                    found.twi = None;
+                    mind::println!("[INIT] A733 R_TWI2 BINDING REFUSED, CONFLICTING BUS OR RTC");
+                    None
+                }
+                Ok(None) => None,
+                Err(reason) => { mind::println!("[INIT] A733 R_TWI2 BINDING REFUSED, {}", reason); None }
+            };
             jr510_refusals(&found.jr510, table.1.as_slice());
             for node in found.a733_ehci.into_iter().flatten() {
                 if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }
