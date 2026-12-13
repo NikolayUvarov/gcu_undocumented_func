@@ -21,7 +21,7 @@ The boot volume was plainly the card's. Refusing an ambiguous store is safe ([30
 ## Acceptance criteria
 
 - [x] A host test of the choice: one on the boot disk and one elsewhere; two on the boot disk; none on it.
-- [ ] A QEMU check with a second disk that carries a MIND image: the store is the boot disk's and durable.
+- [x] A QEMU check with a second disk that carries a store candidate: the store is the boot disk's, and the other is not written (`usb_image_smoke.py`, x86_64, 2026-12-13).
 - [ ] On the Zero 3 with the stick in, recorded with the firmware and build IDs (MOB's run). A compile is not evidence (MC-12.1).
 
 ## Progress (KRN, 2026-12-13)
@@ -37,7 +37,7 @@ The boot volume was plainly the card's. Refusing an ambiguous store is safe ([30
 - **`tests/usb_image_smoke.py`:**
   - its two-candidate case now expects the stick's partition taken and the NVMe disk's named and not written;
   - a new case keeps the refusal: two candidates on the NVMe disk alone, with the stick's made blank.
-- **init** builds for x86_64 and aarch64.
+- **init** builds for x86_64 and aarch64. In the kernel session's container, after `build (x86)`, `x86: USB image` passed in 238 s, with both cases.
 
 ## Related
 

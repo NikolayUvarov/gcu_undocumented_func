@@ -204,8 +204,8 @@ def store_partition_check(args, work):
     with stick.open("rb") as f:
         f.seek((log_first + log_count) * 512)
         assert marker not in f.read(), "vfs_server wrote past its window"
-    print(f"PASS ({args.arch}): the store's own partition (307-KRN-0177): a blank NVMe disk not given to it; two candidates refused, "
-          "both named, neither written; a blank partition of its type not taken, then taken and formatted once store.txt names it; "
+    print(f"PASS ({args.arch}): the store's own partition (307-KRN-0177): a blank NVMe disk not given to it; of two candidates the "
+          "boot volume's disk's taken, the other named and not written; two elsewhere refused (307-KRN-0377); a blank partition of its type not taken, then taken and formatted once store.txt names it; "
           "a log: volume claiming sectors past its partition written to and refused at vfs_server's window (307-KRN-0229)", flush=True)
 
 
