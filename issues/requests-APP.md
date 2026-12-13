@@ -316,3 +316,14 @@ Numbered on 2026-12-12 as [000-APP-0181](../issues-done/000-APP-0181-bright-and-
 ## `effector status`: where the Effector services keep their state, and whether it is volatile (from `EFF`, 2026-12-12, for [205-EFF-0042](205-EFF-0042-the-effector-services-state-on-a-live-boot.md))
 
 Numbered on 2026-12-12 as [750-APP-0187](../issues-done/750-APP-0187-effector-status-says-where-the-state-is-kept.done). Kept as a heading because messages link to it.
+
+## A733 Showcase frame time (MOB, 2026-12-13)
+
+For [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md), please
+use [the trial 9 counts](205-MOB-0023-a733-boot-and-device-baseline.md#aquarium-performance-on-trial-9)
+to investigate the gap between the requested 20 frames/s and 10.87/s
+drawn. Please separate simulation, scene drawing, background expansion,
+composition and waiting in this mode and compare the same settings on the
+same board. Keep the default look and the user's explicit settings.
+The previous two-minute sample had different software. No single cause
+has been established. MOB can repeat the hardware measurement.
