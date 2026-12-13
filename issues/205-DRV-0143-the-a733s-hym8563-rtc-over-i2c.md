@@ -79,3 +79,13 @@ The shared service comes from 100004-MOB-0006. The A733 binding still needs
 qualified clock and pin writes, a scoped client for rtc, and a board trial
 under 205-KRN-0360. The host model in `tests/a733_i2c_host.rs` cannot
 establish register behaviour, electrical timing or clock persistence.
+
+### RTC client
+
+The HYM8563 is a read-only source for the initial UTC value. On demand the
+client checks the bus profile, reads two matching samples and starts a
+monotonic clock in memory. Calls have a 100 ms deadline. No task waits for
+the optional bus to start. A missing peer is retried on demand after one
+second, other failures after 30 seconds. A successful operator or timed set
+takes priority, remains volatile and is never replaced by a late sample.
+No grant permits a physical set on this path.
