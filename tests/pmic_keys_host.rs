@@ -9,6 +9,8 @@ mod abi;
 mod args;
 #[path = "../pmic_keys/src/keys.rs"]
 mod keys;
+#[path = "../pmic_keys/src/backlight.rs"]
+mod backlight;
 #[path = "../libmind/src/keys.rs"]
 mod mind_keys;
 
@@ -108,7 +110,7 @@ fn a_key_not_read_keeps_its_state() {
 #[test]
 fn inits_arguments() {
     let a = args::args("qcom,spmi-pmic-arb");
-    assert_eq!(a, args::Args { compatible: args::COMPATIBLE, slave: 0, pon: 0x800, vol_up: Some(5) });
+    assert_eq!(a, args::Args { compatible: args::COMPATIBLE, slave: 0, pon: 0x800, vol_up: Some(5), backlight: None });
     let a = args::args("qcom,spmi-pmic-arb slave=1 pon=0x1300 vol-up=3");
     assert_eq!((a.slave, a.pon, a.vol_up), (1, 0x1300, Some(3)));
     let a = args::args("qcom,spmi-pmic-arb vol-up=none slave=16 pon=0x801");
@@ -125,5 +127,53 @@ fn the_event_words_are_the_volume_keys() {
         let release = input_event(0, code, 0, false, 0);
         assert_eq!(mind_keys::Key::from_event(release), None);
         assert_eq!((event_key(release), event_byte(press)), (code, 0));
+    }
+}
+
+// A DesignWare DSI host's generic FIFO: payload words and headers as written; the FIFOs drain at once unless `stuck`.
+#[derive(Default)]
+struct Dsi { payload: Vec<u32>, packets: Vec<(u32, Vec<u32>)>, stuck: bool }
+impl backlight::Bus for Dsi {
+    fn read(&mut self, offset: usize) -> u32 {
+        assert_eq!(offset, backlight::CMD_PKT_STATUS, "only the status is read");
+        if self.stuck { backlight::GEN_CMD_FULL } else { backlight::GEN_CMD_EMPTY | backlight::GEN_PLD_W_EMPTY }
+    }
+    fn write(&mut self, offset: usize, value: u32) {
+        match offset {
+            backlight::GEN_PLD_DATA => self.payload.push(value),
+            backlight::GEN_HDR => { let words = std::mem::take(&mut self.payload); self.packets.push((value, words)); }
+            other => panic!("wrote {other:#x}: only the generic FIFO may be written"),
+        }
+    }
+}
+
+#[test]
+fn the_backlight_goes_off_and_on_as_the_stock_driver_sends_it() {
+    // Off: the page select (FF 10, FB 01), "bl off pre" (53 24), then DCS 51 00 00, as run from U-Boot on the phone.
+    let mut dsi = Dsi::default();
+    backlight::set(&mut dsi, 0).unwrap();
+    assert_eq!(dsi.packets, vec![(0x229, vec![0x10ff]), (0x229, vec![0x01fb]), (0x229, vec![0x2453]), (0x339, vec![0x0000_0051])]);
+    // On at the maximum: 51 07 FF (the high four bits, then the low byte); no "bl off pre".
+    let mut dsi = Dsi::default();
+    backlight::set(&mut dsi, 0x7FF).unwrap();
+    assert_eq!(dsi.packets, vec![(0x229, vec![0x10ff]), (0x229, vec![0x01fb]), (0x339, vec![0x00ff_0751])]);
+    assert_eq!(backlight::brightness_bytes(0x400), [0x51, 0x04, 0x00]);
+    assert_eq!(backlight::brightness_bytes(0xFFFF), [0x51, 0x07, 0xFF]);
+}
+
+#[test]
+fn a_stuck_dsi_fifo_is_a_fault_not_a_hang() {
+    let mut dsi = Dsi { stuck: true, ..Dsi::default() };
+    assert!(matches!(backlight::set(&mut dsi, 0), Err(backlight::Fault::Fifo(_))));
+    assert!(dsi.packets.is_empty(), "no header written while the command FIFO is full");
+    assert_eq!(backlight::long(&mut Dsi::default(), backlight::DCS_LONG, &[0; 17]), Err(backlight::Fault::TooLong));
+}
+
+#[test]
+fn the_backlight_level_is_an_argument_in_the_panels_range() {
+    assert_eq!(args::args("qcom,spmi-pmic-arb backlight=1024").backlight, Some(1024));
+    assert_eq!(args::args("qcom,spmi-pmic-arb backlight=0x7ff").backlight, Some(0x7FF));
+    for bad in ["backlight=0", "backlight=2048", "backlight=x", ""] {
+        assert_eq!(args::args(&format!("qcom,spmi-pmic-arb {bad}")).backlight, None, "{bad}");
     }
 }
