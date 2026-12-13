@@ -1,6 +1,6 @@
 # 205-PRT-0023 — A733's PCIe host after the firmware: MIND's own configuration access to the NVMe
 
-**Type:** board, PCIe host · **Owner:** `PRT`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** open (2026-12-10) · **Blocked by:** native read trial: [explicit primary NVMe read-only policy](requests-DRV.md#primary-nvme-read-only-bring-up-mob-2026-12-11) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+**Type:** board, PCIe host · **Owner:** `PRT`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-13, host model) · **Blocked by:** native read trial: [init policy](205-KRN-0350-the-a733s-nvme-started-read-only.md) and kernel configuration mapping · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -25,6 +25,33 @@ MOB's request of 2026-12-10 ("A733 native PCIe host after firmware exit"), for [
 - [ ] On the board: the NVMe enumerated by MIND, its identity and capacity logged.
 - [ ] A verified read, then a bounded write, flush and restart. Recorded with the firmware and build IDs.
 - [ ] QEMU suites unchanged.
+
+## Handoff model and Linux reference, 2026-12-13
+
+The initial driver argument landed in [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md).
+The init policy is in 205-KRN-0350. The host-only model in
+`common/a733_pcie.rs` qualifies the board's v300 binding. No live driver
+calls it. It assumes the retained DXE mapping, with a fixed CFG0 target of
+01:00.0 and noncoherent DMA. The reference SunxiPcieDxe.c has SHA-256
+`0ef01dadce40596e669feb6c15a0df94cf110fab2ef237a08eb5a65e731891a9`.
+DBI is at 0x06000000, outbound region 0 maps 16 MiB at 0x20000000 to
+CFG0 for 01:00.0. Region 1 maps 96 MiB at 0x22000000 to PCI memory.
+The read model requires a 64-bit BAR0 at 0x22100000. It cannot change
+link training, issue any write, or infer ECAM from the aperture size.
+
+Ubuntu's fresh warm boot via microSD after the Live run found 1f6d:abcd
+and 10ec:5765, class 010802. The speed change timed out before Gen1 x1
+and seven queues came up. Linux relocated the 16 KiB BAR to 0x22200000.
+The disk had 250069680 sectors of 512 bytes. SHA-256 of LBA 1 was
+`c8af23ee077e82e968cf193435a30b3d8ae0ededef37665936903ebc9c120941`.
+This is a read reference for the same GPT. Linux's resources do not
+establish the post-UEFI register contents or any MIND block transfer.
+
+The kernel still needs fault-contained device mappings and a check that
+the host and window pages are disjoint from RAM and other devices. DMA
+ownership, cache maintenance and an interrupt or polling policy must be
+settled before a driver receives the device. No test write to the Ubuntu
+partitions, the boot files or the GPT is permitted.
 
 ## Related
 
