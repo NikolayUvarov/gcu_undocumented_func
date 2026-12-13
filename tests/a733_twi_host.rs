@@ -169,6 +169,7 @@ fn fixture(fault: &str) -> Vec<u8> {
         .cells("resets", &[1, choose("reset", 7, 6)])
         .cells("pinctrl-0", &[2])
         .cells("clock-frequency", &[400000]);
+        if fault != "no-mode" { w.cells("twi_drv_used", &[choose("mode", 0, 1)]); }
         w.begin("rtc@51")
             .text("compatible", "haoyu,hym8563")
             .text("status", "okay")
@@ -232,6 +233,8 @@ fn no_grant_on_a_partial_or_ambiguous_description() {
         "clock",
         "reset",
         "bad-handle",
+        "mode",
+        "no-mode",
         "pin",
         "address",
         "ambiguous",
@@ -249,4 +252,44 @@ fn an_overlap_in_only_the_kernel_table_also_blocks_the_grant() {
     records.add(b"other", 0, &[(0x7084ffc, 8)], &[]);
     assert!(twi::find(&tree, records.as_bytes()).is_err());
     assert!(twi::find(&tree, &records.as_bytes()[..5]).is_err());
+}
+
+#[test]
+fn running_board_needs_no_write_and_a_different_bus_clock_is_refused() {
+    let b = check(&fixture("")).unwrap().unwrap();
+    let mut args = String::new();
+    b.args(&mut args).unwrap();
+    assert_eq!(args, "allwinner,sunxi-twi-v101 reg=0x7085000");
+    for (clock, expected) in [(0x4000000, Ok(())), (0, Err(0x10)), (0x4000001, Err(0x10))] {
+        let result = b.open(|node, reg, mask, value| {
+            assert_eq!((mask, value), (0, 0));
+            Ok::<_, ()>(match (node, reg) {
+                (n, 0x10) if n == b.ccu => clock,
+                (n, 0x19c) if n == b.ccu => 0x50005,
+                (n, 4) if n == b.pins => 0xff33ff,
+                (n, 0x18) if n == b.pins => 0x110011,
+                (n, 0x24) if n == b.pins => 0x500005,
+                _ => panic!("wrong node or offset"),
+            })
+        });
+        assert_eq!(result, Ok(expected));
+    }
+}
+
+#[test]
+fn only_the_two_pins_and_controller_are_changed_and_readback_is_required() {
+    let b = check(&fixture("")).unwrap().unwrap();
+    let list = [(b.pins, 0x18, 0xff00, 0), (b.pins, 0x24, 0xf00000, 0x500000),
+                (b.pins, 4, 0xff00, 0x3300), (b.ccu, 0x19c, 0x40000, 0x40000), (b.ccu, 0x19c, 4, 4)];
+    for fail in 0..=list.len() {
+        let mut writes = Vec::new();
+        let result = b.open(|node, reg, mask, value| {
+            if mask == 0 { return Ok::<_, ()>(match reg { 0x10 => 0x4000000, 0x18 => 0xffff, _ => 0 }); }
+            writes.push((node, reg, mask, value));
+            Ok(if writes.len() == fail + 1 { !value } else { value })
+        });
+        assert_eq!(writes, list[..(fail + 1).min(list.len())]);
+        assert_eq!(result, Ok(if fail == list.len() { Ok(()) } else { Err(list[fail].1) }));
+    }
+    assert_eq!(b.open(|_, _, _, _| Err("unavailable")), Err("unavailable"));
 }

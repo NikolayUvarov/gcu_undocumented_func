@@ -1,6 +1,6 @@
 # 205-KRN-0360 — The A733's R_TWI2 in init: the I2C bus service's binding and a client for `rtc` scoped to one address
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-12) · **Priority:** P2 · **Status:** open · **Blocked by:** the I2C bus service and its interface (205-DRV-0143, MOB; DRV reviews the shared interface) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-12) · **Priority:** P2 · **Status:** in progress (2026-12-13, A733 binding on MOB branch) · **Blocked by:** the I2C bus service and its interface (205-DRV-0143, MOB; DRV reviews the shared interface) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -70,3 +70,30 @@ The model is [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done)
 - 205-DRV-0143: the HYM8563 back end in `rtc` and the I2C transport (MOB, reviewed by DRV).
 - 100004-MOB-0006: the H5's TWI, which may share the transport.
 - [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done), [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md): the same kind of delegation.
+
+## Binding work (2026-12-13)
+
+The Linux 5.15.147-sun60iw2 capture on this Orange Pi 4 Pro identifies
+R_TWI2 in DRV mode, PL10/11 function s_twi2, 10 mA, pull-up. R-APBS1
+reports pll-ref at 24 MHz. The [R_CCU table](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2-r.c),
+[R_PIO mux](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/pinctrl/pinctrl-sun60iw2-r.c)
+and [type 1 layout](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/pinctrl/pinctrl-sunxi.c)
+agree with these five Linux register reads.
+
+| Block + offset | Value | Fields used by init |
+| --- | --- | --- |
+| R_CCU + 0x10 | 0x04000000 | parent 4, divider 1, check only |
+| R_CCU + 0x19c | 0x00050005 | bit 18 reset deasserted, bit 2 gate on |
+| R_PIO + 0x04 | 0x00ff33ff | PL10 and PL11 function 3 |
+| R_PIO + 0x18 | 0x00110011 | both drive fields 0 |
+| R_PIO + 0x24 | 0x00500005 | pull fields 1 |
+
+Only the two pins and this controller's bits may change. A different
+shared bus clock refuses the grant. No register writes were made to
+the running Linux board. Native readback remains to be measured.
+
+The 100004-KRN-0366 image is shared. The RTC has to serve the VFS before
+that VFS can supply services.txt for the optional I2C bus. Init can mint
+the HYM8563 badge on the keeper before the bus starts. The read-only
+client must handle an absent peer without delaying the boot. This first
+step does not grant the calendar write needed for a persistent set.

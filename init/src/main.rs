@@ -2,6 +2,8 @@
 #![no_main]
 #[path = "../../common/a733_mmc.rs"]
 mod a733_mmc;
+#[path = "../../common/a733_twi.rs"]
+mod a733_twi;
 #[path = "../../common/a733_gmac.rs"]
 mod a733_gmac;
 // init: holds the bootstrap authority (platform privilege) and is the only place with service policy:
@@ -53,7 +55,7 @@ const RECEIVED: usize = 9; // fixed slot for the buffer of an idl/init.wit call
 const INIT_PID: u64 = 1; // the kernel's first task
 // What each boot service holds, for `svc` (the grants below, in short).
 const HOLDS: [&str; BOOT_IMAGES] = [
-    "restart and process control", "observe privilege", "ports 0x70-0x71", "ports 0x60, 0x64; IRQ 1 and 12; input",
+    "restart and process control", "observe privilege", "CMOS ports, RTC registers, a read-only I2C client for the HYM8563, or a clock in memory", "ports 0x60, 0x64; IRQ 1 and 12; input",
     "VirtIO input BARs and MSI-X vectors (or IRQs), up to two devices; 24 KiB DMA; input", "framebuffer; display", "ports 0x1F0-0x1F7, 0x3F6", "AHCI registers; 128 KiB DMA",
     "xHCI registers; 512 KiB DMA", "a USB client for mass storage interfaces", "a USB client for HID interfaces; input", "VirtIO block BAR; 128 KiB DMA", "NVMe registers; 128 KiB DMA",
     "8 MiB of memory", "write clients of the block devices", "a USB client for serial converters", "the console UART (COM1's ports, the console's node, or the kernel's console channel) and its line, with link.conf's `uart`", "the serial line's client (a converter's, or the console UART's); a VFS client confined to data/link/; a log reader; an application's loader client", "a write client of its own disk (else of ramdisk#1) and of its copy's when there is one; keystore's client for its own secrets", "pin controller registers; a VFS client", "the embedded controller's two ports (ECDT)",
@@ -82,7 +84,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the A733 GMAC210 MAC registers; 266240 bytes DMA below 4 GiB; net endpoint; polled",
     "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
-    "an Allwinner TWI's page (the Zero 3's R_I2C or the H5's TWI0), init having opened its clock, reset and pins; badged clients; polled",
+    "an Allwinner TWI's page (the Zero 3's R_I2C, the H5's TWI0 or the A733's R_TWI2), init having opened its clock, reset and pins; badged clients; polled",
     "a client of sunxi_i2c badged for the AXP313A at 0x36, read only; its endpoint for pmic.wit",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
@@ -1120,6 +1122,14 @@ impl Init {
                         Ok(page) => { grants.add(SLOT_DEV0, page, 0); let _ = core::fmt::Write::write_str(&mut args, compatible); }
                         Err(e) => mind::println!("[INIT] rtc: {} NOT GRANTED ({:?}): A CLOCK IN MEMORY", compatible, e),
                     },
+                    // The keeper exists before the optional bus starts. The client tolerates a missing peer.
+                    None if self.nodes.a733_twi.is_some() => match self.badged(&mut minted, "sunxi_i2c", sunxi_i2c_clients::BADGE_HYM8563) {
+                        Ok(client) => {
+                            grants.add(SLOT_DEV0, client, CLIENT);
+                            let _ = core::fmt::Write::write_str(&mut args, "haoyu,hym8563");
+                        }
+                        Err(e) => mind::println!("[INIT] NO HYM8563 CLIENT ({:?}), USING MEMORY", e),
+                    },
                     None if cfg!(target_arch = "aarch64") => {}
                     None => grants.add(SLOT_DEV0, minted.ports(0x70, 2)?, 0),
                 }
@@ -1443,14 +1453,31 @@ impl Init {
             // only where U-Boot left them otherwise; then its page alone. Polled: no line. Clients by badge
             // (common/sunxi_i2c_clients.rs).
             "sunxi_i2c" => {
-                let b = self.nodes.twi.ok_or(Error::NotFound)?;
-                if let Err(offset) = sunxi_twi_nodes::open(&b, node_update)? {
-                    mind::println!("[INIT] sunxi_i2c: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset);
-                    return Err(Error::NotFound);
-                }
-                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.bus, 0)?, 0);
+                let bus = if let Some(b) = self.nodes.a733_twi {
+                    match b.open(node_update) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(offset)) => {
+                            mind::println!("[INIT] A733 R_TWI2 CLOCK OR PIN CHECK FAILED AT +{:#X}", offset);
+                            return Err(Error::NotFound);
+                        }
+                        Err(e) => {
+                            mind::println!("[INIT] A733 R_TWI2 SETUP FAILED ({:?})", e);
+                            return Err(Error::NotFound);
+                        }
+                    }
+                    let _ = b.args(&mut args);
+                    b.bus
+                } else {
+                    let b = self.nodes.twi.ok_or(Error::NotFound)?;
+                    if let Err(offset) = sunxi_twi_nodes::open(&b, node_update)? {
+                        mind::println!("[INIT] sunxi_i2c: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset);
+                        return Err(Error::NotFound);
+                    }
+                    let _ = b.args(&mut args);
+                    b.bus
+                };
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, bus, 0)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
-                let _ = b.args(&mut args);
             }
             // The Zero 3's AXP313A (100004-KRN-0366, for MOB's 100004-MOB-0007), only while sunxi_i2c runs on its R_I2C:
             // sunxi_i2c's client badged for 0x36 with a `read` access, so the bus refuses any write to the PMIC; its own

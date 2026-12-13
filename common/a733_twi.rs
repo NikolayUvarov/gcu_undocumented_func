@@ -98,6 +98,7 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Result<Option<Binding>, &'static 
     if bus.prop("status") != Some(b"okay\0")
         || bus.cells() != (1, 0)
         || bus.u32("clock-frequency") != Some(400000)
+        || bus.prop("twi_drv_used") != Some(&1u32.to_be_bytes()[..])
     {
         return Err("R_TWI2 PROFILE");
     }
@@ -149,4 +150,32 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Result<Option<Binding>, &'static 
         ccu: record(table, CCU, 0x07010000, 0x340).ok_or("R_TWI2 CCU TABLE")?,
         pins: record(table, PINS, 0x07025000, 0x410).ok_or("R_TWI2 PIN TABLE")?,
     }))
+}
+
+impl Binding {
+    pub fn args(&self, out: &mut impl core::fmt::Write) -> core::fmt::Result {
+        write!(out, "{} reg={:#x}", BUS, BASE)
+    }
+
+    // Only R_TWI2 and PL10/11. A different shared APBS1 clock is a refusal, never reprogrammed.
+    pub fn open<E>(&self, mut update: impl FnMut(usize, usize, u32, u32) -> Result<u32, E>)
+        -> Result<Result<(), usize>, E>
+    {
+        if update(self.ccu, 0x10, 0, 0)? & 0x0700_001f != 0x0400_0000 {
+            return Ok(Err(0x10));
+        }
+        // R_PIO type 1 uses four-bit drive fields, and two-bit pull fields.
+        for (node, offset, mask, value) in [
+            (self.pins, 0x18, 0xff00, 0),
+            (self.pins, 0x24, 0xf0_0000, 0x50_0000),
+            (self.pins, 0x04, 0xff00, 0x3300),
+            (self.ccu, 0x19c, 1 << 18, 1 << 18),
+            (self.ccu, 0x19c, 1 << 2, 1 << 2),
+        ] {
+            if update(node, offset, 0, 0)? & mask != value && update(node, offset, mask, value)? & mask != value {
+                return Ok(Err(offset));
+            }
+        }
+        Ok(Ok(()))
+    }
 }
