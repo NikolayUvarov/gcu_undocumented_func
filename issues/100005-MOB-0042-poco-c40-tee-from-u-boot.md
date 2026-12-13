@@ -1,6 +1,6 @@
 # 100005-MOB-0042 — The POCO C40's TEE from U-Boot: boot it, load the vendor's TAs, start the modem through the verifier
 
-**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the TEE booted, its client protocol, TA loads and the verifier TA's register reads shown on the phone; the modem's PIL load resets the phone, under study) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the TEE booted, its client protocol, TA loads and the verifier TA's register reads shown on the phone; part of the modem region is protected after the first PIL attempt, a cold power cycle asked; read-only RPMB for the TA's anti-rollback check built) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -39,7 +39,11 @@ From the stock kernel's isee driver (Xiaomi's `frost-r-oss`, `drivers/teei/300`,
 - **mob42-tee2:** queues, services, pool and the TEE's own load answered at once. The TEE asked for `/mnt/vendor/persist/LOG.ini` (answered "no such file"), then, for the session, for `/vendor/thh/ta/4c4a23f2….ta`: open, lseek to the end and back, read 19185 bytes, close; "ta verify success"; session opened. Its register read returned 3: "Failed to open sec imgldr driver" (driver 0x1998).
 - **mob42-tee3:** with the driver TA `c0177b3e…` loaded first (26841 bytes read the same way), `TZCMD_OP_REG` reads: modem RMB +0x0C = 0x1F (PM ready), +0x04 = 0x1 (PBL success); msadp +0x0C = 0x1F.
 - **mob42-mem2:** the AP writes and reads back 0x80000000 and 0x881F0000.
-- **mob42-pil1, pil2:** the phone restarted during `mind_tee pil` (in pil2 during the copy, before the TA was called) and came back to the stock fastboot by itself; nothing reached LEG9. `pil3` logs each segment into the ring a warm reset keeps, to find the step.
+- **mob42-pil1, pil2:** the phone restarted during `mind_tee pil` (in pil2 during the copy, before the TA was called) and came back to the stock fastboot by itself; nothing reached LEG9.
+- **mob42-ab:** the copy alone, with no TEE booted, restarts the phone.
+- **mob42-segs:** segment by segment: the metadata and segments 2–16 (0x80000000–0x809B1000) copy; the phone restarts at once on segment 17 (0x809C0000, 14 MiB).
+- **mob42-probe809c:** even a read of 0x809BFFF0 restarts it; 0x80000000 and 0x80940000 read and write. Part of the modem region is protected now. Linux's first boot writes these addresses, so the window is likely left by run pil1's `TZCMD_AUTH_BOOT` (the TA locks the image it authenticates) and kept across warm resets, which keep DDR. A cold power cycle is asked of the maintainer to tell.
+- **The read-only RPMB service** the TA's anti-rollback check needs (`mind_rpmb.c`) is built under the maintainer's rules of 2026-12-13 and waits for that run.
 
 Not served yet: the TEE's RPMB requests (VFS 0x300). The TEE goes on without them.
 
