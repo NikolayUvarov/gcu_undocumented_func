@@ -174,6 +174,7 @@ USER_CRATES=(
     "dmesg:dmesg:dmesg.elf"
     "svc:svc:svc.elf"
     "beep:beep:beep.elf"
+    "mrnpilot:mrnpilot:mrnpilot.elf"
     "record:record:record.elf"
     "pins:pins:pins.elf"
     "pins:pinmap:pinmap.elf"

@@ -14702,6 +14702,67 @@ def voice_control(vm):
     require(vm.command("cat data/voice.conf"), "NOT FOUND")
 
 
+def mrnpilot_check(args, disk):
+    """404-MRN-0011..0012: `mrnpilot` Marain M6 cognitive-plane Wasm component pilot & `#![no_std]` Rust baseline:
+    default console banner (`REQUEST_CONSOLE`), SHA-256 + `CodeID` verification, 1-byte tamper refusal, implicit WASI
+    prohibition, unsupported `mind.wasm.component` v2.0 refusal (MC-12.4), cognitive orchestrator turns, live
+    `SLOT_BLOCKSTORE` `MIND-CKP` format-4 checkpoint save/restore/CAS fencing, `Need` rebind (`Degrade` vs `Refuse`,
+    MC-6.11), mid-effect crash keyed reconciliation (MC-6.10), bounded supervisor (`OutOfFuel`, `OutOfMemory`, handle
+    revocation/forging/generation checks, 3-restart quarantine, recoverer reserve), 1-to-1 `#![no_std]` Rust parity,
+    and side-by-side `mrnpilot bench` measurements."""
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", extra=cpu)
+    try:
+        require(vm.command("help mrnpilot"), "mrnpilot check")
+        banner = vm.command("mrnpilot")
+        require_all(
+            banner,
+            "MRNPILOT: Marain M6 cognitive-plane pilot ready",
+            "mrn1:26bbc2caf8d4b8d4c2869126ad73eb686c10e922abc31e8e60ce5691140aa212",
+            "mrn1:0979a650d3939f48e34914faec60ae3d3718b6aad0e87ee2ff0b3a5be2c389ce",
+            "MC-12.1, MC-12.2, MC-12.3",
+        )
+
+        chk = vm.command("mrnpilot check", timeout=120)
+        require_all(
+            chk,
+            "MRNPILOT CHECK [1/5]:",
+            "MRNPILOT CHECK [2/5]:",
+            "MRNPILOT CHECK [3/5]:",
+            "MRNPILOT CHECK [4/5]:",
+            "MRNPILOT CHECK [5/5]:",
+            "MRNPILOT CHECK: PASS",
+        )
+
+        bench = vm.command("mrnpilot bench", timeout=180)
+        require_all(
+            bench,
+            "MRNPILOT BENCH: artifacts",
+            "MRNPILOT BENCH: memory",
+            "MRNPILOT BENCH: setup",
+            "MRNPILOT BENCH: turn_pure",
+            "MRNPILOT BENCH: turn_audited",
+            "MRNPILOT BENCH: blockstore_ckp_roundtrip_ns=",
+            "MRNPILOT BENCH: PASS",
+        )
+        for line in bench.splitlines():
+            if line.strip().startswith("MRNPILOT BENCH:"):
+                print(f"  [{args.arch}] {line.strip()}", flush=True)
+
+        bad = vm.command('msh -c "mrnpilot bogus or { print(error) }"')
+        require_all(bad, "unknown subcommand", "mrnpilot exited with 2")
+
+        print(
+            f"PASS: mrnpilot ({args.arch}): Marain M6 cognitive-plane Wasm orchestrator & bounded supervisor verified "
+            f"end-to-end with SLOT_BLOCKSTORE MIND-CKP format-4 checkpointing, fault injection, 1-to-1 #![no_std] Rust "
+            f"parity, and side-by-side benchmark metrics",
+            flush=True,
+        )
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-mrnpilot-{args.arch}-{args.cpus}cpu.log").write_text(vm.log)
+
+
 def ask_check(args, disk):
     """260-AGT-0002: `ask` and `libmind::llm` end-to-end over HTTPS against `tests/llm_stub.py`:
     command-line API key refused (MC-10.3, MC-11.9), keys stored in `keystore` via the shell's no-echo `secret-line` and
@@ -25763,7 +25824,7 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
@@ -26069,6 +26130,9 @@ def main():
                 continue
             if suite == "bootkeys":
                 signed_volume_check(args, disk)
+                continue
+            if suite == "mrnpilot":  # Marain M6 cognitive-plane Wasm component pilot & #![no_std] Rust baseline (404-MRN-0011..0012)
+                mrnpilot_check(args, disk)
                 continue
             if suite == "ask":  # `ask` and `libmind::llm` against tests/llm_stub.py over HTTPS (260-AGT-0002)
                 ask_check(args, disk)
