@@ -127,3 +127,12 @@ On `claude/100004-MOB-0006-sunxi-i2c`, after the service (100004-MOB-0006) and i
   - Also `boot_abi_host` and `services_host`.
 
 No board run yet. Conditions 3 and 4 are to be shown on the boards and in the QEMU suites.
+
+## Progress (2026-12-13): the Zero 3 on the board
+
+- **Release `202612130721`** (`72f0b75d44a7`, handoff 49; [evidence](../docs/profile/aarch64-orangepi-zero3/evidence.md)):
+  - init bound R_I2C;
+  - it read R_CCU +0x19C (0x00010001) and R_PIO +0x00 (0x00000033), already as the list wants, so it wrote nothing;
+  - it started `sunxi_i2c` and `axp_pmic`, and the boot reached the shell and confirmed its trial.
+- **Condition 3:** a reboot with `axp_pmic` running came back with the controller idle. **A power-off from the shell is not made:** the board would stay off until a person powers it on. It is in the asks.
+- **The H5** waits for its card with TWI0 okay.
