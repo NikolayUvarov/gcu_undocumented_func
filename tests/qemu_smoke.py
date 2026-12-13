@@ -22302,12 +22302,10 @@ def wm_suite(vm):
     ran = wait("[WM] DONE", lines=0, timeout=120)
     if "RESUMED." not in ran:
         wait("RESUMED.", lines=0)
-    phase_re = (r"(\d+) FRAMES IN (\d+\.\d) S, ONE EVERY (\d+\.\d) MS: SIMULATION (\d+\.\d), SCENE (\d+\.\d), EXPANSION (\d+\.\d), "
-                r"COMPOSITION (\d+\.\d), INFORMATION (\d+\.\d), WAITING (\d+\.\d) \((\d+) ASKED\), THE REST (\d+\.\d) MS A FRAME; (\d+) CELLS DRAWN AND (\d+) KEPT A FRAME")
     require(ran, "[WM] REEF RUN 12 S, data/wm.conf's settings with aquarium-fps = 20")
     require(ran, "[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")
-    assert re.search(r"\[WM\] REEF PHASES: " + phase_re, ran), ran[-3000:]
-    run_phases = re.search(r"\[WM\] REEF RUN PHASES: " + phase_re, ran)
+    assert re.search(r"\[WM\] REEF PHASES: " + FRAME_PHASES, ran), ran[-3000:]
+    run_phases = re.search(r"\[WM\] REEF RUN PHASES: " + FRAME_PHASES, ran)
     assert run_phases and int(run_phases[1]) > 0 and int(run_phases[12]) + int(run_phases[13]) > 0, ran[-3000:]
     # Each phase rounded down to a tenth: the seven within 0.8 ms of the time between frames.
     shares = [float(run_phases[i]) for i in (4, 5, 6, 7, 8, 9, 11)]
@@ -23849,6 +23847,10 @@ def screen_mode_check(args):
 
 REEF_CONF = ("background = aquarium; aquarium-motion = travel; aquarium-seed = 2026; aquarium-fps = 10; scale = 100; "
              "show = time, seconds, date, cpu, memory")
+# What wm's frames spent their time on, a frame's share each (000-APP-0188): frames, seconds, ms between frames, the six
+# phases, the wait asked, the rest, the cells drawn and kept.
+FRAME_PHASES = (r"(\d+) FRAMES IN (\d+\.\d) S, ONE EVERY (\d+\.\d) MS: SIMULATION (\d+\.\d), SCENE (\d+\.\d), EXPANSION (\d+\.\d), "
+                r"COMPOSITION (\d+\.\d), INFORMATION (\d+\.\d), WAITING (\d+\.\d) \((\d+) ASKED\), THE REST (\d+\.\d) MS A FRAME; (\d+) CELLS DRAWN AND (\d+) KEPT A FRAME")
 # Showcase's phases short enough that a few minutes go round them (000-APP-0172).
 REEF_SHOWCASE = "; aquarium-showcase-anemone = 20; aquarium-showcase-travel = 20; aquarium-showcase-fish = 20; aquarium-showcase-blend = 2"
 
@@ -23863,7 +23865,8 @@ def reef_check(args, disk):
     and logs no decision; with --reef-intelligence on, steering-v1 steers them on the CPU, and each minute's decisions,
     those put off and their time a step are logged and printed. With --reef-motion fish-eye or showcase (000-APP-0172)
     the camera is a fish's first person, the fish named, or Showcase, its phases each logged in order, in place of the
-    travel. On aarch64 the screen is the firmware's (ramfb sets no other mode)."""
+    travel. --reef-fps asks for other than 10 frames a second; each minute's phases of a frame and each wm reef run's are
+    printed (000-APP-0188). On aarch64 the screen is the firmware's (ramfb sets no other mode)."""
     x86 = args.arch == "x86_64"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"] if x86 else [])
     try:
@@ -23873,7 +23876,7 @@ def reef_check(args, disk):
         vm.send("wm\n")
         vm.logged("[WM] READY", mark)
         clean = lambda: to_ordinal(ANSI.sub("", vm.log[mark:]).replace("\r", ""))
-        reef = re.search(rf"\[WM\] AQUARIUM SEED 2026 \(SET\): {args.reef_motion.upper()} ON (\d+)X(\d+) CELLS, (\d+) KIB, 10 FRAMES A SECOND", clean())
+        reef = re.search(rf"\[WM\] AQUARIUM SEED 2026 \(SET\): {args.reef_motion.upper()} ON (\d+)X(\d+) CELLS, (\d+) KIB, {args.reef_fps} FRAMES A SECOND", clean())
         assert reef, clean()[-3000:]
         begun, latencies = time.monotonic(), []
         while (left := args.reef_minutes * 60 - (time.monotonic() - begun)) > 0:
@@ -23904,11 +23907,12 @@ def reef_check(args, disk):
     finally:
         vm.close()
     frames = [tuple(map(int, m)) for m in re.findall(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE, (\d+) MS AT MOST, (\d+) FRAMES IN (\d+) S", log)]
+    minute_phases = re.findall(r"\[WM\] BACKGROUND PHASES: " + FRAME_PHASES, log)
     # The free memory is read once a second: the first line, at the first frame, may come before it ("MEM - FREE": -1).
     scene = [tuple(int(v or -1) for v in m) for m in re.findall(r"\[WM\] AQUARIUM STEP (\d+): (\d+) FISH \((\d+) MADE, (\d+) GONE\), SEGMENT (-?\d+), (\d+) MS DROPPED, (\d+) KIB, MEM (?:(\d+) MiB|-) FREE", log)]
     food = [tuple(map(int, m)) for m in re.findall(r"\[WM\] AQUARIUM FOOD: (\d+) MORSELS HERE, (\d+) EATEN", log)]
     minutes = int(args.reef_minutes)
-    assert len(frames) >= minutes and len(scene) >= minutes and len(food) >= minutes, log[-3000:]
+    assert len(frames) >= minutes and len(scene) >= minutes and len(food) >= minutes and len(minute_phases) >= minutes, log[-3000:]
     # Off: told once, and no decision's work logged; on: each minute's decisions, growing, the line within the pool
     # (000-APP-0174).
     brain = [tuple(map(int, m)) for m in re.findall(r"\[WM\] AQUARIUM BRAIN CPU: (\d+) DECISIONS, (\d+) PUT OFF, (\d+) WAITING, (\d+) US A STEP ON AVERAGE, (\d+) US AT MOST", log)]
@@ -23937,17 +23941,20 @@ def reef_check(args, disk):
         lines = re.findall(r"\[WM\] REEF (\d+) S: (\d+)\.\d\d FRAMES A SECOND, \d+ MS A FRAME ON AVERAGE, \d+ MS AT MOST, (\d+) FISH AT MOST, (\d+) POINTS", text)
         done = re.search(r"\[WM\] REEF RUN DONE: (\d+) FRAMES IN (\d+) S; (\d+\.\d\d) FRAMES A SECOND, (\d+) MS A FRAME ON AVERAGE, (\d+) MS AT MOST, (\d+) FISH AT MOST, "
                          r"(\d+) POINTS A FRAME FOR THEM; (.+), (\d+) MS DROPPED", text)
-        assert done and len(lines) >= 2 and int(done[1]) > 0 and int(done[6]) <= cap, (lines, text[-3000:])
+        ran = re.search(r"\[WM\] REEF RUN PHASES: " + FRAME_PHASES, text)
+        assert done and ran and len(lines) >= 2 and int(done[1]) > 0 and int(done[6]) <= cap, (lines, text[-3000:])
         sums.append(done)
         print(f"wm reef 20 {keys}: {done[1]} frames in {done[2]} s, {done[3]} frames a second, {done[4]} ms a frame on average, "
-              f"{done[5]} ms at most, {done[6]} fish at most, {done[7]} points a frame for them; {done[8].lower()}, {done[9]} ms dropped", flush=True)
+              f"{done[5]} ms at most, {done[6]} fish at most, {done[7]} points a frame for them; {done[8].lower()}, {done[9]} ms dropped; "
+              f"from the first frame one every {ran[3]} ms: simulation {ran[4]}, scene {ran[5]}, expansion {ran[6]}, composition {ran[7]}, "
+              f"information {ran[8]}, waiting {ran[9]} ({ran[10]} asked), the rest {ran[11]} ms; {ran[12]} cells drawn and {ran[13]} kept a frame", flush=True)
     assert int(sums[0][7]) < int(sums[1][7]), [s[7] for s in sums]
     assert all(f[2] > 0 for f in frames[1:]), frames
-    # Frames drawn in less than half their interval leave room for the 10 a second asked: at least 8 come (a run at
-    # 1920 x 1080 drew each in 20 ms and showed 6.7 a second while the next was timed from a late start).
+    # Frames drawn in less than half their interval leave room for the frames a second asked: at least 8 in 10 come (a
+    # run at 1920 x 1080 drew each in 20 ms and showed 6.7 a second of 10 while the next was timed from a late start).
     drawn = sum(f[0] for f in frames[1:]) / len(frames[1:])
     rate = sum(f[2] for f in frames[1:]) / max(sum(f[3] for f in frames[1:]), 1)
-    assert drawn >= 50 or rate >= 8, (drawn, rate, frames)
+    assert drawn >= 500 / args.reef_fps or rate >= args.reef_fps * 0.8, (drawn, rate, frames)
     print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU for {args.arch}, "
           f"{args.cpus} CPUs; {reef[1]}x{reef[2]} cells, {reef[3]} KiB", flush=True)
     print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB  food  eaten"
@@ -23955,11 +23962,15 @@ def reef_check(args, disk):
     for k, (f, s, e) in enumerate(zip(frames[1:], scene[1:], food[1:]), 1):
         b = f"  {brain[k][0]:9}  {brain[k][1]:7}  {brain[k][3]:7}  {brain[k][4]:7}" if k < len(brain) else ""
         print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}  {e[0]:4}  {e[1]:5}{b}", flush=True)
+    # A frame's time, phase by phase, each minute (000-APP-0188).
+    print("REEF: minute  every ms  simulation  scene  expansion  composition  information  waiting  asked  rest  cells drawn  kept", flush=True)
+    for k, p in enumerate(minute_phases, 1):
+        print(f"REEF: {k:6}  {p[2]:>8}  {p[3]:>10}  {p[4]:>5}  {p[5]:>9}  {p[6]:>11}  {p[7]:>11}  {p[8]:>7}  {p[9]:>5}  {p[10]:>4}  {p[11]:>11}  {p[12]:>4}", flush=True)
     latencies.sort()
     print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}, {args.reef_motion}: the scene's memory "
           f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
           f"{f'{scene[-1][4] - scene[0][4]} segments travelled' if args.reef_motion == 'travel' else f'{len(phases)} Showcase phases' if phases else 'a fish followed'}, {food[-1][1]} morsels eaten, {f'steering-v1 on the CPU: {brain[-1][0]} decisions, {brain[-1][1]} put off, {brain[-1][3]} us a step on average and {brain[-1][4]} us at most' if brain else 'the intelligence off and no decision made'}, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
-          f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of 10, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
+          f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of {args.reef_fps}, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
           f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 
 
@@ -25975,6 +25986,7 @@ def main():
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
     parser.add_argument("--reef-intelligence", choices=("off", "on"), default="off", help="the reef suite's fish steered by their rules or by steering-v1 (000-APP-0174)")
     parser.add_argument("--reef-motion", choices=("travel", "fish-eye", "showcase"), default="travel", help="the reef suite's camera: travelling, a fish's first person or Showcase (000-APP-0172)")
+    parser.add_argument("--reef-fps", type=int, default=10, help="the frames a second the reef suite asks of wm's aquarium (000-APP-0188)")
     parser.add_argument("--tap", help="netbench suite over this tap interface (host address 10.0.2.2/24) instead of user networking")
     parser.add_argument("--tts-models-disk", help="a model disk holding tts-ru-vosk-0.7/voice.bin and russian.dic in its MANIFEST.json, for the ttsneural suite (252-APP-0128)")
     parser.add_argument("--asr-model", help="optional Vosk model directory (Russian) to check that tts speech is recognizable")
@@ -26190,7 +26202,8 @@ def main():
             if suite == "reef":  # the screen and the reef it measures (000-APP-0171), the fish's intelligence as asked (000-APP-0174)
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/displays.txt").write_text("mode first 1920x1080\n")
-                (disk / "data/wm.conf").write_text(REEF_CONF.replace("aquarium-motion = travel", f"aquarium-motion = {args.reef_motion}") + REEF_SHOWCASE * (args.reef_motion == "showcase")
+                (disk / "data/wm.conf").write_text(REEF_CONF.replace("aquarium-motion = travel", f"aquarium-motion = {args.reef_motion}").replace("aquarium-fps = 10", f"aquarium-fps = {args.reef_fps}")
+                                                   + REEF_SHOWCASE * (args.reef_motion == "showcase")
                                                    + f"; aquarium-intelligence = {args.reef_intelligence}")
             if suite == "wm":
                 (disk / "docs").mkdir()
