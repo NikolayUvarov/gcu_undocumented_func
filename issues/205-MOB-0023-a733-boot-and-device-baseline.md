@@ -390,6 +390,15 @@ means were 0.69 ms simulation, 27.59 scene, 20.87 expansion, 34.68 waiting
 copies, zero forced, longest copy 55 ms and hold 40 ms. These windows
 need not coincide. Sent the phase lines to APP for 000-APP-0188.
 
+### Network control on A733 test images, 2026-12-13
+
+The maintainer requires Effector on for tests. The A733 packager now
+requires a pinned endpoint for ordinary trials and includes the agent-on
+policy with diagnostics and reboot. Cable-only recovery is explicit.
+Keep the existing one-shot and storage restrictions. Match the volatile
+ID to the cable before server activation, verify a real operation and
+check the return to Ubuntu. See [the test profile](../tools/a733_firmware/README.md#network-trials-205-drv-0140).
+
 ### Native trial 12 on the Orange Pi 4 Pro, 2026-12-13
 
 [Build and checks](../docs/boards/orangepi4pro-a733-bringup.md#trial-12-build-and-host-checks)

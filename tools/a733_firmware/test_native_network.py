@@ -1,4 +1,4 @@
-"""A733 Live networking is opt-in and carries no identity from another machine."""
+"""A733 Live tests enable the agent without carrying another machine's identity."""
 from pathlib import Path
 import tempfile
 import unittest
@@ -19,7 +19,9 @@ class LiveNetwork(unittest.TestCase):
 
     def test_link_only_does_not_start_a_service_without_writable_state(self):
         self.assertEqual(trial_modes(True, None), b'link-console\n')
-        self.assertEqual(trial_modes(False, None), b'maintenance\nlink-console\nremote-update\n')
+        with self.assertRaisesRegex(ValueError, '--effector-config'):
+            trial_modes(False, None)
+        self.assertEqual(trial_modes(False, Path('effector.conf')), b'maintenance\nlink-console\n')
         with self.assertRaisesRegex(ValueError, '--link-only'):
             trial_modes(True, Path('effector.conf'))
 
@@ -30,7 +32,7 @@ class LiveNetwork(unittest.TestCase):
             with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
                 bench_peer(endpoint)
 
-    def test_only_pinned_endpoint_and_denied_actions(self):
+    def test_only_pinned_endpoint_and_live_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             for name in ('token', 'agent_id', 'policy', 'journal', 'netpolicy.txt'):
@@ -47,7 +49,9 @@ class LiveNetwork(unittest.TestCase):
             self.assertIn('pin leaf:' + '15' * 32, saved)
             self.assertIn('pin spki:' + 'a7' * 32, saved)
             self.assertIn('server https://example.test:9443/effector/\n', saved)
-            self.assertEqual(files['data/effector/policy'], b'effector-policy 1\nagent off\n')
+            policy = b'effector-policy 1\nagent on\nlog ring\nlog boot\nscreen on\nreboot on\n'
+            self.assertEqual(files['data/effector/policy'], policy)
+            self.assertEqual(network_files(config)['data/effector/policy'], policy)
             self.assertEqual(files['netpolicy.txt'].splitlines(), [
                 b'effector 192.0.2.21 tcp 9443 3600 67108864',
                 b'netbench 192.0.2.43 tcp 4321 3600 67108864',
