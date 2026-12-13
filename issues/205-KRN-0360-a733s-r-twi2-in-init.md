@@ -1,6 +1,6 @@
 # 205-KRN-0360 — The A733's R_TWI2 in init: the I2C bus service's binding and a client for `rtc` scoped to one address
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-12) · **Priority:** P2 · **Status:** in progress (2026-12-13, A733 binding on MOB branch) · **Blocked by:** the I2C bus service and its interface (205-DRV-0143, MOB; DRV reviews the shared interface) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-12) · **Priority:** P2 · **Status:** in progress (2026-12-13, A733 read observed on trial 11, negative board checks pending) · **Blocked by:** the I2C bus service and its interface (205-DRV-0143, MOB; DRV reviews the shared interface) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -90,10 +90,18 @@ agree with these five Linux register reads.
 
 Only the two pins and this controller's bits may change. A different
 shared bus clock refuses the grant. No register writes were made to
-the running Linux board. Native readback remains to be measured.
+the running Linux board. See the native trial below for the observed result.
 
 The 100004-KRN-0366 image is shared. The RTC has to serve the VFS before
 that VFS can supply services.txt for the optional I2C bus. Init can mint
 the HYM8563 badge on the keeper before the bus starts. The read-only
 client must handle an absent peer without delaying the boot. This first
 step does not grant the calendar write needed for a persistent set.
+
+### Trial 11 on the Orange Pi 4 Pro (2026-12-13)
+
+[205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md#native-trial-11-on-the-orange-pi-4-pro-2026-12-13)
+records the firmware, image and timing. The controller started and rtc
+obtained a hardware sample through the client. The host model refused
+other addresses before MMIO. The two negative hardware cases, a foreign
+address and a refused binding followed by a shell, remain open.
