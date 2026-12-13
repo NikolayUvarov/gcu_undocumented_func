@@ -95,6 +95,18 @@ fn sunxi_mmc_starts_before_vfs_server() {
 }
 
 #[test]
+fn the_emmcs_instance_follows_the_card_slots_and_is_no_disk_of_the_system() {
+    // sunxi_mmc#1, the H5's eMMC (100004-KRN-0379): right after sunxi_mmc, before vfs_server, and in no list of disks.
+    let units = units();
+    assert_eq!(at(&units, "sunxi_mmc#1"), at(&units, "sunxi_mmc") + 1);
+    assert!(at(&units, "sunxi_mmc#1") < at(&units, "vfs_server"));
+    assert!(SERVICE_INSTANCES.contains(&"sunxi_mmc#1"));
+    for never in NEVER_A_DISK {
+        assert!(!STORE_DRIVERS.contains(&never) && !STORE_DISKS.contains(&never) && !VFS_DRIVERS.contains(&never), "{never}");
+    }
+}
+
+#[test]
 fn usb_hid_starts_after_vfs_server() {
     // 700-KRN-0300: its settings' scope is vfs_server's, so it starts right after it; usb_storage, whose disk vfs_server
     // may mount, still starts before.

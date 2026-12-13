@@ -123,10 +123,8 @@ const STORE_WINDOW: u8 = 1; // the block store's own partition, as a window of i
 const LOG_LABEL: &str = "MIND LOG";
 const VFS_WINDOW_FIRST: u8 = 2; // vfs_server's windows of a partitioned disk, from 2 up to the driver's last (307-KRN-0229)
 const STORE_TXT: &str = "store.txt"; // the owner's word on the store's partition: `partition <PARTUUID>` (307-KRN-0177)
-// The drivers whose disks may hold the store's own partition (307-KRN-0177, STO's 307).
 // The input devices' settings, which the drivers read and the shell's user client writes (700-KRN-0300).
 const INPUT_DIR: &str = "data/input";
-const STORE_DRIVERS: [&str; 7] = ["nvme", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2", "sunxi_mmc"];
 const EFFECTOR_MEMORY_MIB: u16 = 48; // the agent's benchmark: a 16 MiB chase and two 8 MiB copy buffers (750-KRN-0158)
 const EFFECTOR_TASKS: u16 = 32; // its benchmark's workers: a ceiling, the kernel allows one per online CPU, two on one (750-KRN-0159)
 const RECOVERY_RESERVE_MIB: usize = 32; // frame pool kept for services and their restarts (issue 169)
@@ -430,7 +428,7 @@ impl Init {
             return (None, None);
         }
         let mut found = (None, None);
-        for name in ["virtio_blk", "virtio_blk#1", "virtio_blk#2"] {
+        for name in services::STORE_DISKS {
             if !self.running(service_index(name)) { continue; }
             let Ok(keeper) = self.keeper(name) else { continue };
             let Ok(client) = ipc::mint_badged(keeper, CLIENT, 0) else { continue };
@@ -467,7 +465,7 @@ impl Init {
         let named = partition::named(&text[..length]).unwrap_or_else(|why| { mind::println!("[INIT] {}", why); None });
         let mut candidates = [None; 4];
         let (mut found, mut named_seen) = (0, false);
-        for name in STORE_DRIVERS {
+        for name in services::STORE_DRIVERS {
             if !self.running(service_index(name)) { continue; }
             let Ok(keeper) = self.keeper(name) else { continue };
             let Ok(client) = ipc::mint_badged(keeper, CLIENT, 0) else { continue };
@@ -1408,6 +1406,13 @@ impl Init {
             // The POCO C40's microSD host (100005-KRN-0361, for DRV's 100005-DRV-0146, which drives it in this image): its
             // one page, bound on its exact tuple and lent alone (jr510_nodes), never the eMMC host's; polled, PIO, no line.
             // U-Boot has set its clock, gates, reset, pins and supplies; init lends none of top_crg, hblk or the pins.
+            // The H5's eMMC (100004-KRN-0379, for MOB's 100004-MOB-0005): mmc2's page; `ro` is init's, whatever link.conf says.
+            "sunxi_mmc" if instance == 1 => {
+                let node = self.nodes.emmc.ok_or(Error::NotFound)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, "allwinner,sun50i-h5-emmc ro");
+            }
             "sunxi_mmc" => {
                 let (node, compatible) = match (self.nodes.mmc, self.nodes.jr510.sd_host) {
                     (Some(found), _) => found,
@@ -1601,7 +1606,7 @@ impl Init {
                 let _ = core::fmt::Write::write_str(&mut parts, "parts");
                 (self.vfs_parts, self.vfs_whole) = ([None; VFS_PARTS], [false; UNITS]);
                 // The live system's volume in memory first: on a disc no other driver shows it (352-KRN-0268).
-                for driver in ["ramdisk#2", "ata", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2", "nvme", "sunxi_mmc"] {
+                for driver in services::VFS_DRIVERS {
                     if Some(driver) == store.0 || Some(driver) == store.1 || !self.running(service_index(driver)) { continue; }
                     let before = self.vfs_parts.iter().flatten().count();
                     if self.vfs_windows(driver).is_none() {
