@@ -49,6 +49,7 @@ Round 237 ran AGT's `agent` suite in the gate for the first time (000-KRN-0364),
 - **The fix, in the shell and `wm`:** the directory is chosen before the program's arguments go to the loader, and a directory lent as itself and named without `/` at its end reaches the program with one (`scope::passed`): `agent data/proj` gets `data/proj/`. No program changes.
 - **Host test** `a_directory_lent_as_itself_reaches_the_program_with_a_slash` (`tests/shell_host.rs`, 51 pass): the arguments passed, and that the programs' rule on them finds the directory lent.
 - **QEMU:** `lent_dir_check` now also requires `fsstep`'s root to be `ram:lent` for `ram:lent`, `ram:lent/` and `ram:lent/inside.txt`; it took `ram:` for the first before the fix.
+- **Passed at ee9f1d9b9** on the maintainer's i9 through Effector (QEMU 8.2.2, TCG, 4 CPUs): AGT's `agent` suite, the shell suite and the wm suite on x86-64 (1541 s); the `agent` and shell suites on aarch64 (185 s).
 
 ## Related
 
