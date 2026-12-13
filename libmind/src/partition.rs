@@ -175,6 +175,21 @@ pub fn candidate(partition: &Partition, first: &[u8; SECTOR], named: Option<Id>)
     }
 }
 
+/// Whether `table` holds the volume the loader booted from: a partition at `start`, `sectors` long (307-KRN-0377).
+pub fn holds_volume(table: &Table, start: u64, sectors: u64) -> bool { sectors != 0 && table.partitions().any(|p| p.first == start && p.count == sectors) }
+
+/// Which of the store's candidates is taken, given whether each is on a disk that holds the boot volume and how many
+/// disks hold it (307-KRN-0377): the only one; else the only one on the boot volume's disk, when one disk alone holds
+/// that volume. None otherwise: with two on that disk, none on it, or the boot disk not known, the store takes none.
+pub fn choose(on_boot: &[bool], boot_disks: usize) -> Option<usize> {
+    match on_boot.len() {
+        0 => None,
+        1 => Some(0),
+        _ if boot_disks == 1 && on_boot.iter().filter(|&&b| b).count() == 1 => on_boot.iter().position(|&b| b),
+        _ => None,
+    }
+}
+
 fn hex(c: u8) -> Option<u8> { (c as char).to_digit(16).map(|d| d as u8) }
 
 fn hex_bytes(text: &[u8], out: &mut [u8]) -> bool {
