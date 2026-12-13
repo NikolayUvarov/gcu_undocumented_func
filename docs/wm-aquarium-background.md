@@ -216,10 +216,10 @@ one item can be consumed only once. Keep food and respawn state bounded and
 visible across camera modes. These are stylised game animals, not a biological
 feeding or species-accuracy claim.
 
-When the camera passes a shrimp, its visible parts and the crumbs from
-a bite use a near plane of 0.015 world units. The reef and fish keep
-their usual 0.25. A missed shrimp can leave through the edge of the
-frame or pass the eye without triggering a bite. The camera has no
+Fish, shrimp, crumbs and reef geometry share a near plane of 0.015
+world units in both lenses. A fin or feeler crossing the plane keeps
+its visible part. A fish may pass the eye tail last, and a missed
+shrimp can leave the frame without triggering a bite. The camera has no
 effect on feeding, hunger or respawn.
 
 A visual defect reported in the Ubuntu first-person reference must not be

@@ -83,7 +83,7 @@ impl Grid {
 }
 
 /// The reef's near plane and where the fog begins and is whole (units from the camera).
-pub const NEAR: F = q!(0.25);
+pub const NEAR: F = q!(0.015);
 pub const FOG_NEAR: F = q!(9.0);
 pub const FOG_FAR: F = q!(28.0);
 
@@ -185,15 +185,27 @@ impl View {
     pub fn project(&self, p: V3) -> Option<P2> { self.screen(self.local(p)) }
 
     /// A point in the camera's coordinates onto the grid; None nearer than `NEAR`.
-    pub fn screen(&self, l: V3) -> Option<P2> { self.screen_from(l, NEAR) }
-
-    /// A smaller near plane lets food stay in view all the way to the mouth.
-    pub(super) fn screen_from(&self, l: V3, near: F) -> Option<P2> {
-        if l.z < near.max(1) { return None; }
+    pub fn screen(&self, l: V3) -> Option<P2> {
+        if l.z < NEAR { return None; }
         let s = if self.wide == 0 { div(self.focal, l.z) } else { self.scale_at(l) };
         let x = self.cx as i64 + ((s as i64 * l.x as i64) >> 16);
         let y = self.cy as i64 - ((s as i64 * l.y as i64) >> 17);
         Some(P2 { x, y, z: l.z, s })
+    }
+
+    // Clip fins, horns and feelers in camera space while either end remains in sight.
+    pub fn segment(&self, head: V3, tip: V3) -> Option<(P2, P2)> {
+        let (mut a, mut b) = (self.local(head), self.local(tip));
+        if a.z < NEAR && b.z < NEAR { return None; }
+        let cut = |p: V3, q: V3| {
+            let d = q.sub(p);
+            let mut c = p.add(d.scale(div(NEAR - p.z, d.z)));
+            c.z = NEAR;
+            c
+        };
+        if a.z < NEAR { a = cut(a, b); }
+        if b.z < NEAR { b = cut(b, a); }
+        Some((self.screen(a)?, self.screen(b)?))
     }
 
     /// The ray from the camera through the middle of cell (col, row), in the reef, its depth one along it.
