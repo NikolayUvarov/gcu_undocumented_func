@@ -81,8 +81,9 @@ def store_lines(vm):
 def store_partition_check(args, work):
     """307-KRN-0177, on fresh copies of the stick: a blank NVMe disk beside it is not given to the store, which takes the
     stick's partition; a second disk with a partition of the store's type and superblock makes two candidates, and init
-    takes neither and names both, so the store runs on ramdisk#1 and neither is written; the stick's partition made
-    blank is not taken, until store.txt names it: then the store takes it blank and formats it."""
+    takes the one on the boot volume's disk, the stick's, and leaves the other unwritten (307-KRN-0377); two candidates
+    on that second disk alone, with the stick's made blank, are both refused and named, so the store runs on ramdisk#1;
+    the stick's partition made blank is not taken, until store.txt names it: then the store takes it blank and formats it."""
     entries, signature = partitions(args.image)
     _, kind, first, count = entries[2]
     assert kind == 0x7F, entries
@@ -110,26 +111,41 @@ def store_partition_check(args, work):
     require(init, taken.format("ITS TYPE AND SUPERBLOCK"))
     require(ready, f"SECTORS=1/{count} ")
     assert not any(blank.read_bytes()), "the blank NVMe disk was written"
-    # Two candidates: neither taken, both named; the store on ramdisk#1 (8 MiB), and neither partition written.
-    other = work / "nvme-candidate.img"
-    with other.open("wb") as f:
-        f.truncate(16 << 20)
-        mbr = bytearray(512)
-        mbr[446 + 4] = 0x7F
-        struct.pack_into("<II", mbr, 446 + 8, 2048, 30720)
-        struct.pack_into("<I", mbr, 440, 0x5EC0DD15)
-        mbr[510:512] = b"\x55\xaa"
-        f.write(mbr)
-        f.seek(2048 * 512)
-        f.write(store_superblock())
+    # Two candidates: the one on the boot volume's disk, the stick's, is taken; the NVMe disk's is named and not written
+    # (307-KRN-0377: an installer stick or a second card no longer costs a board its store).
+    def nvme_with(name, *parts):
+        disk = work / name
+        with disk.open("wb") as f:
+            f.truncate(16 << 20)
+            mbr = bytearray(512)
+            for slot, (lba, sectors) in enumerate(parts):
+                mbr[446 + slot * 16 + 4] = 0x7F
+                struct.pack_into("<II", mbr, 446 + slot * 16 + 8, lba, sectors)
+            struct.pack_into("<I", mbr, 440, 0x5EC0DD15)
+            mbr[510:512] = b"\x55\xaa"
+            f.write(mbr)
+            for lba, _ in parts:
+                f.seek(lba * 512)
+                f.write(store_superblock())
+        return disk
+    other = nvme_with("nvme-candidate.img", (2048, 30720))
     before = hashlib.sha256(other.read_bytes()).hexdigest()
     stick, ready, init = boot("two", other)
-    require(init, "[INIT] THE STORE'S PARTITION REFUSED: 2 CANDIDATES, NONE TAKEN")
-    require(init, "[INIT] A CANDIDATE: nvme PARTITION 1 (ITS TYPE AND SUPERBLOCK)")
-    require(init, "[INIT] A CANDIDATE: usb_storage PARTITION 3 (ITS TYPE AND SUPERBLOCK)")
-    require(ready, "SECTORS=1/16384 ")
+    require(init, "[INIT] 2 CANDIDATES FOR THE STORE'S PARTITION: THE ONE ON THE BOOT VOLUME'S DISK TAKEN")
+    require(init, "[INIT] LEFT: nvme PARTITION 1 (ITS TYPE AND SUPERBLOCK)")
+    require(init, taken.format("ITS TYPE AND SUPERBLOCK"))
+    require(ready, f"SECTORS=1/{count} ")
     assert hashlib.sha256(other.read_bytes()).hexdigest() == before, "the NVMe disk's candidate was written"
-    assert sector(stick, first) == store_superblock(), "the stick's candidate was written"
+    # Two candidates on the NVMe disk alone, the stick's made blank: none on the boot volume's disk, so both are refused
+    # and named; the store on ramdisk#1 (8 MiB), and neither written.
+    others = nvme_with("nvme-two-candidates.img", (2048, 14336), (16384, 14336))
+    before = hashlib.sha256(others.read_bytes()).hexdigest()
+    stick, ready, init = boot("two-elsewhere", others, change=lambda image: _blank(image, first))
+    require(init, "[INIT] THE STORE'S PARTITION REFUSED: 2 CANDIDATES, 0 ON THE BOOT VOLUME'S DISK, 1 DISKS HOLD THAT VOLUME: NONE TAKEN")
+    require(init, "[INIT] A CANDIDATE: nvme PARTITION 1 (ITS TYPE AND SUPERBLOCK)")
+    require(init, "[INIT] A CANDIDATE: nvme PARTITION 2 (ITS TYPE AND SUPERBLOCK)")
+    require(ready, "SECTORS=1/16384 ")
+    assert hashlib.sha256(others.read_bytes()).hexdigest() == before, "the NVMe disk's candidates were written"
     # The stick's partition made blank: the store's type alone is not enough...
     stick, ready, init = boot("blank", change=lambda image: _blank(image, first))
     require(init, "[INIT] usb_storage PARTITION 3: THE STORE'S TYPE WITHOUT ITS SUPERBLOCK: NOT TAKEN, UNLESS store.txt NAMES IT")
