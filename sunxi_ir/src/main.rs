@@ -3,14 +3,16 @@
 // Ring 3 driver of the Allwinner CIR receiver (100004-DRV-0124): the H5's R_CIR-RX behind PL11, where the Orange Pi
 // Zero's expansion board puts its IR receiver. Its registers in SLOT_DEV0 (the node's page), polled: no interrupt is
 // bound. Frames of NEC, RC-5 and RC-6 remotes become key presses for the focused task through the input privilege in
-// SLOT_PRIV, as a keyboard's do; data/input/ir.conf (the read-only scope in SLOT_INPUT_SETTINGS) maps a remote's codes,
-// and a code with no key is logged once, in that file's form. Its clocks, reset and pin are init's to open.
+// SLOT_PRIV, as a keyboard's do, volume up, volume down and mute among them (ABI 44); data/input/ir.conf (the read-only
+// scope in SLOT_INPUT_SETTINGS) maps a remote's codes, and a code with no key is logged once, in that file's form, with
+// its address and command. Its clocks, reset and pin are init's to open.
 // Arguments: the node's compatible string and `clock=` (the R_PRCM's IR clock register as init left it, hex).
+use mind::abi;
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_INPUT_SETTINGS, SLOT_PRIV};
 use mind::dev::{cap_info, Mmio};
 use mind::idl::{vfs, wire};
 use mind::ipc::Endpoint;
-use mind::keys::Ps2;
+use mind::keys::{self, Ps2};
 
 mod cir;
 mod decode;
@@ -19,7 +21,7 @@ mod receiver;
 
 use cir::{Cir, Fault, Timing};
 use decode::{Decoded, Frame, Level};
-use keymap::{Act, Keymap, Presses, Said};
+use keymap::{Keymap, Out, Presses, Said};
 use receiver::{Event, Receiver};
 
 const TAG: &str = "[SUNXI_IR]";
@@ -89,31 +91,35 @@ fn look(buffer: &mut [u8]) -> Look {
 fn digest(bytes: &[u8]) -> u64 { bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)) }
 
 // Key presses go on only with the input privilege; none is logged (a remote's digits may be a code), only a code with
-// no key, once, so that the owner can map it.
-struct Driver { keymap: Keymap, presses: Presses, unmapped: Said, unpathed: Said, decoder: Ps2, input: bool, undecoded: u32, overruns: u32, too_long: u32 }
+// no key, once, so that the owner can map it, and the first of each volume key sent, for the board's check.
+struct Driver { keymap: Keymap, presses: Presses, unmapped: Said, decoder: Ps2, input: bool, volume_said: u8, undecoded: u32, overruns: u32, too_long: u32 }
 
 impl Driver {
     // One decoded frame at `now`.
     fn decoded(&mut self, decoded: Decoded, now: u64) {
-        let (code, act) = match decoded {
-            Decoded::Code(code) => (code, self.presses.code(code, now)),
-            Decoded::Repeat => match self.presses.repeat(now) { Some(held) => held, None => return },
-        };
-        if act == Act::Held { return; }
-        let (name, scancode) = (code.protocol.name(), code.scancode);
-        let Some(key) = self.keymap.key(code) else {
-            if self.unmapped.first(code.protocol, scancode) { mind::println!("{} NO KEY FOR {} {:#06x}: A LINE \"{} {:#06x} <key>\" IN data/input/ir.conf GIVES IT ONE", TAG, name, scancode, name, scancode); }
-            return;
-        };
-        let Some((extended, make)) = key.scancode() else {
-            if self.unpathed.first(code.protocol, scancode) { mind::println!("{} {:?} ({} {:#06x}): THE INPUT PATH HAS NO KEY FOR IT YET", TAG, key, name, scancode); }
-            return;
-        };
-        if !self.input { return; }
-        // A press and its release, as a keyboard sends them; the decoder gives the press its event word.
-        for byte in [make, make | 0x80] {
-            if extended { let _ = self.decoder.feed(0xE0); }
-            if let Some(event) = self.decoder.feed(byte) { mind::keyboard::deliver("SUNXI_IR", &self.decoder, event); }
+        match self.keymap.out(&mut self.presses, decoded, now) {
+            None => {}
+            Some(Out::Unmapped(code)) => if self.unmapped.first(code.protocol, code.scancode) {
+                let (name, scancode, (address, command)) = (code.protocol.name(), code.scancode, code.protocol.parts(code.scancode));
+                mind::println!("{} NO KEY FOR {} {:#06x} (ADDRESS {:#04x}, COMMAND {:#04x}): A LINE \"{} {:#06x} <key>\" IN data/input/ir.conf GIVES IT ONE",
+                               TAG, name, scancode, address, command, name, scancode);
+            },
+            Some(_) if !self.input => {}
+            // Volume and mute: a press of their own key code (ABI 44).
+            Some(Out::Code(code)) => {
+                mind::keyboard::deliver("SUNXI_IR", &self.decoder, keys::Event::Key(keymap::press(code, self.decoder.mods())));
+                let bit = 1u8 << (code - abi::KEY_VOLUME_UP).min(7);
+                if self.volume_said & bit == 0 {
+                    self.volume_said |= bit;
+                    let name = match code { abi::KEY_VOLUME_UP => "VOLUME UP", abi::KEY_VOLUME_DOWN => "VOLUME DOWN", _ => "MUTE" };
+                    mind::println!("{} {} SENT AS KEY CODE {} (THE FIRST; THE NEXT NOT LOGGED)", TAG, name, code);
+                }
+            }
+            // A press and its release, as a keyboard sends them; the decoder gives the press its event word.
+            Some(Out::Scan { extended, make }) => for byte in [make, make | 0x80] {
+                if extended { let _ = self.decoder.feed(0xE0); }
+                if let Some(event) = self.decoder.feed(byte) { mind::keyboard::deliver("SUNXI_IR", &self.decoder, event); }
+            },
         }
     }
 
@@ -156,7 +162,7 @@ fn main(_info: &'static BootInfo) {
         TAG, compatible, timing.clock_hz, whence, timing.sample_ns(), timing.idle_us(), POLL_MS,
         if input { "" } else { "; NO INPUT PRIVILEGE: CODES ARE LOGGED, NO KEY GOES ON" });
     let mut receiver = Receiver::new(cir);
-    let mut driver = Driver { keymap: Keymap::new(), presses: Presses::new(), unmapped: Said::new(), unpathed: Said::new(), decoder: Ps2::new(), input, undecoded: 0, overruns: 0, too_long: 0 };
+    let mut driver = Driver { keymap: Keymap::new(), presses: Presses::new(), unmapped: Said::new(), decoder: Ps2::new(), input, volume_said: 0, undecoded: 0, overruns: 0, too_long: 0 };
     let mut text = [0u8; keymap::FILE_MAX];
     let (mut last, mut next_look, mut said_scope) = (None, 0u64, false);
     loop {

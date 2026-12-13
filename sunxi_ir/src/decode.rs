@@ -29,6 +29,10 @@ impl Protocol {
             Protocol::Rc5 => 0x1F7F, Protocol::Nec32 | Protocol::Rc6Mce | Protocol::Rc6A32 => u32::MAX,
         }
     }
+    /// A scancode's address and command, for the log: NEC32's 16 bits each, the others' command the low byte.
+    pub fn parts(self, scancode: u32) -> (u32, u32) {
+        if self == Protocol::Nec32 { (scancode >> 16, scancode & 0xFFFF) } else { (scancode >> 8, scancode & 0xFF) }
+    }
     /// Whether a scancode can be one of its own (an MCE code has its toggle taken out).
     pub fn holds(self, scancode: u32) -> bool {
         scancode <= self.max() && !(self == Protocol::Rc5 && scancode & 0x80 != 0) && !(self == Protocol::Rc6Mce && (scancode & 0xFFFF_0000 != 0x800F_0000 || scancode & 0x8000 != 0))
