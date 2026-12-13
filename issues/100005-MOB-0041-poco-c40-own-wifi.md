@@ -166,3 +166,25 @@ Requests to KRN, NET and DRV are sent when their stage is next, not before: W3's
 - The first build printed the header's global table even for version 12, where it is unused (`248(0x88a5a5) 253(0x0)` on the phone, meaningless). `fa4058f1…5e892950` prints it only for older versions; nothing else changed, and it was checked in QEMU, not on the phone.
 - The phone's `boot_a` now holds `2a108be7…` (this branch's first build, which holds 100005-MOB-0040's mark too).
 
+
+## Progress (2026-12-13, later): W3 shown, and what W4–W8 take, from the phone
+
+**The maintainer's order:** Wi-Fi first, then the Effector agent on the phone over that Wi-Fi; calls and SMS after. So the modem is started only as far as the WLAN firmware needs: no QMI voice, SMS or SIM work, unless the Wi-Fi start needs it.
+
+**W3 (the TEE), 100005-MOB-0042:** from U-Boot, Soter boots, the vendor's TAs load through our file service, and the verifier TA reads the modem's RMB registers (status 0x1F, PM ready). The PIL of the modem is under way there.
+
+**W4, the RPM's votes** (glink-rpm, as `qcom_glink_rpm.c` and `rpm-smd.c`; the phone's table: `ap2r@0x200+0x6f8`, `r2ap@0x900+0x6f8` in the message RAM at 0x245F0000; the APCS IPC word at 0x3450E2FC, bit 14; GIC SPI 153):
+- the modem's proxy votes: `rwcx` and `rwmx` levels (PM6125 S4/S5 as levels) and the `qt_snoc` (200 MHz) and `qt_cnoc` (75 MHz) bus clocks;
+- the WCN's LDOs, as the stock tree sets them: `ldoa` 8 (vdd-cx-mx, 728 mV, 640 mA load), 16 (vdd-1.8-xo, 1.8 V), 17 (vdd-1.3-rfa, 1.304 V), 23 (vdd-3.3-ch0, 3.304 V);
+- the fallback the maintainer allowed: the same LDOs written over SPMI if the RPM refuses.
+
+**W5, the transport and the modem's services:**
+- SMEM v12 as the boot chain leaves it (W1); the AP creates the GLINK FIFO items in the apps–modem partition and SMP2P items 435 (out) / 428 (in);
+- GLINK over SMEM to edge `mpss` (APCS bit 0, SPI 117), channel `IPCRTR` (intents 0x800×5, 0x2000×3, 0x4400×2); SMP2P (APCS bit 2, SPI 119), entries `master-kernel` and `wlan`;
+- QRTR name service on the AP, then three services the modem looks for: the service locator (domains from the modem partition's `modemr.jsn` and `modemuw.jsn`: `msm/modem/root_pd` and `msm/modem/wlan_pd`, QMI instance 180); TFTP over QRTR (the WLAN domain's `elf_loader` reads `wlanmdsp.mbn`; the stock `tftp_server` serves `/vendor/firmware_mnt/image` read-only); remote storage for `modemst1`, `modemst2` and `fsg` from RAM (a copy the maintainer allowed to take with root, kept on LEG9; writes stay in RAM).
+
+**W6, WLFW** (QMI service 0x45, instance 0, `wlan_firmware_service_v01`): indications, capabilities (board id), `bdwlan.bNN` (else `bdwlan.bin`) and `regdb.bin` if present, MSA info/ready on `wlan_msa` (0x88700000, 2 MiB), the copy-engine and shadow configuration, mode ON.
+
+**W7, the host driver:** copy engines at 0x2C800000 with SPI 160–171, HTC, HTT, WMI-TLV (WCN3990 firmware WLAN.HL.3.4.2); a station profile for a firmware that scans and keeps peers and keys (NET).
+
+**W8, then Effector:** `improve` reaches the MIND Hub server; then a phone volume with `data/effector` configuration and a `netpolicy` line for the Wi-Fi card, and the agent joining hesere as the boards' cards joined (800-LNK-0055, 0057).
