@@ -299,9 +299,33 @@ static void build_mem_map(void)
 				break;
 		}
 	}
+	/* SMEM, no-map, as device memory for `mind_wcn`'s reads (100005-MOB-0041). */
+	for (i = 0; i < n && m < MAX_MAP - 1; i++)
+		if (!strncmp(cut[i].name, "smem", 4) && !(cut[i].base & (SZ_4K - 1)) && !(cut[i].size & (SZ_4K - 1))) {
+			jr510_mem_map[m].virt = jr510_mem_map[m].phys = cut[i].base;
+			jr510_mem_map[m].size = cut[i].size;
+			jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) | PTE_BLOCK_NON_SHARE |
+						 PTE_BLOCK_PXN | PTE_BLOCK_UXN;
+			m++;
+		}
 	jr510_mem_map[m].virt = jr510_mem_map[m].phys = 0;
 	jr510_mem_map[m].size = 0;
 	jr510_mem_map[m].attrs = 0;
+}
+
+/* The SMEM range `build_mem_map` mapped as device memory: the first no-map range whose name starts with "smem". */
+bool mind_smem_range(u64 *base, u64 *size)
+{
+	int i;
+
+	for (i = 0; i < rsv_count; i++)
+		if (rsv[i].nomap && !strncmp(rsv[i].name, "smem", 4) && !(rsv[i].base & (SZ_4K - 1)) &&
+		    !(rsv[i].size & (SZ_4K - 1)) && rsv[i].size >= SZ_64K) {
+			*base = rsv[i].base;
+			*size = rsv[i].size;
+			return true;
+		}
+	return false;
 }
 
 /* Many small ranges need more tables than the default estimate. */

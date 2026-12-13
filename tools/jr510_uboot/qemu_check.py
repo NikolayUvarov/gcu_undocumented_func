@@ -39,6 +39,7 @@ def main():
     ap.add_argument("uboot", help="u-boot.bin")
     ap.add_argument("--dtb", help="the tree QEMU passes in x0")
     ap.add_argument("--ramdisk", help="FILE@ADDR: a ramdisk at ADDR, named in the tree's /chosen (needs --dtb, fdtput)")
+    ap.add_argument("--load", action="append", default=[], help="FILE@ADDR: a file put in RAM at ADDR (repeatable)")
     ap.add_argument("--seconds", type=float, default=12)
     ap.add_argument("--png", default="jr510-uboot-qemu.png")
     args = ap.parse_args()
@@ -66,6 +67,9 @@ def main():
         dtb = str(pathlib.Path(work.name) / "tree.dtb")
         subprocess.run([dtc, "-q", "-I", "dts", "-O", "dtb", "-o", dtb], input=text, check=True, text=True)
         cmd += ["-device", f"loader,file={path},addr={addr:#x},force-raw=on"]
+    for item in args.load:
+        path, addr = item.rsplit("@", 1)
+        cmd += ["-device", f"loader,file={path},addr={int(addr, 0):#x},force-raw=on"]
     if dtb:
         cmd += ["-dtb", dtb]
     q = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

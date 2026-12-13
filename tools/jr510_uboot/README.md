@@ -28,9 +28,11 @@ It fetches U-Boot v2026.10 into `~/.cache/mind/jr510-uboot` (never into this rep
 | `files/configs/jr510_frost_defconfig` | EFI loader, FAT, MMC read-only, video console, SPMI, PMIC keys; no environment on a disk, no network, no watchdog |
 | `mind.patch` (also) | fastboot's `upload` (`fb_command.c`, `f_fastboot.c`), for `fastboot get_staged`; `disk/part_iso.c`: an El Torito entry's count of 1 reaches the end of the medium, as EDK2 reads it |
 | `files/board/jlq/jr510/mind_usb.c` | The DWC2's PHY, the charger's 5 V boost, the node bound to the host or the gadget driver; the gadget's deadline |
+| `files/board/jlq/jr510/mind_wcn.c` | `mind_wcn`, run at every start: reads SMEM (its version, partitions and items, socinfo) and the RPM's glink-rpm table, what the boot chain leaves for the Wi-Fi; writes nothing (100005-MOB-0041) |
+| `smem_fixture.py` | A made-up SMEM (version 12) and a tree that reserves it, for `mind_wcn` in QEMU: `qemu_check.py u-boot.bin --dtb DIR/smem.dtb --load DIR/smem.bin@0x88300000` |
 | `ramvol.py` | MIND's boot volume as `vendor_boot_a`: the stock header and DTB, the volume as its ramdisk (100005-MOB-0029) |
 | `run-on-phone.sh` | One run on the phone with no hands: the volume built, written, the phone restarted, fastboot awaited; `--log` brings MIND's log back (100005-MOB-0031) |
-| `qemu_check.py` | Runs `u-boot.bin` in QEMU `virt` at EL2 and saves its screen as a PNG; `--ramdisk FILE@ADDR` as the bootloader passes vendor_boot's |
+| `qemu_check.py` | Runs `u-boot.bin` in QEMU `virt` at EL2 and saves its screen as a PNG; `--ramdisk FILE@ADDR` as the bootloader passes vendor_boot's; `--load FILE@ADDR` puts a file in RAM |
 
 ## Run
 
