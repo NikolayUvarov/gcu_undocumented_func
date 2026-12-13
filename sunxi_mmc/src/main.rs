@@ -6,7 +6,8 @@
 // SDHCI of class 08:05, the standard's case). The card is set up again from the state U-Boot left (card.rs), on the
 // clock U-Boot left or one the driver sets; sectors move through the FIFO or the buffer port by the CPU, one request at
 // a time, each wait with a deadline. Reads, writes (for clients with the write badge, mind::block_protocol) and
-// flushes, which have nothing to empty: the card's cache is off unless a host turns it on. Arguments: the node's
+// flushes, which have nothing to empty: the card's cache is off unless a host turns it on. An `-emmc` node's device
+// (the H5's mmc2, emmc.rs) is identified and only read, whatever the arguments. Arguments: the node's
 // compatible string, `reg=` its address (the JLQ's), `clock=` the card clock left in Hz (the JLQ's without top_crg,
 // a PCI host's base), and `ro` for an instance that only reads. Holds its registers only, and for the JLQ top_crg's
 // page in SLOT_DEV1 when init lends it, of which it writes only the card clock's divider.
@@ -16,6 +17,7 @@ use mind::block::{self, Driver, DriverError, Outcome};
 use mind::dev::{cap_info, Mmio};
 
 mod card;
+mod emmc;
 mod host;
 mod jlq;
 #[cfg(feature = "read-check")]
@@ -88,6 +90,7 @@ impl fmt::Display for Why {
                 write!(f, "NO END OF {} WITHIN {} MS{}", what, ns / 1_000_000, if matches!(stage, Stage::Data | Stage::Done) { " AND 10 MS A BLOCK" } else { "" })?;
             }
             What::Status => f.write_str("THE CARD'S STATUS HAS ERROR BITS")?,
+            What::Refused => f.write_str("NOT SENT: THE eMMC'S READ-ONLY GUARD LETS NO SUCH COMMAND THROUGH")?,
         }
         if self.1 {
             write!(f, " (CMD{} ARG {:#x}; INT_STATUS {:#010x}, PRESENT_STATE {:#010x}, RESPONSE {:#010x})", fault.index, fault.arg, fault.raw, fault.status, fault.response)
@@ -184,10 +187,6 @@ fn probe_sunxi(compatible: &str, ro: bool, a733_profile: bool) -> Option<Mmc<Hos
         mind::println!("{} {} IS A CONTROLLER THIS DRIVER DOES NOT KNOW: NOT DRIVEN", TAG, compatible);
         return None;
     };
-    if controller == Controller::Emmc {
-        mind::println!("{} {}: AN eMMC'S CONTROLLER, WHOSE CARD NEEDS A SEQUENCE NOT WRITTEN YET (CMD1, THE EXT_CSD): NOT DRIVEN", TAG, compatible);
-        return None;
-    }
     let registers = registers(host::SPAN)?;
     let host = if controller == Controller::V5p3x {
         if !a733_profile || registers.len() < host::VERSION + 4 {
@@ -204,6 +203,95 @@ fn probe_sunxi(compatible: &str, ro: bool, a733_profile: bool) -> Option<Mmc<Hos
     mind::println!("{} {}: KEPT FROM U-BOOT: CLKCR {:#010x} (DIVIDER {}), WIDTH {}, NTSR {:#010x}, THLDC {:#010x}, SAMP_DL {:#010x}", TAG,
                    if compatible.is_empty() { "?" } else { compatible }, kept.clkcr, kept.divider(), kept.width, kept.ntsr, kept.thldc, kept.samp_dl);
     set_up(host, ro, false, &|host, card| if card.high_speed || host.conservative_sdr() { "U-BOOT'S CARD CLOCK" } else { "HALF U-BOOT'S CARD CLOCK" }, &mut read_check)
+}
+
+// An eMMC's controller (100004-MOB-0005, the H5's mmc2): its clock as U-Boot left it, or not driven; the device
+// identified through the guard and only read, whatever the arguments say.
+fn probe_emmc(compatible: &str, ro: bool) -> Option<Mmc<emmc::Guard<Host<Regs, System>>>> {
+    mind::println!("{} {}: AN eMMC, READ-ONLY WHATEVER ITS ARGUMENTS{}: NOTHING IS WRITTEN, SWITCHED (CMD6) OR ERASED; ONE DATA LINE, DEFAULT SPEED AT MOST", TAG,
+                   compatible, if ro { "" } else { " (THEY DID NOT SAY ro)" });
+    let registers = registers(host::SPAN)?;
+    // Linux's sun50i_a64_emmc_cfg masks no DAT0 while the clock changes.
+    let mut host = Host::new(Regs(registers), System, false);
+    let kept = host.kept();
+    let (gctrl, tmout) = { use host::Bus; (host.bus.read(host::GCTRL), host.bus.read(host::TMOUT)) };
+    mind::println!("{} {}: KEPT FROM U-BOOT: CLKCR {:#010x} (DIVIDER {}), WIDTH {}, NTSR {:#010x}, THLDC {:#010x}, SAMP_DL {:#010x}; GCTRL {:#010x}, TMOUT {:#010x}", TAG,
+                   compatible, kept.clkcr, kept.divider(), kept.width, kept.ntsr, kept.thldc, kept.samp_dl, gctrl, tmout);
+    match emmc::left_clocked(tmout, kept.ntsr) {
+        Ok(()) => {}
+        Err(emmc::Unclocked::Dead) => {
+            mind::println!("{} {}: ITS REGISTERS READ AS ZEROS (TMOUT 0, NOT ITS RESET VALUE 0xffffff40): IN RESET OR ITS BUS GATE CLOSED, WHICH THE CLOCK CONTROLLER OPENS, NOT THIS DRIVER: NOT DRIVEN, NOTHING WRITTEN", TAG, compatible);
+            return None;
+        }
+        Err(emmc::Unclocked::NoModuleClock(ntsr)) => {
+            mind::println!("{} {}: NTSR {:#010x} LACKS THE NEW TIMING MODE U-BOOT SETS WITH ITS MODULE CLOCK: U-BOOT DID NOT CLOCK IT, AND THE CLOCK CONTROLLER IS NOT THIS DRIVER'S: NOT DRIVEN, NOTHING WRITTEN", TAG, compatible, ntsr);
+            return None;
+        }
+    }
+    let mut guard = emmc::Guard::new(host);
+    let found = match emmc::init(&mut guard) {
+        Ok(found) => found,
+        Err(failure) => {
+            match failure {
+                emmc::Failure::Fault(step, fault) => {
+                    let clock = matches!((step, fault.what), (emmc::Step::Start | emmc::Step::Clock, What::Deadline(_)));
+                    mind::println!("{} NO eMMC IDENTIFIED: {} FAILED: {}{}", TAG, step.name(), Why(fault, false),
+                                   if clock { " (ITS MODULE CLOCK MAY BE STOPPED: THE CLOCK CONTROLLER'S, NOT THIS DRIVER'S)" } else { "" });
+                }
+                emmc::Failure::NotReady(ocr) => mind::println!("{} NO eMMC IDENTIFIED: STILL BUSY AFTER {} MS OF CMD1 (OCR {:#010x})", TAG, emmc::READY_NS / 1_000_000, ocr),
+                emmc::Failure::Locked(status) => mind::println!("{} NO eMMC IDENTIFIED: IT IS LOCKED BY A PASSWORD (STATUS {:#010x})", TAG, status),
+                emmc::Failure::Capacity { ocr, sec_count } => mind::println!("{} NO eMMC IDENTIFIED: NO SIZE (OCR {:#010x}, SEC_COUNT {})", TAG, ocr, sec_count),
+            }
+            return None;
+        }
+    };
+    let (card, ext) = (found.card, found.ext);
+    let cid = emmc::cid(card.cid, ext.rev);
+    let scale = { let d = guard.slot.kept().divider() as u32; if d == 0 { 1 } else { 2 * d } };
+    mind::println!("{} eMMC {:?} (MID {:#04x}, OID {:#04x}, {}, REVISION {}.{}, SERIAL {:#010x}, MADE {}-{:02}): {} SECTORS ({} MIB), {}-ADDRESSED; EXT_CSD REV {} ({}), CARD_TYPE {:#04x}; BOOT PARTITIONS 2 x {} KIB, RPMB {} KIB, PARTITION_CONFIG {:#04x} (BOOT FROM {}, ACCESS {}), PARTITIONING {}; RCA {:#06x}, 1 DATA LINE, DEFAULT SPEED, U-BOOT'S MODULE CLOCK / {}; READ-ONLY{}", TAG,
+                   text(cid.trimmed()), cid.mid, cid.oid, cid.kind(), cid.prv >> 4, cid.prv & 15, cid.serial, cid.year, cid.month, card.sectors, card.sectors / 2048,
+                   if card.blocks { "SECTOR" } else { "BYTE" }, ext.rev, emmc::version(ext.rev), ext.card_type, ext.boot_kib(), ext.rpmb_kib(), ext.partition_config,
+                   ext.boot_from(), ext.access(), if ext.partition_setting_completed & 1 != 0 { "COMPLETED" } else { "NOT SET" }, card.rca, 2 * scale,
+                   if card.protected { ", AND THE CSD SAYS WRITE-PROTECTED" } else { "" });
+    survey(&mut guard, &found);
+    let mut out = [0u8; 24];
+    let mut at = 0;
+    for &byte in b"EMMC ".iter().chain(cid.trimmed()) { out[at] = byte; at += 1; }
+    Some(Mmc { host: guard, card, read_only: true, said: Said::default(), failures: 0, model: out, model_len: at, flushed: false, sdhci: false })
+}
+
+// What the eMMC holds, for the human: sector 0's table (and sector 1's GPT header behind a protective MBR), and whether
+// sector 16 holds an Allwinner boot program.
+fn survey(host: &mut emmc::Guard<Host<Regs, System>>, found: &emmc::Emmc) {
+    let mut sector = [0u8; 512];
+    let read = |host: &mut emmc::Guard<Host<Regs, System>>, lba: u64, sector: &mut [u8; 512]| match emmc::read(host, found, lba, 1, sector) {
+        Ok(()) => true,
+        Err(card::Error::Range) => { mind::println!("{} eMMC SECTOR {}: PAST ITS END", TAG, lba); false }
+        Err(card::Error::Fault(fault)) => { mind::println!("{} eMMC SECTOR {}: NOT READ: {}", TAG, lba, Why(fault, false)); false }
+    };
+    if read(host, 0, &mut sector) {
+        let table = emmc::table(&sector);
+        match table {
+            emmc::Table::Mbr { signature, entries } => {
+                mind::println!("{} eMMC SECTOR 0: AN MBR, DISK SIGNATURE {:08X}, {} PARTITIONS{}", TAG, signature, entries.iter().flatten().count(), if table.protective() { " (A GPT'S PROTECTIVE MBR)" } else { "" });
+                for entry in entries.iter().flatten() {
+                    mind::println!("{} eMMC MBR PARTITION {}: TYPE {:02X}{}, {} SECTORS ({} MIB) FROM {}", TAG, entry.number, entry.kind, if entry.boot { ", ACTIVE" } else { "" }, entry.count, entry.count / 2048, entry.first);
+                }
+            }
+            emmc::Table::Blank => mind::println!("{} eMMC SECTOR 0: ALL ZEROS, NO PARTITION TABLE", TAG),
+            emmc::Table::Unknown => mind::println!("{} eMMC SECTOR 0: NO MBR (NO 55 AA AT ITS END); ITS FIRST BYTES {:02x?}", TAG, &sector[..16]),
+        }
+        if table.protective() && read(host, 1, &mut sector) {
+            match emmc::gpt(&sector) {
+                Some(g) => mind::println!("{} eMMC SECTOR 1: A GPT HEADER (EFI PART, REVISION {:#010x}): {} ENTRIES OF {} BYTES FROM SECTOR {}, USABLE {} TO {}", TAG,
+                                          g.revision, g.entries, g.entry_size, g.entries_at, g.first_usable, g.last_usable),
+                None => mind::println!("{} eMMC SECTOR 1: NO GPT HEADER (NO EFI PART)", TAG),
+            }
+        }
+    }
+    if read(host, emmc::BOOT0_SECTOR, &mut sector) {
+        mind::println!("{} eMMC SECTOR {} (8 KIB IN): {}", TAG, emmc::BOOT0_SECTOR, if emmc::boot0(&sector) { "AN ALLWINNER BOOT PROGRAM (eGON.BT0)" } else { "NO ALLWINNER BOOT PROGRAM (NO eGON.BT0)" });
+    }
 }
 
 // The A733's opt-in read check (205-MOB-0025): six sectors read twice and compared, before the card is served.
@@ -304,6 +392,11 @@ fn main(_info: &'static BootInfo) {
         }
         PCI_SDHCI => {
             let mut disk = probe_pci(args, ro);
+            if disk.is_none() { mind::println!("{} NO DEVICE: EVERY REQUEST IS ANSWERED NOT-FOUND", TAG); }
+            block::serve(KIND_MMC, disk.as_mut().map(|d| d as &mut dyn Driver));
+        }
+        _ if host::controller(compatible) == Some(Controller::Emmc) => {
+            let mut disk = probe_emmc(compatible, ro);
             if disk.is_none() { mind::println!("{} NO DEVICE: EVERY REQUEST IS ANSWERED NOT-FOUND", TAG); }
             block::serve(KIND_MMC, disk.as_mut().map(|d| d as &mut dyn Driver));
         }

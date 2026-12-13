@@ -1408,6 +1408,13 @@ impl Init {
             // The POCO C40's microSD host (100005-KRN-0361, for DRV's 100005-DRV-0146, which drives it in this image): its
             // one page, bound on its exact tuple and lent alone (jr510_nodes), never the eMMC host's; polled, PIO, no line.
             // U-Boot has set its clock, gates, reset, pins and supplies; init lends none of top_crg, hblk or the pins.
+            // bench-only: sunxi_mmc#1 on the H5's eMMC, always `ro`, in no vfs_server or store list (100004-MOB-0005; KRN's to make).
+            "sunxi_mmc" if instance == 1 => {
+                let node = self.nodes.emmc.ok_or(Error::NotFound)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, "allwinner,sun50i-h5-emmc ro");
+            }
             "sunxi_mmc" => {
                 let (node, compatible) = match (self.nodes.mmc, self.nodes.jr510.sd_host) {
                     (Some(found), _) => found,
