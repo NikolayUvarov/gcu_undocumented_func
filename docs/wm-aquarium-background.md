@@ -73,7 +73,9 @@ transport are not runtime prerequisites for this background.
   its beam. It lies along the floor in every camera mode, behind fish, food
   and the reef nearer than it, shows on black water too, comes in by degrees
   near the camera and fades into the fog faster than the sand. Its strength
-  follows the palette.
+  follows the palette. At the maintainer's word (2026-12-13, 000-APP-0189)
+  its light at the foot is two thirds of what it was at first and its edge
+  more gradual, a fifth wider, in both palettes.
 - The scene's workload has three controls of its own (requested 2026-12-12,
   000-APP-0180), apart from each other and from the intelligence's settings;
   none turns inference on. `aquarium-fish-cap` (**Fish at most**) is `auto`,
