@@ -63,6 +63,12 @@ impl Grid {
         true
     }
 
+    /// Whether `put` at (col, row) and `z` would draw: the cell is on the grid and nothing as near is there.
+    #[inline]
+    pub fn takes(&self, col: i64, row: i64, z: F) -> bool {
+        col >= 0 && row >= 0 && col < self.cols as i64 && row < self.rows as i64 && z < self.depth[row as usize * self.cols + col as usize]
+    }
+
     pub fn cell(&self, col: usize, row: usize) -> Option<&Cell> { (col < self.cols && row < self.rows).then(|| &self.cells[row * self.cols + col]) }
 
     /// Every colour times `k` (Q16): the brightness setting, or the dimmed corner under the clock.
