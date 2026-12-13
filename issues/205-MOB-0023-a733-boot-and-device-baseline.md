@@ -477,3 +477,12 @@ reach it. The candidate clips the body, feelers and bite crumbs at
 0.015 units, independently of the reef. It leaves the simulation alone.
 See the [APP review request](requests-APP.md) for 000-APP-0190 and
 000-APP-0173. The previous board run predates this correction.
+
+On the x86 development host, replaying the native desktop aquarium
+with seed 2026, default settings except FishEye motion, 430 by 90 cells
+and 50 ms steps reproduced the gap in both lenses. From 54.00 s through
+54.35 s the old renderer drew zero cells of the nearby shrimp in each
+frame. At fb5d40d5d it drew 69–80 in normal and 52–77 in fisheye. At
+54.40 s the fourth bite replaced the animal with the first crumb in
+both. The bite times matched. This is a renderer replay, independent
+of the HDMI observation in Ubuntu.
