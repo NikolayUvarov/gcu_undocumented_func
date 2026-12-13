@@ -93,7 +93,7 @@ On release **202612130657**, exact `main` **7ffb81e37** (built on LEG9 from `cla
 
 ## Related
 
-[100004-MOB-0002](../issues/100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0007](../issues/100004-MOB-0007-the-axp313a-pmic.md), [100004-MOB-0008](../issues/100004-MOB-0008-memory-and-ipc-on-the-boards.md), [100004-PRT-0014](../issues/100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md) (the kernel leaving EL2, in `main`; no longer a block).
+[100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0007](../issues/100004-MOB-0007-the-axp313a-pmic.md), [100004-MOB-0008](../issues/100004-MOB-0008-memory-and-ipc-on-the-boards.md), [100004-PRT-0014](../issues/100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md) (the kernel leaving EL2, in `main`; no longer a block).
 
 ## Resolution
 

@@ -46,6 +46,10 @@ MOB's `rtc` now drives the H5's and the H616's RTC, given their node's compatibl
 
 On release **202612130657**, exact `main` **7ffb81e37** (built on LEG9 from `claude/100004-MOB-zero3-devices` at that commit), Effector operation `20261213065834.711858282_001120` (slot A confirmed, B fallback); boot log collected by Effector (33848 bytes, SHA-256 `27735e305a6a83fac55b97f1bdd9905d0f0f160c7d48ea19bc0ae994e2611204`); the maintainer's Orange Pi Zero 3, its card, U-Boot SPL/U-Boot 2026.10 and TF-A BL31 v2.15.0 by the console's banner: `[RTC] allwinner,sun50i-h616-rtc: ITS 32 KHZ FROM THE RC CALIBRATED AGAINST THE 24 MHZ CRYSTAL (K 426.309 …)`, `IT HOLDS 2026-12-13 07:01:15 UTC, SET SINCE ITS POWER CAME`; `timed` then set it from four servers that agreed, two by NTS (`[RTC] SET BY PID 27`). The Zero Plus2's half is the H5's lead session's run.
 
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`), the H5's half: `[RTC] allwinner,sun50i-h5-rtc: ITS 32 KHZ FROM THE 32768 HZ CRYSTAL`, `IT HOLDS 2026-12-13 08:53:33 UTC, SET SINCE ITS POWER CAME`, then `SET BY PID 29` (`timed`, 4 of 4 servers agreeing, 1 by NTS) and `check`'s `the RTC advances: 1 s in 1.20 s`. The Zero 3's half is its session's.
+
 ## Related
 
 - 100004-MOB-0016: the boards' clock, `rtc`'s part.

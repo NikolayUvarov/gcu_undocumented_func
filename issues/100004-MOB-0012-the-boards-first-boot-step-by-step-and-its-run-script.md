@@ -49,4 +49,4 @@ The boards' first boots (100004-MOB-0002, 0003) are to need only a card written 
 
 ## Related
 
-[100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done), [100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md), [100004-MOB-0011](100004-MOB-0011-the-boards-word-in-build-and-write.md), [100000-EFF-0026](100000-EFF-0026-serial-ports-through-effector.md), [800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.md), [docs/remote-serial.md](../docs/remote-serial.md).
+[100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done), [100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md), [100004-MOB-0011](100004-MOB-0011-the-boards-word-in-build-and-write.md), [100000-EFF-0026](100000-EFF-0026-serial-ports-through-effector.md), [800-LNK-0043](800-LNK-0043-effector485-a-line-without-link.md), [docs/remote-serial.md](../docs/remote-serial.md).

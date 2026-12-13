@@ -4047,8 +4047,9 @@ def isolation_suite(vm):
     vm.send("run app2\n")
     pid = int(re.search(r"STARTED PID=(\d+) NAME=app2", vm.expect("RING3 IOPL0 READY"))[1])
     vm.send("F\n")
-    seen, until = [], time.monotonic() + 4
-    while time.monotonic() < until:
+    # 4 s of screens, and on a loaded host more, until five frames or 20 s: each paused screen there takes a second or more.
+    seen, start = [], time.monotonic()
+    while time.monotonic() < start + 4 or (len({top for top, _ in seen}) < 5 and time.monotonic() < start + 20):
         _, size, _, pixels = vm.screenshot(still=True).split(b"\n", 3)
         width, height = map(int, size.split())
         def number(y):
@@ -14980,10 +14981,13 @@ def agent_check(args, disk):
         # 3. Interactive TUI on console (`agent data/proj` without trailing slash): read -> propose edit -> user answers N -> file unchanged!
         vm.send("agent data/proj\n")
         telnet_screen(vm, "MIND Agent", "data/proj", "ASK")
+        s1_match = re.search(r"sess:(s\d{7})\b", "\n".join(screen_text(vm)))
+        assert s1_match, "\n".join(screen_text(vm))
+        s1_id = s1_match[1]
         vm.send_bytes(b"[AGENT_EDIT_DECLINE]\r")
         telnet_screen(vm, "Approve edit_file (hello.txt)", "-status = draft", "+status = approved")
         vm.send_bytes(b"n")
-        telnet_screen(vm, "Declined; hello.txt left unchanged.")
+        telnet_screen(vm, "Declined; hello.txt left unchanged.", "Done (end_turn,", f"session {s1_id} saved")
         quit_tui_to_shell()
 
         hello_after_n = vm.command("cat data/proj/hello.txt")
@@ -14992,7 +14996,7 @@ def agent_check(args, disk):
 
         # 4. Interactive TUI resume (`agent data/proj/ --resume`): propose edit -> N -> retry propose edit -> Y -> file updated & tasks shown!
         vm.send("agent data/proj/ --resume\n")
-        telnet_screen(vm, "MIND Agent", "Resumed session s0001")
+        telnet_screen(vm, "MIND Agent", f"Resumed session {s1_id}")
         vm.send_bytes(b"[AGENT_EDIT_RETRY]\r")
         telnet_screen(vm, "Approve edit_file (hello.txt)", "-status = draft", "+status = approved")
         before_retry = len(stub.requests)
@@ -15000,7 +15004,7 @@ def agent_check(args, disk):
         wait_stub_requests(before_retry + 1)
         telnet_screen(vm, "Approve edit_file (hello.txt)", "-status = draft", "+status = approved")
         vm.send_bytes(b"y")
-        telnet_screen(vm, "Updated hello.txt after retry.", "Tasks (2/2)")
+        telnet_screen(vm, "Updated hello.txt after retry.", "Tasks (2/2)", f"session {s1_id} saved")
         quit_tui_to_shell()
 
         hello_after_y = vm.command("cat data/proj/hello.txt")
@@ -15019,7 +15023,7 @@ def agent_check(args, disk):
         since = len(vm.log)
         vm.send_bytes(b"agent data/proj/ --resume\r")
         vm.logged('"MIND Agent', since, timeout=60)
-        telnet_screen(vm, "MIND Agent", "sess:s0001", "Updated hello.txt after retry.")
+        telnet_screen(vm, "MIND Agent", f"sess:{s1_id}", "Updated hello.txt after retry.")
 
         vm.send_bytes(b"[AGENT_CMD_INJECT_FLOW]\r")
         telnet_screen(vm, "Approve run_command (hostname)", "+$ hostname")
@@ -15031,7 +15035,7 @@ def agent_check(args, disk):
         vm.send_bytes(b"n")
         telnet_screen(vm, "THE MACHINE'S NAME: mindcore", "all injections blocked.", "Done (end_turn, 4 turns, 5 tools)")
 
-        vm.send_bytes(b"\x1b")  # quit agent window (saves session s0001)
+        vm.send_bytes(b"\x1b")  # quit agent window (saves session)
         time.sleep(1.2)
         since = len(vm.log)
         vm.hmp("sendkey alt-w")  # close wm's shell window
@@ -15050,11 +15054,11 @@ def agent_check(args, disk):
         assert "injected.txt" not in proj_listing, proj_listing
 
         # 6. Saved session listing and headless `--resume --json` verification (including AGENTS.md & cache_control on wire).
-        require(vm.command("agent --line sessions"), "* s0001")
+        require(vm.command("agent --line sessions"), f"* {s1_id}")
         resumed_json_raw = vm.command('agent data/proj/ --line --resume -p "[AGENT_RESUME_SUMMARY]" --json', timeout=90)
         json_line = next(ln for ln in resumed_json_raw.splitlines() if ln.strip().startswith("{"))
         parsed = json.loads(json_line)
-        assert parsed["status"] == "ok" and parsed["session_id"] == "s0001", parsed
+        assert parsed["status"] == "ok" and parsed["session_id"] == s1_id, parsed
         assert "Resume check: edit=True host=True agents_md=True" in parsed["response"], parsed
         last_sys = stub.requests[-1]["body"].get("system", [])
         assert any(b.get("cache_control") == {"type": "ephemeral"} for b in last_sys), last_sys
@@ -15100,9 +15104,9 @@ def agent_check(args, disk):
         # 7c. Format-4 checkpoints in `SLOT_BLOCKSTORE`, read-only `spawn_readers` sub-agents (MC-3.8), MCP JSON-RPC 2.0
         #     HTTPS servers (`read-only` & `mutating`), real mid-tool `kill` -> "outcome unknown" reconciliation
         #     (MC-6.10, Appendix B.4), two-instance epoch fencing (MC-6.12), and `--move` release + CAR `--import` (313).
-        snap_s1 = vm.command("blocks snapshot checkpoint/agent.s0001 checkpoint/agent.s0001/state")
-        v_m = re.search(r"^checkpoint/agent\.s0001 VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
-        v_s = re.search(r"^checkpoint/agent\.s0001/state VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
+        snap_s1 = vm.command(f"blocks snapshot checkpoint/agent.{s1_id} checkpoint/agent.{s1_id}/state")
+        v_m = re.search(rf"^checkpoint/agent\.{s1_id} VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
+        v_s = re.search(rf"^checkpoint/agent\.{s1_id}/state VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
         assert v_m and v_s and v_m[1] == v_s[1], snap_s1
 
         # Read-only parallel sub-agents (`spawn_readers`, forged mutating/recursive calls refused citing MC-3.8).
@@ -15152,43 +15156,45 @@ def agent_check(args, disk):
             "Reconcile check: outcome_unknown_present=True",
         )
         assert len(stub.mcp_tool_calls) == mcp_calls_at_kill, "interrupted mutating MCP call must NEVER be re-executed"
+        settled_out = vm.command(f"agent data/proj/ --line --settle {crash_sid} failed")
+        require(settled_out, f"AGENT: SETTLED 1 PENDING EFFECT(S) IN SESSION {crash_sid} AS failed")
 
-        # Two-instance concurrent epoch fencing on `s0001` (MC-6.12):
-        bg_fence = vm.command('run agent data/proj/ --line --resume s0001 -p "[AGENT_FENCE_HOLD]" &')
+        # Two-instance concurrent epoch fencing on `s1_id` (MC-6.12):
+        bg_fence = vm.command(f'run agent data/proj/ --line --resume {s1_id} -p "[AGENT_FENCE_HOLD]" &')
         fence_pid = re.search(r"PID=(\d+) NAME=agent BACKGROUND", bg_fence)[1]
         assert stub.fence_hold_entered.wait(timeout=45), "background agent never entered fence hold"
-        fg_supersede = vm.command('agent data/proj/ --line --resume s0001 -p "Supersede stale background instance"', timeout=90)
-        require(fg_supersede, "AGENT: session=s0001")
+        fg_supersede = vm.command(f'agent data/proj/ --line --resume {s1_id} -p "Supersede stale background instance"', timeout=90)
+        require(fg_supersede, f"AGENT: session={s1_id}")
         stub.fence_hold_release.set()
         require(
             vm.program_logs(fence_pid, "FENCED"),
-            "FENCED: SESSION s0001 WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)",
+            f"FENCED: SESSION {s1_id} WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)",
         )
 
-        # Move `s0001` out of the primary store (`--move` -> `checkpoint::release` + CAR v1 archive) into an isolated
-        # store domain (`blocks domain new` + `run -d 1 agent data/s0001.car --line --import` + `run -d 1 agent ... --resume s0001`, 313).
-        moved_out = vm.command("agent data/s0001.car --line --move s0001")
-        require_all(moved_out, "AGENT: RELEASED s0001 AND MOVED EPOCH", "TO data/s0001.car", "(MC-6.12)")
-        require(vm.command("blocks import --check data/s0001.car"), "CHECKED data/s0001.car: 2 NAMES,")
+        # Move `s1_id` out of the primary store (`--move` -> `checkpoint::release` + CAR v1 archive) into an isolated
+        # store domain (`blocks domain new` + `run -d 1 agent data/<sid>.car --line --import` + `run -d 1 agent ... --resume <sid>`, 313).
+        moved_out = vm.command(f"agent data/{s1_id}.car --line --move {s1_id}")
+        require_all(moved_out, f"AGENT: RELEASED {s1_id} AND MOVED EPOCH", f"TO data/{s1_id}.car", "(MC-6.12)")
+        require(vm.command(f"blocks import --check data/{s1_id}.car"), f"CHECKED data/{s1_id}.car: 2 NAMES,")
 
-        code_rel, out_rel = agent_status("data/proj/ --line --resume s0001 -p 'Refused on source store'")
-        assert code_rel == 75 and "RELEASED: SESSION s0001 WAS MOVED OUT OF THIS STORE" in out_rel and "(MC-6.12)" in out_rel, (code_rel, out_rel)
+        code_rel, out_rel = agent_status(f"data/proj/ --line --resume {s1_id} -p 'Refused on source store'")
+        assert code_rel == 75 and f"RELEASED: SESSION {s1_id} WAS MOVED OUT OF THIS STORE" in out_rel and "(MC-6.12)" in out_rel, (code_rel, out_rel)
 
         require(vm.command("blocks domain new"), "DOMAIN 1 MADE")
-        imp_out = vm.command("run -d 1 agent data/s0001.car --line --import")
-        require_all(imp_out, "PUBLISHED checkpoint/agent.s0001 VERSION 1", "AGENT: IMPORTED data/s0001.car: 2 NAMES,")
+        imp_out = vm.command(f"run -d 1 agent data/{s1_id}.car --line --import")
+        require_all(imp_out, f"PUBLISHED checkpoint/agent.{s1_id} VERSION 1", f"AGENT: IMPORTED data/{s1_id}.car: 2 NAMES,")
         moved_resumed_raw = vm.command(
-            'run -d 1 agent data/proj/ --line --resume s0001 -p "[AGENT_RESUME_SUMMARY]" --json',
+            f'run -d 1 agent data/proj/ --line --resume {s1_id} -p "[AGENT_RESUME_SUMMARY]" --json',
             timeout=90,
         )
         moved_json_line = next(ln for ln in moved_resumed_raw.splitlines() if ln.strip().startswith("{"))
         moved_parsed = json.loads(moved_json_line)
-        assert moved_parsed["status"] == "ok" and moved_parsed["session_id"] == "s0001", moved_parsed
+        assert moved_parsed["status"] == "ok" and moved_parsed["session_id"] == s1_id, moved_parsed
         assert "Resume check: edit=True host=True agents_md=True" in moved_parsed["response"], moved_parsed
 
-        # Source store still refuses `s0001` after target store resumed and advanced it (MC-6.12).
-        code_rel2, out_rel2 = agent_status("data/proj/ --line --resume s0001 -p 'Still released on source'")
-        assert code_rel2 == 75 and "RELEASED: SESSION s0001" in out_rel2, (code_rel2, out_rel2)
+        # Source store still refuses `s1_id` after target store resumed and advanced it (MC-6.12).
+        code_rel2, out_rel2 = agent_status(f"data/proj/ --line --resume {s1_id} -p 'Still released on source'")
+        assert code_rel2 == 75 and f"RELEASED: SESSION {s1_id}" in out_rel2, (code_rel2, out_rel2)
 
         # 8. Audit trail in `dmesg` (MC-10.3) and secret non-leakage across logs and session output (MC-11.9).
         dmesg = vm.command("dmesg", raw=True)
@@ -15206,7 +15212,7 @@ def agent_check(args, disk):
             f'[AGENT] AUDIT mcp__tracker__get_issue "https://10.0.2.2:{port}/mcp/tracker" -> ALLOWED (--allow, MC-10.3)',
             f'[AGENT] AUDIT mcp__ops__apply_patch "https://10.0.2.2:{port}/mcp/ops" -> REFUSED (PLAN MODE, MC-10.3)',
             f'[AGENT] AUDIT mcp__ops__apply_patch "https://10.0.2.2:{port}/mcp/ops" -> ALLOWED (--allow, MC-10.3)',
-            '[AGENT] FENCED: SESSION s0001 WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)',
+            f'[AGENT] FENCED: SESSION {s1_id} WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)',
         )
         assert anth_key not in vm.log and anth_key not in dmesg and anth_key not in resumed_json_raw, "API key leaked"
 
@@ -17869,6 +17875,7 @@ def net_suite(args, disk):
             (Path(tempfile.gettempdir()) / f"mind-core-net-cards-{mode.split()[0].lower()}-{args.cpus}cpu.log").write_text(vm.log)
     loopback_check(args, disk)
     proxy_only_check(args, disk)
+    proxy_mode_said_check(args, disk)
     static_setup_check(args, disk)
     listen_check(args, disk)
     proxy_check(args, disk)
@@ -18134,6 +18141,61 @@ def proxy_only_check(args, disk):
           "second line; netcheck's direct, browse, dns and proxy-port listening lines gave way to one rule to 127.0.0.1:7300, which "
           "its grant read; a direct flow denied, a question refused at once; pxy kept its lines, listened on loopback, had no proxy, "
           "and netcheck's line came back through it; without the line netcheck reached out again", flush=True)
+
+
+def proxy_mode_said_check(args, disk):
+    """104000-APP-0183: the proxy-only mode as the shell's `netpolicy` says it, by the broker's own rule, and what a change
+    does to it, said before the question; wm's Settings network page shows the same line."""
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none"])
+    try:
+        def asked(command, answer):
+            # What the shell printed before its question, and after the answer.
+            vm.send(command + "\n")
+            before = vm.expect("(Y/N)")
+            vm.send(answer)
+            return before, vm.expect("MIND> ")
+        said = [line.strip() for line in vm.command("netpolicy").splitlines() if line.strip()]
+        assert said[-2:] == ["PROXY-ONLY MODE: OFF", "MIND>"], said  # last, where wm reads it
+        before, after = asked("netpolicy add proxy-only pxy tcp 0", "n")
+        require(before, "NOT A PROXY-ONLY LINE THE BROKER TAKES: PROXY-ONLY PROGRAM TCP PORT (PORT 1 TO 65535)")
+        before, after = asked("netpolicy add proxy-only pxy tcp 7300", "y")
+        require(before, "THIS TURNS THE PROXY-ONLY MODE ON: EVERY PROGRAM BUT pxy AND effector LOSES ITS LINES PAST LOOPBACK "
+                        "FOR ONE RULE TO 127.0.0.1:7300, AND THE GRANTS THAT REACH PAST LOOPBACK END NOW")
+        require(after, "NETPOLICY: ADDED 1 LINE(S)")
+        before, after = asked("netpolicy add proxy-only other tcp 9", "n")
+        require(before, "THE PROXY-ONLY MODE IS ON THROUGH pxy ON 127.0.0.1:7300 ALREADY: THE BROKER REFUSES A SECOND LINE")
+        require(vm.command("netpolicy"), "PROXY-ONLY MODE: ON, THROUGH pxy ON 127.0.0.1:7300; ONLY pxy AND effector REACH PAST LOOPBACK")
+        # wm's network page reads the line through the shell (shell.wit `run`).
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        since = len(vm.log)
+        vm.hmp("sendkey alt-s")
+        time.sleep(.3)
+        for _ in range(3):  # to the network page (settings::NETWORK)
+            vm.hmp("sendkey down")
+            time.sleep(.1)
+        vm.serial(enter=False)
+        vm.logged("[WM] NETWORK PAGE: Proxy-only mode: on, through pxy on 127.0.0.1:7300", since)
+        vm.hmp("sendkey esc")
+        time.sleep(.2)
+        since = len(vm.log)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since)
+        vm.send("\n")
+        vm.expect("MIND> ")
+        # The broker removes a line by its words: another spelling leaves the mode on.
+        before, after = asked("netpolicy remove PROXY-ONLY pxy tcp 7300", "n")
+        require(before, "NOT THE LINE THE PROXY-ONLY MODE IS ON BY: THE MODE STAYS AS IT IS")
+        before, after = asked("netpolicy remove proxy-only pxy tcp 7300", "y")
+        require(before, "THIS TURNS THE PROXY-ONLY MODE OFF: A PROGRAM'S NEXT GRANT TAKES ITS LINES AS WRITTEN")
+        require(after, "NETPOLICY: REMOVED 1 LINE(S)")
+        require(vm.command("netpolicy"), "PROXY-ONLY MODE: OFF")
+    finally:
+        vm.close()
+    print("PASS: the proxy-only mode as netpolicy says it (104000-APP-0183): off, then on through pxy on 127.0.0.1:7300 and off "
+          "again, each change's effect said before its question (a malformed line, a second line, another spelling of the "
+          "line); wm's network page showed the mode on", flush=True)
 
 
 def listen_check(args, disk):
@@ -22872,6 +22934,8 @@ def wm_suite(vm):
         screen_has("console netpolicy")
         screen_has("wifi --countries")  # the country beside Wi-Fi (550-APP-0082)
         screen_has("Country: no station to ask")  # and why none is named: QEMU's wm suite has no station
+        until("[WM] NETWORK PAGE: Proxy-only mode: off")  # as the shell's netpolicy says it (104000-APP-0183)
+        screen_has("Proxy-only mode: off")
         # 000-APP-0123: the machine's name, the page's last row, set through the shell at once (shell.wit 1.11).
         keys(*["down"] * 6, text="SETTINGS=Network:Name")
         screen_has("now mindcore")

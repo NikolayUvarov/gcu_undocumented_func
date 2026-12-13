@@ -1,6 +1,6 @@
 # 100004-MOB-0013 — The boards' platform profiles as skeletons, every line "not tested"
 
-**Type:** profile · **Owner:** `MOB` · **Priority:** P2 · **Status:** in progress (2026-11-26: the skeletons written; every line waits for a run on its board) · **Blocked by:** the boards' first boots ([100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done)); the bench's board and its components named ([issues-human, section 14](../issues-human/README.md#14-the-two-allwinner-boards-on-the-bench)) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-9.1, MC-12.1, MC-12.3
+**Type:** profile · **Owner:** `MOB` · **Priority:** P2 · **Status:** in progress (2026-11-26: the skeletons written; every line waits for a run on its board) · **Blocked by:** the boards' first boots ([100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done)); the bench's board and its components named ([issues-human, section 14](../issues-human/README.md#14-the-two-allwinner-boards-on-the-bench)) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-9.1, MC-12.1, MC-12.3
 
 **Asked by:** the kernel session (`requests-MOB.md`, request 2's item 4), turned by the maintainer's word of 2026-11-26 into the bench board's profile: «MOB будет делать работу на стенде - это не телефон, а плата разработки с добавленными компонентами». The PinePhone's profile (`aarch64/PinePhone-0`, [100000](100000-a-phone-the-pinephone-first.md)'s stage 6) waits for the phone.
 
@@ -24,4 +24,4 @@ A profile states what MIND Core is, guarantees and does not claim on one platfor
 
 ## Related
 
-[100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done), [100004-MOB-0012](100004-MOB-0012-the-boards-first-boot-step-by-step-and-its-run-script.md), [docs/profile/aarch64](../docs/profile/aarch64/README.md), [100000](100000-a-phone-the-pinephone-first.md) (stage 6).
+[100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done), [100004-MOB-0012](100004-MOB-0012-the-boards-first-boot-step-by-step-and-its-run-script.md), [docs/profile/aarch64](../docs/profile/aarch64/README.md), [100000](100000-a-phone-the-pinephone-first.md) (stage 6).

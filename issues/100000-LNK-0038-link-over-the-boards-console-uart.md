@@ -1,6 +1,6 @@
 # 100000-LNK-0038 — `link` over the board's console UART, so that `effector485` reaches the PinePhone
 
-**Type:** service, tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress (2026-11-10) · **Blocked by:** — ([100000-KRN-0221](../issues-done/100000-KRN-0221-init-starts-uart-serial-for-link.done), `init`'s part, done); for the board runs, [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md) and [0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done) · **Main task:** [100000](100000-a-phone-the-pinephone-first.md), [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-6.1, MC-12.3, MC-12.4
+**Type:** service, tool · **Owner:** `LNK` · **Priority:** P1 · **Status:** in progress (2026-11-10) · **Blocked by:** — ([100000-KRN-0221](../issues-done/100000-KRN-0221-init-starts-uart-serial-for-link.done), `init`'s part, done); for the board runs, [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done) and [0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done) · **Main task:** [100000](100000-a-phone-the-pinephone-first.md), [800](800-mind-link.md) · **Constitution:** MC-2.3, MC-6.1, MC-12.3, MC-12.4
 
 Numbered from the kernel session's request of 2026-11-08 in `requests-LNK.md`.
 

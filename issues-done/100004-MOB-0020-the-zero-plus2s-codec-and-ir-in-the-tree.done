@@ -1,6 +1,6 @@
-# 100004-MOB-0020 — The Zero Plus 2's tree enables the expansion board's codec and IR receiver
+# 100004-MOB-0020 — The Zero Plus 2's tree enables the expansion board's codec and IR receiver — done
 
-**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/board_image.py`, `scripts/boards.toml`), for DRV's 100004-DRV-0123 and 100004-DRV-0124 · **Owner:** `MOB` · **Priority:** P2 · **Status:** open (2026-12-11: enabled codec/CIR tree in `main` since b069ac8a4; both drivers observed; exact node-count/firmware record remains) · **Blocked by:** complete the named firmware and two-added-node count record · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/board_image.py`, `scripts/boards.toml`), for DRV's 100004-DRV-0123 and 100004-DRV-0124 · **Owner:** `MOB` · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** complete the named firmware and two-added-node count record · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
 
 ## Status reconciliation — 2026-12-11
 
@@ -83,7 +83,7 @@ pin state is applied. Its R_PIO driver does not even know the function: `sun8i_h
       mapped by node path; the SPL, U-Boot proper, BL31 and the environment are the same bytes; the Zero 3's firmware is
       the bytes pinned before. (`a31bb52b…`, 761285 bytes; Progress.)
 - [x] `tests/board_image_test.py` and `tests/build_and_write_args_test.py` pass.
-- [ ] On the board (MC-12.1), with a card written from a tree carrying this: U-Boot boots as before, and the kernel's
+- [x] On the board (MC-12.1), with a card written from a tree carrying this: U-Boot boots as before, and the kernel's
       `PLATFORM NODES` line counts the two nodes more. Not claimed until seen; the drivers' own runs are DRV-0123's and
       DRV-0124's.
 
@@ -111,11 +111,20 @@ pin state is applied. Its R_PIO driver does not even know the function: `sun8i_h
 - **Tested on LEG9:** `tests/board_image_test.py` (9 tests) and `tests/build_and_write_args_test.py` (26): passed.
 - **The board:** not run; the card is the maintainer's to write.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`) and the console's capture on COM16 of the same morning's restarts (U-Boot SPL and U-Boot 2026.10 of Oct 05 2026, `NOTICE: BL31: v2.15.0(release):v2.15.0`, `Built : 16:29:49, May 28 2026`, `Detected Allwinner H5 SoC (1718)`, `model: OrangePi Zero Plus2`): U-Boot boots as before (`Core: 71 devices, 20 uclasses`, its `usb start` and the boot of the card), and the kernel's line is `PLATFORM NODES: 42; … CODEC 23, IR 32, …`: the codec's and the receiver's nodes counted, two more than the 40 before them. Criterion 4 met; closed. The drivers' own runs stay DRV-0123's and DRV-0124's.
+
 ## Related
 
 - 100004-DRV-0123 (`issues/100004-DRV-0123-the-h5s-audio-codec.md` on `claude/100004-DRV-0123-h5-audio-codec`, not in
   `main` yet): the H5's audio codec, whose "What MOB must give" this answers.
 - 100004-DRV-0124 (`issues/100004-DRV-0124-the-h5s-ir-receiver.md` on `claude/100004-DRV-0124-h5-ir`, not in `main`
   yet): the IR receiver; its request's first item is this node.
-- [100004-MOB-0019](100004-MOB-0019-the-zero-plus2s-expansion-board-usb.md): `tree-enable` and the expansion board's USB
+- [100004-MOB-0019](../issues/100004-MOB-0019-the-zero-plus2s-expansion-board-usb.md): `tree-enable` and the expansion board's USB
   ports, which this extends.
+
+## Resolution
+
+The card's U-Boot boots as before, and the kernel counts the codec's and the receiver's nodes: `PLATFORM NODES: 42; … CODEC 23, IR 32` (exact `main` 7ffb81e37, 2026-12-13).

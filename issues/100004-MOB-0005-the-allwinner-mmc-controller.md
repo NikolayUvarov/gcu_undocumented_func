@@ -1,6 +1,6 @@
 # 100004-MOB-0005 — The Allwinner MMC controller: the microSD on both boards, the H5's eMMC
 
-**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-11-29: the Zero 3 reads and writes its card) · **Blocked by:** for a run on a board, `init`'s part, asked of `KRN` (below); a board that boots: [0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done) did on 2026-11-29 (a card of `fast-test`), [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md) not yet · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the phone's microSD and eMMC) · **Constitution:** MC-1.5, MC-2.3, MC-4.1, MC-12.1, MC-12.3
+**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-13: the H5's eMMC identified and read only on a bench release, nothing written; init's part asked of KRN; the test partition's write waits for the maintainer's word) · **Blocked by:** for a run on a board, `init`'s part, asked of `KRN` (below); a board that boots: [0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done) did on 2026-11-29 (a card of `fast-test`), [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done) not yet · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the phone's microSD and eMMC) · **Constitution:** MC-1.5, MC-2.3, MC-4.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -176,6 +176,16 @@ The driver needs no ABI call that does not exist: one node's registers (`PLATFOR
   - the same on the H5;
   - a release taken up from a slot: these cards have no slots;
   - the H5's eMMC.
+
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+**The H5's eMMC identified and read, nothing written.** On bench release **202612130947** (`claude/MOB-h5-bench-1213` 5d56be108: exact `main` 7ffb81e37 with the eMMC branch, the DRV-0125 loop and the DRV-0124 volume keys), slot B confirmed (the driver's commits 8420222b9 and fb317fc0b, and init's bench-only 2a715393b, which starts `sunxi_mmc#1` on mmc2 always `ro` and in no list of the system's disks):
+- U-Boot left mmc2 `CLKCR 0x00010000 (DIVIDER 0), WIDTH 2` (eight lines), `NTSR 0x00000000` (the old timing mode), `GCTRL 0xa0000000`, `TMOUT 0xffffff40`. The first bench release (202612130903) took NTSR 0 for an unclocked controller and drove nothing; fb317fc0b keeps the old mode instead.
+- `eMMC "8WPD3R" (MID 0x15, OID 0x00, BGA, REVISION 0.0, SERIAL 0x439d64fa, MADE 2017-03): 15269888 SECTORS (7456 MIB), SECTOR-ADDRESSED; EXT_CSD REV 7 (5.0), CARD_TYPE 0x57` (the rest of that line was cut by the log's 200-byte record; 6cd3a8336 splits it).
+- Sector 0: an MBR, disk signature 0, three entries: type 0B, active, 6873088 sectors from 8462336 (3356 MiB); type 06, 32768 sectors from 73728 (16 MiB); type 05 (extended), 8355840 sectors from 1. Sector 16: an Allwinner boot program (`eGON.BT0`). That is the vendor's Allwinner layout (boot0 at 8 KiB, a 16 MiB FAT boot resource, a FAT32 user area and an extended partition), most likely its Android; its files were not read.
+- No write, switch or erase command left the driver: its guard lets only CMD0, 1, 2, 3, 7, 8, 9, 13, 16, 17 and 18 through, and its block service answers every write `Range`.
+Criterion 2's first half (size and identity read) is met on the H5; its second half (a block written and read back in a test partition) waits for the maintainer's word on the vendor's system, as the brief says. `init`'s part is asked of `KRN` (the commit above is bench-only).
 
 ## Related
 

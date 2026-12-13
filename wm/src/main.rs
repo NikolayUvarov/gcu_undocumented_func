@@ -868,6 +868,16 @@ fn show_sound(settings: &mut wm::settings::Settings) -> bool {
     changed
 }
 
+// The shell's line on the proxy-only mode, which `netpolicy` prints last (104000-APP-0183); None without its commands,
+// an answer or the line.
+fn proxy_mode() -> Option<String> {
+    if !holds(SLOT_SHELL) { return None; }
+    let mut out = alloc::vec![0u8; 7000];
+    let n = mind::idl::wire::with_timeout(SHELL_MS, || mind::idl::shell::run(Endpoint(SLOT_SHELL), "netpolicy", &mut out)).ok()?.ok()?;
+    let text = core::str::from_utf8(&out[..n.min(out.len())]).ok()?;
+    text.lines().rev().map(str::trim).find(|l| wm::proxymode::parse(l).is_some()).map(String::from)
+}
+
 // The machine's name as the shell says it (shell.wit 1.11, 000-APP-0123); None without its commands or an answer.
 fn machine_name() -> Option<String> {
     if !holds(SLOT_SHELL) { return None; }
@@ -1453,6 +1463,13 @@ fn main(info: &'static BootInfo) {
                 if read != settings.country {
                     mind::println!("[WM] NETWORK PAGE: {}", wm::settings::country_line(read.as_ref()));
                     settings.country = read;
+                    relayout = true;
+                }
+                // And the proxy-only mode, as the shell's netpolicy says it (104000-APP-0183).
+                let said = proxy_mode();
+                if said != settings.proxy {
+                    mind::println!("[WM] NETWORK PAGE: {}", wm::proxymode::page_line(said.as_deref()));
+                    settings.proxy = said;
                     relayout = true;
                 }
             }

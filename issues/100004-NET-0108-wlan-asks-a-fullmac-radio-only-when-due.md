@@ -39,6 +39,11 @@ MOB timed `bcm_fmac`'s service loop on the Orange Pi Zero Plus2 during a downloa
 - [x] The QEMU suites that run `wlan` pass on both architectures (round 204's gate). QEMU has no FullMAC radio, so they show only that the SoftMAC path did not change.
 - [ ] On the H5 (MOB's run): far fewer `wlanfm` calls during a download, with no loss of throughput. Not claimed until seen.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`), during the 38.7 MB download of the next release (four minutes): `bcm_fmac`'s data path 17074 to 24010 calls a minute (11217 idle), `wlan`'s station 4550 to 8609 frames a minute, about 160 KB/s overall. The calls before this task were not counted on the same link, so "far fewer" is not shown; recorded as measured.
+
 ## Related
 
 - MOB's 100004-MOB-0022 (the H5's Wi-Fi fast enough for a release).

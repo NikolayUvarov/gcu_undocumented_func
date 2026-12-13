@@ -74,6 +74,10 @@ No tree in QEMU has such a node, so no line was printed and nothing changed ther
 
 On release **202612130657**, exact `main` **7ffb81e37** (built on LEG9 from `claude/100004-MOB-zero3-devices` at that commit), Effector operation `20261213065834.711858282_001120` (slot A confirmed, B fallback); boot log collected by Effector (33848 bytes, SHA-256 `27735e305a6a83fac55b97f1bdd9905d0f0f160c7d48ea19bc0ae994e2611204`); the maintainer's Orange Pi Zero 3, its card, U-Boot SPL/U-Boot 2026.10 and TF-A BL31 v2.15.0 by the console's banner: `DEVICE TREE: THE FIRMWARE LEFT THE EHCI AT 0x5200000 RUNNING: HALTED`, `… THE OHCI AT 0x5200400 RUNNING (HCCA AT 0xbbf31f00): PUT IN USBRESET`, then `FRAMES: 82032 KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY`; `usb_host` then found `OHCI 0 … HCCONTROL 00000003` (HCFS 0: USBRESET, not operational). The same lines on exact main 1ce4c4de3 (release 202612071701, 2026-12-07). Criterion 3 met for the Zero 3; criterion 4 is the Zero Plus2's run (the H5's lead session).
 
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`), criterion 4: `THE FIRMWARE LEFT THE EHCI AT 0x1c1a000 RUNNING: HALTED` and `THE FIRMWARE LEFT THE OHCI AT 0x1c1a400 RUNNING (HCCA AT 0x59f55400): PUT IN USBRESET`, the same for 0x1c1c000/0x1c1c400 and 0x1c1d000/0x1c1d400, before `FRAMES: 100424 KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY`; `usb_host` then finds each OHCI as `HCCONTROL 00000003` (reset). Criterion 3 is the Zero 3's.
+
 ## Related
 
 - 100004-KRN-0301: the boot-services memory joins the frame pool.

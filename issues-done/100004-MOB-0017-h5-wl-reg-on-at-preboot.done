@@ -1,6 +1,6 @@
-# 100004-MOB-0017 — The H5's U-Boot powers the Wi-Fi module: WL_REG_ON (PA9) high at preboot
+# 100004-MOB-0017 — The H5's U-Boot powers the Wi-Fi module: WL_REG_ON (PA9) high at preboot — done
 
-**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-12-11: firmware change in `main` since ce6751a4d; radio answers observed; exact PA9 preboot-line record remains) · **Blocked by:** capture the named PA9 preboot line with its card/firmware identity · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`) · **Owner:** `MOB` · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** capture the named PA9 preboot line with its card/firmware identity · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
 
 ## Status reconciliation — 2026-12-11
 
@@ -64,17 +64,26 @@ plan step 4) that MOB's card U-Boot sets it at preboot for now; the kernel's own
       `CONFIG_PREBOOT="gpio set PC12; gpio set PC13; usb start"`.
 - [x] `tests/board_image_test.py` checks the entry's `preboot-high`, its refusals and `--shell`'s `PREBOOT_HIGH`, and
       passes with `tests/build_and_write_args_test.py` and the rest of `scripts/host_tests.sh`.
-- [ ] On the board (MC-12.1), with a card written from a tree carrying this: U-Boot's console shows
+- [x] On the board (MC-12.1), with a card written from a tree carrying this: U-Boot's console shows
       `gpio: pin PA9 (gpio 9) value is 1` after the LEDs' lines, and `bcm_fmac` gets the module's answer to CMD5
       (100004-MOB-0015's run). Not claimed until seen.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+In the console's capture on COM16 of the same morning's restarts (U-Boot SPL and U-Boot 2026.10 of Oct 05 2026, `NOTICE: BL31: v2.15.0(release):v2.15.0`, `Built : 16:29:49, May 28 2026`, `Detected Allwinner H5 SoC (1718)`, `model: OrangePi Zero Plus2`): after `gpio: pin PL10 (gpio 234) value is 1` and `gpio: pin PA17 (gpio 17) value is 1`, U-Boot printed `gpio: pin PA9 (gpio 9) value is 1`, then `starting USB...`; on release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`) `bcm_fmac` got the module's answer to CMD5 (`SDIO CARD: MANFID 0x02d0:0xa9a6, 2 FUNCTIONS, CCCR REVISION 0x32`). The card's firmware is the one with PA9 (its banner is the same build as every boot since 2026-11-30). Criterion 5 met; closed.
+
 ## Related
 
-- [100004-MOB-0014](../issues-done/100004-MOB-0014-the-cards-u-boot-lights-the-status-led.done): the LEDs' preboot this
+- [100004-MOB-0014](100004-MOB-0014-the-cards-u-boot-lights-the-status-led.done): the LEDs' preboot this
   extends.
 - 100004-MOB-0015 (the driver, on `claude/100004-MOB-0015-h5-wifi`) and
-  [100004-KRN-0306](100004-KRN-0306-init-starts-bcm-fmac-on-the-h5s-mmc1.md) (`init` starts it).
-- [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md): the masked write, for the kernel to set the
+  [100004-KRN-0306](100004-KRN-0306-init-starts-bcm-fmac-on-the-h5s-mmc1.done) (`init` starts it).
+- [100004-KRN-0305](../issues/100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md): the masked write, for the kernel to set the
   pin from `mmc-pwrseq` later, when this preboot's pin can go.
-- [100004-PRT-0019](../issues-done/100004-PRT-0019-the-status-led-blinks-with-the-tick.done): the kernel's flip of the status LED on the same
+- [100004-PRT-0019](100004-PRT-0019-the-status-led-blinks-with-the-tick.done): the kernel's flip of the status LED on the same
   port.
+
+## Resolution
+
+The card's U-Boot prints `gpio: pin PA9 (gpio 9) value is 1` after the LEDs' lines, and `bcm_fmac` gets the AP6212's answer to CMD5 (console capture and exact `main` 7ffb81e37, 2026-12-13).

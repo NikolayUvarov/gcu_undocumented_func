@@ -1,6 +1,6 @@
-# 000-APP-0178 — `wm` starts by itself after a restart, when its owner says so
+# 000-APP-0178 — `wm` starts by itself after a restart, when its owner says so — done
 
-**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** in progress (2026-12-11): written, with host tests; the QEMU display and wm suites pass on x86-64; in `main` since 2026-12-12 (707b0e9d5); DRV's check on the MacBook or the Ryzen to come · **Blocked by:** — · **Asked by:** the maintainer, through DRV (`APP/2026-12-11T2026Z-DRV-the-maintainer-asks-wm-to-start-by-itself-after-a-restart.md` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`shell/`, `wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Asked by:** the maintainer, through DRV (`APP/2026-12-11T2026Z-DRV-the-maintainer-asks-wm-to-start-by-itself-after-a-restart.md` on `internal-dev-messages`) · **Roadmap:** track G · **Constitution:** MC-5.1, MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -47,8 +47,22 @@ The maintainer asks what is needed so that `wm` starts by itself after a restart
   - `init` restarting the shell gave it the screen back and started no second one.
 - the wm suite on x86-64 passed at 2bfca711c. It now expects `desktop = off` in the line `wm` logs, which made it fail at 0794e34bd, and checks the `At boot` row: on, the file says `desktop = on` and the row is ticked on the screen; then off.
 
-What remains is DRV's check on the MacBook or the Ryzen, asked on `internal-dev-messages` (`DRV/2026-12-11T2054Z-APP-wm-at-each-boot-is-000-app-0178.md`).
+DRV's check on the MacBook or the Ryzen was asked on `internal-dev-messages` (`DRV/2026-12-11T2054Z-APP-wm-at-each-boot-is-000-app-0178.md`); MOB made it on the Ryzen (below).
+
+## Resolution
+
+`desktop = on | off` in `data/wm.conf`, the Screen page's `At boot` row (`wm/src/background.rs`, `wm/src/settings.rs`), and the shell's start of `wm` at console 1 after `autorun.msh` at the first start of a boot (`shell/src/desktop.rs`, `shell/src/desktopctl.rs`), in `main` since 2026-12-12 (707b0e9d5). Host tests in `tests/shell_host.rs` and `tests/wm_host.rs`; the QEMU display suite's `autorun_check` and the wm suite's `At boot` row, both passed on x86-64 on i9.
+
+**On the Ryzen** (MOB, `APP/2026-12-13T0859Z-MOB-ryzen-start-and-a733-phases.md` on `internal-dev-messages`, recorded in [205-MOB-0023](../issues/205-MOB-0023-a733-boot-and-device-baseline.md) at f24179cff): release 202612130732, slot B confirmed. MOB set `desktop = on` in `data/wm.conf` on the MIND USB stick before the second boot. The Settings row itself was not used on the machine; the QEMU wm suite checks it. The system log held the three lines:
+
+```
+15.862 [SHELL] AUTORUN ENDED OK
+15.866 [SHELL] data/wm.conf SAYS DESKTOP = ON: WM STARTS AT THE FIRST CONSOLE, AS TYPED THERE
+15.919 [SHELL] WM (PID 50) STARTED AT BOOT
+```
+
+The owner saw the aquarium moving, and the compositor took wm's desk over both screens at 15.980 s. The black capture of that desk is the kernel track's (`requests-KRN.md`, "The screenshot while a desk is lent").
 
 ## Related
 
-[000-APP-0079](000-APP-0079-the-shells-start-script.md), [000-APP-0106](000-APP-0106-the-shell-survives-a-caller-that-gave-up.md), [docs/msh.md](../docs/msh.md).
+[000-APP-0079](../issues/000-APP-0079-the-shells-start-script.md), [000-APP-0106](../issues/000-APP-0106-the-shell-survives-a-caller-that-gave-up.md), [docs/msh.md](../docs/msh.md).
