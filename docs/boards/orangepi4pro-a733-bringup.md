@@ -15,13 +15,13 @@ EHCI serial, a normal network Effector session and native NVMe remain open.
 ## Hardware and local evidence, 2026-12-13
 
 [Trial 11](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md#native-trial-11-on-the-orange-pi-4-pro-2026-12-13)
-at `2787405d717d` remains the last hardware result. It reached the desktop
+at `2787405d717d` preceded trial 12. It reached the desktop
 on eight CPUs. The HYM8563 supplied UTC over R_TWI2 before DHCP. Ethernet
 negotiated 1000 Mbit/s and returned 30/30 pings after registration. The
 Live heartbeat reached the server. Remote operations were unavailable.
 Booting a RAM volume through firmware did not exercise the native SSD path.
 
-### Candidate 12, local only
+### Trial 12 build and host checks
 
 - `codex/205-MOB-0023-a733-nvme-live` at `faf8de82947c75dad508cd8fbae73cbfdf9cfd41`
   joined the previous RTC work, the desktop optics, the retained PCIe
@@ -33,7 +33,7 @@ Booting a RAM volume through firmware did not exercise the native SSD path.
   fixtures. Compared all 159 payloads and eight configuration files after
   packaging. Relative to trial 11 only the two network benchmark grants
   were removed. The policy still says `agent off`. Neither storage write
-  word is present. No slot or disk was changed on the board.
+  word is present. The physical run is recorded separately below.
 - The aarch64 build, x86-64 kernel build and kernel budget check passed.
   The host ran 294 Rust tests in 18 groups and two extra tests using both
   private device trees. Those tests use model register reads. They select
@@ -53,17 +53,53 @@ Booting a RAM volume through firmware did not exercise the native SSD path.
   and 11 OHCI host tests when applied to an isolated copy. It is excluded
   from candidate 12 pending DRV review.
 
+### Trial 12 on the board and return to Ubuntu
+
+**Ubuntu is the default.** Use a fresh one-shot command for each MIND
+boot. Staging an image in `MIND-RESERVED` does not select it. The SD
+wrapper clears the request and checks the readback before starting UEFI.
+Keep both Ubuntu installations and their boot configuration intact.
+
+- The installed SD wrapper SHA-256 was
+  `7a4975a7fe7a1ed5f9944224f81412cca5069d8b7344d9dc94f563924a5c1b94`.
+  The firmware uImage was
+  `856589050d262da0b7dbb55dcaa329f0d0a595f62073fb5e84e45c5551689eb7`
+  and the NVMe EFI launcher was
+  `585a56e49531f839ca790a8bc900911f85c2db7395f04e6977954cf5a697c46d`.
+  The 109 MiB image above, seeded locally, was read back in full from
+  NVMe partition 3 before requesting one boot with `E`. Slot A reported
+  `ff566705dea9ac4a` and 58 checked images. The Live volume ran from RAM.
+- At 0.148 s the A733 kernel reported 1f6d:abcd, link up, 01:00.0
+  10ec:5765, class 010802, BAR0 0x22100000 and Command 0x106. After
+  parking bus mastering and masking INTx it refused the handoff at
+  0x22100014, value 0x460001, fault 0, ESR 0. The NVMe enable bit was
+  still set. The check stopped before reading CSTS. The kernel kept 40
+  boot-services ranges and init started no NVMe driver. No controller
+  reset, native capacity measurement or native sector comparison.
+- The SD driver reported 63272960 sectors in read-only mode. HYM8563
+  supplied UTC at 6.277 s. Init was ready at 6.316 s. Link up at 7.950 s
+  (1000 Mbit/s full duplex), DHCP at 18.356 s, 30/30 echoes after DHCP
+  (2.178/7.440/14.188 ms min/mean/max). At 22.650 s the server awaited
+  activation. Operations used the xHCI CH340 cable.
+- The compositor reported 3440×1440. The aquarium reached travel, fish
+  view and the next anemone. Three minute windows counted 705, 553 and
+  637 background frames. At 233 s all eight CPUs still reported online.
+  This does not qualify sustained performance or display hotplug.
+- Cable reboot 12931 returned to Ubuntu on microSD. The flag held 512
+  zero bytes. The SD boot scripts, firmware, device trees, EFI launcher,
+  partition layout and first MiB of the SSD matched the preflight. All
+  167 original files matched the ISO. Only `MIND/RANDOM` and `MIND/REACHED`
+  were additional files. The aquarium, video and ConfigAgent services
+  were running with zero restarts.
+
 ### Next native read
 
-Capture a Linux reference for the entire first MiB in the approved test
-window. The recorded digest of LBA 1 alone covers only 512 bytes.
-Compare the primary driver's sectors 0–2047, controller, read-only policy
-and size against the reference. Keep firmware, tree, kernel and image
-hashes with the log. A PCIe refusal, active firmware queues or a missing
-controller must leave the shell and cable usable. Do not reset the SSD to
-force a result. A separate run without the SSD needs a boot source that
-does not depend on the SSD. Cold Ethernet, EHCI serial, sustained native
-storage and rollback still require distinct tests.
+Agree on the shutdown of enabled firmware queues with KRN and PRT before
+changing ownership. Preserve refusal on a failure. Compare the primary
+driver's sectors 0–2047, controller, read-only policy and size against a
+fresh Linux reference. A separate run without the SSD needs a boot source
+independent of it. Cold Ethernet, EHCI serial, sustained native storage
+and rollback still require distinct tests.
 
 ## Observed Linux baseline
 

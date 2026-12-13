@@ -75,12 +75,20 @@ vendor boot package or SPI region is written by this preparation tool.
 
 The wrapper reads a 512-byte `state` file in `/boot/mind-a733/`. Initial byte
 `W` requests a watchdog-only experiment; `E` requests the firmware; anything
-else starts the saved `ubuntu.scr`. Before either experiment, the wrapper
-writes zero to that byte through `ext4write` and reads it back. Failure to
-consume the flag refuses the experiment. A watchdog-only trial waits 24 s
-for a 16 s V103 system reset. If it returns, `F` is written to the state file
-and Ubuntu starts. The watchdog and ext4 write behavior require an actual
-board run before this recovery mechanism can be called tested.
+else starts the saved `ubuntu.scr`. The wrapper clears a recognized request
+and verifies a full 512-byte readback with a zero first byte **before**
+loading the firmware or DTB. A missing or invalid input then falls back to
+Ubuntu without retrying MIND when the input becomes valid. If the state
+cannot be written or verified, Ubuntu starts without an experiment. A
+failed write can leave the request on disk. Check the state in Ubuntu
+before rebooting in that case.
+
+A watchdog-only trial waits 24 s for a 16 s V103 system reset. If it
+returns, the script writes `F` and starts Ubuntu. Run
+`python3 -B tools/a733_firmware/test_trial.py` for the host checks. They
+exercise the generated script with simulated U-Boot commands. Trial 12
+on hardware used the earlier wrapper, which checked the firmware and DTB
+before clearing the request.
 
 `probe/` is a separate, experimental AArch64 EFI application. It expects
 `BOARD.DTB`, a preallocated 64 KiB `TRIAL.LOG`, and `TRIAL.MODE` on its own
