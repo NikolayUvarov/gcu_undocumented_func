@@ -116,7 +116,7 @@ fn no_controller_access_before_radio_and_shared_reset_ownership() {
     ] {
         assert_eq!(discover(&mut s, &mut t, setup), Err(error));
     }
-    for card_base_hz in [0, 399_999, 204_000_001, 400_000_000, u64::MAX] {
+    for card_base_hz in [0, 399_999, 102_400_001, 200_000_000, 204_000_000, 400_000_000, u64::MAX] {
         assert_eq!(discover(&mut s, &mut t, Setup { card_base_hz, ..SETUP }), Err(Start::Clock));
     }
     assert_eq!((s.reads, s.writes), (0, 0));
@@ -141,13 +141,19 @@ fn no_reset_or_command_when_the_host_is_busy_or_unrecognized() {
 
 #[test]
 fn discovery_stays_on_one_line_and_at_identification_speed_through_both_cis_reads() {
-    for hz in [400_000, 400_001, 12_000_000, 24_000_000, 200_000_000, 204_000_000] {
+    for (hz, expected) in [(400_000, 0), (400_001, 1), (800_001, 2), (12_000_000, 29),
+                           (24_000_000, 59), (100_000_000, 249), (102_400_000, 255)] {
         let faults = model::Faults { base_hz: Some(hz), ocr: Some(0x0030_0000), ..Default::default() };
         let (mut s, mut t) = port(faults);
         assert_eq!(discover(&mut s, &mut t, Setup { card_base_hz: hz, ..SETUP }), Ok(D80 { wlan: 1, bsp: 2 }));
         assert_eq!(s.model.card.cccr[2], 0);
         assert_eq!((s.model.imask, s.model.dmac), (0, 0));
-        assert!(s.model.seen.iter().all(|c| c.width == 0 && (100_000..=400_000).contains(&c.hz)));
+        let d = (s.model.latched & host::DIVIDER) as u64;
+        assert_eq!(d, expected);
+        let shared_hz = if d == 0 { hz } else { hz / (2 * d) };
+        assert!((100_000..=400_000).contains(&shared_hz));
+        assert!((100_000..=400_000).contains(&hz.div_ceil(d + 1)));
+        assert!(s.model.seen.iter().all(|c| c.width == 0 && c.hz == shared_hz));
         let cmds = &s.model.seen;
         assert_eq!(cmds[0].arg, sdio::direct(true, 0, false, sdio::IO_ABORT, sdio::RESET));
         assert!(cmds[1..].iter().all(|c| matches!(c.index, 0 | 3 | 5 | 7) || c.index == 52 && c.arg >> 28 == 0));

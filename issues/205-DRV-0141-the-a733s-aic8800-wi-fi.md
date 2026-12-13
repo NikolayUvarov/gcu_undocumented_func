@@ -66,6 +66,15 @@ one line and identification speed for both CIS reads. Selection includes
 the common SDIO reset. No rail operation, function enable, CMD53,
 firmware, boot-image change or association is part of this model.
 
+The input rate is the effective card rate with CLKCR divider zero,
+after any SDR prescaling. The v5p3x SD model divides that by `d + 1`.
+The shared SDIO model divides by `2d` for positive dividers. With a
+12 MHz input, the previous divider 15 gave 750 kHz in the first model.
+Use 29 to stay within 400 kHz under both models. The eight-bit field
+now limits the input to 102.4 MHz. Refuse higher rates before any
+controller access. Confirm the SDC1 rate and divider on the board
+before connecting this code to init.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
