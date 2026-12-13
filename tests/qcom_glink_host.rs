@@ -294,3 +294,68 @@ fn glink_intent_reuse_request_and_chunked_transfer() {
     assert_eq!(modem.poll_one(&mut modem_link).unwrap(), Some(Event::ChannelClosed { lcid: md_ipc }));
     assert_eq!(ap.poll_one(&mut ap_link).unwrap(), Some(Event::ChannelClosed { lcid: ap_ipc }));
 }
+
+#[test]
+fn glink_handles_iid_zero_35_remote_intents_and_rpm_feat_zero() {
+    // Models JR510 hardware observations (w4w5-live):
+    // 1. RPM replies CMD_VERSION(1, feat=0) and CMD_VERSION_ACK(1, feat=0), yet link must remain intentless.
+    let ram = build_jr510_rpm_ram();
+    let fifos = glink_rpm::parse_toc(&ram).unwrap();
+    let mut ap_link = glink_rpm::open_link(ram.clone_handle(), Bell::new()).unwrap();
+    let (mut rpm_link, _) = peer_link(ram.clone_handle(), fifos.tx, fifos.rx, glink_rpm::RPM_TX_RESERVE);
+    let mut ap: Glink<512> = Glink::new(true);
+    ap.start(&mut ap_link).unwrap();
+    // Raw RPM writes VERSION(1, 0) and VERSION_ACK(1, 0).
+    let mut raw = [0u8; 16];
+    raw[0..2].copy_from_slice(&glink::CMD_VERSION.to_le_bytes());
+    raw[2..4].copy_from_slice(&1u16.to_le_bytes());
+    raw[8..10].copy_from_slice(&glink::CMD_VERSION_ACK.to_le_bytes());
+    raw[10..12].copy_from_slice(&1u16.to_le_bytes());
+    rpm_link.tx.write(&mut rpm_link.shm, &raw);
+    assert_eq!(ap.poll_one(&mut ap_link).unwrap(), None);
+    assert_eq!(ap.poll_one(&mut ap_link).unwrap(), Some(Event::VersionReady { version: 1, features: 0 }));
+    let ch = ap.open_channel(&mut ap_link, rpm::CHANNEL_NAME.as_bytes()).unwrap();
+    // Raw RPM replies OPEN_ACK(ch) and OPEN(1, "rpm_requests\0").
+    let mut open_ack = [0u8; 8];
+    open_ack[0..2].copy_from_slice(&glink::CMD_OPEN_ACK.to_le_bytes());
+    open_ack[2..4].copy_from_slice(&ch.to_le_bytes());
+    rpm_link.tx.write(&mut rpm_link.shm, &open_ack);
+    let mut open_cmd = [0u8; 24];
+    open_cmd[0..2].copy_from_slice(&glink::CMD_OPEN.to_le_bytes());
+    open_cmd[2..4].copy_from_slice(&1u16.to_le_bytes());
+    open_cmd[4..8].copy_from_slice(&13u32.to_le_bytes());
+    open_cmd[8..21].copy_from_slice(b"rpm_requests\0");
+    rpm_link.tx.write(&mut rpm_link.shm, &open_cmd);
+    let _ = ap.poll_one(&mut ap_link).unwrap();
+    assert_eq!(ap.poll_one(&mut ap_link).unwrap(), Some(Event::ChannelOpened { lcid: ch }));
+    // Still intentless: send succeeds with zero remote intents offered.
+    assert_eq!(ap.send(&mut ap_link, ch, b"vote"), Ok(()));
+
+    // 2. Modem offers 35 intents starting at iid=0 (JR510 offers 31 at open, first iid=0).
+    let mem = Mem::new(4096);
+    let ap_tx = Fifo { tail: 0, head: 4, data: 64, length: 1024 };
+    let ap_rx = Fifo { tail: 8, head: 12, data: 64 + 1024, length: 1024 };
+    let mut ap_l = Link { shm: mem.clone_handle(), rx: ap_rx, tx: ap_tx, reserve: 16, door: Bell::new() };
+    let (mut md_l, _) = peer_link(mem.clone_handle(), ap_tx, ap_rx, 16);
+    let mut ap2: Glink<2048> = Glink::new(false);
+    let mut md2: Glink<2048> = Glink::new(false);
+    ap2.start(&mut ap_l).unwrap();
+    md2.start(&mut md_l).unwrap();
+    for _ in 0..8 { let _ = md2.poll_one(&mut md_l).unwrap(); let _ = ap2.poll_one(&mut ap_l).unwrap(); }
+    let c_ap = ap2.open_channel(&mut ap_l, b"IPCRTR").unwrap();
+    let _c_md = md2.open_channel(&mut md_l, b"IPCRTR").unwrap();
+    for _ in 0..8 { let _ = md2.poll_one(&mut md_l).unwrap(); let _ = ap2.poll_one(&mut ap_l).unwrap(); }
+    // Inject raw CMD_INTENT with iid=0..35 from modem (rcid=1).
+    for iid in 0u32..35 {
+        let mut pkt = [0u8; 16];
+        pkt[0..2].copy_from_slice(&glink::CMD_INTENT.to_le_bytes());
+        pkt[2..4].copy_from_slice(&1u16.to_le_bytes());
+        pkt[4..8].copy_from_slice(&1u32.to_le_bytes());
+        pkt[8..12].copy_from_slice(&(if iid == 0 { 0x40u32 } else { 0x200u32 }).to_le_bytes());
+        pkt[12..16].copy_from_slice(&iid.to_le_bytes());
+        md_l.tx.write(&mut md_l.shm, &pkt);
+        assert_eq!(ap2.poll_one(&mut ap_l).unwrap(), Some(Event::RemoteIntent { lcid: c_ap, iid, size: if iid == 0 { 0x40 } else { 0x200 } }));
+    }
+    // Sending a small 16-byte packet selects the smallest fitting intent (iid=0, size=0x40) cleanly!
+    assert_eq!(ap2.send(&mut ap_l, c_ap, b"small-packet-000"), Ok(()));
+}

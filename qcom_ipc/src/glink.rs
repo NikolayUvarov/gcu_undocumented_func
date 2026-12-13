@@ -28,7 +28,7 @@ pub const CMD_SIGNALS: u16 = 15;
 
 pub const MAX_CHANNELS: usize = 8;
 pub const MAX_NAME: usize = 32;
-pub const MAX_INTENTS: usize = 32;
+pub const MAX_INTENTS: usize = 64; // JR510 modem offers 31 IPCRTR intents immediately at open
 pub const DEFAULT_BUF: usize = 0x4400; // matches JR510 IPCRTR max intent (17408 bytes)
 
 /// Stock JR510 `IPCRTR` RX intent schedule: `(size, count)`.
