@@ -236,4 +236,4 @@ Nothing of `init`, `kernel/` or `common/abi.rs` changed. Nothing ran on a board.
 
 ## Related
 
-[100004](100004-two-allwinner-boards-before-the-phone.md), [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md) (the same shape of request, for EHCI), [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md), [100004-DRV-0067](100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.md), `rtl8168` (the same net.wit service).
+[100004](100004-two-allwinner-boards-before-the-phone.md), [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md) (the same shape of request, for EHCI), [100004-KRN-0304](../issues-done/100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.done), [100004-DRV-0067](100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.md), `rtl8168` (the same net.wit service).

@@ -195,8 +195,13 @@ from loss, firmware delay and scheduler delay. Source `9be2a3c4b` built for aarc
 `fast-test` `92e084856`. After publication, all 70 BCM cases (five new) and 20 SDIO cases passed on the own branch.
 The same driver was then deployed in combined source `51ea90c03`, confirmed H5 release 202612080419. Its minute counters are running; a 1 MiB delivery completed with its original digest in 7.368 s. This does not close the long-load or weak-link criteria: the deployed station still uses calls, and the successful 33 MB interrupted update is evidence of EFF-0037 resumption, not a radio fix. The measurement note gives the exact configuration and the mixed ping interval.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`) and the bench releases after it: three releases of 38.7 MB each downloaded over the AP6212's Wi-Fi and confirmed (08:44, 09:04 and 09:16 UTC, about four minutes each), with `wlan`'s minute lines at up to 8609 frames, **0 dropped**, the station's queue full at times (up to 2525 stops a minute, NET-0109) and drained. The weak-link frame ring is still not made; this is a strong link (channel 8, the access point in the same room).
+
 ## Related
 
 [100004-MOB-0015](../issues-done/100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.done) (`bcm_fmac`, `wlanfm.wit`),
-[100004-NET-0103](100004-NET-0103-a-fullmac-radio-that-wlan-drives.md) (`wlan`'s FullMAC side),
+[100004-NET-0103](../issues-done/100004-NET-0103-a-fullmac-radio-that-wlan-drives.done) (`wlan`'s FullMAC side),
 [100004](100004-two-allwinner-boards-before-the-phone.md).

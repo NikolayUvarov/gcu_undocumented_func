@@ -1,0 +1,36 @@
+# 100004-KRN-0318 — `init` gives `wlan` the client of `bcm_fmac` as its radio — done
+
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** 100004-NET-0103 (`wlan` over `wlanfm`), MOB's `bcm_fmac` server · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md), for 100004-NET-0103 and MOB's 100004-MOB-0015 · **Constitution:** MC-2.3, MC-3.1, MC-12.3
+
+## Problem
+
+100004-NET-0103 step 4: the H5's Wi-Fi is a FullMAC chip, which `bcm_fmac` is to serve over `idl/wlanfm.wit` 1.0, and `wlan` is to drive. `init` gave `bcm_fmac` no endpoint, started it last before the shell, after `wlan`, and `wlan` took only `wlanhw` radios.
+
+## Plan
+
+- **The endpoint:** `bcm_fmac` gets a server endpoint in `SLOT_SERVICE`.
+- **The order:** `bcm_fmac` is moved to just after `bcm_wifi` (`MOVED`), still past `vfs_server`, and `wlan` starts after it (`BEFORE`).
+- **The radio:** `bcm_fmac` joins `RADIOS`, after `bcm_wifi`, so `wlan` takes the first that runs, as before. A safe start leaves it out with the other radios.
+- **The kind:** `wlan` is started with the argument `fullmac` when its radio is a FullMAC one (`FULLMAC_RADIOS`), so it speaks `wlanfm` instead of `wlanhw`.
+- **No ABI change:** no boot image moves; `MOVED` changes only `init`'s start order.
+
+## Acceptance criteria
+
+- [x] Host test `services_host`: `bcm_fmac` just after `bcm_wifi`, before `wlan`, after `vfs_server`.
+- [x] `init` builds for both architectures.
+- [x] QEMU on both architectures: every suite that boots passes; `wlan` still takes `wlansim` (round 201's gate, 64 groups green on 423725cb41be).
+- [x] On the Zero Plus2, with `bcm_fmac`'s server and `wlan`'s FullMAC side: `wlan` started with `fullmac` over `bcm_fmac`, a scan through `wifi`, a join and a ping (MOB's run). Not claimed until seen.
+
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): `wlan` started with `fullmac` over `bcm_fmac` (`FULLMAC RADIO B0:F1:EC:60:6E:A0, 13 CHANNELS OF ITS OWN, 11 UNDER ITS LIMITS NOW`), joined CoolNet2 and took DHCP; `ping -c 20 192.168.2.1`: 19 of 20 answered. A scan through `wifi` (`run wifi scan` over the link) on bench release **202612130947** (`claude/MOB-h5-bench-1213` 5d56be108: exact `main` 7ffb81e37 with the eMMC branch, the DRV-0125 loop and the DRV-0124 volume keys), slot B confirmed, whose `wlan`, `bcm_fmac` and `wifi` are `main`'s unchanged: `[WIFI] SCAN: 5 NETWORKS`, CoolNet2 `-58 DBM WPA2 REMEMBERED JOINED` among them. Criterion 4 met; closed.
+
+## Related
+
+- 100004-KRN-0306: `bcm_fmac` as a boot service. 100004-KRN-0310: mmc1's clock.
+- 100004-NET-0103: `wlanfm.wit` 1.0 and `wlan`'s FullMAC side.
+
+## Resolution
+
+On the H5: `wlan` with `fullmac` over `bcm_fmac`, joined and pinged on exact `main` 7ffb81e37 (release 202612130843), and a scan through `wifi` (5 networks) on bench release 202612130947, whose `wlan`, `bcm_fmac` and `wifi` are `main`'s (2026-12-13). Every criterion met; the board run is under Progress.
