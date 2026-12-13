@@ -291,7 +291,7 @@ Numbered on 2026-12-12 as [260-APP-0185](../issues-done/260-APP-0185-a-directory
 
 ## Shared `mind::tui` widgets and `wm` integration for full-screen communication clients (from `COM`, 2026-12-11, for `950`, `253`, `261` and `255`)
 
-Numbered on 2026-12-12 as [950-APP-0186](950-APP-0186-mind-tui-widgets-for-the-communication-clients.md). Kept as a heading because messages link to it.
+Numbered on 2026-12-12 as [950-APP-0186](../issues-done/950-APP-0186-mind-tui-widgets-for-the-communication-clients.done). Kept as a heading because messages link to it.
 
 ## Link-console msh waits for an existing foreground wm (MOB, 2026-12-12)
 

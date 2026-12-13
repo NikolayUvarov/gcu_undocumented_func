@@ -1,6 +1,6 @@
 # 205-KRN-0350 — The A733's NVMe started read-only by init until a write is chosen
 
-**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-13, init policy implemented, board pending) · **Blocked by:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) (the NVMe reached at all) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-12.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-13, init policy implemented, board pending. MOB / Codex implements it on `codex/205-PRT-0023-a733-pcie-access`, from `main` e1dca7872; KRN reviews it when ready. DRV-0137 in main since 22a6170c8) · **Blocked by:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) (the NVMe reached at all) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-12.1, MC-12.3
 
 ## Problem
 
