@@ -1,6 +1,6 @@
 # 100005-DRV-0151 — A DWC2 host controller driver in usb_host, for the POCO C40's one USB port
 
-**Type:** driver · **Owner:** `DRV` (Claude session, for `MOB`) · **Priority:** P1 · **Status:** in progress (2026-12-13: the driver, its host tests, init's grant and the aarch64 build on the branch; not yet run on the phone) · **Blocked by:** the run on the phone (`MOB`, the maintainer's hands for the OTG adapter) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver · **Owner:** `DRV` (Claude session, for `MOB`) · **Priority:** P1 · **Status:** in progress (2026-12-13: the driver, its host tests, init's grant, the builds and the local CI on the branch, in the landing queue; not yet run on the phone, which needs the maintainer's hands) · **Blocked by:** the run on the phone (`MOB`, the maintainer's hands for the OTG adapter) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -33,7 +33,7 @@ MOB's request of 2026-12-12 (`DRV/2026-12-12T1213Z-MOB-poco-c40-usb-is-a-dwc2-ho
 - [x] Host tests against a register model of the core (`tests/usb_dwc2_host.rs`): set-up from what U-Boot leaves, refusals with nothing written, a low-speed keyboard on the port, a full-speed stick's bulk data with its toggles and a stall, a timeout that halts the channel, a CH340's polled bulk IN, a keyboard and a mouse behind a high-speed hub by split transactions with their start-splits in microframes 0-3, and a core of narrow transfer sizes.
 - [x] init's host tests (`tests/jr510_nodes_host.rs`): the DWC2 is ready only with U-Boot's mark, and its halt writes nothing to a core that does not read as a DWC2.
 - [x] `usb_host` and `init` build for x86_64 and aarch64.
-- [ ] The QEMU suites that run `usb_host` (x86 `usb`, `ehci`, `ohci`, `usbaudio`, `usbload`; aarch64 `usb`, `ehci`, `ohci`, `devicetree`) unchanged.
+- [x] The QEMU suites that run `usb_host` (x86 `usb`, `ehci`, `ohci`, `usbaudio`, `usbload`; aarch64 `usb`, `ehci`, `ohci`, `devicetree`) unchanged: LEG9's `scripts/ci_local.sh`, 2026-12-13, on 51f0c5690 (`main` merged): build x86 and aarch64, host tests, x86 keys/shell/tools and services/storage/audio, aarch64 programs/shell/four CPUs and the board under U-Boot, all PASS.
 - [ ] On the phone, with U-Boot's and MIND's build IDs: U-Boot's `usb tree` shows the adapter's devices; MIND's log shows the DWC2 set up and the devices enumerated.
 - [ ] On the phone: a USB keyboard types in MIND's shell, and a mouse moves.
 
@@ -43,3 +43,9 @@ MOB's request of 2026-12-12 (`DRV/2026-12-12T1213Z-MOB-poco-c40-usb-is-a-dwc2-ho
 - [100005-KRN-0361](100005-KRN-0361-the-jr510s-devices-in-init.md): init's nodes and grants for the phone.
 - 205-DRV-0136: the A733's DWC3 in front of xHCI, which does not apply here.
 - `usb_host/src/ehci.rs`, `usb_host/src/ohci.rs`: the buses this one follows.
+
+## Progress (2026-12-13)
+
+- `dwc2.rs` takes a high-speed OUT packet answered with NYET as progress (c57b76638); the model's case fails without it.
+- The local CI groups above pass on LEG9.
+- The phone run is prepared, not run: U-Boot with MOB-0040's mark (`u-boot.bin` c2974c4a…6550), `run-on-phone.sh --usbhost --swap`, and an autorun that prints the USB lines and then leaves the shell to the USB keyboard. The maintainer's steps are in `~/.local/share/mind-bench/asks/poco-usb-2026-12-13T1213Z.md` on LEG9.
