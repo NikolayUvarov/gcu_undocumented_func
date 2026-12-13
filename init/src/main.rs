@@ -28,6 +28,8 @@ mod a733_usb;
 mod jr510_nodes;
 #[path = "../../common/jr510_pmic.rs"]
 mod jr510_pmic;
+#[path = "../../common/sunxi_cpu_clock.rs"]
+mod sunxi_cpu_clock;
 mod hardware;
 mod legacy;
 mod safe;
@@ -169,6 +171,18 @@ const DISPLAY_THIRD_SCREEN: (usize, usize) = (0x240_0000, 0x140_0000);
 fn node_update(node: usize, offset: usize, mask: u32, value: u32) -> core::result::Result<u32, mind::sys::Error> {
     if hardware::never_lent(node) { mind::println!("[INIT] NODE {} IS NEVER WRITTEN: REFUSED", node); return Err(mind::sys::Error::Rights); }
     platform::node_update(node, offset, mask, value)
+}
+
+// The Zero 3's CPUs' clock, its source and the SID's speed grade in one line, from three reads that write nothing (100004-KRN-0372).
+fn cpu_clock_line(b: sunxi_cpu_clock::Binding) {
+    use sunxi_cpu_clock as c;
+    let read = || -> core::result::Result<(u32, u32, u32), mind::sys::Error> {
+        Ok((node_update(b.ccu, c::PLL_CPUX_CTRL, 0, 0)?, node_update(b.ccu, c::CPU_AXI_CFG, 0, 0)?, node_update(b.sid, c::SPEED_GRADE, 0, 0)? & c::SPEED_GRADE_MASK))
+    };
+    match read() {
+        Ok((pll, axi, grade)) => { let mut line = mind::util::FixedBuf::<320>::new(); let _ = c::line(&mut line, pll, axi, grade); mind::println!("[INIT] {}", line.as_str()); }
+        Err(e) => mind::println!("[INIT] THE CPUS' CLOCK NOT READ ({:?})", e),
+    }
 }
 
 struct Minted { slots: [usize; SPAWN_GRANTS_MAX], count: usize }
@@ -3311,6 +3325,8 @@ fn boot(info: &'static BootInfo) {
     }
     // The devices outside PCI init may lend, by their compatible strings (100000-KRN-0171).
     init.nodes = hardware::platform_nodes();
+    // The Zero 3's CPU clock, read with mask 0 and written nowhere (100004-KRN-0372, for MOB's 100004-MOB-0032).
+    if let Some(binding) = init.nodes.cpu_clock { cpu_clock_line(binding); }
     // The launch record, as the bootloader printed it on the serial line, into the system log (350-UPD-0004, MC-9.5).
     {
         let (launch, slot) = (&info.launch, &info.boot_slot);

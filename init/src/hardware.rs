@@ -224,6 +224,8 @@ pub struct Nodes {
     pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
     pub jr510: crate::jr510_nodes::Nodes,
+    /// The Zero 3's CCU and SID, for the CPUs' clock read at boot (100004-KRN-0372).
+    pub cpu_clock: Option<crate::sunxi_cpu_clock::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -309,6 +311,11 @@ pub fn platform_nodes() -> Nodes {
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
             jr510_refusals(&found.jr510, table.1.as_slice());
+            found.cpu_clock = match crate::sunxi_cpu_clock::find(&t, table.1.as_slice()) {
+                Ok(binding) => Some(binding),
+                Err(crate::sunxi_cpu_clock::Refusal::Board) => None,
+                Err(why) => { mind::println!("[INIT] THE CPUS' CLOCK NOT READ: THE {:?} IS NOT IN THE TABLE WITH ITS RANGE", why); None }
+            };
             for node in found.a733_ehci.into_iter().flatten() {
                 if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }
             }
