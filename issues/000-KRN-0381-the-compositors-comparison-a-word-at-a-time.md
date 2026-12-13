@@ -37,7 +37,7 @@ Either may follow if the hold stays long.
   - `screen` and the shadow share their alignment, so one pixel is taken alone at an odd start.
 - **`compositor/src/main.rs`:** the held copy calls it for each row.
 - **`tests/compositor_compare_host.rs`:** 4000 random rows match the pixel-wise copy's span and shadow, widths 0 to 69, both starts, valid and not.
-- **The compositor** builds for x86_64 and aarch64.
+- **The compositor** builds for x86_64 and aarch64. `x86: scheduling, isolation, heap` passed in the kernel session's container in 172 s: `the compositor copies whole frames: 404 screens, frames 13 to 208`.
 - **A first timing** in the kernel session's container (x86_64, an unchanged 3440x1440 frame): 2.22 ms a frame pixel-wise, 1.84 ms word-wise. That host is bound by its memory's bandwidth, about 40 MB read a frame. The A733's 37 to 40 ms hold is far from that bound, which is where fewer steps should show. Only MOB's run shows it (MC-12.1).
 
 ## Related
