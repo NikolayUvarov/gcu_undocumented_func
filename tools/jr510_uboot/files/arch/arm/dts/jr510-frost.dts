@@ -186,6 +186,17 @@
 		};
 	};
 
+	/*
+	 * The DSI host, a Synopsys DesignWare MIPI DSI, as the bootloader left it in video mode (the stock jr510_display.dtsi).
+	 * U-Boot has no driver for it. For MIND's pmic_keys, which writes only its generic packet FIFO: the panel's backlight
+	 * as DCS 0x51 on a short Power press (100005-DRV-0144, 100005-MOB-0043).
+	 */
+	dsi@30620000 {
+		compatible = "jlq,dw-mipi-dsi";
+		reg = <0x0 0x30620000 0x0 0x1000>;
+		status = "okay";
+	};
+
 	gpio@3450d000 {
 		compatible = "jlq,jr510-gpio";
 		reg = <0x0 0x3450d000 0x0 0x1000>;

@@ -79,7 +79,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
-    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
+    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight; polled",
     "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
@@ -1453,6 +1453,13 @@ impl Init {
                 grants.add(SLOT_DEV0, self.badged(&mut minted, "spmi_pmic", jr510_pmic::BADGE_KEYS)?, CLIENT);
                 grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
                 let _ = core::fmt::Write::write_str(&mut args, "qcom,spmi-pmic-arb slave=0 pon=0x800 vol-up=5");
+                // The DSI host's page, bound on its exact tuple and lent alone, for the panel's backlight on a short Power
+                // press (100005-MOB-0043, for DRV's 100005-DRV-0144): the driver writes only its packet FIFO, but the page
+                // is the whole host, MC-3.1's cost (the profile's).
+                if let Some(dsi) = self.nodes.jr510.dsi {
+                    grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, dsi, 0)?, 0);
+                    let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" backlight={}", jr510_nodes::BACKLIGHT_ON));
+                }
             }
             // The POCO C40's touch panel (100005-KRN-0361, made by MOB, for DRV's 100005-DRV-0145): ssi1's page
             // and the GPIO block's page, each bound on its exact tuple and lent alone; U-Boot opened ssi1's clocks and set

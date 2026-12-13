@@ -24,10 +24,14 @@ pub const SPMI: Tuple = Tuple { compatible: &["qcom,spmi-pmic-arb"], ranges: &[(
 pub const SSI1: Tuple = Tuple { compatible: &["jlq,jlq-spi"], ranges: &[(0x3410_2000, 0x1000)] };
 /// The AP's GPIO block, one page: the touch panel's select (GPIO 65) and interrupt (GPIO 9).
 pub const GPIO: Tuple = Tuple { compatible: &["jlq,jr510-gpio"], ranges: &[(0x3450_D000, 0x1000)] };
+/// The DSI host (a DesignWare MIPI DSI), one page: pmic_keys writes the panel's backlight through its packet FIFO.
+pub const DSI: Tuple = Tuple { compatible: &["jlq,dw-mipi-dsi"], ranges: &[(0x3062_0000, 0x1000)] };
 /// The tuples, in the order `find` numbers them.
-pub const TUPLES: [&Tuple; 5] = [&SD_HOST, &DWC2, &SPMI, &SSI1, &GPIO];
+pub const TUPLES: [&Tuple; 6] = [&SD_HOST, &DWC2, &SPMI, &SSI1, &GPIO, &DSI];
 /// The tuples whose page is lent alone: no other node's range may share it.
-const ALONE: [usize; 3] = [0, 3, 4];
+const ALONE: [usize; 4] = [0, 3, 4, 5];
+/// The level a short Power press lights the panel at (of 0x7FF): half of its range.
+pub const BACKLIGHT_ON: u16 = 0x400;
 /// The touch panel on ssi1 (a child: an address on the SPI bus, not the CPU's, so not in the kernel's table).
 pub const PANEL: &str = "novatek,NVT-ts-spi";
 /// The arbiter's ranges by index, as init lends them.
@@ -65,6 +69,7 @@ pub struct Nodes {
     pub spmi: Option<usize>,
     pub ssi1: Option<usize>,
     pub gpio: Option<usize>,
+    pub dsi: Option<usize>,
     /// ssi1's input clock in Hz, from its `clock-frequency`, when ssi1 is bound and has the panel as an enabled child: U-Boot
     /// writes both only after it opened ssi1's clocks and set its pins (`mind_touch`). None: nvt_ts is not started.
     pub touch_hz: Option<u32>,
@@ -82,7 +87,7 @@ impl Nodes {
         self.refused_count += 1;
     }
     fn bound(&mut self, kind: usize) -> &mut Option<usize> {
-        match kind { 0 => &mut self.sd_host, 1 => &mut self.dwc2, 2 => &mut self.spmi, 3 => &mut self.ssi1, _ => &mut self.gpio }
+        match kind { 0 => &mut self.sd_host, 1 => &mut self.dwc2, 2 => &mut self.spmi, 3 => &mut self.ssi1, 4 => &mut self.gpio, _ => &mut self.dsi }
     }
 }
 
@@ -138,7 +143,7 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Nodes {
         let Some(kind) = TUPLES.iter().position(|t| t.compatible[0].as_bytes() == record.compatible()) else { continue };
         let verdict = if !board { Err(Refusal::Board) } else { check(tree, &record, TUPLES[kind]) }
             .and_then(|()| {
-                // The microSD host's, ssi1's and the GPIO block's pages are lent alone: no other node's range may share them.
+                // The microSD host's, ssi1's, the GPIO block's and the DSI host's pages are lent alone: no other node's range may share them.
                 let page = record.regs[0][0];
                 let shared = ALONE.contains(&kind) && all().any(|(i, n)| i != index && ranges(&n).iter().any(|&[a, l]| meets(a, l, page)));
                 if shared { Err(Refusal::Neighbour) } else { Ok(()) }

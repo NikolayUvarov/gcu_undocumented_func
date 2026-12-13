@@ -53,6 +53,7 @@ fn spmi() -> N { n("spmi@21c40000", "qcom,spmi-pmic-arb", &[(0x21c40000, 0x1100)
 // ssi1 as U-Boot's ft_board_setup leaves it after `mind_touch` held: okay, its input clock, the panel a child.
 fn ssi1() -> N { N { clock: Some(80_000_000), panel: Some(("novatek,NVT-ts-spi", "okay")), ..n("spi@34102000", "jlq,jlq-spi", &[(0x34102000, 0x1000)]) } }
 fn gpio() -> N { n("gpio@3450d000", "jlq,jr510-gpio", &[(0x3450d000, 0x1000)]) }
+fn dsi() -> N { n("dsi@30620000", "jlq,dw-mipi-dsi", &[(0x30620000, 0x1000)]) }
 fn uart() -> N { n("serial@3450f000", "snps,dw-apb-uart\0ns16550a", &[(0x3450f000, 0x1000)]) }
 
 fn tree(root: &str, nodes: &[N]) -> Vec<u8> {
@@ -217,4 +218,17 @@ fn the_touch_buses_pages_are_lent_alone_and_exact() {
     }
     let found = discover(&tree("other,board", &[ssi1(), gpio()]));
     assert_eq!(refusals(&found), vec![(0, Board), (1, Board)]);
+}
+
+#[test]
+fn the_dsi_host_is_bound_alone_for_the_backlight() {
+    // 100005-MOB-0043: pmic_keys's backlight; the page lent alone, on its exact tuple.
+    let found = discover(&tree(ROOT, &[spmi(), dsi()]));
+    assert_eq!((found.spmi, found.dsi, found.refused_count), (Some(0), Some(1), 0));
+    let found = discover(&tree(ROOT, &[dsi(), n("x@30620800", "vendor,neighbour", &[(0x30620800, 0x100)])]));
+    assert_eq!((found.dsi, refusals(&found)), (None, vec![(0, Neighbour)]));
+    let mut wide = dsi(); wide.ranges = vec![(0x30620000, 0x2000)];
+    let found = discover(&tree(ROOT, &[wide]));
+    assert_eq!((found.dsi, refusals(&found)), (None, vec![(0, Ranges)]));
+    assert_eq!(jr510::BACKLIGHT_ON, 0x400);
 }
