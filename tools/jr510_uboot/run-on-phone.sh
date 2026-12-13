@@ -16,7 +16,7 @@
 #   --log               after the run, fetch MIND's log (100005-MOB-0031): the phone is restarted from the stock
 #                       fastboot into U-Boot, whose own fastboot sends the MIND-LOG blocks a warm reset kept in the
 #                       ramoops range (`fastboot get_staged`); it then returns to the stock fastboot. Implies
-#                       --gadget 20 unless --gadget is given. The text lands in the run's directory as mind-log.txt,
+#                       --gadget 60 unless --gadget is given (attaching to WSL takes 10-20 s). The text lands in the run's directory as mind-log.txt,
 #                       and what the RAM held from before the run (the last run's log) as previous-log.txt
 #   --stage             write nothing: send the volume to U-Boot's own fastboot, which boots it from RAM (needs a
 #                       vendor_boot_a written earlier with --gadget N)
@@ -67,7 +67,7 @@ while (($#)); do
     esac
 done
 [[ $LABEL =~ ^[A-Za-z0-9._-]+$ ]] || die "--label: letters, digits, . _ - only"
-((LOG)) && [[ -z $GADGET ]] && GADGET=20
+((LOG)) && [[ -z $GADGET ]] && GADGET=60
 GADGET="${GADGET:-0}"
 [[ $GADGET =~ ^[0-9]+$ ]] || die "--gadget: seconds"
 ((LOG && GADGET == 0)) && die "--log needs U-Boot's own fastboot: --gadget N with N > 0"
@@ -120,7 +120,12 @@ attach() {
 wait_fastboot() {
     local until=$((SECONDS + $1))
     while ((SECONDS < until)); do
-        if present && [[ "$(var product)" == "$2" ]]; then return 0; fi
+        if present; then
+            local product; product="$(var product)"
+            [[ $product == "$2" ]] && return 0
+            [[ $product != "${SEEN_PRODUCT:-}" ]] && echo "[$(date -u +%H:%M:%S)] fastboot answers, product '$product', not $2" >> "$OUT_LOG"
+            SEEN_PRODUCT="$product"
+        fi
         attach || true
         sleep 3
     done
