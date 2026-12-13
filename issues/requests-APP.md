@@ -327,3 +327,16 @@ composition and waiting in this mode and compare the same settings on the
 same board. Keep the default look and the user's explicit settings.
 The previous two-minute sample had different software. No single cause
 has been established. MOB can repeat the hardware measurement.
+
+## Softer pools on the aquarium floor (MOB, 2026-12-13)
+
+The maintainer reports overly bright patches on the seabed in MIND.
+For [000-APP-0179](../issues-done/000-APP-0179-light-where-a-beam-reaches-the-sand.done)
+and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), MC-12.1, MC-12.3.
+Please soften the pool contribution alone in wm/src/aquarium/draw.rs.
+Try about one third less peak added light with a gentler edge in both
+palettes. Keep the shafts, water, fish, sand texture and bright default
+unchanged. Keep the centre tracking the foot and the light breathing with
+the ray. Check overlapping pools, black water and a moving camera as well
+as the anemone and fish-eye views. Compare matching seeds and poses at
+3440x1440 and 2560x1600. This is independent of beam count and frame time.
