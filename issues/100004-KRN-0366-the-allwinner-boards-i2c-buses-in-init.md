@@ -1,6 +1,6 @@
 # 100004-KRN-0366 — The Allwinner boards' I2C buses in init: `sunxi_i2c` bound on the Zero 3's R_I2C and the H5's TWI0, and `axp_pmic` as its read-only client
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-13) · **Priority:** P2 · **Status:** open · **Blocked by:** the bus service and its interface (100004-MOB-0006, `sunxi_i2c` and `idl/i2c.wit` 1.0); the PMIC client (100004-MOB-0007) · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-13) · **Priority:** P2 · **Status:** in progress (2026-12-13: made by MOB on `claude/100004-MOB-0006-sunxi-i2c`, host tests) · **Blocked by:** the bus service and its interface (100004-MOB-0006, `sunxi_i2c` and `idl/i2c.wit` 1.0); the PMIC client (100004-MOB-0007) · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -93,3 +93,37 @@ As MOB's request sets it out; init's part only.
 - [205-KRN-0360](205-KRN-0360-a733s-r-twi2-in-init.md): the A733's R_TWI2, on the same service.
 - [100005-KRN-0361](100005-KRN-0361-the-jr510s-devices-in-init.md) and 205-KRN-0360: the same kind of delegation.
 - [104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.md): the other boot image waiting for a handoff number.
+
+## Progress (2026-12-13): made by MOB under this number, for KRN's review
+
+On `claude/100004-MOB-0006-sunxi-i2c`, after the service (100004-MOB-0006) and its client (100004-MOB-0007):
+
+- **`common/sunxi_twi_nodes.rs`:** the two profiles and their exact tuples. Each refusal is one reason, logged as `[INIT] I2C BUS BINDING REFUSED: …`, and it reaches no grant. The checks:
+  - the root's compatibles;
+  - the bus node's first compatible and its one range;
+  - `status = "okay"` exactly;
+  - its children's one cell;
+  - no other enabled node in the page, in the tree as in the kernel's table;
+  - clock and reset of the one controller at its address;
+  - the pin group's controller, pins and function;
+  - the Zero 3's one child, `x-powers,axp313a` at 0x36, or no child on the H5's header bus.
+
+  It ends with the masked writes, each read first, written only where needed, and checked after.
+- **init:**
+  - `sunxi_i2c`: its page, its endpoint and its arguments;
+  - `axp_pmic`: only on the Zero 3's binding while `sunxi_i2c` runs. It gets `sunxi_i2c`'s client badged `BADGE_AXP313A` and its own endpoint.
+- **Boot images** `sunxi_i2c` and `axp_pmic`, after `sunxi_ir` and before `spmi_pmic`:
+  - handoff 49: 63 images, `BootInfo` 1560 bytes;
+  - both configurable; `axp_pmic` needs `sunxi_i2c`;
+  - `qemu_smoke` expects neither on QEMU's machines.
+- **Host tests:**
+  - `tests/sunxi_twi_nodes_host.rs`, 6 tests on the boards' own trees and edits of them. They cover:
+    - each board's tuple accepted;
+    - the H5's tree refused until TWI0 is `okay`;
+    - 17 fields that differ, each refused with its reason;
+    - a shared page refused, while a disabled neighbour or the next page is not;
+    - the masked writes the list's, none where the bits are set, and a write that does not take refused.
+  - The badge refusals (condition 2) are in `tests/sunxi_i2c_host.rs`.
+  - Also `boot_abi_host` and `services_host`.
+
+No board run yet. Conditions 3 and 4 are to be shown on the boards and in the QEMU suites.
