@@ -235,7 +235,7 @@ class Catalog(unittest.TestCase):
         self.assertNotIn("preboot-high", board_image.entry("orangepi-zero3")["firmware"])
         # The H5's expansion board's USB ports, HCI2 and HCI3, set okay in its tree; the Zero 3's tree as U-Boot has it (100004-MOB-0019).
         # Its codec and IR receiver too, the receiver with PL11's group as its default pins (100004-MOB-0020).
-        self.assertEqual(board_image.entry("orangepi-zero-plus2")["firmware"]["tree-enable"], ["ehci2", "ohci2", "ehci3", "ohci3", "codec", "ir"])
+        self.assertEqual(board_image.entry("orangepi-zero-plus2")["firmware"]["tree-enable"], ["ehci2", "ohci2", "ehci3", "ohci3", "codec", "ir", "i2c0"])
         self.assertEqual(board_image.entry("orangepi-zero-plus2")["firmware"]["tree-pins"], {"ir": "r_ir_rx_pin"})
         self.assertNotIn("tree-enable", board_image.entry("orangepi-zero3")["firmware"])
         self.assertNotIn("tree-pins", board_image.entry("orangepi-zero3")["firmware"])
@@ -256,7 +256,7 @@ class Catalog(unittest.TestCase):
         for wrong in ('["PA9; reset"]', '["pa9"]', '"PA9"', '[9]'):
             with self.subTest(preboot_high=wrong), self.assertRaisesRegex(ValueError, "preboot-high is not a list of Allwinner pins"):
                 board_image.entry("orangepi-zero-plus2", self.variant('preboot-high = ["PA9"]', f"preboot-high = {wrong}"))
-        enabled = 'tree-enable = ["ehci2", "ohci2", "ehci3", "ohci3", "codec", "ir"]'
+        enabled = 'tree-enable = ["ehci2", "ohci2", "ehci3", "ohci3", "codec", "ir", "i2c0"]'
         for wrong in ('["ehci2; ohci2"]', '["&ehci2"]', '["2ehci"]', '["usb@1c1c000"]', '[""]', '"ehci2"', '[2]', '["ehci2", "ehci2"]'):
             with self.subTest(tree_enable=wrong), self.assertRaisesRegex(ValueError, "tree-enable is not a list of the tree's labels"):
                 board_image.entry("orangepi-zero-plus2", self.variant(enabled, f"tree-enable = {wrong}"))
