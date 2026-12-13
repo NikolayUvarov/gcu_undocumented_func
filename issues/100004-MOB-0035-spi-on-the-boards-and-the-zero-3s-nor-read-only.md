@@ -1,6 +1,6 @@
 # 100004-MOB-0035 — SPI on the Allwinner boards: `sunxi_spi`, `spi.wit` 1.0, and the Zero 3's NOR flash read only
 
-**Type:** driver (a bus service and its first client) · **Owner:** `MOB` · **Priority:** P2 · **Status:** in progress (2026-12-13: the service, its interface and the NOR reader, host tests) · **Blocked by:** [100004-KRN-0367](100004-KRN-0367-node-update-in-the-status-leds-bank.md) (SPI0's pins lie in the status LED's bank); init's part is [100004-KRN-0368](100004-KRN-0368-the-boards-spi-buses-in-init.md), delegated to MOB · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-2.3, MC-2.4, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver (a bus service and its first client) · **Owner:** `MOB` · **Priority:** P2 · **Status:** in progress (2026-12-13: read on the Zero 3; the H5's SPI1 left) · **Blocked by:** — ([100004-KRN-0367](../issues-done/100004-KRN-0367-node-update-in-the-status-leds-bank.done), in `main`); init's part is [100004-KRN-0368](100004-KRN-0368-the-boards-spi-buses-in-init.md), delegated to MOB · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-2.3, MC-2.4, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -68,3 +68,13 @@ The Zero 3 carries a 16 MiB SPI NOR flash on SPI0. Its contents need not be kept
   - each listed command refused with no register touched: 0x06, 0x02, 0x20, 0x52, 0xD8, 0x60, 0xC7, 0x01, 0x66, 0x99, and also 0x04, 0xB9;
   - an allowed byte followed by more than 5 bytes refused;
   - the chip select released at every end and every fault.
+
+## Progress (2026-12-13): the NOR read on the Zero 3
+
+- Release `202612131158` (`4297b6f63`; [evidence](../docs/profile/aarch64-orangepi-zero3/evidence.md)) opened SPI0's clocks and pins, through 100004-KRN-0367's narrower rule in the LED's bank.
+- It read: JEDEC ID 5E 40 18 (ZBIT, 16 MiB), SFDP 1.6, status 0x00, and the first 16 KiB (SHA-256 e76e8a68…; an eGON.BT0 header). The boot was confirmed.
+- Nothing but the five read commands can pass the bus for `spi_nor`'s badge.
+- **Left:**
+  - the H5's SPI1 on the header, when a module needs it;
+  - speeds above 1 MHz.
+
