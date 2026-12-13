@@ -36,6 +36,12 @@ pub fn kernel_owns(start: u64, end: u64) -> bool {
               else { at(board::get(&board::GICR), 0x2_0000 * cpus) || at(board::get(&board::GITS), 0x2_0000) };
     gic || at(board::get(&board::GICD), 0x1_0000) || at(board::get(&board::WATCHDOG), 0x20) || at(board::get(&board::STATUS_LED), 0x24) || super::pcicfg::ecam().is_some_and(|(from, to)| from < end && to > start)
 }
+/// Whether NODE_UPDATE's write of `mask` at `at` reaches what the kernel drives: in the status LED's bank only the LED's own
+/// bits and the data register (100004-KRN-0367), elsewhere `kernel_owns`'s registers whole.
+pub fn kernel_owns_bits(at: u64, mask: u32) -> bool {
+    let (led, pin) = (board::get(&board::STATUS_LED) as u64, board::get(&board::STATUS_PIN));
+    if led == 0 || at < led || at >= led + 0x24 { kernel_owns(at, at + 4) } else { mask & crate::nodes::sunxi_pin_bits((at - led) as usize, pin) != 0 }
+}
 /// Whether a node's line `n` is one the kernel can bind: a device line, SPI 0..15 (line n is interrupt 32 + n).
 pub fn node_line(line: u32) -> bool { (line as usize) < super::context::MSI_FIRST }
 /// Whether devices see what the caches hold; a device tree with no `dma-coherent` says no (100004-KRN-0304).
