@@ -76,5 +76,5 @@ plan step 4) that MOB's card U-Boot sets it at preboot for now; the kernel's own
   [100004-KRN-0306](100004-KRN-0306-init-starts-bcm-fmac-on-the-h5s-mmc1.md) (`init` starts it).
 - [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md): the masked write, for the kernel to set the
   pin from `mmc-pwrseq` later, when this preboot's pin can go.
-- [100004-PRT-0019](100004-PRT-0019-the-status-led-blinks-with-the-tick.md): the kernel's flip of the status LED on the same
+- [100004-PRT-0019](../issues-done/100004-PRT-0019-the-status-led-blinks-with-the-tick.done): the kernel's flip of the status LED on the same
   port.
