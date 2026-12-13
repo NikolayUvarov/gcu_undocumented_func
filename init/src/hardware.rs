@@ -322,8 +322,8 @@ pub fn platform_nodes() -> Nodes {
     mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI{}, SDIO {}, EMAC {}, CCU {}, CODEC {}, IR {}, DE2 {}, H616 DISPLAY {} OF {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
         at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), ehci, at(found.sdio), at(found.emac), at(found.ccu), at(found.codec.map(|(node, _)| node)), at(found.ir.map(|(node, _)| node)), at(found.de2_mixer), found.h616_display.iter().flatten().count(), found.h616_display.len());
     let j = found.jr510;
-    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.refused_count > 0 {
-        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}, SPMI {}; {} REFUSED (-1: NONE)", at(j.sd_host), at(j.dwc2), at(j.spmi), j.refused_count);
+    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.ssi1.is_some() || j.gpio.is_some() || j.refused_count > 0 {
+        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}, SPMI {}, SSI1 {}, GPIO {}; {} REFUSED (-1: NONE)", at(j.sd_host), at(j.dwc2), at(j.spmi), at(j.ssi1), at(j.gpio), j.refused_count);
     }
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found

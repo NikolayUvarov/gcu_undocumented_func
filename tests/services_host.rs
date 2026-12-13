@@ -148,9 +148,19 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     let units = units();
     assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ir") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "pmic_keys") + 1);
+    assert!(at(&units, "shell") > at(&units, "pmic_keys"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys"));
     assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
+}
+
+#[test]
+fn the_phones_touch_panel_starts_last_before_the_shell_and_can_be_turned_off() {
+    // 100005-KRN-0361: nvt_ts after pmic_keys, long after vfs_server (its firmware) and the compositor; then the shell.
+    let units = units();
+    assert_eq!(at(&units, "nvt_ts"), at(&units, "pmic_keys") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "nvt_ts") + 1);
+    assert!(at(&units, "nvt_ts") > at(&units, "vfs_server") && at(&units, "nvt_ts") > at(&units, "compositor"));
+    assert!(configurable("nvt_ts"));
 }
 
 #[test]
