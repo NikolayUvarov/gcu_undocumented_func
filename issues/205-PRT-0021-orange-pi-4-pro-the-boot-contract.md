@@ -1,6 +1,6 @@
 # 205-PRT-0021 — Orange Pi 4 Pro (A733): the boot contract
 
-**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-13, one-shot return to Ubuntu observed, earlier flag consumption pending hardware qualification) · **Blocked by:** [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-13, trials 13 and 14, repeat network control and Ubuntu fallback observed, earlier flag consumption pending hardware qualification) · **Blocked by:** [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -212,6 +212,13 @@ This is a packaging omission, not an identified wm filesystem failure.
 adds the supplied desktop and optional memory policy explicitly at the shared
 root, reads them back from the completed ISO and records their hashes beside
 the binaries. It does not write devices or claim persistent native storage.
+
+### Superseding network results, 2026-12-13
+
+[Trials 13 and 14](../docs/boards/orangepi4pro-a733-bringup.md#trial-14-with-the-same-agent-on-the-same-board)
+exercised volatile agent state on the board. The active profile at
+`ee6eb891b` is submitted for landing. Keep the enrolled ID on the
+specific test target. Live state does not replace persistent storage.
 
 ### Network trial packaging — 2026-12-12
 
