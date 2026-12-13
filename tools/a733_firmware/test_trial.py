@@ -1,14 +1,104 @@
 """Refusal tests for trial inputs; no disk, firmware or hardware access."""
 import struct
+import subprocess
 import unittest
 import zlib
-from prepare_trial import checked_config, checked_image, compact_dtb, wrap_script
+from prepare_trial import checked_config, checked_image, compact_dtb, script, wrap_script
 
 
 def image(payload, kind=2, address=0x41000000):
     header = bytearray(struct.pack('>7I4B32s', 0x27051956, 0, 0, len(payload), address, address, zlib.crc32(payload), 5, 2, kind, 0, b'test'))
     struct.pack_into('>I', header, 4, zlib.crc32(header))
     return bytes(header) + payload
+
+
+# Run the generated control flow with a RAM byte and a persistent byte in place of board I/O.
+COMMANDS = """
+set -eu
+devtype=mmc devnum=0 mind_mode=firmware mind_request=firmware
+disk=$1 fault=$2 reads=0 ram=0xff
+setenv() { printf -v "$1" '%s' "$2"; }
+itest.b() { [[ $1 == '*0x45000000' && $2 == '==' && $ram == "$3" ]]; }
+mw.b() { [[ $1 == 0x45000000 && $3 == 1 ]]; ram=$2; }
+mw.l() { echo watchdog-register; }
+ext4write() {
+    [[ $4 == /boot/mind-a733/state && $5 == 0x200 ]] || exit 2
+    [[ $fault != write ]] || return 1
+    disk=$ram
+    echo "write $disk"
+}
+load() {
+    case $4 in
+        /boot/mind-a733/state)
+            reads=$((reads+1))
+            [[ $fault != "missing$reads" ]] || return 1
+            ram=$disk filesize=200
+            if [[ $fault == "short$reads" ]]; then filesize=1; fi
+            if [[ $reads == 2 && $fault == stale ]]; then ram=0x45; fi ;;
+        /boot/mind-a733/uefi.uimg)
+            echo firmware
+            filesize=400040
+            if [[ $fault == size ]]; then filesize=40003f; fi
+            [[ $fault != firmware ]] ;;
+        /boot/mind-a733/board.dtb) [[ $fault != tree ]] ;;
+        /boot/mind-a733/ubuntu.scr) [[ $3 == 0x43100000 ]] ;;
+        *) exit 2 ;;
+    esac
+}
+fdt() { [[ $fault != fdt ]]; }
+source() { [[ $1 == 0x43100000 ]]; echo ubuntu; }
+sleep() { echo watchdog; exit 0; }
+bootm() {
+    [[ $disk == 0 && $verify == yes && $* == '0x42000000 - 0x44000000' ]]
+    echo bootm
+    if [[ $fault != returned ]]; then exit 0; fi
+}
+trap 'echo "state $disk"' EXIT
+"""
+
+
+class TrialBoot(unittest.TestCase):
+    def run_wrapper(self, state, fault=''):
+        payload = wrap_script(script())[72:].decode('ascii')
+        result = subprocess.run(['bash', '--noprofile', '--norc', '-c', COMMANDS + payload, 'trial', state, fault],
+                                text=True, capture_output=True, check=True)
+        self.assertEqual(result.stderr, '')
+        return result.stdout.splitlines()
+
+    def test_default_no_trial_or_writes(self):
+        for state in ('0', '0x46', '0xff'):
+            self.assertEqual(self.run_wrapper(state), ['ubuntu', 'state ' + state])
+        for fault in ('missing1', 'short1'):
+            self.assertEqual(self.run_wrapper('0x45', fault), ['ubuntu', 'state 0x45'])
+
+    def test_only_one_boot(self):
+        for state, action in (('0x45', 'bootm'), ('0x57', 'watchdog')):
+            lines = self.run_wrapper(state)
+            self.assertEqual(lines[0], 'write 0')
+            self.assertEqual(lines[-2:], [action, 'state 0'])
+            self.assertEqual(self.run_wrapper(lines[-1].split()[1]), ['ubuntu', 'state 0'])
+
+    def test_failure_to_consume(self):
+        for fault in ('write', 'missing2', 'short2', 'stale'):
+            with self.subTest(fault=fault):
+                lines = self.run_wrapper('0x45', fault)
+                self.assertEqual(lines, ['ubuntu', 'state 0x45'] if fault == 'write'
+                                 else ['write 0', 'ubuntu', 'state 0'])
+
+    def test_bad_inputs_consume_the_request_before_fallback(self):
+        for fault in ('firmware', 'size', 'tree', 'fdt'):
+            with self.subTest(fault=fault):
+                lines = self.run_wrapper('0x45', fault)
+                self.assertLess(lines.index('write 0'), lines.index('firmware'))
+                self.assertNotIn('watchdog-register', lines)
+                self.assertNotIn('bootm', lines)
+                self.assertEqual(lines[-2:], ['ubuntu', 'state 0'])
+                self.assertEqual(self.run_wrapper(lines[-1].split()[1]), ['ubuntu', 'state 0'])
+
+    def test_returned_firmware_marks_failure_and_starts_ubuntu(self):
+        lines = self.run_wrapper('0x45', 'returned')
+        self.assertLess(lines.index('bootm'), lines.index('write 0x46'))
+        self.assertEqual(lines[-2:], ['ubuntu', 'state 0x46'])
 
 
 class TrialInputs(unittest.TestCase):
