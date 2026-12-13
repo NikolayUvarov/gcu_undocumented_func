@@ -1,0 +1,34 @@
+# 402-MRN-0007 — Marain M4 bounded mailboxes, single-commit MOVE, tickets and protocol validation — done
+
+**Type:** Marain actor & protocol model (M4) · **Owner:** `MRN` track (`agy/401-402-MRN-m3-wasm-and-m4-actors`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** — ([400](400-marain-m0-m2-host-bench.done) done) · **Main task:** [402](402-marain-m4-actors-mailboxes-and-supervision.done) · **Roadmap:** track E "M4: Actors and protocols" · **Constitution:** RFC 001 Marain v0.4 §§7.2–7.5, 12, 15 (M4), 15.1, 16; MC-2.5, MC-6.6, MC-12.2, MC-12.3
+
+## Problem
+
+RFC 001 Marain v0.4 §§7.2–7.5, §15.1 (`IPC`, `Protocol`), and §16 require bounded FIFO actor mailboxes with explicit `FullQueue` back-pressure, a single atomic `MOVE` commit point across send and cancellation boundaries, epoch-fenced `Ticket`s and replies, local session-protocol state-machine and synchronous cyclic-wait checks, and a companion logging contract with `operation_id` + `OutcomeUnknown` closing RFC 001 §16 line 478 for §12's restricted logging scenario.
+
+## Plan
+
+- Write [`marain/spec/m4-actors-and-protocols.md`](../marain/spec/m4-actors-and-protocols.md) §§1–4 and cross-link from [`marain/spec/README.md`](../marain/spec/README.md).
+- Implement in [`marain/src/actor.rs`](../marain/src/actor.rs):
+  - bounded FIFO mailboxes (`mailbox_capacity`, `max_message_bytes`) and phased `stage_move_send` / `commit_staged_send` / `dequeue_next` preserving sender ownership on any pre-commit refusal (`FullQueue`, `MessageTooLarge`, `StaleEpoch`, `InvalidSequence`);
+  - `Ticket` bound to `(target_actor, target_epoch, op_id)`, `reply_ticket` epoch fencing (`ActorError::StaleEpoch`), and `cancel_ticket` / `expire_ticket_deadline` (pre-dequeue reclaim -> `NotStarted("CancelledBeforeCommit")`; post-dequeue non-revocation -> `CancelTooLate` + `OutcomeUnknown`);
+  - `SessionProtocol` (`Open -> Write* -> Commit -> Close`) rejecting out-of-order transitions (`ProtocolError::InvalidSequence`) and wait-graph cycle detector (`ProtocolError::CyclicWait`);
+  - `AuditedLogService` (`mind:restricted-log-v2`) with monotonic `op_id`, pre-commit `NotStarted` refusals, bounded deduplication ring, `OutcomeUnknown` on post-commit reply drop, and duplicate-free `reconcile`.
+
+## Acceptance criteria
+
+- `FullQueue`, `MessageTooLarge`, `StaleEpoch`, and `InvalidSequence` reject before commit and return exclusive resource ownership to the sender.
+- Pre-dequeue cancellation reclaims exclusive payload ownership cleanly; post-dequeue cancellation never revokes ownership from the receiver and transitions unresolved tickets to `OutcomeUnknown`.
+- 2-actor and 3-actor synchronous wait cycles are refused immediately with `ProtocolError::CyclicWait`.
+- `AuditedLogService` distinguishes pre-commit `NotStarted` from post-commit `OutcomeUnknown` and reconciles/deduplicates retries by `(caller, op_id)` without duplicate audit log entries.
+
+## Related
+
+[402](402-marain-m4-actors-mailboxes-and-supervision.done), [402-MRN-0008](402-MRN-0008-m4-supervision-epochs-and-commit-crash-model.done), [401](401-marain-m3-wasm-component-and-runtime.done), [`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md).
+
+## Resolution
+
+Done on 2026-12-13 on `agy/401-402-MRN-m3-wasm-and-m4-actors`:
+
+- Specified M4 mailbox, ticket, session-protocol, and companion audited-log semantics in [`marain/spec/m4-actors-and-protocols.md`](../marain/spec/m4-actors-and-protocols.md) and implemented them in [`marain/src/actor.rs`](../marain/src/actor.rs).
+- Verified all acceptance criteria in [`marain/tests/m4_actors_supervision_and_crash_model.rs`](../marain/tests/m4_actors_supervision_and_crash_model.rs) (`bounded_mailbox_full_queue_and_message_size_backpressure_preserve_sender_ownership`, `tickets_commit_boundary_cancellation_and_stale_epoch_fencing`, `session_protocol_sequence_validation_and_cyclic_wait_detection`, and `rfc001_sec12_and_sec16_operation_id_deduplication_and_outcome_unknown_reconciliation`).

@@ -73,6 +73,11 @@ Criterion 3 waits for a card built on `main`.
 
 On that card both boards' EHCI and OHCI were stopped before these ranges joined the pool (100004-KRN-0307's Progress).
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): `FRAMES: 100424 KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, 0 RANGES OF IT KEPT (THE BOOT CPU'S STACK AT 0x53527f00)`; `free`: 406 MiB in the frame pool, 111 in use, 295 free, the kernel's arena 64 MiB apart. That is 98 MiB more, not the 113 MiB criterion 3 expected; whether the estimate or the take is short is KRN's to say. Criterion 2 (the test of what the kernel reads after the exit) is not a board run.
+
 ## Related
 
 - 100004-PRT-0020 (the same run).

@@ -9,16 +9,16 @@ use alloc::vec::Vec;
 use crate::args::PermissionMode;
 use crate::checkpoint::Outcome;
 use crate::llm::{
-    estimate_request_tokens, CacheControl, ContentBlock, JsonParser, JsonValue, JsonWriter,
-    Message, Request, Role, StopReason, StreamEvent, SystemBlock, TokenCount, ToolDefinition,
-    TurnResponse, Usage,
+    estimate_request_tokens, hex_encode_32, CacheControl, ContentBlock, JsonParser, JsonValue,
+    JsonWriter, Message, Request, Role, StopReason, StreamEvent, SystemBlock, TokenCount,
+    ToolDefinition, TurnResponse, Usage,
 };
 use crate::mcp::McpDiscoveredTool;
 use crate::tools::{
     execute_non_mutating_tool_call, execute_subagent_readonly_tool_call, is_state_changing_tool,
     prepare_mutating_tool_call, read_only_tool_definitions, ApprovalDecision, ApprovalProposal,
-    Approver, FsError, HeadlessApprover, PermissionPolicy, TaskItem, TaskStatus, ToolExecution,
-    Workspace, TOOL_OUTPUT_BYTES_MAX,
+    Approver, FsError, HeadlessApprover, PendingTargetCheck, PermissionPolicy, TaskItem,
+    TaskStatus, ToolExecution, Workspace, READ_FILE_BYTES_MAX, TOOL_OUTPUT_BYTES_MAX,
 };
 
 pub const PROJECT_INSTRUCTION_MAX: usize = 8 * 1024;
@@ -30,6 +30,33 @@ pub const EFFECT_JOURNAL_KEEP_MAX: usize = 64;
 
 pub const OUTCOME_UNKNOWN_TOOL_RESULT: &str =
     "outcome unknown: interrupted during tool execution; inspect state before repeating (MC-6.10, Appendix B.4)";
+pub const SETTLED_DONE_TOOL_RESULT: &str =
+    "[reconciled: target matches intended state — settled done (MC-6.10)]";
+pub const SETTLED_FAILED_TOOL_RESULT: &str =
+    "[reconciled: target unchanged from pre-call state — settled not applied (MC-6.10)]";
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = hex_nibble(bytes[i * 2])?;
+        let lo = hex_nibble(bytes[i * 2 + 1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
 
 const BASE_SYSTEM_PROMPT: &str = "\
 You are MIND Agent, a coding and operating assistant running on MIND Core.
@@ -78,6 +105,7 @@ pub struct EffectRecord {
     pub tool_name: String,
     pub target: String,
     pub status: EffectStatus,
+    pub check: PendingTargetCheck,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -295,8 +323,24 @@ impl Session {
                 .field_str("tool_use_id", &e.tool_use_id)
                 .field_str("tool_name", &e.tool_name)
                 .field_str("target", &e.target)
-                .field_str("status", e.status.as_str())
-                .end_object();
+                .field_str("status", e.status.as_str());
+            match &e.check {
+                PendingTargetCheck::External => {
+                    w.field_str("check_kind", "external");
+                }
+                PendingTargetCheck::File { pre_sha256, intended_sha256 } => {
+                    w.field_str("check_kind", "file");
+                    if let Some(pre) = pre_sha256 {
+                        w.field_str("pre_sha256", &hex_encode_32(pre));
+                    }
+                    w.field_str("intended_sha256", &hex_encode_32(intended_sha256));
+                }
+                PendingTargetCheck::Directory { existed_before } => {
+                    w.field_str("check_kind", "dir")
+                        .field_bool("existed_before", *existed_before);
+                }
+            }
+            w.end_object();
         }
         w.end_array();
 
@@ -375,12 +419,36 @@ impl Session {
                     item.get("tool_name").and_then(JsonValue::as_str),
                     item.get("status").and_then(JsonValue::as_str).and_then(EffectStatus::parse),
                 ) {
+                    let check = match item.get("check_kind").and_then(JsonValue::as_str) {
+                        Some("file") => match item
+                            .get("intended_sha256")
+                            .and_then(JsonValue::as_str)
+                            .and_then(hex_decode_32)
+                        {
+                            Some(intended_sha256) => PendingTargetCheck::File {
+                                pre_sha256: item
+                                    .get("pre_sha256")
+                                    .and_then(JsonValue::as_str)
+                                    .and_then(hex_decode_32),
+                                intended_sha256,
+                            },
+                            None => PendingTargetCheck::External,
+                        },
+                        Some("dir") => PendingTargetCheck::Directory {
+                            existed_before: item
+                                .get("existed_before")
+                                .and_then(JsonValue::as_bool)
+                                .unwrap_or(false),
+                        },
+                        _ => PendingTargetCheck::External,
+                    };
                     s.effect_journal.push(EffectRecord {
                         effect_id: item.get("effect_id").and_then(JsonValue::as_u64).unwrap_or(0),
                         tool_use_id: tid.to_string(),
                         tool_name: tool_name.to_string(),
                         target: item.get("target").and_then(JsonValue::as_str).unwrap_or("").to_string(),
                         status: st,
+                        check,
                     });
                 }
             }
@@ -444,9 +512,19 @@ impl Session {
         }
     }
 
-    pub fn begin_journal_effect(&mut self, tool_use_id: &str, tool_name: &str, target: &str) {
+    pub fn begin_journal_effect(
+        &mut self,
+        tool_use_id: &str,
+        tool_name: &str,
+        target: &str,
+        check: PendingTargetCheck,
+    ) {
         if self.effect_journal.len() >= EFFECT_JOURNAL_KEEP_MAX {
-            if let Some(pos) = self.effect_journal.iter().position(|e| e.status != EffectStatus::Pending) {
+            if let Some(pos) = self
+                .effect_journal
+                .iter()
+                .position(|e| !matches!(e.status, EffectStatus::Pending | EffectStatus::Unknown))
+            {
                 self.effect_journal.remove(pos);
             }
         }
@@ -457,6 +535,7 @@ impl Session {
             tool_name: tool_name.to_string(),
             target: target.to_string(),
             status: EffectStatus::Pending,
+            check,
         });
     }
 
@@ -472,21 +551,150 @@ impl Session {
         }
     }
 
-    /// Reconciles any `Pending` journal effects or unanswered `tool_use` blocks on `--resume` (`MC-6.10`, `Appendix B.4`).
-    /// Never re-executes an interrupted tool call: attaches an explicit `is_error: true` `"outcome unknown"` `tool_result`
-    /// and returns human-readable reconciliation notices for CLI and TUI display.
-    pub fn reconcile_interrupted_effects(&mut self, had_manifest_pending: bool) -> Vec<String> {
+    /// Reconciles `Pending` journal effects against `ws` (`Dir::scope`) and pairs any unanswered `tool_use` blocks on
+    /// `--resume` without re-executing any tool call (`MC-6.10`, `Appendix B.4`).
+    ///
+    /// - Scoped file/directory targets whose disk state matches `intended_sha256` settle `Outcome::Done`;
+    /// - Scoped file/directory targets whose disk state matches `pre_sha256` (or are still `NotFound`) settle `Outcome::Failed`;
+    /// - External targets (`run_command`, `mutating` MCP) or unexpected third-hash states are NOT settled in the
+    ///   checkpoint manifest (`Outcome::Pending` retained), while receiving `OUTCOME_UNKNOWN_TOOL_RESULT` in `messages`.
+    pub fn reconcile_with_workspace(
+        &mut self,
+        ws: Option<&dyn Workspace>,
+        manifest_pending_ids: &[u64],
+    ) -> (Vec<String>, Vec<(u64, Outcome)>) {
         let mut notices = Vec::new();
+        let mut settled_outcomes: Vec<(u64, Outcome)> = Vec::new();
+        let mut resolved_tool_results: Vec<(String, String, bool)> = Vec::new();
+
         for rec in &mut self.effect_journal {
-            if rec.status == EffectStatus::Pending {
-                rec.status = EffectStatus::Unknown;
-                notices.push(format!(
-                    "[reconciled] interrupted {} ({}): {}",
-                    rec.tool_name, rec.target, OUTCOME_UNKNOWN_TOOL_RESULT
-                ));
+            if rec.status != EffectStatus::Pending {
+                continue;
+            }
+            let verified: Option<Outcome> = match (&rec.check, ws) {
+                (
+                    PendingTargetCheck::File {
+                        pre_sha256,
+                        intended_sha256,
+                    },
+                    Some(workspace),
+                ) => match workspace.read_file(&rec.target, READ_FILE_BYTES_MAX) {
+                    Ok(bytes) => {
+                        let cur_sha = crate::sha256::digest(&bytes);
+                        if &cur_sha == intended_sha256 {
+                            Some(Outcome::Done)
+                        } else if Some(cur_sha) == *pre_sha256 {
+                            Some(Outcome::Failed)
+                        } else {
+                            None
+                        }
+                    }
+                    Err(FsError::NotFound) if pre_sha256.is_none() => Some(Outcome::Failed),
+                    Err(_) => None,
+                },
+                (PendingTargetCheck::Directory { existed_before }, Some(workspace)) => {
+                    match workspace.list_dir(&rec.target) {
+                        Ok(_) => Some(Outcome::Done),
+                        Err(FsError::NotFound) if !*existed_before => Some(Outcome::Failed),
+                        Err(_) => None,
+                    }
+                }
+                _ => None,
+            };
+
+            match verified {
+                Some(Outcome::Done) => {
+                    rec.status = EffectStatus::Done;
+                    settled_outcomes.push((rec.effect_id, Outcome::Done));
+                    resolved_tool_results.push((
+                        rec.tool_use_id.clone(),
+                        String::from(SETTLED_DONE_TOOL_RESULT),
+                        false,
+                    ));
+                    notices.push(format!(
+                        "[reconciled] interrupted {} ({}): target matches intended state — settled done (MC-6.10)",
+                        rec.tool_name, rec.target
+                    ));
+                }
+                Some(Outcome::Failed) => {
+                    rec.status = EffectStatus::Failed;
+                    settled_outcomes.push((rec.effect_id, Outcome::Failed));
+                    resolved_tool_results.push((
+                        rec.tool_use_id.clone(),
+                        String::from(SETTLED_FAILED_TOOL_RESULT),
+                        true,
+                    ));
+                    notices.push(format!(
+                        "[reconciled] interrupted {} ({}): target unchanged from pre-call state — settled not applied (MC-6.10)",
+                        rec.tool_name, rec.target
+                    ));
+                }
+                _ => {
+                    rec.status = EffectStatus::Unknown;
+                    resolved_tool_results.push((
+                        rec.tool_use_id.clone(),
+                        String::from(OUTCOME_UNKNOWN_TOOL_RESULT),
+                        true,
+                    ));
+                    notices.push(format!(
+                        "[reconciled] interrupted {} ({}): {}",
+                        rec.tool_name, rec.target, OUTCOME_UNKNOWN_TOOL_RESULT
+                    ));
+                }
             }
         }
 
+        self.pair_unanswered_tool_uses(&resolved_tool_results, &mut notices);
+
+        let remaining_pending = manifest_pending_ids
+            .iter()
+            .filter(|id| !settled_outcomes.iter().any(|(sid, _)| sid == *id))
+            .count();
+        if remaining_pending > 0 && notices.is_empty() {
+            notices.push(format!(
+                "[pending] {} unsettled effect(s) remain in checkpoint manifest; inspect state or run 'agent --line --settle {} done|failed' (MC-6.10)",
+                remaining_pending, self.id
+            ));
+        }
+        (notices, settled_outcomes)
+    }
+
+    pub fn reconcile_interrupted_effects(
+        &mut self,
+        ws: Option<&dyn Workspace>,
+        had_manifest_pending: bool,
+    ) -> Vec<String> {
+        let placeholder: &[u64] = if had_manifest_pending { &[0] } else { &[] };
+        self.reconcile_with_workspace(ws, placeholder).0
+    }
+
+    /// Explicitly settles remaining `Pending`/`Unknown` journal entries on operator `--settle <id> <done|failed>` (`MC-6.10`).
+    pub fn settle_all_pending_by_operator(&mut self, pending_ids: &[u64], outcome: Outcome) {
+        let new_status = match outcome {
+            Outcome::Done => EffectStatus::Done,
+            _ => EffectStatus::Failed,
+        };
+        let (result_text, is_err) = match outcome {
+            Outcome::Done => ("[settled by operator as done (MC-6.10)]", false),
+            _ => ("[settled by operator as failed (MC-6.10)]", true),
+        };
+        let mut resolved = Vec::new();
+        for rec in &mut self.effect_journal {
+            let matches_id = pending_ids.is_empty() || pending_ids.contains(&rec.effect_id);
+            if matches!(rec.status, EffectStatus::Pending | EffectStatus::Unknown) && matches_id {
+                rec.status = new_status;
+                resolved.push((rec.tool_use_id.clone(), String::from(result_text), is_err));
+            }
+        }
+        let mut unused_notices = Vec::new();
+        self.pair_unanswered_tool_uses(&resolved, &mut unused_notices);
+    }
+
+    fn pair_unanswered_tool_uses(
+        &mut self,
+        resolved_tool_results: &[(String, String, bool)],
+        notices: &mut Vec<String>,
+    ) {
         let mut i = 0;
         while i < self.messages.len() {
             if self.messages[i].role != Role::Assistant {
@@ -529,29 +737,26 @@ impl Session {
                         ));
                     }
                 }
+                let make_block = |tid: String| {
+                    if let Some((_, txt, is_err)) =
+                        resolved_tool_results.iter().find(|(id, _, _)| id == &tid)
+                    {
+                        ContentBlock::tool_result(tid, txt.clone(), *is_err)
+                    } else {
+                        ContentBlock::tool_result(tid, OUTCOME_UNKNOWN_TOOL_RESULT, true)
+                    }
+                };
                 if next_is_tool_user {
                     for (tid, _) in missing {
-                        self.messages[i + 1].content.push(ContentBlock::tool_result(
-                            tid,
-                            OUTCOME_UNKNOWN_TOOL_RESULT,
-                            true,
-                        ));
+                        self.messages[i + 1].content.push(make_block(tid));
                     }
                 } else {
-                    let blocks = missing
-                        .into_iter()
-                        .map(|(tid, _)| ContentBlock::tool_result(tid, OUTCOME_UNKNOWN_TOOL_RESULT, true))
-                        .collect();
+                    let blocks = missing.into_iter().map(|(tid, _)| make_block(tid)).collect();
                     self.messages.insert(i + 1, Message::tool_results(blocks));
                 }
             }
             i += 1;
         }
-
-        if had_manifest_pending && notices.is_empty() {
-            notices.push(format!("[reconciled] pending checkpoint effect: {}", OUTCOME_UNKNOWN_TOOL_RESULT));
-        }
-        notices
     }
 }
 
@@ -647,7 +852,7 @@ impl Approver for ObserverApprover<'_> {
 
 /// Durable session persistence hook invoked BEFORE and AFTER every state-changing tool call (`MC-6.10`, `Appendix B.4`).
 pub trait SessionPersistence {
-    fn begin_effect(&mut self, session: &Session, what: &str) -> Result<u64, LoopError>;
+    fn begin_effect(&mut self, session: &mut Session, tool_use_id: &str, what: &str) -> Result<u64, LoopError>;
     fn settle_effect(&mut self, session: &Session, effect_id: u64, outcome: Outcome) -> Result<(), LoopError>;
     fn save_turn(&mut self, session: &Session) -> Result<(), LoopError>;
 }
@@ -665,8 +870,9 @@ impl NoopPersistence {
 }
 
 impl SessionPersistence for NoopPersistence {
-    fn begin_effect(&mut self, _session: &Session, _what: &str) -> Result<u64, LoopError> {
+    fn begin_effect(&mut self, session: &mut Session, tool_use_id: &str, _what: &str) -> Result<u64, LoopError> {
         self.next_id += 1;
+        session.set_journal_effect_id(tool_use_id, self.next_id);
         Ok(self.next_id)
     }
 
@@ -974,9 +1180,13 @@ pub fn run_turn_loop_persistent(
                         session.append_tool_result_to_current_turn(denied.result_block);
                     }
                     Ok(prepared) => {
-                        session.begin_journal_effect(&id, &prepared.tool_name, &prepared.target);
-                        let eff_id = persistence.begin_effect(session, &prepared.effect_label)?;
-                        session.set_journal_effect_id(&id, eff_id);
+                        session.begin_journal_effect(
+                            &id,
+                            &prepared.tool_name,
+                            &prepared.target,
+                            prepared.check.clone(),
+                        );
+                        let eff_id = persistence.begin_effect(session, &id, &prepared.effect_label)?;
 
                         let (exec, is_err) = prepared.execute(ws);
                         observer.on_notice(session, policy.mode(), &exec.log_line);
