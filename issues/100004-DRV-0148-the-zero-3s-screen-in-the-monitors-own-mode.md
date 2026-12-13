@@ -1,6 +1,6 @@
 # 100004-DRV-0148 — The Zero 3's screen in the monitor's own mode, up to 2560x1440 at 60 Hz
 
-**Type:** driver, with `init` and the kernel (KRN's part asked) · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-13: what limits the mode found; the plan) · **Blocked by:** KRN's part (the request of 2026-12-13) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H, G · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+**Type:** driver, with `init` and the kernel (KRN's part asked) · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-13: what limits the mode found; the plan) · **Blocked by:** KRN's part numbered 100004-KRN-0373 and delegated to MOB: way (a), a fixed table in `common/` shared by the kernel and init (1080p at 148.5 MHz, 2560x1440 CVT-RB at 241.5 MHz), each entry's N, input divider and VCO checked against the H616 manual with its section and page cited (`hwdocs/` has no H616 manual: to be obtained) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H, G · **Constitution:** MC-1.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -22,9 +22,9 @@ The H616's HDMI 2.0 TX and PHY go to 594 MHz; 241.5 MHz is within its HDMI 1.4 r
 ## Acceptance criteria
 
 - [ ] KRN's part in `main`.
-- [ ] Host test: the PHY's settings for 241.5 MHz, the preferred mode chosen when the clock and region allow, 1080p when not.
+- [x] Host test: the PHY's settings for 241.5 MHz, the preferred mode chosen when the clock and region allow, 1080p when not (`tests/sunxi_display_host.rs`, 2026-12-13).
 - [ ] On the Zero 3 with the P24h-10: `LIT: 2560X1440 …` and the maintainer sees the console at the monitor's own resolution, with the build (MC-12.1). Not claimed until seen.
 
 ## Related
 
-- [100004-DRV-0122](100004-DRV-0122-the-zero-3s-hdmi-display.md), [100004-KRN-0324](100004-KRN-0324-the-screens-mode-chosen-by-the-user.md).
+- [100004-DRV-0122](../issues-done/100004-DRV-0122-the-zero-3s-hdmi-display.done), [100004-KRN-0324](100004-KRN-0324-the-screens-mode-chosen-by-the-user.md).

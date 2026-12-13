@@ -18,7 +18,7 @@ below describes its original configuration; see the [status audit](../issues-aud
 
 ## Problem
 
-**The maintainer (2026-11-30)** plugged the Orange Pi Zero interface board into the Zero Plus2's 13-pin header and wants every device on it supported: two USB ports, a line-out jack, a microphone and an IR receiver. This task is the sound: the line-out and the microphone. The USB ports are EHCI2/3 and OHCI2/3, for [100004-DRV-0067](100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.md); the IR receiver is a task of its own.
+**The maintainer (2026-11-30)** plugged the Orange Pi Zero interface board into the Zero Plus2's 13-pin header and wants every device on it supported: two USB ports, a line-out jack, a microphone and an IR receiver. This task is the sound: the line-out and the microphone. The USB ports are EHCI2/3 and OHCI2/3, for [100004-DRV-0067](../issues-done/100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.done); the IR receiver is a task of its own.
 
 **Both are the H5's own codec.** The line-out is LINEOUTL/R and the microphone MICIN1 with MBIAS, dedicated balls of the SoC (manual 3.1, Pin Characteristics: AA3, Y3, W2, Y1, W3), so no pin is muxed. The manual calls MBIAS the "bias voltage output for the main microphone", and its enable sits in MIC1's register. So the board's one microphone is taken to be on MIC1. No schematic of the interface board was read here (linux-sunxi refused the fetch): the board run confirms it, and MIC2 is the fallback, a change of init's analog values only.
 

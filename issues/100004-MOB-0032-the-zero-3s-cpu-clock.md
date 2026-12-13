@@ -1,6 +1,6 @@
 # 100004-MOB-0032 — The Orange Pi Zero 3's CPU clock: read and logged; raised only with its rail
 
-**Type:** porting (a board) · **Owner:** `MOB` · **Priority:** P2 · **Status:** open (2026-12-13: the plan; the read asked of KRN) · **Blocked by:** KRN's read of PLL_CPUX (the request of 2026-12-13); for any change, 100004-MOB-0007's PMIC reads (the buses session) and [100004-DRV-0147](100004-DRV-0147-sunxi-ths-the-h616s-thermal-sensors.md) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-6.4, MC-12.1, MC-12.3
+**Type:** porting (a board) · **Owner:** `MOB` · **Priority:** P2 · **Status:** open (2026-12-13: the plan; the read asked of KRN) · **Blocked by:** the read numbered 100004-KRN-0372 and delegated to MOB (no write to PLL_CPUX for a log line); blocked by 100004-KRN-0367; for any change, 100004-MOB-0007's PMIC reads and 100004-DRV-0147 · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 

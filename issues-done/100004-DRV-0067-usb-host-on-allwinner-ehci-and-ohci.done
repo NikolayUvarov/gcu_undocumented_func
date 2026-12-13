@@ -1,6 +1,6 @@
-# 100004-DRV-0067 — `usb_host` on the Allwinner EHCI and OHCI in memory
+# 100004-DRV-0067 — `usb_host` on the Allwinner EHCI and OHCI in memory — done
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P3 · **Status:** open (2026-12-13: on the Zero 3 a stick read at high speed on exact main 7ffb81e37; a keyboard typed at the shell on a branch build, to repeat on main) · **Blocked by:** [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done) or [0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100001](100001-telephony-sms-and-calls-through-the-modem.md) (the PinePhone's modem is on USB) · **Constitution:** MC-1.5, MC-2.3, MC-12.1
+**Type:** driver · **Owner:** `DRV` · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.done) or [0003](100004-MOB-0003-the-first-boot-on-the-h618.done) · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md); [100001](../issues/100001-telephony-sms-and-calls-through-the-modem.md) (the PinePhone's modem is on USB) · **Constitution:** MC-1.5, MC-2.3, MC-12.1
 
 ## Problem
 
@@ -16,7 +16,7 @@
 
 ## Plan
 
-1. **The controllers by their nodes** ([100000-KRN-0171](../issues-done/100000-KRN-0171-platform-devices-from-the-device-tree.done)): EHCI first, for high-speed devices and hubs; OHCI for the full-speed devices on a root port (the CH340, keyboards). Their PHY and clocks as U-Boot left them, until the clock controller's service exists.
+1. **The controllers by their nodes** ([100000-KRN-0171](100000-KRN-0171-platform-devices-from-the-device-tree.done)): EHCI first, for high-speed devices and hubs; OHCI for the full-speed devices on a root port (the CH340, keyboards). Their PHY and clocks as U-Boot left them, until the clock controller's service exists.
 2. **The same `usb.wit` for the class drivers,** so that `usb_hid`, `usb_storage` and `usb_serial` do not change.
 3. **Host tests** of the schedules (EHCI's queue heads, OHCI's endpoint descriptors) against a model. QEMU's `virt` takes `-device usb-ehci` on PCI, so the controller's logic is tested there too, before a board.
 
@@ -317,6 +317,14 @@ The maintainer plugged a wired keyboard and then a stick into the Zero 3's USB-A
 
 **Left:** the keyboard typed on `main` (asked of the maintainer again, 2026-12-13); then the criteria are met. The stick's failure on the branch build is that build's, not main's; it is recorded, not chased.
 
+## Progress — 2026-12-13: the keyboard on main (MOB)
+
+On release 202612130657, exact `main` 7ffb81e37 (`log:/boot0010.log`, SHA-256 `4e0e354239c7f1eeeca6aeb5b9f0e20826efade9c41022d61220fa4f5ecf5058`): the keyboard plugged straight into the USB-A socket at 609.978 s (07:11:32 UTC), `A LOW-SPEED DEVICE, HANDED TO THE COMPANION CONTROLLER`, `OHCI 0 17EF:60A1 ADDRESS 1 (LOW SPEED), 2 INTERFACES`, `[USB_HID] 17EF:60A1 KEYBOARD`, Num Lock's light set and cleared; the maintainer typed `hello` and it reached the shell. With the stick read at high speed on EHCI1 on the same build (above), both criteria are met on the Zero 3's USB-A socket. Hubs: [100004-DRV-0149](../issues/100004-DRV-0149-usb-hubs-on-the-allwinner-ehci-and-ohci.md).
+
 ## Related
 
-[100004](100004-two-allwinner-boards-before-the-phone.md), [100001](100001-telephony-sms-and-calls-through-the-modem.md), [164](../issues-done/164-usb-hid-keyboard-and-mouse.done).
+[100004](../issues/100004-two-allwinner-boards-before-the-phone.md), [100001](../issues/100001-telephony-sms-and-calls-through-the-modem.md), [164](164-usb-hid-keyboard-and-mouse.done).
+
+## Resolution
+
+Both criteria met on the Zero 3's USB-A socket with exact `main` 7ffb81e37 (2026-12-13): a USB stick (8564:1000) read at high speed on EHCI1 (release 202612130657: capacity and MBR), and a low-speed keyboard (17EF:60A1) handed to OHCI1 typing `hello` at the shell (the same release, 07:11:32 UTC, the maintainer's report). The configuration is in the Progress sections and the profile's evidence. Hubs continue in [100004-DRV-0149](../issues/100004-DRV-0149-usb-hubs-on-the-allwinner-ehci-and-ohci.md).

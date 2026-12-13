@@ -50,7 +50,7 @@ The blinking itself was seen on 2026-11-29. The board's criterion is met for the
 
 ## Related
 
-- [100004-PRT-0015](../issues/100004-PRT-0015-the-allwinner-socs-watchdog.md) (the watchdog).
+- [100004-PRT-0015](100004-PRT-0015-the-allwinner-socs-watchdog.done) (the watchdog).
 - [100004-KRN-0297](../issues/100004-KRN-0297-no-compositor-without-a-screen.md) (the same message's other ask).
 - [docs/profile/aarch64-orangepi-zero3](../docs/profile/aarch64-orangepi-zero3/README.md).
 

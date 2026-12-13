@@ -1,6 +1,6 @@
 # 100004-DRV-0147 — `sunxi_ths`: the Allwinner H616's thermal sensors on the Orange Pi Zero 3
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-13: the driver and its host test made; init's part asked of KRN) · **Blocked by:** KRN's grants and start (the request of 2026-12-13 on `internal-dev-messages`, `KRN/2026-12-13T0715Z-MOB-…`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-3.1, MC-6.4, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-13: the driver and its host test made; init's part asked of KRN) · **Blocked by:** KRN's part numbered 100004-KRN-0371 and delegated to MOB with conditions (the page refused if the GPADC or LRADC is enabled; the SID's two words read after 100004-KRN-0367's pure read; bit 16 of the system control shown not the display's or the video engine's); blocked by 100004-KRN-0367 · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-3.1, MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 

@@ -1,6 +1,6 @@
 # 100004-KRN-0320 — The Zero 3's HDMI: the kernel adds the H616's display nodes; `init` opens their clocks and lends them to `sunxi_display` — done
 
-**Type:** kernel, `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0122](../issues/100004-DRV-0122-the-zero-3s-hdmi-display.md) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel, `init` · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0122](100004-DRV-0122-the-zero-3s-hdmi-display.done) · **Constitution:** MC-1.5, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 

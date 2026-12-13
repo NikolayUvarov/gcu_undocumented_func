@@ -30,4 +30,4 @@ The maintainer: the USB-C is fed by a 2 A power supply, not a computer. Gadget m
 
 ## Related
 
-- [100004-DRV-0067](100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.md): the USB-A socket's EHCI1/OHCI1.
+- [100004-DRV-0067](../issues-done/100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.done): the USB-A socket's EHCI1/OHCI1.

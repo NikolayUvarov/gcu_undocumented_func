@@ -1,6 +1,6 @@
-# 100004-KRN-0307 — The tree's EHCI and OHCI the firmware left running are stopped before its memory joins the frame pool
+# 100004-KRN-0307 — The tree's EHCI and OHCI the firmware left running are stopped before its memory joins the frame pool — done
 
-**Type:** kernel (`kernel/src/arch/aarch64/devicetree.rs`), bug · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 193; criteria 1 and 2 met; 3 and 4 seen on `fast-test` afb3a8e54, a card from `main` left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-3.1, MC-5.4, MC-12.3
+**Type:** kernel (`kernel/src/arch/aarch64/devicetree.rs`), bug · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-3.1, MC-5.4, MC-12.3
 
 ## Problem
 
@@ -84,3 +84,7 @@ On release **202612130843**, exact `main` 7ffb81e37, installed through Effector 
 - 100004-DRV-0067: `usb_host`'s OHCI.
 - 550-KRN-0070: the bus mastering of a PCI function, off until a driver has it.
 - `KRN/2026-11-29T2250Z-DRV-for-100004-drv-0067-…`, on `internal-dev-messages`.
+
+## Resolution
+
+Criteria 1 and 2 met at landing (round 193). Criterion 3 on the Zero 3 and criterion 4 on the Zero Plus2, both on exact `main` 7ffb81e37 on 2026-12-13 (Progress and the H5's board run).
