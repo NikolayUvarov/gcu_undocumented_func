@@ -1,0 +1,252 @@
+//! A733 R_TWI2 device tree and platform table must agree (205-KRN-0360).
+#![allow(dead_code)]
+#[path = "../common/abi.rs"]
+mod abi;
+#[path = "../common/fdt.rs"]
+mod fdt;
+#[path = "../common/nodes.rs"]
+mod nodes;
+#[path = "../common/a733_twi.rs"]
+mod twi;
+
+#[derive(Default)]
+struct Writer {
+    structure: Vec<u8>,
+    strings: Vec<u8>,
+    reservations: Vec<(u64, u64)>,
+}
+impl Writer {
+    fn word(&mut self, w: u32) {
+        self.structure.extend_from_slice(&w.to_be_bytes());
+    }
+    fn pad(&mut self) {
+        while self.structure.len() % 4 != 0 {
+            self.structure.push(0);
+        }
+    }
+    fn begin(&mut self, name: &str) -> &mut Self {
+        self.word(1);
+        self.structure.extend_from_slice(name.as_bytes());
+        self.structure.push(0);
+        self.pad();
+        self
+    }
+    fn end(&mut self) -> &mut Self {
+        self.word(2);
+        self
+    }
+    fn prop(&mut self, name: &str, value: &[u8]) -> &mut Self {
+        let offset = self.strings.len() as u32;
+        self.strings.extend_from_slice(name.as_bytes());
+        self.strings.push(0);
+        self.word(3);
+        self.word(value.len() as u32);
+        self.word(offset);
+        self.structure.extend_from_slice(value);
+        self.pad();
+        self
+    }
+    fn cells(&mut self, name: &str, cells: &[u32]) -> &mut Self {
+        let v: Vec<u8> = cells.iter().flat_map(|c| c.to_be_bytes()).collect();
+        self.prop(name, &v)
+    }
+    fn text(&mut self, name: &str, text: &str) -> &mut Self {
+        let mut v = text.as_bytes().to_vec();
+        v.push(0);
+        self.prop(name, &v)
+    }
+    fn finish(&mut self) -> Vec<u8> {
+        self.word(9);
+        let rsv_at = 40usize;
+        let mut rsv: Vec<u8> = self
+            .reservations
+            .iter()
+            .flat_map(|&(a, s)| a.to_be_bytes().into_iter().chain(s.to_be_bytes()))
+            .collect();
+        rsv.extend_from_slice(&[0; 16]);
+        let struct_at = rsv_at + rsv.len();
+        let strings_at = struct_at + self.structure.len();
+        let total = strings_at + self.strings.len();
+        let mut blob = Vec::new();
+        for w in [
+            0xd00d_feed,
+            total as u32,
+            struct_at as u32,
+            strings_at as u32,
+            rsv_at as u32,
+            17,
+            16,
+            0,
+            self.strings.len() as u32,
+            self.structure.len() as u32,
+        ] {
+            blob.extend_from_slice(&u32::to_be_bytes(w));
+        }
+        blob.extend_from_slice(&rsv);
+        blob.extend_from_slice(&self.structure);
+        blob.extend_from_slice(&self.strings);
+        blob
+    }
+}
+
+const BOARD: &str = "xunlong,orangepi-4-pro\0arm,sun60iw2p1";
+const BUS: &str = "allwinner,sunxi-twi-v101";
+
+fn fixture(fault: &str) -> Vec<u8> {
+    let mut w = Writer::default();
+    let choose = |name: &str, yes, no| if fault == name { yes } else { no };
+    w.begin("")
+        .text(
+            "compatible",
+            if fault == "root" { "arm,sun60iw2p1" } else { BOARD },
+        )
+        .cells("#address-cells", &[2])
+        .cells("#size-cells", &[2]);
+    w.begin("nmi")
+        .text("compatible", "allwinner,sun8i-nmi")
+        .cells("reg", &[0, 0x7010320, 0, 12])
+        .end();
+    w.begin("soc@3000000")
+        .cells("#address-cells", &[2])
+        .cells("#size-cells", &[2])
+        .prop("ranges", &[]);
+    if fault == "parent" {
+        w.text("status", "disabled");
+    }
+    w.begin("r_ccu@7010000")
+        .text("compatible", "allwinner,sun60iw2-r-ccu")
+        .cells("reg", &[0, 0x7010000, 0, 0x340])
+        .cells("phandle", &[1])
+        .cells("#clock-cells", &[1])
+        .cells("#reset-cells", &[1])
+        .end();
+    w.begin("pinctrl@7025000")
+        .text("compatible", "allwinner,sun60iw2-r-pinctrl")
+        .cells("reg", &[0, 0x7025000, 0, 0x410]);
+    w.begin("pins")
+        .text(
+            "pins",
+            if fault == "pin" {
+                "PL10\0PL12"
+            } else {
+                "PL10\0PL11"
+            },
+        )
+        .cells("phandle", &[2])
+        .text("function", "s_twi2")
+        .cells("drive-strength", &[10])
+        .prop("bias-pull-up", &[])
+        .end()
+        .end();
+    w.begin("sibling")
+        .text("compatible", BUS)
+        .cells("reg", &[0, 0x7084000, 0, 0x400]);
+    if fault == "duplicate" {
+        w.cells("phandle", &[1]);
+    }
+    w.end();
+    if fault == "bad-handle" {
+        w.begin("dup").cells("phandle", &[2]).end();
+    }
+    if fault != "missing" {
+        w.begin("twi@7085000")
+            .text("compatible", if fault == "compat" { "vendor,other" } else { BUS });
+        if fault != "absent-status" {
+            w.text("status", if fault == "disabled" { "disabled" } else { "okay" });
+        }
+        w.cells(
+            "reg",
+            &[
+                0,
+                choose("base", 0x7086000, 0x7085000),
+                0,
+                choose("size", 0x800, 0x400),
+            ],
+        )
+        .cells("#address-cells", &[1])
+        .cells("#size-cells", &[0])
+        .cells("clocks", &[1, choose("clock", 15, 16)])
+        .cells("resets", &[1, choose("reset", 7, 6)])
+        .cells("pinctrl-0", &[2])
+        .cells("clock-frequency", &[400000]);
+        w.begin("rtc@51")
+            .text("compatible", "haoyu,hym8563")
+            .text("status", "okay")
+            .cells("reg", &[choose("address", 0x52, 0x51)])
+            .end();
+        if fault == "ambiguous" {
+            w.begin("other").cells("reg", &[0x51]).end();
+        }
+        w.end();
+    }
+    if fault == "overlap" || fault == "unused" || fault == "no-compatible" {
+        w.begin("neighbour").cells("reg", &[0, 0x7085ffc, 0, 4]);
+        if fault != "no-compatible" {
+            w.text("compatible", "example,device");
+        }
+        if fault == "unused" {
+            w.text("status", "disabled");
+        }
+        w.end();
+    }
+    w.end().end();
+    w.finish()
+}
+
+fn table(tree: &fdt::Tree) -> nodes::Nodes {
+    let mut t = nodes::Nodes::new();
+    fdt::devices(tree, |d| {
+        t.add(
+            d.compatible,
+            if d.more { abi::NODE_MORE } else { 0 },
+            &d.regs[..d.reg_count],
+            &d.lines[..d.line_count],
+        );
+    });
+    t
+}
+fn check(data: &[u8]) -> Result<Option<twi::Binding>, &'static str> {
+    let tree = fdt::Tree::open(data).unwrap();
+    twi::find(&tree, table(&tree).as_bytes())
+}
+
+#[test]
+fn only_the_r_bus_with_the_rtc_is_selected() {
+    for fault in ["", "unused"] {
+        let picked = check(&fixture(fault)).unwrap().unwrap();
+        assert_eq!((picked.bus, picked.ccu, picked.pins), (4, 1, 2));
+    }
+    assert_eq!(check(&fixture("root")), Ok(None));
+}
+#[test]
+fn no_grant_on_a_partial_or_ambiguous_description() {
+    for fault in [
+        "missing",
+        "disabled",
+        "parent",
+        "absent-status",
+        "compat",
+        "base",
+        "size",
+        "duplicate",
+        "clock",
+        "reset",
+        "bad-handle",
+        "pin",
+        "address",
+        "ambiguous",
+        "overlap",
+        "no-compatible",
+    ] {
+        assert!(check(&fixture(fault)).is_err(), "{fault}");
+    }
+}
+#[test]
+fn an_overlap_in_only_the_kernel_table_also_blocks_the_grant() {
+    let data = fixture("");
+    let tree = fdt::Tree::open(&data).unwrap();
+    let mut records = table(&tree);
+    records.add(b"other", 0, &[(0x7084ffc, 8)], &[]);
+    assert!(twi::find(&tree, records.as_bytes()).is_err());
+    assert!(twi::find(&tree, &records.as_bytes()[..5]).is_err());
+}
