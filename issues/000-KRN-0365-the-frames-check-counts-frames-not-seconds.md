@@ -22,9 +22,16 @@
 
 ## Acceptance criteria
 
-- [ ] `isolation_suite` samples until five frames or 20 s, after its 4 s.
-- [ ] The `isolation` suite passes in QEMU on x86_64.
+- [x] `isolation_suite` samples until five frames or 20 s, after its 4 s.
+- [x] The `isolation` suite passes in QEMU on x86_64.
 - [ ] The next gate passes `x86: x2APIC` and `x86: scheduling, isolation, heap`.
+
+## Progress (2026-12-13)
+
+On `claude/000-KRN-0365-frames-check-by-count`, on `main` 9ad1f8c66. Run with `scripts/ci_local.sh` in the kernel session's Linux container, QEMU with 4 CPUs:
+- `build (x86)` passed in 1427 s, `build (x86 test programs)` in 453 s.
+- `x86: scheduling, isolation, heap` passed in 175 s: `the compositor copies whole frames: 387 screens, frames 17 to 144`.
+- That host took enough screens in 4 s, so the run did not exercise the sampling after 4 s; the gate's loaded lanes are where it matters. The third criterion waits for the gate.
 
 ## Related
 
