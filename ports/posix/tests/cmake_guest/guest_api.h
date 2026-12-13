@@ -12,6 +12,10 @@ int run_png_and_sqlite_sysroot_checks(void);
 int run_codecs_and_freetype_sysroot_checks(void);
 int run_icu_and_harfbuzz_sysroot_checks(void);
 int run_fontconfig_unwind_and_audio_sysroot_checks(void);
+int run_openssl_curl_brotli_and_woff2_sysroot_checks(
+    int valid_https_port,
+    int rogue_https_port,
+    const char* ca_pem_path);
 
 #ifdef __cplusplus
 }

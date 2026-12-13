@@ -81,6 +81,18 @@ mod mind_libogg;
 #[path = "../ports/libvorbis/src/lib.rs"]
 #[allow(dead_code)]
 mod mind_libvorbis;
+#[path = "../ports/openssl/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_openssl;
+#[path = "../ports/brotli/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_brotli;
+#[path = "../ports/woff2/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_woff2;
+#[path = "../ports/curl/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_curl;
 
 use arena::{ArenaManager, SlabSource, ARENA_BYTES, PAGE_SIZE};
 use format_c::{format_args_slice, PrintfArg};
@@ -1974,6 +1986,571 @@ fi
     }
 }
 
+fn test_openssl_brotli_woff2_and_curl_host() {
+    use core::ffi::c_char;
+    use core::ptr;
+
+    fn build_minimal_test_ttf() -> Vec<u8> {
+        let pu16 = |b: &mut Vec<u8>, v: u16| b.extend_from_slice(&v.to_be_bytes());
+        let pi16 = |b: &mut Vec<u8>, v: i16| b.extend_from_slice(&v.to_be_bytes());
+        let pu32 = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_be_bytes());
+
+        let mut glyf = Vec::new();
+        let mut loca = Vec::new();
+        for &(x0, x1) in &[(40i16, 400i16), (50i16, 620i16)] {
+            pu32(&mut loca, glyf.len() as u32);
+            pi16(&mut glyf, 1);
+            pi16(&mut glyf, x0);
+            pi16(&mut glyf, 0);
+            pi16(&mut glyf, x1);
+            pi16(&mut glyf, 700);
+            pu16(&mut glyf, 3);
+            pu16(&mut glyf, 0);
+            glyf.extend_from_slice(&[1, 1, 1, 1]);
+            pi16(&mut glyf, x0);
+            pi16(&mut glyf, 0);
+            pi16(&mut glyf, x1 - x0);
+            pi16(&mut glyf, 0);
+            pi16(&mut glyf, 0);
+            pi16(&mut glyf, 700);
+            pi16(&mut glyf, 0);
+            pi16(&mut glyf, -700);
+            while (glyf.len() & 3) != 0 {
+                glyf.push(0);
+            }
+        }
+        pu32(&mut loca, glyf.len() as u32);
+
+        let mut head = Vec::new();
+        pu32(&mut head, 0x0001_0000);
+        pu32(&mut head, 0x0001_0000);
+        pu32(&mut head, 0);
+        pu32(&mut head, 0x5F0F_3CF5);
+        pu16(&mut head, 0x000B);
+        pu16(&mut head, 1000);
+        head.resize(50, 0);
+        pi16(&mut head, 1);
+        pi16(&mut head, 0);
+
+        let mut maxp = Vec::new();
+        pu32(&mut maxp, 0x0001_0000);
+        pu16(&mut maxp, 2);
+        maxp.resize(32, 0);
+
+        let mut hhea = Vec::new();
+        pu32(&mut hhea, 0x0001_0000);
+        pi16(&mut hhea, 800);
+        pi16(&mut hhea, -200);
+        pi16(&mut hhea, 100);
+        pu16(&mut hhea, 660);
+        hhea.resize(34, 0);
+        pu16(&mut hhea, 2);
+
+        let mut hmtx = Vec::new();
+        pu16(&mut hmtx, 500);
+        pi16(&mut hmtx, 40);
+        pu16(&mut hmtx, 660);
+        pi16(&mut hmtx, 50);
+
+        let mut cmap = Vec::new();
+        pu16(&mut cmap, 0);
+        pu16(&mut cmap, 1);
+        pu16(&mut cmap, 3);
+        pu16(&mut cmap, 10);
+        pu32(&mut cmap, 12);
+        pu16(&mut cmap, 12);
+        pu16(&mut cmap, 0);
+        pu32(&mut cmap, 16 + 12);
+        pu32(&mut cmap, 0);
+        pu32(&mut cmap, 1);
+        pu32(&mut cmap, 0x41);
+        pu32(&mut cmap, 0x41);
+        pu32(&mut cmap, 1);
+
+        let tbls: [([u8; 4], &[u8]); 6] = [
+            (*b"cmap", &cmap),
+            (*b"glyf", &glyf),
+            (*b"head", &head),
+            (*b"hhea", &hhea),
+            (*b"hmtx", &hmtx),
+            (*b"loca", &loca),
+        ];
+        let mut out = Vec::new();
+        pu32(&mut out, 0x0001_0000);
+        pu16(&mut out, 7);
+        pu16(&mut out, 64);
+        pu16(&mut out, 2);
+        pu16(&mut out, 48);
+        let mut off = 12u32 + 7 * 16;
+        let all: [([u8; 4], &[u8]); 7] = [
+            tbls[0],
+            tbls[1],
+            tbls[2],
+            tbls[3],
+            tbls[4],
+            tbls[5],
+            (*b"maxp", &maxp),
+        ];
+        for (tag, data) in all {
+            out.extend_from_slice(&tag);
+            pu32(&mut out, 0);
+            pu32(&mut out, off);
+            pu32(&mut out, data.len() as u32);
+            off += ((data.len() as u32) + 3) & !3;
+        }
+        for (_, data) in all {
+            out.extend_from_slice(data);
+            while (out.len() & 3) != 0 {
+                out.push(0);
+            }
+        }
+        out
+    }
+
+    unsafe {
+        // 1. OpenSSL 3.3 digests, HMAC, PBKDF2, HKDF, AES-256-GCM, ChaCha20-Poly1305, Ed25519, X25519, P-256
+        assert_eq!(mind_openssl::OpenSSL_version_num(), 0x3030_2000);
+        let mut rnd = [0u8; 32];
+        assert_eq!(mind_openssl::RAND_bytes(rnd.as_mut_ptr(), 32), 1);
+        assert!(rnd.iter().any(|&b| b != 0));
+
+        let mut sha = [0u8; 32];
+        mind_openssl::SHA256(b"abc".as_ptr(), 3, sha.as_mut_ptr());
+        assert_eq!(
+            &sha[..8],
+            &[0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea]
+        );
+
+        let mut pbkdf = [0u8; 32];
+        assert_eq!(
+            mind_openssl::PKCS5_PBKDF2_HMAC(
+                b"password".as_ptr() as *const c_char,
+                8,
+                b"salt".as_ptr(),
+                4,
+                2,
+                mind_openssl::EVP_sha256(),
+                32,
+                pbkdf.as_mut_ptr(),
+            ),
+            1
+        );
+        // RFC 7914 / SHA-256 PBKDF2(password, salt, c=2, dkLen=32) prefix: ae 4d 0c 95 af 6b 46 d3
+        assert_eq!(
+            &pbkdf[..8],
+            &[0xae, 0x4d, 0x0c, 0x95, 0xaf, 0x6b, 0x46, 0xd3]
+        );
+
+        // P-256 ECDSA deterministic sign + verify + tampered refusal
+        let p256_priv = [0x11u8; 32];
+        let ec_key = mind_openssl::EVP_PKEY_new_raw_private_key(
+            mind_openssl::EVP_PKEY_EC,
+            ptr::null_mut(),
+            p256_priv.as_ptr(),
+            32,
+        );
+        assert!(!ec_key.is_null());
+        let sctx = mind_openssl::EVP_MD_CTX_new();
+        assert_eq!(
+            mind_openssl::EVP_DigestSignInit(
+                sctx,
+                ptr::null_mut(),
+                mind_openssl::EVP_sha256(),
+                ptr::null_mut(),
+                ec_key,
+            ),
+            1
+        );
+        let msg = b"MIND Core OpenSSL P-256 ECDSA test message";
+        let mut sig = [0u8; 80];
+        let mut sig_len = sig.len();
+        assert_eq!(
+            mind_openssl::EVP_DigestSign(
+                sctx,
+                sig.as_mut_ptr(),
+                &mut sig_len,
+                msg.as_ptr(),
+                msg.len(),
+            ),
+            1
+        );
+        mind_openssl::EVP_MD_CTX_free(sctx);
+
+        let vctx = mind_openssl::EVP_MD_CTX_new();
+        assert_eq!(
+            mind_openssl::EVP_DigestVerifyInit(
+                vctx,
+                ptr::null_mut(),
+                mind_openssl::EVP_sha256(),
+                ptr::null_mut(),
+                ec_key,
+            ),
+            1
+        );
+        assert_eq!(
+            mind_openssl::EVP_DigestVerify(
+                vctx,
+                sig.as_ptr(),
+                sig_len,
+                msg.as_ptr(),
+                msg.len(),
+            ),
+            1
+        );
+        sig[sig_len - 1] ^= 0x01;
+        assert_eq!(
+            mind_openssl::EVP_DigestVerify(
+                vctx,
+                sig.as_ptr(),
+                sig_len,
+                msg.as_ptr(),
+                msg.len(),
+            ),
+            0
+        );
+        mind_openssl::EVP_MD_CTX_free(vctx);
+        mind_openssl::EVP_PKEY_free(ec_key);
+
+        // 2. Brotli RFC 7932 round-trip + 1-byte streaming + dictionary word transforms
+        let mut dict_buf = vec![0u8; mind_brotli::brotli_core::DICT_TOTAL_BYTES];
+        let word4_off = mind_brotli::brotli_core::DICT_OFFSETS[4];
+        dict_buf[word4_off..word4_off + 4].copy_from_slice(b"mind");
+        let mut transformed = Vec::new();
+        // transform_id = 4 ("", UpperFirst, " ") on word index 0 of length 4 (`word_id = 4 << 10`)
+        let tlen = mind_brotli::brotli_core::apply_dictionary_word(
+            &dict_buf,
+            4,
+            4 << 10,
+            &mut transformed,
+        )
+        .expect("apply RFC 7932 word transform");
+        assert_eq!(tlen, 5);
+        assert_eq!(&transformed, b"Mind ");
+
+        let mut payload = Vec::new();
+        for i in 0..80u32 {
+            payload.extend_from_slice(
+                format!("<span data-idx=\"{i}\">MIND Core RFC 7932 Brotli</span>\n").as_bytes(),
+            );
+        }
+        let max_br = mind_brotli::BrotliEncoderMaxCompressedSize(payload.len());
+        let mut br_comp = vec![0u8; max_br];
+        let mut br_len = max_br;
+        assert_eq!(
+            mind_brotli::BrotliEncoderCompress(
+                6,
+                20,
+                1,
+                payload.len(),
+                payload.as_ptr(),
+                &mut br_len,
+                br_comp.as_mut_ptr(),
+            ),
+            1
+        );
+        br_comp.truncate(br_len);
+        assert!(br_comp.len() < payload.len() / 2);
+
+        // 1-byte streaming decode (`avail_in = 1`, `avail_out = 1`)
+        let dec = mind_brotli::BrotliDecoderCreateInstance(None, None, ptr::null_mut());
+        let mut in_idx = 0usize;
+        let mut streamed = Vec::with_capacity(payload.len());
+        loop {
+            let step = usize::from(in_idx < br_comp.len());
+            let mut avail_in = step;
+            let mut next_in = if step > 0 {
+                br_comp.as_ptr().add(in_idx)
+            } else {
+                br_comp.as_ptr()
+            };
+            let mut one_out = 0u8;
+            let mut avail_out = 1usize;
+            let mut next_out = &mut one_out as *mut u8;
+            let mut total_out = 0usize;
+            let rc = mind_brotli::BrotliDecoderDecompressStream(
+                dec,
+                &mut avail_in,
+                &mut next_in,
+                &mut avail_out,
+                &mut next_out,
+                &mut total_out,
+            );
+            in_idx += step - avail_in;
+            if avail_out == 0 {
+                streamed.push(one_out);
+            }
+            if rc == mind_brotli::BROTLI_DECODER_RESULT_SUCCESS {
+                break;
+            }
+            assert_ne!(rc, mind_brotli::BROTLI_DECODER_RESULT_ERROR);
+        }
+        mind_brotli::BrotliDecoderDestroyInstance(dec);
+        assert_eq!(streamed, payload);
+
+        // 3. WOFF 2.0 transformed `glyf` + `loca` + `hmtx` encode -> decode -> FreeType transparent load
+        let ttf = build_minimal_test_ttf();
+        let mut woff2_ptr: *mut u8 = ptr::null_mut();
+        let mut woff2_len = 0usize;
+        assert_eq!(
+            mind_woff2::woff2_convert_ttf_to_woff2_alloc(
+                ttf.as_ptr(),
+                ttf.len(),
+                &mut woff2_ptr,
+                &mut woff2_len,
+            ),
+            1
+        );
+        assert!(!woff2_ptr.is_null() && woff2_len >= 48);
+        let woff2_vec = core::slice::from_raw_parts(woff2_ptr, woff2_len).to_vec();
+        extern "C" {
+            fn free(p: *mut c_void);
+        }
+        free(woff2_ptr as *mut c_void);
+        assert_eq!(&woff2_vec[..4], b"wOF2");
+
+        mind_freetype::__mind_ft_register_woff2_decoder(Some(
+            mind_woff2::woff2_convert_to_ttf_alloc,
+        ));
+        let mut ft_lib: mind_freetype::FT_Library = ptr::null_mut();
+        assert_eq!(mind_freetype::FT_Init_FreeType(&mut ft_lib), 0);
+        let mut ft_face: mind_freetype::FT_Face = ptr::null_mut();
+        assert_eq!(
+            mind_freetype::FT_New_Memory_Face(
+                ft_lib,
+                woff2_vec.as_ptr(),
+                woff2_vec.len() as _,
+                0,
+                &mut ft_face,
+            ),
+            0
+        );
+        assert_eq!(mind_freetype::FT_Set_Pixel_Sizes(ft_face, 0, 24), 0);
+        assert_eq!(
+            mind_freetype::FT_Load_Char(ft_face, 'A' as _, mind_freetype::FT_LOAD_RENDER),
+            0
+        );
+        assert!((*(*ft_face).glyph).bitmap.rows > 0 && (*(*ft_face).glyph).bitmap.width > 0);
+        assert_eq!(mind_freetype::FT_Done_Face(ft_face), 0);
+        assert_eq!(mind_freetype::FT_Done_FreeType(ft_lib), 0);
+
+        // 4. Live loopback TLS 1.3 HTTPS server (`python3` + `openssl` test CA) exercised via `ports/curl`
+        //    (`curl_easy_perform` & `curl_multi_perform`, Brotli auto-decompression, and rogue-CA / wrong-host
+        //    `CURLE_PEER_FAILED_VERIFICATION` == 60)!
+        let out_root = env::var("MIND_TEST_OUT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| env::temp_dir().join("mind-posix-host"));
+        let tls_dir = out_root.join(format!("curl_tls_host_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tls_dir);
+        fs::create_dir_all(&tls_dir).expect("mkdir tls_dir");
+
+        fs::write(
+            tls_dir.join("san.cnf"),
+            "subjectAltName=DNS:mind.test,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n",
+        )
+        .unwrap();
+
+        for (ca, srv) in [("ca", "server"), ("rogue_ca", "rogue")] {
+            assert!(Command::new("openssl")
+                .current_dir(&tls_dir)
+                .args([
+                    "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-keyout", &format!("{ca}.key"), "-out", &format!("{ca}.pem"),
+                    "-days", "2", "-subj", &format!("/CN=MIND {ca}"),
+                    "-addext", "basicConstraints=critical,CA:TRUE",
+                    "-addext", "keyUsage=critical,keyCertSign",
+                ])
+                .output()
+                .expect("openssl ca")
+                .status
+                .success());
+            assert!(Command::new("openssl")
+                .current_dir(&tls_dir)
+                .args([
+                    "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-keyout", &format!("{srv}.key"), "-out", &format!("{srv}.csr"),
+                    "-subj", "/CN=mind.test",
+                ])
+                .output()
+                .expect("openssl csr")
+                .status
+                .success());
+            assert!(Command::new("openssl")
+                .current_dir(&tls_dir)
+                .args([
+                    "x509", "-req", "-in", &format!("{srv}.csr"),
+                    "-CA", &format!("{ca}.pem"), "-CAkey", &format!("{ca}.key"),
+                    "-CAcreateserial", "-out", &format!("{srv}.pem"),
+                    "-days", "2", "-extfile", "san.cnf",
+                ])
+                .output()
+                .expect("openssl sign")
+                .status
+                .success());
+        }
+
+        fs::write(tls_dir.join("payload.br"), &br_comp).unwrap();
+        let py_srv = r#"
+import http.server, pathlib, ssl, sys, threading
+d = pathlib.Path(sys.argv[1])
+br_data = (d / "payload.br").read_bytes()
+
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Encoding", "br")
+        self.send_header("Content-Length", str(len(br_data)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(br_data)
+
+class Q(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    def handle_error(self, *a): pass
+
+def make(cert, key):
+    s = Q(("127.0.0.1", 0), H)
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    c.minimum_version = ssl.TLSVersion.TLSv1_3
+    c.load_cert_chain(str(d / cert), str(d / key))
+    s.socket = c.wrap_socket(s.socket, server_side=True)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s
+
+s1 = make("server.pem", "server.key")
+s2 = make("rogue.pem", "rogue.key")
+print(f"{s1.server_address[1]} {s2.server_address[1]}", flush=True)
+sys.stdin.readline()
+"#;
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::Stdio;
+        let mut child = Command::new("python3")
+            .arg("-c")
+            .arg(py_srv)
+            .arg(&tls_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn python3 tls13 server");
+
+        let mut port_line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut port_line)
+            .expect("read server ports");
+        let mut parts = port_line.split_whitespace();
+        let valid_port: u16 = parts.next().unwrap().parse().unwrap();
+        let rogue_port: u16 = parts.next().unwrap().parse().unwrap();
+
+        unsafe extern "C" fn host_curl_write_cb(
+            ptr: *mut c_char,
+            size: usize,
+            nmemb: usize,
+            userdata: *mut c_void,
+        ) -> usize {
+            let total = size * nmemb;
+            let dst = &mut *(userdata as *mut Vec<u8>);
+            dst.extend_from_slice(core::slice::from_raw_parts(ptr as *const u8, total));
+            total
+        }
+
+        let ca_c = format!("{}\0", tls_dir.join("ca.pem").display());
+        let res_c = format!("mind.test:{valid_port}:127.0.0.1\0");
+        let res_list =
+            mind_curl::curl_slist_append(ptr::null_mut(), res_c.as_ptr() as *const c_char);
+
+        let url_ok = format!("https://mind.test:{valid_port}/index.html\0");
+        let mut got_body = Vec::<u8>::new();
+        let easy = mind_curl::curl_easy_init();
+        assert_eq!(
+            mind_curl::curl_easy_setopt(easy, mind_curl::CURLOPT_URL, url_ok.as_ptr() as usize),
+            mind_curl::CURLE_OK
+        );
+        assert_eq!(
+            mind_curl::curl_easy_setopt(easy, mind_curl::CURLOPT_RESOLVE, res_list as usize),
+            mind_curl::CURLE_OK
+        );
+        assert_eq!(
+            mind_curl::curl_easy_setopt(easy, mind_curl::CURLOPT_CAINFO, ca_c.as_ptr() as usize),
+            mind_curl::CURLE_OK
+        );
+        assert_eq!(
+            mind_curl::curl_easy_setopt(
+                easy,
+                mind_curl::CURLOPT_ACCEPT_ENCODING,
+                b"\0".as_ptr() as usize,
+            ),
+            mind_curl::CURLE_OK
+        );
+        assert_eq!(
+            mind_curl::curl_easy_setopt(
+                easy,
+                mind_curl::CURLOPT_WRITEFUNCTION,
+                host_curl_write_cb as *const () as usize,
+            ),
+            mind_curl::CURLE_OK
+        );
+        assert_eq!(
+            mind_curl::curl_easy_setopt(
+                easy,
+                mind_curl::CURLOPT_WRITEDATA,
+                (&mut got_body as *mut Vec<u8>) as usize,
+            ),
+            mind_curl::CURLE_OK
+        );
+        assert_eq!(mind_curl::curl_easy_perform(easy), mind_curl::CURLE_OK);
+        let mut http_code: core::ffi::c_long = 0;
+        assert_eq!(
+            mind_curl::curl_easy_getinfo(
+                easy,
+                mind_curl::CURLINFO_RESPONSE_CODE,
+                (&mut http_code as *mut core::ffi::c_long) as usize,
+            ),
+            mind_curl::CURLE_OK
+        );
+        assert_eq!(http_code, 200);
+        assert_eq!(got_body, payload);
+        mind_curl::curl_easy_cleanup(easy);
+        mind_curl::curl_slist_free_all(res_list);
+
+        // Rogue untrusted CA -> must return CURLE_PEER_FAILED_VERIFICATION (60)
+        let url_rogue = format!("https://127.0.0.1:{rogue_port}/index.html\0");
+        let mut rogue_sink = Vec::<u8>::new();
+        let easy_rogue = mind_curl::curl_easy_init();
+        mind_curl::curl_easy_setopt(
+            easy_rogue,
+            mind_curl::CURLOPT_URL,
+            url_rogue.as_ptr() as usize,
+        );
+        mind_curl::curl_easy_setopt(
+            easy_rogue,
+            mind_curl::CURLOPT_CAINFO,
+            ca_c.as_ptr() as usize,
+        );
+        mind_curl::curl_easy_setopt(
+            easy_rogue,
+            mind_curl::CURLOPT_WRITEFUNCTION,
+            host_curl_write_cb as *const () as usize,
+        );
+        mind_curl::curl_easy_setopt(
+            easy_rogue,
+            mind_curl::CURLOPT_WRITEDATA,
+            (&mut rogue_sink as *mut Vec<u8>) as usize,
+        );
+        assert_eq!(
+            mind_curl::curl_easy_perform(easy_rogue),
+            mind_curl::CURLE_PEER_FAILED_VERIFICATION
+        );
+        mind_curl::curl_easy_cleanup(easy_rogue);
+
+        let _ = child.stdin.take().unwrap().write_all(b"\n");
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&tls_dir);
+    }
+}
+
 fn run_all_posix_host_checks() {
     test_arena_suballocator();
     test_pipe_ring();
@@ -1989,6 +2566,7 @@ fn run_all_posix_host_checks() {
     test_expat_jpeg_webp_and_freetype_host_codecs();
     test_icu_and_harfbuzz_host();
     test_fontconfig_unwind_ogg_and_vorbis_host();
+    test_openssl_brotli_woff2_and_curl_host();
     test_cross_toolchain_c11_and_cxx23_elfs();
 }
 

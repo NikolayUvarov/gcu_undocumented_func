@@ -32,7 +32,14 @@ if(NOT _mind_in_try_compile AND (
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libfontconfig.a" OR
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libunwind.a" OR
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libogg.a" OR
-    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libvorbis.a"
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libvorbis.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libcrypto.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libssl.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libbrotlicommon.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libbrotlidec.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libbrotlienc.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libwoff2dec.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libcurl.a"
 ))
     execute_process(
         COMMAND "${_MIND_TOOLCHAIN_DIR}/build_sysroot.sh" "${MIND_TARGET_ARCH}"

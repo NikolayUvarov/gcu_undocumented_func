@@ -72,10 +72,21 @@ pub static mut environ: *mut *mut c_char = ptr::null_mut();
 pub static mut __dso_handle: *mut c_void = ptr::null_mut();
 
 static STACK_TOP_PAGE: AtomicUsize = AtomicUsize::new(0);
+static WOFF2_DECODE_HOOK: AtomicUsize = AtomicUsize::new(0);
 
 #[no_mangle]
 pub extern "C" fn __mind_posix_stack_top() -> usize {
     STACK_TOP_PAGE.load(Ordering::Relaxed)
+}
+
+#[no_mangle]
+pub extern "C" fn __mind_posix_set_woff2_hook(fn_ptr: usize) {
+    WOFF2_DECODE_HOOK.store(fn_ptr, Ordering::Release);
+}
+
+#[no_mangle]
+pub extern "C" fn __mind_posix_get_woff2_hook() -> usize {
+    WOFF2_DECODE_HOOK.load(Ordering::Acquire)
 }
 
 fn split_cmdline(raw: &str) -> Vec<String> {

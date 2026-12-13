@@ -16776,9 +16776,16 @@ def posix_check(args, disk):
         )
         subprocess.run(["cmake", "--build", cmake_tmp, "--parallel", "6"], check=True)
         shutil.copy2(Path(cmake_tmp) / "cmkguest.elf", disk / "cmkguest.elf")
+
+    certificates = Path(tempfile.mkdtemp(prefix="mind-posix-tls-"))
+    _certificates(certificates)
+    _roots_with_test_ca(certificates, disk)
+    (disk / "data/home").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(certificates / "ca.pem", disk / "data/home/test_ca.pem")
     sign_manifest.sign_volume(disk)
 
     seen_pings = []
+    uploaded_assets = {"woff2": b"", "br": b""}
 
     class _EchoHandler(socketserver.StreamRequestHandler):
         def handle(self):
@@ -16793,16 +16800,107 @@ def posix_check(args, disk):
         allow_reuse_address = True
         daemon_threads = True
 
+    class _PosixHttpsHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_POST(self):
+            clen = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(clen) if clen > 0 else b""
+            if self.path == "/upload-woff2":
+                uploaded_assets["woff2"] = body
+            elif self.path == "/upload-br":
+                uploaded_assets["br"] = body
+            resp = b"OK"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(resp)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(resp)
+
+        def do_GET(self):
+            if self.path == "/redirect-gzip":
+                self.send_response(302)
+                self.send_header("Location", "/compressed-gzip")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+            if self.path == "/compressed-gzip":
+                gz_comp = zlib.compressobj(6, zlib.DEFLATED, 16 + 15)
+                gz_bytes = gz_comp.compress(b"MIND-HTTPS-GZIP-CHUNKED-OK") + gz_comp.flush()
+                mid = max(1, len(gz_bytes) // 2)
+                c1, c2 = gz_bytes[:mid], gz_bytes[mid:]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                for part in (c1, c2):
+                    if part:
+                        self.wfile.write(f"{len(part):x}\r\n".encode("ascii") + part + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                return
+            if self.path == "/compressed-br":
+                data = uploaded_assets["br"]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Encoding", "br")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if self.path == "/webfont.woff2":
+                data = uploaded_assets["woff2"]
+                self.send_response(200)
+                self.send_header("Content-Type", "font/woff2")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+    class _QuietHttpsServer(http.server.ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+        def handle_error(self, request, client_address):
+            pass
+
+    def _start_tls13_server(cert_file, key_file):
+        srv = _QuietHttpsServer(("127.0.0.1", 0), _PosixHttpsHandler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
     server = _ReusableTCPServer(("127.0.0.1", 0), _EchoHandler)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    https_valid = _start_tls13_server(certificates / "server.pem", certificates / "server.key")
+    https_port = https_valid.server_address[1]
+    https_rogue = _start_tls13_server(certificates / "rogue.pem", certificates / "rogue.key")
+    rogue_port = https_rogue.server_address[1]
 
     (disk / "netpolicy.txt").write_text(
-        f"# posix C11/C++23/mixed-FFI/Rust-std programs reach the host TCP stub (650-DEV-0002..0004)\n"
+        f"# posix C11/C++23/mixed-FFI/Rust-std/CMake programs reach the host TCP & HTTPS stubs (650-DEV-0002..0016)\n"
         f"psmoke 10.0.2.2 tcp {port} 600 {4 << 20}\n"
         f"cxx23 10.0.2.2 tcp {port} 600 {4 << 20}\n"
         f"mixffi 10.0.2.2 tcp {port} 600 {4 << 20}\n"
         f"rstd 10.0.2.2 tcp {port} 600 {4 << 20}\n"
+        f"cmkguest 10.0.2.2 tcp {https_port} 600 {16 << 20}\n"
+        f"cmkguest 10.0.2.2 tcp {rogue_port} 600 {16 << 20}\n"
     )
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
     vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
@@ -16848,7 +16946,10 @@ def posix_check(args, disk):
             "RUST_STD_SMOKE PASS",
         )
 
-        cmk_out = vm.command("cmkguest", timeout=90)
+        cmk_out = vm.command(
+            f"cmkguest --https {https_port} {rogue_port} /data/home/test_ca.pem",
+            timeout=120,
+        )
         require_all(
             cmk_out,
             "CMAKE_C11_WIDE_POSIX PASS",
@@ -16857,34 +16958,46 @@ def posix_check(args, disk):
             "CMAKE_CODECS_FONT PASS",
             "CMAKE_ICU_HARFBUZZ PASS",
             "CMAKE_FC_UNWIND_AUDIO PASS",
+            "CMAKE_OPENSSL_BROTLI_WOFF2 PASS",
+            "CMAKE_HTTPS_CURL_WOFF2 PASS",
             "CMAKE_CXX23_STREAMS_FS PASS",
             "CMAKE_GUEST_SMOKE PASS",
         )
 
         assert seen_pings == ["posix_c11", "cxx23", "mix_ffi", "rust_std"], seen_pings
+        assert len(uploaded_assets["woff2"]) >= 48 and uploaded_assets["woff2"][:4] == b"wOF2", len(uploaded_assets["woff2"])
         assert "FAULT PID=" not in vm.command("faults")
         assert heap_used(vm) == baseline
-        print("PASS: posix (650-DEV-0002..0007, 650-DEV-0009..0013): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust "
+        print("PASS: posix (650-DEV-0002..0007, 650-DEV-0009..0013, 650-DEV-0015..0016): C11 (`psmoke`), C++23 (`cxx23`), mixed C++23 STL + Rust "
               "`mind_std` `staticlib` FFI (`mixffi`), standalone Rust `mind_std` (`rstd`), and CMake+Ninja multi-library "
               "guest (`cmkguest` linking `ZLIB::ZLIB`, `PNG::PNG`, `SQLite::SQLite3`, `EXPAT::EXPAT`, `JPEG::JPEG`, "
               "`WebP::webp`, `Freetype::Freetype`, `ICU::uc`/`ICU::i18n`/`ICU::data`, `harfbuzz::harfbuzz`, "
-              "`Fontconfig::Fontconfig`, `libunwind::unwind`, `Ogg::ogg` and `Vorbis::vorbisfile`/`Vorbis::vorbis` via "
+              "`Fontconfig::Fontconfig`, `libunwind::unwind`, `Ogg::ogg`, `Vorbis::vorbisfile`/`Vorbis::vorbis`, "
+              "`OpenSSL::SSL`/`OpenSSL::Crypto`, `CURL::libcurl`, `Brotli::brotlidec`/`Brotli::brotlienc` and `WOFF2::woff2dec` via "
               "`find_package` + `mind-pkg-config` from `ports/target/sysroot`) "
               "cross-compiled via `ports/toolchain/` against `libmind_posix.a`, `libz.a`, `libpng16.a`, `libsqlite3.a`, "
               "`libexpat.a`, `libjpeg.a`, `libwebp.a`, `libfreetype.a`, `libicuuc.a`/`libicui18n.a`/`libicudata.a`, "
-              "`libharfbuzz.a`, `libfontconfig.a`, `libunwind.a`, `libogg.a` and `libvorbis.a`/`libvorbisfile.a`, "
+              "`libharfbuzz.a`, `libfontconfig.a`, `libunwind.a`, `libogg.a`, `libvorbis.a`/`libvorbisfile.a`, "
+              "`libcrypto.a`/`libssl.a`, `libcurl.a`, `libbrotlicommon.a`/`libbrotlidec.a`/`libbrotlienc.a` and `libwoff2common.a`/`libwoff2dec.a`, "
               "arena & hardware `PROT_READ` "
               "file `mmap`, VFS (`ftruncate`/`fdatasync`/`fcntl` locks/`uname`/`gzopen`), `stdio`/`math`/`locale`, "
               "`<wchar.h>`/`<wctype.h>`/`<uchar.h>` UTF-8/16/32, `setjmp`/`longjmp`/`sigsetjmp` GP+FP preservation, "
               "`<signal.h>` + `abort()` `SIGABRT`, `getopt_long`, `fnmatch`, `mktime`/`strftime`, `mkstemp`/`realpath`/"
               "`tmpfile`, `<dlfcn.h>` refusal, `pipe2` + `poll`/`select`, clocks + `getrandom`, C++23 STL (`tuple`, "
               "`unordered_map`/`set`, AVL `map`/`set`, `deque`/`queue`/`stack`, `bit`, `charconv`, `chrono`, "
-              "`iostream`/`sstream`/`fstream`, `filesystem`), shared-heap FFI, honest `ENOSYS` on "
+              "`iostream`/`sstream`/`fstream`, `filesystem`), shared-heap FFI, OpenSSL 3.3 EVP + TLS 1.3 (`SLOT_TLS` & `CURLOPT_CAINFO`), "
+              "HTTPS `libcurl` (`easy` + `multi`, `br`/`gzip` decompression, rogue-CA & wrong-host `CURLE_PEER_FAILED_VERIFICATION`, "
+              "and `.woff2` WebFont fetch -> `ConvertWOFF2ToTTF` -> HarfBuzz -> FreeType rendering), honest `ENOSYS` on "
               "`pthread_create`/`fork`/`kill`/`thread::spawn`, and `SLOT_NETWORK` TCP sockets", flush=True)
     finally:
         vm.close()
         server.shutdown()
         server.server_close()
+        https_valid.shutdown()
+        https_valid.server_close()
+        https_rogue.shutdown()
+        https_rogue.server_close()
+        shutil.rmtree(certificates, ignore_errors=True)
         (Path(tempfile.gettempdir()) / f"mind-core-posix-{args.cpus}cpu.log").write_text(vm.log)
 
 

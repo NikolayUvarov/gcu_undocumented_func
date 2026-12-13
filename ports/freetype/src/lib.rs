@@ -502,6 +502,58 @@ unsafe fn read_file_bytes(c_path: *const c_char) -> Result<Vec<u8>, FT_Error> {
     Ok(bytes)
 }
 
+type Woff2DecodeAllocFn = unsafe extern "C" fn(*const u8, usize, *mut *mut u8, *mut usize) -> c_int;
+
+#[cfg(target_os = "none")]
+extern "C" {
+    fn __mind_posix_get_woff2_hook() -> usize;
+    fn __mind_posix_set_woff2_hook(fn_ptr: usize);
+}
+
+#[cfg(not(target_os = "none"))]
+static HOST_WOFF2_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[no_mangle]
+pub extern "C" fn __mind_ft_register_woff2_decoder(hook: Option<Woff2DecodeAllocFn>) {
+    let addr = hook.map(|f| f as *const () as usize).unwrap_or(0);
+    #[cfg(target_os = "none")]
+    unsafe {
+        __mind_posix_set_woff2_hook(addr);
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        HOST_WOFF2_HOOK.store(addr, core::sync::atomic::Ordering::Release);
+    }
+}
+
+unsafe fn try_decode_woff2_via_hook(data: &[u8]) -> Result<Option<Vec<u8>>, FT_Error> {
+    if data.len() < 4 || &data[..4] != b"wOF2" {
+        return Ok(None);
+    }
+    #[cfg(target_os = "none")]
+    let addr = __mind_posix_get_woff2_hook();
+    #[cfg(not(target_os = "none"))]
+    let addr = HOST_WOFF2_HOOK.load(core::sync::atomic::Ordering::Acquire);
+    if addr == 0 {
+        return Err(FT_ERR_UNKNOWN_FILE_FORMAT);
+    }
+    let decode_fn: Woff2DecodeAllocFn = core::mem::transmute(addr);
+    let mut out_ptr: *mut u8 = ptr::null_mut();
+    let mut out_len: usize = 0;
+    if decode_fn(data.as_ptr(), data.len(), &mut out_ptr, &mut out_len) == 0
+        || out_ptr.is_null()
+        || out_len == 0
+    {
+        return Err(FT_ERR_INVALID_FILE_FORMAT);
+    }
+    let decoded = core::slice::from_raw_parts(out_ptr, out_len).to_vec();
+    extern "C" {
+        fn free(p: *mut c_void);
+    }
+    free(out_ptr as *mut c_void);
+    Ok(Some(decoded))
+}
+
 unsafe fn build_face_from_bytes(
     library: FT_Library,
     data: &[u8],
@@ -511,8 +563,13 @@ unsafe fn build_face_from_bytes(
     if !valid_library(library) {
         return FT_ERR_INVALID_LIBRARY_HANDLE;
     }
+    let decoded_woff2 = match try_decode_woff2_via_hook(data) {
+        Ok(opt) => opt,
+        Err(e) => return e,
+    };
+    let effective = decoded_woff2.as_deref().unwrap_or(data);
     if face_index < 0 && aface.is_null() {
-        return match ParsedFont::parse(data, face_index as isize) {
+        return match ParsedFont::parse(effective, face_index as isize) {
             Ok(_) => FT_ERR_OK,
             Err(e) => e,
         };
@@ -522,7 +579,7 @@ unsafe fn build_face_from_bytes(
     }
     *aface = ptr::null_mut();
 
-    let parsed = match ParsedFont::parse(data, face_index as isize) {
+    let parsed = match ParsedFont::parse(effective, face_index as isize) {
         Ok(f) => f,
         Err(e) => return e,
     };

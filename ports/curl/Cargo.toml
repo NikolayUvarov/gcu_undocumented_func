@@ -1,0 +1,13 @@
+[package]
+name = "mind_curl"
+version = "8.10.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "curl"
+crate-type = ["staticlib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 2

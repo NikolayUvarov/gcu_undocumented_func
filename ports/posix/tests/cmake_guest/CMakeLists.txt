@@ -236,6 +236,63 @@ foreach(_pc_libdir IN ITEMS "${PC_FC_CHECK_LIBDIR}" "${PC_UNW_CHECK_LIBDIR}" "${
     endif()
 endforeach()
 
+# 650-DEV-0015 & 650-DEV-0016: Unmodified CMake `find_package(OpenSSL REQUIRED)` (`OpenSSL::Crypto`, `OpenSSL::SSL`),
+# `find_package(CURL REQUIRED)` (`CURL::libcurl`), `find_package(Brotli REQUIRED)` (`Brotli::brotlidec`, `Brotli::brotlienc`),
+# and `find_package(WOFF2 REQUIRED)` (`WOFF2::woff2dec`), plus `pkg_check_modules`, strictly inside `${MIND_SYSROOT_DIR}`.
+find_package(OpenSSL 3.3 REQUIRED)
+if(NOT OPENSSL_VERSION STREQUAL "3.3.2")
+    message(FATAL_ERROR "Expected sysroot OPENSSL_VERSION 3.3.2, got '${OPENSSL_VERSION}'")
+endif()
+string(FIND "${OPENSSL_INCLUDE_DIR}" "${MIND_SYSROOT_DIR}" _ossl_inc_pos)
+string(FIND "${OPENSSL_CRYPTO_LIBRARY}" "${MIND_SYSROOT_DIR}" _ossl_crypto_pos)
+string(FIND "${OPENSSL_SSL_LIBRARY}" "${MIND_SYSROOT_DIR}" _ossl_ssl_pos)
+if(NOT _ossl_inc_pos EQUAL 0 OR NOT _ossl_crypto_pos EQUAL 0 OR NOT _ossl_ssl_pos EQUAL 0)
+    message(FATAL_ERROR "OpenSSL leaked outside MIND sysroot (${MIND_SYSROOT_DIR}): inc='${OPENSSL_INCLUDE_DIR}' libs='${OPENSSL_LIBRARIES}'")
+endif()
+
+find_package(CURL 8.10 REQUIRED)
+if(NOT CURL_VERSION_STRING STREQUAL "8.10.1")
+    message(FATAL_ERROR "Expected sysroot CURL_VERSION_STRING 8.10.1, got '${CURL_VERSION_STRING}'")
+endif()
+string(FIND "${CURL_INCLUDE_DIRS}" "${MIND_SYSROOT_DIR}" _curl_inc_pos)
+if(NOT _curl_inc_pos EQUAL 0)
+    message(FATAL_ERROR "CURL leaked outside MIND sysroot (${MIND_SYSROOT_DIR}): inc='${CURL_INCLUDE_DIRS}'")
+endif()
+
+find_package(Brotli 1.1 REQUIRED)
+string(FIND "${BROTLI_INCLUDE_DIR}" "${MIND_SYSROOT_DIR}" _br_inc_pos)
+if(NOT _br_inc_pos EQUAL 0)
+    message(FATAL_ERROR "Brotli leaked outside MIND sysroot (${MIND_SYSROOT_DIR})")
+endif()
+
+find_package(WOFF2 1.0 REQUIRED)
+string(FIND "${WOFF2_INCLUDE_DIR}" "${MIND_SYSROOT_DIR}" _w2_inc_pos)
+if(NOT _w2_inc_pos EQUAL 0)
+    message(FATAL_ERROR "WOFF2 leaked outside MIND sysroot (${MIND_SYSROOT_DIR})")
+endif()
+
+pkg_check_modules(PC_OPENSSL_CHECK REQUIRED IMPORTED_TARGET openssl>=3.3)
+pkg_check_modules(PC_LIBSSL_CHECK REQUIRED IMPORTED_TARGET libssl>=3.3)
+pkg_check_modules(PC_LIBCRYPTO_CHECK REQUIRED IMPORTED_TARGET libcrypto>=3.3)
+pkg_check_modules(PC_CURL_CHECK REQUIRED IMPORTED_TARGET libcurl>=8.10)
+pkg_check_modules(PC_BROTLIDEC_CHECK REQUIRED IMPORTED_TARGET libbrotlidec>=1.1)
+pkg_check_modules(PC_BROTLIENC_CHECK REQUIRED IMPORTED_TARGET libbrotlienc>=1.1)
+pkg_check_modules(PC_WOFF2DEC_CHECK REQUIRED IMPORTED_TARGET libwoff2dec>=1.0)
+foreach(_pc_libdir IN ITEMS
+    "${PC_OPENSSL_CHECK_LIBDIR}"
+    "${PC_LIBSSL_CHECK_LIBDIR}"
+    "${PC_LIBCRYPTO_CHECK_LIBDIR}"
+    "${PC_CURL_CHECK_LIBDIR}"
+    "${PC_BROTLIDEC_CHECK_LIBDIR}"
+    "${PC_BROTLIENC_CHECK_LIBDIR}"
+    "${PC_WOFF2DEC_CHECK_LIBDIR}"
+)
+    string(FIND "${_pc_libdir}" "${MIND_SYSROOT_DIR}" _pc_pos)
+    if(NOT _pc_pos EQUAL 0)
+        message(FATAL_ERROR "pkg-config OpenSSL/CURL/Brotli/WOFF2 leaked outside MIND sysroot: '${_pc_libdir}'")
+    endif()
+endforeach()
+
 add_library(guest_c11_wide STATIC c11_wide_posix.c)
 target_compile_options(guest_c11_wide PRIVATE -O2 -Wall -Wextra)
 
@@ -259,9 +316,13 @@ add_library(guest_fc_unwind_audio STATIC fc_unwind_audio_check.cpp)
 target_compile_options(guest_fc_unwind_audio PRIVATE -O2 -Wall -Wextra)
 target_link_libraries(guest_fc_unwind_audio PUBLIC Fontconfig::Fontconfig harfbuzz::harfbuzz Freetype::Freetype EXPAT::EXPAT ZLIB::ZLIB libunwind::unwind Vorbis::vorbisfile Vorbis::vorbis Ogg::ogg)
 
+add_library(guest_openssl_curl_woff2 STATIC openssl_curl_woff2_check.cpp)
+target_compile_options(guest_openssl_curl_woff2 PRIVATE -O2 -Wall -Wextra)
+target_link_libraries(guest_openssl_curl_woff2 PUBLIC CURL::libcurl OpenSSL::SSL OpenSSL::Crypto WOFF2::woff2dec Brotli::brotlidec Brotli::brotlienc harfbuzz::harfbuzz Freetype::Freetype ZLIB::ZLIB)
+
 add_library(guest_cxx23_fs STATIC cxx23_streams_fs.cpp)
 target_compile_options(guest_cxx23_fs PRIVATE -O2 -Wall -Wextra)
 
 mind_add_executable(cmkguest main.cpp)
 target_compile_options(cmkguest PRIVATE -O2 -Wall -Wextra)
-target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite guest_codecs_font guest_icu_hb guest_fc_unwind_audio)
+target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite guest_codecs_font guest_icu_hb guest_fc_unwind_audio guest_openssl_curl_woff2)

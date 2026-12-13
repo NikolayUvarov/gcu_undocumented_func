@@ -1,0 +1,38 @@
+# 650-DEV-0016 — First-party RFC 7932 Brotli (`libbrotlicommon.a` / `libbrotlidec.a` / `libbrotlienc.a`) and W3C WOFF 2.0 (`libwoff2common.a` / `libwoff2dec.a`) sysroot ports (`ports/brotli/`, `ports/woff2/`) — done
+
+**Type:** ported sysroot HTTP content-encoding & WebFont libraries (`ports/brotli/`, `ports/woff2/`, `ports/freetype/`, `ports/curl/`, `ports/toolchain/`) · **Owner:** `DEV` (`agy/650-DEV-0015-sysroot-openssl-curl-and-woff2`) · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** — ([650-DEV-0011](650-DEV-0011-sysroot-freetype-font-engine.done), [650-DEV-0012](650-DEV-0012-sysroot-harfbuzz-and-icu.done), [650-DEV-0015](650-DEV-0015-sysroot-openssl-and-libcurl.done)) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 3; prerequisite foundation for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-9.1, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+Modern Web HTTP responses and downloadable WebFonts ([264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [650](../issues/650-building-on-the-target.md) stage 3) rely on two tightly coupled codecs:
+
+1. **RFC 7932 Brotli (`ports/brotli/`, `libbrotlicommon.a`, `libbrotlidec.a`, `libbrotlienc.a`, `<brotli/{port,types,decode,encode}.h>`):** streaming and one-shot decoder & encoder for HTTP `Content-Encoding: br` (wired directly into `ports/curl`) and WOFF 2.0 compressed font streams.
+2. **W3C WOFF 2.0 (`ports/woff2/`, `libwoff2common.a`, `libwoff2dec.a`, `<woff2/{output,decode}.h>`):** decodes `wOF2` WebFont containers over `ports/brotli` (`woff2::ComputeWOFF2FinalSize`, `woff2::ConvertWOFF2ToTTF`, `WOFF2StringOut`, `WOFF2MemoryOut`), reconstructing valid OpenType/TrueType `sfnt` font tables — including WOFF 2.0 §5.1–5.4 transformed `glyf` variable-length `(dx, dy)` triplets, transformed `loca`, and transformed `hmtx` LSB arrays — for shaping in `ports/harfbuzz` and rasterization in `ports/freetype`.
+
+## Plan
+
+1. **`ports/brotli/`:**
+   - Implement `#![forbid(unsafe_code)]` RFC 7932 decoder and hash-chain LZ77 + canonical Huffman encoder in `ports/brotli/src/brotli_core.rs`: `WBITS` (`10..=24`), compressed/uncompressed/metadata meta-blocks, simple & complex canonical prefix codes, all 4 literal context modes (`LSB6`, `MSB6`, `UTF8`, `SIGNED` via `const fn` `Lut0`/`Lut1`/`Lut2` character-class builders), RLEMAX + inverse-MTF context maps, block-type switching, 704 insert-and-copy command codes, distance ring buffer + postfix/direct codes, and all 121 RFC 7932 §8 dictionary word transforms (`BrotliDecoderAttachDictionary`; returning honest `BROTLI_DECODER_ERROR_DICTIONARY_NOT_SET` if an unattached external dictionary reference is encountered, `MC-12.3`, with zero third-party corpus blob copied into the repository).
+   - Export the Brotli 1.1.0 C ABI (`BrotliDecoder*` and `BrotliEncoder*`) and wire `br` `Accept-Encoding` automatic decompression into `ports/curl`.
+2. **`ports/woff2/` & `ports/freetype/` integration:**
+   - Implement `#![forbid(unsafe_code)]` W3C WOFF 2.0 (`wOF2`) parser, transformed `glyf`/`loca`/`hmtx` SFNT reconstructor, and transformed-`glyf`/`loca`/`hmtx` WOFF2 encoder in `ports/woff2/src/woff2_core.rs`.
+   - Export `<woff2/{output,decode}.h>` (`woff2::ComputeWOFF2FinalSize`, `woff2::ConvertWOFF2ToTTF`) and register a startup hook (`__mind_woff2dec_register_hook` -> `ports/posix` -> `ports/freetype`) so `FT_New_Memory_Face` / `FT_New_Face` also transparently loads `wOF2` buffers when `libwoff2dec.a` is linked.
+3. **Sysroot staging & end-to-end HTTPS WebFont QEMU verification:**
+   - Stage `libbrotlicommon.a`, `libbrotlidec.a`, `libbrotlienc.a`, `libwoff2common.a`, `libwoff2dec.a`, headers, `.pc` files, `BrotliConfig.cmake`, and `WOFF2Config.cmake` in `ports/toolchain/build_sysroot.sh`.
+   - Verify in `tests/posix_host.rs` and QEMU (`x86_64` and `aarch64` `--suites posix`): fetch a Brotli-compressed response and a `.woff2` WebFont over TLS 1.3 HTTPS via `CURL::libcurl`, decode via `ConvertWOFF2ToTTF`, shape `"Mindfi"` (`fi` ligature) via `harfbuzz`, and rasterize anti-aliased glyphs via `freetype`.
+
+## Acceptance criteria
+
+- [x] `ports/toolchain/build_sysroot.sh --all` stages `libbrotlicommon.a`, `libbrotlidec.a`, `libbrotlienc.a`, `libwoff2common.a`, `libwoff2dec.a`, headers, `.pc` files, `BrotliConfig.cmake`, and `WOFF2Config.cmake` for both `x86_64` and `aarch64` with empty `git status --porcelain`.
+- [x] Unmodified CMake `find_package(Brotli REQUIRED)`, `find_package(WOFF2 REQUIRED)`, and `pkg_check_modules(... libbrotlidec libbrotlienc libwoff2dec)` resolve strictly inside `ports/target/sysroot/<arch>/`.
+- [x] Host tests (`tests/posix_host.rs`, including 1-byte streaming Brotli & WOFF2 FreeType loading) and QEMU `--suites posix` on both `x86_64` and `aarch64` pass HTTPS `br` decompression and `.woff2` WebFont download -> `ConvertWOFF2ToTTF` -> HarfBuzz shaping -> FreeType glyph rendering with zero faults and full kernel heap reclamation.
+
+## Resolution
+
+- Implemented `ports/brotli/` (`libbrotlicommon.a`, `libbrotlidec.a`, `libbrotlienc.a`, `<brotli/{port,types,decode,encode}.h>`, `libbrotlicommon.pc`, `libbrotlidec.pc`, `libbrotlienc.pc`, `BrotliConfig.cmake`) with `#![forbid(unsafe_code)]` RFC 7932 streaming & one-shot decoder and encoder (`brotli_core.rs`) and wired `Content-Encoding: br` decompression into `ports/curl`.
+- Implemented `ports/woff2/` (`libwoff2common.a`, `libwoff2dec.a`, `<woff2/{output,decode}.h>`, `libwoff2common.pc`, `libwoff2dec.pc`, `WOFF2Config.cmake`) with `#![forbid(unsafe_code)]` W3C WOFF 2.0 transformed `glyf` + `loca` + `hmtx` SFNT reconstruction (`woff2_core.rs`) plus transparent `.init_array` WOFF2 hook registration for `ports/freetype`.
+- Verified in `tests/ports_boundary_host.rs`, `tests/posix_host.rs`, `ports/posix/tests/cmake_guest/openssl_curl_woff2_check.cpp`, and `tests/qemu_smoke.py --suites posix` on both `x86_64` (4 CPUs) and `aarch64` (4 CPUs) (`MC-12.1`).
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0011](650-DEV-0011-sysroot-freetype-font-engine.done), [650-DEV-0012](650-DEV-0012-sysroot-harfbuzz-and-icu.done), [650-DEV-0015](650-DEV-0015-sysroot-openssl-and-libcurl.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

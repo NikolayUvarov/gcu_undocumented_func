@@ -22,6 +22,10 @@ FONTCONFIG_DIR="${PORTS_DIR}/fontconfig"
 LIBUNWIND_DIR="${PORTS_DIR}/libunwind"
 LIBOGG_DIR="${PORTS_DIR}/libogg"
 LIBVORBIS_DIR="${PORTS_DIR}/libvorbis"
+OPENSSL_DIR="${PORTS_DIR}/openssl"
+BROTLI_DIR="${PORTS_DIR}/brotli"
+WOFF2_DIR="${PORTS_DIR}/woff2"
+CURL_DIR="${PORTS_DIR}/curl"
 
 ARCHS=()
 while [[ $# -gt 0 ]]; do
@@ -606,6 +610,338 @@ if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
     set(PACKAGE_VERSION_COMPATIBLE FALSE)
 else()
     if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "1" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
+        set(PACKAGE_VERSION_COMPATIBLE TRUE)
+    else()
+        set(PACKAGE_VERSION_COMPATIBLE FALSE)
+    endif()
+    if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+    endif()
+endif()
+EOF
+
+    # Build first-party safe-Rust OpenSSL 3.3 (`libcrypto.a` + companion `libssl.a`, `ports/openssl/`, 650-DEV-0015).
+    build_sysroot_staticlib "${arch}" "${OPENSSL_DIR}/Cargo.toml" "${sysroot}/lib/libcrypto.a"
+
+    ssl_obj_dir="${TMPDIR:-/tmp}/mind-openssl-stubs-${arch}-$$"
+    mkdir -p "${ssl_obj_dir}"
+    "${SCRIPT_DIR}/mind-cc" --target="${arch}-unknown-mind" -fPIE -fno-plt \
+        -c "${OPENSSL_DIR}/stubs/ssl_stub.c" -o "${ssl_obj_dir}/ssl_stub.o"
+    rm -f "${sysroot}/lib/libssl.a"
+    "${SCRIPT_DIR}/mind-ar" rcs "${sysroot}/lib/libssl.a" "${ssl_obj_dir}/ssl_stub.o"
+    "${SCRIPT_DIR}/mind-ranlib" "${sysroot}/lib/libssl.a"
+    rm -rf "${ssl_obj_dir}"
+
+    mkdir -p "${sysroot}/include/openssl"
+    for osslh in opensslv.h crypto.h err.h bio.h evp.h hmac.h kdf.h rand.h sha.h aes.h rsa.h ec.h x509.h x509v3.h pem.h ssl.h; do
+        cp "${OPENSSL_DIR}/include/openssl/${osslh}" "${sysroot}/include/openssl/${osslh}"
+    done
+
+    cat > "${sysroot}/lib/pkgconfig/libcrypto.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: OpenSSL-libcrypto
+Description: MIND Core first-party OpenSSL 3.3 cryptography library
+Version: 3.3.2
+Libs: -L\${libdir} -lcrypto
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/pkgconfig/libssl.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: OpenSSL-libssl
+Description: MIND Core first-party OpenSSL 3.3 TLS 1.3 library
+Version: 3.3.2
+Requires.private: libcrypto
+Libs: -L\${libdir} -lssl -lcrypto
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/pkgconfig/openssl.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: OpenSSL
+Description: MIND Core first-party OpenSSL 3.3 TLS 1.3 and cryptography libraries
+Version: 3.3.2
+Requires: libssl libcrypto
+EOF
+
+    # Build first-party safe-Rust Brotli 1.1 (`libbrotlicommon.a`, `libbrotlidec.a`, `libbrotlienc.a`, `ports/brotli/`, 650-DEV-0016).
+    build_sysroot_staticlib "${arch}" "${BROTLI_DIR}/Cargo.toml" "${sysroot}/lib/libbrotlicommon.a"
+
+    br_obj_dir="${TMPDIR:-/tmp}/mind-brotli-stubs-${arch}-$$"
+    mkdir -p "${br_obj_dir}"
+    "${SCRIPT_DIR}/mind-cc" --target="${arch}-unknown-mind" -fPIE -fno-plt \
+        -c "${BROTLI_DIR}/stubs/brotlidec_stub.c" -o "${br_obj_dir}/brotlidec_stub.o"
+    "${SCRIPT_DIR}/mind-cc" --target="${arch}-unknown-mind" -fPIE -fno-plt \
+        -c "${BROTLI_DIR}/stubs/brotlienc_stub.c" -o "${br_obj_dir}/brotlienc_stub.o"
+    rm -f "${sysroot}/lib/libbrotlidec.a" "${sysroot}/lib/libbrotlienc.a"
+    "${SCRIPT_DIR}/mind-ar" rcs "${sysroot}/lib/libbrotlidec.a" "${br_obj_dir}/brotlidec_stub.o"
+    "${SCRIPT_DIR}/mind-ranlib" "${sysroot}/lib/libbrotlidec.a"
+    "${SCRIPT_DIR}/mind-ar" rcs "${sysroot}/lib/libbrotlienc.a" "${br_obj_dir}/brotlienc_stub.o"
+    "${SCRIPT_DIR}/mind-ranlib" "${sysroot}/lib/libbrotlienc.a"
+    rm -rf "${br_obj_dir}"
+
+    mkdir -p "${sysroot}/include/brotli" "${sysroot}/lib/cmake/Brotli"
+    for brh in port.h types.h decode.h encode.h; do
+        cp "${BROTLI_DIR}/include/brotli/${brh}" "${sysroot}/include/brotli/${brh}"
+    done
+
+    cat > "${sysroot}/lib/pkgconfig/libbrotlicommon.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libbrotlicommon
+Description: MIND Core first-party RFC 7932 Brotli shared library
+Version: 1.1.0
+Libs: -L\${libdir} -lbrotlicommon
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/pkgconfig/libbrotlidec.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libbrotlidec
+Description: MIND Core first-party RFC 7932 Brotli decoder library
+Version: 1.1.0
+Requires: libbrotlicommon
+Libs: -L\${libdir} -lbrotlidec -lbrotlicommon
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/pkgconfig/libbrotlienc.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libbrotlienc
+Description: MIND Core first-party RFC 7932 Brotli encoder library
+Version: 1.1.0
+Requires: libbrotlicommon
+Libs: -L\${libdir} -lbrotlienc -lbrotlicommon
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/cmake/Brotli/BrotliConfig.cmake" <<'EOF'
+get_filename_component(_BROTLI_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+get_filename_component(_BROTLI_PREFIX "${_BROTLI_CMAKE_DIR}/../../.." REALPATH)
+
+set(Brotli_FOUND TRUE)
+set(BROTLI_FOUND TRUE)
+set(Brotli_VERSION "1.1.0")
+set(BROTLI_INCLUDE_DIR "${_BROTLI_PREFIX}/include")
+set(BROTLI_INCLUDE_DIRS "${_BROTLI_PREFIX}/include")
+set(BROTLIDEC_LIBRARIES "${_BROTLI_PREFIX}/lib/libbrotlidec.a;${_BROTLI_PREFIX}/lib/libbrotlicommon.a")
+set(BROTLIENC_LIBRARIES "${_BROTLI_PREFIX}/lib/libbrotlienc.a;${_BROTLI_PREFIX}/lib/libbrotlicommon.a")
+
+if(NOT TARGET Brotli::brotlicommon)
+    add_library(Brotli::brotlicommon STATIC IMPORTED)
+    set_target_properties(Brotli::brotlicommon PROPERTIES
+        IMPORTED_LOCATION "${_BROTLI_PREFIX}/lib/libbrotlicommon.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${BROTLI_INCLUDE_DIR}"
+    )
+endif()
+
+if(NOT TARGET Brotli::brotlidec)
+    add_library(Brotli::brotlidec STATIC IMPORTED)
+    set_target_properties(Brotli::brotlidec PROPERTIES
+        IMPORTED_LOCATION "${_BROTLI_PREFIX}/lib/libbrotlidec.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${BROTLI_INCLUDE_DIR}"
+        INTERFACE_LINK_LIBRARIES "Brotli::brotlicommon"
+    )
+endif()
+
+if(NOT TARGET Brotli::brotlienc)
+    add_library(Brotli::brotlienc STATIC IMPORTED)
+    set_target_properties(Brotli::brotlienc PROPERTIES
+        IMPORTED_LOCATION "${_BROTLI_PREFIX}/lib/libbrotlienc.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${BROTLI_INCLUDE_DIR}"
+        INTERFACE_LINK_LIBRARIES "Brotli::brotlicommon"
+    )
+endif()
+EOF
+
+    cat > "${sysroot}/lib/cmake/Brotli/BrotliConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "1.1.0")
+if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+    if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "1" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
+        set(PACKAGE_VERSION_COMPATIBLE TRUE)
+    else()
+        set(PACKAGE_VERSION_COMPATIBLE FALSE)
+    endif()
+    if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+    endif()
+endif()
+EOF
+
+    # Build first-party safe-Rust WOFF 2.0 (`libwoff2common.a` + `libwoff2dec.a`, `ports/woff2/`, 650-DEV-0016).
+    build_sysroot_staticlib "${arch}" "${WOFF2_DIR}/Cargo.toml" "${sysroot}/lib/libwoff2common.a"
+
+    w2_obj_dir="${TMPDIR:-/tmp}/mind-woff2-stubs-${arch}-$$"
+    mkdir -p "${w2_obj_dir}"
+    "${SCRIPT_DIR}/mind-cc" --target="${arch}-unknown-mind" -fPIE -fno-plt \
+        -c "${WOFF2_DIR}/stubs/woff2dec_stub.c" -o "${w2_obj_dir}/woff2dec_stub.o"
+    rm -f "${sysroot}/lib/libwoff2dec.a"
+    "${SCRIPT_DIR}/mind-ar" rcs "${sysroot}/lib/libwoff2dec.a" "${w2_obj_dir}/woff2dec_stub.o"
+    "${SCRIPT_DIR}/mind-ranlib" "${sysroot}/lib/libwoff2dec.a"
+    rm -rf "${w2_obj_dir}"
+
+    mkdir -p "${sysroot}/include/woff2" "${sysroot}/lib/cmake/WOFF2"
+    cp "${WOFF2_DIR}/include/woff2/output.h" "${sysroot}/include/woff2/output.h"
+    cp "${WOFF2_DIR}/include/woff2/decode.h" "${sysroot}/include/woff2/decode.h"
+
+    cat > "${sysroot}/lib/pkgconfig/libwoff2common.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libwoff2common
+Description: MIND Core first-party W3C WOFF 2.0 shared WebFont library
+Version: 1.0.2
+Libs: -L\${libdir} -lwoff2common
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/pkgconfig/libwoff2dec.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libwoff2dec
+Description: MIND Core first-party W3C WOFF 2.0 WebFont decoder library
+Version: 1.0.2
+Requires: libwoff2common libbrotlidec
+Libs: -L\${libdir} -Wl,-u,__mind_woff2dec_register_hook -lwoff2dec -lwoff2common -lbrotlidec -lbrotlicommon
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/cmake/WOFF2/WOFF2Config.cmake" <<'EOF'
+get_filename_component(_WOFF2_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+get_filename_component(_WOFF2_PREFIX "${_WOFF2_CMAKE_DIR}/../../.." REALPATH)
+
+include(CMakeFindDependencyMacro)
+find_dependency(Brotli)
+
+set(WOFF2_FOUND TRUE)
+set(WOFF2_VERSION "1.0.2")
+set(WOFF2_INCLUDE_DIR "${_WOFF2_PREFIX}/include")
+set(WOFF2_INCLUDE_DIRS "${_WOFF2_PREFIX}/include")
+set(WOFF2_LIBRARIES "${_WOFF2_PREFIX}/lib/libwoff2dec.a;${_WOFF2_PREFIX}/lib/libwoff2common.a;${_WOFF2_PREFIX}/lib/libbrotlidec.a;${_WOFF2_PREFIX}/lib/libbrotlicommon.a")
+
+if(NOT TARGET WOFF2::woff2common)
+    add_library(WOFF2::woff2common STATIC IMPORTED)
+    set_target_properties(WOFF2::woff2common PROPERTIES
+        IMPORTED_LOCATION "${_WOFF2_PREFIX}/lib/libwoff2common.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${WOFF2_INCLUDE_DIR}"
+        INTERFACE_LINK_LIBRARIES "Brotli::brotlidec;Brotli::brotlicommon"
+    )
+endif()
+
+if(NOT TARGET WOFF2::woff2dec)
+    add_library(WOFF2::woff2dec STATIC IMPORTED)
+    set_target_properties(WOFF2::woff2dec PROPERTIES
+        IMPORTED_LOCATION "${_WOFF2_PREFIX}/lib/libwoff2dec.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${WOFF2_INCLUDE_DIR}"
+        INTERFACE_LINK_OPTIONS "-Wl,-u,__mind_woff2dec_register_hook"
+        INTERFACE_LINK_LIBRARIES "WOFF2::woff2common;Brotli::brotlidec;Brotli::brotlicommon"
+    )
+endif()
+EOF
+
+    cat > "${sysroot}/lib/cmake/WOFF2/WOFF2ConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "1.0.2")
+if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+    if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "1" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
+        set(PACKAGE_VERSION_COMPATIBLE TRUE)
+    else()
+        set(PACKAGE_VERSION_COMPATIBLE FALSE)
+    endif()
+    if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+    endif()
+endif()
+EOF
+
+    # Build first-party safe-Rust libcurl 8.10 (`libcurl.a`, `ports/curl/`, 650-DEV-0015).
+    build_sysroot_staticlib "${arch}" "${CURL_DIR}/Cargo.toml" "${sysroot}/lib/libcurl.a"
+
+    mkdir -p "${sysroot}/include/curl" "${sysroot}/lib/cmake/CURL"
+    for curlh in curlver.h curl.h easy.h multi.h; do
+        cp "${CURL_DIR}/include/curl/${curlh}" "${sysroot}/include/curl/${curlh}"
+    done
+
+    cat > "${sysroot}/lib/pkgconfig/libcurl.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libcurl
+Description: MIND Core first-party HTTP/1.1 & TLS 1.3 client library (libcurl 8.10 ABI)
+Version: 8.10.1
+Requires.private: libssl libcrypto zlib libbrotlidec
+Libs: -L\${libdir} -lcurl -lssl -lcrypto -lz -lbrotlidec -lbrotlicommon
+Cflags: -I\${includedir} -DCURL_STATICLIB
+EOF
+
+    cat > "${sysroot}/lib/cmake/CURL/CURLConfig.cmake" <<'EOF'
+get_filename_component(_CURL_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+get_filename_component(_CURL_PREFIX "${_CURL_CMAKE_DIR}/../../.." REALPATH)
+
+set(CURL_FOUND TRUE)
+set(CURL_VERSION_STRING "8.10.1")
+set(CURL_VERSION "8.10.1")
+set(CURL_INCLUDE_DIR "${_CURL_PREFIX}/include")
+set(CURL_INCLUDE_DIRS "${_CURL_PREFIX}/include")
+set(CURL_LIBRARIES
+    "${_CURL_PREFIX}/lib/libcurl.a"
+    "${_CURL_PREFIX}/lib/libssl.a"
+    "${_CURL_PREFIX}/lib/libcrypto.a"
+    "${_CURL_PREFIX}/lib/libz.a"
+    "${_CURL_PREFIX}/lib/libbrotlidec.a"
+    "${_CURL_PREFIX}/lib/libbrotlicommon.a"
+)
+
+if(NOT TARGET CURL::libcurl)
+    add_library(CURL::libcurl STATIC IMPORTED)
+    set_target_properties(CURL::libcurl PROPERTIES
+        IMPORTED_LOCATION "${_CURL_PREFIX}/lib/libcurl.a"
+        INTERFACE_COMPILE_DEFINITIONS "CURL_STATICLIB"
+        INTERFACE_INCLUDE_DIRECTORIES "${CURL_INCLUDE_DIR}"
+        INTERFACE_LINK_LIBRARIES "${_CURL_PREFIX}/lib/libssl.a;${_CURL_PREFIX}/lib/libcrypto.a;${_CURL_PREFIX}/lib/libz.a;${_CURL_PREFIX}/lib/libbrotlidec.a;${_CURL_PREFIX}/lib/libbrotlicommon.a"
+    )
+endif()
+EOF
+
+    cat > "${sysroot}/lib/cmake/CURL/CURLConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "8.10.1")
+if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+    if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "8" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
         set(PACKAGE_VERSION_COMPATIBLE TRUE)
     else()
         set(PACKAGE_VERSION_COMPATIBLE FALSE)

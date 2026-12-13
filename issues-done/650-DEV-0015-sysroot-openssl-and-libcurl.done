@@ -1,0 +1,41 @@
+# 650-DEV-0015 — First-party OpenSSL 3.3 (`libcrypto.a` + `libssl.a`) and libcurl 8.10 (`libcurl.a`) sysroot ports (`ports/openssl/`, `ports/curl/`) — done
+
+**Type:** ported sysroot cryptography, TLS 1.3 & HTTP/1.1 client libraries (`ports/openssl/`, `ports/curl/`, `ports/posix/`, `ports/toolchain/`) · **Owner:** `DEV` (`agy/650-DEV-0015-sysroot-openssl-curl-and-woff2`) · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** — ([650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0007](650-DEV-0007-sysroot-zlib-and-cmake-package-discovery.done), [650-DEV-0013](650-DEV-0013-sysroot-fontconfig-unwind-and-audio.done)) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 3; prerequisite foundation for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-3.11, MC-9.1, MC-11.1, MC-11.6, MC-12.1, MC-12.3
+
+## Problem
+
+Cross-compiled C++23 applications and networked engines ([264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [650](../issues/650-building-on-the-target.md) stage 3) explicitly require **OpenSSL (`OpenSSL::Crypto`, `OpenSSL::SSL`)** and **libcurl (`CURL::libcurl`)** in the cross sysroot:
+
+1. **`ports/openssl/` (`libcrypto.a`, `libssl.a`, `<openssl/*.h>`, `libcrypto.pc`, `libssl.pc`, `openssl.pc`):**
+   - `EVP` message digests (`SHA-1`, `SHA-256`, `SHA-384`, `SHA-512`), `HMAC`/`EVP_Q_mac`, `PKCS5_PBKDF2_HMAC`, and `EVP_PKEY_CTX` HKDF;
+   - Symmetric `EVP_CIPHER_CTX` (`AES-128/256` `CBC`/`CTR`/`GCM` and `ChaCha20-Poly1305` AEAD with `EVP_CTRL_AEAD_SET_IVLEN`/`GET_TAG`/`SET_TAG`), CSPRNG `RAND_bytes` over MIND Core kernel entropy (`getrandom`), and constant-time `CRYPTO_memcmp`;
+   - Public-key cryptography (`EVP_PKEY` for `Ed25519`, `X25519`, `NIST P-256` ECDSA/ECDH, and `RSA-2048/4096` PKCS#1 v1.5 & RSA-PSS verification), `BIO_new_mem_buf` / `BIO_new_bio_pair`, and Base64/PEM + ASN.1 DER X.509v3 certificate parsing, SAN DNS/wildcard/IPv4 matching, and chain verification (`PEM_read_bio_X509`, `d2i_X509`, `X509_verify`, `X509_check_host`, `X509_check_ip_asc`);
+   - TLS 1.3 client (`TLS_client_method`, `SSL_CTX_*`, `SSL_*`) enforcing TLS 1.3 (refusing deprecated SSLv3/TLS 1.0/1.1 floors), delegating default system-root (`/tlsroots.pem`) socket sessions on MIND Core to the capability-isolated `SLOT_TLS` (`mind:tls@2.0.0`) service via `ports/posix/src/tls_bridge.rs`, and running a pure `#![forbid(unsafe_code)]` Rust RFC 8446 TLS 1.3 client (`X25519` + `P-256` key shares, `0x1301`/`0x1302`/`0x1303`) for custom `CAfile` (`SSL_CTX_load_verify_locations`) and `BIO` streams.
+2. **`ports/curl/` (`libcurl.a`, `<curl/{curl,curlver,easy,multi}.h>`, `libcurl.pc`, `CURLConfig.cmake`):**
+   - Standard libcurl 8.10 C ABI (`curl_global_*`, `curl_version*`, `curl_slist_*`, `curl_easy_*`, and event-loop `curl_multi_*`) over `ports/posix` sockets, `ports/openssl` TLS 1.3, `ports/zlib` (`gzip`/`deflate`), and `ports/brotli` (`br` `Accept-Encoding` automatic decompression), mapping untrusted CA and wrong-hostname TLS failures to `CURLE_PEER_FAILED_VERIFICATION` (`60`).
+
+## Plan
+
+1. Implement `#![forbid(unsafe_code)]` cryptographic, X.509v3, and RFC 8446 TLS 1.3 modules (`hash_mac.rs`, `sym_aead.rs`, `asym_x509.rs`, `tls13.rs`), C ABI (`ports/openssl/src/lib.rs` + `<openssl/{opensslv,crypto,err,bio,evp,hmac,kdf,rand,sha,aes,rsa,ec,x509,x509v3,pem,ssl}.h>`), and `SLOT_TLS` socket bridge (`ports/posix/src/tls_bridge.rs`).
+2. Implement `#![forbid(unsafe_code)]` HTTP/1.1 URL/request/chunked-response/redirect engine (`ports/curl/src/http_core.rs`) and libcurl 8.10.1 `easy` + `multi` C ABI (`ports/curl/src/lib.rs` + `<curl/{curlver,curl,easy,multi}.h>`).
+3. Stage `libcrypto.a`, `libssl.a`, `libcurl.a`, headers, `.pc` files, and `CURLConfig.cmake` into `ports/target/sysroot/<x86_64|aarch64>/` via `ports/toolchain/build_sysroot.sh`.
+4. Verify unmodified CMake `find_package(OpenSSL REQUIRED)` and `find_package(CURL REQUIRED)` + live TLS 1.3 HTTPS requests (including `br`/`gzip` decompression and rogue-CA / wrong-hostname `CURLE_PEER_FAILED_VERIFICATION` refusals) in `tests/posix_host.rs` and QEMU `--suites posix` on both `x86_64` and `aarch64`.
+
+## Acceptance criteria
+
+- [x] `ports/toolchain/build_sysroot.sh --all` builds and stages `libcrypto.a`, `libssl.a`, `libcurl.a`, `<openssl/*.h>`, `<curl/*.h>`, `.pc` files, and `CURLConfig.cmake` for both `x86_64` and `aarch64` with empty `git status --porcelain`.
+- [x] Unmodified CMake `find_package(OpenSSL REQUIRED)` (`OpenSSL::Crypto`, `OpenSSL::SSL`), `find_package(CURL REQUIRED)` (`CURL::libcurl`), and `mind-pkg-config` resolve strictly inside `ports/target/sysroot/<arch>/` without touching host `/usr`.
+- [x] Host tests (`tests/posix_host.rs`) and QEMU execution (`cmkguest` in `--suites posix` on both `x86_64` and `aarch64`) verify OpenSSL `EVP`/AEAD/`Ed25519`/`X25519`/`P-256`/X.509 PEM parsing and live TLS 1.3 HTTPS `curl_easy_perform` + `curl_multi_perform` (`SLOT_TLS` `/tlsroots.pem` and `CURLOPT_CAINFO`), refusing rogue-CA and wrong-host certificates with `CURLE_PEER_FAILED_VERIFICATION` (`60`).
+
+## Resolution
+
+- Added `ports/posix/src/tls_bridge.rs` bridging connected POSIX TCP socket FDs to MIND Core's capability-isolated `SLOT_TLS` (`mind:tls@2.0.0`) over `SLOT_NETWORK` when `MIND_REQUEST_TLS` is present and default system-root verification is requested.
+- Implemented `ports/openssl/` (`libcrypto.a` + companion `libssl.a`, 16 `<openssl/*.h>` headers, `libcrypto.pc`, `libssl.pc`, `openssl.pc`):
+  - `hash_mac.rs`, `sym_aead.rs`, `asym_x509.rs`, `tls13.rs` (`#![forbid(unsafe_code)]`): `SHA-1`/`256`/`384`/`512`, `HMAC`, `PBKDF2`, `HKDF`, `AES-128/256` `CBC`/`CTR`/`GCM`, `ChaCha20-Poly1305`, `X25519`, `Ed25519`, `P-256` ECDH & RFC 6979 ECDSA, `RSA-2048/4096` PKCS#1 v1.5 & RSA-PSS verification, Base64/PEM + ASN.1 DER X.509v3 parser & SAN/chain verifier, and RFC 8446 TLS 1.3 client handshake & AEAD record layer.
+- Implemented `ports/curl/` (`libcurl.a`, `<curl/{curlver,curl,easy,multi}.h>`, `libcurl.pc`, `CURLConfig.cmake`):
+  - `http_core.rs` (`#![forbid(unsafe_code)]`) & `lib.rs`: HTTP/1.1 `GET`/`POST`/`HEAD`/`PUT`/custom methods, `CURLOPT_RESOLVE`, `301`/`302`/`303`/`307`/`308` redirects, `Transfer-Encoding: chunked`, automatic `br`/`gzip`/`deflate` `Content-Encoding` decompression, `curl_easy_*`, and `curl_multi_*`, returning `CURLE_PEER_FAILED_VERIFICATION` (`60`) on certificate chain or hostname mismatch.
+- Verified in `tests/ports_boundary_host.rs`, `tests/posix_host.rs` (including loopback Python TLS 1.3 HTTPS + Clang 14 `-std=gnu++2b` CMake regression), `ports/posix/tests/cmake_guest/openssl_curl_woff2_check.cpp`, and `tests/qemu_smoke.py --suites posix` on both `x86_64` (4 CPUs) and `aarch64` (4 CPUs) (`MC-12.1`).
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0007](650-DEV-0007-sysroot-zlib-and-cmake-package-discovery.done), [650-DEV-0016](650-DEV-0016-sysroot-brotli-and-woff2.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).
