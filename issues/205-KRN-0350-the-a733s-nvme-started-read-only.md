@@ -1,6 +1,6 @@
 # 205-KRN-0350 — The A733's NVMe started read-only by init until a write is chosen
 
-**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** open (2026-12-12, DRV-0137 in main since 22a6170c8) · **Blocked by:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) (the NVMe reached at all) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-12.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-13, init policy implemented, board pending) · **Blocked by:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) (the NVMe reached at all) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -28,6 +28,20 @@ DRV added an explicit read-only mode for the first instance in [205-DRV-0137](20
 2. A host case or a QEMU check shows both choices: without the link word the word is passed, with it the word is not.
 3. The x86 and aarch64 NVMe groups stay green in the gate.
 4. MOB's first native run on the board identifies and reads the disk with no refused command. A refused write in the log, if one was tried, counts as the policy working. Its evidence is the board's own (MC-12.1); QEMU's runs are not.
+
+## Progress on 2026-12-13
+
+DRV-0137 landed in 22a6170c8. On the A733 root compatible `arm,sun60iw2p1`,
+`init` now selects the primary instance’s `read-only` argument before the
+first start and keeps it in the restart plan. The exact `nvme-write` boot
+word omits the argument. Neither mode offers this disk to the VFS or the
+block store. Even on a Live boot, the word cannot grant a whole disk.
+A bounded partition grant remains separate work.
+
+`tests/fdt_host.rs` feeds both choices to the driver's own argument parser
+and checks lending decisions, instance 1 and the QEMU device trees.
+The board still needs PCIe enumeration, a read verified against an
+independent hash, and its own log. The gate's NVMe suites remain required.
 
 ## Related
 
