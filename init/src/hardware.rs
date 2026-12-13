@@ -226,7 +226,7 @@ pub struct Nodes {
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
-    /// The board's SPI bus for sunxi_spi, bound on its exact tuple (the SPI request to KRN of 2026-12-13).
+    /// The board's SPI bus for sunxi_spi, bound on its exact tuple (100004-KRN-0368).
     pub spi: Option<crate::sunxi_spi_nodes::Binding>,
 }
 

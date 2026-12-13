@@ -1469,13 +1469,13 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, "x-powers,axp313a");
             }
-            // The Zero 3's SPI bus (the SPI request to KRN of 2026-12-13, for MOB's 100004-MOB-0035): SPI0, bound on its exact tuple (sunxi_spi_nodes);
+            // The Zero 3's SPI bus (100004-KRN-0368, for MOB's 100004-MOB-0035): SPI0, bound on its exact tuple (sunxi_spi_nodes);
             // its clocks, reset and pins read, and written by the kernel's masked writes only where U-Boot left them
             // otherwise; then its page alone. Polled: no line. Clients by badge (common/sunxi_spi_clients.rs).
             "sunxi_spi" => {
                 let b = self.nodes.spi.ok_or(Error::NotFound)?;
                 // A refused or failed opening is no device, never a failed boot service. On the Zero 3 PC_CFG0 lies in the
-                // bank of the kernel's status LED (PC13), which NODE_UPDATE refuses whole: asked of KRN.
+                // bank of the kernel's status LED (PC13), which NODE_UPDATE refuses whole until 100004-KRN-0367.
                 match sunxi_spi_nodes::open(&b, node_update) {
                     Ok(Ok(_)) => {}
                     Ok(Err(offset)) => { mind::println!("[INIT] sunxi_spi: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
@@ -1485,7 +1485,7 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = b.args(&mut args);
             }
-            // The Zero 3's NOR flash (the SPI request to KRN of 2026-12-13, for MOB's 100004-MOB-0035), only while sunxi_spi runs: its client badged
+            // The Zero 3's NOR flash (100004-KRN-0368, for MOB's 100004-MOB-0035), only while sunxi_spi runs: its client badged
             // for chip select 0 with a flash-read access, so no program, erase or write-enable command reaches the chip.
             "spi_nor" => {
                 if self.nodes.spi.is_none() || !self.running(service_index("sunxi_spi")) { return Err(Error::NotFound); }

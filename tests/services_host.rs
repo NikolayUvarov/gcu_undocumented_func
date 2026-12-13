@@ -153,7 +153,7 @@ fn the_boards_i2c_bus_and_its_pmic_start_after_sunxi_ir_and_can_be_turned_off() 
 
 #[test]
 fn the_boards_spi_bus_and_its_flash_start_after_the_pmic_and_can_be_turned_off() {
-    // the SPI request to KRN of 2026-12-13: sunxi_spi, then spi_nor, its client, after axp_pmic. Turning the bus off turns the reader off.
+    // 100004-KRN-0368: sunxi_spi, then spi_nor, its client, after axp_pmic. Turning the bus off turns the reader off.
     let units = units();
     assert_eq!(at(&units, "sunxi_spi"), at(&units, "axp_pmic") + 1);
     assert_eq!(at(&units, "spi_nor"), at(&units, "sunxi_spi") + 1);

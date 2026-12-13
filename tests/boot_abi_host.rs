@@ -65,9 +65,9 @@ fn the_handoff_takes_only_its_own_loader() {
     // 351-KRN-0166). Handoffs 33, 34 and 35 came at ABI 32 (110-NET-0070, 112-NET-0072, 000-KRN-0235), as handoff 30 at ABI 29 (100000-KRN-0221), and ABIs 33 (801-KRN-0246), 34 (000-KRN-0217) and 35 (801-KRN-0261) left it. Handoff 36 came at ABI 35, with ABI 36
     // (352-KRN-0268: BootInfo's live volume), handoff 38 at ABI 37 (213-KRN-0270: `display`), handoff 41 at ABI 40
     // (100004-KRN-0299: `sunxi_mmc`), handoff 42 at ABI 41 (100004-KRN-0306: `bcm_fmac`), handoff 43 at
-    // ABI 42 (100000-KRN-0279: the seed), handoff 44 at ABI 43 (100004-KRN-0305: `sun8i_emac`), handoff 45 at ABI 43 (100004-KRN-0315: `sunxi_display` and `sunxi_ir`), handoff 46 at ABI 44 (100004-KRN-0324: the first screen's modes), which ABI 45 (213-KRN-0329) left, handoff 47 at ABI 46 (205-KRN-0352: `a733_gmac`) handoff 48 at ABI 46 (100005-KRN-0361: `spmi_pmic` and `pmic_keys`) handoff 49 at ABI 46 (100004-KRN-0366: `sunxi_i2c` and `axp_pmic`) and handoff 50 at ABI 46 (the SPI request to KRN of 2026-12-13: `sunxi_spi` and `spi_nor`): the next change of the handoff takes a number above ABI_VERSION.
+    // ABI 42 (100000-KRN-0279: the seed), handoff 44 at ABI 43 (100004-KRN-0305: `sun8i_emac`), handoff 45 at ABI 43 (100004-KRN-0315: `sunxi_display` and `sunxi_ir`), handoff 46 at ABI 44 (100004-KRN-0324: the first screen's modes), which ABI 45 (213-KRN-0329) left, handoff 47 at ABI 46 (205-KRN-0352: `a733_gmac`) handoff 48 at ABI 46 (100005-KRN-0361: `spmi_pmic` and `pmic_keys`) handoff 49 at ABI 46 (100004-KRN-0366: `sunxi_i2c` and `axp_pmic`) and handoff 50 at ABI 46 (100004-KRN-0368: `sunxi_spi` and `spi_nor`): the next change of the handoff takes a number above ABI_VERSION.
     assert!(BOOT_HANDOFF_VERSION > 18, "a handoff is above every ABI an older loader wrote in its place");
-    // Handoff 47 adds a733_gmac while the syscall ABI remains 46 (205-KRN-0352); handoff 48 spmi_pmic and pmic_keys (100005-KRN-0361); handoff 49 sunxi_i2c and axp_pmic (100004-KRN-0366); handoff 50 sunxi_spi and spi_nor (the SPI request to KRN of 2026-12-13).
+    // Handoff 47 adds a733_gmac while the syscall ABI remains 46 (205-KRN-0352); handoff 48 spmi_pmic and pmic_keys (100005-KRN-0361); handoff 49 sunxi_i2c and axp_pmic (100004-KRN-0366); handoff 50 sunxi_spi and spi_nor (100004-KRN-0368).
     const ABI_AT_THE_HANDOFF: u32 = 46;
     assert!(BOOT_HANDOFF_VERSION > ABI_AT_THE_HANDOFF && ABI_VERSION >= ABI_AT_THE_HANDOFF, "a handoff that changed was numbered above every ABI then");
     assert_eq!(BOOT_IMAGES, 65, "a change of the boot images is a change of the handoff");
@@ -108,7 +108,7 @@ fn the_handoff_takes_only_its_own_loader() {
     // after the bus whose client it holds (100004-KRN-0366).
     assert_eq!((BOOT_SERVICES[display + 2], BOOT_SERVICES[display + 3]), ("sunxi_i2c", "axp_pmic"));
     assert_eq!((BOOT_FILES[display + 2], BOOT_FILES[display + 3]), ("sunxi_i2c.elf", "axp_pmic.elf"));
-    // sunxi_spi and spi_nor, the boards' SPI bus service and the Zero 3's NOR flash, after them (the SPI request to KRN of 2026-12-13).
+    // sunxi_spi and spi_nor, the boards' SPI bus service and the Zero 3's NOR flash, after them (100004-KRN-0368).
     assert_eq!((BOOT_SERVICES[display + 4], BOOT_SERVICES[display + 5]), ("sunxi_spi", "spi_nor"));
     assert_eq!((BOOT_FILES[display + 4], BOOT_FILES[display + 5]), ("sunxi_spi.elf", "spi_nor.elf"));
     // spmi_pmic and pmic_keys, the POCO C40's PMIC arbiter's service and its keys, after them and last before the

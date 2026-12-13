@@ -126,7 +126,7 @@ pub const ABI_VERSION: u32 = 46;
 // Handoff 49: `sunxi_i2c` and `axp_pmic`, the Allwinner boards' I2C bus service and the Zero 3's PMIC on it, after
 // `sunxi_ir` and before `spmi_pmic` (100004-KRN-0366), add two images.
 // Handoff 50: `sunxi_spi` and `spi_nor`, the Allwinner boards' SPI bus service and the Zero 3's NOR flash read on it,
-// after `axp_pmic` (the SPI request to KRN of 2026-12-13), add two images.
+// after `axp_pmic` (100004-KRN-0368), add two images.
 pub const BOOT_HANDOFF_VERSION: u32 = 50;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).

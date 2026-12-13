@@ -1,6 +1,6 @@
 # 100004-MOB-0035 — SPI on the Allwinner boards: `sunxi_spi`, `spi.wit` 1.0, and the Zero 3's NOR flash read only
 
-**Type:** driver (a bus service and its first client) · **Owner:** `MOB` · **Priority:** P2 · **Status:** in progress (2026-12-13: the service, its interface and the NOR reader, host tests) · **Blocked by:** init's binding and grants, asked of KRN (`KRN/2026-12-13T0800Z-MOB-the-boards-spi-buses-in-init-delegation-request.md` on `internal-dev-messages`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-2.3, MC-2.4, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver (a bus service and its first client) · **Owner:** `MOB` · **Priority:** P2 · **Status:** in progress (2026-12-13: the service, its interface and the NOR reader, host tests) · **Blocked by:** [100004-KRN-0367](100004-KRN-0367-node-update-in-the-status-leds-bank.md) (SPI0's pins lie in the status LED's bank); init's part is [100004-KRN-0368](100004-KRN-0368-the-boards-spi-buses-in-init.md), delegated to MOB · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-2.3, MC-2.4, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -33,7 +33,7 @@ The Zero 3 carries a 16 MiB SPI NOR flash on SPI0. Its contents need not be kept
    - the first 16 KiB, with their SHA-256.
 
    It writes nothing.
-5. **init's binding** (`common/sunxi_spi_nodes.rs`), on 100004-KRN-0366's model, under the number KRN gives:
+5. **init's binding** (`common/sunxi_spi_nodes.rs`), on 100004-KRN-0366's model, under [100004-KRN-0368](100004-KRN-0368-the-boards-spi-buses-in-init.md):
    - the Zero 3's SPI0 on its exact tuple: two clocks, a reset, two pin groups, one `jedec,spi-nor` child;
    - the masked writes of SPI_BGR, SPI0_CLK and PC_CFG0, read first;
    - boot images `sunxi_spi` and `spi_nor`.
@@ -56,3 +56,15 @@ The Zero 3 carries a 16 MiB SPI NOR flash on SPI0. Its contents need not be kept
 ## Related
 
 [100004-MOB-0006](100004-MOB-0006-i2c-and-the-h5s-sensors.md) and [100004-KRN-0366](100004-KRN-0366-the-allwinner-boards-i2c-buses-in-init.md), the I2C bus this one follows.
+
+## Progress (2026-12-13): the first board run, refused by the LED's bank
+
+- Release 202612130746 (`369d36f6d`, `log:/boot0015.log` on the Zero 3) failed its trial with `[INIT] sunxi_spi FAILED: Rights`.
+  - init's first read of PC_CFG0 (PIO +0x48) was refused. The kernel owns the status LED's (PC13) whole 0x24-byte bank, so NODE_UPDATE refuses even a read there.
+  - The arm returned that error as a failed boot service. The board fell back by itself.
+- **Fixed on the branch** (c4177cd36, and 89e9fceec for I2C): a refused opening is logged and the bus is not started.
+- The narrower rule is **100004-KRN-0367**, which KRN makes. SPI0 waits for it.
+- KRN's review conditions for 0368 are met by `tests/sunxi_spi_host.rs`:
+  - each listed command refused with no register touched: 0x06, 0x02, 0x20, 0x52, 0xD8, 0x60, 0xC7, 0x01, 0x66, 0x99, and also 0x04, 0xB9;
+  - an allowed byte followed by more than 5 bytes refused;
+  - the chip select released at every end and every fault.
