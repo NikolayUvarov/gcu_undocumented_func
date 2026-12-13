@@ -1,0 +1,36 @@
+# 401-MRN-0006 — Marain M3 metered Wasm runtime, M2 equivalence and ABI boundary fuzzing — done
+
+**Type:** Marain runtime & verification (M3) · **Owner:** `MRN` track (`agy/401-402-MRN-m3-wasm-and-m4-actors`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** [401-MRN-0005](401-MRN-0005-m3-wasm-component-compiler-and-abi.done) · **Main task:** [401](401-marain-m3-wasm-component-and-runtime.done) · **Roadmap:** track E "M3: Wasm component" · **Constitution:** RFC 001 Marain v0.4 §§6.2, 11, 12, 15 (M3), 15.1; MC-3.1, MC-5.1, MC-12.2, MC-12.3, MC-12.4
+
+## Problem
+
+RFC 001 Marain v0.4 §15 (M3) and §15.1 (`Authorization`, `Memory/CPU`, `ABI boundary`) require a sandboxed WebAssembly validator and metered runtime that rejects implicit WASI or unknown imports, enforces hard CPU fuel, memory, and call-stack quotas without host stack overflow, checks capability and affine-resource handle generations/kinds/revocation at the component boundary, matches M2 reference evaluation on admissible programs, and withstands malformed binary and ABI lift/lower fuzzing.
+
+## Plan
+
+- Implement [`marain/src/wasm_rt.rs`](../marain/src/wasm_rt.rs):
+  - structural Wasm 1.0 binary decoder & validator rejecting `wasi_*`/`wasi:*` (`ProhibitedWasiImport`), unknown imports (`UnknownOrUnauthorizedImport`), unbounded memory (`UnboundedMemory`), and unsupported component ABI or MIND IDL versions (`MC-12.4`);
+  - explicit heap-allocated `CallFrame` stack interpreter enforcing `fuel` (`WasmTrap::OutOfFuel`), `max_memory_pages` (`WasmTrap::OutOfMemory`), and `max_call_depth` (`WasmTrap::StackOverflow`);
+  - generation-checked `CapTable` and `HostResourceTable` (`ForgedHandle`, `StaleGeneration`, `KindMismatch`, `WrongOwner`, `UseAfterMove`, `RevokedCapability`);
+  - canonical `lower_value_to_abi` and `lift_value_from_abi` checking `AbiLimits`, UTF-8 validity, integer width bounds, `AuthorityInsideVal` prohibition, and handle state before allocation.
+- Write [`marain/tests/m3_wasm_component_and_fuzz.rs`](../marain/tests/m3_wasm_component_and_fuzz.rs):
+  - differential equivalence tests across M2 `BenchRuntime` and M3 `WasmRuntime` (including [`marain/examples/rfc001_sec12.mrn`](../marain/examples/rfc001_sec12.mrn));
+  - negative validator, handle-security, revocation, ABA generation, and quota-exhaustion tests;
+  - 12,000 deterministic SplitMix64 PRNG fuzz mutations across `decode_and_validate_wasm` and `lift_value_from_abi`.
+
+## Acceptance criteria
+
+- All differential M2-vs-M3 tests produce identical values, log traces, and traps.
+- All WASI, unknown-import, wrong-version, forged/revoked/wrong-owner/stale-generation handle, fuel, memory, and call-depth negative tests trap or refuse with exact typed errors.
+- 10,000+ PRNG binary mutations execute across both the Wasm decoder/executor and canonical lift/lower validator with zero panics and zero unbounded pre-allocations.
+
+## Related
+
+[401](401-marain-m3-wasm-component-and-runtime.done), [401-MRN-0005](401-MRN-0005-m3-wasm-component-compiler-and-abi.done), [402](402-marain-m4-actors-mailboxes-and-supervision.done), [`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md).
+
+## Resolution
+
+Done on 2026-12-13 on `agy/401-402-MRN-m3-wasm-and-m4-actors`:
+
+- Implemented [`marain/src/wasm_rt.rs`](../marain/src/wasm_rt.rs) with an explicit heap `CallFrame` stack (preventing host Rust stack growth even under deep guest recursion), WASI/import/version validator, `HostResourceTable`, `CapTable` boundary enforcement, and pre-allocation `AbiLimits` lift/lower validator.
+- Verified all 5 suites in [`marain/tests/m3_wasm_component_and_fuzz.rs`](../marain/tests/m3_wasm_component_and_fuzz.rs) (including 6,000 ABI fuzz mutations + 6,000 Wasm binary fuzz mutations = 12,000 mutations plus explicit `u32::MAX` length, deep-nesting, invalid-UTF-8, and smuggled-handle vectors).
