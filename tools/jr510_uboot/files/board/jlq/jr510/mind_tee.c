@@ -25,6 +25,7 @@
 #include <efi_loader.h>
 #include <lmb.h>
 #include <time.h>
+#include <asm/unaligned.h>
 #include <asm/cache.h>
 #include <asm/io.h>
 #include <linux/arm-smccc.h>
@@ -87,7 +88,19 @@
 #define ATTR_VALUE_INPUT	0x1
 #define ATTR_TMEM_INOUT		0xb
 #define ATTR_META		BIT(8)
+#define TZCMD_AUTH_BOOT		1
 #define TZCMD_OP_REG		2
+#define TEE_SIG			0x1C0000	/* the modem's signature header for the verifier, 4 KiB */
+#define MODEM_MDT		0x881F0000UL	/* the qbl region's last 64 KiB, as the stock PIL puts it */
+#define RMB_PBL_STATUS		0x04
+#define RMB_MBA_COMMAND		0x08
+#define RMB_MBA_STATUS		0x0C
+#define RMB_PMI_META_DATA	0x10
+#define RMB_PMI_CODE_START	0x14
+#define RMB_PMI_CODE_LENGTH	0x18
+#define RMB_MBA_DEBUG		0x20
+#define CMD_META_DATA_READY	0x3
+#define SS_MODEM		0
 
 /* The verifier TA (drivers/teei/300/tz_verifier), its UUID as octets and as the file's name. */
 static const u8 verifier_uuid[16] = { 0x4c, 0x4a, 0x23, 0xf2, 0x33, 0x00, 0x11, 0xec,
@@ -107,6 +120,7 @@ static struct { char name[33]; ulong addr, size, pos; int open; } files[FILES];
 static int nfiles;
 static u32 session_id;
 static int vfs_shown;
+static bool tee_quiet;
 
 bool mind_tee_region(u64 *base, u64 *size)
 {
@@ -381,8 +395,9 @@ static int tee_run(ulong fn, ulong a1, ulong a2, u64 want, const char *what)
 		printf("TEE: %s: stopped on reason %lu, return %08lx\n", what, why, ret);
 		return -1;
 	}
-	printf("TEE: %s: done after %d rounds, %d image loads, %lu ms (reason %lu)\n", what, round, loads,
-	       get_timer(start), why);
+	if (!tee_quiet || round >= ROUNDS)
+		printf("TEE: %s: done after %d rounds, %d image loads, %lu ms (reason %lu)\n", what, round, loads,
+		       get_timer(start), why);
 	return round < ROUNDS ? 0 : -1;
 }
 
@@ -442,15 +457,28 @@ static int init(void)
 	return 0;
 }
 
+static int capi_q(struct msg_arg *m, const char *what, bool quiet);
+
 static int capi(struct msg_arg *m, const char *what)
 {
+	return capi_q(m, what, false);
+}
+
+static int capi_q(struct msg_arg *m, const char *what, bool quiet)
+{
+	int r;
+
 	memcpy((void *)POOL_MSG, m, sizeof(*m));
 	tflush(POOL_MSG, sizeof(*m));
-	if (nq_call(CAPI_CALL, CAPI_CLIENT, POOL_MSG, 32, what))
+	tee_quiet = quiet;
+	r = nq_call(CAPI_CALL, CAPI_CLIENT, POOL_MSG, 32, what);
+	tee_quiet = false;
+	if (r)
 		return -1;
 	tinval(POOL_MSG, sizeof(*m));
 	memcpy(m, (void *)POOL_MSG, sizeof(*m));
-	printf("TEE: %s: ret %08x origin %u session %u\n", what, m->ret, m->ret_origin, m->session);
+	if (!quiet || m->ret)
+		printf("TEE: %s: ret %08x origin %u session %u\n", what, m->ret, m->ret_origin, m->session);
 	return m->ret ? -1 : 0;
 }
 
@@ -495,7 +523,16 @@ static int parse_uuid(const char *hex, u8 *out)
 }
 
 /* TZCMD_OP_REG read: { ssid, op 0, offset, value } in a memory reference; the TA fills the value. */
+static int reg_read_v(u32 ssid, u32 offset, u32 *value, bool quiet);
+
 static int reg_read(u32 ssid, u32 offset)
+{
+	u32 v;
+
+	return reg_read_v(ssid, offset, &v, false);
+}
+
+static int reg_read_v(u32 ssid, u32 offset, u32 *value, bool quiet)
 {
 	struct msg_arg m = { 0 };
 	u32 *op = (u32 *)POOL_BUF;
@@ -515,11 +552,120 @@ static int reg_read(u32 ssid, u32 offset)
 	m.p[0].a = POOL_BUF;
 	m.p[0].b = 16;
 	m.p[0].c = 1;
-	if (capi(&m, "TZCMD_OP_REG read"))
+	if (capi_q(&m, "TZCMD_OP_REG read", quiet))
 		return -1;
 	tinval(POOL_BUF, 16);
-	printf("TEE: subsystem %u register +%#x reads %08x\n", ssid, offset, op[3]);
+	*value = op[3];
+	if (!quiet)
+		printf("TEE: subsystem %u register +%#x reads %08x\n", ssid, offset, op[3]);
 	return 0;
+}
+
+/* 32-bit writes, then bytes, into a device mapping. */
+static void dev_copy(ulong dst, const u8 *src, ulong n)
+{
+	ulong i;
+
+	for (i = 0; i + 4 <= n; i += 4)
+		writel(get_unaligned_le32(src + i), dst + i);
+	for (; i < n; i++)
+		writeb(src[i], dst + i);
+}
+
+static void dev_zero(ulong dst, ulong n)
+{
+	ulong i;
+
+	for (i = 0; i + 4 <= n; i += 4)
+		writel(0, dst + i);
+	for (; i < n; i++)
+		writeb(0, dst + i);
+}
+
+/* The modem from a pilpack.py pack at `pack`: metadata, segments, then the verifier's TZCMD_AUTH_BOOT and the wait
+ * for RMB_MBA_STATUS bit 5, as the stock PIL does on the first boot (peripheral-loader.c, subsys-pil-tz.c). */
+static int pil_modem(ulong pack)
+{
+	u32 phnum = readl(pack + 8), nseg = readl(pack + 12), mdt_off = readl(pack + 16), mdt_size = readl(pack + 20);
+	u32 sig_off = readl(pack + 24), sig_size = readl(pack + 28), status = 0, last = ~0U, v;
+	u64 lo = readq(pack + 32), region = readq(pack + 40);
+	ulong info = POOL_BUF, start;
+	struct msg_arg m = { 0 };
+	u32 i;
+
+	if (memcmp((void *)pack, "MINDPIL1", 8) || nseg > 64 || phnum > 64 || sig_size > 0x1000 || mdt_size > 0x10000) {
+		printf("TEE: %lx is not a MINDPIL1 pack\n", pack);
+		return -1;
+	}
+	if (!session_id && open_verifier())
+		return -1;
+	for (i = 0; i < 6; i++) {
+		static const u32 regs[] = { RMB_PBL_STATUS, RMB_MBA_COMMAND, RMB_MBA_STATUS, RMB_PMI_META_DATA,
+					    RMB_MBA_DEBUG, 0x1C };
+
+		reg_read_v(SS_MODEM, regs[i], &v, true);
+		printf("TEE: modem RMB +%#x = %08x before\n", regs[i], v);
+	}
+	printf("TEE: metadata %u bytes to %lx, %u segments into %llx +%llx\n", mdt_size, MODEM_MDT, nseg, lo, region);
+	dev_copy(MODEM_MDT, (u8 *)(pack + mdt_off), mdt_size);
+	memset((void *)info, 0, 0x400);
+	for (i = 0; i < nseg; i++) {
+		ulong e = pack + 64 + i * 32;
+		u32 idx = readl(e), filesz = readl(e + 4), off = readl(e + 24);
+		u64 paddr = readq(e + 8), memsz = readq(e + 16);
+
+		if (paddr < lo || paddr + memsz > lo + region || idx >= phnum) {
+			printf("TEE: segment %u at %llx +%llx is outside the region: nothing started\n", idx, paddr, memsz);
+			return -1;
+		}
+		dev_copy(paddr, (u8 *)(pack + off), filesz);
+		if (memsz > filesz)
+			dev_zero(paddr + filesz, memsz - filesz);
+		writeq(paddr, info + 88 + idx * 16);
+		writel(filesz, info + 88 + idx * 16 + 8);
+	}
+	memcpy((void *)(tee_base + TEE_SIG), (void *)(pack + sig_off), sig_size);
+	tflush(tee_base + TEE_SIG, sig_size);
+	/* verifier_image_info: ss_rst_para { ssid, para_num, paras[8] }, header_paddr, header_size, seg_num, ism[] */
+	writel(SS_MODEM, info);
+	writel(4, info + 4);
+	writel(RMB_PMI_META_DATA, info + 8);
+	writel(MODEM_MDT, info + 12);
+	writel(RMB_PMI_CODE_START, info + 16);
+	writel(lo, info + 20);
+	writel(RMB_PMI_CODE_LENGTH, info + 24);
+	writel(region, info + 28);
+	writel(RMB_MBA_COMMAND, info + 32);
+	writel(CMD_META_DATA_READY, info + 36);
+	writeq(tee_base + TEE_SIG, info + 72);
+	writel(sig_size, info + 80);
+	writel(phnum, info + 84);
+	tflush(info, 0x400);
+	m.cmd = MSG_INVOKE;
+	m.func = TZCMD_AUTH_BOOT;
+	m.session = session_id;
+	m.num_params = 4;
+	m.p[0].attr = ATTR_TMEM_INOUT;
+	m.p[0].a = info;
+	m.p[0].b = 104 + phnum * 16;
+	m.p[0].c = 1;
+	if (capi(&m, "TZCMD_AUTH_BOOT modem"))
+		return -1;
+	start = get_timer(0);
+	while (get_timer(start) < 150000) {
+		if (reg_read_v(SS_MODEM, RMB_MBA_STATUS, &status, true))
+			return -1;
+		if (status != last)
+			printf("TEE: %5lu ms: modem RMB_MBA_STATUS %08x\n", get_timer(start), status);
+		last = status;
+		if (status & 0x20)
+			break;
+		mdelay(100);
+	}
+	reg_read_v(SS_MODEM, RMB_PBL_STATUS, &v, true);
+	printf("TEE: modem %s: RMB_MBA_STATUS %08x, RMB_PBL_STATUS %08x after %lu ms\n",
+	       status & 0x20 ? "authenticated and started" : "not started", status, v, get_timer(start));
+	return status & 0x20 ? 0 : -1;
 }
 
 static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
@@ -553,6 +699,8 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		ret = open_verifier();
 	} else if (!strcmp(argv[1], "reg") && argc == 4) {
 		ret = reg_read(hextoul(argv[2], NULL), hextoul(argv[3], NULL));
+	} else if (!strcmp(argv[1], "pil") && argc == 3) {
+		ret = pil_modem(hextoul(argv[2], NULL));
 	} else if (!strcmp(argv[1], "log")) {
 		if (!tee_base)
 			return CMD_RET_FAILURE;
@@ -565,4 +713,4 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_tee, 5, 0, do_mind_tee, "the phone's TEE (Microtrust iSEE): probe, boot, init, TA, session, register",
-	   "probe | boot | init | ta NAME ADDR SIZE | load UUID | open | reg SSID OFFSET | log [BYTES]  (numbers in hex)");
+	   "probe | boot | init | ta NAME ADDR SIZE | load UUID | open | reg SSID OFFSET | pil PACK | log [BYTES]  (hex)");

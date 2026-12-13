@@ -312,6 +312,16 @@ static void build_mem_map(void)
 						 PTE_BLOCK_PXN | PTE_BLOCK_UXN;
 			m++;
 		}
+	/* The modem's regions, no-map, as device memory for `mind_tee pil`'s copies: nothing speculates into them. */
+	for (i = 0; i < n && m < MAX_MAP - 1; i++)
+		if ((!strncmp(cut[i].name, "modem", 5) || !strncmp(cut[i].name, "qbl", 3)) &&
+		    !(cut[i].base & (SZ_4K - 1)) && !(cut[i].size & (SZ_4K - 1))) {
+			jr510_mem_map[m].virt = jr510_mem_map[m].phys = cut[i].base;
+			jr510_mem_map[m].size = cut[i].size;
+			jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) | PTE_BLOCK_NON_SHARE |
+						 PTE_BLOCK_PXN | PTE_BLOCK_UXN;
+			m++;
+		}
 	/* The TEE's shared pool inside jtee's no-map range, cacheable as its kernel driver maps it (100005-MOB-0042). */
 	for (i = 0; i < n && m < MAX_MAP - 1; i++)
 		if (cut[i].base <= TEE_POOL_BASE && cut[i].base + cut[i].size >= TEE_POOL_BASE + TEE_POOL_SIZE) {
