@@ -1683,13 +1683,17 @@ impl Scheduler {
                     // Until a task takes the screen, logs also go there in chunks (211-KRN-0017): a machine without COM1
                     // shows how far the services got.
                     let (mut shown, mut kept, showing) = ([0u8; 256], 0, crate::screen::showing());
+                    // And in the lasting log, where a board keeps one (100005-MOB-0031).
+                    let (mut lasting, mut held, lasts) = ([0u8; 256], 0, crate::klog::lasting());
                     for i in 0..length {
                         let physical = task.space.readable(request.arg1 + i).unwrap(); let byte = core::ptr::read_volatile(physical as *const u8);
                         task.log.push(byte); task.console.push(byte);
                         if MIRROR_LOGS.load(Ordering::Relaxed) { if byte == b'\n' { serial_write_byte(b'\r'); } serial_write_byte(byte); }
                         if showing { shown[kept] = byte; kept += 1; if kept == shown.len() { crate::screen::print_bytes(&shown); kept = 0; } }
+                        if lasts { lasting[held] = byte; held += 1; if held == lasting.len() { crate::klog::keep_lasting(&lasting); held = 0; } }
                     }
                     if kept > 0 { crate::screen::print_bytes(&shown[..kept]); }
+                    if held > 0 { crate::klog::keep_lasting(&lasting[..held]); }
                     Ok(length)
                 }
             }

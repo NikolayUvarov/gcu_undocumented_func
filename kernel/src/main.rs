@@ -156,6 +156,8 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
         ALLOCATOR.lock().init(info.heap_ptr, info.heap_len);
         // The identity map first: the frame pool writes its lists into RAM above 4 GiB, which only it maps (issue 171).
         paging::init(core::slice::from_raw_parts(info.memory_map, info.memory_map_len)).expect("Kernel page tables");
+        // The lasting log, through the kernel's own map: the lines so far, then every line (100005-MOB-0031).
+        klog::start_lasting();
         // Before anything else can stop the kernel: a PC without a serial port shows why on the screen.
         screen::init(info);
         trial::announce();

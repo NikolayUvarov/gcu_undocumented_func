@@ -472,6 +472,12 @@ pub fn reserved(tree: &Tree, mut each: impl FnMut(u64, u64)) {
     tree.walk(|n| { if n.is_child_of(&parent) && n.enabled() { if let Some(reg) = n.reg() { for (a, s) in reg { each(a, s); } } } true });
 }
 
+/// The range `/reserved-memory` gives the kernel's lasting log (compatible "mind,log", 100005-MOB-0031): its first `reg`.
+pub fn log_range(tree: &Tree) -> Option<(u64, u64)> {
+    let parent = tree.at_path(b"/reserved-memory")?;
+    tree.find(|n| n.is_child_of(&parent) && n.enabled() && n.compatible(&["mind,log"]))?.first_reg()
+}
+
 /// A device node the kernel may lend (100000-KRN-0171): enabled with its ancestors, with a compatible string and every
 /// `reg` range on the CPU's bus; not memory, `/reserved-memory`'s, the GIC and what it holds, nor a generic ECAM host,
 /// which the kernel drives. Its first DEVICE_MAX ranges and SPIs; `more` when it has others.

@@ -70,6 +70,10 @@ pub unsafe fn init(address: u64) -> bool {
     acpi::CPU_COUNT.store(count, Ordering::Release);
     let mut reserved = 0;
     fdt::reserved(&tree, |start, size| { if board::reserve(start, size) { reserved += 1; } });
+    // A range a warm reset keeps, for the kernel's lasting log (100005-MOB-0031): written once the kernel's map is up.
+    if let Some((start, size)) = fdt::log_range(&tree).filter(|&(s, n)| mapped(s) != 0 && s.checked_add(n).is_some_and(|e| e <= WINDOW)) {
+        crate::klog::lasting_range(start as usize, size as usize);
+    }
     // The devices init may lend, the console flagged (100000-KRN-0171).
     // The H616's display blocks the Zero 3's tree leaves out, added after the tree's own (100004-KRN-0320).
     let mut display = 0;
