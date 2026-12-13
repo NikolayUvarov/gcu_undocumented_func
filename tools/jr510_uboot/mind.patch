@@ -61,6 +61,61 @@ index 6e05b2fe..47fabff0 100644
  
  	if (desc->blksz == 512) {
  		info->size *= 4;
+diff --git a/drivers/fastboot/fb_command.c b/drivers/fastboot/fb_command.c
+index 18d86988..96acb53a 100644
+--- a/drivers/fastboot/fb_command.c
++++ b/drivers/fastboot/fb_command.c
+@@ -47,6 +47,7 @@ static void oem_console(char *, char *);
+ static void oem_board(char *, char *);
+ static void run_ucmd(char *, char *);
+ static void run_acmd(char *, char *);
++static void upload(char *, char *);
+ 
+ static const struct {
+ 	const char *command;
+@@ -128,6 +129,10 @@ static const struct {
+ 		.command = "ACmd",
+ 		.dispatch = CONFIG_IS_ENABLED(FASTBOOT_UUU_SUPPORT, (run_acmd), (NULL))
+ 	},
++	[FASTBOOT_COMMAND_UPLOAD] = {
++		.command = "upload",
++		.dispatch = upload
++	},
+ };
+ 
+ /**
+@@ -195,6 +200,31 @@ void fastboot_multiresponse(int cmd, char *response)
+ 	}
+ }
+ 
++/* MIND: the size the last "upload" named. */
++static u32 upload_bytes;
++
++u32 fastboot_upload_size(void)
++{
++	return upload_bytes;
++}
++
++/**
++ * upload() - Send ${fastboot_upload_size} (hex) bytes from the buffer's start, as `fastboot get_staged` reads them
++ *
++ * @cmd_parameter: Pointer to command parameter
++ * @response: Pointer to fastboot response buffer
++ */
++static void upload(char *cmd_parameter, char *response)
++{
++	upload_bytes = env_get_hex("fastboot_upload_size", 0);
++	if (!upload_bytes || upload_bytes > fastboot_buf_size) {
++		upload_bytes = 0;
++		fastboot_fail("nothing staged to upload", response);
++		return;
++	}
++	fastboot_response("DATA", response, "%08x", upload_bytes);
++}
++
+ /**
+  * okay() - Send bare OKAY response
+  *
 diff --git a/drivers/mmc/Kconfig b/drivers/mmc/Kconfig
 index f9f7aa5c..7328df73 100644
 --- a/drivers/mmc/Kconfig
@@ -94,3 +149,81 @@ index a23336d7..ecb2a318 100644
  obj-$(CONFIG_MMC_SDHCI_CADENCE)		+= sdhci-cadence.o
  obj-$(CONFIG_MMC_SDHCI_CADENCE)		+= sdhci-cadence6.o
  obj-$(CONFIG_MMC_SDHCI_CV1800B)		+= cv1800b_sdhci.o
+diff --git a/drivers/usb/gadget/f_fastboot.c b/drivers/usb/gadget/f_fastboot.c
+index 8df0e3f3..47400db7 100644
+--- a/drivers/usb/gadget/f_fastboot.c
++++ b/drivers/usb/gadget/f_fastboot.c
+@@ -14,6 +14,7 @@
+ #include <env.h>
+ #include <errno.h>
+ #include <fastboot.h>
++#include <fastboot-internal.h>
+ #include <log.h>
+ #include <malloc.h>
+ #include <linux/printk.h>
+@@ -485,6 +486,27 @@ static void rx_handler_dl_image(struct usb_ep *ep, struct usb_request *req)
+ 	usb_ep_queue(ep, req, 0);
+ }
+ 
++/* MIND: the upload's next 4 KiB after each IN transfer, then OKAY. */
++static u32 upload_offset;
++static void tx_handler_ul_image(struct usb_ep *ep, struct usb_request *req)
++{
++	u32 size = fastboot_upload_size(), chunk;
++
++	if (req->status != 0) {
++		printf("Upload: bad status %d at %u of %u\n", req->status, upload_offset, size);
++		fastboot_func->in_req->complete = fastboot_complete;
++		return;
++	}
++	if (upload_offset < size) {
++		chunk = min_t(u32, size - upload_offset, EP_BUFFER_SIZE);
++		fastboot_tx_write((const char *)fastboot_buf_addr + upload_offset, chunk);
++		upload_offset += chunk;
++		return;
++	}
++	fastboot_func->in_req->complete = fastboot_complete;
++	fastboot_tx_write_str("OKAY");
++}
++
+ static void do_exit_on_complete(struct usb_ep *ep, struct usb_request *req)
+ {
+ 	g_dnl_trigger_detach();
+@@ -552,7 +574,10 @@ static void rx_handler_command(struct usb_ep *ep, struct usb_request *req)
+ 		}
+ 	}
+ 
+-	if (!strncmp("DATA", response, 4)) {
++	if (!strncmp("DATA", response, 4) && cmd == FASTBOOT_COMMAND_UPLOAD) {
++		upload_offset = 0;
++		fastboot_func->in_req->complete = tx_handler_ul_image;
++	} else if (!strncmp("DATA", response, 4)) {
+ 		req->complete = rx_handler_dl_image;
+ 		req->length = rx_bytes_expected(ep);
+ 	}
+diff --git a/include/fastboot.h b/include/fastboot.h
+index b106d617..041d6b99 100644
+--- a/include/fastboot.h
++++ b/include/fastboot.h
+@@ -53,6 +53,7 @@ enum {
+ 	FASTBOOT_COMMAND_OEM_BOARD,
+ 	FASTBOOT_COMMAND_ACMD,
+ 	FASTBOOT_COMMAND_UCMD,
++	FASTBOOT_COMMAND_UPLOAD,
+ 	FASTBOOT_COMMAND_COUNT
+ };
+ 
+@@ -163,6 +164,13 @@ int fastboot_handle_command(char *cmd_string, char *response);
+  */
+ u32 fastboot_data_remaining(void);
+ 
++/**
++ * fastboot_upload_size() - bytes the last "upload" sends from the buffer's start
++ *
++ * Return: the size its DATA response named
++ */
++u32 fastboot_upload_size(void);
++
+ /**
+  * fastboot_data_download() - Copy image data to fastboot_buf_addr.
+  *

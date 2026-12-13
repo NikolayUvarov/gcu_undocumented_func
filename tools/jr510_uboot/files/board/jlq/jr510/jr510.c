@@ -26,6 +26,8 @@
 #include <lmb.h>
 #include <sysreset.h>
 #include <time.h>
+#include <membuf.h>
+#include <version_string.h>
 #include <u-boot/sha256.h>
 #include <asm/armv8/mmu.h>
 #include <asm/global_data.h>
@@ -70,6 +72,16 @@ DECLARE_GLOBAL_DATA_PTR;
 #define RAMVOL_MAGIC		"MIND-RAMVOL 1\n"
 #define RAMVOL_HEADER		512
 #define RAMVOL_MAX		(96UL << 20)
+/*
+ * MIND-LOG 1 (100005-MOB-0031): a text ring that a warm reset keeps, in the tree's ramoops range. MIND's kernel
+ * gets its first part as /reserved-memory/mind-log (compatible "mind,log"); U-Boot keeps its own last 256 KiB.
+ */
+#define MLOG_MAGIC		"MIND-LOG"
+#define MLOG_KEY		0x474F4C2D444E494DULL	/* the magic as a little-endian u64 */
+#define MLOG_HEADER		64
+#define MLOG_CLOSED		1
+#define MLOG_UBOOT_SIZE		SZ_256K
+#define MLOG_COMPATIBLE		"mind,log"
 
 #define MAX_MEM			4
 #define MAX_RSV			40
@@ -441,8 +453,20 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 
 		/* The node is named <name>@<address>: the bootloader's names carry an '@' already. */
 		short_name(nm, rsv[i].name);
-		ret = fdtdec_add_reserved_memory(blob, nm, &r, NULL, 0, NULL,
-						 FDTDEC_RESERVED_MEMORY_NO_MAP);
+		if (!strcmp(nm, "ramoops") && rsv[i].size > MLOG_UBOOT_SIZE + SZ_64K) {
+			/* The ramoops range: MIND's log ring (100005-MOB-0031), then U-Boot's own block. */
+			static const char *compat = MLOG_COMPATIBLE;
+			struct fdt_memory u = { .start = r.end + 1 - MLOG_UBOOT_SIZE, .end = r.end };
+
+			r.end = u.start - 1;
+			ret = fdtdec_add_reserved_memory(blob, "mind-log", &r, &compat, 1, NULL,
+							 FDTDEC_RESERVED_MEMORY_NO_MAP) ||
+			      fdtdec_add_reserved_memory(blob, "uboot-log", &u, NULL, 0, NULL,
+							 FDTDEC_RESERVED_MEMORY_NO_MAP);
+		} else {
+			ret = fdtdec_add_reserved_memory(blob, nm, &r, NULL, 0, NULL,
+							 FDTDEC_RESERVED_MEMORY_NO_MAP);
+		}
 		if (ret)
 			printf("MIND: the OS tree lacks reserved %s: %d\n", rsv[i].name, ret);
 	}
@@ -517,9 +541,38 @@ static void mind_info(void)
 	       env_get("mind_auto") ? env_get("mind_auto") : "?");
 }
 
+/*
+ * The phone's serial number from the bootloader's bootargs (androidboot.serialno), as serial# for U-Boot's own
+ * fastboot: with the stock fastboot's USB IDs, Windows then sees the device it already shares with WSL (100005-MOB-0031).
+ */
+static void mind_serial(void)
+{
+	const void *fdt = prev_fdt();
+	int node = fdt ? fdt_path_offset(fdt, "/chosen") : -1;
+	const char *args = node >= 0 ? fdt_getprop(fdt, node, "bootargs", NULL) : NULL;
+	const char *p = args ? strstr(args, "androidboot.serialno=") : NULL;
+	char serial[32];
+	int n;
+
+	if (!p) {
+		printf("MIND: no androidboot.serialno in the bootargs: U-Boot's fastboot has no serial\n");
+		return;
+	}
+	p += strlen("androidboot.serialno=");
+	n = strcspn(p, " \t\n");
+	if (!n || n >= sizeof(serial))
+		return;
+	memcpy(serial, p, n);
+	serial[n] = 0;
+	env_set("serial#", serial);
+	printf("MIND: serial %s, from the bootargs\n", serial);
+}
+
 int board_late_init(void)
 {
 	struct udevice *pmic;
+
+	mind_serial();
 
 	printf("MIND: reading the PMIC...\n");
 	pmic = mind_pmic();
@@ -692,6 +745,7 @@ static int do_mind_ramvol(struct cmd_tbl *cmdtp, int flag, int argc, char *const
 	keep = ALIGN_DOWN(at, SZ_4K);
 	ret = lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &keep, ALIGN(at + size, SZ_4K) - keep, LMB_NONE);
 	printf("MIND: the volume's SHA-256 is right; kept from lmb: %d\n", ret);
+	env_set("mind_rv_sha", hex);
 	env_set_hex("mind_rv_addr", at);
 	env_set_hex("mind_rv_blocks", size / 512);
 	env_set("mind_rv_mode", mode);
@@ -730,3 +784,155 @@ static int do_mind_arm(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_arm, 1, 0, do_mind_arm, "write the reboot reason \"bootloader\" for the next reset, without a reset", "");
+
+/* MIND-LOG 1's header, little-endian; the text follows: byte i of all ever written is at ring[i % size]. */
+struct mind_log_header {
+	char magic[8];
+	u32 version;
+	u32 header;
+	u64 size;
+	u64 written;
+	u64 check;		/* written ^ MLOG_KEY: a torn or stale header fails it */
+	char source[16];
+	u32 flags;		/* MLOG_CLOSED: the writer ended before its reset */
+	u32 reserved;
+};
+
+/* The ramoops range of the bootloader's tree; false without one. */
+static bool mind_log_range(u64 *base, u64 *size)
+{
+	char nm[11];
+	int i;
+
+	for (i = 0; i < rsv_count; i++) {
+		short_name(nm, rsv[i].name);
+		if (!strcmp(nm, "ramoops") && rsv[i].size > MLOG_UBOOT_SIZE + SZ_64K) {
+			*base = rsv[i].base;
+			*size = rsv[i].size;
+			return true;
+		}
+	}
+	return false;
+}
+
+/* A valid block of at most `room` bytes at `at`, or NULL; why not in `why`. */
+static struct mind_log_header *mind_log_block(ulong at, u64 room, const char **why)
+{
+	struct mind_log_header *h = (void *)at;
+
+	if (memcmp(h->magic, MLOG_MAGIC, 8))
+		*why = "no MIND-LOG header";
+	else if (h->version != 1 || h->header != MLOG_HEADER)
+		*why = "another version";
+	else if (!h->size || h->size > room - MLOG_HEADER)
+		*why = "a ring larger than its range";
+	else if ((h->written ^ MLOG_KEY) != h->check)
+		*why = "a torn header";
+	else
+		return h;
+	return NULL;
+}
+
+/* Appends the block's text, oldest byte first, at `out`; returns the bytes written. */
+static ulong mind_log_text(const struct mind_log_header *h, char *out, ulong room)
+{
+	const char *ring = (const char *)h + MLOG_HEADER;
+	u64 kept = min(h->written, h->size), first = h->written - kept, i;
+	ulong n;
+
+	n = snprintf(out, room, "=== MIND-LOG %.16s: %llu bytes written, %llu kept%s ===\n", h->source,
+		     h->written, kept, h->flags & MLOG_CLOSED ? ", closed" : ", not closed (a crash, a hang or a cut)");
+	n = min(n, room);
+	for (i = first; i < h->written && n < room; i++)
+		out[n++] = ring[i % h->size];
+	if (n < room && n && out[n - 1] != '\n')
+		out[n++] = '\n';
+	return n;
+}
+
+/* U-Boot's block: a few facts and the console record, as it stands, without draining it. */
+static void mind_log_keep(ulong at)
+{
+	struct mind_log_header *h = (void *)at;
+	char *ring = (char *)at + MLOG_HEADER, *p;
+	struct membuf *mb = (struct membuf *)&gd->console_out;
+	ulong room = MLOG_UBOOT_SIZE - MLOG_HEADER, n;
+
+	memset(h, 0, MLOG_HEADER);
+	n = snprintf(ring, room, "%s\nkept at %lu ms before MIND: volume sha256 %s, reason at start %d, auto %s\n",
+		     version_string, get_timer(0), env_get("mind_rv_sha") ? env_get("mind_rv_sha") : "?", boot_reason,
+		     env_get("mind_auto") ? env_get("mind_auto") : "?");
+	for (p = mb->tail; mb->start && p != mb->head && n < room; ) {
+		ring[n++] = *p++;
+		if (p == mb->end)
+			p = mb->start;
+	}
+	memcpy(h->magic, MLOG_MAGIC, 8);
+	h->version = 1;
+	h->header = MLOG_HEADER;
+	h->size = room;
+	h->written = n;
+	h->check = n ^ MLOG_KEY;
+	strlcpy(h->source, "u-boot", sizeof(h->source));
+	h->flags = MLOG_CLOSED;
+	flush_dcache_range(at, at + MLOG_UBOOT_SIZE);
+}
+
+/* MIND's log across a warm reset (100005-MOB-0031): keep, show, stage for `fastboot get_staged`, clear. */
+static int do_mind_log(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	const char *op = argc > 1 ? argv[1] : "show", *why = "";
+	u64 base, size;
+	ulong blocks[2], rooms[2], n = 0, i;
+	char *out = (char *)CONFIG_FASTBOOT_BUF_ADDR;
+	int found = 0;
+
+	if (!mind_log_range(&base, &size)) {
+		printf("MIND: no ramoops range in the bootloader's tree: no log across a reset\n");
+		return CMD_RET_FAILURE;
+	}
+	blocks[0] = base;
+	rooms[0] = size - MLOG_UBOOT_SIZE;
+	blocks[1] = base + size - MLOG_UBOOT_SIZE;
+	rooms[1] = MLOG_UBOOT_SIZE;
+	if (!strcmp(op, "keep") || !strcmp(op, "clear")) {
+		/* MIND's header cleared: a run that writes nothing never shows an older run's lines. */
+		memset((void *)blocks[0], 0, MLOG_HEADER);
+		flush_dcache_range(blocks[0], blocks[0] + MLOG_HEADER);
+		if (!strcmp(op, "keep")) {
+			mind_log_keep(blocks[1]);
+		} else {
+			memset((void *)blocks[1], 0, MLOG_HEADER);
+			flush_dcache_range(blocks[1], blocks[1] + MLOG_HEADER);
+		}
+		printf("MIND: log %s at %09llx +%llx\n", op, base, size);
+		return CMD_RET_SUCCESS;
+	}
+	if (strcmp(op, "show") && strcmp(op, "stage"))
+		return CMD_RET_USAGE;
+	/* U-Boot's block first, of the boot that started MIND, then MIND's lines. */
+	for (i = 2; i-- > 0; ) {
+		struct mind_log_header *h = mind_log_block(blocks[i], rooms[i], &why);
+
+		if (!h) {
+			printf("MIND: log %s at %09lx: %s\n", i ? "u-boot" : "mind", blocks[i], why);
+			continue;
+		}
+		found++;
+		printf("MIND: log %.16s at %09lx: %llu bytes written, ring %llu, %s\n", h->source, blocks[i],
+		       h->written, h->size, h->flags & MLOG_CLOSED ? "closed" : "not closed");
+		if (!strcmp(op, "stage"))
+			n += mind_log_text(h, out + n, CONFIG_FASTBOOT_BUF_SIZE - n);
+	}
+	if (!strcmp(op, "stage")) {
+		env_set_hex("fastboot_upload_size", n);
+		printf("MIND: %lu bytes staged at %p for `fastboot get_staged`\n", n, out);
+	}
+	return found ? CMD_RET_SUCCESS : CMD_RET_FAILURE;
+}
+
+U_BOOT_CMD(mind_log, 2, 0, do_mind_log, "MIND's log kept across a warm reset (MIND-LOG 1 in the ramoops range)",
+	   "keep: U-Boot's facts and console into its block, MIND's header cleared\n"
+	   "mind_log show: what the blocks hold\n"
+	   "mind_log stage: their text into the fastboot buffer, for `fastboot get_staged FILE`\n"
+	   "mind_log clear: both headers cleared");
