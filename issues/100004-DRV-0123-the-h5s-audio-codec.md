@@ -361,8 +361,8 @@ On the Zero Plus2, `audio_gw` started with the codec's node (`init` 100004-KRN-0
 
 - [100004-DRV-0120](100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.md): the same shape of request, for the Zero 3's EMAC.
 - [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md): NODE_UPDATE, the kernel's masked write in a node's registers.
-- [100004-KRN-0310](100004-KRN-0310-init-sets-the-h5s-mmc1-module-clock.md): another H5 CCU write by init.
-- [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md): uncached DMA regions.
+- [100004-KRN-0310](../issues-done/100004-KRN-0310-init-sets-the-h5s-mmc1-module-clock.done): another H5 CCU write by init.
+- [100004-KRN-0304](../issues-done/100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.done): uncached DMA regions.
 - [551-DRV-0010](551-DRV-0010-hda-controller-and-codecs.md): HD Audio, whose ring this back end follows.
 - [000-DRV-0057](000-DRV-0057-the-output-volume-and-the-microphones-gain.md): the levels.
 - [100000-KRN-0171](../issues-done/100000-KRN-0171-platform-devices-from-the-device-tree.done): platform nodes from the device tree.

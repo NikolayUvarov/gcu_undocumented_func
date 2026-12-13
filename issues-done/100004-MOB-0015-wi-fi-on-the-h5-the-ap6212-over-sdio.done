@@ -688,8 +688,8 @@ driver serving `wifi.wit` and `net.wit` itself, as `wlan` does. To be asked on `
 
 [100004-MOB-0005](../issues/100004-MOB-0005-the-allwinner-mmc-controller.md) (the controller), [100004-MOB-0004](../issues/100004-MOB-0004-effector-to-the-boards-over-their-uart.md)
 (Effector over the UART until then), [550-DRV-0027](../issues/550-DRV-0027-bcm4331-frame-service.md) (`bcm_wifi`,
-the BCM4331's raw-frame radio), [100004-NET-0103](../issues/100004-NET-0103-a-fullmac-radio-that-wlan-drives.md) (`wlanfm.wit`,
-which `wlan` drives), [100004-KRN-0310](../issues/100004-KRN-0310-init-sets-the-h5s-mmc1-module-clock.md) (mmc1's clock),
+the BCM4331's raw-frame radio), [100004-NET-0103](100004-NET-0103-a-fullmac-radio-that-wlan-drives.done) (`wlanfm.wit`,
+which `wlan` drives), [100004-KRN-0310](100004-KRN-0310-init-sets-the-h5s-mmc1-module-clock.done) (mmc1's clock),
 [100004](../issues/100004-two-allwinner-boards-before-the-phone.md).
 
 ## Resolution

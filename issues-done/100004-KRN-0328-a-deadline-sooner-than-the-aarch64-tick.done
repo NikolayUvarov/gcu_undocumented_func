@@ -1,6 +1,6 @@
-# 100004-KRN-0328 — A wait or deadline sooner than the aarch64 tick ends on time, not on the next 10 ms tick
+# 100004-KRN-0328 — A wait or deadline sooner than the aarch64 tick ends on time, not on the next 10 ms tick — done
 
-**Type:** kernel (aarch64 timer) · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-09: in `main` since round 208; on the H5 the timer is timed, `wlan`'s busy turn awaited) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3, MC-12.9
+**Type:** kernel (aarch64 timer) · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-12.3, MC-12.9
 
 ## Problem
 
@@ -57,10 +57,19 @@ Not measured beyond that board (MC-12.9).
 
 - [x] Every QEMU group on both architectures passes (the landing gate): round 208, on 9617b5aa7.
 - [x] A test shows a 1 ms receive timeout on aarch64 QEMU ending within a stated bound, not at 10 ms: `kbench_check`, its median below 8 ms (996 µs above). QEMU's own timing is the evidence there only.
-- [ ] On the H5 (MOB's run): the ping and `wlan`'s busy turn timed again. Not claimed until seen.
+- [x] On the H5 (MOB's run): the ping and `wlan`'s busy turn timed again. Not claimed until seen.
+
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`), timed again: `kbench --quick`'s `receive, 1 ms timeout` 990 µs median (269 µs to 1.15 ms), `sleep 1 ms` 1.03 ms, `sleep 10 ms` 10.0 ms; `ping -c 20 192.168.2.1` over the Wi-Fi: 19 of 20 answered, 11.9 / 71.0 / 264.2 ms; the kernel's minute lines show `wlan`'s turns behind another task at most 10 ms after the first minute (72 ms in the boot's first minute). Criterion 3 met; closed.
 
 ## Related
 
 - 000-KRN-0083: the aarch64 tick.
 - 100004-KRN-0327: buffer calls on the boards.
 - 100004-NET-0108: `wlan`'s asks.
+
+## Resolution
+
+On the H5, exact `main` 7ffb81e37 (release 202612130843, 2026-12-13): a 1 ms receive timeout ends at 990 µs (median), a ping of 20 over the Wi-Fi 19 answered, `wlan`'s turns behind others at most 10 ms after the first minute. Every criterion met; the board run is under Progress.

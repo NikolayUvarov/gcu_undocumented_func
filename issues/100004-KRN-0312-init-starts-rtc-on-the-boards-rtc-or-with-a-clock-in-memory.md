@@ -42,6 +42,11 @@ MOB's `rtc` now drives the H5's and the H616's RTC, given their node's compatibl
   - every group passed, with the PL031 and CMOS clocks unchanged;
   - the boards' run is MOB's (criterion 4).
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`), the H5's half: `[RTC] allwinner,sun50i-h5-rtc: ITS 32 KHZ FROM THE 32768 HZ CRYSTAL`, `IT HOLDS 2026-12-13 08:53:33 UTC, SET SINCE ITS POWER CAME`, then `SET BY PID 29` (`timed`, 4 of 4 servers agreeing, 1 by NTS) and `check`'s `the RTC advances: 1 s in 1.20 s`. The Zero 3's half is its session's.
+
 ## Related
 
 - 100004-MOB-0016: the boards' clock, `rtc`'s part.

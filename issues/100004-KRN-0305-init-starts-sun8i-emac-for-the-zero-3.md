@@ -122,4 +122,4 @@ The U-Boot group and every suite that boots passed with `sun8i_emac` not started
 
 ## Related
 
-DRV's 100004-DRV-0120; [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md); [100004-KRN-0306](100004-KRN-0306-init-starts-bcm-fmac-on-the-h5s-mmc1.md) (the H5's Wi-Fi power pin, later through this call); 100004-PRT-0019 (the LED's port the kernel keeps).
+DRV's 100004-DRV-0120; [100004-KRN-0304](../issues-done/100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.done); [100004-KRN-0306](../issues-done/100004-KRN-0306-init-starts-bcm-fmac-on-the-h5s-mmc1.done) (the H5's Wi-Fi power pin, later through this call); 100004-PRT-0019 (the LED's port the kernel keeps).
