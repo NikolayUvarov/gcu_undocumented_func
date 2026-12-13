@@ -488,6 +488,41 @@ fn shrimp_at(p: V3) -> Shrimp {
 }
 
 #[test]
+fn fins_reef_and_food_share_one_close_plane_in_both_lenses() {
+    use aquarium::{draw::NEAR, Lens};
+    assert_eq!(NEAR, q!(0.015));
+    for lens in [Lens::Normal, Lens::Fisheye] {
+        let view = View::new(V3::default(), 512, 256, FLOOR).through(lens, ONE);
+        let front = V3::new(0, 0, q!(0.12));
+        let back = V3::new(0, 0, -q!(0.06));
+        assert!(view.project(V3::new(0, 0, NEAR - 1)).is_none());
+        assert!(view.project(V3::new(0, 0, NEAR)).is_some());
+        assert!(view.segment(back, back).is_none());
+        for (a, b) in [(front, back), (back, front)] {
+            let (p, q) = view.segment(a, b).unwrap();
+            assert_eq!((p.z.min(q.z), p.z.max(q.z)), (NEAR, front.z));
+        }
+        let mut grid = Grid::new(512, 256).unwrap();
+        for design in DESIGNS {
+            for z in [NEAR, q!(0.12), q!(0.249)] {
+                let mut fish = Fish::new(7, design, q!(1.7), Role::Wander, V3::new(0, 0, z), 0, Rng::new(1));
+                fish.phase = q!(0.25);
+                grid.clear(&view);
+                assert!(fish.draw(&mut grid, &view, 0, Detail::High) > 0);
+            }
+            let fish = Fish::new(7, design, q!(0.3), Role::Wander, front, 0, Rng::new(7));
+            grid.clear(&view);
+            fish.draw(&mut grid, &view, 0, Detail::Normal);
+            assert!(grid.owner.contains(&FISH), "{design:?} {lens:?}");
+        }
+        let fish = Fish::new(8, Design::Clown, ONE, Role::Wander, back, ONE / 4, Rng::new(7));
+        grid.clear(&view);
+        fish.draw(&mut grid, &view, 0, Detail::Normal);
+        assert!(grid.owner.contains(&FISH), "a visible snout with its centre behind the eye");
+    }
+}
+
+#[test]
 fn close_shrimp_stays_in_view_until_the_bite_then_leaves_crumbs() {
     use aquarium::Lens;
     for (cols, rows) in [(160, 48), (430, 90), (512, 256), (45, 90)] {
@@ -502,7 +537,7 @@ fn close_shrimp_stays_in_view_until_the_bite_then_leaves_crumbs() {
                     grid.owner[i] == FOOD && (cols / 4..3 * cols / 4).contains(&(i % cols)) && matches!(c.ch, b'(' | b')' | b'@')
                 }), "{cols}x{rows} {lens:?} {eye} depth {step}/100");
                 if step == 14 {
-                    assert!(v.project(m.at(0)).is_none(), "the reef still uses its own near plane");
+                    assert!(v.project(m.at(0)).is_some(), "the reef and shrimp use the same near plane");
                     assert!(m.eat(m.at(0)));
                     for age in [0, 3, 14] {
                         m.gone = RESPAWN - age;

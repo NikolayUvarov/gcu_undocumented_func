@@ -347,14 +347,21 @@ impl Fish {
     /// Its points into `grid` as `view` sees them, as many as the cells it covers at `detail`; `t` (seconds) moves its
     /// fins. The points of its body and the rays of its fins it drew: the work it took.
     pub fn draw(&self, grid: &mut Grid, view: &View, t: F, detail: Detail) -> usize {
-        let Some(centre) = view.project(self.pos) else { return 0 };
-        if centre.z > FOG_FAR { return 0; }
-        let shape = shape(self.design);
+        let local = view.local(self.pos);
         let length = self.length;
-        let cols = mul(centre.s, length); // columns the fish spans (Q16)
-        if cols < q!(0.5) { return 0; }
-        let margin = cols as i64 * 2;
-        if centre.x + margin < 0 || centre.x - margin > (grid.cols as i64) << 16 || centre.y + margin < 0 || centre.y - margin > (grid.rows as i64) << 16 { return 0; }
+        let reach = length * 2;
+        if local.z > FOG_FAR || local.z < super::draw::NEAR - reach { return 0; }
+        let shape = shape(self.design);
+        // A centre behind the eye can still leave the head or tail in view.
+        let cols = if let Some(c) = view.screen(local) {
+            let span = (c.s as i64 * length as i64) >> 16;
+            if span < q!(0.5) as i64 { return 0; }
+            let margin = span * 2;
+            if local.z > reach && (c.x + margin < 0 || c.x - margin > (grid.cols as i64) << 16 ||
+                c.y + margin < 0 || c.y - margin > (grid.rows as i64) << 16) { return 0; }
+            // Beyond this size all sampling counts saturate, including the thin moray's rings.
+            span.min(q!(4096.0) as i64) as F
+        } else { q!(4096.0) };
         let pose = Pose::new(self);
         let light = V3::new(q!(-0.451), q!(0.752), q!(-0.481));
         // halfway between the light and the way to the camera: the glint
@@ -466,15 +473,16 @@ impl Fish {
                 grid.put(p.col(), p.row(), z, b'o', view.fade(rgb(58, 34, 30), p.z, p.row()), FISH);
             } else {
                 let (rc, rr) = (r >> 16, r >> 17);
-                for dr in -rr - 1..=rr + 1 {
-                    for dc in -rc - 1..=rc + 1 {
-                        let (dx, dy) = ((dc as i64) << 16, (dr as i64) << 17);
+                let (rc, rr) = (rc as i64 + 1, rr as i64 + 1);
+                for dr in (-rr).max(-p.row())..=rr.min(grid.rows as i64 - 1 - p.row()) {
+                    for dc in (-rc).max(-p.col())..=rc.min(grid.cols as i64 - 1 - p.col()) {
+                        let (dx, dy) = (dc << 16, dr << 17);
                         let d = (((dx * dx + dy * dy) as u64).isqrt() as i64) << 16;
                         let d = (d / r.max(1) as i64) as F;
                         if d > ONE { continue; }
                         let (ch, colour) = if d < q!(0.6) { (b'@', rgb(58, 34, 30)) } else { (b'o', rgb(255, 190, 96)) };
                         let colour = if dr < 0 && dc < 0 && d > q!(0.3) && d < q!(0.6) { rgb(235, 225, 215) } else { colour };
-                        grid.put(p.col() + dc as i64, p.row() + dr as i64, z, ch, view.fade(colour, p.z, p.row()), FISH);
+                        grid.put(p.col() + dc, p.row() + dr, z, ch, view.fade(colour, p.z, p.row()), FISH);
                     }
                 }
             }
@@ -490,7 +498,7 @@ impl Fish {
         let (bx, bw, sw) = self.bent(s, length);
         let root = V3::new(mul(q!(0.45) - s, length) + bx, mul(mul(shape.half_height(s), q!(0.75)), length) + bw, sw);
         let tip = root.add(V3::new(mul(mul(cos(q!(0.07)), shape.horn), length), mul(mul(sin(q!(0.07)), shape.horn), length), 0));
-        let (Some(a), Some(b)) = (view.project(pose.place(root)), view.project(pose.place(tip))) else { return };
+        let Some((a, b)) = view.segment(pose.place(root), pose.place(tip)) else { return };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let cells = ((dx.abs().max(dy.abs()) >> 16) + 1).min(64);
         let ch = line(dx, dy);
@@ -511,7 +519,7 @@ impl Fish {
         let length = self.length;
         let shape = shape(self.design);
         let at = |s: F, down: F| { let (bx, bw, sw) = self.bent(s, length); V3::new(mul(q!(0.45) - s, length) + bx, mul(shape.rise(s) - down, length) + bw, mul(side, mul(shape.half_width(s), length)) + sw) };
-        let (Some(a), Some(b)) = (view.project(pose.place(at(0, q!(0.004)))), view.project(pose.place(at(q!(0.07), q!(0.012))))) else { return };
+        let Some((a, b)) = view.segment(pose.place(at(0, q!(0.004))), pose.place(at(q!(0.07), q!(0.012)))) else { return };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let cells = ((dx.abs().max(dy.abs()) >> 16) + 1).min(16);
         if cells < 2 { return; }
@@ -527,7 +535,7 @@ impl Fish {
     // dark margin and pale rim at the far end.
     #[allow(clippy::too_many_arguments)]
     fn ray(&self, grid: &mut Grid, view: &View, pose: &Pose, root: V3, tip: V3, colour: u32, dark: bool, glyph: Option<u8>) {
-        let (Some(a), Some(b)) = (view.project(pose.place(root)), view.project(pose.place(tip))) else { return };
+        let Some((a, b)) = view.segment(pose.place(root), pose.place(tip)) else { return };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let cells = ((dx.abs().max(dy.abs()) >> 16) + 1).min(64);
         let ch = glyph.unwrap_or_else(|| line(dx, dy));
