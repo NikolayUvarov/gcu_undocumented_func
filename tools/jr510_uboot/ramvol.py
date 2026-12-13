@@ -104,6 +104,7 @@ FIRMWARE_STORE = ROOT / "proprietary/firmware"
 def touch_firmware(store):
     """The touch panel's firmware files by their path in the volume, each checked against nt36525b.py's pins."""
     sys.path.insert(0, str(ROOT))
+    sys.dont_write_bytecode = True  # no __pycache__ left in the tree
     from scripts.firmware import nt36525b  # noqa: E402
     files = {}
     for name, _, size, digest in nt36525b.ASSETS:
