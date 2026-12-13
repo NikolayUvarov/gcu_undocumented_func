@@ -201,6 +201,15 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | `hostname` | the machine's name (000-KRN-0180, with 000-APP-0123's rule): `DIR` `data/machine`, `FILE`, `DEFAULT` `mindcore`; with `alloc`, `label` (an RFC 1123 label, capitals taken as small letters) and `read` (the file's bytes to the name and its `Source`). `sysmon` answers it to any client as `sysinfo.wit` 4.2 `hostname()`, read at each call through a read-only scope of `data/machine/` alone |
 | `idl` | generated MIND IDL bindings (`idl::vfs`, `idl::audio`, ...) and their codec |
 
+## A733 calendar access on i2c.wit 1.0 (205-DRV-0143)
+
+The v101 backend accepts only R_TWI2 at `0x07085000`, without a scan.
+Badge 2 identifies the RTC client. Its one request to address `0x51` writes
+selector `00` then reads nine bytes with a repeated START. Other selectors,
+addresses and lengths are denied before hardware access. The controller
+uses a 24 MHz input and polls at a bus speed of 400 kHz. Enabling this
+backend on a board requires the separate init binding 205-KRN-0360.
+
 ## Private state on a Live boot (205-KRN-0353)
 
 On every boot, the `ram:` root reserves `system/`. The same badge table as on the boot volume controls access there. A listing of `ram:system/` shows only the caller's own directory, including through scoped handles. A user can format `ram:` only before the reserved directory exists. Other user files and `ram:link/` keep their existing access rules.

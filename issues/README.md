@@ -33,7 +33,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md) | A733 GMAC210: Live agent online during 16 MiB TCP each way and 500 UDP echoes, GMAC restart observed | `DRV` | P1 | gate, Ethernet cable test and update recovery | A |
 | [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) | the A733's AIC8800-family Wi-Fi over SDIO; delegated to MOB / Codex | `DRV` | P2 | an SDIO host on the A733 | D |
 | [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) | A733 display: 3440x1440 firmware mode confirmed, native DE/TCON/HDMI and hotplug pending | `DRV` | P2 | — | G |
-| [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md) | the A733's HYM8563 RTC over I2C, standalone model by MOB / Codex | `DRV` | P2 | 205-KRN-0360 and I2C transport | H |
+| [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md) | the A733's HYM8563 RTC, read-only v101 transport on MOB / Codex branch | `DRV` | P2 | 100004-KRN-0366 and 205-KRN-0360 | H |
 | [205-DRV-0138](205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md) | A733 EHCI capability checks in main, both controllers and the hub translator observed on the board. Camera and fresh input checks pending | `DRV` | P1 | — | H |
 | [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md) | A733 SD in init: slot 79 bound to v5p3x, read-only native probes passed | `KRN`; MOB / Codex may make it | P2 | MOB-0025 bounded write and recovery checks | A, H / 205 |
 | [205-KRN-0345](205-KRN-0345-the-mmus-attributes-switched-under-the-firmwares-tables.md) | aarch64: the MMU's MAIR and TCR switched while the firmware's tables are live | `KRN` | P2 | — | H / 205 |
