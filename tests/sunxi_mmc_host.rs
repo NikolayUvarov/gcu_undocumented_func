@@ -17,6 +17,10 @@ mod host;
 mod nodes;
 #[path = "../sunxi_mmc/src/read_check.rs"]
 mod read_check;
+#[path = "../libmind/src/partition.rs"]
+mod partition;
+#[path = "../sunxi_mmc/src/qualification.rs"]
+mod qualification;
 
 use host::*;
 use std::collections::VecDeque;
@@ -707,6 +711,100 @@ fn a733_model() -> Model {
     let mut m = Model::new(Kind::Sdhc, Faults::default());
     m.revision = V5P3X_VERSION; m.ntsr = 0x81710000; m.drive = 0x10000; m.samp_dl = 0x2000;
     m
+}
+
+fn scratch() -> (TestHost, card::Card, qualification::Target) {
+    let mut host = Host::v5p3x(a733_model(), TestClock::default()).unwrap();
+    let card = card::init(&mut host).unwrap();
+    let start = card.sectors - qualification::COUNT;
+    let t = qualification::Target { cid: card.cid, sectors: card.sectors, signature: 0x1a2b3c4d, start, nonce: [0x29; 16] };
+    let at = host.bus.at(start);
+    let disk = &mut host.bus.card.storage;
+    disk[440..444].copy_from_slice(&t.signature.to_le_bytes());
+    disk[510..512].copy_from_slice(&[0x55, 0xaa]);
+    disk[450] = 0x83;
+    disk[454..458].copy_from_slice(&65536u32.to_le_bytes());
+    disk[458..462].copy_from_slice(&((start - 65536) as u32).to_le_bytes());
+    disk[466] = 0xda;
+    disk[470..474].copy_from_slice(&(start as u32).to_le_bytes());
+    disk[474..478].copy_from_slice(&4u32.to_le_bytes());
+    for i in [0, 3] { disk[at + 512*i..at + 512*(i+1)].copy_from_slice(&t.marker(i as u8)); }
+    host.bus.seen.clear();
+    (host, card, t)
+}
+
+#[test]
+fn a733_scratch_refuses_ubuntu_only_and_changed_layout_before_any_write() {
+    use qualification::Error;
+    let (mut h, card, target) = scratch();
+    let start = h.bus.at(target.start);
+    for field in [440, 446, 450, 454, 458, 462, 466, 470, 474, 478, 509, 510, 511] {
+        h.bus.card.storage[field] ^= 1;
+        assert_eq!(target.run(&mut h, &card), Err(Error::Layout), "offset {field}");
+        h.bus.card.storage[field] ^= 1;
+    }
+    for i in 0..4 {
+        let offset = start + i*512 + 511;
+        h.bus.card.storage[offset] ^= 1;
+        let error = if i == 0 || i == 3 { Error::Marker } else { Error::Contents };
+        assert_eq!(target.run(&mut h, &card), Err(error));
+        h.bus.card.storage[offset] ^= 1;
+    }
+    h.bus.card.storage[462..478].fill(0);
+    h.bus.card.storage[458..462].copy_from_slice(&((card.sectors - 65536) as u32).to_le_bytes());
+    assert_eq!(target.run(&mut h, &card), Err(Error::Layout));
+    assert!(h.bus.seen.iter().all(|x| matches!(x.index, 17 | 18)));
+}
+
+#[test]
+fn a733_scratch_rejects_a_different_card_protection_and_wrap_before_io() {
+    use qualification::{Error, Target};
+    let (mut h, card, t) = scratch();
+    for target in [Target { start: u64::MAX - 1, ..t }, Target { start: 16, ..t },
+                   Target { cid: t.cid ^ 1, ..t }, Target { sectors: t.sectors - 1, ..t },
+                   Target { nonce: [0;16], ..t }, Target { signature: 0, ..t }] {
+        assert_eq!(target.run(&mut h, &card), Err(Error::Card));
+    }
+    assert_eq!(t.run(&mut h, &card::Card { protected: true, ..card }), Err(Error::Card));
+    assert_eq!(t.run(&mut h, &card::Card { csd: card.csd | (1 << 12), ..card }), Err(Error::Card));
+    assert!(h.bus.seen.is_empty());
+}
+
+#[test]
+fn a733_scratch_only_writes_the_middle_pair_and_rechecks_after_restart() {
+    let (mut h, card, t) = scratch();
+    let at = h.bus.at(t.start);
+    let before = h.bus.card.storage.clone();
+    t.run(&mut h, &card).unwrap();
+    let writes: Vec<_> = h.bus.seen.iter().filter(|x| matches!(x.index,24|25)).map(|x| (x.index,x.arg)).collect();
+    assert_eq!(writes, [(25, (t.start+1) as u32)]);
+    assert_eq!(h.bus.busy, 0);
+    assert_eq!(h.bus.card.storage[..at+512], before[..at+512]);
+    assert_eq!(h.bus.card.storage[at+1536..], before[at+1536..]);
+    let mut fresh = a733_model();
+    fresh.card.storage = h.bus.card.storage;
+    let mut next = Host::v5p3x(fresh, TestClock::default()).unwrap();
+    let card = card::init(&mut next).unwrap();
+    next.bus.seen.clear();
+    t.check(&mut next, &card).unwrap();
+    assert_eq!(t.run(&mut next, &card), Err(qualification::Error::Contents));
+    next.bus.card.storage[at+1024..at+1536].fill(0);
+    assert_eq!(t.check(&mut next, &card), Err(qualification::Error::Contents));
+    assert_eq!(t.run(&mut next, &card), Err(qualification::Error::Contents));
+    assert!(next.bus.seen.iter().all(|x| matches!(x.index,17|18)));
+}
+
+#[test]
+fn a733_scratch_does_not_retry_a_failed_read_or_ambiguous_write() {
+    use qualification::Error;
+    let (mut h, card, t) = scratch();
+    h.bus.faults.crc_at = Some(t.start + 2);
+    assert!(matches!(t.run(&mut h, &card), Err(Error::Io(_))));
+    assert!(!h.bus.seen.iter().any(|x| matches!(x.index,24|25)));
+    let (mut h, card, t) = scratch();
+    h.bus.faults.busy_forever = true;
+    assert!(matches!(t.run(&mut h, &card), Err(Error::Io(card::Error::Fault(f))) if f.index == 25 && f.what == What::Deadline(Stage::Busy)));
+    assert_eq!(h.bus.seen.iter().filter(|x| matches!(x.index,24|25)).count(), 1);
 }
 
 #[test]
