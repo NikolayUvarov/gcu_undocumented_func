@@ -173,6 +173,64 @@ board change. Live status, journal and audit remain volatile. This run
 does not demonstrate command recovery across a crash. The grant for this
 build is 3600 seconds and 64 MiB per boot, whichever runs out first.
 
+### Trial 15 with the long-running Effector allowance
+
+2026-12-13. Retained the verified trial 14 binaries at `8d633f634`
+(slot A, manifest prefix `9e7c9653ac86d487`, 58 images). The packager
+at `2bd3e344c` changed only `netpolicy.txt` among the 167 files when
+given the same input and date. The test image has one pinned Effector
+destination, no shared agent ID and the enabled diagnostic policy.
+The owner selected 365 days and 10,000,000,000 bytes per boot for
+this endpoint. The optional netbench allowance is unchanged. Built
+on the track branch, merged to fast-test at `6b7306331`, then ran
+47 agent and packaging host checks, 13 network policy checks and
+11 Python tests on the track branch.
+
+Staged the new policy and a fresh random seed on a RAM copy of the
+assigned partition with its existing owner ID. Four sectors differed.
+Read back the entire staged region and checked the partition table.
+The SD boot script still selected Ubuntu except for the one-shot.
+
+- The board reported the exact time and byte grant at 6.324 s.
+  Both the cable log and the network ring log show it. The agent
+  used the existing ID at 6.489 s, DHCP completed at 18.337 s, pinned
+  TLS at 22.193 s and the agent was accepted at 22.356 s. No manual
+  activation. Health returned exit 0 at 52 s with 35 services. The
+  37,473-byte ring matched its SHA-256 and boot manifest. This short
+  run checks configuration and command delivery only.
+- One network reboot was requested. The server started it at
+  20:46:57.633 UTC and recorded a timeout at 20:47:42.771 UTC.
+  The SD Ubuntu returned with a new boot ID, the one-shot cleared
+  and its own agent ready. No retry or cable reset was issued.
+  Trials 13 and 14 had completed the same operation. See the
+  [EFF report](../../issues/requests-EFF.md#live-reboot-result-after-a-ring-transfer-mob-2026-12-13).
+- Matched the SD boot scripts, device trees, GPT, SSD prefix, EFI
+  launcher, all 167 files against the updated expectations and the
+  local owner file. PCIe still reported CC 0x460001 and CSTS 1.
+  Firmware owned the active queues. Native NVMe remains unqualified.
+- A subsequent ordinary boot again selected SD Ubuntu. HDMI, video
+  and ConfigAgent started. The Ubuntu aquarium waited for the LAN
+  address at 12.418 s and opened Telnet, raw ANSI and HTTP by 24.489 s.
+  Both systemd units had zero restarts. Clients saw advancing frames
+  on all three ports. On the Ubuntu NVMe root the application files
+  and startup units were checked offline only.
+
+### Linux peripheral reference after trial 14
+
+On this uncooled board, Ubuntu 5.15.147 exposed two cpufreq-dt
+policies with the ondemand governor. CPUs 0–5 reported 416–1794 MHz
+and CPUs 6–7 reported 416–2002 MHz. The CPU thermal zones reported
+passive trips at 70 and 90 °C and a critical trip at 110 °C. A later
+sample during Ubuntu display work reached 96.524 °C on the first
+zone. No load qualification or native MIND temperature reading follows
+from these samples. Use the [thermal request](../../issues/requests-DRV.md#a733-peripheral-work-after-first-boot-mob-2026-12-13)
+before sustained work.
+
+The Linux reference had VIPcore bound to 0x03600000, the GPU at
+0x01800000 unbound, no DRM render node, and Cedar device nodes.
+ALSA listed HDMI and I2S4 with ES8389 at I2C7 address 0x10.
+Enumeration alone does not qualify media or acceleration under MIND.
+
 ### Next native read
 
 Agree on the shutdown of enabled firmware queues with KRN and PRT before
