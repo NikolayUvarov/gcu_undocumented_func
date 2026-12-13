@@ -8,6 +8,5 @@ name = "png16"
 crate-type = ["staticlib"]
 
 [profile.release]
-opt-level = 2
 panic = "abort"
-codegen-units = 1
+opt-level = 2

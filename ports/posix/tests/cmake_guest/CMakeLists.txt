@@ -183,6 +183,59 @@ foreach(_pc_libdir IN ITEMS "${PC_ICU_UC_CHECK_LIBDIR}" "${PC_ICU_I18N_CHECK_LIB
     endif()
 endforeach()
 
+# 650-DEV-0013: Unmodified CMake `find_package(Fontconfig REQUIRED)` (`Fontconfig::Fontconfig`),
+# `find_package(libunwind REQUIRED)` (`libunwind::unwind`), `find_package(Ogg REQUIRED)` (`Ogg::ogg`),
+# and `find_package(Vorbis REQUIRED)` (`Vorbis::vorbis`, `Vorbis::vorbisfile`), plus `pkg_check_modules`,
+# strictly inside `${MIND_SYSROOT_DIR}`.
+find_package(Fontconfig 2.15 REQUIRED)
+if(NOT Fontconfig_VERSION STREQUAL "2.15.0")
+    message(FATAL_ERROR "Expected sysroot Fontconfig_VERSION 2.15.0, got '${Fontconfig_VERSION}'")
+endif()
+string(FIND "${Fontconfig_INCLUDE_DIRS}" "${MIND_SYSROOT_DIR}" _fc_inc_pos)
+string(FIND "${Fontconfig_LIBRARIES}" "${MIND_SYSROOT_DIR}" _fc_lib_pos)
+if(NOT _fc_inc_pos EQUAL 0 OR NOT _fc_lib_pos EQUAL 0)
+    message(FATAL_ERROR "Fontconfig leaked outside MIND sysroot (${MIND_SYSROOT_DIR}): inc='${Fontconfig_INCLUDE_DIRS}' lib='${Fontconfig_LIBRARIES}'")
+endif()
+
+find_package(libunwind 18.1 REQUIRED)
+string(FIND "${libunwind_INCLUDE_DIR}" "${MIND_SYSROOT_DIR}" _unw_inc_pos)
+string(FIND "${libunwind_LIBRARY}" "${MIND_SYSROOT_DIR}" _unw_lib_pos)
+if(NOT _unw_inc_pos EQUAL 0 OR NOT _unw_lib_pos EQUAL 0)
+    message(FATAL_ERROR "libunwind leaked outside MIND sysroot (${MIND_SYSROOT_DIR})")
+endif()
+
+find_package(Ogg 1.3 REQUIRED)
+if(NOT Ogg_VERSION STREQUAL "1.3.5")
+    message(FATAL_ERROR "Expected sysroot Ogg_VERSION 1.3.5, got '${Ogg_VERSION}'")
+endif()
+string(FIND "${Ogg_INCLUDE_DIR}" "${MIND_SYSROOT_DIR}" _ogg_inc_pos)
+string(FIND "${Ogg_LIBRARY}" "${MIND_SYSROOT_DIR}" _ogg_lib_pos)
+if(NOT _ogg_inc_pos EQUAL 0 OR NOT _ogg_lib_pos EQUAL 0)
+    message(FATAL_ERROR "Ogg leaked outside MIND sysroot (${MIND_SYSROOT_DIR})")
+endif()
+
+find_package(Vorbis 1.3 REQUIRED)
+if(NOT Vorbis_VERSION STREQUAL "1.3.7")
+    message(FATAL_ERROR "Expected sysroot Vorbis_VERSION 1.3.7, got '${Vorbis_VERSION}'")
+endif()
+string(FIND "${Vorbis_INCLUDE_DIR}" "${MIND_SYSROOT_DIR}" _vorb_inc_pos)
+string(FIND "${Vorbis_VORBIS_LIBRARY}" "${MIND_SYSROOT_DIR}" _vorb_lib_pos)
+if(NOT _vorb_inc_pos EQUAL 0 OR NOT _vorb_lib_pos EQUAL 0)
+    message(FATAL_ERROR "Vorbis leaked outside MIND sysroot (${MIND_SYSROOT_DIR})")
+endif()
+
+pkg_check_modules(PC_FC_CHECK REQUIRED IMPORTED_TARGET fontconfig>=2.15)
+pkg_check_modules(PC_UNW_CHECK REQUIRED IMPORTED_TARGET libunwind>=18.0)
+pkg_check_modules(PC_OGG_CHECK REQUIRED IMPORTED_TARGET ogg>=1.3)
+pkg_check_modules(PC_VORBIS_CHECK REQUIRED IMPORTED_TARGET vorbis>=1.3)
+pkg_check_modules(PC_VORBISFILE_CHECK REQUIRED IMPORTED_TARGET vorbisfile>=1.3)
+foreach(_pc_libdir IN ITEMS "${PC_FC_CHECK_LIBDIR}" "${PC_UNW_CHECK_LIBDIR}" "${PC_OGG_CHECK_LIBDIR}" "${PC_VORBIS_CHECK_LIBDIR}" "${PC_VORBISFILE_CHECK_LIBDIR}")
+    string(FIND "${_pc_libdir}" "${MIND_SYSROOT_DIR}" _pc_pos)
+    if(NOT _pc_pos EQUAL 0)
+        message(FATAL_ERROR "pkg-config Fontconfig/unwind/Ogg/Vorbis leaked outside MIND sysroot: '${_pc_libdir}'")
+    endif()
+endforeach()
+
 add_library(guest_c11_wide STATIC c11_wide_posix.c)
 target_compile_options(guest_c11_wide PRIVATE -O2 -Wall -Wextra)
 
@@ -202,9 +255,13 @@ add_library(guest_icu_hb STATIC icu_hb_check.cpp)
 target_compile_options(guest_icu_hb PRIVATE -O2 -Wall -Wextra)
 target_link_libraries(guest_icu_hb PUBLIC ICU::i18n ICU::uc ICU::data harfbuzz::harfbuzz Freetype::Freetype ZLIB::ZLIB)
 
+add_library(guest_fc_unwind_audio STATIC fc_unwind_audio_check.cpp)
+target_compile_options(guest_fc_unwind_audio PRIVATE -O2 -Wall -Wextra)
+target_link_libraries(guest_fc_unwind_audio PUBLIC Fontconfig::Fontconfig harfbuzz::harfbuzz Freetype::Freetype EXPAT::EXPAT ZLIB::ZLIB libunwind::unwind Vorbis::vorbisfile Vorbis::vorbis Ogg::ogg)
+
 add_library(guest_cxx23_fs STATIC cxx23_streams_fs.cpp)
 target_compile_options(guest_cxx23_fs PRIVATE -O2 -Wall -Wextra)
 
 mind_add_executable(cmkguest main.cpp)
 target_compile_options(cmkguest PRIVATE -O2 -Wall -Wextra)
-target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite guest_codecs_font guest_icu_hb)
+target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite guest_codecs_font guest_icu_hb guest_fc_unwind_audio)

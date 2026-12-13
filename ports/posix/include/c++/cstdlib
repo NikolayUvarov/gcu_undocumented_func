@@ -19,8 +19,18 @@ using ::strtoll;
 using ::strtoul;
 using ::strtoull;
 using ::strtod;
+using ::strtof;
+using ::abs;
+using ::labs;
+using ::llabs;
 using ::qsort;
 using ::bsearch;
+
+#ifndef _MIND_POSIX_CXX_STD_INT_ABS_OVERLOADS
+#define _MIND_POSIX_CXX_STD_INT_ABS_OVERLOADS
+inline long abs(long x) noexcept { return ::labs(x); }
+inline long long abs(long long x) noexcept { return ::llabs(x); }
+#endif
 }
 
 #endif

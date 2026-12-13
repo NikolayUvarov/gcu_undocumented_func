@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use mind::abi::{BootInfo, SyscallMailbox, CAP_KIND_ENDPOINT, SLOT_FILE};
 use mind::ipc::Endpoint;
 use crate::errno_c::{fail_i32, EINVAL, ENOMEM};
@@ -69,6 +70,13 @@ pub static mut environ: *mut *mut c_char = ptr::null_mut();
 
 #[no_mangle]
 pub static mut __dso_handle: *mut c_void = ptr::null_mut();
+
+static STACK_TOP_PAGE: AtomicUsize = AtomicUsize::new(0);
+
+#[no_mangle]
+pub extern "C" fn __mind_posix_stack_top() -> usize {
+    STACK_TOP_PAGE.load(Ordering::Relaxed)
+}
 
 fn split_cmdline(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -157,6 +165,9 @@ unsafe fn run_init_array() {
 #[no_mangle]
 #[link_section = ".text._start"]
 pub unsafe extern "C" fn _start(info: &'static BootInfo, mailbox: *mut SyscallMailbox) -> ! {
+    let stack_anchor: usize = 0;
+    let top_page = ((&raw const stack_anchor as usize).saturating_add(0xFFF)) & !0xFFF;
+    STACK_TOP_PAGE.store(top_page, Ordering::Relaxed);
     mind::sys::init(mailbox);
     mind::process::check_abi(info);
     mind::log::prepare();

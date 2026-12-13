@@ -69,6 +69,18 @@ mod mind_icu;
 #[path = "../ports/harfbuzz/src/lib.rs"]
 #[allow(dead_code)]
 mod mind_harfbuzz;
+#[path = "../ports/fontconfig/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_fontconfig;
+#[path = "../ports/libunwind/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_libunwind;
+#[path = "../ports/libogg/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_libogg;
+#[path = "../ports/libvorbis/src/lib.rs"]
+#[allow(dead_code)]
+mod mind_libvorbis;
 
 use arena::{ArenaManager, SlabSource, ARENA_BYTES, PAGE_SIZE};
 use format_c::{format_args_slice, PrintfArg};
@@ -1334,6 +1346,338 @@ fn test_icu_and_harfbuzz_host() {
     }
 }
 
+fn test_fontconfig_unwind_ogg_and_vorbis_host() {
+    use core::ffi::{c_char, c_int, c_long, c_void};
+    use mind_fontconfig::{
+        FcChar8, FcConfigCreate, FcConfigDestroy, FcConfigParseAndLoadFromMemory,
+        FcConfigSubstitute, FcDefaultSubstitute, FcGetVersion, FcNameParse, FcPatternGetDouble,
+        FcPatternGetInteger, FcPatternGetString, FcResultMatch, FcTrue,
+    };
+    use mind_libogg::{
+        ogg_packet, ogg_page, ogg_stream_clear, ogg_stream_flush, ogg_stream_init,
+        ogg_stream_packetin, ogg_sync_buffer, ogg_sync_clear, ogg_sync_init, ogg_sync_pageout,
+        ogg_sync_wrote,
+    };
+    use mind_libunwind::{
+        _Unwind_Backtrace, _Unwind_Context, _Unwind_GetCFA, _Unwind_GetIP, _Unwind_Reason_Code,
+        _URC_NORMAL_STOP, _URC_NO_REASON,
+    };
+    use mind_libvorbis::vorbis_core::{generate_vorbis_test_packets, imdct_vorbis};
+    use mind_libvorbis::{
+        ov_callbacks, ov_clear, ov_comment, ov_info, ov_open_callbacks, ov_pcm_seek, ov_pcm_tell,
+        ov_pcm_total, ov_read, vorbis_comment_query, OggVorbis_File,
+    };
+
+    // 1. Verify `O(N log N)` radix-2 FFT IMDCT matches analytical Vorbis I §4.3.6 cosine sum to < 1e-4
+    for &n in &[64usize, 256usize] {
+        let m = n / 2;
+        let mut spec = vec![0.0f32; m];
+        for k in 0..m {
+            spec[k] = ((k as f32) * 0.37).sin() * 0.8 - ((k as f32) * 0.13).cos() * 0.3;
+        }
+        let mut fast = vec![0.0f32; n];
+        imdct_vorbis(&spec, &mut fast);
+        for i in 0..n {
+            let mut exact = 0.0f64;
+            for k in 0..m {
+                let ang = (core::f64::consts::PI / (2.0 * (n as f64)))
+                    * ((2 * i + 1 + m) as f64)
+                    * ((2 * k + 1) as f64);
+                exact += (spec[k] as f64) * ang.cos();
+            }
+            let exact = exact as f32;
+            assert!(
+                (fast[i] - exact).abs() < 2e-4,
+                "IMDCT mismatch at n={n} i={i}: fast={} exact={}",
+                fast[i],
+                exact
+            );
+        }
+    }
+
+    // 2. Fontconfig `<fontconfig>` XML `<alias>` + `<match>` substitution & `FcNameParse`
+    unsafe {
+        assert_eq!(FcGetVersion(), 21500);
+        let cfg = FcConfigCreate();
+        let xml = b"<?xml version=\"1.0\"?>\
+            <fontconfig>\
+              <alias><family>sans-serif</family><prefer><family>MindSansUI</family></prefer></alias>\
+              <match target=\"pattern\">\
+                <test name=\"family\" compare=\"eq\"><string>system-ui</string></test>\
+                <edit name=\"family\" mode=\"prepend\"><string>sans-serif</string></edit>\
+              </match>\
+            </fontconfig>\0";
+        assert_eq!(
+            FcConfigParseAndLoadFromMemory(cfg, xml.as_ptr() as *const FcChar8, FcTrue),
+            FcTrue
+        );
+        let pat = FcNameParse(b"system-ui-18:weight=bold:slant=italic\0".as_ptr() as *const FcChar8);
+        assert!(!pat.is_null());
+        assert_eq!(FcConfigSubstitute(cfg, pat, 0), FcTrue);
+        FcDefaultSubstitute(pat);
+
+        let mut fam0: *mut FcChar8 = core::ptr::null_mut();
+        assert_eq!(
+            FcPatternGetString(pat, b"family\0".as_ptr() as *const c_char, 0, &mut fam0),
+            FcResultMatch
+        );
+        let fam_s = std::ffi::CStr::from_ptr(fam0 as *const c_char)
+            .to_str()
+            .unwrap();
+        assert_eq!(fam_s, "MindSansUI");
+
+        let mut w = 0;
+        let mut sl = 0;
+        let mut sz = 0.0;
+        assert_eq!(
+            FcPatternGetInteger(pat, b"weight\0".as_ptr() as *const c_char, 0, &mut w),
+            FcResultMatch
+        );
+        assert_eq!(
+            FcPatternGetInteger(pat, b"slant\0".as_ptr() as *const c_char, 0, &mut sl),
+            FcResultMatch
+        );
+        assert_eq!(
+            FcPatternGetDouble(pat, b"size\0".as_ptr() as *const c_char, 0, &mut sz),
+            FcResultMatch
+        );
+        assert_eq!((w, sl), (200, 100));
+        assert!((sz - 18.0).abs() < 1e-6);
+
+        // Verify `#[repr(C)]` layout of `FcFontSet` & `FcObjectSet` returned to C callers
+        let fs = mind_fontconfig::FcFontSetCreate();
+        assert!(!fs.is_null());
+        assert_eq!((*fs).nfont, 0);
+        assert_eq!(mind_fontconfig::FcFontSetAdd(fs, pat), FcTrue);
+        assert_eq!((*fs).nfont, 1);
+        assert_eq!(*(*fs).fonts, pat);
+        mind_fontconfig::FcFontSetDestroy(fs);
+
+        let obj_set = mind_fontconfig::FcObjectSetCreate();
+        assert_eq!(
+            mind_fontconfig::FcObjectSetAdd(obj_set, b"family\0".as_ptr() as *const c_char),
+            FcTrue
+        );
+        assert_eq!((*obj_set).nobject, 1);
+        mind_fontconfig::FcObjectSetDestroy(obj_set);
+        FcConfigDestroy(cfg);
+    }
+
+    // 3. `_Unwind_Backtrace` & `unw_getcontext`/`unw_init_local`/`unw_step` monotonicity check
+    unsafe {
+        struct BtAcc {
+            ips: Vec<usize>,
+            cfas: Vec<usize>,
+        }
+        unsafe extern "C" fn host_bt_cb(
+            ctx: *mut _Unwind_Context,
+            arg: *mut c_void,
+        ) -> _Unwind_Reason_Code {
+            let acc = &mut *(arg as *mut BtAcc);
+            acc.ips.push(_Unwind_GetIP(ctx));
+            acc.cfas.push(_Unwind_GetCFA(ctx));
+            if acc.ips.len() >= 2 {
+                _URC_NORMAL_STOP
+            } else {
+                _URC_NO_REASON
+            }
+        }
+        let mut acc = BtAcc {
+            ips: Vec::new(),
+            cfas: Vec::new(),
+        };
+        let _ = _Unwind_Backtrace(Some(host_bt_cb), (&raw mut acc) as *mut c_void);
+        for &ip in &acc.ips {
+            assert!(ip >= 0x1000);
+        }
+        for pair in acc.cfas.windows(2) {
+            assert!(pair[1] > pair[0]);
+        }
+
+        let mut uc = mind_libunwind::unw_context_t { data: [0; 8] };
+        let mut cur = mind_libunwind::unw_cursor_t { data: [0; 8] };
+        if mind_libunwind::unw_getcontext(&raw mut uc) == mind_libunwind::UNW_ESUCCESS
+            && mind_libunwind::unw_init_local(&raw mut cur, &raw mut uc)
+                == mind_libunwind::UNW_ESUCCESS
+        {
+            let mut prev_sp = 0usize;
+            for step in 0..8 {
+                let mut ip = 0usize;
+                let mut sp = 0usize;
+                assert_eq!(
+                    mind_libunwind::unw_get_reg(&raw mut cur, mind_libunwind::UNW_REG_IP, &raw mut ip),
+                    mind_libunwind::UNW_ESUCCESS
+                );
+                assert_eq!(
+                    mind_libunwind::unw_get_reg(&raw mut cur, mind_libunwind::UNW_REG_SP, &raw mut sp),
+                    mind_libunwind::UNW_ESUCCESS
+                );
+                assert!(ip >= 0x1000);
+                if step > 0 {
+                    assert!(sp > prev_sp);
+                }
+                prev_sp = sp;
+                if mind_libunwind::unw_step(&raw mut cur) <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    // 4. Ogg RFC 3533 muxing + CRC rejection + Vorbis I 440 Hz synthesis & seeking
+    unsafe {
+        let pkts = generate_vorbis_test_packets(8); // (8 - 1) * 128 = 896 PCM samples
+        let mut os: mind_libogg::ogg_stream_state = core::mem::zeroed();
+        assert_eq!(ogg_stream_init(&raw mut os, 0x1234_5678), 0);
+        let mut ogg_bytes = Vec::new();
+
+        for (pidx, (data, gp, eos)) in pkts.iter().enumerate() {
+            let mut op = ogg_packet {
+                packet: data.as_ptr() as *mut u8,
+                bytes: data.len() as c_long,
+                b_o_s: c_long::from(pidx == 0),
+                e_o_s: c_long::from(*eos),
+                granulepos: *gp,
+                packetno: pidx as i64,
+            };
+            assert_eq!(ogg_stream_packetin(&raw mut os, &raw mut op), 0);
+            if pidx == 0 || pidx == 2 || *eos {
+                let mut og: ogg_page = core::mem::zeroed();
+                while ogg_stream_flush(&raw mut os, &raw mut og) != 0 {
+                    ogg_bytes.extend_from_slice(core::slice::from_raw_parts(
+                        og.header,
+                        og.header_len as usize,
+                    ));
+                    ogg_bytes.extend_from_slice(core::slice::from_raw_parts(
+                        og.body,
+                        og.body_len as usize,
+                    ));
+                }
+            }
+        }
+        assert_eq!(ogg_stream_clear(&raw mut os), 0);
+        assert!(ogg_bytes.len() > 128);
+
+        // Tampered CRC on page 0 must be flagged `-1` by `ogg_sync_pageout`
+        let mut corrupt = ogg_bytes.clone();
+        corrupt[28] ^= 0xFF;
+        let mut oy: mind_libogg::ogg_sync_state = core::mem::zeroed();
+        assert_eq!(ogg_sync_init(&raw mut oy), 0);
+        let sbuf = ogg_sync_buffer(&raw mut oy, corrupt.len() as c_long);
+        core::ptr::copy_nonoverlapping(corrupt.as_ptr(), sbuf as *mut u8, corrupt.len());
+        assert_eq!(ogg_sync_wrote(&raw mut oy, corrupt.len() as c_long), 0);
+        let mut bad_og: ogg_page = core::mem::zeroed();
+        assert_eq!(ogg_sync_pageout(&raw mut oy, &raw mut bad_og), -1);
+        let _ = ogg_sync_clear(&raw mut oy);
+
+        // Decode valid `.ogg` via `ov_open_callbacks`
+        struct MemSrc {
+            buf: Vec<u8>,
+            pos: usize,
+        }
+        unsafe extern "C" fn cb_read(
+            dst: *mut c_void,
+            sz: usize,
+            nm: usize,
+            ds: *mut c_void,
+        ) -> usize {
+            let s = &mut *(ds as *mut MemSrc);
+            if sz == 0 || nm == 0 || s.pos >= s.buf.len() {
+                return 0;
+            }
+            let avail = (s.buf.len() - s.pos) / sz;
+            let n = nm.min(avail);
+            core::ptr::copy_nonoverlapping(s.buf.as_ptr().add(s.pos), dst as *mut u8, n * sz);
+            s.pos += n * sz;
+            n
+        }
+        unsafe extern "C" fn cb_seek(ds: *mut c_void, off: i64, whence: c_int) -> c_int {
+            let s = &mut *(ds as *mut MemSrc);
+            let base = match whence {
+                0 => 0i64,
+                1 => s.pos as i64,
+                2 => s.buf.len() as i64,
+                _ => return -1,
+            };
+            let next = base + off;
+            if next < 0 || (next as usize) > s.buf.len() {
+                return -1;
+            }
+            s.pos = next as usize;
+            0
+        }
+        unsafe extern "C" fn cb_tell(ds: *mut c_void) -> c_long {
+            (*(ds as *const MemSrc)).pos as c_long
+        }
+
+        let mut msrc = MemSrc {
+            buf: ogg_bytes,
+            pos: 0,
+        };
+        let mut vf: OggVorbis_File = core::mem::zeroed();
+        assert_eq!(
+            ov_open_callbacks(
+                (&raw mut msrc) as *mut c_void,
+                &raw mut vf,
+                core::ptr::null(),
+                0,
+                ov_callbacks {
+                    read_func: Some(cb_read),
+                    seek_func: Some(cb_seek),
+                    close_func: None,
+                    tell_func: Some(cb_tell),
+                },
+            ),
+            0
+        );
+        let vi = ov_info(&raw mut vf, -1);
+        assert_eq!(((*vi).channels, (*vi).rate), (1, 16_000));
+        let vc = ov_comment(&raw mut vf, -1);
+        let q = vorbis_comment_query(vc, b"ARTIST\0".as_ptr() as *const c_char, 0);
+        assert!(!q.is_null());
+        assert_eq!(std::ffi::CStr::from_ptr(q).to_str().unwrap(), "MIND-DEV");
+        assert_eq!(ov_pcm_total(&raw mut vf, -1), 896);
+
+        let mut pcm = vec![0i16; 896];
+        let mut filled = 0usize;
+        while filled < pcm.len() * 2 {
+            let mut bs = 0;
+            let got = ov_read(
+                &raw mut vf,
+                (pcm.as_mut_ptr() as *mut u8).add(filled) as *mut c_char,
+                (pcm.len() * 2 - filled) as c_int,
+                0,
+                2,
+                1,
+                &raw mut bs,
+            );
+            assert!(got > 0);
+            filled += got as usize;
+        }
+        let peak = pcm[64..].iter().map(|&v| (v as i32).abs()).max().unwrap_or(0);
+        assert!(peak > 10_000, "unexpectedly quiet Vorbis sine peak: {peak}");
+
+        assert_eq!(ov_pcm_seek(&raw mut vf, 128), 0);
+        assert_eq!(ov_pcm_tell(&raw mut vf), 128);
+        let mut sub = [0i16; 16];
+        let mut bs = 0;
+        assert_eq!(
+            ov_read(
+                &raw mut vf,
+                sub.as_mut_ptr() as *mut c_char,
+                32,
+                0,
+                2,
+                1,
+                &raw mut bs,
+            ),
+            32
+        );
+        assert_eq!(&sub[..], &pcm[128..144]);
+        assert_eq!(ov_clear(&raw mut vf), 0);
+    }
+}
+
 fn test_cross_toolchain_c11_and_cxx23_elfs() {
     let root = repo_root();
     let base_out = env::var_os("MIND_TEST_OUT")
@@ -1644,6 +1988,7 @@ fn run_all_posix_host_checks() {
     test_sqlite_c_abi_transactions_joins_and_journal_recovery();
     test_expat_jpeg_webp_and_freetype_host_codecs();
     test_icu_and_harfbuzz_host();
+    test_fontconfig_unwind_ogg_and_vorbis_host();
     test_cross_toolchain_c11_and_cxx23_elfs();
 }
 

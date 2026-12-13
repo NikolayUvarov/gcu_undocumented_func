@@ -18,6 +18,10 @@ LIBWEBP_DIR="${PORTS_DIR}/libwebp"
 FREETYPE_DIR="${PORTS_DIR}/freetype"
 ICU_DIR="${PORTS_DIR}/icu"
 HARFBUZZ_DIR="${PORTS_DIR}/harfbuzz"
+FONTCONFIG_DIR="${PORTS_DIR}/fontconfig"
+LIBUNWIND_DIR="${PORTS_DIR}/libunwind"
+LIBOGG_DIR="${PORTS_DIR}/libogg"
+LIBVORBIS_DIR="${PORTS_DIR}/libvorbis"
 
 ARCHS=()
 while [[ $# -gt 0 ]]; do
@@ -42,12 +46,24 @@ if [[ ${#ARCHS[@]} -eq 0 ]]; then
 fi
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-${MIND_BUILD_JOBS:-6}}"
+SYSROOT_CARGO_TARGET="${CARGO_TARGET_DIR:-${PORTS_DIR}/target/sysroot-cargo}"
+
+build_sysroot_staticlib() {
+    local arch="$1"
+    local manifest="$2"
+    local out_archive="$3"
+    "${SCRIPT_DIR}/mind-cargo" staticlib \
+        --arch "${arch}" \
+        --target-dir "${SYSROOT_CARGO_TARGET}" \
+        --manifest-path "${manifest}" \
+        -o "${out_archive}"
+}
 
 for arch in "${ARCHS[@]}"; do
     spec="${SCRIPT_DIR}/targets/${arch}-unknown-mind.json"
     (
         cd "${POSIX_DIR}"
-        RUSTFLAGS="-C relocation-model=pic" \
+        RUSTFLAGS="-C relocation-model=pic -C force-frame-pointers=yes" \
         cargo build --release --locked \
             -Z build-std=core,alloc,compiler_builtins \
             -Z build-std-features=compiler-builtins-mem \
@@ -62,10 +78,7 @@ for arch in "${ARCHS[@]}"; do
     cp "${posix_target_root}/${arch}-unknown-mind/release/libmind_posix.a" "${sysroot}/lib/libmind_posix.a"
 
     # Build first-party safe-Rust `libz.a` (`ports/zlib/`) and weaken duplicate compiler shims.
-    "${SCRIPT_DIR}/mind-cargo" staticlib \
-        --arch "${arch}" \
-        --manifest-path "${ZLIB_DIR}/Cargo.toml" \
-        -o "${sysroot}/lib/libz.a"
+    build_sysroot_staticlib "${arch}" "${ZLIB_DIR}/Cargo.toml" "${sysroot}/lib/libz.a"
 
     cp "${ZLIB_DIR}/include/zconf.h" "${sysroot}/include/zconf.h"
     cp "${ZLIB_DIR}/include/zlib.h" "${sysroot}/include/zlib.h"
@@ -87,10 +100,7 @@ Cflags: -I\${includedir}
 EOF
 
     # Build first-party safe-Rust `libpng16.a` (`ports/libpng/`, 650-DEV-0009).
-    "${SCRIPT_DIR}/mind-cargo" staticlib \
-        --arch "${arch}" \
-        --manifest-path "${LIBPNG_DIR}/Cargo.toml" \
-        -o "${sysroot}/lib/libpng16.a"
+    build_sysroot_staticlib "${arch}" "${LIBPNG_DIR}/Cargo.toml" "${sysroot}/lib/libpng16.a"
     cp "${sysroot}/lib/libpng16.a" "${sysroot}/lib/libpng.a"
 
     mkdir -p "${sysroot}/include/libpng16"
@@ -115,10 +125,7 @@ EOF
     cp "${sysroot}/lib/pkgconfig/libpng16.pc" "${sysroot}/lib/pkgconfig/libpng.pc"
 
     # Build first-party safe-Rust `libsqlite3.a` (`ports/sqlite/`, 650-DEV-0009).
-    "${SCRIPT_DIR}/mind-cargo" staticlib \
-        --arch "${arch}" \
-        --manifest-path "${SQLITE_DIR}/Cargo.toml" \
-        -o "${sysroot}/lib/libsqlite3.a"
+    build_sysroot_staticlib "${arch}" "${SQLITE_DIR}/Cargo.toml" "${sysroot}/lib/libsqlite3.a"
 
     cp "${SQLITE_DIR}/include/sqlite3.h" "${sysroot}/include/sqlite3.h"
 
@@ -136,10 +143,7 @@ Cflags: -I\${includedir}
 EOF
 
     # Build first-party safe-Rust `libexpat.a` (`ports/expat/`, 650-DEV-0010).
-    "${SCRIPT_DIR}/mind-cargo" staticlib \
-        --arch "${arch}" \
-        --manifest-path "${EXPAT_DIR}/Cargo.toml" \
-        -o "${sysroot}/lib/libexpat.a"
+    build_sysroot_staticlib "${arch}" "${EXPAT_DIR}/Cargo.toml" "${sysroot}/lib/libexpat.a"
 
     cp "${EXPAT_DIR}/include/expat_external.h" "${sysroot}/include/expat_external.h"
     cp "${EXPAT_DIR}/include/expat.h" "${sysroot}/include/expat.h"
@@ -158,10 +162,7 @@ Cflags: -I\${includedir}
 EOF
 
     # Build first-party safe-Rust `libjpeg.a` (`ports/libjpeg/`, 650-DEV-0010).
-    "${SCRIPT_DIR}/mind-cargo" staticlib \
-        --arch "${arch}" \
-        --manifest-path "${LIBJPEG_DIR}/Cargo.toml" \
-        -o "${sysroot}/lib/libjpeg.a"
+    build_sysroot_staticlib "${arch}" "${LIBJPEG_DIR}/Cargo.toml" "${sysroot}/lib/libjpeg.a"
 
     cp "${LIBJPEG_DIR}/include/jconfig.h" "${sysroot}/include/jconfig.h"
     cp "${LIBJPEG_DIR}/include/jmorecfg.h" "${sysroot}/include/jmorecfg.h"
@@ -182,10 +183,7 @@ Cflags: -I\${includedir}
 EOF
 
     # Build first-party safe-Rust `libwebp.a` (`ports/libwebp/`, 650-DEV-0010).
-    "${SCRIPT_DIR}/mind-cargo" staticlib \
-        --arch "${arch}" \
-        --manifest-path "${LIBWEBP_DIR}/Cargo.toml" \
-        -o "${sysroot}/lib/libwebp.a"
+    build_sysroot_staticlib "${arch}" "${LIBWEBP_DIR}/Cargo.toml" "${sysroot}/lib/libwebp.a"
 
     mkdir -p "${sysroot}/include/webp" "${sysroot}/lib/cmake/WebP"
     cp "${LIBWEBP_DIR}/include/webp/types.h" "${sysroot}/include/webp/types.h"
@@ -250,10 +248,7 @@ endif()
 EOF
 
     # Build first-party safe-Rust `libfreetype.a` (`ports/freetype/`, 650-DEV-0011).
-    "${SCRIPT_DIR}/mind-cargo" staticlib \
-        --arch "${arch}" \
-        --manifest-path "${FREETYPE_DIR}/Cargo.toml" \
-        -o "${sysroot}/lib/libfreetype.a"
+    build_sysroot_staticlib "${arch}" "${FREETYPE_DIR}/Cargo.toml" "${sysroot}/lib/libfreetype.a"
 
     mkdir -p "${sysroot}/include/freetype2/freetype/config" "${sysroot}/include/freetype/config"
     cp "${FREETYPE_DIR}/include/ft2build.h" "${sysroot}/include/freetype2/ft2build.h"
@@ -282,10 +277,7 @@ Cflags: -I\${includedir}
 EOF
 
     # Build first-party safe-Rust `libicuuc.a` + companion `libicui18n.a` / `libicudata.a` (`ports/icu/`, 650-DEV-0012).
-    "${SCRIPT_DIR}/mind-cargo" staticlib \
-        --arch "${arch}" \
-        --manifest-path "${ICU_DIR}/Cargo.toml" \
-        -o "${sysroot}/lib/libicuuc.a"
+    build_sysroot_staticlib "${arch}" "${ICU_DIR}/Cargo.toml" "${sysroot}/lib/libicuuc.a"
 
     icu_obj_dir="${TMPDIR:-/tmp}/mind-icu-stubs-${arch}-$$"
     mkdir -p "${icu_obj_dir}"
@@ -333,10 +325,7 @@ Cflags: -I\${includedir}
 EOF
 
     # Build first-party safe-Rust `libharfbuzz.a` (`ports/harfbuzz/`, 650-DEV-0012).
-    "${SCRIPT_DIR}/mind-cargo" staticlib \
-        --arch "${arch}" \
-        --manifest-path "${HARFBUZZ_DIR}/Cargo.toml" \
-        -o "${sysroot}/lib/libharfbuzz.a"
+    build_sysroot_staticlib "${arch}" "${HARFBUZZ_DIR}/Cargo.toml" "${sysroot}/lib/libharfbuzz.a"
 
     mkdir -p "${sysroot}/include/harfbuzz" "${sysroot}/lib/cmake/harfbuzz"
     for hbh in hb-version.h hb.h hb-ft.h hb-ot.h; do
@@ -385,6 +374,238 @@ if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
     set(PACKAGE_VERSION_COMPATIBLE FALSE)
 else()
     if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "9" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
+        set(PACKAGE_VERSION_COMPATIBLE TRUE)
+    else()
+        set(PACKAGE_VERSION_COMPATIBLE FALSE)
+    endif()
+    if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+    endif()
+endif()
+EOF
+
+    # Build first-party safe-Rust `libfontconfig.a` (`ports/fontconfig/`, 650-DEV-0013).
+    build_sysroot_staticlib "${arch}" "${FONTCONFIG_DIR}/Cargo.toml" "${sysroot}/lib/libfontconfig.a"
+
+    mkdir -p "${sysroot}/include/fontconfig"
+    cp "${FONTCONFIG_DIR}/include/fontconfig/fontconfig.h" "${sysroot}/include/fontconfig/fontconfig.h"
+    cp "${FONTCONFIG_DIR}/include/fontconfig/fcfreetype.h" "${sysroot}/include/fontconfig/fcfreetype.h"
+
+    cat > "${sysroot}/lib/pkgconfig/fontconfig.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: Fontconfig
+Description: MIND Core first-party Fontconfig XML font configuration and matching library (Fontconfig 2.15 ABI)
+Version: 2.15.0
+Requires.private: freetype2 expat
+Libs: -L\${libdir} -lfontconfig -lfreetype -lexpat
+Cflags: -I\${includedir}
+EOF
+
+    # Build first-party Itanium Level-1 & local-cursor `libunwind.a` (`ports/libunwind/`, 650-DEV-0013).
+    build_sysroot_staticlib "${arch}" "${LIBUNWIND_DIR}/Cargo.toml" "${sysroot}/lib/libunwind.a"
+
+    mkdir -p "${sysroot}/lib/cmake/libunwind"
+    cp "${LIBUNWIND_DIR}/include/unwind.h" "${sysroot}/include/unwind.h"
+    cp "${LIBUNWIND_DIR}/include/libunwind.h" "${sysroot}/include/libunwind.h"
+
+    cat > "${sysroot}/lib/pkgconfig/libunwind.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libunwind
+Description: MIND Core first-party Itanium C++ ABI Level-1 & frame-pointer unwinder
+Version: 18.1.8
+Libs: -L\${libdir} -lunwind
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/cmake/libunwind/libunwindConfig.cmake" <<'EOF'
+get_filename_component(_UNW_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+get_filename_component(_UNW_PREFIX "${_UNW_CMAKE_DIR}/../../.." REALPATH)
+
+set(libunwind_FOUND TRUE)
+set(LIBUNWIND_FOUND TRUE)
+set(libunwind_VERSION "18.1.8")
+set(libunwind_INCLUDE_DIR "${_UNW_PREFIX}/include")
+set(libunwind_INCLUDE_DIRS "${_UNW_PREFIX}/include")
+set(libunwind_LIBRARY "${_UNW_PREFIX}/lib/libunwind.a")
+set(libunwind_LIBRARIES "${_UNW_PREFIX}/lib/libunwind.a")
+
+if(NOT TARGET libunwind::unwind)
+    add_library(libunwind::unwind STATIC IMPORTED)
+    set_target_properties(libunwind::unwind PROPERTIES
+        IMPORTED_LOCATION "${libunwind_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${libunwind_INCLUDE_DIR}"
+    )
+endif()
+if(NOT TARGET libunwind::libunwind)
+    add_library(libunwind::libunwind INTERFACE IMPORTED)
+    set_target_properties(libunwind::libunwind PROPERTIES
+        INTERFACE_LINK_LIBRARIES libunwind::unwind
+    )
+endif()
+EOF
+
+    cat > "${sysroot}/lib/cmake/libunwind/libunwindConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "18.1.8")
+if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+    set(PACKAGE_VERSION_COMPATIBLE TRUE)
+    if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+    endif()
+endif()
+EOF
+
+    # Build first-party safe-Rust `libogg.a` (`ports/libogg/`, 650-DEV-0013).
+    build_sysroot_staticlib "${arch}" "${LIBOGG_DIR}/Cargo.toml" "${sysroot}/lib/libogg.a"
+
+    mkdir -p "${sysroot}/include/ogg" "${sysroot}/lib/cmake/Ogg"
+    cp "${LIBOGG_DIR}/include/ogg/os_types.h" "${sysroot}/include/ogg/os_types.h"
+    cp "${LIBOGG_DIR}/include/ogg/ogg.h" "${sysroot}/include/ogg/ogg.h"
+
+    cat > "${sysroot}/lib/pkgconfig/ogg.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: ogg
+Description: MIND Core first-party RFC 3533 Ogg bitstream framing and bitpacker library (libogg 1.3.5 ABI)
+Version: 1.3.5
+Libs: -L\${libdir} -logg
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/cmake/Ogg/OggConfig.cmake" <<'EOF'
+get_filename_component(_OGG_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+get_filename_component(_OGG_PREFIX "${_OGG_CMAKE_DIR}/../../.." REALPATH)
+
+set(Ogg_FOUND TRUE)
+set(OGG_FOUND TRUE)
+set(Ogg_VERSION "1.3.5")
+set(Ogg_INCLUDE_DIR "${_OGG_PREFIX}/include")
+set(Ogg_INCLUDE_DIRS "${_OGG_PREFIX}/include")
+set(Ogg_LIBRARY "${_OGG_PREFIX}/lib/libogg.a")
+set(Ogg_LIBRARIES "${_OGG_PREFIX}/lib/libogg.a")
+
+if(NOT TARGET Ogg::ogg)
+    add_library(Ogg::ogg STATIC IMPORTED)
+    set_target_properties(Ogg::ogg PROPERTIES
+        IMPORTED_LOCATION "${Ogg_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${Ogg_INCLUDE_DIR}"
+    )
+endif()
+EOF
+
+    cat > "${sysroot}/lib/cmake/Ogg/OggConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "1.3.5")
+if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+    if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "1" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
+        set(PACKAGE_VERSION_COMPATIBLE TRUE)
+    else()
+        set(PACKAGE_VERSION_COMPATIBLE FALSE)
+    endif()
+    if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+    endif()
+endif()
+EOF
+
+    # Build first-party safe-Rust `libvorbis.a` + companion `libvorbisfile.a` (`ports/libvorbis/`, 650-DEV-0013).
+    build_sysroot_staticlib "${arch}" "${LIBVORBIS_DIR}/Cargo.toml" "${sysroot}/lib/libvorbis.a"
+
+    vorb_obj_dir="${TMPDIR:-/tmp}/mind-vorbis-stubs-${arch}-$$"
+    mkdir -p "${vorb_obj_dir}"
+    "${SCRIPT_DIR}/mind-cc" --target="${arch}-unknown-mind" -fPIE -fno-plt \
+        -c "${LIBVORBIS_DIR}/stubs/vorbisfile_stub.c" -o "${vorb_obj_dir}/vorbisfile_stub.o"
+    rm -f "${sysroot}/lib/libvorbisfile.a"
+    "${SCRIPT_DIR}/mind-ar" rcs "${sysroot}/lib/libvorbisfile.a" "${vorb_obj_dir}/vorbisfile_stub.o"
+    "${SCRIPT_DIR}/mind-ranlib" "${sysroot}/lib/libvorbisfile.a"
+    rm -rf "${vorb_obj_dir}"
+
+    mkdir -p "${sysroot}/include/vorbis" "${sysroot}/lib/cmake/Vorbis"
+    cp "${LIBVORBIS_DIR}/include/vorbis/codec.h" "${sysroot}/include/vorbis/codec.h"
+    cp "${LIBVORBIS_DIR}/include/vorbis/vorbisfile.h" "${sysroot}/include/vorbis/vorbisfile.h"
+
+    cat > "${sysroot}/lib/pkgconfig/vorbis.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: vorbis
+Description: MIND Core first-party Vorbis I audio decoder library (libvorbis 1.3.7 ABI)
+Version: 1.3.7
+Requires.private: ogg
+Libs: -L\${libdir} -lvorbis -logg
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/pkgconfig/vorbisfile.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: vorbisfile
+Description: MIND Core first-party Ogg Vorbis stream & file decoder library (libvorbisfile 1.3.7 ABI)
+Version: 1.3.7
+Requires.private: vorbis ogg
+Libs: -L\${libdir} -lvorbisfile -lvorbis -logg
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/cmake/Vorbis/VorbisConfig.cmake" <<'EOF'
+get_filename_component(_VORBIS_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+get_filename_component(_VORBIS_PREFIX "${_VORBIS_CMAKE_DIR}/../../.." REALPATH)
+
+include(CMakeFindDependencyMacro)
+find_dependency(Ogg)
+
+set(Vorbis_FOUND TRUE)
+set(VORBIS_FOUND TRUE)
+set(Vorbis_VERSION "1.3.7")
+set(Vorbis_INCLUDE_DIR "${_VORBIS_PREFIX}/include")
+set(Vorbis_INCLUDE_DIRS "${_VORBIS_PREFIX}/include")
+set(Vorbis_VORBIS_LIBRARY "${_VORBIS_PREFIX}/lib/libvorbis.a")
+set(Vorbis_VORBISFILE_LIBRARY "${_VORBIS_PREFIX}/lib/libvorbisfile.a")
+set(Vorbis_LIBRARIES "${_VORBIS_PREFIX}/lib/libvorbisfile.a;${_VORBIS_PREFIX}/lib/libvorbis.a;${_VORBIS_PREFIX}/lib/libogg.a")
+
+if(NOT TARGET Vorbis::vorbis)
+    add_library(Vorbis::vorbis STATIC IMPORTED)
+    set_target_properties(Vorbis::vorbis PROPERTIES
+        IMPORTED_LOCATION "${Vorbis_VORBIS_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${Vorbis_INCLUDE_DIR}"
+        INTERFACE_LINK_LIBRARIES "Ogg::ogg"
+    )
+endif()
+
+if(NOT TARGET Vorbis::vorbisfile)
+    add_library(Vorbis::vorbisfile STATIC IMPORTED)
+    set_target_properties(Vorbis::vorbisfile PROPERTIES
+        IMPORTED_LOCATION "${Vorbis_VORBISFILE_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${Vorbis_INCLUDE_DIR}"
+        INTERFACE_LINK_LIBRARIES "Vorbis::vorbis;Ogg::ogg"
+    )
+endif()
+EOF
+
+    cat > "${sysroot}/lib/cmake/Vorbis/VorbisConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "1.3.7")
+if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+    if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "1" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
         set(PACKAGE_VERSION_COMPATIBLE TRUE)
     else()
         set(PACKAGE_VERSION_COMPATIBLE FALSE)

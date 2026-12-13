@@ -93,7 +93,7 @@ if [[ -f "${CRATE_DIR}/Cargo.lock" ]]; then
     LOCK_FLAG=("--locked")
 fi
 
-RUSTFLAGS="-C relocation-model=pic" \
+RUSTFLAGS="-C relocation-model=pic -C force-frame-pointers=yes${RUSTFLAGS:+ ${RUSTFLAGS}}" \
 cargo build --release "${LOCK_FLAG[@]}" \
     --manifest-path "${MANIFEST_PATH}" \
     --target-dir "${BUILD_TARGET_DIR}" \

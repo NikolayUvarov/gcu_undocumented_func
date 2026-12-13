@@ -2,9 +2,21 @@
 #define _MIND_POSIX_CXX_CMATH
 
 #include <math.h>
+#include <stdlib.h>
 
 namespace std {
+using ::abs;
+using ::labs;
+using ::llabs;
 using ::fabs;
+
+#ifndef _MIND_POSIX_CXX_STD_INT_ABS_OVERLOADS
+#define _MIND_POSIX_CXX_STD_INT_ABS_OVERLOADS
+inline long abs(long x) noexcept { return ::labs(x); }
+inline long long abs(long long x) noexcept { return ::llabs(x); }
+#endif
+inline float abs(float x) noexcept { return x < 0.0f ? -x : x; }
+inline double abs(double x) noexcept { return ::fabs(x); }
 using ::sqrt;
 using ::hypot;
 using ::floor;

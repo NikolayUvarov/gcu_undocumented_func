@@ -120,6 +120,7 @@ COMMON_CFLAGS=(
     "-isystem" "${SYSROOT_DIR}/include"
     "-fPIE"
     "-fno-plt"
+    "-fno-omit-frame-pointer"
     "-fvisibility=hidden"
     "-fno-stack-protector"
     "-fno-unwind-tables"
@@ -148,7 +149,7 @@ if [[ ${COMPILE_ONLY} -eq 1 ]]; then
     if [[ -n "${OUT_FILE}" ]]; then
         OUT_ARGS=("-o" "${OUT_FILE}")
     fi
-    exec "${CC_CMD[@]}" "${COMMON_CFLAGS[@]}" "${USER_ARGS[@]}" "${OUT_ARGS[@]}"
+    exec "${CC_CMD[@]}" "${COMMON_CFLAGS[@]}" "${USER_ARGS[@]}" -fno-omit-frame-pointer "${OUT_ARGS[@]}"
 fi
 
 if [[ -z "${OUT_FILE}" ]]; then
@@ -183,7 +184,7 @@ for arg in "${USER_ARGS[@]}"; do
         *.c|*.s|*.S)
             obj="${TMP_DIR}/obj_${idx}.o"
             idx=$((idx + 1))
-            "${CC_CMD[@]}" "${COMMON_CFLAGS[@]}" "${COMPILE_FLAGS[@]}" -c "${arg}" -o "${obj}"
+            "${CC_CMD[@]}" "${COMMON_CFLAGS[@]}" "${COMPILE_FLAGS[@]}" -fno-omit-frame-pointer -c "${arg}" -o "${obj}"
             OBJ_FILES+=("${obj}")
             ;;
         *.o|*.obj|*.a|@*)

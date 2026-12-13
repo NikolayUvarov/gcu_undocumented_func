@@ -28,7 +28,11 @@ if(NOT _mind_in_try_compile AND (
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libwebp.a" OR
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libfreetype.a" OR
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libicuuc.a" OR
-    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libharfbuzz.a"
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libharfbuzz.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libfontconfig.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libunwind.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libogg.a" OR
+    NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libvorbis.a"
 ))
     execute_process(
         COMMAND "${_MIND_TOOLCHAIN_DIR}/build_sysroot.sh" "${MIND_TARGET_ARCH}"
