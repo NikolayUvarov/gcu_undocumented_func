@@ -594,12 +594,17 @@ static void crumb_show(void)
 	printf("TEE: breadcrumb: step %#x, address %llx\n", readl(CRUMB + 8), readq(CRUMB + 16));
 }
 
-/* 32-bit writes, then bytes, into a device mapping; a breadcrumb at each 4 KiB. */
+/*
+ * Bytes up to a 4-byte boundary, aligned 32-bit writes, then bytes, into a device mapping; a breadcrumb at each 4 KiB.
+ * Device memory faults on an unaligned access: segment 17's zero fill starts at 0x80C8A439 (mob42-qbl1).
+ */
 static void dev_copy(ulong dst, const u8 *src, ulong n)
 {
 	ulong i;
 
-	for (i = 0; i + 4 <= n; i += 4) {
+	for (i = 0; i < n && ((dst + i) & 3); i++)
+		writeb(src[i], dst + i);
+	for (; i + 4 <= n; i += 4) {
 		if (!((dst + i) & 0xfff))
 			crumb(1, dst + i);
 		writel(get_unaligned_le32(src + i), dst + i);
@@ -612,7 +617,9 @@ static void dev_zero(ulong dst, ulong n)
 {
 	ulong i;
 
-	for (i = 0; i + 4 <= n; i += 4) {
+	for (i = 0; i < n && ((dst + i) & 3); i++)
+		writeb(0, dst + i);
+	for (; i + 4 <= n; i += 4) {
 		if (!((dst + i) & 0xfff))
 			crumb(2, dst + i);
 		writel(0, dst + i);
