@@ -1,6 +1,6 @@
 # 104000-APP-0183 — The shell and the tools in the proxy-only mode
 
-**Type:** tools (`shell/`, `wm/`, the tools that fetch) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md) (the policy's line), [104000-NET-0123](104000-NET-0123-clients-through-the-proxy.md) (`tls` and `http` through the proxy) · **Asked by:** the maintainer, recorded by `EFF` (`requests-APP.md`, "The shell and the tools in the proxy-only mode", 2026-12-12) · **Roadmap:** D, G / 104000 · **Constitution:** MC-3.1, MC-7.1, MC-12.3
+**Type:** tools (`shell/`, `wm/`, the tools that fetch) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done) (the policy's line), [104000-NET-0123](104000-NET-0123-clients-through-the-proxy.md) (`tls` and `http` through the proxy) · **Asked by:** the maintainer, recorded by `EFF` (`requests-APP.md`, "The shell and the tools in the proxy-only mode", 2026-12-12) · **Roadmap:** D, G / 104000 · **Constitution:** MC-3.1, MC-7.1, MC-12.3
 
 ## Problem
 
@@ -18,4 +18,4 @@
 
 ## Related
 
-- [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md), [104000-NET-0123](104000-NET-0123-clients-through-the-proxy.md), [104000-PRX-0001](104000-PRX-0001-the-forward-proxy.md).
+- [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done), [104000-NET-0123](104000-NET-0123-clients-through-the-proxy.md), [104000-PRX-0001](104000-PRX-0001-the-forward-proxy.md).

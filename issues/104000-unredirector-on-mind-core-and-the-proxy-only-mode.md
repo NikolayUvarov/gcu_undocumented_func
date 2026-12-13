@@ -25,7 +25,7 @@ The parts, by track. Each track numbers its own; this task gathers them.
    - [104000-PRX-0003](104000-PRX-0003-the-rest-of-unred-rs.md): the rest of `unred-rs`, by its own migration map;
    - [104000-PRX-0004](104000-PRX-0004-configuration-files-and-the-boot-service.md): its configuration files and its place as a boot service.
 2. **`NET`** (numbered by KRN, 2026-12-12; order: 0122 and 0121, then 0123):
-   - [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md): `netpolicy`'s proxy-only mode, the line `proxy-only PROGRAM tcp PORT`, `socket.wit` 2.14 `grant-proxy`;
+   - [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done): `netpolicy`'s proxy-only mode, the line `proxy-only PROGRAM tcp PORT`, `socket.wit` 2.14 `grant-proxy`;
    - [104000-NET-0122](104000-NET-0122-loopback-in-netstack.md): loopback in `netstack`, TCP between programs, under grants;
    - [104000-NET-0123](104000-NET-0123-clients-through-the-proxy.md): the clients (`tls`, `download`, `libmind` `http`) going through the proxy when the mode is on.
 3. **`KRN`:** [104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.md). `init` starts the proxy as a flow-only boot service, with its file scopes and its grant, and says why `timed` waits in the mode. It waits for PRX-0004 and NET-0121.

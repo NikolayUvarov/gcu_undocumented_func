@@ -35,5 +35,5 @@
 ## Related
 
 - [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), the main task.
-- [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md), the mode.
+- [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done), the mode.
 - [104000-NET-0123](104000-NET-0123-clients-through-the-proxy.md), the clients.

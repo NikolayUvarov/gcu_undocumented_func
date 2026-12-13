@@ -1,6 +1,6 @@
 # 000-KRN-0364 — The communication clients and the agents in the gate: `msg`, `mail`, `tgtxt`, `www`, `mast`, `ask` and `agent` in a group of their own on each architecture; `agent` after AGT's fix of its check
 
-**Type:** CI (`scripts/ci_local.sh`, `.github/workflows/ci.yml`, `scripts/land.py`) · **Owner:** `KRN` (as the integrator) · **Priority:** P1 · **Status:** in progress (2026-12-12) · **Blocked by:** — · **Main task:** — (for [950](950-our-own-micro-messenger.md), 253, 254, 255, 261 and 260) · **Constitution:** MC-12.1, MC-12.2
+**Type:** CI (`scripts/ci_local.sh`, `.github/workflows/ci.yml`, `scripts/land.py`) · **Owner:** `KRN` (as the integrator) · **Priority:** P1 · **Status:** in progress (2026-12-13: six suites in `main` since round 239; `agent` waits for AGT) · **Blocked by:** — · **Main task:** — (for [950](950-our-own-micro-messenger.md), 253, 254, 255, 261 and 260) · **Constitution:** MC-12.1, MC-12.2
 
 **Asked by:** `COM`, 2026-12-11, in `requests-KRN.md` ("Include `msg` in the network QEMU gate groups"), for 950-COM-0003 and the clients after it · **Recorded:** 2026-12-12
 
@@ -29,7 +29,7 @@
 - [x] `scripts/ci_local.sh --list` and `ci.yml` name both groups, with the seven suites.
 - [x] Both groups pass on `main` 109516fbe in QEMU, x86_64 and aarch64; their times are recorded here.
 - [x] `tests/land_test.py` passes with the new `SECONDS`.
-- [ ] The first gate that has them passes both groups on its machines, with six suites: `agent` is left out (round 238, below).
+- [x] The first gate that has them passes both groups on its machines, with six suites: `agent` is left out (round 238, below). Round 239: x86 in 321 s on x32-2, aarch64 in 322 s on x32.
 - [ ] `agent` joins both groups once AGT's `agent_check` waits for the end of the turn, and a gate passes them.
 
 ## Progress (2026-12-12)
@@ -60,6 +60,12 @@ Round 238 gated this branch with the seven suites, on candidate 582b2e46703b (`m
 - **The other six suites** passed in both groups each time.
 
 So `agent` leaves both groups, and the groups keep their names, so the gate's record of round 238 plans the next one. AGT has the cause in `ALL/` on `internal-dev-messages`; `agent` joins again after their fix.
+
+## Round 239 (2026-12-13): in `main`
+
+The six suites' groups landed in round 239 (`main` 9ad1f8c6662c).
+- The gate ran both on the candidate, beside the other lanes: x86 passed in 321 s on x32-2, and aarch64 in 322 s on x32.
+- The issue stays open for `agent`, which joins both groups after AGT's fix (above).
 
 ## Related
 
