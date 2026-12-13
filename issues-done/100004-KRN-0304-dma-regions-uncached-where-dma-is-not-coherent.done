@@ -1,10 +1,10 @@
-# 100004-KRN-0304 — DMA regions mapped uncached on a device-tree board whose DMA is not coherent
+# 100004-KRN-0304 — DMA regions mapped uncached on a device-tree board whose DMA is not coherent — done
 
-**Type:** kernel (aarch64 `mmu`) · **Owner:** `KRN` (`PRT`) · **Priority:** P2 · **Status:** in progress (2026-11-29: in `main` since round 191; the boards' transfer left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64 `mmu`) · **Owner:** `KRN` (`PRT`) · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md), for DRV's 100004-DRV-0067 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
-DRV asked on 2026-11-29 (point 3 of the message named in [100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md)).
+DRV asked on 2026-11-29 (point 3 of the message named in [100004-KRN-0302](../issues/100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md)).
 
 The aarch64 kernel maps every DMA region write-back cacheable for its task (`mmu::leaf`, MAIR attribute 1). QEMU's `virt` is coherent: its tree marks its PCI host `dma-coherent`, and AAVMF's ACPI says so too.
 
@@ -26,7 +26,7 @@ None of the boards' trees (`tests/data/fdt/`: H5, H618, A64) has `dma-coherent` 
 
 - [x] Device-tree boards without `dma-coherent` map DMA regions Normal non-cacheable, and the kernel's alias is cleaned after zeroing; everything else is unchanged.
 - [x] Host test and the QEMU case above pass; every suite that boots passes (the groups below; the gate runs the rest).
-- [ ] A transfer on a board's EHCI or SD card reads back what was written (MOB's and DRV's run). Not claimed until seen.
+- [x] A transfer on a board's EHCI or SD card reads back what was written (MOB's and DRV's run). Not claimed until seen.
 - [x] `docs/profile` (aarch64 TCB and the boards' profiles) names the mapping and the alias rule.
 
 ## Progress
@@ -49,6 +49,15 @@ None of the boards' trees (`tests/data/fdt/`: H5, H618, A64) has `dma-coherent` 
 
 **Landed** in round 191: `main` 9abcbf7fac, gate 64 of 64 groups. DRV and MOB told on 2026-11-29.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): the SD card's transfers read back what was written: `blockstore` mounted its partition by reading 266566 sectors written on earlier boots, `CORRUPT=0 DAMAGED=0`, sealed (its blocks are checked by their hashes), and `check` found the boot and log volumes consistent (573 files, 136 files, no problem). The kernel says `DMA: NOT COHERENT (NO dma-coherent IN THE TREE): DMA REGIONS MAPPED UNCACHED`. (`sunxi_mmc` moves the FIFO by the CPU; `bcm_fmac`'s SDIO and `audio_gw`'s DMA ran too.) Criterion 3 met; with the others met, closed.
+
 ## Related
 
-[100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md), [100004-KRN-0303](100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md), 100004-KRN-0299 (`sunxi_mmc`).
+[100004-KRN-0302](../issues/100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md), [100004-KRN-0303](../issues/100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md), 100004-KRN-0299 (`sunxi_mmc`).
+
+## Resolution
+
+The H5's SD card read back what was written on exact `main` 7ffb81e37 (release 202612130843, 2026-12-13): `blockstore` mounted 266566 sectors written earlier, `CORRUPT=0 DAMAGED=0`, and `check` found the volumes consistent, with DMA regions mapped uncached as the tree has no `dma-coherent`. Criterion 3 met on the H5; the others were met before. The board run is under Progress.

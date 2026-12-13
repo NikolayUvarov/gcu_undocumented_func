@@ -85,6 +85,24 @@ def payloads_from(source, work):
     raise ValueError(f"{source}: not a tree with aarch64_root/, a volume's directory or a disk image")
 
 
+# The shell's commands that need a declared word in a script (shell/src/msh.rs, `needs`): the ones a run's end uses.
+LIFECYCLE = ("reboot", "poweroff", "shutdown")
+
+
+def check_autorun(text):
+    """A custom autorun whose restart the shell would refuse: `reboot` needs `requires: lifecycle` (docs/msh.md).
+    Without it the run never ends and the phone never comes back by itself (100005-MOB-0031)."""
+    lines = [l.strip() for l in text.decode("utf-8", "replace").splitlines()]
+    body = [l for l in lines if l and not l.startswith("#")]
+    words = body[0].split(":", 1)[1].split() if body and body[0].startswith("requires:") else None
+    ends = [l for l in body if l.split()[0] in LIFECYCLE]
+    if ends and words is not None and "lifecycle" not in words:
+        raise ValueError(f"the autorun's `{ends[0]}` needs `requires: lifecycle` (its line: `requires: {' '.join(words)}`):"
+                         " the shell would refuse it and MIND would never restart")
+    if not ends:
+        print("ramvol: the autorun has no reboot, poweroff or shutdown: MIND stays, and coming back needs hands", file=sys.stderr)
+
+
 def autorun(minutes):
     """The start script: MIND restarts after `minutes`, into fastboot as U-Boot armed it."""
     return (f"#!msh\nrequires: lifecycle log\n"
@@ -155,7 +173,7 @@ def main():
     ap.add_argument("--stock", type=Path, default=STOCK, help="the stock vendor_boot.img")
     ap.add_argument("--sd", action="store_true", help="U-Boot powers and reads the microSD before it starts MIND")
     ap.add_argument("--usbhost", action="store_true", help="U-Boot starts USB host mode (an OTG adapter) before MIND")
-    ap.add_argument("--gadget", type=int, default=0, help="U-Boot runs its own fastboot (18d1:4ee0) for N s before MIND")
+    ap.add_argument("--gadget", type=int, default=0, help="U-Boot runs its own fastboot (product jr510) for N s before MIND")
     args = ap.parse_args()
     try:
         if not 0 <= args.minutes <= 60:
@@ -167,6 +185,7 @@ def main():
             payloads.pop("autorun.msh", None)
             if args.autorun:
                 payloads["autorun.msh"] = args.autorun.read_bytes()
+                check_autorun(payloads["autorun.msh"])
             elif args.minutes:
                 payloads["autorun.msh"] = autorun(args.minutes)
             when = int(os.environ.get("SOURCE_DATE_EPOCH", "0")) or 1765497600  # 2025-12-12: a fixed date, the same bytes

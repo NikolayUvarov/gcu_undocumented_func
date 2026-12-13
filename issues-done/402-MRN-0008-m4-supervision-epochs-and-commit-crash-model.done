@@ -1,0 +1,36 @@
+# 402-MRN-0008 — Marain M4 hierarchical supervision, recoverer reserve and exhaustive MOVE crash model — done
+
+**Type:** Marain supervision & crash verification (M4) · **Owner:** `MRN` track (`agy/401-402-MRN-m3-wasm-and-m4-actors`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** [402-MRN-0007](402-MRN-0007-m4-bounded-mailboxes-tickets-and-protocols.done), [401-MRN-0006](401-MRN-0006-m3-metered-runtime-equivalence-and-abi-fuzz.done) · **Main task:** [402](402-marain-m4-actors-mailboxes-and-supervision.done) · **Roadmap:** track E "M4: Actors and protocols" · **Constitution:** RFC 001 Marain v0.4 §§6.2, 7.1, 7.3, 15 (M4), 15.1; MC-2.5, MC-5.1, MC-12.2, MC-12.3
+
+## Problem
+
+RFC 001 Marain v0.4 §§6.2, 7.1, 7.3, §15 (M4), and §15.1 (`IPC`, `Memory/CPU`) require hierarchical actor supervision with per-child CPU/memory/mailbox quotas, bounded restart windows (`3` restarts per `60 s` -> `Quarantined`), epoch increments on restart, deterministic failure cascades across child scopes, an isolated supervisor `recoverer_reserve` that sibling overload cannot consume, and exhaustive fault-injection verification proving exclusive ownership conservation (`owners <= 1`, `0` unaccounted payload loss) across every atomic step of `MOVE` transfer and cancellation.
+
+## Plan
+
+- Specify supervision, restart budgets, failure cascade, and `recoverer_reserve` partitioning in [`marain/spec/m4-actors-and-protocols.md`](../marain/spec/m4-actors-and-protocols.md) §2.1 and §5.
+- Implement in [`marain/src/actor.rs`](../marain/src/actor.rs):
+  - root and child supervisors partitioning `recoverer_reserve` strictly from `child_pool_remaining`;
+  - `crash_actor` and `overload_and_crash_actor` charging cleanup strictly to `recoverer_reserve`, draining owned and queued resources into `DeadLetterAccounted`, bumping `epoch`, and enforcing `RestartPolicy { max_restarts: 3, window_ms: 60_000 }` -> `ActorLifecycle::Quarantined`;
+  - `fail_supervisor` cascading across child actors and sub-supervisors;
+  - `execute_wasm_actor_turn` bridging supervised M4 actors with M3 `WasmRuntime` quotas, plus [`marain/examples/m4_supervised_pipeline.mrn`](../marain/examples/m4_supervised_pipeline.mrn) and `marain sim-actors` in [`marain/src/main.rs`](../marain/src/main.rs);
+  - `verify_conservation_invariant()` independently cross-checking physical actor tables, mailbox queues, escrow, consumed ledger, and dead-letter ledger.
+- Write exhaustive crash-model and supervision tests in [`marain/tests/m4_actors_supervision_and_crash_model.rs`](../marain/tests/m4_actors_supervision_and_crash_model.rs).
+
+## Acceptance criteria
+
+- Exhaustive fault injection across all combinations of `(7 atomic boundaries) x (5 sender/receiver/dual crash targets) x (5 cancel/deadline schedules)` = 175 schedules passes `verify_conservation_invariant()` at every atomic transition (`0` dual-owner states, `0` unaccounted payload loss).
+- `3`-restarts-per-60s transitions to `Quarantined` on the 4th crash within the window (and permits restart after the 60s window ages out prior crashes).
+- Sibling CPU and memory overload leaves `recoverer_reserve` untouched for recovery, and sub-supervisor failure deterministically terminates descendants while preserving unaffected siblings.
+- `marain sim-actors examples/m4_supervised_pipeline.mrn` compiles and runs supervised M3 Wasm actor turns end-to-end and prints the non-attestation disclaimer (`MC-12.2`, `MC-12.3`).
+
+## Related
+
+[402](402-marain-m4-actors-mailboxes-and-supervision.done), [402-MRN-0007](402-MRN-0007-m4-bounded-mailboxes-tickets-and-protocols.done), [401](401-marain-m3-wasm-component-and-runtime.done), [`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md).
+
+## Resolution
+
+Done on 2026-12-13 on `agy/401-402-MRN-m3-wasm-and-m4-actors`:
+
+- Implemented hierarchical supervision, partitioned `recoverer_reserve`, `3`-restarts/60s quarantine, failure cascade, M3 Wasm turn execution, and `verify_conservation_invariant()` in [`marain/src/actor.rs`](../marain/src/actor.rs), plus [`marain/examples/m4_supervised_pipeline.mrn`](../marain/examples/m4_supervised_pipeline.mrn) and `marain sim-actors` in [`marain/src/main.rs`](../marain/src/main.rs).
+- Verified all 175 crash/cancellation schedules, supervision/quarantine/reserve invariants, and M3+M4 end-to-end execution in [`marain/tests/m4_actors_supervision_and_crash_model.rs`](../marain/tests/m4_actors_supervision_and_crash_model.rs).

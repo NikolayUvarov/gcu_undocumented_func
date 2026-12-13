@@ -37,6 +37,7 @@ pub fn nodes() {
 }
 /// The kernel's own devices are not nodes here: the TPM's page is the only one lent.
 pub fn kernel_owns(_start: u64, _end: u64) -> bool { false }
+pub fn kernel_owns_bits(_at: u64, _mask: u32) -> bool { false }
 /// No node has a line here.
 pub fn node_line(_line: u32) -> bool { false }
 pub fn dma_coherent() -> bool { true } // PCI DMA snoops the caches

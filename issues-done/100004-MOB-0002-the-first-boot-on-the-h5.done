@@ -1,6 +1,6 @@
-# 100004-MOB-0002 — The first boot on the Orange Pi Zero Plus 2 H5
+# 100004-MOB-0002 — The first boot on the Orange Pi Zero Plus 2 H5 — done
 
-**Type:** porting (a board) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open · **Blocked by:** [100004-MOB-0001](100004-MOB-0001-the-boards-sd-card.md) (the card); the board wired to a host ([issues-human, section 14](../issues-human/README.md#14-the-two-allwinner-boards-on-the-bench)); for the console past the kernel's lines, the kernel session's answer on the busy-detect and the console channel (100004's message to `KRN`) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.3, MC-12.1, MC-12.3
+**Type:** porting (a board) · **Owner:** `MOB` · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** [100004-MOB-0001](../issues/100004-MOB-0001-the-boards-sd-card.md) (the card); the board wired to a host ([issues-human, section 14](../issues-human/README.md#14-the-two-allwinner-boards-on-the-bench)); for the console past the kernel's lines, the kernel session's answer on the busy-detect and the console channel (100004's message to `KRN`) · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -111,6 +111,15 @@ MIND Core's aarch64 image has run only in QEMU. The H5 board is the nearest thin
 
 The criteria are met on that `fast-test` build: four CPUs, the shell and `link`, and a reboot on command. The board's revision is read (Rev1.0, above). Left: a card built of `main` once PRT-0020 and 100004-KRN-0299 are there.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`), and the console's capture on COM16 of the same morning's restarts (U-Boot SPL and U-Boot 2026.10 of Oct 05 2026, `NOTICE: BL31: v2.15.0(release):v2.15.0`, `Built : 16:29:49, May 28 2026`, `Detected Allwinner H5 SoC (1718)`, `model: OrangePi Zero Plus2`): the board boots to the shell and the link, `check` says `4 of 4 processors online`, and it restarts on command (`[INIT] RESTARTING THE MACHINE: THE VOLUMES WRITTEN, THE SERVICES STOPPED`, then `MIND CORE KERNEL: REBOOT VIA PSCI SYSTEM_RESET`, for each release). The log: the board `OrangePi Zero Plus2` (U-Boot's model; `scripts/boards.toml` names v1.0), U-Boot 2026.10 and TF-A v2.15.0 as above, the card an SDHC of 62535680 sectors (MID 0x28, OEM "BE"), the adapter the FTDI cable on LEG9's COM16 at 115200. Both criteria met; closed.
+
 ## Related
 
-[100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [100000-PRT-0010](100000-PRT-0010-a-16550-uart-in-memory.md), [100000-KRN-0222](100000-KRN-0222-the-kernels-console-as-a-byte-channel.md), [100000](100000-a-phone-the-pinephone-first.md) (stage 1), [100004-PRT-0014](100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md) (the kernel leaving EL2, in `main`; no longer a block).
+[100004-MOB-0003](../issues/100004-MOB-0003-the-first-boot-on-the-h618.md), [100000-PRT-0010](../issues/100000-PRT-0010-a-16550-uart-in-memory.md), [100000-KRN-0222](../issues/100000-KRN-0222-the-kernels-console-as-a-byte-channel.md), [100000](../issues/100000-a-phone-the-pinephone-first.md) (stage 1), [100004-PRT-0014](../issues/100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md) (the kernel leaving EL2, in `main`; no longer a block).
+
+## Resolution
+
+The H5 boots MIND Core to the shell and the link with four CPUs and restarts on command; its log is kept under Progress with the board, U-Boot 2026.10, TF-A v2.15.0, the card and the adapter (exact `main` 7ffb81e37, release 202612130843, 2026-12-13).
