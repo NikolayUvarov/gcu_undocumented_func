@@ -18,6 +18,13 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 
 - [ ] On the board (MC-12.1): a scan; a join to the maintainer's network with the PMK kept as `wlan` keeps it; DHCP; and recovery after the access point goes away.
 
+## Identification checks on the host, 2026-12-13
+
+Branch `codex/205-DRV-0141-a733-sdio` at `c8c3949fe` passed 7 AIC,
+4 A733 binding, 27 sunxi_mmc and 20 sunxi_sdio host tests. Both
+saved device trees passed the binding check. Submitted for landing at
+20:26 UTC. Neither a native scan nor a connection has been observed.
+
 ## Radio qualification, 2026-12-13
 
 The saved Ubuntu boot log identified AIC8800D80, revision 0x07,
