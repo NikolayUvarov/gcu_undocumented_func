@@ -348,6 +348,6 @@ Not settled: whether the CEC and HDCP clocks are needed (`init` still opens them
 ## Related
 
 - [100004](100004-two-allwinner-boards-before-the-phone.md); [100004-KRN-0297](100004-KRN-0297-no-compositor-without-a-screen.md) (no compositor without a screen).
-- [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md) (uncached regions); [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md) (`NODE_UPDATE`, the EMAC's writes).
+- [100004-KRN-0304](../issues-done/100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.done) (uncached regions); [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md) (`NODE_UPDATE`, the EMAC's writes).
 - [177](177-display-output.md) (display output); [177-DRV-0059](177-DRV-0059-virtio-gpu-the-first-display-driver.md); `display` (the Radeon's driver: its EDID parser and its client of the compositor).
 - [100004-DRV-0120](100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.md) (the same shape of request).

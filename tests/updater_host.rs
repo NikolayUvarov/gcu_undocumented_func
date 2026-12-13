@@ -343,6 +343,16 @@ fn the_store_keeps_the_running_the_last_known_good_and_a_staged_release() {
     assert_eq!([5, 6, 7].iter().copied().filter(|&v| keeps(v, &[5, 6, 7], 7, 5, 0)).collect::<Vec<_>>(), [6, 7]);
 }
 
+// 351-UPD-0061: before the running release is in the store, a trim keeps the last known good and lets the older go, so the
+// running one's pin is asked with their quota freed (MOB's MacBook: 202612100703 and 202612112023 kept, 202612130732 running).
+#[test]
+fn a_trim_before_the_running_releases_pin_keeps_the_fallback() {
+    let versions = [202612100703, 202612112023];
+    let kept: Vec<u64> = versions.iter().copied().filter(|&v| keeps(v, &versions, 202612130732, 1, 0)).collect();
+    assert_eq!(kept, [202612112023]);
+    assert_eq!(last_good(&versions, 202612130732, 1), last_good(&[202612112023, 202612130732], 202612130732, 1), "the same fallback once the running one is in");
+}
+
 // Blocks in memory, by CID, each checked by the reader as the store's are.
 #[derive(Default)]
 struct Blocks { blocks: std::collections::HashMap<cid::Cid, Vec<u8>> }

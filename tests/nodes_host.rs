@@ -343,3 +343,21 @@ fn the_zero_3s_display_blocks_are_added_and_share_no_page() {
     assert_eq!(zero3.add_h616_display(), 0);
     for blob in [ZERO_PLUS2, PINEPHONE, VIRT_V2, VIRT_V3] { assert_eq!(table(blob).add_h616_display(), 0); }
 }
+
+// The status LED's bank (100004-KRN-0367): only the LED's own bits and DAT are the kernel's; SPI0's and TWI0's pins are not.
+#[test]
+fn the_status_leds_bits_in_its_bank() {
+    let owns = |offset: usize, pin: usize, mask: u32| mask & nodes::sunxi_pin_bits(offset, pin) != 0;
+    // The Zero 3's PC13, port C at PIO +0x48: CFG1 bits 20-23, DAT, DRV0 and PULL0 bits 26-27.
+    for (offset, mask) in [(0x04, 0xF << 20), (0x10, 1), (0x10, 1 << 13), (0x14, 3 << 26), (0x1C, 3 << 26)] { assert!(owns(offset, 13, mask), "{offset:#x} {mask:#x}"); }
+    assert!(!owns(0x00, 13, 0x0007_7707), "SPI0's PC_CFG0");
+    assert!(!owns(0x04, 13, !(0xF << 20)), "CFG1's other pins");
+    assert!(!owns(0x14, 13, !(3 << 26)) && !owns(0x1C, 13, !(3 << 26)), "DRV0 and PULL0's other pins");
+    for offset in [0x08, 0x0C, 0x18, 0x20] { assert!(!owns(offset, 13, u32::MAX), "{offset:#x}"); }
+    // A read: a mask of 0 touches nothing.
+    for offset in (0..0x24).step_by(4) { assert!(!owns(offset, 13, 0)); }
+    // The H5's PA17: TWI0's PA11 and PA12 in CFG1 and PULL0 are not the LED's; DRV1 and PULL1 bits 2-3 are.
+    assert!(!owns(0x04, 17, 0xFF << 12) && !owns(0x1C, 17, 0xF << 22));
+    assert!(owns(0x08, 17, 0xF << 4) && owns(0x18, 17, 3 << 2) && owns(0x20, 17, 3 << 2));
+    assert!(!owns(0x14, 17, u32::MAX) && !owns(0x1C, 17, u32::MAX), "pin 17's pairs are in DRV1 and PULL1");
+}

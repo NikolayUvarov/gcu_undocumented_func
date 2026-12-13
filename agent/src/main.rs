@@ -14,7 +14,7 @@
 //   user decision is recorded to `logd` (`SLOT_LOG`, MC-10.3).
 extern crate alloc;
 
-pub use mind::{car, checkpoint, cid, dag, http, keys, llm, mask, pattern, tui, worktree};
+pub use mind::{car, checkpoint, cid, dag, http, keys, llm, mask, pattern, sha256, tui, worktree};
 
 mod args;
 mod ckpt;
@@ -101,7 +101,9 @@ const SECRET_MAX: usize = 16 * 1024;
 const SHELL_OUT_MAX: usize = 7000;
 
 static STREAM_CANCELLED: AtomicBool = AtomicBool::new(false);
+static STREAM_STOP_SEEN: AtomicBool = AtomicBool::new(false);
 static MCP_RPC_SEQ: AtomicU64 = AtomicU64::new(10);
+static SESSION_SEED_SEQ: AtomicU64 = AtomicU64::new(1);
 
 struct Fail(i32, String);
 
@@ -144,6 +146,9 @@ impl TlsLink {
     }
 
     fn check_cancelled(&self) -> bool {
+        if STREAM_STOP_SEEN.load(Ordering::Relaxed) {
+            return false;
+        }
         if STREAM_CANCELLED.load(Ordering::Relaxed) {
             return true;
         }
@@ -989,15 +994,25 @@ fn list_all_session_entries() -> Vec<(String, bool)> {
     entries
 }
 
-fn next_session_id() -> String {
-    let existing = list_all_session_entries();
-    let mut max_n = 0u32;
-    for (id, _) in &existing {
-        if let Some(num) = id.strip_prefix('s').and_then(|s| s.parse::<u32>().ok()) {
-            max_n = max_n.max(num);
+fn next_session_seed() -> u64 {
+    let seq = SESSION_SEED_SEQ.fetch_add(1, Ordering::Relaxed);
+    if let Some(hw) = mind::random::u64() {
+        hw ^ seq.wrapping_mul(0x9e3779b97f4a7c15)
+    } else {
+        mind::time::monotonic_ns()
+            ^ mind::time::rdtsc().rotate_left(21)
+            ^ seq.wrapping_mul(0x9e3779b97f4a7c15)
+    }
+}
+
+fn next_own_random_session_id(existing_ids: &[String]) -> String {
+    for _ in 0..32 {
+        let candidate = ckpt::format_session_id_from_seed(next_session_seed());
+        if !existing_ids.iter().any(|e| e == &candidate) {
+            return candidate;
         }
     }
-    format!("s{:04}", max_n.saturating_add(1))
+    ckpt::format_session_id_from_seed(next_session_seed())
 }
 
 fn write_latest_pointer(id: &str) {
@@ -1015,7 +1030,7 @@ fn resolve_resume_target_id(wanted: &str) -> Result<String, Fail> {
         let mut id_buf = [0u8; 64];
         if let Ok(n) = mind::fs::own::read("sessions/latest", &mut id_buf) {
             let s = core::str::from_utf8(&id_buf[..n]).unwrap_or("").trim();
-            if !s.is_empty() && !entries.iter().any(|(id, rel)| id == s && *rel) {
+            if !s.is_empty() && entries.iter().any(|(id, rel)| id == s && !*rel) {
                 return Ok(s.to_string());
             }
         }
@@ -1088,10 +1103,10 @@ impl ActivePersistence {
 }
 
 impl SessionPersistence for ActivePersistence {
-    fn begin_effect(&mut self, session: &Session, what: &str) -> Result<u64, LoopError> {
+    fn begin_effect(&mut self, session: &mut Session, tool_use_id: &str, what: &str) -> Result<u64, LoopError> {
         match self {
             ActivePersistence::Checkpoint(c) => {
-                let res = c.begin_effect(session, what);
+                let res = c.begin_effect(session, tool_use_id, what);
                 if let Err(ref e) = res {
                     Self::log_if_fenced(e);
                 } else {
@@ -1101,6 +1116,7 @@ impl SessionPersistence for ActivePersistence {
             }
             ActivePersistence::OwnFallback { next_id } => {
                 *next_id += 1;
+                session.set_journal_effect_id(tool_use_id, *next_id);
                 save_session_own(session).map_err(|Fail(c, m)| LoopError::ApiCode(c, m))?;
                 Ok(*next_id)
             }
@@ -1264,6 +1280,32 @@ fn import_session_cmd(car_path: &str, raw_args: &str) -> Result<(), Fail> {
         imported.held,
         imported.checked.bytes,
         hex
+    );
+    Ok(())
+}
+
+fn settle_session_cmd(session_id: &str, settle_done: bool) -> Result<(), Fail> {
+    if !has_blockstore() {
+        return Err(Fail(EXIT_CONFIG, "NO BLOCKSTORE CLIENT IN SLOT_BLOCKSTORE FOR --settle".into()));
+    }
+    if mind::dev::cap_info(SLOT_PARSE).0 != CAP_KIND_ENDPOINT {
+        return Err(Fail(
+            EXIT_SECURITY_REFUSED,
+            "NO PARSER SERVICE IN SLOT_PARSE FOR --settle SESSION STATE (MC-11.11)".into(),
+        ));
+    }
+    let outcome = if settle_done { CkptOutcome::Done } else { CkptOutcome::Failed };
+    let word = if settle_done { "done" } else { "failed" };
+    let mut store = BlockstoreClient;
+    let mut parser = ParseService(PARSE);
+    let (count, new_epoch) = ckpt::settle_pending_effects(&mut store, session_id, outcome, &mut parser)
+        .map_err(|(c, m)| Fail(c, m))?;
+    mind::println!(
+        "AGENT: SETTLED {} PENDING EFFECT(S) IN SESSION {} AS {} (EPOCH {}) (MC-6.10)",
+        count,
+        session_id,
+        word,
+        new_epoch
     );
     Ok(())
 }
@@ -1901,7 +1943,7 @@ impl LlmInvoker for TlsLlmInvoker {
         let mut attempt = 0u32;
 
         loop {
-            if STREAM_CANCELLED.load(Ordering::Relaxed) {
+            if !STREAM_STOP_SEEN.load(Ordering::Relaxed) && STREAM_CANCELLED.load(Ordering::Relaxed) {
                 self.conn = None;
                 return Err(LoopError::Cancelled);
             }
@@ -1909,6 +1951,7 @@ impl LlmInvoker for TlsLlmInvoker {
                 self.conn = None;
                 return Err(LoopError::ApiCode(EXIT_TIMEOUT, "THE TIME IS UP (--max-time)".into()));
             }
+            STREAM_STOP_SEEN.store(false, Ordering::Relaxed);
             self.ensure_conn(&url, deadline)?;
             let mut streamed_any = false;
             let result = llm::stream_turn(
@@ -1922,6 +1965,9 @@ impl LlmInvoker for TlsLlmInvoker {
                 &mut json_parser,
                 None,
                 &mut |ev| {
+                    if matches!(ev, StreamEvent::MessageStop { .. }) {
+                        STREAM_STOP_SEEN.store(true, Ordering::Relaxed);
+                    }
                     if matches!(
                         ev,
                         StreamEvent::TextDelta(_)
@@ -1931,13 +1977,17 @@ impl LlmInvoker for TlsLlmInvoker {
                     ) {
                         streamed_any = true;
                     }
-                    if !on_event(&ev) {
+                    if !on_event(&ev) && !STREAM_STOP_SEEN.load(Ordering::Relaxed) {
                         STREAM_CANCELLED.store(true, Ordering::Relaxed);
                     }
                 },
             );
 
-            if STREAM_CANCELLED.load(Ordering::Relaxed) {
+            if let Ok(turn) = result {
+                return Ok(turn);
+            }
+
+            if !STREAM_STOP_SEEN.load(Ordering::Relaxed) && STREAM_CANCELLED.load(Ordering::Relaxed) {
                 self.conn = None;
                 return Err(LoopError::Cancelled);
             }
@@ -2070,6 +2120,9 @@ impl TurnObserver for TuiObserver<'_> {
     }
 
     fn on_stream_event(&mut self, session: &Session, mode: PermissionMode, ev: &StreamEvent) -> bool {
+        if matches!(ev, StreamEvent::MessageStop { .. }) {
+            return true;
+        }
         while let Some(k) = mind::input::read_key() {
             if k.is_escape() {
                 return false;
@@ -2153,6 +2206,7 @@ fn format_headless_json(session: &Session, outcome: Option<&LoopOutcome>, status
 fn init_session_and_persistence(
     opts: &RunOptions,
     resolved: &ResolvedProfile,
+    ws: &dyn Workspace,
 ) -> Result<(Box<Session>, ActivePersistence, Vec<String>), Fail> {
     let mut startup_notices: Vec<String> = Vec::new();
     let (session, persistence) = match opts.resume.as_deref() {
@@ -2161,7 +2215,7 @@ fn init_session_and_persistence(
             if has_blockstore() {
                 let held = current_held_needs(opts.line_mode);
                 let mut parser = ParseService(PARSE);
-                match ckpt::restore_and_claim(&mut BlockstoreClient, &target_id, held, &mut parser) {
+                match ckpt::restore_and_claim(&mut BlockstoreClient, &target_id, held, Some(ws), &mut parser) {
                     Ok(restored) => {
                         startup_notices.extend(restored.unmet_notices.iter().cloned());
                         startup_notices.extend(restored.reconciliation_notices.iter().cloned());
@@ -2176,7 +2230,7 @@ fn init_session_and_persistence(
                     }
                     Err((code, msg)) if code != EXIT_FENCED && msg.contains("NOT FOUND IN BLOCKSTORE") => {
                         let mut s = Box::new(load_session_own(&target_id)?);
-                        startup_notices.extend(s.reconcile_interrupted_effects(false));
+                        startup_notices.extend(s.reconcile_interrupted_effects(Some(ws), false));
                         s.project_dir = opts.project_dir.clone();
                         s.profile_name = resolved.profile_name.clone();
                         s.model = resolved.model.clone();
@@ -2195,7 +2249,7 @@ fn init_session_and_persistence(
                 }
             } else {
                 let mut s = Box::new(load_session_own(&target_id)?);
-                startup_notices.extend(s.reconcile_interrupted_effects(false));
+                startup_notices.extend(s.reconcile_interrupted_effects(Some(ws), false));
                 s.project_dir = opts.project_dir.clone();
                 s.profile_name = resolved.profile_name.clone();
                 s.model = resolved.model.clone();
@@ -2204,22 +2258,28 @@ fn init_session_and_persistence(
             }
         }
         None => {
-            let new_id = next_session_id();
-            let s = Box::new(Session::new(
-                new_id.clone(),
-                opts.project_dir.clone(),
-                resolved.profile_name.clone(),
-                resolved.model.clone(),
-            ));
-            let p = if has_blockstore() {
-                ActivePersistence::Checkpoint(Box::new(
-                    CheckpointPersistence::create_fresh(BlockstoreClient, &new_id)
-                        .map_err(|(c, m)| Fail(c, m))?,
-                ))
+            let existing_ids: Vec<String> = list_all_session_entries().into_iter().map(|(id, _)| id).collect();
+            if has_blockstore() {
+                let (new_id, ckpt_p) =
+                    CheckpointPersistence::create_fresh_random(BlockstoreClient, &existing_ids, next_session_seed)
+                        .map_err(|(c, m)| Fail(c, m))?;
+                let s = Box::new(Session::new(
+                    new_id,
+                    opts.project_dir.clone(),
+                    resolved.profile_name.clone(),
+                    resolved.model.clone(),
+                ));
+                (s, ActivePersistence::Checkpoint(Box::new(ckpt_p)))
             } else {
-                ActivePersistence::OwnFallback { next_id: 0 }
-            };
-            (s, p)
+                let new_id = next_own_random_session_id(&existing_ids);
+                let s = Box::new(Session::new(
+                    new_id,
+                    opts.project_dir.clone(),
+                    resolved.profile_name.clone(),
+                    resolved.model.clone(),
+                ));
+                (s, ActivePersistence::OwnFallback { next_id: 0 })
+            }
         }
     };
     Ok((session, persistence, startup_notices))
@@ -2294,7 +2354,8 @@ fn run_agent(info: &'static BootInfo, opts: RunOptions, raw_args: &str) -> Resul
         quiet_net: opts.json_output || !is_headless,
     };
 
-    let (mut session, mut persistence, mut startup_notices) = init_session_and_persistence(&opts, &resolved)?;
+    let (mut session, mut persistence, mut startup_notices) =
+        init_session_and_persistence(&opts, &resolved, &ws)?;
     session.load_project_instructions(&ws);
 
     let mcp_tools = discover_startup_mcp_tools(&opts, &resolved, is_headless, &mut startup_notices);
@@ -2625,6 +2686,12 @@ fn dispatch(info: &'static BootInfo, cmd: Command, raw_args: &str) -> Result<(),
             drop_net_caps();
             import_session_cmd(&car_path, raw_args)
         }
+        Command::SettleSession { session_id, settle_done } => {
+            drop_unused_vfs_caps();
+            drop_nn_cap();
+            drop_net_caps();
+            settle_session_cmd(&session_id, settle_done)
+        }
         Command::Run(opts) => run_agent(info, opts, raw_args),
     }
 }
@@ -2646,6 +2713,7 @@ fn main(info: &'static BootInfo) {
            agent --line sessions                     list sessions in SLOT_BLOCKSTORE / system/own/agent/sessions/\n\
            agent <car-path> --line --move <id>       release session in this store (MC-6.12) and export CAR v1 archive\n\
            agent <car-path> --line --import          import CAR v1 session archive into this store\n\
+           agent [<dir>] --line --settle <id> <done|failed>  explicitly settle remaining Pending checkpoint effects (MC-6.10)\n\
            agent [<dir>] [--mode ask|allow|plan] [--resume [<id>]] [--no-ask]\n\
            agent [<dir>] [--line] -p \"<task>\" [--json] [--mode ask|allow|plan] [--allow <tool,...>] [--resume [<id>]] [--no-ask]\n\
          VFS access is narrowed in-process to <dir> (`ram:` when omitted); state-changing tools are journaled as format-4\n\

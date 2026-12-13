@@ -80,4 +80,4 @@ They show U-Boot, the loader and the kernel's first lines, and stop at `INIT STA
 
 ## Related
 
-[100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [scripts/fetch_uboot.sh](../scripts/fetch_uboot.sh), [scripts/make_usb_image.py](../scripts/make_usb_image.py), [100000](100000-a-phone-the-pinephone-first.md) (stage 1: Tow-Boot on the phone's eMMC and our card).
+[100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [scripts/fetch_uboot.sh](../scripts/fetch_uboot.sh), [scripts/make_usb_image.py](../scripts/make_usb_image.py), [100000](100000-a-phone-the-pinephone-first.md) (stage 1: Tow-Boot on the phone's eMMC and our card).
