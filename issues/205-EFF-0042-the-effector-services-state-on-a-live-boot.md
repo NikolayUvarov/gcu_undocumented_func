@@ -1,6 +1,6 @@
 # 205-EFF-0042 — The Effector services' state on a live boot: `state=`, volatile, said so
 
-**Type:** session, gateway, IDL (`effector.wit` 2.1) · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-12) · **Blocked by:** — (the live check needs [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md)'s `init` and `vfs_server`, on MOB's branch) · **Main task:** [205](205-aarch64-boards.md), [750](750-effector-agent.md) · **Constitution:** MC-6.6, MC-12.1, MC-12.3
+**Type:** session, gateway, IDL (`effector.wit` 2.1) · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-12) · **Blocked by:** — (the live check needs [205-KRN-0353](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done)'s `init` and `vfs_server`, on MOB's branch) · **Main task:** [205](205-aarch64-boards.md), [750](750-effector-agent.md) · **Constitution:** MC-6.6, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -35,7 +35,7 @@ KRN's request of 2026-12-12 on MOB's behalf, "The Effector services' state in `r
 
 ## Related
 
-[205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), 205-MOB-0023, [750-EFF-0006](750-EFF-0006-session-service.md).
+[205-KRN-0353](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done), 205-MOB-0023, [750-EFF-0006](750-EFF-0006-session-service.md).
 
 ## Progress (2026-12-12)
 

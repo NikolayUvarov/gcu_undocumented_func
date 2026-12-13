@@ -722,7 +722,7 @@ On fc21ab225 the driver negotiated gigabit at 6.622 s and DHCP completed
 at 16.680 s. Wait for the lease before testing IP. Two normal 16 MiB runs
 gave 14065–14126 KiB/s received and 2756–2757 KiB/s sent. Heavy uploads
 still delay echoes up to 1664 ms. See [the measurements](../../issues/205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure)
-and [the NET comparison](../../issues/205-NET-0120-a733-loaded-latency-and-netbench-accounting.md).
+and [the NET comparison](../../issues-done/205-NET-0120-a733-loaded-latency-and-netbench-accounting.done).
 Physical Ethernet reconnection and serial through the EHCI hub are open.
 
 ### Joint Live agent trial, 2026-12-12
