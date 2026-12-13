@@ -22,7 +22,7 @@
    Until then it waits, as `timed` does, and says why once: `[INIT] unred NOT STARTED: …`.
 2. **Its grants:**
    - a read-only scope of `data/unred/`;
-   - its private directory for its state, by [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md)'s rule: on the boot volume, or under `ram:system` on a Live boot;
+   - its private directory for its state, by [205-KRN-0353](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done)'s rule: on the boot volume, or under `ram:system` on a Live boot;
    - its flow from the policy, which gives the proxy its own lines and its loopback listening grant;
    - a client of `tls` with the server role, as `httpd` has it, for the proxy's TLS front ends.
    - It restarts as any boot service does.
@@ -46,5 +46,5 @@
 
 - [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), the main task.
 - [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done), the mode.
-- [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), private state on a Live boot.
+- [205-KRN-0353](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done), private state on a Live boot.
 - 111-KRN-0206, the flow-only start.
