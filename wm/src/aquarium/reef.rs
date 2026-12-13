@@ -187,7 +187,7 @@ fn sand_turned(grid: &mut Grid, view: &View, seed: u64, base: i64, t: F, below: 
     if edge.y >= 0 { return; }
     let nearest = div(view.cam.y - view.floor, -edge.y);
     let lift = mul(view.floor - view.cam.y, f.y); // the depth the floor's height adds
-    let spread = if view.wide > 0 { corner.dot(r).abs() } else { div(view.cx, view.focal) };
+    let spread = div(view.cx, view.focal);
     let flat = mul(r.x, f.z) - mul(r.z, f.x); // the turn's determinant on the floor, cos pitch
     if flat <= q!(0.05) { return; }
     // (across, depth) on the floor back into the reef's (x, z)
@@ -199,7 +199,19 @@ fn sand_turned(grid: &mut Grid, view: &View, seed: u64, base: i64, t: F, below: 
         let lo = lo.max(nearest).max(NEAR);
         if lo >= hi { continue; }
         let every = 1i64 << level;
-        let radius = |depth| (mul(spread, depth) + ONE).min(FOG_FAR);
+        // The widest visible floor at this depth has the largest vertical offset in the band.
+        let height = |depth| div(view.floor - view.cam.y - mul(depth, f.y), view.up.y).abs();
+        let ymax = height(lo).max(height(hi)) + ONE / 8;
+        let radius = |depth| {
+            if view.wide == 0 { return (mul(spread, depth) + ONE).min(FOG_FAR); }
+            let (mut a, mut b) = (0, FOG_FAR);
+            for _ in 0..10 {
+                let x = (a + b) / 2;
+                let at = V3::new(x, ymax, depth + ONE/8);
+                if mul(view.scale_at(at), x) > view.cx { b = x; } else { a = x; }
+            }
+            (b + ONE).min(FOG_FAR)
+        };
         let (wl, wh) = (radius(lo), radius(hi));
         let quad = [back(-wl, lo), back(wl, lo), back(wh, hi), back(-wh, hi)];
         let (zmin, zmax) = (quad.iter().map(|q| q.1).min().unwrap_or(0), quad.iter().map(|q| q.1).max().unwrap_or(0));
@@ -231,6 +243,7 @@ fn sand_turned(grid: &mut Grid, view: &View, seed: u64, base: i64, t: F, below: 
 fn speck(grid: &mut Grid, view: &View, seed: u64, ix: i64, iz: i64, abs_z: i64, t: F) {
     let key = (ix as u64).wrapping_mul(0x9E37_79B9) ^ seed;
     let h = hash01(key, abs_z as u64);
+    if h <= q!(0.45) { return; }
     let x = ((ix as F) << 12) + mul(q!(0.03), hash01(abs_z as u64, key));
     // ripples: a wave across the floor, bent along it
     let wave = sin(mul(x, q!(0.668)).wrapping_add(mul(q!(0.255), sin((abs_z as F).wrapping_mul(q!(0.0052))))));
@@ -238,6 +251,7 @@ fn speck(grid: &mut Grid, view: &View, seed: u64, ix: i64, iz: i64, abs_z: i64, 
     if h <= q!(0.62) && !ripple { return; }
     let p = V3::new(x, view.floor, ((iz as F) << 12) + mul(q!(0.03), h));
     if let Some(pr) = view.project(p) {
+        if !(0..grid.cols as i64).contains(&pr.col()) || !(0..grid.rows as i64).contains(&pr.row()) { return; }
         let zz = (abs_z as F).wrapping_mul(q!(0.0625));
         let net = mul(sin(mul(p.x, q!(0.8)).wrapping_add(mul(q!(0.2), sin(mul(zz, q!(0.48))))).wrapping_add(spin(q!(0.364), t))),
                       sin(mul(zz, q!(0.64)).wrapping_sub(spin(q!(0.182), t)).wrapping_add(mul(p.x, q!(0.16)))));
