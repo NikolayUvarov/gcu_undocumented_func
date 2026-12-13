@@ -1160,7 +1160,9 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
         let mut page = Settings::new(cfg, (160, 50));
         assert_eq!(cfg.aquarium.lens, aquarium::Lens::Fisheye);
         assert_eq!(settings::row_count(cfg), settings::LENS_ROW + 1);
-        page.row = settings::LENS_ROW;
+        page.key(key(KEY_ENTER), cfg);
+        for _ in 0..settings::LENS_ROW { page.key(key(KEY_DOWN), cfg); }
+        assert_eq!(page.row, settings::LENS_ROW);
         assert_eq!(page.rows(cfg)[page.row].0, "Eye lens");
         let Outcome::Changed(normal) = page.key(key(KEY_LEFT), cfg) else { panic!("lens") };
         assert_eq!(normal.aquarium, aquarium::Settings { lens: aquarium::Lens::Normal, ..cfg.aquarium });

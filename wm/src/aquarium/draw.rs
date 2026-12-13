@@ -148,10 +148,11 @@ impl View {
         if lens == super::Lens::Fisheye && eye > 0 {
             self.wide = eye;
             let y = mul(self.rows as F * ONE, q!(0.46));
-            let corner = V3::new(self.cx, 2 * (self.rows as F * ONE - y), 0).len();
-            let target = div(self.cx, q!(1.30899694)).max(div(corner, q!(1.553343)));
             self.cy = math::lerp(self.cy, y, eye);
-            self.focal = math::lerp(self.focal, target, eye);
+            // Limit the corner angle throughout the blend, including portrait grids.
+            let corner = V3::new(self.cx, 2 * (self.rows as F * ONE - self.cy), 0).len();
+            let radius = self.angular_radius(q!(89.0 / 360.0));
+            self.focal = math::lerp(self.focal, div(self.cx, q!(1.30899694)), eye).max(div(corner, radius));
             for row in 0..self.rows.min(MAX_ROWS) { self.bg[row] = self.water(row as i32); }
         }
         self

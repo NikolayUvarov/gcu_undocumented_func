@@ -31,15 +31,18 @@ impl View {
     }
 
     // The projected radius in focal lengths is tan(k θ) / k, approaching θ as k goes to zero.
+    pub(super) fn angular_radius(&self, angle: F) -> F {
+        let k = ONE - self.wide;
+        if k < q!(0.04) { mul(angle, TAU) } else {
+            let a = mul(k, angle);
+            div(div(sin(a), cos(a).max(1)), k)
+        }
+    }
+
     pub(super) fn scale_at(&self, p: V3) -> F {
         let r = sqrt64(p.x as i64 * p.x as i64 + p.y as i64 * p.y as i64);
         if r < p.z / 100 + 1 { return div(self.focal, p.z); }
-        let k = ONE - self.wide;
-        let angle = atan2(r, p.z);
-        let radius = if k < q!(0.04) { mul(angle, TAU) } else {
-            let a = mul(k, angle);
-            div(div(sin(a), cos(a).max(1)), k)
-        };
+        let radius = self.angular_radius(atan2(r, p.z));
         (self.focal as i64 * radius as i64 / r as i64).min(F::MAX as i64) as F
     }
 
