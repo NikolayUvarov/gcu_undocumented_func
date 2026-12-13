@@ -18003,6 +18003,7 @@ def net_suite(args, disk):
             (Path(tempfile.gettempdir()) / f"mind-core-net-cards-{mode.split()[0].lower()}-{args.cpus}cpu.log").write_text(vm.log)
     loopback_check(args, disk)
     proxy_only_check(args, disk)
+    proxy_mode_said_check(args, disk)
     static_setup_check(args, disk)
     listen_check(args, disk)
     proxy_check(args, disk)
@@ -18151,6 +18152,61 @@ def timed_check(args, disk):
     print(f"PASS: network time (111-NET-0057): timed set the clock from 2024 to the host's time ({gap:.1f} s apart) by the "
           f"two servers that agreed, the one an hour ahead left out; a sleep across the step lasted {guest} ms ({slept:.1f} s "
           "on the host); two servers agreeing on 2020 refused below the floor; not started without a time line", flush=True)
+
+
+def proxy_mode_said_check(args, disk):
+    """104000-APP-0183: the proxy-only mode as the shell's `netpolicy` says it, by the broker's own rule, and what a change
+    does to it, said before the question; wm's Settings network page shows the same line."""
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none"])
+    try:
+        def asked(command, answer):
+            # What the shell printed before its question, and after the answer.
+            vm.send(command + "\n")
+            before = vm.expect("(Y/N)")
+            vm.send(answer)
+            return before, vm.expect("MIND> ")
+        said = [line.strip() for line in vm.command("netpolicy").splitlines() if line.strip()]
+        assert said[-2:] == ["PROXY-ONLY MODE: OFF", "MIND>"], said  # last, where wm reads it
+        before, after = asked("netpolicy add proxy-only pxy tcp 0", "n")
+        require(before, "NOT A PROXY-ONLY LINE THE BROKER TAKES: PROXY-ONLY PROGRAM TCP PORT (PORT 1 TO 65535)")
+        before, after = asked("netpolicy add proxy-only pxy tcp 7300", "y")
+        require(before, "THIS TURNS THE PROXY-ONLY MODE ON: EVERY PROGRAM BUT pxy AND effector LOSES ITS LINES PAST LOOPBACK "
+                        "FOR ONE RULE TO 127.0.0.1:7300, AND THE GRANTS THAT REACH PAST LOOPBACK END NOW")
+        require(after, "NETPOLICY: ADDED 1 LINE(S)")
+        before, after = asked("netpolicy add proxy-only other tcp 9", "n")
+        require(before, "THE PROXY-ONLY MODE IS ON THROUGH pxy ON 127.0.0.1:7300 ALREADY: THE BROKER REFUSES A SECOND LINE")
+        require(vm.command("netpolicy"), "PROXY-ONLY MODE: ON, THROUGH pxy ON 127.0.0.1:7300; ONLY pxy AND effector REACH PAST LOOPBACK")
+        # wm's network page reads the line through the shell (shell.wit `run`).
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        since = len(vm.log)
+        vm.hmp("sendkey alt-s")
+        time.sleep(.3)
+        for _ in range(3):  # to the network page (settings::NETWORK)
+            vm.hmp("sendkey down")
+            time.sleep(.1)
+        vm.serial(enter=False)
+        vm.logged("[WM] NETWORK PAGE: Proxy-only mode: on, through pxy on 127.0.0.1:7300", since)
+        vm.hmp("sendkey esc")
+        time.sleep(.2)
+        since = len(vm.log)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since)
+        vm.send("\n")
+        vm.expect("MIND> ")
+        # The broker removes a line by its words: another spelling leaves the mode on.
+        before, after = asked("netpolicy remove PROXY-ONLY pxy tcp 7300", "n")
+        require(before, "NOT THE LINE THE PROXY-ONLY MODE IS ON BY: THE MODE STAYS AS IT IS")
+        before, after = asked("netpolicy remove proxy-only pxy tcp 7300", "y")
+        require(before, "THIS TURNS THE PROXY-ONLY MODE OFF: A PROGRAM'S NEXT GRANT TAKES ITS LINES AS WRITTEN")
+        require(after, "NETPOLICY: REMOVED 1 LINE(S)")
+        require(vm.command("netpolicy"), "PROXY-ONLY MODE: OFF")
+    finally:
+        vm.close()
+    print("PASS: the proxy-only mode as netpolicy says it (104000-APP-0183): off, then on through pxy on 127.0.0.1:7300 and off "
+          "again, each change's effect said before its question (a malformed line, a second line, another spelling of the "
+          "line); wm's network page showed the mode on", flush=True)
 
 
 def proxy_check(args, disk):

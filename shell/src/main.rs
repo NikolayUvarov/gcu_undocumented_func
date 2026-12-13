@@ -41,6 +41,13 @@ mod pipe;
 mod effstatus;
 mod policyctl;
 mod policyedit;
+// Reading the line back (parse, page_line) is wm's half.
+#[allow(dead_code)]
+mod proxymode;
+/// The broker's own rule for the proxy-only mode (104000-NET-0121), which `netpolicy` says (104000-APP-0183).
+#[allow(dead_code)]
+#[path = "../../netpolicy/src/mode.rs"]
+mod netmode;
 mod power;
 mod programs;
 mod redirect;
