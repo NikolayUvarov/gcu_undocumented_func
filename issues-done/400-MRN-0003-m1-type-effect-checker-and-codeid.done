@@ -1,0 +1,34 @@
+# 400-MRN-0003 — Marain M1 static type/effect/ownership checker, canonical codec and `CodeID` — done
+
+**Type:** Marain host tool (M1 checker & identity) · **Owner:** `MRN` track (`agy/MRN-marain`) · **Priority:** P3 · **Status:** done (2026-12-12) · **Blocked by:** — · **Main task:** [400](400-marain-m0-m2-host-bench.done) · **Roadmap:** track E "M0–M2: now (host only)" · **Constitution:** RFC 001 Marain v0.4 §3–§5, §7.2–§7.4, §8.1–§8.2, §15 (M1), MC-2.5, MC-2.6, MC-3.1, MC-4.1, MC-11.2, MC-12.4
+
+## Problem
+
+Stage M1 requires static checking of types, algebraic effect rows, affine/linear ownership, lexical borrows, single-shot continuations, and local IPC contracts, together with a versioned canonical binary Core IR codec and SHA-256 `CodeID` (`mrn1:<hex>`) satisfying RFC 001 §8 and §15 test vectors.
+
+## Plan
+
+- Implement `marain/src/check.rs`:
+  - Reject undeclared effects and concrete effects hidden behind unextended row variables (`UNDECLARED_EFFECT`);
+  - Enforce explicit `move`, reject use-after-`MOVE`, reject inconsistent consumption across `if`/`match` arms (`INCONSISTENT_BRANCH_CONSUMPTION`), reject unconsumed or dropped linear obligations (`Endpoint<P, S>` in non-terminal states), reject `Cap` wrapped in `val<T>` (`HIDDEN_AUTHORITY_IN_VAL`), reject escaping borrows and borrows across `perform` (`ESCAPING_BORROW`, `BORROW_ACROSS_SUSPENSION`), reject `MemoryObject<SHARE_RW>` (`SHARE_RW_PROHIBITED`), reject double `resume` (`DOUBLE_RESUME`), reject capability payloads on contracts with `allow_caps: false` (`CAP_FORBIDDEN_BY_CONTRACT`), and enforce exhaustive `match` (`NON_EXHAUSTIVE_MATCH`).
+- Implement pure first-party FIPS 180-4 SHA-256 (`marain/src/sha256.rs`) and canonical binary codec (`marain/src/codec.rs`, `"marain.core\0"` codec v1, semantics v1) with explicit refusal of unknown versions (`MC-12.4`), `rec` group hashing `(groupCID, memberIndex)`, and `mrn1:<sha256>` `CodeID`s.
+- Verify invariance, sensitivity, version-refusal, and `encode -> decode -> pretty -> parse -> encode` byte-for-byte round-trip test vectors.
+
+## Acceptance criteria
+
+- All 14 negative examples (`n01`–`n14`) are statically rejected with their expected diagnostic codes.
+- Whitespace, comments, effect-set ordering, local variable/parameter/pattern/`resume`/generic alpha-renaming, and external `import` alias renaming preserve the exact `CodeID`.
+- Changing any literal, operator, type, ownership mode, effect row, handler clause, transitive helper, `rec` member order, or dependency `CodeID` changes the `CodeID`.
+- Canonical encode -> decode -> pretty-print -> parse -> check -> encode round-trips byte-for-byte with identical `CodeID`s.
+
+## Related
+
+[400](400-marain-m0-m2-host-bench.done), [400-MRN-0001](400-MRN-0001-m0-core-specification.done), [400-MRN-0002](400-MRN-0002-m1-parser-and-name-resolution.done), [400-MRN-0004](400-MRN-0004-m2-reference-evaluator.done).
+
+## Resolution
+
+Done on 2026-12-12 on `agy/MRN-marain`:
+
+- Implemented static type, effect-row, affine/linear ownership, borrow, handler, exhaustiveness, and IPC contract checker in [`marain/src/check.rs`](../marain/src/check.rs).
+- Implemented FIPS 180-4 SHA-256 ([`marain/src/sha256.rs`](../marain/src/sha256.rs), self-tested against NIST vectors) and versioned canonical binary codec + `CodeID` derivation ([`marain/src/codec.rs`](../marain/src/codec.rs)).
+- Verified all M1 `CodeID` invariance, sensitivity, version-refusal, mutual-recursion, round-trip, and negative-example vectors in [`marain/tests/m1_parser_and_codeid.rs`](../marain/tests/m1_parser_and_codeid.rs) and [`marain/tests/negative_catalog.rs`](../marain/tests/negative_catalog.rs).

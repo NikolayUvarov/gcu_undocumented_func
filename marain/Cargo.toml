@@ -1,0 +1,12 @@
+[package]
+name = "marain"
+version = "0.1.0"
+edition = "2021"
+description = "Marain M0-M2 host bench: parser, type/effect/ownership checker, canonical CodeID codec, and reference evaluator (RFC 001 v0.4; 400-MRN-0001..0004)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+publish = false
+
+# Host-only prototype outside the MIND Core boot image: zero third-party dependencies.
+# Host simulation checks M0-M2 language rules and test vectors only and attests no OS or hardware guarantee (MC-12.2, MC-12.3, RFC 001 §15).
+[dependencies]
