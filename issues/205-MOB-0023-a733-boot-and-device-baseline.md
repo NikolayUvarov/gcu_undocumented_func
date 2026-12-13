@@ -1,10 +1,10 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-12: HDMI 3440x1440, SD reads, Ethernet DHCP/TLS, Live Effector heartbeat under load, GMAC restart and xHCI console observed) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-KRN-0353](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 9 at e1dca7872, wired Live heartbeat, xHCI console and 3440x1440 Showcase measured) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12), [update result after reboot](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13), [release retention](requests-UPD.md#retry-keeping-the-confirmed-release-after-quota-refusal-mob-2026-12-13) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
-The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NPU and peripherals. The existing board images target H5/H618. The A733 vendor boot package overlaps their disk layout, its U-Boot disables UEFI loading, and its DT/resource bindings differ. A working Ubuntu installation is available on a validated replacement microSD. A bounded Gen1 link retry makes the HUADISK NVMe usable. Ubuntu's SD-loader/NVMe-root trial and return to SD are verified; native MIND boot/storage and SD-less boot remain unverified.
+The maintainer wants MIND on the Orange Pi 4 Pro (A733, 4 GiB), including its NPU and peripherals. The existing board images target H5/H618. The A733 vendor boot package overlaps their disk layout, its U-Boot disables UEFI loading, and its DT/resource bindings differ. A working Ubuntu installation is available on a validated replacement microSD. A bounded Gen1 link retry makes the HUADISK NVMe usable. Ubuntu's SD-loader/NVMe-root trial and return to SD are verified; MIND boots from an NVMe image through firmware into RAM. MIND access to the native NVMe controller and SD-less boot remain unverified.
 
 ## Plan
 
@@ -298,3 +298,78 @@ boot or native NVMe driver is qualified by this trial.
 ### APP delivery, 2026-12-13
 
 The requested [light pools](../issues-done/000-APP-0179-light-where-a-beam-reaches-the-sand.done), [workload controls](../issues-done/000-APP-0180-the-aquariums-workload-controls.done), [palettes](../issues-done/000-APP-0181-bright-and-soft-aquarium-palettes.done) and [script wait fix](../issues-done/205-APP-0182-a-script-waits-only-for-what-it-started.done) are on main at e1dca7872. The Link responsiveness request remains separate.
+
+### Native trial 9 on the Orange Pi 4 Pro, 2026-12-13
+
+Warm one-shot from SD to NVMe on the same UEFI, launcher and BOARD.DTB as
+trial 8. Ubuntu remains the default. The boot log identifies
+`codex/205-MOB-0023-orange-1213` at `e1dca78729d1`. SHA-256 of the
+108 MiB ISO before local randomness was added:
+`7ec2ee9193590d5c205a30a472067e83e615914a0077ba8f9820f90fb36f463f`.
+The test-key manifest and 148 payloads were checked locally. On the board
+the previous image was saved, all 108 MiB read back and the GPT compared
+unchanged before arming. The firmware loads the volume into RAM, read-only.
+The separate QEMU virt ISO suite passed on four CPUs for this source tree.
+
+- Link 12761–12769: all eight CPUs online, timer 24 MHz, EDID preferred
+  3440x1440 BGR, shell frame at 6.4 s, 4-bit SDHC identified, both EHCI/OHCI
+  pairs present. CH340 on xHCI answered. This does not exercise serial on
+  the detected EHCI hubs or show a native NVMe driver.
+- GMAC negotiated 1000 Mbit/s full duplex at 8.037 s and used DHCP.
+  With wm running, 20/20 host echoes returned (3.922/8.440/14.660 ms
+  min/mean/max). Link 12770: board to local gateway 5/5 (9.409 ms mean).
+  These are short samples. Neither cold start nor Wi-Fi was tested.
+- No calendar device on this build. TLS reported FailedToGetCurrentTime
+  at 22.269 s, UTC was set via the cable at 23.657 s and Effector reported
+  server acceptance at 38.756 s. The Live endpoint was still sending
+  heartbeats at eight minutes. It awaits activation and has no permission
+  to run remote operations. Link 12772 and 12777 returned no fault entries.
+
+#### Aquarium performance on trial 9
+
+Link 12768, 12773 and 12774: wm on the EDID mode, 430x90 cells, 1720x720
+background blocks of 2 px, 100% scale, Showcase, seed 2026, default bright
+palette, intelligence off, 20 frames/s requested. The log covers anemone,
+travel and fish-eye. The first eight complete minute counts were 650, 653,
+632, 660, 607, 658, 678 and 678. This is 5216 background frames in 480 s
+(10.87/s), with mean draw times of 52–60 ms per minute and a maximum of
+228 ms. The simulation reported zero time dropped and 698 KiB. This is a
+wm background counter, not a measurement of HDMI scanout. The earlier
+two-minute sample at 3d1b323c4c07 was faster. Device load, clocks, cooling
+and renderer changes have not been isolated. See [APP's open aquarium
+task](000-APP-0171-a-native-ascii-aquarium-in-wm.md).
+
+#### Trial 9 follow-up, 2026-12-13
+
+For [205-APP-0182](../issues-done/205-APP-0182-a-script-waits-only-for-what-it-started.done),
+two separate scripts sent via Link printed their respective markers once
+with wm PID 38 still in the foreground (12778–12787). Both returned
+within 0.5 s including host polling. No deliberately delayed reply was tried.
+
+Three 120 s wm reef travel runs on the same 3440x1440 output targeted
+20 frames/s. These are the means of the first eight 10 s samples per run
+from live process logs. The final summary was unavailable after process exit.
+
+| Fish cap / observed | Beams | Detail | Decisions | Frames/s | Mean draw ms | Peak ms |
+|---|---|---|---|---:|---:|---:|
+| 4 / 4 | 0 | low | off | 13.55 | 42.75 | 147 |
+| 32 / 22 | 100 | high | off | 9.91 | 67 | 190 |
+| 32 / 22 | 100 | high | CPU, 4 Hz | 9.88 | 67 | 195 |
+
+6836 decisions, none deferred in the sampled CPU windows. The two high
+runs were close. The low run changes three settings together and cannot
+isolate their individual costs. Default Showcase was restored (12840).
+
+The same source tree passed 25 x86 boot checks in QEMU. The Ryzen release
+202612130732 booted via one-time UEFI selection, confirmed B on disk and
+kept A as fallback. The mismatch between the updater and the remote
+operation is recorded in [the EFF request](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13).
+This x86 result says nothing about native storage or slot updates on A733.
+
+MacBook Pro i7-3615QM also booted 202612130732, slot A confirmed on disk
+at 13.364 s with B as fallback. The x86 test-key manifest prefix was
+179a6d775c28c924 on both machines (61 images checked on each). The agent
+health checks counted 39 services on MacBook and 41 on Ryzen. Both remote
+operations returned command_expired despite their confirmed slots.
+[UPD](requests-UPD.md#retry-keeping-the-confirmed-release-after-quota-refusal-mob-2026-12-13)
+has the additional MacBook block-store retention observation.
