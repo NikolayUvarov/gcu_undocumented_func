@@ -245,9 +245,12 @@ fn probe_emmc(compatible: &str, ro: bool) -> Option<Mmc<emmc::Guard<Host<Regs, S
     let (card, ext) = (found.card, found.ext);
     let cid = emmc::cid(card.cid, ext.rev);
     let scale = { let d = guard.slot.kept().divider() as u32; if d == 0 { 1 } else { 2 * d } };
-    mind::println!("{} eMMC {:?} (MID {:#04x}, OID {:#04x}, {}, REVISION {}.{}, SERIAL {:#010x}, MADE {}-{:02}): {} SECTORS ({} MIB), {}-ADDRESSED; EXT_CSD REV {} ({}), CARD_TYPE {:#04x}; BOOT PARTITIONS 2 x {} KIB, RPMB {} KIB, PARTITION_CONFIG {:#04x} (BOOT FROM {}, ACCESS {}), PARTITIONING {}; RCA {:#06x}, 1 DATA LINE, DEFAULT SPEED, U-BOOT'S MODULE CLOCK / {}; READ-ONLY{}", TAG,
+    // Two lines, as a log record holds 200 bytes.
+    mind::println!("{} eMMC {:?} (MID {:#04x}, OID {:#04x}, {}, REVISION {}.{}, SERIAL {:#010x}, MADE {}-{:02}): {} SECTORS ({} MIB), {}-ADDRESSED", TAG,
                    text(cid.trimmed()), cid.mid, cid.oid, cid.kind(), cid.prv >> 4, cid.prv & 15, cid.serial, cid.year, cid.month, card.sectors, card.sectors / 2048,
-                   if card.blocks { "SECTOR" } else { "BYTE" }, ext.rev, emmc::version(ext.rev), ext.card_type, ext.boot_kib(), ext.rpmb_kib(), ext.partition_config,
+                   if card.blocks { "SECTOR" } else { "BYTE" });
+    mind::println!("{} eMMC EXT_CSD REV {} ({}), CARD_TYPE {:#04x}; BOOT PARTITIONS 2 x {} KIB, RPMB {} KIB, PARTITION_CONFIG {:#04x} (BOOT FROM {}, ACCESS {}), PARTITIONING {}; RCA {:#06x}, 1 DATA LINE, DEFAULT SPEED, U-BOOT'S MODULE CLOCK / {}; READ-ONLY{}", TAG,
+                   ext.rev, emmc::version(ext.rev), ext.card_type, ext.boot_kib(), ext.rpmb_kib(), ext.partition_config,
                    ext.boot_from(), ext.access(), if ext.partition_setting_completed & 1 != 0 { "COMPLETED" } else { "NOT SET" }, card.rca, 2 * scale,
                    if card.protected { ", AND THE CSD SAYS WRITE-PROTECTED" } else { "" });
     survey(&mut guard, &found);
