@@ -1,7 +1,6 @@
 //! A733 single-line SDIO discovery after init has powered and isolated the radio (205-DRV-0141).
 use crate::{host::{self, Bus, Clock, Host}, identify, sdio};
 
-// Effective undivided card clock bounds after the CCU and host prescaler, never Linux's SDR104 rate.
 #[derive(Clone, Copy)]
 pub struct Setup {
     pub base: u64,
@@ -11,6 +10,7 @@ pub struct Setup {
     pub pg0_to_pg5_sdc1: bool,
     pub wlan_ready: bool,
     pub exclusive_reset: bool,
+    // Effective card rate at CLKCR divider zero, after CCU and SDR prescaling.
     pub card_base_hz: u64,
 }
 
@@ -33,10 +33,10 @@ impl Setup {
             return Err(Error::Power);
         }
         if !self.exclusive_reset { return Err(Error::Shared); }
-        // Refuse an unrepresentable divisor instead of silently clamping it to 255.
-        let divisor = self.card_base_hz.div_ceil(2 * sdio::IDENT_HZ);
-        if self.card_base_hz < sdio::IDENT_HZ || divisor > u8::MAX as u64 { return Err(Error::Clock); }
-        let slow = if self.card_base_hz == sdio::IDENT_HZ { 0 } else { divisor as u8 };
+        if self.card_base_hz < sdio::IDENT_HZ { return Err(Error::Clock); }
+        // For d >= 1, the v5p3x model's d + 1 divides by at most the shared SDIO model's 2d.
+        let divider = self.card_base_hz.div_ceil(sdio::IDENT_HZ) - 1;
+        let slow = u8::try_from(divider).map_err(|_| Error::Clock)?;
         Ok(sdio::Clocks { ident: slow, data: slow })
     }
 }
