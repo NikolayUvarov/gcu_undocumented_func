@@ -1,6 +1,6 @@
 # 100005-MOB-0042 — The POCO C40's TEE from U-Boot: boot it, load the vendor's TAs, start the modem through the verifier
 
-**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the TEE booted, its client protocol, TA loads and the verifier TA's register reads shown on the phone; part of the modem region is protected after the first PIL attempt, a cold power cycle asked; read-only RPMB for the TA's anti-rollback check built) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the TEE booted, its client protocol, TA loads and the verifier TA's register reads shown on the phone; U-Boot's writes to the modem region from 0x809C0000 restart the phone even after a power cycle and without the TEE, under study; read-only RPMB for the TA's anti-rollback check built) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -43,6 +43,7 @@ From the stock kernel's isee driver (Xiaomi's `frost-r-oss`, `drivers/teei/300`,
 - **mob42-ab:** the copy alone, with no TEE booted, restarts the phone.
 - **mob42-segs:** segment by segment: the metadata and segments 2–16 (0x80000000–0x809B1000) copy; the phone restarts at once on segment 17 (0x809C0000, 14 MiB).
 - **mob42-probe809c:** even a read of 0x809BFFF0 restarts it; 0x80000000 and 0x80940000 read and write. Part of the modem region is protected now. Linux's first boot writes these addresses, so the window is likely left by run pil1's `TZCMD_AUTH_BOOT` (the TA locks the image it authenticates) and kept across warm resets, which keep DDR. A cold power cycle is asked of the maintainer to tell.
+- **mob42-cold1, cold2** (after `fastboot oem poweroff`; with the charger in, the phone switches itself on again): 0x809BFFF0 and 0x809C0000 read; with the TEE booted and the TAs open, the copy restarted the phone; with the copy first and no TEE, it restarted the phone too, at segment 17. So 0x809C0000 takes reads but not U-Boot's writes. It already holds segment 17's bytes, most likely from run pil1, RAM having survived the charger-held cycle. Linux's first boot writes there, so what differs is not known yet. Next: a breadcrumb at each 4 KiB of the copy in `cm4_dump_mem` (0xA2600000), which no boot overwrites, and `mind_tee rewrite ADDR` (one word written back unchanged), to find the faulting address.
 - **mob42-rpmb1:** the read-only RPMB service (`mind_rpmb.c`, under the maintainer's rules of 2026-12-13) on: PARTITION_CONFIG 0x00, RPMB 16 MiB; the write counter read (4138, result 0) and 37 block reads, each with PARTITION_CONFIG restored and read back; the TEE logged "rpmb key programmed", "rpmb key matched": it accepts the eMMC's signed answers through our path. No write was asked.
 
 Not served yet: the TEE's RPMB requests (VFS 0x300). The TEE goes on without them.
