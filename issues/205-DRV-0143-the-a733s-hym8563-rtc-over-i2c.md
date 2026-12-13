@@ -1,6 +1,6 @@
 # 205-DRV-0143 — the A733's HYM8563 RTC over I2C
 
-**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** in progress (2026-12-13, read-only v101 transport on the MOB branch) · **Blocked by:** 100004-KRN-0366 and 205-KRN-0360 · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
+**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** in progress (2026-12-13, RTC seed and warm restart observed on 2787405d717d, awaiting review) · **Blocked by:** 100004-KRN-0366 and 205-KRN-0360 · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -33,6 +33,15 @@ torn reads, voltage loss and interrupted writes. The isolated no_std model
 compiled for AArch64 and x86_64. No runtime path is wired. No physical time,
 battery, oscillator, century-bit behaviour or restart result is claimed.
 
+KRN numbered the binding 205-KRN-0360. The isolated check in c37d832de
+(fast-test 1cc476e32) selected bus 31, CCU 11 and pins 15 in both
+captured trees. Both had 85 nodes and no omissions. Three host binding
+tests, 16 node tests, 14 FDT tests and five USB tree tests passed. The
+CCU page is shared, and the controller page is separate. Under Ubuntu
+the HYM8563 on bus 15 at 0x51 advanced, with PL10/11 on s_twi2.
+The MIND trial still used a clock in memory and UTC over the cable.
+That build predates the init and I2C binding tested below.
+
 ### Register protocol under review
 
 The isolated module in `rtc/src/hym8563.rs` and its host model
@@ -47,17 +56,8 @@ low-voltage clock for persistent time.
 The [HYM8563 register tables](https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/docs/datasheet/unit/rtc/HYM8563_Datasheet_V2.2_cn.pdf)
 describe C=0 for 2000–2099. The [Linux driver](https://github.com/torvalds/linux/blob/master/drivers/rtc/rtc-hym8563.c)
 notes unreliable retention of that bit. The model refuses C=1. Check a real
-read and readback before adopting this policy on the board. Runtime integration
-is pending the bus service and init grants. Keep the setting badge with rtc.
-
-KRN numbered the binding 205-KRN-0360. The isolated check in c37d832de
-(fast-test 1cc476e32) selected bus 31, CCU 11 and pins 15 in both
-captured trees. Both had 85 nodes and no omissions. Three host binding
-tests, 16 node tests, 14 FDT tests and five USB tree tests passed. The
-CCU page is shared, and the controller page is separate. Under Ubuntu
-the HYM8563 on bus 15 at 0x51 advanced, with PL10/11 on s_twi2.
-The MIND trial still used a clock in memory and UTC over the cable.
-The binding is not yet wired to init or an I2C service.
+read and readback before adopting this policy on the board. The model predates
+the read-only binding below. Keep the setting badge with rtc.
 
 ## DRV-mode reads on the MOB branch (2026-12-13)
 
@@ -96,7 +96,7 @@ Ubuntu read the HYM8563 on bus 15 at 0x51 before the trial. In MIND
 6.406 s. Restarting rtc after that exposed a bus error. UTC remained
 unavailable and the Live agent could not establish TLS. The client now
 reports the two failure classes independently, once each. The transport
-logs the first fault's control, line, FIFO, event and status registers
+captures the first fault's control, line, FIFO, event and status registers
 before recovery clears them. No receive bytes are logged.
 
 The in-memory diagnostic build `b4998e92b` reported CTRL 01010001,
@@ -106,3 +106,23 @@ selector still queued. The driver had cleared TIMEOUT_N. The next
 build sets the eight-bit timeout field to its maximum when enabled
 and retains the 10 ms software limit. It uses DRV status on error
 when the byte engine has already returned to idle.
+
+### Read and controlled warm restart on 2026-12-13
+
+On the same trial 10 boot, replacing just sunxi_i2c with `36c51b878`
+after the diagnostic pair made the next retry succeed. The HYM8563
+supplied day 9843, second 32225. The shell returned 08:57:24, 08:57:25
+and 09:02:22 UTC. After a warm restart Ubuntu reported 09:03:05 from
+15-0051 while system time still read 08:33:17. Ubuntu later synchronized
+its own time. Do not infer uninterrupted RTC retention through Ubuntu
+from this observation.
+
+The controlled Ubuntu to MIND restart used the HYM8563 reading
+2026-12-13 09:06:59 UTC just before reboot. On the [trial 11
+image](205-MOB-0023-a733-boot-and-device-baseline.md#native-trial-11-on-the-orange-pi-4-pro-2026-12-13)
+at `2787405d717d`, rtc read day 9843, second 32860 (09:07:40 UTC)
+from the chip at 6.500 s. No time server, operator setting or service
+replacement was used on this boot. The clock then advanced in RAM.
+This covers a warm restart only. The RTC grant is read-only. Calendar
+writes and retention across loss of power have not been exercised.
+The branch is awaiting review before landing.
