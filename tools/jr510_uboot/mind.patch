@@ -149,6 +149,113 @@ index a23336d7..ecb2a318 100644
  obj-$(CONFIG_MMC_SDHCI_CADENCE)		+= sdhci-cadence.o
  obj-$(CONFIG_MMC_SDHCI_CADENCE)		+= sdhci-cadence6.o
  obj-$(CONFIG_MMC_SDHCI_CV1800B)		+= cv1800b_sdhci.o
+diff --git a/drivers/usb/gadget/dwc2_udc_otg.c b/drivers/usb/gadget/dwc2_udc_otg.c
+index 570fed34..85b2a2d4 100644
+--- a/drivers/usb/gadget/dwc2_udc_otg.c
++++ b/drivers/usb/gadget/dwc2_udc_otg.c
+@@ -863,7 +863,8 @@ static struct dwc2_udc memory = {
+ 
+ 	.ep[2] = {
+ 		.ep = {
+-			.name = "ep2out-bulk",
++			/* MIND: the JR510's DWC2 has its OUT endpoints from 8 (GHWCFG4: 7 IN), as its stock fastboot uses. */
++			.name = IS_ENABLED(CONFIG_TARGET_JR510) ? "ep8out-bulk" : "ep2out-bulk",
+ 			.ops = &dwc2_ep_ops,
+ 			.caps = {
+ 				.type_bulk = 1,
+@@ -872,7 +873,7 @@ static struct dwc2_udc memory = {
+ 		},
+ 		.dev = &memory,
+ 
+-		.bEndpointAddress = USB_DIR_OUT | 2,
++		.bEndpointAddress = USB_DIR_OUT | (IS_ENABLED(CONFIG_TARGET_JR510) ? 8 : 2),
+ 		.bmAttributes = USB_ENDPOINT_XFER_BULK,
+ 
+ 		.ep_type = ep_bulk_in,
+diff --git a/drivers/usb/gadget/dwc2_udc_otg_xfer_dma.c b/drivers/usb/gadget/dwc2_udc_otg_xfer_dma.c
+index 5a7f50eb..95b1c90b 100644
+--- a/drivers/usb/gadget/dwc2_udc_otg_xfer_dma.c
++++ b/drivers/usb/gadget/dwc2_udc_otg_xfer_dma.c
+@@ -175,9 +175,20 @@ static int setdma_tx(struct dwc2_ep *ep, struct dwc2_request *req)
+ 	return length;
+ }
+ 
++/* MIND: the endpoint whose number is `num`, not the array's index: the JR510's bulk OUT is 8 (100005-MOB-0031). */
++static struct dwc2_ep *ep_by_num(struct dwc2_udc *dev, u8 num)
++{
++	int i;
++
++	for (i = 0; i < DWC2_MAX_ENDPOINTS; i++)
++		if ((dev->ep[i].bEndpointAddress & 0xF) == num)
++			return &dev->ep[i];
++	return &dev->ep[0];
++}
++
+ static void complete_rx(struct dwc2_udc *dev, u8 ep_num)
+ {
+-	struct dwc2_ep *ep = &dev->ep[ep_num];
++	struct dwc2_ep *ep = ep_by_num(dev, ep_num);
+ 	struct dwc2_request *req = NULL;
+ 	u32 ep_tsr = 0, xfer_size = 0, is_short = 0;
+ 
+@@ -250,7 +261,7 @@ static void complete_rx(struct dwc2_udc *dev, u8 ep_num)
+ 
+ static void complete_tx(struct dwc2_udc *dev, u8 ep_num)
+ {
+-	struct dwc2_ep *ep = &dev->ep[ep_num];
++	struct dwc2_ep *ep = ep_by_num(dev, ep_num);
+ 	struct dwc2_request *req;
+ 	u32 ep_tsr = 0, xfer_size = 0, is_short = 0;
+ 	u32 last;
+@@ -326,7 +337,7 @@ static void complete_tx(struct dwc2_udc *dev, u8 ep_num)
+ 
+ static inline void dwc2_udc_check_tx_queue(struct dwc2_udc *dev, u8 ep_num)
+ {
+-	struct dwc2_ep *ep = &dev->ep[ep_num];
++	struct dwc2_ep *ep = ep_by_num(dev, ep_num);
+ 	struct dwc2_request *req;
+ 
+ 	debug_cond(DEBUG_IN_EP,
+@@ -868,7 +879,7 @@ static int dwc2_ep0_write(struct dwc2_udc *dev)
+ static int dwc2_udc_get_status(struct dwc2_udc *dev,
+ 		struct usb_ctrlrequest *crq)
+ {
+-	u8 ep_num = crq->wIndex & 0x3;
++	u8 ep_num = crq->wIndex & 0xF;
+ 	u16 g_status = 0;
+ 
+ 	debug_cond(DEBUG_SETUP != 0,
+@@ -896,7 +907,7 @@ static int dwc2_udc_get_status(struct dwc2_udc *dev,
+ 			return 1;
+ 		}
+ 
+-		g_status = dev->ep[ep_num].stopped;
++		g_status = ep_by_num(dev, ep_num)->stopped;
+ 		debug_cond(DEBUG_SETUP != 0,
+ 			   "\tGET_STATUS: USB_RECIP_ENDPOINT, g_stauts = %d\n",
+ 			   g_status);
+@@ -1382,17 +1393,17 @@ static void dwc2_ep0_setup(struct dwc2_udc *dev)
+ 			break;
+ 
+ 		case USB_REQ_CLEAR_FEATURE:
+-			ep_num = usb_ctrl->wIndex & 0x3;
++			ep_num = usb_ctrl->wIndex & 0xF;
+ 
+-			if (!dwc2_udc_clear_feature(&dev->ep[ep_num].ep))
++			if (!dwc2_udc_clear_feature(&ep_by_num(dev, ep_num)->ep))
+ 				return;
+ 
+ 			break;
+ 
+ 		case USB_REQ_SET_FEATURE:
+-			ep_num = usb_ctrl->wIndex & 0x3;
++			ep_num = usb_ctrl->wIndex & 0xF;
+ 
+-			if (!dwc2_udc_set_feature(&dev->ep[ep_num].ep))
++			if (!dwc2_udc_set_feature(&ep_by_num(dev, ep_num)->ep))
+ 				return;
+ 
+ 			break;
 diff --git a/drivers/usb/gadget/f_fastboot.c b/drivers/usb/gadget/f_fastboot.c
 index 8df0e3f3..47400db7 100644
 --- a/drivers/usb/gadget/f_fastboot.c
