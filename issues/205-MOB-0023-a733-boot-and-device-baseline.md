@@ -421,6 +421,15 @@ compared unchanged. This did not exercise native MIND NVMe writes.
   [LNK follow-up](requests-LNK.md#finish-a-missing-run-after-reboot-mob-2026-12-13)
   records a stale host STOP after the previous boot. No new EHCI result.
 
+## Preparing the first native NVMe comparison (2026-12-13)
+
+The [offline comparison](../tools/a733_firmware/README.md#compare-a-read-only-a733-nvme-trial-205-mob-0023-205-prt-0023)
+uses exactly the range printed by 205-DRV-0137. The recorded LBA 1 hash
+alone cannot verify sectors 0 through 2047. Require one matching read-only
+init and primary driver log and retain the build and firmware identifiers
+with the run. The physical comparison and the separate absent-device case
+are pending. No storage write is part of this test.
+
 ## First-person optics (2026-12-13)
 
 Ubuntu on the Orange Pi 4 Pro showed the wide first-person view at
