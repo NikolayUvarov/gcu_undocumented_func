@@ -81,6 +81,15 @@ and the tree name the PCIe AUX and AXI clocks and two resets.
   ID, exact image ID, serial log, GPT header read comparison and an
   absent-device run. No change to the Linux installations or boot state.
 
+## Retained status after trial 12 (2026-12-13)
+
+The first refusal at CC.EN left CSTS unknown. Capture VS, CAP low, CC
+and CSTS after the Command readback, with a final link check. A fault
+or an inaccessible register stops the sequence. No new register write,
+queue, or change to the DMA grant. The board still refuses an enabled
+controller. A nonzero shutdown request or status also blocks the grant.
+KRN and PRT review of the ownership transition is outstanding.
+
 ## Related
 
 - [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md): the PCIe host after the firmware.

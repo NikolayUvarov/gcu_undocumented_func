@@ -154,13 +154,27 @@ impl Host {
 pub trait Endpoint: Read {
     fn command(&mut self, word: u16) -> Option<()>;
     fn nvme(&mut self, offset: u32) -> Option<u32>;
+    fn observed(&mut self, state: &Status);
 }
 
-fn idle(io: &mut impl Endpoint) -> Option<()> {
-    // Never restart firmware queues. Wait for a separate handoff if firmware leaves them active.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Status { pub version: u32, pub cap_low: u32, pub cc: u32, pub csts: u32 }
+impl Status {
+    // Reject enabled, ready, fatal, shutdown and inaccessible controllers without touching the queues.
+    pub fn idle(&self) -> bool { self.cc & 0xc001 == 0 && self.csts == 0 }
+}
+
+fn status(io: &mut impl Endpoint) -> Option<Status> {
     let version = io.nvme(8)?;
-    if matches!(version, 0 | u32::MAX) || io.nvme(0x14)? & 1 != 0 || io.nvme(0x1c)? & 3 != 0 { return None; }
-    link(io)
+    if matches!(version, 0 | u32::MAX) { return None; }
+    let cap_low = io.nvme(0)?;
+    if matches!(cap_low, 0 | u32::MAX) { return None; }
+    let cc = io.nvme(0x14)?;
+    if cc == u32::MAX { return None; }
+    let csts = io.nvme(0x1c)?;
+    if csts == u32::MAX { return None; }
+    link(io)?;
+    Some(Status { version, cap_low, cc, csts })
 }
 
 impl Controller {
@@ -170,7 +184,9 @@ impl Controller {
         io.command(word)?;
         if io.cfg0(4)? as u16 != word { return None; }
         link(io)?;
-        idle(io)
+        let state = status(io)?;
+        io.observed(&state);
+        state.idle().then_some(())
     }
 }
 
@@ -192,7 +208,7 @@ pub fn transition(io: &mut impl Endpoint, value: u32) -> Option<()> {
                 io.command(registers)?;
                 if io.cfg0(4)? as u16 != registers { return None; }
             }
-            idle(io)?;
+            if !status(io)?.idle() { return None; }
         }
     }
     io.command(value as u16)
