@@ -26,6 +26,11 @@ mod civil { pub use crate::rtc::{civil_from_days, days_from_civil}; }
 #[path = "../rtc/src/hym8563.rs"]
 pub mod hym8563;
 
+#[path = "../rtc/src/a733.rs"]
+mod a733;
+#[path = "../rtc/src/memory.rs"]
+mod memory;
+
 #[cfg(test)]
 mod tests {
     use super::hym8563::{read, set, Bus, Error};
@@ -93,6 +98,39 @@ mod tests {
             dst[..n].copy_from_slice(&self.reg[..n]);
             Ok(n)
         }
+    }
+
+    #[test]
+    fn late_bus_seeds_once_then_counts_time_without_writes() {
+        let mut seed = super::a733::Seed::new();
+        let mut bus = Model::running();
+        assert!(seed.due(0));
+        assert!(seed.failed(0, true));
+        assert!(!seed.due(999_999_999));
+        assert!(seed.due(1_000_000_000));
+        let initial = seed.sample(&mut bus, || 1_000_000_000).unwrap();
+        assert_eq!(initial, (day(2024, 2, 29), 21 * 3600 + 13 * 60 + 57));
+        assert!(!seed.due(2_000_000_000));
+        assert_eq!(seed.clock.read(6_000_000_000), Some((initial.0, initial.1 + 5)));
+        assert_eq!(bus.transfers, 2);
+        assert!(bus.writes.is_empty());
+    }
+
+    #[test]
+    fn low_voltage_does_not_seed_and_operator_time_wins() {
+        let mut seed = super::a733::Seed::new();
+        let mut bus = Model::running();
+        bus.reg[2] |= 128;
+        assert_eq!(seed.sample(&mut bus, || 0), Err(Error::LowVoltage));
+        assert_eq!(seed.clock.read(0), None);
+        assert!(seed.failed(0, false));
+        assert!(!seed.due(29_000_000_000));
+        assert!(seed.due(30_000_000_000));
+        assert!(!seed.set(0, 86400, 0));
+        assert!(seed.set(1000, 1234, 31_000_000_000));
+        assert!(!seed.due(32_000_000_000));
+        assert_eq!(seed.clock.read(32_000_000_000), Some((1000, 1235)));
+        assert!(bus.writes.is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # 205-DRV-0143 — the A733's HYM8563 RTC over I2C
 
-**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** in progress (2026-12-12, standalone register model) · **Blocked by:** 205-KRN-0360 and the I2C transport · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
+**Type:** driver (`rtc` and an I2C transport) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P2 · **Status:** in progress (2026-12-13, read-only v101 transport on the MOB branch) · **Blocked by:** 100004-KRN-0366 and 205-KRN-0360 · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -58,3 +58,34 @@ CCU page is shared, and the controller page is separate. Under Ubuntu
 the HYM8563 on bus 15 at 0x51 advanced, with PL10/11 on s_twi2.
 The MIND trial still used a clock in memory and UTC over the cable.
 The binding is not yet wired to init or an I2C service.
+
+## DRV-mode reads on the MOB branch (2026-12-13)
+
+Ubuntu on this unit reports bus 15, mode 1 (DRV), 400 kHz, with R_TWI2
+running from R-APBS1 at 24 MHz. The selected tree has `twi_drv_used = 1`.
+The kernel interface reports a progressing RTC on 15-0051. This is Linux
+evidence only. The MIND boot at e1dca7872 predates this implementation.
+
+The [pinned vendor driver's register definitions and transfer notes](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/twi/twi-sunxi.c)
+describe the v101 packet layout, 30% duty, explicit release of soft reset
+after five microseconds, separate completion and receive events, and byte
+engine status on errors. The independent polled implementation in
+`sunxi_i2c/src/a733.rs` needs neither DMA nor an interrupt. Badge 2 permits
+one register selector (zero) and a nine-byte read from 0x51. No scan,
+calendar write or other transfer is granted. A sample reaches the caller
+only after completion, exact count, drain, idle lines and a final error check.
+
+The shared service comes from 100004-MOB-0006. The A733 binding still needs
+qualified clock and pin writes, a scoped client for rtc, and a board trial
+under 205-KRN-0360. The host model in `tests/a733_i2c_host.rs` cannot
+establish register behaviour, electrical timing or clock persistence.
+
+### RTC client
+
+The HYM8563 is a read-only source for the initial UTC value. On demand the
+client checks the bus profile, reads two matching samples and starts a
+monotonic clock in memory. Calls have a 100 ms deadline. No task waits for
+the optional bus to start. A missing peer is retried on demand after one
+second, other failures after 30 seconds. A successful operator or timed set
+takes priority, remains volatile and is never replaced by a late sample.
+No grant permits a physical set on this path.

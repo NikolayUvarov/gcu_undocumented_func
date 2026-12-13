@@ -13,6 +13,7 @@ use mind::ipc::Endpoint;
 
 #[path = "../../common/sunxi_i2c_clients.rs"]
 mod sunxi_i2c_clients;
+mod a733;
 mod serve;
 mod twi;
 
@@ -44,11 +45,21 @@ fn main(_info: &'static BootInfo) {
     mind::about!("sunxi_i2c — the service that owns an Allwinner I2C controller (TWI): each client reaches only the addresses its badge allows, over idl/i2c.wit.\nUsage: started by init with the node's compatible string, reg=<address>, and scan to probe the bus once.");
     let args = mind::process::args_str();
     let compatible = args.split_whitespace().find(|w| w.contains(',')).unwrap_or("");
-    if !TWIS.contains(&compatible) { mind::println!("{} {} IS NO TWI THIS SERVICE DRIVES: NOT DRIVEN", TAG, if compatible.is_empty() { "NO COMPATIBLE STRING" } else { compatible }); return; }
+    let rtc = compatible == a733::COMPATIBLE;
+    if !rtc && !TWIS.contains(&compatible) { mind::println!("{} {} IS NO TWI THIS SERVICE DRIVES: NOT DRIVEN", TAG, if compatible.is_empty() { "NO COMPATIBLE STRING" } else { compatible }); return; }
     let Some(base) = args.split_whitespace().find_map(|w| w.strip_prefix("reg=")).and_then(hex) else { mind::println!("{} INIT NAMED NO reg=: NOT DRIVEN", TAG); return };
     let scan = args.split_whitespace().any(|w| w == "scan");
+    if rtc != (base == sunxi_i2c_clients::A733_R_TWI2) || (rtc && scan) {
+        mind::println!("{} A733 R_TWI2 REQUIRES ITS EXACT PROFILE AND NO SCAN", TAG);
+        return;
+    }
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { mind::println!("{} NO REGISTERS IN SLOT_DEV0", TAG); return; }
     let Ok(registers) = Mmio::map(SLOT_DEV0) else { mind::println!("{} ITS REGISTERS NOT MAPPED", TAG); return };
+    if rtc {
+        if registers.len() < a733::SPAN { mind::println!("{} SHORT R_TWI2 MAPPING", TAG); return; }
+        mind::println!("{} A733 R_TWI2 AT {:#x}, {} HZ, POLLED, RTC SNAPSHOTS ONLY", TAG, base, a733::HZ);
+        return serve_requests(a733::Controller(Regs(registers)), base, a733::HZ);
+    }
     let at = (base & 0xFFF) as usize;
     if at + twi::SPAN > registers.len() { mind::println!("{} {:#x} LIES PAST THE {} BYTES LENT: NOT DRIVEN", TAG, base, registers.len()); return; }
     let mut regs = Regs(registers);
@@ -73,6 +84,11 @@ fn main(_info: &'static BootInfo) {
             Some((address, f)) => mind::println!("{} SCAN OF {:#x} STOPPED AT {:#04x} AFTER {} US: {:?}; ANSWERED BEFORE IT:{}", TAG, base, address, us, f, if count == 0 { " NONE" } else { list.as_str() }),
         }
     }
+    let hz = bus.hz;
+    serve_requests(bus, base, hz)
+}
+
+fn serve_requests(mut bus: impl serve::Engine, base: u64, hz: u32) {
     let mut refused = 0u32;
     let mut scratch = [0u8; i2c::REQUEST_MAX];
     loop {
@@ -81,7 +97,7 @@ fn main(_info: &'static BootInfo) {
         let badge = request.badge;
         let _ = match i2c::decode(&request, RECEIVED, &mut scratch) {
             Ok((i2c::Request::Info, call)) => match sunxi_i2c_clients::grant(badge).filter(|g| g.bus == base) {
-                Some(g) => i2c::reply_info(call, Ok(&i2c::Bus { base, hz: bus.hz, first: g.first, last: g.last, write: g.access == sunxi_i2c_clients::Access::ReadWrite })),
+                Some(g) => i2c::reply_info(call, Ok(&i2c::Bus { base, hz, first: g.first, last: g.last, write: g.access == sunxi_i2c_clients::Access::ReadWrite })),
                 None => i2c::reply_info(call, Err(i2c::Error::Denied)),
             },
             Ok((i2c::Request::Transfer { address, write, read }, call)) => {
