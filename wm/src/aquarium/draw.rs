@@ -103,11 +103,27 @@ impl P2 {
 pub struct View { pub cam: V3, pub right: V3, pub up: V3, pub fwd: V3, pub level: bool, pub focal: F, pub cx: F, pub cy: F, pub cols: usize, pub rows: usize, pub floor: F, tint: Tint, bg: [u32; MAX_ROWS] }
 
 /// Which of the background's colours are painted (000-APP-0175): the water's, black when not; the sand's, the water's
-/// colour there when not.
+/// colour there when not; and the light's palette (000-APP-0181).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tint { pub water: bool, pub sand: bool }
+pub struct Tint { pub water: bool, pub sand: bool, pub palette: Palette }
 
-impl Default for Tint { fn default() -> Self { Self { water: true, sand: true } } }
+impl Default for Tint { fn default() -> Self { Self { water: true, sand: true, palette: Palette::Bright } } }
+
+/// How the beams light what is behind them (000-APP-0181): `Bright`, the deeper water between them, as before
+/// 000-APP-0176, and on black water the light the water's colour would have shown; `Soft`, 000-APP-0176's brighter
+/// light and sunlight on all the water. Neither changes the scene, only its colours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Palette { #[default] Bright, Soft }
+
+impl Palette {
+    pub const ALL: [Palette; 2] = [Palette::Bright, Palette::Soft];
+    pub fn name(self) -> &'static str { match self { Palette::Bright => "bright", Palette::Soft => "soft" } }
+    pub fn parse(name: &str) -> Option<Self> { Self::ALL.into_iter().find(|p| p.name() == name) }
+    // How much a beam brightens the glyphs and the water behind it, and whether it adds sunlight to all the water.
+    fn light(self) -> ((F, F), bool) { match self { Palette::Bright => ((q!(0.42), q!(0.30)), false), Palette::Soft => ((q!(0.57), q!(0.38)), true) } }
+    // How much a beam's pool brightens the sand, and the sunlight it adds there (000-APP-0179).
+    fn pool(self) -> (F, u32) { match self { Palette::Bright => (q!(0.5), rgb(20, 22, 16)), Palette::Soft => (q!(0.7), rgb(30, 34, 28)) } }
+}
 
 impl View {
     /// The view along +z, for a grid of `cols` × `rows` and a sea floor at height `floor`.
@@ -129,9 +145,9 @@ impl View {
 
     /// The view with the background's colours `tint` chooses.
     pub fn tinted(mut self, tint: Tint) -> Self {
-        if tint == self.tint { return self; }
+        let same = (tint.water, tint.sand) == (self.tint.water, self.tint.sand);
         self.tint = tint;
-        for row in 0..self.rows.min(MAX_ROWS) { self.bg[row] = self.water(row as i32); }
+        if !same { for row in 0..self.rows.min(MAX_ROWS) { self.bg[row] = self.water(row as i32); } }
         self
     }
 
@@ -273,10 +289,11 @@ const LEAN: (F, F) = (q!(-0.30), q!(-0.12));
 const BEAM_NEAR: F = q!(1.5);
 const BEAM_FADE: F = q!(2.5);
 const BEAM_FAR_FADE: F = q!(8.0);
-/// How much a beam brightens what is behind it, the glyphs and the water, and the sunlight it adds to the water: so a
-/// beam shows on the darkest water, or on none (000-APP-0175); brighter than before 000-APP-0176 (0.42, 0.3, no sunlight).
-const GLOW: (F, F) = (q!(0.57), q!(0.38));
+/// The sunlight a beam adds to the water in `Palette::Soft`: so a beam shows on black water too (000-APP-0175).
 const SUN: u32 = rgb(18, 34, 44);
+/// A beam's pool on the sand (000-APP-0179): its radius in the beam's widths, and how far out it is drawn, in radii.
+const POOL_WIDE: F = q!(1.5);
+const POOL_REACH: F = q!(3.0);
 /// Dust: three places a unit up each beam, in half widths across it; one in this many of them shows.
 const DUST_UP: i64 = 3;
 const DUST_ONE_IN: u64 = 7;
@@ -287,15 +304,83 @@ const DUST_ONE_IN: u64 = 7;
 /// points fixed up and across the beam. The surface's waves move each beam on the scene's clock (000-APP-0176): its
 /// source drifts more than its foot, so it leans this way and that, and it widens and brightens a little, each beam out
 /// of step with the others and a wave passing across the lattice; the phases come from a beam's place in the lattice,
-/// so moving the window's origin changes none. `seed` places them, `base` is the absolute z (Q16) of z = 0, `t` seconds.
-pub fn shafts(grid: &mut Grid, view: &View, t: F, seed: u64, base: i64) {
+/// so moving the window's origin changes none. `seed` places them, `base` is the absolute z (Q16) of z = 0, `t` seconds;
+/// `beams` of each hundred of them stand (`aquarium-beams`, 000-APP-0180), always the same ones.
+pub fn shafts(grid: &mut Grid, view: &View, t: F, seed: u64, base: i64, beams: u8) {
     let reach = FOG_FAR + q!(4.0);
     let (cx, cz) = (view.cam.x, base + view.cam.z as i64);
+    // black water in `Bright` shows the light the water's colour would have: that colour, row by row
+    let sea = (view.tint.palette == Palette::Bright && !view.tint.water).then(|| view.clone().tinted(Tint { water: true, sand: false, ..view.tint }));
     let (i0, i1) = ((cx - reach).div_euclid(BEAM_X), (cx + reach).div_euclid(BEAM_X));
     let (j0, j1) = ((cz - reach as i64).div_euclid(BEAM_Z), (cz + reach as i64).div_euclid(BEAM_Z));
+    // the pools on the sand first, then the beams over them
     for j in j0..=j1 {
         for i in i0..=i1 {
-            if let Some(b) = beam_at(seed, i, j, t, base, view.floor) { beam(grid, view, b.foot, b.top, b.wide, b.power, (i as i64).wrapping_mul(31) ^ j); }
+            if let Some(b) = beam_at(seed, i, j, t, base, view.floor).filter(|_| stands(seed, i, j, beams)) { pool(grid, view, b.foot, b.wide, b.power); }
+        }
+    }
+    for j in j0..=j1 {
+        for i in i0..=i1 {
+            if let Some(b) = beam_at(seed, i, j, t, base, view.floor).filter(|_| stands(seed, i, j, beams)) { beam(grid, view, sea.as_ref(), b.foot, b.top, b.wide, b.power, (i as i64).wrapping_mul(31) ^ j); }
+        }
+    }
+}
+
+/// The pool of light where a beam reaches the sand (000-APP-0179): a soft disc on the floor about its foot, as wide as
+/// the beam's width makes it and as strong as its power, so it breathes with the beam. It is drawn cell by cell where
+/// the cell's ray meets the floor, so it lies along the floor in every camera mode, within the box its square of the
+/// floor projects to, and on each row only the columns that square spans at the row's depth. What is nearer than the
+/// floor there keeps its colours; near the camera it fades in as the beam does, and into the fog faster than the sand.
+pub fn pool(grid: &mut Grid, view: &View, foot: V3, wide: F, power: F) {
+    let (gain, colour) = view.tint.palette.pool();
+    let radius = mul(wide, POOL_WIDE);
+    let reach = mul(radius, POOL_REACH);
+    let corners = [(-reach, -reach), (reach, -reach), (-reach, reach), (reach, reach)].map(|(x, z)| view.local(foot.add(V3::new(x, 0, z))));
+    if corners.iter().all(|l| l.z < BEAM_NEAR) || corners.iter().all(|l| l.z > FOG_FAR) { return; }
+    // the box: the corners ahead where they are, and every corner at the near depth when one is nearer
+    let behind = corners.iter().any(|l| l.z < BEAM_NEAR);
+    let range = |f: fn(&V3) -> F| corners.iter().fold((F::MAX, F::MIN), |(a, b), l| (a.min(f(l)), b.max(f(l))));
+    let ((xmin, xmax), (zmin, zmax)) = (range(|l| l.x), range(|l| l.z));
+    let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    for l in corners {
+        for at in [(l.z >= BEAM_NEAR).then_some(l), behind.then_some(V3::new(l.x, l.y, BEAM_NEAR))].into_iter().flatten() {
+            if let Some(p) = view.screen(at) { (x0, y0, x1, y1) = (x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)); }
+        }
+    }
+    if x0 > x1 { return; }
+    let (c0, c1) = ((x0 >> 16).max(0), (x1 >> 16).min(grid.cols as i64 - 1));
+    let (r0, r1) = ((y0 >> 16).max(0), (y1 >> 16).min(grid.rows as i64 - 1));
+    let (drop, wide2) = (view.floor - view.cam.y, mul(radius, radius).max(1));
+    // where a row's rays meet the floor: the camera does not roll, so the depth is the same along the row
+    let floor_at = |r: i64| { let y = view.ray(c0, r).y; (y < 0).then(|| div(drop, y)) };
+    for r in r0..=r1 {
+        let Some(z) = floor_at(r) else { continue };
+        if !(BEAM_NEAR..FOG_FAR).contains(&z) || !(zmin..=zmax).contains(&z) { continue; }
+        // a row that spans more of the floor than the pool's radius (to the farther row above it; the horizon's row, to
+        // the horizon) shows its share of it, not a bar across the row
+        let span = floor_at(r - 1).map_or(F::MAX, |far| far.saturating_sub(z));
+        let share = clamp01(div(radius, span.max(1)));
+        let clear = ONE - View::fog(z);
+        let fade = mul(mul(clamp01(div(z - BEAM_NEAR, BEAM_FADE)), mul(clear, clear)), share);
+        if mul(power, fade) < q!(0.02) { continue; }
+        // the columns the pool's square spans at this depth
+        let at = |x: F| (view.cx as i64 + (view.focal as i64 * x as i64) / z as i64) >> 16;
+        for c in at(xmin).max(c0)..=at(xmax).min(c1) {
+            let ray = view.ray(c, r);
+            let i = r as usize * grid.cols + c as usize;
+            // nearer than the floor there: a fish, food or the reef in front of the pool; the sand's glyphs are the floor
+            // whatever depth the row's middle gives, and a mote hides none of it
+            let (behind, owner) = (grid.depth[i] >= z - q!(0.3), grid.owner[i]);
+            if !behind && !matches!(owner, SAND | MOTE) { continue; }
+            let p = view.cam.add(ray.scale(z));
+            let (dx, dz) = (p.x - foot.x, p.z - foot.z);
+            let off = div(mul(dx, dx) + mul(dz, dz), wide2);
+            if off >= mul(POOL_REACH, POOL_REACH) { continue; }
+            let lit = mul(mul(power, fade), exp_neg(off));
+            if lit < q!(0.02) { continue; }
+            let cell = &mut grid.cells[i];
+            if behind || owner == SAND { cell.fg = shade(cell.fg, ONE + mul(gain, lit)); }
+            cell.bg = math::add(shade(cell.bg, ONE + mul(gain, lit)), shade(colour, lit));
         }
     }
 }
@@ -304,9 +389,16 @@ pub fn shafts(grid: &mut Grid, view: &View, t: F, seed: u64, base: i64) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Beam { pub foot: V3, pub top: V3, pub wide: F, pub power: F }
 
+// The lattice place (i, j)'s numbers, from the seed alone.
+fn place(seed: u64, i: F, j: i64) -> u64 { hash(seed ^ 0x5AF7, (i as u64) << 32 ^ (j as u64 & 0xFFFF_FFFF)) }
+
+/// Whether the beam of the lattice's place (i, j) is among the `beams` of each hundred that stand (000-APP-0180): by
+/// its own number, so fewer keep some of the same and more add others.
+pub fn stands(seed: u64, i: F, j: i64, beams: u8) -> bool { (place(seed, i, j) >> 56) * 100 < beams.min(100) as u64 * 256 }
+
 /// The beam of the lattice's place (i, j) at `t` seconds, if one stands there; `base` is the absolute z of z = 0.
 pub fn beam_at(seed: u64, i: F, j: i64, t: F, base: i64, floor: F) -> Option<Beam> {
-    let h = hash(seed ^ 0x5AF7, (i as u64) << 32 ^ (j as u64 & 0xFFFF_FFFF));
+    let h = place(seed, i, j);
     if h & 0xFF >= 154 { return None; }
     let k = (h >> 8) as F & 0xFFFF; // its own phase, in turns
     // a wave across the surface: each beam a little behind the one before it
@@ -326,7 +418,7 @@ pub fn beam_at(seed: u64, i: F, j: i64, t: F, base: i64, floor: F) -> Option<Bea
 // One beam from `foot` to `top`, `wide` units across and as bright as `power`: row by row where its axis crosses the row,
 // the depth there in perspective, the light falling off across it, with the height and the fog. Its end rows take the
 // share of the row it covers, so an end that moves across a row brightens it by degrees, not at once.
-fn beam(grid: &mut Grid, view: &View, foot: V3, top: V3, wide: F, power: F, tag: i64) {
+fn beam(grid: &mut Grid, view: &View, sea: Option<&View>, foot: V3, top: V3, wide: F, power: F, tag: i64) {
     let (mut a, mut b) = (view.local(foot), view.local(top));
     if a.z < BEAM_NEAR && b.z < BEAM_NEAR { return; }
     if a.z > FOG_FAR && b.z > FOG_FAR { return; }
@@ -344,6 +436,7 @@ fn beam(grid: &mut Grid, view: &View, foot: V3, top: V3, wide: F, power: F, tag:
     // its dust slants as the beam does on the screen
     let (dx, dy) = (pb.x - pa.x, pb.y - pa.y);
     let ch = if dx.abs() * 10 < dy.abs() * 3 { b'|' } else if (dx < 0) == (dy < 0) { b'\\' } else { b'/' };
+    let (glow, sun_on_colour) = view.tint.palette.light();
     let mut last_up: Option<i64> = None;
     for r in r0..=r1 {
         let cover = (((r + 1) << 16).min(y1) - (r << 16).max(y0)).clamp(0, ONE as i64) as F;
@@ -369,6 +462,9 @@ fn beam(grid: &mut Grid, view: &View, foot: V3, top: V3, wide: F, power: F, tag:
         let (from, to) = match last_up { Some(l) if l < here => (l + 1, here), Some(l) if l > here => (here, l - 1), Some(_) => (1, 0), None => (here, here) };
         last_up = Some(here);
         if strength < q!(0.02) { continue; }
+        // what the light adds to the water besides: sunlight in `Soft`; in `Bright` on a row of black water, the
+        // light the water's colour would have shown (one colour a row, so beams that cross add up the same either way)
+        let add = if sun_on_colour { SUN } else { sea.filter(|_| view.background(r as i32) == 0).map_or(0, |sea| shade(sea.background(r as i32), glow.1)) };
         let lit_at = |c: i64| { let off = (((c << 16) + ONE as i64 / 2 - centre) << 16) / w; mul(strength, exp_neg(((off * off) >> 16).min(8 << 16) as F)) };
         let (c0, c1) = (((centre - 5 * w / 2) >> 16).max(0), ((centre + 5 * w / 2) >> 16).min(cols - 1));
         for c in c0..=c1 {
@@ -379,8 +475,8 @@ fn beam(grid: &mut Grid, view: &View, foot: V3, top: V3, wide: F, power: F, tag:
             let lit = lit_at(c);
             if lit < q!(0.02) { continue; }
             let cell = &mut grid.cells[i];
-            if behind { cell.fg = shade(cell.fg, ONE + mul(GLOW.0, lit)); }
-            cell.bg = math::add(shade(cell.bg, ONE + mul(GLOW.1, lit)), shade(SUN, lit));
+            if behind { cell.fg = shade(cell.fg, ONE + mul(glow.0, lit)); }
+            cell.bg = math::add(shade(cell.bg, ONE + mul(glow.1, lit)), shade(add, lit));
         }
         // Dust in a bright beam: a point at each of its places that shows, in the column it is across the axis.
         for up in from..=to.min(from + 8) {

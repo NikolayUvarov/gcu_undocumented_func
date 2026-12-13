@@ -11,7 +11,11 @@ pub mod damage;
 pub mod desk;
 pub mod menu;
 pub mod pointer;
+pub mod reefrun;
 pub mod scale;
+/// The directory lent to a program that asks for a file, as the shell chooses it (260-APP-0185).
+#[path = "../../shell/src/scope.rs"]
+pub mod scope;
 pub mod screens;
 pub mod settings;
 /// MIND Hub's requests that wait for the user, which `improve` keeps in the user's files (100003-APP-0153).

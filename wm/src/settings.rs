@@ -27,10 +27,12 @@ const FILE: usize = 1;
 pub const SCENE_ROWS: [&str; 5] = ["Motion", "Camera", "Fish", "Scene light", "Animation"];
 /// The aquarium's water and sand colours (000-APP-0175), then its intelligence (000-APP-0174): their rows after the
 /// others while the picture is the aquarium, the page scrolling down to them: the two colours on or off; the
-/// intelligence on or off, where it runs, each fish's decisions a second and a step's time for them (µs).
-pub const COLOUR_ROWS: [&str; 2] = ["Water", "Sand"];
+/// intelligence on or off, where it runs, each fish's decisions a second and a step's time for them (µs). The light's
+/// palette after the colours (000-APP-0181).
+pub const COLOUR_ROWS: [&str; 3] = ["Water", "Sand", "Palette"];
 pub const WATER_ROW: usize = ROWS.len();
 const SAND_ROW: usize = WATER_ROW + 1;
+pub const PALETTE_ROW: usize = WATER_ROW + 2;
 pub const MIND_ROWS: [&str; 4] = ["Fish brain", "Runs on", "Decisions", "Budget"];
 pub const MIND_ROW: usize = ROWS.len() + COLOUR_ROWS.len();
 const BRAIN_ROW: usize = MIND_ROW + 1;
@@ -38,13 +40,21 @@ const RATE_ROW: usize = MIND_ROW + 2;
 const BUDGET_ROW: usize = MIND_ROW + 3;
 // The decisions' budgets offered, µs a step.
 const BUDGETS: [u16; 8] = [250, 500, 1000, 1500, 2000, 3000, 4000, 5000];
-/// The background page's rows: the aquarium's colours and intelligence after the others.
-pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { COLOUR_ROWS.len() + MIND_ROWS.len() } else { 0 } }
+/// The aquarium's workload (000-APP-0180), after the intelligence and apart from it: the most fish, how many of each
+/// hundred of the light's beams stand, and how finely the fish are drawn.
+pub const WORK_ROWS: [&str; 3] = ["Fish at most", "Beams", "Detail"];
+pub const WORK_ROW: usize = MIND_ROW + MIND_ROWS.len();
+const BEAMS_ROW: usize = WORK_ROW + 1;
+const DETAIL_ROW: usize = WORK_ROW + 2;
+// The caps on the fish offered: auto (the density's own number), then none to all.
+const CAPS: [Option<u8>; 11] = [None, Some(0), Some(1), Some(2), Some(4), Some(8), Some(12), Some(16), Some(20), Some(24), Some(32)];
+/// The background page's rows: the aquarium's colours, intelligence and workload after the others.
+pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() } else { 0 } }
 /// The first row the background page shows with row `row` chosen: it holds `ROWS.len()` rows, scrolling down to it.
 pub fn first_row(config: &Config, row: usize) -> usize { row.min(row_count(config) - 1).saturating_sub(ROWS.len() - 1) }
 // Whether row `row` is one of the aquarium's on its page.
 fn scene_row(config: &Config, row: usize) -> bool {
-    config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (WATER_ROW..MIND_ROW + MIND_ROWS.len()).contains(&row))
+    config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (WATER_ROW..WORK_ROW + WORK_ROWS.len()).contains(&row))
 }
 // Whether the aquarium's Camera row chooses the fish the camera looks out of (`fish-eye`, 000-APP-0172).
 fn follow_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && row == 2 && config.aquarium.motion == aquarium::Motion::FishEye }
@@ -54,7 +64,8 @@ pub fn row_name(config: &Config, row: usize) -> &'static str {
     match row {
         1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1],
         FRAMES_ROW if config.picture == Picture::Aquarium => "Frames",
-        WATER_ROW | SAND_ROW if config.picture == Picture::Aquarium => COLOUR_ROWS[row - WATER_ROW],
+        WATER_ROW | SAND_ROW | PALETTE_ROW if config.picture == Picture::Aquarium => COLOUR_ROWS[row - WATER_ROW],
+        WORK_ROW.. if config.picture == Picture::Aquarium => WORK_ROWS.get(row - WORK_ROW).copied().unwrap_or(""),
         MIND_ROW.. if config.picture == Picture::Aquarium => MIND_ROWS.get(row - MIND_ROW).copied().unwrap_or(""),
         _ => ROWS.get(row).copied().unwrap_or(""),
     }
@@ -537,6 +548,7 @@ impl Settings {
                 5 => a.paused = !a.paused,
                 WATER_ROW => a.water = !a.water,
                 SAND_ROW => a.sand = !a.sand,
+                PALETTE_ROW => a.palette = aquarium::Palette::ALL[cycle(aquarium::Palette::ALL.iter().position(|&p| p == a.palette).unwrap_or(0), aquarium::Palette::ALL.len())],
                 MIND_ROW => a.intelligence = !a.intelligence,
                 BRAIN_ROW => {
                     let backends = aquarium::brain::BACKENDS;
@@ -544,6 +556,9 @@ impl Settings {
                 }
                 RATE_ROW => a.brain_rate = next(&range(aquarium::brain::RATES), a.brain_rate, step),
                 BUDGET_ROW => a.brain_budget = next(&BUDGETS, a.brain_budget, step),
+                WORK_ROW => a.fish_cap = next(&CAPS, a.fish_cap, step),
+                BEAMS_ROW => a.beams = next(&(aquarium::BEAMS.0..=aquarium::BEAMS.1).step_by(10).collect::<Vec<u8>>(), a.beams, step),
+                DETAIL_ROW => a.detail = aquarium::Detail::ALL[cycle(aquarium::Detail::ALL.iter().position(|&d| d == a.detail).unwrap_or(1), aquarium::Detail::ALL.len())],
                 _ => a.fps = next(&range(aquarium::FPS), a.fps, step),
             }
             return (c != *config).then_some(c);
@@ -826,6 +841,8 @@ impl Settings {
                 FRAMES_ROW => format!("{} a second", a.fps),
                 RATE_ROW => format!("{} a second", a.brain_rate),
                 BUDGET_ROW => format!("{} us a step", a.brain_budget),
+                WORK_ROW => a.fish_cap.map_or(String::from("auto"), |n| format!("{} fish", n)),
+                BEAMS_ROW => format!("{} of 100", a.beams),
                 _ => String::new(),
             };
             return format!("{} is at its {} already: {}", row_name(config, row), if step < 0 { "lowest" } else { "highest" }, value);
@@ -958,10 +975,17 @@ impl Settings {
         let name = a.brain.name();
         rows.extend([(COLOUR_ROWS[0], format!("{}  {}", check(a.water), if a.water { "the water's blues" } else { "black water" })),
                      (COLOUR_ROWS[1], format!("{}  {}", check(a.sand), if a.sand { "the sea floor's sand colour" } else { "the water's colour over the sea floor" })),
+                     (COLOUR_ROWS[2], format!("< {} >  {}", a.palette.name(), match a.palette { aquarium::Palette::Bright => "deeper water between the beams", aquarium::Palette::Soft => "brighter light over all the water" })),
                      (MIND_ROWS[0], String::from(if a.intelligence { "< on >  a model steers the fish, at its cost" } else { "< off >  the fish steer by their rules" })),
                      (MIND_ROWS[1], if a.brain.available() { format!("< {} >", name) } else { format!("< {} >  refused: MIND Core has no {} backend yet", name, name.to_uppercase()) }),
                      (MIND_ROWS[2], format!("< {} a second >  for each fish, 1 to 10", a.brain_rate)),
                      (MIND_ROWS[3], format!("< {} us a step >  250 to 5000", a.brain_budget))]);
+        // The workload (000-APP-0180): the cap told apart from the fish here now.
+        let detail = match a.detail { aquarium::Detail::Low => "fewer points on each fish: cheaper", aquarium::Detail::Normal => "a point for each cell a fish covers",
+                                      aquarium::Detail::High => "more points on each fish: dearer" };
+        rows.extend([(WORK_ROWS[0], match a.fish_cap { None => format!("< auto >  as many as Fish brings; {} here now", here), Some(n) => format!("< {} >  {} here now", n, here) }),
+                     (WORK_ROWS[1], format!("< {} of 100 >  of the light's beams, each with its pool on the sand", a.beams)),
+                     (WORK_ROWS[2], format!("< {} >  {}", a.detail.name(), detail))]);
         rows
     }
 

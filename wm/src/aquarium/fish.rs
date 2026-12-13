@@ -16,6 +16,21 @@ pub const DESIGNS: [Design; 5] = [Design::Clown, Design::Chromis, Design::Tang, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tail { Round, Fork, Lunate, None }
 
+/// How finely the fish are drawn (`aquarium-detail`, 000-APP-0180): their bodies' rings, each ring's points and their
+/// fins' rays, halved or half as many again; how they swim is the same at every detail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Detail { Low, #[default] Normal, High }
+
+impl Detail {
+    pub const ALL: [Detail; 3] = [Detail::Low, Detail::Normal, Detail::High];
+    pub fn name(self) -> &'static str { match self { Detail::Low => "low", Detail::Normal => "normal", Detail::High => "high" } }
+    pub fn parse(name: &str) -> Option<Self> { Self::ALL.into_iter().find(|d| d.name() == name) }
+    // `n` at normal detail, between `lo` and `hi` there, as many at this detail, its bounds with it.
+    fn of(self, n: usize, lo: usize, hi: usize) -> usize {
+        match self { Detail::Low => (n / 2).clamp(lo / 2, hi / 2), Detail::Normal => n.clamp(lo, hi), Detail::High => (n * 3 / 2).clamp(lo * 3 / 2, hi * 3 / 2) }
+    }
+}
+
 // A fin along the back or the belly: where it starts and ends on the body, its height and how far it leans back.
 #[derive(Clone, Copy)]
 struct Sheet { from: F, to: F, tall: F, lean: F }
@@ -329,25 +344,27 @@ impl Fish {
         (o.x, up + o.y, side + o.z)
     }
 
-    /// Its points into `grid` as `view` sees them, as many as the cells it covers; `t` (seconds) moves its fins.
-    pub fn draw(&self, grid: &mut Grid, view: &View, t: F) {
-        let Some(centre) = view.project(self.pos) else { return };
-        if centre.z > FOG_FAR { return; }
+    /// Its points into `grid` as `view` sees them, as many as the cells it covers at `detail`; `t` (seconds) moves its
+    /// fins. The points of its body and the rays of its fins it drew: the work it took.
+    pub fn draw(&self, grid: &mut Grid, view: &View, t: F, detail: Detail) -> usize {
+        let Some(centre) = view.project(self.pos) else { return 0 };
+        if centre.z > FOG_FAR { return 0; }
         let shape = shape(self.design);
         let length = self.length;
         let cols = mul(centre.s, length); // columns the fish spans (Q16)
-        if cols < q!(0.5) { return; }
+        if cols < q!(0.5) { return 0; }
         let margin = cols as i64 * 2;
-        if centre.x + margin < 0 || centre.x - margin > (grid.cols as i64) << 16 || centre.y + margin < 0 || centre.y - margin > (grid.rows as i64) << 16 { return; }
+        if centre.x + margin < 0 || centre.x - margin > (grid.cols as i64) << 16 || centre.y + margin < 0 || centre.y - margin > (grid.rows as i64) << 16 { return 0; }
         let pose = Pose::new(self);
         let light = V3::new(q!(-0.451), q!(0.752), q!(-0.481));
         // halfway between the light and the way to the camera: the glint
         let half = if view.level { V3::new(q!(-0.263), q!(0.438), q!(-0.860)) } else { light.sub(view.fwd).unit() };
-        // The body: rings along it, as many as it covers columns twice, each of as many points as it covers rows.
-        let ns = ((cols >> 15) as usize).clamp(8, 160);
+        // The body: rings along it, as many as it covers columns twice, each of as many points as it covers rows (at
+        // normal detail).
+        let ns = detail.of((cols >> 15) as usize, 8, 160);
         let rows = mul(cols, 2 * shape.girth) / 2;
-        let nt = ((rows >> 14) as usize + 8).clamp(10, 64);
-        let mut ring = [(0, 0); 64];
+        let nt = detail.of((rows >> 14) as usize + 8, 10, 64);
+        let mut ring = [(0, 0); 96];
         for (j, r) in ring.iter_mut().enumerate().take(nt) { let th = (j as F * ONE) / nt as F; *r = (sin(th), cos(th)); }
         for i in 0..=ns {
             let s = (i as F * ONE) / ns as F;
@@ -374,8 +391,9 @@ impl Fish {
         }
         let fin = fin_colour(self.design);
         // Fins: rays from a root on the body, each drawn as a line of the slash that fits it on the screen.
-        let rays = |count: F| ((mul(cols, count) >> 16) as usize).clamp(4, 64);
-        let ray = |grid: &mut Grid, root: V3, tip: V3, dark: bool, glyph: Option<u8>| self.ray(grid, view, &pose, root, tip, fin, dark, glyph);
+        let rays = |count: F| detail.of((mul(cols, count) >> 16) as usize, 4, 64);
+        let mut drawn = (ns + 1) * nt;
+        let mut ray = |grid: &mut Grid, root: V3, tip: V3, dark: bool, glyph: Option<u8>| { drawn += 1; self.ray(grid, view, &pose, root, tip, fin, dark, glyph) };
         for (k, sheet) in shape.dorsal.iter().chain(core::iter::once(&shape.anal)).enumerate() {
             let below = k == shape.dorsal.len();
             let n = rays(mul(sheet.to - sheet.from, q!(2.5)));
@@ -461,6 +479,7 @@ impl Fish {
                 }
             }
         }
+        drawn
     }
 
     // The horn: a bony spike from the forehead (0.14 along the body), 0.07 of a turn above the way it swims, thick at

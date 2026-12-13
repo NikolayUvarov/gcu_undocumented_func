@@ -12,7 +12,7 @@ pub const OLD: &str = "data/effector/policy.old";
 pub const DIR: &str = "data/effector";
 /// The first line of a policy that is written new.
 pub const HEADER: &str = "effector-policy 1";
-pub const USAGE: &str = "USAGE: EFFECTOR POLICY [SHOW | ALLOW <LINE> | DENY <LINE>]";
+pub const USAGE: &str = "USAGE: EFFECTOR POLICY [SHOW | ALLOW <LINE> | DENY <LINE>] | EFFECTOR STATUS";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked<'a> { Show, Allow(&'a str), Deny(&'a str) }

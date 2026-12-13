@@ -168,6 +168,30 @@ const TONE_MS: usize = 150;
 // asks for the display (`record -w`) sees window `front`, the one in front when the user started it.
 fn launch(command: &str, front: Option<u32>) -> Result<Started, String> { start(command, front, false) }
 
+// The network, which only the shell lends a program and wm cannot (shell.wit 1.14, 260-APP-0185, 950-APP-0186).
+const SHELL_LENDS: u32 = mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS | mind::process::REQUEST_SSH;
+
+// A program that asks for the network starts in the shell's window, as typed there: what wm says of it; None to start
+// it here, as before (no shell, a program that does not ask, a shell that refuses this wm, or one wm starts itself).
+fn through_shell(command: &str) -> Option<String> {
+    if !holds(SLOT_SHELL) { return None; }
+    // The menu's `console <program>` too: the shell's window is a console of its own.
+    let command = command.strip_prefix("console ").map_or(command, str::trim);
+    let name = command.split_whitespace().next().filter(|&name| !menu::starts_itself(name))?;
+    let requests = loader::inspect_requests(Endpoint::LOADER, name).ok()?.ok()?;
+    if requests & SHELL_LENDS == 0 { return None; }
+    let text = match mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::start_program(Endpoint(SLOT_SHELL), command)) {
+        Ok(Ok(())) => format!("{name}: started in the shell's window, which lends it the network and what else it asks"),
+        Ok(Err(mind::idl::shell::Error::Busy)) => format!("{name} not started: the shell's window runs a program (type {command} in another shell window)"),
+        Ok(Err(mind::idl::shell::Error::Invalid)) => format!("{name} not started: the shell starts no program of that name"),
+        Ok(Err(mind::idl::shell::Error::Refused)) => return None,
+        Ok(Err(error)) => format!("{name} not started in the shell's window ({error:?}): type {command} in the shell"),
+        Err(error) => shell_failed(&format!("{name} not started"), "start-program", "1.14", SETTING_MS, error),
+    };
+    mind::println!("[WM] THROUGH THE SHELL: {}", text);
+    Some(text)
+}
+
 // `pass`: `console` is started for a console program that asks for the display; it gets the lease to pass on.
 fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, String> {
     let (name, args) = command.split_once(' ').map_or((command, ""), |(n, a)| (n, a.trim()));
@@ -182,8 +206,21 @@ fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, Strin
             .map_err(|_| format!("{} is a console program, and there is no console to run it in: run it in the shell", name));
     }
     if requests & mind::process::REQUEST_WINDOW_MANAGER != 0 { return Err(format!("{} is a window manager", name)); }
+    // One file: a client confined to its directory, or to the directory named (260-APP-0185), as the shell makes it,
+    // from wm's own files client; a directory lent as itself reaches the program with `/` at its end, as from the shell.
+    let mut marked = None;
+    let lent_dir = (needs.file && !needs.files && holds(SLOT_FILE)).then(|| {
+        let path = args.split_whitespace().next().unwrap_or("");
+        let (volume, rest) = if path.is_empty() { ("ram", "") } else { mind::fs::split(path) };
+        mind::fs::Dir::root(volume).and_then(|root| {
+            let mut named = None;
+            let dir = wm::scope::lent_dir(rest, |name| { named = root.dir(name, false).ok(); named.is_some() });
+            marked = wm::scope::passed(args, rest, dir);
+            match named { Some(named) => Ok(named), None => root.dir(dir, false) }
+        }).ok()
+    }).flatten();
     if !matches!(api::client(BROKER, RECEIVE), Ok(Ok(()))) { return Err(String::from("the window broker gives no client")); }
-    let session = match loader::begin(Endpoint::LOADER, name, args) {
+    let session = match loader::begin(Endpoint::LOADER, name, marked.as_deref().unwrap_or(args)) {
         Ok(Ok(session)) => session,
         Ok(Err(error)) => { let _ = ipc::drop_cap(RECEIVE); return Err(failed(error)); }
         Err(_) => { let _ = ipc::drop_cap(RECEIVE); return Err(lost()); }
@@ -196,11 +233,8 @@ fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, Strin
     if needs.files {
         if holds(SLOT_FILE) && grant(SLOT_FILE, SLOT_FILE) { lent.push("files"); } else { missing.push("files"); }
     } else if needs.file {
-        // One file: a client confined to its directory, as the shell makes it, from wm's own files client.
-        let path = args.split_whitespace().next().unwrap_or("");
-        let (volume, rest) = if path.is_empty() { ("ram", "") } else { mind::fs::split(path) };
-        let parent = rest.rfind('/').map_or("", |i| &rest[..i]);
-        let scoped = holds(SLOT_FILE) && mind::fs::Dir::root(volume).and_then(|root| root.dir(parent, false)).and_then(|dir| dir.scope(true, SCOPE)).is_ok();
+        // The directory chosen above.
+        let scoped = lent_dir.is_some_and(|dir| dir.scope(true, SCOPE).is_ok());
         if scoped && grant(SLOT_FILE, SCOPE) { lent.push("a directory"); } else { missing.push("the file's directory"); }
         if scoped { let _ = ipc::drop_cap(SCOPE); }
     }
@@ -861,8 +895,13 @@ fn show_clock(settings: &mut wm::settings::Settings) {
     settings.zone = mind::rtc::zone().minutes();
 }
 fn main(info: &'static BootInfo) {
-    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
+    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\n       wm reef [seconds] [key=value ...]   the aquarium for that long (60 s) with data/wm.conf's keys and these over them, unsaved;\n       its frames a second, the fish and the points drawn every 10 s and in sum, then wm leaves (wm reef 120 aquarium-detail=low)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
     if !holds(SLOT_WINDOW) { mind::println!("[WM] NO WINDOW BROKER CLIENT: START WM FROM THE SHELL"); return; }
+    // `wm reef SECONDS [key=value ...]`: a repeatable run of the aquarium, then wm leaves (000-APP-0180).
+    let run = match wm::reefrun::asked(mind::process::args_str()) {
+        Some(Err(why)) => { mind::println!("[WM] {}", why); return; }
+        asked => asked.and_then(Result::ok),
+    };
     match api::attach(BROKER) {
         Ok(Ok(_)) => {}
         Ok(Err(api::Error::Busy)) => { mind::println!("[WM] ANOTHER WINDOW MANAGER IS ATTACHED"); return; }
@@ -870,7 +909,16 @@ fn main(info: &'static BootInfo) {
     }
     if holds(SLOT_FILE) { mind::fs::use_endpoint(Endpoint(SLOT_FILE)); }
     let Some(own) = Screen::new(info) else { return };
-    let config = read_config();
+    let config = match &run {
+        None => read_config(),
+        Some(run) => {
+            let (config, problems) = wm::reefrun::over(&read_config(), run);
+            for problem in problems { mind::println!("[WM] REEF RUN: {}", problem); }
+            mind::println!("[WM] REEF RUN {} S, data/wm.conf's settings{}{} (not saved)", run.seconds, if run.lines.is_empty() { "" } else { " with " },
+                           run.lines.lines().collect::<Vec<_>>().join("; "));
+            config
+        }
+    };
     // The desk over every screen (177-APP-0094): wm draws it and lends it to the compositor where wm.conf's `desk` says
     // so (`auto`: with more than one screen); else its own screen, which the first shows and the others mirror.
     let mut seen = desk_now();
@@ -911,6 +959,7 @@ fn main(info: &'static BootInfo) {
     let (mut shown_background, mut clock, mut cpu, mut next_pattern, mut next_info): (Vec<bool>, _, Option<(u64, u64)>, usize, usize) = (Vec::new(), mind::rtc::Clock::new(), None, 0, 0);
     let mut last_pattern = mind::time::uptime_ms();
     let mut frame_times = FrameTimes::default();
+    let mut tally = run.as_ref().map(|r| wm::reefrun::Tally::new(r, mind::time::uptime_ms() as usize));
     let mut next_clock = 0usize; // when Settings' date page reads the clock again
     let mut next_country = 0usize; // when Settings' network page reads the station's country again
     let mut next_sound = 0usize; // when its sound page reads the levels again
@@ -945,7 +994,7 @@ fn main(info: &'static BootInfo) {
     }
     mind::println!("[WM] READY {}X{} WINDOWS {}", term.cols(), term.rows(), manager.lives.len());
     // `wm fm, fm data, clock` or `wm fm fm clock`: the programs to start.
-    let args = mind::process::args_str().trim();
+    let args = if run.is_some() { "" } else { mind::process::args_str().trim() };
     let commands: Vec<&str> = if args.contains(',') { args.split(',').map(str::trim).filter(|c| !c.is_empty()).collect() } else { args.split_whitespace().collect() };
     for command in commands {
         let result = launch(command, None);
@@ -1110,10 +1159,12 @@ fn main(info: &'static BootInfo) {
                     last_sync = 0;
                 }
                 Action::Run(command) => {
-                    let result = launch(&command, manager.wm.desk.focus());
-                    if let Err(error) = &result { mind::println!("[WM] {}", error); }
-                    if let Ok(Started { pid, window: Some(id), .. }) = &result { manager.recordings.push((*id, *pid, mind::time::uptime_ms() + recording_ms(&command))); }
-                    manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
+                    if let Some(text) = through_shell(&command) { manager.wm.notice = Some(text); } else {
+                        let result = launch(&command, manager.wm.desk.focus());
+                        if let Err(error) = &result { mind::println!("[WM] {}", error); }
+                        if let Ok(Started { pid, window: Some(id), .. }) = &result { manager.recordings.push((*id, *pid, mind::time::uptime_ms() + recording_ms(&command))); }
+                        manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
+                    }
                     last_sync = 0;
                 }
                 Action::HubWindow => {
@@ -1261,8 +1312,9 @@ fn main(info: &'static BootInfo) {
                     last_sync = 0;
                 }
                 Action::Settings(config) => {
-                    // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf.
-                    let saved = save(&config);
+                    // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf; a run of
+                    // `wm reef` writes nothing there (000-APP-0180).
+                    let saved = run.is_none() && save(&config);
                     let (pointer_before, desk_before, desktop_before) = ((backdrop.config.pointer, backdrop.config.pointer_colour), backdrop.config.desk, backdrop.config.desktop);
                     let problem = backdrop.change(config, &mut |file| read_file(file, 32 << 20));
                     reef_line(&mut backdrop);
@@ -1295,6 +1347,9 @@ fn main(info: &'static BootInfo) {
                     }
                     // Another `desk` in wm.conf (177-APP-0094): the screens laid out again.
                     if backdrop.config.desk != desk_before { rebuild = true; }
+                    if run.is_some() && manager.wm.notice.as_deref().is_some_and(|n| n.contains("data/wm.conf")) {
+                        manager.wm.notice = Some(String::from("Settings: used for this run alone; wm reef writes nothing to data/wm.conf"));
+                    }
                 }
                 Action::Pointer { id, x, y, buttons, wheel, across } => {
                     manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
@@ -1579,6 +1634,18 @@ fn main(info: &'static BootInfo) {
         if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();
         if let Some(began) = frame_began { frame_times.add(after - began, after, &backdrop, free); }
+        // The run's lines, and at its end its sum; then wm leaves as when detached (000-APP-0180).
+        if let (Some(t), Some(scene)) = (tally.as_mut(), backdrop.scene.as_ref()) {
+            if let Some(line) = frame_began.and_then(|began| t.add(after - began, after, scene)) { mind::println!("{}", line); }
+            if t.done(after) {
+                if let Some(line) = t.rest(after, scene) { mind::println!("{}", line); }
+                mind::println!("{}", t.summary(after, scene));
+                if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
+                let _ = api::detach(BROKER);
+                mind::println!("[WM] DONE");
+                return;
+            }
+        }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
         let wait = if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
         mind::time::sleep(wait);

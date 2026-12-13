@@ -1822,6 +1822,7 @@ def shell_suite(vm):
     screen_modes_check(vm)
     secret_line_check(vm)
     storefs_check(vm)
+    lent_dir_check(vm)
     vfs_restart_check(vm)
     # poweroff and shutdown (000-APP-0065): reboot --off by the names people look for. -f writes the caches and turns the
     # machine off without stopping the services: QEMU ends. The suite's last step.
@@ -1836,6 +1837,26 @@ def shell_suite(vm):
     print("PASS: poweroff and shutdown: help names them, another word gets the usage, poweroff -f turns the machine off", flush=True)
     if vm.arch == "x86_64":
         screen_mode_restart_check(vm.args)
+
+
+def lent_dir_check(vm):
+    """260-APP-0185: a program that asks for a file, started with a directory, is lent that directory, with or without
+    `/`, and started with a file the file's directory: fsstep's read-only scope of what it was lent lists the
+    directory's own file and not its parent's; vfs_server logs each scope with its directory, never the volume's root."""
+    vm.command("mkdir ram:lent")
+    vm.command("write ram:lent/inside.txt one")
+    vm.command("write ram:beside.txt two")
+    for arg in ("ram:lent", "ram:lent/", "ram:lent/inside.txt"):
+        out = vm.command(f"fsstep {arg} --read-only")
+        assert re.search(r"FSSTEP ENTRY FILE \d+ inside\.txt", out) and "FSSTEP LISTED 1 ENTRIES" in out and "beside.txt" not in out, (arg, out)
+        # The program takes its root from its argument, which names the directory lent: `ram:lent` comes as `ram:lent/`.
+        assert "FSSTEP SCOPE READ-ONLY OF ram:lent\n" in out.replace("\r", ""), (arg, out)
+    files = vm.command("dmesg -s vfs_server", raw=True)
+    lent = re.findall(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR ram:/(\S*) \(WRITABLE\)", files)
+    assert lent[-3:] == ["lent"] * 3, (lent, files[-2000:])
+    print("PASS: a directory named to a program that asks for a file is lent as itself, with or without /, and a file "
+          "its directory: fsstep listed ram:lent's own file each time and not its parent's, and took ram:lent as its "
+          "root from the arguments it got (260-APP-0185)", flush=True)
 
 
 def serial_load_suite(vm, lines=50, loops=4):
@@ -4704,6 +4725,10 @@ def iso_suite(args):
             assert "effector" not in listing.lower() and "ERROR" not in listing, listing
             require(vm.command("format ram: -y"), "FORMAT: Denied")
             print("PASS: Live init creates both private RAM directories, hidden from the shell and protected from format", flush=True)
+            # 750-APP-0187: the shell's `effector status` says so, from the gateway's own answer (effector.wit 2.1).
+            require_all(vm.command("effector status", raw=True), "EFFECTOR: THE GATEWAY RUNS",
+                        "STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)", "THE AGENT'S STATE: ram:system/effector, BY THE SAME RULE")
+            print("PASS: effector status on the live boot (750-APP-0187): STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)", flush=True)
         finally:
             vm.close()
     print(f"PASS: the hybrid ISO ({digest[:16]}, {args.arch}) boots as a CD-ROM and as a USB disk through El Torito; its loader reads "
@@ -7789,6 +7814,26 @@ def link_suite(args):
             assert re.search(r"\[LINK\] COMMAND \d+: msh /data/link/console\.msh", vm.command("dmesg -s link", raw=True)), "the whole line is logged"
             require(vm.command("dmesg -s shell", raw=True), "[SHELL] FOR THE LINK'S CONSOLE THE SHELL RAN MSH")
             require(link(port, "sh", "mode", ok=False), "refused")
+            # 205-APP-0182: with wm in front, a script of a built-in run over the link answers at once, with its own
+            # output each time and once each; it does not wait for wm, which stays in front.
+            vm.send("wm\n")
+            out = vm.expect("[WM] READY", timeout=90)
+            pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+            for word in ("FIRST", "SECOND"):
+                (Path(temp) / f"{word.lower()}.txt").write_text(f"THE {word} FILE\n")
+                require(link(port, "put", str(Path(temp) / f"{word.lower()}.txt")), "put ")
+                script.write_text(f"#!msh\ncat /data/link/{word.lower()}.txt\n")
+                require(link(port, "put", str(script)), "put ")
+                began = time.monotonic()
+                out = link(port, "sh", "msh", "/data/link/console.msh", timeout=50)
+                took = time.monotonic() - began
+                require(out, f"THE {word} FILE")
+                assert "FIRST" not in out or word == "FIRST", out
+                assert took < 20, f"the script took {took:.1f} s: it waited for wm in front"
+            vm.background(pid)
+            log = vm.command("dmesg -s shell", raw=True)
+            assert log.count("[SHELL] FOR THE LINK'S CONSOLE THE SHELL RAN MSH") == 3, log[-3000:]
+            assert re.search(r"^\d+ wm ", vm.command("ps", raw=True), re.M), "wm still runs"  # ps's rows are not translated
         finally:
             vm.close()
     # 100000-KRN-0221: `uart` in link.conf: link runs over the console UART through uart_serial, here a pseudo-terminal in
@@ -7822,7 +7867,8 @@ def link_suite(args):
           "with address=5 in link.conf it answered only frames to address 5 at 460800 bit/s, started programs with no word asked, and without "
           "init's clients for dev no shell line, no reboot, no replace and no key, each refusal naming the client; the shell's lines over the "
           "link answered, a policy change refused and a secret kept out of the log; with link-console a script put over the link "
-          "ran as the console's, refused without it, mode refused in both; with `uart` in link.conf, the same link over the console UART through "
+          "ran as the console's, refused without it, mode refused in both; with wm in front a script of a built-in answered at once "
+          "with its own output, once each, and wm stayed (205-APP-0182); with `uart` in link.conf, the same link over the console UART through "
           "uart_serial (16 KiB each way), usb_serial not started and the shell without its serial line (100000-KRN-0221)", flush=True)
 
 
@@ -7891,6 +7937,12 @@ def modes_suite(args):
                     print("PASS: modes: the shell's mode shows the mode set by disk, turns one on after the operator agrees "
                           "and off at once; init logs the change with the shell's badge (750-EFF-0013)", flush=True)
                     effector_policy_edits(vm)
+                    # 750-APP-0187: where the gateway keeps its state, on a disk boot kept, and the agent's by the same rule.
+                    status = vm.command("effector status", raw=True)
+                    require_all(status, "EFFECTOR: THE GATEWAY RUNS; ITS POLICY IS LOADED", "STATE: KEPT IN system/effector_gw",
+                                "THE AGENT'S STATE: system/effector, BY THE SAME RULE")
+                    print("PASS: effector status (750-APP-0187): the gateway runs with its policy, its state kept in "
+                          "system/effector_gw on this disk boot", flush=True)
                 if not words:
                     # 750-KRN-0119: without a mode neither Effector service runs, and init refuses to start one.
                     assert "effector" not in vm.services() and "effector_gw" not in vm.services(), vm.services()
@@ -7908,6 +7960,7 @@ def modes_suite(args):
                     # 801-KRN-0246: the shell still holds the owner's client of the gateway's kept endpoint, which no task serves.
                     held = re.search(r"^SLOT=45 GEN=\d+ KIND=1 .*BADGE=2 EP=(\d+)", vm.command(f"stat caps {vm.services()['shell']}", raw=True), re.M)
                     assert held and servers.get(int(held[1]), 0) == 0, (held, servers)
+                    require(vm.command("effector status", raw=True), "EFFECTOR: THE GATEWAY DOES NOT RUN (NO MODE IS ON")
                     vm.command("run effector_gw")
                     require(vm.command("dmesg -s init", raw=True), "[INIT] effector_gw NOT STARTED: NO MODE IS ON")
                     assert "effector_gw" not in vm.services(), vm.services()
@@ -15864,6 +15917,8 @@ def telnet_ended(vm, key=b"x"):
 
 def telnet_console(vm, switch, port):
     """On the console: the switch's login, its menu, the local prompt, the server's close and --dump's file."""
+    # 265-APP-0184: the lease first; before it netstack has no route and telnet rightly says NoNetwork.
+    require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.2.15"), "[NETSTACK] DHCP 10.0.2.15/24")
     require_all(vm.command("help telnet"), "a Telnet client on a VT100/xterm screen", "Ctrl+]: the local prompt")
     events, since = switch.events, len(vm.log)
     mark = events.mark()
@@ -21576,11 +21631,12 @@ def netbench_suite(args, disk):
 
 
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
-# intelligence's (000-APP-0174), then its colours' (000-APP-0175).
+# intelligence's (000-APP-0174), then its colours' (000-APP-0175), its palette (000-APP-0181) and its workload's (000-APP-0180).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
-                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on")
+                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on; "
+                 "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal")
 # The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), then wm at each boot (000-APP-0178).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off"
 
@@ -21887,6 +21943,42 @@ def wm_suite(vm):
               "from it and back, Alt+F restoring the frame; the window list: PIDs and states, Enter and a click bring a "
               "window to the front, Alt+W closes one and the list follows; the Run window's history brings a line back "
               "(000-APP-0154)", flush=True)
+        # A program that asks for what only the shell lends (260-APP-0185, shell.wit 1.14): the Run line starts agent in
+        # the shell's window, as `run` typed there, not in a window of wm's without the network; agent asks for a
+        # window, so the shell opens one of its own for it, as for top above.
+        before = shells("".join(seen))
+        keys("alt-r", "a", "g", "e", "n", "t", "ret", text="[WM] THROUGH THE SHELL: agent: started in the shell's window")
+        until('[SHELL] THE WINDOW MANAGER ASKED TO START "agent": STARTED IN THE SHELL\'S WINDOW')
+        assert "[WM] STARTED agent PID" not in "".join(seen), "agent started by the shell, not by wm"
+        while not shells("".join(seen)) - before:
+            wait('"shell"', lines=0)
+        asked = int((shells("".join(seen)) - before).pop())
+        while asked not in state()[2]:
+            wait()
+        started_re = re.compile(re.escape(canon("STARTED PID=")) + r"(\d+)" + re.escape(canon(" NAME=agent IN A WINDOW")))
+        for _ in range(60):
+            rows = inside(asked)
+            pids = [int(m) for row in rows for m in started_re.findall(row)]
+            if pids:
+                break
+            time.sleep(.5)
+        else:
+            raise AssertionError(rows)
+        assert any(canon("MIND> run agent") in row for row in rows), rows
+        while not any(int(m[1]) + BASE == pids[0] for m in windows_re.findall("".join(seen))):
+            wait("[WM] WINDOW", lines=0)
+        own = next(int(m[0]) for m in windows_re.findall("".join(seen)) if int(m[1]) + BASE == pids[0])
+        while own not in state()[2]:
+            wait()
+        front(own)
+        keys("alt-w", text=f"CLOSE {own}")
+        until(f"GONE {own}")
+        while own in state()[2]:
+            wait()
+        front(asked)
+        close_shell(asked)
+        print("PASS: wm's Run line starts agent, which asks for the network, in the shell's window as run typed there "
+              f"(shell.wit 1.14, 260-APP-0185); the shell started it as PID {pids[0]} in window {own} of its own", flush=True)
 
     # The desktop background (000-APP-0047, 000-APP-0050): data/wm.conf says none (the ░ cells as before) or an image
     # (BMP, PNG or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
@@ -21972,6 +22064,17 @@ def wm_suite(vm):
     black_off = sum(not any(colour(px, py)) for px, py in samples)
     lit_off = sum(any(colour(px, py)) for px, py in samples)
     assert black_on * 100 < len(samples) and black_off * 10 > len(samples) and lit_off * 10 > len(samples), (black_on, black_off, lit_off, len(samples))
+    # The light's palettes (000-APP-0181): on the same paused scene, soft written back and lighter than bright, the
+    # default, where the beams reach; nowhere darker.
+    shown = {}
+    for palette in ("bright", "soft"):
+        out, screen, colour = desktop_alone(f"background = aquarium; aquarium-seed = 7; aquarium-animation = paused; aquarium-palette = {palette}",
+                                            again=.5, keep=f"aquarium-{palette}")
+        require(out, f"aquarium-sand = on; aquarium-palette = {palette};")
+        shown[palette] = [sum(colour(px, py)) for px, py in samples]
+    lighter = sum(s > b + 6 for b, s in zip(shown["bright"], shown["soft"]))
+    darker = sum(b > s + 6 for b, s in zip(shown["bright"], shown["soft"]))
+    assert lighter * 50 > len(samples) and darker * 10 < lighter, (lighter, darker, len(samples))
     # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
     # name, the scene going on, and the picture moves.
     # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).
@@ -22563,7 +22666,9 @@ def wm_suite(vm):
         # 000-APP-0056: Enter on each entry of the menu, reached with the keys, starts its program (in a window of its
         # own, or in console's for a console program) or says why not; every window that opens is closed again.
         base = set(state()[2])
-        reaction_re = re.compile(r"\[WM\] (STARTED (\S+) PID (\d+)[^\n]*|SHELL WINDOW: [^\n]*|cannot start [^\n]*|[^\n]* is a console program[^\n]*|[^\n]* is a window manager|the window broker gives no client)\n")
+        # A program that asks for the network starts in the shell's window instead (shell.wit 1.14, 260-APP-0185): that
+        # is its reaction, and tidy() closes the shell's window as any other the entry opened.
+        reaction_re = re.compile(r"\[WM\] (STARTED (\S+) PID (\d+)[^\n]*|SHELL WINDOW: [^\n]*|THROUGH THE SHELL: [^\n]*|cannot start [^\n]*|[^\n]* is a console program[^\n]*|[^\n]* is a window manager|the window broker gives no client)\n")
 
         def at():
             # The highlighted entries, as wm logs them: Files>fm.
@@ -22698,6 +22803,10 @@ def wm_suite(vm):
         tidy()
         assert len(started) >= 20, (started, said)
         assert not unseen, f"started with no window: {unseen}"
+        through = [line for line in said if "THROUGH THE SHELL: " in line]
+        if any(name == "Other>agent" for _, name in tree):
+            assert any(line.startswith("Other>agent: THROUGH THE SHELL: agent") for line in through), through
+        assert not any(line.split(":")[0].endswith(("System>console", ">check", ">bench", ">kbench", ">netbench", ">memtest")) for line in through), through
         print(f"PASS: wm menu: each of the {len(tree)} entries reacted to Enter: {len(started)} started their programs, "
               f"each in a window (closed again){'; ' + '; '.join(said) if said else ''}", flush=True)
 
@@ -23577,6 +23686,14 @@ def reef_check(args, disk):
         vm.keep("reef", vm.screenshot())
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
         vm.logged("RESUMED.", mark)
+        # 000-APP-0180: `wm reef` at the workload's least and its most, 20 s each, and wm leaves by itself.
+        runs = []
+        for keys in ("aquarium-fish-cap=4 aquarium-beams=0 aquarium-detail=low", "aquarium-fish-cap=32 aquarium-beams=100 aquarium-detail=high"):
+            since = len(vm.log)
+            vm.send(f"wm reef 20 {keys}\n")
+            vm.logged("[WM] DONE", since, timeout=120)
+            vm.logged("RESUMED.", since)
+            runs.append((keys, to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", ""))))
     finally:
         vm.close()
     frames = [tuple(map(int, m)) for m in re.findall(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE, (\d+) MS AT MOST, (\d+) FRAMES IN (\d+) S", log)]
@@ -23605,6 +23722,19 @@ def reef_check(args, disk):
     phases = re.findall(r"\[WM\] AQUARIUM SHOWCASE: ([A-Z ]+?)(?: \d+)?\n", log)
     assert args.reef_motion != "showcase" or phases[:4] == ["ANEMONE", "TRAVEL", "TO A FISH", "FISH"], phases
     assert scene[1][7] > 0 and scene[-1][7] + 2 >= scene[1][7], [s[7] for s in scene]  # the free memory, after the first minute, does not fall
+    # Each run: its keys over wm.conf's, a line each 10 s, its sum, the fish within its cap; the least draws fewer points.
+    sums = []
+    for (keys, text), cap in zip(runs, (4, 32)):
+        assert "[WM] REEF RUN 20 S, data/wm.conf's settings with " in text and "[WM] REEF RUN DONE: " in text, text[-3000:]
+        assert all(f"{k.replace('=', ' = ')}" in text.split("[WM] BACKGROUND ", 1)[1].split("\n", 1)[0] for k in keys.split()), text[-3000:]
+        lines = re.findall(r"\[WM\] REEF (\d+) S: (\d+)\.\d\d FRAMES A SECOND, \d+ MS A FRAME ON AVERAGE, \d+ MS AT MOST, (\d+) FISH AT MOST, (\d+) POINTS", text)
+        done = re.search(r"\[WM\] REEF RUN DONE: (\d+) FRAMES IN (\d+) S; (\d+\.\d\d) FRAMES A SECOND, (\d+) MS A FRAME ON AVERAGE, (\d+) MS AT MOST, (\d+) FISH AT MOST, "
+                         r"(\d+) POINTS A FRAME FOR THEM; (.+), (\d+) MS DROPPED", text)
+        assert done and len(lines) >= 2 and int(done[1]) > 0 and int(done[6]) <= cap, (lines, text[-3000:])
+        sums.append(done)
+        print(f"wm reef 20 {keys}: {done[1]} frames in {done[2]} s, {done[3]} frames a second, {done[4]} ms a frame on average, "
+              f"{done[5]} ms at most, {done[6]} fish at most, {done[7]} points a frame for them; {done[8].lower()}, {done[9]} ms dropped", flush=True)
+    assert int(sums[0][7]) < int(sums[1][7]), [s[7] for s in sums]
     assert all(f[2] > 0 for f in frames[1:]), frames
     # Frames drawn in less than half their interval leave room for the 10 a second asked: at least 8 come (a run at
     # 1920 x 1080 drew each in 20 ms and showed 6.7 a second while the next was timed from a late start).

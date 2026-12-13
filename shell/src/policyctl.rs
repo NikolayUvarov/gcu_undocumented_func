@@ -43,6 +43,25 @@ fn reload() -> Reload {
     }
 }
 
+// `effector status` (750-APP-0187): the gateway's `state` and `status` through the owner's client in SLOT_EFFECTOR, 2 s
+// each; ERR_PEER while no mode runs it (801-KRN-0246).
+pub fn status(shell: &mut crate::Shell) {
+    use crate::effstatus::{self, Gateway};
+    use mind::idl::effector as wit;
+    let endpoint = mind::ipc::Endpoint(mind::abi::SLOT_EFFECTOR);
+    let place = if mind::dev::cap_info(mind::abi::SLOT_EFFECTOR).0 != mind::abi::CAP_KIND_ENDPOINT { Err(Gateway::NoClient) } else {
+        match mind::idl::wire::with_timeout(2000, || wit::state(endpoint)) {
+            Ok(place) => Ok(place),
+            Err(mind::sys::Error::Peer) => Err(Gateway::NotRunning),
+            Err(mind::sys::Error::Other(mind::abi::ERR_TIMEOUT)) => Err(Gateway::NoAnswer),
+            Err(_) => Err(Gateway::Failed),
+        }
+    };
+    let work = if place.is_ok() { mind::idl::wire::with_timeout(2000, || wit::status(endpoint)).ok().map(|s| (s.policy, s.busy)) } else { None };
+    let gateway = match &place { Ok(p) => Gateway::Runs { volatile: p.volatile, directory: p.directory.as_str() }, Err(g) => *g };
+    for line in effstatus::lines(gateway, work) { let _ = writeln!(shell.term, "{}", line); }
+}
+
 // The new policy in place of the old: written whole and read back under NEW, the old renamed to OLD, NEW renamed to
 // FILE, OLD removed.
 fn write(text: &str) -> Result<(), Error> {
