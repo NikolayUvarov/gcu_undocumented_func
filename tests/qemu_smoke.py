@@ -23056,6 +23056,8 @@ def wm_suite(vm):
         screen_has("console netpolicy")
         screen_has("wifi --countries")  # the country beside Wi-Fi (550-APP-0082)
         screen_has("Country: no station to ask")  # and why none is named: QEMU's wm suite has no station
+        until("[WM] NETWORK PAGE: Proxy-only mode: off")  # as the shell's netpolicy says it (104000-APP-0183)
+        screen_has("Proxy-only mode: off")
         # 000-APP-0123: the machine's name, the page's last row, set through the shell at once (shell.wit 1.11).
         keys(*["down"] * 6, text="SETTINGS=Network:Name")
         screen_has("now mindcore")
