@@ -63,6 +63,10 @@
 //! `tcp-open` to it need a rule naming the address, as any; `tcp-listen` listens there when each of the grant's listening
 //! rules for the port names a network inside 127.0.0.0/8, and then takes no connection from a card. UDP and echo
 //! requests to it are `unreachable`. A socket on it shows card 3 in `sockets`. No call changes.
+//! 2.15 (104000-NET-0121): the proxy-only mode. The broker registers where a grant's proxy listens (`policy-proxy`) and
+//! the grant reads it (`grant-proxy`), so a client sends its requests through the proxy and no other file names it. A
+//! grant outside the mode, the proxy's own and the Effector agent's have none. The grant still reaches only what its
+//! rules name: in the mode, the proxy on loopback.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -72,7 +76,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:socket";
-pub const VERSION: (u8, u8, u8) = (2, 14, 0);
+pub const VERSION: (u8, u8, u8) = (2, 15, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed.
@@ -267,6 +271,15 @@ impl Wire for Named {
     const MAX: usize = <u32 as Wire>::MAX + <Text<253> as Wire>::MAX;
     fn encode(&self, w: &mut Writer) -> Option<()> { self.address.encode(w)?; self.name.encode(w)?; Some(()) }
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { address: Wire::decode(r)?, name: Wire::decode(r)? }) }
+}
+
+/// Where a grant's proxy listens (2.15): an address in 127.0.0.0/8 and a TCP port; both 0: none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Proxy { pub address: u32, pub port: u16 }
+impl Wire for Proxy {
+    const MAX: usize = <u32 as Wire>::MAX + <u16 as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.address.encode(w)?; self.port.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { address: Wire::decode(r)?, port: Wire::decode(r)? }) }
 }
 
 pub fn config(endpoint: Endpoint) -> Result<core::result::Result<Config, Error>> {
@@ -731,6 +744,37 @@ pub fn tcp_opened(endpoint: Endpoint, socket: u32) -> Result<core::result::Resul
     Ok(Ok(()))
 }
 
+/// Registers where grant `badge`'s proxy listens, replacing what it had (policy badge, 2.15). `not-found`: no grant
+/// with that badge; `invalid`: an address outside 127.0.0.0/8, or one of the two 0 and not the other.
+pub fn policy_proxy(endpoint: Endpoint, badge: u16, proxy: &Proxy) -> Result<core::result::Result<(), Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        badge.encode(&mut w).ok_or(SysError::Invalid)?;
+        proxy.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 35 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
+}
+
+/// Where the caller's own grant's proxy listens (2.15); both 0 when it has none. `denied`: not a live grant's badge.
+pub fn grant_proxy(endpoint: Endpoint) -> Result<core::result::Result<Proxy, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 36 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 6, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Proxy as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 4102;
 
@@ -771,6 +815,8 @@ pub enum Request<'a> {
     PolicyAdd { badge: u16, rules: List<Rule, 16> },
     TcpOpen { address: u32, port: u16 },
     TcpOpened { socket: u32 },
+    PolicyProxy { badge: u16, proxy: Proxy },
+    GrantProxy,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -1014,6 +1060,22 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::TcpOpened { socket: wire::field(&words, 0, 16, 32) as u32 }, Call::words(request, cap)))
         }
+        35 => {
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let badge = <u16 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let proxy = <Proxy as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::PolicyProxy { badge, proxy }, call))
+        }
+        36 => {
+            let (call, length) = wire::take_buffer(request, cap, 6, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::GrantProxy, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -1153,4 +1215,12 @@ pub fn reply_tcp_open(call: Call, value: core::result::Result<u32, Error>) -> Re
 pub fn reply_tcp_opened(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, 0])
+}
+pub fn reply_policy_proxy(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |_| Some(()))
+}
+pub fn reply_grant_proxy(call: Call, value: core::result::Result<&Proxy, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
 }
