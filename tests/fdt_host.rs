@@ -425,3 +425,96 @@ fn a733_first_nvme_stays_private_even_when_the_boot_word_allows_driver_writes() 
     check(Policy::from_tree(&Tree::open(&broken).unwrap(), b"nvme-write"), false, false);
     check(Policy::default(), false, false);
 }
+
+#[path = "../common/a733_pcie.rs"]
+mod a733_pcie;
+
+fn pcie_tree(speed: u32, fault: &str) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.begin("").text("compatible", "xunlong,orangepi-4-pro\0arm,sun60iw2p1").cells("#address-cells", &[2]).cells("#size-cells", &[2])
+        .begin("soc@3000000").text("compatible", "simple-bus").cells("#address-cells", &[2]).cells("#size-cells", &[2]).prop("ranges", &[]);
+    if fault == "other" { w.begin("duplicate").text("compatible", "allwinner,sunxi-pcie-v300-rc").end(); }
+    if fault == "parent" { w.text("status", "disabled"); }
+    w.begin("pcie@6000000").text("compatible", "allwinner,sunxi-pcie-v300-rc").text("device_type", "pci")
+        .text("reg-names", "dbi").cells("reg", &[0, 0x0600_0000, 0, 0x0048_0000])
+        .cells("#address-cells", &[3]).cells("#size-cells", &[2]).cells("num-lanes", &[1])
+        .cells("max-link-speed", &[speed]).cells("bus-range", &[0, 255]).cells("busno", &[0]).cells("linux,pci-domain", &[0])
+        .text("status", if fault == "status" { "disabled" } else { "okay" });
+    let mut ranges = [0x800, 0, 0x2000_0000, 0, 0x2000_0000, 0, 0x0100_0000,
+        0x8100_0000, 0, 0x2100_0000, 0, 0x2100_0000, 0, 0x0100_0000,
+        0x8200_0000, 0, 0x2200_0000, 0, 0x2200_0000, 0, 0x0600_0000];
+    match fault {
+        "duplicate" => { w.cells("num-lanes", &[1]); }
+        "coherent" => { w.prop("dma-coherent", &[]); }
+        "cfg" => ranges[4] += 0x1000,
+        "mem" => ranges[20] -= 0x1000,
+        _ => {}
+    }
+    let n = if fault == "short" { 20 } else { 21 };
+    w.cells("ranges", &ranges[..n]).end().end().end().finish()
+}
+
+#[test]
+fn a733_pcie_accepts_only_the_named_board_and_windows() {
+    let accepted = |b: &[u8]| a733_pcie::bind(&Tree::open(b).unwrap()).is_some();
+    for speed in [1, 3] { assert!(accepted(&pcie_tree(speed, ""))); }
+    for b in [VIRT_V2, VIRT_V3, PINEPHONE, ZERO3, ZERO_PLUS2] { assert!(!accepted(b)); }
+    for fault in ["other", "parent", "status", "duplicate", "coherent", "cfg", "mem", "short"] {
+        assert!(!accepted(&pcie_tree(1, fault)), "{fault}");
+    }
+    assert!(!accepted(&pcie_tree(2, "")));
+}
+
+#[derive(Default)]
+struct Retained {
+    reads: usize, cfg: usize, fail_at: usize, drop_at: usize, links: usize, linux: bool,
+}
+impl Retained {
+    fn read(&mut self, value: u32) -> Option<u32> {
+        self.reads += 1;
+        assert!(self.reads <= 24);
+        (self.reads != self.fail_at).then_some(value)
+    }
+}
+impl a733_pcie::Read for Retained {
+    fn dbi(&mut self, offset: u32) -> Option<u32> {
+        let value = match offset {
+            0 => 0xabcd_1f6d,
+            0x18 => 0x00ff_0100,
+            0x40_0e0c => { self.links += 1; if self.links == self.drop_at { 1 } else { 3 } }
+            0x30_0000..=0x30_0018 => [4, 1 << 31, 0x2000_0000, 0, 0x20ff_ffff, 0x0100_0000, 0][((offset & 31) / 4) as usize],
+            0x30_0200..=0x30_0218 => [0, 1 << 31, 0x2200_0000, 0, 0x27ff_ffff, 0x2200_0000, 0][((offset & 31) / 4) as usize],
+            _ => panic!("DBI {offset:#x}"),
+        };
+        self.read(value)
+    }
+    fn cfg0(&mut self, offset: u32) -> Option<u32> {
+        self.cfg += 1;
+        self.read(match offset {
+            0 => 0x5765_10ec, 4 => 0x106, 8 => 0x0108_0201, 0x14 => 0,
+            0x10 => if self.linux { 0x2220_0004 } else { 0x2210_0004 },
+            _ => panic!("CFG0 {offset:#x}"),
+        })
+    }
+}
+
+#[test]
+fn a733_pcie_refuses_link_loss_missing_reads_and_a_different_bar() {
+    let blob = pcie_tree(3, "");
+    let host = a733_pcie::bind(&Tree::open(&blob).unwrap()).unwrap();
+    let mut good = Retained::default();
+    let nvme = host.retained(&mut good).unwrap();
+    assert_eq!((good.reads, good.cfg, nvme.id, nvme.bar), (24, 5, 0x5765_10ec, 0x2210_0000));
+    for fail_at in 1..=good.reads {
+        let mut bus = Retained { fail_at, ..Default::default() };
+        assert!(host.retained(&mut bus).is_none());
+        assert_eq!(bus.reads, fail_at);
+        if fail_at <= 18 { assert_eq!(bus.cfg, 0); }
+    }
+    for drop_at in 1..=3 {
+        let mut bus = Retained { drop_at, ..Default::default() };
+        assert!(host.retained(&mut bus).is_none());
+        if drop_at < 3 { assert_eq!(bus.cfg, 0); }
+    }
+    assert!(host.retained(&mut Retained { linux: true, ..Default::default() }).is_none());
+}
