@@ -17870,6 +17870,7 @@ def net_suite(args, disk):
             (Path(tempfile.gettempdir()) / f"mind-core-net-cards-{mode.split()[0].lower()}-{args.cpus}cpu.log").write_text(vm.log)
     loopback_check(args, disk)
     proxy_only_check(args, disk)
+    proxy_mode_said_check(args, disk)
     static_setup_check(args, disk)
     listen_check(args, disk)
     proxy_check(args, disk)
@@ -18135,6 +18136,61 @@ def proxy_only_check(args, disk):
           "second line; netcheck's direct, browse, dns and proxy-port listening lines gave way to one rule to 127.0.0.1:7300, which "
           "its grant read; a direct flow denied, a question refused at once; pxy kept its lines, listened on loopback, had no proxy, "
           "and netcheck's line came back through it; without the line netcheck reached out again", flush=True)
+
+
+def proxy_mode_said_check(args, disk):
+    """104000-APP-0183: the proxy-only mode as the shell's `netpolicy` says it, by the broker's own rule, and what a change
+    does to it, said before the question; wm's Settings network page shows the same line."""
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none"])
+    try:
+        def asked(command, answer):
+            # What the shell printed before its question, and after the answer.
+            vm.send(command + "\n")
+            before = vm.expect("(Y/N)")
+            vm.send(answer)
+            return before, vm.expect("MIND> ")
+        said = [line.strip() for line in vm.command("netpolicy").splitlines() if line.strip()]
+        assert said[-2:] == ["PROXY-ONLY MODE: OFF", "MIND>"], said  # last, where wm reads it
+        before, after = asked("netpolicy add proxy-only pxy tcp 0", "n")
+        require(before, "NOT A PROXY-ONLY LINE THE BROKER TAKES: PROXY-ONLY PROGRAM TCP PORT (PORT 1 TO 65535)")
+        before, after = asked("netpolicy add proxy-only pxy tcp 7300", "y")
+        require(before, "THIS TURNS THE PROXY-ONLY MODE ON: EVERY PROGRAM BUT pxy AND effector LOSES ITS LINES PAST LOOPBACK "
+                        "FOR ONE RULE TO 127.0.0.1:7300, AND THE GRANTS THAT REACH PAST LOOPBACK END NOW")
+        require(after, "NETPOLICY: ADDED 1 LINE(S)")
+        before, after = asked("netpolicy add proxy-only other tcp 9", "n")
+        require(before, "THE PROXY-ONLY MODE IS ON THROUGH pxy ON 127.0.0.1:7300 ALREADY: THE BROKER REFUSES A SECOND LINE")
+        require(vm.command("netpolicy"), "PROXY-ONLY MODE: ON, THROUGH pxy ON 127.0.0.1:7300; ONLY pxy AND effector REACH PAST LOOPBACK")
+        # wm's network page reads the line through the shell (shell.wit `run`).
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        since = len(vm.log)
+        vm.hmp("sendkey alt-s")
+        time.sleep(.3)
+        for _ in range(3):  # to the network page (settings::NETWORK)
+            vm.hmp("sendkey down")
+            time.sleep(.1)
+        vm.serial(enter=False)
+        vm.logged("[WM] NETWORK PAGE: Proxy-only mode: on, through pxy on 127.0.0.1:7300", since)
+        vm.hmp("sendkey esc")
+        time.sleep(.2)
+        since = len(vm.log)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since)
+        vm.send("\n")
+        vm.expect("MIND> ")
+        # The broker removes a line by its words: another spelling leaves the mode on.
+        before, after = asked("netpolicy remove PROXY-ONLY pxy tcp 7300", "n")
+        require(before, "NOT THE LINE THE PROXY-ONLY MODE IS ON BY: THE MODE STAYS AS IT IS")
+        before, after = asked("netpolicy remove proxy-only pxy tcp 7300", "y")
+        require(before, "THIS TURNS THE PROXY-ONLY MODE OFF: A PROGRAM'S NEXT GRANT TAKES ITS LINES AS WRITTEN")
+        require(after, "NETPOLICY: REMOVED 1 LINE(S)")
+        require(vm.command("netpolicy"), "PROXY-ONLY MODE: OFF")
+    finally:
+        vm.close()
+    print("PASS: the proxy-only mode as netpolicy says it (104000-APP-0183): off, then on through pxy on 127.0.0.1:7300 and off "
+          "again, each change's effect said before its question (a malformed line, a second line, another spelling of the "
+          "line); wm's network page showed the mode on", flush=True)
 
 
 def listen_check(args, disk):
@@ -22111,6 +22167,23 @@ def wm_suite(vm):
     vm.keep("showcase", vm.screenshot())
     vm.hmp("sendkey alt-q"); vm.serial(enter=False)
     require(wait("RESUMED.", lines=0).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
+    # What the frames spend their time on (000-APP-0188): Showcase run by `wm reef` at 20 frames a second logs each ten
+    # seconds' phases and the whole run's; with the rest of wm's loop they make up the time between two frames, and the
+    # expansion names the cells it drew and those it kept as they were.
+    vm.send("wm reef 12 aquarium-fps=20\n")
+    ran = wait("[WM] DONE", lines=0, timeout=120)
+    if "RESUMED." not in ran:
+        wait("RESUMED.", lines=0)
+    phase_re = (r"(\d+) FRAMES IN (\d+\.\d) S, ONE EVERY (\d+\.\d) MS: SIMULATION (\d+\.\d), SCENE (\d+\.\d), EXPANSION (\d+\.\d), "
+                r"COMPOSITION (\d+\.\d), INFORMATION (\d+\.\d), WAITING (\d+\.\d) \((\d+) ASKED\), THE REST (\d+\.\d) MS A FRAME; (\d+) CELLS DRAWN AND (\d+) KEPT A FRAME")
+    require(ran, "[WM] REEF RUN 12 S, data/wm.conf's settings with aquarium-fps = 20")
+    require(ran, "[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")
+    assert re.search(r"\[WM\] REEF PHASES: " + phase_re, ran), ran[-3000:]
+    run_phases = re.search(r"\[WM\] REEF RUN PHASES: " + phase_re, ran)
+    assert run_phases and int(run_phases[1]) > 0 and int(run_phases[12]) + int(run_phases[13]) > 0, ran[-3000:]
+    # Each phase rounded down to a tenth: the seven within 0.8 ms of the time between frames.
+    shares = [float(run_phases[i]) for i in (4, 5, 6, 7, 8, 9, 11)]
+    assert float(run_phases[3]) - 0.8 <= sum(shares) <= float(run_phases[3]) + 0.05, run_phases.groups()
     # The desk lent to the compositor (177-APP-0094, display.wit 1.7): with `desk = always` wm draws even QEMU's one
     # screen into memory it lends, and shows each frame's change through `desk-drawn`; the bars reach the screen, the
     # moving pattern moves on it between two screenshots, and Alt+Q gives the screen back.
@@ -22144,7 +22217,10 @@ def wm_suite(vm):
           f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
           f"{moved} points moving, its frame in {swam[1]} ms; fish-eye through fish {eye[1]}'s eyes ({eye[2].lower()}, {eye[3]} long), 9999 "
           f"refused by name, {eye_moved} points moving; showcase from the anemone through the journey to fish {show_fish[0]}'s eyes "
-          f"in {took:.0f} s; the fish's intelligence off by default, on with steering-v1 on the CPU at the rate and time chosen, refused by name on the NPU", flush=True)
+          f"in {took:.0f} s; the fish's intelligence off by default, on with steering-v1 on the CPU at the rate and time chosen, refused by name on the NPU; "
+          f"wm reef 12 of Showcase at 20 frames a second (000-APP-0188): {run_phases[1]} frames one every {run_phases[3]} ms, simulation {run_phases[4]}, "
+          f"scene {run_phases[5]}, expansion {run_phases[6]}, composition {run_phases[7]}, information {run_phases[8]}, waiting {run_phases[9]} "
+          f"({run_phases[10]} asked), the rest {run_phases[11]} ms a frame; {run_phases[12]} cells drawn and {run_phases[13]} kept a frame", flush=True)
     seen.clear()  # the PIDs and windows below are the next wm's
     read[0] = len(vm.log)
 
@@ -22873,6 +22949,8 @@ def wm_suite(vm):
         screen_has("console netpolicy")
         screen_has("wifi --countries")  # the country beside Wi-Fi (550-APP-0082)
         screen_has("Country: no station to ask")  # and why none is named: QEMU's wm suite has no station
+        until("[WM] NETWORK PAGE: Proxy-only mode: off")  # as the shell's netpolicy says it (104000-APP-0183)
+        screen_has("Proxy-only mode: off")
         # 000-APP-0123: the machine's name, the page's last row, set through the shell at once (shell.wit 1.11).
         keys(*["down"] * 6, text="SETTINGS=Network:Name")
         screen_has("now mindcore")

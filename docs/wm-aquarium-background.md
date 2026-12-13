@@ -93,6 +93,14 @@ transport are not runtime prerequisites for this background.
   the points drawn for them a frame, and the backend's decisions while on;
   then it leaves as when detached. These are the measuring host's numbers
   (MC-12.1).
+- Each of those lines comes with the frames' phases (000-APP-0188): the
+  simulation, the scene, its expansion into the screen's pixels, the
+  composition around it, the information read once a second, the wait for the
+  next frame and the rest of wm's loop, a frame's share of each, and the cells
+  the expansion drew and kept. Outside a run the same comes once a minute with
+  the frame line. The expansion draws again only the reef's cells that
+  changed since they were drawn, and every cell once a second, so that what
+  another program drew over the reef lasts a second at most.
 - Preserve aspect ratio when the screen, font size or `wm` scale changes. The
   prototype uses 12×18 glyph cells; MIND's font is 8×16, so projection and glyph
   placement must account for the different cell geometry.
