@@ -101,6 +101,21 @@ mod tests {
     }
 
     #[test]
+    fn late_peer_and_read_failure_each_report_once_with_independent_backoff() {
+        let mut seed = super::a733::Seed::new();
+        let second = 1_000_000_000;
+        assert!(seed.failed(0, true));
+        assert!(!seed.failed(second, true));
+        assert!(seed.due(2 * second));
+        assert!(seed.failed(2 * second, false));
+        assert!(!seed.due(32 * second - 1));
+        assert!(seed.due(32 * second));
+        assert!(!seed.failed(32 * second, false));
+        assert!(!seed.failed(62 * second, true));
+        assert!(seed.due(63 * second));
+    }
+
+    #[test]
     fn late_bus_seeds_once_then_counts_time_without_writes() {
         let mut seed = super::a733::Seed::new();
         let mut bus = Model::running();

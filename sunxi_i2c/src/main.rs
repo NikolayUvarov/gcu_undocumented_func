@@ -58,7 +58,11 @@ fn main(_info: &'static BootInfo) {
     if rtc {
         if registers.len() < a733::SPAN { mind::println!("{} SHORT R_TWI2 MAPPING", TAG); return; }
         mind::println!("{} A733 R_TWI2 AT {:#x}, {} HZ, POLLED, RTC SNAPSHOTS ONLY", TAG, base, a733::HZ);
-        return serve_requests(a733::Controller(Regs(registers)), base, a733::HZ);
+        let report = |fault, [control, bus, fifo, events, status]: [u32; 5]| {
+            mind::println!("{} R_TWI2 {:?} CTRL {:08X} BUS {:08X} FIFO {:08X} EVENTS {:08X} STAT {:02X}",
+                TAG, fault, control, bus, fifo, events, status);
+        };
+        return serve_requests(a733::Controller(Regs(registers), Some(report)), base, a733::HZ);
     }
     let at = (base & 0xFFF) as usize;
     if at + twi::SPAN > registers.len() { mind::println!("{} {:#x} LIES PAST THE {} BYTES LENT: NOT DRIVEN", TAG, base, registers.len()); return; }

@@ -102,7 +102,7 @@ fn read(model: &mut a733::Controller<Model>, out: &mut [u8; 32]) -> Result<usize
 
 #[test]
 fn two_packets_wait_for_the_bytes_even_after_done() {
-    let mut c = a733::Controller(Model { flags: 3, ..Model::default() });
+    let mut c = a733::Controller(Model { flags: 3, ..Model::default() }, None);
     for count in 1..=2 {
         let mut out = [99; 32];
         assert_eq!(read(&mut c, &mut out), Ok(9));
@@ -115,7 +115,7 @@ fn two_packets_wait_for_the_bytes_even_after_done() {
 
 #[test]
 fn only_the_calendar_selector_and_length_reach_registers() {
-    let mut c = a733::Controller(Model::default());
+    let mut c = a733::Controller(Model::default(), None);
     let mut out = [99; 32];
     for (bus, badge, address, write, size) in [
         (BUS, 0, 0x51, &[0][..], 9), (BUS, 1, 0x51, &[0], 9),
@@ -137,7 +137,7 @@ fn only_the_calendar_selector_and_length_reach_registers() {
 fn error_wins_over_done_and_a_new_request_can_recover() {
     for (code, fault) in [(0x20, Error::AddressNack), (0x48, Error::AddressNack),
         (0x38, Error::Arbitration), (0x30, Error::DataNack), (0, Error::Bus)] {
-        let mut c = a733::Controller(Model { error: Some(code), ..Model::default() });
+        let mut c = a733::Controller(Model { error: Some(code), ..Model::default() }, None);
         let mut out = [99; 32];
         assert_eq!(read(&mut c, &mut out), Err(fault));
         assert_eq!(out, [99; 32]);
@@ -149,6 +149,23 @@ fn error_wins_over_done_and_a_new_request_can_recover() {
 }
 
 #[test]
+fn first_error_is_captured_before_reset_and_only_once() {
+    fn capture(e: twi::Fault, regs: [u32; 5]) {
+        assert_eq!(e, twi::Fault::AddressNack);
+        assert_eq!(regs, [1, 0x205c0, 0, 3, 0x20]);
+    }
+    let mut c = a733::Controller(Model { error: Some(0x20), ..Model::default() }, Some(capture));
+    let mut out = [99; 32];
+    assert_eq!(read(&mut c, &mut out), Err(Error::AddressNack));
+    assert!(c.1.is_none());
+    assert_eq!(c.0.flags, 0);
+    c.0.error = Some(0x38);
+    assert_eq!(read(&mut c, &mut out), Err(Error::Arbitration));
+    assert_eq!(c.0.drained, 0);
+    assert_eq!(out, [99; 32]);
+}
+
+#[test]
 fn no_partial_or_unconfirmed_data_is_returned() {
     for (model, error, starts) in [
         (Model { short: true, ..Model::default() }, Error::Timeout, 1),
@@ -157,7 +174,7 @@ fn no_partial_or_unconfirmed_data_is_returned() {
         (Model { stuck: true, ..Model::default() }, Error::Timeout, 0),
         (Model { now_stuck: true, ..Model::default() }, Error::Timeout, 0),
     ] {
-        let mut c = a733::Controller(model);
+        let mut c = a733::Controller(model, None);
         let mut out = [99; 32];
         assert_eq!(read(&mut c, &mut out), Err(error));
         assert_eq!(out, [99; 32]);

@@ -27,7 +27,8 @@ const LINES: u32 = 3 << 6;
 const CLOCK: u32 = (1 << 17) | (5 << 8); // 24 MHz / 10 / 6, v101 30% duty.
 const LIMIT: usize = 65_536;
 
-pub struct Controller<R>(pub R);
+type Report = fn(Fault, [u32; 5]);
+pub struct Controller<R>(pub R, pub Option<Report>);
 
 impl<R: Regs> Controller<R> {
     // The DRV reset bit needs an explicit release after at least five microseconds.
@@ -108,7 +109,16 @@ impl<R: Regs> Engine for Controller<R> {
         }
         match self.snapshot() {
             Ok(bytes) => { read.copy_from_slice(&bytes); Ok(()) }
-            Err(e) => { self.reset()?; Err(e) }
+            Err(e) => {
+                // Preserve the first fault before reset without touching the receive port.
+                let report = self.1.take().map(|log| {
+                    (log, [CONTROL, BUS, FIFO, EVENTS, twi::STAT].map(|offset| self.0.read(offset)))
+                });
+                let reset = self.reset();
+                if let Some((log, status)) = report { log(e, status); }
+                reset?;
+                Err(e)
+            }
         }
     }
 
