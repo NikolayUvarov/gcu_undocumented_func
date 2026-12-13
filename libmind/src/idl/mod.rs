@@ -27,6 +27,7 @@ pub mod shell;
 pub mod socket;
 pub mod ssh;
 pub mod sysinfo;
+pub mod telephony;
 pub mod tls;
 pub mod tpm;
 pub mod tts;

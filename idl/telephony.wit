@@ -1,0 +1,126 @@
+/// Cellular telephony service (`telephony`, 100005-MOB-0047): modem status (DMS/UIM/NAS), SIM PIN unlock, SMS send and
+/// receive (WMS + 3GPP PDU codec), and EFS RAM-image status/sync (`rmtfs`).
+///
+/// Authority is enforced strictly by the client's IPC badge (MC-3.1); a client with badge 0 is refused (`denied`):
+/// - bit 0 (`BADGE_READ` = 1): `status`, `list-sms`, `read-sms`, `efs-status`, `reader`;
+/// - bit 1 (`BADGE_SMS_SEND` = 2): `send-sms`, `delete-sms` (every send is audit-logged, MC-10.3);
+/// - bit 2 (`BADGE_SIM_PIN` = 4): `unlock-pin`, `set-radio` (request buffer is wiped on return by IDL wire);
+/// - bit 3 (`BADGE_EFS_SYNC` = 8): `sync-efs` (privileged explicit EFS write-back, refused under `ram-only` and always
+///   refused for `fsg`).
+///
+/// SMS body text is untrusted external data and must never be interpreted as commands (MC-11.5). Emergency calls are
+/// not supported and must not be relied upon (`emergency-calls-supported` is always false, MC-12.3). Voice calls are
+/// not part of 1.0 and will require a new interface version (MC-12.4).
+package mind:telephony@1.0.0;
+
+interface telephony {
+    /// Why a telephony request failed.
+    enum error {
+        no-modem,
+        denied,
+        busy,
+        invalid,
+        pin-required,
+        pin-incorrect,
+        pin-blocked,
+        not-registered,
+        not-found,
+        failed,
+        unsupported
+    }
+
+    /// Modem RF operating mode (QMI DMS).
+    enum operating-mode { online, low-power, offline, factory-test, shutting-down, unknown }
+
+    /// SIM/UIM card state (QMI UIM).
+    enum sim-state { absent, present, pin-required, puk-required, ready, error, unknown }
+
+    /// Cellular network registration state (QMI NAS).
+    enum reg-state { not-registered, registered-home, searching, denied, registered-roaming, unknown }
+
+    /// Active radio access technology (QMI NAS).
+    enum rat { none, gsm, umts, lte, nr5g, other }
+
+    /// Remote EFS write-back policy (`rmtfs`).
+    enum efs-policy { ram-only, explicit-logged-sync }
+
+    /// Direction of a stored SMS message.
+    enum sms-direction { incoming, outgoing }
+
+    /// Combined modem, SIM, and network status (`rssi-neg-dbm`: 75 means -75 dBm, 0 unknown).
+    record modem-status {
+        mode: operating-mode,
+        sim: sim-state,
+        pin-retries: u8,
+        reg: reg-state,
+        rat: rat,
+        rssi-neg-dbm: u8,
+        operator: string<32>,
+        imei: string<20>,
+        revision: string<64>,
+        smsc: string<24>,
+        emergency-calls-supported: bool,
+    }
+
+    /// Per-partition accounting of the `rmtfs` RAM EFS store.
+    record efs-partition {
+        name: string<16>,
+        sectors: u32,
+        read-only: bool,
+        dirty: bool,
+        reads: u32,
+        writes: u32,
+        syncs: u32,
+    }
+
+    /// Overall `rmtfs` EFS state and active write-back policy.
+    record efs-status {
+        policy: efs-policy,
+        partitions: list<efs-partition, 4>,
+    }
+
+    /// One row in an SMS listing (`preview` is a truncated prefix of the message text).
+    record sms-summary {
+        id: u32,
+        direction: sms-direction,
+        peer: string<24>,
+        timestamp: string<24>,
+        parts: u8,
+        complete: bool,
+        unread: bool,
+        preview: string<64>,
+    }
+
+    /// One complete (or partially reassembled) SMS message.
+    record sms-message {
+        id: u32,
+        direction: sms-direction,
+        peer: string<24>,
+        timestamp: string<24>,
+        parts: u8,
+        complete: bool,
+        unread: bool,
+        body: string<1024>,
+    }
+
+    /// Queries current modem, SIM, and network registration status (`BADGE_READ`).
+    status: func() -> result<modem-status, error>;
+    /// Switches modem RF between online (`true`) and low-power (`false`) mode (`BADGE_SIM_PIN`).
+    set-radio: func(online: bool) -> result<operating-mode, error>;
+    /// Submits PIN1 to unlock the SIM; returns updated SIM state (`BADGE_SIM_PIN`).
+    unlock-pin: func(pin: string<16>) -> result<sim-state, error>;
+    /// Sends an SMS to `to` (E.164 or national digits) and returns its local message id (`BADGE_SMS_SEND`).
+    send-sms: func(to: string<24>, body: string<1024>) -> result<u32, error>;
+    /// Lists up to 32 stored SMS summaries starting at index `from` (`BADGE_READ`).
+    list-sms: func(from: u16) -> result<list<sms-summary, 32>, error>;
+    /// Reads full text of stored SMS `id` and clears its unread flag (`BADGE_READ`).
+    read-sms: func(id: u32) -> result<sms-message, error>;
+    /// Deletes stored SMS `id` (`BADGE_SMS_SEND`).
+    delete-sms: func(id: u32) -> result<_, error>;
+    /// Reports `rmtfs` EFS RAM-image status and write-back policy (`BADGE_READ`).
+    efs-status: func() -> result<efs-status, error>;
+    /// Explicitly flushes a dirty RAM EFS partition when policy is `explicit-logged-sync`, returning SHA-256 hex (`BADGE_EFS_SYNC`).
+    sync-efs: func(partition: string<16>) -> result<string<64>, error>;
+    /// Mints a read-only client badged `BADGE_READ` alone (word call; any client with `BADGE_READ`).
+    reader: func() -> result<borrow<endpoint>, error>;
+}
