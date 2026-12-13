@@ -7,6 +7,7 @@
 # Usage: tools/jr510_uboot/uboot-session.sh [--uboot IMG] [--label TEXT] COMMAND...
 #   --uboot IMG    write IMG (build.sh's uboot-jr510.img) to boot_a first
 #   --label TEXT   a word for the run's directory
+#   --vendor-boot IMG  write IMG to vendor_boot_a first (a volume whose gadget word starts U-Boot's own fastboot)
 #   --stage FILE   send FILE to U-Boot's fastboot buffer (0xB0000000) before the commands (fastboot stage)
 #   --step-timeout S  seconds a command may take (default 300). A command that takes longer most often means the
 #                  phone restarted: the session then waits for the stock fastboot and fetches the log a warm reset
@@ -24,12 +25,13 @@ BUSID="${MIND_POCO_BUSID:-}"
 PHONE_ID="31ef:4ee0"  # the stock fastboot and U-Boot's own share it (100005-MOB-0031)
 
 die() { echo "uboot-session: $*" >&2; exit 1; }
-UBOOT=""; LABEL=session; STAGE=""; STEP_TIMEOUT=300
+UBOOT=""; LABEL=session; STAGE=""; STEP_TIMEOUT=300; VBOOT=""
 while (($#)); do
     case "$1" in
         --uboot) UBOOT="$(realpath "${2:?}")"; shift 2 ;;
         --label) LABEL="${2:?}"; shift 2 ;;
         --stage) STAGE="$(realpath "${2:?}")"; shift 2 ;;
+        --vendor-boot) VBOOT="$(realpath "${2:?}")"; shift 2 ;;
         --step-timeout) STEP_TIMEOUT="${2:?}"; shift 2 ;;
         --) shift; break ;;
         -*) die "unknown option $1" ;;
@@ -40,6 +42,7 @@ done
 [[ $LABEL =~ ^[A-Za-z0-9._-]+$ ]] || die "--label: letters, digits, . _ - only"
 [[ -z $UBOOT || -f $UBOOT ]] || die "--uboot $UBOOT: no such file"
 [[ -z $STAGE || -f $STAGE ]] || die "--stage $STAGE: no such file"
+[[ -z $VBOOT || -f $VBOOT ]] || die "--vendor-boot $VBOOT: no such file"
 
 RUN="$BENCH/runs/$(date -u +%Y%m%dT%H%M%SZ)-$LABEL"
 mkdir -p "$RUN"
@@ -84,6 +87,10 @@ wait_fastboot 60 frost || die "the phone is not in its stock fastboot: hands nee
 if [[ -n $UBOOT ]]; then
     say "writing boot_a: $UBOOT ($(sha256sum "$UBOOT" | cut -c1-16)…)"
     fb flash boot_a "$UBOOT" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
+fi
+if [[ -n $VBOOT ]]; then
+    say "writing vendor_boot_a: $VBOOT ($(sha256sum "$VBOOT" | cut -c1-16)…)"
+    fb flash vendor_boot_a "$VBOOT" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
 fi
 say "restarting into U-Boot"
 fb reboot 2>&1 | tr -d '\r' >> "$OUT_LOG"
