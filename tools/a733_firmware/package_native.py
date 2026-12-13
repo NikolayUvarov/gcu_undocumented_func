@@ -37,7 +37,7 @@ def agent_files(path):
         raise ValueError('Effector needs a valid pinned, unicast, token-none configuration for this Live image')
     grant, config = result.stdout.split(b'\n', 1)
     return {'data/effector/effector.conf': config,
-            'data/effector/policy': b'effector-policy 1\nagent off\n'}, grant + b'\n'
+            'data/effector/policy': Path(__file__).with_name('live.policy').read_bytes()}, grant + b'\n'
 
 
 def network_files(effector=None, bench=None):
@@ -56,7 +56,9 @@ def trial_modes(link_only, effector):
         raise ValueError('--link-only cannot start a network Effector service')
     if link_only:
         return b'link-console\n'
-    return b'maintenance\nlink-console\nremote-update\n'
+    if not effector:
+        raise ValueError('A733 tests require --effector-config PATH. Use --link-only for an explicit offline recovery.')
+    return b'maintenance\nlink-console\n'
 
 
 def main():
@@ -65,7 +67,7 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--wm-config', required=True, type=Path)
     parser.add_argument('--memory-config', type=Path)
-    parser.add_argument('--effector-config', type=Path, help='pinned token-none endpoint for a Live heartbeat trial')
+    parser.add_argument('--effector-config', type=Path, help='pinned endpoint for Live diagnostics and reboot')
     parser.add_argument('--bench-peer', type=bench_peer, metavar='IPv4:PORT', help='one TCP/UDP netbench peer')
     parser.add_argument('--link-only', action='store_true', help='cable console without maintenance or remote updates')
     args = parser.parse_args()
