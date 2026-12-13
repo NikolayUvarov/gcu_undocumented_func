@@ -308,6 +308,82 @@ index 8df0e3f3..47400db7 100644
  		req->complete = rx_handler_dl_image;
  		req->length = rx_bytes_expected(ep);
  	}
+diff --git a/drivers/usb/host/dwc2.c b/drivers/usb/host/dwc2.c
+index 16f21fa9..d79f6cc0 100644
+--- a/drivers/usb/host/dwc2.c
++++ b/drivers/usb/host/dwc2.c
+@@ -28,6 +28,17 @@
+ #include "../common/dwc2_core.h"
+ #include "dwc2.h"
+ 
++/*
++ * MIND (100005-MOB-0044): the POCO C40's board code may change the core's host settings, for a run that tries them
++ * one after another: after the core's set-up (stage 0), after the host's (1), after each root port reset (2).
++ */
++__weak void mind_dwc2_knobs(void *regs, int stage)
++{
++}
++
++/* MIND: the first failed transactions after each start are printed with the channel's registers. */
++static int mind_dwc2_said;
++
+ /* Use only HC channel 0. */
+ #define DWC2_HC_CHANNEL			0
+ 
+@@ -675,6 +686,7 @@ static int dwc_otg_submit_rh_msg_out(struct dwc2_priv *priv,
+ 			clrsetbits_le32(&regs->host_regs.hprt0, HPRT0_W1C_MASK, HPRT0_RST);
+ 			mdelay(50);
+ 			clrbits_le32(&regs->host_regs.hprt0, HPRT0_W1C_MASK | HPRT0_RST);
++			mind_dwc2_knobs(regs, 2);
+ 			break;
+ 
+ 		case USB_PORT_FEAT_POWER:
+@@ -731,8 +743,12 @@ int wait_for_chhltd(struct dwc2_hc_regs *hc_regs, u32 *sub, u8 *toggle)
+ 
+ 	ret = wait_for_bit_le32(&hc_regs->hcint, HCINTMSK_CHHLTD, true,
+ 				2000, false);
+-	if (ret)
++	if (ret) {
++		if (mind_dwc2_said++ < 8)
++			printf("dwc2: the channel did not halt: HCCHAR %08x HCSPLT %08x HCINT %08x\n",
++			       readl(&hc_regs->hcchar), readl(&hc_regs->hcsplt), readl(&hc_regs->hcint));
+ 		return ret;
++	}
+ 
+ 	hcint = readl(&hc_regs->hcint);
+ 	hctsiz = readl(&hc_regs->hctsiz);
+@@ -749,6 +765,9 @@ int wait_for_chhltd(struct dwc2_hc_regs *hc_regs, u32 *sub, u8 *toggle)
+ 		return -EAGAIN;
+ 
+ 	debug("%s: Error (HCINT=%08x)\n", __func__, hcint);
++	if (mind_dwc2_said++ < 8)
++		printf("dwc2: HCINT %08x HCCHAR %08x HCSPLT %08x HCTSIZ %08x\n", hcint, readl(&hc_regs->hcchar),
++		       readl(&hc_regs->hcsplt), hctsiz);
+ 	return -EINVAL;
+ }
+ 
+@@ -1108,17 +1127,21 @@ static int dwc2_init_common(struct udevice *dev, struct dwc2_priv *priv)
+ #endif
+ 
+ 	dwc_otg_core_init(dev);
++	mind_dwc2_knobs(regs, 0);
++	mind_dwc2_said = 0;
+ 
+ 	if (usb_get_dr_mode(dev_ofnode(dev)) == USB_DR_MODE_PERIPHERAL) {
+ 		dev_dbg(dev, "USB device %s dr_mode set to %d. Skipping host_init.\n",
+ 			dev->name, usb_get_dr_mode(dev_ofnode(dev)));
+ 	} else {
+ 		dwc_otg_core_host_init(dev, regs);
++		mind_dwc2_knobs(regs, 1);
+ 	}
+ 
+ 	clrsetbits_le32(&regs->host_regs.hprt0, HPRT0_W1C_MASK, HPRT0_RST);
+ 	mdelay(50);
+ 	clrbits_le32(&regs->host_regs.hprt0, HPRT0_W1C_MASK | HPRT0_RST);
++	mind_dwc2_knobs(regs, 2);
+ 
+ 	for (i = 0; i < MAX_DEVICE; i++) {
+ 		for (j = 0; j < MAX_ENDPOINT; j++) {
 diff --git a/include/fastboot.h b/include/fastboot.h
 index b106d617..041d6b99 100644
 --- a/include/fastboot.h
