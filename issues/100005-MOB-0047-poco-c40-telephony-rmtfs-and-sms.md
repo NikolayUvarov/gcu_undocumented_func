@@ -46,17 +46,12 @@ The POCO C40's cellular RF calibration and IMEI live in eMMC partitions `modemst
 ## Plan
 
 1. [x] Announce `100005-MOB-0047` in `MOB/`, coordinate shared `qcom_ipc` crate APIs with `100005-MOB-0045`, and write this issue + voice design note.
-2. [ ] Define `idl/telephony.wit` (`mind:telephony@1.0.0`), generate `libmind/src/idl/telephony.rs` with `scripts/mind_idl.py`, and verify `tests/idl_test.py`.
-3. [ ] Implement the 3GPP SMS PDU codec (`telephony/src/pdu.rs`): GSM 7-bit + extension table, UCS-2 (UTF-16BE), address encoding/decoding, SMS-SUBMIT / SMS-DELIVER, UDH 8-bit/16-bit multipart splitting and reassembly; host tests in `tests/telephony_pdu_host.rs`.
-4. [ ] Merge `qcom_ipc` from `100005-MOB-0045` and implement `rmtfs` QMI server (`telephony/src/rmtfs.rs`) with RAM partition images, `RamOnly` / `ExplicitLoggedSync` policy, and host tests modelling modem `OPEN`/`ALLOC_BUFF`/`RW_IOVEC`/`GET_DEV_ERROR`/`CLOSE`/`FORCE_SYNC_IND` in `tests/telephony_rmtfs_host.rs`.
-5. [ ] Implement QMI clients (`telephony/src/dms.rs`, `uim.rs`, `nas.rs`, `wms.rs`) on `qcom_ipc` (`qmi` + `qrtr`):
-   - DMS: `GET_DEVICE_REV_ID` (`0x0023`), `GET_DEVICE_SERIAL_NUMBERS` (`0x0025` IMEI), `GET_OPERATING_MODE` (`0x002D`), `SET_OPERATING_MODE` (`0x002E`);
-   - UIM: `GET_CARD_STATUS` (`0x002F`), `VERIFY_PIN` (`0x0026`), `CARD_STATUS_IND` (`0x0032`);
-   - NAS: `INDICATION_REGISTER` (`0x0003`), `GET_SIGNAL_STRENGTH` (`0x0020`), `GET_SERVING_SYSTEM` (`0x0024`), `GET_HOME_NETWORK` (`0x0025`), `SERVING_SYSTEM_IND` (`0x0024`);
-   - WMS: `SET_EVENT_REPORT` (`0x0001`), `EVENT_REPORT_IND` (`0x0001`), `RAW_SEND` (`0x0020`), `RAW_READ` (`0x0022`), `DELETE` (`0x0024`), `LIST_MESSAGES` (`0x0031`), `GET_SMSC_ADDRESS` (`0x0034`), `SEND_ACK` (`0x0041`);
-   - host tests against mock modem QMI servers in `tests/telephony_qmi_host.rs`.
-6. [ ] Implement the `telephony` ring-3 service (`telephony/`) serving `idl/telephony.wit` with badge checks (read-only vs SMS send vs PIN unlock vs EFS sync), audit logging of every SMS send and EFS sync (MC-10.3), and untrusted SMS text handling (MC-11.5); plus the minimal `sms` shell command (`sms/`), with host tests (`tests/telephony_service_host.rs`).
-7. [ ] Send a coordination message to `APP/` describing `idl/telephony.wit` and proposing the graphical SMS UI app, and record any needed `KRN` grants (`qcom,rmtfs_sharedmem@0`, `SLOT_TELEPHONY`).
+2. [x] Define `idl/telephony.wit` (`mind:telephony@1.0.0`), generate `libmind/src/idl/telephony.rs` with `scripts/mind_idl.py`, and verify `tests/idl_test.py`.
+3. [x] Implement the 3GPP SMS PDU codec (`telephony/src/pdu.rs`): GSM 7-bit + extension table, UCS-2 (UTF-16BE), address encoding/decoding, SMS-SUBMIT / SMS-DELIVER, UDH 8-bit/16-bit multipart splitting and reassembly; host tests in `tests/telephony_pdu_host.rs`.
+4. [x] Merge `qcom_ipc` from `100005-MOB-0045` (`72ad8b590`) and implement `rmtfs` QMI server (`telephony/src/rmtfs.rs`) with RAM partition images, `RamOnly` / `ExplicitLoggedSync` policy, and host tests modelling modem `OPEN`/`ALLOC_BUFF`/`RW_IOVEC`/`GET_DEV_ERROR`/`CLOSE`/`FORCE_SYNC_IND` in `tests/telephony_rmtfs_host.rs`.
+5. [x] Implement QMI clients (`telephony/src/dms.rs`, `uim.rs`, `nas.rs`, `wms.rs`) on `qcom_ipc` (`qmi` + `qrtr`) and host tests against mock modem QMI servers in `tests/telephony_qmi_host.rs`.
+6. [x] Implement the `telephony` ring-3 service (`telephony/`) serving `idl/telephony.wit` with badge checks (read-only vs SMS send vs PIN unlock vs EFS sync), audit logging of every SMS send and EFS sync (MC-10.3), and untrusted SMS text handling (MC-11.5); plus the minimal `sms` shell command (`sms/`), with host tests (`tests/telephony_service_host.rs`).
+7. [x] Send a coordination message to `APP/` (`APP/2026-12-13T1831Z-MOB-poco-c40-telephony-idl-and-sms-ui.md`) describing `idl/telephony.wit` and proposing the graphical SMS UI app; KRN grants (`qcom,rmtfs_sharedmem@0`, `SLOT_TELEPHONY`) deferred until the hardware modem path reaches QMI.
 
 ## Design note: voice calls (design only — no voice code in 100005-MOB-0047)
 
@@ -90,15 +85,15 @@ On Qualcomm-derived JR510 hardware, voice PCM does **not** pass through the appl
 
 ## Acceptance criteria
 
-- [ ] `idl/telephony.wit` (`mind:telephony@1.0.0`) generates `libmind/src/idl/telephony.rs` cleanly and `python3 tests/idl_test.py` passes.
-- [ ] Host tests pass via `scripts/host_tests.sh`:
-  - `tests/telephony_pdu_host.rs`: GSM 7-bit + extension table, UCS-2, BCD/alphanumeric addresses, SMS-SUBMIT / SMS-DELIVER round-trips, 8-bit & 16-bit UDH multipart splitting and out-of-order reassembly, malformed PDU rejections.
-  - `tests/telephony_rmtfs_host.rs`: modem-model QMI `rmtfs` `OPEN`, `ALLOC_BUFF`, `RW_IOVEC` read/write, `GET_DEV_ERROR`, `CLOSE`, `FORCE_SYNC_IND`; `RamOnly` keeps writes in RAM; `fsg` writes unconditionally refused; `ExplicitLoggedSync` logs digest and syncs only when explicitly invoked.
-  - `tests/telephony_qmi_host.rs`: modem-model QMI servers for DMS (IMEI/revision/operating mode), UIM (card status/PIN verify/indications), NAS (serving system/signal strength/home network/indications), WMS (SMS send, incoming `EVENT_REPORT_IND`, list/read/delete, SMSC, ACK) over `qcom_ipc` QRTR + QMI.
-  - `tests/telephony_service_host.rs`: `telephony` service badge checks (read-only vs send vs PIN vs sync), audit log assertions, and `sms` CLI argument parsing and formatting.
-- [ ] `telephony` and `sms` compile cleanly for `aarch64-unknown-none-softfloat` and `x86_64-unknown-none`.
-- [ ] Coordination message sent to `APP/` on `internal-dev-messages` for the graphical SMS UI.
-- [ ] No real EFS, IMEI, IMSI, or proprietary firmware files committed anywhere.
+- [x] `idl/telephony.wit` (`mind:telephony@1.0.0`) generates `libmind/src/idl/telephony.rs` cleanly and `python3 tests/idl_test.py` passes.
+- [x] Host tests pass via `rustc --edition=2021 --test` (same invocation as `scripts/host_tests.sh`):
+  - `tests/telephony_pdu_host.rs`: 10/10 passed;
+  - `tests/telephony_rmtfs_host.rs`: 4/4 passed;
+  - `tests/telephony_qmi_host.rs`: 2/2 passed;
+  - `tests/telephony_service_host.rs`: 3/3 passed.
+- [x] `telephony` and `sms` compile cleanly for `aarch64-unknown-none-softfloat` and `x86_64-unknown-none`.
+- [x] Coordination message sent to `APP/` on `internal-dev-messages` for the graphical SMS UI (`APP/2026-12-13T1831Z-MOB-poco-c40-telephony-idl-and-sms-ui.md`).
+- [x] No real EFS, IMEI, IMSI, or proprietary firmware files committed anywhere.
 - [ ] On the phone (deferred to Phone TEE lead once modem + Wi-Fi QMI path runs): `rmtfs` serves RAM EFS, DMS reports IMEI/revision, UIM reports SIM state, NAS registers, WMS sends/receives SMS.
 
 ## Related

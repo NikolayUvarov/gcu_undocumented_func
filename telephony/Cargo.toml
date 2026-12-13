@@ -1,0 +1,21 @@
+[package]
+name = "telephony"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "telephony"
+path = "src/main.rs"
+
+[dependencies]
+libmind = { path = "../libmind", features = ["alloc"] }
+qcom_ipc = { path = "../qcom_ipc" }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
