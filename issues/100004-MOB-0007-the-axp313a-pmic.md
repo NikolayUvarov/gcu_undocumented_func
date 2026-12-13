@@ -57,3 +57,13 @@ On `claude/100004-MOB-0006-sunxi-i2c`, after the bus service (100004-MOB-0006):
 - the AXP803.
 
 The CPU's rail (DCDC2) is to be coordinated with 100004-MOB-0032, the Zero 3's CPU clock. init's grants are [100004-KRN-0366](100004-KRN-0366-the-allwinner-boards-i2c-buses-in-init.md). No board run yet (MC-12.1).
+
+## Progress (2026-12-13): read on the board
+
+- On the Zero 3, release `202612130721` ([evidence](../docs/profile/aarch64-orangepi-zero3/evidence.md)), `axp_pmic` read version 0x4B (AXP313A) and outputs 0x1F.
+- The rails: DCDC1 0.90 V, DCDC2 1.00 V, DCDC3 1.10 V, ALDO1 1.80 V and DLDO1 3.30 V, all on.
+- Each lies within the tree's limits. They are the chip's registers decoded, not a voltmeter's reading.
+- **Left:**
+  - a rail set within limits, with the CPU's rail coordinated with 100004-MOB-0032;
+  - a refused rail shown;
+  - the power key.
