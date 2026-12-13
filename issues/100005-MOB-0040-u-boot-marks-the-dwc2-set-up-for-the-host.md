@@ -12,6 +12,7 @@
 
 - `mind_usb_host_ready()` in `mind_usb.c`: the AHB clock gate (CG_CTL3 bit 2) on, the hrstn and prstn resets released (USB_RST bits 0-1), and the PHY's VBUS-valid override selected and off, as `mind_usb phy host` leaves them.
 - `ft_board_setup` then adds the empty property `mind,usb-host` to `/usb@30740000` and says so on the console.
+- `run-on-phone.sh --swap`: the partitions written and the phone not restarted. The maintainer takes the PC's cable out, puts the OTG adapter in and restarts the phone himself; the script holds the phone's lock and waits for the phone to leave and come back to the stock fastboot.
 - init lends the DWC2 only with the mark (`jr510_nodes::DWC2_HOST_READY`, on DRV-0151's branch). A `--gadget` run leaves the override on, so MIND does not touch the controller then.
 
 ## Acceptance criteria
