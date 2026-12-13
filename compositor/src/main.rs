@@ -22,6 +22,7 @@ use mind::idl::wire;
 use mind::ipc::Endpoint;
 use mind::mem::{Mapping, Pages};
 
+mod compare;
 mod desk;
 mod flip;
 mod second;
@@ -650,19 +651,12 @@ fn main(info: &'static BootInfo) {
             let screen = screen.as_ptr::<u32>();
             let (start, mut written) = (mind::time::monotonic_ns(), 0usize);
             // The visible width of each row only: the stride may be far wider (4096 for 2880 on the MacBook Pro). Pixels
-            // are compared one by one, as a slice comparison is a byte-wise memcmp here (000-KRN-0081).
+            // are compared a u64 at a time (000-KRN-0381), not by a slice comparison, a byte-wise memcmp here (000-KRN-0081).
             // While the task is held its changes go to the shadow only; the framebuffer, far slower to write, is
             // written after the release, so the hold never ends mid-copy (000-KRN-0186).
             for y in 0..info.height {
                 let row = y * info.stride;
-                let mut span = [info.width as u32, 0];
-                for x in 0..info.width {
-                    let pixel = unsafe { core::ptr::read_volatile(screen.add(row + x)) };
-                    if !valid || pixel != unsafe { core::ptr::read(shadow.add(row + x)) } {
-                        unsafe { core::ptr::write(shadow.add(row + x), pixel); }
-                        span = [span[0].min(x as u32), x as u32];
-                    }
-                }
+                let span = unsafe { compare::copy_row(screen.add(row), shadow.add(row), info.width, valid) };
                 unsafe { core::ptr::write(spans.add(y), span); }
             }
             let held_ms = if held { (mind::time::monotonic_ns() - start) / 1_000_000 } else { 0 };
