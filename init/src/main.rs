@@ -1,5 +1,9 @@
 #![no_std]
 #![no_main]
+#[path = "../../common/a733_mmc.rs"]
+mod a733_mmc;
+#[path = "../../common/a733_gmac.rs"]
+mod a733_gmac;
 // init: holds the bootstrap authority (platform privilege) and is the only place with service policy:
 // which boot services start, in which order, and exactly which capabilities each one receives. After boot it keeps
 // each service's capabilities for restarts and gives up the platform privilege (MC-3.12). As the lifecycle owner it
@@ -20,6 +24,10 @@ mod fdt;
 mod dwc3_platform;
 #[path = "../../common/a733_usb.rs"]
 mod a733_usb;
+#[path = "../../common/jr510_nodes.rs"]
+mod jr510_nodes;
+#[path = "../../common/jr510_pmic.rs"]
+mod jr510_pmic;
 mod hardware;
 mod legacy;
 mod safe;
@@ -67,8 +75,11 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the SD slot's controller registers (its device-tree node); read-only unless link.conf says mmc-write",
     "a server endpoint for idl/wlanfm.wit; the Wi-Fi module's SDIO controller registers (the H5's mmc1 node); a reader of data/firmware/",
     "the Zero 3's EMAC registers (its node's page), a DMA region below 4 GiB; init opened its clocks, reset and pins",
+    "the A733 GMAC210 MAC registers; 266240 bytes DMA below 4 GiB; net endpoint; polled",
     "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
+    "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
+    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -154,10 +165,21 @@ const DISPLAY_SECOND_SCREEN: (usize, usize) = (0x100_0000, 0x140_0000);
 // A third screen's pixels in BAR 0, past the second's: 20 MiB, for a second large monitor too (213-KRN-0285, DRV's 213-DRV-0113).
 const DISPLAY_THIRD_SCREEN: (usize, usize) = (0x240_0000, 0x140_0000);
 
+// init's masked write of a node's register, never of a node init never lends (100005-KRN-0361).
+fn node_update(node: usize, offset: usize, mask: u32, value: u32) -> core::result::Result<u32, mind::sys::Error> {
+    if hardware::never_lent(node) { mind::println!("[INIT] NODE {} IS NEVER WRITTEN: REFUSED", node); return Err(mind::sys::Error::Rights); }
+    platform::node_update(node, offset, mask, value)
+}
+
 struct Minted { slots: [usize; SPAWN_GRANTS_MAX], count: usize }
 impl Minted {
     fn new() -> Self { Self { slots: [0; SPAWN_GRANTS_MAX], count: 0 } }
     fn mint(&mut self, kind: usize, a: usize, b: usize) -> Result<usize> {
+        // A node init never lends (100005-KRN-0361: the JR510's eMMC host), whatever asks for it.
+        if matches!(kind, PLATFORM_MMIO | PLATFORM_MMIO_WITH_SHARERS | PLATFORM_NODE_IRQ) && hardware::never_lent(a) {
+            mind::println!("[INIT] NODE {} IS NEVER LENT: REFUSED", a);
+            return Err(Error::Rights);
+        }
         let slot = platform::cap(kind, a, b)?;
         self.slots[self.count] = slot; self.count += 1;
         Ok(slot)
@@ -682,6 +704,15 @@ impl Init {
                 }
             }
         }
+        if unit_name(index) == "a733_gmac" {
+            let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
+            if !bar.is_some_and(hardware::halt_a733_gmac) {
+                self.quarantined[index] = true;
+                mind::println!("[INIT] A733 GMAC RESET DID NOT COMPLETE; DMA RETAINED, NO RESTART");
+                return Err(Error::Other(ERR_BUSY));
+            }
+            mind::println!("[INIT] A733 GMAC DMA STOPPED THROUGH ITS RETAINED MAC GRANT, REUSING BOOT CLOCKS AND PINS");
+        }
         if let Some(slot) = self.dma[index] {
             match mind::mem::Mapping::new(slot) {
                 Ok(mut region) => region.as_mut_slice().fill(0),
@@ -714,21 +745,21 @@ impl Init {
     fn codec_open(&self, again: bool) -> Result<()> {
         use sunxi_codec_setup as codec;
         let (ccu, analog) = (self.nodes.ccu.ok_or(Error::NotFound)?, self.nodes.codec_analog.ok_or(Error::NotFound)?);
-        if again { for (offset, mask, value) in codec::CLOSE { platform::node_update(ccu, offset, mask, value)?; } }
-        for (offset, mask, value) in codec::PLL { platform::node_update(ccu, offset, mask, value)?; }
+        if again { for (offset, mask, value) in codec::CLOSE { node_update(ccu, offset, mask, value)?; } }
+        for (offset, mask, value) in codec::PLL { node_update(ccu, offset, mask, value)?; }
         let mut locked = false;
         for _ in 0..codec::LOCK_READS {
-            if platform::node_update(ccu, codec::PLL_AUDIO_CTRL, 0, 0)? & codec::PLL_LOCK != 0 { locked = true; break; }
+            if node_update(ccu, codec::PLL_AUDIO_CTRL, 0, 0)? & codec::PLL_LOCK != 0 { locked = true; break; }
             mind::time::sleep(1);
         }
         if !locked {
             mind::println!("[INIT] audio_gw: THE H5'S AUDIO PLL DID NOT LOCK IN {} MS: THE CODEC IS NOT OPENED", codec::LOCK_READS);
             return Err(Error::NotFound);
         }
-        for (offset, mask, value) in codec::OPEN { platform::node_update(ccu, offset, mask, value)?; }
+        for (offset, mask, value) in codec::OPEN { node_update(ccu, offset, mask, value)?; }
         for (address, value) in codec::ANALOG {
             let mut read = 0;
-            for (mask, step) in codec::analog_steps(address, value) { read = platform::node_update(analog, 0, mask, step)?; }
+            for (mask, step) in codec::analog_steps(address, value) { read = node_update(analog, 0, mask, step)?; }
             if read & 0xFF != value as u32 { mind::println!("[INIT] audio_gw: ANALOG REGISTER {:#04x} READS {:#04x}, {:#04x} WRITTEN", address, read & 0xFF, value); }
         }
         Ok(())
@@ -751,31 +782,31 @@ impl Init {
         let ccu_node = self.nodes.ccu.ok_or(Error::NotFound)?;
         let write = |w: &ccu::Write| {
             let node = match w.node { ccu::Node::Ccu => Some(ccu_node), ccu::Node::Syscon => self.nodes.syscon };
-            platform::node_update(node.ok_or(Error::NotFound)?, w.offset, w.mask, w.value)
+            node_update(node.ok_or(Error::NotFound)?, w.offset, w.mask, w.value)
         };
         if again { for w in &ccu::STOP { write(w)?; } }
         for (n, w) in ccu::OPEN.iter().enumerate() {
             if n == ccu::WAIT_LOCK_AFTER {
                 let mut locked = false;
                 for _ in 0..10 {
-                    if platform::node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)? & ccu::PLL_LOCK != 0 { locked = true; break; }
+                    if node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)? & ccu::PLL_LOCK != 0 { locked = true; break; }
                     mind::time::sleep(1);
                 }
                 if !locked { mind::println!("[INIT] sunxi_display: PLL_VIDEO0 DID NOT LOCK IN 10 MS: THE DISPLAY IS NOT OPENED"); return Err(Error::NotFound); }
             }
             write(w)?;
         }
-        let video0 = ccu::pll_video_khz(platform::node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)?);
-        ccu::tcon_tv_khz(platform::node_update(ccu_node, ccu::TCON_TV0_CLK, 0, 0)?, video0).ok_or(Error::NotFound)
+        let video0 = ccu::pll_video_khz(node_update(ccu_node, ccu::PLL_VIDEO0, 0, 0)?);
+        ccu::tcon_tv_khz(node_update(ccu_node, ccu::TCON_TV0_CLK, 0, 0)?, video0).ok_or(Error::NotFound)
     }
 
     // The H5's CIR in DRV's order (100004-KRN-0317): its reset, bus and module clocks in the R_PRCM, PL11's function and
     // pull-up in R_PIO, before its page is lent; the IR module clock read back for the driver's `clock=`.
     fn ir_open(&self) -> Result<u32> {
         let at = |block| match block { cir::Block::RCcu => self.nodes.r_ccu, cir::Block::RPins => self.nodes.r_pins };
-        for (block, offset, mask, value) in cir::H5_OPEN { platform::node_update(at(block).ok_or(Error::NotFound)?, offset, mask, value)?; }
+        for (block, offset, mask, value) in cir::H5_OPEN { node_update(at(block).ok_or(Error::NotFound)?, offset, mask, value)?; }
         let (block, offset) = cir::H5_IR_CLOCK;
-        platform::node_update(at(block).ok_or(Error::NotFound)?, offset, 0, 0)
+        node_update(at(block).ok_or(Error::NotFound)?, offset, 0, 0)
     }
 
     // The EMAC's clocks, reset, pins and clock register in DRV's order, each a masked write the kernel makes; `again`
@@ -786,15 +817,54 @@ impl Init {
             .ok_or_else(|| { mind::println!("[INIT] sun8i_emac: MODE {} WITH DELAYS {} AND {} PS: NOT A CLOCK REGISTER'S VALUE", emac.mode.as_str(), emac.tx_ps, emac.rx_ps); Error::NotFound })?;
         let stop = again.then_some(emac_setup::H616_EMAC0_STOP);
         for (block, offset, mask, value) in stop.into_iter().chain(emac_setup::H616_EMAC0) {
-            platform::node_update(at(block).ok_or(Error::NotFound)?, offset, mask, value)?;
+            node_update(at(block).ok_or(Error::NotFound)?, offset, mask, value)?;
         }
         let (block, offset, mask) = emac_setup::SYSCON_EMAC;
-        platform::node_update(at(block).ok_or(Error::NotFound)?, offset, mask, bits)
+        node_update(at(block).ok_or(Error::NotFound)?, offset, mask, bits)
+    }
+
+    fn gmac_write(&self, w: a733_gmac::Write) -> Result<()> {
+        let b = self.nodes.a733_gmac.ok_or(Error::NotFound)?;
+        let node = match w.block { a733_gmac::Block::Ccu => b.ccu, a733_gmac::Block::Pins => b.pins };
+        let actual = node_update(node, w.offset, w.mask, w.value)?;
+        if actual & w.verify != w.value & w.verify {
+            mind::println!("[INIT] A733 GMAC SETUP +{:#X}: READBACK {:#X}, EXPECTED {:#X}/{:#X}", w.offset, actual, w.value, w.verify);
+            return Err(Error::Other(ERR_BUSY));
+        }
+        Ok(())
+    }
+
+    fn gmac_open(&self) -> Result<()> {
+        let b = self.nodes.a733_gmac.ok_or(Error::NotFound)?;
+        let pll = node_update(b.ccu, 0x20, 0, 0)?;
+        if pll != 0xf9004a00 {
+            mind::println!("[INIT] A733 GMAC PLL-PERI0 REFUSED: {:#X}, EXPECTED QUALIFIED 0xF9004A00", pll);
+            return Err(Error::NotFound);
+        }
+        a733_gmac::setup(|w| self.gmac_write(w), || { mind::time::sleep(1); }, || {
+            // Never a node init never lends or writes (100005-KRN-0361).
+            if hardware::never_lent(b.mac) { return Err(Error::Rights); }
+            let slot = platform::cap(PLATFORM_MMIO, b.mac, 1)?;
+            // The mapping ends before the temporary capability is dropped, including on a readback error.
+            let configured = mind::dev::Mmio::map(slot).and_then(|regs| {
+                for (offset, mask, value) in a733_gmac::SYSCFG {
+                    let old = regs.read32(offset);
+                    let new = (old & !mask) | (value & mask);
+                    regs.write32(offset, new);
+                    let actual = regs.read32(offset);
+                    mind::println!("[INIT] A733 GMAC SYSCFG +{:#X}: {:#X} -> {:#X}, READBACK {:#X}", offset, old, new, actual);
+                    if actual & mask != new & mask { return Err(Error::Other(ERR_BUSY)); }
+                }
+                Ok(())
+            });
+            ipc::drop_cap(slot)?;
+            configured
+        })
     }
 
     fn wired_cards(&self) -> [Option<&'static str>; 2] {
         let mut result = [None; 2]; let mut count = 0;
-        for name in ["virtio_net", "virtio_net#1", "rtl8168", "rtl8168#1", "sun8i_emac"] {
+        for name in ["virtio_net", "virtio_net#1", "rtl8168", "rtl8168#1", "sun8i_emac", "a733_gmac"] {
             if self.plans[Self::index(name).unwrap()].is_some() && count < result.len() { result[count] = Some(name); count += 1; }
         }
         result
@@ -869,13 +939,14 @@ impl Init {
     // Running, or prepared: its clients answer ERR_PEER until `svc start` starts it.
     fn present(&self, name: &str) -> bool { let index = service_index(name); self.running(index) || self.prepared(index) }
 
-    // Makes `dir` on the boot volume if it is missing, through a client with `badge` that init drops at once.
+    // Makes `dir` on the named volume if it is missing, through a client with `badge` that init drops at once.
     fn make_dir(&mut self, badge: u16, dir: &str) -> Result<()> {
         let client = ipc::mint_badged(self.keeper("vfs_server")?, CLIENT, badge)?;
         let files = Endpoint(client);
         let made = (|| -> Result<()> {
-            let root = vfs::root(files, "")?.map_err(|_| Error::NotFound)?;
-            let dir = vfs::open_dir(files, root, dir, true);
+            let (volume, path) = mind::fs::split(dir);
+            let root = vfs::root(files, volume)?.map_err(|_| Error::NotFound)?;
+            let dir = vfs::open_dir(files, root, path, true);
             let _ = vfs::close(files, root);
             let _ = vfs::close(files, dir?.map_err(|_| Error::Rights)?);
             Ok(())
@@ -1334,16 +1405,66 @@ impl Init {
             }
             // The Allwinner SD slot (100004-KRN-0299, for 100004-MOB-0005): the first sunxi MMC node's registers, its compatible
             // string, and `ro` until link.conf has `mmc-write`, as no board has yet read its card through this driver.
+            // The POCO C40's microSD host (100005-KRN-0361, for DRV's 100005-DRV-0146, which drives it in this image): its
+            // one page, bound on its exact tuple and lent alone (jr510_nodes), never the eMMC host's; polled, PIO, no line.
+            // U-Boot has set its clock, gates, reset, pins and supplies; init lends none of top_crg, hblk or the pins.
             "sunxi_mmc" => {
-                let (node, compatible) = self.nodes.mmc.ok_or(Error::NotFound)?;
+                let (node, compatible) = match (self.nodes.mmc, self.nodes.jr510.sd_host) {
+                    (Some(found), _) => found,
+                    (None, Some(node)) => (node, "jlq,sdhci-jlq reg=0x34456000"),
+                    (None, None) => return Err(Error::NotFound),
+                };
+                if let Some(binding) = self.nodes.a733_mmc {
+                    let read = |at, offset| node_update(at, offset, 0, 0);
+                    let clock = read(binding.ccu, a733_mmc::CLOCK)?;
+                    let gate = read(binding.ccu, a733_mmc::GATE)?;
+                    let mux = read(binding.pins, a733_mmc::PF_MUX)?;
+                    let pull = read(binding.pins, a733_mmc::PF_PULL)?;
+                    let power = read(binding.pins, a733_mmc::PF_POWER)?;
+                    if let Err(why) = a733_mmc::retained(clock, gate, mux, pull, power) {
+                        mind::println!("[INIT] sunxi_mmc: A733 HANDOFF REFUSED: {}", why);
+                        return Err(Error::NotFound);
+                    }
+                }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, compatible);
+                if self.nodes.a733_mmc.is_some() { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" {}", a733_mmc::PROFILE)); }
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
+            }
+            // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
+            // the exact tuple: its core, its read-write channels and execution environment 0's observer channels. The
+            // interrupt and configuration ranges are lent to no one (it polls; the table keeps four ranges). Its clients
+            // get only endpoints badged for their registers (common/jr510_pmic.rs).
+            "spmi_pmic" => {
+                let node = self.nodes.jr510.spmi.ok_or(Error::NotFound)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, jr510_nodes::SPMI_CORE)?, 0);
+                grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, node, jr510_nodes::SPMI_CHANNELS)?, 0);
+                let observer = minted.mint(PLATFORM_MMIO, node, jr510_nodes::SPMI_OBSERVER)?;
+                grants.add(SLOT_IRQ, minted.window(observer, jr510_nodes::SPMI_OBSERVER_EE0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, jr510_nodes::SPMI.compatible[0]);
+            }
+            // The POCO C40's keys (100005-KRN-0361, for DRV's 100005-DRV-0144): spmi_pmic's client badged for the PON block
+            // and GPIO 5, read only; the input privilege, as a keyboard's. It polls: no line, no register of its own.
+            "pmic_keys" => {
+                if !self.running(service_index("spmi_pmic")) { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, self.badged(&mut minted, "spmi_pmic", jr510_pmic::BADGE_KEYS)?, CLIENT);
+                grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                let _ = core::fmt::Write::write_str(&mut args, "qcom,spmi-pmic-arb slave=0 pon=0x800 vol-up=5");
             }
             // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's
             // clock register opened by the kernel's masked writes, from the tree and DRV's list; then its page, a DMA region
             // (the arena's, below 4 GiB; uncached on a tree without dma-coherent) and the tree's PHY, mode and address.
+            "a733_gmac" => {
+                let b = self.nodes.a733_gmac.ok_or(Error::NotFound)?;
+                self.gmac_open()?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.mac, 0)?, 0);
+                grants.copy(SLOT_MEM, self.dma(index, a733_gmac::DMA_BYTES)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL | CAP_BADGE);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} phy=1 mode=rgmii tx=12 rx=10", a733_gmac::PROFILE));
+                if let Some(m) = b.address { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5])); }
+            }
             "sun8i_emac" => {
                 let node = self.nodes.emac.ok_or(Error::NotFound)?;
                 let emac = self.emac_tree()?;
@@ -1364,7 +1485,7 @@ impl Init {
                 // (100004-KRN-0310); refused, the driver runs at U-Boot's 200 kHz and says so.
                 if let Some(ccu) = self.nodes.ccu {
                     let (offset, mask, value) = mind::nodes::H5_MMC1_CLOCK;
-                    if let Err(e) = platform::node_update(ccu, offset, mask, value) { mind::println!("[INIT] bcm_fmac: SDMMC1_CLK_REG NOT SET ({:?}): U-BOOT'S CLOCK", e); }
+                    if let Err(e) = node_update(ccu, offset, mask, value) { mind::println!("[INIT] bcm_fmac: SDMMC1_CLK_REG NOT SET ({:?}): U-BOOT'S CLOCK", e); }
                 }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "bcm_fmac")?, ALL);
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
@@ -1948,6 +2069,11 @@ impl Init {
             "compositor" => Quota { memory_mib: (HEAP_MAX_BYTES >> 20) as u16 + 3 * self.screen_mib + if self.flip_bytes().is_some() { mind::nodes::FLIP_BUFFERS as u16 * self.screen_mib } else { 0 }, ..Quota::default() },
             _ => Quota::default(),
         };
+        if self.live() {
+            if let Some((_, dir)) = private_dir_of(name, true) {
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" state={}", dir));
+            }
+        }
         let mut kept = ([0u8; ARGS_KEPT], args.as_str().len());
         kept.0[..kept.1].copy_from_slice(args.as_str().as_bytes());
         Ok((Plan { grants, flags, quota, args: kept }, minted))
@@ -1981,8 +2107,12 @@ impl Init {
         }
         // Files confined to a directory: a scope ends with the task that took it up, so each start gets new ones
         // (750-KRN-0120): link's data/link/, the Effector services' private directories and the owner's data/effector/.
-        if let Some((badge, dir)) = private_dir_of(name) {
-            if let Err(error) = self.make_dir(badge, dir) { mind::println!("[INIT] {}: {} NOT MADE ({:?})", name, dir, error); }
+        if let Some((badge, dir)) = private_dir_of(name, self.live()) {
+            match self.make_dir(badge, dir) {
+                Err(error) => mind::println!("[INIT] {}: {} NOT MADE ({:?})", name, dir, error),
+                Ok(()) if self.live() => mind::println!("[INIT] {}: PRIVATE VOLATILE STATE {}", name, dir),
+                Ok(()) => {}
+            }
         }
         let (mut scopes, mut taken) = ([0usize; 3], 0);
         for &(child, badge, dir, writable, make) in scopes_of(name) {
@@ -2811,6 +2941,17 @@ impl Init {
         if on && present == 0 { mind::println!("[INIT] A MODE IS ON, BUT THIS BUILD HAS NO EFFECTOR SERVICES (750-KRN-0119)"); }
     }
 
+    // On the POCO C40, the reboot reason "bootloader" before a restart, so that its bootloader opens fastboot, the phone's
+    // way back without hands (100005-KRN-0361, 100005-MOB-0029): through spmi_pmic's client badged for that register and
+    // that value alone, which init holds only here.
+    fn reboot_reason(&mut self) {
+        if !self.running(service_index("spmi_pmic")) { return; }
+        let Ok(client) = self.keeper("spmi_pmic").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, jr510_pmic::BADGE_REBOOT_REASON).map_err(Into::into)) else { return };
+        let written = mind::idl::pmic::write(Endpoint(client), 0, jr510_pmic::REBOOT_REASON, jr510_pmic::REBOOT_BOOTLOADER);
+        mind::println!("[INIT] THE PHONE'S REBOOT REASON SET TO BOOTLOADER (FASTBOOT NEXT): {:?}", written);
+        let _ = ipc::drop_cap(client);
+    }
+
     // A restart of the machine the updater asked for, or a power-off by the power button (000-KRN-0216): what the
     // volumes cache is written, the services stop in reverse start order (their devices quiesced), then the reset or S5
     // through the restart privilege; the kernel clears the run's mark there, so the next boot is no safe start.
@@ -2818,6 +2959,7 @@ impl Init {
 
     fn down(&mut self, off: bool) -> ! {
         mind::println!("[INIT] {} THE MACHINE: THE VOLUMES WRITTEN, THE SERVICES STOPPED", if off { "TURNING OFF" } else { "RESTARTING" });
+        if !off { self.reboot_reason(); }
         // The services that asked are told together and waited for once, before anything stops (750-KRN-0194).
         let (mut told, mut told_count) = ([0usize; UNITS], 0);
         for index in 1..UNITS {
@@ -2951,12 +3093,12 @@ fn scopes_of(name: &str) -> &'static [(usize, u16, &'static str, bool, bool)] {
     }
 }
 
-// A service's private directory in the boot volume's `system/` and the badge that alone opens it (351-NET-0005): its
+// A service's private directory in `system/` (on RAM for Live) and the badge that alone opens it (351-NET-0005): its
 // SLOT_VFS client carries the badge; init makes the directory before each start, as the service does not.
-fn private_dir_of(name: &str) -> Option<(u16, &'static str)> {
+fn private_dir_of(name: &str, live: bool) -> Option<(u16, &'static str)> {
     match name {
-        "effector" => Some((mind::fs::BADGE_EFFECTOR, mind::effector::SESSION_DIR)),
-        "effector_gw" => Some((mind::fs::BADGE_EFFECTOR_GW, mind::effector::GATEWAY_DIR)),
+        "effector" => Some((mind::fs::BADGE_EFFECTOR, if live { "ram:system/effector" } else { mind::effector::SESSION_DIR })),
+        "effector_gw" => Some((mind::fs::BADGE_EFFECTOR_GW, if live { "ram:system/effector_gw" } else { mind::effector::GATEWAY_DIR })),
         _ => None,
     }
 }

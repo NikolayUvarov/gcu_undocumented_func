@@ -47,7 +47,7 @@ impl Sectors for Image {
 
 // The zone of `path` from the boot root a client with `badge` gets (the user's badge: the writable boot root).
 fn zone(path: &str, badge: u16, inactive: Option<&str>) -> Zone {
-    let root = if badge == BADGE_USER { Zone::BootRoot } else { Zone::BootReadOnly };
+    let root = Zone::root("", badge == BADGE_USER);
     path.split('/').fold(root, |zone, name| zone.below(name, badge, inactive))
 }
 
@@ -71,6 +71,42 @@ fn each_effector_service_writes_its_own_private_directory_alone() {
     }
     // The rest of the boot volume is only read, data/ included.
     assert_eq!(zone("data/effector", BADGE_EFFECTOR, None), Zone::ReadOnly);
+}
+
+#[test]
+fn ram_system_restricts_user_and_service_paths() {
+    let root = |badge| Zone::root("ram", badge == BADGE_USER);
+    for badge in [BADGE_USER, BADGE_READER, APP, BADGE_EFFECTOR, BADGE_EFFECTOR_GW] {
+        let system = root(badge).below("SyStEm", badge, None);
+        for (dir, owner) in [("Effector", BADGE_EFFECTOR), ("EFFECTOR_GW", BADGE_EFFECTOR_GW)] {
+            let want = if badge == owner { Zone::Writable } else { Zone::Hidden };
+            assert_eq!(system.visible(dir, badge), badge == owner);
+            assert_eq!(system.below(dir, badge, None), want);
+            assert_eq!(system.below(dir, badge, None).below("machine", badge, None), want);
+        }
+        assert_eq!(system.below("unknown", badge, None), Zone::Hidden);
+        assert!(!system.visible("unknown", badge));
+        let ordinary = if badge == BADGE_USER { Zone::Writable } else { Zone::ReadOnly };
+        assert_eq!(root(badge).below("link", badge, None).below("system", badge, None), ordinary);
+    }
+}
+
+#[test]
+fn ram_scopes_preserve_the_boundary_and_never_amplify_access() {
+    let scoped = 0x9000;
+    for writable in [false, true] {
+        let root = Zone::root("ram", true).scope(writable);
+        let system = root.below("system", scoped, None);
+        assert_eq!(system, Zone::RamSystem);
+        assert_eq!(system.scope(true).below("effector", scoped, None), Zone::Hidden);
+        assert!(!system.scope(false).visible("effector_gw", scoped));
+        assert_eq!(root.below("file", scoped, None), if writable { Zone::Writable } else { Zone::ReadOnly });
+        assert_eq!(Zone::root("ram", false).scope(writable).below("file", scoped, None), Zone::ReadOnly);
+    }
+    assert_eq!(Zone::root("", true).scope(true), Zone::BootReadOnly);
+    assert_eq!(Zone::root("models", true), Zone::ReadOnly);
+    assert_eq!(Zone::root("log", true), Zone::Writable);
+    assert!(Zone::System.visible("keystore", BADGE_USER));
 }
 
 // 111-KRN-0206: the network time's floor, in system/timed, which its badge alone opens; no other badge, the user's

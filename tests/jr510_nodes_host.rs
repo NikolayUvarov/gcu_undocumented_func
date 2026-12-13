@@ -1,0 +1,161 @@
+//! The POCO C40's nodes init may lend (100005-KRN-0361): each bound only on its exact tuple (the root's compatible, the
+//! node's compatible, its ranges, `status = "okay"`), anything else refused with its reason; the eMMC host's page never
+//! lent, on any board and whatever names it. Synthetic trees, not the phone's (MC-12.1).
+#![allow(dead_code)]
+#[path = "../common/abi.rs"] mod abi;
+#[path = "../common/fdt.rs"] mod fdt;
+#[path = "../common/nodes.rs"] mod nodes;
+#[path = "../common/jr510_nodes.rs"] mod jr510;
+#[derive(Default)]
+struct Writer { structure: Vec<u8>, strings: Vec<u8>, reservations: Vec<(u64, u64)> }
+impl Writer {
+    fn word(&mut self, w: u32) { self.structure.extend_from_slice(&w.to_be_bytes()); }
+    fn pad(&mut self) { while self.structure.len() % 4 != 0 { self.structure.push(0); } }
+    fn begin(&mut self, name: &str) -> &mut Self { self.word(1); self.structure.extend_from_slice(name.as_bytes()); self.structure.push(0); self.pad(); self }
+    fn end(&mut self) -> &mut Self { self.word(2); self }
+    fn prop(&mut self, name: &str, value: &[u8]) -> &mut Self {
+        let offset = self.strings.len() as u32;
+        self.strings.extend_from_slice(name.as_bytes());
+        self.strings.push(0);
+        self.word(3); self.word(value.len() as u32); self.word(offset);
+        self.structure.extend_from_slice(value); self.pad(); self
+    }
+    fn cells(&mut self, name: &str, cells: &[u32]) -> &mut Self { let v: Vec<u8> = cells.iter().flat_map(|c| c.to_be_bytes()).collect(); self.prop(name, &v) }
+    fn text(&mut self, name: &str, text: &str) -> &mut Self { let mut v = text.as_bytes().to_vec(); v.push(0); self.prop(name, &v) }
+    fn finish(&mut self) -> Vec<u8> {
+        self.word(9);
+        let rsv_at = 40usize;
+        let mut rsv: Vec<u8> = self.reservations.iter().flat_map(|&(a, s)| a.to_be_bytes().into_iter().chain(s.to_be_bytes())).collect();
+        rsv.extend_from_slice(&[0; 16]);
+        let struct_at = rsv_at + rsv.len();
+        let strings_at = struct_at + self.structure.len();
+        let total = strings_at + self.strings.len();
+        let mut blob = Vec::new();
+        for w in [0xd00d_feed, total as u32, struct_at as u32, strings_at as u32, rsv_at as u32, 17, 16, 0, self.strings.len() as u32, self.structure.len() as u32] { blob.extend_from_slice(&u32::to_be_bytes(w)); }
+        blob.extend_from_slice(&rsv);
+        blob.extend_from_slice(&self.structure);
+        blob.extend_from_slice(&self.strings);
+        blob
+    }
+}
+
+
+/// A node of a synthetic tree: its name, compatible strings (NUL-separated), ranges and status (None: no property).
+#[derive(Clone)]
+struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str> }
+fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay") } }
+
+const ROOT: &str = "xiaomi,frost\0jlq,jr510";
+fn sd() -> N { n("mmc@34456000", "jlq,sdhci-jlq", &[(0x34456000, 0x1000)]) }
+fn dwc2() -> N { n("usb@30740000", "jlq,dwc2-usb\0snps,dwc2", &[(0x30740000, 0x40000)]) }
+fn spmi() -> N { n("spmi@21c40000", "qcom,spmi-pmic-arb", &[(0x21c40000, 0x1100), (0x21e00000, 0x2000000), (0x23e00000, 0x100000), (0x23f00000, 0xa0000), (0x21c0a000, 0x26000)]) }
+fn uart() -> N { n("serial@3450f000", "snps,dw-apb-uart\0ns16550a", &[(0x3450f000, 0x1000)]) }
+
+fn tree(root: &str, nodes: &[N]) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.begin("").text("compatible", root).cells("#address-cells", &[2]).cells("#size-cells", &[2]);
+    for node in nodes {
+        w.begin(node.name).text("compatible", node.compatible);
+        let cells: Vec<u32> = node.ranges.iter().flat_map(|&(a, s)| [(a >> 32) as u32, a as u32, (s >> 32) as u32, s as u32]).collect();
+        w.cells("reg", &cells);
+        if let Some(status) = node.status { w.text("status", status); }
+        // The arbiter's SPMI children: addresses on its bus, never the CPU's (no `ranges`), so not in the table.
+        if node.compatible == "qcom,spmi-pmic-arb" {
+            w.cells("#address-cells", &[2]).cells("#size-cells", &[0]);
+            w.begin("pmic@0").text("compatible", "qcom,pm6125\0qcom,spmi-pmic").cells("reg", &[0, 0]).end();
+        }
+        w.end();
+    }
+    w.end(); w.finish()
+}
+
+fn discover(blob: &[u8]) -> jr510::Nodes {
+    let tree = fdt::Tree::open(blob).unwrap();
+    let mut table = nodes::Nodes::new();
+    fdt::devices(&tree, |d| { table.add(d.compatible, if d.more { abi::NODE_MORE } else { 0 }, &d.regs[..d.reg_count], &[]); });
+    jr510::find(&tree, table.as_bytes())
+}
+
+fn refusals(n: &jr510::Nodes) -> Vec<(usize, jr510::Refusal)> { n.refused.iter().flatten().copied().collect() }
+use jr510::Refusal::*;
+
+#[test]
+fn the_phones_tree_binds_its_three_nodes() {
+    let n = discover(&tree(ROOT, &[uart(), spmi(), dwc2(), sd()]));
+    assert_eq!((n.spmi, n.dwc2, n.sd_host), (Some(1), Some(2), Some(3)));
+    assert_eq!((n.never, n.refused_count), (0, 0));
+}
+
+#[test]
+fn the_emmc_host_is_never_lent_whatever_names_it() {
+    // Its own compatible, another, one sharing its page, one reaching into it: each refused and never lent, on any root.
+    for root in [ROOT, "other,board"] {
+        for emmc in [n("mmc@34458000", "jlq,sdhci-jlq", &[(0x34458000, 0x1000)]), n("x@34458000", "vendor,anything", &[(0x34458000, 0x4)]),
+                     n("y@34458800", "vendor,neighbour", &[(0x34458800, 0x100)]), n("z@34457000", "vendor,wide", &[(0x34457000, 0x1001)]),
+                     n("w@10000", "vendor,second-range", &[(0x10000, 0x1000), (0x34458ffc, 4)])] {
+            let found = discover(&tree(root, &[uart(), emmc, sd()]));
+            assert!(found.never_lent(1), "{root}");
+            assert!(!found.never_lent(0) && !found.never_lent(2));
+            assert_eq!(refusals(&found)[0], (1, Emmc));
+        }
+    }
+    // A "microSD host" over the eMMC host's page binds nothing.
+    let found = discover(&tree(ROOT, &[n("mmc@34458000", "jlq,sdhci-jlq", &[(0x34458000, 0x1000)])]));
+    assert_eq!((found.sd_host, refusals(&found)), (None, vec![(0, Emmc)]));
+    // The page before and the page after are not the eMMC host's.
+    let found = discover(&tree(ROOT, &[n("a@34457000", "vendor,a", &[(0x34457000, 0x1000)]), n("b@34459000", "vendor,b", &[(0x34459000, 0x1000)])]));
+    assert_eq!((found.never, found.refused_count), (0, 0));
+}
+
+#[test]
+fn a_foreign_root_binds_nothing() {
+    let found = discover(&tree("xiaomi,frost", &[spmi(), dwc2(), sd()]));
+    assert_eq!((found.spmi, found.dwc2, found.sd_host), (None, None, None));
+    assert_eq!(refusals(&found), vec![(0, Board), (1, Board), (2, Board)]);
+    let found = discover(&tree("other,board", &[sd()]));
+    assert_eq!(refusals(&found), vec![(0, Board)]);
+}
+
+#[test]
+fn a_malformed_node_is_refused_with_its_reason() {
+    let mut wide = sd(); wide.ranges = vec![(0x34456000, 0x2000)];
+    let mut moved = dwc2(); moved.ranges = vec![(0x30750000, 0x40000)];
+    let mut more = sd(); more.compatible = "jlq,sdhci-jlq\0snps,dwcmshc";
+    let mut only = dwc2(); only.compatible = "jlq,dwc2-usb";
+    let mut unsaid = spmi(); unsaid.status = None;
+    let mut ok = sd(); ok.status = Some("ok");
+    let mut four = spmi(); four.ranges.pop();
+    let mut cnfg = spmi(); cnfg.ranges[4] = (0x21c0b000, 0x26000);
+    for (node, why) in [(wide, Ranges), (moved, Ranges), (more, Compatible), (only, Compatible), (unsaid, Status), (ok, Status), (four, Ranges), (cnfg, Ranges)] {
+        let found = discover(&tree(ROOT, &[node]));
+        assert_eq!((found.sd_host, found.dwc2, found.spmi), (None, None, None));
+        assert_eq!(refusals(&found), vec![(0, why)]);
+    }
+    // A disabled node is not in the table at all: nothing bound, nothing to refuse.
+    let mut off = sd(); off.status = Some("disabled");
+    let found = discover(&tree(ROOT, &[off]));
+    assert_eq!((found.sd_host, found.refused_count), (None, 0));
+}
+
+#[test]
+fn the_microsd_hosts_page_is_lent_alone() {
+    let found = discover(&tree(ROOT, &[sd(), n("x@34456800", "vendor,neighbour", &[(0x34456800, 0x100)])]));
+    assert_eq!((found.sd_host, refusals(&found)), (None, vec![(0, Neighbour)]));
+    let found = discover(&tree(ROOT, &[sd(), n("x@34455000", "vendor,below", &[(0x34455000, 0x1000)])]));
+    assert_eq!((found.sd_host, found.refused_count), (Some(0), 0));
+}
+
+#[test]
+fn a_second_node_of_a_kind_is_refused() {
+    let found = discover(&tree(ROOT, &[dwc2(), n("usb@30740001", "jlq,dwc2-usb\0snps,dwc2", &[(0x30740000, 0x40000)])]));
+    assert_eq!(found.dwc2, Some(0));
+    assert_eq!(refusals(&found), vec![(1, Second)]);
+}
+
+#[test]
+fn the_arbiters_ranges_are_its_four_kept() {
+    assert_eq!(jr510::SPMI.ranges[jr510::SPMI_OBSERVER], (0x23e00000, 0x100000));
+    assert_eq!(jr510::SPMI_OBSERVER_EE0, (0, 512 * 0x80));
+    let found = discover(&tree(ROOT, &[spmi()]));
+    assert_eq!(found.spmi, Some(0));
+}

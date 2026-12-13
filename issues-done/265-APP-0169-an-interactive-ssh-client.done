@@ -30,7 +30,7 @@ The SSH service logs in as the device and reads files over SFTP. Nothing gives t
   - `docs/tools/README.md` (both languages);
   - the shell's `help`.
 
-  The bound of [000-KRN-0339](../issues/000-KRN-0339-the-loaders-list-holds-every-program.md) is checked as for `telnet`.
+  The bound of [000-KRN-0339](000-KRN-0339-the-loaders-list-holds-every-program.done) is checked as for `telnet`.
 
 ## Acceptance criteria
 

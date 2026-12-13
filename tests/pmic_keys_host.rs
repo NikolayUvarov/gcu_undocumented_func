@@ -1,0 +1,129 @@
+//! pmic_keys (100005-DRV-0144): the PON block's real-time status and a PMIC GPIO as the POCO C40's PM6125 has them
+//! (Xiaomi's frost tree), then the keys: their decoding, a glitch, a press, a held volume key's repeats, power's short
+//! and long press, a key not read, init's arguments and the event words. The arbiter's model moved to
+//! tests/spmi_pmic_host.rs with the arbiter (100005-MOB-0030); the keys' badge is checked there. Not the phone (MC-12.1).
+#![allow(dead_code)]
+#[path = "../common/abi.rs"]
+mod abi;
+#[path = "../pmic_keys/src/args.rs"]
+mod args;
+#[path = "../pmic_keys/src/keys.rs"]
+mod keys;
+#[path = "../libmind/src/keys.rs"]
+mod mind_keys;
+
+use keys::{Key, Keys, Out, Sample};
+
+#[test]
+fn the_pmics_blocks_are_where_the_frost_tree_puts_them() {
+    assert_eq!(keys::gpio(1), 0xC000);
+    assert_eq!(keys::gpio(5), 0xC400);
+    assert_eq!((keys::PON_RT_STS, keys::PON_POWER, keys::PON_RESIN), (0x10, 1, 2));
+    assert_eq!((keys::GPIO_RT_STS, keys::GPIO_MODE_CTL, keys::GPIO_DIG_PULL_CTL, keys::GPIO_EN_CTL), (0x10, 0x40, 0x42, 0x46));
+    // LV/MV GPIOs keep the direction in bits 1:0, the older ones in 6:4; the block must be enabled.
+    assert!(keys::gpio_reads(0x10, 0x00, 0x80));
+    assert!(keys::gpio_reads(0x11, 0x02, 0x80));
+    assert!(!keys::gpio_reads(0x10, 0x01, 0x80)); // an output
+    assert!(!keys::gpio_reads(0x10, 0x00, 0x00)); // disabled
+    assert!(keys::gpio_reads(0x09, 0x00, 0x80));
+    assert!(!keys::gpio_reads(0x09, 0x10, 0x80));
+    assert!(keys::gpio_reads(0x09, 0x20, 0x80));
+}
+
+#[test]
+fn a_sample_reads_the_pon_status_and_the_line() {
+    assert_eq!(Sample::from(Some(0), Some(1)), Sample { power: Some(false), down: Some(false), up: Some(false) });
+    assert_eq!(Sample::from(Some(1), Some(0)), Sample { power: Some(true), down: Some(false), up: Some(true) });
+    assert_eq!(Sample::from(Some(2), None), Sample { power: Some(false), down: Some(true), up: None });
+    assert_eq!(Sample::from(None, Some(1)), Sample { power: None, down: None, up: Some(false) });
+    // Other bits of RT_STS are not the keys'.
+    assert_eq!(Sample::from(Some(0xFC), Some(0xFE)), Sample { power: Some(false), down: Some(false), up: Some(true) });
+}
+
+fn run(keys: &mut Keys, polls: &[(Sample, u64)]) -> Vec<(u64, Out)> {
+    let mut outs = vec![];
+    for &(sample, now) in polls { keys.poll(sample, now, &mut |o| outs.push((now, o))); }
+    outs
+}
+
+fn idle() -> Sample { Sample::from(Some(0), Some(1)) }
+fn up_pressed() -> Sample { Sample::from(Some(0), Some(0)) }
+
+#[test]
+fn a_glitch_of_one_poll_is_no_press() {
+    let mut keys = Keys::new();
+    let outs = run(&mut keys, &[(idle(), 0), (up_pressed(), 20), (idle(), 40), (idle(), 60), (Sample::from(Some(2), Some(1)), 80), (idle(), 100)]);
+    assert!(outs.is_empty(), "{:?}", outs);
+    assert!(!keys.held(Key::VolumeUp));
+}
+
+#[test]
+fn a_held_volume_key_repeats_and_is_released() {
+    let mut keys = Keys::new();
+    let mut polls = vec![(idle(), 0)];
+    for t in (20..=1000).step_by(20) { polls.push((up_pressed(), t)); }
+    polls.push((idle(), 1020));
+    polls.push((idle(), 1040));
+    let outs = run(&mut keys, &polls);
+    // Pressed at the second poll (40 ms), again 500 ms later, then every 150 ms, released at the second idle poll.
+    let at: Vec<u64> = outs.iter().map(|(t, _)| *t).collect();
+    assert_eq!(at, vec![40, 540, 700, 860, 1040]);
+    assert!(outs[..4].iter().all(|(_, o)| *o == Out::Volume(Key::VolumeUp, true)));
+    assert_eq!(outs[4].1, Out::Volume(Key::VolumeUp, false));
+}
+
+#[test]
+fn volume_down_is_pons_resin() {
+    let mut keys = Keys::new();
+    let down = Sample::from(Some(keys::PON_RESIN), Some(1));
+    let outs = run(&mut keys, &[(down, 0), (down, 20), (idle(), 40), (idle(), 60)]);
+    assert_eq!(outs, vec![(20, Out::Volume(Key::VolumeDown, true)), (60, Out::Volume(Key::VolumeDown, false))]);
+}
+
+#[test]
+fn power_briefly_is_attention_and_long_is_only_said() {
+    let power = Sample::from(Some(keys::PON_POWER), Some(1));
+    let mut keys = Keys::new();
+    let outs = run(&mut keys, &[(power, 0), (power, 20), (power, 300), (idle(), 320), (idle(), 340)]);
+    assert_eq!(outs, vec![(20, Out::PowerDown), (340, Out::Attention)]);
+    let mut keys = Keys::new();
+    let mut polls = vec![(power, 0)];
+    for t in (20..=3000).step_by(20) { polls.push((power, t)); }
+    polls.extend([(idle(), 3020), (idle(), 3040)]);
+    let outs = run(&mut keys, &polls);
+    assert_eq!(outs, vec![(20, Out::PowerDown), (2020, Out::PowerHeld)]);
+}
+
+#[test]
+fn a_key_not_read_keeps_its_state() {
+    let mut keys = Keys::new();
+    let none = Sample { power: Some(false), down: Some(false), up: None };
+    let outs = run(&mut keys, &[(up_pressed(), 0), (up_pressed(), 20), (none, 40), (none, 60), (up_pressed(), 80)]);
+    // Held through the polls that could not read it, no release, no second press; a repeat once it is read again past the delay.
+    assert_eq!(outs, vec![(20, Out::Volume(Key::VolumeUp, true))]);
+    let outs = run(&mut keys, &[(up_pressed(), 600)]);
+    assert_eq!(outs, vec![(600, Out::Volume(Key::VolumeUp, true))]);
+}
+
+#[test]
+fn inits_arguments() {
+    let a = args::args("qcom,spmi-pmic-arb");
+    assert_eq!(a, args::Args { compatible: args::COMPATIBLE, slave: 0, pon: 0x800, vol_up: Some(5) });
+    let a = args::args("qcom,spmi-pmic-arb slave=1 pon=0x1300 vol-up=3");
+    assert_eq!((a.slave, a.pon, a.vol_up), (1, 0x1300, Some(3)));
+    let a = args::args("qcom,spmi-pmic-arb vol-up=none slave=16 pon=0x801");
+    assert_eq!((a.slave, a.pon, a.vol_up), (0, 0x800, None));
+    assert_eq!(args::args("").compatible, "");
+}
+
+#[test]
+fn the_event_words_are_the_volume_keys() {
+    use abi::*;
+    for (code, named) in [(KEY_VOLUME_UP, mind_keys::Code::VolumeUp), (KEY_VOLUME_DOWN, mind_keys::Code::VolumeDown)] {
+        let press = input_event(0, code, 0, true, 0);
+        assert_eq!(mind_keys::Key::from_event(press).map(mind_keys::Key::code), Some(named));
+        let release = input_event(0, code, 0, false, 0);
+        assert_eq!(mind_keys::Key::from_event(release), None);
+        assert_eq!((event_key(release), event_byte(press)), (code, 0));
+    }
+}

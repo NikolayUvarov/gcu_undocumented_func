@@ -15,7 +15,8 @@ pub mod steering;
 pub mod world;
 
 pub use brain::{Backend, Refusal};
-pub use draw::{Cell, Grid, Tint};
+pub use draw::{Cell, Grid, Palette, Tint};
+pub use fish::Detail;
 pub use world::{Follow, Motion, Phase, Showtimes, BLEND_S, PHASE_S, SHOWTIMES};
 
 use alloc::boxed::Box;
@@ -30,18 +31,27 @@ pub const SPEED: (u8, u8) = (0, 10);
 pub const DENSITY: (u8, u8) = (1, 5);
 pub const BRIGHTNESS: (u8, u8) = (10, 100);
 pub const FPS: (u8, u8) = (5, 20);
+/// The workload's (000-APP-0180): the most fish (`aquarium-fish-cap`; auto, the density's own number) and how many of
+/// each hundred of the light's beams stand (`aquarium-beams`).
+pub const FISH_CAP: (u8, u8) = (0, world::MAX_FISH as u8);
+pub const BEAMS: (u8, u8) = (0, 100);
 
 /// The aquarium's settings, as `data/wm.conf` keeps them. `seed` None: a new one at each start, logged. `follow` is
 /// the fish `fish-eye` looks out of, `show` Showcase's times (000-APP-0172). `intelligence` the fish's steering model
 /// on, apart from the camera's motion, `brain` where it runs, and while on each fish's decisions a second and the time
-/// a step may give them, µs (000-APP-0174). `water` and `sand` their colours on, else black (000-APP-0175).
+/// a step may give them, µs (000-APP-0174). `water` and `sand` their colours on, else black (000-APP-0175). `palette`
+/// the light's look, `bright` unless the owner chose `soft` (000-APP-0181). The workload's (000-APP-0180), each apart
+/// from the others and from the intelligence: `fish_cap` the most fish (None: the density's number), `beams` of each
+/// hundred of the light's beams standing, each with its pool on the sand, and `detail` how finely the fish are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings { pub motion: Motion, pub speed: u8, pub density: u8, pub brightness: u8, pub fps: u8, pub paused: bool, pub seed: Option<u32>, pub follow: Follow, pub show: Showtimes,
-                      pub intelligence: bool, pub brain: Backend, pub brain_rate: u8, pub brain_budget: u16, pub water: bool, pub sand: bool }
+                      pub intelligence: bool, pub brain: Backend, pub brain_rate: u8, pub brain_budget: u16, pub water: bool, pub sand: bool,
+                      pub palette: Palette, pub fish_cap: Option<u8>, pub beams: u8, pub detail: Detail }
 
 impl Default for Settings {
     fn default() -> Self { Self { motion: Motion::Aquarium, speed: 5, density: 3, brightness: 90, fps: 10, paused: false, seed: None, follow: Follow::Auto, show: SHOWTIMES, intelligence: false, brain: Backend::Cpu,
-                                brain_rate: brain::RATE, brain_budget: brain::BUDGET_US, water: true, sand: true } }
+                                brain_rate: brain::RATE, brain_budget: brain::BUDGET_US, water: true, sand: true, palette: Palette::Bright, fish_cap: None, beams: BEAMS.1,
+                                detail: Detail::Normal } }
 }
 
 /// Showcase's times within their bounds.
@@ -59,9 +69,10 @@ pub const BUDGET: usize = 16 << 20;
 
 /// The scene, its grid and its clock; the fish number `aquarium-follow` asked for that no fish has, and the changes of
 /// the fish followed, of Showcase's phase and of the intelligence wm has logged. The fish's brain, its steering model
-/// if one is in, and the clock that times its decisions (µs; `still`, none: only their count bounds a step).
+/// if one is in, and the clock that times its decisions (µs; `still`, none: only their count bounds a step). `drawn`:
+/// the points and rays the last frame's fish took (000-APP-0180).
 pub struct Aquarium { pub settings: Settings, pub seed: u32, world: World, grid: Grid, carry: u64, pub dropped_ms: u64, pub frames: u64, pub refused: Option<u32>, told: (u64, Option<(Phase, i64)>),
-                      pub brain: Brain, model: Option<Box<dyn Steer>>, pub clock: fn() -> u64, told_mind: Option<(Mind, u8, u16)>, budget: usize }
+                      pub brain: Brain, model: Option<Box<dyn Steer>>, pub clock: fn() -> u64, told_mind: Option<(Mind, u8, u16)>, budget: usize, pub drawn: usize }
 
 /// The intelligence as wm logs it: off, refused (why), or on with its backend.
 pub type Mind = Option<Result<Backend, Refusal>>;
@@ -79,8 +90,9 @@ impl Aquarium {
         if world.bytes() > budget { return None; }
         let grid = Grid::new(cols, rows)?;
         let mut a = Aquarium { settings, seed, world, grid, carry: 0, dropped_ms: 0, frames: 0, refused: None, told: (0, None), brain: Brain::default(), model: None, clock: still,
-                               told_mind: None, budget };
+                               told_mind: None, budget, drawn: 0 };
         a.world.times = bounded(settings.show);
+        a.world.set_cap(settings.fish_cap);
         a.refused = a.world.set_follow(settings.follow).err();
         if a.workspace() > budget { return None; }
         a.think_or_not();
@@ -118,9 +130,11 @@ impl Aquarium {
             (self.world, self.seed, self.told) = (world, seed, (0, None));
             self.brain.forget();
             self.world.times = bounded(settings.show);
+            self.world.set_cap(settings.fish_cap);
             self.refused = self.world.set_follow(settings.follow).err();
         } else {
             self.world.times = bounded(settings.show);
+            if settings.fish_cap != self.settings.fish_cap { self.world.set_cap(settings.fish_cap); }
             if settings.follow != self.settings.follow { self.refused = self.world.set_follow(settings.follow).err(); }
             if moved { self.world.set_motion(settings.motion); }
         }
@@ -179,7 +193,8 @@ impl Aquarium {
 
     /// The grid drawn at the scene's present step.
     pub fn render(&mut self) -> &Grid {
-        self.world.draw(&mut self.grid, Tint { water: self.settings.water, sand: self.settings.sand });
+        let s = self.settings;
+        self.drawn = self.world.draw(&mut self.grid, Tint { water: s.water, sand: s.sand, palette: s.palette }, s.beams.min(BEAMS.1), s.detail);
         let k = (self.settings.brightness.clamp(BRIGHTNESS.0, BRIGHTNESS.1) as F * math::ONE) / 100;
         if k < math::ONE { let (c, r) = (self.grid.cols, self.grid.rows); self.grid.dim(0..c, 0..r, k); }
         self.frames += 1;

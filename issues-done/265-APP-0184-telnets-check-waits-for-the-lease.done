@@ -1,0 +1,27 @@
+# 265-APP-0184 — `telnet`'s QEMU check waits for the network's lease — done
+
+**Type:** tools (tests) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** done (2026-12-12) · **Blocked by:** — · **Asked by:** KRN, as the integrator (`APP/2026-12-11T2307Z-KRN-telnet-check-starts-before-the-lease.md` on `internal-dev-messages`) · **Roadmap:** track G / 265 · **Constitution:** MC-12.1
+
+## Problem
+
+The gate's group "aarch64: tools" failed in landing rounds 219, 227 and 234 on x32 at `telnet_check` ([265-APP-0168](../issues-done/265-APP-0168-telnet.done)) with `[TELNET] 10.0.2.2:<port> NOT CONNECTED: NoNetwork`, and passed when run again alone. `telnet_console` in `tests/qemu_smoke.py` starts `telnet` right after `help telnet`, before `netstack` has its DHCP lease, which is slow under TCG on a loaded host.
+
+## Plan
+
+Before the first `telnet`, wait for `[NETSTACK] DHCP 10.0.2.15` as the other network suites do, and require it. The check stays as strict as it is.
+
+## Acceptance criteria
+
+- The tools and telnet suites pass on x86-64 and aarch64 with the wait.
+
+## Progress
+
+**2026-12-12, in `tests/qemu_smoke.py` (cf7f3790c):** `telnet_console` waits for `[NETSTACK] DHCP 10.0.2.15` before the first `telnet`, as the other network suites do, and requires it. At c7064092a, on the maintainer's i9 through Effector, the shell and telnet suites passed on x86-64. At 69dabe730, on the same i9, the tools suite with telnet passed on x86-64 (249 s) and aarch64 (211 s); `sshc` was skipped on both, as there is no OpenSSH server on that host.
+
+## Resolution
+
+`telnet_console` in `tests/qemu_smoke.py` waits for `[NETSTACK] DHCP 10.0.2.15` before the first `telnet` and requires it (cf7f3790c). The shell and telnet suites passed on x86-64 and the telnet suite on aarch64 at c7064092a; the tools suite, telnet included, passed on x86-64 and aarch64 at 69dabe730 (the maintainer's i9 through Effector, 2026-12-12). Whether the gate's loaded x32 no longer hits the race is seen in the next landing rounds.
+
+## Related
+
+- [265-APP-0168](../issues-done/265-APP-0168-telnet.done); 000-NET-0053, the same race in the Wi-Fi suite.

@@ -1,6 +1,6 @@
 # 313-STO-0053 — Rebinding by the description of needs: a checkpoint's needs, rebound to what an instance holds now — done
 
-**Type:** storage (library, pilot) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-11-18) · **Blocked by:** — · **Main task:** [313](../issues/313-persistent-actors.md) · **Roadmap:** track B "checkpoint/rebind" · **Constitution:** MC-6.11, RFC 001 §9
+**Type:** storage (library, pilot) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-11-18) · **Blocked by:** — · **Main task:** [313](313-persistent-actors.done) · **Roadmap:** track B "checkpoint/rebind" · **Constitution:** MC-6.11, RFC 001 §9
 
 ## Problem
 
@@ -56,4 +56,4 @@ Done on `claude/relaxed-meitner-5bmhpz` as 671d5237, with the check's expectatio
 
 ## Related
 
-[313](../issues/313-persistent-actors.md), [306](306-checkpoints-and-rebinding.done), [313-STO-0036](313-STO-0036-an-effect-its-target-can-tell.done), RFC 001 §9.
+[313](313-persistent-actors.done), [306](306-checkpoints-and-rebinding.done), [313-STO-0036](313-STO-0036-an-effect-its-target-can-tell.done), RFC 001 §9.

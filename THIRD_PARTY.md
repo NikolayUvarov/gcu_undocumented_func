@@ -40,6 +40,7 @@ Code adapted from another project:
 | `rtw89_wifi/src/{tssi,tssi_tables}.rs`, `rtw89_wifi/src/phy/tssi.rs` | RTL8852B TSSI on 2.4 and 5 GHz (5 GHz system, slope, per-sub-band alignment and thermal tables since 213-DRV-0087, by the same generator), PMAC HT20 MCS7 and thermal tables from pinned Linux `05f7e89ab9731565d8a62e3b5d1ec206485eeb0b`, `rtw8852b_rfk.c`, `rtw8852b_rfk_table.c`, `rtw8852b_common.c`, `rtw8852b_table.c`, Realtek Corporation; [scope and hashes](hwdocs/rtl8852be-tssi.md) | **BSD-3-Clause** ([notice](LICENSES/BSD-3-Clause-rtw89.txt)); private engine, no native calibration-TX authority |
 | `rtw89_wifi/src/{station,station_update,active_control}.rs` | RTL8852B initial client port, DMAC/CMAC, CAM/H2C fields and owned active receive-filter updates from pinned Linux `05f7e89ab9731565d8a62e3b5d1ec206485eeb0b`, `mac.c`, `fw.c`, `fw.h`, `cam.c`, `cam.h`, `mac80211.c`, Realtek Corporation; [scope and hashes](hwdocs/rtl8852be-station.md) | **BSD-3-Clause** ([notice](LICENSES/BSD-3-Clause-rtw89.txt)); private NO_LINK context, no native WLAN activation |
 | `libmind/src/jpegdec.rs` (`idct8`, `idct`), `libmind/src/jpeg.rs` (`fdct`, `quantization`) | The Independent JPEG Group's libjpeg release 6b, [jpegsrc.v6b.tar.gz](https://www.ijg.org/files/jpegsrc.v6b.tar.gz) (SHA-256 `75c3ec241e9996504fe02a9ed4d12f16b74ade713972f3db9e65ce95cd27e35d`), Copyright (C) 1991-1998 Thomas G. Lane: `jidctint.c` (`jpeg_idct_islow`) → `jpegdec.rs`'s inverse DCT (158-DRV-0084, in `main` since round 169); `jfdctint.c` (`jpeg_fdct_islow`) and `jcparam.c` (`jpeg_quality_scaling`) → `jpeg.rs`'s forward DCT and quality scaling (issue 093, since 2026-10-06). Rewritten in Rust from memory of the C, not copied: its constants (Loeffler, Ligtenberg and Moschytz's transform at 13 bits), passes, order of operations, shortcuts and descaling kept; 64-bit sums, coefficients dequantized before the inverse DCT, and a block without AC terms filled from its DC (the notice lists the changes) | **IJG** ([notice](LICENSES/IJG.txt), [the 6b README with its terms, unaltered](LICENSES/IJG-README-6b.txt)): use, copying, modification and distribution for any purpose without fee; no warranty and no liability; the IJG's names not in publicity; with source distributed, its README included and the changes indicated, which the notice does; with executables, the statement that "this software is based in part on the work of the Independent JPEG Group", which this file, copied into every image, makes. The conditions apply to software derived from or based on the IJG code |
+| `libmind/src/sha256_instructions.rs` (module `ni`) | The SHA-256 rounds by x86's SHA extensions of Linux v6.12 `adc218676eef25575469234709c2d87185ca223a`, `arch/x86/crypto/sha256_ni_asm.S` (SHA-256 `87782588…d14e`), Copyright(c) 2015 Intel Corporation: its setup, round macro, loop and write-back made an inline asm block of Rust ([310-STO-0058](issues-done/310-STO-0058-sha-256-by-the-processors-instructions.done)); the notice lists the changes | **BSD-3-Clause** ([notice](LICENSES/BSD-3-Clause-sha256-ni.txt)), chosen from upstream's dual BSD/GPLv2 offer | In every program that hashes with `libmind`'s `sha256` on x86 |
 | `wm/src/aquarium/{fish,food,reef,draw,world}.rs` | The clownfish and anemone scene of [ASCII Lab](https://github.com/sapozhkov/ascii-lab-public) (`01-clownfish/clownfish.py`) at commit `d6e51e28144702ba7134d1c520c45d2c5b6d1557`, Copyright (c) 2026 Aleksandr Sapozhkov: the fish's shapes, fins and stripes, its swimmer, the anemone's arms and their sway, the light shafts, the sand, the motes, the glyph ramps and the outline pass, rewritten in Rust in fixed point for `wm`'s background (000-APP-0171); the morsel's mouth, bite and the fish's pause when it sees it, and the crumbs after a bite (000-APP-0173). The reef made segment by segment, the travel and the hybrid camera, the shrimp, the unicornfish and the moray are this project's, after the maintainer's own Python prototype | **MIT** ([text](LICENSES/MIT-ascii-lab.txt)) |
 | `wm/src/aquarium/steering-v1/*.f32le`, `wm/src/aquarium/steering.rs` | steering-v1, the fish steering model of the maintainer's ASCII aquarium (`models/steering-v1.npz`, trained by `tests/train_policy.py` by imitation of its own steering rules, no external data; its features and network after `src/fish_brain.py` and `src/fish_policy.py`), Copyright (c) 2026 Aleksandr Sapozhkov, as MOB passed it on (`codex/000-APP-0174-steering-v1` at `0d40a979c`, `tools/aquarium_reference/steering-v1/`): the six float32 arrays unchanged (SHA-256 w0 `2a71d4b1…`, b0 `274261e3…`, w1 `8e06a53a…`, b1 `ec630008…`, w2 `c0291a4d…`, b2 `0fbbca96…`), read into Q16.16 and run in integers in `wm` (000-APP-0174); the features taken from `wm`'s reef are this project's | **MIT** ([text](LICENSES/MIT-ascii-aquarium.txt)) |
 | `libmind/src/voice/russian.rs` (`rules`), `scripts/voice_tts/dictionary.py` (`convert`) | The Russian letter-to-sound rules of [vosk-tts](https://github.com/alphacep/vosk-tts) 0.3.61 (`vosk_tts/g2p.py`, alphacep), ported; the dictionary they serve stays with the model on the model disk (`models/manifest.toml`: `tts-ru-vosk-0.7`) | Apache-2.0 |
@@ -59,6 +60,8 @@ Everything else was written for this project, including the 8×8 bitmap font in 
 `display/src/atom.rs` (213-DRV-0086) interprets the ATOM BIOS's command tables from the bytecode's facts as Linux v7.0's `drivers/gpu/drm/amd/amdgpu/atom.c` and `atom.h` give them (the opcode numbers, argument kinds and alignments, the table header, the work and parameter spaces; Copyright 2008 Advanced Micro Devices, Inc., author Stanislaw Skowronek, MIT licence); the code is this project's. Its host test names registers of `drivers/gpu/drm/amd/include/asic_reg/dpcs/dpcs_2_1_0_offset.h` (MIT). The VBIOS image it reads in that test is the vendor's and is not in the repository.
 
 `gfx9_compute/src/{regs,pm4,queue,vm,dispatch,firmware}.rs` (178-DRV-0128) use hardware facts about the Cezanne GPU's GC 9.3 block, its PSP and its SMU: register offsets and fields, the v9 MQD's layout, PM4 packet layouts, the GPU page tables' entry bits, the microcode files' headers and the PSP's command and ring layouts, read from Linux v7.0's `drivers/gpu/drm/amd/` (`include/renoir_ip_offset.h`, `include/v9_structs.h`, `include/asic_reg/{gc,nbio,hdp,mp,smuio}/*`, `amdgpu/{soc15d.h,gfx_v9_0.c,gfxhub_v1_0.c,gmc_v9_0.c,amdgpu_vm.h,amdgpu_ucode.h,psp_gfx_if.h,psp_v12_0.c,amdgpu_psp.c}`; Copyright Advanced Micro Devices, Inc., MIT licence). `gfx9_compute/src/{code_object,msgpack}.rs` are written from LLVM's "User Guide for AMDGPU Backend" (the code object's ELF header, notes and kernel descriptor) and the MessagePack specification. [The issue](issues/178-DRV-0128-the-ryzens-gpu-runs-a-compute-kernel.md) names the files and their hashes. No implementation is copied from Linux or LLVM; the GPU's microcode is not in the repository (below).
+
+`pmic_keys/src/{spmi,keys}.rs` (100005-DRV-0144) and `nvt_ts/src/{ssi,nvt,fw,report}.rs` (100005-DRV-0145), the POCO C40's keys and touch panel, use hardware facts read from Xiaomi's GPL kernel for the phone, `MiCode/Xiaomi_Kernel_OpenSource` branch `frost-r-oss` at `47cd8bd80c2c910ed35feadf16e41785fd114603`: the SPMI arbiter's registers and commands (`drivers/spmi/spmi-pmic-arb.c`), the PON block's status bits and a PMIC GPIO's registers (`drivers/soc/jlq/pmic/pon/qpnp-power-on.c`, `drivers/soc/jlq/pmic/pinctrl/pinctrl-spmi-gpio.c`), the JLQ SPI controller's and GPIO block's registers (`drivers/soc/jlq/ssi/spi-jlq.{c,h}`, `drivers/soc/jlq/gpio/{pinctrl-jlq.h,jlq-ap-gpio.c}`), Novatek's SPI protocol, trim IDs, memory maps, firmware layout and download order and its report format (`drivers/soc/jlq/touchscreen/novatek/{nt36xxx.c,nt36xxx.h,nt36xxx_fw_update.c,nt36xxx_mem_map.h}`), and the keys, pins and panel of the frost tree (`arch/arm64/boot/dts/jlq/`); also U-Boot v2026.10's `drivers/spmi/spmi-msm.c` and `drivers/button/button-qcom-pmic.c`, whose commands ran on the phone (100005-MOB-0027). The trim IDs and addresses are the chips' interface values; no implementation is copied, and the code is this project's.
 
 The [RTL8852BE serial H2C notes](hwdocs/rtl8852be-h2c-runtime.md) also compare protocol facts with Realtek's vendor `fwcmd.c` at `68212c16b229080742280f954b3ffde173e63fcc`. No GPL-only vendor implementation is copied; the existing Linux BSD-3-Clause adaptation and notice remain the implementation's source attribution.
 
@@ -129,6 +132,7 @@ Their terms forbid redistribution. A script fetches each from the source named h
 |---|---|---|---|
 | Broadcom's 802.11 microcode for the BCM4331: `ucode29_mimo`, `ht0initvals29`, `ht0bsinitvals29` | `bcm_wifi` from its stage 2 ([550-DRV-0006](issues/550-DRV-0006-broadcom-wifi.md)) | Broadcom's `wl` 6.30.163.46 archive. Its first home (lwfinger.com) is gone, so it is fetched from the copy distributions use (github.com/minios-linux/b43-firmware) and checked against the SHA-256 nixpkgs publishes and the MD5 SlackBuilds publishes. `b43-fwcutter` extracts the files, and each is checked by its own SHA-256 | [`scripts/proprietary.sh`](scripts/proprietary.sh) `fetch`, then `copy` after the disk is written |
 | The BCM43430A1's firmware and CLM blob (`brcmfmac43430-sdio.bin`, `.clm_blob`), and the AP6212 module's NVRAM text (`brcmfmac43430-sdio.AP6212.txt`) | `bcm_fmac` ([100004-MOB-0015](issues-done/100004-MOB-0015-wi-fi-on-the-h5-the-ap6212-over-sdio.done)), the Orange Pi Zero Plus 2's Wi-Fi | official `linux-firmware` commit `599764611a8ac213c6aa6dad17c941c2f46b53cb`: `cypress/cyfmac43430-sdio.bin` and `.clm_blob` ("Redistributable. See LICENCE.cypress", fetched with it), `brcm/brcmfmac43430-sdio.AP6212.txt` (GPLv2 by WHENCE, GPL-2.0+ by its header); each checked by its size and SHA-256 | [`scripts/firmware/bcm43430.py`](scripts/firmware/bcm43430.py), called by `scripts/proprietary.sh fetch`, then `copy` after the disk is written or `link` over MIND Link |
+| Novatek's NT36525B touch firmware: `novatek_ts_fw_lv.bin` (the BOE panel's, which the POCO C40 has) and `novatek_ts_fw.bin` | `nvt_ts` ([100005-DRV-0145](issues/100005-DRV-0145-poco-c40-touch-panel.md)), the POCO C40's touch panel, which keeps no firmware of its own | the phone's own build, MIUI V13.0.17.0.RGFRUXM (Xiaomi's): `system/etc/firmware/` in the ramdisk of its `vendor_boot`, read by HTTP ranges from the OTA package's `payload.bin` on `cdnorg.d.miui.com` (checked against the payload's manifest), or from `vendor_boot.img` of the same build's fastboot package; `vendor_boot` and each file checked by SHA-256 | [`scripts/firmware/nt36525b.py`](scripts/firmware/nt36525b.py), called by `scripts/proprietary.sh fetch`, then `copy` after the disk is written |
 
 ### Realtek firmware kept in the same personal store
 
@@ -167,6 +171,12 @@ The SBC test vectors (`bt_host/tests/data/sbc_*.hex`) are this encoder's output.
 
 ## Tools used at build or test time (not distributed)
 
+`a733_gmac/` uses hardware facts from the Orange Pi vendor Linux commit
+`3de7a14a69f9e1fcbfec914c972a5398f0abd6d9` (GMAC210 wrapper, DWMAC normal
+descriptors and CCU/pin register definitions). [The driver notes](hwdocs/a733-gmac.md)
+list the primary source paths. No GPL implementation or firmware payload is
+copied; the frame-ring pump comes from MIND's own `rtl8168` service.
+
 - The experimental [`tools/a733_firmware/build.py`](tools/a733_firmware/build.py)
   builds [TianoCore EDK2](https://github.com/tianocore/edk2) commit
   `b03a21a63e3bd001f52c527e5a57feddb53a690b` with the
@@ -177,11 +187,45 @@ The SBC test vectors (`bt_host/tests/data/sbc_*.hex`) are this encoder's output.
   directory; neither sources nor candidate firmware binaries are vendored here.
   The output includes both top-level license notices, the local platform diff
   selecting RAM-only variables (SPI FVB/FTW removed) and retaining reserved GOP
-  scanout at ExitBootServices, and a source/hash manifest.
+  scanout at ExitBootServices, bounded EDID boot-mode selection, and a source/hash manifest.
+  The HDMI register facts are checked against the same pinned Orange Pi Linux
+  tree cited above (`lowlevel_hdmi20/{phy_top,phy_snps,dw_i2cm,dw_phy}`) and
+  the maintainer's live capture; no Linux driver source is copied.
   The upstream bitmap artwork has a separate project-specific permission;
   its logo driver is excluded from this candidate.
   This is a bring-up candidate, not firmware distributed in a MIND disk image.
   No vendor boot0, ATF/BL31 or SCP binary is fetched or packaged by this tool.
+- The experimental [`tools/mt6737_uboot/build.sh`](tools/mt6737_uboot/build.sh)
+  builds U-Boot for the X-Prime A15 Max tablet (MT6737M, 100005-MOB-0026) from
+  [alifilhan0's mt6735 port](https://gitlab.com/alifilhan0/u-boot), branch
+  `mt6735-master`, commit `1144734c36e70b4c102317f6df4b7f514f8bbc1f` (on U-Boot
+  v2025.07-rc2), Copyright (C) the U-Boot contributors and the port's authors,
+  GPL-2.0 (most files GPL-2.0+; device trees GPL-2.0 OR MIT). The source is
+  fetched into a cache outside the repository and is not stored here; what is
+  here is our change to it, `tools/mt6737_uboot/mind.patch` and the files under
+  `tools/mt6737_uboot/files/`, under U-Boot's GPL-2.0. The result is booted
+  from RAM by `fastboot boot` and never written to the tablet or put in a MIND
+  disk image; anyone given that image must be given U-Boot's source with it.
+- The experimental [`tools/jr510_uboot/build.sh`](tools/jr510_uboot/build.sh)
+  builds U-Boot for the POCO C40 phone (JLQ JR510, 100005-MOB-0027) from
+  [mainline U-Boot](https://source.denx.de/u-boot/u-boot) v2026.10, commit
+  `5508406582f6f7120dce0c4b3059819a41788db2`, Copyright (C) the U-Boot
+  contributors, GPL-2.0 (most files GPL-2.0+; device trees GPL-2.0+ OR MIT).
+  The source is fetched into a cache outside the repository and is not stored
+  here. What is here is our change to it: `tools/jr510_uboot/mind.patch` and the
+  files under `tools/jr510_uboot/files/`, under U-Boot's GPL-2.0. The microSD
+  glue (`files/drivers/mmc/jlq_sdhci.c`) takes register offsets and the order of
+  the steps from the `sdhci-jlq` driver in Xiaomi's GPL-2.0 kernel for this phone
+  (`MiCode/Xiaomi_Kernel_OpenSource`, branch `frost-r-oss`); no code is copied.
+  The result is written to the phone's `boot_a` partition, the only copy outside
+  the build machine. It is never put in a MIND disk image, and anyone given it
+  must be given U-Boot's source with it. `mind.patch` also changes U-Boot's
+  `disk/part_iso.c` (100005-MOB-0029). No file of the phone's firmware is
+  stored here. `tools/jr510_uboot/ramvol.py` (100005-MOB-0029) reads the stock
+  `vendor_boot.img` of MIUI V13.0.17.0.RGFRUXM from the maintainer's own copy
+  of Xiaomi's fastboot package (checked by its SHA-256) and writes its header
+  fields and its device tree, with MIND's volume, to the phone's
+  `vendor_boot_a`; neither is put in the repository or a MIND disk image.
 
 - OVMF (EDK II UEFI firmware, BSD-2-Clause-Patent) to boot QEMU; installed by the system package manager or placed next to the launch scripts.
 - QEMU, Rust toolchain, Python.

@@ -1,0 +1,34 @@
+# 253-COM-0006 — `libmind::telegram`: Telegram Bot API `#![no_std]` client protocol, `parse.wit` decoders, redaction and 429 backoff — done
+
+**Type:** library (`no_std`, `alloc`) · **Owner:** communication clients track (`COM`) · **Priority:** P2 · **Status:** done (2026-12-11) · **Blocked by:** — · **Main task:** [253](../issues/253-telegram-and-whatsapp-text-client.md), stage 1 · **Roadmap:** track G (user services), track D (session parsers) · **Constitution:** MC-3.8, MC-10.3, MC-11.5, MC-11.11, MC-12.2
+
+## Problem
+
+MIND Core's Telegram client (`tgtxt`, [253](../issues/253-telegram-and-whatsapp-text-client.md) stage 1) needs a `#![no_std]` + `alloc` module in `libmind` that encodes Bot API requests, builds `multipart/form-data` uploads over `mind::multipart`, decodes responses from flat `parse.wit` JSON nodes produced in an isolated `parse` helper session (`MC-11.11`), tracks `update_offset` without losing or repeating updates, obeys HTTP 429 `parameters.retry_after` rate limits, redacts bot tokens from every error string (`MC-10.3`), and sanitizes untrusted text for MIND Core's 8x16 console font (`MC-11.5`).
+
+## Plan
+
+- **`libmind/src/telegram.rs`:**
+  - Token syntax validation (`<bot_id>:<secret>`), `/bot<token>/<method>` and traversal-checked `/file/bot<token>/<file_path>` builders, and `redact_token` scrubbing both explicit tokens and `/bot<digits>:<secret>` URL fragments (`MC-10.3`).
+  - Request encoders for `getUpdates` (`offset`, `timeout`, `limit`), `sendMessage` (`parse_mode` omitted/off by default, `<= 4096` Unicode scalar values, numeric `i64` and `@channel` targets, optional `reply_to_message_id`), `editMessageText`, `deleteMessage`, `getFile`, `answerCallbackQuery`, and `sendDocument` (`mind::multipart::{Multipart, Part}`).
+  - Flat-node JSON document `TgJson` (`from_nodes` for `parse.wit` `json` + `json-text` in `mind::parse::Session`, and `from_bytes_local` via `mind::json::walk_with` for host tests) and typed decoders for `getMe`, `getUpdates` (`next_offset = max(update_id) + 1`, private/group/channel chats, largest photo selection, documents, voice/video/audio placeholders, and numbered inline-keyboard buttons), `sendMessage`/`editMessageText`, `getFile`, and Bot API error envelopes with `parameters.retry_after`.
+  - Bounded `backoff_seconds` combining JSON `parameters.retry_after` and HTTP `Retry-After` (`1..=120` s).
+  - Console display sanitizer stripping C0/C1 escapes and Unicode bidi overrides (`MC-11.5`) and rendering code points absent from `font16::CODES` (emoji, CJK) as `<U+XXXX>` while keeping ASCII and Cyrillic UTF-8 intact.
+- **`tests/telegram_host.rs`:** host unit and byte-cut HTTP/JSON framing tests auto-discovered by `scripts/host_tests.sh`.
+
+## Acceptance criteria
+
+- [x] Every Stage 1 Bot API call (`getMe`, `getUpdates`, `sendMessage`, `editMessageText`, `sendDocument`, `getFile`) and 429 `parameters.retry_after` error encodes and decodes within bounds; `next_offset` advances strictly past the highest `update_id`.
+- [x] Bot tokens are rejected if malformed, traversal `file_path` values from a server are refused, and `redact_token` scrubs tokens from error messages (`MC-10.3`).
+- [x] Control/bidi characters are sanitized and unmapped glyphs format as `<U+XXXX>` (`MC-11.5`, `issues/253` §0).
+- [x] HTTP/1.1 chunked JSON Bot API responses decode identically when cut at every single byte boundary (`1..len` and 1-byte chunks).
+- [x] `tests/telegram_host.rs` passes with `-D warnings`.
+
+## Resolution
+
+- Implemented `libmind/src/telegram.rs` (exported under `#[cfg(feature = "alloc")]` in `libmind/src/lib.rs`) using `libmind`'s existing `http`, `json`, `multipart`, and `font16` modules with zero external crate additions.
+- Added `tests/telegram_host.rs` (5 test suites covering token validation/redaction, `getMe` and `getUpdates` offset/media/inline-button decoding, `sendMessage`/`editMessageText`/`getFile`/`sendDocument` multipart and 429 `retry_after`, byte-by-byte HTTP/1.1 chunked JSON framing cuts, and `tgtxt` CLI validation), passing under `rustc --edition=2021 -D warnings --test`.
+
+## Related
+
+[253](../issues/253-telegram-and-whatsapp-text-client.md), [253-COM-0007](../issues/253-COM-0007-tgtxt-console-client.md), [000-NET-0047](000-NET-0047-http-for-api-clients.done), [109-NET-0010](109-NET-0010-a-parser-per-session.done).

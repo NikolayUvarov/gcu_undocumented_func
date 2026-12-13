@@ -49,8 +49,15 @@ pub const CATEGORIES: [(&str, &[&str]); 6] = [
     ("Clocks", &["clock", "dzen-clock"]),
     ("Sound and voice", &["beep", "say", "listen", "hear"]),
     ("Network", &["wifi", "netcheck"]),
-    ("Tests and performance", &["check", "bench", "kbench", "netbench", "memtest"]),
+    ("Tests and performance", TESTS),
 ];
+/// The self-test and the benchmarks: they run in `console`, whose window shows their tables, even those that ask for the
+/// network, which `wm` starts in the shell's window otherwise (260-APP-0185).
+pub const TESTS: &[&str] = &["check", "bench", "kbench", "netbench", "memtest"];
+
+/// Whether `wm` starts `name`, which asks for the network, itself rather than in the shell's window (shell.wit 1.14):
+/// `console`, its own terminal with what it holds, and the tests that run there.
+pub fn starts_itself(name: &str) -> bool { name == "console" || TESTS.contains(&name) }
 /// Programs with a text face (issue 089) get a second entry for it.
 const TEXT_FACES: [&str; 2] = ["clock", "dzen-clock"];
 

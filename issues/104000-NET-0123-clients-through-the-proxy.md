@@ -1,12 +1,12 @@
 # 104000-NET-0123 — The clients through the proxy in the proxy-only mode: `tls`'s client role, `libmind` `http`, `download`
 
-**Type:** `tls`, `libmind`, `download` · **Owner:** `NET` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md), [104000-NET-0122](104000-NET-0122-loopback-in-netstack.md) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.3, MC-12.4
+**Type:** `tls`, `libmind`, `download` · **Owner:** `NET` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done) (done), [104000-NET-0122](104000-NET-0122-loopback-in-netstack.md) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D · **Constitution:** MC-3.4, MC-11.3, MC-11.11, MC-12.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-NET.md` (part 3 of "The proxy-only mode") · **Recorded:** 2026-12-12, numbered by the kernel session, which keeps the network track
 
 ## Problem
 
-- In the mode, a program's grant reaches only the proxy's loopback port ([104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md)).
+- In the mode, a program's grant reaches only the proxy's loopback port ([104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done)).
 - A client that connects to its server's address is refused.
 - A program in the mode has no `dns` line, so it cannot resolve the server's name itself either.
 - `tls` holds no network of its own. It runs over the flow its client lends it (`idl/tls.wit`), so it can learn the proxy from that flow.

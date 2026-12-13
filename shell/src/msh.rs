@@ -6,6 +6,7 @@
 // refused without it, and programs it starts get only what it declared. A script from outside the boot disk asks the
 // user once. What the user types at the prompt (and `msh -c`) has the session's authority.
 use crate::Shell;
+use crate::waits::started;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -59,20 +60,22 @@ impl ShellHost<'_> {
         if matches!(crate::redirect::split(line), Ok(Some(_))) && !self.allowed("files") { return Err(String::from("> needs `requires: files` in the script")); }
         let shell = &mut *self.shell;
         let outer = shell.term.capture.replace(Vec::new());
+        let before = (shell.console, shell.focused);
         shell.command(line.as_bytes());
         // A program it started runs to its end (a console program) or until it leaves the foreground. The shell's loop
         // waits meanwhile, so this one puts a program's question about a flow to the user, as that loop does (000-APP-0125).
-        let program = shell.console.or(shell.focused);
+        // One that was there before the command, `wm` in front or a console program, is not its own (205-APP-0182).
+        let program = started(before.0, shell.console).or(started(before.1, shell.focused));
         loop {
             crate::flowctl::tend(shell, mind::time::uptime_ms() as u64);
-            if let Some(pid) = shell.console {
+            if let Some(pid) = started(before.0, shell.console) {
                 shell.pump_console(pid);
-                if shell.console.is_none() { continue; }
+                if started(before.0, shell.console).is_none() { continue; }
                 if interrupted(shell) { let _ = control::kill(pid); self.stop = true; }
                 mind::time::sleep(10);
                 continue;
             }
-            if let Some(pid) = shell.focused {
+            if let Some(pid) = started(before.1, shell.focused) {
                 // A question shown took the keys from the program in front: they answer it.
                 if crate::flowctl::waits_on(shell, shell.active) { let _ = interrupted(shell); }
                 shell.mirror(pid);
@@ -82,7 +85,7 @@ impl ShellHost<'_> {
                     Some(control::Notice::Front(p)) => shell.add_front(p),
                     _ => { if !mind::process::alive(pid) { shell.focused = None; } }
                 }
-                if shell.focused.is_some() { mind::time::sleep(10); continue; }
+                if started(before.1, shell.focused).is_some() { mind::time::sleep(10); continue; }
             }
             break;
         }
