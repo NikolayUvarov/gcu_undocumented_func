@@ -26,6 +26,7 @@ use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
 use wm::damage::{Damage, Px};
 use wm::desk::{Action, Content, Mode, Win, Wm, BACKGROUND};
 use wm::menu::{self, Kind as ProgramKind};
+use wm::cellpaint::Pixels;
 use wm::phases::{Drawn, Phase, Phases, Spans};
 
 // REQUEST_GPIO: the pin controller's client where the board has one, passed on to pins and pinmap (issue u017).
@@ -569,8 +570,9 @@ fn cpu_times() -> Option<(u64, u64)> {
 // that `shown` holds as it is now is kept (000-APP-0188). How many cells it painted, and how many it kept.
 // On a lent desk, each cell painted is in `damage` (177-APP-0094).
 #[allow(clippy::too_many_arguments)]
-fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: usize, count: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop, damage: &mut Damage,
-         shown: &mut Drawn<wm::aquarium::Cell>) -> (usize, usize) {
+#[allow(clippy::too_many_arguments)]
+fn paint(screen: &Screen, rows: &Pixels, origin: (usize, usize), cell: (usize, usize), cols: usize, count: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop,
+         damage: &mut Damage, shown: &mut Drawn<wm::aquarium::Cell>) -> (usize, usize) {
     let mut fill = |x: usize, y: usize, w: usize, h: usize, colour: u32| screen.fill(x, y, w, h, colour);
     let (mut painted, mut kept, mut run): (usize, usize, Option<(usize, usize)>) = (0, 0, None); // the run of cells: its first and its length
     let mut flush = |run: (usize, usize)| {
@@ -593,7 +595,10 @@ fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: us
         if let Some(c) = reef {
             if let Some(done) = run.take() { flush(done); }
             let (x, y) = (origin.0 + index % cols * cell.0, origin.1 + index / cols * cell.1);
-            screen.glyph_cell(x, y, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
+            // a cell of the 8 × 16 font a row at a time (000-APP-0188); any other, or one off the edge, a pixel at a time
+            if cell != (8, 16) || !rows.glyph(x, y, mind::font16::glyph(c.ch as char), c.fg, c.bg) {
+                screen.glyph_cell(x, y, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
+            }
             if over {
                 backdrop.blocks(x, y, cell.0, cell.1, &mut |x, y, w, h, colour| if colour != CLEAR { screen.fill(x, y, w, h, colour) });
             }
@@ -778,6 +783,8 @@ impl Lent {
     }
     // Its pixels as a screen: `size`, the stride its width.
     fn screen(&self) -> Screen { unsafe { Screen::at(self.pages.address() as *mut u32, self.size.0, self.size.1, self.size.0) } }
+    // The same pixels for cells drawn a row at a time.
+    fn pixels(&self) -> Pixels { unsafe { Pixels::at(self.pages.address() as *mut u32, self.size.0, self.size.1, self.size.0) } }
     // The first screen's rectangle on it.
     fn first(&self) -> Px { self.screens.first().copied().unwrap_or((0, 0, self.size.0, self.size.1)) }
     // `3286X1080, GENERATION 4: boot 1920X1080 AT 1366,0; HDMI-A-1 1366X768 AT 0,0`
@@ -949,6 +956,8 @@ fn main(info: &'static BootInfo) {
     let mut lent = seen.as_ref().filter(|d| config.desk.lends(d.screens.len())).and_then(Lent::new);
     mind::println!("[WM] {}", desk_said(seen.as_ref(), lent.as_ref(), config.desk));
     let mut screen = lent.as_ref().map_or(own, Lent::screen);
+    let own_rows = unsafe { Pixels::at(info.fb_ptr, info.width, info.height, info.stride) };
+    let mut row_pixels = lent.as_ref().map_or(own_rows, Lent::pixels);
     // The first screen's pixels, for the scale and Settings.
     let mut pixels = lent.as_ref().map_or((own.width, own.height), |l| { let f = l.first(); (f.2, f.3) });
     // The scale as data/wm.conf says, or auto for this screen (000-APP-0061).
@@ -1088,6 +1097,7 @@ fn main(info: &'static BootInfo) {
             seen = now_desk;
             let size = (screen.width, screen.height);
             screen = lent.as_ref().map_or(own, Lent::screen);
+            row_pixels = lent.as_ref().map_or(own_rows, Lent::pixels);
             pixels = lent.as_ref().map_or((own.width, own.height), |l| { let f = l.first(); (f.2, f.3) });
             let wanted = wm::scale::resolve(backdrop.config.scale, pixels);
             if let Some(grid) = Terminal::scaled(screen, wm::scale::cell(wanted)) {
@@ -1637,7 +1647,7 @@ fn main(info: &'static BootInfo) {
                 for &i in &touched { reef_shown.stale(i); }
                 let fresh = |i: &usize| cells[*i] && (background_moved || !shown_background.get(*i).copied().unwrap_or(false) || touched.contains(i));
                 let expanding = Elapsed::start();
-                cells_drawn = paint(&screen, (x0, y0), cell, cols, cells.len(), (0..cells.len()).filter(fresh), &backdrop, &mut damage, &mut reef_shown);
+                cells_drawn = paint(&screen, &row_pixels, (x0, y0), cell, cols, cells.len(), (0..cells.len()).filter(fresh), &backdrop, &mut damage, &mut reef_shown);
                 expanded = expanding.elapsed();
                 if cells_drawn == (0, 0) { frame_began = None; }
             } else { frame_began = None; }
@@ -1665,7 +1675,7 @@ fn main(info: &'static BootInfo) {
             if repainted || moved { if let Some((sx, sy, size)) = shown_pointer { put_under(&screen, sx, sy, size, &under); damage.add((sx, sy, size.0, size.1)); } }
             if repainted {
                 let expanding = Elapsed::start();
-                cells_drawn = paint(&screen, (x0, y0), cell, term.cols(), shown_background.len(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop, &mut damage,
+                cells_drawn = paint(&screen, &row_pixels, (x0, y0), cell, term.cols(), shown_background.len(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop, &mut damage,
                                     &mut reef_shown);
                 expanded = expanding.elapsed();
             }

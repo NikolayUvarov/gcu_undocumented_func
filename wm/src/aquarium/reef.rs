@@ -355,12 +355,18 @@ impl Anemone {
                 let tone = shade(mix(STEM, TIP, tipness), depth);
                 let shine = mul(mul(glow, q!(0.55) + mul(q!(0.45), depth)), q!(0.25) + mul(q!(0.75), tipness));
                 let (rc, rr) = ((r >> 16) as i64 + 1, (r >> 17) as i64 + 1);
-                for dr in -rr..=rr {
-                    for dc in -rc..=rc {
-                        let (col, row) = (pr.col() + dc, pr.row() + dr);
+                // only the grid's cells, and of them only those inside the disc and nearer than what is there: a cell
+                // the grid would refuse costs no colour (000-APP-0188)
+                let (c0, c1) = ((pr.col() - rc).max(0), (pr.col() + rc).min(grid.cols as i64 - 1));
+                let (r0, r1) = ((pr.row() - rr).max(0), (pr.row() + rr).min(grid.rows as i64 - 1));
+                let r2 = r as i64 * r as i64;
+                for row in r0..=r1 {
+                    for col in c0..=c1 {
+                        if pr.z >= grid.depth[row as usize * grid.cols + col as usize] { continue; }
                         let (ox, oy) = (((col << 16) + (ONE as i64 / 2)) - pr.x, (((row << 16) + (ONE as i64 / 2)) - pr.y) * 2);
-                        let d = ((((ox * ox + oy * oy) as u64).isqrt() as i64) << 16) / r as i64;
-                        if d >= ONE as i64 { continue; }
+                        let s = ox * ox + oy * oy;
+                        if s >= r2 { continue; }
+                        let d = (((s as u64).isqrt() as i64) << 16) / r as i64;
                         // the lamp is up and to the left
                         let lit = clamp01(q!(0.5) - ((((ox * 8 + oy * 6) / 10) << 15) / r as i64).clamp(-(ONE as i64), ONE as i64) as F);
                         let rim = d > q!(0.70) as i64;

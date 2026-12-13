@@ -376,6 +376,9 @@ impl Fish {
                 let local = V3::new(x, mul(mul(h, v), length) + up, mul(mul(w, c), length) + sw);
                 let n = pose.turn(V3::new(0, mul(v, w), mul(c, h)).unit());
                 if n.dot(view.fwd) > q!(0.45) { continue; } // turned away from the camera
+                // where it lands first: a point the grid would refuse costs no colour (000-APP-0188)
+                let Some(p) = view.project(pose.place(local)) else { continue };
+                if !grid.takes(p.col(), p.row(), p.z) { continue; }
                 let (base, kind) = flank(self.design, s, v);
                 let lit = clamp01(n.dot(light));
                 let glint = { let g = clamp01(n.dot(half)); let g2 = mul(g, g); let g4 = mul(g2, g2); let g8 = mul(g4, g4); mul(mul(g8, g4), g2) };
@@ -385,7 +388,6 @@ impl Fish {
                     _ => (shade(base, q!(0.42) + mul(q!(0.58), lit)), q!(0.66) + mul(q!(0.3), lit)),
                 };
                 let (tone, lum) = if kind == 2 { (tone, lum) } else { (super::math::add(tone, shade(rgb(255, 255, 255), mul(q!(0.75), glint))), clamp01(lum + mul(q!(0.3), glint))) };
-                let Some(p) = view.project(pose.place(local)) else { continue };
                 grid.put(p.col(), p.row(), p.z, ramp(lum), view.fade(tone, p.z, p.row()), FISH);
             }
         }
