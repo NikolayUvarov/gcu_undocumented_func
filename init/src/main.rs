@@ -704,6 +704,15 @@ impl Init {
                 return Err(Error::Other(ERR_BUSY));
             }
         }
+        // The POCO C40's DWC2 (100005-DRV-0151): its core soft reset ends any transfer before the region is reused.
+        if unit_name(index) == "usb_host" && self.devices[index].is_none() && self.nodes.jr510.dwc2_host_ready {
+            let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
+            if bar.is_some_and(|bar| !hardware::halt_dwc2(bar)) {
+                self.quarantined[index] = true;
+                mind::println!("[INIT] JR510 DWC2 NOT HALTED: DMA RETAINED, NO RESTART");
+                return Err(Error::Other(ERR_BUSY));
+            }
+        }
         if unit_name(index) == "usb_host" && self.nodes.a733_ehci.iter().any(Option::is_some) {
             if let Some(plan) = self.plans[index].as_ref() {
                 for grant in &plan.grants.list[..plan.grants.count] {
@@ -1182,7 +1191,9 @@ impl Init {
                 // alone, a PCI one or a board's node (100004-KRN-0302): SLOT_DEV0 and SLOT_MEM stay empty then.
                 let xhci = platform::find_device(0x0C_03_30, 0xFF_FF_FF, 0).ok();
                 let ohci = platform::find_device(0x0C_03_10, 0xFF_FF_FF, 0).ok();
-                if xhci.is_none() && self.nodes.dwc3.is_none() && ohci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() { return Err(Error::NotFound); }
+                // The POCO C40's DWC2 (100005-KRN-0361, for DRV's 100005-DRV-0151), only when U-Boot set it up for the host role.
+                let dwc2 = self.nodes.jr510.dwc2.filter(|_| self.nodes.jr510.dwc2_host_ready);
+                if xhci.is_none() && self.nodes.dwc3.is_none() && ohci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() && dwc2.is_none() { return Err(Error::NotFound); }
                 if let Some(device) = xhci {
                     self.devices[index] = Some(device);
                     grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
@@ -1200,6 +1211,20 @@ impl Init {
                     let _ = core::fmt::Write::write_str(&mut args, dwc3_platform::ARGUMENTS);
                     if let Some(speed) = host.maximum_speed { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" maximum-speed={}", speed)); }
                     mind::println!("[INIT] PLATFORM XHCI NODE {} AT {:X}, {} BYTES; FIRMWARE PHY/CLOCKS, POLLED", host.index, host.base, host.bytes);
+                } else if let Some(node) = dwc2 {
+                    // Its one range in SLOT_DEV0, halted first; a DMA region below 4 GiB in SLOT_MEM; no interrupt (polled).
+                    // U-Boot's `mind_usb` set up the PHY, its supplies, the clock, the resets and the charger's 5 V boost.
+                    let bar = minted.mint(PLATFORM_MMIO, node, 0)?;
+                    if !hardware::halt_dwc2(bar) {
+                        mind::println!("[INIT] JR510 DWC2 NODE {}: NOT A DWC2 OR ITS SOFT RESET DID NOT END: NOT LENT", node);
+                        return Err(Error::Other(ERR_BUSY));
+                    }
+                    let dma = self.dma(index, mind::usb::DWC2_DMA_BYTES)?;
+                    if !hardware::a733_usb_dma_fits(dma, mind::usb::DWC2_DMA_BYTES) { mind::println!("[INIT] JR510 DWC2 NODE {}: DMA DOES NOT FIT BELOW 4 GIB", node); return Err(Error::Invalid); }
+                    grants.add(SLOT_DEV0, bar, 0);
+                    grants.copy(SLOT_MEM, dma, 0);
+                    let _ = core::fmt::Write::write_str(&mut args, jr510_nodes::DWC2.compatible[0]);
+                    mind::println!("[INIT] JR510 DWC2 NODE {} AT 30740000: HALTED; U-BOOT'S PHY, CLOCK AND 5 V BOOST; POLLED", node);
                 }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 // Further xHCI controllers in PCI order (213-KRN-0099, driven by 213-DRV-0048): each its BAR0 and its own

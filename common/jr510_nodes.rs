@@ -18,6 +18,9 @@ pub struct Tuple { pub compatible: &'static [&'static str], pub ranges: &'static
 pub const SD_HOST: Tuple = Tuple { compatible: &["jlq,sdhci-jlq"], ranges: &[(0x3445_6000, 0x1000)] };
 /// The USB controller, a DWC2 (HS OTG).
 pub const DWC2: Tuple = Tuple { compatible: &["jlq,dwc2-usb", "snps,dwc2"], ranges: &[(0x3074_0000, 0x4_0000)] };
+/// The property our U-Boot adds to the DWC2's node when it has set the controller up for the host role (its clock on,
+/// out of reset, the PHY's VBUS-valid override off): without it the node is not lent, as a read of a gated core may hang.
+pub const DWC2_HOST_READY: &str = "mind,usb-host";
 /// The PMIC arbiter (Qualcomm's SPMI v5): core, chnls, obsrvr, intr, cnfg. The kernel's table keeps the first four.
 pub const SPMI: Tuple = Tuple { compatible: &["qcom,spmi-pmic-arb"], ranges: &[(0x21c4_0000, 0x1100), (0x21e0_0000, 0x200_0000), (0x23e0_0000, 0x10_0000), (0x23f0_0000, 0xa_0000), (0x21c0_a000, 0x2_6000)] };
 /// The touch panel's SPI controller (ssi1, a Synopsys SSI), one page (100005-KRN-0361, for DRV's nvt_ts).
@@ -73,6 +76,8 @@ pub struct Nodes {
     /// ssi1's input clock in Hz, from its `clock-frequency`, when ssi1 is bound and has the panel as an enabled child: U-Boot
     /// writes both only after it opened ssi1's clocks and set its pins (`mind_touch`). None: nvt_ts is not started.
     pub touch_hz: Option<u32>,
+    /// Whether the DWC2's node bears DWC2_HOST_READY (100005-DRV-0151).
+    pub dwc2_host_ready: bool,
     /// The nodes init never lends nor writes, by index (bit n: node n).
     pub never: u128,
     /// The nodes refused, with why, in the table's order; past REFUSALS_MAX only counted.
@@ -150,6 +155,9 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Nodes {
             })
             .and_then(|()| if found.bound(kind).is_some() { Err(Refusal::Second) } else { Ok(()) });
         match verdict { Ok(()) => *found.bound(kind) = Some(index), Err(why) => found.refuse(index, why) }
+        if kind == 1 && found.dwc2 == Some(index) {
+            found.dwc2_host_ready = tree_node(tree, &record).is_some_and(|n| n.prop(DWC2_HOST_READY).is_some());
+        }
     }
     found.touch_hz = found.ssi1.and_then(|index| touch_clock(tree, table, index));
     found
@@ -161,4 +169,20 @@ fn touch_clock(tree: &fdt::Tree, table: &[u8], index: usize) -> Option<u32> {
     let node = tree_node(tree, &record)?;
     let panel = tree.find(|n| n.is_child_of(&node) && n.enabled() && strings_are(n.prop("compatible"), &[PANEL]));
     panel.and(node.u32("clock-frequency")).filter(|hz| (1_000_000..=800_000_000).contains(hz))
+}
+
+/// Stops the DWC2's DMA before its region is lent or reused: the core soft reset ends every channel's transfer
+/// (100005-DRV-0151). False when it does not read as a DWC2, with nothing written, or when the reset does not end
+/// within 20 waits. `read` and `write` reach the node's range; `wait` lets a millisecond pass.
+pub fn halt_dwc2(mut read: impl FnMut(usize) -> Option<u32>, mut write: impl FnMut(usize, u32) -> bool, mut wait: impl FnMut()) -> bool {
+    const GRSTCTL: usize = 0x10; const GSNPSID: usize = 0x40; const CSFTRST: u32 = 1; const CSFTRST_DONE: u32 = 1 << 29;
+    let Some(id) = read(GSNPSID) else { return false };
+    if !matches!(id & 0xFFFF_F000, 0x4F54_2000 | 0x4F54_3000 | 0x4F54_4000) || !write(GRSTCTL, CSFTRST) { return false; }
+    for _ in 0..20 {
+        let Some(r) = read(GRSTCTL) else { return false };
+        // From 4.20a the reset's end is CSFTRST_DONE, cleared by writing it; before, CSFTRST clears itself.
+        if id & 0xFFFF >= 0x420A { if r & CSFTRST_DONE != 0 { return write(GRSTCTL, (r & !CSFTRST) | CSFTRST_DONE); } } else if r & CSFTRST == 0 { return true; }
+        wait();
+    }
+    false
 }
