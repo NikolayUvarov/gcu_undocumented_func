@@ -226,6 +226,8 @@ pub struct Nodes {
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
+    /// The board's SPI bus for sunxi_spi, bound on its exact tuple (the SPI request to KRN of 2026-12-13).
+    pub spi: Option<crate::sunxi_spi_nodes::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -313,6 +315,10 @@ pub fn platform_nodes() -> Nodes {
             found.twi = match crate::sunxi_twi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] I2C BUS BINDING REFUSED: {}", reason); None }
+            };
+            found.spi = match crate::sunxi_spi_nodes::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] SPI BUS BINDING REFUSED: {}", reason); None }
             };
             jr510_refusals(&found.jr510, table.1.as_slice());
             for node in found.a733_ehci.into_iter().flatten() {
