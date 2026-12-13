@@ -16,7 +16,7 @@ MOB's request of 2026-12-12 ("A733 R_TWI2 binding for the HYM8563"), for [205-DR
 
 ## Plan
 
-The model is [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md): an exact binding, narrow grants, setup writes by the kernel.
+The model is [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done): an exact binding, narrow grants, setup writes by the kernel.
 
 1. **The image.** The bus service (205-DRV-0143's) becomes a boot image on aarch64, before `rtc`, with the loader's handoff one higher.
    - It takes the next handoff number after whatever is in `main` when it lands. If 205-KRN-0352 (handoff 47) is not in `main` yet, the two must not both claim 47.
@@ -69,4 +69,4 @@ The model is [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md): an exact bindin
 
 - 205-DRV-0143: the HYM8563 back end in `rtc` and the I2C transport (MOB, reviewed by DRV).
 - 100004-MOB-0006: the H5's TWI, which may share the transport.
-- [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md), [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md): the same kind of delegation.
+- [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done), [205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md) and [205-KRN-0344](205-KRN-0344-a733s-sd-controller-in-init.md): the same kind of delegation.
