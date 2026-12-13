@@ -23763,6 +23763,7 @@ def reef_check(args, disk):
             latencies.append((time.monotonic() - sent) * 1000)
             vm.serial(enter=False)
         time.sleep(61)  # the last minute's lines
+        vm.collect()
         log = clean()
         vm.keep("reef", vm.screenshot())
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
@@ -23775,6 +23776,10 @@ def reef_check(args, disk):
             vm.logged("[WM] DONE", since, timeout=120)
             vm.logged("RESUMED.", since)
             runs.append((keys, to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", ""))))
+        # The compositor's minutes while wm was in front: its longest copy of wm's screen and how long it held wm for it
+        # (000-KRN-0186), the wait wm's phases cannot tell apart (000-APP-0188).
+        copies = re.findall(r"\[COMPOSITOR\] A MINUTE OF COPIES, PID \d+ IN FRONT: (\d+) FRAMES, (\d+) WHOLE \(THE TASK HELD\), (\d+) FORCED WHILE IT RAN, "
+                            r"(\d+) BUSY ANSWERS, LONGEST COPY (\d+) MS, LONGEST HOLD (\d+) MS", vm.command("dmesg -s compositor", raw=True))
     finally:
         vm.close()
     frames = [tuple(map(int, m)) for m in re.findall(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE, (\d+) MS AT MOST, (\d+) FRAMES IN (\d+) S", log)]
@@ -23833,10 +23838,13 @@ def reef_check(args, disk):
     for k, (f, s, e) in enumerate(zip(frames[1:], scene[1:], food[1:]), 1):
         b = f"  {brain[k][0]:9}  {brain[k][1]:7}  {brain[k][3]:7}  {brain[k][4]:7}" if k < len(brain) else ""
         print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}  {e[0]:4}  {e[1]:5}{b}", flush=True)
-    # A frame's time, phase by phase, each minute (000-APP-0188).
+    # A frame's time, phase by phase, each minute (000-APP-0188); the compositor's minutes beside them.
     print("REEF: minute  every ms  simulation  scene  expansion  composition  information  waiting  asked  rest  cells drawn  kept", flush=True)
     for k, p in enumerate(minute_phases, 1):
         print(f"REEF: {k:6}  {p[2]:>8}  {p[3]:>10}  {p[4]:>5}  {p[5]:>9}  {p[6]:>11}  {p[7]:>11}  {p[8]:>7}  {p[9]:>5}  {p[10]:>4}  {p[11]:>11}  {p[12]:>4}", flush=True)
+    print("REEF: compositor minute  frames copied  wm held  forced  busy answers  longest copy ms  longest hold ms", flush=True)
+    for k, c in enumerate(copies, 1):
+        print(f"REEF: {k:17}  {c[0]:>13}  {c[1]:>7}  {c[2]:>6}  {c[3]:>12}  {c[4]:>15}  {c[5]:>15}", flush=True)
     latencies.sort()
     print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}, {args.reef_motion}: the scene's memory "
           f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
