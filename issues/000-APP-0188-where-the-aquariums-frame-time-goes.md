@@ -75,7 +75,7 @@ Read together:
 The hold is asked of the kernel track (`requests-KRN.md`, 2026-12-13). The scene and the expansion are wm's: step 4.
 
 **2026-12-13: step 4 in wm.**
-- **The scene.** `Anemone::draw` takes only the grid's cells inside each arm's disc, and refuses a cell already as near before working out its colour. It tests the disc by squared distance, with the square root only inside it. `Fish::draw` projects a point of the body and asks the grid (`Grid::takes`) before its colour. Refusing a rock's cells early gained nothing measurable, so it stays as it was.
+- **The scene.** `Anemone::draw` takes only the grid's cells inside each arm's disc, and refuses a cell already as near before working out its colour. It tests the disc by squared distance, with the square root only inside it. `Fish::draw` projects a point of the body and asks the grid (`Grid::takes`) before its colour. Refusing a rock's cells early gained nothing measurable, so that is not done.
 - **Checked the same, frame by frame.** Every frame's grid (cells, depths, owners) was compared before and after the change: 430 × 90, 320 × 100 and 160 × 48 cells; Showcase, fish-eye, travel and aquarium; both palettes; 1600 frames each, 240 s of the scene. All were identical. This was a scratch comparison on the host, not committed.
 - **The scene's cost on the host** (x86-64, a Linux container; not the board's, MC-12.1), Showcase at 430 × 90, seed 2026, 200 s:
 
@@ -85,6 +85,7 @@ The hold is asked of the kernel track (`requests-KRN.md`, 2026-12-13). The scene
   | Now | 3.7 ms | 6.1 ms |
 
   The anemones went from 2.0 to 0.5 ms and the fish from 1.2 to 0.8 ms. The beams with their pools (1.0 to 1.3 ms) and the rocks (0.6 ms) are now the largest parts.
+- **A rock's ray start.** The camera's place in a rock's own units is now worked out once a rock, not once a cell (`Cast` in `reef.rs`). Every frame was again identical. On the host the rocks went from 0.64 to 0.57 ms in Showcase and from 1.04 to 0.94 ms in travel, and the scene from 3.66 to 3.51 ms.
 - **The expansion.** `wm/src/cellpaint.rs` builds each of a cell's 16 rows as eight pixels and writes them at once, for cells of 8 × 16 wholly on the screen. Any other cell is drawn by `glyph_cell` as before. A host test checks that every glyph of the font gives the same pixels as `glyph16`'s pixel-by-pixel writes, at three places, with nothing written beside the cell, and that a cell over the edge is left alone.
   - On the host, 23 000 cells at 3440 × 1440 take 2.0 ms where they took 2.5. The host writes as fast as its memory takes the pixels. On the A733 the expansion took 21 ms for as many cells, so the writes themselves, one pixel and one test at a time, are the likelier cost there.
   - Drawing a cell row a pixel row at a time across its cells was slower on the host (2.5 ms) and is not used.

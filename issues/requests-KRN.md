@@ -83,7 +83,7 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 
 **Asked:** while the task in front lends a desk, `capture` gives what the first screen shows: the first screen's rectangle of the lent desk, at the first screen's mode, as today's answer is. The whole desk in one picture would need its size in the answer, so a new call and a minor version. The kernel track chooses; APP's `screenshot` follows either.
 
-**Hardware observation from MOB (2026-12-13).** Ryzen release 202612130732, confirmed slot B, DP-2 2560×1600 and HDMI-A-2 1366×768. At 15.980 s the compositor accepted a 3926×1600 desk from wm PID 50, generation 2. Over a minute after startup the 1280×800 Effector capture was entirely black. The owner confirmed the aquarium was visible and moving on the displays. Check the first-screen crop against the live desk, including a return to single-screen operation. See [000-APP-0178](000-APP-0178-wm-starts-by-itself-after-a-restart.md) for the automatic start.
+**Hardware observation from MOB (2026-12-13).** Ryzen release 202612130732, confirmed slot B, DP-2 2560×1600 and HDMI-A-2 1366×768. At 15.980 s the compositor accepted a 3926×1600 desk from wm PID 50, generation 2. Over a minute after startup the 1280×800 Effector capture was entirely black. The owner confirmed the aquarium was visible and moving on the displays. Check the first-screen crop against the live desk, including a return to single-screen operation. See [000-APP-0178](../issues-done/000-APP-0178-wm-starts-by-itself-after-a-restart.done) for the automatic start.
 
 ## Start native `msgd` as a `FLOW_ONLY` boot service in `init` (from `COM`, 2026-12-12, for `950-COM-0017`)
 

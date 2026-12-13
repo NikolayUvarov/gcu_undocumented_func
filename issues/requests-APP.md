@@ -327,23 +327,4 @@ Numbered on 2026-12-13 as [000-APP-0189](000-APP-0189-softer-pools-on-the-aquari
 
 ## First-person optics and the water surface (MOB, 2026-12-13)
 
-For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and
-[000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md),
-track G, MC-12.1 and MC-12.3. The maintainer requested a native port of
-the Orange Pi Ubuntu lens and observed shafts starting in empty water.
-
-- Use a wide equidistant lens by default when looking through a fish's
-  eyes. Keep ordinary perspective selectable and saved independently of
-  motion, follow, palette and intelligence. Suggested key
-  `aquarium-lens = fisheye | normal`. Switching lenses keeps the same
-  fish, simulation, and clock. Ease into and out of it in Showcase.
-- The Ubuntu target is 150° horizontally on 3440×1440. Use angular
-  projection and its inverse, accounting for rectangular cells and narrow
-  screens. Keep directions, visibility, occlusion and lights coherent.
-- Show a softly moving underside of the water where the camera sees the
-  beam sources. The shafts meet the surface through the same view, without
-  a floating cut end. Respect the existing water switch and both palettes.
-- Check defaults, round-trip, invalid input, turns, both lenses and the
-  return to the other modes. Check frames and timing on MIND separately
-  from the Ubuntu reference. MOB will prepare a native candidate and
-  hardware checks. Please assign an APP number and coordinate integration.
+Numbered on 2026-12-13 as [000-APP-0190](000-APP-0190-first-person-optics-and-the-water-surface.md): written by MOB on its own branch, as the maintainer delegated it, and reviewed by APP. Kept as a heading because messages link to it.
