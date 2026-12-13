@@ -101,6 +101,19 @@ transport are not runtime prerequisites for this background.
 
 ## Fish first person and Showcase (requested 2026-12-10)
 
+The first-person **Eye lens** setting (205-MOB-0023, for APP review) is
+`aquarium-lens = fisheye | normal`. The default maps angle to radius,
+up to 150° horizontally. Narrow grids reduce that angle to keep the corners
+in front. The camera eases the lens in and out during Showcase. The fish,
+clock and intelligence keep running across a lens change.
+
+With Water enabled, both lenses show the underside of the water. Long
+swells bend the crests. Short crossing waves break up the highlights,
+while the longer waves control the beam sources, their inclination and
+their pools on the sand. All phases use simulation time and the absolute
+position along the reef. With Water disabled, the ripples are hidden
+and the separate Beams control still works.
+
 These are separate modes of MIND's desktop aquarium, available from `wm`'s
 background settings and its persisted configuration. They are not limited to
 the Ubuntu viewer or an external full-screen application. APP names and

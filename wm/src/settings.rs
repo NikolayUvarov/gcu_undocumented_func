@@ -46,15 +46,16 @@ pub const WORK_ROWS: [&str; 3] = ["Fish at most", "Beams", "Detail"];
 pub const WORK_ROW: usize = MIND_ROW + MIND_ROWS.len();
 const BEAMS_ROW: usize = WORK_ROW + 1;
 const DETAIL_ROW: usize = WORK_ROW + 2;
+pub const LENS_ROW: usize = WORK_ROW + WORK_ROWS.len();
 // The caps on the fish offered: auto (the density's own number), then none to all.
 const CAPS: [Option<u8>; 11] = [None, Some(0), Some(1), Some(2), Some(4), Some(8), Some(12), Some(16), Some(20), Some(24), Some(32)];
 /// The background page's rows: the aquarium's colours, intelligence and workload after the others.
-pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() } else { 0 } }
+pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() + usize::from(config.aquarium.motion.turns()) } else { 0 } }
 /// The first row the background page shows with row `row` chosen: it holds `ROWS.len()` rows, scrolling down to it.
 pub fn first_row(config: &Config, row: usize) -> usize { row.min(row_count(config) - 1).saturating_sub(ROWS.len() - 1) }
 // Whether row `row` is one of the aquarium's on its page.
 fn scene_row(config: &Config, row: usize) -> bool {
-    config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (WATER_ROW..WORK_ROW + WORK_ROWS.len()).contains(&row))
+    config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (WATER_ROW..row_count(config)).contains(&row))
 }
 // Whether the aquarium's Camera row chooses the fish the camera looks out of (`fish-eye`, 000-APP-0172).
 fn follow_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && row == 2 && config.aquarium.motion == aquarium::Motion::FishEye }
@@ -65,6 +66,7 @@ pub fn row_name(config: &Config, row: usize) -> &'static str {
         1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1],
         FRAMES_ROW if config.picture == Picture::Aquarium => "Frames",
         WATER_ROW | SAND_ROW | PALETTE_ROW if config.picture == Picture::Aquarium => COLOUR_ROWS[row - WATER_ROW],
+        LENS_ROW if row < row_count(config) => "Eye lens",
         WORK_ROW.. if config.picture == Picture::Aquarium => WORK_ROWS.get(row - WORK_ROW).copied().unwrap_or(""),
         MIND_ROW.. if config.picture == Picture::Aquarium => MIND_ROWS.get(row - MIND_ROW).copied().unwrap_or(""),
         _ => ROWS.get(row).copied().unwrap_or(""),
@@ -558,6 +560,7 @@ impl Settings {
                 BUDGET_ROW => a.brain_budget = next(&BUDGETS, a.brain_budget, step),
                 WORK_ROW => a.fish_cap = next(&CAPS, a.fish_cap, step),
                 BEAMS_ROW => a.beams = next(&(aquarium::BEAMS.0..=aquarium::BEAMS.1).step_by(10).collect::<Vec<u8>>(), a.beams, step),
+                LENS_ROW => a.lens = a.lens.other(),
                 DETAIL_ROW => a.detail = aquarium::Detail::ALL[cycle(aquarium::Detail::ALL.iter().position(|&d| d == a.detail).unwrap_or(1), aquarium::Detail::ALL.len())],
                 _ => a.fps = next(&range(aquarium::FPS), a.fps, step),
             }
@@ -986,6 +989,7 @@ impl Settings {
         rows.extend([(WORK_ROWS[0], match a.fish_cap { None => format!("< auto >  as many as Fish brings; {} here now", here), Some(n) => format!("< {} >  {} here now", n, here) }),
                      (WORK_ROWS[1], format!("< {} of 100 >  of the light's beams, each with its pool on the sand", a.beams)),
                      (WORK_ROWS[2], format!("< {} >  {}", a.detail.name(), detail))]);
+        if a.motion.turns() { rows.push(("Eye lens", format!("< {} >  while looking through a fish’s eyes", a.lens.name()))); }
         rows
     }
 

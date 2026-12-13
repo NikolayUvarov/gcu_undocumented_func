@@ -49,6 +49,7 @@ impl Rock {
             let Some(p) = view.screen(l) else { continue };
             (c0, c1, r0, r1) = (c0.min(p.col()), c1.max(p.col()), r0.min(p.row()), r1.max(p.row()));
         }
+        if view.wide > 0 { (c0, c1, r0, r1) = view.bounds(&local, NEAR); }
         if c0 > c1 { return; }
         let (c0, c1, r0, r1) = (c0.max(0), c1.min(grid.cols as i64 - 1), r0.max(0), r1.min(grid.rows as i64 - 1));
         for row in r0..=r1 {
@@ -138,7 +139,7 @@ pub fn sand(grid: &mut Grid, view: &View, seed: u64, base: i64, t: F) {
     if height <= 0 { return; }
     // The nearest floor the grid shows: on its last row.
     let below = (grid.rows as i64) * ONE as i64 - view.cy as i64;
-    if !view.level { return sand_turned(grid, view, seed, base, t, below); }
+    if view.wide > 0 || !view.level { return sand_turned(grid, view, seed, base, t, below); }
     let nearest = if below > 0 { ((height as i64 * view.focal as i64) / (2 * below)) as F } else { FOG_FAR };
     let first = ((view.cam.z + nearest.max(NEAR)) >> 12) as i64; // fine rows, 1/16 apart
     let last = ((view.cam.z + FOG_FAR) >> 12) as i64;
@@ -169,11 +170,12 @@ fn sand_turned(grid: &mut Grid, view: &View, seed: u64, base: i64, t: F, below: 
     let (r, f) = (view.right, view.fwd);
     if f.x == 0 && f.z == 0 { return; }
     // The bottom edge's ray: no floor on it, none above it either.
-    let edge = view.up.scale((-(below << 17) / view.focal as i64) as F).add(f);
+    let corner = view.ray(0, grid.rows as i64 - 1);
+    let edge = if view.wide > 0 { corner } else { view.up.scale((-(below << 17) / view.focal as i64) as F).add(f) };
     if edge.y >= 0 { return; }
     let nearest = div(view.cam.y - view.floor, -edge.y);
     let lift = mul(view.floor - view.cam.y, f.y); // the depth the floor's height adds
-    let spread = div(view.cx, view.focal);
+    let spread = if view.wide > 0 { corner.dot(r).abs() } else { div(view.cx, view.focal) };
     let flat = mul(r.x, f.z) - mul(r.z, f.x); // the turn's determinant on the floor, cos pitch
     if flat <= q!(0.05) { return; }
     // (across, depth) on the floor back into the reef's (x, z)
@@ -185,7 +187,8 @@ fn sand_turned(grid: &mut Grid, view: &View, seed: u64, base: i64, t: F, below: 
         let lo = lo.max(nearest).max(NEAR);
         if lo >= hi { continue; }
         let every = 1i64 << level;
-        let (wl, wh) = (mul(spread, lo) + ONE, mul(spread, hi) + ONE);
+        let radius = |depth| (mul(spread, depth) + ONE).min(FOG_FAR);
+        let (wl, wh) = (radius(lo), radius(hi));
         let quad = [back(-wl, lo), back(wl, lo), back(wh, hi), back(-wh, hi)];
         let (zmin, zmax) = (quad.iter().map(|q| q.1).min().unwrap_or(0), quad.iter().map(|q| q.1).max().unwrap_or(0));
         for iz in (zmin + 4095) >> 12..=zmax >> 12 {

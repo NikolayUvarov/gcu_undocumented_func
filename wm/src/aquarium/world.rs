@@ -65,7 +65,7 @@ pub fn turn_near(from: F, to: F, near: F) -> F {
 // Where the camera's eye comes from: the third person on the reef's path, a fish's eyes, or a place held still (a
 // blend's start whose fish is gone).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Source { Rail, Fish(u64), Still(Eye) }
+enum Source { Rail, Fish(u64), Still(Eye, F) }
 
 pub const SEG: F = q!(8.0);
 pub const WINDOW: usize = 12;
@@ -144,7 +144,7 @@ pub fn schedule(clock: i64) -> (i64, F) {
 /// The reef in its window, its fish, anemones and plankton, and the camera.
 #[derive(Clone)]
 pub struct World {
-    pub seed: u64, pub motion: Motion, pub density: u8, pub speed: u8,
+    pub seed: u64, pub motion: Motion, pub lens: super::Lens, pub density: u8, pub speed: u8,
     /// The absolute number of the segment where z = 0.
     pub origin: i64,
     pub segs: Vec<Segment>, pub fish: Vec<Fish>, pub anemones: Vec<Anemone>, pub motes: Vec<Mote>, corals: Vec<Coral>,
@@ -172,7 +172,7 @@ impl World {
         let mut w = World { seed, motion, density: density.clamp(1, 5), speed: speed.min(10), origin: 0, segs: Vec::new(), fish: Vec::new(), anemones: Vec::new(),
                             motes: Vec::new(), corals: Vec::new(), cam: Camera::default(), steps: 0, rng: Rng::new(hash(seed, 0x51A7)), visitors: 0, rebased: 0, retired: 0, made: 0,
                             eye: Eye::default(), blend: None, follow: None, want: Follow::Auto, follows: 0, phase: Phase::Anemone, phase_left: 0, station: 0,
-                            times: SHOWTIMES, waited: 0, next_tag: 1, eaten: 0, cap: None };
+                            times: SHOWTIMES, waited: 0, next_tag: 1, eaten: 0, cap: None, lens: super::Lens::default() };
         w.segs.try_reserve_exact(WINDOW).ok()?;
         w.fish.try_reserve_exact(MAX_FISH).ok()?;
         w.anemones.try_reserve_exact(MAX_ANEMONES).ok()?;
@@ -210,7 +210,7 @@ impl World {
         match source {
             Source::Rail => Some(self.rail()),
             Source::Fish(id) => self.fish.iter().find(|f| f.id == id).map(Self::eyes),
-            Source::Still(eye) => Some(eye),
+            Source::Still(eye, _) => Some(eye),
         }
     }
 
@@ -311,6 +311,7 @@ impl World {
     pub fn set_motion(&mut self, motion: Motion) {
         if motion == self.motion { return; }
         let held = self.eye;
+        let weight = self.eye_weight();
         self.motion = motion;
         self.blend = None;
         match motion {
@@ -326,7 +327,7 @@ impl World {
             Motion::FishEye => { self.choose(false); }
             Motion::Aquarium | Motion::Travel => { self.follow = None; }
         }
-        if self.look() != held { self.blend_from(Source::Still(held)); }
+        if self.look() != held { self.blend_from(Source::Still(held, weight)); }
         self.eye = self.look();
     }
 
@@ -337,9 +338,10 @@ impl World {
         let next = named.or_else(|| self.follow.filter(|&id| self.alive(id))).or_else(|| self.nearest(F::MAX));
         if next == self.follow { return; }
         let held = self.eye;
+        let weight = self.eye_weight();
         self.follow = next;
         self.follows += 1;
-        if (smooth || self.steps > 0) && self.look() != held { self.blend_from(Source::Still(held)); }
+        if (smooth || self.steps > 0) && self.look() != held { self.blend_from(Source::Still(held, weight)); }
     }
 
     // Of the live fish within `within` of the camera, the nearest in front of it, else the nearest; on equal distance
@@ -609,7 +611,7 @@ impl World {
                         self.cam.speed = 0;
                     }
                     let far = self.rail().at.sub(self.eye.at).len();
-                    let n = self.blend_over(self.follow.map_or(Source::Still(self.eye), Source::Fish), far);
+                    let n = self.blend_over(self.follow.map_or(Source::Still(self.eye, ONE), Source::Fish), far);
                     (self.phase, self.phase_left) = (Phase::FromFish, n);
                 }
             }
@@ -659,17 +661,18 @@ impl World {
                 if self.follow.is_some_and(|id| !self.alive(id)) {
                     // a fish followed that left: the next one, blended to (none: on to the next anemone)
                     let held = self.eye;
+                    let weight = self.eye_weight();
                     self.follow = self.nearest(F::MAX);
                     self.follows += 1;
                     if self.follow.is_none() && matches!(self.phase, Phase::ToFish | Phase::Fish) { self.home(); }
-                    self.blend_from(Source::Still(held));
+                    self.blend_from(Source::Still(held, weight));
                 }
                 self.show();
             }
         }
         if let Some((from, left, total, turn)) = self.blend {
             // A blend from a fish that left goes on from where the camera was.
-            let from = if let Source::Fish(id) = from { if self.alive(id) { from } else { Source::Still(self.eye) } } else { from };
+            let from = if let Source::Fish(id) = from { if self.alive(id) { from } else { Source::Still(self.eye, ONE) } } else { from };
             self.blend = if left > 1 { Some((from, left - 1, total, turn)) } else { None };
         }
         self.eye = self.look();
@@ -825,15 +828,25 @@ impl World {
             for m in s.food.iter_mut() { m.shift(dz); }
         }
         self.eye.at.z -= dz;
-        if let Some((Source::Still(e), _, _, _)) = self.blend.as_mut() { e.at.z -= dz; }
+        if let Some((Source::Still(e, _), _, _, _)) = self.blend.as_mut() { e.at.z -= dz; }
         self.rebased += 1;
     }
 
     /// The scene's clock in seconds (Q16), wrapping: it only turns sines, whose turns it keeps whole.
     pub fn time(&self) -> F { (self.steps as i64 * STEP as i64) as F }
 
+    // Ease the lens and the surface together, including an interrupted camera change.
+    fn eye_weight(&self) -> F {
+        let weight = |s| match s { Source::Fish(_) => ONE, Source::Rail => 0, Source::Still(_, w) => w };
+        let to = weight(self.source());
+        match self.blend {
+            Some((from, left, total, _)) => lerp(weight(from), to, smooth(ONE - (left as i64 * ONE as i64 / total.max(1) as i64) as F)),
+            None => to,
+        }
+    }
+
     /// The view the camera has of a grid of `cols` × `rows`.
-    pub fn view(&self, cols: usize, rows: usize) -> View { View::turned(self.eye.at, self.eye.yaw, self.eye.pitch, cols, rows, FLOOR) }
+    pub fn view(&self, cols: usize, rows: usize) -> View { View::turned(self.eye.at, self.eye.yaw, self.eye.pitch, cols, rows, FLOOR).through(self.lens, self.eye_weight()) }
 
     /// Everything into `grid`, over the background's colours `tint` chooses, `beams` of each hundred of the light's
     /// beams standing and the fish at `detail` (000-APP-0180); the points and rays the fish took.
@@ -841,6 +854,7 @@ impl World {
         let t = self.time();
         let view = self.view(grid.cols, grid.rows).tinted(tint);
         grid.clear(&view);
+        if tint.water && view.eye > 0 { super::optics::surface(grid, &view, self.origin * SEG as i64, t); }
         sand(grid, &view, self.seed, self.origin * (SEG as i64 >> 12), t);
         for s in &self.segs {
             for r in &s.rocks[..s.nrocks] { r.draw(grid, &view, ROCK, REEF); }

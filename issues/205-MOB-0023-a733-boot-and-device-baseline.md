@@ -431,3 +431,12 @@ renderer running. The maintainer then requested wide by default and
 reported the beam sources visible against empty space. These are Ubuntu
 observations only. The [native wm change](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13)
 and the matching MIND run remain open.
+
+The maintainer delegated the native implementation to MOB for APP review.
+This candidate adds the saved Eye lens control, default wide, and a moving
+water surface. The same wave steers each beam and pool. The latest Ubuntu
+reference breaks up the repetitive crest pattern with crossing waves.
+On Ubuntu with video active, a 55 s sample at 3440×1440 measured 14.88
+presented frames/s at a target of 15 and no recorded misses. Seven lens
+tests passed on the board and 112 tests on the Ubuntu host. None of these
+figures describes MIND. APP review and a MIND run on the board are pending.
