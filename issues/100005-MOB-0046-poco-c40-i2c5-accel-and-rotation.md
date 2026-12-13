@@ -1,6 +1,6 @@
 # 100005-MOB-0046 — POCO C40 accelerometer over DesignWare I2C5 and auto-rotation
 
-**Type:** driver, platform · **Owner:** `MOB` (Antigravity session) · **Priority:** P1 · **Status:** open (2026-12-13: issue written; U-Boot probe, host-tested DW I2C5 + SC7A20/DA215S + orientation classifier drivers in progress) · **Blocked by:** KRN grants (`init` tuple/node for I2C5 at `0x34100000`, compositor software rotation + orientation event sink in `display.wit`), APP Power-menu rotation lock & safe-area UI · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
+**Type:** driver, platform · **Owner:** `MOB` (Antigravity session) · **Priority:** P1 · **Status:** open (2026-12-13: U-Boot probe succeeded on the bench phone — path B open, SC7A20 at 0x18 confirmed; `jr510_accel` driver and host tests written) · **Blocked by:** KRN grants (`init` tuple/node for I2C5 at `0x34100000`, compositor software rotation + orientation event sink in `display.wit`), APP Power-menu rotation lock & safe-area UI · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -47,11 +47,26 @@ Using **path B** (driving DesignWare I2C5 directly from the AP without loading `
 
 ## Acceptance criteria
 
-- [ ] Read-only U-Boot probe executed on the POCO C40 under `phone.lock` with build/run ID recorded (MC-12.1): mailbox regs, `0x3303c000`, clock/pinmux state, `IC_COMP_TYPE`, and fitted accelerometer ID (`0x18` SC7A20 or `0x27` DA215S) + raw XYZ observed.
-- [ ] `jr510_accel/` crate (`no_std`, compiles cleanly for `aarch64-unknown-none-softfloat` and `x86_64-unknown-none`): DW I2C master, SC7A20 + DA215S drivers, gravity orientation classifier with hysteresis, flat hold, debounce, and rotation lock.
-- [ ] `tests/jr510_accel_host.rs` passes under `scripts/host_tests.sh` covering DW I2C register model, both chip models, NACK/timeout error paths, and orientation state machine (host tests are not phone evidence, MC-12.2).
-- [ ] Follow-up requests sent to `APP/` and `KRN/` on `internal-dev-messages` and recorded in `issues/requests-APP.md` and `issues/requests-KRN.md`.
+- [x] Read-only U-Boot probe executed on the POCO C40 under `phone.lock` with build/run ID recorded (MC-12.1): mailbox regs, `0x3303c000`, clock/pinmux state, `IC_COMP_TYPE`, and fitted accelerometer ID (`0x18` SC7A20 `WHO_AM_I = 0x11`, `0x27` DA215S NACK) observed in run `20261213T181952Z-accel-probe` (raw XYZ axis sign verification on phone remains once driver runs on phone).
+- [x] `jr510_accel/` crate (`no_std`, compiles cleanly for `aarch64-unknown-none-softfloat` and `x86_64-unknown-none`): DW I2C master, SC7A20 + DA215S drivers, gravity orientation classifier with hysteresis, flat hold, debounce, and rotation lock.
+- [x] `tests/jr510_accel_host.rs` passes under `scripts/host_tests.sh` covering DW I2C register model, both chip models, NACK/timeout error paths, and orientation state machine (host tests are not phone evidence, MC-12.2).
+- [x] Follow-up requests sent to `APP/` and `KRN/` on `internal-dev-messages` and recorded in `issues/requests-APP.md` and `issues/requests-KRN.md`.
 - [ ] End-to-end auto-rotation observed on the POCO C40 once KRN's I2C5 grant + compositor rotation and APP's menu lock land (MC-12.1).
+
+## Progress on the phone (2026-12-13)
+
+Run `20261213T181952Z-accel-probe` (2026-12-13 18:19 UTC, `tools/jr510_uboot/probe-accel.sh --probe` over `uboot-session.sh`, no `boot_a` reflash, U-Boot `MIND Core U-Boot, POCO C40 (JLQ JR510), 100005-MOB-0027`, device serial `431396a4`, returned cleanly to stock fastboot in 52 s; this phone and build only, MC-12.1):
+
+- **Top mailbox `GEN_REG0..7` (`0x34500150..0x3450016C`):** `0000ffff 00000000 00000000 00000000 0000c8c8 0000c8c8 00003303 0000c000` (hub idle; load address `(GEN_REG6 << 16) | GEN_REG7 = 0x3303c000`).
+- **`sshub` SRAM (`0x3303c000..0x3303c01F`):** all `0x00000000` (`sshub.bin` not loaded; no CM4 interference).
+- **Clocks & pins (read before any write):**
+  - `TOP_CRG+0x120` (`0x34511120`): `0x00000025` (`i2c5_ic_clk_src` gate already ON, mux already `2` = `pll_comm_12d` 66.67 MHz);
+  - `CM4_SYSCTRL+0x00C` (`0x3410300C`): `0x0002fcfd` (`i2c5_pclk` bit 5 and `i2c5_ic_clk` bit 6 already ON);
+  - `PINCTRL` pins 22–23 (`0x34501058..0x3450105C`): `0x00000200 0x00000200` (mux 0 = `i2c5` already), set to `0x00000100` (pull-up).
+- **DesignWare I2C5 (`0x34100000`):** directly accessible from AP: `IC_COMP_PARAM_1 = 0x000f4fae`, `IC_COMP_VERSION = 0x3230322a` (v2.02a), `IC_COMP_TYPE = 0x44570140`.
+- **I2C5 accelerometer probe (400 kHz, `IC_CON = 0x65`, HCNT `0x2b`, LCNT `0x6f`, SDA_HOLD `0x15`):**
+  - `0x18` reg `0x0F` (SC7A20 `WHO_AM_I`): `IC_STATUS = 0x0000000e` (`RFNE | TFE | TFNF`), `IC_RXFLR = 1`, `IC_TX_ABRT_SOURCE = 0x00000000`, `IC_DATA_CMD = 0x00000011` → **Silan SC7A20 confirmed fitted on this phone**.
+  - `0x27` reg `0x01` (DA215S `CHIP_ID`): `IC_STATUS = 0x00000006`, `IC_RXFLR = 0`, `IC_TX_ABRT_SOURCE = 0x00000001` (`ABRT_7B_ADDR_NOACK` → not fitted).
 
 ## Related
 

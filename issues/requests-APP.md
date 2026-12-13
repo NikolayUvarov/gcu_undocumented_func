@@ -363,3 +363,13 @@ the Orange Pi Ubuntu lens and observed shafts starting in empty water.
   return to the other modes. Check frames and timing on MIND separately
   from the Ubuntu reference. MOB will prepare a native candidate and
   hardware checks. Please assign an APP number and coordinate integration.
+
+## POCO C40 auto-rotation lock and manual override in the Power-key menu (MOB, 2026-12-13)
+
+**For:** [100005-MOB-0046](100005-MOB-0046-poco-c40-i2c5-accel-and-rotation.md) and the 2026-12-13 17:02 UTC message (`APP/2026-12-13T1702Z-MOB-the-phone-ran-wm-by-touch-rotation-and-rounded-corners.md`) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.4
+
+The U-Boot probe on the POCO C40 (run `20261213T181952Z-accel-probe`) confirmed the fitted accelerometer is a Silan SC7A20 at `0x18` on DesignWare I2C5 (`0x34100000`), reachable directly from the AP without any proprietary sensor-hub blob. `jr510_accel/` (DW I2C5 + SC7A20/DA215S + gravity orientation classifier with hysteresis, flat-table hold, debounce, and rotation lock) is ready and host-tested.
+
+**Asked of APP (extending the 17:02 UTC rotation & rounded-corners request):**
+1. Add a **rotation lock toggle (`Auto-rotate: on / locked`)** alongside the manual **Portrait / Landscape** override in the `KEY_MENU` Power-key menu (`100005-KRN-0382`). When locked, automatic updates from `jr510_accel` are ignored while the manual menu choice still turns the screen.
+2. Keep the **corner-safe area** insets and larger touch targets from the 17:02 UTC request consistent across both portrait (`720×1650`) and landscape (`1650×720`) orientations.
