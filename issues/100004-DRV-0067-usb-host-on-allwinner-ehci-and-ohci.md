@@ -1,6 +1,6 @@
 # 100004-DRV-0067 — `usb_host` on the Allwinner EHCI and OHCI in memory
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P3 · **Status:** open (phase 1, the EHCI core on the host and in QEMU, done 2026-11-29; phase 2, OHCI: made, on the Zero 3 a full-speed dongle set up and its reports received, a key not typed yet) · **Blocked by:** [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md) or [0003](100004-MOB-0003-the-first-boot-on-the-h618.md) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100001](100001-telephony-sms-and-calls-through-the-modem.md) (the PinePhone's modem is on USB) · **Constitution:** MC-1.5, MC-2.3, MC-12.1
+**Type:** driver · **Owner:** `DRV` · **Priority:** P3 · **Status:** open (phase 1, the EHCI core on the host and in QEMU, done 2026-11-29; phase 2, OHCI: made, on the Zero 3 a full-speed dongle set up and its reports received, a key not typed yet) · **Blocked by:** [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done) or [0003](100004-MOB-0003-the-first-boot-on-the-h618.md) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100001](100001-telephony-sms-and-calls-through-the-modem.md) (the PinePhone's modem is on USB) · **Constitution:** MC-1.5, MC-2.3, MC-12.1
 
 ## Problem
 

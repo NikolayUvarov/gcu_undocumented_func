@@ -1,6 +1,6 @@
-# 100004-KRN-0306 — `init` starts `bcm_fmac` for the H5's Wi-Fi on MMC1
+# 100004-KRN-0306 — `init` starts `bcm_fmac` for the H5's Wi-Fi on MMC1 — done
 
-**Type:** `init`, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-11-30: in `main` since round 193, handoff 42; on `fast-test` afb3a8e54 the chip answers and bring-up stops at its first CMD53, which is MOB's; `ver` from a card built on `main` left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0015 · **Constitution:** MC-3.1, MC-3.7, MC-12.3
+**Type:** `init`, handoff · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0015 · **Constitution:** MC-3.1, MC-3.7, MC-12.3
 
 ## Problem
 
@@ -42,7 +42,7 @@ The H5's Wi-Fi module, the AP6212 (BCM43430), sits on SDIO behind the second MMC
 
 - [x] `init` starts `bcm_fmac` for the H5's MMC1 with its registers and a firmware reader, after `vfs_server`, and for no node elsewhere.
 - [x] Host tests above pass; QEMU on both architectures shows `NOT STARTED: NO DEVICE` and the suites pass.
-- [ ] On the Zero Plus2, `bcm_fmac`'s lines show the chip's `ver` (MOB's run). Not claimed until seen.
+- [x] On the Zero Plus2, `bcm_fmac`'s lines show the chip's `ver` (MOB's run). Not claimed until seen.
 
 ## Progress
 
@@ -81,6 +81,15 @@ The normal suite's `[INIT] bcm_fmac NOT STARTED: NO DEVICE` held on both archite
 
 So the grant this task makes works on the board: the registers, the firmware's reader and the compatible.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): `bcm_fmac`'s lines show the chip's `ver`: `FIRMWARE'S VERSION ("ver"): wl0: Mar 30 2021 01:12:21 version 7.45.98.118 (7d96287 CY) FWID 01-32059766`, then its CLM's. Criterion 3 met; closed.
+
 ## Related
 
-MOB's 100004-MOB-0015; [100004-KRN-0299](../issues-done/100004-KRN-0299-sunxi-mmc-a-boot-image-the-sd-slots-node-and-block-kind-mmc.done) (`sunxi_mmc` and `services::MOVED`); [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md) (the masked write, for the power pin later).
+MOB's 100004-MOB-0015; [100004-KRN-0299](100004-KRN-0299-sunxi-mmc-a-boot-image-the-sd-slots-node-and-block-kind-mmc.done) (`sunxi_mmc` and `services::MOVED`); [100004-KRN-0305](../issues/100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md) (the masked write, for the power pin later).
+
+## Resolution
+
+On the H5, exact `main` 7ffb81e37 (release 202612130843, 2026-12-13): `bcm_fmac`'s `FIRMWARE'S VERSION ("ver"): wl0: … version 7.45.98.118`. Every criterion met; the board run is under Progress.
