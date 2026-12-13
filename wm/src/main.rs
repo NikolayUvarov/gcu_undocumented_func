@@ -1694,12 +1694,15 @@ fn main(info: &'static BootInfo) {
         if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();
         let after_ns = mind::time::monotonic_ns();
-        if frame_began.is_some() { spans.frame(cells_drawn.0, cells_drawn.1); }
         if let Some(began) = frame_began {
-            // The phases of the minute's frames beside their time, the first frame's left out (000-APP-0188).
+            // The phases of the minute's frames beside their time (000-APP-0188). Every span starts at the first frame's
+            // end: wm's start and its first frame are not frames' time.
+            let first = !frame_times.logged;
+            spans.frame(cells_drawn.0, cells_drawn.1);
             if frame_times.add(after - began, after, &backdrop, free) {
-                if spans.minute.frames > 1 { if let Some(line) = spans.minute.line(after_ns) { mind::println!("[WM] BACKGROUND PHASES: {}", line); } }
+                if !first { if let Some(line) = spans.minute.line(after_ns) { mind::println!("[WM] BACKGROUND PHASES: {}", line); } }
                 spans.minute = Phases::new(after_ns);
+                if first { (spans.part, spans.all) = (spans.part.as_ref().map(|_| Phases::new(after_ns)), spans.all.as_ref().map(|_| Phases::new(after_ns))); }
             }
         }
         // The run's lines, and at its end its sum; then wm leaves as when detached (000-APP-0180). Each with its phases
