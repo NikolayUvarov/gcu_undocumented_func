@@ -1,6 +1,6 @@
 # 205-DRV-0140 — the A733's GMAC (dwmac 5.20), for native Effector over Ethernet
 
-**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, verified TLS, loaded transfers and DMA recovery observed, Live heartbeat under load observed, physical Ethernet reconnection and update pending) · **Blocked by:** [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md), [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver (a new Ethernet driver) · **Owner:** `DRV`, delegated to MOB / Codex for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09); DRV reviews what touches a shared interface or driver · **Priority:** P1 · **Status:** in progress (2026-12-12: native DHCP, verified TLS, loaded transfers and DMA recovery observed, Live heartbeat under load observed, physical Ethernet reconnection and update pending) · **Blocked by:** physical reconnection and a persistent storage path for the update trial · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** A, D, H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -109,7 +109,7 @@ metadata and ping output are archived under
 `D:/OrangePi4/mind-port-20261209/native-network-display-20261212/`.
 Physical cable reconnection, normal network Effector and update/recovery
 acceptance criteria remain open. The private Live scope request is recorded
-as [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md) after the notice to KRN/EFF at 00:12 UTC.
+as [205-KRN-0353](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done) after the notice to KRN/EFF at 00:12 UTC.
 
 ### Driver-only restart baseline on the installed Live image, 2026-12-12
 

@@ -37,7 +37,7 @@ MOB ran this on the Orange Pi 4 Pro with GMAC fc21ab225 and a LAN peer.
 ## Related
 
 - 205-DRV-0140: the driver and its counters.
-- [205-KRN-0352](../issues/205-KRN-0352-a733s-gmac-in-init.md): the binding.
+- [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.done): the binding.
 
 
 ## NET's review — 2026-12-12
