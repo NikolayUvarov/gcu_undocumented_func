@@ -269,7 +269,7 @@ int mind_rpmb_vfs(ulong buf, int func)
 		if (ret)
 			return ret;
 		ret = data[4 + (n - 1) * FRAME + 508] << 8 | data[4 + (n - 1) * FRAME + 509];
-		printf("RPMB: read %d block(s) at %u, result %d\n", n, frame[506] << 8 | frame[507], ret);
+		printf("RPMB: read %d block(s) at %u, result %d\n", n, frame[504] << 8 | frame[505], ret);
 		return ret;
 	}
 	case VFS_RPMB_WRITE:

@@ -43,7 +43,7 @@ From the stock kernel's isee driver (Xiaomi's `frost-r-oss`, `drivers/teei/300`,
 - **mob42-ab:** the copy alone, with no TEE booted, restarts the phone.
 - **mob42-segs:** segment by segment: the metadata and segments 2–16 (0x80000000–0x809B1000) copy; the phone restarts at once on segment 17 (0x809C0000, 14 MiB).
 - **mob42-probe809c:** even a read of 0x809BFFF0 restarts it; 0x80000000 and 0x80940000 read and write. Part of the modem region is protected now. Linux's first boot writes these addresses, so the window is likely left by run pil1's `TZCMD_AUTH_BOOT` (the TA locks the image it authenticates) and kept across warm resets, which keep DDR. A cold power cycle is asked of the maintainer to tell.
-- **The read-only RPMB service** the TA's anti-rollback check needs (`mind_rpmb.c`) is built under the maintainer's rules of 2026-12-13 and waits for that run.
+- **mob42-rpmb1:** the read-only RPMB service (`mind_rpmb.c`, under the maintainer's rules of 2026-12-13) on: PARTITION_CONFIG 0x00, RPMB 16 MiB; the write counter read (4138, result 0) and 37 block reads, each with PARTITION_CONFIG restored and read back; the TEE logged "rpmb key programmed", "rpmb key matched": it accepts the eMMC's signed answers through our path. No write was asked.
 
 Not served yet: the TEE's RPMB requests (VFS 0x300). The TEE goes on without them.
 
