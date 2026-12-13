@@ -101,6 +101,7 @@ mod idl {
     #[path = "../../libmind/src/idl/socket.rs"] pub mod socket;
     #[path = "../../libmind/src/idl/ssh.rs"] pub mod ssh;
     #[path = "../../libmind/src/idl/sysinfo.rs"] pub mod sysinfo;
+    #[path = "../../libmind/src/idl/telephony.rs"] pub mod telephony;
     #[path = "../../libmind/src/idl/tls.rs"] pub mod tls;
     #[path = "../../libmind/src/idl/tpm.rs"] pub mod tpm;
     #[path = "../../libmind/src/idl/tts.rs"] pub mod tts;
@@ -360,7 +361,7 @@ fn every_receiver_survives_fuzzed_messages() {
     let receivers = [
         owned!(audio), owned!(battery), owned!(block), borrowed!(blockstore), owned!(clipboard), owned!(display), borrowed!(effector), owned!(gpio), owned!(init), owned!(install), owned!(keyboard),
         borrowed!(keystore), owned!(loader), owned!(log), borrowed!(net), owned!(netpolicy), borrowed!(nn), borrowed!(parse), owned!(pmic), owned!(rtc),
-        borrowed!(serial), owned!(shell), borrowed!(socket), borrowed!(ssh), owned!(sysinfo), borrowed!(tls), borrowed!(tpm), owned!(tts), borrowed!(update), owned!(usb), borrowed!(vfs),
+        borrowed!(serial), owned!(shell), borrowed!(socket), borrowed!(ssh), owned!(sysinfo), owned!(telephony), borrowed!(tls), borrowed!(tpm), owned!(tts), borrowed!(update), owned!(usb), borrowed!(vfs),
         owned!(video), owned!(voice), owned!(wifi), owned!(window), borrowed!(wlanfm), borrowed!(wlanhw),
     ];
     let mut names: Vec<String> = receivers.iter().map(|r| r.0.to_string()).collect(); names.sort();
@@ -448,6 +449,7 @@ types! {
     socket: Error Protocol Rule Interface Usage Config Datagram SocketInfo TcpState CardKind Card Echo QuestionState Question Ruling ListenRule Accepted Named Proxy;
     ssh: Error Output;
     sysinfo: Error Task Cpu Memory Range Region Capability EndpointInfo Irq Device Holder AuthorityEntry Sample Load Pool;
+    telephony: Error OperatingMode SimState RegState Rat EfsPolicy SmsDirection ModemStatus EfsPartition EfsStatus SmsSummary SmsMessage;
     tls: Error Peer PinKind Pin Accepted;
     tpm: Error Info;
     update: Error Offer State Metadata KeptRelease;
