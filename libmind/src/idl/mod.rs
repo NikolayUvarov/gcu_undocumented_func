@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod display;
 pub mod effector;
 pub mod gpio;
+pub mod i2c;
 pub mod init;
 pub mod install;
 pub mod keyboard;
