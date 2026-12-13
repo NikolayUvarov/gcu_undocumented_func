@@ -1496,9 +1496,11 @@ impl Init {
                     b.bus
                 } else {
                     let b = self.nodes.twi.ok_or(Error::NotFound)?;
-                    if let Err(offset) = sunxi_twi_nodes::open(&b, node_update)? {
-                        mind::println!("[INIT] sunxi_i2c: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset);
-                        return Err(Error::NotFound);
+                    // A refused or failed opening is no device, never a failed boot service: the boot goes on (condition 4).
+                    match sunxi_twi_nodes::open(&b, node_update) {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(offset)) => { mind::println!("[INIT] sunxi_i2c: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
+                        Err(e) => { mind::println!("[INIT] sunxi_i2c: ITS CLOCK, RESET OR PINS NOT READ OR WRITTEN ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
                     }
                     let _ = b.args(&mut args);
                     b.bus
