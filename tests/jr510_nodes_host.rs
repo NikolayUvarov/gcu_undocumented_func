@@ -42,8 +42,8 @@ impl Writer {
 
 /// A node of a synthetic tree: its name, compatible strings (NUL-separated), ranges and status (None: no property).
 #[derive(Clone)]
-struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str>, host_ready: bool }
-fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay"), host_ready: false } }
+struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str>, host_ready: bool, gadget: Option<&'static str> }
+fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay"), host_ready: false, gadget: None } }
 
 const ROOT: &str = "xiaomi,frost\0jlq,jr510";
 fn sd() -> N { n("mmc@34456000", "jlq,sdhci-jlq", &[(0x34456000, 0x1000)]) }
@@ -60,6 +60,7 @@ fn tree(root: &str, nodes: &[N]) -> Vec<u8> {
         w.cells("reg", &cells);
         if let Some(status) = node.status { w.text("status", status); }
         if node.host_ready { w.prop(jr510::DWC2_HOST_READY, &[]); }
+        if let Some(serial) = node.gadget { w.text(jr510::DWC2_GADGET_READY, serial); }
         // The arbiter's SPMI children: addresses on its bus, never the CPU's (no `ranges`), so not in the table.
         if node.compatible == "qcom,spmi-pmic-arb" {
             w.cells("#address-cells", &[2]).cells("#size-cells", &[0]);
@@ -175,6 +176,28 @@ fn the_dwc2_is_lent_only_with_u_boots_mark_of_the_host_role() {
     let mut moved = ready.clone(); moved.ranges = vec![(0x30750000, 0x40000)];
     assert_eq!(discover(&tree(ROOT, &[moved])).dwc2_host_ready, false);
     assert_eq!(discover(&tree("other,board", &[ready])).dwc2_host_ready, false);
+}
+
+#[test]
+fn the_dwc2_is_lent_for_the_device_role_with_u_boots_other_mark_and_its_serial_number() {
+    // `mind,usb-gadget` = the phone's serial number (100005-DRV-0152).
+    let mut gadget = dwc2(); gadget.gadget = Some("431396a4");
+    let found = discover(&tree(ROOT, &[spmi(), gadget.clone(), sd()]));
+    assert_eq!((found.dwc2, found.dwc2_gadget_ready, found.dwc2_host_ready, found.serial()), (Some(1), true, false, "431396a4"));
+    // Both marks: the host's wins and no device is lent.
+    let mut both = gadget.clone(); both.host_ready = true;
+    let found = discover(&tree(ROOT, &[both]));
+    assert_eq!((found.dwc2_host_ready, found.dwc2_gadget_ready, found.serial()), (true, false, ""));
+    // A serial number that is not letters and digits, or too long, is not kept; the mark still readies the device.
+    for bad in ["", "43/1396a4", "a b", "123456789012345678901234567890123"] {
+        let mut odd = dwc2(); odd.gadget = Some(bad);
+        let found = discover(&tree(ROOT, &[odd]));
+        assert_eq!((found.dwc2_gadget_ready, found.serial()), (true, ""), "{:?}", bad);
+    }
+    // The mark on another node, or on another board, readies nothing.
+    let mut marked = sd(); marked.gadget = Some("1");
+    assert!(!discover(&tree(ROOT, &[dwc2(), marked])).dwc2_gadget_ready);
+    assert!(!discover(&tree("other,board", &[gadget])).dwc2_gadget_ready);
 }
 
 // A DWC2's GSNPSID and GRSTCTL: the reset's end after `after` reads, CSFTRST cleared (before 4.20a) or CSFTRST_DONE set.

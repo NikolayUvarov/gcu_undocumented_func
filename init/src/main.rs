@@ -733,8 +733,10 @@ impl Init {
                 return Err(Error::Other(ERR_BUSY));
             }
         }
-        // The POCO C40's DWC2 (100005-DRV-0151): its core soft reset ends any transfer before the region is reused.
-        if unit_name(index) == "usb_host" && self.devices[index].is_none() && self.nodes.jr510.dwc2_host_ready {
+        // The POCO C40's DWC2 (100005-DRV-0151, for the device role 0152): its core soft reset ends any transfer before the
+        // region is reused.
+        let dwc2 = match unit_name(index) { "usb_host" => self.nodes.jr510.dwc2_host_ready, "usb_serial" => self.dma[index].is_some(), _ => false };
+        if dwc2 && self.devices[index].is_none() {
             let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
             if bar.is_some_and(|bar| !hardware::halt_dwc2(bar)) {
                 self.quarantined[index] = true;
@@ -1330,8 +1332,28 @@ impl Init {
             // The link to another machine (800-KRN-0128), started whether or not the boot volume holds link.conf (801-KRN-0247):
             // the serial converters' driver holds usb_host's client badged for them, and its endpoint.
             "usb_serial" => {
-                if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
-                grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_SERIAL)?, CLIENT);
+                // On the POCO C40 with U-Boot's device mark (100005-DRV-0152, under 100005-KRN-0361's delegation to MOB), the
+                // line is the phone itself on the PC's cable: the DWC2's one range in SLOT_DEV0, halted first; a DMA region
+                // below 4 GiB in SLOT_MEM; no interrupt (polled); the serial number the mark gives, for the PC.
+                let gadget = self.nodes.jr510.dwc2.filter(|_| self.nodes.jr510.dwc2_gadget_ready && !self.running(service_index("usb_host")));
+                if let Some(node) = gadget {
+                    let bar = minted.mint(PLATFORM_MMIO, node, 0)?;
+                    if !hardware::halt_dwc2(bar) {
+                        mind::println!("[INIT] JR510 DWC2 NODE {}: NOT A DWC2 OR ITS SOFT RESET DID NOT END: NOT LENT", node);
+                        return Err(Error::Other(ERR_BUSY));
+                    }
+                    let dma = self.dma(index, mind::usb::DWC2_DMA_BYTES)?;
+                    if !hardware::a733_usb_dma_fits(dma, mind::usb::DWC2_DMA_BYTES) { mind::println!("[INIT] JR510 DWC2 NODE {}: DMA DOES NOT FIT BELOW 4 GIB", node); return Err(Error::Invalid); }
+                    grants.add(SLOT_DEV0, bar, 0);
+                    grants.copy(SLOT_MEM, dma, 0);
+                    let serial = self.nodes.jr510.serial();
+                    let _ = core::fmt::Write::write_str(&mut args, jr510_nodes::DWC2.compatible[0]);
+                    if !serial.is_empty() { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" serial={}", serial)); }
+                    mind::println!("[INIT] JR510 DWC2 NODE {} AT 30740000 FOR THE DEVICE ROLE, THE LINK'S LINE: HALTED; U-BOOT'S PHY AND CLOCK; POLLED", node);
+                } else {
+                    if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
+                    grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_SERIAL)?, CLIENT);
+                }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
             }
             // The link itself: the converter's client, which it alone holds (MC-2.3), a reader of the log (below) and
