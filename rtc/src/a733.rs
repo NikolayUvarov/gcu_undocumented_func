@@ -5,12 +5,12 @@ pub struct Seed {
     pub clock: memory::Memory,
     next: u64,
     finished: bool,
-    logged: bool,
+    logged: u8,
 }
 
 impl Seed {
     pub const fn new() -> Self {
-        Self { clock: memory::Memory::new(), next: 0, finished: false, logged: false }
+        Self { clock: memory::Memory::new(), next: 0, finished: false, logged: 0 }
     }
 
     // The RTC starts before the optional I2C service. No polling task and no waiting for its start.
@@ -20,8 +20,10 @@ impl Seed {
 
     pub fn failed(&mut self, now: u64, absent: bool) -> bool {
         self.next = now.saturating_add(if absent { 1_000_000_000 } else { 30_000_000_000 });
-        let first = !self.logged;
-        self.logged = true;
+        // A late peer must not hide the first failure of the actual read.
+        let class = if absent { 1 } else { 2 };
+        let first = self.logged & class == 0;
+        self.logged |= class;
         first
     }
 

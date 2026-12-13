@@ -75,9 +75,8 @@ one register selector (zero) and a nine-byte read from 0x51. No scan,
 calendar write or other transfer is granted. A sample reaches the caller
 only after completion, exact count, drain, idle lines and a final error check.
 
-The shared service comes from 100004-MOB-0006. The A733 binding still needs
-qualified clock and pin writes, a scoped client for rtc, and a board trial
-under 205-KRN-0360. The host model in `tests/a733_i2c_host.rs` cannot
+The shared service comes from 100004-MOB-0006. Trial 10 exercised the A733 binding,
+clock and pin setup and the scoped client under 205-KRN-0360. The host model in `tests/a733_i2c_host.rs` cannot
 establish register behaviour, electrical timing or clock persistence.
 
 ### RTC client
@@ -89,3 +88,13 @@ the optional bus to start. A missing peer is retried on demand after one
 second, other failures after 30 seconds. A successful operator or timed set
 takes priority, remains volatile and is never replaced by a late sample.
 No grant permits a physical set on this path.
+
+### Trial 10 on the Orange Pi 4 Pro (2026-12-13)
+
+Ubuntu read the HYM8563 on bus 15 at 0x51 before the trial. In MIND
+`b32c8bd6d`, rtc saw an absent peer at 4.291 s and R_TWI2 started at
+6.406 s. Restarting rtc after that exposed a bus error. UTC remained
+unavailable and the Live agent could not establish TLS. The client now
+reports the two failure classes independently, once each. The transport
+logs the first fault's control, line, FIFO, event and status registers
+before recovery clears them. No receive bytes are logged.
