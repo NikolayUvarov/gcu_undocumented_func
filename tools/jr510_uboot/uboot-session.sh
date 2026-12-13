@@ -8,6 +8,9 @@
 #   --uboot IMG    write IMG (build.sh's uboot-jr510.img) to boot_a first
 #   --label TEXT   a word for the run's directory
 #   --stage FILE   send FILE to U-Boot's fastboot buffer (0xB0000000) before the commands (fastboot stage)
+#   --step-timeout S  seconds a command may take (default 300). A command that takes longer most often means the
+#                  phone restarted: the session then waits for the stock fastboot and fetches the log a warm reset
+#                  kept (MIND-LOG, U-Boot's block: what a command put there with `mind_log keep`) into crash-log.txt
 #   COMMAND        one U-Boot command line per argument, run in order (quote each)
 # Holds ~/.local/share/mind-bench/poco/phone.lock (flock) throughout, as run-on-phone.sh does. Writes only boot_a, and
 # only with --uboot; never set_active, never another partition. Each run leaves boot-console.txt, step-N.txt (the
@@ -21,12 +24,13 @@ BUSID="${MIND_POCO_BUSID:-}"
 PHONE_ID="31ef:4ee0"  # the stock fastboot and U-Boot's own share it (100005-MOB-0031)
 
 die() { echo "uboot-session: $*" >&2; exit 1; }
-UBOOT=""; LABEL=session; STAGE=""
+UBOOT=""; LABEL=session; STAGE=""; STEP_TIMEOUT=300
 while (($#)); do
     case "$1" in
         --uboot) UBOOT="$(realpath "${2:?}")"; shift 2 ;;
         --label) LABEL="${2:?}"; shift 2 ;;
         --stage) STAGE="$(realpath "${2:?}")"; shift 2 ;;
+        --step-timeout) STEP_TIMEOUT="${2:?}"; shift 2 ;;
         --) shift; break ;;
         -*) die "unknown option $1" ;;
         *) break ;;
@@ -92,11 +96,33 @@ if [[ -n $STAGE ]]; then
     say "staging $STAGE ($(stat -c %s "$STAGE") bytes, $(sha256sum "$STAGE" | cut -c1-16)…) at 0xB0000000"
     fb stage "$STAGE" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
 fi
+# After a restart in a command: the stock fastboot, then U-Boot's own one again, its staged MIND-LOG blocks, back.
+fetch_crash_log() {
+    say "step $n took more than $STEP_TIMEOUT s: waiting for the stock fastboot to fetch the kept log"
+    wait_fastboot 300 frost || { say "the stock fastboot did not come back within 300 s: hands needed"; exit 2; }
+    fb reboot 2>&1 | tr -d '\r' >> "$OUT_LOG"
+    wait_gone 90 || true
+    wait_fastboot 120 jr510 || { say "U-Boot's own fastboot did not come: no log"; exit 2; }
+    fb oem run:mind_usb keep 120 2>&1 | tr -d '\r' >> "$OUT_LOG"
+    fb oem run:mind_log stage 2>&1 | tr -d '\r' >> "$OUT_LOG"
+    fb get_staged "$RUN/crash-log.txt" 2>&1 | tr -d '\r' >> "$OUT_LOG" || true
+    say "the kept log: $RUN/crash-log.txt ($(wc -l < "$RUN/crash-log.txt" 2>/dev/null || echo 0) lines)"
+    tail -n 40 "$RUN/crash-log.txt" 2>/dev/null | sed 's/^/  /' | tee -a "$OUT_LOG"
+    fb oem run:mind_fastboot 2>&1 | tr -d '\r' >> "$OUT_LOG" || true
+    wait_fastboot 120 frost && { say "back in the stock fastboot"; exit 3; }
+    exit 2
+}
 n=0
 for cmd in "$@"; do
     n=$((n + 1))
     say "step $n: $cmd"
-    { echo "=== $cmd"; fb oem "run:$cmd" 2>&1 | tr -d "\r" || true; echo "=== console"; console; } > "$RUN/step-$n.txt"
+    {
+        echo "=== $cmd"
+        timeout "$STEP_TIMEOUT" sudo -n "$FASTBOOT" oem "run:$cmd" 2>&1 | tr -d "\r"
+        echo "=== status ${PIPESTATUS[0]}"
+    } > "$RUN/step-$n.txt" || true
+    grep -q '^=== status 124' "$RUN/step-$n.txt" && fetch_crash_log
+    { echo "=== console"; console; } >> "$RUN/step-$n.txt"
     grep -v '^$' "$RUN/step-$n.txt" | tail -n 60 | sed 's/^/  /' | tee -a "$OUT_LOG"
 done
 say "back to the stock fastboot"
