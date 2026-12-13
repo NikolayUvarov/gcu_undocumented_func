@@ -13,8 +13,9 @@
  *  - backward services the TEE calls: the REE's time (7) and its files (8, a VFS buffer of 512 KiB);
  *  - client API requests: OP-TEE messages in the TEE's shared pool at 0x94E00000 (4 MiB, inside jtee's range).
  * `mind_tee probe` only reads. `mind_tee boot` makes boot stage 1; `mind_tee init` the queues, the services, the pool
- * and the TEE's own TA load; `mind_tee ta ADDR SIZE` lends the file a session asks for (the verifier TA, staged over
- * fastboot); `mind_tee open` opens a session to the verifier TA; `mind_tee reg SSID OFFSET` reads one register of a
+ * and the TEE's own TA load; `mind_tee ta NAME ADDR SIZE` lends a file the TEE asks for by name (a TA, staged over
+ * fastboot); `mind_tee load UUID` opens a session to a TA (the image loader's driver TA, c0177b3e…, which the
+ * verifier needs, stays loaded); `mind_tee open` opens a session to the verifier TA; `mind_tee reg SSID OFFSET` reads one register of a
  * subsystem through it (TZCMD_OP_REG, read). Its buffers are in a 2 MiB region of its own, reserved no-map in the OS's
  * tree (`mind-tee`). Files the TEE asks for other than the lent one are answered "no such file"; nothing is written.
  */
@@ -91,7 +92,6 @@
 /* The verifier TA (drivers/teei/300/tz_verifier), its UUID as octets and as the file's name. */
 static const u8 verifier_uuid[16] = { 0x4c, 0x4a, 0x23, 0xf2, 0x33, 0x00, 0x11, 0xec,
 				      0x8a, 0x5a, 0x17, 0x34, 0x8e, 0x13, 0x7f, 0xdd };
-#define VERIFIER_NAME		"4c4a23f2330011ec8a5a17348e137fdd"
 
 struct nq_head { u64 type, max, put, reserved[5]; };
 struct nq_entry { u64 cmd, sub, block, param[5]; };
@@ -101,8 +101,10 @@ struct msg_arg { u32 cmd, func, session, cancel_id, pad, ret, ret_origin, num_pa
 static phys_addr_t tee_base;
 static int nq_ready, tee_inited;
 static u64 t_nt_get;
-static ulong ta_addr, ta_size, ta_pos;
-static int ta_open;
+/* The files lent to the TEE (TAs, by their UUID's name): `mind_tee ta NAME ADDR SIZE`. */
+#define FILES			6
+static struct { char name[33]; ulong addr, size, pos; int open; } files[FILES];
+static int nfiles;
 static u32 session_id;
 static int vfs_shown;
 
@@ -203,25 +205,32 @@ static void vfs(ulong buf)
 	func = readl(buf);
 	fd = readl(buf + 8);
 	switch (func) {
-	case VFS_OPEN:
+	case VFS_OPEN: {
+		int i;
+
 		val = -2;
-		if (ta_size && strstr(path, VERIFIER_NAME)) {
-			ta_open = 1;
-			ta_pos = 0;
-			val = TA_FD;
-		}
+		for (i = 0; i < nfiles; i++)
+			if (strstr(path, files[i].name)) {
+				files[i].open = 1;
+				files[i].pos = 0;
+				val = TA_FD + i;
+				break;
+			}
 		if (vfs_shown++ < 40)
 			printf("TEE: vfs open \"%.100s\" flags %x: %d\n", path, readl(buf + 8), val);
 		break;
+	}
 	case VFS_READ: {
 		ulong count = readl(buf + 12), n = 0;
 
-		if (fd == TA_FD && ta_open) {
-			n = min(count, ta_size - ta_pos);
+		if (fd >= TA_FD && fd < TA_FD + nfiles && files[fd - TA_FD].open) {
+			typeof(files[0]) *f = &files[fd - TA_FD];
+
+			n = min(count, f->size - f->pos);
 			n = min(n, (ulong)(0x80000 - VFS_DATA));
-			memcpy((void *)(buf + VFS_DATA), (void *)(ta_addr + ta_pos), n);
+			memcpy((void *)(buf + VFS_DATA), (void *)(f->addr + f->pos), n);
 			tflush(buf + VFS_DATA, n);
-			ta_pos += n;
+			f->pos += n;
 			val = n;
 		} else {
 			val = -9;
@@ -233,12 +242,14 @@ static void vfs(ulong buf)
 	case VFS_LSEEK: {
 		long off = (int)readl(buf + 12), origin = readl(buf + 16), pos;
 
-		if (fd == TA_FD && ta_open) {
-			pos = origin == 0 ? off : origin == 1 ? (long)ta_pos + off : (long)ta_size + off;
-			if (pos < 0 || pos > (long)ta_size)
+		if (fd >= TA_FD && fd < TA_FD + nfiles && files[fd - TA_FD].open) {
+			typeof(files[0]) *f = &files[fd - TA_FD];
+
+			pos = origin == 0 ? off : origin == 1 ? (long)f->pos + off : (long)f->size + off;
+			if (pos < 0 || pos > (long)f->size)
 				val = -22;
 			else
-				val = ta_pos = pos;
+				val = f->pos = pos;
 		} else {
 			val = -9;
 		}
@@ -247,8 +258,8 @@ static void vfs(ulong buf)
 		break;
 	}
 	case VFS_CLOSE:
-		if (fd == TA_FD)
-			ta_open = 0;
+		if (fd >= TA_FD && fd < TA_FD + nfiles)
+			files[fd - TA_FD].open = 0;
 		val = 0;
 		if (vfs_shown++ < 40)
 			printf("TEE: vfs close fd %d\n", fd);
@@ -443,24 +454,43 @@ static int capi(struct msg_arg *m, const char *what)
 	return m->ret ? -1 : 0;
 }
 
-static int open_verifier(void)
+/* A session to the TA `uuid` (16 octets); its number in *session. The TEE asks for the TA's file through the VFS. */
+static int open_session(const u8 *uuid, u32 *session, const char *what)
 {
 	struct msg_arg m = { 0 };
 
 	if (init())
 		return -1;
-	if (!ta_size)
-		printf("TEE: no TA lent (mind_tee ta ADDR SIZE): the TEE will find no file\n");
 	m.cmd = MSG_OPEN_SESSION;
 	m.num_params = 6;
 	m.p[0].attr = ATTR_VALUE_INPUT | ATTR_META;
-	memcpy(&m.p[0].a, verifier_uuid, 16);
+	memcpy(&m.p[0].a, uuid, 16);
 	m.p[1].attr = ATTR_VALUE_INPUT | ATTR_META;
-	memcpy(&m.p[1].a, verifier_uuid, 16);
+	memcpy(&m.p[1].a, uuid, 16);
 	m.p[1].c = 0;	/* TEEC_LOGIN_PUBLIC */
-	if (capi(&m, "open the verifier TA"))
+	if (capi(&m, what))
 		return -1;
-	session_id = m.session;
+	*session = m.session;
+	return 0;
+}
+
+static int open_verifier(void)
+{
+	return open_session(verifier_uuid, &session_id, "open the verifier TA");
+}
+
+/* 32 hex digits to 16 octets. */
+static int parse_uuid(const char *hex, u8 *out)
+{
+	int i;
+
+	if (strlen(hex) != 32)
+		return -1;
+	for (i = 0; i < 16; i++) {
+		char two[3] = { hex[2 * i], hex[2 * i + 1], 0 };
+
+		out[i] = hextoul(two, NULL);
+	}
 	return 0;
 }
 
@@ -504,11 +534,21 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		ret = boot();
 	} else if (!strcmp(argv[1], "init")) {
 		ret = init();
-	} else if (!strcmp(argv[1], "ta") && argc == 4) {
-		ta_addr = hextoul(argv[2], NULL);
-		ta_size = hextoul(argv[3], NULL);
-		printf("TEE: the TA lent: %lx +%lx, starts %02x %02x %02x %02x\n", ta_addr, ta_size,
-		       readb(ta_addr), readb(ta_addr + 1), readb(ta_addr + 2), readb(ta_addr + 3));
+	} else if (!strcmp(argv[1], "ta") && argc == 5 && nfiles < FILES && strlen(argv[2]) == 32) {
+		typeof(files[0]) *f = &files[nfiles++];
+
+		strlcpy(f->name, argv[2], sizeof(f->name));
+		f->addr = hextoul(argv[3], NULL);
+		f->size = hextoul(argv[4], NULL);
+		printf("TEE: lent %s: %lx +%lx, starts %02x %02x %02x %02x\n", f->name, f->addr, f->size,
+		       readb(f->addr), readb(f->addr + 1), readb(f->addr + 2), readb(f->addr + 3));
+	} else if (!strcmp(argv[1], "load") && argc == 3) {
+		u8 uuid[16];
+		u32 s;
+
+		if (parse_uuid(argv[2], uuid))
+			return CMD_RET_USAGE;
+		ret = open_session(uuid, &s, "load a TA");
 	} else if (!strcmp(argv[1], "open")) {
 		ret = open_verifier();
 	} else if (!strcmp(argv[1], "reg") && argc == 4) {
@@ -524,5 +564,5 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 }
 
-U_BOOT_CMD(mind_tee, 4, 0, do_mind_tee, "the phone's TEE (Microtrust iSEE): probe, boot, init, TA, session, register",
-	   "probe | boot | init | ta ADDR SIZE | open | reg SSID OFFSET | log [BYTES]  (numbers in hex)");
+U_BOOT_CMD(mind_tee, 5, 0, do_mind_tee, "the phone's TEE (Microtrust iSEE): probe, boot, init, TA, session, register",
+	   "probe | boot | init | ta NAME ADDR SIZE | load UUID | open | reg SSID OFFSET | log [BYTES]  (numbers in hex)");

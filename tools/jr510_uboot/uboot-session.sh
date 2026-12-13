@@ -96,7 +96,7 @@ n=0
 for cmd in "$@"; do
     n=$((n + 1))
     say "step $n: $cmd"
-    { echo "=== $cmd"; fb oem "run:$cmd" 2>&1 | tr -d '\r'; echo "=== console"; console; } > "$RUN/step-$n.txt"
+    { echo "=== $cmd"; fb oem "run:$cmd" 2>&1 | tr -d "\r" || true; echo "=== console"; console; } > "$RUN/step-$n.txt"
     grep -v '^$' "$RUN/step-$n.txt" | tail -n 60 | sed 's/^/  /' | tee -a "$OUT_LOG"
 done
 say "back to the stock fastboot"
