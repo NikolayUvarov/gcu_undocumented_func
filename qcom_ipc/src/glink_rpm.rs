@@ -1,6 +1,7 @@
 //! Qualcomm glink-rpm transport over the RPM message RAM (100005-MOB-0045).
 //! Parses the 256-byte TOC at the end of message RAM (`0trg`, `ap2r`/`r2ap`) and builds a `Link` for GLINK native.
-//! Layout follows public `qcom_glink_rpm` specification and verified POCO C40 `mind_wcn` dump (`ap2r@0x200+0x6f8`, `r2ap@0x900+0x6f8`).
+//! XPU rule (confirmed on JR510 `w4w5-live`): only the TOC and AP-owned `ap2r`/`r2ap` FIFOs are ever accessed;
+//! other entries in the TOC (such as `mp2r`) belong to remote processors and are never read.
 #![allow(dead_code)]
 
 use crate::shm::{Doorbell, Fifo, Link, Shared};
