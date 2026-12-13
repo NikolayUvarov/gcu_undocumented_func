@@ -1,6 +1,6 @@
 # 100004-MOB-0016 — The boards' clock, so that a release over the cable or the network applies
 
-**Type:** integration (a board, the updater's clock) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-11: RTC, init and first-set support in `main`; Zero 3 first-set/TLS observed; paired board acceptance still to consolidate) · **Blocked by:** paired H5/Zero 3 time-and-update evidence; no pending RTC/init/NET landing · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-9.5, MC-12.1
+**Type:** integration (a board, the updater's clock) · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-13: the H5's time after timed and a network release confirmed on exact main; a release over the cable left) · **Blocked by:** paired H5/Zero 3 time-and-update evidence; no pending RTC/init/NET landing · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-9.5, MC-12.1
 
 ## Status reconciliation — 2026-12-11
 
@@ -222,6 +222,11 @@ the Effector agent's handshakes do. The first time must come from something that
 - **Hardening later:** at the first set after a power-on, NTS-KE's certificate checked without its validity dates, as
   chrony's `nocerttimecheck` does, so that the plain lines can go (a `NET` task, `tls` and `timed`); or a battery on
   RTC-VIO, so that the Allwinner RTC keeps the time.
+
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+The H5's half, on release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): the RTC held the time across the restart (`SET SINCE ITS POWER CAME`), `timed` set it (`SET 2026-12-13 08:54:12 (WAS 08:54:11, +305 MS), 4 OF 4 SERVERS AGREED, 1 BY NTS`), `time` showed 09:01:43 at uptime 488 s, and the release was confirmed after TLS to the Effector server. That release came over the network, not the cable; a release over the cable on the H5 is what is left of the H5's half.
 
 ## Related
 

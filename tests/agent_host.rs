@@ -73,7 +73,8 @@ use args::{
 };
 use cid::{Cid, Codec};
 use ckpt::{
-    import_session_car, move_session_to_car, restore_and_claim, CheckpointPersistence, HeldNeeds,
+    format_session_id_from_seed, import_session_car, is_auto_session_id, move_session_to_car,
+    restore_and_claim, settle_pending_effects, CheckpointPersistence, HeldNeeds,
 };
 use diff::{apply_exact_edit, unified_diff, DiffLine};
 use keys::{event, Key};
@@ -84,7 +85,8 @@ use llm::{
 use mcp::{McpAuthority, McpCallOutcome, McpDiscoveredTool, McpServerConfig};
 use session::{
     run_turn_loop, run_turn_loop_persistent, ApproverObserver, EffectStatus, LlmInvoker, LoopError,
-    Session, SessionPersistence, OUTCOME_UNKNOWN_TOOL_RESULT,
+    Session, SessionPersistence, OUTCOME_UNKNOWN_TOOL_RESULT, SETTLED_DONE_TOOL_RESULT,
+    SETTLED_FAILED_TOOL_RESULT,
 };
 use std::collections::BTreeMap;
 use tools::{
@@ -155,6 +157,9 @@ impl Workspace for MockWorkspace {
     }
 
     fn list_dir(&self, rel_path: &str) -> Result<Vec<DirItem>, FsError> {
+        if !rel_path.is_empty() && self.files.contains_key(rel_path) {
+            return Err(FsError::NotDirectory);
+        }
         let prefix = if rel_path.is_empty() { String::new() } else { format!("{}/", rel_path) };
         let mut seen = BTreeMap::<String, (u32, bool)>::new();
         for (path, bytes) in &self.files {
@@ -171,6 +176,9 @@ impl Workspace for MockWorkspace {
             if !name.is_empty() {
                 seen.entry(name.to_string()).or_insert((0, true));
             }
+        }
+        if !rel_path.is_empty() && seen.is_empty() && !self.dirs.iter().any(|d| d == rel_path) {
+            return Err(FsError::NotFound);
         }
         Ok(seen
             .into_iter()
@@ -1084,8 +1092,8 @@ impl SnapshotCapturingPersistence {
 }
 
 impl SessionPersistence for SnapshotCapturingPersistence {
-    fn begin_effect(&mut self, session: &Session, what: &str) -> Result<u64, LoopError> {
-        let id = self.inner.begin_effect(session, what)?;
+    fn begin_effect(&mut self, session: &mut Session, tool_use_id: &str, what: &str) -> Result<u64, LoopError> {
+        let id = self.inner.begin_effect(session, tool_use_id, what)?;
         self.record_or_cut(format!("begin:{}", what))?;
         Ok(id)
     }
@@ -1196,43 +1204,63 @@ fn effect_journal_pre_post_saves_and_mid_turn_interruption_reconciliation() {
             assert!(ws.get_str("b.txt").is_none(), "cut <= 3 must occur before b.txt side effect runs");
         }
 
-        // Restore from the store at that exact crash point: must reconcile without re-executing ANY write!
+        // Restore from the store at that exact crash point against `ws`: must reconcile without re-executing ANY write!
         let mut crashed_store = pers.inner.store.clone();
         let mut parser = LocalJson::new();
-        let restored = restore_and_claim(&mut crashed_store, "s0101", HeldNeeds::ALL, &mut parser).unwrap();
-        assert_eq!(restored.manifest.pending().count(), 0, "claim commit must settle pending effects");
+        let restored = restore_and_claim(&mut crashed_store, "s0101", HeldNeeds::ALL, Some(&ws), &mut parser).unwrap();
+        assert_eq!(
+            restored.manifest.pending().count(),
+            0,
+            "scoped file targets matching pre/intended hash must settle in manifest"
+        );
 
         if cut_idx < 4 {
             assert!(!restored.reconciliation_notices.is_empty(), "cut {} must produce reconciliation notice", cut_idx);
             assert!(
-                restored.reconciliation_notices.iter().any(|n| n.contains("(MC-6.10, Appendix B.4)")),
+                restored.reconciliation_notices.iter().any(|n| n.contains("(MC-6.10")),
                 "{:?}",
                 restored.reconciliation_notices
             );
         }
 
-        // Every tool_use in the assistant turn MUST have a paired tool_result, with "outcome unknown" on interrupted calls!
+        // Every tool_use in the assistant turn MUST have a paired tool_result!
         let tool_results_msg = &restored.session.messages[2];
         assert_eq!(tool_results_msg.role, Role::User);
         assert_eq!(tool_results_msg.content.len(), 2, "cut {}: {:?}", cut_idx, tool_results_msg);
         if cut_idx == 1 {
-            // Both call_a (pending) and call_b (never reached) reconciled to outcome unknown error results.
-            for b in &tool_results_msg.content {
-                match b {
-                    ContentBlock::ToolResult { content, is_error: true, .. } => {
-                        assert_eq!(content, OUTCOME_UNKNOWN_TOOL_RESULT);
-                    }
-                    other => panic!("cut 1 unexpected {:?}", other),
+            // call_a crashed before ws.write_file("a.txt"), so target is still NotFound == pre_sha256 (None) -> settled Failed!
+            // call_b never reached begin_effect -> paired with OUTCOME_UNKNOWN_TOOL_RESULT.
+            assert_eq!(restored.session.effect_journal[0].status, EffectStatus::Failed);
+            match &tool_results_msg.content[0] {
+                ContentBlock::ToolResult { content, is_error: true, .. } => {
+                    assert_eq!(content, SETTLED_FAILED_TOOL_RESULT);
                 }
+                other => panic!("cut 1 call_a unexpected {:?}", other),
             }
-        } else if cut_idx == 2 || cut_idx == 3 {
-            // call_a settled Done (is_error: false), call_b reconciled to outcome unknown (is_error: true).
+            match &tool_results_msg.content[1] {
+                ContentBlock::ToolResult { content, is_error: true, .. } => {
+                    assert_eq!(content, OUTCOME_UNKNOWN_TOOL_RESULT);
+                }
+                other => panic!("cut 1 call_b unexpected {:?}", other),
+            }
+        } else if cut_idx == 2 {
+            // call_a settled Done (is_error: false), call_b never started -> OUTCOME_UNKNOWN_TOOL_RESULT.
             assert!(matches!(tool_results_msg.content[0], ContentBlock::ToolResult { is_error: false, .. }));
             match &tool_results_msg.content[1] {
                 ContentBlock::ToolResult { content, is_error: true, .. } => {
                     assert_eq!(content, OUTCOME_UNKNOWN_TOOL_RESULT);
                 }
-                other => panic!("cut {} unexpected {:?}", cut_idx, other),
+                other => panic!("cut 2 unexpected {:?}", other),
+            }
+        } else if cut_idx == 3 {
+            // call_a settled Done, call_b crashed at begin_effect before writing b.txt -> verified not applied (Failed)!
+            assert!(matches!(tool_results_msg.content[0], ContentBlock::ToolResult { is_error: false, .. }));
+            assert_eq!(restored.session.effect_journal[1].status, EffectStatus::Failed);
+            match &tool_results_msg.content[1] {
+                ContentBlock::ToolResult { content, is_error: true, .. } => {
+                    assert_eq!(content, SETTLED_FAILED_TOOL_RESULT);
+                }
+                other => panic!("cut 3 unexpected {:?}", other),
             }
         } else if cut_idx == 4 {
             // Both call_a and call_b settled Done before cut 4!
@@ -1262,7 +1290,7 @@ fn checkpoint_format4_dag_rebinding_epoch_fencing_and_car_move() {
 
     // 1. Format-4 Need rebinding (MC-6.11): missing `store` (Mode::Refuse) refuses resume; missing `shell` (Mode::Degrade) resumes degraded.
     let no_store = HeldNeeds { store_major: None, ..HeldNeeds::ALL };
-    let (code, refuse_msg) = match restore_and_claim(&mut source_store, "s0042", no_store, &mut parser) {
+    let (code, refuse_msg) = match restore_and_claim(&mut source_store, "s0042", no_store, None, &mut parser) {
         Ok(_) => panic!("expected Mode::Refuse refusal when store need is unmet"),
         Err(e) => e,
     };
@@ -1270,7 +1298,7 @@ fn checkpoint_format4_dag_rebinding_epoch_fencing_and_car_move() {
     assert!(refuse_msg.contains("(MC-6.11)"), "{}", refuse_msg);
 
     let no_shell = HeldNeeds { shell_major: None, ..HeldNeeds::ALL };
-    let restored_a = restore_and_claim(&mut source_store, "s0042", no_shell, &mut parser).unwrap();
+    let restored_a = restore_and_claim(&mut source_store, "s0042", no_shell, None, &mut parser).unwrap();
     assert_eq!(restored_a.epoch, 2); // Claim commit advanced epoch 1 -> 2
     assert!(!restored_a.rebinding.met("shell"));
     assert!(restored_a.unmet_notices.iter().any(|n| n.contains("shell") && n.contains("DEGRADED (MC-6.11)")));
@@ -1278,7 +1306,7 @@ fn checkpoint_format4_dag_rebinding_epoch_fencing_and_car_move() {
 
     // 2. Two-instance epoch fencing (MC-6.12):
     // Instance A holds `from_epoch = 2` on a clone/view of the store, while Instance B restores & claims epoch 2 -> 3 on `source_store`!
-    let mut restored_b = restore_and_claim(&mut source_store, "s0042", HeldNeeds::ALL, &mut parser).unwrap();
+    let mut restored_b = restore_and_claim(&mut source_store, "s0042", HeldNeeds::ALL, None, &mut parser).unwrap();
     assert_eq!(restored_b.epoch, 3);
 
     // Instance A now tries to save against `source_store` using its stale `from_epoch = 2`: must fail with EXIT_FENCED (MC-6.12)!
@@ -1318,7 +1346,7 @@ fn checkpoint_format4_dag_rebinding_epoch_fencing_and_car_move() {
     assert_eq!(car_bytes_retry, car_bytes);
 
     // Source store now refuses any `--resume s0042` with Released(5) citing `(MC-6.12)`!
-    let (rel_code, rel_msg) = match restore_and_claim(&mut source_store, "s0042", HeldNeeds::ALL, &mut parser) {
+    let (rel_code, rel_msg) = match restore_and_claim(&mut source_store, "s0042", HeldNeeds::ALL, None, &mut parser) {
         Ok(_) => panic!("expected Released refusal on source store"),
         Err(e) => e,
     };
@@ -1331,7 +1359,7 @@ fn checkpoint_format4_dag_rebinding_epoch_fencing_and_car_move() {
     assert_eq!(imported.checked.names, 2);
     assert_eq!(outcomes.len(), 2);
 
-    let resumed_on_target = restore_and_claim(&mut target_store, "s0042", HeldNeeds::ALL, &mut parser).unwrap();
+    let resumed_on_target = restore_and_claim(&mut target_store, "s0042", HeldNeeds::ALL, None, &mut parser).unwrap();
     assert_eq!(resumed_on_target.epoch, 2);
     assert_eq!(resumed_on_target.session.messages.len(), 61);
 }
@@ -1721,4 +1749,282 @@ fn mcp_config_jsonrpc_handshake_tools_permissions_and_effect_journal() {
     assert_eq!(sess.effect_journal.len(), 1);
     assert_eq!(sess.effect_journal[0].status, EffectStatus::Done);
     assert!(ws.audits.iter().any(|a| a.contains("mcp__ops__apply_patch") && a.contains("USER YES (MC-10.3)")));
+}
+
+fn decode_raw_manifest(store: &mut MemBlockStore, session_id: &str) -> checkpoint::Manifest {
+    let (_, names) = ckpt::session_names(session_id).unwrap();
+    let mut buf = vec![0u8; checkpoint::MAX];
+    match checkpoint::restore(
+        store,
+        &names,
+        ckpt::CONTRACT,
+        ckpt::CONTRACT_VERSION,
+        ckpt::SCHEMA,
+        &mut buf,
+    )
+    .unwrap()
+    {
+        checkpoint::Restored::Found(m) => m,
+        checkpoint::Restored::Fresh { .. } => panic!("expected Found manifest for {}", session_id),
+    }
+}
+
+#[test]
+fn target_verified_reconciliation_done_failed_pending_and_operator_settle() {
+    let tools = tool_definitions();
+    let mut parser = LocalJson::new();
+
+    // 1. Interrupted `edit_file` & `make_dir` where the side effect DID complete on disk before crash -> settles `Outcome::Done`!
+    {
+        let mut ws = MockWorkspace::new();
+        ws.put("cfg.txt", "mode = old\n");
+        let mut pol = PermissionPolicy::new(PermissionMode::AllowSession, false, Vec::new());
+        let mut app = ScriptedApprover::new(Vec::new());
+        let mut obs = ApproverObserver::new(&mut app);
+        let mut llm = MockLlm::new(vec![TurnResponse {
+            id: "e1".into(),
+            model: "user-model".into(),
+            content: vec![ContentBlock::tool_use(
+                "edit_1",
+                "edit_file",
+                j("{\"path\":\"cfg.txt\",\"old_text\":\"mode = old\",\"new_text\":\"mode = new\"}"),
+            )],
+            stop_reason: StopReason::ToolUse,
+            usage: Usage::default(),
+        }]);
+        let mut sess = Session::new("s2000001", "data/proj", "claude", "user-model");
+        let mut pers = SnapshotCapturingPersistence::new("s2000001", Some(1));
+        assert!(run_turn_loop_persistent(
+            &mut sess,
+            "Edit cfg.txt",
+            &tools,
+            &[],
+            512,
+            128_000,
+            4,
+            &mut ws,
+            &mut pol,
+            &mut llm,
+            &mut obs,
+            &mut pers,
+        )
+        .is_err());
+
+        // Simulate crash happening right AFTER the VFS write flushed `"mode = new\n"`, BEFORE `settle_effect` ran.
+        ws.put("cfg.txt", "mode = new\n");
+        let mut store = pers.inner.store.clone();
+        assert_eq!(decode_raw_manifest(&mut store, "s2000001").pending().count(), 1);
+
+        let restored = restore_and_claim(&mut store, "s2000001", HeldNeeds::ALL, Some(&ws), &mut parser).unwrap();
+        let raw_after = decode_raw_manifest(&mut store, "s2000001");
+        assert_eq!(raw_after.pending().count(), 0, "verified intended_sha256 must settle Done in manifest");
+        assert_eq!(restored.session.effect_journal[0].status, EffectStatus::Done);
+        match &restored.session.messages[2].content[0] {
+            ContentBlock::ToolResult { content, is_error: false, .. } => {
+                assert_eq!(content, SETTLED_DONE_TOOL_RESULT);
+            }
+            other => panic!("expected non-error settled Done tool_result, got {:?}", other),
+        }
+    }
+
+    // 2. Interrupted `make_dir` where directory was created vs not created before crash.
+    {
+        let mut ws = MockWorkspace::new();
+        let mut pol = PermissionPolicy::new(PermissionMode::AllowSession, false, Vec::new());
+        let mut app = ScriptedApprover::new(Vec::new());
+        let mut obs = ApproverObserver::new(&mut app);
+        let mut llm = MockLlm::new(vec![TurnResponse {
+            id: "d1".into(),
+            model: "user-model".into(),
+            content: vec![ContentBlock::tool_use("mk_1", "make_dir", j("{\"path\":\"sub/out\"}"))],
+            stop_reason: StopReason::ToolUse,
+            usage: Usage::default(),
+        }]);
+        let mut sess = Session::new("s2000002", "data/proj", "claude", "user-model");
+        let mut pers = SnapshotCapturingPersistence::new("s2000002", Some(1));
+        let _ = run_turn_loop_persistent(
+            &mut sess,
+            "Make sub/out",
+            &tools,
+            &[],
+            512,
+            128_000,
+            4,
+            &mut ws,
+            &mut pol,
+            &mut llm,
+            &mut obs,
+            &mut pers,
+        );
+
+        // Not created yet -> settles Failed in raw manifest.
+        let mut store_not_made = pers.inner.store.clone();
+        let res_failed = restore_and_claim(&mut store_not_made, "s2000002", HeldNeeds::ALL, Some(&ws), &mut parser).unwrap();
+        assert_eq!(decode_raw_manifest(&mut store_not_made, "s2000002").pending().count(), 0);
+        assert_eq!(res_failed.session.effect_journal[0].status, EffectStatus::Failed);
+
+        // Created before crash -> settles Done in raw manifest.
+        ws.make_dir("sub/out").unwrap();
+        let mut store_made = pers.inner.store.clone();
+        let res_done = restore_and_claim(&mut store_made, "s2000002", HeldNeeds::ALL, Some(&ws), &mut parser).unwrap();
+        assert_eq!(decode_raw_manifest(&mut store_made, "s2000002").pending().count(), 0);
+        assert_eq!(res_done.session.effect_journal[0].status, EffectStatus::Done);
+    }
+
+    // 3. Interrupted `run_command` (external target) AND unexpected third-hash file MUST remain `Outcome::Pending` in the
+    //    format-4 manifest until `--settle` explicitly settles them (`STO` Remark 1, `MC-6.10`, Appendix B.4)!
+    {
+        let mut ws = MockWorkspace::new();
+        let mut pol = PermissionPolicy::new(PermissionMode::AllowSession, false, Vec::new());
+        let mut app = ScriptedApprover::new(Vec::new());
+        let mut obs = ApproverObserver::new(&mut app);
+        let mut llm = MockLlm::new(vec![TurnResponse {
+            id: "c1".into(),
+            model: "user-model".into(),
+            content: vec![ContentBlock::tool_use("cmd_1", "run_command", j("{\"command\":\"deploy\"}"))],
+            stop_reason: StopReason::ToolUse,
+            usage: Usage::default(),
+        }]);
+        let mut sess = Session::new("s2000003", "data/proj", "claude", "user-model");
+        let mut pers = SnapshotCapturingPersistence::new("s2000003", Some(1));
+        let _ = run_turn_loop_persistent(
+            &mut sess,
+            "Run deploy",
+            &tools,
+            &[],
+            512,
+            128_000,
+            4,
+            &mut ws,
+            &mut pol,
+            &mut llm,
+            &mut obs,
+            &mut pers,
+        );
+
+        let mut store = pers.inner.store.clone();
+        let restored = restore_and_claim(&mut store, "s2000003", HeldNeeds::ALL, Some(&ws), &mut parser).unwrap();
+
+        // Raw manifest decoded directly from store MUST still carry 1 `Outcome::Pending` entry!
+        let raw_manifest = decode_raw_manifest(&mut store, "s2000003");
+        assert_eq!(
+            raw_manifest.pending().count(),
+            1,
+            "indeterminate external effect must remain Outcome::Pending in manifest"
+        );
+        assert_eq!(restored.session.effect_journal[0].status, EffectStatus::Unknown);
+        match &restored.session.messages[2].content[0] {
+            ContentBlock::ToolResult { content, is_error: true, .. } => {
+                assert_eq!(content, OUTCOME_UNKNOWN_TOOL_RESULT);
+            }
+            other => panic!("expected OUTCOME_UNKNOWN_TOOL_RESULT, got {:?}", other),
+        }
+
+        // Resuming a second time before `--settle` keeps the single `Outcome::Pending` manifest entry without duplicating `tool_result`.
+        let restored_2 = restore_and_claim(&mut store, "s2000003", HeldNeeds::ALL, Some(&ws), &mut parser).unwrap();
+        assert_eq!(decode_raw_manifest(&mut store, "s2000003").pending().count(), 1);
+        assert_eq!(restored_2.session.messages[2].content.len(), 1);
+        assert!(restored_2.reconciliation_notices.iter().any(|n| n.contains("--settle s2000003")));
+
+        // CLI parser accepts both `agent data/proj --line --settle <id> done` and `agent --line --settle <id> failed`.
+        assert_eq!(
+            parse_command(&words("data/proj --line --settle s2000003 done")).unwrap(),
+            Command::SettleSession { session_id: "s2000003".into(), settle_done: true }
+        );
+        assert_eq!(
+            parse_command(&words("--line --settle s2000003 failed")).unwrap(),
+            Command::SettleSession { session_id: "s2000003".into(), settle_done: false }
+        );
+
+        // Explicit operator settlement (`--settle s2000003 failed`) clears `manifest.pending()` and updates `effect_journal`!
+        let (settled_n, ep_after_settle) =
+            settle_pending_effects(&mut store, "s2000003", checkpoint::Outcome::Failed, &mut parser).unwrap();
+        assert_eq!(settled_n, 1);
+        assert_eq!(ep_after_settle, restored_2.epoch + 1);
+        assert_eq!(decode_raw_manifest(&mut store, "s2000003").pending().count(), 0);
+
+        let restored_3 = restore_and_claim(&mut store, "s2000003", HeldNeeds::ALL, Some(&ws), &mut parser).unwrap();
+        assert_eq!(restored_3.session.effect_journal[0].status, EffectStatus::Failed);
+        assert!(restored_3.reconciliation_notices.is_empty());
+    }
+}
+
+#[test]
+fn create_fresh_refuses_existing_session_without_fencing_active_owner() {
+    let store = MemBlockStore::default();
+    let sess = Session::new("s7654321", "data/proj", "claude", "user-model");
+    let mut active_owner = CheckpointPersistence::create_fresh(store, "s7654321").unwrap();
+    let ep1 = active_owner.commit_state(&sess).unwrap();
+    assert_eq!(ep1, 1);
+
+    // Attempting `create_fresh` on an already-existing session ID must refuse with EXIT_FENCED without touching epoch 1!
+    let (err_code, err_msg) = match CheckpointPersistence::create_fresh(active_owner.store.clone(), "s7654321") {
+        Ok(_) => panic!("create_fresh must refuse an existing Found checkpoint"),
+        Err(e) => e,
+    };
+    assert_eq!(err_code, EXIT_FENCED);
+    assert!(
+        err_msg.contains("ALREADY EXISTS IN BLOCKSTORE AT EPOCH 1") && err_msg.contains("(MC-6.12)"),
+        "{}",
+        err_msg
+    );
+
+    // Active owner is NOT fenced and advances epoch 1 -> 2 cleanly!
+    let ep2 = active_owner.commit_state(&sess).unwrap();
+    assert_eq!(ep2, 2);
+}
+
+#[test]
+fn random_8char_session_ids_move_across_populated_stores_without_collision() {
+    let mut parser = LocalJson::new();
+    let mut store_machine_a = MemBlockStore::default();
+    let mut store_machine_b = MemBlockStore::default();
+
+    // Verify collision retry in `create_fresh_random`: seed sequence repeats `42` twice, second session retries cleanly!
+    let mut seeds_a = [42u64, 42u64, 99u64].into_iter();
+    let (id_a1, mut pers_a1) =
+        CheckpointPersistence::create_fresh_random(store_machine_a, &[], || seeds_a.next().unwrap_or(123)).unwrap();
+    assert!(is_auto_session_id(&id_a1), "{}", id_a1);
+    assert_eq!(id_a1.len(), 8);
+    assert_eq!(format!("{}.car", id_a1).len(), 12, "must fit 8.3 FAT16 filename");
+    let mut sess_a1 = Session::new(id_a1.clone(), "data/proj", "claude", "user-model");
+    sess_a1.messages.push(llm::Message::user_text("Work on machine A session 1"));
+    pers_a1.commit_state(&sess_a1).unwrap();
+    store_machine_a = pers_a1.store;
+
+    let (id_a2, mut pers_a2) =
+        CheckpointPersistence::create_fresh_random(store_machine_a, &[], || seeds_a.next().unwrap_or(456)).unwrap();
+    assert!(is_auto_session_id(&id_a2), "{}", id_a2);
+    assert_ne!(id_a1, id_a2, "duplicate seed must retry instead of overwriting existing session");
+    let sess_a2 = Session::new(id_a2.clone(), "data/proj", "claude", "user-model");
+    pers_a2.commit_state(&sess_a2).unwrap();
+    store_machine_a = pers_a2.store;
+
+    // Machine B independently creates its own initial session (with distinct hardware entropy) -> no `s0001` collision!
+    let (id_b1, mut pers_b1) =
+        CheckpointPersistence::create_fresh_random(store_machine_b, &[], || 0xdead_beef_cafe_1234).unwrap();
+    assert!(is_auto_session_id(&id_b1) && id_b1 != id_a1 && id_b1 != id_a2);
+    let sess_b1 = Session::new(id_b1.clone(), "data/proj", "claude", "user-model");
+    pers_b1.commit_state(&sess_b1).unwrap();
+    store_machine_b = pers_b1.store;
+
+    // Also verify uniform 8-char decimal bounds across extreme seeds.
+    for s in [0u64, 1, u64::MAX, 0x5555_aaaa_5555_aaaa] {
+        let formatted = format_session_id_from_seed(s);
+        assert!(is_auto_session_id(&formatted), "{}", formatted);
+        let num: u32 = formatted[1..].parse().unwrap();
+        assert!((1_000_000..=9_999_999).contains(&num), "{}", formatted);
+    }
+
+    // Move `id_a1` from Machine A to already-populated Machine B via CAR v1 archive (`313-STO-0060` scenario)!
+    let mut car_bytes = Vec::new();
+    move_session_to_car(&mut store_machine_a, &id_a1, &mut car_bytes).unwrap();
+    let (imported, outcomes) = import_session_car(&mut store_machine_b, car_bytes.as_slice()).unwrap();
+    assert_eq!(imported.checked.names, 2);
+    assert_eq!(outcomes.len(), 2);
+
+    let resumed_a1_on_b = restore_and_claim(&mut store_machine_b, &id_a1, HeldNeeds::ALL, None, &mut parser).unwrap();
+    assert_eq!(resumed_a1_on_b.session.messages.len(), 1);
+    let resumed_b1_on_b = restore_and_claim(&mut store_machine_b, &id_b1, HeldNeeds::ALL, None, &mut parser).unwrap();
+    assert_eq!(resumed_b1_on_b.session.id, id_b1);
 }

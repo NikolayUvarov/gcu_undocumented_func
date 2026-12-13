@@ -53,6 +53,10 @@ mod named;
 mod hostname;
 #[path = "../shell/src/scope.rs"]
 mod scope;
+#[path = "../shell/src/proxymode.rs"]
+mod proxymode;
+#[path = "../netpolicy/src/mode.rs"]
+mod netmode;
 #[path = "../shell/src/wifilend.rs"]
 mod wifilend;
 #[path = "../shell/src/secret.rs"]
@@ -1332,4 +1336,49 @@ fn effector_status_says_where_the_state_is_kept() {
     assert_eq!(lines(Gateway::NoClient, None), ["EFFECTOR: THE SHELL HOLDS NO CLIENT OF THE GATEWAY"]);
     assert_eq!(lines(Gateway::NoAnswer, None).len(), 1);
     assert!(policyedit::USAGE.starts_with("USAGE: EFFECTOR POLICY") && policyedit::USAGE.ends_with("| EFFECTOR STATUS"));
+}
+
+// The proxy-only mode as `netpolicy` says it and wm's network page shows it (104000-APP-0183), by the broker's rule.
+#[test]
+fn netpolicy_says_the_proxy_only_mode_by_the_brokers_rule() {
+    // The broker's rule, as the shell applies it to the lines it pages: comments left out, the first well-formed line.
+    let mode = |text: &'static str| {
+        let (mode, more) = netmode::mode_of(text.lines().map(|l| l.split('#').next().unwrap_or("").trim()));
+        (mode.map(|m| (m.proxy, m.port)), more)
+    };
+    assert_eq!(mode("pxy 10.0.0.1 tcp 80\n"), (None, 0));
+    assert_eq!(mode("# proxy-only pxy tcp 7300\nproxy-only pxy tcp 7300\n"), (Some(("pxy", 7300)), 0));
+    assert_eq!(mode("proxy-only pxy tcp 0\nproxy-only pxy tcp 7300\nPROXY-ONLY other tcp 9\n"), (Some(("pxy", 7300)), 2));
+
+    let on = proxymode::summary(Some(("pxy", 7300)));
+    assert_eq!(on, "PROXY-ONLY MODE: ON, THROUGH pxy ON 127.0.0.1:7300; ONLY pxy AND effector REACH PAST LOOPBACK");
+    assert_eq!(proxymode::summary(None), "PROXY-ONLY MODE: OFF");
+    assert_eq!(proxymode::left_out(0), None);
+    assert!(proxymode::left_out(2).unwrap().starts_with("PROXY-ONLY MODE: 2 OTHER PROXY-ONLY LINE(S) LEFT OUT"));
+    // wm reads back what the shell said, and nothing else.
+    assert_eq!(proxymode::parse(&on), Some(Some(("pxy".to_string(), 7300))));
+    assert_eq!(proxymode::parse("  PROXY-ONLY MODE: OFF \r"), Some(None));
+    for other in [proxymode::left_out(1).unwrap().as_str(), "PROXY-ONLY MODE: ON, THROUGH pxy ON 127.0.0.1:0; X", "pxy 10.0.0.1 tcp 80", ""] {
+        assert_eq!(proxymode::parse(other), None, "{other:?}");
+    }
+    assert_eq!(proxymode::page_line(Some(&on)), "Proxy-only mode: on, through pxy on 127.0.0.1:7300");
+    assert_eq!(proxymode::page_line(Some("PROXY-ONLY MODE: OFF")), "Proxy-only mode: off");
+    assert_eq!(proxymode::page_line(None), "Proxy-only mode: not read (the shell's netpolicy shows it)");
+
+    // The note before the question: the line as the broker reads it, against the mode in force and its line.
+    let note = |adding: bool, line: &str, mode: Option<((&str, u16), &str)>| {
+        proxymode::change_note(adding, line, netmode::names_the_mode(line), netmode::proxy_only_line(line), mode)
+    };
+    let held = Some((("pxy", 7300), "proxy-only pxy tcp 7300"));
+    assert_eq!(note(true, "pxy 10.0.0.1 tcp 80", None), None);
+    assert_eq!(note(false, "pxy 10.0.0.1 tcp 80", held), None);
+    assert!(note(true, "proxy-only pxy tcp 0", None).unwrap().starts_with("NOT A PROXY-ONLY LINE THE BROKER TAKES"));
+    assert!(note(true, "proxy-only pxy tcp 7300", None).unwrap().starts_with("THIS TURNS THE PROXY-ONLY MODE ON: EVERY PROGRAM BUT pxy AND effector"));
+    assert!(note(true, "proxy-only other tcp 9", held).unwrap().ends_with("ALREADY: THE BROKER REFUSES A SECOND LINE"));
+    assert!(note(false, "proxy-only  pxy tcp 7300  # the proxy", held).unwrap().starts_with("THIS TURNS THE PROXY-ONLY MODE OFF"));
+    // The broker removes by words with their letter case, so another spelling of the line leaves the mode on.
+    for other in ["PROXY-ONLY pxy tcp 7300", "proxy-only pxy tcp 7301", "proxy-only pxy tcp 0"] {
+        assert!(note(false, other, held).unwrap().starts_with("NOT THE LINE THE PROXY-ONLY MODE IS ON BY"), "{other}");
+    }
+    assert!(note(false, "proxy-only pxy tcp 7300", None).unwrap().starts_with("NOT THE LINE THE PROXY-ONLY MODE IS ON BY"));
 }

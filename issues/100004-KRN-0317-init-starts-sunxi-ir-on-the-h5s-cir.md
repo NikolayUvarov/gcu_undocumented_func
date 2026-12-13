@@ -20,6 +20,11 @@ DRV-0124's `sunxi_ir` needs the CIR's registers, the input privilege, `data/inpu
 - [x] QEMU: `sunxi_ir NOT STARTED: NO DEVICE` on both architectures. Round 200's gate passed every group on 2ffcee581.
 - [ ] On the Zero Plus2 with the expansion board and the CIR enabled: the R_PRCM's and R_PIO's writes logged, and a remote's key reaching the shell (MOB's or DRV's run). Not claimed until seen.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): `PLATFORM NODE 33 (allwinner,sun8i-h3-r-pinctrl) REGISTER +0x4: 0x00007177 -> 0x00002177` and `+0x1C: 0x00000005 -> 0x00400005`, then `NODE 32 (allwinner,sun6i-a31-ir) LENT WITH ITS PAGES AT 0x1F02000, NODE 33'S REGISTERS … IN THEM` and the receiver's `RECEIVING; IR CLOCK 8000000 HZ`. A remote's key reaching the shell is asked of the maintainer (DRV-0124).
+
 ## Related
 
 - [100004-KRN-0315](../issues-done/100004-KRN-0315-boot-images-sunxi-display-and-sunxi-ir.done): the boot image.

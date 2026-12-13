@@ -70,6 +70,11 @@ No tree in QEMU has such a node, so no line was printed and nothing changed ther
 - `usb_host` then read `HCCONTROL 00000003` on both boards, where it read `0000008F` before, and each EHCI halted (`USBCMD 00080B00`, USBSTS `0000100C` and `00001008`);
 - on the Zero 3 the dongle (046D:C534) was set up on OHCI1 again, with both of its interfaces polled.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`), criterion 4: `THE FIRMWARE LEFT THE EHCI AT 0x1c1a000 RUNNING: HALTED` and `THE FIRMWARE LEFT THE OHCI AT 0x1c1a400 RUNNING (HCCA AT 0x59f55400): PUT IN USBRESET`, the same for 0x1c1c000/0x1c1c400 and 0x1c1d000/0x1c1d400, before `FRAMES: 100424 KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY`; `usb_host` then finds each OHCI as `HCCONTROL 00000003` (reset). Criterion 3 is the Zero 3's.
+
 ## Related
 
 - 100004-KRN-0301: the boot-services memory joins the frame pool.
