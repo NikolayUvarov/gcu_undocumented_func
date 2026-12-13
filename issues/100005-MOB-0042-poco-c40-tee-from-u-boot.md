@@ -1,6 +1,6 @@
 # 100005-MOB-0042 — The POCO C40's TEE from U-Boot: boot it, load the vendor's TAs, start the modem through the verifier
 
-**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the TEE booted, its client protocol, TA loads and the verifier TA's register reads shown on the phone; U-Boot's writes to the modem region from 0x809C0000 restart the phone even after a power cycle and without the TEE, under study; read-only RPMB for the TA's anti-rollback check built) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, research · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-13: Soter booted, read-only RPMB works, vendor TAs loaded, modem authenticated and started in `mob42-pil4` with `RMB_MBA_STATUS 0x3F` and SMEM partitions populated; KRN SMC request next) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -46,10 +46,17 @@ From the stock kernel's isee driver (Xiaomi's `frost-r-oss`, `drivers/teei/300`,
 - **mob42-cold1, cold2** (after `fastboot oem poweroff`; with the charger in, the phone switches itself on again): 0x809BFFF0 and 0x809C0000 read; with the TEE booted and the TAs open, the copy restarted the phone; with the copy first and no TEE, it restarted the phone too, at segment 17. So 0x809C0000 takes reads but not U-Boot's writes. It already holds segment 17's bytes, most likely from run pil1, RAM having survived the charger-held cycle. Linux's first boot writes there, so what differs is not known yet. Next: a breadcrumb at each 4 KiB of the copy in `cm4_dump_mem` (0xA2600000), which no boot overwrites, and `mind_tee rewrite ADDR` (one word written back unchanged), to find the faulting address.
 - **mob42-crumb, mob42-qbl1** (U-Boot `d7e6e5ed…`, 17:55 and 18:00 UTC): one-word writes at 0x809B0FF0, 0x809BFFF0, 0x809C0000, 0x80C8B000, 0x80DFF000, 0x80E3A598 and 0x80E57000 all take; segment 17 alone restarts the phone, and its breadcrumb is step 1 (the file copy) at 0x80C8A000, the last 4 KiB of its file part (0x2CA439 bytes; 0x80C8A400 reads back the file's bytes). **There is no protected window.** The zero fill after the file part starts at 0x80C8A439 and `dev_zero` wrote it 32 bits at a time: an unaligned access to memory mapped as Device-nGnRnE, which faults, and U-Boot's exception restarts the phone. Segment 17 is the first segment whose file size is not a multiple of 4. The read reset of mob42-probe809c is not reproduced and is not explained. Fix: `dev_copy` and `dev_zero` write bytes up to a 4-byte boundary first (U-Boot `b9c93d86…`, the boot image). The RMB registers before the load: +0x0 0x88000000 (qbl's region), +0x4 1, +0x8 0, +0xC 0x1F, +0x10 0, +0x1C 0.
 - **mob42-rpmb1:** the read-only RPMB service (`mind_rpmb.c`, under the maintainer's rules of 2026-12-13) on: PARTITION_CONFIG 0x00, RPMB 16 MiB; the write counter read (4138, result 0) and 37 block reads, each with PARTITION_CONFIG restored and read back; the TEE logged "rpmb key programmed", "rpmb key matched": it accepts the eMMC's signed answers through our path. No write was asked.
+- **mob42-pil4** (run `20261213T180126Z-mob42-pil4`, 18:04–18:05 UTC; U-Boot `b9c93d8692554f7d…`, `u-boot.bin` `523ae8913398e208…`, staged `stage-tas-modem.bin` 46,440,448 bytes `f8c793bd685c25b3…`): **modem authenticated and started.**
+  - `mind_tee pil b0010000 load`: metadata (12,152 bytes to 0x881F0000) and all 29 loadable segments (segments 2–30 into 0x80000000+0x6900000) copied and zero-filled in 5.5 s with no reset.
+  - `mind_tee boot` (282 ms), `mind_tee rpmb-ro on`, `mind_tee init` (40 ms), `mind_tee load c0177b3e…` (161 ms, ret 0, RPMB counter 4138, blocks 0 and 444), `mind_tee open` (536 ms, ret 0, origin 4, session 2573720, RPMB blocks 1793–1826).
+  - `mind_tee pil b0010000 auth`: RMB before `+0x4 = 0x1`, `+0xc = 0x1f`, `+0x1c = 0x0`; `TZCMD_AUTH_BOOT` read RPMB block 12702 and returned `ret 00000000 origin 4` in 1,595 ms (6 rounds). Soter's log (`ta_imgld`): `check header of image.`, `check image integrity.`, `verify image signature.`, `Succeed to verify image signature.`, `anti-rollback check.`, `succeed to do anti-rollback check.`.
+  - `RMB_MBA_STATUS` changed from `0x1f` (0 ms) to `0x3f` (bit 5 set) at 209 ms (`modem authenticated and started: RMB_MBA_STATUS 0000003f, RMB_PBL_STATUS 00000001 after 216 ms`); follow-up `mind_tee reg 0 c` read `0x3f` and `mind_tee reg 0 1c` read `0x0`.
+  - `mind_wcn smem` immediately after auth showed the modem had booted and populated SMEM v12: `part 0000-0001` (apps–modem, `0x153000+0x7c000`) grew from empty (`0x20`) to `0x5208` with items `605(0x20)`, `478(0x20)`, `480(0x4000)`, `435(0x158)`, `611(0x1000)`; `part 0001-0002` (modem–host 2, `0x133000+0x20000`) grew from `0x20` to `0x41c8` with `478(0x20)`, `479(0x4000)`, `437(0x158)`; `part fffe-fffe` (global) grew from `0x1f0` to `0xbf90`, adding `404(0x2000)`, `79(0x9c40)`, `78(0x8)`, `417(0x8)`, `421(0x100)`.
+  - The phone returned cleanly to the stock fastboot.
 
-Not served yet: the TEE's RPMB requests (VFS 0x300). The TEE goes on without them.
+RPMB writes remain disabled (`mind_rpmb.c` is read-only); no write was requested during TA load, verifier open, or modem authentication.
 
-Evidence for this phone and its stock firmware only (MC-12.1); the reads of the TA are not a proof that the TA verifies every image (MC-12.2).
+Evidence for this phone and its stock firmware only (MC-12.1); a successful run on one boot image is not a proof for other images or configurations (MC-12.2).
 
 ## What MIND will need (asked of KRN when the U-Boot path works end to end)
 
@@ -61,7 +68,7 @@ Evidence for this phone and its stock firmware only (MC-12.1); the reads of the 
 - [x] Soter booted from U-Boot; its log read.
 - [x] The client API, the REE services and a TA loaded from the REE's files.
 - [x] The verifier TA reads a modem register.
-- [ ] The modem authenticated and started (RMB_MBA_STATUS bit 5).
+- [x] The modem authenticated and started (RMB_MBA_STATUS bit 5).
 - [ ] The KRN request with the exact call set.
 
 ## Related

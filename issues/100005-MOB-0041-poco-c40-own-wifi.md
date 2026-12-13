@@ -1,6 +1,6 @@
 # 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
 
-**Type:** research, porting · **Owner:** `MOB` (Claude session, the phone's platform lead) · **Priority:** P1 · **Status:** in progress (2026-12-13: the feasibility read from the stock firmware and Xiaomi's GPL kernel; step W1, `mind_wcn` in our U-Boot, shown in QEMU and on the phone: SMEM version 12 and the RPM's glink table are there before MIND, the modem never ran; W1b and the TEE gate next) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-13: W1–W3 done on the phone — SMEM/RPM probed, firmware staged on LEG9, Soter TEE booted with read-only RPMB, verifier TA authenticated and started the modem in `mob42-pil4` with `RMB_MBA_STATUS 0x3F` and SMEM GLINK/SMP2P items created by the modem; W4–W8 next) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -141,7 +141,7 @@ Requests to KRN, NET and DRV are sent when their stage is next, not before: W3's
 - [x] The Wi-Fi block, its remote processor and its boot, the transport, the host driver, the firmware files and their place, and the grants MIND needs, recorded with their sources (this issue).
 - [x] W1 built: `u-boot.bin` 593368 bytes, SHA-256 `fa4058f1…5e892950` (Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0, recorded in build.sh); in QEMU with the made-up SMEM, the screen shows version 12, the `$TOC` with both partitions and their items, socinfo id 494, and the RPM's table absent (the window reads all ones there). Evidence for QEMU only (MC-12.1).
 - [x] W1 on the phone: the `WCN:` lines in U-Boot's console fetched over USB (run mob41-wcn1, below).
-- [ ] W1b's answer, and W3's gate decided: the native path continues (with the stage issues numbered) or stops with the reason.
+- [x] W3's gate (G1, the TEE) passed on the phone (`mob42-pil4`, 100005-MOB-0042): Soter boots from U-Boot with read-only RPMB, the verifier TA authenticates and starts the modem (`RMB_MBA_STATUS 0x3F`), and the modem populates SMEM GLINK/SMP2P items; the native path continues into W4–W8 (W1b normal-world RMB self-auth is no longer needed as a fallback).
 
 ## Related
 
@@ -171,7 +171,7 @@ Requests to KRN, NET and DRV are sent when their stage is next, not before: W3's
 
 **The maintainer's order:** Wi-Fi first, then the Effector agent on the phone over that Wi-Fi; calls and SMS after. So the modem is started only as far as the WLAN firmware needs: no QMI voice, SMS or SIM work, unless the Wi-Fi start needs it.
 
-**W3 (the TEE), 100005-MOB-0042:** from U-Boot, Soter boots, the vendor's TAs load through our file service, and the verifier TA reads the modem's RMB registers (status 0x1F, PM ready). The PIL of the modem is under way there.
+**W3 (the TEE), 100005-MOB-0042 — DONE (2026-12-13, run `20261213T180126Z-mob42-pil4`):** from U-Boot (`b9c93d8692554f7d…`), Soter boots, read-only RPMB serves the anti-rollback check (counter 4138, block 12702), both vendor TAs load through our file service, all 29 loadable modem segments copy and zero-fill into `0x80000000+0x6900000`, `TZCMD_AUTH_BOOT` succeeds (`ret 0`, `Succeed to verify image signature`, `succeed to do anti-rollback check`), and `RMB_MBA_STATUS` reaches `0x3F` (bit 5 set) in 216 ms. Immediately after, `mind_wcn smem` shows the modem running and populating SMEM: `0000-0001` (apps–modem) holds `605(0x20)`, `478(0x20)` (GLINK descriptor), `480(0x4000)` (GLINK FIFO), `435(0x158)` (SMP2P), `611(0x1000)`; `0001-0002` holds `478(0x20)`, `479(0x4000)`, `437(0x158)`; `fffe-fffe` gained `404(0x2000)`, `79(0x9c40)`, `78(0x8)`, `417(0x8)`, `421(0x100)`. Gate G1 is cleared on this phone and stock firmware (MC-12.1). The native path continues to W4–W8.
 
 **W4, the RPM's votes** (glink-rpm, as `qcom_glink_rpm.c` and `rpm-smd.c`; the phone's table: `ap2r@0x200+0x6f8`, `r2ap@0x900+0x6f8` in the message RAM at 0x245F0000; the APCS IPC word at 0x3450E2FC, bit 14; GIC SPI 153):
 - the modem's proxy votes: `rwcx` and `rwmx` levels (PM6125 S4/S5 as levels) and the `qt_snoc` (200 MHz) and `qt_cnoc` (75 MHz) bus clocks;
