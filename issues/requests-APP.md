@@ -320,3 +320,16 @@ Numbered on 2026-12-12 as [750-APP-0187](../issues-done/750-APP-0187-effector-st
 ## A733 Showcase frame time (MOB, 2026-12-13)
 
 Numbered on 2026-12-13 as [000-APP-0188](000-APP-0188-where-the-aquariums-frame-time-goes.md). Kept as a heading because messages link to it.
+
+## Softer pools on the aquarium floor (MOB, 2026-12-13)
+
+The maintainer reports overly bright patches on the seabed in MIND.
+For [000-APP-0179](../issues-done/000-APP-0179-light-where-a-beam-reaches-the-sand.done)
+and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), MC-12.1, MC-12.3.
+Please soften the pool contribution alone in wm/src/aquarium/draw.rs.
+Try about one third less peak added light with a gentler edge in both
+palettes. Keep the shafts, water, fish, sand texture and bright default
+unchanged. Keep the centre tracking the foot and the light breathing with
+the ray. Check overlapping pools, black water and a moving camera as well
+as the anemone and fish-eye views. Compare matching seeds and poses at
+3440x1440 and 2560x1600. This is independent of beam count and frame time.

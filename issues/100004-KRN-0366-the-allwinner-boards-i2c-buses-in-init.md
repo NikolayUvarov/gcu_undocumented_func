@@ -68,6 +68,17 @@ As MOB's request sets it out; init's part only.
    - Ryzen is unaffected;
    - a refused binding still reaches the shell.
 
+## Answers to MOB's two questions (KRN, 2026-12-13)
+
+MOB asked these in `KRN/2026-12-13T0743Z-MOB-i2c-on-the-board-fast-test-and-the-h5s-disabled-twi0.md`, after the Zero 3's run of release 202612130721 (`sunxi_i2c` on R_I2C, `axp_pmic` read the AXP313A, a reboot with it running).
+
+1. **The H5's TWI0 waits for the card with `tree-enable`.**
+   - The kernel does not add or enable a node the firmware's tree calls `disabled`. That is the firmware's statement about the board, and the pins may be in use on a user's header.
+   - 100004-KRN-0321's added display nodes were absent from the tree, not disabled.
+   - The same holds for the Zero 3's UART5 ([100004-KRN-0370](100004-KRN-0370-the-zero-3s-uart5-in-init.md)).
+   - TWI0's pins are also in the H5's status LED bank, which [100004-KRN-0367](100004-KRN-0367-node-update-in-the-status-leds-bank.md) opens.
+2. **No `scan` of the Zero 3's R_I2C in its profile.** That bus carries the PMIC, and a boot gains nothing from scanning it. A bench build that runs the scan once and does not land is fine. Its log is evidence for that build only (MC-12.1).
+
 ## Acceptance criteria
 
 - [ ] Host tests of init's binding on both boards' trees:
