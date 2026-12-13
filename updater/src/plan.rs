@@ -131,6 +131,10 @@ pub fn last_good(versions: &[u64], running: u64, minimum: u64) -> Option<u64> {
     versions.iter().copied().filter(|&v| v < running && v >= minimum).max()
 }
 
+/// Whether a step the user said yes to may act on `found` (2.2, 351-UPD-0062): without a version named, on any; with one,
+/// only on that version, so a channel or a slot that moved meanwhile answers `changed`.
+pub fn as_named(named: Option<u64>, found: u64) -> bool { named.is_none_or(|v| v == found) }
+
 /// Whether the store keeps release `version` of `versions` (351-UPD-0033, MC-9.3): the running one, the last known
 /// good, and one staged above the running one. While the running version is not known, it keeps all of them.
 pub fn keeps(version: u64, versions: &[u64], running: u64, minimum: u64, staged: u64) -> bool {

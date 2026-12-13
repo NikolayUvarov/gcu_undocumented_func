@@ -35,7 +35,7 @@ mod kept;
 #[path = "../updater/src/rights.rs"]
 mod rights;
 
-use plan::{confirm, expired, floor, in_slot, keeps, keys, last_good, manifest_version, kind, may_stage, newest, other, period, raise, recover, spend, trial_of_other, Kind};
+use plan::{as_named, confirm, expired, floor, in_slot, keeps, keys, last_good, manifest_version, kind, may_stage, newest, other, period, raise, recover, spend, trial_of_other, Kind};
 use slots::{Record, SEQUENCE_LAST};
 
 fn rec(sequence: u64, slot: u8, fallback: u8, tries: u8, confirmed: bool) -> Record {
@@ -551,4 +551,13 @@ fn the_reading_badge_reads_alone_and_the_gateway_changes_while_remote_update_cou
         (Rule::Answer, Rule::WhileRemoteUpdate, Rule::WhileRemoteUpdate));
     // A badge init does not mint may only read, as every client may (status, metadata and kept are no Call).
     assert_eq!((at(Call::Check, 9), at(Call::Change, 9), at(Call::Bundle, 9)), (Rule::Deny, Rule::Deny, Rule::Deny));
+}
+
+// 351-UPD-0062: a step the user said yes to acts only on the version named; without one, as before.
+#[test]
+fn a_step_named_for_a_version_acts_on_that_version_alone() {
+    assert!(as_named(None, 7), "fetch and apply as before");
+    assert!(as_named(Some(7), 7));
+    assert!(!as_named(Some(7), 8), "the channel moved on between the list and the yes: changed");
+    assert!(!as_named(Some(8), 7), "the slot holds another version than the one named: changed");
 }

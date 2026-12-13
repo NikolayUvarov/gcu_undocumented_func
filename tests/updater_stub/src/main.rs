@@ -242,6 +242,10 @@ impl Stub {
             Ok((api::Request::InstallBegin { size, sha256, command }, call)) => { let begun = self.begin(request, size, sha256.as_str(), command); api::reply_install_begin(call, begun) }
             Ok((api::Request::InstallWrite { handle, offset, bytes }, call)) => { let written = self.write(handle, offset, bytes); api::reply_install_write(call, written) }
             Ok((api::Request::InstallCommit { handle }, call)) => { let committed = self.commit(request, handle); api::reply_install_commit(call, committed) }
+            // 2.2 (351-UPD-0062): no source here; apply-version as apply, for the version staged.
+            Ok((api::Request::Plan { .. }, call)) => api::reply_plan(call, Err(Error::NoSource)),
+            Ok((api::Request::FetchVersion { .. }, call)) => api::reply_fetch_version(call, Err(Error::NoSource)),
+            Ok((api::Request::ApplyVersion { staged }, call)) => { let applied = if staged.version == self.staged { self.apply(request, staged.tries) } else { Err(Error::Changed) }; api::reply_apply_version(call, applied) }
             Err(reason) if request.is_call => wire::reject(reason),
             Err(_) => Ok(()),
         };

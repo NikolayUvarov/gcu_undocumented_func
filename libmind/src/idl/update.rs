@@ -12,7 +12,9 @@
 //! `kept` lists what the store keeps (1.5, 351-UPD-0034 and 0035). The state's failure is up to 256 bytes, so a refused
 //! trial's reason reaches the server whole (2.0, 801-UPD-0042); 1.x's of 64 is refused as another major version. A client
 //! badged `BADGE_UPDATE_READ` (2.1, 100003-UPD-0052) may call `status`, `metadata` and `kept` alone; every other call is
-//! `denied`. init gives the shell one, which lends copies to programs that ask only to read (`REQUEST_UPDATE_READ`).
+//! `denied`. init gives the shell one, which lends copies to programs that ask only to read (`REQUEST_UPDATE_READ`). The
+//! strictest mode (2.2, 351-UPD-0062): `plan`, `fetch-version` and `apply-version` name the version the user said yes to,
+//! and refuse with `changed` when the channel or the slot holds another, so what the user saw is what each step acts on.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -22,7 +24,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:update";
-pub const VERSION: (u8, u8, u8) = (2, 1, 0);
+pub const VERSION: (u8, u8, u8) = (2, 2, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed. `no-source`: update.txt names no source; `no-slot`: the system did not boot from a slot;
@@ -35,13 +37,14 @@ const MAJOR: usize = 2;
 /// verified newer release in the other slot; `no-fallback`: no slot to roll back to, or its version is not known or
 /// is below the minimum (1.4: and the block store keeps no release to write there); `denied`: init refused the restart, or a call the client's badge or init's `remote-update` does
 /// not allow; `no-parser`: the parser service did not answer. For a bundle (1.3): `malformed` also a handle not begun,
-/// bytes past its size, or not a ZIP of stored entries; `digest` also a bundle not of the size or SHA-256 begun.
+/// bytes past its size, or not a ZIP of stored entries; `digest` also a bundle not of the size or SHA-256 begun. `changed`
+/// (2.2): the channel names, or the other slot holds, another version than the one named.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
-pub enum Error { #[default] NoSource = 0, NoSlot = 1, Trial = 2, Network = 3, Missing = 4, Malformed = 5, Signature = 6, Expired = 7, Older = 8, Digest = 9, Write = 10, NotStaged = 11, NoFallback = 12, Denied = 13, NoParser = 14 }
+pub enum Error { #[default] NoSource = 0, NoSlot = 1, Trial = 2, Network = 3, Missing = 4, Malformed = 5, Signature = 6, Expired = 7, Older = 8, Digest = 9, Write = 10, NotStaged = 11, NoFallback = 12, Denied = 13, NoParser = 14, Changed = 15 }
 impl Error {
     /// The case with wire code `code`; None for a code the interface does not define.
-    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::NoSource), 1 => Some(Self::NoSlot), 2 => Some(Self::Trial), 3 => Some(Self::Network), 4 => Some(Self::Missing), 5 => Some(Self::Malformed), 6 => Some(Self::Signature), 7 => Some(Self::Expired), 8 => Some(Self::Older), 9 => Some(Self::Digest), 10 => Some(Self::Write), 11 => Some(Self::NotStaged), 12 => Some(Self::NoFallback), 13 => Some(Self::Denied), 14 => Some(Self::NoParser), _ => None } }
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::NoSource), 1 => Some(Self::NoSlot), 2 => Some(Self::Trial), 3 => Some(Self::Network), 4 => Some(Self::Missing), 5 => Some(Self::Malformed), 6 => Some(Self::Signature), 7 => Some(Self::Expired), 8 => Some(Self::Older), 9 => Some(Self::Digest), 10 => Some(Self::Write), 11 => Some(Self::NotStaged), 12 => Some(Self::NoFallback), 13 => Some(Self::Denied), 14 => Some(Self::NoParser), 15 => Some(Self::Changed), _ => None } }
 }
 impl Wire for Error {
     const MAX: usize = 1;
@@ -90,6 +93,25 @@ impl Wire for KeptRelease {
     const MAX: usize = <u64 as Wire>::MAX + <u32 as Wire>::MAX + <List<u8, 36> as Wire>::MAX + <u64 as Wire>::MAX;
     fn encode(&self, w: &mut Writer) -> Option<()> { self.version.encode(w)?; self.pin.encode(w)?; self.root.encode(w)?; self.bytes.encode(w)?; Some(()) }
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { version: Wire::decode(r)?, pin: Wire::decode(r)?, root: Wire::decode(r)?, bytes: Wire::decode(r)? }) }
+}
+
+/// What a version of the channel would stage (2.2): its version, minimum and expiry, and the files and bytes its
+/// manifest lists for a slot, which `fetch-version` transfers at most (less what it finds on the volume as listed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Plan { pub version: u64, pub minimum: u64, pub expires: Text<20>, pub files: u32, pub bytes: u64 }
+impl Wire for Plan {
+    const MAX: usize = <u64 as Wire>::MAX + <u64 as Wire>::MAX + <Text<20> as Wire>::MAX + <u32 as Wire>::MAX + <u64 as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.version.encode(w)?; self.minimum.encode(w)?; self.expires.encode(w)?; self.files.encode(w)?; self.bytes.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { version: Wire::decode(r)?, minimum: Wire::decode(r)?, expires: Wire::decode(r)?, files: Wire::decode(r)?, bytes: Wire::decode(r)? }) }
+}
+
+/// The version `apply-version` boots on trial and its tries, 1 to 9 (2.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StagedTrial { pub version: u64, pub tries: u8 }
+impl Wire for StagedTrial {
+    const MAX: usize = <u64 as Wire>::MAX + <u8 as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.version.encode(w)?; self.tries.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { version: Wire::decode(r)?, tries: Wire::decode(r)? }) }
 }
 
 /// Reads the channel and checks its signature, its form and its expiry. A version not above the running one is
@@ -230,6 +252,46 @@ pub fn install_commit(endpoint: Endpoint, handle: u32) -> Result<core::result::R
     Ok(Ok(wire::field(&reply, 1, 0, 64) as u64))
 }
 
+/// Reads the channel, checks it as `check` does, then reads and checks `version`'s manifest for this architecture;
+/// `changed` when the channel names another version (2.2).
+pub fn plan(endpoint: Endpoint, version: u64) -> Result<core::result::Result<Plan, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        version.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 11 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 50, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Plan as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// `fetch`, only while the channel names `version`; `changed` otherwise (2.2).
+pub fn fetch_version(endpoint: Endpoint, version: u64) -> Result<core::result::Result<u64, Error>> {
+    let words = [12 | MAJOR << 8, ((version) as usize) << 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let _ = wire::check_reply(&reply, [0x0, 0xffffffffffffffff], false)?;
+    Ok(Ok(wire::field(&reply, 1, 0, 64) as u64))
+}
+
+/// `apply` with `tries`, only when the other slot holds `version`; `changed` otherwise (2.2).
+pub fn apply_version(endpoint: Endpoint, staged: &StagedTrial) -> Result<core::result::Result<(), Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        staged.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 13 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 32782;
 
@@ -246,6 +308,9 @@ pub enum Request<'a> {
     InstallBegin { size: u64, sha256: Text<64>, command: Text<64> },
     InstallWrite { handle: u32, offset: u64, bytes: &'a [u8] },
     InstallCommit { handle: u32 },
+    Plan { version: u64 },
+    FetchVersion { version: u64 },
+    ApplyVersion { staged: StagedTrial },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -320,6 +385,26 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::InstallCommit { handle: wire::field(&words, 0, 16, 32) as u32 }, Call::words(request, cap)))
         }
+        11 => {
+            let (call, length) = wire::take_buffer(request, cap, 50, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let version = <u64 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::Plan { version }, call))
+        }
+        12 => {
+            wire::body(request, cap, [0x0, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
+            Ok((Request::FetchVersion { version: wire::field(&words, 1, 0, 64) as u64 }, Call::words(request, cap)))
+        }
+        13 => {
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let staged = <StagedTrial as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::ApplyVersion { staged }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -360,4 +445,16 @@ pub fn reply_install_write(call: Call, value: core::result::Result<(), Error>) -
 pub fn reply_install_commit(call: Call, value: core::result::Result<u64, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, ((value) as usize) << 0])
+}
+pub fn reply_plan(call: Call, value: core::result::Result<&Plan, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_fetch_version(call: Call, value: core::result::Result<u64, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, ((value) as usize) << 0])
+}
+pub fn reply_apply_version(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |_| Some(()))
 }

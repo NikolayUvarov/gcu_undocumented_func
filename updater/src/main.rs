@@ -36,7 +36,7 @@ use alloc::vec::Vec;
 use ed25519_dalek::{Signature, VerifyingKey};
 use mind::abi::*;
 use mind::fs::{Dir, File, MODE_CREATE, MODE_WRITE};
-use mind::idl::update::{self as api, Error, Metadata, Offer, State};
+use mind::idl::update::{self as api, Error, Metadata, Offer, Plan, State};
 use mind::idl::codec::{List, Text};
 use mind::idl::{init, wire};
 use mind::ipc::Endpoint;
@@ -717,18 +717,46 @@ impl Updater {
         Ok(())
     }
 
-    fn fetch(&mut self) -> Result<u64, Error> {
-        match self.with_source(|u, source| u.stage(source, Held::Source)) { Ok(version) => { self.failure.clear(); Ok(version) } Err(error) => self.fail("fetch", error) }
+    fn fetch(&mut self) -> Result<u64, Error> { self.fetch_version(None) }
+
+    /// `fetch`, or with `expect` only while the channel names that version (2.2, 351-UPD-0062): the user's yes stages
+    /// what the user saw, never a release the channel named after.
+    fn fetch_version(&mut self, expect: Option<u64>) -> Result<u64, Error> {
+        match self.with_source(|u, source| u.stage(source, Held::Source, expect)) { Ok(version) => { self.failure.clear(); Ok(version) } Err(error) => self.fail("fetch", error) }
+    }
+
+    /// What `version` of the channel would stage (2.2, 351-UPD-0062): the channel read and checked as `check` reads it,
+    /// then its manifest for this architecture, checked against the channel; `changed` when the channel names another.
+    fn plan(&mut self, version: u64) -> Result<Plan, Error> {
+        let planned = self.with_source(|u, source| {
+            let mut parser = parser();
+            let (channel, _, _) = u.read_channel(source, Held::Source, &mut parser)?;
+            if channel.version <= u.running { return Err(Error::Older); }
+            if !plan::as_named(Some(version), channel.version) { return Err(Error::Changed); }
+            let digest = channel.manifest(ARCH).ok_or(Error::Missing)?;
+            let manifest = source.small(&format!("releases/{}/{}/MANIFEST", version, ARCH), MANIFEST_MAX, &mut parser)?;
+            if mind::sha256::digest(&manifest) != digest { return Err(Error::Digest); }
+            let files = slot_files(&manifest, parser.endpoint())?;
+            let bytes = files.iter().map(|f| f.size).sum::<u64>();
+            let expires = core::str::from_utf8(&channel.expires).unwrap_or("");
+            mind::println!("[UPDATER] PLAN: VERSION {}: {} FILES, {} BYTES AT MOST, MINIMUM {}, EXPIRES {}", version, files.len(), bytes, channel.minimum, expires);
+            Ok(Plan { version, minimum: channel.minimum, expires: Text::new(expires).unwrap_or_default(), files: files.len() as u32, bytes })
+        });
+        match planned { Ok(plan) => { self.failure.clear(); Ok(plan) } Err(error) => self.fail("plan", error) }
     }
 
     /// The newer release `source` holds, checked and staged in the other slot; `from` names the source in the log. Then
     /// kept in the block store, and the releases it no longer keeps let go (351-UPD-0033).
-    fn stage(&mut self, source: &Source, from: Held) -> Result<u64, Error> {
+    fn stage(&mut self, source: &Source, from: Held, expect: Option<u64>) -> Result<u64, Error> {
         self.may_stage()?;
         let step = if from == Held::Bundle { "INSTALL" } else { "FETCH" };
         let mut parser = parser();
         let (channel, channel_file, keys_file) = self.read_channel(source, from, &mut parser)?;
         if channel.version <= self.running { return Err(Error::Older); }
+        if !plan::as_named(expect, channel.version) {
+            mind::println!("[UPDATER] {}: THE CHANNEL NAMES VERSION {}, NOT {}: CHANGED, NOTHING STAGED", step, channel.version, expect.unwrap_or(0));
+            return Err(Error::Changed);
+        }
         let (fetched, manifest, signature, files) = self.write_slot(source, step, &channel, &channel_file, &keys_file, &mut parser)?;
         drop(parser);
         self.staged = channel.version;
@@ -920,7 +948,10 @@ impl Updater {
         match init::reboot(Endpoint(SLOT_LIFECYCLE)) { Ok(Ok(())) => Ok(()), _ => Err(Error::Denied) }
     }
 
-    fn apply(&mut self, tries: u8) -> Result<(), Error> {
+    fn apply(&mut self, tries: u8) -> Result<(), Error> { self.apply_version(tries, None) }
+
+    /// `apply`, or with `expect` only when the other slot holds that version (2.2, 351-UPD-0062).
+    fn apply_version(&mut self, tries: u8, expect: Option<u64>) -> Result<(), Error> {
         let result = (|| {
             if !(1..=TRIES_MAX).contains(&tries) { return Err(Error::NotStaged); }
             self.may_stage()?;
@@ -928,6 +959,10 @@ impl Updater {
             let channel = match self.verify_other() { Ok(channel) => channel, Err(why) => self.restage(why)? };
             let version = channel.version;
             if version <= self.running { return Err(Error::Older); }
+            if !plan::as_named(expect, version) {
+                mind::println!("[UPDATER] APPLY: SLOT {} HOLDS VERSION {}, NOT {}: CHANGED, NOTHING APPLIED", self.other(), version, expect.unwrap_or(0));
+                return Err(Error::Changed);
+            }
             // Past its channel's expiry, or the timestamp's of the same channel as last read (351-UPD-0028), a staged release
             // waits for a current one (351-UPD-0025); a rollback does not.
             let stamped = self.held.is_some_and(|(c, from)| matches!(from, Held::Source | Held::Bundle) && c.version == version && expired(&c));
@@ -1189,7 +1224,7 @@ impl Updater {
             if !whole { return Err(Error::Digest); }
             let bundle = Bundle::open(&format!("{}/BUNDLE.ZIP", self.bundle_dir()))?;
             mind::println!("[UPDATER] INSTALL: THE BUNDLE HOLDS {} FILES", bundle.len());
-            self.stage(&Source::Bundle(bundle), Held::Bundle)
+            self.stage(&Source::Bundle(bundle), Held::Bundle, None)
         })();
         self.drop_bundle("");
         match result { Ok(version) => { self.failure.clear(); Ok(version) } Err(error) => self.fail("install", error) }
@@ -1563,6 +1598,10 @@ fn main(info: &'static BootInfo) {
             }
             Ok((api::Request::InstallCommit { handle }, call)) =>
                 api::reply_install_commit(call, may(Bundle, "INSTALL-COMMIT").and_then(|()| updater.install_commit(handle))),
+            // 2.2 (351-UPD-0062): the version the user said yes to, named at each step.
+            Ok((api::Request::Plan { version }, call)) => { let plan = may(Check, "PLAN").and_then(|()| updater.plan(version)); api::reply_plan(call, plan.as_ref().map_err(|e| *e)) }
+            Ok((api::Request::FetchVersion { version }, call)) => api::reply_fetch_version(call, may(Change, "FETCH").and_then(|()| updater.fetch_version(Some(version)))),
+            Ok((api::Request::ApplyVersion { staged }, call)) => api::reply_apply_version(call, may(Change, "APPLY").and_then(|()| updater.apply_version(staged.tries, Some(staged.version)))),
             Err(reason) if request.is_call => wire::reject(reason),
             Err(_) => Ok(()),
         };
