@@ -1558,11 +1558,12 @@ fn the_workload_settings_change_alone_and_never_turn_the_intelligence_on() {
 #[test]
 fn the_first_person_lens_inverts_cell_centres_and_keeps_the_world() {
     use aquarium::Lens;
-    for (cols, rows) in [(430, 90), (120, 40), (45, 90)] {
-        for weight in [0, ONE / 4, ONE / 2, 3 * ONE / 4, ONE] {
+    for (cols, rows) in [(430, 90), (320, 100), (240, 67), (160, 50), (120, 40), (45, 90), (512, 256)] {
+        for step in 0..=100 {
+            let weight = step * ONE / 100;
             let v = View::turned(V3::default(), q!(0.43), q!(0.04), cols, rows, FLOOR).through(Lens::Fisheye, weight);
-            for c in [0, cols / 4, cols / 2, cols - 1] {
-                for r in [0, rows / 2, rows - 1] {
+            for c in (0..=30).map(|i| (cols - 1) * i / 30) {
+                for r in (0..=18).map(|j| (rows - 1) * j / 18) {
                     let ray = v.ray(c as i64, r as i64);
                     let p = v.project(ray.scale(q!(2.0))).unwrap();
                     assert_eq!((p.col(), p.row()), (c as i64, r as i64), "{cols}x{rows} weight {weight}");
