@@ -39,12 +39,12 @@ namespace {
 int g_ctor_order = 0;
 
 struct GlobalBanner {
-    int magic;
-    GlobalBanner() noexcept : magic(0xC0DE2023) {
+    std::uint32_t magic;
+    GlobalBanner() noexcept : magic(0xC0DE2023U) {
         g_ctor_order = 1;
     }
     ~GlobalBanner() {
-        std::printf("CXX23_GLOBAL_DTOR magic=%x PASS\n", static_cast<unsigned>(magic));
+        std::printf("CXX23_GLOBAL_DTOR magic=%x PASS\n", magic);
     }
 };
 
@@ -265,8 +265,10 @@ int check_stl_containers_tuple_bit_charconv() {
         return 1;
     }
     std::int8_t small_i8 = 0;
-    if (std::from_chars("200", "200" + 3, small_i8).ec != std::errc::result_out_of_range ||
-        std::from_chars("xyz", "xyz" + 3, small_i8).ec != std::errc::invalid_argument) {
+    const char *s_overflow = "200";
+    const char *s_invalid = "xyz";
+    if (std::from_chars(s_overflow, s_overflow + 3, small_i8).ec != std::errc::result_out_of_range ||
+        std::from_chars(s_invalid, s_invalid + 3, small_i8).ec != std::errc::invalid_argument) {
         std::fprintf(stderr, "charconv overflow/invalid_argument checks failed\n");
         return 1;
     }

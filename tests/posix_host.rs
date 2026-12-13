@@ -1884,8 +1884,9 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
         let _ = fs::remove_dir_all(&cmake_build);
     }
 
-    // Regression test for Round 232 gate host `x32-128` (Ubuntu 22.04, Clang 14.0.0 + CMake 3.22.1), where
-    // `-std=gnu++23` / `-std=c++23` are rejected and `mind-cxx` must fall back to `-std=gnu++2b` / `-std=c++2b`.
+    // Regression test for Round 232 & Round 241 gate host `x32-128` (Ubuntu 22.04, Clang 14.0.0 + CMake 3.22.1),
+    // where `-std=gnu++23` / `-std=c++23` are rejected (`-std=gnu++2b` fallback) and `-ffreestanding` would cause
+    // Clang to C++-mangle `int main(...)` into `_Z4main...` (`undefined symbol: main` against `libmind_posix.a`).
     {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1902,6 +1903,10 @@ for arg in "$@"; do
     case "$arg" in
         -std=gnu++23|-std=c++23)
             echo "error: invalid value '${arg#-std=}' in '${arg}'" >&2
+            exit 1
+            ;;
+        -ffreestanding)
+            echo "error: -ffreestanding in C++ disables hosted main() linkage in Clang 14 and mangles main" >&2
             exit 1
             ;;
         --target=aarch64*)
@@ -1950,7 +1955,20 @@ fi
             .arg(&c14_elf)
             .status()
             .expect("invoke mind-cxx with fake Clang 14");
-        assert!(c14_status.success(), "mind-cxx Clang 14 -std=gnu++2b fallback failed");
+        assert!(c14_status.success(), "mind-cxx Clang 14 -std=gnu++2b hosted linkage failed");
+
+        let c14_nm = Command::new(&mind_nm)
+            .arg("--arch=x86_64")
+            .arg(&c14_elf)
+            .output()
+            .expect("invoke mind-nm on cxx23_clang14_x86_64.elf");
+        let c14_syms = String::from_utf8_lossy(&c14_nm.stdout);
+        assert!(
+            c14_nm.status.success()
+                && c14_syms.lines().any(|l| l.ends_with(" main"))
+                && !c14_syms.contains("_Z4main"),
+            "expected unmangled `main` (and no `_Z4main*`) in cxx23_clang14_x86_64.elf, got:\n{c14_syms}"
+        );
 
         let c14_cmake = base_out.join("cmake_clang14_x86_64");
         let _ = fs::remove_dir_all(&c14_cmake);

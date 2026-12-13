@@ -103,7 +103,7 @@ fi
 
 # Clang 14..16 (e.g. Ubuntu 22.04 on gate runner x32-128) spell C++23 as `-std=gnu++2b` / `-std=c++2b`,
 # whereas Clang 17+ and GCC 11+ accept `-std=gnu++23` / `-std=c++23`. Probe once and rewrite any caller `-std=*++23`.
-if "${CXX_CMD[@]}" -std=gnu++23 -ffreestanding -nostdinc -nostdinc++ -x c++ -E - </dev/null >/dev/null 2>&1; then
+if "${CXX_CMD[@]}" -std=gnu++23 -fno-builtin -nostdinc -nostdinc++ -x c++ -E - </dev/null >/dev/null 2>&1; then
     CXX_STD_FLAG="-std=gnu++23"
     HAS_CXX23_SPELLING=1
 else
@@ -137,9 +137,10 @@ if [[ ! -f "${STATICLIB}" || ! -d "${SYSROOT_DIR}/include" ]]; then
     "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}" >&2
 fi
 
+# Hosted C++ mode (-fno-builtin without -ffreestanding) keeps int main(...) unmangled under Clang.
 COMMON_CXXFLAGS=(
     "${CXX_STD_FLAG}"
-    "-ffreestanding"
+    "-fno-builtin"
     "-nostdinc"
     "-nostdinc++"
     "-isystem" "${CXX_INCLUDE_DIR}"
