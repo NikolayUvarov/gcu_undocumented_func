@@ -139,6 +139,40 @@ Keep both Ubuntu installations and their boot configuration intact.
   re-enrollment, sustained network budget or update was tested. The
   agent and gateway stated that their state was volatile.
 
+### Trial 14 with the same agent on the same board
+
+2026-12-13, same build, manifest, boot chain and policy as trial 13.
+Before the repeat boot the previous MIND endpoint was offline, activated
+and had no queued or running operations. In RAM, added only this board's
+verified owner ID to `data/effector/agent_id` on a copy of its assigned
+volume. Six sectors changed within the MIND partition. Read back the
+entire image and checked the partition table. The original ISO has no ID.
+
+- The cable showed the same ID taken from the owner file at 6.468 s.
+  DHCP at 18.356 s, pinned TLS at 22.325 s and server acceptance at
+  22.501 s. The existing endpoint reported operations ready without
+  another activation. Firmware again left NVMe enabled and ready.
+- Network health returned exit 0 at 43, 106 and 283 s with 35 services.
+  The two ring logs (37542 and 42245 bytes) matched their hashes and
+  manifest. The screenshot (128545 bytes, 1280x535 PNG) matched its
+  hash and showed wm, the aquarium and clock. This is the scaled capture
+  of the 3440x1440 display.
+- The gateway admitted `collect_logs` with `name=boot` and returned
+  `not-found`. This Live run had no saved `log:bootNNNN.log`.
+  Collect `ring` early while boot messages are still present. The later
+  ring, health and reboot all succeeded. No durable boot log is claimed.
+- A second network reboot returned to Ubuntu on SD. The one-shot was
+  clear. Boot files, SSD prefix, GPT, all 167 original files and the
+  local ID matched. Only that ID, seed and boot mark were additional.
+  ConfigAgent, video and the aquarium were active.
+
+For another test keep the ID on this board only. Check the endpoint and
+pending operations before switching systems. Preserve the verified owner
+file when restaging the same target. Re-enroll after identity loss or a
+board change. Live status, journal and audit remain volatile. This run
+does not demonstrate command recovery across a crash. The grant for this
+build is 3600 seconds and 64 MiB per boot, whichever runs out first.
+
 ### Next native read
 
 Agree on the shutdown of enabled firmware queues with KRN and PRT before
