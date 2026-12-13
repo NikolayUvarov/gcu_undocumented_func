@@ -184,8 +184,11 @@ EHCI1. Serial through the high-speed hub remains a separate DRV request.
 ## Network trials (205-DRV-0140)
 
 Test images require `--effector-config PATH`. Only explicit offline
-recovery uses `--link-only`. The trial budget
-for each program is one hour and 64 MiB, shared by its rules.
+recovery uses `--link-only`. The agent gets the [long-running network
+grant](../../docs/effector/README.md) of 31,536,000 seconds and
+10,000,000,000 bytes for its single endpoint per boot. Restarting the
+service cannot renew an exhausted grant. The separate netbench grant
+remains one hour and 64 MiB, shared by its rules.
 
 - `--bench-peer 192.0.2.33:49152` allows only netbench TCP and UDP to
   that peer. Substitute the test server's actual LAN address and port.
