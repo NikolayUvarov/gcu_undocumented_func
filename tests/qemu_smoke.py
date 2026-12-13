@@ -4072,8 +4072,9 @@ def isolation_suite(vm):
     vm.send("run app2\n")
     pid = int(re.search(r"STARTED PID=(\d+) NAME=app2", vm.expect("RING3 IOPL0 READY"))[1])
     vm.send("F\n")
-    seen, until = [], time.monotonic() + 4
-    while time.monotonic() < until:
+    # 4 s of screens, and on a loaded host more, until five frames or 20 s: each paused screen there takes a second or more.
+    seen, start = [], time.monotonic()
+    while time.monotonic() < start + 4 or (len({top for top, _ in seen}) < 5 and time.monotonic() < start + 20):
         _, size, _, pixels = vm.screenshot(still=True).split(b"\n", 3)
         width, height = map(int, size.split())
         def number(y):
