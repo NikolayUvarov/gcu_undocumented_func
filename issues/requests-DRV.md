@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-12) waiting for numbering: A733 CH340 bulk transfers over EHCI. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-13) waiting for numbering: A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -249,3 +249,34 @@ export of 810e5e855 reproduced all 11 OHCI and 17 EHCI model passes:
 The model results do not qualify a physical port. The proposed change
 is outside the submitted MOB landing branch. DRV review and the native
 reconnect runs remain open.
+
+### A733 peripheral work after first boot (MOB, 2026-12-13)
+
+**For:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+
+Please map to existing tasks or number separate steps. MOB can implement
+board-specific changes. Shared driver changes need an owner and review.
+
+- **P1 thermal.** This uncooled board reached about 92 °C in Ubuntu.
+  Qualify `allwinner,sun60iw2p1-ths` at 0x02522000, length 0x500,
+  calibration, valid samples, channel identity and stale readings against
+  a matched Ubuntu reference. Report unknown for invalid calibration.
+  Keep thermal protection active. Coordinate load limits with KRN.
+- **P1 USB cameras.** Route the observed UVC cameras through the existing
+  host and video gateway. Test one stream first, then concurrent cameras
+  and Link with measured drops, budgets, unplug and recovery. Keep the
+  Ubuntu demonstration and recordings separate. Qualify Cedar decoding
+  as a different device with a known frame hash and software fallback.
+- **P2 audio.** ES8389 at I2C7 address 0x10 and I2S4 need their own
+  clock, mute and routing sequence. Check bounded playback and capture,
+  channel identity and dropout counts. Qualify HDMI audio separately.
+- **P2 GPU.** Establish the IMG device at 0x01800000, runtime and firmware
+  provenance, DMA constraints and a reference operation before exposing
+  acceleration. Keep 205-DRV-0142 scanout separate.
+- **P2 header buses.** Map exposed GPIO, I2C and SPI pins against the
+  board schematic. Exclude pins used by console, storage, PMIC and radio.
+  Test loopback only on identified free pins, with fixture agreement.
+  No generic probe of live PMIC or camera buses.
+
+The [inventory](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md)
+is a Linux reference. Each MIND result needs its firmware and build ID.
