@@ -1,6 +1,6 @@
-# 100004-KRN-0327 — Buffer calls cheaper on the boards: no TLB flush on a map, by address on an unmap, the reaper paced, no map for an empty answer
+# 100004-KRN-0327 — Buffer calls cheaper on the boards: no TLB flush on a map, by address on an unmap, the reaper paced, no map for an empty answer — done
 
-**Type:** kernel, `libmind` (`wire`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-09: in `main` since round 204; the H5's first timing recorded, the buffer call itself still to be timed) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-2.6, MC-2.11, MC-3.6, MC-12.2, MC-12.9
+**Type:** kernel, `libmind` (`wire`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md), for MOB's 100004-MOB-0022 · **Constitution:** MC-2.6, MC-2.11, MC-3.6, MC-12.2, MC-12.9
 
 ## Problem
 
@@ -59,10 +59,19 @@ MOB timed `bcm_fmac` on the Orange Pi Zero Plus2 (H5, four Cortex-A53) during a 
   - `tests/idl_host.rs` `a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_into_it`, which fails on `main`'s `wire.rs` and on the first version's `defer`;
   - `idl_fuzz`, `effector_wire`, `display_screen`, `storefs` and `rtw89_service`, which use `wire`, pass.
 - [x] Every QEMU group passes on both architectures (the landing gate): the `heap` suite's "no stale TLB entries" among them.
-- [ ] On the H5 (MOB's run): MEM_MAP and FREE of a buffer call, and the calls answered empty, timed again. Not claimed until seen (MC-12.9).
+- [x] On the H5 (MOB's run): MEM_MAP and FREE of a buffer call, and the calls answered empty, timed again. Not claimed until seen (MC-12.9).
+
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`), timed again: `kbench --quick`: an IPC call and reply 39.7 µs (median; 24.0 µs least), with a lent page 95.2 µs (83.5 µs least), a page taken and freed 141 µs; `bcm_fmac`'s data path, a minute idle: 6160 receive calls answered empty at 37 µs and 5008 event calls at 41 µs (the buffer not mapped for an empty answer). Criterion 4 met; closed.
 
 ## Related
 
 - MOB's 100004-MOB-0022 and its `bcm_fmac` change e9e7205b9.
 - NET's 100004-NET-0108 (`wlan` asks the radio less).
 - `docs/profile/aarch64/README.md` (the TLB row).
+
+## Resolution
+
+On the H5, exact `main` 7ffb81e37 (release 202612130843, 2026-12-13): `kbench` timed an IPC call with a lent page at 95.2 µs (39.7 µs without), and `bcm_fmac`'s empty answers at 37 µs and 41 µs. Every criterion met; the board run is under Progress.
