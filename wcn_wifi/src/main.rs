@@ -42,19 +42,19 @@ const MAX_BDF_SIZE: usize = 32 * 1024; // stock JR510 bdwlan.bin is 26328 bytes
 /// Static scratch buffers in `.bss` so the ring-3 service stack stays small.
 struct Scratch {
     mpss_glink: MaybeUninit<Glink<0x4400>>,
-    qrtr_tx: [u8; 4608],
-    rx_copy: [u8; 4608],
+    qrtr_tx: [u8; 8256],
+    rx_copy: [u8; 8256],
     qmi_buf: [u8; 6400],
-    tftp_buf: [u8; 4200],
+    tftp_buf: [u8; 8200],
     bdf_buf: [u8; MAX_BDF_SIZE],
 }
 
 static mut SCRATCH: Scratch = Scratch {
     mpss_glink: MaybeUninit::uninit(),
-    qrtr_tx: [0; 4608],
-    rx_copy: [0; 4608],
+    qrtr_tx: [0; 8256],
+    rx_copy: [0; 8256],
     qmi_buf: [0; 6400],
-    tftp_buf: [0; 4200],
+    tftp_buf: [0; 8200],
     bdf_buf: [0; MAX_BDF_SIZE],
 };
 
@@ -213,6 +213,10 @@ fn main(_info: &'static BootInfo) {
     let mut smp = smem.alloc(&mut tcsr, HOST_APPS, HOST_MODEM, ITEM_SMP2P_APPS_TO_MODEM, SMP2P_SIZE, 1000).ok().and_then(|out| {
         let mut s = Smp2p::init(&mut smem.shm, out.offset, smp_in, HOST_APPS, HOST_MODEM, MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_MPSS_SMP2P }).ok()?;
         let _ = s.add_outbound(&mut smem.shm, b"master-kernel");
+        // Live JR510 boot (`mob41-w5j-wlfw`) requires SMP2P "ipa"=0x1 so modem ipa_dl does not watchdog-reset.
+        if let Ok(ipa) = s.add_outbound(&mut smem.shm, b"ipa") {
+            let _ = s.update_outbound(&mut smem.shm, ipa, 0x1, 0);
+        }
         Some(s)
     });
 
@@ -226,7 +230,7 @@ fn main(_info: &'static BootInfo) {
     let _ = router.register_server(servloc::SERVICE_ID, servloc::INSTANCE_WORD, servloc::DEFAULT_PORT);
     let _ = router.register_server(tftp::SERVICE_ID, tftp::INSTANCE_WORD, tftp::DEFAULT_PORT);
     let servloc = ServLoc::jr510();
-    let mut tftp_srv = TftpServer::new(FIRMWARE_VFS_PREFIX, 4096);
+    let mut tftp_srv = TftpServer::new(FIRMWARE_VFS_PREFIX, 8192);
     let mut store = VfsStore;
 
     let wlfw_port = router.alloc_port();
