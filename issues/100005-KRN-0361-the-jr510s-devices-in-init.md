@@ -17,7 +17,7 @@ MOB's request of 2026-12-12 (`KRN/2026-12-12T1213Z-MOB-poco-c40-init-grants-dele
 
 ## Plan
 
-The model is 205-KRN-0343 and [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md): exact bindings, narrow grants, setup writes by the kernel.
+The model is 205-KRN-0343 and [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done): exact bindings, narrow grants, setup writes by the kernel.
 
 1. **The nodes.** `common/jr510_nodes.rs` binds exact tuples:
    - the root's compatible;

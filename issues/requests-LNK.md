@@ -9,7 +9,7 @@ The original request and MOB qualification are preserved in [the pre-landing rec
 ## Keep the Link responsive during a shell call (MOB, 2026-12-12)
 
 For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), H / 205, MC-12.1 and MC-12.3.
-An [msh wait with wm in front](requests-APP.md#link-console-msh-waits-for-an-existing-foreground-wm-mob-2026-12-12)
+An [msh wait with wm in front](../issues-done/205-APP-0182-a-script-waits-only-for-what-it-started.done)
 made the A733 Link appear offline at the host during a 60 s shell.run call.
 The observed xHCI link recovered without replug or restart. The Ethernet interface
 remained reachable. link/src/main.rs runs the pending call synchronously.
