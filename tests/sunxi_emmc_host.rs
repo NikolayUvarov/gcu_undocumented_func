@@ -474,12 +474,14 @@ fn a_failed_read_stops_the_device_and_writes_nothing() {
 
 #[test]
 fn what_u_boot_left_decides_whether_the_controller_is_driven() {
-    // As the H5's mmc1 read after U-Boot's probe; a controller whose registers read zeros; one U-Boot never clocked.
-    assert_eq!(emmc::left_clocked(0xFFFF_FF40, NTSR_UBOOT), Ok(()));
-    assert_eq!(emmc::left_clocked(0xFFFF_FFFF, 1 << 31), Ok(()));
+    // As the H5's mmc1 read after U-Boot's probe; a controller whose registers read zeros; the old timing mode.
+    assert_eq!(emmc::left_clocked(0xFFFF_FF40, NTSR_UBOOT), Ok(emmc::Timing::New));
+    assert_eq!(emmc::left_clocked(0xFFFF_FFFF, 1 << 31), Ok(emmc::Timing::New));
     assert_eq!(emmc::left_clocked(0, 0), Err(emmc::Unclocked::Dead));
     assert_eq!(emmc::left_clocked(0, NTSR_UBOOT), Err(emmc::Unclocked::Dead));
-    assert_eq!(emmc::left_clocked(0xFFFF_FF40, 0x0171_0000), Err(emmc::Unclocked::NoModuleClock(0x0171_0000)));
+    assert_eq!(emmc::left_clocked(0xFFFF_FF40, 0x0171_0000), Ok(emmc::Timing::Old));
+    // What the H5's mmc2 held on the board (2026-12-13): NTSR 0, TMOUT at its reset value.
+    assert_eq!(emmc::left_clocked(0xFFFF_FF40, 0), Ok(emmc::Timing::Old));
     assert_eq!(controller("allwinner,sun50i-h5-emmc"), Some(Controller::Emmc));
 }
 
