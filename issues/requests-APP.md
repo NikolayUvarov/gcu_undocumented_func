@@ -335,3 +335,22 @@ Please review the near-plane change on `codex/205-MOB-0023-aquarium-lens`
 with the lens work. Check a bite, a miss and a pass through the camera
 in both lenses. The feeding simulation and the rest of the reef keep
 their previous rules.
+
+## Aquarium spacing during close passes (MOB, 2026-12-13)
+
+For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md)
+and [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md),
+MC-12.1, MC-12.3. Please number the native swimming change separately
+from 000-APP-0190. The maintainer saw fish crossing through one another.
+The MOB lens branch already applies the shrimp near plane of 0.015 to
+world geometry in both lenses. Review 508bc64f4 for rendering.
+
+For simulation, keep ordinary occlusion of fish at different depths.
+Use body clearance in world coordinates, including the bending moray.
+Allow head-on fish to pass each other without spinning, freezing or
+teleporting. Test the school, residents near an anemone, simultaneous
+feeding, both intelligence settings and the first-person camera at
+the maximum population. Bound the cost and preserve determinism.
+Check both contacts and misses with food, including the last 400 ms
+before a bite. Record minimum distances and close passes separately
+from the Ubuntu reference. MOB can supply reference runs.
