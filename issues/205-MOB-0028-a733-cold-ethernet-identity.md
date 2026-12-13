@@ -4,7 +4,7 @@
 
 ## Problem
 
-The [KRN review](205-KRN-0352-a733s-gmac-in-init.md#krns-review--2026-12-12)
+The [KRN review](../issues-done/205-KRN-0352-a733s-gmac-in-init.done#krns-review--2026-12-12)
 allows the cold check to be split from the controller binding. The GMAC
 can inherit a register address or use the board's private device tree.
 A warm restart can retain state. Reusing another board's provisioned tree
@@ -35,6 +35,6 @@ factory identifier nor cold PHY operation.
 
 ## Related
 
-- [205-KRN-0352](205-KRN-0352-a733s-gmac-in-init.md)
+- [205-KRN-0352](../issues-done/205-KRN-0352-a733s-gmac-in-init.done)
 - [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md)
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md)
