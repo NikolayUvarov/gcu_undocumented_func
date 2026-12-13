@@ -83,6 +83,10 @@ DECLARE_GLOBAL_DATA_PTR;
 #define MLOG_UBOOT_SIZE		SZ_256K
 #define MLOG_COMPATIBLE		"mind,log"
 
+/* The TEE's shared pool (JLQ_SHARE_MEM_ADD in the stock isee driver), inside jtee's range (100005-MOB-0042). */
+#define TEE_POOL_BASE		0x94E00000ULL
+#define TEE_POOL_SIZE		0x400000ULL
+
 #define MAX_MEM			4
 #define MAX_RSV			40
 #define MAX_MAP			(MAX_MEM + MAX_RSV + 2)
@@ -307,6 +311,15 @@ static void build_mem_map(void)
 			jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) | PTE_BLOCK_NON_SHARE |
 						 PTE_BLOCK_PXN | PTE_BLOCK_UXN;
 			m++;
+		}
+	/* The TEE's shared pool inside jtee's no-map range, cacheable as its kernel driver maps it (100005-MOB-0042). */
+	for (i = 0; i < n && m < MAX_MAP - 1; i++)
+		if (cut[i].base <= TEE_POOL_BASE && cut[i].base + cut[i].size >= TEE_POOL_BASE + TEE_POOL_SIZE) {
+			jr510_mem_map[m].virt = jr510_mem_map[m].phys = TEE_POOL_BASE;
+			jr510_mem_map[m].size = TEE_POOL_SIZE;
+			jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) | PTE_BLOCK_INNER_SHARE;
+			m++;
+			break;
 		}
 	jr510_mem_map[m].virt = jr510_mem_map[m].phys = 0;
 	jr510_mem_map[m].size = 0;
