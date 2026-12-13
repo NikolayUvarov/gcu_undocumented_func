@@ -142,9 +142,11 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	ver = rd(base + SMEM_VERSION_OFF);
 	printf("WCN: SMEM at %#lx+%#llx: version %u (word %08x), initialized %u, free %#x, available %#x\n", base, s,
 	       ver >> 16, ver, rd(base + SMEM_INITIALIZED), rd(base + SMEM_FREE_OFFSET), rd(base + SMEM_AVAILABLE));
+	/* Version 12 keeps its items in partitions; the header's global table is then unused and holds no entries. */
 	if ((ver >> 16) == 12)
 		smem_v12(base, s);
-	smem_v11(base);
+	else
+		smem_v11(base);
 	if (socinfo)
 		printf("WCN: socinfo format %#x, id %u, version %#x\n", rd(socinfo), rd(socinfo + 4), rd(socinfo + 8));
 	if (argc < 2 || strcmp(argv[1], "smem"))

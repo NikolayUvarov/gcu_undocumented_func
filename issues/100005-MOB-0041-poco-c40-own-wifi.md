@@ -1,6 +1,6 @@
 # 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
 
-**Type:** research, porting · **Owner:** `MOB` (Claude session, the phone's platform lead) · **Priority:** P1 · **Status:** in progress (2026-12-13: the feasibility read from the stock firmware and Xiaomi's GPL kernel; step W1, `mind_wcn` in our U-Boot, built and shown in QEMU, not yet on the phone) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** research, porting · **Owner:** `MOB` (Claude session, the phone's platform lead) · **Priority:** P1 · **Status:** in progress (2026-12-13: the feasibility read from the stock firmware and Xiaomi's GPL kernel; step W1, `mind_wcn` in our U-Boot, shown in QEMU and on the phone: SMEM version 12 and the RPM's glink table are there before MIND, the modem never ran; W1b and the TEE gate next) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -117,7 +117,7 @@ Each stage ends with a run on the phone whose lines come back over USB (100005-M
 - **W1. What the boot chain leaves (started, MOB).** `mind_wcn` in our U-Boot reads SMEM (its version, partitions, items, socinfo) and the glink-rpm table at the end of the RPM's message RAM; it writes nothing. It answers: is SMEM set up before MIND, in which layout; is the RPM's glink table there; which items exist before the modem ever ran. Work:
   - [x] `tools/jr510_uboot/files/board/jlq/jr510/mind_wcn.c`; the SMEM range mapped as device memory; `mind_boot` runs it at every start;
   - [x] `smem_fixture.py` and `qemu_check.py --load`: shown in QEMU (below);
-  - [ ] one run on the phone, its lines in the log.
+  - [x] one run on the phone, its lines in the log (below, run mob41-wcn1).
 - **W1b. The modem's registers from the normal world (MOB).** A separate, explicit `mind_wcn rmb` reading `RMB_MBA_STATUS`/`RMB_PBL_STATUS` at 0x24D00000: if they read, the `self_auth` path is worth a try; a secured register may abort, so it runs once, by hand, after W1.
 - **W2. The firmware fetch (MOB).** The script, the SHA-256 list (this issue's table), `proprietary/`, the copy onto the volume; THIRD_PARTY.md names the script and the source.
 - **W3. Gate G1, the TEE (DRV with KRN).** KRN's SMC path; a minimal Microtrust client that opens a session to the verifier TA and reads one RMB register through `TZCMD_OP_REG`. If it cannot be opened, try `self_auth` (W1b's answer). If neither, the native path stops here, and this issue says so.
@@ -139,8 +139,8 @@ Requests to KRN, NET and DRV are sent when their stage is next, not before: W3's
 ## Acceptance criteria
 
 - [x] The Wi-Fi block, its remote processor and its boot, the transport, the host driver, the firmware files and their place, and the grants MIND needs, recorded with their sources (this issue).
-- [x] W1 built: `u-boot.bin` 593360 bytes, SHA-256 `5c3221f5…d203b481` (Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0, recorded in build.sh); in QEMU with the made-up SMEM, the screen shows version 12, the `$TOC` with both partitions and their items, socinfo id 494, and the RPM's table absent (the window reads all ones there). Evidence for QEMU only (MC-12.1).
-- [ ] W1 on the phone: the `WCN:` lines in U-Boot's block of the run's log.
+- [x] W1 built: `u-boot.bin` 593368 bytes, SHA-256 `fa4058f1…5e892950` (Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0, recorded in build.sh); in QEMU with the made-up SMEM, the screen shows version 12, the `$TOC` with both partitions and their items, socinfo id 494, and the RPM's table absent (the window reads all ones there). Evidence for QEMU only (MC-12.1).
+- [x] W1 on the phone: the `WCN:` lines in U-Boot's console fetched over USB (run mob41-wcn1, below).
 - [ ] W1b's answer, and W3's gate decided: the native path continues (with the stage issues numbered) or stops with the reason.
 
 ## Related
@@ -156,3 +156,13 @@ Requests to KRN, NET and DRV are sent when their stage is next, not before: W3's
 
 - The feasibility above.
 - W1 made and shown in QEMU on `claude/100005-MOB-0041-poco-c40-wcn-probe` (on `claude/100005-MOB-0040-dwc2-host-mark`, which lands after 100005-MOB-0031).
+- **W1 on the phone** (run `20261213T123258Z-mob41-wcn1`, 12:33 UTC; U-Boot `5c3221f5…d203b481`, boot image `2a108be7…`; MIND from the volume of run wm4 without its `wm.conf`, restarted after 1 min; back in the stock fastboot in 110 s, the log fetched in 49 s). The lines, from `uboot-console.txt`:
+  - `SMEM at 0x88300000+0x200000: version 12 (word 000c0000), initialized 1, free 0x1000, available 0x0`;
+  - `$TOC version 1, 6 partitions`: the global one (`fffe-fffe` at 0x1000+0x132000) holds items 137 (0x28), 136 (0x28) and 602 (0x150); the apps–modem (`0000-0001`, 0x7c000), apps–host 2 (`0000-0002`, 0x30000) and modem–host 2 (`0001-0002`, 0x20000) partitions are set up and **empty** (0x20 used, the header alone); two `ffff-ffff` entries cover the header page and the `$TOC` page;
+  - item 137 reads `format 0x3, id 1, version 0x30205ff`: not Qualcomm's socinfo layout as Linux reads it (the phone's `soc0` says id 494 through JLQ's `socinfo.ko`), so it is recorded, not interpreted;
+  - `RPM glink-rpm table, 6 entries: ap2r@0x200+0x6f8 r2ap@0x900+0x6f8 mp2r@0x1200+0x6f8 r2mp@0x1900+0x6f8 pm2r@0x2200+0x6f8 r2pm@0x2900+0x6f8`.
+
+  **What it says:** the boot chain sets up SMEM (Qualcomm's version 12) and the RPM's glink FIFOs before U-Boot; no GLINK, SMP2P or modem item exists yet, so the modem has not run in this boot and the AP side (MIND, as Linux) would create the edge's items itself. The RPM speaks glink-rpm in Qualcomm's layout, so W4's RPM-SMD client follows Linux's `qcom_glink_rpm.c` and `rpm-smd.c`. Evidence for this phone and this boot chain only (MC-12.1).
+- The first build printed the header's global table even for version 12, where it is unused (`248(0x88a5a5) 253(0x0)` on the phone, meaningless). `fa4058f1…5e892950` prints it only for older versions; nothing else changed, and it was checked in QEMU, not on the phone.
+- The phone's `boot_a` now holds `2a108be7…` (this branch's first build, which holds 100005-MOB-0040's mark too).
+
