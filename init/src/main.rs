@@ -36,6 +36,8 @@ mod sunxi_i2c_clients;
 mod sunxi_spi_nodes;
 #[path = "../../common/sunxi_spi_clients.rs"]
 mod sunxi_spi_clients;
+#[path = "../../common/sunxi_ths_nodes.rs"]
+mod sunxi_ths_nodes;
 mod hardware;
 mod legacy;
 mod safe;
@@ -90,6 +92,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "a client of sunxi_i2c badged for the AXP313A at 0x36, read only; its endpoint for pmic.wit",
     "the Zero 3's SPI0 page, init having opened its clocks, reset and pins; badged clients; polled",
     "a client of sunxi_spi badged for the NOR flash on chip select 0, its reads only",
+    "the board's thermal sensor page (Zero 3 H616 or H5), init having opened its clocks, reset and syscon bit; polled",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
     "screen; process control; input; the serial line"];
@@ -1491,6 +1494,28 @@ impl Init {
                 if self.nodes.spi.is_none() || !self.running(service_index("sunxi_spi")) { return Err(Error::NotFound); }
                 grants.add(SLOT_DEV0, self.badged(&mut minted, "sunxi_spi", sunxi_spi_clients::BADGE_NOR)?, CLIENT);
                 let _ = core::fmt::Write::write_str(&mut args, "jedec,spi-nor");
+            }
+            // The Allwinner boards' thermal sensor (100004-KRN-0371, for DRV's 100004-DRV-0147): bound on its exact
+            // tuple with its page unshared (GPADC/LRADC refused if enabled); clocks, reset and (on H616) syscon +0x0
+            // bit 16 opened by masked writes, read first and logged; calibration read from the SID's calibration words
+            // alone with mask 0 (100004-KRN-0367) and passed as sid=.
+            "sunxi_ths" => {
+                let b = self.nodes.ths.ok_or(Error::NotFound)?;
+                match sunxi_ths_nodes::open(&b, node_update, |block, offset, old, now, written| {
+                    let kind = match block { sunxi_ths_nodes::Block::Ccu => "CCU", sunxi_ths_nodes::Block::Syscon => "SYSCON" };
+                    if written { mind::println!("[INIT] sunxi_ths: {} +{:#X} {:#010X} -> {:#010X}", kind, offset, old, now); }
+                    else { mind::println!("[INIT] sunxi_ths: {} +{:#X} {:#010X} (UNCHANGED)", kind, offset, old); }
+                }) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(offset)) => { mind::println!("[INIT] sunxi_ths: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
+                    Err(e) => { mind::println!("[INIT] sunxi_ths: ITS CLOCKS, RESET OR SYSCON NOT READ OR WRITTEN ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
+                }
+                let sid = match sunxi_ths_nodes::read_sid(&b, node_update) {
+                    Ok(sid) => Some(sid),
+                    Err(e) => { mind::println!("[INIT] sunxi_ths: SID CALIBRATION NOT READ ({:?}): UNCALIBRATED", e); None }
+                };
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.ths, 0)?, 0);
+                let _ = b.args(sid.as_ref(), &mut args);
             }
             // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
             // the exact tuple: its core, its read-write channels and execution environment 0's observer channels. The

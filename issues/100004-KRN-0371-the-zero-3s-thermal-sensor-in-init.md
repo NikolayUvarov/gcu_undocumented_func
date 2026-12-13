@@ -46,9 +46,18 @@ Both boards' facts go in one table in the source, and the host tests cover both.
 
 ## Acceptance criteria
 
-- [ ] Host tests: the binding on the Zero 3's tree; an enabled GPADC or LRADC refused; the masked writes are the list's; the `sid=` argument from two words.
+- [x] Host tests (`tests/sunxi_ths_nodes_host.rs`, `tests/boot_abi_host.rs`, `tests/services_host.rs`): the binding on both the Zero 3's and H5's trees; an enabled GPADC or LRADC refused; the masked writes are the list's; the `sid=` argument from pure reads of the calibration words alone.
 - [ ] The QEMU suites unchanged, and a handoff that differs is refused (MC-12.4).
 - [ ] On the Zero 3, recorded with the firmware and build IDs: `sunxi_ths` reads each sensor with calibration, the values are compared with Linux's on the same board, and the screen still lights. A compile is not evidence (MC-12.1).
+
+## System-control bit 16 check (review condition 3)
+
+From Linux v6.12 `drivers/soc/sunxi/sunxi_sram.c` and `drivers/thermal/sun8i_thermal.c` for `allwinner,sun50i-h616-system-control` (`0x0300_0000`):
+- **Display Engine (`sun50i_a64_sram_c`, SRAM C):** register **`+0x04`**, **bit 24** (`width = 1`: `1` = CPU, `0` = DE2; also `sunxi_display/src/ccu.rs` `SRAM_CTRL1 = 0x04`, `SRAM_C_TO_CPU = 1 << 24`).
+- **Video Engine (`sun50i_h616_ve_sram`, SRAM VE):** register **`+0x00`**, **bit 0** (`width = 1`: `1` = CPU, `0` = VE).
+- **THS (`sun8i_ths_sram_reg_field`):** register **`+0x00`**, **bit 16** (`REG_FIELD(0x0, 16, 16)`, cleared to `0`).
+
+Bit 16 of `+0x00` is neither the Display Engine's bit (`+0x04` bit 24) nor the Video Engine's bit (`+0x00` bit 0). `NODE_UPDATE` with mask `0x0001_0000`, value `0` touches bit 16 alone, leaving bit 0 and `+0x04` bit 24 unchanged.
 
 ## Related
 

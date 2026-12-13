@@ -228,6 +228,8 @@ pub struct Nodes {
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
     /// The board's SPI bus for sunxi_spi, bound on its exact tuple (100004-KRN-0368).
     pub spi: Option<crate::sunxi_spi_nodes::Binding>,
+    /// The board's thermal sensor for sunxi_ths, bound on its exact tuple (100004-KRN-0371).
+    pub ths: Option<crate::sunxi_ths_nodes::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -319,6 +321,10 @@ pub fn platform_nodes() -> Nodes {
             found.spi = match crate::sunxi_spi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] SPI BUS BINDING REFUSED: {}", reason); None }
+            };
+            found.ths = match crate::sunxi_ths_nodes::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] THERMAL SENSOR BINDING REFUSED: {}", reason); None }
             };
             jr510_refusals(&found.jr510, table.1.as_slice());
             for node in found.a733_ehci.into_iter().flatten() {
