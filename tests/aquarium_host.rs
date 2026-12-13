@@ -518,6 +518,29 @@ fn close_shrimp_stays_in_view_until_the_bite_then_leaves_crumbs() {
 }
 
 #[test]
+fn close_shrimp_in_the_live_reef_is_visible_for_the_last_eight_steps_before_contact() {
+    use aquarium::Lens;
+    // Seed 2026 reaches the reef plane at 54 s and the fourth bite at 54.4 s.
+    for lens in [Lens::Normal, Lens::Fisheye] {
+        let mut a = Aquarium::new(Settings { lens, ..settings(Motion::FishEye) }, 2026, 430, 90).unwrap();
+        for _ in 0..1079 { a.advance(STEP_MS); }
+        let eaten = a.world().eaten;
+        for step in 0..=8 {
+            a.advance(STEP_MS);
+            let bite = step == 8;
+            assert_eq!(a.world().eaten, eaten + u64::from(bite));
+            let g = a.render();
+            let near = |i: usize| g.owner[i] == FOOD && g.depth[i] < q!(0.25);
+            assert!(g.cells.iter().enumerate().any(|(i, c)| near(i) && if bite {
+                c.ch == b'.'
+            } else {
+                matches!(c.ch, b'(' | b')' | b'@')
+            }), "{lens:?}, step {step}, bite {bite}");
+        }
+    }
+}
+
+#[test]
 fn a_missed_close_shrimp_reaches_the_edge_before_leaving_the_frame() {
     use aquarium::Lens;
     let mut grid = Grid::new(430, 90).unwrap();
