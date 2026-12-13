@@ -1,8 +1,8 @@
 # 313-STO-0036 — An effect its target can tell: reconciled at restore by asking the target, never tried again blindly — done
 
-**Type:** storage (`libmind`, `tally`) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-10-31) · **Blocked by:** — · **Main task:** [313](../issues/313-persistent-actors.md) · **Constitution:** MC-6.6, MC-6.10, MC-6.12, MC-7.1, Appendix B.4
+**Type:** storage (`libmind`, `tally`) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-10-31) · **Blocked by:** — · **Main task:** [313](313-persistent-actors.done) · **Constitution:** MC-6.6, MC-6.10, MC-6.12, MC-7.1, Appendix B.4
 
-Split from [313](../issues/313-persistent-actors.md) (2026-10-31): "an effect journal (the intent before an effect, the result after); an indeterminate outcome reconciled, never blindly repeated", and its host criterion "a stop at every point between an effect and its record, each reconciled".
+Split from [313](313-persistent-actors.done) (2026-10-31): "an effect journal (the intent before an effect, the result after); an indeterminate outcome reconciled, never blindly repeated", and its host criterion "a stop at every point between an effect and its record, each reconciled".
 
 ## Problem
 
@@ -90,4 +90,4 @@ Landed in `main` 36d05f12 (round 8ea4b135) as 8bf86cf7 and e94c727e.
 
 ## Related
 
-[313](../issues/313-persistent-actors.md), [306](306-checkpoints-and-rebinding.done), [313-STO-0026](313-STO-0026-operation-ids-and-queues-in-a-checkpoint.done), [304](304-several-names-at-once.done), [308-STO-0023](308-STO-0023-memory-domains.done).
+[313](313-persistent-actors.done), [306](306-checkpoints-and-rebinding.done), [313-STO-0026](313-STO-0026-operation-ids-and-queues-in-a-checkpoint.done), [304](304-several-names-at-once.done), [308-STO-0023](308-STO-0023-memory-domains.done).
