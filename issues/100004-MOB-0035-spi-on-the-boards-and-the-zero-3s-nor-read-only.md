@@ -1,6 +1,6 @@
 # 100004-MOB-0035 — SPI on the Allwinner boards: `sunxi_spi`, `spi.wit` 1.0, and the Zero 3's NOR flash read only
 
-**Type:** driver (a bus service and its first client) · **Owner:** `MOB` · **Priority:** P2 · **Status:** in progress (2026-12-13: read on the Zero 3; the H5's SPI1 left) · **Blocked by:** — ([100004-KRN-0367](../issues-done/100004-KRN-0367-node-update-in-the-status-leds-bank.done), in `main`); init's part is [100004-KRN-0368](100004-KRN-0368-the-boards-spi-buses-in-init.md), delegated to MOB · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-2.3, MC-2.4, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver (a bus service and its first client) · **Owner:** `MOB` · **Priority:** P2 · **Status:** in progress (2026-12-13: read on the Zero 3; the H5's SPI1 left) · **Blocked by:** — ([100004-KRN-0367](100004-KRN-0367-node-update-in-the-status-leds-bank.md), in `main`); init's part is [100004-KRN-0368](100004-KRN-0368-the-boards-spi-buses-in-init.md), delegated to MOB · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-2.3, MC-2.4, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
