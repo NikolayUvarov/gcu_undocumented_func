@@ -29,9 +29,8 @@ MOB's request of 2026-12-10 ("A733 native PCIe host after firmware exit"), for [
 ## Handoff model and Linux reference, 2026-12-13
 
 The initial driver argument landed in [205-DRV-0137](205-DRV-0137-nvme-read-only-by-inits-word.md).
-The init policy is in 205-KRN-0350. The host-only model in
-`common/a733_pcie.rs` qualifies the board's v300 binding. No live driver
-calls it. It assumes the retained DXE mapping, with a fixed CFG0 target of
+The init policy is in 205-KRN-0350. The original model in
+`common/a733_pcie.rs` qualifies the board's v300 binding. At 7682f3551 it had no live caller. It assumes the retained DXE mapping, with a fixed CFG0 target of
 01:00.0 and noncoherent DMA. The reference SunxiPcieDxe.c has SHA-256
 `0ef01dadce40596e669feb6c15a0df94cf110fab2ef237a08eb5a65e731891a9`.
 DBI is at 0x06000000, outbound region 0 maps 16 MiB at 0x20000000 to
@@ -47,10 +46,9 @@ The disk had 250069680 sectors of 512 bytes. SHA-256 of LBA 1 was
 This is a read reference for the same GPT. Linux's resources do not
 establish the post-UEFI register contents or any MIND block transfer.
 
-The kernel still needs fault-contained device mappings and a check that
-the host and window pages are disjoint from RAM and other devices. DMA
-ownership, cache maintenance and an interrupt or polling policy must be
-settled before a driver receives the device. No test write to the Ubuntu
+[205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md) now
+connects the model to the kernel on its review branch. The native handoff
+and the LBA comparison are pending. No test write to the Ubuntu
 partitions, the boot files or the GPT is permitted.
 
 ## Related
