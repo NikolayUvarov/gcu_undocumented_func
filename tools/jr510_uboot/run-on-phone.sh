@@ -20,6 +20,10 @@
 #                       and what the RAM held from before the run (the last run's log) as previous-log.txt
 #   --stage             write nothing: send the volume to U-Boot's own fastboot, which boots it from RAM (needs a
 #                       vendor_boot_a written earlier with --gadget N)
+#   --no-wm             no data/wm.conf in the volume (by default wm starts with the aquarium once the autorun ends,
+#                       so only with --minutes 0 or an autorun that does not restart: 100005-MOB-0043)
+#   --firmware          add the touch panel's proprietary firmware from proprietary/firmware/ (the image is then for
+#                       this phone alone, never published; ramvol.py checks the files against their pins)
 #   --uboot IMG         write IMG (build.sh's uboot-jr510.img) to boot_a first
 #   --no-wait           do not wait for fastboot to come back
 #   --timeout S         seconds to wait beyond the N minutes (default 240)
@@ -46,7 +50,7 @@ die() { echo "run-on-phone: $*" >&2; exit 1; }
 [[ $# -ge 1 ]] || die "SOURCE missing (the usage is at the top of the script)"
 SOURCE="$1"; shift
 MINUTES=10; AUTORUN=""; MODE=iso; UBOOT=""; WAIT=1; EXTRA=240; LABEL=run; BUILD_ONLY=0
-SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0
+SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; NO_WM=0; FIRMWARE=0
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
@@ -55,6 +59,8 @@ while (($#)); do
         --mode) MODE="${2:?}"; shift 2 ;;
         --sd) SD=1; shift ;;
         --usbhost) USBHOST=1; shift ;;
+        --no-wm) NO_WM=1; shift ;;
+        --firmware) FIRMWARE=1; shift ;;
         --gadget) GADGET="${2:?}"; shift 2 ;;
         --log) LOG=1; shift ;;
         --stage) STAGE=1; shift ;;
@@ -86,6 +92,8 @@ args=("$SOURCE" --out "$RUN/vendor_boot-mind.img" --minutes "$MINUTES" --mode "$
 [[ -n $AUTORUN ]] && args+=(--autorun "$AUTORUN")
 ((SD)) && args+=(--sd)
 ((USBHOST)) && args+=(--usbhost)
+((NO_WM)) && args+=(--no-wm)
+((FIRMWARE)) && args+=(--firmware)
 python3 "$HERE/ramvol.py" "${args[@]}" | tee -a "$OUT_LOG"
 if ((BUILD_ONLY)); then say "built: $RUN/vendor_boot-mind.img and $RUN/vendor_boot-mind.vol"; exit 0; fi
 fi

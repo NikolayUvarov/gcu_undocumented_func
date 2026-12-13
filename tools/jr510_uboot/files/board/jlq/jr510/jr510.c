@@ -442,6 +442,8 @@ static void short_name(char *out, const char *name)
 }
 
 /* The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host and the DWC2 enabled. */
+void mind_touch_fixup(void *blob);
+
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
 	int i, node, ret;
@@ -477,6 +479,8 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 	node = fdt_path_offset(blob, "/usb@30740000");
 	if (node >= 0)
 		fdt_setprop_string(blob, node, "status", "okay");
+	/* ssi1 and the GPIO block for the touch panel, once mind_touch's set-up held (mind_touch.c). */
+	mind_touch_fixup(blob);
 	return 0;
 }
 
