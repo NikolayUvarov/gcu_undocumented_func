@@ -23826,11 +23826,17 @@ def reef_check(args, disk):
               f"information {ran[8]}, waiting {ran[9]} ({ran[10]} asked), the rest {ran[11]} ms; {ran[12]} cells drawn and {ran[13]} kept a frame", flush=True)
     assert int(sums[0][7]) < int(sums[1][7]), [s[7] for s in sums]
     assert all(f[2] > 0 for f in frames[1:]), frames
-    # Frames drawn in less than half their interval leave room for the frames a second asked: at least 8 in 10 come (a
-    # run at 1920 x 1080 drew each in 20 ms and showed 6.7 a second of 10 while the next was timed from a late start).
+    # The next frame is timed from when this one was due, not from a late start (a run at 1920 x 1080 drew each in 20 ms
+    # and showed 6.7 a second of 10 while it was): each minute, frames come within a quarter of their interval unless a
+    # frame's own work and the wait beyond what wm asked (the compositor holding wm while it copies the screen, a busy
+    # host) leave them no room (000-APP-0188).
     drawn = sum(f[0] for f in frames[1:]) / len(frames[1:])
     rate = sum(f[2] for f in frames[1:]) / max(sum(f[3] for f in frames[1:]), 1)
-    assert drawn >= 500 / args.reef_fps or rate >= args.reef_fps * 0.8, (drawn, rate, frames)
+    interval = 1000 / args.reef_fps
+    for p in minute_phases:
+        every, overslept = float(p[2]), float(p[8]) - int(p[9])
+        work = sum(float(p[i]) for i in (3, 4, 5, 6, 7, 10))
+        assert every <= interval * 1.25 or work + overslept >= interval * 0.8, (interval, p)
     print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU for {args.arch}, "
           f"{args.cpus} CPUs; {reef[1]}x{reef[2]} cells, {reef[3]} KiB", flush=True)
     print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB  food  eaten"
