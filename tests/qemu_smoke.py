@@ -1852,11 +1852,14 @@ def lent_dir_check(vm):
     for arg in ("ram:lent", "ram:lent/", "ram:lent/inside.txt"):
         out = vm.command(f"fsstep {arg} --read-only")
         assert re.search(r"FSSTEP ENTRY FILE \d+ inside\.txt", out) and "FSSTEP LISTED 1 ENTRIES" in out and "beside.txt" not in out, (arg, out)
+        # The program takes its root from its argument, which names the directory lent: `ram:lent` comes as `ram:lent/`.
+        assert "FSSTEP SCOPE READ-ONLY OF ram:lent\n" in out.replace("\r", ""), (arg, out)
     files = vm.command("dmesg -s vfs_server", raw=True)
     lent = re.findall(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR ram:/(\S*) \(WRITABLE\)", files)
     assert lent[-3:] == ["lent"] * 3, (lent, files[-2000:])
     print("PASS: a directory named to a program that asks for a file is lent as itself, with or without /, and a file "
-          "its directory: fsstep listed ram:lent's own file each time and not its parent's (260-APP-0185)", flush=True)
+          "its directory: fsstep listed ram:lent's own file each time and not its parent's, and took ram:lent as its "
+          "root from the arguments it got (260-APP-0185)", flush=True)
 
 
 def serial_load_suite(vm, lines=50, loops=4):

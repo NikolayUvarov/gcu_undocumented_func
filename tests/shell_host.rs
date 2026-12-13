@@ -1270,6 +1270,45 @@ fn a_directory_named_is_lent_as_itself_and_a_file_its_directory() {
     assert_eq!(asked, ["proj/a.txt"], "a name ending in / is a directory without asking");
 }
 
+// The arguments the program gets name the directory lent by the rule agent, edit, fsstep, download and effector share:
+// the first argument's directory, the argument itself when it ends in `/` (260-APP-0185, as round 237's agent suite
+// found when `agent data/proj` was lent data/proj and took data as its root).
+#[test]
+fn a_directory_lent_as_itself_reaches_the_program_with_a_slash() {
+    use scope::{lent_dir, passed};
+    let dirs = ["proj", "proj/sub", "data/proj"];
+    // The programs' own rule: the volume, and the path up to its last `/`, which `mind::fs::use_scope` trims of `/`.
+    fn root(args: &str) -> String {
+        let first = args.split_whitespace().next().unwrap_or("");
+        let (volume, rest) = first.split_once(':').map_or(("", first), |(v, r)| (v, r));
+        let parent = rest.rfind('/').map_or("", |i| rest[..i].trim_end_matches('/'));
+        if volume.is_empty() { String::from(parent) } else { format!("{volume}:{parent}") }
+    }
+    for (args, want, lent) in [
+        ("data/proj", "data/proj/", "data/proj"),
+        ("data/proj --resume", "data/proj/ --resume", "data/proj"),
+        ("  proj/sub  -p x", "  proj/sub/  -p x", "proj/sub"),
+        ("ram:proj --read-only", "ram:proj/ --read-only", "ram:proj"),
+        ("proj/", "proj/", "proj"),
+        ("proj//", "proj//", "proj"),
+        ("proj/notes.txt 3", "proj/notes.txt 3", "proj"),
+        ("notes.txt", "notes.txt", ""),
+        ("gone/", "gone/", "gone"),
+        ("ram:", "ram:", "ram:"),
+        ("", "", ""),
+    ] {
+        let first = args.split_whitespace().next().unwrap_or("");
+        let (volume, rest) = first.split_once(':').map_or(("", first), |(v, r)| (v, r));
+        let dir = lent_dir(rest, |name| dirs.contains(&name));
+        let got = passed(args, rest, dir);
+        assert_eq!(got.as_deref().unwrap_or(args), want, "{args:?}");
+        assert_eq!(got.is_some(), want != args, "{args:?}: None when the arguments stay as typed");
+        let lent_root = if volume.is_empty() { String::from(dir) } else { format!("{volume}:{dir}") };
+        assert_eq!(lent_root, lent, "{args:?}");
+        if !first.is_empty() && first != "ram:" { assert_eq!(root(want), lent, "{args:?}: the program's root is the one lent"); }
+    }
+}
+
 // 750-APP-0187: `effector status` says where the gateway keeps its state, volatile on a live boot, and the agent's by the
 // same rule; without a mode, that the gateway does not run.
 #[test]

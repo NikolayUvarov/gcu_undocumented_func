@@ -1,6 +1,6 @@
 # 100005-MOB-0030 — `spmi_pmic`: the one owner of the POCO C40's PMIC arbiter, and `pmic.wit` 1.0
 
-**Type:** service, IDL · **Owner:** `MOB` (Claude session, the phone's platform lead) · **Priority:** P1 · **Status:** in progress (2026-12-12: service, IDL and host tests written; init's part in 100005-KRN-0361 on the same branch) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** service, IDL · **Owner:** `MOB` (Claude session, the phone's platform lead) · **Priority:** P1 · **Status:** in progress (2026-12-13: in `main` with 100005-KRN-0361; start line and keys read on the phone; the reboot reason not shown) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -48,3 +48,20 @@ The model is written from Linux's and U-Boot's drivers, not from the phone (MC-1
 - [100005-MOB-0029](100005-MOB-0029-poco-c40-test-cycle.md): the cycle these run in.
 - 100005-KRN-0361: init's grants, the tuple, the badges' minting, handoff 48.
 - 100005-DRV-0144: `pmic_keys`.
+
+## Progress on the phone (2026-12-13)
+
+The run: `k361-keys3`, 2026-12-12 17:41 UTC, MOB's hands-free cycle (100005-MOB-0029), live volume in `vendor_boot_a`, U-Boot `2026.10-mind-dirty` (Oct 05 2026 21:35:33) from 100005-MOB-0027. MIND's `BUILD` line: `BRANCH tmp-try, COMMIT 94ad0b188568`, whose tree is the one of `8b7cb2ef1` (the landed branch; `git diff` empty). An autorun printed `dmesg -s spmi_pmic` and `dmesg -s pmic_keys` every 20 s; read from the maintainer's photos of the screen (no serial line).
+
+```
+[SPMI_PMIC] SPMI ARBITER VERSION 0x50010000: 256 CHANNELS, 195 MAPPED; 32768 KIB OF READ-WRITE CHANNELS, 64 KIB OF OBSERVER CHANNELS; SERVING pmic.wit 1.0 BY BADGE
+[PMIC_KEYS] THE PMIC SERVICE'S CLIENT: 2 RANGES ALLOWED; PMIC SLAVE 0, PON 0x0800
+[PMIC_KEYS] VOLUME UP ON PMIC GPIO 5: TYPE 0x10 SUBTYPE 0x10 MODE 0x00 PULL 0x00 EN 0x80
+[PMIC_KEYS] POLLED EVERY 20 MS; NOW POWER UP, VOLUME DOWN UP, VOLUME UP UP
+[    7.620] [PMIC_KEYS] VOLUME UP PRESSED: KEY CODE 34 (THE FIRST; THE NEXT NOT LOGGED)
+[    9.227] [PMIC_KEYS] VOLUME DOWN PRESSED: KEY CODE 35 (THE FIRST; THE NEXT NOT LOGGED)
+[   11.258] [PMIC_KEYS] POWER PRESSED (THE FIRST; THE NEXT NOT LOGGED)
+[INIT] JR510 NODES: SD HOST 3, DWC2 2, SPMI 1; 0 REFUSED (-1: NONE)
+```
+
+What it shows (this phone, this build, MC-12.1): the service's start line, `pmic_keys`' start lines and each key's first press read through the service. Not shown yet: the reboot reason written by init before a restart (the phone did not reach the PC's fastboot after this run: the USB port showed a failed descriptor, so the return was by hand).

@@ -1029,20 +1029,25 @@ impl Shell {
         // that open the medium anywhere, only when the user agrees, asked every time.
         let recover = requests & mind::process::REQUEST_RECOVER != 0 && mind::dev::cap_info(SLOT_RECOVER).0 != 0 && recover_granted
             && msh::ask(self, &alloc::format!("{} ASKS TO MAKE OR USE A RECOVERY KEY, WHICH OPENS THE STORE'S MEDIUM ON ANY MACHINE. ALLOW?", name.to_ascii_uppercase()));
-        let session = loader::begin(Endpoint::LOADER, name, args)?.map_err(failed)?;
         // A program that asks for a file gets a client confined to the file's directory, or to the directory named
         // (260-APP-0185; `ram:` without either), writable where the user may write; one that asks for the user's files
-        // gets the shell's own client.
+        // gets the shell's own client. A directory lent as itself reaches the program with `/` at its end (scope::passed).
         let scoped = needs.file && !needs.files;
-        if scoped {
+        let mut marked = None;
+        let lent_dir = if scoped {
             let path = args.split_whitespace().next().unwrap_or("");
             let (volume, rest) = if path.is_empty() { ("ram", "") } else { mind::fs::split(path) };
-            let made = mind::fs::Dir::root(volume).and_then(|root| {
+            Some(mind::fs::Dir::root(volume).and_then(|root| {
                 let mut named = None;
                 let dir = scope::lent_dir(rest, |name| { named = root.dir(name, false).ok(); named.is_some() });
+                marked = scope::passed(args, rest, dir);
                 match named { Some(named) => Ok(named), None => root.dir(dir, false) }
-            }).and_then(|dir| dir.scope(true, SCOPE_RECEIVE));
-            if let Err(error) = made { let _ = loader::abort(Endpoint::LOADER, session); return Err(Error::from(error)); }
+            }).map_err(Error::from)?)
+        } else { None };
+        let session = loader::begin(Endpoint::LOADER, name, marked.as_deref().unwrap_or(args))?.map_err(failed)?;
+        if let Some(Err(error)) = lent_dir.map(|dir| dir.scope(true, SCOPE_RECEIVE)) {
+            let _ = loader::abort(Endpoint::LOADER, session);
+            return Err(Error::from(error));
         }
         // The firmware privilege goes by its own method (loader 1.6); endpoints by `grant`.
         let lend = |slot: usize, cap: usize| if slot == SLOT_FIRMWARE { loader::grant_firmware(Endpoint::LOADER, session, cap) } else { loader::grant(Endpoint::LOADER, session, slot as u8, cap) }.map(|r| r.map_err(failed));

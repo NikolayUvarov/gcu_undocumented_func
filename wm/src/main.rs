@@ -206,8 +206,21 @@ fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, Strin
             .map_err(|_| format!("{} is a console program, and there is no console to run it in: run it in the shell", name));
     }
     if requests & mind::process::REQUEST_WINDOW_MANAGER != 0 { return Err(format!("{} is a window manager", name)); }
+    // One file: a client confined to its directory, or to the directory named (260-APP-0185), as the shell makes it,
+    // from wm's own files client; a directory lent as itself reaches the program with `/` at its end, as from the shell.
+    let mut marked = None;
+    let lent_dir = (needs.file && !needs.files && holds(SLOT_FILE)).then(|| {
+        let path = args.split_whitespace().next().unwrap_or("");
+        let (volume, rest) = if path.is_empty() { ("ram", "") } else { mind::fs::split(path) };
+        mind::fs::Dir::root(volume).and_then(|root| {
+            let mut named = None;
+            let dir = wm::scope::lent_dir(rest, |name| { named = root.dir(name, false).ok(); named.is_some() });
+            marked = wm::scope::passed(args, rest, dir);
+            match named { Some(named) => Ok(named), None => root.dir(dir, false) }
+        }).ok()
+    }).flatten();
     if !matches!(api::client(BROKER, RECEIVE), Ok(Ok(()))) { return Err(String::from("the window broker gives no client")); }
-    let session = match loader::begin(Endpoint::LOADER, name, args) {
+    let session = match loader::begin(Endpoint::LOADER, name, marked.as_deref().unwrap_or(args)) {
         Ok(Ok(session)) => session,
         Ok(Err(error)) => { let _ = ipc::drop_cap(RECEIVE); return Err(failed(error)); }
         Err(_) => { let _ = ipc::drop_cap(RECEIVE); return Err(lost()); }
@@ -220,15 +233,8 @@ fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, Strin
     if needs.files {
         if holds(SLOT_FILE) && grant(SLOT_FILE, SLOT_FILE) { lent.push("files"); } else { missing.push("files"); }
     } else if needs.file {
-        // One file: a client confined to its directory, or to the directory named (260-APP-0185), as the shell makes it,
-        // from wm's own files client.
-        let path = args.split_whitespace().next().unwrap_or("");
-        let (volume, rest) = if path.is_empty() { ("ram", "") } else { mind::fs::split(path) };
-        let scoped = holds(SLOT_FILE) && mind::fs::Dir::root(volume).and_then(|root| {
-            let mut named = None;
-            let dir = wm::scope::lent_dir(rest, |name| { named = root.dir(name, false).ok(); named.is_some() });
-            match named { Some(named) => Ok(named), None => root.dir(dir, false) }
-        }).and_then(|dir| dir.scope(true, SCOPE)).is_ok();
+        // The directory chosen above.
+        let scoped = lent_dir.is_some_and(|dir| dir.scope(true, SCOPE).is_ok());
         if scoped && grant(SLOT_FILE, SCOPE) { lent.push("a directory"); } else { missing.push("the file's directory"); }
         if scoped { let _ = ipc::drop_cap(SCOPE); }
     }
