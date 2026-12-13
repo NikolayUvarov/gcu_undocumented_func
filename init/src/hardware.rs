@@ -324,7 +324,7 @@ pub fn platform_nodes() -> Nodes {
     let j = found.jr510;
     if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.refused_count > 0 {
         mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}{}, SPMI {}; {} REFUSED (-1: NONE)", at(j.sd_host), at(j.dwc2),
-            if j.dwc2_host_ready { " (SET UP FOR THE HOST BY U-BOOT)" } else { "" }, at(j.spmi), j.refused_count);
+            if j.dwc2_host_ready { " (SET UP FOR THE HOST BY U-BOOT)" } else if j.dwc2_gadget_ready { " (SET UP FOR THE DEVICE ROLE BY U-BOOT)" } else { "" }, at(j.spmi), j.refused_count);
     }
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found

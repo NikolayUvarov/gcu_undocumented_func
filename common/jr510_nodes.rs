@@ -21,6 +21,12 @@ pub const DWC2: Tuple = Tuple { compatible: &["jlq,dwc2-usb", "snps,dwc2"], rang
 /// The property our U-Boot adds to the DWC2's node when it has set the controller up for the host role (its clock on,
 /// out of reset, the PHY's VBUS-valid override off): without it the node is not lent, as a read of a gated core may hang.
 pub const DWC2_HOST_READY: &str = "mind,usb-host";
+/// The property our U-Boot adds instead when it has set the controller up for the device role (its clock on, out of
+/// reset, the PHY's VBUS-valid forced on): its value is the phone's serial number, which the device gives the PC
+/// (100005-DRV-0152). init then lends the node to `usb_serial`, the link's line.
+pub const DWC2_GADGET_READY: &str = "mind,usb-gadget";
+/// The longest serial number kept from the mark: letters and digits only.
+pub const SERIAL_MAX: usize = 32;
 /// The PMIC arbiter (Qualcomm's SPMI v5): core, chnls, obsrvr, intr, cnfg. The kernel's table keeps the first four.
 pub const SPMI: Tuple = Tuple { compatible: &["qcom,spmi-pmic-arb"], ranges: &[(0x21c4_0000, 0x1100), (0x21e0_0000, 0x200_0000), (0x23e0_0000, 0x10_0000), (0x23f0_0000, 0xa_0000), (0x21c0_a000, 0x2_6000)] };
 /// The tuples, in the order `find` numbers them.
@@ -60,6 +66,11 @@ pub struct Nodes {
     pub spmi: Option<usize>,
     /// Whether the DWC2's node bears DWC2_HOST_READY (100005-DRV-0151).
     pub dwc2_host_ready: bool,
+    /// Whether it bears DWC2_GADGET_READY and not DWC2_HOST_READY (100005-DRV-0152), and the serial number the mark
+    /// gives, when it is letters and digits of SERIAL_MAX at most (else none).
+    pub dwc2_gadget_ready: bool,
+    pub dwc2_serial: [u8; SERIAL_MAX],
+    pub dwc2_serial_len: usize,
     /// The nodes init never lends nor writes, by index (bit n: node n).
     pub never: u128,
     /// The nodes refused, with why, in the table's order; past REFUSALS_MAX only counted.
@@ -68,6 +79,8 @@ pub struct Nodes {
 }
 
 impl Nodes {
+    /// The serial number U-Boot's device mark gave; empty when none.
+    pub fn serial(&self) -> &str { core::str::from_utf8(&self.dwc2_serial[..self.dwc2_serial_len.min(SERIAL_MAX)]).unwrap_or("") }
     pub fn never_lent(&self, node: usize) -> bool { node < PLATFORM_NODES_MAX && self.never & (1u128 << node) != 0 }
     fn refuse(&mut self, node: usize, why: Refusal) {
         if let Some(free) = self.refused.iter_mut().find(|r| r.is_none()) { *free = Some((node, why)); }
@@ -136,7 +149,14 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Nodes {
             .and_then(|()| if found.bound(kind).is_some() { Err(Refusal::Second) } else { Ok(()) });
         match verdict { Ok(()) => *found.bound(kind) = Some(index), Err(why) => found.refuse(index, why) }
         if kind == 1 && found.dwc2 == Some(index) {
-            found.dwc2_host_ready = tree_node(tree, &record).is_some_and(|n| n.prop(DWC2_HOST_READY).is_some());
+            let node = tree_node(tree, &record);
+            found.dwc2_host_ready = node.as_ref().is_some_and(|n| n.prop(DWC2_HOST_READY).is_some());
+            let gadget = node.as_ref().and_then(|n| n.prop(DWC2_GADGET_READY));
+            found.dwc2_gadget_ready = gadget.is_some() && !found.dwc2_host_ready;
+            // The serial number: a NUL-ended string of letters and digits, SERIAL_MAX at most.
+            let serial = gadget.filter(|_| found.dwc2_gadget_ready).and_then(|v| v.strip_suffix(&[0]))
+                .filter(|v| !v.is_empty() && v.len() <= SERIAL_MAX && v.iter().all(u8::is_ascii_alphanumeric));
+            if let Some(serial) = serial { found.dwc2_serial[..serial.len()].copy_from_slice(serial); found.dwc2_serial_len = serial.len(); }
         }
     }
     found

@@ -442,6 +442,7 @@ static void short_name(char *out, const char *name)
 }
 
 bool mind_usb_host_ready(void);
+bool mind_usb_gadget_ready(void);
 
 /*
  * The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host and the DWC2 enabled, the
@@ -485,6 +486,13 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		if (mind_usb_host_ready()) {
 			fdt_setprop_empty(blob, node, "mind,usb-host");
 			printf("MIND: the DWC2 is set up for the host role: marked mind,usb-host for MIND\n");
+		} else if (mind_usb_gadget_ready()) {
+			/* The device role: the link's line on the PC's cable, with the phone's serial number (100005-DRV-0152). */
+			const char *serial = env_get("serial#");
+
+			fdt_setprop_string(blob, node, "mind,usb-gadget", serial ? serial : "");
+			printf("MIND: the DWC2 is set up for the device role: marked mind,usb-gadget (%s) for MIND\n",
+			       serial ? serial : "no serial");
 		}
 	}
 	return 0;
