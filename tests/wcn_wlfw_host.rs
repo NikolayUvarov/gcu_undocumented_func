@@ -34,9 +34,10 @@ struct ModelWlfw {
 
 impl ModelWlfw {
     fn jr510() -> Self {
+        // Exact live JR510 MSA regions from mob41-w5l-wlfw (64 KiB secure + 1984 KiB non-secure).
         Self {
-            msa_regions: vec![(0x8870_0000, 0x10_0000, 1), (0x8880_0000, 0x10_0000, 0)],
-            board_id: 0x1A,
+            msa_regions: vec![(0x8870_0000, 0x1_0000, 1), (0x8871_0000, 0x1f_0000, 0)],
+            board_id: 0xFF, // live JR510 CAP omits TLV 0x11 -> defaults to 0xFF -> bdwlan.bin
             received_bdf: Vec::new(),
             saw_wlan_cfg: false,
             mode_set: None,
@@ -54,13 +55,19 @@ impl ModelWlfw {
         w.result(QmiResult::SUCCESS).unwrap();
         match hdr.msg_id {
             MSG_IND_REGISTER => {
+                // Exact WCN3990 TLV numbers & widths (verified live in mob41-w5l-wlfw).
                 assert_eq!(r.find_bool(0x10), Some(true));
+                assert_eq!(r.find_bool(0x13), Some(true));
                 assert_eq!(r.find_bool(0x14), Some(true));
+                assert_eq!(r.find_u32(0x15), Some(wlfw::CLIENT_ID_HOST));
+                assert_eq!(r.find(0x16), None); // 0x16 is 1-byte request_mem_enable, never 4-byte client_id
+                assert_eq!(r.find_bool(0x18), Some(true));
             }
             MSG_MSA_INFO => {
                 assert_eq!(r.find_u64(0x01), Some(0x8870_0000));
                 assert_eq!(r.find_u32(0x02), Some(0x20_0000));
-                w.write_tlv(0x10, |sub| {
+                // Live WLFW returns mem_region_info in mandatory TLV 0x03.
+                w.write_tlv(0x03, |sub| {
                     sub.u8(self.msa_regions.len() as u8)?;
                     for &(addr, sz, sec) in &self.msa_regions {
                         sub.u64(addr)?;
@@ -72,14 +79,18 @@ impl ModelWlfw {
             }
             MSG_MSA_READY => {}
             MSG_CAP => {
-                w.write_tlv(0x10, |sub| { sub.u32(0x3990)?; sub.u32(0x2001)?; Ok(()) }).unwrap();
-                w.u32(0x11, self.board_id).unwrap();
-                w.u32(0x12, 0x0302_05ff).unwrap();
-                w.write_tlv(0x13, |sub| { sub.u32(0x0102_0304)?; sub.bytes(b"2024-03-11")?; Ok(()) }).unwrap();
-                w.str(0x14, "WLAN.HL.3.2-JR510").unwrap();
+                w.write_tlv(0x10, |sub| { sub.u32(0x0120)?; sub.u32(0x4007)?; Ok(()) }).unwrap();
+                if self.board_id != 0xFF {
+                    w.u32(0x11, self.board_id).unwrap();
+                }
+                w.u32(0x12, 0x4067_0000).unwrap();
+                w.write_tlv(0x13, |sub| { sub.u32(0x342f_0064)?; sub.bytes(b"2022-07-30 22:01")?; Ok(()) }).unwrap();
+                w.str(0x14, "QC_IMAGE_VERSION_STRING=WLAN.HL.3.4.2.c4-00100-QCAHLSWMTPLZ-1").unwrap();
             }
             MSG_BDF_DOWNLOAD => {
                 assert_eq!(r.find_bool(0x01), Some(true));
+                // TLV 0x15 (bdf_type) must be QMI_UNSIGNED_1_BYTE (len == 1).
+                assert_eq!(r.find(0x15), Some(&[0u8][..]));
                 let mut data = SubReader::new(r.find(0x13).unwrap());
                 let seg_len = data.u16().unwrap() as usize;
                 assert!(seg_len <= MAX_BDF_CHUNK);
@@ -120,20 +131,24 @@ fn wlfw_full_bringup_sequence_with_26k_bdf() {
     let r = srv.handle(&req[..n], &mut resp);
     assert_eq!(client.on_rx(&resp[..r]).unwrap(), Stage::WaitMsaReady);
     assert_eq!(client.msa_region_count, 2);
-    assert_eq!(client.msa_regions[0], Some(MsaRegion { addr: 0x8870_0000, size: 0x10_0000, secure_flag: 1 }));
+    assert_eq!(client.msa_regions[0], Some(MsaRegion { addr: 0x8870_0000, size: 0x1_0000, secure_flag: 1 }));
+    assert_eq!(client.msa_regions[1], Some(MsaRegion { addr: 0x8871_0000, size: 0x1f_0000, secure_flag: 0 }));
 
     // 3. MSA_READY
     let n = client.build_msa_ready(&mut req).unwrap();
     let r = srv.handle(&req[..n], &mut resp);
     assert_eq!(client.on_rx(&resp[..r]).unwrap(), Stage::WaitCap);
 
-    // 4. CAP + BDF filename formatting
+    // 4. CAP + BDF filename formatting (live JR510 omits board_id -> 0xFF -> bdwlan.bin)
     let n = client.build_cap(&mut req).unwrap();
     let r = srv.handle(&req[..n], &mut resp);
     assert_eq!(client.on_rx(&resp[..r]).unwrap(), Stage::NeedBdf);
-    assert_eq!((client.cap.chip_id, client.cap.board_id, client.cap.fw_version), (0x3990, 0x1A, 0x0102_0304));
+    assert_eq!((client.cap.chip_id, client.cap.chip_family, client.cap.board_id, client.cap.fw_version), (0x0120, 0x4007, 0xFF, 0x342f_0064));
     let mut fname = [0u8; 16];
-    assert_eq!(client.cap.bdf_filename(&mut fname), "bdwlan.b1a");
+    assert_eq!(client.cap.bdf_filename(&mut fname), "bdwlan.bin");
+    let mut cap_named = wlfw::Capabilities::ZERO;
+    cap_named.board_id = 0x1A;
+    assert_eq!(cap_named.bdf_filename(&mut fname), "bdwlan.b1a");
 
     // 5. BDF_DOWNLOAD of a 26328-byte blob (stock JR510 bdwlan.bin size) -> 5 segments (4*6144 + 1752).
     let bdf: Vec<u8> = (0..26_328usize).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect();

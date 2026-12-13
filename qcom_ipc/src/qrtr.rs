@@ -365,7 +365,8 @@ impl Router {
     pub fn on_rx<'a>(&mut self, wire: &'a [u8]) -> Result<RxEvent<'a>, Error> {
         let (hdr, payload) = decode_packet(wire)?;
         if hdr.confirm_rx != 0 {
-            self.push_ctrl(hdr.src_node, CtrlMsg::ResumeTx { node: hdr.src_node, port: hdr.src_port });
+            // RESUME_TX identifies the local destination (node, port) whose RX queue drained, sent back to src_node.
+            self.push_ctrl(hdr.src_node, CtrlMsg::ResumeTx { node: hdr.dst_node, port: hdr.dst_port });
         }
         if hdr.pkt_type == PKT_DATA {
             return Ok(RxEvent::Data {
