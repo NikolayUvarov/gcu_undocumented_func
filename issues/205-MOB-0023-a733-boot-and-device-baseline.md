@@ -467,3 +467,22 @@ and pool work. The desktop remains under APP review pending a native run.
 The Ubuntu reference passed 113 tests locally and eight optics tests on
 the Orange Pi 4 Pro. The HDMI service reported 14.6 fps at 3440×1440 in
 first person at 160 and 170 seconds. These measurements cover Ubuntu only.
+
+## Close shrimp on the live desktop (2026-12-13)
+
+The maintainer saw shrimp vanish in open water on Ubuntu and requested
+the same correction in MIND. In the native renderer the reef's 0.25
+near plane hid the entire animal by its centre before the mouth could
+reach it. The candidate clips the body, feelers and bite crumbs at
+0.015 units, independently of the reef. It leaves the simulation alone.
+See the [APP review request](requests-APP.md) for 000-APP-0190 and
+000-APP-0173. The previous board run predates this correction.
+
+On the x86 development host, replaying the native desktop aquarium
+with seed 2026, default settings except FishEye motion, 430 by 90 cells
+and 50 ms steps reproduced the gap in both lenses. From 54.00 s through
+54.35 s the old renderer drew zero cells of the nearby shrimp in each
+frame. At fb5d40d5d it drew 69–80 in normal and 52–77 in fisheye. At
+54.40 s the fourth bite replaced the animal with the first crumb in
+both. The bite times matched. This is a renderer replay, independent
+of the HDMI observation in Ubuntu.

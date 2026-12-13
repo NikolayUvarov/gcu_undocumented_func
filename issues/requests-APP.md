@@ -356,3 +356,10 @@ the Orange Pi Ubuntu lens and observed shafts starting in empty water.
   return to the other modes. Check frames and timing on MIND separately
   from the Ubuntu reference. MOB will prepare a native candidate and
   hardware checks. Please assign an APP number and coordinate integration.
+
+Follow-up for 000-APP-0190 and 000-APP-0173 (2026-12-13). The maintainer
+requested the Ubuntu close shrimp correction on the live desktop too.
+Please review the near-plane change on `codex/205-MOB-0023-aquarium-lens`
+with the lens work. Check a bite, a miss and a pass through the camera
+in both lenses. The feeding simulation and the rest of the reef keep
+their previous rules.

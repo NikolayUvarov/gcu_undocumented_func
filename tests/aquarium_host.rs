@@ -481,6 +481,107 @@ fn motions_change_within_one_reef_and_a_missing_fish_is_refused() {
 
 // 000-APP-0173 ---------------------------------------------------------------------------------------------------
 
+fn shrimp_at(p: V3) -> Shrimp {
+    let mut m = Shrimp::default();
+    m.home = p.sub(m.at(0));
+    m
+}
+
+#[test]
+fn close_shrimp_stays_in_view_until_the_bite_then_leaves_crumbs() {
+    use aquarium::Lens;
+    for (cols, rows) in [(160, 48), (430, 90), (512, 256), (45, 90)] {
+        let mut grid = Grid::new(cols, rows).unwrap();
+        for (lens, eye) in [(Lens::Normal, ONE), (Lens::Fisheye, ONE / 2), (Lens::Fisheye, ONE)] {
+            let v = View::new(V3::default(), cols, rows, FLOOR).through(lens, eye);
+            for step in (6..=33).rev() {
+                let mut m = shrimp_at(V3::new(0, 0, step * ONE / 100));
+                grid.clear(&v);
+                m.draw(&mut grid, &v, 0);
+                assert!(grid.cells.iter().enumerate().any(|(i, c)| {
+                    grid.owner[i] == FOOD && (cols / 4..3 * cols / 4).contains(&(i % cols)) && matches!(c.ch, b'(' | b')' | b'@')
+                }), "{cols}x{rows} {lens:?} {eye} depth {step}/100");
+                if step == 14 {
+                    assert!(v.project(m.at(0)).is_none(), "the reef still uses its own near plane");
+                    assert!(m.eat(m.at(0)));
+                    for age in [0, 3, 14] {
+                        m.gone = RESPAWN - age;
+                        grid.clear(&v);
+                        m.draw(&mut grid, &v, 0);
+                        assert_eq!(grid.owner.contains(&FOOD), age < 14);
+                        assert!(grid.cells.iter().all(|c| c.ch == b' ' || c.ch == b'.'));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn close_shrimp_in_the_live_reef_is_visible_for_the_last_eight_steps_before_contact() {
+    use aquarium::Lens;
+    // Seed 2026 reaches the reef plane at 54 s and the fourth bite at 54.4 s.
+    for lens in [Lens::Normal, Lens::Fisheye] {
+        let mut a = Aquarium::new(Settings { lens, ..settings(Motion::FishEye) }, 2026, 430, 90).unwrap();
+        for _ in 0..1079 { a.advance(STEP_MS); }
+        let eaten = a.world().eaten;
+        for step in 0..=8 {
+            a.advance(STEP_MS);
+            let bite = step == 8;
+            assert_eq!(a.world().eaten, eaten + u64::from(bite));
+            let g = a.render();
+            let near = |i: usize| g.owner[i] == FOOD && g.depth[i] < q!(0.25);
+            assert!(g.cells.iter().enumerate().any(|(i, c)| near(i) && if bite {
+                c.ch == b'.'
+            } else {
+                matches!(c.ch, b'(' | b')' | b'@')
+            }), "{lens:?}, step {step}, bite {bite}");
+        }
+    }
+}
+
+#[test]
+fn a_missed_close_shrimp_reaches_the_edge_before_leaving_the_frame() {
+    use aquarium::Lens;
+    let mut grid = Grid::new(430, 90).unwrap();
+    let m = shrimp_at(V3::new(0, 0, q!(0.18)));
+    for lens in [Lens::Normal, Lens::Fisheye] {
+        let mut last = None;
+        let mut gone = false;
+        for step in 0..=140 {
+            let v = View::new(V3::new(step * ONE / 100, 0, 0), 430, 90, FLOOR).through(lens, ONE);
+            grid.clear(&v);
+            m.draw(&mut grid, &v, 0);
+            let right = grid.owner.iter().enumerate().filter(|(_, o)| **o == FOOD).map(|(i, _)| i % grid.cols).max();
+            if let Some(col) = right {
+                assert!(!gone, "reappeared at step {step} with {lens:?}");
+                last = Some(col);
+            } else { gone = true; }
+        }
+        assert!(gone && last.is_some_and(|col| col < 24), "last visible column {last:?} with {lens:?}");
+        assert!(m.here());
+    }
+}
+
+#[test]
+fn a_close_shrimp_can_straddle_the_eye_but_never_draws_from_behind() {
+    let mut grid = Grid::new(160, 48).unwrap();
+    let v = View::turned(V3::default(), 0, 0, 160, 48, FLOOR);
+    for (depth, visible) in [(0, true), (-q!(0.02), true), (-q!(0.3), false)] {
+        let m = shrimp_at(V3::new(depth, 0, 0));
+        grid.clear(&v);
+        m.draw(&mut grid, &v, 0);
+        assert_eq!(grid.owner.contains(&FOOD), visible);
+        assert!(grid.depth.iter().all(|&z| z > 0));
+        if visible {
+            grid.depth.fill(q!(0.001));
+            grid.owner.fill(REEF);
+            m.draw(&mut grid, &v, 0);
+            assert!(!grid.owner.contains(&FOOD), "nearer objects still occlude it");
+        }
+    }
+}
+
 // The morsels of the window: (segment id, number, the morsel).
 fn morsels(w: &World) -> Vec<(i64, u8, Shrimp)> {
     w.segs.iter().flat_map(|s| s.food[..s.nfood].iter().enumerate().map(move |(k, m)| (s.id, k as u8, *m))).collect()
