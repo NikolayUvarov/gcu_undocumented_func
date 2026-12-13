@@ -19,3 +19,8 @@ external vip_* functions. Please include a documented NBG 2.0 loader/runtime
 (or compatible compiler output for this hardware) in the boundary decision;
 do not infer a portable runtime from the Linux execution or bypass the format
 check. The issue records source links, versions and private evidence paths.
+
+**2026-12-13.** The [DRV-0139 proposal](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md#proposed-split-for-review-2026-12-13)
+sets the first graph, numerical threshold and separation of driver and runtime.
+Please confirm the golden vector and runtime owner. Identify an acceptable
+loader and submission runtime before any attempt to run compiled graphs.
