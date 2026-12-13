@@ -40,8 +40,23 @@ static u32 rd(ulong a) { return readl((void *)a); }
 /* The SoC's identity, as the boot chain wrote it: format, id (494 for the JR510) and version. */
 static ulong socinfo;
 
-/* The items of one partition's uncached list, at most `room` lines' worth. */
-static void smem_partition(ulong base, ulong smem_size, u32 off, u32 size, u16 h0, u16 h1)
+/* Hex-dumps `len` bytes of aligned 32-bit device memory as words, 16 bytes per line. */
+static void dump_words(const char *tag, ulong addr, u32 len)
+{
+	u32 off;
+
+	for (off = 0; off < len; off += 16) {
+		u32 w0 = rd(addr + off);
+		u32 w1 = off + 4 < len ? rd(addr + off + 4) : 0;
+		u32 w2 = off + 8 < len ? rd(addr + off + 8) : 0;
+		u32 w3 = off + 12 < len ? rd(addr + off + 12) : 0;
+
+		printf("WCN:  %s +%03x: %08x %08x %08x %08x\n", tag, off, w0, w1, w2, w3);
+	}
+}
+
+/* The items of one partition's uncached list, optionally dumping item payloads. */
+static void smem_partition(ulong base, ulong smem_size, u32 off, u32 size, u16 h0, u16 h1, bool dump)
 {
 	ulong p = base + off, e, end;
 	u32 free_uncached;
@@ -68,9 +83,25 @@ static void smem_partition(ulong base, ulong smem_size, u32 off, u32 size, u16 h
 		e += 16 + padding_hdr + sz;
 	}
 	printf("\n");
+	if (!dump || (h0 == 0xfffe && h1 == 0xfffe))
+		return;
+	for (e = p + 32, n = 0; e + 16 <= end && n < 48; n++) {
+		u32 w0 = rd(e), sz = rd(e + 4), pad = rd(e + 8);
+		u16 item = w0 >> 16, padding_hdr = pad >> 16;
+		char tag[24];
+		u32 show = sz < 128 ? sz : 128;
+
+		if ((w0 & 0xffff) != SMEM_CANARY)
+			break;
+		snprintf(tag, sizeof(tag), "%04x-%04x/%u", h0, h1, item);
+		printf("WCN:  item %s at %#lx size %#x (pad_hdr %#x pad_data %#x)\n",
+		       tag, e + 16 + padding_hdr - base, sz, padding_hdr, pad & 0xffff);
+		dump_words(tag, e + 16 + padding_hdr, show);
+		e += 16 + padding_hdr + sz;
+	}
 }
 
-static void smem_v12(ulong base, ulong size)
+static void smem_v12(ulong base, ulong size, bool dump)
 {
 	ulong t = base + size - SZ_4K;
 	u32 count, i;
@@ -85,7 +116,7 @@ static void smem_v12(ulong base, ulong size)
 		ulong e = t + 32 + i * 48;
 		u32 hosts = rd(e + 12);
 
-		smem_partition(base, size, rd(e), rd(e + 4), hosts & 0xffff, hosts >> 16);
+		smem_partition(base, size, rd(e), rd(e + 4), hosts & 0xffff, hosts >> 16, dump);
 	}
 }
 
@@ -107,7 +138,7 @@ static void smem_v11(ulong base)
 		socinfo = base + rd(base + SMEM_TOC + SMEM_ITEM_SOCINFO * 16 + 4);
 }
 
-static void rpm_toc(void)
+static void rpm_toc(bool dump)
 {
 	ulong t = RPM_MSG_RAM + RPM_MSG_RAM_SIZE - RPM_TOC_SIZE;
 	u32 count, i;
@@ -125,11 +156,27 @@ static void rpm_toc(void)
 		printf(" %c%c%c%c@%#x+%#x", id >> 24, (id >> 16) & 0xff, (id >> 8) & 0xff, id & 0xff, rd(e + 4), rd(e + 8));
 	}
 	printf("\n");
+	if (!dump)
+		return;
+	for (i = 0; i < count && i < 6; i++) {
+		ulong e = t + 8 + i * 12;
+		u32 id = rd(e), off = rd(e + 4), sz = rd(e + 8);
+		char tag[12];
+
+		if (off + 32 > RPM_MSG_RAM_SIZE)
+			continue;
+		snprintf(tag, sizeof(tag), "%c%c%c%c", id >> 24, (id >> 16) & 0xff, (id >> 8) & 0xff, id & 0xff);
+		printf("WCN:  rpm %s@%#x+%#x head=%08x tail=%08x (pre: %08x %08x)\n",
+		       tag, off, sz, rd(RPM_MSG_RAM + off), rd(RPM_MSG_RAM + off + 4),
+		       off >= 8 ? rd(RPM_MSG_RAM + off - 8) : 0, off >= 4 ? rd(RPM_MSG_RAM + off - 4) : 0);
+		dump_words(tag, RPM_MSG_RAM + off, 32);
+	}
 }
 
 static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
 	u64 b = SMEM_BASE_DEFAULT, s = SMEM_SIZE_DEFAULT;
+	bool dump = argc >= 2 && !strcmp(argv[1], "dump");
 	ulong base;
 	u32 ver;
 
@@ -144,15 +191,15 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	       ver >> 16, ver, rd(base + SMEM_INITIALIZED), rd(base + SMEM_FREE_OFFSET), rd(base + SMEM_AVAILABLE));
 	/* Version 12 keeps its items in partitions; the header's global table is then unused and holds no entries. */
 	if ((ver >> 16) == 12)
-		smem_v12(base, s);
+		smem_v12(base, s, dump);
 	else
 		smem_v11(base);
 	if (socinfo)
 		printf("WCN: socinfo format %#x, id %u, version %#x\n", rd(socinfo), rd(socinfo + 4), rd(socinfo + 8));
 	if (argc < 2 || strcmp(argv[1], "smem"))
-		rpm_toc();
+		rpm_toc(dump);
 	return CMD_RET_SUCCESS;
 }
 
 U_BOOT_CMD(mind_wcn, 2, 0, do_mind_wcn, "read what the boot chain left for the Wi-Fi: SMEM and the RPM's glink table",
-	   "[smem]\n  smem: SMEM only, the RPM's message RAM is not read");
+	   "[smem | dump]\n  smem: SMEM only, the RPM's message RAM is not read\n  dump: also hex-dump non-global SMEM items and RPM FIFOs");

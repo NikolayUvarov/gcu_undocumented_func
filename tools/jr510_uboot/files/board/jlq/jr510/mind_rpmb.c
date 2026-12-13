@@ -15,7 +15,11 @@
  */
 
 #include <command.h>
+#include <cpu_func.h>
+#include <env.h>
 #include <time.h>
+#include <vsprintf.h>
+#include <u-boot/sha256.h>
 #include <asm/io.h>
 #include <asm/unaligned.h>
 #include <linux/delay.h>
@@ -281,3 +285,202 @@ int mind_rpmb_vfs(ulong buf, int func)
 		return -38;
 	}
 }
+
+/* Read-only eMMC user-area reader for verified backups over fastboot get_staged (CMD8/17/18/23 only, never writes). */
+static int emmc_ro_init(u32 *sec_count_out)
+{
+	int ret;
+
+	if (!(readw(EMMC + SD_CLOCK) & BIT(2))) {
+		printf("EMMC-RO: clock is off\n");
+		return -EIO;
+	}
+	ret = read_ext_csd();
+	if (ret)
+		return ret;
+	if ((ext_csd[EXT_CSD_PART_CONFIG] & PART_ACCESS_MASK) != 0) {
+		printf("EMMC-RO: PARTITION_CONFIG %02x is not user area: refused\n", ext_csd[EXT_CSD_PART_CONFIG]);
+		return -EIO;
+	}
+	*sec_count_out = get_unaligned_le32(ext_csd + 212);
+	return 0;
+}
+
+static int emmc_ro_read(u32 lba, u32 count, u8 *out)
+{
+	u32 done = 0, r1;
+	int ret;
+
+	while (done < count) {
+		u32 chunk = count - done > 128 ? 128 : count - done;
+
+		if (chunk == 1) {
+			ret = cmd(17, lba + done, RSP_48, 1, 1, out + (ulong)done * FRAME, &r1);
+		} else {
+			ret = cmd(23, chunk, RSP_48, 0, 0, NULL, &r1);
+			if (!ret)
+				ret = cmd(18, lba + done, RSP_48, chunk, 1, out + (ulong)done * FRAME, &r1);
+		}
+		if (ret) {
+			printf("EMMC-RO: read failed at lba %u (+%u/%u): %d\n", lba + done, done, count, ret);
+			return ret;
+		}
+		done += chunk;
+	}
+	return 0;
+}
+
+static void emmc_ro_stage_buf(ulong bytes, const char *tag, u64 lba, u64 count)
+{
+	u8 sum[SHA256_SUM_LEN];
+	int i;
+
+	sha256_csum_wd((const u8 *)CONFIG_FASTBOOT_BUF_ADDR, bytes, sum, CHUNKSZ_SHA256);
+	flush_dcache_range(CONFIG_FASTBOOT_BUF_ADDR, ALIGN(CONFIG_FASTBOOT_BUF_ADDR + bytes, 64));
+	env_set_hex("fastboot_upload_size", bytes);
+	printf("EMMC-RO: %s lba %llu +%llu (%lu bytes) sha256 ", tag, lba, count, bytes);
+	for (i = 0; i < SHA256_SUM_LEN; i++)
+		printf("%02x", sum[i]);
+	printf("\n");
+}
+
+/* Parses primary GPT in CONFIG_FASTBOOT_BUF_ADDR; prints all entries if `show`, or locates `find_name`. */
+static int emmc_ro_gpt(bool show, const char *find_name, u64 *out_lba, u64 *out_cnt, u32 *gpt_sectors_out)
+{
+	u8 *buf = (u8 *)CONFIG_FASTBOOT_BUF_ADDR;
+	u64 ent_lba, backup_lba, first_usable, last_usable;
+	u32 num_ent, ent_sz, need_sects, i;
+	int ret, found = 0;
+
+	ret = emmc_ro_read(0, 34, buf);
+	if (ret)
+		return ret;
+	if (memcmp(buf + FRAME, "EFI PART", 8)) {
+		printf("EMMC-RO: no EFI PART signature at LBA 1\n");
+		return -EINVAL;
+	}
+	backup_lba = get_unaligned_le64(buf + FRAME + 32);
+	first_usable = get_unaligned_le64(buf + FRAME + 40);
+	last_usable = get_unaligned_le64(buf + FRAME + 48);
+	ent_lba = get_unaligned_le64(buf + FRAME + 72);
+	num_ent = get_unaligned_le32(buf + FRAME + 80);
+	ent_sz = get_unaligned_le32(buf + FRAME + 84);
+	if (ent_sz < 128 || ent_sz > 512 || num_ent > 256 || ent_lba > 32) {
+		printf("EMMC-RO: unexpected GPT layout ent_lba=%llu num=%u sz=%u\n", ent_lba, num_ent, ent_sz);
+		return -EINVAL;
+	}
+	need_sects = (u32)ent_lba + ((num_ent * ent_sz + FRAME - 1) / FRAME);
+	if (need_sects > 34) {
+		if (need_sects > 128)
+			return -EINVAL;
+		ret = emmc_ro_read(34, need_sects - 34, buf + 34 * FRAME);
+		if (ret)
+			return ret;
+	}
+	if (gpt_sectors_out)
+		*gpt_sectors_out = need_sects;
+	if (show)
+		printf("EMMC-RO: GPT backup_lba=%llu usable=%llu..%llu entries=%u x %u at lba %llu (table %u sects)\n",
+		       backup_lba, first_usable, last_usable, num_ent, ent_sz, ent_lba, need_sects);
+	for (i = 0; i < num_ent; i++) {
+		const u8 *e = buf + (ulong)ent_lba * FRAME + (ulong)i * ent_sz;
+		u64 flba, llba, cnt;
+		char name[37];
+		int j, nonzero = 0;
+
+		for (j = 0; j < 16; j++)
+			nonzero |= e[j];
+		if (!nonzero)
+			continue;
+		flba = get_unaligned_le64(e + 32);
+		llba = get_unaligned_le64(e + 40);
+		cnt = llba >= flba ? llba - flba + 1 : 0;
+		for (j = 0; j < 36; j++) {
+			u16 ch = get_unaligned_le16(e + 56 + j * 2);
+
+			if (!ch)
+				break;
+			name[j] = (ch >= 32 && ch < 127) ? (char)ch : '?';
+		}
+		name[j] = 0;
+		if (show)
+			printf("GPT %3u: %-20s lba %8llu..%8llu (%8llu sects, %llu KiB)\n",
+			       i + 1, name, flba, llba, cnt, cnt / 2);
+		if (find_name && !strcmp(name, find_name)) {
+			*out_lba = flba;
+			*out_cnt = cnt;
+			found = 1;
+		}
+	}
+	if (find_name && !found) {
+		printf("EMMC-RO: partition \"%s\" not found in GPT\n", find_name);
+		return -ENOENT;
+	}
+	return 0;
+}
+
+static int do_mind_emmc_ro(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	u32 saved_en = readl(EMMC + SD_INT_EN), sec_count = 0, gpt_sects = 34;
+	const char *op = argc > 1 ? argv[1] : "info";
+	u64 lba = 0, cnt = 0;
+	int ret;
+
+	writel(0xFFFF00FF, EMMC + SD_INT_EN);
+	ret = emmc_ro_init(&sec_count);
+	if (ret)
+		goto out;
+	if (!strcmp(op, "info")) {
+		printf("EMMC-RO: PARTITION_CONFIG %02x, SEC_COUNT %u (%llu MiB), RPMB %u x 128 KiB\n",
+		       ext_csd[EXT_CSD_PART_CONFIG], sec_count, ((u64)sec_count * FRAME) >> 20, ext_csd[168]);
+		ret = emmc_ro_gpt(true, NULL, NULL, NULL, &gpt_sects);
+	} else if (!strcmp(op, "gpt")) {
+		ret = emmc_ro_gpt(false, NULL, NULL, NULL, &gpt_sects);
+		if (!ret)
+			emmc_ro_stage_buf((ulong)gpt_sects * FRAME, "gpt", 0, gpt_sects);
+	} else if (!strcmp(op, "bkgpt")) {
+		if (sec_count < 33) {
+			ret = -EINVAL;
+		} else {
+			lba = sec_count - 33;
+			cnt = 33;
+			ret = emmc_ro_read((u32)lba, (u32)cnt, (u8 *)CONFIG_FASTBOOT_BUF_ADDR);
+			if (!ret)
+				emmc_ro_stage_buf((ulong)cnt * FRAME, "bkgpt", lba, cnt);
+		}
+	} else if (!strcmp(op, "part") && argc >= 3) {
+		ret = emmc_ro_gpt(false, argv[2], &lba, &cnt, NULL);
+		if (!ret) {
+			if (!cnt || cnt > CONFIG_FASTBOOT_BUF_SIZE / FRAME || lba + cnt > sec_count) {
+				printf("EMMC-RO: %s (%llu sects) out of range (max %u sects)\n",
+				       argv[2], cnt, CONFIG_FASTBOOT_BUF_SIZE / FRAME);
+				ret = -EINVAL;
+			} else {
+				ret = emmc_ro_read((u32)lba, (u32)cnt, (u8 *)CONFIG_FASTBOOT_BUF_ADDR);
+				if (!ret)
+					emmc_ro_stage_buf((ulong)cnt * FRAME, argv[2], lba, cnt);
+			}
+		}
+	} else if (!strcmp(op, "stage") && argc >= 4) {
+		lba = simple_strtoull(argv[2], NULL, 0);
+		cnt = simple_strtoull(argv[3], NULL, 0);
+		if (!cnt || cnt > CONFIG_FASTBOOT_BUF_SIZE / FRAME || lba + cnt > sec_count) {
+			printf("EMMC-RO: range %llu +%llu out of bounds (sec_count %u, buf %u sects)\n",
+			       lba, cnt, sec_count, CONFIG_FASTBOOT_BUF_SIZE / FRAME);
+			ret = -EINVAL;
+		} else {
+			ret = emmc_ro_read((u32)lba, (u32)cnt, (u8 *)CONFIG_FASTBOOT_BUF_ADDR);
+			if (!ret)
+				emmc_ro_stage_buf((ulong)cnt * FRAME, "range", lba, cnt);
+		}
+	} else {
+		ret = -EINVAL;
+	}
+out:
+	writel(saved_en, EMMC + SD_INT_EN);
+	writel(0xFFFFFFFF, EMMC + SD_INT);
+	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(mind_emmc_ro, 4, 0, do_mind_emmc_ro, "read-only eMMC GPT and partition backup into fastboot buffer",
+	   "info | gpt | bkgpt | part NAME | stage LBA COUNT");
