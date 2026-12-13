@@ -142,11 +142,31 @@ fn the_boards_display_and_ir_drivers_start_last_before_the_shell_and_can_be_turn
 }
 
 #[test]
+fn the_boards_i2c_bus_and_its_pmic_start_after_sunxi_ir_and_can_be_turned_off() {
+    // 100004-KRN-0366: sunxi_i2c, then axp_pmic, its client, after sunxi_ir. Turning the bus off turns the PMIC off.
+    let units = units();
+    assert_eq!(at(&units, "sunxi_i2c"), at(&units, "sunxi_ir") + 1);
+    assert_eq!(at(&units, "axp_pmic"), at(&units, "sunxi_i2c") + 1);
+    assert!(configurable("sunxi_i2c") && configurable("axp_pmic"));
+    assert!(NEEDS.contains(&("axp_pmic", "sunxi_i2c")));
+}
+
+#[test]
+fn the_boards_spi_bus_and_its_flash_start_after_the_pmic_and_can_be_turned_off() {
+    // 100004-KRN-0368: sunxi_spi, then spi_nor, its client, after axp_pmic. Turning the bus off turns the reader off.
+    let units = units();
+    assert_eq!(at(&units, "sunxi_spi"), at(&units, "axp_pmic") + 1);
+    assert_eq!(at(&units, "spi_nor"), at(&units, "sunxi_spi") + 1);
+    assert!(configurable("sunxi_spi") && configurable("spi_nor"));
+    assert!(NEEDS.contains(&("spi_nor", "sunxi_spi")));
+}
+
+#[test]
 fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turned_off() {
     // 100005-KRN-0361: spmi_pmic, then pmic_keys, its client, after sunxi_ir; the shell follows them. Turning the
     // service off turns the keys off.
     let units = units();
-    assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ir") + 1);
+    assert_eq!(at(&units, "spmi_pmic"), at(&units, "spi_nor") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
     assert!(at(&units, "shell") > at(&units, "pmic_keys"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys"));

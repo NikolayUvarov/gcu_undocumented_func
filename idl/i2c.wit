@@ -1,0 +1,25 @@
+/// An I2C bus, through the one service that owns its controller (100004-MOB-0006): `sunxi_i2c` drives an Allwinner TWI
+/// (the H5's TWI0 on the header, the Zero 3's R_I2C, the A733's R_TWI2 when its binding is made). A client's badge names
+/// one bus, a range of 7-bit addresses and an access (`common/sunxi_i2c_clients.rs`); the service refuses by the badge,
+/// never by what a request says, before it touches the controller. A client without a badge may do nothing.
+package mind:i2c@1.0.0;
+
+interface i2c {
+    /// Why a transfer failed: `denied` (the badge does not allow that address or that shape of transfer), `invalid`
+    /// (an address above 0x7F, or more than 32 bytes asked), `address-nack` (no device acknowledged its address),
+    /// `data-nack` (the device refused a byte written), `arbitration` (another master took the bus), `timeout` (a step
+    /// did not end within its deadline; the controller was reset), `bus` (the controller reported a state the protocol
+    /// does not allow; it was reset).
+    enum error { denied, invalid, address-nack, data-nack, arbitration, timeout, bus }
+    /// What the caller may reach: the bus (its controller's base address), its clock in Hz, the first and last address
+    /// of its badge, and whether it may write (false: a read alone, or one register byte then a read).
+    record bus { base: u64, hz: u32, first: u8, last: u8, write: bool }
+
+    /// The bus and what the caller's badge allows on it (`denied` with no badge).
+    info: func() -> result<bus, error>;
+    /// One transaction with the device at `address`: START, `write`'s bytes, then, when `read` is not 0, a repeated
+    /// START and `read` bytes (the last not acknowledged), then STOP; the bus is idle again when it answers. A write
+    /// alone has `read` 0; a read alone has an empty `write`; both empty is a probe of the address. Answers the bytes
+    /// read.
+    transfer: func(address: u8, write: bytes<32>, read: u8) -> result<bytes<32>, error>;
+}
