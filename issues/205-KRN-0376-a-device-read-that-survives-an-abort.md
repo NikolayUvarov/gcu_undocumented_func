@@ -21,7 +21,7 @@
 
 ## Acceptance criteria
 
-- [ ] A QEMU check on aarch64: a read of an address QEMU answers with an external abort returns `Err` and the boot goes on.
+- [x] A QEMU check on aarch64: a read of an address QEMU answers with an external abort returns `Err` and the boot goes on. 2026-12-13, the kernel session's container, `aarch64: boot and fault containment` passed in 320 s after `build (aarch64)`: `CONTAINED READ TEST AT 0x9000FE0: 0x00000011` (the PL011's PeriphID0) and `AT 0x9001000: SYNCHRONOUS ABORT (ESR 0x96000010)`, a synchronous external abort at EL1 (EC 0x25, DFSC 0x10), then `[INIT] READY`.
 - [ ] The suites unchanged on both architectures, and the kernel within its size budget.
 - [ ] On a board, the SError path recorded with the firmware and build IDs: for example the A733's controller read with its bus gate closed, only if MOB finds that safe to try. QEMU does not raise an SError for a device read, so the QEMU check is not evidence of this path (MC-12.1).
 
