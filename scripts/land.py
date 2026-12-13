@@ -350,27 +350,33 @@ BUILD_SECONDS = {"rz": {"x86": 515, "aarch64": 498}, "i9": {"x86": 280}, "acc1":
                  "acc2": {"x86": 380, "aarch64": 500}, "pcu": {"aarch64": 1268}}
 build_seconds = lambda lane, arch: BUILD_SECONDS.get(lane.split("-")[0], {}).get(arch, BUILD_SECONDS["rz"][arch])
 DEFAULT_SECONDS = 600
-# Seconds each group took in round 43's gate (un-rizen, acc-1, acc-2, PCU), and the groups split since then by their
-# suites, timed one by one on 2026-10-29 on the same machines. The gate's records of the same groups replace them.
+# Seconds each group took in round 235's gate (bbe1f205fb9e, 2026-12-12: acc-1, acc-2 and x32-128's two lanes), and the
+# groups added since, timed alone. A gate's records replace them, but only records of the same set of groups (estimates),
+# so a gate after groups are added or split plans from these (000-KRN-0364).
 SECONDS = {
-    "network driver without legacy": 6, "host tests": 600, "models (TLC)": 298, "NRL checks": 102,
-    "x86: boot, display, shell, memory, clock": 650, "x86: network, TLS and Effector": 839, "x86: keys, shell, tools": 361,
-    "x86: the window manager": 662, "x86: files and block writes": 397, "x86: the updater and an update through the link": 694,
-    "x86: an update from the previous release": 1300,  # the previous tree built first, then two boots (801-UPD-0038)
-    "x86: services, storage, audio": 561, "x86: scheduling, isolation, heap": 110, "x86: NVMe boot disk": 87,
-    "x86: 16 CPUs": 121, "x86: RAM above 4 GiB": 944, "x86: one CPU": 125, "x86: AVX state": 53,
-    "x86: AVX state, one CPU": 39, "x86: no PIT": 127, "x86: x2APIC": 190, "x86: padded vector area": 87,
-    "x86: protection probes": 35, "x86: TSC measured again": 49, "x86: the watchdog": 130, "x86: USB image": 85, "x86: network benchmark": 120,
-    "x86: Secure Boot with our keys": 23, "x86: reproducible build": 743,
-    "aarch64: boot and fault containment": 205, "aarch64: USB image": 420, "aarch64: programs, shell and four CPUs": 432,
-    "aarch64: files and the block store": 380, "aarch64: network, TLS and Effector": 789, "aarch64: the updater and the modes": 572,
-    "aarch64: an update from the previous release": 1500,  # the previous tree built for aarch64, then two boots (801-UPD-0040)
-    "aarch64: an update through the link": 899, "aarch64: the link": 225,
-    # 801-UPD-0041: two boots of slot A around a trial held for the whole 600 s bound.
-    "x86: a release that loses the server, rolled back": 900, "aarch64: a release that loses the server, rolled back": 1000,
-    # 801-LNK-0044's check split from the link's update (000-KRN-0249): round 136 timed the two together at 2070 s (x86) and 3054 s (aarch64).
-    "x86: the cable with no words": 1400, "aarch64: the cable with no words": 2200, "aarch64: RAM, ACPI and PCI above 4 GiB": 844, "aarch64: network above 4 GiB": 550,
-    "aarch64: GICv2 with GICv2m": 804, "aarch64: NVMe boot disk": 164, "aarch64: 16 CPUs": 212,
+    "host tests": 2677, "models (TLC)": 201, "NRL checks": 52, "network driver without legacy": 6,
+    "x86: 16 CPUs": 116, "x86: AVX state": 92, "x86: AVX state, one CPU": 56, "x86: NVMe boot disk": 130,
+    "x86: RAM above 4 GiB": 1516, "x86: Secure Boot with our keys": 23, "x86: TSC measured again": 50,
+    "x86: USB image": 187, "x86: a developer's release through the Effector agent": 62,
+    "x86: a release that loses the server, rolled back": 822, "x86: an update from the previous release": 252,
+    "x86: boot, display, shell, memory, clock": 1681, "x86: files and block writes": 1213,
+    "x86: keys, shell, tools": 796, "x86: network benchmark": 42, "x86: network, TLS and Effector": 2306,
+    "x86: no PIT": 128, "x86: one CPU": 211, "x86: padded vector area": 127, "x86: protection probes": 39,
+    "x86: reproducible build": 1745, "x86: scheduling, isolation, heap": 154, "x86: services, storage, audio": 1311,
+    "x86: the cable with no words": 899, "x86: the updater and an update through the link": 1696,
+    "x86: the watchdog": 522, "x86: the window manager": 907, "x86: x2APIC": 256,
+    # 000-KRN-0364: COM's and AGT's clients against their stubs, timed alone on 4 CPUs in the kernel session's container.
+    "x86: the communication clients and the agents": 513,
+    "aarch64: 16 CPUs": 165, "aarch64: GICv2 with GICv2m": 997, "aarch64: NVMe boot disk": 99,
+    "aarch64: RAM, ACPI and PCI above 4 GiB": 236, "aarch64: USB image": 216,
+    "aarch64: a developer's release through the Effector agent": 97,
+    "aarch64: a release that loses the server, rolled back": 734, "aarch64: an update from the previous release": 92,
+    "aarch64: an update through the link": 825, "aarch64: boot and fault containment": 165,
+    "aarch64: files and the block store": 1023, "aarch64: network above 4 GiB": 779,
+    "aarch64: network, TLS and Effector": 1690, "aarch64: programs, shell and four CPUs": 526,
+    "aarch64: the board from a device tree, under U-Boot": 110, "aarch64: the cable with no words": 623,
+    "aarch64: the link": 253, "aarch64: the updater and the modes": 1171, "aarch64: tools": 277,
+    "aarch64: the communication clients and the agents": 476,
 }
 
 
