@@ -37,7 +37,7 @@ Under 100000-KRN-0171's rule a page that another node's registers share is lent 
 - [x] `PLATFORM_MMIO` with `MMIO_WITH_SHARERS` lends a shared page once and refuses the sharers' ranges after; without it nothing changes. ABI 41, the history line and `docs/api` updated. (As `PLATFORM_MMIO_WITH_SHARERS`, a kind of its own.)
 - [x] `init` asks with the flag only for an EHCI whose sharers are its own USB block (100004-KRN-0302).
 - [ ] Host and QEMU tests above pass; every suite that boots passes.
-- [ ] On a board, `usb_host` holds the EHCI page (DRV's and MOB's run). Not claimed until seen.
+- [x] On a board, `usb_host` holds the EHCI page (DRV's and MOB's run). Not claimed until seen.
 
 ## Progress
 
@@ -60,6 +60,11 @@ Under 100000-KRN-0171's rule a page that another node's registers share is lent 
 - **`phy_ctrl`:** DRV is asked whether `usb_host` needs the MUSB's page on the H5 (`DRV/2026-11-29T2222Z-KRN-re-ehci-phase-2-…`).
 - **`phy_ctrl`, answered (`KRN/2026-11-29T2250Z-DRV-…`, point 3):** not needed now. On the Zero Plus2, `init` grants one EHCI node (11), and `usb_host` sees its one port empty (`EHCI 0 PORT 1 PORTSC 00001000`). The board's only USB socket is the micro-USB that powers it. Whether U-Boot leaves PHY 0 routed to HCI0 is not known; DRV asks again if a run needs it. Plan step 3 is dropped from this task.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): each EHCI holds its page whole (`EHCI n: CAPLENGTH 10, HCIVERSION 0100, … A WINDOW OF 4096 BYTES`), and its OHCI is driven at 0x400 of that page (`OHCI n: AT 0x400 OF EHCI n'S PAGE`), for the three controllers. Criterion 4 seen; criterion 3 is KRN's.
+
 ## Related
 
-[100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md), [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md), 100000-KRN-0171 (platform nodes), 100000-KRN-0222 (the shared-page tree).
+[100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md), [100004-KRN-0304](../issues-done/100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.done), 100000-KRN-0171 (platform nodes), 100000-KRN-0222 (the shared-page tree).

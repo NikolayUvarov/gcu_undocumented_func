@@ -171,3 +171,16 @@ DHCP, ping and a confirmed 31 MB Effector release were already recorded on
 The later confirmed update and 1 MiB transfer on source `51ea90c03` are in
 [the network diagnostics](../../boards/2026-12-08-h5-network-diagnostics.md).
 The old host-only tables are historical evidence, not current absence claims.
+
+## 2026-12-13: exact main, watchdog and the console
+
+**Configuration:** the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot SPL and U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0 of May 28 2026; SDHC MID 0x28, OEM "BE", 62535680 sectors); Wi-Fi CoolNet2, channel 8; console FTDI on LEG9's COM16 at 115200, captured with a time on each chunk read; releases through Effector (agent `mind_c6011736a9a6e7b3`). Logs: the bench's archive, `logs-2026-12-13/h5/` (`boot0110.log`, `com16-wdt1.txt`, `com16-wdt2.txt`).
+
+| Release | Source | What it showed |
+|---|---|---|
+| 202612130843 | exact `main` 7ffb81e37 | slot B confirmed 40 s after ready; `check` 35 passed, 0 failed, 6 skipped; `kbench`/`bench` numbers (100004-MOB-0008); `ver` (KRN-0306), `+0x8C` (KRN-0310), the firmware's USB stopped (KRN-0307), three EHCIs with their pages (KRN-0303), WPA2 join and DHCP (NET-0103), a 38.7 MB download with 0 frames dropped (NET-0109), `timed`'s set by 4 servers (MOB-0016), `PLATFORM NODES: 42` with CODEC and IR (MOB-0020) |
+| 202612130903 | bench `claude/MOB-h5-bench-1213` 84be2b313 (not `main`) | the DRV-0125 flip loop offered 2 buffers and flipped; `sunxi_mmc#1` read mmc2's registers as U-Boot left them (NTSR 0, width 8) and, by an over-strict check, did not drive it (MOB-0005, fixed after) |
+| 202612130947 | bench `claude/MOB-h5-bench-1213` 5d56be108 (not `main`) | the eMMC on mmc2 identified and read only: `8WPD3R`, MID 0x15, 15269888 sectors (7456 MiB), EXT_CSD 5.0; an MBR with three entries (FAT32 3356 MiB, FAT16 16 MiB, an extended one) and `eGON.BT0` at 8 KiB, the vendor's Allwinner layout; nothing written (MOB-0005). A scan through `wifi`: 5 networks (KRN-0318). The flip loop: 3371 flips a minute, 0 missed; 98 copies a minute, all with the client held (DRV-0125, KRN-0334) |
+| 202612130915, 202612130933 | exact `main` 7ffb81e37, kernel built with `watchdog-test` | the trial stopped before init at 09:40:36.849; `U-Boot SPL` again at 09:40:52.893 (16.0 s); `SLOT B NOT CONFIRMED, NO TRIES LEFT`; slot A's release back (PRT-0015) |
+
+The console's capture also holds U-Boot's `gpio: pin PA9 (gpio 9) value is 1` after the two LEDs' lines (MOB-0017), its `usb start` over `usb@1c1a000`, `usb@1c1c000` and `usb@1c1d000` with their OHCIs (MOB-0019), and the kernel's `ENTERED AT EL2` (PRT-0014). What these runs did not show: a USB device in either expansion port, a remote's key reaching a program, sound heard, the picture judged for tearing, the status LED seen still: they need the maintainer at the board.

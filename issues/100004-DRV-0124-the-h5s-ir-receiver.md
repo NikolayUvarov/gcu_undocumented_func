@@ -1,6 +1,6 @@
 # 100004-DRV-0124 — `sunxi_ir`: the IR receiver on the Orange Pi Zero Plus 2's expansion board (the H5's CIR receiver)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-11: receiver phase 1 in `main`; physical NECX reception observed on a combined branch; mapped-key acceptance remains) · **Blocked by:** remote button mapping and application delivery; later volume-key branch is not in main · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-3.1, MC-3.7, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P2 · **Status:** open (2026-12-13: the LED-strip remote's key map delivered to the H5's data/inbox; the owner's copy and the presses asked) · **Blocked by:** remote button mapping and application delivery; later volume-key branch is not in main · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-2.3, MC-3.1, MC-3.7, MC-12.1, MC-12.3
 
 ## Status reconciliation — 2026-12-11
 
@@ -319,6 +319,11 @@ On `claude/100004-DRV-0124-ir-volume-keys`, from `main` 9324d1878 (round 200, AB
 - protocols other than NEC, RC-5 and RC-6 (Sony's SIRC, Samsung's, JVC's), and RC-5X;
 - key releases (keyboards' decoder sends presses only);
 - the expansion board's USB ports, audio out and microphone, which are other tasks.
+
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+A key map for the maintainer's LED-strip remote (NECX, address 0x00ef; its 24 keys in rows of four, mapped by position: bright+ Up, bright- Down, OFF Back, ON OK, R Left, B Right, G and W volume up and down, the colours digits 1-9 and 0, FLASH mute, the rest Tab, Backspace, Space, Enter, Esc) was delivered to the H5's `data/inbox/ir.conf` through Effector on 2026-12-13. The link's shell may not write `data/input/`, so the owner copies it there with one line at the board (`cat data/inbox/ir.conf > data/input/ir.conf`): asked, with the presses that criterion 4 needs. The bench releases of the day (202612130903 and after) carry the volume keys (54f690f8d) beside `main`.
 
 ## Related
 

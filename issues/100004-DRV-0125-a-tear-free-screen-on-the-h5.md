@@ -1,6 +1,6 @@
 # 100004-DRV-0125 — A tear-free screen on the Orange Pi Zero Plus2 (Allwinner H5): a page flip at vertical blank on U-Boot's mode
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-11: phase 1 and KRN prerequisites in `main`; later flip-loop branch not landed; physical tearing remains) · **Blocked by:** physical tearing diagnosis, six test flips and complete-slot/restart verification on the later driver · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-13: the loop runs on the H5's bench releases, 0 missed, every copy with its client held; the maintainer's look at tearing asked) · **Blocked by:** physical tearing diagnosis, six test flips and complete-slot/restart verification on the later driver · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-3.11, MC-6.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4, MC-12.7
 
 ## Status reconciliation — 2026-12-11
 
@@ -383,12 +383,16 @@ On the source tree above, the focused host suites passed on LEG9: `sunxi_display
 - Where the pointer is not null, it is the task's own mapping, not the physical address. So `fb=` would make the driver refuse U-Boot's scan-out (`THE LAYER SCANS 0x5e000000: NEITHER THE GOP'S FRAMEBUFFER …`).
 - Both are `KRN`'s to fix, in `init`. The driver needs no change: without `fb=` it takes the layer's address at its first start as the GOP's.
 
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On bench release **202612130947** (`claude/MOB-h5-bench-1213` 5d56be108: exact `main` 7ffb81e37 with the eMMC branch, the DRV-0125 loop and the DRV-0124 volume keys), slot B confirmed: `FLIP BY PID 37: THE FRAMEBUFFER AND 2 BUFFERS OF 2560X1440, PITCH 10240`, `2 BUFFERS OF THE REGION OFFERED … TAKEN`, `FIRST FLIP: BUFFER 1 SCANNED AFTER 1 FRAME STARTS, IN 16057 US`, then `FLIPS IN 60 S: 3371 TAKEN, 0 MISSED; LONGEST WAIT 76030 US`; the compositor's `A MINUTE OF COPIES, PID 39 IN FRONT: 98 FRAMES, 97 WHOLE (THE TASK HELD), 0 FORCED WHILE IT RAN` (KRN-0334): every copy of the minute was taken while the client was held, so a torn source is excluded for those frames. With HDMI unplugged and plugged again at about 06:45 UTC on the earlier combined release, the driver's minutes went on unchanged (3574 to 3575 flips, 0 missed) and it logged nothing: it keeps U-Boot's TCON and HDMI and does not watch the sink. Noted: about 56 flips a second while only 98 frames a minute were copied, so the loop flips unchanged frames; that costs CPU and is to be looked at. Whether the picture tears is the maintainer's to judge on this release (asked).
+
 ## Related
 
 - [100004-DRV-0122](100004-DRV-0122-the-zero-3s-hdmi-display.md): `sunxi_display` for the Zero 3, which this extends.
 - [100004-MOB-0018](../issues-done/100004-MOB-0018-a-picture-on-the-h5s-hdmi.done): U-Boot's registers on the H5.
 - [100004-KRN-0313](100004-KRN-0313-a-framebuffer-mapped-non-cacheable-on-aarch64.md): the framebuffer non-cacheable.
-- [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md): uncached DMA regions.
+- [100004-KRN-0304](../issues-done/100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.done): uncached DMA regions.
 - [100004-KRN-0297](100004-KRN-0297-no-compositor-without-a-screen.md): no compositor without a screen.
 - [177](177-display-output.md): display output.
 - `idl/display.wit` 1.3–1.5 (213-KRN-0272, 0273, 0285): the driver screens this proposal follows.

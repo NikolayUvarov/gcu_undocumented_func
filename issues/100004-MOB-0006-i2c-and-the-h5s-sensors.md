@@ -1,6 +1,6 @@
 # 100004-MOB-0006 — The I2C controller (TWI) and sensors on the H5's header
 
-**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P3 · **Status:** in progress (2026-12-13: the bus service and `i2c.wit` 1.0, host tests) · **Blocked by:** [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md); the sensors at hand (the handoff names an MPU-6050 and a QMC5883L; which are wired is the maintainer's) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the touchscreen and the sensors are on I2C) · **Constitution:** MC-2.3, MC-12.1
+**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P3 · **Status:** in progress (2026-12-13: the bus service and `i2c.wit` 1.0, host tests) · **Blocked by:** [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done); the sensors at hand (the handoff names an MPU-6050 and a QMC5883L; which are wired is the maintainer's) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the touchscreen and the sensors are on I2C) · **Constitution:** MC-2.3, MC-12.1
 
 ## Problem
 

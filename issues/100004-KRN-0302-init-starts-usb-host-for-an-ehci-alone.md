@@ -57,6 +57,11 @@ A platform node's record keeps only its first compatible string, which is the So
 - The board nodes' match is shown by `nodes_host` on the three trees (0303); a board's EHCI window and a device on it wait for DRV's and MOB's run.
 - **Landed** in round 191, with 0303, 0304 and DRV's phase 1: `main` 9abcbf7fac, gate 64 of 64 groups. DRV and MOB told on 2026-11-29.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): `usb_host` starts with the three EHCI nodes alone (`EHCI 0/1/2: A PLATFORM NODE'S REGISTERS, NOT ON PCI`, each with its OHCI companion), and holds each window. No device was plugged in on this run, so criterion 4 is not shown on `main`; the Logitech receiver set up on OHCI 1 on 2026-12-08 was on the combined branch `codex/100004-DRV-0125-h5-tearing` 3d5312f92, not `main`. A device in each port is asked of the maintainer.
+
 ## Related
 
-DRV's 100004-DRV-0067; [100004-KRN-0303](100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md); [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md); 213-KRN-0099 (the second xHCI).
+DRV's 100004-DRV-0067; [100004-KRN-0303](100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md); [100004-KRN-0304](../issues-done/100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.done); 213-KRN-0099 (the second xHCI).

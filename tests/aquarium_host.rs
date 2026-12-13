@@ -1554,3 +1554,56 @@ fn the_workload_settings_change_alone_and_never_turn_the_intelligence_on() {
         assert!(a.mind().is_none());
     }
 }
+
+#[test]
+fn the_first_person_lens_inverts_cell_centres_and_keeps_the_world() {
+    use aquarium::Lens;
+    for (cols, rows) in [(430, 90), (120, 40), (45, 90)] {
+        for weight in [0, ONE / 4, ONE / 2, 3 * ONE / 4, ONE] {
+            let v = View::turned(V3::default(), q!(0.43), q!(0.04), cols, rows, FLOOR).through(Lens::Fisheye, weight);
+            for c in [0, cols / 4, cols / 2, cols - 1] {
+                for r in [0, rows / 2, rows - 1] {
+                    let ray = v.ray(c as i64, r as i64);
+                    let p = v.project(ray.scale(q!(2.0))).unwrap();
+                    assert_eq!((p.col(), p.row()), (c as i64, r as i64), "{cols}x{rows} weight {weight}");
+                }
+            }
+        }
+    }
+    let v = View::new(V3::default(), 430, 90, FLOOR).through(Lens::Fisheye, ONE);
+    let edge = v.ray(429, 41);
+    assert!((atan2(edge.x, edge.z) - q!(75.0/360.0)).abs() < q!(0.001));
+    let base = Settings { seed: Some(733), ..settings(Motion::FishEye) };
+    let mut a = Aquarium::new(base, 733, 160, 48).unwrap();
+    for _ in 0..40 { a.advance(STEP_MS); }
+    let before = (a.digest(), a.world().steps, a.world().follow);
+    let wide = a.render().cells.clone();
+    assert!(a.configure(Settings { lens: Lens::Normal, ..base }));
+    assert_ne!(a.render().cells, wide);
+    assert_eq!((a.digest(), a.world().steps, a.world().follow), before);
+    assert!(a.configure(base));
+    assert_eq!(a.render().cells, wide);
+    for motion in [Motion::Travel, Motion::Aquarium] {
+        let mut other = Aquarium::new(Settings { motion, ..base }, 733, 160, 48).unwrap();
+        let frame = other.render().cells.clone();
+        assert!(other.configure(Settings { motion, lens: Lens::Normal, ..base }));
+        assert_eq!(other.render().cells, frame);
+    }
+}
+
+#[test]
+fn showcase_opens_and_closes_the_lens_with_the_camera() {
+    let mut w = World::new(733, Motion::Showcase, 5, 5).unwrap();
+    let mut last = 0;
+    let mut fish = false;
+    for _ in 0..6000 {
+        let v = w.view(120, 40);
+        assert_eq!(v.eye, v.wide);
+        assert!((v.wide - last).abs() < ONE / 10);
+        if v.wide == ONE { fish = true; }
+        if fish && v.wide == 0 { return; }
+        last = v.wide;
+        w.step();
+    }
+    panic!("no complete first-person handoff");
+}
