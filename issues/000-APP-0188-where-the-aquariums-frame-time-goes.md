@@ -90,6 +90,7 @@ The hold is asked of the kernel track (`requests-KRN.md`, 2026-12-13). The scene
   - On the host, 23 000 cells at 3440 × 1440 take 2.0 ms where they took 2.5. The host writes as fast as its memory takes the pixels. On the A733 the expansion took 21 ms for as many cells, so the writes themselves, one pixel and one test at a time, are the likelier cost there.
   - Drawing a cell row a pixel row at a time across its cells was slower on the host (2.5 ms) and is not used.
   - What it gives on the board is MOB's to measure.
+- **Tested** in QEMU (TCG) on i9, 4 vCPUs, at dda179f47: the wm suite on x86-64 (20 passed); the reef suite, 3 minutes of Showcase at 20 frames a second, on x86-64 at 1920 × 1080 and on aarch64 at 800 × 600 (passed); the tools suite on aarch64 (17 passed; sshc and the clipboard skipped for want of the host's sshd and the stub). In the wm suite's `wm reef 12` the scene took 14.9 ms a frame and the expansion 4.3 ms, against 16.8 and 5.0 ms at b7c36c157 before step 4. These are QEMU's numbers on a shared host, not the board's (MC-12.1).
 
 ## Related
 
