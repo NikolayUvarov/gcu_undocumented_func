@@ -87,11 +87,11 @@ transport are not runtime prerequisites for this background.
   same.
 - `wm reef [seconds] [key=value ...]` is a repeatable run: the aquarium for
   that long (60 s, at most 3600) with data/wm.conf's settings and the keys
-  given over them, unsaved. wm logs the settings it used and the
-  intelligence's state, a missing NPU named; every 10 s and in sum it logs the
-  frames a second, a frame's cost on average and at most, the fish at most and
-  the points drawn for them a frame, and the backend's decisions while on;
-  then it leaves as when detached. These are the measuring host's numbers
+  given over them, unsaved, and no programs read for the menu. wm logs the
+  settings it used and the intelligence's state, a missing NPU named; every
+  10 s and in sum it logs the frames a second, a frame's cost on average and
+  at most, the fish at most and the points drawn for them a frame, and the
+  backend's decisions while on; then it leaves as when detached. These are the measuring host's numbers
   (MC-12.1).
 - Each of those lines comes with the frames' phases (000-APP-0188): the
   simulation, the scene, its expansion into the screen's pixels, the

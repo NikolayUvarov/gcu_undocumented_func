@@ -25,6 +25,26 @@ Reading the code gives two candidates, neither measured on the board:
 - The wm suite runs `wm reef 12` of Showcase at 20 frames a second and finds both phase lines, the shares adding up, and cells drawn or kept.
 - MOB's measurement on the A733 with the same settings as trial 9, its phases and the compositor's line recorded here, with the board, clocks and software named. Numbers from QEMU are not numbers of the board (MC-12.1).
 
+## Progress
+
+**2026-12-13: steps 1 and 2 in wm, step 3 waits for MOB's run on the board.**
+- **The phases.** `wm/src/phases.rs` (`Phases`, `Spans`, `Drawn`), timed in `wm/src/main.rs`. Every span starts at the end of the first frame. A reef run reads no programs for the menu: each takes the loader about 30 ms, and in QEMU the reading lasted 10 s and showed as "the rest" in a 12-second run.
+- **The cells kept.** `paint` draws again only what the rules above ask for.
+- **Tests.**
+  - Host test: `a_frames_phases_and_the_cells_kept` in `tests/wm_host.rs`.
+  - wm suite: `wm reef 12` of Showcase.
+  - Reef suite: `--reef-fps`. It prints each minute's phases, each run's, and the compositor's minute lines, and now reads its last minute, which it had left uncollected.
+- **QEMU with TCG on i9 (Ubuntu on WSL, 4 vCPUs), 1920 × 1080, 240 × 67 cells, Showcase at 20 frames a second.** These are numbers of QEMU on that host, not of the A733 (MC-12.1). They also vary with the host's load: an earlier run on the same commit, while the host was busy, gave 95 ms between frames, 73 ms of it waiting.
+
+  | Minute | Between frames | Simulation | Scene | Expansion | Composition | Information | Waiting (asked) | Rest | Cells drawn / kept |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 2 | 49.4 ms | 0.6 | 10.7 | 7.8 | 0.0 | 0.0 | 29.3 (28) | 0.5 | 8863 / 6736 |
+  | 3 | 49.8 ms | 0.6 | 14.4 | 7.7 | 0.0 | 0.0 | 26.2 (24) | 0.5 | 8803 / 6796 |
+  | 4 | 49.3 ms | 0.6 | 10.8 | 8.1 | 0.0 | 0.1 | 28.9 (27) | 0.6 | 9282 / 6317 |
+
+  20.2 frames a second of the 20 asked. The compositor copied 1213 frames a minute and held wm for each one, its longest copy 28–33 ms and its longest hold 25–29 ms. About 43% of the reef's cells were kept each frame.
+- **Tested** at 820d54dd and 8ff7a0ba on i9: the wm suite on x86-64 (20 passed), the tools suite on aarch64 (17 passed), and the reef suite at 6605cea5 (passed). The phases' format and the kept cells are checked; what limits the A733 is not known yet.
+
 ## Related
 
 - [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [000-APP-0180](../issues-done/000-APP-0180-the-aquariums-workload-controls.done) (`wm reef`), [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md).
