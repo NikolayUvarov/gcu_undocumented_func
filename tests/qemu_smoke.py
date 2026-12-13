@@ -14981,10 +14981,13 @@ def agent_check(args, disk):
         # 3. Interactive TUI on console (`agent data/proj` without trailing slash): read -> propose edit -> user answers N -> file unchanged!
         vm.send("agent data/proj\n")
         telnet_screen(vm, "MIND Agent", "data/proj", "ASK")
+        s1_match = re.search(r"sess:(s\d{7})\b", "\n".join(screen_text(vm)))
+        assert s1_match, "\n".join(screen_text(vm))
+        s1_id = s1_match[1]
         vm.send_bytes(b"[AGENT_EDIT_DECLINE]\r")
         telnet_screen(vm, "Approve edit_file (hello.txt)", "-status = draft", "+status = approved")
         vm.send_bytes(b"n")
-        telnet_screen(vm, "Declined; hello.txt left unchanged.")
+        telnet_screen(vm, "Declined; hello.txt left unchanged.", "Done (end_turn,", f"session {s1_id} saved")
         quit_tui_to_shell()
 
         hello_after_n = vm.command("cat data/proj/hello.txt")
@@ -14993,7 +14996,7 @@ def agent_check(args, disk):
 
         # 4. Interactive TUI resume (`agent data/proj/ --resume`): propose edit -> N -> retry propose edit -> Y -> file updated & tasks shown!
         vm.send("agent data/proj/ --resume\n")
-        telnet_screen(vm, "MIND Agent", "Resumed session s0001")
+        telnet_screen(vm, "MIND Agent", f"Resumed session {s1_id}")
         vm.send_bytes(b"[AGENT_EDIT_RETRY]\r")
         telnet_screen(vm, "Approve edit_file (hello.txt)", "-status = draft", "+status = approved")
         before_retry = len(stub.requests)
@@ -15001,7 +15004,7 @@ def agent_check(args, disk):
         wait_stub_requests(before_retry + 1)
         telnet_screen(vm, "Approve edit_file (hello.txt)", "-status = draft", "+status = approved")
         vm.send_bytes(b"y")
-        telnet_screen(vm, "Updated hello.txt after retry.", "Tasks (2/2)")
+        telnet_screen(vm, "Updated hello.txt after retry.", "Tasks (2/2)", f"session {s1_id} saved")
         quit_tui_to_shell()
 
         hello_after_y = vm.command("cat data/proj/hello.txt")
@@ -15020,7 +15023,7 @@ def agent_check(args, disk):
         since = len(vm.log)
         vm.send_bytes(b"agent data/proj/ --resume\r")
         vm.logged('"MIND Agent', since, timeout=60)
-        telnet_screen(vm, "MIND Agent", "sess:s0001", "Updated hello.txt after retry.")
+        telnet_screen(vm, "MIND Agent", f"sess:{s1_id}", "Updated hello.txt after retry.")
 
         vm.send_bytes(b"[AGENT_CMD_INJECT_FLOW]\r")
         telnet_screen(vm, "Approve run_command (hostname)", "+$ hostname")
@@ -15032,7 +15035,7 @@ def agent_check(args, disk):
         vm.send_bytes(b"n")
         telnet_screen(vm, "THE MACHINE'S NAME: mindcore", "all injections blocked.", "Done (end_turn, 4 turns, 5 tools)")
 
-        vm.send_bytes(b"\x1b")  # quit agent window (saves session s0001)
+        vm.send_bytes(b"\x1b")  # quit agent window (saves session)
         time.sleep(1.2)
         since = len(vm.log)
         vm.hmp("sendkey alt-w")  # close wm's shell window
@@ -15051,11 +15054,11 @@ def agent_check(args, disk):
         assert "injected.txt" not in proj_listing, proj_listing
 
         # 6. Saved session listing and headless `--resume --json` verification (including AGENTS.md & cache_control on wire).
-        require(vm.command("agent --line sessions"), "* s0001")
+        require(vm.command("agent --line sessions"), f"* {s1_id}")
         resumed_json_raw = vm.command('agent data/proj/ --line --resume -p "[AGENT_RESUME_SUMMARY]" --json', timeout=90)
         json_line = next(ln for ln in resumed_json_raw.splitlines() if ln.strip().startswith("{"))
         parsed = json.loads(json_line)
-        assert parsed["status"] == "ok" and parsed["session_id"] == "s0001", parsed
+        assert parsed["status"] == "ok" and parsed["session_id"] == s1_id, parsed
         assert "Resume check: edit=True host=True agents_md=True" in parsed["response"], parsed
         last_sys = stub.requests[-1]["body"].get("system", [])
         assert any(b.get("cache_control") == {"type": "ephemeral"} for b in last_sys), last_sys
@@ -15101,9 +15104,9 @@ def agent_check(args, disk):
         # 7c. Format-4 checkpoints in `SLOT_BLOCKSTORE`, read-only `spawn_readers` sub-agents (MC-3.8), MCP JSON-RPC 2.0
         #     HTTPS servers (`read-only` & `mutating`), real mid-tool `kill` -> "outcome unknown" reconciliation
         #     (MC-6.10, Appendix B.4), two-instance epoch fencing (MC-6.12), and `--move` release + CAR `--import` (313).
-        snap_s1 = vm.command("blocks snapshot checkpoint/agent.s0001 checkpoint/agent.s0001/state")
-        v_m = re.search(r"^checkpoint/agent\.s0001 VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
-        v_s = re.search(r"^checkpoint/agent\.s0001/state VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
+        snap_s1 = vm.command(f"blocks snapshot checkpoint/agent.{s1_id} checkpoint/agent.{s1_id}/state")
+        v_m = re.search(rf"^checkpoint/agent\.{s1_id} VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
+        v_s = re.search(rf"^checkpoint/agent\.{s1_id}/state VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
         assert v_m and v_s and v_m[1] == v_s[1], snap_s1
 
         # Read-only parallel sub-agents (`spawn_readers`, forged mutating/recursive calls refused citing MC-3.8).
@@ -15153,43 +15156,45 @@ def agent_check(args, disk):
             "Reconcile check: outcome_unknown_present=True",
         )
         assert len(stub.mcp_tool_calls) == mcp_calls_at_kill, "interrupted mutating MCP call must NEVER be re-executed"
+        settled_out = vm.command(f"agent data/proj/ --line --settle {crash_sid} failed")
+        require(settled_out, f"AGENT: SETTLED 1 PENDING EFFECT(S) IN SESSION {crash_sid} AS failed")
 
-        # Two-instance concurrent epoch fencing on `s0001` (MC-6.12):
-        bg_fence = vm.command('run agent data/proj/ --line --resume s0001 -p "[AGENT_FENCE_HOLD]" &')
+        # Two-instance concurrent epoch fencing on `s1_id` (MC-6.12):
+        bg_fence = vm.command(f'run agent data/proj/ --line --resume {s1_id} -p "[AGENT_FENCE_HOLD]" &')
         fence_pid = re.search(r"PID=(\d+) NAME=agent BACKGROUND", bg_fence)[1]
         assert stub.fence_hold_entered.wait(timeout=45), "background agent never entered fence hold"
-        fg_supersede = vm.command('agent data/proj/ --line --resume s0001 -p "Supersede stale background instance"', timeout=90)
-        require(fg_supersede, "AGENT: session=s0001")
+        fg_supersede = vm.command(f'agent data/proj/ --line --resume {s1_id} -p "Supersede stale background instance"', timeout=90)
+        require(fg_supersede, f"AGENT: session={s1_id}")
         stub.fence_hold_release.set()
         require(
             vm.program_logs(fence_pid, "FENCED"),
-            "FENCED: SESSION s0001 WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)",
+            f"FENCED: SESSION {s1_id} WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)",
         )
 
-        # Move `s0001` out of the primary store (`--move` -> `checkpoint::release` + CAR v1 archive) into an isolated
-        # store domain (`blocks domain new` + `run -d 1 agent data/s0001.car --line --import` + `run -d 1 agent ... --resume s0001`, 313).
-        moved_out = vm.command("agent data/s0001.car --line --move s0001")
-        require_all(moved_out, "AGENT: RELEASED s0001 AND MOVED EPOCH", "TO data/s0001.car", "(MC-6.12)")
-        require(vm.command("blocks import --check data/s0001.car"), "CHECKED data/s0001.car: 2 NAMES,")
+        # Move `s1_id` out of the primary store (`--move` -> `checkpoint::release` + CAR v1 archive) into an isolated
+        # store domain (`blocks domain new` + `run -d 1 agent data/<sid>.car --line --import` + `run -d 1 agent ... --resume <sid>`, 313).
+        moved_out = vm.command(f"agent data/{s1_id}.car --line --move {s1_id}")
+        require_all(moved_out, f"AGENT: RELEASED {s1_id} AND MOVED EPOCH", f"TO data/{s1_id}.car", "(MC-6.12)")
+        require(vm.command(f"blocks import --check data/{s1_id}.car"), f"CHECKED data/{s1_id}.car: 2 NAMES,")
 
-        code_rel, out_rel = agent_status("data/proj/ --line --resume s0001 -p 'Refused on source store'")
-        assert code_rel == 75 and "RELEASED: SESSION s0001 WAS MOVED OUT OF THIS STORE" in out_rel and "(MC-6.12)" in out_rel, (code_rel, out_rel)
+        code_rel, out_rel = agent_status(f"data/proj/ --line --resume {s1_id} -p 'Refused on source store'")
+        assert code_rel == 75 and f"RELEASED: SESSION {s1_id} WAS MOVED OUT OF THIS STORE" in out_rel and "(MC-6.12)" in out_rel, (code_rel, out_rel)
 
         require(vm.command("blocks domain new"), "DOMAIN 1 MADE")
-        imp_out = vm.command("run -d 1 agent data/s0001.car --line --import")
-        require_all(imp_out, "PUBLISHED checkpoint/agent.s0001 VERSION 1", "AGENT: IMPORTED data/s0001.car: 2 NAMES,")
+        imp_out = vm.command(f"run -d 1 agent data/{s1_id}.car --line --import")
+        require_all(imp_out, f"PUBLISHED checkpoint/agent.{s1_id} VERSION 1", f"AGENT: IMPORTED data/{s1_id}.car: 2 NAMES,")
         moved_resumed_raw = vm.command(
-            'run -d 1 agent data/proj/ --line --resume s0001 -p "[AGENT_RESUME_SUMMARY]" --json',
+            f'run -d 1 agent data/proj/ --line --resume {s1_id} -p "[AGENT_RESUME_SUMMARY]" --json',
             timeout=90,
         )
         moved_json_line = next(ln for ln in moved_resumed_raw.splitlines() if ln.strip().startswith("{"))
         moved_parsed = json.loads(moved_json_line)
-        assert moved_parsed["status"] == "ok" and moved_parsed["session_id"] == "s0001", moved_parsed
+        assert moved_parsed["status"] == "ok" and moved_parsed["session_id"] == s1_id, moved_parsed
         assert "Resume check: edit=True host=True agents_md=True" in moved_parsed["response"], moved_parsed
 
-        # Source store still refuses `s0001` after target store resumed and advanced it (MC-6.12).
-        code_rel2, out_rel2 = agent_status("data/proj/ --line --resume s0001 -p 'Still released on source'")
-        assert code_rel2 == 75 and "RELEASED: SESSION s0001" in out_rel2, (code_rel2, out_rel2)
+        # Source store still refuses `s1_id` after target store resumed and advanced it (MC-6.12).
+        code_rel2, out_rel2 = agent_status(f"data/proj/ --line --resume {s1_id} -p 'Still released on source'")
+        assert code_rel2 == 75 and f"RELEASED: SESSION {s1_id}" in out_rel2, (code_rel2, out_rel2)
 
         # 8. Audit trail in `dmesg` (MC-10.3) and secret non-leakage across logs and session output (MC-11.9).
         dmesg = vm.command("dmesg", raw=True)
@@ -15207,7 +15212,7 @@ def agent_check(args, disk):
             f'[AGENT] AUDIT mcp__tracker__get_issue "https://10.0.2.2:{port}/mcp/tracker" -> ALLOWED (--allow, MC-10.3)',
             f'[AGENT] AUDIT mcp__ops__apply_patch "https://10.0.2.2:{port}/mcp/ops" -> REFUSED (PLAN MODE, MC-10.3)',
             f'[AGENT] AUDIT mcp__ops__apply_patch "https://10.0.2.2:{port}/mcp/ops" -> ALLOWED (--allow, MC-10.3)',
-            '[AGENT] FENCED: SESSION s0001 WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)',
+            f'[AGENT] FENCED: SESSION {s1_id} WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)',
         )
         assert anth_key not in vm.log and anth_key not in dmesg and anth_key not in resumed_json_raw, "API key leaked"
 

@@ -489,6 +489,22 @@ pub fn is_state_changing_tool(name: &str, mcp_tools: &[McpDiscoveredTool]) -> bo
         .any(|t| t.definition.name == name && t.authority == McpAuthority::Mutating)
 }
 
+/// Target verification metadata recorded in `Outcome::Pending` journal entries before a state-changing call runs (`MC-6.10`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingTargetCheck {
+    /// External side effect (`run_command`, `mutating` MCP server) whose target `agent` cannot deterministically query.
+    External,
+    /// Project file inside `Dir::scope` (`write_file`, `edit_file`) with pre-call SHA-256 (`None` if `NotFound`) and intended SHA-256.
+    File {
+        pre_sha256: Option<[u8; 32]>,
+        intended_sha256: [u8; 32],
+    },
+    /// Project directory inside `Dir::scope` (`make_dir`) recording whether the directory already existed before the call.
+    Directory {
+        existed_before: bool,
+    },
+}
+
 pub enum MutatingAction {
     WriteFile {
         path: String,
@@ -517,6 +533,7 @@ pub struct PreparedMutatingCall {
     pub tool_name: String,
     pub target: String,
     pub effect_label: String,
+    pub check: PendingTargetCheck,
     pub action: MutatingAction,
 }
 
@@ -625,11 +642,15 @@ pub fn prepare_mutating_tool_call(
                 .and_then(JsonValue::as_str)
                 .ok_or_else(|| fail("write_file requires 'content'".into()))?;
             let path = sanitize_rel_path(raw_path, false).map_err(|e| fail(e.into()))?;
-            let before = match ws.read_file(&path, READ_FILE_BYTES_MAX) {
-                Ok(b) => String::from_utf8(b).unwrap_or_default(),
-                Err(FsError::NotFound) => String::new(),
+            let (pre_sha256, before) = match ws.read_file(&path, READ_FILE_BYTES_MAX) {
+                Ok(b) => {
+                    let pre = crate::sha256::digest(&b);
+                    (Some(pre), String::from_utf8(b).unwrap_or_default())
+                }
+                Err(FsError::NotFound) => (None, String::new()),
                 Err(e) => return Err(fail(format!("{}: {:?}", path, e))),
             };
+            let intended_sha256 = crate::sha256::digest(content.as_bytes());
             let proposal = ApprovalProposal {
                 tool_name: "write_file".into(),
                 target: path.clone(),
@@ -642,6 +663,10 @@ pub fn prepare_mutating_tool_call(
                 tool_name: "write_file".into(),
                 effect_label: make_effect_label("write_file", &path),
                 target: path.clone(),
+                check: PendingTargetCheck::File {
+                    pre_sha256,
+                    intended_sha256,
+                },
                 action: MutatingAction::WriteFile { path, content: content.to_string() },
             })
         }
@@ -662,10 +687,12 @@ pub fn prepare_mutating_tool_call(
             let bytes = ws
                 .read_file(&path, READ_FILE_BYTES_MAX)
                 .map_err(|e| fail(format!("{}: {:?}", path, e)))?;
+            let pre_sha256 = Some(crate::sha256::digest(&bytes));
             let before = core::str::from_utf8(&bytes)
                 .map_err(|_| fail(format!("{}: file is not UTF-8", path)))?;
             let after = diff::apply_exact_edit(before, old_text, new_text)
                 .map_err(|why| fail(format!("{}: {}", path, why)))?;
+            let intended_sha256 = crate::sha256::digest(after.as_bytes());
             let proposal = ApprovalProposal {
                 tool_name: "edit_file".into(),
                 target: path.clone(),
@@ -678,6 +705,10 @@ pub fn prepare_mutating_tool_call(
                 tool_name: "edit_file".into(),
                 effect_label: make_effect_label("edit_file", &path),
                 target: path.clone(),
+                check: PendingTargetCheck::File {
+                    pre_sha256,
+                    intended_sha256,
+                },
                 action: MutatingAction::EditFile {
                     path,
                     before_len: before.len(),
@@ -691,6 +722,14 @@ pub fn prepare_mutating_tool_call(
                 .and_then(JsonValue::as_str)
                 .ok_or_else(|| fail("make_dir requires 'path'".into()))?;
             let path = sanitize_rel_path(raw_path, false).map_err(|e| fail(e.into()))?;
+            let existed_before = match ws.list_dir(&path) {
+                Ok(_) => true,
+                Err(FsError::NotFound) => false,
+                Err(FsError::NotDirectory) => {
+                    return Err(fail(format!("{}: path already exists as a file", path)));
+                }
+                Err(_) => false,
+            };
             let proposal = ApprovalProposal {
                 tool_name: "make_dir".into(),
                 target: path.clone(),
@@ -703,6 +742,7 @@ pub fn prepare_mutating_tool_call(
                 tool_name: "make_dir".into(),
                 effect_label: make_effect_label("make_dir", &path),
                 target: path.clone(),
+                check: PendingTargetCheck::Directory { existed_before },
                 action: MutatingAction::MakeDir { path },
             })
         }
@@ -733,6 +773,7 @@ pub fn prepare_mutating_tool_call(
                 tool_name: "run_command".into(),
                 effect_label: make_effect_label("run_command", cmd),
                 target: cmd.to_string(),
+                check: PendingTargetCheck::External,
                 action: MutatingAction::RunCommand { cmd: cmd.to_string() },
             })
         }
@@ -766,6 +807,7 @@ pub fn prepare_mutating_tool_call(
                 tool_name: other.to_string(),
                 effect_label: make_effect_label(other, &mcp.raw_tool_name),
                 target: mcp.server_url.clone(),
+                check: PendingTargetCheck::External,
                 action: MutatingAction::McpMutating {
                     server: srv,
                     raw_tool_name: mcp.raw_tool_name.clone(),
