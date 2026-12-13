@@ -612,6 +612,7 @@ fn a733_pcie_disjoint_device_pages_and_normal_blocks() {
 struct Endpoint {
     state: u16, attempts: usize, fail: usize, active: bool, ready: bool,
     moved: bool, lost: bool, writes: Vec<u16>, ignore: bool,
+    register: Option<(u32, u32)>, reads: Vec<u32>, observed: Option<(u32, u32)>,
 }
 impl Endpoint {
     fn step(&mut self) -> Option<()> {
@@ -639,6 +640,7 @@ impl a733_pcie::Read for Endpoint {
     }
 }
 impl a733_pcie::Endpoint for Endpoint {
+    fn observed(&mut self, state: &a733_pcie::Status) { self.observed = Some((state.cc, state.csts)); }
     fn command(&mut self, word: u16) -> Option<()> {
         self.step()?;
         self.writes.push(word);
@@ -648,10 +650,41 @@ impl a733_pcie::Endpoint for Endpoint {
     fn nvme(&mut self, offset: u32) -> Option<u32> {
         self.step()?;
         assert_eq!(self.state, 0x502);
+        self.reads.push(offset);
+        if let Some((at, value)) = self.register { if at == offset { return Some(value); } }
         Some(match offset {
-            8 => 0x10400, 0x14 => self.active as u32, 0x1c => self.ready as u32,
+            0 => 0x0401_03ff, 8 => 0x10400, 0x14 => self.active as u32, 0x1c => self.ready as u32,
             _ => panic!("BAR {offset:#x}"),
         })
+    }
+}
+
+#[test]
+fn a733_pcie_reads_the_parked_firmware_status_before_refusing_a_live_controller() {
+    let blob = pcie_tree(1, "");
+    let host = a733_pcie::bind(&Tree::open(&blob).unwrap()).unwrap();
+    let device = host.retained(&mut Retained::default()).unwrap();
+    let new = || Endpoint { state: device.command, ..Default::default() };
+    for ready in [true, false] {
+        let mut active = Endpoint { register: Some((0x14, 0x460001)), ready, ..new() };
+        assert!(device.park(&mut active).is_none());
+        assert_eq!(active.observed, Some((0x460001, ready as u32)));
+        assert_eq!(active.reads, [8, 0, 0x14, 0x1c]);
+        assert_eq!(active.writes, [0x502]);
+        assert!(a733_pcie::transition(&mut active, 0x506).is_none());
+        assert_eq!(active.writes, [0x502]);
+    }
+    for (at, value) in [(8, 0), (8, u32::MAX), (0, 0), (0, u32::MAX), (0x14, u32::MAX), (0x1c, u32::MAX)] {
+        let mut broken = Endpoint { register: Some((at, value)), ..new() };
+        assert!(device.park(&mut broken).is_none());
+        assert_eq!(broken.observed, None);
+        assert_eq!(broken.reads.last(), Some(&at));
+    }
+    for register in [(0x1c, 2), (0x1c, 4), (0x1c, 8), (0x14, 1 << 14), (0x14, 2 << 14)] {
+        let mut busy = Endpoint { register: Some(register), ..new() };
+        assert!(device.park(&mut busy).is_none());
+        assert!(busy.observed.is_some());
+        assert_eq!(busy.writes, [0x502]);
     }
 }
 

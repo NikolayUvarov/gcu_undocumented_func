@@ -34,6 +34,9 @@ impl host::Endpoint for Access {
         platform::retained_command(word).map_err(|e| self.fault = e).ok()
     }
     fn nvme(&mut self, offset: u32) -> Option<u32> { self.load(host::BAR + offset) }
+    fn observed(&mut self, state: &host::Status) {
+        let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: A733 PCIE VS {:#X} CAP.LO {:#X} CC {:#X} CSTS {:#X}\r", state.version, state.cap_low, state.cc, state.csts);
+    }
 }
 
 // Called once after cpu::prepare and before the boot-services pages enter the frame pool.
