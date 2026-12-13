@@ -1,6 +1,6 @@
 # 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
 
-**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-13: W1–W3 done on the phone — SMEM/RPM probed, firmware staged on LEG9, Soter TEE booted with read-only RPMB, verifier TA authenticated and started the modem in `mob42-pil4` with `RMB_MBA_STATUS 0x3F` and SMEM GLINK/SMP2P items created by the modem; W4–W8 next) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-13: W1–W6 proven live on the real POCO C40 from our U-Boot with zero Linux — RPM-SMD 9 votes incl. IPA clock, TEE+PIL modem auth, SMEM/SMP2P/GLINK/QRTR, RMTFS RAM-only, SERVLOC, TFTP 4,041,588 B `wlanmdsp.mbn`, and WLFW `IND_REGISTER` -> `MSA_INFO` -> `MSA_READY_IND(0x2b)` -> `MSA_READY` -> `CAP` -> `BDF_DOWNLOAD` (`bdwlan.bin`) -> `CAL_REPORT(0x26)` -> `PIN_CONNECT_RESULT_IND(0x2c)` -> **`FW_READY_IND(0x21)`** in run `20261213T193047Z-mob41-w6b-calreport`; W7–W8 in MIND next) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -142,6 +142,7 @@ Requests to KRN, NET and DRV are sent when their stage is next, not before: W3's
 - [x] W1 built: `u-boot.bin` 593368 bytes, SHA-256 `fa4058f1…5e892950` (Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0, recorded in build.sh); in QEMU with the made-up SMEM, the screen shows version 12, the `$TOC` with both partitions and their items, socinfo id 494, and the RPM's table absent (the window reads all ones there). Evidence for QEMU only (MC-12.1).
 - [x] W1 on the phone: the `WCN:` lines in U-Boot's console fetched over USB (run mob41-wcn1, below).
 - [x] W3's gate (G1, the TEE) passed on the phone (`mob42-pil4`, 100005-MOB-0042): Soter boots from U-Boot with read-only RPMB, the verifier TA authenticates and starts the modem (`RMB_MBA_STATUS 0x3F`), and the modem populates SMEM GLINK/SMP2P items; the native path continues into W4–W8 (W1b normal-world RMB self-auth is no longer needed as a fallback).
+- [x] W4–W6 passed live on the phone (`20261213T193047Z-mob41-w6b-calreport`, below): Gate G2 cleared — RPM-SMD votes, GLINK/SMP2P/QRTR, RAM-only RMTFS, Service Locator, TFTP `wlanmdsp.mbn`, and WLFW (`0x45`) reach **`FW_READY_IND (0x21)`** with zero modem crashes and clean return to stock fastboot. Evidence for this phone and stock firmware only (MC-12.1).
 
 ## Related
 
@@ -188,3 +189,22 @@ Requests to KRN, NET and DRV are sent when their stage is next, not before: W3's
 **W7, the host driver:** copy engines at 0x2C800000 with SPI 160–171, HTC, HTT, WMI-TLV (WCN3990 firmware WLAN.HL.3.4.2); a station profile for a firmware that scans and keeps peers and keys (NET).
 
 **W8, then Effector:** `improve` reaches the MIND Hub server; then a phone volume with `data/effector` configuration and a `netpolicy` line for the Wi-Fi card, and the agent joining hesere as the boards' cards joined (800-LNK-0055, 0057).
+
+## Progress (2026-12-13, evening): W4, W5 and W6 proven live on the POCO C40 (`FW_READY_IND`)
+
+Implemented W4–W6 bring-up in `tools/jr510_uboot/files/board/jlq/jr510/mind_wcn.c` (`mind_wcn rpm-vote` and `mind_wcn serve`) and verified end-to-end on the real POCO C40 (`frost`, stock MIUI V13.0.17.0.RGFRUXM firmware, U-Boot `a4bacd0b58f72fec…`, run `20261213T193047Z-mob41-w6b-calreport`; preceding milestones `20261213T191233Z-mob41-w5j-wlfw`, `20261213T192439Z-mob41-w5l-wlfw`, `20261213T192813Z-mob41-w6-fwready`; clean return to stock fastboot on every run):
+
+- **W4 (RPM-SMD, `mind_wcn rpm-vote`):** `glink-rpm` on `0x245F0000` (`ap2r`/`r2ap` only; `mp2r`/`r2mp`/`pm2r`/`r2pm` are XPU-protected to modem and fault on AP read) opens `rpm_requests` (`lcid=1, rcid=1, feat=0x0`). All 9 votes return 20-byte OK: `rwcx` 0 (`swen=1, vlvl=256`), `rwmx` 0 (`swen=1, vlvl=256`), `clk1` 1 SNOC (`200000 KHz`), `clk1` 0 CNOC (`75000 KHz`), **`ipa\0` 0 IPA core clock (`150000 KHz`)**, `ldoa` 8 (`640000 uV`), `ldoa` 16 (`1800000 uV`), `ldoa` 17 (`1304000 uV`), `ldoa` 23 (`3000000 uV`).
+- **W5 (SMEM/SMP2P/GLINK/QRTR/RMTFS/SERVLOC/TFTP):**
+  - **Mandatory IPA boot dependency discovered live:** without RPM `"ipa\0"` `150000 KHz` + SMP2P AP->MPSS (item `428`) entry `"ipa" = 0x1`, the modem's `ipa_dl` task starves and hits `dog_hb` `ERR_FATAL` (read from SMEM item `611`) before RCINIT finishes. With them, `SMP2P 435` reports `slave-kernel = 0x6` (`ERR_READY | PROXY_UNVOTE`, no `ERR_FATAL`), `ipa = 0x2`, `wlan = 0x0`, and SMEM item `611` is empty.
+  - **RAM-only `rmtfs` (`svc=14`, `inst=0x1`):** serves staged EFS copies from DRAM (`0xB3500000`, DMA buffer `0xB4000000`, absolute `data_phy_addr` in `RW_IOVEC`), never writing eMMC. All 35+ modem QMI services come up live (`SERVREG_NOTIF 0x42`, `SSCTL 0x2b`, `WDS 1`, `DMS 2`, `NAS 3`, `QOS 4`, `WMS 5`, `AUTH 7`, `AT 8`, `VOICE 9`, `CAT 10`, `UIM 11`, `PBM 12`, `LOC 16`, `PDC 49`, etc.).
+  - **Service Locator (`0x40`) + TFTP (`4096`):** modem queries `"tms/pdr_enabled"` and `"kernel/elf_loader"` (`msm/modem/wlan_pd`), probes TFTP with `WRQ "/readwrite/server_check.txt"` (5 B), then pulls **`RRQ "/readonly/vendor/firmware_mnt/image/wlanmdsp.mbn"`** (`blksize=7680`, 527 blocks, 4,041,588 B) in < 1 s once `QRTR RESUME_TX` carries `{dst_node, dst_port}`. `SERVREG_NOTIF "msm/modem/wlan_pd"` transitions to `0x1FFFFFFF` (`UP`) and `QRTR NEW_SERVER svc=69(0x45) inst=0x1` (`WLFW`) appears.
+- **W6 (WLFW QMI `0x45` live to `FW_READY_IND`):**
+  - `IND_REGISTER (0x20)` with WCN3990 TLVs `0x10`/`0x13`/`0x14`/`0x15` (`client_id=0x4B4E454C`)/`0x18` -> `QMI_RESULT_SUCCESS`.
+  - `MSA_INFO (0x2d)` (`0x88700000 + 0x200000`) -> `SUCCESS`, TLV `0x03` returns 2 regions: `0x88700000+0x10000` (`secure_flag=1`) and `0x88710000+0x1f0000` (`secure_flag=0`).
+  - `MSA_READY_IND (0x2b)` received; `MSA_READY (0x2e)` -> `SUCCESS`.
+  - `CAP (0x24)` -> `SUCCESS`: `chip_id=0x0120`, `chip_family=0x4007`, `soc_id=0x40670000`, `fw_version=0x342f0064`, build `"2022-07-30 22:01"`, `"QC_IMAGE_VERSION_STRING=WLAN.HL.3.4.2.c4-00100-QCAHLSWMTPLZ-1"`, TLV `0x11` (`board_info`) absent -> `bdwlan.bin`.
+  - `BDF_DOWNLOAD (0x25)` (26,328 B `bdwlan.bin` in 5 segments of <= 6144 B, TLV `0x15` `bdf_type` = `u8(0)`) -> `SUCCESS` on all 5 segments.
+  - `CAL_REPORT (0x26)` (`meta_data_len=0`) -> `SUCCESS`, followed by `PIN_CONNECT_RESULT_IND (0x2c)` (`pwr=0, phy_io=0x822b`) and **`FW_READY_IND (0x21)`**!
+- **Backup completed before EFS staging:** read-only `mind_emmc_ro` dumped and SHA-256 verified `gpt`, `bkgpt`, `modemst1`, `modemst2`, `fsg`, `fsc`, `persist`, `persistbak`, and partition table to `~/.local/share/mind-bench/poco/efs-backup/20261213T181808Z/` and `/mnt/d/mind-wt/poco-efs-backup/20261213T181808Z/` (never committed).
+- **Evidence scope (MC-12.1/12.2):** observed in U-Boot on this POCO C40 with stock MIUI V13.0.17.0.RGFRUXM firmware; MIND ring-3 `wcn_wifi` (`100005-MOB-0045`) and `WLAN_CFG`/`WLAN_MODE`/CE/HTC/WMI/HTT bring-up (W7–W8) remain next.
