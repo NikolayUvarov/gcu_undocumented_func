@@ -191,15 +191,24 @@ for each program is one hour and 64 MiB, shared by its rules.
   Rust parser and keeps the HTTPS endpoint, address, TLS name, pins and
   restart interval. It names this trial `mind-a733-live`, gives the agent
   one TCP destination and installs [the test policy](live.policy) with
-  `agent on`. After matching the new ID on the cable and activating
-  it on the server, check health, ring and boot logs, screenshots and
-  reboot. The one-shot has already been consumed, so reboot returns to
+  `agent on`. The gateway parser checks the policy before packaging and
+  rejects missing, disabled or additional permissions. Match a new ID
+  on the cable before activation. Check health, the ring log, screenshot
+  and reboot. A saved boot log requires a log volume. On Live, collect
+  `ring` early to see the boot messages. The one-shot is consumed, so reboot returns to
   Ubuntu. The image omits remote-update. The policy grants no file
   transfers, service changes, scripts or updates. No adjacent token,
   ID, policy or journal is imported. Do not supply credentials in the URL.
 
 The packager reads the settings back from the final ISO and records their
 hashes with the actual slot A binaries. Use the trusted cable to check UTC
-before TLS on a board without a clock. Live identity and audit state
-are in RAM. Verify the current ID on every boot. Packaging alone does
-not establish command delivery or persistence. Keep the trial ISO private.
+before TLS on a board without a clock. Keep the trial ISO private.
+
+On a repeat test of the same board, preserve its verified owner ID in
+`data/effector/agent_id` on the assigned target only. Before restaging,
+match the physical board, endpoint and prior ID and drain operations.
+Never copy this file from another board or put it in a shared ISO.
+The session journal and audit are volatile even with an owner ID.
+Without that file the next Live boot needs a new enrollment. Verify
+readiness and an actual operation on every boot. See the
+[repeat boot result](../../docs/boards/orangepi4pro-a733-bringup.md#trial-14-with-the-same-agent-on-the-same-board).
