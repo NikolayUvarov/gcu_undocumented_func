@@ -224,13 +224,23 @@ static int touch_id(void)
 /* Called by ft_board_setup: ssi1 and the GPIO block "okay", with ssi1's input clock, after a set-up that held. */
 void mind_touch_fixup(void *blob)
 {
-	int spi = fdt_path_offset(blob, "/spi@34102000"), gpio = fdt_path_offset(blob, "/gpio@3450d000");
+	int node, ret;
 
-	if (!touch_hz || spi < 0 || gpio < 0)
+	if (!touch_hz)
 		return;
-	fdt_setprop_u32(blob, spi, "clock-frequency", touch_hz);
-	fdt_setprop_string(blob, spi, "status", "okay");
-	fdt_setprop_string(blob, gpio, "status", "okay");
+	/* Each offset looked up after the write before it: a property that changes size moves the nodes after it. */
+	node = fdt_path_offset(blob, "/gpio@3450d000");
+	ret = node < 0 ? node : fdt_setprop_string(blob, node, "status", "okay");
+	node = fdt_path_offset(blob, "/spi@34102000");
+	if (!ret)
+		ret = node < 0 ? node : fdt_setprop_u32(blob, node, "clock-frequency", touch_hz);
+	node = fdt_path_offset(blob, "/spi@34102000");
+	if (!ret)
+		ret = node < 0 ? node : fdt_setprop_string(blob, node, "status", "okay");
+	if (ret)
+		printf("MIND touch: the OS's tree lacks ssi1 or the GPIO block: %d\n", ret);
+	else
+		printf("MIND touch: the OS's tree offers ssi1 at %lu Hz and the GPIO block\n", touch_hz);
 }
 
 static int do_mind_touch(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
