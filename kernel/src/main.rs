@@ -175,6 +175,7 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
         firmware::device_tree(info.device_tree);
         frames::init(core::slice::from_raw_parts(info.memory_map, info.memory_map_len));
         cpu::prepare(info).expect("CPU state");
+        #[cfg(all(feature = "contained-read-test", target_arch = "aarch64"))] platform::contained_test(); // 205-KRN-0376
         // The firmware's boot-services memory, now that the tables and vectors are the kernel's: all but what the kernel
         // still reads, the boot CPU's stack among it, before init's root quota is the pool's size (100004-KRN-0301).
         #[cfg(target_arch = "aarch64")] {

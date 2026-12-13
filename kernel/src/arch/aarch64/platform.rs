@@ -42,6 +42,41 @@ pub fn kernel_owns_bits(at: u64, mask: u32) -> bool {
     let (led, pin) = (board::get(&board::STATUS_LED) as u64, board::get(&board::STATUS_PIN));
     if led == 0 || at < led || at >= led + 0x24 { kernel_owns(at, at + 4) } else { mask & crate::nodes::sunxi_pin_bits((at - led) as usize, pin) != 0 }
 }
+// A 32-bit device read that an abort or an SError does not take down (205-KRN-0376): x0 the address, then the word, x1 0,
+// or 1 after a synchronous abort at the load, 2 after an SError taken in the window, x2 its syndrome (resume_at writes it).
+core::arch::global_asm!(r#"
+    .global contained_read_word, contained_load, contained_window, contained_window_end, contained_abort, contained_serror
+contained_read_word: mov x1, #0; mov x2, #0
+contained_load: ldr w0, [x0]; dsb sy; isb
+contained_window: msr daifclr, #4; isb; msr daifset, #4
+contained_window_end: ret
+contained_abort: mov x0, #0; mov x1, #1; b contained_window
+contained_serror: msr daifset, #4; mov x0, #0; mov x1, #2; ret
+"#);
+unsafe extern "C" { static contained_load: u8; static contained_window: u8; static contained_window_end: u8; static contained_abort: u8; static contained_serror: u8; }
+/// The word at `at` (device memory, after cpu::prepare), or the fault's kind (1 an abort, 2 an SError) and syndrome.
+#[allow(dead_code)] // its first user is 205-KRN-0375's PCIe probe
+pub fn read_contained(at: usize) -> Result<u32, (u64, u64)> {
+    let (value, kind, syndrome): (u64, u64, u64);
+    unsafe { core::arch::asm!("bl contained_read_word", inout("x0") at as u64 => value, out("x1") kind, out("x2") syndrome, out("x30") _); }
+    if kind == 0 { Ok(value as u32) } else { Err((kind, syndrome)) }
+}
+/// Where a kernel fault at `pc` resumes if it is the contained read's: its load's abort, or an SError in its window.
+pub fn contained_resume(pc: u64) -> Option<u64> {
+    let at = |label: &u8| label as *const u8 as u64;
+    unsafe { if pc == at(&contained_load) { Some(at(&contained_abort)) } else if (at(&contained_window)..=at(&contained_window_end)).contains(&pc) { Some(at(&contained_serror)) } else { None } }
+}
+// Test kernel only: a register of QEMU virt's PL011 and the hole after it, through the contained read (205-KRN-0376).
+#[cfg(feature = "contained-read-test")]
+pub fn contained_test() {
+    use core::fmt::Write;
+    for at in [0x0900_0FE0usize, 0x0900_1000] {
+        let _ = match read_contained(at) {
+            Ok(word) => writeln!(crate::PanicSerial, "MIND CORE KERNEL: CONTAINED READ TEST AT {:#X}: {:#010X}\r", at, word),
+            Err((kind, esr)) => writeln!(crate::PanicSerial, "MIND CORE KERNEL: CONTAINED READ TEST AT {:#X}: {} (ESR {:#X})\r", at, if kind == 1 { "SYNCHRONOUS ABORT" } else { "SERROR" }, esr),
+        };
+    }
+}
 /// Whether a node's line `n` is one the kernel can bind: a device line, SPI 0..15 (line n is interrupt 32 + n).
 pub fn node_line(line: u32) -> bool { (line as usize) < super::context::MSI_FIRST }
 /// Whether devices see what the caches hold; a device tree with no `dma-coherent` says no (100004-KRN-0304).
