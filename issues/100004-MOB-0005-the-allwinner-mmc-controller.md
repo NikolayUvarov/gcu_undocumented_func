@@ -114,7 +114,7 @@ Written from these descriptions; no code is taken, so THIRD_PARTY.md is unchange
 
 **Not done, not tested:**
 - **A run on a board:** `init` does not start the driver yet (below).
-- **The H5's eMMC:** its sequence (CMD1, the EXT_CSD, eight lines) is not written; the driver refuses the `-emmc` controllers.
+- **The H5's eMMC:** identified and read only since 2026-12-13 (below); eight lines, CMD6 and any write not done.
 - **IDMAC:** not used; PIO costs the CPU's time for each word.
 - **Card detection:** the slot's CD pin is a GPIO (PF6 on the Zero 3), and no pin service reads it here. A card taken out shows as failed requests; a card put back is not found again until the driver restarts.
 - **Never used:** SDIO (the H5's mmc1, its Wi-Fi), UHS speeds and 1.8 V, the card's cache, ACMD23, CMD13 between requests.
@@ -176,6 +176,31 @@ The driver needs no ABI call that does not exist: one node's registers (`PLATFOR
   - the same on the H5;
   - a release taken up from a slot: these cards have no slots;
   - the H5's eMMC.
+
+## The H5's eMMC, read only (2026-12-13)
+
+**Made:** `sunxi_mmc/src/emmc.rs`, the `-emmc` controllers' path (`allwinner,sun50i-h5-emmc`, `allwinner,sun50i-a64-emmc`).
+- **Read-only, whatever the arguments:** the eMMC may hold the vendor's system. Every command passes `emmc::Guard`, which lets through only CMD0 (argument 0), CMD1, CMD2, CMD3, CMD7, CMD8 (512 bytes read), CMD9, CMD13, CMD16, CMD17 and CMD18, and never data towards the device. No CMD6, so one data line and the legacy timing; no CMD24/25, erase, lock or partition setting. The service answers every write `range`.
+- **What U-Boot left:** read before any write, with GCTRL and TMOUT. The controller is not driven, and nothing written to it, when TMOUT reads 0 (its reset value is 0xFFFFFF40: the registers read as zeros), or when NTSR's bit 31 is clear. U-Boot sets that bit with the module clock on the H5 (`CONFIG_MMC_SUNXI_HAS_NEW_MODE`), and its probe of every MMC node sets 24 MHz; the H5's mmc1 read NTSR 0x81710000 after U-Boot (100004-MOB-0015). The clock controller stays init's.
+- **The sequence:** the controller reset, DAT0 not masked (Linux's `sun50i_a64_emmc_cfg`), one line at 400 kHz or less; CMD0, CMD1 with 2.7-3.6 V and sector mode every 10 ms within 2 s, CMD2, CMD3 giving RCA 1, CMD9, CMD7, CMD8 (the EXT_CSD), CMD16; then half U-Boot's module clock (26 MHz from 52, 12 MHz from 24).
+- **The size:** SEC_COUNT for a sector-mode device, the CSD for a byte-mode one.
+- **The log:** the controller's state, one identity line (the CID's name, manufacturer, OEM, package, revision, serial and date; sectors and MiB; the EXT_CSD's revision, device type, boot and RPMB partitions, PARTITION_CONFIG), sector 0's MBR entries or, behind a protective MBR, sector 1's GPT header, and whether sector 16 holds an Allwinner boot program (`eGON.BT0`).
+
+**Tested** (LEG9's WSL2): `tests/sunxi_emmc_host.rs`, 13 tests against a model of the controller and an eMMC left as U-Boot leaves them (eight lines, its module clock). They cover:
+- the sequence, its clocks and its one line;
+- the CID's and the EXT_CSD's decoding;
+- reads by sector and by byte address;
+- that no command that writes reaches the model, the guard's refusals of every other command, and nothing ever written into the FIFO or the reset line;
+- the deadlines: never ready, no device, a reset that never ends, a stuck read;
+- a locked device and a size of 0 refused;
+- the rule on what U-Boot left;
+- the first sectors' tables.
+
+Each check was seen failing under a mutation of its code. None of this is evidence for the board (MC-12.1).
+
+**Not done:**
+- `init` starts no instance on the eMMC's node (asked of `KRN`);
+- nothing has run on the H5.
 
 ## Related
 
