@@ -1,6 +1,6 @@
 # 205-KRN-0375 — The A733's PCIe as the firmware left it: configuration reads checked, and the one NVMe on the kernel's PCI path
 
-**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** open · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-13, MOB candidate on `codex/205-KRN-0375-a733-retained-pcie`, KRN review and board run pending) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -46,6 +46,39 @@ As MOB's request sets it out. No system-call change.
   - with the SSD removed, the Live shell and the cable still work.
 
   Host tests are not evidence of the board (MC-12.1).
+
+## Candidate for kernel review, 2026-12-13
+
+The candidate includes 205-KRN-0376 at 87c8d589b. The EDK2 reference is
+[SunxiPcieDxe](https://github.com/by-ai-for-ai/edk2-a733/blob/408c9cb091d0aa991b78a20cc8162b4ace385a4d/Platform/OrangePi/OrangePi4ProPkg/Drivers/SunxiPcieDxe/SunxiPcieDxe.c).
+The [vendor CCU definitions](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c)
+and the tree name the PCIe AUX and AXI clocks and two resets.
+
+- The ARM64 kernel checks the identity map after installing the vectors.
+  A RAM page anywhere in a containing 2 MiB block, firmware or reserved
+  memory, a competing device page, ECAM or a coherent tree refuses the probe.
+  The CCU's three registers are checked first. No PHY, power, clock, DBI,
+  translation or BAR writes. The platform-node path cannot lend the PCIe
+  ranges or change these clock registers.
+- Only the fixed CFG0 Command low half changes, with zero in Status. A
+  marked store has the same abort recovery and SError window as the load.
+  The test kernel exercises the store at QEMU virt's unassigned page.
+  A late asynchronous error outside that window remains a kernel fault.
+- The kernel parks bus mastering, masks INTx and checks readback. It
+  refuses live firmware queues (CC.EN or CSTS.RDY), fatal status and
+  inaccessible registers. On a refused handoff the boot-services ranges
+  remain outside the frame pool. An enabled controller needs a separate
+  firmware shutdown agreement. No reset or media operation is attempted.
+- Only 10ec:5765, class 010802 at 01:00.0, retained 16 KiB BAR0 at
+  0x22100000, reaches the existing PCI grant path. Recheck the address and
+  idle state before rearming DMA. No MSI or line. The existing driver
+  polls and owns the queues in its private 128 KiB DMA region. On this
+  noncoherent path the kernel cleans and invalidates before uncached
+  mapping. This assumes identity DMA and makes no IOMMU isolation claim.
+- Use the 205-KRN-0350 read-only default, with neither write word present.
+  No client for VFS or blockstore. The board trial still needs a firmware
+  ID, exact image ID, serial log, GPT header read comparison and an
+  absent-device run. No change to the Linux installations or boot state.
 
 ## Related
 

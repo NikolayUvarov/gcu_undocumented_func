@@ -140,6 +140,8 @@ def main():
     require(output, "MIND CORE KERNEL: CONTAINED READ TEST AT 0x9000FE0: 0x00000011")
     found = re.search(r"MIND CORE KERNEL: CONTAINED READ TEST AT 0x9001000: SYNCHRONOUS ABORT \(ESR (0x[0-9A-F]+)\)", output)
     assert found and int(found[1], 16) >> 26 == 0x25, output[-3000:]
+    store = re.search(r"MIND CORE KERNEL: CONTAINED STORE TEST AT 0x9001000: 1 ESR (0x[0-9A-F]+)", output)
+    assert store and int(store[1], 16) >> 26 == 0x25 and int(store[1], 16) & 0x40, output[-3000:]
     assert "KERNEL PANIC" not in output and "KERNEL EXCEPTION" not in output, output[-3000:]
     print(f"PASS: aarch64 contained read: the PL011's ID register reads 0x11, the hole after it ends in a synchronous abort "
           f"(ESR {found[1]}) that resumes as an error, and the boot reaches [INIT] READY", flush=True)
