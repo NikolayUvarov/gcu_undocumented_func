@@ -16723,6 +16723,388 @@ def download_runs(vm, release, port, big, small, cut, rules):
     release_metadata_check(vm)
 
 
+def mbuild_check(args, disk):
+    """650-DEV-0014 (stage 2 of main task 650): on-target build without a native compiler (`mbuild` + `tools/mbuildd`)
+    installed solely through MIND Core's self-update (`351`) trial boot with last-known-good. Starts both a TLS Smart
+    Git server and `tools/mbuildd` on the host before QEMU boots (zero manual host steps during the run):
+      1. `updater` first refuses a pre-seeded tampered/unsigned release channel (`Signature`, MC-9.2).
+      2. Inside MIND Core QEMU, `mgit clone` checks out the `uptime` crate tree into `data/src`; the target deletes
+         `NOTES.md`, adds `uptime/src/banner.rs`, and edits `uptime/src/main.rs` on disk; `mbuild status data/src` and
+         `mbuild diff data/src` report the exact working-tree digests and unified diff.
+      3. Plain `http://`, unpinned `--server`, wrong SPKI `--pin` (MC-11.6), and unauthorized token (MC-10.3) are all
+         refused on the target.
+      4. `mbuild setup` seals the auth token in `keystore` (`SLOT_SECRETS`) and saves the pinned server in `SLOT_OWN`;
+         `mbuild submit data/src --wait` triggers a real host `cargo build --release` of the modified `uptime` crate,
+         signs `MANIFEST` (`350`) + `channels/stable` + `timestamps/stable` (`351`) as release 6, and returns `ready`.
+      5. `update check`, `update fetch`, and `update apply` stage release 6 in slot B and reboot into a trial boot;
+         `init` and `updater` confirm slot B, and running `uptime` live outputs the target-edited banner."""
+    if not raw_tools() or not shutil.which("openssl"):
+        print("SKIP: mbuild suite needs mkfs.fat, fsck.fat, mtools and openssl", flush=True)
+        return
+    import types
+    temp = Path(tempfile.mkdtemp(prefix="mind-mbuild-"))
+    arch = args.arch
+    out_base = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir()))
+    mbuildd_target = out_base / "mind-mbuildd-target"
+    uptime_cache = out_base / f"mind-mbuild-uptime-cache-{arch}"
+    build_env = {**os.environ, "CARGO_BUILD_JOBS": os.environ.get("CARGO_BUILD_JOBS", "6")}
+    subprocess.run(
+        ["cargo", "build", "--quiet", "--release", "--manifest-path", str(ROOT / "tools/mbuildd/Cargo.toml"), "--target-dir", str(mbuildd_target)],
+        check=True,
+        env=build_env,
+    )
+    mbuildd_bin = str(mbuildd_target / "release" / "mbuildd")
+
+    certificates = temp / "tls"
+    certificates.mkdir()
+    _certificates(certificates)
+    pin = _spki_pin(certificates / "server.pem")
+
+    rogue_certs = temp / "rogue_tls"
+    rogue_certs.mkdir()
+    _certificates(rogue_certs)
+    wrong_pin = _spki_pin(rogue_certs / "server.pem")
+    assert wrong_pin != pin
+
+    # 1. Create the Git repository holding `rust-toolchain.toml`, `NOTES.md`, and the real `uptime/` crate.
+    git_repo = temp / "git_repo"
+    (git_repo / "uptime" / "src").mkdir(parents=True)
+    (git_repo / "uptime" / ".cargo").mkdir(parents=True)
+    shutil.copyfile(ROOT / "rust-toolchain.toml", git_repo / "rust-toolchain.toml")
+    (git_repo / "NOTES.md").write_text("placeholder note removed on target\n")
+    for rel in ("Cargo.toml", "Cargo.lock", "linker.ld", ".cargo/config.toml", "src/main.rs"):
+        shutil.copyfile(ROOT / "uptime" / rel, git_repo / "uptime" / rel)
+    for git_args in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.email", "stub@mind.test"],
+        ["config", "user.name", "MIND Stub"],
+        ["add", "."],
+        ["commit", "-q", "-m", "pinned uptime crate"],
+    ):
+        subprocess.run(["git", "-C", str(git_repo), *git_args], check=True)
+    base_commit = subprocess.run(
+        ["git", "-C", str(git_repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    git_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    git_ctx.load_cert_chain(certificates / "server.pem", certificates / "server.key")
+    git_server = git_smart_stub.SmartGitServer(
+        ("127.0.0.1", 0),
+        git_smart_stub.SmartGitHandler,
+        types.SimpleNamespace(root=git_repo, c2=base_commit, close=lambda: None),
+    )
+    git_port = git_server.server_address[1]
+    git_server.socket = git_ctx.wrap_socket(git_server.socket, server_side=True)
+    threading.Thread(target=git_server.serve_forever, daemon=True).start()
+
+    # 2. Build base release 5 volume (including test CA in tlsroots.pem so `mgit clone` verifies `git_server`).
+    volume5 = temp / "release5"
+    (volume5 / "EFI/BOOT").mkdir(parents=True)
+    for name in [*(p.name for p in (ROOT / IMAGE).glob("*.elf")), BOOT_EFI]:
+        shutil.copyfile(ROOT / IMAGE / name, volume5 / name)
+    _roots_with_test_ca(certificates, volume5)
+    sign_manifest.sign_volume(volume5, version=5)
+
+    releases_dir = temp / "releases"
+    release_tool.publish(release_tool.stage(5, temp / "staged5", {arch: volume5}), releases_dir)
+    kept5 = (releases_dir / "channels/stable").read_bytes()
+    keys_cur = (releases_dir / "keys/current").read_bytes()
+
+    # Pre-seed an unsigned/forged version-6 channel on `releases_dir` before booting QEMU so `updater` refuses it first;
+    # when `mbuild submit` runs on the target, `mbuildd` replaces it with the authentic signed release 6!
+    forged_body = release_tool.channel_bytes(
+        "stable", 6, 1, "2099-01-01T00:00:00Z", {arch: hashlib.sha256((volume5 / "MANIFEST").read_bytes()).hexdigest()}
+    )
+    valid_chan6 = forged_body + release_tool.signature_lines(forged_body, [release_tool.TEST_RELEASE_SEED])
+    sig_pos = valid_chan6.rindex(b" ") + 1
+    forged_chan6 = (
+        valid_chan6[:sig_pos]
+        + (b"1" if valid_chan6[sig_pos : sig_pos + 1] == b"0" else b"0")
+        + valid_chan6[sig_pos + 1 :]
+    )
+    serve_channel(releases_dir, forged_chan6)
+
+    # 3. Start `tools/mbuildd` on the host with a real Cargo builder script that compiles the target-edited `uptime` crate.
+    good_token = "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0"
+    bad_token = "1111111111111111111111111111111111111111111111111111111111111111"
+    server_token_file = temp / "server_token.txt"
+    server_token_file.write_text(good_token + "\n")
+
+    builder_script = temp / "build_target_uptime.sh"
+    target_triple = "aarch64-unknown-none-softfloat" if arch == "aarch64" else "x86_64-unknown-none"
+    cargo_target_flag = "--target aarch64-unknown-none-softfloat" if arch == "aarch64" else ""
+    builder_script.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "source \"$HOME/.cargo/env\" 2>/dev/null || true\n"
+        "export PATH=\"$HOME/.cargo/bin:$PATH\"\n"
+        f"sed -i 's|path = \"../libmind\"|path = \"{ROOT.as_posix()}/libmind\"|' \"$MBUILD_WORK/uptime/Cargo.toml\"\n"
+        f"(cd \"$MBUILD_WORK/uptime\" && cargo build --quiet --release {cargo_target_flag} --target-dir \"{uptime_cache.as_posix()}\")\n"
+        f"cp \"{uptime_cache.as_posix()}/{target_triple}/release/uptime\" \"$MBUILD_VOLUME/uptime.elf\"\n"
+    )
+    builder_script.chmod(0o755)
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        mbuildd_port = s.getsockname()[1]
+
+    mbuildd_log_path = temp / "mbuildd.stderr.log"
+    mbuildd_log_file = mbuildd_log_path.open("w+")
+    mbuildd_proc = subprocess.Popen(
+        [
+            mbuildd_bin,
+            "serve",
+            str(temp / "mbuildd_data"),
+            "--repo",
+            str(git_repo),
+            "--releases",
+            str(releases_dir),
+            "--token-file",
+            str(server_token_file),
+            "--listen",
+            f"127.0.0.1:{mbuildd_port}",
+            "--cert",
+            str(certificates / "server.pem"),
+            "--key",
+            str(certificates / "server.key"),
+            "--test-keys",
+            "--jobs",
+            os.environ.get("CARGO_BUILD_JOBS", "6"),
+            "--base-volume",
+            f"{arch}={volume5}",
+            "--builder-cmd",
+            str(builder_script),
+        ],
+        stderr=mbuildd_log_file,
+        text=True,
+    )
+
+    vm = None
+    try:
+        deadline_start = time.monotonic() + 20
+        started_log = ""
+        while time.monotonic() < deadline_start:
+            started_log = mbuildd_log_path.read_text()
+            if "MBUILDD: SERVING mbuild/1" in started_log:
+                break
+            assert mbuildd_proc.poll() is None, f"mbuildd exited early: {started_log}"
+            time.sleep(0.05)
+        require(started_log, "MBUILDD: SERVING mbuild/1")
+        require(started_log, pin)
+
+        # 4. Create the raw A/B slot disk image (release 5 in slot A, confirmed) and boot QEMU.
+        layout = temp / "layout"
+        boot_slots.layout(volume5, layout, floor=1)
+        (layout / "MIND/A/CHANNEL").write_bytes(kept5)
+        (layout / "MIND/A/KEYS").write_bytes(keys_cur)
+        (layout / "tlsroots.pem").write_bytes((volume5 / "tlsroots.pem").read_bytes())
+        (layout / "data").mkdir(exist_ok=True)
+        (layout / "data/token.txt").write_text(good_token + "\n")
+        (layout / "data/badtoken.txt").write_text(bad_token + "\n")
+        (layout / "netpolicy.txt").write_text(
+            f"# mgit, mbuild, and updater flows for 650-DEV-0014\n"
+            f"mgit 10.0.2.2 tcp {git_port} 1200 {32 << 20}\n"
+            f"mbuild 10.0.2.2 tcp {mbuildd_port} 1200 {32 << 20}\n"
+            f"updater 10.0.2.2 tcp {mbuildd_port} 3600 {128 << 20}\n"
+        )
+        (layout / "update.txt").write_text(
+            f"# 650-DEV-0014: self-update from mbuildd over pinned TLS 1.3\n"
+            f"source https://10.0.2.2:{mbuildd_port}\n"
+            f"pin {pin}\n"
+            f"channel stable\n"
+            f"automatic none\n"
+            f"tries 3\n"
+        )
+        image = boot_slots.Image.create(temp / "mbuild-slots.img", layout)
+
+        cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
+        vm = VM(
+            args,
+            str(image.path),
+            raw=True,
+            snapshot=False,
+            reboot=True,
+            rtc="utc",
+            ahci=arch == "x86_64",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"],
+        )
+
+        def mbuild_run(arguments, timeout=180):
+            cmd = f"mbuild {arguments}".strip()
+            out = vm.command(f'msh -c "{cmd} or {{ print(error) }}"', timeout=timeout)
+            code = re.search(r"mbuild exited with (\d+)", out)
+            return (int(code[1]) if code else 0), out
+
+        # Zero-argument summary (also exercised when wm's menu launches Other>mbuild) and help notice.
+        code0, summary0 = mbuild_run("")
+        assert code0 == 0, (code0, summary0)
+        require_all(summary0, "MBUILD: RUNNING SLOT A (CONFIRMED), VERSION 5", "MBUILD: COMMANDS:")
+        require_all(vm.command("help mbuild"), "650-DEV-0014", "MC-11.6", "self-update (351)")
+
+        # Tampered/unsigned release channel on server is refused by `updater` (`MC-9.2`).
+        tampered_out = vm.command("update check", raw=True, timeout=60)
+        require(tampered_out, "UPDATE: A CHANNEL OR MANIFEST NOT SIGNED BY ITS KEY")
+
+        # Initial `uptime` in slot A (release 5) does not yet carry the on-target edit.
+        up_before = vm.command("uptime", timeout=30)
+        require(up_before, "up ")
+        assert "[MBUILD-650-STAGE2-LIVE-TRIAL]" not in up_before, up_before
+
+        # Clone source tree on MIND Core via `mgit` and verify clean working tree.
+        clone_out = vm.command(f"mgit clone --depth 1 https://10.0.2.2:{git_port}/repo.git data/src", timeout=120)
+        require(clone_out, f"MGIT: CHECKED OUT {base_commit}")
+        code_clean, st_clean = mbuild_run("status data/src")
+        assert code_clean == 0, (code_clean, st_clean)
+        require_all(st_clean, f"AT BASE {base_commit}", "MBUILD: CLEAN WORKING TREE (0 CHANGES)")
+
+        # Edit the source tree LIVE ON THE TARGET: delete `NOTES.md`, add `uptime/src/banner.rs`, and modify `uptime/src/main.rs`.
+        vm.command("rm data/src/NOTES.md")
+        vm.command('write data/src/uptime/src/banner.rs pub const BANNER: &str = "[MBUILD-650-STAGE2-LIVE-TRIAL]";')
+        edited_lines = [
+            "#![no_std]",
+            "#![no_main]",
+            "mod banner;",
+            "use mind::abi::BootInfo;",
+            "use mind::idl::sysinfo;",
+            "use mind::ipc::Endpoint;",
+            "mind::request!(REQUEST_CONSOLE + REQUEST_SYSINFO);",
+            "mind::entry!(main);",
+            "fn main(_info: &'static BootInfo) {",
+            '    mind::about!("uptime -- target-edited build via mbuild + self-update trial boot (650-DEV-0014).");',
+            "    let Ok(Ok(load)) = sysinfo::load(Endpoint::SYSINFO) else { return; };",
+            "    let s = load.uptime_ms / 1000;",
+            '    mind::println!("{} up {}:{:02}:{:02}", banner::BANNER, s / 3600, s / 60 % 60, s % 60);',
+            "}",
+        ]
+        vm.command(f"write data/src/uptime/src/main.rs {edited_lines[0]}")
+        for extra_line in edited_lines[1:]:
+            vm.command(f"write ram:line.txt {extra_line}")
+            vm.command("cat ram:line.txt >> data/src/uptime/src/main.rs")
+
+        # Verify `mbuild status` and `mbuild diff` on the target.
+        code_st, st_dirty = mbuild_run("status data/src")
+        assert code_st == 0, (code_st, st_dirty)
+        require_all(
+            st_dirty,
+            "D NOTES.md old=",
+            "A uptime/src/banner.rs blob=",
+            "M uptime/src/main.rs old=",
+            "MBUILD: 3 CHANGE(S) (1 ADDED, 1 MODIFIED, 1 DELETED,",
+        )
+        code_df, df_out = mbuild_run("diff data/src")
+        assert code_df == 0, (code_df, df_out)
+        require_all(
+            df_out,
+            "--- a/NOTES.md",
+            "-placeholder note removed on target",
+            "+++ b/uptime/src/banner.rs",
+            "+pub const BANNER: &str",
+            "--- a/uptime/src/main.rs",
+            "+++ b/uptime/src/main.rs",
+            "+mod banner;",
+        )
+
+        # Negative security checks on the target: plain HTTP, unpinned server, wrong SPKI pin (MC-11.6), and bad auth token (MC-10.3).
+        c_http, out_http = mbuild_run(
+            f"submit data/src --server http://10.0.2.2:{mbuildd_port} --pin {pin} --token-file data/token.txt"
+        )
+        assert c_http == 35 and "PLAIN HTTP REFUSED" in out_http and "MC-11.6" in out_http, (c_http, out_http)
+
+        c_nopin, out_nopin = mbuild_run(
+            f"submit data/src --server https://10.0.2.2:{mbuildd_port} --token-file data/token.txt"
+        )
+        assert c_nopin == 35 and "UNPINNED SERVER REFUSED" in out_nopin and "MC-11.6" in out_nopin, (c_nopin, out_nopin)
+
+        c_badpin, out_badpin = mbuild_run(
+            f"submit data/src --server https://10.0.2.2:{mbuildd_port} --pin {wrong_pin} --token-file data/token.txt"
+        )
+        assert c_badpin == 35 and "PINNED SPKI SHA-256 (MC-11.6)" in out_badpin, (c_badpin, out_badpin)
+
+        c_badtok, out_badtok = mbuild_run(
+            f"submit data/src --server https://10.0.2.2:{mbuildd_port} --pin {pin} --token-file data/badtoken.txt"
+        )
+        assert c_badtok == 67 and "401" in out_badtok and "MC-10.3" in out_badtok, (c_badtok, out_badtok)
+
+        # Configure pinned server in `SLOT_OWN` and seal auth secret in `keystore` (`SLOT_SECRETS`), then delete token files from disk.
+        c_setup, out_setup = mbuild_run(
+            f"setup --server https://10.0.2.2:{mbuildd_port} --pin {pin} --token-file data/token.txt"
+        )
+        assert c_setup == 0, (c_setup, out_setup)
+        require(out_setup, f"MBUILD: SAVED PINNED SERVER https://10.0.2.2:{mbuildd_port}")
+        vm.command("rm data/token.txt data/badtoken.txt")
+
+        # Submit the target changes to `tools/mbuildd` and wait for the host build + 350/351 signing to finish.
+        c_sub, out_sub = mbuild_run("submit data/src --wait --max-time 300", timeout=360)
+        assert c_sub == 0, (c_sub, out_sub, mbuildd_log_path.read_text())
+        require_all(
+            out_sub,
+            "MBUILD: ACCEPTED JOB job-000001",
+            "MBUILD: JOB job-000001 READY: SIGNED RELEASE VERSION 6 ON CHANNEL stable",
+            "351-UPD-0009",
+        )
+
+        # Install the signed release SOLELY through `self-update` (`update check`, `update fetch`, `update apply`) into slot B on trial!
+        chk_out = vm.command("update check", raw=True, timeout=60)
+        require(chk_out, "UPDATE: CHANNEL stable OFFERS VERSION 6")
+        fetch_out = vm.command("update fetch", raw=True, timeout=900)
+        require(fetch_out, "UPDATE: VERSION 6 STAGED IN THE OTHER SLOT; UPDATE APPLY BOOTS IT ON TRIAL")
+
+        vm.collect()
+        vm.output = ""
+        since = len(vm.log)
+        vm.send("update apply\n")
+        require(vm.expect("(Y/N)", timeout=30), "APPLY VERSION 6 (RUNNING 5)?")
+        vm.send_bytes(b"y")
+
+        trial_out = trial_confirmed(vm, since, 900, slot="B")
+        vm.send("\n")
+        vm.expect("MIND> ", timeout=60)
+        require_all(trial_out, "MIND CORE KERNEL: REBOOT VIA", "SLOT B, NOT CONFIRMED, 3 TRIES LEFT")
+
+        # Wait for `updater` to confirm slot B on the disk after `init` confirmed the trial boot (`MC-9.3`).
+        upd_log = updater_log(vm, "[UPDATER] SLOT B CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT", 90)
+        require(upd_log, "[UPDATER] SLOT B ON TRIAL, VERSION 6")
+        require(vm.service_logs("loader", "[LOADER] APPLICATIONS FROM"), "[LOADER] APPLICATIONS FROM MIND/B/")
+
+        # Run the target-modified `uptime` live in Slot B after the trial boot!
+        up_after = vm.command("uptime", timeout=30)
+        require(up_after, "[MBUILD-650-STAGE2-LIVE-TRIAL] up ")
+
+        # Verify `mbuild` bare status reflects Slot B version 6 and sealed keystore token survived the trial update.
+        code_b, summary_b = mbuild_run("")
+        assert code_b == 0, (code_b, summary_b)
+        require_all(
+            summary_b,
+            "MBUILD: RUNNING SLOT B (CONFIRMED), VERSION 6",
+            "MBUILD: AUTH TOKEN IN KEYSTORE: SEALED",
+        )
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        if vm is not None:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-mbuild-{args.cpus}cpu.log").write_text(vm.log)
+        git_server.shutdown()
+        mbuildd_proc.terminate()
+        mbuildd_proc.wait(timeout=30)
+        mbuildd_log_file.close()
+
+    # Verify secret tokens were never logged by `mbuildd` (`MC-10.3`) and on-disk boot records confirm slot B with fallback A.
+    daemon_log = mbuildd_log_path.read_text()
+    assert good_token not in daemon_log and bad_token not in daemon_log, "secret token leaked into mbuildd log (MC-10.3)"
+    records = boot_slots.records(image.path)
+    newest = boot_slots.newest(records)[1]
+    assert newest["slot"] == "B" and newest["fallback"] == "A" and newest["confirmed"] is True, records
+    shutil.rmtree(temp, ignore_errors=True)
+    print(
+        "PASS: mbuild (650-DEV-0014, stage 2 of 650): `mgit clone` on target -> on-target source edit -> `mbuild status` "
+        "& `mbuild diff` -> pinned TLS 1.3 `mbuild submit --wait` -> host `tools/mbuildd` real `cargo build --release` "
+        "& 350/351 signing -> `update check/fetch/apply` A/B trial boot & confirmation -> modified `uptime` ran live in "
+        "slot B with zero manual host steps; plain HTTP, unpinned/wrong-pin TLS (MC-11.6), unauthorized token (MC-10.3), "
+        "and tampered channel signature (MC-9.2) all refused",
+        flush=True,
+    )
+
+
 def _spki_pin(certificate):
     """The SHA-256 of a certificate's SubjectPublicKeyInfo (DER), in hex: what `download --pin` takes."""
     key = subprocess.run(["openssl", "x509", "-in", str(certificate), "-pubkey", "-noout"], check=True, capture_output=True).stdout
@@ -25763,7 +26145,7 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),mbuild (650-DEV-0014),mgit (650-DEV-0001),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
@@ -26146,6 +26528,9 @@ def main():
                 continue
             if suite == "effector-live":
                 effector_live_suite(args, disk)
+                continue
+            if suite == "mbuild":  # 650-DEV-0014: on-target mgit edit -> mbuildd build -> 351 self-update trial boot
+                mbuild_check(args, disk)
                 continue
             if suite == "mgit":  # 650-DEV-0001: Smart HTTPS git clone, incremental fetch, blob SHA-1 check and tamper refusals
                 mgit_check(args, disk)
