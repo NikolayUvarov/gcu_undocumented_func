@@ -1,6 +1,6 @@
 # 104000-KRN-0359 — `init` starts the proxy as a boot service, and says why `timed` waits in the proxy-only mode
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** [104000-PRX-0004](104000-PRX-0004-configuration-files-and-the-boot-service.md) (the program and its files), [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md) (the line) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** open (2026-12-12) · **Blocked by:** [104000-PRX-0004](104000-PRX-0004-configuration-files-and-the-boot-service.md) (the program and its files), [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done) (the line, done) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-KRN.md` · **Recorded:** 2026-12-12, numbered by the kernel session
 
@@ -45,6 +45,6 @@
 ## Related
 
 - [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), the main task.
-- [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md), the mode.
+- [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done), the mode.
 - [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), private state on a Live boot.
 - 111-KRN-0206, the flow-only start.
