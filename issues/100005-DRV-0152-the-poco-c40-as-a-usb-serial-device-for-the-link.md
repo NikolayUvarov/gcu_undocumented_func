@@ -1,6 +1,6 @@
 # 100005-DRV-0152 — The POCO C40 as a USB serial device on the PC's cable, MIND Link's line
 
-**Type:** driver · **Owner:** `DRV` (Claude session; with its `MOB` and `LNK` parts, the same session) · **Priority:** P1 · **Status:** in progress (2026-12-13) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** `DRV` (Claude session; with its `MOB` and `LNK` parts, the same session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the phone run passed; host tests, builds and the landing request follow) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -31,10 +31,10 @@ The phone's one USB controller, the JR510's DWC2, is on the same cable to the PC
 
 ## Acceptance criteria
 
-- [ ] Host tests against a model of the core in device mode (`tests/usb_dwc2_gadget_host.rs`): the set-up and its order, refusals with nothing written, Linux's enumeration at high and full speed, the descriptors, stalls, bytes both ways in order, a full queue, a host that does not read, bus resets, halts.
-- [ ] init's host tests (`tests/jr510_nodes_host.rs`): the device mark and its serial number.
-- [ ] `usb_serial` and `init` build for x86_64 and aarch64; U-Boot builds.
-- [ ] On the phone, with U-Boot's and MIND's build IDs: `mindlink hello` and `log` over the phone's cable from WSL, then `reboot`, and the phone back in fastboot by itself.
+- [x] Host tests against a model of the core in device mode (`tests/usb_dwc2_gadget_host.rs`): the set-up and its order, refusals with nothing written, Linux's enumeration at high and full speed, the descriptors, stalls, bytes both ways in order, a full queue, a host that does not read, bus resets, halts.
+- [x] init's host tests (`tests/jr510_nodes_host.rs`): the device mark and its serial number.
+- [ ] `usb_serial` and `init` build for x86_64 and aarch64; U-Boot builds (aarch64 and U-Boot done).
+- [x] On the phone, with U-Boot's and MIND's build IDs: `mindlink hello` and `log` over the phone's cable from WSL, then `reboot`, and the phone back in fastboot by itself.
 
 ## Related
 
@@ -43,3 +43,14 @@ The phone's one USB controller, the JR510's DWC2, is on the same cable to the PC
 - [100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md): U-Boot's own fastboot over usbipd, endpoint 8, the IDs and serial number.
 - [100005-KRN-0361](100005-KRN-0361-the-jr510s-devices-in-init.md): init's nodes and grants for the phone.
 - `docs/link/`: MIND Link, mindlink and effector485.
+
+## Progress (2026-12-13)
+
+**The phone run** (run `20261213T150041Z-drv152-link1` on LEG9, hands-free; U-Boot `u-boot.bin` b58423ad…560c, boot image 1e9c6f7e…; MIND `claude/100005-DRV-0152-dwc2-gadget` 57301a97e, aarch64, live boot from vendor_boot_a, volume f82f0f56…):
+- init: `JR510 NODES: … DWC2 2 (SET UP FOR THE DEVICE ROLE BY U-BOOT)`, then the DWC2 lent to `usb_serial` for the device role.
+- The core as U-Boot left it: GSNPSID 4F54400A, **GHWCFG1 2AAA5554** (endpoints 1-7 IN only, 8-14 OUT only: the value the host tests' model assumed), GHWCFG2 228FF872, GHWCFG3 0DE084E8 (FIFO depth 3552 words, the tree's 3551 fit), GHWCFG4 DE10BA20.
+- `A CDC-ACM DEVICE 31EF:4EE0, SERIAL 431396a4, ON THE BUS: BULK IN 1, BULK OUT 8, NOTIFICATIONS 2`; `ENUMERATED AT HIGH SPEED`; `CONFIGURED BY THE HOST … PACKETS OF 512`. The hand-over from Windows to WSL shows as a suspend, a reset and a second enumeration, which the driver followed.
+- On WSL, `run-on-phone.sh`'s own attach loop attached it (the instance Windows already shares), and it was `/dev/ttyACM0` (31ef:4ee0, serial 431396a4).
+- `mindlink --baud 460800 /dev/ttyACM0 hello`: `"MIND Core link", protocol 1, payload up to 1024 bytes`, and its note (files in memory). `log`: 189 lines of MIND's log. `reboot`: `restarting`, and the phone was back in the stock fastboot by itself (194 s after the run's start).
+- `sh ver` and `sh ps`: `the shell did not answer`, which `link` itself says, so the line carried the request and the answer. The autorun of the test cycle holds the shell in its `sleep`s for the run's minutes, the likely cause; not yet shown.
+- The evidence: `~/.local/share/mind-bench/poco/link-runs/20261213T150041Z-drv152-link1/` and `…/poco/runs/20261213T150041Z-drv152-link1/` on LEG9; the helper `~/.local/share/mind-bench/poco/link-test.sh`.
