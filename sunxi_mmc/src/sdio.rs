@@ -178,7 +178,7 @@ pub const fn extended(write: bool, function: u8, blocks: bool, incrementing: boo
 // A response whose status has none of `errors`, as a fault of its command.
 fn checked(result: Result<[u32; 4], Fault>, command: &Command, errors: u32) -> Result<u32, Fault> {
     let [status, ..] = result?;
-    if status & errors != 0 { return Err(Fault { what: What::Status, index: command.index, arg: command.arg, rint: 0, status: 0, response: status }); }
+    if status & errors != 0 { return Err(Fault { what: What::Status, index: command.index, arg: command.arg, rint: 0, status: 0, response: status, raw: 0 }); }
     Ok(status)
 }
 
