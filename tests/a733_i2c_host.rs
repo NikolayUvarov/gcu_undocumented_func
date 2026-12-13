@@ -27,6 +27,7 @@ struct Model {
     stuck: bool,
     late: bool,
     error: Option<u32>,
+    drv_error: Option<u32>,
     starts: u32,
     drained: usize,
 }
@@ -45,8 +46,8 @@ impl twi::Regs for Model {
             0x210 => self.divider | if self.stuck { 0x40 } else { 0xc0 },
             0x214 => {
                 if self.control & (1 << 31) != 0 && self.ns >= self.until {
-                    self.control = 1;
-                    self.flags = if self.error.is_some() { 3 } else { 1 };
+                    self.control = 0xff01 | self.drv_error.unwrap_or(0) << 16;
+                    self.flags = if self.error.is_some() || self.drv_error.is_some() { 3 } else { 1 };
                 }
                 self.flags
             }
@@ -70,14 +71,14 @@ impl twi::Regs for Model {
         self.writes.push((offset, value));
         match offset {
             0x200 => {
-                if self.control == 3 { assert!(self.now_stuck || self.ns >= self.until); }
+                if self.control == 0xff03 { assert!(self.now_stuck || self.ns >= self.until); }
                 self.control = value;
                 match value {
-                    0 | 1 => {}
-                    3 => { self.until = self.ns + 5000; }
-                    0x8000_0001 => {
+                    0 | 0xff01 => {}
+                    0xff03 => { self.until = self.ns + 5000; }
+                    0x8000_ff01 => {
                         assert!(self.writes.ends_with(&[(0x204, 1), (0x208, 0xa300), (0x20c, 0x10009),
-                            (0x300, 0), (0x200, 0x8000_0001)]));
+                            (0x300, 0), (0x200, 0x8000_ff01)]));
                         assert_eq!(self.divider, 0x20500);
                         assert_eq!(self.flags, 0);
                         self.until = self.ns + 300_000;
@@ -142,9 +143,22 @@ fn error_wins_over_done_and_a_new_request_can_recover() {
         assert_eq!(read(&mut c, &mut out), Err(fault));
         assert_eq!(out, [99; 32]);
         assert_eq!(c.0.drained, 0);
-        assert_eq!(c.0.control, 1);
+        assert_eq!(c.0.control, 0xff01);
         c.0.error = None;
         assert_eq!(read(&mut c, &mut out), Ok(9));
+    }
+}
+
+#[test]
+fn packet_status_survives_an_idle_byte_engine_but_does_not_mask_a_byte_fault() {
+    for (byte, drv, expected) in [(None, 1, Error::Timeout), (None, 0x48, Error::AddressNack),
+        (Some(0x38), 1, Error::Arbitration), (None, 0, Error::Bus)] {
+        let mut c = a733::Controller(Model { error: byte, drv_error: Some(drv), ..Model::default() }, None);
+        let mut out = [99; 32];
+        assert_eq!(read(&mut c, &mut out), Err(expected));
+        assert_eq!(c.0.drained, 0);
+        assert_eq!(c.0.control, 0xff01);
+        assert_eq!(out, [99; 32]);
     }
 }
 
@@ -152,7 +166,7 @@ fn error_wins_over_done_and_a_new_request_can_recover() {
 fn first_error_is_captured_before_reset_and_only_once() {
     fn capture(e: twi::Fault, regs: [u32; 5]) {
         assert_eq!(e, twi::Fault::AddressNack);
-        assert_eq!(regs, [1, 0x205c0, 0, 3, 0x20]);
+        assert_eq!(regs, [0xff01, 0x205c0, 0, 3, 0x20]);
     }
     let mut c = a733::Controller(Model { error: Some(0x20), ..Model::default() }, Some(capture));
     let mut out = [99; 32];

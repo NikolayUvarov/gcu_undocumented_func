@@ -98,3 +98,11 @@ unavailable and the Live agent could not establish TLS. The client now
 reports the two failure classes independently, once each. The transport
 logs the first fault's control, line, FIFO, event and status registers
 before recovery clears them. No receive bytes are logged.
+
+The in-memory diagnostic build `b4998e92b` reported CTRL 01010001,
+BUS 000205C0, FIFO 00000001, EVENTS 06 and STAT F8 on R_TWI2. The
+byte engine was idle but DRV held 01 (ninth-clock timeout), with the
+selector still queued. The driver had cleared TIMEOUT_N. The next
+build sets the eight-bit timeout field to its maximum when enabled
+and retains the 10 ms software limit. It uses DRV status on error
+when the byte engine has already returned to idle.
