@@ -1,6 +1,6 @@
 # Orange Pi 4 Pro A733: bring-up state
 
-**Date:** 2026-12-12 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Date:** 2026-12-13 · **Tasks:** [205-MOB-0023](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md), [205-PRT-0021](../../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](../../issues/205-KRN-0340-a733s-device-tree-in-the-kernel.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 This is a bring-up record, not a supported-platform profile. **MIND reached
 the HDMI shell, reported all eight CPUs online through Effector's USB cable,
@@ -11,6 +11,59 @@ On 2026-12-12 the installed MIND Live candidate starts at 3440x1440 and
 obtains native Ethernet DHCP without a manual driver replacement; see
 205-DRV-0140 for exact hashes and traffic results. USB serial works on xHCI;
 EHCI serial, a normal network Effector session and native NVMe remain open.
+
+## Hardware and local evidence, 2026-12-13
+
+[Trial 11](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md#native-trial-11-on-the-orange-pi-4-pro-2026-12-13)
+at `2787405d717d` remains the last hardware result. It reached the desktop
+on eight CPUs. The HYM8563 supplied UTC over R_TWI2 before DHCP. Ethernet
+negotiated 1000 Mbit/s and returned 30/30 pings after registration. The
+Live heartbeat reached the server. Remote operations were unavailable.
+Booting a RAM volume through firmware did not exercise the native SSD path.
+
+### Candidate 12, local only
+
+- `codex/205-MOB-0023-a733-nvme-live` at `faf8de82947c75dad508cd8fbae73cbfdf9cfd41`
+  joined the previous RTC work, the desktop optics, the retained PCIe
+  candidate `0f41eb393` and the SDIO identification model `82c0a3d26`.
+  Merged into fast-test at `b206cb544`. All builds and runs used the track branch.
+- Private ISO, 114294784 bytes, SHA-256
+  `77706e0502215bd9e9781132dcc746ca6ec429cd1cebcb0d8a86d9636168b1a9`.
+  Test-key manifest prefix `ff566705dea9ac4a`. The image excludes the QEMU
+  fixtures. Compared all 159 payloads and eight configuration files after
+  packaging. Relative to trial 11 only the two network benchmark grants
+  were removed. The policy still says `agent off`. Neither storage write
+  word is present. No slot or disk was changed on the board.
+- The aarch64 build, x86-64 kernel build and kernel budget check passed.
+  The host ran 294 Rust tests in 18 groups and two extra tests using both
+  private device trees. Those tests use model register reads. They select
+  distinct microSD and SDIO controllers. The radio has no startup grant
+  or firmware loader yet. The 19 firmware unit tests, four AAVMF probe
+  cases (EL1, EL2 and two refusals) and the four-CPU ARM64 ISO suite passed.
+- The same private ISO booted in a separate four-CPU QEMU virt machine
+  from CD-ROM and USB, with networking disabled. Both boots verified 58
+  images and mounted the RAM volume read-only. The desktop owned the
+  console, so a first serial-only check missed `[INIT] READY`. Reading the
+  init service log on both repeats found that line. The ISO hash was
+  unchanged. The 800×600 emulated desktop went from anemone 0 to travel,
+  first person and anemone 1. This supplies no A733 timing or HDMI result.
+- On the PCIe branch at `0f41eb393`, the ARM64 smoke suite and the NVMe
+  VFS suite passed on QEMU virt. KRN review and the full multi-machine
+  gate remain pending. The separate EHCI serial proposal passed 17 EHCI
+  and 11 OHCI host tests when applied to an isolated copy. It is excluded
+  from candidate 12 pending DRV review.
+
+### Next native read
+
+Capture a Linux reference for the entire first MiB in the approved test
+window. The recorded digest of LBA 1 alone covers only 512 bytes.
+Compare the primary driver's sectors 0–2047, controller, read-only policy
+and size against the reference. Keep firmware, tree, kernel and image
+hashes with the log. A PCIe refusal, active firmware queues or a missing
+controller must leave the shell and cable usable. Do not reset the SSD to
+force a result. A separate run without the SSD needs a boot source that
+does not depend on the SSD. Cold Ethernet, EHCI serial, sustained native
+storage and rollback still require distinct tests.
 
 ## Observed Linux baseline
 
