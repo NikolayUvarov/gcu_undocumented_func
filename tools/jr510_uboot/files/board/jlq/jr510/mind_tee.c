@@ -121,6 +121,8 @@ static int nfiles;
 static u32 session_id;
 static int vfs_shown;
 static bool tee_quiet;
+int mind_rpmb_vfs(ulong buf, int func);
+void mind_rpmb_enable(bool on);
 
 bool mind_tee_region(u64 *base, u64 *size)
 {
@@ -279,6 +281,12 @@ static void vfs(ulong buf)
 			printf("TEE: vfs close fd %d\n", fd);
 		break;
 	default:
+		if (func >= 0x300 && func <= 0x306) {
+			val = mind_rpmb_vfs(buf, func);
+			if (vfs_shown++ < 60)
+				printf("TEE: vfs rpmb %#x (args %08x %08x): %d\n", func, readl(buf + 8), readl(buf + 12), val);
+			break;
+		}
 		if (vfs_shown++ < 40)
 			printf("TEE: vfs func %#x (args %08x %08x %08x): not served\n", func, readl(buf + 8),
 			       readl(buf + 12), readl(buf + 16));
@@ -590,6 +598,8 @@ static void keep(void)
 	run_command("mind_log keep", 0);
 }
 
+static int pil_only = -1;
+
 static int pil_modem(ulong pack, int phase)
 {
 	u32 phnum = readl(pack + 8), nseg = readl(pack + 12), mdt_off = readl(pack + 16), mdt_size = readl(pack + 20);
@@ -613,7 +623,7 @@ static int pil_modem(ulong pack, int phase)
 		printf("TEE: modem RMB +%#x = %08x before\n", regs[i], v);
 	}
 	printf("TEE: metadata %u bytes to %lx, %u segments into %llx +%llx\n", mdt_size, MODEM_MDT, nseg, lo, region);
-	if (phase & 1)
+	if ((phase & 1) && (pil_only < 0 || pil_only == 99))
 		dev_copy(MODEM_MDT, (u8 *)(pack + mdt_off), mdt_size);
 	memset((void *)info, 0, 0x400);
 	for (i = 0; i < nseg; i++) {
@@ -625,7 +635,7 @@ static int pil_modem(ulong pack, int phase)
 			printf("TEE: segment %u at %llx +%llx is outside the region: nothing started\n", idx, paddr, memsz);
 			return -1;
 		}
-		if (phase & 1) {
+		if ((phase & 1) && (pil_only < 0 || pil_only == (int)idx)) {
 			ulong t0 = get_timer(0);
 
 			printf("TEE: segment %u: %u bytes to %llx, %llu in memory\n", idx, filesz, paddr, memsz);
@@ -728,9 +738,17 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	} else if (!strcmp(argv[1], "pil") && (argc == 3 || argc == 4)) {
 		int phase = argc == 3 ? 3 : !strcmp(argv[3], "load") ? 1 : !strcmp(argv[3], "auth") ? 2 : 0;
 
+		pil_only = -1;
+		if (argc == 4 && !strncmp(argv[3], "seg", 3)) {
+			pil_only = simple_strtoul(argv[3] + 3, NULL, 10);
+			phase = 1;
+		}
+
 		if (!phase)
 			return CMD_RET_USAGE;
 		ret = pil_modem(hextoul(argv[2], NULL), phase);
+	} else if (!strcmp(argv[1], "rpmb-ro") && argc == 3) {
+		mind_rpmb_enable(!strcmp(argv[2], "on"));
 	} else if (!strcmp(argv[1], "log")) {
 		if (!tee_base)
 			return CMD_RET_FAILURE;
@@ -743,4 +761,4 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_tee, 5, 0, do_mind_tee, "the phone's TEE (Microtrust iSEE): probe, boot, init, TA, session, register",
-	   "probe | boot | init | ta NAME ADDR SIZE | load UUID | open | reg SSID OFFSET | pil PACK [load|auth] | log [BYTES]  (hex)");
+	   "probe | boot | init | ta NAME ADDR SIZE | load UUID | open | reg SSID OFFSET | pil PACK [load|auth|segN] | rpmb-ro on|off | log [BYTES]  (hex)");

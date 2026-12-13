@@ -98,7 +98,7 @@ if [[ -n $STAGE ]]; then
 fi
 # After a restart in a command: the stock fastboot, then U-Boot's own one again, its staged MIND-LOG blocks, back.
 fetch_crash_log() {
-    say "step $n took more than $STEP_TIMEOUT s: waiting for the stock fastboot to fetch the kept log"
+    say "step $n: the phone stopped answering (timeout or gone): waiting for the stock fastboot to fetch the kept log"
     wait_fastboot 300 frost || { say "the stock fastboot did not come back within 300 s: hands needed"; exit 2; }
     fb reboot 2>&1 | tr -d '\r' >> "$OUT_LOG"
     wait_gone 90 || true
@@ -121,7 +121,7 @@ for cmd in "$@"; do
         timeout "$STEP_TIMEOUT" sudo -n "$FASTBOOT" oem "run:$cmd" 2>&1 | tr -d "\r"
         echo "=== status ${PIPESTATUS[0]}"
     } > "$RUN/step-$n.txt" || true
-    grep -q '^=== status 124' "$RUN/step-$n.txt" && fetch_crash_log
+    grep -qE '^=== status 124|No such device' "$RUN/step-$n.txt" && fetch_crash_log
     { echo "=== console"; console; } >> "$RUN/step-$n.txt"
     grep -v '^$' "$RUN/step-$n.txt" | tail -n 60 | sed 's/^/  /' | tee -a "$OUT_LOG"
 done
