@@ -603,9 +603,9 @@ static int pil_modem(ulong pack, int phase)
 		printf("TEE: %lx is not a MINDPIL1 pack\n", pack);
 		return -1;
 	}
-	if (!session_id && open_verifier())
+	if ((phase & 2) && !session_id && open_verifier())
 		return -1;
-	for (i = 0; i < 6; i++) {
+	for (i = 0; (phase & 2) && i < 6; i++) {
 		static const u32 regs[] = { RMB_PBL_STATUS, RMB_MBA_COMMAND, RMB_MBA_STATUS, RMB_PMI_META_DATA,
 					    RMB_MBA_DEBUG, 0x1C };
 
@@ -626,15 +626,26 @@ static int pil_modem(ulong pack, int phase)
 			return -1;
 		}
 		if (phase & 1) {
+			ulong t0 = get_timer(0);
+
 			printf("TEE: segment %u: %u bytes to %llx, %llu in memory\n", idx, filesz, paddr, memsz);
 			keep();
 			dev_copy(paddr, (u8 *)(pack + off), filesz);
+			if (get_timer(t0) > 500)
+				printf("TEE: segment %u copied in %lu ms\n", idx, get_timer(t0));
 			if (memsz > filesz)
 				dev_zero(paddr + filesz, memsz - filesz);
 		}
 		writeq(paddr, info + 88 + idx * 16);
 		writel(filesz, info + 88 + idx * 16 + 8);
 	}
+	if (!(phase & 2)) {
+		printf("TEE: modem loaded, not started (phase load)\n");
+		keep();
+		return 0;
+	}
+	if (!tee_base)
+		return -1;
 	memcpy((void *)(tee_base + TEE_SIG), (void *)(pack + sig_off), sig_size);
 	tflush(tee_base + TEE_SIG, sig_size);
 	/* verifier_image_info: ss_rst_para { ssid, para_num, paras[8] }, header_paddr, header_size, seg_num, ism[] */
@@ -652,10 +663,6 @@ static int pil_modem(ulong pack, int phase)
 	writel(sig_size, info + 80);
 	writel(phnum, info + 84);
 	tflush(info, 0x400);
-	if (!(phase & 2)) {
-		printf("TEE: modem loaded, not started (phase load)\n");
-		return 0;
-	}
 	printf("TEE: TZCMD_AUTH_BOOT next\n");
 	keep();
 	m.cmd = MSG_INVOKE;
