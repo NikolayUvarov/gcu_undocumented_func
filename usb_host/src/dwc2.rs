@@ -3,7 +3,8 @@
 // boost (U-Boot's `mind_usb phy host` and `vbus on`); this file forces host mode, resets the core and runs every
 // transfer on one host channel in buffer DMA mode, polled and one at a time: control, bulk and interrupt transfers,
 // split transactions for full- and low-speed devices behind a high-speed hub, and full- and low-speed devices on the
-// root port itself. Interrupt IN endpoints, and full-speed bulk IN ones, are polled from `pump` at their interval. The
+// root port itself. A single-point core (GHWCFG2's SingPnt, the JR510's) has no split transactions: its port is held to
+// full and low speed, so that a hub runs at full speed and its devices are reached without them. Interrupt IN endpoints, and full-speed bulk IN ones, are polled from `pump` at their interval. The
 // bus (devices, hubs, interfaces) follows ehci.rs's. Written from the core's registers as Linux's drivers/usb/dwc2 and
 // U-Boot's drivers/usb/host/dwc2.c name them; tests/usb_dwc2_host.rs runs this file against a model of the core.
 use alloc::vec::Vec;
@@ -16,9 +17,9 @@ use mind::usb::{EndpointInfo, Interface, CONTROL_MAX, MAX_ENDPOINTS};
 const GOTGCTL: usize = 0x000; const GAHBCFG: usize = 0x008; const GUSBCFG: usize = 0x00C; const GRSTCTL: usize = 0x010;
 const GINTSTS: usize = 0x014; const GINTMSK: usize = 0x018; const GRXFSIZ: usize = 0x024; const GNPTXFSIZ: usize = 0x028;
 const GSNPSID: usize = 0x040; const GHWCFG2: usize = 0x048; const GHWCFG3: usize = 0x04C; const GHWCFG4: usize = 0x050;
-const HPTXFSIZ: usize = 0x100;
-// Host registers: configuration, frame number, the root port; the power and clock gating word.
-const HCFG: usize = 0x400; const HFNUM: usize = 0x408; const HPRT0: usize = 0x440; const PCGCCTL: usize = 0xE00;
+const GDFIFOCFG: usize = 0x05C; const HPTXFSIZ: usize = 0x100;
+// Host registers: configuration, frame interval, frame number, the root port; the power and clock gating word.
+const HCFG: usize = 0x400; const HFIR: usize = 0x404; const HFNUM: usize = 0x408; const HPRT0: usize = 0x440; const PCGCCTL: usize = 0xE00;
 /// The window must hold every register used here.
 pub const WINDOW_LEAST: usize = PCGCCTL + 4;
 // Host channel n's registers.
@@ -34,8 +35,14 @@ const CH: usize = 0;
 
 // GAHBCFG: DMA on, INCR4 bursts, the global interrupt left off (polled).
 const DMA_EN: u32 = 1 << 5; const INCR4: u32 = 3 << 1;
-// GUSBCFG: the PHY's width, ULPI and full-speed serial selects (kept as the firmware set them), the forced modes.
-const FORCE_HOST: u32 = 1 << 29; const FORCE_DEVICE: u32 = 1 << 30; const PHYSEL: u32 = 1 << 6;
+// GUSBCFG: the timeout calibration, the PHY's width, ULPI and full-speed serial selects (kept as the firmware set them),
+// the forced modes. The calibration is 7 PHY clocks, the most, as Linux's host sets it.
+const TOUTCAL: u32 = 7; const PHYIF16: u32 = 1 << 3; const ULPI_UTMI_SEL: u32 = 1 << 4; const PHYSEL: u32 = 1 << 6;
+const FORCE_HOST: u32 = 1 << 29; const FORCE_DEVICE: u32 = 1 << 30;
+// GHWCFG2: a single-point core (no hub or split support); GHWCFG4: dedicated transmit FIFOs (GDFIFOCFG's EPInfoBase).
+const SINGLE_POINT: u32 = 1 << 5; const DED_FIFO: u32 = 1 << 25;
+// HCFG: full and low speed only (the port never enumerates at high speed); HFIR: the interval reloaded as it is written.
+const FSLSSUPP: u32 = 1 << 2; const RLDCTRL: u32 = 1 << 16;
 // GRSTCTL: core soft reset, its end on cores from 4.20a, the FIFO flushes, all transmit FIFOs, the AHB master idle.
 const CSFTRST: u32 = 1; const CSFTRST_DONE: u32 = 1 << 29; const RXFFLSH: u32 = 1 << 4; const TXFFLSH: u32 = 1 << 5; const TXF_ALL: u32 = 0x10 << 6; const AHB_IDLE: u32 = 1 << 31;
 // GINTSTS: the current mode (1 host).
@@ -59,6 +66,7 @@ const DATA0: u32 = 0; const DATA1: u32 = 2; const PID_SETUP: u32 = 3;
 // Completion codes as xHCI names them (main.rs): 0 no answer, babble 3, a transaction error 4, a stall 6.
 const NO_ANSWER: u32 = 0; const BABBLE: u32 = 3; const TRANSACTION: u32 = 4; pub const STALL: u32 = 6;
 const RETRIES: u8 = 3; // transaction errors in a row before a transfer fails
+const RECOVERIES: u32 = 50; // the core set up again after a channel that did not halt, at most this often
 
 // The DMA region: the setup packet, a status stage's scratch, control data (CONTROL_MAX and a packet), report buffers,
 // bulk data (BULK_MAX and a packet).
@@ -120,8 +128,9 @@ pub fn named(args: &str) -> bool { args.split_ascii_whitespace().any(|w| w == "j
 
 pub struct Dwc2 {
     mmio: Mmio, dma: Dma, pub channels: usize, xfer_max: usize, packets_max: usize, high_phy: bool,
+    id: u32, hw2: u32, hw3: u32, hw4: u32, pub full_only: bool,
     pipes: [Option<Pipe>; MAX_HC_PIPES], interrupts: [Option<Interrupt>; MAX_INTERRUPTS],
-    pub last: u32, pub stuck: bool, said_ahb: bool,
+    pub last: u32, pub last_int: u32, pub stuck: bool, said_ahb: bool, recoveries: u32, recovered: bool,
 }
 
 impl Dwc2 {
@@ -140,47 +149,73 @@ impl Dwc2 {
         let channels = ((((hw2 >> 14) & 0xF) + 1) as usize).min(MAX_CHANNELS);
         let xfer_max = (1usize << (11 + (hw3 & 0xF))) - 1;
         let packets_max = (1usize << (4 + ((hw3 >> 4) & 7))) - 1;
-        let usbcfg = mmio.read32(GUSBCFG);
+        let (usbcfg, hw4) = (mmio.read32(GUSBCFG), mmio.read32(GHWCFG4));
         // A high-speed PHY (GHWCFG2's type, not the full-speed one selected) clocks full and low speed at 30 or 60 MHz.
         let high_phy = (hw2 >> 6) & 3 != 0 && usbcfg & PHYSEL == 0;
         dma.zero(0, DATA);
-        let hc = Self { mmio, dma, channels, xfer_max, packets_max, high_phy, pipes: [None; MAX_HC_PIPES], interrupts: [const { None }; MAX_INTERRUPTS],
-            last: 0, stuck: false, said_ahb: false };
-        hc.set(GAHBCFG, 0); hc.set(GINTMSK, 0);
-        hc.set(PCGCCTL, 0);
-        // Host mode forced first: it lasts through the soft reset, after which the core comes back to it.
-        hc.set(GUSBCFG, (usbcfg & !FORCE_DEVICE) | FORCE_HOST);
-        if !wait_us(110_000, || hc.reg(GINTSTS) & CURMOD_HOST != 0) { return Err("NOT IN HOST MODE 110 MS AFTER FORCEHSTMODE"); }
-        hc.soft_reset(id)?;
-        if !wait_us(110_000, || hc.reg(GINTSTS) & CURMOD_HOST != 0) { return Err("NOT IN HOST MODE AGAIN AFTER THE SOFT RESET"); }
-        hc.set(GAHBCFG, DMA_EN | INCR4);
-        hc.set(HCFG, (hc.reg(HCFG) & !7) | if high_phy { 0 } else { 1 });
-        // The FIFOs, where the core lets them be sized, within its depth.
-        if hw2 & 1 << 19 != 0 {
-            let depth = hw3 >> 16;
-            let (rx, np, p) = if RX_FIFO + NP_TX_FIFO + P_TX_FIFO <= depth { (RX_FIFO, NP_TX_FIFO, P_TX_FIFO) } else { (depth / 2, depth / 4, depth - depth / 2 - depth / 4) };
-            hc.set(GRXFSIZ, rx); hc.set(GNPTXFSIZ, np << 16 | rx); hc.set(HPTXFSIZ, p << 16 | (rx + np));
-        }
-        hc.set(GOTGCTL, hc.reg(GOTGCTL) & !(1 << 10)); // HstSetHNPEn off
-        hc.set(GRSTCTL, TXFFLSH | TXF_ALL);
-        if !wait_us(10_000, || hc.reg(GRSTCTL) & TXFFLSH == 0) { return Err("THE TRANSMIT FIFOS WERE NOT FLUSHED"); }
-        hc.set(GRSTCTL, RXFFLSH);
-        if !wait_us(10_000, || hc.reg(GRSTCTL) & RXFFLSH == 0) { return Err("THE RECEIVE FIFO WAS NOT FLUSHED"); }
-        // Every channel halted, its interrupts masked and cleared.
-        for n in 0..channels {
-            let c = hc.reg(hcchar(n));
-            if c & CHENA != 0 {
-                hc.set(hcchar(n), (c & !(1 << 15)) | CHENA | CHDIS);
-                if !wait_us(10_000, || hc.reg(hcchar(n)) & CHENA == 0) { return Err("A CHANNEL THE FIRMWARE LEFT ON DID NOT HALT"); }
-            }
-            hc.set(hcintmsk(n), 0); hc.set(hcint(n), ALL_INT);
-        }
-        // The port powered and out of any reset the firmware left (U-Boot's remove leaves PrtRst set).
-        let port = hc.reg(HPRT0) & !WRITE_ONE_CLEARS;
-        hc.set(HPRT0, (port & !PRTRST) | PRTPWR);
-        mind::time::sleep(20);
+        let hc = Self { mmio, dma, channels, xfer_max, packets_max, high_phy, id, hw2, hw3, hw4, full_only: hw2 & SINGLE_POINT != 0,
+            pipes: [None; MAX_HC_PIPES], interrupts: [const { None }; MAX_INTERRUPTS], last: 0, last_int: 0, stuck: false, said_ahb: false, recoveries: 0, recovered: false };
+        hc.setup()?;
         Ok(hc)
     }
+
+    // Host mode forced, the core reset and set up, every channel halted, the port powered: at the start, and again after
+    // a channel that did not halt. Err names the step that failed.
+    fn setup(&self) -> Result<(), &'static str> {
+        self.set(GAHBCFG, 0); self.set(GINTMSK, 0);
+        self.set(PCGCCTL, 0);
+        // Host mode forced first: it lasts through the soft reset, after which the core comes back to it.
+        let usbcfg = self.reg(GUSBCFG);
+        self.set(GUSBCFG, (usbcfg & !FORCE_DEVICE & !7) | FORCE_HOST | TOUTCAL);
+        if !wait_us(110_000, || self.reg(GINTSTS) & CURMOD_HOST != 0) { return Err("NOT IN HOST MODE 110 MS AFTER FORCEHSTMODE"); }
+        self.soft_reset(self.id)?;
+        if !wait_us(110_000, || self.reg(GINTSTS) & CURMOD_HOST != 0) { return Err("NOT IN HOST MODE AGAIN AFTER THE SOFT RESET"); }
+        self.set(GAHBCFG, DMA_EN | INCR4);
+        self.set(HCFG, (self.reg(HCFG) & !7) | if self.high_phy { 0 } else { 1 } | if self.full_only { FSLSSUPP } else { 0 });
+        // From 2.92a the frame interval may be written while the port runs (Linux's reload_ctl), once, before it does.
+        if self.id & 0xFFFF >= 0x292A { self.set(HFIR, self.reg(HFIR) | RLDCTRL); }
+        // The FIFOs, where the core lets them be sized, within its depth; with dedicated FIFOs (from 2.91a) the channels'
+        // DMA state goes after them (GDFIFOCFG's EPInfoBase), as Linux's host puts it.
+        if self.hw2 & 1 << 19 != 0 {
+            let depth = self.hw3 >> 16;
+            let (rx, np, p) = if RX_FIFO + NP_TX_FIFO + P_TX_FIFO <= depth { (RX_FIFO, NP_TX_FIFO, P_TX_FIFO) } else { (depth / 2, depth / 4, depth - depth / 2 - depth / 4) };
+            self.set(GRXFSIZ, rx); self.set(GNPTXFSIZ, np << 16 | rx); self.set(HPTXFSIZ, p << 16 | (rx + np));
+            if self.hw4 & DED_FIFO != 0 && self.id & 0xFFFF >= 0x291A { self.set(GDFIFOCFG, (self.reg(GDFIFOCFG) & 0xFFFF) | (rx + np + p) << 16); }
+        }
+        self.set(GOTGCTL, self.reg(GOTGCTL) & !(1 << 10)); // HstSetHNPEn off
+        self.set(GRSTCTL, TXFFLSH | TXF_ALL);
+        if !wait_us(10_000, || self.reg(GRSTCTL) & TXFFLSH == 0) { return Err("THE TRANSMIT FIFOS WERE NOT FLUSHED"); }
+        self.set(GRSTCTL, RXFFLSH);
+        if !wait_us(10_000, || self.reg(GRSTCTL) & RXFFLSH == 0) { return Err("THE RECEIVE FIFO WAS NOT FLUSHED"); }
+        // Every channel halted, its interrupts masked and cleared.
+        for n in 0..self.channels {
+            let c = self.reg(hcchar(n));
+            if c & CHENA != 0 {
+                self.set(hcchar(n), (c & !(1 << 15)) | CHENA | CHDIS);
+                if !wait_us(10_000, || self.reg(hcchar(n)) & CHENA == 0) { return Err("A CHANNEL THE FIRMWARE LEFT ON DID NOT HALT"); }
+            }
+            self.set(hcintmsk(n), 0); self.set(hcint(n), ALL_INT);
+        }
+        // The port powered and out of any reset the firmware left (U-Boot's remove leaves PrtRst set).
+        let port = self.reg(HPRT0) & !WRITE_ONE_CLEARS;
+        self.set(HPRT0, (port & !PRTRST) | PRTPWR);
+        mind::time::sleep(20);
+        Ok(())
+    }
+
+    // A channel that did not halt (its port gone while it ran): the core reset and set up again, and the bus told to
+    // forget its devices. Past RECOVERIES, or if the set-up fails, no more transfers.
+    fn recover(&mut self) {
+        self.recoveries += 1;
+        if self.recoveries > RECOVERIES { self.stuck = true; mind::println!("[USB] DWC2: SET UP AGAIN {} TIMES: NO MORE TRANSFERS", RECOVERIES); return; }
+        for slot in self.interrupts.iter_mut().flatten() { slot.count = 0; }
+        match self.setup() {
+            Ok(()) => { self.recovered = true; mind::println!("[USB] DWC2: THE CORE IS SET UP AGAIN (TIME {}); ITS DEVICES ARE SET UP AFRESH", self.recoveries); }
+            Err(why) => { self.stuck = true; mind::println!("[USB] DWC2: THE CORE COULD NOT BE SET UP AGAIN: {}: NO MORE TRANSFERS", why); }
+        }
+    }
+    /// Whether the core was set up again since the last look: every device it had is gone.
+    pub fn take_recovered(&mut self) -> bool { core::mem::take(&mut self.recovered) }
 
     // The core soft reset: the AHB master idle first, the reset's end by its bit (or by CSFTRST_DONE from 4.20a), idle again.
     fn soft_reset(&self, id: u32) -> Result<(), &'static str> {
@@ -220,9 +255,19 @@ impl Dwc2 {
         mind::time::sleep(50);
         self.set(HPRT0, self.port_status() & !WRITE_ONE_CLEARS & !PRTRST);
         if !wait_us(100_000, || self.port_status() & PRTENA != 0) { return Root::Nothing; }
+        let speed = (self.port_status() >> 17) & 3;
+        self.set(HFIR, (self.reg(HFIR) & !0xFFFF) | self.frame_interval(speed));
         mind::time::sleep(20); // reset recovery
         self.acknowledge();
-        match (self.port_status() >> 17) & 3 { 0 => Root::High, 1 => Root::Full, 2 => Root::Low, _ => Root::Nothing }
+        match speed { 0 => Root::High, 1 => Root::Full, 2 => Root::Low, _ => Root::Nothing }
+    }
+
+    // HFIR's interval for a port at `speed` (0 high): PHY clocks in a microframe or a frame, the clock by GUSBCFG's PHY
+    // selects (48 MHz full-speed serial, 60 MHz ULPI or 8-bit UTMI+, 30 MHz 16-bit UTMI+), as Linux's host writes it.
+    fn frame_interval(&self, speed: u32) -> u32 {
+        let usbcfg = self.reg(GUSBCFG);
+        let mhz = if usbcfg & PHYSEL != 0 { 48 } else if usbcfg & ULPI_UTMI_SEL == 0 && usbcfg & PHYIF16 != 0 { 30 } else { 60 };
+        if speed == 0 { 125 * mhz - 1 } else { 1000 * mhz - 1 }
     }
 
     /// A pipe for endpoint `endpoint` of device `address` at `speed` (1 full, 2 low, 3 high), reached through the
@@ -263,13 +308,15 @@ impl Dwc2 {
             let c = self.reg(hcchar(CH));
             self.set(hcchar(CH), c | CHENA | CHDIS);
             if !wait_us(20_000, || { int = self.reg(hcint(CH)); int & CHHLTD != 0 }) {
-                if !self.stuck { mind::println!("[USB] DWC2: THE CHANNEL DID NOT HALT WHEN TOLD (HCCHAR {:08X}, HCINT {:08X}): NO MORE TRANSFERS", self.reg(hcchar(CH)), int); }
-                self.stuck = true;
+                mind::println!("[USB] DWC2: THE CHANNEL DID NOT HALT WHEN TOLD (HCCHAR {:08X}, HCINT {:08X}, HPRT0 {:08X})", self.reg(hcchar(CH)), int, self.port_status());
+                self.last_int = int;
+                self.recover();
                 return None;
             }
             int |= TIMED_OUT;
         }
         barrier();
+        self.last_int = int;
         let t = self.reg(hctsiz(CH));
         if int & AHBERR != 0 && !self.said_ahb { self.said_ahb = true; mind::println!("[USB] DWC2: AN AHB ERROR (HCDMA {:08X}): THE DMA REGION?", self.reg(hcdma(CH))); }
         Some(Halt { int, bytes: (t & 0x7_FFFF) as usize, packets: ((t >> 19) & 0x3FF) as usize, pid: (t >> 29) & 3 })
@@ -280,6 +327,8 @@ impl Dwc2 {
     fn transfer(&mut self, p: usize, input: bool, buffer: usize, length: usize, us: u64, once: bool) -> Got {
         if self.stuck { return Got::Fail(NO_ANSWER); }
         let Some(pipe) = self.pipes.get(p).copied().flatten() else { return Got::Fail(NO_ANSWER) };
+        // A disabled port runs no channel, and one started then might never halt: the transfer fails at once.
+        if self.port_status() & PRTENA == 0 { self.last = NO_ANSWER; self.last_int = 0; return Got::Fail(NO_ANSWER); }
         let got = if pipe.tt.is_some() { self.split(p, input, buffer, length, us, once) } else { self.plain(p, input, buffer, length, us, once) };
         self.last = match got { Got::Fail(code) => code, _ => 1 };
         got
@@ -479,6 +528,9 @@ impl Bus {
     pub fn new(hc: Dwc2) -> Self {
         mind::println!("[USB] DWC2: {} CHANNELS, TRANSFERS UP TO {} BYTES AND {} PACKETS, {} PHY; PORT HPRT0 {:08X}", hc.channels, hc.xfer_max, hc.packets_max,
             if hc.high_phy { "A HIGH-SPEED" } else { "A FULL-SPEED" }, hc.port_status());
+        if hc.full_only {
+            mind::println!("[USB] DWC2: A SINGLE-POINT CORE (GHWCFG2 {:08X}), WITHOUT SPLIT TRANSACTIONS: THE PORT RUNS AT FULL AND LOW SPEED ONLY, A HUB AT FULL SPEED", hc.hw2);
+        }
         Self { hc, devices: [None; MAX_DEVICES], generation: 0, addresses: 1, root_tries: 0, root_failed: false, swept: 0 }
     }
 
@@ -495,12 +547,17 @@ impl Bus {
     pub fn control(&mut self, index: usize, request_type: u8, request: u8, value: u16, windex: u16, length: u16) -> Result<usize, u32> {
         let Some(device) = self.devices[index] else { return Err(0) };
         let result = self.hc.control(device.ep0, request_type, request, value, windex, length);
-        if let Err(code) = result { mind::println!("[USB] DWC2 DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {}", device.address, request_type, request, value, code); }
+        if let Err(code) = result { mind::println!("[USB] DWC2 DEVICE {} REQUEST {:02X} {:02X} {:04X}: COMPLETION {} (HCINT {:03X})", device.address, request_type, request, value, code, self.hc.last_int & ALL_INT); }
         result
     }
 
     /// Looks at the root port and every hub port: new devices are set up, gone ones removed.
     pub fn scan(&mut self) {
+        // The core set up again: what it had is gone, and the port is looked at afresh.
+        if self.hc.take_recovered() {
+            for index in 0..MAX_DEVICES { if self.devices[index].is_some_and(|d| d.parent.is_none()) { self.remove(index); } }
+            self.root_failed = false; self.root_tries = 0;
+        }
         let changed = self.hc.acknowledge();
         let connected = self.hc.connected();
         let present = (0..MAX_DEVICES).find(|&i| self.devices[i].is_some_and(|d| d.parent.is_none()));
