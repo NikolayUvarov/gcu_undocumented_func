@@ -272,3 +272,95 @@ fn explicit_logged_sync_writes_with_sha256_and_clears_dirty() {
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
 }
+
+#[test]
+fn absolute_physical_addresses_match_jr510_modem_sequence() {
+    // Reproduces the exact address convention observed on the POCO C40 modem (`mob41-w5c-rmtfs`):
+    // ALLOC_BUFF returns 0xb400_0000 (3 MiB), and RW_IOVEC passes absolute physical addresses
+    // like 0xb400_0200, 0xb400_0400, 0xb400_0000 (not 0-based offsets).
+    const SHM_BASE: u64 = 0xB400_0000;
+    let mut srv = RmtfsServer::jr510_blank(WriteBackPolicy::RamOnly, SHM_BASE);
+    let mut qbuf = [0u8; 256];
+
+    // Seed synthetic marker at sector 1 and sector 2 of modemst2 via initial write after open.
+    let mut w = TlvWriter::new(&mut qbuf, MsgType::Request, 1, MSG_OPEN).unwrap();
+    w.str(0x01, "/boot/modem_fs1").unwrap();
+    let len = w.finish().unwrap();
+    let cid1 = TlvReader::parse(&call_rmtfs(&mut srv, &qbuf[..len])).unwrap().1.find_u32(0x10).unwrap();
+
+    let mut w = TlvWriter::new(&mut qbuf, MsgType::Request, 2, MSG_OPEN).unwrap();
+    w.str(0x01, "/boot/modem_fs2").unwrap();
+    let len = w.finish().unwrap();
+    let cid2 = TlvReader::parse(&call_rmtfs(&mut srv, &qbuf[..len])).unwrap().1.find_u32(0x10).unwrap();
+
+    // ALLOC_BUFF 0x300000 -> 0xb400_0000
+    let mut w = TlvWriter::new(&mut qbuf, MsgType::Request, 3, MSG_ALLOC_BUFF).unwrap();
+    w.u32(0x01, cid1).unwrap();
+    w.u32(0x02, JR510_SHM_SIZE as u32).unwrap();
+    let len = w.finish().unwrap();
+    let resp = call_rmtfs(&mut srv, &qbuf[..len]);
+    assert_eq!(TlvReader::parse(&resp).unwrap().1.find_u64(0x10), Some(SHM_BASE));
+
+    // Full 6144-sector write to modemst1 from absolute address 0xb400_0000.
+    srv.shm_mut()[SECTOR_SIZE..SECTOR_SIZE + 8].copy_from_slice(b"JR510SEC");
+    let mut w = TlvWriter::new(&mut qbuf, MsgType::Request, 4, MSG_RW_IOVEC).unwrap();
+    w.u32(0x01, cid1).unwrap();
+    w.u8(0x02, 1).unwrap(); // write
+    w.write_tlv(0x03, |sub| {
+        sub.u8(1)?;
+        sub.u32(0)?;
+        sub.u32(SHM_BASE as u32)?;
+        sub.u32(JR510_MODEMST_SECTORS)
+    }).unwrap();
+    w.u8(0x04, 0).unwrap();
+    let len = w.finish().unwrap();
+    let resp = call_rmtfs(&mut srv, &qbuf[..len]);
+    assert!(TlvReader::parse(&resp).unwrap().1.find_result().unwrap().is_ok());
+
+    // Clear shm, then read sector 1 (1 sector) into absolute address 0xb400_0200.
+    srv.shm_mut()[SECTOR_SIZE..SECTOR_SIZE + 8].fill(0);
+    let mut w = TlvWriter::new(&mut qbuf, MsgType::Request, 5, MSG_RW_IOVEC).unwrap();
+    w.u32(0x01, cid1).unwrap();
+    w.u8(0x02, 0).unwrap(); // read
+    w.write_tlv(0x03, |sub| {
+        sub.u8(1)?;
+        sub.u32(1)?;
+        sub.u32((SHM_BASE + 0x200) as u32)?;
+        sub.u32(1)
+    }).unwrap();
+    w.u8(0x04, 0).unwrap();
+    let len = w.finish().unwrap();
+    let resp = call_rmtfs(&mut srv, &qbuf[..len]);
+    assert!(TlvReader::parse(&resp).unwrap().1.find_result().unwrap().is_ok());
+    assert_eq!(&srv.shm()[0x200..0x208], b"JR510SEC");
+
+    // Read sectors 2..6144 of modemst2 into 0xb400_0400 (exact tail length = 6142 sectors).
+    let mut w = TlvWriter::new(&mut qbuf, MsgType::Request, 6, MSG_RW_IOVEC).unwrap();
+    w.u32(0x01, cid2).unwrap();
+    w.u8(0x02, 0).unwrap();
+    w.write_tlv(0x03, |sub| {
+        sub.u8(1)?;
+        sub.u32(2)?;
+        sub.u32((SHM_BASE + 0x400) as u32)?;
+        sub.u32(JR510_MODEMST_SECTORS - 2)
+    }).unwrap();
+    w.u8(0x04, 0).unwrap();
+    let len = w.finish().unwrap();
+    let resp = call_rmtfs(&mut srv, &qbuf[..len]);
+    assert!(TlvReader::parse(&resp).unwrap().1.find_result().unwrap().is_ok());
+
+    // Out-of-range physical address (outside [0xb400_0000, 0xb430_0000)) must be refused.
+    let mut w = TlvWriter::new(&mut qbuf, MsgType::Request, 7, MSG_RW_IOVEC).unwrap();
+    w.u32(0x01, cid1).unwrap();
+    w.u8(0x02, 0).unwrap();
+    w.write_tlv(0x03, |sub| {
+        sub.u8(1)?;
+        sub.u32(0)?;
+        sub.u32(0x8000_0000)?;
+        sub.u32(1)
+    }).unwrap();
+    w.u8(0x04, 0).unwrap();
+    let len = w.finish().unwrap();
+    let resp = call_rmtfs(&mut srv, &qbuf[..len]);
+    assert!(!TlvReader::parse(&resp).unwrap().1.find_result().unwrap().is_ok());
+}

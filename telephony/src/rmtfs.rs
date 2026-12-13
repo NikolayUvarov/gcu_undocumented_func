@@ -372,6 +372,20 @@ impl RmtfsServer {
         w.finish()
     }
 
+    fn resolve_shm_offset(&self, raw_addr: u32) -> Option<usize> {
+        let addr = raw_addr as u64;
+        let shm_end = self.shm_phys_base.checked_add(self.shm.len() as u64)?;
+        if self.shm_phys_base != 0 && addr >= self.shm_phys_base && addr < shm_end {
+            // Absolute physical address inside the shared buffer (observed on POCO C40 JR510).
+            Some((addr - self.shm_phys_base) as usize)
+        } else if (raw_addr as usize) < self.shm.len() {
+            // 0-based offset into the shared buffer.
+            Some(raw_addr as usize)
+        } else {
+            None
+        }
+    }
+
     fn handle_rw_iovec(
         &mut self,
         peer_node: u32,
@@ -433,6 +447,7 @@ impl RmtfsServer {
         // Validate every iovec entry before copying any byte so a bad scatter-gather never half-writes.
         let part_len = self.partitions[part_idx].data.len();
         let shm_len = self.shm.len();
+        let mut resolved = Vec::with_capacity(entries.len());
         let mut total_sectors = 0u32;
         for e in &entries {
             let Some(byte_len) = (e.num_sector as usize).checked_mul(SECTOR_SIZE) else {
@@ -447,7 +462,18 @@ impl RmtfsServer {
                 w.result(QmiResult::failure(ERR_INTERNAL))?;
                 return w.finish();
             };
-            let Some(shm_end) = (e.phys_offset as usize).checked_add(byte_len) else {
+            let Some(shm_off) = self.resolve_shm_offset(e.phys_offset) else {
+                if let Some(c) = self.callers[caller_idx].as_mut() {
+                    c.dev_error = 2;
+                }
+                self.log_audit(format!(
+                    "[TELEPHONY] RMTFS IOVEC BAD SHM ADDR: part={} sec={} n={} addr={:#x}",
+                    part_name, e.sector_addr, e.num_sector, e.phys_offset
+                ));
+                w.result(QmiResult::failure(ERR_INTERNAL))?;
+                return w.finish();
+            };
+            let Some(shm_end) = shm_off.checked_add(byte_len) else {
                 w.result(QmiResult::failure(ERR_INTERNAL))?;
                 return w.finish();
             };
@@ -456,19 +482,17 @@ impl RmtfsServer {
                     c.dev_error = 2;
                 }
                 self.log_audit(format!(
-                    "[TELEPHONY] RMTFS IOVEC OUT OF BOUNDS: part={} sec={} n={} shm_off={}",
-                    part_name, e.sector_addr, e.num_sector, e.phys_offset
+                    "[TELEPHONY] RMTFS IOVEC OUT OF BOUNDS: part={} sec={} n={} shm_off={:#x}",
+                    part_name, e.sector_addr, e.num_sector, shm_off
                 ));
                 w.result(QmiResult::failure(ERR_INTERNAL))?;
                 return w.finish();
             }
+            resolved.push((part_off, shm_off, byte_len));
             total_sectors = total_sectors.saturating_add(e.num_sector);
         }
 
-        for e in &entries {
-            let byte_len = (e.num_sector as usize) * SECTOR_SIZE;
-            let part_off = (e.sector_addr as usize) * SECTOR_SIZE;
-            let shm_off = e.phys_offset as usize;
+        for (part_off, shm_off, byte_len) in resolved {
             if is_write {
                 self.partitions[part_idx].data[part_off..part_off + byte_len]
                     .copy_from_slice(&self.shm[shm_off..shm_off + byte_len]);
