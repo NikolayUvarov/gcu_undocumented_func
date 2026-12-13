@@ -33,7 +33,7 @@ MIND is MIT OR Apache-2.0 (CONTRIBUTING.md). No GPL code is copied into the tree
 | RPM message RAM (`qcom,rpm-msg-ram`) | 0x245F0000, 0x7000; the glink table in its last 256 bytes (W1 on the phone: `ap2r@0x200+0x6f8`, `r2ap@0x900+0x6f8`) | SPI 153, edge | APCS IPC bit 14 |
 | SMEM (`qcom,smem`) | 0x88300000, 2 MiB, no-map; hwlock: TCSR mutex 3 at 0x24D10000 + 3×4 | — | — |
 | GLINK edge `mpss` (`qcom,remote-pid = 1`, `transport = "smem"`) | SMEM items 478 (descriptor, 32 bytes), 479 (AP→modem FIFO, 16 KiB), 480 (modem→AP FIFO) in the apps–modem partition | SPI 117, edge | APCS IPC bit 0 |
-| SMP2P with the modem (`qcom,smem = <435>, <428>`, local pid 0, remote pid 1) | SMEM items 435 (out), 428 (in); entries `master-kernel` out, `slave-kernel` and `wlan` in | SPI 119, edge | APCS IPC bit 2 |
+| SMP2P with the modem (`qcom,smem = <435>, <428>`, local pid 0, remote pid 1) | SMEM items 435 (in, modem→AP, verified in `pil4.out` as `435(0x158)`), 428 (out, AP→modem); entries `master-kernel` and `ipa` out, `slave-kernel`, `ipa` and `wlan` in | SPI 119, edge | APCS IPC bit 2 |
 | APCS IPC register (`jlq,jr510-apcs-global`, offset 0) | 0x3450E2FC: write `1 << bit` | | |
 | WCN copy engines (`qcom,icnss`) | 0x2C800000, 8 MiB; MSA `wlan_msa` 0x88700000, 2 MiB | SPI 160–171, level | |
 
@@ -88,19 +88,29 @@ The copy engines (WCN3990's register layout, ath10k `ce.c`), HTC (endpoint conne
 ## Plan
 
 1. [x] The design (this issue), the task number announced.
-2. [ ] `wcn_wifi/src`: shared memory and FIFOs, GLINK native, glink-rpm and RPM-SMD with the votes; host tests against a model RPM.
-3. [ ] SMEM items and the hwlock, GLINK over SMEM, SMP2P; host tests against a model modem in a made-up SMEM.
-4. [ ] QRTR with its name service, QMI, the service locator, TFTP over QRTR; host tests with a model modem asking as `elf_loader` does.
-5. [ ] The WLFW client; host tests with a model WLFW server.
-6. [ ] `wcn_wifi/src/main.rs`: the service, its guards, its log lines; `ARCH=aarch64 ./02_build.sh` builds it; the KRN request.
-7. [ ] W7's first layer (copy engines, HTC), then NET's question.
-8. [ ] On the phone, once 100005-MOB-0042 starts the modem: each stage's lines over USB (100005-MOB-0031), by the phone's session.
+2. [x] `qcom_ipc/src/{shm,glink,glink_rpm,rpm}.rs`: shared memory and FIFOs, GLINK native, glink-rpm and RPM-SMD with the votes; host tests against a model RPM (`tests/qcom_glink_host.rs`).
+3. [x] `qcom_ipc/src/{smem,glink_smem,smp2p}.rs`: SMEM v12 items and TCSR hwlock (matching `pil4.out` `0000-0001` items `478(0x20)`, `480(0x4000)`, `435(0x158)`), GLINK over SMEM, SMP2P (`in=435`, `out=428`); host tests against a model modem in a made-up SMEM (`tests/qcom_smem_host.rs`).
+4. [x] `qcom_ipc/src/{qrtr,qmi,servloc,tftp}.rs`: QRTR v1 with AP Name Service, QMI TLV codec (reusable no_std zero-dep library shared with telephony `100005-MOB-0047`), Service Locator (`0x40`, JR510 `modemr.jsn`/`modemuw.jsn` table), read-only TFTP over QRTR (`4096`); host tests (`tests/qcom_qrtr_host.rs`, `tests/qcom_services_host.rs`).
+5. [x] `wcn_wifi/src/wlfw.rs`: the WLFW QMI client (`0x45`: IND_REGISTER → MSA_INFO bounds-checked against `wlan_msa` → MSA_READY → CAP → 6144 B segmented BDF_DOWNLOAD → FW_READY → WLAN_CFG → WLAN_MODE); host tests against a model WLFW server (`tests/wcn_wlfw_host.rs`).
+6. [x] `wcn_wifi/src/{jr510,main}.rs`: the ring-3 service, its strict JR510 region/compatible guards, its W4–W6 bringup loop and log lines; builds cleanly for both `aarch64-unknown-none-softfloat` and `x86_64-unknown-none`; KRN grant request recorded in `issues/requests-KRN.md` and sent to `KRN/`.
+7. [x] W7 host layers (`wcn_wifi/src/{ce,htc,wmi_htt}.rs`): WCN3990 Copy Engine 64-bit rings, HTC endpoint connection and credit accounting, WMI-TLV/HTT codecs and `WcnRadio` (`wlanfm` semantics); host tests (`tests/wcn_ce_htc_host.rs`, `tests/wcn_wifi_host.rs`). NET's question on 4-way handshake wiring follows once W6 runs on the phone.
+8. [ ] On the phone, once 100005-MOB-0042 + KRN's grants land: run W4–W7 on the POCO C40 and collect each stage's lines over USB (100005-MOB-0031). **Nothing of `qcom_ipc` or `wcn_wifi` has run on the phone yet (MC-12.1, MC-12.2).**
+
+## Progress (2026-12-13, host only)
+
+- **Nothing in this task has run on the POCO C40 phone yet (MC-12.1, MC-12.2).** All verification below is from host unit/integration tests against protocol models and bare-metal compilation on the host.
+- **Shared crate `qcom_ipc/`** (pure `#![no_std]`, zero-allocation, zero dependencies, shared with telephony `100005-MOB-0047`): `shm`, `smem` (SMEM v12 matching `pil4.out` + TCSR mutex), `glink` (native intentless + intent-reuse + chunked TX/RX), `glink_rpm`, `rpm` (v0), `glink_smem` (478/479/480), `smp2p` (confirmed `in=435`, `out=428` from `pil4.out` and stock DTB), `qrtr` (v1 + Name Service + `confirm_rx` → `RESUME_TX`), `qmi` (TLV writer/reader + composite TLVs), `servloc` (`0x40` with JR510 `modemr.jsn`/`modemuw.jsn` records), `tftp` (`4096`, read-only `/readonly/firmware/image/*`).
+- **Ring-3 service `wcn_wifi/`**: `jr510` (exact JR510 physical region & compatible guard + stock RPM votes), `wlfw` (W6 QMI client), `ce` (WCN3990 64-bit CE rings), `htc` (endpoint connect + credit accounting), `wmi_htt` (WMI-TLV scan/beacon parser + HTT Ethernet TX/RX + `WcnRadio`), `main` (refuses non-JR510 grants before touching any register).
+- **Evidence (host only):**
+  - `tests/qcom_glink_host.rs` (4 passed), `tests/qcom_smem_host.rs` (3 passed), `tests/qcom_qrtr_host.rs` (2 passed), `tests/qcom_services_host.rs` (2 passed), `tests/wcn_wlfw_host.rs` (2 passed), `tests/wcn_ce_htc_host.rs` (2 passed), `tests/wcn_wifi_host.rs` (2 passed) — 17 host tests total, zero warnings, all auto-discovered by `scripts/host_tests.sh`.
+  - `cargo build --release --target aarch64-unknown-none-softfloat` and `cargo build --release --target x86_64-unknown-none` succeed for `wcn_wifi` (215 KiB / 205 KiB static PIE ELFs) and `qcom_ipc`.
+  - KRN request for `wcn_wifi`'s boot image and JR510 region/IRQ grants recorded in `issues/requests-KRN.md` and sent to `KRN/`.
 
 ## Acceptance criteria
 
-- [ ] Each protocol layer has host tests against a model of its remote side (`tests/wcn_*_host.rs`), run by `scripts/host_tests.sh`.
-- [ ] `wcn_wifi` builds for aarch64, refuses to run unless lent the phone's exact regions, and touches nothing otherwise.
-- [ ] The KRN request is sent and numbered.
+- [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
+- [x] `wcn_wifi` builds for aarch64, refuses to run unless lent the phone's exact regions, and touches nothing otherwise (verified on host; not yet run on the phone).
+- [ ] The KRN request is sent and numbered (sent 2026-12-13; waiting for KRN's task number).
 - [ ] On the phone (not yet): the RPM acknowledges the votes; the modem's GLINK edge opens; WLFW appears on QRTR; the firmware reports ready.
 
 ## Related
