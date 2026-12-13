@@ -26,6 +26,7 @@ use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
 use wm::damage::{Damage, Px};
 use wm::desk::{Action, Content, Mode, Win, Wm, BACKGROUND};
 use wm::menu::{self, Kind as ProgramKind};
+use wm::phases::{Drawn, Phase, Phases, Spans};
 
 // REQUEST_GPIO: the pin controller's client where the board has one, passed on to pins and pinmap (issue u017).
 // REQUEST_CAMERA: the video gateway's client, passed on to camera (158-APP-0043; the shell lends it without a question).
@@ -563,26 +564,37 @@ fn cpu_times() -> Option<(u64, u64)> {
     Some(list.as_slice().iter().filter(|c| c.online).fold((0, 0), |(busy, idle), c| (busy + c.busy_ns, idle + c.idle_ns)))
 }
 
-// The background's pixels in the cells `cells` (indices in a grid `cols` wide, of `cell` pixels, in order): neighbours
-// in a row as one rectangle, filled by runs of one colour (000-APP-0091). How many cells it painted.
+// The background's pixels in the cells `cells` (indices in a grid `cols` wide and `count` cells large, of `cell`
+// pixels, in order): neighbours in a row as one rectangle, filled by runs of one colour (000-APP-0091). A reef's cell
+// that `shown` holds as it is now is kept (000-APP-0188). How many cells it painted, and how many it kept.
 // On a lent desk, each cell painted is in `damage` (177-APP-0094).
-fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop, damage: &mut Damage) -> usize {
+#[allow(clippy::too_many_arguments)]
+fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: usize, count: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop, damage: &mut Damage,
+         shown: &mut Drawn<wm::aquarium::Cell>) -> (usize, usize) {
     let mut fill = |x: usize, y: usize, w: usize, h: usize, colour: u32| screen.fill(x, y, w, h, colour);
-    let (mut painted, mut run): (usize, Option<(usize, usize)>) = (0, None); // the run of cells: its first and its length
+    let (mut painted, mut kept, mut run): (usize, usize, Option<(usize, usize)>) = (0, 0, None); // the run of cells: its first and its length
     let mut flush = |run: (usize, usize)| {
         let (first, length) = run;
         backdrop.blocks(origin.0 + first % cols * cell.0, origin.1 + first / cols * cell.1, length * cell.0, cell.1, &mut fill);
     };
     for index in cells {
+        // The reef's cell as drawn last time stays; under the information it is drawn each time.
+        let reef = backdrop.cell(index % cols, index / cols);
+        let over = backdrop.over(index % cols, index / cols);
+        if !shown.draw(index, count, reef.filter(|_| !over)) {
+            kept += 1;
+            if let Some(done) = run.take() { flush(done); }
+            continue;
+        }
         painted += 1;
         damage.cell(index, cols, origin, cell);
         // The reef's glyph in its cell (000-APP-0171), the information's pixels over it where they are drawn; the frame's
         // pixels elsewhere.
-        if let Some(c) = backdrop.cell(index % cols, index / cols) {
+        if let Some(c) = reef {
             if let Some(done) = run.take() { flush(done); }
             let (x, y) = (origin.0 + index % cols * cell.0, origin.1 + index / cols * cell.1);
             screen.glyph_cell(x, y, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
-            if backdrop.over(index % cols, index / cols) {
+            if over {
                 backdrop.blocks(x, y, cell.0, cell.1, &mut |x, y, w, h, colour| if colour != CLEAR { screen.fill(x, y, w, h, colour) });
             }
             continue;
@@ -594,7 +606,7 @@ fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: us
         };
     }
     if let Some(done) = run { flush(done); }
-    painted
+    (painted, kept)
 }
 
 // wm's cells as the aquarium draws on them (000-APP-0171), then its start in the log, and what stands in when its memory
@@ -668,10 +680,11 @@ fn mind_line(mind: wm::aquarium::Mind, chosen: &wm::aquarium::brain::Brain) -> S
 #[derive(Default)]
 struct FrameTimes { frames: usize, total_ms: usize, worst_ms: usize, since: usize, logged: bool }
 impl FrameTimes {
-    fn add(&mut self, ms: usize, now: usize, backdrop: &Backdrop, free: Option<u64>) {
+    // Whether it logged.
+    fn add(&mut self, ms: usize, now: usize, backdrop: &Backdrop, free: Option<u64>) -> bool {
         if self.frames == 0 { self.since = now; }
         (self.frames, self.total_ms, self.worst_ms) = (self.frames + 1, self.total_ms + ms, self.worst_ms.max(ms));
-        if self.logged && now < self.since + 60_000 { return; }
+        if self.logged && now < self.since + 60_000 { return false; }
         mind::println!("[WM] BACKGROUND FRAME {} MS ON AVERAGE, {} MS AT MOST, {} FRAMES IN {} S ({}X{} BLOCKS OF {} PX)", self.total_ms / self.frames, self.worst_ms,
                        self.frames, (now - self.since) / 1000, backdrop.width, backdrop.height, backdrop.unit);
         if let Some(scene) = backdrop.scene.as_ref() {
@@ -686,6 +699,7 @@ impl FrameTimes {
             }
         }
         *self = FrameTimes { logged: true, ..FrameTimes::default() };
+        true
     }
 }
 
@@ -970,6 +984,10 @@ fn main(info: &'static BootInfo) {
     let mut last_pattern = mind::time::uptime_ms();
     let mut frame_times = FrameTimes::default();
     let mut tally = run.as_ref().map(|r| wm::reefrun::Tally::new(r, mind::time::uptime_ms() as usize));
+    // What the background's frames spend their time on, and the reef's cells as last drawn (000-APP-0188).
+    let started = mind::time::monotonic_ns();
+    let mut spans = Spans { minute: Phases::new(started), part: tally.as_ref().map(|_| Phases::new(started)), all: tally.as_ref().map(|_| Phases::new(started)) };
+    let mut reef_shown = Drawn::default();
     let mut next_clock = 0usize; // when Settings' date page reads the clock again
     let mut next_country = 0usize; // when Settings' network page reads the station's country again
     let mut next_sound = 0usize; // when its sound page reads the levels again
@@ -1090,6 +1108,7 @@ fn main(info: &'static BootInfo) {
                 if let Some(problem) = place_reef(&mut backdrop, &term, cell) { mind::println!("[WM] {}", problem); manager.wm.notice = Some(problem); }
                 manager.wm.desk.background = backdrop.shown();
                 (shown_background, shown_pointer) = (Vec::new(), None);
+                reef_shown.forget();
                 (px, py) = middle(lent.as_ref(), &screen);
                 screen.clear(0);
                 (next_pattern, next_info) = (0, 0);
@@ -1493,8 +1512,10 @@ fn main(info: &'static BootInfo) {
         let pattern_due = backdrop.moving() && now >= next_pattern;
         if backdrop.shown() && (pattern_due || now >= next_info) {
             if pattern_due {
+                let simulated = Elapsed::start();
                 backdrop.advance(now - last_pattern);
                 fish_lines(&mut backdrop, &mut manager.wm);
+                spans.add(Phase::Simulation, simulated.elapsed());
                 // The aquarium keeps its frames a second: the next frame is due an interval after this one was, not after
                 // it began late, unless it is a whole interval late (000-APP-0171).
                 let interval = backdrop.interval();
@@ -1502,7 +1523,11 @@ fn main(info: &'static BootInfo) {
                 (last_pattern, next_pattern) = (now, next);
             }
             if now >= next_info {
+                let read = Elapsed::start();
                 next_info = now + INFO_MS;
+                // The whole reef drawn again once a second, so that what another program drew over it lasts a second at
+                // most (000-APP-0188).
+                reef_shown.forget();
                 if now < fresh_clock { clock = mind::rtc::Clock::new(); }
                 if let Some((busy, idle)) = cpu_times() {
                     if let Some((was_busy, was_idle)) = cpu {
@@ -1552,13 +1577,18 @@ fn main(info: &'static BootInfo) {
                     let pool = mind::idl::sysinfo::pool(Endpoint::SYSINFO).ok().and_then(|r| r.ok());
                     (free, total) = (pool.as_ref().map(|p| p.frames_free), pool.as_ref().map(|p| p.frames));
                 }
+                spans.add(Phase::Information, read.elapsed());
             }
             let info = Info { seconds: clock.seconds_since_midnight(), date: clock.date(), cpu: &[], free, total, battery: manager.wm.battery, net: net_text.as_deref(), traffic: &[] };
+            let drawing = Elapsed::start();
             backdrop.render(&info, &|ch| *mind::font16::glyph(ch));
+            spans.add(Phase::Scene, drawing.elapsed());
             background_moved = true;
             frame_began = Some(now);
         }
         let drawn = Elapsed::start();
+        // The composition's time, the expansion's taken out; the cells the expansion drew and kept (000-APP-0188).
+        let (mut expanded, mut cells_drawn) = (0u64, (0usize, 0usize));
         if changed || relayout {
             let cell_px = cell;
             let focused_cursor = manager.wm.desk.focus().and_then(|id| manager.live(id)).and_then(|l| l.surface.cursor());
@@ -1599,8 +1629,14 @@ fn main(info: &'static BootInfo) {
             let cols = term.cols();
             // The background in the cells that just became the desktop's, those under the pointer, or all when it moved.
             if !cells.is_empty() {
+                // A cell that showed something else (a window, the pointer, the screen drawn from nothing) is drawn whole.
+                for (i, &now_shown) in cells.iter().enumerate() { if !now_shown || !shown_background.get(i).copied().unwrap_or(false) { reef_shown.stale(i); } }
+                for &i in &touched { reef_shown.stale(i); }
                 let fresh = |i: &usize| cells[*i] && (background_moved || !shown_background.get(*i).copied().unwrap_or(false) || touched.contains(i));
-                if paint(&screen, (x0, y0), cell, cols, (0..cells.len()).filter(fresh), &backdrop, &mut damage) == 0 { frame_began = None; }
+                let expanding = Elapsed::start();
+                cells_drawn = paint(&screen, (x0, y0), cell, cols, cells.len(), (0..cells.len()).filter(fresh), &backdrop, &mut damage, &mut reef_shown);
+                expanded = expanding.elapsed();
+                if cells_drawn == (0, 0) { frame_began = None; }
             } else { frame_began = None; }
             shown_background = cells;
             if relayout { pixels = manager.wm.desk.windows.iter().filter(|w| w.content == Content::Pixels).map(|w| w.id).collect(); }
@@ -1624,7 +1660,12 @@ fn main(info: &'static BootInfo) {
             let moved = manager.wm.pointer.is_some() && shown_pointer.is_some_and(|(sx, sy, _)| (sx, sy) != (px, py));
             let repainted = background_moved && !shown_background.is_empty();
             if repainted || moved { if let Some((sx, sy, size)) = shown_pointer { put_under(&screen, sx, sy, size, &under); damage.add((sx, sy, size.0, size.1)); } }
-            if repainted { paint(&screen, (x0, y0), cell, term.cols(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop, &mut damage); }
+            if repainted {
+                let expanding = Elapsed::start();
+                cells_drawn = paint(&screen, (x0, y0), cell, term.cols(), shown_background.len(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop, &mut damage,
+                                    &mut reef_shown);
+                expanded = expanding.elapsed();
+            }
             if repainted || moved {
                 if let Some((sx, sy, size)) = shown_pointer.as_mut() {
                     if moved { (*sx, *sy) = (px, py); }
@@ -1648,15 +1689,31 @@ fn main(info: &'static BootInfo) {
                 }
             }
         }
+        spans.add(Phase::Expansion, expanded);
+        spans.add(Phase::Composition, drawn.elapsed().saturating_sub(expanded));
         if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();
-        if let Some(began) = frame_began { frame_times.add(after - began, after, &backdrop, free); }
-        // The run's lines, and at its end its sum; then wm leaves as when detached (000-APP-0180).
+        let after_ns = mind::time::monotonic_ns();
+        if frame_began.is_some() { spans.frame(cells_drawn.0, cells_drawn.1); }
+        if let Some(began) = frame_began {
+            // The phases of the minute's frames beside their time, the first frame's left out (000-APP-0188).
+            if frame_times.add(after - began, after, &backdrop, free) {
+                if spans.minute.frames > 1 { if let Some(line) = spans.minute.line(after_ns) { mind::println!("[WM] BACKGROUND PHASES: {}", line); } }
+                spans.minute = Phases::new(after_ns);
+            }
+        }
+        // The run's lines, and at its end its sum; then wm leaves as when detached (000-APP-0180). Each with its phases
+        // (000-APP-0188).
+        let part_phases = |spans: &mut Spans| if let Some(p) = spans.part.as_mut() {
+            if let Some(line) = p.line(after_ns) { mind::println!("[WM] REEF PHASES: {}", line); }
+            *p = Phases::new(after_ns);
+        };
         if let (Some(t), Some(scene)) = (tally.as_mut(), backdrop.scene.as_ref()) {
-            if let Some(line) = frame_began.and_then(|began| t.add(after - began, after, scene)) { mind::println!("{}", line); }
+            if let Some(line) = frame_began.and_then(|began| t.add(after - began, after, scene)) { mind::println!("{}", line); part_phases(&mut spans); }
             if t.done(after) {
-                if let Some(line) = t.rest(after, scene) { mind::println!("{}", line); }
+                if let Some(line) = t.rest(after, scene) { mind::println!("{}", line); part_phases(&mut spans); }
                 mind::println!("{}", t.summary(after, scene));
+                if let Some(line) = spans.all.as_ref().and_then(|a| a.line(after_ns)) { mind::println!("[WM] REEF RUN PHASES: {}", line); }
                 if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
                 let _ = api::detach(BROKER);
                 mind::println!("[WM] DONE");
@@ -1665,6 +1722,9 @@ fn main(info: &'static BootInfo) {
         }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
         let wait = if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
+        let waited = Elapsed::start();
         mind::time::sleep(wait);
+        spans.add(Phase::Waiting, waited.elapsed());
+        spans.asked(wait);
     }
 }

@@ -22166,6 +22166,23 @@ def wm_suite(vm):
     vm.keep("showcase", vm.screenshot())
     vm.hmp("sendkey alt-q"); vm.serial(enter=False)
     require(wait("RESUMED.", lines=0).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
+    # What the frames spend their time on (000-APP-0188): Showcase run by `wm reef` at 20 frames a second logs each ten
+    # seconds' phases and the whole run's; with the rest of wm's loop they make up the time between two frames, and the
+    # expansion names the cells it drew and those it kept as they were.
+    vm.send("wm reef 12 aquarium-fps=20\n")
+    ran = wait("[WM] DONE", lines=0, timeout=120)
+    if "RESUMED." not in ran:
+        wait("RESUMED.", lines=0)
+    phase_re = (r"(\d+) FRAMES IN (\d+\.\d) S, ONE EVERY (\d+\.\d) MS: SIMULATION (\d+\.\d), SCENE (\d+\.\d), EXPANSION (\d+\.\d), "
+                r"COMPOSITION (\d+\.\d), INFORMATION (\d+\.\d), WAITING (\d+\.\d) \((\d+) ASKED\), THE REST (\d+\.\d) MS A FRAME; (\d+) CELLS DRAWN AND (\d+) KEPT A FRAME")
+    require(ran, "[WM] REEF RUN 12 S, data/wm.conf's settings with aquarium-fps = 20")
+    require(ran, "[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")
+    assert re.search(r"\[WM\] REEF PHASES: " + phase_re, ran), ran[-3000:]
+    run_phases = re.search(r"\[WM\] REEF RUN PHASES: " + phase_re, ran)
+    assert run_phases and int(run_phases[1]) > 0 and int(run_phases[12]) + int(run_phases[13]) > 0, ran[-3000:]
+    # Each phase rounded down to a tenth: the seven within 0.8 ms of the time between frames.
+    shares = [float(run_phases[i]) for i in (4, 5, 6, 7, 8, 9, 11)]
+    assert float(run_phases[3]) - 0.8 <= sum(shares) <= float(run_phases[3]) + 0.05, run_phases.groups()
     # The desk lent to the compositor (177-APP-0094, display.wit 1.7): with `desk = always` wm draws even QEMU's one
     # screen into memory it lends, and shows each frame's change through `desk-drawn`; the bars reach the screen, the
     # moving pattern moves on it between two screenshots, and Alt+Q gives the screen back.
@@ -22199,7 +22216,10 @@ def wm_suite(vm):
           f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
           f"{moved} points moving, its frame in {swam[1]} ms; fish-eye through fish {eye[1]}'s eyes ({eye[2].lower()}, {eye[3]} long), 9999 "
           f"refused by name, {eye_moved} points moving; showcase from the anemone through the journey to fish {show_fish[0]}'s eyes "
-          f"in {took:.0f} s; the fish's intelligence off by default, on with steering-v1 on the CPU at the rate and time chosen, refused by name on the NPU", flush=True)
+          f"in {took:.0f} s; the fish's intelligence off by default, on with steering-v1 on the CPU at the rate and time chosen, refused by name on the NPU; "
+          f"wm reef 12 of Showcase at 20 frames a second (000-APP-0188): {run_phases[1]} frames one every {run_phases[3]} ms, simulation {run_phases[4]}, "
+          f"scene {run_phases[5]}, expansion {run_phases[6]}, composition {run_phases[7]}, information {run_phases[8]}, waiting {run_phases[9]} "
+          f"({run_phases[10]} asked), the rest {run_phases[11]} ms a frame; {run_phases[12]} cells drawn and {run_phases[13]} kept a frame", flush=True)
     seen.clear()  # the PIDs and windows below are the next wm's
     read[0] = len(vm.log)
 
