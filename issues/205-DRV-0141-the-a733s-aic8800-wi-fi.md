@@ -43,6 +43,29 @@ voltage profile.
   function. Check cold boot, Bluetooth coexistence, power loss and reset
   separately. Keep the current microSD service unchanged.
 
+## Discovery before firmware load, 2026-12-13
+
+After trial 14, the SD Ubuntu on this board reported SDC1 on PG0–PG5.
+The first attempt at 400 kHz timed out on CMD52 and CMD5. The next
+power-up around 7.10 s reached RCA 0x390b. The two functions matched
+the IDs above. Sysfs showed OCR 0x00300000. The host reported no vmmc
+or vqmmc consumer and a manually set OCR. Its ios display of 3.30 V
+does not measure the radio supplies. Both rfkill regulators reported
+enabled at 1800000 uV. Never infer the rail settings from OCR.
+The Bluetooth controller appeared under UART1 (ttyS1). No reset was
+requested. The later 400 MHz module and 200 MHz four-line SDR104
+settings in Linux followed tuning. They are not startup values.
+
+`aic8800/src/discover.rs` joins the existing polled controller and SDIO
+selection to the D80 identification code. It requires init to qualify the
+separate page, pins, both rails, reset ownership and effective card clock.
+The first model assumes the v5p3x revision used in the board SD profile.
+Check SDC1 separately on the board before using this assumption. The
+probe refuses an active host and an unrepresentable divider. It keeps
+one line and identification speed for both CIS reads. Selection includes
+the common SDIO reset. No rail operation, function enable, CMD53,
+firmware, boot-image change or association is part of this model.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
