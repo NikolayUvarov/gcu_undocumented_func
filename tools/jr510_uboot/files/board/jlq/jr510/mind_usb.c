@@ -111,6 +111,17 @@ static void usb_info(void)
 	       readl(DWC2_BASE + DWC2_HPRT0));
 }
 
+/*
+ * Whether the controller is set up for the host role, as `mind_usb phy host` leaves it: its clock and resets on, the
+ * PHY's VBUS-valid override selected and off. jr510.c then marks its node `mind,usb-host` in the OS's tree, and only
+ * then does MIND's init lend it (100005-MOB-0040, for DRV's 100005-DRV-0151): a gated core's read may hang.
+ */
+bool mind_usb_host_ready(void)
+{
+	return (readl(CG_CTL3) & BIT(2)) && (readl(USB_RST) & 0x3) == 0x3 &&
+	       (readl(PHY_CTL) & (PHY_VBUSVLDEXTSEL | PHY_VBUSVLDEXT)) == PHY_VBUSVLDEXTSEL;
+}
+
 /* The PHY powered and out of reset, as jlq_dwc2_otg_phy_init does; then the role's VBUS-valid override. */
 static int usb_phy(bool host)
 {
