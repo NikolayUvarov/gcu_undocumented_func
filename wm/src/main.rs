@@ -1029,8 +1029,11 @@ fn main(info: &'static BootInfo) {
         if let Err(error) = &result { mind::println!("[WM] {}", error); }
         manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
     }
-    let mut programs = Some(Programs::new());
-    manager.wm.programs = vec![menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment")];
+    // A reef run reads no programs for the menu: their files, read between frames, would be in its frames' time
+    // (000-APP-0188).
+    let mut programs = run.is_none().then(Programs::new);
+    manager.wm.programs = vec![if run.is_some() { menu::Item::note("A run of the aquarium", "wm reef measures the aquarium alone: no programs are read for the menu") }
+                               else { menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment") }];
     manager.wm.shell = holds(SLOT_SHELL);
     manager.wm.lister = list_dir;
     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
