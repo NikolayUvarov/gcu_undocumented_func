@@ -18,6 +18,9 @@ const TX: usize = 0x300;
 const RX: usize = 0x304;
 
 const ENABLE: u32 = 1;
+// Allow clock stretching on the ACK pulse. The independent poll deadline still bounds each step.
+const TIMEOUT_N: u32 = 0xff << 8;
+const ACTIVE: u32 = ENABLE | TIMEOUT_N;
 const RESET: u32 = 2;
 const START: u32 = 1 << 31;
 const DONE: u32 = 1;
@@ -27,18 +30,19 @@ const LINES: u32 = 3 << 6;
 const CLOCK: u32 = (1 << 17) | (5 << 8); // 24 MHz / 10 / 6, v101 30% duty.
 const LIMIT: usize = 65_536;
 
-pub struct Controller<R>(pub R);
+type Report = fn(Fault, [u32; 5]);
+pub struct Controller<R>(pub R, pub Option<Report>);
 
 impl<R: Regs> Controller<R> {
     // The DRV reset bit needs an explicit release after at least five microseconds.
     fn reset(&mut self) -> Result<(), Fault> {
         self.0.write(EVENTS, 15);
         self.0.write(DMA, 0);
-        self.0.write(CONTROL, ENABLE | RESET);
+        self.0.write(CONTROL, ACTIVE | RESET);
         let start = self.0.now_ns();
         for _ in 0..LIMIT {
             if self.0.now_ns().wrapping_sub(start) >= 5000 {
-                self.0.write(CONTROL, ENABLE);
+                self.0.write(CONTROL, ACTIVE);
                 return Ok(());
             }
         }
@@ -58,8 +62,11 @@ impl<R: Regs> Controller<R> {
     fn check(r: &mut R) -> Result<u32, Fault> {
         let flags = r.read(EVENTS);
         if flags & ERROR == 0 { return Ok(flags); }
-        // The BSP reports DRV errors via the byte engine's status register.
-        Err(match r.read(twi::STAT) & 255 {
+        // On v101 the byte engine can already be idle while DRV still holds the fault.
+        let byte = r.read(twi::STAT) & 255;
+        let status = if byte == twi::ST_IDLE { (r.read(CONTROL) >> 16) & 255 } else { byte };
+        Err(match status {
+            0x01 => Fault::Timeout,
             twi::ST_ADDR_W_NACK | twi::ST_ADDR_R_NACK => Fault::AddressNack,
             twi::ST_DATA_W_NACK => Fault::DataNack,
             twi::ST_LOST => Fault::Arbitration,
@@ -81,7 +88,7 @@ impl<R: Regs> Controller<R> {
         self.0.write(TARGET, (clients::HYM8563 as u32) << 9 | 1 << 8);
         self.0.write(FORMAT, 1 << 16 | clients::RTC_BYTES as u32);
         self.0.write(TX, 0);
-        self.0.write(CONTROL, ENABLE | START);
+        self.0.write(CONTROL, ACTIVE | START);
         self.wait(|r| {
             let done = Self::check(r)? & DONE != 0;
             let count = (r.read(FIFO) >> 16) & 63;
@@ -108,7 +115,16 @@ impl<R: Regs> Engine for Controller<R> {
         }
         match self.snapshot() {
             Ok(bytes) => { read.copy_from_slice(&bytes); Ok(()) }
-            Err(e) => { self.reset()?; Err(e) }
+            Err(e) => {
+                // Preserve the first fault before reset without touching the receive port.
+                let report = self.1.take().map(|log| {
+                    (log, [CONTROL, BUS, FIFO, EVENTS, twi::STAT].map(|offset| self.0.read(offset)))
+                });
+                let reset = self.reset();
+                if let Some((log, status)) = report { log(e, status); }
+                reset?;
+                Err(e)
+            }
         }
     }
 
