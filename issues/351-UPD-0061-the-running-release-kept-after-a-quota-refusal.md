@@ -1,6 +1,6 @@
 # 351-UPD-0061 — The running release kept after the store refused its pin for its quota: trim first, then one more try
 
-**Type:** `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Roadmap:** 351 · **Constitution:** MC-9.3, MC-12.1, MC-12.3
+**Type:** `updater` · **Owner:** `UPD` · **Priority:** P2 · **Status:** in progress (2026-12-13: in `main` since round 241; the full store in QEMU and the MacBook's run left) · **Blocked by:** — · **Roadmap:** 351 · **Constitution:** MC-9.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -29,9 +29,16 @@ The Ryzen kept both releases with the same release.
 
 ## Acceptance criteria
 
-- [ ] A host test of the order: with a store at its quota that holds the running release's predecessor and an older one, the older one is let go before the running one is pinned.
+- [x] A host test of the order: with a store at its quota that holds the running release's predecessor and an older one, the older one is let go before the running one is pinned.
 - [ ] A QEMU check (`updatestore`): a store full at confirmation keeps the running release and the last known good; a store that stays full says `STORE FULL` and keeps the fallback.
 - [ ] On the MacBook, the next release's run keeps two releases, recorded with the build ID (MC-12.1).
+
+## Progress (UPD, 2026-12-13)
+
+- **The order:** `keep_store` lets go of the releases the store no longer keeps before it pins the running one, when that one is not in the store yet. It trims again after the pin, as before.
+- **No timed retry:** the store's quota counts what each owner retains at the call, and an unpin ends a pin at once (`blockstore/src/store.rs`, `within_quota` and `unpin`). So trimming first frees the room, and a timed retry would add nothing. This replaces plan step 2.
+- **The line:** a pin refused for the quota is logged as `NOT KEPT: STORE FULL, THE PIN REFUSED FOR THE UPDATER'S QUOTA`. A slot not yet confirmed never reaches `keep_store` (`may_stage`), so the two stay distinct.
+- **Tests:** `tests/updater_host.rs`'s `a_trim_before_the_running_releases_pin_keeps_the_fallback` passes. The updater builds for aarch64.
 
 ## Related
 

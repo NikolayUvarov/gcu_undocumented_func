@@ -346,6 +346,27 @@ pub fn revoke(out: &mut impl Write, args: &[u8]) {
     }
 }
 
+// The policy's lines as the broker gives them, one to a line; None without the broker.
+fn policy_text() -> Option<alloc::string::String> {
+    let (mut text, mut start) = (alloc::string::String::new(), 0);
+    loop {
+        let lines = netpolicy::lines(BROKER, start).ok()?;
+        if lines.is_empty() { return Some(text); }
+        for line in lines.as_slice() { text.push_str(line.as_str()); text.push('\n'); }
+        start += lines.len() as u32;
+    }
+}
+
+// The proxy-only mode in `text`, as the broker reads it: comments left out, its first well-formed line.
+fn mode_of(text: &str) -> (Option<crate::netmode::Mode<'_>>, usize) {
+    crate::netmode::mode_of(text.lines().map(|l| l.split('#').next().unwrap_or("").trim()))
+}
+
+// The line the proxy-only mode is on by in `text`, as the broker picks it: comments left out, the first well-formed one.
+fn mode_line(text: &str) -> Option<&str> {
+    text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).find(|l| crate::netmode::names_the_mode(l) && crate::netmode::proxy_only_line(l).is_some())
+}
+
 // netpolicy [add LINE | remove LINE] (108, netpolicy.wit 1.1): the lines of the policy in force; a change only after
 // the user agreed to it on the keyboard or the serial line, which no program can type into.
 pub fn policy(shell: &mut crate::Shell, args: &[u8]) {
@@ -354,19 +375,25 @@ pub fn policy(shell: &mut crate::Shell, args: &[u8]) {
     let out = &mut shell.term;
     match verb {
         "" => {
-            let mut start = 0;
-            loop {
-                let Ok(lines) = netpolicy::lines(BROKER, start) else { let _ = writeln!(out, "NET: NO POLICY BROKER"); return };
-                if lines.is_empty() { break; }
-                for line in lines.as_slice() { let _ = writeln!(out, "{}", line); }
-                start += lines.len() as u32;
-            }
-            if start == 0 { let _ = writeln!(out, "NETPOLICY: NO LINES"); }
+            let Some(text) = policy_text() else { let _ = writeln!(out, "NET: NO POLICY BROKER"); return };
+            for line in text.lines() { let _ = writeln!(out, "{}", line); }
+            if text.is_empty() { let _ = writeln!(out, "NETPOLICY: NO LINES"); }
+            // The proxy-only mode by the broker's own rule (104000-APP-0183): last, where wm's Settings read it.
+            let (mode, more) = mode_of(&text);
+            if let Some(line) = crate::proxymode::left_out(more) { let _ = writeln!(out, "{}", line); }
+            let _ = writeln!(out, "{}", crate::proxymode::summary(mode.map(|m| (m.proxy, m.port))));
         }
         "add" | "remove" if !line.is_empty() => {
             let question = alloc::format!("{} THE NETWORK POLICY LINE \"{}\"?", if verb == "add" { "ADD" } else { "REMOVE" }, line);
             // A boot service's grant is taken once a boot and never renewed: a line that ends it is said first (801-APP-0143).
             if let Some(note) = (verb == "add").then(|| crate::grantterm::note(line, &mind::abi::BOOT_SERVICES[..])).flatten() {
+                let _ = writeln!(shell.term, "{}", note);
+            }
+            // What the change does to the proxy-only mode, said before the question (104000-APP-0183).
+            let text = policy_text().unwrap_or_default();
+            let mode = mode_line(&text).and_then(|on| Some((crate::netmode::proxy_only_line(on)?, on)));
+            let named = crate::netmode::names_the_mode(line);
+            if let Some(note) = crate::proxymode::change_note(verb == "add", line, named, crate::netmode::proxy_only_line(line), mode) {
                 let _ = writeln!(shell.term, "{}", note);
             }
             if !crate::msh::ask(shell, &question) { let _ = writeln!(shell.term, "NETPOLICY: NOT CHANGED"); return; }

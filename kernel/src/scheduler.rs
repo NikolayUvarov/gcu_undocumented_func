@@ -1639,7 +1639,8 @@ impl Scheduler {
     }
 
     // NODE_UPDATE (100004-KRN-0305): register `offset` of node `node`'s first range, its `mask` bits set to `value`'s, for
-    // init's clocks, resets and pins; refused in a range lent to a driver, over RAM and over the kernel's own registers.
+    // init's clocks, resets and pins; refused in a range lent to a driver, over RAM and over the kernel's own registers or
+    // bits (the status LED's, 100004-KRN-0367). A mask of 0 only reads.
     fn node_update(&mut self, node: usize, offset: usize, mask: u32, value: u32) -> Result<usize, usize> {
         let nodes = crate::platform_nodes::table();
         let record = nodes.get(node).filter(|n| n.reg_count > 0).ok_or(ERR_NOT_FOUND)?;
@@ -1647,8 +1648,9 @@ impl Scheduler {
         let at = base + offset as u64;
         if offset % 4 != 0 || offset as u64 + 4 > size { return Err(ERR_INVALID); }
         let ram = (0..self.boot.memory_map_len).map(|i| unsafe { *self.boot.memory_map.add(i) }).any(|r| crate::nodes::holds_ram(r.kind) && r.start <= at && at < r.start + r.pages * 4096);
-        if ram || at + 4 > crate::mmu::IDENTITY_END || platform::kernel_owns(at, at + 4) || self.lent.iter().any(|&(s, e)| s <= at && at < e) { return Err(ERR_RIGHTS); }
+        if ram || at + 4 > crate::mmu::IDENTITY_END || platform::kernel_owns_bits(at, mask) || self.lent.iter().any(|&(s, e)| s <= at && at < e) { return Err(ERR_RIGHTS); }
         let old = unsafe { core::ptr::read_volatile(at as *const u32) };
+        if mask == 0 { return Ok(old as usize); }
         unsafe { core::ptr::write_volatile(at as *mut u32, old & !mask | value & mask); }
         let now = unsafe { core::ptr::read_volatile(at as *const u32) };
         self.say(format_args!("MIND CORE KERNEL: PLATFORM NODE {} ({}) REGISTER +{:#X}: {:#010X} -> {:#010X}\n",
