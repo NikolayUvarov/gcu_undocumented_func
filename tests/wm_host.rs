@@ -1159,6 +1159,24 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     let Outcome::Changed(round) = s.key(key(KEY_RIGHT), &show) else { panic!("motion") };
     assert_eq!(round.aquarium.motion, Motion::Aquarium);
     assert!(s.rows(&show)[1].1.contains("< showcase >  anemone 30 s, travel 45 s, a fish 40 s"), "{:?}", s.rows(&show)[1]);
+    // First-person optics persist separately from the camera and its fish (205-MOB-0023).
+    for cfg in [&eye, &show] {
+        let mut page = Settings::new(cfg, (160, 50));
+        assert_eq!(cfg.aquarium.lens, aquarium::Lens::Fisheye);
+        assert_eq!(settings::row_count(cfg), settings::LENS_ROW + 1);
+        page.key(key(KEY_ENTER), cfg);
+        for _ in 0..settings::LENS_ROW { page.key(key(KEY_DOWN), cfg); }
+        assert_eq!(page.row, settings::LENS_ROW);
+        assert_eq!(page.rows(cfg)[page.row].0, "Eye lens");
+        let Outcome::Changed(normal) = page.key(key(KEY_LEFT), cfg) else { panic!("lens") };
+        assert_eq!(normal.aquarium, aquarium::Settings { lens: aquarium::Lens::Normal, ..cfg.aquarium });
+        assert_eq!(Config::parse(&normal.format()), (normal.clone(), vec![]));
+        assert_eq!(page.key(key(KEY_RIGHT), &normal), Outcome::Changed(cfg.clone()));
+    }
+    let (bad, problems) = Config::parse("aquarium-lens = broken");
+    assert_eq!(bad.aquarium.lens, aquarium::Lens::Fisheye);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("aquarium-lens"));
     // fish-eye's Camera row chooses the fish: auto, then the live fish's numbers in order, and round again.
     assert!(s.rows(&eye)[1].1.contains("< fish-eye >") && s.rows(&eye)[2].0 == "Follow" && settings::row_name(&eye, 2) == "Follow");
     s.key(key(KEY_DOWN), &eye);

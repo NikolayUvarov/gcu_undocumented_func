@@ -109,6 +109,7 @@ impl Config {
     /// `place = top-left | top-right | center | bottom-left | bottom-right`, `scale = auto | 100 | 150 | … | 600`,
     /// `pointer = auto | 100 | 150 | … | 800`, `pointer-colour = white | black | yellow | …` (wm's, 000-APP-0061),
     /// `frame-ms = auto | 50..60000` (the time between the moving pattern's frames); the aquarium's (000-APP-0171)
+    /// `aquarium-lens = fisheye | normal` for first person (205-MOB-0023),
     /// `aquarium-motion = aquarium | travel | fish-eye | showcase`, `aquarium-speed = 0..10`, `aquarium-fish = 1..5`,
     /// `aquarium-brightness = 10..100`, `aquarium-fps = 5..20`, `aquarium-animation = on | paused`, `aquarium-seed =
     /// random | 0..4294967295`; `aquarium-follow = auto | 1..` and `aquarium-showcase-anemone | -travel | -fish = 10..600`,
@@ -250,6 +251,11 @@ impl Config {
                         n => match number(n, aquarium::FISH_CAP) { Some(n) => config.aquarium.fish_cap = Some(n), None => wrong("aquarium-fish-cap is auto or 0 to 32") },
                     },
                     "aquarium-beams" => match number(value, aquarium::BEAMS) { Some(n) => config.aquarium.beams = n, None => wrong("aquarium-beams is 0 to 100 of each hundred") },
+                    "aquarium-lens" => match value {
+                        "fisheye" => config.aquarium.lens = aquarium::Lens::Fisheye,
+                        "normal" => config.aquarium.lens = aquarium::Lens::Normal,
+                        _ => wrong("aquarium-lens is fisheye or normal"),
+                    },
                     "aquarium-detail" => match aquarium::Detail::parse(value) {
                         Some(detail) => config.aquarium.detail = detail,
                         None => wrong("aquarium-detail is low, normal or high"),
@@ -321,6 +327,7 @@ impl Config {
                  # scale = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 (percent; auto: from the screen at each start)\n\
                  # pointer = auto | 100 | 150 | 200 | 250 | 300 | 400 | 500 | 600 | 800 | none (percent of 8 x 12; auto: at the scale; none: not drawn)\n\
                  # pointer-colour = white | black | yellow | orange | red | green | cyan | magenta\n\
+                 # aquarium-lens = fisheye (wide) | normal (perspective) in first person, including Showcase\n\
                  # aquarium-motion = aquarium (the camera stays at the anemone) | travel (it swims on, stopping at each anemone)\n\
                  #   | fish-eye (through a fish's eyes) | showcase (an anemone, the journey and a fish's eyes in turn)\n\
                  # aquarium-speed = 0..10 (the camera's; 5 the reef's own pace, 0 holds it); aquarium-fish = 1..5\n\
@@ -337,7 +344,7 @@ impl Config {
                  # desk = auto (with more than one screen, wm draws them all as one desk) | always (with one too) | off (the others show the first)\n\
                  # desktop = on (the shell starts wm at each boot, after autorun.msh) | off (the shell's prompt; wm when typed)\n\
                  background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nframe-ms = {}\nscale = {}\n\
-                 pointer = {}\npointer-colour = {}\naquarium-motion = {}\naquarium-speed = {}\naquarium-fish = {}\naquarium-brightness = {}\naquarium-fps = {}\n\
+                 pointer = {}\npointer-colour = {}\naquarium-lens = {}\naquarium-motion = {}\naquarium-speed = {}\naquarium-fish = {}\naquarium-brightness = {}\naquarium-fps = {}\n\
                  aquarium-animation = {}\naquarium-seed = {}\naquarium-follow = {}\naquarium-showcase-anemone = {}\naquarium-showcase-travel = {}\n\
                  aquarium-showcase-fish = {}\naquarium-showcase-blend = {}\naquarium-intelligence = {}\naquarium-brain = {}\n\
                  aquarium-brain-rate = {}\naquarium-brain-budget = {}\naquarium-water = {}\naquarium-sand = {}\naquarium-palette = {}\naquarium-fish-cap = {}\naquarium-beams = {}\n\
@@ -345,7 +352,7 @@ impl Config {
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
-                pointer, colour, motion, a.speed, a.density, a.brightness, a.fps, if a.paused { "paused" } else { "on" },
+                pointer, colour, a.lens.name(), motion, a.speed, a.density, a.brightness, a.fps, if a.paused { "paused" } else { "on" },
                 a.seed.map_or(String::from("random"), |s| format!("{}", s)), match a.follow { aquarium::Follow::Auto => String::from("auto"), aquarium::Follow::Number(n) => format!("{}", n) },
                 a.show.anemone, a.show.travel, a.show.fish, a.show.blend, if a.intelligence { "on" } else { "off" }, a.brain.name(), a.brain_rate, a.brain_budget,
                 if a.water { "on" } else { "off" }, if a.sand { "on" } else { "off" }, a.palette.name(),

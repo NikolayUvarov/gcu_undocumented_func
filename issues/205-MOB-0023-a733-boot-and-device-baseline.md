@@ -431,3 +431,25 @@ renderer running. The maintainer then requested wide by default and
 reported the beam sources visible against empty space. These are Ubuntu
 observations only. The [native wm change](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13)
 and the matching MIND run remain open.
+
+The maintainer delegated the native implementation to MOB for APP review.
+This candidate adds the saved Eye lens control, default wide, and a moving
+water surface. The same wave steers each beam and pool. The latest Ubuntu
+reference breaks up the repetitive crest pattern with crossing waves.
+On Ubuntu with video active, a 55 s sample at 3440×1440 measured 14.88
+presented frames/s at a target of 15 and no recorded misses. Seven lens
+tests passed on the board and 112 tests on the Ubuntu host. None of these
+figures describes MIND. APP review and a MIND run on the board are pending.
+
+## First-person light after APP review (2026-12-13)
+
+APP reviewed 86aef7749 under 000-APP-0190 and requested lower rendering
+cost before landing. The maintainer saw ripples passing across stationary
+shafts. The follow-up attaches each light source to the moving phase of
+a visible ripple, with a gradual handover to the next crest. Both lenses
+use the same motion. The wide path reuses floor depths and limits the sand
+and pool work. The desktop remains under APP review pending a native run.
+
+The Ubuntu reference passed 113 tests locally and eight optics tests on
+the Orange Pi 4 Pro. The HDMI service reported 14.6 fps at 3440×1440 in
+first person at 160 and 170 seconds. These measurements cover Ubuntu only.
