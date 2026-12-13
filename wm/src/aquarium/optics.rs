@@ -33,7 +33,14 @@ impl View {
     // The projected radius in focal lengths is tan(k θ) / k, approaching θ as k goes to zero.
     pub(super) fn angular_radius(&self, angle: F) -> F {
         let k = ONE - self.wide;
-        if k < q!(0.04) { mul(angle, TAU) } else {
+        if k == 0 { return mul(angle, TAU); }
+        // Evaluate tan(u)/u near zero so rounding a small angle never grows by 1/k.
+        if k <= ONE / 4 {
+            let theta = mul(angle, TAU);
+            let u = mul(k, theta);
+            let a = mul(u, u);
+            mul(theta, ONE + mul(a, q!(1.0/3.0) + mul(a, q!(2.0/15.0) + mul(a, q!(17.0/315.0) + mul(a, q!(62.0/2835.0))))))
+        } else {
             let a = mul(k, angle);
             div(div(sin(a), cos(a).max(1)), k)
         }
@@ -51,7 +58,13 @@ impl View {
         let r = sqrt64(p.x as i64 * p.x as i64 + p.y as i64 * p.y as i64);
         if r < q!(0.01) { return p; }
         let k = ONE - self.wide;
-        let angle = if k < q!(0.04) { div(r, TAU) } else { div(atan2(mul(k, r), ONE), k) }.min(q!(89.0 / 360.0));
+        let u = mul(k, r);
+        let angle = if k == 0 { div(r, TAU) } else if k <= ONE / 4 && u < q!(0.42) {
+            // atan(u)/u uses the same small-angle limit as the forward map.
+            let a = mul(u, u);
+            let ratio = ONE - mul(a, ONE/3 - mul(a, ONE/5 - mul(a, ONE/7 - mul(a, ONE/9 - a/11))));
+            div(mul(r, ratio), TAU)
+        } else { div(atan2(u, ONE), k) }.min(q!(89.0 / 360.0));
         let s = div(div(sin(angle), cos(angle)), r);
         V3::new(mul(p.x, s), mul(p.y, s), ONE)
     }
