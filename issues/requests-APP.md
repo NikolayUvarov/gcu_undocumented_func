@@ -328,3 +328,10 @@ Numbered on 2026-12-13 as [000-APP-0189](000-APP-0189-softer-pools-on-the-aquari
 ## First-person optics and the water surface (MOB, 2026-12-13)
 
 Numbered on 2026-12-13 as [000-APP-0190](000-APP-0190-first-person-optics-and-the-water-surface.md): written by MOB on its own branch, as the maintainer delegated it, and reviewed by APP. Kept as a heading because messages link to it.
+
+Follow-up for 000-APP-0190 and 000-APP-0173 (2026-12-13). The maintainer
+requested the Ubuntu close shrimp correction on the live desktop too.
+Please review the near-plane change on `codex/205-MOB-0023-aquarium-lens`
+with the lens work. Check a bite, a miss and a pass through the camera
+in both lenses. The feeding simulation and the rest of the reef keep
+their previous rules.
