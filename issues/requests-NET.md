@@ -43,7 +43,7 @@ Please correlate wall-time charged to the card with `wlan`'s FullMAC pump/receiv
 
 ### Source follow-up: the station queue can discard an already consumed frame
 
-**Taken (NET, 2026-12-09):** this follow-up is [100004-NET-0109](100004-NET-0109-wlan-takes-no-frame-the-queue-has-no-room-for.md). The card's budget and the frame ring above stay here.
+**Taken (NET, 2026-12-09):** this follow-up is [100004-NET-0109](../issues-done/100004-NET-0109-wlan-takes-no-frame-the-queue-has-no-room-for.done). The card's budget and the frame ring above stay here.
 
 `wlan/src/main.rs`'s `full_frame` consumes `wlanfm::receive` before calling `Queue::push`; the 32-frame queue can refuse and increment WLAN's own `dropped`, independently of BCM's drop counters. `pump_full` can continue draining up to eight frames while netstack temporarily skips the card. Netstack charges the whole card visit (`main.rs`/`turn.rs`), including WLAN waits and stack work, not measured SDIO execution alone. Its logged `FRAMES TAKEN` is TX (`SENT`), so it must not be subtracted from BCM's incoming-frame count.
 
