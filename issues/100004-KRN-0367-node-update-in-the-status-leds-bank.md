@@ -1,6 +1,6 @@
 # 100004-KRN-0367 — NODE_UPDATE in the status LED's bank: reads, and writes that leave the LED's bits alone
 
-**Type:** kernel (aarch64), `NODE_UPDATE` · **Owner:** `KRN` · **Priority:** P1 · **Status:** open · **Blocked by:** — · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1
+**Type:** kernel (aarch64), `NODE_UPDATE` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-13: made on `claude/100004-KRN-0367-node-update-in-the-leds-bank`) · **Blocked by:** — · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1
 
 ## Problem
 
@@ -43,6 +43,14 @@ MOB's request of 2026-12-13 (`KRN/2026-12-13T0807Z-MOB-node-update-in-the-status
   - the status LED still flips every second after it.
 
   A compile or a host test is not evidence of this (MC-12.1).
+
+## Progress (KRN, 2026-12-13)
+
+- `common/nodes.rs`: `sunxi_pin_bits(offset, pin)`, a pin's bits in a bank's register, and all of DAT.
+- `kernel/src/arch/aarch64/platform.rs`: `kernel_owns_bits(at, mask)`. In the LED's bank it refuses only a mask that meets those bits; elsewhere it is `kernel_owns` as before. The x86_64 and wasm forms own nothing, as their `kernel_owns` does.
+- `kernel/src/scheduler.rs`: `node_update` asks `kernel_owns_bits`, and a mask of 0 returns the register's value and writes nothing. init's lock polls of PLL_AUDIO and PLL_VIDEO0 no longer write those registers back, nor log a line each.
+- `tests/nodes_host.rs`: `the_status_leds_bits_in_its_bank`, PC13 and PA17, passes.
+- The kernel's size grows by 7 lines, to 8797. The budget is raised in a commit of its own.
 
 ## Related
 
