@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 9 at e1dca7872, wired Live heartbeat, xHCI console and 3440x1440 Showcase measured) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12), [update result after reboot](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13), [release retention](requests-UPD.md#retry-keeping-the-confirmed-release-after-quota-refusal-mob-2026-12-13) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 11 at 2787405d717d, read-only RTC seed before DHCP, Live heartbeat and 3440x1440 Showcase) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [stale STOP after reboot](requests-LNK.md#finish-a-missing-run-after-reboot-mob-2026-12-13), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12), [update result after reboot](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13), [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md), [softer aquarium light](requests-APP.md#softer-pools-on-the-aquarium-floor-mob-2026-12-13) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -371,5 +371,52 @@ at 13.364 s with B as fallback. The x86 test-key manifest prefix was
 179a6d775c28c924 on both machines (61 images checked on each). The agent
 health checks counted 39 services on MacBook and 41 on Ryzen. Both remote
 operations returned command_expired despite their confirmed slots.
-[UPD](requests-UPD.md#retry-keeping-the-confirmed-release-after-quota-refusal-mob-2026-12-13)
+[351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md)
 has the additional MacBook block-store retention observation.
+
+### Native trial 10 on the Orange Pi 4 Pro, 2026-12-13
+
+Same firmware as trial 9, build `b32c8bd6d4b2`, pre-seed ISO SHA-256
+`6412f3db8d00c7185eae95f8551cbeffc60258e95886a2bf3dcff578153fce5b`.
+The read-only HYM8563 transport failed and TLS lacked UTC. Live
+replacement isolated the ninth-clock timeout. The [RTC record](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md)
+separates the boot image from the versions loaded later in memory.
+
+With 820d54dda and trial 9's wm.conf, the ten complete intervals after
+the first gave 7068 background frames in 601.1 s (11.76/s). Frame-weighted
+means were 0.69 ms simulation, 27.59 scene, 20.87 expansion, 34.68 waiting
+(2.22 asked), 0.97 other work. Composition and information rounded to
+0.0 ms. Nine separately sampled compositor minutes gave 6345 whole
+copies, zero forced, longest copy 55 ms and hold 40 ms. These windows
+need not coincide. Sent the phase lines to APP for 000-APP-0188.
+
+### Native trial 11 on the Orange Pi 4 Pro, 2026-12-13
+
+One-shot boot from SD via UEFI to the NVMe MIND partition, then a read-only
+RAM volume. Ubuntu stays the default. The firmware inputs match the hashes
+in [Native Live agent on the A733](#native-live-agent-on-the-a733).
+The previous image was saved. All 109 MiB were read back and the GPT
+compared unchanged. This did not exercise native MIND NVMe writes.
+
+- Branch `codex/205-MOB-0023-a733-rtc-phases`, `2787405d717d` including
+  `36c51b878` and APP `8ff7a0ba7`, merged to fast-test at `7ae4ea4a4`.
+  SHA-256 before local seeding
+  `a24061a6556fccb331d43301be7ff0fecd7ca4525e003037cf57e9f54fb1e6b9`.
+  The test-key manifest prefix was `b3db030500bdc960`, 58 images checked
+  on the board. Local packaging checked the signed volume and compared
+  all 159 payloads. The branch passed 202 host tests in ten Rust groups,
+  19 A733 firmware tests and the four-CPU aarch64 QEMU ISO suite.
+- The [RTC](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md) reported a late
+  peer at 4.266 s. R_TWI2 started at 6.363 s and the HYM8563 supplied UTC
+  at 6.500 s, before Ethernet. At 6.639 s the store used the RTC. The
+  shell reported 09:11:44, 09:11:45 and 09:12:22 UTC for 2026-12-13.
+- Link up at 8.110 s, 1000 Mbit/s full duplex. DHCP at 18.524 s.
+  At 22.731 s the Live agent reached the server and awaited activation.
+  Operations were unavailable on that endpoint. A host ping series that
+  included startup lost the first eight of 30. After registration 30/30
+  returned, min/mean/max 1.641/8.057/13.624 ms.
+- Eight CPUs online. At 6.788 s wm started automatically on the 3440×1440
+  display. Four Showcase intervals counted 2799 background frames in
+  240.4 s. The xHCI CH340 carried the log and subsequent shell calls.
+  [LNK follow-up](requests-LNK.md#finish-a-missing-run-after-reboot-mob-2026-12-13)
+  records a stale host STOP after the previous boot. No new EHCI result.
