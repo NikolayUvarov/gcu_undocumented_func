@@ -113,7 +113,10 @@ its wakeupgen path is supported. The initial PIO probe can poll. Do not
 offer a block endpoint. Preserve SDC0 at 0x04020000 and SDC2 at 0x04022000.
 Keep power, pins and CCU with init. Require a validated 1.8 V supply and
 SDIO pin state before any transaction. Wi-Fi and Bluetooth share BLDO5
-and CLDO1. PB1 controls Wi-Fi, PB0 is host wake, PB2 is Bluetooth reset.
+and CLDO1. The GPIO parent is R_PIO at 0x07025000, whose bank 1
+is [PM](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/pinctrl/pinctrl-sun60iw2-r.c#L152).
+PM1 controls Wi-Fi, PM0 is host wake, PM2 is Bluetooth reset. The live
+Linux GPIO numbers were 385, 384 and 386 respectively.
 No rail cycling while Bluetooth is active. On refusal leave the console,
 SD and Ethernet working. MOB supplies the binding and controller model.
 
