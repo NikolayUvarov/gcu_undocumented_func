@@ -1,0 +1,7 @@
+// N12: attempting to forge a `Cap<Net>` handle from a `U64` integer (RFC 001 §5, MC-3.1).
+effect Net {
+    fn fetch(url: String) -> Bytes
+}
+fn bad(raw_handle: U64) -> {} Cap<Net> {
+    raw_handle
+}

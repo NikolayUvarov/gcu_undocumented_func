@@ -20,6 +20,7 @@ pub mod net;
 pub mod netpolicy;
 pub mod nn;
 pub mod parse;
+pub mod pmic;
 pub mod rtc;
 pub mod serial;
 pub mod shell;

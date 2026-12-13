@@ -1,0 +1,4 @@
+// N10: `MemoryObject<SHARE_RW>` prohibited in safe Core MVP (RFC 001 §5, MC-2.6).
+fn bad(buf: MemoryObject<SHARE_RW>) -> {} Unit {
+    drop(buf)
+}
