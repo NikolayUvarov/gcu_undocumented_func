@@ -261,4 +261,4 @@ Nothing of `init`, `kernel/`, `common/` or `idl/` changed. Nothing ran on a boar
 
 ## Related
 
-[100004](100004-two-allwinner-boards-before-the-phone.md), [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md) (`NODE_UPDATE`, the same shape of request), 100004-KRN-0303 (a page lent whole), [700-KRN-0300](700-KRN-0300-data-input-for-the-trackpad-drivers.md) (`data/input/`), [100004-DRV-0120](100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.md), `usb_hid` and `virtio_input` (the same input path).
+[100004](100004-two-allwinner-boards-before-the-phone.md), [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md) (`NODE_UPDATE`, the same shape of request), 100004-KRN-0303 (a page lent whole), [700-KRN-0300](700-KRN-0300-data-input-for-the-trackpad-drivers.md) (`data/input/`), [100004-DRV-0120](../issues-done/100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.done), `usb_hid` and `virtio_input` (the same input path).

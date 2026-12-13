@@ -1,6 +1,6 @@
 # 100004-DRV-0067 — `usb_host` on the Allwinner EHCI and OHCI in memory
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P3 · **Status:** open (phase 1, the EHCI core on the host and in QEMU, done 2026-11-29; phase 2, OHCI: made, on the Zero 3 a full-speed dongle set up and its reports received, a key not typed yet) · **Blocked by:** [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md) or [0003](100004-MOB-0003-the-first-boot-on-the-h618.md) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100001](100001-telephony-sms-and-calls-through-the-modem.md) (the PinePhone's modem is on USB) · **Constitution:** MC-1.5, MC-2.3, MC-12.1
+**Type:** driver · **Owner:** `DRV` · **Priority:** P3 · **Status:** open (2026-12-13: on the Zero 3 a stick read at high speed on exact main 7ffb81e37; a keyboard typed at the shell on a branch build, to repeat on main) · **Blocked by:** [100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md) or [0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100001](100001-telephony-sms-and-calls-through-the-modem.md) (the PinePhone's modem is on USB) · **Constitution:** MC-1.5, MC-2.3, MC-12.1
 
 ## Problem
 
@@ -307,6 +307,15 @@ What the log shows (`/home/un/.local/share/mind-bench/logs-2026-11-29/z3-ohci-2.
   - a high-speed device or a stick on EHCI1;
   - the H5's port.
 - **KRN's two items** (above) are done: the PCI OHCI grant as 100004-KRN-0308, with `ohci` in two CI groups; the firmware's controllers stopped as 100004-KRN-0307. Both are in `main` since round 193.
+
+## Progress — 2026-12-13: a keyboard typed, a stick read (MOB)
+
+The maintainer plugged a wired keyboard and then a stick into the Zero 3's USB-A socket (EHCI1/OHCI1).
+- **The keyboard**, on release 202612080506 (`codex/100004-DRV-0125-h5-tearing` 3d5312f92, which is **not** in `main`; its `usb_host` and `usb_hid` differ from main's): `EHCI 0 PORT 1: A LOW-SPEED DEVICE, HANDED TO THE COMPANION CONTROLLER`, `OHCI 0 17EF:60A1 ADDRESS 1 (LOW SPEED), 2 INTERFACES`, `[USB_HID] 17EF:60A1 KEYBOARD`, `FIRST REPORT (8 BYTES)`; the screen (Effector screenshot `20261213065005.730986741_001114`) then showed `MIND> hello` and `ERROR: UNKNOWN COMMAND`: the keys reached the shell. On unplugging, `INTERRUPT TRANSFER FAILED (CONDITION CODE 5)`, `DEVICE GONE`, `DISCONNECTED`.
+- **The stick** (8564:1000, a Transcend JetFlash), on the same branch build: `8564:1000 ADDRESS 1 (HIGH SPEED)` after two failed GET_DESCRIPTOR tries (completion 4, then 0), and nothing after it: no interface, no `usb_storage` line in five minutes.
+- **On release **202612130657**, exact `main` **7ffb81e37** (built on LEG9 from `claude/100004-MOB-zero3-devices` at that commit), Effector operation `20261213065834.711858282_001120` (slot A confirmed, B fallback); boot log collected by Effector (33848 bytes, SHA-256 `27735e305a6a83fac55b97f1bdd9905d0f0f160c7d48ea19bc0ae994e2611204`); the maintainer's Orange Pi Zero 3, its card, U-Boot SPL/U-Boot 2026.10 and TF-A BL31 v2.15.0 by the console's banner**, with the stick left in from power-on of the release: `EHCI 0 8564:1000 ADDRESS 1 (HIGH SPEED)` at 6.057 s, `[USB] MASS STORAGE: 30531584 SECTORS, 8564:1000`, its MBR read (3 partitions, BE1AFDFA: a MIND image), its windows set for `vfs_server`. The boot volume stayed the card's (`THE BOOT VOLUME: MBR DISK BE1AFDFA, PARTITION 1 AT LBA 8192`, the card's offset), though both disks carry the same MBR signature.
+
+**Left:** the keyboard typed on `main` (asked of the maintainer again, 2026-12-13); then the criteria are met. The stick's failure on the branch build is that build's, not main's; it is recorded, not chased.
 
 ## Related
 

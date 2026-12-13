@@ -27,4 +27,4 @@ The handoff asks for the 2 GiB capability table, IPC throughput and sandboxes th
 
 ## Related
 
-[100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [176](176-test-and-performance-utilities.md).
+[100004-MOB-0002](100004-MOB-0002-the-first-boot-on-the-h5.md), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done), [176](176-test-and-performance-utilities.md).

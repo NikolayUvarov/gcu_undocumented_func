@@ -1,6 +1,6 @@
 # 100004-DRV-0122 — `sunxi_display`: a picture on the Orange Pi Zero 3's HDMI (the Allwinner H616's display engine 3.3, TCON TV and DesignWare HDMI)
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-11: phase 2 in `main` since e250eed80; compositor console physically confirmed on release 202612071701; HDMI reconnect remains) · **Blocked by:** HDMI unplug/replug observation; the KRN screen-grant correction is in main · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-6.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-13: unplug/replug followed on a branch build; to repeat on main; the displays.txt mode asked of KRN) · **Blocked by:** HDMI unplug/replug observation; the KRN screen-grant correction is in main · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H; [177](177-display-output.md) (display output) · **Constitution:** MC-1.5, MC-3.3, MC-6.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Status reconciliation — 2026-12-11
 
@@ -345,9 +345,16 @@ Not settled: whether the CEC and HDCP clocks are needed (`init` still opens them
 - `scripts/ci_local.sh`: build (x86) passed (211 s); host tests passed (1958 s).
 - Not run: the aarch64 QEMU groups. No QEMU machine has the H616's display nodes, so `sunxi_display` is not started there (`qemu_smoke.py` checks `NOT STARTED`).
 
+## Progress — 2026-12-13: unplug and replug (MOB)
+
+The maintainer pulled and replugged the HDMI cable at about 06:45 UTC, on release 202612080506 (`codex/100004-DRV-0125-h5-tearing` 3d5312f92, not in `main`; its `sunxi_display` differs from main's in its flip code). The driver followed both cycles:
+`NO MONITOR ON THE HOT-PLUG LINE`, then 0.5 s and 6 s later `A MONITOR IS PLUGGED IN`, the EDID read again (`LEN 61AE "P24h-10"`), `LIT: 1920X1080 AT 60.000 HZ … THE PHY LOCKED IN 204 US`, `THE REGION IS THE FIRST SCREEN`. The compositor's frame after it is in the Effector screenshot `20261213065005.730986741_001114`; whether the monitor showed it again was not reported.
+
+**Left:** the same on `main` (release 202612130657, asked of the maintainer, with his look at the monitor). The screen's mode from `data/displays.txt` on this board needs the loader and the kernel (no GOP here, so `screen_asked` is 0 and the kernel always makes 1920x1080): asked of KRN on 2026-12-13 (`KRN/2026-12-13T0715Z-MOB-…` on `internal-dev-messages`); a mode the monitor does not list leaves the screen dark, which is this driver's to fix after that.
+
 ## Related
 
 - [100004](100004-two-allwinner-boards-before-the-phone.md); [100004-KRN-0297](100004-KRN-0297-no-compositor-without-a-screen.md) (no compositor without a screen).
 - [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md) (uncached regions); [100004-KRN-0305](100004-KRN-0305-init-starts-sun8i-emac-for-the-zero-3.md) (`NODE_UPDATE`, the EMAC's writes).
 - [177](177-display-output.md) (display output); [177-DRV-0059](177-DRV-0059-virtio-gpu-the-first-display-driver.md); `display` (the Radeon's driver: its EDID parser and its client of the compositor).
-- [100004-DRV-0120](100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.md) (the same shape of request).
+- [100004-DRV-0120](../issues-done/100004-DRV-0120-sun8i-emac-the-zero-3s-gigabit-ethernet.done) (the same shape of request).

@@ -53,3 +53,19 @@ Effector update operation `20261207170325.122827049_005813` completed with slot 
 The excerpt omits log prefixes but retains the values. The captured screenshot (Effector operation `20261207171124.319358582_005815`, 85701 bytes, SHA-256 `19eede882846970cdb75c8cf59e9f10dd457edc48ccf9756d614cd2a1c476f40`) shows the shell console. It establishes that the compositor draws the screen; it does not establish that the HDMI cable and monitor show it. The maintainer subsequently confirmed that the console is visible and sharp on the physical HDMI monitor. Unplug/replug remains pending. These observations are for this board and release only, not QEMU or other monitors (MC-12.1).
 
 This dated record was restored from `69483fad8` during the 2026-12-11 status audit; the source branch itself is not claimed landed.
+
+## 2026-12-13: Ethernet ping, USB, hot-plug and the watchdog
+
+**Configuration:** the maintainer's Orange Pi Zero 3, its card (SDHC "EB1QT", MID 0x1b), U-Boot SPL and U-Boot 2026.10, TF-A BL31 v2.15.0 (the console's banners), the Lenovo P24h-10 on HDMI, a MikroTik switch in switch mode, FTDI UART on LEG9's COM3 at 115200. The card's whole image hash and the PCB revision were not taken.
+
+| Statement | Run | Status |
+|---|---|---|
+| `sun8i_emac` links at 1000 Mbit/s full duplex, `netstack` takes a DHCP lease, and a host on the LAN pings the board (LEG9, 20 of 20, 1–14 ms; LEG9's ARP has the driver's MAC) | release 202612130657, exact `main` 7ffb81e37 (100004-DRV-0120) | seen |
+| Four CPUs online (`cpus`), 1956 MiB in the frame pool (`free`), a reboot on command through PSCI | the same release (100004-MOB-0003) | seen |
+| A USB stick (8564:1000) on the USB-A socket's EHCI1 at high speed: its capacity and MBR read by `usb_storage` | the same release (100004-DRV-0067) | seen |
+| A low-speed USB keyboard (17EF:60A1) handed to OHCI1, claimed by `usb_hid`, `hello` typed at the shell | release 202612080506, `codex/100004-DRV-0125-h5-tearing` 3d5312f92, **not in main** (100004-DRV-0067) | seen on that build only |
+| HDMI unplugged and replugged twice: the hot-plug line followed, the EDID read again, 1920x1080 lit again | the same branch build (100004-DRV-0122) | seen in the log on that build only; the monitor's picture after it not reported |
+| A trial whose CPUs all stop is reset by the A31 watchdog 16 s later, and the board falls back to its previous slot | release 202612130651: `main` 7ffb81e37 with `watchdog-test` (100004-PRT-0015) | seen |
+| The status LED stays still while the CPUs are stopped | the same test (100004-PRT-0019) | the maintainer watched; his report pending |
+
+These hold for this board and these builds only (MC-12.1).

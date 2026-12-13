@@ -1,6 +1,6 @@
 # 100004-PRT-0019 — The board's status LED blinks with the boot CPU's tick
 
-**Type:** kernel (`kernel/src/arch/aarch64`), the device tree reader (`common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-11-29: landed in round 188 (`main` 21c05341d2), with 100004-KRN-0297; the gate passed 64 groups. The boards' runs are MOB's) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.4, MC-12.1, MC-12.3
+**Type:** kernel (`kernel/src/arch/aarch64`), the device tree reader (`common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the Zero 3's LED watched during the watchdog test; the maintainer's report pending; the Zero Plus2's run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -37,6 +37,10 @@ MOB's message of 2026-11-29 (`KRN/2026-11-29T1003Z-MOB-the-orange-pi-zero-3s-fir
     - the Zero 3: red PC12 (power) lit, green PC13 (status) blinking;
     - the Zero Plus2: green PL10 lit, red PA17 blinking.
   - **Left:** the LED staying still when the kernel stops.
+
+## Progress — 2026-12-13: the LED while the CPUs stood still (MOB)
+
+The maintainer watched the board during the watchdog test of 100004-PRT-0015 (2026-12-13, release 202612130651: the CPUs stopped at 06:56:47 UTC and the watchdog reset the board at 06:57:03). **Left:** his report of whether the green LED stopped blinking for those 16 s (asked). Not claimed until reported.
 
 ## Related
 

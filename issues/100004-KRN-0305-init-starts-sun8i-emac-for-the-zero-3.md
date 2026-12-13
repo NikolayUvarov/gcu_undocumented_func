@@ -120,6 +120,10 @@ The U-Boot group and every suite that boots passed with `sun8i_emac` not started
 - **Not in the log:** the kernel's `PLATFORM NODE n (…) REGISTER` lines. The kernel printed them only to its console, which `uart_serial` had taken for the link. 100004-KRN-0309 puts them in the system log.
 - `[NETSTACK] CARD 0: FRAME RING REFUSED (Invalid)`: `sun8i_emac` does not take the frame ring yet, which is DRV-0120's.
 
+## Progress — 2026-12-13: the board's criterion on main (MOB)
+
+Criterion 4 seen on release **202612130657**, exact `main` **7ffb81e37** (built on LEG9 from `claude/100004-MOB-zero3-devices` at that commit), Effector operation `20261213065834.711858282_001120` (slot A confirmed, B fallback); boot log collected by Effector (33848 bytes, SHA-256 `27735e305a6a83fac55b97f1bdd9905d0f0f160c7d48ea19bc0ae994e2611204`); the maintainer's Orange Pi Zero 3, its card, U-Boot SPL/U-Boot 2026.10 and TF-A BL31 v2.15.0 by the console's banner: `sun8i_emac` started (6.585 s), `LINK UP: 1000 MBIT/S FULL DUPLEX`, `DHCP 192.168.2.139/24`, and the kernel's `REGISTER` lines of the CCU (+0x97C, +0x970), the pins (+0x120 to +0x140) and the syscon (+0x30 to 0x00051C06). LEG9 pinged the board 20 of 20 (100004-DRV-0120). Criteria 1 to 3 are KRN's (the QEMU case of `NODE_UPDATE`, per the status line).
+
 ## Related
 
 DRV's 100004-DRV-0120; [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md); [100004-KRN-0306](100004-KRN-0306-init-starts-bcm-fmac-on-the-h5s-mmc1.md) (the H5's Wi-Fi power pin, later through this call); 100004-PRT-0019 (the LED's port the kernel keeps).

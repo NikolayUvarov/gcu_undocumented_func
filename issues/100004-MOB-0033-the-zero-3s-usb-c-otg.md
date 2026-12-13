@@ -21,8 +21,12 @@
 ## Acceptance criteria
 
 - [x] What is reachable, and why, written down (this issue, 2026-12-13).
-- [ ] The maintainer's answer on the feed recorded.
+- [x] The maintainer's answer on the feed recorded (2026-12-13: a 2 A power supply, so gadget mode waits for a computer on the port).
 - [ ] The driver's own task opened (a DRV number) when the bench can reach gadget mode.
+
+## Progress — 2026-12-13
+
+The maintainer: the USB-C is fed by a 2 A power supply, not a computer. Gadget mode is unreachable on this bench as it is; the driver's task waits for a computer on that port.
 
 ## Related
 

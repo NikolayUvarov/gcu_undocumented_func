@@ -113,4 +113,4 @@ The criteria are met on that `fast-test` build: four CPUs, the shell and `link`,
 
 ## Related
 
-[100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [100000-PRT-0010](100000-PRT-0010-a-16550-uart-in-memory.md), [100000-KRN-0222](100000-KRN-0222-the-kernels-console-as-a-byte-channel.md), [100000](100000-a-phone-the-pinephone-first.md) (stage 1), [100004-PRT-0014](100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md) (the kernel leaving EL2, in `main`; no longer a block).
+[100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done), [100000-PRT-0010](100000-PRT-0010-a-16550-uart-in-memory.md), [100000-KRN-0222](100000-KRN-0222-the-kernels-console-as-a-byte-channel.md), [100000](100000-a-phone-the-pinephone-first.md) (stage 1), [100004-PRT-0014](100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md) (the kernel leaving EL2, in `main`; no longer a block).

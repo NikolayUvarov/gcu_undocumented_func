@@ -1,6 +1,6 @@
-# 100004-DRV-0120 — `sun8i_emac`: the Orange Pi Zero 3's Gigabit Ethernet (the Allwinner sun8i EMAC and its RGMII PHY)
+# 100004-DRV-0120 — `sun8i_emac`: the Orange Pi Zero 3's Gigabit Ethernet (the Allwinner sun8i EMAC and its RGMII PHY) — done
 
-**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** open (2026-12-11: driver in `main` since 998f2c195; Ethernet link, DHCP and Effector observed; complete named LAN-ping acceptance remains) · **Blocked by:** remaining board evidence, not a pending KRN landing · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** `DRV` · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** remaining board evidence, not a pending KRN landing · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.5, MC-2.3, MC-6.1, MC-12.1, MC-12.3
 
 ## Status reconciliation — 2026-12-11
 
@@ -48,7 +48,7 @@ None of this has been read on the board yet.
 
 **After that:**
 - DHCP through `netstack`, as on the other wired cards;
-- then the Effector agent over it ([100004](100004-two-allwinner-boards-before-the-phone.md), the maintainer's goal).
+- then the Effector agent over it ([100004](../issues/100004-two-allwinner-boards-before-the-phone.md), the maintainer's goal).
 
 ### Phase 1: the driver
 
@@ -180,14 +180,14 @@ No code is taken.
 - [x] Phase 1: the crate builds for x86-64 and aarch64; `tests/sun8i_emac_host.rs` passes (22 tests), and the faults put in by hand are caught but the one named above (this container, 2026-11-29).
 - [x] QEMU: no path, said above.
 - [x] `KRN`'s part is in main, and KRN-0305 records the driver's actual board start (named fast-test configuration).
-- [ ] **On the Zero 3,** with a cable to a switch:
+- [x] **On the Zero 3,** with a cable to a switch (2026-12-13, release 202612130657, exact `main` 7ffb81e37, a MikroTik switch):
   - the driver's start line;
   - `LINK UP` at the switch's speed;
   - `netstack` takes a DHCP lease;
   - a host on the LAN pings it.
 
   Recorded with the board, the switch, the cable and the build (MC-12.1). Not claimed until seen.
-- [ ] `docs/profile/aarch64-orangepi-zero3` says what was seen.
+- [x] `docs/profile/aarch64-orangepi-zero3` says what was seen.
 
 ## Progress
 
@@ -234,6 +234,20 @@ Nothing of `init`, `kernel/` or `common/abi.rs` changed. Nothing ran on a board.
 - the A64's board (the PinePhone has no Ethernet);
 - the H3/H5's and the H616's EMAC1, whose PHYs are internal.
 
+## Progress — 2026-12-13: the LAN ping on main (MOB)
+
+On release **202612130657**, exact `main` **7ffb81e37** (built on LEG9 from `claude/100004-MOB-zero3-devices` at that commit), Effector operation `20261213065834.711858282_001120` (slot A confirmed, B fallback); boot log collected by Effector (33848 bytes, SHA-256 `27735e305a6a83fac55b97f1bdd9905d0f0f160c7d48ea19bc0ae994e2611204`); the maintainer's Orange Pi Zero 3, its card, U-Boot SPL/U-Boot 2026.10 and TF-A BL31 v2.15.0 by the console's banner:
+- `[SUN8I_EMAC] allwinner,sun50i-h616-emac0: MAC 02:00:DC:0A:F2:6F (FROM ITS ARGUMENT), PHY 1 ID 0x4f51e91b …, PHY-MODE rgmii-rxid, 1000BASE-T ADVERTISED` at 6.586 s;
+- `[SUN8I_EMAC] LINK UP: 1000 MBIT/S FULL DUPLEX` at 8.618 s;
+- `[NETSTACK] DHCP 192.168.2.139/24 GATEWAY 192.168.2.1 DNS 8.8.8.8 ON CARD 0` at 18.786 s;
+- **LEG9** (Windows, 192.168.2.211, on the same LAN) pinged 192.168.2.139 20 times at 07:05 UTC: 20 answers, none lost, 1 to 14 ms, 4 ms on average; LEG9's ARP table holds 192.168.2.139 at `02-00-dc-0a-f2-6f`, the driver's MAC.
+
+The path: the board's RJ45, the bench's patch cord (not named), a MikroTik switch in switch mode with no routing (the maintainer, 2026-12-13), the LAN 192.168.2.0/24. The same ping on the earlier branch build 202612080506 (`codex/100004-DRV-0125-h5-tearing` 3d5312f92) at 05:53 UTC gave 4 of 4; it is not the evidence here. Every criterion is met for this board and build (MC-12.1); nothing is claimed of other switches, cables or speeds.
+
 ## Related
 
-[100004](100004-two-allwinner-boards-before-the-phone.md), [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md) (the same shape of request, for EHCI), [100004-KRN-0304](100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md), [100004-DRV-0067](100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.md), `rtl8168` (the same net.wit service).
+[100004](../issues/100004-two-allwinner-boards-before-the-phone.md), [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.done), [100004-KRN-0302](../issues/100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md) (the same shape of request, for EHCI), [100004-KRN-0304](../issues/100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.md), [100004-DRV-0067](../issues/100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.md), `rtl8168` (the same net.wit service).
+
+## Resolution
+
+Every criterion met on the Orange Pi Zero 3 with release 202612130657, exact `main` 7ffb81e37 (2026-12-13): the driver's start line, `LINK UP: 1000 MBIT/S FULL DUPLEX`, `DHCP 192.168.2.139/24`, and LEG9 on the same LAN pinging the board 20 of 20 through a MikroTik switch in switch mode (Progress of 2026-12-13). The profile's Network row and [evidence.md](../docs/profile/aarch64-orangepi-zero3/evidence.md#2026-12-13-ethernet-ping-usb-hot-plug-and-the-watchdog) say what was seen. Driver: `sun8i_emac/`; host test `tests/sun8i_emac_host.rs`.

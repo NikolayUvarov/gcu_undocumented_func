@@ -70,6 +70,10 @@ No tree in QEMU has such a node, so no line was printed and nothing changed ther
 - `usb_host` then read `HCCONTROL 00000003` on both boards, where it read `0000008F` before, and each EHCI halted (`USBCMD 00080B00`, USBSTS `0000100C` and `00001008`);
 - on the Zero 3 the dongle (046D:C534) was set up on OHCI1 again, with both of its interfaces polled.
 
+## Progress — 2026-12-13: criterion 3 on main (MOB)
+
+On release **202612130657**, exact `main` **7ffb81e37** (built on LEG9 from `claude/100004-MOB-zero3-devices` at that commit), Effector operation `20261213065834.711858282_001120` (slot A confirmed, B fallback); boot log collected by Effector (33848 bytes, SHA-256 `27735e305a6a83fac55b97f1bdd9905d0f0f160c7d48ea19bc0ae994e2611204`); the maintainer's Orange Pi Zero 3, its card, U-Boot SPL/U-Boot 2026.10 and TF-A BL31 v2.15.0 by the console's banner: `DEVICE TREE: THE FIRMWARE LEFT THE EHCI AT 0x5200000 RUNNING: HALTED`, `… THE OHCI AT 0x5200400 RUNNING (HCCA AT 0xbbf31f00): PUT IN USBRESET`, then `FRAMES: 82032 KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY`; `usb_host` then found `OHCI 0 … HCCONTROL 00000003` (HCFS 0: USBRESET, not operational). The same lines on exact main 1ce4c4de3 (release 202612071701, 2026-12-07). Criterion 3 met for the Zero 3; criterion 4 is the Zero Plus2's run (the H5's lead session).
+
 ## Related
 
 - 100004-KRN-0301: the boot-services memory joins the frame pool.

@@ -42,6 +42,10 @@ MOB's `rtc` now drives the H5's and the H616's RTC, given their node's compatibl
   - every group passed, with the PL031 and CMOS clocks unchanged;
   - the boards' run is MOB's (criterion 4).
 
+## Progress — 2026-12-13: the Zero 3's half (MOB)
+
+On release **202612130657**, exact `main` **7ffb81e37** (built on LEG9 from `claude/100004-MOB-zero3-devices` at that commit), Effector operation `20261213065834.711858282_001120` (slot A confirmed, B fallback); boot log collected by Effector (33848 bytes, SHA-256 `27735e305a6a83fac55b97f1bdd9905d0f0f160c7d48ea19bc0ae994e2611204`); the maintainer's Orange Pi Zero 3, its card, U-Boot SPL/U-Boot 2026.10 and TF-A BL31 v2.15.0 by the console's banner: `[RTC] allwinner,sun50i-h616-rtc: ITS 32 KHZ FROM THE RC CALIBRATED AGAINST THE 24 MHZ CRYSTAL (K 426.309 …)`, `IT HOLDS 2026-12-13 07:01:15 UTC, SET SINCE ITS POWER CAME`; `timed` then set it from four servers that agreed, two by NTS (`[RTC] SET BY PID 27`). The Zero Plus2's half is the H5's lead session's run.
+
 ## Related
 
 - 100004-MOB-0016: the boards' clock, `rtc`'s part.

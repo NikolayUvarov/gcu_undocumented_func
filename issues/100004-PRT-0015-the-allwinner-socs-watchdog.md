@@ -1,6 +1,6 @@
 # 100004-PRT-0015 — The Allwinner SoCs' watchdog: a frozen board restarts by itself
 
-**Type:** port (`kernel/src/arch/aarch64`, `common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress · **Blocked by:** — (the boards' runs: MOB, 100004-MOB-0002, 0003) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.2, MC-5.1, MC-12.1, MC-12.2
+**Type:** port (`kernel/src/arch/aarch64`, `common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the Zero 3 reset by the watchdog 16 s after a freeze, on a watchdog-test build of main 7ffb81e37; the Zero Plus2's run left) · **Blocked by:** — (the boards' runs: MOB, 100004-MOB-0002, 0003) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.2, MC-5.1, MC-12.1, MC-12.2
 
 ## Problem
 
@@ -61,6 +61,15 @@ Not covered: a board stopped in U-Boot, a card that does not boot, a wedged chip
 - **On acc-1** (Effector, QEMU under TCG), at 2a87a348: "aarch64: boot and fault containment" (164 s) and "aarch64: the board from a device tree, under U-Boot" (113 s) passed. Their boots, through AAVMF's ACPI and through U-Boot's tree, each said `WATCHDOG: NONE (THE FIRMWARE NAMES NO WATCHDOG THIS KERNEL DRIVES)`.
 - **Landed** in `main` d44b673a (round 123, candidate 73298271: its 45 groups passed on the maintainer's machines; GitHub CI on the candidate sat queued, as on earlier rounds).
 - **Left:** the boards' runs (MOB).
+
+## Progress — 2026-12-13: the Zero 3 reset by its watchdog (MOB)
+
+A test release, **202612130651**: `main` 7ffb81e37 with the kernel built `--features watchdog-test` (its aarch64 freeze second moved from 20 to 12 in the bench copy only; unused here, as the trial path below came first), the other images main's. Effector operation `20261213065242.088377910_001117`; COM3 on LEG9 read raw at 115200 throughout (`wdt-console-0652.txt`, SHA-256 `88b4f99f3a1a25b303563a364e4d2cb0cdcc310c12eda87c78f1230219cee04d`, kept on LEG9). The console:
+- 06:56:47.4 UTC `BOOT: SLOT A LOADED ON TRIAL`, then `WATCHDOG: ALLWINNER A31 AT 0x30090a0, A RESET AFTER 16 S WITHOUT THE BOOT CPU'S TICK` and `WATCHDOG TEST: THE TRIAL STOPPED FOR GOOD BEFORE INIT`;
+- nothing for 16 s, then at **06:57:03.4** `U-Boot SPL 2026.10`: the watchdog's reset, 16.0 s after the freeze (within the 0.05 s the reading's chunks allow);
+- `RECORD MIND\BOOT0 SEQUENCE 25: SLOT A, NOT CONFIRMED, 0 TRIES LEFT`, `SLOT A NOT CONFIRMED, NO TRIES LEFT`, `SLOT B LOADED`: the board came back on its previous release by itself; Effector reported `fell back: slot B runs version 202612080506`.
+
+The board's criterion is met for the Zero 3 with this build (MC-12.1). The Zero Plus2's run is the H5's lead session's. Then exact main was released again (202612130657, confirmed).
 
 ## Related
 

@@ -1,6 +1,6 @@
 # 100004-MOB-0007 — The AXP313a PMIC on the Orange Pi Zero 3, with an interface ready for the AXP803
 
-**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P3 · **Status:** open · **Blocked by:** [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [100004-MOB-0006](100004-MOB-0006-i2c-and-the-h5s-sensors.md) (the TWI driver, for R_I2C) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the AXP803); [100002](100002-power-on-a-battery-idle-frequency-and-sleep.md) · **Constitution:** MC-2.3, MC-6.3, MC-12.1, MC-12.3
+**Type:** driver (the phone's own chip) · **Owner:** `MOB` · **Priority:** P3 · **Status:** open · **Blocked by:** [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done), [100004-MOB-0006](100004-MOB-0006-i2c-and-the-h5s-sensors.md) (the TWI driver, for R_I2C) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 2 (the AXP803); [100002](100002-power-on-a-battery-idle-frequency-and-sleep.md) · **Constitution:** MC-2.3, MC-6.3, MC-12.1, MC-12.3
 
 ## Problem
 
