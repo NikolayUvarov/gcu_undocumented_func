@@ -569,13 +569,41 @@ static int reg_read_v(u32 ssid, u32 offset, u32 *value, bool quiet)
 	return 0;
 }
 
-/* 32-bit writes, then bytes, into a device mapping. */
+/*
+ * A breadcrumb that a restart keeps: the address about to be written, in the stock tree's cm4_dump_mem range
+ * (0xA2600000, reserved, not no-map), which neither U-Boot nor MIND uses. `mind_tee crumb` reads it back.
+ */
+#define CRUMB			0xA2600000UL
+#define CRUMB_MAGIC		0x424d5243444e494dULL	/* "MINDCRMB" */
+
+static void crumb(u32 what, ulong addr)
+{
+	writeq(CRUMB_MAGIC, CRUMB);
+	writel(what, CRUMB + 8);
+	writeq(addr, CRUMB + 16);
+	flush_dcache_range(CRUMB, CRUMB + 64);
+}
+
+static void crumb_show(void)
+{
+	invalidate_dcache_range(CRUMB, CRUMB + 64);
+	if (readq(CRUMB) != CRUMB_MAGIC) {
+		printf("TEE: no breadcrumb\n");
+		return;
+	}
+	printf("TEE: breadcrumb: step %#x, address %llx\n", readl(CRUMB + 8), readq(CRUMB + 16));
+}
+
+/* 32-bit writes, then bytes, into a device mapping; a breadcrumb at each 4 KiB. */
 static void dev_copy(ulong dst, const u8 *src, ulong n)
 {
 	ulong i;
 
-	for (i = 0; i + 4 <= n; i += 4)
+	for (i = 0; i + 4 <= n; i += 4) {
+		if (!((dst + i) & 0xfff))
+			crumb(1, dst + i);
 		writel(get_unaligned_le32(src + i), dst + i);
+	}
 	for (; i < n; i++)
 		writeb(src[i], dst + i);
 }
@@ -584,8 +612,11 @@ static void dev_zero(ulong dst, ulong n)
 {
 	ulong i;
 
-	for (i = 0; i + 4 <= n; i += 4)
+	for (i = 0; i + 4 <= n; i += 4) {
+		if (!((dst + i) & 0xfff))
+			crumb(2, dst + i);
 		writel(0, dst + i);
+	}
 	for (; i < n; i++)
 		writeb(0, dst + i);
 }
@@ -747,6 +778,17 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		if (!phase)
 			return CMD_RET_USAGE;
 		ret = pil_modem(hextoul(argv[2], NULL), phase);
+	} else if (!strcmp(argv[1], "crumb")) {
+		crumb_show();
+	} else if (!strcmp(argv[1], "rewrite") && argc == 3) {
+		/* One word read and written back unchanged: does this address take an AP write? */
+		ulong a = hextoul(argv[2], NULL) & ~3UL;
+		u32 v = readl(a);
+
+		printf("TEE: %lx reads %08x; writing it back\n", a, v);
+		crumb(3, a);
+		writel(v, a);
+		printf("TEE: %lx took the write\n", a);
 	} else if (!strcmp(argv[1], "rpmb-ro") && argc == 3) {
 		mind_rpmb_enable(!strcmp(argv[2], "on"));
 	} else if (!strcmp(argv[1], "log")) {
@@ -761,4 +803,4 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_tee, 5, 0, do_mind_tee, "the phone's TEE (Microtrust iSEE): probe, boot, init, TA, session, register",
-	   "probe | boot | init | ta NAME ADDR SIZE | load UUID | open | reg SSID OFFSET | pil PACK [load|auth|segN] | rpmb-ro on|off | log [BYTES]  (hex)");
+	   "probe | boot | init | ta NAME ADDR SIZE | load UUID | open | reg SSID OFFSET | pil PACK [load|auth|segN] | crumb | rewrite ADDR | rpmb-ro on|off | log [BYTES]  (hex)");
