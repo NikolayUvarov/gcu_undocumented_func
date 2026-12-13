@@ -131,5 +131,5 @@ timeouts, clock checks, durable result ordering and deduplication intact.
 A second instance on MacBook Pro with the same package also returned
 command_expired. MIND/BOOT1 had confirmed A at 13.364 s after start,
 and the agent logged the confirmed version at 25.032 s. The separate
-[store quota report](requests-UPD.md#retry-keeping-the-confirmed-release-after-quota-refusal-mob-2026-12-13)
+[store quota report](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md)
 did not occur on Ryzen.
