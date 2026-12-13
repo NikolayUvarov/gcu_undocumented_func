@@ -41,6 +41,7 @@ pub fn kernel_owns(start: u64, end: u64) -> bool {
 pub fn kernel_owns_bits(at: u64, mask: u32) -> bool {
     let (led, pin) = (board::get(&board::STATUS_LED) as u64, board::get(&board::STATUS_PIN));
     if led == 0 || at < led || at >= led + 0x24 { kernel_owns(at, at + 4) } else { mask & crate::nodes::sunxi_pin_bits((at - led) as usize, pin) != 0 }
+}
 // A 32-bit device read that an abort or an SError does not take down (205-KRN-0376): x0 the address, then the word, x1 0,
 // or 1 after a synchronous abort at the load, 2 after an SError taken in the window, x2 its syndrome (resume_at writes it).
 core::arch::global_asm!(r#"
