@@ -250,6 +250,9 @@ pub struct Settings {
     /// On the network page: the Wi-Fi station's country as `wm` last read it through its client (550-APP-0082); None:
     /// not read, or no station.
     pub country: Option<WifiCountry>,
+    /// On the network page: the shell's line on the proxy-only mode, as `netpolicy` last said it (104000-APP-0183); None:
+    /// not read.
+    pub proxy: Option<String>,
     /// The machine's name as the shell last answered it (000-APP-0123; None: not read), and the name being typed.
     pub machine: Option<String>, pub hostname: InputLine,
     /// On the screen page: the desk's screens as wm last laid them out (177-APP-0094; one or none: no place rows), and
@@ -360,7 +363,7 @@ impl Settings {
         let mut file = InputLine::new();
         if let Some(name) = config.picture.file() { for ch in name.chars() { file.insert(ch); } }
         Self { page: 0, row: 0, on_pages: true, file, screen, now: None, fields: [2026, 1, 1, 0, 0, 0], edited: false, typed: None, clock_row: 0, zone: 0, message: None, shell: false,
-               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default() }
+               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, proxy: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default() }
     }
 
     /// The grid became `screen` cells at `scale` (000-APP-0061): the window is centred on it anew.
@@ -1095,11 +1098,12 @@ impl Settings {
             grid.text_padded(x, inner.y + 1 + NAME_ROW, &format!("{:<11} {:<17} {}", "Name", self.hostname.as_str(), now), w, if chosen { theme.selected } else { theme.dialog });
             if chosen { cursor = Some((x + 12 + self.hostname.cursor_chars(), inner.y + 1 + NAME_ROW)); }
             grid.text_max(x, inner.y + 3 + NETWORK_ROWS.len(), &country_line(self.country.as_ref()), w, theme.dialog);
+            grid.text_max(x, inner.y + 4 + NETWORK_ROWS.len(), &crate::proxymode::page_line(self.proxy.as_deref()), w, theme.dialog);
             let lines = ["Wi-Fi goes through the 802.11 station of the network track",
                          "(task 550). Until it runs, wifi says so; wifi --demo shows",
                          "the program with a stand-in station. console passes the",
                          "shell's commands to the shell; a change asks in its window."];
-            let below = inner.y + 5 + NETWORK_ROWS.len();
+            let below = inner.y + 6 + NETWORK_ROWS.len();
             for (i, line) in lines.iter().enumerate() { grid.text_max(x, below + i, line, w, theme.dialog); }
             if let Some(message) = &self.message { grid.text_max(x, below + lines.len() + 1, message, w, theme.accent); }
         } else if self.page == DATE {

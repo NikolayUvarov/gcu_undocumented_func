@@ -389,6 +389,7 @@ pub enum Command {
     Models(ModelsQuery),
     MoveSession { session_id: String, car_path: String },
     ImportSession { car_path: String },
+    SettleSession { session_id: String, settle_done: bool },
     Run(RunOptions),
 }
 
@@ -403,6 +404,7 @@ pub fn parse_command(words: &[String]) -> Result<Command, (i32, String)> {
         Some("models") => return parse_models_cmd(&stripped[1..]),
         Some("--move") => return parse_move_cmd(&stripped[1..], None),
         Some("--import") => return parse_import_cmd(&stripped[1..], None),
+        Some("--settle") => return parse_settle_cmd(&stripped[1..]),
         _ => {}
     }
     if stripped.len() >= 2 {
@@ -411,6 +413,9 @@ pub fn parse_command(words: &[String]) -> Result<Command, (i32, String)> {
         }
         if stripped.get(1).map(String::as_str) == Some("--import") {
             return parse_import_cmd(&stripped[2..], Some(&stripped[0]));
+        }
+        if stripped.get(1).map(String::as_str) == Some("--settle") {
+            return parse_settle_cmd(&stripped[2..]);
         }
     }
     parse_run(words).map(Command::Run)
@@ -452,6 +457,36 @@ fn parse_import_cmd(rest: &[String], leading_path: Option<&String>) -> Result<Co
     }
     Ok(Command::ImportSession {
         car_path: path.trim().to_string(),
+    })
+}
+
+fn parse_settle_cmd(rest: &[String]) -> Result<Command, (i32, String)> {
+    let [id, outcome_word] = rest else {
+        return Err((
+            EXIT_USAGE,
+            "USAGE: agent [<dir>] [--line] --settle <session-id> <done|failed>".into(),
+        ));
+    };
+    let id = id.trim();
+    if !valid_name(id) {
+        return Err((EXIT_USAGE, format!("INVALID SESSION ID {:?}", id)));
+    }
+    let settle_done = if outcome_word.eq_ignore_ascii_case("done") {
+        true
+    } else if outcome_word.eq_ignore_ascii_case("failed") {
+        false
+    } else {
+        return Err((
+            EXIT_USAGE,
+            format!(
+                "INVALID --settle OUTCOME {:?} (EXPECTED done OR failed)",
+                outcome_word
+            ),
+        ));
+    };
+    Ok(Command::SettleSession {
+        session_id: id.to_string(),
+        settle_done,
     })
 }
 

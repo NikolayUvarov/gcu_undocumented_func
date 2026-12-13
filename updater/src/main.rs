@@ -1021,6 +1021,7 @@ impl Updater {
             Ok(id) => mind::println!("[UPDATER] STORE: VERSION {} KEPT AS PIN {}, ROOT {}: {} FILES, {} BYTES PUT FROM SLOT {}, {} TAKEN FROM A KEPT RELEASE, IN {} MS",
                                      channel.version, id, root, files.len(), put, slot, taken, mind::time::uptime_ms() - started),
             // A block put over a minute before may have gone in a collection meanwhile: the next try puts it again.
+            Err(Some(mind::idl::blockstore::Error::Quota)) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: STORE FULL, THE PIN REFUSED FOR THE UPDATER'S QUOTA", channel.version),
             Err(e) => mind::println!("[UPDATER] STORE: VERSION {} NOT KEPT: THE PIN REFUSED ({:?})", channel.version, e),
         }
     }
@@ -1267,6 +1268,7 @@ impl Updater {
     }
 
     /// The block store for kept releases, opened once, then the running release kept; opening waits for the store's mount (000-UPD-0054).
+    /// The releases it no longer keeps go first, so that their share of the quota is free for the running one (351-UPD-0061).
     fn keep_store(&mut self) {
         if self.store.is_none() {
             match Store::open() {
@@ -1274,6 +1276,7 @@ impl Updater {
                 Err(why) => mind::println!("[UPDATER] STORE: {}: NO RELEASE IS KEPT THERE", why),
             }
         }
+        if !self.stored().iter().any(|r| r.2 == self.running) { self.trim(); }
         self.keep_running();
         self.trim();
     }
