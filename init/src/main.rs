@@ -1474,9 +1474,12 @@ impl Init {
             // otherwise; then its page alone. Polled: no line. Clients by badge (common/sunxi_spi_clients.rs).
             "sunxi_spi" => {
                 let b = self.nodes.spi.ok_or(Error::NotFound)?;
-                if let Err(offset) = sunxi_spi_nodes::open(&b, node_update)? {
-                    mind::println!("[INIT] sunxi_spi: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset);
-                    return Err(Error::NotFound);
+                // A refused or failed opening is no device, never a failed boot service. On the Zero 3 PC_CFG0 lies in the
+                // bank of the kernel's status LED (PC13), which NODE_UPDATE refuses whole: asked of KRN.
+                match sunxi_spi_nodes::open(&b, node_update) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(offset)) => { mind::println!("[INIT] sunxi_spi: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
+                    Err(e) => { mind::println!("[INIT] sunxi_spi: ITS CLOCKS, RESET OR PINS NOT READ OR WRITTEN ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
                 }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.bus, 0)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
