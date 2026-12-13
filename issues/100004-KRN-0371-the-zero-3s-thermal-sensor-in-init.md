@@ -64,7 +64,15 @@ Bit 16 of `+0x00` is neither the Display Engine's bit (`+0x04` bit 24) nor the V
 Implemented on `agy/100004-KRN-0371-ths-in-init` (stacked on `claude/100004-MOB-zero3-devices`, handoff 51 on that base; takes the next number above `main` when it lands per KRN's 2026-12-13 08:30 UTC rule):
 - `common/sunxi_ths_nodes.rs`: single `PROFILES` table for both Zero 3 (`allwinner,sun50i-h616-ths`) and H5 (`allwinner,sun50i-h5-ths`); refuses any enabled sharer of the 4 KiB page (GPADC 0x05070000, LRADC 0x05070800, or any neighbour); masked writes read first and logged; SID read with mask 0 on calibration words alone (`+0x214`/`+0x218` on Zero 3, `+0x234` on H5).
 - **Tested (LEG9):** `sunxi_ths_nodes_host` (5), `sunxi_ths_host` (9), `boot_abi_host` (9), `services_host` (24), `build (aarch64)` (131 s), `aarch64: boot and fault containment` (211 s), `aarch64: programs, shell and four CPUs` (635 s), `aarch64: the board from a device tree, under U-Boot` (119 s), and x86 `init`/`bootloader`/`kernel` builds: all PASS.
-- **Board run pending:** `ARCH=aarch64 ./02_build.sh` built (`153 FILES`), clean tree ready for `board-release.sh`, currently blocked by `hesere.uz` artifact disk full (`HTTP 400: write data/artifacts/.transfer-…: no space left on device`).
+- **Board run (Orange Pi Zero 3, 2026-12-13, MC-12.1 — evidence for this board and build only):** release `202612131930` (`07c58293c54c`, manifest `8f1d985135eb634d`, Effector update `20261213193047.180405834_001437`, slot A confirmed; boot log artifact `20261213193619.571685161_001441-c7212dc3de19de57`, 35,237 bytes, SHA-256 `c7212dc3de19de57b17ba3f693bd39b4ae0618c33180356f455479a74d1f5379`):
+  ```text
+  [    3.662] init(1) [INIT] sunxi_ths: CCU +0x9FC 0x00000000 -> 0x00010001
+  [    3.682] init(1) [INIT] sunxi_ths: SYSCON +0x0 0x7FFFFFFF -> 0x7FFEFFFF
+  [    3.693] init(1) [INIT] STARTED sunxi_ths PID=40
+  [    4.287] sunxi_ths(40) [SUNXI_THS] THE SID'S FACTORY CALIBRATION WRITTEN: GPU 0x7c2 VE 0x7bc CPU 0x7c1 DDR 0x7cc
+  [    4.895] sunxi_ths(40) [SUNXI_THS] GPU 44.7 C (0xa8f), VE 44.3 C (0xa93), CPU 44.9 C (0xa8c), DDR 43.0 C (0xaa3)
+  ```
+  `sunxi_display` still lit 1920x1080 at 148.5 MHz (PHY locked in 203 us), alongside `sunxi_i2c` + `axp_pmic` (AXP313A 0x4b, all 5 rails), `sunxi_spi` + `spi_nor` (ZBIT 16 MiB), Ethernet and Effector; slot A confirmed 16 s after `READY`. Comparison with Linux on the same board and the H5 board run remain open.
 
 ## Related
 
