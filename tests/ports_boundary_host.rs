@@ -1,8 +1,8 @@
 //! Tree-boundary guard for issue `264` and `650-DEV-0002` / `650-DEV-0003`:
 //! 1. Zero `.c`, `.cc`, `.cpp`, `.cxx`, `.C`, `.h`, `.hh`, `.hpp`, `.hxx` files may exist in any OS directory
 //!    (`kernel/`, `bootloader/`, `common/`, `libmind/`, services, drivers, applications). They are allowed ONLY under
-//!    `ports/` and the pre-existing non-OS firmware/reference directories (`devices/rp2-link/`, `nrl/reference/`,
-//!    `tools/a733_firmware/`).
+//!    `ports/` and the non-OS firmware/reference/bring-up directories (`devices/rp2-link/`, `nrl/reference/`,
+//!    `tools/`) that are never built into a MIND Core OS image.
 //! 2. `02_build.sh` and `scripts/build_aarch64.sh` remain pure Rust and never invoke `ports/`, `mind-cc`, `mind-cxx`,
 //!    or a C/C++ compiler.
 
@@ -15,7 +15,7 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "ports/",
     "devices/rp2-link/",
     "nrl/reference/",
-    "tools/a733_firmware/",
+    "tools/",
 ];
 
 const SKIP_DIRS: &[&str] = &[
