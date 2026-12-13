@@ -626,6 +626,8 @@ static int pil_modem(ulong pack, int phase)
 			return -1;
 		}
 		if (phase & 1) {
+			printf("TEE: segment %u: %u bytes to %llx, %llu in memory\n", idx, filesz, paddr, memsz);
+			keep();
 			dev_copy(paddr, (u8 *)(pack + off), filesz);
 			if (memsz > filesz)
 				dev_zero(paddr + filesz, memsz - filesz);

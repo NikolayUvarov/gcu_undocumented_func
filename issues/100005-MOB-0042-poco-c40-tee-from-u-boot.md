@@ -1,0 +1,64 @@
+# 100005-MOB-0042 — The POCO C40's TEE from U-Boot: boot it, load the vendor's TAs, start the modem through the verifier
+
+**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the TEE booted, its client protocol, TA loads and the verifier TA's register reads shown on the phone; the modem's PIL load resets the phone, under study) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+Stage W3 of [100005-MOB-0041](100005-MOB-0041-poco-c40-own-wifi.md). The phone's Wi-Fi firmware runs on its modem, and the modem is started only through a Trusted Application of the phone's Microtrust TEE (iSEE 3.5, "Soter", in `tos_a`). The maintainer (2026-12-13): «Начни с TEE. Устройство твое, делай с ним все, что необходимо» (start with the TEE; the device is yours, do what is needed). He allowed MIND to talk to the TEE as Android does, including loading the vendor's TA. The order he set: Wi-Fi first, then the Effector agent over it; the cellular functions later. So the modem is started only as far as the WLAN firmware needs.
+
+Before MIND gets a kernel path for these calls (a KRN ABI), the protocol is worked out in our U-Boot, which already runs on the phone and returns its console over USB.
+
+## What the TEE needs from the normal world
+
+From the stock kernel's isee driver (Xiaomi's `frost-r-oss`, `drivers/teei/300`, GPL-2.0), the stock bl31's `teeid` dispatcher (disassembly of `bl31.bin` from the ROM) and the stock `teei_daemon`'s `libteei_daemon_vfs.so` (disassembly, from the vendor partition). IDs, layouts and order only.
+
+- **Calls.** Fast `0xB40000nn`: 0x02 the notify queues, 0x07 boot stage 1, 0x09 why the TEE returned, 0x0A its state, 0x0C "a queue entry waits". Standard `0x350000nn`: 0x00 resume, 0x02 serve the queue, 0x07 an image is loaded. The dispatcher refuses the others in the range (-1).
+- **The loop.** A call returns 0x54 when an interrupt cut it short (resume). Otherwise 0x09 names the reason: 284 resume, 283 a boot step done, 282 entries in the TEE-to-REE queue, 281 load an image (a VFS request in the boot buffer), 276 an error. No interrupt is needed: polling works.
+- **Boot stage 1:** x1 a 512 KiB buffer, x2 a 256 KiB log ring that the TEE writes (magic, size, `put`, text). The boot chain does not boot Soter: before the call its state and reason read 0.
+- **Queues:** three 4 KiB pages (to the TEE, from the TEE, backward answers), a 64-byte head (type, max 63, put index) and 64-byte entries (cmd, sub, block, 5 params). Commands: 0x41 create a backward service, 0x42 the TEE's own TA load, 0x43 a client API request, 0x44 a backward call.
+- **Backward services the TEE calls:** 7, the REE's time (4 KiB buffer); 8, the REE's files (512 KiB). A file request is `func` at +0, its args at +8, a path or data at +0x1000, the answer's value at +0. Functions: 0x11 open (paths relative to `/vendor/thh/`), 0x12 read, 0x13 write, 0x14 ioctl, 0x15 close, 0x16 truncate, 0x17 unlink, 0x18 lseek, 0x19/0x1A, 0x21–0x25 directories, 0x30–0x32, 0x300–0x306 RPMB.
+- **The client API:** OP-TEE messages (`optee_msg_arg`) in the TEE's shared pool at 0x94E00000, 4 MiB inside jtee's range (`JLQ_SHARE_MEM_ADD`), registered with command 0x43 sub 2. Requests are 0x43 sub 0 (host name `bta_loader`) with the message's physical address. Memory references are temporary ones (physical addresses in the pool).
+- **TAs come from the REE:** opening a session makes the TEE read `/vendor/thh/ta/<uuid>.ta` through service 8, verify it and start it.
+- **The verifier TA** `4c4a23f2-3300-11ec-8a5a-17348e137fdd` (`include/soc/jlq/jlq_verifier.h`): command 1 `TZCMD_AUTH_BOOT` (`verifier_image_info`: subsystem, up to 8 RMB register writes, the signature header's address and size, the segment list), command 2 `TZCMD_OP_REG` (`{ssid, op, offset, value}`). It needs the image loader's driver TA, `c0177b3e356e11ecab9c7346c2fb4ef8` (driver 0x1998), which Android loads at boot from teei_daemon's `-r` list.
+- **The modem's RMB registers** (`include/soc/qcom/subsystem_restart.h`): +0x00 MBA image, +0x04 PBL status, +0x08 command, +0x0C status, +0x10/0x14/0x18 the metadata and code, +0x4C/0x50/0x54 msadp. Status 0x1F is `STATUS_QTANG_PM_READY`.
+- **The first boot of the modem** (`msm_subsystem_restart.c`, `peripheral-loader.c`, `subsys-pil-tz.c`): qbl and msadp are reloaded only on a restart; the first boot loads `modem.mdt` to the qbl region's last 64 KiB (0x881F0000) and each loadable segment `modem.bNN` to its address in the modem region, then `TZCMD_AUTH_BOOT` with RMB_PMI_META_DATA, RMB_PMI_CODE_START (0x80000000), RMB_PMI_CODE_LENGTH (0x6900000), RMB_MBA_COMMAND 3 and `modem.sig` as the header, then waits for RMB_MBA_STATUS bit 5.
+
+## What was done
+
+`tools/jr510_uboot/files/board/jlq/jr510/mind_tee.c`, branch `claude/100005-MOB-0042-poco-c40-tee`:
+
+- `mind_tee probe | boot | init | ta NAME ADDR SIZE | load UUID | open | reg SSID OFFSET | pil PACK [load|auth] | log`.
+- Its buffers are in a 2 MiB region it takes below 4 GiB, reserved no-map in MIND's tree as `mind-tee` (the TEE writes them after U-Boot too). The shared pool and the modem and qbl regions are mapped in U-Boot (the pool cacheable, the modem's as device memory).
+- Files the TEE asks for are served only from what is lent with `mind_tee ta`; every other open is answered "no such file", and nothing is written anywhere.
+- `tools/jr510_uboot/uboot-session.sh`: U-Boot commands through U-Boot's own fastboot, each one's console kept, `--stage FILE` to its buffer; the touch-screen session (100005-MOB-0043) uses it too.
+- `tools/jr510_uboot/pilpack.py`: packs `modem.mdt`, `modem.sig` and the segments into one file to stage. The TAs and the pack are the phone's proprietary files: they stay in `~/.local/share/mind-bench/poco/rom-fw/` on LEG9.
+
+## Runs on the phone (2026-12-13)
+
+- **mob42-tee1:** SMCCC 1.1, PSCI 1.1; the state and reason calls read 0; boot stage 1 returns 284, then 283 after one resume. Soter's log (ISEE350_C3QP_P11_20220407) shows its services starting and "all services load done".
+- **mob42-tee2:** queues, services, pool and the TEE's own load answered at once. The TEE asked for `/mnt/vendor/persist/LOG.ini` (answered "no such file"), then, for the session, for `/vendor/thh/ta/4c4a23f2….ta`: open, lseek to the end and back, read 19185 bytes, close; "ta verify success"; session opened. Its register read returned 3: "Failed to open sec imgldr driver" (driver 0x1998).
+- **mob42-tee3:** with the driver TA `c0177b3e…` loaded first (26841 bytes read the same way), `TZCMD_OP_REG` reads: modem RMB +0x0C = 0x1F (PM ready), +0x04 = 0x1 (PBL success); msadp +0x0C = 0x1F.
+- **mob42-mem2:** the AP writes and reads back 0x80000000 and 0x881F0000.
+- **mob42-pil1, pil2:** the phone restarted during `mind_tee pil` (in pil2 during the copy, before the TA was called) and came back to the stock fastboot by itself; nothing reached LEG9. `pil3` logs each segment into the ring a warm reset keeps, to find the step.
+
+Not served yet: the TEE's RPMB requests (VFS 0x300). The TEE goes on without them.
+
+Evidence for this phone and its stock firmware only (MC-12.1); the reads of the TA are not a proof that the TA verifies every image (MC-12.2).
+
+## What MIND will need (asked of KRN when the U-Boot path works end to end)
+
+- A kernel path for a ring-3 driver to make exactly these SMCs: fast 0xB4000002, 0xB4000007, 0xB4000009, 0xB400000A, 0xB400000C; standard 0x35000000, 0x35000002, 0x35000007; on the boot CPU (Soter is bound to MPIDR 0x81000400).
+- Grants: the 2 MiB `mind-tee` region and the 4 MiB pool at 0x94E00000 as DMA memory; the modem region (0x80000000, 128 MiB) and the qbl region for the loader.
+
+## Acceptance criteria
+
+- [x] Soter booted from U-Boot; its log read.
+- [x] The client API, the REE services and a TA loaded from the REE's files.
+- [x] The verifier TA reads a modem register.
+- [ ] The modem authenticated and started (RMB_MBA_STATUS bit 5).
+- [ ] The KRN request with the exact call set.
+
+## Related
+
+- [100005-MOB-0041](100005-MOB-0041-poco-c40-own-wifi.md): the Wi-Fi plan, W3.
+- [100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md): the log a warm reset keeps.
