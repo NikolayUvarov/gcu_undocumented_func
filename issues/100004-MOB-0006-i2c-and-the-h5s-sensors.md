@@ -59,3 +59,8 @@ At the maintainer's word of 2026-12-13, modules for the boards' headers (a gyros
   - each refusal of a `read` badge, touching no register (100004-KRN-0366's condition 2).
 
 init's binding on both boards is [100004-KRN-0366](100004-KRN-0366-the-allwinner-boards-i2c-buses-in-init.md), delegated to MOB. No board has run any of this yet (MC-12.1).
+
+## Progress (2026-12-13): the Zero 3's R_I2C on the board
+
+- **On the Zero 3,** release `202612130721` (`72f0b75d44a7`; [evidence](../docs/profile/aarch64-orangepi-zero3/evidence.md)), `sunxi_i2c` found R_I2C idle as U-Boot left it (STATUS 0xF8, SDA and SCL high), reset it, and served `axp_pmic`'s reads. After a reboot it found the controller idle again.
+- **The H5's header bus** waits for the card. U-Boot's tree now sets TWI0 okay (`tree-enable` gains `i2c0`; the new u-boot-sunxi-with-spl.bin is f7111a26…). The maintainer writes that card. Until then init refuses the H5's bus with one line, and no scan has run.
