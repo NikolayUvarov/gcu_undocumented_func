@@ -73,7 +73,7 @@ jobs:
             args: --suites net,tls,effector
           - name: the communication clients and the agents
             # against their stubs on the host (000-KRN-0364)
-            args: --suites msg,mail,tgtxt,www,mast,ask,agent
+            args: --suites msg,mail,tgtxt,www,mast,ask
           - name: a developer's release through the Effector agent
             args: --suites effector-update
           - name: network benchmark (user networking and tap)
@@ -199,7 +199,7 @@ jobs:
           - group: network, TLS and Effector
             suites: net,tls,effector
           - group: the communication clients and the agents
-            suites: msg,mail,tgtxt,www,mast,ask,agent
+            suites: msg,mail,tgtxt,www,mast,ask
           - group: a developer's release through the Effector agent
             suites: effector-update
           - group: the updater and the modes

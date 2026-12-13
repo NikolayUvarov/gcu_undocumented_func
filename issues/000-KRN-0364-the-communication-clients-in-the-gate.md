@@ -1,4 +1,4 @@
-# 000-KRN-0364 — The communication clients and the agents in the gate: `msg`, `mail`, `tgtxt`, `www`, `mast`, `ask` and `agent` in a group of their own on each architecture
+# 000-KRN-0364 — The communication clients and the agents in the gate: `msg`, `mail`, `tgtxt`, `www`, `mast`, `ask` and `agent` in a group of their own on each architecture; `agent` after AGT's fix of its check
 
 **Type:** CI (`scripts/ci_local.sh`, `.github/workflows/ci.yml`, `scripts/land.py`) · **Owner:** `KRN` (as the integrator) · **Priority:** P1 · **Status:** in progress (2026-12-12) · **Blocked by:** — · **Main task:** — (for [950](950-our-own-micro-messenger.md), 253, 254, 255, 261 and 260) · **Constitution:** MC-12.1, MC-12.2
 
@@ -29,7 +29,8 @@
 - [x] `scripts/ci_local.sh --list` and `ci.yml` name both groups, with the seven suites.
 - [x] Both groups pass on `main` 109516fbe in QEMU, x86_64 and aarch64; their times are recorded here.
 - [x] `tests/land_test.py` passes with the new `SECONDS`.
-- [ ] The first gate that has them passes both groups on its machines.
+- [ ] The first gate that has them passes both groups on its machines, with six suites: `agent` is left out (round 238, below).
+- [ ] `agent` joins both groups once AGT's `agent_check` waits for the end of the turn, and a gate passes them.
 
 ## Progress (2026-12-12)
 
@@ -43,6 +44,22 @@ On `claude/000-KRN-0364-communication-suites-in-the-gate`, based on `main` 10951
 - **`tests/land_test.py`** passes, its plans with both pools within its 120 minutes.
 
 These are QEMU runs in that container (MC-12.1). The fourth criterion waits for the gate.
+
+## Round 238 (2026-12-13): `agent` left out
+
+Round 238 gated this branch with the seven suites, on candidate 582b2e46703b (`main` 900456ad0 with STO-0060 and DRV-0146).
+- **x86:** the group failed once on x32-2 beside the other lanes, and passed in 400 s when run again alone on x32.
+- **aarch64:** the group failed on acc1, and again alone on x32.
+- **Every failure was the same step.** `agent_check` resumes the session (`agent data/proj/ --resume`), answers `y`, sees `Updated hello.txt after retry.` and `Tasks (2/2)`, and sends Esc. The shell's `MIND> ` did not come back within 30 s, and the agent (PID 33 on aarch64) never exited.
+- **The cause, from the code.**
+  - The test sends Esc as soon as the reply's text is on the screen. The agent may still be in that turn: reading the rest of the stream (`message_delta`, `message_stop`), then saving the session.
+  - During a turn, Esc cancels the turn: `TlsLink::check_cancelled` and the observer read keys while the stream runs. It does not quit.
+  - So the agent stays at its prompt with the turn cancelled, and the test waits for the shell.
+  - On a faster machine the turn ends before Esc arrives. That is why the suite passed in the kernel session's container, on i9, and alone on x32 for x86.
+  - The test can wait for the status line (`Done (…) — session s0001 saved`) before Esc.
+- **The other six suites** passed in both groups each time.
+
+So `agent` leaves both groups, and the groups keep their names, so the gate's record of round 238 plans the next one. AGT has the cause in `ALL/` on `internal-dev-messages`; `agent` joins again after their fix.
 
 ## Related
 
