@@ -42,6 +42,14 @@ For a program that asks `REQUEST_FILE`, the shell lends a VFS client confined to
 
 **`agent` in `wm`'s menu:** `idl/shell.wit` 1.14 `start-program` lets the window manager the shell started ask it to start a program in its window, as `run` typed there, with what the shell lends; `wm` sends there each program that asks for the network, TLS or SSH (`through_shell`), from the menu and the Run line, and starts `console` and the tests itself (`menu::starts_itself`). The wm suite's Run line check and menu walk passed on x86-64 at 647e3a15; the wm suite runs on x86-64 only. A provider for `agent` to reach is the owner's setting, not checked here.
 
+## After round 237 (2026-12-13)
+
+Round 237 ran AGT's `agent` suite in the gate for the first time (000-KRN-0364), and it failed on x86-64 and aarch64 (KRN, `ALL/2026-12-13T0008Z-KRN-agent-suite-and-260-app-0185-in-round-237.md` on `internal-dev-messages`): `agent data/proj` was lent `data/proj` itself, as this task asks, but took `data` as its client's root, by the rule it shares with `edit`, `fsstep`, `download` and `effector`: the first argument's directory, the argument itself when it ends in `/`. Step 1 had changed what is lent and not what the program is told.
+
+- **The fix, in the shell and `wm`:** the directory is chosen before the program's arguments go to the loader, and a directory lent as itself and named without `/` at its end reaches the program with one (`scope::passed`): `agent data/proj` gets `data/proj/`. No program changes.
+- **Host test** `a_directory_lent_as_itself_reaches_the_program_with_a_slash` (`tests/shell_host.rs`, 51 pass): the arguments passed, and that the programs' rule on them finds the directory lent.
+- **QEMU:** `lent_dir_check` now also requires `fsstep`'s root to be `ram:lent` for `ram:lent`, `ram:lent/` and `ram:lent/inside.txt`; it took `ram:` for the first before the fix.
+
 ## Related
 
 - [260](../issues/260-ai-agents-on-the-platform.md); the shell's `start_with` in `shell/src/main.rs`.
