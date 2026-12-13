@@ -399,6 +399,14 @@ Keep the existing one-shot and storage restrictions. Match the volatile
 ID to the cable before server activation, verify a real operation and
 check the return to Ubuntu. See [the test profile](../tools/a733_firmware/README.md#network-trials-205-drv-0140).
 
+### Test network budget, 2026-12-13
+
+The maintainer selected the long-running Effector allowance of 365 days
+and 10,000,000,000 bytes per boot on this test target. The earlier hour
+or 64 MiB limit could disconnect an enabled agent. Keep the single
+pinned endpoint, diagnostic operations and the separate netbench budget.
+Verify the grant read back from the image and repeat the connection test.
+
 ### Native trial 14 on the Orange Pi 4 Pro, 2026-12-13
 
 [Repeat boot with the same agent](../docs/boards/orangepi4pro-a733-bringup.md#trial-14-with-the-same-agent-on-the-same-board).

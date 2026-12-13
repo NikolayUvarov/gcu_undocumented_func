@@ -35,7 +35,7 @@ fn main() -> Result<(), &'static str> {
     config::Config::parse(out.as_bytes()).map_err(|_| "invalid normalized configuration")?;
     // Return the exact checked bytes instead of reopening the policy at packaging time.
     let mut output = io::stdout().lock();
-    write!(output, "effector {ip} tcp {} 3600 67108864\n{out}\0", server.port())
+    write!(output, "effector {ip} tcp {} 31536000 10000000000\n{out}\0", server.port())
         .and_then(|_| output.write_all(live_policy::PROFILE)).map_err(|_| "cannot write Live configuration")?;
     Ok(())
 }
