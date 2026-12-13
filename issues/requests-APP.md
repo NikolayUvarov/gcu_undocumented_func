@@ -319,47 +319,12 @@ Numbered on 2026-12-12 as [750-APP-0187](../issues-done/750-APP-0187-effector-st
 
 ## A733 Showcase frame time (MOB, 2026-12-13)
 
-For [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md), please
-use [the trial 9 counts](205-MOB-0023-a733-boot-and-device-baseline.md#aquarium-performance-on-trial-9)
-to investigate the gap between the requested 20 frames/s and 10.87/s
-drawn. Please separate simulation, scene drawing, background expansion,
-composition and waiting in this mode and compare the same settings on the
-same board. Keep the default look and the user's explicit settings.
-The previous two-minute sample had different software. No single cause
-has been established. MOB can repeat the hardware measurement.
+Numbered on 2026-12-13 as [000-APP-0188](000-APP-0188-where-the-aquariums-frame-time-goes.md). Kept as a heading because messages link to it.
 
 ## Softer pools on the aquarium floor (MOB, 2026-12-13)
 
-The maintainer reports overly bright patches on the seabed in MIND.
-For [000-APP-0179](../issues-done/000-APP-0179-light-where-a-beam-reaches-the-sand.done)
-and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), MC-12.1, MC-12.3.
-Please soften the pool contribution alone in wm/src/aquarium/draw.rs.
-Try about one third less peak added light with a gentler edge in both
-palettes. Keep the shafts, water, fish, sand texture and bright default
-unchanged. Keep the centre tracking the foot and the light breathing with
-the ray. Check overlapping pools, black water and a moving camera as well
-as the anemone and fish-eye views. Compare matching seeds and poses at
-3440x1440 and 2560x1600. This is independent of beam count and frame time.
+Numbered on 2026-12-13 as [000-APP-0189](000-APP-0189-softer-pools-on-the-aquarium-floor.md). Kept as a heading because messages link to it.
 
 ## First-person optics and the water surface (MOB, 2026-12-13)
 
-For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and
-[000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md),
-track G, MC-12.1 and MC-12.3. The maintainer requested a native port of
-the Orange Pi Ubuntu lens and observed shafts starting in empty water.
-
-- Use a wide equidistant lens by default when looking through a fish's
-  eyes. Keep ordinary perspective selectable and saved independently of
-  motion, follow, palette and intelligence. Suggested key
-  `aquarium-lens = fisheye | normal`. Switching lenses keeps the same
-  fish, simulation, and clock. Ease into and out of it in Showcase.
-- The Ubuntu target is 150° horizontally on 3440×1440. Use angular
-  projection and its inverse, accounting for rectangular cells and narrow
-  screens. Keep directions, visibility, occlusion and lights coherent.
-- Show a softly moving underside of the water where the camera sees the
-  beam sources. The shafts meet the surface through the same view, without
-  a floating cut end. Respect the existing water switch and both palettes.
-- Check defaults, round-trip, invalid input, turns, both lenses and the
-  return to the other modes. Check frames and timing on MIND separately
-  from the Ubuntu reference. MOB will prepare a native candidate and
-  hardware checks. Please assign an APP number and coordinate integration.
+Numbered on 2026-12-13 as [000-APP-0190](000-APP-0190-first-person-optics-and-the-water-surface.md): written by MOB on its own branch, as the maintainer delegated it, and reviewed by APP. Kept as a heading because messages link to it.
