@@ -30,6 +30,8 @@ pub const MAX_SESSIONS: usize = 4;
 pub const MAX_PATH: usize = 128;
 
 pub const READONLY_FW_PREFIX: &str = "/readonly/firmware/image/";
+pub const READONLY_VENDOR_FW_PREFIX: &str = "/readonly/vendor/firmware_mnt/image/";
+pub const READWRITE_SINK_PREFIX: &str = "/readwrite/";
 
 /// Read-only firmware file provider for the TFTP server (e.g. MIND's VFS `data/firmware/qcom/jr510/`).
 pub trait FileStore {
@@ -37,12 +39,21 @@ pub trait FileStore {
     fn read_at(&mut self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize>;
 }
 
-/// Maps `/readonly/firmware/image/<name>` to `<local_prefix><name>`, rejecting traversal (`..`, `/`, `\`, NUL).
+fn is_safe_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains("..")
+        && !name.bytes().any(|b| b == b'/' || b == b'\\' || b == 0)
+}
+
+/// Maps `/readonly/vendor/firmware_mnt/image/<name>` or `/readonly/firmware/image/<name>` to
+/// `<local_prefix><name>`, rejecting traversal (`..`, `/`, `\`, NUL).
 pub fn map_readonly_firmware_path<'a>(req_path: &str, local_prefix: &str, out: &'a mut [u8]) -> Option<&'a str> {
-    let name = req_path.strip_prefix(READONLY_FW_PREFIX)?;
-    if name.is_empty() || name == "." || name == ".." { return None; }
-    if name.bytes().any(|b| b == b'/' || b == b'\\' || b == 0) { return None; }
-    if name.contains("..") { return None; }
+    let name = req_path
+        .strip_prefix(READONLY_VENDOR_FW_PREFIX)
+        .or_else(|| req_path.strip_prefix(READONLY_FW_PREFIX))?;
+    if !is_safe_filename(name) { return None; }
     let total = local_prefix.len() + name.len();
     if total > out.len() { return None; }
     out[..local_prefix.len()].copy_from_slice(local_prefix.as_bytes());
@@ -50,10 +61,17 @@ pub fn map_readonly_firmware_path<'a>(req_path: &str, local_prefix: &str, out: &
     core::str::from_utf8(&out[..total]).ok()
 }
 
-/// One active TFTP read session bound to an ephemeral local QRTR port.
+/// Checks whether a WRQ path targets the RAM-only `/readwrite/<name>` sink (e.g. modem `server_check.txt` probe).
+/// Never writes to persistent storage; rejects any path outside `/readwrite/` or with traversal.
+pub fn is_readwrite_sink_path(req_path: &str) -> bool {
+    req_path.strip_prefix(READWRITE_SINK_PREFIX).map_or(false, is_safe_filename)
+}
+
+/// One active TFTP session (either read-only RRQ or RAM-discard WRQ) bound to an ephemeral local QRTR port.
 #[derive(Clone, Copy)]
 struct Session {
     active: bool,
+    is_write_sink: bool,
     local_port: u32,
     peer_node: u32,
     peer_port: u32,
@@ -72,6 +90,7 @@ struct Session {
 impl Session {
     const EMPTY: Self = Self {
         active: false,
+        is_write_sink: false,
         local_port: 0,
         peer_node: 0,
         peer_port: 0,
@@ -120,8 +139,10 @@ impl TftpServer {
         self.sessions.iter().any(|s| s.active && s.local_port == local_port)
     }
 
-    /// Handles a packet sent to the listening TFTP port (4096): accepts RRQ, refuses WRQ/others.
-    /// `alloc_port` supplies a fresh ephemeral local QRTR port; `tx` emits outbound TFTP packets `(src_port, dst_node, dst_port, data)`.
+    /// Handles a packet sent to the listening TFTP port (4096):
+    /// - `RRQ` for `/readonly/vendor/firmware_mnt/image/<name>` or `/readonly/firmware/image/<name>` reads from `store`;
+    /// - `WRQ` for `/readwrite/<name>` (e.g. modem `server_check.txt` probe) is accepted into a RAM-only discard sink;
+    /// - all other paths/operations are refused with `ERR_ACCESS_VIOLATION` / `ERR_ILLEGAL_OP`.
     pub fn handle_listen<S, A, F>(
         &mut self,
         store: &mut S,
@@ -144,16 +165,12 @@ impl TftpServer {
             return Outcome::Refused(ERR_ILLEGAL_OP);
         }
         let op = u16::from_be_bytes([pkt[0], pkt[1]]);
-        if op == OP_WRQ {
-            let n = encode_error(ERR_ACCESS_VIOLATION, "read-only server", tx_buf);
-            tx(listen_port, peer_node, peer_port, &tx_buf[..n]);
-            return Outcome::Refused(ERR_ACCESS_VIOLATION);
-        }
-        if op != OP_RRQ {
-            let n = encode_error(ERR_ILLEGAL_OP, "expected RRQ", tx_buf);
+        if op != OP_RRQ && op != OP_WRQ {
+            let n = encode_error(ERR_ILLEGAL_OP, "expected RRQ/WRQ", tx_buf);
             tx(listen_port, peer_node, peer_port, &tx_buf[..n]);
             return Outcome::Refused(ERR_ILLEGAL_OP);
         }
+        let is_wrq = op == OP_WRQ;
 
         let mut parts = NulFields::new(&pkt[2..]);
         let Some(req_path) = parts.next_str() else {
@@ -173,16 +190,26 @@ impl TftpServer {
         }
 
         let mut mapped_buf = [0u8; MAX_PATH];
-        let Some(mapped) = map_readonly_firmware_path(req_path, self.local_prefix, &mut mapped_buf) else {
-            let n = encode_error(ERR_ACCESS_VIOLATION, "path refused", tx_buf);
-            tx(listen_port, peer_node, peer_port, &tx_buf[..n]);
-            return Outcome::Refused(ERR_ACCESS_VIOLATION);
-        };
-        let mapped_len = mapped.len();
-        let Some(file_size) = store.size(mapped) else {
-            let n = encode_error(ERR_NOT_FOUND, "file not found", tx_buf);
-            tx(listen_port, peer_node, peer_port, &tx_buf[..n]);
-            return Outcome::Refused(ERR_NOT_FOUND);
+        let (mapped_len, file_size) = if is_wrq {
+            if !is_readwrite_sink_path(req_path) {
+                let n = encode_error(ERR_ACCESS_VIOLATION, "read-only path", tx_buf);
+                tx(listen_port, peer_node, peer_port, &tx_buf[..n]);
+                return Outcome::Refused(ERR_ACCESS_VIOLATION);
+            }
+            (0usize, 0usize)
+        } else {
+            let Some(mapped) = map_readonly_firmware_path(req_path, self.local_prefix, &mut mapped_buf) else {
+                let n = encode_error(ERR_ACCESS_VIOLATION, "path refused", tx_buf);
+                tx(listen_port, peer_node, peer_port, &tx_buf[..n]);
+                return Outcome::Refused(ERR_ACCESS_VIOLATION);
+            };
+            let len = mapped.len();
+            let Some(sz) = store.size(mapped) else {
+                let n = encode_error(ERR_NOT_FOUND, "file not found", tx_buf);
+                tx(listen_port, peer_node, peer_port, &tx_buf[..n]);
+                return Outcome::Refused(ERR_NOT_FOUND);
+            };
+            (len, sz)
         };
 
         // Parse RFC 2347 + Qualcomm options.
@@ -221,13 +248,17 @@ impl TftpServer {
             }
         }
 
-        if seek > file_size {
-            return refuse(listen_port, peer_node, peer_port, ERR_BAD_OPTIONS, "seek past eof", tx_buf, &mut tx);
-        }
-        let avail = file_size - seek;
-        let read_limit = match rsize { Some(r) => r.min(avail), None => avail };
+        let read_limit = if is_wrq {
+            0
+        } else {
+            if seek > file_size {
+                return refuse(listen_port, peer_node, peer_port, ERR_BAD_OPTIONS, "seek past eof", tx_buf, &mut tx);
+            }
+            let avail = file_size - seek;
+            match rsize { Some(r) => r.min(avail), None => avail }
+        };
         let max_fit = tx_buf.len().saturating_sub(4);
-        if blksize > max_fit { blksize = max_fit.max(8); }
+        if !is_wrq && blksize > max_fit { blksize = max_fit.max(8); }
 
         let Some(slot) = self.sessions.iter().position(|s| !s.active) else {
             return refuse(listen_port, peer_node, peer_port, ERR_ACCESS_VIOLATION, "busy", tx_buf, &mut tx);
@@ -235,6 +266,7 @@ impl TftpServer {
         let xfer_port = alloc_port();
         let mut sess = Session::EMPTY;
         sess.active = true;
+        sess.is_write_sink = is_wrq;
         sess.local_port = xfer_port;
         sess.peer_node = peer_node;
         sess.peer_port = peer_port;
@@ -253,13 +285,18 @@ impl TftpServer {
         if any_opt {
             let mut oack = OackWriter::new(tx_buf);
             if want_blksize { oack.opt("blksize", blksize); }
-            if want_tsize { oack.opt("tsize", read_limit); }
-            if want_rsize { oack.opt("rsize", read_limit); }
-            if want_seek { oack.opt("seek", seek); }
+            if want_tsize && !is_wrq { oack.opt("tsize", read_limit); }
+            if want_rsize && !is_wrq { oack.opt("rsize", read_limit); }
+            if want_seek && !is_wrq { oack.opt("seek", seek); }
             if want_wsize { oack.opt("wsize", wsize); }
             if let Some(t) = timeoutms { oack.opt("timeoutms", t); }
             let n = oack.finish();
             tx(xfer_port, peer_node, peer_port, &tx_buf[..n]);
+        } else if is_wrq {
+            let mut ack0 = [0u8; 4];
+            ack0[0..2].copy_from_slice(&OP_ACK.to_be_bytes());
+            ack0[2..4].copy_from_slice(&0u16.to_be_bytes());
+            tx(xfer_port, peer_node, peer_port, &ack0);
         } else {
             self.send_window(slot, store, tx_buf, &mut tx);
         }
@@ -290,7 +327,21 @@ impl TftpServer {
         let op = u16::from_be_bytes([pkt[0], pkt[1]]);
         let code = u16::from_be_bytes([pkt[2], pkt[3]]);
         match op {
-            OP_ACK => {
+            OP_DATA if self.sessions[slot].is_write_sink => {
+                // RAM-only write sink: discard payload, ACK block, close on final short block (< blksize).
+                let payload_len = pkt.len() - 4;
+                let mut ack = [0u8; 4];
+                ack[0..2].copy_from_slice(&OP_ACK.to_be_bytes());
+                ack[2..4].copy_from_slice(&code.to_be_bytes());
+                tx(self.sessions[slot].local_port, peer_node, peer_port, &ack);
+                if payload_len < self.sessions[slot].blksize {
+                    self.sessions[slot] = Session::EMPTY;
+                    Outcome::Completed
+                } else {
+                    Outcome::Continued
+                }
+            }
+            OP_ACK if !self.sessions[slot].is_write_sink => {
                 // ACK(0) confirms OACK before any DATA was sent; ACK(last_sent) advances to next window or finishes.
                 if self.sessions[slot].sent_eof && code == (self.sessions[slot].last_sent_block as u16) {
                     self.sessions[slot] = Session::EMPTY;

@@ -15,6 +15,7 @@ pub const RES_RWCX: u32 = u32::from_le_bytes(*b"rwcx");
 pub const RES_RWMX: u32 = u32::from_le_bytes(*b"rwmx");
 pub const RES_CLK1: u32 = u32::from_le_bytes(*b"clk1");
 pub const RES_LDOA: u32 = u32::from_le_bytes(*b"ldoa");
+pub const RES_IPA: u32 = u32::from_le_bytes(*b"ipa\0");
 
 /// Common 4-byte little-endian KVP keys.
 pub const KEY_SWEN: u32 = u32::from_le_bytes(*b"swen");

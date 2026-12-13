@@ -86,7 +86,9 @@ fn qrtr_name_service_hello_lookup_confirm_rx_and_bye() {
     );
     let rlen = router.next_ctrl(&mut pkt).unwrap().unwrap();
     let (rh, rb) = decode_packet(&pkt[..rlen]).unwrap();
-    assert_eq!(decode_ctrl(rh.pkt_type, rb).unwrap(), CtrlMsg::ResumeTx { node: 0, port: 12 });
+    assert_eq!(rh.dst_node, 0); // sent back to the peer that set confirm_rx=1
+    // RESUME_TX body names the local destination (node, port) whose RX queue drained.
+    assert_eq!(decode_ctrl(rh.pkt_type, rb).unwrap(), CtrlMsg::ResumeTx { node: LOCAL_NODE_AP, port: 0x4001 });
 
     // Modem BYE clears remote servers.
     let n = encode_ctrl(&CtrlMsg::Bye, 0, NODE_BCAST, &mut pkt).unwrap();

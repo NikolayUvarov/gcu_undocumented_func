@@ -157,15 +157,16 @@ impl WlfwClient {
         }
     }
 
-    /// Step 1: encodes `IND_REGISTER` (0x0020) request into `out`.
+    /// Step 1: encodes `IND_REGISTER` (0x0020) request into `out` (WCN3990 TLVs verified live on JR510).
     pub fn build_ind_register(&mut self, out: &mut [u8]) -> Result<usize, Error> {
         if self.stage != Stage::Init { return Err(Error::InvalidState); }
         let txn = self.txns.next();
         let mut w = TlvWriter::new(out, MsgType::Request, txn, MSG_IND_REGISTER)?;
         w.bool(0x10, true)?; // fw_ready_enable
-        w.bool(0x14, true)?; // msa_ready_enable
-        w.bool(0x15, true)?; // pin_connect_result_enable
-        w.u32(0x16, CLIENT_ID_HOST)?;
+        w.bool(0x13, true)?; // msa_ready_enable
+        w.bool(0x14, true)?; // pin_connect_result_enable
+        w.u32(0x15, CLIENT_ID_HOST)?; // client_id
+        w.bool(0x18, true)?; // fw_init_done_enable
         let len = w.finish()?;
         self.pending_txn = txn;
         self.stage = Stage::WaitIndRegister;
@@ -226,7 +227,7 @@ impl WlfwClient {
             sub.bytes(&bdf[offset..offset + take])
         })?;
         w.bool(0x14, is_end)?; // end
-        w.u32(0x15, 0)?; // bdf_type = 0 (bin)
+        w.u8(0x15, 0)?; // bdf_type = 0 (bin, QMI_UNSIGNED_1_BYTE)
         let len = w.finish()?;
         self.pending_txn = txn;
         self.stage = Stage::WaitBdfSegment {
@@ -350,7 +351,8 @@ impl WlfwClient {
     fn parse_msa_regions(&mut self, r: &TlvReader<'_>) -> Result<(), Error> {
         self.msa_regions = [None; MAX_MSA_REGIONS];
         self.msa_region_count = 0;
-        let Some(raw) = r.find(0x10) else { return Ok(()) };
+        // WCN3990 returns mem_region_info in mandatory TLV 0x03 (verified live in mob41-w5l-wlfw).
+        let Some(raw) = r.find(0x03).or_else(|| r.find(0x10)) else { return Ok(()) };
         let mut sub = SubReader::new(raw);
         let count = sub.u8()? as usize;
         let msa_end = self.msa_base.saturating_add(self.msa_size as u64);

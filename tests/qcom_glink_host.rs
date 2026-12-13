@@ -358,4 +358,42 @@ fn glink_handles_iid_zero_35_remote_intents_and_rpm_feat_zero() {
     }
     // Sending a small 16-byte packet selects the smallest fitting intent (iid=0, size=0x40) cleanly!
     assert_eq!(ap2.send(&mut ap_l, c_ap, b"small-packet-000"), Ok(()));
+
+    // 3. Asymmetric lcid != rcid (JR510: AP IPCRTR lcid=1, modem IPCRTR rcid=2 because modem opened glink_ssr as 1):
+    // RX_INTENT_REQ(rcid=2) must be answered with RX_INTENT_REQ_ACK(lcid=1) and INTENT(lcid=1), never echoing rcid=2.
+    let mem3 = Mem::new(4096);
+    let tx3 = Fifo { tail: 0, head: 4, data: 64, length: 1024 };
+    let rx3 = Fifo { tail: 8, head: 12, data: 64 + 1024, length: 1024 };
+    let mut ap3_l = Link { shm: mem3.clone_handle(), rx: rx3, tx: tx3, reserve: 16, door: Bell::new() };
+    let (mut md3_l, _) = peer_link(mem3.clone_handle(), tx3, rx3, 16);
+    let mut ap3: Glink<2048> = Glink::new(false);
+    let mut md3: Glink<2048> = Glink::new(false);
+    ap3.start(&mut ap3_l).unwrap();
+    md3.start(&mut md3_l).unwrap();
+    for _ in 0..8 { let _ = md3.poll_one(&mut md3_l).unwrap(); let _ = ap3.poll_one(&mut ap3_l).unwrap(); }
+    // Modem opens glink_ssr first (rcid=1), then IPCRTR (rcid=2); AP opens IPCRTR first (lcid=1).
+    let md_ssr = md3.open_channel(&mut md3_l, b"glink_ssr").unwrap();
+    let md_ipc = md3.open_channel(&mut md3_l, b"IPCRTR").unwrap();
+    assert_eq!((md_ssr, md_ipc), (1, 2));
+    let ap_ipc = ap3.open_channel(&mut ap3_l, b"IPCRTR").unwrap();
+    assert_eq!(ap_ipc, 1);
+    for _ in 0..12 { let _ = md3.poll_one(&mut md3_l).unwrap(); let _ = ap3.poll_one(&mut ap3_l).unwrap(); }
+    assert!(ap3.is_channel_open(ap_ipc) && md3.is_channel_open(md_ipc));
+    // Modem requests an intent on IPCRTR (sends rcid=2); AP must reply with lcid=1 and modem must accept it cleanly.
+    md3.request_intent(&mut md3_l, md_ipc, 0x400).unwrap();
+    assert_eq!(ap3.poll_one(&mut ap3_l).unwrap(), Some(Event::IntentRequested { lcid: 1, size: 0x400 }));
+    let mut md_got_intent = false;
+    for _ in 0..4 {
+        if let Some(Event::RemoteIntent { lcid, size: 0x400, .. }) = md3.poll_one(&mut md3_l).unwrap() {
+            assert_eq!(lcid, md_ipc);
+            md_got_intent = true;
+        }
+    }
+    assert!(md_got_intent);
+    // An intent larger than AP's static buffer (0x1000 > 2048) is cleanly denied (granted=0, no CMD_INTENT).
+    md3.request_intent(&mut md3_l, md_ipc, 0x1000).unwrap();
+    assert_eq!(ap3.poll_one(&mut ap3_l).unwrap(), Some(Event::IntentRequested { lcid: 1, size: 0x1000 }));
+    for _ in 0..4 {
+        assert_eq!(md3.poll_one(&mut md3_l).unwrap(), None);
+    }
 }

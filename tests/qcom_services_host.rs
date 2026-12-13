@@ -212,13 +212,63 @@ fn tftp_serves_wlanmdsp_slice_with_options_and_refuses_writes_and_traversal() {
     err9[2..4].copy_from_slice(&ERR_END_OF_TRANSFER.to_be_bytes());
     assert_eq!(srv.handle_session(&mut fs, p2, 0, 88, &err9, &mut tx_buf, |_, _, _, _| {}), Outcome::Completed);
 
-    // 6. WRQ, traversal paths, and missing files are refused.
-    let mut wrq = Vec::new();
-    wrq.extend_from_slice(&OP_WRQ.to_be_bytes());
-    wrq.extend_from_slice(b"/readonly/firmware/image/wlanmdsp.mbn\0octet\0");
-    assert_eq!(srv.handle_listen(&mut fs, 4096, 0, 99, &wrq, &mut tx_buf, || 0x4200, |_, _, _, _| {}), Outcome::Refused(ERR_ACCESS_VIOLATION));
+    // 6. Live JR510 vendor path prefix (/readonly/vendor/firmware_mnt/image/wlanmdsp.mbn) with blksize=7680, wsize=10.
+    let mut big_srv = TftpServer::new("data/firmware/qcom/jr510/", 8192);
+    let mut big_tx = [0u8; 8200];
+    let vendor_rrq = build_rrq(
+        "/readonly/vendor/firmware_mnt/image/wlanmdsp.mbn",
+        "octet",
+        &[("blksize", "7680"), ("tsize", "0"), ("seek", "0"), ("rsize", "10000"), ("wsize", "10")],
+    );
+    sent.clear();
+    let Outcome::Started { local_port: vp } = big_srv.handle_listen(
+        &mut fs, 4096, 0, 101, &vendor_rrq, &mut big_tx,
+        || { let p = next_port; next_port += 1; p },
+        |sp, dn, dp, d| sent.push((sp, dn, dp, d.to_vec())),
+    ) else { panic!("expected Started for vendor path") };
+    assert!(String::from_utf8_lossy(&sent[0].3[2..]).contains("blksize\07680\0"));
+    sent.clear();
+    assert_eq!(
+        big_srv.handle_session(&mut fs, vp, 0, 101, &build_ack(0), &mut big_tx, |sp, dn, dp, d| sent.push((sp, dn, dp, d.to_vec()))),
+        Outcome::Continued
+    );
+    assert_eq!(sent.len(), 2); // 7680 + 2320 = 10000 bytes in 1 window
+    assert_eq!((sent[0].3.len() - 4, sent[1].3.len() - 4), (7680, 2320));
+    assert_eq!(big_srv.handle_session(&mut fs, vp, 0, 101, &build_ack(2), &mut big_tx, |_, _, _, _| {}), Outcome::Completed);
 
-    for bad_path in ["/etc/passwd", "/readonly/firmware/image/../secret", "/readonly/firmware/image/sub/a.mbn", "/readonly/firmware/image/"] {
+    // 7. RAM-only WRQ sink for /readwrite/server_check.txt (modem liveness probe: "hello").
+    let mut wrq_ok = Vec::new();
+    wrq_ok.extend_from_slice(&OP_WRQ.to_be_bytes());
+    wrq_ok.extend_from_slice(b"/readwrite/server_check.txt\0octet\0blksize\07680\0wsize\010\0");
+    sent.clear();
+    let Outcome::Started { local_port: wp } = big_srv.handle_listen(
+        &mut fs, 4096, 0, 102, &wrq_ok, &mut big_tx,
+        || { let p = next_port; next_port += 1; p },
+        |sp, dn, dp, d| sent.push((sp, dn, dp, d.to_vec())),
+    ) else { panic!("expected Started for /readwrite/server_check.txt") };
+    assert_eq!(u16::from_be_bytes([sent[0].3[0], sent[0].3[1]]), OP_OACK);
+    let mut wr_data = Vec::new();
+    wr_data.extend_from_slice(&OP_DATA.to_be_bytes());
+    wr_data.extend_from_slice(&1u16.to_be_bytes());
+    wr_data.extend_from_slice(b"hello");
+    sent.clear();
+    assert_eq!(
+        big_srv.handle_session(&mut fs, wp, 0, 102, &wr_data, &mut big_tx, |sp, dn, dp, d| sent.push((sp, dn, dp, d.to_vec()))),
+        Outcome::Completed
+    );
+    assert_eq!(sent[0].3, build_ack(1));
+    assert!(!big_srv.has_session(wp));
+
+    // 8. WRQ outside /readwrite/, traversal paths, and missing files are strictly refused.
+    for bad_wrq in ["/readonly/firmware/image/wlanmdsp.mbn", "/readwrite/../escape", "/readwrite/sub/a.tmp", "/etc/passwd"] {
+        let mut wrq = Vec::new();
+        wrq.extend_from_slice(&OP_WRQ.to_be_bytes());
+        wrq.extend_from_slice(bad_wrq.as_bytes());
+        wrq.extend_from_slice(b"\0octet\0");
+        assert_eq!(srv.handle_listen(&mut fs, 4096, 0, 99, &wrq, &mut tx_buf, || 0x4200, |_, _, _, _| {}), Outcome::Refused(ERR_ACCESS_VIOLATION));
+    }
+
+    for bad_path in ["/etc/passwd", "/readonly/firmware/image/../secret", "/readonly/vendor/firmware_mnt/image/../secret", "/readonly/firmware/image/sub/a.mbn", "/readonly/firmware/image/"] {
         let r = build_rrq(bad_path, "octet", &[]);
         assert_eq!(srv.handle_listen(&mut fs, 4096, 0, 99, &r, &mut tx_buf, || 0x4200, |_, _, _, _| {}), Outcome::Refused(ERR_ACCESS_VIOLATION));
     }

@@ -3,7 +3,7 @@
 //! No `mind` here: tested directly on the host in `tests/wcn_wifi_host.rs`.
 #![allow(dead_code)]
 
-use crate::qcom_ipc::rpm::{Kvp, KEY_KHZ, KEY_SWEN, KEY_UV, KEY_VLVL, RES_CLK1, RES_LDOA, RES_RWCX, RES_RWMX, SET_ACTIVE, SET_SLEEP};
+use crate::qcom_ipc::rpm::{Kvp, KEY_KHZ, KEY_SWEN, KEY_UV, KEY_VLVL, RES_CLK1, RES_IPA, RES_LDOA, RES_RWCX, RES_RWMX, SET_ACTIVE, SET_SLEEP};
 
 pub const COMPATIBLE: &str = "qcom,icnss";
 pub const FIRMWARE_VFS_PREFIX: &str = "data/firmware/qcom/jr510/";
@@ -140,8 +140,9 @@ const L8_KVPS: &[Kvp] = &[Kvp::new(KEY_SWEN, 1), Kvp::new(KEY_UV, 640_000)];
 const L16_KVPS: &[Kvp] = &[Kvp::new(KEY_SWEN, 1), Kvp::new(KEY_UV, 1_800_000)];
 const L17_KVPS: &[Kvp] = &[Kvp::new(KEY_SWEN, 1), Kvp::new(KEY_UV, 1_304_000)];
 const L23_KVPS: &[Kvp] = &[Kvp::new(KEY_SWEN, 1), Kvp::new(KEY_UV, 3_000_000)];
+const IPA_KVPS: &[Kvp] = &[Kvp::new(KEY_KHZ, 150_000)];
 
-/// Exact stock JR510 RPM votes (`subsys-pil-tz`, `clk-smd-rpm`, `icnss2` on frost DTB).
+/// Exact stock JR510 RPM votes (`subsys-pil-tz`, `clk-smd-rpm`, `icnss2` on frost DTB + `ipa` 150 MHz confirmed in `mob41-w5j-wlfw`).
 pub const JR510_VOTES: &[Vote] = &[
     Vote { label: "rwcx active", set: SET_ACTIVE, resource_type: RES_RWCX, resource_id: 0, kvps: CX_MX_KVPS },
     Vote { label: "rwcx sleep", set: SET_SLEEP, resource_type: RES_RWCX, resource_id: 0, kvps: CX_MX_KVPS },
@@ -156,4 +157,5 @@ pub const JR510_VOTES: &[Vote] = &[
     Vote { label: "ldoa16 active", set: SET_ACTIVE, resource_type: RES_LDOA, resource_id: 16, kvps: L16_KVPS },
     Vote { label: "ldoa17 active", set: SET_ACTIVE, resource_type: RES_LDOA, resource_id: 17, kvps: L17_KVPS },
     Vote { label: "ldoa23 active", set: SET_ACTIVE, resource_type: RES_LDOA, resource_id: 23, kvps: L23_KVPS },
+    Vote { label: "ipa active", set: SET_ACTIVE, resource_type: RES_IPA, resource_id: 0, kvps: IPA_KVPS },
 ];
