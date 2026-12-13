@@ -1,0 +1,32 @@
+# 402 — Marain M4: Actors, bounded mailboxes, lifecycle epochs, supervision and commit crash model — done
+
+**Type:** main task · **Owner:** `MRN` track (`agy/401-402-MRN-m3-wasm-and-m4-actors`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** — ([400](400-marain-m0-m2-host-bench.done) and [401](401-marain-m3-wasm-component-and-runtime.done) done) · **Roadmap:** track E "M4: Actors and protocols" · **Constitution:** RFC 001 Marain v0.4 §§6.2, 7, 12, 15 (M4), 15.1, 16; MC-2.5, MC-5.1, MC-6.6, MC-12.2, MC-12.3
+
+## Problem
+
+RFC 001 Marain v0.4 §7, §15 (row `M4. Actors and protocols`), §15.1 (`IPC`, `Protocol`, `Memory/CPU`), and §16 require non-reentrant actor instances with epoch fencing, bounded FIFO mailboxes with a single atomic `MOVE` commit point, request `Ticket`s with commit-boundary cancellation, local session-protocol sequence and synchronous cyclic-wait validation, a companion `operation_id` + `OutcomeUnknown` contract closing §16's open question for §12's restricted logging service, hierarchical supervision with bounded restart budgets -> quarantine and an isolated `recoverer_reserve`, and exhaustive crash-injection verification of exclusive ownership conservation.
+
+## Plan
+
+- [`402-MRN-0007`](402-MRN-0007-m4-bounded-mailboxes-tickets-and-protocols.done) — M4 specification (`marain/spec/m4-actors-and-protocols.md`), bounded FIFO mailboxes with single-commit `MOVE`, `Ticket` deadlines and commit-boundary cancellation, stale-epoch fencing, local `SessionProtocol` state machine + `WaitGraph` synchronous cyclic-wait refusal, and `AuditedLogService` (`operation_id` + deduplication + `OutcomeUnknown` closing RFC 001 §16 line 478).
+- [`402-MRN-0008`](402-MRN-0008-m4-supervision-epochs-and-commit-crash-model.done) — Hierarchical supervision tree (`3` restarts per `60 s` window -> `Quarantined`, supervisor failure cascade, partitioned `recoverer_reserve` untouched under sibling overload), end-to-end M3 Wasm supervised actor execution (`marain/examples/m4_supervised_pipeline.mrn`, `marain sim-actors`), and exhaustive state-space crash-model checker (`marain/tests/m4_actors_supervision_and_crash_model.rs`).
+
+## Acceptance criteria
+
+- Every affine resource across all reachable interleavings of `MOVE` staging, mailbox enqueue commit, pre- and post-dequeue cancellation, deadline expiry, sender crash, receiver crash, and dual crash satisfies `live_owners <= 1` (`0` dual-owner states) and `0` unaccounted payload loss.
+- `FullQueue` and `MessageTooLarge` back-pressure return payload ownership cleanly to the sender before commit; replies and sends bearing a stale `epoch` are rejected (`ActorError::StaleEpoch`).
+- Out-of-order session transitions (`ProtocolError::InvalidSequence`) and synchronous wait cycles (`ProtocolError::CyclicWait`) are refused before commit/deadlock.
+- Supervisor restart budget (`3` restarts/60s -> `Quarantined`), supervisor failure cascade, isolated `recoverer_reserve` under sibling CPU/memory overload, and `operation_id` + `OutcomeUnknown` log reconciliation pass automated verification.
+- Plain non-attestation statement (`MC-12.2`, `MC-12.3`, RFC 001 §15): host-bench actor and crash-injection models verify M4 rules within stated bounds only and attest no MIND Core OS or hardware guarantee.
+
+## Related
+
+[400](400-marain-m0-m2-host-bench.done), [401](401-marain-m3-wasm-component-and-runtime.done), [402-MRN-0007](402-MRN-0007-m4-bounded-mailboxes-tickets-and-protocols.done), [402-MRN-0008](402-MRN-0008-m4-supervision-epochs-and-commit-crash-model.done), [`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md), [ROADMAP](../ROADMAP.md) track E.
+
+## Resolution
+
+Completed on 2026-12-13 on `agy/401-402-MRN-m3-wasm-and-m4-actors` across [`402-MRN-0007`](402-MRN-0007-m4-bounded-mailboxes-tickets-and-protocols.done) and [`402-MRN-0008`](402-MRN-0008-m4-supervision-epochs-and-commit-crash-model.done):
+
+- **M4 specification ([`marain/spec/m4-actors-and-protocols.md`](../marain/spec/m4-actors-and-protocols.md), linked from [`marain/spec/README.md`](../marain/spec/README.md)):** specifies `(ActorId, Epoch)` fencing, 4-phase single-commit `MOVE` transfer and ownership conservation invariant, `Ticket` cancellation at the commit boundary, companion `mind:restricted-log-v2` contract (`operation_id`, deduplication ring, `OutcomeUnknown`, `reconcile_log`), local session state machines & wait-graph cycle detection (explicitly bounding the claim per RFC 001 §7.4), and partitioned supervisor `recoverer_reserve` + `3`-restarts/60s quarantine.
+- **M4 actor & supervision engine ([`marain/src/actor.rs`](../marain/src/actor.rs), [`marain/examples/m4_supervised_pipeline.mrn`](../marain/examples/m4_supervised_pipeline.mrn), CLI `marain sim-actors` in [`marain/src/main.rs`](../marain/src/main.rs)):** implements `ActorSystem`, phased `stage_move_send` / `commit_staged_send` / `dequeue_next`, `cancel_ticket` / `expire_ticket_deadline`, `SessionProtocol` & `begin_sync_wait` cycle detection, `AuditedLogService`, hierarchical supervisors with `recoverer_reserve`, `execute_wasm_actor_turn`, and `verify_conservation_invariant()`.
+- **Exhaustive crash-model & protocol suite ([`marain/tests/m4_actors_supervision_and_crash_model.rs`](../marain/tests/m4_actors_supervision_and_crash_model.rs)):** 7 comprehensive test suites including a 175-schedule exhaustive crash/cancellation state-space sweep asserting `verify_conservation_invariant()` after every single atomic transition (`0` dual-owner states, `0` unaccounted loss), executed automatically in `scripts/host_tests.sh`.

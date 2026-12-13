@@ -1,0 +1,32 @@
+# 401 — Marain M3: Wasm component backend, pinned MIND IDL profile and metered runtime — done
+
+**Type:** main task · **Owner:** `MRN` track (`agy/401-402-MRN-m3-wasm-and-m4-actors`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** — ([400](400-marain-m0-m2-host-bench.done) done) · **Roadmap:** track E "M3: Wasm component" · **Constitution:** RFC 001 Marain v0.4 §§4, 6.2, 11, 12, 15 (M3), 15.1, 16; MC-3.1, MC-5.1, MC-11.1, MC-11.2, MC-12.2, MC-12.3, MC-12.4
+
+## Problem
+
+After M0–M2 ([`400`](400-marain-m0-m2-host-bench.done)), RFC 001 Marain v0.4 §11, §15 (row `M3. Wasm component`), §15.1 (`Authorization`, `Memory/CPU`, `ABI boundary`), and §16 require lowering checked Marain Core IR into a pinned minimal WebAssembly + MIND IDL component profile without implicit WASI authority, executing components inside a metered sandboxed runtime with unforgeable handle tables, verifying semantic equivalence against the M2 reference evaluator, and fuzzing the binary and lift/lower decoders.
+
+## Plan
+
+- [`401-MRN-0005`](401-MRN-0005-m3-wasm-component-compiler-and-abi.done) — M3 specification (`marain/spec/m3-wasm-component.md`) and Wasm compiler backend (`marain/src/wasm_emit.rs`, `marain compile-wasm`): pin WebAssembly 1.0 + `mind.wasm.component` v1.0 over MIND IDL v0.2, prohibit implicit WASI imports, emit standard `\0asm\x01\0\0\0` binaries with `"mind.component"` metadata (`CodeID`, ABI/IDL versions, schemas, and `Need` declarations — never rights), fuel checkpoints, and host handle indices outside guest linear memory.
+- [`401-MRN-0006`](401-MRN-0006-m3-metered-runtime-equivalence-and-abi-fuzz.done) — M3 sandboxed Wasm validator, metered runtime, canonical lift/lower validator (`marain/src/wasm_rt.rs`), differential equivalence suite against M2, and 12,000-mutation deterministic PRNG binary fuzzer (`marain/tests/m3_wasm_component_and_fuzz.rs`).
+
+## Acceptance criteria
+
+- `marain compile-wasm` lowers admissible Marain programs (including [`marain/examples/rfc001_sec12.mrn`](../marain/examples/rfc001_sec12.mrn)) to valid WebAssembly 1.0 + `mind.wasm.component` v1.0 binaries with zero third-party dependencies.
+- Implicit WASI imports (`wasi_*`, `wasi:*`), undeclared imports, unbounded memory, and unknown ABI/IDL versions (`MC-12.4`) are rejected at validation time.
+- Differential execution on M2 (`BenchRuntime`) and M3 (`WasmRuntime`) yields identical values, audit logs, and traps across Core constructs and RFC 001 §12 variants.
+- Hard CPU fuel, linear-memory page, and call-stack depth quotas trap runaway programs deterministically on an explicit heap `CallFrame` stack, and 10,000+ PRNG mutations fuzz both the Wasm decoder and canonical lift/lower validator without panics or unbounded allocations.
+- Plain non-attestation statement (`MC-12.2`, `MC-12.3`, RFC 001 §15): host-bench checks verify M3 compiler, ABI, and runtime models within stated bounds only and attest no MIND Core OS or hardware guarantee.
+
+## Related
+
+[400](400-marain-m0-m2-host-bench.done), [401-MRN-0005](401-MRN-0005-m3-wasm-component-compiler-and-abi.done), [401-MRN-0006](401-MRN-0006-m3-metered-runtime-equivalence-and-abi-fuzz.done), [402](402-marain-m4-actors-mailboxes-and-supervision.done), [`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md), [ROADMAP](../ROADMAP.md) track E.
+
+## Resolution
+
+Completed on 2026-12-13 on `agy/401-402-MRN-m3-wasm-and-m4-actors` across [`401-MRN-0005`](401-MRN-0005-m3-wasm-component-compiler-and-abi.done) and [`401-MRN-0006`](401-MRN-0006-m3-metered-runtime-equivalence-and-abi-fuzz.done) with zero third-party crates and zero modifications to `constitution/` or the OS boot image:
+
+- **Pinned M3 Component ABI specification ([`marain/spec/m3-wasm-component.md`](../marain/spec/m3-wasm-component.md), linked from [`marain/spec/README.md`](../marain/spec/README.md)):** pins WebAssembly 1.0 + `mind.wasm.component` v1.0 over MIND IDL v0.2 (`64 KiB` frame ceiling), closes RFC 001 §16's M3 profile question by prohibiting implicit WASI imports, and defines external handle tables `(slot, kind, owner, generation)` and canonical lift/lower wire rules.
+- **Wasm compiler backend ([`marain/src/wasm_emit.rs`](../marain/src/wasm_emit.rs), CLI `marain compile-wasm` in [`marain/src/main.rs`](../marain/src/main.rs)):** lowers checked Core IR (`U64`/`I64`/`Bool`/`String`/`Bytes`, records, enums, `Option`/`Result`/`List`, mutual recursion `rec`, checked/wrapping arithmetic, `iso<T>`/`val<T>`/`Cap<I>`, `perform`, and tail-resumptive pure handlers) into standard `\0asm\x01\0\0\0` binaries with `"mind.component"` metadata and fuel instrumentation.
+- **Metered Wasm validator & runtime ([`marain/src/wasm_rt.rs`](../marain/src/wasm_rt.rs)) and equivalence + 12,000-input PRNG fuzz suite ([`marain/tests/m3_wasm_component_and_fuzz.rs`](../marain/tests/m3_wasm_component_and_fuzz.rs)):** pure first-party Wasm decoder/validator, explicit heap `CallFrame` stack executor (`OutOfFuel`, `OutOfMemory`, `StackOverflow`), generation-checked `CapTable` & `HostResourceTable` (`ForgedHandle`, `StaleGeneration`, `KindMismatch`, `WrongOwner`, `UseAfterMove`, `RevokedCapability`), pre-allocation `AbiLimits` lift/lower validator, M2-vs-M3 differential equivalence (including [`marain/examples/rfc001_sec12.mrn`](../marain/examples/rfc001_sec12.mrn)), and 12,000 deterministic PRNG fuzz mutations executed automatically in `scripts/host_tests.sh`.

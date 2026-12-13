@@ -27,6 +27,8 @@ mod jpeg;
 mod jpegdec;
 #[path = "../wm/src/background.rs"]
 mod background;
+#[path = "../shell/src/proxymode.rs"]
+mod proxymode;
 #[path = "../wm/src/settings.rs"]
 mod settings;
 #[path = "../wm/src/scale.rs"]

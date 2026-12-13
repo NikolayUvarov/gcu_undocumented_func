@@ -38,6 +38,18 @@ pub const RTCS: [&str; 3] = ["arm,pl031", "allwinner,sun50i-h5-rtc", "allwinner,
 /// H5's at 0x01F00C00, 100004-KRN-0312).
 pub fn rtc_sharer(compatible: &[u8]) -> bool { compatible.starts_with(b"allwinner,") && compatible.ends_with(b"-r-intc") }
 
+/// The bits of register `offset` of an Allwinner pin bank (0x24 bytes: CFG0-3, DAT, DRV0-1, PULL0-1) that set pin `pin`:
+/// its function nibble, its drive and pull pairs, and the whole data register, which the kernel writes for its status LED
+/// (100004-KRN-0367).
+pub fn sunxi_pin_bits(offset: usize, pin: usize) -> u32 {
+    match offset {
+        0x00 | 0x04 | 0x08 | 0x0C if offset / 4 == pin / 8 => 0xF << (pin % 8 * 4),
+        0x10 => u32::MAX,
+        0x14 | 0x18 | 0x1C | 0x20 if (offset - 0x14) / 4 % 2 == pin / 16 => 3 << (pin % 16 * 2),
+        _ => 0,
+    }
+}
+
 // The header right before the records, as PLATFORM_NODES hands them out.
 #[repr(C)]
 pub struct Nodes { header: PlatformNodes, list: [PlatformNode; PLATFORM_NODES_MAX] }
