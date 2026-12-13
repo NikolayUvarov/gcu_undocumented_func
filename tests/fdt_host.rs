@@ -435,7 +435,24 @@ fn pcie_tree(speed: u32, fault: &str) -> Vec<u8> {
         .begin("soc@3000000").text("compatible", "simple-bus").cells("#address-cells", &[2]).cells("#size-cells", &[2]).prop("ranges", &[]);
     if fault == "other" { w.begin("duplicate").text("compatible", "allwinner,sunxi-pcie-v300-rc").end(); }
     if fault == "parent" { w.text("status", "disabled"); }
-    w.begin("pcie@6000000").text("compatible", "allwinner,sunxi-pcie-v300-rc").text("device_type", "pci")
+    match fault {
+        "ram" => { w.begin("memory@6500000").text("device_type", "memory").cells("reg", &[0, 0x6500000, 0, 0x1000]).end(); }
+        "alias" => { w.begin("other").cells("reg", &[0, 0x8000000, 0, 0x1000, 0, 0x22101000, 0, 4]).end(); }
+        "gate-alias" => { w.begin("other").cells("reg", &[0, 0x2003000, 0, 4]).end(); }
+        "ecam" => { w.begin("pci").text("compatible", "pci-host-ecam-generic").end(); }
+        "phandle" => { w.begin("other").cells("phandle", &[7]).end(); }
+        "second-ccu" => { w.begin("ccu@2002000").end(); }
+        "dbi" => { w.begin("other").cells("reg", &[0, 0x5ffffff, 0, 2]).end(); }
+        "cfg-alias" => { w.begin("other").cells("reg", &[0, 0x20000000, 0, 4]).end(); }
+        _ => {}
+    }
+    w.begin("ccu@2002000").text("compatible", "allwinner,sun60iw2-ccu").cells("reg", &[0, 0x02002000, 0, 0x2000])
+        .cells("#clock-cells", &[1]).cells("#reset-cells", &[1]).cells("phandle", &[7]);
+    if fault == "disabled" { w.text("status", "disabled"); }
+    w.end();
+    w.begin("pcie@6000000")
+        .text("clock-names", "pclk_aux\0pclk_slv\0its").cells("clocks", &[7, 0xe3, if fault == "clock" { 8 } else { 7 }, 0xe4, 7, 0x32])
+        .text("reset-names", "pclk_rst\0pwrup_rst\0its").cells("resets", &[7, 0x59, 7, if fault == "reset" { 0 } else { 0x5a }, 7, 0]).text("compatible", "allwinner,sunxi-pcie-v300-rc").text("device_type", "pci")
         .text("reg-names", "dbi").cells("reg", &[0, 0x0600_0000, 0, 0x0048_0000])
         .cells("#address-cells", &[3]).cells("#size-cells", &[2]).cells("num-lanes", &[1])
         .cells("max-link-speed", &[speed]).cells("bus-range", &[0, 255]).cells("busno", &[0]).cells("linux,pci-domain", &[0])
@@ -459,7 +476,8 @@ fn a733_pcie_accepts_only_the_named_board_and_windows() {
     let accepted = |b: &[u8]| a733_pcie::bind(&Tree::open(b).unwrap()).is_some();
     for speed in [1, 3] { assert!(accepted(&pcie_tree(speed, ""))); }
     for b in [VIRT_V2, VIRT_V3, PINEPHONE, ZERO3, ZERO_PLUS2] { assert!(!accepted(b)); }
-    for fault in ["other", "parent", "status", "duplicate", "coherent", "cfg", "mem", "short"] {
+    for fault in ["other", "parent", "status", "duplicate", "coherent", "cfg", "mem", "short",
+        "clock", "reset", "disabled", "phandle", "second-ccu", "ecam", "ram", "alias", "gate-alias", "dbi", "cfg-alias"] {
         assert!(!accepted(&pcie_tree(1, fault)), "{fault}");
     }
     assert!(!accepted(&pcie_tree(2, "")));
@@ -468,15 +486,21 @@ fn a733_pcie_accepts_only_the_named_board_and_windows() {
 #[derive(Default)]
 struct Retained {
     reads: usize, cfg: usize, fail_at: usize, drop_at: usize, links: usize, linux: bool,
+    gate: Option<(u32, u32)>, command: Option<u32>,
 }
 impl Retained {
     fn read(&mut self, value: u32) -> Option<u32> {
         self.reads += 1;
-        assert!(self.reads <= 24);
+        assert!(self.reads <= 27);
         (self.reads != self.fail_at).then_some(value)
     }
 }
 impl a733_pcie::Read for Retained {
+    fn ccu(&mut self, offset: u32) -> Option<u32> {
+        assert_eq!(offset, [0x1380, 0x1384, 0x138c][self.reads]);
+        let value = if offset == 0x138c { 3 << 16 } else { 1 << 31 };
+        self.read(self.gate.filter(|(at, _)| *at == offset).map_or(value, |(_, word)| word))
+    }
     fn dbi(&mut self, offset: u32) -> Option<u32> {
         let value = match offset {
             0 => 0xabcd_1f6d,
@@ -491,7 +515,7 @@ impl a733_pcie::Read for Retained {
     fn cfg0(&mut self, offset: u32) -> Option<u32> {
         self.cfg += 1;
         self.read(match offset {
-            0 => 0x5765_10ec, 4 => 0x106, 8 => 0x0108_0201, 0x14 => 0,
+            0 => 0x5765_10ec, 4 => self.command.unwrap_or(0x106), 8 => 0x0108_0201, 0x14 => 0,
             0x10 => if self.linux { 0x2220_0004 } else { 0x2210_0004 },
             _ => panic!("CFG0 {offset:#x}"),
         })
@@ -504,12 +528,12 @@ fn a733_pcie_refuses_link_loss_missing_reads_and_a_different_bar() {
     let host = a733_pcie::bind(&Tree::open(&blob).unwrap()).unwrap();
     let mut good = Retained::default();
     let nvme = host.retained(&mut good).unwrap();
-    assert_eq!((good.reads, good.cfg, nvme.id, nvme.bar), (24, 5, 0x5765_10ec, 0x2210_0000));
+    assert_eq!((good.reads, good.cfg, nvme.id, nvme.bar), (27, 5, 0x5765_10ec, 0x2210_0000));
     for fail_at in 1..=good.reads {
         let mut bus = Retained { fail_at, ..Default::default() };
         assert!(host.retained(&mut bus).is_none());
         assert_eq!(bus.reads, fail_at);
-        if fail_at <= 18 { assert_eq!(bus.cfg, 0); }
+        if fail_at <= 21 { assert_eq!(bus.cfg, 0); }
     }
     for drop_at in 1..=3 {
         let mut bus = Retained { drop_at, ..Default::default() };
@@ -517,4 +541,130 @@ fn a733_pcie_refuses_link_loss_missing_reads_and_a_different_bar() {
         if drop_at < 3 { assert_eq!(bus.cfg, 0); }
     }
     assert!(host.retained(&mut Retained { linux: true, ..Default::default() }).is_none());
+}
+
+#[test]
+fn a733_pcie_requires_both_bus_gates_and_resets_before_dbi() {
+    let blob = pcie_tree(1, "");
+    let host = a733_pcie::bind(&Tree::open(&blob).unwrap()).unwrap();
+    for (i, offset) in [0x1380, 0x1384, 0x138c].into_iter().enumerate() {
+        for value in [0, 1 << 16, 2 << 16, u32::MAX] {
+            let mut bus = Retained { gate: Some((offset, value)), ..Default::default() };
+            assert!(host.retained(&mut bus).is_none());
+            assert_eq!((bus.reads, bus.links, bus.cfg), (i + 1, 0, 0));
+        }
+    }
+    for command in [0, 2, 4, 7, u32::MAX] {
+        assert!(host.retained(&mut Retained { command: Some(command), ..Default::default() }).is_none());
+    }
+}
+
+#[test]
+fn a733_pcie_disjoint_device_pages_and_normal_blocks() {
+    use a733_pcie::{conflict, owns};
+    assert!(!owns(0x0200_337c, 0x0200_3380));
+    assert!(owns(0x0200_338c, 0x0200_3390));
+    assert!(!owns(0x0200_3390, 0x0200_3394));
+    assert!(!conflict(0x0200_2000, 4096, false));
+    assert!(conflict(0x0200_2000, 4096, true));
+    assert!(conflict(0x0648_0000, 4096, true));
+    assert!(!conflict(0x0660_0000, 4096, true));
+    assert!(conflict(0x27ff_ffff, 1, false));
+    assert!(!conflict(0x2800_0000, 1, true));
+    assert!(conflict(u64::MAX, 2, false));
+    assert!(!conflict(0x4000_0000, 4 << 30, true));
+}
+
+#[derive(Default)]
+struct Endpoint {
+    state: u16, attempts: usize, fail: usize, active: bool, ready: bool,
+    moved: bool, lost: bool, writes: Vec<u16>, ignore: bool,
+}
+impl Endpoint {
+    fn step(&mut self) -> Option<()> {
+        self.attempts += 1;
+        (self.attempts != self.fail).then_some(())
+    }
+}
+impl a733_pcie::Read for Endpoint {
+    fn ccu(&mut self, _: u32) -> Option<u32> { panic!("unexpected CCU access") }
+    fn dbi(&mut self, offset: u32) -> Option<u32> {
+        self.step()?;
+        assert_eq!(offset, 0x40_0e0c);
+        Some(if self.lost { 0 } else { 3 })
+    }
+    fn cfg0(&mut self, offset: u32) -> Option<u32> {
+        self.step()?;
+        Some(match offset {
+            0 => 0x5765_10ec,
+            4 => 0xf900_0000 | self.state as u32,
+            8 => 0x0108_0201,
+            0x10 => if self.moved { 0x2220_0004 } else { 0x2210_0004 },
+            0x14 => 0,
+            _ => panic!("CFG0 {offset:#x}"),
+        })
+    }
+}
+impl a733_pcie::Endpoint for Endpoint {
+    fn command(&mut self, word: u16) -> Option<()> {
+        self.step()?;
+        self.writes.push(word);
+        if !self.ignore { self.state = word; }
+        Some(())
+    }
+    fn nvme(&mut self, offset: u32) -> Option<u32> {
+        self.step()?;
+        assert_eq!(self.state, 0x502);
+        Some(match offset {
+            8 => 0x10400, 0x14 => self.active as u32, 0x1c => self.ready as u32,
+            _ => panic!("BAR {offset:#x}"),
+        })
+    }
+}
+
+#[test]
+fn a733_pcie_owns_only_command_and_refuses_active_firmware_queues() {
+    use a733_pcie::{cfg_offset, transition};
+    let blob = pcie_tree(1, "");
+    let host = a733_pcie::bind(&Tree::open(&blob).unwrap()).unwrap();
+    let device = host.retained(&mut Retained::default()).unwrap();
+    for (bus, slot, function) in [(0, 0, 0), (1, 0, 1), (1, 1, 0), (2, 0, 0)] {
+        assert_eq!(cfg_offset(bus, slot, function, 4), None);
+    }
+    assert_eq!(cfg_offset(1, 0, 0, 255), Some(252));
+    let new = || Endpoint { state: device.command, ..Default::default() };
+    let mut io = new();
+    device.park(&mut io).unwrap();
+    assert_eq!(io.writes, [0x502]);
+    for fail in 1..=io.attempts {
+        let mut broken = Endpoint { fail, ..new() };
+        assert!(device.park(&mut broken).is_none());
+        assert_eq!(broken.attempts, fail);
+    }
+    for mut bad in [Endpoint { ignore: true, ..new() }, Endpoint { active: true, ..new() },
+                    Endpoint { ready: true, ..new() }, Endpoint { lost: true, ..new() }] {
+        assert!(device.park(&mut bad).is_none());
+        assert_eq!(bad.writes, [0x502]);
+    }
+    for word in [0x506, 0x500, 0x506] { transition(&mut io, word).unwrap(); }
+    assert_eq!(io.writes, [0x502, 0x506, 0x500, 0x502, 0x506]);
+    for word in [0x106, 0x504, 0x507, 0x10506, 0x406] {
+        let mut bad = Endpoint { state: 0x502, ..new() };
+        assert!(transition(&mut bad, word).is_none());
+        assert!(bad.writes.is_empty());
+    }
+    for mut bad in [Endpoint { moved: true, ..new() }, Endpoint { active: true, ..new() },
+                    Endpoint { ready: true, ..new() }, Endpoint { lost: true, ..new() }] {
+        bad.state = 0x502;
+        assert!(transition(&mut bad, 0x506).is_none());
+        assert!(bad.writes.is_empty());
+    }
+    let mut enable = Endpoint { state: 0x500, ..new() };
+    transition(&mut enable, 0x506).unwrap();
+    for fail in 1..=enable.attempts {
+        let mut broken = Endpoint { fail, state: 0x500, ..new() };
+        assert!(transition(&mut broken, 0x506).is_none());
+        assert_eq!(broken.attempts, fail);
+        assert_eq!(broken.state & 4, 0);
+    }
 }
