@@ -1,6 +1,6 @@
 # 205-KRN-0375 — The A733's PCIe as the firmware left it: configuration reads checked, and the one NVMe on the kernel's PCI path
 
-**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** open · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-13, 0f41eb393 in native trial 12, KRN review and enabled-controller handoff pending) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -8,8 +8,9 @@ MOB's request of 2026-12-13 in `requests-KRN.md`, "A733 retained PCIe configurat
 
 - The A733's firmware brings up the PCIe link to the board's NVMe and leaves it so.
 - MOB's handoff model checks the tuple and has host tests that include a lost link and a failed read at each step. It is at 7682f3551 on `codex/205-PRT-0023-a733-pcie-access`, in `fast-test` 0a568667b.
-- That model has made no real MMIO access yet.
-- The kernel neither reads the controller nor puts the NVMe on its PCI path.
+- At 7682f3551 the model performed no MMIO. In [trial 12](../docs/boards/orangepi4pro-a733-bringup.md#trial-12-on-the-board-and-return-to-ubuntu)
+  the kernel candidate reached the controller, saw CC.EN set, kept the firmware
+  ranges and refused the grant. KRN review of the ownership transition is pending.
 
 ## Plan
 
