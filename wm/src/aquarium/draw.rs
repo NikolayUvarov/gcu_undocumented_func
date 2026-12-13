@@ -76,7 +76,7 @@ impl Grid {
     }
 }
 
-/// Where nothing is drawn any more, and where the fog begins and is whole (units from the camera).
+/// The reef's near plane and where the fog begins and is whole (units from the camera).
 pub const NEAR: F = q!(0.25);
 pub const FOG_NEAR: F = q!(9.0);
 pub const FOG_FAR: F = q!(28.0);
@@ -179,8 +179,11 @@ impl View {
     pub fn project(&self, p: V3) -> Option<P2> { self.screen(self.local(p)) }
 
     /// A point in the camera's coordinates onto the grid; None nearer than `NEAR`.
-    pub fn screen(&self, l: V3) -> Option<P2> {
-        if l.z < NEAR { return None; }
+    pub fn screen(&self, l: V3) -> Option<P2> { self.screen_from(l, NEAR) }
+
+    /// A smaller near plane lets food stay in view all the way to the mouth.
+    pub(super) fn screen_from(&self, l: V3, near: F) -> Option<P2> {
+        if l.z < near.max(1) { return None; }
         let s = if self.wide == 0 { div(self.focal, l.z) } else { self.scale_at(l) };
         let x = self.cx as i64 + ((s as i64 * l.x as i64) >> 16);
         let y = self.cy as i64 - ((s as i64 * l.y as i64) >> 17);

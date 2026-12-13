@@ -467,3 +467,13 @@ and pool work. The desktop remains under APP review pending a native run.
 The Ubuntu reference passed 113 tests locally and eight optics tests on
 the Orange Pi 4 Pro. The HDMI service reported 14.6 fps at 3440×1440 in
 first person at 160 and 170 seconds. These measurements cover Ubuntu only.
+
+## Close shrimp on the live desktop (2026-12-13)
+
+The maintainer saw shrimp vanish in open water on Ubuntu and requested
+the same correction in MIND. In the native renderer the reef's 0.25
+near plane hid the entire animal by its centre before the mouth could
+reach it. The candidate clips the body, feelers and bite crumbs at
+0.015 units, independently of the reef. It leaves the simulation alone.
+See the [APP review request](requests-APP.md) for 000-APP-0190 and
+000-APP-0173. The previous board run predates this correction.
